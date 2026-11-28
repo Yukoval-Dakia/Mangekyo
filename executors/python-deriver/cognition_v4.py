@@ -305,29 +305,82 @@ def _parse_graph(slice_data):
         for u, eff_w, kind, verified, ref in edges:
             prereq_in[v].append((u, eff_w * scale, kind, verified, ref))
 
-    indegree = {kc: 0 for kc in all_dag_nodes}
     adj = defaultdict(list)
     self_loop_nodes = set()
     for u, v, _, _, _, _ in dag_edges:
         if u == v:
             self_loop_nodes.add(u)
         adj[u].append(v)
-        indegree[v] = indegree.get(v, 0) + 1
 
-    queue = deque(sorted(kc for kc, deg in indegree.items() if deg == 0 and kc not in self_loop_nodes))
+    # Iterative Tarjan SCC to isolate ONLY true cycle nodes (len(scc) > 1 or self-loop),
+    # keeping downstream acyclic nodes free to use their own direct evidence.
+    index_counter = 0
+    indices = {}
+    lowlink = {}
+    on_stack = set()
+    tarjan_stack = []
+    cyclic_nodes = set(self_loop_nodes)
+    for start in sorted(all_dag_nodes):
+        if start in indices:
+            continue
+        call_stack = [(start, iter(sorted(adj.get(start, ()))))]
+        indices[start] = lowlink[start] = index_counter
+        index_counter += 1
+        tarjan_stack.append(start)
+        on_stack.add(start)
+        while call_stack:
+            v, it = call_stack[-1]
+            try:
+                w = next(it)
+            except StopIteration:
+                call_stack.pop()
+                if lowlink[v] == indices[v]:
+                    scc = []
+                    while True:
+                        node = tarjan_stack.pop()
+                        on_stack.remove(node)
+                        scc.append(node)
+                        if node == v:
+                            break
+                    if len(scc) > 1:
+                        cyclic_nodes.update(scc)
+                if call_stack:
+                    parent = call_stack[-1][0]
+                    if lowlink[v] < lowlink[parent]:
+                        lowlink[parent] = lowlink[v]
+                continue
+            if w not in indices:
+                indices[w] = lowlink[w] = index_counter
+                index_counter += 1
+                tarjan_stack.append(w)
+                on_stack.add(w)
+                call_stack.append((w, iter(sorted(adj.get(w, ())))))
+            elif w in on_stack:
+                if indices[w] < lowlink[v]:
+                    lowlink[v] = indices[w]
+
+    # Kahn topological sort over the acyclic subgraph (excluding true cyclic_nodes).
+    acyclic_nodes = all_dag_nodes - cyclic_nodes
+    indegree = {kc: 0 for kc in acyclic_nodes}
+    acyclic_adj = defaultdict(list)
+    for u, v, _, _, _, _ in dag_edges:
+        if u in acyclic_nodes and v in acyclic_nodes:
+            acyclic_adj[u].append(v)
+            indegree[v] += 1
+
+    queue = deque(sorted(kc for kc, deg in indegree.items() if deg == 0))
     topo_order = []
     while queue:
         u = queue.popleft()
         topo_order.append(u)
         next_ready = []
-        for v in sorted(adj.get(u, ())):
+        for v in sorted(acyclic_adj.get(u, ())):
             indegree[v] -= 1
-            if indegree[v] == 0 and v not in self_loop_nodes:
+            if indegree[v] == 0:
                 next_ready.append(v)
         if next_ready:
             queue = deque(sorted(list(queue) + next_ready))
 
-    cyclic_nodes = set(all_dag_nodes) - set(topo_order)
     cyclic_edge_refs = sorted({
         ref["id"] for u, v, _, _, _, ref in dag_edges if u in cyclic_nodes or v in cyclic_nodes
     })
@@ -599,7 +652,7 @@ def _fit_empirical_bayes_params(valid_obs, kli_by_kc, kli_profiles):
         a, b, g, s = obs["item_model"]
         links_i = tuple((kc_to_idx[kc], w) for kc, w in obs["kc_links"])
         packed.append((
-            obs["at_days"], obs["y"], NOVELTY[obs["novelty"]], a, b, g, s, obs["item_key"], links_i
+            obs["at_days"], obs["y"], NOVELTY[obs["novelty"]], a, b, g, s, obs["is_comp"], obs["item_key"], links_i
         ))
 
     log_k = 0.0
@@ -630,10 +683,11 @@ def _fit_empirical_bayes_params(valid_obs, kli_by_kc, kli_profiles):
             kc_records = [[] for _ in range(n_kcs)]
             item_records = defaultdict(list)
 
-        for at_d, y, w_nov, a, b, g, s, item_key, links_i in packed:
+        for at_d, y, w_nov, a, b, g, s, is_comp, item_key, links_i in packed:
             s_eff = _effective_slip(g, s, delta_slip)
             one_m_gs = 1.0 - g - s_eff
             log_q = 0.0
+            z_comp = 0.0
             sum_dq_lk = 0.0
             sum_dq_al = 0.0
             r_pres = []
@@ -658,16 +712,28 @@ def _fit_empirical_bayes_params(valid_obs, kli_by_kc, kli_profiles):
                 r_pres.append(r_pre)
                 th_c = theta[ci]
                 th_eff = th_c + kc_psi[ci] * log(r_pre if r_pre > EPS else EPS)
-                q_c = _sigmoid(a * (th_eff - b))
-                log_q += w * log(q_c if q_c > EPS else EPS)
                 if collect and single_link:
                     kc_records[ci].append((dt, sc, th_c, y, w_nov, a, b, g, s_eff))
                     item_records[item_key].append((th_eff, y, w_nov, a, b, g, s_eff))
-                if u_ratio > 0.0:
-                    sens = w * a * (1.0 - q_c) * kc_psi[ci] * kc_gamma[ci] * u_ratio
-                    sum_dq_lk += sens
-                    sum_dq_al += sens * ds_dalpha[ci]
-            q = exp(log_q)
+                if is_comp:
+                    z_comp += w * a * (th_eff - b)
+                    if u_ratio > 0.0:
+                        sens = w * a * kc_psi[ci] * kc_gamma[ci] * u_ratio
+                        sum_dq_lk += sens
+                        sum_dq_al += sens * ds_dalpha[ci]
+                else:
+                    q_c = _sigmoid(a * (th_eff - b))
+                    log_q += w * log(q_c if q_c > EPS else EPS)
+                    if u_ratio > 0.0:
+                        sens = w * a * (1.0 - q_c) * kc_psi[ci] * kc_gamma[ci] * u_ratio
+                        sum_dq_lk += sens
+                        sum_dq_al += sens * ds_dalpha[ci]
+            if is_comp:
+                q = _sigmoid(z_comp)
+                dq_scale = one_m_gs * q * (1.0 - q)
+            else:
+                q = exp(log_q)
+                dq_scale = one_m_gs * q
             p = g + one_m_gs * q
             if p < EPS:
                 p = EPS
@@ -675,8 +741,8 @@ def _fit_empirical_bayes_params(valid_obs, kli_by_kc, kli_profiles):
                 p = 1.0 - EPS
             inv_var = w_nov / (p * (1.0 - p))
             resid = (y - p) * inv_var
-            dp_lk = one_m_gs * q * sum_dq_lk
-            dp_al = one_m_gs * q * sum_dq_al
+            dp_lk = dq_scale * sum_dq_lk
+            dp_al = dq_scale * sum_dq_al
             dp_sl = -q
             gk += resid * dp_lk
             hk += inv_var * dp_lk * dp_lk
@@ -719,10 +785,11 @@ def _fit_empirical_bayes_params(valid_obs, kli_by_kc, kli_profiles):
             last_t = [-1e18] * n_kcs
             theta = list(kc_mu)
             counts = [0.0] * n_kcs
-            for at_d, y, w_nov, a, b, g, s, item_key, links_i in packed:
+            for at_d, y, w_nov, a, b, g, s, is_comp, item_key, links_i in packed:
                 s_eff = _effective_slip(g, s, delta_slip)
                 one_m_gs = 1.0 - g - s_eff
                 log_q = 0.0
+                z_comp = 0.0
                 r_pres = []
                 for ci, w in links_i:
                     prev = last_t[ci]
@@ -732,12 +799,16 @@ def _fit_empirical_bayes_params(valid_obs, kli_by_kc, kli_profiles):
                     r_pres.append(r_pre)
                     th_c = theta[ci]
                     th_eff = th_c + kc_psi[ci] * log(r_pre if r_pre > EPS else EPS)
-                    q_c = _sigmoid(a * (th_eff - b))
-                    log_q += w * log(q_c if q_c > EPS else EPS)
+                    if is_comp:
+                        z_comp += w * a * (th_eff - b)
+                    else:
+                        q_c = _sigmoid(a * (th_eff - b))
+                        log_q += w * log(q_c if q_c > EPS else EPS)
                     if len(links_i) == 1:
                         kc_records[ci].append((dt, sc, th_c, y, w_nov, a, b, g, s_eff))
                         item_records[item_key].append((th_eff, y, w_nov, a, b, g, s_eff))
-                p = _clamp(g + one_m_gs * exp(log_q), EPS, 1.0 - EPS)
+                q = _sigmoid(z_comp) if is_comp else exp(log_q)
+                p = _clamp(g + one_m_gs * q, EPS, 1.0 - EPS)
                 for idx_pos, (ci, w) in enumerate(links_i):
                     r_pre = r_pres[idx_pos]
                     if y >= 0.5:
@@ -1281,33 +1352,64 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
 
     observed_kcs = {kc for kc in active_kcs if kc not in unlocalized_kcs}
 
-    # P1-3: Strict bounded backward FIRe along verified prereq_of edges with explicit implicit_fire audit.
+    # P1-3: Strict bounded backward FIRe aggregated per (node, origin_kc) by depth layer
+    # to guarantee O(MAX_PROPAGATION_DEPTH * |E|) polynomial complexity on dense DAGs.
+    fire_cap = MAX_STABILITY_DAYS * 0.25
     fire_credit = defaultdict(float)
     fire_basis_refs = defaultdict(list)
+    fire_basis_seen = defaultdict(set)
     fire_sources = defaultdict(lambda: defaultdict(float))
+    origin_refs = {}
+    layer = defaultdict(float)
     for kc in sorted(observed_kcs):
-        if kc not in fire_gains:
+        gains = fire_gains.get(kc)
+        if not gains:
             continue
-        queue = deque([(kc, gain, ref, 0, kc) for gain, ref in fire_gains[kc]])
-        while queue:
-            cur, delta_s, ref, depth, origin_kc = queue.popleft()
-            if depth >= MAX_PROPAGATION_DEPTH or delta_s <= 0.0:
+        total_gain = 0.0
+        refs = []
+        seen_r = set()
+        for gain, ref in gains:
+            if gain > 0.0:
+                total_gain += gain
+                rk = (ref["id"], ref["rev"])
+                if rk not in seen_r:
+                    seen_r.add(rk)
+                    refs.append(ref)
+        if total_gain > 0.0:
+            layer[(kc, kc)] = total_gain
+            origin_refs[kc] = refs
+
+    for _ in range(MAX_PROPAGATION_DEPTH):
+        if not layer:
+            break
+        pending = defaultdict(float)
+        for (cur, origin_kc), delta_s in layer.items():
+            if delta_s <= 1e-6:
                 continue
             for parent, weight, _ in graph["fire_parents"].get(cur, ()):
                 if parent in cyclic_nodes:
                     continue
                 propagated = GAMMA_FIRE * weight * delta_s
-                if propagated <= 1e-6:
-                    continue
-                prev_total = fire_credit[parent]
-                next_total = min(MAX_STABILITY_DAYS * 0.25, prev_total + propagated)
-                applied = next_total - prev_total
-                if applied > 0.0:
-                    fire_credit[parent] = next_total
-                    fire_sources[parent][origin_kc] += applied
-                    if ref not in fire_basis_refs[parent]:
+                if propagated > 1e-6:
+                    pending[(parent, origin_kc)] += propagated
+        next_layer = {}
+        for (parent, origin_kc) in sorted(pending):
+            propagated = pending[(parent, origin_kc)]
+            prev_total = fire_credit[parent]
+            if prev_total >= fire_cap:
+                continue
+            next_total = min(fire_cap, prev_total + propagated)
+            applied = next_total - prev_total
+            if applied > 1e-6:
+                fire_credit[parent] = next_total
+                fire_sources[parent][origin_kc] += applied
+                for ref in origin_refs.get(origin_kc, ()):
+                    rk = (ref["id"], ref["rev"])
+                    if rk not in fire_basis_seen[parent]:
+                        fire_basis_seen[parent].add(rk)
                         fire_basis_refs[parent].append(ref)
-                queue.append((parent, propagated, ref, depth + 1, origin_kc))
+                next_layer[(parent, origin_kc)] = applied
+        layer = next_layer
 
     for kc in sorted(fire_sources):
         for origin_kc, applied in sorted(fire_sources[kc].items()):
