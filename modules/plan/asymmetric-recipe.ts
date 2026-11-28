@@ -106,7 +106,7 @@ export function allocateAsymmetricTracks(
   candidates: readonly RecipeCandidate[],
 ): AsymmetricAllocationResult {
   const totalBudget = Math.max(0, Math.floor(recipe.totalBudgetMinutes));
-  const scopeSet = recipe.inScopeTopics?.length ? new Set(recipe.inScopeTopics) : null;
+  const scopeSet = recipe.inScopeTopics !== undefined ? new Set(recipe.inScopeTopics) : null;
   const rulesByTrack = new Map<CurriculumTrack, TrackBudgetRule>();
   for (const rule of recipe.tracks) {
     if (rule.enabled && rule.maxMinutes > 0) rulesByTrack.set(rule.track, rule);

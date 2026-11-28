@@ -23,6 +23,7 @@ import { FocusedQuestionCard } from './FocusedQuestionCard.tsx';
 import { ExamTimeValueBar } from './ExamTimeValueBar.tsx';
 import { PreSubmitCheckCard } from './PreSubmitCheckCard.tsx';
 import { DualBacktraceDrawer } from './DualBacktraceDrawer.tsx';
+import { AdversarialPracticeCard } from '../adversarial-practice.tsx';
 import { authorIqdbQuestions, describeAuthoringError, describeAuthoringOrigin } from './api.ts';
 import { AuthoringFeedback } from '../AuthoringFeedback.tsx';
 import { QuestionFormatPicker, useQuestionFormat } from '../QuestionFormatPicker.tsx';
@@ -811,17 +812,25 @@ export function WorkbookSurface({
             </div>
           )}
           {currentMistake && current && (
-            <DualBacktraceDrawer
-              key={`${paperId}:${current.id}`}
-              open={backtraceOpen}
-              onClose={() => setBacktraceOpen(false)}
-              paperId={paperId}
-              questionId={current.id}
-              questionNumber={index + 1}
-              initialData={currentDualBacktrace}
-              onCite={onCiteToCompanion}
-              onNavigateQuestion={onNavigateQuestion}
-            />
+            <>
+              <AdversarialPracticeCard
+                key={`adv:${submittedAttempt.id}:${current.id}`}
+                attemptId={submittedAttempt.id}
+                questionId={currentDualBacktrace?.target?.questionId}
+                conceptId={currentDualBacktrace?.target?.conceptIds?.[0]}
+              />
+              <DualBacktraceDrawer
+                key={`${paperId}:${current.id}`}
+                open={backtraceOpen}
+                onClose={() => setBacktraceOpen(false)}
+                paperId={paperId}
+                questionId={current.id}
+                questionNumber={index + 1}
+                initialData={currentDualBacktrace}
+                onCite={onCiteToCompanion}
+                onNavigateQuestion={onNavigateQuestion}
+              />
+            </>
           )}
         </>
       )}

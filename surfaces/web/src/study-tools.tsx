@@ -2,7 +2,6 @@ import type {Settings} from './api';
 import {selectedRoute} from './model-route';
 import { useRef, useState } from 'react';
 import { api, ApiError, requestId, type Turn } from './api';
-import { AdversarialPracticeCard } from './adversarial-practice';
 import { RecallCards, type RecallTransport } from './recall-cards';
 import { ReadState, useResource } from './workspace';
 
@@ -73,7 +72,6 @@ export function StudyCards({ kit, sessionId, materialId, discuss }: {
       <button className="primary-button" disabled={saving} onClick={() => void editPaper()}>含参考答案编辑小卷</button>
       <button className="tonal-button" disabled={saving} onClick={() => void saveNote()}>含参考答案保存为笔记</button>
     </div>
-    <AdversarialPracticeCard />
     {problem && <p role="alert">{problem}</p>}
   </section>;
 }

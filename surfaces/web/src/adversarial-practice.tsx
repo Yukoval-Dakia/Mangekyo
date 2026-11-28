@@ -1,5 +1,9 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { api, requestId } from './api';
+
+const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+const validUlid = (value: string | undefined): string | undefined =>
+  value && ULID_RE.test(value.trim()) ? value.trim() : undefined;
 
 export type SpotTheFlawResponse = {
   readonly activity: {
@@ -76,6 +80,13 @@ export type AdversarialPracticeProps = {
 
 /** Silent-first Spot-the-Flaw & Mastery-Bridge client wired to POST /api/activities/adversarial. */
 export function AdversarialPracticeCard({ questionId, attemptId, conceptId }: AdversarialPracticeProps) {
+  const validQuestionId = validUlid(questionId);
+  const validAttemptId = validUlid(attemptId);
+  const validConceptId = validUlid(conceptId);
+  const canSpot = Boolean(validQuestionId || validAttemptId);
+  const canBridge = Boolean(validConceptId);
+
+  const reqSeqRef = useRef(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [spot, setSpot] = useState<SpotTheFlawResponse['activity'] | null>(null);
@@ -85,49 +96,67 @@ export function AdversarialPracticeCard({ questionId, attemptId, conceptId }: Ad
   const [revealed, setRevealed] = useState(false);
 
   const loadSpot = useCallback(async () => {
-    if (busy) return;
+    if (busy || !canSpot) return;
+    const seq = ++reqSeqRef.current;
     setBusy(true);
     setError(null);
+    setSpot(null);
     setBridge(null);
     setSelectedStep(null);
     setRationale('');
     setRevealed(false);
     try {
       const res = await requestSpotTheFlaw({
-        ...(questionId ? { questionId } : {}),
-        ...(attemptId ? { attemptId } : {}),
-        ...(conceptId ? { conceptId } : {}),
+        ...(validQuestionId ? { questionId: validQuestionId } : {}),
+        ...(validAttemptId ? { attemptId: validAttemptId } : {}),
+        ...(validConceptId ? { conceptId: validConceptId } : {}),
       });
+      if (reqSeqRef.current !== seq) return;
+      setSelectedStep(null);
+      setRationale('');
+      setRevealed(false);
       setSpot(res.activity);
     } catch (err) {
+      if (reqSeqRef.current !== seq) return;
       setError(err instanceof Error && err.message ? err.message : '暂时无法生成伪解答挑错练习。');
     } finally {
-      setBusy(false);
+      if (reqSeqRef.current === seq) setBusy(false);
     }
-  }, [attemptId, busy, conceptId, questionId]);
+  }, [busy, canSpot, validAttemptId, validConceptId, validQuestionId]);
 
   const loadBridge = useCallback(async () => {
-    if (busy || !conceptId) return;
+    if (busy || !validConceptId) return;
+    const seq = ++reqSeqRef.current;
     setBusy(true);
     setError(null);
     setSpot(null);
+    setBridge(null);
+    setSelectedStep(null);
+    setRationale('');
+    setRevealed(false);
     try {
-      const res = await requestMasteryBridge({ targetConceptId: conceptId });
+      const res = await requestMasteryBridge({ targetConceptId: validConceptId });
+      if (reqSeqRef.current !== seq) return;
       setBridge(res.analogy);
     } catch (err) {
+      if (reqSeqRef.current !== seq) return;
       setError(err instanceof Error && err.message ? err.message : '暂时无法生成旧稳概念桥接类比。');
     } finally {
-      setBusy(false);
+      if (reqSeqRef.current === seq) setBusy(false);
     }
-  }, [busy, conceptId]);
+  }, [busy, validConceptId]);
+
+  if (!canSpot && !canBridge) return null;
 
   return (
     <section className="study-cards" aria-label="反向挑错与旧稳桥接练习">
       <div className="study-actions">
-        <button type="button" className="tonal-button" disabled={busy} onClick={() => void loadSpot()}>
-          {busy ? '准备中…' : '伪解答挑隐藏漏洞'}
-        </button>
-        {conceptId && (
+        {canSpot && (
+          <button type="button" className="tonal-button" disabled={busy} onClick={() => void loadSpot()}>
+            {busy ? '准备中…' : '伪解答挑隐藏漏洞'}
+          </button>
+        )}
+        {canBridge && (
           <button type="button" className="tonal-button" disabled={busy} onClick={() => void loadBridge()}>
             {busy ? '准备中…' : '用已掌握概念桥接'}
           </button>

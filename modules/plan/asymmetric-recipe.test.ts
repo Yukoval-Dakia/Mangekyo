@@ -38,6 +38,13 @@ describe('Wave C-3 asymmetric subject recipe & N6.2 fault microcard dripping', (
     expect(math.minutesByTrack.memory).toBe(0); // 10m exceeds math 6m cap -> honest supply gap
     expect(math.supplyGapTracks).toContain('memory');
     expect(math.minutesByTrack.construction).toBe(18);
+
+    const emptyScope = allocateAsymmetricTracks(
+      { ...SUBJECT_RECIPE_PRESETS.mathematics, inScopeTopics: [] },
+      pool,
+    );
+    expect(emptyScope.items).toEqual([]);
+    expect(emptyScope.outOfScopeCandidateIds).toHaveLength(pool.length);
   });
 
   it('drips <=2 revocable microcards strictly from witnessed faults without locking advanced tasks', () => {
