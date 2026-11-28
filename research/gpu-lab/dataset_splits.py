@@ -225,6 +225,7 @@ def compute_split_hash(
                 str(r.get("kli_profile", "")),
                 str(r.get("outcome", "")),
                 round(float(r.get("score_norm", 1.0 if r.get("outcome") == "correct" else 0.0)), 6),
+                r.get("fsrs_rating"),
                 str(r.get("help_level", "independent")),
                 str(r.get("item_novelty", "isomorphic")),
                 str(r.get("interaction", "conjunctive")),

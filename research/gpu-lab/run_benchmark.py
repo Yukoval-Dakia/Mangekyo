@@ -507,14 +507,21 @@ def run_pipeline(
         batch_size=batch_size,
     )
 
-    # P1-5 hard guard: in --mode full, refuse to export a prior bundle if all deep baselines were skipped
-    # (e.g. torch missing) unless the operator explicitly opted into --allow-skipped-baselines.
-    all_baselines_skipped = all(entry.get("status") == "skipped" for entry in baselines.get("models", {}).values())
-    if mode == "full" and all_baselines_skipped and not allow_skipped_baselines:
+    # P1-5 hard guard: in --mode full, refuse to export a prior bundle if NO deep baseline
+    # completed (all skipped due to missing torch OR all failed due to OOM/runtime error)
+    # unless the operator explicitly opted into --allow-skipped-baselines.
+    baseline_models = baselines.get("models", {})
+    any_baseline_completed = any(
+        entry.get("status") == "completed" and int(entry.get("evaluated_count", 0)) > 0
+        for entry in baseline_models.values()
+    )
+    all_baselines_skipped = bool(baseline_models) and all(entry.get("status") == "skipped" for entry in baseline_models.values())
+    if mode == "full" and not any_baseline_completed and not (allow_skipped_baselines and all_baselines_skipped):
+        statuses = {name: entry.get("status") for name, entry in sorted(baseline_models.items())}
         raise RuntimeError(
-            "All deep offline baselines (DKT/AKT/FSRS-5) were skipped in --mode full "
-            "(e.g., PyTorch unavailable). Refusing to export prior_bundle.v1.json; install "
-            "requirements-colab.txt or pass --allow-skipped-baselines explicitly."
+            f"No deep offline baseline (DKT/AKT/FSRS-5) completed in --mode full (statuses={statuses}). "
+            "Refusing to export prior_bundle.v1.json; fix runtime/GPU errors or install requirements-colab.txt "
+            "(or pass --allow-skipped-baselines explicitly when baselines are skipped)."
         )
 
     shadow_pk = run_stratified_shadow_pk(
