@@ -491,9 +491,15 @@ def _extract_observations(slice_data, now_days, default_irt, ts_cache):
                         qualitative_by_kc[kc].append(fact_ref)
                     continue
                 score_norm = criterion.get("score_norm")
+                has_pos_max = type(maximum) in (int, float) and float(maximum) > 0.0
+                has_explicit_full = (
+                    (score_norm is not None and float(score_norm) >= 1.0 - 1e-9)
+                    or (has_pos_max and type(earned) in (int, float) and float(earned) >= float(maximum) - 1e-9)
+                )
+                fire_eligible_score = (not has_pos_max) or has_explicit_full
                 if score_norm is not None:
                     y = _clamp(float(score_norm), 0.0, 1.0)
-                elif type(earned) in (int, float) and type(maximum) in (int, float) and float(maximum) > 0.0:
+                elif has_pos_max and type(earned) in (int, float):
                     y = _clamp(float(earned) / float(maximum), 0.0, 1.0)
                 else:
                     y = 1.0 if outcome == "correct" else (0.5 if outcome == "partial" else 0.0)
@@ -503,7 +509,7 @@ def _extract_observations(slice_data, now_days, default_irt, ts_cache):
                         high_conf_errors_by_kc[kc].add(ev_ref)
                 identity = (source_key, cid, norm_links, help_level)
                 sig = (at_days, y, float(score_norm) if score_norm is not None else None,
-                       outcome, novelty, axes, error_stage, item_model, interaction)
+                       fire_eligible_score, outcome, novelty, axes, error_stage, item_model, interaction)
                 if identity in seen_identities:
                     if seen_identities[identity] != sig:
                         raise ValueError("conflicting observations of one source in one dimension")
@@ -519,6 +525,7 @@ def _extract_observations(slice_data, now_days, default_irt, ts_cache):
                     "is_comp": interaction == "compensatory",
                     "y": y,
                     "score_norm": float(score_norm) if score_norm is not None else None,
+                    "fire_eligible_score": fire_eligible_score,
                     "outcome": outcome,
                     "novelty": novelty,
                     "axes": axes,
@@ -936,6 +943,7 @@ def _compute_stability_dynamics(valid_obs, kli_by_kc, kli_profiles,
         raw_sn = obs.get("score_norm")
         is_full_correct = (
             obs["outcome"] == "correct"
+            and obs.get("fire_eligible_score", True)
             and y >= 1.0 - 1e-9
             and (raw_sn is None or raw_sn >= 1.0 - 1e-9)
         )

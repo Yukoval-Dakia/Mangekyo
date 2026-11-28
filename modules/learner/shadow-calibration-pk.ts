@@ -135,7 +135,7 @@ function resolveHardGates(gates: ShadowHardGatesInput | undefined, required: boo
 function isCognitionV4MethodRef(ref: { readonly id?: string; readonly version?: string } | string | undefined): boolean {
   if (!ref) return false;
   if (typeof ref === 'string') return ref === 'cognition@4' || ref === 'learner/cognition@4';
-  return ref.id === 'cognition' && ref.version === '4';
+  return (ref.id === 'cognition' || ref.id === 'learner/cognition') && ref.version === '4';
 }
 
 function isCognitionV4Summary(summary: RetentionReplaySummary): boolean {
