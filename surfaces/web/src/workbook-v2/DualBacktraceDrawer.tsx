@@ -3,7 +3,7 @@ import type { DualBacktraceEntryWire } from '@mangekyo/kernel';
 import { Message } from '../message.tsx';
 import { formatIsoDate } from '../shared/format-time.ts';
 import { fetchOptionalJson, isRecord, readSafeInt, readTrimmed } from '../shared/safe-values.ts';
-import { submissionId, triggerNearMissVerify } from './api.ts';
+import { deletedSubmission, submissionId, triggerNearMissVerify } from './api.ts';
 import type {
   DualBacktraceDrawerProps,
   DualBacktraceHelpExposure,
@@ -264,6 +264,7 @@ export function DualBacktraceDrawer({
       nearMissPendingReqIdRef.current = null;
       setNearMissResult(outcome);
     } catch (error) {
+      if (deletedSubmission(error)) nearMissPendingReqIdRef.current = null;
       setNearMissError(error instanceof Error && error.message ? error.message : '暂时无法获取未曝光变式题，请稍后再试。');
     } finally {
       setNearMissBusy(false);

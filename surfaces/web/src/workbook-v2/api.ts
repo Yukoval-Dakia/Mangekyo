@@ -1,5 +1,5 @@
 // workbook-v2 API 适配层。JSON 走顶层 api()；附件为 multipart，单独 fetch（surfaces 不受 runtime 禁限）。
-import { api, ApiError, requestId, submissionId } from '../api.ts';
+import { api, ApiError, deletedSubmission, requestId, submissionId } from '../api.ts';
 import type {
   AttachmentReceipt,
   AttachmentScope,
@@ -19,7 +19,7 @@ import type {
   WorkbookV2Detail,
 } from './types.ts';
 
-export { requestId, submissionId, ApiError };
+export { requestId, submissionId, deletedSubmission, ApiError };
 export { authorIqdbQuestions, describeAuthoringError, describeAuthoringOrigin } from '../api.ts';
 export type { AuthorQuestionsInput, AuthorQuestionsResponse, AuthoredQuestionSummary } from '../api.ts';
 

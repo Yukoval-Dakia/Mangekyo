@@ -160,16 +160,41 @@ function resolveProposalConceptIds(
     const mergedInto = rawMerged ? factId(rawMerged) : undefined;
     concepts.push({ id: factId(id), kind: 'concept', canonicalName: title, aliases, ...(embedding ? { embedding } : {}), ...(mergedInto ? { merged_into: mergedInto } : {}) });
   }
-  const merged = new Set<string>(input.conceptIds ?? []);
+  const merged = new Set<string>();
+  const parentById = new Map<string, string>();
+  for (const c of concepts) if (c.merged_into) parentById.set(c.id, c.merged_into);
+  const rootOf = (id: string): string => {
+    let cur = id;
+    const seen = new Set<string>([cur]);
+    while (parentById.has(cur)) {
+      const next = parentById.get(cur)!;
+      if (seen.has(next)) break;
+      seen.add(next);
+      cur = next;
+    }
+    return cur;
+  };
+  const membersByRoot = new Map<string, Set<string>>();
+  for (const c of concepts) {
+    const root = rootOf(c.id);
+    const group = membersByRoot.get(root) ?? new Set<string>([root]);
+    group.add(c.id);
+    membersByRoot.set(root, group);
+  }
+  const addWithMerged = (id: string) => {
+    merged.add(id);
+    for (const member of membersByRoot.get(rootOf(id)) ?? []) merged.add(member);
+  };
+  for (const explicitId of input.conceptIds ?? []) addWithMerged(explicitId);
   if (!concepts.length) return [...merged];
   const needFull = input.need.trim();
   const needParts = needFull.split(/[\s,，、;；/]+/).filter(t => t.length >= 2);
   const queries = [...new Set([...input.coverage, ...(needFull.length >= 2 ? [needFull] : []), ...needParts])].slice(0, 24);
   for (const query of queries) {
     const res = resolveKnowledgeEntity({ kind: 'concept', name: query }, concepts);
-    if (res.targetId) merged.add(res.targetId);
+    if (res.targetId) addWithMerged(res.targetId);
     else if (res.decision === 'needs_agent_disambiguation') {
-      for (const c of res.candidates) if (c.score >= 0.7) merged.add(c.entityId);
+      for (const c of res.candidates) if (c.score >= 0.7) addWithMerged(c.entityId);
     }
   }
   return [...merged];
