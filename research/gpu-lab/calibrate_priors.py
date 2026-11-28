@@ -16,6 +16,7 @@ import importlib.util
 import json
 import math
 import random
+import sys
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -71,14 +72,42 @@ def _canonical_hash(obj: Any) -> str:
     return "sha256:" + hashlib.sha256(payload).hexdigest()
 
 
-def _load_python_module(path: Path, mod_name: str) -> Any | None:
+_MISSING = object()
+
+
+def _load_python_module(
+    path: Path,
+    mod_name: str,
+    *,
+    sibling_modules: dict[str, Any] | None = None,
+) -> Any | None:
     if not path.is_file():
         return None
     spec = importlib.util.spec_from_file_location(mod_name, str(path))
     if spec is None or spec.loader is None:
         return None
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    saved_siblings: dict[str, Any] = {}
+    if sibling_modules:
+        for name, sibling_mod in sibling_modules.items():
+            saved_siblings[name] = sys.modules.get(name, _MISSING)
+            sys.modules[name] = sibling_mod
+    prev_mod = sys.modules.get(mod_name, _MISSING)
+    try:
+        sys.modules[mod_name] = mod
+        spec.loader.exec_module(mod)
+    except Exception:
+        if prev_mod is _MISSING:
+            sys.modules.pop(mod_name, None)
+        else:
+            sys.modules[mod_name] = prev_mod
+        raise
+    finally:
+        for name, prev in saved_siblings.items():
+            if prev is _MISSING:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = prev
     return mod
 
 
@@ -88,8 +117,32 @@ def _load_production_deriver_engines() -> dict[str, Any]:
         return _DERIVER_CACHE
     repo_root = Path(__file__).resolve().parents[2]
     deriver_dir = repo_root / "executors" / "python-deriver"
-    cognition_v3_mod = _load_python_module(deriver_dir / "cognition.py", "_mangekyo_prod_cognition_v3")
-    cognition_v4_mod = _load_python_module(deriver_dir / "cognition_v4.py", "_mangekyo_prod_cognition_v4")
+    alias_names = (
+        "_mangekyo_prod_cognition_v3",
+        "_mangekyo_prod_priors_v4",
+        "_mangekyo_prod_cognition_v4",
+    )
+    prev_aliases = {name: sys.modules.get(name, _MISSING) for name in alias_names}
+    try:
+        cognition_v3_mod = _load_python_module(deriver_dir / "cognition.py", "_mangekyo_prod_cognition_v3")
+        priors_v4_mod = _load_python_module(deriver_dir / "priors_v4.py", "_mangekyo_prod_priors_v4")
+        siblings: dict[str, Any] = {}
+        if cognition_v3_mod is not None:
+            siblings["cognition"] = cognition_v3_mod
+        if priors_v4_mod is not None:
+            siblings["priors_v4"] = priors_v4_mod
+        cognition_v4_mod = _load_python_module(
+            deriver_dir / "cognition_v4.py",
+            "_mangekyo_prod_cognition_v4",
+            sibling_modules=siblings,
+        )
+    except Exception:
+        for name, prev in prev_aliases.items():
+            if prev is _MISSING:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = prev
+        raise
     _DERIVER_CACHE["v3_mod"] = cognition_v3_mod
     _DERIVER_CACHE["v4_mod"] = cognition_v4_mod
     _DERIVER_CACHE["v3_source"] = (
