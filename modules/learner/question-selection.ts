@@ -1,5 +1,5 @@
 import type { CanonicalEvidenceSliceV1, CriterionObservationV2, EvidenceEventV1, EvidenceEventV2 } from '@mangekyo/kernel';
-import { crisisScopeFromSnap, formatErrorStageLabel, type FlowGraphSnapshot } from './record-flow.ts';
+import { crisisScopeFromSnap, FLOW_FACT_TYPES, formatErrorStageLabel, type FlowGraphSnapshot } from './record-flow.ts';
 import type { SliceOmission } from './evidence-refs.ts';
 import { eventAttributionStatus, formalItemCriteriaV2 } from './evidence-slice-v2.ts';
 // Learner-produced events preserve real partial credit and optional V2
@@ -275,11 +275,35 @@ function snapVariantEdges(snap: FlowGraphSnapshot | undefined): readonly RawVari
   return edges;
 }
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+const FLOW_FACT_TYPE_SET = new Set<string>(FLOW_FACT_TYPES);
 function snapHasQuestionFacts(snap: FlowGraphSnapshot): boolean {
   for (const fact of snap.factsById.values()) {
     if ((fact.type === 'content.asset' || fact.type === 'activity.workspaceEntry') && str(rec(fact.data).kind) === 'question') return true;
   }
   return false;
+}
+function isSnapQuestionAuthorized(snap: FlowGraphSnapshot, questionId: string, checkQuestions: boolean): boolean {
+  const root = snap.factsById.get(questionId);
+  if (!root) return !(ULID_RE.test(questionId) || checkQuestions);
+  const visited = new Set<string>([questionId]);
+  const queue = [root];
+  while (queue.length) {
+    const node = queue.shift()!;
+    for (const rawBasis of arr(rec(node.data).basis)) {
+      const basis = rec(rawBasis);
+      const basisId = str(basis.id);
+      const basisType = str(basis.type);
+      if (!basisId || !ULID_RE.test(basisId) || (basisType && !FLOW_FACT_TYPE_SET.has(basisType))) continue;
+      const basisFact = snap.factsById.get(basisId);
+      if (!basisFact) return false;
+      if (!visited.has(basisId)) {
+        if (visited.size >= 16) return false;
+        visited.add(basisId);
+        queue.push(basisFact);
+      }
+    }
+  }
+  return true;
 }
 function snapConceptEdges(snap: FlowGraphSnapshot | undefined): readonly { readonly questionId: string; readonly conceptId: string; readonly relation: string }[] {
   if (!snap) return [];
@@ -292,7 +316,7 @@ function snapConceptEdges(snap: FlowGraphSnapshot | undefined): readonly { reado
     const questionId = str(rec(rec(data.from).sourceUse).id);
     const conceptId = str(rec(rec(data.to).sourceUse).id);
     if (!questionId || !conceptId || !snap.factsById.has(conceptId)) continue;
-    if ((ULID_RE.test(questionId) || checkQuestions) && !snap.factsById.has(questionId)) continue;
+    if (!isSnapQuestionAuthorized(snap, questionId, checkQuestions)) continue;
     rows.push({ questionId, conceptId, relation: str(data.kind) });
   }
   return rows;
@@ -888,7 +912,7 @@ function deriveEventsFromSnap(
       const itemId = str(row.questionId);
       const questionId = itemId ? sourceByItem.get(itemId) : undefined;
       if (!itemId || !questionId) continue;
-      if ((ULID_RE.test(questionId) || checkQuestions) && !snap.factsById.has(questionId)) continue;
+      if (!isSnapQuestionAuthorized(snap, questionId, checkQuestions)) continue;
       const assessment = snap.assessmentsByKey.get(`${fact.id}:${itemId}`);
       const formal = assessment?.criteria?.length
         ? formalItemCriteriaV2(assessment.criteria, releaseCriteriaByItem.get(itemId))
@@ -1139,7 +1163,7 @@ function errorStageWeakConcepts(snap: FlowGraphSnapshot | undefined): ReadonlyMa
     for (const stage of stages) {
       for (const link of arr(data.links)) {
         const id = str(rec(link).id);
-        if (id) add(stage, id);
+        if (id && snap.factsById.has(id)) add(stage, id);
       }
     }
   }
@@ -1151,10 +1175,25 @@ function errorStageWeakConcepts(snap: FlowGraphSnapshot | undefined): ReadonlyMa
     held.push(edge.conceptId);
     conceptsByQuestion.set(edge.questionId, held);
   }
+  const checkQuestions = snapHasQuestionFacts(snap);
+  const scope = crisisScopeFromSnap(snap);
   for (const [key, assessment] of snap.assessmentsByKey) {
     const [attemptId, itemId] = key.split(':');
     const attempt = attemptId ? snap.factsById.get(attemptId) : undefined;
     if (!attempt || attempt.type !== 'activity.workbookAttempt') continue;
+    const attemptData = rec(attempt.data);
+    const sessionId = str(attemptData.sessionId);
+    const turnId = str(attemptData.turnId) || str(attemptData.studyTurnId);
+    if ((sessionId && scope.sessionIds.has(sessionId)) ||
+        [attempt.id, sessionId, turnId].some(id => id && (scope.turnIds.has(id) || snap.feedbackByTurnId.get(id)?.isCrisis))) continue;
+    const paperId = str(attemptData.paperId);
+    const paper = paperId ? snap.factsById.get(paperId) : undefined;
+    if (paperId && ULID_RE.test(paperId) && !paper) continue;
+    const materialId = str(rec(paper?.data).materialId) || str(rec(attemptData.paper).materialId);
+    if (materialId && ULID_RE.test(materialId) && !snap.factsById.has(materialId)) continue;
+    const questionRows = [...arr(rec(paper?.data).questions), ...arr(rec(attemptData.paper).questions)];
+    const sourceQuestionIds = [...new Set(questionRows.map(rec).filter(q => str(q.id) === itemId).map(q => str(rec(q.sourceQuestionRef).id)).filter(Boolean))];
+    if (sourceQuestionIds.length > 0 && !sourceQuestionIds.every(srcId => isSnapQuestionAuthorized(snap, srcId, checkQuestions))) continue;
     if (assessment.projectedCriteria?.some(c => c.kc_links.length > 0)) {
       for (const c of assessment.projectedCriteria) {
         if ((c.outcome !== 'incorrect' && c.outcome !== 'partial') || !c.error_stage) continue;
@@ -1164,14 +1203,7 @@ function errorStageWeakConcepts(snap: FlowGraphSnapshot | undefined): ReadonlyMa
     }
     const stage = assessment.errorStage ? str(assessment.errorStage) : '';
     if (!stage) continue;
-    const attemptData = rec(attempt.data);
-    const paper = snap.factsById.get(str(attemptData.paperId));
-    const questionRows = [...arr(rec(paper?.data).questions), ...arr(rec(attemptData.paper).questions)];
-    for (const rawQ of questionRows) {
-      const q = rec(rawQ);
-      if (str(q.id) !== itemId) continue;
-      const sourceQuestionId = str(rec(q.sourceQuestionRef).id);
-      if (!sourceQuestionId) continue;
+    for (const sourceQuestionId of sourceQuestionIds) {
       for (const conceptId of conceptsByQuestion.get(sourceQuestionId) ?? []) add(stage, conceptId);
     }
   }
