@@ -22,7 +22,9 @@
     "./exam-pacing-and-reentry": "./exam-pacing-and-reentry.ts",
     "./facts/exam-pacing-and-reentry": "./exam-pacing-and-reentry.ts",
     "./asymmetric-recipe": "./asymmetric-recipe.ts",
-    "./facts/asymmetric-recipe": "./asymmetric-recipe.ts"
+    "./facts/asymmetric-recipe": "./asymmetric-recipe.ts",
+    "./first-step-and-blind-diff": "./first-step-and-blind-diff.ts",
+    "./facts/first-step-and-blind-diff": "./first-step-and-blind-diff.ts"
   },
   "dependencies": {
     "@mangekyo/kernel": "workspace:*"
