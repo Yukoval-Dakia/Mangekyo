@@ -128,6 +128,30 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
     expect(beliefOf(rZero, 'Z').state).toBe('unknown');
     expect(beliefOf(rPermDup, 'D1')).toEqual(beliefOf(rSingle, 'D1'));
 
+    const evHint = mkEv('hl-dup', ['H1'], { help_level: 'hinted' });
+    const evInd = mkEv('hl-dup', ['H1'], { help_level: 'independent' });
+    const [hlFwd, hlRev, repSplit] = await Promise.all([
+      host.derive(cognitionV4Method, mkSlice({ events: [evHint, evInd] })),
+      host.derive(cognitionV4Method, mkSlice({ events: [evInd, evHint] })),
+      deriveV4(host, mkSlice({
+        events: [
+          mkEv('rep-dup', ['R1'], { representation: 'text' }),
+          mkEv('rep-dup', ['R1'], { representation: 'symbolic' }),
+        ],
+      })),
+    ]);
+    expect(hlFwd.kind).toBe('failed');
+    expect(hlRev.kind).toBe('failed');
+    expect(repSplit.state_vector.filter(r => r.concept_id === 'R1' && r.state === 'known')).toHaveLength(2);
+
+    const chainEvents = Array.from({ length: 16 }, (_, i) => mkEv(`ch-${i}`, [`CH${i}`, `CH${i + 1}`], {
+      outcome: 'incorrect',
+      criteria: [mkCrit(`cc-${i}`, [`CH${i}`, `CH${i + 1}`], { earned: 0, maximum: 1, outcome: 'incorrect' })],
+    }));
+    const s2Chain = await deriveV4(host, mkSlice({ events: chainEvents }));
+    expect(s2Chain.beliefs_v2.filter(b => b.state === 'observed')).toHaveLength(0);
+    expect(s2Chain.state_vector.filter(r => r.state === 'known')).toHaveLength(0);
+
     const s4 = await deriveV4(host, mkSlice({ events: [mkEv('um', ['M1', 'M2', 'M3'], { outcome: 'incorrect', attribution_status: 'question_fallback' })] }));
     for (const kc of ['M1', 'M2', 'M3']) expect(beliefOf(s4, kc).state).toBe('prior_belief');
     expect(s4.state).toBe('unknown');

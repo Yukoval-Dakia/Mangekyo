@@ -507,9 +507,9 @@ def _extract_observations(slice_data, now_days, default_irt, ts_cache):
                     anomalies_by_stage[error_stage].add(ev_ref)
                     for kc, _ in norm_links:
                         high_conf_errors_by_kc[kc].add(ev_ref)
-                identity = (source_key, cid, norm_links, help_level)
+                identity = (source_key, cid, norm_links, axes, novelty)
                 sig = (at_days, y, float(score_norm) if score_norm is not None else None,
-                       fire_eligible_score, outcome, novelty, axes, error_stage, item_model, interaction)
+                       fire_eligible_score, outcome, help_level, error_stage, item_model, interaction)
                 if identity in seen_identities:
                     if seen_identities[identity] != sig:
                         raise ValueError("conflicting observations of one source in one dimension")
@@ -563,9 +563,9 @@ def _extract_observations(slice_data, now_days, default_irt, ts_cache):
             y = 1.0 if outcome == "correct" else (0.5 if outcome == "partial" else 0.0)
         if len(concepts) == 1 and event.get("attribution_status") != "unknown":
             kc = concepts[0]
-            identity = (source_key, "single_kc_fallback", ((kc, 1.0),), help_level)
+            identity = (source_key, "single_kc_fallback", ((kc, 1.0),), axes, novelty)
             sig = (at_days, y, float(score_norm) if score_norm is not None else None,
-                   outcome, novelty, axes, error_stage, item_model, "conjunctive")
+                   outcome, help_level, error_stage, item_model, "conjunctive")
             if identity in seen_identities:
                 if seen_identities[identity] != sig:
                     raise ValueError("conflicting observations of one source in one dimension")
@@ -606,7 +606,10 @@ def _extract_observations(slice_data, now_days, default_irt, ts_cache):
                 "is_independent": is_independent,
             })
 
-    independent_obs.sort(key=lambda o: (o["at_days"], o["source_key"], o["criterion_id"]))
+    independent_obs.sort(key=lambda o: (
+        o["at_days"], o["source_key"], o["criterion_id"],
+        tuple(a or "" for a in o["axes"]), o["novelty"],
+    ))
     return {
         "independent_obs": independent_obs,
         "assisted_by_kc": assisted_by_kc,
@@ -1403,12 +1406,11 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
                     cov_ref = f"cov:{obs['criterion_id']}:min={min(pairs):.4f}"
 
         is_unlocalized = (
-            not is_truncated
-            and len(unisolated_members) >= 2
+            len(unisolated_members) >= 2
             and max_resp < 0.55
             and obs["y"] < 0.5
         )
-        diag_status = "truncated" if is_truncated else ("unlocalized" if is_unlocalized else "localized")
+        diag_status = "unlocalized" if is_unlocalized else ("truncated" if is_truncated else "localized")
         diag_entry = {"kc_ids": kc_ids_sorted, "status": diag_status}
         if cov_ref is not None:
             diag_entry["covariance_ref"] = cov_ref
