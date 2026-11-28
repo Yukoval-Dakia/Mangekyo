@@ -3,6 +3,7 @@ import {
   eventAttributedKcIds, eventHasScoredKcOutcome, eventIsOmitted, eventRefCandidates, parseEventRefKey,
   type SliceOmission,
 } from './evidence-refs.ts';
+import { adaptV1SliceToV2 } from './evidence-slice-v2.ts';
 
 export const forecastType = 'predict.forecast';
 export const reconciliationType = 'predict.reconciliation';
@@ -414,7 +415,13 @@ export async function evaluateFrozenRetention(method: RetentionMethod | PythonRe
   if (scheduledAt && !(Date.parse(scheduledAt) >= Date.parse(slice.as_of_at)))
     throw new Error('Retention projection predates the frozen forecast cutoff');
   const projected = scheduledAt ? { ...slice, as_of_at: scheduledAt } : slice;
-  const result = await derive(projected, version);
+  const wireSlice = version === 'cognition@4' && (projected as { schema_version?: string }).schema_version !== 'v2'
+    ? {
+        ...adaptV1SliceToV2(projected, { purpose: ['cognition'], recipient_id: 'retention-shadow', inputs: [] }),
+        ...((projected as { concept_graph?: unknown }).concept_graph ? { concept_graph: (projected as { concept_graph?: unknown }).concept_graph } : {}),
+      }
+    : projected;
+  const result = await derive(wireSlice as ReturnType<typeof retentionSlice>, version);
   if (result.method_version !== version) throw new Error('Retention worker returned a different method');
   return freezeCognition(input, result);
 }

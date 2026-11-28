@@ -398,5 +398,18 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
     await deriveV4(host, heavySlice);
     const bench = async () => { const t0 = performance.now(); await deriveV4(host, heavySlice); return performance.now() - t0; };
     expect(Math.min(await bench(), await bench(), await bench())).toBeLessThan(100);
+
+    let seenSchemaVersion: string | undefined;
+    const liftedForecast = await evaluateFrozenRetention(readPythonRetentionMethod('cognition@4')!, {
+      target: { activity: 'frozen-workbook-item', paper: { id: fid('p-v2'), rev: rev(1) }, itemId: 'it-1', condition: 'same-item', gradingVersion: 'v1', dimensions: { kcId: 'kc-lift' } },
+      observedThrough: tick('10'),
+      window: { requestedAt: atDay(2), through: atDay(5) },
+      observations: [{ submission: { id: fid('sub-1'), rev: rev(1) }, submittedAt: atDay(0), admittedAt: tick('5'), result: 'correct', novelty: 'same-item', dimensions: { kcId: 'kc-lift' }, exposure: { kind: 'independent' } }],
+    }, async (slice) => {
+      seenSchemaVersion = (slice as { schema_version?: string }).schema_version;
+      return deriveV4(host, slice as WireSlice);
+    });
+    expect(seenSchemaVersion).toBe('v2');
+    expect(liftedForecast.estimate.kind).toBe('probabilistic');
   });
 });

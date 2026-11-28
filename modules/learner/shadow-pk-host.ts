@@ -14,7 +14,40 @@ export type ShadowComparisonGet = (key: string) => Promise<{
   readonly state: string; readonly value?: unknown;
 }>;
 
-const insufficient = (): ShadowCalibrationPkReport => evaluateShadowCalibrationPkFromCases([]);
+export type ShadowCalibrationPkHostReport = ShadowCalibrationPkReport & {
+  readonly shadowMethod: string | null;
+  readonly recordedMethod: string | null;
+  readonly hardGatesAudited: boolean;
+};
+
+const insufficient = (): ShadowCalibrationPkHostReport => ({
+  ...evaluateShadowCalibrationPkFromCases([]),
+  shadowMethod: null,
+  recordedMethod: null,
+  hardGatesAudited: false,
+});
+
+function formatMethodRef(raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const { id, version } = raw as { id?: unknown; version?: unknown };
+  return typeof id === 'string' && id.trim() && typeof version === 'string' && version.trim()
+    ? `${id.trim()}@${version.trim()}`
+    : null;
+}
+
+function readExplicitHardGates(raw: unknown) {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const g = raw as Record<string, unknown>;
+  const ok = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  if (ok(g.tristateMislabelCount) && ok(g.assistedContaminationCount) && ok(g.f37DriftCount)) {
+    return {
+      tristateMislabelCount: g.tristateMislabelCount,
+      assistedContaminationCount: g.assistedContaminationCount,
+      f37DriftCount: g.f37DriftCount,
+    };
+  }
+  return undefined;
+}
 
 /** List newest satisfied shadow comparison keys so pending/failed rows cannot starve older valid runs. */
 export async function listSatisfiedShadowComparisonKeys(
@@ -32,13 +65,25 @@ export async function listSatisfiedShadowComparisonKeys(
 /** Evaluate the newest still-valid shadow comparison without holding an outer DB transaction open. */
 export async function readShadowCalibrationPkFromKeys(
   keys: readonly string[], readComparison: ShadowComparisonGet,
-): Promise<ShadowCalibrationPkReport> {
+): Promise<ShadowCalibrationPkHostReport> {
   for (const key of keys) {
     let comparison;
     try { comparison = await readComparison(key); }
     catch { continue; }
     if (comparison?.state !== 'complete' || comparison.value === undefined || comparison.value === null) continue;
-    try { return evaluateShadowCalibrationPk(comparison.value as RetentionReplaySummary); }
+    try {
+      const value = comparison.value as RetentionReplaySummary & {
+        readonly method?: unknown;
+        readonly cases?: readonly { readonly recorded?: { readonly method?: unknown } }[];
+        readonly hardGates?: unknown;
+      };
+      const explicitGates = readExplicitHardGates(value.hardGates);
+      const report = evaluateShadowCalibrationPk(value, undefined, explicitGates);
+      const shadowMethod = formatMethodRef(value.method);
+      const recordedMethod = formatMethodRef(value.cases?.[0]?.recorded?.method);
+      const hardGatesAudited = explicitGates !== undefined && report.shadow.eligible > 0;
+      return { ...report, shadowMethod, recordedMethod, hardGatesAudited };
+    }
     catch { continue; }
   }
   return insufficient();
