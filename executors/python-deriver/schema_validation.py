@@ -540,9 +540,232 @@ def _valid_cognition_v4_semantics(value):
     return True
 
 
-def is_cognition_result(value):
-    if not _matches(DEFINITIONS["output"], value):
+_METHOD_VERSIONS = frozenset(("cognition@1", "cognition@2", "cognition@3", "cognition@4", "dimensioned-retention@1"))
+_OUTPUT_KEYS = frozenset(("method_version", "state", "state_vector", "r_now", "crossing_at", "uncertainty", "ranked_candidates", "anomalies", "artifacts", "beliefs_v2", "prior_bundle"))
+_KNOWN_DIM_KEYS = frozenset(("concept_id", "representation", "context", "method", "item_novelty", "state", "uncertainty", "evidence_refs", "mastery_prob", "r_now", "stability_days", "difficulty", "effective_evidence", "interval_days", "last_at", "crossing_at"))
+_UNKNOWN_DIM_KEYS = frozenset(("concept_id", "representation", "context", "method", "item_novelty", "state", "uncertainty", "evidence_refs"))
+_OBS_BELIEF_KEYS = frozenset(("kc_id", "kli_profile", "state", "probability", "interval", "stability_days", "r_now", "evidence_refs", "attribution", "joint_diagnostics", "frontier", "parameter_fit", "env_policy"))
+_PRIOR_BELIEF_KEYS = frozenset(("kc_id", "kli_profile", "state", "probability", "interval", "basis_refs", "prior_reason", "joint_diagnostics", "frontier", "parameter_fit", "env_policy"))
+_UNK_BELIEF_KEYS = frozenset(("kc_id", "kli_profile", "state", "reason", "needed", "joint_diagnostics", "frontier", "parameter_fit", "env_policy"))
+_PRIOR_BUNDLE_KEYS = frozenset(("version", "status", "content_hash", "fallback_reason"))
+_PRIOR_BUNDLE_STATUS = frozenset(("verified_file", "builtin_safe", "fallback_builtin_safe"))
+_PRIOR_REASON = frozenset(("graph", "hierarchy", "fire"))
+_DIAG_STATUS = frozenset(("localized", "unlocalized", "truncated"))
+_FIT_STATUS = frozenset(("prior_locked", "regularized_map", "individualized_map", "unknown"))
+_LOCAL_SCALE = frozenset(("collapsed", "expanded", "blank"))
+_MICRO_RESP = frozenset(("silent", "hint", "counterexample", "fast_lane"))
+_ARTIFACT_RE = re.compile(r"^@calc_.+\Z")
+
+
+def _is_ev_refs(v):
+    if not isinstance(v, list):
         return False
-    if value.get("method_version") == "cognition@4":
+    for r in v:
+        if not (isinstance(r, dict) and len(r) == 2 and "ref" in r and "rev" in r
+                and _is_text(r["ref"]) and _is_rev(r["rev"])):
+            return False
+    return True
+
+
+def _is_uncertainty(v):
+    if not isinstance(v, dict):
+        return False
+    kind = v.get("kind")
+    if kind == "interval":
+        return len(v) == 3 and "low" in v and "high" in v and _is_prob(v["low"]) and _is_prob(v["high"])
+    if kind == "unknown":
+        return len(v) == 3 and "reason" in v and "needed" in v and _is_text(v["reason"]) and _is_text(v["needed"])
+    return False
+
+
+def _is_dim(v):
+    return v is None or _is_text(v)
+
+
+def _is_belief_common(b):
+    if "joint_diagnostics" in b:
+        ds = b["joint_diagnostics"]
+        if not isinstance(ds, list):
+            return False
+        for d in ds:
+            if not isinstance(d, dict) or not ("kc_ids" in d and "status" in d):
+                return False
+            for k in d:
+                if k not in ("kc_ids", "status", "covariance_ref"):
+                    return False
+            if not (_is_refs(d["kc_ids"]) and d["status"] in _DIAG_STATUS):
+                return False
+            if "covariance_ref" in d and not _is_text(d["covariance_ref"]):
+                return False
+    if "frontier" in b:
+        fr = b["frontier"]
+        if not isinstance(fr, list):
+            return False
+        for f in fr:
+            if not (isinstance(f, dict) and len(f) == 2 and "kc_id" in f and "score" in f
+                    and _is_text(f["kc_id"]) and _is_prob(f["score"])):
+                return False
+    if "parameter_fit" in b:
+        pf = b["parameter_fit"]
+        if not (isinstance(pf, dict) and len(pf) == 4 and "fit_status" in pf and "effective_evidence" in pf
+                and "parameter_bounds" in pf and "regularization_strength" in pf
+                and pf["fit_status"] in _FIT_STATUS and _is_nonneg(pf["effective_evidence"])
+                and _valid_parameter_bounds(pf["parameter_bounds"]) and _is_nonneg(pf["regularization_strength"])):
+            return False
+    if "env_policy" in b:
+        ep = b["env_policy"]
+        if not isinstance(ep, dict) or not ("knowledge_form" in ep and "local_scale" in ep and "micro_response" in ep):
+            return False
+        for k in ep:
+            if k not in ("knowledge_form", "local_scale", "micro_response", "etude"):
+                return False
+        if not (_is_text(ep["knowledge_form"]) and ep["local_scale"] in _LOCAL_SCALE and ep["micro_response"] in _MICRO_RESP):
+            return False
+        if "etude" in ep:
+            et = ep["etude"]
+            if not (isinstance(et, dict) and len(et) == 2 and "criterion_id" in et and "seconds" in et
+                    and _is_text(et["criterion_id"]) and _is_num(et["seconds"]) and et["seconds"] > 0):
+                return False
+    return True
+
+
+def is_cognition_result(value):
+    if not isinstance(value, dict):
+        return False
+    for k in value:
+        if k not in _OUTPUT_KEYS:
+            return False
+    if not ("method_version" in value and "state" in value and "state_vector" in value
+            and "uncertainty" in value and "ranked_candidates" in value and "anomalies" in value):
+        return False
+    mv = value["method_version"]
+    st = value["state"]
+    if mv not in _METHOD_VERSIONS or st not in ("known", "unknown"):
+        return False
+    if not _is_uncertainty(value["uncertainty"]):
+        return False
+    if "r_now" in value and not _is_prob(value["r_now"]):
+        return False
+    if "crossing_at" in value and not _is_utc_timestamp(value["crossing_at"]):
+        return False
+    if "artifacts" in value:
+        arts = value["artifacts"]
+        if not isinstance(arts, list) or not all(isinstance(a, str) and _ARTIFACT_RE.match(a) is not None for a in arts):
+            return False
+    sv = value["state_vector"]
+    if not isinstance(sv, list):
+        return False
+    ts_cache = {}
+    for row in sv:
+        if not isinstance(row, dict):
+            return False
+        rst = row.get("state")
+        if rst == "known":
+            for k in row:
+                if k not in _KNOWN_DIM_KEYS:
+                    return False
+            if not ("concept_id" in row and "representation" in row and "context" in row and "method" in row
+                    and "item_novelty" in row and "uncertainty" in row and "evidence_refs" in row
+                    and "mastery_prob" in row and "r_now" in row and "stability_days" in row
+                    and "difficulty" in row and "effective_evidence" in row and "interval_days" in row and "last_at" in row):
+                return False
+            unc = row["uncertainty"]
+            if not (isinstance(unc, dict) and unc.get("kind") == "interval" and len(unc) == 3
+                    and _is_prob(unc.get("low")) and _is_prob(unc.get("high"))):
+                return False
+            lat = row["last_at"]
+            ok_lat = ts_cache.get(lat)
+            if ok_lat is None:
+                ok_lat = _is_utc_timestamp(lat)
+                ts_cache[lat] = ok_lat
+            if not (_is_text(row["concept_id"]) and _is_dim(row["representation"]) and _is_dim(row["context"])
+                    and _is_dim(row["method"]) and row["item_novelty"] in _NOVELTY and _is_ev_refs(row["evidence_refs"])
+                    and _is_prob(row["mastery_prob"]) and _is_prob(row["r_now"]) and _is_num(row["stability_days"])
+                    and row["stability_days"] > 0 and _is_prob(row["difficulty"]) and _is_nonneg(row["effective_evidence"])
+                    and isinstance(row["interval_days"], list) and all(_is_nonneg(d) for d in row["interval_days"]) and ok_lat):
+                return False
+            if "crossing_at" in row and not _is_utc_timestamp(row["crossing_at"]):
+                return False
+        elif rst == "unknown":
+            if len(row) != 8:
+                return False
+            for k in row:
+                if k not in _UNKNOWN_DIM_KEYS:
+                    return False
+            unc = row["uncertainty"]
+            if not (isinstance(unc, dict) and unc.get("kind") == "unknown" and len(unc) == 3
+                    and _is_text(unc.get("reason")) and _is_text(unc.get("needed"))):
+                return False
+            if not (_is_text(row["concept_id"]) and _is_dim(row["representation"]) and _is_dim(row["context"])
+                    and _is_dim(row["method"]) and row["item_novelty"] in _NOVELTY and _is_ev_refs(row["evidence_refs"])):
+                return False
+        else:
+            return False
+    for cand in value["ranked_candidates"]:
+        if not _matches(DEFINITIONS["rankedCandidate"], cand):
+            return False
+    for anom in value["anomalies"]:
+        if not _matches(DEFINITIONS["anomaly"], anom):
+            return False
+    if "prior_bundle" in value:
+        pb = value["prior_bundle"]
+        if not isinstance(pb, dict) or not ("version" in pb and "status" in pb):
+            return False
+        for k in pb:
+            if k not in _PRIOR_BUNDLE_KEYS:
+                return False
+        if not (_is_text(pb["version"]) and pb["status"] in _PRIOR_BUNDLE_STATUS):
+            return False
+        if "content_hash" in pb and not _is_text(pb["content_hash"]):
+            return False
+        if "fallback_reason" in pb and not _is_text(pb["fallback_reason"]):
+            return False
+    if "beliefs_v2" in value:
+        beliefs = value["beliefs_v2"]
+        if not isinstance(beliefs, list):
+            return False
+        for b in beliefs:
+            if not isinstance(b, dict):
+                return False
+            bst = b.get("state")
+            if not (_is_text(b.get("kc_id")) and b.get("kli_profile") in _KLI_PROFILES and _is_belief_common(b)):
+                return False
+            if bst == "observed":
+                for k in b:
+                    if k not in _OBS_BELIEF_KEYS:
+                        return False
+                if not ("probability" in b and "interval" in b and "stability_days" in b and "r_now" in b
+                        and "evidence_refs" in b and "attribution" in b):
+                    return False
+                iv = b["interval"]
+                if not (_is_prob(b["probability"]) and isinstance(iv, list) and len(iv) == 2
+                        and _is_prob(iv[0]) and _is_prob(iv[1]) and _is_num(b["stability_days"])
+                        and b["stability_days"] > 0 and _is_prob(b["r_now"])
+                        and isinstance(b["evidence_refs"], list) and all(_is_fact_ref(r) for r in b["evidence_refs"])
+                        and isinstance(b["attribution"], list) and all(
+                            isinstance(a, dict) and len(a) == 2 and "criterion_id" in a and "responsibility" in a
+                            and _is_text(a["criterion_id"]) and _is_prob(a["responsibility"])
+                            for a in b["attribution"])):
+                    return False
+            elif bst == "prior_belief":
+                for k in b:
+                    if k not in _PRIOR_BELIEF_KEYS:
+                        return False
+                if not ("probability" in b and "interval" in b and "basis_refs" in b and "prior_reason" in b):
+                    return False
+                iv = b["interval"]
+                if not (_is_prob(b["probability"]) and isinstance(iv, list) and len(iv) == 2
+                        and _is_prob(iv[0]) and _is_prob(iv[1]) and b["prior_reason"] in _PRIOR_REASON
+                        and isinstance(b["basis_refs"], list) and all(_is_fact_ref(r) for r in b["basis_refs"])):
+                    return False
+            elif bst == "unknown":
+                for k in b:
+                    if k not in _UNK_BELIEF_KEYS:
+                        return False
+                if not ("reason" in b and "needed" in b and _is_text(b["reason"]) and _is_refs(b["needed"])):
+                    return False
+            else:
+                return False
+    if mv == "cognition@4":
         return _valid_cognition_v4_semantics(value)
     return True

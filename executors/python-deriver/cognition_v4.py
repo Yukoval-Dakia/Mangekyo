@@ -606,9 +606,13 @@ def _fit_empirical_bayes_params(valid_obs, kli_by_kc, kli_profiles):
     alpha_s = ALPHA_SPACE
     delta_slip = 0.0
     reg_slip = reg_strength * 25.0
+    is_indiv = fit_status == "individualized_map"
+    kc_records = None
+    item_records = None
 
     # Analytic gradient + diagonal damped Newton over (log_kappa, alpha_space, delta_slip).
-    for _ in range(5):
+    max_iters = 4
+    for it in range(max_iters):
         exp_lk = exp(log_k)
         stab = [BASE_STABILITY_DAYS] * n_kcs
         last_t = [-1e18] * n_kcs
@@ -621,14 +625,19 @@ def _fit_empirical_bayes_params(valid_obs, kli_by_kc, kli_profiles):
         ha = reg_strength
         gs = -reg_slip * delta_slip
         hs = reg_slip
+        collect = is_indiv and it == max_iters - 1
+        if collect:
+            kc_records = [[] for _ in range(n_kcs)]
+            item_records = defaultdict(list)
 
-        for at_d, y, w_nov, a, b, g, s, _, links_i in packed:
+        for at_d, y, w_nov, a, b, g, s, item_key, links_i in packed:
             s_eff = _effective_slip(g, s, delta_slip)
             one_m_gs = 1.0 - g - s_eff
             log_q = 0.0
             sum_dq_lk = 0.0
             sum_dq_al = 0.0
             r_pres = []
+            single_link = len(links_i) == 1
             for ci, w in links_i:
                 prev = last_t[ci]
                 sc = stab[ci]
@@ -647,9 +656,13 @@ def _fit_empirical_bayes_params(valid_obs, kli_by_kc, kli_profiles):
                     r_pre = (1.0 + u) ** (-kc_gamma[ci])
                     u_ratio = u / (1.0 + u)
                 r_pres.append(r_pre)
-                th_eff = theta[ci] + kc_psi[ci] * log(r_pre if r_pre > EPS else EPS)
+                th_c = theta[ci]
+                th_eff = th_c + kc_psi[ci] * log(r_pre if r_pre > EPS else EPS)
                 q_c = _sigmoid(a * (th_eff - b))
                 log_q += w * log(q_c if q_c > EPS else EPS)
+                if collect and single_link:
+                    kc_records[ci].append((dt, sc, th_c, y, w_nov, a, b, g, s_eff))
+                    item_records[item_key].append((th_eff, y, w_nov, a, b, g, s_eff))
                 if u_ratio > 0.0:
                     sens = w * a * (1.0 - q_c) * kc_psi[ci] * kc_gamma[ci] * u_ratio
                     sum_dq_lk += sens
@@ -692,57 +705,48 @@ def _fit_empirical_bayes_params(valid_obs, kli_by_kc, kli_profiles):
         log_k = _clamp(log_k + dk, -0.7, 0.7)
         alpha_s = _clamp(alpha_s + da, 0.2, 1.2)
         delta_slip = _clamp(delta_slip + ds, -0.04, 0.25)
-        if abs(dk) < 1e-3 and abs(da) < 1e-3 and abs(ds) < 1e-3:
+        if abs(dk) < 2e-3 and abs(da) < 2e-3 and abs(ds) < 2e-3 and (not is_indiv or collect):
             break
 
     per_kc_log_s = {}
     per_item_delta_b = {}
-    if fit_status == "individualized_map":
-        # Collect forward trajectories at converged global params for O(N) per-KC & per-item Newton MAP.
+    if is_indiv:
         exp_lk = exp(log_k)
-        stab = [BASE_STABILITY_DAYS] * n_kcs
-        last_t = [-1e18] * n_kcs
-        theta = list(kc_mu)
-        counts = [0.0] * n_kcs
-        kc_records = [[] for _ in range(n_kcs)]
-        item_records = defaultdict(list)
-
-        for at_d, y, w_nov, a, b, g, s, item_key, links_i in packed:
-            s_eff = _effective_slip(g, s, delta_slip)
-            one_m_gs = 1.0 - g - s_eff
-            log_q = 0.0
-            r_pres = []
-            for ci, w in links_i:
-                prev = last_t[ci]
-                sc = stab[ci]
-                if prev < -1e17:
-                    dt = 0.0
-                    r_pre = 1.0
-                else:
-                    dt = at_d - prev
-                    if dt < 0.0:
-                        dt = 0.0
-                    r_pre = _base_retention(dt, sc, kc_kappa[ci] * exp_lk, kc_gamma[ci])
-                r_pres.append(r_pre)
-                th_c = theta[ci]
-                th_eff = th_c + kc_psi[ci] * log(r_pre if r_pre > EPS else EPS)
-                q_c = _sigmoid(a * (th_eff - b))
-                log_q += w * log(q_c if q_c > EPS else EPS)
-                if len(links_i) == 1:
-                    kc_records[ci].append((dt, sc, th_c, y, w_nov, a, b, g, s_eff))
-                    item_records[item_key].append((th_eff, y, w_nov, a, b, g, s_eff))
-            q = exp(log_q)
-            p = _clamp(g + one_m_gs * q, EPS, 1.0 - EPS)
-            for idx_pos, (ci, w) in enumerate(links_i):
-                r_pre = r_pres[idx_pos]
-                if y >= 0.5:
-                    stab[ci] = min(MAX_STABILITY_DAYS, stab[ci] * (1.0 + alpha_s * (1.0 - r_pre) * w_nov * y * w))
-                else:
-                    stab[ci] = max(MIN_STABILITY_DAYS, stab[ci] * (1.0 - 0.30 * (1.0 - y) * w))
-                last_t[ci] = at_d
-                counts[ci] += w * w_nov
-                lr = 0.45 / (1.0 + 0.25 * counts[ci])
-                theta[ci] = _clamp(theta[ci] + lr * w * (y - p), -6.0, 6.0)
+        if kc_records is None:
+            kc_records = [[] for _ in range(n_kcs)]
+            item_records = defaultdict(list)
+            stab = [BASE_STABILITY_DAYS] * n_kcs
+            last_t = [-1e18] * n_kcs
+            theta = list(kc_mu)
+            counts = [0.0] * n_kcs
+            for at_d, y, w_nov, a, b, g, s, item_key, links_i in packed:
+                s_eff = _effective_slip(g, s, delta_slip)
+                one_m_gs = 1.0 - g - s_eff
+                log_q = 0.0
+                r_pres = []
+                for ci, w in links_i:
+                    prev = last_t[ci]
+                    sc = stab[ci]
+                    dt = 0.0 if prev < -1e17 else (0.0 if at_d < prev else at_d - prev)
+                    r_pre = 1.0 if dt <= 0.0 else _base_retention(dt, sc, kc_kappa[ci] * exp_lk, kc_gamma[ci])
+                    r_pres.append(r_pre)
+                    th_c = theta[ci]
+                    th_eff = th_c + kc_psi[ci] * log(r_pre if r_pre > EPS else EPS)
+                    q_c = _sigmoid(a * (th_eff - b))
+                    log_q += w * log(q_c if q_c > EPS else EPS)
+                    if len(links_i) == 1:
+                        kc_records[ci].append((dt, sc, th_c, y, w_nov, a, b, g, s_eff))
+                        item_records[item_key].append((th_eff, y, w_nov, a, b, g, s_eff))
+                p = _clamp(g + one_m_gs * exp(log_q), EPS, 1.0 - EPS)
+                for idx_pos, (ci, w) in enumerate(links_i):
+                    r_pre = r_pres[idx_pos]
+                    if y >= 0.5:
+                        stab[ci] = min(MAX_STABILITY_DAYS, stab[ci] * (1.0 + alpha_s * (1.0 - r_pre) * w_nov * y * w))
+                    else:
+                        stab[ci] = max(MIN_STABILITY_DAYS, stab[ci] * (1.0 - 0.30 * (1.0 - y) * w))
+                    last_t[ci] = at_d
+                    counts[ci] += w * w_nov
+                    theta[ci] = _clamp(theta[ci] + (0.45 / (1.0 + 0.25 * counts[ci])) * w * (y - p), -6.0, 6.0)
 
         # Regularized 1D Newton MAP for high-frequency KC stability offsets delta_log_s_kc in [-0.8, 0.8].
         for ci, recs in enumerate(kc_records):
@@ -752,7 +756,7 @@ def _fit_empirical_bayes_params(valid_obs, kli_by_kc, kli_profiles):
             k_base = kc_kappa[ci] * exp_lk
             gam = kc_gamma[ci]
             psi = kc_psi[ci]
-            for _ in range(4):
+            for _ in range(3):
                 exp_d = exp(d_ls)
                 grad = -reg_strength * d_ls
                 hess = reg_strength
@@ -771,7 +775,7 @@ def _fit_empirical_bayes_params(valid_obs, kli_by_kc, kli_profiles):
                     hess += inv_v * dp * dp
                 step = _clamp(grad / hess, -0.4, 0.4)
                 d_ls = _clamp(d_ls + step, -0.8, 0.8)
-                if abs(step) < 1e-3:
+                if abs(step) < 2e-3:
                     break
             per_kc_log_s[kc_list[ci]] = d_ls
 
@@ -780,7 +784,7 @@ def _fit_empirical_bayes_params(valid_obs, kli_by_kc, kli_profiles):
             if len(recs) < 3:
                 continue
             d_b = 0.0
-            for _ in range(4):
+            for _ in range(3):
                 grad = -reg_strength * d_b
                 hess = reg_strength
                 for th_eff, y, w_nov, a, b, g, s_eff in recs:
@@ -792,7 +796,7 @@ def _fit_empirical_bayes_params(valid_obs, kli_by_kc, kli_profiles):
                     hess += inv_v * dp * dp
                 step = _clamp(grad / hess, -0.6, 0.6)
                 d_b = _clamp(d_b + step, -1.5, 1.5)
-                if abs(step) < 1e-3:
+                if abs(step) < 2e-3:
                     break
             per_item_delta_b[item_key] = d_b
 
