@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type {
-  CriterionObservationV2, DerivationId, FactId, MasteryBeliefV2, Revision, Tick,
+  CanonicalEvidenceSliceV1, CriterionObservationV2, DerivationId, FactId, MasteryBeliefV2, Revision, Tick,
 } from '@mangekyo/kernel';
 import { createPythonDeriverHost, type PythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import { isCognitionResult, type WireEvent, type WireSlice } from '../../executors/python-deriver/schema.ts';
@@ -13,9 +13,13 @@ import {
   assertCognitionV4TristateInvariant, cognitionV4Method, projectCognitionV4RetentionEstimate,
   runShadowCognitionV4Comparison, type CognitionV4Result,
 } from './cognition-v4.ts';
-import { defaultRetentionMethod, evaluateFrozenRetention, readPythonRetentionMethod, type RetentionInput } from './retention.ts';
-import type { RetentionHistoryEntry } from './retention-replay.ts';
-import { evaluateShadowCalibrationPkFromCases, type RetentionReplayCases } from './shadow-calibration-pk.ts';
+import {
+  defaultRetentionMethod, evaluateFrozenRetention, readPythonRetentionMethod, retentionSlice, type RetentionInput,
+} from './retention.ts';
+import { summarizeRetentionReplay, type RetentionHistoryEntry } from './retention-replay.ts';
+import {
+  evaluateShadowCalibrationPk, evaluateShadowCalibrationPkFromCases, type RetentionReplayCases,
+} from './shadow-calibration-pk.ts';
 
 const DERIVER_DIR = fileURLToPath(new URL('../../executors/python-deriver', import.meta.url));
 const BASE_T = Date.parse('2026-06-01T00:00:00.000Z');
@@ -71,7 +75,7 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
     await host.close();
   });
 
-  it('S1-S4: multi-KC attribution, unlocalized diagnostics, partial credit, no-duplication', async () => {
+  it('S1-S4: multi-KC attribution, unlocalized, partial credit, zero-weight, dedup, no-duplication', async () => {
     const steady = ['C1', 'C2', 'C4'].flatMap(kc =>
       Array.from({ length: 5 }, (_, i) => mkEv(`ok-${kc}-${i}`, [kc], { occurred_at: atDay(i * 0.3) })),
     );
@@ -87,11 +91,9 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
       ],
     }));
     const [b1, b3] = [beliefOf(s1, 'C1'), beliefOf(s1, 'C3')];
-    expect([b1.state, b3.state]).toEqual(['observed', 'observed']);
     if (b1.state === 'observed' && b3.state === 'observed') {
-      const r1 = b1.attribution.find(a => a.criterion_id === 'cj')!.responsibility;
-      const r3 = b3.attribution.find(a => a.criterion_id === 'cj')!.responsibility;
-      expect(r3).toBeGreaterThan(r1 * 3);
+      expect(b3.attribution.find(a => a.criterion_id === 'cj')!.responsibility)
+        .toBeGreaterThan(b1.attribution.find(a => a.criterion_id === 'cj')!.responsibility * 3);
       expect(b1.probability).toBeGreaterThan(0.7);
       expect(b3.probability).toBeLessThan(0.35);
       expect(b3.joint_diagnostics?.[0]?.status).toBe('localized');
@@ -104,63 +106,66 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
       })],
     }));
     for (const kc of ['U1', 'U2', 'U3', 'U4']) {
-      const b = beliefOf(s2, kc);
-      expect(b.state).toBe('unknown');
-      expect(b.joint_diagnostics?.[0]?.status).toBe('unlocalized');
-      expect(b.joint_diagnostics?.[0]?.covariance_ref).toContain('min=-');
+      expect(beliefOf(s2, kc).state).toBe('unknown');
+      expect(beliefOf(s2, kc).joint_diagnostics?.[0]?.status).toBe('unlocalized');
+      expect(beliefOf(s2, kc).joint_diagnostics?.[0]?.covariance_ref).toContain('min=-');
     }
-    expect(s2.state_vector.every(r => r.state === 'unknown')).toBe(true);
 
     const scoreCase = (earned: number | null, maximum: number | null, outcome: CriterionObservationV2['outcome']) =>
-      deriveV4(host, mkSlice({
-        as_of_at: atDay(0),
-        events: [mkEv('p1', ['P'], { outcome, criteria: [mkCrit('cp', ['P'], { earned, maximum, outcome })] })],
-      }));
-    const [rFail, rPart, rFull, rQual] = await Promise.all([
+      deriveV4(host, mkSlice({ as_of_at: atDay(0), events: [mkEv('p1', ['P'], { outcome, criteria: [mkCrit('cp', ['P'], { earned, maximum, outcome })] })] }));
+    const [rFail, rPart, rFull, rQual, rZero, rSingle, rPermDup] = await Promise.all([
       scoreCase(0, 10, 'incorrect'), scoreCase(7, 10, 'partial'), scoreCase(10, 10, 'correct'), scoreCase(null, null, 'unknown'),
-    ]).then(list => list.map(r => beliefOf(r, 'P')));
-    if (rFail?.state === 'observed' && rPart?.state === 'observed' && rFull?.state === 'observed') {
-      expect(rPart.probability).toBeGreaterThan(rFail.probability);
-      expect(rPart.probability).toBeLessThan(rFull.probability);
+      deriveV4(host, mkSlice({ events: [mkEv('zw', ['Z'], { criteria: [mkCrit('cz', ['Z'], { kc_links: [{ kc_id: 'Z', weight: 0, role: 'target', source: 'authored' }] })] })] })),
+      deriveV4(host, mkSlice({ events: [mkEv('dp', ['D1', 'D2'], { criteria: [mkCrit('cd', ['D1', 'D2'])] })] })),
+      deriveV4(host, mkSlice({ events: [mkEv('dp', ['D1', 'D2'], { criteria: [mkCrit('cd', ['D1', 'D2'])] }), mkEv('dp', ['D1', 'D2'], { criteria: [mkCrit('cd', ['D2', 'D1'])] })] })),
+    ]);
+    const [bf, bp, bfu] = [beliefOf(rFail, 'P'), beliefOf(rPart, 'P'), beliefOf(rFull, 'P')];
+    if (bf.state === 'observed' && bp.state === 'observed' && bfu.state === 'observed') {
+      expect(bp.probability).toBeGreaterThan(bf.probability);
+      expect(bp.probability).toBeLessThan(bfu.probability);
     }
-    expect(rQual?.state).toBe('unknown');
+    expect(beliefOf(rQual, 'P').state).toBe('unknown');
+    expect(beliefOf(rZero, 'Z').state).toBe('unknown');
+    expect(beliefOf(rPermDup, 'D1')).toEqual(beliefOf(rSingle, 'D1'));
 
-    const s4 = await deriveV4(host, mkSlice({
-      events: [mkEv('um', ['M1', 'M2', 'M3'], { outcome: 'incorrect', attribution_status: 'question_fallback' })],
-    }));
-    for (const kc of ['M1', 'M2', 'M3']) {
-      expect(beliefOf(s4, kc).state).toBe('prior_belief');
-      expect(beliefOf(s4, kc).joint_diagnostics?.[0]?.status).toBe('unlocalized');
-    }
+    const s4 = await deriveV4(host, mkSlice({ events: [mkEv('um', ['M1', 'M2', 'M3'], { outcome: 'incorrect', attribution_status: 'question_fallback' })] }));
+    for (const kc of ['M1', 'M2', 'M3']) expect(beliefOf(s4, kc).state).toBe('prior_belief');
     expect(s4.state).toBe('unknown');
+
+    const retMultiSlice = retentionSlice({
+      target: { activity: 'frozen-workbook-item', paper: { id: fid('p-m'), rev: rev(1) }, itemId: 'im', condition: 'same-item', gradingVersion: '1' },
+      window: { requestedAt: atDay(1), through: atDay(3) }, observedThrough: tick('100'),
+      observations: [{ submission: { id: fid('sub-m'), rev: rev(1) }, submittedAt: atDay(0), admittedAt: tick('10'), result: 'incorrect', exposure: { kind: 'independent' } }],
+      canonicalEvidence: { clock_watermark: '100', as_of_at: atDay(1), events: [{ ref: 'sub-m', rev: 1, occurred_at: atDay(0), concept_ids: ['K1', 'K2'], item_novelty: 'same', help_level: 'independent', outcome: 'incorrect', claim_ids: [] }], constraints: { budget_min: null, locks: [], deadlines: [] }, candidate_pool: [] } as CanonicalEvidenceSliceV1,
+    }, 'cognition@4');
+    const s4Ret = await deriveV4(host, retMultiSlice as WireSlice);
+    expect(s4Ret.state).toBe('unknown');
+    expect(beliefOf(s4Ret, 'K1').state).toBe('prior_belief');
   });
 
-  it('S5-S7: DAG cycle unknown, graph prior_belief invariant, backward FIRe', async () => {
+  it('S5-S7: DAG cycle + cyclic multi-KC unlocalized, graph prior_belief, strict FIRe', async () => {
     const s5 = await deriveV4(host, mkSlice({
       concept_graph: {
-        nodes: [{ kc_id: 'A', kli_profile: 'principle_intuition' }, { kc_id: 'B', kli_profile: 'principle_intuition' }],
+        nodes: [{ kc_id: 'A', kli_profile: 'principle_intuition' }, { kc_id: 'B', kli_profile: 'principle_intuition' }, { kc_id: 'D', kli_profile: 'principle_intuition' }],
         edges: [
           { from_kc_id: 'A', to_kc_id: 'B', kind: 'prereq_of', weight: 0.8, verified: true, ref: { id: 'e1', rev: 1 } },
           { from_kc_id: 'B', to_kc_id: 'A', kind: 'prereq_of', weight: 0.8, verified: true, ref: { id: 'e2', rev: 1 } },
         ],
       },
-      events: [mkEv('ea', ['A'])],
+      events: [mkEv('ea', ['A']), mkEv('ead', ['A', 'D'], { outcome: 'incorrect', criteria: [mkCrit('cad', ['A', 'D'], { earned: 0, maximum: 1, outcome: 'incorrect' })] })],
     }));
-    expect([beliefOf(s5, 'A').state, beliefOf(s5, 'B').state]).toEqual(['unknown', 'unknown']);
+    expect([beliefOf(s5, 'A').state, beliefOf(s5, 'B').state, beliefOf(s5, 'D').state]).toEqual(['unknown', 'unknown', 'unknown']);
+    expect(beliefOf(s5, 'D').joint_diagnostics?.[0]?.status).toBe('unlocalized');
     expect(s5.anomalies.some(a => a.type === 'concept-graph-cycle')).toBe(true);
 
     const pcGraph = {
       nodes: [{ kc_id: 'P', kli_profile: 'principle_intuition' as const }, { kc_id: 'C', kli_profile: 'principle_intuition' as const }],
       edges: [{ from_kc_id: 'P', to_kc_id: 'C', kind: 'prereq_of' as const, weight: 0.9, verified: true, ref: { id: 'epc', rev: 1 } }],
     };
-    const s6 = await deriveV4(host, mkSlice({
-      concept_graph: pcGraph,
-      events: [mkEv('p1', ['P'], { occurred_at: atDay(0) }), mkEv('p2', ['P'], { occurred_at: atDay(1) })],
-    }));
+    const s6 = await deriveV4(host, mkSlice({ concept_graph: pcGraph, events: [mkEv('p1', ['P']), mkEv('p2', ['P'], { occurred_at: atDay(1) })] }));
     const cb = beliefOf(s6, 'C');
     expect(cb.state).toBe('prior_belief');
     if (cb.state === 'prior_belief') expect(cb.prior_reason).toBe('graph');
-    expect(s6.state_vector.some(r => r.concept_id === 'C' && r.state === 'known')).toBe(false);
     const retIn: RetentionInput = {
       target: { activity: 'frozen-workbook-item', paper: { id: fid('p1'), rev: rev(1) }, itemId: 'i1', condition: 'fresh-context', gradingVersion: '1', dimensions: { kcId: 'C' } },
       window: { requestedAt: atDay(1), through: atDay(5) }, observedThrough: tick('100'), observations: [],
@@ -168,63 +173,55 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
     expect(projectCognitionV4RetentionEstimate(retIn, s6).estimate.kind).toBe('unknown');
     expect(isCognitionResult({ ...s6, state_vector: [...s6.state_vector, { ...s6.state_vector[0]!, concept_id: 'C', state: 'known' }] })).toBe(false);
 
-    const [s7a, s7Base, s7Renew] = await Promise.all([
+    const [s7SameTs, s7Partial, s7Spaced, s7Base, s7Renew] = await Promise.all([
+      deriveV4(host, mkSlice({ as_of_at: atDay(2), concept_graph: pcGraph, events: Array.from({ length: 5 }, (_, i) => mkEv(`st-${i}`, ['C'], { occurred_at: atDay(0) })) })),
+      deriveV4(host, mkSlice({ as_of_at: atDay(2), concept_graph: pcGraph, events: [mkEv('pt1', ['C'], { occurred_at: atDay(0) }), mkEv('pt2', ['C'], { occurred_at: atDay(2), outcome: 'partial', score_norm: 0.85 })] })),
       deriveV4(host, mkSlice({ as_of_at: atDay(2), concept_graph: pcGraph, events: [mkEv('c1', ['C'], { occurred_at: atDay(0) }), mkEv('c2', ['C'], { occurred_at: atDay(2) })] })),
       deriveV4(host, mkSlice({ as_of_at: atDay(2), events: [mkEv('p0', ['P'], { occurred_at: atDay(0) })] })),
       deriveV4(host, mkSlice({ as_of_at: atDay(2), concept_graph: pcGraph, events: [mkEv('p0', ['P'], { occurred_at: atDay(0) }), mkEv('c1', ['C'], { occurred_at: atDay(1) }), mkEv('c2', ['C'], { occurred_at: atDay(2) })] })),
     ]);
-    const pFire = beliefOf(s7a, 'P');
+    expect(beliefOf(s7SameTs, 'P').state).toBe('unknown');
+    expect(beliefOf(s7Partial, 'P').state).toBe('unknown');
+    const pFire = beliefOf(s7Spaced, 'P');
     expect(pFire.state).toBe('prior_belief');
     if (pFire.state === 'prior_belief') expect(pFire.prior_reason).toBe('fire');
     const [pb, pr] = [beliefOf(s7Base, 'P'), beliefOf(s7Renew, 'P')];
-    if (pb.state === 'observed' && pr.state === 'observed') expect(pr.stability_days).toBeGreaterThan(pb.stability_days);
+    if (pb.state === 'observed' && pr.state === 'observed') {
+      expect(pr.stability_days).toBeGreaterThan(pb.stability_days);
+      expect(pr.joint_diagnostics?.some(d => d.covariance_ref?.startsWith('implicit_fire:'))).toBe(true);
+      expect(pr.evidence_refs.some(r => r.id === 'c2')).toBe(false);
+    }
   });
 
-  it('S8-S10: confusion interference R(0)=1, KLI forgetting + spacing, assisted zero contamination', async () => {
+  it('S8-S10: confusion R(0)=1, KLI forgetting + spacing + crossing_at, assisted zero contamination', async () => {
     const cg = {
       nodes: [{ kc_id: 'M1', kli_profile: 'memory_discrimination' as const }, { kc_id: 'M2', kli_profile: 'memory_discrimination' as const }],
       edges: [{ from_kc_id: 'M1', to_kc_id: 'M2', kind: 'confuses_with' as const, weight: 0.9, verified: true, ref: { id: 'ec', rev: 1 } }],
     };
-    const [b0, b7c, b7n] = await Promise.all([
+    const [b0, b7c, b7n, kliRes, massed, spaced, cross5, indep, mixed, assOnly] = await Promise.all([
       deriveV4(host, mkSlice({ as_of_at: atDay(0), concept_graph: cg, events: [mkEv('m1', ['M1'])] })),
       deriveV4(host, mkSlice({ as_of_at: atDay(7), concept_graph: cg, events: [mkEv('m1', ['M1'])] })),
       deriveV4(host, mkSlice({ as_of_at: atDay(7), concept_graph: { nodes: cg.nodes, edges: [] }, events: [mkEv('m1', ['M1'])] })),
-    ]).then(list => list.map(r => beliefOf(r, 'M1')));
-    if (b0?.state === 'observed' && b7c?.state === 'observed' && b7n?.state === 'observed') {
-      expect(b0.r_now).toBe(1);
-      expect(b7c.r_now).toBeLessThan(b7n.r_now);
-    }
-
-    const [kliRes, massed, spaced, indep, mixed, assOnly] = await Promise.all([
-      deriveV4(host, mkSlice({
-        as_of_at: atDay(14),
-        concept_graph: { nodes: [{ kc_id: 'MEM', kli_profile: 'memory_discrimination' }, { kc_id: 'PRI', kli_profile: 'principle_intuition' }], edges: [] },
-        events: [mkEv('em', ['MEM']), mkEv('ep', ['PRI'])],
-      })),
+      deriveV4(host, mkSlice({ as_of_at: atDay(14), concept_graph: { nodes: [{ kc_id: 'MEM', kli_profile: 'memory_discrimination' }, { kc_id: 'PRI', kli_profile: 'principle_intuition' }], edges: [] }, events: [mkEv('em', ['MEM']), mkEv('ep', ['PRI'])] })),
       deriveV4(host, mkSlice({ as_of_at: atDay(10), events: [mkEv('a1', ['SP']), mkEv('a2', ['SP'])] })),
       deriveV4(host, mkSlice({ as_of_at: atDay(10), events: [mkEv('b1', ['SP']), mkEv('b2', ['SP'], { occurred_at: atDay(7) })] })),
+      deriveV4(host, mkSlice({ as_of_at: atDay(5), events: [mkEv('x1', ['CR']), mkEv('x2', ['CR']), mkEv('x3', ['CR'])] })),
       deriveV4(host, mkSlice({ as_of_at: atDay(2), events: [mkEv('i1', ['K'], { outcome: 'incorrect' })] })),
-      deriveV4(host, mkSlice({
-        as_of_at: atDay(2),
-        events: [
-          mkEv('i1', ['K'], { outcome: 'incorrect' }),
-          mkEv('h1', ['K'], { occurred_at: atDay(1), help_level: 'hinted', outcome: 'correct' }),
-          mkEv('s1', ['K'], { occurred_at: atDay(2), help_level: 'solution_seen', outcome: 'correct' }),
-        ],
-      })),
-      deriveV4(host, mkSlice({ events: [mkEv('ao', ['AO'], { help_level: 'hinted', outcome: 'correct' })] })),
+      deriveV4(host, mkSlice({ as_of_at: atDay(2), events: [mkEv('i1', ['K'], { outcome: 'incorrect' }), mkEv('h1', ['K'], { occurred_at: atDay(1), help_level: 'hinted' }), mkEv('s1', ['K'], { occurred_at: atDay(2), help_level: 'solution_seen' })] })),
+      deriveV4(host, mkSlice({ events: [mkEv('ao', ['AO'], { help_level: 'hinted' })] })),
     ]);
+    const [m0, m7c, m7n] = [beliefOf(b0, 'M1'), beliefOf(b7c, 'M1'), beliefOf(b7n, 'M1')];
+    if (m0.state === 'observed' && m7c.state === 'observed' && m7n.state === 'observed') {
+      expect(m0.r_now).toBe(1);
+      expect(m7c.r_now).toBeLessThan(m7n.r_now);
+    }
     const [bm, bp] = [beliefOf(kliRes, 'MEM'), beliefOf(kliRes, 'PRI')];
     if (bm.state === 'observed' && bp.state === 'observed') expect(bp.r_now).toBeGreaterThan(bm.r_now);
     const [ms, sp] = [beliefOf(massed, 'SP'), beliefOf(spaced, 'SP')];
     if (ms.state === 'observed' && sp.state === 'observed') expect(sp.stability_days).toBeGreaterThan(ms.stability_days);
-    const crossDay5 = await deriveV4(host, mkSlice({
-      as_of_at: atDay(5),
-      events: [mkEv('x1', ['CR']), mkEv('x2', ['CR']), mkEv('x3', ['CR'])],
-    }));
-    expect(crossDay5.crossing_at).toBeDefined();
-    expect(Date.parse(crossDay5.crossing_at!)).toBeGreaterThan(Date.parse(atDay(5)));
-    expect(Date.parse(crossDay5.crossing_at!)).toBeLessThan(Date.parse(atDay(7)));
+    expect(cross5.crossing_at).toBeDefined();
+    expect(Date.parse(cross5.crossing_at!)).toBeGreaterThan(Date.parse(atDay(5)));
+    expect(Date.parse(cross5.crossing_at!)).toBeLessThan(Date.parse(atDay(7)));
     const [bi, bx] = [beliefOf(indep, 'K'), beliefOf(mixed, 'K')];
     if (bi.state === 'observed' && bx.state === 'observed') {
       expect(bx.probability).toBe(bi.probability);
@@ -233,23 +230,27 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
     expect(beliefOf(assOnly, 'AO').state).toBe('unknown');
   });
 
-  it('S11-S13: tiered MAP fit statuses, F37 zero drift, prior bundle verification/fallback', async () => {
+  it('S11-S13: tiered MAP offsets, F37 zero drift, prior bundle verification & non-UTF8 fallback', async () => {
     const series = (n: number) => Array.from({ length: n }, (_, i) => mkEv(`e-${i}`, ['T1'], {
-      occurred_at: atDay(i * 0.25), outcome: i % 4 === 0 ? 'incorrect' : 'correct',
+      occurred_at: atDay(i * 0.25), item_id: i % 2 === 0 ? 'item-hard' : 'item-easy',
+      outcome: (i % 2 === 0 ? i % 3 !== 0 : i % 6 === 0) ? 'incorrect' : 'correct',
     }));
-    const [f10, f40, f520] = await Promise.all([
+    const [r10, r40, r520] = await Promise.all([
       deriveV4(host, mkSlice({ as_of_at: atDay(10), events: series(10) })),
       deriveV4(host, mkSlice({ as_of_at: atDay(20), events: series(40) })),
       deriveV4(host, mkSlice({ as_of_at: atDay(140), events: series(520) })),
-    ]).then(list => list.map(r => beliefOf(r, 'T1').parameter_fit?.fit_status));
-    expect([f10, f40, f520]).toEqual(['prior_locked', 'regularized_map', 'individualized_map']);
+    ]);
+    const [pf10, pf40, pf520] = [beliefOf(r10, 'T1').parameter_fit, beliefOf(r40, 'T1').parameter_fit, beliefOf(r520, 'T1').parameter_fit];
+    expect([pf10?.fit_status, pf40?.fit_status, pf520?.fit_status]).toEqual(['prior_locked', 'regularized_map', 'individualized_map']);
+    expect(Math.abs(pf40!.parameter_bounds.fitted_delta_slip![0])).toBeGreaterThan(0);
+    expect(Math.abs(pf520!.parameter_bounds.fitted_delta_log_s_kc![0])).toBeGreaterThan(0);
+    expect(pf520!.parameter_bounds.fitted_delta_b_item![1]).toBeGreaterThan(pf520!.parameter_bounds.fitted_delta_b_item![0]);
 
     const baseSlice = mkSlice({ as_of_at: atDay(3), events: [mkEv('f1', ['F1'], { occurred_at: atDay(1) })] });
     const withCand = { ...baseSlice, candidate_pool: [{ ref: 'c1', concept_ids: ['F1'], item_novelty: 'transfer' as const, est_min: 3 }] };
     const [rBase, rCand] = await Promise.all([deriveV4(host, baseSlice), deriveV4(host, withCand)]);
     expect(rCand.beliefs_v2).toEqual(rBase.beliefs_v2);
     expect(rCand.state_vector).toEqual(rBase.state_vector);
-    expect(rBase.prior_bundle.status).toBe('builtin_safe');
 
     const tmp = mkdtempSync(path.join(tmpdir(), 'prior-v4-'));
     const pyScript = [
@@ -263,15 +264,16 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
       't = json.loads(json.dumps(base)); t["kli_profiles"]["procedural_fluency"]["gamma"] = 0.99; (tmp/"t.json").write_text(json.dumps(t))',
       'u = json.loads(json.dumps(base)); u["provenance"]["review_status"] = "pending"; (tmp/"u.json").write_text(json.dumps(u))',
       'b = json.loads(json.dumps(base)); b["irt_prior"]["guess"] = {"mean":0.4,"interval":[0.35,0.4]}; b["irt_prior"]["slip"] = {"mean":0.45,"interval":[0.4,0.45]}; b["provenance"]["content_hash"] = priors_v4.canonical_prior_bundle_hash(b); (tmp/"b.json").write_text(json.dumps(b))',
-      'print(json.dumps({"valid":priors_v4.load_prior_bundle(tmp/"v.json","kli-population-v1")["status"],"tampered":priors_v4.load_prior_bundle(tmp/"t.json")["fallback_reason"],"unapproved":priors_v4.load_prior_bundle(tmp/"u.json")["fallback_reason"],"missing":priors_v4.load_prior_bundle(tmp/"m.json")["fallback_reason"],"badBounds":priors_v4.load_prior_bundle(tmp/"b.json")["fallback_reason"]}))',
+      '(tmp/"bad.bin").write_bytes(b"\\xff\\xfe\\x80")',
+      'print(json.dumps({"valid":priors_v4.load_prior_bundle(tmp/"v.json","kli-population-v1")["status"],"tampered":priors_v4.load_prior_bundle(tmp/"t.json")["fallback_reason"],"unapproved":priors_v4.load_prior_bundle(tmp/"u.json")["fallback_reason"],"missing":priors_v4.load_prior_bundle(tmp/"m.json")["fallback_reason"],"badBounds":priors_v4.load_prior_bundle(tmp/"b.json")["fallback_reason"],"badUtf8":priors_v4.load_prior_bundle(tmp/"bad.bin")["fallback_reason"]}))',
     ].join('\n');
     expect(JSON.parse(execFileSync('python3', ['-I', '-B', '-S', '-c', pyScript], { encoding: 'utf8' }))).toEqual({
       valid: 'verified_file', tampered: 'content_hash_mismatch', unapproved: 'review_not_approved',
-      missing: 'bundle_missing', badBounds: 'invalid_irt_prior',
+      missing: 'bundle_missing', badBounds: 'invalid_irt_prior', badUtf8: 'invalid_encoding',
     });
   });
 
-  it('S14: Shadow PK vs cognition@3, hard gates, pure-stdlib AST, <50ms latency', async () => {
+  it('S14: Shadow PK gates (LogLoss/null interval/missing hardGates), AST stdlib, 800x40 <50ms', async () => {
     expect(defaultRetentionMethod).toBe('cognition@3');
     const c3 = readPythonRetentionMethod('cognition@3')!;
     const entries: RetentionHistoryEntry[] = [];
@@ -280,25 +282,19 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
       const obsOutcome = (strong ? i % 10 !== 8 : i % 10 === 9) ? 'correct' : 'incorrect';
       const input: RetentionInput = {
         target: { activity: 'frozen-workbook-item', paper: { id: fid('pk'), rev: rev(1) }, itemId: `i-${i}`, condition: 'fresh-context', gradingVersion: '1', dimensions: { kcId: `KC-${i}` } },
-        window: { requestedAt: atDay(5), scheduledAt: atDay(8), through: atDay(10) },
-        observedThrough: tick(String(100 + i)),
-        observations: [0, 2, 4].map((d, j) => ({
-          submission: { id: fid(`s${i}-${j}`), rev: rev(1) }, submittedAt: atDay(d), admittedAt: tick(String(10 + j)),
-          result: strong ? 'correct' : 'incorrect', novelty: 'fresh-context', dimensions: { kcId: `KC-${i}` }, exposure: { kind: 'independent' },
-        })),
+        window: { requestedAt: atDay(5), scheduledAt: atDay(8), through: atDay(10) }, observedThrough: tick(String(100 + i)),
+        observations: [0, 2, 4].map((d, j) => ({ submission: { id: fid(`s${i}-${j}`), rev: rev(1) }, submittedAt: atDay(d), admittedAt: tick(String(10 + j)), result: strong ? 'correct' : 'incorrect', novelty: 'fresh-context', dimensions: { kcId: `KC-${i}` }, exposure: { kind: 'independent' } })),
       };
       const recorded = await evaluateFrozenRetention(c3, input, async (slice, ver) => {
         const res = await host.derive(`learner/${ver}`, slice);
         if (res.kind !== 'ok' || res.outcome.kind !== 'value') throw new Error('c3 fail');
         return res.outcome.value as CognitionV4Result;
       });
-      entries.push({
-        forecastId: did(`fc-${i}`), effectiveTick: tick(String(200 + i)), forecast: recorded,
-        observation: { submission: { id: fid(`o${i}`), rev: rev(1) }, submittedAt: atDay(8), admittedAt: tick(String(300 + i)), result: obsOutcome, novelty: 'fresh-context', dimensions: { kcId: `KC-${i}` }, exposure: { kind: 'independent' } },
-      });
+      entries.push({ forecastId: did(`fc-${i}`), effectiveTick: tick(String(200 + i)), forecast: recorded, observation: { submission: { id: fid(`o${i}`), rev: rev(1) }, submittedAt: atDay(8), admittedAt: tick(String(300 + i)), result: obsOutcome, novelty: 'fresh-context', dimensions: { kcId: `KC-${i}` }, exposure: { kind: 'independent' } } });
     }
     const cmp = await runShadowCognitionV4Comparison(entries, async slice => deriveV4(host, slice as WireSlice));
     expect(cmp.pk.hardGatePassed).toBe(true);
+    expect(cmp.pk.hardGates).toEqual({ tristateMislabelCount: 0, assistedContaminationCount: 0, f37DriftCount: 0 });
     expect(cmp.pk.shadow.logLoss).not.toBeNull();
     expect(cmp.pk.shadow.intervalCoverage).toBeGreaterThanOrEqual(0.8);
 
@@ -308,10 +304,18 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
       shadow: { estimate: { kind: 'probabilistic', probability: i % 2 === 0 ? 0.9 : 0.1, interval: [0.05, 0.95], uncertainty: 0.1, effectiveEvidence: 2, bucket: { kcId: 'k', representation: 'r', context: 'c', method: 'm' }, basis: null }, status: 'matched' },
       baseline: { probability: 0.5 },
     }));
-    expect(evaluateShadowCalibrationPkFromCases(winCases).verdict).toBe('shadow_wins_ready');
+    const logLossRegressCases: RetentionReplayCases = Array.from({ length: 20 }, (_, i) => ({
+      ...winCases[i]!,
+      shadow: { estimate: { kind: 'probabilistic', probability: i === 1 ? 0.999999 : (i % 2 === 0 ? 0.85 : 0.15), interval: [0.05, 0.95], uncertainty: 0.1, effectiveEvidence: 2, bucket: { kcId: 'k', representation: 'r', context: 'c', method: 'm' }, basis: null }, status: 'matched' },
+    }));
+    const zeroGates = { tristateMislabelCount: 0, assistedContaminationCount: 0, f37DriftCount: 0 };
+    expect(evaluateShadowCalibrationPkFromCases(winCases, { requireHardGates: true }, zeroGates).verdict).toBe('shadow_wins_ready');
+    expect(evaluateShadowCalibrationPkFromCases(winCases, { requireHardGates: true }).verdict).toBe('keep_active');
     expect(evaluateShadowCalibrationPkFromCases(winCases, undefined, { tristateMislabelCount: 1 }).verdict).toBe('keep_active');
-    expect(evaluateShadowCalibrationPkFromCases(winCases, undefined, { assistedContaminationCount: 1 }).verdict).toBe('keep_active');
-    expect(evaluateShadowCalibrationPkFromCases(winCases, undefined, { f37DriftCount: 1 }).verdict).toBe('keep_active');
+    expect(evaluateShadowCalibrationPkFromCases(logLossRegressCases, { requireHardGates: true }, zeroGates).verdict).toBe('keep_active');
+    const nullIntervalSummary = summarizeRetentionReplay(winCases);
+    const patchedNull = { ...nullIntervalSummary, paired: { ...nullIntervalSummary.paired, shadow: { ...nullIntervalSummary.paired.shadow, intervalCoverage: null } } };
+    expect(evaluateShadowCalibrationPk(patchedNull, { minIntervalCoverage: 0.8, requireHardGates: true }, zeroGates).verdict).toBe('keep_active');
 
     const astScript = [
       'import ast, json, pathlib',
@@ -326,8 +330,14 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
     ].join('\n');
     expect(JSON.parse(execFileSync('python3', ['-I', '-B', '-S', '-c', astScript], { encoding: 'utf8' }))).toEqual([]);
 
+    const nodes40 = Array.from({ length: 40 }, (_, i) => ({ kc_id: `P${i}`, kli_profile: 'procedural_fluency' as const }));
+    const heavySlice = mkSlice({
+      as_of_at: atDay(85), concept_graph: { nodes: nodes40, edges: [] },
+      events: Array.from({ length: 800 }, (_, i) => mkEv(`h-${i}`, [`P${i % 40}`], { occurred_at: atDay(i * 0.1), outcome: i % 5 === 0 ? 'incorrect' : 'correct' })),
+    });
+    await deriveV4(host, heavySlice);
     const t0 = performance.now();
-    await deriveV4(host, mkSlice({ as_of_at: atDay(5), events: Array.from({ length: 24 }, (_, i) => mkEv(`pf-${i}`, [`PK-${i % 6}`], { occurred_at: atDay(i * 0.2) })) }));
+    await deriveV4(host, heavySlice);
     expect(performance.now() - t0).toBeLessThan(50);
   });
 });

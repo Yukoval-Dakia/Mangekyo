@@ -108,21 +108,64 @@ export async function runShadowCognitionV4Comparison(
   const method = readPythonRetentionMethod(cognitionV4MethodVersion);
   if (!method) throw new Error('cognition@4 retention method is not registered');
   const mislabeled = new Set<string>();
+  let assistedContaminationCount = 0;
+  let f37DriftCount = 0;
+  let f37Audited = false;
   const auditedDerive = async (slice: ReturnType<typeof retentionSlice>, version: string) => {
     const result = await derive(slice, version);
     const check = assertCognitionV4TristateInvariant(result);
     for (const kcId of check.mislabeledKcIds) mislabeled.add(kcId);
+    const hasAssisted = slice.events.some(event => event.help_level !== 'independent');
+    if (hasAssisted) {
+      const indepOnlySlice = {
+        ...slice,
+        events: slice.events.filter(event => event.help_level === 'independent'),
+      };
+      const indepOnly = await derive(indepOnlySlice, version);
+      const observedMap = (res: CognitionV4Result) => new Map(
+        res.beliefs_v2
+          .filter((b): b is Extract<MasteryBeliefV2, { state: 'observed' }> => b.state === 'observed')
+          .map(b => [b.kc_id, `${b.probability}:${b.stability_days}`]),
+      );
+      const fullMap = observedMap(result);
+      const cleanMap = observedMap(indepOnly);
+      if (fullMap.size !== cleanMap.size || [...fullMap].some(([k, v]) => cleanMap.get(k) !== v)) {
+        assistedContaminationCount += 1;
+      }
+    }
+    if (!f37Audited && result.state === 'known') {
+      f37Audited = true;
+      const firstObserved = result.beliefs_v2.find(b => b.state === 'observed');
+      const probeSlice = {
+        ...slice,
+        candidate_pool: [
+          ...slice.candidate_pool,
+          {
+            ref: '__f37_audit_unanswered__',
+            concept_ids: firstObserved ? [firstObserved.kc_id] : ['__f37_audit_kc__'],
+            item_novelty: 'transfer' as const,
+            est_min: 3,
+          },
+        ],
+      };
+      const probeResult = await derive(probeSlice, version);
+      if (JSON.stringify(probeResult.beliefs_v2) !== JSON.stringify(result.beliefs_v2) ||
+          JSON.stringify(probeResult.state_vector) !== JSON.stringify(result.state_vector)) {
+        f37DriftCount += 1;
+      }
+    }
     return result;
   };
   const replay = await replayRetentionHistory(history, method, auditedDerive);
   const thresholds: ShadowPromotionThresholds = {
     minIntervalCoverage: 0.8,
     ...options?.thresholds,
+    requireHardGates: true,
   };
   const hardGates: ShadowHardGates = {
     tristateMislabelCount: (options?.hardGates?.tristateMislabelCount ?? 0) + mislabeled.size,
-    assistedContaminationCount: options?.hardGates?.assistedContaminationCount ?? 0,
-    f37DriftCount: options?.hardGates?.f37DriftCount ?? 0,
+    assistedContaminationCount: (options?.hardGates?.assistedContaminationCount ?? 0) + assistedContaminationCount,
+    f37DriftCount: (options?.hardGates?.f37DriftCount ?? 0) + f37DriftCount,
   };
   const pk = evaluateShadowCalibrationPk(replay, thresholds, hardGates);
   return { replay, pk, tristateMislabeledKcIds: [...mislabeled].sort() };

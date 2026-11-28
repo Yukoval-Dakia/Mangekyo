@@ -261,6 +261,9 @@ export function retentionSlice(input: RetentionInput, methodVersion = defaultRet
         const existingCriteria = (event as { readonly criteria?: readonly Record<string, unknown>[] }).criteria ?? [];
         return { ...event, concept_ids: nextConcepts, criteria: [...existingCriteria, localCriterion] };
       }
+      // cognition@4 iron rule: never synthesize question_fallback kc_links for
+      // unmapped multi-KC events so they stay in prior_belief / unlocalized.
+      if (methodVersion === 'cognition@4' && realConcepts.length > 1) return event;
       // Keep whole-item weight 1 for the local retention bucket while preserving
       // the original real-KC split denominator without counting localBucket.
       const share = 1 / realConcepts.length;

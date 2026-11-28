@@ -4,16 +4,19 @@ Implements:
 - Criterion-first multi-KC attribution (Soft-AND conjunctive / compensatory + g/s separation + Quasi-Binomial partial credit)
 - Gradient-sensitivity responsibility allocation + Laplace covariance & unlocalized multi-KC diagnostics
 - Kahn DAG cycle detection + forward prerequisite hierarchy prior + cross-axis partial pooling
-- Bounded backward FIRe implicit stability renewal (strictly non-observed for untested prerequisites)
+- Strict bounded backward FIRe implicit stability renewal (zero floor removed; implicit_fire auditable; never observed)
 - Bounded Beam Search KST frontier
 - Unified single-source KLI power-law forgetting + confusion interference (exact R_c(0) == 1.0)
 - Strict independent vs assisted separation (zero assisted contamination)
-- Tiered Empirical Bayes MAP (N < 30 prior_locked, 30 <= N < 500 regularized_map, N >= 500 individualized_map)
+- Tiered Empirical Bayes MAP (N < 30 prior_locked; 30 <= N < 500 regularized_map with log_kappa/alpha_space/delta_slip;
+  N >= 500 individualized_map adding Newton-MAP delta_log_s_kc & delta_b_item)
 - Strict tristate beliefs_v2 (observed / prior_belief / unknown) and V1 state_vector projection invariant
 """
+import calendar
+import re
 from collections import defaultdict, deque
-from datetime import timedelta
-from math import exp, fsum, isfinite, log, sqrt
+from datetime import datetime, timezone
+from math import exp, fsum, log, sqrt
 
 from cognition import (
     AXES,
@@ -23,8 +26,6 @@ from cognition import (
     NOVELTY,
     entropy,
     event_source_key,
-    instant,
-    iso,
     omission_matches,
     parse_ref_key,
     unknown,
@@ -45,8 +46,9 @@ MAX_PROPAGATION_DEPTH = 8
 MAX_JOINT_BLOCK = 16
 EPS = 1e-9
 
+_TS_RE = re.compile(r"^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,3}))?Z\Z")
+
 # 9-point Gauss-Hermite nodes x_m = sqrt(2)*t_m and weights w_m = tilde_w_m / sqrt(pi)
-# for E[f(mu + sigma * Z)], Z ~ N(0, 1).
 _SQRT2 = sqrt(2.0)
 _SQRT_PI = sqrt(3.14159265358979323846)
 _GH_PHYS = (
@@ -73,15 +75,43 @@ KNOWLEDGE_FORMS = {
 }
 
 
+def _ts_to_days(value, cache):
+    cached = cache.get(value)
+    if cached is not None:
+        return cached
+    m = _TS_RE.match(value)
+    if m is not None:
+        sec = calendar.timegm((
+            int(m.group(1)), int(m.group(2)), int(m.group(3)),
+            int(m.group(4)), int(m.group(5)), int(m.group(6)),
+        ))
+        frac = m.group(7)
+        if frac:
+            sec += int(frac.ljust(3, "0")) * 0.001
+        days = sec / DAY_SECONDS
+    else:
+        body = value.removesuffix("Z")
+        seconds, dot, fraction = body.partition(".")
+        if dot:
+            seconds += "." + fraction.ljust(3, "0")
+        days = datetime.fromisoformat(seconds + "+00:00").timestamp() / DAY_SECONDS
+    cache[value] = days
+    return days
+
+
+def _days_to_iso(days):
+    dt = datetime.fromtimestamp(days * DAY_SECONDS, tz=timezone.utc)
+    return dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 def _clamp(value, low, high):
     return low if value < low else (high if value > high else value)
 
 
 def _sigmoid(x):
-    if x >= 0:
-        z = exp(-min(x, 60.0))
-        return 1.0 / (1.0 + z)
-    z = exp(max(x, -60.0))
+    if x >= 0.0:
+        return 1.0 / (1.0 + exp(-60.0 if x > 60.0 else -x))
+    z = exp(-60.0 if x < -60.0 else x)
     return z / (1.0 + z)
 
 
@@ -90,69 +120,88 @@ def _item_response(theta, a, b, g, s):
 
 
 def _gh_predict(mean, std, a, b, g, s):
-    std = max(0.0, std)
-    prob = fsum(w * _item_response(mean + std * z, a, b, g, s) for z, w in zip(GH_NODES, GH_WEIGHTS))
+    std = 0.0 if std < 0.0 else std
+    prob = 0.0
+    for i in range(9):
+        prob += GH_WEIGHTS[i] * (g + (1.0 - g - s) * _sigmoid(a * (mean + std * GH_NODES[i] - b)))
     prob = _clamp(prob, 0.0, 1.0)
     low = _clamp(_item_response(mean - 1.96 * std, a, b, g, s), 0.0, 1.0)
     high = _clamp(_item_response(mean + 1.96 * std, a, b, g, s), 0.0, 1.0)
-    low = min(low, prob)
-    high = max(high, prob)
+    if low > prob:
+        low = prob
+    if high < prob:
+        high = prob
     return prob, (low, high)
 
 
-def _clamp_item_model(raw, irt_prior):
+def _clamp_item_model(raw, default_irt):
     if isinstance(raw, dict):
-        a = _clamp(float(raw.get("discrimination", irt_prior["discrimination"]["mean"])), 0.25, 4.0)
-        b = _clamp(float(raw.get("difficulty", irt_prior["difficulty"]["mean"])), -6.0, 6.0)
-        g = _clamp(float(raw.get("guess", irt_prior["guess"]["mean"])), 0.0, 0.4)
-        s = _clamp(float(raw.get("slip", irt_prior["slip"]["mean"])), 0.0, 0.4)
-    else:
-        a = irt_prior["discrimination"]["mean"]
-        b = irt_prior["difficulty"]["mean"]
-        g = irt_prior["guess"]["mean"]
-        s = irt_prior["slip"]["mean"]
-    if g + s > 0.8:
-        scale = 0.8 / (g + s)
-        g *= scale
-        s *= scale
-    return (a, b, g, s)
+        a = _clamp(float(raw.get("discrimination", default_irt[0])), 0.25, 4.0)
+        b = _clamp(float(raw.get("difficulty", default_irt[1])), -6.0, 6.0)
+        g = _clamp(float(raw.get("guess", default_irt[2])), 0.0, 0.4)
+        s = _clamp(float(raw.get("slip", default_irt[3])), 0.0, 0.4)
+        if g + s > 0.8:
+            scale = 0.8 / (g + s)
+            g *= scale
+            s *= scale
+        return (a, b, g, s)
+    return default_irt
+
+
+def _effective_slip(g, s, delta_slip):
+    s_eff = s + delta_slip
+    max_s = 0.4 if 0.8 - g > 0.4 else 0.8 - g
+    return _clamp(s_eff, 0.0, max_s)
 
 
 def _base_retention(dt_days, stability, kappa, gamma):
     if dt_days <= 0.0:
         return 1.0
-    denom = max(EPS, stability * kappa)
+    denom = stability * kappa
+    if denom < EPS:
+        denom = EPS
     return (1.0 + dt_days / denom) ** (-gamma)
 
 
 def _retention_with_interference(dt_days, stability, kappa, gamma, interference):
     if dt_days <= 0.0:
         return 1.0
-    denom = max(EPS, stability * kappa)
-    effective_dt = dt_days * exp(_clamp(LAMBDA_INTERFERENCE * max(0.0, interference), 0.0, 20.0))
-    return (1.0 + effective_dt / denom) ** (-gamma)
+    denom = stability * kappa
+    if denom < EPS:
+        denom = EPS
+    eff_dt = dt_days * exp(_clamp(LAMBDA_INTERFERENCE * (0.0 if interference < 0.0 else interference), 0.0, 20.0))
+    return (1.0 + eff_dt / denom) ** (-gamma)
 
 
 def _cholesky_solve(matrix, rhs):
-    """Deterministic Cholesky linear solve A x = b for small SPD matrices."""
     n = len(matrix)
     L = [[0.0] * n for _ in range(n)]
     for i in range(n):
+        row_i = L[i]
+        m_i = matrix[i]
         for j in range(i + 1):
-            total = fsum(L[i][k] * L[j][k] for k in range(j))
+            row_j = L[j]
+            total = 0.0
+            for k in range(j):
+                total += row_i[k] * row_j[k]
             if i == j:
-                diag = matrix[i][i] - total
-                if diag <= 1e-12:
-                    diag = 1e-12
-                L[i][j] = sqrt(diag)
+                diag = m_i[i] - total
+                row_i[j] = sqrt(diag if diag > 1e-12 else 1e-12)
             else:
-                L[i][j] = (matrix[i][j] - total) / L[j][j]
+                row_i[j] = (m_i[j] - total) / row_j[j]
     y = [0.0] * n
     for i in range(n):
-        y[i] = (rhs[i] - fsum(L[i][k] * y[k] for k in range(i))) / L[i][i]
+        row_i = L[i]
+        total = 0.0
+        for k in range(i):
+            total += row_i[k] * y[k]
+        y[i] = (rhs[i] - total) / row_i[i]
     x = [0.0] * n
     for i in range(n - 1, -1, -1):
-        x[i] = (y[i] - fsum(L[k][i] * x[k] for k in range(i + 1, n))) / L[i][i]
+        total = 0.0
+        for k in range(i + 1, n):
+            total += L[k][i] * x[k]
+        x[i] = (y[i] - total) / L[i][i]
     return x
 
 
@@ -175,85 +224,87 @@ def _extract_fact_ref(event):
     return {"id": base, "rev": event["rev"]}
 
 
-def _criterion_eval(theta_map, obs):
-    """Evaluate criterion probability p_j and per-KC derivatives dq_j / dtheta_c."""
-    a, b, g, s = obs["item_model"]
-    links = obs["kc_links"]
-    offsets = obs["offsets"]
-    interaction = obs["interaction"]
-    if interaction == "compensatory":
-        z = fsum(w * a * (theta_map[kc] + offsets[kc] - b) for kc, w in links)
+def _eval_criterion_idx(theta, links, a, b, g, s, is_comp):
+    """Fast integer-indexed evaluation -> (p, dp_list, dq_list)."""
+    one_m_gs = 1.0 - g - s
+    m = len(links)
+    if is_comp:
+        z = 0.0
+        for idx, w, off in links:
+            z += w * a * (theta[idx] + off - b)
         q = _sigmoid(z)
-        dq = {kc: q * (1.0 - q) * w * a for kc, w in links}
+        common = q * (1.0 - q) * a
+        dq = [common * w for _, w, _ in links]
     else:
-        q_kcs = {}
+        q_kcs = [0.0] * m
         log_q = 0.0
-        for kc, w in links:
-            q_c = _sigmoid(a * (theta_map[kc] + offsets[kc] - b))
-            q_kcs[kc] = q_c
-            log_q += w * log(max(q_c, EPS))
+        for i in range(m):
+            idx, w, off = links[i]
+            q_c = _sigmoid(a * (theta[idx] + off - b))
+            q_kcs[i] = q_c
+            log_q += w * log(q_c if q_c > EPS else EPS)
         q = exp(log_q)
-        dq = {kc: q * w * a * (1.0 - q_kcs[kc]) for kc, w in links}
-    p = _clamp(g + (1.0 - g - s) * q, EPS, 1.0 - EPS)
-    dp = {kc: (1.0 - g - s) * dq[kc] for kc, _ in links}
+        qa = q * a
+        dq = [qa * links[i][1] * (1.0 - q_kcs[i]) for i in range(m)]
+    p = g + one_m_gs * q
+    if p < EPS:
+        p = EPS
+    elif p > 1.0 - EPS:
+        p = 1.0 - EPS
+    dp = [one_m_gs * v for v in dq]
     return p, dq, dp
 
 
 def _parse_graph(slice_data):
-    graph = slice_data.get("concept_graph") or {}
+    graph = slice_data.get("concept_graph")
     nodes_meta = {}
-    for node in graph.get("nodes", []):
-        kc_id = node["kc_id"]
-        kli = node.get("kli_profile", DEFAULT_KLI)
-        if kli not in KLI_PROFILES:
-            kli = DEFAULT_KLI
-        nodes_meta[kc_id] = {
-            "kli_profile": kli,
-            "study_stage": node.get("study_stage"),
-            "target_level": node.get("target_level"),
-        }
+    if graph:
+        for node in graph.get("nodes", ()):
+            kc_id = node["kc_id"]
+            kli = node.get("kli_profile", DEFAULT_KLI)
+            if kli not in KLI_PROFILES:
+                kli = DEFAULT_KLI
+            nodes_meta[kc_id] = {
+                "kli_profile": kli,
+                "study_stage": node.get("study_stage"),
+                "target_level": node.get("target_level"),
+            }
 
     raw_prereq_in = defaultdict(list)
-    raw_prereq_out = defaultdict(list)
     fire_parents = defaultdict(list)
     confusion_neighbors = defaultdict(list)
     all_dag_nodes = set(nodes_meta.keys())
     dag_edges = []
 
-    for edge in graph.get("edges", []):
-        u = edge["from_kc_id"]
-        v = edge["to_kc_id"]
-        kind = edge["kind"]
-        weight = _clamp(float(edge["weight"]), 0.0, 1.0)
-        verified = bool(edge.get("verified", False))
-        ref = edge["ref"]
-        all_dag_nodes.add(u)
-        all_dag_nodes.add(v)
-        if kind == "confuses_with":
-            if u != v and weight > 0.0:
+    if graph:
+        for edge in graph.get("edges", ()):
+            u = edge["from_kc_id"]
+            v = edge["to_kc_id"]
+            kind = edge["kind"]
+            weight = _clamp(float(edge["weight"]), 0.0, 1.0)
+            verified = bool(edge.get("verified", False))
+            ref = edge["ref"]
+            all_dag_nodes.add(u)
+            all_dag_nodes.add(v)
+            if kind == "confuses_with":
+                if u != v and weight > 0.0:
+                    eff_w = weight if verified else 0.5 * weight
+                    confusion_neighbors[u].append((v, eff_w))
+                    confusion_neighbors[v].append((u, eff_w))
+            elif kind in ("prereq_of", "subskill_of"):
                 eff_w = weight if verified else 0.5 * weight
-                confusion_neighbors[u].append((v, eff_w))
-                confusion_neighbors[v].append((u, eff_w))
-        elif kind in ("prereq_of", "subskill_of"):
-            eff_w = weight if verified else 0.5 * weight
-            dag_edges.append((u, v, kind, eff_w, verified, ref))
-            raw_prereq_in[v].append((u, eff_w, kind, verified, ref))
-            raw_prereq_out[u].append((v, eff_w, kind, verified, ref))
-            if kind == "prereq_of" and verified and eff_w > 0.0 and u != v:
-                fire_parents[v].append((u, eff_w, ref))
+                dag_edges.append((u, v, kind, eff_w, verified, ref))
+                raw_prereq_in[v].append((u, eff_w, kind, verified, ref))
+                if kind == "prereq_of" and verified and eff_w > 0.0 and u != v:
+                    fire_parents[v].append((u, eff_w, ref))
 
-    # Normalize incoming structural weights so sum <= 1 per target node
     prereq_in = defaultdict(list)
-    prereq_out = defaultdict(list)
     for v, edges in raw_prereq_in.items():
         w_sum = fsum(e[1] for e in edges)
         scale = 1.0 / w_sum if w_sum > 1.0 else 1.0
         for u, eff_w, kind, verified, ref in edges:
-            norm_w = eff_w * scale
-            prereq_in[v].append((u, norm_w, kind, verified, ref))
-            prereq_out[u].append((v, norm_w, kind, verified, ref))
+            prereq_in[v].append((u, eff_w * scale, kind, verified, ref))
 
-    # Kahn topological sort with deterministic kc_id ordering
     indegree = {kc: 0 for kc in all_dag_nodes}
     adj = defaultdict(list)
     self_loop_nodes = set()
@@ -274,8 +325,7 @@ def _parse_graph(slice_data):
             if indegree[v] == 0 and v not in self_loop_nodes:
                 next_ready.append(v)
         if next_ready:
-            merged = sorted(list(queue) + next_ready)
-            queue = deque(merged)
+            queue = deque(sorted(list(queue) + next_ready))
 
     cyclic_nodes = set(all_dag_nodes) - set(topo_order)
     cyclic_edge_refs = sorted({
@@ -284,7 +334,6 @@ def _parse_graph(slice_data):
     return {
         "nodes_meta": nodes_meta,
         "prereq_in": prereq_in,
-        "prereq_out": prereq_out,
         "fire_parents": fire_parents,
         "confusion_neighbors": confusion_neighbors,
         "topo_order": topo_order,
@@ -293,8 +342,9 @@ def _parse_graph(slice_data):
     }
 
 
-def _extract_observations(slice_data, now, irt_prior):
-    omissions = slice_data.get("omissions", [])
+def _extract_observations(slice_data, now_days, default_irt, ts_cache):
+    omissions = slice_data.get("omissions") or ()
+    has_omissions = bool(omissions)
     independent_obs = []
     assisted_by_kc = defaultdict(list)
     unmapped_multi_kc = []
@@ -306,22 +356,26 @@ def _extract_observations(slice_data, now, irt_prior):
     seen_identities = set()
 
     for event in slice_data["events"]:
-        at = instant(event["occurred_at"])
-        if at > now or omission_matches(event, omissions):
+        at_days = _ts_to_days(event["occurred_at"], ts_cache)
+        if at_days > now_days:
+            continue
+        if has_omissions and omission_matches(event, omissions):
             continue
         if "exam_pacing" in event or "exam_pacing_item" in event:
             continue
         help_level = event["help_level"]
         is_independent = help_level == "independent"
         novelty = event["item_novelty"]
-        axes = tuple(event.get(axis) for axis in AXES)
+        axes = (event.get("representation"), event.get("context"), event.get("method"))
         fact_ref = _extract_fact_ref(event)
         ev_ref = (event["ref"], event["rev"])
         source_key = event_source_key(event)
-        item_model = _clamp_item_model(event.get("item_model"), irt_prior)
+        item_id = event.get("item_id")
+        item_model = _clamp_item_model(event.get("item_model"), default_irt)
         confidence = event.get("confidence")
 
         criteria = event.get("criteria")
+        has_any_criterion_links = False
         linked_criteria = []
         if isinstance(criteria, list):
             for idx, criterion in enumerate(criteria):
@@ -330,21 +384,42 @@ def _extract_observations(slice_data, now, irt_prior):
                 links = criterion.get("kc_links")
                 if not isinstance(links, list) or not links:
                     continue
-                valid_links = [
-                    (lnk["kc_id"], float(lnk["weight"]))
-                    for lnk in links
-                    if isinstance(lnk, dict) and isinstance(lnk.get("kc_id"), str)
-                    and type(lnk.get("weight")) in (int, float) and float(lnk["weight"]) > 0.0
-                ]
-                if not valid_links:
+                # Canonically sort kc_links by (kc_id, role, source) so link permutation
+                # never breaks deduplication or produces order-dependent results.
+                sorted_raw = sorted(
+                    (
+                        (lnk["kc_id"], lnk.get("role", ""), lnk.get("source", ""), float(lnk["weight"]))
+                        for lnk in links
+                        if isinstance(lnk, dict) and isinstance(lnk.get("kc_id"), str)
+                        and type(lnk.get("weight")) in (int, float)
+                    ),
+                    key=lambda item: (item[0], item[1], item[2]),
+                )
+                if not sorted_raw:
                     continue
-                linked_criteria.append((idx, criterion, valid_links))
+                has_any_criterion_links = True
+                merged_pos = {}
+                all_linked_kcs = []
+                for kc_id, _, _, w in sorted_raw:
+                    if kc_id not in all_linked_kcs:
+                        all_linked_kcs.append(kc_id)
+                    if w > 0.0:
+                        merged_pos[kc_id] = merged_pos.get(kc_id, 0.0) + w
+                if merged_pos:
+                    valid_links = [(kc_id, merged_pos[kc_id]) for kc_id in sorted(merged_pos)]
+                    linked_criteria.append((idx, criterion, valid_links))
+                else:
+                    # Explicit zero-weight criterion mapping: record axis presence as non-observed
+                    # and NEVER fall back to whole-event concept_ids!
+                    for kc_id in all_linked_kcs:
+                        all_event_kcs.add(kc_id)
+                        axis_events_seen[(kc_id, *axes, novelty)].append((at_days, ev_ref, False))
 
-        if linked_criteria:
+        if has_any_criterion_links:
             for idx, criterion, valid_links in linked_criteria:
                 cid = criterion.get("criterion_id") or f"criterion-{idx}"
                 w_sum = fsum(w for _, w in valid_links)
-                norm_links = tuple((kc, w / w_sum) for kc, w in valid_links)
+                norm_links = tuple((kc, round(w / w_sum, 12)) for kc, w in valid_links)
                 outcome = criterion.get("outcome")
                 maximum = criterion.get("maximum")
                 earned = criterion.get("earned")
@@ -352,7 +427,7 @@ def _extract_observations(slice_data, now, irt_prior):
                 interaction = criterion.get("interaction") or "conjunctive"
                 for kc, _ in norm_links:
                     all_event_kcs.add(kc)
-                    axis_events_seen[(kc, *axes, novelty)].append((at, ev_ref, is_independent))
+                    axis_events_seen[(kc, *axes, novelty)].append((at_days, ev_ref, is_independent))
                 if maximum is None or outcome not in ("correct", "incorrect", "partial"):
                     for kc, _ in norm_links:
                         qualitative_by_kc[kc].append(fact_ref)
@@ -360,7 +435,7 @@ def _extract_observations(slice_data, now, irt_prior):
                 score_norm = criterion.get("score_norm")
                 if score_norm is not None:
                     y = _clamp(float(score_norm), 0.0, 1.0)
-                elif (type(earned) in (int, float) and type(maximum) in (int, float) and float(maximum) > 0.0):
+                elif type(earned) in (int, float) and type(maximum) in (int, float) and float(maximum) > 0.0:
                     y = _clamp(float(earned) / float(maximum), 0.0, 1.0)
                 else:
                     y = 1.0 if outcome == "correct" else (0.5 if outcome == "partial" else 0.0)
@@ -372,12 +447,14 @@ def _extract_observations(slice_data, now, irt_prior):
                 if identity in seen_identities:
                     continue
                 seen_identities.add(identity)
+                item_key = item_id if isinstance(item_id, str) and item_id else f"crit:{cid}"
                 obs = {
-                    "at": at,
+                    "at_days": at_days,
                     "source_key": source_key,
                     "criterion_id": cid,
+                    "item_key": item_key,
                     "kc_links": norm_links,
-                    "interaction": interaction,
+                    "is_comp": interaction == "compensatory",
                     "y": y,
                     "outcome": outcome,
                     "novelty": novelty,
@@ -387,7 +464,6 @@ def _extract_observations(slice_data, now, irt_prior):
                     "fact_ref": fact_ref,
                     "ev_ref": ev_ref,
                     "help_level": help_level,
-                    "confidence": confidence,
                     "attribution_mode": "criterion",
                 }
                 if is_independent:
@@ -397,11 +473,11 @@ def _extract_observations(slice_data, now, irt_prior):
                         assisted_by_kc[kc].append(obs)
             continue
 
-        # Fallback path: no criterion kc_links
+        # Fallback path: no criterion kc_links present
         concepts = sorted(set(event["concept_ids"]))
         for kc in concepts:
             all_event_kcs.add(kc)
-            axis_events_seen[(kc, *axes, novelty)].append((at, ev_ref, is_independent))
+            axis_events_seen[(kc, *axes, novelty)].append((at_days, ev_ref, is_independent))
         outcome = event["outcome"]
         error_stage = event.get("error_stage")
         if outcome == "incorrect" and confidence is not None and confidence >= 0.8:
@@ -421,12 +497,14 @@ def _extract_observations(slice_data, now, irt_prior):
             if identity in seen_identities:
                 continue
             seen_identities.add(identity)
+            item_key = item_id if isinstance(item_id, str) and item_id else f"kc:{kc}:{novelty}"
             obs = {
-                "at": at,
+                "at_days": at_days,
                 "source_key": source_key,
                 "criterion_id": "single_kc_fallback",
+                "item_key": item_key,
                 "kc_links": ((kc, 1.0),),
-                "interaction": "conjunctive",
+                "is_comp": False,
                 "y": y,
                 "outcome": outcome,
                 "novelty": novelty,
@@ -436,7 +514,6 @@ def _extract_observations(slice_data, now, irt_prior):
                 "fact_ref": fact_ref,
                 "ev_ref": ev_ref,
                 "help_level": help_level,
-                "confidence": confidence,
                 "attribution_mode": "single_kc_fallback",
             }
             if is_independent:
@@ -444,9 +521,8 @@ def _extract_observations(slice_data, now, irt_prior):
             else:
                 assisted_by_kc[kc].append(obs)
         elif len(concepts) > 1:
-            # Never duplicate multi-KC unmapped events into observed evidence!
             unmapped_multi_kc.append({
-                "at": at,
+                "at_days": at_days,
                 "kc_ids": tuple(concepts),
                 "y": y,
                 "outcome": outcome,
@@ -455,7 +531,7 @@ def _extract_observations(slice_data, now, irt_prior):
                 "is_independent": is_independent,
             })
 
-    independent_obs.sort(key=lambda o: (o["at"], o["source_key"], o["criterion_id"]))
+    independent_obs.sort(key=lambda o: (o["at_days"], o["source_key"], o["criterion_id"]))
     return {
         "independent_obs": independent_obs,
         "assisted_by_kc": assisted_by_kc,
@@ -468,59 +544,8 @@ def _extract_observations(slice_data, now, irt_prior):
     }
 
 
-def _compute_stability_dynamics(independent_obs, kli_by_kc, kli_profiles, cyclic_nodes,
-                                log_kappa_personal=0.0, alpha_space=ALPHA_SPACE,
-                                per_kc_log_s=None):
-    per_kc_log_s = per_kc_log_s or {}
-    stability = {}
-    last_indep_at = {}
-    interval_days = defaultdict(list)
-    fire_gains = defaultdict(list)
-    obs_offsets = []
-
-    for obs in independent_obs:
-        offsets = {}
-        active_links = [(kc, w) for kc, w in obs["kc_links"] if kc not in cyclic_nodes]
-        if not active_links:
-            obs_offsets.append(offsets)
-            continue
-        at = obs["at"]
-        w_novelty = NOVELTY[obs["novelty"]]
-        err_loss = ERROR_LOSS.get(obs["error_stage"], 1.0)
-        y = obs["y"]
-        for kc, w in active_links:
-            prof = kli_profiles[kli_by_kc[kc]]
-            kappa_eff = prof["kappa"] * exp(log_kappa_personal)
-            s_cur = stability.get(kc, BASE_STABILITY_DAYS * exp(per_kc_log_s.get(kc, 0.0)))
-            prev = last_indep_at.get(kc)
-            if prev is None:
-                r_pre = 1.0
-            else:
-                dt = max(0.0, (at - prev).total_seconds() / DAY_SECONDS)
-                r_pre = _base_retention(dt, s_cur, kappa_eff, prof["gamma"])
-                interval_days[kc].append(dt)
-            offsets[kc] = prof["psi"] * log(max(r_pre, EPS))
-            s_before = s_cur
-            if y >= 0.5:
-                s_next = min(MAX_STABILITY_DAYS, s_cur * (1.0 + alpha_space * (1.0 - r_pre) * w_novelty * y * w))
-            else:
-                s_next = max(MIN_STABILITY_DAYS, s_cur * (1.0 - 0.30 * (1.0 - y) * err_loss * w))
-            stability[kc] = s_next
-            last_indep_at[kc] = at
-            delta_s = s_next - s_before
-            if y >= 0.8 and delta_s >= 0.0:
-                fire_gains[kc].append((max(delta_s, 0.25 * w_novelty * w), obs["fact_ref"]))
-        obs_offsets.append(offsets)
-
-    return stability, last_indep_at, interval_days, fire_gains, obs_offsets
-
-
-def _fit_empirical_bayes_params(independent_obs, kli_by_kc, kli_profiles, cyclic_nodes):
-    """Tiered Empirical Bayes MAP parameter fit (deterministic, forward-split)."""
-    valid_obs = [
-        obs for obs in independent_obs
-        if any(kc not in cyclic_nodes for kc, _ in obs["kc_links"])
-    ]
+def _fit_empirical_bayes_params(valid_obs, kli_by_kc, kli_profiles):
+    """Fast tiered Empirical Bayes MAP using integer-indexed analytic Newton steps."""
     n_eff = len(valid_obs)
     if n_eff == 0:
         return {
@@ -528,11 +553,14 @@ def _fit_empirical_bayes_params(independent_obs, kli_by_kc, kli_profiles, cyclic
             "effective_evidence": 0.0,
             "log_kappa": 0.0,
             "alpha_space": ALPHA_SPACE,
+            "delta_slip": 0.0,
             "per_kc_log_s": {},
+            "per_item_delta_b": {},
             "regularization_strength": 10.0,
             "parameter_bounds": {
                 "log_kappa": [0.0, 0.0],
                 "alpha_space": [ALPHA_SPACE, ALPHA_SPACE],
+                "delta_slip": [0.0, 0.0],
                 "theta": [-6.0, 6.0],
             },
         }
@@ -542,11 +570,14 @@ def _fit_empirical_bayes_params(independent_obs, kli_by_kc, kli_profiles, cyclic
             "effective_evidence": float(n_eff),
             "log_kappa": 0.0,
             "alpha_space": ALPHA_SPACE,
+            "delta_slip": 0.0,
             "per_kc_log_s": {},
+            "per_item_delta_b": {},
             "regularization_strength": 10.0,
             "parameter_bounds": {
                 "log_kappa": [0.0, 0.0],
                 "alpha_space": [ALPHA_SPACE, ALPHA_SPACE],
+                "delta_slip": [0.0, 0.0],
                 "theta": [-6.0, 6.0],
             },
         }
@@ -554,113 +585,320 @@ def _fit_empirical_bayes_params(independent_obs, kli_by_kc, kli_profiles, cyclic
     fit_status = "individualized_map" if n_eff >= 500 else "regularized_map"
     reg_strength = 0.5 if fit_status == "individualized_map" else 2.0
 
-    def forward_objective(log_k, alpha_s):
-        # Forward-split running online log-likelihood + L2 shrinkage to population prior.
-        stab = {}
-        last_at = {}
-        theta_est = {}
-        counts = defaultdict(float)
-        ll = -0.5 * reg_strength * (log_k * log_k + (alpha_s - ALPHA_SPACE) ** 2)
-        for obs in valid_obs:
-            links = [(kc, w) for kc, w in obs["kc_links"] if kc not in cyclic_nodes]
-            a, b, g, s = obs["item_model"]
-            at = obs["at"]
-            y = obs["y"]
-            w_nov = NOVELTY[obs["novelty"]]
-            q_prod = 0.0
-            r_pres = {}
-            for kc, w in links:
-                prof = kli_profiles[kli_by_kc[kc]]
-                k_eff = prof["kappa"] * exp(log_k)
-                sc = stab.get(kc, BASE_STABILITY_DAYS)
-                prev = last_at.get(kc)
-                dt = max(0.0, (at - prev).total_seconds() / DAY_SECONDS) if prev is not None else 0.0
-                r_pre = _base_retention(dt, sc, k_eff, prof["gamma"])
-                r_pres[kc] = r_pre
-                th = theta_est.get(kc, prof["mu"]) + prof["psi"] * log(max(r_pre, EPS))
-                q_c = _sigmoid(a * (th - b))
-                q_prod += w * log(max(q_c, EPS))
-            p = _clamp(g + (1.0 - g - s) * exp(q_prod), EPS, 1.0 - EPS)
-            ll += w_nov * (y * log(p) + (1.0 - y) * log(1.0 - p))
-            for kc, w in links:
-                prof = kli_profiles[kli_by_kc[kc]]
-                sc = stab.get(kc, BASE_STABILITY_DAYS)
-                r_pre = r_pres[kc]
-                if y >= 0.5:
-                    stab[kc] = min(MAX_STABILITY_DAYS, sc * (1.0 + alpha_s * (1.0 - r_pre) * w_nov * y * w))
-                else:
-                    stab[kc] = max(MIN_STABILITY_DAYS, sc * (1.0 - 0.30 * (1.0 - y) * w))
-                last_at[kc] = at
-                counts[kc] += w * w_nov
-                lr = 0.45 / (1.0 + 0.25 * counts[kc])
-                theta_est[kc] = _clamp(theta_est.get(kc, prof["mu"]) + lr * w * (y - p), -6.0, 6.0)
-        return ll
+    # Pre-index KCs & pack observations into compact flat tuples for < 2 ms execution.
+    kc_list = sorted({kc for obs in valid_obs for kc, _ in obs["kc_links"]})
+    kc_to_idx = {kc: i for i, kc in enumerate(kc_list)}
+    n_kcs = len(kc_list)
+    kc_mu = [kli_profiles[kli_by_kc[kc]]["mu"] for kc in kc_list]
+    kc_kappa = [kli_profiles[kli_by_kc[kc]]["kappa"] for kc in kc_list]
+    kc_gamma = [kli_profiles[kli_by_kc[kc]]["gamma"] for kc in kc_list]
+    kc_psi = [kli_profiles[kli_by_kc[kc]]["psi"] for kc in kc_list]
 
-    # Deterministic bounded coordinate search + refinement (fast, zero randomness).
-    best_log_k = 0.0
-    best_alpha = ALPHA_SPACE
-    best_val = forward_objective(best_log_k, best_alpha)
-    for step in (0.25, 0.10, 0.04):
-        improved = True
-        for _ in range(4):
-            if not improved:
-                break
-            improved = False
-            for dk, da in ((-step, 0.0), (step, 0.0), (0.0, -step), (0.0, step)):
-                cand_k = _clamp(best_log_k + dk, -0.7, 0.7)
-                cand_a = _clamp(best_alpha + da, 0.2, 1.2)
-                val = forward_objective(cand_k, cand_a)
-                if val > best_val + 1e-6:
-                    best_val = val
-                    best_log_k = cand_k
-                    best_alpha = cand_a
-                    improved = True
+    packed = []
+    for obs in valid_obs:
+        a, b, g, s = obs["item_model"]
+        links_i = tuple((kc_to_idx[kc], w) for kc, w in obs["kc_links"])
+        packed.append((
+            obs["at_days"], obs["y"], NOVELTY[obs["novelty"]], a, b, g, s, obs["item_key"], links_i
+        ))
+
+    log_k = 0.0
+    alpha_s = ALPHA_SPACE
+    delta_slip = 0.0
+    reg_slip = reg_strength * 25.0
+
+    # Analytic gradient + diagonal damped Newton over (log_kappa, alpha_space, delta_slip).
+    for _ in range(5):
+        exp_lk = exp(log_k)
+        stab = [BASE_STABILITY_DAYS] * n_kcs
+        last_t = [-1e18] * n_kcs
+        theta = list(kc_mu)
+        counts = [0.0] * n_kcs
+        ds_dalpha = [0.0] * n_kcs
+        gk = -reg_strength * log_k
+        hk = reg_strength
+        ga = -reg_strength * (alpha_s - ALPHA_SPACE)
+        ha = reg_strength
+        gs = -reg_slip * delta_slip
+        hs = reg_slip
+
+        for at_d, y, w_nov, a, b, g, s, _, links_i in packed:
+            s_eff = _effective_slip(g, s, delta_slip)
+            one_m_gs = 1.0 - g - s_eff
+            log_q = 0.0
+            sum_dq_lk = 0.0
+            sum_dq_al = 0.0
+            r_pres = []
+            for ci, w in links_i:
+                prev = last_t[ci]
+                sc = stab[ci]
+                if prev < -1e17:
+                    dt = 0.0
+                    r_pre = 1.0
+                    u_ratio = 0.0
+                else:
+                    dt = at_d - prev
+                    if dt < 0.0:
+                        dt = 0.0
+                    denom = sc * kc_kappa[ci] * exp_lk
+                    if denom < EPS:
+                        denom = EPS
+                    u = dt / denom
+                    r_pre = (1.0 + u) ** (-kc_gamma[ci])
+                    u_ratio = u / (1.0 + u)
+                r_pres.append(r_pre)
+                th_eff = theta[ci] + kc_psi[ci] * log(r_pre if r_pre > EPS else EPS)
+                q_c = _sigmoid(a * (th_eff - b))
+                log_q += w * log(q_c if q_c > EPS else EPS)
+                if u_ratio > 0.0:
+                    sens = w * a * (1.0 - q_c) * kc_psi[ci] * kc_gamma[ci] * u_ratio
+                    sum_dq_lk += sens
+                    sum_dq_al += sens * ds_dalpha[ci]
+            q = exp(log_q)
+            p = g + one_m_gs * q
+            if p < EPS:
+                p = EPS
+            elif p > 1.0 - EPS:
+                p = 1.0 - EPS
+            inv_var = w_nov / (p * (1.0 - p))
+            resid = (y - p) * inv_var
+            dp_lk = one_m_gs * q * sum_dq_lk
+            dp_al = one_m_gs * q * sum_dq_al
+            dp_sl = -q
+            gk += resid * dp_lk
+            hk += inv_var * dp_lk * dp_lk
+            ga += resid * dp_al
+            ha += inv_var * dp_al * dp_al
+            gs += resid * dp_sl
+            hs += inv_var * dp_sl * dp_sl
+
+            for idx_pos, (ci, w) in enumerate(links_i):
+                r_pre = r_pres[idx_pos]
+                if y >= 0.5:
+                    inc = (1.0 - r_pre) * w_nov * y * w
+                    mult = 1.0 + alpha_s * inc
+                    stab[ci] = min(MAX_STABILITY_DAYS, stab[ci] * mult)
+                    ds_dalpha[ci] = min(8.0, ds_dalpha[ci] + inc / mult)
+                else:
+                    stab[ci] = max(MIN_STABILITY_DAYS, stab[ci] * (1.0 - 0.30 * (1.0 - y) * w))
+                last_t[ci] = at_d
+                counts[ci] += w * w_nov
+                lr = 0.45 / (1.0 + 0.25 * counts[ci])
+                theta[ci] = _clamp(theta[ci] + lr * w * (y - p), -6.0, 6.0)
+
+        dk = _clamp(gk / hk, -0.35, 0.35)
+        da = _clamp(ga / ha, -0.25, 0.25)
+        ds = _clamp(gs / hs, -0.08, 0.08)
+        log_k = _clamp(log_k + dk, -0.7, 0.7)
+        alpha_s = _clamp(alpha_s + da, 0.2, 1.2)
+        delta_slip = _clamp(delta_slip + ds, -0.04, 0.25)
+        if abs(dk) < 1e-3 and abs(da) < 1e-3 and abs(ds) < 1e-3:
+            break
 
     per_kc_log_s = {}
+    per_item_delta_b = {}
     if fit_status == "individualized_map":
-        kc_success = defaultdict(list)
-        for obs in valid_obs:
-            for kc, w in obs["kc_links"]:
-                if kc not in cyclic_nodes and w >= 0.5:
-                    kc_success[kc].append(obs["y"])
-        for kc, ys in sorted(kc_success.items()):
-            if len(ys) >= 10:
-                rate = fsum(ys) / len(ys)
-                shrink = len(ys) / (len(ys) + 10.0 * reg_strength)
-                per_kc_log_s[kc] = _clamp((rate - 0.65) * 1.2 * shrink, -0.8, 0.8)
+        # Collect forward trajectories at converged global params for O(N) per-KC & per-item Newton MAP.
+        exp_lk = exp(log_k)
+        stab = [BASE_STABILITY_DAYS] * n_kcs
+        last_t = [-1e18] * n_kcs
+        theta = list(kc_mu)
+        counts = [0.0] * n_kcs
+        kc_records = [[] for _ in range(n_kcs)]
+        item_records = defaultdict(list)
+
+        for at_d, y, w_nov, a, b, g, s, item_key, links_i in packed:
+            s_eff = _effective_slip(g, s, delta_slip)
+            one_m_gs = 1.0 - g - s_eff
+            log_q = 0.0
+            r_pres = []
+            for ci, w in links_i:
+                prev = last_t[ci]
+                sc = stab[ci]
+                if prev < -1e17:
+                    dt = 0.0
+                    r_pre = 1.0
+                else:
+                    dt = at_d - prev
+                    if dt < 0.0:
+                        dt = 0.0
+                    r_pre = _base_retention(dt, sc, kc_kappa[ci] * exp_lk, kc_gamma[ci])
+                r_pres.append(r_pre)
+                th_c = theta[ci]
+                th_eff = th_c + kc_psi[ci] * log(r_pre if r_pre > EPS else EPS)
+                q_c = _sigmoid(a * (th_eff - b))
+                log_q += w * log(q_c if q_c > EPS else EPS)
+                if len(links_i) == 1:
+                    kc_records[ci].append((dt, sc, th_c, y, w_nov, a, b, g, s_eff))
+                    item_records[item_key].append((th_eff, y, w_nov, a, b, g, s_eff))
+            q = exp(log_q)
+            p = _clamp(g + one_m_gs * q, EPS, 1.0 - EPS)
+            for idx_pos, (ci, w) in enumerate(links_i):
+                r_pre = r_pres[idx_pos]
+                if y >= 0.5:
+                    stab[ci] = min(MAX_STABILITY_DAYS, stab[ci] * (1.0 + alpha_s * (1.0 - r_pre) * w_nov * y * w))
+                else:
+                    stab[ci] = max(MIN_STABILITY_DAYS, stab[ci] * (1.0 - 0.30 * (1.0 - y) * w))
+                last_t[ci] = at_d
+                counts[ci] += w * w_nov
+                lr = 0.45 / (1.0 + 0.25 * counts[ci])
+                theta[ci] = _clamp(theta[ci] + lr * w * (y - p), -6.0, 6.0)
+
+        # Regularized 1D Newton MAP for high-frequency KC stability offsets delta_log_s_kc in [-0.8, 0.8].
+        for ci, recs in enumerate(kc_records):
+            if len(recs) < 10:
+                continue
+            d_ls = 0.0
+            k_base = kc_kappa[ci] * exp_lk
+            gam = kc_gamma[ci]
+            psi = kc_psi[ci]
+            for _ in range(4):
+                exp_d = exp(d_ls)
+                grad = -reg_strength * d_ls
+                hess = reg_strength
+                for dt, sc, th_c, y, w_nov, a, b, g, s_eff in recs:
+                    if dt <= 0.0:
+                        continue
+                    denom = sc * exp_d * k_base
+                    u = dt / (denom if denom > EPS else EPS)
+                    r = (1.0 + u) ** (-gam)
+                    th_eff = th_c + psi * log(r if r > EPS else EPS)
+                    q = _sigmoid(a * (th_eff - b))
+                    p = _clamp(g + (1.0 - g - s_eff) * q, EPS, 1.0 - EPS)
+                    dp = (1.0 - g - s_eff) * a * q * (1.0 - q) * psi * gam * (u / (1.0 + u))
+                    inv_v = w_nov / (p * (1.0 - p))
+                    grad += (y - p) * inv_v * dp
+                    hess += inv_v * dp * dp
+                step = _clamp(grad / hess, -0.4, 0.4)
+                d_ls = _clamp(d_ls + step, -0.8, 0.8)
+                if abs(step) < 1e-3:
+                    break
+            per_kc_log_s[kc_list[ci]] = d_ls
+
+        # Regularized 1D Newton MAP for item relative difficulty offsets delta_b_item in [-1.5, 1.5].
+        for item_key, recs in sorted(item_records.items()):
+            if len(recs) < 3:
+                continue
+            d_b = 0.0
+            for _ in range(4):
+                grad = -reg_strength * d_b
+                hess = reg_strength
+                for th_eff, y, w_nov, a, b, g, s_eff in recs:
+                    q = _sigmoid(a * (th_eff - (b + d_b)))
+                    p = _clamp(g + (1.0 - g - s_eff) * q, EPS, 1.0 - EPS)
+                    dp = -(1.0 - g - s_eff) * a * q * (1.0 - q)
+                    inv_v = w_nov / (p * (1.0 - p))
+                    grad += (y - p) * inv_v * dp
+                    hess += inv_v * dp * dp
+                step = _clamp(grad / hess, -0.6, 0.6)
+                d_b = _clamp(d_b + step, -1.5, 1.5)
+                if abs(step) < 1e-3:
+                    break
+            per_item_delta_b[item_key] = d_b
+
+    bounds = {
+        "log_kappa": [-0.7, 0.7],
+        "alpha_space": [0.2, 1.2],
+        "delta_slip": [-0.04, 0.25],
+        "theta": [-6.0, 6.0],
+        "fitted_delta_slip": [round(delta_slip, 6), round(delta_slip, 6)],
+    }
+    if fit_status == "individualized_map":
+        bounds["delta_log_s_kc"] = [-0.8, 0.8]
+        bounds["delta_b_item"] = [-1.5, 1.5]
+        if per_kc_log_s:
+            vals = per_kc_log_s.values()
+            bounds["fitted_delta_log_s_kc"] = [round(min(vals), 6), round(max(vals), 6)]
+        if per_item_delta_b:
+            vals = per_item_delta_b.values()
+            bounds["fitted_delta_b_item"] = [round(min(vals), 6), round(max(vals), 6)]
 
     return {
         "fit_status": fit_status,
         "effective_evidence": float(n_eff),
-        "log_kappa": best_log_k,
-        "alpha_space": best_alpha,
+        "log_kappa": log_k,
+        "alpha_space": alpha_s,
+        "delta_slip": delta_slip,
         "per_kc_log_s": per_kc_log_s,
+        "per_item_delta_b": per_item_delta_b,
         "regularization_strength": reg_strength,
-        "parameter_bounds": {
-            "log_kappa": [-0.7, 0.7],
-            "alpha_space": [0.2, 1.2],
-            "theta": [-6.0, 6.0],
-        },
+        "parameter_bounds": bounds,
     }
 
 
+def _compute_stability_dynamics(valid_obs, kli_by_kc, kli_profiles,
+                                log_kappa_personal=0.0, alpha_space=ALPHA_SPACE,
+                                per_kc_log_s=None):
+    per_kc_log_s = per_kc_log_s or {}
+    exp_lk = exp(log_kappa_personal)
+    stability = {}
+    last_indep_days = {}
+    interval_days = defaultdict(list)
+    fire_gains = defaultdict(list)
+    obs_offsets = []
+
+    for obs in valid_obs:
+        offsets = {}
+        at_days = obs["at_days"]
+        w_novelty = NOVELTY[obs["novelty"]]
+        err_loss = ERROR_LOSS.get(obs["error_stage"], 1.0)
+        y = obs["y"]
+        is_full_correct = obs["outcome"] == "correct"
+        for kc, w in obs["kc_links"]:
+            prof = kli_profiles[kli_by_kc[kc]]
+            kappa_eff = prof["kappa"] * exp_lk
+            s_cur = stability.get(kc, BASE_STABILITY_DAYS * exp(per_kc_log_s.get(kc, 0.0)))
+            prev = last_indep_days.get(kc)
+            if prev is None:
+                r_pre = 1.0
+            else:
+                dt = at_days - prev
+                if dt < 0.0:
+                    dt = 0.0
+                r_pre = _base_retention(dt, s_cur, kappa_eff, prof["gamma"])
+                interval_days[kc].append(dt)
+            offsets[kc] = prof["psi"] * log(r_pre if r_pre > EPS else EPS)
+            s_before = s_cur
+            if y >= 0.5:
+                s_next = min(MAX_STABILITY_DAYS, s_cur * (1.0 + alpha_space * (1.0 - r_pre) * w_novelty * y * w))
+            else:
+                s_next = max(MIN_STABILITY_DAYS, s_cur * (1.0 - 0.30 * (1.0 - y) * err_loss * w))
+            stability[kc] = s_next
+            last_indep_days[kc] = at_days
+            delta_s = s_next - s_before
+            # Strict FIRe upper bound: ONLY independent full correct with strictly positive delta_s > 0!
+            if is_full_correct and delta_s > 0.0:
+                fire_gains[kc].append((delta_s, obs["fact_ref"]))
+        obs_offsets.append(offsets)
+
+    return stability, last_indep_days, interval_days, fire_gains, obs_offsets
+
+
 def _solve_joint_map(active_kcs, active_obs, prior_mean, prior_var):
-    """Damped Newton-Raphson MAP over connected KC components -> (theta_hat, cov_blocks)."""
+    """Fast damped Newton-Raphson MAP over connected KC components."""
     adj = defaultdict(set)
     kc_to_obs = defaultdict(list)
     for obs_idx, obs in enumerate(active_obs):
-        kcs = [kc for kc, _ in obs["kc_links"]]
-        for kc in kcs:
+        links = obs["kc_links"]
+        for kc, _ in links:
             kc_to_obs[kc].append(obs_idx)
-        for i in range(len(kcs)):
-            for j in range(i + 1, len(kcs)):
-                adj[kcs[i]].add(kcs[j])
-                adj[kcs[j]].add(kcs[i])
+        m = len(links)
+        if m > 1:
+            for i in range(m):
+                ki = links[i][0]
+                for j in range(i + 1, m):
+                    kj = links[j][0]
+                    adj[ki].add(kj)
+                    adj[kj].add(ki)
 
     visited = set()
     components = []
-    for kc in sorted(active_kcs):
+    for kc in active_kcs:
         if kc in visited:
+            continue
+        if kc not in adj:
+            visited.add(kc)
+            components.append([kc])
             continue
         comp = []
         queue = deque([kc])
@@ -668,7 +906,7 @@ def _solve_joint_map(active_kcs, active_obs, prior_mean, prior_var):
         while queue:
             cur = queue.popleft()
             comp.append(cur)
-            for nb in sorted(adj.get(cur, ())):
+            for nb in sorted(adj[cur]):
                 if nb not in visited:
                     visited.add(nb)
                     queue.append(nb)
@@ -680,7 +918,59 @@ def _solve_joint_map(active_kcs, active_obs, prior_mean, prior_var):
     truncated_blocks = set()
 
     for comp in components:
-        # Enforce bounded block size for deterministic polynomial latency
+        if len(comp) == 1:
+            # Ultra-fast 1D scalar damped Newton (zero matrix allocations).
+            kc = comp[0]
+            mu0 = prior_mean[kc]
+            inv_v0 = 1.0 / prior_var[kc]
+            th = mu0
+            obs_tuples = [
+                (
+                    active_obs[oid]["y"],
+                    active_obs[oid]["phi"],
+                    active_obs[oid]["eff_model"][0],
+                    active_obs[oid]["eff_model"][1],
+                    active_obs[oid]["eff_model"][2],
+                    active_obs[oid]["eff_model"][3],
+                    active_obs[oid]["offsets"].get(kc, 0.0),
+                )
+                for oid in kc_to_obs[kc]
+            ]
+            for _ in range(8):
+                grad = -(th - mu0) * inv_v0
+                hess = inv_v0
+                for y, phi, a, b, g, s, off in obs_tuples:
+                    q = _sigmoid(a * (th + off - b))
+                    one_m_gs = 1.0 - g - s
+                    p = g + one_m_gs * q
+                    if p < EPS:
+                        p = EPS
+                    elif p > 1.0 - EPS:
+                        p = 1.0 - EPS
+                    dp = one_m_gs * a * q * (1.0 - q)
+                    inv_var = phi / (p * (1.0 - p))
+                    grad += (y - p) * inv_var * dp
+                    hess += inv_var * dp * dp
+                step = grad / (hess if hess > EPS else EPS)
+                if step > 1.5:
+                    step = 1.5
+                elif step < -1.5:
+                    step = -1.5
+                th = _clamp(th + step, -6.0, 6.0)
+                if abs(step) < 1e-5:
+                    break
+            hess = inv_v0
+            for _, phi, a, b, g, s, off in obs_tuples:
+                q = _sigmoid(a * (th + off - b))
+                one_m_gs = 1.0 - g - s
+                p = _clamp(g + one_m_gs * q, EPS, 1.0 - EPS)
+                dp = one_m_gs * a * q * (1.0 - q)
+                hess += phi * dp * dp / (p * (1.0 - p))
+            v_hat = 1.0 / (hess if hess > EPS else EPS)
+            theta_hat[kc] = th
+            var_hat[kc] = v_hat if v_hat > 1e-4 else 1e-4
+            continue
+
         sub_blocks = [comp[i:i + MAX_JOINT_BLOCK] for i in range(0, len(comp), MAX_JOINT_BLOCK)]
         if len(sub_blocks) > 1:
             truncated_blocks.update(comp)
@@ -688,58 +978,59 @@ def _solve_joint_map(active_kcs, active_obs, prior_mean, prior_var):
             block_set = set(block)
             n = len(block)
             idx_of = {kc: i for i, kc in enumerate(block)}
+            mu_b = [prior_mean[kc] for kc in block]
+            inv_v_b = [1.0 / prior_var[kc] for kc in block]
             obs_indices = sorted({oid for kc in block for oid in kc_to_obs[kc]})
             block_obs = []
             for oid in obs_indices:
                 obs = active_obs[oid]
-                kept = tuple((kc, w) for kc, w in obs["kc_links"] if kc in block_set)
+                kept = [(kc, w) for kc, w in obs["kc_links"] if kc in block_set]
                 if kept:
                     w_sum = fsum(w for _, w in kept)
-                    norm_kept = tuple((kc, w / w_sum) for kc, w in kept)
-                    block_obs.append({**obs, "kc_links": norm_kept})
+                    offsets = obs["offsets"]
+                    links_idx = tuple((idx_of[kc], w / w_sum, offsets.get(kc, 0.0)) for kc, w in kept)
+                    a, b, g, s = obs["eff_model"]
+                    block_obs.append((obs["y"], obs["phi"], a, b, g, s, obs["is_comp"], links_idx))
 
-            theta = {kc: prior_mean[kc] for kc in block}
+            theta = list(mu_b)
 
-            def log_posterior(th_map):
-                lp = -0.5 * fsum(((th_map[kc] - prior_mean[kc]) ** 2) / prior_var[kc] for kc in block)
-                for obs in block_obs:
-                    p, _, _ = _criterion_eval(th_map, obs)
-                    y = obs["y"]
-                    phi = obs["phi"]
+            def log_posterior(th_vec):
+                lp = 0.0
+                for i in range(n):
+                    diff = th_vec[i] - mu_b[i]
+                    lp -= 0.5 * diff * diff * inv_v_b[i]
+                for y, phi, a, b, g, s, is_comp, links_idx in block_obs:
+                    p, _, _ = _eval_criterion_idx(th_vec, links_idx, a, b, g, s, is_comp)
                     lp += phi * (y * log(p) + (1.0 - y) * log(1.0 - p))
                 return lp
 
-            for _ in range(18):
-                grad = [-(theta[kc] - prior_mean[kc]) / prior_var[kc] for kc in block]
+            for _ in range(10):
+                grad = [-(theta[i] - mu_b[i]) * inv_v_b[i] for i in range(n)]
                 hess = [[0.0] * n for _ in range(n)]
-                for i, kc in enumerate(block):
-                    hess[i][i] = 1.0 / prior_var[kc]
-                for obs in block_obs:
-                    p, _, dp = _criterion_eval(theta, obs)
-                    y = obs["y"]
-                    phi = obs["phi"]
-                    inv_var = 1.0 / max(p * (1.0 - p), EPS)
-                    resid = phi * (y - p) * inv_var
-                    gn_scale = phi * inv_var
-                    links = obs["kc_links"]
-                    for kc_i, _ in links:
-                        i = idx_of[kc_i]
-                        dpi = dp[kc_i]
-                        grad[i] += resid * dpi
-                        for kc_j, _ in links:
-                            j = idx_of[kc_j]
-                            hess[i][j] += gn_scale * dpi * dp[kc_j]
+                for i in range(n):
+                    hess[i][i] = inv_v_b[i]
+                for y, phi, a, b, g, s, is_comp, links_idx in block_obs:
+                    p, _, dp = _eval_criterion_idx(theta, links_idx, a, b, g, s, is_comp)
+                    inv_var = phi / (p * (1.0 - p))
+                    resid = (y - p) * inv_var
+                    m = len(links_idx)
+                    for i_pos in range(m):
+                        idx_i = links_idx[i_pos][0]
+                        dpi = dp[i_pos]
+                        grad[idx_i] += resid * dpi
+                        row_h = hess[idx_i]
+                        gn_dpi = inv_var * dpi
+                        for j_pos in range(m):
+                            row_h[links_idx[j_pos][0]] += gn_dpi * dp[j_pos]
                 step = _cholesky_solve(hess, grad)
                 max_step = max((abs(v) for v in step), default=0.0)
-                if max_step < 1e-6:
+                if max_step < 1e-5:
                     break
                 cur_lp = log_posterior(theta)
-                scale = 1.0
-                if max_step > 1.5:
-                    scale = 1.5 / max_step
+                scale = 1.5 / max_step if max_step > 1.5 else 1.0
                 accepted = False
-                for _ in range(10):
-                    cand = {kc: _clamp(theta[kc] + scale * step[idx_of[kc]], -6.0, 6.0) for kc in block}
+                for _ in range(8):
+                    cand = [_clamp(theta[i] + scale * step[i], -6.0, 6.0) for i in range(n)]
                     if log_posterior(cand) >= cur_lp - 1e-9:
                         theta = cand
                         accepted = True
@@ -748,69 +1039,64 @@ def _solve_joint_map(active_kcs, active_obs, prior_mean, prior_var):
                 if not accepted:
                     break
 
-            # Final Hessian & Laplace covariance at converged MAP
             hess = [[0.0] * n for _ in range(n)]
-            for i, kc in enumerate(block):
-                hess[i][i] = 1.0 / prior_var[kc]
-            for obs in block_obs:
-                p, _, dp = _criterion_eval(theta, obs)
-                phi = obs["phi"]
-                gn_scale = phi / max(p * (1.0 - p), EPS)
-                links = obs["kc_links"]
-                for kc_i, _ in links:
-                    i = idx_of[kc_i]
-                    dpi = dp[kc_i]
-                    for kc_j, _ in links:
-                        j = idx_of[kc_j]
-                        hess[i][j] += gn_scale * dpi * dp[kc_j]
+            for i in range(n):
+                hess[i][i] = inv_v_b[i]
+            for _, phi, a, b, g, s, is_comp, links_idx in block_obs:
+                p, _, dp = _eval_criterion_idx(theta, links_idx, a, b, g, s, is_comp)
+                inv_var = phi / (p * (1.0 - p))
+                m = len(links_idx)
+                for i_pos in range(m):
+                    idx_i = links_idx[i_pos][0]
+                    row_h = hess[idx_i]
+                    gn_dpi = inv_var * dp[i_pos]
+                    for j_pos in range(m):
+                        row_h[links_idx[j_pos][0]] += gn_dpi * dp[j_pos]
             cov = _invert_spd(hess)
             for i, kc in enumerate(block):
-                theta_hat[kc] = theta[kc]
-                var_hat[kc] = max(1e-4, cov[i][i])
+                theta_hat[kc] = theta[i]
+                var_hat[kc] = cov[i][i] if cov[i][i] > 1e-4 else 1e-4
             cov_blocks[tuple(block)] = cov
 
     return theta_hat, var_hat, cov_blocks, truncated_blocks
 
 
 def _solve_axis_offset(base_theta, axis_obs):
-    """1D damped Newton for regularized cross-axis offset delta ~ N(0, TAU_AXIS^2)."""
     prior_prec = 1.0 / (TAU_AXIS * TAU_AXIS)
     delta = 0.0
-    for _ in range(12):
+    for _ in range(8):
         grad = -prior_prec * delta
         hess = prior_prec
         for obs in axis_obs:
-            a, b, g, s = obs["item_model"]
-            th_eff = base_theta + delta + obs["axis_offset"]
-            q = _sigmoid(a * (th_eff - b))
-            p = _clamp(g + (1.0 - g - s) * q, EPS, 1.0 - EPS)
-            dp = (1.0 - g - s) * a * q * (1.0 - q)
-            inv_var = 1.0 / max(p * (1.0 - p), EPS)
-            grad += obs["phi"] * (obs["y"] - p) * inv_var * dp
-            hess += obs["phi"] * inv_var * dp * dp
-        step = grad / max(hess, EPS)
+            a, b, g, s = obs["eff_model"]
+            q = _sigmoid(a * (base_theta + delta + obs["axis_offset"] - b))
+            one_m_gs = 1.0 - g - s
+            p = _clamp(g + one_m_gs * q, EPS, 1.0 - EPS)
+            dp = one_m_gs * a * q * (1.0 - q)
+            inv_var = obs["phi"] / (p * (1.0 - p))
+            grad += (obs["y"] - p) * inv_var * dp
+            hess += inv_var * dp * dp
+        step = grad / (hess if hess > EPS else EPS)
         delta = _clamp(delta + _clamp(step, -1.0, 1.0), -2.5, 2.5)
-        if abs(step) < 1e-6:
+        if abs(step) < 1e-5:
             break
-    # Final precision
     hess = prior_prec
     for obs in axis_obs:
-        a, b, g, s = obs["item_model"]
-        th_eff = base_theta + delta + obs["axis_offset"]
-        q = _sigmoid(a * (th_eff - b))
-        p = _clamp(g + (1.0 - g - s) * q, EPS, 1.0 - EPS)
-        dp = (1.0 - g - s) * a * q * (1.0 - q)
-        hess += obs["phi"] * (dp * dp) / max(p * (1.0 - p), EPS)
-    return delta, 1.0 / max(hess, EPS)
+        a, b, g, s = obs["eff_model"]
+        q = _sigmoid(a * (base_theta + delta + obs["axis_offset"] - b))
+        one_m_gs = 1.0 - g - s
+        p = _clamp(g + one_m_gs * q, EPS, 1.0 - EPS)
+        dp = one_m_gs * a * q * (1.0 - q)
+        hess += obs["phi"] * dp * dp / (p * (1.0 - p))
+    return delta, 1.0 / (hess if hess > EPS else EPS)
 
 
-def _compute_crossing_at(now, elapsed_days, theta_mean, theta_std, stability, kappa, gamma, psi, interference, a, b, g, s):
-    """Find future timestamp within 2 days when predictive probability crosses CROSSING."""
-    base_elapsed = max(0.0, elapsed_days)
+def _compute_crossing_at(now_days, elapsed_days, theta_mean, theta_std, stability, kappa, gamma, psi, interference, a, b, g, s):
+    base_elapsed = 0.0 if elapsed_days < 0.0 else elapsed_days
 
     def pred_at(future_days):
         r = _retention_with_interference(base_elapsed + future_days, stability, kappa, gamma, interference)
-        p, _ = _gh_predict(theta_mean + psi * log(max(r, EPS)), theta_std, a, b, g, s)
+        p, _ = _gh_predict(theta_mean + psi * log(r if r > EPS else EPS), theta_std, a, b, g, s)
         return p
 
     if pred_at(0.0) <= CROSSING:
@@ -818,18 +1104,19 @@ def _compute_crossing_at(now, elapsed_days, theta_mean, theta_std, stability, ka
     if pred_at(2.0) > CROSSING:
         return None
     lo, hi = 0.0, 2.0
-    for _ in range(24):
+    for _ in range(20):
         mid = 0.5 * (lo + hi)
         if pred_at(mid) > CROSSING:
             lo = mid
         else:
             hi = mid
-    return iso(now + timedelta(days=0.5 * (lo + hi)))
+    return _days_to_iso(now_days + 0.5 * (lo + hi))
 
 
 def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
     """Derive learner/cognition@4 tristate beliefs_v2 and V1-compatible state_vector."""
-    now = instant(slice_data["as_of_at"])
+    ts_cache = {}
+    now_days = _ts_to_days(slice_data["as_of_at"], ts_cache)
     loaded_prior = load_prior_bundle(prior_bundle_path, expected_prior_version)
     kli_profiles = loaded_prior["kli_profiles"]
     irt_prior = loaded_prior["irt_prior"]
@@ -841,12 +1128,13 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
     )
 
     graph = _parse_graph(slice_data)
-    extracted = _extract_observations(slice_data, now, irt_prior)
+    extracted = _extract_observations(slice_data, now_days, default_irt, ts_cache)
+    cyclic_nodes = graph["cyclic_nodes"]
 
     all_kcs = sorted(
         set(graph["nodes_meta"].keys())
         | set(graph["topo_order"])
-        | graph["cyclic_nodes"]
+        | cyclic_nodes
         | extracted["all_event_kcs"]
     )
     kli_by_kc = {
@@ -854,60 +1142,74 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
         for kc in all_kcs
     }
 
-    # Tiered Empirical Bayes MAP
-    fit = _fit_empirical_bayes_params(
-        extracted["independent_obs"], kli_by_kc, kli_profiles, graph["cyclic_nodes"]
-    )
+    # P1-2: Separate clean acyclic observations from cyclic-contaminated observations.
+    # Multi-KC criteria touching ANY cyclic KC MUST NOT strip the cyclic KC and
+    # renormalize the remainder into isolated observed evidence!
+    clean_indep_obs = []
+    joint_diags_by_kc = defaultdict(list)
+    cyclic_contaminated_kcs = set()
+    for obs in extracted["independent_obs"]:
+        links = obs["kc_links"]
+        if any(kc in cyclic_nodes for kc, _ in links):
+            if len(links) > 1:
+                kc_ids_sorted = sorted(kc for kc, _ in links)
+                diag = {"kc_ids": kc_ids_sorted, "status": "unlocalized"}
+                for kc in kc_ids_sorted:
+                    if diag not in joint_diags_by_kc[kc]:
+                        joint_diags_by_kc[kc].append(diag)
+                    if kc not in cyclic_nodes:
+                        cyclic_contaminated_kcs.add(kc)
+            continue
+        clean_indep_obs.append(obs)
+
+    # P1-4: Tiered Empirical Bayes MAP
+    fit = _fit_empirical_bayes_params(clean_indep_obs, kli_by_kc, kli_profiles)
     log_kappa_personal = fit["log_kappa"]
     alpha_space = fit["alpha_space"]
+    delta_slip = fit["delta_slip"]
     per_kc_log_s = fit["per_kc_log_s"]
+    per_item_delta_b = fit["per_item_delta_b"]
 
-    # Stability & pre-event retention offsets
-    stability, last_indep_at, interval_days, fire_gains, obs_offsets = _compute_stability_dynamics(
-        extracted["independent_obs"],
+    # Stability & pre-event retention offsets (P1-3 strict FIRe)
+    stability, last_indep_days, interval_days, fire_gains, obs_offsets = _compute_stability_dynamics(
+        clean_indep_obs,
         kli_by_kc,
         kli_profiles,
-        graph["cyclic_nodes"],
         log_kappa_personal=log_kappa_personal,
         alpha_space=alpha_space,
         per_kc_log_s=per_kc_log_s,
     )
 
-    # Filter independent observations to non-cyclic KCs and enrich with phi & offsets
+    # Enrich clean observations with fitted item difficulty & slip offsets
     active_obs = []
     isolated_kcs = set()
     obs_by_kc = defaultdict(list)
-    for obs, offsets in zip(extracted["independent_obs"], obs_offsets):
-        kept = tuple((kc, w) for kc, w in obs["kc_links"] if kc not in graph["cyclic_nodes"])
-        if not kept:
-            continue
-        w_sum = fsum(w for _, w in kept)
-        norm_kept = tuple((kc, w / w_sum) for kc, w in kept)
+    for obs, offsets in zip(clean_indep_obs, obs_offsets):
+        links = obs["kc_links"]
         err_loss = ERROR_LOSS.get(obs["error_stage"], 1.0) if obs["y"] < 0.5 else 1.0
         phi = NOVELTY[obs["novelty"]] * err_loss
-        enriched = {**obs, "kc_links": norm_kept, "offsets": offsets, "phi": phi}
+        a, b, g, s = obs["item_model"]
+        b_eff = _clamp(b + per_item_delta_b.get(obs["item_key"], 0.0), -6.0, 6.0)
+        s_eff = _effective_slip(g, s, delta_slip)
+        enriched = {**obs, "offsets": offsets, "phi": phi, "eff_model": (a, b_eff, g, s_eff)}
         active_obs.append(enriched)
-        if len(norm_kept) == 1:
-            isolated_kcs.add(norm_kept[0][0])
-        for kc, _ in norm_kept:
+        if len(links) == 1:
+            isolated_kcs.add(links[0][0])
+        for kc, _ in links:
             obs_by_kc[kc].append(enriched)
 
     active_kcs = sorted(obs_by_kc.keys())
     prior_mean = {kc: kli_profiles[kli_by_kc[kc]]["mu"] for kc in all_kcs}
     prior_var = {kc: kli_profiles[kli_by_kc[kc]]["tau"] ** 2 for kc in all_kcs}
 
-    # Solve Joint MAP over active KCs
     theta_hat, var_hat, cov_blocks, truncated_blocks = _solve_joint_map(
         active_kcs, active_obs, prior_mean, prior_var
     )
 
-    # Compute gradient-sensitivity attribution & multi-KC unlocalized diagnostics
     kc_attributions = defaultdict(list)
-    joint_diags_by_kc = defaultdict(list)
-    unlocalized_kcs = set()
+    unlocalized_kcs = set(kc for kc in cyclic_contaminated_kcs if kc not in obs_by_kc)
     weak_criterion_by_kc = {}
 
-    # Map KC -> block & covariance for negative-covariance diagnostic lookup
     kc_cov_info = {}
     for block, cov in cov_blocks.items():
         idx_of = {kc: i for i, kc in enumerate(block)}
@@ -922,24 +1224,23 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
             if obs["y"] < 0.6:
                 weak_criterion_by_kc[kc] = (1.0, obs["criterion_id"])
             continue
-        _, dq, _ = _criterion_eval(theta_hat, obs)
-        raw_sens = {kc: w * abs(dq[kc]) for kc, w in links}
+        offsets = obs["offsets"]
+        a, b, g, s = obs["eff_model"]
+        th_vec = [theta_hat[kc] for kc, _ in links]
+        links_idx = tuple((i, w, offsets.get(kc, 0.0)) for i, (kc, w) in enumerate(links))
+        _, dq_list, _ = _eval_criterion_idx(th_vec, links_idx, a, b, g, s, obs["is_comp"])
+        raw_sens = {links[i][0]: links[i][1] * abs(dq_list[i]) for i in range(len(links))}
         sens_total = fsum(raw_sens.values())
-        resps = {
-            kc: (raw_sens[kc] / sens_total if sens_total > EPS else w)
-            for kc, w in links
-        }
+        resps = {kc: (raw_sens[kc] / sens_total if sens_total > EPS else w) for kc, w in links}
         kc_ids_sorted = sorted(kc for kc, _ in links)
         unisolated_members = [kc for kc in kc_ids_sorted if kc not in isolated_kcs]
         max_resp = max(resps.values())
         is_truncated = any(kc in truncated_blocks for kc in kc_ids_sorted)
 
-        # Check negative off-diagonal covariance in the Laplace posterior block
-        min_off_cov = 0.0
         cov_ref = None
         first_kc = kc_ids_sorted[0]
         if first_kc in kc_cov_info:
-            block, idx_of, cov = kc_cov_info[first_kc]
+            _, idx_of, cov = kc_cov_info[first_kc]
             if all(kc in idx_of for kc in kc_ids_sorted):
                 pairs = [
                     cov[idx_of[kc_ids_sorted[i]]][idx_of[kc_ids_sorted[j]]]
@@ -947,8 +1248,7 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
                     for j in range(i + 1, len(kc_ids_sorted))
                 ]
                 if pairs:
-                    min_off_cov = min(pairs)
-                    cov_ref = f"cov:{obs['criterion_id']}:min={min_off_cov:.4f}"
+                    cov_ref = f"cov:{obs['criterion_id']}:min={min(pairs):.4f}"
 
         is_unlocalized = (
             not is_truncated
@@ -975,65 +1275,86 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
                     if prev_weak is None or resps[kc] > prev_weak[0]:
                         weak_criterion_by_kc[kc] = (resps[kc], obs["criterion_id"])
 
-    # Observed KCs: active non-cyclic KCs that are NOT purely unlocalized
     observed_kcs = {kc for kc in active_kcs if kc not in unlocalized_kcs}
 
-    # Backward FIRe: propagate bounded implicit stability renewal along verified prereq_of edges
+    # P1-3: Strict bounded backward FIRe along verified prereq_of edges with explicit implicit_fire audit.
     fire_credit = defaultdict(float)
     fire_basis_refs = defaultdict(list)
+    fire_sources = defaultdict(lambda: defaultdict(float))
     for kc in sorted(observed_kcs):
         if kc not in fire_gains:
             continue
-        queue = deque([(kc, gain, ref, 0) for gain, ref in fire_gains[kc]])
+        queue = deque([(kc, gain, ref, 0, kc) for gain, ref in fire_gains[kc]])
         while queue:
-            cur, delta_s, ref, depth = queue.popleft()
-            if depth >= MAX_PROPAGATION_DEPTH:
+            cur, delta_s, ref, depth, origin_kc = queue.popleft()
+            if depth >= MAX_PROPAGATION_DEPTH or delta_s <= 0.0:
                 continue
             for parent, weight, _ in graph["fire_parents"].get(cur, ()):
-                if parent in graph["cyclic_nodes"]:
+                if parent in cyclic_nodes:
                     continue
-                propagated = min(GAMMA_FIRE * weight * delta_s, GAMMA_FIRE * delta_s)
-                if propagated <= 1e-4:
+                propagated = GAMMA_FIRE * weight * delta_s
+                if propagated <= 1e-6:
                     continue
-                fire_credit[parent] = min(MAX_STABILITY_DAYS * 0.25, fire_credit[parent] + propagated)
-                if ref not in fire_basis_refs[parent]:
-                    fire_basis_refs[parent].append(ref)
-                queue.append((parent, propagated, ref, depth + 1))
+                prev_total = fire_credit[parent]
+                next_total = min(MAX_STABILITY_DAYS * 0.25, prev_total + propagated)
+                applied = next_total - prev_total
+                if applied > 0.0:
+                    fire_credit[parent] = next_total
+                    fire_sources[parent][origin_kc] += applied
+                    if ref not in fire_basis_refs[parent]:
+                        fire_basis_refs[parent].append(ref)
+                queue.append((parent, propagated, ref, depth + 1, origin_kc))
 
-    # Apply FIRe implicit stability renewal to already-observed prerequisites (never fabricating observed!)
+    for kc in sorted(fire_sources):
+        for origin_kc, applied in sorted(fire_sources[kc].items()):
+            diag = {
+                "kc_ids": sorted({kc, origin_kc}),
+                "status": "localized",
+                "covariance_ref": f"implicit_fire:{origin_kc}:delta_s={applied:.6f}",
+            }
+            if diag not in joint_diags_by_kc[kc]:
+                joint_diags_by_kc[kc].append(diag)
+
     for kc in observed_kcs:
         if fire_credit[kc] > 0.0:
             stability[kc] = min(MAX_STABILITY_DAYS, stability[kc] + fire_credit[kc])
 
-    # Compute read-time base retentions R_k^base(now) for all KCs (for confusion interference)
+    exp_lk = exp(log_kappa_personal)
+    read_irt = (
+        default_irt[0],
+        default_irt[1],
+        default_irt[2],
+        _effective_slip(default_irt[2], default_irt[3], delta_slip),
+    )
+
     base_r_now = {}
     for kc in all_kcs:
         prof = kli_profiles[kli_by_kc[kc]]
-        kappa_eff = prof["kappa"] * exp(log_kappa_personal)
-        if kc in observed_kcs and kc in last_indep_at:
-            dt = max(0.0, (now - last_indep_at[kc]).total_seconds() / DAY_SECONDS)
-            base_r_now[kc] = _base_retention(dt, stability[kc], kappa_eff, prof["gamma"])
+        if kc in observed_kcs and kc in last_indep_days:
+            dt = now_days - last_indep_days[kc]
+            if dt < 0.0:
+                dt = 0.0
+            base_r_now[kc] = _base_retention(dt, stability[kc], prof["kappa"] * exp_lk, prof["gamma"])
         else:
             base_r_now[kc] = 0.0
 
-    # Read-time interference I_c(now), R_c(now), and observed posterior predictions
     interference_now = {}
-    r_curve_now = {}
     observed_summary = {}
     for kc in sorted(observed_kcs):
         prof = kli_profiles[kli_by_kc[kc]]
-        kappa_eff = prof["kappa"] * exp(log_kappa_personal)
-        dt = max(0.0, (now - last_indep_at[kc]).total_seconds() / DAY_SECONDS)
+        kappa_eff = prof["kappa"] * exp_lk
+        dt = now_days - last_indep_days[kc]
+        if dt < 0.0:
+            dt = 0.0
         interf = fsum(w * (1.0 - base_r_now.get(nb, 0.0)) for nb, w in graph["confusion_neighbors"].get(kc, ()))
         r_c = _retention_with_interference(dt, stability[kc], kappa_eff, prof["gamma"], interf)
         interference_now[kc] = interf
-        r_curve_now[kc] = r_c
-        th_eff = theta_hat[kc] + prof["psi"] * log(max(r_c, EPS))
+        th_eff = theta_hat[kc] + prof["psi"] * log(r_c if r_c > EPS else EPS)
         std = sqrt(var_hat[kc])
-        prob_now, interval_now = _gh_predict(th_eff, std, *default_irt)
-        prob_base, _ = _gh_predict(theta_hat[kc], std, *default_irt)
+        prob_now, interval_now = _gh_predict(th_eff, std, *read_irt)
+        prob_base, _ = _gh_predict(theta_hat[kc], std, *read_irt)
         crossing = _compute_crossing_at(
-            now, dt, theta_hat[kc], std, stability[kc], kappa_eff, prof["gamma"], prof["psi"], interf, *default_irt
+            now_days, dt, theta_hat[kc], std, stability[kc], kappa_eff, prof["gamma"], prof["psi"], interf, *read_irt
         )
         observed_summary[kc] = {
             "theta": theta_hat[kc],
@@ -1047,7 +1368,7 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
             "crossing_at": crossing,
         }
 
-    # Forward DAG hierarchy prior propagation for unobserved non-cyclic nodes
+    # Forward DAG hierarchy prior propagation
     propagated_mean = {}
     propagated_var = {}
     propagated_refs = {}
@@ -1057,8 +1378,11 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
             propagated_mean[kc] = theta_hat[kc]
             propagated_var[kc] = var_hat[kc]
             refs = []
+            seen_r = set()
             for obs in obs_by_kc[kc]:
-                if obs["fact_ref"] not in refs:
+                rk = (obs["fact_ref"]["id"], obs["fact_ref"]["rev"])
+                if rk not in seen_r:
+                    seen_r.add(rk)
                     refs.append(obs["fact_ref"])
             propagated_refs[kc] = refs
             continue
@@ -1073,15 +1397,19 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
             propagated_mean[kc] = _clamp(prof["mu"] + mean_shift, -6.0, 6.0)
             propagated_var[kc] = prof["tau"] ** 2 + var_add
             refs = []
+            seen_r = set()
             for p, _, edge_ref in parents_with_support:
-                if edge_ref not in refs:
+                ek = (edge_ref["id"], edge_ref["rev"])
+                if ek not in seen_r:
+                    seen_r.add(ek)
                     refs.append(edge_ref)
                 for pref in propagated_refs.get(p, ()):
-                    if pref not in refs:
+                    pk = (pref["id"], pref["rev"])
+                    if pk not in seen_r:
+                        seen_r.add(pk)
                         refs.append(pref)
             propagated_refs[kc] = refs
 
-    # Unmapped multi-KC events -> record unlocalized joint diagnostics & weak hierarchy prior refs
     unmapped_refs_by_kc = defaultdict(list)
     unmapped_signal_by_kc = defaultdict(list)
     for item in extracted["unmapped_multi_kc"]:
@@ -1095,7 +1423,6 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
                     unmapped_refs_by_kc[kc].append(item["fact_ref"])
                 unmapped_signal_by_kc[kc].append(item["y"])
 
-    # Build preliminary beliefs_v2 (before frontier)
     belief_by_kc = {}
     param_fit_payload = {
         "fit_status": fit["fit_status"],
@@ -1115,7 +1442,7 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
         if joint_diags_by_kc.get(kc):
             common["joint_diagnostics"] = list(joint_diags_by_kc[kc])
 
-        if kc in graph["cyclic_nodes"]:
+        if kc in cyclic_nodes:
             belief = {
                 **common,
                 "state": "unknown",
@@ -1125,8 +1452,11 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
         elif kc in observed_kcs:
             info = observed_summary[kc]
             ev_refs = []
+            seen_r = set()
             for obs in obs_by_kc[kc]:
-                if obs["fact_ref"] not in ev_refs:
+                rk = (obs["fact_ref"]["id"], obs["fact_ref"]["rev"])
+                if rk not in seen_r:
+                    seen_r.add(rk)
                     ev_refs.append(obs["fact_ref"])
             belief = {
                 **common,
@@ -1149,7 +1479,7 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
             prof = kli_profiles[kli]
             fire_mean = _clamp(prof["mu"] + min(0.8, 0.45 * log(1.0 + fire_credit[kc])), -6.0, 6.0)
             fire_std = sqrt(prof["tau"] ** 2 + 0.35)
-            prob, interval = _gh_predict(fire_mean, fire_std, *default_irt)
+            prob, interval = _gh_predict(fire_mean, fire_std, *read_irt)
             belief = {
                 **common,
                 "state": "prior_belief",
@@ -1159,7 +1489,7 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
                 "prior_reason": "fire",
             }
         elif kc in propagated_mean:
-            prob, interval = _gh_predict(propagated_mean[kc], sqrt(propagated_var[kc]), *default_irt)
+            prob, interval = _gh_predict(propagated_mean[kc], sqrt(propagated_var[kc]), *read_irt)
             belief = {
                 **common,
                 "state": "prior_belief",
@@ -1173,7 +1503,7 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
             avg_y = fsum(unmapped_signal_by_kc[kc]) / len(unmapped_signal_by_kc[kc])
             soft_mean = _clamp(prof["mu"] + 0.35 * (avg_y - 0.5), -6.0, 6.0)
             soft_std = sqrt(prof["tau"] ** 2 + 0.5)
-            prob, interval = _gh_predict(soft_mean, soft_std, *default_irt)
+            prob, interval = _gh_predict(soft_mean, soft_std, *read_irt)
             belief = {
                 **common,
                 "state": "prior_belief",
@@ -1189,13 +1519,6 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
                 "reason": "qualitative-criterion-only",
                 "needed": ["scored-independent-criterion-evidence"],
             }
-        elif extracted["assisted_by_kc"].get(kc):
-            belief = {
-                **common,
-                "state": "unknown",
-                "reason": "missing-independent-scored-evidence",
-                "needed": ["independent-scored-attempt"],
-            }
         else:
             belief = {
                 **common,
@@ -1204,7 +1527,6 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
                 "needed": ["independent-scored-attempt"],
             }
 
-        # Deterministic 4-knob env_policy
         study_stage = meta.get("study_stage")
         if study_stage in ("not_started", "excluded"):
             local_scale = "blank"
@@ -1276,11 +1598,14 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
 
     # Project V1-compatible state_vector (IRON RULE: ONLY observed -> known!)
     axis_indep_obs = defaultdict(list)
+    kc_axis_counts = defaultdict(int)
     for obs in active_obs:
-        for kc, w in obs["kc_links"]:
+        for kc, _ in obs["kc_links"]:
             if kc not in observed_kcs:
                 continue
             key = (kc, *obs["axes"], obs["novelty"])
+            if key not in axis_indep_obs:
+                kc_axis_counts[kc] += 1
             axis_indep_obs[key].append({**obs, "axis_offset": obs["offsets"].get(kc, 0.0)})
 
     state_vector = []
@@ -1304,7 +1629,8 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
             "evidence_refs": refs,
         }
         belief = belief_by_kc.get(kc)
-        if belief is None or belief["state"] != "observed" or not axis_indep_obs.get(key):
+        axis_obs = axis_indep_obs.get(key)
+        if belief is None or belief["state"] != "observed" or not axis_obs:
             reason = (
                 belief["reason"]
                 if belief is not None and belief["state"] == "unknown"
@@ -1319,46 +1645,43 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
 
         info = observed_summary[kc]
         prof = kli_profiles[kli_by_kc[kc]]
-        kappa_eff = prof["kappa"] * exp(log_kappa_personal)
-        axis_obs = axis_indep_obs[key]
-        delta_axis, var_axis = _solve_axis_offset(info["theta"], axis_obs)
-        # Only shift by delta_axis when multiple axes exist for this KC; for single-axis KC
-        # keep exact KC posterior so state_vector matches beliefs_v2 identically.
-        kc_axis_count = sum(1 for k in axis_indep_obs if k[0] == kc)
-        if kc_axis_count > 1:
+        kappa_eff = prof["kappa"] * exp_lk
+        if kc_axis_counts[kc] > 1:
+            delta_axis, var_axis = _solve_axis_offset(info["theta"], axis_obs)
             th_axis = _clamp(info["theta"] + delta_axis, -6.0, 6.0)
             std_axis = sqrt(info["var"] + var_axis * 0.25)
+            r_c = info["r_curve"]
+            th_eff = th_axis + prof["psi"] * log(r_c if r_c > EPS else EPS)
+            p_now, (low, high) = _gh_predict(th_eff, std_axis, *read_irt)
+            p_base, _ = _gh_predict(th_axis, std_axis, *read_irt)
+            crossing = _compute_crossing_at(
+                now_days, info["elapsed_days"], th_axis, std_axis, info["stability_days"], kappa_eff,
+                prof["gamma"], prof["psi"], interference_now[kc], *read_irt
+            )
         else:
-            th_axis = info["theta"]
-            std_axis = sqrt(info["var"])
-        r_c = info["r_curve"]
-        th_eff = th_axis + prof["psi"] * log(max(r_c, EPS))
-        p_now, (low, high) = _gh_predict(th_eff, std_axis, *default_irt)
-        p_base, _ = _gh_predict(th_axis, std_axis, *default_irt)
+            p_now = info["probability"]
+            p_base = info["mastery_prob"]
+            low, high = info["interval"]
+            crossing = info["crossing_at"]
         eff_ev = fsum(o["phi"] for o in axis_obs)
-        last_axis_at = max(o["at"] for o in axis_obs)
+        last_axis_days = max(o["at_days"] for o in axis_obs)
         row = {
             **base_row,
             "state": "known",
             "mastery_prob": round(p_base, 6),
             "r_now": round(p_now, 6),
-            "last_at": iso(last_axis_at),
+            "last_at": _days_to_iso(last_axis_days),
             "interval_days": list(interval_days[kc]),
             "stability_days": round(info["stability_days"], 6),
             "difficulty": round(_clamp(1.0 - p_base, 0.0, 1.0), 6),
             "effective_evidence": round(eff_ev, 6),
             "uncertainty": {"kind": "interval", "low": round(low, 6), "high": round(high, 6)},
         }
-        crossing = _compute_crossing_at(
-            now, info["elapsed_days"], th_axis, std_axis, info["stability_days"], kappa_eff, prof["gamma"],
-            prof["psi"], interference_now[kc], *default_irt
-        )
         if crossing is not None:
             row["crossing_at"] = crossing
         state_vector.append(row)
         posterior_for_candidates[key] = (p_now, eff_ev)
 
-    # Candidate ranking (strictly read-only over frozen posteriors -> F37 zero drift!)
     ranked = []
     for item in slice_data["candidate_pool"]:
         concepts = sorted(set(item["concept_ids"]))
@@ -1376,7 +1699,6 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
             else:
                 p_est, eff_ev = post
                 gains.append(entropy(p_est) * NOVELTY[item["item_novelty"]] / (1.0 + eff_ev))
-        # Penalize unlocalized multi-KC ambiguity relative to single-KC probes
         identifiability = 1.0 / len(concepts) if len(concepts) > 1 and any_unknown else 1.0
         gain = (fsum(gains) / len(gains)) * identifiability
         reason = "probe-unknown" if any_unknown else "reduce-uncertainty"
@@ -1388,7 +1710,6 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
         })
     ranked.sort(key=lambda c: (-c["info_gain"], c["est_min"], c["ref"]))
 
-    # Anomalies (high-confidence errors + concept-graph cycles)
     signals = []
     for stage, sources in sorted(extracted["anomalies_by_stage"].items(), key=lambda pair: pair[0] or ""):
         signal = {
@@ -1399,10 +1720,10 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
         if stage:
             signal["error_stage"] = stage
         signals.append(signal)
-    if graph["cyclic_nodes"]:
+    if cyclic_nodes:
         signals.append({
             "type": "concept-graph-cycle",
-            "refs": graph["cyclic_edge_refs"] or sorted(graph["cyclic_nodes"]),
+            "refs": graph["cyclic_edge_refs"] or sorted(cyclic_nodes),
         })
 
     has_known = any(row["state"] == "known" for row in state_vector) and bool(observed_kcs)

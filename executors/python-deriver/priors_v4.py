@@ -168,6 +168,8 @@ def load_prior_bundle(bundle_path=None, expected_version=None):
         raw_text = path.read_text(encoding="utf-8")
     except OSError:
         return builtin_safe_prior_bundle("bundle_missing")
+    except UnicodeDecodeError:
+        return builtin_safe_prior_bundle("invalid_encoding")
     try:
         bundle = json.loads(raw_text)
     except ValueError:

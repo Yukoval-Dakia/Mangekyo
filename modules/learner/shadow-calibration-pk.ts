@@ -11,6 +11,7 @@ export type ShadowPromotionThresholds = {
   readonly minCalibrationImprovement?: number;
   readonly minLogLossImprovement?: number;
   readonly minIntervalCoverage?: number;
+  readonly requireHardGates?: boolean;
 };
 export type ResolvedShadowPromotionThresholds = {
   readonly minEligibleSamples: number;
@@ -19,11 +20,17 @@ export type ResolvedShadowPromotionThresholds = {
   readonly minCalibrationImprovement: number;
   readonly minLogLossImprovement: number;
   readonly minIntervalCoverage: number;
+  readonly requireHardGates: boolean;
 };
 export type ShadowHardGates = {
   readonly tristateMislabelCount: number;
   readonly assistedContaminationCount: number;
   readonly f37DriftCount: number;
+};
+export type ShadowHardGatesInput = {
+  readonly tristateMislabelCount?: number | null;
+  readonly assistedContaminationCount?: number | null;
+  readonly f37DriftCount?: number | null;
 };
 export type ShadowPkVerdict = 'insufficient_sample' | 'shadow_wins_ready' | 'keep_active' | 'tied_keep_active';
 export type CalibrationCurveBin = {
@@ -92,16 +99,43 @@ function resolveThresholds(thresholds: ShadowPromotionThresholds | undefined): R
     minCalibrationImprovement: nonNegative(thresholds?.minCalibrationImprovement ?? 0.005, 0.005),
     minLogLossImprovement: nonNegative(thresholds?.minLogLossImprovement ?? 0, 0),
     minIntervalCoverage: clamp01(thresholds?.minIntervalCoverage ?? 0, 0),
+    requireHardGates: Boolean(thresholds?.requireHardGates),
   };
 }
 
-function resolveHardGates(gates: Partial<ShadowHardGates> | undefined): ShadowHardGates {
-  const nonNegInt = (v: number | undefined) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0);
-  return {
-    tristateMislabelCount: nonNegInt(gates?.tristateMislabelCount),
-    assistedContaminationCount: nonNegInt(gates?.assistedContaminationCount),
-    f37DriftCount: nonNegInt(gates?.f37DriftCount),
+function isValidGateCount(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 && Number.isInteger(v);
+}
+
+function resolveHardGates(gates: ShadowHardGatesInput | undefined, required: boolean): {
+  readonly gates: ShadowHardGates;
+  readonly missing: readonly string[];
+} {
+  const missing: string[] = [];
+  const readField = (key: keyof ShadowHardGates, label: string) => {
+    const raw = gates?.[key];
+    if (isValidGateCount(raw)) return raw;
+    if (required) missing.push(label);
+    return 0;
   };
+  return {
+    gates: {
+      tristateMislabelCount: readField('tristateMislabelCount', '三态误标计数'),
+      assistedContaminationCount: readField('assistedContaminationCount', '受助污染计数'),
+      f37DriftCount: readField('f37DriftCount', 'F37 漂移计数'),
+    },
+    missing,
+  };
+}
+
+function isCognitionV4Summary(summary: RetentionReplaySummary): boolean {
+  const meta = summary as RetentionReplaySummary & {
+    readonly method?: { readonly id?: string; readonly version?: string } | string;
+    readonly shadowMethod?: string;
+  };
+  if (meta.shadowMethod === 'cognition@4' || meta.shadowMethod === 'learner/cognition@4') return true;
+  if (typeof meta.method === 'string') return meta.method === 'cognition@4' || meta.method === 'learner/cognition@4';
+  return meta.method?.id === 'cognition' && meta.method?.version === '4';
 }
 
 function scorecard(summary: RetentionReplaySummary["recorded"]): ShadowModelScorecard {
@@ -151,10 +185,11 @@ function calibrationCurve(summary: RetentionReplaySummary): readonly Calibration
 }
 
 export function evaluateShadowCalibrationPk(replaySummary: RetentionReplaySummary,
-  thresholds?: ShadowPromotionThresholds, hardGates?: Partial<ShadowHardGates>): ShadowCalibrationPkReport {
+  thresholds?: ShadowPromotionThresholds, hardGates?: ShadowHardGatesInput): ShadowCalibrationPkReport {
   const resolved = resolveThresholds(thresholds);
-  const resolvedGates = resolveHardGates(hardGates);
-  const hardGatePassed = resolvedGates.tristateMislabelCount === 0 &&
+  const hardGatesRequired = resolved.requireHardGates || isCognitionV4Summary(replaySummary);
+  const { gates: resolvedGates, missing: missingHardGates } = resolveHardGates(hardGates, hardGatesRequired);
+  const hardGatePassed = missingHardGates.length === 0 && resolvedGates.tristateMislabelCount === 0 &&
     resolvedGates.assistedContaminationCount === 0 && resolvedGates.f37DriftCount === 0;
   const paired = (replaySummary as { paired?: RetentionReplaySummary['paired'] }).paired;
   // Probability coverage is a full-sample property; win/loss metrics compare on the
@@ -194,6 +229,7 @@ export function evaluateShadowCalibrationPk(replaySummary: RetentionReplaySummar
   };
   if (!hardGatePassed) {
     const failures: string[] = [];
+    if (missingHardGates.length > 0) failures.push(`缺少必填硬门禁审计（${missingHardGates.join('、')}）`);
     if (resolvedGates.tristateMislabelCount > 0) failures.push(`三态误标 ${resolvedGates.tristateMislabelCount} 次`);
     if (resolvedGates.assistedContaminationCount > 0) failures.push(`受助污染 ${resolvedGates.assistedContaminationCount} 次`);
     if (resolvedGates.f37DriftCount > 0) failures.push(`F37 漂移 ${resolvedGates.f37DriftCount} 次`);
@@ -217,21 +253,27 @@ export function evaluateShadowCalibrationPk(replaySummary: RetentionReplaySummar
   }
   const coverageOk = fullShadow.probabilityCoverage !== null && fullRecorded.probabilityCoverage !== null &&
     fullShadow.probabilityCoverage >= fullRecorded.probabilityCoverage - resolved.maxCoverageDrop - EPS;
-  const intervalCoverageOk = resolved.minIntervalCoverage <= 0 || shadow.intervalCoverage === null ||
-    shadow.intervalCoverage >= resolved.minIntervalCoverage - EPS;
+  const intervalCoverageOk = resolved.minIntervalCoverage <= 0
+    ? true
+    : shadow.intervalCoverage !== null && shadow.intervalCoverage >= resolved.minIntervalCoverage - EPS;
   const brierWins = shadow.brier <= recorded.brier - resolved.minBrierImprovement + EPS;
-  const logLossWins = resolved.minLogLossImprovement <= 0 ||
-    (shadow.logLoss !== null && recorded.logLoss !== null && shadow.logLoss <= recorded.logLoss - resolved.minLogLossImprovement + EPS);
+  const logLossFinite = shadow.logLoss !== null && recorded.logLoss !== null &&
+    Number.isFinite(shadow.logLoss) && Number.isFinite(recorded.logLoss);
+  const logLossRegressed = logLossFinite && shadow.logLoss > recorded.logLoss + EPS;
+  const logLossWins = resolved.minLogLossImprovement <= 0
+    ? !logLossRegressed
+    : (logLossFinite && shadow.logLoss <= recorded.logLoss - resolved.minLogLossImprovement + EPS);
   const eceWins = shadow.calibrationError <= recorded.calibrationError - resolved.minCalibrationImprovement + EPS;
   const baselineOk = baseline.brier === null || (baselineShadow.brier !== null && baselineShadow.brier <= baseline.brier + EPS);
-  if (coverageOk && intervalCoverageOk && brierWins && logLossWins && eceWins && baselineOk) {
-    return { ...reportBase, verdict: 'shadow_wins_ready', verdictReason: 'Shadow 模型的 Brier 评分与校准误差在同一样本交集上显著更优，覆盖率与硬门禁达标且不劣于基准模型，可以进入提议阶段。' };
+  if (coverageOk && intervalCoverageOk && brierWins && logLossWins && !logLossRegressed && eceWins && baselineOk) {
+    return { ...reportBase, verdict: 'shadow_wins_ready', verdictReason: 'Shadow 模型的 Brier 评分与校准误差在同一样本交集上显著更优，LogLoss 未退化、覆盖率与硬门禁达标且不劣于基准模型，可以进入提议阶段。' };
   }
   const reasons: string[] = [];
   if (!coverageOk) reasons.push('概率覆盖率下降超过允许范围');
-  if (!intervalCoverageOk) reasons.push('区间覆盖率低于允许门槛');
+  if (!intervalCoverageOk) reasons.push(shadow.intervalCoverage === null ? '缺少有效区间覆盖率' : '区间覆盖率低于允许门槛');
   if (!baselineOk) reasons.push('Brier 评分劣于基准模型');
   if (shadow.brier > recorded.brier + resolved.minBrierImprovement - EPS) reasons.push('Brier 评分出现退化');
+  if (logLossRegressed) reasons.push('LogLoss 评分出现退化');
   if (shadow.calibrationError > recorded.calibrationError + resolved.minCalibrationImprovement - EPS) reasons.push('校准误差出现退化');
   if (reasons.length) return { ...reportBase, verdict: 'keep_active', verdictReason: reasons.join('，') + '，继续保持当前线上模型。' };
   const tiedReasons: string[] = [];
@@ -243,6 +285,6 @@ export function evaluateShadowCalibrationPk(replaySummary: RetentionReplaySummar
 }
 
 export function evaluateShadowCalibrationPkFromCases(cases: RetentionReplayCases,
-  thresholds?: ShadowPromotionThresholds, hardGates?: Partial<ShadowHardGates>): ShadowCalibrationPkReport {
+  thresholds?: ShadowPromotionThresholds, hardGates?: ShadowHardGatesInput): ShadowCalibrationPkReport {
   return evaluateShadowCalibrationPk(summarizeRetentionReplay(cases), thresholds, hardGates);
 }
