@@ -146,7 +146,6 @@ export function AdversarialPracticeCard({ paperId, itemId, questionId, attemptId
       const res = await requestSpotTheFlaw({
         ...(validQuestionId ? { questionId: validQuestionId } : {}),
         ...(validAttemptId ? { attemptId: validAttemptId } : {}),
-        ...(validConceptId ? { conceptId: validConceptId } : {}),
       });
       if (reqSeqRef.current !== seq) return;
       setSelectedStep(null);
@@ -159,7 +158,7 @@ export function AdversarialPracticeCard({ paperId, itemId, questionId, attemptId
     } finally {
       if (reqSeqRef.current === seq) setBusy(false);
     }
-  }, [busy, canSpot, validAttemptId, validConceptId, validQuestionId]);
+  }, [busy, canSpot, validAttemptId, validQuestionId]);
 
   const loadBridge = useCallback(async () => {
     if (busy || !validConceptId) return;
