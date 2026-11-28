@@ -40,3 +40,8 @@ export {
   type WeaknessAndErrorSummaryInput, type WeaknessAndErrorSummaryView,
   type WeaknessConceptInput, type WeaknessErrorSample, type WeaknessEvidenceRef, type WeaknessNextAction,
 } from './weakness-error-summary.ts';
+export {
+  assertCognitionV4TristateInvariant, cognitionV4Method, cognitionV4MethodVersion,
+  projectCognitionV4RetentionEstimate, runShadowCognitionV4Comparison,
+  type CognitionV4Result, type PriorBundleSummary, type ShadowCognitionV4Comparison, type TristateInvariantCheck,
+} from './cognition-v4.ts';

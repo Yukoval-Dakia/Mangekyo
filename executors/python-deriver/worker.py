@@ -45,6 +45,13 @@ def handle(request):
             if not is_information_gain_result(result):
                 return {"id": request_id, "error": "invalid information gain output"}
             return {"id": request_id, "value": {"kind": "value", "value": result}}
+        if version == "cognition@4":
+            import cognition_v4
+
+            result = cognition_v4.derive(evidence)
+            if not is_cognition_result(result) or result["method_version"] != version:
+                return {"id": request_id, "error": "invalid cognition output"}
+            return {"id": request_id, "value": {"kind": "value", "value": result}}
         from cognition import derive
 
         result = derive(evidence, method_version=version)

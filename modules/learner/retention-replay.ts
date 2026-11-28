@@ -74,8 +74,9 @@ export function compareRetentionObservations(a: OrderedOutcome, b: OrderedOutcom
 function summarize(cases: readonly ReplayCase[], method: 'recorded' | 'shadow' | 'baseline') {
   const bins = Array.from({ length: 10 }, (_, i) => ({
     from: i / 10, through: (i + 1) / 10, count: 0, positives: 0, sum: 0,
+    intervalCount: 0, lowSum: 0, highSum: 0,
   }));
-  let eligible = 0, classified = 0, matched = 0, scored = 0, squaredError = 0;
+  let eligible = 0, classified = 0, matched = 0, scored = 0, squaredError = 0, totalLogLoss = 0;
   let contaminated = 0, missingIndependent = 0;
   for (const row of cases) {
     const { observed, recorded } = row;
@@ -97,10 +98,34 @@ function summarize(cases: readonly ReplayCase[], method: 'recorded' | 'shadow' |
     bin.count++;
     bin.positives += actual;
     bin.sum += p;
+    if (method !== 'baseline') {
+      const estimate = row[method].estimate;
+      if (estimate.kind === 'probabilistic' && estimate.interval.length === 2) {
+        const [low, high] = estimate.interval;
+        if (Number.isFinite(low) && Number.isFinite(high) && low >= 0 && high <= 1 && low <= high) {
+          bin.intervalCount++;
+          bin.lowSum += low;
+          bin.highSum += high;
+        }
+      }
+    }
     scored++;
     squaredError += (p - actual) ** 2;
+    const clampedP = Math.min(1 - 1e-12, Math.max(1e-12, p));
+    totalLogLoss += -(actual * Math.log(clampedP) + (1 - actual) * Math.log(1 - clampedP));
   }
   const missed = classified - matched;
+  let intervalTotal = 0;
+  let intervalCovered = 0;
+  for (const b of bins) {
+    if (b.intervalCount === 0 || b.count === 0) continue;
+    intervalTotal += b.intervalCount;
+    const meanLow = b.lowSum / b.intervalCount;
+    const meanHigh = b.highSum / b.intervalCount;
+    const obsRate = b.positives / b.count;
+    const tol = 1.96 * Math.sqrt(Math.max(obsRate * (1 - obsRate), 0.25 / b.count) / b.count);
+    if (obsRate >= meanLow - tol && obsRate <= meanHigh + tol) intervalCovered += b.intervalCount;
+  }
   // Ten fixed bins, left-inclusive and right-exclusive except for p = 1.
   return {
     eligible, classified, matched, missed, scored, contaminated, missingIndependent,
@@ -109,6 +134,8 @@ function summarize(cases: readonly ReplayCase[], method: 'recorded' | 'shadow' |
     probabilityCoverage: eligible ? scored / eligible : null,
     classificationError: classified ? missed / classified : null,
     brier: scored ? squaredError / scored : null,
+    logLoss: scored ? totalLogLoss / scored : null,
+    intervalCoverage: intervalTotal ? intervalCovered / intervalTotal : null,
     calibrationError: scored ? bins.reduce((total, b) => total + Math.abs(b.positives - b.sum), 0) / scored : null,
     bins: bins.map(b => ({ from: b.from, through: b.through, count: b.count,
       meanPredicted: b.count ? b.sum / b.count : null, observedRate: b.count ? b.positives / b.count : null,

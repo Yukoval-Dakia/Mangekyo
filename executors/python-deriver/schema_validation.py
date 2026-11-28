@@ -90,5 +90,63 @@ def is_information_gain_result(value):
     return _matches(DEFINITIONS["informationGainResult"], value)
 
 
+def _valid_parameter_bounds(bounds):
+    if not isinstance(bounds, dict):
+        return False
+    for pair in bounds.values():
+        if not isinstance(pair, list) or len(pair) != 2:
+            return False
+        low, high = pair
+        if type(low) not in (int, float) or type(high) not in (int, float):
+            return False
+        if abs(low) > sys.float_info.max or abs(high) > sys.float_info.max or low > high:
+            return False
+    return True
+
+
+def _valid_cognition_v4_semantics(value):
+    beliefs = value.get("beliefs_v2")
+    if not isinstance(beliefs, list) or "prior_bundle" not in value:
+        return False
+    state_by_kc = {}
+    observed_count = 0
+    for belief in beliefs:
+        kc_id = belief["kc_id"]
+        if kc_id in state_by_kc:
+            return False
+        state = belief["state"]
+        state_by_kc[kc_id] = state
+        pfit = belief.get("parameter_fit")
+        if pfit is not None and not _valid_parameter_bounds(pfit.get("parameter_bounds")):
+            return False
+        if state in ("observed", "prior_belief"):
+            interval = belief["interval"]
+            if len(interval) != 2:
+                return False
+            low, high = interval
+            prob = belief["probability"]
+            if low > prob + 1e-9 or prob > high + 1e-9:
+                return False
+        if state == "observed":
+            observed_count += 1
+    known_rows = 0
+    for row in value["state_vector"]:
+        if row["state"] == "known":
+            if state_by_kc.get(row["concept_id"]) != "observed":
+                return False
+            if row["uncertainty"]["low"] > row["uncertainty"]["high"]:
+                return False
+            known_rows += 1
+    if value["state"] == "known" and (observed_count == 0 or known_rows == 0):
+        return False
+    if value["state"] == "unknown" and known_rows > 0:
+        return False
+    return True
+
+
 def is_cognition_result(value):
-    return _matches(DEFINITIONS["output"], value)
+    if not _matches(DEFINITIONS["output"], value):
+        return False
+    if value.get("method_version") == "cognition@4":
+        return _valid_cognition_v4_semantics(value)
+    return True

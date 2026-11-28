@@ -1,4 +1,6 @@
-import type { CanonicalEvidenceSliceV1, CanonicalEvidenceSliceV2, EvidenceEventV1, EvidenceEventV2 } from '@mangekyo/kernel';
+import type {
+  CanonicalEvidenceSliceV1, CanonicalEvidenceSliceV2, EvidenceEventV1, EvidenceEventV2, MasteryBeliefV2,
+} from '@mangekyo/kernel';
 import wireSchema from './schema.json' with { type: 'json' };
 
 type Schema = {
@@ -85,8 +87,14 @@ function matches(schema: Schema, value: unknown): boolean {
   }
 }
 
-export type CognitionMethod = 'cognition@3' | 'cognition@2' | 'cognition@1' | 'dimensioned-retention@1';
-export type CognitionDeriver = 'learner/cognition@3' | 'learner/cognition@2' | 'learner/cognition@1' | 'learner/retention-forecast@1';
+export type CognitionMethod = 'cognition@4' | 'cognition@3' | 'cognition@2' | 'cognition@1' | 'dimensioned-retention@1';
+export type CognitionDeriver = 'learner/cognition@4' | 'learner/cognition@3' | 'learner/cognition@2' | 'learner/cognition@1' | 'learner/retention-forecast@1';
+export type PriorBundleMeta = {
+  readonly version: string;
+  readonly status: 'verified_file' | 'builtin_safe' | 'fallback_builtin_safe';
+  readonly content_hash?: string;
+  readonly fallback_reason?: string;
+};
 type Novelty = EvidenceEventV1['item_novelty'];
 type EvidenceRef = Pick<EvidenceEventV1, 'ref' | 'rev'>;
 
@@ -127,6 +135,8 @@ export type CognitionResult = {
   readonly anomalies: readonly { readonly type: string; readonly refs: readonly string[];
     readonly evidence_refs?: readonly EvidenceRef[]; readonly error_stage?: EvidenceEventV1['error_stage'] }[];
   readonly artifacts?: readonly string[];
+  readonly beliefs_v2?: readonly MasteryBeliefV2[];
+  readonly prior_bundle?: PriorBundleMeta;
 };
 
 export type InformationGainResult = {
@@ -200,6 +210,44 @@ export function isInformationGainResult(value: unknown, input: WireSlice): value
   return eligible.size === 0;
 }
 
+function isValidParameterBounds(bounds: unknown): boolean {
+  if (bounds === null || typeof bounds !== 'object' || Array.isArray(bounds)) return false;
+  return Object.values(bounds as Record<string, unknown>).every(pair =>
+    Array.isArray(pair) && pair.length === 2 &&
+    typeof pair[0] === 'number' && typeof pair[1] === 'number' &&
+    Number.isFinite(pair[0]) && Number.isFinite(pair[1]) && pair[0] <= pair[1]);
+}
+
+function isValidCognitionV4Semantics(result: CognitionResult): boolean {
+  if (!Array.isArray(result.beliefs_v2) || result.prior_bundle === undefined) return false;
+  const stateByKc = new Map<string, MasteryBeliefV2['state']>();
+  let observedCount = 0;
+  for (const belief of result.beliefs_v2) {
+    if (stateByKc.has(belief.kc_id)) return false;
+    stateByKc.set(belief.kc_id, belief.state);
+    if (belief.parameter_fit && !isValidParameterBounds(belief.parameter_fit.parameter_bounds)) return false;
+    if (belief.state === 'observed' || belief.state === 'prior_belief') {
+      if (belief.interval.length !== 2) return false;
+      const [low, high] = belief.interval;
+      if (low > belief.probability + 1e-9 || belief.probability > high + 1e-9) return false;
+    }
+    if (belief.state === 'observed') observedCount += 1;
+  }
+  let knownRowCount = 0;
+  for (const row of result.state_vector) {
+    if (row.state === 'known') {
+      if (stateByKc.get(row.concept_id) !== 'observed') return false;
+      if (row.uncertainty.low > row.uncertainty.high) return false;
+      knownRowCount += 1;
+    }
+  }
+  if (result.state === 'known' && (observedCount === 0 || knownRowCount === 0)) return false;
+  if (result.state === 'unknown' && knownRowCount > 0) return false;
+  return true;
+}
+
 export function isCognitionResult(value: unknown): value is CognitionResult {
-  return matches(wireSchema.$defs.output, value);
+  if (!matches(wireSchema.$defs.output, value)) return false;
+  const result = value as CognitionResult;
+  return result.method_version === 'cognition@4' ? isValidCognitionV4Semantics(result) : true;
 }
