@@ -3,7 +3,7 @@ import type { DualBacktraceEntryWire } from '@mangekyo/kernel';
 import { Message } from '../message.tsx';
 import { formatIsoDate } from '../shared/format-time.ts';
 import { fetchOptionalJson, isRecord, readSafeInt, readTrimmed } from '../shared/safe-values.ts';
-import { requestId, triggerNearMissVerify } from './api.ts';
+import { submissionId, triggerNearMissVerify } from './api.ts';
 import type {
   DualBacktraceDrawerProps,
   DualBacktraceHelpExposure,
@@ -238,7 +238,7 @@ export function DualBacktraceDrawer({
   const [nearMissBusy, setNearMissBusy] = useState(false);
   const [nearMissResult, setNearMissResult] = useState<NearMissVerifyResult | null>(null);
   const [nearMissError, setNearMissError] = useState<string | null>(null);
-  const nearMissReqIdRef = useRef<string | null>(null);
+  const nearMissPendingReqIdRef = useRef<string | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -250,25 +250,25 @@ export function DualBacktraceDrawer({
     setNearMissBusy(false);
     setNearMissResult(null);
     setNearMissError(null);
-    nearMissReqIdRef.current = null;
+    nearMissPendingReqIdRef.current = null;
   }, [paperId, questionId, endpoint]);
 
   const handleNearMissVerify = useCallback(async () => {
     if (!paperId || !questionId || nearMissBusy) return;
     setNearMissBusy(true);
     setNearMissError(null);
+    const reqId = nearMissPendingReqIdRef.current ?? submissionId();
+    nearMissPendingReqIdRef.current = reqId;
     try {
-      const needFresh = !nearMissReqIdRef.current || nearMissResult?.source === 'pool_empty';
-      const reqId = needFresh ? requestId() : nearMissReqIdRef.current!;
-      nearMissReqIdRef.current = reqId;
       const outcome = await triggerNearMissVerify(paperId, questionId, { requestId: reqId });
+      nearMissPendingReqIdRef.current = null;
       setNearMissResult(outcome);
     } catch (error) {
       setNearMissError(error instanceof Error && error.message ? error.message : '暂时无法获取未曝光变式题，请稍后再试。');
     } finally {
       setNearMissBusy(false);
     }
-  }, [nearMissBusy, nearMissResult?.source, paperId, questionId]);
+  }, [nearMissBusy, paperId, questionId]);
 
   const loadBacktrace = useCallback(async () => {
     if (hasInitialData) return;
@@ -590,7 +590,7 @@ export function DualBacktraceDrawer({
               )}
               {nearMissResult?.source === 'pool_empty' && (
                 <p className="wbv2-bt-meta-text" role="status">
-                  当前变式池暂无未剧透的干净候选（不会重复推送已曝光题）；系统已安排 {nearMissResult.fallback.scheduledFollowupHours} 小时后跟进复验。
+                  当前变式池暂无未剧透的干净候选（不会重复推送已曝光题）；建议稍后重新检查变式池，或先复盘上方同类错题。
                 </p>
               )}
               {nearMissError && (

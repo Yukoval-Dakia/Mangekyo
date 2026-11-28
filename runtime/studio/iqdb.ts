@@ -145,13 +145,19 @@ function resolveProposalConceptIds(
 ): readonly string[] {
   const concepts: ResolvableEntityInput[] = [];
   for (const [id, fact] of snap.factsById) {
-    if (fact.type !== 'knowledge.concept' || !fact.data || typeof fact.data !== 'object') continue;
+    if (!fact.data || typeof fact.data !== 'object') continue;
     const d = fact.data as Record<string, unknown>;
-    const title = typeof d.title === 'string' ? d.title.trim() : typeof d.name === 'string' ? d.name.trim() : '';
+    const isConceptFact =
+      fact.type === 'knowledge.concept' ||
+      ((fact.type === assetType || fact.type === 'activity.workspaceEntry') && d.kind === 'concept');
+    if (!isConceptFact) continue;
+    const title = [d.title, d.canonicalName, d.canonical_name, d.name]
+      .find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim() ?? '';
     if (!title) continue;
     const aliases = Array.isArray(d.aliases) ? d.aliases.filter((a): a is string => typeof a === 'string') : [];
     const embedding = d.embedding && typeof d.embedding === 'object' ? (d.embedding as EntityEmbedding) : undefined;
-    const mergedInto = typeof d.merged_into === 'string' ? factId(d.merged_into) : undefined;
+    const rawMerged = typeof d.merged_into === 'string' ? d.merged_into : typeof d.mergedInto === 'string' ? d.mergedInto : undefined;
+    const mergedInto = rawMerged ? factId(rawMerged) : undefined;
     concepts.push({ id: factId(id), kind: 'concept', canonicalName: title, aliases, ...(embedding ? { embedding } : {}), ...(mergedInto ? { merged_into: mergedInto } : {}) });
   }
   const merged = new Set<string>(input.conceptIds ?? []);
