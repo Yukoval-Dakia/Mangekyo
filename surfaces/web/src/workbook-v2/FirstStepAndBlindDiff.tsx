@@ -18,6 +18,13 @@ export type FirstStepEvaluationView = {
   readonly explanation: string;
 };
 
+function failureStageLabel(stage: FirstStepEvaluationView['diagnosedStage']): string {
+  if (stage === 'reading') return '疑似审题漏条件';
+  if (stage === 'modeling') return '疑似概念建模偏差';
+  if (stage === 'strategy') return '疑似策略路径偏差';
+  return '建议复核入口条件';
+}
+
 /**
  * A2 · 只做第一步 + N5.1 可选题干条件高亮锚定（无自动提示雷达、前端不持有标答）
  */
@@ -114,7 +121,7 @@ export function FirstStepHighlightCard({
                 ? '首步入口合理'
                 : result.verdict === 'unknown'
                   ? '存在多种理解（保守记为 unknown）'
-                  : `入口偏离（疑似 ${result.diagnosedStage === 'reading' ? '审题漏条件' : '概念建模偏差'}）`}
+                  : `入口偏离（${failureStageLabel(result.diagnosedStage)}）`}
             </strong>{' '}
             · {result.explanation}
           </p>

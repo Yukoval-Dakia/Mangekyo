@@ -141,6 +141,13 @@ export type BlindDiffEvaluation = {
   readonly selfReflectionReveal: string | null;
 };
 
+const NUMERIC_EPOCH = /^(?:0|[1-9]\d*)$/;
+
+function epochMeetsMinimum(actual: string | undefined, minimum: string): boolean {
+  if (!actual || !NUMERIC_EPOCH.test(minimum) || !NUMERIC_EPOCH.test(actual)) return false;
+  return BigInt(actual) >= BigInt(minimum);
+}
+
 function draftAuthorized(
   draft: BlindDiffDraftInput,
   requiredPurpose: string | undefined,
@@ -152,7 +159,7 @@ function draftAuthorized(
     if (!draft.purpose?.length) return false;
     if (!draft.purpose.includes(requiredPurpose) && !draft.purpose.includes('all')) return false;
   }
-  if (minAccessEpoch && draft.accessEpoch && draft.accessEpoch < minAccessEpoch) return false;
+  if (minAccessEpoch !== undefined && !epochMeetsMinimum(draft.accessEpoch, minAccessEpoch)) return false;
   return true;
 }
 

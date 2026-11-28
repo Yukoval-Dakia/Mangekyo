@@ -28,9 +28,10 @@ describe('Wave D-2 A2 first-step highlight & A8 blind diff duel', () => {
     });
   });
 
-  it('rejects revoked or stale-epoch past drafts and reveals self-reflection only after blind verdict', () => {
-    const pastDraft = { draftId: 'd-past', origin: 'learner_past_mistake' as const, lines: ['设 t=√x', '直接配方得最小值 -1'], daysAgo: 14, accessEpoch: '2026-11-01', purpose: ['storage'] };
-    const refDraft = { draftId: 'd-ref', origin: 'reference_solution' as const, lines: ['设 t=√x ≥ 0', '在 t≥0 上配方得最小值 0'], accessEpoch: '2026-11-28', purpose: ['storage'] };
+  it('rejects revoked, missing-epoch, or numerically stale-epoch past drafts and reveals self-reflection only after blind verdict', () => {
+    const pastDraft = { draftId: 'd-past', origin: 'learner_past_mistake' as const, lines: ['设 t=√x', '直接配方得最小值 -1'], daysAgo: 14, accessEpoch: '9', purpose: ['storage'] };
+    const refDraft = { draftId: 'd-ref', origin: 'reference_solution' as const, lines: ['设 t=√x ≥ 0', '在 t≥0 上配方得最小值 0'], accessEpoch: '12', purpose: ['storage'] };
+    const missingEpochDraft = { draftId: 'd-no-epoch', origin: 'learner_past_mistake' as const, lines: ['设 t=√x'], purpose: ['storage'] };
 
     expect(buildBlindDiffDuel({
       duelId: 'duel-rev', prompt: '求值域', leftDraft: pastDraft, rightDraft: refDraft,
@@ -40,13 +41,18 @@ describe('Wave D-2 A2 first-step highlight & A8 blind diff duel', () => {
     expect(buildBlindDiffDuel({
       duelId: 'duel-epoch', prompt: '求值域', leftDraft: pastDraft, rightDraft: refDraft,
       verifiableDivergenceLine: 1, correctDraftId: 'd-ref', expectedSynthesisKeypoints: ['t>=0'],
-      minAccessEpoch: '2026-11-15',
+      minAccessEpoch: '10',
+    })).toBeNull();
+    expect(buildBlindDiffDuel({
+      duelId: 'duel-missing-epoch', prompt: '求值域', leftDraft: missingEpochDraft, rightDraft: refDraft,
+      verifiableDivergenceLine: 1, correctDraftId: 'd-ref', expectedSynthesisKeypoints: ['t>=0'],
+      minAccessEpoch: '1',
     })).toBeNull();
 
     const duel = buildBlindDiffDuel({
       duelId: 'duel-ok', prompt: '求值域', leftDraft: pastDraft, rightDraft: refDraft,
       verifiableDivergenceLine: 1, correctDraftId: 'd-ref', expectedSynthesisKeypoints: ['t>=0'],
-      requiredPurpose: 'storage',
+      requiredPurpose: 'storage', minAccessEpoch: '9',
     })!;
     expect(duel).not.toBeNull();
     const res = evaluateBlindDiffDuel(duel, {
