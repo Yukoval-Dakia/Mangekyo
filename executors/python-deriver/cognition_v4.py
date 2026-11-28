@@ -804,10 +804,12 @@ def _solve_axis_offset(base_theta, axis_obs):
     return delta, 1.0 / max(hess, EPS)
 
 
-def _compute_crossing_at(now, theta_mean, theta_std, stability, kappa, gamma, psi, interference, a, b, g, s):
+def _compute_crossing_at(now, elapsed_days, theta_mean, theta_std, stability, kappa, gamma, psi, interference, a, b, g, s):
     """Find future timestamp within 2 days when predictive probability crosses CROSSING."""
-    def pred_at(days):
-        r = _retention_with_interference(days, stability, kappa, gamma, interference)
+    base_elapsed = max(0.0, elapsed_days)
+
+    def pred_at(future_days):
+        r = _retention_with_interference(base_elapsed + future_days, stability, kappa, gamma, interference)
         p, _ = _gh_predict(theta_mean + psi * log(max(r, EPS)), theta_std, a, b, g, s)
         return p
 
@@ -1031,11 +1033,12 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
         prob_now, interval_now = _gh_predict(th_eff, std, *default_irt)
         prob_base, _ = _gh_predict(theta_hat[kc], std, *default_irt)
         crossing = _compute_crossing_at(
-            now, theta_hat[kc], std, stability[kc], kappa_eff, prof["gamma"], prof["psi"], interf, *default_irt
+            now, dt, theta_hat[kc], std, stability[kc], kappa_eff, prof["gamma"], prof["psi"], interf, *default_irt
         )
         observed_summary[kc] = {
             "theta": theta_hat[kc],
             "var": var_hat[kc],
+            "elapsed_days": dt,
             "r_curve": r_c,
             "probability": prob_now,
             "mastery_prob": prob_base,
@@ -1347,7 +1350,7 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
             "uncertainty": {"kind": "interval", "low": round(low, 6), "high": round(high, 6)},
         }
         crossing = _compute_crossing_at(
-            now, th_axis, std_axis, info["stability_days"], kappa_eff, prof["gamma"],
+            now, info["elapsed_days"], th_axis, std_axis, info["stability_days"], kappa_eff, prof["gamma"],
             prof["psi"], interference_now[kc], *default_irt
         )
         if crossing is not None:

@@ -218,6 +218,13 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
     if (bm.state === 'observed' && bp.state === 'observed') expect(bp.r_now).toBeGreaterThan(bm.r_now);
     const [ms, sp] = [beliefOf(massed, 'SP'), beliefOf(spaced, 'SP')];
     if (ms.state === 'observed' && sp.state === 'observed') expect(sp.stability_days).toBeGreaterThan(ms.stability_days);
+    const crossDay5 = await deriveV4(host, mkSlice({
+      as_of_at: atDay(5),
+      events: [mkEv('x1', ['CR']), mkEv('x2', ['CR']), mkEv('x3', ['CR'])],
+    }));
+    expect(crossDay5.crossing_at).toBeDefined();
+    expect(Date.parse(crossDay5.crossing_at!)).toBeGreaterThan(Date.parse(atDay(5)));
+    expect(Date.parse(crossDay5.crossing_at!)).toBeLessThan(Date.parse(atDay(7)));
     const [bi, bx] = [beliefOf(indep, 'K'), beliefOf(mixed, 'K')];
     if (bi.state === 'observed' && bx.state === 'observed') {
       expect(bx.probability).toBe(bi.probability);
