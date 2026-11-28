@@ -5,7 +5,8 @@ import { api } from '../api';
 type PlaybookItemView = {
   readonly strategyId: string;
   readonly title?: string;
-  readonly reason: string;
+  readonly reasonLabel?: string;
+  readonly reason?: string;
 };
 
 type PlaybookEffectivenessView = {
@@ -120,23 +121,31 @@ export function ResearchInsightsCard({ onNavigate }: { readonly onNavigate?: ((h
                   {data.radar.metrics.supply_shortages.count} · 知识熵治理{' '}
                   {data.radar.metrics.asset_entropy_candidates.count}
                 </p>
-                {data.radar.topHandles.slice(0, 2).map((handle) => (
-                  <p key={handle.id} className="memory-muted">
-                    {handle.title} · {handle.reasonLabel}
-                    {handle.refId && onNavigate && (
-                      <>
-                        {' '}
-                        <button
-                          type="button"
-                          className="text-button"
-                          onClick={() => onNavigate(`/materials/records/${encodeURIComponent(handle.refId!)}`)}
-                        >
-                          查看
-                        </button>
-                      </>
-                    )}
-                  </p>
-                ))}
+                {data.radar.topHandles.slice(0, 2).map((handle) => {
+                  const canOpenRecord = Boolean(
+                    handle.refId &&
+                    !handle.refId.includes('::') &&
+                    handle.metric !== 'asset_entropy_candidates' &&
+                    onNavigate,
+                  );
+                  return (
+                    <p key={handle.id} className="memory-muted">
+                      {handle.title} · {handle.reasonLabel}
+                      {canOpenRecord && (
+                        <>
+                          {' '}
+                          <button
+                            type="button"
+                            className="text-button"
+                            onClick={() => onNavigate!(`/materials/records/${encodeURIComponent(handle.refId!)}`)}
+                          >
+                            查看
+                          </button>
+                        </>
+                      )}
+                    </p>
+                  );
+                })}
               </div>
               <span>雷达</span>
             </li>
@@ -150,11 +159,14 @@ export function ResearchInsightsCard({ onNavigate }: { readonly onNavigate?: ((h
                   已验证有效 {data.playbooks.summary.verifiedCount} · 建议降级{' '}
                   {data.playbooks.summary.demotedCount} · 样本累积中 {data.playbooks.summary.inconclusiveCount}
                 </p>
-                {data.playbooks.verifiedPlaybooks.slice(0, 2).map((item) => (
-                  <p key={item.strategyId} className="memory-muted">
-                    有效 · {item.title ?? item.strategyId}：{item.reason}
-                  </p>
-                ))}
+                {data.playbooks.verifiedPlaybooks.slice(0, 2).map((item) => {
+                  const rationale = item.reasonLabel ?? item.reason ?? '';
+                  return (
+                    <p key={item.strategyId} className="memory-muted">
+                      有效 · {item.title ?? item.strategyId}{rationale ? `：${rationale}` : ''}
+                    </p>
+                  );
+                })}
               </div>
               <span>教法</span>
             </li>

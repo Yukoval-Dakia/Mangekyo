@@ -9,13 +9,16 @@ type ShadowHardGatesView = {
 };
 
 type ShadowPkView = ShadowCalibrationPkWire & {
+  readonly shadowMethod?: string | null;
+  readonly recordedMethod?: string | null;
+  readonly hardGatesAudited?: boolean;
   readonly hardGates?: ShadowHardGatesView;
   readonly hardGatePassed?: boolean;
 };
 
 const VERDICT_LABELS: Readonly<Record<ShadowCalibrationPkWire['verdict'], string>> = {
   shadow_wins_ready: '影子候选达标（待人工复核）',
-  keep_active: '保持生产模型（cognition@3）',
+  keep_active: '保持当前生产模型',
   tied_keep_active: '表现持平 · 保持生产',
   insufficient_sample: '独立对账样本累积中',
 };
@@ -59,13 +62,24 @@ export function ShadowCalibrationPkCard() {
   const recorded = (report?.recorded ?? {}) as Record<string, unknown>;
   const shadow = (report?.shadow ?? {}) as Record<string, unknown>;
   const gates = report?.hardGates;
+  const shadowEligible = readNum(shadow, 'eligible') ?? 0;
+  const audited = report?.hardGatesAudited === true && shadowEligible > 0;
+  const heading = report?.shadowMethod
+    ? `影子模型校准 PK（${report.recordedMethod ?? '当前生产'} vs ${report.shadowMethod}）`
+    : '影子模型校准 PK（最近有效保持力对照）';
+  const verdictLabel =
+    report?.verdict === 'shadow_wins_ready' && !audited
+      ? '离线回放占优（缺硬门禁审计，不可直接转正）'
+      : report
+        ? (VERDICT_LABELS[report.verdict] ?? report.verdict)
+        : '';
 
   return (
     <section className="calibration-card" aria-labelledby="shadow-pk-title">
       <div className="subhead">
         <div>
-          <h2 id="shadow-pk-title">影子模型校准 PK（cognition@3 vs @4）</h2>
-          <p className="memory-muted">只读教研对照提案；生产默认保持 cognition@3，不自动切流。</p>
+          <h2 id="shadow-pk-title">{heading}</h2>
+          <p className="memory-muted">只读教研对照提案；按最近有效对照的实际方法展示，不自动切流。</p>
         </div>
         <button type="button" className="text-button" onClick={reload} disabled={status === 'loading'}>
           {status === 'loading' ? '读取中…' : '刷新'}
@@ -83,7 +97,7 @@ export function ShadowCalibrationPkCard() {
         <>
           <div className="calibration-summary">
             <p>
-              <strong>{VERDICT_LABELS[report.verdict] ?? report.verdict}</strong>
+              <strong>{verdictLabel}</strong>
               {report.verdictReason ? ` · ${report.verdictReason}` : ''}
               {report.nextEvidenceNeeded > 0 ? `（还需 ${report.nextEvidenceNeeded} 条有效独立对账）` : ''}
             </p>
@@ -92,7 +106,7 @@ export function ShadowCalibrationPkCard() {
           <ul className="calibration-list" aria-label="影子模型评分卡对比">
             <li>
               <div>
-                <strong>当前生产（recorded）</strong>
+                <strong>当前生产（{report.recordedMethod ?? 'recorded'}）</strong>
                 <p>
                   Brier {fmtMetric(readNum(recorded, 'brier'))} · LogLoss {fmtMetric(readNum(recorded, 'logLoss'))} · ECE{' '}
                   {fmtMetric(readNum(recorded, 'calibrationError'))} · 90% 覆盖{' '}
@@ -105,7 +119,7 @@ export function ShadowCalibrationPkCard() {
             </li>
             <li>
               <div>
-                <strong>影子候选（shadow）</strong>
+                <strong>影子候选（{report.shadowMethod ?? 'shadow'}）</strong>
                 <p>
                   Brier {fmtMetric(readNum(shadow, 'brier'))} · LogLoss {fmtMetric(readNum(shadow, 'logLoss'))} · ECE{' '}
                   {fmtMetric(readNum(shadow, 'calibrationError'))} · 90% 覆盖{' '}
@@ -113,19 +127,22 @@ export function ShadowCalibrationPkCard() {
                 </p>
               </div>
               <span>
-                {readNum(shadow, 'scored') ?? 0}/{readNum(shadow, 'eligible') ?? 0} 题
+                {readNum(shadow, 'scored') ?? 0}/{shadowEligible} 题
               </span>
             </li>
             {gates && (
               <li>
                 <div>
-                  <strong>安全硬门禁（{report.hardGatePassed ? '全部通过' : '存在拦截项'}）</strong>
+                  <strong>
+                    安全硬门禁（{!audited ? '未完成审计' : report.hardGatePassed ? '全部通过' : '存在拦截项'}）
+                  </strong>
                   <p>
-                    三态误标 {gates.tristateMislabelCount ?? 0} · 受助污染 {gates.assistedContaminationCount ?? 0} ·
-                    F37 漂移 {gates.f37DriftCount ?? 0}
+                    {audited
+                      ? `三态误标 ${gates.tristateMislabelCount ?? 0} · 受助污染 ${gates.assistedContaminationCount ?? 0} · F37 漂移 ${gates.f37DriftCount ?? 0}`
+                      : '当前对照尚未附带独立硬门禁审计计数，不能直接作为转正门禁依据。'}
                   </p>
                 </div>
-                <span>{report.hardGatePassed ? 'PASS' : 'HOLD'}</span>
+                <span>{!audited ? 'UNAUDITED' : report.hardGatePassed ? 'PASS' : 'HOLD'}</span>
               </li>
             )}
           </ul>
