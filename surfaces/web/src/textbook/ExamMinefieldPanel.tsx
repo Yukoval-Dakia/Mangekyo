@@ -45,6 +45,12 @@ export function ExamMinefieldPanel({ page }: { readonly page: Page }) {
   const items = useMemo(() => {
     const invariants: { id: string; cue: string; text: string }[] = [];
     const pitfalls: { id: string; cue: string; text: string }[] = [];
+    for (const pit of page.minefield?.pitfalls ?? []) {
+      pitfalls.push({ id: `pit-${pit.id}`, cue: pit.title, text: pit.detail });
+    }
+    for (const pin of page.minefield?.thoughtPins ?? []) {
+      pitfalls.push({ id: `pin-${pin.id}`, cue: '思维图钉', text: pin.note });
+    }
     for (const block of page.blocks) {
       const text = bodyText(block.body);
       if (!text) continue;
@@ -57,8 +63,8 @@ export function ExamMinefieldPanel({ page }: { readonly page: Page }) {
         invariants.push({ id: block.id, cue: `${kindLabel(block.body.kind)} #${invariants.length + 1}`, text });
       }
     }
-    return { invariants: invariants.slice(0, 6), pitfalls: pitfalls.slice(0, 4) };
-  }, [page.blocks]);
+    return { invariants: invariants.slice(0, 6), pitfalls: pitfalls.slice(0, 6) };
+  }, [page.blocks, page.minefield]);
 
   const reveal = (id: string) => {
     setRevealedIds((prev) => new Set([...prev, id]));
@@ -116,7 +122,7 @@ export function ExamMinefieldPanel({ page }: { readonly page: Page }) {
       <div>
         <h4>高频雷区与注意项（{items.pitfalls.length}）</h4>
         {items.pitfalls.length === 0 ? (
-          <p>当前页暂无已标注的高频雷区；练习中触发的错因与思维图钉会自动汇聚在此。</p>
+          <p>当前页暂无已接入的个人错因、思维图钉或易错标注。</p>
         ) : (
           <ul>
             {items.pitfalls.map((p) => (

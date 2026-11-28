@@ -15,6 +15,7 @@ export {
 export { OwnWordsHint, OwnWordsTakeawayEditor } from './OwnWordsTakeaway.tsx';
 export { DualBacktraceDrawer } from './DualBacktraceDrawer.tsx';
 export { FirstStepHighlightCard, BlindDiffDuelCard } from './FirstStepAndBlindDiff.tsx';
+export { PartialSolutionRelayCard } from './PartialSolutionRelayCard.tsx';
 export {
   CodeSandboxCard,
   detectCodeQuestion,

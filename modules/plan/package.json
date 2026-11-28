@@ -24,7 +24,9 @@
     "./asymmetric-recipe": "./asymmetric-recipe.ts",
     "./facts/asymmetric-recipe": "./asymmetric-recipe.ts",
     "./first-step-and-blind-diff": "./first-step-and-blind-diff.ts",
-    "./facts/first-step-and-blind-diff": "./first-step-and-blind-diff.ts"
+    "./facts/first-step-and-blind-diff": "./first-step-and-blind-diff.ts",
+    "./partial-solution-relay": "./partial-solution-relay.ts",
+    "./facts/partial-solution-relay": "./partial-solution-relay.ts"
   },
   "dependencies": {
     "@mangekyo/kernel": "workspace:*"
