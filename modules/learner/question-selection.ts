@@ -276,6 +276,7 @@ function snapVariantEdges(snap: FlowGraphSnapshot | undefined): readonly RawVari
 }
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const FLOW_FACT_TYPE_SET = new Set<string>(FLOW_FACT_TYPES);
+const ASSET_BASIS_LIMIT = 128;
 function snapHasQuestionFacts(snap: FlowGraphSnapshot): boolean {
   for (const fact of snap.factsById.values()) {
     if ((fact.type === 'content.asset' || fact.type === 'activity.workspaceEntry') && str(rec(fact.data).kind) === 'question') return true;
@@ -297,7 +298,7 @@ function isSnapQuestionAuthorized(snap: FlowGraphSnapshot, questionId: string, c
       const basisFact = snap.factsById.get(basisId);
       if (!basisFact) return false;
       if (!visited.has(basisId)) {
-        if (visited.size >= 16) return false;
+        if (visited.size - 1 >= ASSET_BASIS_LIMIT) return false;
         visited.add(basisId);
         queue.push(basisFact);
       }
