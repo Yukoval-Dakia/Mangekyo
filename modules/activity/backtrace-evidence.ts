@@ -332,16 +332,24 @@ export async function loadPaperItemBacktrace(input: {
   }
   const levels = await scanBacktraceHelpLevels(input.tx, input.read, rows, input.snapshots, input.unavailable);
   const errorStage = latestItemErrorStage(input.snap, input.paperId, input.itemId);
+  const edges = snapBacktraceEdges(input.snap);
+  const targetConceptIds = questionId === undefined ? [] : [...new Set([
+    ...edges.filter(e => e.kind === 'targets_concept' && e.fromId === questionId).map(e => e.toId),
+    ...edges
+      .filter(e => (e.kind === 'instance_of' || e.kind === 'canonical_archetype') && e.fromId === questionId)
+      .flatMap(arch => edges.filter(e => e.kind === 'targets_concept' && e.fromId === arch.toId).map(e => e.toId)),
+  ])].sort();
   return {
     kind: 'ok',
     result: buildDualBacktrace({
       target: {
         ...(questionId !== undefined ? { questionId } : {}),
+        ...(targetConceptIds.length ? { conceptIds: targetConceptIds } : {}),
         ...(errorStage !== undefined ? { errorStage } : {}),
         ...(input.excludeAttemptId !== undefined ? { excludeAttemptId: input.excludeAttemptId } : {}),
       },
       attempts: assembleBacktraceAttempts(rows, levels),
-      edges: snapBacktraceEdges(input.snap), requiredPurpose: 'storage',
+      edges, requiredPurpose: 'storage',
     }),
   };
 }
