@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections import defaultdict
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -307,6 +309,266 @@ def assert_no_temporal_or_student_leakage(split: dict[str, Any]) -> None:
         raise LeakageViolationError(f"Split hash mismatch: {split.get('split_hash')} != {expected_hash}")
 
 
+def combine_forward_splits(
+    splits: list[dict[str, Any]],
+    *,
+    seed: int = 20261128,
+    dataset_id: str = "combined_track_gpu_lab",
+) -> dict[str, Any]:
+    """Combine per-dataset forward splits WITHOUT moving any student across train/valid/test partitions."""
+    if not splits:
+        raise ValueError("combine_forward_splits requires at least one split.")
+    if len(splits) == 1:
+        return splits[0]
+
+    train: list[dict[str, Any]] = []
+    valid: list[dict[str, Any]] = []
+    test: list[dict[str, Any]] = []
+    for sp in splits:
+        assert_no_temporal_or_student_leakage(sp)
+        train.extend(sp["train"])
+        valid.extend(sp["valid"])
+        test.extend(sp["test"])
+
+    sort_key = lambda r: (str(r["student_id"]), float(r["timestamp_s"]), str(r["event_id"]))
+    train.sort(key=sort_key)
+    valid.sort(key=sort_key)
+    test.sort(key=sort_key)
+
+    strategy = "combined_preserved_student_forward_v1"
+    split_hash = compute_split_hash(train, valid, test, seed=seed, strategy=strategy)
+    result = {
+        "dataset_id": dataset_id,
+        "strategy": strategy,
+        "seed": int(seed),
+        "split_hash": split_hash,
+        "counts": {"train": len(train), "valid": len(valid), "test": len(test)},
+        "student_counts": {
+            "train": len({str(r["student_id"]) for r in train}),
+            "valid": len({str(r["student_id"]) for r in valid}),
+            "test": len({str(r["student_id"]) for r in test}),
+        },
+        "constituent_split_hashes": {str(sp["dataset_id"]): str(sp["split_hash"]) for sp in splits},
+        "train": train,
+        "valid": valid,
+        "test": test,
+    }
+    assert_no_temporal_or_student_leakage(result)
+    return result
+
+
+def _is_missing(value: Any) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, float) and math.isnan(value):
+        return True
+    if isinstance(value, str) and not value.strip():
+        return True
+    return False
+
+
+def _first_present(row: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    for key in keys:
+        if key in row and not _is_missing(row[key]):
+            return row[key]
+    return None
+
+
+def _parse_float(value: Any) -> float | None:
+    if _is_missing(value) or isinstance(value, bool):
+        return None
+    try:
+        out = float(value)
+        return out if math.isfinite(out) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_timestamp_s(row: dict[str, Any], idx: int) -> float:
+    ts_s = _parse_float(_first_present(row, ("timestamp_s",)))
+    if ts_s is not None:
+        return ts_s
+    review_ms = _parse_float(_first_present(row, ("review_time_ms",)))
+    if review_ms is not None:
+        return review_ms / 1000.0
+    raw_ts = _first_present(row, ("timestamp", "start_time", "Step Start Time", "order_id"))
+    num_ts = _parse_float(raw_ts)
+    if num_ts is not None:
+        # Millisecond timestamps (e.g. EdNet) exceed 1e11.
+        return num_ts / 1000.0 if abs(num_ts) >= 1e11 else num_ts
+    if isinstance(raw_ts, str):
+        text = raw_ts.strip().replace("Z", "+00:00")
+        try:
+            return datetime.fromisoformat(text).timestamp()
+        except ValueError:
+            pass
+    return float(idx) * 60.0
+
+
+def _resolve_outcome(dataset_id: str, row: dict[str, Any]) -> tuple[str, float] | None:
+    """Resolve canonical (outcome, score_norm) using dataset-specific rules; never synthesize 'correct'."""
+    raw_outcome = _first_present(row, ("outcome",))
+    if raw_outcome is not None:
+        if isinstance(raw_outcome, str):
+            norm = raw_outcome.strip().lower()
+            if norm in ("correct", "incorrect", "partial"):
+                default_score = 1.0 if norm == "correct" else (0.5 if norm == "partial" else 0.0)
+                score = _parse_float(row.get("score_norm"))
+                return norm, min(1.0, max(0.0, default_score if score is None else score))
+            num = _parse_float(norm)
+            if num is not None:
+                outcome = "correct" if num >= 0.5 else "incorrect"
+                return outcome, min(1.0, max(0.0, num))
+            return None
+        num = _parse_float(raw_outcome)
+        if num is not None:
+            outcome = "correct" if num >= 0.5 else "incorrect"
+            return outcome, min(1.0, max(0.0, num))
+        return None
+
+    if dataset_id == "fsrs_anki":
+        rating = _parse_float(_first_present(row, ("rating",)))
+        if rating is not None:
+            outcome = "correct" if rating >= 2.0 else "incorrect"
+            return outcome, 1.0 if outcome == "correct" else 0.0
+
+    if dataset_id == "ednet_kt1_kt3":
+        user_ans = _first_present(row, ("user_answer",))
+        corr_ans = _first_present(row, ("correct_answer",))
+        if user_ans is not None and corr_ans is not None:
+            matched = str(user_ans).strip().lower() == str(corr_ans).strip().lower()
+            return ("correct", 1.0) if matched else ("incorrect", 0.0)
+
+    if dataset_id == "algebra_2005_2006":
+        cfa = _parse_float(_first_present(row, ("Correct First Attempt", "correct_first_attempt", "correct")))
+        if cfa is not None:
+            outcome = "correct" if cfa >= 0.5 else "incorrect"
+            return outcome, 1.0 if outcome == "correct" else 0.0
+
+    # ASSISTments or pre-normalized binary 'correct' column across datasets.
+    corr = _parse_float(_first_present(row, ("correct", "Correct First Attempt")))
+    if corr is not None:
+        outcome = "correct" if corr >= 0.5 else "incorrect"
+        score = _parse_float(row.get("score_norm"))
+        return outcome, min(1.0, max(0.0, (1.0 if outcome == "correct" else 0.0) if score is None else score))
+
+    return None
+
+
+def _resolve_help_level(dataset_id: str, row: dict[str, Any]) -> str:
+    """Resolve help_level from explicit field first, then dataset-specific hint/explanation columns."""
+    raw_help = _first_present(row, ("help_level",))
+    if raw_help is not None:
+        norm = str(raw_help).strip().lower()
+        if norm in ("independent", "hinted", "solution_seen"):
+            return norm
+
+    bottom_hint = _parse_float(_first_present(row, ("bottom_hint", "Bottom Hint")))
+    if bottom_hint is not None and bottom_hint >= 1.0:
+        return "solution_seen"
+
+    hints = _parse_float(_first_present(row, ("hint_count", "Hints", "hints")))
+    if hints is not None and hints > 0.0:
+        return "hinted"
+
+    if dataset_id == "ednet_kt1_kt3":
+        action = _first_present(row, ("action_type", "source", "event_type"))
+        if action is not None:
+            low = str(action).strip().lower()
+            if any(tok in low for tok in ("explanation", "solution", "answer_key")):
+                return "solution_seen"
+            if any(tok in low for tok in ("lecture", "hint")):
+                return "hinted"
+
+    return "independent"
+
+
+def normalize_public_row(
+    dataset_id: str,
+    row: dict[str, Any],
+    idx: int,
+    *,
+    prev_ts: float | None = None,
+) -> dict[str, Any] | None:
+    """Normalize one raw public-dataset row into the canonical schema, or return None if invalid/excluded."""
+    if dataset_id not in DATASET_MANIFEST:
+        raise KeyError(f"Unknown dataset_id '{dataset_id}'. Expected one of {sorted(DATASET_MANIFEST)}.")
+
+    resolved_outcome = _resolve_outcome(dataset_id, row)
+    if resolved_outcome is None:
+        return None
+    outcome, score_norm = resolved_outcome
+
+    dt_raw = _parse_float(_first_present(row, ("delta_t_days", "delta_t")))
+    if dt_raw is not None and dt_raw < 0.0:
+        # Manifest dedup_rule: drop negative delta_t rows (e.g., FSRS/Anki clock skew).
+        return None
+
+    raw_sid = _first_present(row, ("student_id", "user_id", "Anon Student Id"))
+    sid_core = str(raw_sid) if raw_sid is not None else f"s{idx}"
+    sid = sid_core if sid_core.startswith(f"{dataset_id}:") else f"{dataset_id}:{sid_core}"
+
+    raw_iid = _first_present(row, ("item_id", "question_id", "card_id", "problem_id"))
+    if raw_iid is not None:
+        iid = str(raw_iid)
+    else:
+        prob = _first_present(row, ("Problem Name",))
+        step = _first_present(row, ("Step Name",))
+        iid = f"{prob}::{step}" if (prob is not None or step is not None) else f"i{idx}"
+
+    ts = _parse_timestamp_s(row, idx)
+    if prev_ts is not None and ts < prev_ts:
+        ts = prev_ts
+    delta_t = dt_raw if dt_raw is not None else (0.0 if prev_ts is None else max(0.0, (ts - prev_ts) / 86_400.0))
+
+    raw_kcs = _first_present(row, ("kc_ids", "KC(Default)", "list_skills", "skill_id", "tags"))
+    if raw_kcs is None:
+        kc_list = [f"{dataset_id}:kc0"]
+    elif isinstance(raw_kcs, str):
+        kc_list = [part.strip() for part in raw_kcs.replace("~~", ";").replace(",", ";").split(";") if part.strip()]
+    elif isinstance(raw_kcs, (list, tuple)):
+        kc_list = [str(x).strip() for x in raw_kcs if not _is_missing(x)]
+    else:
+        kc_list = [str(raw_kcs)]
+    if not kc_list:
+        kc_list = [f"{dataset_id}:kc0"]
+
+    w = round(1.0 / len(kc_list), 6)
+    weights = [w for _ in kc_list]
+    weights[-1] = round(1.0 - sum(weights[:-1]), 6)
+
+    default_kli = DATASET_MANIFEST[dataset_id]["primary_kli_profiles"][0]
+    raw_kli = _first_present(row, ("kli_profile",))
+    kli = str(raw_kli) if (raw_kli is not None and str(raw_kli) in KLI_PROFILES) else default_kli
+
+    raw_eid = _first_present(row, ("event_id",))
+    eid = str(raw_eid) if raw_eid is not None else f"{dataset_id}:{sid_core}:{idx}"
+    if not eid.startswith(f"{dataset_id}:"):
+        eid = f"{dataset_id}:{eid}"
+
+    raw_witness = _first_present(row, ("has_witness",))
+    has_witness = True if raw_witness is None else bool(raw_witness)
+
+    return {
+        "event_id": eid,
+        "student_id": sid,
+        "item_id": iid,
+        "kc_ids": kc_list,
+        "kc_weights": weights,
+        "kli_profile": kli,
+        "timestamp_s": ts,
+        "delta_t_days": delta_t,
+        "outcome": outcome,
+        "score_norm": score_norm,
+        "help_level": _resolve_help_level(dataset_id, row),
+        "item_novelty": str(_first_present(row, ("item_novelty",)) or "isomorphic"),
+        "interaction": str(_first_present(row, ("interaction",)) or "conjunctive"),
+        "has_witness": has_witness,
+        "study_stage": str(_first_present(row, ("study_stage",)) or "current"),
+        "dataset_id": dataset_id,
+    }
+
+
 def load_public_dataset_records(dataset_id: str, data_dir: str | Path, *, max_rows: int = 200_000) -> list[dict[str, Any]]:
     """Load and normalize a pre-downloaded public dataset from CSV/Parquet in Colab full mode.
 
@@ -332,60 +594,20 @@ def load_public_dataset_records(dataset_id: str, data_dir: str | Path, *, max_ro
     if len(df) > max_rows:
         df = df.iloc[:max_rows].copy()
 
-    default_kli = DATASET_MANIFEST[dataset_id]["primary_kli_profiles"][0]
     records: list[dict[str, Any]] = []
     last_ts: dict[str, float] = {}
+    dropped = 0
     for idx, row in enumerate(df.to_dict(orient="records")):
-        sid = str(row.get("student_id") or row.get("user_id") or row.get("Anon Student Id") or f"s{idx}")
-        iid = str(row.get("item_id") or row.get("question_id") or row.get("card_id") or row.get("problem_id") or f"i{idx}")
-        ts = float(row.get("timestamp_s") or (float(row.get("timestamp", idx * 60_000)) / 1000.0))
-        prev = last_ts.get(sid)
-        if prev is not None and ts < prev:
-            ts = prev
-        dt_raw = row.get("delta_t_days")
-        delta_t = max(0.0, float(dt_raw)) if dt_raw is not None else (0.0 if prev is None else max(0.0, (ts - prev) / 86_400.0))
-        last_ts[sid] = ts
-        raw_kcs = row.get("kc_ids") or row.get("skill_id") or row.get("tags") or f"{dataset_id}:kc0"
-        if isinstance(raw_kcs, str):
-            kc_list = [part.strip() for part in raw_kcs.replace("~~", ";").split(";") if part.strip()]
-        elif isinstance(raw_kcs, (list, tuple)):
-            kc_list = [str(x) for x in raw_kcs if str(x).strip()]
-        else:
-            kc_list = [str(raw_kcs)]
-        if not kc_list:
-            kc_list = [f"{dataset_id}:kc0"]
-        w = round(1.0 / len(kc_list), 6)
-        weights = [w for _ in kc_list]
-        weights[-1] = round(1.0 - sum(weights[:-1]), 6)
-        raw_out = row.get("outcome", row.get("correct", 1))
-        if isinstance(raw_out, str):
-            outcome = raw_out if raw_out in ("correct", "incorrect", "partial") else ("correct" if raw_out == "1" else "incorrect")
-        else:
-            outcome = "correct" if float(raw_out) >= 0.5 else "incorrect"
-        score_norm = float(row.get("score_norm", 1.0 if outcome == "correct" else (0.5 if outcome == "partial" else 0.0)))
-        help_raw = str(row.get("help_level", "independent"))
-        if help_raw not in ("independent", "hinted", "solution_seen"):
-            hints = float(row.get("hint_count", row.get("Hints", 0)) or 0)
-            help_raw = "hinted" if hints > 0 else "independent"
-        kli = str(row.get("kli_profile", default_kli))
-        if kli not in KLI_PROFILES:
-            kli = default_kli
-        records.append({
-            "event_id": str(row.get("event_id") or f"{dataset_id}:{sid}:{idx}"),
-            "student_id": sid,
-            "item_id": iid,
-            "kc_ids": kc_list,
-            "kc_weights": weights,
-            "kli_profile": kli,
-            "timestamp_s": ts,
-            "delta_t_days": delta_t,
-            "outcome": outcome,
-            "score_norm": min(1.0, max(0.0, score_norm)),
-            "help_level": help_raw,
-            "item_novelty": str(row.get("item_novelty", "isomorphic")),
-            "interaction": str(row.get("interaction", "conjunctive")),
-            "has_witness": bool(row.get("has_witness", True)),
-            "study_stage": str(row.get("study_stage", "current")),
-            "dataset_id": dataset_id,
-        })
+        raw_sid = _first_present(row, ("student_id", "user_id", "Anon Student Id"))
+        sid_key = str(raw_sid) if raw_sid is not None else f"s{idx}"
+        norm = normalize_public_row(dataset_id, row, idx, prev_ts=last_ts.get(sid_key))
+        if norm is None:
+            dropped += 1
+            continue
+        last_ts[sid_key] = norm["timestamp_s"]
+        records.append(norm)
+    if not records:
+        raise ValueError(
+            f"Dataset '{dataset_id}' produced 0 valid records after outcome/schema filtering (dropped={dropped})."
+        )
     return records

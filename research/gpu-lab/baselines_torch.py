@@ -272,6 +272,16 @@ def _prepare_sequences(
     item_to_idx: dict[str, int],
     max_seq_len: int = 256,
 ) -> list[dict[str, Any]]:
+    """Build causal sliding-window sequences covering 100% of independent witnessed events exactly once.
+
+    For students with more than `max_seq_len` events, overlapping causal windows with stride
+    `max_seq_len // 2` preserve prior context while `eval_mask` marks each event as scored
+    exactly once so offline baselines align 1:1 with full-test Shadow PK anchors.
+    """
+    if max_seq_len < 2:
+        raise ValueError(f"max_seq_len must be >= 2; got {max_seq_len}")
+    stride = max(1, max_seq_len // 2)
+
     by_student: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
         if row.get("help_level") != "independent" or not row.get("has_witness", True):
@@ -280,7 +290,7 @@ def _prepare_sequences(
 
     seqs: list[dict[str, Any]] = []
     for sid in sorted(by_student):
-        seq = by_student[sid][:max_seq_len]
+        seq = by_student[sid]
         if not seq:
             continue
         prev_tokens: list[int] = []
@@ -329,20 +339,31 @@ def _prepare_sequences(
             else:
                 fail_by_kc[kc_idx] += 1.0
 
-        seqs.append({
-            "student_id": sid,
-            "event_ids": eids,
-            "prev_tokens": prev_tokens,
-            "target_kcs": target_kcs,
-            "target_items": target_items,
-            "prev_kcs": prev_kcs,
-            "prev_resps": prev_resps,
-            "dts": dts,
-            "dt_logs": dt_logs,
-            "prev_ok": prev_ok,
-            "prev_fail": prev_fail,
-            "targets": targets,
-        })
+        total = len(targets)
+        win_start = 0
+        scored_until = 0
+        while scored_until < total:
+            win_end = min(total, win_start + max_seq_len)
+            local_score_start = scored_until - win_start
+            win_len = win_end - win_start
+            eval_mask = [j >= local_score_start for j in range(win_len)]
+            seqs.append({
+                "student_id": sid,
+                "event_ids": eids[win_start:win_end],
+                "eval_mask": eval_mask,
+                "prev_tokens": prev_tokens[win_start:win_end],
+                "target_kcs": target_kcs[win_start:win_end],
+                "target_items": target_items[win_start:win_end],
+                "prev_kcs": prev_kcs[win_start:win_end],
+                "prev_resps": prev_resps[win_start:win_end],
+                "dts": dts[win_start:win_end],
+                "dt_logs": dt_logs[win_start:win_end],
+                "prev_ok": prev_ok[win_start:win_end],
+                "prev_fail": prev_fail[win_start:win_end],
+                "targets": targets[win_start:win_end],
+            })
+            scored_until = win_end
+            win_start += stride
     return seqs
 
 
@@ -364,8 +385,9 @@ def _collate_batch(batch: list[dict[str, Any]], device: str) -> dict[str, Any]:
 
     mask = [[False] * max_len for _ in range(bsz)]
     for i, s in enumerate(batch):
-        for j in range(len(s["targets"])):
-            mask[i][j] = True
+        em = s["eval_mask"]
+        for j, keep in enumerate(em):
+            mask[i][j] = bool(keep)
 
     return {
         "prev_tokens": _pad_int("prev_tokens"),
@@ -380,6 +402,7 @@ def _collate_batch(batch: list[dict[str, Any]], device: str) -> dict[str, Any]:
         "targets": _pad_float("targets"),
         "mask": torch.tensor(mask, dtype=torch.bool, device=device),
         "event_ids": [s["event_ids"] for s in batch],
+        "eval_masks": [s["eval_mask"] for s in batch],
     }
 
 
@@ -438,8 +461,10 @@ def _train_and_eval_torch_model(
             with _autocast():
                 probs = torch.sigmoid(_forward(batch_t)).float().cpu()
             targets_cpu = batch_t["targets"].cpu()
-            for i, eids in enumerate(batch_t["event_ids"]):
-                for j, eid in enumerate(eids):
+            for i, (eids, emask) in enumerate(zip(batch_t["event_ids"], batch_t["eval_masks"])):
+                for j, (eid, keep) in enumerate(zip(eids, emask)):
+                    if not keep:
+                        continue
                     prob = float(probs[i, j].item())
                     y = float(targets_cpu[i, j].item())
                     y_true.append(y)

@@ -847,9 +847,19 @@ def run_stratified_shadow_pk(
     offline_gap: dict[str, Any] = {}
     for name, entry in (baseline_reports or {}).get("models", {}).items():
         m = entry.get("metrics")
+        v4_count = v4_metrics.get("count")
+        m_count = m.get("count") if m else None
+        aligned = (m_count is not None and v4_count is not None and m_count == v4_count)
         offline_gap[name] = {
             "status": entry.get("status"),
-            "brier_gap_vs_v4": _round6(v4_metrics["brier"] - m["brier"]) if (m and m.get("brier") is not None and v4_metrics["brier"] is not None) else None,
+            "evaluated_count": m_count,
+            "v4_count": v4_count,
+            "event_count_aligned": aligned,
+            "brier_gap_vs_v4": (
+                _round6(v4_metrics["brier"] - m["brier"])
+                if (aligned and m.get("brier") is not None and v4_metrics["brier"] is not None)
+                else None
+            ),
             "wall_ms": m.get("wall_ms") if m else None,
             "peak_vram_mb": m.get("peak_vram_mb") if m else None,
             "estimated_a100_usd": m.get("estimated_a100_usd") if m else None,

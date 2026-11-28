@@ -24,7 +24,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from baselines_torch import TORCH_AVAILABLE, run_offline_baselines
+from baselines_torch import TORCH_AVAILABLE, _prepare_sequences, run_offline_baselines
 from calibrate_priors import (
     calibrate_population_priors,
     run_hyperparam_grid_search,
@@ -35,7 +35,9 @@ from dataset_splits import (
     LeakageViolationError,
     assert_no_temporal_or_student_leakage,
     build_forward_splits,
+    combine_forward_splits,
     load_public_dataset_records,
+    normalize_public_row,
 )
 from export_prior_bundle import (
     PriorBundleValidationError,
@@ -108,12 +110,68 @@ def run_self_checks(bundle_path: Path, split: dict[str, Any], shadow_pk: dict[st
     if not shadow_pk["all_hard_gates_zero"]:
         raise AssertionError(f"Shadow PK hard safety gate failure: {shadow_pk['hard_gates']}")
 
+    # 5. Public-dataset raw schema mapping: real outcome parsing, missing-outcome rejection,
+    #    and hint-derived help_level when help_level is omitted.
+    fsrs_fail = normalize_public_row("fsrs_anki", {"user_id": "u1", "card_id": "c1", "review_time_ms": 1_000_000, "delta_t": 2.0, "rating": 1}, 0)
+    ednet_fail = normalize_public_row("ednet_kt1_kt3", {"user_id": "u1", "question_id": "q1", "timestamp": 1_700_000_000_000, "user_answer": "a", "correct_answer": "b"}, 1)
+    alg_hint = normalize_public_row("algebra_2005_2006", {"Anon Student Id": "a1", "Problem Name": "P1", "Step Name": "S1", "Correct First Attempt": 0, "Hints": 2}, 2)
+    assist_hint = normalize_public_row("assistments_2009_2017", {"user_id": "s1", "problem_id": "p1", "correct": 1, "hint_count": 3}, 3)
+    assist_bot = normalize_public_row("assistments_2009_2017", {"user_id": "s1", "problem_id": "p2", "correct": 1, "bottom_hint": 1}, 4)
+    missing_out = normalize_public_row("fsrs_anki", {"user_id": "u1", "card_id": "c2", "review_time_ms": 2_000_000}, 5)
+    if (
+        fsrs_fail is None or fsrs_fail["outcome"] != "incorrect"
+        or ednet_fail is None or ednet_fail["outcome"] != "incorrect"
+        or alg_hint is None or alg_hint["outcome"] != "incorrect" or alg_hint["help_level"] != "hinted"
+        or assist_hint is None or assist_hint["help_level"] != "hinted"
+        or assist_bot is None or assist_bot["help_level"] != "solution_seen"
+        or missing_out is not None
+    ):
+        raise AssertionError("Public dataset normalization self-check failed.")
+
+    # 6. Sliding-window sequence preparation MUST cover 100% of independent witnessed test events (no 256-step drop).
+    indep_test_eids = [
+        str(ev["event_id"])
+        for ev in split["test"]
+        if ev.get("help_level") == "independent" and bool(ev.get("has_witness", True))
+    ]
+    all_rows = split["train"] + split["valid"] + split["test"]
+    kc_to_idx = {kc: i for i, kc in enumerate(sorted({str(k) for r in all_rows for k in r["kc_ids"]}))}
+    item_to_idx = {it: i for i, it in enumerate(sorted({str(r["item_id"]) for r in all_rows}))}
+    test_seqs = _prepare_sequences(split["test"], kc_to_idx, item_to_idx, max_seq_len=256)
+    scored_seq_eids = [
+        eid
+        for seq in test_seqs
+        for eid, keep in zip(seq["event_ids"], seq["eval_mask"])
+        if keep
+    ]
+    if len(scored_seq_eids) != len(indep_test_eids) or set(scored_seq_eids) != set(indep_test_eids):
+        raise AssertionError(
+            f"Baseline sliding-window coverage mismatch: {len(scored_seq_eids)} != {len(indep_test_eids)}"
+        )
+
+    # 7. combine_forward_splits MUST preserve constituent student partitions without migration.
+    ext_rows = [
+        normalize_public_row("assistments_2009_2017", {"user_id": f"ext_{i}", "problem_id": f"p{j}", "timestamp_s": 1000.0 + j * 60.0, "correct": j % 2}, i * 10 + j)
+        for i in range(6)
+        for j in range(3)
+    ]
+    ext_split = build_forward_splits([r for r in ext_rows if r is not None], seed=int(split["seed"]), dataset_id="assistments_2009_2017")
+    merged_check = combine_forward_splits([split, ext_split], seed=int(split["seed"]))
+    for part in ("train", "valid", "test"):
+        orig_s = {str(r["student_id"]) for r in split[part]}
+        merged_s = {str(r["student_id"]) for r in merged_check[part]}
+        if not orig_s.issubset(merged_s):
+            raise AssertionError(f"combine_forward_splits migrated students out of '{part}'.")
+
     return {
         "student_leak_caught": True,
         "temporal_leak_caught": True,
         "review_status_hash_invariant": True,
         "tamper_caught": True,
         "hard_gates_all_zero": True,
+        "public_dataset_mapping_verified": True,
+        "baseline_full_event_coverage_verified": True,
+        "combined_split_partition_preserved": True,
     }
 
 
@@ -148,9 +206,7 @@ def run_pipeline(
     })
 
     # In full mode, additionally ingest any requested public datasets available in data_dir.
-    extra_train: list[dict[str, Any]] = []
-    extra_valid: list[dict[str, Any]] = []
-    extra_test: list[dict[str, Any]] = []
+    constituent_splits: list[dict[str, Any]] = [syn_split]
     skipped_public_datasets: list[dict[str, str]] = []
 
     if mode == "full":
@@ -170,20 +226,16 @@ def run_pipeline(
                     "split_hash": ds_split["split_hash"],
                     "counts": ds_split["counts"],
                 })
-                extra_train.extend(ds_split["train"])
-                extra_valid.extend(ds_split["valid"])
-                extra_test.extend(ds_split["test"])
+                constituent_splits.append(ds_split)
             except Exception as exc:  # noqa: BLE001
                 skipped_public_datasets.append({"id": ds_id, "reason": f"{type(exc).__name__}: {exc}"})
 
-    combined_split = (
-        syn_split
-        if not (extra_train or extra_valid or extra_test)
-        else build_forward_splits(
-            primary_events + extra_train + extra_valid + extra_test,
-            seed=seed,
-            dataset_id="combined_track_gpu_lab",
-        )
+    # Preserve every constituent dataset's exact train/valid/test partitions so exported
+    # dataset_entries counts & split_hash match the exact partitions used for calibration & eval.
+    combined_split = combine_forward_splits(
+        constituent_splits,
+        seed=seed,
+        dataset_id="combined_track_gpu_lab",
     )
 
     priors = calibrate_population_priors(

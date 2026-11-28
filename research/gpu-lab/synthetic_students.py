@@ -244,10 +244,12 @@ def generate_synthetic_cohort(
     parents_of = graph["parents_of"]
     confusable_of = graph["confusable_of"]
 
+    # Target witnessed-independent event counts per tier so N<30, 30<=N<500, and N>=500
+    # strata are all strictly populated even after ~22% assisted + ~2% unwitnessed events.
     if mode == "smoke":
-        tier_plan = [(18, 6), (75, 6), (510, 3)]
+        tier_plan = [(14, 6), (60, 6), (510, 4)]
     else:
-        tier_plan = [(22, 30), (140, 42), (540, 18)]
+        tier_plan = [(16, 30), (110, 42), (520, 18)]
 
     rho_true = 0.45
     alpha_space_true = 0.55
@@ -258,7 +260,7 @@ def generate_synthetic_cohort(
     student_meta: dict[str, dict[str, Any]] = {}
     student_counter = 0
 
-    for n_events, n_students in tier_plan:
+    for target_indep, n_students in tier_plan:
         for _ in range(n_students):
             sid = f"stu_{student_counter:04d}"
             student_counter += 1
@@ -275,7 +277,10 @@ def generate_synthetic_cohort(
                 stability[cid] = max(0.5, rng.uniform(1.0, 2.5))
 
             now_days = 0.0
-            for step in range(n_events):
+            indep_witnessed_count = 0
+            step = 0
+            max_steps = target_indep * 3
+            while indep_witnessed_count < target_indep and step < max_steps:
                 # Mix short intraday intervals and multi-day spacing to make power-law gamma identifiable.
                 if step > 0:
                     gap_roll = rng.random()
@@ -362,10 +367,13 @@ def generate_synthetic_cohort(
                         else:
                             stability[kc] = max(0.5, stability[kc] * (1.0 - 0.25 * w))
                         last_seen_days[kc] = now_days
+                    indep_witnessed_count += 1
+                step += 1
 
             student_meta[sid] = {
-                "event_count": n_events,
-                "sample_tier": sample_tier_label(n_events),
+                "event_count": step,
+                "independent_witnessed_count": indep_witnessed_count,
+                "sample_tier": sample_tier_label(indep_witnessed_count),
             }
 
     return {
