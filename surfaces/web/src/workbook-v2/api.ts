@@ -5,6 +5,7 @@ import type {
   AttachmentScope,
   DualBacktraceResult,
   L0Source,
+  NearMissVerifyResult,
   OwnWordsConceptWitness,
   OwnWordsOpening,
   PreSubmitPitfall,
@@ -197,11 +198,22 @@ export function loadTakeawayReview(paperId: string, attemptId: string, itemId: s
   );
 }
 
-// ---------- Wave Feature-4 · 错题双通道回溯 ----------
+// ---------- Wave Feature-4 · 错题双通道回溯 & Wave C-1 无剧透微变式核验 ----------
 export function loadDualBacktrace(paperId: string, questionId: string, signal?: AbortSignal) {
   return api<DualBacktraceResult>(
     `/papers/${enc(paperId)}/items/${enc(questionId)}/backtrace`,
     { ...(signal ? { signal } : {}), cache: 'no-store' },
+  );
+}
+
+export function triggerNearMissVerify(
+  paperId: string,
+  itemId: string,
+  body: { requestId: string },
+) {
+  return api<NearMissVerifyResult>(
+    `/papers/${enc(paperId)}/items/${enc(itemId)}/near-miss-verify`,
+    { method: 'POST', body },
   );
 }
 

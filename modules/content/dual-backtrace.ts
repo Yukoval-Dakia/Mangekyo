@@ -35,11 +35,13 @@ export type DualBacktraceEvidence<Help extends DualBacktraceHelpExposure = DualB
   readonly textbookPageId?: FactId; readonly sourceImageRef?: string; readonly provenance: 'learner_evidence';
 };
 type DualBacktraceInferenceWire = Omit<DualBacktraceEntryWire['inference'], 'matchBasis'>;
+export type DualBacktraceMistakeStrength = 'same_cause' | 'similar_clue';
 export type DualBacktraceSimilarMistake = Omit<DualBacktraceEntryWire, 'evidence' | 'inference'> & {
   readonly evidence: DualBacktraceEvidence<DualBacktraceHelpExposure>;
   readonly inference: DualBacktraceInferenceWire & {
     readonly errorStage: string | null; readonly mechanismSummary: string;
     readonly matchBasis: readonly DualBacktraceMistakeMatchBasis[];
+    readonly matchStrength?: DualBacktraceMistakeStrength;
   };
 };
 export type DualBacktraceIndependentSuccess = Omit<DualBacktraceEntryWire, 'evidence' | 'inference'> & {
@@ -116,6 +118,11 @@ function describeMechanism(
 ) {
   const summary = errorSummary?.trim();
   const stageText = errorStage !== null ? (stageLabels[errorStage] ?? errorStage) : null;
+  const stageOnly = basis.length === 1 && basis[0] === 'error_stage';
+  if (stageOnly) {
+    const label = stageText ? `仅同错步「${stageText}」` : '仅同错步';
+    return summary ? `相似线索（${label}，非同知识点/母题）：${summary}` : `相似线索（${label}，非同知识点/母题，仅供参考）`;
+  }
   if (summary) return stageText && !summary.includes(stageText) ? `${stageText}：${summary}` : summary;
   const matched = basis.map(item => basisLabels[item]).join('、');
   return stageText ? `基于${matched}匹配，历史曾在「${stageText}」阶段出现同类失误` : `基于${matched}匹配，历史曾出现相似失误`;
@@ -125,11 +132,13 @@ function describeTransferBridge(title: string | undefined, basis: readonly DualB
   const titlePart = title?.trim() ? `「${title.trim()}」` : '该相似结构题';
   return `${crossChapter ? '跨章节' : ''}${matched}可迁移先例：你曾独立解出${titlePart}，可迁移复用当时的解题脚手架`;
 }
+const hasStructuralBasis = (basis: readonly DualBacktraceMistakeMatchBasis[]) => basis.some(item => item !== 'error_stage');
 function compareRanked<T extends {
   readonly evidence: { readonly attemptId: FactId; readonly submittedAt?: string };
   readonly inference: { readonly crossChapter: boolean; readonly matchBasis: readonly DualBacktraceMistakeMatchBasis[] };
 }>(left: T, right: T): number {
-  return Number(right.inference.crossChapter) - Number(left.inference.crossChapter) ||
+  return Number(hasStructuralBasis(right.inference.matchBasis)) - Number(hasStructuralBasis(left.inference.matchBasis)) ||
+    Number(right.inference.crossChapter) - Number(left.inference.crossChapter) ||
     scoreBasis(right.inference.matchBasis) - scoreBasis(left.inference.matchBasis) ||
     right.inference.matchBasis.length - left.inference.matchBasis.length ||
     compareSubmittedAtDesc(left.evidence.submittedAt, right.evidence.submittedAt) ||
@@ -257,11 +266,12 @@ export function buildDualBacktrace(input: BuildDualBacktraceInput): DualBacktrac
       const structural = collectStructuralBasis(sharedArch, inVariant, sharedConcept, sameQ);
       if (targetErrorStage !== null ? !stageMatched : !structural.length) continue;
       const matchBasis: DualBacktraceMistakeMatchBasis[] = stageMatched ? ['error_stage', ...structural] : structural;
+      const matchStrength: DualBacktraceMistakeStrength = structural.length > 0 ? 'same_cause' : 'similar_clue';
       similarMistakes.push({
         evidence: buildEvidence(attempt, attempt.helpExposure, attemptChapterId, input.revokedIds),
         inference: {
           errorStage: attemptStage, mechanismSummary: describeMechanism(attemptStage, attempt.errorSummary, matchBasis),
-          matchBasis, crossChapter, provenance: 'system_inference',
+          matchBasis, matchStrength, crossChapter, provenance: 'system_inference',
         },
       });
       continue;

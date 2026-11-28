@@ -23,6 +23,7 @@ import { assignSelectionEventNovelty, buildSelectionEvidenceSlice, buildUnifiedE
   type QuestionSelectionPlan, type SelectionQuestionMeta } from '../../modules/learner/question-selection.ts';
 import type { FlowGraphSnapshot } from '../../modules/learner/record-flow.ts';
 import { findUnexposedVariantInPool, type VariantPoolEdge } from '../../modules/content/variant-pool.ts';
+import { resolveKnowledgeEntity, type EntityEmbedding, type ResolvableEntityInput } from '../../modules/content/entity-resolver.ts';
 import { foldArchetypeClusters } from '../../modules/content/archetype-folding.ts';
 import { foldingInputsFromSnapshots } from '../../modules/content/archetype-folding-input.ts';
 import { buildConceptAuthoringContext } from '../../modules/learner/authoring-context.ts';
@@ -138,6 +139,36 @@ async function listQuestions(tx: ReadTransaction, { teachingOnly = false }: { te
   }
   return questions;
 }
+function resolveProposalConceptIds(
+  snap: FlowGraphSnapshot,
+  input: { readonly need: string; readonly coverage: readonly string[]; readonly conceptIds?: readonly string[] },
+): readonly string[] {
+  const concepts: ResolvableEntityInput[] = [];
+  for (const [id, fact] of snap.factsById) {
+    if (fact.type !== 'knowledge.concept' || !fact.data || typeof fact.data !== 'object') continue;
+    const d = fact.data as Record<string, unknown>;
+    const title = typeof d.title === 'string' ? d.title.trim() : typeof d.name === 'string' ? d.name.trim() : '';
+    if (!title) continue;
+    const aliases = Array.isArray(d.aliases) ? d.aliases.filter((a): a is string => typeof a === 'string') : [];
+    const embedding = d.embedding && typeof d.embedding === 'object' ? (d.embedding as EntityEmbedding) : undefined;
+    const mergedInto = typeof d.merged_into === 'string' ? factId(d.merged_into) : undefined;
+    concepts.push({ id: factId(id), kind: 'concept', canonicalName: title, aliases, ...(embedding ? { embedding } : {}), ...(mergedInto ? { merged_into: mergedInto } : {}) });
+  }
+  const merged = new Set<string>(input.conceptIds ?? []);
+  if (!concepts.length) return [...merged];
+  const needFull = input.need.trim();
+  const needParts = needFull.split(/[\s,，、;；/]+/).filter(t => t.length >= 2);
+  const queries = [...new Set([...input.coverage, ...(needFull.length >= 2 ? [needFull] : []), ...needParts])].slice(0, 24);
+  for (const query of queries) {
+    const res = resolveKnowledgeEntity({ kind: 'concept', name: query }, concepts);
+    if (res.targetId) merged.add(res.targetId);
+    else if (res.decision === 'needs_agent_disambiguation') {
+      for (const c of res.candidates) if (c.score >= 0.7) merged.add(c.entityId);
+    }
+  }
+  return [...merged];
+}
+
 export function openIqdb(db: Db, verificationConfigured: boolean, issueBank: IssueBank,
   content?: LoadedModule, hooks?: CommandHooks, activity?: LoadedModule, capture?: LoadedModule, authoring?: IqdbAuthoringDeps) {
   const host = studioHost(db), modules = [content, activity, capture].filter((m): m is LoadedModule => Boolean(m));
@@ -170,8 +201,14 @@ export function openIqdb(db: Db, verificationConfigured: boolean, issueBank: Iss
               if (draft.id === question.id && draft.expectedRev === question.rev) metas.set(question.id, draft.append_metadata ?? {});
             }
           }
-          const candidates = recallSelectionCandidates(input, { snap: authorizedSnap, questions, questionMetas: metas });
-          const exposureLocks = buildUnifiedExposureLocks({ snap: authorizedSnap, exposedQuestionIds: await loadExposedQuestionIds(tx) });
+          const resolvedConceptIds = resolveProposalConceptIds(authorizedSnap, input);
+          const selectionRequest = resolvedConceptIds.length ? { ...input, conceptIds: resolvedConceptIds } : input;
+          const candidates = recallSelectionCandidates(selectionRequest, { snap: authorizedSnap, questions, questionMetas: metas });
+          const exposureLocks = buildUnifiedExposureLocks({
+            snap: authorizedSnap,
+            exposedQuestionIds: await loadExposedQuestionIds(tx),
+            ...(input.excludeQuestionIds?.length ? { sources: { explicitExclude: input.excludeQuestionIds } } : {}),
+          });
           const links = []; for (const l of conceptLinksFromSnap(authorizedSnap, authQ)) if (authorizedSnap.factsById.get(l.questionId)?.type !== assetType || await authRev(l.questionId, l.questionRev)) links.push(l);
           const attemptRows = await readConceptAttemptEvidence(tx, read, links, unavail), vettedAttempts = [];
           for (const row of attemptRows.attempts) {
@@ -181,7 +218,7 @@ export function openIqdb(db: Db, verificationConfigured: boolean, issueBank: Iss
           const evidenceRows = selectionEvidenceRows(vettedAttempts, authorizedSnap);
           const slice = buildSelectionEvidenceSlice({ clockWatermark: watermark, asOfAt: new Date().toISOString(), exposureLocks,
             events: evidenceRows.events, omissions: evidenceRows.omissions, candidates, snap: authorizedSnap, budgetMin: input.durationMinutes });
-          return { snap: authorizedSnap, candidates, exposureLocks, slice: slice.slice, keywordRefs: selectBankQuestions(input, questions), questions };
+          return { snap: authorizedSnap, candidates, exposureLocks, slice: slice.slice, keywordRefs: selectBankQuestions(input, questions), questions, selectionRequest };
         });
         const hasReceipt = await host.snapshot(tx => listCompletedEffects(tx, { ownerKind: 'session', ownerId: proposalId, label: proposalLabel }))
           .then(({ rows }) => rows.length > 0);
@@ -192,7 +229,7 @@ export function openIqdb(db: Db, verificationConfigured: boolean, issueBank: Iss
             : derived.outcome.kind === 'unknown' ? { kind: 'unavailable', reason: derived.outcome.reason }
             : derived.outcome.value as Parameters<typeof finalizeQuestionSelection>[0]['infoGain'];
         }
-        const livePlan = finalizeQuestionSelection({ request: input, candidates: prepared.candidates,
+        const livePlan = finalizeQuestionSelection({ request: prepared.selectionRequest, candidates: prepared.candidates,
           exposureLocks: prepared.exposureLocks, infoGain, snap: prepared.snap });
         const mapped = new Set(prepared.candidates.filter(candidate => candidate.conceptIds.length).map(candidate => candidate.id)),
           exposed = new Set(prepared.exposureLocks.lockIds), engineIds = new Set(livePlan.selected.map(item => item.id));

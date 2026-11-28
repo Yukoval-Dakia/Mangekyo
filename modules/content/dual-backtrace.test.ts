@@ -16,6 +16,19 @@ describe('Wave Feature-3 W3-B: archetype clustering & dual backtrace', () => {
     const out = buildDualBacktrace({ target: { questionId: qCur, errorStage: 'modeling', excludeAttemptId: id('80') }, requiredPurpose: 'teaching', revokedIds: new Set([revAtt, qRev]), edges: [{ kind: 'targets_concept', fromId: qCur, toId: c1 }, { kind: 'instance_of', fromId: qCur, toId: a1 }, { kind: 'variant_of', fromId: qCur, toId: qVar }, { kind: 'maps_to_chapter', fromId: qCur, toId: ch2 }, { kind: 'targets_concept', fromId: qOld, toId: c1 }, { kind: 'explains', fromId: ch1, toId: c1 }], attempts: [base('80', { questionId: qCur, verdict: 'incorrect', errorStage: 'modeling' }), base('81', { questionId: qOld, verdict: 'incorrect', errorStage: 'modeling', learnerQuote: '把重力方向画反了', submittedAt: '2026-11-20T08:00:00Z' }), base('82', { questionId: qVar, verdict: 'partial', errorStage: 'modeling', chapterId: ch2, submittedAt: '2026-11-25T08:00:00Z' }), base('83', { questionId: qOld, verdict: 'incorrect', errorStage: 'execution' }), base('84', { questionId: qOld, helpExposure: 'unexposed', questionTitle: '力学旧题', learnerAnswer: 'F=ma', submittedAt: '2026-11-22T08:00:00Z' }), base('85', { questionId: qVar, helpExposure: 'none', chapterId: ch2, submittedAt: '2026-11-24T08:00:00Z' }), base('86', { helpExposure: 'hint' }), base('87', { helpExposure: 'solution_seen' }), base('88', { helpExposure: 'unknown' }), base('90', { helpExposure: 'none', independent: false }), base('91', { questionId: qCur, helpExposure: 'none' }), base('89', { attemptId: revAtt }), base('92', { retracted: true }), base('93', { purpose: ['storage'] }), base('96', { questionId: qRev })] });
     expect([out.excludedRevokedCount, out.similarMistakes.map(m => [m.evidence.attemptId, m.evidence.provenance, m.inference.provenance, m.inference.crossChapter, m.evidence.chapterId]), out.independentSuccesses.map(s => [s.evidence.attemptId, s.evidence.helpExposure, s.inference.crossChapter])]).toEqual([4, [[id('81'), 'learner_evidence', 'system_inference', true, ch1], [id('82'), 'learner_evidence', 'system_inference', false, ch2]], [[id('84'), 'unexposed', true], [id('85'), 'none', false]]]);
     expect(buildDualBacktrace({ target: { questionId: qOther }, attempts: [base('94', { helpExposure: 'worked_example' }), base('95', { helpExposure: 'assisted' })] })).toMatchObject({ similarMistakes: [], independentSuccesses: [], excludedRevokedCount: 0 });
+    const stageClue = buildDualBacktrace({
+      target: { questionId: qCur, errorStage: 'modeling', chapterId: ch2 },
+      edges: [{ kind: 'targets_concept', fromId: qCur, toId: c1 }, { kind: 'targets_concept', fromId: qOld, toId: c1 }],
+      attempts: [
+        base('97', { questionId: qOther, verdict: 'incorrect', errorStage: 'modeling', chapterId: ch1, submittedAt: '2026-11-28T08:00:00Z' }),
+        base('98', { questionId: qOld, verdict: 'incorrect', errorStage: 'modeling', chapterId: ch2, submittedAt: '2026-11-20T08:00:00Z' }),
+      ],
+    });
+    expect(stageClue.similarMistakes.map(m => [m.evidence.attemptId, m.inference.matchStrength])).toEqual([
+      [id('98'), 'same_cause'],
+      [id('97'), 'similar_clue'],
+    ]);
+    expect(stageClue.similarMistakes[1]?.inference.mechanismSummary).toContain('相似线索');
   });
   it('closes P0 #6/#8 and P1 regressions in dual-backtrace & archetype-folding', () => {
     const q1 = id('A1'), q2 = id('A2'), qMid = id('A3'), qNarrow = id('A4'), a1 = id('B1'), a2 = id('B2'), aNarrow = id('B3'), c1 = id('C1'), chRev = id('D1'), imgRev = id('D2'), eRet = id('E1'), attOk = id('F1'), attNarrow = id('F2');

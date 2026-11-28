@@ -3,6 +3,7 @@ import type { DualBacktraceEntryWire } from '@mangekyo/kernel';
 import { Message } from '../message.tsx';
 import { formatIsoDate } from '../shared/format-time.ts';
 import { fetchOptionalJson, isRecord, readSafeInt, readTrimmed } from '../shared/safe-values.ts';
+import { requestId, triggerNearMissVerify } from './api.ts';
 import type {
   DualBacktraceDrawerProps,
   DualBacktraceHelpExposure,
@@ -11,6 +12,7 @@ import type {
   DualBacktraceResult,
   DualBacktraceSimilarMistake,
   DualBacktraceTarget,
+  NearMissVerifyResult,
 } from './types.ts';
 
 const MATCH_BASIS_LABELS: Readonly<Record<DualBacktraceMistakeMatchBasis, string>> = {
@@ -233,6 +235,10 @@ export function DualBacktraceDrawer({
   const [fetched, setFetched] = useState<DualBacktraceResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
+  const [nearMissBusy, setNearMissBusy] = useState(false);
+  const [nearMissResult, setNearMissResult] = useState<NearMissVerifyResult | null>(null);
+  const [nearMissError, setNearMissError] = useState<string | null>(null);
+  const nearMissReqIdRef = useRef<string | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -241,7 +247,28 @@ export function DualBacktraceDrawer({
     setFetched(null);
     setUnavailable(false);
     setLoading(false);
+    setNearMissBusy(false);
+    setNearMissResult(null);
+    setNearMissError(null);
+    nearMissReqIdRef.current = null;
   }, [paperId, questionId, endpoint]);
+
+  const handleNearMissVerify = useCallback(async () => {
+    if (!paperId || !questionId || nearMissBusy) return;
+    setNearMissBusy(true);
+    setNearMissError(null);
+    try {
+      const needFresh = !nearMissReqIdRef.current || nearMissResult?.source === 'pool_empty';
+      const reqId = needFresh ? requestId() : nearMissReqIdRef.current!;
+      nearMissReqIdRef.current = reqId;
+      const outcome = await triggerNearMissVerify(paperId, questionId, { requestId: reqId });
+      setNearMissResult(outcome);
+    } catch (error) {
+      setNearMissError(error instanceof Error && error.message ? error.message : '暂时无法获取未曝光变式题，请稍后再试。');
+    } finally {
+      setNearMissBusy(false);
+    }
+  }, [nearMissBusy, nearMissResult?.source, paperId, questionId]);
 
   const loadBacktrace = useCallback(async () => {
     if (hasInitialData) return;
@@ -377,10 +404,22 @@ export function DualBacktraceDrawer({
                       const stageLabel = inference.errorStage
                         ? ERROR_STAGE_LABELS[inference.errorStage] ?? inference.errorStage
                         : null;
+                      const isSimilarClue =
+                        inference.matchStrength === 'similar_clue' ||
+                        (!inference.matchStrength &&
+                          inference.matchBasis.length > 0 &&
+                          inference.matchBasis.every((b) => b === 'error_stage'));
                       return (
                         <li key={`${evidence.attemptId}:${evidence.questionId}`} className="wbv2-bt-card">
                           <BacktraceCardMeta
-                            leadChips={stageLabel && <span className="wbv2-bt-chip wbv2-bt-chip--warn">{stageLabel}</span>}
+                            leadChips={
+                              <>
+                                {stageLabel && <span className="wbv2-bt-chip wbv2-bt-chip--warn">{stageLabel}</span>}
+                                <span className={isSimilarClue ? 'wbv2-bt-chip' : 'wbv2-bt-chip wbv2-bt-chip--warn'}>
+                                  {isSimilarClue ? '相似线索' : '同错因'}
+                                </span>
+                              </>
+                            }
                             crossChapter={inference.crossChapter}
                             matchBasis={inference.matchBasis}
                             chapterTitle={evidence.chapterTitle}
@@ -513,6 +552,51 @@ export function DualBacktraceDrawer({
                 )}
               </section>
             </>
+          )}
+
+          {paperId && questionId && (
+            <section className="wbv2-bt-channel" aria-label="无剧透同族变式复验">
+              <div className="wbv2-bt-channel-head">
+                <span className="wbv2-bt-channel-badge wbv2-bt-channel-badge--ok">续练 · 无剧透复验</span>
+                <h4>再做一道未曝光新变式</h4>
+              </div>
+              <div className="wbv2-bt-card-actions">
+                <button
+                  type="button"
+                  className="wbv2-bt-link"
+                  disabled={nearMissBusy}
+                  onClick={() => void handleNearMissVerify()}
+                >
+                  {nearMissBusy ? '正在检索未曝光变式…' : nearMissResult ? '重新检查变式池' : '抽一道未曝光变式题'}
+                </button>
+                {nearMissResult?.source === 'variant_pool' && (
+                  onNavigateQuestion ? (
+                    <button
+                      type="button"
+                      className="wbv2-bt-link"
+                      onClick={() => onNavigateQuestion(nearMissResult.paperHref)}
+                    >
+                      立即打开复验卷
+                    </button>
+                  ) : (
+                    <a className="wbv2-bt-link" href={nearMissResult.paperHref}>立即打开复验卷</a>
+                  )
+                )}
+              </div>
+              {nearMissResult?.source === 'variant_pool' && (
+                <p className="wbv2-bt-meta-text" role="status">
+                  已从变式池锁定未曝光同族新题并生成独立复验卷，不含本题剧透。
+                </p>
+              )}
+              {nearMissResult?.source === 'pool_empty' && (
+                <p className="wbv2-bt-meta-text" role="status">
+                  当前变式池暂无未剧透的干净候选（不会重复推送已曝光题）；系统已安排 {nearMissResult.fallback.scheduledFollowupHours} 小时后跟进复验。
+                </p>
+              )}
+              {nearMissError && (
+                <p className="wbv2-bt-meta-text" role="alert">{nearMissError}</p>
+              )}
+            </section>
           )}
 
           {excludedRevokedCount > 0 && (

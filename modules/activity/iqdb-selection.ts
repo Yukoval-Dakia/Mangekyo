@@ -33,17 +33,41 @@ const normalize = (value: string) => value.normalize('NFKC').toLowerCase();
 const mentions = (question: { title: string; prompt: string }, term: string) =>
   normalize(`${question.title}\n${question.prompt}`).includes(normalize(term));
 
+const VALID_ERROR_STAGES = new Set(['reading', 'modeling', 'strategy', 'execution', 'expression']);
+const VALID_NOVELTIES = new Set(['same', 'isomorphic', 'transfer']);
+
 export function parseProposal(row: Record<string, unknown>) {
-  fields(row, 'requestId', 'need', 'durationMinutes', 'coverage', 'questionRefs');
+  fields(
+    row,
+    'requestId', 'need', 'durationMinutes', 'coverage', 'questionRefs',
+    'conceptIds', 'errorStageFocus', 'excludeQuestionIds', 'targetNovelty',
+  );
   const { durationMinutes } = row;
   const need = text(row.need, '练习需求').trim();
   const coverage = list(row.coverage ?? []).map(value => text(value, '覆盖目标').trim());
   const questionRefs = list(row.questionRefs ?? []).map(questionRef);
+  const conceptIds = list(row.conceptIds ?? []).map(value => text(value, '知识点标识').trim());
+  const errorStageFocus = list(row.errorStageFocus ?? []).map(value => text(value, '错因阶段').trim());
+  const excludeQuestionIds = list(row.excludeQuestionIds ?? []).map(value => text(value, '排除题目').trim());
+  const targetNovelty = row.targetNovelty === undefined ? undefined : text(row.targetNovelty, '新颖度目标').trim();
   if (typeof durationMinutes !== 'number' || !Number.isSafeInteger(durationMinutes) || durationMinutes < 1 ||
       durationMinutes > 240 || need.length > 500 || coverage.length > 20 || coverage.some(value => value.length > 120) ||
       new Set(coverage).size !== coverage.length || questionRefs.length > 20 ||
-      new Set(questionRefs.map(ref => ref.id)).size !== questionRefs.length) throw new Error('练习范围或时长无效。');
-  return { requestId: workbookRequestId(row.requestId), need, durationMinutes, coverage, questionRefs };
+      new Set(questionRefs.map(ref => ref.id)).size !== questionRefs.length ||
+      conceptIds.length > 20 || conceptIds.some(id => !id || id.length > 120) ||
+      new Set(conceptIds).size !== conceptIds.length ||
+      errorStageFocus.length > 5 || errorStageFocus.some(s => !VALID_ERROR_STAGES.has(s)) ||
+      new Set(errorStageFocus).size !== errorStageFocus.length ||
+      excludeQuestionIds.length > 50 || excludeQuestionIds.some(id => !id || id.length > 120) ||
+      new Set(excludeQuestionIds).size !== excludeQuestionIds.length ||
+      (targetNovelty !== undefined && !VALID_NOVELTIES.has(targetNovelty))) throw new Error('练习范围或时长无效。');
+  return {
+    requestId: workbookRequestId(row.requestId), need, durationMinutes, coverage, questionRefs,
+    ...(conceptIds.length ? { conceptIds } : {}),
+    ...(errorStageFocus.length ? { errorStageFocus } : {}),
+    ...(excludeQuestionIds.length ? { excludeQuestionIds } : {}),
+    ...(targetNovelty !== undefined ? { targetNovelty: targetNovelty as 'same' | 'isomorphic' | 'transfer' } : {}),
+  };
 }
 
 export function parsePaper(row: Record<string, unknown>) {
