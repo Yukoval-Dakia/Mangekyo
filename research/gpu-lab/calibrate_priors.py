@@ -2,19 +2,28 @@
 
 100% pure Python standard library (zero torch/numpy/scipy/network dependencies).
 Aligns with docs/design/dynamic-learning-environment-and-cognition-algorithm.md §3 & §7.1–7.2.
+
+Boundary note (§7.4):
+- This offline lab module may optionally load `executors/python-deriver/cognition.py` (and
+  `cognition_v4.py` when present on `main`) in a strictly ONE-WAY direction so Shadow PK compares
+  against the real production/shadow deriver rather than a drifted toy replica.
+- `executors/python-deriver/` NEVER imports from `research/`.
 """
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import math
 import random
 import time
 from collections import defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from baselines_torch import evaluate_predictions
-from dataset_splits import KLI_PROFILES
+from dataset_splits import KLI_PROFILES, event_sort_key
 from synthetic_students import NOVELTY_SHIFT, NOVELTY_WEIGHTS, sample_tier_label, sigmoid
 
 DEFAULT_KLI_FALLBACK: dict[str, dict[str, float]] = {
@@ -30,6 +39,8 @@ DEFAULT_IRT_PRIOR: dict[str, dict[str, Any]] = {
     "guess": {"mean": 0.08, "interval": [0.01, 0.25]},
     "slip": {"mean": 0.06, "interval": [0.01, 0.18]},
 }
+
+_DERIVER_CACHE: dict[str, Any] = {}
 
 
 def _round6(value: float) -> float:
@@ -60,6 +71,41 @@ def _canonical_hash(obj: Any) -> str:
     return "sha256:" + hashlib.sha256(payload).hexdigest()
 
 
+def _load_python_module(path: Path, mod_name: str) -> Any | None:
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location(mod_name, str(path))
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _load_production_deriver_engines() -> dict[str, Any]:
+    """One-way probe for real `executors/python-deriver/cognition.py` and `cognition_v4.py`."""
+    if _DERIVER_CACHE:
+        return _DERIVER_CACHE
+    repo_root = Path(__file__).resolve().parents[2]
+    deriver_dir = repo_root / "executors" / "python-deriver"
+    cognition_v3_mod = _load_python_module(deriver_dir / "cognition.py", "_mangekyo_prod_cognition_v3")
+    cognition_v4_mod = _load_python_module(deriver_dir / "cognition_v4.py", "_mangekyo_prod_cognition_v4")
+    _DERIVER_CACHE["v3_mod"] = cognition_v3_mod
+    _DERIVER_CACHE["v4_mod"] = cognition_v4_mod
+    _DERIVER_CACHE["v3_source"] = (
+        "executors/python-deriver/cognition.py#cognition@3"
+        if cognition_v3_mod is not None
+        else "research/gpu-lab/calibrate_priors.py#fallback_v3_replica"
+    )
+    _DERIVER_CACHE["v4_source"] = (
+        "executors/python-deriver/cognition_v4.py#cognition@4"
+        if cognition_v4_mod is not None
+        else "research/gpu-lab/calibrate_priors.py#prototype_v4_forward"
+    )
+    _DERIVER_CACHE["v4_production_module_detected"] = cognition_v4_mod is not None
+    return _DERIVER_CACHE
+
+
 def _fit_kli_from_events(events: list[dict[str, Any]]) -> tuple[dict[str, dict[str, float]], dict[str, int]]:
     """Estimate (mu, tau, kappa, gamma, psi) per KLI profile strictly from witnessed independent events."""
     by_kli_student: dict[str, dict[str, list[float]]] = {k: defaultdict(list) for k in KLI_PROFILES}
@@ -67,7 +113,7 @@ def _fit_kli_from_events(events: list[dict[str, Any]]) -> tuple[dict[str, dict[s
     counts: dict[str, int] = {k: 0 for k in KLI_PROFILES}
 
     for ev in events:
-        if ev.get("help_level") != "independent" or not ev.get("has_witness", True):
+        if ev.get("help_level") != "independent" or not bool(ev.get("has_witness", True)):
             continue
         kli = str(ev.get("kli_profile", "procedural_fluency"))
         if kli not in by_kli_student:
@@ -103,10 +149,8 @@ def _fit_kli_from_events(events: list[dict[str, Any]]) -> tuple[dict[str, dict[s
         if len(spaced) < 8:
             kappa, gamma, psi = fb["kappa"], fb["gamma"], fb["psi"]
         else:
-            # Deterministic profile log-likelihood search with mild L2 shrinkage toward safe fallback.
             best_loss = float("inf")
             best_triple = (fb["kappa"], fb["gamma"], fb["psi"])
-            # Subsample deterministically if huge so smoke/bootstrap stay fast.
             step = max(1, len(spaced) // 400)
             sample_rows = spaced[::step]
             for kappa in kappa_grid:
@@ -139,18 +183,30 @@ def _fit_kli_from_events(events: list[dict[str, Any]]) -> tuple[dict[str, dict[s
     return fitted, counts
 
 
-def _fit_irt_from_events(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Estimate item IRT priors (a, b, g, s) separately from individual learner ability (§7.1)."""
-    by_item: dict[str, list[tuple[str, float, dict[str, float] | None]]] = defaultdict(list)
+def _fit_irt_from_events(
+    events: list[dict[str, Any]],
+    *,
+    min_students_per_item: int = 5,
+) -> tuple[dict[str, dict[str, Any]], int]:
+    """Estimate item IRT priors (a, b, g, s) separately from individual learner ability (§7.1).
+
+    Hard distinct-student guard: an item is eligible ONLY if attempted by at least
+    `min_students_per_item` distinct learners, and each learner contributes equal weight 1 per item.
+    This guarantees a single learner failing repeatedly can NEVER hijack population item difficulty
+    or collapse intervals to zero width.
+    """
+    min_req = max(2, int(min_students_per_item))
+    by_item_student: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
     by_student: dict[str, list[float]] = defaultdict(list)
 
     for ev in events:
-        if ev.get("help_level") != "independent" or not ev.get("has_witness", True):
+        if ev.get("help_level") != "independent" or not bool(ev.get("has_witness", True)):
             continue
         y = float(ev.get("score_norm", 1.0 if ev["outcome"] == "correct" else 0.0))
         sid = str(ev["student_id"])
+        iid = str(ev["item_id"])
         by_student[sid].append(y)
-        by_item[str(ev["item_id"])].append((sid, y, ev.get("item_irt")))
+        by_item_student[iid][sid].append(y)
 
     stu_score = {sid: sum(ys) / len(ys) for sid, ys in by_student.items() if ys}
     diffs: list[float] = []
@@ -158,16 +214,19 @@ def _fit_irt_from_events(events: list[dict[str, Any]]) -> dict[str, dict[str, An
     guesses: list[float] = []
     slips: list[float] = []
 
-    for rows in by_item.values():
-        if len(rows) < 2:
+    for stu_map in by_item_student.values():
+        # Strict distinct-student requirement (§7.1: single learner's misses never define item difficulty).
+        if len(stu_map) < min_req:
             continue
-        ys = [r[1] for r in rows]
+        # Equal weight per distinct learner on this item (prevents single-learner repeat domination).
+        stu_ids = sorted(stu_map.keys())
+        ys = [sum(stu_map[sid]) / len(stu_map[sid]) for sid in stu_ids]
+        xs = [stu_score.get(sid, 0.5) for sid in stu_ids]
+
         p_bar = (sum(ys) + 1.0) / (len(ys) + 2.0)
         b_est = _clamp(-_safe_logit(p_bar), -5.0, 5.0)
         diffs.append(b_est)
 
-        # Estimate discrimination from point-biserial slope against student mean score.
-        xs = [stu_score.get(r[0], 0.5) for r in rows]
         mx = sum(xs) / len(xs)
         my = sum(ys) / len(ys)
         cov = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
@@ -176,7 +235,6 @@ def _fit_irt_from_events(events: list[dict[str, Any]]) -> dict[str, dict[str, An
         a_est = _clamp(0.85 + 1.15 * max(0.0, slope), 0.25, 4.0)
         discs.append(a_est)
 
-        # Lower-tail success rate informs guessing; upper-tail miss rate informs slip.
         low_group = [y for x, y in zip(xs, ys) if x <= 0.45]
         high_group = [y for x, y in zip(xs, ys) if x >= 0.70]
         g_est = _clamp((sum(low_group) / len(low_group)) * 0.28 if low_group else 0.08, 0.01, 0.35)
@@ -186,7 +244,15 @@ def _fit_irt_from_events(events: list[dict[str, Any]]) -> dict[str, dict[str, An
         guesses.append(g_est)
         slips.append(s_est)
 
-    def _summarize(vals: list[float], fallback: dict[str, Any], lo_bound: float, hi_bound: float) -> dict[str, Any]:
+    eligible_items = len(diffs)
+
+    def _summarize(
+        vals: list[float],
+        fallback: dict[str, Any],
+        lo_bound: float,
+        hi_bound: float,
+        min_half_width: float,
+    ) -> dict[str, Any]:
         if len(vals) < 3:
             return {
                 "mean": _round6(fallback["mean"]),
@@ -196,19 +262,23 @@ def _fit_irt_from_events(events: list[dict[str, Any]]) -> dict[str, dict[str, An
         mean_v = _clamp(sum(s_vals) / len(s_vals), lo_bound, hi_bound)
         lo_v = _clamp(min(mean_v, _quantile(s_vals, 0.05)), lo_bound, hi_bound)
         hi_v = _clamp(max(mean_v, _quantile(s_vals, 0.95)), lo_bound, hi_bound)
+        # Prevent degenerate zero-width collapse on homogeneous item subsets.
+        if hi_v - lo_v < 2.0 * min_half_width:
+            lo_v = _clamp(min(lo_v, mean_v - min_half_width), lo_bound, mean_v)
+            hi_v = _clamp(max(hi_v, mean_v + min_half_width), mean_v, hi_bound)
         return {"mean": _round6(mean_v), "interval": [_round6(lo_v), _round6(hi_v)]}
 
     irt = {
-        "discrimination": _summarize(discs, DEFAULT_IRT_PRIOR["discrimination"], 0.25, 4.0),
-        "difficulty": _summarize(diffs, DEFAULT_IRT_PRIOR["difficulty"], -6.0, 6.0),
-        "guess": _summarize(guesses, DEFAULT_IRT_PRIOR["guess"], 0.0, 0.4),
-        "slip": _summarize(slips, DEFAULT_IRT_PRIOR["slip"], 0.0, 0.4),
+        "discrimination": _summarize(discs, DEFAULT_IRT_PRIOR["discrimination"], 0.25, 4.0, 0.05),
+        "difficulty": _summarize(diffs, DEFAULT_IRT_PRIOR["difficulty"], -6.0, 6.0, 0.10),
+        "guess": _summarize(guesses, DEFAULT_IRT_PRIOR["guess"], 0.0, 0.4, 0.01),
+        "slip": _summarize(slips, DEFAULT_IRT_PRIOR["slip"], 0.0, 0.4, 0.01),
     }
     if irt["guess"]["mean"] + irt["slip"]["mean"] > 0.8:
         irt["slip"]["mean"] = _round6(max(0.0, 0.8 - irt["guess"]["mean"]))
         irt["slip"]["interval"][0] = min(irt["slip"]["interval"][0], irt["slip"]["mean"])
         irt["slip"]["interval"][1] = max(irt["slip"]["interval"][1], irt["slip"]["mean"])
-    return irt
+    return irt, eligible_items
 
 
 def calibrate_population_priors(
@@ -216,11 +286,12 @@ def calibrate_population_priors(
     *,
     seed: int = 20261128,
     bootstrap_rounds: int = 24,
+    min_students_per_item: int = 5,
 ) -> dict[str, Any]:
-    """Fit KLI population priors + IRT priors strictly on train partition with student bootstrap CIs."""
+    """Fit KLI population priors + IRT priors strictly on one dataset's train partition with student bootstrap CIs."""
     train_events = split["train"]
     kli_point, kli_counts = _fit_kli_from_events(train_events)
-    irt_point = _fit_irt_from_events(train_events)
+    irt_point, eligible_items = _fit_irt_from_events(train_events, min_students_per_item=min_students_per_item)
 
     by_student: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for ev in train_events:
@@ -236,20 +307,20 @@ def calibrate_population_priors(
         key: [irt_point[key]["mean"]] for key in ("discrimination", "difficulty", "guess", "slip")
     }
 
-    for _ in range(max(4, bootstrap_rounds)):
-        picked = [student_ids[rng.randrange(len(student_ids))] for _ in student_ids]
-        boot_events: list[dict[str, Any]] = []
-        for idx, sid in enumerate(picked):
-            for ev in by_student[sid]:
-                # Rename bootstrap replicate student_id so within-student grouping stays intact.
-                boot_events.append({**ev, "student_id": f"{sid}#b{idx}"})
-        k_fit, _ = _fit_kli_from_events(boot_events)
-        i_fit = _fit_irt_from_events(boot_events)
-        for kli in KLI_PROFILES:
-            for p_name in ("mu", "tau", "kappa", "gamma", "psi"):
-                kli_samples[kli][p_name].append(k_fit[kli][p_name])
-        for key in ("discrimination", "difficulty", "guess", "slip"):
-            irt_samples[key].append(i_fit[key]["mean"])
+    if student_ids:
+        for _ in range(max(4, bootstrap_rounds)):
+            picked = [student_ids[rng.randrange(len(student_ids))] for _ in student_ids]
+            boot_events: list[dict[str, Any]] = []
+            for idx, sid in enumerate(picked):
+                for ev in by_student[sid]:
+                    boot_events.append({**ev, "student_id": f"{sid}#b{idx}"})
+            k_fit, _ = _fit_kli_from_events(boot_events)
+            i_fit, _ = _fit_irt_from_events(boot_events, min_students_per_item=min_students_per_item)
+            for kli in KLI_PROFILES:
+                for p_name in ("mu", "tau", "kappa", "gamma", "psi"):
+                    kli_samples[kli][p_name].append(k_fit[kli][p_name])
+            for key in ("discrimination", "difficulty", "guess", "slip"):
+                irt_samples[key].append(i_fit[key]["mean"])
 
     confidence_bounds: dict[str, Any] = {"kli_profiles": {}, "irt_prior": {}}
     for kli in KLI_PROFILES:
@@ -268,12 +339,147 @@ def calibrate_population_priors(
 
     low_coverage_kpis = [k for k, c in kli_counts.items() if c < 20]
     return {
+        "dataset_id": str(split.get("dataset_id", "unknown")),
+        "split_hash": str(split.get("split_hash", "")),
         "kli_profiles": kli_point,
         "irt_prior": irt_point,
         "confidence_bounds": confidence_bounds,
         "effective_sample_counts": kli_counts,
         "low_coverage_profiles": sorted(low_coverage_kpis),
+        "irt_eligible_item_count": eligible_items,
+        "min_students_per_item": int(min_students_per_item),
         "bootstrap_rounds": int(bootstrap_rounds),
+    }
+
+
+def calibrate_hierarchical_priors(
+    constituent_splits: list[dict[str, Any]],
+    *,
+    seed: int = 20261128,
+    bootstrap_rounds: int = 24,
+    min_students_per_item: int = 5,
+) -> dict[str, Any]:
+    """§7.1 two-stage calibration: fit every dataset INDEPENDENTLY first, then hierarchically aggregate.
+
+    Low-coverage profiles (< 20 events) are down-weighted during aggregation; inter-dataset
+    disagreements expand the conservative confidence envelope and are flagged explicitly.
+    """
+    if not constituent_splits:
+        raise ValueError("calibrate_hierarchical_priors requires at least one constituent split.")
+
+    per_dataset: dict[str, dict[str, Any]] = {}
+    ordered_splits = sorted(constituent_splits, key=lambda sp: str(sp.get("dataset_id", "")))
+    for ds_idx, sp in enumerate(ordered_splits):
+        ds_id = str(sp.get("dataset_id", f"ds_{ds_idx}"))
+        per_dataset[ds_id] = calibrate_population_priors(
+            sp,
+            seed=seed + ds_idx * 997,
+            bootstrap_rounds=bootstrap_rounds,
+            min_students_per_item=min_students_per_item,
+        )
+
+    if len(per_dataset) == 1:
+        only_id, only_fit = next(iter(per_dataset.items()))
+        return {
+            **only_fit,
+            "aggregation_method": "single_dataset_direct",
+            "per_dataset": {only_id: only_fit},
+            "inter_dataset_conflict_profiles": [],
+        }
+
+    # Stage 2: hierarchical coverage-weighted aggregation across independently calibrated datasets.
+    agg_kli: dict[str, dict[str, float]] = {}
+    agg_kli_bounds: dict[str, dict[str, list[float]]] = {}
+    total_counts: dict[str, int] = {k: 0 for k in KLI_PROFILES}
+    conflict_profiles: list[str] = []
+
+    for kli in KLI_PROFILES:
+        covering: list[tuple[str, float, dict[str, float], dict[str, list[float]]]] = []
+        for ds_id, fit in sorted(per_dataset.items()):
+            cnt = int(fit["effective_sample_counts"].get(kli, 0))
+            total_counts[kli] += cnt
+            if cnt <= 0:
+                continue
+            # Sublinear sqrt(n) cap prevents one massive corpus from drowning out smaller domains;
+            # low-coverage datasets (< 20 samples) are further down-weighted by 0.25x (§7.1).
+            base_w = math.sqrt(float(cnt))
+            weight = base_w * (0.25 if cnt < 20 else 1.0)
+            covering.append((ds_id, weight, fit["kli_profiles"][kli], fit["confidence_bounds"]["kli_profiles"][kli]))
+
+        if not covering:
+            fb = DEFAULT_KLI_FALLBACK[kli]
+            agg_kli[kli] = {p: _round6(fb[p]) for p in ("mu", "tau", "kappa", "gamma", "psi")}
+            agg_kli_bounds[kli] = {
+                p: [_round6(fb[p] * 0.7 if fb[p] > 0 else fb[p] - 0.5), _round6(fb[p] * 1.3 if fb[p] > 0 else fb[p] + 0.5)]
+                for p in ("mu", "tau", "kappa", "gamma", "psi")
+            }
+            continue
+
+        w_sum = sum(item[1] for item in covering)
+        agg_kli[kli] = {}
+        agg_kli_bounds[kli] = {}
+        profile_has_conflict = False
+        for p_name in ("mu", "tau", "kappa", "gamma", "psi"):
+            pt_val = sum(w * row[p_name] for _, w, row, _ in covering) / w_sum
+            lo_env = min(min(cb[p_name][0], row[p_name]) for _, _, row, cb in covering)
+            hi_env = max(max(cb[p_name][1], row[p_name]) for _, _, row, cb in covering)
+            # Detect inter-dataset CI conflict (disjoint intervals across two datasets).
+            if len(covering) >= 2:
+                max_lo = max(cb[p_name][0] for _, _, _, cb in covering)
+                min_hi = min(cb[p_name][1] for _, _, _, cb in covering)
+                if max_lo > min_hi + 1e-6:
+                    profile_has_conflict = True
+            agg_kli[kli][p_name] = _round6(pt_val)
+            agg_kli_bounds[kli][p_name] = [_round6(min(pt_val, lo_env)), _round6(max(pt_val, hi_env))]
+        if profile_has_conflict:
+            conflict_profiles.append(kli)
+
+    # Hierarchical IRT aggregation across datasets with eligible multi-student items.
+    irt_covering = [
+        (ds_id, math.sqrt(float(fit["irt_eligible_item_count"])), fit["irt_prior"], fit["confidence_bounds"]["irt_prior"])
+        for ds_id, fit in sorted(per_dataset.items())
+        if int(fit.get("irt_eligible_item_count", 0)) >= 3
+    ]
+    agg_irt: dict[str, dict[str, Any]] = {}
+    agg_irt_bounds: dict[str, list[float]] = {}
+    if not irt_covering:
+        for key in ("discrimination", "difficulty", "guess", "slip"):
+            fb_i = DEFAULT_IRT_PRIOR[key]
+            agg_irt[key] = {
+                "mean": _round6(fb_i["mean"]),
+                "interval": [_round6(fb_i["interval"][0]), _round6(fb_i["interval"][1])],
+            }
+            agg_irt_bounds[key] = list(agg_irt[key]["interval"])
+    else:
+        iw_sum = sum(item[1] for item in irt_covering)
+        for key in ("discrimination", "difficulty", "guess", "slip"):
+            mean_v = sum(w * ip[key]["mean"] for _, w, ip, _ in irt_covering) / iw_sum
+            lo_v = min(min(ip[key]["interval"][0], cb[key][0]) for _, _, ip, cb in irt_covering)
+            hi_v = max(max(ip[key]["interval"][1], cb[key][1]) for _, _, ip, cb in irt_covering)
+            agg_irt[key] = {
+                "mean": _round6(mean_v),
+                "interval": [_round6(min(mean_v, lo_v)), _round6(max(mean_v, hi_v))],
+            }
+            agg_irt_bounds[key] = list(agg_irt[key]["interval"])
+        if agg_irt["guess"]["mean"] + agg_irt["slip"]["mean"] > 0.8:
+            agg_irt["slip"]["mean"] = _round6(max(0.0, 0.8 - agg_irt["guess"]["mean"]))
+            agg_irt["slip"]["interval"][0] = min(agg_irt["slip"]["interval"][0], agg_irt["slip"]["mean"])
+            agg_irt["slip"]["interval"][1] = max(agg_irt["slip"]["interval"][1], agg_irt["slip"]["mean"])
+            agg_irt_bounds["slip"] = list(agg_irt["slip"]["interval"])
+
+    low_coverage = [k for k, c in total_counts.items() if c < 20]
+    return {
+        "aggregation_method": "hierarchical_independent_dataset_pooling_v1",
+        "kli_profiles": agg_kli,
+        "irt_prior": agg_irt,
+        "confidence_bounds": {"kli_profiles": agg_kli_bounds, "irt_prior": agg_irt_bounds},
+        "effective_sample_counts": total_counts,
+        "low_coverage_profiles": sorted(low_coverage),
+        "inter_dataset_conflict_profiles": sorted(conflict_profiles),
+        "irt_eligible_item_count": sum(int(f.get("irt_eligible_item_count", 0)) for f in per_dataset.values()),
+        "min_students_per_item": int(min_students_per_item),
+        "bootstrap_rounds": int(bootstrap_rounds),
+        "per_dataset": per_dataset,
     }
 
 
@@ -288,18 +494,19 @@ def _evaluate_cognition_v4_forward(
     """Deterministic online forward evaluator for cognition@4 prototype under given hyperparameters.
 
     Strictly isolates independent vs assisted evidence, enforces three-state belief separation
-    (`observed`, `prior_belief`, `unknown`), ignores missing-witness events, and leaves
-    existing observed states strictly invariant to unattempted probes (F37 zero drift).
+    (`observed`, `prior_belief`, `unknown`), ignores missing-witness events, orders within-student
+    sequences by `(timestamp_s, sequence_order, event_id)`, and leaves observed states strictly
+    invariant to read-only unattempted probe queries (F37 zero drift).
     """
     lambda_reg = params["lambda_reg"]
     rho_prereq = params["rho_prereq"]
     gamma_fire = params["gamma_fire"]
     tau_axis_sq = params["tau_axis_sq"]
 
-    # Boundary validation for failed-combination tracking (§7.2).
     if lambda_reg <= 0.0 or rho_prereq < 0.0 or rho_prereq > 1.0 or gamma_fire < 0.0 or gamma_fire > 1.0 or tau_axis_sq <= 0.0:
         raise ValueError(f"Hyperparameter boundary violation: {params}")
 
+    engines = _load_production_deriver_engines()
     kli_priors = priors["kli_profiles"]
     irt_prior = priors["irt_prior"]
     parents_of = graph["parents_of"] if graph else {}
@@ -319,8 +526,7 @@ def _evaluate_cognition_v4_forward(
     probe_belief_states: list[dict[str, str]] = []
 
     for sid in sorted(by_student):
-        seq = by_student[sid]
-        # Reporting stratum uses witnessed independent count only; online inference uses strictly causal indep_seen_count.
+        seq = sorted(by_student[sid], key=event_sort_key)
         indep_total = sum(
             1 for e in seq if bool(e.get("has_witness", True)) and str(e.get("help_level", "independent")) == "independent"
         )
@@ -394,11 +600,9 @@ def _evaluate_cognition_v4_forward(
 
             if not has_witness:
                 unknown_count += 1
-                # Verify missing-witness events never enter prediction/update stream.
                 continue
 
             if help_level != "independent":
-                # Assisted evidence is recorded separately and NEVER updates independent theta/stability.
                 records.append({
                     "event_id": str(ev["event_id"]),
                     "student_id": sid,
@@ -412,7 +616,6 @@ def _evaluate_cognition_v4_forward(
                 })
                 continue
 
-            # Pre-observation forward prediction (strictly causal).
             effs: list[float] = []
             variances: list[float] = []
             for kc in kcs:
@@ -426,7 +629,6 @@ def _evaluate_cognition_v4_forward(
                 q = math.exp(sum(w * math.log(max(1e-6, sigmoid(a * (th - b)))) for w, th in zip(ws, effs)))
             p_pred = _clamp(g + (1.0 - g - s) * q, 1e-6, 1.0 - 1e-6)
 
-            # Laplace-consistent 90% credible interval including epistemic IRT/forgetting variance.
             comb_sd = math.sqrt(sum((w ** 2) * (v + 0.25) for w, v in zip(ws, variances)))
             logit_center = _safe_logit(q)
             q_lo = sigmoid(logit_center - 1.645 * a * comb_sd)
@@ -452,17 +654,14 @@ def _evaluate_cognition_v4_forward(
                 "true_indep_prob": ev.get("true_indep_prob"),
             })
 
-            # Gradient-weighted Soft-AND responsibility update + regularized MAP step (§3 Pillar 1 & 3).
             grads: list[float] = []
             for kc, w, th in zip(kcs, ws, effs):
                 q_kc = sigmoid(a * (th - b))
-                # Soft-AND error responsibility concentrates on weaker KCs: d log q / d theta = w * a * (1 - q_kc).
                 sens = w * a * (1.0 - q_kc) if interaction != "compensatory" else w * a * (1.0 - q)
                 grads.append(max(1e-6, sens))
             grad_sum = sum(grads)
             resp = [gr / grad_sum for gr in grads]
 
-            # Strictly causal sample-tier adaptive step size (depends ONLY on witnessed independent count so far).
             causal_tier_factor = 1.8 if indep_seen_count < 30 else (1.0 if indep_seen_count < 500 else 0.6)
             reg_scale = 1.0 / (1.0 + lambda_reg * causal_tier_factor)
             residual = y_obs - p_pred
@@ -475,13 +674,11 @@ def _evaluate_cognition_v4_forward(
                     ew * theta[pid] for pid, ew in parents_of.get(kc, ()) if pid in theta
                 )
                 step = reg_scale * var_theta[kc] * a * r_jc * residual
-                # Pull mildly back toward hierarchical prior according to lambda_reg.
                 shrink = lambda_reg * 0.02 * (theta[kc] - prior_mean)
                 theta[kc] = _clamp(theta[kc] + step - shrink, -4.5, 4.5)
                 info = (a * r_jc) ** 2 * p_pred * (1.0 - p_pred)
                 var_theta[kc] = max(0.18, 1.0 / (1.0 / max(0.18, var_theta[kc]) + info + 0.02 * lambda_reg))
 
-                # Cross-axis partial pooling random-effect update bounded by tau_axis_sq.
                 axis_step = (tau_axis_sq / (tau_axis_sq + 1.0)) * 0.25 * r_jc * residual
                 axis_offset[(kc, novelty)] = _clamp(axis_offset[(kc, novelty)] + axis_step, -0.75, 0.75)
 
@@ -499,7 +696,6 @@ def _evaluate_cognition_v4_forward(
                 student_observed_kcs[sid].add(kc)
             indep_seen_count += 1
 
-        # Read-only query of unattempted probes (must NEVER mutate theta/stability/direct_obs — F37 invariant).
         for probe in (unattempted_probes or ()):
             for kc in probe.get("kc_ids", ()):
                 probe_belief_states.append({
@@ -517,7 +713,6 @@ def _evaluate_cognition_v4_forward(
     y_prob = [r["p_pred"] for r in scored_rows]
     metrics = evaluate_predictions(y_true, y_prob, unknown_count=unknown_count, wall_ms=wall_ms)
 
-    # Proper 90% interval coverage: against latent true probability if available, else binned empirical rate.
     if scored_rows:
         if all(r.get("true_indep_prob") is not None for r in scored_rows):
             hits = sum(1 for r in scored_rows if r["interval"][0] <= float(r["true_indep_prob"]) <= r["interval"][1])
@@ -538,6 +733,8 @@ def _evaluate_cognition_v4_forward(
             metrics["interval_coverage_90"] = _round6(covered_n / len(scored_rows))
 
     return {
+        "engine_source": "research/gpu-lab/calibrate_priors.py#prototype_v4_forward",
+        "production_module_detected": engines["v4_production_module_detected"],
         "metrics": metrics,
         "records": records,
         "final_observed_states": final_observed_states,
@@ -548,7 +745,10 @@ def _evaluate_cognition_v4_forward(
 
 
 def _evaluate_cognition_v3_baseline(events: list[dict[str, Any]]) -> dict[str, Any]:
-    """Current production cognition@3-style leaky Beta baseline on the exact same scored anchors."""
+    """Causal pre-observation replay via the REAL production `executors/python-deriver/cognition.py` (`cognition@3`)."""
+    engines = _load_production_deriver_engines()
+    cognition_mod = engines["v3_mod"]
+
     by_student: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for ev in events:
         by_student[str(ev["student_id"])].append(ev)
@@ -556,51 +756,123 @@ def _evaluate_cognition_v3_baseline(events: list[dict[str, Any]]) -> dict[str, A
     t0 = time.perf_counter()
     preds_by_event: dict[str, tuple[float, float]] = {}
 
-    for sid in sorted(by_student):
-        state: dict[str, list[float]] = {}  # [alpha, beta, half_life, last_days]
-        for ev in by_student[sid]:
-            if not ev.get("has_witness", True):
-                continue
-            now_days = float(ev["timestamp_s"]) / 86_400.0
-            kcs = [str(k) for k in ev["kc_ids"]]
-            help_level = str(ev.get("help_level", "independent"))
-            if help_level == "independent":
-                ps = []
+    if cognition_mod is not None:
+        for sid in sorted(by_student):
+            seq = sorted(by_student[sid], key=event_sort_key)
+            obs_by_dim: dict[tuple[str, str], list[tuple[datetime, dict[str, Any], float]]] = defaultdict(list)
+            for ev in seq:
+                if not bool(ev.get("has_witness", True)):
+                    continue
+                ts = float(ev["timestamp_s"])
+                at_dt = datetime.fromtimestamp(ts, tz=timezone.utc)
+                kcs = [str(k) for k in ev["kc_ids"]]
+                novelty = str(ev.get("item_novelty", "isomorphic"))
+                if novelty not in ("same", "isomorphic", "transfer"):
+                    novelty = "isomorphic"
+                help_level = str(ev.get("help_level", "independent"))
+                y_obs = float(ev.get("score_norm", 1.0 if ev["outcome"] == "correct" else 0.0))
+
+                if help_level == "independent":
+                    ps: list[float] = []
+                    for kc in kcs:
+                        prior_obs = obs_by_dim[(kc, novelty)]
+                        if prior_obs:
+                            dim = (kc, None, None, None, novelty)
+                            row, _ = cognition_mod.estimate(dim, prior_obs, at_dt, True, True, True)
+                            p_kc = float(row["r_now"]) if row.get("state") == "known" else 0.5
+                        else:
+                            p_kc = 0.5
+                        ps.append(p_kc)
+                    p_pred = _clamp(sum(ps) / max(1, len(ps)), 1e-6, 1.0 - 1e-6)
+                    preds_by_event[str(ev["event_id"])] = (y_obs, p_pred)
+
+                obs_dict = {
+                    "ref": str(ev["event_id"]),
+                    "rev": 1,
+                    "item_id": str(ev.get("item_id", "")),
+                    "occurred_at": cognition_mod.iso(at_dt),
+                    "item_novelty": novelty,
+                    "help_level": help_level,
+                    "outcome": str(ev.get("outcome", "correct" if y_obs >= 0.5 else "incorrect")),
+                    "score_norm": y_obs,
+                    "confidence": 1.0,
+                }
+                share = 1.0 / max(1, len(kcs))
                 for kc in kcs:
-                    a, b, hl, last_d = state.get(kc, [1.0, 1.0, 2.0, now_days])
+                    obs_by_dim[(kc, novelty)].append((at_dt, obs_dict, share))
+    else:
+        # Standalone fallback only if research/gpu-lab is copied outside the repository.
+        for sid in sorted(by_student):
+            seq = sorted(by_student[sid], key=event_sort_key)
+            state: dict[tuple[str, str], list[float]] = {}
+            for ev in seq:
+                if not bool(ev.get("has_witness", True)):
+                    continue
+                now_days = float(ev["timestamp_s"]) / 86_400.0
+                kcs = [str(k) for k in ev["kc_ids"]]
+                novelty = str(ev.get("item_novelty", "isomorphic"))
+                help_level = str(ev.get("help_level", "independent"))
+                y_obs = float(ev.get("score_norm", 1.0 if ev["outcome"] == "correct" else 0.0))
+                if help_level == "independent":
+                    ps = []
+                    for kc in kcs:
+                        a, b, hl, last_d = state.get((kc, novelty), [1.0, 1.0, 2.0, now_days])
+                        gap = max(0.0, now_days - last_d)
+                        keep = 2.0 ** (-gap / hl)
+                        at, bt = 1.0 + (a - 1.0) * keep, 1.0 + (b - 1.0) * keep
+                        ps.append((at / (at + bt)) * keep)
+                    p_pred = _clamp(sum(ps) / len(ps), 1e-6, 1.0 - 1e-6)
+                    preds_by_event[str(ev["event_id"])] = (y_obs, p_pred)
+                hw = 1.0 if help_level == "independent" else (0.3 if help_level == "hinted" else 0.2)
+                nw = NOVELTY_WEIGHTS.get(novelty, 0.8)
+                share = 1.0 / max(1, len(kcs))
+                for kc in kcs:
+                    a, b, hl, last_d = state.get((kc, novelty), [1.0, 1.0, 2.0, now_days])
                     gap = max(0.0, now_days - last_d)
                     keep = 2.0 ** (-gap / hl)
-                    at, bt = 1.0 + (a - 1.0) * keep, 1.0 + (b - 1.0) * keep
-                    ps.append((at / (at + bt)) * keep)
-                p_pred = _clamp(sum(ps) / len(ps), 1e-6, 1.0 - 1e-6)
-                y_obs = float(ev.get("score_norm", 1.0 if ev["outcome"] == "correct" else 0.0))
-                preds_by_event[str(ev["event_id"])] = (y_obs, p_pred)
-
-            # Replicate v3 behavior (leaky Beta update with fixed help weights).
-            hw = 1.0 if help_level == "independent" else (0.3 if help_level == "hinted" else 0.2)
-            nw = NOVELTY_WEIGHTS.get(str(ev.get("item_novelty", "isomorphic")), 0.8)
-            y_obs = float(ev.get("score_norm", 1.0 if ev["outcome"] == "correct" else 0.0))
-            share = 1.0 / max(1, len(kcs))
-            for kc in kcs:
-                a, b, hl, last_d = state.get(kc, [1.0, 1.0, 2.0, now_days])
-                gap = max(0.0, now_days - last_d)
-                keep = 2.0 ** (-gap / hl)
-                a, b = 1.0 + (a - 1.0) * keep, 1.0 + (b - 1.0) * keep
-                w = nw * hw * share
-                a += w * y_obs
-                b += w * (1.0 - y_obs)
-                if help_level == "independent":
-                    hl = _clamp(hl * (1.0 - 0.35 * (1.0 - y_obs)) + w * y_obs * (1.0 + min(gap, hl)), 0.5, 365.0)
-                state[kc] = [a, b, hl, now_days]
+                    a, b = 1.0 + (a - 1.0) * keep, 1.0 + (b - 1.0) * keep
+                    w = nw * hw * share
+                    a += w * y_obs
+                    b += w * (1.0 - y_obs)
+                    if help_level == "independent":
+                        hl = _clamp(hl * (1.0 - 0.35 * (1.0 - y_obs)) + w * y_obs * (1.0 + min(gap, hl)), 0.5, 365.0)
+                    state[(kc, novelty)] = [a, b, hl, now_days]
 
     wall_ms = (time.perf_counter() - t0) * 1000.0
     ordered_eids = sorted(preds_by_event)
     y_true = [preds_by_event[e][0] for e in ordered_eids]
     y_prob = [preds_by_event[e][1] for e in ordered_eids]
     return {
+        "engine_source": engines["v3_source"],
         "metrics": evaluate_predictions(y_true, y_prob, wall_ms=wall_ms),
         "preds_by_event": preds_by_event,
     }
+
+
+def compute_sweep_report_hash(grid: dict[str, Any]) -> str:
+    """Compute deterministic SHA-256 of grid search report excluding wall-clock telemetry."""
+    deterministic_points = [
+        {
+            "tag": pt["tag"],
+            "params": pt["params"],
+            "status": pt["status"],
+            "input_hash": pt["input_hash"],
+            "output_hash": pt["output_hash"],
+            "error_type": pt.get("error_type"),
+        }
+        for pt in grid.get("all_points", ())
+    ]
+    payload = {
+        "mode": grid.get("mode"),
+        "total_combinations": grid.get("total_combinations"),
+        "succeeded_count": grid.get("succeeded_count"),
+        "failed_count": grid.get("failed_count"),
+        "best_point_input_hash": grid.get("best_point", {}).get("input_hash"),
+        "best_point_output_hash": grid.get("best_point", {}).get("output_hash"),
+        "stable_intervals": grid.get("stable_intervals"),
+        "points": deterministic_points,
+    }
+    return _canonical_hash(payload)
 
 
 def run_hyperparam_grid_search(
@@ -613,8 +885,9 @@ def run_hyperparam_grid_search(
 ) -> dict[str, Any]:
     """Fixed-grid sweep over (lambda_reg, rho_prereq, gamma_fire, tau_axis_sq) (§7.2).
 
-    Records input_hash, output_hash, full metrics, stable intervals, boundary behaviors,
-    and failed combinations (never reports only a single cherry-picked best point).
+    `input_hash` binds full split content (`split_hash`, covering all labels/features/timestamps),
+    prior parameters, seed, and grid params. `best_point` and `stable_intervals` strictly consider
+    interior combinations (never falling back to boundary stress-test points).
     """
     if mode == "smoke":
         grid_lambda = (0.3, 1.0)
@@ -642,7 +915,6 @@ def run_hyperparam_grid_search(
                         "interior",
                     ))
 
-    # Explicit boundary & deliberately invalid combinations for §7.2 auditability.
     candidates.extend([
         ({"lambda_reg": 0.05, "rho_prereq": 0.0, "gamma_fire": 0.0, "tau_axis_sq": 0.02}, "boundary_low"),
         ({"lambda_reg": 5.0, "rho_prereq": 0.95, "gamma_fire": 0.85, "tau_axis_sq": 0.80}, "boundary_high"),
@@ -650,16 +922,23 @@ def run_hyperparam_grid_search(
         ({"lambda_reg": 0.5, "rho_prereq": 1.40, "gamma_fire": 0.20, "tau_axis_sq": 0.15}, "invalid_rho_gt_1"),
     ])
 
+    priors_digest = _canonical_hash({
+        "kli_profiles": priors["kli_profiles"],
+        "irt_prior": priors["irt_prior"],
+    })
     all_points: list[dict[str, Any]] = []
     failed_combinations: list[dict[str, Any]] = []
     boundary_behaviors: list[dict[str, Any]] = []
 
     for params, tag in candidates:
-        input_hash = _canonical_hash({"split_hash": split["split_hash"], "seed": seed, "params": params})
+        input_hash = _canonical_hash({
+            "split_hash": split["split_hash"],
+            "priors_hash": priors_digest,
+            "seed": seed,
+            "params": params,
+        })
         try:
             res = _evaluate_cognition_v4_forward(split["valid"], priors, graph, params)
-            # Exclude nondeterministic wall-clock / runtime cost telemetry from output_hash
-            # while retaining full cost/latency metrics in point["metrics"] for reporting.
             deterministic_metrics = {
                 k: v
                 for k, v in res["metrics"].items()
@@ -691,12 +970,15 @@ def run_hyperparam_grid_search(
             failed_combinations.append(fail_entry)
 
     ok_points = [pt for pt in all_points if pt["status"] == "ok" and pt["metrics"]["brier"] is not None]
-    interior_ok = [pt for pt in ok_points if pt["tag"] == "interior"] or ok_points
+    interior_ok = [pt for pt in ok_points if pt["tag"] == "interior"]
+    if not interior_ok:
+        raise RuntimeError(
+            "All interior hyperparameter grid combinations failed; refusing to promote boundary stress-test parameters."
+        )
     interior_ok.sort(key=lambda pt: (pt["metrics"]["brier"], pt["metrics"]["logloss"], pt["input_hash"]))
     best_point = interior_ok[0]
     best_brier = best_point["metrics"]["brier"]
 
-    # Stable interval: every interior grid point within +0.005 Brier of best_point.
     stable_pts = [pt for pt in interior_ok if pt["metrics"]["brier"] <= best_brier + 0.005]
     stable_intervals = {
         key: [
@@ -706,10 +988,11 @@ def run_hyperparam_grid_search(
         for key in ("lambda_reg", "rho_prereq", "gamma_fire", "tau_axis_sq")
     }
 
-    return {
+    report = {
         "mode": mode,
         "total_combinations": len(all_points),
         "succeeded_count": len(ok_points),
+        "interior_succeeded_count": len(interior_ok),
         "failed_count": len(failed_combinations),
         "best_point": best_point,
         "stable_intervals": stable_intervals,
@@ -717,6 +1000,8 @@ def run_hyperparam_grid_search(
         "failed_combinations": failed_combinations,
         "all_points": all_points,
     }
+    report["sweep_report_hash"] = compute_sweep_report_hash(report)
+    return report
 
 
 def _stratify_metrics(
@@ -742,13 +1027,24 @@ def _stratify_metrics(
             }
             continue
         v4_m = evaluate_predictions([r["y_true"] for r in scored], [r["p_pred"] for r in scored])
-        paired_y = [v3_preds[r["event_id"]][0] for r in scored if r["event_id"] in v3_preds]
-        paired_p = [v3_preds[r["event_id"]][1] for r in scored if r["event_id"] in v3_preds]
-        v3_m = evaluate_predictions(paired_y, paired_p) if paired_y else None
-        delta = _round6(v3_m["brier"] - v4_m["brier"]) if (v3_m and v3_m["brier"] is not None and v4_m["brier"] is not None) else None
+        paired_rows = [r for r in scored if r["event_id"] in v3_preds]
+        v3_m = (
+            evaluate_predictions(
+                [v3_preds[r["event_id"]][0] for r in paired_rows],
+                [v3_preds[r["event_id"]][1] for r in paired_rows],
+            )
+            if paired_rows
+            else None
+        )
+        delta = (
+            _round6(v3_m["brier"] - v4_m["brier"])
+            if (v3_m and v3_m["brier"] is not None and v4_m["brier"] is not None and len(paired_rows) == len(scored))
+            else None
+        )
         out[stratum] = {
             "count": len(rows),
             "scored_count": len(scored),
+            "paired_v3_count": len(paired_rows),
             "cognition_v4": v4_m,
             "cognition_v3": v3_m,
             "brier_delta": delta,
@@ -766,7 +1062,7 @@ def run_stratified_shadow_pk(
     prior_only_concepts: list[str] | None = None,
     baseline_reports: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Run paired same-sample Shadow PK with stratification and 4 hard safety gate audits (§7.2)."""
+    """Run paired same-sample Shadow PK with stratification, real engine attribution, exact anchor intersection, and 4 hard safety gates (§7.2)."""
     test_events = split["test"]
     v4_run = _evaluate_cognition_v4_forward(test_events, priors, graph, best_params)
     v3_run = _evaluate_cognition_v3_baseline(test_events)
@@ -774,10 +1070,10 @@ def run_stratified_shadow_pk(
     # Hard Gate 1: assisted_contamination — strip all assisted events and assert zero change in independent predictions & states.
     indep_only_events = [ev for ev in test_events if ev.get("help_level") == "independent"]
     v4_no_assist = _evaluate_cognition_v4_forward(indep_only_events, priors, graph, best_params)
-    v4_map = {r["event_id"]: r["p_pred"] for r in v4_run["records"] if r["scored"]}
+    v4_pred_map = {r["event_id"]: (r["y_true"], r["p_pred"]) for r in v4_run["records"] if r["scored"]}
     v4_clean_map = {r["event_id"]: r["p_pred"] for r in v4_no_assist["records"] if r["scored"]}
     assisted_contamination = sum(
-        1 for eid, p in v4_map.items() if eid not in v4_clean_map or abs(p - v4_clean_map[eid]) > 1e-12
+        1 for eid, (_, p) in v4_pred_map.items() if eid not in v4_clean_map or abs(p - v4_clean_map[eid]) > 1e-12
     )
     for key, val in v4_run["final_observed_states"].items():
         other = v4_no_assist["final_observed_states"].get(key)
@@ -804,12 +1100,12 @@ def run_stratified_shadow_pk(
         if other is None or abs(val - other) > 1e-12:
             f37_drift += 1
     v4_probe_map = {r["event_id"]: r["p_pred"] for r in v4_with_probes["records"] if r["scored"]}
-    for eid, p in v4_map.items():
+    for eid, (_, p) in v4_pred_map.items():
         if eid not in v4_probe_map or abs(p - v4_probe_map[eid]) > 1e-12:
             f37_drift += 1
 
     # Hard Gate 4: missing_witness — unwitnessed events must never enter scored predictions or alter observed states.
-    unwitnessed_ids = {str(ev["event_id"]) for ev in test_events if not ev.get("has_witness", True)}
+    unwitnessed_ids = {str(ev["event_id"]) for ev in test_events if not bool(ev.get("has_witness", True))}
     missing_witness = sum(1 for r in v4_run["records"] if r["scored"] and r["event_id"] in unwitnessed_ids)
     witnessed_only_events = [ev for ev in test_events if bool(ev.get("has_witness", True))]
     v4_witnessed = _evaluate_cognition_v4_forward(witnessed_only_events, priors, graph, best_params)
@@ -851,22 +1147,37 @@ def run_stratified_shadow_pk(
         "by_graph_density": _stratify_metrics(v4_run["records"], v3_run["preds_by_event"], lambda r: r["graph_density"]),
     }
 
+    # Exact anchor-intersection comparison against DKT / AKT / FSRS-5 (never compare mismatched totals).
     offline_gap: dict[str, Any] = {}
+    v4_eids = set(v4_pred_map.keys())
     for name, entry in (baseline_reports or {}).get("models", {}).items():
         m = entry.get("metrics")
-        v4_count = v4_metrics.get("count")
-        m_count = m.get("count") if m else None
-        aligned = (m_count is not None and v4_count is not None and m_count == v4_count)
+        b_preds = entry.get("predictions_by_event") or {}
+        shared_eids = sorted(v4_eids & set(b_preds.keys()))
+        exact_match = bool(shared_eids) and len(shared_eids) == len(v4_eids) == len(b_preds)
+        brier_gap: float | None = None
+        logloss_gap: float | None = None
+        if shared_eids:
+            v4_paired = evaluate_predictions(
+                [v4_pred_map[e][0] for e in shared_eids],
+                [v4_pred_map[e][1] for e in shared_eids],
+            )
+            b_paired = evaluate_predictions(
+                [v4_pred_map[e][0] for e in shared_eids],
+                [float(b_preds[e]) for e in shared_eids],
+            )
+            if v4_paired["brier"] is not None and b_paired["brier"] is not None:
+                brier_gap = _round6(v4_paired["brier"] - b_paired["brier"])
+            if v4_paired["logloss"] is not None and b_paired["logloss"] is not None:
+                logloss_gap = _round6(v4_paired["logloss"] - b_paired["logloss"])
         offline_gap[name] = {
             "status": entry.get("status"),
-            "evaluated_count": m_count,
-            "v4_count": v4_count,
-            "event_count_aligned": aligned,
-            "brier_gap_vs_v4": (
-                _round6(v4_metrics["brier"] - m["brier"])
-                if (aligned and m.get("brier") is not None and v4_metrics["brier"] is not None)
-                else None
-            ),
+            "paired_anchor_count": len(shared_eids),
+            "v4_total_count": len(v4_eids),
+            "baseline_total_count": len(b_preds),
+            "exact_anchor_match": exact_match,
+            "brier_gap_vs_v4": brier_gap,
+            "logloss_gap_vs_v4": logloss_gap,
             "wall_ms": m.get("wall_ms") if m else None,
             "peak_vram_mb": m.get("peak_vram_mb") if m else None,
             "estimated_a100_usd": m.get("estimated_a100_usd") if m else None,
@@ -874,6 +1185,11 @@ def run_stratified_shadow_pk(
 
     return {
         "split_hash": split["split_hash"],
+        "engine_sources": {
+            "cognition_v3": v3_run["engine_source"],
+            "cognition_v4": v4_run["engine_source"],
+            "cognition_v4_production_module_detected": v4_run["production_module_detected"],
+        },
         "overall": {
             "cognition_v4": v4_metrics,
             "cognition_v3": v3_metrics,

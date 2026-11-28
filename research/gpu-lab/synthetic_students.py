@@ -324,13 +324,14 @@ def generate_synthetic_cohort(
                 has_witness = rng.random() >= 0.02
 
                 events.append({
-                    "event_id": f"{sid}_e{step:04d}",
+                    "event_id": f"{sid}_e{step:06d}",
                     "student_id": sid,
                     "item_id": item["item_id"],
                     "kc_ids": list(item["kc_ids"]),
                     "kc_weights": list(item["kc_weights"]),
                     "kli_profile": item["kli_profile"],
                     "timestamp_s": round(base_epoch_s + now_days * 86_400.0, 6),
+                    "sequence_order": step,
                     "delta_t_days": round(dt_primary, 6),
                     "outcome": outcome,
                     "score_norm": score_norm,

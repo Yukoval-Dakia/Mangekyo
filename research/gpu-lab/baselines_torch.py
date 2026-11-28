@@ -1,9 +1,9 @@
-"""A100-optimized PyTorch offline baselines (DKT, AKT, FSRS-5) & pure-stdlib metric evaluators.
+"""A100-optimized PyTorch offline baselines (DKT, AKT, FSRS-5 DSR) & pure-stdlib metric evaluators.
 
 STRICT BOUNDARY (§7.2 & §7.4):
 - All models here are OFFLINE research benchmarks only and MUST NEVER be imported by
   `executors/python-deriver/` or any online serving path.
-- FSRS-5 is strictly an offline memory benchmark (`offline_reference_only=True`).
+- FSRS-5 DSR is strictly an offline memory benchmark (`OFFLINE_REFERENCE_ONLY = True`).
 - Importing this module without PyTorch installed is safe so `--mode smoke` runs on
   pure Python stdlib with zero heavy dependencies.
 """
@@ -16,6 +16,8 @@ import math
 import time
 from collections import defaultdict
 from typing import Any, Sequence
+
+from dataset_splits import event_sort_key
 
 try:
     import torch
@@ -32,15 +34,136 @@ except ImportError:  # pragma: no cover - exercised in pure-stdlib smoke environ
 
 A100_HOURLY_USD_ESTIMATE = 1.80  # Reference Colab Pro+ / cloud A100-40GB hourly rate
 
+# Official FSRS-5 19-parameter default weights & power-law constants (OFFLINE REFERENCE ONLY).
+FSRS5_OFFLINE_REFERENCE_ONLY = True
+FSRS5_FACTOR = 19.0 / 81.0
+FSRS5_DECAY = -0.5
+FSRS5_DEFAULT_WEIGHTS: tuple[float, ...] = (
+    0.40255,   # w0: S0(Again=1)
+    1.18385,   # w1: S0(Hard=2)
+    3.17300,   # w2: S0(Good=3)
+    15.69105,  # w3: S0(Easy=4)
+    7.19490,   # w4: D0 center
+    0.53450,   # w5: D0 grade slope
+    1.46040,   # w6: delta-D grade sensitivity
+    0.00460,   # w7: D mean reversion weight toward D0(Easy=4)
+    1.54575,   # w8: recall stability log-gain
+    0.11920,   # w9: recall stability saturation exponent
+    1.01925,   # w10: recall retrievability gain
+    1.93950,   # w11: lapse stability base scale
+    0.11000,   # w12: lapse difficulty exponent
+    0.29605,   # w13: lapse prior-stability exponent
+    2.26980,   # w14: lapse retrievability exponent
+    0.23150,   # w15: Hard penalty (<1)
+    2.98980,   # w16: Easy bonus (>1)
+    0.51655,   # w17: same-day review stability slope (FSRS-5)
+    0.66210,   # w18: same-day review offset (FSRS-5)
+)
+
 
 def _round6(value: float) -> float:
     return round(float(value), 6)
 
 
+def _clamp(value: float, lo: float, hi: float) -> float:
+    return min(hi, max(lo, float(value)))
+
+
 def _prediction_hash(rows: Sequence[tuple[str, float]]) -> str:
-    payload = [[eid, _round6(prob)] for eid, prob in rows]
+    payload = [[eid, _round6(prob)] for eid, prob in sorted(rows, key=lambda pair: pair[0])]
     encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     return "sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
+def event_to_fsrs_grade(ev: dict[str, Any]) -> int:
+    """Map canonical event to FSRS-5 4-point rating G in {1=Again, 2=Hard, 3=Good, 4=Easy}."""
+    raw = ev.get("fsrs_rating")
+    if raw is not None and not isinstance(raw, bool):
+        try:
+            g = int(round(float(raw)))
+            if 1 <= g <= 4:
+                return g
+        except (TypeError, ValueError):
+            pass
+    outcome = str(ev.get("outcome", "incorrect")).lower()
+    if outcome == "correct":
+        return 3
+    if outcome == "partial":
+        return 2
+    return 1
+
+
+def fsrs5_dsr_predict_sequence(
+    steps: Sequence[tuple[float, int]],
+    weights: Sequence[float] = FSRS5_DEFAULT_WEIGHTS,
+    *,
+    init_recall_prob: float = 0.5,
+) -> list[float]:
+    """Pure-stdlib sequential FSRS-5 DSR predictor (OFFLINE REFERENCE ONLY).
+
+    Given a chronological per-KC sequence of `(delta_t_days, grade)` pairs with `grade in {1,2,3,4}`:
+    - Emits causal pre-observation recall probability R(t, S) = (1 + (19/81) * t / S)^(-0.5)
+    - Initializes S0(G), D0(G) on first exposure
+    - Applies FSRS-5 mean-reverting D update, same-day (delta_t == 0) independent stability update,
+      recall stability growth (G >= 2), and post-lapse stability decay (G == 1).
+    """
+    if len(weights) != 19:
+        raise ValueError(f"FSRS-5 requires exactly 19 weights; got {len(weights)}")
+    w = [float(x) for x in weights]
+    w0, w1, w2, w3 = max(0.05, w[0]), max(0.05, w[1]), max(0.05, w[2]), max(0.05, w[3])
+    s0_table = (w0, w1, w2, w3)
+    d0_easy = _clamp(w[4] - math.exp(w[5] * 3.0) + 1.0, 1.0, 10.0)
+
+    preds: list[float] = []
+    s: float | None = None
+    d: float | None = None
+
+    for dt_raw, grade_raw in steps:
+        dt = max(0.0, float(dt_raw))
+        g = min(4, max(1, int(grade_raw)))
+
+        if s is None or d is None:
+            preds.append(_clamp(init_recall_prob, 1e-5, 1.0 - 1e-5))
+            s = s0_table[g - 1]
+            d = _clamp(w[4] - math.exp(w[5] * (g - 1.0)) + 1.0, 1.0, 10.0)
+            continue
+
+        r = _clamp((1.0 + FSRS5_FACTOR * dt / max(0.05, s)) ** FSRS5_DECAY, 1e-5, 1.0 - 1e-5)
+        preds.append(r)
+
+        # FSRS-5 linear damping + mean reversion difficulty update.
+        delta_d = -w[6] * (g - 3.0)
+        d_lin = d + delta_d * ((10.0 - d) / 9.0)
+        w7 = _clamp(w[7], 0.0, 1.0)
+        d_next = _clamp(w7 * d0_easy + (1.0 - w7) * d_lin, 1.0, 10.0)
+
+        # FSRS-5 stability update: distinct same-day (dt == 0), recall (dt > 0, G >= 2), lapse (dt > 0, G == 1).
+        if dt <= 1e-9:
+            s_next = _clamp(s * math.exp(w[17] * (g - 3.0 + w[18])), 0.05, 36500.0)
+        elif g >= 2:
+            hard_pen = w[15] if g == 2 else 1.0
+            easy_bon = w[16] if g == 4 else 1.0
+            inc = (
+                math.exp(w[8])
+                * (11.0 - d)
+                * (max(0.05, s) ** (-w[9]))
+                * (math.exp(w[10] * (1.0 - r)) - 1.0)
+                * hard_pen
+                * easy_bon
+            )
+            s_next = _clamp(s * (1.0 + max(0.0, inc)), 0.05, 36500.0)
+        else:
+            s_forget_raw = (
+                w[11]
+                * (max(1.0, d) ** (-w[12]))
+                * (((max(0.05, s) + 1.0) ** w[13]) - 1.0)
+                * math.exp(w[14] * (1.0 - r))
+            )
+            s_next = _clamp(min(s, s_forget_raw), 0.05, 36500.0)
+
+        s, d = s_next, d_next
+
+    return preds
 
 
 def evaluate_predictions(
@@ -98,7 +221,6 @@ def evaluate_predictions(
     if intervals is not None and len(intervals) == n:
         hits = 0
         for y, (lo, hi) in zip(y_true, intervals):
-            # For binary/continuous outcomes evaluate whether calibrated posterior prob or outcome falls in interval.
             if lo <= float(y) <= hi:
                 hits += 1
         coverage = _round6(hits / n)
@@ -215,9 +337,8 @@ if TORCH_AVAILABLE:
                 nn.Linear(d_model, 1),
             )
 
-        def forward(self, target_kc: Any, target_item: Any, prev_kc: Any, prev_resp: Any) -> Any:
-            # Rasch-style item-conditioned query representation.
-            q_vec = self.kc_emb(target_kc) + self.item_diff(target_item) * self.kc_var(target_kc)
+        def forward(self, target_kc_1based: Any, target_item_1based: Any, prev_kc: Any, prev_resp: Any) -> Any:
+            q_vec = self.kc_emb(target_kc_1based) + self.item_diff(target_item_1based) * self.kc_var(target_kc_1based)
             k_vec = self.kc_emb(prev_kc)
             v_vec = self.kc_emb(prev_kc) + self.resp_emb(prev_resp)
 
@@ -240,30 +361,102 @@ if TORCH_AVAILABLE:
 
 
     class FSRS5Model(nn.Module):
-        """Differentiable FSRS-5 power-law memory baseline (OFFLINE REFERENCE ONLY, never production)."""
+        """Differentiable sequential FSRS-5 DSR memory model (OFFLINE REFERENCE ONLY, never production).
+
+        Implements full ordered DSR state recursion over per-(student, KC) review chains:
+        - S0(G), D0(G) initialization for G in {1,2,3,4}
+        - Power-law retrievability R(t, S) = (1 + (19/81) * t / S)^(-0.5)
+        - Mean-reverting difficulty update toward D0(4)
+        - Separate same-day (delta_t == 0), recall (G >= 2), and post-lapse (G == 1) stability transitions.
+        """
 
         OFFLINE_REFERENCE_ONLY = True
 
         def __init__(self) -> None:
             super().__init__()
-            # Compact differentiable parameterization of FSRS-5 power-law forgetting + stability update.
-            self.log_s0 = nn.Parameter(torch.tensor(0.5))
-            self.log_factor = nn.Parameter(torch.tensor(math.log(19.0 / 81.0)))
-            self.log_decay = nn.Parameter(torch.tensor(math.log(0.5)))
-            self.log_gain = nn.Parameter(torch.tensor(math.log(0.85)))
-            self.log_fail_scale = nn.Parameter(torch.tensor(math.log(0.45)))
-            self.logit_bias = nn.Parameter(torch.tensor(0.0))
+            self.w = nn.Parameter(torch.tensor(FSRS5_DEFAULT_WEIGHTS, dtype=torch.float32))
+            self.init_logit = nn.Parameter(torch.tensor(0.0, dtype=torch.float32))
 
-        def forward(self, delta_t_days: Any, prev_correct_count: Any, prev_fail_count: Any) -> Any:
-            s0 = F.softplus(self.log_s0) + 0.25
-            gain = F.softplus(self.log_gain)
-            fail_scale = torch.sigmoid(self.log_fail_scale)
-            factor = F.softplus(self.log_factor) + 1e-4
-            decay = F.softplus(self.log_decay) + 0.05
-            stability = s0 * torch.exp(0.35 * gain * torch.log1p(prev_correct_count)) * (fail_scale ** prev_fail_count.clamp(max=4.0))
-            retrievability = torch.pow(1.0 + factor * delta_t_days.clamp(min=0.0) / stability.clamp(min=0.1), -decay)
-            retrievability = retrievability.clamp(1e-5, 1.0 - 1e-5)
-            return torch.logit(retrievability) + self.logit_bias
+        def _bounded_weights(self) -> Any:
+            # Constrain FSRS-5 parameters to physically valid positive/bounded regions while keeping gradients smooth.
+            w = self.w
+            w0_3 = w[:4].clamp(min=0.05, max=100.0)
+            w4 = w[4:5].clamp(min=1.0, max=10.0)
+            w5 = w[5:6].clamp(min=0.01, max=3.0)
+            w6 = w[6:7].clamp(min=0.01, max=5.0)
+            w7 = w[7:8].clamp(min=0.0, max=0.5)
+            w8 = w[8:9].clamp(min=-2.0, max=4.0)
+            w9 = w[9:10].clamp(min=0.0, max=1.0)
+            w10 = w[10:11].clamp(min=0.01, max=5.0)
+            w11 = w[11:12].clamp(min=0.05, max=10.0)
+            w12 = w[12:13].clamp(min=0.0, max=2.0)
+            w13 = w[13:14].clamp(min=0.0, max=1.0)
+            w14 = w[14:15].clamp(min=0.0, max=5.0)
+            w15 = w[15:16].clamp(min=0.05, max=1.0)
+            w16 = w[16:17].clamp(min=1.0, max=6.0)
+            w17 = w[17:18].clamp(min=0.0, max=2.0)
+            w18 = w[18:19].clamp(min=0.0, max=2.0)
+            return torch.cat([w0_3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15, w16, w17, w18])
+
+        def forward(self, dts: Any, grades: Any, valid_mask: Any) -> Any:
+            bsz, seq_len = dts.shape
+            w = self._bounded_weights()
+            s0_table = w[:4]
+            d0_easy = (w[4] - torch.exp(w[5] * 3.0) + 1.0).clamp(1.0, 10.0)
+
+            s = torch.ones(bsz, device=dts.device, dtype=torch.float32)
+            d = torch.full((bsz,), 5.0, device=dts.device, dtype=torch.float32)
+            initialized = torch.zeros(bsz, device=dts.device, dtype=torch.bool)
+            out_logits: list[Any] = []
+
+            for t in range(seq_len):
+                dt_t = dts[:, t].float().clamp(min=0.0)
+                g_t = grades[:, t].clamp(min=1, max=4)
+                g_f = g_t.float()
+                active = valid_mask[:, t]
+
+                r_t = torch.pow(1.0 + FSRS5_FACTOR * dt_t / s.clamp(min=0.05), FSRS5_DECAY).clamp(1e-5, 1.0 - 1e-5)
+                step_logit = torch.where(initialized, torch.logit(r_t), self.init_logit.expand(bsz))
+                out_logits.append(step_logit)
+
+                # First-review initialization.
+                s_init = s0_table[g_t - 1]
+                d_init = (w[4] - torch.exp(w[5] * (g_f - 1.0)) + 1.0).clamp(1.0, 10.0)
+
+                # Subsequent-review FSRS-5 DSR update.
+                delta_d = -w[6] * (g_f - 3.0)
+                d_lin = d + delta_d * ((10.0 - d) / 9.0)
+                d_upd = (w[7] * d0_easy + (1.0 - w[7]) * d_lin).clamp(1.0, 10.0)
+
+                s_same = (s * torch.exp(w[17] * (g_f - 3.0 + w[18]))).clamp(0.05, 36500.0)
+                hard_pen = torch.where(g_t == 2, w[15], torch.ones_like(s))
+                easy_bon = torch.where(g_t == 4, w[16], torch.ones_like(s))
+                inc = (
+                    torch.exp(w[8])
+                    * (11.0 - d)
+                    * torch.pow(s.clamp(min=0.05), -w[9])
+                    * (torch.exp(w[10] * (1.0 - r_t)) - 1.0)
+                    * hard_pen
+                    * easy_bon
+                )
+                s_recall = (s * (1.0 + inc.clamp(min=0.0))).clamp(0.05, 36500.0)
+                s_forget_raw = (
+                    w[11]
+                    * torch.pow(d.clamp(min=1.0), -w[12])
+                    * (torch.pow(s.clamp(min=0.05) + 1.0, w[13]) - 1.0)
+                    * torch.exp(w[14] * (1.0 - r_t))
+                )
+                s_forget = torch.minimum(s, s_forget_raw).clamp(0.05, 36500.0)
+
+                s_upd = torch.where(dt_t <= 1e-9, s_same, torch.where(g_t >= 2, s_recall, s_forget))
+
+                s_next = torch.where(initialized, s_upd, s_init)
+                d_next = torch.where(initialized, d_upd, d_init)
+                s = torch.where(active, s_next, s)
+                d = torch.where(active, d_next, d)
+                initialized = initialized | active
+
+            return torch.stack(out_logits, dim=1)
 
 
 def _prepare_sequences(
@@ -274,9 +467,7 @@ def _prepare_sequences(
 ) -> list[dict[str, Any]]:
     """Build causal sliding-window sequences covering 100% of independent witnessed events exactly once.
 
-    For students with more than `max_seq_len` events, overlapping causal windows with stride
-    `max_seq_len // 2` preserve prior context while `eval_mask` marks each event as scored
-    exactly once so offline baselines align 1:1 with full-test Shadow PK anchors.
+    Orders every student's events strictly by `event_sort_key` `(timestamp_s, sequence_order, event_id)`.
     """
     if max_seq_len < 2:
         raise ValueError(f"max_seq_len must be >= 2; got {max_seq_len}")
@@ -284,13 +475,13 @@ def _prepare_sequences(
 
     by_student: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
-        if row.get("help_level") != "independent" or not row.get("has_witness", True):
+        if row.get("help_level") != "independent" or not bool(row.get("has_witness", True)):
             continue
         by_student[str(row["student_id"])].append(row)
 
     seqs: list[dict[str, Any]] = []
     for sid in sorted(by_student):
-        seq = by_student[sid]
+        seq = sorted(by_student[sid], key=event_sort_key)
         if not seq:
             continue
         prev_tokens: list[int] = []
@@ -302,13 +493,9 @@ def _prepare_sequences(
         prev_resps: list[int] = []
         dts: list[float] = []
         dt_logs: list[float] = []
-        prev_ok: list[float] = []
-        prev_fail: list[float] = []
         targets: list[float] = []
         eids: list[str] = []
 
-        ok_by_kc: dict[int, float] = defaultdict(float)
-        fail_by_kc: dict[int, float] = defaultdict(float)
         last_kc_idx = 0
         last_resp_idx = 0
         last_token = 0
@@ -329,8 +516,6 @@ def _prepare_sequences(
             prev_resps.append(last_resp_idx)
             dts.append(dt)
             dt_logs.append(math.log1p(dt))
-            prev_ok.append(ok_by_kc[kc_idx])
-            prev_fail.append(fail_by_kc[kc_idx])
             targets.append(y)
             eids.append(str(ev["event_id"]))
 
@@ -338,10 +523,6 @@ def _prepare_sequences(
             last_kc_idx = kc_idx + 1
             last_resp_idx = 2 if is_ok else 1
             last_token = (kc_idx * 2 + is_ok) + 1
-            if is_ok:
-                ok_by_kc[kc_idx] += 1.0
-            else:
-                fail_by_kc[kc_idx] += 1.0
 
         total = len(targets)
         win_start = 0
@@ -364,13 +545,52 @@ def _prepare_sequences(
                 "prev_resps": prev_resps[win_start:win_end],
                 "dts": dts[win_start:win_end],
                 "dt_logs": dt_logs[win_start:win_end],
-                "prev_ok": prev_ok[win_start:win_end],
-                "prev_fail": prev_fail[win_start:win_end],
                 "targets": targets[win_start:win_end],
             })
             scored_until = win_end
             win_start += stride
     return seqs
+
+
+def _prepare_fsrs5_kc_sequences(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Build per-(student, primary_kc) ordered DSR review chains covering 100% of independent witnessed events."""
+    by_stu_kc: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        if row.get("help_level") != "independent" or not bool(row.get("has_witness", True)):
+            continue
+        by_stu_kc[(str(row["student_id"]), str(row["kc_ids"][0]))].append(row)
+
+    chains: list[dict[str, Any]] = []
+    for (sid, kc_id) in sorted(by_stu_kc):
+        seq = sorted(by_stu_kc[(sid, kc_id)], key=event_sort_key)
+        dts: list[float] = []
+        grades: list[int] = []
+        targets: list[float] = []
+        eids: list[str] = []
+        prev_ts: float | None = None
+        for ev in seq:
+            ts = float(ev["timestamp_s"])
+            if prev_ts is None:
+                dt = max(0.0, float(ev.get("delta_t_days", 0.0)))
+            else:
+                ev_dt = ev.get("delta_t_days")
+                derived = max(0.0, (ts - prev_ts) / 86_400.0)
+                dt = max(0.0, float(ev_dt)) if (ev_dt is not None and float(ev_dt) > 0.0) else derived
+            prev_ts = ts
+            dts.append(dt)
+            grades.append(event_to_fsrs_grade(ev))
+            targets.append(float(ev.get("score_norm", 1.0 if ev["outcome"] == "correct" else 0.0)))
+            eids.append(str(ev["event_id"]))
+        chains.append({
+            "student_id": sid,
+            "kc_id": kc_id,
+            "event_ids": eids,
+            "eval_mask": [True] * len(eids),
+            "dts": dts,
+            "grades": grades,
+            "targets": targets,
+        })
+    return chains
 
 
 def _collate_batch(batch: list[dict[str, Any]], device: str) -> dict[str, Any]:
@@ -391,27 +611,30 @@ def _collate_batch(batch: list[dict[str, Any]], device: str) -> dict[str, Any]:
 
     mask = [[False] * max_len for _ in range(bsz)]
     for i, s in enumerate(batch):
-        em = s["eval_mask"]
-        for j, keep in enumerate(em):
+        for j, keep in enumerate(s["eval_mask"]):
             mask[i][j] = bool(keep)
 
-    return {
-        "prev_tokens": _pad_int("prev_tokens"),
-        "target_kcs": _pad_int("target_kcs"),
-        "target_kcs_1based": _pad_int("target_kcs_1based"),
-        "target_items": _pad_int("target_items"),
-        "target_items_1based": _pad_int("target_items_1based"),
-        "prev_kcs": _pad_int("prev_kcs"),
-        "prev_resps": _pad_int("prev_resps"),
+    out: dict[str, Any] = {
         "dts": _pad_float("dts"),
-        "dt_logs": _pad_float("dt_logs"),
-        "prev_ok": _pad_float("prev_ok"),
-        "prev_fail": _pad_float("prev_fail"),
         "targets": _pad_float("targets"),
         "mask": torch.tensor(mask, dtype=torch.bool, device=device),
         "event_ids": [s["event_ids"] for s in batch],
         "eval_masks": [s["eval_mask"] for s in batch],
     }
+    if "grades" in batch[0]:
+        out["grades"] = _pad_int("grades")
+    else:
+        out.update({
+            "prev_tokens": _pad_int("prev_tokens"),
+            "target_kcs": _pad_int("target_kcs"),
+            "target_kcs_1based": _pad_int("target_kcs_1based"),
+            "target_items": _pad_int("target_items"),
+            "target_items_1based": _pad_int("target_items_1based"),
+            "prev_kcs": _pad_int("prev_kcs"),
+            "prev_resps": _pad_int("prev_resps"),
+            "dt_logs": _pad_float("dt_logs"),
+        })
+    return out
 
 
 def _train_and_eval_torch_model(
@@ -436,7 +659,8 @@ def _train_and_eval_torch_model(
         torch.cuda.reset_peak_memory_stats()
 
     def _autocast():
-        if device == "cuda" and amp_dtype is not None:
+        # FSRS-5 DSR runs sequential float32 recursion for numerical stability; DKT/AKT use bf16 autocast on A100.
+        if device == "cuda" and amp_dtype is not None and model_name != "FSRS-5":
             return torch.amp.autocast("cuda", dtype=amp_dtype)
         return contextlib.nullcontext()
 
@@ -450,7 +674,7 @@ def _train_and_eval_torch_model(
                 batch_t["prev_kcs"],
                 batch_t["prev_resps"],
             )
-        return model(batch_t["dts"], batch_t["prev_ok"], batch_t["prev_fail"])
+        return model(batch_t["dts"], batch_t["grades"], batch_t["mask"])
 
     model.train()
     for _ in range(max(1, epochs)):
@@ -487,17 +711,18 @@ def _train_and_eval_torch_model(
     wall_ms = (time.perf_counter() - t0) * 1000.0
     peak_vram_mb = (torch.cuda.max_memory_allocated() / (1024.0 * 1024.0)) if device == "cuda" else 0.0
 
-    # Deterministic digest of final weights (checkpoint fingerprint without shipping binary weights).
     hasher = hashlib.sha256()
     for pname, param in sorted(model.state_dict().items()):
         hasher.update(pname.encode("utf-8"))
-        hasher.update(param.detach().float().cpu().numpy().tobytes() if hasattr(param.detach().float().cpu(), "numpy") else str(param.detach().float().cpu().tolist()).encode("utf-8"))
+        t_cpu = param.detach().float().cpu()
+        hasher.update(t_cpu.numpy().tobytes() if hasattr(t_cpu, "numpy") else str(t_cpu.tolist()).encode("utf-8"))
     checkpoint_digest = "sha256:" + hasher.hexdigest()
 
     metrics = evaluate_predictions(y_true, y_prob, wall_ms=wall_ms, peak_vram_mb=peak_vram_mb)
+    predictions_by_event = {eid: _round6(prob) for eid, prob in pred_pairs}
     return {
         "model": model_name,
-        "model_version": f"offline-{model_name.lower()}@1",
+        "model_version": f"offline-{model_name.lower()}@2" if model_name == "FSRS-5" else f"offline-{model_name.lower()}@1",
         "offline_reference_only": True,
         "never_enters_production_engine": True,
         "status": "completed",
@@ -505,6 +730,8 @@ def _train_and_eval_torch_model(
         "budget": {"epochs": epochs, "batch_size": batch_size, "device": device, "dtype": runtime["dtype"]},
         "checkpoint_digest": checkpoint_digest,
         "prediction_hash": _prediction_hash(pred_pairs),
+        "evaluated_count": len(pred_pairs),
+        "predictions_by_event": predictions_by_event,
         "metrics": metrics,
         "failed_runs": [],
     }
@@ -520,7 +747,7 @@ def run_offline_baselines(
     epochs: int = 8,
     batch_size: int = 128,
 ) -> dict[str, Any]:
-    """Run DKT, AKT, and FSRS-5 on the exact same forward split (or report skipped status in stdlib smoke)."""
+    """Run DKT, AKT, and sequential FSRS-5 DSR on the exact same forward split (or report skipped in stdlib smoke)."""
     runtime = configure_a100_runtime(device=device, dtype=dtype, seed=seed)
     all_rows = split["train"] + split["valid"] + split["test"]
     kc_vocab = sorted({str(kc) for r in all_rows for kc in r["kc_ids"]})
@@ -534,12 +761,14 @@ def run_offline_baselines(
         for name in ("DKT", "AKT", "FSRS-5"):
             skipped[name] = {
                 "model": name,
-                "model_version": f"offline-{name.lower()}@1",
+                "model_version": f"offline-{name.lower()}@2" if name == "FSRS-5" else f"offline-{name.lower()}@1",
                 "offline_reference_only": True,
                 "never_enters_production_engine": True,
                 "status": "skipped",
                 "skip_reason": reason,
                 "train_data_hash": split["split_hash"],
+                "evaluated_count": 0,
+                "predictions_by_event": {},
                 "metrics": None,
                 "failed_runs": [],
             }
@@ -551,20 +780,22 @@ def run_offline_baselines(
 
     train_seqs = _prepare_sequences(split["train"], kc_to_idx, item_to_idx)
     test_seqs = _prepare_sequences(split["test"], kc_to_idx, item_to_idx)
+    fsrs_train = _prepare_fsrs5_kc_sequences(split["train"])
+    fsrs_test = _prepare_fsrs5_kc_sequences(split["test"])
 
     models_to_run = [
-        ("DKT", DKTModel(len(kc_vocab))),
-        ("AKT", AKTModel(len(kc_vocab), len(item_vocab))),
-        ("FSRS-5", FSRS5Model()),
+        ("DKT", DKTModel(len(kc_vocab)), train_seqs, test_seqs),
+        ("AKT", AKTModel(len(kc_vocab), len(item_vocab)), train_seqs, test_seqs),
+        ("FSRS-5", FSRS5Model(), fsrs_train, fsrs_test),
     ]
     results: dict[str, Any] = {}
-    for name, model in models_to_run:
+    for name, model, tr_s, te_s in models_to_run:
         try:
             results[name] = _train_and_eval_torch_model(
                 name,
                 model,
-                train_seqs,
-                test_seqs,
+                tr_s,
+                te_s,
                 runtime,
                 split_hash=split["split_hash"],
                 epochs=epochs,
@@ -573,11 +804,13 @@ def run_offline_baselines(
         except Exception as exc:  # noqa: BLE001 - capture failed benchmark runs transparently (§7.2)
             results[name] = {
                 "model": name,
-                "model_version": f"offline-{name.lower()}@1",
+                "model_version": f"offline-{name.lower()}@2" if name == "FSRS-5" else f"offline-{name.lower()}@1",
                 "offline_reference_only": True,
                 "never_enters_production_engine": True,
                 "status": "failed",
                 "train_data_hash": split["split_hash"],
+                "evaluated_count": 0,
+                "predictions_by_event": {},
                 "metrics": None,
                 "failed_runs": [{"error_type": type(exc).__name__, "message": str(exc)}],
             }

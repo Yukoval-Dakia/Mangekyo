@@ -3,7 +3,8 @@
 STRICTLY PURE PYTHON STDLIB (zero torch/numpy/scipy/network dependencies).
 Canonical content_hash rule (byte-exact alignment with Wave B-1):
   Copy the bundle dict, delete ONLY `"content_hash"` and `"review_status"` from
-  `provenance` (preserving `"created_at"` and every other field), serialize with
+  `provenance` (preserving `"created_at"`, `"dataset_manifest_hash"`, `"sweep_report_hash"`,
+  and every other field), serialize with
   `json.dumps(cleaned, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")`,
   compute SHA-256 hex digest, and prefix with `"sha256:"`.
   Changing `provenance.review_status` from `"pending"` to `"approved"` during human
@@ -48,6 +49,26 @@ class PriorBundleValidationError(ValueError):
     """Raised when a §7.3 prior bundle fails schema, parameter-bound, or checksum verification."""
 
 
+def compute_file_sha256(path: str | Path) -> str:
+    """Compute canonical `sha256:<64hex>` digest of raw UTF-8 file bytes."""
+    file_path = Path(path)
+    if not file_path.is_file():
+        raise PriorBundleValidationError(f"Provenance source file not found: {file_path}")
+    return "sha256:" + hashlib.sha256(file_path.read_bytes()).hexdigest()
+
+
+def compute_canonical_sha256(obj: Any) -> str:
+    """Compute deterministic `sha256:<64hex>` over normalized canonical JSON."""
+    normalized = normalize_value(obj)
+    payload = json.dumps(
+        normalized,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return "sha256:" + hashlib.sha256(payload).hexdigest()
+
+
 def normalize_value(value: Any) -> Any:
     """Recursively round floats to fixed 6-decimal precision and sort dict keys deterministically."""
     if isinstance(value, bool) or value is None or isinstance(value, (int, str)):
@@ -65,7 +86,7 @@ def normalize_value(value: Any) -> Any:
 
 
 def compute_prior_bundle_content_hash(bundle: dict[str, Any]) -> str:
-    """Compute Wave B-1 aligned canonical SHA-256 content_hash (excluding content_hash & review_status)."""
+    """Compute Wave B-1 aligned canonical SHA-256 content_hash (excluding ONLY content_hash & review_status)."""
     cleaned = copy.deepcopy(bundle)
     prov = cleaned.get("provenance")
     if isinstance(prov, dict):
@@ -89,11 +110,13 @@ def build_prior_bundle(
     calibration_metrics: dict[str, float],
     confidence_bounds: dict[str, Any],
     shadow_summary: dict[str, Any],
+    dataset_manifest_hash: str,
+    sweep_report_hash: str,
     created_at: str = "2026-11-28T00:00:00Z",
     calibration_status: str = "review_required",
     review_status: str = "pending",
 ) -> dict[str, Any]:
-    """Assemble and checksum a deterministic §7.3 prior bundle ready for human review."""
+    """Assemble and checksum a deterministic §7.3 prior bundle bound to notebook, manifest, and sweep digests."""
     ordered_datasets = sorted(
         [
             {
@@ -127,13 +150,16 @@ def build_prior_bundle(
         for key in ("discrimination", "difficulty", "guess", "slip")
     }
 
+    gen_payload: dict[str, Any] = {
+        "notebook": str(generator["notebook"]),
+        "notebook_hash": str(generator["notebook_hash"]),
+        "runtime": str(generator["runtime"]),
+        "seed": int(generator["seed"]),
+    }
+
     bundle: dict[str, Any] = normalize_value({
         "prior_bundle_version": PRIOR_BUNDLE_VERSION,
-        "generator": {
-            "notebook": str(generator["notebook"]),
-            "runtime": str(generator["runtime"]),
-            "seed": int(generator["seed"]),
-        },
+        "generator": gen_payload,
         "datasets": ordered_datasets,
         "kli_profiles": ordered_kli,
         "irt_prior": ordered_irt,
@@ -149,7 +175,9 @@ def build_prior_bundle(
         },
         "provenance": {
             "created_at": str(created_at),
+            "dataset_manifest_hash": str(dataset_manifest_hash),
             "review_status": str(review_status),
+            "sweep_report_hash": str(sweep_report_hash),
         },
     })
     bundle["provenance"]["content_hash"] = compute_prior_bundle_content_hash(bundle)
@@ -171,6 +199,12 @@ def _assert_finite_number(value: Any, label: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
         raise PriorBundleValidationError(f"{label} must be a finite number; got {value!r}")
     return float(value)
+
+
+def _assert_sha256(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not SHA256_RE.match(value):
+        raise PriorBundleValidationError(f"{label} must match sha256:<64hex>; got {value!r}")
+    return value
 
 
 def verify_prior_bundle_stdlib(path: str | Path) -> dict[str, Any]:
@@ -209,6 +243,7 @@ def verify_prior_bundle_stdlib(path: str | Path) -> dict[str, Any]:
     gen = bundle["generator"]
     if not isinstance(gen, dict) or not isinstance(gen.get("notebook"), str) or not gen["notebook"].strip():
         raise PriorBundleValidationError("generator.notebook must be a non-empty string.")
+    _assert_sha256(gen.get("notebook_hash"), "generator.notebook_hash")
     if not isinstance(gen.get("runtime"), str) or not gen["runtime"].strip():
         raise PriorBundleValidationError("generator.runtime must be a non-empty string.")
     if isinstance(gen.get("seed"), bool) or not isinstance(gen.get("seed"), int):
@@ -228,8 +263,7 @@ def verify_prior_bundle_stdlib(path: str | Path) -> dict[str, Any]:
             raise PriorBundleValidationError(f"datasets[{idx}].id must be a non-empty string.")
         if not isinstance(ds["license"], str) or not ds["license"].strip():
             raise PriorBundleValidationError(f"datasets[{idx}].license must be a non-empty string.")
-        if not isinstance(ds["split_hash"], str) or not SHA256_RE.match(ds["split_hash"]):
-            raise PriorBundleValidationError(f"datasets[{idx}].split_hash must be sha256:<64hex>.")
+        _assert_sha256(ds["split_hash"], f"datasets[{idx}].split_hash")
         counts = ds["counts"]
         if not isinstance(counts, dict):
             raise PriorBundleValidationError(f"datasets[{idx}].counts must be an object.")
@@ -295,9 +329,9 @@ def verify_prior_bundle_stdlib(path: str | Path) -> dict[str, Any]:
         raise PriorBundleValidationError(f"Invalid provenance.review_status: {prov.get('review_status')!r}")
     if not isinstance(prov.get("created_at"), str) or not prov["created_at"].strip():
         raise PriorBundleValidationError("provenance.created_at must be a non-empty ISO string.")
-    recorded_hash = prov.get("content_hash")
-    if not isinstance(recorded_hash, str) or not SHA256_RE.match(recorded_hash):
-        raise PriorBundleValidationError(f"Invalid provenance.content_hash format: {recorded_hash!r}")
+    _assert_sha256(prov.get("dataset_manifest_hash"), "provenance.dataset_manifest_hash")
+    _assert_sha256(prov.get("sweep_report_hash"), "provenance.sweep_report_hash")
+    recorded_hash = _assert_sha256(prov.get("content_hash"), "provenance.content_hash")
 
     recomputed_hash = compute_prior_bundle_content_hash(bundle)
     if recorded_hash != recomputed_hash:
@@ -316,6 +350,9 @@ def verify_prior_bundle_stdlib(path: str | Path) -> dict[str, Any]:
         "path": str(bundle_path),
         "prior_bundle_version": bundle["prior_bundle_version"],
         "content_hash": recorded_hash,
+        "notebook_hash": gen["notebook_hash"],
+        "dataset_manifest_hash": prov["dataset_manifest_hash"],
+        "sweep_report_hash": prov["sweep_report_hash"],
         "review_status": prov["review_status"],
         "dataset_count": len(datasets),
         "zero_heavy_dependencies": True,

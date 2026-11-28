@@ -63,8 +63,8 @@ python3 research/gpu-lab/run_benchmark.py \
 
 | 数据集 ID | 名称与来源 | 主要 KLI 形态 | 许可证与合规提醒 | 放置文件名（`--data-dir`） |
 |---|---|---|---|---|
-| `fsrs_anki` | FSRS / Anki-Revlogs-10k ([HuggingFace](https://huggingface.co/datasets/open-spaced-repetition/anki-revlogs-10k)) | `memory_discrimination` | MIT（入仓前请二次核对上游 dataset card） | `fsrs_anki.parquet` / `.csv` |
-| `ednet_kt1_kt3` | EdNet KT1 / KT3 ([GitHub](https://github.com/riiid/ednet)) | `memory_discrimination`, `procedural_fluency`, `principle_intuition` | **CC-BY-NC-4.0（仅限非商业学术/离线研究；商业入仓须单独许可核准）** | `ednet_kt1_kt3.parquet` / `.csv` |
+| `fsrs_anki` | FSRS / Anki-Revlogs-10k ([HuggingFace](https://huggingface.co/datasets/open-spaced-repetition/anki-revlogs-10k)) | `memory_discrimination` | **自定义非商业研究许可（`commercial_ok=False`、`license_review_required=True`，禁止未经单独授权直接商业化）** | `fsrs_anki.parquet` / `.csv` |
+| `ednet_kt1_kt3` | EdNet KT1 / KT3 ([GitHub](https://github.com/riiid/ednet)) | `memory_discrimination`, `procedural_fluency`, `principle_intuition` | **CC-BY-NC-4.0（仅限非商业学术/离线研究；商业入仓须单独许可核准）** | `ednet_kt1_kt3.parquet` / `.csv` + `questions.csv` |
 | `assistments_2009_2017` | ASSISTments 2009 / 2017 ([Official](https://sites.google.com/site/assistmentsdata/)) | `procedural_fluency`, `principle_intuition` | ASSISTments 学术数据使用协议（核对再分发条款） | `assistments_2009_2017.parquet` / `.csv` |
 | `algebra_2005_2006` | KDD Cup 2010 Algebra I 2005–2006 ([PSLC DataShop](https://pslcdatashop.web.cmu.edu/KDDCup/)) | `procedural_fluency`, `principle_intuition`, `open_construction` | PSLC DataShop 学术许可（需注册下载） | `algebra_2005_2006.parquet` / `.csv` |
 
