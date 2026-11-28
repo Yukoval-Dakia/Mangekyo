@@ -16,6 +16,7 @@ import importlib.util
 import json
 import math
 import random
+import sys
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -78,7 +79,19 @@ def _load_python_module(path: Path, mod_name: str) -> Any | None:
     if spec is None or spec.loader is None:
         return None
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    parent_dir = str(path.parent)
+    added_path = parent_dir not in sys.path
+    if added_path:
+        sys.path.insert(0, parent_dir)
+    try:
+        sys.modules[mod_name] = mod
+        spec.loader.exec_module(mod)
+    except Exception:
+        sys.modules.pop(mod_name, None)
+        raise
+    finally:
+        if added_path and parent_dir in sys.path:
+            sys.path.remove(parent_dir)
     return mod
 
 
