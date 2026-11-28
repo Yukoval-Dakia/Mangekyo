@@ -73,6 +73,10 @@ export function ShadowCalibrationPkCard() {
       : report
         ? (VERDICT_LABELS[report.verdict] ?? report.verdict)
         : '';
+  const verdictDetail =
+    report?.verdict === 'shadow_wins_ready' && !audited
+      ? '离线回放误差更低，但尚未附带独立硬门禁审计计数，暂不可进入转正提议阶段。'
+      : (report?.verdictReason ?? '');
 
   return (
     <section className="calibration-card" aria-labelledby="shadow-pk-title">
@@ -98,7 +102,7 @@ export function ShadowCalibrationPkCard() {
           <div className="calibration-summary">
             <p>
               <strong>{verdictLabel}</strong>
-              {report.verdictReason ? ` · ${report.verdictReason}` : ''}
+              {verdictDetail ? ` · ${verdictDetail}` : ''}
               {report.nextEvidenceNeeded > 0 ? `（还需 ${report.nextEvidenceNeeded} 条有效独立对账）` : ''}
             </p>
           </div>
