@@ -118,6 +118,7 @@ const elapsedIndependentEvidence: RetentionMethod = {
 
 const retentionMethods = [lastIndependentResult, elapsedIndependentEvidence];
 const pythonRetentionMethods: PythonRetentionMethod[] = [
+  { id: 'cognition', version: '4', engine: 'python', deriver: 'learner/cognition@4' },
   { id: 'cognition', version: '3', engine: 'python', deriver: 'learner/cognition@3' },
   { id: 'cognition', version: '2', engine: 'python', deriver: 'learner/cognition@2' },
   { id: 'cognition', version: '1', engine: 'python', deriver: 'learner/cognition@1' },
@@ -257,9 +258,16 @@ export function retentionSlice(input: RetentionInput, methodVersion = defaultRet
         evaluator: { id: 'retention-local-bucket', version: '1' },
       };
       if (linkedKcs !== null) {
+        // cognition@4 iron rule: when an event already carries explicit criterion
+        // kc_links (including zero-weight or cyclic multi-KC criteria), never append
+        // a weight-1 local fallback criterion that would promote it to observed.
+        if (methodVersion === 'cognition@4') return event;
         const existingCriteria = (event as { readonly criteria?: readonly Record<string, unknown>[] }).criteria ?? [];
         return { ...event, concept_ids: nextConcepts, criteria: [...existingCriteria, localCriterion] };
       }
+      // cognition@4 iron rule: never synthesize question_fallback kc_links for
+      // unmapped multi-KC events so they stay in prior_belief / unlocalized.
+      if (methodVersion === 'cognition@4' && realConcepts.length > 1) return event;
       // Keep whole-item weight 1 for the local retention bucket while preserving
       // the original real-KC split denominator without counting localBucket.
       const share = 1 / realConcepts.length;
@@ -312,7 +320,11 @@ type CognitionRow = {
   r_now?: number; crossing_at?: string; stability_days?: number; effective_evidence?: number;
 };
 
-export type CognitionOutput = { method_version: string; state_vector: readonly CognitionRow[] };
+export type CognitionOutput = {
+  method_version: string;
+  state_vector: readonly CognitionRow[];
+  beliefs_v2?: readonly { readonly kc_id: string; readonly state: 'observed' | 'prior_belief' | 'unknown'; readonly reason?: string; readonly prior_reason?: string }[];
+};
 
 function targetBucket(input: RetentionInput) {
   const { kcId = retentionBucketId(input), representation, context, method } = input.target.dimensions ?? {};
@@ -340,6 +352,15 @@ export function freezeCognition(input: RetentionInput, output: CognitionOutput):
   const method = readPythonRetentionMethod(output.method_version);
   if (!method) throw new Error('Unknown Python retention method');
   const { kcId, representation, context, method: strategy, itemNovelty } = targetBucket(input);
+  const beliefV2 = output.beliefs_v2?.find(entry => entry.kc_id === kcId);
+  if (beliefV2 && beliefV2.state !== 'observed') {
+    const reason = beliefV2.state === 'prior_belief'
+      ? `prior-belief-only:${beliefV2.prior_reason ?? 'graph'}`
+      : (beliefV2.reason ?? 'missing-independent-scored-evidence');
+    return evaluateRetention(method, input, {
+      kind: 'unknown', reason, needed: 'independent-scored-attempt-in-target-dimension',
+    });
+  }
   const row = output.state_vector.find(r => r.concept_id === kcId && r.item_novelty === itemNovelty &&
     r.representation === (representation ?? null) && r.context === (context ?? null) && r.method === (strategy ?? null));
   if (!row || row.state === 'unknown') return evaluateRetention(method, input, { kind: 'unknown',
