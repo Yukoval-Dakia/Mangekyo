@@ -1,0 +1,255 @@
+{
+  "calibration": {
+    "confidence_bounds": {
+      "irt_prior": {
+        "difficulty": [
+          0.468079,
+          0.741992
+        ],
+        "discrimination": [
+          2.026364,
+          2.138168
+        ],
+        "guess": [
+          0.079082,
+          0.093997
+        ],
+        "slip": [
+          0.06,
+          0.06
+        ]
+      },
+      "kli_profiles": {
+        "memory_discrimination": {
+          "gamma": [
+            0.14,
+            0.22
+          ],
+          "kappa": [
+            1.2,
+            1.2
+          ],
+          "mu": [
+            -0.596234,
+            -0.389728
+          ],
+          "psi": [
+            0.95,
+            1.15
+          ],
+          "tau": [
+            0.417065,
+            0.579499
+          ]
+        },
+        "open_construction": {
+          "gamma": [
+            0.14,
+            0.22
+          ],
+          "kappa": [
+            2.5,
+            3.5
+          ],
+          "mu": [
+            -0.534551,
+            -0.186436
+          ],
+          "psi": [
+            0.75,
+            0.95
+          ],
+          "tau": [
+            0.71692,
+            0.987138
+          ]
+        },
+        "principle_intuition": {
+          "gamma": [
+            0.14,
+            0.14
+          ],
+          "kappa": [
+            3.5,
+            4.5
+          ],
+          "mu": [
+            -0.706523,
+            -0.283846
+          ],
+          "psi": [
+            0.75,
+            0.95
+          ],
+          "tau": [
+            0.71028,
+            0.928353
+          ]
+        },
+        "procedural_fluency": {
+          "gamma": [
+            0.14,
+            0.22
+          ],
+          "kappa": [
+            2.5,
+            2.5
+          ],
+          "mu": [
+            -0.700756,
+            -0.419875
+          ],
+          "psi": [
+            0.75,
+            0.95
+          ],
+          "tau": [
+            0.571194,
+            0.744763
+          ]
+        }
+      }
+    },
+    "metrics": {
+      "brier": 0.183745,
+      "ece": 0.057424,
+      "logloss": 0.574012
+    },
+    "shadow_summary": {
+      "aggregation_method": "single_dataset_direct",
+      "all_hard_gates_zero": true,
+      "best_params": {
+        "gamma_fire": 0.0,
+        "lambda_reg": 0.1,
+        "rho_prereq": 0.0,
+        "tau_axis_sq": 0.3
+      },
+      "brier_improvement": 0.175825,
+      "ece_improvement": 0.273362,
+      "engine_sources": {
+        "cognition_v3": "executors/python-deriver/cognition.py#cognition@3",
+        "cognition_v4": "research/gpu-lab/calibrate_priors.py#prototype_v4_forward",
+        "cognition_v4_production_module_detected": true
+      },
+      "grid_combinations": 148,
+      "grid_failed_count": 2,
+      "hard_gates": {
+        "assisted_contamination": 0,
+        "f37_drift": 0,
+        "missing_witness": 0,
+        "tristate_mislabel": 0
+      },
+      "inter_dataset_conflict_profiles": [],
+      "interval_coverage_90": 0.871964,
+      "irt_eligible_item_count": 156,
+      "low_coverage_profiles": [],
+      "overall_v3_brier": 0.35957,
+      "overall_v4_brier": 0.183745,
+      "stable_intervals": {
+        "gamma_fire": [
+          0.0,
+          0.3
+        ],
+        "lambda_reg": [
+          0.1,
+          2.5
+        ],
+        "rho_prereq": [
+          0.0,
+          0.7
+        ],
+        "tau_axis_sq": [
+          0.05,
+          0.3
+        ]
+      }
+    },
+    "status": "review_required"
+  },
+  "datasets": [
+    {
+      "counts": {
+        "test": 3782,
+        "train": 13853,
+        "valid": 1272
+      },
+      "id": "synthetic_kli_mc",
+      "license": "internal-synthetic",
+      "split_hash": "sha256:430f580dbf16914489f8823dbb68ab66166c6f58f92552b93dcc0c6bf7b6c8c9"
+    }
+  ],
+  "generator": {
+    "notebook": "research/gpu-lab/colab_a100_cognition_lab.ipynb",
+    "notebook_hash": "sha256:62add964abc1bca033d4bb2dd75cedce371437b675bb8cec087746d503138fc5",
+    "runtime": "colab-a100-torch-cuda-bfloat16",
+    "seed": 20261128
+  },
+  "irt_prior": {
+    "difficulty": {
+      "interval": [
+        -0.449978,
+        1.865549
+      ],
+      "mean": 0.603235
+    },
+    "discrimination": {
+      "interval": [
+        0.85,
+        3.370724
+      ],
+      "mean": 2.039585
+    },
+    "guess": {
+      "interval": [
+        0.019794,
+        0.15943
+      ],
+      "mean": 0.086645
+    },
+    "slip": {
+      "interval": [
+        0.05,
+        0.07
+      ],
+      "mean": 0.06
+    }
+  },
+  "kli_profiles": {
+    "memory_discrimination": {
+      "gamma": 0.14,
+      "kappa": 1.2,
+      "mu": -0.49193,
+      "psi": 0.95,
+      "tau": 0.520824
+    },
+    "open_construction": {
+      "gamma": 0.14,
+      "kappa": 2.5,
+      "mu": -0.385259,
+      "psi": 0.75,
+      "tau": 0.835534
+    },
+    "principle_intuition": {
+      "gamma": 0.14,
+      "kappa": 4.5,
+      "mu": -0.509008,
+      "psi": 0.75,
+      "tau": 0.809236
+    },
+    "procedural_fluency": {
+      "gamma": 0.14,
+      "kappa": 2.5,
+      "mu": -0.569923,
+      "psi": 0.95,
+      "tau": 0.680549
+    }
+  },
+  "prior_bundle_version": "kli-population-v1",
+  "provenance": {
+    "content_hash": "sha256:d8d43e1f5692740996f4afa70e2a71ab2052ae13ac27d76255a965054d502938",
+    "created_at": "2026-11-28T00:00:00Z",
+    "dataset_manifest_hash": "sha256:20961ca2ad5775e5ab3d56c3a7110d8ebd654cab591cbfb37f4a4b165d004ee6",
+    "review_status": "pending",
+    "sweep_report_hash": "sha256:924eb1825f81be41e99992cfe32f4b586aeb30fcb2563377f0e4886d3542912e"
+  }
+}
