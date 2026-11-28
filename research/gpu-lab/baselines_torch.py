@@ -295,7 +295,9 @@ def _prepare_sequences(
             continue
         prev_tokens: list[int] = []
         target_kcs: list[int] = []
+        target_kcs_1based: list[int] = []
         target_items: list[int] = []
+        target_items_1based: list[int] = []
         prev_kcs: list[int] = []
         prev_resps: list[int] = []
         dts: list[float] = []
@@ -320,7 +322,9 @@ def _prepare_sequences(
 
             prev_tokens.append(last_token)
             target_kcs.append(kc_idx)
+            target_kcs_1based.append(kc_idx + 1)
             target_items.append(item_idx)
+            target_items_1based.append(item_idx + 1)
             prev_kcs.append(last_kc_idx)
             prev_resps.append(last_resp_idx)
             dts.append(dt)
@@ -353,7 +357,9 @@ def _prepare_sequences(
                 "eval_mask": eval_mask,
                 "prev_tokens": prev_tokens[win_start:win_end],
                 "target_kcs": target_kcs[win_start:win_end],
+                "target_kcs_1based": target_kcs_1based[win_start:win_end],
                 "target_items": target_items[win_start:win_end],
+                "target_items_1based": target_items_1based[win_start:win_end],
                 "prev_kcs": prev_kcs[win_start:win_end],
                 "prev_resps": prev_resps[win_start:win_end],
                 "dts": dts[win_start:win_end],
@@ -392,7 +398,9 @@ def _collate_batch(batch: list[dict[str, Any]], device: str) -> dict[str, Any]:
     return {
         "prev_tokens": _pad_int("prev_tokens"),
         "target_kcs": _pad_int("target_kcs"),
+        "target_kcs_1based": _pad_int("target_kcs_1based"),
         "target_items": _pad_int("target_items"),
+        "target_items_1based": _pad_int("target_items_1based"),
         "prev_kcs": _pad_int("prev_kcs"),
         "prev_resps": _pad_int("prev_resps"),
         "dts": _pad_float("dts"),
@@ -436,7 +444,12 @@ def _train_and_eval_torch_model(
         if model_name == "DKT":
             return model(batch_t["prev_tokens"], batch_t["dt_logs"], batch_t["target_kcs"])
         if model_name == "AKT":
-            return model(batch_t["target_kcs"], batch_t["target_items"], batch_t["prev_kcs"], batch_t["prev_resps"])
+            return model(
+                batch_t["target_kcs_1based"],
+                batch_t["target_items_1based"],
+                batch_t["prev_kcs"],
+                batch_t["prev_resps"],
+            )
         return model(batch_t["dts"], batch_t["prev_ok"], batch_t["prev_fail"])
 
     model.train()

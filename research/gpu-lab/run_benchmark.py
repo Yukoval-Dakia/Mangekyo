@@ -37,6 +37,7 @@ from dataset_splits import (
     build_forward_splits,
     combine_forward_splits,
     load_public_dataset_records,
+    normalize_public_dataset_rows,
     normalize_public_row,
 )
 from export_prior_bundle import (
@@ -148,8 +149,38 @@ def run_self_checks(bundle_path: Path, split: dict[str, Any], shadow_pk: dict[st
         raise AssertionError(
             f"Baseline sliding-window coverage mismatch: {len(scored_seq_eids)} != {len(indep_test_eids)}"
         )
+    # 6b. AKT 1-based target_kcs_1based MUST match next step's prev_kcs (and never hit padding_idx=0).
+    for seq in test_seqs:
+        t1 = seq["target_kcs_1based"]
+        pk = seq["prev_kcs"]
+        if any(x <= 0 for x in t1):
+            raise AssertionError("AKT target_kcs_1based hit padding_idx=0.")
+        for j in range(len(t1) - 1):
+            if pk[j + 1] != t1[j]:
+                raise AssertionError(f"AKT KC embedding index mismatch: prev_kcs[{j + 1}]={pk[j + 1]} != target_kcs_1based[{j}]={t1[j]}")
 
-    # 7. combine_forward_splits MUST preserve constituent student partitions without migration.
+    # 7. Batch public normalization: unsorted timestamps stay real & sorted before delta_t,
+    #    and ASSISTments multi-skill rows collapse into one Multi-KC event.
+    unsorted_and_multiskill = normalize_public_dataset_rows(
+        "assistments_2009_2017",
+        [
+            {"user_id": "u_ord", "order_id": 20, "problem_id": "p2", "skill_id": "sk_c", "timestamp_s": 200.0, "correct": 1},
+            {"user_id": "u_ord", "order_id": 10, "problem_id": "p1", "skill_id": "sk_a", "timestamp_s": 100.0, "correct": 0},
+            {"user_id": "u_ord", "order_id": 10, "problem_id": "p1", "skill_id": "sk_b", "timestamp_s": 100.0, "correct": 0, "hint_count": 1},
+        ],
+    )
+    if (
+        len(unsorted_and_multiskill) != 2
+        or unsorted_and_multiskill[0]["timestamp_s"] != 100.0
+        or unsorted_and_multiskill[1]["timestamp_s"] != 200.0
+        or unsorted_and_multiskill[0]["delta_t_days"] != 0.0
+        or abs(unsorted_and_multiskill[1]["delta_t_days"] - round(100.0 / 86_400.0, 6)) > 1e-9
+        or unsorted_and_multiskill[0]["kc_ids"] != ["sk_a", "sk_b"]
+        or unsorted_and_multiskill[0]["help_level"] != "hinted"
+    ):
+        raise AssertionError(f"Unsorted / multi-skill normalization self-check failed: {unsorted_and_multiskill}")
+
+    # 8. combine_forward_splits MUST preserve constituent student partitions without migration.
     ext_rows = [
         normalize_public_row("assistments_2009_2017", {"user_id": f"ext_{i}", "problem_id": f"p{j}", "timestamp_s": 1000.0 + j * 60.0, "correct": j % 2}, i * 10 + j)
         for i in range(6)
@@ -170,7 +201,9 @@ def run_self_checks(bundle_path: Path, split: dict[str, Any], shadow_pk: dict[st
         "tamper_caught": True,
         "hard_gates_all_zero": True,
         "public_dataset_mapping_verified": True,
+        "unsorted_and_multiskill_collapse_verified": True,
         "baseline_full_event_coverage_verified": True,
+        "akt_kc_index_aligned": True,
         "combined_split_partition_preserved": True,
     }
 

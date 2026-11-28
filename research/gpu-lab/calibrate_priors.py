@@ -658,7 +658,14 @@ def run_hyperparam_grid_search(
         input_hash = _canonical_hash({"split_hash": split["split_hash"], "seed": seed, "params": params})
         try:
             res = _evaluate_cognition_v4_forward(split["valid"], priors, graph, params)
-            out_hash = _canonical_hash({"metrics": res["metrics"], "params": params})
+            # Exclude nondeterministic wall-clock / runtime cost telemetry from output_hash
+            # while retaining full cost/latency metrics in point["metrics"] for reporting.
+            deterministic_metrics = {
+                k: v
+                for k, v in res["metrics"].items()
+                if k not in ("wall_ms", "peak_vram_mb", "estimated_a100_usd")
+            }
+            out_hash = _canonical_hash({"metrics": deterministic_metrics, "params": params})
             point = {
                 "tag": tag,
                 "params": params,

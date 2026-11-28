@@ -483,6 +483,20 @@ def _resolve_help_level(dataset_id: str, row: dict[str, Any]) -> str:
     return "independent"
 
 
+_HELP_SEVERITY: dict[str, int] = {
+    "independent": 0,
+    "hinted": 1,
+    "solution_seen": 2,
+}
+
+
+def _recompute_uniform_weights(kc_list: list[str]) -> list[float]:
+    w = round(1.0 / len(kc_list), 6)
+    weights = [w for _ in kc_list]
+    weights[-1] = round(1.0 - sum(weights[:-1]), 6)
+    return weights
+
+
 def normalize_public_row(
     dataset_id: str,
     row: dict[str, Any],
@@ -490,7 +504,11 @@ def normalize_public_row(
     *,
     prev_ts: float | None = None,
 ) -> dict[str, Any] | None:
-    """Normalize one raw public-dataset row into the canonical schema, or return None if invalid/excluded."""
+    """Normalize one raw public-dataset row into the canonical schema, or return None if invalid/excluded.
+
+    Never clamps `timestamp_s` backward/forward to `prev_ts`; batch callers should sort per student
+    via `normalize_public_dataset_rows` before computing derived `delta_t_days`.
+    """
     if dataset_id not in DATASET_MANIFEST:
         raise KeyError(f"Unknown dataset_id '{dataset_id}'. Expected one of {sorted(DATASET_MANIFEST)}.")
 
@@ -516,9 +534,8 @@ def normalize_public_row(
         step = _first_present(row, ("Step Name",))
         iid = f"{prob}::{step}" if (prob is not None or step is not None) else f"i{idx}"
 
+    # Always preserve the raw timestamp without clamping.
     ts = _parse_timestamp_s(row, idx)
-    if prev_ts is not None and ts < prev_ts:
-        ts = prev_ts
     delta_t = dt_raw if dt_raw is not None else (0.0 if prev_ts is None else max(0.0, (ts - prev_ts) / 86_400.0))
 
     raw_kcs = _first_present(row, ("kc_ids", "KC(Default)", "list_skills", "skill_id", "tags"))
@@ -532,10 +549,8 @@ def normalize_public_row(
         kc_list = [str(raw_kcs)]
     if not kc_list:
         kc_list = [f"{dataset_id}:kc0"]
-
-    w = round(1.0 / len(kc_list), 6)
-    weights = [w for _ in kc_list]
-    weights[-1] = round(1.0 - sum(weights[:-1]), 6)
+    kc_list = list(dict.fromkeys(kc_list))
+    weights = _recompute_uniform_weights(kc_list)
 
     default_kli = DATASET_MANIFEST[dataset_id]["primary_kli_profiles"][0]
     raw_kli = _first_present(row, ("kli_profile",))
@@ -569,6 +584,115 @@ def normalize_public_row(
     }
 
 
+def _dedup_key_for_row(dataset_id: str, raw_row: dict[str, Any], norm: dict[str, Any]) -> tuple[Any, ...] | None:
+    """Build manifest-aligned deduplication / multi-skill collapse key."""
+    sid = norm["student_id"]
+    iid = norm["item_id"]
+    ts_key = round(float(norm["timestamp_s"]), 6)
+
+    if dataset_id == "assistments_2009_2017":
+        order_id = _first_present(raw_row, ("order_id",))
+        if order_id is not None:
+            return (sid, "order", str(order_id), iid)
+        if _first_present(raw_row, ("event_id",)) is None:
+            return (sid, "ts_item", ts_key, iid)
+        return None
+
+    if dataset_id == "fsrs_anki":
+        return (sid, iid, ts_key)
+
+    if dataset_id == "ednet_kt1_kt3":
+        solving_id = _first_present(raw_row, ("solving_id",))
+        if solving_id is not None:
+            return (sid, str(solving_id), iid)
+        return None
+
+    if dataset_id == "algebra_2005_2006":
+        hier = _first_present(raw_row, ("Problem Hierarchy",))
+        prob = _first_present(raw_row, ("Problem Name",))
+        step = _first_present(raw_row, ("Step Name",))
+        if hier is not None or prob is not None or step is not None:
+            return (sid, str(hier or ""), iid, ts_key)
+        return None
+
+    return None
+
+
+def normalize_public_dataset_rows(dataset_id: str, raw_rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Pure-stdlib batch normalizer: dedup/collapse multi-skill rows, sort per student, then compute delta_t_days."""
+    if dataset_id not in DATASET_MANIFEST:
+        raise KeyError(f"Unknown dataset_id '{dataset_id}'. Expected one of {sorted(DATASET_MANIFEST)}.")
+
+    # Stage 1: parse rows preserving raw timestamps, collapse multi-skill rows / deduplicate per manifest.
+    collapsed: list[dict[str, Any]] = []
+    by_dedup_key: dict[tuple[Any, ...], dict[str, Any]] = {}
+    dropped = 0
+
+    for idx, row in enumerate(raw_rows):
+        norm = normalize_public_row(dataset_id, row, idx)
+        if norm is None:
+            dropped += 1
+            continue
+        has_explicit_dt = _parse_float(_first_present(row, ("delta_t_days", "delta_t"))) is not None
+        has_explicit_eid = _first_present(row, ("event_id",)) is not None
+        dkey = _dedup_key_for_row(dataset_id, row, norm)
+
+        if dkey is not None and dkey in by_dedup_key:
+            existing = by_dedup_key[dkey]
+            if dataset_id in ("assistments_2009_2017", "algebra_2005_2006"):
+                # Collapse multi-skill row expansion into one Multi-KC event.
+                merged_kcs = list(dict.fromkeys(existing["record"]["kc_ids"] + norm["kc_ids"]))
+                existing["record"]["kc_ids"] = merged_kcs
+                existing["record"]["kc_weights"] = _recompute_uniform_weights(merged_kcs)
+                if _HELP_SEVERITY[norm["help_level"]] > _HELP_SEVERITY[existing["record"]["help_level"]]:
+                    existing["record"]["help_level"] = norm["help_level"]
+                existing["record"]["timestamp_s"] = min(existing["record"]["timestamp_s"], norm["timestamp_s"])
+            elif norm["timestamp_s"] < existing["record"]["timestamp_s"]:
+                # For fsrs_anki / ednet_kt1_kt3, manifest retains the earliest valid submission even on unsorted input.
+                existing["record"] = norm
+                existing["orig_idx"] = idx
+                existing["has_explicit_dt"] = has_explicit_dt
+                existing["has_explicit_eid"] = has_explicit_eid
+            continue
+
+        entry = {
+            "record": norm,
+            "orig_idx": idx,
+            "has_explicit_dt": has_explicit_dt,
+            "has_explicit_eid": has_explicit_eid,
+        }
+        collapsed.append(entry)
+        if dkey is not None:
+            by_dedup_key[dkey] = entry
+
+    if not collapsed:
+        raise ValueError(
+            f"Dataset '{dataset_id}' produced 0 valid records after outcome/schema filtering (dropped={dropped})."
+        )
+
+    # Stage 2: sort per student strictly ascending by real (timestamp_s, orig_idx) BEFORE deriving delta_t_days & event_id.
+    by_student: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for entry in collapsed:
+        by_student[entry["record"]["student_id"]].append(entry)
+
+    records: list[dict[str, Any]] = []
+    for sid in sorted(by_student):
+        stu_entries = sorted(by_student[sid], key=lambda e: (float(e["record"]["timestamp_s"]), int(e["orig_idx"])))
+        prev_ts: float | None = None
+        sid_core = sid[len(dataset_id) + 1 :] if sid.startswith(f"{dataset_id}:") else sid
+        for chrono_idx, entry in enumerate(stu_entries):
+            rec = entry["record"]
+            ts = float(rec["timestamp_s"])
+            if not entry["has_explicit_dt"]:
+                rec["delta_t_days"] = 0.0 if prev_ts is None else round(max(0.0, (ts - prev_ts) / 86_400.0), 6)
+            if not entry["has_explicit_eid"]:
+                rec["event_id"] = f"{dataset_id}:{sid_core}:{chrono_idx}"
+            prev_ts = ts
+            records.append(rec)
+
+    return records
+
+
 def load_public_dataset_records(dataset_id: str, data_dir: str | Path, *, max_rows: int = 200_000) -> list[dict[str, Any]]:
     """Load and normalize a pre-downloaded public dataset from CSV/Parquet in Colab full mode.
 
@@ -594,20 +718,4 @@ def load_public_dataset_records(dataset_id: str, data_dir: str | Path, *, max_ro
     if len(df) > max_rows:
         df = df.iloc[:max_rows].copy()
 
-    records: list[dict[str, Any]] = []
-    last_ts: dict[str, float] = {}
-    dropped = 0
-    for idx, row in enumerate(df.to_dict(orient="records")):
-        raw_sid = _first_present(row, ("student_id", "user_id", "Anon Student Id"))
-        sid_key = str(raw_sid) if raw_sid is not None else f"s{idx}"
-        norm = normalize_public_row(dataset_id, row, idx, prev_ts=last_ts.get(sid_key))
-        if norm is None:
-            dropped += 1
-            continue
-        last_ts[sid_key] = norm["timestamp_s"]
-        records.append(norm)
-    if not records:
-        raise ValueError(
-            f"Dataset '{dataset_id}' produced 0 valid records after outcome/schema filtering (dropped={dropped})."
-        )
-    return records
+    return normalize_public_dataset_rows(dataset_id, df.to_dict(orient="records"))
