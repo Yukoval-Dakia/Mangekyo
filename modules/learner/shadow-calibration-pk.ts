@@ -114,8 +114,12 @@ function resolveHardGates(gates: ShadowHardGatesInput | undefined, required: boo
   const missing: string[] = [];
   const readField = (key: keyof ShadowHardGates, label: string) => {
     const raw = gates?.[key];
+    if (raw === undefined) {
+      if (required) missing.push(label);
+      return 0;
+    }
     if (isValidGateCount(raw)) return raw;
-    if (required) missing.push(label);
+    missing.push(`${label}非法`);
     return 0;
   };
   return {
@@ -128,14 +132,20 @@ function resolveHardGates(gates: ShadowHardGatesInput | undefined, required: boo
   };
 }
 
+function isCognitionV4MethodRef(ref: { readonly id?: string; readonly version?: string } | string | undefined): boolean {
+  if (!ref) return false;
+  if (typeof ref === 'string') return ref === 'cognition@4' || ref === 'learner/cognition@4';
+  return ref.id === 'cognition' && ref.version === '4';
+}
+
 function isCognitionV4Summary(summary: RetentionReplaySummary): boolean {
   const meta = summary as RetentionReplaySummary & {
     readonly method?: { readonly id?: string; readonly version?: string } | string;
     readonly shadowMethod?: string;
+    readonly shadowMethods?: readonly { readonly id?: string; readonly version?: string }[];
   };
-  if (meta.shadowMethod === 'cognition@4' || meta.shadowMethod === 'learner/cognition@4') return true;
-  if (typeof meta.method === 'string') return meta.method === 'cognition@4' || meta.method === 'learner/cognition@4';
-  return meta.method?.id === 'cognition' && meta.method?.version === '4';
+  if (isCognitionV4MethodRef(meta.shadowMethod) || isCognitionV4MethodRef(meta.method)) return true;
+  return Array.isArray(meta.shadowMethods) && meta.shadowMethods.some(isCognitionV4MethodRef);
 }
 
 function scorecard(summary: RetentionReplaySummary["recorded"]): ShadowModelScorecard {

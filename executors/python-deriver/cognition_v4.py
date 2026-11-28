@@ -509,6 +509,7 @@ def _extract_observations(slice_data, now_days, default_irt, ts_cache):
                     "kc_links": norm_links,
                     "is_comp": interaction == "compensatory",
                     "y": y,
+                    "score_norm": float(score_norm) if score_norm is not None else None,
                     "outcome": outcome,
                     "novelty": novelty,
                     "axes": axes,
@@ -559,6 +560,7 @@ def _extract_observations(slice_data, now_days, default_irt, ts_cache):
                 "kc_links": ((kc, 1.0),),
                 "is_comp": False,
                 "y": y,
+                "score_norm": float(score_norm) if score_norm is not None else None,
                 "outcome": outcome,
                 "novelty": novelty,
                 "axes": axes,
@@ -918,7 +920,12 @@ def _compute_stability_dynamics(valid_obs, kli_by_kc, kli_profiles,
         w_novelty = NOVELTY[obs["novelty"]]
         err_loss = ERROR_LOSS.get(obs["error_stage"], 1.0)
         y = obs["y"]
-        is_full_correct = obs["outcome"] == "correct"
+        raw_sn = obs.get("score_norm")
+        is_full_correct = (
+            obs["outcome"] == "correct"
+            and y >= 1.0 - 1e-9
+            and (raw_sn is None or raw_sn >= 1.0 - 1e-9)
+        )
         for kc, w in obs["kc_links"]:
             prof = kli_profiles[kli_by_kc[kc]]
             kappa_eff = prof["kappa"] * exp_lk
@@ -1702,7 +1709,13 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
 
     beliefs_v2 = [belief_by_kc[kc] for kc in all_kcs]
 
-    # Project V1-compatible state_vector (IRON RULE: ONLY observed -> known!)
+    # Project V1-compatible state_vector (IRON RULE: ONLY observed -> known,
+    # and known.evidence_refs ONLY includes observed direct independent facts!)
+    observed_fact_keys = {
+        b["kc_id"]: {(r["id"], r["rev"]) for r in b["evidence_refs"]}
+        for b in beliefs_v2
+        if b["state"] == "observed"
+    }
     axis_indep_obs = defaultdict(list)
     kc_axis_counts = defaultdict(int)
     for obs in active_obs:
@@ -1719,35 +1732,52 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
     all_axis_keys = sorted(extracted["axis_events_seen"].keys(), key=lambda k: tuple(part or "" for part in k))
     for key in all_axis_keys:
         kc, rep, ctx, method, novelty = key
-        raw_events = extracted["axis_events_seen"][key]
-        refs = []
-        seen_refs = set()
-        for _, ev_ref, _ in sorted(raw_events, key=lambda t: (t[0], t[1])):
-            if ev_ref not in seen_refs:
-                seen_refs.add(ev_ref)
-                refs.append({"ref": ev_ref[0], "rev": ev_ref[1]})
-        base_row = {
-            "concept_id": kc,
-            "representation": rep,
-            "context": ctx,
-            "method": method,
-            "item_novelty": novelty,
-            "evidence_refs": refs,
-        }
         belief = belief_by_kc.get(kc)
         axis_obs = axis_indep_obs.get(key)
         if belief is None or belief["state"] != "observed" or not axis_obs:
+            raw_events = extracted["axis_events_seen"][key]
+            refs = []
+            seen_refs = set()
+            for _, ev_ref, _ in sorted(raw_events, key=lambda t: (t[0], t[1])):
+                if ev_ref not in seen_refs:
+                    seen_refs.add(ev_ref)
+                    refs.append({"ref": ev_ref[0], "rev": ev_ref[1]})
             reason = (
                 belief["reason"]
                 if belief is not None and belief["state"] == "unknown"
                 else "missing-independent-scored-evidence"
             )
             state_vector.append({
-                **base_row,
+                "concept_id": kc,
+                "representation": rep,
+                "context": ctx,
+                "method": method,
+                "item_novelty": novelty,
+                "evidence_refs": refs,
                 "state": "unknown",
                 "uncertainty": unknown(reason),
             })
             continue
+
+        allowed_facts = observed_fact_keys.get(kc, ())
+        known_refs = []
+        seen_known_refs = set()
+        for obs in sorted(axis_obs, key=lambda o: (o["at_days"], o["ev_ref"])):
+            fk = (obs["fact_ref"]["id"], obs["fact_ref"]["rev"])
+            if fk not in allowed_facts:
+                continue
+            ev_ref = obs["ev_ref"]
+            if ev_ref not in seen_known_refs:
+                seen_known_refs.add(ev_ref)
+                known_refs.append({"ref": ev_ref[0], "rev": ev_ref[1]})
+        base_row = {
+            "concept_id": kc,
+            "representation": rep,
+            "context": ctx,
+            "method": method,
+            "item_novelty": novelty,
+            "evidence_refs": known_refs,
+        }
 
         info = observed_summary[kc]
         prof = kli_profiles[kli_by_kc[kc]]

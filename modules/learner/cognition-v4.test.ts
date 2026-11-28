@@ -141,6 +141,13 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
     const s4Ret = await deriveV4(host, retMultiSlice as WireSlice);
     expect(s4Ret.state).toBe('unknown');
     expect(beliefOf(s4Ret, 'K1').state).toBe('prior_belief');
+    const retZeroSlice = retentionSlice({
+      target: { activity: 'frozen-workbook-item', paper: { id: fid('p-z'), rev: rev(1) }, itemId: 'iz', condition: 'same-item', gradingVersion: '1' },
+      window: { requestedAt: atDay(1), through: atDay(3) }, observedThrough: tick('100'),
+      observations: [{ submission: { id: fid('sub-z'), rev: rev(1) }, submittedAt: atDay(0), admittedAt: tick('10'), result: 'correct', exposure: { kind: 'independent' } }],
+      canonicalEvidence: { clock_watermark: '100', as_of_at: atDay(1), events: [mkEv('sub-z', ['Z1'], { item_novelty: 'same', criteria: [mkCrit('cz1', ['Z1'], { kc_links: [{ kc_id: 'Z1', weight: 0, role: 'target', source: 'authored' }] })] })], constraints: { budget_min: null, locks: [], deadlines: [] }, candidate_pool: [] } as unknown as CanonicalEvidenceSliceV1,
+    }, 'cognition@4');
+    expect((await deriveV4(host, retZeroSlice as WireSlice)).state).toBe('unknown');
   });
 
   it('S5-S7: DAG cycle + cyclic multi-KC unlocalized, graph prior_belief, strict FIRe', async () => {
@@ -157,6 +164,18 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
     expect([beliefOf(s5, 'A').state, beliefOf(s5, 'B').state, beliefOf(s5, 'D').state]).toEqual(['unknown', 'unknown', 'unknown']);
     expect(beliefOf(s5, 'D').joint_diagnostics?.[0]?.status).toBe('unlocalized');
     expect(s5.anomalies.some(a => a.type === 'concept-graph-cycle')).toBe(true);
+    const s5WithObs = await deriveV4(host, mkSlice({
+      concept_graph: {
+        nodes: [{ kc_id: 'A', kli_profile: 'principle_intuition' }, { kc_id: 'B', kli_profile: 'principle_intuition' }, { kc_id: 'D', kli_profile: 'principle_intuition' }],
+        edges: [
+          { from_kc_id: 'A', to_kc_id: 'B', kind: 'prereq_of', weight: 0.8, verified: true, ref: { id: 'e1', rev: 1 } },
+          { from_kc_id: 'B', to_kc_id: 'A', kind: 'prereq_of', weight: 0.8, verified: true, ref: { id: 'e2', rev: 1 } },
+        ],
+      },
+      events: [mkEv('ed-ok', ['D']), mkEv('ead', ['A', 'D'], { outcome: 'incorrect', criteria: [mkCrit('cad', ['A', 'D'], { earned: 0, maximum: 1, outcome: 'incorrect' })] })],
+    }));
+    const dRow = s5WithObs.state_vector.find(r => r.concept_id === 'D' && r.state === 'known');
+    expect(dRow?.evidence_refs.map(r => r.ref)).toEqual(['ed-ok']);
 
     const pcGraph = {
       nodes: [{ kc_id: 'P', kli_profile: 'principle_intuition' as const }, { kc_id: 'C', kli_profile: 'principle_intuition' as const }],
@@ -173,15 +192,15 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
     expect(projectCognitionV4RetentionEstimate(retIn, s6).estimate.kind).toBe('unknown');
     expect(isCognitionResult({ ...s6, state_vector: [...s6.state_vector, { ...s6.state_vector[0]!, concept_id: 'C', state: 'known' }] })).toBe(false);
 
-    const [s7SameTs, s7Partial, s7Spaced, s7Base, s7Renew] = await Promise.all([
+    const [s7SameTs, s7Partial, s7LowNorm, s7Spaced, s7Base, s7Renew] = await Promise.all([
       deriveV4(host, mkSlice({ as_of_at: atDay(2), concept_graph: pcGraph, events: Array.from({ length: 5 }, (_, i) => mkEv(`st-${i}`, ['C'], { occurred_at: atDay(0) })) })),
       deriveV4(host, mkSlice({ as_of_at: atDay(2), concept_graph: pcGraph, events: [mkEv('pt1', ['C'], { occurred_at: atDay(0) }), mkEv('pt2', ['C'], { occurred_at: atDay(2), outcome: 'partial', score_norm: 0.85 })] })),
+      deriveV4(host, mkSlice({ as_of_at: atDay(2), concept_graph: pcGraph, events: [mkEv('ln1', ['C'], { occurred_at: atDay(0) }), mkEv('ln2', ['C'], { occurred_at: atDay(2), outcome: 'correct', score_norm: 0.7 })] })),
       deriveV4(host, mkSlice({ as_of_at: atDay(2), concept_graph: pcGraph, events: [mkEv('c1', ['C'], { occurred_at: atDay(0) }), mkEv('c2', ['C'], { occurred_at: atDay(2) })] })),
       deriveV4(host, mkSlice({ as_of_at: atDay(2), events: [mkEv('p0', ['P'], { occurred_at: atDay(0) })] })),
       deriveV4(host, mkSlice({ as_of_at: atDay(2), concept_graph: pcGraph, events: [mkEv('p0', ['P'], { occurred_at: atDay(0) }), mkEv('c1', ['C'], { occurred_at: atDay(1) }), mkEv('c2', ['C'], { occurred_at: atDay(2) })] })),
     ]);
-    expect(beliefOf(s7SameTs, 'P').state).toBe('unknown');
-    expect(beliefOf(s7Partial, 'P').state).toBe('unknown');
+    expect([beliefOf(s7SameTs, 'P').state, beliefOf(s7Partial, 'P').state, beliefOf(s7LowNorm, 'P').state]).toEqual(['unknown', 'unknown', 'unknown']);
     const pFire = beliefOf(s7Spaced, 'P');
     expect(pFire.state).toBe('prior_belief');
     if (pFire.state === 'prior_belief') expect(pFire.prior_reason).toBe('fire');
@@ -227,6 +246,7 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
       expect(bx.probability).toBe(bi.probability);
       expect(bx.stability_days).toBe(bi.stability_days);
     }
+    expect(mixed.state_vector.find(r => r.concept_id === 'K' && r.state === 'known')?.evidence_refs.map(r => r.ref)).toEqual(['i1']);
     expect(beliefOf(assOnly, 'AO').state).toBe('unknown');
   });
 
@@ -309,6 +329,9 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
       shadow: { estimate: { kind: 'probabilistic', probability: i === 1 ? 0.999999 : (i % 2 === 0 ? 0.85 : 0.15), interval: [0.05, 0.95], uncertainty: 0.1, effectiveEvidence: 2, bucket: { kcId: 'k', representation: 'r', context: 'c', method: 'm' }, basis: null }, status: 'matched' },
     }));
     const zeroGates = { tristateMislabelCount: 0, assistedContaminationCount: 0, f37DriftCount: 0 };
+    const v4WinCases: RetentionReplayCases = winCases.map(c => ({ ...c, shadow: { ...c.shadow, method: { id: 'cognition', version: '4' } } }));
+    expect(evaluateShadowCalibrationPkFromCases(v4WinCases).verdict).toBe('keep_active');
+    expect(evaluateShadowCalibrationPkFromCases(v4WinCases, undefined, zeroGates).verdict).toBe('shadow_wins_ready');
     expect(evaluateShadowCalibrationPkFromCases(winCases, { requireHardGates: true }, zeroGates).verdict).toBe('shadow_wins_ready');
     expect(evaluateShadowCalibrationPkFromCases(winCases, { requireHardGates: true }).verdict).toBe('keep_active');
     expect(evaluateShadowCalibrationPkFromCases(winCases, undefined, { tristateMislabelCount: 1 }).verdict).toBe('keep_active');
@@ -316,6 +339,15 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
     const nullIntervalSummary = summarizeRetentionReplay(winCases);
     const patchedNull = { ...nullIntervalSummary, paired: { ...nullIntervalSummary.paired, shadow: { ...nullIntervalSummary.paired.shadow, intervalCoverage: null } } };
     expect(evaluateShadowCalibrationPk(patchedNull, { minIntervalCoverage: 0.8, requireHardGates: true }, zeroGates).verdict).toBe('keep_active');
+    await expect(runShadowCognitionV4Comparison(entries.slice(0, 1), async s => deriveV4(host, s as WireSlice), { hardGates: { assistedContaminationCount: -1 } })).rejects.toThrow(RangeError);
+    let callIdx = 0;
+    const driftCmp = await runShadowCognitionV4Comparison(entries.slice(0, 2), async slice => {
+      const res = await deriveV4(host, slice as WireSlice);
+      if (++callIdx === 4) return { ...res, state_vector: [] };
+      return res;
+    });
+    expect(driftCmp.pk.hardGates.f37DriftCount).toBe(1);
+    expect(driftCmp.pk.verdict).toBe('keep_active');
 
     const astScript = [
       'import ast, json, pathlib',

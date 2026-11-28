@@ -97,6 +97,14 @@ export type ShadowCognitionV4Comparison = {
   readonly tristateMislabeledKcIds: readonly string[];
 };
 
+function validateExtraGateCount(raw: number | undefined, name: string): number {
+  if (raw === undefined) return 0;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || !Number.isInteger(raw) || raw < 0) {
+    throw new RangeError(`Invalid hard gate audit count for ${name}: expected a non-negative integer`);
+  }
+  return raw;
+}
+
 export async function runShadowCognitionV4Comparison(
   history: Iterable<RetentionHistoryEntry> | AsyncIterable<RetentionHistoryEntry>,
   derive: (slice: ReturnType<typeof retentionSlice>, version: string) => Promise<CognitionV4Result>,
@@ -107,10 +115,12 @@ export async function runShadowCognitionV4Comparison(
 ): Promise<ShadowCognitionV4Comparison> {
   const method = readPythonRetentionMethod(cognitionV4MethodVersion);
   if (!method) throw new Error('cognition@4 retention method is not registered');
+  const extraTristate = validateExtraGateCount(options?.hardGates?.tristateMislabelCount, 'tristateMislabelCount');
+  const extraAssisted = validateExtraGateCount(options?.hardGates?.assistedContaminationCount, 'assistedContaminationCount');
+  const extraF37 = validateExtraGateCount(options?.hardGates?.f37DriftCount, 'f37DriftCount');
   const mislabeled = new Set<string>();
   let assistedContaminationCount = 0;
   let f37DriftCount = 0;
-  let f37Audited = false;
   const auditedDerive = async (slice: ReturnType<typeof retentionSlice>, version: string) => {
     const result = await derive(slice, version);
     const check = assertCognitionV4TristateInvariant(result);
@@ -133,26 +143,23 @@ export async function runShadowCognitionV4Comparison(
         assistedContaminationCount += 1;
       }
     }
-    if (!f37Audited && result.state === 'known') {
-      f37Audited = true;
-      const firstObserved = result.beliefs_v2.find(b => b.state === 'observed');
-      const probeSlice = {
-        ...slice,
-        candidate_pool: [
-          ...slice.candidate_pool,
-          {
-            ref: '__f37_audit_unanswered__',
-            concept_ids: firstObserved ? [firstObserved.kc_id] : ['__f37_audit_kc__'],
-            item_novelty: 'transfer' as const,
-            est_min: 3,
-          },
-        ],
-      };
-      const probeResult = await derive(probeSlice, version);
-      if (JSON.stringify(probeResult.beliefs_v2) !== JSON.stringify(result.beliefs_v2) ||
-          JSON.stringify(probeResult.state_vector) !== JSON.stringify(result.state_vector)) {
-        f37DriftCount += 1;
-      }
+    const firstObserved = result.beliefs_v2.find(b => b.state === 'observed');
+    const probeSlice = {
+      ...slice,
+      candidate_pool: [
+        ...slice.candidate_pool,
+        {
+          ref: '__f37_audit_unanswered__',
+          concept_ids: firstObserved ? [firstObserved.kc_id] : ['__f37_audit_kc__'],
+          item_novelty: 'transfer' as const,
+          est_min: 3,
+        },
+      ],
+    };
+    const probeResult = await derive(probeSlice, version);
+    if (JSON.stringify(probeResult.beliefs_v2) !== JSON.stringify(result.beliefs_v2) ||
+        JSON.stringify(probeResult.state_vector) !== JSON.stringify(result.state_vector)) {
+      f37DriftCount += 1;
     }
     return result;
   };
@@ -163,9 +170,9 @@ export async function runShadowCognitionV4Comparison(
     requireHardGates: true,
   };
   const hardGates: ShadowHardGates = {
-    tristateMislabelCount: (options?.hardGates?.tristateMislabelCount ?? 0) + mislabeled.size,
-    assistedContaminationCount: (options?.hardGates?.assistedContaminationCount ?? 0) + assistedContaminationCount,
-    f37DriftCount: (options?.hardGates?.f37DriftCount ?? 0) + f37DriftCount,
+    tristateMislabelCount: extraTristate + mislabeled.size,
+    assistedContaminationCount: extraAssisted + assistedContaminationCount,
+    f37DriftCount: extraF37 + f37DriftCount,
   };
   const pk = evaluateShadowCalibrationPk(replay, thresholds, hardGates);
   return { replay, pk, tristateMislabeledKcIds: [...mislabeled].sort() };

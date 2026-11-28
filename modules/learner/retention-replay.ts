@@ -12,7 +12,7 @@ type ReplayCase = {
   exposure: RetentionObservation['exposure']['kind'] | null;
   observed: RetentionObservation['result'] | null;
   recorded: { method: RetentionForecast['method']; estimate: RetentionEstimate; status: ReconciliationStatus };
-  shadow: { estimate: RetentionEstimate; status: ReconciliationStatus };
+  shadow: { method?: RetentionForecast['method']; estimate: RetentionEstimate; status: ReconciliationStatus };
   baseline: Score;
 };
 
@@ -165,9 +165,20 @@ export function summarizeRetentionReplay(cases: readonly ReplayCase[]) {
     baseline: summarize(rows, 'baseline'),
   });
   const paired = { ...summarizeSet(pairedCases), baselineCommon: summarizeSet(commonCases) };
+  const shadowMethods = [...new Map(
+    cases
+      .map(row => row.shadow.method)
+      .filter((m): m is RetentionForecast['method'] => m !== undefined)
+      .map(m => [`${m.id}@${m.version}`, m] as const),
+  ).values()];
+  const shadowMethod = shadowMethods.length === 1
+    ? `${shadowMethods[0]!.id}@${shadowMethods[0]!.version}`
+    : undefined;
   return {
     state: cases.length === 0 ? 'empty' as const : recorded.eligible === 0 ? 'awaiting-independent' as const : 'ready' as const,
     forecasts: cases.length,
+    ...(shadowMethod !== undefined ? { shadowMethod } : {}),
+    ...(shadowMethods.length > 0 ? { shadowMethods } : {}),
     observations: {
       independent: cases.filter(row => row.exposure === 'independent').length,
       exposed: cases.filter(row => row.exposure === 'exposed').length,

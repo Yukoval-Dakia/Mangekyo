@@ -258,6 +258,10 @@ export function retentionSlice(input: RetentionInput, methodVersion = defaultRet
         evaluator: { id: 'retention-local-bucket', version: '1' },
       };
       if (linkedKcs !== null) {
+        // cognition@4 iron rule: when an event already carries explicit criterion
+        // kc_links (including zero-weight or cyclic multi-KC criteria), never append
+        // a weight-1 local fallback criterion that would promote it to observed.
+        if (methodVersion === 'cognition@4') return event;
         const existingCriteria = (event as { readonly criteria?: readonly Record<string, unknown>[] }).criteria ?? [];
         return { ...event, concept_ids: nextConcepts, criteria: [...existingCriteria, localCriterion] };
       }
