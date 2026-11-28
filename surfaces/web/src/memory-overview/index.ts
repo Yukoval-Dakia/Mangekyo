@@ -5,6 +5,8 @@ export { WeaknessSummaryCard } from './WeaknessSummaryCard';
 export { MasteryIllusionCard, type MasteryIllusionCardProps } from './MasteryIllusionCard';
 export { MetacognitiveHabitsCard, type MetacognitiveHabitsCardProps } from './MetacognitiveHabitsCard';
 export { CalibrationCard } from './CalibrationCard';
+export { ShadowCalibrationPkCard } from './ShadowCalibrationPkCard';
+export { ResearchInsightsCard } from './ResearchInsightsCard';
 export { MemoryItemCard } from './MemoryItemCard';
 export {
   fetchMemoryOverview,

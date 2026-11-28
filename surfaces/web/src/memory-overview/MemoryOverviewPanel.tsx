@@ -10,6 +10,8 @@ import { CalibrationCard } from './CalibrationCard';
 import { MasteryIllusionCard } from './MasteryIllusionCard';
 import { MemoryItemCard } from './MemoryItemCard';
 import { MetacognitiveHabitsCard } from './MetacognitiveHabitsCard';
+import { ResearchInsightsCard } from './ResearchInsightsCard';
+import { ShadowCalibrationPkCard } from './ShadowCalibrationPkCard';
 import { WeaknessSummaryCard } from './WeaknessSummaryCard';
 
 const categoryCards: { key: MemoryCategoryKey; title: string; copy: string }[] = [
@@ -201,6 +203,8 @@ export function MemoryOverviewPanel({
           </div>
 
           <CalibrationCard calibration={state.data.calibration} />
+          <ShadowCalibrationPkCard />
+          <ResearchInsightsCard onNavigate={onNavigate} />
         </>
       )}
     </section>
