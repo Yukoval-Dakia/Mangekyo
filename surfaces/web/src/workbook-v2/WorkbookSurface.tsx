@@ -815,6 +815,8 @@ export function WorkbookSurface({
             <>
               <AdversarialPracticeCard
                 key={`adv:${submittedAttempt.id}:${current.id}`}
+                paperId={paperId}
+                itemId={current.id}
                 attemptId={submittedAttempt.id}
                 questionId={currentDualBacktrace?.target?.questionId}
                 conceptId={currentDualBacktrace?.target?.conceptIds?.[0]}
