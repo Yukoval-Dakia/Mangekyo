@@ -340,16 +340,37 @@ export type DualBacktraceEvidence<Help extends DualBacktraceHelpExposure = DualB
   readonly provenance: 'learner_evidence';
 };
 
+export type DualBacktraceMistakeStrength = 'same_cause' | 'similar_clue';
+
 export type DualBacktraceSimilarMistake = {
   readonly evidence: DualBacktraceEvidence<DualBacktraceHelpExposure>;
   readonly inference: {
     readonly errorStage: string | null;
     readonly mechanismSummary: string;
     readonly matchBasis: readonly DualBacktraceMistakeMatchBasis[];
+    readonly matchStrength?: DualBacktraceMistakeStrength;
     readonly crossChapter: boolean;
     readonly provenance: 'system_inference';
   };
 };
+
+export type NearMissVerifyResult =
+  | {
+      readonly source: 'variant_pool';
+      readonly questionId: string;
+      readonly paperId: string;
+      readonly paperHref: string;
+      readonly errorStage?: string;
+    }
+  | {
+      readonly source: 'pool_empty';
+      readonly errorStage?: string;
+      readonly fallback: {
+        readonly action: 'author_mistake_variant';
+        readonly sourceQuestionId?: string;
+        readonly scheduledFollowupHours: number;
+      };
+    };
 
 export type DualBacktraceIndependentSuccess = {
   readonly evidence: DualBacktraceEvidence<DualBacktraceIndependentHelpExposure>;

@@ -1,10 +1,11 @@
 // workbook-v2 API 适配层。JSON 走顶层 api()；附件为 multipart，单独 fetch（surfaces 不受 runtime 禁限）。
-import { api, ApiError, requestId } from '../api.ts';
+import { api, ApiError, deletedSubmission, requestId, submissionId } from '../api.ts';
 import type {
   AttachmentReceipt,
   AttachmentScope,
   DualBacktraceResult,
   L0Source,
+  NearMissVerifyResult,
   OwnWordsConceptWitness,
   OwnWordsOpening,
   PreSubmitPitfall,
@@ -18,7 +19,7 @@ import type {
   WorkbookV2Detail,
 } from './types.ts';
 
-export { requestId, ApiError };
+export { requestId, submissionId, deletedSubmission, ApiError };
 export { authorIqdbQuestions, describeAuthoringError, describeAuthoringOrigin } from '../api.ts';
 export type { AuthorQuestionsInput, AuthorQuestionsResponse, AuthoredQuestionSummary } from '../api.ts';
 
@@ -197,11 +198,22 @@ export function loadTakeawayReview(paperId: string, attemptId: string, itemId: s
   );
 }
 
-// ---------- Wave Feature-4 · 错题双通道回溯 ----------
+// ---------- Wave Feature-4 · 错题双通道回溯 & Wave C-1 无剧透微变式核验 ----------
 export function loadDualBacktrace(paperId: string, questionId: string, signal?: AbortSignal) {
   return api<DualBacktraceResult>(
     `/papers/${enc(paperId)}/items/${enc(questionId)}/backtrace`,
     { ...(signal ? { signal } : {}), cache: 'no-store' },
+  );
+}
+
+export function triggerNearMissVerify(
+  paperId: string,
+  itemId: string,
+  body: { requestId: string },
+) {
+  return api<NearMissVerifyResult>(
+    `/papers/${enc(paperId)}/items/${enc(itemId)}/near-miss-verify`,
+    { method: 'POST', body },
   );
 }
 

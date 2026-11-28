@@ -23,6 +23,7 @@ import { assignSelectionEventNovelty, buildSelectionEvidenceSlice, buildUnifiedE
   type QuestionSelectionPlan, type SelectionQuestionMeta } from '../../modules/learner/question-selection.ts';
 import type { FlowGraphSnapshot } from '../../modules/learner/record-flow.ts';
 import { findUnexposedVariantInPool, type VariantPoolEdge } from '../../modules/content/variant-pool.ts';
+import { resolveKnowledgeEntity, type EntityEmbedding, type ResolvableEntityInput } from '../../modules/content/entity-resolver.ts';
 import { foldArchetypeClusters } from '../../modules/content/archetype-folding.ts';
 import { foldingInputsFromSnapshots } from '../../modules/content/archetype-folding-input.ts';
 import { buildConceptAuthoringContext } from '../../modules/learner/authoring-context.ts';
@@ -138,6 +139,67 @@ async function listQuestions(tx: ReadTransaction, { teachingOnly = false }: { te
   }
   return questions;
 }
+function resolveProposalConceptIds(
+  snap: FlowGraphSnapshot,
+  input: { readonly need: string; readonly coverage: readonly string[]; readonly conceptIds?: readonly string[] },
+): readonly string[] {
+  const concepts: ResolvableEntityInput[] = [];
+  for (const [id, fact] of snap.factsById) {
+    if (!fact.data || typeof fact.data !== 'object') continue;
+    const d = fact.data as Record<string, unknown>;
+    const isConceptFact =
+      fact.type === 'knowledge.concept' ||
+      ((fact.type === assetType || fact.type === 'activity.workspaceEntry') && d.kind === 'concept');
+    if (!isConceptFact) continue;
+    const title = [d.title, d.canonicalName, d.canonical_name, d.name]
+      .find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim() ?? '';
+    if (!title) continue;
+    const aliases = Array.isArray(d.aliases) ? d.aliases.filter((a): a is string => typeof a === 'string') : [];
+    const embedding = d.embedding && typeof d.embedding === 'object' ? (d.embedding as EntityEmbedding) : undefined;
+    const rawMerged = typeof d.merged_into === 'string' ? d.merged_into : typeof d.mergedInto === 'string' ? d.mergedInto : undefined;
+    const mergedInto = rawMerged ? factId(rawMerged) : undefined;
+    concepts.push({ id: factId(id), kind: 'concept', canonicalName: title, aliases, ...(embedding ? { embedding } : {}), ...(mergedInto ? { merged_into: mergedInto } : {}) });
+  }
+  const merged = new Set<string>();
+  const parentById = new Map<string, string>();
+  for (const c of concepts) if (c.merged_into) parentById.set(c.id, c.merged_into);
+  const rootOf = (id: string): string => {
+    let cur = id;
+    const seen = new Set<string>([cur]);
+    while (parentById.has(cur)) {
+      const next = parentById.get(cur)!;
+      if (seen.has(next)) break;
+      seen.add(next);
+      cur = next;
+    }
+    return cur;
+  };
+  const membersByRoot = new Map<string, Set<string>>();
+  for (const c of concepts) {
+    const root = rootOf(c.id);
+    const group = membersByRoot.get(root) ?? new Set<string>([root]);
+    group.add(c.id);
+    membersByRoot.set(root, group);
+  }
+  const addWithMerged = (id: string) => {
+    merged.add(id);
+    for (const member of membersByRoot.get(rootOf(id)) ?? []) merged.add(member);
+  };
+  for (const explicitId of input.conceptIds ?? []) addWithMerged(explicitId);
+  if (!concepts.length) return [...merged];
+  const needFull = input.need.trim();
+  const needParts = needFull.split(/[\s,，、;；/]+/).filter(t => t.length >= 2);
+  const queries = [...new Set([...input.coverage, ...(needFull.length >= 2 ? [needFull] : []), ...needParts])].slice(0, 24);
+  for (const query of queries) {
+    const res = resolveKnowledgeEntity({ kind: 'concept', name: query }, concepts);
+    if (res.targetId) addWithMerged(res.targetId);
+    else if (res.decision === 'needs_agent_disambiguation') {
+      for (const c of res.candidates) if (c.score >= 0.7) addWithMerged(c.entityId);
+    }
+  }
+  return [...merged];
+}
+
 export function openIqdb(db: Db, verificationConfigured: boolean, issueBank: IssueBank,
   content?: LoadedModule, hooks?: CommandHooks, activity?: LoadedModule, capture?: LoadedModule, authoring?: IqdbAuthoringDeps) {
   const host = studioHost(db), modules = [content, activity, capture].filter((m): m is LoadedModule => Boolean(m));
@@ -170,8 +232,14 @@ export function openIqdb(db: Db, verificationConfigured: boolean, issueBank: Iss
               if (draft.id === question.id && draft.expectedRev === question.rev) metas.set(question.id, draft.append_metadata ?? {});
             }
           }
-          const candidates = recallSelectionCandidates(input, { snap: authorizedSnap, questions, questionMetas: metas });
-          const exposureLocks = buildUnifiedExposureLocks({ snap: authorizedSnap, exposedQuestionIds: await loadExposedQuestionIds(tx) });
+          const resolvedConceptIds = resolveProposalConceptIds(authorizedSnap, input);
+          const selectionRequest = resolvedConceptIds.length ? { ...input, conceptIds: resolvedConceptIds } : input;
+          const candidates = recallSelectionCandidates(selectionRequest, { snap: authorizedSnap, questions, questionMetas: metas });
+          const exposureLocks = buildUnifiedExposureLocks({
+            snap: authorizedSnap,
+            exposedQuestionIds: await loadExposedQuestionIds(tx),
+            ...(input.excludeQuestionIds?.length ? { sources: { explicitExclude: input.excludeQuestionIds } } : {}),
+          });
           const links = []; for (const l of conceptLinksFromSnap(authorizedSnap, authQ)) if (authorizedSnap.factsById.get(l.questionId)?.type !== assetType || await authRev(l.questionId, l.questionRev)) links.push(l);
           const attemptRows = await readConceptAttemptEvidence(tx, read, links, unavail), vettedAttempts = [];
           for (const row of attemptRows.attempts) {
@@ -181,7 +249,7 @@ export function openIqdb(db: Db, verificationConfigured: boolean, issueBank: Iss
           const evidenceRows = selectionEvidenceRows(vettedAttempts, authorizedSnap);
           const slice = buildSelectionEvidenceSlice({ clockWatermark: watermark, asOfAt: new Date().toISOString(), exposureLocks,
             events: evidenceRows.events, omissions: evidenceRows.omissions, candidates, snap: authorizedSnap, budgetMin: input.durationMinutes });
-          return { snap: authorizedSnap, candidates, exposureLocks, slice: slice.slice, keywordRefs: selectBankQuestions(input, questions), questions };
+          return { snap: authorizedSnap, candidates, exposureLocks, slice: slice.slice, keywordRefs: selectBankQuestions(input, questions), questions, selectionRequest };
         });
         const hasReceipt = await host.snapshot(tx => listCompletedEffects(tx, { ownerKind: 'session', ownerId: proposalId, label: proposalLabel }))
           .then(({ rows }) => rows.length > 0);
@@ -192,7 +260,7 @@ export function openIqdb(db: Db, verificationConfigured: boolean, issueBank: Iss
             : derived.outcome.kind === 'unknown' ? { kind: 'unavailable', reason: derived.outcome.reason }
             : derived.outcome.value as Parameters<typeof finalizeQuestionSelection>[0]['infoGain'];
         }
-        const livePlan = finalizeQuestionSelection({ request: input, candidates: prepared.candidates,
+        const livePlan = finalizeQuestionSelection({ request: prepared.selectionRequest, candidates: prepared.candidates,
           exposureLocks: prepared.exposureLocks, infoGain, snap: prepared.snap });
         const mapped = new Set(prepared.candidates.filter(candidate => candidate.conceptIds.length).map(candidate => candidate.id)),
           exposed = new Set(prepared.exposureLocks.lockIds), engineIds = new Set(livePlan.selected.map(item => item.id));
