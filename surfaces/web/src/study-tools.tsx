@@ -6,6 +6,7 @@ import { RecallCards, type RecallTransport } from './recall-cards';
 import { ReadState, useResource } from './workspace';
 
 export { AdversarialPracticeCard, requestMasteryBridge, requestSpotTheFlaw } from './adversarial-practice';
+export { SensoryAnchorLab, type SensoryAnchorLabProps } from './sensory-anchor-lab';
 
 type Kit = NonNullable<Turn['recall']>;
 type Discuss = (question: string, answer: string) => void;

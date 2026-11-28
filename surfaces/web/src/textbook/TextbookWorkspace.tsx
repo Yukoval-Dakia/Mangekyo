@@ -11,6 +11,7 @@ import {
   type Transport,
 } from './contract.ts';
 import { TextbookPulse } from './TextbookPulse';
+import { ExamMinefieldPanel } from './ExamMinefieldPanel.tsx';
 import { BlockTree, BodyView, Fields, blockNames, newBodies } from './blocks.tsx';
 import './textbook.css';
 import { useEditor } from './useEditor.ts';
@@ -97,6 +98,7 @@ function Editor({ address, transport, draftScope, slots, chapters }: Props & { a
   } = useEditor(address, transport, draftScope);
   const { id } = address;
   const [filter, filterBy] = useState('');
+  const [minefieldMode, setMinefieldMode] = useState(false);
   const container = useRef<HTMLElement>(null);
   const form = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -148,6 +150,13 @@ function Editor({ address, transport, draftScope, slots, chapters }: Props & { a
       {page && (
         <div className="tb-tools">
           {slots?.practice?.(page)}
+          <button
+            type="button"
+            aria-pressed={minefieldMode}
+            onClick={() => setMinefieldMode((v) => !v)}
+          >
+            {minefieldMode ? '退出 5 秒雷区视图' : '考前 5 秒雷区视图'}
+          </button>
           {editable && (
             <details>
               <summary className="tb-primary">＋ 添加块</summary>
@@ -308,9 +317,15 @@ function Editor({ address, transport, draftScope, slots, chapters }: Props & { a
       {address.block && page && !page.blocks.some((b) => b.id === address.block) && (
         <p>此版本中找不到指定块。</p>
       )}
-      {ready && !pinned && page?.pulse
-        ? <TextbookPulse key={JSON.stringify([page.id, page.rev, page.accessEpoch])} {...page.pulse}>{blocks}</TextbookPulse>
-        : blocks}
+      {minefieldMode && page ? (
+        <ExamMinefieldPanel page={page} />
+      ) : ready && !pinned && page?.pulse ? (
+        <TextbookPulse key={JSON.stringify([page.id, page.rev, page.accessEpoch])} {...page.pulse}>
+          {blocks}
+        </TextbookPulse>
+      ) : (
+        blocks
+      )}
       {page && slots?.review?.(page)}
       {lastReceipt && (
         <details className="tb-receipt">
