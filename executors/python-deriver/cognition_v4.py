@@ -224,12 +224,17 @@ def _extract_fact_ref(event):
     return {"id": base, "rev": event["rev"]}
 
 
-def _eval_criterion_idx(theta, links, a, b, g, s, is_comp):
-    """Fast integer-indexed evaluation -> (p, dp_list, dq_list)."""
+def _eval_criterion_idx(theta, links, a, b, g, s, is_comp, ext_term=0.0):
+    """Fast integer-indexed evaluation -> (p, dq_list, dp_list).
+
+    `ext_term` holds the exact fixed contribution of out-of-block KCs when a
+    large connected component is partitioned into bounded blocks: linear logit
+    sum for compensatory criteria, or log-probability sum for Soft-AND.
+    """
     one_m_gs = 1.0 - g - s
     m = len(links)
     if is_comp:
-        z = 0.0
+        z = ext_term
         for idx, w, off in links:
             z += w * a * (theta[idx] + off - b)
         q = _sigmoid(z)
@@ -237,7 +242,7 @@ def _eval_criterion_idx(theta, links, a, b, g, s, is_comp):
         dq = [common * w for _, w, _ in links]
     else:
         q_kcs = [0.0] * m
-        log_q = 0.0
+        log_q = ext_term
         for i in range(m):
             idx, w, off = links[i]
             q_c = _sigmoid(a * (theta[idx] + off - b))
@@ -406,7 +411,7 @@ def _extract_observations(slice_data, now_days, default_irt, ts_cache):
     anomalies_by_stage = defaultdict(set)
     axis_events_seen = defaultdict(list)
     all_event_kcs = set()
-    seen_identities = set()
+    seen_identities = {}
 
     for event in slice_data["events"]:
         at_days = _ts_to_days(event["occurred_at"], ts_cache)
@@ -497,9 +502,13 @@ def _extract_observations(slice_data, now_days, default_irt, ts_cache):
                     for kc, _ in norm_links:
                         high_conf_errors_by_kc[kc].add(ev_ref)
                 identity = (source_key, cid, norm_links, help_level)
+                sig = (at_days, y, float(score_norm) if score_norm is not None else None,
+                       outcome, novelty, axes, error_stage, item_model, interaction)
                 if identity in seen_identities:
+                    if seen_identities[identity] != sig:
+                        raise ValueError("conflicting observations of one source in one dimension")
                     continue
-                seen_identities.add(identity)
+                seen_identities[identity] = sig
                 item_key = item_id if isinstance(item_id, str) and item_id else f"crit:{cid}"
                 obs = {
                     "at_days": at_days,
@@ -548,9 +557,13 @@ def _extract_observations(slice_data, now_days, default_irt, ts_cache):
         if len(concepts) == 1 and event.get("attribution_status") != "unknown":
             kc = concepts[0]
             identity = (source_key, "single_kc_fallback", ((kc, 1.0),), help_level)
+            sig = (at_days, y, float(score_norm) if score_norm is not None else None,
+                   outcome, novelty, axes, error_stage, item_model, "conjunctive")
             if identity in seen_identities:
+                if seen_identities[identity] != sig:
+                    raise ValueError("conflicting observations of one source in one dimension")
                 continue
-            seen_identities.add(identity)
+            seen_identities[identity] = sig
             item_key = item_id if isinstance(item_id, str) and item_id else f"kc:{kc}:{novelty}"
             obs = {
                 "at_days": at_days,
@@ -1054,122 +1067,171 @@ def _solve_joint_map(active_kcs, active_obs, prior_mean, prior_var):
             continue
 
         sub_blocks = [comp[i:i + MAX_JOINT_BLOCK] for i in range(0, len(comp), MAX_JOINT_BLOCK)]
-        if len(sub_blocks) > 1:
+        multi_block = len(sub_blocks) > 1
+        if multi_block:
             truncated_blocks.update(comp)
-        for block in sub_blocks:
-            block_set = set(block)
-            n = len(block)
-            idx_of = {kc: i for i, kc in enumerate(block)}
-            mu_b = [prior_mean[kc] for kc in block]
-            inv_v_b = [1.0 / prior_var[kc] for kc in block]
-            obs_indices = sorted({oid for kc in block for oid in kc_to_obs[kc]})
-            block_obs = []
-            for oid in obs_indices:
-                obs = active_obs[oid]
-                kept = [(kc, w) for kc, w in obs["kc_links"] if kc in block_set]
-                if kept:
-                    w_sum = fsum(w for _, w in kept)
+        comp_theta = {kc: prior_mean[kc] for kc in comp}
+        sweeps = 3 if multi_block else 1
+        for sweep_idx in range(sweeps):
+            prev_theta = dict(comp_theta)
+            next_comp_theta = {}
+            for block in sub_blocks:
+                block_set = set(block)
+                n = len(block)
+                idx_of = {kc: i for i, kc in enumerate(block)}
+                mu_b = [prior_mean[kc] for kc in block]
+                inv_v_b = [1.0 / prior_var[kc] for kc in block]
+                obs_indices = sorted({oid for kc in block for oid in kc_to_obs[kc]})
+                block_obs = []
+                for oid in obs_indices:
+                    obs = active_obs[oid]
                     offsets = obs["offsets"]
-                    links_idx = tuple((idx_of[kc], w / w_sum, offsets.get(kc, 0.0)) for kc, w in kept)
                     a, b, g, s = obs["eff_model"]
-                    block_obs.append((obs["y"], obs["phi"], a, b, g, s, obs["is_comp"], links_idx))
+                    is_comp = obs["is_comp"]
+                    in_links = []
+                    ext_term = 0.0
+                    for kc, w in obs["kc_links"]:
+                        off = offsets.get(kc, 0.0)
+                        if kc in block_set:
+                            in_links.append((idx_of[kc], w, off))
+                        elif is_comp:
+                            ext_term += w * a * (prev_theta[kc] + off - b)
+                        else:
+                            q_ext = _sigmoid(a * (prev_theta[kc] + off - b))
+                            ext_term += w * log(q_ext if q_ext > EPS else EPS)
+                    if in_links:
+                        block_obs.append((obs["y"], obs["phi"], a, b, g, s, is_comp, tuple(in_links), ext_term))
 
-            theta = list(mu_b)
+                theta = [prev_theta[kc] for kc in block]
 
-            def log_posterior(th_vec):
-                lp = 0.0
-                for i in range(n):
-                    diff = th_vec[i] - mu_b[i]
-                    lp -= 0.5 * diff * diff * inv_v_b[i]
-                for y, phi, a, b, g, s, is_comp, links_idx in block_obs:
-                    p, _, _ = _eval_criterion_idx(th_vec, links_idx, a, b, g, s, is_comp)
-                    lp += phi * (y * log(p) + (1.0 - y) * log(1.0 - p))
-                return lp
+                def log_posterior(th_vec):
+                    lp = 0.0
+                    for i in range(n):
+                        diff = th_vec[i] - mu_b[i]
+                        lp -= 0.5 * diff * diff * inv_v_b[i]
+                    for y, phi, a, b, g, s, is_comp, links_idx, ext_term in block_obs:
+                        p, _, _ = _eval_criterion_idx(th_vec, links_idx, a, b, g, s, is_comp, ext_term)
+                        lp += phi * (y * log(p) + (1.0 - y) * log(1.0 - p))
+                    return lp
 
-            for _ in range(10):
-                grad = [-(theta[i] - mu_b[i]) * inv_v_b[i] for i in range(n)]
-                hess = [[0.0] * n for _ in range(n)]
-                for i in range(n):
-                    hess[i][i] = inv_v_b[i]
-                for y, phi, a, b, g, s, is_comp, links_idx in block_obs:
-                    p, _, dp = _eval_criterion_idx(theta, links_idx, a, b, g, s, is_comp)
-                    inv_var = phi / (p * (1.0 - p))
-                    resid = (y - p) * inv_var
-                    m = len(links_idx)
-                    for i_pos in range(m):
-                        idx_i = links_idx[i_pos][0]
-                        dpi = dp[i_pos]
-                        grad[idx_i] += resid * dpi
-                        row_h = hess[idx_i]
-                        gn_dpi = inv_var * dpi
-                        for j_pos in range(m):
-                            row_h[links_idx[j_pos][0]] += gn_dpi * dp[j_pos]
-                step = _cholesky_solve(hess, grad)
-                max_step = max((abs(v) for v in step), default=0.0)
-                if max_step < 1e-5:
-                    break
-                cur_lp = log_posterior(theta)
-                scale = 1.5 / max_step if max_step > 1.5 else 1.0
-                accepted = False
-                for _ in range(8):
-                    cand = [_clamp(theta[i] + scale * step[i], -6.0, 6.0) for i in range(n)]
-                    if log_posterior(cand) >= cur_lp - 1e-9:
-                        theta = cand
-                        accepted = True
+                for _ in range(10):
+                    grad = [-(theta[i] - mu_b[i]) * inv_v_b[i] for i in range(n)]
+                    hess = [[0.0] * n for _ in range(n)]
+                    for i in range(n):
+                        hess[i][i] = inv_v_b[i]
+                    for y, phi, a, b, g, s, is_comp, links_idx, ext_term in block_obs:
+                        p, _, dp = _eval_criterion_idx(theta, links_idx, a, b, g, s, is_comp, ext_term)
+                        inv_var = phi / (p * (1.0 - p))
+                        resid = (y - p) * inv_var
+                        m = len(links_idx)
+                        for i_pos in range(m):
+                            idx_i = links_idx[i_pos][0]
+                            dpi = dp[i_pos]
+                            grad[idx_i] += resid * dpi
+                            row_h = hess[idx_i]
+                            gn_dpi = inv_var * dpi
+                            for j_pos in range(m):
+                                row_h[links_idx[j_pos][0]] += gn_dpi * dp[j_pos]
+                    step = _cholesky_solve(hess, grad)
+                    max_step = max((abs(v) for v in step), default=0.0)
+                    if max_step < 1e-5:
                         break
-                    scale *= 0.5
-                if not accepted:
-                    break
+                    cur_lp = log_posterior(theta)
+                    scale = 1.5 / max_step if max_step > 1.5 else 1.0
+                    accepted = False
+                    for _ in range(8):
+                        cand = [_clamp(theta[i] + scale * step[i], -6.0, 6.0) for i in range(n)]
+                        if log_posterior(cand) >= cur_lp - 1e-9:
+                            theta = cand
+                            accepted = True
+                            break
+                        scale *= 0.5
+                    if not accepted:
+                        break
 
-            hess = [[0.0] * n for _ in range(n)]
-            for i in range(n):
-                hess[i][i] = inv_v_b[i]
-            for _, phi, a, b, g, s, is_comp, links_idx in block_obs:
-                p, _, dp = _eval_criterion_idx(theta, links_idx, a, b, g, s, is_comp)
-                inv_var = phi / (p * (1.0 - p))
-                m = len(links_idx)
-                for i_pos in range(m):
-                    idx_i = links_idx[i_pos][0]
-                    row_h = hess[idx_i]
-                    gn_dpi = inv_var * dp[i_pos]
-                    for j_pos in range(m):
-                        row_h[links_idx[j_pos][0]] += gn_dpi * dp[j_pos]
-            cov = _invert_spd(hess)
-            for i, kc in enumerate(block):
-                theta_hat[kc] = theta[i]
-                var_hat[kc] = cov[i][i] if cov[i][i] > 1e-4 else 1e-4
-            cov_blocks[tuple(block)] = cov
+                for i, kc in enumerate(block):
+                    next_comp_theta[kc] = theta[i]
+
+                if sweep_idx == sweeps - 1:
+                    hess = [[0.0] * n for _ in range(n)]
+                    for i in range(n):
+                        hess[i][i] = inv_v_b[i]
+                    for _, phi, a, b, g, s, is_comp, links_idx, ext_term in block_obs:
+                        p, _, dp = _eval_criterion_idx(theta, links_idx, a, b, g, s, is_comp, ext_term)
+                        inv_var = phi / (p * (1.0 - p))
+                        m = len(links_idx)
+                        for i_pos in range(m):
+                            idx_i = links_idx[i_pos][0]
+                            row_h = hess[idx_i]
+                            gn_dpi = inv_var * dp[i_pos]
+                            for j_pos in range(m):
+                                row_h[links_idx[j_pos][0]] += gn_dpi * dp[j_pos]
+                    cov = _invert_spd(hess)
+                    for i, kc in enumerate(block):
+                        theta_hat[kc] = theta[i]
+                        var_hat[kc] = cov[i][i] if cov[i][i] > 1e-4 else 1e-4
+                    cov_blocks[tuple(block)] = cov
+            comp_theta = next_comp_theta
 
     return theta_hat, var_hat, cov_blocks, truncated_blocks
 
 
-def _solve_axis_offset(base_theta, axis_obs):
+def _solve_axis_offset(target_kc, theta_hat, axis_obs):
+    """1D damped Newton for cross-axis offset delta using exact joint criterion likelihood."""
     prior_prec = 1.0 / (TAU_AXIS * TAU_AXIS)
+    base_theta = theta_hat[target_kc]
+    packed = []
+    for obs in axis_obs:
+        a, b, g, s = obs["eff_model"]
+        is_comp = obs["is_comp"]
+        offsets = obs["offsets"]
+        w_target = 0.0
+        ext_term = 0.0
+        for kc, w in obs["kc_links"]:
+            off = offsets.get(kc, 0.0)
+            if kc == target_kc:
+                w_target += w
+            elif is_comp:
+                ext_term += w * a * (theta_hat[kc] + off - b)
+            else:
+                q_ext = _sigmoid(a * (theta_hat[kc] + off - b))
+                ext_term += w * log(q_ext if q_ext > EPS else EPS)
+        if w_target > 0.0:
+            packed.append((obs["y"], obs["phi"], a, b, g, s, is_comp, w_target, obs["axis_offset"], ext_term))
+
     delta = 0.0
     for _ in range(8):
         grad = -prior_prec * delta
         hess = prior_prec
-        for obs in axis_obs:
-            a, b, g, s = obs["eff_model"]
-            q = _sigmoid(a * (base_theta + delta + obs["axis_offset"] - b))
+        for y, phi, a, b, g, s, is_comp, w_t, off_t, ext_term in packed:
             one_m_gs = 1.0 - g - s
+            if is_comp:
+                q = _sigmoid(ext_term + w_t * a * (base_theta + delta + off_t - b))
+                dp = one_m_gs * q * (1.0 - q) * w_t * a
+            else:
+                q_t = _sigmoid(a * (base_theta + delta + off_t - b))
+                q = exp(ext_term + w_t * log(q_t if q_t > EPS else EPS))
+                dp = one_m_gs * q * w_t * a * (1.0 - q_t)
             p = _clamp(g + one_m_gs * q, EPS, 1.0 - EPS)
-            dp = one_m_gs * a * q * (1.0 - q)
-            inv_var = obs["phi"] / (p * (1.0 - p))
-            grad += (obs["y"] - p) * inv_var * dp
+            inv_var = phi / (p * (1.0 - p))
+            grad += (y - p) * inv_var * dp
             hess += inv_var * dp * dp
         step = grad / (hess if hess > EPS else EPS)
         delta = _clamp(delta + _clamp(step, -1.0, 1.0), -2.5, 2.5)
         if abs(step) < 1e-5:
             break
     hess = prior_prec
-    for obs in axis_obs:
-        a, b, g, s = obs["eff_model"]
-        q = _sigmoid(a * (base_theta + delta + obs["axis_offset"] - b))
+    for _, phi, a, b, g, s, is_comp, w_t, off_t, ext_term in packed:
         one_m_gs = 1.0 - g - s
+        if is_comp:
+            q = _sigmoid(ext_term + w_t * a * (base_theta + delta + off_t - b))
+            dp = one_m_gs * q * (1.0 - q) * w_t * a
+        else:
+            q_t = _sigmoid(a * (base_theta + delta + off_t - b))
+            q = exp(ext_term + w_t * log(q_t if q_t > EPS else EPS))
+            dp = one_m_gs * q * w_t * a * (1.0 - q_t)
         p = _clamp(g + one_m_gs * q, EPS, 1.0 - EPS)
-        dp = one_m_gs * a * q * (1.0 - q)
-        hess += obs["phi"] * dp * dp / (p * (1.0 - p))
+        hess += phi * dp * dp / (p * (1.0 - p))
     return delta, 1.0 / (hess if hess > EPS else EPS)
 
 
@@ -1783,7 +1845,7 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
         prof = kli_profiles[kli_by_kc[kc]]
         kappa_eff = prof["kappa"] * exp_lk
         if kc_axis_counts[kc] > 1:
-            delta_axis, var_axis = _solve_axis_offset(info["theta"], axis_obs)
+            delta_axis, var_axis = _solve_axis_offset(kc, theta_hat, axis_obs)
             th_axis = _clamp(info["theta"] + delta_axis, -6.0, 6.0)
             std_axis = sqrt(info["var"] + var_axis * 0.25)
             r_c = info["r_curve"]
