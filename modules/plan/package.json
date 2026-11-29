@@ -30,7 +30,8 @@
     "./dual-source-corroboration": "./dual-source-corroboration.ts",
     "./facts/dual-source-corroboration": "./dual-source-corroboration.ts",
     "./predict-and-verify-contract": "./predict-and-verify-contract.ts",
-    "./facts/predict-and-verify-contract": "./predict-and-verify-contract.ts"
+    "./facts/predict-and-verify-contract": "./predict-and-verify-contract.ts",
+    "./micro-drill-host": "./micro-drill-host.ts"
   },
   "dependencies": {
     "@mangekyo/kernel": "workspace:*"

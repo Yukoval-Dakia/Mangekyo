@@ -1,3 +1,4 @@
+import { SUBJECT_RECIPE_PRESETS, type SubjectTrackRecipe } from './asymmetric-recipe.ts';
 import { filterMicroActivities, resolveCampaignState, type CampaignStateView, type MicroTimeBucket } from './campaign-and-micro.ts';
 import { buildLongBreakReentryPlan, type LongBreakReentryPlan } from './exam-pacing-and-reentry.ts';
 import type { GoalStatus } from './goal-values.ts';
@@ -35,10 +36,18 @@ export type TodayHostInput = {
 export type TodayHostView = {
   readonly campaignState: CampaignStateView;
   readonly reentryPlan: LongBreakReentryPlan;
+  readonly asymmetricRecipe: SubjectTrackRecipe;
   readonly today: string | undefined;
   readonly lockedActivityIds: readonly string[];
   readonly filter: { bucket?: MicroTimeBucket; inputMode: 'one_hand' | 'any' } | undefined;
 };
+
+function selectRecipePreset(goals: readonly { text: string | null }[]): SubjectTrackRecipe {
+  const joined = goals.map(g => g.text ?? '').join(' ');
+  if (/英语|语文|语言|外语|阅读|词汇|TOEIC|IELTS/i.test(joined)) return SUBJECT_RECIPE_PRESETS.language;
+  if (/化学|生物|实验|反应|沉淀/i.test(joined)) return SUBJECT_RECIPE_PRESETS.chemistry;
+  return SUBJECT_RECIPE_PRESETS.mathematics;
+}
 
 const HEAVY_KINDS = new Set(['exam', 'simulation', 'mock', 'timed', 'lesson', 'practice', 'drill']);
 
@@ -87,7 +96,7 @@ export function resolveTodayHostView(
     })),
     lockedActivityIds: settings.paused ? [] : lockedActivityIds,
   });
-  return { campaignState, reentryPlan, today, lockedActivityIds, filter };
+  return { campaignState, reentryPlan, asymmetricRecipe: selectRecipePreset(goals), today, lockedActivityIds, filter };
 }
 
 /** Apply the optional micro filter while strictly preserving protected (locked/in-progress/today-completed) items. */

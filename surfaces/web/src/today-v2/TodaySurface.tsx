@@ -14,6 +14,7 @@ import {
 import { navigateHref } from '../shared/safe-navigation';
 import { isRecord, readNumber, safeParseJson } from '../shared/safe-values';
 import { todayParams } from '../today-pack';
+import { MicroDrillWorkbench } from '../workbook-v2';
 import { ResearchHandoffPanel, type PanelHandoff, type PanelProposal } from './ResearchHandoffPanel';
 import { ResumeBreadcrumb } from './ResumeBreadcrumb';
 import { BreathDot, Dot, cleanHumanText, handleSpaNavigation, isTechnicalIdentifier, useToggle } from './shared';
@@ -755,6 +756,8 @@ export function TodaySurface({
           </ul>
         </section>
       )}
+
+      <MicroDrillWorkbench recipe={plan.asymmetricRecipe} />
 
       <TodayBudgetCard
         plan={plan}

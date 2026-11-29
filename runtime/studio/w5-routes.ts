@@ -6,8 +6,10 @@ import {
   classifyStudyMethodHostError, loadStudyMethodLibrary, saveStudyMethodTemplate, studyMethodTemplateOwnerId,
   undoStudyMethodTemplate,
 } from '../../modules/companion/study-method-host.ts';
+import { evaluateSensoryAnchor } from '../../modules/learner/sensory-anchor-evaluators.ts';
 import { listSatisfiedShadowComparisonKeys, readShadowCalibrationPkFromKeys } from '../../modules/learner/shadow-pk-host.ts';
 import { runExamPacingHostReview, type ExamPacingDeriver } from '../../modules/plan/exam-pacing-host.ts';
+import { evaluateMicroDrillSubmission, listMicroDrillCatalog, MicroDrillInputError } from '../../modules/plan/micro-drill-host.ts';
 import type { RoutePack } from './endpoint-kit.ts';
 import { studioHost, studioLearner, ulidExact } from './identity.ts';
 import { createNotionReader, notionReadScope, NotionReadUnconfirmed, type CheckNotionRead } from './notion.ts';
@@ -78,6 +80,17 @@ export function w5RoutePack(
         verify: gathered => readOnly((tx, check) => verifyExamPacingSlice(tx, pacingDeps(tx, check), gathered)),
         ...(deps.pythonHost === undefined ? {} : { derive: deps.pythonHost.derive }),
       });
+    });
+
+    kit.get('/api/activities/micro-drill/catalog', async () => listMicroDrillCatalog());
+
+    kit.post('/api/activities/micro-drill/evaluate', async raw => {
+      try {
+        return evaluateMicroDrillSubmission(raw, (spec, sub, mode) => evaluateSensoryAnchor(spec, sub as never, mode));
+      } catch (error) {
+        if (error instanceof MicroDrillInputError) throw new RequestError(error.status, error.message);
+        throw error;
+      }
     });
   };
 }
