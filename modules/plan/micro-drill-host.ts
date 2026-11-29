@@ -113,7 +113,7 @@ const BLIND_DIFF_TASKS = [
     duelId: 'drill-a8-sqrt-range',
     prompt: '求函数 y = x - 2√x 的最小值',
     leftDraft: {
-      draftId: 'd-past', origin: 'learner_past_mistake', daysAgo: 14, accessEpoch: '10', purpose: ['storage'],
+      draftId: 'd-canonical-flawed', origin: 'canonical_flawed', accessEpoch: '10', purpose: ['storage'],
       lines: ['设 t = √x（未写范围）', 'y = (t - 1)² - 1，令 t = 1 得 y = -1', '若改题为 y = x + 2√x 则仍取顶点 t = -1'],
     },
     rightDraft: {

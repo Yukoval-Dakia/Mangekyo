@@ -81,7 +81,7 @@ export function MicroDrillWorkbench({
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!open || catalog || loading) return;
+    if (!open || catalog) return;
     let alive = true;
     setLoading(true);
     setError('');
@@ -98,7 +98,7 @@ export function MicroDrillWorkbench({
     return () => {
       alive = false;
     };
-  }, [open, catalog, loading]);
+  }, [open, catalog]);
 
   const evaluate = <T,>(kind: DrillTab, taskId: string, payload: unknown) =>
     api<T>('/activities/micro-drill/evaluate', { method: 'POST', body: { kind, taskId, payload } });
