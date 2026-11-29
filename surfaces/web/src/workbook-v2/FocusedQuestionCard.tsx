@@ -267,15 +267,22 @@ function updateStructuredSlotAnswer(
   if (kind === 'numeric') {
     if (trimmed) {
       const num = Number(trimmed);
-      kept.push({
-        slotId,
-        path,
-        value: Number.isFinite(num)
-          ? { kind: 'numeric', value: num, unit: unit.trim() || null }
-          : { kind: 'text', value: rawText },
-      });
+      if (Number.isFinite(num)) {
+        kept.push({ slotId, path, value: { kind: 'numeric', value: num, unit: unit.trim() || null } });
+      }
     }
-  } else if (trimmed) {
+  } else if (kind === 'structured') {
+    if (trimmed) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (isRecord(parsed) || Array.isArray(parsed)) {
+          kept.push({ slotId, path, value: { kind: 'structured', value: parsed } });
+        }
+      } catch {
+        // 编辑中尚未闭合的 JSON 仅保留在本地草稿，不以错误类型写入答案。
+      }
+    }
+  } else if (kind === 'text' && trimmed) {
     kept.push({ slotId, path, value: { kind: 'text', value: rawText } });
   }
   return kept.length ? JSON.stringify(kept) : '';
@@ -470,6 +477,8 @@ export function FocusedQuestionCard({
     () => (isStructuredBank && !artifact ? parseStructuredBankAnswerRows(answer, true) ?? [] : []),
     [isStructuredBank, artifact, answer],
   );
+  const [slotDrafts, setSlotDrafts] = useState<Record<string, string>>({});
+  useEffect(() => { setSlotDrafts({}); }, [question.id]);
 
   const scratchKey = `wbv2-scratch:${paperId}:${question.id}`;
   const [scratch, setScratch] = useState(() => {
@@ -587,17 +596,27 @@ export function FocusedQuestionCard({
             <div className="wbv2-bank-slots" role="group" aria-label="结构化作答位">
               {schemaSlots.flatMap((slot) =>
                 slot.fields.map((field) => {
+                  const fieldKey = `${slot.slotId}:${field.path}`;
                   const row = structuredSlotRows.find((r) => r.slotId === slot.slotId && r.path === field.path);
-                  const valText =
+                  const storedText =
                     row?.value.kind === 'numeric'
                       ? String(row.value.value ?? '')
                       : row?.value.kind === 'text'
                         ? String(row.value.value ?? '')
-                        : '';
-                  const unitText = row?.value.kind === 'numeric' ? (readTrimmed(row.value.unit) ?? '') : '';
+                        : row?.value.kind === 'structured'
+                          ? JSON.stringify(row.value.value)
+                          : '';
+                  const draftText = Object.hasOwn(slotDrafts, fieldKey) ? slotDrafts[fieldKey]! : storedText;
+                  const unitKey = `${fieldKey}::unit`;
+                  const storedUnit = row?.value.kind === 'numeric' ? (readTrimmed(row.value.unit) ?? '') : '';
+                  const unitText = Object.hasOwn(slotDrafts, unitKey) ? slotDrafts[unitKey]! : storedUnit;
                   const label = field.path ? `${slot.slotId}${field.path}` : slot.slotId;
+                  const invalidStructured =
+                    field.kind === 'structured' &&
+                    draftText.trim().length > 0 &&
+                    row?.value.kind !== 'structured';
                   return (
-                    <div key={`${slot.slotId}:${field.path}`} className="wbv2-bank-slot">
+                    <div key={fieldKey} className="wbv2-bank-slot">
                       <label className="wbv2-bank-slot-label">
                         <span>{label}</span>
                         {field.kind === 'numeric' ? (
@@ -605,42 +624,74 @@ export function FocusedQuestionCard({
                             <input
                               type="text"
                               inputMode="decimal"
-                              value={valText}
+                              value={draftText}
                               disabled={disabled}
                               placeholder="填写数值"
-                              onChange={(event) =>
+                              onChange={(event) => {
+                                const nextRaw = event.currentTarget.value;
+                                setSlotDrafts((prev) => ({ ...prev, [fieldKey]: nextRaw }));
                                 onAnswer(
                                   question.id,
-                                  updateStructuredSlotAnswer(answer, slot.slotId, field.path, 'numeric', event.currentTarget.value, unitText),
-                                )
-                              }
+                                  updateStructuredSlotAnswer(answer, slot.slotId, field.path, 'numeric', nextRaw, unitText),
+                                );
+                              }}
                             />
                             <input
                               type="text"
                               value={unitText}
                               disabled={disabled}
                               placeholder="单位（可选）"
-                              onChange={(event) =>
+                              onChange={(event) => {
+                                const nextUnit = event.currentTarget.value;
+                                setSlotDrafts((prev) => ({ ...prev, [unitKey]: nextUnit }));
                                 onAnswer(
                                   question.id,
-                                  updateStructuredSlotAnswer(answer, slot.slotId, field.path, 'numeric', valText, event.currentTarget.value),
-                                )
-                              }
+                                  updateStructuredSlotAnswer(answer, slot.slotId, field.path, 'numeric', draftText, nextUnit),
+                                );
+                              }}
                             />
                           </div>
-                        ) : (
+                        ) : field.kind === 'text' ? (
                           <textarea
                             rows={2}
-                            value={valText}
+                            value={draftText}
                             disabled={disabled}
                             placeholder={`填写 ${label} 的解答`}
-                            onChange={(event) =>
+                            onChange={(event) => {
+                              const nextRaw = event.currentTarget.value;
+                              setSlotDrafts((prev) => ({ ...prev, [fieldKey]: nextRaw }));
                               onAnswer(
                                 question.id,
-                                updateStructuredSlotAnswer(answer, slot.slotId, field.path, 'text', event.currentTarget.value, ''),
-                              )
-                            }
+                                updateStructuredSlotAnswer(answer, slot.slotId, field.path, 'text', nextRaw, ''),
+                              );
+                            }}
                           />
+                        ) : field.kind === 'structured' ? (
+                          <>
+                            <textarea
+                              rows={3}
+                              value={draftText}
+                              disabled={disabled}
+                              placeholder={`以 JSON 对象或数组填写 ${label}`}
+                              onChange={(event) => {
+                                const nextRaw = event.currentTarget.value;
+                                setSlotDrafts((prev) => ({ ...prev, [fieldKey]: nextRaw }));
+                                onAnswer(
+                                  question.id,
+                                  updateStructuredSlotAnswer(answer, slot.slotId, field.path, 'structured', nextRaw, ''),
+                                );
+                              }}
+                            />
+                            {invalidStructured && (
+                              <p className="wbv2-board-note" role="status">
+                                请输入合法的 JSON 对象或数组后才会记录该结构化作答位。
+                              </p>
+                            )}
+                          </>
+                        ) : (
+                          <p className="wbv2-board-note" role="status">
+                            {label} 需要{field.kind === 'attachment' ? '附件' : '过程记录'}作答，请使用下方对应区域提交。
+                          </p>
                         )}
                       </label>
                     </div>

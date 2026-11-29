@@ -379,8 +379,8 @@ export function assembleToolProposal(state: OnboardingToolState): Record<string,
 function hasUnstructuredSubPartsInPrompt(q: Record<string, unknown>): boolean {
   const parts = Array.isArray(q.parts) ? q.parts.filter(isRec) : [];
   if (parts.length >= 2) return false;
-  const prompt = str(q.prompt);
-  return /(?:\(\s*1\s*\)|（\s*1\s*）|①)[\s\S]+(?:\(\s*2\s*\)|（\s*2\s*）|②)/.test(prompt);
+  const strippedMath = str(q.prompt).replace(/\$\$[\s\S]*?\$\$|\$(?:\\.|[^$\\])+\$/g, ' ');
+  return /(?:^|[\s。？！；：，、.?!;:,])(?:\(\s*1\s*\)|（\s*1\s*）|①)[\s\S]+[\s。？！；：，、.?!;:,](?:\(\s*2\s*\)|（\s*2\s*）|②)/.test(strippedMath);
 }
 
 function preserveStructuredQuestion(raw: unknown): unknown {
