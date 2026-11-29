@@ -7,6 +7,7 @@
     "plan/exam-pacing@2": "plan/exam-pacing@2",
     "learner/cognition@4": "cognition@4",
     "learner/cognition@3": "cognition@3",
+    "plan/information-gain@2": "plan/information-gain@2",
     "plan/information-gain@1": "plan/information-gain@1",
     "learner/cognition@2": "cognition@2",
     "learner/cognition@1": "cognition@1",
@@ -308,7 +309,7 @@
       "type": "object", "additionalProperties": false,
       "required": ["method_version", "ranked_candidates"],
       "properties": {
-        "method_version": { "enum": ["plan/information-gain@1"] },
+        "method_version": { "enum": ["plan/information-gain@1", "plan/information-gain@2"] },
         "ranked_candidates": {
           "type": "array", "items": {
             "type": "object", "additionalProperties": false,
@@ -320,7 +321,11 @@
               "reason_code": { "enum": ["probe-unknown", "reduce-uncertainty"] },
               "uncertainty": {
                 "anyOf": [{ "$ref": "#/$defs/intervalUncertainty" }, { "$ref": "#/$defs/unknownUncertainty" }]
-              }
+              },
+              "joint_eig": { "$ref": "#/$defs/nonnegative" },
+              "fisher_gain": { "$ref": "#/$defs/nonnegative" },
+              "identifiability": { "$ref": "#/$defs/probability" },
+              "marginal_rank": { "type": "integer", "minimum": 1 }
             }
           }
         }

@@ -456,14 +456,20 @@ export type CognitionResult = {
   readonly prior_bundle?: PriorBundleMeta;
 };
 
+export type InformationGainMethodVersion = 'plan/information-gain@1' | 'plan/information-gain@2';
+
 export type InformationGainResult = {
-  readonly method_version: 'plan/information-gain@1';
+  readonly method_version: InformationGainMethodVersion;
   readonly ranked_candidates: readonly {
     readonly ref: string;
     readonly est_min: number;
     readonly info_gain: number;
     readonly reason_code: 'probe-unknown' | 'reduce-uncertainty';
     readonly uncertainty: UnknownUncertainty | Interval;
+    readonly joint_eig?: number;
+    readonly fisher_gain?: number;
+    readonly identifiability?: number;
+    readonly marginal_rank?: number;
   }[];
 };
 

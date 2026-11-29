@@ -124,7 +124,7 @@ export function openIqdb(db: Db, verificationConfigured: boolean, issueBank: Iss
           .then(({ rows }) => rows.length > 0);
         let infoGain: Parameters<typeof finalizeQuestionSelection>[0]['infoGain'] = { kind: 'unavailable', reason: '未配置推导器。' };
         if (!hasReceipt && authoring?.pythonHost) {
-          const derived = await authoring.pythonHost.derive('plan/information-gain@1', prepared.slice);
+          const derived = await authoring.pythonHost.derive('plan/information-gain@2', prepared.slice);
           infoGain = derived.kind === 'failed' ? { kind: 'unavailable', reason: derived.reason }
             : derived.outcome.kind === 'unknown' ? { kind: 'unavailable', reason: derived.outcome.reason }
             : derived.outcome.value as Parameters<typeof finalizeQuestionSelection>[0]['infoGain'];

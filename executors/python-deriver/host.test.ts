@@ -31,6 +31,24 @@ it('replays one fixed-clock slice through the TS host and direct Python IPC', as
   expect(await host.derive('plan/information-gain@1', planning)).toMatchObject({ kind: 'ok', outcome: { value: {
     ranked_candidates: [{ ref: 'variant', info_gain: expect.closeTo(0.044110417748400965, 14) }],
   } } });
+  const planningV2 = {
+    ...sample,
+    events: [],
+    candidate_pool: [
+      { ref: 'q-a1', concept_ids: ['A'], item_novelty: 'isomorphic', est_min: 3 },
+      { ref: 'q-a2', concept_ids: ['A'], item_novelty: 'isomorphic', est_min: 3 },
+      { ref: 'q-b1', concept_ids: ['B'], item_novelty: 'isomorphic', est_min: 3 },
+      { ref: 'q-blur', concept_ids: ['A', 'B', 'C', 'D'], item_novelty: 'isomorphic', est_min: 3 },
+    ],
+  };
+  const v2 = await host.derive('plan/information-gain@2', planningV2);
+  expect(v2).toMatchObject({ kind: 'ok', outcome: { value: { method_version: 'plan/information-gain@2' } } });
+  if (v2.kind === 'ok' && v2.outcome.kind === 'value') {
+    const rows = (v2.outcome.value as { ranked_candidates: { ref: string; identifiability: number; marginal_rank: number }[] }).ranked_candidates;
+    expect(rows.slice(0, 2).map(r => r.ref)).toEqual(['q-a1', 'q-b1']);
+    expect(rows.find(r => r.ref === 'q-blur')?.identifiability).toBe(0.25);
+    expect(rows.map(r => r.marginal_rank)).toEqual([1, 2, 3, 4]);
+  }
 
   const invalid = { ...sample, as_of_at: '2026-02-29T00:00:00Z' };
   const invalidSlice = 'invalid CanonicalEvidenceSlice@v1';

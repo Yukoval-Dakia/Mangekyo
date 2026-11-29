@@ -42,11 +42,11 @@ def handle(request):
             return {"id": request_id, "value": {"kind": "value", "value": exam_pacing.derive_time_value(evidence)}}
         if not is_evidence_slice(evidence):
             return {"id": request_id, "error": "invalid CanonicalEvidenceSlice@v1"}
-        if version == "plan/information-gain@1":
+        if version in ("plan/information-gain@1", "plan/information-gain@2"):
             import information_gain
 
-            result = information_gain.derive(evidence)
-            if not is_information_gain_result(result):
+            result = information_gain.derive_v2(evidence) if version == "plan/information-gain@2" else information_gain.derive(evidence)
+            if not is_information_gain_result(result) or result["method_version"] != version:
                 return {"id": request_id, "error": "invalid information gain output"}
             return {"id": request_id, "value": {"kind": "value", "value": result}}
         if version == "cognition@4":

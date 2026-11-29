@@ -286,7 +286,7 @@ export interface QuestionSelectionPlan {
   readonly coverageReport: readonly SelectionPlanCoverageItem[];
   readonly gaps: readonly SelectionPlanGapItem[];
   readonly deriverStatus:
-    | { readonly kind: 'ok'; readonly methodVersion: 'plan/information-gain@1' }
+    | { readonly kind: 'ok'; readonly methodVersion: 'plan/information-gain@1' | 'plan/information-gain@2' }
     | { readonly kind: 'unavailable'; readonly reason: string };
   readonly exposureLockCount: number;
 }
