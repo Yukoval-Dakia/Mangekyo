@@ -182,6 +182,16 @@
     },
     {
       "counts": {
+        "test": 1079,
+        "train": 5301,
+        "valid": 709
+      },
+      "id": "duolingo_hlr",
+      "license": "CC-BY-4.0 / Harvard Dataverse Research Terms (Settles & Meeder, ACL 2016; verify attribution and redistribution terms before commercial use)",
+      "split_hash": "sha256:b0f4c7c7b64cff5a9399b03873bce16c51479f41da1de2001e17e654dbea6efd"
+    },
+    {
+      "counts": {
         "test": 1508,
         "train": 6606,
         "valid": 1470
@@ -189,16 +199,6 @@
       "id": "ednet_kt1_kt3",
       "license": "CC-BY-NC-4.0 (research / non-commercial only; requires separate clearance for commercial use)",
       "split_hash": "sha256:3d7c2622febde7f80503aba5665187eda4369e57ead1f9ad8e2b92be61714e05"
-    },
-    {
-      "counts": {
-        "test": 1079,
-        "train": 5301,
-        "valid": 709
-      },
-      "id": "fsrs_anki",
-      "license": "Custom Non-Commercial Research License (open-spaced-repetition/anki-revlogs-10k; non-commercial research use only, requires explicit legal review before any commercial use)",
-      "split_hash": "sha256:b0f4c7c7b64cff5a9399b03873bce16c51479f41da1de2001e17e654dbea6efd"
     },
     {
       "counts": {
@@ -279,10 +279,10 @@
   },
   "prior_bundle_version": "kli-population-v1",
   "provenance": {
-    "content_hash": "sha256:5b2f5815c3d0a67adc69f344a66d12130930d571adb5bec696ee180dac70998d",
+    "content_hash": "sha256:5114d4bcc869acf50fa61c2ae5307d83e29f16d5c7f7e2ccd65882d0564fae62",
     "created_at": "2026-11-28T00:00:00Z",
-    "dataset_manifest_hash": "sha256:4cd91a27e180a2af59159171791ef68e137f0310173f2647ffa7e8e62d1c88af",
-    "review_note": "Approved after TRUE 4-dataset NVIDIA A100-SXM4-40GB calibration & Shadow PK audit (Duolingo 13M SRS traces [fsrs_anki] + ASSISTments 2009 + EdNet KT3 + 4-KLI synthetic; 7,733 paired test anchors; cognition@4 Brier 0.1759 beats DKT 0.1840 / FSRS-5 0.2230 / cognition@3 0.2660 and matches A100 AKT 0.1707 within 0.0051 at 21x lower latency & 0 VRAM; 4/4 hard gates = 0).",
+    "dataset_manifest_hash": "sha256:7a06d5794e231199297853e809414e94b8de70785c269f4e93185f76c1d2ca53",
+    "review_note": "Approved after TRUE 4-dataset NVIDIA A100-SXM4-40GB calibration & Shadow PK audit (Duolingo 13M SRS traces [duolingo_hlr] + ASSISTments 2009 + EdNet KT3 + 4-KLI synthetic; 7,733 paired test anchors; cognition@4 Brier 0.1759 beats DKT 0.1840 / FSRS-5 0.2230 / cognition@3 0.2660 and matches A100 AKT 0.1707 within 0.0051 at 21x lower latency & 0 VRAM; 4/4 hard gates = 0).",
     "review_status": "approved",
     "sweep_report_hash": "sha256:01bc9dfd1d5096e05ea8c3cc31ab1d9365697a3dbc42534c9924eb02ce68b0ef"
   }
