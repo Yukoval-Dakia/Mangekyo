@@ -318,7 +318,7 @@ function Editor({ address, transport, draftScope, slots, chapters }: Props & { a
         <p>此版本中找不到指定块。</p>
       )}
       {minefieldMode && page ? (
-        <ExamMinefieldPanel page={page} />
+        <ExamMinefieldPanel page={page} pinned={pinned} />
       ) : ready && !pinned && page?.pulse ? (
         <TextbookPulse key={JSON.stringify([page.id, page.rev, page.accessEpoch])} {...page.pulse}>
           {blocks}

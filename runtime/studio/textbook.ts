@@ -35,6 +35,7 @@ import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from './record-f
 import { clientRequest, RequestError } from './sessions.ts';
 import { resolveSource } from './source-read.ts';
 import { textbookMasteryPulse, type TextbookPulseHost } from './textbook-pulse.ts';
+import { readTextbookMinefield, type TextbookMinefieldPayload } from './textbook-minefield.ts';
 import { createTextbookCommand as createCommand, reviseTextbookCommand as reviseCommand, reviseTextbookDraftCommand, undoTextbookCommand } from './workspace-textbook.ts';
 const storage = 'storage', decisionId = (proposalId: string) => commandId(stableId('textbook-proposal-decision', proposalId));
 export { TextbookConflictError };
@@ -110,6 +111,17 @@ export function openTextbook(db: Db, contentModule: LoadedModule, hooks: Command
   }
   return {
     get,
+    async minefield(input: TextbookGetInput): Promise<{ readonly minefield: TextbookMinefieldPayload }> {
+      const { learner, purpose } = scopedRead(input);
+      return runRead(learner, async (tx, check) => {
+        const fact = await readFact(tx, check, purpose, pageId(input.id), input.rev);
+        if (fact.type !== textbookPageType) throw new RequestError(404, '这份内容不是个人教材。');
+        const view = await pageView(createCommandReadContext(tx, purpose), fact);
+        const pulseResult = input.rev === undefined && pulse ? await textbookMasteryPulse(tx, check, view, pulse) : undefined;
+        const masteryPulse = pulseResult && 'masteryPulse' in pulseResult ? pulseResult.masteryPulse : undefined;
+        return { minefield: await readTextbookMinefield(tx, check, view, masteryPulse) };
+      });
+    },
     async proposals(input: TextbookGetInput) {
       const learner = scopedLearner(input.learner), id = parseInput(() => pageId(input.id));
       return runRead(learner, async (tx, check) => {

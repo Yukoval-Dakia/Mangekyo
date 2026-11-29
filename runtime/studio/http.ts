@@ -146,6 +146,11 @@ export function serve(
   get('/api/textbooks/:ulid/proposals/:ulid', ([id, proposalId]) => textbook.proposal(tb(id!), proposalId!));
   post('/api/textbooks/:ulid/proposals/:ulid', ({ blockIds }, [id, proposalId]) => textbook.proposal(tb(id!), proposalId!, { blockIds }));
   postOne('/api/textbooks/:ulid/undo', (id, { undo_token }) => textbook.undo(tb(id), undo_token));
+  get('/api/textbooks/:ulid/minefield', ([id], url) => {
+    const rev = url.searchParams.has('rev') ? Number(url.searchParams.get('rev')) : undefined;
+    if (rev !== undefined && (!Number.isInteger(rev) || rev < 1 || rev > 2147483647)) throw new RequestError(400, '教材版本无效。');
+    return textbook.minefield({ ...tb(id!), rev });
+  });
   get('/api/textbooks/:ulid', ([id], url) => {
     const rev = url.searchParams.has('rev') ? Number(url.searchParams.get('rev')) : undefined;
     if (rev !== undefined && (!Number.isInteger(rev) || rev < 1 || rev > 2147483647)) throw new RequestError(400, '教材版本无效。');
