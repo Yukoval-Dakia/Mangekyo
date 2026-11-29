@@ -21,10 +21,11 @@ import type { GoalStatus } from '../../modules/plan/goal-values.ts';
 import { openPack } from '../../modules/plan/offline-pack.ts';
 import { parseOfflinePackSubmit, parseOrganizerOpenRev, parseOrganizerTaskInput } from '../../modules/plan/organizer-slice.ts';
 import { createOrganizerTask, setOrganizerTaskDone } from '../../modules/plan/organizer-task-values.ts';
-import { planRule, planRuleType, TomorrowWarmupConflict, type PlanRule } from '../../modules/plan/rules.ts';
+import { projectFaultMicrocardDrips, type FaultMicrocardDripProposal } from '../../modules/plan/asymmetric-recipe.ts';
+import { planRule, planRuleType, revokedDripIdsFromRules, TomorrowWarmupConflict, type PlanRule } from '../../modules/plan/rules.ts';
 import { projectFreshMaterialCandidates, projectGraphAndBankCandidates, projectPendingCorrectionCandidates, todayDuration } from '../../modules/plan/today.ts';
 import { applyMicroFilter, projectTodayTrackAllocation, resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView } from '../../modules/plan/today-host-extras.ts';
-import { collectGraphConceptSources } from '../../modules/learner/record-flow.ts';
+import { collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '../../modules/learner/record-flow.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { parseRequest, stableId, studioHost, studioLearner } from './identity.ts';
 import { loadRecordFlowSnapshot } from './record-flow.ts';
@@ -95,6 +96,7 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
         const rules: { id: string; rev: Revision; data: PlanRule }[] = [];
         let hostView: TodayHostView | undefined;
         let tomorrowCandidates: Parameters<typeof todayDeriver.derive>[0]['candidates'] = [];
+        let faultMicrocardDrips: readonly FaultMicrocardDripProposal[] = [];
         const tomorrowTarget = (() => {
           try {
             return tomorrowWarmupDay(settings.now, settings.timeZone);
@@ -125,7 +127,8 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
               }
               if (fact.type !== planRuleType && fact.type !== studyRecordType) pendingFacts.push(fact);
             }
-            const graphSources = collectGraphConceptSources(await loadRecordFlowSnapshot(tx), goal?.id);
+            const flowSnap = await loadRecordFlowSnapshot(tx);
+            const graphSources = collectGraphConceptSources(flowSnap, goal?.id);
             const gatheredRules = rules.map(r => r.data);
             hostView = resolveTodayHostView({
               now: settings.now, timeZone: settings.timeZone, day, paused,
@@ -137,6 +140,20 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
             const pendingCorrections = paused
               ? []
               : projectPendingCorrectionCandidates(collectPendingCorrectionSources(pendingFacts, await allAssessments(tx)));
+            if (!paused && pendingCorrections.length) {
+              const pendingByAttempt = new Map<string, Set<string>>();
+              for (const cand of pendingCorrections) {
+                const pc = cand.pendingCorrection;
+                if (!pc) continue;
+                const set = pendingByAttempt.get(pc.attemptId) ?? new Set<string>();
+                for (const itemId of pc.itemIds) set.add(itemId);
+                if (set.size) pendingByAttempt.set(pc.attemptId, set);
+              }
+              faultMicrocardDrips = projectFaultMicrocardDrips(
+                collectSingleConceptFaultWitnesses(flowSnap, pendingByAttempt),
+                { maxDrips: 4, revokedIds: revokedDripIdsFromRules(gatheredRules) },
+              );
+            }
             const freshSources = paused ? [] : collectFreshMaterialSources(pendingFacts);
             const graphAndBank = paused ? [] : projectGraphAndBankCandidates(graphSources, gatheredRules);
             const todayCandidates = paused
@@ -172,7 +189,7 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
         });
         return { ...outcome.value, alternatives: input.candidates.filter(c => outcome.value.shortlist.includes(c.id)),
           rules, goal, observedThrough: input.observedThrough, openedAt: settings.now, campaignState, reentryPlan,
-          asymmetricRecipe, asymmetricAllocation, tomorrowWarmup, reentry: null, ...(paused && { paused: true as const }) };
+          asymmetricRecipe, asymmetricAllocation, tomorrowWarmup, faultMicrocardDrips, reentry: null, ...(paused && { paused: true as const }) };
       });
     },
     async open(params: URLSearchParams) {

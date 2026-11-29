@@ -1839,3 +1839,99 @@ export function collectGraphConceptSources(snap: FlowGraphSnapshot, goalId?: str
   }
   return sources;
 }
+
+export type SingleConceptFaultWitness = {
+  readonly attemptId: string;
+  readonly questionId: string;
+  readonly conceptId: string;
+  readonly conceptTitle: string;
+  readonly errorStage: 'reading' | 'modeling' | 'execution';
+  readonly witnessKind: 'direct_criterion' | 'single_kc';
+  readonly occurredAt: string;
+};
+
+const DRIP_ERROR_STAGES = new Set<SingleConceptFaultWitness['errorStage']>(['reading', 'modeling', 'execution']);
+
+/**
+ * Extract recent uncorrected, strictly single-KC localized mistake witnesses for N6.2
+ * fault-to-microcard dripping on `/today`. Never emits unlocalized multi-KC faults.
+ */
+export function collectSingleConceptFaultWitnesses(
+  snap: FlowGraphSnapshot,
+  pendingItemsByAttempt: ReadonlyMap<string, ReadonlySet<string>>,
+): readonly SingleConceptFaultWitness[] {
+  const witnesses: SingleConceptFaultWitness[] = [];
+  for (const [attemptId, pendingItems] of pendingItemsByAttempt) {
+    if (!pendingItems.size) continue;
+    const attemptFact = snap.factsById.get(attemptId);
+    if (!attemptFact || attemptFact.type !== 'activity.workbookAttempt') continue;
+    const data = rec(attemptFact.data);
+    const submittedAt = str(data.submittedAt) ?? '1970-01-01T00:00:00.000Z';
+    const paper = rec(data.paper);
+    const questions = Array.isArray(paper.questions) ? paper.questions : [];
+    const feedbackList = Array.isArray(data.feedback) ? data.feedback : [];
+
+    for (const rawFb of feedbackList) {
+      const fb = rec(rawFb);
+      const itemId = str(fb.questionId);
+      if (!itemId || !pendingItems.has(itemId)) continue;
+      const question = questions.map(rec).find((q) => str(q.id) === itemId);
+      const sourceRef = question ? rec(question.sourceQuestionRef) : {};
+      const sourceQuestionId = str(sourceRef.id);
+      const assessment = snap.assessmentsByKey.get(`${attemptId}:${itemId}`);
+      const rawStage = assessment?.errorStage ?? str(fb.errorStage);
+      if (!rawStage || !DRIP_ERROR_STAGES.has(rawStage as SingleConceptFaultWitness['errorStage'])) continue;
+      const errorStage = rawStage as SingleConceptFaultWitness['errorStage'];
+
+      let conceptId: string | null = null;
+      let witnessKind: 'direct_criterion' | 'single_kc' = 'single_kc';
+      const failedCriteria = (assessment?.criteria ?? []).filter(
+        (c) =>
+          c.outcome === 'incorrect' ||
+          c.outcome === 'partial' ||
+          (typeof c.earned === 'number' && typeof c.maximum === 'number' && c.earned < c.maximum),
+      );
+      const directKcIds = new Set<string>();
+      for (const criterion of failedCriteria) {
+        for (const link of criterion.kcLinks ?? []) {
+          if (link.kcId) directKcIds.add(link.kcId);
+        }
+      }
+      if (directKcIds.size === 1) {
+        conceptId = [...directKcIds][0]!;
+        witnessKind = 'direct_criterion';
+      } else if (directKcIds.size === 0 && sourceQuestionId) {
+        const edgeKcIds = new Set<string>();
+        for (const edge of snap.neighborsById.get(sourceQuestionId) ?? []) {
+          if (edge.direction !== 'out' || edge.relation !== 'targets_concept') continue;
+          const targetFact = snap.factsById.get(edge.targetId);
+          if (targetFact && factKind(targetFact) === 'concept') edgeKcIds.add(edge.targetId);
+        }
+        if (edgeKcIds.size === 1) {
+          conceptId = [...edgeKcIds][0]!;
+          witnessKind = 'single_kc';
+        }
+      }
+      if (!conceptId) continue;
+
+      const conceptFact = snap.factsById.get(conceptId);
+      const conceptTitle = conceptFact ? factTitle(conceptFact) : conceptId;
+      witnesses.push({
+        attemptId,
+        questionId: sourceQuestionId ?? itemId,
+        conceptId,
+        conceptTitle,
+        errorStage,
+        witnessKind,
+        occurredAt: submittedAt,
+      });
+    }
+  }
+  witnesses.sort(
+    (a, b) =>
+      b.occurredAt.localeCompare(a.occurredAt) ||
+      a.attemptId.localeCompare(b.attemptId) ||
+      a.questionId.localeCompare(b.questionId),
+  );
+  return witnesses;
+}

@@ -7,7 +7,7 @@ import {
   type SubjectTrackRecipe,
 } from './asymmetric-recipe.ts';
 import { projectBacktraceFaultDrips } from './backtrace-drip-host.ts';
-import { planRule } from './rules.ts';
+import { planRule, revokedDripIdsFromRules } from './rules.ts';
 import { planToday, type PlanCandidate } from './today.ts';
 import { projectTodayTrackAllocation, resolveTodayHostView } from './today-host-extras.ts';
 
@@ -81,6 +81,19 @@ describe('Wave C-3 asymmetric track recipe & N6.2 fault microcard dripping', () 
     });
     expect(single).toHaveLength(1);
     expect(single[0]).toMatchObject({ conceptId: 'kc-domain', conceptTitle: '换元定义域', cardCount: 2, revocable: true, locksAdvancedTasks: false });
+
+    const revokeRule = planRule({ kind: 'drip_revoke', dripId: single[0]!.dripId, conceptId: 'kc-domain' });
+    expect(revokeRule).toEqual({ kind: 'drip_revoke', dripId: 'drip:a1:kc-domain', conceptId: 'kc-domain' });
+    const filtered = projectBacktraceFaultDrips(
+      {
+        target: { conceptIds: ['kc-domain'], errorStage: 'modeling' },
+        similarMistakes: [
+          { evidence: { attemptId: 'a1', questionId: 'q1', chapterTitle: '换元定义域', submittedAt: '2026-11-28T00:00:00Z' }, inference: { errorStage: 'modeling', matchBasis: ['concept', 'error_stage'], matchStrength: 'same_cause' } },
+        ],
+      },
+      { revokedIds: revokedDripIdsFromRules([revokeRule]) },
+    );
+    expect(filtered).toEqual([]);
 
     const stageOnlyClue = projectBacktraceFaultDrips({
       target: { conceptIds: ['kc-domain'], errorStage: 'modeling' },

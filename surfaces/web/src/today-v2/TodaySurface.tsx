@@ -795,6 +795,35 @@ export function TodaySurface({
           </section>
         )}
 
+      {!plan.paused && plan.faultMicrocardDrips && plan.faultMicrocardDrips.length > 0 && (
+        <section className="tv2-section" aria-label="错因微卡析出">
+          <div className="tv2-section-head">
+            <h3>错因微卡析出</h3>
+            <span className="tv2-muted">可随时撤销 · 不锁定高阶任务</span>
+          </div>
+          <ul className="m3e-seg-list">
+            {plan.faultMicrocardDrips.map((drip) => (
+              <li key={drip.dripId} className="wbv2-card">
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <strong>{drip.conceptTitle}</strong>
+                  <span className="wbv2-bt-chip">{drip.cardCount} 张微卡</span>
+                </div>
+                <p className="tv2-muted">{drip.caption}</p>
+                {drip.reentrySuggestion && <p className="tv2-muted">{drip.reentrySuggestion.reason}</p>}
+                <button
+                  type="button"
+                  className="wbv2-bt-link"
+                  disabled={locked}
+                  onClick={() => changeRule({ kind: 'drip_revoke', dripId: drip.dripId, conceptId: drip.conceptId })}
+                >
+                  撤销
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       <MicroDrillWorkbench
         recipe={plan.asymmetricRecipe}
         allocation={plan.asymmetricAllocation}

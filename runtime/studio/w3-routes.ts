@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readFactCollection } from '../../kernel/src/commands/fact-collection.ts';
 import {
   isFactNotFound, isFactReadDenied, isFactUnavailable, readable, type Db, type FactId, type Json,
 } from '../../kernel/src/index.ts';
@@ -14,6 +15,7 @@ import {
   nearMissPoolEmpty, nearMissPoolHit, readPaperItem, reopenNearMissReceipt, scanNearMissVerify,
 } from '../../modules/activity/near-miss-scan.ts';
 import { projectBacktraceFaultDrips } from '../../modules/plan/backtrace-drip-host.ts';
+import { planRule, planRuleType, revokedDripIdsFromRules, type PlanRule } from '../../modules/plan/rules.ts';
 import {
   confirmedEndpointCall, endpointEffectIdentity, finishEndpointResult, preConfirmNotionDispatch,
   readJsonBody, resolveAuthorizedProvider, rethrowEndpointError, runEndpointEffect, type EndpointFailure, type RoutePack,
@@ -50,7 +52,11 @@ export function w3RoutePack(db: Db, issueBank: IssueBank, deps: W3Deps = {}): Ro
           tx, read: createNotionReader(tx, { purpose: 'storage', check, remoteOnly: true }), paperId, itemId: rawItem!, snap, snapshots, unavailable, readChecks,
           ...(excludeAttemptId !== undefined ? { excludeAttemptId } : {}), practice: await isPracticeWorkbook(tx, paperId),
         })).result;
-        const faultMicrocardDrips = projectBacktraceFaultDrips(result);
+        const planRules: PlanRule[] = [];
+        for await (const fact of readFactCollection(tx, storageRead(tx), [planRuleType])) {
+          try { planRules.push(planRule(fact.value)); } catch { /* ignore invalid rule */ }
+        }
+        const faultMicrocardDrips = projectBacktraceFaultDrips(result, { revokedIds: revokedDripIdsFromRules(planRules) });
         return faultMicrocardDrips.length ? { ...result, faultMicrocardDrips } : result;
       }));
 

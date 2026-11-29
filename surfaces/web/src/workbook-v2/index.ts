@@ -73,6 +73,7 @@ export type {
   DualBacktraceIndependentSuccess,
   DualBacktraceResult,
   DualBacktraceDrawerProps,
+  FaultMicrocardDrip,
   CodeSandboxLanguage,
   CodeSandboxCaseStatus,
   CodeSandboxCaseOutcome,

@@ -45,7 +45,11 @@ function asErrorStage(raw: string | null | undefined): FaultWitnessInput['errorS
  */
 export function projectBacktraceFaultDrips(
   backtrace: BacktraceDripSource,
-  options: { readonly maxDrips?: number; readonly conceptLabelById?: ReadonlyMap<string, string> } = {},
+  options: {
+    readonly maxDrips?: number;
+    readonly conceptLabelById?: ReadonlyMap<string, string>;
+    readonly revokedIds?: ReadonlySet<string>;
+  } = {},
 ): readonly FaultMicrocardDripProposal[] {
   const concepts = (backtrace.target?.conceptIds ?? []).filter(id => typeof id === 'string' && id.trim().length > 0);
   const singleConceptId = concepts.length === 1 ? concepts[0]! : null;
@@ -76,5 +80,8 @@ export function projectBacktraceFaultDrips(
     });
   }
 
-  return projectFaultMicrocardDrips(faults, { maxDrips: options.maxDrips ?? 2 });
+  return projectFaultMicrocardDrips(faults, {
+    maxDrips: options.maxDrips ?? 2,
+    ...(options.revokedIds ? { revokedIds: options.revokedIds } : {}),
+  });
 }
