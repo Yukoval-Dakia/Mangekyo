@@ -2,6 +2,7 @@ import { buildBlindDiffDuel, evaluateBlindDiffDuel, evaluateFirstStepCommit, typ
 import { evaluatePartialSolutionRelay, type PartialSolutionRelaySpec } from './partial-solution-relay.ts';
 import { buildDualSourceCorroboration, evaluateDualSourceCorroboration } from './dual-source-corroboration.ts';
 import { evaluatePredictAndVerifyContract, type PredictAndVerifySpec } from './predict-and-verify-contract.ts';
+import { isoDayAt } from './today-host-extras.ts';
 
 export class MicroDrillInputError extends Error {
   constructor(readonly status: 400 | 404, message: string) {
@@ -328,4 +329,168 @@ export function evaluateMicroDrillSubmission(
     return evaluateBlindDiffDuel(duel, { selectedDivergenceLine: line, chosenValidSlot: slot });
   }
   throw new MicroDrillInputError(400, '不支持的微练类型。');
+}
+
+export type MicroDrillKind =
+  | 'first_step'
+  | 'partial_relay'
+  | 'dual_source'
+  | 'predict_verify'
+  | 'sensory_anchor'
+  | 'blind_diff';
+
+export type MicroDrillOutcome = 'correct' | 'partial' | 'incorrect' | 'unknown';
+
+export type MicroDrillProgressRecord = {
+  readonly kind: MicroDrillKind;
+  readonly taskId: string;
+  readonly day: string;
+  readonly outcome: MicroDrillOutcome;
+  readonly diagnosedStage?: string;
+};
+
+export type MicroDrillTodayProgress = {
+  readonly day: string;
+  readonly completedTaskIds: readonly string[];
+  readonly completedCount: number;
+  readonly totalTaskCount: number;
+  readonly passedTaskIds: readonly string[];
+  readonly recentFaultStages: readonly string[];
+};
+
+const MICRO_DRILL_MARKER = '[micro-drill:v1] ';
+const KIND_LABELS: Readonly<Record<MicroDrillKind, string>> = {
+  first_step: 'A2 只做第一步',
+  partial_relay: 'A3 半成品接力',
+  dual_source: 'A5 双源鉴证',
+  predict_verify: 'A6 先锁预测',
+  sensory_anchor: 'A7 2D 感官锚点',
+  blind_diff: 'A8 双稿盲审',
+};
+const OUTCOME_LABELS: Readonly<Record<MicroDrillOutcome, string>> = {
+  correct: '通过',
+  partial: '部分通过',
+  incorrect: '未通过',
+  unknown: '待确认',
+};
+const ALL_CATALOG_TASK_IDS = new Set<string>([
+  ...FIRST_STEP_TASKS.map(t => t.taskId),
+  ...PARTIAL_RELAY_TASKS.map(t => t.taskId),
+  ...DUAL_SOURCE_TASKS.map(t => t.taskId),
+  ...PREDICT_VERIFY_TASKS.map(t => t.taskId),
+  ...SENSORY_TASKS.map(t => t.taskId),
+  ...BLIND_DIFF_TASKS.map(d => d.duelId),
+]);
+
+export function microDrillDayFor(nowIso: string, rawTimeZone?: string | null): string {
+  const tz = typeof rawTimeZone === 'string' && rawTimeZone.trim().length > 0 ? rawTimeZone.trim() : 'Asia/Shanghai';
+  return isoDayAt(nowIso, tz) ?? isoDayAt(nowIso, 'Asia/Shanghai') ?? nowIso.slice(0, 10);
+}
+
+/**
+ * Build a deterministic `activity.studyRecord` payload for a formal micro-drill submission.
+ * Strictly returns `null` for `explore` / `draft` / `post_reveal_exploration` probes so trial runs
+ * never contaminate persisted learning records or Today progress.
+ */
+export function buildMicroDrillStudyRecord(
+  raw: Record<string, unknown>,
+  evaluation: unknown,
+  day: string,
+): { readonly title: string; readonly text: string; readonly record: MicroDrillProgressRecord } | null {
+  const kind = typeof raw.kind === 'string' ? raw.kind : '';
+  const taskId = typeof raw.taskId === 'string' ? raw.taskId : '';
+  if (!(kind in KIND_LABELS) || !ALL_CATALOG_TASK_IDS.has(taskId)) return null;
+  const payload = raw.payload && typeof raw.payload === 'object' ? (raw.payload as Record<string, unknown>) : {};
+  const ev = evaluation && typeof evaluation === 'object' ? (evaluation as Record<string, unknown>) : {};
+  if (raw.mode === 'explore' || raw.mode === 'draft') return null;
+  if (kind === 'sensory_anchor' && (payload.mode === 'explore' || payload.mode === 'draft' || ev.mode === 'explore')) return null;
+  if (kind === 'predict_verify' && payload.phase === 'post_reveal_exploration') return null;
+
+  let outcome: MicroDrillOutcome = 'unknown';
+  if (ev.verdict === 'correct' || ev.verdict === 'incorrect' || ev.verdict === 'unknown') {
+    outcome = ev.verdict;
+  } else if (typeof ev.matched === 'boolean') {
+    outcome = ev.matched ? 'correct' : typeof ev.scoreNorm === 'number' && ev.scoreNorm > 0 ? 'partial' : 'incorrect';
+  } else if (typeof ev.verdictHit === 'boolean' && typeof ev.divergenceHit === 'boolean') {
+    outcome = ev.verdictHit && ev.divergenceHit ? 'correct' : ev.verdictHit || ev.divergenceHit ? 'partial' : 'incorrect';
+  }
+  const diagnosedStage =
+    typeof ev.diagnosedStage === 'string' && ev.diagnosedStage.trim()
+      ? ev.diagnosedStage.trim()
+      : typeof ev.confusionSignal === 'string' && ev.confusionSignal.trim()
+        ? ev.confusionSignal.trim()
+        : typeof ev.diagnosis === 'string' && ev.diagnosis !== 'verified_corroboration' && ev.diagnosis.trim()
+          ? ev.diagnosis.trim()
+          : undefined;
+  const typedKind = kind as MicroDrillKind;
+  const record: MicroDrillProgressRecord = {
+    kind: typedKind,
+    taskId,
+    day,
+    outcome,
+    ...(diagnosedStage ? { diagnosedStage } : {}),
+  };
+  const title = `微练 · ${KIND_LABELS[typedKind]} · ${taskId}`;
+  const stageSuffix = diagnosedStage ? `（诊断：${diagnosedStage}）` : '';
+  const text = `结果：${OUTCOME_LABELS[outcome]}${stageSuffix} · 形态：${KIND_LABELS[typedKind]} · 题目：${taskId}\n${MICRO_DRILL_MARKER}${JSON.stringify(record)}`;
+  return { title, text, record };
+}
+
+export function parseMicroDrillStudyRecord(text: string): MicroDrillProgressRecord | null {
+  const idx = text.lastIndexOf(MICRO_DRILL_MARKER);
+  if (idx < 0) return null;
+  const line = text.slice(idx + MICRO_DRILL_MARKER.length).split('\n', 1)[0]?.trim();
+  if (!line) return null;
+  try {
+    const parsed = JSON.parse(line) as Record<string, unknown>;
+    if (
+      typeof parsed.kind !== 'string' ||
+      !(parsed.kind in KIND_LABELS) ||
+      typeof parsed.taskId !== 'string' ||
+      !ALL_CATALOG_TASK_IDS.has(parsed.taskId) ||
+      typeof parsed.day !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(parsed.day) ||
+      (parsed.outcome !== 'correct' &&
+        parsed.outcome !== 'partial' &&
+        parsed.outcome !== 'incorrect' &&
+        parsed.outcome !== 'unknown')
+    ) {
+      return null;
+    }
+    return {
+      kind: parsed.kind as MicroDrillKind,
+      taskId: parsed.taskId,
+      day: parsed.day,
+      outcome: parsed.outcome,
+      ...(typeof parsed.diagnosedStage === 'string' && parsed.diagnosedStage.trim()
+        ? { diagnosedStage: parsed.diagnosedStage.trim() }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function summarizeMicroDrillProgress(
+  records: readonly MicroDrillProgressRecord[],
+  day: string,
+): MicroDrillTodayProgress {
+  const completed = new Set<string>();
+  const passed = new Set<string>();
+  const stages = new Set<string>();
+  for (const record of records) {
+    if (record.day !== day || !ALL_CATALOG_TASK_IDS.has(record.taskId)) continue;
+    completed.add(record.taskId);
+    if (record.outcome === 'correct') passed.add(record.taskId);
+    if (record.outcome !== 'correct' && record.diagnosedStage) stages.add(record.diagnosedStage);
+  }
+  const completedTaskIds = [...completed].sort();
+  return {
+    day,
+    completedTaskIds,
+    completedCount: completedTaskIds.length,
+    totalTaskCount: ALL_CATALOG_TASK_IDS.size,
+    passedTaskIds: [...passed].sort(),
+    recentFaultStages: [...stages].sort(),
+  };
 }

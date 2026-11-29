@@ -1,7 +1,10 @@
-import type { Db, ReadTransaction } from '../../kernel/src/index.ts';
+import { readFactCollection } from '../../kernel/src/commands/fact-collection.ts';
+import { commandId, factId, mapKernelError, type CommandHooks, type Db, type ReadTransaction } from '../../kernel/src/index.ts';
+import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { assertDeletionWatermark } from '../../kernel/src/lifecycle.ts';
 import { gatherExamPacingSlice, verifyExamPacingSlice, type ExamPacingSliceDeps } from '../../modules/activity/exam-pacing-slice.ts';
 import { storagePurpose } from '../../modules/activity/library-values.ts';
+import { studyRecord, studyRecordType } from '../../modules/activity/values.ts';
 import {
   classifyStudyMethodHostError, loadStudyMethodLibrary, saveStudyMethodTemplate, studyMethodTemplateOwnerId,
   undoStudyMethodTemplate,
@@ -9,13 +12,17 @@ import {
 import { evaluateSensoryAnchor } from '../../modules/learner/sensory-anchor-evaluators.ts';
 import { listSatisfiedShadowComparisonKeys, readShadowCalibrationPkFromKeys } from '../../modules/learner/shadow-pk-host.ts';
 import { runExamPacingHostReview, type ExamPacingDeriver } from '../../modules/plan/exam-pacing-host.ts';
-import { evaluateMicroDrillSubmission, listMicroDrillCatalog, MicroDrillInputError } from '../../modules/plan/micro-drill-host.ts';
+import {
+  buildMicroDrillStudyRecord, evaluateMicroDrillSubmission, listMicroDrillCatalog, microDrillDayFor,
+  MicroDrillInputError, parseMicroDrillStudyRecord, summarizeMicroDrillProgress, type MicroDrillProgressRecord,
+} from '../../modules/plan/micro-drill-host.ts';
+import { createStudioCommandHooks } from './command-hooks.ts';
 import type { RoutePack } from './endpoint-kit.ts';
-import { studioHost, studioLearner, ulidExact } from './identity.ts';
+import { purpose, stableId, studioHost, studioLearner, ulidExact } from './identity.ts';
 import { createNotionReader, notionReadScope, NotionReadUnconfirmed, type CheckNotionRead } from './notion.ts';
 import { retentionComparisonWork } from './retention-comparison.ts';
 import { isPracticeWorkbook } from './sealed-practice.ts';
-import { RequestError } from './sessions.ts';
+import { clientRequest, RequestError } from './sessions.ts';
 import { readWorkbookAssessment } from './workbook-assessment.ts';
 
 /** W5 thin host routes: study-method template library/undo, shadow-calibration PK and exam-pacing reads. */
@@ -25,9 +32,12 @@ export function w5RoutePack(
     readonly pythonHost?: { derive: ExamPacingDeriver };
     readonly retentionComparison: { get: (key: string) => Promise<{ state: string; value?: unknown }> };
     readonly assessmentSlotType: string;
+    readonly activity?: LoadedModule;
+    readonly hooks?: CommandHooks;
   },
 ): RoutePack {
   const host = studioHost(db), owner = studyMethodTemplateOwnerId;
+  const recordHandler = deps.activity ? host.boundHandler([deps.activity], deps.hooks ?? createStudioCommandHooks()) : null;
   const translateError = (error: unknown): never => {
     if (error instanceof NotionReadUnconfirmed) throw new RequestError(503, '暂时无法核对 Notion 来源，请稍后重试。');
     const mapped = classifyStudyMethodHostError(error);
@@ -82,15 +92,48 @@ export function w5RoutePack(
       });
     });
 
-    kit.get('/api/activities/micro-drill/catalog', async () => listMicroDrillCatalog());
+    kit.get('/api/activities/micro-drill/catalog', async (_params, url) => {
+      const today = microDrillDayFor(new Date().toISOString(), url.searchParams.get('timeZone'));
+      const records: MicroDrillProgressRecord[] = [];
+      await host.snapshot(async tx => {
+        for await (const fact of readFactCollection(tx, host.read(tx, purpose), [studyRecordType])) {
+          try {
+            const parsed = parseMicroDrillStudyRecord(studyRecord(fact.value).text);
+            if (parsed) records.push(parsed);
+          } catch { /* ignore non-micro-drill study records */ }
+        }
+      });
+      const todayProgress = summarizeMicroDrillProgress(records, today);
+      return { ...listMicroDrillCatalog(), completedTaskIds: todayProgress.completedTaskIds, todayProgress };
+    });
 
     kit.post('/api/activities/micro-drill/evaluate', async raw => {
+      const reqId = raw.requestId === undefined ? null : clientRequest(raw.requestId);
+      let outcome: unknown;
       try {
-        return evaluateMicroDrillSubmission(raw, (spec, sub, mode) => evaluateSensoryAnchor(spec, sub as never, mode));
+        outcome = evaluateMicroDrillSubmission(raw, (spec, sub, mode) => evaluateSensoryAnchor(spec, sub as never, mode));
       } catch (error) {
         if (error instanceof MicroDrillInputError) throw new RequestError(error.status, error.message);
         throw error;
       }
+      const day = microDrillDayFor(new Date().toISOString(), typeof raw.timeZone === 'string' ? raw.timeZone : null);
+      const record = reqId && recordHandler ? buildMicroDrillStudyRecord(raw, outcome, day) : null;
+      if (!record || !reqId || !recordHandler) {
+        return outcome && typeof outcome === 'object' ? { ...(outcome as Record<string, unknown>), persisted: false } : outcome;
+      }
+      const recordId = factId(stableId('micro-drill-evidence', reqId));
+      try {
+        await recordHandler({
+          purpose, type: 'activity.recordEvidence', id: commandId(stableId('micro-drill-record', reqId)),
+          input: { id: recordId, data: { title: record.title, text: record.text } },
+        });
+      } catch (error) {
+        throw mapKernelError<Error>(error, {
+          duplicate_command: () => new RequestError(409, '同一个请求标识已经用于不同微练作答。'),
+          otherwise: () => (error instanceof Error ? error : new Error('微练记录保存失败。')),
+        });
+      }
+      return { ...(outcome as Record<string, unknown>), persisted: true, recordId };
     });
   };
 }

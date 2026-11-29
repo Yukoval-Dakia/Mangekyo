@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateMicroDrillSubmission, listMicroDrillCatalog, MicroDrillInputError } from './micro-drill-host.ts';
+import {
+  buildMicroDrillStudyRecord, evaluateMicroDrillSubmission, listMicroDrillCatalog,
+  MicroDrillInputError, parseMicroDrillStudyRecord, summarizeMicroDrillProgress,
+} from './micro-drill-host.ts';
 import { evaluatePredictAndVerifyContract } from './predict-and-verify-contract.ts';
 
 describe('Micro-drill host catalog & server-side zero-spoiler evaluation', () => {
@@ -63,5 +66,38 @@ describe('Micro-drill host catalog & server-side zero-spoiler evaluation', () =>
     expect(evaluatePredictAndVerifyContract(emptySpec, {
       phase: 'post_reveal_exploration', lockedPredictionId: 'p1', observedOutputs: { 'chk-e': '' }, upstreamFailed: true,
     })).toMatchObject({ verdict: 'unknown', helpExposure: true, writesObserved: false });
+  });
+
+  it('persists only formal micro-drill submissions, skips explore/draft probes, and summarizes today progress', () => {
+    expect(buildMicroDrillStudyRecord(
+      { kind: 'sensory_anchor', taskId: 'drill-a7-feoh2', payload: { mode: 'explore', submission: {} } },
+      { mode: 'explore', matched: true }, '2026-11-29',
+    )).toBeNull();
+    expect(buildMicroDrillStudyRecord(
+      { kind: 'predict_verify', taskId: 'drill-a6-clamp', payload: { phase: 'post_reveal_exploration' } },
+      { verdict: 'correct', writesObserved: false }, '2026-11-29',
+    )).toBeNull();
+
+    const r1 = buildMicroDrillStudyRecord(
+      { kind: 'first_step', taskId: 'drill-a2-domain', payload: { selectedStepId: 's1' } },
+      { verdict: 'correct', diagnosedStage: null }, '2026-11-29',
+    )!;
+    const r2 = buildMicroDrillStudyRecord(
+      { kind: 'first_step', taskId: 'drill-a2-incline-friction', payload: { selectedStepId: 'a2' } },
+      { verdict: 'incorrect', diagnosedStage: 'reading' }, '2026-11-29',
+    )!;
+    const oldDay = buildMicroDrillStudyRecord(
+      { kind: 'partial_relay', taskId: 'drill-a3-charge', payload: { selectedOptionId: 'ok' } },
+      { verdict: 'correct' }, '2026-11-28',
+    )!;
+    const parsed = [r1, r2, oldDay].map(item => parseMicroDrillStudyRecord(item.text)!);
+    expect(summarizeMicroDrillProgress(parsed, '2026-11-29')).toEqual({
+      day: '2026-11-29',
+      completedTaskIds: ['drill-a2-domain', 'drill-a2-incline-friction'],
+      completedCount: 2,
+      totalTaskCount: 13,
+      passedTaskIds: ['drill-a2-domain'],
+      recentFaultStages: ['reading'],
+    });
   });
 });
