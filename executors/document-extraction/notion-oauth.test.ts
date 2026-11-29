@@ -50,14 +50,19 @@ describe('notion-oauth', () => {
       }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
     });
     expect(done).toMatchObject({ ok: true, status: { connected: true, authSource: 'oauth', workspaceName: 'Study Vault' } });
+    process.env.MANGEKYO_NOTION_TOKEN = 'ntn_env_fallback';
     expect(resolveNotionAccessToken()).toBe('ntn_oauth_token_123');
+    expect(getNotionOAuthStatus('127.0.0.1:4317').authSource).toBe('oauth');
 
     // Replayed state must fail closed.
     const replay = await completeNotionOAuthCallback(new URLSearchParams({ code: 'auth-code-1', state }));
     expect(replay.ok).toBe(false);
 
     const disconnected = disconnectNotionOAuth('127.0.0.1:4317');
-    expect(disconnected).toMatchObject({ connected: false, authSource: 'none', hasClientConfig: true });
+    expect(disconnected).toMatchObject({ connected: true, authSource: 'env_token', hasClientConfig: true });
+    expect(disconnected.workspaceName).toBeUndefined();
+    expect(resolveNotionAccessToken()).toBe('ntn_env_fallback');
+    delete process.env.MANGEKYO_NOTION_TOKEN;
     expect(resolveNotionAccessToken()).toBeUndefined();
   });
 });

@@ -86,10 +86,10 @@ function resolveClientConfig(stored = readStoredNotionOAuth()) {
 }
 
 export function resolveNotionAccessToken(): string | undefined {
-  const envToken = cleanText(process.env.MANGEKYO_NOTION_TOKEN, 4096);
-  if (envToken) return envToken;
   const stored = readStoredNotionOAuth();
-  return stored.accessToken || undefined;
+  if (stored.accessToken) return stored.accessToken;
+  const envToken = cleanText(process.env.MANGEKYO_NOTION_TOKEN, 4096);
+  return envToken || undefined;
 }
 
 export function defaultNotionRedirectUri(host = '127.0.0.1:4317'): string {
@@ -112,9 +112,9 @@ export function getNotionOAuthStatus(host?: string): PublicNotionOAuthStatus {
     hasClientConfig: Boolean(clientId && clientSecret),
     connected: authSource !== 'none',
     authSource,
-    ...(stored.workspaceName ? { workspaceName: stored.workspaceName } : {}),
-    ...(stored.workspaceId ? { workspaceId: stored.workspaceId } : {}),
-    ...(stored.connectedAt ? { connectedAt: stored.connectedAt } : {}),
+    ...(authSource === 'oauth' && stored.workspaceName ? { workspaceName: stored.workspaceName } : {}),
+    ...(authSource === 'oauth' && stored.workspaceId ? { workspaceId: stored.workspaceId } : {}),
+    ...(authSource === 'oauth' && stored.connectedAt ? { connectedAt: stored.connectedAt } : {}),
     redirectUri: configuredRedirect || defaultNotionRedirectUri(host),
   };
 }

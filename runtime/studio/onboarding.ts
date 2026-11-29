@@ -98,7 +98,7 @@ export function openOnboarding(db: Db, modules: Modules, options: Options = {}) 
       throw new RequestError(503, '尚未配置可用的 AI 模型，请先前往设置配置模型或使用离线手动配置。', 'model_unavailable');
     });
     if (prep.manual) return { proposal: buildManualOnboardingProposal(prep.input), mode: 'offline_manual' };
-    const allowSearch = !prep.provider.mcpServers.some(s => s.id === 'exa-search' && !s.enabled);
+    const allowSearch = prep.provider.allowSearch && !prep.provider.mcpServers.some(s => s.id === 'exa-search' && !s.enabled);
     const result = await agent(prep.input, {
       provider: prep.provider, requestId: prep.requestId, allowSearch,
       ...(prep.provider.exaApiKey ? { exaApiKey: prep.provider.exaApiKey } : {}),
@@ -119,7 +119,7 @@ export function openOnboarding(db: Db, modules: Modules, options: Options = {}) 
         emit('meta', { model: 'offline_manual', currentDate: prep.input.currentDate, timeZone: prep.timeZone });
         return { proposal: buildManualOnboardingProposal(prep.input), mode: 'offline_manual' as const };
       }
-      const allowSearch = !prep.provider.mcpServers.some(s => s.id === 'exa-search' && !s.enabled);
+      const allowSearch = prep.provider.allowSearch && !prep.provider.mcpServers.some(s => s.id === 'exa-search' && !s.enabled);
       const result = await agent(prep.input, {
         provider: prep.provider, requestId: prep.requestId, signal, allowSearch,
         ...(prep.provider.exaApiKey ? { exaApiKey: prep.provider.exaApiKey } : {}),
