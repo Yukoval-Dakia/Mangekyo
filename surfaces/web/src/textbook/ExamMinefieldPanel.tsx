@@ -45,12 +45,13 @@ export function ExamMinefieldPanel({ page }: { readonly page: Page }) {
   const items = useMemo(() => {
     const invariants: { id: string; cue: string; text: string }[] = [];
     const pitfalls: { id: string; cue: string; text: string }[] = [];
-    for (const pit of page.minefield?.pitfalls ?? []) {
-      pitfalls.push({ id: `pit-${pit.id}`, cue: pit.title, text: pit.detail });
-    }
-    for (const pin of page.minefield?.thoughtPins ?? []) {
-      pitfalls.push({ id: `pin-${pin.id}`, cue: '思维图钉', text: pin.note });
-    }
+    const personalPitfalls = (page.minefield?.pitfalls ?? []).slice(0, 4).map(pit => ({
+      id: `pit-${pit.id}`, cue: pit.title, text: pit.detail,
+    }));
+    const personalPins = (page.minefield?.thoughtPins ?? []).slice(0, 3).map(pin => ({
+      id: `pin-${pin.id}`, cue: '思维图钉', text: pin.note,
+    }));
+    const blockPitfalls: { id: string; cue: string; text: string }[] = [];
     for (const block of page.blocks) {
       const text = bodyText(block.body);
       if (!text) continue;
@@ -58,12 +59,13 @@ export function ExamMinefieldPanel({ page }: { readonly page: Page }) {
         PITFALL_CUE.test(text) ||
         (block.body.kind === 'reference' && block.body.role === 'work');
       if (isPitfall) {
-        pitfalls.push({ id: block.id, cue: `${kindLabel(block.body.kind)} #${pitfalls.length + 1}`, text });
+        blockPitfalls.push({ id: block.id, cue: `${kindLabel(block.body.kind)} #${blockPitfalls.length + 1}`, text });
       } else if (block.body.kind === 'formula' || block.body.kind === 'table' || block.body.kind === 'text') {
         invariants.push({ id: block.id, cue: `${kindLabel(block.body.kind)} #${invariants.length + 1}`, text });
       }
     }
-    return { invariants: invariants.slice(0, 6), pitfalls: pitfalls.slice(0, 6) };
+    const mergedPitfalls = [...personalPitfalls, ...personalPins, ...blockPitfalls.slice(0, Math.max(0, 6 - personalPitfalls.length - personalPins.length))];
+    return { invariants: invariants.slice(0, 6), pitfalls: mergedPitfalls };
   }, [page.blocks, page.minefield]);
 
   const reveal = (id: string) => {

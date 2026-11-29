@@ -114,10 +114,10 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
         const input = gathered.plan.data as Parameters<typeof todayDeriver.derive>[0], outcome = await todayDeriver.derive(input);
         if (outcome.kind !== 'value') throw new Error(outcome.reason);
         if (!hostView) throw new Error('今天的活动视图未就绪。');
-        const { campaignState, reentryPlan } = hostView;
+        const { campaignState, reentryPlan, asymmetricRecipe } = hostView;
         return { ...outcome.value, alternatives: input.candidates.filter(c => outcome.value.shortlist.includes(c.id)),
           rules, goal, observedThrough: input.observedThrough, openedAt: settings.now, campaignState, reentryPlan,
-          reentry: null, ...(paused && { paused: true as const }) };
+          asymmetricRecipe, reentry: null, ...(paused && { paused: true as const }) };
       });
     },
     async open(params: URLSearchParams) {

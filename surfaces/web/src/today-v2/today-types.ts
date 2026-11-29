@@ -78,6 +78,7 @@ export type TodayPlanV2 = {
   conflicts: { constraints: string[]; options: string[] }[];
   resting: boolean;
   paused?: boolean;
+  asymmetricRecipe?: import('../workbook-v2').TodayAsymmetricRecipeSummary;
   totalMinutes: number;
   budgetMinutes: number;
   budgetBasis: string;

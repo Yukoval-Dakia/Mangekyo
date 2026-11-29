@@ -70,11 +70,12 @@ export function evaluatePredictAndVerifyContract(
 ): PredictAndVerifyEvaluation {
   const predictionHit = submission.lockedPredictionId === spec.expectedPredictionId;
   const checkResults: ContractCheckResult[] = spec.checks.map((rule) => {
-    const actual = submission.observedOutputs[rule.checkId] ?? '';
+    const hasOutput = Object.prototype.hasOwnProperty.call(submission.observedOutputs, rule.checkId);
+    const actual = hasOutput ? (submission.observedOutputs[rule.checkId] ?? '') : '';
     return {
       checkId: rule.checkId,
       label: rule.label,
-      passed: normalizeToken(actual) === normalizeToken(rule.expectedValue),
+      passed: hasOutput && normalizeToken(actual) === normalizeToken(rule.expectedValue),
       expectedValue: rule.expectedValue,
       actualValue: actual,
     };
@@ -83,6 +84,24 @@ export function evaluatePredictAndVerifyContract(
   const allChecksPassed = checkResults.length > 0 && passedCount === checkResults.length;
   const totalSlots = checkResults.length + 1;
   const scoreNorm = Number(((passedCount + (predictionHit ? 1 : 0)) / totalSlots).toFixed(4));
+
+  if (submission.upstreamFailed === true) {
+    const explored = submission.phase === 'post_reveal_exploration';
+    return {
+      taskId: spec.taskId,
+      targetConceptId: spec.targetConceptId,
+      kliTarget: spec.kliTarget,
+      verdict: 'unknown',
+      predictionHit,
+      allChecksPassed,
+      scoreNorm,
+      helpExposure: explored,
+      writesObserved: false,
+      evidenceEligibility: explored ? 'assisted_help_exposure' : 'unknown_upstream_failure',
+      checkResults,
+      explanation: '上游条件或环境检查失灵导致下游归因不可辨识，保守保留为 unknown。',
+    };
+  }
 
   if (submission.phase === 'post_reveal_exploration') {
     return {
@@ -98,23 +117,6 @@ export function evaluatePredictAndVerifyContract(
       evidenceEligibility: 'assisted_help_exposure',
       checkResults,
       explanation: `${spec.explanation}（揭示后探索/返修记入曝光，不计独立掌握证据。）`,
-    };
-  }
-
-  if (submission.upstreamFailed === true) {
-    return {
-      taskId: spec.taskId,
-      targetConceptId: spec.targetConceptId,
-      kliTarget: spec.kliTarget,
-      verdict: 'unknown',
-      predictionHit,
-      allChecksPassed,
-      scoreNorm,
-      helpExposure: false,
-      writesObserved: false,
-      evidenceEligibility: 'unknown_upstream_failure',
-      checkResults,
-      explanation: '上游条件或环境检查失灵导致下游归因不可辨识，保守保留为 unknown。',
     };
   }
 
