@@ -54,18 +54,39 @@ function round3(value: number): number {
   return Math.round(value * 1000) / 1000;
 }
 
-function extractIndependentRewards(entry: PlaybookEffectivenessEntryInput, item: PlaybookEffectivenessItem): {
+function extractIndependentRewards(
+  entry: PlaybookEffectivenessEntryInput,
+  item: PlaybookEffectivenessItem,
+  distrusted: boolean,
+): {
   readonly rewards: readonly number[];
   readonly excludedAssistedCount: number;
 } {
+  if (distrusted) return { rewards: [], excludedAssistedCount: 0 };
   const rewards: number[] = [];
   let excludedAssistedCount = 0;
 
   if (entry.liftInput && Array.isArray(entry.liftInput.interventions)) {
+    const seenInterventions = new Set<string>();
+    const seenSubmissions = new Set<string>();
     for (const pair of entry.liftInput.interventions) {
+      const ivId = pair.intervention?.id;
+      if (typeof ivId !== 'string' || !ivId || seenInterventions.has(ivId)) continue;
+      seenInterventions.add(ivId);
       const base = pair.baseline;
       const post = pair.posttest;
       if (!post || !base) continue;
+      const baseSubId = base.submission?.id;
+      const postSubId = post.submission?.id;
+      if (
+        typeof baseSubId !== 'string' || !baseSubId ||
+        typeof postSubId !== 'string' || !postSubId ||
+        baseSubId === postSubId ||
+        seenSubmissions.has(baseSubId) ||
+        seenSubmissions.has(postSubId)
+      ) continue;
+      seenSubmissions.add(baseSubId);
+      seenSubmissions.add(postSubId);
       if (post.independence !== 'independent' || base.independence !== 'independent') {
         excludedAssistedCount += 1;
         continue;
@@ -119,6 +140,7 @@ export function buildCarePausedBanditPolicy(): PlaybookBanditPolicy {
 export function buildPlaybookBanditPolicy(
   entries: readonly PlaybookEffectivenessEntryInput[],
   report: Omit<PlaybookEffectivenessReport, 'banditPolicy'>,
+  distrustedKeys: ReadonlySet<string> = new Set(),
 ): PlaybookBanditPolicy {
   const itemByKey = new Map<string, PlaybookEffectivenessItem>();
   for (const item of [...report.verifiedPlaybooks, ...report.demotedStrategies, ...report.inconclusive]) {
@@ -137,9 +159,10 @@ export function buildPlaybookBanditPolicy(
   let globalRewardSum = 0;
 
   for (const entry of entries) {
-    const item = itemByKey.get(`${entry.playbookId}:${entry.version}:${entry.strategyId}`);
+    const key = `${entry.playbookId}:${entry.version}:${entry.strategyId}`;
+    const item = itemByKey.get(key);
     if (!item) continue;
-    const { rewards, excludedAssistedCount } = extractIndependentRewards(entry, item);
+    const { rewards, excludedAssistedCount } = extractIndependentRewards(entry, item, distrustedKeys.has(key));
     totalIndependentSamples += rewards.length;
     totalExcludedAssistedCount += excludedAssistedCount;
     for (const r of rewards) globalRewardSum += r;

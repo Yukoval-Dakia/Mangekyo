@@ -107,6 +107,7 @@ export function evaluatePlaybookEffectiveness(entries: readonly PlaybookEffectiv
   const verifiedPlaybooks: PlaybookEffectivenessItem[] = [];
   const demotedStrategies: PlaybookEffectivenessItem[] = [];
   const inconclusive: PlaybookEffectivenessItem[] = [];
+  const distrustedKeys = new Set<string>();
   for (const entry of entries) {
     const deliveredCount = count(entry.usage.deliveredCount);
     const openedCount = count(entry.usage.openedCount);
@@ -129,6 +130,7 @@ export function evaluatePlaybookEffectiveness(entries: readonly PlaybookEffectiv
     const liftMismatch = rawLift.kind === 'value' && entry.precomputedLift !== undefined &&
       (rawLift.value.playbookId !== entry.playbookId || rawLift.value.version !== entry.version || rawLift.value.strategyId !== entry.strategyId);
     const distrusted = measureError !== null || liftMismatch;
+    if (distrusted) distrustedKeys.add(`${entry.playbookId}:${entry.version}:${entry.strategyId}`);
     const lift = distrusted ? unknownLift() : rawLift;
     const verificationRefs = lift.kind === 'value' ? lift.value.verificationRefs : [];
     const positive = lift.kind === 'value' && lift.value.verdict === 'positive';
@@ -154,5 +156,5 @@ export function evaluatePlaybookEffectiveness(entries: readonly PlaybookEffectiv
     else inconclusive.push(item);
   }
   const core = {verifiedPlaybooks, demotedStrategies, inconclusive, summary: {totalCount: entries.length, verifiedCount: verifiedPlaybooks.length, demotedCount: demotedStrategies.length, inconclusiveCount: inconclusive.length}};
-  return {...core, banditPolicy: buildPlaybookBanditPolicy(entries, core)};
+  return {...core, banditPolicy: buildPlaybookBanditPolicy(entries, core, distrustedKeys)};
 }
