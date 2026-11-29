@@ -35,7 +35,27 @@ export type PlanRulePayload = {
   activityId?: string;
   replacementId?: string;
   until?: string;
+  warmup?: {
+    timeZone: string;
+    open: { kind: 'activity' | 'pack'; id: string; rev: number };
+  };
 };
+
+export type TomorrowWarmupSummary =
+  | {
+      readonly day: string;
+      readonly timeZone: string;
+      readonly state: 'suggested' | 'locked';
+      readonly activityId: string;
+      readonly title: string;
+      readonly minutes: number;
+      readonly open: { readonly kind: 'activity' | 'pack'; readonly id: string; readonly rev: number };
+    }
+  | {
+      readonly day: string;
+      readonly timeZone: string;
+      readonly state: 'empty' | 'unavailable';
+    };
 export type StoredRule = { id: string; rev: number; data: PlanRulePayload };
 export type GoalStatus = 'active' | 'paused' | 'completed' | 'exited';
 
@@ -79,6 +99,7 @@ export type TodayPlanV2 = {
   resting: boolean;
   paused?: boolean;
   asymmetricRecipe?: import('../workbook-v2').TodayAsymmetricRecipeSummary;
+  tomorrowWarmup?: TomorrowWarmupSummary;
   totalMinutes: number;
   budgetMinutes: number;
   budgetBasis: string;

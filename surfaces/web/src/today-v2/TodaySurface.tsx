@@ -757,6 +757,43 @@ export function TodaySurface({
         </section>
       )}
 
+      {plan.tomorrowWarmup &&
+        (plan.tomorrowWarmup.state === 'suggested' || plan.tomorrowWarmup.state === 'locked') && (
+          <section className="tv2-section" aria-label="明日热身预告">
+            <div className="tv2-section-head">
+              <h3>明日 3 分钟热身</h3>
+              <span className="wbv2-bt-chip">
+                {plan.tomorrowWarmup.state === 'locked' ? '已锁定' : `建议 · ${plan.tomorrowWarmup.day}`}
+              </span>
+            </div>
+            <div className="wbv2-card">
+              <strong>{plan.tomorrowWarmup.title}</strong>
+              <p className="tv2-muted">
+                预计 {plan.tomorrowWarmup.minutes} 分钟 · 明天（{plan.tomorrowWarmup.day}）打开即进入首步热身
+              </p>
+              {plan.tomorrowWarmup.state === 'suggested' && (
+                <button
+                  type="button"
+                  className="wbv2-action"
+                  disabled={locked}
+                  onClick={() => {
+                    const warmup = plan.tomorrowWarmup;
+                    if (!warmup || warmup.state !== 'suggested') return;
+                    changeRule({
+                      kind: 'lock',
+                      date: warmup.day,
+                      activityId: warmup.activityId,
+                      warmup: { timeZone: warmup.timeZone, open: warmup.open },
+                    });
+                  }}
+                >
+                  锁定为明日热身
+                </button>
+              )}
+            </div>
+          </section>
+        )}
+
       <MicroDrillWorkbench recipe={plan.asymmetricRecipe} />
 
       <TodayBudgetCard
