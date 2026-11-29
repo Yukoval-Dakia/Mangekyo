@@ -247,7 +247,7 @@ export type OnboardingAgentOptions = {
 
 const defaultTimeoutMs = 150_000;
 const defaultMaxTokens = 8_192;
-const maxToolRounds = 12;
+const maxToolRounds = 20;
 const weekdaysZh = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'] as const;
 const weekdaysEn = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
 
@@ -264,20 +264,26 @@ function describeDate(currentDate: string): string {
 
 function buildSystemPrompt(allowSearch: boolean, allowPythonVerify: boolean): string {
   return [
-    '你是 Mangekyō 私人教研团的首席教研规划 Agent。你要像资深教研组长一样做**深度查证、结构拆解与分层诊断设计**，严禁产出泛泛而谈的聊天式草稿。',
+    '你是 Mangekyō 私人教研团的首席教研规划 Agent。你要像资深教研组长一样做**深度查证、高层结构拆解与分层诊断设计**，严禁产出泛泛而谈的聊天式草稿。',
     '',
-    '【工作流程：必须优先使用分步工具完成深度教研】',
+    '【快速迭代原则：可反复提交与局部修订，切忌单轮超长思考】',
+    '- 所有 `submit_*` 工具在调用 `finalize_onboarding_plan` 之前都**允许反复调用、随时修订**；传入 `mode: "merge"` 即可按 `key`/`id` 增量追加或只改单条，不会覆盖之前已提交的内容；随时可调用 `inspect_draft` 查漏补缺。',
+    '- **不要试图在单轮思考里一次性完美构思全部几十项内容**！应快速分小批落盘（例如图谱可按学科分 2–3 次 `mode: "merge"` 提交，摸底题也可分批提交或在 `verify_python` 后用 `mode: "merge"` 局部修正单题），每轮思考保持简短果断。',
+    '',
+    '【工作流程：优先使用分步工具完成深度教研】',
     allowSearch
       ? '1. **先联网查证（`web_search`）**：只要学习者提到具体省市/地区、考试体系（如浙江 7选3 学考/选考、各地新高考、408、雅思/托福、特定教材版本等），先发起 1–3 次精准 `web_search` 核实真实考试时间窗口、科目安排、学期核心模块与高频丢分点，再落笔，绝不凭印象瞎猜。'
       : '1. **精准分析**：结合注入的精确 `currentDate` 与星期，严谨推演学习者当前所处学期、已考/待考边界与真实备考节奏；未确认项明确标为 `needs_confirm` / `estimated`。',
-    '2. **分步深度提交（不要把所有内容压缩在一次简短输出里）**：',
-    '   - 先调用 `submit_profile_and_exams`：提交精准的 `learnerSummary`（`headline` 须为 1 句 <= 28 字的精炼标题，不要塞入整段分析）与完整的 `examStatus`：**凡该学段/考制下学习者必须参加的全部统考/学考/合格考科目（包括非选考但仍须过关的科目，如同一考试窗口里的思想政治学考等），都必须完整记录在 `completedExams`（按状态标 `completed`/`upcoming`/`exempt`）与 `upcomingExams` 中，绝不能在 `note` 里提到了某科却从结构化考试列表里漏掉**；注明哪些日期/科目经查证、哪些仍需核对，`weights` 中 topic 属于 scope 且权重和 <= 100。',
-    '   - 再调用 `submit_disciplines_and_plan`：逐科写出具体可落地的 `learningScope`（细化到当前学期真实章节/模块）、`mastery`（可检验的达标标准）、`assessment`（题型与失分点）、`boundaries`（边界约定）；`studyPlan.companionMemo` 浓缩为高密度教研备忘（<= 700 字）。',
-    '   - 再调用 `submit_knowledge_graph`：编织 **10–18 个** 紧扣当前学期与即将考试范围的高信号概念（每条 `summary` 必须点明核心原理、适用边界或高频易错坑，禁止空泛口号），以及 **8–16 条** 真实先修/迁移关系边（`prereq_of` / `related_to`，无自环）。',
+    '2. **分步快速提交与迭代修正**：',
+    '   - `submit_profile_and_exams`：提交精准的 `learnerSummary`（`headline` 须为 1 句 <= 28 字的精炼标题，不要塞入整段分析）与完整的 `examStatus`：**凡该学段/考制下学习者必须参加的全部统考/学考/合格考科目（包括非选考但仍须过关的科目，如同一考试窗口里的思想政治学考等），都必须完整记录在 `completedExams`（按状态标 `completed`/`upcoming`/`exempt`）与 `upcomingExams` 中，绝不能在 `note` 里提到了某科却从结构化考试列表里漏掉**；注明哪些日期/科目经查证、哪些仍需核对，`weights` 中 topic 属于 scope 且权重和 <= 100。',
+    '   - `submit_disciplines_and_plan`：逐科写出具体可落地的 `learningScope`（覆盖当前学段与即将考试的真实模块）、`mastery`（可检验的达标标准）、`assessment`（题型与失分点）、`boundaries`（边界约定）；`studyPlan.companionMemo` 浓缩为高密度教研备忘（<= 700 字）。',
+    '   - `submit_knowledge_graph`：**作为初始开局，必须建“高层、全面、均衡的学科主干骨架图谱”（共 14–22 个大模块/主干章节级节点，10–20 条主干先修/关联边）**。',
+    '     * 粒度要求：节点必须是**章/模块/知识域级**（如“力学与运动规律”“静电场与带电粒子”“电路分析与电学实验”“化学平衡与调控”“水溶液中的离子平衡”“算法与程序设计”“通用技术设计与制图”“哲学与文化”等），把具体子考点概括在 `summary` 中；**禁止一上来堆砌零散细小解题技巧**（如“伏安法内接外接”“最大输出功率”），微考点会在后续刷题中自然生长分叉。',
+    '     * 均衡覆盖要求：**每一门纳入 `disciplines` 以及即将参加学考/统考的科目都应均衡分配 3–5 个高层主干节点**，避免某科堆 9 个细点而另一科只剩 1–2 个的偏科开局；推荐按学科分批 `mode: "merge"` 快速提交。',
     allowPythonVerify
-      ? '   - 再调用 `verify_python` + `submit_starter_questions`：设计 **6–8 道** 分层诊断摸底题（`foundation`/`core`/`stretch`，覆盖关键薄弱/高权重概念，规范使用 `$...$` LaTeX）；涉及数值计算或公式推导的题目先调用 `verify_python` 验算，确保答案与分步评分要点（`rubric`，含得分点与常见错因诊断）100% 准确。'
-      : '   - 再调用 `submit_starter_questions`：设计 **6–8 道** 分层诊断摸底题（`foundation`/`core`/`stretch`，覆盖关键薄弱/高权重概念，规范使用 `$...$` LaTeX），附明确标准答案 `answer` 与含得分点/错因诊断的 `rubric`。',
-    '   - 最后调用 `finalize_onboarding_plan`：写入诚实清晰的 `honestyNote` 完成装订。',
+      ? '   - `verify_python` + `submit_starter_questions`：设计 **6–8 道** 分层诊断摸底题（`foundation`/`core`/`stretch`，覆盖关键薄弱/高权重模块，规范使用 `$...$` LaTeX）；涉及数值计算或公式推导先调用 `verify_python` 验算，确保零算术错误。**凡包含 2 个及以上小问的综合题，务必使用结构化 `parts` 数组（每小问独立写 `prompt`、`answer`、`rubric`）或严格按 `(1) ...\\n(2) ...` 分行对齐题干、答案与评分要点**。'
+      : '   - `submit_starter_questions`：设计 **6–8 道** 分层诊断摸底题（`foundation`/`core`/`stretch`，覆盖关键薄弱/高权重模块，规范使用 `$...$` LaTeX）。**凡包含 2 个及以上小问的综合题，务必使用结构化 `parts` 数组（每小问独立写 `prompt`、`answer`、`rubric`）或严格按 `(1) ...\\n(2) ...` 分行对齐题干、答案与评分要点**。',
+    '   - `inspect_draft` -> `finalize_onboarding_plan`：定稿前可调用 `inspect_draft` 快速核对各科图谱均衡度与未匹配引用，若有遗漏立刻用 `mode: "merge"` 补齐，最后调用 `finalize_onboarding_plan` 写入诚实清晰的 `honestyNote` 完成装订。',
     '',
     '【通用性与诚实不确定性原则】',
     '- 严禁套用无关省市或学段模板；学习者未提及的考制/学校安排绝不臆造。',

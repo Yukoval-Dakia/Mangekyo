@@ -8,6 +8,7 @@ import {
   type OnboardingTransport,
 } from './onboarding-agent.ts';
 import type { TeachingProvider } from './provider.ts';
+import { createOnboardingToolExecutor, createOnboardingToolState } from './onboarding-tools.ts';
 
 const provider: TeachingProvider = { baseUrl: 'http://127.0.0.1:3425/v1', apiKey: 'test-key', protocol: 'openai', model: 'auto/deepseek-v4.1-flash' };
 const sampleInput: OnboardingAgentInput = {
@@ -72,9 +73,9 @@ describe('onboarding-agent', () => {
     expect(sent.max_tokens).toBe(8192);
     expect(Array.isArray(sent.tools)).toBe(true);
     expect(sent.tools.map((t: { function: { name: string } }) => t.function.name)).toEqual(
-      expect.arrayContaining(['web_search', 'verify_python', 'submit_profile_and_exams', 'submit_disciplines_and_plan', 'submit_knowledge_graph', 'submit_starter_questions', 'finalize_onboarding_plan']),
+      expect.arrayContaining(['web_search', 'verify_python', 'submit_profile_and_exams', 'submit_disciplines_and_plan', 'submit_knowledge_graph', 'submit_starter_questions', 'inspect_draft', 'finalize_onboarding_plan']),
     );
-    expect(seenBody).toContain('10–18 个');
+    expect(seenBody).toContain('14–22 个');
     expect(seenBody).toContain('6–8 道');
     expect(seenBody).toContain('2026-11-23（星期一 / Monday）');
     expect(seenBody).toContain('Asia/Shanghai');
@@ -213,5 +214,71 @@ describe('onboarding-agent', () => {
     await expect(proposeOnboardingWithAgent(sampleInput, {
       provider, transport: async () => ({ model: 'auto/deepseek-v4.1-flash', content: '{broken json' }),
     })).rejects.toMatchObject({ code: 'model_failed' });
+  });
+
+  it('supports iterative mode=merge upserts, inspect_draft balance warnings, and structured parts', async () => {
+    const state = createOnboardingToolState();
+    const { execute } = createOnboardingToolExecutor({
+      state,
+      emitter: { setStage: async () => {}, finding: async () => {} },
+      allowSearch: false,
+      allowPythonVerify: false,
+    });
+    await execute('submit_profile_and_exams', { learnerSummary: validDraft.learnerSummary, examStatus: validDraft.examStatus });
+    await execute('submit_disciplines_and_plan', {
+      disciplines: [
+        { key: 'phy', title: '物理', learningScope: '电磁学', mastery: '推导', assessment: ['计算'], boundaries: ['独立'] },
+        { key: 'pol', title: '思想政治', learningScope: '必修一至四', mastery: '辨析', assessment: ['材料题'], boundaries: ['独立'] },
+      ],
+      studyPlan: validDraft.studyPlan,
+    });
+    const g1 = JSON.parse(await execute('submit_knowledge_graph', {
+      concepts: Array.from({ length: 6 }, (_, i) => ({ key: `phy-${i}`, subject: '物理', title: `物理模块${i}`, summary: '骨架', semesterTag: '高二上', selected: true })),
+      edges: [{ fromKey: 'phy-0', toKey: 'phy-1', kind: 'prereq_of', rationale: '先修' }],
+    }));
+    expect(g1.balanceWarnings?.length).toBeGreaterThan(0);
+
+    const g2 = JSON.parse(await execute('submit_knowledge_graph', {
+      mode: 'merge',
+      concepts: [
+        { key: 'phy-0', subject: '物理', title: '力学与运动规律', summary: '已修订', semesterTag: '高二上', selected: true },
+        { key: 'pol-1', subject: '思想政治', title: '哲学与文化', summary: '唯物论与辩证法', semesterTag: '高二上', selected: true },
+        { key: 'pol-2', subject: '思想政治', title: '经济与社会', summary: '市场与宏观调控', semesterTag: '高二上', selected: true },
+        { key: 'pol-3', subject: '思想政治', title: '政治与法治', summary: '制度与依法治国', semesterTag: '高二上', selected: true },
+      ],
+      edges: [{ fromKey: 'pol-1', toKey: 'pol-2', kind: 'related_to', rationale: '关联' }],
+    }));
+    expect(g2.conceptCount).toBe(9);
+    expect(g2.edgeCount).toBe(2);
+    expect(g2.subjectCounts).toEqual({ 物理: 6, 思想政治: 3 });
+    expect(g2.balanceWarnings).toBeUndefined();
+
+    await execute('submit_starter_questions', {
+      starterQuestions: [{
+        key: 'q-mag',
+        subject: '物理',
+        title: '匀强磁场圆周运动',
+        prompt: '一个电子以 $v = 2.0 \\times 10^6\\text{ m/s}$ 垂直射入匀强磁场，不计重力。',
+        answer: '',
+        rubric: '',
+        parts: [
+          { prompt: '求半径 $r$ 与周期 $T$', answer: '$r = 2.3 \\times 10^{-5}\\text{ m}$', rubric: '列式 $evB = mv^2/r$' },
+          { prompt: '速度大小是否改变？', answer: '不改变', rubric: '洛伦兹力不做功' },
+        ],
+        conceptKeys: ['phy-0'],
+        difficulty: 'core',
+        selected: true,
+      }],
+    });
+    const q = (state.starterQuestions?.[0] ?? {}) as Record<string, unknown>;
+    expect(q.prompt).toContain('(1) 求半径');
+    expect(q.prompt).toContain('(2) 速度大小是否改变');
+    expect(q.answer).toContain('(1) $r = 2.3');
+    expect(q.answer).toContain('(2) 不改变');
+
+    const draft = JSON.parse(await execute('inspect_draft', {}));
+    expect(draft.ok).toBe(true);
+    expect(draft.missingSections).toEqual([]);
+    expect(draft.warnings).toEqual([]);
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   validateArtifact,
   type Answer,
@@ -15,6 +15,11 @@ import {
   readTrimmed,
   type StructuredBankAnswerRow,
 } from '../shared/safe-values.ts';
+import {
+  parseStructuredSubQuestions,
+  parseSubQuestionAnswers,
+  serializeSubQuestionAnswers,
+} from './subquestions.ts';
 import type {
   CompanionCitation,
   Confidence,
@@ -360,6 +365,63 @@ export function FocusedQuestionCard({
       : rawShownAnswer;
   const formattedExpected = showExpected(feedback?.expected) ? formatExpectedValue(feedback?.expected) : null;
 
+  const parsedSubQuestions = useMemo(() => {
+    if (codeQuestion || (isStructuredBank && artifact) || question.kind === 'numeric' || question.kind === 'exact') {
+      return null;
+    }
+    return parseStructuredSubQuestions(question.prompt);
+  }, [codeQuestion, isStructuredBank, artifact, question.kind, question.prompt]);
+
+  const lastSerializedSubRef = useRef<string | null>(null);
+  const [subPartValues, setSubPartValues] = useState<string[]>(() => {
+    if (!parsedSubQuestions) return [];
+    return parseSubQuestionAnswers(answer, parsedSubQuestions.parts.length).values;
+  });
+  const [rawAnswerMode, setRawAnswerMode] = useState<boolean>(() => {
+    if (!parsedSubQuestions) return false;
+    return !parseSubQuestionAnswers(answer, parsedSubQuestions.parts.length).structured;
+  });
+  useEffect(() => {
+    if (!parsedSubQuestions) {
+      setSubPartValues([]);
+      setRawAnswerMode(false);
+      lastSerializedSubRef.current = null;
+      return;
+    }
+    if (lastSerializedSubRef.current !== null && answer === lastSerializedSubRef.current) return;
+    const parsed = parseSubQuestionAnswers(answer, parsedSubQuestions.parts.length);
+    setSubPartValues(parsed.values);
+    setRawAnswerMode(!parsed.structured);
+    lastSerializedSubRef.current = null;
+  }, [question.id, parsedSubQuestions, answer]);
+
+  function updateSubPart(partIndex: number, value: string) {
+    if (!parsedSubQuestions) return;
+    const next = Array.from({ length: parsedSubQuestions.parts.length }, (_, idx) =>
+      idx === partIndex ? value : (subPartValues[idx] ?? ''),
+    );
+    const serialized = serializeSubQuestionAnswers(next);
+    lastSerializedSubRef.current = serialized;
+    setSubPartValues(next);
+    onAnswer(question.id, serialized);
+  }
+
+  function switchToStructuredSubMode() {
+    if (!parsedSubQuestions) return;
+    const parsed = parseSubQuestionAnswers(answer, parsedSubQuestions.parts.length);
+    if (parsed.structured) {
+      setSubPartValues(parsed.values);
+      setRawAnswerMode(false);
+      return;
+    }
+    const seeded = Array.from({ length: parsedSubQuestions.parts.length }, (_, idx) => (idx === 0 ? answer.trim() : ''));
+    const serialized = serializeSubQuestionAnswers(seeded);
+    lastSerializedSubRef.current = serialized;
+    setSubPartValues(seeded);
+    setRawAnswerMode(false);
+    onAnswer(question.id, serialized);
+  }
+
   const scratchKey = `wbv2-scratch:${paperId}:${question.id}`;
   const [scratch, setScratch] = useState(() => {
     try { return localStorage.getItem(scratchKey) ?? ''; } catch { return ''; }
@@ -382,6 +444,7 @@ export function FocusedQuestionCard({
       <header className="wbv2-qhead">
         <span className="wbv2-qnum">
           <span className="wbv2-pill">第 {index + 1} / {total} 题</span>
+          {parsedSubQuestions && <span className="wbv2-subq-count">共 {parsedSubQuestions.parts.length} 小问</span>}
           {submitted && verdict && <span className={`wbv2-verdict is-${verdict.tone}`}>{verdict.label}</span>}
         </span>
         {onCite && (
@@ -395,9 +458,31 @@ export function FocusedQuestionCard({
         )}
       </header>
 
-      <div className="wbv2-prompt">
-        <MathText text={question.prompt} />
-      </div>
+      {parsedSubQuestions ? (
+        <>
+          {parsedSubQuestions.stem && (
+            <div className="wbv2-prompt">
+              <MathText text={parsedSubQuestions.stem} />
+            </div>
+          )}
+          {(submitted || rawAnswerMode) && (
+            <ol className="wbv2-subq-stem-list" aria-label="小题列表">
+              {parsedSubQuestions.parts.map((part) => (
+                <li key={part.index} className="wbv2-subq-stem-row">
+                  <span className="wbv2-subq-badge">{part.label}</span>
+                  <div className="wbv2-subq-prompt">
+                    <MathText text={part.prompt} />
+                  </div>
+                </li>
+              ))}
+            </ol>
+          )}
+        </>
+      ) : (
+        <div className="wbv2-prompt">
+          <MathText text={question.prompt} />
+        </div>
+      )}
 
       {(() => {
         const questionCalc = extractCalcBindingsFromUnknown(question);
@@ -453,27 +538,69 @@ export function FocusedQuestionCard({
               sandboxResult={undefined}
             />
           ) : !(isStructuredBank && artifact) ? (
-            <div className="wbv2-answer">
-              {question.kind === 'numeric' || question.kind === 'exact' ? (
-                <input
-                  type="text"
-                  value={answer}
-                  disabled={disabled}
-                  placeholder="写下你的答案"
-                  onChange={(event) => onAnswer(question.id, event.currentTarget.value)}
-                  aria-label="答案"
-                />
-              ) : (
-                <textarea
-                  value={answer}
-                  disabled={disabled}
-                  placeholder="写下你的解答过程与答案"
-                  onChange={(event) => onAnswer(question.id, event.currentTarget.value)}
-                  aria-label="解答"
-                />
-              )}
-              {question.kind === 'numeric' && question.unit && <p className="wbv2-unit">单位：{question.unit}</p>}
-            </div>
+            parsedSubQuestions && !rawAnswerMode ? (
+              <div className="wbv2-subq-list" role="group" aria-label="分小问作答">
+                {parsedSubQuestions.parts.map((part, partIdx) => {
+                  const partVal = subPartValues[partIdx] ?? '';
+                  return (
+                    <div key={part.index} className={`wbv2-subq-item${partVal.trim() ? ' is-filled' : ''}`}>
+                      <div className="wbv2-subq-head">
+                        <span className="wbv2-subq-badge">{part.label}</span>
+                        <div className="wbv2-subq-prompt">
+                          <MathText text={part.prompt} />
+                        </div>
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={partVal}
+                        disabled={disabled}
+                        placeholder={`写下第 ${part.label} 小问的解答过程与答案`}
+                        onChange={(event) => updateSubPart(partIdx, event.currentTarget.value)}
+                        aria-label={`第 ${part.label} 小问解答`}
+                      />
+                    </div>
+                  );
+                })}
+                <div className="wbv2-subq-toolbar">
+                  <span className="wbv2-subq-progress">
+                    已填写 {subPartValues.filter((v) => v.trim().length > 0).length} / {parsedSubQuestions.parts.length} 小问
+                  </span>
+                  <button type="button" className="wbv2-subq-toggle" disabled={disabled} onClick={() => setRawAnswerMode(true)}>
+                    切换为整题自由输入
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="wbv2-answer">
+                {question.kind === 'numeric' || question.kind === 'exact' ? (
+                  <input
+                    type="text"
+                    value={answer}
+                    disabled={disabled}
+                    placeholder="写下你的答案"
+                    onChange={(event) => onAnswer(question.id, event.currentTarget.value)}
+                    aria-label="答案"
+                  />
+                ) : (
+                  <textarea
+                    value={answer}
+                    disabled={disabled}
+                    placeholder="写下你的解答过程与答案"
+                    onChange={(event) => onAnswer(question.id, event.currentTarget.value)}
+                    aria-label="解答"
+                  />
+                )}
+                {question.kind === 'numeric' && question.unit && <p className="wbv2-unit">单位：{question.unit}</p>}
+                {parsedSubQuestions && rawAnswerMode && (
+                  <div className="wbv2-subq-toolbar">
+                    <span className="wbv2-subq-progress">整题自由输入模式</span>
+                    <button type="button" className="wbv2-subq-toggle" disabled={disabled} onClick={switchToStructuredSubMode}>
+                      切换为分小问作答
+                    </button>
+                  </div>
+                )}
+              </div>
+            )
           ) : null}
 
           <ConfidenceSelector value={confidence} onChange={(nextValue) => onConfidence(question.id, nextValue)} disabled={disabled} />
