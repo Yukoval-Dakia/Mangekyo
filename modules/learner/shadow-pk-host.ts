@@ -62,11 +62,19 @@ function isReplayCaseRow(raw: unknown): raw is ReplayCaseRow {
     typeof row.baseline === 'object' && row.baseline !== null;
 }
 
+function isEligibleCaseRow(row: ReplayCaseRow): boolean {
+  const status = row.recorded?.status;
+  return (status === 'matched' || status === 'missed' || status === 'observed') &&
+    row.exposure === 'independent' &&
+    row.observed !== null &&
+    row.observed !== 'unknown';
+}
+
 function dedupeReportCases(rows: readonly ReplayCaseRow[]): readonly ReplayCaseRow[] {
   const byId = new Map<string, ReplayCaseRow>();
   for (const row of rows) {
     const prior = byId.get(row.forecastId);
-    if (!prior || (prior.exposure !== 'independent' && row.exposure === 'independent')) {
+    if (!prior || (!isEligibleCaseRow(prior) && isEligibleCaseRow(row))) {
       byId.set(row.forecastId, row);
     }
   }

@@ -37,5 +37,12 @@ describe('W5 Shadow 校准 PK', () => {
     const legacySummary = summarizeRetentionReplay(Array.from({ length: 20 }, (_, i) => row(i, .8, i % 2 ? .1 : .9)));
     const legacy = await readShadowCalibrationPkFromKeys(['legacy'], async () => ({ state: 'complete', value: legacySummary }));
     expect(legacy.verdict).toBe('shadow_wins_ready');
+    // Within a single report containing multiple attempts for one forecast, prefer the scored independent row over unknown/awaiting
+    const awaiting = { ...row(0, .8, .9), observed: 'unknown' as const, recorded: { ...row(0, .8, .9).recorded, status: 'awaiting-independent' as const } };
+    const scored = row(0, .8, .9);
+    const deduped = await readShadowCalibrationPkFromKeys(['multi'], async () => ({
+      state: 'complete', value: { method: { id: 'cognition', version: '3' }, cases: [awaiting, scored], hardGates: zeroGates },
+    }));
+    expect(deduped.shadow.eligible).toBe(1);
   });
 });
