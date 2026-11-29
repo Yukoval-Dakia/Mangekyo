@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  collectSingleConceptFaultWitnesses,
   describeBasisFact,
   indexRecordFlowSnapshot,
   projectAgentRecordFlow,
@@ -222,4 +223,30 @@ it('错题变式上下文按源题精确命中对应题项并从 blocks 提取�
   const facts3 = [f('qs', 'content.asset', '1', { kind: 'question', title: '目标题', promptBlockId: 'p', blocks: [{ id: 'p', body: { text: '题干' } }, { id: 'ans', body: { text: '参考答案：42\n解析：先拆分条件' } }] }), f('qo', 'content.asset', '1', { kind: 'question', title: '其它题' }), f('p2', 'activity.workbookPaper', '2', { title: '多题卷', questions: [{ id: 'i1', prompt: '其它', sourceQuestionRef: { id: 'qo', rev: 1 } }, { id: 'i2', prompt: '目标', sourceQuestionRef: { id: 'qs', rev: 1 } }] }), f('ax', 'activity.workbookAttempt', '3', { paperId: 'p2', submittedAt: '2026-11-20T10:00:00+08:00', feedback: [{ questionId: 'i1', result: 'incorrect' }, { questionId: 'i2', result: 'incorrect' }] })];
   const ctx = buildConceptAuthoringContext({ attemptId: 'ax', sourceQuestionId: 'qs' }, indexRecordFlowSnapshot(facts3, []));
   expect([ctx.sourceQuestion?.itemId, ctx.sourceQuestion?.answer, ctx.sourceQuestion?.explanation, ctx.sourceQuestion?.verdict]).toEqual(['i2', '42', '先拆分条件', 'incorrect']);
+});
+
+it('N6.2 错因见证仅提取未订正单概念错题并排除多概念联合错题', () => {
+  const f = (id: string, type: string, tick: string, data: unknown): RawFlowFact => ({ id, type, rev: 1, author: 'test', createdTick: tick, data });
+  const snap = indexRecordFlowSnapshot([
+    f('c1', 'content.asset', '1', { kind: 'concept', title: '换元定义域' }),
+    f('c2', 'content.asset', '1', { kind: 'concept', title: '单调性' }),
+    f('q1', 'content.asset', '1', { kind: 'question', title: '单概念题' }),
+    f('q2', 'content.asset', '1', { kind: 'question', title: '双概念题' }),
+    f('e1', 'content.knowledgeEdge', '1', { kind: 'targets_concept', from: { kind: 'question', sourceUse: { id: 'q1' } }, to: { kind: 'concept', sourceUse: { id: 'c1' } } }),
+    f('e2', 'content.knowledgeEdge', '1', { kind: 'targets_concept', from: { kind: 'question', sourceUse: { id: 'q2' } }, to: { kind: 'concept', sourceUse: { id: 'c1' } } }),
+    f('e3', 'content.knowledgeEdge', '1', { kind: 'targets_concept', from: { kind: 'question', sourceUse: { id: 'q2' } }, to: { kind: 'concept', sourceUse: { id: 'c2' } } }),
+    f('at1', 'activity.workbookAttempt', '2', { paperId: 'p1', submittedAt: '2026-11-29T08:00:00Z', paper: { questions: [{ id: 'i1', sourceQuestionRef: { id: 'q1', rev: 1 } }, { id: 'i2', sourceQuestionRef: { id: 'q2', rev: 1 } }] }, feedback: [{ questionId: 'i1', result: 'incorrect', errorStage: 'modeling' }, { questionId: 'i2', result: 'incorrect', errorStage: 'modeling' }] }),
+  ], []);
+  expect(collectSingleConceptFaultWitnesses(snap, new Map([['at1', new Set(['i1', 'i2'])]]))).toEqual([
+    { attemptId: 'at1', questionId: 'q1', conceptId: 'c1', conceptTitle: '换元定义域', errorStage: 'modeling', witnessKind: 'single_kc', occurredAt: '2026-11-29T08:00:00Z' },
+  ]);
+  expect(collectSingleConceptFaultWitnesses(snap, new Map([['at1', new Set()]]))).toEqual([]);
+  // Multi-KC item whose failed formal criterion localizes to one KC yields direct_criterion.
+  const snapWithDirect = indexRecordFlowSnapshot(
+    [...snap.factsById.values(), f('p1', 'activity.workbookPaper', '1', { title: '卷', assessmentRelease: { id: 'rel1', items: [{ itemId: 'i2', criteria: [{ criterionId: 'cr1', maximum: 2, kcLinks: [{ kcId: 'c2', weight: 1, role: 'target', source: 'authored' }] }] }] } })],
+    [{ id: 'fa-direct', slotType: 'activity.workbookFormalAssessment', slotKey: 'at1', value: { result: { submissionRef: { id: 'at1' }, outcomes: [{ itemId: 'i2', criterionId: 'cr1', outcome: 'incorrect', earned: 0, maximum: 2, errorStage: 'execution' }] } } }],
+  );
+  expect(collectSingleConceptFaultWitnesses(snapWithDirect, new Map([['at1', new Set(['i2'])]]))).toEqual([
+    { attemptId: 'at1', questionId: 'q2', conceptId: 'c2', conceptTitle: '单调性', errorStage: 'execution', witnessKind: 'direct_criterion', occurredAt: '2026-11-29T08:00:00Z' },
+  ]);
 });

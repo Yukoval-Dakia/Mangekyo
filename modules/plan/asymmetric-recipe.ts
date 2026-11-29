@@ -273,7 +273,15 @@ export function projectFaultMicrocardDrips(
   for (const fault of faults) {
     if (proposals.length >= maxDrips) break;
     if (fault.revoked === true) continue;
-    if (revokedIds && (revokedIds.has(fault.attemptId) || revokedIds.has(fault.questionId) || revokedIds.has(fault.conceptId))) continue;
+    const dripId = `drip:${fault.attemptId}:${fault.conceptId}`;
+    if (
+      revokedIds &&
+      (revokedIds.has(dripId) ||
+        revokedIds.has(fault.attemptId) ||
+        revokedIds.has(fault.questionId) ||
+        revokedIds.has(fault.conceptId))
+    )
+      continue;
     if (fault.witnessKind !== 'direct_criterion' && fault.witnessKind !== 'single_kc') continue;
     if (!DRIP_STAGES.has(fault.errorStage)) continue;
     if (seenConcepts.has(fault.conceptId)) continue;
@@ -282,7 +290,7 @@ export function projectFaultMicrocardDrips(
     const cardCount: 1 | 2 = fault.errorStage === 'modeling' ? 2 : 1;
     const stabilized = (fault.stabilizedCardCount ?? 0) >= 1;
     proposals.push({
-      dripId: `drip:${fault.attemptId}:${fault.conceptId}`,
+      dripId,
       attemptId: fault.attemptId,
       questionId: fault.questionId,
       conceptId: fault.conceptId,

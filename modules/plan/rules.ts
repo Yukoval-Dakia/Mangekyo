@@ -30,7 +30,8 @@ export type PlanRule =
   | { kind: 'defer'; until: string; activityId: string }
   | { kind: 'replace'; date: string; activityId: string; replacementId: string }
   | { kind: 'campaign'; campaign: Campaign }
-  | { kind: 'recipe'; recipe: SubjectTrackRecipe };
+  | { kind: 'recipe'; recipe: SubjectTrackRecipe }
+  | { kind: 'drip_revoke'; dripId: string; conceptId: string };
 
 function parseRecipeRule(input: unknown): SubjectTrackRecipe {
   const raw = object(input);
@@ -152,6 +153,12 @@ export function planRule(input: unknown): PlanRule {
       return { kind: r.kind, campaign: oneOf(r.campaign, ['steady', 'sprint', 'recovery']) };
     case 'recipe':
       return { kind: r.kind, recipe: parseRecipeRule(r.recipe) };
+    case 'drip_revoke': {
+      const dripId = text(r.dripId).trim();
+      const conceptId = text(r.conceptId).trim();
+      if (dripId.length > 200 || conceptId.length > 160) throw new Error('微卡析出标识过长。');
+      return { kind: r.kind, dripId, conceptId };
+    }
     default:
       throw new Error('无法识别的规划约束。');
   }
@@ -189,4 +196,12 @@ export function todayWarmupRules(
   }
   if (selected) ordinary.push(selected);
   return { rules: ordinary, warmup: selected?.activityId ?? null };
+}
+
+export function revokedDripIdsFromRules(rules: readonly PlanRule[]): ReadonlySet<string> {
+  const revoked = new Set<string>();
+  for (const rule of rules) {
+    if (rule.kind === 'drip_revoke') revoked.add(rule.dripId);
+  }
+  return revoked;
 }

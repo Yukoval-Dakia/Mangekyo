@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { DualBacktraceEntryWire } from '@mangekyo/kernel';
+import { api, requestId } from '../api.ts';
 import { Message } from '../message.tsx';
 import { formatIsoDate } from '../shared/format-time.ts';
 import { fetchOptionalJson, isRecord, readSafeInt, readTrimmed } from '../shared/safe-values.ts';
@@ -265,7 +266,12 @@ export function DualBacktraceDrawer({
   const [nearMissBusy, setNearMissBusy] = useState(false);
   const [nearMissResult, setNearMissResult] = useState<NearMissVerifyResult | null>(null);
   const [nearMissError, setNearMissError] = useState<string | null>(null);
-  const [revokedDripIds, setRevokedDripIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [revokedDripRules, setRevokedDripRules] = useState<Readonly<Record<string, { readonly id: string; readonly rev: number }>>>({});
+  const [busyDripId, setBusyDripId] = useState<string | null>(null);
+  const [dripError, setDripError] = useState<string | null>(null);
+  const targetKey = `${paperId}:${questionId}:${endpoint ?? ''}`;
+  const targetKeyRef = useRef(targetKey);
+  targetKeyRef.current = targetKey;
   const nearMissPendingReqIdRef = useRef<string | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -278,9 +284,49 @@ export function DualBacktraceDrawer({
     setNearMissBusy(false);
     setNearMissResult(null);
     setNearMissError(null);
-    setRevokedDripIds(new Set());
+    setRevokedDripRules({});
+    setBusyDripId(null);
+    setDripError(null);
     nearMissPendingReqIdRef.current = null;
   }, [paperId, questionId, endpoint]);
+
+  const handleToggleDripRevoke = useCallback(async (drip: FaultMicrocardDrip) => {
+    if (busyDripId) return;
+    const startedTarget = targetKeyRef.current;
+    setBusyDripId(drip.dripId);
+    setDripError(null);
+    const existing = revokedDripRules[drip.dripId];
+    try {
+      if (existing) {
+        await api<{ id: string; rev: number }>('/today/rules', {
+          method: 'POST',
+          body: { id: existing.id, expectedRev: existing.rev, data: null, requestId: requestId() },
+        });
+        if (targetKeyRef.current !== startedTarget) return;
+        setRevokedDripRules((prev) => {
+          const next = { ...prev };
+          delete next[drip.dripId];
+          return next;
+        });
+      } else {
+        const saved = await api<{ id: string; rev: number }>('/today/rules', {
+          method: 'POST',
+          body: {
+            expectedRev: null,
+            data: { kind: 'drip_revoke', dripId: drip.dripId, conceptId: drip.conceptId },
+            requestId: requestId(),
+          },
+        });
+        if (targetKeyRef.current !== startedTarget) return;
+        setRevokedDripRules((prev) => ({ ...prev, [drip.dripId]: { id: saved.id, rev: saved.rev } }));
+      }
+    } catch (error) {
+      if (targetKeyRef.current !== startedTarget) return;
+      setDripError(error instanceof Error && error.message ? error.message : '微卡析出状态更新失败，请稍后重试。');
+    } finally {
+      if (targetKeyRef.current === startedTarget) setBusyDripId(null);
+    }
+  }, [busyDripId, revokedDripRules]);
 
   const handleNearMissVerify = useCallback(async () => {
     if (!paperId || !questionId || nearMissBusy) return;
@@ -517,9 +563,11 @@ export function DualBacktraceDrawer({
                     <span className="wbv2-bt-channel-badge">N6.2 · 软性微卡析出</span>
                     <h4>碎片消化建议（可随时撤销 · 不锁定高阶题）</h4>
                   </div>
+                  {dripError && <p className="wbv2-bt-meta-text" role="alert">{dripError}</p>}
                   <ul className="wbv2-bt-list">
                     {faultMicrocardDrips.map((drip) => {
-                      const revoked = revokedDripIds.has(drip.dripId);
+                      const revoked = Boolean(revokedDripRules[drip.dripId]);
+                      const busy = busyDripId === drip.dripId;
                       return (
                         <li key={drip.dripId} className="wbv2-bt-card">
                           <div className="wbv2-bt-card-meta">
@@ -531,7 +579,7 @@ export function DualBacktraceDrawer({
                           </div>
                           <p className="wbv2-bt-inference-text">
                             {revoked
-                              ? `已撤销「${drip.conceptTitle}」微卡析出，不会写入独立掌握度，也不锁定后续高阶任务。`
+                              ? `已撤销「${drip.conceptTitle}」微卡析出（已持久化，刷新不恢复），不会写入独立掌握度，也不锁定后续高阶任务。`
                               : drip.caption}
                           </p>
                           {!revoked && drip.reentrySuggestion && (
@@ -541,16 +589,10 @@ export function DualBacktraceDrawer({
                             <button
                               type="button"
                               className="wbv2-bt-link"
-                              onClick={() =>
-                                setRevokedDripIds((prev) => {
-                                  const next = new Set(prev);
-                                  if (next.has(drip.dripId)) next.delete(drip.dripId);
-                                  else next.add(drip.dripId);
-                                  return next;
-                                })
-                              }
+                              disabled={Boolean(busyDripId)}
+                              onClick={() => void handleToggleDripRevoke(drip)}
                             >
-                              {revoked ? '恢复此析出' : '撤销此析出'}
+                              {busy ? '保存中…' : revoked ? '恢复此析出' : '撤销此析出'}
                             </button>
                           </div>
                         </li>

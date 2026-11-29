@@ -35,6 +35,8 @@ export type PlanRulePayload = {
   activityId?: string;
   replacementId?: string;
   until?: string;
+  dripId?: string;
+  conceptId?: string;
   recipe?: import('../workbook-v2').TodayAsymmetricRecipeSummary;
   warmup?: {
     timeZone: string;
@@ -102,6 +104,7 @@ export type TodayPlanV2 = {
   asymmetricRecipe?: import('../workbook-v2').TodayAsymmetricRecipeSummary;
   asymmetricAllocation?: import('../workbook-v2').TodayAsymmetricAllocationSummary;
   tomorrowWarmup?: TomorrowWarmupSummary;
+  faultMicrocardDrips?: readonly import('../workbook-v2').FaultMicrocardDrip[];
   totalMinutes: number;
   budgetMinutes: number;
   budgetBasis: string;
