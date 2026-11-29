@@ -9,6 +9,24 @@ type PlaybookItemView = {
   readonly reason?: string;
 };
 
+type PlaybookBanditArmView = {
+  readonly strategyId: string;
+  readonly title: string;
+  readonly independentSamples: number;
+  readonly posteriorMean: number;
+  readonly credibleInterval: readonly [number, number];
+  readonly ucbScore: number;
+};
+
+type PlaybookBanditPolicyView = {
+  readonly status: 'care_paused' | 'insufficient_sample' | 'explore_with_guard' | 'exploit_verified';
+  readonly totalIndependentSamples: number;
+  readonly totalExcludedAssistedCount: number;
+  readonly recommendedArm?: PlaybookBanditArmView | null;
+  readonly headline: string;
+  readonly guardNote: string;
+};
+
 type PlaybookEffectivenessView = {
   readonly verifiedPlaybooks: readonly PlaybookItemView[];
   readonly demotedStrategies: readonly PlaybookItemView[];
@@ -19,6 +37,7 @@ type PlaybookEffectivenessView = {
     readonly demotedCount: number;
     readonly inconclusiveCount: number;
   };
+  readonly banditPolicy?: PlaybookBanditPolicyView | null;
 };
 
 type InsightsData = {
@@ -177,6 +196,21 @@ export function ResearchInsightsCard({ onNavigate }: { readonly onNavigate?: ((h
                     </p>
                   );
                 })}
+                {data.playbooks.banditPolicy && (
+                  <p className="memory-muted">
+                    教法探索策略（Bandit）：{data.playbooks.banditPolicy.headline}
+                    {data.playbooks.banditPolicy.recommendedArm && (
+                      <>
+                        {' '}· 独立样本 {data.playbooks.banditPolicy.recommendedArm.independentSamples} 条
+                        · 90% 置信区间 {Math.round(data.playbooks.banditPolicy.recommendedArm.credibleInterval[0] * 100)}%–
+                        {Math.round(data.playbooks.banditPolicy.recommendedArm.credibleInterval[1] * 100)}%
+                      </>
+                    )}
+                    {data.playbooks.banditPolicy.totalExcludedAssistedCount > 0 && (
+                      <> · 已剔除 {data.playbooks.banditPolicy.totalExcludedAssistedCount} 条受助污染样本</>
+                    )}
+                  </p>
+                )}
               </div>
               <span>教法</span>
             </li>
