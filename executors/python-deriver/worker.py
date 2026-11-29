@@ -15,7 +15,11 @@ def handle(request):
     request_id = request["id"]
     deriver = request.get("deriver")
     version = DERIVERS.get(deriver) if isinstance(deriver, str) else None
-    if version is None or request.keys() != {"id", "deriver", "input"}:
+    extra_keys = request.keys() - {"id", "deriver", "input"}
+    prior_bundle_mode = request.get("priorBundle") if "priorBundle" in extra_keys else None
+    if version is None or not {"id", "deriver", "input"}.issubset(request.keys()) or (extra_keys and extra_keys != {"priorBundle"}):
+        return {"id": request_id, "error": "invalid request"}
+    if prior_bundle_mode is not None and (prior_bundle_mode != "shipped" or version != "cognition@4"):
         return {"id": request_id, "error": "invalid request"}
 
     evidence = request["input"]
@@ -47,8 +51,16 @@ def handle(request):
             return {"id": request_id, "value": {"kind": "value", "value": result}}
         if version == "cognition@4":
             import cognition_v4
+            import priors_v4
 
-            result = cognition_v4.derive(evidence)
+            if prior_bundle_mode == "shipped":
+                result = cognition_v4.derive(
+                    evidence,
+                    prior_bundle_path=priors_v4.APPROVED_PRIOR_BUNDLE_PATH,
+                    expected_prior_version=priors_v4.SHIPPED_PRIOR_BUNDLE_VERSION,
+                )
+            else:
+                result = cognition_v4.derive(evidence)
             if not is_cognition_result(result) or result["method_version"] != version:
                 return {"id": request_id, "error": "invalid cognition output"}
             return {"id": request_id, "value": {"kind": "value", "value": result}}

@@ -297,6 +297,9 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
     const [rBase, rCand] = await Promise.all([deriveV4(host, baseSlice), deriveV4(host, withCand)]);
     expect(rCand.beliefs_v2).toEqual(rBase.beliefs_v2);
     expect(rCand.state_vector).toEqual(rBase.state_vector);
+    const shippedOut = await host.derive('learner/cognition@4', baseSlice, { priorBundle: 'shipped' });
+    expect(shippedOut.kind === 'ok' && shippedOut.outcome.kind === 'value' ? (shippedOut.outcome.value as CognitionV4Result).prior_bundle : null)
+      .toMatchObject({ version: 'kli-population-v1', status: 'verified_file' });
 
     const tmp = mkdtempSync(path.join(tmpdir(), 'prior-v4-'));
     const pyScript = [

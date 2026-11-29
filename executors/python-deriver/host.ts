@@ -38,8 +38,12 @@ const MAX_INPUT_BYTES = 256 * 1024;
 const REQUEST_TIMEOUT_MS = 30_000;
 const RESTART_DELAY_MS = 250;
 
+export type PythonDeriveOptions = {
+  readonly priorBundle?: 'shipped';
+};
+
 export type PythonDeriverHost = {
-  readonly derive: (deriver: string, input: unknown) => Promise<DeriveResult>;
+  readonly derive: (deriver: string, input: unknown, options?: PythonDeriveOptions) => Promise<DeriveResult>;
   readonly warmup: () => void;
   readonly close: () => Promise<void>;
 };
@@ -149,10 +153,12 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
     }
   }
 
-  async function derive(deriver: string, input: unknown): Promise<DeriveResult> {
+  async function derive(deriver: string, input: unknown, options?: PythonDeriveOptions): Promise<DeriveResult> {
     if (closed) return { kind: 'failed', reason: 'python deriver host is closed' };
     const methodVersion = getMethodVersion(deriver);
     if (!methodVersion) return { kind: 'failed', reason: 'unregistered python deriver' };
+    if (options?.priorBundle !== undefined && (options.priorBundle !== 'shipped' || methodVersion !== 'cognition@4'))
+      return { kind: 'failed', reason: 'priorBundle option is only supported for cognition@4' };
     let payload: string;
     let frozenInput: unknown;
     const id = `req-${++nextId}`;
@@ -164,7 +170,9 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
       } else if (methodVersion === examTimeValueMethod) {
         if (!isExamTimeValueInput(input)) return { kind: 'failed', reason: 'invalid exam time-value input' };
       } else if (!isCanonicalEvidenceSlice(input)) return { kind: 'failed', reason: 'invalid CanonicalEvidenceSlice@v1' };
-      payload = JSON.stringify({ id, deriver, input });
+      payload = JSON.stringify(
+        options?.priorBundle === 'shipped' ? { id, deriver, input, priorBundle: 'shipped' } : { id, deriver, input },
+      );
       if (Buffer.byteLength(payload) > maxInputBytes)
         return { kind: 'failed', reason: 'deriver input exceeds the protocol limit' };
       if (methodVersion === 'intervention-lift@1' || methodVersion === 'plan/exam-pacing@1' ||
