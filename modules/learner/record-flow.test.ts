@@ -241,4 +241,12 @@ it('N6.2 错因见证仅提取未订正单概念错题并排除多概念联合�
     { attemptId: 'at1', questionId: 'q1', conceptId: 'c1', conceptTitle: '换元定义域', errorStage: 'modeling', witnessKind: 'single_kc', occurredAt: '2026-11-29T08:00:00Z' },
   ]);
   expect(collectSingleConceptFaultWitnesses(snap, new Map([['at1', new Set()]]))).toEqual([]);
+  // Multi-KC item whose failed formal criterion localizes to one KC yields direct_criterion.
+  const snapWithDirect = indexRecordFlowSnapshot(
+    [...snap.factsById.values(), f('p1', 'activity.workbookPaper', '1', { title: '卷', assessmentRelease: { id: 'rel1', items: [{ itemId: 'i2', criteria: [{ criterionId: 'cr1', maximum: 2, kcLinks: [{ kcId: 'c2', weight: 1, role: 'target', source: 'authored' }] }] }] } })],
+    [{ id: 'fa-direct', slotType: 'activity.workbookFormalAssessment', slotKey: 'at1', value: { result: { submissionRef: { id: 'at1' }, outcomes: [{ itemId: 'i2', criterionId: 'cr1', outcome: 'incorrect', earned: 0, maximum: 2, errorStage: 'execution' }] } } }],
+  );
+  expect(collectSingleConceptFaultWitnesses(snapWithDirect, new Map([['at1', new Set(['i2'])]]))).toEqual([
+    { attemptId: 'at1', questionId: 'q2', conceptId: 'c2', conceptTitle: '单调性', errorStage: 'execution', witnessKind: 'direct_criterion', occurredAt: '2026-11-29T08:00:00Z' },
+  ]);
 });

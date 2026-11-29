@@ -1885,16 +1885,20 @@ export function collectSingleConceptFaultWitnesses(
 
       let conceptId: string | null = null;
       let witnessKind: 'direct_criterion' | 'single_kc' = 'single_kc';
-      const failedCriteria = (assessment?.criteria ?? []).filter(
-        (c) =>
-          c.outcome === 'incorrect' ||
-          c.outcome === 'partial' ||
-          (typeof c.earned === 'number' && typeof c.maximum === 'number' && c.earned < c.maximum),
-      );
       const directKcIds = new Set<string>();
-      for (const criterion of failedCriteria) {
-        for (const link of criterion.kcLinks ?? []) {
-          if (link.kcId) directKcIds.add(link.kcId);
+      const isFailed = (c: { outcome?: string; earned?: number | null; maximum?: number | null }) =>
+        c.outcome === 'incorrect' ||
+        c.outcome === 'partial' ||
+        (typeof c.earned === 'number' && typeof c.maximum === 'number' && c.earned < c.maximum);
+      if (assessment?.projectedCriteria?.length) {
+        for (const criterion of assessment.projectedCriteria) {
+          if (!isFailed(criterion)) continue;
+          for (const link of criterion.kc_links) if (link.kc_id) directKcIds.add(link.kc_id);
+        }
+      } else {
+        for (const criterion of assessment?.criteria ?? []) {
+          if (!isFailed(criterion)) continue;
+          for (const link of criterion.kcLinks ?? []) if (link.kcId) directKcIds.add(link.kcId);
         }
       }
       if (directKcIds.size === 1) {
