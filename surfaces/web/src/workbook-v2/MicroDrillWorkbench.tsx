@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api } from '../api';
+import { api, requestId } from '../api';
 import { SensoryAnchorLab, type SensoryAnchorPrompt, type SensoryEvaluationOutcome } from '../sensory-anchor-lab';
 import {
   BlindDiffDuelCard,
@@ -27,6 +27,15 @@ import {
 
 type DrillTab = 'first_step' | 'partial_relay' | 'dual_source' | 'predict_verify' | 'sensory_anchor' | 'blind_diff';
 
+type MicroDrillTodayProgress = {
+  readonly day: string;
+  readonly completedTaskIds: readonly string[];
+  readonly completedCount: number;
+  readonly totalTaskCount: number;
+  readonly passedTaskIds: readonly string[];
+  readonly recentFaultStages: readonly string[];
+};
+
 type MicroDrillCatalog = {
   readonly firstStep: readonly FirstStepPromptView[];
   readonly partialRelay: readonly PartialSolutionRelayView[];
@@ -34,6 +43,8 @@ type MicroDrillCatalog = {
   readonly predictVerify: readonly PredictAndVerifyView[];
   readonly sensoryAnchor: readonly { readonly taskId: string; readonly prompt: string; readonly task: SensoryAnchorPrompt }[];
   readonly blindDiff: readonly BlindDiffDuelView[];
+  readonly completedTaskIds?: readonly string[];
+  readonly todayProgress?: MicroDrillTodayProgress;
 };
 
 export type CurriculumTrackKey = 'memory' | 'fluency' | 'construction' | 'context_input';
@@ -212,8 +223,10 @@ export function MicroDrillWorkbench({
     blind_diff: 0,
   });
   const [catalog, setCatalog] = useState<MicroDrillCatalog | null>(null);
+  const [completedIds, setCompletedIds] = useState<readonly string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const localTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
 
   useEffect(() => {
     if (!userPickedTab) setTab(recommendedTab);
@@ -227,13 +240,15 @@ export function MicroDrillWorkbench({
   }, [editingRecipe, recipe]);
 
   useEffect(() => {
-    if (!open || catalog) return;
+    if (catalog || (!open && error)) return;
     let alive = true;
     setLoading(true);
     setError('');
-    api<MicroDrillCatalog>('/activities/micro-drill/catalog')
+    api<MicroDrillCatalog>(`/activities/micro-drill/catalog?timeZone=${encodeURIComponent(localTimeZone)}`)
       .then((data) => {
-        if (alive) setCatalog(data);
+        if (!alive) return;
+        setCatalog(data);
+        setCompletedIds(data.completedTaskIds ?? data.todayProgress?.completedTaskIds ?? []);
       })
       .catch(() => {
         if (alive) setError('微练题单暂未加载，请稍后重试。');
@@ -244,25 +259,44 @@ export function MicroDrillWorkbench({
     return () => {
       alive = false;
     };
-  }, [open, catalog]);
+  }, [catalog, localTimeZone, open]);
 
-  const evaluate = <T,>(kind: DrillTab, taskId: string, payload: unknown) =>
-    api<T>('/activities/micro-drill/evaluate', { method: 'POST', body: { kind, taskId, payload } });
+  const evaluate = async <T,>(kind: DrillTab, taskId: string, payload: unknown): Promise<T> => {
+    const result = await api<T & { readonly persisted?: boolean }>('/activities/micro-drill/evaluate', {
+      method: 'POST',
+      body: { kind, taskId, payload, requestId: requestId(), timeZone: localTimeZone },
+    });
+    if (result && typeof result === 'object' && result.persisted === true) {
+      setCompletedIds((prev) => (prev.includes(taskId) ? prev : [...prev, taskId]));
+    }
+    return result;
+  };
 
-  const tabLength = !catalog
-    ? 0
-    : tab === 'first_step'
-      ? catalog.firstStep.length
-      : tab === 'partial_relay'
-        ? catalog.partialRelay.length
-        : tab === 'dual_source'
-          ? catalog.dualSource.length
-          : tab === 'predict_verify'
-            ? catalog.predictVerify.length
-            : tab === 'sensory_anchor'
-              ? catalog.sensoryAnchor.length
-              : catalog.blindDiff.length;
+  const completedSet = new Set(completedIds);
+  const totalTaskCount =
+    catalog?.todayProgress?.totalTaskCount ??
+    (catalog
+      ? catalog.firstStep.length +
+        catalog.partialRelay.length +
+        catalog.dualSource.length +
+        catalog.predictVerify.length +
+        catalog.sensoryAnchor.length +
+        catalog.blindDiff.length
+      : 0);
+  const taskIdsOfTab = (t: DrillTab): readonly string[] => {
+    if (!catalog) return [];
+    if (t === 'first_step') return catalog.firstStep.map((item) => item.taskId);
+    if (t === 'partial_relay') return catalog.partialRelay.map((item) => item.taskId);
+    if (t === 'dual_source') return catalog.dualSource.map((item) => item.taskId);
+    if (t === 'predict_verify') return catalog.predictVerify.map((item) => item.taskId);
+    if (t === 'sensory_anchor') return catalog.sensoryAnchor.map((item) => item.taskId);
+    return catalog.blindDiff.map((item) => item.duelId);
+  };
+  const activeTabTaskIds = taskIdsOfTab(tab);
+  const tabLength = activeTabTaskIds.length;
   const activeIdx = tabLength > 0 ? itemIndexByTab[tab] % tabLength : 0;
+  const activeTaskId = tabLength > 0 ? activeTabTaskIds[activeIdx] : undefined;
+  const activeCompleted = Boolean(activeTaskId && completedSet.has(activeTaskId));
   const cycleItem = (delta: number) => {
     if (tabLength <= 1) return;
     setItemIndexByTab((prev) => ({
@@ -274,7 +308,14 @@ export function MicroDrillWorkbench({
   return (
     <section className="tv2-section" aria-label="非对称课程配方与多形态微练工作台">
       <div className="tv2-section-head">
-        <h3>多形态微练工作台</h3>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+          <h3>多形态微练工作台</h3>
+          {totalTaskCount > 0 && (
+            <span className={completedIds.length > 0 ? 'wbv2-bt-chip wbv2-bt-chip--ok' : 'wbv2-bt-chip'}>
+              今日微练 {completedIds.length}/{totalTaskCount}
+            </span>
+          )}
+        </div>
         <button type="button" className="wbv2-action" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
           {open ? '收起微练台' : '打开 6 形态微练'}
         </button>
@@ -566,37 +607,47 @@ export function MicroDrillWorkbench({
       {open && (
         <div>
           <div role="tablist" aria-label="微练活动形态" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
-            {TABS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={tab === item.id}
-                className={tab === item.id ? 'wbv2-bt-chip wbv2-bt-chip--amber' : 'wbv2-bt-chip'}
-                onClick={() => {
-                  setUserPickedTab(true);
-                  setTab(item.id);
-                }}
-              >
-                {item.label}
-                {item.id === recommendedTab ? ' · 推荐' : ''}
-              </button>
-            ))}
+            {TABS.map((item) => {
+              const ids = taskIdsOfTab(item.id);
+              const doneCount = ids.filter((id) => completedSet.has(id)).length;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === item.id}
+                  className={tab === item.id ? 'wbv2-bt-chip wbv2-bt-chip--amber' : doneCount > 0 ? 'wbv2-bt-chip wbv2-bt-chip--ok' : 'wbv2-bt-chip'}
+                  onClick={() => {
+                    setUserPickedTab(true);
+                    setTab(item.id);
+                  }}
+                >
+                  {item.label}
+                  {doneCount > 0 ? ` (${doneCount}/${ids.length})` : ''}
+                  {item.id === recommendedTab ? ' · 推荐' : ''}
+                </button>
+              );
+            })}
           </div>
 
-          {catalog && tabLength > 1 && (
+          {catalog && tabLength > 0 && (
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-              <span className="tv2-muted">
-                当前形态第 {activeIdx + 1} / {tabLength} 题
-              </span>
-              <div style={{ display: 'flex', gap: 6 }}>
-                <button type="button" className="wbv2-bt-link" onClick={() => cycleItem(-1)}>
-                  上一题
-                </button>
-                <button type="button" className="wbv2-bt-link" onClick={() => cycleItem(1)}>
-                  换一题
-                </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span className="tv2-muted">
+                  当前形态第 {activeIdx + 1} / {tabLength} 题
+                </span>
+                {activeCompleted && <span className="wbv2-bt-chip wbv2-bt-chip--ok">今日已完成</span>}
               </div>
+              {tabLength > 1 && (
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button type="button" className="wbv2-bt-link" onClick={() => cycleItem(-1)}>
+                    上一题
+                  </button>
+                  <button type="button" className="wbv2-bt-link" onClick={() => cycleItem(1)}>
+                    换一题
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
