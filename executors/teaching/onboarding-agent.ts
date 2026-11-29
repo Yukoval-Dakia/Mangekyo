@@ -9,8 +9,15 @@ import {
   TeachingError,
   type TeachingProvider,
 } from './provider.ts';
-import type { Completion, ProviderHooks } from './provider-stream.ts';
+import type { Completion, FunctionCall, ProviderHooks, ProviderTurn } from './provider-stream.ts';
 import type { ProviderSettings } from './provider-settings.ts';
+import {
+  assembleToolProposal,
+  buildOnboardingToolDefinitions,
+  createOnboardingToolExecutor,
+  createOnboardingToolState,
+  missingOnboardingSections,
+} from './onboarding-tools.ts';
 
 export type OnboardingAgentErrorCode = 'model_unavailable' | 'timeout' | 'model_failed';
 
@@ -162,6 +169,8 @@ export type OnboardingFindingKind =
   | 'edge'
   | 'question'
   | 'goal'
+  | 'search'
+  | 'verify'
   | 'repair';
 
 export type OnboardingStreamEvent =
@@ -229,16 +238,18 @@ export type OnboardingAgentOptions = {
   readonly transport?: OnboardingTransport;
   readonly onEvent?: (event: OnboardingStreamEvent) => void | Promise<void>;
   readonly signal?: AbortSignal;
+  readonly allowSearch?: boolean;
+  readonly allowPythonVerify?: boolean;
+  readonly exaApiKey?: string;
+  readonly searchTool?: (query: string) => Promise<string>;
+  readonly pythonTool?: (code: string) => Promise<string>;
 };
 
 const defaultTimeoutMs = 150_000;
 const defaultMaxTokens = 8_192;
+const maxToolRounds = 12;
 const weekdaysZh = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'] as const;
 const weekdaysEn = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
-
-function cappedOnboardingEffort(effort: string): string {
-  return effort === 'default' || effort === 'low' ? effort : 'low';
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -251,29 +262,27 @@ function describeDate(currentDate: string): string {
   return `${currentDate}（${weekdaysZh[day]} / ${weekdaysEn[day]}）`;
 }
 
-function buildSystemPrompt(): string {
+function buildSystemPrompt(allowSearch: boolean, allowPythonVerify: boolean): string {
   return [
-    '你是私人教研团的冷启动规划专家。你的任务是仅依据学习者的自然语言自我介绍、快捷偏好以及系统注入的精确当前日期与时区，为学习者一次性推演出高度贴合、诚实可核对的初始化配置方案。',
+    '你是 Mangekyō 私人教研团的首席教研规划 Agent。你要像资深教研组长一样做**深度查证、结构拆解与分层诊断设计**，严禁产出泛泛而谈的聊天式草稿。',
     '',
-    '【通用性原则（严禁套用任何固定省市或固定学段模板）】',
-    '- 必须完全根据学习者自述的自然语言与地区/学段/考试体系推理，自然适配任意学习者：国内各地新高考（如 3+3 / 7选3 / 3+1+2）、中考、大学本科/研究生专业课、考研（如 408/数学/英语）、语言考试（雅思/托福/GRE/JLPT）、竞赛或编程/工程自学等。',
-    '- 若学习者没有提到特定地区或特定考试，绝不臆造未提及的地区考制或学校安排。',
+    '【工作流程：必须优先使用分步工具完成深度教研】',
+    allowSearch
+      ? '1. **先联网查证（`web_search`）**：只要学习者提到具体省市/地区、考试体系（如浙江 7选3 学考/选考、各地新高考、408、雅思/托福、特定教材版本等），先发起 1–3 次精准 `web_search` 核实真实考试时间窗口、科目安排、学期核心模块与高频丢分点，再落笔，绝不凭印象瞎猜。'
+      : '1. **精准分析**：结合注入的精确 `currentDate` 与星期，严谨推演学习者当前所处学期、已考/待考边界与真实备考节奏；未确认项明确标为 `needs_confirm` / `estimated`。',
+    '2. **分步深度提交（不要把所有内容压缩在一次简短输出里）**：',
+    '   - 先调用 `submit_profile_and_exams`：提交精准的 `learnerSummary` 与带依据的 `examStatus`（注明哪些日期/已考科目经查证、哪些仍需学习者核对；`weights` 中 topic 属于 scope 且权重和 <= 100）。',
+    '   - 再调用 `submit_disciplines_and_plan`：逐科写出具体可落地的 `learningScope`（细化到当前学期真实章节/模块）、`mastery`（可检验的达标标准）、`assessment`（题型与失分点）、`boundaries`（边界约定）；`studyPlan.companionMemo` 浓缩为高密度教研备忘（<= 700 字）。',
+    '   - 再调用 `submit_knowledge_graph`：编织 **10–18 个** 紧扣当前学期与即将考试范围的高信号概念（每条 `summary` 必须点明核心原理、适用边界或高频易错坑，禁止空泛口号），以及 **8–16 条** 真实先修/迁移关系边（`prereq_of` / `related_to`，无自环）。',
+    allowPythonVerify
+      ? '   - 再调用 `verify_python` + `submit_starter_questions`：设计 **6–8 道** 分层诊断摸底题（`foundation`/`core`/`stretch`，覆盖关键薄弱/高权重概念，规范使用 `$...$` LaTeX）；涉及数值计算或公式推导的题目先调用 `verify_python` 验算，确保答案与分步评分要点（`rubric`，含得分点与常见错因诊断）100% 准确。'
+      : '   - 再调用 `submit_starter_questions`：设计 **6–8 道** 分层诊断摸底题（`foundation`/`core`/`stretch`，覆盖关键薄弱/高权重概念，规范使用 `$...$` LaTeX），附明确标准答案 `answer` 与含得分点/错因诊断的 `rubric`。',
+    '   - 最后调用 `finalize_onboarding_plan`：写入诚实清晰的 `honestyNote` 完成装订。',
     '',
-    '【诚实不确定性原则（必须严格遵守）】',
-    '1. 结合精确 currentDate 与星期，推断学习者当前所处的学期/备考阶段（写入 learnerSummary.inferredPeriod）。',
-    '2. 在 examStatus.completedExams 中列出大概率已考、待考或免考的科目；凡非学习者明确声明已完成的推断项，confidence 必须设为 "needs_confirm"，并用 1 句中文 reason 说明推断依据并请学习者勾选核对。',
-    '3. 在 examStatus.upcomingExams 中列出接下来最关键的考试节点；凡非学习者明确给出精确日期的考试，dateCertainty 必须设为 "estimated"，给出合理的约计 YYYY-MM-DD（晚于 currentDate），并在 note 说明系按常规考历估算；weights 中每项 topic 必须严格属于 scope，且所有 weight 之和 <= 100。',
-    '4. meta.honestyNote 必须用 1–2 句诚实中文提醒学习者：哪些学期/已考科目/考试日期是结合当前日期推断的，建议核对后再一键配置。',
-    '',
-    '【高质量产出配额】',
-    '- studyPlan：goalText 为清晰可执行的阶段目标；campaign 取 "steady"|"sprint"|"recovery"；dailyWindow 的 weekday 为 null（每天）或 0..6，start/end 为一天中的分钟数（0..1439，end > start）；progressTopics 为 3–6 个当前/预习主题；companionMemo 不超过 700 字，浓缩学习者身份、选科/方向、已考与待考状态、时间窗口与教学偏好。',
-    '- disciplines：1–5 个核心学科/方向配置（key 用简短英文/拼音 slug，如 physics / chemistry / cs408）。',
-    '- knowledgeGraph：8–12 个紧扣当前学期与核心科目的高信号知识点（每条 summary 精炼为 1 句核心说明，selected 均设为 true，key 用唯一 slug），以及 6–10 条高质量关系边（kind 仅取 "prereq_of" 或 "related_to"，fromKey 与 toKey 均须存在于 concepts.key 且不自环）。',
-    '- starterQuestions：5–6 道基础与诊断摸底题（selected 均设为 true，difficulty 取 "foundation"|"core"|"stretch"）；理科/数学/工程公式自然使用 $...$ LaTeX；每题包含明确标准答案 answer、简洁可核对的评分要点 rubric，且 conceptKeys 引用上面 concepts 中的 key。',
-    '',
-    '【输出格式硬约束】',
-    '只输出一个合法 JSON 对象，禁止在 JSON 外输出任何解释、标题或 Markdown 文本；所有反斜杠（如 LaTeX 的 \\frac）必须在 JSON 字符串内正确双转义。顶层键必须严格为：',
-    '{"learnerSummary":{"headline":"","stage":"","regionOrSchool":"","selectedSubjects":[""],"inferredPeriod":"","dailyMinutes":45,"teachingStyle":""},"examStatus":{"completedExams":[{"subject":"","examName":"","status":"completed|upcoming|exempt","confidence":"high|needs_confirm","reason":""}],"upcomingExams":[{"id":"","title":"","date":"YYYY-MM-DD","dateCertainty":"exact|estimated","scope":[""],"weights":[{"topic":"","weight":30}],"note":""}]},"studyPlan":{"goalText":"","campaign":"steady|sprint|recovery","dailyWindow":{"weekday":null,"start":1260,"end":1305,"label":""},"progressTopics":[{"topic":"","stage":"current|preview"}],"companionMemo":"","preferenceNotes":[""]},"disciplines":[{"key":"","title":"","learningScope":"","mastery":"","assessment":[""],"boundaries":[""]}],"knowledgeGraph":{"concepts":[{"key":"","subject":"","title":"","summary":"","semesterTag":"","selected":true}],"edges":[{"fromKey":"","toKey":"","kind":"prereq_of|related_to","rationale":""}]},"starterQuestions":[{"key":"","subject":"","title":"","prompt":"","answer":"","rubric":"","conceptKeys":[""],"difficulty":"foundation|core|stretch","selected":true}],"meta":{"generatedAt":"","currentDate":"YYYY-MM-DD","timeZone":"","source":"llm","honestyNote":""}}',
+    '【通用性与诚实不确定性原则】',
+    '- 严禁套用无关省市或学段模板；学习者未提及的考制/学校安排绝不臆造。',
+    '- 凡非学习者明说且未从权威考历查证到精确日期的考试，`dateCertainty` 必须设为 `"estimated"`；推断的已考科目 `confidence` 必须设为 `"needs_confirm"`。',
+    '- 若当前模型环境不支持工具调用，也可直接输出包含 7 个顶层字段（learnerSummary / examStatus / studyPlan / disciplines / knowledgeGraph / starterQuestions / meta）的单个合法 JSON 对象。',
   ].join('\n');
 }
 
@@ -668,13 +677,34 @@ export async function proposeOnboardingWithAgent(
   await emit({ event: 'meta', data: { model: profile.model, currentDate: input.currentDate, timeZone: input.timeZone } });
   await scanner.setStage('connect');
 
-  const reasoningEffort = cappedOnboardingEffort(profile.reasoningEffort);
-  const invoke = async (messages: { role: 'system' | 'user' | 'assistant'; content: string }[], suffix: string, scanContent: boolean) => {
+  const allowSearch = options.allowSearch !== false;
+  const allowPythonVerify = options.allowPythonVerify !== false;
+  const toolDefs = buildOnboardingToolDefinitions({ allowSearch, allowPythonVerify });
+  const toolState = createOnboardingToolState();
+  const exaApiKey = options.exaApiKey ?? ('exaApiKey' in rawProvider && typeof rawProvider.exaApiKey === 'string' ? rawProvider.exaApiKey : undefined);
+  const toolExecutor = createOnboardingToolExecutor({
+    state: toolState,
+    emitter: scanner,
+    allowSearch,
+    allowPythonVerify,
+    ...(exaApiKey ? { exaApiKey } : {}),
+    ...(options.searchTool ? { searchTool: options.searchTool } : {}),
+    ...(options.pythonTool ? { pythonTool: options.pythonTool } : {}),
+  });
+
+  const reasoningEffort = profile.reasoningEffort;
+  type ChatMsg =
+    | { role: 'system' | 'user'; content: string }
+    | { role: 'assistant'; content: string | null; tool_calls?: FunctionCall[]; providerTurn?: ProviderTurn }
+    | { role: 'tool'; tool_call_id: string; content: string };
+
+  const invoke = async (messages: ChatMsg[], suffix: string, scanContent: boolean, includeTools: boolean) => {
     const body = JSON.stringify({
       model: profile.model,
       max_tokens: maxTokens,
       stream: true,
       ...(reasoningEffort !== 'default' ? { reasoning_effort: reasoningEffort } : {}),
+      ...(includeTools && toolDefs.length ? { tools: toolDefs } : {}),
       messages,
     });
     let thinkingBuf = '';
@@ -690,6 +720,7 @@ export async function proposeOnboardingWithAgent(
     try {
       result = await withAttemptTimeout(
         transport(endpoint, body, provider.apiKey, `${baseRequestId}-${suffix}`, {
+          allowTools: includeTools,
           model(value) {
             const id = providerIdentifier(value, provider.apiKey);
             if (id && id !== reportedModel) {
@@ -728,29 +759,79 @@ export async function proposeOnboardingWithAgent(
     outputTokens = addTokens(outputTokens, completion.usage?.completion_tokens);
     const truncated = 'truncated' in completion && completion.truncated === true;
     const content = 'content' in completion && typeof completion.content === 'string' ? completion.content : '';
-    if (scanContent && content) await scanner.scan(content);
-    return { truncated, content };
+    const toolCalls = 'toolCalls' in completion && Array.isArray(completion.toolCalls) ? completion.toolCalls : [];
+    const providerTurn = completion.providerTurn;
+    if (scanContent && content && !toolCalls.length) await scanner.scan(content);
+    return { truncated, content, toolCalls, providerTurn };
   };
 
-  const systemPrompt = buildSystemPrompt();
+  const systemPrompt = buildSystemPrompt(allowSearch, allowPythonVerify);
   const userPrompt = buildUserPrompt(input);
-  const first = await invoke([
+  const messages: ChatMsg[] = [
     { role: 'system', content: systemPrompt },
     { role: 'user', content: userPrompt },
-  ], 'init', true);
+  ];
+
+  let lastText = '';
+  let lastTruncated = false;
+  let usedTools = false;
+  let nudges = 0;
+
+  for (let round = 0; round < maxToolRounds; round++) {
+    const turn = await invoke(messages, round === 0 ? 'init' : `step-${round}`, round === 0, true);
+    lastText = turn.content;
+    lastTruncated = turn.truncated;
+
+    if (turn.toolCalls.length > 0) {
+      usedTools = true;
+      messages.push({
+        role: 'assistant',
+        content: turn.content || null,
+        tool_calls: turn.toolCalls,
+        ...(turn.providerTurn ? { providerTurn: turn.providerTurn } : {}),
+      });
+      for (const call of turn.toolCalls) {
+        const parsedArgs = extractJsonObject(call.function.arguments) ?? {};
+        const output = await toolExecutor.execute(call.function.name, parsedArgs);
+        messages.push({ role: 'tool', tool_call_id: call.id, content: output });
+      }
+      if (toolState.finalized) break;
+      continue;
+    }
+
+    if (usedTools) {
+      const missing = missingOnboardingSections(toolState);
+      if (missing.length === 0) break;
+      if (nudges < 2) {
+        nudges += 1;
+        if (turn.content.trim()) messages.push({ role: 'assistant', content: turn.content.slice(0, 4_000) });
+        messages.push({
+          role: 'user',
+          content: `尚未完成全部冷启动分步提交，还缺少：${missing.join(', ')}。请立即继续调用这些工具补齐，最后调用 finalize_onboarding_plan。`,
+        });
+        continue;
+      }
+    }
+    break;
+  }
 
   await scanner.setStage('verify');
-  let parsed = !first.truncated ? extractJsonObject(first.content) : null;
-  let shapeError = parsed ? validateProposalShape(parsed) : (first.truncated ? '输出达到长度上限被截断' : '输出不是合法的 JSON 对象');
+  let parsed: Record<string, unknown> | null = assembleToolProposal(toolState);
+  let shapeError = parsed ? validateProposalShape(parsed) : null;
 
   if (!parsed || shapeError) {
-    await scanner.finding('verify', 'repair', '自动修复 JSON 结构中…', shapeError ?? undefined);
+    parsed = !lastTruncated ? extractJsonObject(lastText) : null;
+    shapeError = parsed ? validateProposalShape(parsed) : (lastTruncated ? '输出达到长度上限被截断' : '输出不是合法的 JSON 对象');
+  }
+
+  if (!parsed || shapeError) {
+    await scanner.finding('verify', 'repair', '自动修复结构中…', shapeError ?? undefined);
     const second = await invoke([
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
-      ...(first.content.trim() ? [{ role: 'assistant' as const, content: first.content.slice(0, 12_000) }] : []),
-      { role: 'user', content: buildRepairPrompt(first.content, shapeError ?? 'JSON 解析失败', input) },
-    ], 'repair', false);
+      ...(lastText.trim() ? [{ role: 'assistant' as const, content: lastText.slice(0, 12_000) }] : []),
+      { role: 'user', content: buildRepairPrompt(lastText, shapeError ?? 'JSON 解析失败', input) },
+    ], 'repair', false, false);
     if (second.truncated) {
       throw new OnboardingAgentError('model_failed', '模型在 JSON 修复重试后仍达到生成上限，请精简描述或更换更大上下文模型重试。');
     }

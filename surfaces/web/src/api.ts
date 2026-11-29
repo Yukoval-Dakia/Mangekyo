@@ -545,6 +545,8 @@ export type OnboardingStreamFindingKind =
   | 'edge'
   | 'question'
   | 'goal'
+  | 'search'
+  | 'verify'
   | 'repair';
 
 export type OnboardingStreamEvent =

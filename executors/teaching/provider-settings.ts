@@ -139,6 +139,18 @@ function toolsOf(value: unknown) {
   return tools;
 }
 
+export function defaultExaMcpServer(): McpServer {
+  return {
+    id: 'exa-search',
+    label: 'Exa 网络搜索（免密钥）',
+    url: 'https://mcp.exa.ai/mcp',
+    token: '',
+    credentialRevision: 'builtin-exa-v1',
+    allowedTools: ['web_search_exa'],
+    enabled: true,
+  };
+}
+
 export function defaultStored(baseUrl?: string, apiKey?: string): StoredSettings {
   return {
     providers: [{
@@ -151,8 +163,8 @@ export function defaultStored(baseUrl?: string, apiKey?: string): StoredSettings
       apiKey: secret(apiKey || '', '模型密钥'),
     }],
     activeProviderId: 'default',
-    mcpServers: [],
-    allowSearch: false,
+    mcpServers: [defaultExaMcpServer()],
+    allowSearch: true,
   };
 }
 

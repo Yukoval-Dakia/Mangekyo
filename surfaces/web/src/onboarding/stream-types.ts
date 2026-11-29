@@ -63,6 +63,8 @@ export const ONBOARDING_FINDING_KIND_LABELS: Record<OnboardingStreamFindingKind,
   edge: '关系',
   question: '摸底题',
   goal: '目标',
+  search: '联网查证',
+  verify: '验算核对',
   repair: '自检修复',
 };
 
