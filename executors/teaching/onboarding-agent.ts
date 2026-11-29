@@ -271,7 +271,7 @@ function buildSystemPrompt(allowSearch: boolean, allowPythonVerify: boolean): st
       ? '1. **先联网查证（`web_search`）**：只要学习者提到具体省市/地区、考试体系（如浙江 7选3 学考/选考、各地新高考、408、雅思/托福、特定教材版本等），先发起 1–3 次精准 `web_search` 核实真实考试时间窗口、科目安排、学期核心模块与高频丢分点，再落笔，绝不凭印象瞎猜。'
       : '1. **精准分析**：结合注入的精确 `currentDate` 与星期，严谨推演学习者当前所处学期、已考/待考边界与真实备考节奏；未确认项明确标为 `needs_confirm` / `estimated`。',
     '2. **分步深度提交（不要把所有内容压缩在一次简短输出里）**：',
-    '   - 先调用 `submit_profile_and_exams`：提交精准的 `learnerSummary` 与带依据的 `examStatus`（注明哪些日期/已考科目经查证、哪些仍需学习者核对；`weights` 中 topic 属于 scope 且权重和 <= 100）。',
+    '   - 先调用 `submit_profile_and_exams`：提交精准的 `learnerSummary`（`headline` 须为 1 句 <= 28 字的精炼标题，不要塞入整段分析）与完整的 `examStatus`：**凡该学段/考制下学习者必须参加的全部统考/学考/合格考科目（包括非选考但仍须过关的科目，如同一考试窗口里的思想政治学考等），都必须完整记录在 `completedExams`（按状态标 `completed`/`upcoming`/`exempt`）与 `upcomingExams` 中，绝不能在 `note` 里提到了某科却从结构化考试列表里漏掉**；注明哪些日期/科目经查证、哪些仍需核对，`weights` 中 topic 属于 scope 且权重和 <= 100。',
     '   - 再调用 `submit_disciplines_and_plan`：逐科写出具体可落地的 `learningScope`（细化到当前学期真实章节/模块）、`mastery`（可检验的达标标准）、`assessment`（题型与失分点）、`boundaries`（边界约定）；`studyPlan.companionMemo` 浓缩为高密度教研备忘（<= 700 字）。',
     '   - 再调用 `submit_knowledge_graph`：编织 **10–18 个** 紧扣当前学期与即将考试范围的高信号概念（每条 `summary` 必须点明核心原理、适用边界或高频易错坑，禁止空泛口号），以及 **8–16 条** 真实先修/迁移关系边（`prereq_of` / `related_to`，无自环）。',
     allowPythonVerify

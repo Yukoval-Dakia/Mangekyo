@@ -96,7 +96,7 @@ export function buildOnboardingToolDefinitions(options: {
               type: 'object',
               required: ['headline', 'stage', 'regionOrSchool', 'selectedSubjects', 'inferredPeriod', 'dailyMinutes', 'teachingStyle'],
               properties: {
-                headline: { type: 'string' },
+                headline: { type: 'string', description: '1 句精炼标题（<= 28 字），概括学段、核心方向与当前主线，不要写长段落' },
                 stage: { type: 'string' },
                 regionOrSchool: { type: 'string' },
                 selectedSubjects: { type: 'array', items: { type: 'string' } },
@@ -111,6 +111,7 @@ export function buildOnboardingToolDefinitions(options: {
               properties: {
                 completedExams: {
                   type: 'array',
+                  description: '该学段/考制下全部相关统考/学考/合格考科目状态清单（含非选考但须参加学考的科目，如思想政治/历史/地理/生物等），按 completed/upcoming/exempt 完整列出，勿只列选考科目',
                   items: {
                     type: 'object',
                     required: ['subject', 'examName', 'status', 'confidence', 'reason'],
@@ -125,6 +126,7 @@ export function buildOnboardingToolDefinitions(options: {
                 },
                 upcomingExams: {
                   type: 'array',
+                  description: '接下来所有关键考试节点；若同一统考窗口包含多门待考科目（含非选考的学考科目如思想政治学考），须逐科单独建条或全部纳入 scope，禁止只在 note 中提及却漏记',
                   items: {
                     type: 'object',
                     required: ['id', 'title', 'date', 'dateCertainty', 'scope', 'weights', 'note'],
