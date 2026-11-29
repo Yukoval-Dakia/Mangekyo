@@ -118,14 +118,19 @@ export type BuildSelectionSliceResult = {
 export type SelectionUncertainty =
   | { readonly kind: 'unknown'; readonly reason: string; readonly needed: string }
   | { readonly kind: 'interval'; readonly low: number; readonly high: number };
+export type SelectionInfoGainMethodVersion = 'plan/information-gain@1' | 'plan/information-gain@2';
 export type SelectionInfoGainOk = {
-  readonly method_version: 'plan/information-gain@1';
+  readonly method_version: SelectionInfoGainMethodVersion;
   readonly ranked_candidates: readonly {
     readonly ref: string;
     readonly est_min: number;
     readonly info_gain: number;
     readonly reason_code: 'probe-unknown' | 'reduce-uncertainty';
     readonly uncertainty: SelectionUncertainty;
+    readonly joint_eig?: number;
+    readonly fisher_gain?: number;
+    readonly identifiability?: number;
+    readonly marginal_rank?: number;
   }[];
 };
 export type SelectionInfoGainOutcome = SelectionInfoGainOk | { readonly kind: 'unavailable'; readonly reason: string };
@@ -216,7 +221,7 @@ export type QuestionSelectionPlan = {
   readonly coverageReport: readonly SelectionCoverageReportEntry[];
   readonly gaps: readonly SelectionGap[];
   readonly deriverStatus:
-    | { readonly kind: 'ok'; readonly methodVersion: 'plan/information-gain@1' }
+    | { readonly kind: 'ok'; readonly methodVersion: SelectionInfoGainMethodVersion }
     | { readonly kind: 'unavailable'; readonly reason: string };
   readonly exposureLockCount: number;
   readonly revalidation?: {
@@ -1467,7 +1472,7 @@ export function finalizeQuestionSelection(input: FinalizeQuestionSelectionInput)
     coverageReport,
     gaps,
     deriverStatus: infoGainOk
-      ? { kind: 'ok', methodVersion: 'plan/information-gain@1' }
+      ? { kind: 'ok', methodVersion: input.infoGain.method_version }
       : { kind: 'unavailable', reason: input.infoGain.reason },
     exposureLockCount: lockById.size,
     revalidation: {

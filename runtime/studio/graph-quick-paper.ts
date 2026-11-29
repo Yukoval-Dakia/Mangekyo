@@ -77,7 +77,7 @@ export async function issueGraphQuickPaperResponse(
   });
   let selectionPlan: QuestionSelectionPlan | undefined;
   if ('selectionInput' in prepared && pythonHost) {
-    const derived = await pythonHost.derive('plan/information-gain@1', prepared.selectionInput.slice);
+    const derived = await pythonHost.derive('plan/information-gain@2', prepared.selectionInput.slice);
     const infoGain = derived?.kind === 'ok' && derived.outcome.kind === 'value'
       ? derived.outcome.value as Parameters<typeof finalizeQuestionSelection>[0]['infoGain']
       : { kind: 'unavailable' as const, reason: derived?.kind === 'failed' ? derived.reason

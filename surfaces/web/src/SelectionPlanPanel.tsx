@@ -124,8 +124,11 @@ function gapItemOf(value: unknown): SelectionPlanGapItem | null {
 
 function deriverStatusOf(value: unknown): QuestionSelectionPlan['deriverStatus'] | null {
   if (!isRecord(value)) return null;
-  if (value.kind === 'ok' && value.methodVersion === 'plan/information-gain@1') {
-    return { kind: 'ok', methodVersion: 'plan/information-gain@1' };
+  if (
+    value.kind === 'ok' &&
+    (value.methodVersion === 'plan/information-gain@1' || value.methodVersion === 'plan/information-gain@2')
+  ) {
+    return { kind: 'ok', methodVersion: value.methodVersion };
   }
   if (value.kind === 'unavailable') {
     return { kind: 'unavailable', reason: readRawString(value.reason) || '信息增益计算引擎不可用' };

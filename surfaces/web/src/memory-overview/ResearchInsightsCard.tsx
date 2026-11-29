@@ -32,6 +32,16 @@ function readStr(obj: Record<string, unknown>, key: string): string {
   return typeof val === 'string' ? val : '';
 }
 
+type RadarEnvelope = LivingMineRadarWire | { readonly radar?: LivingMineRadarWire | null };
+
+function unwrapRadar(raw: RadarEnvelope | null): LivingMineRadarWire | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const inner = 'radar' in raw && raw.radar && typeof raw.radar === 'object' ? raw.radar : raw;
+  return 'metrics' in inner && inner.metrics && typeof inner.metrics === 'object'
+    ? (inner as LivingMineRadarWire)
+    : null;
+}
+
 export function ResearchInsightsCard({ onNavigate }: { readonly onNavigate?: ((href: string) => void) | undefined }) {
   const [data, setData] = useState<InsightsData>({ pacing: null, radar: null, playbooks: null });
   const [loading, setLoading] = useState(true);
@@ -45,13 +55,13 @@ export function ResearchInsightsCard({ onNavigate }: { readonly onNavigate?: ((h
     const opts = { signal: controller.signal, cache: 'no-store' as const };
     void Promise.allSettled([
       api<ExamPacingReviewWire>('/papers/exam-pacing', opts),
-      api<LivingMineRadarWire>('/research/radar', opts),
+      api<RadarEnvelope>('/research/radar', opts),
       api<PlaybookEffectivenessView>('/research/playbooks/effectiveness', opts),
     ]).then(([pacingRes, radarRes, playbooksRes]) => {
       if (controller.signal.aborted) return;
       setData({
         pacing: pacingRes.status === 'fulfilled' ? pacingRes.value : null,
-        radar: radarRes.status === 'fulfilled' ? radarRes.value : null,
+        radar: radarRes.status === 'fulfilled' ? unwrapRadar(radarRes.value) : null,
         playbooks: playbooksRes.status === 'fulfilled' ? playbooksRes.value : null,
       });
       setLoading(false);
@@ -83,9 +93,9 @@ export function ResearchInsightsCard({ onNavigate }: { readonly onNavigate?: ((h
           {data.pacing && (
             <li>
               <div>
-                <strong>考场配速复盘（{data.pacing.observedAttemptCount} 次可比作答）</strong>
+                <strong>考场配速复盘（{data.pacing.observedAttemptCount ?? 0} 次可比作答）</strong>
                 <p>{data.pacing.headline}</p>
-                {data.pacing.bottleneckItems.slice(0, 2).map((raw, idx) => {
+                {(data.pacing.bottleneckItems ?? []).slice(0, 2).map((raw, idx) => {
                   const item = raw as Record<string, unknown>;
                   const summary = readStr(item, 'summaryLabel');
                   return summary ? (
@@ -94,7 +104,7 @@ export function ResearchInsightsCard({ onNavigate }: { readonly onNavigate?: ((h
                     </p>
                   ) : null;
                 })}
-                {data.pacing.positiveStrategyExamples.slice(0, 1).map((raw, idx) => {
+                {(data.pacing.positiveStrategyExamples ?? []).slice(0, 1).map((raw, idx) => {
                   const item = raw as Record<string, unknown>;
                   const summary = readStr(item, 'summaryLabel');
                   return summary ? (
@@ -116,12 +126,12 @@ export function ResearchInsightsCard({ onNavigate }: { readonly onNavigate?: ((h
                   {data.radar.carePaused ? ' · 已休养暂停' : ''}）
                 </strong>
                 <p>
-                  考纲缺口 {data.radar.metrics.unknown_exam_gaps.count} · 高自信错题{' '}
-                  {data.radar.metrics.high_conf_misses.count} · 题源缺货{' '}
-                  {data.radar.metrics.supply_shortages.count} · 知识熵治理{' '}
-                  {data.radar.metrics.asset_entropy_candidates.count}
+                  考纲缺口 {data.radar.metrics?.unknown_exam_gaps?.count ?? 0} · 高自信错题{' '}
+                  {data.radar.metrics?.high_conf_misses?.count ?? 0} · 题源缺货{' '}
+                  {data.radar.metrics?.supply_shortages?.count ?? 0} · 知识熵治理{' '}
+                  {data.radar.metrics?.asset_entropy_candidates?.count ?? 0}
                 </p>
-                {data.radar.topHandles.slice(0, 2).map((handle) => {
+                {(data.radar.topHandles ?? []).slice(0, 2).map((handle) => {
                   const canOpenRecord = Boolean(
                     handle.refId &&
                     !handle.refId.includes('::') &&
@@ -154,12 +164,12 @@ export function ResearchInsightsCard({ onNavigate }: { readonly onNavigate?: ((h
           {data.playbooks && (
             <li>
               <div>
-                <strong>教法实证效果（共 {data.playbooks.summary.totalCount} 条策略）</strong>
+                <strong>教法实证效果（共 {data.playbooks.summary?.totalCount ?? 0} 条策略）</strong>
                 <p>
-                  已验证有效 {data.playbooks.summary.verifiedCount} · 建议降级{' '}
-                  {data.playbooks.summary.demotedCount} · 样本累积中 {data.playbooks.summary.inconclusiveCount}
+                  已验证有效 {data.playbooks.summary?.verifiedCount ?? 0} · 建议降级{' '}
+                  {data.playbooks.summary?.demotedCount ?? 0} · 样本累积中 {data.playbooks.summary?.inconclusiveCount ?? 0}
                 </p>
-                {data.playbooks.verifiedPlaybooks.slice(0, 2).map((item) => {
+                {(data.playbooks.verifiedPlaybooks ?? []).slice(0, 2).map((item) => {
                   const rationale = item.reasonLabel ?? item.reason ?? '';
                   return (
                     <p key={item.strategyId} className="memory-muted">

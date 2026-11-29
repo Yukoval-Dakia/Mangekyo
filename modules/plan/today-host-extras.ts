@@ -112,7 +112,7 @@ export function collectTrackCompletionFromFact(
       const micro = parseMicroDrillStudyRecord(raw.text);
       if (micro) {
         const track: CurriculumTrack =
-          micro.kind === 'sensory_anchor' ? 'memory'
+          micro.kind === 'sensory_anchor' || micro.kind === 'fault_microcard' ? 'memory'
             : micro.kind === 'dual_source' ? 'context_input'
               : 'fluency';
         recordTrackCompletionDay(target, track, micro.day);

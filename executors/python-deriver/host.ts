@@ -29,8 +29,9 @@ function acceptsOutcome(request: Pending, outcome: unknown): outcome is DeriveOu
     return isExamPacingInput(request.frozenInput) && isExamPacingResult(outcome.value, request.frozenInput);
   if (request.methodVersion === examTimeValueMethod)
     return isExamTimeValueInput(request.frozenInput) && isExamTimeValueResult(outcome.value, request.frozenInput);
-  if (request.methodVersion === 'plan/information-gain@1')
-    return isCanonicalEvidenceSlice(request.frozenInput) && isInformationGainResult(outcome.value, request.frozenInput);
+  if (request.methodVersion === 'plan/information-gain@1' || request.methodVersion === 'plan/information-gain@2')
+    return isCanonicalEvidenceSlice(request.frozenInput) && isInformationGainResult(outcome.value, request.frozenInput) &&
+      outcome.value.method_version === request.methodVersion;
   return isCognitionResult(outcome.value) && outcome.value.method_version === request.methodVersion;
 }
 
@@ -176,7 +177,8 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
       if (Buffer.byteLength(payload) > maxInputBytes)
         return { kind: 'failed', reason: 'deriver input exceeds the protocol limit' };
       if (methodVersion === 'intervention-lift@1' || methodVersion === 'plan/exam-pacing@1' ||
-        methodVersion === examTimeValueMethod || methodVersion === 'plan/information-gain@1')
+        methodVersion === examTimeValueMethod || methodVersion === 'plan/information-gain@1' ||
+        methodVersion === 'plan/information-gain@2')
         frozenInput = JSON.parse(payload).input;
     } catch {
       return { kind: 'failed', reason: 'deriver input is not JSON serializable' };
