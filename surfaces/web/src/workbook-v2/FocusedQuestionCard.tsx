@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   validateArtifact,
   type Answer,
@@ -15,11 +15,6 @@ import {
   readTrimmed,
   type StructuredBankAnswerRow,
 } from '../shared/safe-values.ts';
-import {
-  parseStructuredSubQuestions,
-  parseSubQuestionAnswers,
-  serializeSubQuestionAnswers,
-} from './subquestions.ts';
 import type {
   CompanionCitation,
   Confidence,
@@ -219,6 +214,73 @@ function composeBoardAnswer(existing: string, board: string): string {
   return supplement ? `${block}\n\n${supplement}` : block;
 }
 
+type SharedMaterialView = {
+  readonly key: string;
+  readonly title?: string | undefined;
+  readonly texts: readonly string[];
+};
+
+function extractSharedMaterials(raw: readonly unknown[] | undefined): {
+  readonly materials: readonly SharedMaterialView[];
+  readonly totalChars: number;
+  readonly totalParagraphs: number;
+} {
+  if (!Array.isArray(raw) || !raw.length) return { materials: [], totalChars: 0, totalParagraphs: 0 };
+  const materials: SharedMaterialView[] = [];
+  let totalChars = 0;
+  let totalParagraphs = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const entry = raw[i];
+    if (!isRecord(entry)) continue;
+    const title = readTrimmed(entry.title) || undefined;
+    const texts: string[] = [];
+    if (Array.isArray(entry.pieces)) {
+      for (const piece of entry.pieces) {
+        if (isRecord(piece) && typeof piece.text === 'string' && piece.text.trim()) {
+          texts.push(piece.text.trim());
+        }
+      }
+    } else if (typeof entry.text === 'string' && entry.text.trim()) {
+      texts.push(entry.text.trim());
+    }
+    if (!texts.length) continue;
+    for (const t of texts) {
+      totalChars += t.length;
+      totalParagraphs += t.split(/\n+/).filter((line) => line.trim().length > 0).length;
+    }
+    materials.push({ key: readTrimmed(entry.blockId) || `material-${i}`, title, texts });
+  }
+  return { materials, totalChars, totalParagraphs };
+}
+
+function updateStructuredSlotAnswer(
+  existing: string,
+  slotId: string,
+  path: string,
+  kind: string,
+  rawText: string,
+  unit: string,
+): string {
+  const previous = parseStructuredBankAnswerRows(existing, true) ?? [];
+  const kept = previous.filter((row) => row.slotId !== slotId || row.path !== path);
+  const trimmed = rawText.trim();
+  if (kind === 'numeric') {
+    if (trimmed) {
+      const num = Number(trimmed);
+      kept.push({
+        slotId,
+        path,
+        value: Number.isFinite(num)
+          ? { kind: 'numeric', value: num, unit: unit.trim() || null }
+          : { kind: 'text', value: rawText },
+      });
+    }
+  } else if (trimmed) {
+    kept.push({ slotId, path, value: { kind: 'text', value: rawText } });
+  }
+  return kept.length ? JSON.stringify(kept) : '';
+}
+
 // P2-3：参考答案为空或默认占位语时不展示「参考答案」区块。
 function showExpected(expected: string | WorkbookV2Feedback['expected'] | null | undefined): boolean {
   if (expected === null || expected === undefined) return false;
@@ -365,62 +427,49 @@ export function FocusedQuestionCard({
       : rawShownAnswer;
   const formattedExpected = showExpected(feedback?.expected) ? formatExpectedValue(feedback?.expected) : null;
 
-  const parsedSubQuestions = useMemo(() => {
-    if (codeQuestion || (isStructuredBank && artifact) || question.kind === 'numeric' || question.kind === 'exact') {
-      return null;
+  const shared = useMemo(() => extractSharedMaterials(question.sharedMaterials), [question.sharedMaterials]);
+  const hasSharedMaterials = shared.materials.length > 0;
+  const defaultSplitLayout = shared.totalChars >= 240 || shared.totalParagraphs >= 3;
+  const splitPrefKey = `wbv2-split:${paperId}`;
+  const [splitLayout, setSplitLayout] = useState<boolean>(() => {
+    if (!hasSharedMaterials) return false;
+    try {
+      const saved = sessionStorage.getItem(splitPrefKey);
+      if (saved === 'split') return true;
+      if (saved === 'stack') return false;
+    } catch {
+      // sessionStorage 不可用时采用默认排布。
     }
-    return parseStructuredSubQuestions(question.prompt);
-  }, [codeQuestion, isStructuredBank, artifact, question.kind, question.prompt]);
-
-  const lastSerializedSubRef = useRef<string | null>(null);
-  const [subPartValues, setSubPartValues] = useState<string[]>(() => {
-    if (!parsedSubQuestions) return [];
-    return parseSubQuestionAnswers(answer, parsedSubQuestions.parts.length).values;
-  });
-  const [rawAnswerMode, setRawAnswerMode] = useState<boolean>(() => {
-    if (!parsedSubQuestions) return false;
-    return !parseSubQuestionAnswers(answer, parsedSubQuestions.parts.length).structured;
+    return defaultSplitLayout;
   });
   useEffect(() => {
-    if (!parsedSubQuestions) {
-      setSubPartValues([]);
-      setRawAnswerMode(false);
-      lastSerializedSubRef.current = null;
+    if (!hasSharedMaterials) {
+      setSplitLayout(false);
       return;
     }
-    if (lastSerializedSubRef.current !== null && answer === lastSerializedSubRef.current) return;
-    const parsed = parseSubQuestionAnswers(answer, parsedSubQuestions.parts.length);
-    setSubPartValues(parsed.values);
-    setRawAnswerMode(!parsed.structured);
-    lastSerializedSubRef.current = null;
-  }, [question.id, parsedSubQuestions, answer]);
-
-  function updateSubPart(partIndex: number, value: string) {
-    if (!parsedSubQuestions) return;
-    const next = Array.from({ length: parsedSubQuestions.parts.length }, (_, idx) =>
-      idx === partIndex ? value : (subPartValues[idx] ?? ''),
-    );
-    const serialized = serializeSubQuestionAnswers(next);
-    lastSerializedSubRef.current = serialized;
-    setSubPartValues(next);
-    onAnswer(question.id, serialized);
-  }
-
-  function switchToStructuredSubMode() {
-    if (!parsedSubQuestions) return;
-    const parsed = parseSubQuestionAnswers(answer, parsedSubQuestions.parts.length);
-    if (parsed.structured) {
-      setSubPartValues(parsed.values);
-      setRawAnswerMode(false);
-      return;
+    try {
+      const saved = sessionStorage.getItem(splitPrefKey);
+      if (saved === 'split') { setSplitLayout(true); return; }
+      if (saved === 'stack') { setSplitLayout(false); return; }
+    } catch {
+      // 忽略存储异常。
     }
-    const seeded = Array.from({ length: parsedSubQuestions.parts.length }, (_, idx) => (idx === 0 ? answer.trim() : ''));
-    const serialized = serializeSubQuestionAnswers(seeded);
-    lastSerializedSubRef.current = serialized;
-    setSubPartValues(seeded);
-    setRawAnswerMode(false);
-    onAnswer(question.id, serialized);
+    setSplitLayout(defaultSplitLayout);
+  }, [hasSharedMaterials, defaultSplitLayout, splitPrefKey]);
+  function toggleSplitLayout() {
+    const next = !splitLayout;
+    setSplitLayout(next);
+    try {
+      sessionStorage.setItem(splitPrefKey, next ? 'split' : 'stack');
+    } catch {
+      // 忽略存储异常。
+    }
   }
+
+  const structuredSlotRows = useMemo(
+    () => (isStructuredBank && !artifact ? parseStructuredBankAnswerRows(answer, true) ?? [] : []),
+    [isStructuredBank, artifact, answer],
+  );
 
   const scratchKey = `wbv2-scratch:${paperId}:${question.id}`;
   const [scratch, setScratch] = useState(() => {
@@ -439,50 +488,47 @@ export function FocusedQuestionCard({
     }
   }
 
-  return (
-    <article className="wbv2-card" tabIndex={-1} data-wbv2-question-id={question.id} aria-label={`第 ${index + 1} 题，共 ${total} 题`}>
-      <header className="wbv2-qhead">
-        <span className="wbv2-qnum">
-          <span className="wbv2-pill">第 {index + 1} / {total} 题</span>
-          {parsedSubQuestions && <span className="wbv2-subq-count">共 {parsedSubQuestions.parts.length} 小问</span>}
-          {submitted && verdict && <span className={`wbv2-verdict is-${verdict.tone}`}>{verdict.label}</span>}
+  const sharedMaterialNode = hasSharedMaterials ? (
+    <aside
+      className={splitLayout ? 'wbv2-shared wbv2-split-passage' : 'wbv2-shared'}
+      aria-label="共用材料与公共题干"
+    >
+      <div className="wbv2-shared-head">
+        <span className="wbv2-shared-title">
+          {defaultSplitLayout ? '共用阅读材料' : '共用题干'}
+          {shared.materials.length === 1 && shared.materials[0]?.title ? ` · ${shared.materials[0].title}` : ''}
         </span>
-        {onCite && (
-          <button type="button" className="wbv2-cite" onClick={() => onCite(cite)} title="引用此题到右侧同伴">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden>
-              <path d="M8 11h8M8 15h5M21 12a9 9 0 1 1-4.4-7.7" strokeLinecap="round" />
-              <path d="M21 4v5h-5" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            引用到同伴
-          </button>
-        )}
-      </header>
+        <button
+          type="button"
+          className="wbv2-shared-toggle"
+          onClick={toggleSplitLayout}
+          title={splitLayout ? '切换为上下排布' : '切换为左右分栏阅读'}
+        >
+          {splitLayout ? '上下排布' : '左右分栏'}
+        </button>
+      </div>
+      <div className="wbv2-shared-body">
+        {shared.materials.map((material) => (
+          <div key={material.key} className="wbv2-shared-section">
+            {shared.materials.length > 1 && material.title && (
+              <p className="wbv2-shared-subtitle">{material.title}</p>
+            )}
+            {material.texts.map((text, textIndex) => (
+              <div key={textIndex} className="wbv2-shared-text">
+                <MathText text={text} />
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+    </aside>
+  ) : null;
 
-      {parsedSubQuestions ? (
-        <>
-          {parsedSubQuestions.stem && (
-            <div className="wbv2-prompt">
-              <MathText text={parsedSubQuestions.stem} />
-            </div>
-          )}
-          {(submitted || rawAnswerMode) && (
-            <ol className="wbv2-subq-stem-list" aria-label="小题列表">
-              {parsedSubQuestions.parts.map((part) => (
-                <li key={part.index} className="wbv2-subq-stem-row">
-                  <span className="wbv2-subq-badge">{part.label}</span>
-                  <div className="wbv2-subq-prompt">
-                    <MathText text={part.prompt} />
-                  </div>
-                </li>
-              ))}
-            </ol>
-          )}
-        </>
-      ) : (
-        <div className="wbv2-prompt">
-          <MathText text={question.prompt} />
-        </div>
-      )}
+  const questionWorkNode = (
+    <div className={splitLayout ? 'wbv2-split-work' : undefined}>
+      <div className="wbv2-prompt">
+        <MathText text={question.prompt} />
+      </div>
 
       {(() => {
         const questionCalc = extractCalcBindingsFromUnknown(question);
@@ -537,70 +583,93 @@ export function FocusedQuestionCard({
               disabled={disabled}
               sandboxResult={undefined}
             />
-          ) : !(isStructuredBank && artifact) ? (
-            parsedSubQuestions && !rawAnswerMode ? (
-              <div className="wbv2-subq-list" role="group" aria-label="分小问作答">
-                {parsedSubQuestions.parts.map((part, partIdx) => {
-                  const partVal = subPartValues[partIdx] ?? '';
+          ) : isStructuredBank && !artifact ? (
+            <div className="wbv2-bank-slots" role="group" aria-label="结构化作答位">
+              {schemaSlots.flatMap((slot) =>
+                slot.fields.map((field) => {
+                  const row = structuredSlotRows.find((r) => r.slotId === slot.slotId && r.path === field.path);
+                  const valText =
+                    row?.value.kind === 'numeric'
+                      ? String(row.value.value ?? '')
+                      : row?.value.kind === 'text'
+                        ? String(row.value.value ?? '')
+                        : '';
+                  const unitText = row?.value.kind === 'numeric' ? (readTrimmed(row.value.unit) ?? '') : '';
+                  const label = field.path ? `${slot.slotId}${field.path}` : slot.slotId;
                   return (
-                    <div key={part.index} className={`wbv2-subq-item${partVal.trim() ? ' is-filled' : ''}`}>
-                      <div className="wbv2-subq-head">
-                        <span className="wbv2-subq-badge">{part.label}</span>
-                        <div className="wbv2-subq-prompt">
-                          <MathText text={part.prompt} />
-                        </div>
-                      </div>
-                      <textarea
-                        rows={2}
-                        value={partVal}
-                        disabled={disabled}
-                        placeholder={`写下第 ${part.label} 小问的解答过程与答案`}
-                        onChange={(event) => updateSubPart(partIdx, event.currentTarget.value)}
-                        aria-label={`第 ${part.label} 小问解答`}
-                      />
+                    <div key={`${slot.slotId}:${field.path}`} className="wbv2-bank-slot">
+                      <label className="wbv2-bank-slot-label">
+                        <span>{label}</span>
+                        {field.kind === 'numeric' ? (
+                          <div className="wbv2-bank-slot-numeric">
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={valText}
+                              disabled={disabled}
+                              placeholder="填写数值"
+                              onChange={(event) =>
+                                onAnswer(
+                                  question.id,
+                                  updateStructuredSlotAnswer(answer, slot.slotId, field.path, 'numeric', event.currentTarget.value, unitText),
+                                )
+                              }
+                            />
+                            <input
+                              type="text"
+                              value={unitText}
+                              disabled={disabled}
+                              placeholder="单位（可选）"
+                              onChange={(event) =>
+                                onAnswer(
+                                  question.id,
+                                  updateStructuredSlotAnswer(answer, slot.slotId, field.path, 'numeric', valText, event.currentTarget.value),
+                                )
+                              }
+                            />
+                          </div>
+                        ) : (
+                          <textarea
+                            rows={2}
+                            value={valText}
+                            disabled={disabled}
+                            placeholder={`填写 ${label} 的解答`}
+                            onChange={(event) =>
+                              onAnswer(
+                                question.id,
+                                updateStructuredSlotAnswer(answer, slot.slotId, field.path, 'text', event.currentTarget.value, ''),
+                              )
+                            }
+                          />
+                        )}
+                      </label>
                     </div>
                   );
-                })}
-                <div className="wbv2-subq-toolbar">
-                  <span className="wbv2-subq-progress">
-                    已填写 {subPartValues.filter((v) => v.trim().length > 0).length} / {parsedSubQuestions.parts.length} 小问
-                  </span>
-                  <button type="button" className="wbv2-subq-toggle" disabled={disabled} onClick={() => setRawAnswerMode(true)}>
-                    切换为整题自由输入
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="wbv2-answer">
-                {question.kind === 'numeric' || question.kind === 'exact' ? (
-                  <input
-                    type="text"
-                    value={answer}
-                    disabled={disabled}
-                    placeholder="写下你的答案"
-                    onChange={(event) => onAnswer(question.id, event.currentTarget.value)}
-                    aria-label="答案"
-                  />
-                ) : (
-                  <textarea
-                    value={answer}
-                    disabled={disabled}
-                    placeholder="写下你的解答过程与答案"
-                    onChange={(event) => onAnswer(question.id, event.currentTarget.value)}
-                    aria-label="解答"
-                  />
-                )}
-                {question.kind === 'numeric' && question.unit && <p className="wbv2-unit">单位：{question.unit}</p>}
-                {parsedSubQuestions && rawAnswerMode && (
-                  <div className="wbv2-subq-toolbar">
-                    <span className="wbv2-subq-progress">整题自由输入模式</span>
-                    <button type="button" className="wbv2-subq-toggle" disabled={disabled} onClick={switchToStructuredSubMode}>
-                      切换为分小问作答
-                    </button>
-                  </div>
-                )}
-              </div>
-            )
+                }),
+              )}
+            </div>
+          ) : !(isStructuredBank && artifact) ? (
+            <div className="wbv2-answer">
+              {question.kind === 'numeric' || question.kind === 'exact' ? (
+                <input
+                  type="text"
+                  value={answer}
+                  disabled={disabled}
+                  placeholder="写下你的答案"
+                  onChange={(event) => onAnswer(question.id, event.currentTarget.value)}
+                  aria-label="答案"
+                />
+              ) : (
+                <textarea
+                  value={answer}
+                  disabled={disabled}
+                  placeholder="写下你的解答过程与答案"
+                  onChange={(event) => onAnswer(question.id, event.currentTarget.value)}
+                  aria-label="解答"
+                />
+              )}
+              {question.kind === 'numeric' && question.unit && <p className="wbv2-unit">单位：{question.unit}</p>}
+            </div>
           ) : null}
 
           <ConfidenceSelector value={confidence} onChange={(nextValue) => onConfidence(question.id, nextValue)} disabled={disabled} />
@@ -717,6 +786,43 @@ export function FocusedQuestionCard({
               onSavedChange={onSavedTakeawayChange ? (next) => onSavedTakeawayChange(question.id, next) : undefined}
             />
           )}
+        </>
+      )}
+    </div>
+  );
+
+  return (
+    <article
+      className={splitLayout ? 'wbv2-card is-split' : 'wbv2-card'}
+      tabIndex={-1}
+      data-wbv2-question-id={question.id}
+      aria-label={`第 ${index + 1} 题，共 ${total} 题`}
+    >
+      <header className="wbv2-qhead">
+        <span className="wbv2-qnum">
+          <span className="wbv2-pill">第 {index + 1} / {total} 题</span>
+          {submitted && verdict && <span className={`wbv2-verdict is-${verdict.tone}`}>{verdict.label}</span>}
+        </span>
+        {onCite && (
+          <button type="button" className="wbv2-cite" onClick={() => onCite(cite)} title="引用此题到右侧同伴">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden>
+              <path d="M8 11h8M8 15h5M21 12a9 9 0 1 1-4.4-7.7" strokeLinecap="round" />
+              <path d="M21 4v5h-5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            引用到同伴
+          </button>
+        )}
+      </header>
+
+      {splitLayout ? (
+        <div className="wbv2-split-grid">
+          {sharedMaterialNode}
+          {questionWorkNode}
+        </div>
+      ) : (
+        <>
+          {sharedMaterialNode}
+          {questionWorkNode}
         </>
       )}
     </article>

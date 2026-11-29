@@ -148,9 +148,9 @@ export type CodeSandboxConfig = {
 };
 
 export type FocusedQuestion =
-  | { id: string; kind: 'numeric'; prompt: string; unit: string | null }
-  | { id: string; kind: 'exact'; prompt: string; selfCheck: boolean }
-  | { id: string; kind: 'rubric'; prompt: string; rubricVersion: string }
+  | { id: string; kind: 'numeric'; prompt: string; unit: string | null; sharedMaterials?: readonly unknown[] }
+  | { id: string; kind: 'exact'; prompt: string; selfCheck: boolean; sharedMaterials?: readonly unknown[] }
+  | { id: string; kind: 'rubric'; prompt: string; rubricVersion: string; sharedMaterials?: readonly unknown[] }
   | {
       id: string;
       kind: 'bank';

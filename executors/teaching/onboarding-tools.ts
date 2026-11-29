@@ -283,7 +283,7 @@ export function buildOnboardingToolDefinitions(options: {
       type: 'function',
       function: {
         name: 'submit_starter_questions',
-        description: '提交或增量增改诊断摸底题（累计 6–8 道，含规范 $...$ LaTeX、标准答案与分步 rubric）。多小问大题强烈建议提供结构化 parts 数组（每小问独立 prompt/answer/rubric）。支持分批调用与 mode="merge" 按 key 局部修正单题。',
+        description: '提交或增量增改诊断摸底题（累计 6–8 道，含规范 $...$ LaTeX、标准答案与分步 rubric）。凡多小问大题或带共享阅读材料的题组，必须把公共题干/阅读材料放在 prompt，把各小问独立写进 parts 数组（系统将原样建父大题 + 独立小题资产 + sharedMaterial 块 + part_of 边），不要把 (1)/(2)/(3) 硬挤进一段纯文本。支持分批调用与 mode="merge" 按 key 局部修正单题。',
         parameters: {
           type: 'object',
           properties: {
@@ -297,19 +297,22 @@ export function buildOnboardingToolDefinitions(options: {
                   key: { type: 'string' },
                   subject: { type: 'string' },
                   title: { type: 'string' },
-                  prompt: { type: 'string', description: '公共题干；若提供 parts 数组，可仅写公共背景条件，也可包含 (1)/(2)/(3) 小问' },
-                  answer: { type: 'string', description: '多小问请按 (1) ...\\n(2) ... 逐问对应' },
-                  rubric: { type: 'string', description: '多小问请按 (1) ...\\n(2) ... 给出各小问得分点与典型错因' },
+                  prompt: { type: 'string', description: '单问题目直接写题干；多小问大题仅写公共题干/共享阅读材料，各小问正文写进 parts 数组' },
+                  answer: { type: 'string', description: '单问题写标准答案；多小问大题可写总览摘要或留空（每小问答案写在 parts[i].answer）' },
+                  rubric: { type: 'string', description: '单问题写评分要点与错因；多小问大题每小问评分要点写在 parts[i].rubric' },
                   parts: {
                     type: 'array',
-                    description: '可选但多小问强烈推荐：结构化小问列表，系统会按标准 (1)/(2)/(3) 格式规范化并渲染为分小问作答卡片',
+                    description: '多小问大题/阅读题组必填：每个小问作为独立结构化题项落库（自动绑定 sharedMaterial 指向父题干并建 part_of 边）',
                     items: {
                       type: 'object',
-                      required: ['prompt', 'answer'],
+                      required: ['prompt', 'answer', 'rubric'],
                       properties: {
-                        prompt: { type: 'string', description: '该小问的清晰设问（无需自带序号）' },
-                        answer: { type: 'string', description: '该小问的标准答案' },
-                        rubric: { type: 'string', description: '可选：该小问的得分点与常见错因' },
+                        key: { type: 'string', description: '可选：小问稳定键，如 part-1、part-2' },
+                        label: { type: 'string', description: '小问标号，如 (1)、(2)、(3)' },
+                        prompt: { type: 'string', description: '该小问自身设问（不含公共题干）' },
+                        answer: { type: 'string', description: '该小问标准答案' },
+                        rubric: { type: 'string', description: '该小问得分点与常见错因' },
+                        conceptKeys: { type: 'array', items: { type: 'string' }, description: '可选：该小问精准命中的知识点 key（不填则继承父题）' },
                       },
                     },
                   },
@@ -373,56 +376,37 @@ export function assembleToolProposal(state: OnboardingToolState): Record<string,
   };
 }
 
-function stripLeadingSubNumber(text: string): string {
-  return text.replace(/^(?:\(\s*\d+\s*\)|（\s*\d+\s*）|[①②③④⑤⑥⑦⑧])\s*[、.．:：]?\s*/, '').trim();
+function hasUnstructuredSubPartsInPrompt(q: Record<string, unknown>): boolean {
+  const parts = Array.isArray(q.parts) ? q.parts.filter(isRec) : [];
+  if (parts.length >= 2) return false;
+  const prompt = str(q.prompt);
+  return /(?:\(\s*1\s*\)|（\s*1\s*）|①)[\s\S]+(?:\(\s*2\s*\)|（\s*2\s*）|②)/.test(prompt);
 }
 
-function hasNumberedSubParts(text: string): boolean {
-  return /(?:\(\s*1\s*\)|（\s*1\s*）|①)[\s\S]+(?:\(\s*2\s*\)|（\s*2\s*）|②)/.test(text);
-}
-
-function normalizeStarterQuestion(raw: unknown): unknown {
+function preserveStructuredQuestion(raw: unknown): unknown {
   if (!isRec(raw)) return raw;
   const rawParts = Array.isArray(raw.parts) ? raw.parts.filter(isRec) : [];
-  if (rawParts.length < 2) return raw;
+  if (rawParts.length < 2) {
+    const next = { ...raw };
+    delete next.parts;
+    return next;
+  }
   const parts = rawParts
-    .map(part => ({
-      prompt: stripLeadingSubNumber(str(part.prompt)),
-      answer: stripLeadingSubNumber(str(part.answer)),
-      rubric: stripLeadingSubNumber(str(part.rubric)),
+    .map((part, idx) => ({
+      key: str(part.key) || `part-${idx + 1}`,
+      label: str(part.label) || `(${idx + 1})`,
+      prompt: str(part.prompt),
+      answer: str(part.answer),
+      rubric: str(part.rubric),
+      ...(Array.isArray(part.conceptKeys) ? { conceptKeys: part.conceptKeys.filter((k): k is string => typeof k === 'string' && k.trim().length > 0) } : {}),
     }))
     .filter(part => part.prompt);
-  if (parts.length < 2) return raw;
-
-  const basePrompt = str(raw.prompt);
-  const formattedPartsPrompt = parts.map((p, idx) => `(${idx + 1}) ${p.prompt}`).join('\n');
-  const prompt = !basePrompt
-    ? formattedPartsPrompt
-    : hasNumberedSubParts(basePrompt)
-      ? basePrompt
-      : `${basePrompt}\n${formattedPartsPrompt}`;
-
-  const baseAnswer = str(raw.answer);
-  const formattedPartsAnswer = parts
-    .map((p, idx) => (p.answer ? `(${idx + 1}) ${p.answer}` : ''))
-    .filter(Boolean)
-    .join('\n');
-  const answer = formattedPartsAnswer && (!baseAnswer || !hasNumberedSubParts(baseAnswer))
-    ? formattedPartsAnswer
-    : baseAnswer;
-
-  const baseRubric = str(raw.rubric);
-  const formattedPartsRubric = parts
-    .map((p, idx) => (p.rubric ? `(${idx + 1}) ${p.rubric}` : ''))
-    .filter(Boolean)
-    .join('\n');
-  const rubric = formattedPartsRubric && (!baseRubric || !hasNumberedSubParts(baseRubric))
-    ? formattedPartsRubric
-    : baseRubric;
-
-  const next: Record<string, unknown> = { ...raw, prompt, answer, rubric };
-  delete next.parts;
-  return next;
+  if (parts.length < 2) {
+    const next = { ...raw };
+    delete next.parts;
+    return next;
+  }
+  return { ...raw, parts };
 }
 
 function summarizeGraphDiagnostics(state: OnboardingToolState): {
@@ -655,7 +639,7 @@ export function createOnboardingToolExecutor(options: {
     if (name === 'submit_starter_questions') {
       const merge = rawArgs.mode === 'merge';
       const incomingRaw = Array.isArray(rawArgs.starterQuestions) ? rawArgs.starterQuestions : [];
-      const incoming = incomingRaw.map(normalizeStarterQuestion);
+      const incoming = incomingRaw.map(preserveStructuredQuestion);
       const existing = Array.isArray(options.state.starterQuestions) ? options.state.starterQuestions : [];
       const questions = merge
         ? upsertByKey(existing, incoming, q => str(q.key) || str(q.title))
@@ -664,14 +648,27 @@ export function createOnboardingToolExecutor(options: {
       options.state.starterQuestions = questions;
       await options.emitter.setStage('starter_questions');
       for (const q of incoming) if (isRec(q) && str(q.title)) await options.emitter.finding('starter_questions', 'question', str(q.title), str(q.subject) || undefined);
+      const unstructured = questions
+        .filter(isRec)
+        .filter(hasUnstructuredSubPartsInPrompt)
+        .map(q => str(q.key) || str(q.title));
       return JSON.stringify({
         ok: true,
         saved: 'starter_questions',
         mode: merge ? 'merge' : 'replace',
         questionCount: questions.length,
-        next: questions.length < 6
-          ? `当前已录入 ${questions.length} 道摸底题，可继续用 mode="merge" 补充或局部修订，完成后调用 inspect_draft 或 finalize_onboarding_plan。`
-          : '可调用 inspect_draft 快速复查覆盖与交叉引用，确认无误后调用 finalize_onboarding_plan 完成装订。',
+        ...(unstructured.length
+          ? {
+            structureWarnings: [
+              `以下题目在 prompt 中包含多小问编号但未拆分到结构化 parts 数组：${unstructured.join(', ')}。请用 mode="merge" 把公共题干放 prompt、各小问拆入 parts 数组，以便系统建立大题 sharedMaterial 与 part_of 关系。`,
+            ],
+          }
+          : {}),
+        next: unstructured.length
+          ? '请优先用 mode="merge" 将上述多小问大题拆入 parts 数组，随后调用 inspect_draft 或 finalize_onboarding_plan。'
+          : questions.length < 6
+            ? `当前已录入 ${questions.length} 道摸底题，可继续用 mode="merge" 补充或局部修订，完成后调用 inspect_draft 或 finalize_onboarding_plan。`
+            : '可调用 inspect_draft 快速复查覆盖与交叉引用，确认无误后调用 finalize_onboarding_plan 完成装订。',
       });
     }
 
@@ -683,9 +680,14 @@ export function createOnboardingToolExecutor(options: {
       const completed = Array.isArray(options.state.examStatus?.completedExams) ? options.state.examStatus.completedExams.filter(isRec) : [];
       const questions = Array.isArray(options.state.starterQuestions) ? options.state.starterQuestions.filter(isRec) : [];
       const unlinkedConceptKeys = new Set<string>();
+      const unstructuredQuestions: string[] = [];
       for (const q of questions) {
-        if (!Array.isArray(q.conceptKeys)) continue;
-        for (const ck of q.conceptKeys) {
+        if (hasUnstructuredSubPartsInPrompt(q)) unstructuredQuestions.push(str(q.key) || str(q.title));
+        const allKeys = [
+          ...(Array.isArray(q.conceptKeys) ? q.conceptKeys : []),
+          ...(Array.isArray(q.parts) ? q.parts.flatMap(p => (isRec(p) && Array.isArray(p.conceptKeys) ? p.conceptKeys : [])) : []),
+        ];
+        for (const ck of allKeys) {
           const clean = str(ck);
           if (clean && !conceptKeySet.has(clean)) unlinkedConceptKeys.add(clean);
         }
@@ -693,6 +695,9 @@ export function createOnboardingToolExecutor(options: {
       const warnings = [...diag.warnings];
       if (unlinkedConceptKeys.size > 0) {
         warnings.push(`存在未匹配到图谱节点 key 的摸底题引用：${[...unlinkedConceptKeys].join(', ')}。`);
+      }
+      if (unstructuredQuestions.length > 0) {
+        warnings.push(`存在未拆入 parts 数组的多小问大题：${unstructuredQuestions.join(', ')}，请用 mode="merge" 拆成结构化 parts。`);
       }
       return JSON.stringify({
         ok: true,
@@ -706,7 +711,8 @@ export function createOnboardingToolExecutor(options: {
         edgeCount: Array.isArray(options.state.knowledgeGraph?.edges) ? options.state.knowledgeGraph.edges.length : 0,
         questionCount: questions.length,
         questionKeys: questions.map(q => str(q.key)),
-        ...(warnings.length ? { warnings } : { warnings: [] }),
+        structuredMultiPartCount: questions.filter(q => Array.isArray(q.parts) && q.parts.length >= 2).length,
+        warnings,
       });
     }
 

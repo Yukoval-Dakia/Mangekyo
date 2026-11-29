@@ -99,6 +99,15 @@ export type OnboardingEdge = {
   rationale: string;
 };
 
+export type OnboardingStarterQuestionPart = {
+  key: string;
+  label: string;
+  prompt: string;
+  answer: string;
+  rubric: string;
+  conceptKeys: string[];
+};
+
 export type OnboardingStarterQuestion = {
   key: string;
   subject: string;
@@ -109,6 +118,7 @@ export type OnboardingStarterQuestion = {
   conceptKeys: string[];
   difficulty: 'foundation' | 'core' | 'stretch';
   selected: boolean;
+  parts?: OnboardingStarterQuestionPart[];
 };
 
 export type OnboardingMeta = {
@@ -582,34 +592,14 @@ export function parseOnboardingProposal(raw: unknown): OnboardingProposal {
     if (edges.length >= 80) break;
   }
 
-  const composeStructuredQuestionFields = (rec: Record<string, unknown>): { prompt: string; answer: string; rubric: string } => {
-    const basePrompt = cleanText(rec.prompt, 4000);
-    const baseAnswer = cleanText(rec.answer, 2000);
-    const baseRubric = cleanText(rec.rubric, 1600);
-    const rawParts = asArray(rec.parts).map(asRecord);
-    const stripNum = (s: string) => s.replace(/^(?:\(\s*\d+\s*\)|（\s*\d+\s*）|[①②③④⑤⑥⑦⑧])\s*[、.．:：]?\s*/, '').trim();
-    const hasSubs = (s: string) => /(?:\(\s*1\s*\)|（\s*1\s*）|①)[\s\S]+(?:\(\s*2\s*\)|（\s*2\s*）|②)/.test(s);
-    const parts = rawParts
-      .map((p) => ({ prompt: stripNum(cleanText(p.prompt, 1200)), answer: stripNum(cleanText(p.answer, 800)), rubric: stripNum(cleanText(p.rubric, 600)) }))
-      .filter((p) => p.prompt);
-    if (parts.length < 2) return { prompt: basePrompt, answer: baseAnswer, rubric: baseRubric };
-    const pLines = parts.map((p, idx) => `(${idx + 1}) ${p.prompt}`).join('\n');
-    const aLines = parts.map((p, idx) => (p.answer ? `(${idx + 1}) ${p.answer}` : '')).filter(Boolean).join('\n');
-    const rLines = parts.map((p, idx) => (p.rubric ? `(${idx + 1}) ${p.rubric}` : '')).filter(Boolean).join('\n');
-    return {
-      prompt: cleanText(!basePrompt ? pLines : hasSubs(basePrompt) ? basePrompt : `${basePrompt}\n${pLines}`, 4000),
-      answer: cleanText(aLines && (!baseAnswer || !hasSubs(baseAnswer)) ? aLines : baseAnswer, 2000),
-      rubric: cleanText(rLines && (!baseRubric || !hasSubs(baseRubric)) ? rLines : baseRubric, 1600),
-    };
-  };
-
   const starterQuestions: OnboardingStarterQuestion[] = [];
   const usedQuestionKeys = new Set<string>();
   for (let i = 0; i < asArray(root.starterQuestions).length; i += 1) {
     const rec = asRecord(asArray(root.starterQuestions)[i]);
     const title = cleanText(rec.title, 240);
-    const { prompt, answer, rubric } = composeStructuredQuestionFields(rec);
-    if (!title && !prompt) continue;
+    const prompt = cleanText(rec.prompt, 4000);
+    const answer = cleanText(rec.answer, 2000);
+    const rubric = cleanText(rec.rubric, 1600);
     const conceptKeys: string[] = [];
     const seenCk = new Set<string>();
     for (const ck of asArray(rec.conceptKeys)) {
@@ -618,16 +608,43 @@ export function parseOnboardingProposal(raw: unknown): OnboardingProposal {
       seenCk.add(k);
       conceptKeys.push(k);
     }
+    const usedPartKeys = new Set<string>();
+    const rawParts: OnboardingStarterQuestionPart[] = [];
+    for (let pIdx = 0; pIdx < asArray(rec.parts).length; pIdx += 1) {
+      const pRec = asRecord(asArray(rec.parts)[pIdx]);
+      const pPrompt = cleanText(pRec.prompt, 2400);
+      if (!pPrompt) continue;
+      const pConcepts: string[] = [];
+      const seenPartCk = new Set<string>();
+      for (const ck of asArray(pRec.conceptKeys)) {
+        const k = resolveConceptKey(ck);
+        if (!k || seenPartCk.has(k)) continue;
+        seenPartCk.add(k);
+        pConcepts.push(k);
+      }
+      rawParts.push({
+        key: cleanKey(pRec.key, 'part', pIdx, usedPartKeys),
+        label: cleanText(pRec.label, 24) || `(${rawParts.length + 1})`,
+        prompt: pPrompt,
+        answer: cleanText(pRec.answer, 1200),
+        rubric: cleanText(pRec.rubric, 1200),
+        conceptKeys: pConcepts.length ? pConcepts : [...conceptKeys],
+      });
+      if (rawParts.length >= 8) break;
+    }
+    const parts = rawParts.length >= 2 ? rawParts : undefined;
+    if (!title && !prompt && !parts) continue;
     starterQuestions.push({
       key: cleanKey(rec.key, 'question', i, usedQuestionKeys),
       subject: cleanText(rec.subject, 80) || learnerSummary.selectedSubjects[0] || '综合',
-      title: title || clipText(prompt, 80),
+      title: title || clipText(prompt || parts?.[0]?.prompt || '', 80),
       prompt: prompt || title,
       answer,
       rubric,
       conceptKeys,
       difficulty: pickOne(rec.difficulty, DIFFICULTIES, 'foundation'),
       selected: typeof rec.selected === 'boolean' ? rec.selected : true,
+      ...(parts ? { parts } : {}),
     });
     if (starterQuestions.length >= 24) break;
   }

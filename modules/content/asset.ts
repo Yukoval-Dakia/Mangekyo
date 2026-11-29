@@ -604,8 +604,87 @@ export type QuickPaperDraftQuestion = {
   readonly rubric?: string | undefined;
   readonly answers?: readonly string[] | undefined;
   readonly explanation?: string | null | undefined;
+  readonly sharedMaterials?: readonly JsonObject[] | undefined;
   readonly sourceQuestionRef?: { readonly id: string; readonly rev: number } | undefined;
 };
+
+export function buildSubQuestionAsset(input: {
+  readonly learner: FactRef['learner'];
+  readonly parent: { readonly id: FactRef['id']; readonly rev: FactRef['rev']; readonly accessEpoch: string };
+  readonly title: string;
+  readonly prompt: string;
+  readonly answer?: string;
+  readonly rubric?: string;
+}): QuestionAsset {
+  const answerText = [
+    input.answer?.trim() ? `参考答案：${input.answer.trim()}` : '',
+    input.rubric?.trim() ? `评分要点：${input.rubric.trim()}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  return {
+    kind: 'question',
+    title: input.title,
+    promptBlockId: 'prompt',
+    basis: [{ id: input.parent.id, rev: input.parent.rev, epoch: input.parent.accessEpoch, type: assetType }],
+    blocks: [
+      {
+        id: 'shared-stem',
+        parentId: null,
+        body: {
+          kind: 'sharedMaterial',
+          source: {
+            fact: { learner: input.learner, id: input.parent.id, rev: input.parent.rev },
+            type: assetType,
+            anchor: { kind: 'block', blockId: 'prompt' },
+          },
+        },
+      },
+      { id: 'prompt', parentId: null, body: { kind: 'text', text: input.prompt } },
+      ...(answerText ? [{ id: 'answer', parentId: null, body: { kind: 'text' as const, text: answerText } }] : []),
+    ],
+  };
+}
+
+export async function resolveQuestionSharedMaterials(
+  read: AssetReader,
+  asset: QuestionAsset,
+): Promise<readonly JsonObject[]> {
+  const out: JsonObject[] = [];
+  for (const block of asset.blocks) {
+    if (block.body.kind !== 'sharedMaterial') continue;
+    const { fact: ref, type, anchor } = block.body.source;
+    const basis = asset.basis?.find(entry => entry.id === ref.id && entry.rev === ref.rev && entry.type === type);
+    if (!basis) continue;
+    try {
+      const fact = await read.fact(ref.id, { mode: 'pinned', rev: ref.rev });
+      if (fact.type !== type) continue;
+      if (fact.accessEpoch !== basis.epoch && !(await isPurposeWidenedContinuation(read, fact, basis.epoch))) continue;
+      if (fact.type === assetType) {
+        const material = parseAsset(fact.value);
+        if (material.kind === 'question') {
+          const textValue = anchor.kind === 'block'
+            ? (() => {
+              const target = material.blocks.find(b => b.id === anchor.blockId);
+              return target?.body.kind === 'text' ? target.body.text : target?.body.kind === 'formula' ? target.body.latex : '';
+            })()
+            : questionPrompt(material);
+          if (textValue.trim()) {
+            out.push({
+              blockId: block.id,
+              title: material.title,
+              sourceId: ref.id,
+              pieces: [{ blockId: anchor.kind === 'block' ? anchor.blockId : material.promptBlockId, text: textValue.trim() }],
+            });
+          }
+        }
+      }
+    } catch {
+      // Unreadable or revoked shared material is skipped gracefully.
+    }
+  }
+  return out;
+}
 
 export function applyAssetQuestionSolutions<Q extends QuickPaperDraftQuestion>(
   draft: { readonly title: string; readonly questions: readonly Q[] },
@@ -618,11 +697,12 @@ export function applyAssetQuestionSolutions<Q extends QuickPaperDraftQuestion>(
       if (!ref) return question;
       const solution = solutions.get(ref.id);
       if (!solution || (!solution.answer && !solution.rubric)) return question;
+      const shared = question.sharedMaterials?.length ? { sharedMaterials: question.sharedMaterials } : {};
       if (solution.rubric) {
         const rubric = solution.answer ? `参考答案：${solution.answer}\n评分要点：${solution.rubric}` : solution.rubric;
-        return { kind: 'rubric', prompt: question.prompt, rubric: rubric.slice(0, 8000), ...(solution.answer ? { explanation: solution.answer } : {}), sourceQuestionRef: ref };
+        return { kind: 'rubric', prompt: question.prompt, rubric: rubric.slice(0, 8000), ...(solution.answer ? { explanation: solution.answer } : {}), ...shared, sourceQuestionRef: ref };
       }
-      return { kind: 'exact', prompt: question.prompt, answers: [solution.answer!], sourceQuestionRef: ref };
+      return { kind: 'exact', prompt: question.prompt, answers: [solution.answer!], ...shared, sourceQuestionRef: ref };
     }),
   };
 }

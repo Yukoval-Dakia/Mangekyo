@@ -120,6 +120,14 @@ export type OnboardingProposalDraft = {
     conceptKeys: string[];
     difficulty: 'foundation' | 'core' | 'stretch';
     selected: boolean;
+    parts?: {
+      key: string;
+      label: string;
+      prompt: string;
+      answer: string;
+      rubric: string;
+      conceptKeys: string[];
+    }[];
   }[];
   meta: {
     generatedAt: string;
@@ -281,8 +289,8 @@ function buildSystemPrompt(allowSearch: boolean, allowPythonVerify: boolean): st
     '     * 粒度要求：节点必须是**章/模块/知识域级**（如“力学与运动规律”“静电场与带电粒子”“电路分析与电学实验”“化学平衡与调控”“水溶液中的离子平衡”“算法与程序设计”“通用技术设计与制图”“哲学与文化”等），把具体子考点概括在 `summary` 中；**禁止一上来堆砌零散细小解题技巧**（如“伏安法内接外接”“最大输出功率”），微考点会在后续刷题中自然生长分叉。',
     '     * 均衡覆盖要求：**每一门纳入 `disciplines` 以及即将参加学考/统考的科目都应均衡分配 3–5 个高层主干节点**，避免某科堆 9 个细点而另一科只剩 1–2 个的偏科开局；推荐按学科分批 `mode: "merge"` 快速提交。',
     allowPythonVerify
-      ? '   - `verify_python` + `submit_starter_questions`：设计 **6–8 道** 分层诊断摸底题（`foundation`/`core`/`stretch`，覆盖关键薄弱/高权重模块，规范使用 `$...$` LaTeX）；涉及数值计算或公式推导先调用 `verify_python` 验算，确保零算术错误。**凡包含 2 个及以上小问的综合题，务必使用结构化 `parts` 数组（每小问独立写 `prompt`、`answer`、`rubric`）或严格按 `(1) ...\\n(2) ...` 分行对齐题干、答案与评分要点**。'
-      : '   - `submit_starter_questions`：设计 **6–8 道** 分层诊断摸底题（`foundation`/`core`/`stretch`，覆盖关键薄弱/高权重模块，规范使用 `$...$` LaTeX）。**凡包含 2 个及以上小问的综合题，务必使用结构化 `parts` 数组（每小问独立写 `prompt`、`answer`、`rubric`）或严格按 `(1) ...\\n(2) ...` 分行对齐题干、答案与评分要点**。',
+      ? '   - `verify_python` + `submit_starter_questions`：设计 **6–8 道** 分层诊断摸底题（`foundation`/`core`/`stretch`，覆盖关键薄弱/高权重模块，规范使用 `$...$` LaTeX）；涉及数值计算或公式推导先调用 `verify_python` 验算，确保零算术错误。**凡包含 2 个及以上小问的综合大题或带共享阅读材料的题组，必须把公共题干/材料写在 `prompt`，把各小问独立拆进 `parts` 数组（每小问自带 `label`/`prompt`/`answer`/`rubric`/`conceptKeys`），系统会自动写成父大题 + 独立小题资产 + `sharedMaterial` 引用 + `part_of` 关系边，严禁把 (1)/(2)/(3) 硬塞成一段纯文本**。'
+      : '   - `submit_starter_questions`：设计 **6–8 道** 分层诊断摸底题（`foundation`/`core`/`stretch`，覆盖关键薄弱/高权重模块，规范使用 `$...$` LaTeX）。**凡包含 2 个及以上小问的综合大题或带共享阅读材料的题组，必须把公共题干/材料写在 `prompt`，把各小问独立拆进 `parts` 数组（每小问自带 `label`/`prompt`/`answer`/`rubric`/`conceptKeys`），系统会自动写成父大题 + 独立小题资产 + `sharedMaterial` 引用 + `part_of` 关系边，严禁把 (1)/(2)/(3) 硬塞成一段纯文本**。',
     '   - `inspect_draft` -> `finalize_onboarding_plan`：定稿前可调用 `inspect_draft` 快速核对各科图谱均衡度与未匹配引用，若有遗漏立刻用 `mode: "merge"` 补齐，最后调用 `finalize_onboarding_plan` 写入诚实清晰的 `honestyNote` 完成装订。',
     '',
     '【通用性与诚实不确定性原则】',

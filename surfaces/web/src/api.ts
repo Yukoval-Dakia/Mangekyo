@@ -514,6 +514,14 @@ export interface OnboardingProposal {
     conceptKeys: string[];
     difficulty: 'foundation' | 'core' | 'stretch';
     selected: boolean;
+    parts?: {
+      key: string;
+      label: string;
+      prompt: string;
+      answer: string;
+      rubric: string;
+      conceptKeys: string[];
+    }[];
   }[];
   meta: {
     generatedAt: string;

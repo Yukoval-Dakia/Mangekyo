@@ -243,6 +243,114 @@
 .wbv2-prompt .katex { font-size: 1.05em; }
 .wbv2-prompt p { margin: 0 0 8px; }
 
+/* ---------- 大题共用材料 / 阅读题左右分栏 ---------- */
+.wbv2-shared {
+  background: color-mix(in srgb, var(--wbv2-surface) 78%, var(--wbv2-card));
+  border: 1px solid color-mix(in srgb, var(--wbv2-card-line) 72%, transparent);
+  border-radius: 16px;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  min-width: 0;
+}
+.wbv2-shared-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--wbv2-card-line) 55%, transparent);
+}
+.wbv2-shared-title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--wbv2-muted);
+}
+.wbv2-shared-toggle {
+  flex: none;
+  border: 0;
+  background: var(--wbv2-chip);
+  color: var(--wbv2-primary);
+  border-radius: var(--wbv2-radius-chip);
+  padding: 4px 11px;
+  font-size: 12px;
+  font-weight: 640;
+  cursor: pointer;
+}
+.wbv2-shared-toggle:hover { background: var(--wbv2-chip-active); }
+.wbv2-shared-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 15px;
+  line-height: 1.75;
+  color: var(--wbv2-ink);
+}
+.wbv2-shared-subtitle {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 680;
+  color: var(--wbv2-muted);
+}
+.wbv2-shared-text p { margin: 0 0 8px; }
+.wbv2-shared-text p:last-child { margin-bottom: 0; }
+
+.wbv2-split-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+.wbv2-split-work { min-width: 0; }
+@media (min-width: 900px) {
+  .wbv2-split-grid {
+    grid-template-columns: minmax(320px, 0.95fr) minmax(0, 1.05fr);
+    gap: 24px;
+  }
+  .wbv2-split-passage {
+    position: sticky;
+    top: 16px;
+    max-height: calc(100vh - 110px);
+    overflow-y: auto;
+    margin-bottom: 0;
+    scrollbar-width: thin;
+  }
+}
+
+/* ---------- 题库结构化多作答位 (responseSchema) ---------- */
+.wbv2-bank-slots {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.wbv2-bank-slot-label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--wbv2-muted);
+}
+.wbv2-bank-slot-label textarea,
+.wbv2-bank-slot-label input[type="text"] {
+  width: 100%;
+  color: var(--wbv2-ink);
+  background: var(--wbv2-surface);
+  border: 1px solid color-mix(in srgb, var(--wbv2-card-line) 85%, transparent);
+  border-radius: 14px;
+  padding: 10px 13px;
+  font-size: 15px;
+  line-height: 1.55;
+  resize: vertical;
+}
+.wbv2-bank-slot-numeric {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(110px, 0.45fr);
+  gap: 8px;
+}
+
 /* ---------- 交互画板题 ---------- */
 .wbv2-artifact {
   margin-top: 10px;
@@ -289,123 +397,6 @@
   outline: none;
 }
 .wbv2-unit { color: var(--wbv2-muted); font-size: 13px; margin-top: 6px; }
-
-/* ---------- 多小问结构化作答 ---------- */
-.wbv2-subq-count {
-  border-radius: var(--wbv2-radius-chip);
-  padding: 3px 10px;
-  font-size: 12px;
-  font-weight: 620;
-  background: var(--wbv2-chip);
-  color: var(--wbv2-muted);
-}
-.wbv2-subq-stem-list {
-  list-style: none;
-  margin: 14px 0 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.wbv2-subq-stem-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 10px 14px;
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--wbv2-surface) 75%, transparent);
-}
-.wbv2-subq-list {
-  margin-top: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.wbv2-subq-item {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px 16px;
-  border-radius: 16px;
-  background: color-mix(in srgb, var(--wbv2-surface) 72%, var(--wbv2-card));
-  border: 1px solid color-mix(in srgb, var(--wbv2-card-line) 75%, transparent);
-  transition: border-color var(--duration-short) var(--m3e-spring-effects-fast);
-}
-.wbv2-subq-item.is-filled {
-  border-color: color-mix(in srgb, var(--wbv2-soft-border) 85%, transparent);
-}
-.wbv2-subq-head {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-}
-.wbv2-subq-badge {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 30px;
-  height: 26px;
-  padding: 0 8px;
-  border-radius: 999px;
-  background: var(--wbv2-question);
-  color: var(--wbv2-question-ink);
-  font-size: 13px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  margin-top: 2px;
-}
-.wbv2-subq-prompt {
-  flex: 1;
-  min-width: 0;
-  font-size: clamp(16px, 1.7vw, 18px);
-  line-height: 1.6;
-  font-weight: 540;
-  color: var(--wbv2-ink);
-}
-.wbv2-subq-prompt .katex { font-size: 1.04em; }
-.wbv2-subq-item textarea {
-  width: 100%;
-  color: var(--wbv2-ink);
-  background: var(--wbv2-surface);
-  border: 1px solid color-mix(in srgb, var(--wbv2-card-line) 85%, transparent);
-  border-radius: 13px;
-  padding: 10px 13px;
-  font-size: 15px;
-  line-height: 1.55;
-  min-height: 58px;
-  resize: vertical;
-  transition:
-    border-color var(--duration-short) var(--m3e-spring-effects-fast),
-    box-shadow var(--duration-medium) var(--m3e-spring-effects-default);
-}
-.wbv2-subq-item textarea:focus {
-  border-color: var(--wbv2-focus);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--wbv2-focus) 16%, transparent);
-  outline: none;
-}
-.wbv2-subq-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 4px;
-  font-size: 12px;
-  color: var(--wbv2-muted);
-}
-.wbv2-subq-progress { font-variant-numeric: tabular-nums; }
-.wbv2-subq-toggle {
-  border: 0;
-  background: transparent;
-  color: var(--wbv2-primary);
-  font-size: 12px;
-  font-weight: 600;
-  padding: 4px 6px;
-  border-radius: 8px;
-  cursor: pointer;
-}
-.wbv2-subq-toggle:hover:not(:disabled) { background: var(--wbv2-chip); }
-.wbv2-subq-toggle:disabled { opacity: .45; cursor: default; }
 
 /* ---------- 把握度 1–5 ---------- */
 .wbv2-confidence { margin-top: 18px; }

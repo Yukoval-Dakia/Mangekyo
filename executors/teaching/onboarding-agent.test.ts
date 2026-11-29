@@ -253,7 +253,23 @@ describe('onboarding-agent', () => {
     expect(g2.subjectCounts).toEqual({ 物理: 6, 思想政治: 3 });
     expect(g2.balanceWarnings).toBeUndefined();
 
-    await execute('submit_starter_questions', {
+    const flatRes = JSON.parse(await execute('submit_starter_questions', {
+      starterQuestions: [{
+        key: 'q-mag',
+        subject: '物理',
+        title: '匀强磁场圆周运动',
+        prompt: '一个电子垂直射入匀强磁场。(1) 求半径；(2) 速度大小是否改变？',
+        answer: '略',
+        rubric: '略',
+        conceptKeys: ['phy-0'],
+        difficulty: 'core',
+        selected: true,
+      }],
+    }));
+    expect(flatRes.structureWarnings?.length).toBe(1);
+
+    const structuredRes = JSON.parse(await execute('submit_starter_questions', {
+      mode: 'merge',
       starterQuestions: [{
         key: 'q-mag',
         subject: '物理',
@@ -262,23 +278,25 @@ describe('onboarding-agent', () => {
         answer: '',
         rubric: '',
         parts: [
-          { prompt: '求半径 $r$ 与周期 $T$', answer: '$r = 2.3 \\times 10^{-5}\\text{ m}$', rubric: '列式 $evB = mv^2/r$' },
-          { prompt: '速度大小是否改变？', answer: '不改变', rubric: '洛伦兹力不做功' },
+          { key: 'part-1', label: '(1)', prompt: '求半径 $r$ 与周期 $T$', answer: '$r = 2.3 \\times 10^{-5}\\text{ m}$', rubric: '列式 $evB = mv^2/r$' },
+          { key: 'part-2', label: '(2)', prompt: '速度大小是否改变？', answer: '不改变', rubric: '洛伦兹力不做功' },
         ],
         conceptKeys: ['phy-0'],
         difficulty: 'core',
         selected: true,
       }],
-    });
-    const q = (state.starterQuestions?.[0] ?? {}) as Record<string, unknown>;
-    expect(q.prompt).toContain('(1) 求半径');
-    expect(q.prompt).toContain('(2) 速度大小是否改变');
-    expect(q.answer).toContain('(1) $r = 2.3');
-    expect(q.answer).toContain('(2) 不改变');
+    }));
+    expect(structuredRes.structureWarnings).toBeUndefined();
+    const q = (state.starterQuestions?.[0] ?? {}) as { prompt: string; parts?: { label: string; prompt: string; answer: string }[] };
+    expect(q.prompt).toContain('不计重力');
+    expect(q.prompt).not.toContain('(1)');
+    expect(q.parts).toHaveLength(2);
+    expect(q.parts?.[0]).toMatchObject({ label: '(1)', prompt: '求半径 $r$ 与周期 $T$', answer: '$r = 2.3 \\times 10^{-5}\\text{ m}$' });
 
     const draft = JSON.parse(await execute('inspect_draft', {}));
     expect(draft.ok).toBe(true);
     expect(draft.missingSections).toEqual([]);
+    expect(draft.structuredMultiPartCount).toBe(1);
     expect(draft.warnings).toEqual([]);
   });
 });

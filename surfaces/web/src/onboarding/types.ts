@@ -63,6 +63,7 @@ export function toDraftProposal(proposal: OnboardingProposal, makeId: () => stri
     starterQuestions: proposal.starterQuestions.map(question => ({
       ...question,
       conceptKeys: [...question.conceptKeys],
+      ...(question.parts ? { parts: question.parts.map(part => ({ ...part, conceptKeys: [...part.conceptKeys] })) } : {}),
     })),
     meta: { ...proposal.meta },
   };
