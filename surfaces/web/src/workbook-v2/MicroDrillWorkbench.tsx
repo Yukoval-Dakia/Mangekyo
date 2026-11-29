@@ -64,6 +64,12 @@ const TRACK_LABELS: Record<'memory' | 'fluency' | 'construction' | 'context_inpu
   context_input: '语境输入（不写掌握）',
 };
 
+function recommendedTabForRecipe(recipeId?: string): DrillTab {
+  if (recipeId === 'preset-chemistry') return 'sensory_anchor';
+  if (recipeId === 'preset-language') return 'dual_source';
+  return 'first_step';
+}
+
 /**
  * Unified 6-form Micro-Drill Workbench + S3 Asymmetric Curriculum Recipe Strip.
  * Fetches strictly answer-key-free prompts from GET /api/activities/micro-drill/catalog
@@ -74,11 +80,25 @@ export function MicroDrillWorkbench({
 }: {
   readonly recipe?: TodayAsymmetricRecipeSummary | null | undefined;
 }) {
+  const recommendedTab = recommendedTabForRecipe(recipe?.recipeId);
   const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState<DrillTab>('first_step');
+  const [tab, setTab] = useState<DrillTab>(recommendedTab);
+  const [userPickedTab, setUserPickedTab] = useState(false);
+  const [itemIndexByTab, setItemIndexByTab] = useState<Readonly<Record<DrillTab, number>>>({
+    first_step: 0,
+    partial_relay: 0,
+    dual_source: 0,
+    predict_verify: 0,
+    sensory_anchor: 0,
+    blind_diff: 0,
+  });
   const [catalog, setCatalog] = useState<MicroDrillCatalog | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!userPickedTab) setTab(recommendedTab);
+  }, [recommendedTab, userPickedTab]);
 
   useEffect(() => {
     if (!open || catalog) return;
@@ -102,6 +122,28 @@ export function MicroDrillWorkbench({
 
   const evaluate = <T,>(kind: DrillTab, taskId: string, payload: unknown) =>
     api<T>('/activities/micro-drill/evaluate', { method: 'POST', body: { kind, taskId, payload } });
+
+  const tabLength = !catalog
+    ? 0
+    : tab === 'first_step'
+      ? catalog.firstStep.length
+      : tab === 'partial_relay'
+        ? catalog.partialRelay.length
+        : tab === 'dual_source'
+          ? catalog.dualSource.length
+          : tab === 'predict_verify'
+            ? catalog.predictVerify.length
+            : tab === 'sensory_anchor'
+              ? catalog.sensoryAnchor.length
+              : catalog.blindDiff.length;
+  const activeIdx = tabLength > 0 ? itemIndexByTab[tab] % tabLength : 0;
+  const cycleItem = (delta: number) => {
+    if (tabLength <= 1) return;
+    setItemIndexByTab((prev) => ({
+      ...prev,
+      [tab]: (prev[tab] + delta + tabLength) % tabLength,
+    }));
+  };
 
   return (
     <section className="tv2-section" aria-label="非对称课程配方与多形态微练工作台">
@@ -135,59 +177,79 @@ export function MicroDrillWorkbench({
                 role="tab"
                 aria-selected={tab === item.id}
                 className={tab === item.id ? 'wbv2-bt-chip wbv2-bt-chip--amber' : 'wbv2-bt-chip'}
-                onClick={() => setTab(item.id)}
+                onClick={() => {
+                  setUserPickedTab(true);
+                  setTab(item.id);
+                }}
               >
                 {item.label}
+                {item.id === recommendedTab ? ' · 推荐' : ''}
               </button>
             ))}
           </div>
 
+          {catalog && tabLength > 1 && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+              <span className="tv2-muted">
+                当前形态第 {activeIdx + 1} / {tabLength} 题
+              </span>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button type="button" className="wbv2-bt-link" onClick={() => cycleItem(-1)}>
+                  上一题
+                </button>
+                <button type="button" className="wbv2-bt-link" onClick={() => cycleItem(1)}>
+                  换一题
+                </button>
+              </div>
+            </div>
+          )}
+
           {loading && <p className="tv2-muted">正在加载无剧透微练题面…</p>}
           {error && <p role="alert">{error}</p>}
 
-          {catalog && tab === 'first_step' && catalog.firstStep[0] && (
+          {catalog && tab === 'first_step' && catalog.firstStep[activeIdx] && (
             <FirstStepHighlightCard
-              key={catalog.firstStep[0].taskId}
-              spec={catalog.firstStep[0]}
-              onSubmit={(payload) => evaluate<FirstStepEvaluationView>('first_step', catalog.firstStep[0]!.taskId, payload)}
+              key={catalog.firstStep[activeIdx].taskId}
+              spec={catalog.firstStep[activeIdx]}
+              onSubmit={(payload) => evaluate<FirstStepEvaluationView>('first_step', catalog.firstStep[activeIdx]!.taskId, payload)}
             />
           )}
-          {catalog && tab === 'partial_relay' && catalog.partialRelay[0] && (
+          {catalog && tab === 'partial_relay' && catalog.partialRelay[activeIdx] && (
             <PartialSolutionRelayCard
-              key={catalog.partialRelay[0].taskId}
-              spec={catalog.partialRelay[0]}
-              onSubmit={(payload) => evaluate<PartialSolutionRelayOutcome>('partial_relay', catalog.partialRelay[0]!.taskId, payload)}
+              key={catalog.partialRelay[activeIdx].taskId}
+              spec={catalog.partialRelay[activeIdx]}
+              onSubmit={(payload) => evaluate<PartialSolutionRelayOutcome>('partial_relay', catalog.partialRelay[activeIdx]!.taskId, payload)}
             />
           )}
-          {catalog && tab === 'dual_source' && catalog.dualSource[0] && (
+          {catalog && tab === 'dual_source' && catalog.dualSource[activeIdx] && (
             <DualSourceCorroborationCard
-              key={catalog.dualSource[0].taskId}
-              task={catalog.dualSource[0]}
-              onSubmit={(payload) => evaluate<DualSourceEvaluationView>('dual_source', catalog.dualSource[0]!.taskId, payload)}
+              key={catalog.dualSource[activeIdx].taskId}
+              task={catalog.dualSource[activeIdx]}
+              onSubmit={(payload) => evaluate<DualSourceEvaluationView>('dual_source', catalog.dualSource[activeIdx]!.taskId, payload)}
             />
           )}
-          {catalog && tab === 'predict_verify' && catalog.predictVerify[0] && (
+          {catalog && tab === 'predict_verify' && catalog.predictVerify[activeIdx] && (
             <PredictAndVerifyCard
-              key={catalog.predictVerify[0].taskId}
-              spec={catalog.predictVerify[0]}
-              onSubmit={(payload) => evaluate<PredictAndVerifyOutcomeView>('predict_verify', catalog.predictVerify[0]!.taskId, payload)}
+              key={catalog.predictVerify[activeIdx].taskId}
+              spec={catalog.predictVerify[activeIdx]}
+              onSubmit={(payload) => evaluate<PredictAndVerifyOutcomeView>('predict_verify', catalog.predictVerify[activeIdx]!.taskId, payload)}
             />
           )}
-          {catalog && tab === 'sensory_anchor' && catalog.sensoryAnchor[0] && (
+          {catalog && tab === 'sensory_anchor' && catalog.sensoryAnchor[activeIdx] && (
             <SensoryAnchorLab
-              key={catalog.sensoryAnchor[0].taskId}
-              task={catalog.sensoryAnchor[0].task}
-              prompt={catalog.sensoryAnchor[0].prompt}
+              key={catalog.sensoryAnchor[activeIdx].taskId}
+              task={catalog.sensoryAnchor[activeIdx].task}
+              prompt={catalog.sensoryAnchor[activeIdx].prompt}
               onSubmit={(submission, mode) =>
-                evaluate<SensoryEvaluationOutcome>('sensory_anchor', catalog.sensoryAnchor[0]!.taskId, { submission, mode })
+                evaluate<SensoryEvaluationOutcome>('sensory_anchor', catalog.sensoryAnchor[activeIdx]!.taskId, { submission, mode })
               }
             />
           )}
-          {catalog && tab === 'blind_diff' && catalog.blindDiff[0] && (
+          {catalog && tab === 'blind_diff' && catalog.blindDiff[activeIdx] && (
             <BlindDiffDuelCard
-              key={catalog.blindDiff[0].duelId}
-              duel={catalog.blindDiff[0]}
-              onSubmit={(payload) => evaluate<BlindDiffEvaluationView>('blind_diff', catalog.blindDiff[0]!.duelId, payload)}
+              key={catalog.blindDiff[activeIdx].duelId}
+              duel={catalog.blindDiff[activeIdx]}
+              onSubmit={(payload) => evaluate<BlindDiffEvaluationView>('blind_diff', catalog.blindDiff[activeIdx]!.duelId, payload)}
             />
           )}
         </div>

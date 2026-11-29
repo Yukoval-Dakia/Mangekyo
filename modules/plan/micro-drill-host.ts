@@ -30,6 +30,19 @@ const FIRST_STEP_TASKS: readonly FirstStepTaskSpec[] = [
       { id: 's4', label: '先画示意图估测极值区间', status: 'ambiguous', explanation: '草图探索不构成错误，保守记为 unknown。' },
     ],
   },
+  {
+    taskId: 'drill-a2-incline-friction',
+    promptConditions: [
+      { id: 'f1', text: '斜面粗糙且倾角 30°', critical: true },
+      { id: 'f2', text: '物块沿斜面向上滑行', critical: true },
+      { id: 'f3', text: '重力加速度 g = 10 m/s²', critical: false },
+    ],
+    options: [
+      { id: 'a1', label: '先判断相对运动方向向上，故滑动摩擦力沿斜面向下', status: 'valid', explanation: '先定相对滑动方向再画摩擦力，避免方向画反。' },
+      { id: 'a2', label: '默认摩擦力沿斜面向上与重力分力抵消', status: 'distractor', failureStage: 'reading', explanation: '忽略了“沿斜面向上滑行”这一关键条件。' },
+      { id: 'a3', label: '先分解重力到平行与垂直斜面方向', status: 'valid', explanation: '建立正交坐标系也是合法首步。' },
+    ],
+  },
 ];
 
 const PARTIAL_RELAY_TASKS: readonly PartialSolutionRelaySpec[] = [
@@ -46,6 +59,21 @@ const PARTIAL_RELAY_TASKS: readonly PartialSolutionRelaySpec[] = [
       { id: 'ok', label: 'c(Na⁺) + c(H⁺) = c(OH⁻) + c(HCO₃⁻) + 2c(CO₃²⁻)', status: 'valid', explanation: '二价碳酸根带 2 个单位负电荷，系数为 2。' },
       { id: 'bad', label: 'c(Na⁺) + c(H⁺) = c(OH⁻) + c(HCO₃⁻) + c(CO₃²⁻)', status: 'distractor', explanation: '漏写了 CO₃²⁻ 的 2 倍电荷系数。' },
       { id: 'amb', label: '按总正电荷等于总负电荷改写', status: 'ambiguous', explanation: '仅给原则未展开具体项，保守记为 unknown。' },
+    ],
+  },
+  {
+    taskId: 'drill-a3-induction-step',
+    targetConceptId: 'c-math-induction',
+    targetFacet: 'inductive_bridge',
+    prompt: '已验证 n = 1 成立并假设 n = k 时 1 + 2 + … + k = k(k+1)/2，请承接 n = k + 1 的关键衔接步。',
+    givenSteps: [
+      { stepId: 'i1', label: '已给步骤 1', body: '左式 = (1 + 2 + … + k) + (k + 1)' },
+    ],
+    targetSlotPrompt: '选择能严格调用归纳假设的化简步',
+    options: [
+      { id: 'ok', label: '代入归纳假设得 k(k+1)/2 + (k+1) = (k+1)(k+2)/2', status: 'valid', explanation: '显式调用 n=k 假设并公因式合并，完成闭环。' },
+      { id: 'bad', label: '直接用等差数列求和公式写出 (k+1)(k+2)/2', status: 'distractor', explanation: '未使用归纳假设，违背数学归纳法递推要求。' },
+      { id: 'amb', label: '将末尾项 (k+1) 提公因式整理', status: 'ambiguous', explanation: '未标明前 k 项替换依据，保守记为 unknown。' },
     ],
   },
 ];
@@ -75,6 +103,30 @@ const DUAL_SOURCE_TASKS = [
     minAccessEpoch: '1',
     explanation: '原件 A 仅测了 25℃ 恒温，原件 B 推论外推到“任意温度”，属于适用边界不一致。',
   })!,
+  buildDualSourceCorroboration({
+    taskId: 'drill-a5-archive-conflict',
+    claim: '核对“摘要 B”引用的条约年份是否与“档案原件 A”一致',
+    sourceA: {
+      sourceId: 'src-h1', title: '档案原件 A', rev: 1, accessEpoch: '10', purpose: ['storage'],
+      spans: [
+        { spanId: 'ha1', label: '签署日期', quote: '条约正本于 1648 年 10 月在明斯特与奥斯纳布吕克签署' },
+        { spanId: 'ha2', label: '条约主体', quote: '确立各邦国主权平等与领土边界原则' },
+      ],
+    },
+    sourceB: {
+      sourceId: 'src-h2', title: '复习摘要 B', rev: 1, accessEpoch: '10', purpose: ['storage'],
+      spans: [
+        { spanId: 'hb1', label: '时间表述', quote: '该条约于 1689 年签署，标志三十年战争结束' },
+        { spanId: 'hb2', label: '影响概括', quote: '对近代欧洲国际关系格局产生深远影响' },
+      ],
+    },
+    expectedAnchorAId: 'ha1',
+    expectedAnchorBId: 'hb1',
+    expectedRelation: 'contradicts',
+    requiredPurpose: 'storage',
+    minAccessEpoch: '1',
+    explanation: '原件 A 明确记载为 1648 年，摘要 B 误写为 1689 年，两处引文直接矛盾。',
+  })!,
 ];
 
 const PREDICT_VERIFY_TASKS: readonly PredictAndVerifySpec[] = [
@@ -90,6 +142,18 @@ const PREDICT_VERIFY_TASKS: readonly PredictAndVerifySpec[] = [
     ],
     explanation: '负数输入应被截断为 0，零值保持 0。',
   },
+  {
+    taskId: 'drill-a6-shortcircuit',
+    targetConceptId: 'c-code-shortcircuit',
+    kliTarget: 'open_construction',
+    prompt: '设 count = 0，执行表达式 false && (++count > 0) 后，先锁定副作用预测再填验收值。',
+    expectedPredictionId: 'p-skip',
+    checks: [
+      { checkId: 'chk-count', label: '执行后 count 的值', expectedValue: '0', hidden: true },
+      { checkId: 'chk-bool', label: '整个表达式的布尔结果（true/false）', expectedValue: 'false', hidden: true },
+    ],
+    explanation: '逻辑与左侧为 false 时短路求值，右侧 ++count 不会执行。',
+  },
 ];
 
 const PREDICT_OPTIONS: Readonly<Record<string, readonly { readonly id: string; readonly label: string }[]>> = {
@@ -98,6 +162,10 @@ const PREDICT_OPTIONS: Readonly<Record<string, readonly { readonly id: string; r
     { id: 'p-keep', label: '原样返回负数本身' },
     { id: 'p-abs', label: '输出绝对值 |x|' },
   ],
+  'drill-a6-shortcircuit': [
+    { id: 'p-skip', label: '短路跳过右侧，count 保持 0' },
+    { id: 'p-inc', label: '仍会先求值右侧，count 变为 1' },
+  ],
 };
 
 const SENSORY_TASKS: readonly SensoryDrillServerSpec[] = [
@@ -105,6 +173,16 @@ const SENSORY_TASKS: readonly SensoryDrillServerSpec[] = [
     taskId: 'drill-a7-feoh2',
     prompt: 'FeSO₄ 溶液滴加 NaOH 后静置在空气中，按时间顺序选择 3 帧沉淀色态变化（无文字色名提示）。',
     spec: { kind: 'precipitate_timeline', itemId: 'drill-a7-feoh2', expectedFrames: ['white', 'gray_green', 'red_brown'] },
+  },
+  {
+    taskId: 'drill-a7-biuret',
+    prompt: '用双缩脲试剂检验蛋白质：按正确顺序添加试剂并选择是否需要水浴加热（与斐林试剂区分）。',
+    spec: { kind: 'reagent_protocol', itemId: 'drill-a7-biuret', expectedOrder: ['NaOH_first', 'CuSO4_second'], requiresHeating: false, orderMatters: true },
+  },
+  {
+    taskId: 'drill-a7-normal-force',
+    prompt: '倾角 30°（右上方倾斜）的光滑斜面上静止一物块，请在 2D 方向盘上拨出斜面对物块的支持力方向（0° 为水平向右，逆时针增大）。',
+    spec: { kind: 'vector_dial_2d', itemId: 'drill-a7-normal-force', expectedAngleDeg: 120, toleranceDeg: 10 },
   },
 ];
 
@@ -123,6 +201,23 @@ const BLIND_DIFF_TASKS = [
     verifiableDivergenceLine: 1,
     correctDraftId: 'd-ref',
     expectedSynthesisKeypoints: ['t >= 0'],
+    requiredPurpose: 'storage',
+    minAccessEpoch: '1',
+  })!,
+  buildBlindDiffDuel({
+    duelId: 'drill-a8-log-ineq',
+    prompt: '解对数不等式 log_(1/2)(x - 1) > 1',
+    leftDraft: {
+      draftId: 'd-log-flawed', origin: 'canonical_flawed', accessEpoch: '10', purpose: ['storage'],
+      lines: ['先写定义域 x - 1 > 0 即 x > 1', '去对数得 x - 1 > (1/2)¹ = 1/2', '联立得解集 x > 3/2'],
+    },
+    rightDraft: {
+      draftId: 'd-log-ref', origin: 'reference_solution', accessEpoch: '10', purpose: ['storage'],
+      lines: ['先写定义域 x - 1 > 0 即 x > 1', '底数 1/2 ∈ (0, 1) 单调递减，去对数须反号得 x - 1 < 1/2', '联立 x > 1 得解集 1 < x < 3/2'],
+    },
+    verifiableDivergenceLine: 2,
+    correctDraftId: 'd-log-ref',
+    expectedSynthesisKeypoints: ['0 < a < 1 反号'],
     requiredPurpose: 'storage',
     minAccessEpoch: '1',
   })!,

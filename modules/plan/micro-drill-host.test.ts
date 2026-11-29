@@ -9,24 +9,44 @@ describe('Micro-drill host catalog & server-side zero-spoiler evaluation', () =>
     expect(serialized).not.toContain('internalKey');
     expect(serialized).not.toContain('internalMapping');
     expect(serialized).not.toContain('expectedFrames');
+    expect(serialized).not.toContain('expectedOrder');
+    expect(serialized).not.toContain('expectedAngleDeg');
     expect(serialized).not.toContain('expectedValue');
+    expect(catalog.firstStep.length).toBeGreaterThanOrEqual(2);
+    expect(catalog.partialRelay.length).toBeGreaterThanOrEqual(2);
+    expect(catalog.dualSource.length).toBeGreaterThanOrEqual(2);
+    expect(catalog.predictVerify.length).toBeGreaterThanOrEqual(2);
+    expect(catalog.sensoryAnchor.map(s => s.task.kind)).toEqual(['precipitate_timeline', 'reagent_protocol', 'vector_dial_2d']);
+    expect(catalog.blindDiff.length).toBeGreaterThanOrEqual(2);
 
     expect(evaluateMicroDrillSubmission(
       { kind: 'first_step', taskId: 'drill-a2-domain', payload: { selectedStepId: 's1', highlightedConditionIds: ['c1'] } },
       () => null,
     )).toMatchObject({ verdict: 'correct' });
     expect(evaluateMicroDrillSubmission(
+      { kind: 'first_step', taskId: 'drill-a2-incline-friction', payload: { selectedStepId: 'a2', highlightedConditionIds: [] } },
+      () => null,
+    )).toMatchObject({ verdict: 'incorrect', diagnosedStage: 'reading' });
+    expect(evaluateMicroDrillSubmission(
       { kind: 'partial_relay', taskId: 'drill-a3-charge', payload: { selectedOptionId: 'ok' } },
       () => null,
     )).toMatchObject({ verdict: 'correct', nextAction: 'fade_scaffold_reverify' });
     expect(evaluateMicroDrillSubmission(
-      { kind: 'dual_source', taskId: 'drill-a5-temp-scope', payload: { selectedAnchorAId: 'a1', selectedAnchorBId: 'b1', selectedRelation: 'scope_mismatch' } },
+      { kind: 'dual_source', taskId: 'drill-a5-archive-conflict', payload: { selectedAnchorAId: 'ha1', selectedAnchorBId: 'hb1', selectedRelation: 'contradicts' } },
       () => null,
     )).toMatchObject({ verdict: 'correct', diagnosis: 'verified_corroboration' });
     expect(evaluateMicroDrillSubmission(
-      { kind: 'predict_verify', taskId: 'drill-a6-clamp', payload: { phase: 'initial_locked_commit', lockedPredictionId: 'p-zero', observedOutputs: { 'chk-zero': '0', 'chk-neg': '0' } } },
+      { kind: 'predict_verify', taskId: 'drill-a6-shortcircuit', payload: { phase: 'initial_locked_commit', lockedPredictionId: 'p-skip', observedOutputs: { 'chk-count': '0', 'chk-bool': 'false' } } },
       () => null,
     )).toMatchObject({ verdict: 'correct', writesObserved: true });
+    expect(evaluateMicroDrillSubmission(
+      { kind: 'sensory_anchor', taskId: 'drill-a7-normal-force', payload: { mode: 'formal', submission: { kind: 'vector_dial_2d', angleDeg: 120 } } },
+      (spec, sub, mode) => ({ kind: spec.kind, mode, sub }),
+    )).toMatchObject({ kind: 'vector_dial_2d', mode: 'formal' });
+    expect(evaluateMicroDrillSubmission(
+      { kind: 'blind_diff', taskId: 'drill-a8-log-ineq', payload: { selectedDivergenceLine: 2, chosenValidSlot: 'B' } },
+      () => null,
+    )).toMatchObject({ duelId: 'drill-a8-log-ineq' });
     expect(() => evaluateMicroDrillSubmission({ kind: 'first_step', taskId: 'missing', payload: { selectedStepId: 's1' } }, () => null))
       .toThrowError(MicroDrillInputError);
   });
