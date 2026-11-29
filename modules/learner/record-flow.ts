@@ -1939,3 +1939,74 @@ export function collectSingleConceptFaultWitnesses(
   );
   return witnesses;
 }
+
+export type PersonalMistakeDrillSource = {
+  readonly attemptId: string;
+  readonly questionId: string;
+  readonly prompt: string;
+  readonly conceptId: string;
+  readonly conceptTitle: string;
+  readonly errorStage: 'reading' | 'modeling' | 'strategy' | 'execution' | 'expression';
+};
+
+const ALL_ERROR_STAGES = new Set<PersonalMistakeDrillSource['errorStage']>([
+  'reading', 'modeling', 'strategy', 'execution', 'expression',
+]);
+
+/** Extract recent localized mistake sources from the learner's authorized snapshot for dynamic micro-drills. */
+export function collectPersonalMistakeDrillSources(
+  snap: FlowGraphSnapshot,
+  limit = 3,
+): readonly PersonalMistakeDrillSource[] {
+  const rows: (PersonalMistakeDrillSource & { readonly occurredAt: string })[] = [];
+  for (const fact of snap.factsById.values()) {
+    if (fact.type !== 'activity.workbookAttempt') continue;
+    const data = rec(fact.data);
+    const occurredAt = str(data.submittedAt) ?? '1970-01-01T00:00:00.000Z';
+    const paper = rec(data.paper);
+    const questions = Array.isArray(paper.questions) ? paper.questions.map(rec) : [];
+    const feedbackList = Array.isArray(data.feedback) ? data.feedback.map(rec) : [];
+    for (const fb of feedbackList) {
+      const itemId = str(fb.questionId);
+      if (!itemId) continue;
+      const assessment = snap.assessmentsByKey.get(`${fact.id}:${itemId}`);
+      const verdict = assessment?.verdict ?? str(fb.result);
+      if (verdict !== 'incorrect' && verdict !== 'partial') continue;
+      const question = questions.find((q) => str(q.id) === itemId);
+      const prompt = str(question?.prompt) ?? str(fb.questionId) ?? '';
+      if (!prompt) continue;
+      const sourceQuestionId = str(rec(question?.sourceQuestionRef).id);
+      const rawStage = assessment?.errorStage ?? str(fb.errorStage) ?? 'modeling';
+      const errorStage: PersonalMistakeDrillSource['errorStage'] = ALL_ERROR_STAGES.has(
+        rawStage as PersonalMistakeDrillSource['errorStage'],
+      )
+        ? (rawStage as PersonalMistakeDrillSource['errorStage'])
+        : 'modeling';
+      let conceptId = sourceQuestionId ?? itemId;
+      let conceptTitle = prompt.slice(0, 24);
+      if (sourceQuestionId) {
+        for (const edge of snap.neighborsById.get(sourceQuestionId) ?? []) {
+          if (edge.direction !== 'out' || edge.relation !== 'targets_concept') continue;
+          const targetFact = snap.factsById.get(edge.targetId);
+          if (targetFact && factKind(targetFact) === 'concept') {
+            conceptId = edge.targetId;
+            conceptTitle = factTitle(targetFact);
+            break;
+          }
+        }
+      }
+      rows.push({ attemptId: fact.id, questionId: itemId, prompt, conceptId, conceptTitle, errorStage, occurredAt });
+    }
+  }
+  rows.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt) || a.attemptId.localeCompare(b.attemptId));
+  const seenConcepts = new Set<string>();
+  const picked: PersonalMistakeDrillSource[] = [];
+  for (const row of rows) {
+    if (seenConcepts.has(row.conceptId)) continue;
+    seenConcepts.add(row.conceptId);
+    const { occurredAt: _, ...source } = row;
+    picked.push(source);
+    if (picked.length >= limit) break;
+  }
+  return picked;
+}

@@ -36,9 +36,14 @@ type MicroDrillTodayProgress = {
   readonly recentFaultStages: readonly string[];
 };
 
+type PersonalMeta = {
+  readonly origin?: 'personal_mistake';
+  readonly sourceConceptTitle?: string;
+};
+
 type MicroDrillCatalog = {
-  readonly firstStep: readonly FirstStepPromptView[];
-  readonly partialRelay: readonly PartialSolutionRelayView[];
+  readonly firstStep: readonly (FirstStepPromptView & PersonalMeta)[];
+  readonly partialRelay: readonly (PartialSolutionRelayView & PersonalMeta)[];
   readonly dualSource: readonly DualSourceCorroborationView[];
   readonly predictVerify: readonly PredictAndVerifyView[];
   readonly sensoryAnchor: readonly { readonly taskId: string; readonly prompt: string; readonly task: SensoryAnchorPrompt }[];
@@ -304,6 +309,12 @@ export function MicroDrillWorkbench({
   const activeIdx = tabLength > 0 ? itemIndexByTab[tab] % tabLength : 0;
   const activeTaskId = tabLength > 0 ? activeTabTaskIds[activeIdx] : undefined;
   const activeCompleted = Boolean(activeTaskId && completedSet.has(activeTaskId));
+  const activePersonalMeta: PersonalMeta | undefined =
+    catalog && tab === 'first_step'
+      ? catalog.firstStep[activeIdx]
+      : catalog && tab === 'partial_relay'
+        ? catalog.partialRelay[activeIdx]
+        : undefined;
   const cycleItem = (delta: number) => {
     if (tabLength <= 1) return;
     setItemIndexByTab((prev) => ({
@@ -639,10 +650,15 @@ export function MicroDrillWorkbench({
 
           {catalog && tabLength > 0 && (
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                 <span className="tv2-muted">
                   当前形态第 {activeIdx + 1} / {tabLength} 题
                 </span>
+                {activePersonalMeta?.origin === 'personal_mistake' && (
+                  <span className="wbv2-bt-chip wbv2-bt-chip--amber">
+                    来自你的错题 · {activePersonalMeta.sourceConceptTitle ?? '近期错题'}
+                  </span>
+                )}
                 {activeCompleted && <span className="wbv2-bt-chip wbv2-bt-chip--ok">今日已完成</span>}
               </div>
               {tabLength > 1 && (

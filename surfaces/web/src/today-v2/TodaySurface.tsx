@@ -134,10 +134,13 @@ export function TodaySurface({
   const [overviewOpen, toggleOverview] = useToggle();
   const [conflictsOpen, toggleConflicts] = useToggle();
   const [issuingConceptId, setIssuingConceptId] = useState('');
+  const [activeDripId, setActiveDripId] = useState('');
+  const [digestingDripId, setDigestingDripId] = useState('');
   const [authoringToday, setAuthoringToday] = useState(false);
   const [authoringTodayError, setAuthoringTodayError] = useState<AuthoringUiError | null>(null);
   const busyLockRef = useRef(false);
   const issuingConceptLockRef = useRef(false);
+  const digestingDripLockRef = useRef(false);
   const authoringTodayLockRef = useRef(false);
   const confirmingKeyLockRef = useRef('');
   const lastVisitRef = useRef(remembered('today-last-open'));
@@ -417,6 +420,36 @@ export function TodaySurface({
   }
 
   const navigateTo = (target: string) => navigateHref(target, onNavigate);
+
+  async function submitDripDigest(
+    drip: { readonly dripId: string; readonly conceptId: string; readonly errorStage: string },
+    selfCheck: 'recalled' | 'hesitated',
+  ) {
+    if (digestingDripId || digestingDripLockRef.current) return;
+    digestingDripLockRef.current = true;
+    setDigestingDripId(drip.dripId);
+    setMutationError('');
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
+      await api('/activities/micro-drill/evaluate', {
+        method: 'POST',
+        body: {
+          kind: 'fault_microcard',
+          taskId: drip.dripId,
+          requestId: requestId(),
+          timeZone: tz,
+          payload: { conceptId: drip.conceptId, errorStage: drip.errorStage, selfCheck },
+        },
+      });
+      setActiveDripId('');
+      setReloadTick((count) => count + 1);
+    } catch (failure) {
+      setMutationError(failure instanceof ApiError && failure.message ? failure.message : '微卡回忆记录失败，请稍后重试。');
+    } finally {
+      digestingDripLockRef.current = false;
+      setDigestingDripId('');
+    }
+  }
 
   async function startReentryProbe(conceptId: string) {
     if (!conceptId || issuingConceptId || issuingConceptLockRef.current) return;
@@ -916,24 +949,77 @@ export function TodaySurface({
               </div>
               {activeDrips.length > 0 && (
                 <ul className="m3e-seg-list">
-                  {activeDrips.map((drip) => (
-                    <li key={drip.dripId} className="wbv2-card">
-                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                        <strong>{drip.conceptTitle}</strong>
-                        <span className="wbv2-bt-chip">{drip.cardCount} 张微卡</span>
-                      </div>
-                      <p className="tv2-muted">{drip.caption}</p>
-                      {drip.reentrySuggestion && <p className="tv2-muted">{drip.reentrySuggestion.reason}</p>}
-                      <button
-                        type="button"
-                        className="wbv2-bt-link"
-                        disabled={locked}
-                        onClick={() => changeRule({ kind: 'drip_revoke', dripId: drip.dripId, conceptId: drip.conceptId })}
-                      >
-                        撤销
-                      </button>
-                    </li>
-                  ))}
+                  {activeDrips.map((drip) => {
+                    const checking = activeDripId === drip.dripId;
+                    const digesting = digestingDripId === drip.dripId;
+                    return (
+                      <li key={drip.dripId} className="wbv2-card">
+                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <strong>{drip.conceptTitle}</strong>
+                          <div style={{ display: 'flex', gap: 6 }}>
+                            {drip.reentrySuggestion && <span className="wbv2-bt-chip wbv2-bt-chip--ok">微卡已稳固</span>}
+                            <span className="wbv2-bt-chip">{drip.cardCount} 张微卡</span>
+                          </div>
+                        </div>
+                        <p className="tv2-muted">{drip.caption}</p>
+                        {drip.reentrySuggestion && <p className="tv2-muted">{drip.reentrySuggestion.reason}</p>}
+                        {checking && (
+                          <div style={{ margin: '8px 0', padding: '8px 10px', borderRadius: 8, background: 'var(--surface-2, rgba(0,0,0,0.03))' }}>
+                            <p className="tv2-muted" style={{ marginBottom: 6 }}>
+                              不看原题，尝试用一句话复述「{drip.conceptTitle}」的易错边界与防坑条件：
+                            </p>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                              <button
+                                type="button"
+                                className="wbv2-action"
+                                disabled={locked || Boolean(digestingDripId)}
+                                onClick={() => void submitDripDigest(drip, 'recalled')}
+                              >
+                                {digesting ? '记录中…' : '已讲清错因边界'}
+                              </button>
+                              <button
+                                type="button"
+                                className="wbv2-bt-link"
+                                disabled={locked || Boolean(digestingDripId)}
+                                onClick={() => void submitDripDigest(drip, 'hesitated')}
+                              >
+                                还模糊，稍后再看
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+                          {drip.reentrySuggestion ? (
+                            <button
+                              type="button"
+                              className="wbv2-action"
+                              disabled={locked || Boolean(issuingConceptId)}
+                              onClick={() => void startReentryProbe(drip.conceptId)}
+                            >
+                              {issuingConceptId === drip.conceptId ? '正在备题…' : '顺势回攻 1 道同构变式'}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="wbv2-action"
+                              disabled={locked || Boolean(digestingDripId)}
+                              onClick={() => setActiveDripId(checking ? '' : drip.dripId)}
+                            >
+                              {checking ? '收起回忆卡' : '碎片回忆 1 次'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="wbv2-bt-link"
+                            disabled={locked}
+                            onClick={() => changeRule({ kind: 'drip_revoke', dripId: drip.dripId, conceptId: drip.conceptId })}
+                          >
+                            撤销
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
               {revokedDripRules.length > 0 && (

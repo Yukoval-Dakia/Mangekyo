@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  buildMicroDrillStudyRecord, evaluateMicroDrillSubmission, listMicroDrillCatalog,
+  buildMicroDrillStudyRecord, countStabilizedMicrocardsByConcept, evaluateMicroDrillSubmission, listMicroDrillCatalog,
   MicroDrillInputError, parseMicroDrillStudyRecord, summarizeMicroDrillProgress,
 } from './micro-drill-host.ts';
 import { evaluatePredictAndVerifyContract } from './predict-and-verify-contract.ts';
@@ -99,5 +99,16 @@ describe('Micro-drill host catalog & server-side zero-spoiler evaluation', () =>
       passedTaskIds: ['drill-a2-domain'],
       recentFaultStages: ['reading'],
     });
+
+    // Dynamic personal mistake drills & N6.2 fault_microcard stabilization (strictly autoWritesMastery: false).
+    const personalSrc = [{ attemptId: 'att1', questionId: 'q1', prompt: '求 y = ln(x-1) 定义域', conceptId: 'kc-dom', conceptTitle: '对数定义域', errorStage: 'reading' as const }];
+    const dynCat = listMicroDrillCatalog(personalSrc);
+    expect(dynCat.firstStep[0]).toMatchObject({ taskId: 'personal:a2:att1:q1', origin: 'personal_mistake', sourceConceptTitle: '对数定义域' });
+    expect(JSON.stringify(dynCat)).not.toContain('failureStage');
+    expect(evaluateMicroDrillSubmission({ kind: 'first_step', taskId: 'personal:a2:att1:q1', payload: { selectedStepId: 'p-valid' } }, () => null, personalSrc)).toMatchObject({ verdict: 'correct' });
+    const dripEval = evaluateMicroDrillSubmission({ kind: 'fault_microcard', taskId: 'drip:att1:kc-dom', payload: { conceptId: 'kc-dom', selfCheck: 'recalled' } }, () => null);
+    expect(dripEval).toMatchObject({ verdict: 'correct', stabilized: true, autoWritesMastery: false });
+    const dripRec = buildMicroDrillStudyRecord({ kind: 'fault_microcard', taskId: 'drip:att1:kc-dom', payload: { conceptId: 'kc-dom', selfCheck: 'recalled' } }, dripEval, '2026-11-29')!;
+    expect(countStabilizedMicrocardsByConcept([parseMicroDrillStudyRecord(dripRec.text)!]).get('kc-dom')).toBe(1);
   });
 });
