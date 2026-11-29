@@ -311,10 +311,10 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
       'u = json.loads(json.dumps(base)); u["provenance"]["review_status"] = "pending"; (tmp/"u.json").write_text(json.dumps(u))',
       'b = json.loads(json.dumps(base)); b["irt_prior"]["guess"] = {"mean":0.4,"interval":[0.35,0.4]}; b["irt_prior"]["slip"] = {"mean":0.45,"interval":[0.4,0.45]}; b["provenance"]["content_hash"] = priors_v4.canonical_prior_bundle_hash(b); (tmp/"b.json").write_text(json.dumps(b))',
       '(tmp/"bad.bin").write_bytes(b"\\xff\\xfe\\x80")',
-      'print(json.dumps({"valid":priors_v4.load_prior_bundle(tmp/"v.json","kli-population-v1")["status"],"tampered":priors_v4.load_prior_bundle(tmp/"t.json")["fallback_reason"],"unapproved":priors_v4.load_prior_bundle(tmp/"u.json")["fallback_reason"],"missing":priors_v4.load_prior_bundle(tmp/"m.json")["fallback_reason"],"badBounds":priors_v4.load_prior_bundle(tmp/"b.json")["fallback_reason"],"badUtf8":priors_v4.load_prior_bundle(tmp/"bad.bin")["fallback_reason"]}))',
+      'print(json.dumps({"valid":priors_v4.load_prior_bundle(tmp/"v.json","kli-population-v1")["status"],"shipped":priors_v4.load_shipped_prior_bundle()["status"],"tampered":priors_v4.load_prior_bundle(tmp/"t.json")["fallback_reason"],"unapproved":priors_v4.load_prior_bundle(tmp/"u.json")["fallback_reason"],"missing":priors_v4.load_prior_bundle(tmp/"m.json")["fallback_reason"],"badBounds":priors_v4.load_prior_bundle(tmp/"b.json")["fallback_reason"],"badUtf8":priors_v4.load_prior_bundle(tmp/"bad.bin")["fallback_reason"]}))',
     ].join('\n');
     expect(JSON.parse(execFileSync('python3', ['-I', '-B', '-S', '-c', pyScript], { encoding: 'utf8' }))).toEqual({
-      valid: 'verified_file', tampered: 'content_hash_mismatch', unapproved: 'review_not_approved',
+      valid: 'verified_file', shipped: 'verified_file', tampered: 'content_hash_mismatch', unapproved: 'review_not_approved',
       missing: 'bundle_missing', badBounds: 'invalid_irt_prior', badUtf8: 'invalid_encoding',
     });
   });

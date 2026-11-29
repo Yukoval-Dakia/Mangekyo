@@ -11,6 +11,8 @@ from math import isfinite
 from pathlib import Path
 
 BUILTIN_SAFE_PRIOR_VERSION = "kli-population-v1-builtin"
+SHIPPED_PRIOR_BUNDLE_VERSION = "kli-population-v1"
+APPROVED_PRIOR_BUNDLE_PATH = Path(__file__).resolve().parent / "priors" / "kli-population-v1.json"
 KLI_PROFILES = (
     "memory_discrimination",
     "procedural_fluency",
@@ -214,6 +216,11 @@ def load_prior_bundle(bundle_path=None, expected_version=None):
         "kli_profiles": kli_profiles,
         "irt_prior": irt_prior,
     }
+
+
+def load_shipped_prior_bundle():
+    """Load the repository-shipped approved prior bundle with deterministic safe fallback."""
+    return load_prior_bundle(APPROVED_PRIOR_BUNDLE_PATH, expected_version=SHIPPED_PRIOR_BUNDLE_VERSION)
 
 
 def prior_bundle_summary(loaded):
