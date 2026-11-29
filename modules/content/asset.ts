@@ -673,7 +673,7 @@ export async function resolveQuestionSharedMaterials(
             out.push({
               blockId: block.id,
               title: material.title,
-              sourceId: ref.id,
+              source: { id: ref.id, rev: ref.rev, type, epoch: basis.epoch },
               pieces: [{ blockId: anchor.kind === 'block' ? anchor.blockId : material.promptBlockId, text: textValue.trim() }],
             });
           }
@@ -684,6 +684,23 @@ export async function resolveQuestionSharedMaterials(
     }
   }
   return out;
+}
+
+export function formatQuestionPromptWithSharedMaterials(
+  question: { readonly prompt: string; readonly sharedMaterials?: readonly JsonObject[] | undefined },
+): string {
+  const sections: string[] = [];
+  for (const entry of question.sharedMaterials ?? []) {
+    const title = typeof entry.title === 'string' && entry.title.trim() ? entry.title.trim() : '';
+    const pieces = Array.isArray(entry.pieces)
+      ? entry.pieces
+          .map(p => (p && typeof p === 'object' && !Array.isArray(p) && typeof (p as { text?: unknown }).text === 'string'
+            ? (p as { text: string }).text.trim() : ''))
+          .filter(Boolean)
+      : [];
+    if (pieces.length) sections.push(title ? `【共用材料：${title}】\n${pieces.join('\n')}` : `【共用材料】\n${pieces.join('\n')}`);
+  }
+  return sections.length ? `${sections.join('\n\n')}\n\n【本题设问】\n${question.prompt}` : question.prompt;
 }
 
 export function applyAssetQuestionSolutions<Q extends QuickPaperDraftQuestion>(

@@ -1,9 +1,9 @@
 import { factId, type FactId, type FactSnapshot, type Json, type ReadContext, type Revision } from '@mangekyo/kernel';
-import { checkQuestionTeachingSources, frozenBankQuestionBasis, questionAsset, type TextbookBasis } from '@mangekyo/module-content/facts/asset-contract';
+import { checkQuestionTeachingSources, checkTextbookBasis, frozenBankQuestionBasis, questionAsset, type TextbookBasis } from '@mangekyo/module-content/facts/asset-contract';
 import { openQuestionForRelease, projectQuestionPrompt } from '@mangekyo/module-content/facts/question-release';
 import { assessmentRelease, type AssessmentRelease } from './assessment-values.ts';
 import { validateBankItem } from './question-assessment.ts';
-import { workbookAttempt, workbookAttemptType, workbookBankReference, workbookDraft, workbookPaper, workbookPaperType, WorkbookSourceMismatch,
+import { sharedMaterialWitnesses, workbookAttempt, workbookAttemptType, workbookBankReference, workbookDraft, workbookPaper, workbookPaperType, WorkbookSourceMismatch,
   type WorkbookBankQuestion, type WorkbookPaper, type WorkbookSourceQuestionRef } from './workbook-values.ts';
 
 export function includesBankReferences(value: unknown) {
@@ -105,7 +105,21 @@ export async function readFrozenWorkbookBank(
     return fact;
   };
   for (const question of paper.questions) {
-    if (question.kind !== 'bank') continue;
+    if (question.kind !== 'bank') {
+      if (!question.sharedMaterials?.length) continue;
+      let witnesses: readonly TextbookBasis[];
+      try { witnesses = sharedMaterialWitnesses(question.sharedMaterials); }
+      catch { throw new WorkbookSourceMismatch('共享材料来源见证无效。'); }
+      for (const witness of witnesses) {
+        const current = await tracked.fact(factId(witness.id), { mode: 'following' });
+        if (current.type !== witness.type) throw new WorkbookSourceMismatch('共享材料来源已变更。');
+      }
+      await checkTextbookBasis(tracked, witnesses).catch(error => {
+        if (error instanceof Error && !('code' in error)) throw new WorkbookSourceMismatch('共享材料来源当前不可读取。');
+        throw error;
+      });
+      continue;
+    }
     const [original, ...basis] = frozenBankQuestionBasis(question);
     const source = await open(original);
     for (const witness of basis) await open(witness);

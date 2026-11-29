@@ -161,10 +161,16 @@ it.skipIf(!testDatabaseUrl)('serves onboarding status/apply idempotently and rec
       expect(multiQp.body.questionCount).toBe(2);
       const multiPaperView = await call(`/api/papers/${multiQp.body.paperId}`);
       expect(multiPaperView.status).toBe(200);
-      const viewedQuestions = (multiPaperView.body.paper?.questions ?? multiPaperView.body.questions) as { prompt: string; sharedMaterials?: { title?: string; pieces?: { text: string }[] }[] }[];
+      const viewedQuestions = (multiPaperView.body.paper?.questions ?? multiPaperView.body.questions) as { prompt: string; sharedMaterials?: { source?: { id: string; rev: number; epoch: string; type: string }; pieces?: { text: string }[] }[] }[];
       expect(viewedQuestions).toHaveLength(2);
       expect(viewedQuestions.every(item => item.sharedMaterials?.[0]?.pieces?.[0]?.text === '一个电子垂直射入磁感应强度为 $B$ 的匀强磁场，不计重力。')).toBe(true);
       expect(viewedQuestions.map(item => item.prompt).sort()).toEqual(['(1) 求轨道半径 $r$', '(2) 速度大小是否改变？']);
+      // Revoking/retracting the parent shared stem fails closed on subsequent reads of the issued paper.
+      const parentStemId = viewedQuestions[0]!.sharedMaterials![0]!.source!.id;
+      await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+        tx.query(`UPDATE facts SET retracted_rev = current_rev, changed_tick = $2 WHERE learner_id=$1 AND id=$3`, [studioLearner, tick, parentStemId])));
+      const revokedPaperView = await call(`/api/papers/${multiQp.body.paperId}`);
+      expect(revokedPaperView.status).toBe(403);
 
       const sseRes = await fetch(`http://127.0.0.1:${free}/api/onboarding/propose/stream`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },

@@ -5,6 +5,7 @@ import {
   type AssessmentResult, type AssessmentRevisionRef, type AssessmentSubmission,
 } from './assessment-values.ts';
 import { readWorkbookQuestionAttachments, type WorkbookAttachmentEvidence } from './workbook-attachments.ts';
+import { formatQuestionPromptWithSharedMaterials } from '@mangekyo/module-content/facts/asset-contract';
 import {
   independentlyAuthoredPaper, sameWorkbookJson, workbookAssessmentConsent, workbookAttempt, workbookAttemptType,
   workbookAssessmentPurpose, workbookCorrectCount, workbookPaper, workbookPaperType,
@@ -12,6 +13,7 @@ import {
   workbookRubricAssessmentVersion, type WorkbookAssessmentRequest, type WorkbookRubricAssessment,
   type WorkbookRubricQuestion, type WorkbookRubricAssessmentView, type WorkbookPaper, type WorkbookSummary, type WorkbookSourceView,
 } from './workbook-values.ts';
+import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import formalAssessmentSlot from './slots/workbook-formal-assessment.ts';
 
 import { checkAssessmentPublication, type ReadVerifiedAssessmentPublicationEvidence } from './assessment-publication.ts';
@@ -321,6 +323,10 @@ export async function gatherWorkbookAssessment(read: Pick<ReadContext, 'fact'>, 
       !sameWorkbookJson(release, attempt.paper.assessmentRelease) || attempt.paperId !== releaseRef.id) {
     throw new AssessmentInputUnavailable();
   }
+  if (paper.questions.some(q => q.kind !== 'bank' && q.sharedMaterials?.length)) {
+    try { await readFrozenWorkbookBank(read, paper); }
+    catch { throw new AssessmentInputUnavailable(); }
+  }
   const openAttachment = (id: FactId) => read.fact(id, { mode: 'following' }).catch(error => {
     if (unavailable(error)) return null;
     throw error;
@@ -341,7 +347,7 @@ export async function gatherWorkbookAssessment(read: Pick<ReadContext, 'fact'>, 
     release, submission: frozenWorkbookSubmission(release, submissionRef, attempt.answers, attempt.questionAttachments),
     questions: Object.fromEntries(paper.questions.flatMap(question => question.kind === 'rubric' &&
       release.items.some(({ itemId }) => itemId === question.id)
-      ? [[question.id, { prompt: question.prompt, rubric: question.rubric }]] : [])),
+      ? [[question.id, { prompt: formatQuestionPromptWithSharedMaterials(question), rubric: question.rubric }]] : [])),
     ...(attachmentEntries.length ? { questionAttachments: Object.fromEntries(attachmentEntries) } : {}),
     independent: independentlyAuthoredPaper(paper) && independentlyAuthoredPaper(attempt.paper),
     consent: attempt.assessmentConsent === workbookAssessmentConsent,

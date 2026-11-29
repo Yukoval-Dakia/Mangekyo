@@ -77,6 +77,9 @@ export function sourceQuestionRef(value: unknown): WorkbookSourceQuestionRef | u
     throw new Error('来源题目标识无效。');
   }
 }
+export const sharedMaterialWitnesses = (materials: readonly JsonObject[] | undefined): readonly TextbookBasis[] =>
+  materials?.length ? parseTextbookBasis(materials.map(entry => entry.source)) : [];
+
 export function workbookBankReference(value: unknown) {
   const row = record(value);
   return Object.keys(row).length === 1 ? sourceQuestionRef(row.sourceQuestionRef) : undefined;
@@ -223,6 +226,10 @@ function draftQuestion(value: unknown, index: number, stored = false): WorkbookQ
     : (() => {
       if (!Array.isArray(row.sharedMaterials) || row.sharedMaterials.length > 16) throw new Error(`第 ${index + 1} 题共享材料无效。`);
       const parsed = row.sharedMaterials.map(jsonObject);
+      if (parsed.length && kind !== 'bank') {
+        try { sharedMaterialWitnesses(parsed); }
+        catch { throw new Error(`第 ${index + 1} 题共享材料缺少有效来源见证。`); }
+      }
       return parsed.length ? parsed : undefined;
     })();
   const shared = optionalShared === undefined ? {} : { sharedMaterials: optionalShared };
