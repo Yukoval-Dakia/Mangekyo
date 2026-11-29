@@ -799,7 +799,7 @@ export function TodaySurface({
         recipe={plan.asymmetricRecipe}
         allocation={plan.asymmetricAllocation}
         locked={locked}
-        onSelectRecipePreset={(preset) => changeRule({ kind: 'recipe', preset }, recipeRule)}
+        onSaveRecipe={(recipe) => changeRule({ kind: 'recipe', recipe }, recipeRule)}
       />
 
       <TodayBudgetCard

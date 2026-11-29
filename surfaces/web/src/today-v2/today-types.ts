@@ -35,7 +35,7 @@ export type PlanRulePayload = {
   activityId?: string;
   replacementId?: string;
   until?: string;
-  preset?: import('../workbook-v2').RecipePresetKey;
+  recipe?: import('../workbook-v2').TodayAsymmetricRecipeSummary;
   warmup?: {
     timeZone: string;
     open: { kind: 'activity' | 'pack'; id: string; rev: number };

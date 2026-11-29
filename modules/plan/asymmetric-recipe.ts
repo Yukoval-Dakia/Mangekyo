@@ -63,32 +63,35 @@ export type AsymmetricAllocationResult = {
   readonly supplyGapTracks: readonly CurriculumTrack[];
 };
 
-export const SUBJECT_RECIPE_PRESETS: Readonly<Record<'language' | 'chemistry' | 'mathematics', SubjectTrackRecipe>> = {
-  language: {
-    recipeId: 'preset-language',
-    subjectLabel: '语言（高频提取 + 语篇输入 + 周级输出）',
-    totalBudgetMinutes: 40,
-    tracks: [
-      { track: 'memory', maxMinutes: 15, minMinutes: 5, revisitDays: 1, enabled: true },
-      { track: 'context_input', maxMinutes: 15, minMinutes: 5, revisitDays: 1, enabled: true },
-      { track: 'fluency', maxMinutes: 10, revisitDays: 2, enabled: true },
-      { track: 'construction', maxMinutes: 15, revisitDays: 7, enabled: true },
-    ],
-  },
-  chemistry: {
-    recipeId: 'preset-chemistry',
-    subjectLabel: '化学（性质记忆并行实验原理）',
+export const ALL_CURRICULUM_TRACKS: readonly CurriculumTrack[] = [
+  'memory',
+  'fluency',
+  'construction',
+  'context_input',
+];
+
+export type RecipeTemplateKey = 'balanced' | 'derivation_heavy' | 'mechanism_synthesis' | 'immersion_output';
+
+/**
+ * Domain-agnostic cognitive-structure starter templates (pure data, zero hardcoded school subjects).
+ * Any discipline (physics, CS, law, medicine, history, languages, music, math, etc.) can start
+ * from a structural template or persist a fully custom SubjectTrackRecipe.
+ */
+export const RECIPE_TEMPLATES: Readonly<Record<RecipeTemplateKey, SubjectTrackRecipe>> = {
+  balanced: {
+    recipeId: 'template-balanced',
+    subjectLabel: '均衡探索（四轨均衡，按需微调）',
     totalBudgetMinutes: 45,
     tracks: [
-      { track: 'memory', maxMinutes: 12, minMinutes: 4, revisitDays: 1, enabled: true },
-      { track: 'construction', maxMinutes: 20, minMinutes: 8, revisitDays: 2, enabled: true },
-      { track: 'fluency', maxMinutes: 13, revisitDays: 2, enabled: true },
-      { track: 'context_input', maxMinutes: 0, revisitDays: 7, enabled: false },
+      { track: 'memory', maxMinutes: 10, minMinutes: 5, revisitDays: 1, enabled: true },
+      { track: 'fluency', maxMinutes: 15, minMinutes: 5, revisitDays: 2, enabled: true },
+      { track: 'construction', maxMinutes: 15, minMinutes: 5, revisitDays: 2, enabled: true },
+      { track: 'context_input', maxMinutes: 10, revisitDays: 2, enabled: true },
     ],
   },
-  mathematics: {
-    recipeId: 'preset-mathematics',
-    subjectLabel: '数学（薄记忆轨 + 策略执行与综合主预算）',
+  derivation_heavy: {
+    recipeId: 'template-derivation-heavy',
+    subjectLabel: '推演求解（薄记忆轨 + 执行熟练与综合建构主预算）',
     totalBudgetMinutes: 50,
     tracks: [
       { track: 'memory', maxMinutes: 6, revisitDays: 3, enabled: true },
@@ -97,9 +100,31 @@ export const SUBJECT_RECIPE_PRESETS: Readonly<Record<'language' | 'chemistry' | 
       { track: 'context_input', maxMinutes: 0, revisitDays: 7, enabled: false },
     ],
   },
+  mechanism_synthesis: {
+    recipeId: 'template-mechanism-synthesis',
+    subjectLabel: '概念机理（性质记忆并行原理建构）',
+    totalBudgetMinutes: 45,
+    tracks: [
+      { track: 'memory', maxMinutes: 12, minMinutes: 4, revisitDays: 1, enabled: true },
+      { track: 'construction', maxMinutes: 20, minMinutes: 8, revisitDays: 2, enabled: true },
+      { track: 'fluency', maxMinutes: 13, revisitDays: 2, enabled: true },
+      { track: 'context_input', maxMinutes: 0, revisitDays: 7, enabled: false },
+    ],
+  },
+  immersion_output: {
+    recipeId: 'template-immersion-output',
+    subjectLabel: '语境沉浸（高频提取 + 语境输入 + 周期建构输出）',
+    totalBudgetMinutes: 40,
+    tracks: [
+      { track: 'memory', maxMinutes: 15, minMinutes: 5, revisitDays: 1, enabled: true },
+      { track: 'context_input', maxMinutes: 15, minMinutes: 5, revisitDays: 1, enabled: true },
+      { track: 'fluency', maxMinutes: 10, revisitDays: 2, enabled: true },
+      { track: 'construction', maxMinutes: 15, revisitDays: 7, enabled: true },
+    ],
+  },
 };
 
-const ALL_TRACKS: readonly CurriculumTrack[] = ['memory', 'fluency', 'construction', 'context_input'];
+const ALL_TRACKS = ALL_CURRICULUM_TRACKS;
 
 export function allocateAsymmetricTracks(
   recipe: SubjectTrackRecipe,

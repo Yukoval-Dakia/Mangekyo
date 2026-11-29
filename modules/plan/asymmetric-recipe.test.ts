@@ -2,48 +2,49 @@ import { describe, expect, it } from 'vitest';
 import {
   allocateAsymmetricTracks,
   projectFaultMicrocardDrips,
-  SUBJECT_RECIPE_PRESETS,
+  RECIPE_TEMPLATES,
   type RecipeCandidate,
+  type SubjectTrackRecipe,
 } from './asymmetric-recipe.ts';
 import { projectBacktraceFaultDrips } from './backtrace-drip-host.ts';
 import { planRule } from './rules.ts';
 import { projectTodayTrackAllocation, resolveTodayHostView } from './today-host-extras.ts';
 
-describe('Wave C-3 asymmetric subject recipe & N6.2 fault microcard dripping', () => {
+describe('Wave C-3 asymmetric track recipe & N6.2 fault microcard dripping', () => {
   const pool: readonly RecipeCandidate[] = [
-    { id: 'm1', title: '易混词最小对立提取', topic: 'vocab', track: 'memory', minutes: 10, priority: 90 },
-    { id: 'c1', title: '原版短语篇阅读', topic: 'reading', track: 'context_input', minutes: 12, priority: 85 },
+    { id: 'm1', title: '易混概念最小对立提取', topic: 'terms', track: 'memory', minutes: 10, priority: 90 },
+    { id: 'c1', title: '原典/案例语篇输入', topic: 'cases', track: 'context_input', minutes: 12, priority: 85 },
     { id: 'f1', title: '结构化变式微练', topic: 'drill', track: 'fluency', minutes: 10, priority: 80 },
-    { id: 'k1', title: '实验原理综合建构', topic: 'lab', track: 'construction', minutes: 18, priority: 95 },
+    { id: 'k1', title: '核心机理综合建构', topic: 'synthesis', track: 'construction', minutes: 18, priority: 95 },
     { id: 'k2', title: '未开课超纲章节', topic: 'future-unit', track: 'construction', minutes: 15, priority: 99 },
   ];
 
-  it('produces three distinct schedules from data-only presets and protects scope & passive reading', () => {
-    const lang = allocateAsymmetricTracks(
-      { ...SUBJECT_RECIPE_PRESETS.language, inScopeTopics: ['vocab', 'reading', 'drill', 'lab'] },
+  it('produces distinct schedules from domain-agnostic templates and protects scope & passive reading', () => {
+    const immersion = allocateAsymmetricTracks(
+      { ...RECIPE_TEMPLATES.immersion_output, inScopeTopics: ['terms', 'cases', 'drill', 'synthesis'] },
       pool,
     );
-    const chem = allocateAsymmetricTracks(
-      { ...SUBJECT_RECIPE_PRESETS.chemistry, inScopeTopics: ['vocab', 'drill', 'lab'] },
+    const mechanism = allocateAsymmetricTracks(
+      { ...RECIPE_TEMPLATES.mechanism_synthesis, inScopeTopics: ['terms', 'drill', 'synthesis'] },
       pool,
     );
-    const math = allocateAsymmetricTracks(
-      { ...SUBJECT_RECIPE_PRESETS.mathematics, inScopeTopics: ['vocab', 'drill', 'lab'] },
+    const derivation = allocateAsymmetricTracks(
+      { ...RECIPE_TEMPLATES.derivation_heavy, inScopeTopics: ['terms', 'drill', 'synthesis'] },
       pool,
     );
 
-    expect(lang.outOfScopeCandidateIds).toEqual(['k2']);
-    expect(lang.minutesByTrack.context_input).toBe(12);
-    expect(lang.items.find((i) => i.id === 'c1')?.grantsMasteryEvidence).toBe(false);
-    expect(chem.minutesByTrack.memory).toBe(10);
-    expect(chem.minutesByTrack.construction).toBe(18);
-    expect(chem.minutesByTrack.context_input).toBe(0);
-    expect(math.minutesByTrack.memory).toBe(0); // 10m exceeds math 6m cap -> honest supply gap
-    expect(math.supplyGapTracks).toContain('memory');
-    expect(math.minutesByTrack.construction).toBe(18);
+    expect(immersion.outOfScopeCandidateIds).toEqual(['k2']);
+    expect(immersion.minutesByTrack.context_input).toBe(12);
+    expect(immersion.items.find((i) => i.id === 'c1')?.grantsMasteryEvidence).toBe(false);
+    expect(mechanism.minutesByTrack.memory).toBe(10);
+    expect(mechanism.minutesByTrack.construction).toBe(18);
+    expect(mechanism.minutesByTrack.context_input).toBe(0);
+    expect(derivation.minutesByTrack.memory).toBe(0); // 10m exceeds 6m cap -> honest supply gap
+    expect(derivation.supplyGapTracks).toContain('memory');
+    expect(derivation.minutesByTrack.construction).toBe(18);
 
     const emptyScope = allocateAsymmetricTracks(
-      { ...SUBJECT_RECIPE_PRESETS.mathematics, inScopeTopics: [] },
+      { ...RECIPE_TEMPLATES.derivation_heavy, inScopeTopics: [] },
       pool,
     );
     expect(emptyScope.items).toEqual([]);
@@ -97,23 +98,82 @@ describe('Wave C-3 asymmetric subject recipe & N6.2 fault microcard dripping', (
     expect(multi).toEqual([]);
   });
 
-  it('honors persisted recipe rule over goal text regex and projects live track allocations', () => {
-    const rule = planRule({ kind: 'recipe', preset: 'chemistry' });
-    expect(rule).toEqual({ kind: 'recipe', preset: 'chemistry' });
-    expect(() => planRule({ kind: 'recipe', preset: 'physics' })).toThrow();
+  it('persists arbitrary data-driven discipline recipes without hardcoded subject enums and projects live allocations', () => {
+    const quantumPhysics: SubjectTrackRecipe = {
+      recipeId: 'custom-quantum-physics',
+      subjectLabel: '量子力学与统计物理',
+      totalBudgetMinutes: 60,
+      tracks: [
+        { track: 'memory', maxMinutes: 8, revisitDays: 2, enabled: true },
+        { track: 'fluency', maxMinutes: 18, minMinutes: 6, revisitDays: 1, enabled: true },
+        { track: 'construction', maxMinutes: 26, minMinutes: 10, revisitDays: 2, enabled: true },
+        { track: 'context_input', maxMinutes: 8, revisitDays: 3, enabled: true },
+      ],
+    };
+    const rule = planRule({ kind: 'recipe', recipe: quantumPhysics });
+    expect(rule).toEqual({ kind: 'recipe', recipe: quantumPhysics });
 
-    const view = resolveTodayHostView(
+    // Rejects structurally invalid recipes (duplicate track, all disabled, min > max).
+    expect(() =>
+      planRule({
+        kind: 'recipe',
+        recipe: {
+          recipeId: 'bad',
+          subjectLabel: '无效配方',
+          totalBudgetMinutes: 30,
+          tracks: [{ track: 'memory', maxMinutes: 0, revisitDays: 1, enabled: true }],
+        },
+      }),
+    ).toThrow();
+    expect(() =>
+      planRule({
+        kind: 'recipe',
+        recipe: {
+          recipeId: 'dup',
+          subjectLabel: '重复轨道',
+          totalBudgetMinutes: 30,
+          tracks: [
+            { track: 'memory', maxMinutes: 10, revisitDays: 1, enabled: true },
+            { track: 'memory', maxMinutes: 10, revisitDays: 1, enabled: true },
+          ],
+        },
+      }),
+    ).toThrow();
+    expect(() =>
+      planRule({
+        kind: 'recipe',
+        recipe: {
+          recipeId: 'bounds',
+          subjectLabel: '上下限倒挂',
+          totalBudgetMinutes: 30,
+          tracks: [{ track: 'memory', maxMinutes: 5, minMinutes: 10, revisitDays: 1, enabled: true }],
+        },
+      }),
+    ).toThrow();
+
+    // Without an explicit recipe rule, active goals get an honest balanced starter instead of a hardcoded subject guess.
+    const defaultView = resolveTodayHostView(
       { now: '2026-11-29T09:00:00Z', timeZone: 'Asia/Shanghai' },
-      [rule],
-      [{ id: 'g1', text: '雅思英语阅读冲刺', status: 'active' }],
+      [],
+      [{ id: 'g1', text: '民法典与商法案例实务', status: 'active' }],
       [],
     );
-    expect(view.asymmetricRecipe.recipeId).toBe('preset-chemistry');
+    expect(defaultView.asymmetricRecipe.recipeId).toBe('default-goal-balanced');
+    expect(defaultView.asymmetricRecipe.subjectLabel).toContain('民法典与商法案例实务');
 
-    const alloc = projectTodayTrackAllocation(SUBJECT_RECIPE_PRESETS.language, [
-      { id: 'l1', title: '原版短文讲义', topic: 'reading', kind: 'lesson', minutes: 12 },
-      { id: 'r1', title: '易混词速记', topic: 'vocab', kind: 'review', minutes: 8 },
-      { id: 'p1', title: '3分钟摸底', topic: 'vocab', kind: 'probe', minutes: 5 },
+    // Explicit custom recipe rule overrides the balanced default for any discipline.
+    const customView = resolveTodayHostView(
+      { now: '2026-11-29T09:00:00Z', timeZone: 'Asia/Shanghai' },
+      [rule],
+      [{ id: 'g1', text: '民法典与商法案例实务', status: 'active' }],
+      [],
+    );
+    expect(customView.asymmetricRecipe).toEqual(quantumPhysics);
+
+    const alloc = projectTodayTrackAllocation(RECIPE_TEMPLATES.immersion_output, [
+      { id: 'l1', title: '原典/案例讲义', topic: 'cases', kind: 'lesson', minutes: 12 },
+      { id: 'r1', title: '易混术语速记', topic: 'terms', kind: 'review', minutes: 8 },
+      { id: 'p1', title: '3分钟摸底', topic: 'terms', kind: 'probe', minutes: 5 },
     ]);
     expect(alloc.minutesByTrack.context_input).toBe(12);
     expect(alloc.minutesByTrack.memory).toBe(8);

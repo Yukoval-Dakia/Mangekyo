@@ -20,9 +20,10 @@ export { DualSourceCorroborationCard } from './DualSourceCorroborationCard.tsx';
 export { PredictAndVerifyCard } from './PredictAndVerifyCard.tsx';
 export {
   MicroDrillWorkbench,
-  type RecipePresetKey,
+  type CurriculumTrackKey,
   type TodayAsymmetricAllocationSummary,
   type TodayAsymmetricRecipeSummary,
+  type TodayAsymmetricTrackRule,
 } from './MicroDrillWorkbench.tsx';
 export {
   CodeSandboxCard,

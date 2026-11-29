@@ -1,5 +1,5 @@
 import {
-  allocateAsymmetricTracks, SUBJECT_RECIPE_PRESETS,
+  allocateAsymmetricTracks, RECIPE_TEMPLATES,
   type CurriculumTrack, type RecipeCandidate, type SubjectTrackRecipe,
 } from './asymmetric-recipe.ts';
 import { filterMicroActivities, resolveCampaignState, type CampaignStateView, type MicroTimeBucket } from './campaign-and-micro.ts';
@@ -49,18 +49,22 @@ export type TodayHostView = {
   readonly filter: { bucket?: MicroTimeBucket; inputMode: 'one_hand' | 'any' } | undefined;
 };
 
-function selectRecipePreset(
+function resolveActiveRecipe(
   goals: readonly { text: string | null }[],
   rules: readonly PlanRule[] = [],
 ): SubjectTrackRecipe {
   for (let i = rules.length - 1; i >= 0; i--) {
     const rule = rules[i]!;
-    if (rule.kind === 'recipe') return SUBJECT_RECIPE_PRESETS[rule.preset];
+    if (rule.kind === 'recipe') return rule.recipe;
   }
-  const joined = goals.map(g => g.text ?? '').join(' ');
-  if (/英语|语文|语言|外语|阅读|词汇|TOEIC|IELTS/i.test(joined)) return SUBJECT_RECIPE_PRESETS.language;
-  if (/化学|生物|实验|反应|沉淀/i.test(joined)) return SUBJECT_RECIPE_PRESETS.chemistry;
-  return SUBJECT_RECIPE_PRESETS.mathematics;
+  const activeGoal = goals.map((g) => g.text?.trim() ?? '').find((text) => text.length > 0);
+  if (!activeGoal) return RECIPE_TEMPLATES.balanced;
+  const label = activeGoal.length > 48 ? `${activeGoal.slice(0, 48)}…` : activeGoal;
+  return {
+    ...RECIPE_TEMPLATES.balanced,
+    recipeId: 'default-goal-balanced',
+    subjectLabel: `${label}（四轨均衡起步，可按学科结构自定义）`,
+  };
 }
 
 export type TodayAsymmetricAllocationSummary = {
@@ -155,7 +159,7 @@ export function resolveTodayHostView(
     })),
     lockedActivityIds: settings.paused ? [] : lockedActivityIds,
   });
-  return { campaignState, reentryPlan, asymmetricRecipe: selectRecipePreset(goals, rules), today, timeZone, lockedActivityIds, filter };
+  return { campaignState, reentryPlan, asymmetricRecipe: resolveActiveRecipe(goals, rules), today, timeZone, lockedActivityIds, filter };
 }
 
 export function resolveTomorrowWarmupPreview(

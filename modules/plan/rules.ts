@@ -1,3 +1,9 @@
+import {
+  ALL_CURRICULUM_TRACKS,
+  type CurriculumTrack,
+  type SubjectTrackRecipe,
+  type TrackBudgetRule,
+} from './asymmetric-recipe.ts';
 import { date, instant, integer, object, oneOf, text } from './validation.ts';
 
 export class TomorrowWarmupConflict extends Error {}
@@ -7,7 +13,6 @@ export type WarmupOpen = { kind: 'activity' | 'pack'; id: string; rev: number };
 type WarmupLock = { timeZone: string; open: WarmupOpen };
 
 export type Campaign = 'steady' | 'sprint' | 'recovery';
-export type RecipePresetKey = 'language' | 'chemistry' | 'mathematics';
 export type PlanRule =
   | { kind: 'exam'; date: string; scope: string[]; weights: { topic: string; weight: number }[] }
   | { kind: 'schoolwork'; date: string; minutes: number; topic: string }
@@ -25,7 +30,63 @@ export type PlanRule =
   | { kind: 'defer'; until: string; activityId: string }
   | { kind: 'replace'; date: string; activityId: string; replacementId: string }
   | { kind: 'campaign'; campaign: Campaign }
-  | { kind: 'recipe'; preset: RecipePresetKey };
+  | { kind: 'recipe'; recipe: SubjectTrackRecipe };
+
+function parseRecipeRule(input: unknown): SubjectTrackRecipe {
+  const raw = object(input);
+  const recipeId = text(raw.recipeId).trim();
+  const subjectLabel = text(raw.subjectLabel).trim();
+  if (recipeId.length > 120 || subjectLabel.length > 160) throw new Error('配方名称过长。');
+  const totalBudgetMinutes = integer(raw.totalBudgetMinutes, 5, 720);
+  if (!Array.isArray(raw.tracks) || raw.tracks.length === 0 || raw.tracks.length > ALL_CURRICULUM_TRACKS.length) {
+    throw new Error('需要 1 到 4 条有效轨道配置。');
+  }
+  const seen = new Set<CurriculumTrack>();
+  const tracks: TrackBudgetRule[] = raw.tracks.map((entry) => {
+    const item = object(entry);
+    const track = oneOf(item.track, ALL_CURRICULUM_TRACKS);
+    if (seen.has(track)) throw new Error('配方轨道不能重复。');
+    seen.add(track);
+    if (typeof item.enabled !== 'boolean') throw new Error('轨道开关必须为布尔值。');
+    const maxMinutes = integer(item.maxMinutes, 0, 720);
+    const minMinutes = item.minMinutes === undefined ? undefined : integer(item.minMinutes, 0, maxMinutes);
+    const revisitDays = integer(item.revisitDays, 1, 90);
+    return {
+      track,
+      maxMinutes,
+      ...(minMinutes !== undefined ? { minMinutes } : {}),
+      revisitDays,
+      enabled: item.enabled,
+    };
+  });
+  if (!tracks.some((t) => t.enabled && t.maxMinutes > 0)) {
+    throw new Error('至少需要启用一条时长大于 0 的学习轨道。');
+  }
+  let studyStage: string | undefined;
+  if (raw.studyStage !== undefined) {
+    studyStage = text(raw.studyStage).trim();
+    if (studyStage.length > 120) throw new Error('阶段说明过长。');
+  }
+  let targetLevel: string | undefined;
+  if (raw.targetLevel !== undefined) {
+    targetLevel = text(raw.targetLevel).trim();
+    if (targetLevel.length > 120) throw new Error('目标层级过长。');
+  }
+  let inScopeTopics: readonly string[] | undefined;
+  if (raw.inScopeTopics !== undefined) {
+    if (!Array.isArray(raw.inScopeTopics) || raw.inScopeTopics.length > 200) throw new Error('范围主题列表无效。');
+    inScopeTopics = raw.inScopeTopics.map((topic) => text(topic).trim());
+  }
+  return {
+    recipeId,
+    subjectLabel,
+    ...(studyStage !== undefined ? { studyStage } : {}),
+    ...(targetLevel !== undefined ? { targetLevel } : {}),
+    totalBudgetMinutes,
+    ...(inScopeTopics !== undefined ? { inScopeTopics } : {}),
+    tracks,
+  };
+}
 
 export function planRule(input: unknown): PlanRule {
   const r = object(input);
@@ -90,7 +151,7 @@ export function planRule(input: unknown): PlanRule {
     case 'campaign':
       return { kind: r.kind, campaign: oneOf(r.campaign, ['steady', 'sprint', 'recovery']) };
     case 'recipe':
-      return { kind: r.kind, preset: oneOf(r.preset, ['language', 'chemistry', 'mathematics']) };
+      return { kind: r.kind, recipe: parseRecipeRule(r.recipe) };
     default:
       throw new Error('无法识别的规划约束。');
   }
