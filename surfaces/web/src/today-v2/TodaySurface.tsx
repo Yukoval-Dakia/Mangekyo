@@ -80,6 +80,14 @@ type AiActivitySnapshot = {
   pendingProposals?: readonly PanelProposal[];
 };
 
+function nextCalendarDay(day: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+    return new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+  }
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(Date.UTC(y!, m! - 1, d! + 1)).toISOString().slice(0, 10);
+}
+
 function readPendingOperation(): PendingOperation | null {
   const saved = safeParseJson<unknown>(remembered('today-pending-rule'));
   if (
@@ -304,6 +312,17 @@ export function TodaySurface({
     for (const item of plan.protectedItems) map.set(item.id, item.title);
     for (const item of plan.items) map.set(item.candidate.id, item.candidate.title);
     for (const item of plan.alternatives) map.set(item.id, item.title);
+    if (plan.reentryPlan) {
+      const allReentry = [
+        ...plan.reentryPlan.probeItems,
+        ...plan.reentryPlan.buckets.likelyStillSolid,
+        ...plan.reentryPlan.buckets.likelyFaded,
+        ...plan.reentryPlan.buckets.uncertainNeedsProbe,
+      ];
+      for (const item of allReentry) {
+        if (!map.has(`concept:${item.conceptId}`)) map.set(`concept:${item.conceptId}`, item.title);
+      }
+    }
     return map;
   }, [plan]);
 
@@ -398,6 +417,22 @@ export function TodaySurface({
   }
 
   const navigateTo = (target: string) => navigateHref(target, onNavigate);
+
+  async function startReentryProbe(conceptId: string) {
+    if (!conceptId || issuingConceptId || issuingConceptLockRef.current) return;
+    issuingConceptLockRef.current = true;
+    setIssuingConceptId(conceptId);
+    const fallbackHref = '/materials/records/' + encodeURIComponent(conceptId);
+    try {
+      const result = await issueGraphQuickPaper(conceptId);
+      navigateTo(result.kind === 'paper' && result.href ? result.href : fallbackHref);
+    } catch {
+      navigateTo(fallbackHref);
+    } finally {
+      issuingConceptLockRef.current = false;
+      setIssuingConceptId('');
+    }
+  }
 
   async function startConceptPractice(candidate: TodayCandidate) {
     const open = candidate.open;
@@ -675,6 +710,79 @@ export function TodaySurface({
         />
       )}
 
+      {!plan.paused && !plan.resting && plan.reentryPlan?.triggered && (
+        <section className="tv2-section" aria-label="长假回归摸底计划">
+          <div className="tv2-section-head">
+            <h3>{plan.reentryPlan.headline}</h3>
+            <span className="wbv2-bt-chip wbv2-bt-chip--amber">
+              阔别 {plan.reentryPlan.inactiveDays} 天
+            </span>
+          </div>
+          <div className="wbv2-card">
+            <p className="tv2-muted">
+              {plan.reentryPlan.reassuranceMessage}
+              {plan.reentryPlan.suppressedOverdueCount > 0
+                ? `（已温柔折叠 ${plan.reentryPlan.suppressedOverdueCount} 项逾期积压）`
+                : ''}
+            </p>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, margin: '8px 0' }}>
+              <span className="wbv2-bt-chip wbv2-bt-chip--ok">
+                可能仍稳固 {plan.reentryPlan.buckets.likelyStillSolid.length}
+              </span>
+              <span className="wbv2-bt-chip">
+                待摸底确认 {plan.reentryPlan.buckets.uncertainNeedsProbe.length}
+              </span>
+              <span className="wbv2-bt-chip wbv2-bt-chip--warn">
+                可能已变淡 {plan.reentryPlan.buckets.likelyFaded.length}
+              </span>
+            </div>
+            {plan.reentryPlan.probeItems.length > 0 ? (
+              <ul className="m3e-seg-list">
+                {plan.reentryPlan.probeItems.map((item) => (
+                  <li key={item.conceptId} className="wbv2-card">
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <strong>{item.title}</strong>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <button
+                          type="button"
+                          className="wbv2-action"
+                          disabled={locked || Boolean(issuingConceptId)}
+                          onClick={() => void startReentryProbe(item.conceptId)}
+                        >
+                          {issuingConceptId === item.conceptId ? '正在备题…' : '开始轻量摸底'}
+                        </button>
+                        <button
+                          type="button"
+                          className="wbv2-bt-link"
+                          disabled={locked}
+                          onClick={() =>
+                            changeRule({
+                              kind: 'defer',
+                              until: nextCalendarDay(plan.day),
+                              activityId: `concept:${item.conceptId}`,
+                            })
+                          }
+                        >
+                          今天暂不测
+                        </button>
+                      </div>
+                    </div>
+                    <p className="tv2-muted">{item.reasonLabel}</p>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="tv2-muted">当前暂无待摸底项，可按下方主推荐直接起步。</p>
+            )}
+            {plan.reentryPlan.filteredRefusedCount > 0 && (
+              <p className="tv2-muted" style={{ marginTop: 6 }}>
+                已按你的意愿跳过 {plan.reentryPlan.filteredRefusedCount} 项回归摸底。
+              </p>
+            )}
+          </div>
+        </section>
+      )}
+
       <TodayHeroCard
         plan={plan}
         heroEntry={heroEntry}
@@ -853,6 +961,7 @@ export function TodaySurface({
         })()}
 
       <MicroDrillWorkbench
+        day={plan.day}
         recipe={plan.asymmetricRecipe}
         allocation={plan.asymmetricAllocation}
         locked={locked}

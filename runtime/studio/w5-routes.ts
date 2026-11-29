@@ -116,12 +116,23 @@ export function w5RoutePack(
         if (error instanceof MicroDrillInputError) throw new RequestError(error.status, error.message);
         throw error;
       }
-      const day = microDrillDayFor(new Date().toISOString(), typeof raw.timeZone === 'string' ? raw.timeZone : null);
+      let day = microDrillDayFor(new Date().toISOString(), typeof raw.timeZone === 'string' ? raw.timeZone : null);
+      const recordId = reqId ? factId(stableId('micro-drill-evidence', reqId)) : null;
+      if (recordId && recordHandler) {
+        const existingDay = await host.snapshot(async tx => {
+          try {
+            const snap = await host.read(tx, purpose).fact(recordId, { mode: 'following' });
+            return parseMicroDrillStudyRecord(studyRecord(snap.value).text)?.day ?? null;
+          } catch {
+            return null;
+          }
+        });
+        if (existingDay) day = existingDay;
+      }
       const record = reqId && recordHandler ? buildMicroDrillStudyRecord(raw, outcome, day) : null;
-      if (!record || !reqId || !recordHandler) {
+      if (!record || !reqId || !recordId || !recordHandler) {
         return outcome && typeof outcome === 'object' ? { ...(outcome as Record<string, unknown>), persisted: false } : outcome;
       }
-      const recordId = factId(stableId('micro-drill-evidence', reqId));
       try {
         await recordHandler({
           purpose, type: 'activity.recordEvidence', id: commandId(stableId('micro-drill-record', reqId)),
