@@ -49,6 +49,7 @@ import { runCodeSandbox } from '@mangekyo/executor-code-sandbox';
 import { executeQuestionVerification, openLocalQuestionEffects } from './iqdb-verification.ts';
 import { questionVerificationType } from '../../modules/content/question-verification.ts';
 import { openRecallHttp } from './recall-http.ts';
+import { defaultRetentionMethod } from '../../modules/learner/retention.ts';
 import { isRetentionSlot, openRetention } from './retention.ts';
 import { openRetentionComparison, retentionComparisonWork } from './retention-comparison.ts';
 import { openOnboarding } from './onboarding.ts';
@@ -113,11 +114,14 @@ const workbookAssessment = openWorkbookAssessment(db,
   { runCodeSandbox: runCodeSandbox as NonNullable<WorkbookAssessmentHost['runCodeSandbox']>, ...(assessmentHost ?? {}) });
 const pythonHost = createPythonDeriverHost();
 const retentionComparison = openRetentionComparison(db, pythonHost);
-const configuredRetentionMethod = process.env.MANGEKYO_RETENTION_METHOD;
+const configuredRetentionMethod = process.env.MANGEKYO_RETENTION_METHOD || defaultRetentionMethod;
+const shadowRetentionMethod = configuredRetentionMethod === 'cognition@4' ? 'cognition@3' : 'cognition@4';
+const shadowPrefix = shadowRetentionMethod === 'cognition@3' ? 'auto-shadow-v3-' : 'auto-shadow-v4-';
 const retention = openRetention(
   db, activity, configuredRetentionMethod, pythonHost,
-  configuredRetentionMethod === 'cognition@4' ? undefined
-    : key => retentionComparison.start({ method: 'cognition@4', keys: [key], requestId: 'auto-shadow-v4-' + key }).then(() => undefined),
+  key => retentionComparison.start({
+    method: shadowRetentionMethod, keys: [key], requestId: shadowPrefix + key,
+  }).then(() => undefined),
 );
 const iqdbHost = await openLocalQuestionEffects(process.env.MANGEKYO_IQDB_LOCAL_WASM);
 const artifactWitness = mode === 'web' ? undefined : await loadHostModule<ReadArtifactAssessmentWitness>('MANGEKYO_ARTIFACT_ASSESSMENT_MODULE', 'readArtifactAssessmentWitness', '作品评估宿主模块须导出 readArtifactAssessmentWitness', v => typeof v === 'function');

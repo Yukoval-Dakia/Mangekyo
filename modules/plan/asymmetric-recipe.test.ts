@@ -251,5 +251,34 @@ describe('Wave C-3 asymmetric track recipe & N6.2 fault microcard dripping', () 
     expect(mirrored.minutesByTrack.context_input).toBe(10); // protected lock counted
     expect(mirrored.minutesByTrack.construction).toBe(0);
     expect(mirrored.supplyGapTracks).toContain('construction');
+
+    // Track minMinutes floor is respected under budget contention, and revisitDays cools down recently completed tracks.
+    const floorRecipe: SubjectTrackRecipe = {
+      recipeId: 'floor-and-cadence', subjectLabel: '保底与复访测试', totalBudgetMinutes: 20,
+      tracks: [
+        { track: 'memory', maxMinutes: 10, minMinutes: 10, revisitDays: 3, enabled: true },
+        { track: 'fluency', maxMinutes: 20, revisitDays: 1, enabled: true },
+      ],
+    };
+    const floorCandidates = [
+      { ...mk('m1', 'mem', 'review', 10), retention: 0.8 },
+      { ...mk('f1', 'fl1', 'probe', 10), retention: 0.4 },
+      { ...mk('f2', 'fl2', 'probe', 10), retention: 0.4 },
+    ];
+    const withFloor = planToday({
+      now: '2026-11-29T09:00:00Z', timeZone: 'Asia/Shanghai', includeBuiltinPacks: false,
+      constraints: { budget_min: null, locks: [], deadlines: [] },
+      rules: [{ kind: 'recipe', recipe: floorRecipe }],
+      candidates: floorCandidates,
+    });
+    expect(withFloor.items.map((i) => i.candidate.id)).toContain('m1'); // minMinutes floor satisfied despite lower score
+    const cooledDown = planToday({
+      now: '2026-11-29T09:00:00Z', timeZone: 'Asia/Shanghai', includeBuiltinPacks: false,
+      constraints: { budget_min: null, locks: [], deadlines: [] },
+      rules: [{ kind: 'recipe', recipe: floorRecipe }],
+      lastCompletedByTrack: { memory: '2026-11-28' }, // 1 day < revisitDays=3
+      candidates: floorCandidates,
+    });
+    expect(cooledDown.items.map((i) => i.candidate.id)).not.toContain('m1'); // yields to due fluency tracks
   });
 });

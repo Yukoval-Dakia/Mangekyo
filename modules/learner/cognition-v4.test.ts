@@ -323,7 +323,7 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
   });
 
   it('S14: Shadow PK gates (LogLoss/null interval/missing hardGates), AST stdlib, 800x40 <50ms', async () => {
-    expect(defaultRetentionMethod).toBe('cognition@3');
+    expect(defaultRetentionMethod).toBe('cognition@4');
     const c3 = readPythonRetentionMethod('cognition@3')!;
     const entries: RetentionHistoryEntry[] = [];
     for (let i = 0; i < 20; i++) {

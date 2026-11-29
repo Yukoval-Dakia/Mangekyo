@@ -2,6 +2,8 @@ import {
   candidateTrackFor, RECIPE_TEMPLATES,
   type CurriculumTrack, type SubjectTrackRecipe,
 } from './asymmetric-recipe.ts';
+import { parseMicroDrillStudyRecord } from './micro-drill-host.ts';
+import { packCandidates } from './offline-pack.ts';
 import { filterMicroActivities, resolveCampaignState, type CampaignStateView, type MicroTimeBucket } from './campaign-and-micro.ts';
 import { buildLongBreakReentryPlan, type LongBreakReentryPlan } from './exam-pacing-and-reentry.ts';
 import type { GoalStatus } from './goal-values.ts';
@@ -75,6 +77,57 @@ export type TodayAsymmetricAllocationSummary = {
   readonly supplyGapTracks: readonly CurriculumTrack[];
   readonly itemCount: number;
 };
+
+export function recordTrackCompletionDay(
+  target: Partial<Record<CurriculumTrack, string>>,
+  track: CurriculumTrack,
+  day: string | undefined,
+): void {
+  if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
+  const prev = target[track];
+  if (!prev || day > prev) target[track] = day;
+}
+
+/** Infer curriculum track & completion day from a workbookAttempt or studyRecord value for revisitDays cadence. */
+export function collectTrackCompletionFromFact(
+  target: Partial<Record<CurriculumTrack, string>>,
+  factType: string,
+  value: unknown,
+  dayOf: (at: string) => string,
+): void {
+  if (!value || typeof value !== 'object') return;
+  const raw = value as Record<string, unknown>;
+  if (factType === 'activity.workbookAttempt') {
+    if (typeof raw.submittedAt !== 'string') return;
+    let day: string;
+    try { day = dayOf(raw.submittedAt); } catch { return; }
+    const questions = Array.isArray((raw.paper as { questions?: unknown[] } | undefined)?.questions)
+      ? (raw.paper as { questions: unknown[] }).questions.length
+      : 4;
+    recordTrackCompletionDay(target, questions <= 3 ? 'memory' : 'construction', day);
+    return;
+  }
+  if (factType === 'activity.studyRecord') {
+    if (typeof raw.text === 'string') {
+      const micro = parseMicroDrillStudyRecord(raw.text);
+      if (micro) {
+        const track: CurriculumTrack =
+          micro.kind === 'sensory_anchor' ? 'memory'
+            : micro.kind === 'dual_source' ? 'context_input'
+              : 'fluency';
+        recordTrackCompletionDay(target, track, micro.day);
+        return;
+      }
+    }
+    if (raw.offlinePack && typeof raw.submittedAt === 'string') {
+      const packId = typeof (raw.offlinePack as { id?: unknown }).id === 'string'
+        ? (raw.offlinePack as { id: string }).id : '';
+      const matchedPack = packCandidates().find(p => p.id === packId);
+      const track: CurriculumTrack = matchedPack ? candidateTrackFor(matchedPack) : 'fluency';
+      try { recordTrackCompletionDay(target, track, dayOf(raw.submittedAt)); } catch { /* ignore */ }
+    }
+  }
+}
 
 /** Project live per-track time allocation & honest supply gaps directly from the final scheduled Today plan. */
 export function projectTodayTrackAllocation(

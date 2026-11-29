@@ -31,8 +31,8 @@ const rowFor = (event: EvidenceEventV1, rNow = event.outcome === 'incorrect' ? .
   state: 'known' as const, uncertainty: { kind: 'interval' as const, low: .9, high: .99 }, r_now: rNow,
   evidence_refs: [{ ref: event.ref, rev: event.rev }] });
 const sources = (over: Partial<ArchetypeMasterySources> = {}): ArchetypeMasterySources => ({
-  readEvidence: async () => batchFor([]), derive: async (_scope, _method, slice) =>
-    ({ method_version: 'cognition@3', state_vector: slice.events.map(event => rowFor(event)) }),
+  readEvidence: async () => batchFor([]), derive: async (_scope, method, slice) =>
+    ({ method_version: `${method.id}@${method.version}`, state_vector: slice.events.map(event => rowFor(event)) }),
   reopen: async (_scope, witnesses) => witnesses, ...over });
 const cluster = (members: ArchetypeFoldingCluster['members'], title: string | null = ' 一元二次方程 '): ArchetypeFoldingCluster =>
   ({ kind: 'archetype' as const, archetype, members, ...(title === null ? {} : { title }) });

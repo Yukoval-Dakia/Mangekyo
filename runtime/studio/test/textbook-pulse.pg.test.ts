@@ -23,7 +23,7 @@ const witnessOf = (fact: FactSnapshot, mode: 'following' | 'pinned' = 'following
 type BacktraceFactory = NonNullable<Parameters<typeof openTextbook>[3]>['backtrace'];
 const makePulseHost = (backtrace: BacktraceFactory = () => async () => null) => ({
   python: {
-    async derive(_deriver: string, input: unknown) {
+    async derive(deriver: string, input: unknown) {
       const events = (input as { events?: { ref: string; rev: number; concept_ids: string[]; item_novelty: string; representation?: string | null; context?: string | null; method?: string | null }[] }).events ?? [];
       const grouped = new Map<string, { item_novelty: string; representation: string | null; context: string | null; method: string | null; refs: { ref: string; rev: number }[] }>();
       for (const event of events) {
@@ -35,7 +35,7 @@ const makePulseHost = (backtrace: BacktraceFactory = () => async () => null) => 
         }
       }
       return { kind: 'ok' as const, outcome: { kind: 'value' as const, value: {
-        anomalies: [], method_version: 'cognition@3', state_vector: [...grouped].map(([conceptId, row]) => ({
+        anomalies: [], method_version: deriver.replace(/^learner\//, ''), state_vector: [...grouped].map(([conceptId, row]) => ({
           state: 'known' as const, concept_id: conceptId, item_novelty: row.item_novelty,
           representation: row.representation, context: row.context, method: row.method,
           r_now: 0.8, effective_evidence: row.refs.length, evidence_refs: row.refs,

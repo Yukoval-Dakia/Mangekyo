@@ -424,7 +424,7 @@ export function TodaySurface({
     setIssuingConceptId(conceptId);
     const fallbackHref = '/materials/records/' + encodeURIComponent(conceptId);
     try {
-      const result = await issueGraphQuickPaper(conceptId);
+      const result = await issueGraphQuickPaper(conceptId, { count: 1 });
       navigateTo(result.kind === 'paper' && result.href ? result.href : fallbackHref);
     } catch {
       navigateTo(fallbackHref);

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { DualBacktraceEntryWire } from '@mangekyo/kernel';
-import { api, requestId } from '../api.ts';
+import { api, ApiError, requestId } from '../api.ts';
 import { Message } from '../message.tsx';
 import { formatIsoDate } from '../shared/format-time.ts';
 import { fetchOptionalJson, isRecord, readSafeInt, readTrimmed } from '../shared/safe-values.ts';
@@ -272,6 +272,7 @@ export function DualBacktraceDrawer({
   const targetKey = `${paperId}:${questionId}:${endpoint ?? ''}`;
   const targetKeyRef = useRef(targetKey);
   targetKeyRef.current = targetKey;
+  const pendingDripReqIdRef = useRef<Record<string, string>>({});
   const nearMissPendingReqIdRef = useRef<string | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -287,6 +288,7 @@ export function DualBacktraceDrawer({
     setRevokedDripRules({});
     setBusyDripId(null);
     setDripError(null);
+    pendingDripReqIdRef.current = {};
     nearMissPendingReqIdRef.current = null;
   }, [paperId, questionId, endpoint]);
 
@@ -296,12 +298,16 @@ export function DualBacktraceDrawer({
     setBusyDripId(drip.dripId);
     setDripError(null);
     const existing = revokedDripRules[drip.dripId];
+    const opKey = `${drip.dripId}:${existing ? `restore:${existing.id}` : 'revoke'}`;
+    const reqId = pendingDripReqIdRef.current[opKey] ?? requestId();
+    pendingDripReqIdRef.current[opKey] = reqId;
     try {
       if (existing) {
         await api<{ id: string; rev: number }>('/today/rules', {
           method: 'POST',
-          body: { id: existing.id, expectedRev: existing.rev, data: null, requestId: requestId() },
+          body: { id: existing.id, expectedRev: existing.rev, data: null, requestId: reqId },
         });
+        delete pendingDripReqIdRef.current[opKey];
         if (targetKeyRef.current !== startedTarget) return;
         setRevokedDripRules((prev) => {
           const next = { ...prev };
@@ -314,13 +320,17 @@ export function DualBacktraceDrawer({
           body: {
             expectedRev: null,
             data: { kind: 'drip_revoke', dripId: drip.dripId, conceptId: drip.conceptId },
-            requestId: requestId(),
+            requestId: reqId,
           },
         });
+        delete pendingDripReqIdRef.current[opKey];
         if (targetKeyRef.current !== startedTarget) return;
         setRevokedDripRules((prev) => ({ ...prev, [drip.dripId]: { id: saved.id, rev: saved.rev } }));
       }
     } catch (error) {
+      if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+        delete pendingDripReqIdRef.current[opKey];
+      }
       if (targetKeyRef.current !== startedTarget) return;
       setDripError(error instanceof Error && error.message ? error.message : '微卡析出状态更新失败，请稍后重试。');
     } finally {
