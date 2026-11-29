@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import type { Body, Page } from './contract.ts';
+import { useEffect, useMemo, useState } from 'react';
+import type { Body, Page, PageMinefieldInput } from './contract.ts';
 import { blockTitle } from './outline.ts';
 
 function bodyText(body: Body): string {
@@ -38,17 +38,44 @@ const PITFALL_CUE = /易错|雷区|陷阱|错因|注意|易混/;
  * A1 / N7.1 manual read-only 5-second Pre-Exam Minefield Compressed View + In-Place Cloze Anchor.
  * Never auto-switches mode, never leaks masked text in cloze mode, and never writes `observed` mastery.
  */
-export function ExamMinefieldPanel({ page }: { readonly page: Page }) {
+export function ExamMinefieldPanel({ page, pinned = false }: { readonly page: Page; readonly pinned?: boolean }) {
   const [clozeActive, setClozeActive] = useState(false);
   const [revealedIds, setRevealedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [fetchedMinefield, setFetchedMinefield] = useState<PageMinefieldInput | null>(null);
+  const [loadingPersonal, setLoadingPersonal] = useState(false);
+
+  useEffect(() => {
+    setFetchedMinefield(null);
+    if (page.minefield !== undefined || typeof fetch !== 'function') return;
+    const ac = new AbortController();
+    let alive = true;
+    setLoadingPersonal(true);
+    const query = pinned ? `?rev=${encodeURIComponent(String(page.rev))}` : '';
+    fetch(`/api/textbooks/${encodeURIComponent(page.id)}/minefield${query}`, { signal: ac.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!alive || !data || typeof data !== 'object') return;
+        const m = (data as { minefield?: PageMinefieldInput }).minefield;
+        if (m && typeof m === 'object') setFetchedMinefield(m);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (alive) setLoadingPersonal(false);
+      });
+    return () => {
+      alive = false;
+      ac.abort();
+    };
+  }, [page.id, page.rev, page.minefield, pinned]);
+
+  const activeMinefield = page.minefield ?? fetchedMinefield ?? undefined;
 
   const items = useMemo(() => {
     const invariants: { id: string; cue: string; text: string }[] = [];
-    const pitfalls: { id: string; cue: string; text: string }[] = [];
-    const personalPitfalls = (page.minefield?.pitfalls ?? []).slice(0, 4).map(pit => ({
+    const personalPitfalls = (activeMinefield?.pitfalls ?? []).slice(0, 4).map(pit => ({
       id: `pit-${pit.id}`, cue: pit.title, text: pit.detail,
     }));
-    const personalPins = (page.minefield?.thoughtPins ?? []).slice(0, 3).map(pin => ({
+    const personalPins = (activeMinefield?.thoughtPins ?? []).slice(0, 3).map(pin => ({
       id: `pin-${pin.id}`, cue: '思维图钉', text: pin.note,
     }));
     const blockPitfalls: { id: string; cue: string; text: string }[] = [];
@@ -66,7 +93,7 @@ export function ExamMinefieldPanel({ page }: { readonly page: Page }) {
     }
     const mergedPitfalls = [...personalPitfalls, ...personalPins, ...blockPitfalls.slice(0, Math.max(0, 6 - personalPitfalls.length - personalPins.length))];
     return { invariants: invariants.slice(0, 6), pitfalls: mergedPitfalls };
-  }, [page.blocks, page.minefield]);
+  }, [page.blocks, activeMinefield]);
 
   const reveal = (id: string) => {
     setRevealedIds((prev) => new Set([...prev, id]));
@@ -123,7 +150,8 @@ export function ExamMinefieldPanel({ page }: { readonly page: Page }) {
 
       <div>
         <h4>高频雷区与注意项（{items.pitfalls.length}）</h4>
-        {items.pitfalls.length === 0 ? (
+        {loadingPersonal && <p>正在按显式授权读取个人雷区与思维图钉…</p>}
+        {items.pitfalls.length === 0 && !loadingPersonal ? (
           <p>当前页暂无已接入的个人错因、思维图钉或易错标注。</p>
         ) : (
           <ul>

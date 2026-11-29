@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import type { FactId, Revision, Tick } from '@mangekyo/kernel';
 import { evaluateClozeAnchorRecall, projectExamMinefieldCard } from './exam-minefield-view.ts';
+import { projectTextbookMinefield } from './textbook-minefield-host.ts';
 
 describe('Wave D-1 exam minefield compressed view & cloze anchor recall', () => {
   it('filters revoked/unauthorized mistakes and thought-pins while staying strictly read-only', () => {
@@ -32,5 +34,24 @@ describe('Wave D-1 exam minefield compressed view & cloze anchor recall', () => 
     expect(evaluateClozeAnchorRecall(anchor, 't>=0', { revealedBeforeSubmit: true })).toMatchObject({
       matched: true, evidenceEligibility: 'exposed_self_check_only', writesObserved: false,
     });
+  });
+
+  it('projects explicit-L0 textbook minefield pitfalls & deduplicated thought pins', async () => {
+    const res = await projectTextbookMinefield({
+      page: { id: 'p1', rev: 2, accessEpoch: '5', blocks: [{ id: 'b1' }] },
+      blockEdges: ['e1' as FactId],
+      explainsEdges: ['e1' as FactId],
+      masteryPulse: { blocks: [{ concepts: [{ conceptId: 'c1', state: 'weak', anchor: { kind: 'recent-error', href: '/x' } }, { conceptId: 'c1', state: 'weak' }, { conceptId: 'c2', state: 'strong' }] }] },
+      readBlockConceptIds: async () => ['c1' as FactId],
+      readConceptFact: async id => ({ ref: { id, rev: 1 as Revision }, accessEpoch: '5' as Tick, value: { title: '换元定义域' } }),
+      readThoughtPins: async ({ authorization }) => {
+        expect(authorization).toBe('textbook-minefield-l0:p1:2');
+        return [{ ref: { id: 'pin1', rev: 1 }, text: '注意 t>=0' }, { ref: { id: 'pin1', rev: 1 }, text: '注意 t>=0' }];
+      },
+      isUnavailable: () => false,
+    });
+    expect(res.pitfalls).toHaveLength(1);
+    expect(res.pitfalls[0]?.title).toBe('换元定义域');
+    expect(res.thoughtPins).toEqual([{ id: 'pin1', note: '注意 t>=0' }]);
   });
 });
