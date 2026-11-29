@@ -21,7 +21,7 @@ import type { GoalStatus } from '../../modules/plan/goal-values.ts';
 import { openPack } from '../../modules/plan/offline-pack.ts';
 import { parseOfflinePackSubmit, parseOrganizerOpenRev, parseOrganizerTaskInput } from '../../modules/plan/organizer-slice.ts';
 import { createOrganizerTask, setOrganizerTaskDone } from '../../modules/plan/organizer-task-values.ts';
-import { planRule, planRuleType, type PlanRule } from '../../modules/plan/rules.ts';
+import { planRule, planRuleType, TomorrowWarmupConflict, type PlanRule } from '../../modules/plan/rules.ts';
 import { projectFreshMaterialCandidates, projectGraphAndBankCandidates, projectPendingCorrectionCandidates, todayDuration } from '../../modules/plan/today.ts';
 import { applyMicroFilter, resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView } from '../../modules/plan/today-host-extras.ts';
 import { collectGraphConceptSources } from '../../modules/learner/record-flow.ts';
@@ -32,8 +32,9 @@ import { clientRequest, RequestError } from './sessions.ts';
 
 const validate = <Input, Value>(parse: (input: Input) => Value, input: Input): Value =>
   parseRequest(() => parse(input), '内容格式无效。');
-const translate = (error: unknown): Error => {
+export const translateOrganizerError = (error: unknown): Error => {
   if (error instanceof RequestError) return error;
+  if (error instanceof TomorrowWarmupConflict) return new RequestError(409, error.message);
   if (isFactNotFound(error)) return new RequestError(400, '链接的材料或要恢复的版本不存在。');
   if (isFactReadDenied(error)) return new RequestError(403, '这份材料当前无法链接。');
   return mapKernelError<Error>(error, {
@@ -75,7 +76,7 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
       const { wrote: [ref] } = await bus.mutate({ ...(deletionWatermark === undefined ? {} : { deletionWatermark }), type, id: commandId(stableId('organizer-command', type, requestId)), input: input as Json });
       if (!ref) throw new RequestError(500, '这次写入没有返回记录。');
       return { id: ref.id, rev: ref.rev };
-    } catch (error) { throw translate(error); }
+    } catch (error) { throw translateOrganizerError(error); }
   }
   return {
     snapshot: (includeHistory = true) => host.snapshot(async tx => {

@@ -8,9 +8,10 @@ import {
   workbookPaper,
   workbookPaperType,
 } from '../../../modules/activity/workbook-values.ts';
-import type { PlanRule } from '../../../modules/plan/rules.ts';
+import { TomorrowWarmupConflict, type PlanRule } from '../../../modules/plan/rules.ts';
 import { resolveTomorrowWarmupPreview, tomorrowWarmupDay } from '../../../modules/plan/today-host-extras.ts';
-import { projectOrganizerCandidatesForDay } from '../organizer.ts';
+import { projectOrganizerCandidatesForDay, translateOrganizerError } from '../organizer.ts';
+import { RequestError } from '../sessions.ts';
 
 function makeFact(id: string, rev: number, type: string, value: unknown): FactSnapshot {
   return {
@@ -98,4 +99,11 @@ it('re-projects paper completion state for tomorrow so completed today papers st
     activityId: `${paperId}@1`,
     minutes: 3,
   });
+});
+
+it('translates TomorrowWarmupConflict into HTTP 409 RequestError so client clears pending rule state', () => {
+  const translated = translateOrganizerError(new TomorrowWarmupConflict('热身活动版本已变化。'));
+  expect(translated).toBeInstanceOf(RequestError);
+  expect((translated as RequestError).status).toBe(409);
+  expect(translated.message).toBe('热身活动版本已变化。');
 });
