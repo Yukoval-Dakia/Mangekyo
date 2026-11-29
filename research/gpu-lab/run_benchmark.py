@@ -151,6 +151,24 @@ def run_self_checks(
     #    ASSISTments/Algebra hints, missing outcome rejection, and P1-5 boolean has_witness parsing.
     if DATASET_MANIFEST["fsrs_anki"]["commercial_ok"] is not False or not DATASET_MANIFEST["fsrs_anki"]["license_review_required"]:
         raise AssertionError("fsrs_anki license metadata must be non-commercial and license_review_required=True.")
+    if DATASET_MANIFEST["duolingo_hlr"]["commercial_ok"] is not False or not DATASET_MANIFEST["duolingo_hlr"]["license_review_required"]:
+        raise AssertionError("duolingo_hlr license metadata must be non-commercial and license_review_required=True.")
+    duo_rows = normalize_public_dataset_rows(
+        "duolingo_hlr",
+        [
+            {"user_id": "u_duo", "lexeme_id": "lex_1", "timestamp": 1_700_000_000, "delta": 86_400, "p_recall": 1.0},
+            {"user_id": "u_duo", "lexeme_id": "lex_1", "timestamp": 1_700_172_800, "delta": 172_800, "p_recall": 0.0},
+        ],
+    )
+    if (
+        len(duo_rows) != 2
+        or duo_rows[0]["student_id"] != "duolingo_hlr:u_duo"
+        or duo_rows[0]["kc_ids"] != ["duolingo_hlr:lexeme:lex_1"]
+        or duo_rows[0]["outcome"] != "correct"
+        or duo_rows[1]["outcome"] != "incorrect"
+        or abs(duo_rows[1]["delta_t_days"] - 2.0) > 1e-6
+    ):
+        raise AssertionError(f"Duolingo HLR self-check failed: {duo_rows}")
 
     with tempfile.TemporaryDirectory() as tmpdir:
         q_csv = Path(tmpdir) / "questions.csv"

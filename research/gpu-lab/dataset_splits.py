@@ -102,6 +102,29 @@ DATASET_MANIFEST: dict[str, dict[str, Any]] = {
         },
         "dedup_rule": "Deduplicate by (user_id, card_id, review_th) or (user_id, card_id, review_time_ms); drop corrupt delta_t < -1.",
     },
+    "duolingo_hlr": {
+        "id": "duolingo_hlr",
+        "display_name": "Duolingo Spaced Repetition / Half-Life Regression (13M Traces)",
+        "license": (
+            "CC-BY-4.0 / Harvard Dataverse Research Terms "
+            "(Settles & Meeder, ACL 2016; verify attribution and redistribution terms before commercial use)"
+        ),
+        "commercial_ok": False,
+        "license_review_required": True,
+        "citation": "Settles & Meeder, A Trainable Spaced Repetition Model for Language Learning, ACL 2016 (Harvard Dataverse)",
+        "source_url": "https://dataverse.harvard.edu/dataset.xhtml?persistentId=doi:10.7910/DVN/N8XJME",
+        "primary_kli_profiles": ["memory_discrimination"],
+        "field_map": {
+            "student_id": "user_id",
+            "item_id": "lexeme_id (namespaced as duolingo_hlr:<lexeme_id>)",
+            "kc_ids": "lexeme_id / lexeme_string (vocabulary KC)",
+            "timestamp_s": "timestamp (epoch seconds)",
+            "delta_t_days": "delta / 86400 (seconds since previous session for lexeme)",
+            "outcome": "p_recall >= 0.5 -> correct else incorrect (or session_correct / session_seen)",
+            "help_level": "independent (spaced-repetition recall)",
+        },
+        "dedup_rule": "Deduplicate by (user_id, lexeme_id, timestamp); drop invalid p_recall or negative delta.",
+    },
     "ednet_kt1_kt3": {
         "id": "ednet_kt1_kt3",
         "display_name": "EdNet KT1 / KT3 (Santa TOEIC Interactions)",
@@ -591,6 +614,19 @@ def _resolve_outcome(
             return outcome, (1.0 if outcome == "correct" else 0.0), rating
         return None
 
+    if dataset_id == "duolingo_hlr":
+        p_recall = _parse_float(_first_present(row, ("p_recall",)))
+        if p_recall is not None and 0.0 <= p_recall <= 1.0:
+            outcome = "correct" if p_recall >= 0.5 else "incorrect"
+            return outcome, min(1.0, max(0.0, p_recall)), None
+        sess_corr = _parse_float(_first_present(row, ("session_correct",)))
+        sess_seen = _parse_float(_first_present(row, ("session_seen",)))
+        if sess_corr is not None and sess_seen is not None and sess_seen > 0.0 and 0.0 <= sess_corr <= sess_seen:
+            ratio = sess_corr / sess_seen
+            outcome = "correct" if ratio >= 0.5 else "incorrect"
+            return outcome, min(1.0, max(0.0, ratio)), None
+        return None
+
     if dataset_id == "ednet_kt1_kt3":
         user_ans = _first_present(row, ("user_answer",))
         corr_ans = _first_present(row, ("correct_answer",))
@@ -691,7 +727,7 @@ def normalize_public_row(
 
     # Resolve EdNet question metadata (correct_answer + tags) when available.
     ednet_meta: dict[str, str] | None = None
-    raw_iid_probe = _first_present(row, ("item_id", "question_id", "card_id", "problem_id"))
+    raw_iid_probe = _first_present(row, ("item_id", "question_id", "card_id", "lexeme_id", "problem_id"))
     if dataset_id == "ednet_kt1_kt3" and ednet_questions and raw_iid_probe is not None:
         qid_str = str(raw_iid_probe).strip()
         ednet_meta = ednet_questions.get(qid_str) or ednet_questions.get(qid_str.removeprefix(f"{dataset_id}:"))
@@ -703,6 +739,12 @@ def normalize_public_row(
 
     # Parse delta_t / elapsed_days; in anki-revlogs-10k, delta_t == -1 marks a card's first review.
     dt_raw = _parse_float(_first_present(row, ("delta_t_days", "delta_t", "elapsed_days")))
+    if dt_raw is None and dataset_id == "duolingo_hlr":
+        delta_s = _parse_float(_first_present(row, ("delta",)))
+        if delta_s is not None:
+            if delta_s < 0.0:
+                return None
+            dt_raw = delta_s / 86_400.0
     if dt_raw is not None:
         if dataset_id == "fsrs_anki" and dt_raw == -1.0:
             dt_raw = 0.0
@@ -748,6 +790,8 @@ def normalize_public_row(
     if raw_kcs is None:
         if dataset_id == "fsrs_anki":
             kc_list = [_namespace_id(dataset_id, f"card:{iid_core}")]
+        elif dataset_id == "duolingo_hlr":
+            kc_list = [_namespace_id(dataset_id, f"lexeme:{iid_core}")]
         else:
             kc_list = [_namespace_id(dataset_id, "kc0")]
     elif isinstance(raw_kcs, str):
@@ -821,6 +865,11 @@ def _dedup_key_for_row(
             return (sid, iid, "ts", ts_key)
         return None
 
+    if dataset_id == "duolingo_hlr":
+        if has_explicit_ts:
+            return (sid, iid, "ts", ts_key)
+        return None
+
     if dataset_id == "ednet_kt1_kt3":
         solving_id = _first_present(raw_row, ("solving_id",))
         if solving_id is not None:
@@ -865,7 +914,10 @@ def normalize_public_dataset_rows(
         if norm is None:
             dropped += 1
             continue
-        has_explicit_dt = _parse_float(_first_present(row, ("delta_t_days", "delta_t", "elapsed_days"))) is not None
+        has_explicit_dt = (
+            _parse_float(_first_present(row, ("delta_t_days", "delta_t", "elapsed_days"))) is not None
+            or (dataset_id == "duolingo_hlr" and _parse_float(_first_present(row, ("delta",))) is not None)
+        )
         has_explicit_ts = _parse_explicit_timestamp_s(row) is not None
         has_explicit_eid = _first_present(row, ("event_id",)) is not None
         dkey = _dedup_key_for_row(dataset_id, row, norm, has_explicit_ts=has_explicit_ts)
