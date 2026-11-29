@@ -23,7 +23,7 @@ import { parseOfflinePackSubmit, parseOrganizerOpenRev, parseOrganizerTaskInput 
 import { createOrganizerTask, setOrganizerTaskDone } from '../../modules/plan/organizer-task-values.ts';
 import { planRule, planRuleType, type PlanRule } from '../../modules/plan/rules.ts';
 import { projectFreshMaterialCandidates, projectGraphAndBankCandidates, projectPendingCorrectionCandidates, todayDuration } from '../../modules/plan/today.ts';
-import { applyMicroFilter, resolveTodayHostView, resolveTomorrowWarmupPreview, type TodayHostView } from '../../modules/plan/today-host-extras.ts';
+import { applyMicroFilter, resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView } from '../../modules/plan/today-host-extras.ts';
 import { collectGraphConceptSources } from '../../modules/learner/record-flow.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { parseRequest, stableId, studioHost, studioLearner } from './identity.ts';
@@ -46,6 +46,23 @@ const translate = (error: unknown): Error => {
 };
 const todayFactTypes = [planRuleType, materialType, intakeFactType, studyTurnType, workbookPaperType, workbookAttemptType, workbookRubricAssessmentType, workbookCorrectionType, studyRecordType];
 const requestOf = (input: unknown) => clientRequest(input && typeof input === 'object' ? (input as Record<string, unknown>).requestId : undefined);
+
+export function projectOrganizerCandidatesForDay(
+  papers: readonly FactSnapshot[],
+  completed: ReadonlySet<string | null>,
+  day: string,
+  now: string,
+  freshSources: ReturnType<typeof collectFreshMaterialSources>,
+  pendingCorrections: ReturnType<typeof projectPendingCorrectionCandidates>,
+  graphAndBank: ReturnType<typeof projectGraphAndBankCandidates>,
+) {
+  return [
+    ...papers.flatMap(fact => todayPaper(fact, completed, day) ?? []),
+    ...pendingCorrections,
+    ...projectFreshMaterialCandidates(freshSources, now),
+    ...graphAndBank,
+  ];
+}
 
 export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule,
   hooks: CommandHooks = createStudioCommandHooks(), carePause?: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> }) {
@@ -76,17 +93,31 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
         let goal: { id: string; rev: number; text: string | null; status: GoalStatus } | null = null;
         const rules: { id: string; rev: Revision; data: PlanRule }[] = [];
         let hostView: TodayHostView | undefined;
-        let unfilteredCandidates: Parameters<typeof todayDeriver.derive>[0]['candidates'] = [];
+        let tomorrowCandidates: Parameters<typeof todayDeriver.derive>[0]['candidates'] = [];
+        const tomorrowTarget = (() => {
+          try {
+            return tomorrowWarmupDay(settings.now, settings.timeZone);
+          } catch {
+            return null;
+          }
+        })();
         const gathered = await gatherSnapshot({ ...db, snapshot: (_, work) => work(tx) }, scope, ctx =>
           todayDeriver.gather(ctx, async ({ read }) => {
             const current = await readGoal(tx, access, read);
             goal = current.state === 'set' ? { id: current.witness.id, rev: current.witness.rev, text: current.text, status: current.status } : null;
-            const day = dayOf(settings.now), papers: FactSnapshot[] = [], completed = new Set<string | null>(), pendingFacts: FactSnapshot[] = [];
+            const day = dayOf(settings.now);
+            const papers: FactSnapshot[] = [];
+            const completed = new Set<string | null>();
+            const tomorrowCompleted = new Set<string | null>();
+            const pendingFacts: FactSnapshot[] = [];
             let latestActivityAt: string | undefined;
             for await (const fact of readFactCollection(tx, read, todayFactTypes, { pinTypes: [workbookPaperType] })) {
               if (fact.type === planRuleType) rules.push({ id: fact.ref.id, rev: fact.ref.rev, data: planRule(fact.value) });
               else if (fact.type === workbookPaperType) papers.push(fact);
-              else if (fact.type === workbookAttemptType || fact.type === studyRecordType) completed.add(todayCompletion(fact, day, dayOf));
+              else if (fact.type === workbookAttemptType || fact.type === studyRecordType) {
+                completed.add(todayCompletion(fact, day, dayOf));
+                if (tomorrowTarget) tomorrowCompleted.add(todayCompletion(fact, tomorrowTarget.day, dayOf));
+              }
               if (fact.type === workbookAttemptType || fact.type === studyRecordType) {
                 const at = factSubmittedAt(fact.value);
                 if (at !== undefined && at > (latestActivityAt ?? '')) latestActivityAt = at;
@@ -102,13 +133,26 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
               ...(settings.lastOpenedAt !== undefined ? { lastOpenedAt: settings.lastOpenedAt } : {}),
               ...(latestActivityAt !== undefined ? { latestActivityAt } : {}),
             }, gatheredRules, goal ? [{ id: goal.id, text: goal.text, status: goal.status }] : [], graphSources);
-            unfilteredCandidates = paused ? [] : [
-              ...papers.flatMap(fact => todayPaper(fact, completed, day) ?? []),
-              ...projectPendingCorrectionCandidates(collectPendingCorrectionSources(pendingFacts, await allAssessments(tx))),
-              ...projectFreshMaterialCandidates(collectFreshMaterialSources(pendingFacts), settings.now),
-              ...projectGraphAndBankCandidates(graphSources, gatheredRules),
-            ];
-            const candidates = applyMicroFilter(unfilteredCandidates, hostView, gatheredRules);
+            const pendingCorrections = paused
+              ? []
+              : projectPendingCorrectionCandidates(collectPendingCorrectionSources(pendingFacts, await allAssessments(tx)));
+            const freshSources = paused ? [] : collectFreshMaterialSources(pendingFacts);
+            const graphAndBank = paused ? [] : projectGraphAndBankCandidates(graphSources, gatheredRules);
+            const todayCandidates = paused
+              ? []
+              : projectOrganizerCandidatesForDay(papers, completed, day, settings.now, freshSources, pendingCorrections, graphAndBank);
+            tomorrowCandidates = paused || !tomorrowTarget
+              ? []
+              : projectOrganizerCandidatesForDay(
+                  papers,
+                  tomorrowCompleted,
+                  tomorrowTarget.day,
+                  tomorrowTarget.startsAt,
+                  freshSources,
+                  pendingCorrections,
+                  graphAndBank,
+                );
+            const candidates = applyMicroFilter(todayCandidates, hostView, gatheredRules);
             return { ...settings, ...validate(todayDuration, params.get('duration')), ...(goal && { goal }),
               rules: gatheredRules, candidates, includeBuiltinPacks: false, constraints: { budget_min: null, locks: [], deadlines: [] } };
           }));
@@ -118,7 +162,7 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
         if (!hostView) throw new Error('今天的活动视图未就绪。');
         const { campaignState, reentryPlan, asymmetricRecipe } = hostView;
         const tomorrowWarmup = resolveTomorrowWarmupPreview(settings.now, settings.timeZone, paused, {
-          ...input, candidates: unfilteredCandidates,
+          ...input, candidates: tomorrowCandidates,
         });
         return { ...outcome.value, alternatives: input.candidates.filter(c => outcome.value.shortlist.includes(c.id)),
           rules, goal, observedThrough: input.observedThrough, openedAt: settings.now, campaignState, reentryPlan,

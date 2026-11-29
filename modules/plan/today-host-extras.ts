@@ -5,6 +5,7 @@ import type { GoalStatus } from './goal-values.ts';
 import { todayWarmupRules, type PlanRule } from './rules.ts';
 import type { TodayInput } from './today.ts';
 import { planTomorrowWarmup, tomorrowWarmupDay, type TomorrowWarmup } from './tomorrow-warmup.ts';
+export { tomorrowWarmupDay } from './tomorrow-warmup.ts';
 
 type ReentryConceptSource = { readonly id: string; readonly title: string; readonly retrievability: number | null };
 
