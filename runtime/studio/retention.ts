@@ -66,14 +66,21 @@ export function evaluateStudioRetention(method: NonNullable<ReturnType<typeof re
   return evaluateFrozenRetention(method, input, async (slice, version) => {
     const selected = readAnyRetentionMethod(version);
     if (!selected || !('deriver' in selected)) throw new Error('未登记的 Python 保持力方法。');
-    return unwrapPythonRetentionOutcome(await (host ?? (defaultHost ??= createPythonDeriverHost())).derive(selected.deriver, slice)) as CognitionResult;
+    const opts = selected.deriver === 'learner/cognition@4' ? { priorBundle: 'shipped' as const } : undefined;
+    return unwrapPythonRetentionOutcome(await (host ?? (defaultHost ??= createPythonDeriverHost())).derive(selected.deriver, slice, opts)) as CognitionResult;
   });
 }
 async function requireFreshVariant(tx: ReadTransaction, target: RetentionTarget, cutoff: Tick, issuance?: FactId) {
   if (!await validatesWorkbookHistory(tx, target, throughTick(cutoff), issuance)) fail(409, '当前不能按新变式发放或记录此题。');
 }
 
-export function openRetention(db: Db, activity: LoadedModule, method = defaultRetentionMethod, pythonHost?: PythonDeriverHost) {
+export function openRetention(
+  db: Db,
+  activity: LoadedModule,
+  method = defaultRetentionMethod,
+  pythonHost?: PythonDeriverHost,
+  onReconciled?: (reconciliationKey: string) => Promise<void>,
+) {
   const configured = readAnyRetentionMethod(method);
   if (!configured) throw new Error('保持方法配置无效：' + method);
   const host = studioHost(db), supportsVariant = 'deriver' in configured, deps = getRetentionDeps();
@@ -200,8 +207,11 @@ export function openRetention(db: Db, activity: LoadedModule, method = defaultRe
             ? { kind: 'value' as const, value: await evaluateStudioRetention(selected, input, pythonHost) }
             : { kind: 'failed' as const, reason: '观察窗口在预测冻结前已结束。' };
           await submitCandidate(db, ref, policy, sealed.id, result, propagation);
-        } else await submitCandidate(db, ref, policy, sealed.id,
-          reconciliation.derive(sealed.plan.data as Parameters<typeof reconciliation.derive>[0]), propagation);
+        } else {
+          const outcome = await reconciliation.derive(sealed.plan.data as Parameters<typeof reconciliation.derive>[0]);
+          await submitCandidate(db, ref, policy, sealed.id, outcome, propagation);
+          if (outcome.kind === 'value' && onReconciled) void onReconciled(work.slotKey).catch(() => undefined);
+        }
       } catch (error) { if (!(error instanceof RequestError || isFactUnavailable(error))) throw error; await block(forecastUnavailable); }
     },
     get: (key: string) => host.snapshot(tx => getRetentionSlot(deps, tx, key)),

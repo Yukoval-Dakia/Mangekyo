@@ -112,8 +112,13 @@ const assessmentHost = await loadHostModule<WorkbookAssessmentHost>('MANGEKYO_WO
 const workbookAssessment = openWorkbookAssessment(db,
   { runCodeSandbox: runCodeSandbox as NonNullable<WorkbookAssessmentHost['runCodeSandbox']>, ...(assessmentHost ?? {}) });
 const pythonHost = createPythonDeriverHost();
-const retention = openRetention(db, activity, process.env.MANGEKYO_RETENTION_METHOD, pythonHost);
 const retentionComparison = openRetentionComparison(db, pythonHost);
+const configuredRetentionMethod = process.env.MANGEKYO_RETENTION_METHOD;
+const retention = openRetention(
+  db, activity, configuredRetentionMethod, pythonHost,
+  configuredRetentionMethod === 'cognition@4' ? undefined
+    : key => retentionComparison.start({ method: 'cognition@4', keys: [key], requestId: 'auto-shadow-v4-' + key }).then(() => undefined),
+);
 const iqdbHost = await openLocalQuestionEffects(process.env.MANGEKYO_IQDB_LOCAL_WASM);
 const artifactWitness = mode === 'web' ? undefined : await loadHostModule<ReadArtifactAssessmentWitness>('MANGEKYO_ARTIFACT_ASSESSMENT_MODULE', 'readArtifactAssessmentWitness', '作品评估宿主模块须导出 readArtifactAssessmentWitness', v => typeof v === 'function');
 const jitCounters: readonly StudioJitCounter[] = process.env.MANGEKYO_STUDIO_JIT_MODULE
