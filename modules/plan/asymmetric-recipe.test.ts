@@ -232,11 +232,16 @@ describe('Wave C-3 asymmetric track recipe & N6.2 fault microcard dripping', () 
     const deferredPlan = planToday({
       now: '2026-11-29T09:00:00Z', timeZone: 'Asia/Shanghai', includeBuiltinPacks: false,
       constraints: { budget_min: 15, locks: ['l1'], deadlines: [] },
-      rules: [{ kind: 'recipe', recipe: noContextRecipe }, { kind: 'defer', until: '2026-12-02', activityId: 'k1' }],
-      candidates,
+      rules: [
+        { kind: 'recipe', recipe: noContextRecipe },
+        { kind: 'defer', until: '2026-12-02', activityId: 'k1' },
+        { kind: 'defer', until: '2026-12-02', activityId: 'concept:c1' },
+      ],
+      candidates: [...candidates, mk('concept:c1@2', 'reentry-c1', 'probe', 5)],
     });
     expect(deferredPlan.protectedItems.map((c) => c.id)).toContain('l1'); // protected lock preserved
     expect(deferredPlan.items.map((i) => i.candidate.id)).not.toContain('k1');
+    expect(deferredPlan.items.map((i) => i.candidate.id)).not.toContain('concept:c1@2');
     const mirrored = projectTodayTrackAllocation(
       noContextRecipe,
       [...deferredPlan.protectedItems, ...deferredPlan.items.map((i) => i.candidate)],

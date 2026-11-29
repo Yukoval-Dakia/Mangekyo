@@ -368,10 +368,11 @@ export function planToday(input: TodayInput) {
         constraints: [id, '锁定材料当前不可打开'],
         options: ['保留锁定', '检查活动授权或材料'],
       });
-  for (const id of deferred)
-    if (protectedIds.has(id))
+  const isDeferred = (id: string) => deferred.has(id) || deferred.has(id.replace(/@\d+$/, ''));
+  for (const item of protectedItems)
+    if (isDeferred(item.id))
       conflicts.push({
-        constraints: [id, '推迟或替换与保护状态冲突'],
+        constraints: [item.id, '推迟或替换与保护状态冲突'],
         options: ['保留现场', '调整未开始的建议'],
       });
   let reserved = protectedItems
@@ -397,7 +398,7 @@ export function planToday(input: TodayInput) {
   const unresolvedLock = [...locked].some((id) => !catalog.has(id));
   const anchor = requestedWarmup ? catalog.get(requestedWarmup) : undefined;
   let warmup: string | null = null;
-  if (anchor?.open && !anchor.state && !deferred.has(anchor.id) && (!anchor.goalId || anchor.goalId === activeGoal) &&
+  if (anchor?.open && !anchor.state && !isDeferred(anchor.id) && (!anchor.goalId || anchor.goalId === activeGoal) &&
       !unresolvedLock && freeWindows.length > 0 && budgetMinutes >= reserved + schoolMinutes && budgetMinutes > 0) {
     const heldIndex = protectedItems.findIndex(item => item.id === anchor.id);
     const window = freeWindows.findIndex(minutes => minutes >= anchor.minutes);
@@ -457,7 +458,7 @@ export function planToday(input: TodayInput) {
       c.state ||
       locked.has(c.id) ||
       otherDayLocks.has(c.id) ||
-      deferred.has(c.id) ||
+      isDeferred(c.id) ||
       (c.goalId && c.goalId !== activeGoal)
     )
       continue;
