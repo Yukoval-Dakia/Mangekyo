@@ -49,6 +49,17 @@ it('replays one fixed-clock slice through the TS host and direct Python IPC', as
     expect(rows.find(r => r.ref === 'q-blur')?.identifiability).toBe(0.25);
     expect(rows.map(r => r.marginal_rank)).toEqual([1, 2, 3, 4]);
   }
+  const budgetV2 = await host.derive('plan/information-gain@2', {
+    ...sample,
+    constraints: { ...sample.constraints, budget_min: 3 },
+    candidate_pool: [
+      { ref: 'q-over', concept_ids: ['K'], item_novelty: 'transfer', representation: 'graph', est_min: 10 },
+      { ref: 'q-fit', concept_ids: ['K'], item_novelty: 'transfer', representation: 'graph', est_min: 3 },
+    ],
+  });
+  expect(budgetV2).toMatchObject({ kind: 'ok', outcome: { value: {
+    ranked_candidates: [{ ref: 'q-fit', marginal_rank: 1, reason_code: 'probe-unknown' }, { ref: 'q-over', marginal_rank: 2 }],
+  } } });
 
   const invalid = { ...sample, as_of_at: '2026-02-29T00:00:00Z' };
   const invalidSlice = 'invalid CanonicalEvidenceSlice@v1';
