@@ -22,6 +22,7 @@ import { recordWorkbookCorrection } from '../../modules/activity/workbook-correc
 import { buildWorkbookRubricEffectInput, buildWorkbookRubricPublication, classifyWorkbookRubricError, hasWorkbookOnceAttachmentReuse, listWorkbookCorrectionIds, listWorkbookPaperIds, loadWorkbookDetail, mapWorkbookReadFailure, parseWorkbookAssessmentParams, prepareWorkbookSubmit, readWorkbookAttemptOrNull, readWorkbookPaperSnapshot, readWorkbookSourceView, resolveWorkbookRubricResult, runWorkbookAttachmentUpload, runWorkbookBankSave, runWorkbookCorrection, runWorkbookPresentation, runWorkbookSavePaper, runWorkbookSubmitTransaction, selectWorkbookRubricAssessment, unwrapWorkbookRubricEffect, validateWorkbookRubricPreSend, validateWorkbookRubricRoute, workbookFactIdOf, type WorkbookErrorChecks } from '../../modules/activity/workbook-operations.ts';
 import { recordWorkbookPresentationCommand } from '../../modules/activity/workbook-presentation.ts';
 import { workbookPaperType, workbookQuestionsView, type WorkbookAttemptView, type WorkbookDetail, type WorkbookPaper, type WorkbookSummary } from '../../modules/activity/workbook-values.ts';
+import { formatQuestionPromptWithSharedMaterials } from '../../modules/content/asset.ts';
 import { projectWorkbookReview, readWorkbookAttempts, readWorkbookSummaries, type ReviewEntry } from '../../modules/activity/workbook-views.ts';
 import { submittedWatermark } from '../../modules/capture/request.ts';
 import { captureSourceCommand } from '../../modules/capture/source.ts';
@@ -268,7 +269,7 @@ export function openWorkbook(db: Db, activity: LoadedModule, {
       };
       let result;
       try {
-        const raw = await assessWithAgent({ question: selected.question.prompt, answer: selected.answer, rubric: selected.question.rubric },
+        const raw = await assessWithAgent({ question: formatQuestionPromptWithSharedMaterials(selected.question), answer: selected.answer, rubric: selected.question.rubric },
           { provider: settings, runEffect: runAssessmentEffect, allowSearch: settings.allowSearch, exaApiKey: settings.exaApiKey,
             ...(request.publicSearchQuery ? { publicSearchQuery: request.publicSearchQuery } : {}) });
         result = resolveWorkbookRubricResult(raw);

@@ -1,4 +1,4 @@
-import type { FactId } from '@mangekyo/kernel';
+import type { FactId, JsonObject } from '@mangekyo/kernel';
 import type { ConceptEvidenceRow } from './concept-evidence.ts';
 import type { AuthorizedKnowledgeGraph } from '@mangekyo/module-content/facts/knowledge-graph-overview';
 import type { ConceptMasteryState, NodePracticeCandidate, SelectNodePracticeInput } from '@mangekyo/module-plan/facts/node-practice';
@@ -7,7 +7,10 @@ import { projectIntakeQuestionCards } from '@mangekyo/module-capture/facts/intak
 import { intakeQuestionId } from '@mangekyo/module-content/facts/intake-question-bank';
 
 export type NodePracticeQuestion =
-  | { readonly id: FactId; readonly rev: number; readonly kind: 'content.asset'; readonly prompt: string; readonly isRedPenError?: boolean }
+  | {
+    readonly id: FactId; readonly rev: number; readonly kind: 'content.asset'; readonly prompt: string;
+    readonly sharedMaterials?: readonly JsonObject[] | undefined; readonly isRedPenError?: boolean;
+  }
   | {
     readonly id: FactId; readonly rev: number; readonly kind: 'activity.workspaceEntry';
     readonly prompt: string; readonly answer?: string | undefined; readonly rubric?: string | undefined; readonly isRedPenError?: boolean;
@@ -80,7 +83,11 @@ export function mapQuickPaperDraft(selection: { title: string; questionRefs: rea
     questions: selected.map(question => {
       const sourceQuestionRef = { id: question.id, rev: question.rev };
       if (question.kind === 'content.asset') {
-        return { kind: 'rubric', prompt: question.prompt, rubric: '请独立完成并结合题目思路核对。', sourceQuestionRef };
+        return {
+          kind: 'rubric', prompt: question.prompt, rubric: '请独立完成并结合题目思路核对。',
+          ...(question.sharedMaterials?.length ? { sharedMaterials: question.sharedMaterials } : {}),
+          sourceQuestionRef,
+        };
       }
       if (question.answer !== undefined) return { kind: 'exact', prompt: question.prompt, answers: [question.answer], sourceQuestionRef };
       if (question.rubric !== undefined && question.rubric.trim()) return { kind: 'rubric', prompt: question.prompt, rubric: question.rubric, sourceQuestionRef };

@@ -136,6 +136,42 @@ it.skipIf(!testDatabaseUrl)('serves onboarding status/apply idempotently and rec
       const questionRecord = await call(`/api/workspace/access/records/${qId}?offset=0`);
       expect(questionRecord).toMatchObject({ status: 200, body: { id: qId, title: '斜面受力', kind: 'question',
         question: { prompt: '求光滑斜面加速度', answer: '$a=g\\sin\\theta$', rubric: '分解重力并列牛顿第二定律' } } });
+
+      // Multi-part starter question writes parent shared stem + independent sub-question assets + part_of edges + sharedMaterials in quick-paper.
+      const multiProposal = structuredClone(proposed.body.proposal);
+      multiProposal.starterQuestions = [{
+        key: 'q-multi-ke', subject: '物理', title: '磁场圆周综合题',
+        prompt: '一个电子垂直射入磁感应强度为 $B$ 的匀强磁场，不计重力。', answer: '', rubric: '',
+        conceptKeys: ['c2'], difficulty: 'core', selected: true,
+        parts: [
+          { key: 'p1', label: '(1)', prompt: '求轨道半径 $r$', answer: '$r=mv/(eB)$', rubric: '由 $evB=mv^2/r$ 得', conceptKeys: ['c2'] },
+          { key: 'p2', label: '(2)', prompt: '速度大小是否改变？', answer: '不变', rubric: '洛伦兹力不做功', conceptKeys: ['c2'] },
+        ],
+      }];
+      const multiApply = await call('/api/onboarding/apply', { requestId: 'onboard-apply-multi', proposal: multiProposal });
+      expect(multiApply.status).toBe(200);
+      expect(multiApply.body.applied).toMatchObject({ questionCount: 2, edgeCount: 3 });
+      const partOfEdges = await db.snapshot({ learner: studioLearner }, tx => tx.query<{ kind: string; scope: string }>(
+        `SELECT r.data->>'kind' AS kind, r.data->>'scope' AS scope FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+         WHERE f.learner_id=$1 AND f.type='content.knowledgeEdge' AND f.retracted_rev IS NULL AND r.data->>'kind'='part_of'`, [studioLearner]));
+      expect(partOfEdges.rows).toHaveLength(2);
+      const ke = (graph.body.nodes as { id: string; title: string }[]).find(n => n.title === '动能定理')!;
+      const multiQp = await call(`/api/knowledge/graph/${ke.id}/quick-paper`, { requestId: 'onboard-qp-multi', count: 2 });
+      expect(multiQp.status).toBe(201);
+      expect(multiQp.body.questionCount).toBe(2);
+      const multiPaperView = await call(`/api/papers/${multiQp.body.paperId}`);
+      expect(multiPaperView.status).toBe(200);
+      const viewedQuestions = (multiPaperView.body.paper?.questions ?? multiPaperView.body.questions) as { prompt: string; sharedMaterials?: { source?: { id: string; rev: number; epoch: string; type: string }; pieces?: { text: string }[] }[] }[];
+      expect(viewedQuestions).toHaveLength(2);
+      expect(viewedQuestions.every(item => item.sharedMaterials?.[0]?.pieces?.[0]?.text === '一个电子垂直射入磁感应强度为 $B$ 的匀强磁场，不计重力。')).toBe(true);
+      expect(viewedQuestions.map(item => item.prompt).sort()).toEqual(['(1) 求轨道半径 $r$', '(2) 速度大小是否改变？']);
+      // Revoking/retracting the parent shared stem fails closed on subsequent reads of the issued paper.
+      const parentStemId = viewedQuestions[0]!.sharedMaterials![0]!.source!.id;
+      await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+        tx.query(`UPDATE facts SET retracted_rev = current_rev, changed_tick = $2 WHERE learner_id=$1 AND id=$3`, [studioLearner, tick, parentStemId])));
+      const revokedPaperView = await call(`/api/papers/${multiQp.body.paperId}`);
+      expect(revokedPaperView.status).toBe(403);
+
       const sseRes = await fetch(`http://127.0.0.1:${free}/api/onboarding/propose/stream`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ profileText: '高二物理化学', timeZone: 'Asia/Shanghai', mode: 'llm' }),

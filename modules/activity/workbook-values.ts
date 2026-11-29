@@ -37,6 +37,7 @@ export type WorkbookSourceQuestionRef = {
 };
 type WorkbookQuestionCore = {
   id: string; prompt: string; explanation: string | null; sourceQuestionRef?: WorkbookSourceQuestionRef;
+  sharedMaterials?: readonly JsonObject[];
 };
 export type WorkbookNumericQuestion = WorkbookQuestionCore & {
   kind: 'numeric'; answer: number; tolerance: number; unit: string | null;
@@ -76,6 +77,17 @@ export function sourceQuestionRef(value: unknown): WorkbookSourceQuestionRef | u
     throw new Error('来源题目标识无效。');
   }
 }
+export function sharedMaterialWitnesses(materials: readonly JsonObject[] | undefined): readonly TextbookBasis[] {
+  if (!materials?.length) return [];
+  const seen = new Map<string, TextbookBasis>();
+  for (const [w] of materials.map(e => parseTextbookBasis([e.source]))) {
+    const k = `${w!.id}:${w!.rev}`, held = seen.get(k);
+    if (held && (held.type !== w!.type || held.epoch !== w!.epoch)) throw new Error('共享材料来源见证冲突。');
+    if (!held) seen.set(k, w!);
+  }
+  return [...seen.values()];
+}
+
 export function workbookBankReference(value: unknown) {
   const row = record(value);
   return Object.keys(row).length === 1 ? sourceQuestionRef(row.sourceQuestionRef) : undefined;
@@ -125,11 +137,11 @@ export type WorkbookAttemptRequest = {
 } & WorkbookPacingFields;
 export type WorkbookQuestionView =
   | { id: string; kind: 'numeric'; prompt: string; unit: string | null
-      sourceQuestionRef?: WorkbookSourceQuestionRef }
+      sourceQuestionRef?: WorkbookSourceQuestionRef; sharedMaterials?: readonly JsonObject[] }
   | { id: string; kind: 'exact'; prompt: string; selfCheck: boolean
-      sourceQuestionRef?: WorkbookSourceQuestionRef }
+      sourceQuestionRef?: WorkbookSourceQuestionRef; sharedMaterials?: readonly JsonObject[] }
   | { id: string; kind: 'rubric'; prompt: string; rubricVersion: string
-      sourceQuestionRef?: WorkbookSourceQuestionRef }
+      sourceQuestionRef?: WorkbookSourceQuestionRef; sharedMaterials?: readonly JsonObject[] }
   | { id: string; kind: 'bank'; prompt: string; selfCheck: false
       sourceQuestionRef: WorkbookSourceQuestionRef
       responseSchema: AssessmentRelease['items'][number]['slots']
@@ -217,6 +229,18 @@ function draftQuestion(value: unknown, index: number, stored = false): WorkbookQ
   const source = sourceQuestionRef(row.sourceQuestionRef);
   const prompt = text(row.prompt, `第 ${index + 1} 题题面`, source ? pinnedPromptLimit : 4000, !!source);
   const explanation = optionalText(row.explanation, `第 ${index + 1} 题解析`, 4000);
+  const optionalShared = row.sharedMaterials === undefined
+    ? undefined
+    : (() => {
+      if (!Array.isArray(row.sharedMaterials) || row.sharedMaterials.length > 16) throw new Error(`第 ${index + 1} 题共享材料无效。`);
+      const parsed = row.sharedMaterials.map(jsonObject);
+      if (parsed.length && kind !== 'bank') {
+        try { sharedMaterialWitnesses(parsed); }
+        catch { throw new Error(`第 ${index + 1} 题共享材料缺少有效来源见证。`); }
+      }
+      return parsed.length ? parsed : undefined;
+    })();
+  const shared = optionalShared === undefined ? {} : { sharedMaterials: optionalShared };
   const id = `q${index + 1}`;
   if (kind === 'bank' && stored) {
     const { sourceAccessEpoch, sourceBasis, verification, interaction, sharedMaterials } = row;
@@ -239,6 +263,7 @@ function draftQuestion(value: unknown, index: number, stored = false): WorkbookQ
       tolerance,
       unit: optionalText(row.unit, `第 ${index + 1} 题单位`, 40),
       explanation,
+      ...shared,
       ...(source === undefined ? {} : { sourceQuestionRef: source }),
     };
   }
@@ -253,6 +278,7 @@ function draftQuestion(value: unknown, index: number, stored = false): WorkbookQ
       answers: alternatives(row.answers, source ? pinnedAnswerLimit : 500),
       selfCheck: row.selfCheck === true,
       explanation,
+      ...shared,
       ...(source === undefined ? {} : { sourceQuestionRef: source }),
     };
   }
@@ -271,6 +297,7 @@ function draftQuestion(value: unknown, index: number, stored = false): WorkbookQ
       rubric: text(row.rubric, `第 ${index + 1} 题评分标准`, 8000),
       rubricVersion: stored ? String(row.rubricVersion) : workbookRubricVersion,
       explanation,
+      ...shared,
       ...(source === undefined ? {} : { sourceQuestionRef: source }),
     };
   }
@@ -677,11 +704,12 @@ export function workbookQuestionView(question: WorkbookQuestion, release?: Asses
   const base = { id: question.id, prompt: question.prompt };
   const source = question.sourceQuestionRef;
   const ref = source === undefined ? {} : { sourceQuestionRef: source };
+  const shared = question.sharedMaterials?.length ? { sharedMaterials: question.sharedMaterials } : {};
   if (question.kind === 'numeric') {
-    return { ...base, kind: 'numeric', unit: question.unit, ...ref };
+    return { ...base, kind: 'numeric', unit: question.unit, ...shared, ...ref };
   }
   if (question.kind === 'exact') {
-    return { ...base, kind: 'exact', selfCheck: question.selfCheck, ...ref };
+    return { ...base, kind: 'exact', selfCheck: question.selfCheck, ...shared, ...ref };
   }
   if (question.kind === 'bank') {
     const item = release?.items.find(({ itemId }) => itemId === question.id);
@@ -690,7 +718,7 @@ export function workbookQuestionView(question: WorkbookQuestion, release?: Asses
       responseSchema: item.slots, sharedMaterials: question.sharedMaterials,
       ...(question.interaction === undefined ? {} : { interaction: question.interaction }) };
   }
-  return { ...base, kind: 'rubric', rubricVersion: question.rubricVersion, ...ref };
+  return { ...base, kind: 'rubric', rubricVersion: question.rubricVersion, ...shared, ...ref };
 }
 export function workbookQuestionsView(paper: WorkbookPaper): WorkbookQuestionView[] {
   return paper.questions.map(question => workbookQuestionView(question, paper.assessmentRelease));

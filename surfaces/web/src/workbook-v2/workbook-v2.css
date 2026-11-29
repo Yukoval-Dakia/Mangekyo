@@ -243,6 +243,114 @@
 .wbv2-prompt .katex { font-size: 1.05em; }
 .wbv2-prompt p { margin: 0 0 8px; }
 
+/* ---------- 大题共用材料 / 阅读题左右分栏 ---------- */
+.wbv2-shared {
+  background: color-mix(in srgb, var(--wbv2-surface) 78%, var(--wbv2-card));
+  border: 1px solid color-mix(in srgb, var(--wbv2-card-line) 72%, transparent);
+  border-radius: 16px;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  min-width: 0;
+}
+.wbv2-shared-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--wbv2-card-line) 55%, transparent);
+}
+.wbv2-shared-title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--wbv2-muted);
+}
+.wbv2-shared-toggle {
+  flex: none;
+  border: 0;
+  background: var(--wbv2-chip);
+  color: var(--wbv2-primary);
+  border-radius: var(--wbv2-radius-chip);
+  padding: 4px 11px;
+  font-size: 12px;
+  font-weight: 640;
+  cursor: pointer;
+}
+.wbv2-shared-toggle:hover { background: var(--wbv2-chip-active); }
+.wbv2-shared-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 15px;
+  line-height: 1.75;
+  color: var(--wbv2-ink);
+}
+.wbv2-shared-subtitle {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 680;
+  color: var(--wbv2-muted);
+}
+.wbv2-shared-text p { margin: 0 0 8px; }
+.wbv2-shared-text p:last-child { margin-bottom: 0; }
+
+.wbv2-split-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+.wbv2-split-work { min-width: 0; }
+@media (min-width: 900px) {
+  .wbv2-split-grid {
+    grid-template-columns: minmax(320px, 0.95fr) minmax(0, 1.05fr);
+    gap: 24px;
+  }
+  .wbv2-split-passage {
+    position: sticky;
+    top: 16px;
+    max-height: calc(100vh - 110px);
+    overflow-y: auto;
+    margin-bottom: 0;
+    scrollbar-width: thin;
+  }
+}
+
+/* ---------- 题库结构化多作答位 (responseSchema) ---------- */
+.wbv2-bank-slots {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.wbv2-bank-slot-label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--wbv2-muted);
+}
+.wbv2-bank-slot-label textarea,
+.wbv2-bank-slot-label input[type="text"] {
+  width: 100%;
+  color: var(--wbv2-ink);
+  background: var(--wbv2-surface);
+  border: 1px solid color-mix(in srgb, var(--wbv2-card-line) 85%, transparent);
+  border-radius: 14px;
+  padding: 10px 13px;
+  font-size: 15px;
+  line-height: 1.55;
+  resize: vertical;
+}
+.wbv2-bank-slot-numeric {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(110px, 0.45fr);
+  gap: 8px;
+}
+
 /* ---------- 交互画板题 ---------- */
 .wbv2-artifact {
   margin-top: 10px;

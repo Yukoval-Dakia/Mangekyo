@@ -176,8 +176,9 @@ export function adaptWorkspaceResult(raw: string, name: HostedTool, catalog?: 'w
   return {...adaptWorkspaceError(value,name,catalog),items};
 }
 
-const saveQuestionDefinition = tool('save_question','保存独立题面草稿。题库核验前不可发放。',{
+const saveQuestionDefinition = tool('save_question','保存独立题面草稿；若是大题下的小题，可用 shared_materials 引用大题共享题干/阅读材料，并用 save_edge 建立 part_of 关系。题库核验前不可发放。',{
   title:{type:'string',maxLength:240},prompt:{type:'string',maxLength:8000},
+  shared_materials:{type:'array',items:{type:'string'},maxItems:8},
   response_schema:{type:'array',items:{type:'object'},maxItems:32},
   assessment_contract:{type:'array',items:{type:'object'},maxItems:32},
 },['title','prompt']);

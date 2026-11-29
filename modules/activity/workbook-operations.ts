@@ -732,6 +732,22 @@ export async function selectWorkbookRubricAssessment(ports: {
     const record = await reads.fact(source, { mode: 'following' });
     manifestInputs.push(inputFor(source, record.ref.rev, record.accessEpoch));
   }
+  if (question.sharedMaterials?.length) {
+    const tracked = new Map<FactId, FactSnapshot>();
+    try {
+      await readFrozenWorkbookBank(reads, attempt.paper, (fact, mode) => {
+        if (mode === 'following') tracked.set(fact.ref.id, fact);
+      });
+    } catch (error) {
+      if (ports.unavailable(error) || error instanceof WorkbookSourceMismatch) {
+        ports.fail(409, '共享材料来源当前不可读取。');
+      }
+      throw error;
+    }
+    for (const fact of tracked.values()) {
+      manifestInputs.push(inputFor(fact.ref.id, fact.ref.rev, fact.accessEpoch));
+    }
+  }
   const attached = await readWorkbookQuestionAttachments(
     attachmentId => reads.fact(attachmentId, { mode: 'following' }).catch(error => {
       if (ports.unavailable(error)) return null;

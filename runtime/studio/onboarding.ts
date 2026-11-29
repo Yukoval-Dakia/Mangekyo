@@ -11,10 +11,11 @@ import {
   planRulePayloadsFromProposal, type OnboardingConcept, type OnboardingDiscipline,
 } from '../../modules/plan/onboarding.ts';
 import { setStudyGoal } from '../../modules/plan/goal-values.ts';
+import { buildSubQuestionAsset } from '../../modules/content/asset.ts';
 import { openKnowledgeName } from '../../modules/content/knowledge-entity.ts';
 import { configureResearch, researchPurpose } from '../../modules/companion/research.ts';
 import { OnboardingAgentError, proposeOnboardingWithAgent, runOnboardingSseStream, type OnboardingAgentResult } from '../../executors/teaching/onboarding-agent.ts';
-import { parseRequest, purpose, studioHost } from './identity.ts';
+import { parseRequest, purpose, studioHost, studioLearner } from './identity.ts';
 import { memoryId } from './memory.ts';
 import { settingsId as researchSettingsId } from './research-sources.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
@@ -195,21 +196,43 @@ async function applyProposal(rawBody: Record<string, unknown>, send: Send, snaps
       to: { kind: 'concept', sourceUse: to }, sourceUses: [from, to] } });
     if (receipt.wrote.length) applied.edgeCount += 1;
   }
+  const linkTargets = async (scopeKey: string, qUse: Use, keys: readonly string[], difficulty: string) => {
+    for (const [key, concept] of keys.map(k => [k, concepts.get(k)] as const)
+      .filter((entry): entry is readonly [string, Use] => Boolean(entry[1]))) {
+      await run('content.createKnowledgeEdge', `targets:${scopeKey}:${key}`, { id: id(requestId, 'targets', `${scopeKey}:${key}`),
+        purpose, edge: { kind: 'targets_concept', scope: `冷启动摸底：${difficulty}`,
+          from: { kind: 'question', sourceUse: qUse }, to: { kind: 'concept', sourceUse: concept }, sourceUses: [qUse, concept] } });
+    }
+  };
   for (const [index, question] of proposal.starterQuestions.entries()) {
     if (question.selected === false) continue;
-    const questionId = id(requestId, 'question', question.key || String(index));
-    const receipt = await run('content.saveQuestion', `question:${question.key || index}`, { id: questionId, purpose,
+    const qKey = question.key || String(index), questionId = id(requestId, 'question', qKey);
+    const hasParts = Boolean(question.parts && question.parts.length >= 2);
+    const answerBlock = (!hasParts || question.answer || question.rubric)
+      ? [{ id: 'answer', parentId: null, body: { kind: 'text', text: `参考答案：${question.answer}\n评分要点：${question.rubric}` } }] : [];
+    const receipt = await run('content.saveQuestion', `question:${qKey}`, { id: questionId, purpose,
       asset: { kind: 'question', title: question.title, promptBlockId: 'prompt',
-        blocks: [{ id: 'prompt', parentId: null, body: { kind: 'text', text: question.prompt } },
-          { id: 'answer', parentId: null, body: { kind: 'text', text: `参考答案：${question.answer}\n评分要点：${question.rubric}` } }] } });
+        blocks: [{ id: 'prompt', parentId: null, body: { kind: 'text', text: question.prompt } }, ...answerBlock] } });
     if (!receipt.wrote.length) continue;
-    applied.questionCount += 1;
-    const questionUse = use(receipt, questionId);
-    for (const [key, concept] of question.conceptKeys.map(key => [key, concepts.get(key)] as const)
-      .filter((entry): entry is readonly [string, Use] => Boolean(entry[1]))) {
-      await run('content.createKnowledgeEdge', `targets:${question.key}:${key}`, { id: id(requestId, 'targets',
-        `${question.key}:${key}`), purpose, edge: { kind: 'targets_concept', scope: `冷启动摸底：${question.difficulty}`,
-        from: { kind: 'question', sourceUse: questionUse }, to: { kind: 'concept', sourceUse: concept }, sourceUses: [questionUse, concept] } });
+    const parentUse = use(receipt, questionId);
+    if (!hasParts) {
+      applied.questionCount += 1;
+      await linkTargets(question.key, parentUse, question.conceptKeys, question.difficulty);
+      continue;
+    }
+    for (const part of question.parts!) {
+      const partScope = `${qKey}:${part.key}`, subId = id(requestId, 'question', partScope);
+      const subReceipt = await run('content.saveQuestion', `question:${partScope}`, { id: subId, purpose,
+        asset: buildSubQuestionAsset({ learner: studioLearner, parent: parentUse, title: `${question.title} ${part.label}`,
+          prompt: `${part.label} ${part.prompt}`.trim(), answer: part.answer, rubric: part.rubric }) });
+      if (!subReceipt.wrote.length) continue;
+      applied.questionCount += 1;
+      const subUse = use(subReceipt, subId);
+      const edgeRec = await run('content.createKnowledgeEdge', `part_of:${partScope}`, { id: id(requestId, 'part_of', partScope),
+        purpose, edge: { kind: 'part_of', scope: `大题 ${part.label} 小问`,
+          from: { kind: 'question', sourceUse: subUse }, to: { kind: 'question', sourceUse: parentUse }, sourceUses: [subUse, parentUse] } });
+      if (edgeRec.wrote.length) applied.edgeCount += 1;
+      await linkTargets(partScope, subUse, part.conceptKeys.length ? part.conceptKeys : question.conceptKeys, question.difficulty);
     }
   }
   const memo = buildOnboardingCompanionMemo(proposal);

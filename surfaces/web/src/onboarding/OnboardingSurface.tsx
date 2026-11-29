@@ -956,6 +956,9 @@ function QuestionPreview({
           <span className={`ob-badge ob-badge--${question.difficulty}`}>
             {DIFFICULTY_LABELS[question.difficulty]}
           </span>
+          {question.parts && question.parts.length >= 2 && (
+            <span className="ob-badge">{question.parts.length} 小问</span>
+          )}
           {question.conceptKeys
             .map(key => conceptTitleByKey.get(key))
             .filter(Boolean)
@@ -974,18 +977,31 @@ function QuestionPreview({
       {open && (
         <div className="ob-question-body">
           <div className="ob-question-block">
-            <span className="ob-question-label">题干</span>
+            <span className="ob-question-label">{question.parts && question.parts.length >= 2 ? '公共题干 / 共享材料' : '题干'}</span>
             <MathText text={question.prompt} />
           </div>
-          <div className="ob-question-block">
-            <span className="ob-question-label">参考答案</span>
-            <MathText text={question.answer} />
-          </div>
-          {question.rubric && (
-            <div className="ob-question-block">
-              <span className="ob-question-label">评分要点</span>
-              <MathText text={question.rubric} />
-            </div>
+          {question.parts && question.parts.length >= 2 ? (
+            question.parts.map((part) => (
+              <div key={part.key} className="ob-question-block">
+                <span className="ob-question-label">小问 {part.label}</span>
+                <MathText text={part.prompt} />
+                {part.answer && <MathText text={`参考答案：${part.answer}`} />}
+                {part.rubric && <MathText text={`评分要点：${part.rubric}`} />}
+              </div>
+            ))
+          ) : (
+            <>
+              <div className="ob-question-block">
+                <span className="ob-question-label">参考答案</span>
+                <MathText text={question.answer} />
+              </div>
+              {question.rubric && (
+                <div className="ob-question-block">
+                  <span className="ob-question-label">评分要点</span>
+                  <MathText text={question.rubric} />
+                </div>
+              )}
+            </>
           )}
         </div>
       )}

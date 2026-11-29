@@ -99,6 +99,15 @@ export type OnboardingEdge = {
   rationale: string;
 };
 
+export type OnboardingStarterQuestionPart = {
+  key: string;
+  label: string;
+  prompt: string;
+  answer: string;
+  rubric: string;
+  conceptKeys: string[];
+};
+
 export type OnboardingStarterQuestion = {
   key: string;
   subject: string;
@@ -109,6 +118,7 @@ export type OnboardingStarterQuestion = {
   conceptKeys: string[];
   difficulty: 'foundation' | 'core' | 'stretch';
   selected: boolean;
+  parts?: OnboardingStarterQuestionPart[];
 };
 
 export type OnboardingMeta = {
@@ -588,7 +598,8 @@ export function parseOnboardingProposal(raw: unknown): OnboardingProposal {
     const rec = asRecord(asArray(root.starterQuestions)[i]);
     const title = cleanText(rec.title, 240);
     const prompt = cleanText(rec.prompt, 4000);
-    if (!title && !prompt) continue;
+    const answer = cleanText(rec.answer, 2000);
+    const rubric = cleanText(rec.rubric, 1600);
     const conceptKeys: string[] = [];
     const seenCk = new Set<string>();
     for (const ck of asArray(rec.conceptKeys)) {
@@ -597,16 +608,43 @@ export function parseOnboardingProposal(raw: unknown): OnboardingProposal {
       seenCk.add(k);
       conceptKeys.push(k);
     }
+    const usedPartKeys = new Set<string>();
+    const rawParts: OnboardingStarterQuestionPart[] = [];
+    for (let pIdx = 0; pIdx < asArray(rec.parts).length; pIdx += 1) {
+      const pRec = asRecord(asArray(rec.parts)[pIdx]);
+      const pPrompt = cleanText(pRec.prompt, 2400);
+      if (!pPrompt) continue;
+      const pConcepts: string[] = [];
+      const seenPartCk = new Set<string>();
+      for (const ck of asArray(pRec.conceptKeys)) {
+        const k = resolveConceptKey(ck);
+        if (!k || seenPartCk.has(k)) continue;
+        seenPartCk.add(k);
+        pConcepts.push(k);
+      }
+      rawParts.push({
+        key: cleanKey(pRec.key, 'part', pIdx, usedPartKeys),
+        label: cleanText(pRec.label, 24) || `(${rawParts.length + 1})`,
+        prompt: pPrompt,
+        answer: cleanText(pRec.answer, 1200),
+        rubric: cleanText(pRec.rubric, 1200),
+        conceptKeys: pConcepts.length ? pConcepts : [...conceptKeys],
+      });
+      if (rawParts.length >= 8) break;
+    }
+    const parts = rawParts.length >= 2 ? rawParts : undefined;
+    if (!title && !prompt && !parts) continue;
     starterQuestions.push({
       key: cleanKey(rec.key, 'question', i, usedQuestionKeys),
       subject: cleanText(rec.subject, 80) || learnerSummary.selectedSubjects[0] || '综合',
-      title: title || clipText(prompt, 80),
+      title: title || clipText(prompt || parts?.[0]?.prompt || '', 80),
       prompt: prompt || title,
-      answer: cleanText(rec.answer, 2000),
-      rubric: cleanText(rec.rubric, 1600),
+      answer,
+      rubric,
       conceptKeys,
       difficulty: pickOne(rec.difficulty, DIFFICULTIES, 'foundation'),
       selected: typeof rec.selected === 'boolean' ? rec.selected : true,
+      ...(parts ? { parts } : {}),
     });
     if (starterQuestions.length >= 24) break;
   }

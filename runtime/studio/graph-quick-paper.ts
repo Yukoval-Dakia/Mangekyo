@@ -3,7 +3,7 @@ import { factId, isFactUnavailable, readAvailable, readLearnerClock, snapshotFac
 import { readConceptAttemptEvidence } from '../../modules/activity/concept-evidence.ts';
 import { buildNodePracticeInput, collectRedPenQuestionIds, mapQuickPaperDraft, type NodePracticeQuestion } from '../../modules/activity/node-practice-candidates.ts';
 import { workspaceEntry } from '../../modules/activity/workspace-values.ts';
-import { applyAssetQuestionSolutions, parseAsset, questionPrompt, questionSolutionFields } from '../../modules/content/asset.ts';
+import { applyAssetQuestionSolutions, parseAsset, questionPrompt, questionSolutionFields, resolveQuestionSharedMaterials } from '../../modules/content/asset.ts';
 import { readAuthorizedKnowledgeGraph } from '../../modules/content/knowledge-graph-overview.ts';
 import { projectBatchConceptMastery } from '../../modules/learner/knowledge-mastery.ts';
 import { buildSelectionEvidenceSlice, buildUnifiedExposureLocks, finalizeQuestionSelection, recallSelectionCandidates,
@@ -44,7 +44,11 @@ export async function issueGraphQuickPaperResponse(
       if (opened.type === 'content.asset') {
         const asset = parseAsset(opened.value);
         asset.basis?.forEach(source => { if (source.type === 'activity.textMaterial') materialIds.add(source.id); });
-        if (asset.kind === 'question' && questionPrompt(asset).trim()) (solutions.set(opened.ref.id, questionSolutionFields(asset)), questions.push({ id: opened.ref.id, rev: opened.ref.rev, kind: 'content.asset', prompt: questionPrompt(asset) }));
+        if (asset.kind === 'question' && questionPrompt(asset).trim()) {
+          const sharedMaterials = await resolveQuestionSharedMaterials(gated, asset);
+          solutions.set(opened.ref.id, questionSolutionFields(asset));
+          questions.push({ id: opened.ref.id, rev: opened.ref.rev, kind: 'content.asset', prompt: questionPrompt(asset), ...(sharedMaterials.length ? { sharedMaterials } : {}) });
+        }
       } else if (opened.type === 'activity.workspaceEntry') {
         const value = workspaceEntry(opened.value);
         if (value.kind === 'question' && value.body.trim()) questions.push({ id: opened.ref.id, rev: opened.ref.rev, kind: 'activity.workspaceEntry', prompt: value.body,
