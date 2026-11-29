@@ -3,6 +3,7 @@ import {
   type CurriculumTrack, type SubjectTrackRecipe,
 } from './asymmetric-recipe.ts';
 import { parseMicroDrillStudyRecord } from './micro-drill-host.ts';
+import { packCandidates } from './offline-pack.ts';
 import { filterMicroActivities, resolveCampaignState, type CampaignStateView, type MicroTimeBucket } from './campaign-and-micro.ts';
 import { buildLongBreakReentryPlan, type LongBreakReentryPlan } from './exam-pacing-and-reentry.ts';
 import type { GoalStatus } from './goal-values.ts';
@@ -119,7 +120,11 @@ export function collectTrackCompletionFromFact(
       }
     }
     if (raw.offlinePack && typeof raw.submittedAt === 'string') {
-      try { recordTrackCompletionDay(target, 'memory', dayOf(raw.submittedAt)); } catch { /* ignore */ }
+      const packId = typeof (raw.offlinePack as { id?: unknown }).id === 'string'
+        ? (raw.offlinePack as { id: string }).id : '';
+      const matchedPack = packCandidates().find(p => p.id === packId);
+      const track: CurriculumTrack = matchedPack ? candidateTrackFor(matchedPack) : 'fluency';
+      try { recordTrackCompletionDay(target, track, dayOf(raw.submittedAt)); } catch { /* ignore */ }
     }
   }
 }
