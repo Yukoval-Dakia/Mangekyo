@@ -108,14 +108,14 @@ describe('Micro-drill host catalog & server-side zero-spoiler evaluation', () =>
     expect(evaluateMicroDrillSubmission({ kind: 'first_step', taskId: 'personal:a2:att1:q1', payload: { selectedStepId: 'p-valid' } }, () => null, personalSrc)).toMatchObject({ verdict: 'correct' });
     const dripEval = evaluateMicroDrillSubmission({ kind: 'fault_microcard', taskId: 'drip:att1:kc-dom', payload: { conceptId: 'kc-dom', selfCheck: 'recalled' } }, () => null);
     expect(dripEval).toMatchObject({ verdict: 'correct', stabilized: true, autoWritesMastery: false });
-    const dripRec = buildMicroDrillStudyRecord({ kind: 'fault_microcard', taskId: 'drip:att1:kc-dom', payload: { conceptId: 'kc-dom', selfCheck: 'recalled' } }, dripEval, '2026-11-29')!;
+    const dripRec = buildMicroDrillStudyRecord({ kind: 'fault_microcard', taskId: 'drip:att1:kc-dom', payload: { conceptId: 'kc-dom', selfCheck: 'recalled' } }, dripEval, '2026-11-29', '2026-11-29T08:00:00.000Z')!;
     const parsedDrip = parseMicroDrillStudyRecord(dripRec.text)!;
-    const stabilized = countStabilizedMicrocardsByDrip([{ record: parsedDrip, recordedAt: '2026-11-29T08:00:00Z' }]);
+    const stabilized = countStabilizedMicrocardsByDrip([parsedDrip]);
     expect(stabilized.get('drip:att1:kc-dom')).toBe(1);
     expect(stabilized.get('drip:att2:kc-dom')).toBeUndefined();
     const regressed = countStabilizedMicrocardsByDrip([
-      { record: parsedDrip, recordedAt: '2026-11-29T08:00:00Z' },
-      { record: { ...parsedDrip, outcome: 'unknown' }, recordedAt: '2026-11-29T09:00:00Z' },
+      { ...parsedDrip, outcome: 'unknown', recordedAt: '2026-11-29T09:00:00.000Z' },
+      parsedDrip,
     ]);
     expect(regressed.get('drip:att1:kc-dom')).toBeUndefined();
   });

@@ -115,7 +115,7 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
             const tomorrowCompleted = new Set<string | null>();
             const pendingFacts: FactSnapshot[] = [];
             const lastCompletedByTrack: Partial<Record<'memory' | 'fluency' | 'construction' | 'context_input', string>> = {};
-            const microRecords: { readonly record: MicroDrillProgressRecord; readonly recordedAt?: string }[] = [];
+            const microRecords: MicroDrillProgressRecord[] = [];
             let latestActivityAt: string | undefined;
             for await (const fact of readFactCollection(tx, read, todayFactTypes, { pinTypes: [workbookPaperType] })) {
               if (fact.type === planRuleType) rules.push({ id: fact.ref.id, rev: fact.ref.rev, data: planRule(fact.value) });
@@ -126,7 +126,7 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
                 collectTrackCompletionFromFact(lastCompletedByTrack, fact.type, fact.value, dayOf);
                 if (fact.type === studyRecordType && typeof (fact.value as { text?: unknown })?.text === 'string') {
                   const parsed = parseMicroDrillStudyRecord((fact.value as { text: string }).text);
-                  if (parsed) microRecords.push({ record: parsed, recordedAt: `${factSubmittedAt(fact.value) ?? ''}|${fact.ref.id}` });
+                  if (parsed) microRecords.push(parsed);
                 }
               }
               if (fact.type === workbookAttemptType || fact.type === studyRecordType) {

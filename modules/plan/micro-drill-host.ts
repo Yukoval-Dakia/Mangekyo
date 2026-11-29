@@ -376,6 +376,7 @@ export type MicroDrillProgressRecord = {
   readonly kind: MicroDrillKind;
   readonly taskId: string;
   readonly day: string;
+  readonly recordedAt?: string;
   readonly outcome: MicroDrillOutcome;
   readonly diagnosedStage?: string;
   readonly conceptId?: string;
@@ -436,6 +437,7 @@ export function buildMicroDrillStudyRecord(
   raw: Record<string, unknown>,
   evaluation: unknown,
   day: string,
+  recordedAt?: string,
 ): { readonly title: string; readonly text: string; readonly record: MicroDrillProgressRecord } | null {
   const kind = typeof raw.kind === 'string' ? raw.kind : '';
   const taskId = typeof raw.taskId === 'string' ? raw.taskId : '';
@@ -471,6 +473,7 @@ export function buildMicroDrillStudyRecord(
     kind: typedKind,
     taskId,
     day,
+    ...(recordedAt ? { recordedAt } : {}),
     outcome,
     ...(diagnosedStage ? { diagnosedStage } : {}),
     ...(conceptId ? { conceptId } : {}),
@@ -506,6 +509,9 @@ export function parseMicroDrillStudyRecord(text: string): MicroDrillProgressReco
       kind: parsed.kind as MicroDrillKind,
       taskId: parsed.taskId,
       day: parsed.day,
+      ...(typeof parsed.recordedAt === 'string' && parsed.recordedAt.trim()
+        ? { recordedAt: parsed.recordedAt.trim() }
+        : {}),
       outcome: parsed.outcome,
       ...(typeof parsed.diagnosedStage === 'string' && parsed.diagnosedStage.trim()
         ? { diagnosedStage: parsed.diagnosedStage.trim() }
@@ -520,12 +526,12 @@ export function parseMicroDrillStudyRecord(text: string): MicroDrillProgressReco
 }
 
 export function countStabilizedMicrocardsByDrip(
-  entries: readonly { readonly record: MicroDrillProgressRecord; readonly recordedAt?: string }[],
+  records: readonly MicroDrillProgressRecord[],
 ): ReadonlyMap<string, number> {
   const latest = new Map<string, { readonly stamp: string; readonly outcome: MicroDrillOutcome }>();
-  for (const { record, recordedAt } of entries) {
+  for (const record of records) {
     if (record.kind !== 'fault_microcard' || !record.taskId.startsWith('drip:')) continue;
-    const stamp = recordedAt ?? record.day;
+    const stamp = record.recordedAt ?? record.day;
     const prev = latest.get(record.taskId);
     if (!prev || stamp >= prev.stamp) {
       latest.set(record.taskId, { stamp, outcome: record.outcome });
