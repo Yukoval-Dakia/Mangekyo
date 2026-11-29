@@ -19,6 +19,8 @@ type BacktraceDripSource = {
     };
     readonly inference: {
       readonly errorStage: string | null;
+      readonly matchBasis?: readonly string[];
+      readonly matchStrength?: string;
     };
   }[];
 };
@@ -52,6 +54,11 @@ export function projectBacktraceFaultDrips(
   for (const mistake of backtrace.similarMistakes) {
     const stage = asErrorStage(mistake.inference.errorStage ?? backtrace.target?.errorStage);
     if (!stage) continue;
+    const basis = mistake.inference.matchBasis ?? [];
+    const conceptAnchored =
+      mistake.inference.matchStrength !== 'similar_clue' &&
+      (basis.includes('concept') || basis.includes('same_question'));
+    const localizedSingleKc = singleConceptId !== null && conceptAnchored;
     const conceptId = singleConceptId ?? concepts[0] ?? 'unlocalized';
     const conceptTitle =
       (singleConceptId ? options.conceptLabelById?.get(singleConceptId) : undefined) ??
@@ -64,7 +71,7 @@ export function projectBacktraceFaultDrips(
       conceptId,
       conceptTitle,
       errorStage: stage,
-      witnessKind: singleConceptId ? 'single_kc' : 'unlocalized_joint',
+      witnessKind: localizedSingleKc ? 'single_kc' : 'unlocalized_joint',
       occurredAt: mistake.evidence.submittedAt ?? '1970-01-01T00:00:00.000Z',
     });
   }
