@@ -197,11 +197,13 @@ function normalizeDraft(recipe: TodayAsymmetricRecipeSummary): TodayAsymmetricRe
  * and delegates deterministic grading to POST /api/activities/micro-drill/evaluate.
  */
 export function MicroDrillWorkbench({
+  day,
   recipe,
   allocation,
   locked = false,
   onSaveRecipe,
 }: {
+  readonly day?: string | undefined;
   readonly recipe?: TodayAsymmetricRecipeSummary | null | undefined;
   readonly allocation?: TodayAsymmetricAllocationSummary | null | undefined;
   readonly locked?: boolean;
@@ -223,10 +225,12 @@ export function MicroDrillWorkbench({
     blind_diff: 0,
   });
   const [catalog, setCatalog] = useState<MicroDrillCatalog | null>(null);
+  const [loadedDay, setLoadedDay] = useState<string | null>(null);
   const [completedIds, setCompletedIds] = useState<readonly string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const localTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
+  const activeDayKey = day ?? '';
 
   useEffect(() => {
     if (!userPickedTab) setTab(recommendedTab);
@@ -240,7 +244,9 @@ export function MicroDrillWorkbench({
   }, [editingRecipe, recipe]);
 
   useEffect(() => {
-    if (catalog || (!open && error)) return;
+    const staleDay = Boolean(activeDayKey && loadedDay !== null && loadedDay !== activeDayKey);
+    if (catalog && !staleDay) return;
+    if (!catalog && !open && error) return;
     let alive = true;
     setLoading(true);
     setError('');
@@ -248,6 +254,7 @@ export function MicroDrillWorkbench({
       .then((data) => {
         if (!alive) return;
         setCatalog(data);
+        setLoadedDay(activeDayKey || data.todayProgress?.day || '');
         setCompletedIds(data.completedTaskIds ?? data.todayProgress?.completedTaskIds ?? []);
       })
       .catch(() => {
@@ -259,7 +266,7 @@ export function MicroDrillWorkbench({
     return () => {
       alive = false;
     };
-  }, [catalog, localTimeZone, open]);
+  }, [activeDayKey, catalog, loadedDay, localTimeZone, open]);
 
   const evaluate = async <T,>(kind: DrillTab, taskId: string, payload: unknown): Promise<T> => {
     const result = await api<T & { readonly persisted?: boolean }>('/activities/micro-drill/evaluate', {

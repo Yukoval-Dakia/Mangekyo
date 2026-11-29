@@ -1,5 +1,41 @@
+import type { LongBreakReentryPlanWire } from '@mangekyo/kernel';
 import type { ActivityRef, Duration } from '../today-pack';
 import type { ResumeBreadcrumbSnapshot } from './ResumeBreadcrumb';
+
+export type TodayReentryBucketItem = {
+  readonly conceptId: string;
+  readonly title: string;
+  readonly retentionProbability: number | null;
+  readonly examWeight: number;
+  readonly bucket: 'likelyStillSolid' | 'likelyFaded' | 'uncertainNeedsProbe';
+};
+
+export type TodayReentryProbeItem = TodayReentryBucketItem & {
+  readonly informationGainScore: number;
+  readonly reasonLabel: string;
+};
+
+export type TodayReentryPlan = {
+  readonly triggered: boolean;
+  readonly inactiveDays: number;
+  readonly minInactiveDays: number;
+  readonly maxProbeCount: number;
+  readonly headline: string;
+  readonly reassuranceMessage: string;
+  readonly buckets: {
+    readonly likelyStillSolid: readonly TodayReentryBucketItem[];
+    readonly likelyFaded: readonly TodayReentryBucketItem[];
+    readonly uncertainNeedsProbe: readonly TodayReentryBucketItem[];
+  };
+  readonly probeItems: readonly TodayReentryProbeItem[];
+  readonly lockedActivityIds: readonly string[];
+  readonly filteredRefusedCount: number;
+  readonly rawOverdueCount: number;
+  readonly suppressedOverdueCount: number;
+};
+
+type _ReentryWireCheck = TodayReentryPlan extends LongBreakReentryPlanWire ? true : never;
+export const _reentryWireCheck: _ReentryWireCheck = true;
 
 export type TodayMode = 'any' | 'one-hand' | 'voice';
 
@@ -105,6 +141,7 @@ export type TodayPlanV2 = {
   asymmetricAllocation?: import('../workbook-v2').TodayAsymmetricAllocationSummary;
   tomorrowWarmup?: TomorrowWarmupSummary;
   faultMicrocardDrips?: readonly import('../workbook-v2').FaultMicrocardDrip[];
+  reentryPlan?: TodayReentryPlan | null;
   totalMinutes: number;
   budgetMinutes: number;
   budgetBasis: string;
