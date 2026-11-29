@@ -775,7 +775,7 @@ export function TodaySurface({
                 <button
                   type="button"
                   className="wbv2-action"
-                  disabled={busy}
+                  disabled={locked}
                   onClick={() => {
                     const warmup = plan.tomorrowWarmup;
                     if (!warmup || warmup.state !== 'suggested') return;

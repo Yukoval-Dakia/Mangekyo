@@ -76,6 +76,7 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
         let goal: { id: string; rev: number; text: string | null; status: GoalStatus } | null = null;
         const rules: { id: string; rev: Revision; data: PlanRule }[] = [];
         let hostView: TodayHostView | undefined;
+        let unfilteredCandidates: Parameters<typeof todayDeriver.derive>[0]['candidates'] = [];
         const gathered = await gatherSnapshot({ ...db, snapshot: (_, work) => work(tx) }, scope, ctx =>
           todayDeriver.gather(ctx, async ({ read }) => {
             const current = await readGoal(tx, access, read);
@@ -101,12 +102,13 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
               ...(settings.lastOpenedAt !== undefined ? { lastOpenedAt: settings.lastOpenedAt } : {}),
               ...(latestActivityAt !== undefined ? { latestActivityAt } : {}),
             }, gatheredRules, goal ? [{ id: goal.id, text: goal.text, status: goal.status }] : [], graphSources);
-            const candidates = paused ? [] : applyMicroFilter([
+            unfilteredCandidates = paused ? [] : [
               ...papers.flatMap(fact => todayPaper(fact, completed, day) ?? []),
               ...projectPendingCorrectionCandidates(collectPendingCorrectionSources(pendingFacts, await allAssessments(tx))),
               ...projectFreshMaterialCandidates(collectFreshMaterialSources(pendingFacts), settings.now),
               ...projectGraphAndBankCandidates(graphSources, gatheredRules),
-            ], hostView);
+            ];
+            const candidates = applyMicroFilter(unfilteredCandidates, hostView);
             return { ...settings, ...validate(todayDuration, params.get('duration')), ...(goal && { goal }),
               rules: gatheredRules, candidates, includeBuiltinPacks: false, constraints: { budget_min: null, locks: [], deadlines: [] } };
           }));
@@ -115,7 +117,9 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
         if (outcome.kind !== 'value') throw new Error(outcome.reason);
         if (!hostView) throw new Error('今天的活动视图未就绪。');
         const { campaignState, reentryPlan, asymmetricRecipe } = hostView;
-        const tomorrowWarmup = resolveTomorrowWarmupPreview(settings.now, settings.timeZone, paused, input);
+        const tomorrowWarmup = resolveTomorrowWarmupPreview(settings.now, settings.timeZone, paused, {
+          ...input, candidates: unfilteredCandidates,
+        });
         return { ...outcome.value, alternatives: input.candidates.filter(c => outcome.value.shortlist.includes(c.id)),
           rules, goal, observedThrough: input.observedThrough, openedAt: settings.now, campaignState, reentryPlan,
           asymmetricRecipe, tomorrowWarmup, reentry: null, ...(paused && { paused: true as const }) };
