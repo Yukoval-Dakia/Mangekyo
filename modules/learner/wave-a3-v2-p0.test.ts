@@ -92,10 +92,11 @@ it('retention bucket: criteria 指向的 KC 之外零计入且未知整题可由
   const local = input(undefined, [{ ...ev({ concept_ids: ['k1', 'k2'] }) }], obs1);
   const v2Base = retentionBaseline({ ...frozen, input: input('k1', [ev({ ref: 'v#1', concept_ids: ['k1', 'k2'], criteria: [crit('k1'), { ...crit('k2'), criterion_id: 'k2' }] }),
     ev({ ref: 'v', item_id: '1', concept_ids: ['k1', 'k2'], criteria: [{ ...crit('k2'), criterion_id: 'k2' }, crit('k1')] }), ev({ ref: 'v#1', rev: 2, concept_ids: ['k1'], outcome: 'incorrect' })]) });
-  const localCrits = (retentionSlice(local).events[0] as { criteria?: { kc_links: { weight: number }[] }[] }).criteria ?? [];
+  const localCritsV3 = (retentionSlice(local, 'cognition@3').events[0] as { criteria?: { kc_links: { weight: number }[] }[] }).criteria ?? [];
+  const localCritsV4 = (retentionSlice(local, 'cognition@4').events[0] as { criteria?: unknown[] }).criteria ?? [];
   const noLeak = extractConceptForecastSignals([{ effectiveTick: '9' as Tick, observedThrough: '9' as Tick, probability: .8, kcId: 'k1', paperQuestionIds: ['q:1'], basisRefs: [] }], new Set(['k2']), new Map([['q:1', ['k2' as FactId]]]));
   expect([independentRetentionEvidence(input('k1')).length, independentRetentionEvidence(input('k2')).length, independentRetentionEvidence(local).length,
-    frozen.estimate.kind, retentionBaseline(frozen).probability, v2Base.probability, localCrits.map(c => c.kc_links[0]?.weight), noLeak.length]).toEqual([1, 0, 1, 'probabilistic', 1, 0.5, [0.5, 1], 0]);
+    frozen.estimate.kind, retentionBaseline(frozen).probability, v2Base.probability, localCritsV3.map(c => c.kc_links[0]?.weight), localCritsV4.length, noLeak.length]).toEqual([1, 0, 0, 'probabilistic', 1, 0.5, [0.5, 1], 0, 0]);
 });
 
 const factRow = (id: string, type: string, tick: string, data: unknown): RawFlowFact => ({ id, type, rev: 1, author: 'test', createdTick: tick, data });
@@ -115,10 +116,10 @@ it('deriveEventsFromSnap: partial/score_norm 保留、novelty 真实区分、ite
   expect(built.slice.omissions).toEqual([{ ref: { id: 'a4', rev: 1 }, item_id: 'i1', reason: 'unwitnessed-independence' }, { ref: { id: 'a4', rev: 1 }, item_id: 'i3', reason: 'unwitnessed-independence' }]);
 });
 
-it('V1/V2 适配器 F37 零漂移且生产默认 cognition@3', async ({ onTestFinished }) => {
+it('V1/V2 适配器 F37 零漂移且生产默认 cognition@4', async ({ onTestFinished }) => {
   const host = createPythonDeriverHost();
   onTestFinished(host.close);
-  expect(defaultRetentionMethod).toBe('cognition@3');
+  expect(defaultRetentionMethod).toBe('cognition@4');
   const legacy: CanonicalEvidenceSliceV1 = { ...base, events: [ev({})] as EvidenceEventV1[], omissions: [{ ref: { id: 'none', rev: 1 }, reason: 'x' }] };
   const v2 = buildCanonicalEvidenceSliceV2({ ...adaptV1SliceToV2(legacy, { purpose: ['teaching'], recipient_id: 'wave', inputs: [{ ref: { id: 'a', rev: 1 }, access_epoch: '9' as Tick, mode: 'following', sticky: false }] }),
     concept_graph: { nodes: [{ kc_id: 'c1', kli_profile: 'procedural_fluency' }], edges: [{ from_kc_id: 'c1', to_kc_id: 'c1', kind: 'prereq_of', weight: 1, verified: true, ref: { id: 'e1', rev: 1 } }] } });

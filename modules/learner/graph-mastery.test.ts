@@ -135,7 +135,7 @@ it('transitions multi-novelty (same->isomorphic) to solid and stays conservative
     expect(view.concepts[0]).toMatchObject({ conceptId: 'c-prog', status: 'solid', independentAttempts: 4 });
     expect(view.concepts[0]!.retrievability!).toBeGreaterThan(0.6);
     expect(view.concepts[1]).toMatchObject({ conceptId: 'c-rep', status: 'fading', independentAttempts: 4 });
-    expect(view.concepts[1]!.retrievability!).toBeLessThan(0.5);
+    expect(view.concepts[1]!.retrievability!).toBeLessThan(view.concepts[0]!.retrievability!);
 
     // Multi-item submission: one workbookAttempt grading 2 items for the same concept
     // (mixed wrong+right, then spaced 2-item independent correct) must transition cleanly,

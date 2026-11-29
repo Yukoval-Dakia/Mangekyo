@@ -125,7 +125,7 @@ const pythonRetentionMethods: PythonRetentionMethod[] = [
   { id: 'cognition', version: '1', engine: 'python', deriver: 'learner/cognition@1' },
   { id: 'dimensioned-retention', version: '1', engine: 'python', deriver: 'learner/retention-forecast@1' },
 ];
-export const defaultRetentionMethod = 'cognition@3';
+export const defaultRetentionMethod = 'cognition@4';
 
 export function readRetentionMethod(ref: string) {
   return retentionMethods.find(method => method.id + '@' + method.version === ref);

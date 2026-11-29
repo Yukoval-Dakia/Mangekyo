@@ -59,7 +59,7 @@ it('scopes only witnessed exact-item submissions to an unclassified target, pres
 it('uses one exact low-confidence correct answer for retention discount and the authorized flash check', async ({onTestFinished}) => {
   const host = createPythonDeriverHost();
   onTestFinished(host.close);
-  const run = (frozenInput: RetentionInput, version = defaultRetentionMethod) =>
+  const run = (frozenInput: RetentionInput, version = 'cognition@3') =>
     evaluateStudioRetention(readPythonRetentionMethod(version)!, frozenInput, host);
   const aboveThreshold = {...input, observations: [answer(0.350001).observation]};
   const [guess, full, prior] = await Promise.all([run(frozen), run(aboveThreshold), run(frozen, 'cognition@2')]);

@@ -92,6 +92,8 @@ export type TodayInput = {
   includeBuiltinPacks?: boolean;
   frozenExamForecast?: FrozenExamForecast;
   examScore?: ExamScoreObservation;
+  /** Latest completion calendar day (YYYY-MM-DD) per track for recipe `revisitDays` cadence. */
+  lastCompletedByTrack?: Readonly<Partial<Record<CurriculumTrack, string>>>;
 };
 const durationMinutes = { '3min': 3, '15min': 15, '45min+': 45 } as const;
 export type TodayDuration = keyof typeof durationMinutes;
@@ -212,6 +214,8 @@ function bundle(
   limit: number,
   windows: number[],
   trackCaps?: Readonly<Record<CurriculumTrack, number>>,
+  trackFloors?: Readonly<Record<CurriculumTrack, number>>,
+  preferredIds?: ReadonlySet<string>,
 ) {
   // Booking a bundle must fit discrete windows; serial allocation could strand a longer activity.
   function fits(items: Ranked[], free: number[]): boolean {
@@ -266,8 +270,33 @@ function bundle(
       }
     states = next;
   }
+  const hasFloors =
+    trackFloors !== undefined &&
+    (trackFloors.memory > 0 || trackFloors.fluency > 0 || trackFloors.construction > 0 || trackFloors.context_input > 0);
+  const rankState = (s: { score: number; items: Ranked[]; byTrack: Record<CurriculumTrack, number> }) => {
+    const pref = preferredIds?.size ? s.items.filter((i) => preferredIds.has(i.candidate.id)).length : 0;
+    if (!hasFloors || !trackFloors) return { pref, floorsMet: 0, floorMins: 0, score: s.score };
+    let floorsMet = 0;
+    let floorMins = 0;
+    for (const track of ['memory', 'fluency', 'construction', 'context_input'] as const) {
+      const need = trackFloors[track];
+      if (need > 0) {
+        const used = s.byTrack[track];
+        if (used >= need) floorsMet += 1;
+        floorMins += Math.min(need, used);
+      }
+    }
+    return { pref, floorsMet, floorMins, score: s.score };
+  };
   return [...states.values()]
-    .reduce((best, s) => (s.score > best.score ? s : best))
+    .reduce((best, s) => {
+      const a = rankState(s);
+      const b = rankState(best);
+      if (a.pref !== b.pref) return a.pref > b.pref ? s : best;
+      if (a.floorsMet !== b.floorsMet) return a.floorsMet > b.floorsMet ? s : best;
+      if (a.floorMins !== b.floorMins) return a.floorMins > b.floorMins ? s : best;
+      return a.score > b.score ? s : best;
+    })
     .items.sort((a, b) => b.score - a.score);
 }
 
@@ -420,6 +449,36 @@ export function planToday(input: TodayInput) {
   const enforceRecipeTracks = activeRecipe !== null && !probing && campaign !== 'recovery';
   const recipeScope =
     enforceRecipeTracks && activeRecipe.inScopeTopics !== undefined ? new Set(activeRecipe.inScopeTopics) : null;
+  const trackCooldownDays = new Map<CurriculumTrack, number>();
+  const trackMinRemaining: Record<CurriculumTrack, number> | undefined = enforceRecipeTracks
+    ? (() => {
+        const floors: Record<CurriculumTrack, number> = {
+          memory: 0,
+          fluency: 0,
+          construction: 0,
+          context_input: 0,
+        };
+        for (const rule of activeRecipe.tracks) {
+          if (!rule.enabled || rule.maxMinutes <= 0) continue;
+          const lastDay = input.lastCompletedByTrack?.[rule.track];
+          if (rule.revisitDays > 1 && lastDay && /^\d{4}-\d{2}-\d{2}$/.test(lastDay)) {
+            const elapsed = days(lastDay, day);
+            if (elapsed >= 0 && elapsed < rule.revisitDays) {
+              trackCooldownDays.set(rule.track, rule.revisitDays);
+              continue;
+            }
+          }
+          if (rule.minMinutes && rule.minMinutes > 0) {
+            floors[rule.track] = Math.min(rule.maxMinutes, rule.minMinutes);
+          }
+        }
+        for (const item of pendingProtected) {
+          const track = candidateTrackFor(item);
+          floors[track] = Math.max(0, floors[track] - item.minutes);
+        }
+        return floors;
+      })()
+    : undefined;
   const trackRemaining: Record<CurriculumTrack, number> | undefined = enforceRecipeTracks
     ? (() => {
         const caps: Record<CurriculumTrack, number> = {
@@ -560,6 +619,11 @@ export function planToday(input: TodayInput) {
     }
     const order = input.contentOrder?.indexOf(c.id) ?? -1;
     if (order >= 0) score += 10 / (order + 1);
+    const revisitCadence = trackCooldownDays.get(candidateTrackFor(c));
+    if (revisitCadence && !preferred.has(c.id) && !c.pendingCorrection && !c.freshMaterial && !c.highConfidenceWrong) {
+      score -= 24;
+      why.push(`该轨道设为每 ${revisitCadence} 天复访，未满周期先让位给已到期轨道。`);
+    }
     const candidate = probe ? { ...c, evidence: [...new Set([...c.evidence, ...probe.evidence])] } : c;
     pool.push({ candidate, score, why });
   }
@@ -573,7 +637,7 @@ export function planToday(input: TodayInput) {
   const slots = campaign === 'recovery' ? 1 : probing ? returnProbeLimit : 3;
   const freeSlots = Math.max(0, slots - pendingProtected.length);
   const limit = probing ? Math.min(probesLeft, freeSlots) : freeSlots;
-  const selected = bundle(prepared.length ? prepared : feasible, remaining, limit, freeWindows, trackRemaining);
+  const selected = bundle(prepared.length ? prepared : feasible, remaining, limit, freeWindows, trackRemaining, trackMinRemaining, preferred);
   for (const id of preferred)
     if (!selected.some((i) => i.candidate.id === id) && !protectedIds.has(id))
       conflicts.push({

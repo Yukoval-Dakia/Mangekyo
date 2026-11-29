@@ -226,9 +226,9 @@ it.skipIf(!testDatabaseUrl)('serves /api/ai/activity, /api/knowledge/graph, and 
       expect(weak).toMatchObject({ status: 'ready', sampleCount: 2, neededCount: 2 });
       expect(weak!.priorityConcepts.map(row => [row.conceptId, row.status, row.nextAction, row.uncorrectedErrorCount])).toEqual([[c2, 'weak', 'review_mistake', 1], [c1, 'fading', 'quick_paper', 0]]);
       expect(weak!.priorityConcepts.find(row => row.conceptId === c2)?.evidenceRefs[0]?.href).toBe(`/papers/${paperW}`);
-      const pulseHost = { python: { async derive(_d: string, input: unknown) {
+      const pulseHost = { python: { async derive(deriver: string, input: unknown) {
         const rows = ((input as { events?: { concept_ids: string[] }[] }).events ?? []).flatMap(ev => ev.concept_ids);
-        return { kind: 'ok' as const, outcome: { kind: 'value' as const, value: { method_version: 'cognition@3',
+        return { kind: 'ok' as const, outcome: { kind: 'value' as const, value: { method_version: deriver.replace(/^learner\//, ''),
           state_vector: rows.map(concept_id => ({ state: 'known' as const, concept_id, item_novelty: 'transfer',
             representation: null, context: null, method: null,
             uncertainty: { kind: 'interval' as const, low: .1, high: .9 }, evidence_refs: [], r_now: concept_id === c1 ? .42 : .9 })) } } };

@@ -871,9 +871,20 @@ export type GraphQuickPaperResponse =
       reason?: string;
     };
 
-export function issueGraphQuickPaper(nodeId: string, id = requestId()) {
+export function issueGraphQuickPaper(
+  nodeId: string,
+  idOrOptions: string | { readonly requestId?: string; readonly count?: number; readonly durationMinutes?: number } = requestId(),
+) {
+  const opts = typeof idOrOptions === 'string' ? { requestId: idOrOptions } : idOrOptions;
   return api<GraphQuickPaperResponse>(
     `/knowledge/graph/${encodeURIComponent(nodeId)}/quick-paper`,
-    { method: 'POST', body: { requestId: id } },
+    {
+      method: 'POST',
+      body: {
+        requestId: opts.requestId ?? requestId(),
+        ...(opts.count !== undefined ? { count: opts.count } : {}),
+        ...(opts.durationMinutes !== undefined ? { durationMinutes: opts.durationMinutes } : {}),
+      },
+    },
   );
 }

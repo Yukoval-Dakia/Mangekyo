@@ -24,7 +24,7 @@ import { createOrganizerTask, setOrganizerTaskDone } from '../../modules/plan/or
 import { projectFaultMicrocardDrips, type FaultMicrocardDripProposal } from '../../modules/plan/asymmetric-recipe.ts';
 import { planRule, planRuleType, revokedDripIdsFromRules, TomorrowWarmupConflict, type PlanRule } from '../../modules/plan/rules.ts';
 import { projectFreshMaterialCandidates, projectGraphAndBankCandidates, projectPendingCorrectionCandidates, todayDuration } from '../../modules/plan/today.ts';
-import { applyMicroFilter, projectTodayTrackAllocation, resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView } from '../../modules/plan/today-host-extras.ts';
+import { applyMicroFilter, collectTrackCompletionFromFact, projectTodayTrackAllocation, resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView } from '../../modules/plan/today-host-extras.ts';
 import { collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '../../modules/learner/record-flow.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { parseRequest, stableId, studioHost, studioLearner } from './identity.ts';
@@ -113,6 +113,7 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
             const completed = new Set<string | null>();
             const tomorrowCompleted = new Set<string | null>();
             const pendingFacts: FactSnapshot[] = [];
+            const lastCompletedByTrack: Partial<Record<'memory' | 'fluency' | 'construction' | 'context_input', string>> = {};
             let latestActivityAt: string | undefined;
             for await (const fact of readFactCollection(tx, read, todayFactTypes, { pinTypes: [workbookPaperType] })) {
               if (fact.type === planRuleType) rules.push({ id: fact.ref.id, rev: fact.ref.rev, data: planRule(fact.value) });
@@ -120,6 +121,7 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
               else if (fact.type === workbookAttemptType || fact.type === studyRecordType) {
                 completed.add(todayCompletion(fact, day, dayOf));
                 if (tomorrowTarget) tomorrowCompleted.add(todayCompletion(fact, tomorrowTarget.day, dayOf));
+                collectTrackCompletionFromFact(lastCompletedByTrack, fact.type, fact.value, dayOf);
               }
               if (fact.type === workbookAttemptType || fact.type === studyRecordType) {
                 const at = factSubmittedAt(fact.value);
@@ -172,7 +174,8 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
                 );
             const candidates = applyMicroFilter(todayCandidates, hostView, gatheredRules);
             return { ...settings, ...validate(todayDuration, params.get('duration')), ...(goal && { goal }),
-              rules: gatheredRules, candidates, includeBuiltinPacks: false, constraints: { budget_min: null, locks: [], deadlines: [] } };
+              rules: gatheredRules, candidates, includeBuiltinPacks: false, lastCompletedByTrack,
+              constraints: { budget_min: null, locks: [], deadlines: [] } };
           }));
         if (gathered.plan.kind !== 'input') throw new Error('今天的输入未就绪。');
         const input = gathered.plan.data as Parameters<typeof todayDeriver.derive>[0], outcome = await todayDeriver.derive(input);
