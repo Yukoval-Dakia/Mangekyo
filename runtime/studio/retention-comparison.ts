@@ -4,11 +4,12 @@ import { derivationId, factId, parseManifest, type Db, type ReadTransaction } fr
 import { failWork, finishWork, requestWork, type WorkRef } from '../../kernel/src/work/index.ts';
 import { frozenInputs, frozenValue, readComparisonPlan, selectPair, validComparisonPlan, type RetentionComparisonDeps, type RetentionComparisonPlan } from '../../modules/activity/retention-host-support.ts';
 import { retentionTeachingPurpose as retentionPurpose } from '../../modules/activity/retention-posttest.ts';
+import { createCognitionV4HardGateAuditor, type CognitionV4Derive } from '../../modules/learner/cognition-v4.ts';
 import { forecastType, readAnyRetentionMethod, reconciliationType, type RetentionForecast } from '../../modules/learner/retention.ts';
 import { matchesRetentionComparisonPlan, parseRetentionComparisonStart, projectRetentionComparisonState } from '../../modules/learner/retention-slice.ts';
 import { retentionComparisonCase, retentionComparisonReport, type RetentionReconciliation } from '../../modules/learner/retention-view.ts';
 import { stableId, studioHost } from './identity.ts';
-import { evaluateStudioRetention, retentionHistoryValid } from './retention.ts';
+import { evaluateStudioRetention, retentionHistoryValid, studioPythonRetentionDerive } from './retention.ts';
 import { clientRequest, RequestError } from './sessions.ts';
 
 export const retentionComparisonWork = 'studio.retentionComparisonWork';
@@ -62,10 +63,12 @@ export function openRetentionComparison(db: Db, pythonHost?: PythonDeriverHost) 
         return { manifest, method, pairs, plan: job.plan };
       });
       if (!frozen) return finishWork(db, ref);
+      const isV4 = frozen.method.id === 'cognition' && frozen.method.version === '4';
+      const auditor = isV4 ? createCognitionV4HardGateAuditor(studioPythonRetentionDerive(pythonHost) as CognitionV4Derive) : undefined;
       const cases = [];
       for (const { pair, recorded, outcome } of frozen.pairs)
-        cases.push(retentionComparisonCase(pair, recorded, await evaluateStudioRetention(frozen.method, recorded.input, pythonHost), outcome));
-      const report = retentionComparisonReport(frozen.method, cases);
+        cases.push(retentionComparisonCase(pair, recorded, await evaluateStudioRetention(frozen.method, recorded.input, pythonHost, auditor?.derive), outcome));
+      const report = retentionComparisonReport(frozen.method, cases, auditor && auditor.auditedCalls() > 0 ? auditor.getHardGates() : undefined);
       return finishWork(db, ref, async tx => {
         if (!await validPlan(tx, frozen.plan, frozen.manifest)) return;
         await tx.insert('derivations', {

@@ -82,7 +82,9 @@ export function retentionComparisonCase<Pair extends { forecastId: string }>(pai
 }
 
 export function retentionComparisonReport<T extends ReturnType<typeof retentionComparisonCase>>(
-  method: RetentionForecast['method'], cases: readonly T[],
+  method: RetentionForecast['method'],
+  cases: readonly T[],
+  hardGates?: { readonly tristateMislabelCount: number; readonly assistedContaminationCount: number; readonly f37DriftCount: number },
 ) {
   const selected = new Map<string, T>();
   for (const row of cases) {
@@ -93,6 +95,7 @@ export function retentionComparisonReport<T extends ReturnType<typeof retentionC
   return {
     kind: 'prospective-replay', method: { id: method.id, version: method.version },
     cases: cases.map(({ observation: _observation, ...row }) => row),
+    ...(hardGates ? { hardGates } : {}),
     ...summarizeRetentionReplay([...selected.values()]),
   };
 }

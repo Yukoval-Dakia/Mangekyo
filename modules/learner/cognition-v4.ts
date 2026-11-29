@@ -105,24 +105,25 @@ function validateExtraGateCount(raw: number | undefined, name: string): number {
   return raw;
 }
 
-export async function runShadowCognitionV4Comparison(
-  history: Iterable<RetentionHistoryEntry> | AsyncIterable<RetentionHistoryEntry>,
-  derive: (slice: ReturnType<typeof retentionSlice>, version: string) => Promise<CognitionV4Result>,
-  options?: {
-    readonly thresholds?: ShadowPromotionThresholds;
-    readonly hardGates?: Partial<ShadowHardGates>;
-  },
-): Promise<ShadowCognitionV4Comparison> {
-  const method = readPythonRetentionMethod(cognitionV4MethodVersion);
-  if (!method) throw new Error('cognition@4 retention method is not registered');
-  const extraTristate = validateExtraGateCount(options?.hardGates?.tristateMislabelCount, 'tristateMislabelCount');
-  const extraAssisted = validateExtraGateCount(options?.hardGates?.assistedContaminationCount, 'assistedContaminationCount');
-  const extraF37 = validateExtraGateCount(options?.hardGates?.f37DriftCount, 'f37DriftCount');
+export type CognitionV4Derive = (
+  slice: ReturnType<typeof retentionSlice>,
+  version: string,
+) => Promise<CognitionV4Result>;
+
+export function createCognitionV4HardGateAuditor(
+  derive: CognitionV4Derive,
+  extra?: Partial<ShadowHardGates>,
+) {
+  const extraTristate = validateExtraGateCount(extra?.tristateMislabelCount, 'tristateMislabelCount');
+  const extraAssisted = validateExtraGateCount(extra?.assistedContaminationCount, 'assistedContaminationCount');
+  const extraF37 = validateExtraGateCount(extra?.f37DriftCount, 'f37DriftCount');
   const mislabeled = new Set<string>();
   let assistedContaminationCount = 0;
   let f37DriftCount = 0;
-  const auditedDerive = async (slice: ReturnType<typeof retentionSlice>, version: string) => {
+  let auditedCount = 0;
+  const auditedDerive: CognitionV4Derive = async (slice, version) => {
     const result = await derive(slice, version);
+    auditedCount += 1;
     const check = assertCognitionV4TristateInvariant(result);
     for (const kcId of check.mislabeledKcIds) mislabeled.add(kcId);
     const hasAssisted = slice.events.some(event => event.help_level !== 'independent');
@@ -163,17 +164,35 @@ export async function runShadowCognitionV4Comparison(
     }
     return result;
   };
-  const replay = await replayRetentionHistory(history, method, auditedDerive);
+  return {
+    derive: auditedDerive,
+    auditedCalls: () => auditedCount,
+    getHardGates: (): ShadowHardGates => ({
+      tristateMislabelCount: extraTristate + mislabeled.size,
+      assistedContaminationCount: extraAssisted + assistedContaminationCount,
+      f37DriftCount: extraF37 + f37DriftCount,
+    }),
+    mislabeledKcIds: () => [...mislabeled].sort(),
+  };
+}
+
+export async function runShadowCognitionV4Comparison(
+  history: Iterable<RetentionHistoryEntry> | AsyncIterable<RetentionHistoryEntry>,
+  derive: CognitionV4Derive,
+  options?: {
+    readonly thresholds?: ShadowPromotionThresholds;
+    readonly hardGates?: Partial<ShadowHardGates>;
+  },
+): Promise<ShadowCognitionV4Comparison> {
+  const method = readPythonRetentionMethod(cognitionV4MethodVersion);
+  if (!method) throw new Error('cognition@4 retention method is not registered');
+  const auditor = createCognitionV4HardGateAuditor(derive, options?.hardGates);
+  const replay = await replayRetentionHistory(history, method, auditor.derive);
   const thresholds: ShadowPromotionThresholds = {
     minIntervalCoverage: 0.8,
     ...options?.thresholds,
     requireHardGates: true,
   };
-  const hardGates: ShadowHardGates = {
-    tristateMislabelCount: extraTristate + mislabeled.size,
-    assistedContaminationCount: extraAssisted + assistedContaminationCount,
-    f37DriftCount: extraF37 + f37DriftCount,
-  };
-  const pk = evaluateShadowCalibrationPk(replay, thresholds, hardGates);
-  return { replay, pk, tristateMislabeledKcIds: [...mislabeled].sort() };
+  const pk = evaluateShadowCalibrationPk(replay, thresholds, auditor.getHardGates());
+  return { replay, pk, tristateMislabeledKcIds: auditor.mislabeledKcIds() };
 }
