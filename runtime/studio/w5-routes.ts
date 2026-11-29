@@ -10,6 +10,7 @@ import {
   undoStudyMethodTemplate,
 } from '../../modules/companion/study-method-host.ts';
 import { evaluateSensoryAnchor } from '../../modules/learner/sensory-anchor-evaluators.ts';
+import { collectPersonalMistakeDrillSources } from '../../modules/learner/record-flow.ts';
 import { listSatisfiedShadowComparisonKeys, readShadowCalibrationPkFromKeys } from '../../modules/learner/shadow-pk-host.ts';
 import { runExamPacingHostReview, type ExamPacingDeriver } from '../../modules/plan/exam-pacing-host.ts';
 import {
@@ -20,6 +21,7 @@ import { createStudioCommandHooks } from './command-hooks.ts';
 import type { RoutePack } from './endpoint-kit.ts';
 import { purpose, stableId, studioHost, studioLearner, ulidExact } from './identity.ts';
 import { createNotionReader, notionReadScope, NotionReadUnconfirmed, type CheckNotionRead } from './notion.ts';
+import { loadRecordFlowSnapshot } from './record-flow.ts';
 import { retentionComparisonWork } from './retention-comparison.ts';
 import { isPracticeWorkbook } from './sealed-practice.ts';
 import { clientRequest, RequestError } from './sessions.ts';
@@ -95,6 +97,7 @@ export function w5RoutePack(
     kit.get('/api/activities/micro-drill/catalog', async (_params, url) => {
       const today = microDrillDayFor(new Date().toISOString(), url.searchParams.get('timeZone'));
       const records: MicroDrillProgressRecord[] = [];
+      let personalSources: ReturnType<typeof collectPersonalMistakeDrillSources> = [];
       await host.snapshot(async tx => {
         for await (const fact of readFactCollection(tx, host.read(tx, purpose), [studyRecordType])) {
           try {
@@ -102,34 +105,45 @@ export function w5RoutePack(
             if (parsed) records.push(parsed);
           } catch { /* ignore non-micro-drill study records */ }
         }
+        try { personalSources = collectPersonalMistakeDrillSources(await loadRecordFlowSnapshot(tx)); }
+        catch { /* ignore snapshot load error */ }
       });
-      const todayProgress = summarizeMicroDrillProgress(records, today);
-      return { ...listMicroDrillCatalog(), completedTaskIds: todayProgress.completedTaskIds, todayProgress };
+      const catalog = listMicroDrillCatalog(personalSources);
+      const extraTaskIds = [...catalog.firstStep, ...catalog.partialRelay].map(t => t.taskId);
+      const todayProgress = summarizeMicroDrillProgress(records, today, extraTaskIds);
+      return { ...catalog, completedTaskIds: todayProgress.completedTaskIds, todayProgress };
     });
 
     kit.post('/api/activities/micro-drill/evaluate', async raw => {
       const reqId = raw.requestId === undefined ? null : clientRequest(raw.requestId);
+      const personalSources = typeof raw.taskId === 'string' && raw.taskId.startsWith('personal:')
+        ? await host.snapshot(async tx => collectPersonalMistakeDrillSources(await loadRecordFlowSnapshot(tx), 50)).catch(() => [])
+        : [];
       let outcome: unknown;
       try {
-        outcome = evaluateMicroDrillSubmission(raw, (spec, sub, mode) => evaluateSensoryAnchor(spec, sub as never, mode));
+        outcome = evaluateMicroDrillSubmission(raw, (spec, sub, mode) => evaluateSensoryAnchor(spec, sub as never, mode), personalSources);
       } catch (error) {
         if (error instanceof MicroDrillInputError) throw new RequestError(error.status, error.message);
         throw error;
       }
-      let day = microDrillDayFor(new Date().toISOString(), typeof raw.timeZone === 'string' ? raw.timeZone : null);
+      let recordedAt: string | undefined = new Date().toISOString();
+      let day = microDrillDayFor(recordedAt, typeof raw.timeZone === 'string' ? raw.timeZone : null);
       const recordId = reqId ? factId(stableId('micro-drill-evidence', reqId)) : null;
       if (recordId && recordHandler) {
-        const existingDay = await host.snapshot(async tx => {
+        const existing = await host.snapshot(async tx => {
           try {
             const snap = await host.read(tx, purpose).fact(recordId, { mode: 'following' });
-            return parseMicroDrillStudyRecord(studyRecord(snap.value).text)?.day ?? null;
+            return parseMicroDrillStudyRecord(studyRecord(snap.value).text);
           } catch {
             return null;
           }
         });
-        if (existingDay) day = existingDay;
+        if (existing) {
+          day = existing.day;
+          recordedAt = existing.recordedAt;
+        }
       }
-      const record = reqId && recordHandler ? buildMicroDrillStudyRecord(raw, outcome, day) : null;
+      const record = reqId && recordHandler ? buildMicroDrillStudyRecord(raw, outcome, day, recordedAt) : null;
       if (!record || !reqId || !recordId || !recordHandler) {
         return outcome && typeof outcome === 'object' ? { ...(outcome as Record<string, unknown>), persisted: false } : outcome;
       }

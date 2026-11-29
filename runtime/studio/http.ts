@@ -273,12 +273,25 @@ export function serve(
       "font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
     try {
       const host = req.headers.host?.toLowerCase(), origin = req.headers.origin?.toLowerCase();
-      const allowedOrigin = !origin || origin === 'http://' + host || (Boolean(host) && extraHosts.has(host!) && origin === 'https://' + host);
-      if (!host || !hosts.has(host) || !allowedOrigin) throw new RequestError(403, '此入口仅供本机页面使用。');
+      if (!host || !hosts.has(host)) {
+        console.warn('[studio-http] 403 host', { method: req.method, url: req.url, host });
+        throw new RequestError(403, '此入口仅供本机页面使用。');
+      }
       const url = new URL(req.url ?? '/', 'http://' + host), path = url.pathname, method = req.method;
-      const crossSiteNav = method === 'GET' && path !== '/api' && !path.startsWith('/api/') &&
-        req.headers['sec-fetch-mode'] === 'navigate' && req.headers['sec-fetch-dest'] === 'document';
-      if (req.headers['sec-fetch-site'] === 'cross-site' && !crossSiteNav) throw new RequestError(403, '此入口仅供本机页面使用。');
+      const isPageGet = method === 'GET' && path !== '/api' && !path.startsWith('/api/');
+      const allowedOrigin = !origin || origin === 'http://' + host ||
+        (isPageGet && origin === 'null') ||
+        (extraHosts.has(host) && origin === 'https://' + host);
+      if (!allowedOrigin) {
+        console.warn('[studio-http] 403 origin', { method, path, host, origin });
+        throw new RequestError(403, '此入口仅供本机页面使用。');
+      }
+      const secMode = req.headers['sec-fetch-mode'], secDest = req.headers['sec-fetch-dest'];
+      const crossSiteNav = isPageGet && (secMode === 'navigate' || (!secMode && !secDest));
+      if (req.headers['sec-fetch-site'] === 'cross-site' && !crossSiteNav) {
+        console.warn('[studio-http] 403 cross-site', { method, path, secMode, secDest });
+        throw new RequestError(403, '此入口仅供本机页面使用。');
+      }
       const reading = method === 'GET' ? readingPathRegex.exec(path) : null;
       if (reading?.[1]) return sendJson(res, 200, await library.reading(reading[1]));
       if (await handleIntakeRequest(student.intake, req, res, path, method, student.capturePapers, student.workbook)) return;
