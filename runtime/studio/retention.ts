@@ -61,14 +61,17 @@ const gatherInSnapshot = (db: Db, learner: typeof studioLearner,
   gather: (tx: ReadTransaction, ctx: GatherContext) => GatherInput<Json> | Waiting | Promise<GatherInput<Json> | Waiting>) =>
   db.snapshot({ learner }, tx => gatherSnapshot({ ...db, snapshot: (_, read) => read(tx) }, { learner, purpose: retentionPurpose }, ctx => gather(tx, ctx)));
 let defaultHost: PythonDeriverHost | undefined;
-export function evaluateStudioRetention(method: NonNullable<ReturnType<typeof readAnyRetentionMethod>>,
-  input: RetentionForecast['input'], host?: PythonDeriverHost) {
-  return evaluateFrozenRetention(method, input, async (slice, version) => {
+export function studioPythonRetentionDerive(host?: PythonDeriverHost): Parameters<typeof evaluateFrozenRetention>[2] {
+  return async (slice, version) => {
     const selected = readAnyRetentionMethod(version);
     if (!selected || !('deriver' in selected)) throw new Error('未登记的 Python 保持力方法。');
     const opts = selected.deriver === 'learner/cognition@4' ? { priorBundle: 'shipped' as const } : undefined;
     return unwrapPythonRetentionOutcome(await (host ?? (defaultHost ??= createPythonDeriverHost())).derive(selected.deriver, slice, opts)) as CognitionResult;
-  });
+  };
+}
+export function evaluateStudioRetention(method: NonNullable<ReturnType<typeof readAnyRetentionMethod>>,
+  input: RetentionForecast['input'], host?: PythonDeriverHost, derive?: Parameters<typeof evaluateFrozenRetention>[2]) {
+  return evaluateFrozenRetention(method, input, derive ?? studioPythonRetentionDerive(host));
 }
 async function requireFreshVariant(tx: ReadTransaction, target: RetentionTarget, cutoff: Tick, issuance?: FactId) {
   if (!await validatesWorkbookHistory(tx, target, throughTick(cutoff), issuance)) fail(409, '当前不能按新变式发放或记录此题。');
