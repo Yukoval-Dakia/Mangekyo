@@ -382,11 +382,31 @@ export type DualBacktraceIndependentSuccess = {
   };
 };
 
+export type FaultMicrocardDrip = {
+  readonly dripId: string;
+  readonly attemptId: string;
+  readonly questionId: string;
+  readonly conceptId: string;
+  readonly conceptTitle: string;
+  readonly errorStage: 'reading' | 'modeling' | 'strategy' | 'execution' | 'expression';
+  readonly cardCount: 1 | 2;
+  readonly caption: string;
+  readonly revocable: true;
+  readonly locksAdvancedTasks: false;
+  readonly autoWritesMastery: false;
+  readonly reentrySuggestion?: {
+    readonly kind: 'reentry_isomorphic_variant';
+    readonly conceptId: string;
+    readonly reason: string;
+  };
+};
+
 export type DualBacktraceResult = {
   readonly target?: DualBacktraceTarget;
   readonly similarMistakes: readonly DualBacktraceSimilarMistake[];
   readonly independentSuccesses: readonly DualBacktraceIndependentSuccess[];
   readonly excludedRevokedCount: number;
+  readonly faultMicrocardDrips?: readonly FaultMicrocardDrip[];
 };
 
 type _DualBacktraceWireChecks = [
