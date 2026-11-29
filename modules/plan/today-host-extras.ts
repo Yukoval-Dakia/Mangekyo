@@ -2,7 +2,7 @@ import { SUBJECT_RECIPE_PRESETS, type SubjectTrackRecipe } from './asymmetric-re
 import { filterMicroActivities, resolveCampaignState, type CampaignStateView, type MicroTimeBucket } from './campaign-and-micro.ts';
 import { buildLongBreakReentryPlan, type LongBreakReentryPlan } from './exam-pacing-and-reentry.ts';
 import type { GoalStatus } from './goal-values.ts';
-import type { PlanRule } from './rules.ts';
+import { todayWarmupRules, type PlanRule } from './rules.ts';
 import type { TodayInput } from './today.ts';
 import { planTomorrowWarmup, tomorrowWarmupDay, type TomorrowWarmup } from './tomorrow-warmup.ts';
 
@@ -40,6 +40,7 @@ export type TodayHostView = {
   readonly reentryPlan: LongBreakReentryPlan;
   readonly asymmetricRecipe: SubjectTrackRecipe;
   readonly today: string | undefined;
+  readonly timeZone: string;
   readonly lockedActivityIds: readonly string[];
   readonly filter: { bucket?: MicroTimeBucket; inputMode: 'one_hand' | 'any' } | undefined;
 };
@@ -98,7 +99,7 @@ export function resolveTodayHostView(
     })),
     lockedActivityIds: settings.paused ? [] : lockedActivityIds,
   });
-  return { campaignState, reentryPlan, asymmetricRecipe: selectRecipePreset(goals), today, lockedActivityIds, filter };
+  return { campaignState, reentryPlan, asymmetricRecipe: selectRecipePreset(goals), today, timeZone, lockedActivityIds, filter };
 }
 
 export function resolveTomorrowWarmupPreview(
@@ -115,15 +116,30 @@ export function resolveTomorrowWarmupPreview(
   }
 }
 
-/** Apply the optional micro filter while strictly preserving protected (locked/in-progress/today-completed) items. */
+/** Apply the optional micro filter while strictly preserving protected (locked/warmup/in-progress/today-completed) items. */
 export function applyMicroFilter<T extends {
   id: string; minutes: number; kind?: string; input?: 'tap' | 'voice' | 'write';
   oneHandFriendly?: boolean; state?: string; date?: string;
+  open?: { kind: string; id: string; rev: number } | null; refused?: boolean;
 }>(
-  candidates: readonly T[], view: TodayHostView,
+  candidates: readonly T[], view: TodayHostView, rules: readonly PlanRule[] = [],
 ): readonly T[] {
   if (!view.filter) return candidates;
   const locked = new Set(view.lockedActivityIds);
+  if (view.today !== undefined && rules.length > 0) {
+    const { warmup } = todayWarmupRules(
+      rules,
+      view.today,
+      view.timeZone,
+      candidates.map(item => ({
+        id: item.id,
+        open: item.open ?? null,
+        ...(item.refused !== undefined ? { refused: item.refused } : {}),
+        minutes: item.minutes,
+      })),
+    );
+    if (warmup !== null) locked.add(warmup);
+  }
   const isProtected = (item: T) =>
     locked.has(item.id) || item.state === 'in-progress' || (item.state === 'completed' && item.date === view.today);
   const kept: T[] = [];

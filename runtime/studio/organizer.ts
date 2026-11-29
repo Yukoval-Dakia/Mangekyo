@@ -108,7 +108,7 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
               ...projectFreshMaterialCandidates(collectFreshMaterialSources(pendingFacts), settings.now),
               ...projectGraphAndBankCandidates(graphSources, gatheredRules),
             ];
-            const candidates = applyMicroFilter(unfilteredCandidates, hostView);
+            const candidates = applyMicroFilter(unfilteredCandidates, hostView, gatheredRules);
             return { ...settings, ...validate(todayDuration, params.get('duration')), ...(goal && { goal }),
               rules: gatheredRules, candidates, includeBuiltinPacks: false, constraints: { budget_min: null, locks: [], deadlines: [] } };
           }));
