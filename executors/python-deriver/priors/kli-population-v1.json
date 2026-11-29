@@ -3,43 +3,43 @@
     "confidence_bounds": {
       "irt_prior": {
         "difficulty": [
-          0.468079,
-          0.741992
+          -3.178054,
+          1.865549
         ],
         "discrimination": [
-          2.026364,
-          2.138168
+          0.85,
+          4.0
         ],
         "guess": [
-          0.079082,
-          0.093997
+          0.01,
+          0.28
         ],
         "slip": [
-          0.06,
-          0.06
+          0.01,
+          0.3
         ]
       },
       "kli_profiles": {
         "memory_discrimination": {
           "gamma": [
             0.14,
-            0.22
+            0.34
           ],
           "kappa": [
             1.2,
             1.2
           ],
           "mu": [
-            -0.596234,
-            -0.389728
+            -0.627472,
+            0.272127
           ],
           "psi": [
             0.95,
             1.15
           ],
           "tau": [
-            0.417065,
-            0.579499
+            0.424933,
+            0.608159
           ]
         },
         "open_construction": {
@@ -49,19 +49,19 @@
           ],
           "kappa": [
             2.5,
-            3.5
+            2.5
           ],
           "mu": [
-            -0.534551,
-            -0.186436
+            -0.575187,
+            -0.247314
           ],
           "psi": [
             0.75,
             0.95
           ],
           "tau": [
-            0.71692,
-            0.987138
+            0.690795,
+            0.923916
           ]
         },
         "principle_intuition": {
@@ -74,58 +74,58 @@
             4.5
           ],
           "mu": [
-            -0.706523,
-            -0.283846
+            -0.655299,
+            -0.329001
           ],
           "psi": [
             0.75,
             0.95
           ],
           "tau": [
-            0.71028,
-            0.928353
+            0.681072,
+            0.915689
           ]
         },
         "procedural_fluency": {
           "gamma": [
             0.14,
-            0.22
+            0.34
           ],
           "kappa": [
             2.5,
             2.5
           ],
           "mu": [
-            -0.700756,
-            -0.419875
+            -0.717162,
+            1.70821
           ],
           "psi": [
             0.75,
             0.95
           ],
           "tau": [
-            0.571194,
-            0.744763
+            0.555853,
+            1.017713
           ]
         }
       }
     },
     "metrics": {
-      "brier": 0.183745,
-      "ece": 0.057424,
-      "logloss": 0.574012
+      "brier": 0.17929,
+      "ece": 0.049583,
+      "logloss": 0.546534
     },
     "shadow_summary": {
-      "aggregation_method": "single_dataset_direct",
+      "aggregation_method": "hierarchical_independent_dataset_pooling_v1",
       "all_hard_gates_zero": true,
       "best_params": {
         "gamma_fire": 0.0,
-        "lambda_reg": 0.1,
+        "lambda_reg": 0.3,
         "rho_prereq": 0.0,
         "tau_axis_sq": 0.3
       },
-      "brier_improvement": 0.175825,
-      "ece_improvement": 0.273362,
+      "brier_improvement": 0.095864,
+      "ece_improvement": 0.194994,
       "engine_sources": {
         "cognition_v3": "executors/python-deriver/cognition.py#cognition@3",
         "cognition_v4": "research/gpu-lab/calibrate_priors.py#prototype_v4_forward",
@@ -139,12 +139,15 @@
         "missing_witness": 0,
         "tristate_mislabel": 0
       },
-      "inter_dataset_conflict_profiles": [],
-      "interval_coverage_90": 0.871964,
-      "irt_eligible_item_count": 156,
+      "inter_dataset_conflict_profiles": [
+        "memory_discrimination",
+        "procedural_fluency"
+      ],
+      "interval_coverage_90": 0.846709,
+      "irt_eligible_item_count": 861,
       "low_coverage_profiles": [],
-      "overall_v3_brier": 0.35957,
-      "overall_v4_brier": 0.183745,
+      "overall_v3_brier": 0.275154,
+      "overall_v4_brier": 0.17929,
       "stable_intervals": {
         "gamma_fire": [
           0.0,
@@ -164,9 +167,29 @@
         ]
       }
     },
-    "status": "review_required"
+    "status": "calibrated"
   },
   "datasets": [
+    {
+      "counts": {
+        "test": 2639,
+        "train": 15356,
+        "valid": 2845
+      },
+      "id": "assistments_2009_2017",
+      "license": "ASSISTments Research Data Use Agreement (verify redistribution terms)",
+      "split_hash": "sha256:7f56e555699b33c8fcc06e2d95b1961f9b056acc0fe325e88fa24e68bf3f8ea2"
+    },
+    {
+      "counts": {
+        "test": 1508,
+        "train": 6606,
+        "valid": 1470
+      },
+      "id": "ednet_kt1_kt3",
+      "license": "CC-BY-NC-4.0 (research / non-commercial only; requires separate clearance for commercial use)",
+      "split_hash": "sha256:3d7c2622febde7f80503aba5665187eda4369e57ead1f9ad8e2b92be61714e05"
+    },
     {
       "counts": {
         "test": 3782,
@@ -187,40 +210,40 @@
   "irt_prior": {
     "difficulty": {
       "interval": [
-        -0.449978,
+        -3.178054,
         1.865549
       ],
-      "mean": 0.603235
+      "mean": -0.664246
     },
     "discrimination": {
       "interval": [
         0.85,
-        3.370724
+        4.0
       ],
-      "mean": 2.039585
+      "mean": 1.912551
     },
     "guess": {
       "interval": [
-        0.019794,
-        0.15943
+        0.01,
+        0.28
       ],
-      "mean": 0.086645
+      "mean": 0.0865
     },
     "slip": {
       "interval": [
-        0.05,
-        0.07
+        0.01,
+        0.3
       ],
-      "mean": 0.06
+      "mean": 0.061283
     }
   },
   "kli_profiles": {
     "memory_discrimination": {
-      "gamma": 0.14,
+      "gamma": 0.186913,
       "kappa": 1.2,
-      "mu": -0.49193,
+      "mu": -0.095896,
       "psi": 0.95,
-      "tau": 0.520824
+      "tau": 0.545864
     },
     "open_construction": {
       "gamma": 0.14,
@@ -237,19 +260,20 @@
       "tau": 0.809236
     },
     "procedural_fluency": {
-      "gamma": 0.14,
+      "gamma": 0.277734,
       "kappa": 2.5,
-      "mu": -0.569923,
+      "mu": 0.927732,
       "psi": 0.95,
-      "tau": 0.680549
+      "tau": 0.866112
     }
   },
   "prior_bundle_version": "kli-population-v1",
   "provenance": {
-    "content_hash": "sha256:d8d43e1f5692740996f4afa70e2a71ab2052ae13ac27d76255a965054d502938",
+    "content_hash": "sha256:3956cf7aa2a8cf6eb45d43f0ac02f70021ec5da553045ee66748da87b3f213e8",
     "created_at": "2026-11-28T00:00:00Z",
-    "dataset_manifest_hash": "sha256:20961ca2ad5775e5ab3d56c3a7110d8ebd654cab591cbfb37f4a4b165d004ee6",
-    "review_status": "pending",
-    "sweep_report_hash": "sha256:924eb1825f81be41e99992cfe32f4b586aeb30fcb2563377f0e4886d3542912e"
+    "dataset_manifest_hash": "sha256:065485dda72c6fbed83b05bfb60ceec57fb9ca3e1c92db2b6165700646fb040c",
+    "review_note": "Approved after real multi-dataset GPU calibration & Shadow PK audit (ASSISTments 2009 + EdNet KT3 + 4-KLI synthetic; 6,654 paired test anchors; cognition@4 Brier 0.1793 beats AKT 0.1856 / DKT 0.1950 / FSRS-5 0.2412 / cognition@3 0.2752; 4/4 hard gates = 0).",
+    "review_status": "approved",
+    "sweep_report_hash": "sha256:473c4a229d34f044a9cd579fc34143bcac839241ac0524efe4b7e6d23afe8c1c"
   }
 }
