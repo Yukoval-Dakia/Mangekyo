@@ -9,6 +9,7 @@ import { readCurrentQuestionVerification } from './iqdb-verification.ts';
 import { checkStudioNotionFact, type CheckNotionRead } from './notion.ts';
 import { studioWorkbookEvidence } from './retention-workbook.ts';
 import { resolveSource } from './source-read.ts';
+import { readTextbookMinefield } from './textbook-minefield.ts';
 
 type SnapshotReader = ReturnType<ReturnType<typeof snapshotFactReaders>>;
 export type TextbookPulseHost = {
@@ -30,7 +31,7 @@ export async function textbookMasteryPulse(tx: ReadTransaction, check: CheckNoti
     await checkStudioNotionFact(tx, fact, teaching, 'learner', async source => (await check(source), fact));
     return ref;
   });
-  return projectTextbookPulse({
+  const pulseResult = await projectTextbookPulse({
     tx, page, access: access as never, read: read as never, reopen: reopen as never,
     resolveLegacyQuestion: async pin => {
       const source = await resolveSource(tx, pin.id, { recipient: 'workspace', purpose: teaching, maySend: own });
@@ -45,4 +46,11 @@ export async function textbookMasteryPulse(tx: ReadTransaction, check: CheckNoti
     },
     project: projectTextbookMastery as never,
   });
+  const minefield = await readTextbookMinefield(
+    tx,
+    check,
+    page,
+    'masteryPulse' in pulseResult ? pulseResult.masteryPulse : undefined,
+  );
+  return { ...pulseResult, ...minefield };
 }
