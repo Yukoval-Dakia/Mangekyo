@@ -23,7 +23,7 @@ import { parseOfflinePackSubmit, parseOrganizerOpenRev, parseOrganizerTaskInput 
 import { createOrganizerTask, setOrganizerTaskDone } from '../../modules/plan/organizer-task-values.ts';
 import { planRule, planRuleType, type PlanRule } from '../../modules/plan/rules.ts';
 import { projectFreshMaterialCandidates, projectGraphAndBankCandidates, projectPendingCorrectionCandidates, todayDuration } from '../../modules/plan/today.ts';
-import { applyMicroFilter, resolveTodayHostView, type TodayHostView } from '../../modules/plan/today-host-extras.ts';
+import { applyMicroFilter, resolveTodayHostView, resolveTomorrowWarmupPreview, type TodayHostView } from '../../modules/plan/today-host-extras.ts';
 import { collectGraphConceptSources } from '../../modules/learner/record-flow.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { parseRequest, stableId, studioHost, studioLearner } from './identity.ts';
@@ -115,9 +115,10 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
         if (outcome.kind !== 'value') throw new Error(outcome.reason);
         if (!hostView) throw new Error('今天的活动视图未就绪。');
         const { campaignState, reentryPlan, asymmetricRecipe } = hostView;
+        const tomorrowWarmup = resolveTomorrowWarmupPreview(settings.now, settings.timeZone, paused, input);
         return { ...outcome.value, alternatives: input.candidates.filter(c => outcome.value.shortlist.includes(c.id)),
           rules, goal, observedThrough: input.observedThrough, openedAt: settings.now, campaignState, reentryPlan,
-          asymmetricRecipe, reentry: null, ...(paused && { paused: true as const }) };
+          asymmetricRecipe, tomorrowWarmup, reentry: null, ...(paused && { paused: true as const }) };
       });
     },
     async open(params: URLSearchParams) {

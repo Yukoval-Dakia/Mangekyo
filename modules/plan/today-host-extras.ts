@@ -3,6 +3,8 @@ import { filterMicroActivities, resolveCampaignState, type CampaignStateView, ty
 import { buildLongBreakReentryPlan, type LongBreakReentryPlan } from './exam-pacing-and-reentry.ts';
 import type { GoalStatus } from './goal-values.ts';
 import type { PlanRule } from './rules.ts';
+import type { TodayInput } from './today.ts';
+import { planTomorrowWarmup, tomorrowWarmupDay, type TomorrowWarmup } from './tomorrow-warmup.ts';
 
 type ReentryConceptSource = { readonly id: string; readonly title: string; readonly retrievability: number | null };
 
@@ -97,6 +99,20 @@ export function resolveTodayHostView(
     lockedActivityIds: settings.paused ? [] : lockedActivityIds,
   });
   return { campaignState, reentryPlan, asymmetricRecipe: selectRecipePreset(goals), today, lockedActivityIds, filter };
+}
+
+export function resolveTomorrowWarmupPreview(
+  now: string,
+  timeZone: string | undefined,
+  paused: boolean,
+  input: TodayInput,
+): TomorrowWarmup {
+  const zone = timeZone ?? 'Asia/Shanghai';
+  try {
+    return planTomorrowWarmup(tomorrowWarmupDay(now, zone), paused ? null : input);
+  } catch {
+    return { day: '', timeZone: zone, state: 'unavailable' };
+  }
 }
 
 /** Apply the optional micro filter while strictly preserving protected (locked/in-progress/today-completed) items. */
