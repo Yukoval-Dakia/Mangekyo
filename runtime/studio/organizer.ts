@@ -164,7 +164,8 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
         const { campaignState, reentryPlan, asymmetricRecipe } = hostView;
         const asymmetricAllocation = projectTodayTrackAllocation(
           asymmetricRecipe,
-          outcome.value.resting ? [] : input.candidates,
+          [...outcome.value.protectedItems, ...outcome.value.items.map(item => item.candidate)],
+          outcome.value.budgetMinutes,
         );
         const tomorrowWarmup = resolveTomorrowWarmupPreview(settings.now, settings.timeZone, paused, {
           ...input, candidates: tomorrowCandidates,

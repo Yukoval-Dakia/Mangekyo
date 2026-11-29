@@ -1,6 +1,6 @@
 import {
-  allocateAsymmetricTracks, RECIPE_TEMPLATES,
-  type CurriculumTrack, type RecipeCandidate, type SubjectTrackRecipe,
+  candidateTrackFor, RECIPE_TEMPLATES,
+  type CurriculumTrack, type SubjectTrackRecipe,
 } from './asymmetric-recipe.ts';
 import { filterMicroActivities, resolveCampaignState, type CampaignStateView, type MicroTimeBucket } from './campaign-and-micro.ts';
 import { buildLongBreakReentryPlan, type LongBreakReentryPlan } from './exam-pacing-and-reentry.ts';
@@ -76,39 +76,54 @@ export type TodayAsymmetricAllocationSummary = {
   readonly itemCount: number;
 };
 
-function candidateTrackFor(candidate: { readonly kind: string; readonly minutes: number }): CurriculumTrack {
-  if (candidate.kind === 'lesson') return 'context_input';
-  if (candidate.kind === 'review' && candidate.minutes <= 10) return 'memory';
-  if (candidate.kind === 'exam' || (candidate.kind === 'review' && candidate.minutes > 10)) return 'construction';
-  return 'fluency';
-}
-
-/** Project live per-track time allocation & honest supply gaps from Today's active candidates. */
+/** Project live per-track time allocation & honest supply gaps directly from the final scheduled Today plan. */
 export function projectTodayTrackAllocation(
   recipe: SubjectTrackRecipe,
-  candidates: readonly {
+  scheduled: readonly {
     readonly id: string; readonly title: string; readonly topic: string;
-    readonly kind: string; readonly minutes: number; readonly priority?: number;
-    readonly refused?: boolean;
+    readonly kind: string; readonly minutes: number;
+    readonly state?: 'in-progress' | 'completed'; readonly refused?: boolean;
   }[],
+  effectiveBudgetMinutes?: number,
 ): TodayAsymmetricAllocationSummary {
-  const mapped: RecipeCandidate[] = candidates.map((c, idx) => ({
-    id: c.id,
-    title: c.title,
-    topic: c.topic,
-    track: candidateTrackFor(c),
-    minutes: c.minutes,
-    priority: c.priority ?? Math.max(1, 100 - idx),
-    ...(c.refused ? { revoked: true } : {}),
-  }));
-  const allocated = allocateAsymmetricTracks(recipe, mapped);
+  const totalBudgetMinutes = Math.max(
+    0,
+    Math.floor(
+      effectiveBudgetMinutes === undefined
+        ? recipe.totalBudgetMinutes
+        : Math.min(recipe.totalBudgetMinutes, effectiveBudgetMinutes),
+    ),
+  );
+  const minutesByTrack: Record<CurriculumTrack, number> = {
+    memory: 0,
+    fluency: 0,
+    construction: 0,
+    context_input: 0,
+  };
+  let totalMinutesUsed = 0;
+  let itemCount = 0;
+  const seen = new Set<string>();
+  for (const item of scheduled) {
+    if (seen.has(item.id) || item.refused || item.state === 'completed') continue;
+    if (!Number.isFinite(item.minutes) || item.minutes <= 0) continue;
+    seen.add(item.id);
+    const track = candidateTrackFor(item);
+    minutesByTrack[track] += item.minutes;
+    totalMinutesUsed += item.minutes;
+    itemCount += 1;
+  }
+  const supplyGapTracks: CurriculumTrack[] = [];
+  for (const rule of recipe.tracks) {
+    if (!rule.enabled || rule.maxMinutes <= 0) continue;
+    if (minutesByTrack[rule.track] === 0) supplyGapTracks.push(rule.track);
+  }
   return {
-    recipeId: allocated.recipeId,
-    totalMinutesUsed: allocated.totalMinutesUsed,
-    totalBudgetMinutes: allocated.totalBudgetMinutes,
-    minutesByTrack: allocated.minutesByTrack,
-    supplyGapTracks: allocated.supplyGapTracks,
-    itemCount: allocated.items.length,
+    recipeId: recipe.recipeId,
+    totalMinutesUsed,
+    totalBudgetMinutes,
+    minutesByTrack,
+    supplyGapTracks,
+    itemCount,
   };
 }
 

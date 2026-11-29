@@ -70,6 +70,13 @@ export const ALL_CURRICULUM_TRACKS: readonly CurriculumTrack[] = [
   'context_input',
 ];
 
+export function candidateTrackFor(candidate: { readonly kind: string; readonly minutes: number }): CurriculumTrack {
+  if (candidate.kind === 'lesson') return 'context_input';
+  if (candidate.kind === 'review' && candidate.minutes <= 10) return 'memory';
+  if (candidate.kind === 'exam' || (candidate.kind === 'review' && candidate.minutes > 10)) return 'construction';
+  return 'fluency';
+}
+
 export type RecipeTemplateKey = 'balanced' | 'derivation_heavy' | 'mechanism_synthesis' | 'immersion_output';
 
 /**

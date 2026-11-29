@@ -304,6 +304,9 @@ export function MicroDrillWorkbench({
           </div>
           <p className="tv2-muted">
             每日总预算 {recipe.totalBudgetMinutes} 分钟
+            {allocation && allocation.totalBudgetMinutes < recipe.totalBudgetMinutes
+              ? `（本次可用 ${allocation.totalBudgetMinutes} 分钟）`
+              : ''}
             {allocation ? ` · 今日已配 ${allocation.totalMinutesUsed} 分钟（${allocation.itemCount} 项）` : ''}
           </p>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>

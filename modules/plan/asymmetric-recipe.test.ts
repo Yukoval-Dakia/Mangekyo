@@ -8,6 +8,7 @@ import {
 } from './asymmetric-recipe.ts';
 import { projectBacktraceFaultDrips } from './backtrace-drip-host.ts';
 import { planRule } from './rules.ts';
+import { planToday, type PlanCandidate } from './today.ts';
 import { projectTodayTrackAllocation, resolveTodayHostView } from './today-host-extras.ts';
 
 describe('Wave C-3 asymmetric track recipe & N6.2 fault microcard dripping', () => {
@@ -180,5 +181,57 @@ describe('Wave C-3 asymmetric track recipe & N6.2 fault microcard dripping', () 
     expect(alloc.minutesByTrack.fluency).toBe(5);
     expect(alloc.totalMinutesUsed).toBe(25);
     expect(alloc.supplyGapTracks).toEqual(['construction']);
+  });
+
+  it('enforces saved recipe track switches, per-track caps & budgets inside planToday and mirrors scheduled items', () => {
+    const mk = (id: string, topic: string, kind: PlanCandidate['kind'], minutes: number): PlanCandidate => ({
+      id, title: id, topic, kind, minutes, durationBasis: 'test', input: 'write',
+      open: { kind: 'activity', id, rev: 1 }, reason: 'r', evidence: ['e1'], delayImpact: 'low', retention: 0.4,
+    });
+    const candidates = [
+      mk('l1', 'cases', 'lesson', 10),
+      mk('f1', 'drill-a', 'probe', 10),
+      mk('f2', 'drill-b', 'probe', 10),
+      mk('k1', 'synth', 'exam', 18),
+    ];
+    const noContextRecipe: SubjectTrackRecipe = {
+      recipeId: 'custom-no-context', subjectLabel: '无语境推导', totalBudgetMinutes: 35,
+      tracks: [
+        { track: 'memory', maxMinutes: 6, revisitDays: 2, enabled: true },
+        { track: 'fluency', maxMinutes: 15, revisitDays: 1, enabled: true },
+        { track: 'construction', maxMinutes: 20, revisitDays: 2, enabled: true },
+        { track: 'context_input', maxMinutes: 0, revisitDays: 7, enabled: false },
+      ],
+    };
+    const planned = planToday({
+      now: '2026-11-29T09:00:00Z', timeZone: 'Asia/Shanghai', includeBuiltinPacks: false,
+      constraints: { budget_min: null, locks: [], deadlines: [] },
+      rules: [{ kind: 'recipe', recipe: noContextRecipe }],
+      candidates,
+    });
+    const scheduledIds = planned.items.map((i) => i.candidate.id);
+    expect(scheduledIds).not.toContain('l1'); // context_input disabled
+    expect(scheduledIds.filter((id) => id === 'f1' || id === 'f2')).toHaveLength(1); // fluency cap 15m blocks both 10m probes
+    expect(scheduledIds).toContain('k1');
+    expect(planned.budgetMinutes).toBe(35);
+
+    // Deferring k1 + capping session to 15m + locking l1 must be mirrored honestly by track allocation.
+    const deferredPlan = planToday({
+      now: '2026-11-29T09:00:00Z', timeZone: 'Asia/Shanghai', includeBuiltinPacks: false,
+      constraints: { budget_min: 15, locks: ['l1'], deadlines: [] },
+      rules: [{ kind: 'recipe', recipe: noContextRecipe }, { kind: 'defer', until: '2026-12-02', activityId: 'k1' }],
+      candidates,
+    });
+    expect(deferredPlan.protectedItems.map((c) => c.id)).toContain('l1'); // protected lock preserved
+    expect(deferredPlan.items.map((i) => i.candidate.id)).not.toContain('k1');
+    const mirrored = projectTodayTrackAllocation(
+      noContextRecipe,
+      [...deferredPlan.protectedItems, ...deferredPlan.items.map((i) => i.candidate)],
+      deferredPlan.budgetMinutes,
+    );
+    expect(mirrored.totalBudgetMinutes).toBe(15);
+    expect(mirrored.minutesByTrack.context_input).toBe(10); // protected lock counted
+    expect(mirrored.minutesByTrack.construction).toBe(0);
+    expect(mirrored.supplyGapTracks).toContain('construction');
   });
 });

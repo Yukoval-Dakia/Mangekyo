@@ -1,4 +1,5 @@
 import type { CanonicalEvidenceSliceV1 } from '@mangekyo/kernel';
+import { candidateTrackFor, type CurriculumTrack } from './asymmetric-recipe.ts';
 import type { GoalStatus } from './goal-values.ts';
 import { freshMaterialSummary, freshMaterialWindowDays, type FreshMaterialSummary } from './fresh-materials.ts';
 import { pendingCorrectionSummary, type PendingCorrectionSummary } from './pending-corrections.ts';
@@ -205,7 +206,13 @@ function witnessedProbeResults(completed: readonly PlanCandidate[]) {
 type Ranked = { candidate: PlanCandidate; score: number; why: string[] };
 
 // At most three slots. Track the highest value bundle for each occupied time and count.
-function bundle(pool: Ranked[], minutes: number, limit: number, windows: number[]) {
+function bundle(
+  pool: Ranked[],
+  minutes: number,
+  limit: number,
+  windows: number[],
+  trackCaps?: Readonly<Record<CurriculumTrack, number>>,
+) {
   // Booking a bundle must fit discrete windows; serial allocation could strand a longer activity.
   function fits(items: Ranked[], free: number[]): boolean {
     const [item, ...rest] = items;
@@ -227,24 +234,35 @@ function bundle(pool: Ranked[], minutes: number, limit: number, windows: number[
     group.push(item);
     groups.set(item.candidate.topic, group);
   }
-  let states = new Map([['', { score: 0, items: [] as Ranked[], total: 0 }]]);
+  const zeroTracks: Record<CurriculumTrack, number> = { memory: 0, fluency: 0, construction: 0, context_input: 0 };
+  let states = new Map([['', { score: 0, items: [] as Ranked[], total: 0, byTrack: zeroTracks }]]);
   for (const group of groups.values()) {
     const next = new Map(states);
     for (const held of states.values())
       for (const item of group) {
         const total = held.total + item.candidate.minutes;
         if (held.items.length >= limit || total > minutes) continue;
+        let nextByTrack = held.byTrack;
+        if (trackCaps) {
+          const track = candidateTrackFor(item.candidate);
+          const used = held.byTrack[track] + item.candidate.minutes;
+          if (used > trackCaps[track]) continue;
+          nextByTrack = { ...held.byTrack, [track]: used };
+        }
         const items = [...held.items, item];
-        const key =
+        const baseKey =
           windows.length === 1
             ? items.length + '/' + total
             : items
                 .map((i) => i.candidate.minutes)
                 .sort((a, b) => a - b)
                 .join(',');
+        const key = trackCaps
+          ? `${baseKey}|${nextByTrack.memory},${nextByTrack.fluency},${nextByTrack.construction},${nextByTrack.context_input}`
+          : baseKey;
         const score = held.score + item.score;
         if (score <= (next.get(key)?.score ?? -Infinity) || !fits(items, windows)) continue;
-        next.set(key, { score, items, total });
+        next.set(key, { score, items, total, byTrack: nextByTrack });
       }
     states = next;
   }
@@ -279,11 +297,12 @@ export function planToday(input: TodayInput) {
     .filter((r) => r.kind === 'session')
     .filter((r) => r.date === day && Date.parse(r.expiresAt) > Date.parse(input.now));
   const resting = rules.some((r) => (r.kind === 'rest' || r.kind === 'exception') && r.date === day);
+  const activeRecipe = rules.findLast((r) => r.kind === 'recipe')?.recipe ?? null;
   const duration = input.duration ?? (input.mode === 'one-hand' ? '3min' : undefined);
   const presetMinutes = duration === undefined ? null : durationMinutes[duration];
   const presetCap = duration === '45min+' ? null : presetMinutes;
   const hasTimeRule =
-    sessions.length > 0 || rules.some((r) => r.kind === 'window') || resting;
+    sessions.length > 0 || rules.some((r) => r.kind === 'window') || resting || activeRecipe !== null;
   const assumedMinutes = input.constraints.budget_min === null && !hasTimeRule && presetCap === null
     ? presetMinutes ?? 15 : null;
   const budgetBasis =
@@ -297,6 +316,7 @@ export function planToday(input: TodayInput) {
     ...sessions.map((s) => s.minutes),
     windows.reduce((a, b) => a + b, 0),
     presetCap ?? 1440,
+    activeRecipe ? activeRecipe.totalBudgetMinutes : 1440,
     resting ? 0 : 1440,
   );
   const upcomingSchoolwork = rules
@@ -396,6 +416,27 @@ export function planToday(input: TodayInput) {
   }
   const freeMinutes = unresolvedLock ? 0 : Math.max(0, budgetMinutes - reserved - schoolMinutes);
   const remaining = campaign === 'recovery' ? Math.min(10, freeMinutes) : freeMinutes;
+  const enforceRecipeTracks = activeRecipe !== null && !probing && campaign !== 'recovery';
+  const recipeScope =
+    enforceRecipeTracks && activeRecipe.inScopeTopics !== undefined ? new Set(activeRecipe.inScopeTopics) : null;
+  const trackRemaining: Record<CurriculumTrack, number> | undefined = enforceRecipeTracks
+    ? (() => {
+        const caps: Record<CurriculumTrack, number> = {
+          memory: 0,
+          fluency: 0,
+          construction: 0,
+          context_input: 0,
+        };
+        for (const rule of activeRecipe.tracks) {
+          if (rule.enabled && rule.maxMinutes > 0) caps[rule.track] = rule.maxMinutes;
+        }
+        for (const item of pendingProtected) {
+          const track = candidateTrackFor(item);
+          caps[track] = Math.max(0, caps[track] - item.minutes);
+        }
+        return caps;
+      })()
+    : undefined;
   if (reserved + schoolMinutes > budgetMinutes)
     conflicts.push({
       constraints: [
@@ -425,6 +466,8 @@ export function planToday(input: TodayInput) {
     if (duration === '45min+' && c.minutes < durationMinutes[duration]) continue;
     if ((campaign === 'recovery') !== (c.kind === 'recovery')) continue;
     if (probing && (!isReturnProbe(c) || checkedTopics.has(c.topic))) continue;
+    if (recipeScope && !recipeScope.has(c.topic)) continue;
+    if (trackRemaining && trackRemaining[candidateTrackFor(c)] < c.minutes) continue;
     const info = c.information ?? (c.retention === undefined ? 0 : 4 * c.retention * (1 - c.retention));
     const why = [c.reason];
     let score = 20 + 30 * info + (1 - (c.retention ?? 1)) * 12;
@@ -529,7 +572,7 @@ export function planToday(input: TodayInput) {
   const slots = campaign === 'recovery' ? 1 : probing ? returnProbeLimit : 3;
   const freeSlots = Math.max(0, slots - pendingProtected.length);
   const limit = probing ? Math.min(probesLeft, freeSlots) : freeSlots;
-  const selected = bundle(prepared.length ? prepared : feasible, remaining, limit, freeWindows);
+  const selected = bundle(prepared.length ? prepared : feasible, remaining, limit, freeWindows, trackRemaining);
   for (const id of preferred)
     if (!selected.some((i) => i.candidate.id === id) && !protectedIds.has(id))
       conflicts.push({
