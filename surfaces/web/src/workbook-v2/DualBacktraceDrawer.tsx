@@ -12,6 +12,7 @@ import type {
   DualBacktraceResult,
   DualBacktraceSimilarMistake,
   DualBacktraceTarget,
+  FaultMicrocardDrip,
   NearMissVerifyResult,
 } from './types.ts';
 
@@ -87,18 +88,44 @@ function normalizeEntries<T extends NormalizableEntry>(
   return items;
 }
 
+function normalizeFaultDrips(rawList: unknown): readonly FaultMicrocardDrip[] {
+  if (!Array.isArray(rawList)) return [];
+  const items: FaultMicrocardDrip[] = [];
+  for (const item of rawList) {
+    if (!isRecord(item)) continue;
+    if (
+      typeof item.dripId !== 'string' ||
+      typeof item.attemptId !== 'string' ||
+      typeof item.questionId !== 'string' ||
+      typeof item.conceptId !== 'string' ||
+      typeof item.conceptTitle !== 'string' ||
+      typeof item.caption !== 'string' ||
+      (item.cardCount !== 1 && item.cardCount !== 2) ||
+      item.revocable !== true ||
+      item.locksAdvancedTasks !== false ||
+      item.autoWritesMastery !== false
+    ) {
+      continue;
+    }
+    items.push(item as unknown as FaultMicrocardDrip);
+  }
+  return items;
+}
+
 function normalizeResult(raw: unknown): DualBacktraceResult | null {
   if (!isRecord(raw)) return null;
   const source = isRecord(raw.backtrace) ? raw.backtrace : isRecord(raw.dualBacktrace) ? raw.dualBacktrace : raw;
   const rawMistakes = Array.isArray(source.similarMistakes) ? source.similarMistakes : null;
   const rawSuccesses = Array.isArray(source.independentSuccesses) ? source.independentSuccesses : null;
   if (!rawMistakes && !rawSuccesses) return null;
+  const drips = normalizeFaultDrips(source.faultMicrocardDrips);
 
   return {
     ...(isRecord(source.target) ? { target: source.target as DualBacktraceTarget } : {}),
     similarMistakes: normalizeEntries<DualBacktraceSimilarMistake>(rawMistakes, false),
     independentSuccesses: normalizeEntries<DualBacktraceIndependentSuccess>(rawSuccesses, true),
     excludedRevokedCount: readSafeInt(source.excludedRevokedCount, 1) ?? 0,
+    ...(drips.length ? { faultMicrocardDrips: drips } : {}),
   };
 }
 
@@ -238,6 +265,7 @@ export function DualBacktraceDrawer({
   const [nearMissBusy, setNearMissBusy] = useState(false);
   const [nearMissResult, setNearMissResult] = useState<NearMissVerifyResult | null>(null);
   const [nearMissError, setNearMissError] = useState<string | null>(null);
+  const [revokedDripIds, setRevokedDripIds] = useState<ReadonlySet<string>>(() => new Set());
   const nearMissPendingReqIdRef = useRef<string | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -250,6 +278,7 @@ export function DualBacktraceDrawer({
     setNearMissBusy(false);
     setNearMissResult(null);
     setNearMissError(null);
+    setRevokedDripIds(new Set());
     nearMissPendingReqIdRef.current = null;
   }, [paperId, questionId, endpoint]);
 
@@ -323,6 +352,7 @@ export function DualBacktraceDrawer({
 
   const similarMistakes = data?.similarMistakes ?? [];
   const independentSuccesses = data?.independentSuccesses ?? [];
+  const faultMicrocardDrips = data?.faultMicrocardDrips ?? [];
   const excludedRevokedCount = data?.excludedRevokedCount ?? 0;
   const bothEmpty = similarMistakes.length === 0 && independentSuccesses.length === 0;
   const headingLabel =
@@ -480,6 +510,55 @@ export function DualBacktraceDrawer({
                   </ul>
                 )}
               </section>
+
+              {faultMicrocardDrips.length > 0 && (
+                <section className="wbv2-bt-channel" aria-label="错因软性微卡析出">
+                  <div className="wbv2-bt-channel-head">
+                    <span className="wbv2-bt-channel-badge">N6.2 · 软性微卡析出</span>
+                    <h4>碎片消化建议（可随时撤销 · 不锁定高阶题）</h4>
+                  </div>
+                  <ul className="wbv2-bt-list">
+                    {faultMicrocardDrips.map((drip) => {
+                      const revoked = revokedDripIds.has(drip.dripId);
+                      return (
+                        <li key={drip.dripId} className="wbv2-bt-card">
+                          <div className="wbv2-bt-card-meta">
+                            <span className="wbv2-bt-chip">{drip.conceptTitle}</span>
+                            <span className="wbv2-bt-chip">
+                              {ERROR_STAGE_LABELS[drip.errorStage] ?? drip.errorStage}
+                            </span>
+                            <span className="wbv2-bt-chip">{drip.cardCount} 张微卡</span>
+                          </div>
+                          <p className="wbv2-bt-inference-text">
+                            {revoked
+                              ? `已撤销「${drip.conceptTitle}」微卡析出，不会写入独立掌握度，也不锁定后续高阶任务。`
+                              : drip.caption}
+                          </p>
+                          {!revoked && drip.reentrySuggestion && (
+                            <p className="wbv2-bt-meta-text">{drip.reentrySuggestion.reason}</p>
+                          )}
+                          <div className="wbv2-bt-card-actions">
+                            <button
+                              type="button"
+                              className="wbv2-bt-link"
+                              onClick={() =>
+                                setRevokedDripIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(drip.dripId)) next.delete(drip.dripId);
+                                  else next.add(drip.dripId);
+                                  return next;
+                                })
+                              }
+                            >
+                              {revoked ? '恢复此析出' : '撤销此析出'}
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              )}
 
               <section className="wbv2-bt-channel wbv2-bt-channel--success" aria-label="通道二：曾独立做对的成功原题">
                 <div className="wbv2-bt-channel-head">

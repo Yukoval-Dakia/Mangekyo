@@ -5,6 +5,7 @@ import {
   SUBJECT_RECIPE_PRESETS,
   type RecipeCandidate,
 } from './asymmetric-recipe.ts';
+import { projectBacktraceFaultDrips } from './backtrace-drip-host.ts';
 
 describe('Wave C-3 asymmetric subject recipe & N6.2 fault microcard dripping', () => {
   const pool: readonly RecipeCandidate[] = [
@@ -65,5 +66,24 @@ describe('Wave C-3 asymmetric subject recipe & N6.2 fault microcard dripping', (
       autoWritesMastery: false,
     });
     expect(drips[0]?.reentrySuggestion?.kind).toBe('reentry_isomorphic_variant');
+  });
+
+  it('projects single-KC backtrace drips and refuses unlocalized multi-KC failures', () => {
+    const single = projectBacktraceFaultDrips({
+      target: { conceptIds: ['kc-domain'], errorStage: 'modeling' },
+      similarMistakes: [
+        { evidence: { attemptId: 'a1', questionId: 'q1', chapterTitle: '换元定义域', submittedAt: '2026-11-28T00:00:00Z' }, inference: { errorStage: 'modeling' } },
+      ],
+    });
+    expect(single).toHaveLength(1);
+    expect(single[0]).toMatchObject({ conceptId: 'kc-domain', conceptTitle: '换元定义域', cardCount: 2, revocable: true, locksAdvancedTasks: false });
+
+    const multi = projectBacktraceFaultDrips({
+      target: { conceptIds: ['kc-1', 'kc-2'], errorStage: 'modeling' },
+      similarMistakes: [
+        { evidence: { attemptId: 'a2', questionId: 'q2', submittedAt: '2026-11-28T00:00:00Z' }, inference: { errorStage: 'modeling' } },
+      ],
+    });
+    expect(multi).toEqual([]);
   });
 });

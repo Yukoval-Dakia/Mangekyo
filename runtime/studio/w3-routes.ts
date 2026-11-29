@@ -13,6 +13,7 @@ import { excludeAttemptIdOf, loadPaperItemBacktrace } from '../../modules/activi
 import {
   nearMissPoolEmpty, nearMissPoolHit, readPaperItem, reopenNearMissReceipt, scanNearMissVerify,
 } from '../../modules/activity/near-miss-scan.ts';
+import { projectBacktraceFaultDrips } from '../../modules/plan/backtrace-drip-host.ts';
 import {
   confirmedEndpointCall, endpointEffectIdentity, finishEndpointResult, preConfirmNotionDispatch,
   readJsonBody, resolveAuthorizedProvider, rethrowEndpointError, runEndpointEffect, type EndpointFailure, type RoutePack,
@@ -45,10 +46,12 @@ export function w3RoutePack(db: Db, issueBank: IssueBank, deps: W3Deps = {}): Ro
           purpose: 'storage',
           include: async (_, fact) => Boolean(await readable(() => verifyNotionFact(tx, fact, 'storage', check, true))),
         });
-        return (await loadPaperItemBacktrace({
+        const result = (await loadPaperItemBacktrace({
           tx, read: createNotionReader(tx, { purpose: 'storage', check, remoteOnly: true }), paperId, itemId: rawItem!, snap, snapshots, unavailable, readChecks,
           ...(excludeAttemptId !== undefined ? { excludeAttemptId } : {}), practice: await isPracticeWorkbook(tx, paperId),
         })).result;
+        const faultMicrocardDrips = projectBacktraceFaultDrips(result);
+        return faultMicrocardDrips.length ? { ...result, faultMicrocardDrips } : result;
       }));
 
     kit.raw('POST', '/api/activities/adversarial', async (req, res) => {
