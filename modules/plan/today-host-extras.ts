@@ -1,4 +1,7 @@
-import { SUBJECT_RECIPE_PRESETS, type SubjectTrackRecipe } from './asymmetric-recipe.ts';
+import {
+  allocateAsymmetricTracks, SUBJECT_RECIPE_PRESETS,
+  type CurriculumTrack, type RecipeCandidate, type SubjectTrackRecipe,
+} from './asymmetric-recipe.ts';
 import { filterMicroActivities, resolveCampaignState, type CampaignStateView, type MicroTimeBucket } from './campaign-and-micro.ts';
 import { buildLongBreakReentryPlan, type LongBreakReentryPlan } from './exam-pacing-and-reentry.ts';
 import type { GoalStatus } from './goal-values.ts';
@@ -46,11 +49,63 @@ export type TodayHostView = {
   readonly filter: { bucket?: MicroTimeBucket; inputMode: 'one_hand' | 'any' } | undefined;
 };
 
-function selectRecipePreset(goals: readonly { text: string | null }[]): SubjectTrackRecipe {
+function selectRecipePreset(
+  goals: readonly { text: string | null }[],
+  rules: readonly PlanRule[] = [],
+): SubjectTrackRecipe {
+  for (let i = rules.length - 1; i >= 0; i--) {
+    const rule = rules[i]!;
+    if (rule.kind === 'recipe') return SUBJECT_RECIPE_PRESETS[rule.preset];
+  }
   const joined = goals.map(g => g.text ?? '').join(' ');
   if (/英语|语文|语言|外语|阅读|词汇|TOEIC|IELTS/i.test(joined)) return SUBJECT_RECIPE_PRESETS.language;
   if (/化学|生物|实验|反应|沉淀/i.test(joined)) return SUBJECT_RECIPE_PRESETS.chemistry;
   return SUBJECT_RECIPE_PRESETS.mathematics;
+}
+
+export type TodayAsymmetricAllocationSummary = {
+  readonly recipeId: string;
+  readonly totalMinutesUsed: number;
+  readonly totalBudgetMinutes: number;
+  readonly minutesByTrack: Readonly<Record<CurriculumTrack, number>>;
+  readonly supplyGapTracks: readonly CurriculumTrack[];
+  readonly itemCount: number;
+};
+
+function candidateTrackFor(candidate: { readonly kind: string; readonly minutes: number }): CurriculumTrack {
+  if (candidate.kind === 'lesson') return 'context_input';
+  if (candidate.kind === 'review' && candidate.minutes <= 10) return 'memory';
+  if (candidate.kind === 'exam' || (candidate.kind === 'review' && candidate.minutes > 10)) return 'construction';
+  return 'fluency';
+}
+
+/** Project live per-track time allocation & honest supply gaps from Today's active candidates. */
+export function projectTodayTrackAllocation(
+  recipe: SubjectTrackRecipe,
+  candidates: readonly {
+    readonly id: string; readonly title: string; readonly topic: string;
+    readonly kind: string; readonly minutes: number; readonly priority?: number;
+    readonly refused?: boolean;
+  }[],
+): TodayAsymmetricAllocationSummary {
+  const mapped: RecipeCandidate[] = candidates.map((c, idx) => ({
+    id: c.id,
+    title: c.title,
+    topic: c.topic,
+    track: candidateTrackFor(c),
+    minutes: c.minutes,
+    priority: c.priority ?? Math.max(1, 100 - idx),
+    ...(c.refused ? { revoked: true } : {}),
+  }));
+  const allocated = allocateAsymmetricTracks(recipe, mapped);
+  return {
+    recipeId: allocated.recipeId,
+    totalMinutesUsed: allocated.totalMinutesUsed,
+    totalBudgetMinutes: allocated.totalBudgetMinutes,
+    minutesByTrack: allocated.minutesByTrack,
+    supplyGapTracks: allocated.supplyGapTracks,
+    itemCount: allocated.items.length,
+  };
 }
 
 const HEAVY_KINDS = new Set(['exam', 'simulation', 'mock', 'timed', 'lesson', 'practice', 'drill']);
@@ -100,7 +155,7 @@ export function resolveTodayHostView(
     })),
     lockedActivityIds: settings.paused ? [] : lockedActivityIds,
   });
-  return { campaignState, reentryPlan, asymmetricRecipe: selectRecipePreset(goals), today, timeZone, lockedActivityIds, filter };
+  return { campaignState, reentryPlan, asymmetricRecipe: selectRecipePreset(goals, rules), today, timeZone, lockedActivityIds, filter };
 }
 
 export function resolveTomorrowWarmupPreview(

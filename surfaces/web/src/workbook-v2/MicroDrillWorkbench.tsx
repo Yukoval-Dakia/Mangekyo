@@ -36,6 +36,8 @@ type MicroDrillCatalog = {
   readonly blindDiff: readonly BlindDiffDuelView[];
 };
 
+export type RecipePresetKey = 'language' | 'chemistry' | 'mathematics';
+
 export type TodayAsymmetricRecipeSummary = {
   readonly recipeId: string;
   readonly subjectLabel: string;
@@ -47,6 +49,21 @@ export type TodayAsymmetricRecipeSummary = {
     readonly enabled: boolean;
   }[];
 };
+
+export type TodayAsymmetricAllocationSummary = {
+  readonly recipeId: string;
+  readonly totalMinutesUsed: number;
+  readonly totalBudgetMinutes: number;
+  readonly minutesByTrack: Readonly<Record<'memory' | 'fluency' | 'construction' | 'context_input', number>>;
+  readonly supplyGapTracks: readonly ('memory' | 'fluency' | 'construction' | 'context_input')[];
+  readonly itemCount: number;
+};
+
+const RECIPE_PRESET_OPTIONS: readonly { readonly preset: RecipePresetKey; readonly recipeId: string; readonly label: string }[] = [
+  { preset: 'mathematics', recipeId: 'preset-mathematics', label: '数学' },
+  { preset: 'chemistry', recipeId: 'preset-chemistry', label: '化学' },
+  { preset: 'language', recipeId: 'preset-language', label: '语言' },
+];
 
 const TABS: readonly { readonly id: DrillTab; readonly label: string }[] = [
   { id: 'first_step', label: 'A2 只做第一步' },
@@ -77,8 +94,14 @@ function recommendedTabForRecipe(recipeId?: string): DrillTab {
  */
 export function MicroDrillWorkbench({
   recipe,
+  allocation,
+  locked = false,
+  onSelectRecipePreset,
 }: {
   readonly recipe?: TodayAsymmetricRecipeSummary | null | undefined;
+  readonly allocation?: TodayAsymmetricAllocationSummary | null | undefined;
+  readonly locked?: boolean;
+  readonly onSelectRecipePreset?: (preset: RecipePresetKey) => void;
 }) {
   const recommendedTab = recommendedTabForRecipe(recipe?.recipeId);
   const [open, setOpen] = useState(false);
@@ -156,14 +179,49 @@ export function MicroDrillWorkbench({
 
       {recipe && (
         <div className="wbv2-card" aria-label="今日非对称学科配方">
-          <strong>{recipe.subjectLabel}</strong>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <strong>{recipe.subjectLabel}</strong>
+            {onSelectRecipePreset && (
+              <div role="group" aria-label="切换学科配方" style={{ display: 'flex', gap: 6 }}>
+                {RECIPE_PRESET_OPTIONS.map((opt) => {
+                  const active = recipe.recipeId === opt.recipeId;
+                  return (
+                    <button
+                      key={opt.preset}
+                      type="button"
+                      aria-pressed={active}
+                      disabled={locked}
+                      className={active ? 'wbv2-bt-chip wbv2-bt-chip--amber' : 'wbv2-bt-chip'}
+                      onClick={() => {
+                        if (!active) onSelectRecipePreset(opt.preset);
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
           <p className="tv2-muted">
-            每日总预算 {recipe.totalBudgetMinutes} 分钟 ·{' '}
+            每日总预算 {recipe.totalBudgetMinutes} 分钟
+            {allocation ? ` · 今日已配 ${allocation.totalMinutesUsed} 分钟（${allocation.itemCount} 项）` : ''}
+          </p>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
             {recipe.tracks
               .filter((t) => t.enabled)
-              .map((t) => `${TRACK_LABELS[t.track]} ≤${t.maxMinutes}m（每 ${t.revisitDays} 天复访）`)
-              .join(' ｜ ')}
-          </p>
+              .map((t) => {
+                const used = allocation?.minutesByTrack[t.track] ?? 0;
+                const gap = allocation?.supplyGapTracks.includes(t.track) ?? false;
+                return (
+                  <span key={t.track} className="wbv2-bt-chip">
+                    {TRACK_LABELS[t.track]} {allocation ? `${used}/${t.maxMinutes}m` : `≤${t.maxMinutes}m`}
+                    {` · 每${t.revisitDays}天`}
+                    {gap ? ' · 缺料' : ''}
+                  </span>
+                );
+              })}
+          </div>
         </div>
       )}
 

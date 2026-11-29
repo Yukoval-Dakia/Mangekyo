@@ -7,6 +7,7 @@ export type WarmupOpen = { kind: 'activity' | 'pack'; id: string; rev: number };
 type WarmupLock = { timeZone: string; open: WarmupOpen };
 
 export type Campaign = 'steady' | 'sprint' | 'recovery';
+export type RecipePresetKey = 'language' | 'chemistry' | 'mathematics';
 export type PlanRule =
   | { kind: 'exam'; date: string; scope: string[]; weights: { topic: string; weight: number }[] }
   | { kind: 'schoolwork'; date: string; minutes: number; topic: string }
@@ -23,7 +24,8 @@ export type PlanRule =
   | { kind: 'lock'; date: string; activityId: string; warmup?: WarmupLock }
   | { kind: 'defer'; until: string; activityId: string }
   | { kind: 'replace'; date: string; activityId: string; replacementId: string }
-  | { kind: 'campaign'; campaign: Campaign };
+  | { kind: 'campaign'; campaign: Campaign }
+  | { kind: 'recipe'; preset: RecipePresetKey };
 
 export function planRule(input: unknown): PlanRule {
   const r = object(input);
@@ -87,6 +89,8 @@ export function planRule(input: unknown): PlanRule {
     }
     case 'campaign':
       return { kind: r.kind, campaign: oneOf(r.campaign, ['steady', 'sprint', 'recovery']) };
+    case 'recipe':
+      return { kind: r.kind, preset: oneOf(r.preset, ['language', 'chemistry', 'mathematics']) };
     default:
       throw new Error('无法识别的规划约束。');
   }

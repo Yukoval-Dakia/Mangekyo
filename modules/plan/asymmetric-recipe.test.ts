@@ -6,6 +6,8 @@ import {
   type RecipeCandidate,
 } from './asymmetric-recipe.ts';
 import { projectBacktraceFaultDrips } from './backtrace-drip-host.ts';
+import { planRule } from './rules.ts';
+import { projectTodayTrackAllocation, resolveTodayHostView } from './today-host-extras.ts';
 
 describe('Wave C-3 asymmetric subject recipe & N6.2 fault microcard dripping', () => {
   const pool: readonly RecipeCandidate[] = [
@@ -93,5 +95,30 @@ describe('Wave C-3 asymmetric subject recipe & N6.2 fault microcard dripping', (
       ],
     });
     expect(multi).toEqual([]);
+  });
+
+  it('honors persisted recipe rule over goal text regex and projects live track allocations', () => {
+    const rule = planRule({ kind: 'recipe', preset: 'chemistry' });
+    expect(rule).toEqual({ kind: 'recipe', preset: 'chemistry' });
+    expect(() => planRule({ kind: 'recipe', preset: 'physics' })).toThrow();
+
+    const view = resolveTodayHostView(
+      { now: '2026-11-29T09:00:00Z', timeZone: 'Asia/Shanghai' },
+      [rule],
+      [{ id: 'g1', text: '雅思英语阅读冲刺', status: 'active' }],
+      [],
+    );
+    expect(view.asymmetricRecipe.recipeId).toBe('preset-chemistry');
+
+    const alloc = projectTodayTrackAllocation(SUBJECT_RECIPE_PRESETS.language, [
+      { id: 'l1', title: '原版短文讲义', topic: 'reading', kind: 'lesson', minutes: 12 },
+      { id: 'r1', title: '易混词速记', topic: 'vocab', kind: 'review', minutes: 8 },
+      { id: 'p1', title: '3分钟摸底', topic: 'vocab', kind: 'probe', minutes: 5 },
+    ]);
+    expect(alloc.minutesByTrack.context_input).toBe(12);
+    expect(alloc.minutesByTrack.memory).toBe(8);
+    expect(alloc.minutesByTrack.fluency).toBe(5);
+    expect(alloc.totalMinutesUsed).toBe(25);
+    expect(alloc.supplyGapTracks).toEqual(['construction']);
   });
 });

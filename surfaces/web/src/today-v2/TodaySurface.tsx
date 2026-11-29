@@ -369,6 +369,7 @@ export function TodaySurface({
 
   const locked = busy || loading || !!pendingOperation;
   const restRule = plan.rules.find((rule) => rule.data.kind === 'rest' && rule.data.date === plan.day);
+  const recipeRule = [...plan.rules].reverse().find((rule) => rule.data.kind === 'recipe');
   const usableProtected = plan.protectedItems.filter((candidate) => !isBlockedCandidate(candidate));
   const usableItems = plan.items.filter((item) => !isBlockedCandidate(item.candidate));
   const usableAlternatives = plan.alternatives.filter((candidate) => !isBlockedCandidate(candidate));
@@ -794,7 +795,12 @@ export function TodaySurface({
           </section>
         )}
 
-      <MicroDrillWorkbench recipe={plan.asymmetricRecipe} />
+      <MicroDrillWorkbench
+        recipe={plan.asymmetricRecipe}
+        allocation={plan.asymmetricAllocation}
+        locked={locked}
+        onSelectRecipePreset={(preset) => changeRule({ kind: 'recipe', preset }, recipeRule)}
+      />
 
       <TodayBudgetCard
         plan={plan}

@@ -18,7 +18,12 @@ export { FirstStepHighlightCard, BlindDiffDuelCard } from './FirstStepAndBlindDi
 export { PartialSolutionRelayCard } from './PartialSolutionRelayCard.tsx';
 export { DualSourceCorroborationCard } from './DualSourceCorroborationCard.tsx';
 export { PredictAndVerifyCard } from './PredictAndVerifyCard.tsx';
-export { MicroDrillWorkbench, type TodayAsymmetricRecipeSummary } from './MicroDrillWorkbench.tsx';
+export {
+  MicroDrillWorkbench,
+  type RecipePresetKey,
+  type TodayAsymmetricAllocationSummary,
+  type TodayAsymmetricRecipeSummary,
+} from './MicroDrillWorkbench.tsx';
 export {
   CodeSandboxCard,
   detectCodeQuestion,
