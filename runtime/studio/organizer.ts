@@ -23,7 +23,7 @@ import { parseOfflinePackSubmit, parseOrganizerOpenRev, parseOrganizerTaskInput 
 import { createOrganizerTask, setOrganizerTaskDone } from '../../modules/plan/organizer-task-values.ts';
 import { planRule, planRuleType, TomorrowWarmupConflict, type PlanRule } from '../../modules/plan/rules.ts';
 import { projectFreshMaterialCandidates, projectGraphAndBankCandidates, projectPendingCorrectionCandidates, todayDuration } from '../../modules/plan/today.ts';
-import { applyMicroFilter, resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView } from '../../modules/plan/today-host-extras.ts';
+import { applyMicroFilter, projectTodayTrackAllocation, resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView } from '../../modules/plan/today-host-extras.ts';
 import { collectGraphConceptSources } from '../../modules/learner/record-flow.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { parseRequest, stableId, studioHost, studioLearner } from './identity.ts';
@@ -162,12 +162,17 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
         if (outcome.kind !== 'value') throw new Error(outcome.reason);
         if (!hostView) throw new Error('今天的活动视图未就绪。');
         const { campaignState, reentryPlan, asymmetricRecipe } = hostView;
+        const asymmetricAllocation = projectTodayTrackAllocation(
+          asymmetricRecipe,
+          [...outcome.value.protectedItems, ...outcome.value.items.map(item => item.candidate)],
+          outcome.value.budgetMinutes,
+        );
         const tomorrowWarmup = resolveTomorrowWarmupPreview(settings.now, settings.timeZone, paused, {
           ...input, candidates: tomorrowCandidates,
         });
         return { ...outcome.value, alternatives: input.candidates.filter(c => outcome.value.shortlist.includes(c.id)),
           rules, goal, observedThrough: input.observedThrough, openedAt: settings.now, campaignState, reentryPlan,
-          asymmetricRecipe, tomorrowWarmup, reentry: null, ...(paused && { paused: true as const }) };
+          asymmetricRecipe, asymmetricAllocation, tomorrowWarmup, reentry: null, ...(paused && { paused: true as const }) };
       });
     },
     async open(params: URLSearchParams) {

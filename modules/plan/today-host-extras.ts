@@ -1,4 +1,7 @@
-import { SUBJECT_RECIPE_PRESETS, type SubjectTrackRecipe } from './asymmetric-recipe.ts';
+import {
+  candidateTrackFor, RECIPE_TEMPLATES,
+  type CurriculumTrack, type SubjectTrackRecipe,
+} from './asymmetric-recipe.ts';
 import { filterMicroActivities, resolveCampaignState, type CampaignStateView, type MicroTimeBucket } from './campaign-and-micro.ts';
 import { buildLongBreakReentryPlan, type LongBreakReentryPlan } from './exam-pacing-and-reentry.ts';
 import type { GoalStatus } from './goal-values.ts';
@@ -46,11 +49,82 @@ export type TodayHostView = {
   readonly filter: { bucket?: MicroTimeBucket; inputMode: 'one_hand' | 'any' } | undefined;
 };
 
-function selectRecipePreset(goals: readonly { text: string | null }[]): SubjectTrackRecipe {
-  const joined = goals.map(g => g.text ?? '').join(' ');
-  if (/英语|语文|语言|外语|阅读|词汇|TOEIC|IELTS/i.test(joined)) return SUBJECT_RECIPE_PRESETS.language;
-  if (/化学|生物|实验|反应|沉淀/i.test(joined)) return SUBJECT_RECIPE_PRESETS.chemistry;
-  return SUBJECT_RECIPE_PRESETS.mathematics;
+function resolveActiveRecipe(
+  goals: readonly { text: string | null }[],
+  rules: readonly PlanRule[] = [],
+): SubjectTrackRecipe {
+  for (let i = rules.length - 1; i >= 0; i--) {
+    const rule = rules[i]!;
+    if (rule.kind === 'recipe') return rule.recipe;
+  }
+  const activeGoal = goals.map((g) => g.text?.trim() ?? '').find((text) => text.length > 0);
+  if (!activeGoal) return RECIPE_TEMPLATES.balanced;
+  const label = activeGoal.length > 48 ? `${activeGoal.slice(0, 48)}…` : activeGoal;
+  return {
+    ...RECIPE_TEMPLATES.balanced,
+    recipeId: 'default-goal-balanced',
+    subjectLabel: `${label}（四轨均衡起步，可按学科结构自定义）`,
+  };
+}
+
+export type TodayAsymmetricAllocationSummary = {
+  readonly recipeId: string;
+  readonly totalMinutesUsed: number;
+  readonly totalBudgetMinutes: number;
+  readonly minutesByTrack: Readonly<Record<CurriculumTrack, number>>;
+  readonly supplyGapTracks: readonly CurriculumTrack[];
+  readonly itemCount: number;
+};
+
+/** Project live per-track time allocation & honest supply gaps directly from the final scheduled Today plan. */
+export function projectTodayTrackAllocation(
+  recipe: SubjectTrackRecipe,
+  scheduled: readonly {
+    readonly id: string; readonly title: string; readonly topic: string;
+    readonly kind: string; readonly minutes: number;
+    readonly state?: 'in-progress' | 'completed'; readonly refused?: boolean;
+  }[],
+  effectiveBudgetMinutes?: number,
+): TodayAsymmetricAllocationSummary {
+  const totalBudgetMinutes = Math.max(
+    0,
+    Math.floor(
+      effectiveBudgetMinutes === undefined
+        ? recipe.totalBudgetMinutes
+        : Math.min(recipe.totalBudgetMinutes, effectiveBudgetMinutes),
+    ),
+  );
+  const minutesByTrack: Record<CurriculumTrack, number> = {
+    memory: 0,
+    fluency: 0,
+    construction: 0,
+    context_input: 0,
+  };
+  let totalMinutesUsed = 0;
+  let itemCount = 0;
+  const seen = new Set<string>();
+  for (const item of scheduled) {
+    if (seen.has(item.id) || item.refused || item.state === 'completed') continue;
+    if (!Number.isFinite(item.minutes) || item.minutes <= 0) continue;
+    seen.add(item.id);
+    const track = candidateTrackFor(item);
+    minutesByTrack[track] += item.minutes;
+    totalMinutesUsed += item.minutes;
+    itemCount += 1;
+  }
+  const supplyGapTracks: CurriculumTrack[] = [];
+  for (const rule of recipe.tracks) {
+    if (!rule.enabled || rule.maxMinutes <= 0) continue;
+    if (minutesByTrack[rule.track] === 0) supplyGapTracks.push(rule.track);
+  }
+  return {
+    recipeId: recipe.recipeId,
+    totalMinutesUsed,
+    totalBudgetMinutes,
+    minutesByTrack,
+    supplyGapTracks,
+    itemCount,
+  };
 }
 
 const HEAVY_KINDS = new Set(['exam', 'simulation', 'mock', 'timed', 'lesson', 'practice', 'drill']);
@@ -100,7 +174,7 @@ export function resolveTodayHostView(
     })),
     lockedActivityIds: settings.paused ? [] : lockedActivityIds,
   });
-  return { campaignState, reentryPlan, asymmetricRecipe: selectRecipePreset(goals), today, timeZone, lockedActivityIds, filter };
+  return { campaignState, reentryPlan, asymmetricRecipe: resolveActiveRecipe(goals, rules), today, timeZone, lockedActivityIds, filter };
 }
 
 export function resolveTomorrowWarmupPreview(
