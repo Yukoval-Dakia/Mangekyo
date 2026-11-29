@@ -26,7 +26,11 @@
     "./first-step-and-blind-diff": "./first-step-and-blind-diff.ts",
     "./facts/first-step-and-blind-diff": "./first-step-and-blind-diff.ts",
     "./partial-solution-relay": "./partial-solution-relay.ts",
-    "./facts/partial-solution-relay": "./partial-solution-relay.ts"
+    "./facts/partial-solution-relay": "./partial-solution-relay.ts",
+    "./dual-source-corroboration": "./dual-source-corroboration.ts",
+    "./facts/dual-source-corroboration": "./dual-source-corroboration.ts",
+    "./predict-and-verify-contract": "./predict-and-verify-contract.ts",
+    "./facts/predict-and-verify-contract": "./predict-and-verify-contract.ts"
   },
   "dependencies": {
     "@mangekyo/kernel": "workspace:*"
