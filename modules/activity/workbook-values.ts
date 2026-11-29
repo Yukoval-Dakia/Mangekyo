@@ -77,8 +77,16 @@ export function sourceQuestionRef(value: unknown): WorkbookSourceQuestionRef | u
     throw new Error('来源题目标识无效。');
   }
 }
-export const sharedMaterialWitnesses = (materials: readonly JsonObject[] | undefined): readonly TextbookBasis[] =>
-  materials?.length ? parseTextbookBasis(materials.map(entry => entry.source)) : [];
+export function sharedMaterialWitnesses(materials: readonly JsonObject[] | undefined): readonly TextbookBasis[] {
+  if (!materials?.length) return [];
+  const seen = new Map<string, TextbookBasis>();
+  for (const [w] of materials.map(e => parseTextbookBasis([e.source]))) {
+    const k = `${w!.id}:${w!.rev}`, held = seen.get(k);
+    if (held && (held.type !== w!.type || held.epoch !== w!.epoch)) throw new Error('共享材料来源见证冲突。');
+    if (!held) seen.set(k, w!);
+  }
+  return [...seen.values()];
+}
 
 export function workbookBankReference(value: unknown) {
   const row = record(value);
