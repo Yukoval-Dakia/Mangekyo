@@ -777,8 +777,24 @@ export async function proposeOnboardingWithAgent(
   let usedTools = false;
   let nudges = 0;
 
+  let toolsEnabled = toolDefs.length > 0;
   for (let round = 0; round < maxToolRounds; round++) {
-    const turn = await invoke(messages, round === 0 ? 'init' : `step-${round}`, round === 0, true);
+    let turn: Awaited<ReturnType<typeof invoke>>;
+    try {
+      turn = await invoke(messages, round === 0 ? 'init' : `step-${round}`, round === 0, toolsEnabled);
+    } catch (error) {
+      // Graceful fallback when a plain-text endpoint rejects `tools` with HTTP 400.
+      if (round === 0 && toolsEnabled && error instanceof OnboardingAgentError && error.code === 'model_unavailable' && /HTTP 400\b/.test(error.message)) {
+        toolsEnabled = false;
+        messages[0] = {
+          role: 'system',
+          content: `${systemPrompt}\n\n当前模型端点不支持工具调用，请直接输出一个合法 JSON 对象，顶层键严格为 learnerSummary / examStatus / studyPlan / disciplines / knowledgeGraph / starterQuestions / meta，禁止输出 JSON 外的任何文本。`,
+        };
+        turn = await invoke(messages, 'init-notools', true, false);
+      } else {
+        throw error;
+      }
+    }
     lastText = turn.content;
     lastTruncated = turn.truncated;
 

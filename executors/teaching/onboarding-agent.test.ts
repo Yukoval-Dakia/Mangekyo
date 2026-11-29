@@ -183,6 +183,20 @@ describe('onboarding-agent', () => {
     expect(result.usage.inputTokens).toBe(860);
     expect(events.some(e => e.event === 'finding' && e.data.kind === 'search')).toBe(true);
     expect(events.some(e => e.event === 'finding' && e.data.kind === 'verify')).toBe(true);
+
+    // Plain-text endpoints rejecting `tools` with HTTP 400 automatically retry toolless JSON.
+    let toollessCalls = 0;
+    const fallbackRes = await proposeOnboardingWithAgent(sampleInput, {
+      provider,
+      transport: async (_ep, body) => {
+        toollessCalls += 1;
+        const parsed = JSON.parse(body);
+        if (parsed.tools) return { rejectedHttpStatus: 400 };
+        return { model: 'plain-text-model', content: JSON.stringify(validDraft) };
+      },
+    });
+    expect(toollessCalls).toBe(2);
+    expect(fallbackRes.proposal.meta.model).toBe('plain-text-model');
   });
 
   it('maps missing provider, HTTP rejection, timeout, and double parse failure to structured OnboardingAgentError', async () => {

@@ -5,7 +5,7 @@ import {
   type DerivationWatermarkTarget, type LivingMineExamConceptInput, type LivingMineHighConfMissInput,
   type LivingMineRadarInput, type LivingMineStaleItemInput, type LivingMineSupplyConceptInput,
 } from './living-mine-radar.ts';
-import { evaluatePlaybookEffectiveness, type PlaybookEffectivenessEntryInput } from '@mangekyo/module-learner/facts/playbook-effectiveness';
+import { buildCarePausedBanditPolicy, evaluatePlaybookEffectiveness, type PlaybookEffectivenessEntryInput } from '@mangekyo/module-learner/facts/playbook-effectiveness';
 
 /** Foreground teaching/class sessions occupy pending/ready/waiting work rows under teaching slots or activity derivers. */
 export async function scanForegroundActive(tx: ReadTransaction): Promise<boolean> {
@@ -130,6 +130,7 @@ export function evaluatePlaybookHost(entries: readonly PlaybookEffectivenessEntr
       carePaused: true,
       verifiedPlaybooks: [], demotedStrategies: [], inconclusive: [],
       summary: { totalCount: entries.length, verifiedCount: 0, demotedCount: 0, inconclusiveCount: 0 },
+      banditPolicy: buildCarePausedBanditPolicy(),
       honestyNote: '关怀熔断期间不产出任何教法推荐或退场建议。',
     };
   }
