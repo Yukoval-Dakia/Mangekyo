@@ -167,7 +167,7 @@
         ]
       }
     },
-    "status": "approved"
+    "status": "calibrated"
   },
   "datasets": [
     {
@@ -269,7 +269,7 @@
   },
   "prior_bundle_version": "kli-population-v1",
   "provenance": {
-    "content_hash": "sha256:bfdf84d30261fb36764cab3501384caa57eb1b72949681498e4e1935757489c8",
+    "content_hash": "sha256:3956cf7aa2a8cf6eb45d43f0ac02f70021ec5da553045ee66748da87b3f213e8",
     "created_at": "2026-11-28T00:00:00Z",
     "dataset_manifest_hash": "sha256:065485dda72c6fbed83b05bfb60ceec57fb9ca3e1c92db2b6165700646fb040c",
     "review_note": "Approved after real multi-dataset GPU calibration & Shadow PK audit (ASSISTments 2009 + EdNet KT3 + 4-KLI synthetic; 6,654 paired test anchors; cognition@4 Brier 0.1793 beats AKT 0.1856 / DKT 0.1950 / FSRS-5 0.2412 / cognition@3 0.2752; 4/4 hard gates = 0).",
