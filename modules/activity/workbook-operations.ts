@@ -42,7 +42,6 @@ import {
   independentlyAuthoredPaper,
   sameWorkbookJson,
   saveWorkbookPaperCommand,
-  sharedMaterialWitnesses,
   submitWorkbookAttemptCommand,
   workbookAssessmentRequest,
   workbookAssessmentResult,
@@ -734,17 +733,19 @@ export async function selectWorkbookRubricAssessment(ports: {
     manifestInputs.push(inputFor(source, record.ref.rev, record.accessEpoch));
   }
   if (question.sharedMaterials?.length) {
+    const tracked = new Map<FactId, FactSnapshot>();
     try {
-      await readFrozenWorkbookBank(reads, attempt.paper);
+      await readFrozenWorkbookBank(reads, attempt.paper, (fact, mode) => {
+        if (mode === 'following') tracked.set(fact.ref.id, fact);
+      });
     } catch (error) {
       if (ports.unavailable(error) || error instanceof WorkbookSourceMismatch) {
         ports.fail(409, '共享材料来源当前不可读取。');
       }
       throw error;
     }
-    for (const witness of sharedMaterialWitnesses(question.sharedMaterials)) {
-      const record = await reads.fact(factId(witness.id), { mode: 'following' });
-      manifestInputs.push(inputFor(record.ref.id, record.ref.rev, record.accessEpoch));
+    for (const fact of tracked.values()) {
+      manifestInputs.push(inputFor(fact.ref.id, fact.ref.rev, fact.accessEpoch));
     }
   }
   const attached = await readWorkbookQuestionAttachments(

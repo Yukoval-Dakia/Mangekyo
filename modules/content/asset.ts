@@ -491,6 +491,35 @@ function questionSources(fact: FactSnapshot): QuestionSource[] {
   return (basis ?? []).map(source => ({ mode: 'pinned', ...source }));
 }
 
+export async function checkSharedMaterialProvenance(read: AssetReader, witnesses: readonly AssetBasis[]) {
+  const pending: AssetBasis[] = [...witnesses];
+  const checked = new Set<string>();
+  while (pending.length) {
+    const witness = pending.pop()!;
+    const key = `${witness.id}:${witness.rev}`;
+    if (checked.has(key)) continue;
+    if (checked.size >= assetBasisLimit) throw new AssetBasisError('共享材料来源层级超过上限。');
+    checked.add(key);
+    const current = await read.fact(witness.id, { mode: 'following' });
+    if (current.type !== witness.type) throw new AssetBasisError('共享材料来源已变更。');
+    await checkTextbookBasis(read, [witness]);
+    const pinned = await read.fact(witness.id, { mode: 'pinned', rev: witness.rev });
+    let parents: QuestionSource[];
+    try { parents = questionSources(pinned); }
+    catch { throw new AssetBasisError('共享材料上游依据无效。'); }
+    for (const parent of parents) {
+      if (parent.mode === 'pinned') {
+        pending.push(parent);
+      } else {
+        const opened = await read.fact(parent.id, { mode: 'following' });
+        if (opened.ref.rev !== parent.rev || opened.accessEpoch !== parent.epoch) {
+          throw new AssetBasisError('共享材料上游依据已变更。');
+        }
+      }
+    }
+  }
+}
+
 export async function checkQuestionTeachingSources(read: AssetReader, asset: Pick<QuestionAsset, 'basis'>) {
   const pending: QuestionSource[] = (asset.basis ?? []).map(source => ({ mode: 'pinned', ...source }));
   const checked = new Map<string, FactSnapshot>();
