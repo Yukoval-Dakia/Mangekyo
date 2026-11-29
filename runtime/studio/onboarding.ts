@@ -98,7 +98,11 @@ export function openOnboarding(db: Db, modules: Modules, options: Options = {}) 
       throw new RequestError(503, '尚未配置可用的 AI 模型，请先前往设置配置模型或使用离线手动配置。', 'model_unavailable');
     });
     if (prep.manual) return { proposal: buildManualOnboardingProposal(prep.input), mode: 'offline_manual' };
-    const result = await agent(prep.input, { provider: prep.provider, requestId: prep.requestId }).catch(error => {
+    const allowSearch = prep.provider.allowSearch && !prep.provider.mcpServers.some(s => s.id === 'exa-search' && !s.enabled);
+    const result = await agent(prep.input, {
+      provider: prep.provider, requestId: prep.requestId, allowSearch,
+      ...(prep.provider.exaApiKey ? { exaApiKey: prep.provider.exaApiKey } : {}),
+    }).catch(error => {
       if (!(error instanceof OnboardingAgentError)) throw error;
       throw new RequestError(error.code === 'model_unavailable' ? 503 : error.code === 'timeout' ? 504 : 502, error.message, error.code);
     }) as OnboardingAgentResult;
@@ -115,8 +119,12 @@ export function openOnboarding(db: Db, modules: Modules, options: Options = {}) 
         emit('meta', { model: 'offline_manual', currentDate: prep.input.currentDate, timeZone: prep.timeZone });
         return { proposal: buildManualOnboardingProposal(prep.input), mode: 'offline_manual' as const };
       }
-      const result = await agent(prep.input, { provider: prep.provider, requestId: prep.requestId, signal,
-        onEvent: ev => { if (ev.event === 'stage') trackStage(ev.data.stage); emit(ev.event, ev.data); } });
+      const allowSearch = prep.provider.allowSearch && !prep.provider.mcpServers.some(s => s.id === 'exa-search' && !s.enabled);
+      const result = await agent(prep.input, {
+        provider: prep.provider, requestId: prep.requestId, signal, allowSearch,
+        ...(prep.provider.exaApiKey ? { exaApiKey: prep.provider.exaApiKey } : {}),
+        onEvent: ev => { if (ev.event === 'stage') trackStage(ev.data.stage); emit(ev.event, ev.data); },
+      });
       const proposal = parseProposal(result.proposal);
       if (!signal.aborted) await recordSetup(prep.requestId, prep.input, result);
       return { proposal, mode: 'llm' as const };

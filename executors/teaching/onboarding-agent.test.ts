@@ -68,10 +68,14 @@ describe('onboarding-agent', () => {
     });
     expect(seenEndpoint).toBe('https://api.example.test/v1/messages');
     const sent = JSON.parse(seenBody);
-    expect(sent.reasoning_effort).toBe('low');
+    expect(sent.reasoning_effort).toBe('high');
     expect(sent.max_tokens).toBe(8192);
-    expect(seenBody).toContain('8–12 个');
-    expect(seenBody).toContain('5–6 道');
+    expect(Array.isArray(sent.tools)).toBe(true);
+    expect(sent.tools.map((t: { function: { name: string } }) => t.function.name)).toEqual(
+      expect.arrayContaining(['web_search', 'verify_python', 'submit_profile_and_exams', 'submit_disciplines_and_plan', 'submit_knowledge_graph', 'submit_starter_questions', 'finalize_onboarding_plan']),
+    );
+    expect(seenBody).toContain('10–18 个');
+    expect(seenBody).toContain('6–8 道');
     expect(seenBody).toContain('2026-11-23（星期一 / Monday）');
     expect(seenBody).toContain('Asia/Shanghai');
     expect(result.proposal.meta.model).toBe('claude-sonnet-4-5');
@@ -120,6 +124,65 @@ describe('onboarding-agent', () => {
       .toEqual(['connect', 'profile_exams', 'disciplines_plan', 'knowledge_graph', 'starter_questions', 'verify']);
     expect(events.flatMap(e => e.event === 'finding' ? [`${e.data.kind}:${e.data.label}`] : []))
       .toEqual(expect.arrayContaining(['subject:数据结构', 'exam:全国硕士研究生招生考试 408', 'goal:一年内打牢 408 核心基础并完成两轮真题', 'discipline:计算机学科专业基础 408', 'concept:二叉树遍历', 'question:满二叉树结点数']));
+  });
+
+  it('executes multi-step research, Python verification, and staged submission tools cleanly', async () => {
+    const events: OnboardingStreamEvent[] = [];
+    const searches: string[] = [];
+    const scripts: string[] = [];
+    let round = 0;
+    const transport: OnboardingTransport = async () => {
+      round += 1;
+      if (round === 1) {
+        return {
+          model: 'deepseek-v4.1-flash',
+          toolCalls: [{ id: 'c1', type: 'function', function: { name: 'web_search', arguments: JSON.stringify({ query: '2027 计算机 408 考试大纲' }) } }],
+          usage: { prompt_tokens: 100, completion_tokens: 40 },
+        };
+      }
+      if (round === 2) {
+        return {
+          model: 'deepseek-v4.1-flash',
+          toolCalls: [
+            { id: 'c2', type: 'function', function: { name: 'submit_profile_and_exams', arguments: JSON.stringify({ learnerSummary: validDraft.learnerSummary, examStatus: validDraft.examStatus }) } },
+            { id: 'c3', type: 'function', function: { name: 'submit_disciplines_and_plan', arguments: JSON.stringify({ disciplines: validDraft.disciplines, studyPlan: validDraft.studyPlan }) } },
+          ],
+          usage: { prompt_tokens: 200, completion_tokens: 180 },
+        };
+      }
+      if (round === 3) {
+        return {
+          model: 'deepseek-v4.1-flash',
+          toolCalls: [
+            { id: 'c4', type: 'function', function: { name: 'submit_knowledge_graph', arguments: JSON.stringify(validDraft.knowledgeGraph) } },
+            { id: 'c5', type: 'function', function: { name: 'verify_python', arguments: JSON.stringify({ code: 'print(2**4 - 1)' }) } },
+          ],
+          usage: { prompt_tokens: 260, completion_tokens: 150 },
+        };
+      }
+      return {
+        model: 'deepseek-v4.1-flash',
+        toolCalls: [
+          { id: 'c6', type: 'function', function: { name: 'submit_starter_questions', arguments: JSON.stringify({ starterQuestions: validDraft.starterQuestions }) } },
+          { id: 'c7', type: 'function', function: { name: 'finalize_onboarding_plan', arguments: JSON.stringify({ honestyNote: '已通过 Exa 核对考纲，考试具体日期估算待确认。' }) } },
+        ],
+        usage: { prompt_tokens: 300, completion_tokens: 140 },
+      };
+    };
+    const result = await proposeOnboardingWithAgent(sampleInput, {
+      provider,
+      transport,
+      searchTool: async q => { searches.push(q); return '408 涵盖数据结构、组成原理、操作系统、计网'; },
+      pythonTool: async code => { scripts.push(code); return '15'; },
+      onEvent: e => { events.push(e); },
+    });
+    expect(round).toBe(4);
+    expect(searches).toEqual(['2027 计算机 408 考试大纲']);
+    expect(scripts).toEqual(['print(2**4 - 1)']);
+    expect(result.proposal.meta.honestyNote).toContain('Exa');
+    expect(result.usage.inputTokens).toBe(860);
+    expect(events.some(e => e.event === 'finding' && e.data.kind === 'search')).toBe(true);
+    expect(events.some(e => e.event === 'finding' && e.data.kind === 'verify')).toBe(true);
   });
 
   it('maps missing provider, HTTP rejection, timeout, and double parse failure to structured OnboardingAgentError', async () => {

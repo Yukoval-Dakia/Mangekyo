@@ -114,7 +114,17 @@ export function serve(
   json('DELETE', '/api/care/pause', resumePause);
   offline('/api/iqdb/proposals', (input, wm) => iqdb.proposals(input, wm), 201);
   offline('/api/iqdb/papers', (input, wm) => iqdb.papers(input, wm), 201);
-  get('/api/notion/settings', () => notion.settings());
+  get('/api/notion/settings', (_p, url) => notion.settings(url.host));
+  post('/api/notion/oauth/config', (input, _p, req) => notion.saveOAuthConfig(input, req.headers.host));
+  post('/api/notion/oauth/start', (_input, _p, req) => notion.startOAuth(req.headers.host));
+  post('/api/notion/oauth/disconnect', (_input, _p, req) => notion.disconnectOAuth(req.headers.host));
+  raw('GET', '/api/notion/oauth/callback', async (_req, res, _p, url) => {
+    const out = await notion.completeOAuth(url.searchParams);
+    const loc = out.ok
+      ? '/me?section=privacy&notion=connected'
+      : `/me?section=privacy&notion=error&reason=${encodeURIComponent(out.reason)}`;
+    res.writeHead(302, { Location: loc }).end();
+  });
   offline('/api/notion/selections/(grant|revoke|sync)', (input, _wm, [action]) => notion.mutate(action!, input));
   offline('/api/notion/sources/:ulid/(purpose|retract)', (input, _wm, [id, action]) => notion.mutate(action!, input, id!));
   raw('GET', '/api/notion/sources/:ulid', (_req, res, [id], url) => notion.read(id!, url.searchParams.get('view'), d => sendJson(res, 200, d)));
@@ -278,7 +288,7 @@ export function serve(
         throw new RequestError(403, '此入口仅供本机页面使用。');
       }
       const url = new URL(req.url ?? '/', 'http://' + host), path = url.pathname, method = req.method;
-      const isPageGet = method === 'GET' && path !== '/api' && !path.startsWith('/api/');
+      const isPageGet = method === 'GET' && ((path !== '/api' && !path.startsWith('/api/')) || path === '/api/notion/oauth/callback');
       const allowedOrigin = !origin || origin === 'http://' + host ||
         (isPageGet && origin === 'null') ||
         (extraHosts.has(host) && origin === 'https://' + host);
