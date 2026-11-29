@@ -519,13 +519,21 @@ export function parseMicroDrillStudyRecord(text: string): MicroDrillProgressReco
   }
 }
 
-export function countStabilizedMicrocardsByConcept(
-  records: readonly MicroDrillProgressRecord[],
+export function countStabilizedMicrocardsByDrip(
+  entries: readonly { readonly record: MicroDrillProgressRecord; readonly recordedAt?: string }[],
 ): ReadonlyMap<string, number> {
+  const latest = new Map<string, { readonly stamp: string; readonly outcome: MicroDrillOutcome }>();
+  for (const { record, recordedAt } of entries) {
+    if (record.kind !== 'fault_microcard' || !record.taskId.startsWith('drip:')) continue;
+    const stamp = recordedAt ?? record.day;
+    const prev = latest.get(record.taskId);
+    if (!prev || stamp >= prev.stamp) {
+      latest.set(record.taskId, { stamp, outcome: record.outcome });
+    }
+  }
   const counts = new Map<string, number>();
-  for (const record of records) {
-    if (record.kind !== 'fault_microcard' || record.outcome !== 'correct' || !record.conceptId) continue;
-    counts.set(record.conceptId, (counts.get(record.conceptId) ?? 0) + 1);
+  for (const [dripId, state] of latest) {
+    if (state.outcome === 'correct') counts.set(dripId, 1);
   }
   return counts;
 }

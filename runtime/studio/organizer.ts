@@ -22,7 +22,7 @@ import { openPack } from '../../modules/plan/offline-pack.ts';
 import { parseOfflinePackSubmit, parseOrganizerOpenRev, parseOrganizerTaskInput } from '../../modules/plan/organizer-slice.ts';
 import { createOrganizerTask, setOrganizerTaskDone } from '../../modules/plan/organizer-task-values.ts';
 import { projectFaultMicrocardDrips, type FaultMicrocardDripProposal } from '../../modules/plan/asymmetric-recipe.ts';
-import { countStabilizedMicrocardsByConcept, parseMicroDrillStudyRecord, type MicroDrillProgressRecord } from '../../modules/plan/micro-drill-host.ts';
+import { countStabilizedMicrocardsByDrip, parseMicroDrillStudyRecord, type MicroDrillProgressRecord } from '../../modules/plan/micro-drill-host.ts';
 import { planRule, planRuleType, revokedDripIdsFromRules, TomorrowWarmupConflict, type PlanRule } from '../../modules/plan/rules.ts';
 import { projectFreshMaterialCandidates, projectGraphAndBankCandidates, projectPendingCorrectionCandidates, todayDuration } from '../../modules/plan/today.ts';
 import { applyMicroFilter, collectTrackCompletionFromFact, projectTodayTrackAllocation, resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView } from '../../modules/plan/today-host-extras.ts';
@@ -115,7 +115,7 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
             const tomorrowCompleted = new Set<string | null>();
             const pendingFacts: FactSnapshot[] = [];
             const lastCompletedByTrack: Partial<Record<'memory' | 'fluency' | 'construction' | 'context_input', string>> = {};
-            const microRecords: MicroDrillProgressRecord[] = [];
+            const microRecords: { readonly record: MicroDrillProgressRecord; readonly recordedAt?: string }[] = [];
             let latestActivityAt: string | undefined;
             for await (const fact of readFactCollection(tx, read, todayFactTypes, { pinTypes: [workbookPaperType] })) {
               if (fact.type === planRuleType) rules.push({ id: fact.ref.id, rev: fact.ref.rev, data: planRule(fact.value) });
@@ -126,7 +126,7 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
                 collectTrackCompletionFromFact(lastCompletedByTrack, fact.type, fact.value, dayOf);
                 if (fact.type === studyRecordType && typeof (fact.value as { text?: unknown })?.text === 'string') {
                   const parsed = parseMicroDrillStudyRecord((fact.value as { text: string }).text);
-                  if (parsed) microRecords.push(parsed);
+                  if (parsed) microRecords.push({ record: parsed, recordedAt: `${factSubmittedAt(fact.value) ?? ''}|${fact.ref.id}` });
                 }
               }
               if (fact.type === workbookAttemptType || fact.type === studyRecordType) {
@@ -157,10 +157,10 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
                 for (const itemId of pc.itemIds) set.add(itemId);
                 if (set.size) pendingByAttempt.set(pc.attemptId, set);
               }
-              const stabilized = countStabilizedMicrocardsByConcept(microRecords);
+              const stabilized = countStabilizedMicrocardsByDrip(microRecords);
               faultMicrocardDrips = projectFaultMicrocardDrips(
                 collectSingleConceptFaultWitnesses(flowSnap, pendingByAttempt).map(w => ({
-                  ...w, stabilizedCardCount: stabilized.get(w.conceptId) ?? 0,
+                  ...w, stabilizedCardCount: stabilized.get(`drip:${w.attemptId}:${w.conceptId}`) ?? 0,
                 })),
                 { maxDrips: 4, revokedIds: revokedDripIdsFromRules(gatheredRules) },
               );

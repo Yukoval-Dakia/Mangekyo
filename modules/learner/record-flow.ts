@@ -1984,15 +1984,39 @@ export function collectPersonalMistakeDrillSources(
         : 'modeling';
       let conceptId = sourceQuestionId ?? itemId;
       let conceptTitle = prompt.slice(0, 24);
-      if (sourceQuestionId) {
+      const isFailed = (c: { outcome?: string; earned?: number | null; maximum?: number | null }) =>
+        c.outcome === 'incorrect' ||
+        c.outcome === 'partial' ||
+        (typeof c.earned === 'number' && typeof c.maximum === 'number' && c.earned < c.maximum);
+      const directKcIds = new Set<string>();
+      if (assessment?.projectedCriteria?.length) {
+        for (const c of assessment.projectedCriteria) {
+          if (!isFailed(c)) continue;
+          for (const link of c.kc_links) if (link.kc_id) directKcIds.add(link.kc_id);
+        }
+      } else {
+        for (const c of assessment?.criteria ?? []) {
+          if (!isFailed(c)) continue;
+          for (const link of c.kcLinks ?? []) if (link.kcId) directKcIds.add(link.kcId);
+        }
+      }
+      if (directKcIds.size === 1) {
+        const directId = [...directKcIds][0]!;
+        const directFact = snap.factsById.get(directId);
+        conceptId = directId;
+        conceptTitle = directFact ? factTitle(directFact) : directId;
+      } else if (directKcIds.size === 0 && sourceQuestionId) {
+        const edgeKcIds = new Set<string>();
         for (const edge of snap.neighborsById.get(sourceQuestionId) ?? []) {
           if (edge.direction !== 'out' || edge.relation !== 'targets_concept') continue;
           const targetFact = snap.factsById.get(edge.targetId);
-          if (targetFact && factKind(targetFact) === 'concept') {
-            conceptId = edge.targetId;
-            conceptTitle = factTitle(targetFact);
-            break;
-          }
+          if (targetFact && factKind(targetFact) === 'concept') edgeKcIds.add(edge.targetId);
+        }
+        if (edgeKcIds.size === 1) {
+          const onlyId = [...edgeKcIds][0]!;
+          const targetFact = snap.factsById.get(onlyId);
+          conceptId = onlyId;
+          conceptTitle = targetFact ? factTitle(targetFact) : onlyId;
         }
       }
       rows.push({ attemptId: fact.id, questionId: itemId, prompt, conceptId, conceptTitle, errorStage, occurredAt });
