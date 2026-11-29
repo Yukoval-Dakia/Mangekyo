@@ -84,20 +84,21 @@ def _candidate_design_rows(item):
     criteria = item.get("criteria")
     rows = []
     if isinstance(criteria, list) and criteria:
-        for criterion in criteria:
-            links = criterion.get("kc_links") if isinstance(criterion, dict) else None
-            if not isinstance(links, list) or not links:
+        # Wire schema defines candidate.criteria as kcLinkV2[] ({kc_id, weight, role, source});
+        # each attributed criterion link isolates its KC as a localized rank-1 diagnostic signal.
+        by_dim = {}
+        for entry in criteria:
+            if not isinstance(entry, dict):
                 continue
-            weights = {}
-            for link in links:
-                kc_id = link.get("kc_id")
-                w = float(link.get("weight", 1.0))
-                if kc_id and w > 0:
-                    dim = _dim_key(kc_id, item)
-                    weights[dim] = weights.get(dim, 0.0) + w
-            total = sum(weights.values())
-            if total > 0:
-                rows.append({dim: w / total for dim, w in weights.items()})
+            kc_id = entry.get("kc_id")
+            w = float(entry.get("weight", 1.0))
+            if kc_id and w > 0:
+                dim = _dim_key(kc_id, item)
+                by_dim[dim] = by_dim.get(dim, 0.0) + w
+        total = sum(by_dim.values())
+        if total > 0:
+            for dim, w in by_dim.items():
+                rows.append({dim: math.sqrt(w / total)})
     if not rows:
         unique_dims = list(dict.fromkeys(_dim_key(kc, item) for kc in item["concept_ids"]))
         if unique_dims:

@@ -39,15 +39,20 @@ it('replays one fixed-clock slice through the TS host and direct Python IPC', as
       { ref: 'q-a2', concept_ids: ['A'], item_novelty: 'isomorphic', est_min: 3 },
       { ref: 'q-b1', concept_ids: ['B'], item_novelty: 'isomorphic', est_min: 3 },
       { ref: 'q-blur', concept_ids: ['A', 'B', 'C', 'D'], item_novelty: 'isomorphic', est_min: 3 },
+      { ref: 'q-crit', concept_ids: ['C', 'D'], item_novelty: 'isomorphic', est_min: 3, criteria: [
+        { kc_id: 'C', weight: 0.6, role: 'target', source: 'authored' },
+        { kc_id: 'D', weight: 0.4, role: 'target', source: 'authored' },
+      ] },
     ],
   };
   const v2 = await host.derive('plan/information-gain@2', planningV2);
   expect(v2).toMatchObject({ kind: 'ok', outcome: { value: { method_version: 'plan/information-gain@2' } } });
   if (v2.kind === 'ok' && v2.outcome.kind === 'value') {
     const rows = (v2.outcome.value as { ranked_candidates: { ref: string; identifiability: number; marginal_rank: number }[] }).ranked_candidates;
-    expect(rows.slice(0, 2).map(r => r.ref)).toEqual(['q-a1', 'q-b1']);
+    expect(rows.slice(0, 3).map(r => r.ref).sort()).toEqual(['q-a1', 'q-b1', 'q-crit']);
+    expect(rows.find(r => r.ref === 'q-crit')?.identifiability).toBe(1);
     expect(rows.find(r => r.ref === 'q-blur')?.identifiability).toBe(0.25);
-    expect(rows.map(r => r.marginal_rank)).toEqual([1, 2, 3, 4]);
+    expect(rows.map(r => r.marginal_rank)).toEqual([1, 2, 3, 4, 5]);
   }
   const budgetV2 = await host.derive('plan/information-gain@2', {
     ...sample,
