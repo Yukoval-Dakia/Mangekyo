@@ -60,6 +60,8 @@ import './styles/shell.css';
 const PrintPaper = lazy(() => import('./print-paper'));
 const StudioTextbooks = lazy(() => import('./textbook/StudioTextbooks'));
 
+const routeAliases: Record<string, string> = { '/': '/today', '/plan': '/today', '/workbook': '/papers' };
+
 function readRoute() {
   return { pathname: location.pathname, search: location.search };
 }
@@ -114,16 +116,13 @@ function App() {
 
   const legacy = routeState.pathname === '/' ? new URLSearchParams(routeState.search).get('session') : null;
 
-  useEffect(() => {
-    if ((routeState.pathname === '/' && !legacy) || routeState.pathname === '/plan') {
-      const suffix = routeState.search || '';
-      history.replaceState(null, '', '/today' + suffix);
-      setRouteState({ pathname: '/today', search: suffix });
-    }
-  }, [routeState.pathname, routeState.search, legacy]);
+  const path = routeAliases[routeState.pathname] ?? routeState.pathname;
 
-  const printPaperMatch = /^\/papers\/([0-9A-HJKMNP-TV-Z]{26})\/print$/.exec(routeState.pathname);
-  const path = routeState.pathname === '/' || routeState.pathname === '/plan' ? '/today' : routeState.pathname;
+  useEffect(() => {
+    if (path !== routeState.pathname && !legacy) navigate(path + routeState.search + location.hash, true);
+  }, [path, routeState.pathname, routeState.search, legacy, navigate]);
+
+  const printPaperMatch = /^\/papers\/([0-9A-HJKMNP-TV-Z]{26})\/print$/.exec(path);
   const builtinPack = builtinPackFromRoute(path, routeState.search);
   const builtinClassroom = builtinClassroomFromRoute(path, routeState.search);
   const routeKey = path + routeState.search;

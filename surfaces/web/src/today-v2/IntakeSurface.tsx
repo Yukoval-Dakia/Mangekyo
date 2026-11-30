@@ -330,9 +330,7 @@ export function IntakeSurface({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [reloadTick, setReloadTick] = useState(0);
-  const [localPurpose, setLocalPurpose] = useState<IntakePurpose>(() =>
-    defaultPurpose ?? readStoredPurpose(),
-  );
+  const [purposeOverride, setPurposeOverride] = useState<IntakePurpose | null>(null);
   const [materials, setMaterials] = useState<IntakeFeedEntry[] | null>(
     feed ? feed.slice(0, maxHistory) : null,
   );
@@ -341,11 +339,8 @@ export function IntakeSurface({
   const [pendingPages, setPendingPages] = useState<readonly PendingPage[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const purpose: IntakePurpose = defaultPurpose ?? localPurpose;
-
-  useEffect(() => {
-    if (defaultPurpose) setLocalPurpose(defaultPurpose);
-  }, [defaultPurpose]);
+  const savedPurpose = defaultPurpose ?? readStoredPurpose();
+  const purpose = purposeOverride ?? savedPurpose;
 
   useEffect(() => {
     if (feed) return;
@@ -432,7 +427,7 @@ export function IntakeSurface({
 
   function updatePurpose(next: IntakePurpose) {
     if (next === purpose) return;
-    setLocalPurpose(next);
+    setPurposeOverride(next === savedPurpose ? null : next);
     onPurposeChange?.(next);
     setNotice('');
     setTemporaryText(null);
@@ -474,11 +469,13 @@ export function IntakeSurface({
     const metadata = await response.json() as IntakeMetadata | TemporaryIntakeReceipt;
     if (metadata.purposePreset === 'ephemeral_24h') {
       if (!metadata.shredded) throw new Error('临时销毁尚未确认。');
+      setPurposeOverride(null);
       setTemporaryText(metadata.text);
       setNotice('临时原件已销毁。');
       return null;
     }
     if (!metadata.id) throw new Error('交入回执不完整。');
+    setPurposeOverride(null);
     const nextEntry = entryFromMetadata(metadata, { savedAt: '刚刚' });
     setMaterials((current) => [
       nextEntry,
@@ -507,7 +504,8 @@ export function IntakeSurface({
       if (!navigator.onLine) {
         if (purpose !== 'save_only') throw new Error('当前用途需要联网，请连接后重新交入。');
         await enqueue({ kind: 'file', id: request, title: '', file });
-        setNotice(`「${file.name}」已离线排队，连网后按当前设置自动交入。`);
+        setPurposeOverride(null);
+        setNotice(`「${file.name}」已离线排队，连网后按仅保存交入。`);
         return;
       }
       const structured = VISION_OCR_MEDIA_TYPES.has(file.type) || file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
@@ -551,6 +549,7 @@ export function IntakeSurface({
       if (!navigator.onLine) {
         if (purpose !== 'save_only') throw new Error('当前用途需要联网，请连接后重新交入。');
         await enqueue({ kind: 'file', id: request, title, file: original });
+        setPurposeOverride(null);
         setText('');
         setNotice('已离线排队，连网后按仅保存交入。');
         return;
@@ -895,7 +894,7 @@ export function IntakeSurface({
           </div>
         )}
 
-        <div className="tv2-privacy-bar" role="region" aria-label="隐私与默认用途">
+        <div className="tv2-privacy-bar" role="region" aria-label="本次交入用途">
           <div className="tv2-privacy-copy">
             <span className="tv2-privacy-title">
               <Icon name="lock" />
@@ -903,7 +902,7 @@ export function IntakeSurface({
             </span>
             <span className="tv2-privacy">{purposePresets[purpose].privacy}</span>
           </div>
-          <div className="tv2-seg tv2-seg--compact" role="group" aria-label="切换默认用途">
+          <div className="tv2-seg tv2-seg--compact" role="group" aria-label="切换本次用途">
             {purposeChoices.map(choice => <button key={choice} type="button" className="tv2-seg-btn"
               aria-pressed={purpose === choice} disabled={busy} onClick={() => updatePurpose(choice)}>
               {purposePresets[choice].label}

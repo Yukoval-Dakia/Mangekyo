@@ -861,6 +861,7 @@ export function WorkbookSurface({
                 <button type="button" className="text-button" disabled={!watermark.ready || Boolean(assessingItem || correctingItem)}
                   onClick={() => startRedo([])}>整卷重做</button>
               </>}
+              <a className="text-button" href="/today">返回今天</a>
             </div>
           </div>
         </section>

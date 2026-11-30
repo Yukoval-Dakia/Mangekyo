@@ -39,12 +39,14 @@ export function QuickCaptureModal({
   const [text, setText] = useState("");
   const [file, setFile] = useState<File>();
   const [busy, setBusy] = useState(false);
-  const [purpose, setPurpose] = useState(readStoredPurpose);
+  const [purposeOverride, setPurposeOverride] = useState<IntakePurpose | null>(null);
+  const savedPurpose = readStoredPurpose();
+  const purpose = purposeOverride ?? savedPurpose;
   const [temporaryText, setTemporaryText] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
   function updatePurpose(next: IntakePurpose) {
-    setPurpose(next);
+    setPurposeOverride(next === savedPurpose ? null : next);
     setTemporaryText(null);
   }
   const [error, setError] = useState("");
@@ -102,11 +104,11 @@ export function QuickCaptureModal({
       const original = file ?? new File([text.trim()], '交入文本.txt', {type: 'text/plain'});
       const title = file ? file.name.replace(/\.[^.]+$/, "") : text.trim().slice(0, 60);
       const result = await materialFetchHelpers.submitIntake(original, title || "快速交入", purpose, controller.signal);
-      if (result.purposePreset === 'ephemeral_24h') {
-        setTemporaryText(result.text);
-        setFile(undefined);
-        setText('');
-      } else onSaved(`/materials/saved/${encodeURIComponent(result.id)}`);
+      setPurposeOverride(null);
+      setFile(undefined);
+      setText('');
+      if (result.purposePreset === 'ephemeral_24h') setTemporaryText(result.text);
+      else onSaved(`/materials/saved/${encodeURIComponent(result.id)}`);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "交入尚未确认，请重试。");
     } finally {

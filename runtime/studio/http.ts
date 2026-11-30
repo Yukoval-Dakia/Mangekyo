@@ -51,7 +51,7 @@ function knownMountIds(query: URLSearchParams) {
 
 const root = fileURLToPath(new URL('../../surfaces/web/dist/', import.meta.url));
 const pages = new Set([
-  '/', '/today', '/onboarding', '/papers', '/papers/new', '/papers/issued', '/plan', '/notes', '/review', '/intake', '/materials',
+  '/', '/today', '/onboarding', '/papers', '/papers/new', '/papers/issued', '/workbook', '/plan', '/notes', '/review', '/intake', '/materials',
   '/materials/workspace', '/textbooks', '/textbooks/page', '/materials/riding', '/practice/riding', '/companion', '/me', '/classroom',
   '/classroom/first45',
 ]);
