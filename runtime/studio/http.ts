@@ -70,7 +70,6 @@ type StudioDeps = {
   onboarding?: ReturnType<typeof openOnboarding>; maintenance?: ReturnType<typeof openKnowledgeMaintenance>;
   pythonHost?: PythonDeriverHost; declarationSurface?: DeclarationSurface;
   routePacks?: readonly RoutePack[];
-  shadowLoop?: { routes(kit: StudioRouteKit): void };
 };
 
 export function serve(
@@ -97,23 +96,18 @@ export function serve(
     raw('POST', '/api/onboarding/propose/stream', async (req, res) => ob.proposeStream(await readJsonBody(req), req, res));
     post('/api/onboarding/apply', input => ob.apply(input));
   }
-  get('/api/ai/activity', () => transparency.aiActivity());
-  get('/api/knowledge/graph', (_p, url) => transparency.knowledgeGraph(url.searchParams));
+  get('/api/ai/activity', () => transparency.aiActivity()); get('/api/knowledge/graph', (_p, url) => transparency.knowledgeGraph(url.searchParams));
   raw('POST', '/api/knowledge/graph/:seg/quick-paper', async (req, res, [id]) => {
     const r = await issueGraphQuickPaperResponse(db, workbook, id!, await readJsonBody(req), student.pythonHost);
     sendJson(res, r.status, r.body);
   });
-  get('/api/memory/overview', () => transparency.memoryOverview());
-  get('/api/care/support', async () => ({ card: offlineCrisisSupportCard, pause: await carePause.read() }));
+  get('/api/memory/overview', () => transparency.memoryOverview()); get('/api/care/support', async () => ({ card: offlineCrisisSupportCard, pause: await carePause.read() }));
   const resumePause = async () => ({ pause: await carePause.resume() });
   json('POST', '/api/care/pause/resume', resumePause);
   json('DELETE', '/api/care/pause', resumePause);
-  offline('/api/iqdb/proposals', (input, wm) => iqdb.proposals(input, wm), 201);
-  offline('/api/iqdb/papers', (input, wm) => iqdb.papers(input, wm), 201);
-  get('/api/notion/settings', (_p, url) => notion.settings(url.host));
-  post('/api/notion/oauth/config', (input, _p, req) => notion.saveOAuthConfig(input, req.headers.host));
-  post('/api/notion/oauth/start', (_input, _p, req) => notion.startOAuth(req.headers.host));
-  post('/api/notion/oauth/disconnect', (_input, _p, req) => notion.disconnectOAuth(req.headers.host));
+  offline('/api/iqdb/proposals', (input, wm) => iqdb.proposals(input, wm), 201); offline('/api/iqdb/papers', (input, wm) => iqdb.papers(input, wm), 201);
+  get('/api/notion/settings', (_p, url) => notion.settings(url.host)); post('/api/notion/oauth/config', (input, _p, req) => notion.saveOAuthConfig(input, req.headers.host));
+  post('/api/notion/oauth/start', (_input, _p, req) => notion.startOAuth(req.headers.host)); post('/api/notion/oauth/disconnect', (_input, _p, req) => notion.disconnectOAuth(req.headers.host));
   raw('GET', '/api/notion/oauth/callback', async (_req, res, _p, url) => {
     const out = await notion.completeOAuth(url.searchParams);
     const loc = out.ok
@@ -124,19 +118,15 @@ export function serve(
   offline('/api/notion/selections/(grant|revoke|sync)', (input, _wm, [action]) => notion.mutate(action!, input));
   offline('/api/notion/sources/:ulid/(purpose|retract)', (input, _wm, [id, action]) => notion.mutate(action!, input, id!));
   raw('GET', '/api/notion/sources/:ulid', (_req, res, [id], url) => notion.read(id!, url.searchParams.get('view'), d => sendJson(res, 200, d)));
-  get('/api/workspace/access', (_p, url) => workspace.list(url.searchParams));
-  getOne('/api/workspace/records/:ulid/flow', id => workspace.flow(id));
-  get('/api/workspace/access/providers', () => workspace.providers());
-  get('/api/workspace/access/records/:ulid', ([id], url) => workspace.record(id!, url.searchParams));
-  putOne('/api/workspace/access/records/:ulid', (id, input) => workspace.setTeaching(id, input));
-  postOne('/api/workspace/observations/:ulid/undo', (id, input) => workspace.undoObservation(id, input));
+  get('/api/workspace/access', (_p, url) => workspace.list(url.searchParams)); getOne('/api/workspace/records/:ulid/flow', id => workspace.flow(id));
+  get('/api/workspace/access/providers', () => workspace.providers()); get('/api/workspace/access/records/:ulid', ([id], url) => workspace.record(id!, url.searchParams));
+  putOne('/api/workspace/access/records/:ulid', (id, input) => workspace.setTeaching(id, input)); postOne('/api/workspace/observations/:ulid/undo', (id, input) => workspace.undoObservation(id, input));
   getOne('/api/workspace/relations/proposals/:ulid', id => relationReview.proposal(id));
   postOne('/api/workspace/relations/proposals/:ulid', (id, { decision }) => decision === 'accept'
     ? relationReview.accept(id) : decision === 'reject' ? relationReview.reject(id) : (() => { throw new RequestError(400, '请选择采纳或拒绝此提议。'); })());
   postOne('/api/workspace/relations/:ulid/undo', (id, input) => relationReview.undo(id, input));
   putOne('/api/workspace/access/providers/:slug', (id, input) => workspace.setProvider(id, input));
-  get('/api/research/settings', () => research.read());
-  put('/api/research/settings', input => research.configure(input));
+  get('/api/research/settings', () => research.read()); put('/api/research/settings', input => research.configure(input));
   if (student.maintenance) json('POST', '/api/research/maintenance/run', () => student.maintenance!.run({ force: true }));
   get('/api/papers/:ulid/attempts/:ulid/research-permission', ([paperId, attemptId]) => research.permission(paperId!, attemptId!));
   put('/api/papers/:ulid/attempts/:ulid/research-permission', (input, [paperId, attemptId]) => research.allow(paperId!, attemptId!, input));
@@ -148,8 +138,7 @@ export function serve(
   });
   post('/api/textbooks', ({ requestId, clientEditSeq, page }) => textbook.create({ learner: studioLearner, requestId, clientEditSeq, page }), 201);
   offline('/api/textbooks/:ulid/pulse/questions', (input, _wm, [id]) => textbook.claim(tb(id!), input));
-  getOne('/api/textbooks/:ulid/proposals', id => textbook.proposals(tb(id)));
-  get('/api/textbooks/:ulid/proposals/:ulid', ([id, proposalId]) => textbook.proposal(tb(id!), proposalId!));
+  getOne('/api/textbooks/:ulid/proposals', id => textbook.proposals(tb(id))); get('/api/textbooks/:ulid/proposals/:ulid', ([id, proposalId]) => textbook.proposal(tb(id!), proposalId!));
   post('/api/textbooks/:ulid/proposals/:ulid', ({ blockIds }, [id, proposalId]) => textbook.proposal(tb(id!), proposalId!, { blockIds }));
   postOne('/api/textbooks/:ulid/undo', (id, { undo_token }) => textbook.undo(tb(id), undo_token));
   const parseRev = (url: URL) => {
@@ -164,23 +153,19 @@ export function serve(
   get('/api/capture/papers', () => capturePapers.list());
   post('/api/capture/papers/(issue|collect|reprint|displayed)', (input, [op]) =>
     capturePapers[op as 'issue' | 'collect' | 'reprint' | 'displayed'](input));
-  get('/api/papers', () => workbook.list());
-  post('/api/papers', input => workbook.save(input), 201);
+  get('/api/papers', () => workbook.list()); post('/api/papers', input => workbook.save(input), 201);
   offline('/api/papers/sealed-practice', (input, wm) => requireAdmission().admit(input, wm), 201);
-  getOne('/api/papers/sealed-practice/:ulid/teaching', id => requireAdmission().getTeaching(id));
-  putOne('/api/papers/sealed-practice/:ulid/teaching', (id, input) => requireAdmission().teaching(id, input));
+  getOne('/api/papers/sealed-practice/:ulid/teaching', id => requireAdmission().getTeaching(id)); putOne('/api/papers/sealed-practice/:ulid/teaching', (id, input) => requireAdmission().teaching(id, input));
   get('/api/papers/:ulid/attempts/:ulid/answer-displays', ([p, a], url) =>
     readWorkbookDisplayAccess(db, p!, a!, url.searchParams.get('after')));
-  get('/api/retention/posttests', (_p, url) => retention.listPosttests(url.searchParams.get('forecastKey')));
-  post('/api/retention/papers', input => retention.savePosttestPaper(input), 201);
+  get('/api/retention/posttests', (_p, url) => retention.listPosttests(url.searchParams.get('forecastKey'))); post('/api/retention/papers', input => retention.savePosttestPaper(input), 201);
   postOne('/api/retention/:ulid/posttest', (id, input) => retention.startPosttest(id, input));
   post('/api/retention/:ulid/posttest/:ulid/submission', (input, [id, posttestId]) => retention.submitPosttest(id!, posttestId!, input));
   postOne('/api/papers/:ulid/retention', (id, input) => retention.freeze(id, input), pendingStatus);
   getOne('/api/retention/:ulid/research', id => research.retentionReview(id));
   putOne('/api/retention/:ulid/research', (id, input) => research.allowRetentionReview(id, input));
   post('/api/retention/comparisons', input => retentionComparison.start(input), pendingStatus);
-  getOne('/api/retention/comparisons/:ulid', id => retentionComparison.get(id));
-  getOne('/api/retention/:ulid', id => retention.get(id));
+  getOne('/api/retention/comparisons/:ulid', id => retentionComparison.get(id)); getOne('/api/retention/:ulid', id => retention.get(id));
   post('/api/retention/:ulid/(reconcile|followup)', (input, [id, action]) =>
     action === 'followup' ? retention.scheduleFollowup(id!, input) : retention.reconcile(id!, input), pendingStatus);
   post('/api/papers/:ulid/attempts/:ulid/assessments', (input, [p, a]) => workbook.assess(p!, a!, input));
@@ -207,8 +192,7 @@ export function serve(
   });
   postOne('/api/papers/:ulid/presentation', (id, input) => workbook.recordPresentation(id, input));
   get('/api/review', async () => [...await workbook.review(), ...ridingReview(await practice.read())]);
-  get('/api/today', (_p, url) => organizer.today(url.searchParams));
-  get('/api/today/open', (_p, url) => organizer.open(url.searchParams));
+  get('/api/today', (_p, url) => organizer.today(url.searchParams)); get('/api/today/open', (_p, url) => organizer.open(url.searchParams));
   post('/api/today/(rules|goal)', (input, [k]) => organizer[k === 'rules' ? 'rule' : 'goal'](input));
   offline('/api/today/submit', input => organizer.submit(input));
   get('/api/organizer/index', async () => {
@@ -227,7 +211,6 @@ export function serve(
   get('/api/workspace', () => library.snapshot());
   get('/api/conversations', () => recentConversations(db));
   get('/api/materials/:ulid/reading', ([id]) => library.reading(id!));
-  if (student.shadowLoop) student.shadowLoop.routes(kit);
   offline('/api/materials', ({ requestId, title, text }, wm) => library.capture({ requestId, title, text }, wm), 201);
   post('/api/goal', ({ requestId, text }) => library.setGoal({ requestId, text }));
   get('/api/practice/riding', () => practice.read());

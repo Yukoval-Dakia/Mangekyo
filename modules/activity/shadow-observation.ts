@@ -1,8 +1,10 @@
 import { factId, stableId, type FactId, type Revision } from '@mangekyo/kernel';
+import { unknownFieldsParser } from './validation.ts';
 
 /**
  * 跟读观察：学习者听完一段示范音、录过一遍后，本人写下的具体调整。
  * 引用固定到作品挂载的某个版本与其中一个音频块；录音本身只留在浏览器内存，不进入事实。
+ * 示范原句不冗余进事实：展示时从仍可读的挂载版本实时提取，材料撤权或永久删除后不落盘残留。
  */
 export const shadowObservationType = 'activity.shadowObservation';
 export const saveShadowObservationCommand = 'activity.saveShadowObservation';
@@ -19,8 +21,6 @@ export type ShadowObservation = {
   readonly mountId: string;
   readonly mountRev: Revision;
   readonly nodeId: string;
-  readonly assetId: string;
-  readonly sentence: string;
   readonly note: string;
 };
 
@@ -32,12 +32,17 @@ export type ShadowObservationInput = {
   readonly note: string;
 };
 
+// The host-level idempotency key and offline deletion watermark ride along but never enter the fact.
+const inputKeys = ['mountId', 'mountRev', 'nodeId', 'note', 'requestId', 'deletionWatermark'] as const;
+
 export const shadowObservationFactId = (mountId: string, nodeId: string): FactId => factId(stableId('shadow-observation', mountId, nodeId));
 
 function record(input: unknown): Record<string, unknown> {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('跟读观察格式无效。');
   return input as Record<string, unknown>;
 }
+
+const rejectUnknownFields = unknownFieldsParser(() => new Error('跟读观察携带多余字段。'));
 
 function idText(input: unknown, label: string): string {
   if (typeof input !== 'string' || !input.isWellFormed() || !input.trim() || input.length > 64 || input.includes('\0')) throw new Error(`${label}无效。`);
@@ -60,14 +65,13 @@ export function shadowObservation(input: unknown): ShadowObservation {
     mountId: value.mountId as string,
     mountRev: mountRev as Revision,
     nodeId: idText(value.nodeId, '音频块标识'),
-    assetId: idText(value.assetId, '示范音标识'),
-    sentence: idText(value.sentence, '示范音原句'),
     note: note(value.note),
   };
 }
 
 export function shadowObservationInput(input: unknown): ShadowObservationInput {
   const value = record(input);
+  rejectUnknownFields(value, inputKeys);
   const mountRev = value.mountRev === undefined ? undefined : value.mountRev;
   if (mountRev !== undefined && (typeof mountRev !== 'number' || !Number.isSafeInteger(mountRev) || mountRev < 1)) throw new Error('作品版本无效。');
   return {
@@ -95,7 +99,13 @@ export function findAudioAsset(view: unknown, nodeId: string): { readonly assetI
   return undefined;
 }
 
-export type ShadowObservationView = ShadowObservation & { readonly id: string; readonly rev: number };
+export type ShadowObservationView = ShadowObservation & {
+  readonly id: string;
+  readonly rev: number;
+  /** 读取时从挂载版本实时提取；音频块已不在挂载里时省略。 */
+  readonly sentence?: string;
+  readonly assetId?: string;
+};
 
 /** 示范音字节在效果账本里的回执形状；由示范音生成方写入，这里只读取。 */
 export type ArtifactAudio = { readonly mediaType: 'audio/wav' | 'audio/mpeg' | 'audio/ogg'; readonly data: string };

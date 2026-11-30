@@ -17,7 +17,7 @@ export default defineCommand({
     const view = mount.value && typeof mount.value === 'object' && !Array.isArray(mount.value) ? (mount.value as Record<string, unknown>).view : undefined;
     const node = findAudioAsset(view, input.nodeId);
     if (!node) throw new Error('这个作品版本里没有这段示范音。');
-    const data = shadowObservation({ ...input, mountRev: mount.ref.rev, assetId: node.assetId, sentence: node.label });
+    const data = shadowObservation({ ...input, mountRev: mount.ref.rev });
     const id = shadowObservationFactId(input.mountId, input.nodeId);
     const current = await ctx.read.fact(id, { mode: 'following' }).catch(error => {
       if (isFactNotFound(error)) return undefined;

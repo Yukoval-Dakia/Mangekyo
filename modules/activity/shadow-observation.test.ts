@@ -25,6 +25,8 @@ describe('shadow observation references', () => {
     expect(shadowObservationInput({ mountId: 'M', mountRev: 3, nodeId: 'n', note: '' })).toMatchObject({ mountRev: 3, note: '' });
     expect(() => shadowObservationInput({ mountId: 'M', nodeId: 'n', note: 'x'.repeat(241) })).toThrow('240');
     expect(() => shadowObservationInput({ mountId: 'M', mountRev: 0, nodeId: 'n', note: '' })).toThrow('版本');
+    expect(() => shadowObservationInput({ mountId: 'M', nodeId: 'n', note: '', extra: 'x' })).toThrow('多余字段');
+    expect(() => shadowObservationInput({ mountId: 'M', nodeId: 'n', note: '', sentence: 'The river is cold.' })).toThrow('多余字段');
   });
 
   it('观察按挂载与音频块确定身份；示范音回执只接受音频类型', () => {

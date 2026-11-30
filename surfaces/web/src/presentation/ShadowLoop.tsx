@@ -21,6 +21,9 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, resolve
   const stopPlaying = useRef<(() => void) | null>(null);
   const activeStream = useRef<MediaStream | null>(null);
   const activeRecorder = useRef<{ stop(): void } | null>(null);
+  const generation = useRef(0);
+  const resolveRef = useRef(resolve);
+  resolveRef.current = resolve;
   const demoBuffer = useRef<AudioBuffer | null>(null);
   const mineBuffer = useRef<AudioBuffer | null>(null);
   const [demoReady, setDemoReady] = useState(false);
@@ -40,12 +43,13 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, resolve
     let active = true;
     setDemoReady(false);
     setHasTake(false);
-    Promise.resolve().then(() => resolve?.(assetId))
+    Promise.resolve().then(() => active ? resolveRef.current?.(assetId) : null)
       .then(blob => (blob instanceof Blob ? decodeAudio(audioContext(), blob) : null))
       .then(buffer => { if (active && buffer) { demoBuffer.current = buffer; setDemoReady(true); } })
       .catch(() => {});
     fetchShadowObservations(mountId).then(setObservations).catch(() => {});
     return () => {
+      generation.current += 1;
       active = false;
       halt();
       activeRecorder.current?.stop();
@@ -55,7 +59,9 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, resolve
       void context.current?.close().catch(() => {});
       context.current = null;
     };
-  }, [assetId, mountId, resolve, audioContext, halt]);
+  // resolve is read through a ref: an unstable resolver identity from a parent re-render
+  // must not tear down an in-progress recording; only a real assetId/mount change resets this effect.
+  }, [assetId, mountId, audioContext, halt]);
 
   const play = (which: 'demo' | 'mine', onEnded?: () => void) => {
     const buffer = which === 'demo' ? demoBuffer.current : mineBuffer.current;
@@ -67,13 +73,15 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, resolve
 
   const alternate = () => play('demo', () => play('mine'));
 
-  const finishTake = async (blob: Blob, failed: boolean) => {
+  const finishTake = async (blob: Blob, failed: boolean, takeGeneration: number) => {
     stopStream(activeStream.current);
     activeStream.current = null;
     activeRecorder.current = null;
+    if (takeGeneration !== generation.current) return;
     setRecording(false);
     if (failed || !blob.size) { setError('没有录到声音，请检查麦克风权限后再试。'); return; }
     const buffer = await decodeAudio(audioContext(), blob);
+    if (takeGeneration !== generation.current) return;
     if (!buffer) { setError('这段录音无法回放，请再试一次。'); return; }
     mineBuffer.current = buffer;
     setHasTake(true);
@@ -87,10 +95,14 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, resolve
     halt();
     setRecording(true);
     setError('');
+    const takeGeneration = generation.current;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // The permission prompt can outlive the component: if this effect generation is gone,
+      // the late stream is released immediately and never reaches a MediaRecorder.
+      if (takeGeneration !== generation.current) { stream.getTracks().forEach(track => track.stop()); return; }
       activeStream.current = stream;
-      activeRecorder.current = openRecorder(stream, mimeType, (blob, failed) => { void finishTake(blob, failed); });
+      activeRecorder.current = openRecorder(stream, mimeType, (blob, failed) => { void finishTake(blob, failed, takeGeneration); });
     } catch (failure) {
       stopStream(activeStream.current);
       activeStream.current = null;
@@ -140,7 +152,7 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, resolve
       {observations.length > 0 && (
         <ul className="sl-observations" aria-label="已保存的跟读观察">
           {observations.map(item => (
-            <li key={item.id}><q>{item.sentence}</q><span>{item.note}</span></li>
+            <li key={item.id}>{item.sentence !== undefined && <q>{item.sentence}</q>}<span>{item.note}</span></li>
           ))}
         </ul>
       )}

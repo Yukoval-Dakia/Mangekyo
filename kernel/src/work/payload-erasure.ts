@@ -26,8 +26,11 @@ export async function erasePayloads(tx: LearnerInsertScope, ids: readonly string
     SELECT w.result_id FROM affected a JOIN work w ON w.learner_id=$1
       AND w.payload_sources @> ARRAY[a.id] WHERE w.result_id IS NOT NULL
   ) SELECT id FROM affected`, [learner,ids]);
-  const erased = rows.map(row => row.id);
+  let erased = rows.map(row => row.id);
   const sessions = sessionErasure ? await eraseSessionPayloads(tx, learner, erased, tick, sessionErasure) : [];
+  const dependentIds = sessionErasure?.dependents
+    ? await sessionErasure.dependents(tx, learner, ids, erased, sessions) : [];
+  if (dependentIds.length) erased = [...new Set([...erased, ...dependentIds])];
   const burn = (kind: 'fact' | 'command', ids: readonly string[]) => tx.insert('tombstones',
     ids.map(id => ({ learner_id: learner, id, kind, generation: tick })), { ignoreConflict: true });
   await burn('fact', erased);
@@ -36,7 +39,9 @@ export async function erasePayloads(tx: LearnerInsertScope, ids: readonly string
     WHERE r.learner_id=$1 AND r.fact_id=ANY($2)
     UNION
     SELECT id FROM commands WHERE learner_id=$1 AND type=ANY($3::text[])
-      AND (input #>> '{input,intakeId}'=ANY($2) OR input #>> '{input,materialId}'=ANY($2))`,
+      AND (input #>> '{input,intakeId}'=ANY($2) OR input #>> '{input,materialId}'=ANY($2))
+    UNION
+    SELECT id FROM commands WHERE learner_id=$1 AND input #>> '{input,mountId}'=ANY($2)`,
   [learner,erased,commandTypes]);
   const commandIds = commands.map(row => row.id);
   await burn('command', commandIds);

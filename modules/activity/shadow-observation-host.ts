@@ -1,11 +1,11 @@
 import {
-  commandId, createCommandReadContext, factId, isFactNotFound, isFactReadDenied, listFactIds, readable, readEffectReceipt,
+  commandId, createCommandReadContext, factId, isFactNotFound, isFactReadDenied, listFactIds, readable,
   stableId, type CommandId, type CommandReceipt, type Json, type ReadTransaction,
 } from '@mangekyo/kernel';
 import {
-  artifactAudioEffectLabel, artifactAudioResult, assetIdPattern, audioAssetIds, mountedArtifactType, saveShadowObservationCommand,
-  shadowObservation, shadowObservationFactId, shadowObservationInput, shadowObservationPurpose, shadowObservationType,
-  type ShadowObservationView,
+  audioAssetIds, findAudioAsset, mountedArtifactType,
+  saveShadowObservationCommand, shadowObservation, shadowObservationFactId, shadowObservationInput, shadowObservationType,
+  type ArtifactAudio, type ShadowObservationView,
 } from './shadow-observation.ts';
 
 export type ShadowObservationPorts = {
@@ -13,36 +13,34 @@ export type ShadowObservationPorts = {
   readonly snapshot: <T>(run: (tx: ReadTransaction) => Promise<T>) => Promise<T>;
   readonly command: (request: { readonly type: string; readonly id: CommandId; readonly input: Json; readonly deletionWatermark?: string }) => Promise<CommandReceipt>;
   readonly fail: (status: number, message: string) => Error;
+  /**
+   * 完整挂载依据复核：教学回合、状态、挂载清单与当前发送授权（与标准作品读取同一套）。
+   * 依据不可用时返回 null；上游材料撤权后这里必须与作品读取一起失败关闭。
+   */
+  readonly basis: (tx: ReadTransaction, mountId: string) => Promise<{ readonly view: unknown; readonly assets: readonly string[] } | null>;
+  /** 效果账本字节由运行宿主提供；这里只做形状校验，完成态与字节有效性由宿主闸门保证。 */
+  readonly effect: (tx: ReadTransaction, sessionId: string, assetId: string) => Promise<ArtifactAudio | undefined>;
 };
-
-export type ShadowObservationRouteKit = {
-  get(path: string, run: (params: readonly string[], url: { readonly searchParams: URLSearchParams }) => unknown): void;
-  offline(path: string, run: (input: Record<string, unknown>, watermark: string, params: readonly string[]) => Promise<unknown>, status?: number): void;
-  raw(method: string, path: string, action: (
-    req: unknown, res: { writeHead(status: number, headers: Record<string, string>): unknown; end(body: Buffer): unknown },
-    params: readonly string[], url: { readonly searchParams: URLSearchParams },
-  ) => Promise<void>): void;
-};
-
-const ulid = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
 /**
- * 跟读观察的读取方：观察引用挂载作品的某个版本；示范音字节从效果账本读取，
- * 只对该会话里挂载作品确实引用过的音频块开放。
+ * 跟读观察与示范音的读取方：事实只引用作品挂载的版本与音频块，示范原句在读取时从挂载实时提取。
+ * 读取与保存都先复核挂载的完整依据；HTTP 编排与效果账本由运行宿主承接，不在这里（PRD §5）。
  */
 export function openShadowObservationHost(ports: ShadowObservationPorts) {
   const invalid = (status: number, message: string): never => { throw ports.fail(status, message); };
 
   async function observations(tx: ReadTransaction, mountId: string): Promise<readonly ShadowObservationView[]> {
+    const basis = await ports.basis(tx, mountId);
+    if (!basis) return [];
     const read = createCommandReadContext(tx, ports.purpose);
-    const mount = await readable(() => read.fact(factId(mountId), { mode: 'following' }));
-    if (!mount || mount.type !== mountedArtifactType) return [];
     const views: ShadowObservationView[] = [];
     for (const id of await listFactIds(tx, { types: [shadowObservationType] })) {
       const fact = await readable(() => read.fact(id, { mode: 'following' }));
       if (!fact || fact.type !== shadowObservationType) continue;
       const value = shadowObservation(fact.value);
-      if (value.mountId === mountId) views.push({ ...value, id: fact.ref.id, rev: fact.ref.rev });
+      if (value.mountId !== mountId) continue;
+      const node = findAudioAsset(basis.view, value.nodeId);
+      views.push({ ...value, id: fact.ref.id, rev: fact.ref.rev, ...(node ? { assetId: node.assetId, sentence: node.label } : {}) });
     }
     return views;
   }
@@ -50,59 +48,52 @@ export function openShadowObservationHost(ports: ShadowObservationPorts) {
   async function save(input: Record<string, unknown>) {
     const requestId = input.requestId;
     if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/u.test(requestId)) return invalid(400, '请求标识无效。');
-    shadowObservationInput(input);
+    let parsed;
+    try {
+      parsed = shadowObservationInput(input);
+    } catch (error) {
+      return invalid(400, error instanceof Error && error.message ? error.message : '跟读观察无效。');
+    }
     const watermark = input.deletionWatermark;
+    const basis = await ports.snapshot(async tx => ports.basis(tx, parsed.mountId));
+    if (!basis) return invalid(403, '这段示范音当前不允许学习使用。');
     const receipt = await ports.command({
-      type: saveShadowObservationCommand, id: commandId(stableId('shadow-observation-command', requestId)), input: input as Json,
+      type: saveShadowObservationCommand, id: commandId(stableId('shadow-observation-command', requestId)), input: parsed as Json,
       ...(typeof watermark === 'string' ? { deletionWatermark: watermark } : {}),
     }).catch(error => {
       if (isFactReadDenied(error)) return invalid(403, '这段示范音当前不允许学习使用。');
       if (isFactNotFound(error)) return invalid(404, '这个作品版本已不可打开。');
       if (error instanceof Error && /revision conflict/i.test(error.message)) return invalid(409, '这条观察刚在别处更新，请刷新后再试。');
+      if (error instanceof Error && 'status' in error && typeof error.status === 'number') throw error;
       return invalid(400, error instanceof Error && error.message ? error.message : '跟读观察无效。');
     });
-    const written = receipt.wrote[0] ?? { id: shadowObservationFactId(String(input.mountId), String(input.nodeId)) };
+    const written = receipt.wrote[0] ?? { id: shadowObservationFactId(parsed.mountId, parsed.nodeId) };
     const observation = await ports.snapshot(async tx => {
       const fact = await readable(() => createCommandReadContext(tx, ports.purpose).fact(factId(written.id), { mode: 'following' }));
-      return fact && fact.type === shadowObservationType ? { ...shadowObservation(fact.value), id: fact.ref.id, rev: fact.ref.rev } : null;
+      if (!fact || fact.type !== shadowObservationType) return null;
+      const value = shadowObservation(fact.value);
+      const node = findAudioAsset(basis.view, value.nodeId);
+      return { ...value, id: fact.ref.id, rev: fact.ref.rev, ...(node ? { assetId: node.assetId, sentence: node.label } : {}) };
     });
     return { observation };
   }
 
-  async function asset(sessionId: string, assetId: string) {
-    return ports.snapshot(async tx => {
-      const read = createCommandReadContext(tx, ports.purpose);
-      for (const id of await listFactIds(tx, { types: [mountedArtifactType] })) {
-        const mount = await readable(() => read.fact(id, { mode: 'following' }));
-        const value = mount?.value as { readonly sessionId?: string; readonly view?: unknown } | undefined;
-        if (value?.sessionId !== sessionId || !audioAssetIds(value.view).has(assetId)) continue;
-        const row = await readEffectReceipt(tx, { ownerKind: 'session', ownerId: sessionId, stepKey: assetId, label: artifactAudioEffectLabel });
-        return row?.state === 'done' ? artifactAudioResult(row.result) : undefined;
-      }
-      return undefined;
-    });
+  /** 示范音字节只对该会话里挂载作品确实引用过、且依据仍然成立的音频块开放。 */
+  async function assetBytes(tx: ReadTransaction, sessionId: string, assetId: string) {
+    const read = createCommandReadContext(tx, ports.purpose);
+    for (const id of await listFactIds(tx, { types: [mountedArtifactType] })) {
+      const mount = await readable(() => read.fact(id, { mode: 'following' }));
+      if (!mount || mount.type !== mountedArtifactType) continue;
+      const value = mount.value as { readonly sessionId?: string; readonly view?: unknown };
+      if (value.sessionId !== sessionId || !audioAssetIds(value.view).has(assetId)) continue;
+      const basis = await ports.basis(tx, String(id));
+      if (!basis || !basis.assets.includes(assetId)) return undefined;
+      return ports.effect(tx, sessionId, assetId);
+    }
+    return undefined;
   }
 
-  return {
-    observations,
-    save,
-    routes(kit: ShadowObservationRouteKit) {
-      kit.get('/api/activities/shadow-observations', (_params, url) => {
-        const mountId = url.searchParams.get('mountId') ?? '';
-        return ulid.test(mountId) ? ports.snapshot(tx => observations(tx, mountId)) : invalid(400, '作品挂载标识无效。');
-      });
-      kit.offline('/api/activities/shadow-observations', (input, watermark) => save({ ...input, deletionWatermark: watermark }), 201);
-      kit.raw('GET', '/api/artifacts/assets/:seg', async (_req, res, [id], url) => {
-        const sessionId = url.searchParams.get('session') ?? '';
-        if (!id || !assetIdPattern.test(id) || !ulid.test(sessionId)) { invalid(400, '示范音引用无效。'); return; }
-        const audio = await asset(sessionId, id);
-        if (!audio) { invalid(404, '示范音暂不可读取。'); return; }
-        const bytes = Buffer.from(audio.data, 'base64');
-        res.writeHead(200, { 'Content-Type': audio.mediaType, 'Content-Length': String(bytes.length), 'Cache-Control': 'private, no-store' });
-        res.end(bytes);
-      });
-    },
-  };
+  return { observations, save, asset: (sessionId: string, assetId: string) => ports.snapshot(tx => assetBytes(tx, sessionId, assetId)) };
 }
 
 export type ShadowObservationHost = ReturnType<typeof openShadowObservationHost>;

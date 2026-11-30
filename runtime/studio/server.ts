@@ -11,7 +11,6 @@ import { workCancellationSignal, type WorkFailureCause } from '../../executors/t
 import { createPgDb } from '../../kernel/src/db/pg.ts';
 import { deriveDeclarationSurface } from '../../kernel/src/index.ts';
 import { applyKernelSchema, workerStorage } from '../../kernel/src/schema.ts';
-import { openShadowObservationHost } from '../../modules/activity/shadow-observation-host.ts';
 import { acknowledgeStartedWork, readWork, relayPending, type WorkRef } from '../../kernel/src/work/index.ts';
 import { questionVerificationType } from '../../modules/content/question-verification.ts';
 import { defaultRetentionMethod } from '../../modules/learner/retention.ts';
@@ -45,6 +44,7 @@ import { openRetentionComparison, retentionComparisonWork } from './retention-co
 import { isRetentionSlot, openRetention } from './retention.ts';
 import { openPracticeAdmission } from './sealed-practice.ts';
 import { openStudio, RequestError } from './sessions.ts';
+import { openShadowAudio } from './presentation-store.ts';
 import { loadSettings } from './settings.ts';
 import { listenForSessionEvents, prepareSessionEvents } from './stream.ts';
 import { openTakeaway } from './takeaway.ts';
@@ -146,28 +146,22 @@ async function openWeb() {
     onResearchFactsChanged: research.workbookChanged, pythonHost,
   });
   const activityHooks = createStudioCommandHooks({ afterFactsChanged: research.activityChanged });
-  const shadowLoop = openShadowObservationHost({ purpose, snapshot: run => studioHost(db).snapshot(run), fail: (status, message) => new RequestError(status, message),
-    command: input => studioHost(db).boundHandler([activity], activityHooks)({ purpose, ...input }) });
+  const shadowLoop = openShadowAudio(db, [activity], activityHooks);
   const pulseHost = { python: pythonHost, backtrace: (tx: unknown, read: unknown, facts: unknown) => workbookBacktrace(tx as never, read as never, facts as never) as never };
   const textbook = openTextbook(db, content, activityHooks, pulseHost, workbook.issueBank);
   const student = {
     notion: openStudioNotion(db, capture, research.activityChanged), textbook,
     relationReview: openRelationReview(db, content, research.activityChanged), workbook,
-    takeaways: openTakeaway(db, activity, activityHooks),
-    practiceAdmission: openPracticeAdmission(db, content, activity, createStudioCommandHooks()),
+    takeaways: openTakeaway(db, activity, activityHooks), practiceAdmission: openPracticeAdmission(db, content, activity, createStudioCommandHooks()),
     organizer: openOrganizer(db, activity, plan, activityHooks, carePause, async () => { const settings = await loadSettings().catch(() => null); return !settings?.providers.length || (!settings.apiKey && !isLocalZeroCostProvider(settings)); }), memory: openMemory(db, companion),
-    memoryManagement: openMemoryManagement(db, activity, companion), intake,
-    capturePapers: openCapturePapers(db, capture, activity, captureHooks),
+    memoryManagement: openMemoryManagement(db, activity, companion), intake, capturePapers: openCapturePapers(db, capture, activity, captureHooks),
     workspace: openWorkspaceAccess(db, activity, content, capture, plan, research.activityChanged),
     research, recall, retention, retentionComparison,
     iqdb: openIqdb(db, Boolean(iqdbHost), workbook.issueBank, content, activityHooks, activity, capture, { savePaper: workbook.save, pythonHost }),
-    transparency: openTransparency(db, pulseHost), carePause, declarationSurface,
-    shadowLoop,
-    routePacks: [w3RoutePack(db, workbook.issueBank), w4RoutePack(db, { carePause, content, learner }), w5RoutePack(db, { pythonHost, retentionComparison, assessmentSlotType: workbookAssessmentSlot, activity, hooks: activityHooks })],
+    transparency: openTransparency(db, pulseHost), carePause, declarationSurface, routePacks: [w3RoutePack(db, workbook.issueBank), w4RoutePack(db, { carePause, content, learner }), w5RoutePack(db, { pythonHost, retentionComparison, assessmentSlotType: workbookAssessmentSlot, activity, hooks: activityHooks }), shadowLoop.routes],
     onboarding: openOnboarding(db, { plan, content, companion }, { hooks: activityHooks }), maintenance, pythonHost,
   };
-  return serve(db, studio, openLibrary(db, capture, content, plan), openPractice(db, activity), student, port)
-    .listen(port, listenHost, () => console.log('Mangekyō http://' + listenHost + ':' + port));
+  return serve(db, studio, openLibrary(db, capture, content, plan), openPractice(db, activity), student, port).listen(port, listenHost, () => console.log('Mangekyō http://' + listenHost + ':' + port));
 }
 
 const server = mode === 'worker' ? undefined : await openWeb();

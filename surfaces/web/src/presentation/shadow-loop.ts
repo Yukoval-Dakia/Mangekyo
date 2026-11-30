@@ -6,8 +6,8 @@ export type ShadowObservationView = {
   readonly mountId: string;
   readonly mountRev: number;
   readonly nodeId: string;
-  readonly assetId: string;
-  readonly sentence: string;
+  readonly assetId?: string | undefined;
+  readonly sentence?: string | undefined;
   readonly note: string;
 };
 
@@ -24,13 +24,23 @@ export async function saveShadowObservation(input: {
   });
 }
 
+// One resolver identity per session: consumers put it in effect dependencies, and an
+// unstable reference would silently stop an in-progress recording on every parent re-render.
+const assetResolvers = new Map<string, (assetId: string) => Promise<Blob | null>>();
+
 /** 示范音字节：只从本站效果账本读取；拿不到就当没有，不在前端伪造。 */
 export function artifactAssetResolver(sessionId: string) {
-  return async (assetId: string): Promise<Blob | null> => {
-    const response = await fetch(`/api/artifacts/assets/${encodeURIComponent(assetId)}?session=${encodeURIComponent(sessionId)}`);
-    return response.ok ? response.blob() : null;
-  };
+  let resolver = assetResolvers.get(sessionId);
+  if (!resolver) {
+    resolver = async (assetId: string): Promise<Blob | null> => {
+      const response = await fetch(`/api/artifacts/assets/${encodeURIComponent(assetId)}?session=${encodeURIComponent(sessionId)}`);
+      return response.ok ? response.blob() : null;
+    };
+    assetResolvers.set(sessionId, resolver);
+  }
+  return resolver;
 }
+
 
 /** 浏览器支持的录音 MIME；没有 MediaRecorder 时返回 null，界面退化为只听示范。 */
 export function recordingMimeType(): string | null {

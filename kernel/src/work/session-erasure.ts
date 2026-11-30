@@ -8,6 +8,11 @@ export type SessionErasure = {
     drafts: readonly {turn: string; manifest: unknown}[];
   }>;
   clearDrafts(tx: DbQuery, learner: string, turns: readonly string[]): Promise<void>;
+  /**
+   * Facts owned by the erased sessions that the payload closure cannot discover
+   * (directly written command products such as mounted artifacts and learner observations).
+   */
+  dependents?(tx: DbQuery, learner: string, roots: readonly string[], erased: readonly string[], owners: readonly string[]): Promise<readonly string[]>;
 };
 
 const referencesDerivation = (manifest: string) => `(

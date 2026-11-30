@@ -21,7 +21,7 @@ import {
   type Tick,
 } from '@mangekyo/kernel';
 
-class MountUnavailable extends Error {}
+export class MountUnavailable extends Error {}
 
 export type PresentationStudioPorts<
   View extends { id: string; revision: string },
@@ -123,16 +123,7 @@ export function createPresentationStudioHost<
     if (source.type !== 'content.mountedArtifact' || source.ref.rev !== 1) throw new MountUnavailable('作品不可用。');
     const data = ports.parseArtifactMount(source.value);
     if (data.sessionId !== sessionId) throw new MountUnavailable('作品不属于本次对话。');
-    const turn = await ports.readTeachingTurn(tx, data.turnId);
-    const submission = ports.parseTurn(turn.value);
-    if (submission.sessionId !== sessionId) throw new MountUnavailable('作品不属于本次对话。');
-    const work = await readSlotStatus(tx, ports.slotType, data.turnId);
-    if (!work || work.lastError) throw new MountUnavailable('此回合已停止。');
-    const result = ports.validateArtifact(data.view);
-    if (!result.ok) throw new MountUnavailable('无法读取这个作品版本。');
-    const authority = await ports.checkTurnAuthority(tx, data.turnId, submission, data.manifest, check);
-    if (authority === 'unconfirmed') throw new Error('__NOTION_UNCONFIRMED__');
-    if (authority === 'withdrawn') throw new MountUnavailable('作品的依据已变更。');
+    const { result } = await checkMountBasis(tx, data, check);
 
     const events = await listArtifactActionReceipts(tx, mountId, through ?? null);
     const history: { stateRev: number; requestId: string; action: ActionT; prediction: boolean; id: string; receipt: CommandReceipt | null; witness: FactSnapshot }[] = [];
@@ -170,6 +161,35 @@ export function createPresentationStudioHost<
       commandId: latest?.receipt?.commandId ?? null,
     } as unknown as SnapshotOut;
     return { mount, grant, history, snapshot, release, source, manifest: data.manifest };
+  }
+
+  /**
+   * The full mount-basis re-check of a standard artifact read — teaching turn, slot state,
+   * mount manifest and current send authority — without projecting event history.
+   * Audio assets and learner observations keyed to a mount must reuse exactly this gate.
+   * The mount itself is the identity: the session is taken from the mount and the turn must match it.
+   */
+  async function checkMountBasis(tx: ReadTransaction, data: ReturnType<typeof ports.parseArtifactMount>, check: CheckT) {
+    const turn = await ports.readTeachingTurn(tx, data.turnId);
+    const submission = ports.parseTurn(turn.value);
+    if (submission.sessionId !== data.sessionId) throw new MountUnavailable('作品不属于本次对话。');
+    const work = await readSlotStatus(tx, ports.slotType, data.turnId);
+    if (!work || work.lastError) throw new MountUnavailable('此回合已停止。');
+    const result = ports.validateArtifact(data.view);
+    if (!result.ok) throw new MountUnavailable('无法读取这个作品版本。');
+    const authority = await ports.checkTurnAuthority(tx, data.turnId, submission, data.manifest, check);
+    if (authority === 'unconfirmed') throw new Error('__NOTION_UNCONFIRMED__');
+    if (authority === 'withdrawn') throw new MountUnavailable('作品的依据已变更。');
+    return { result, submission };
+  }
+
+  async function mountBasis(tx: ReadTransaction, mountId: string, check: CheckT) {
+    const reader = createCommandReadContext(tx, ports.purpose);
+    const source = await reader.fact(factId(mountId), { mode: 'following' });
+    if (source.type !== 'content.mountedArtifact' || source.ref.rev !== 1) throw new MountUnavailable('作品不可用。');
+    const data = ports.parseArtifactMount(source.value);
+    const { result } = await checkMountBasis(tx, data, check);
+    return { view: result.view, turnId: data.turnId, sessionId: data.sessionId, assets: await ports.grantedAssets(tx, data.sessionId, result.view) };
   }
 
   const isUnconfirmed = (e: unknown) => ports.isNotionUnconfirmed(e) || (e instanceof Error && e.message === '__NOTION_UNCONFIRMED__');
@@ -344,7 +364,7 @@ export function createPresentationStudioHost<
     return confirmed(current.snapshot, current.history.find(e => e.requestId === requestId)?.receipt);
   }
 
-  return { mountArtifact, turnArtifacts, classroomMountEvidence, readClassroomMountEvidence, actOnArtifact };
+  return { mountArtifact, mountBasis, turnArtifacts, classroomMountEvidence, readClassroomMountEvidence, actOnArtifact };
 }
 
 export type { Json };
