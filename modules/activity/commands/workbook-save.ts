@@ -1,4 +1,5 @@
-import { defineCommand, factId, isJson } from '@mangekyo/kernel';
+import { defineCommand, factId, isJson, stableId } from '@mangekyo/kernel';
+import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/facts/intake-document';
 import { openArithmeticPractice } from '@mangekyo/module-content/facts/arithmetic-practice';
 import { storagePurpose } from '../library-values.ts';
 import { textMaterial } from '../library-values.ts';
@@ -50,7 +51,12 @@ export default defineCommand({
         throw new Error('题库组卷输入无效。');
       return { id: factId(row.id), bankDraft: row.bankDraft, savedAt: row.savedAt, sealed };
     }
-    return { ...creation(sealed ? retentionPaper : workbookPaper).parse(input), sealed };
+    const expectedIntakeRev = row.expectedIntakeRev;
+    if (expectedIntakeRev !== undefined &&
+        (typeof expectedIntakeRev !== 'number' || !Number.isSafeInteger(expectedIntakeRev) || expectedIntakeRev < 1 || sealed)) {
+      throw new Error('题卡版本无效。');
+    }
+    return { ...creation(sealed ? retentionPaper : workbookPaper).parse(input), sealed, expectedIntakeRev };
   } },
   write: async (ctx, input) => {
     if ('practice' in input && input.practice) {
@@ -68,6 +74,13 @@ export default defineCommand({
     const data = input.bankDraft === undefined ? input.data : await freezeWorkbookBank(ctx.read, id, input.bankDraft, input.savedAt);
     if (!data || (input.bankDraft === undefined && data.questions.some(question => question.kind === 'bank')))
       throw new WorkbookSourceMismatch('题库题项须由发放命令冻结。');
+    if ('expectedIntakeRev' in input && input.expectedIntakeRev !== undefined) {
+      if (data.materialId === null) throw new WorkbookSourceMismatch('题卡缺少来源材料。');
+      const document = await ctx.read.fact(factId(stableId('intake-document', data.materialId)), { mode: 'following' });
+      if (document.type !== intakeFactType || document.ref.rev !== input.expectedIntakeRev ||
+          intakeDocument(document.value).materialId !== data.materialId)
+        throw new WorkbookSourceMismatch('题卡已更新，请重新核对再生成练习。');
+    }
     if (data.materialId !== null) {
       const source = await ctx.read.fact(factId(data.materialId), { mode: 'following' });
       textMaterial(source.value);

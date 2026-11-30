@@ -86,7 +86,8 @@ function unclearNotice(
 
 export function projectIntakeQuestionCards(intake: IntakeDocument | unknown): readonly IntakeQuestionCard[] {
   return document(intake).extraction.drafts?.questions.map(question => {
-    const error = isRedPenError(question.redInk) || (question.parts?.some(part => part.redInk && isRedPenError(part.redInk)) ?? false);
+    const error = (!question.studentAnswer.learnerCorrected && isRedPenError(question.redInk)) ||
+      (question.parts?.some(part => !part.studentAnswer?.learnerCorrected && part.redInk && isRedPenError(part.redInk)) ?? false);
     return {
       draftId: question.draftId,
       index: question.index,

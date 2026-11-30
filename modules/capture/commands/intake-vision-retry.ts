@@ -41,9 +41,18 @@ export default defineCommand({
     const saved = materialFact.schema.parse(material.value);
 
     const allPages = intakeDocumentPages(archived);
+    const targetPages = input.pages ?? retryableVisionPages(archived);
+    const overwritesLearnerAnswer = archived.extraction.drafts?.questions.some(question =>
+      (archived.original.mediaType === 'application/pdf' || targetPages.includes(question.pageNumber ?? 1)) &&
+      (question.studentAnswer.learnerCorrected || question.parts?.some(part => part.studentAnswer?.learnerCorrected)));
+    if (overwritesLearnerAnswer) {
+      const message = archived.original.mediaType === 'application/pdf'
+        ? 'PDF 只能整卷重新识别。这份卷已保存本人更正的原答。'
+        : '请保留已由你更正原答的页面，选择其他页重新识别。';
+      throw new IntakeVisionRetryConflict(message);
+    }
     let nextExtraction = pendingVisionExtraction('queued');
     if (allPages.length > 1) {
-      const targetPages = input.pages ?? retryableVisionPages(archived);
       if (targetPages.length === 0 || targetPages.some(page => page < 1 || page > allPages.length)) {
         throw new IntakeVisionRetryConflict('指定重试页码超出当前试卷页数范围。');
       }

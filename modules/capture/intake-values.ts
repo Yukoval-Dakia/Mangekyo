@@ -173,7 +173,8 @@ export function retryableVisionPages(document: IntakeDocument): readonly number[
       .filter(item => item.status === 'fallback' || item.status === 'failed')
       .map(item => item.page);
   }
-  if (extraction.method === 'vision_fallback' || extraction.stage === 'fallback' || extraction.status === 'failed' ||
+  if (extraction.method === 'vision' || extraction.method === 'vision_fallback' ||
+      extraction.stage === 'fallback' || extraction.status === 'failed' ||
       (document.original.mediaType === 'application/pdf' && extraction.status === 'partial')) {
     return intakeDocumentPages(document).map(item => item.page);
   }
@@ -225,8 +226,10 @@ export type CorrectIntakeInput = {
   readonly expectedRev: number;
   readonly materialId: FactId;
   readonly intakeId: FactId;
-  readonly text: string;
-};
+} & (
+  | { readonly text: string }
+  | { readonly draftId: string; readonly partId?: string; readonly text: string | null }
+);
 
 export type RetryVisionIntakeInput = {
   readonly materialId: FactId;
@@ -549,11 +552,27 @@ export function materialPreview(text: string): { readonly text: string; readonly
   return { text: text.slice(0, materialTextLimit).toWellFormed(), truncated: true };
 }
 
+function intakeDisplayText(extraction: IntakeExtraction): string {
+  const learnerAnswers: string[] = [];
+  for (const question of extraction.drafts?.questions ?? []) {
+    const location = question.pageNumber === undefined ? '' : '第 ' + question.pageNumber + ' 页 · ';
+    const label = location + '第 ' + question.questionNumber + ' 题';
+    if (question.studentAnswer.learnerCorrected)
+      learnerAnswers.push('- ' + label + '：' + (question.studentAnswer.text ?? '未作答'));
+    for (const part of question.parts ?? [])
+      if (part.studentAnswer?.learnerCorrected)
+        learnerAnswers.push('- ' + label + ' ' + part.label + '：' + (part.studentAnswer.text ?? '未作答'));
+  }
+  if (learnerAnswers.length === 0) return extraction.text;
+  const corrections = ['## 本人更正的原答', ...learnerAnswers].join('\n\n');
+  return (corrections + '\n\n## 机器识别原文\n\n' + extraction.text).slice(0, intakeTextLimit).toWellFormed();
+}
+
 export function intakePreview(extraction: IntakeExtraction): string {
   if (extraction.status === 'pending')
     return extraction.method === 'vision_llm' ? intakeVisionPendingText : intakePendingText;
   if (extraction.status === 'failed') return extraction.error === retainedWithoutExtraction.error ? retainedWithoutExtraction.error! : intakeFailureText;
-  return materialPreview(extraction.text).text;
+  return materialPreview(intakeDisplayText(extraction)).text;
 }
 
 export function pendingVisionExtraction(
@@ -707,11 +726,18 @@ export function correctIntakeInput(input: unknown): CorrectIntakeInput {
   const value = object(input);
   const expectedRev = value.expectedRev;
   if (typeof expectedRev !== 'number' || !Number.isSafeInteger(expectedRev) || expectedRev < 1) throw new Error('缺少有效的原文版本。');
-  return {
+  const target = {
     expectedRev,
     materialId: factId(text(value.materialId, '材料标识', 26)),
     intakeId: factId(text(value.intakeId, '交入记录标识', 26)),
-    text: text(value.text, '更正文字', intakeTextLimit),
+  };
+  if (value.draftId === undefined && value.partId === undefined)
+    return { ...target, text: text(value.text, '更正文字', intakeTextLimit) };
+  return {
+    ...target,
+    draftId: text(value.draftId, '题卡标识', 80),
+    ...(value.partId === undefined ? {} : { partId: text(value.partId, '小题标识', 80) }),
+    text: value.text === null ? null : text(value.text, '原答', 8_000).trim(),
   };
 }
 

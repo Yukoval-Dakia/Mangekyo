@@ -81,6 +81,8 @@ export type IntakeCorrectInput = {
   readonly materialId: unknown;
   readonly requestId: unknown;
   readonly text: unknown;
+  readonly draftId?: unknown;
+  readonly partId?: unknown;
 };
 
 export type IntakeRetryVisionInput = {
@@ -326,9 +328,6 @@ export function prepareIntakeMultiPageCapture<Detected extends DetectedDocument,
   const requestId = clientRequest(input.requestId);
   if (!Array.isArray(input.pages) || input.pages.length === 0) throw new RequestError(400, '请选择要交入的文件。');
   if (input.pages.length > maxIntakePhotoPages) throw new RequestError(400, `单次最多合并 ${maxIntakePhotoPages} 页试卷照片。`);
-  if (privacy.purposePreset === 'learning' && input.pages.length > 1 && input.extraction !== undefined && input.extraction !== 'vision_llm') {
-    throw new RequestError(400, '多页合并拍卷仅支持视觉模型识别。');
-  }
   const materialId = deps.materialIdFor(requestId);
   const deletionWatermark = deps.parseWatermark(input);
   const pages = preparePhotoPages<Detected, Bytes>(input.pages, deps, {
@@ -338,7 +337,7 @@ export function prepareIntakeMultiPageCapture<Detected extends DetectedDocument,
     unsupported: '多页合并拍卷仅支持照片（PNG/JPEG/HEIC/HEIF/AVIF/TIFF/WebP）。',
     invalid: '交入材料无效。',
     fallbackName: i => `试卷第${i}页`,
-    requireVision: privacy.purposePreset === 'learning' && input.pages.length > 1,
+    requireVision: input.pages.length > 1,
   }).map(item => ({ ...item, original: { ...item.original, page: item.page } as IntakePageOriginal }));
   const firstOriginal = pages[0]!.original;
   const baseName = firstOriginal.name.replace(/\.[^.]+$/, '') || '多页试卷';
@@ -557,7 +556,7 @@ export function prepareIntakeCorrection(input: IntakeCorrectInput, intakeIdFor: 
       materialId,
       intakeId: intakeIdFor(materialId),
       expectedRev: input.expectedRev,
-      text: input.text,
+      draftId: input.draftId, partId: input.partId, text: input.text,
     });
     return { materialId, requestId, data };
   } catch (error) {
@@ -600,7 +599,7 @@ export function translateIntakeReadError(error: unknown, isLifecycle = error ins
 
 export function translateIntakeCorrectionError(error: unknown, isDenied = false): unknown {
   return translateIntakeCommandError(error, isDenied, {
-    conflict: err => err instanceof Error && err.message === '原文版本已经变更。' ? '这份文字已有新版本，请打开原文核对后再保存。' : null,
+    conflict: err => err instanceof Error && ['原文版本已经变更。', '题卡已变化，请重新核对。'].includes(err.message) ? '这份文字已有新版本，请打开原文核对后再保存。' : null,
     revConflict: '这份文字已有新版本，请打开原文核对后再保存。',
     duplicateCommand: '同一个更正标识已经用于不同文字。',
   });
@@ -868,7 +867,10 @@ export async function dispatchIntakeHttp<Bytes extends Uint8Array>(
   if (route.kind === 'correction') {
     try {
       const value = await readJson(intakeTextLimit * 4 + 4096);
-      return { kind: 'json', status: 200, body: await adapter.correct({ materialId: route.id, requestId: value.requestId, expectedRev: value.expectedRev, text: value.text }) };
+      return { kind: 'json', status: 200, body: await adapter.correct({
+        materialId: route.id, requestId: value.requestId, expectedRev: value.expectedRev,
+        draftId: value.draftId, partId: value.partId, text: value.text,
+      }) };
     } catch (error) {
       return fail(error, '更正未能保存。', { syntaxMessage: '更正请求格式无效。' });
     }

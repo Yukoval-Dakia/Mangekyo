@@ -27,6 +27,7 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     intake = openIntake(db, await loadStudioTestModule('capture'), await loadStudioTestModule('content'));
     const serve = (body: (request: unknown) => unknown) => createServer((request, response) => {
       let raw = ''; request.on('data', chunk => raw += chunk); request.on('end', () => {
+        if (!raw) { response.writeHead(400).end(); return; }
         response.setHeader('content-type', 'application/json'); response.end(JSON.stringify(body(JSON.parse(raw))));
       });
     });
@@ -56,8 +57,9 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     const started = Date.now(), response = await fetch(origin + '/api/intake', { method: 'POST', body: form });
     return { response, elapsed: Date.now() - started, receipt: await response.json() as IntakeMetadata };
   }
-  async function capturePages(requestId: string, pages: readonly Buffer[]) {
+  async function capturePages(requestId: string, pages: readonly Buffer[], extraction?: string) {
     const form = new FormData(); form.set('requestId', requestId); form.set('deletionWatermark', '0'); form.set('purposePreset', 'learning');
+    if (extraction) form.set('extraction',extraction);
     for (const [index, bytes] of pages.entries()) form.append('files', new Blob([new Uint8Array(bytes)], { type: 'image/png' }), `p${index + 1}.png`);
     const response = await fetch(origin + '/api/intake', { method: 'POST', body: form });
     return { response, receipt: await response.json() as IntakeMetadata };
@@ -120,6 +122,19 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     expect(await intake.metadata(receipt.id)).toMatchObject({ pageCount: 2, extraction: { method: 'vision_llm',
       status: 'ok', drafts: { questions: [{ pageNumber: 1 }, { pageNumber: 2 }] } } });
   });
+  it('accepts four ordered pages with explicit local extraction and replays the receipt', async () => {
+    const before = modelRequests.length;
+    const pages = [png, png, png, png];
+    const { response, receipt } = await capturePages('mp-local', pages, 'local');
+    expect(response.status).toBe(201);
+    expect(receipt.pageCount).toBe(4);
+    expect(receipt.requestedExtraction).toBeUndefined();
+    expect(receipt.extraction.status).not.toBe('pending');
+    expect((await capturePages('mp-local', pages, 'local')).receipt.id).toBe(receipt.id);
+    const fourth = await fetch(origin + '/api/materials/' + receipt.id + '/pages/4/original');
+    expect(Buffer.from(await fourth.arrayBuffer())).toEqual(png);
+    expect(modelRequests).toHaveLength(before);
+  });
   it('merges multi-page photo capture with per-page retry and erasure', async () => {
     const { response, receipt } = await capturePages('mp-capture', [png, png]);
     expect(response.status).toBe(202);
@@ -141,14 +156,29 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     const afterAppend = await intake.metadata(receipt.id);
     expect(afterAppend.extraction.pageExtractions).toHaveLength(3);
     expect(afterAppend.retryableVisionPages.length).toBeGreaterThan(0);
-    const retry = await fetch(`${origin}/api/materials/${receipt.id}/retry-vision`, { method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ requestId: 'mp-retry', expectedRev: afterAppend.revision, pages: [2] }) });
+    const question = afterAppend.drafts!.questions[0]!;
+    const post = (path: string, body: object) => fetch(origin + '/api/materials/' + receipt.id + '/' + path, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const correction = { requestId: 'mp-correct-q', expectedRev: afterAppend.revision, draftId: question.draftId, text: '3' };
+    const changed = await post('correction', correction);
+    expect(changed.status).toBe(200);
+    const corrected = await changed.json() as IntakeMetadata;
+    expect(corrected.extraction.text).toBe(afterAppend.extraction.text);
+    expect(corrected.fullText).toBe(afterAppend.fullText);
+    expect(corrected.text).toContain('本人更正的原答');
+    expect(corrected.drafts!.questions[0]!.redInk).toEqual(question.redInk);
+    expect((await post('correction', correction)).status).toBe(200);
+    expect((await post('correction', { ...correction, requestId: 'mp-stale' })).status).toBe(409);
+    expect((await post('retry-vision', { requestId: 'mp-overwrite', expectedRev: corrected.revision, pages: [1] })).status).toBe(409);
+    const retry = await post('retry-vision', { requestId: 'mp-retry', expectedRev: corrected.revision, pages: [2] });
     expect(retry.status).toBe(202);
     const retryWork = await workFor(appended.receipt);
     await openVisionIntakeWork(db, intake).execute(retryWork);
     const retried = await intake.metadata(receipt.id);
     expect(retried.extraction.pageExtractions?.find(p => p.page === 2)?.status).toBe('ready');
+    expect(retried.drafts?.questions.find(item => item.draftId === question.draftId)?.studentAnswer)
+      .toEqual({ status: 'present', text: '3', learnerCorrected: true });
     const erase = await fetch(`${origin}/api/materials/${receipt.id}/erasure`, { method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ requestId: 'mp-erase', expectedRev: retried.revision, confirmation: 'permanently-delete-original' }) });

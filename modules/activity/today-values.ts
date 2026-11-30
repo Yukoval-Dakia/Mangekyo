@@ -1,9 +1,11 @@
 import { readWorkbookAppealGrades } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
-import type { FactSnapshot } from '@mangekyo/kernel';
+import { readable, type FactSnapshot, type ReadContext } from '@mangekyo/kernel';
 import { studyRecordFact, studyTurn, studyTurnType } from './values.ts';
 import { materialType, textMaterial } from './library-values.ts';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/facts/intake-document';
+import { extractIntakeFreshMaterialHints } from '@mangekyo/module-capture/facts/intake-question-cards';
 import { workbookCorrection, workbookCorrectionType } from './workbook-correction.ts';
+import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import {
   workbookAttempt,
   workbookPaper,
@@ -11,6 +13,7 @@ import {
   workbookPaperType,
   workbookRubricAssessment,
   workbookRubricAssessmentType,
+  WorkbookSourceMismatch,
   type WorkbookRubricAssessmentView,
 } from './workbook-values.ts';
 
@@ -47,19 +50,49 @@ export function todayCompletion(fact: FactSnapshot, today: string, dayOf: (at: s
     ? record.offlinePack.id + '@' + record.offlinePack.rev : null;
 }
 
-export function todayPaper(fact: FactSnapshot, completed: ReadonlySet<string | null>, day: string) {
+export function todayPaper(fact: FactSnapshot, completed: ReadonlySet<string | null>, day: string,
+  visibleIntakePapers?: ReadonlySet<string>) {
   const paper = workbookPaper(fact.value);
   // The ordinary workbook route can reopen a learner-authored fixed paper. It
   // does not attest that an external question release still meets its policy.
-  if (paper.materialId || paper.assessmentRelease || paper.questions.some(q => q.sourceQuestionRef)) return;
+  if (paper.assessmentRelease || paper.questions.some(q => q.sourceQuestionRef)) return;
+  if (paper.materialId && !visibleIntakePapers?.has(fact.ref.id)) return;
   const { id, rev } = fact.ref;
   return {
     id: id + '@' + rev, title: paper.title, topic: paper.title, kind: 'review' as const,
     minutes: Math.min(1440, paper.questions.length * 3), durationBasis: '按每题约 3 分钟估算。',
-    input: 'write' as const, open: { kind: 'activity' as const, id, rev }, reason: '这份自编练习已经保存，可以直接作答。',
+    input: 'write' as const, open: { kind: 'activity' as const, id, rev }, reason: paper.materialId
+      ? '这份拍卷回练已经保存，可以直接作答。' : '这份自编练习已经保存，可以直接作答。',
     evidence: [id + '@' + rev], delayImpact: '推迟后，这份练习的本次作答结果仍未知。',
     ...(completed.has(id + '/' + paper.savedAt) ? { state: 'completed' as const, date: day } : {}),
   };
+}
+
+export async function visibleIntakeRepractice(facts: readonly FactSnapshot[], read: ReadContext) {
+  const materials = new Set<string>(), intakes = new Set<string>(), papers = new Set<string>();
+  for (const fact of facts) {
+    if (!fact.purpose.includes('teaching') && !fact.purpose.includes('all')) continue;
+    if (fact.type === materialType) materials.add(fact.ref.id);
+    if (fact.type === intakeFactType) {
+      const document = intakeDocument(fact.value);
+      if (document.extraction.drafts?.questions.length) intakes.add(document.materialId);
+    }
+  }
+  for (const fact of facts) {
+    if (fact.type !== workbookPaperType) continue;
+    const paper = workbookPaper(fact.value);
+    if (!paper.materialId || !materials.has(paper.materialId) || !intakes.has(paper.materialId) ||
+        paper.assessmentRelease || paper.questions.some(question => question.sourceQuestionRef)) continue;
+    const available = await readable(async () => {
+      await readFrozenWorkbookBank(read, paper);
+      return true;
+    }).catch(error => {
+      if (error instanceof WorkbookSourceMismatch) return false;
+      throw error;
+    });
+    if (available) papers.add(fact.ref.id);
+  }
+  return papers;
 }
 
 // One host-side projection row for plan/pending-corrections. The structural
@@ -152,17 +185,10 @@ export type FreshMaterialSource = {
   readonly hasDerivedActivity: boolean;
 } & {readonly questionCount?: number; readonly redPenErrorCount?: number};
 
-function freshMaterialHints(document: unknown) {
-  const questions = intakeDocument(document).extraction.drafts?.questions;
-  if (!questions?.length) return {};
-  const redPenErrorCount = questions.filter(question => question.redInk.verdict === 'wrong' || question.redInk.verdict === 'partial' || question.redInk.correction !== null).length;
-  return {questionCount: questions.length, redPenErrorCount};
-}
-
 export function collectFreshMaterialSources(facts: readonly FactSnapshot[]): FreshMaterialSource[] {
   const sources = new Map<string, Omit<FreshMaterialSource, 'hasDerivedActivity'>>();
   const derived = new Set<string>();
-  const intakes = new Map<string, ReturnType<typeof freshMaterialHints>>();
+  const intakes = new Map<string, ReturnType<typeof extractIntakeFreshMaterialHints>>();
   for (const fact of facts) {
     if (fact.type === materialType) {
       const material = textMaterial(fact.value);
@@ -170,7 +196,7 @@ export function collectFreshMaterialSources(facts: readonly FactSnapshot[]): Fre
         sources.set(fact.ref.id, { id: fact.ref.id, rev: fact.ref.rev, title: material.title, savedAt: material.savedAt });
     } else if (fact.type === intakeFactType) {
       const document = intakeDocument(fact.value);
-      intakes.set(document.materialId, freshMaterialHints(document));
+      intakes.set(document.materialId, extractIntakeFreshMaterialHints(document));
     } else if (fact.type === workbookPaperType) {
       const paper = workbookPaper(fact.value);
       if (paper.materialId !== null) derived.add(paper.materialId);

@@ -1,6 +1,25 @@
 import { defineCommand } from '@mangekyo/kernel';
 import materialFact from '@mangekyo/module-content/facts/material';
-import { correctIntakeCommand, correctIntakeSchema, materialPreview, intakeDocument } from '../intake-values.ts';
+import { correctIntakeCommand, correctIntakeSchema, intakeDocument, intakeFactType, intakePreview, materialType, type CorrectIntakeInput, type IntakeExtraction } from '../intake-values.ts';
+import { validateStructuredPaperDrafts, type StructuredPaperStudentAnswer } from '../vision-paper-ocr.ts';
+
+function correctAnswer(extraction: IntakeExtraction, input: Extract<CorrectIntakeInput, {draftId: string}>): IntakeExtraction {
+  const drafts = extraction.drafts;
+  const question = drafts?.questions.find(candidate => candidate.draftId === input.draftId);
+  if (extraction.status === 'pending' || !drafts || !question ||
+      (input.partId !== undefined && !question.parts?.some(part => part.partId === input.partId)))
+    throw new Error('题卡已变化，请重新核对。');
+  const answer: StructuredPaperStudentAnswer = input.text === null
+    ? { status: 'absent', text: null, learnerCorrected: true }
+    : { status: 'present', text: input.text, learnerCorrected: true };
+  const corrected = input.partId === undefined
+    ? { ...question, studentAnswer: answer, needsClarification: false }
+    : { ...question, parts: question.parts!.map(part => part.partId === input.partId ? { ...part, studentAnswer: answer } : part), needsClarification: false };
+  return {
+    ...extraction,
+    drafts: validateStructuredPaperDrafts({ ...drafts, questions: drafts.questions.map(item => item === question ? corrected : item) }),
+  };
+}
 
 export default defineCommand({
   type: correctIntakeCommand,
@@ -9,13 +28,13 @@ export default defineCommand({
   write: async (ctx, input) => {
     const material = await ctx.read.fact(input.materialId, { mode: 'following' });
     const document = await ctx.read.fact(input.intakeId, { mode: 'following' });
-    if (document.ref.rev !== input.expectedRev) throw new Error('原文版本已经变更。');
+    if (document.type !== intakeFactType || material.type !== materialType || document.ref.rev !== input.expectedRev) throw new Error('原文版本已经变更。');
     const archived = intakeDocument(document.value);
     const saved = materialFact.schema.parse(material.value);
     if (archived.materialId.toString() !== input.materialId.toString()) {
       throw new Error('材料标识与交入记录不匹配。');
     }
-    const corrected = {
+    const corrected: IntakeExtraction = 'draftId' in input ? correctAnswer(archived.extraction, input) : {
       status: 'corrected' as const,
       method: 'learner' as const,
       text: input.text,
@@ -30,7 +49,7 @@ export default defineCommand({
         kind: 'correct' as const,
         id: input.materialId,
         expectedRev: material.ref.rev,
-        data: { title: archived.title, text: materialPreview(input.text).text,
+        data: { title: archived.title, text: intakePreview(corrected),
           ...(saved.savedAt === undefined ? {} : { savedAt: saved.savedAt }) },
       },
       {
