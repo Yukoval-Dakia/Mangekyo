@@ -52,6 +52,7 @@ export type AuthoredQuestionPart = {
   readonly answer: string;
   readonly rubric?: string | readonly string[];
   readonly explanation?: string;
+  readonly hints?: AuthoredQuestionDraft['hints'];
   readonly conceptIds?: readonly string[];
   readonly pythonCheck?: string;
   readonly variant?: AuthoredQuestionVariant;
@@ -190,8 +191,8 @@ function systemPrompt(mode: QuestionAuthorMode, count: number, format: QuestionA
         ? ['若某题适合交互表达，可携带合法 interaction、response_schema、assessment_contract；否则省略这些字段按普通文字题输出。', ...interactiveCatalogInstructions]
         : []),
     `恰好生成 ${count} 道题。hints 恰好三条：L1 仅给方向、单行且不超过25字；L2 给关键第一步；L3 给完整思路。`,
-    ...(format === 'interactive' ? [] : ['同一母题可用 parts 描述 1–6 个按顺序排列、可独立作答的小题。母题 prompt 只写共同题干，每个小题都要有 label、prompt、answer，可附 rubric、explanation、conceptIds、pythonCheck。小题与母题的变式关系不同时，可附同结构的 variant。普通单题省略 parts，组合题不要混用交互契约。']),
-    `仅输出 JSON：{"questions":[{"title":string,"prompt":string,"answer":string,"explanation":string,"rubric":[string],"hints":[string,string,string],"difficulty":"foundation"|"standard"|"challenge","conceptIds":[string],"sourceIds":[string],"errorStage":string,"mistakeReason":string,"variantRationale":string,"variant":{"relation":"single_condition"|"representation_transfer"|"numbers_only"|"confusable","preserved":[string],"changed":[string],"spoilsNext":"none"|"former"|"latter"|"unknown"},"discriminator":{"term":string,"scope":string,"change":string,"before":string,"after":[string,string]},"pythonCheck":string${format === 'interactive' ? '' : ',"parts"?:[{"label":string,"prompt":string,"answer":string,"rubric"?:string|string[],"explanation"?:string,"conceptIds"?:string[],"pythonCheck"?:string,"variant"?:object}]'}${format === 'text' ? '' : ',"interaction":object,"response_schema":[object],"assessment_contract":[object]'}}]}。`,
+    ...(format === 'interactive' ? [] : ['同一母题可用 parts 描述 1–6 个按顺序排列、可独立作答的小题。母题 prompt 只写共同题干，每个小题都要有 label、prompt、answer，可附 rubric、explanation、三层 hints、conceptIds、pythonCheck。省略小题的解析或提示时，母题相应内容须适用于该小题，且 L1、L2 不应揭示其他小题的答案。小题与母题的变式关系不同时，可附同结构的 variant。普通单题省略 parts，组合题不要混用交互契约。']),
+    `仅输出 JSON：{"questions":[{"title":string,"prompt":string,"answer":string,"explanation":string,"rubric":[string],"hints":[string,string,string],"difficulty":"foundation"|"standard"|"challenge","conceptIds":[string],"sourceIds":[string],"errorStage":string,"mistakeReason":string,"variantRationale":string,"variant":{"relation":"single_condition"|"representation_transfer"|"numbers_only"|"confusable","preserved":[string],"changed":[string],"spoilsNext":"none"|"former"|"latter"|"unknown"},"discriminator":{"term":string,"scope":string,"change":string,"before":string,"after":[string,string]},"pythonCheck":string${format === 'interactive' ? '' : ',"parts"?:[{"label":string,"prompt":string,"answer":string,"rubric"?:string|string[],"explanation"?:string,"hints"?:[string,string,string],"conceptIds"?:string[],"pythonCheck"?:string,"variant"?:object}]'}${format === 'text' ? '' : ',"interaction":object,"response_schema":[object],"assessment_contract":[object]'}}]}。`,
   ].join('\n');
 }
 
@@ -269,6 +270,13 @@ function sanitizeInteractionPayload(
   return { interaction: checked.view, responseSchema, assessmentContract };
 }
 
+function sanitizeHints(raw: unknown): AuthoredQuestionDraft['hints'] | undefined {
+  if (!Array.isArray(raw) || raw.length !== 3) return undefined;
+  const [l1, l2, l3] = raw.map(value => text(value, 1_600));
+  if (!l1 || !l2 || !l3 || /[\r\n\u2028\u2029]/u.test(l1) || [...l1].length > 25) return undefined;
+  return [l1, l2, l3];
+}
+
 function sanitizeParts(raw: unknown, concepts: ReadonlySet<string>): readonly AuthoredQuestionPart[] | null {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > 6) return null;
   const parts: AuthoredQuestionPart[] = [];
@@ -283,12 +291,14 @@ function sanitizeParts(raw: unknown, concepts: ReadonlySet<string>): readonly Au
       : value.rubric === undefined ? undefined : text(value.rubric, 8_000);
     if (Array.isArray(rubric) ? rubric.length > 12 || rubric.some(item => !item) : rubric === '') return null;
     if (value.explanation !== undefined && !explanation) return null;
+    const hints = sanitizeHints(value.hints);
+    if (value.hints !== undefined && !hints) return null;
     if (value.conceptIds !== undefined && (!Array.isArray(value.conceptIds) || value.conceptIds.some(id => typeof id !== 'string'))) return null;
     const pythonCheck = sanitizePythonCheck(value.pythonCheck);
     const variant = sanitizeVariant(value.variant);
     if (value.variant !== undefined && !variant) return null;
     labels.add(label);
-    parts.push({ label, prompt, answer, ...(explanation ? { explanation } : {}),
+    parts.push({ label, prompt, answer, ...(explanation ? { explanation } : {}), ...(hints ? { hints } : {}),
       ...(pythonCheck ? { pythonCheck } : {}), ...(variant ? { variant } : {}),
       ...(rubric === undefined ? {} : { rubric }), ...(value.conceptIds === undefined ? {} : { conceptIds: allowedValues(value.conceptIds, concepts) }) });
   }
@@ -314,11 +324,8 @@ function sanitizeQuestions(raw: Record<string, unknown>, context: ConceptAuthori
     const prompt = text(item.prompt, 8_000);
     const answer = text(item.answer, 4_000);
     const explanation = text(item.explanation, 8_000);
-    const hints = Array.isArray(item.hints) && item.hints.length === 3
-      ? item.hints.map(value => text(value, 1_600)) : [];
-    if (!title || !prompt || !answer || !explanation || existing.has(normalizedPrompt(prompt)) ||
-        hints.length !== 3 || hints.some(hint => !hint) ||
-        /[\r\n\u2028\u2029]/u.test(hints[0]!) || [...hints[0]!].length > 25) continue;
+    const hints = sanitizeHints(item.hints);
+    if (!title || !prompt || !answer || !explanation || !hints || existing.has(normalizedPrompt(prompt))) continue;
     const difficulty = item.difficulty === 'foundation' || item.difficulty === 'challenge' ? item.difficulty : 'standard';
     const rubric = Array.isArray(item.rubric) ? item.rubric.map(value => text(value, 500)).filter(Boolean).slice(0, 12) : [];
     const errorStage = text(item.errorStage, 80) || context.sourceQuestion?.errorStage || undefined;
@@ -335,7 +342,7 @@ function sanitizeQuestions(raw: Record<string, unknown>, context: ConceptAuthori
         item.response_schema !== undefined || item.assessment_contract !== undefined))) continue;
     if (format === 'interactive' && !interactionPayload) continue;
     drafts.push({ mode, title, prompt, answer, explanation, rubric, ...(parts ? { parts } : {}),
-      hints: [hints[0]!, hints[1]!, hints[2]!], difficulty, conceptIds: allowedValues(item.conceptIds, concepts),
+      hints, difficulty, conceptIds: allowedValues(item.conceptIds, concepts),
       sourceIds: allowedValues(item.sourceIds, sources),
       ...(context.sourceQuestion ? { sourceQuestionId: context.sourceQuestion.id } : {}),
       ...(errorStage ? { errorStage } : {}), ...(mistakeReason ? { mistakeReason } : {}),

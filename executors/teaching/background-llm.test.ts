@@ -175,7 +175,7 @@ it('verifies an authored suite against both ordered blind answers', async () => 
   const draft = { title: '组合题', prompt: '设 x=2', answer: '2 和 4', explanation: '分别代入',
     hints: ['观察条件', '代入', '分别计算'], parts: [
       { label: '(1)', prompt: '求 x', answer: '2' },
-      { label: '(2)', prompt: '求 x²', answer: '4',
+      { label: '(2)', prompt: '求 x²', answer: '4', hints: ['找出因子', '写成乘积', '2×2=4'],
         variant: { relation: 'numbers_only', preserved: ['平方模型'], changed: ['代入数字'], spoilsNext: 'latter' } },
     ] };
   const checks: string[] = [];

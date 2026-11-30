@@ -160,7 +160,7 @@ export type AuthoredQuestionDraftInput = {
   readonly title?: string; readonly prompt: string; readonly answer: string; readonly explanation?: string;
   readonly parts?: readonly { readonly label: string; readonly prompt: string; readonly answer: string;
     readonly rubric?: string | readonly string[]; readonly explanation?: string; readonly conceptIds?: readonly string[];
-    readonly variant?: NonNullable<AuthoredQuestionDraftInput['variant']> }[];
+    readonly hints?: readonly string[]; readonly variant?: NonNullable<AuthoredQuestionDraftInput['variant']> }[];
   readonly rubric?: string | readonly string[]; readonly hints?: readonly string[]; readonly difficulty?: string;
   readonly conceptIds?: readonly string[]; readonly sourceIds?: readonly string[]; readonly sourceQuestionId?: string;
   readonly errorStage?: string; readonly mistakeReason?: string; readonly variantRationale?: string;
@@ -238,6 +238,17 @@ export function buildAuthoredQuestionMetaProposal(questionRef: { readonly id: Fa
   let explanation = [draft.explanation?.trim(), `参考答案：${answer}`, rubric ? `评分要点：${rubric}` : ''].filter(Boolean).join('\n');
   if (draft.verification?.status === 'verified')
     explanation += `\n独立验算：${draft.verification.summary?.trim() || draft.verification.method?.trim() || '已通过独立验算'}`;
+  const steps: string[] = [];
+  if (explanation.length > 4000 && explanation.isWellFormed()) {
+    // Preserve long explanations across bounded metadata fields at Unicode character boundaries.
+    const head = explanation.slice(0, 4000).replace(/[\uD800-\uDBFF]$/u, '');
+    for (let tail = explanation.slice(head.length); tail;) {
+      const step = tail.slice(0, 1600).replace(/[\uD800-\uDBFF]$/u, '');
+      steps.push(step);
+      tail = tail.slice(step.length);
+    }
+    explanation = head;
+  }
   const discriminator = draft.discriminator;
   if (discriminator && (!Array.isArray(discriminator.after) || discriminator.after.length !== 2 ||
       authoredText(discriminator.after[0], 'discriminator.after', 500) === authoredText(discriminator.after[1], 'discriminator.after', 500)))
@@ -252,7 +263,8 @@ export function buildAuthoredQuestionMetaProposal(questionRef: { readonly id: Fa
     contrast: { change: discriminator.change, before: discriminator.before, after: [discriminator.after[0], discriminator.after[1]] } });
   const uniqueTags = [...new Map(tags.map(tag => [questionTagKey(tag), tag])).values()];
   const append_metadata = compact({
-    solutions: [{ method: '参考解法', explanation, ...(draft.hints?.length ? { hints: [...draft.hints] } : {}), source_ref: promptSourceRef }],
+    solutions: [{ method: '参考解法', explanation, ...(steps.length ? { steps } : {}),
+      ...(draft.hints?.length ? { hints: [...draft.hints] } : {}), source_ref: promptSourceRef }],
     tags: uniqueTags,
     hint_ladder: options.purpose === 'teaching' && draft.hints?.length === 3
       ? { l1: draft.hints[0]!, l2: draft.hints[1]!, l3: draft.hints[2]!, source_ref: promptSourceRef } : undefined,
@@ -286,9 +298,9 @@ function similarPrompt(left: string, right: string) {
   return intersection / (a.size + b.size - intersection) >= 0.85;
 }
 
-function authoredHints(value: readonly string[] | undefined) {
+function authoredHints(value: readonly string[] | undefined, minimum = 0) {
   if (value === undefined) return undefined;
-  const hints = array(value, 'hints', 3).map((item, index) => authoredText(item, `hints[${index}]`, index === 0 ? 25 : 1600));
+  const hints = array(value, 'hints', 3, minimum).map((item, index) => authoredText(item, `hints[${index}]`, index === 0 ? 25 : 1600));
   if (hints.length === 3 && /[\r\n\u2028\u2029]/u.test(hints[0]!)) invalid('hints', 'L1 方向轻推须为单行。');
   return hints;
 }
@@ -364,7 +376,8 @@ export async function buildAuthoredQuestionCommands(input: {
         prompt: childPrompt, answer: authoredText(part.answer, 'parts.answer', 4000),
         ...compact({ sourceIds: draft.sourceIds, difficulty: draft.difficulty, verification: draft.verification,
           variant: value.variant === undefined ? draft.variant : value.variant,
-          explanation: part.explanation === undefined ? undefined : authoredText(part.explanation, 'parts.explanation', 4000),
+          explanation: part.explanation === undefined ? draft.explanation : authoredText(part.explanation, 'parts.explanation', 4000),
+          hints: value.hints === undefined ? draft.hints : authoredHints(value.hints, 3),
           rubric: part.rubric === undefined ? undefined : rubricText(part.rubric, 'parts.rubric') }),
       };
       return { draft: child, prompt: childPrompt, id: await contentStableId('content.authoredQuestionPart', id, String(order)),

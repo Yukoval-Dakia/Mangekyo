@@ -2,6 +2,7 @@ import { evolveGraphCommand, splitConceptHierarchyEdgeId } from '@mangekyo/modul
 import { previewTextbookDiffItem, textbookDiffProposals } from '@mangekyo/module-content/textbook-diff';
 import { createKnowledgeEdgeCommand, openKnowledgeEdgeRevision, walkKnowledgeEdges } from '@mangekyo/module-content/knowledge-edge';
 import { openKnowledgeEntity, openKnowledgeName } from '@mangekyo/module-content/knowledge-entity';
+import { buildAuthoredQuestionCommands } from '@mangekyo/module-content/question-authoring';
 import { gather, openQuestionMetaDraft, questionKey, questionMetaDeriver, questionMetaEffectResult, questionMetaType,
   readQuestionHintLevel, settle } from '@mangekyo/module-content/question-meta';
 import { proposeQuestionMetaCommand, saveQuestionCommand } from '../question-writes.ts';
@@ -241,6 +242,34 @@ async function exerciseGraphEvolution({ db, learner, send, sendCompanion, stable
   hint_ladder.worked_example = '例如，先把第一段路程写成 v₁×1。';
   const proposeMeta = (input = withLadder) => sendCompanion(proposeQuestionMetaCommand, input);
   const decideMeta = receipt => decide(proposeQuestionMetaCommand, receipt.commandId);
+  const shared = { explanation: '按共同条件代入，𠮷例展示逐步核对。'.repeat(300),
+    hints: ['找出已知量', '先把已知量代入', '逐小题代入后计算'] };
+  const override = { explanation: '把 2 代入平方式。', hints: ['关注平方', '先写两个因子', '2×2 得到 4'] };
+  const authored = await buildAuthoredQuestionCommands({ requestId: 'authored-suite-hint', mode: 'concept_gap', learner,
+    witnesses: [], drafts: [{ ...shared, prompt: '给出 x=2。', answer: '2 与 4', parts: [
+      { label: '(1)', prompt: '求 x。', answer: '2' }, { ...override, label: '(2)', prompt: '求 x²。', answer: '4' },
+    ] }] });
+  for (const command of authored.commands.filter(item => item.type === saveQuestionCommand)) await send(command.type, command.input);
+  const metadata = authored.commands.filter(command => command.type === proposeQuestionMetaCommand);
+  assert.equal(metadata.length, 2);
+  for (const [index, command] of metadata.entries()) {
+    const expected = index === 0 ? shared : override;
+    const ref = { learner, id: authored.questions[index].id, rev: 1, accessEpoch: '0' };
+    const solution = command.input.append_metadata.solutions[0];
+    assert.equal([solution.explanation, ...(solution.steps ?? [])].join(''),
+      `${expected.explanation}\n参考答案：${index === 0 ? '2' : '4'}`);
+    assert.deepEqual(solution.hints, expected.hints);
+    const proposal = await proposeMeta(command.input);
+    assert.equal(proposal.state, 'proposed');
+    assert.equal(await hint(1, undefined, { ref }), undefined);
+    await decideMeta(proposal);
+    const { sealed: { id: version } } = await publish(questionMetaType, questionKey(ref), questionMetaDeriver, {
+      plan: ctx => gather(ctx, ref), settle, invoke: (_, invocation) => questionMetaEffectResult(invocation, {}),
+    });
+    const tiers = await Promise.all([hint(1, version, { ref }), hint(2, version, { ref }),
+      hint(3, version, { ref, reveal: 'solution', authorizeSolution: () => true })]);
+    assert.deepEqual(tiers.map(tier => tier?.text), expected.hints);
+  }
   const confirmMeta = async input => decideMeta(await proposeMeta({ ...withLadder, ...input }));
   const proposeHintOnly = changes => proposeMeta({ ...withLadder, append_metadata: { hint_ladder: { ...hint_ladder, ...changes } } });
   await assert.rejects(proposeHintOnly({ l1: '字'.repeat(26) }), /25 字/);
