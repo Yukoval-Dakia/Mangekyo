@@ -78,8 +78,15 @@
 }
 .access-pagination { justify-content: space-between; color: var(--muted); font-size: 13px; }
 .access-notice { color: var(--primary); }
-.access-recipients { border-top: 1px solid var(--line); padding-top: 8px; }
-.access-recipients summary { color: var(--muted); cursor: pointer; padding-block: 10px; }
+.access-recipients {
+  border-radius: var(--radius-md);
+  background: var(--surface-container-high);
+  padding-inline: 12px;
+}
+.access-recipients summary { color: var(--ink); cursor: pointer; padding-block: 12px; }
+.access-recipients summary span { margin-inline-start: 10px; color: var(--muted); font-size: 13px; }
+.access-revoke-error { margin-top: 8px; }
+
 .access-recipients li { display: flex; justify-content: space-between; gap: 12px; padding-block: 8px; }
 .access-recipients strong { overflow-wrap: anywhere; }
 .access-recipients span { flex: none; color: var(--muted); }

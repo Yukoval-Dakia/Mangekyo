@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { Icon } from "../icons";
-import { purposeChoices, purposePresets, readStoredPurpose, rememberPurpose, type IntakePurpose } from "../intake-purpose";
+import { purposeChoices, purposePresets, readStoredPurpose, type IntakePurpose } from "../intake-purpose";
 import { materialFetchHelpers } from "../quick-capture-api";
 import { chatPath, materialPath, type ChatLink, type Material } from "../workspace";
 
@@ -15,7 +15,7 @@ const staticTargets = [
   { label: "教材", detail: "自建与阅读教材", href: "/textbooks" },
   { label: "错题回看", detail: "历史错题复盘", href: "/review" },
   { label: "笔记", detail: "整理过的学习笔记", href: "/notes" },
-  { label: "快速设置学习画像（Onboarding）", detail: "30 秒推演学情、考试日程、知识图谱与摸底题库", href: "/onboarding" },
+  { label: "设置学习背景", detail: "补充目标、考试节点和已有基础", href: "/onboarding" },
 ];
 
 export function QuickCaptureModal({
@@ -45,7 +45,6 @@ export function QuickCaptureModal({
   useEffect(() => () => request.current?.abort(), []);
   function updatePurpose(next: IntakePurpose) {
     setPurpose(next);
-    rememberPurpose(next);
     setTemporaryText(null);
   }
   const [error, setError] = useState("");
@@ -116,10 +115,11 @@ export function QuickCaptureModal({
   }
 
   function handleBackdrop(event: MouseEvent<HTMLDialogElement>) {
-    if (event.target === ref.current) onClose();
+    if (!busy && event.target === ref.current) onClose();
   }
 
   function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       setActiveIndex((index) => searchItems.length ? (index + 1) % searchItems.length : 0);
@@ -143,20 +143,21 @@ export function QuickCaptureModal({
       className="quick-capture-dialog"
       aria-labelledby="quick-capture-title"
       onClose={onClose}
+      onCancel={event => { if (busy) event.preventDefault(); }}
       onClick={handleBackdrop}
     >
       <header className="dialog-heading">
         <div>
-          <h2 id="quick-capture-title">{mode === "capture" ? "+ 交入" : "快速搜索与跳转"}</h2>
+          <h2 id="quick-capture-title">{mode === "capture" ? "交入材料" : "搜索"}</h2>
           <p>{mode === "capture" ? "一句话、拍照或 PDF，先不用选学科填表。" : "快速直达学习页面、材料或历史对话（⌘ / Ctrl + K）。"}</p>
         </div>
-        <button className="icon-button" type="button" onClick={onClose} aria-label="关闭弹窗"><Icon name="close" /></button>
+        <button className="icon-button" type="button" onClick={onClose} disabled={busy} aria-label="关闭弹窗"><Icon name="close" /></button>
       </header>
       <div className="quick-tabs" role="tablist" aria-label="快捷入口切换">
-        <button type="button" role="tab" id="quick-tab-capture" aria-selected={mode === "capture"} aria-controls="quick-panel" onClick={() => setMode("capture")}>
+        <button type="button" role="tab" id="quick-tab-capture" aria-selected={mode === "capture"} aria-controls="quick-panel" disabled={busy} onClick={() => setMode("capture")}>
           快速交入
         </button>
-        <button type="button" role="tab" id="quick-tab-search" aria-selected={mode === "search"} aria-controls="quick-panel" onClick={() => setMode("search")}>
+        <button type="button" role="tab" id="quick-tab-search" aria-selected={mode === "search"} aria-controls="quick-panel" disabled={busy} onClick={() => setMode("search")}>
           快速跳转
         </button>
       </div>
@@ -167,18 +168,24 @@ export function QuickCaptureModal({
             <textarea
               rows={4}
               value={text}
+              disabled={busy || !!file}
               onChange={event => setText(event.target.value)}
               placeholder="写下材料里的问题、你的想法，或直接选择拍照 / PDF。"
             />
           </label>
           <label className="quick-file">
-            <input type="file" accept="application/pdf,image/png,image/jpeg,image/webp" onChange={event => setFile(event.target.files?.[0] ?? undefined)} />
+            <input type="file" disabled={busy || Boolean(text.trim())} accept="application/pdf,image/png,image/jpeg,image/webp" onChange={event => setFile(event.target.files?.[0] ?? undefined)} />
             <span>{file ? file.name : "选择拍照或 PDF"}</span>
             <Icon name="document" />
           </label>
+          {file && <button type="button" className="text-button" disabled={busy} onClick={() => {
+            const picker = ref.current?.querySelector<HTMLInputElement>('input[type=file]');
+            if (picker) picker.value = '';
+            setFile(undefined);
+          }}>移除文件</button>}
           <label className="field">
-            <span>交入用途</span>
-            <select value={purpose} disabled={busy} onChange={event => updatePurpose(event.target.value as IntakePurpose)}>
+            <span id="quick-purpose-label">本次用途</span>
+            <select aria-labelledby="quick-purpose-label" value={purpose} disabled={busy} onChange={event => updatePurpose(event.target.value as IntakePurpose)}>
               {purposeChoices.map(choice => <option key={choice} value={choice}>{purposePresets[choice].label}</option>)}
             </select>
           </label>
@@ -189,10 +196,10 @@ export function QuickCaptureModal({
           </details>}
           {error && <p className="error-text" role="alert">{error}</p>}
           <div className="dialog-actions">
-            <button className="text-button" type="button" onClick={() => onNavigate("/intake")}>
-              打开完整交入页
+            <button className="text-button" type="button" disabled={busy} onClick={() => onNavigate("/intake")}>
+              批量交入
             </button>
-            <button className="text-button" type="button" onClick={onClose}>取消</button>
+            <button className="text-button" type="button" disabled={busy} onClick={onClose}>取消</button>
             <button className="primary-button" disabled={busy || (!text.trim() && !file)}>
               {busy ? "正在交入…" : "交入"} <Icon name="plus" />
             </button>

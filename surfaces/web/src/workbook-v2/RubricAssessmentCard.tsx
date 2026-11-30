@@ -35,6 +35,10 @@ export function RubricAssessmentCard({ assessment }: { assessment: WorkbookV2Ass
           </div>
         </div>
       )}
+      {(assessment.requestedModel || assessment.reportedModel) && (
+        <p className="wbv2-confirm-text">实际模型 {assessment.reportedModel ?? '未知'}
+          {assessment.requestedModel && ` · 请求配置 ${assessment.requestedModel}`}</p>
+      )}
       {assessment.evidence.length > 0 && (
         <div className="wbv2-feedback-row">
           <span className="wbv2-feedback-label">原文依据</span>
@@ -54,9 +58,11 @@ export function RubricAssessmentCard({ assessment }: { assessment: WorkbookV2Ass
 export function AssessTrigger({
   assessing,
   onAssess,
+  destination,
 }: {
   assessing: boolean;
   onAssess: () => void;
+  destination: { model: string; baseUrl: string };
 }) {
   const [confirming, setConfirming] = useState(false);
   if (assessing) {
@@ -75,7 +81,8 @@ export function AssessTrigger({
   }
   return (
     <div className="wbv2-confirm" role="group" aria-label="确认批改">
-      <p className="wbv2-confirm-text">将本题与你的作答发往当前评阅模型按评分标准批改。</p>
+      <p className="wbv2-confirm-text">本题、你的作答与评分标准会发送到以下服务，可能产生模型费用。</p>
+      <p className="wbv2-assessment-target"><strong>{destination.model}</strong><small>{destination.baseUrl}</small></p>
       <div className="wbv2-confirm-actions">
         <button type="button" className="wbv2-btn wbv2-btn--primary" onClick={() => { setConfirming(false); onAssess(); }}>
           确认批改

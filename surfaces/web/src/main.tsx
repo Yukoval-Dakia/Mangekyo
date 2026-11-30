@@ -283,19 +283,20 @@ function App() {
   else if (path === '/papers' || path.startsWith('/papers/')) {
     const id = path.slice('/papers/'.length);
     if (id && id !== 'new' && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) {
-      content = <>
-        <a className="text-button" href={'/papers/'+id+'/print'}>打开打印版</a>
+      content = (
         <WorkbookSurface
           key={routeKey}
           paperId={id}
+          printHref={'/papers/' + id + '/print'}
           onCiteToCompanion={citeWorkbookToCompanion}
+          onNavigateQuestion={navigate}
           modelSettings={settings}
         />
-      </>;
+      );
     } else {
       content = id === 'new' && !library.data ? <ReadState resource={library} /> : <>
         {id && id !== 'new' && <a className="text-button" href={'/papers/'+id+'/print'}>打开打印版</a>}
-        <Workbook key={routeKey} modelSettings={settings} {...(id ? {id} : {})} materials={library.data?.materials ?? []} />
+        <Workbook key={routeKey} modelSettings={settings} onNavigate={navigate} {...(id ? {id} : {})} materials={library.data?.materials ?? []} />
       </>;
     }
   }

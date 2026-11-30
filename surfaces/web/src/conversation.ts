@@ -14,6 +14,17 @@ type Operation = {allowBackgroundUnderstanding?: boolean | undefined; currentObj
   | { kind: "create"; route?: Route | undefined; mcpGrants?: McpGrant[] | undefined; requestId: string; question?: string; attachment?: StudyAttachment }
   | { kind: "answer"; route?: Route | undefined; mcpGrants?: McpGrant[] | undefined; requestId: string; sessionId: string; parentId: string; answer: string });
 
+export const teachCompanionMarker = '[活动：我来教同伴]\n';
+
+export function withPublicSearch(text: string, query: string) {
+  const search = query.trim();
+  if (!search) return text.trim();
+  const teaching = text.startsWith(teachCompanionMarker);
+  const prefix = teaching ? teachCompanionMarker : '';
+  const question = text.slice(prefix.length).trim();
+  return `${prefix}公开检索：${search}\n\n${question}`;
+}
+
 const progressLabels: Record<NonNullable<SessionEvent["phase"]>, string> = {
   queued: "正在等待同伴…",
   thinking: "同伴正在处理你的问题…",
@@ -490,11 +501,11 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     void perform({ kind: "create", allowBackgroundUnderstanding, currentObject, route, mcpGrants, requestId: id, ...(text ? { question: text } : {}), ...(attachment ? { attachment } : {}) });
   }
 
-  function send(mcpGrants?: McpGrant[], route?: Route, currentObject?: CurrentObject, allowBackgroundUnderstanding?: boolean) {
+  function send(mcpGrants?: McpGrant[], route?: Route, currentObject?: CurrentObject, allowBackgroundUnderstanding?: boolean, publicSearchQuery = "") {
     const answer = draft?.text.trim();
     const parentId = session?.currentTurnId;
     if (!session || session.status !== "ready" || !answer || !parentId || draft?.parentId !== parentId || retryOperation || accountConflict) return;
-    void perform({ kind: "answer", allowBackgroundUnderstanding, currentObject, route, mcpGrants, requestId: requestId(), sessionId: session.id, parentId, answer });
+    void perform({ kind: "answer", allowBackgroundUnderstanding, currentObject, route, mcpGrants, requestId: requestId(), sessionId: session.id, parentId, answer: withPublicSearch(answer, publicSearchQuery) });
   }
 
   function editDraft(text: string) {

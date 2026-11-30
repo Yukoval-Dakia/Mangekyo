@@ -28,6 +28,7 @@ import type { ReadingContextEntry } from './paper-reading-capsule';
 import { QuestionPresentation, useQuestionPresentation, useVisibleDocument, useWorkbookPresentation } from './workbook-presentation';
 import { SealedPracticeAuthor } from './sealed-practice';
 import { WorkbookAccess } from './workbook-access';
+import { navigateInternalHref } from './shared/safe-navigation';
 import './workbook.css';
 
 type WorkbookQuestionView = BaseQuestion & { readingContext?: ReadingContextEntry[] };
@@ -42,6 +43,7 @@ export type WorkbookProps = {
   modelSettings: Resource<Settings>;
   id?: string;
   materials: Material[];
+  onNavigate?: ((href: string) => void) | undefined;
 };
 
 type FeedbackResult = WorkbookDetail['attempts'][number]['feedback'][number]['result'];
@@ -71,14 +73,14 @@ function ListPage() {
   const papers = useResource<WorkbookSummary[]>('/papers');
   return (
     <>
-      <PageTitle title="我的试卷" meta="保存后即冻结；可反复作答并回看每次反馈" />
+      <PageTitle title="我的试卷" />
       <div className="workbook-list-actions">
         <a className="primary-button" href="/papers/new">
           新建试卷
         </a>
-        <a className="tonal-button" href="/materials?view=iqdb">从智能题库选题</a>
+        <a className="tonal-button" href="/materials?view=iqdb">从题库选题</a>
         <a className="tonal-button" href="/materials/workspace?kind=question">同伴存入的题目</a>
-        <a className="tonal-button" href="/papers/issued">纸面发行与回收</a>
+        <a className="tonal-button" href="/papers/issued">纸质试卷</a>
       </div>
       <ReadState resource={papers} />
       {papers.data && (
@@ -94,7 +96,8 @@ function ListPage() {
                 </small>
               </span>
               <span className="workbook-card-meta">
-                {paper.lastAttemptAt ? dateLabel(paper.lastAttemptAt) : dateLabel(paper.savedAt)}
+                <strong>{paper.attemptCount ? '回看作答' : '开始作答'}</strong>
+                <small>{dateLabel(paper.lastAttemptAt ?? paper.savedAt)}</small>
               </span>
             </a>
           ))}
@@ -247,7 +250,7 @@ function storedEditorDraft(): PaperEditorDraft | null {
   }
 }
 
-function AuthorPage({ materials }: { materials: Material[] }) {
+function AuthorPage({ materials, onNavigate }: Pick<WorkbookProps, 'materials' | 'onNavigate'>) {
   const queryMaterial = new URLSearchParams(location.search).get('material');
   const proposalMode = new URLSearchParams(location.search).get('proposal') === '1';
   const [draft, setDraft] = useState<PaperEditorDraft>(() => {
@@ -390,7 +393,7 @@ function AuthorPage({ materials }: { materials: Material[] }) {
         },
       });
       remember('paper-draft', null);
-      location.assign('/papers/' + encodeURIComponent(paper.id));
+      navigateInternalHref('/papers/' + encodeURIComponent(paper.id), onNavigate);
     } catch (error) {
       setError(
         error instanceof ApiError
@@ -412,7 +415,7 @@ function AuthorPage({ materials }: { materials: Material[] }) {
       <a className="back-link" href="/papers">
         ‹ 返回试卷
       </a>
-      <PageTitle title="新建试卷" meta="可写任意学科；保存后试卷即冻结，内容不再改动" />
+      <PageTitle title="新建试卷" meta="保存后会固定本次练习的题目与评分方式。" />
       <SealedPracticeAuthor />
       <form className="workbook-editor" onSubmit={submitSave}>
         <section className="workbook-editor-block">
@@ -639,7 +642,7 @@ function AuthorPage({ materials }: { materials: Material[] }) {
             className="primary-button"
             disabled={busy || !draft.title.trim() || draft.questions.length === 0}
           >
-            {busy ? '保存中…' : '保存并冻结试卷'}
+            {busy ? '保存中…' : '保存并打开试卷'}
           </button>
         </div>
       </form>
@@ -1530,8 +1533,8 @@ export function PaperDetail({ paperId, modelSettings, singleQuestionOnly = false
   );
 }
 
-export function Workbook({ id, materials, modelSettings }: WorkbookProps) {
+export function Workbook({ id, materials, modelSettings, onNavigate }: WorkbookProps) {
   if (id === undefined) return <ListPage />;
-  if (id === 'new') return <AuthorPage materials={materials} />;
+  if (id === 'new') return <AuthorPage materials={materials} onNavigate={onNavigate} />;
   return <PaperDetail paperId={id} modelSettings={modelSettings} />;
 }

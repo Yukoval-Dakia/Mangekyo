@@ -225,6 +225,12 @@ export type WorkbookV2Attempt = {
   questionAttachments?: ReviewAttachmentsMap;
   examTimeValue?: ExamTimeValueView;
   preSubmitRevised?: true;
+  questions?: readonly FocusedQuestion[];
+  formalAssessment?: {
+    state: string;
+    score?: { earned: number; maximum: number } | null;
+    reason?: string;
+  };
   dualBacktraceByQuestion?: Record<string, DualBacktraceResult>;
 };
 

@@ -79,7 +79,7 @@ function DataPurposeCard() {
       <div className="me-v2-card-head">
         <div>
           <h2 id="me-v2-purpose">交入材料的默认用途</h2>
-          <p className="me-v2-card-sub">用于此浏览器的新交入。你也可以在交入时直接更改。</p>
+          <p className="me-v2-card-sub">用于此浏览器的新交入。交入时可以为这一次另选用途。</p>
         </div>
       </div>
       <label className="me-v2-purpose-field">

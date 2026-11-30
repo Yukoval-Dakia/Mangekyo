@@ -262,7 +262,7 @@ export function TodayHeroCard({
           </div>
           <h2 className="m3e-display">告诉 Mangekyō 你在学什么</h2>
           <p className="tv2-why">
-            用几句话介绍你的阶段与目标，自动配好考试日程、知识图谱与第一批摸底练习；也可以先随手交入一份试卷或笔记。
+            写下近期目标，或者先交入一份试卷或笔记。
           </p>
           <div className="tv2-hero-actions">
             <button type="button" className="tv2-btn tv2-btn--primary" onClick={onOpenOnboarding}>

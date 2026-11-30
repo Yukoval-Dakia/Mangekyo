@@ -122,6 +122,7 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [revoking, setRevoking] = useState(false);
+  const [revokeError, setRevokeError] = useState<{ id: string; message: string }>();
   const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
@@ -182,8 +183,14 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
         '/workspace/access/records/' + encodeURIComponent(id) +
         '?offset=' + String(offset) + '&limit=6000',
       );
+      if (offset === 0) {
+        setPage(current => current && { ...current, items: current.items.map(item =>
+          item.id === id && result.rev >= item.rev ? { ...item, rev: result.rev, teaching: result.teaching, purposes: result.purposes } : item) });
+        setRevokeError(current => current?.id === id ? undefined : current);
+      }
       setDetails((current) => {
         const previous = current[id];
+        if (previous && previous.rev > result.rev) return current;
         return {
           ...current,
           [id]: previous && offset > 0
@@ -210,19 +217,24 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
   async function revoke(item: AccessItem) {
     if (revoking || loading || loadFailed) return;
     setRevoking(true);
-    setError('');
+    setRevokeError(undefined);
     setNotice('');
     try {
-      await api('/workspace/access/records/' + encodeURIComponent(item.id), {
+      const receipt = await api<{ id: string; rev: number; teaching: boolean }>('/workspace/access/records/' + encodeURIComponent(item.id), {
         method: 'PUT', body: { expectedRev: item.rev, enabled: false },
       });
+      if (receipt.id !== item.id || receipt.teaching !== false || !Number.isSafeInteger(receipt.rev)) {
+        throw new Error('无法核对授权回执。');
+      }
+      const narrow = <T extends AccessItem>(record: T): T => ({
+        ...record, rev: receipt.rev, teaching: false, purposes: record.purposes.filter(purpose => purpose !== 'teaching'),
+      });
+      setPage(current => current && { ...current, items: current.items.map(record => record.id === item.id ? narrow(record) : record) });
+      setDetails(current => current[item.id] ? { ...current, [item.id]: narrow(current[item.id]!) } : current);
       setNotice(`已撤回「${item.title}」的教学授权。`);
     } catch (failure) {
-      setError(failureMessage(failure, '暂时无法确认授权是否已撤回。'));
+      setRevokeError({ id: item.id, message: failureMessage(failure, '暂时无法确认授权是否已撤回。') });
     } finally {
-      setDetails({});
-      setLoading(true);
-      setVersion(current => current + 1);
       setRevoking(false);
     }
   }
@@ -236,6 +248,21 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
       <div className="access-records-head">
         <p className="field-help">撤回教学授权后，同伴后续无法再为教学读取该条记录。</p>
       </div>
+      {!loadFailed && providers.length > 0 && (
+        <details className="access-recipients">
+          <summary>
+            <strong>模型访问状态</strong>
+            <span>{authorized.length} / {providers.length} 个已授权</span>
+          </summary>
+          <ul>
+            {providers.map(provider => (
+              <li key={provider.id}><strong>{provider.label}</strong>
+                <span>{provider.authorized ? '已授权' : provider.authorizationStale ? '模型配置已变更' : '未授权'}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       <div className="access-controls">
         <label className="access-search">
           <Icon name="search" />
@@ -332,7 +359,7 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
                         <button
                           type="button"
                           className="text-button"
-                          disabled={detailBusy === item.id}
+                          disabled={revoking || detailBusy === item.id}
                           onClick={() => void loadDetail(item.id, detail.nextOffset!)}
                         >
                           {detailBusy === item.id ? '读取中…' : '继续读取全文'}
@@ -346,8 +373,15 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
                       )}
                     </p>
                   )}
-                  {item.eligible && item.teaching && (
-                    <button type="button" className="text-button danger" disabled={busy}
+                  {revokeError?.id === item.id && (
+                    <div className="access-revoke-error">
+                      <p className="error-text" role="alert">{revokeError.message}</p>
+                      <button type="button" className="text-button" disabled={detailBusy === item.id}
+                        onClick={() => void loadDetail(item.id, 0)}>核对这条授权</button>
+                    </div>
+                  )}
+                  {item.eligible && item.teaching && revokeError?.id !== item.id && (
+                    <button type="button" className="text-button danger" disabled={busy || detailBusy === item.id}
                       onClick={() => void revoke(item)}>撤回教学授权</button>
                   )}
                 </div>
@@ -377,18 +411,6 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
             下一页
           </button>
         </div>
-      )}
-      {!loadFailed && providers.length > 0 && (
-        <details className="access-recipients">
-          <summary>模型访问状态 · {authorized.length} 个已授权</summary>
-          <ul>
-            {providers.map(provider => (
-              <li key={provider.id}><strong>{provider.label}</strong>
-                <span>{provider.authorized ? '已授权' : provider.authorizationStale ? '模型配置已变更' : '未授权'}</span>
-              </li>
-            ))}
-          </ul>
-        </details>
       )}
     </section>
   );

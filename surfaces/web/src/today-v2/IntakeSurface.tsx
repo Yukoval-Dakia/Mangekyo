@@ -16,7 +16,7 @@ import {
 } from '../deletion-watermark';
 import { Icon } from '../icons';
 import type { IntakeMetadata } from '../intake';
-import { purposeChoices, purposePresets, readStoredPurpose, rememberPurpose, type IntakePurpose, type TemporaryIntakeReceipt } from '../intake-purpose';
+import { purposeChoices, purposePresets, readStoredPurpose, type IntakePurpose, type TemporaryIntakeReceipt } from '../intake-purpose';
 import { enqueue } from '../offline-queue';
 import { readFileAsDataUrl, safeParseJson } from '../shared/safe-values';
 import { materialPath, type Material, type Workspace } from '../workspace';
@@ -433,7 +433,6 @@ export function IntakeSurface({
   function updatePurpose(next: IntakePurpose) {
     if (next === purpose) return;
     setLocalPurpose(next);
-    rememberPurpose(next);
     onPurposeChange?.(next);
     setNotice('');
     setTemporaryText(null);

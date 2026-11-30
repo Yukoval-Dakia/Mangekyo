@@ -1503,3 +1503,9 @@ a.mk-cite-badge:hover {
   .side-rail, .app-top-bar, .app-drawer, .drawer-scrim, .mobile-nav, .mobile-fab, .skip-content { display: none !important; }
   .product-shell, .shell-body, .page-body { display: block !important; padding: 0 !important; margin: 0 !important; width: 100% !important; max-width: none !important; }
 }
+
+.top-actions .top-paper-capture { display: none; }
+
+@media (max-width: 760px) {
+  .top-actions .top-paper-capture { display: inline-flex; }
+}

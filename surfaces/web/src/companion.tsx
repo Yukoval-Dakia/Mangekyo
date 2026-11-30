@@ -6,15 +6,13 @@ import { builtinPackPath, findBuiltinPack } from './builtin-packs';
 import { chatRoute, taskLabels, type Route } from './model-route';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, remembered, remember, sessionPath, type Session, type Settings, type StudyAttachment } from './api';
-import { useConversation } from './conversation';
+import { teachCompanionMarker, useConversation, withPublicSearch } from './conversation';
 import { Icon, Mark } from './icons';
 import { RecoveryGuide } from './recovery';
 import { TeachingTurn } from './demo';
 import { AgentThinkingSteps } from './shell/AgentThinkingSteps';
 import { TurnArtifacts } from './presentation/TurnArtifact';
 import { chatPath, materialPath, PageTitle, ReadState, useResource, type ChatLink, type Material, type Resource } from './workspace';
-
-const teachCompanionMarker = '[活动：我来教同伴]\n';
 
 function LinkedChat({ id, chats, settings }: { settings: Settings | undefined; id: string; chats: Resource<ChatLink[]> }) {
   const record = useResource<Session>(sessionPath(id));
@@ -101,6 +99,7 @@ function ChatRoom({
   }
   const allowBackgroundUnderstanding = mode === 'companion';
   const [selectedTools, setSelectedTools] = useState<string[]>([]);
+  const [publicSearch, setPublicSearch] = useState('');
   const grants = (allSettings?.mcpServers ?? []).filter(server => server.enabled && server.allowedTools.length)
     .map(({id, url, allowedTools}) => ({id, url, allowedTools}));
   const permitted = grants.filter(server => selectedTools.includes(JSON.stringify(server)));
@@ -138,6 +137,9 @@ function ChatRoom({
   const value = teaching ? rawDraft.slice(teachCompanionMarker.length) : rawDraft;
   const maxLength = 4000 - (teaching ? teachCompanionMarker.length : 0);
   const editText = (text: string) => edit((teaching ? teachCompanionMarker : '') + text.slice(0, maxLength));
+  const searchQuery = allSettings?.allowSearch ? publicSearch.trim() : '';
+  const messageToSend = withPublicSearch(rawDraft, searchQuery);
+  const messageTooLong = messageToSend.length > 4000;
   const routeUnavailable = !route || (!!(source || shared) && !route.accountRevision);
   const sendBlocked = routeUnavailable || loadingRoute || (chat.accountConflict && !reviewingRoute);
   function edit(text: string) {
@@ -154,20 +156,22 @@ function ChatRoom({
       sendBlocked ||
       unavailable ||
       !value.trim() ||
+      messageTooLong ||
       chat.retryOperation ||
       chat.outdatedDraft ||
       chat.refreshingConflict
     )
       return;
-    if (sessionId) chat.send(permitted, route, selectedRecord, (allowBackgroundUnderstanding && !teaching) || undefined);
+    if (sessionId) chat.send(permitted, route, selectedRecord, (allowBackgroundUnderstanding && !teaching) || undefined, searchQuery);
     else if (excerptValid) {
       const attachment: StudyAttachment | undefined = source
         ? { id: source.id, title: source.title, text: excerpt, mode: prepare ? 'prepare' : 'ask' }
         : undefined;
-      chat.start(rawDraft.trim(), attachment, permitted, route, selectedRecord, (allowBackgroundUnderstanding && !teaching) || undefined);
+      chat.start(messageToSend, attachment, permitted, route, selectedRecord, (allowBackgroundUnderstanding && !teaching) || undefined);
     }
     setReviewingRoute(false);
     setSelectedTools([]);
+    setPublicSearch('');
   }
   const historyList = chats.data ?? [];
   return (
@@ -185,10 +189,15 @@ function ChatRoom({
           {source && !sessionId && <div className="source-focus">
             <h2>{prepare ? '从材料备课' : '带着材料提问'}</h2>
             <a href={materialPath(source.id)}>{source.title}</a>
-            <label className="field"><span>随本次对话发送的原文选段</span>
-              <textarea rows={4} maxLength={3000} value={excerpt} disabled={busy || !!chat.retryOperation} onChange={e => setExcerpt(e.target.value)} />
-            </label>
-            <p className="field-help">{excerptValid ? '点发送后，材料标题和这段文字会交给设置中的模型服务，并保存在这次对话里。你可以只留下需要的一段。需要联网核对时，在消息中另起一行写「公开检索：主题」。' : '请使用原文中连续的一段文字，最多 3000 字。'}</p>
+            <details open={!excerptValid || undefined}>
+              <summary>查看将发送的选段</summary>
+              <label className="field"><span>材料原文</span>
+                <textarea rows={4} maxLength={3000} value={excerpt} disabled={busy || !!chat.retryOperation} onChange={e => setExcerpt(e.target.value)} />
+              </label>
+              <p className="field-help">{excerptValid
+                ? '发送时会将材料标题和这一段交给下方显示的模型服务，并保存在这次对话。'
+                : '请保留一段连续的原文，最多 3000 字。'}</p>
+            </details>
           </div>}
           {mode === 'riding' && findBuiltinPack('riding', 'lesson') && (
             <a className="context-tag" href={builtinPackPath(findBuiltinPack('riding', 'lesson')!)}>
@@ -297,10 +306,21 @@ function ChatRoom({
                 return <label key={key} className="workbook-check">
                   <input type="checkbox" checked={selectedTools.includes(key)} onChange={e =>
                     setSelectedTools(current => e.target.checked ? [...current, key] : current.filter(item => item !== key))} />
-                  <span>{server.id} · {server.allowedTools.join('、')}<br/><small>{server.url}</small></span>
+                  <span>{allSettings?.mcpServers.find(connection => connection.id === server.id)?.label || '外部工具'}
+                    <br/><small>{server.allowedTools.join('、')}</small></span>
                 </label>;
               })}
             </fieldset>}
+            {allSettings?.allowSearch && <details className="companion-search-option">
+              <summary>{searchQuery ? '已添加公开搜索主题' : '搜索公开资料'}</summary>
+              <label className="field"><span>公开搜索主题（选填）</span>
+                <input value={publicSearch} maxLength={400} disabled={pending || !!chat.retryOperation}
+                  placeholder="例如：匀速运动的常见误解"
+                  onChange={event => setPublicSearch(event.target.value)} />
+              </label>
+              <p className="field-help">使用 Exa 检索时会发送此主题。请只写公开的知识问题。</p>
+            </details>}
+            {messageTooLong && <p role="alert">问题与搜索主题合计超出长度上限，请缩短后发送。</p>}
             <textarea
               ref={textarea}
               aria-label="给同伴的话"
@@ -341,6 +361,7 @@ function ChatRoom({
                   sendBlocked ||
                   (!sessionId && !excerptValid) ||
                   !value.trim() ||
+                  messageTooLong ||
                   pending ||
                   unavailable ||
                   !!chat.retryOperation ||

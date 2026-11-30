@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, requestId } from '../api';
 import { SensoryAnchorLab, type SensoryAnchorPrompt, type SensoryEvaluationOutcome } from '../sensory-anchor-lab';
 import {
@@ -155,12 +155,12 @@ const RECIPE_STARTER_TEMPLATES: readonly RecipeStarterTemplate[] = [
 const TEMPLATE_DEFAULT_LABELS = new Set(RECIPE_STARTER_TEMPLATES.map((t) => t.recipe.subjectLabel));
 
 const TABS: readonly { readonly id: DrillTab; readonly label: string }[] = [
-  { id: 'first_step', label: 'A2 只做第一步' },
-  { id: 'partial_relay', label: 'A3 半成品接力' },
-  { id: 'dual_source', label: 'A5 双源鉴证' },
-  { id: 'predict_verify', label: 'A6 先锁预测' },
-  { id: 'sensory_anchor', label: 'A7 2D 感官锚点' },
-  { id: 'blind_diff', label: 'A8 双稿盲审' },
+  { id: 'first_step', label: '只做第一步' },
+  { id: 'partial_relay', label: '接着解下去' },
+  { id: 'dual_source', label: '对照两份资料' },
+  { id: 'predict_verify', label: '先做预测' },
+  { id: 'sensory_anchor', label: '动手观察' },
+  { id: 'blind_diff', label: '比较两份解法' },
 ];
 
 const TRACK_LABELS: Record<CurriculumTrackKey, string> = {
@@ -233,6 +233,7 @@ export function MicroDrillWorkbench({
   const [loadedDay, setLoadedDay] = useState<string | null>(null);
   const [completedIds, setCompletedIds] = useState<readonly string[]>([]);
   const [loading, setLoading] = useState(false);
+  const [catalogRetry, retryCatalog] = useState(0);
   const [error, setError] = useState('');
   const localTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
   const activeDayKey = day ?? '';
@@ -271,15 +272,28 @@ export function MicroDrillWorkbench({
     return () => {
       alive = false;
     };
-  }, [activeDayKey, catalog, loadedDay, localTimeZone, open]);
+  }, [activeDayKey, catalog, loadedDay, localTimeZone, open, catalogRetry]);
+
+  const pendingEvaluations = useRef(new Map<string, string>());
+  const reviewedTasks = useRef(new Set<string>());
+  const [practiceRound, setPracticeRound] = useState(0);
+  const [microResult, setMicroResult] = useState<{ taskId: string; round: number }>();
 
   const evaluate = async <T,>(kind: DrillTab, taskId: string, payload: unknown): Promise<T> => {
+    const explore = completedIds.includes(taskId) || reviewedTasks.current.has(`${activeDayKey}:${taskId}`);
+    const mode = explore ? 'explore' : 'formal';
+    const key = JSON.stringify([activeDayKey, kind, taskId, mode, payload]);
+    const id = pendingEvaluations.current.get(key) ?? requestId();
+    pendingEvaluations.current.set(key, id);
     const result = await api<T & { readonly persisted?: boolean }>('/activities/micro-drill/evaluate', {
       method: 'POST',
-      body: { kind, taskId, payload, requestId: requestId(), timeZone: localTimeZone },
+      body: { kind, taskId, payload, mode, requestId: id, timeZone: localTimeZone },
     });
+    pendingEvaluations.current.delete(key);
+    reviewedTasks.current.add(`${activeDayKey}:${taskId}`);
+    setMicroResult({ taskId, round: practiceRound });
     if (result && typeof result === 'object' && result.persisted === true) {
-      setCompletedIds((prev) => (prev.includes(taskId) ? prev : [...prev, taskId]));
+      setCompletedIds(prev => prev.includes(taskId) ? prev : [...prev, taskId]);
     }
     return result;
   };
@@ -324,10 +338,10 @@ export function MicroDrillWorkbench({
   };
 
   return (
-    <section className="tv2-section" aria-label="非对称课程配方与多形态微练工作台">
+    <section className="tv2-section" aria-label="微动作练习曲">
       <div className="tv2-section-head">
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-          <h3>多形态微练工作台</h3>
+          <h3>微动作练习曲</h3>
           {totalTaskCount > 0 && (
             <span className={completedIds.length > 0 ? 'wbv2-bt-chip wbv2-bt-chip--ok' : 'wbv2-bt-chip'}>
               今日微练 {completedIds.length}/{totalTaskCount}
@@ -335,7 +349,7 @@ export function MicroDrillWorkbench({
           )}
         </div>
         <button type="button" className="wbv2-action" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-          {open ? '收起微练台' : '打开 6 形态微练'}
+          {open ? '收起微练' : '打开微练'}
         </button>
       </div>
 
@@ -624,7 +638,7 @@ export function MicroDrillWorkbench({
 
       {open && (
         <div>
-          <div role="tablist" aria-label="微练活动形态" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+          <div role="group" aria-label="微练活动" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
             {TABS.map((item) => {
               const ids = taskIdsOfTab(item.id);
               const doneCount = ids.filter((id) => completedSet.has(id)).length;
@@ -632,8 +646,7 @@ export function MicroDrillWorkbench({
                 <button
                   key={item.id}
                   type="button"
-                  role="tab"
-                  aria-selected={tab === item.id}
+                  aria-pressed={tab === item.id}
                   className={tab === item.id ? 'wbv2-bt-chip wbv2-bt-chip--amber' : doneCount > 0 ? 'wbv2-bt-chip wbv2-bt-chip--ok' : 'wbv2-bt-chip'}
                   onClick={() => {
                     setUserPickedTab(true);
@@ -674,40 +687,42 @@ export function MicroDrillWorkbench({
             </div>
           )}
 
-          {loading && <p className="tv2-muted">正在加载无剧透微练题面…</p>}
-          {error && <p role="alert">{error}</p>}
+          {loading && <p className="tv2-muted">正在准备微练…</p>}
+          {error && <p role="alert">{error}
+            <button type="button" className="text-button" onClick={() => retryCatalog(number => number + 1)}>重新加载</button>
+          </p>}
 
           {catalog && tab === 'first_step' && catalog.firstStep[activeIdx] && (
             <FirstStepHighlightCard
-              key={catalog.firstStep[activeIdx].taskId}
+              key={catalog.firstStep[activeIdx].taskId + ':' + practiceRound}
               spec={catalog.firstStep[activeIdx]}
               onSubmit={(payload) => evaluate<FirstStepEvaluationView>('first_step', catalog.firstStep[activeIdx]!.taskId, payload)}
             />
           )}
           {catalog && tab === 'partial_relay' && catalog.partialRelay[activeIdx] && (
             <PartialSolutionRelayCard
-              key={catalog.partialRelay[activeIdx].taskId}
+              key={catalog.partialRelay[activeIdx].taskId + ':' + practiceRound}
               spec={catalog.partialRelay[activeIdx]}
               onSubmit={(payload) => evaluate<PartialSolutionRelayOutcome>('partial_relay', catalog.partialRelay[activeIdx]!.taskId, payload)}
             />
           )}
           {catalog && tab === 'dual_source' && catalog.dualSource[activeIdx] && (
             <DualSourceCorroborationCard
-              key={catalog.dualSource[activeIdx].taskId}
+              key={catalog.dualSource[activeIdx].taskId + ':' + practiceRound}
               task={catalog.dualSource[activeIdx]}
               onSubmit={(payload) => evaluate<DualSourceEvaluationView>('dual_source', catalog.dualSource[activeIdx]!.taskId, payload)}
             />
           )}
           {catalog && tab === 'predict_verify' && catalog.predictVerify[activeIdx] && (
             <PredictAndVerifyCard
-              key={catalog.predictVerify[activeIdx].taskId}
+              key={catalog.predictVerify[activeIdx].taskId + ':' + practiceRound}
               spec={catalog.predictVerify[activeIdx]}
               onSubmit={(payload) => evaluate<PredictAndVerifyOutcomeView>('predict_verify', catalog.predictVerify[activeIdx]!.taskId, payload)}
             />
           )}
           {catalog && tab === 'sensory_anchor' && catalog.sensoryAnchor[activeIdx] && (
             <SensoryAnchorLab
-              key={catalog.sensoryAnchor[activeIdx].taskId}
+              key={catalog.sensoryAnchor[activeIdx].taskId + ':' + practiceRound}
               task={catalog.sensoryAnchor[activeIdx].task}
               prompt={catalog.sensoryAnchor[activeIdx].prompt}
               onSubmit={(submission, mode) =>
@@ -717,11 +732,17 @@ export function MicroDrillWorkbench({
           )}
           {catalog && tab === 'blind_diff' && catalog.blindDiff[activeIdx] && (
             <BlindDiffDuelCard
-              key={catalog.blindDiff[activeIdx].duelId}
+              key={catalog.blindDiff[activeIdx].duelId + ':' + practiceRound}
               duel={catalog.blindDiff[activeIdx]}
               onSubmit={(payload) => evaluate<BlindDiffEvaluationView>('blind_diff', catalog.blindDiff[activeIdx]!.duelId, payload)}
             />
           )}
+          {activeTaskId && microResult?.taskId === activeTaskId && microResult.round === practiceRound &&
+            <div className="wbv2-review-buttons">
+              {tabLength > 1 && <button type="button" className="tonal-button" onClick={() => cycleItem(1)}>下一道微练</button>}
+              <button type="button" className="text-button" onClick={() => setPracticeRound(round => round + 1)}>再练一次（自查）</button>
+            </div>
+          }
         </div>
       )}
     </section>

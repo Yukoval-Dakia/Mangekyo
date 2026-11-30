@@ -11,7 +11,7 @@ import { LearningMemory } from './study-tools';
 import { NotionSettings } from './notion-settings';
 import { MaterialOriginal } from './intake';
 import MathText from './math-text';
-import { builtinClassroomPath, builtinClassrooms, builtinPacks, builtinPackPath } from './builtin-packs';
+import { builtinPacks, builtinPackPath } from './builtin-packs';
 
 export type Material = { id: string; title: string; text: string };
 export type Workspace = { materials: Material[]; goal: string | null };
@@ -131,20 +131,13 @@ export function Materials({ library, capture }: { library: Resource<Workspace>; 
   const [search, setSearch] = useState('');
   const starterItems = builtinPacks.map(pack => ({
     title: pack.title,
-    detail: pack.detail,
+    detail: `内置内容 · ${pack.detail}`,
     kind: pack.kind === 'practice' ? '题库' : '教材',
     href: builtinPackPath(pack),
     icon: pack.kind === 'practice' ? 'practice' as const : 'book' as const,
   }));
   const items = [
-    ...starterItems,
-    ...builtinClassrooms.map(classroom => ({
-      title: classroom.title,
-      detail: classroom.description,
-      kind: '课堂',
-      href: builtinClassroomPath(classroom),
-      icon: 'chat' as const,
-    })),
+    ...(library.data && !library.data.materials.length && papers.data && !papers.data.length ? starterItems : []),
     ...(papers.data ?? []).map(p => ({ title:p.title, detail:'自编或从材料备课的练习', kind:'题库', href:'/papers/'+p.id, icon:'practice' as const })),
     ...(organizer.data?.notes ?? []).map(n => ({title:n.title, detail:'个人笔记 · 可编辑', kind:'笔记', href:'/notes?id='+n.id, icon:'book' as const})),
     ...(library.data?.materials ?? []).map((m) => ({

@@ -330,6 +330,9 @@ export function FocusedQuestionCard({
   assessEligible,
   assessing,
   onAssess,
+  assessmentDestination,
+  scratch = '',
+  onScratchChange,
   correction,
   correctionBusy,
   reviewActions,
@@ -364,6 +367,9 @@ export function FocusedQuestionCard({
   assessEligible?: boolean | undefined;
   assessing?: boolean | undefined;
   onAssess?: (() => void) | undefined;
+  assessmentDestination?: { model: string; baseUrl: string } | undefined;
+  scratch?: string;
+  onScratchChange?: (value: string) => void;
   correction?: { attemptRev: number; recorded: boolean } | undefined;
   correctionBusy?: boolean | undefined;
   reviewActions?: ReviewActionsProps | undefined;
@@ -430,7 +436,7 @@ export function FocusedQuestionCard({
   const appeal = reviewActions?.appeal;
   const currentResolution = appeal?.status === 'resolved' && !appeal.stale ? appeal.resolution : undefined;
   const verdict = verdictMeta(currentResolution) ?? rubricVerdict ?? (feedback ? formatVerdict(feedback.result) : null);
-  const rawShownAnswer = formatSubmittedAnswer(submittedAnswer ?? feedback?.answer, answer);
+  const rawShownAnswer = formatSubmittedAnswer(submittedAnswer === undefined ? feedback?.answer : submittedAnswer, submitted ? '' : answer);
   const shownAnswer =
     rawShownAnswer && isStructuredBank
       ? formatStructuredBankAnswer(rawShownAnswer, artifact) ?? rawShownAnswer
@@ -482,23 +488,6 @@ export function FocusedQuestionCard({
   );
   const [slotDrafts, setSlotDrafts] = useState<Record<string, string>>({});
   useEffect(() => { setSlotDrafts({}); }, [question.id]);
-
-  const scratchKey = `wbv2-scratch:${paperId}:${question.id}`;
-  const [scratch, setScratch] = useState(() => {
-    try { return localStorage.getItem(scratchKey) ?? ''; } catch { return ''; }
-  });
-  useEffect(() => {
-    try { setScratch(localStorage.getItem(scratchKey) ?? ''); } catch { setScratch(''); }
-  }, [scratchKey]);
-  function updateScratch(value: string) {
-    setScratch(value);
-    try {
-      if (value) localStorage.setItem(scratchKey, value);
-      else localStorage.removeItem(scratchKey);
-    } catch {
-      // localStorage 不可用时仅保留内存草稿。
-    }
-  }
 
   const sharedMaterialNode = hasSharedMaterials ? (
     <aside
@@ -759,13 +748,14 @@ export function FocusedQuestionCard({
                 value={scratch}
                 disabled={disabled}
                 placeholder="在这里推演、列式、记疑点…（仅保存在这台电脑上）"
-                onChange={(event) => updateScratch(event.currentTarget.value)}
+                aria-label="本题草稿"
+                onChange={(event) => onScratchChange?.(event.currentTarget.value)}
               />
               <div className="wbv2-scratch-foot">
                 <span className="wbv2-scratch-hint">
                   {scratch.trim() ? `${scratch.trim().length} 字 · 本机自动保存` : '本机自动保存'}
                 </span>
-                <button type="button" className="wbv2-scratch-clear" disabled={disabled || !scratch} onClick={() => updateScratch('')}>
+                <button type="button" className="wbv2-scratch-clear" disabled={disabled || !scratch} onClick={() => onScratchChange?.('')}>
                   清空草稿
                 </button>
               </div>
@@ -799,7 +789,7 @@ export function FocusedQuestionCard({
               )}
               {formattedExpected && (
                 <div className="wbv2-feedback-row">
-                  <span className="wbv2-feedback-label">参考答案</span>
+                  <span className="wbv2-feedback-label">{question.kind === 'rubric' ? '评分标准' : '参考答案'}</span>
                   <div className="wbv2-feedback-value">
                     <MathText text={formattedExpected} />
                   </div>
@@ -817,8 +807,8 @@ export function FocusedQuestionCard({
           )}
           {reviewAttachments && reviewAttachments.length > 0 && <ReviewAttachmentWall attachments={reviewAttachments} />}
           {assessment && !currentResolution && <RubricAssessmentCard assessment={assessment} />}
-          {assessEligible && onAssess && !currentResolution && (
-            <AssessTrigger assessing={assessing === true} onAssess={onAssess} />
+          {assessEligible && onAssess && assessmentDestination && !currentResolution && (
+            <AssessTrigger key={assessmentDestination.baseUrl + assessmentDestination.model} destination={assessmentDestination} assessing={assessing === true} onAssess={onAssess} />
           )}
           {correction && onCorrect && (
             <div className="wbv2-correction-row">

@@ -566,9 +566,9 @@ export function TodaySurface({
       {onboardingNudge === 'show' && (
         <div className="tv2-onboard" role="status">
           <span className="tv2-onboard-copy">
-            <strong>30 秒告诉 Mangekyō 你在学什么</strong>
+            <strong>告诉同伴你想学什么</strong>
             <span className="tv2-onboard-sep" aria-hidden="true">·</span>
-            <span>自动配好考试日程、知识图谱与摸底题库</span>
+            <span>可以从一个目标或一份手头的材料开始。</span>
           </span>
           <span className="tv2-onboard-actions">
             <button type="button" className="tv2-btn tv2-btn--primary tv2-btn--sm" onClick={onOpenOnboarding}>
@@ -584,7 +584,7 @@ export function TodaySurface({
                 setOnboardingNudge('hidden');
               }}
             >
-              先自己逛逛
+              跳过
             </button>
           </span>
         </div>

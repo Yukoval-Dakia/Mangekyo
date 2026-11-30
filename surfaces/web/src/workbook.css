@@ -52,6 +52,11 @@
   white-space: nowrap;
 }
 
+.workbook-card-meta strong,
+.workbook-card-meta small { display: block; }
+.workbook-card-meta strong { color: var(--primary); }
+
+
 .workbook-editor {
   display: grid;
   gap: 14px;

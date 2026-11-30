@@ -41,6 +41,10 @@ it.skipIf(!testDatabaseUrl)('persists three separate review actions through real
 
     const prompts: { question: string; answer: string; rubric: string; appeal: unknown }[] = [];
     const provider = createServer(async (req, res) => {
+      if (req.method === 'HEAD') {
+        res.writeHead(404).end();
+        return;
+      }
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));

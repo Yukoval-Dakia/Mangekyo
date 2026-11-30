@@ -1,8 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { deletedSubmission, requestId, submissionId, type Settings } from '../api.ts';
 import { forTask, selectedRoute } from '../model-route.ts';
 import type { Resource } from '../workspace.tsx';
 import { QuestionPresentation, useWorkbookPresentation } from '../workbook-presentation.tsx';
+import { useDraftWatermark } from '../draft-watermark.tsx';
+import { bindDeletionWatermark, observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark.ts';
+import { freezeSubmission, readFrozenSubmission } from '../workbook-submission.ts';
+import { handleInternalLinkClick } from '../shared/safe-navigation.ts';
+import { draftRaw, draftStorageKey, emptyItem, priorScratch, readDraft, retireDraft, sameGeneration, writeDraft, type ItemState, type SittingDraft } from './sitting-draft.ts';
 import { ApiError, assessRubric, isNotFound, loadPaper, loadPreSubmitPitfalls, loadReviewActions, markCorrected, submitAttempt } from './api.ts';
 import type {
   CompanionCitation,
@@ -29,23 +34,10 @@ import { authorIqdbQuestions, describeAuthoringError, describeAuthoringOrigin } 
 import { AuthoringFeedback } from '../AuthoringFeedback.tsx';
 import { QuestionFormatPicker, useQuestionFormat } from '../QuestionFormatPicker.tsx';
 
-type ItemState = {
-  answer: string;
-  confidence: Confidence | null;
-};
-
 type PreSubmitAnchorState = {
   readonly paperRev: number;
   readonly originalAnswer: string;
 };
-
-const emptyItem = (): ItemState => ({ answer: '', confidence: null });
-
-function seedItemsFor(detail: WorkbookV2Detail): Record<string, ItemState> {
-  const seeded: Record<string, ItemState> = {};
-  for (const question of detail.questions) seeded[question.id] = emptyItem();
-  return seeded;
-}
 
 export function WorkbookSurface({
   paperId,
@@ -55,6 +47,7 @@ export function WorkbookSurface({
   onCiteToCompanion,
   onNavigateQuestion,
   modelSettings,
+  printHref,
 }: {
   paperId: string;
   initialPaper?: WorkbookV2Detail | undefined;
@@ -63,11 +56,26 @@ export function WorkbookSurface({
   onCiteToCompanion?: ((citation: CompanionCitation) => void) | undefined;
   onNavigateQuestion?: ((href: string) => void) | undefined;
   modelSettings?: Resource<Settings> | undefined;
+  printHref?: string | undefined;
 }) {
   const [paper, setPaper] = useState<WorkbookV2Detail | null>(() => initialPaper ?? null);
   const [loadError, setLoadError] = useState('');
+  const [loadVersion, setLoadVersion] = useState(0);
   const [index, setIndex] = useState(0);
-  const [items, setItems] = useState<Record<string, ItemState>>(() => (initialPaper ? seedItemsFor(initialPaper) : {}));
+  const [sitting, setSitting] = useState<SittingDraft | null>(null);
+  const savedRaw = useRef<string | null>(null);
+  const [draftError, setDraftError] = useState('');
+  const [checkingDraft, setCheckingDraft] = useState(true);
+  const [attachmentWarning, setAttachmentWarning] = useState(false);
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
+  const watermark = useDraftWatermark();
+  const deletionGeneration = useSyncExternalStore(subscribeDeletionWatermark, observedDeletionWatermark);
+  const items = sitting?.items ?? {};
+  const submitLock = useRef(false);
+  const [confirmingBlanks, setConfirmingBlanks] = useState(false);
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
+  const blankConfirmation = useRef<HTMLDivElement>(null);
+  const justSubmitted = useRef(false);
   const [openedHints, setOpenedHints] = useState<Record<string, OpenedHintState>>({});
   const [savedTakeaways, setSavedTakeaways] = useState<Record<string, SavedTakeawayState | null>>({});
   const [busy, setBusy] = useState(false);
@@ -93,11 +101,9 @@ export function WorkbookSurface({
     setReviewLoad(previous => previous?.key === reviewKey && previous.data
       ? { key: reviewKey, data: update(previous.data) } : previous);
   };
-  const requestRef = useRef(submissionId());
-  const [flaggedItems, setFlaggedItems] = useState<Set<string>>(() => new Set());
+  const flaggedItems = new Set(sitting?.flaggedIds ?? []);
   const [pitfalls, setPitfalls] = useState<readonly PreSubmitPitfall[]>([]);
   const [preSubmitCardOpen, setPreSubmitCardOpen] = useState(false);
-  const [preSubmitAcknowledged, setPreSubmitAcknowledged] = useState(false);
   const [preSubmitAnchors, setPreSubmitAnchors] = useState<Record<string, PreSubmitAnchorState>>({});
   const [focusItemId, setFocusItemId] = useState<string | null>(null);
   const attachments = usePaperAttachments(paperId);
@@ -116,7 +122,11 @@ export function WorkbookSurface({
   activePaperIdRef.current = paperId;
   const refreshAbortRef = useRef<AbortController | null>(null);
 
-  const questions = paper?.questions ?? [];
+  const allQuestions = !submittedAttempt ? paper?.questions ?? [] : submittedAttempt.questions ??
+    (typeof submittedAttempt.paperRev === 'number' && submittedAttempt.paperRev === paper?.revision ? paper.questions : []);
+  const questions = !submittedAttempt && sitting?.focusIds.length
+    ? allQuestions.filter(question => sitting.focusIds.includes(question.id))
+    : allQuestions;
   const total = questions.length;
   const current = questions[index];
   const feedbackByQuestion = useMemo(() => {
@@ -178,11 +188,14 @@ export function WorkbookSurface({
     setOpenedHints({});
     setSavedTakeaways({});
     setSubmittedAttempt(null);
-    setFlaggedItems(new Set());
-    requestRef.current = submissionId();
+    setSitting(null);
+    setCheckingDraft(true);
+    setAttachmentWarning(false);
+    setConfirmingDiscard(false);
+    setDraftError('');
+    setConfirmingBlanks(false);
     setPitfalls([]);
     setPreSubmitCardOpen(false);
-    setPreSubmitAcknowledged(false);
     setPreSubmitAnchors({});
     setFocusItemId(null);
     setBacktraceOpen(false);
@@ -195,11 +208,9 @@ export function WorkbookSurface({
 
     if (initialPaper && initialPaper.id === paperId) {
       setPaper(initialPaper);
-      setItems(seedItemsFor(initialPaper));
-      setSubmittedAttempt(initialPaper.attempts?.[0] ?? null);
+
     } else {
       setPaper(null);
-      setItems({});
     }
 
     const controller = new AbortController();
@@ -217,8 +228,7 @@ export function WorkbookSurface({
           if (controller.signal.aborted || activePaperIdRef.current !== paperId) return;
           if (loaded.id && loaded.id !== paperId) return;
           setPaper(loaded);
-          setItems(seedItemsFor(loaded));
-          setSubmittedAttempt(loaded.attempts?.[0] ?? null);
+
         })
         .catch((caught: unknown) => {
           if (!controller.signal.aborted && activePaperIdRef.current === paperId) {
@@ -230,11 +240,126 @@ export function WorkbookSurface({
       controller.abort();
       refreshAbortRef.current?.abort();
     };
-  }, [paperId, initialPaper, attachments.resetAll]);
+  }, [paperId, initialPaper, attachments.resetAll, loadVersion]);
+
+  useEffect(() => {
+    if (!paper || !checkingDraft || !watermark.ready) return;
+    const loaded = paper;
+    let active = true;
+    const raw = draftRaw(paperId);
+    const stored = readDraft(raw, loaded);
+    const requestedId = new URLSearchParams(location.search).get('attempt');
+    const received = paper.attempts?.find(attempt => attempt.requestId === stored?.requestId);
+    const selected = paper.attempts?.find(attempt => attempt.id === requestedId);
+    const unchanged = () => active && draftRaw(paperId) === raw;
+
+    async function restore() {
+      let recoverable = stored && !received ? stored : null;
+      let expected = raw;
+      try {
+        if (recoverable?.frozen) {
+          const id = recoverable.requestId;
+          const current = () => unchanged() && sameGeneration(id);
+          const body = await readFrozenSubmission(paperId, id, current);
+          if (!active) return;
+          if (!current()) throw new Error('草稿或删除状态已变化。');
+          if (body && (body.requestId !== id || body.deletionWatermark !== deletionGeneration))
+            throw new Error('无法核对原交卷请求。');
+          if (!body) {
+            // No request can leave the browser before the immutable body is present.
+            recoverable = { ...recoverable, frozen: false };
+            expected = writeDraft(paperId, raw, recoverable);
+          }
+        } else if (raw && (!stored || received)) {
+          retireDraft(paperId, raw, stored?.requestId);
+          expected = draftRaw(paperId);
+          if (!stored) setDraftError('原草稿已失效。请核对当前试卷后重新作答。');
+        }
+        savedRaw.current = expected;
+      } catch (failure) {
+        if (!active) return;
+        setLoadError(failure instanceof Error ? failure.message : '无法恢复原草稿。');
+        return;
+      }
+      if (recoverable) {
+        setSitting(recoverable);
+        setAttachmentWarning(recoverable.hadAttachments === true && !recoverable.frozen);
+        const { focusIds, currentId } = recoverable;
+        const focused = focusIds.length ? loaded.questions.filter(question => focusIds.includes(question.id)) : loaded.questions;
+        setIndex(Math.max(0, focused.findIndex(question => question.id === currentId)));
+      }
+      setSubmittedAttempt(selected ?? received ?? (!recoverable ? loaded.attempts?.[0] : undefined) ?? null);
+      setCheckingDraft(false);
+    }
+    void restore();
+    return () => { active = false; };
+  }, [paper, paperId, checkingDraft, watermark.ready, deletionGeneration]);
+
+  useEffect(() => {
+    if (!sitting || sameGeneration(sitting.requestId)) return;
+    if (savedRaw.current) retireDraft(paperId, savedRaw.current, sitting.requestId);
+    savedRaw.current = draftRaw(paperId);
+    setSitting(null);
+    setAttachmentWarning(false);
+    setConfirmingDiscard(false);
+    setIndex(0);
+    setPreSubmitAnchors({});
+    setConfirmingBlanks(false);
+    setPreSubmitCardOpen(false);
+    attachments.resetAll();
+    setDraftError('删除状态已变化，原草稿已清除。');
+  }, [deletionGeneration, paperId, sitting, attachments.resetAll]);
+
+  useEffect(() => {
+    function changed(event: StorageEvent) {
+      if (event.key === draftStorageKey(paperId) && event.newValue !== savedRaw.current) {
+        setDraftError('另一窗口已更新草稿。请重新打开试卷继续。');
+      }
+    }
+    window.addEventListener('storage', changed);
+    return () => window.removeEventListener('storage', changed);
+  }, [paperId]);
+
+  const saveSitting = useCallback((next: SittingDraft) => {
+    try {
+      savedRaw.current = writeDraft(paperId, savedRaw.current, next);
+      setSitting(next);
+      setDraftError('');
+      return true;
+    } catch (failure) {
+      setDraftError(failure instanceof Error ? failure.message : '暂时无法保存本机草稿。');
+      return false;
+    }
+  }, [paperId]);
+
+  const newSitting = useCallback((focusIds: string[] = []): SittingDraft | null => {
+    if (!watermark.ready || !paper) return null;
+    try {
+      return { requestId: submissionId(), revision: paper.revision ?? null, items: {}, focusIds,
+        flaggedIds: [], currentId: null, frozen: false };
+    } catch {
+      setDraftError('暂时无法在此浏览器建立新草稿。');
+      return null;
+    }
+  }, [paper, watermark.ready]);
+
+  const hasAttachments = Object.values(attachments.itemsByQuestion).some(entries => entries.length > 0);
+  useEffect(() => {
+    if (checkingDraft || submittedAttempt || sitting?.frozen || submitLock.current || attachmentWarning) return;
+    if (hasAttachments === Boolean(sitting?.hadAttachments)) return;
+    const current = sitting ?? newSitting();
+    if (current) saveSitting({ ...current, hadAttachments: hasAttachments });
+  }, [checkingDraft, hasAttachments, sitting, submittedAttempt, attachmentWarning, newSitting, saveSitting]);
 
   const patchItem = useCallback((itemId: string, patch: Partial<ItemState>) => {
-    setItems((previous) => ({ ...previous, [itemId]: { ...(previous[itemId] ?? emptyItem()), ...patch } }));
-  }, []);
+    const currentSitting = sitting ?? newSitting();
+    if (!currentSitting || currentSitting.frozen || submitLock.current) return;
+    const previous = currentSitting.items[itemId] ?? emptyItem();
+    const imported = !paper?.attempts?.length && previous.scratch === undefined ? priorScratch(paperId, itemId) : '';
+    saveSitting({ ...currentSitting, currentId: itemId,
+      items: { ...currentSitting.items, [itemId]: { ...previous, ...(imported && { scratch: imported }), ...patch } } });
+
+  }, [sitting, newSitting, saveSitting, paper, paperId]);
 
   const handleOpenedHintChange = useCallback((itemId: string, next: OpenedHintState) => {
     setOpenedHints((previous) => ({ ...previous, [itemId]: next }));
@@ -258,33 +383,33 @@ export function WorkbookSurface({
     [questions, items, attachments.summariesByQuestion],
   );
 
-  const toggleFlag = useCallback((itemId: string) => {
-    setFlaggedItems((previous) => {
-      const next = new Set(previous);
-      if (next.has(itemId)) next.delete(itemId);
-      else next.add(itemId);
-      return next;
-    });
-  }, []);
+  const toggleFlag = (itemId: string) => {
+    const currentSitting = sitting ?? newSitting();
+    if (!currentSitting || currentSitting.frozen || submitLock.current) return;
+    const flaggedIds = currentSitting.flaggedIds.includes(itemId)
+      ? currentSitting.flaggedIds.filter(id => id !== itemId)
+      : [...currentSitting.flaggedIds, itemId];
+    saveSitting({ ...currentSitting, flaggedIds, currentId: itemId });
+  };
 
-  const go = useCallback(
-    (next: number) => {
-      if (next >= 0 && next < total) setIndex(next);
-    },
-    [total],
-  );
+  const go = useCallback((next: number, focus = false) => {
+    const target = questions[next];
+    if (!target) return;
+    setIndex(next);
+    setFocusItemId(focus ? target.id : null);
+    if (!submittedAttempt && sitting && !sitting.frozen && !submitLock.current) {
+      saveSitting({ ...sitting, currentId: target.id });
+    }
+  }, [questions, submittedAttempt, sitting, saveSitting]);
 
   const submit = useCallback(async () => {
-    if (!paper || attachments.lock.locked || busy || submittedAttempt) return;
-    const hasAnyInput = questions.some(
-      (question) =>
-        (items[question.id]?.answer ?? '').trim() !== '' ||
-        (attachments.summariesByQuestion[question.id]?.done ?? 0) > 0,
-    );
-    if (!hasAnyInput) {
-      setError('请至少作答或上传一题过程图再交卷。');
-      return;
-    }
+    if (!paper || !watermark.ready || attachments.lock.locked || submitLock.current || submittedAttempt || attachmentWarning) return;
+    if (!sitting?.frozen && !answered.size) return;
+    const active = sitting ?? newSitting();
+    if (!active || draftRaw(paperId) !== savedRaw.current || !sameGeneration(active.requestId)) return;
+    if (!active.frozen && !saveSitting({ ...active, frozen: true })) return;
+    const frozenRaw = savedRaw.current;
+    submitLock.current = true;
     setBusy(true);
     setError('');
     try {
@@ -303,7 +428,7 @@ export function WorkbookSurface({
       }
       const isSealed = paper.sealedPractice === true;
       const body = {
-        requestId: requestRef.current,
+        requestId: active.requestId,
         answers,
         ...(Object.keys(confidence).length ? { confidence } : {}),
         ...(Object.keys(questionAttachments).length ? { questionAttachments } : {}),
@@ -313,51 +438,118 @@ export function WorkbookSurface({
       const preSubmitRevisions = isSealed || paperRev === undefined ? [] : Object.entries(preSubmitAnchors)
         .filter(([itemId, anchor]) => paperRev === anchor.paperRev && (items[itemId]?.answer ?? '').trim() !== anchor.originalAnswer)
         .map(([itemId, anchor]): PreSubmitRevisionPayload => ({
-          draftRequestId: requestRef.current,
+          draftRequestId: active.requestId,
           paperRev,
           itemId,
           originalAnswer: anchor.originalAnswer,
         }));
       const requestBody = !isSealed && preSubmitRevisions.length ? { ...body, preSubmitRevisions } : body;
-      const next = await submitAttempt(paperId, requestBody);
-      const received = next?.attempts?.find((attempt) => attempt.requestId === requestRef.current);
-      if (!received) throw new Error('未收到与原提交相符的交卷回执，可重试原提交。');
+      const currentSitting = () => activePaperIdRef.current === paperId &&
+        draftRaw(paperId) === frozenRaw && sameGeneration(active.requestId);
+      const immutable = active.frozen
+        ? await readFrozenSubmission(paperId, active.requestId, currentSitting)
+        : await freezeSubmission(paperId, active.requestId, currentSitting, () => ({
+          ...requestBody, deletionWatermark: bindDeletionWatermark(active.requestId),
+        }));
+      if (!immutable || !currentSitting()) throw new Error('无法核对原交卷请求，请重新打开试卷。');
+      const next = await submitAttempt(paperId, immutable);
+      const received = next?.attempts?.find(attempt => attempt.requestId === active.requestId);
+      if (!received || next.id !== paperId || (immutable.paperRev !== undefined && received.paperRev !== immutable.paperRev)) {
+        throw new Error('尚未收到本次交卷回执，可重试原提交。');
+      }
+      if (frozenRaw) retireDraft(paperId, frozenRaw, active.requestId);
+      if (activePaperIdRef.current !== paperId || !sameGeneration(active.requestId)) return;
+      savedRaw.current = draftRaw(paperId);
+      justSubmitted.current = true;
+      setSitting(null);
       setSubmittedAttempt(received);
       setPaper(next);
-      requestRef.current = submissionId();
+      setIndex(0);
       setPreSubmitAnchors({});
       setPreSubmitCardOpen(false);
-      setPreSubmitAcknowledged(false);
+      setConfirmingBlanks(false);
+      attachments.resetAll();
     } catch (caught: unknown) {
       if (isNotFound(caught)) {
-        setError('当前后端暂不支持交卷接口，请稍后再试。');
+        setError('当前试卷无法接收作答，请重新打开试卷。');
       } else if (deletedSubmission(caught)) {
-        requestRef.current = submissionId();
+        if (frozenRaw) retireDraft(paperId, frozenRaw, active.requestId);
+        savedRaw.current = draftRaw(paperId);
+        setSitting(null);
         setPreSubmitAnchors({});
-        setPreSubmitAcknowledged(false);
-        setError('删除状态已变化，旧作答标识已更新，请核对后重新交卷。');
+        attachments.resetAll();
+        setError('删除状态已变化，原草稿已清除。');
       } else {
         setError(caught instanceof Error ? caught.message : '交卷失败，请重试。');
+
       }
     } finally {
+      submitLock.current = false;
       setBusy(false);
     }
-  }, [paper, attachments.lock.locked, attachments.summariesByQuestion, attachments.itemsByQuestion, busy, submittedAttempt, questions, items, paperId, preSubmitAnchors]);
+  }, [paper, watermark.ready, attachments, submittedAttempt, attachmentWarning, sitting, newSitting, saveSitting, questions, items, paperId, preSubmitAnchors, answered.size]);
 
-  const beginSubmit = useCallback(() => {
-    if (pitfalls.length > 0 && !preSubmitAcknowledged) {
-      setPreSubmitCardOpen(true);
+  function beginSubmit() {
+    if (sitting?.frozen) { void submit(); return; }
+    if (!answered.size || busy || confirmingBlanks) return;
+    if (answered.size < total) setConfirmingBlanks(true);
+    else continueSubmit();
+  }
+
+  function continueSubmit() {
+    setConfirmingBlanks(false);
+    if (pitfalls.length > 0 && !paper?.sealedPractice) setPreSubmitCardOpen(true);
+    else void submit();
+  }
+
+  function startRedo(focusIds: string[]) {
+    const next = newSitting(focusIds);
+    if (!next || !saveSitting(next)) return;
+    setIndex(0);
+    setError('');
+    setActionError('');
+    setAttachmentWarning(false);
+    setSubmittedAttempt(null);
+    setOpenedHints({});
+    setSavedTakeaways({});
+    setPreSubmitAnchors({});
+    attachments.resetAll();
+    const url = new URL(location.href);
+    url.searchParams.delete('attempt');
+    history.replaceState(history.state, '', url);
+    reviewHeading.current?.scrollIntoView({ block: 'start' });
+  }
+
+  function selectAttempt(attempt: WorkbookV2Attempt) {
+    setIndex(0);
+    setActionError('');
+    setConfirmingDiscard(false);
+    setSubmittedAttempt(attempt);
+    const url = new URL(location.href);
+    url.searchParams.set('attempt', attempt.id);
+    history.replaceState(history.state, '', url);
+    reviewHeading.current?.focus();
+  }
+
+  function discardSitting() {
+    if (!sitting || sitting.frozen || !savedRaw.current) return;
+    if (draftRaw(paperId) !== savedRaw.current) {
+      setDraftError('另一窗口已更新草稿。请重新打开试卷继续。');
       return;
     }
-    void submit();
-  }, [pitfalls, preSubmitAcknowledged, submit]);
-
-  const closePreSubmitCard = useCallback(() => setPreSubmitCardOpen(false), []);
-
-  const confirmPreSubmit = useCallback(() => {
-    setPreSubmitAcknowledged(true);
-    setPreSubmitCardOpen(false);
-  }, []);
+    retireDraft(paperId, savedRaw.current, sitting.requestId);
+    savedRaw.current = draftRaw(paperId);
+    setSitting(null);
+    setAttachmentWarning(false);
+    setConfirmingDiscard(false);
+    setOpenedHints({});
+    setPreSubmitAnchors({});
+    setError('');
+    attachments.resetAll();
+    const latest = paper?.attempts?.[0];
+    if (latest) selectAttempt(latest);
+    else setIndex(0);
+  }
 
   const jumpToQuestion = useCallback((itemId: string) => {
     const nextIndex = questions.findIndex((question) => question.id === itemId);
@@ -479,7 +671,7 @@ export function WorkbookSurface({
         hasPaper: Boolean(paperHref),
         ...(prompt ? { prompt } : {}),
       });
-      window.location.assign(href);
+      // The result remains visible until the learner opens the new activity.
     } catch (failure) {
       setVariantError(describeAuthoringError(failure));
     } finally {
@@ -488,43 +680,26 @@ export function WorkbookSurface({
   }, [current, submittedAttempt, variantBusy, variantFormat]);
 
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (backtraceOpen || preSubmitCardOpen) return;
-      const target = event.target as HTMLElement | null;
-      const tag = target?.tagName;
-      const typing = tag === 'TEXTAREA' || tag === 'INPUT' || Boolean(target?.isContentEditable);
-      if (event.key === 'ArrowLeft' && !typing) {
-        event.preventDefault();
-        go(index - 1);
-      }
-      if (event.key === 'ArrowRight' && !typing) {
-        event.preventDefault();
-        go(index + 1);
-      }
-      if (!typing && /^[1-9]$/.test(event.key)) {
-        const targetIndex = Number(event.key) - 1;
-        if (targetIndex < total) go(targetIndex);
-      }
-      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !attachments.lock.locked && !submittedAttempt) {
-        event.preventDefault();
-        beginSubmit();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [index, total, attachments.lock.locked, submittedAttempt, backtraceOpen, preSubmitCardOpen, go, beginSubmit]);
+    if (!confirmingBlanks) return;
+    blankConfirmation.current?.focus();
+    blankConfirmation.current?.scrollIntoView({ block: 'center' });
+  }, [confirmingBlanks]);
 
   useEffect(() => {
-    if (preSubmitAcknowledged && !preSubmitCardOpen && !busy && !submittedAttempt) void submit();
-  }, [preSubmitAcknowledged, preSubmitCardOpen, busy, submittedAttempt, submit]);
+    if (!submittedAttempt || !justSubmitted.current) return;
+    justSubmitted.current = false;
+    reviewHeading.current?.focus();
+    reviewHeading.current?.scrollIntoView({ block: 'start' });
+  }, [submittedAttempt]);
 
   useEffect(() => {
     if (!focusItemId) return;
     const element = document.querySelector<HTMLElement>(`[data-wbv2-question-id="${CSS.escape(focusItemId)}"]`);
-    element?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    element?.focus({ preventScroll: true });
+    if (!element) return;
+    element.scrollIntoView({ block: 'start' });
+    element.focus({ preventScroll: true });
     setFocusItemId(null);
-  }, [focusItemId]);
+  }, [focusItemId, questionPresentation.allowed, historicalPresentation.allowed]);
 
   useEffect(() => {
     setVariantError(null);
@@ -535,11 +710,13 @@ export function WorkbookSurface({
   }, [paperId, current?.id]);
 
   if (loadError) {
-    return <div className="wbv2"><p className="wbv2-error">{loadError}</p></div>;
+    return <div className="wbv2"><p className="wbv2-error" role="alert">{loadError}</p><button type="button" className="tonal-button" onClick={() => setLoadVersion(value => value + 1)}>重新打开试卷</button></div>;
   }
   if (!paper) {
     return <div className="wbv2"><p className="wbv2-attach-note info">正在打开试卷…</p></div>;
   }
+
+  if (checkingDraft) return <div className="wbv2">{watermark.notice ?? <p role="status">正在恢复答题进度…</p>}</div>;
 
   const currentItem = current ? (items[current.id] ?? emptyItem()) : emptyItem();
   const reviewAttachments = current && submittedAttempt ? submittedAttempt.questionAttachments?.[current.id] : undefined;
@@ -600,18 +777,93 @@ export function WorkbookSurface({
       ? { kind: 'attempt' as const, id: submittedAttempt.id, rev: submittedAttempt.rev }
       : undefined;
 
+  const retryIds = paper.questions.filter(question => {
+    const appeal = review && Object.hasOwn(review.appeals, question.id) ? review.appeals[question.id] : undefined;
+    const verdict = appeal?.status === 'resolved' && !appeal.stale ? appeal.resolution.verdict
+      : assessmentByQuestion.get(question.id)?.verdict ?? feedbackByQuestion.get(question.id)?.result;
+    return verdict === 'incorrect' || verdict === 'partial';
+  }).map(question => question.id);
+  const submissionBlocked = !watermark.ready || attachments.lock.locked || busy || attachmentWarning || (!sitting?.frozen && !answered.size);
+  const viewedAttempt = submittedAttempt?.id ?? '';
+
   return (
     <div className="wbv2">
-      {paper.title && (
-        <header className="wbv2-paper-head">
-          <h2 className="wbv2-paper-title">{paper.title}</h2>
-          <span className="wbv2-progress">
-            {submittedAttempt ? `复盘模式 · 共 ${total} 题` : `${answered.size}/${total} 已作答`}
-          </span>
-          {submittedAttempt?.preSubmitRevised === true && (
-            <span className="wbv2-pre-submit-badge">交卷前自检已修改</span>
+      <header className="wbv2-paper-head">
+        <div>
+          <h1 className="wbv2-paper-title" ref={reviewHeading} tabIndex={-1}>{paper.title || '试卷'}</h1>
+          <p className="wbv2-progress">
+            {submittedAttempt ? `作答回顾 · ${total} 题`
+              : `${sitting?.focusIds.length ? '错题重做 · ' : ''}已答 ${answered.size} / ${total} 题`}
+            {submittedAttempt?.preSubmitRevised === true && ' · 交卷前已自检'}
+          </p>
+        </div>
+        <div className="wbv2-review-buttons">
+          {!submittedAttempt && paper.attempts?.[0] && (
+            <button type="button" className="text-button" disabled={busy || confirmingBlanks || preSubmitCardOpen}
+              onClick={() => { if (paper.attempts?.[0]) selectAttempt(paper.attempts[0]); }}>查看上次作答</button>
           )}
-        </header>
+          {printHref && <a className="text-button" href={printHref}>打印试卷</a>}
+        </div>
+      </header>
+      {draftError && <div className="wbv2-error" role="status">
+        {draftError}
+        <button type="button" className="wbv2-jump" onClick={() => setLoadVersion(value => value + 1)}>重新打开</button>
+      </div>}
+      {submittedAttempt && (
+        <section className="wbv2-review-summary" aria-label="本次作答">
+          <div>
+            <h2>已交卷</h2>
+            {submittedAttempt.formalAssessment?.score ? (
+              <p>整卷得分 {submittedAttempt.formalAssessment.score.earned} / {submittedAttempt.formalAssessment.score.maximum}</p>
+            ) : submittedAttempt.total !== undefined && submittedAttempt.total > 0 &&
+              typeof submittedAttempt.correctCount === 'number' ? (
+              <p>自动核对答对 {submittedAttempt.correctCount} / {submittedAttempt.total}（原卷）</p>
+            ) : <p>在下方逐题查看批改与参考答案。</p>}
+            {submittedAttempt.formalAssessment?.state === 'queued' && (
+              <button type="button" className="text-button" onClick={() =>
+                void refreshPaper().catch(() => setActionError('暂时无法刷新批改进度。'))}>刷新批改进度</button>
+            )}
+            {submittedAttempt.formalAssessment?.reason && <p role="status">{submittedAttempt.formalAssessment.reason}</p>}
+          </div>
+          <div className="wbv2-review-controls">
+            {(paper.attempts?.length ?? 0) > 1 && (
+              <label className="field">
+                <span id="wbv2-history-label">作答历史</span>
+                <select aria-labelledby="wbv2-history-label" value={viewedAttempt} disabled={Boolean(assessingItem || correctingItem)}
+                  onChange={event => {
+                    const next = paper.attempts?.find(attempt => attempt.id === event.target.value);
+                    if (next) selectAttempt(next);
+                  }}>
+                  {paper.attempts?.map((attempt, position, list) => (
+                    <option key={attempt.id} value={attempt.id}>
+                      第 {list.length - position} 次 · {new Date(attempt.submittedAt).toLocaleString('zh-CN')}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <div className="wbv2-review-buttons">
+              {sitting ? <><button type="button" className="tonal-button" onClick={() => {
+                setConfirmingDiscard(false);
+                setSubmittedAttempt(null);
+                const next = (sitting.focusIds.length ? paper.questions.filter(question => sitting.focusIds.includes(question.id)) : paper.questions)
+                  .findIndex(question => question.id === sitting.currentId);
+                setIndex(Math.max(0, next));
+                const url = new URL(location.href);
+                url.searchParams.delete('attempt');
+                history.replaceState(history.state, '', url);
+              }}>继续草稿</button>
+                {!sitting.frozen && <button type="button" className="text-button" onClick={() => setConfirmingDiscard(true)}>放弃草稿</button>}
+              </> : <>
+                {retryIds.length > 0 && <button type="button" className="tonal-button"
+                  disabled={!watermark.ready || Boolean(assessingItem || correctingItem)}
+                  onClick={() => startRedo(retryIds)}>重做错题（{retryIds.length}）</button>}
+                <button type="button" className="text-button" disabled={!watermark.ready || Boolean(assessingItem || correctingItem)}
+                  onClick={() => startRedo([])}>整卷重做</button>
+              </>}
+            </div>
+          </div>
+        </section>
       )}
       {submittedAttempt && (
         <ExamTimeValueBar
@@ -620,21 +872,34 @@ export function WorkbookSurface({
           onJump={jumpToQuestion}
         />
       )}
+      {confirmingDiscard && <div className="wbv2-confirm" role="group" aria-label="确认放弃草稿">
+        <p>放弃后，本次未交卷的内容将被清除。</p>
+        <div className="wbv2-confirm-actions">
+          <button type="button" className="text-button danger" onClick={discardSitting}>确认放弃</button>
+          <button type="button" className="text-button" onClick={() => setConfirmingDiscard(false)}>保留草稿</button>
+        </div>
+      </div>}
+      {attachmentWarning && !submittedAttempt && <div className="wbv2-confirm" role="status">
+        <p>这次作答曾添加手写图。刷新后需要重新选择图片。</p>
+        <button type="button" className="text-button" onClick={() => setAttachmentWarning(false)}>已核对，继续作答</button>
+      </div>}
+      {total === 0 && submittedAttempt && <p className="wbv2-confirm-text" role="status">这次作答的原卷题面暂时无法打开。</p>}
       <div className="wbv2-topbar">
         <button type="button" className="wbv2-arrow" aria-label="上一题" disabled={index === 0} onClick={() => go(index - 1)}>
           ‹
         </button>
-        <div className="wbv2-nav" role="tablist" aria-label="题目切换">
+        <div className="wbv2-nav" role="group" aria-label="题目切换">
           {questions.map((question, order) => {
             const summary = attachments.summariesByQuestion[question.id];
             const questionFeedback = feedbackByQuestion.get(question.id);
             const questionAssessment = assessmentByQuestion.get(question.id);
             const isCorrected = correctedItemIds.has(question.id);
             const navVerdict = questionAssessment?.verdict ?? questionFeedback?.result;
-            const flagged = flaggedItems.has(question.id);
+            const flagged = !submittedAttempt && flaggedItems.has(question.id);
+            const isAnswered = !submittedAttempt && answered.has(question.id);
             const classes = [
               'wbv2-num',
-              answered.has(question.id) ? 'is-answered' : '',
+              isAnswered ? 'is-answered' : '',
               flagged ? 'is-flagged' : '',
               summary?.failed ? 'is-upload-error' : summary?.uploading ? 'is-uploading' : '',
               isCorrected
@@ -653,12 +918,13 @@ export function WorkbookSurface({
               <button
                 key={question.id}
                 type="button"
-                role="tab"
-                aria-selected={order === index}
                 aria-current={order === index ? 'step' : undefined}
                 className={classes}
                 onClick={() => go(order)}
-                title={flagged ? `第 ${order + 1} 题 · 已标记存疑` : `第 ${order + 1} 题`}
+                aria-label={[`第 ${order + 1} 题`, flagged ? '存疑' : '',
+                  navVerdict === 'correct' ? '正确' : navVerdict === 'incorrect' ? '待订正'
+                    : navVerdict === 'partial' ? '部分正确' : navVerdict === 'pending' ? '待批改'
+                    : navVerdict === 'unanswered' ? '未作答' : isAnswered ? '已作答' : ''].filter(Boolean).join('，')}
               >
                 {order + 1}
               </button>
@@ -674,11 +940,6 @@ export function WorkbookSurface({
         >
           ›
         </button>
-        {!paper.title && (
-          <span className="wbv2-progress">
-            {answered.size}/{total} 已作答
-          </span>
-        )}
       </div>
 
       {current && !submittedAttempt && (
@@ -710,7 +971,9 @@ export function WorkbookSurface({
                 l0Source={l0Sources?.[current.id]}
                 openedHint={openedHints[current.id]}
                 onOpenedHintChange={handleOpenedHintChange}
-                disabled={busy}
+                scratch={currentItem.scratch ?? (!paper.attempts?.length ? priorScratch(paperId, current.id) : '')}
+                onScratchChange={value => patchItem(current.id, { scratch: value })}
+                disabled={busy || !watermark.ready || sitting?.frozen === true}
                 submitted={false}
                 onCite={onCiteToCompanion}
               />
@@ -740,10 +1003,10 @@ export function WorkbookSurface({
                 index={index}
                 total={total}
                 question={current}
-                answer={currentItem.answer}
-                onAnswer={(itemId, nextAnswer) => patchItem(itemId, { answer: nextAnswer })}
-                confidence={currentItem.confidence}
-                onConfidence={(itemId, nextConfidence) => patchItem(itemId, { confidence: nextConfidence })}
+                answer=""
+                onAnswer={() => {}}
+                confidence={null}
+                onConfidence={() => {}}
                 attachmentController={attachments}
                 reviewAttachments={reviewAttachments}
                 feedback={reviewFeedback}
@@ -756,6 +1019,7 @@ export function WorkbookSurface({
                 assessEligible={currentAssessEligible}
                 assessing={assessingItem === current.id}
                 onAssess={currentAssessEligible ? () => void handleAssess(current.id) : undefined}
+                assessmentDestination={assessmentSettings && { model: assessmentSettings.model, baseUrl: assessmentSettings.baseUrl }}
                 correction={currentCorrection}
                 reviewActions={review ? {
                   paperId, attemptId: submittedAttempt.id, itemId: current.id, self: currentSelf, appeal: currentAppeal,
@@ -843,7 +1107,7 @@ export function WorkbookSurface({
                       : ''}
                   </span>
                   {variantResult?.href && (
-                    <a className="wbv2-jump" href={variantResult.href}>
+                    <a className="wbv2-jump" href={variantResult.href} onClick={event => handleInternalLinkClick(event, variantResult.href, onNavigateQuestion)}>
                       {variantResult.hasPaper ? '打开练习' : '查看题目'}
                     </a>
                   )}
@@ -878,12 +1142,25 @@ export function WorkbookSurface({
         </>
       )}
 
+      {confirmingBlanks && (
+        <div className="wbv2-confirm" role="group" aria-label="确认交卷" tabIndex={-1} ref={blankConfirmation}>
+          <p>还有 {total - answered.size} 题未答。现在交卷吗？</p>
+          <div className="wbv2-confirm-actions">
+            <button type="button" className="primary-button" onClick={continueSubmit}>交卷并查看反馈</button>
+            <button type="button" className="text-button" onClick={() => {
+              setConfirmingBlanks(false);
+              const blank = questions.find(question => !answered.has(question.id));
+              if (blank) jumpToQuestion(blank.id);
+            }}>继续作答</button>
+          </div>
+        </div>
+      )}
       {preSubmitCardOpen && pitfalls.length > 0 && (
         <PreSubmitCheckCard
           pitfalls={pitfalls}
           onAnchor={inspectPreSubmitAnchor}
-          onContinue={closePreSubmitCard}
-          onConfirm={confirmPreSubmit}
+          onContinue={() => setPreSubmitCardOpen(false)}
+          onConfirm={() => { setPreSubmitCardOpen(false); void submit(); }}
         />
       )}
 
@@ -910,75 +1187,30 @@ export function WorkbookSurface({
             </p>
           )}
           {error && <p className="wbv2-error">{error}</p>}
+          {sitting?.frozen && !busy && <p className="wbv2-confirm-text" role="status">
+            交卷回执待确认。重试会发送同一次作答。
+          </p>}
           <div className="main">
-            <div className="wbv2-actionbar" role="toolbar" aria-label="本题操作">
-              <button
-                type="button"
-                className="wbv2-action"
-                disabled={index === 0}
-                onClick={() => go(index - 1)}
-              >
-                ‹ 上一题
-              </button>
-              {current && (
-                <button
-                  type="button"
-                  className="wbv2-action"
-                  aria-pressed={flaggedItems.has(current.id)}
-                  onClick={() => toggleFlag(current.id)}
-                >
+            <div className="wbv2-actionbar" role="group" aria-label="本题操作">
+              {current && !sitting?.frozen && (
+                <button type="button" className="wbv2-action" aria-pressed={flaggedItems.has(current.id)}
+                  onClick={() => toggleFlag(current.id)}>
                   {flaggedItems.has(current.id) ? '取消存疑' : '标记存疑'}
                 </button>
               )}
-              {current && onCiteToCompanion && (
-                <button
-                  type="button"
-                  className="wbv2-action wbv2-action--companion"
-                  onClick={() =>
-                    onCiteToCompanion({
-                      kind: 'question',
-                      paperId,
-                      itemId: current.id,
-                      title: `第 ${index + 1} 题`,
-                      excerpt: current.prompt.replace(/\s+/g, ' ').trim().slice(0, 240),
-                      focusLabel: paper?.title ?? `第 ${index + 1} 题`,
-                      ...(attemptCurrentObject ? { currentObject: attemptCurrentObject } : {}),
-                    })
-                  }
-                >
-                  问同伴
-                </button>
+              {index < total - 1 && (
+                <button type="button" className="wbv2-action" onClick={() => go(index + 1, true)}>下一题 ›</button>
               )}
-              <button
-                type="button"
-                className="wbv2-action"
-                disabled={index >= total - 1}
-                onClick={() => go(index + 1)}
-              >
-                下一题 ›
-              </button>
             </div>
-            <button
-              type="button"
-              className="wbv2-submit"
-              disabled={attachments.lock.locked || busy}
-              onClick={beginSubmit}
-            >
-              {busy ? '交卷中…' : '交卷'}
+            <button type="button" className="wbv2-submit" disabled={submissionBlocked || confirmingBlanks || preSubmitCardOpen}
+              onClick={beginSubmit}>
+              {busy ? '交卷中…' : sitting?.frozen ? '重试交卷' : '交卷'}
             </button>
           </div>
+          {watermark.notice}
         </div>
       )}
-      {submittedAttempt && (
-        <div className="wbv2-submitbar">
-          <p className="wbv2-attach-note ok">
-            已交卷{submittedAttempt.correctCount !== undefined && submittedAttempt.total
-              ? `：答对 ${submittedAttempt.correctCount} / ${submittedAttempt.total}`
-              : '，可在上方回看每题反馈与口诀对照。'}
-          </p>
-          {actionError && <p className="wbv2-error" role="alert">{actionError}</p>}
-        </div>
-      )}
+      {submittedAttempt && actionError && <p className="wbv2-error" role="alert">{actionError}</p>}
     </div>
   );
 }

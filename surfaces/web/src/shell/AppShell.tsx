@@ -8,6 +8,7 @@ import { AiActivityDrawer } from "./AiActivityDrawer";
 import { CompanionDrawer } from "./CompanionDrawer";
 import { HelpSheet } from "./HelpSheet";
 import { QuickCaptureModal, type QuickModalMode } from "./QuickCaptureModal";
+import { isSafeInternalHref } from '../shared/safe-navigation';
 
 export const destinations: { path: string; text: string; icon: IconName }[] = [
   { path: "/today", text: "今天", icon: "today" },
@@ -128,6 +129,7 @@ export function AppShell({
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
+      if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         setDrawer("none");
@@ -175,11 +177,13 @@ export function AppShell({
       return;
     }
     if (url.origin !== window.location.origin) return;
-    if (url.pathname.startsWith("/api/")) return;
+    const href = url.pathname + url.search + url.hash;
+    if (!isSafeInternalHref(href)) return;
     event.preventDefault();
-    navigate(url.pathname + url.search + url.hash);
+    navigate(href);
   }
 
+  const focusingPaper = /^\/papers\/[0-9A-HJKMNP-TV-Z]{26}(?:\?|$)/.test(route);
   const nav = (className: string) => (
     <nav className={className} aria-label="主导航">
       {destinations.map(destination => (
@@ -238,12 +242,15 @@ export function AppShell({
               {breadcrumb.map((item, index) => (
                 <span key={item + index}>
                   {index > 0 && <i className="breadcrumb-sep" aria-hidden="true">/</i>}
-                  {item}
+                  {index === 0 && breadcrumb.length > 1 && destinations.some(destination => destination.path === active)
+                    ? <a href={active}>{item}</a> : item}
                 </span>
               ))}
             </nav>
           </div>
           <div className="top-actions">
+            {focusingPaper && <button type="button" className="icon-button top-paper-capture"
+              aria-label="交入材料" onClick={() => setQuickModal("capture")}><Icon name="plus" /></button>}
             <button
               className="drawer-switch"
               type="button"
@@ -295,10 +302,10 @@ export function AppShell({
         </main>
       </div>
 
-      <button className="mobile-fab" type="button" onClick={() => setQuickModal("capture")}>
+      {!focusingPaper && <button className="mobile-fab" type="button" onClick={() => setQuickModal("capture")}>
         <Icon name="plus" />
         <span>交入</span>
-      </button>
+      </button>}
       {nav("mobile-nav")}
 
       <div className="drawer-scrim" data-open={drawer !== "none"} onClick={() => setDrawer("none")} aria-hidden="true" />
