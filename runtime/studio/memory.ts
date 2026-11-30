@@ -1,4 +1,4 @@
-import { classifyKernelError, commandId, createCommandReadContext, factId, isFactNotFound, type CommandHooks, type Db, type ReadTransaction } from '../../kernel/src/index.ts';
+import { classifyKernelError, commandId, createCommandReadContext, factId, isFactNotFound, type CommandHooks, type Db, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { memoryValue } from '../../modules/companion/memory.ts';
 import { validateCompanionMemoryInput } from '../../modules/companion/memory-slice.ts';

@@ -11,7 +11,7 @@ import { readRecordedCommand } from '../../kernel/src/commands/handle.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { fenceTeachingCutoverHost, readSubmittedTurnReplay } from '../../kernel/src/studio-session-host.ts';
 import { requestWork } from '../../kernel/src/work/index.ts';
-import { commandId, parseManifest, type Db, type ReadTransaction } from '../../kernel/src/index.ts';
+import { commandId, parseManifest, type Db, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { first45Histories, introductoryStudyCases as cases } from '../../executors/teaching/examples.ts';
 export { introductoryStudyCases as cases } from '../../executors/teaching/examples.ts';
 import type { WorkspaceWitness } from './workspace-agent.ts';

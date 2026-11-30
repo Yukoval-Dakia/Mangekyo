@@ -3,7 +3,7 @@ import type { PythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import { offlineCrisisSupportCard } from '../../executors/teaching/crisis-support.ts';
 import { browseMcpTools } from '../../executors/teaching/mcp-client.ts';
 import { createLocalSpaHttpServer } from '../../kernel/src/http-kit.ts';
-import type { Db, DeclarationSurface } from '../../kernel/src/index.ts';
+import type { Db, DeclarationSurface } from '../../kernel/src/host-api.ts';
 import type { ClassroomOperation } from '../../modules/activity/classroom.ts';
 import { parseWorkbookAttachmentMultipart, workbookAttachmentErrorStatus, workbookAttachmentFileLimit } from '../../modules/activity/workbook-attachments.ts';
 import { ridingReview } from '../../modules/activity/workbook-views.ts';

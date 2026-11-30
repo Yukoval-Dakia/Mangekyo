@@ -4,7 +4,7 @@ import {
 } from '@mangekyo/executor-document-extraction/vision-ocr';
 import type { rasterizeIntakePdf } from '@mangekyo/executor-document-extraction/local';
 import type { CrossModuleWrites } from '../../kernel/src/commands/contracts.ts';
-import type { CommandHooks, Db, DbTransaction, ReadTransaction, Tick } from '../../kernel/src/index.ts';
+import type { CommandHooks, Db, DbTransaction, ReadTransaction, Tick } from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { recordCompletedEffect, type WorkRef } from '../../kernel/src/work/index.ts';
 import {

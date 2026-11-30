@@ -1,4 +1,4 @@
-import type {Db, ReadTransaction, CommandHooks} from '../../kernel/src/index.ts';
+import type {Db, ReadTransaction, CommandHooks} from '../../kernel/src/host-api.ts';
 import { runPricedOutput } from '../../kernel/src/work/priced-output.ts';
 import type { WorkRef } from '../../kernel/src/work/index.ts';
 

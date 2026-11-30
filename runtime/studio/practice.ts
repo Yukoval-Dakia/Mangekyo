@@ -2,7 +2,7 @@ import { assertDeletionWatermark, assertUnburned } from '../../kernel/src/lifecy
 import { submittedWatermark } from '../../modules/capture/request.ts';
 import {
   commandId, createCommandReadContext, factId, isFactReadDenied, LifecycleError, mapKernelError, type CommandHooks, type Db, type FactId,
-} from '../../kernel/src/index.ts';
+} from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import {
   practiceInput, practiceSubmission, ridingPaper, ridingPracticeCommand, ridingPracticePurpose, ridingPracticeType,

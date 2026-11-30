@@ -6,7 +6,7 @@ import { readRecordedCommand } from '../../kernel/src/commands/handle.ts';
 import {
   isFactReadDenied, isFactUnavailable, LifecycleError, storeSettledValue,
   type CommandHooks, type Db, type FactId, type ReadContext, type ReadTransaction, type Revision,
-} from '../../kernel/src/index.ts';
+} from '../../kernel/src/host-api.ts';
 import { assertDeletionWatermark, assertUnburned, deletionWatermark as readDeletionWatermark } from '../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { newUlid } from '../../kernel/src/work/identity.ts';

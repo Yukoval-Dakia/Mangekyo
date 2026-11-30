@@ -1,7 +1,7 @@
 import { readDocumentImage } from '@mangekyo/executor-document-extraction/image';
 import { learningToolError } from '../../executors/teaching/tool-error.ts';
 import type { ImageCrop, StudyImage } from '../../executors/teaching/workspace-tools.ts';
-import type { Db, FactSnapshot, ReadTransaction } from '../../kernel/src/index.ts';
+import type { Db, FactSnapshot, ReadTransaction } from '../../kernel/src/host-api.ts';
 import { materialType } from '../../modules/activity/library-values.ts';
 import { parseLearningReference, type SourceRefV1 } from '../../modules/activity/source-values.ts';
 import { intakeFactType, type IntakeOriginal } from '../../modules/capture/intake-values.ts';

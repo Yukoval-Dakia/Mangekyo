@@ -2,7 +2,7 @@ import { learningToolError } from '../../executors/teaching/tool-error.ts';
 import { openLearningLimit, type WorkspaceWriteReceipt } from '../../executors/teaching/workspace-tools.ts';
 import { readRecordedCommand } from '../../kernel/src/commands/handle.ts';
 import { isUneditedCompanionDraft } from '../../kernel/src/commands/writes.ts';
-import { commandId, factId, isFactUnavailable, isKernelErrorKind, type Db, type ReadTransaction } from '../../kernel/src/index.ts';
+import { commandId, factId, isFactUnavailable, isKernelErrorKind, type Db, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { parseLearningReference } from '../../modules/activity/source-values.ts';
 import { parseSavePage, parseTextbookRevision, previewTextbookRevision } from '../../modules/content/textbook-edits.ts';
 import { checkTextbookBasis, parseTextbookBasis, textbookPageFrom, textbookPageType } from '../../modules/content/textbook-page.ts';

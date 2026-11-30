@@ -1,6 +1,6 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
-import {createCommandReadContext, factId, isFactUnavailable, type CommandHooks, type CommandId, type CommandReceipt, type Db, type DbTransaction, type Json} from '../../kernel/src/index.ts';
+import {createCommandReadContext, factId, isFactUnavailable, type CommandHooks, type CommandId, type CommandReceipt, type Db, type DbTransaction, type Json} from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { storagePurpose } from '../../modules/activity/library-values.ts';
 import { takeawayDisplay, takeawayFeedback, takeawayOpen, takeawaySave, takeawayUndo } from '../../modules/activity/takeaway-host.ts';

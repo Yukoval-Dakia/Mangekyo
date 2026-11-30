@@ -1,4 +1,4 @@
-import type {Db, ReadTransaction} from '../../kernel/src/index.ts';
+import type {Db, ReadTransaction} from '../../kernel/src/host-api.ts';
 import {lockLearner} from '../../kernel/src/index.ts';
 import { createResearchHost } from '../../modules/companion/research-host-support.ts';
 import { eligibleBasis, executeWorksheet, modelReviewSpec, worksheetView } from '../research/worksheet.ts';

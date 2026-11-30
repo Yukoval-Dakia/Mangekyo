@@ -11,7 +11,7 @@ export { createCommandReadContext, FactReadDeniedError } from './commands/reads.
 export { createAuthorizedFactReader, snapshotFactReaders } from './commands/reads.ts';
 export { readable } from './commands/fact-collection.ts';
 export { LifecycleError } from './lifecycle.ts';
-export type { Db, DbTransaction, ReadTransaction, SnapshotOptions } from './db/types.ts';
+export type { DbTransaction, ReadTransaction } from './db/types.ts';
 export { lockLearner, withinLearnerTransaction, withLearnerLock } from './db/learner.ts';
 export { parseManifest, type Manifest, type ManifestInput } from './derivations/manifest.ts';
 export { createPropagationHooks } from './derivations/propagation.ts';

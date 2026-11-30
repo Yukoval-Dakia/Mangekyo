@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { CommandHooks, Db } from '../../kernel/src/index.ts';
+import type { CommandHooks, Db } from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { recordCompletedEffect } from '../../kernel/src/work/index.ts';
 import { buildManualOnboardingProposal, parseOnboardingInput, parseOnboardingProposal } from '../../modules/plan/onboarding.ts';

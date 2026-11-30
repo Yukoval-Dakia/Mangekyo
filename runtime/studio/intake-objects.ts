@@ -1,6 +1,6 @@
 import { openOwnedOriginalFiles, resolveIntakeDataDir } from '@mangekyo/executor-document-extraction/original';
 import { join } from 'node:path';
-import { factId, type Db } from '../../kernel/src/index.ts';
+import { factId, type Db } from '../../kernel/src/host-api.ts';
 import { workerStorage } from '../../kernel/src/schema.ts';
 import { intakeFileLimit, intakeOriginal } from '../../modules/capture/intake-values.ts';
 import { studioHost } from './identity.ts';

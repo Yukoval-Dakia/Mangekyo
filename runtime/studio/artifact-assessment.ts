@@ -5,7 +5,7 @@ import { gatherSnapshot } from '../../kernel/src/derivations/gather.ts';
 import {
   createPropagationHooks, factId, isFactUnavailable, markSlotFailed,
   readSlotStatus, type Db, type ReadTransaction, type Revision,
-} from '../../kernel/src/index.ts';
+} from '../../kernel/src/host-api.ts';
 import { failWork, readWork, type WorkRef } from '../../kernel/src/work/index.ts';
 import { artifactActionRecord } from '../../modules/activity/artifact-action.ts';
 import type { AssessmentPublicationTarget } from '../../modules/activity/assessment-publication.ts';

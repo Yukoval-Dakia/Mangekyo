@@ -1,6 +1,6 @@
 import type { PythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
-import { derivationId, factId, parseManifest, type Db, type ReadTransaction } from '../../kernel/src/index.ts';
+import { derivationId, factId, parseManifest, type Db, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { failWork, finishWork, requestWork, type WorkRef } from '../../kernel/src/work/index.ts';
 import { frozenInputs, frozenValue, readComparisonPlan, selectPair, validComparisonPlan, type RetentionComparisonDeps, type RetentionComparisonPlan } from '../../modules/activity/retention-host-support.ts';
 import { retentionTeachingPurpose as retentionPurpose } from '../../modules/activity/retention-posttest.ts';

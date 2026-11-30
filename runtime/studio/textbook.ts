@@ -1,6 +1,6 @@
 import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
 import { readCommandProposals, readRecordedCommand } from '../../kernel/src/commands/handle.ts';
-import { FactReadDeniedError, type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type Json, type LearnerId, type Revision } from '../../kernel/src/index.ts';
+import { FactReadDeniedError, type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type Json, type LearnerId, type Revision } from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import type { ProviderSettings } from '../../executors/teaching/provider-settings.ts';
 import { authorTextbookWithModel } from '../../executors/teaching/textbook-author.ts';

@@ -1,4 +1,4 @@
-import { createCommandReadContext, type Db, type DbTransaction, type FactId, type ReadTransaction, type Tick } from '../../kernel/src/index.ts';
+import { createCommandReadContext, type Db, type DbTransaction, type FactId, type ReadTransaction, type Tick } from '../../kernel/src/host-api.ts';
 import { cancelWork, readReadyWork, type WorkRef } from '../../kernel/src/work/index.ts';
 import { completeTodo, deferDispatchedTodo, emitTodo, readTodo, type TodoDeferral, type TodoSpec } from '../../kernel/src/work/todos.ts';
 import { storagePurpose } from '../../modules/activity/library-values.ts';

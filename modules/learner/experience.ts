@@ -26,3 +26,42 @@ export function projectExperience(run: RunTrace, actions: readonly ActionTrace[]
     verificationRefs: results.flatMap(result => result.verificationRefs),
     userFeedbackRefs: results.flatMap(result => result.userFeedbackRefs), latencyMs};
 }
+
+type UndoTrace = {
+  readonly skillId: string;
+  readonly undoToken: string;
+  readonly appliedAt: string;
+  readonly rolledBackAt: string | null;
+};
+
+const undoReviewWindowMs = 14 * 86_400_000;
+
+/** The host supplies authorized applications and rollback receipts from Experience. */
+export function selectUndoReview(
+  traces: readonly UndoTrace[],
+  reviewedAt: ReadonlyMap<string, string>,
+  asOf: string,
+) {
+  const now = Date.parse(instant(asOf));
+  const cutoff = now - undoReviewWindowMs;
+  const bySkill = new Map<string, Map<string, boolean>>();
+  for (const trace of traces) {
+    const applied = Date.parse(instant(trace.appliedAt));
+    if (applied <= cutoff || applied > now) continue;
+    const rolledBack = trace.rolledBackAt === null ? NaN : Date.parse(instant(trace.rolledBackAt));
+    const prior = bySkill.get(trace.skillId) ?? new Map<string, boolean>();
+    prior.set(trace.undoToken, prior.get(trace.undoToken) === true || applied <= rolledBack && rolledBack <= now);
+    bySkill.set(trace.skillId, prior);
+  }
+
+  const candidates = [];
+  for (const [skillId, tokens] of bySkill) {
+    const lastReview = reviewedAt.get(skillId);
+    if (lastReview && Date.parse(instant(lastReview)) > cutoff) continue;
+    const rolledBack = [...tokens.values()].filter(Boolean).length;
+    if (rolledBack * 100 > tokens.size * 15)
+      candidates.push({ skillId, field: 'when_not' as const, rolledBack, applied: tokens.size, asOf });
+  }
+  return candidates.sort((a, b) =>
+    b.rolledBack * a.applied - a.rolledBack * b.applied || a.skillId.localeCompare(b.skillId))[0];
+}

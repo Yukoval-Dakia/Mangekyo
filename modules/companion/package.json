@@ -21,6 +21,7 @@
     "@mangekyo/module-activity": "workspace:*",
     "@mangekyo/module-capture": "workspace:*",
     "@mangekyo/module-content": "workspace:*",
-    "@mangekyo/module-learner": "workspace:*"
+    "@mangekyo/module-learner": "workspace:*",
+    "@mangekyo/module-plan": "workspace:*"
   }
 }

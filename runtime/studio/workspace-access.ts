@@ -2,7 +2,7 @@ import { bindWorkspaceAccessCatalog } from '../../kernel/src/commands/studio-wor
 import { randomUUID } from 'node:crypto';
 import { providerIdentifier, providerViews, type StoredRoute } from '../../executors/teaching/workspace-provider-grants.ts';
 export { workspaceGrantRevision, type WorkspaceProviderView } from '../../executors/teaching/workspace-provider-grants.ts';
-import type { CommandHooks, Db, FactSnapshot, ReadTransaction } from '../../kernel/src/index.ts';
+import type { CommandHooks, Db, FactSnapshot, ReadTransaction } from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { carryRubricAssessments } from '../../modules/activity/learning-attempt-read.ts';
 import { materialType } from '../../modules/activity/library-values.ts';

@@ -141,7 +141,7 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
     }
   }
 
-  it('serializes priced effects, charges once and holds unknown amounts across changed limits', async () => {
+  it('PRD §9.5 serializes priced effects, charges once and holds unknown amounts across changed limits', async () => {
     const request = { learner, ownerKind: 'session', ownerId: newUlid(), label: 'test-scout', input: { route: 'one' } } as const;
     const pricing = { route: 'one', limitUsdMicros: 100, reserveUsdMicros: 60,
       actualUsdMicros: (result: Json) => typeof result === 'number' ? result : null };

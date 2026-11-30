@@ -6,7 +6,7 @@ import { readHttpBody, sendHttpJson } from '../../kernel/src/http-kit.ts';
 import {
   commandId, factId, isFactUnavailable, LifecycleError,
   type CommandHooks, type Db, type DbTransaction, type Tick,
-} from '../../kernel/src/index.ts';
+} from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import type { WorkRef } from '../../kernel/src/work/index.ts';
 import * as intakeOps from '../../modules/capture/intake-operations.ts';

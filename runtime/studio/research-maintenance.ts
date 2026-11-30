@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { commandId, isFactNotFound, stableId, type Db, type FactSnapshot, type Json, type ReadTransaction } from '../../kernel/src/index.ts';
+import { commandId, isFactNotFound, stableId, type Db, type FactSnapshot, type Json, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { recordCompletedEffect } from '../../kernel/src/work/index.ts';
 import { EffectBudgetExceeded, EffectIdentityMismatch, runEffect, type EffectBudget } from '../../kernel/src/work/effects.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';

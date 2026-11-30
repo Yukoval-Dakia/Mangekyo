@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import {
   factId, isFactUnavailable, type Db, type DbTransaction, type FactSnapshot, type Json,
   type ReadTransaction, type Revision, type Tick,
-} from '../../kernel/src/index.ts';
+} from '../../kernel/src/host-api.ts';
 import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
 import { bindStudioSessionEffectWriter } from '../../kernel/src/studio-session-host.ts';
 import { assertDeletionWatermark } from '../../kernel/src/lifecycle.ts';

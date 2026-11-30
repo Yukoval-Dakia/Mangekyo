@@ -8,6 +8,7 @@
   },
   "scripts": {
     "test": "node scripts/check-test-budget.mjs && vitest run",
+    "test:golden": "vitest run executors/teaching/golden-regression.test.ts kernel/src/prd-counterexamples.test.ts",
     "test:pg": "node scripts/check-test-budget.mjs && vitest run --config vitest.pg.config.ts",
     "verify:teaching": "node scripts/acceptance/studio/teaching-acceptance.mjs",
     "test:boundary": "node kernel/test/package-boundary/check.mjs",

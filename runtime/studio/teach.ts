@@ -9,7 +9,7 @@ import { ChangedEvidence, classifyTeachingFailure, terminalRecoveryFailure } fro
 import { createTurnWitnessLedger } from '../../executors/teaching/turn-witness.ts';
 import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
 import { manifestFactInputs } from '../../kernel/src/derivations/revalidate.ts';
-import type { Db, DbTransaction, Json, Manifest, ReadTransaction, Tick } from '../../kernel/src/index.ts';
+import type { Db, DbTransaction, Json, Manifest, ReadTransaction, Tick } from '../../kernel/src/host-api.ts';
 import { recordLocalRead } from '../../kernel/src/work/effects.ts';
 import { failWork, finishWork, readReadyWork, readWork, runEffect, type WorkRef } from '../../kernel/src/work/index.ts';
 import { bindSessionPayloadSources } from '../../kernel/src/work/payload.ts';

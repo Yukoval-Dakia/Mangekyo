@@ -1,4 +1,4 @@
-import {LifecycleError, type Db, type ReadTransaction} from '../../kernel/src/index.ts';
+import {LifecycleError, type Db, type ReadTransaction} from '../../kernel/src/host-api.ts';
 import { scoutReceipt, type ResearchScoutHost } from '../../executors/temporal/src/research-scout.ts';
 export { validateResearchScoutHost, type ResearchScoutHost } from '../../executors/temporal/src/research-scout.ts';
 

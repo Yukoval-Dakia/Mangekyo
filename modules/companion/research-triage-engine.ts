@@ -39,7 +39,7 @@ import {
   type ResearchHostDeps,
 } from './research-host-support.ts';
 import { researchPurpose, researchSettingsType, researchWorksheetType, retentionReviewPermissionType } from './research.ts';
-import { coverage, noop, projectResearchOverview, projectReviewTodo, researchTriageRequest, response, reviewAction, reviewGoal } from './research-triage-policy.ts';
+import { coverage, paidScoutInput, projectResearchOverview, projectReviewTodo, researchTriageRequest, reviewAction, reviewGoal } from './research-triage-policy.ts';
 import type { TriageSnapshot } from './research-triage-snapshot.ts';
 import {
   conversationExtractionInstructions,
@@ -261,6 +261,8 @@ export async function preparePaidResearchTriageEngine<TodoSpecT extends { dedupK
   const { facts, intent, paidCandidate } = await readTriageReviewAttempts(tx, true, settingsRevision, now, 'paid', ports, settingsId);
   if (!intent || !paidCandidate) return null;
   const action = reviewAction(intent.sourceFactRev.id, grant && isWorksheetProfile(grant.profile) ? grant.profile : undefined);
+  const paidInput = paidScoutInput(paidCandidate, action);
+  if (!paidInput) return null;
   const { id, revision: rev, accessEpoch } = intent.sourceFactRev;
   return {
     snapshot: { facts, todos: {}, inventory: {}, forecasts: {}, memos: {}, work: {}, signals: {}, events: {}, chain: null, budget: { remaining: 0 } } satisfies TriageSnapshot,
@@ -273,7 +275,7 @@ export async function preparePaidResearchTriageEngine<TodoSpecT extends { dedupK
       gatherTick: await readLearnerClock(tx),
       inputs: [{ kind: 'fact', id, rev: rev as FactSnapshot['ref']['rev'], accessEpoch, mode: 'following' }],
     }),
-    paidInput: { candidate: paidCandidate, menu: [noop, action], response_format: response(noop) },
+    paidInput,
   };
 }
 

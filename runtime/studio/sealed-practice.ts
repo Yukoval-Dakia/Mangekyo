@@ -1,7 +1,7 @@
 import {
   commandId, factId, isFactUnavailable, mapKernelError, readAvailable as optionalRead,
   type CommandHooks, type CommandRequest, type Db, type FactId, type ReadTransaction,
-} from '../../kernel/src/index.ts';
+} from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { assertUnburned } from '../../kernel/src/lifecycle.ts';
 import { arithmeticQuestionId, openArithmeticPractice } from '../../modules/content/arithmetic-practice.ts';

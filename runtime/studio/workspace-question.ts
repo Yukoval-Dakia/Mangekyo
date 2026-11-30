@@ -1,7 +1,7 @@
 import { toolFailure } from '../../executors/teaching/learning-tools.ts';
 import { validateInteractiveArtifactV1 } from '../../executors/teaching/interactive-artifact.ts';
 import { isUneditedCompanionDraft } from '../../kernel/src/commands/writes.ts';
-import { createAuthorizedFactReader, type Db, type ReadTransaction } from '../../kernel/src/index.ts';
+import { createAuthorizedFactReader, type Db, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { openWorkspaceQuestionHost, type DraftWitness } from '../../modules/content/workspace-question-host.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { purpose, studioHost, studioLearner, studioModule } from './identity.ts';

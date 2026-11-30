@@ -5,7 +5,7 @@ import {
 import {
   isFactUnavailable, LifecycleError, parseManifest, readLearnerClock,
   type Db, type DbTransaction, type ReadTransaction, type Tick,
-} from '../../kernel/src/index.ts';
+} from '../../kernel/src/host-api.ts';
 import { runEffect, type WorkRef } from '../../kernel/src/work/index.ts';
 import { completeMineruExtraction, failedMineruExtraction, intakePurpose, type IntakeExtraction } from '../../modules/capture/intake-values.ts';
 import { enqueueIntakeWork, readPendingIntakeWork, runPendingIntakeWork, sameIntakeWorkSnapshot, StoppedIntakeWork } from './intake-lifecycle.ts';

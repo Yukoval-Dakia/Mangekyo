@@ -32,9 +32,14 @@ function imageCrop(value: unknown): ImageCrop | undefined {
 
 export function parseOpenLearningArgs(args: Record<string, unknown>) {
   const refs = typeof args.refs === 'string' ? [args.refs] : args.refs;
-  if (!Array.isArray(refs) || !refs.length || refs.length > openLearningLimit ||
+  if (!Array.isArray(refs) || !refs.length ||
       !refs.every(ref => typeof ref === 'string' && ref.trim() && ref.length <= 4096)) {
     return learningToolError('invalid_args','refs',`refs 须为 1–${openLearningLimit} 个可打开的引用。`,openLearningSearchNext);
+  }
+  if (refs.length > openLearningLimit) {
+    return learningToolError('budget_or_limit', 'refs', '一次最多打开 8 个引用。', {
+      tool: 'open_learning', args: { ...args, refs: refs.slice(0, openLearningLimit) }, why: '缩小范围后重试。',
+    });
   }
   const lens = args.lens === undefined ? 'raw' : args.lens;
   if (lens !== 'raw' && lens !== 'diagnose') {

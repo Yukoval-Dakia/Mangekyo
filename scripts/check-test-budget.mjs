@@ -35,4 +35,4 @@ async function scan(directory) {
 }
 await scan(root);
 console.log(JSON.stringify({ production, tests, ratio: tests / (production + tests), limit: 0.1 }));
-if (tests * 9 > production) process.exitCode = 1;
+if (tests * 9 >= production) process.exitCode = 1;

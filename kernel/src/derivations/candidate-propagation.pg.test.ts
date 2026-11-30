@@ -268,7 +268,7 @@ describe.skipIf(!testDatabaseUrl)('Production propagation in PostgreSQL', () => 
     expect(await producer(m)).toMatchObject({ state: 'ready' });
   });
 
-  it('keeps range/asof behind local and later propagates an exact superseded member invalidation', async () => {
+  it('PRD §9.3 keeps range/asof behind local and later propagates an exact superseded member invalidation', async () => {
     const first = factId(newUlid());
     await command('note.record', { id: first, text: '2026-11-18T00:00:00Z' });
     const g = grade(first);

@@ -7,7 +7,7 @@ import { bindClassroomPreparation } from '../../modules/activity/classroom-comma
 import { studyTurn } from '../../modules/activity/values.ts';
 import { instantiateStudyMethodForClassroom, studyMethodTemplateOwnerId } from '../../modules/companion/study-method-host.ts';
 import { assertClassroomActionHost, createClassroomStudioHost } from '../../modules/plan/classroom-studio-host.ts';
-import { factId, type CommandHooks, type CommandRuntimeOptions, type Db, type ReadTransaction } from '../../kernel/src/index.ts';
+import { factId, type CommandHooks, type CommandRuntimeOptions, type Db, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { evaluateCrisisSupport } from '../../executors/teaching/crisis-support.ts';
 import { routeMatchesInput, sameRoute, workspaceGrantChecker, workspaceRouteRevision } from './harness.ts';

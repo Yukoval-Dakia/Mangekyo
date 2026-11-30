@@ -30,7 +30,7 @@ export type DeclaredDeriverDescriptor = {
 export type DeclarationSurfaceCatalog = {
   readonly modules: readonly string[];
   readonly facts: readonly DeclaredFactDescriptor[];
-  readonly slots: readonly DeclaredSlotDescriptor[];
+  readonly slots: readonly (DeclaredSlotDescriptor & { readonly methodAvailability: 'available' | 'unavailable' })[];
   readonly commands: readonly { readonly module: string; readonly type: string }[];
   readonly derivers: readonly DeclaredDeriverDescriptor[];
 };
@@ -72,11 +72,15 @@ export function deriveDeclarationSurface(modules: readonly LoadedModule[]) {
     }
   }
 
+  const availableSlots = new Set([...derivers.values()].map(method => method.slot));
+
   function catalog(): DeclarationSurfaceCatalog {
     return {
       modules: [...moduleNames].sort(),
       facts: [...facts.values()].sort((a, b) => a.type.localeCompare(b.type)),
-      slots: [...slots.values()].sort((a, b) => a.type.localeCompare(b.type)),
+      slots: [...slots.values()]
+        .sort((a, b) => a.type.localeCompare(b.type))
+        .map(slot => ({ ...slot, methodAvailability: availableSlots.has(slot.type) ? 'available' : 'unavailable' })),
       commands: [...commands.values()]
         .map(({ module, type }) => ({ module, type }))
         .sort((a, b) => a.type.localeCompare(b.type)),

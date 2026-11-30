@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
-import { factId, readAvailable, type Db, type ReadTransaction } from '../../kernel/src/index.ts';
+import { factId, readAvailable, type Db, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { recordLocalRead } from '../../kernel/src/work/effects.ts';
 import { firstTurnJitMessages, type FirstTurnJitRoute, type FirstTurnJitSlots, type FirstTurnJitTokenizer } from '../../executors/teaching/first-turn-jit.ts';
 import { providerEndpoint, type TeachingProvider } from '../../executors/teaching/provider.ts';

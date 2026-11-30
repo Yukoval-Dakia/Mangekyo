@@ -4,7 +4,7 @@ import { bindAssessmentExecution } from '../../kernel/src/derivations/studio-ass
 import {
   createAuthorizedFactReader, createPropagationHooks, isFactNotFound, isFactReadDenied,
   type CommandHooks, type Db, type FactId, type FactSnapshot, type ReadTransaction, type Tick,
-} from '../../kernel/src/index.ts';
+} from '../../kernel/src/host-api.ts';
 import type { WorkRef } from '../../kernel/src/work/index.ts';
 import type { AssessmentRelease, AssessmentRevisionRef } from '../../modules/activity/assessment-values.ts';
 import { storagePurpose } from '../../modules/activity/library-values.ts';
