@@ -78,6 +78,14 @@ export function studyTurn(input: unknown) {
   const accountRevision = value.accountRevision;
   if (accountRevision !== undefined && (typeof accountRevision !== 'string' || !/^[0-9a-f-]{36}$/.test(accountRevision)))
     throw new Error('模型账户代次无效。');
+  const attachment = value.attachment === undefined ? undefined : studyAttachment(value.attachment);
+  if (value.turnOnly !== undefined && (value.turnOnly !== true || caseId !== 'companion' || value.parentId !== null ||
+      answer === null || attachment?.mode !== 'ask' || !accountRevision || value.accountConfirmation !== 1 ||
+      optedIn || value.classroom || value.jitContextVersion || value.workspaceRevision || value.currentObject ||
+      value.memoryVersion || value.learningToolsVersion || value.agentVersion || value.mcpGrants || value.mcpRevision ||
+      typeof value.attachmentBasis !== 'string' || !/^[a-f0-9]{64}$/.test(value.attachmentBasis))) {
+    throw new Error('仅本轮材料需要单独确认模型账户，并在本轮关闭持续学习和外部工具。');
+  }
   if (value.jitContextVersion !== undefined && value.jitContextVersion !== 1)
     throw new Error('首轮教学资料版本无效。');
   return {
@@ -92,7 +100,8 @@ export function studyTurn(input: unknown) {
     ...(value.jitContextVersion === 1 ? {jitContextVersion: 1 as const, jitCounterId: field(value, 'jitCounterId', 100)} : {}),
     ...(value.agentVersion === 1 || value.agentVersion === 2 ? {agentVersion: value.agentVersion, allowSearch: value.allowSearch === true} : {}),
     ...(value.workspaceRevision === undefined ? {} : {workspaceRevision: field(value, 'workspaceRevision', 80)}),
-    ...(value.attachment === undefined ? {} : { attachment: studyAttachment(value.attachment) }),
+    ...(attachment ? { attachment } : {}),
+    ...(value.turnOnly === true ? { turnOnly: true as const } : {}),
     ...(value.attachmentBasis === undefined ? {} : {attachmentBasis: field(value, 'attachmentBasis', 64)}),
     ...(value.currentObject === undefined ? {} : { currentObject: studyCurrentObject(value.currentObject) }),
     ...(accountRevision ? {accountRevision} : {}),
@@ -106,6 +115,13 @@ export function studyTurn(input: unknown) {
     baseUrl: field(value, 'baseUrl', 2000),
   };
 }
+/** Follow-ups need the root's route, without its private prompt or attachment. */
+export function studyTurnForRouting(turn: ReturnType<typeof studyTurn>) {
+  if (!turn.turnOnly) return turn;
+  const { turnOnly: _private, attachment: _attachment, attachmentBasis: _basis, ...route } = turn;
+  return { ...route, answer: null };
+}
+
 export type StudyTurnReplay = {
   selected?: string; session: string; parent: string | null; answer: string | null;
   attachment?: ReturnType<typeof studyAttachmentRequest> | undefined;
@@ -121,7 +137,9 @@ export function matchesStudyTurnReplay(existing: ReturnType<typeof studyTurn>, r
     existing.currentObject?.kind === currentObject?.kind &&
     existing.currentObject?.id === currentObject?.id &&
     existing.currentObject?.rev === currentObject?.rev &&
-    JSON.stringify(existing.attachment) === JSON.stringify(attachment) &&
+    (existing.turnOnly && attachment && !('text' in attachment)
+      ? existing.attachment?.id === attachment.id && existing.attachment.mode === attachment.mode
+      : JSON.stringify(existing.attachment) === JSON.stringify(attachment)) &&
     (existing.allowBackgroundUnderstanding ?? false) === allowBackgroundUnderstanding;
 }
 

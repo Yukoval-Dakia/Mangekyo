@@ -117,3 +117,14 @@ export function readCurrentTeachingFeedback<Feedback>(tx: ReadTransaction, slotT
     [tx.learner, slotType, id],
   );
 }
+
+/** Legacy attachment checks use already-authorized witnesses to verify when their revisions existed. */
+export async function sourcesExistedAtTurnStart(tx: ReadTransaction, turn: string,
+  refs: readonly { id: string; rev: number }[]) {
+  const { rows: [row] } = await tx.query<{ count: number }>(
+    `SELECT count(*)::int AS count FROM fact_revs source JOIN facts turn ON turn.learner_id=source.learner_id AND turn.id=$2
+     JOIN jsonb_to_recordset($3::jsonb) AS ref(id text, rev integer) ON (source.fact_id,source.rev)=(ref.id,ref.rev)
+     WHERE source.learner_id=$1 AND source.tick<=turn.created_tick`,
+    [tx.learner, turn, JSON.stringify(refs)]);
+  return row?.count === refs.length;
+}

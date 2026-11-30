@@ -9,7 +9,7 @@ import { sealCandidate, submitCandidate } from '../../kernel/src/derivations/can
 import { gatherSnapshot } from '../../kernel/src/derivations/gather.ts';
 import { manifestFactInputs } from '../../kernel/src/derivations/revalidate.ts';
 import {
-  classifyKernelError, createAuthorizedFactReader, createCommandReadContext, factId, FactReadDeniedError, LifecycleError,
+  classifyKernelError, createAuthorizedFactReader, createCommandReadContext, factId, turnOnlyPurpose, FactReadDeniedError, LifecycleError,
   type CommandHooks, type Db, type DbTransaction, type FactId, type FactReadOptions, type FactSnapshot,
   type Json, type LearnerId, type Manifest, type ReadTransaction,
 } from '../../kernel/src/index.ts';
@@ -176,7 +176,7 @@ export const teachingResultAuthority = (
 ) => {
   const recipient = notionRecipient(turn.providerId && turn.protocol && turn.workspaceRevision ? modelRecipientId(turn, turn.workspaceRevision) : undefined);
   return checkTeachingResultAuthority(tx, {
-    turnId, turn, rawManifest, teachingPurpose: teaching,
+    turnId, turn, rawManifest, teachingPurpose: turn.turnOnly ? turnOnlyPurpose(turnId) : teaching,
     turnAllowed: () => teachingTurnAllowed(tx, turn, grantCurrent, origin),
     resolveMemoryBasis: manifest => teachingMemoryBasis(tx, manifest, turnId, recipient),
     questionReceiptsCurrent: async () => turn.learningToolsVersion !== 1 || (await questionReceiptsCurrent(tx, turnId, use)),

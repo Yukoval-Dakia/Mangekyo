@@ -169,6 +169,19 @@ export async function executeCompanionTurn<
       settings,
     });
   }
+  if (submission.turnOnly) {
+    if (!attachment) throw new ChangedEvidence();
+    await onProgress({ phase: 'thinking' });
+    const result = await runCompanionTurn(answer, [], composeCompanionMaterial({ caseId: submission.caseId,
+      ridingLesson, averageSpeed, attachment }), {
+      provider: settings, runEffect, onProgress,
+      ...(onTextDelta ? { onTextDelta } : {}),
+    });
+    return assembleCompanionFeedback<typeof result, TWrite, TWitness>({
+      result, attachment, generated: undefined, publishedFormalArtifact: false, historyNotice: '',
+      writes: [], memoryManagement: false, workspaceReads: [], memoryId, settings,
+    });
+  }
   const classroom = submission.classroom;
   let evidenceMessage: string | undefined;
   if (classroom?.mode === 'adjust') {

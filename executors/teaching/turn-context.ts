@@ -30,6 +30,7 @@ type McpGrant = { readonly id: string; readonly url: string; readonly allowedToo
 
 export type GuardableTurn = {
   readonly caseId: string;
+  readonly turnOnly?: true;
   readonly sessionId: string;
   readonly parentId?: string | null | undefined;
   readonly answer?: string | null | undefined;

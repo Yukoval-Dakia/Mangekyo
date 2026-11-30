@@ -15,7 +15,7 @@ import { failWork, finishWork, readReadyWork, readWork, runEffect, type WorkRef 
 import { bindSessionPayloadSources } from '../../kernel/src/work/payload.ts';
 import { classroomReply } from '../../modules/activity/classroom.ts';
 import { averageSpeed, ridingLesson } from '../../modules/activity/starter.ts';
-import { studyRecord, studyTurn } from '../../modules/activity/values.ts';
+import { studyRecord, studyTurn, studyTurnForRouting } from '../../modules/activity/values.ts';
 import { turnClaimWitness } from '../../modules/companion/claim.ts';
 import { loadTeachingCraft } from '../../modules/companion/teaching-craft-host.ts';
 import { executeStudioTeachHost } from '../../modules/plan/teach-studio-host.ts';
@@ -65,7 +65,7 @@ export async function teach(
     studioLearner, purpose, slotType, methodName, confirmedTeachingMethod, learningToolsMethod, memoryId,
     companionReplyStartedLabel, companionReplyTrackingLabel, terminalRecoveryFailure,
     snapshot: run => host.snapshot(run), lockedTx: run => host.lockedTx(run), clock: tx => host.clock(tx),
-    readForPurpose: tx => host.read(tx, purpose),
+    readForPurpose: (tx, use = purpose) => host.read(tx, use),
     readWork: r => readWork(db, r as WorkRef), readReadyWork: (tx, r) => readReadyWork(tx, r as WorkRef),
     finishWork: (r, fn) => finishWork(db, r as WorkRef, fn),
     failTeachingWork: (ref, job, error) => failTeachingWorkHost((r, fn) => failWork(db, r as WorkRef, fn), completeTurnStream, ref, job, error),
@@ -86,7 +86,7 @@ export async function teach(
     publishTurnProgress: (r, turnId, sessionId, progress, validate) => publishTurnProgress(db, r as WorkRef, turnId, sessionId, progress as never, validate),
     publishSessionDelta: (sessionId, turnId, seq, delta) => publishSessionDelta(db, sessionId, turnId, seq, delta),
     publishSessionActivity: (sessionId, turnId, activity) => publishSessionActivity(db, sessionId, turnId, activity as never),
-    parseStudyTurn: studyTurn, readOwnStudyTurn, readTeachingTurn,
+    parseStudyTurn: studyTurn, privateTurnRoute: studyTurnForRouting, readOwnStudyTurn, readTeachingTurn,
     async teachingHistoryAuthorized(tx, id, submission, manifest, check) {
       const authority = await teachingResultAuthority(tx, id, submission, manifest, workspaceGrantChecker(tx), check, undefined, 'history');
       return { authorized: authority.state === 'authorized', memoryBasis: authority.memoryBasis };
