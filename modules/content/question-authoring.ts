@@ -342,7 +342,8 @@ export async function buildAuthoredQuestionCommands(input: {
   const entries = (await Promise.all(accepted.map(async ({ draft, prompt, draftIndex }, index) => {
     const id = await contentStableId('content.authoredQuestion', requestId, input.mode, String(index), normalizedPrompt(prompt));
     const parent = { id, rev: 1 as Revision, accessEpoch: questionEpoch as Tick };
-    const entry = { draft, prompt, id, draftIndex, key: String(index + 1) };
+    const entry = { draft, prompt, id, draftIndex, key: String(index + 1),
+      conceptIds: draft.conceptIds?.length ? draft.conceptIds : input.conceptIds ?? [] };
     if (draft.parts === undefined) return [entry];
     if (!input.learner || draft.format === 'interactive' || draft.interaction || draft.response_schema || draft.assessment_contract)
       invalid('parts', '组合题需要内核学习者作用域和文字题契约。');
@@ -354,16 +355,17 @@ export async function buildAuthoredQuestionCommands(input: {
       labels.add(label);
       const order = partIndex + 1;
       const childPrompt = `${label} ${authoredText(part.prompt, 'parts.prompt', 8000)}`;
-      const conceptIds = part.conceptIds === undefined ? draft.conceptIds : array(part.conceptIds, 'parts.conceptIds', 16).map(value => factId(authoredText(value, 'parts.conceptIds', 26)));
+      const conceptIds = part.conceptIds === undefined ? entry.conceptIds
+        : array(part.conceptIds, 'parts.conceptIds', 16).map(value => factId(authoredText(value, 'parts.conceptIds', 26)));
       const child: AuthoredQuestionDraftInput = {
         title: safeSlice(`${draft.title?.trim() || safeSlice(prompt, 70)} ${label}`, 240),
         prompt: childPrompt, answer: authoredText(part.answer, 'parts.answer', 4000),
-        ...compact({ conceptIds, sourceIds: draft.sourceIds, difficulty: draft.difficulty, verification: draft.verification,
+        ...compact({ sourceIds: draft.sourceIds, difficulty: draft.difficulty, verification: draft.verification,
           explanation: part.explanation === undefined ? undefined : authoredText(part.explanation, 'parts.explanation', 4000),
           rubric: part.rubric === undefined ? undefined : rubricText(part.rubric, 'parts.rubric') }),
       };
       return { draft: child, prompt: childPrompt, id: await contentStableId('content.authoredQuestionPart', id, String(order)),
-        draftIndex, key: `${entry.key}-${order}`, parent, order };
+        draftIndex, key: `${entry.key}-${order}`, conceptIds, parent, order };
     }));
     return [{ ...entry, isParent: true as const }, ...children];
   }))).flat();
@@ -377,9 +379,7 @@ export async function buildAuthoredQuestionCommands(input: {
     const rubric = isParent ? undefined : rubricText(draft.rubric);
     if (!isParent && !parent && !explanation && !rubric) invalid('explanation', '每道题需要解析或评分要点。');
     const hints = isParent ? undefined : authoredHints(draft.hints);
-    // Each draft owns its own concept set: explicit draft.conceptIds intersect the witness pool, otherwise the shared input list.
-    const draftConceptIds = (parent ? draft.conceptIds : draft.conceptIds?.length ? draft.conceptIds : undefined) ?? input.conceptIds ?? [];
-    const draftConcepts = concepts.filter(concept => draftConceptIds.includes(concept.id));
+    const draftConcepts = concepts.filter(concept => item.conceptIds.includes(concept.id));
     const basis = [...new Map([...witnesses.values()]
       .filter(witness =>
         draftConcepts.some(concept => concept.id === witness.id) || witness.id === sourceQuestionId ||

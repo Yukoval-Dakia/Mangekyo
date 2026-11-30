@@ -1,4 +1,4 @@
-import { learnerId } from '@mangekyo/kernel';
+import { factId, learnerId } from '@mangekyo/kernel';
 import { expect, it } from 'vitest';
 import { buildAuthoredQuestionCommands } from './question-authoring.ts';
 import { parseQuestionWrite } from './question-writes.ts';
@@ -24,3 +24,19 @@ it('writes a stem, two independently graded parts and pinned part edges', async 
     from: { sourceUse: { id } }, to: { sourceUse: { id: parent } } })));
   await expect(buildAuthoredQuestionCommands({ ...base, drafts: [{ ...draft, parts: [] }] })).rejects.toThrow();
 });
+
+it.each([{ parentConceptIds: undefined }, { parentConceptIds: [] }])(
+  'inherits caller concepts when a suite has parent concepts $parentConceptIds', async ({ parentConceptIds }) => {
+    const learner = learnerId('01KFS4AAA00000000000000001');
+    const concept = factId('01KFS4AAA00000000000000002');
+    const { commands, questions } = await buildAuthoredQuestionCommands({
+      requestId: 'suite-concepts', mode: 'concept_gap', learner, conceptIds: [concept],
+      witnesses: [{ id: concept, rev: 1, epoch: '0', type: 'content.asset', kind: 'concept', title: '代入' }],
+      drafts: [{ prompt: '已知 x=2', answer: '2 和 4', ...(parentConceptIds ? { conceptIds: parentConceptIds } : {}),
+        parts: [{ label: '(1)', prompt: '求 x', answer: '2' },
+          { label: '(2)', prompt: '求 x²', answer: '4', conceptIds: [] }] }],
+    });
+    const targets = commands.filter(command => command.type === 'content.createKnowledgeEdge')
+      .map(command => parseEdgeWrite(command.input).edge).filter(edge => edge.kind === 'targets_concept');
+    expect(targets).toMatchObject([{ from: { sourceUse: { id: questions[0]!.id } }, to: { sourceUse: { id: concept } } }]);
+  });

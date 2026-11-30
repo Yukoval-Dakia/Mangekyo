@@ -176,13 +176,25 @@ it('verifies an authored suite against both ordered blind answers', async () => 
     hints: ['观察条件', '代入', '分别计算'], parts: [
       { label: '(1)', prompt: '求 x', answer: '2' }, { label: '(2)', prompt: '求 x²', answer: '4' },
     ] };
-  const run = (answer: string[], parts = draft.parts) => authorQuestionsWithModel({ topic: '代入' }, {
-    mode: 'concept_gap', provider, transport: async (_endpoint, body, _key, id) => {
+  const checks: string[] = [];
+  const parentCheck = '2 + 2 == 4', partCheck = '2 ** 2 == 4';
+  const run = (answer: string[], parts = draft.parts, conflictingCheck?: string) => authorQuestionsWithModel({ topic: '代入' }, {
+    mode: 'concept_gap', provider, pythonVerifier: async expression => {
+      checks.push(expression);
+      return { ran: true, passed: expression !== conflictingCheck };
+    },
+    transport: async (_endpoint, body, _key, id) => {
       if (id.startsWith('question-solve')) expect(JSON.stringify(body)).toContain('求 x²');
-      return { model: 'proxy/m1', content: JSON.stringify(id.startsWith('question-solve') ? { answer } : { questions: [{ ...draft, parts }] }) };
+      return { model: 'proxy/m1', content: JSON.stringify(id.startsWith('question-solve') ? { answer } : {
+        questions: [{ ...draft, pythonCheck: parentCheck, parts: parts.map((part, index) =>
+          index === 1 ? { ...part, pythonCheck: partCheck } : part) }],
+      }) };
     },
   });
-  expect((await run(['2', '4'])).questions[0]).toMatchObject({ parts: draft.parts, verification: { status: 'verified' } });
+  expect((await run(['2', '4'])).questions[0]).toMatchObject({ parts: draft.parts,
+    verification: { status: 'verified', method: 'dual_solve_and_python', pythonPassed: true } });
+  expect(checks).toEqual([parentCheck, partCheck]);
+  for (const check of checks.slice()) await expect(run(['2', '4'], draft.parts, check)).rejects.toMatchObject({ code: 'model_failed' });
   await expect(run(['2', '5'])).rejects.toMatchObject({ code: 'model_failed' });
   await expect(run(['2', '4'], [])).rejects.toMatchObject({ code: 'model_failed' });
 });

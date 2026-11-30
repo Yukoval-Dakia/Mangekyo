@@ -53,6 +53,7 @@ export type AuthoredQuestionPart = {
   readonly rubric?: string | readonly string[];
   readonly explanation?: string;
   readonly conceptIds?: readonly string[];
+  readonly pythonCheck?: string;
 };
 export type AuthoredQuestionDraft = {
   readonly mode: QuestionAuthorMode;
@@ -188,8 +189,8 @@ function systemPrompt(mode: QuestionAuthorMode, count: number, format: QuestionA
         ? ['若某题适合交互表达，可携带合法 interaction、response_schema、assessment_contract；否则省略这些字段按普通文字题输出。', ...interactiveCatalogInstructions]
         : []),
     `恰好生成 ${count} 道题。hints 恰好三条：L1 仅给方向、单行且不超过25字；L2 给关键第一步；L3 给完整思路。`,
-    ...(format === 'interactive' ? [] : ['同一母题可用 parts 描述 1–6 个按顺序排列、可独立作答的小题。母题 prompt 只写共同题干，每个小题都要有 label、prompt、answer，可附 rubric、explanation、conceptIds。普通单题省略 parts，组合题不要混用交互契约。']),
-    `仅输出 JSON：{"questions":[{"title":string,"prompt":string,"answer":string,"explanation":string,"rubric":[string],"hints":[string,string,string],"difficulty":"foundation"|"standard"|"challenge","conceptIds":[string],"sourceIds":[string],"errorStage":string,"mistakeReason":string,"variantRationale":string,"variant":{"relation":"single_condition"|"representation_transfer"|"numbers_only"|"confusable","preserved":[string],"changed":[string],"spoilsNext":"none"|"former"|"latter"|"unknown"},"discriminator":{"term":string,"scope":string,"change":string,"before":string,"after":[string,string]},"pythonCheck":string${format === 'interactive' ? '' : ',"parts"?:[{"label":string,"prompt":string,"answer":string,"rubric"?:string|string[],"explanation"?:string,"conceptIds"?:string[]}]'}${format === 'text' ? '' : ',"interaction":object,"response_schema":[object],"assessment_contract":[object]'}}]}。`,
+    ...(format === 'interactive' ? [] : ['同一母题可用 parts 描述 1–6 个按顺序排列、可独立作答的小题。母题 prompt 只写共同题干，每个小题都要有 label、prompt、answer，可附 rubric、explanation、conceptIds、pythonCheck。普通单题省略 parts，组合题不要混用交互契约。']),
+    `仅输出 JSON：{"questions":[{"title":string,"prompt":string,"answer":string,"explanation":string,"rubric":[string],"hints":[string,string,string],"difficulty":"foundation"|"standard"|"challenge","conceptIds":[string],"sourceIds":[string],"errorStage":string,"mistakeReason":string,"variantRationale":string,"variant":{"relation":"single_condition"|"representation_transfer"|"numbers_only"|"confusable","preserved":[string],"changed":[string],"spoilsNext":"none"|"former"|"latter"|"unknown"},"discriminator":{"term":string,"scope":string,"change":string,"before":string,"after":[string,string]},"pythonCheck":string${format === 'interactive' ? '' : ',"parts"?:[{"label":string,"prompt":string,"answer":string,"rubric"?:string|string[],"explanation"?:string,"conceptIds"?:string[],"pythonCheck"?:string}]'}${format === 'text' ? '' : ',"interaction":object,"response_schema":[object],"assessment_contract":[object]'}}]}。`,
   ].join('\n');
 }
 
@@ -282,8 +283,10 @@ function sanitizeParts(raw: unknown, concepts: ReadonlySet<string>): readonly Au
     if (Array.isArray(rubric) ? rubric.length > 12 || rubric.some(item => !item) : rubric === '') return null;
     if (value.explanation !== undefined && !explanation) return null;
     if (value.conceptIds !== undefined && (!Array.isArray(value.conceptIds) || value.conceptIds.some(id => typeof id !== 'string'))) return null;
+    const pythonCheck = sanitizePythonCheck(value.pythonCheck);
     labels.add(label);
     parts.push({ label, prompt, answer, ...(explanation ? { explanation } : {}),
+      ...(pythonCheck ? { pythonCheck } : {}),
       ...(rubric === undefined ? {} : { rubric }), ...(value.conceptIds === undefined ? {} : { conceptIds: allowedValues(value.conceptIds, concepts) }) });
   }
   return parts;
@@ -375,9 +378,10 @@ export async function authorQuestionsWithModel(
     const verified = await Promise.all(candidates.map(async (candidate, index) => ({
       ...candidate,
       verification: await verifyAuthoredQuestionDraft(candidate.parts ? {
-        title: candidate.title, answer: candidate.answer,
+        ...candidate,
         prompt: [candidate.prompt, ...candidate.parts.map(part => `${part.label} ${part.prompt}`)].join('\n\n'),
         partAnswers: candidate.parts.map(part => part.answer),
+        partPythonChecks: candidate.parts.flatMap(part => part.pythonCheck ? [part.pythonCheck] : []),
       } : candidate, {
         ...(options.verify !== undefined ? { verify: options.verify } : {}),
         ...(options.provider !== undefined ? { provider: options.provider } : {}),

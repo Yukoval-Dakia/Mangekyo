@@ -30,6 +30,7 @@ export type QuestionVerificationDraft = {
   readonly answer: string;
   readonly pythonCheck?: string;
   readonly partAnswers?: readonly string[];
+  readonly partPythonChecks?: readonly string[];
 };
 
 export type QuestionVerificationOptions = {
@@ -484,6 +485,23 @@ async function solveBlindly(
   return answer || null;
 }
 
+async function verifyPythonChecks(expressions: readonly string[], options: QuestionVerificationOptions) {
+  if (!expressions.length) return undefined;
+  const verify = options.pythonVerifier ?? runIsolatedPythonCheck;
+  let incomplete: Awaited<ReturnType<PythonCheckVerifier>> | undefined;
+  for (const expression of expressions) {
+    if (options.signal?.aborted) return { ran: false };
+    try {
+      const result = await verify(expression, options.signal);
+      if (result.ran && result.passed === false) return result;
+      if (!result.ran || result.passed !== true) incomplete ??= { ran: false, detail: result.detail ?? '验算未返回布尔结果。' };
+    } catch {
+      incomplete ??= { ran: false, detail: 'Python 验算执行失败。' };
+    }
+  }
+  return incomplete ?? { ran: true, passed: true };
+}
+
 /** Run answer-stripped blind dual-solving and optional isolated Python verification on a draft question. */
 export async function verifyAuthoredQuestionDraft(
   draft: QuestionVerificationDraft,
@@ -501,15 +519,12 @@ export async function verifyAuthoredQuestionDraft(
     throw new TeachingError('provider_timeout', '后台模型请求已取消。');
   }
 
-  const pythonExpr = draft.pythonCheck?.trim() ?? '';
-  const pythonTask = pythonExpr
-    ? (options.pythonVerifier ?? runIsolatedPythonCheck)(pythonExpr, options.signal)
-    : Promise.resolve(undefined);
+  const expressions = [draft.pythonCheck ?? '', ...(draft.partPythonChecks ?? [])].map(expression => expression.trim()).filter(Boolean);
 
   const [solve1, solve2, pythonSettled] = await Promise.allSettled([
     solveBlindly(draft, 1, options),
     solveBlindly(draft, 2, options),
-    pythonTask,
+    verifyPythonChecks(expressions, options),
   ]);
   if (options.signal?.aborted) {
     throw new TeachingError('provider_timeout', '后台模型请求已取消。');
