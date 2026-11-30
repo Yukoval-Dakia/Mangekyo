@@ -19,12 +19,15 @@
   border-radius: var(--radius-pill);
   background: var(--surface);
   color: var(--ink);
-  box-shadow: var(--shadow-sm);
+  box-shadow: none;
   z-index: 60;
 }
 
-.skip-content:focus {
+.skip-content:focus-visible {
   top: 12px;
+  box-shadow: var(--shadow-sm);
+  outline: 3px solid color-mix(in srgb, var(--focus) 28%, transparent);
+  outline-offset: 2px;
 }
 
 .side-rail {
