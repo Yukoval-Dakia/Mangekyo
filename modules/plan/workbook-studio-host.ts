@@ -6,7 +6,7 @@ import {
   readLearnerClock,
   revalidateManifest,
   stableId,
-  storeSettledValue,
+  type storeSettledValue,
   type DerivationId,
   type CommandId,
   type CommandReceipt,
@@ -73,7 +73,7 @@ export type WorkbookStudioPorts<
   readonly assertDeletionWatermark: (tx: ReadTransaction, wm: string) => Promise<void>;
   readonly readDeletionWatermark: (tx: ReadTransaction) => Promise<string>;
   readonly readRecordedCommand: (tx: ReadTransaction, id: CommandId) => Promise<unknown>;
-  readonly hooks: Parameters<typeof storeSettledValue>[3];
+  readonly publishAssessment: (tx: DbTransaction, selection: Parameters<typeof storeSettledValue>[2]) => Promise<void>;
   readonly handleActivity: (request: { purpose: string; id: CommandId; type: string; input: Json; deletionWatermark?: string }) => Promise<CommandReceipt>;
   readonly boundActivity: (
     tx: DbTransaction,
@@ -637,9 +637,7 @@ export function createWorkbookStudioHost<
       await ports.lockedTx(async tx => {
         if ((await revalidateManifest(tx, selected.manifest)).kind !== 'valid') ports.fail(409, '本次批改依据已经变化。');
         if ((await ports.allAssessments(tx, paperId, selected.assessmentId)).get(attemptId)?.[0]?.id !== prior?.id) return;
-        await tx.withLearnerWrite(async tick => {
-          await storeSettledValue(tx, tick, { ...publication, manifest: selected.manifest }, ports.hooks);
-        });
+        await ports.publishAssessment(tx, { ...publication, manifest: selected.manifest });
       });
       return get(paperId);
     },

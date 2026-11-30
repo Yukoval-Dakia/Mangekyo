@@ -9,6 +9,7 @@ export type { WorkspaceWriteView } from '../../executors/teaching/workspace-tool
 export { unconfirmedReplyMessage, unavailableReplyMessage } from '../../executors/teaching/session-feedback.ts';
 import { readRecordedCommand } from '../../kernel/src/commands/handle.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
+import { fenceTeachingCutoverHost } from '../../kernel/src/studio-session-host.ts';
 import { requestWork } from '../../kernel/src/work/index.ts';
 import { commandId, parseManifest, type Db, type ReadTransaction } from '../../kernel/src/index.ts';
 import { first45Histories, introductoryStudyCases as cases } from '../../executors/teaching/examples.ts';
@@ -23,7 +24,6 @@ import { isStudyCaseId, studyTurn } from '../../modules/activity/values.ts';
 import {
   createSessionReadEngine,
   createTurnSubmissionEngine,
-  fenceTeachingCutoverHost,
 } from '../../modules/companion/sessions-studio-host.ts';
 import { evaluateCrisisSupport } from '../../executors/teaching/crisis-support.ts';
 import { attachmentCurrent, attachmentSources, readMaterialText, readOwnStudyTurn, textSlice } from './reading.ts';
@@ -134,7 +134,7 @@ export async function openStudio(db: Db, activity: LoadedModule, { projectRecall
   });
   const handle = host.boundHandler([activity], hooks);
   await db.query('INSERT INTO learners(id) VALUES($1) ON CONFLICT DO NOTHING', [studioLearner]);
-  await fenceTeachingCutoverHost(host.lockedTx as never, slotType, confirmAccount().message);
+  await fenceTeachingCutoverHost(host.lockedTx, slotType, confirmAccount().message);
   for (const studyCase of cases) {
     for (const evidence of first45Histories[studyCase.id]) {
       const id = sourceId(studyCase.id, evidence.id);

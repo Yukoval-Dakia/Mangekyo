@@ -4,7 +4,7 @@ import { TeachingError } from '../../executors/teaching/index.ts';
 import { readFactType as factType } from '../../kernel/src/commands/fact-collection.ts';
 import { readRecordedCommand } from '../../kernel/src/commands/handle.ts';
 import {
-  isFactReadDenied, isFactUnavailable, LifecycleError,
+  isFactReadDenied, isFactUnavailable, LifecycleError, storeSettledValue,
   type CommandHooks, type Db, type FactId, type ReadContext, type ReadTransaction, type Revision,
 } from '../../kernel/src/index.ts';
 import { assertDeletionWatermark, assertUnburned, deletionWatermark as readDeletionWatermark } from '../../kernel/src/lifecycle.ts';
@@ -96,7 +96,8 @@ export function openWorkbook(db: Db, activity: LoadedModule, {
     assertDeletionWatermark: (tx, wm) => assertDeletionWatermark(tx, wm),
     readDeletionWatermark: tx => readDeletionWatermark(tx),
     readRecordedCommand: (tx, id) => readRecordedCommand(tx, id),
-    hooks, handleActivity: req => handle(req),
+    publishAssessment: (tx, selection) => tx.withLearnerWrite(tick => storeSettledValue(tx, tick, selection, hooks)),
+    handleActivity: req => handle(req),
     boundActivity: (tx, withSlot) => host.boundHandler([activity], hooks, tx,
       withSlot ? { bindCommandRead: (inner, _, base) => ({ ...base, slot: readCurrentQuestionVerification(inner) }) } : undefined),
     async submitBoundCommand(tx, pending, paperId, request) {

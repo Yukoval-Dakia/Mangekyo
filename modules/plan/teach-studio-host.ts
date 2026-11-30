@@ -1,4 +1,5 @@
 import {
+  readCurrentTeachingFeedback,
   derivationId,
   factId,
   isFactReadDenied,
@@ -6,12 +7,10 @@ import {
   learnerId,
   LifecycleError,
   listEffectLabels,
-  markSlotFailed,
   parseManifest,
   readDerivationSlot,
   stableId,
-  storeSettledValue,
-  type Db,
+  type storeSettledValue,
   type DbTransaction,
   type FactId,
   type FactSnapshot,
@@ -23,7 +22,6 @@ import {
   type Tick,
 } from '@mangekyo/kernel';
 
-const noopSettledHooks = { async onSlotChanged() {} };
 
 export const hasTeachingModelEffectHost = async (tx: ReadTransaction, slotKey: string) =>
   (await listEffectLabels(tx, 'session', slotKey)).has('teaching-model');
@@ -106,7 +104,11 @@ export type TeachStudioPorts<
   readonly readWork: (ref: TeachStudioWorkRef) => Promise<{ slotType: string; slotKey: string; deriver: string } | null | undefined>;
   readonly readReadyWork: (tx: ReadTransaction, ref: TeachStudioWorkRef) => Promise<unknown>;
   readonly finishWork: (ref: TeachStudioWorkRef, onFinish: (tx: DbTransaction, tick: Tick) => Promise<void>) => Promise<boolean>;
-  readonly failWork: (ref: TeachStudioWorkRef, onFail: (tx: DbTransaction, tick: Tick) => Promise<void>) => Promise<boolean>;
+  readonly failTeachingWork: (
+    ref: TeachStudioWorkRef, job: { slotType: string; slotKey: string },
+    error: { status: 'failed' | 'unknown'; message: string },
+  ) => Promise<void>;
+  readonly publishFeedback: (tx: DbTransaction, tick: Tick, selection: Parameters<typeof storeSettledValue>[2]) => Promise<void>;
   readonly recordLocalRead: (
     slotKey: string,
     stepKey: string,
@@ -286,19 +288,6 @@ export type TeachStudioPorts<
   readonly notion?: unknown;
 };
 
-export async function failTeachingWorkHost<RefT extends TeachStudioWorkRef>(
-  failWork: (ref: RefT, onFail: (tx: DbTransaction, tick: Tick) => Promise<void>) => Promise<boolean>,
-  completeTurnStream: (tx: ReadTransaction, turnId: string) => Promise<void>,
-  ref: RefT,
-  job: { slotType: string; slotKey: string },
-  error: { status: 'failed' | 'unknown'; message: string },
-) {
-  await failWork(ref, async (tx, tick) => {
-    await markSlotFailed(tx, job.slotType, job.slotKey, error, tick);
-    await completeTurnStream(tx, job.slotKey);
-  });
-}
-
 export async function executeStudioTeachHost<
   SubmissionT extends {
     caseId: string;
@@ -414,13 +403,7 @@ export async function executeStudioTeachHost<
     });
 
   async function readFeedback(tx: ReadTransaction, id: string, check: CheckT, prior?: SubmissionT) {
-    const { rows: [row] } = await tx.query<{ id: string; value: TeachStudioFeedback; manifest: unknown }>(
-      `SELECT d.id, d.value, d.manifest FROM slot_state s JOIN derivations d ON d.learner_id=s.learner_id AND d.id=s.current_id
-       WHERE s.learner_id=$1 AND s.slot_type=$2 AND s.slot_key=$3 AND NOT EXISTS (
-         SELECT 1 FROM effects e WHERE e.learner_id=$1 AND e.owner_kind='session' AND e.owner_id=$3
-           AND e.label='local:python_attempts' AND ((e.result #>> '{}')::jsonb->>'pythonAttemptsProjection') IS DISTINCT FROM '1')`,
-      [learner, ports.slotType, id],
-    );
+    const { rows: [row] } = await readCurrentTeachingFeedback<TeachStudioFeedback>(tx, ports.slotType, id);
     if (!row) return;
     const manifest = parseManifest(row.manifest);
     const submission = prior ?? ports.parseStudyTurn((await ports.readTeachingTurn(tx, id)).value);
@@ -476,7 +459,7 @@ export async function executeStudioTeachHost<
       const sourceIds = ledger.sourceIdsForDigest(feedback.workspaceBasis, ports.memoryId);
       const summary = ports.companionForegroundSummary(feedback, sourceIds.length);
       const digest = summary ? ports.foregroundDigest(job.slotKey, manifest, sourceIds, summary) : undefined;
-      await storeSettledValue(
+      await ports.publishFeedback(
         tx,
         tick,
         {
@@ -489,7 +472,6 @@ export async function executeStudioTeachHost<
           manifest,
           kind: 'carry',
         },
-        noopSettledHooks,
       );
       await ports.completeTurnStream(tx, job.slotKey);
       if (optedIn) await ports.onTurnCompleted?.(tx, tick, job.slotKey);
@@ -899,8 +881,6 @@ export async function executeStudioTeachHost<
   } catch (error) {
     const failure = ports.classifyTeachingFailure(error);
     if (!failure) throw error;
-    await failTeachingWorkHost(ports.failWork, ports.completeTurnStream, ref, job, failure);
+    await ports.failTeachingWork(ref, job, failure);
   }
 }
-
-export type { Db };

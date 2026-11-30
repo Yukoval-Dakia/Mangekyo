@@ -1,4 +1,5 @@
 import {
+  readClassroomCarePause,
   commandId,
   derivationId,
   factId,
@@ -174,16 +175,7 @@ export function createClassroomStudioHost<
   }
 
   async function sessionCarePause(tx: ReadTransaction, sessionId: FactId) {
-    const { rows: [row] } = await tx.query<{ any: boolean; start: boolean }>(
-      `SELECT COALESCE(BOOL_OR(COALESCE(d.value ? 'carePause', FALSE)), FALSE) AS any,
-         COALESCE(BOOL_OR(f.id=$3 AND COALESCE(d.value ? 'carePause', FALSE)), FALSE) AS start
-       FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-       JOIN slot_state s ON (s.learner_id,s.slot_type,s.slot_key)=(f.learner_id,$2,f.id)
-       JOIN derivations d ON (d.learner_id,d.id)=(s.learner_id,s.current_id)
-       WHERE f.learner_id=$1 AND f.type='activity.studyTurn' AND f.retracted_rev IS NULL
-         AND r.data->>'sessionId'=$3 AND NOT d.is_shadow AND d.lifecycle='effective' AND d.invalidated_tick IS NULL`,
-      [tx.learner, ports.slotType, sessionId],
-    );
+    const { rows: [row] } = await readClassroomCarePause(tx, ports.slotType, sessionId);
     return { any: Boolean(row?.any), start: Boolean(row?.start) };
   }
 

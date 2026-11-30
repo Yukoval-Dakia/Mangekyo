@@ -1,4 +1,19 @@
-import { derivationId, factId, readEffectiveDerivation, stableId, type FactId, type ReadTransaction, type Revision, type SlotRef } from '@mangekyo/kernel';
+import {
+  listGardeningContent,
+  listGardeningDependencies,
+  derivationId,
+  factId,
+  listEffectReceipts,
+  listFactsStatus,
+  readEffectReceipt,
+  readEffectiveDerivation,
+  readLearnerClock,
+  stableId,
+  type FactId,
+  type ReadTransaction,
+  type Revision,
+  type SlotRef,
+} from '@mangekyo/kernel';
 import { addSetValue, purposeAllowed } from '@mangekyo/module-content/facts/content-guard';
 import type { GardeningGreenAction, GardeningInboxPlan, GardeningYellowProposal, KbGardeningSnapshot } from '@mangekyo/module-content/facts/kb-gardening';
 import { questionStateId } from '@mangekyo/module-content/facts/question-state';
@@ -88,26 +103,12 @@ function extractPaperSourceQuestionIds(data: Record<string, unknown>): FactId[] 
 export async function scanKbHostContent(
   tx: ReadTransaction, verifyContent: VerifyContentUse, { nowMs = Date.now() }: { nowMs?: number } = {},
 ): Promise<{ snapshot: KbGardeningSnapshot; entries: Map<FactId, HostContentRow>; clock: number }> {
-  const [{ rows }, { rows: auxRows }, { rows: [clockRow] }] = await Promise.all([
-    tx.query(
-      `SELECT f.id, f.type, f.current_rev AS rev, f.access_epoch::text AS "accessEpoch", f.purpose, f.sticky,
-         (f.retracted_rev IS NOT NULL OR EXISTS(SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)) AS retracted,
-         EXISTS(SELECT 1 FROM fact_revs r WHERE r.learner_id=f.learner_id AND r.fact_id=f.id AND r.author='learner') AS "anyLearnerRev",
-         (SELECT data FROM fact_revs r WHERE r.learner_id=f.learner_id AND r.fact_id=f.id AND r.rev=f.current_rev) AS data,
-         f.changed_tick::text AS "changedTick"
-       FROM facts f WHERE f.learner_id=$1
-         AND f.type IN ('content.asset', 'content.textbookPage', 'content.knowledgeEdge', 'activity.organizerNote')`,
-      [tx.learner]),
-    tx.query(
-      `SELECT f.id, f.type, f.current_rev AS rev, f.access_epoch::text AS "accessEpoch", f.purpose,
-         (f.retracted_rev IS NOT NULL OR EXISTS(SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)) AS retracted,
-         (SELECT data FROM fact_revs r WHERE r.learner_id=f.learner_id AND r.fact_id=f.id AND r.rev=f.current_rev) AS data
-       FROM facts f WHERE f.learner_id=$1
-         AND f.type IN ('activity.workbookAttempt', 'activity.workbookPaper', 'content.questionState', 'capture.source', 'activity.workspaceEntry')`,
-      [tx.learner]),
-    tx.query('SELECT clock::text AS clock FROM learners WHERE id=$1', [tx.learner]),
+  const [{ rows }, { rows: auxRows }, clockTick] = await Promise.all([
+    listGardeningContent(tx),
+    listGardeningDependencies(tx),
+    readLearnerClock(tx),
   ]);
-  const clock = Number((clockRow as { clock?: string } | undefined)?.clock ?? 0);
+  const clock = Number(clockTick);
 
   const rawById = new Map<FactId, ScanRow>();
   const normalizedRows: ScanRow[] = (rows as unknown as ScanRow[]).map(raw => ({
@@ -290,16 +291,15 @@ const decodeRow = (row: Record<string, unknown>): { stepKey: string; result: Rec
 };
 
 export async function readGardeningEffects(tx: ReadTransaction) {
-  const { rows } = await tx.query(
-    `SELECT step_key, label, state, result FROM effects
-      WHERE learner_id=$1 AND owner_kind='session' AND owner_id=$2
-        AND label = ANY($3::text[]) ORDER BY ended_tick DESC, step_key DESC`,
-    [tx.learner, gardeningOwnerId, [GARDENING_DECISION_LABEL, GARDENING_GREEN_LABEL, GARDENING_UNDO_LABEL]]);
+  const rows = await listEffectReceipts(tx, {
+    ownerKind: 'session', ownerId: gardeningOwnerId,
+    labels: [GARDENING_DECISION_LABEL, GARDENING_GREEN_LABEL, GARDENING_UNDO_LABEL],
+  });
   const decisions: GardeningDecisionRow[] = [];
   const green: GardeningGreenRow[] = [];
   const undoneTokens = new Set<string>();
   const undoneLegacyActionIds = new Set<string>();
-  const decodedRows = (rows as Record<string, unknown>[]).flatMap(row => {
+  const decodedRows = rows.flatMap(row => {
     const decoded = decodeRow(row);
     return decoded ? [{ row, decoded }] : [];
   });
@@ -806,6 +806,7 @@ export type InboxContext = {
   readonly playbookProposals: readonly PlaybookRetireProposal[]; readonly stickyPlaybookIds: ReadonlySet<string>;
 };
 export type GardeningRunDeps = {
+  readonly recordEffect: (stepKey: string, label: string, input: unknown, result: unknown) => Promise<void>;
   readonly loadInbox?: (tx: ReadTransaction) => Promise<InboxContext>;
   readonly executeCommands: (
     tx: ReadTransaction, requestKey: string, specs: readonly GardeningCommandSpec[],
@@ -813,38 +814,8 @@ export type GardeningRunDeps = {
   readonly questionStateRev?: (tx: ReadTransaction, questionId: string) => Promise<number | undefined>;
   readonly verifyContent?: VerifyContentUse;
 };
-type WriteTx = ReadTransaction & {
-  withLearnerWrite: (write: (tick: never) => Promise<unknown>) => Promise<unknown>; query: ReadTransaction['query'];
-};
-
-const findEffectRow = async (tx: ReadTransaction, stepKey: string, label: string) => {
-  const { rows: [saved] } = await tx.query<{ state: string; result: unknown; input_digest: string }>(
-    `SELECT state, result, input_digest FROM effects
-       WHERE learner_id=$1 AND owner_kind='session' AND owner_id=$2 AND step_key=$3 AND label=$4`,
-    [tx.learner, gardeningOwnerId, stepKey, label]);
-  return saved;
-};
-const canonicalJson = (value: unknown): string => {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
-  if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
-  const record = value as Record<string, unknown>;
-  return '{' + Object.keys(record).sort().map(key => JSON.stringify(key) + ':' + canonicalJson(record[key])).join(',') + '}';
-};
-const sha256Hex = async (text: string): Promise<string> =>
-  [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map(b => b.toString(16).padStart(2, '0')).join('');
-
-const recordEffect = async (tx: WriteTx, stepKey: string, label: string, input: unknown, result: unknown) =>
-  tx.withLearnerWrite(async tick => {
-    const inputCanonical = canonicalJson(input);
-    await tx.query(
-      `INSERT INTO effects (learner_id, owner_kind, owner_id, step_key, label, input_digest, input,
-         provider_effect_id, state, result, started_tick, ended_tick, budget_route, reserved_usd_micros, actual_usd_micros)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'done',$9,$10,$10,NULL,NULL,NULL)
-       ON CONFLICT (learner_id, owner_kind, owner_id, step_key, label) DO NOTHING`,
-      [tx.learner, 'session', gardeningOwnerId, stepKey, label,
-        await sha256Hex(inputCanonical), inputCanonical, null, canonicalJson(result), String(tick)]);
-    return undefined as never;
-  });
+const findEffectRow = (tx: ReadTransaction, stepKey: string, label: string) =>
+  readEffectReceipt(tx, { ownerKind: 'session', ownerId: gardeningOwnerId, stepKey, label });
 
 export function parseGardeningActionRequest(raw: Record<string, unknown>, requestId: string) {
   const batch = raw.batch === true;
@@ -869,7 +840,7 @@ export function parseGardeningUndoRequest(raw: Record<string, unknown>, requestI
 }
 
 export async function runGardeningActions(
-  tx: WriteTx, deps: GardeningRunDeps,
+  tx: ReadTransaction, deps: GardeningRunDeps,
   request: {
     requestId: string; effectDigest: string; effectInput: unknown; batch: boolean;
     batchAction: string; items: readonly Record<string, unknown>[];
@@ -906,7 +877,7 @@ export async function runGardeningActions(
       const executionStepKey = `green:${requestId}:${meta.actionId}`;
       const written = receipts.flatMap(receipt => receipt.wrote ?? []);
       const targetWrite = written.find(write => write.id === meta.targetId) ?? written[written.length - 1];
-      await recordEffect(tx, executionStepKey, GARDENING_GREEN_LABEL, { requestId, actionId: meta.actionId }, {
+      await deps.recordEffect(executionStepKey, GARDENING_GREEN_LABEL, { requestId, actionId: meta.actionId }, {
         status: 'executed', actionId: meta.actionId, undoToken: undo_token, executionStepKey,
         action: {
           actionId: meta.actionId, tier: 'green', actionKind: meta.actionKind, targetKind: meta.targetKind,
@@ -919,19 +890,19 @@ export async function runGardeningActions(
       });
     }
     if (decision.decision.decision !== 'apply_green') {
-      await recordEffect(tx, `decision:${decision.decision.proposalId}`, GARDENING_DECISION_LABEL,
+      await deps.recordEffect(`decision:${decision.decision.proposalId}`, GARDENING_DECISION_LABEL,
         { requestId, proposalId: decision.decision.proposalId, action },
         { proposalId: decision.decision.proposalId, decision: decision.decision.decision });
     }
     if (i + 1 < request.items.length && decision.commands.length > 0) inbox = await loadInbox(tx);
   }
   const receipt = { status: 'ok', processed: request.items.length };
-  await recordEffect(tx, stepKey, GARDENING_ACTION_LABEL, request.effectInput, receipt);
+  await deps.recordEffect(stepKey, GARDENING_ACTION_LABEL, request.effectInput, receipt);
   return receipt;
 }
 
 export async function runGardeningUndo(
-  tx: WriteTx, deps: GardeningRunDeps, scanEntries: (tx: ReadTransaction) => Promise<Map<string, HostContentRow>>,
+  tx: ReadTransaction, deps: GardeningRunDeps, scanEntries: (tx: ReadTransaction) => Promise<Map<string, HostContentRow>>,
   request: { requestId: string; effectDigest: string; effectInput: unknown; actionId: string; undoToken: string },
 ): Promise<unknown> {
   const { requestId, actionId, undoToken } = request;
@@ -953,7 +924,7 @@ export async function runGardeningUndo(
   });
   await deps.executeCommands(tx, requestId, plan.commands);
   const result = { status: 'undone', actionId, ref: plan.commands[plan.commands.length - 1]?.input.id as string | undefined };
-  await recordEffect(tx, stepKey, GARDENING_UNDO_LABEL, request.effectInput, { ...result, undoToken, executionStepKey: greenRecord.stepKey });
+  await deps.recordEffect(stepKey, GARDENING_UNDO_LABEL, request.effectInput, { ...result, undoToken, executionStepKey: greenRecord.stepKey });
   return result;
 }
 
@@ -971,7 +942,7 @@ export function makeContentVerifier(tx: ReadTransaction, primitives: VerifyPrimi
     const key = `${use.id}:${use.rev}:${use.accessEpoch ?? ''}`;
     if (!memo.has(key)) {
       memo.set(key, (async () => {
-        const { rows: [row] } = await tx.query<{ type: string }>('SELECT type FROM facts WHERE learner_id=$1 AND id=$2', [tx.learner, use.id]);
+        const [row] = await listFactsStatus(tx, [use.id]);
         if (row?.type !== primitives.captureSourceType) return true;
         try {
           await primitives.reopenCapture(use);
@@ -1015,9 +986,8 @@ export async function executeGardeningCommands(
 }
 
 export async function readQuestionStateRev(tx: ReadTransaction, questionId: string): Promise<number | undefined> {
-  const { rows: [row] } = await tx.query<{ rev: number }>(
-    'SELECT current_rev AS rev FROM facts WHERE learner_id=$1 AND id=$2', [tx.learner, await questionStateId(factId(questionId))]);
-  return row?.rev;
+  const [row] = await listFactsStatus(tx, [await questionStateId(factId(questionId))]);
+  return row?.currentRev;
 }
 
 export function bindEffectiveSlotRead<T extends { slot: unknown }>(tx: ReadTransaction, base: T): T {

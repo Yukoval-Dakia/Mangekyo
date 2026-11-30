@@ -1,5 +1,6 @@
 import type { AuthoringWitnessInput } from '@mangekyo/module-content/facts/textbook-authoring';
 import {
+  listStoredQuestionIds,
   commandId,
   createCommandReadContext,
   factId,
@@ -141,12 +142,7 @@ export function createIqdbStudioHost<
   ProposalInput extends { requestId: string; questionRefs: readonly QuestionRefItem[]; excludeQuestionIds?: readonly string[]; durationMinutes?: number | null },
 >(ports: IqdbStudioPorts<Inspected, ProposalInput>) {
   async function listQuestions(tx: ReadTransaction, { teachingOnly = false }: { teachingOnly?: boolean } = {}) {
-    const { rows } = await tx.query<{ id: FactId; purpose: readonly string[] }>(
-      `SELECT f.id, f.purpose FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-       WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL AND r.data->>'kind'='question'
-         AND f.purpose && ARRAY['storage',$3,'all']::text[] ORDER BY f.id`,
-      [tx.learner, assetType, ports.purpose],
-    );
+    const { rows } = await listStoredQuestionIds(tx, assetType, ports.purpose);
     const questions: (Inspected['public'] & { teachingAuthorized: boolean })[] = [];
     for (const { id, purpose: purposes } of rows) {
       const strict = purposes.includes('teaching') || purposes.includes('all') ? await ports.inspectQuestion(tx, id) : undefined;

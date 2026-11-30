@@ -1,4 +1,6 @@
 import {
+  readOnboardingAssetCounts,
+  readOnboardingGoalAndExamCount,
   commandId,
   createCommandReadContext,
   factId,
@@ -39,24 +41,9 @@ export type OnboardingApplyResult = {
 export async function readOnboardingStatusCounts(tx: ReadTransaction, teachingPurpose: string) {
   const count = async (type: string, byPurpose = 'storage') =>
     (await listActiveFactsByTypes(tx, { types: [type], purpose: byPurpose, limit: 500 })).rows.length;
-  const { rows } = await tx.query<{ kind: string; total: number }>(
-    `SELECT r.data->>'kind' AS kind, count(*)::int AS total
-     FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-     WHERE f.learner_id=$1 AND f.type='content.asset' AND f.retracted_rev IS NULL AND r.kind='value'
-       AND f.purpose && ARRAY['storage','all']::text[] AND r.data->>'kind' = ANY($2::text[]) GROUP BY 1`,
-    [tx.learner, ['discipline', 'concept', 'question']],
-  );
+  const { rows } = await readOnboardingAssetCounts(tx, ['discipline', 'concept', 'question']);
   const found = Object.fromEntries(rows.map(({ kind, total }) => [kind, total]));
-  const { rows: [goal] } = await tx.query<{ text: string | null; total: number }>(
-    `SELECT
-      (SELECT r.data->>'text' FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-       WHERE f.learner_id=$1 AND f.type='activity.studyGoal' AND f.retracted_rev IS NULL AND r.kind='value'
-         AND f.purpose && ARRAY['storage','all']::text[] ORDER BY r.tick DESC, f.id DESC LIMIT 1) AS text,
-      (SELECT count(*)::int FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-       WHERE f.learner_id=$1 AND f.type='plan.rule' AND f.retracted_rev IS NULL AND r.kind='value'
-         AND f.purpose && ARRAY['storage','all']::text[] AND r.data->>'kind'='exam') AS total`,
-    [tx.learner],
-  );
+  const { rows: [goal] } = await readOnboardingGoalAndExamCount(tx);
   return {
     goals: await count('activity.studyGoal'),
     memories: await count('companion.memory', teachingPurpose),

@@ -1,4 +1,6 @@
 import {
+  listNotionSourceRevisions,
+  listNotionDenialSteps,
   commandId,
   FactReadDeniedError,
   isFactUnavailable,
@@ -62,11 +64,7 @@ export async function savedNotionWitnessesFromInputs(
   facts: readonly { id: FactId; rev: number; accessEpoch: string }[],
 ) {
   if (!facts.length) return [];
-  const { rows } = await tx.query<{ id: string; rev: number }>(
-    `SELECT f.id,r.rev FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id)=(f.learner_id,f.id)
-     WHERE f.learner_id=$1 AND f.type=$2 AND f.id=ANY($3) AND r.data->>'kind'='notion'`,
-    [tx.learner, captureSourceType, facts.map(i => i.id)],
-  );
+  const { rows } = await listNotionSourceRevisions(tx, captureSourceType, facts.map(i => i.id));
   const ids = new Set(rows.map(r => `${r.id}:${r.rev}`));
   return facts
     .filter(f => ids.has(`${f.id}:${f.rev}`))
@@ -165,10 +163,7 @@ export function createNotionMutator(ports: NotionMutatePorts) {
       if (sel.preset !== 'storage' && sel.preset !== 'learning') {
         throw ports.makeError(422, '短期材料不能同步为长期原件。');
       }
-      const denied = await tx.query<{ step_key: string }>(
-        `SELECT step_key FROM effects WHERE learner_id=$1 AND owner_kind='session' AND owner_id=$2 AND label='notion-access-denial'`,
-        [tx.learner, ports.denialOwner(selectionId, epoch)],
-      );
+      const denied = await listNotionDenialSteps(tx, ports.denialOwner(selectionId, epoch));
       const existing = await notionSources(tx, sel);
       return {
         selection: sel,

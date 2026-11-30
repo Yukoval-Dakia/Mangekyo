@@ -7,7 +7,6 @@ import {
   readLatestCompletedEffect,
   stableId,
   type CommandHandler,
-  type DbTransaction,
   type FactId,
   type FactSnapshot,
   type Json,
@@ -52,7 +51,6 @@ export type PricedMaintenanceOutcome =
 export type MaintenanceStudioPorts<Provider, Snap, Candidate, SelectedGap> = {
   readonly learner: LearnerId;
   readonly snapshot: <T>(run: (tx: ReadTransaction) => Promise<T>) => Promise<T>;
-  readonly tx: <T>(run: (tx: DbTransaction) => Promise<T>) => Promise<T>;
   readonly handle: (req: { actor: 'companion'; purpose: string; type: string; id: ReturnType<typeof commandId>; input: Json }) => Promise<{ state: string }>;
   readonly makeRunKey: (currentDate: string, nowMs: number) => string;
   readonly makeError: (status: number, message: string, code?: string) => Error;
@@ -129,7 +127,7 @@ export type MaintenanceStudioPorts<Provider, Snap, Candidate, SelectedGap> = {
   readonly reinterpretAttempts: Parameters<typeof runLivingMineMaintenanceAddons>[0]['reinterpret'];
   readonly buildTextbookCommands: Parameters<typeof runLivingMineMaintenanceAddons>[0]['buildCommands'];
   readonly authoringWitnesses: (snapshots: ReadonlyMap<string, FactSnapshot>, ids: Iterable<string>) => AuthoringWitnessInput[];
-  readonly recordCompleted: (tx: DbTransaction, tick: Tick, record: {
+  readonly recordCompleted: (record: {
     ownerKind: 'session';
     ownerId: string;
     stepKey: string;
@@ -367,36 +365,32 @@ export async function runKnowledgeMaintenanceHost<Provider, Snap, Candidate, Sel
   }
 
   const { model, reportedModel, inputTokens, outputTokens, durationMs } = result.usage;
-  await ports.tx(tx =>
-    tx.withLearnerWrite(tick =>
-      ports.recordCompleted(tx, tick, {
-        ownerKind: 'session',
-        ownerId: `maintenance:${runKey}`,
-        stepKey: MAINTENANCE_LABEL,
-        label: MAINTENANCE_LABEL,
-        providerEffectId: `maintenance:${runKey}`,
-        input: { trigger: context.trigger, force, currentDate },
-        result: {
-          model,
-          ...(reportedModel ? { reportedModel } : {}),
-          ...(gardenUsage.inputTokens ? { inputTokens: (inputTokens ?? 0) + gardenUsage.inputTokens } : inputTokens !== undefined ? { inputTokens } : {}),
-          ...(gardenUsage.outputTokens ? { outputTokens: (outputTokens ?? 0) + gardenUsage.outputTokens } : outputTokens !== undefined ? { outputTokens } : {}),
-          durationMs: durationMs + gardenUsage.durationMs,
-          route: 'knowledge-maintenance',
-          ranAtMs: nowMs,
-          proposedEdges,
-          prepNoteId,
-          proposedTextbookUpdates,
-          authoredQuestions,
-          gardenedQuestionMeta,
-          compressedEmergencyCards: addons.compressedEmergencyCards,
-          reinterpretedAttempts: addons.reinterpretedAttempts,
-          liveOverlayProposals: addons.liveOverlayProposals,
-          rationale: plan.rationale,
-        } as Json,
-      }),
-    ),
-  );
+  await ports.recordCompleted({
+    ownerKind: 'session',
+    ownerId: `maintenance:${runKey}`,
+    stepKey: MAINTENANCE_LABEL,
+    label: MAINTENANCE_LABEL,
+    providerEffectId: `maintenance:${runKey}`,
+    input: { trigger: context.trigger, force, currentDate },
+    result: {
+      model,
+      ...(reportedModel ? { reportedModel } : {}),
+      ...(gardenUsage.inputTokens ? { inputTokens: (inputTokens ?? 0) + gardenUsage.inputTokens } : inputTokens !== undefined ? { inputTokens } : {}),
+      ...(gardenUsage.outputTokens ? { outputTokens: (outputTokens ?? 0) + gardenUsage.outputTokens } : outputTokens !== undefined ? { outputTokens } : {}),
+      durationMs: durationMs + gardenUsage.durationMs,
+      route: 'knowledge-maintenance',
+      ranAtMs: nowMs,
+      proposedEdges,
+      prepNoteId,
+      proposedTextbookUpdates,
+      authoredQuestions,
+      gardenedQuestionMeta,
+      compressedEmergencyCards: addons.compressedEmergencyCards,
+      reinterpretedAttempts: addons.reinterpretedAttempts,
+      liveOverlayProposals: addons.liveOverlayProposals,
+      rationale: plan.rationale,
+    } as Json,
+  });
 
   return {
     ran: true as const,

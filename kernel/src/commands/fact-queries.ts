@@ -251,6 +251,28 @@ export const listCompletedEffects = (tx: ReadTransaction, q: CompletedEffectsQue
     [tx.learner, q.ownerKind, q.ownerId, q.label],
   );
 
+export async function listEffectReceipts(
+  tx: ReadTransaction,
+  scope: Pick<CompletedEffectsQuery, 'ownerKind' | 'ownerId'> & { readonly labels: readonly string[] },
+) {
+  const { rows } = await tx.query<{ step_key: string; label: string; state: string; result: unknown }>(
+    `SELECT step_key, label, state, result FROM effects
+      WHERE learner_id=$1 AND owner_kind=$2 AND owner_id=$3
+        AND label=ANY($4::text[]) ORDER BY ended_tick DESC, step_key DESC`,
+    [tx.learner, scope.ownerKind, scope.ownerId, scope.labels],
+  );
+  return rows;
+}
+
+export async function readEffectReceipt(tx: ReadTransaction, scope: CompletedEffectsQuery & { readonly stepKey: string }) {
+  const { rows: [row] } = await tx.query<{ state: string; result: unknown; input_digest: string }>(
+    `SELECT state, result, input_digest FROM effects
+      WHERE learner_id=$1 AND owner_kind=$2 AND owner_id=$3 AND step_key=$4 AND label=$5`,
+    [tx.learner, scope.ownerKind, scope.ownerId, scope.stepKey, scope.label],
+  );
+  return row;
+}
+
 export type SlotFailure = { readonly status: 'blocked' | 'failed' | 'unknown'; readonly message?: string; readonly reason?: string };
 
 export async function markSlotFailed(tx: DbTransaction, slotType: string, slotKey: string, failure: SlotFailure, tick?: Tick) {

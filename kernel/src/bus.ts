@@ -6,6 +6,7 @@ import {
   FactReadDeniedError,
   guardAccess,
   InvalidReadRequestError,
+  snapshotFactReaders,
   type FactAccessActor,
 } from './commands/reads.ts';
 import type { Db, LearnerScope, ReadTransaction } from './db/types.ts';
@@ -40,6 +41,20 @@ type BusActor<T, Preset extends string> = FactAccessActor & {
 const ALLOWED_QUERY_KEYS = new Set(['types', 'limit', 'textQuery', 'vector', 'edgeHop', 'spoilerFilter']);
 const RRF_K = 60;
 type StoredHandle = { entry: BusHandleEntry; witness: BusWitness };
+
+async function* activeFactPages(tx: ReadTransaction, types: readonly string[], purpose: string) {
+  const limit = 256;
+  let afterId: FactId | undefined;
+  while (true) {
+    const { rows } = await listActiveFactsByTypes(tx, {
+      types, purpose, limit, ...(afterId === undefined ? {} : { afterId }),
+    });
+    if (rows.length === 0) return;
+    yield rows.map(row => row.id);
+    if (rows.length < limit) return;
+    afterId = rows[rows.length - 1]!.id;
+  }
+}
 
 function trimToolMessage(message: string): string {
   const clean = message.trim() || '请求未能完成。';
@@ -169,21 +184,24 @@ async function traverseAuthorizedEdges<T, Preset extends string>(
   const edgeType = options.edgeType ?? 'content.knowledgeEdge';
   const maxHops = options.maxHops ?? 1;
   const allowedKinds = options.kinds?.length ? new Set(options.kinds) : undefined;
-  const edgeRows = await listActiveFactsByTypes(tx, { types: [edgeType], purpose: actor.purpose, limit: 500 });
   const authorizedEdges: { fromId: FactId; toId: FactId; witness: BusWitness }[] = [];
-  for (const { id } of edgeRows.rows) {
-    try {
-      const snapshot = await guardAccess(tx, { id, mode: 'following' }, actor);
-      if (options.allows && !options.allows(snapshot)) continue;
-      const parsed = readEdgeEndpoints(snapshot.value);
-      if (!parsed || (allowedKinds && !allowedKinds.has(parsed.kind))) continue;
-      authorizedEdges.push({
-        fromId: factId(parsed.fromId),
-        toId: factId(parsed.toId),
-        witness: { ...snapshot.ref, type: snapshot.type, accessEpoch: snapshot.accessEpoch, mode: 'following' },
-      });
-    } catch (error) {
-      if (!(error instanceof FactNotFoundError || error instanceof FactReadDeniedError)) throw error;
+  for await (const ids of activeFactPages(tx, [edgeType], actor.purpose)) {
+    const reader = snapshotFactReaders(tx)(actor.purpose, fact => actor.maySend(fact));
+    await reader.preloadFollowing(ids);
+    for (const id of ids) {
+      try {
+        const snapshot = await reader.fact(id, { mode: 'following' });
+        if (options.allows && !options.allows(snapshot)) continue;
+        const parsed = readEdgeEndpoints(snapshot.value);
+        if (!parsed || (allowedKinds && !allowedKinds.has(parsed.kind))) continue;
+        authorizedEdges.push({
+          fromId: factId(parsed.fromId),
+          toId: factId(parsed.toId),
+          witness: { ...snapshot.ref, type: snapshot.type, accessEpoch: snapshot.accessEpoch, mode: 'following' },
+        });
+      } catch (error) {
+        if (!isFactUnavailable(error)) throw error;
+      }
     }
   }
   const allowed = new Map<FactId, boolean>();
@@ -264,8 +282,7 @@ function readScope<T, Preset extends string>(
     return project;
   }
 
-  async function open(ref: BusRef, project: Project<T>, spoilerFilter?: (snapshot: FactSnapshot) => boolean) {
-    const snapshot = await guardAccess(tx, ref, actor);
+  function projectFact(snapshot: FactSnapshot, mode: BusRef['mode'], project: Project<T>, spoilerFilter?: BusQuery['spoilerFilter']) {
     if (spoilerFilter && !spoilerFilter(snapshot)) {
       throw new FactReadDeniedError('recipient', 'Fact filtered by spoiler guard');
     }
@@ -275,9 +292,13 @@ function readScope<T, Preset extends string>(
       ...snapshot.ref,
       type: snapshot.type,
       accessEpoch: snapshot.accessEpoch,
-      mode: ref.mode,
+      mode,
     };
     return { item, witness, snapshot };
+  }
+
+  async function open(ref: BusRef, project: Project<T>, spoilerFilter?: BusQuery['spoilerFilter']) {
+    return projectFact(await guardAccess(tx, ref, actor), ref.mode, project, spoilerFilter);
   }
 
   async function resolve(
@@ -397,68 +418,44 @@ function readScope<T, Preset extends string>(
       return { items, witnesses };
     }
 
-    const candidates = new Map<FactId, { item: T; witness: BusWitness; snapshot: FactSnapshot }>();
-    let after: FactId | null = null;
-    const scanBatch = Math.min(Math.max(limit * 4, 50), 200);
-    while (candidates.size < 400) {
-      const { rows } = await listActiveFactsByTypes(tx, {
-        types: filter.types,
-        purpose: actor.purpose,
-        ...(after ? { afterId: after } : {}),
-        limit: scanBatch,
-      });
-      for (const { id } of rows) {
-        try {
-          const opened = await open({ id, mode: 'following' }, project, filter.spoilerFilter);
-          candidates.set(id, opened);
-        } catch (error) {
-          if (!(error instanceof FactNotFoundError || error instanceof FactReadDeniedError)) throw error;
-        }
-      }
-      if (rows.length < scanBatch) break;
-      after = rows[rows.length - 1]!.id;
-    }
-
-    const rankedLists: string[][] = [];
-    let edgeWitnesses: BusWitness[] = [];
-    if (filter.textQuery?.trim()) {
-      const rawText = filter.textQuery.trim();
-      const tokens = tokenizeQuery(rawText);
-      const lexicalRanked = [...candidates.entries()]
-        .map(([id, entry]) => ({
-          id,
-          score: lexicalOverlapScore(JSON.stringify(entry.item), rawText, tokens),
-        }))
-        .filter(entry => entry.score > 0)
-        .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
-        .map(entry => entry.id);
-      rankedLists.push(lexicalRanked);
-    }
-    if (filter.vector?.length) {
-      const vectorRanked = [...candidates.entries()]
-        .map(([id, entry]) => {
-          const emb = extractEmbedding(entry.snapshot.value);
-          return { id, score: emb ? cosineSimilarity(filter.vector!, emb) : 0 };
-        })
-        .filter(entry => entry.score > 0)
-        .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
-        .map(entry => entry.id);
-      rankedLists.push(vectorRanked);
-    }
-    if (filter.edgeHop) {
-      const hopSpec: BusEdgeHopFilter = filter.edgeHop;
-      const hopped = await traverseAuthorizedEdges(tx, actor, hopSpec.fromIds, {
+    const hopSpec: BusEdgeHopFilter | undefined = filter.edgeHop;
+    const hopped = hopSpec
+      ? await traverseAuthorizedEdges(tx, actor, hopSpec.fromIds, {
         ...(hopSpec.edgeType ? { edgeType: hopSpec.edgeType } : {}),
         ...(hopSpec.kinds ? { kinds: hopSpec.kinds } : {}),
         ...(hopSpec.maxHops ? { maxHops: hopSpec.maxHops } : {}),
         ...(filter.spoilerFilter ? { allows: filter.spoilerFilter } : {}),
-      });
-      edgeWitnesses = hopped.edgeWitnesses;
-      const hopRanked = hopped.neighborIds.filter(id => candidates.has(id));
-      rankedLists.push(hopRanked);
+      })
+      : undefined;
+    const neighborIds = new Set(hopped?.neighborIds);
+    const text = filter.textQuery?.trim() ?? '';
+    const tokens = tokenizeQuery(text);
+    const vector = filter.vector;
+    const lexical: { id: FactId; score: number }[] = [];
+    const semantic: typeof lexical = [];
+    const candidates = new Map<FactId, { item: T; witness: BusWitness }>();
+    for await (const ids of activeFactPages(tx, filter.types, actor.purpose)) {
+      const reader = snapshotFactReaders(tx)(actor.purpose, fact => actor.maySend(fact));
+      await reader.preloadFollowing(ids);
+      for (const id of ids) {
+        try {
+          const snapshot = await reader.fact(id, { mode: 'following' });
+          const { item, witness } = projectFact(snapshot, 'following', project, filter.spoilerFilter);
+          const textScore = text ? lexicalOverlapScore(JSON.stringify(item), text, tokens) : 0;
+          const embedding = vector?.length ? extractEmbedding(snapshot.value) : undefined;
+          const vectorScore = vector && embedding ? cosineSimilarity(vector, embedding) : 0;
+          if (textScore > 0) lexical.push({ id, score: textScore });
+          if (vectorScore > 0) semantic.push({ id, score: vectorScore });
+          if (textScore > 0 || vectorScore > 0 || neighborIds.has(id)) candidates.set(id, { item, witness });
+        } catch (error) {
+          if (!isFactUnavailable(error)) throw error;
+        }
+      }
     }
 
-    const fused = rrfFuse(rankedLists);
+    const ranked = (scores: typeof lexical) => scores
+      .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)).map(entry => entry.id);
+    const fused = rrfFuse([ranked(lexical), ranked(semantic), (hopped?.neighborIds ?? []).filter(id => candidates.has(id))]);
     const orderedIds = [...fused.entries()]
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .slice(0, limit)
@@ -475,7 +472,7 @@ function readScope<T, Preset extends string>(
     return {
       items,
       witnesses,
-      ...(edgeWitnesses.length > 0 ? { expandedWitnesses: edgeWitnesses } : {}),
+      ...(hopped?.edgeWitnesses.length ? { expandedWitnesses: hopped.edgeWitnesses } : {}),
     };
   }
 

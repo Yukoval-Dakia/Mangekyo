@@ -1,4 +1,5 @@
 import {
+  listKnowledgeEdgeCandidateIds,
   commandId,
   createAuthorizedFactReader,
   factId,
@@ -619,26 +620,7 @@ export function createKnowledgeGraphStudioEngine<
     rootWitnesses.forEach(w => access.track?.(...w));
     return ports.traverseKnowledgeGraph(query, concept, root, {
       async candidates(endpoints) {
-        const { rows } = await tx.query<{ id: string }>(
-          `SELECT f.id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-           WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL AND r.kind='value'
-             AND f.purpose && ARRAY[$3,'all']::text[] AND r.purpose && ARRAY[$3,'all']::text[]
-             AND (cardinality($4::text[])=0 OR r.data->>'kind'=ANY($4))
-             AND (NOT $7::boolean OR (r.data#>>'{from,kind}'='concept' AND r.data#>>'{to,kind}'='concept'))
-             AND EXISTS (SELECT 1 FROM jsonb_to_recordset($5::jsonb) AS n(id text, rev integer)
-               WHERE ($6<>'inbound' AND r.data#>>'{from,sourceUse,id}'=n.id AND r.data#>>'{from,sourceUse,rev}'=n.rev::text)
-                  OR ($6<>'outbound' AND r.data#>>'{to,sourceUse,id}'=n.id AND r.data#>>'{to,sourceUse,rev}'=n.rev::text))
-           ORDER BY f.id`,
-          [
-            tx.learner,
-            ports.knowledgeEdgeType,
-            sourcePurpose(access),
-            query.edgeKinds,
-            JSON.stringify(endpoints),
-            query.direction,
-            query.conceptsOnly === true,
-          ],
-        );
+        const { rows } = await listKnowledgeEdgeCandidateIds(tx, ports.knowledgeEdgeType, sourcePurpose(access), query.edgeKinds, JSON.stringify(endpoints), query.direction, query.conceptsOnly === true);
         return rows.map(row => row.id);
       },
       open: id => openKnowledgeEdge(tx, id, access) as never,

@@ -1,3 +1,5 @@
+import { storeSettledValue } from '../../kernel/src/derivations/settled-value.ts';
+import { failTeachingWorkHost } from '../../kernel/src/studio-session-host.ts';
 import { TeachingError } from '../../executors/teaching/index.ts';
 import { turnTask } from '../../executors/teaching/model-routes.ts';
 import { executeCompanionTurn } from '../../executors/teaching/turn-companion.ts';
@@ -16,7 +18,7 @@ import { averageSpeed, ridingLesson } from '../../modules/activity/starter.ts';
 import { studyRecord, studyTurn } from '../../modules/activity/values.ts';
 import { turnClaimWitness } from '../../modules/companion/claim.ts';
 import { loadTeachingCraft } from '../../modules/companion/teaching-craft-host.ts';
-import { executeStudioTeachHost, failTeachingWorkHost } from '../../modules/plan/teach-studio-host.ts';
+import { executeStudioTeachHost } from '../../modules/plan/teach-studio-host.ts';
 import type { ReadArtifactAssessmentWitness } from './artifact-assessment.ts';
 import { readCurrentLearningObject, type OpenedCurrentLearningObject } from './current-learning-object.ts';
 import { jitWitnessesCurrent, prepareFirstTurnJit, studioJitCounter, type StudioJitCounter } from './first-turn-jit.ts';
@@ -65,7 +67,9 @@ export async function teach(
     snapshot: run => host.snapshot(run), lockedTx: run => host.lockedTx(run), clock: tx => host.clock(tx),
     readForPurpose: tx => host.read(tx, purpose),
     readWork: r => readWork(db, r as WorkRef), readReadyWork: (tx, r) => readReadyWork(tx, r as WorkRef),
-    finishWork: (r, fn) => finishWork(db, r as WorkRef, fn), failWork: (r, fn) => failWork(db, r as WorkRef, fn),
+    finishWork: (r, fn) => finishWork(db, r as WorkRef, fn),
+    failTeachingWork: (ref, job, error) => failTeachingWorkHost((r, fn) => failWork(db, r as WorkRef, fn), completeTurnStream, ref, job, error),
+    publishFeedback: (tx, tick, selection) => storeSettledValue(tx, tick, selection, { async onSlotChanged() {} }),
     recordLocalRead: (slotKey, stepKey, label, input, read, authorize) =>
       recordLocalRead(db, { ...host.scope, ownerKind: 'session', ownerId: slotKey, stepKey, label, input }, read, authorize),
     runEffect: (learner, slotKey, request, execute, authorize) =>

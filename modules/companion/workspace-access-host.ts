@@ -1,4 +1,8 @@
+export type { WorkspaceAccessRow as AccessRowItem } from '@mangekyo/kernel';
 import {
+  readWorkspaceAccessRow,
+  type WorkspaceAccessCatalog,
+  type WorkspaceAccessRow as AccessRowItem,
   commandId,
   createCommandReadContext,
   factId,
@@ -34,15 +38,6 @@ import {
   type TeachingFailureReason,
 } from '@mangekyo/module-content/facts/workspace-slice';
 import { summarizeRecordFlowForList, type FlowGraphSnapshot } from '@mangekyo/module-learner/facts/record-flow';
-
-export type AccessRowItem = {
-  id: string;
-  type: string;
-  current_rev: number;
-  purpose: readonly string[];
-  created_tick: string;
-  author: string;
-};
 
 export type AccessDisplayItem = {
   display: { title: string; links?: readonly string[] } & Record<string, unknown>;
@@ -94,7 +89,7 @@ export type WorkspaceAccessHostPorts<CheckT, StoredRouteT, SettingsT extends { a
   readonly openKnowledgeEdgeEvidence: (tx: ReadTransaction, ref: unknown) => Promise<unknown>;
   readonly workspaceQuery: (tx: ReadTransaction, args: Record<string, unknown>) => Promise<{ results: readonly unknown[] } & Record<string, unknown> | { error: string } | undefined>;
   readonly trigramFunction: (tx: ReadTransaction) => Promise<string | undefined>;
-  readonly lexicalWorkspaceSql: (paramIdx: number, trigram?: string) => { fts: string; score: string };
+  readonly listCatalogRows: (tx: ReadTransaction, criteria: WorkspaceAccessCatalog, trigram?: string) => Promise<readonly AccessRowItem[]>;
   readonly loadFlowSnapshot: (tx: ReadTransaction) => Promise<FlowGraphSnapshot>;
   readonly readRecordFlow: (tx: ReadTransaction, id: FactId) => Promise<unknown>;
   readonly confirmRead: <T>(fn: (tx: ReadTransaction, check: CheckT) => Promise<T>) => Promise<T>;
@@ -152,13 +147,7 @@ export function createWorkspaceAccessHost<
   }
 
   async function currentRow(tx: ReadTransaction, id: FactId): Promise<AccessRowItem | null> {
-    const { rows: [row] } = await tx.query<AccessRowItem>(
-      `SELECT f.id, f.type, f.current_rev, f.purpose, f.created_tick, born.author FROM facts f
-       JOIN fact_revs r ON r.learner_id=f.learner_id AND r.fact_id=f.id AND r.rev=f.current_rev
-       JOIN fact_revs born ON born.learner_id=f.learner_id AND born.fact_id=f.id AND born.rev=1
-       WHERE f.learner_id=$1 AND f.id=$2 AND f.retracted_rev IS NULL`,
-      [tx.learner, id],
-    );
+    const { rows: [row] } = await readWorkspaceAccessRow(tx, id);
     return row ?? null;
   }
 
@@ -227,30 +216,11 @@ export function createWorkspaceAccessHost<
       const { limit, cursor, kind, query, types } = catalogInput(ports.parseCatalogQuery, params);
       const [result, providers] = await Promise.all([
         ports.confirmRead(async (tx, check) => {
-          const where = ['f.learner_id=$1', 'f.retracted_rev IS NULL', 'f.type = ANY($2::text[])', 'NOT (f.type=$3 AND f.id = ANY($4::text[]))'];
-          const values: (string | number | readonly string[])[] = [tx.learner, types, ports.studyRecordType, [...ports.syntheticStudyRecords]];
-          if (kind) {
-            values.push([ports.workspaceEntryType, assetType], kind);
-            where.push(`f.type = ANY($5::text[]) AND r.data->>'kind'=$6`);
-          }
           const trigram = query ? await ports.trigramFunction(tx) : undefined;
-          if (query) {
-            values.push(query);
-            const { fts, score } = ports.lexicalWorkspaceSql(values.length, trigram);
-            where.push(`(${fts} OR ${score}>=0.45)`);
-          }
-          if (cursor) {
-            values.push(cursor.tick, cursor.id);
-            where.push(`(f.created_tick, f.id) < ($${values.length - 1}::bigint, $${values.length}::text)`);
-          }
-          values.push(limit + 1);
-          const { rows } = await tx.query<AccessRowItem>(
-            `SELECT f.id, f.type, f.current_rev, f.purpose, f.created_tick, born.author FROM facts f
-             JOIN fact_revs r ON r.learner_id=f.learner_id AND r.fact_id=f.id AND r.rev=f.current_rev
-             JOIN fact_revs born ON born.learner_id=f.learner_id AND born.fact_id=f.id AND born.rev=1
-             WHERE ${where.join(' AND ')} ORDER BY f.created_tick DESC, f.id DESC LIMIT $${values.length}`,
-            values,
-          );
+          const rows = await ports.listCatalogRows(tx, {
+            types, kind, query, cursor, limit, assetType, studyRecordType: ports.studyRecordType,
+            workspaceEntryType: ports.workspaceEntryType, syntheticRecords: [...ports.syntheticStudyRecords],
+          }, trigram);
           const visible: { row: AccessRowItem; read: AccessDisplayItem }[] = [];
           for (const row of rows.slice(0, limit)) {
             const read = await readDisplay(tx, row, check);

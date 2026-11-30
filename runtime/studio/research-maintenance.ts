@@ -61,7 +61,7 @@ export function openKnowledgeMaintenance(db: Db, deps: Deps) {
     createStudioCommandHooks(deps.afterFactsChanged ? { afterFactsChanged: deps.afterFactsChanged } : {}));
 
   const run = (options: { force?: boolean; now?: () => Date } = {}) => runKnowledgeMaintenanceHost({
-    learner: host.learner, snapshot: host.snapshot, tx: host.tx, handle,
+    learner: host.learner, snapshot: host.snapshot, handle,
     makeRunKey: (d, ms) => `${d}:${ms}:${randomUUID()}`,
     makeError: (s, m, c) => new RequestError(s, m, c),
     resolveProvider: async force => {
@@ -186,7 +186,7 @@ export function openKnowledgeMaintenance(db: Db, deps: Deps) {
     reinterpretAttempts: (e, o) => (deps.reinterpretAttempts ?? runRetroactiveReinterpretation)(e, { provider: (o as never), ...o } as never),
     buildTextbookCommands: opts => buildAuthoredTextbookCommands(opts as never) as never,
     authoringWitnesses,
-    recordCompleted: (tx, tick, rec) => recordCompletedEffect(tx, tick, rec),
+    recordCompleted: rec => host.tx(tx => tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, rec))),
   }, { force: options.force === true, now: options.now ?? now });
 
   let inFlight = false;

@@ -1,4 +1,8 @@
 import {
+  listRecentStudyConversations,
+  listPriorTeachingWrites,
+  listPinnedTeachingMetadata,
+  readFirstCommandFact,
   commandId,
   factId,
   isFactUnavailable,
@@ -41,57 +45,6 @@ export type SessionTurnView<DisplayTurnT> = {
   status: SessionTurnStatus;
   error?: string;
 };
-
-export async function fenceTeachingCutoverHost(
-  lockedTx: <T>(run: (tx: ReadTransaction & { withLearnerWrite: (fn: (tick: string) => Promise<void>) => Promise<void> }) => Promise<T>) => Promise<T>,
-  slotType: string,
-  confirmMessage: string,
-) {
-  await lockedTx(async tx => {
-    const gate = await tx.query(`SELECT 1 FROM pg_trigger WHERE tgrelid='fact_revs'::regclass AND tgname='studio_confirmed_teaching'`);
-    if (!gate.rowCount) {
-      await tx.query(`
-      CREATE FUNCTION studio_confirmed_teaching() RETURNS trigger LANGUAGE plpgsql AS $$
-      BEGIN
-        IF NEW.rev=1 AND (NEW.data->>'accountConfirmation' IS DISTINCT FROM '1' OR NEW.data->>'accountRevision' IS NULL)
-          AND EXISTS (SELECT 1 FROM facts f WHERE (f.learner_id,f.id)=(NEW.learner_id,NEW.fact_id) AND f.type='activity.studyTurn')
-          AND (NEW.data ?| ARRAY['attachment','jitContextVersion','accountRevision'] OR EXISTS (
-            SELECT 1 FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-            WHERE (f.learner_id,f.id)=(NEW.learner_id,NEW.data->>'sessionId')
-              AND r.data ?| ARRAY['attachment','jitContextVersion','accountRevision'])) THEN
-          RAISE EXCEPTION 'Protected teaching turn requires learner-confirmed account' USING ERRCODE='23514';
-        END IF;
-        RETURN NEW;
-      END $$`);
-      await tx.query(`CREATE TRIGGER studio_confirmed_teaching BEFORE INSERT ON fact_revs FOR EACH ROW EXECUTE FUNCTION studio_confirmed_teaching()`);
-    }
-    const { rows } = await tx.query<{ id: string }>(
-      `SELECT w.slot_key AS id FROM work w
-       JOIN facts f ON (f.learner_id,f.id)=(w.learner_id,w.slot_key) AND f.type='activity.studyTurn'
-       JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-       JOIN facts origin ON (origin.learner_id,origin.id)=(f.learner_id,r.data->>'sessionId')
-       JOIN fact_revs root ON (root.learner_id,root.fact_id,root.rev)=(origin.learner_id,origin.id,origin.current_rev)
-       WHERE w.learner_id=$1 AND w.slot_type=$2 AND w.state='ready' AND r.data->>'accountConfirmation' IS DISTINCT FROM '1'
-         AND (r.data ?| ARRAY['attachment','jitContextVersion','accountRevision']
-           OR root.data ?| ARRAY['attachment','jitContextVersion','accountRevision'])`,
-      [tx.learner, slotType],
-    );
-    const ids = rows.map(row => row.id);
-    if (!ids.length) return;
-    await tx.withLearnerWrite(async tick => {
-      await tx.query(
-        `UPDATE work SET state='blocked',execution_ref=NULL WHERE learner_id=$1 AND slot_type=$2
-         AND slot_key=ANY($3::text[]) AND state='ready'`,
-        [tx.learner, slotType, ids],
-      );
-      await tx.query(
-        `UPDATE slot_state SET pending='none',changed_tick=$4,last_error=$5
-         WHERE learner_id=$1 AND slot_type=$2 AND slot_key=ANY($3::text[])`,
-        [tx.learner, slotType, ids, tick, JSON.stringify({ status: 'failed', message: confirmMessage })],
-      );
-    });
-  });
-}
 
 export type SessionViewPorts<
   DisplayTurnT extends {
@@ -197,16 +150,7 @@ export function createSessionReadEngine<
   }
 
   async function recentConversations(tx: ReadTransaction) {
-    const { rows } = await tx.query<{ id: string; isCrisis: boolean }>(
-      `SELECT r.data->>'sessionId' AS id, COALESCE(d.value ? 'carePause', FALSE) AS "isCrisis" FROM facts f
-       JOIN fact_revs r ON r.learner_id=f.learner_id AND r.fact_id=f.id AND r.rev=f.current_rev
-       LEFT JOIN slot_state s ON s.learner_id=f.learner_id AND s.slot_type=$2 AND s.slot_key=r.data->>'sessionId'
-       LEFT JOIN derivations d ON d.learner_id=s.learner_id AND d.id=COALESCE(s.current_id, s.last_id)
-       WHERE f.learner_id=$1 AND f.type='activity.studyTurn' AND f.retracted_rev IS NULL
-         AND r.data->>'caseId' IN ('companion','riding') AND NOT (r.data ? 'classroom')
-       GROUP BY r.data->>'sessionId', COALESCE(d.value ? 'carePause', FALSE) ORDER BY MAX(f.created_tick) DESC LIMIT 100`,
-      [ports.learner, ports.slotType],
-    );
+    const { rows } = await listRecentStudyConversations(tx, ports.slotType);
     const result = [];
     for (const row of rows) {
       const fact = await readAvailable(() => ports.readOwnStudyTurn(tx, row.id));
@@ -246,12 +190,7 @@ export function createSessionReadEngine<
 
   async function recoverRevokedReceipts(tx: ReadTransaction, turnIds: string[]) {
     if (!turnIds.length) return new Map<string, WriteReceiptT[]>();
-    const { rows } = await tx.query<{ id: string; writes: WriteReceiptT[] }>(
-      `SELECT s.slot_key AS id, d.value->'writes' AS writes FROM slot_state s
-       JOIN derivations d ON d.learner_id=s.learner_id AND d.id=s.last_id
-       WHERE s.learner_id=$1 AND s.slot_type=$2 AND s.slot_key=ANY($3::text[]) AND jsonb_typeof(d.value->'writes')='array'`,
-      [tx.learner, ports.slotType, turnIds],
-    );
+    const { rows } = await listPriorTeachingWrites<WriteReceiptT>(tx, ports.slotType, turnIds);
     return new Map(rows.map(({ id, writes }) => [id, ports.revokedReplyWrites(writes)]));
   }
 
@@ -266,13 +205,7 @@ export function createSessionReadEngine<
       timeline.flatMap(t => (t.feedback?.workspaceBasis ?? []).filter(w => !w.title).map(w => [`${w.id}:${w.rev}:${w.epoch}`, w])),
     );
     if (!wanted.size) return;
-    const { rows } = await tx.query<{ id: string; type: string; purpose: readonly string[]; epoch: string; rev: number; data: FactSnapshot['value'] }>(
-      `SELECT f.id, f.type, f.purpose, f.access_epoch::text AS epoch, r.rev, r.data
-       FROM unnest($2::text[], $3::int[]) AS req(id, rev) JOIN facts f ON f.learner_id=$1 AND f.id=req.id
-       JOIN fact_revs r ON (r.learner_id, r.fact_id, r.rev)=(f.learner_id, f.id, req.rev)
-       WHERE f.retracted_rev IS NULL AND r.kind='value' AND ('teaching'=ANY(f.purpose) OR 'all'=ANY(f.purpose))`,
-      [tx.learner, [...wanted.values()].map(w => w.id), [...wanted.values()].map(w => w.rev)],
-    );
+    const { rows } = await listPinnedTeachingMetadata(tx, [...wanted.values()].map(w => w.id), [...wanted.values()].map(w => w.rev));
     const meta = new Map<string, { title?: string; kind?: string }>();
     for (const row of rows) {
       if (!wanted.has(`${row.id}:${row.rev}:${row.epoch}`)) continue;
@@ -508,10 +441,7 @@ export function createTurnSubmissionEngine<
 
   async function replay(request: TurnRequest) {
     const { req, session, requestedRoute } = request;
-    const { rows: [row] } = await ports.db.query<{ id: string; data: unknown }>(
-      `SELECT r.fact_id AS id, r.data FROM fact_revs r WHERE r.learner_id=$1 AND r.command_id=$2 AND r.rev=1`,
-      [ports.learner, ports.requestCommand(req)],
-    );
+    const { rows: [row] } = await readFirstCommandFact(ports.db, ports.learner, ports.requestCommand(req));
     if (!row) return null;
     const existing = studyTurn(row.data);
     if (existing.accountConfirmation && requestedAccount(requestedRoute) !== existing.accountRevision) {

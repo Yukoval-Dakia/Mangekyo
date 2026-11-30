@@ -1,4 +1,9 @@
 import {
+  listResearchDeltas,
+  listResearchReviewAttempts,
+  findResearchReviewWork,
+  listPendingReviewTodos,
+  readGrantedCorrectionBirth,
   commandId,
   createAuthorizedFactReader,
   createCommandReadContext,
@@ -77,25 +82,7 @@ async function readTriageDeltas<TodoSpecT extends { dedupKey: string; sourceFact
   reviewed: Tick,
   ports: TriageEnginePorts<TodoSpecT>,
 ) {
-  const { rows } = await tx.query<{ id: string; type: string; rank: number }>(
-    `SELECT id, type, rank::int FROM (
-       SELECT id, type, changed_tick, row_number() OVER (PARTITION BY type ORDER BY changed_tick DESC, id) AS rank
-       FROM facts WHERE learner_id=$1 AND type IN ($3, $4, $5, $6, $7, $10)
-        AND (CASE WHEN type=$5 THEN created_tick ELSE changed_tick END) > $2::bigint AND $8=ANY(purpose) AND retracted_rev IS NULL
-     ) changed WHERE rank <= $9 ORDER BY changed_tick, id`,
-    [
-      tx.learner,
-      reviewed,
-      researchSettingsType,
-      workbookAttemptType,
-      researchWorksheetType,
-      ports.goalType,
-      ports.organizerTaskType,
-      researchPurpose,
-      DETAIL_LIMIT + 1,
-      retentionReviewPermissionType,
-    ],
-  );
+  const { rows } = await listResearchDeltas(tx, reviewed, researchSettingsType, workbookAttemptType, researchWorksheetType, ports.goalType, ports.organizerTaskType, researchPurpose, DETAIL_LIMIT + 1, retentionReviewPermissionType);
   const events: Record<string, Json> = {};
   const read = ports.researchReader(tx);
   let discovery = false;
@@ -161,16 +148,7 @@ async function readTriageReviewAttempts<TodoSpecT extends { dedupKey: string; so
   ports: TriageEnginePorts<TodoSpecT>,
   settingsId?: FactId,
 ) {
-  const { rows } = await tx.query<{ id: string; recent: boolean }>(
-    `WITH attempts AS (
-       SELECT f.id, f.type, f.created_tick, r.data, row_number() OVER (ORDER BY f.created_tick DESC, f.id) <= $4 AS recent
-       FROM facts f JOIN fact_revs r ON (r.learner_id, r.fact_id, r.rev) = (f.learner_id, f.id, f.current_rev)
-       WHERE f.learner_id=$1 AND f.type IN ($2, $6) AND $3=ANY(f.purpose) AND $3=ANY(r.purpose) AND f.retracted_rev IS NULL
-     ) SELECT id, recent FROM attempts
-     WHERE (type=$2 AND (recent OR ($5 AND data @> '{"feedback":[{"result":"incorrect"}]}')))
-        OR (type=$6 AND $5 AND data @> '{"allowed":true}') ORDER BY created_tick DESC, id`,
-    [tx.learner, workbookAttemptType, researchPurpose, RECENT_WINDOW, discovery, retentionReviewPermissionType],
-  );
+  const { rows } = await listResearchReviewAttempts(tx, workbookAttemptType, researchPurpose, RECENT_WINDOW, discovery, retentionReviewPermissionType);
   const facts: Record<string, Json> = {};
   const read = ports.researchReader(tx);
   let intent: Record<string, unknown> & { sourceFactRev: { id: FactId; revision: FactSnapshot['ref']['rev']; accessEpoch: Tick; anchor: string } } | undefined;
@@ -196,11 +174,7 @@ async function readTriageReviewAttempts<TodoSpecT extends { dedupKey: string; so
       const sourceFactRev = { id, revision: fact.ref.rev, accessEpoch: fact.accessEpoch, anchor };
       const dedupKey = reviewDedupKey(sourceFactRev);
       const pub = await ports.worksheetPublication(tx, id, fact.ref.rev, fact.accessEpoch);
-      const known = await tx.query(
-        `SELECT 1 FROM facts WHERE learner_id=$1 AND id=$2 UNION ALL SELECT 1 FROM work
-         WHERE family='todo' AND learner_id=$1 AND dedup_key=$3 AND spec->'sourceFactRev'=$4::jsonb AND spec->>'settingsRevision'=$5 LIMIT 1`,
-        [tx.learner, pub.factId, dedupKey, JSON.stringify(sourceFactRev), String(settingsRevision)],
-      );
+      const known = await findResearchReviewWork(tx, pub.factId, dedupKey, JSON.stringify(sourceFactRev), String(settingsRevision));
       if (!known.rowCount && (!settingsId || (await ports.canProcessPricedEffect(tx, scoutEffectIdentity(settingsId, dedupKey))))) {
         intent = {
           dedupKey,
@@ -243,11 +217,7 @@ export async function prepareResearchTriageEngine<TodoSpecT extends { dedupKey: 
   for (const event of foreground.events) events[(event as { event_id: string }).event_id] = event;
   if (!Object.keys(events).length) return null;
   const { facts, intent, olderCandidate } = await readTriageReviewAttempts(tx, discovery, settingsRevision, now, paidConfigured ? 'free' : 'all-local', ports);
-  const { rows } = await tx.query<{ todo_id: string }>(
-    `SELECT slot_key AS todo_id FROM work WHERE family='todo' AND learner_id = $1 AND state IN ('pending','ready','waiting')
-     ORDER BY registered_tick DESC, todo_id LIMIT $2`,
-    [tx.learner, RECENT_WINDOW + 1],
-  );
+  const { rows } = await listPendingReviewTodos(tx, RECENT_WINDOW + 1);
   const todos: Record<string, Json> = {};
   for (const { todo_id } of rows.slice(0, RECENT_WINDOW)) {
     const todo = await ports.readTodo(tx, todo_id);
@@ -337,15 +307,7 @@ export async function readRecordedCorrectionHost<RecordedCorrectionT extends { s
     const correction = deps.parseCorrection(source.value);
     const grant = await createAuthorizedFactReader(tx, researchPurpose, explicitResearch).fact(correction.attempt.id, { mode: 'following' });
     if (grant.type !== workbookAttemptType || grant.ref.rev !== correction.attempt.rev || grant.accessEpoch !== correction.accessEpoch) return null;
-    const { rows: [birth] } = await tx.query<{ tick: Tick }>(
-      `SELECT r.tick::text FROM fact_revs r JOIN commands c ON (c.learner_id,c.id)=(r.learner_id,r.command_id)
-       JOIN fact_revs g ON (g.learner_id,g.fact_id,g.rev)=(r.learner_id,$4,$5)
-       JOIN commands a ON (a.learner_id,a.id)=(g.learner_id,g.command_id)
-       WHERE r.learner_id=$1 AND r.fact_id=$2 AND r.rev=1 AND r.author='learner' AND r.kind='value'
-         AND c.type=$3 AND c.state='done' AND g.author='learner' AND g.kind='value' AND g.tick<r.tick
-         AND a.type=$6 AND a.state='done' AND a.input#>'{input,allowed}'='true'::jsonb`,
-      [tx.learner, id, deps.recordWorkbookCorrection, grant.ref.id, grant.ref.rev, setWorkbookResearchUse],
-    );
+    const { rows: [birth] } = await readGrantedCorrectionBirth(tx, id, deps.recordWorkbookCorrection, grant.ref.id, grant.ref.rev, setWorkbookResearchUse);
     if (!birth) return null;
     const submitted = await readActivitySubmissionBirth(tx, grant.ref, workbookAttemptType);
     if (!submitted?.unchanged || BigInt(submitted.tick) >= BigInt(birth.tick)) return null;

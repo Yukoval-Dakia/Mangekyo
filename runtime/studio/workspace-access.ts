@@ -1,3 +1,4 @@
+import { bindWorkspaceAccessCatalog } from '../../kernel/src/commands/studio-workspace-reads.ts';
 import { randomUUID } from 'node:crypto';
 import { providerIdentifier, providerViews, type StoredRoute } from '../../executors/teaching/workspace-provider-grants.ts';
 export { workspaceGrantRevision, type WorkspaceProviderView } from '../../executors/teaching/workspace-provider-grants.ts';
@@ -93,7 +94,7 @@ export function openWorkspaceAccess(
     openKnowledgeEdge: (tx, ref) => openKnowledgeEdge(tx, ref as never, { recipient: 'learner' }),
     openKnowledgeEdgeEvidence: (tx, ref) => openKnowledgeEdgeEvidence(tx, ref as never, { recipient: 'learner' }),
     workspaceQuery: (tx, args) => workspaceQuery(tx, args, { recipient: 'learner' }) as never,
-    trigramFunction, lexicalWorkspaceSql,
+    trigramFunction, listCatalogRows: bindWorkspaceAccessCatalog(lexicalWorkspaceSql),
     loadFlowSnapshot: tx => loadRecordFlowSnapshot(tx, syntheticStudyRecords),
     readRecordFlow: (tx, id) => readWorkspaceRecordFlow(tx, id, syntheticStudyRecords),
     confirmRead: fn => confirmNotionRead(db, studioLearner, fn),

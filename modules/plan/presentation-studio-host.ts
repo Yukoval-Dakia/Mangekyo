@@ -1,4 +1,6 @@
 import {
+  listArtifactActionReceipts,
+  listTurnArtifactIds,
   commandId,
   createCommandReadContext,
   factId,
@@ -129,14 +131,7 @@ export function createPresentationStudioHost<
     if (authority === 'unconfirmed') throw new Error('__NOTION_UNCONFIRMED__');
     if (authority === 'withdrawn') throw new MountUnavailable('作品的依据已变更。');
 
-    const events = await tx.query<{ id: string; receipt: CommandReceipt | null }>(
-      `SELECT f.id,c.receipt FROM facts f JOIN fact_revs r ON
-       r.learner_id=f.learner_id AND r.fact_id=f.id AND r.rev=f.current_rev
-       LEFT JOIN commands c ON c.learner_id=r.learner_id AND c.id=r.command_id
-       WHERE f.learner_id=$1 AND f.type='activity.artifactAction' AND r.data->>'mountId'=$2
-         AND ($3::bigint IS NULL OR (r.data->>'stateRev')::bigint<=$3) ORDER BY f.created_tick`,
-      [tx.learner, mountId, through ?? null],
-    );
+    const events = await listArtifactActionReceipts(tx, mountId, through ?? null);
     const history: { stateRev: number; requestId: string; action: ActionT; prediction: boolean; id: string; receipt: CommandReceipt | null; witness: FactSnapshot }[] = [];
     for (const { id, receipt } of events.rows) {
       const fact = await reader.fact<{ stateRev: number; requestId: string; action: ActionT; prediction: boolean }>(factId(id), { mode: 'following' });
@@ -187,11 +182,7 @@ export function createPresentationStudioHost<
   }
 
   async function turnArtifacts(tx: ReadTransaction, session: string, turn: string, check: CheckT) {
-    const { rows } = await tx.query<{ id: string }>(
-      `SELECT f.id FROM facts f JOIN fact_revs r ON r.learner_id=f.learner_id AND r.fact_id=f.id AND r.rev=f.current_rev
-       WHERE f.learner_id=$1 AND f.type='content.mountedArtifact' AND r.data->>'sessionId'=$2 AND r.data->>'turnId'=$3 ORDER BY f.created_tick`,
-      [tx.learner, session, turn],
-    );
+    const { rows } = await listTurnArtifactIds(tx, session, turn);
     const snapshots: SnapshotOut[] = [];
     const unconfirmed: string[] = [];
     for (const { id } of rows) {

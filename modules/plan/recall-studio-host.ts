@@ -1,4 +1,5 @@
 import {
+  findLatestRecallSubmission,
   commandId,
   factId,
   isFactUnavailable,
@@ -287,14 +288,7 @@ export function createRecallStudioHost<
       return authorized(() =>
         ports.notionScope().read(async (tx, check) => {
           const { ref, item } = await mounted(tx, mount, check);
-          const { rows: [latest] } = await tx.query<{ id: string }>(
-            `SELECT r.fact_id AS id FROM fact_revs r JOIN facts f ON f.learner_id=r.learner_id AND f.id=r.fact_id
-             JOIN commands c ON c.learner_id=r.learner_id AND c.id=r.command_id
-             WHERE r.learner_id=$1 AND f.type=$2 AND r.rev=1 AND r.kind='value' AND r.author='learner'
-               AND r.data->'issuance'=$3::jsonb AND r.data->>'itemId'=$4 AND r.data->>'responseId'=$5 AND c.type=$6 AND c.state='done'
-             ORDER BY r.tick DESC LIMIT 1`,
-            [tx.learner, ports.recallSubmissionType, JSON.stringify(ref), item.itemId, ports.recallResponseId, ports.submitRecallCommand],
-          );
+          const { rows: [latest] } = await findLatestRecallSubmission(tx, ports.recallSubmissionType, JSON.stringify(ref), item.itemId, ports.recallResponseId, ports.submitRecallCommand);
           if (!latest) return null;
           const fact = await ports.createRead(tx, ports.storagePurpose).fact(factId(latest.id), { mode: 'pinned', rev: firstRevision });
           const submission = ports.recallSubmission(fact.value);

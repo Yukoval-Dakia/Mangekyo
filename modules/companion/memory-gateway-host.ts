@@ -1,4 +1,6 @@
 import {
+  listScopedUnderstandingIds,
+  listScopedMemoryIds,
   factId,
   listRevisionProvenance,
   readAvailable,
@@ -178,13 +180,7 @@ export async function collectMemoryGatewayRecall(
   }
 
   if (wantsMemory || wantsPreferences || requested.includes('verified_playbooks')) {
-    const { rows } = await tx.query<{ id: string }>(
-      `SELECT f.id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-       WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL AND f.purpose && ARRAY['teaching','all']
-         AND r.data->>'version'='2' AND NOT (r.data ? 'belief') AND (r.data->'scope'->>'kind'='general' OR r.data->'scope'->>'object'=$3)
-       ORDER BY f.changed_tick DESC,f.id LIMIT 24`,
-      [tx.learner, memoryAssertionType, scope.preference.context ?? null],
-    );
+    const { rows } = await listScopedUnderstandingIds(tx, memoryAssertionType, scope.preference.context ?? null);
     for (const { id } of rows) {
       const fact = await open(id);
       const value = fact && extractedUnderstanding(fact.value);
@@ -252,23 +248,7 @@ export async function collectMemoryGatewayRecall(
   }
   if (!wantsMemory && !wantsPreferences) return results;
 
-  const { rows } = await tx.query<{ id: string; type: string }>(
-    `SELECT id,type FROM (SELECT f.id,f.type,f.changed_tick,
-       row_number() OVER (PARTITION BY f.type ORDER BY f.changed_tick DESC,f.id) AS position
-     FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-     WHERE f.learner_id=$1 AND f.retracted_rev IS NULL AND 'teaching'=ANY(f.purpose) AND 'teaching'=ANY(r.purpose)
-       AND ((f.type=$2 AND $4::jsonb @> (r.data->'scope')) OR (f.type=$3 AND r.data->'scope'->>'subject'=$4::jsonb->>'subject'
-         AND (r.data->'scope'->>'activity' IS NULL OR r.data->'scope'->>'activity'=$4::jsonb->>'activity')
-         AND EXISTS (SELECT 1 FROM jsonb_array_elements($5::jsonb) AS matched(link) WHERE r.data->'links' @> jsonb_build_array(matched.link))))
-     ) eligible WHERE position<=24 ORDER BY changed_tick DESC,id`,
-    [
-      tx.learner,
-      wantsPreferences ? ports.learnerPreferenceType : null,
-      wantsMemory ? memoryAssertionType : null,
-      JSON.stringify(scope.preference),
-      JSON.stringify([...matched.values()].map(({ link }) => link)),
-    ],
-  );
+  const { rows } = await listScopedMemoryIds(tx, wantsPreferences ? ports.learnerPreferenceType : null, wantsMemory ? memoryAssertionType : null, JSON.stringify(scope.preference), JSON.stringify([...matched.values()].map(({ link }) => link)));
   for (const { id, type } of rows) {
     const fact = await open(id);
     if (!fact) continue;

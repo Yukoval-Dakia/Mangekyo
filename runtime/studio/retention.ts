@@ -4,7 +4,7 @@ import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
 import { sealCandidate, submitCandidate, type CandidatePolicy } from '../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot } from '../../kernel/src/derivations/gather.ts';
 import {
-  createCommandHandler, createCommandReadContext, createPropagationHooks, isFactNotFound, isFactReadDenied,
+  createCommandHandler, createCommandReadContext, createPropagationHooks, isFactNotFound, isFactReadDenied, markSlotFailed,
   withinLearnerTransaction, type Db, type DbTransaction, type DerivationId, type FactId, type JsonObject,
   type ReadTransaction, type Tick,
 } from '../../kernel/src/index.ts';
@@ -120,7 +120,7 @@ export function openRetention(
     readPosttestIssuance: (tx, read, id) => readPosttestIssuance(tx, read, id) as never,
     posttestWriter: posttest as never,
     readWork: (ref: WorkRef) => readWork(db, ref),
-    failWork: (ref: WorkRef, onFail) => failWork(db, ref, onFail),
+    blockWork: (ref: WorkRef, slot, reason) => failWork(db, ref, tx => markSlotFailed(tx, slot.slotType, slot.slotKey, { status: 'blocked', reason })),
     gatherInSnapshot: (learner, gather) =>
       db.snapshot({ learner }, tx => gatherSnapshot({ ...db, snapshot: (_, r) => r(tx) }, { learner, purpose: retentionPurpose }, ctx => gather(tx, ctx))),
     forecastGather: (ctx, load) => forecast.gather(ctx, load as never) as never,

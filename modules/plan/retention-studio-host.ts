@@ -3,7 +3,6 @@ import {
   FactReadDeniedError,
   isFactUnavailable,
   learnerId,
-  markSlotFailed,
   stableId,
   type Db,
   type DbTransaction,
@@ -170,7 +169,7 @@ export type RetentionStudioHostPorts<
     submit: (tx: DbTransaction, id: FactId, issuance: IssuanceT, paper: PaperT, input: Record<string, unknown>) => Promise<FactId>;
   };
   readonly readWork: (ref: WorkRefT) => Promise<{ slotType: string; slotKey: string; deriver: string } | null | undefined>;
-  readonly failWork: (ref: WorkRefT, onFail: (tx: DbTransaction) => Promise<void>) => Promise<unknown>;
+  readonly blockWork: (ref: WorkRefT, slot: { slotType: string; slotKey: string }, reason: string) => Promise<unknown>;
   readonly gatherInSnapshot: (
     learner: LearnerId,
     gather: (tx: ReadTransaction, ctx: GatherContext) => GatherInput<Json> | Waiting | Promise<GatherInput<Json> | Waiting>,
@@ -327,7 +326,7 @@ export function createRetentionStudioHost<
       if (!work || !expectedDeriver || work.deriver !== expectedDeriver) return;
       const learner = learnerId(ref.learner);
       const block = (reason: string) =>
-        ports.failWork(ref, tx => markSlotFailed(tx, work.slotType, work.slotKey, { status: 'blocked', reason }));
+        ports.blockWork(ref, work, reason);
       if (terminal) {
         await block('保持推导执行失败。');
         return;

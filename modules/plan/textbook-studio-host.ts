@@ -1,4 +1,5 @@
 import {
+  findTextbookEditReceipt,
   classifyKernelError,
   commandId,
   createCommandReadContext,
@@ -411,11 +412,7 @@ export function createTextbookStudioHost<
       const cmdKey = commandId(stableId('textbook-command', learner, ports.reviseCommand, requestId));
       try {
         const outcome = await ports.lockedTx(learner, async tx => {
-          const { rows: [prior] } = await tx.query<{ id: CommandId; receipt: CommandReceipt; input: unknown }>(
-            `SELECT id,receipt,input FROM commands WHERE learner_id=$1 AND type=$2 AND state='done'
-             AND input->>'purpose'=$3 AND input->'input'->>'id'=$4 AND input->'input'->>'clientEditSeq'=$5 ORDER BY tick,id LIMIT 1`,
-            [learner, ports.reviseCommand, purpose, originalEdit.id, String(originalEdit.clientEditSeq)],
-          );
+          const { rows: [prior] } = await findTextbookEditReceipt(tx, ports.reviseCommand, purpose, originalEdit.id, String(originalEdit.clientEditSeq));
           if (prior && prior.id !== cmdKey) {
             const priorInput = typeof prior.input === 'string' ? JSON.parse(prior.input) : prior.input;
             const same = ports.canonicalJson((priorInput as { input: unknown }).input) === ports.canonicalJson(originalEdit);

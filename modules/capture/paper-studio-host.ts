@@ -1,4 +1,5 @@
 import {
+  readPaperReturnAssignment,
   commandId,
   createCommandReadContext,
   isFactUnavailable,
@@ -288,12 +289,7 @@ export function createCapturePapersHost(ports: CapturePapersHostPorts) {
       return write(async (read, command, tx) => {
         await ports.assertUnburned(tx, 'fact', [data.source.id]);
         await readIssuance(tx, read, data.issuanceId);
-        const { rows: [row] } = await tx.query<{ assignment: unknown }>(
-          `SELECT c.input#>'{input,paperReturn}' AS assignment FROM fact_revs r
-           JOIN commands c ON (c.learner_id,c.id)=(r.learner_id,r.command_id)
-           WHERE r.learner_id=$1 AND r.fact_id=$2 AND r.rev=1 AND c.type=$3`,
-          [tx.learner, data.source.id, captureSourceCommand],
-        );
+        const { rows: [row] } = await readPaperReturnAssignment(tx, data.source.id, captureSourceCommand);
         const { source: _, ...assignment } = data;
         if (row?.assignment && ports.canonicalJson(row.assignment) !== ports.canonicalJson(assignment)) {
           throw ports.makeError(409, '回收页归属与本人上传时的选择不符。');

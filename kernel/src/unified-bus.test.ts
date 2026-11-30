@@ -140,4 +140,29 @@ describe('Wave G1 unified kernel bus and declaration surface', () => {
       .toMatchObject({ modality: 'micro_drill', items: [{ id: record.record.taskId, kind: 'fault_microcard' }] });
     expect(project('activity.studyRecord', { title: '课堂随记', text: '普通学习记录' })).toBeUndefined();
   });
+
+  it('finds a text match after the first 400 readable facts', async () => {
+    await withLearnerDatabase(learner, async db => {
+      const items = Array.from({ length: 406 }, (_, index) => ({
+        id: factId(String(index + 1).padStart(26, '0')),
+        title: index === 404 ? 'quartz' : 'ordinary',
+      }));
+      const seedItems = defineCommand({
+        type: 'bus.seedItems', requiredPurpose: 'teaching', destructive: false,
+        schema: { parse: () => ({}) },
+        write: () => items.map(({ id, title }) => ({
+          kind: 'create' as const, id, factType: itemFact.type, purpose: ['teaching'], data: { title },
+        })),
+      });
+      const module = { ...busMod, commands: new Map([[seedItems.type, seedItems]]) };
+      const handle = createCommandHandler(db, { modules: [module], hooks: createPropagationHooks([]) });
+      const seeded = await handle({ learner, actor: 'learner', purpose: 'teaching', id: cmd('seed'), type: seedItems.type, input: {} });
+      expect(seeded).toMatchObject({ state: 'done', wrote: { length: 406 } });
+      const bus = createBusScope({ db, learner }, {
+        actor: 'companion', purpose: 'teaching', defaultPreset: 'full', presets, maySend: () => true,
+      }, handle);
+      const result = await bus.query({ types: [itemFact.type], textQuery: 'quartz', limit: 1 });
+      expect(result.items.map(item => item.id)).toEqual([items[404]!.id]);
+    }, { postgres: false });
+  });
 });
