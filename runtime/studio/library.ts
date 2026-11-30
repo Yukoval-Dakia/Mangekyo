@@ -18,16 +18,10 @@ export function openLibrary(db: Db, captureModule: LoadedModule, content: Loaded
   const host = studioHost(db);
   const exec = host.boundHandler([captureModule, content, plan], hooks, undefined, { crossModuleWrites: { [captureMaterial]: { create: [materialType] } } });
   const write = (type: string, requestId: string, input: Json, deletionWatermark?: string) =>
-    exec({ purpose: storagePurpose, type, id: commandId(stableId('library', requestId)), input, ...(deletionWatermark === undefined ? {} : { deletionWatermark }) })
-      .catch(error => { throw mapKernelError(error, { duplicate_command: () => new RequestError(409, '同一个请求标识已经用于不同内容。') }); });
-  const reading = async (id: string) => {
-    const source = await host.snapshot(tx => readMaterialText(tx, id));
-    if (!source) throw new RequestError(404, '找不到这份材料。');
-    return source;
-  };
-  const vocabCue = openVocabCueHost({ purpose, snapshot: run => host.snapshot(run), lockedTx: run => host.lockedTx(run), reading, fail: (status, message) => new RequestError(status, message),
-    gatherIn: (tx, run) => gatherSnapshot({ ...db, snapshot: (_, read) => read(tx) }, { learner: studioLearner, purpose }, run),
-    command: input => host.boundHandler([learner], hooks)({ purpose, ...input }) });
+    exec({ purpose: storagePurpose, type, id: commandId(stableId('library', requestId)), input, ...(deletionWatermark === undefined ? {} : { deletionWatermark }) }).catch(error => { throw mapKernelError(error, { duplicate_command: () => new RequestError(409, '同一个请求标识已经用于不同内容。') }); });
+  const reading = async (id: string) => (await host.snapshot(tx => readMaterialText(tx, id))) ?? (() => { throw new RequestError(404, '找不到这份材料。'); })();
+  const vocabCue = openVocabCueHost({ purpose, snapshot: run => host.snapshot(run), lockedTx: run => host.lockedTx(run), fail: (status, message) => new RequestError(status, message),
+    gatherIn: (tx, run) => gatherSnapshot({ ...db, snapshot: (_, read) => read(tx) }, { learner: studioLearner, purpose }, run), command: input => host.boundHandler([learner], hooks)({ purpose, ...input }) });
   return {
     vocabCue,
     reading,

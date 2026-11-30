@@ -94,9 +94,7 @@ const loadHostModule = async <T>(envName: string, exportName: string, errorMessa
   return loaded;
 };
 const [activity, capture, content, companion, learner, plan] = await Promise.all([
-  studioModule('activity'), studioModule('capture'), studioModule('content'),
-  studioModule('companion'), studioModule('learner'), studioModule('plan'),
-]);
+  studioModule('activity'), studioModule('capture'), studioModule('content'), studioModule('companion'), studioModule('learner'), studioModule('plan')]);
 const declarationSurface = deriveDeclarationSurface([activity, capture, content, companion, learner, plan]);
 const understandingTransport = (await loadHostModule<UnderstandingTransport>('MANGEKYO_UNDERSTANDING_MODULE', 'understandingTransport', '宿主模块须导出 understandingTransport')) ?? createSettingsUnderstandingTransport(() => loadSettings(), { maySend: paidExtractionRecipient });
 const loadedScout = await loadHostModule<ResearchScoutHost>('MANGEKYO_RESEARCH_SCOUT_MODULE', 'researchScoutHost');
@@ -149,22 +147,17 @@ async function openWeb() {
   const textbook = openTextbook(db, content, activityHooks, pulseHost, workbook.issueBank);
   const student = {
     notion: openStudioNotion(db, capture, research.activityChanged), textbook,
-    relationReview: openRelationReview(db, content, research.activityChanged), workbook,
-    takeaways: openTakeaway(db, activity, activityHooks),
-    practiceAdmission: openPracticeAdmission(db, content, activity, createStudioCommandHooks()),
-    organizer: openOrganizer(db, activity, plan, activityHooks, carePause), memory: openMemory(db, companion),
+    relationReview: openRelationReview(db, content, research.activityChanged), workbook, takeaways: openTakeaway(db, activity, activityHooks),
+    practiceAdmission: openPracticeAdmission(db, content, activity, createStudioCommandHooks()), organizer: openOrganizer(db, activity, plan, activityHooks, carePause), memory: openMemory(db, companion),
     memoryManagement: openMemoryManagement(db, activity, companion), intake,
-    capturePapers: openCapturePapers(db, capture, activity, captureHooks),
-    workspace: openWorkspaceAccess(db, activity, content, capture, plan, research.activityChanged),
+    capturePapers: openCapturePapers(db, capture, activity, captureHooks), workspace: openWorkspaceAccess(db, activity, content, capture, plan, research.activityChanged),
     research, recall, retention, retentionComparison,
     iqdb: openIqdb(db, Boolean(iqdbHost), workbook.issueBank, content, activityHooks, activity, capture, { savePaper: workbook.save, pythonHost }),
     transparency: openTransparency(db, pulseHost), carePause, declarationSurface,
-    routePacks: [w3RoutePack(db, workbook.issueBank), w4RoutePack(db, { carePause, content, learner }),
-      w5RoutePack(db, { pythonHost, retentionComparison, assessmentSlotType: workbookAssessmentSlot, activity, hooks: activityHooks })],
+    routePacks: [w3RoutePack(db, workbook.issueBank), w4RoutePack(db, { carePause, content, learner }), w5RoutePack(db, { pythonHost, retentionComparison, assessmentSlotType: workbookAssessmentSlot, activity, hooks: activityHooks })],
     onboarding: openOnboarding(db, { plan, content, companion }, { hooks: activityHooks }), maintenance, pythonHost,
   };
-  return serve(db, studio, openLibrary(db, capture, content, plan, learner), openPractice(db, activity), student, port)
-    .listen(port, listenHost, () => console.log('Mangekyō http://' + listenHost + ':' + port));
+  return serve(db, studio, openLibrary(db, capture, content, plan, learner), openPractice(db, activity), student, port).listen(port, listenHost, () => console.log('Mangekyō http://' + listenHost + ':' + port));
 }
 
 const server = mode === 'worker' ? undefined : await openWeb();

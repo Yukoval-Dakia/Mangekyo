@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { latestKey } from '../deletion-watermark';
 import { Icon } from '../icons';
 import { useResource } from '../workspace';
 import { markVocabCue, vocabCuePath, type VocabCueReading, type VocabCueWord } from './vocab-cue';
-import { firstWordIndex, isVocabText, rovingWordStop, sentenceAround, tokenizeVocabText } from './vocab-cue-text';
+import { firstWordIndex, isVocabText, rovingWordStop, tokenizeVocabText } from './vocab-cue-text';
 
 type MarkedWord = VocabCueWord & { readonly key: string };
 type Navigate = ((href: string) => void) | undefined;
@@ -61,7 +62,7 @@ export function VocabCuePanel({ materialId, text, fallback, onNavigate }: {
   readonly onNavigate: Navigate;
 }) {
   const cue = useResource<VocabCueReading>(vocabCuePath(materialId));
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const interactive = isVocabText(text);
@@ -69,17 +70,28 @@ export function VocabCuePanel({ materialId, text, fallback, onNavigate }: {
   const [stopIndex, setStopIndex] = useState(() => firstWordIndex(tokens));
   const wordRefs = useRef(new Map<number, HTMLButtonElement>());
   const reading = cue.data;
+  const reloadRef = useRef(cue.reload);
+  reloadRef.current = cue.reload;
   const states = useMemo(() => {
     const map = new Map<string, MarkedWord>();
     if (reading?.kind === 'evidence') for (const word of reading.words) map.set(word.word, { ...word, key: word.word });
     return map;
   }, [reading]);
   useEffect(() => { setSelected(null); setError(''); setStopIndex(firstWordIndex(tokenizeVocabText(text))); }, [materialId]);
+  // 用途或删除水位变化时重新读取：撤权后不再显示旧证据，重新授权后不再命中旧空缓存。
+  useEffect(() => {
+    const reload = () => reloadRef.current();
+    window.addEventListener(latestKey, reload);
+    window.addEventListener('focus', reload);
+    return () => { window.removeEventListener(latestKey, reload); window.removeEventListener('focus', reload); };
+  }, [materialId]);
   if (!interactive) return <>{fallback}</>;
   // 正文只有一个 Tab 站点；方向键在词之间移动，Enter / Space 走按钮原生的点击。
   const stop = tokens[stopIndex]?.kind === 'word' ? stopIndex : firstWordIndex(tokens);
-  const chosen = selected ? states.get(selected) : undefined;
+  const chosen = selected === null ? undefined : states.get(tokens[selected]?.kind === 'word' ? tokens[selected].word : '');
   const rev = reading?.materialRev;
+  const storageOnly = reading?.kind === 'insufficient' && reading.reason.includes('仅保存');
+  const canMark = rev !== undefined && !storageOnly;
 
   function onTextKey(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key === 'Escape') { setSelected(null); return; }
@@ -91,13 +103,14 @@ export function VocabCuePanel({ materialId, text, fallback, onNavigate }: {
   }
 
   async function mark(state: 'known' | 'stuck' | 'cleared') {
-    if (!selected || rev === undefined || busy) return;
+    const token = selected === null ? undefined : tokens[selected];
+    if (!token || token.kind !== 'word' || rev === undefined || busy) return;
     setBusy(true);
     setError('');
     try {
       const result = await markVocabCue({
-        materialId, materialRev: rev, word: selected, state,
-        ...(state === 'cleared' ? {} : { sentence: sentenceAround(text, selected) }),
+        materialId, materialRev: rev, word: token.word, state,
+        ...(state === 'cleared' ? {} : { offset: token.index }),
       });
       if (result.reading) cue.replace(result.reading);
       else cue.reload();
@@ -117,20 +130,23 @@ export function VocabCuePanel({ materialId, text, fallback, onNavigate }: {
           : reading ? <Summary reading={reading} onNavigate={onNavigate} /> : <p className="vc-empty">正在读取词汇记录…</p>}
       </header>
       <div className="vc-text" role="group" aria-label="材料正文，点按或用方向键选择英文单词" onKeyDown={onTextKey}>
-        {tokens.map((token, index) => token.kind === 'text' ? token.raw : (
+        {tokens.map((token, index) => token.kind === 'text' ? token.raw : (canMark ? (
           <button type="button" key={`${token.word}-${index}`} className="vc-word" data-state={states.get(token.word)?.state ?? 'unknown'}
-            tabIndex={index === stop ? 0 : -1} aria-pressed={selected === token.word}
+            tabIndex={index === stop ? 0 : -1} aria-pressed={selected === index}
             ref={node => { if (node) wordRefs.current.set(index, node); else wordRefs.current.delete(index); }}
             onFocus={() => setStopIndex(index)}
-            onClick={() => setSelected(selected === token.word ? null : token.word)}>
+            onClick={() => setSelected(selected === index ? null : index)}>
             {token.raw}
           </button>
-        ))}
+        ) : (
+          <span key={`${token.word}-${index}`} className="vc-word vc-word-static" data-state={states.get(token.word)?.state ?? 'unknown'}>{token.raw}</span>
+        )))}
       </div>
       <div className="vc-bar" role="group" aria-label="词汇标记" data-active={selected !== null}>
-        {selected === null ? <span className="vc-bar-hint">点按或用方向键选中正文里的词，标记「认识」或「卡住」。</span> : (
+        {!canMark ? <span className="vc-bar-hint">{storageOnly ? '这份材料仅保存，获准学习后才能标记词汇。' : cue.error ? '暂时无法读取这份材料的用途，请稍后重试。' : '正在读取材料用途…'}</span>
+          : selected === null ? <span className="vc-bar-hint">点按或用方向键选中正文里的词，标记「认识」或「卡住」。</span> : (
           <>
-            <span className="vc-bar-word">{chosen?.state === 'known' ? '已标记认识' : chosen?.state === 'stuck' ? '已标记卡读' : '尚未标记'} · <strong>{selected}</strong></span>
+            <span className="vc-bar-word">{chosen?.state === 'known' ? '已标记认识' : chosen?.state === 'stuck' ? '已标记卡读' : '尚未标记'} · <strong>{tokens[selected]?.kind === 'word' ? tokens[selected].word : ''}</strong></span>
             {chosen?.state !== 'known' && <button type="button" className="vc-action vc-action-known" disabled={busy} onClick={() => mark('known')}>认识</button>}
             {chosen?.state !== 'stuck' && <button type="button" className="vc-action vc-action-stuck" disabled={busy} onClick={() => mark('stuck')}>卡住</button>}
             {chosen && <button type="button" className="vc-action vc-action-clear" disabled={busy} onClick={() => mark('cleared')}>撤回标记</button>}

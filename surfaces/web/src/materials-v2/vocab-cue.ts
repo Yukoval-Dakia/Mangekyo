@@ -30,11 +30,11 @@ export const vocabCuePath = (materialId: string) => `/materials/${encodeURICompo
 
 export async function markVocabCue(input: {
   readonly materialId: string; readonly materialRev: number; readonly word: string;
-  readonly state: 'known' | 'stuck' | 'cleared'; readonly sentence?: string;
+  readonly state: 'known' | 'stuck' | 'cleared'; readonly offset?: number;
 }): Promise<VocabCueMark> {
   return api<VocabCueMark>(vocabCuePath(input.materialId), {
     method: 'POST',
-    body: { requestId: submissionId(), word: input.word, state: input.state, materialRev: input.materialRev, ...(input.sentence ? { sentence: input.sentence } : {}) },
+    body: { requestId: submissionId(), word: input.word, state: input.state, materialRev: input.materialRev, ...(input.offset === undefined ? {} : { offset: input.offset }) },
   });
 }
 

@@ -2002,6 +2002,14 @@
   background: var(--surface-container);
 }
 
+.vc-word-static {
+  cursor: default;
+}
+
+.vc-word-static:hover {
+  background: transparent;
+}
+
 .vc-word[data-state="known"] {
   border-bottom-color: var(--primary);
 }

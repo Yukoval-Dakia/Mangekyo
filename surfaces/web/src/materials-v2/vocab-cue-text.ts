@@ -1,4 +1,6 @@
-export type VocabToken = { readonly kind: 'word'; readonly word: string; readonly raw: string } | { readonly kind: 'text'; readonly raw: string };
+export type VocabToken =
+  | { readonly kind: 'word'; readonly word: string; readonly raw: string; readonly index: number }
+  | { readonly kind: 'text'; readonly raw: string; readonly index: number };
 
 /** 把正文切成英文单词与其余文本；空格与换行原样保留。 */
 export function tokenizeVocabText(text: string): readonly VocabToken[] {
@@ -6,11 +8,11 @@ export function tokenizeVocabText(text: string): readonly VocabToken[] {
   let last = 0;
   for (const match of text.matchAll(/[A-Za-z]+(?:['’][A-Za-z]+)?/g)) {
     const index = match.index ?? 0;
-    if (index > last) tokens.push({ kind: 'text', raw: text.slice(last, index) });
-    tokens.push({ kind: 'word', raw: match[0], word: match[0].toLowerCase() });
+    if (index > last) tokens.push({ kind: 'text', raw: text.slice(last, index), index: last });
+    tokens.push({ kind: 'word', raw: match[0], word: match[0].toLowerCase(), index });
     last = index + match[0].length;
   }
-  if (last < text.length) tokens.push({ kind: 'text', raw: text.slice(last) });
+  if (last < text.length) tokens.push({ kind: 'text', raw: text.slice(last), index: last });
   return tokens;
 }
 
@@ -22,14 +24,13 @@ export function isVocabText(text: string): boolean {
   return visible > 0 && letters / visible >= 0.5;
 }
 
-/** 取词第一次出现所在的一句话（以句末标点或换行为界），超长时截到 400 字。 */
-export function sentenceAround(text: string, word: string): string {
-  const index = text.toLowerCase().indexOf(word.toLowerCase());
-  if (index < 0) return '';
+/** 取被点词所在的一句话（以句末标点或换行为界），按 token 偏移定位，不会误命中子串或别的同词。 */
+export function sentenceAt(text: string, index: number, raw: string): string {
+  if (text.slice(index, index + raw.length).toLowerCase() !== raw.toLowerCase()) return '';
   const boundary = /[.!?。！？\n]/;
   let start = index;
   while (start > 0 && !boundary.test(text[start - 1] ?? '')) start--;
-  let end = index + word.length;
+  let end = index + raw.length;
   while (end < text.length && !boundary.test(text[end] ?? '')) end++;
   if (end < text.length && /[.!?。！？]/.test(text[end] ?? '')) end++;
   return text.slice(start, end).trim().slice(0, 400);

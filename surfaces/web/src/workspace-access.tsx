@@ -1,6 +1,7 @@
 import { RecordQuestionLink, teachingPage } from './current-record';
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from './api';
+import { latestKey } from './deletion-watermark';
 import { handleInternalLinkClick } from './shared/safe-navigation';
 import { Icon } from './icons';
 import './workspace-access.css';
@@ -217,6 +218,7 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
         method: 'PUT', body: { expectedRev: item.rev, enabled: false },
       });
       setNotice(`已撤回「${item.title}」的教学授权。`);
+      window.dispatchEvent(new Event(latestKey));
     } catch (failure) {
       setError(failureMessage(failure, '暂时无法确认授权是否已撤回。'));
     } finally {

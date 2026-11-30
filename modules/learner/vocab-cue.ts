@@ -3,6 +3,8 @@ import { factId, stableId, type FactId, type Json, type Revision } from '@mangek
 /**
  * 词形状态是学习者本人的声明：认识 / 卡读；撤回标记写成 `cleared` 修订，
  * 同一个词形保留一条修订链，撤回后仍可再次标记。
+ * 事实、命令载荷与推导值只保存词形、状态、来源材料版本与字符偏移，不拷贝原句或标题；
+ * 原句在读取时从仍可读且获准学习的材料正文里按偏移提取，材料撤权或删除后无处可取。
  */
 export const vocabCueType = 'learner.vocabCue';
 export const declareVocabCueCommand = 'learner.declareVocabCue';
@@ -21,11 +23,10 @@ export type VocabState = 'known' | 'stuck' | 'cleared';
 export type VocabCue = {
   readonly word: string;
   readonly state: VocabState;
-  /** 标记时所在的材料与版本；原句从这里来。 */
+  /** 标记时所在的材料与版本，以及该词在那一版正文里的字符偏移。 */
   readonly materialId: string;
   readonly materialRev: Revision;
-  readonly sentence: string;
-  readonly title: string;
+  readonly offset: number;
 };
 
 export type VocabCueSummary = { readonly known: number; readonly stuck: number; readonly unknown: number };
@@ -33,9 +34,9 @@ export type VocabCueSummary = { readonly known: number; readonly stuck: number; 
 export type VocabCueWord = {
   readonly word: string;
   readonly state: 'known' | 'stuck';
-  readonly sentence: string;
-  readonly title: string;
   readonly materialId: string;
+  readonly materialRev: Revision;
+  readonly offset: number;
 };
 
 export type VocabCueReading =
@@ -58,6 +59,13 @@ export type VocabCueReading =
     readonly consideredCueIds: readonly string[];
   };
 
+/** 读取视图：原句与标题在读取时从仍可读的材料按偏移提取，不进入事实、命令或推导值。 */
+export type VocabCueReadingView =
+  | (Omit<Extract<VocabCueReading, { kind: 'evidence' }>, 'words'> & {
+      readonly words: readonly (VocabCueWord & { readonly sentence: string; readonly title: string })[];
+    })
+  | Extract<VocabCueReading, { kind: 'insufficient' }>;
+
 export const vocabCueFactId = (word: string): FactId => factId(stableId('vocab-cue', normalizeWord(word)));
 export const vocabCueSlotKey = (materialId: string, materialRev: number): string => JSON.stringify([materialId, materialRev]);
 
@@ -78,6 +86,11 @@ export function normalizeWord(input: unknown): string {
   return word;
 }
 
+function offset(input: unknown): number {
+  if (typeof input !== 'number' || !Number.isSafeInteger(input) || input < 0 || input > 4000) throw new Error('词的位置无效。');
+  return input;
+}
+
 export function vocabCue(input: unknown): VocabCue {
   const value = record(input);
   const state = value.state;
@@ -89,16 +102,15 @@ export function vocabCue(input: unknown): VocabCue {
     state,
     materialId: text(value.materialId, '材料标识', 40),
     materialRev: materialRev as Revision,
-    sentence: text(value.sentence, '原句', sentenceLimit),
-    title: text(value.title, '材料标题', titleLimit),
+    offset: offset(value.offset),
   };
 }
 
 export type VocabCueDeclareInput =
   | { readonly word: string; readonly state: 'cleared' }
-  | { readonly word: string; readonly state: 'known' | 'stuck'; readonly materialId: string; readonly materialRev: Revision; readonly sentence: string };
+  | { readonly word: string; readonly state: 'known' | 'stuck'; readonly materialId: string; readonly materialRev: Revision; readonly offset: number };
 
-/** 撤回标记只需要词形；认识 / 卡读必须指向当前阅读的材料版本与原句。 */
+/** 撤回标记只需要词形；认识 / 卡读必须指向当前阅读的材料版本与词的位置。 */
 export function vocabCueDeclareInput(input: unknown): VocabCueDeclareInput {
   const value = record(input);
   const state = value.state;
@@ -111,7 +123,7 @@ export function vocabCueDeclareInput(input: unknown): VocabCueDeclareInput {
     word, state,
     materialId: text(value.materialId, '材料标识', 40),
     materialRev: materialRev as Revision,
-    sentence: text(value.sentence, '原句', sentenceLimit),
+    offset: offset(value.offset),
   };
 }
 
@@ -138,6 +150,26 @@ export type VocabCueGatherData = {
   readonly cues: readonly VocabCueEvidence[];
   readonly consideredCueIds: readonly string[];
 };
+
+const sentenceBoundary = /[.!?。！？\n]/;
+
+/** 偏移处必须正好是一个完整的词，而不是别的词的一部分。 */
+export function wordAt(text: string, word: string, at: number): boolean {
+  const before = at > 0 ? text[at - 1] ?? '' : '';
+  const after = text[at + word.length] ?? '';
+  return at >= 0 && at < text.length && text.slice(at, at + word.length).toLowerCase() === word.toLowerCase() && !/[a-z]/i.test(before) && !/[a-z]/i.test(after);
+}
+
+/** 从正文按字符偏移取所在的一句话；偏移处的词对不上时返回空串，不猜。 */
+export function sentenceAt(text: string, word: string, at: number): string {
+  if (!wordAt(text, word, at)) return '';
+  let start = at;
+  while (start > 0 && !sentenceBoundary.test(text[start - 1] ?? '')) start--;
+  let end = at + word.length;
+  while (end < text.length && !sentenceBoundary.test(text[end] ?? '')) end++;
+  if (end < text.length && /[.!?。！？]/.test(text[end] ?? '')) end++;
+  return text.slice(start, end).trim().slice(0, sentenceLimit);
+}
 
 export function isVocabCueReading(value: unknown): value is VocabCueReading {
   if (!value || typeof value !== 'object' || !('kind' in value)) return false;
@@ -166,7 +198,7 @@ export function projectVocabCueReading(input: {
   for (const cue of input.cues) {
     const value = vocabCue(cue.value);
     if (value.state === 'cleared' || !words.has(value.word)) continue;
-    declared.set(value.word, { word: value.word, state: value.state, sentence: value.sentence, title: value.title, materialId: value.materialId });
+    declared.set(value.word, { word: value.word, state: value.state, materialId: value.materialId, materialRev: value.materialRev, offset: value.offset });
   }
   if (!declared.size) return { kind: 'insufficient', reason: '这份材料里还没有你的词汇记录。', ...material, consideredCueIds };
   const summary = { known: 0, stuck: 0, unknown: 0 };
