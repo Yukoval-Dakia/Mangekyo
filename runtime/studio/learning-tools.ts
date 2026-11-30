@@ -1,3 +1,5 @@
+import { executeStudyMethodTool } from '../../modules/companion/study-method-host.ts';
+import { readTeachingTurn } from './reading.ts';
 import { memoryRetrieveQuery } from '../../modules/companion/belief.ts';
 import { ClaimInputError } from '../../modules/companion/claim.ts';
 import { adaptWorkspaceResult, learningHostDefinitions, learningToolFallback, toolFailure, workspaceToolAliases, type LearningTools } from '../../executors/teaching/learning-tools.ts';
@@ -9,7 +11,7 @@ import { revalidateManifest } from '../../kernel/src/derivations/revalidate.ts';
 import { recordLocalRead } from '../../kernel/src/work/effects.ts';
 import { recallRegions, type ContextBundle, type MemoryIntent, type RegionPage } from '../../modules/companion/recall-packet.ts';
 import { captureSourceType } from '../../modules/capture/source.ts';
-import { purpose, studioLearner, toWitness } from './identity.ts';
+import { purpose, studioHost, studioLearner, toWitness } from './identity.ts';
 import { confirmNotionRead, createNotionReader, type openStudioNotion } from './notion.ts';
 import { readLearningSdk } from './learning-sdk.ts';
 import { verifyRetentionBases, type RetentionBasis } from './learner-radar.ts';
@@ -21,7 +23,7 @@ import { questionReceiptsCurrent } from './question-exposure.ts';
 const scope = {learner:studioLearner};
 const intents = ['tutoring','planning','execution','history'] as const satisfies readonly MemoryIntent[];
 export function openLearningTools(options: {
-  db: Db; turn: string; manageBeliefs: boolean; workspace: ReturnType<typeof openWorkspaceTools>; maySend: WorkspaceSourceRecipient;
+  db: Db; turn: string; manageBeliefs: boolean; methodTemplates?: boolean; workspace: ReturnType<typeof openWorkspaceTools>; maySend: WorkspaceSourceRecipient;
   authorize(tx: ReadTransaction): Promise<void>; authorizeRemote(): Promise<boolean>;
   track(witness: WorkspaceWitness): void;
   trackRetention(basis: RetentionBasis): void;
@@ -48,11 +50,14 @@ export function openLearningTools(options: {
   });
   return {
     onDelivered: options.onDelivered,
-    definitions: learningHostDefinitions(options.manageBeliefs, allowedIntents, artifact, notionReadHost && notionReadDefinition),
+    definitions: learningHostDefinitions(options.manageBeliefs, allowedIntents, artifact, notionReadHost && notionReadDefinition, options.methodTemplates),
     async execute(name, args, { step, handles, receiveImage, priorRead }) {
       const adapt = (result: string) => adaptWorkspaceResult(result, name);
       if (name === 'search_learning' || name === 'open_learning')
         return adapt(await workspace.executeRead(workspaceToolAliases[name], args, step, priorRead, receiveImage));
+      if (name === 'save_method_template' && options.methodTemplates)
+        return executeStudyMethodTool(studioHost(db), { turn, step, args, authorize,
+          readTurn: tx => readTeachingTurn(tx, turn) });
       if (name === 'notion_read') {
         if (!notionReadHost) return toolFailure('not_found', '本轮没有此按需工具。', learningToolFallback(name));
         await priorRead;

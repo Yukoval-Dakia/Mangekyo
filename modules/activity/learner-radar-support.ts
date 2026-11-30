@@ -35,13 +35,13 @@ function isRadarRetentionSlot(type: string) {
   return type === forecastType || type === reconciliationType;
 }
 
+const retentionDeriverPrefix = (type: string) => type === forecastType ? 'learner/retention-forecast@' : 'learner/retention-reconciliation@';
 function currentSelections(tx: ReadTransaction, type: string, id?: string, key?: string) {
-  return readCurrentValueDerivations(tx, type, id || key ? 1 : candidateLimit, id, key);
+  return readCurrentValueDerivations(tx, type, id || key ? 1 : candidateLimit, id, key, retentionDeriverPrefix(type));
 }
 
 async function validRetentionManifest(tx: ReadTransaction, row: Selection, callerPurpose = purpose) {
-  const owner = row.slot_type === forecastType ? 'learner/retention-forecast@' : 'learner/retention-reconciliation@';
-  if (!row.deriver.startsWith(owner)) return;
+  if (!row.deriver.startsWith(retentionDeriverPrefix(row.slot_type))) return;
   let manifest;
   try { manifest = parseManifest(row.manifest); }
   catch { return; }
@@ -190,10 +190,10 @@ async function readForgettingRisks(tx: ReadTransaction, maySend: WorkspaceSource
     `SELECT s.slot_key FROM slot_state s WHERE s.learner_id=$1 AND s.slot_type=$2
        AND EXISTS (SELECT 1 FROM derivations d
          WHERE (d.learner_id,d.slot_type,d.slot_key)=(s.learner_id,s.slot_type,s.slot_key)
-           AND NOT d.is_shadow AND d.effective_tick <= $5::bigint)
+           AND NOT d.is_shadow AND d.effective_tick <= $5::bigint AND starts_with(d.deriver,$6))
        AND COALESCE(scope_keys #>> '{window,scheduledAt}', scope_keys #>> '{window,requestedAt}', '') <= $3
        AND (scope_keys #>> '{window,through}' IS NULL OR scope_keys #>> '{window,through}' > $3)
-     ORDER BY changed_tick DESC, slot_key LIMIT $4`, [tx.learner, forecastType, asOf, candidateLimit + 1, watermark],
+     ORDER BY changed_tick DESC, slot_key LIMIT $4`, [tx.learner, forecastType, asOf, candidateLimit + 1, watermark, retentionDeriverPrefix(forecastType)],
   );
   const risks = [];
   let classified = 0;

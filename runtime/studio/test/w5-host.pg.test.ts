@@ -1,3 +1,7 @@
+import { openLearningTools } from '../learning-tools.ts';
+import { createLearningTurn } from '../../../executors/teaching/learning-turn.ts';
+import { studyToolDiscovery } from '../../../executors/teaching/study-tool-discovery.ts';
+import { studyToolResults } from '../../../executors/teaching/study-tool-results.ts';
 import { createServer } from 'node:net';
 import { expect, it } from 'vitest';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
@@ -110,8 +114,25 @@ it.skipIf(!testDatabaseUrl)('W5 host: study-method library, cross-template undo 
       expect((await api('POST', '/api/study-method-templates', templatePayload({ name: '另一内容' }))).status).toBe(409);
       expect((await api('POST', '/api/study-method-templates', templatePayload({ version: 3, replacesVersion: 2, name: '链错误' }))).status).toBe(409);
 
-      const v2 = await api('POST', '/api/study-method-templates', templatePayload({ version: 2, replacesVersion: 1, name: '预测独立检验第二版' }));
-      expect(v2.status).toBe(200);
+      const turn = stableId('g4', 'save-method'), confirmation = '请保存修订后的预测独立检验第二版';
+      await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+        seedFact(tx, tick, turn, 'activity.studyTurn', { sessionId: turn, parentId: null, caseId: 'companion', answer: confirmation, model: 'm', baseUrl: 'http://x' })));
+      const tools = openLearningTools({ db, turn, manageBeliefs: false, methodTemplates: true, workspace: { writes: () => [] } as never,
+        maySend: () => true, authorize: async () => {}, authorizeRemote: async () => true,
+        track: () => {}, trackRetention: () => {}, readContext: async () => undefined, onDelivered: () => {}, saveBelief: async () => '' });
+      const learning = createLearningTurn(tools, studyToolResults(), async (_, invoke) => invoke('r'), 'm');
+      const discovery = studyToolDiscovery(new Map(), learning.discoverable);
+      discovery.find('save_method_template');
+      expect(discovery.takeDefinitions().map(tool => tool.function.name)).toEqual(['save_method_template']);
+      const args = { ...templatePayload({ version: 2, replacesVersion: 1, name: '预测独立检验第二版' }), confirmedExcerpt: confirmation };
+      const invoke = async (step: number, confirmedExcerpt: string) =>
+        JSON.parse((await learning.execute('save_method_template', { ...args, confirmedExcerpt }, step, Promise.resolve()))!.content);
+      expect(await invoke(1, '模型杜撰的确认')).toMatchObject({ ok: false, code: 'invalid_args' });
+      const toolResult = await invoke(2, confirmation);
+      expect(toolResult).toMatchObject({ ok: true, data: { template: { author: 'co_created', version: 2, replacesVersion: 1 } } });
+      expect(await invoke(2, confirmation)).toEqual(toolResult);
+      const v2 = { body: toolResult.data };
+      expect((await api('GET', '/api/study-method-templates')).body.templates).toContainEqual(v2.body.template);
       expect(v2.body.undoToken).toBe('undo:method-template:w5_custom_method:v2:from-v1');
 
       const sessionId = stableId('w5c', 's1'), classroomId = factId(stableId('classroom', sessionId));

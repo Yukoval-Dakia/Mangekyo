@@ -765,7 +765,7 @@ export function planRulePayloadsFromProposal(proposal: OnboardingProposal): Plan
     const effectiveScope = scope.length ? scope : cleanText(exam.title, 120) ? [cleanText(exam.title, 120)] : [];
     if (!effectiveScope.length) continue;
     const weights = sanitizeWeights(effectiveScope, exam.weights);
-    rules.push(planRule({ kind: 'exam', date: parsed.date, scope: effectiveScope, weights }));
+    rules.push(planRule({ kind: 'exam', date: parsed.date, title: exam.title, scope: effectiveScope, weights }));
   }
 
   const seenTopics = new Set<string>();

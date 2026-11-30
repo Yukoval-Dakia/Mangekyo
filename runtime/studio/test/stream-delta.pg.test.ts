@@ -3,8 +3,9 @@ import type { ServerResponse } from 'node:http';
 import pg from 'pg';
 import { expect, it, vi } from 'vitest';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
+import { requestWork } from '../../../kernel/src/work/index.ts';
 import { stableId, studioLearner } from '../identity.ts';
-import { listenForSessionEvents, prepareSessionEvents, publishSessionActivity, publishSessionDelta, serveSessionEvents } from '../stream.ts';
+import { listenForSessionEvents, prepareSessionEvents, publishSessionActivity, publishSessionDelta, publishTurnProgress, serveSessionEvents } from '../stream.ts';
 
 it.skipIf(!testDatabaseUrl)('publishes transient PostgreSQL deltas to authorized SSE streams', {timeout: 30_000}, () =>
   withLearnerDatabase(studioLearner, async db => {
@@ -46,4 +47,32 @@ it.skipIf(!testDatabaseUrl)('publishes transient PostgreSQL deltas to authorized
     } finally {
       await stop();
     }
+  }));
+
+it.skipIf(!testDatabaseUrl)('scopes stream progress writes and preserves the revision on duplicate progress', () =>
+  withLearnerDatabase(studioLearner, async db => {
+    await prepareSessionEvents(db);
+    const turn = stableId('progress-turn');
+    const { work, tick } = await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await tx.insert('facts', { learner_id: studioLearner, id: turn, type: 'activity.studyTurn', current_rev: 1,
+        access_epoch: 0, purpose: ['teaching'], sticky: false, created_tick: tick, changed_tick: tick });
+      const slotType = 'activity.teachingFeedback';
+      await tx.insert('slot_state', { learner_id: studioLearner, slot_type: slotType, slot_key: turn, scope_keys: '{}', changed_tick: tick });
+      return { work: await requestWork(tx, tick, { slotType, slotKey: turn, deriver: 'test' }), tick };
+    }));
+    const read = async () => (await db.query<{ learner_id: string; phase: string; message: string; revision: number }>(
+      'SELECT learner_id, phase, message, revision FROM studio_turn_stream WHERE turn_id=$1', [turn])).rows;
+    const validate = vi.fn(async () => ({ version: 1 as const, learner: studioLearner, purpose: 'teaching', gatherTick: tick, inputs: [] }));
+    await publishTurnProgress(db, { ...work, learner: stableId('other-learner') }, turn, turn, { phase: 'thinking' }, validate);
+    expect(validate).not.toHaveBeenCalled();
+    expect(await read()).toEqual([]);
+
+    const thinking = () => publishTurnProgress(db, work, turn, turn, { phase: 'thinking' }, validate);
+    await Promise.all([thinking(), thinking()]);
+    expect(await read()).toEqual([{ learner_id: studioLearner, phase: 'thinking', message: '', revision: 1 }]);
+
+    const replying = () => publishTurnProgress(db, work, turn, turn, { phase: 'replying', message: '收到' }, validate);
+    await replying();
+    await replying();
+    expect(await read()).toEqual([{ learner_id: studioLearner, phase: 'replying', message: '收到', revision: 2 }]);
   }));

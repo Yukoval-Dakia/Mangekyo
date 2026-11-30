@@ -12,7 +12,7 @@ import type {
 import type { AssessmentCriterion } from '@mangekyo/module-content/facts/assessment';
 import { eventAttributedKcIds, eventSourceKey, parseEventRefKey, type SliceOmission } from './evidence-refs.ts';
 
-export { eventAttributedKcIds, eventKcOutcome, type SliceOmission } from './evidence-refs.ts';
+export { eventAttributedKcIds, eventKcOutcome, eventKcPartialScore, type SliceOmission } from './evidence-refs.ts';
 
 export type EvidenceSliceAuthorizationV2 = CanonicalEvidenceSliceV2['authorization'];
 

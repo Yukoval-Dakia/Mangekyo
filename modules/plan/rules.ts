@@ -14,7 +14,7 @@ type WarmupLock = { timeZone: string; open: WarmupOpen };
 
 export type Campaign = 'steady' | 'sprint' | 'recovery';
 export type PlanRule =
-  | { kind: 'exam'; date: string; scope: string[]; weights: { topic: string; weight: number }[] }
+  | { kind: 'exam'; date: string; title?: string; maximumScore?: number; scope: string[]; weights: { topic: string; weight: number }[] }
   | { kind: 'schoolwork'; date: string; minutes: number; topic: string }
   | { kind: 'progress'; topic: string; stage: 'current' | 'preview' }
   | { kind: 'window'; weekday: number | null; start: number; end: number }
@@ -105,7 +105,10 @@ export function planRule(input: unknown): PlanRule {
         weights.reduce((sum, w) => sum + w.weight, 0) > 100
       )
         throw new Error('范围、权重不一致。');
-      return { kind: r.kind, date: date(r.date), scope, weights };
+      const title = r.title === undefined ? undefined : text(r.title);
+      const maximumScore = r.maximumScore === undefined ? undefined : integer(r.maximumScore, 1, 10_000);
+      return { kind: r.kind, date: date(r.date), scope, weights,
+        ...(title === undefined ? {} : { title }), ...(maximumScore === undefined ? {} : { maximumScore }) };
     }
     case 'schoolwork':
       return { kind: r.kind, date: date(r.date), topic: text(r.topic), minutes: integer(r.minutes, 1, 1440) };

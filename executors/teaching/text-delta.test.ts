@@ -5,6 +5,7 @@ import {createLearningTurn} from './learning-turn.ts';
 import {runStudyAgent} from './study-agent.ts';
 import {studyToolResults} from './study-tool-results.ts';
 import {deps, model, mockChat, providerModel, responseFrame, sseResponse, watchFetch} from './test/chat.ts';
+import {teachCompanionMarker, teachCompanionPrompt} from './prompt.ts';
 import {executeCompanionTurn} from './turn-companion.ts';
 import type {GuardableTurn} from './turn-context.ts';
 import {createTurnWitnessLedger} from './turn-witness.ts';
@@ -116,12 +117,20 @@ it('suppresses prepare output and replies hidden by companion turn guards', asyn
   for (const submission of [
     {baseUrl: settings.baseUrl, model, caseId: 'companion', sessionId: 'session', parentId: null, answer: '开课', classroom: {mode: 'start'}},
     {baseUrl: settings.baseUrl, model, caseId: 'companion', sessionId: 'session', parentId: null, answer: '继续', workspaceRevision: 'workspace'},
+    {baseUrl: settings.baseUrl, model, caseId: 'companion', sessionId: 'session', parentId: null, answer: teachCompanionMarker + '合力为零时速度不变', workspaceRevision: 'workspace'},
   ] satisfies readonly Turn[]) {
     const deltas: string[] = [];
     const content = submission.classroom
       ? JSON.stringify({message: '开课正文。', steps: ['一', '二']})
       : '不能转发。';
-    watchFetch().mockResolvedValue(sseResponse(responseFrame({content}, providerModelPlaceholder, 'stop') + 'data: [DONE]\n\n'));
+    mockChat(body => {
+      const system = body.messages.filter(message => message.role === 'system').map(message => message.content).join('\n');
+      if (submission.answer.startsWith(teachCompanionMarker)) {
+        expect(system).toContain(teachCompanionPrompt);
+        expect(system).toMatch(/绝不假装自己真的相信错误说法.*independent_check.*independent_transfer.*讲解本身不给掌握度记分/s);
+      } else expect(system).not.toContain(teachCompanionPrompt);
+      return content;
+    });
     await executeCompanionTurn({
       slotKey: 'slot', slotType: 'reply', submission, learningV1: false,
       settings, grants: [], mcpServers: [], memoryId: 'memory',

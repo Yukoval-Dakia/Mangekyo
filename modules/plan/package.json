@@ -18,6 +18,7 @@
     "./tomorrow-warmup": "./tomorrow-warmup.ts",
     "./facts/node-practice": "./node-practice.ts",
     "./facts/organizer-slice": "./organizer-slice.ts",
+    "./facts/exam-score-forecast": "./exam-score-forecast.ts",
     "./facts/onboarding": "./onboarding.ts",
     "./exam-pacing-and-reentry": "./exam-pacing-and-reentry.ts",
     "./facts/exam-pacing-and-reentry": "./exam-pacing-and-reentry.ts",
@@ -35,6 +36,7 @@
     "./micro-drill-host": "./micro-drill-host.ts"
   },
   "dependencies": {
-    "@mangekyo/kernel": "workspace:*"
+    "@mangekyo/kernel": "workspace:*",
+    "@mangekyo/module-learner": "workspace:*"
   }
 }

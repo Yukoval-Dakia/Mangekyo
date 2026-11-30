@@ -29,16 +29,16 @@ export type CurrentValueDerivation<Value> = {
   manifest: unknown;
 };
 
-export async function readCurrentValueDerivations<Value>(tx: ReadTransaction, type: string, limit: number, id?: string, key?: string) {
+export async function readCurrentValueDerivations<Value>(tx: ReadTransaction, type: string, limit: number, id?: string, key?: string, deriverPrefix?: string) {
   const {rows} = await tx.query<CurrentValueDerivation<Value>>(
     `SELECT d.id, d.slot_type, d.slot_key, d.deriver, d.effective_tick::text, d.value, d.manifest
      FROM slot_state s JOIN derivations d
        ON (d.learner_id,d.slot_type,d.slot_key,d.id)=(s.learner_id,s.slot_type,s.slot_key,s.current_id)
      WHERE s.learner_id=$1 AND s.slot_type=$2 AND ($3::text IS NULL OR d.id=$3)
-       AND ($5::text IS NULL OR d.slot_key=$5)
+       AND ($5::text IS NULL OR d.slot_key=$5) AND ($6::text IS NULL OR starts_with(d.deriver,$6))
        AND d.lifecycle='effective' AND d.selection_ended_tick IS NULL AND d.invalidated_tick IS NULL
        AND NOT d.is_shadow AND d.effective_tick >= d.gather_tick AND d.value->>'kind'='value'
-     ORDER BY d.effective_tick DESC, d.id LIMIT $4`, [tx.learner, type, id ?? null, limit, key ?? null]);
+     ORDER BY d.effective_tick DESC, d.id LIMIT $4`, [tx.learner, type, id ?? null, limit, key ?? null, deriverPrefix ?? null]);
   return rows;
 }
 

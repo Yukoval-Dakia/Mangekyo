@@ -9,7 +9,7 @@ const names = ['search_learning','open_learning','read_context','find_tools','sa
 const evidence = {id:'01M7WXCJFCDRQA3J4WW4HKBB2W', rev:1, accessEpoch:'0', anchor:'q1', excerpt:'2/5', direction:'support'};
 const hypothesis = {category:'hypothesis', action:'remember', scope:'general', text:'可能把分母相加', evidence_refs:[evidence]};
 
-const discoverable = ['schedule_followup', 'evolve_graph', 'refresh_living_slots', 'notion_read'];
+const discoverable = ['schedule_followup', 'evolve_graph', 'refresh_living_slots', 'notion_read', 'save_method_template'];
 
 function binding(execute: LearningTools['execute']): LearningTools {
   const definition = <N extends string>(name: N) => ({type:'function', function:{name, description:name, parameters:{type:'object'}}});
@@ -127,30 +127,31 @@ it('stops a second recovery after the authorized prerequisite and original retry
   expect(seen).toEqual(['save_page','open_learning','save_page']);
 });
 
-it('golden find_tools discovers and executes the four hosted tools on demand', async () => {
-  expect(onDemandTools).toEqual(discoverable);
-  const executed: string[] = [];
-  const host = binding(async name => {
-    executed.push(name);
-    return {ok:true,data:{status:'scheduled'}};
-  });
-  provider((body, round) => {
-    const offered = body.tools.map(tool => tool.function.name);
-    if (round === 0) {
+it.each([discoverable.slice(0, 4), discoverable.slice(4)].map(batch => ({ batch })))(
+  'golden find_tools discovers and executes hosted tools on demand ($batch)', async ({ batch }) => {
+    expect(onDemandTools).toEqual(discoverable);
+    const executed: string[] = [];
+    const host = binding(async name => {
+      executed.push(name);
+      return {ok:true,data:{status:'scheduled'}};
+    });
+    provider((body, round) => {
+      const offered = body.tools.map(tool => tool.function.name);
+      if (round === 0) {
+        expect(offered).toEqual(names);
+        return batch.map(name => ['find_tools', {query:name}]);
+      }
+      if (round === 1) {
+        expect(offered.slice(0, 10)).toEqual(names);
+        expect(offered.slice(10).sort()).toEqual([...batch].sort());
+        return batch.map(name => [name, {}]);
+      }
       expect(offered).toEqual(names);
-      return onDemandTools.map(name => ['find_tools', {query:name}]);
-    }
-    if (round === 1) {
-      expect(offered.slice(0, 10)).toEqual(names);
-      expect(offered.slice(10).sort()).toEqual([...onDemandTools].sort());
-      return onDemandTools.map(name => [name, {}]);
-    }
-    expect(offered).toEqual(names);
-    return undefined;
+      return undefined;
+    });
+    await turn(host);
+    expect(executed).toEqual(batch);
   });
-  await turn(host);
-  expect(executed).toEqual(onDemandTools);
-});
 
 it('resolves a loose find_tools hint to the resident write tool and caps empty discovery', async () => {
   const executed: string[] = [];

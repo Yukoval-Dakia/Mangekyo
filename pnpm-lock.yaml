@@ -146,6 +146,9 @@ importers:
       '@mangekyo/kernel':
         specifier: workspace:*
         version: link:../../kernel
+      '@mangekyo/module-learner':
+        specifier: workspace:*
+        version: link:../learner
 
   runtime/studio:
     dependencies:

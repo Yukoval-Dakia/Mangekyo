@@ -1,3 +1,4 @@
+import { readAndFreezeExamScoreForecast } from '../../modules/plan/exam-score-forecast-host.ts';
 import { projectArtifactMountTrace } from '../../executors/teaching/artifact-trace.ts';
 import { manifestFactInputs } from '../../kernel/src/derivations/revalidate.ts';
 import {
@@ -47,15 +48,16 @@ export function openTransparency(db: Db, pulseHost?: TextbookPulseHost, learner:
   });
   const graphAccess = (tx: ReadTransaction, read: ReturnType<typeof gatedReader>, use: string, check: CheckNotionRead) =>
     createKnowledgeGraphAccess(tx, read, use, check, read.preloadFollowing);
-  const readRetention = (tx: ReadTransaction, check: CheckNotionRead) =>
-    readAuthorizedRetention(tx, { callerPurpose: teachingPurpose, maySend: () => true }, notionCheck(tx, teachingPurpose, check));
+  const readRetention = (tx: ReadTransaction, check: CheckNotionRead, callerPurpose = teachingPurpose) =>
+    readAuthorizedRetention(tx, { callerPurpose, maySend: () => true }, notionCheck(tx, callerPurpose, check));
 
-  async function readMasterySnapshot(tx: ReadTransaction, use: string, check: CheckNotionRead, asOf: string) {
+  async function readMasterySnapshot(tx: ReadTransaction, use: string, check: CheckNotionRead, asOf: string, retentionUse = teachingPurpose) {
     const readers = snapshotFactReaders(tx), read = gatedReader(tx, readers, use, check), readCtx = { ...createCommandReadContext(tx, use), fact: read.fact };
     const graph = await readAuthorizedKnowledgeGraph(tx, graphAccess(tx, read, use, check));
     const misconceptions = await readActiveMisconceptionConceptIds(tx, { readStorage: read, isUnavailable: isFactUnavailable, ...hypothesisReaders(tx, check) });
     const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(tx, readCtx, graph.questionConceptLinks, isFactUnavailable);
-    const retention = await readRetention(tx, check), conceptIds = graph.nodes.map(node => node.id);
+    const retention = await readRetention(tx, check, retentionUse);
+    const conceptIds = graph.nodes.map(node => node.id);
     let mastery;
     if (pulseHost) {
       const reopen = async (refs: readonly BusWitness[]) => {
@@ -80,6 +82,8 @@ export function openTransparency(db: Db, pulseHost?: TextbookPulseHost, learner:
   }
 
   return {
+    examForecast: () => readAndFreezeExamScoreForecast<CheckNotionRead>(notionReadScope(db, learner).read,
+      (tx, check, asOf) => readMasterySnapshot(tx, 'storage', check, asOf, 'storage')),
     knowledgeGraph(query?: URLSearchParams) {
       const requested = query?.get('purpose');
       if (requested && requested !== 'storage' && requested !== teachingPurpose) throw new RequestError(400, '图谱读取用途无效。');

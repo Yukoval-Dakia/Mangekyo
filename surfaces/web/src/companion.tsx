@@ -1,3 +1,4 @@
+import { SpeechDictationButton } from './shared/SpeechControls';
 import { Message, ReadReply } from './message';
 import './companion.css';
 import { recordFromQuery, recordFromSession, recordLabel, type CurrentObject } from './current-record';
@@ -12,6 +13,8 @@ import { TeachingTurn } from './demo';
 import { AgentThinkingSteps } from './shell/AgentThinkingSteps';
 import { TurnArtifacts } from './presentation/TurnArtifact';
 import { chatPath, materialPath, PageTitle, ReadState, useResource, type ChatLink, type Material, type Resource } from './workspace';
+
+const teachCompanionMarker = '[活动：我来教同伴]\n';
 
 function LinkedChat({ id, chats, settings }: { settings: Settings | undefined; id: string; chats: Resource<ChatLink[]> }) {
   const record = useResource<Session>(sessionPath(id));
@@ -129,7 +132,12 @@ function ChatRoom({
   }, [streamingReply, session?.turns.length]);
   const pending = busy || session?.status === 'pending';
   const unavailable = session?.status === 'failed' || session?.status === 'unknown' || chat.invalidated;
-  const value = sessionId ? chat.draft : opening;
+  const rawDraft = sessionId ? chat.draft : opening;
+  const canTeach = mode === 'companion' && !prepare;
+  const teaching = canTeach && rawDraft.startsWith(teachCompanionMarker);
+  const value = teaching ? rawDraft.slice(teachCompanionMarker.length) : rawDraft;
+  const maxLength = 4000 - (teaching ? teachCompanionMarker.length : 0);
+  const editText = (text: string) => edit((teaching ? teachCompanionMarker : '') + text.slice(0, maxLength));
   const routeUnavailable = !route || (!!(source || shared) && !route.accountRevision);
   const sendBlocked = routeUnavailable || loadingRoute || (chat.accountConflict && !reviewingRoute);
   function edit(text: string) {
@@ -151,12 +159,12 @@ function ChatRoom({
       chat.refreshingConflict
     )
       return;
-    if (sessionId) chat.send(permitted, route, selectedRecord, allowBackgroundUnderstanding || undefined);
+    if (sessionId) chat.send(permitted, route, selectedRecord, (allowBackgroundUnderstanding && !teaching) || undefined);
     else if (excerptValid) {
       const attachment: StudyAttachment | undefined = source
         ? { id: source.id, title: source.title, text: excerpt, mode: prepare ? 'prepare' : 'ask' }
         : undefined;
-      chat.start(value.trim(), attachment, permitted, route, selectedRecord, allowBackgroundUnderstanding || undefined);
+      chat.start(rawDraft.trim(), attachment, permitted, route, selectedRecord, (allowBackgroundUnderstanding && !teaching) || undefined);
     }
     setReviewingRoute(false);
     setSelectedTools([]);
@@ -207,7 +215,10 @@ function ChatRoom({
                     discuss={pending || unavailable ? undefined : (question, answer) => {
                       chat.editDraft('题目：' + question + '\n我的回答：' + answer + '\n请根据我的回答指出下一步。');
                       textarea.current?.focus();
-                    }} /></ReadReply.Provider>),
+                    }} />
+                    {turn.answer?.startsWith(teachCompanionMarker) && !turn.carePause?.active &&
+                      <li className="turn"><a href="/today?duration=3min">去「今天」选独立练习</a>，找一道需要用到刚才方法的新题，独立作答。</li>}
+                  </ReadReply.Provider>),
                 pending && <li key={session?.status === 'pending' ? session.currentTurnId : 'sending'} className="turn">
                   {(chat.sendingAnswer || session?.pendingAnswer) && (
                     <div className="learner-message">
@@ -293,12 +304,12 @@ function ChatRoom({
             <textarea
               ref={textarea}
               aria-label="给同伴的话"
-              placeholder="写给学习同伴…"
+              placeholder={teaching ? '用自己的话解释原理或方法…' : '写给学习同伴…'}
               rows={3}
-              maxLength={4000}
+              maxLength={maxLength}
               value={value}
               disabled={pending || unavailable || !!chat.retryOperation}
-              onChange={(e) => edit(e.target.value)}
+              onChange={(e) => editText(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing)
                   e.currentTarget.form?.requestSubmit();
@@ -315,8 +326,13 @@ function ChatRoom({
                   </span>
                 )}
                 {!pending && !unavailable && !chat.retryOperation && (
-                  <CompactDictation key={draftKey} append={spoken => edit((value + spoken).slice(0, 4000))} />
+                  <SpeechDictationButton key={draftKey} append={spoken => editText(value + spoken)} />
                 )}
+                {canTeach && <button type="button" className="tonal-button" aria-pressed={teaching}
+                  disabled={pending || unavailable || !!chat.retryOperation}
+                  onClick={() => edit(teaching ? value : teachCompanionMarker + value.slice(0, 4000 - teachCompanionMarker.length))}>
+                  我来教同伴
+                </button>}
                 <span className="companion-shortcut">⌘ / Ctrl + Enter</span>
               </div>
               <button
@@ -352,93 +368,5 @@ function ChatRoom({
         </aside>
       </div>
     </>
-  );
-}
-
-function CompactDictation({ append }: { append(text: string): void }) {
-  type Recognition = {
-    lang: string;
-    start(): void;
-    stop(): void;
-    abort(): void;
-    onresult: ((event: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
-    onend: (() => void) | null;
-    onerror: (() => void) | null;
-  };
-  const [listening, setListening] = useState(false);
-  const [supported, setSupported] = useState(false);
-  const recognition = useRef<Recognition | null>(null);
-  useEffect(() => {
-    function abort() {
-      const current = recognition.current;
-      recognition.current = null;
-      current?.abort();
-      setListening(false);
-    }
-    function onVisibility() { if (document.hidden) abort(); }
-    document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('pagehide', abort);
-    const browser = window as Window & {
-      SpeechRecognition?: new () => Recognition;
-      webkitSpeechRecognition?: new () => Recognition;
-    };
-    const Engine = browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
-    setSupported(Boolean(Engine));
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('pagehide', abort);
-      abort();
-    };
-  }, []);
-  function toggle() {
-    if (listening) {
-      recognition.current?.stop();
-      return;
-    }
-    const browser = window as Window & {
-      SpeechRecognition?: new () => Recognition;
-      webkitSpeechRecognition?: new () => Recognition;
-    };
-    const Engine = browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
-    if (!Engine) return;
-    const next = new Engine();
-    next.lang = 'zh-CN';
-    next.onresult = event => {
-      const text = Array.from(event.results).slice(event.resultIndex).filter(result => result.isFinal).map(result => result[0].transcript).join('').trim();
-      if (text) append(text);
-    };
-    next.onend = () => {
-      recognition.current = null;
-      setListening(false);
-    };
-    next.onerror = () => {
-      recognition.current = null;
-      setListening(false);
-    };
-    try {
-      recognition.current = next;
-      next.start();
-      setListening(true);
-    } catch {
-      recognition.current = null;
-      setListening(false);
-    }
-  }
-  return (
-    <button
-      type="button"
-      className="companion-icon-button"
-      aria-label={listening ? '结束口述输入' : '开始口述输入'}
-      title={supported ? (listening ? '结束口述输入' : '开始口述输入') : '此浏览器不支持口述，可使用系统听写'}
-      aria-pressed={listening}
-      disabled={!supported}
-      onClick={toggle}
-    >
-      <svg className="companion-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <rect x="9" y="3" width="6" height="11" rx="3" />
-        <path d="M5 11a7 7 0 0 0 14 0" />
-        <path d="M12 18v3" />
-      </svg>
-    </button>
   );
 }

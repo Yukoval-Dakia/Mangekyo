@@ -1,4 +1,5 @@
-import { stableId, type DbTransaction, type Json, type ReadTransaction } from '@mangekyo/kernel';
+import { createToolError, stableId, type DbTransaction, type FactSnapshot, type Json, type LearnerHost, type ReadTransaction } from '@mangekyo/kernel';
+import { studyTurn } from '@mangekyo/module-activity/facts/values';
 import {
   builtInStudyMethodTemplateById, builtInStudyMethodTemplates, instantiateStudyMethodPlan, parseStudyMethodTemplate,
   StudyMethodInvariantError, type StudyMethodTemplate,
@@ -401,4 +402,44 @@ export async function undoStudyMethodTemplate(
   const input: Json = requestId !== undefined ? { undoToken } : { undoToken, targetStepKey: top.stepKey };
   await recordEffect(tx, ownerId, stepKey, studyMethodTemplateUndoLabel, input, receipt);
   return receipt;
+}
+
+/** Accept only a save request grounded in the current learner-authored turn. */
+async function runStudyMethodTool(
+  tx: DbTransaction, requestId: string, args: Record<string, unknown>, answer: string | null,
+) {
+  const { confirmedExcerpt, ...draft } = args;
+  if (typeof confirmedExcerpt !== 'string' || !answer?.split(/\r?\n/).some(line => line.trim() === confirmedExcerpt.trim()) ||
+      !/^(?:请|可以|确认|同意|帮我|就)?(?:保存|更新|修订|改版)/u.test(confirmedExcerpt.trim()))
+    throw new StudyMethodHostValidationError('请先取得学习者本轮的明确保存请求，并逐字引用。');
+  if (typeof draft.name !== 'string' || !draft.name.trim() || !confirmedExcerpt.includes(draft.name.trim()))
+    throw new StudyMethodHostValidationError('保存请求应包含学习者确认的学法名称。');
+  return saveStudyMethodTemplate(tx, studyMethodTemplateOwnerId, {
+    template: { ...draft, author: 'co_created' }, requestId,
+  });
+}
+
+/** Bind the on-demand command to an authorized, live Companion turn under the learner lock. */
+export function executeStudyMethodTool(
+  host: Pick<LearnerHost, 'lockedTx'>,
+  { turn, step, args, authorize, readTurn }: {
+    turn: string;
+    step: number;
+    args: Record<string, unknown>;
+    authorize(tx: ReadTransaction): Promise<void>;
+    readTurn(tx: ReadTransaction): Promise<Pick<FactSnapshot, 'value'>>;
+  },
+) {
+  const tool = 'save_method_template';
+  const next = { tool: 'find_tools', args: { query: tool } };
+  return host.lockedTx(async tx => {
+    await authorize(tx);
+    const current = studyTurn((await readTurn(tx)).value);
+    if (current.caseId !== 'companion' || current.classroom) return createToolError('not_found', '本轮没有学法模板写入绑定。', next);
+    return { ok: true as const, data: await runStudyMethodTool(tx, stableId(turn, tool, String(step)), args, current.answer) };
+  }).catch(error => {
+    const mapped = classifyStudyMethodHostError(error);
+    if (!mapped) throw error;
+    return createToolError(mapped.status === 409 ? 'version_conflict' : 'invalid_args', mapped.message, next);
+  });
 }

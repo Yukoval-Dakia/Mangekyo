@@ -7,7 +7,7 @@ import { runStudyAgent, type StudyAgentOptions } from './study-agent.ts';
 import { companionCrisisGuidance, evaluateCrisisSupport, type CarePauseSignal } from './crisis-support.ts';
 import { firstTurnJitMessages } from './first-turn-jit.ts';
 export type { FirstTurnJitContext, FirstTurnJitRoute, FirstTurnJitSlots, FirstTurnJitTokenizer, JitEvidence } from './first-turn-jit.ts';
-import { companionGenerativeUiGuidance, companionToolDiscipline, teachingPrompt } from './prompt.ts';
+import { companionGenerativeUiGuidance, companionToolDiscipline, teachCompanionPrompt, teachingPrompt } from './prompt.ts';
 import { composeCompanionSystemPrompt, inferTeachingCraftSignals, type TeachingCraftSignals } from './teaching-skills.ts';
 export {
   composeCompanionSystemPrompt, inferTeachingCraftSignals, renderStudyMethodSkill, resolveProactivityMode,
@@ -243,7 +243,7 @@ async function invokeModel(
 export type CompanionMessage = { role: 'user' | 'assistant'; content: string };
 
 /** Fully backward-compatible companion dependencies: every prior StudyAgentOptions value remains valid. */
-export type CompanionTurnOptions = StudyAgentOptions & { readonly teachingCraft?: TeachingCraftSignals };
+export type CompanionTurnOptions = StudyAgentOptions & { readonly teachingCraft?: TeachingCraftSignals; readonly teachCompanion?: true };
 
 export {
   companionCrisisGuidance,
@@ -303,6 +303,9 @@ export async function runCompanionTurn(
     }, companionCrisisGuidance);
   const result = await runStudyAgent([
       { role: 'system', content: companionLayerZero + (prepare ? '\n\n' + companionCrisisGuidance : '') },
+      ...(dependencies.teachCompanion && !prepare ? [{ role: 'system' as const, content: teachCompanionPrompt }] : []),
+      ...(dependencies.learningTools?.definitions.save_method_template ? [{role:'system' as const, content:
+        '共同拟定具名学法时先与学习者核对名称与步骤。请对方用单独一行「请保存学法〈名称〉」或「请修订学法〈名称〉」确认后，用 find_tools 查找 save_method_template。'}] : []),
       ...(unified ? [{role:'system' as const, content:
         '需要历史依据时用 search_learning，再用 open_learning 打开版本并引用原答和帮助条件。依据不足用 read_context 按任务查询。学习者明确表达记住、更正或撤回时用 save_belief。主权规则按原话保存，实证假设按实际证据保存。保存成功后用温暖自然的人话告诉学习者「已为你记下，稍后可在「我」页面随时查看、修改或撤回」；绝不向学习者输出拟保存、待本轮结束回执确认、pending、rev、receipt 等内部术语。工具失败时最多执行一次 next，恢复仍失败就说明缺什么依据。'}] : []),
       ...(unified ? [{role:'system' as const, content:

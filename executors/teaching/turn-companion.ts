@@ -1,3 +1,4 @@
+import { teachCompanionMarker } from './prompt.ts';
 import { classroomModelPrompt } from './classroom-evidence.ts';
 import {
   runCompanionTurn,
@@ -140,6 +141,7 @@ export async function executeCompanionTurn<
       workspace: TWorkspace;
       turnMemory: TMemory;
       manageBeliefs: boolean;
+      methodTemplates: boolean;
     }) => LearningToolsPort;
     parseClassroomReply: (raw: string) => { message: string; steps: string[] };
     isMemoryConflict: (error: unknown) => boolean;
@@ -150,6 +152,7 @@ export async function executeCompanionTurn<
     memoryId, ridingLesson, averageSpeed, onProgress, onTextDelta, onActivity, runEffect, ledger,
   } = params;
   let answer = submission.answer;
+  const teachCompanion = submission.caseId === 'companion' && !submission.classroom && Boolean(answer?.startsWith(teachCompanionMarker));
   if (!answer) throw new TeachingError('invalid_input', '请输入有效的学习问题。');
   const crisisSupport = evaluateCrisisSupport(answer);
   if (crisisSupport) {
@@ -272,8 +275,10 @@ export async function executeCompanionTurn<
     : undefined;
   if (learningV1 && (!workspace || !turnMemory)) throw new ChangedEvidence();
   if (learningV1) await ports.recordLearningTracking();
+  const methodTemplates = learningV1 && submission.caseId === 'companion' && !classroom &&
+    await ports.readToolContract('method-templates', 'save_method_template', 'method-template-v1') === 'method-template-v1';
   const toolsV1 = learningV1 && workspace && turnMemory
-    ? ports.openLearningTools({ workspace, turnMemory, manageBeliefs })
+    ? ports.openLearningTools({ workspace, turnMemory, manageBeliefs, methodTemplates })
     : undefined;
   const openMemoryRegion = learningMemory
     ? createOpenMemoryRegionHandler({
@@ -298,6 +303,7 @@ export async function executeCompanionTurn<
     {
       provider: settings,
       runEffect,
+      ...(teachCompanion ? { teachCompanion: true } : {}),
       ...(learningV1 && !classroom ? { trackPhaticReplies: true } : {}),
       ...(learningMemory && isMetadataOnlyLearningMemory(learningMemory.bundle) ? { metadataOnlyLearningMemory: true } : {}),
       ...(toolsV1 ? { learningTools: toolsV1 } : {}),
@@ -322,7 +328,7 @@ export async function executeCompanionTurn<
               tools: {
                 exaApiKey: settings.exaApiKey,
                 mcpServers,
-                ...(workspace ? { workspace } : {}),
+                ...(workspace ? { workspace: teachCompanion ? { ...workspace, presentationOnly: true as const } : workspace } : {}),
                 ...(publicSearchQuery ? { publicSearchQuery } : {}),
                 allowSearch: submission.allowSearch === true && settings.allowSearch && (!privateContext || Boolean(publicSearchQuery)),
               },

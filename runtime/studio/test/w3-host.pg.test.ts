@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { expect, it } from 'vitest';
 import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
@@ -157,8 +158,22 @@ it.skipIf(!testDatabaseUrl)('W3 host: today campaign/reentry, metacognition, fol
       return { status: res.status, body: await res.json() as Record<string, unknown>, headers: res.headers };
     };
     try {
+      const composer = await readFile(new URL('../../../surfaces/web/src/companion.tsx', import.meta.url), 'utf8');
+      const followup = /href="([^"]+)">去「今天」选独立练习<\/a>/u.exec(composer)?.[1];
+      expect(followup).toBe('/today?duration=3min');
+      const page = await fetch(base + followup);
+      const shell = await readFile(new URL('../../../surfaces/web/dist/index.html', import.meta.url), 'utf8')
+        .catch(error => { if (error.code !== 'ENOENT') throw error; return undefined; });
+      if (shell === undefined) {
+        // CI runs this suite before building the SPA. Only registered pages reach the index-file read.
+        expect(page.status).toBe(404);
+        expect(await page.json()).toMatchObject({ error: '找不到页面，请先构建界面。' });
+      } else {
+        expect(page.status).toBe(200);
+        expect(await page.text()).toBe(shell);
+      }
       // W3-A1 /api/today：campaignState、reentryPlan 完整输出，reentry 恒为 null 避免压死 ResumeBreadcrumb；受保护锁项不被微过滤误杀；paused 抑制摸底。
-      const today = await get('/api/today');
+      const today = await get('/api' + followup);
       expect(today.status).toBe(200);
       expect(today.body.campaignState).toMatchObject({ phase: expect.any(String) });
       expect(Object.hasOwn(today.body, 'reentry')).toBe(true);
