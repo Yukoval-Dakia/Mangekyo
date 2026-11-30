@@ -1,3 +1,4 @@
+export { revisionsOnlyChangeGrants } from './commands/fact-collection.ts';
 export * from './declarations/index.ts';
 export { createHmac, randomInt, stableId, timingSafeEqual } from './declarations/random.ts';
 export { FactNotFoundError } from './declarations/read-errors.ts';
@@ -14,8 +15,8 @@ export type { Db, DbTransaction, ReadTransaction, SnapshotOptions } from './db/t
 export { lockLearner, withinLearnerTransaction, withLearnerLock } from './db/learner.ts';
 export { parseManifest, type Manifest, type ManifestInput } from './derivations/manifest.ts';
 export { createPropagationHooks } from './derivations/propagation.ts';
-export { invalidateDerivationTree } from './derivations/propagation.ts';
-export { revalidateManifest } from './derivations/revalidate.ts';
+export { invalidateDerivationTree, invalidateFactViewDependents } from './derivations/propagation.ts';
+export { manifestFactInputs, revalidateManifest } from './derivations/revalidate.ts';
 export { storeSettledValue } from './derivations/settled-value.ts';
 export { cancelPendingWork } from './work/index.ts';
 export {

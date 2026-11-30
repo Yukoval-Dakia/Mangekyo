@@ -3,7 +3,7 @@ import { deletedSubmission, requestId, submissionId, type Settings } from '../ap
 import { forTask, selectedRoute } from '../model-route.ts';
 import type { Resource } from '../workspace.tsx';
 import { QuestionPresentation, useWorkbookPresentation } from '../workbook-presentation.tsx';
-import { ApiError, assessRubric, isNotFound, loadPaper, loadPreSubmitPitfalls, markCorrected, submitAttempt } from './api.ts';
+import { ApiError, assessRubric, isNotFound, loadPaper, loadPreSubmitPitfalls, loadReviewActions, markCorrected, submitAttempt } from './api.ts';
 import type {
   CompanionCitation,
   Confidence,
@@ -14,6 +14,7 @@ import type {
   SavedTakeawayState,
   PreSubmitPitfall,
   PreSubmitRevisionPayload,
+  WorkbookReviewActions,
   WorkbookV2Assessment,
   WorkbookV2Attempt,
   WorkbookV2Detail,
@@ -72,6 +73,26 @@ export function WorkbookSurface({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [submittedAttempt, setSubmittedAttempt] = useState<WorkbookV2Attempt | null>(null);
+  const reviewAttemptId = submittedAttempt?.id;
+  const reviewKey = `${paperId}:${reviewAttemptId ?? ''}:${submittedAttempt?.rev ?? ''}`;
+  const [reviewReload, reloadReview] = useState(0);
+  const [reviewLoad, setReviewLoad] = useState<{ key: string; data?: WorkbookReviewActions; error?: string }>();
+  useEffect(() => {
+    if (!reviewAttemptId) return;
+    const controller = new AbortController();
+    void loadReviewActions(paperId, reviewAttemptId, controller.signal).then(data => {
+      if (!controller.signal.aborted) setReviewLoad({ key: reviewKey, data });
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setReviewLoad({ key: reviewKey, error: error instanceof Error ? error.message : '无法读取自评与申诉。' });
+    });
+    return () => controller.abort();
+  }, [paperId, reviewAttemptId, reviewKey, reviewReload]);
+  const review = reviewLoad?.key === reviewKey ? reviewLoad.data : undefined;
+  const reviewError = reviewLoad?.key === reviewKey ? reviewLoad.error : undefined;
+  const updateReview = (update: (data: WorkbookReviewActions) => WorkbookReviewActions) => {
+    setReviewLoad(previous => previous?.key === reviewKey && previous.data
+      ? { key: reviewKey, data: update(previous.data) } : previous);
+  };
   const requestRef = useRef(submissionId());
   const [flaggedItems, setFlaggedItems] = useState<Set<string>>(() => new Set());
   const [pitfalls, setPitfalls] = useState<readonly PreSubmitPitfall[]>([]);
@@ -537,6 +558,10 @@ export function WorkbookSurface({
     : currentFeedback;
 
   const currentAssessment = current ? assessmentByQuestion.get(current.id) : undefined;
+  const currentAppeal = current && review && Object.hasOwn(review.appeals, current.id) ? review.appeals[current.id] : undefined;
+  const currentSelf = current && review && Object.hasOwn(review.selfEvaluations, current.id) ? review.selfEvaluations[current.id] : undefined;
+  const currentReviewVerdict = currentAppeal?.status === 'resolved' && !currentAppeal.stale ? currentAppeal.resolution.verdict
+    : currentAssessment?.verdict ?? currentFeedback?.result;
   const currentCorrected = current ? correctedItemIds.has(current.id) : false;
   const currentAssessEligible =
     submittedAttempt !== null &&
@@ -548,8 +573,7 @@ export function WorkbookSurface({
     submittedAttempt !== null &&
     current !== undefined &&
     currentFeedback !== undefined &&
-    (currentFeedback.result === 'incorrect' || currentFeedback.result === 'partial' ||
-      currentAssessment?.verdict === 'incorrect' || currentAssessment?.verdict === 'partial') &&
+    (currentCorrected || currentReviewVerdict === 'incorrect' || currentReviewVerdict === 'partial') &&
     currentFeedback.answer !== null && currentFeedback.answer !== undefined &&
     correctionItemIds.has(current.id) &&
     typeof submittedAttempt.rev === 'number'
@@ -557,8 +581,7 @@ export function WorkbookSurface({
       : undefined;
 
   const currentMistake = submittedAttempt !== null && current !== undefined &&
-    (currentFeedback?.result === 'incorrect' || currentFeedback?.result === 'partial' ||
-      currentAssessment?.verdict === 'incorrect' || currentAssessment?.verdict === 'partial');
+    (currentReviewVerdict === 'incorrect' || currentReviewVerdict === 'partial');
 
   const currentDualBacktrace = current
     ? (currentFeedback?.dualBacktrace ??
@@ -711,7 +734,7 @@ export function WorkbookSurface({
           <QuestionPresentation value={historicalPresentation.questionPermit}>
             {historicalPresentation.allowed && (
               <FocusedQuestionCard
-                key={`${paperId}:${current.id}`}
+                key={`${reviewKey}:${current.id}`}
                 paperId={paperId}
                 paperRev={submittedAttempt.paperRev ?? paper.revision}
                 index={index}
@@ -734,6 +757,15 @@ export function WorkbookSurface({
                 assessing={assessingItem === current.id}
                 onAssess={currentAssessEligible ? () => void handleAssess(current.id) : undefined}
                 correction={currentCorrection}
+                reviewActions={review ? {
+                  paperId, attemptId: submittedAttempt.id, itemId: current.id, self: currentSelf, appeal: currentAppeal,
+                  suggestPartial: currentReviewVerdict === 'partial',
+                  onSelf: value => updateReview(data => ({ ...data, selfEvaluations: { ...data.selfEvaluations, [current.id]: value } })),
+                  onAppeal: value => {
+                    updateReview(data => ({ ...data, appeals: { ...data.appeals, [current.id]: value } }));
+                    if (value.status === 'resolved') void refreshPaper().catch(() => setActionError('复核结论已保存，卷面刷新失败。'));
+                  },
+                } : undefined}
                 correctionBusy={correctingItem === current.id}
                 onCorrect={currentCorrection ? () => void handleCorrect(current.id, currentCorrection.attemptRev) : undefined}
                 submitted
@@ -742,6 +774,15 @@ export function WorkbookSurface({
               />
             )}
           </QuestionPresentation>
+          {historicalPresentation.allowed && !review && (
+            <p className={reviewError ? 'wbv2-error' : 'wbv2-confirm-text'} role={reviewError ? 'alert' : 'status'}>
+              {reviewError ?? '正在读取自评与申诉…'}
+              {reviewError && <button type="button" className="wbv2-jump" onClick={() => {
+                setReviewLoad(undefined);
+                reloadReview(count => count + 1);
+              }}>重试</button>}
+            </p>
+          )}
           {solutionEligible && !solutionPresentation.allowed && historicalPresentation.allowed && (
             <p className={solutionPresentation.error ? 'wbv2-error' : 'wbv2-attach-note info'} role={solutionPresentation.error ? 'alert' : 'status'}>
               {solutionPresentation.error ?? '正在确认参考答案与解析展示许可…'}

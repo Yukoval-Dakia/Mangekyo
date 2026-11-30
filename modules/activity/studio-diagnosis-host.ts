@@ -25,7 +25,7 @@ export type StudioDiagnosisDeps = FactReadChecks & {
   readonly createCommandReadContext: (tx: ReadTransaction, purpose: string) => ReadContext;
   readonly resolveSource: (tx: ReadTransaction, input: unknown, access: unknown) => Promise<any>;
   readonly readSavedWorkbookAssessment: (tx: ReadTransaction, releaseRef: any, submission: FactSnapshot, paper: FactSnapshot, cutoff?: Tick) => Promise<any>;
-  readonly readWorkspaceAttemptAssessments: (tx: ReadTransaction, attempt: FactSnapshot, maySend: DiagnosisMaySend, track: (basis: any) => void) => Promise<any>;
+  readonly readWorkspaceAttemptAssessments: (tx: ReadTransaction, attempt: FactSnapshot, maySend: DiagnosisMaySend, track: (basis: any) => void, trackFact: StudioDiagnosisAccess['track']) => Promise<any>;
   readonly diagnosisContext: (tx: ReadTransaction, input: { readonly attempt: WorkbookAttempt; readonly access: StudioDiagnosisAccess }) => Promise<WorkbookDiagnosisContext>;
 };
 export type StudioDiagnosisAccess = {
@@ -151,13 +151,13 @@ export async function readWorkbookDiagnosis(deps: StudioDiagnosisDeps, tx: ReadT
       access.track(fact, 'following');
       return true;
     });
-    const assessments = access.trackAssessment
-      ? await deps.readWorkspaceAttemptAssessments(tx, submission, access.maySend, access.trackAssessment) : [];
+    const reviewed = access.trackAssessment
+      ? await deps.readWorkspaceAttemptAssessments(tx, submission, access.maySend, access.trackAssessment, access.track) : undefined;
     const formal = await readReleasedAssessment(deps, tx, attempt, submission, access);
-    const feedback = workbookAttemptView(ref.id, attempt, [], formal?.result).feedback;
+    const feedback = workbookAttemptView(ref.id, attempt, [], formal?.result, reviewed?.appeals).feedback;
     const diagnosisContext = await deps.diagnosisContext(tx, { attempt, access: sourceAccess });
     return workbookDiagnosisView(source, attempt, paper, { ref, cutoff: birth.tick, targets, events },
-      assessments, formalDiagnosisSummary(formal, Boolean(attempt.paper.assessmentRelease)), feedback, diagnosisContext);
+      reviewed?.assessments ?? [], formalDiagnosisSummary(formal, attempt.paper, reviewed?.appeals), feedback, diagnosisContext);
   } catch (error) {
     if (studioDiagnosisSourceUnavailable(deps, error)) return;
     throw error;

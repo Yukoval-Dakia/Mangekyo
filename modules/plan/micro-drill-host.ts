@@ -1,3 +1,4 @@
+import { factId, stableId, type FactId, type FactSnapshot, type ReadContext } from '@mangekyo/kernel';
 import { buildBlindDiffDuel, evaluateBlindDiffDuel, evaluateFirstStepCommit, type FirstStepTaskSpec } from './first-step-and-blind-diff.ts';
 import { evaluatePartialSolutionRelay, type PartialSolutionRelaySpec } from './partial-solution-relay.ts';
 import { buildDualSourceCorroboration, evaluateDualSourceCorroboration } from './dual-source-corroboration.ts';
@@ -568,5 +569,67 @@ export function summarizeMicroDrillProgress(
     totalTaskCount: validIds.size,
     passedTaskIds: [...passed].sort(),
     recentFaultStages: [...stages].sort(),
+  };
+}
+
+export function openMicroDrillHost<Tx>(ports: {
+  snapshot<T>(run: (tx: Tx) => Promise<T>): Promise<T>;
+  clientRequest(value: unknown): string;
+  makeError(status: number, message: string): Error;
+  read(tx: Tx): Pick<ReadContext, 'fact'>;
+  studyRecords(tx: Tx): AsyncIterable<FactSnapshot>;
+  studyRecordText(fact: FactSnapshot): string;
+  personalSources(tx: Tx, limit?: number): Promise<readonly PersonalMistakeDrillSource[]>;
+  sensory: Parameters<typeof evaluateMicroDrillSubmission>[1];
+  record: ((requestId: string, id: FactId, data: { title: string; text: string }) => Promise<unknown>) | null;
+}) {
+  return {
+    async catalog(timeZone: string | null) {
+      const today = microDrillDayFor(new Date().toISOString(), timeZone);
+      const { records, personalSources } = await ports.snapshot(async tx => {
+        const records: MicroDrillProgressRecord[] = [];
+        for await (const fact of ports.studyRecords(tx)) {
+          try {
+            const parsed = parseMicroDrillStudyRecord(ports.studyRecordText(fact));
+            if (parsed) records.push(parsed);
+          } catch { /* ignore non-micro-drill study records */ }
+        }
+        return { records, personalSources: await ports.personalSources(tx).catch(() => []) };
+      });
+      const catalog = listMicroDrillCatalog(personalSources);
+      const extraTaskIds = [...catalog.firstStep, ...catalog.partialRelay].map(t => t.taskId);
+      const todayProgress = summarizeMicroDrillProgress(records, today, extraTaskIds);
+      return { ...catalog, completedTaskIds: todayProgress.completedTaskIds, todayProgress };
+    },
+    async evaluate(raw: Record<string, unknown>) {
+      const requestId = raw.requestId === undefined ? null : ports.clientRequest(raw.requestId);
+      const personalSources = typeof raw.taskId === 'string' && raw.taskId.startsWith('personal:')
+        ? await ports.snapshot(tx => ports.personalSources(tx, 50)).catch(() => []) : [];
+      let outcome: unknown;
+      try { outcome = evaluateMicroDrillSubmission(raw, ports.sensory, personalSources); }
+      catch (error) {
+        if (error instanceof MicroDrillInputError) throw ports.makeError(error.status, error.message);
+        throw error;
+      }
+      let recordedAt: string | undefined = new Date().toISOString();
+      let day = microDrillDayFor(recordedAt, typeof raw.timeZone === 'string' ? raw.timeZone : null);
+      const recordId = requestId ? factId(stableId('micro-drill-evidence', requestId)) : null;
+      if (recordId && ports.record) {
+        const existing = await ports.snapshot(async tx => {
+          try { return parseMicroDrillStudyRecord(ports.studyRecordText(await ports.read(tx).fact(recordId, { mode: 'following' }))); }
+          catch { return null; }
+        });
+        if (existing) {
+          day = existing.day;
+          recordedAt = existing.recordedAt;
+        }
+      }
+      const record = requestId && ports.record ? buildMicroDrillStudyRecord(raw, outcome, day, recordedAt) : null;
+      if (!record || !requestId || !recordId || !ports.record) {
+        return outcome && typeof outcome === 'object' ? { ...(outcome as Record<string, unknown>), persisted: false } : outcome;
+      }
+      await ports.record(requestId, recordId, { title: record.title, text: record.text });
+      return { ...(outcome as Record<string, unknown>), persisted: true, recordId };
+    },
   };
 }

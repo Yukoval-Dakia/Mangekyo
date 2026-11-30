@@ -1,3 +1,4 @@
+import { readWorkbookAppealGrades } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
 import type { FactSnapshot } from '@mangekyo/kernel';
 import { studyRecordFact, studyTurn, studyTurnType } from './values.ts';
 import { materialType, textMaterial } from './library-values.ts';
@@ -76,9 +77,10 @@ type PendingCorrectionRow = {
 // submitted attempt on a visible workbook paper. Read authorization already
 // filters revoked or retracted facts, so this only sees permitted snapshots.
 // Corrections are matched per (paper, attempt ref + access epoch, item).
-export function collectPendingCorrectionSources(
-  facts: readonly FactSnapshot[], settledRubrics?: ReadonlyMap<string, readonly WorkbookRubricAssessmentView[]>,
-): PendingCorrectionRow[] {
+export async function collectPendingCorrectionSources(
+  facts: readonly FactSnapshot[], settledRubrics: ReadonlyMap<string, readonly WorkbookRubricAssessmentView[]>,
+  read: Parameters<typeof readWorkbookAppealGrades>[0],
+): Promise<PendingCorrectionRow[]> {
   const papers = new Map<string, FactSnapshot>();
   const attempts: FactSnapshot[] = [];
   const rubrics: FactSnapshot[] = [];
@@ -106,8 +108,11 @@ export function collectPendingCorrectionSources(
       evidenceRefs.add(item.evidenceRef);
       items.push(item);
     };
+    const appeals = await readWorkbookAppealGrades(read, attempt.paperId, attemptFact.ref, attempt.paper.questions);
+    for (const [itemId, grade] of appeals) if (grade.verdict !== 'correct')
+      addItem({ itemId, outcome: grade.verdict, source: 'rubric', corrected: corrected(itemId), evidenceRef: `${grade.ref.id}@${grade.ref.rev}` });
     for (const feedback of attempt.feedback) {
-      if (feedback.answer === null || (feedback.result !== 'incorrect' && feedback.result !== 'partial')) continue;
+      if (appeals.has(feedback.questionId) || feedback.answer === null || (feedback.result !== 'incorrect' && feedback.result !== 'partial')) continue;
       addItem({
         itemId: feedback.questionId, outcome: feedback.result, source: 'attempt',
         corrected: corrected(feedback.questionId),
@@ -116,7 +121,7 @@ export function collectPendingCorrectionSources(
     }
     for (const rubricFact of rubrics) {
       const assessment = workbookRubricAssessment(rubricFact.value);
-      if (assessment.attemptId !== attemptFact.ref.id || assessment.paperId !== attempt.paperId) continue;
+      if (appeals.has(assessment.questionId) || assessment.attemptId !== attemptFact.ref.id || assessment.paperId !== attempt.paperId) continue;
       if (assessment.verdict !== 'incorrect' && assessment.verdict !== 'partial') continue;
       addItem({
         itemId: assessment.questionId, outcome: assessment.verdict, source: 'rubric',
@@ -125,7 +130,7 @@ export function collectPendingCorrectionSources(
       });
     }
     for (const assessment of settledRubrics?.get(attemptFact.ref.id) ?? []) {
-      if (assessment.paperId !== attempt.paperId || (assessment.verdict !== 'incorrect' && assessment.verdict !== 'partial')) continue;
+      if (appeals.has(assessment.questionId) || assessment.paperId !== attempt.paperId || (assessment.verdict !== 'incorrect' && assessment.verdict !== 'partial')) continue;
       addItem({
         itemId: assessment.questionId, outcome: assessment.verdict, source: 'rubric', corrected: corrected(assessment.questionId),
         evidenceRef: `${assessment.id}@1`,

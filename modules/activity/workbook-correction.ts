@@ -1,3 +1,4 @@
+import type { WorkbookAppealGrades } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
 import { factId, type FactId, type FactSnapshot, type ReadContext, type Tick } from '@mangekyo/kernel';
 import type { AssessmentResult } from './assessment-values.ts';
 import { helpRef, sameHelpRef } from './help-exposure-values.ts';
@@ -52,10 +53,12 @@ export function sameWorkbookCorrectionAttempt(saved: SavedCorrection, original: 
 }
 
 export function workbookCorrectionItems(
-  attempt: WorkbookAttempt, assessments: readonly WorkbookRubricAssessmentView[], formal?: AssessmentResult,
+  attempt: WorkbookAttempt, assessments: readonly WorkbookRubricAssessmentView[], formal?: AssessmentResult, appeals?: WorkbookAppealGrades,
 ): string[] {
   return attempt.feedback.filter(({ questionId, answer, result }) => {
     if (answer === null) return false;
+    const appeal = appeals?.get(questionId);
+    if (appeal) return appeal.verdict === 'incorrect' || appeal.verdict === 'partial';
     const item = attempt.paper.assessmentRelease?.items.find(({ itemId }) => itemId === questionId);
     if (!item) {
       const verdict = assessments.findLast(grade => grade.questionId === questionId)?.verdict ?? result;

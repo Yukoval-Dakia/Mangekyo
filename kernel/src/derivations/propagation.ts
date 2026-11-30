@@ -2,9 +2,9 @@ import { canonicalJsonString } from '../commands/canonical.ts';
 import type { CommandHooks, FactChange } from '../commands/contracts.ts';
 import type { DbTransaction, ReadTransaction } from '../db/types.ts';
 import type { SlotDefinition, Trigger } from '../declarations/define.ts';
-import type { DerivationId, Tick } from '../declarations/ids.ts';
+import type { DerivationId, FactId, Revision, Tick } from '../declarations/ids.ts';
 import type { JsonObject, SlotRef } from '../declarations/types.ts';
-import { requestWork, type WorkRequest } from '../work/demand.ts';
+import { cancelPendingWork, requestWork, type WorkRequest } from '../work/demand.ts';
 import { wakeWaitingWork } from '../work/wait.ts';
 import type { CandidateHooks, SlotChange } from './candidate.ts';
 import { findManifestDependents, type ManifestChange, type ManifestDependent } from './manifest-dependents.ts';
@@ -74,6 +74,25 @@ export async function invalidateDerivationTree(
     const dependents = await findManifestDependents(tx, { kind: 'derivation-invalidated', derivationId: currentId });
     for (const dependent of dependents) queue.push(dependent.derivationId);
   }
+}
+
+/** A sidecar correction changes the current interpretation of an unchanged source fact. */
+export async function invalidateFactViewDependents(
+  tx: DbTransaction, tick: Tick, fact: { id: FactId; rev: Revision }, preserveSlots: readonly string[], prior?: DerivationId,
+) {
+  const witness = JSON.stringify({ inputs: [{ kind: 'fact', ...fact }] });
+  const { rows } = await tx.query<{ id: DerivationId }>(
+    `SELECT d.id FROM derivations d WHERE d.learner_id=$1 AND d.manifest @> $2::jsonb
+      AND d.slot_type<>ALL($3::text[]) AND d.lifecycle<>'superseded' AND ${liveDerivation}`, [tx.learner, witness, preserveSlots],
+  );
+  const dependents = prior ? await findManifestDependents(tx, { kind: 'derivation-invalidated', derivationId: prior }) : [];
+  await invalidateDerivationTree(tx, tick, [...rows.map(row => row.id), ...dependents.map(row => row.derivationId)], 'fact-view-changed');
+  const { rows: work } = await tx.query<{ id: string; slotType: string; slotKey: string }>(
+    `SELECT id, slot_type AS "slotType", slot_key AS "slotKey" FROM work
+      WHERE learner_id=$1 AND gather_manifest @> $2::jsonb AND slot_type<>ALL($3::text[])
+        AND state IN ('ready','waiting')`, [tx.learner, witness, preserveSlots],
+  );
+  await cancelPendingWork(tx, tick, work, 'fact-view-changed');
 }
 
 async function markStale(tx: DbTransaction, tick: Tick, dependent: Stale) {

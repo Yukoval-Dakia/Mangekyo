@@ -4,7 +4,7 @@ import { factId, isFactUnavailable, readAvailable, type EvidenceEventV1, type Re
 import { workbookExamPacingEvent, workbookExamPacingItems } from '../../modules/activity/evidence-slice.ts';
 import { readActivitySubmissionBirth } from '../../modules/activity/learning-attempt-read.ts';
 import { posttestSubmissionType, retentionPaperType } from '../../modules/activity/retention-posttest.ts';
-import { workbookAttemptView } from '../../modules/activity/workbook-assessment-values.ts';
+import { currentWorkbookScore, workbookAttemptView } from '../../modules/activity/workbook-assessment-values.ts';
 import { workbookAttempt, workbookAttemptType, workbookPaperType } from '../../modules/activity/workbook-values.ts';
 import { buildPythonAttemptsResult, checkPythonAttemptMeta, projectPythonAttemptRow } from '../../modules/learner/retention-slice.ts';
 import { purpose, purposeReader } from './identity.ts';
@@ -12,6 +12,8 @@ import { openControlledSubmission } from './retention-workbook.ts';
 import { RequestError } from './sessions.ts';
 import type { SourceTrack, WorkspaceSourceRecipient } from './source-read.ts';
 import { openWorkbookQuestionSources, readReleasedAssessment } from './workbook-diagnosis.ts';
+
+import { readWorkspaceAppealGrades } from './workspace-read.ts';
 
 export async function readPythonAttempts(tx: ReadTransaction, args: Record<string, unknown>, access: {
   maySend: WorkspaceSourceRecipient; known: (id: string) => boolean; track: SourceTrack;
@@ -38,6 +40,7 @@ export async function readPythonAttempts(tx: ReadTransaction, args: Record<strin
     if (metaError) { issues.push({ index, code: metaError }); continue; }
     const collected: Parameters<SourceTrack>[] = [], sources = { maySend: access.maySend, track: (...fact: Parameters<SourceTrack>) => collected.push(fact) };
     let paperId = attempt.paperId, formal: Awaited<ReturnType<typeof readReleasedAssessment>>;
+    let appeals: Awaited<ReturnType<typeof readWorkspaceAppealGrades>> | undefined;
     if (controlled) {
       const birth = await readActivitySubmissionBirth(tx, opened.fact.ref, posttestSubmissionType);
       if (!birth || !birth.unchanged || birth.submittedAt !== attempt.submittedAt) { issues.push({ index, code: 'unknown' }); continue; }
@@ -50,15 +53,16 @@ export async function readPythonAttempts(tx: ReadTransaction, args: Record<strin
       const frozen = await openWorkbookQuestionSources(tx, opened.fact, sources);
       if (!frozen) { issues.push({ index, code: deniedCode(ref.id) }); continue; }
       if (attempt.paper.assessmentRelease) formal = await readReleasedAssessment(tx, attempt, opened.fact, sources, access.cutoff);
-      access.recordExam?.(workbookExamPacingEvent(opened.fact.ref, attempt, frozen.paper, formal));
-      if (access.includeExamItems && access.recordExam) for (const item of workbookExamPacingItems(opened.fact.ref, attempt, frozen.paper, formal)) access.recordExam(item);
+      appeals = await readWorkspaceAppealGrades(tx, opened.fact, sources.maySend, sources.track, access.cutoff);
+      access.recordExam?.(workbookExamPacingEvent(opened.fact.ref, attempt, frozen.paper, formal, appeals));
+      if (access.includeExamItems && access.recordExam) for (const item of workbookExamPacingItems(opened.fact.ref, attempt, frozen.paper, formal, appeals)) access.recordExam(item);
     }
     for (const fact of collected) access.track(...fact);
     access.track(opened.fact, 'following');
     rows.push(projectPythonAttemptRow({
       id: ref.id, paperId, submittedAt: attempt.submittedAt, controlled,
-      feedback: workbookAttemptView(ref.id, attempt, [], formal?.result).feedback,
-      effectiveDurationMs: attempt.effectiveDurationMs, formalScore: formal?.state === 'complete' ? formal.score : null,
+      feedback: workbookAttemptView(ref.id, attempt, [], formal?.result, appeals).feedback,
+      effectiveDurationMs: attempt.effectiveDurationMs, formalScore: formal?.state === 'complete' ? currentWorkbookScore(attempt.paper, formal.result, formal.score, appeals) : null,
     }));
   }
   return buildPythonAttemptsResult(rows, issues);

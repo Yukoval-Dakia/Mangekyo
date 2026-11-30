@@ -1,4 +1,5 @@
-import { FactNotFoundError, factId, parseManifest, type CriterionObservationV2, type EvidenceEventV1, type FactId, type FactSnapshot, type ReadContext, type Revision, type Tick } from '@mangekyo/kernel';
+import { readWorkbookAppealGrade } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
+import { FactNotFoundError, factId, listRevisionProvenance, parseManifest, type CriterionObservationV2, type EvidenceEventV1, type FactId, type FactSnapshot, type ReadContext, type Revision, type Tick } from '@mangekyo/kernel';
 import type { QuestionConceptLink } from '@mangekyo/module-content/facts/knowledge-graph-overview';
 import { eventAttributedKcIds, eventKcOutcome, formalItemCriteriaV2 } from '@mangekyo/module-learner/facts/evidence-slice-v2';
 import { widenedRevOr } from '@mangekyo/module-learner/facts/widened-rev';
@@ -96,7 +97,7 @@ export async function readConceptAttemptEvidence(
     }
     const pushRows = (matched: QuestionConceptLink[], process: WorkbookItemHelpProcess,
         outcome: ConceptEvidenceRow['outcome'],
-        extra: Pick<ConceptEvidenceRow, 'itemId' | 'scoreNorm' | 'errorStage' | 'criteria'>,
+        extra: Pick<ConceptEvidenceRow, 'itemId' | 'scoreNorm' | 'errorStage' | 'criteria'> & { recordedTick?: Tick },
         ...prefix: ConceptEvidenceRow['basisRefs']) => {
       const exposure = process.exposure.kind === 'independent' ? 'independent'
         : process.exposure.kind === 'exposed' ? 'exposed' : 'unknown';
@@ -107,7 +108,7 @@ export async function readConceptAttemptEvidence(
         attempts.push({
           conceptId: link.conceptId, questionId: link.questionId, questionRev: link.questionRev,
           submission: { id: submission.ref.id, rev: submission.ref.rev, type: submission.type },
-          occurredAt: attempt.submittedAt, recordedTick: birth.tick, outcome: linkOutcome, exposure,
+          occurredAt: attempt.submittedAt, recordedTick: extra.recordedTick ?? birth.tick, outcome: linkOutcome, exposure,
           helpLevel: process.helpLevel, basisRefs: [...prefix, link.edgeRef],
           ...(extra.itemId !== undefined ? { itemId: extra.itemId } : {}),
           ...(extra.scoreNorm !== undefined ? { scoreNorm: extra.scoreNorm } : {}),
@@ -240,7 +241,14 @@ export async function readConceptAttemptEvidence(
       let scoreNorm: number | undefined;
       let errorStage: EvidenceEventV1['error_stage'] | undefined;
       let criteria: readonly CriterionObservationV2[] | undefined;
-      const itemOutcomes = formal?.result.outcomes.filter(entry => entry.itemId === question.id) ?? [];
+      const appeal = await readWorkbookAppealGrade(read, attempt.paperId, submission.ref, question.id);
+      const itemOutcomes = appeal ? [] : formal?.result.outcomes.filter(entry => entry.itemId === question.id) ?? [];
+      if (appeal) {
+        outcome = appeal.verdict;
+        scoreNorm = appeal.score ? appeal.score.earned / appeal.score.maximum : undefined;
+        for (const criterion of attempt.paper.assessmentRelease?.items.find(item => item.itemId === question.id)?.criteria ?? [])
+          for (const link of criterion.kcLinks ?? []) if (!matched.some(match => match.conceptId === link.kcId)) incompleteConceptIds.add(link.kcId);
+      }
       if (itemOutcomes.length) {
         const releaseCriteria = attempt.paper.assessmentRelease?.items.find(item => item.itemId === question.id)?.criteria;
         const critMeta = new Map((formal!.criteria ?? []).filter(c => c.itemId === question.id).map(c => [c.criterionId, c]));
@@ -258,7 +266,7 @@ export async function readConceptAttemptEvidence(
         errorStage = projected.errorStage;
         criteria = projected.criteria.length ? projected.criteria : undefined;
       }
-      if (outcome === 'unknown' && !itemOutcomes.length && question.kind === 'rubric') {
+      if (!appeal && outcome === 'unknown' && !itemOutcomes.length && question.kind === 'rubric') {
         const { rows } = await tx.query<{ value: unknown; manifest: unknown }>(
           `SELECT d.value, d.manifest FROM derivations d JOIN slot_state s
              ON (s.learner_id,s.slot_type,s.current_id)=(d.learner_id,d.slot_type,d.id)
@@ -321,7 +329,9 @@ export async function readConceptAttemptEvidence(
       if (attributed && !eventAttributedKcIds({ criteria: authorizedCriteria })) continue;
       pushRows(targets, process, outcome, { itemId: question.id,
         ...(scoreNorm !== undefined ? { scoreNorm } : {}), ...(errorStage !== undefined ? { errorStage } : {}),
-        ...(authorizedCriteria?.length ? { criteria: authorizedCriteria } : {}) }, { id: paperFact.ref.id, rev: paperFact.ref.rev, type: paperFact.type });
+        ...(authorizedCriteria?.length ? { criteria: authorizedCriteria } : {}),
+        ...(appeal ? { recordedTick: (await listRevisionProvenance(tx, [appeal.ref]))[0]?.tick ?? birth.tick } : {}) }, { id: paperFact.ref.id, rev: paperFact.ref.rev, type: paperFact.type },
+      ...(appeal ? [{ ...appeal.ref, type: 'learner.workbookAppealGrade' }, ...appeal.basisRefs] : []));
     }
   }
   return { attempts, incompleteConceptIds };

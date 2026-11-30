@@ -10,6 +10,7 @@ export default defineConfig({
       'runtime/**/test/**/*.test.ts',
       'scripts/**/*.test.mjs',
       'surfaces/shared/**/*.test.mjs',
+      'surfaces/web/src/**/*.test.ts',
     ],
     exclude: ['**/node_modules/**', '**/dist/**', '**/*.pg.test.ts'],
   },

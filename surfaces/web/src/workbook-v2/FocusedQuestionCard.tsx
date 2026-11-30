@@ -1,3 +1,4 @@
+import { ReviewActionsCard, type ReviewActionsProps } from './ReviewActionsCard.tsx';
 import { useEffect, useMemo, useState } from 'react';
 import {
   validateArtifact,
@@ -331,6 +332,7 @@ export function FocusedQuestionCard({
   onAssess,
   correction,
   correctionBusy,
+  reviewActions,
   onCorrect,
   submitted,
   disabled,
@@ -364,6 +366,7 @@ export function FocusedQuestionCard({
   onAssess?: (() => void) | undefined;
   correction?: { attemptRev: number; recorded: boolean } | undefined;
   correctionBusy?: boolean | undefined;
+  reviewActions?: ReviewActionsProps | undefined;
   onCorrect?: (() => void) | undefined;
   submitted: boolean;
   disabled?: boolean | undefined;
@@ -424,9 +427,9 @@ export function FocusedQuestionCard({
 
   const rubricVerdict = verdictMeta(assessment);
   const corrected = correction?.recorded === true;
-  const verdict = corrected
-    ? { label: '已订正', tone: 'ok' as const }
-    : rubricVerdict ?? (feedback ? formatVerdict(feedback.result) : null);
+  const appeal = reviewActions?.appeal;
+  const currentResolution = appeal?.status === 'resolved' && !appeal.stale ? appeal.resolution : undefined;
+  const verdict = verdictMeta(currentResolution) ?? rubricVerdict ?? (feedback ? formatVerdict(feedback.result) : null);
   const rawShownAnswer = formatSubmittedAnswer(submittedAnswer ?? feedback?.answer, answer);
   const shownAnswer =
     rawShownAnswer && isStructuredBank
@@ -813,8 +816,8 @@ export function FocusedQuestionCard({
             </section>
           )}
           {reviewAttachments && reviewAttachments.length > 0 && <ReviewAttachmentWall attachments={reviewAttachments} />}
-          {assessment && <RubricAssessmentCard assessment={assessment} />}
-          {assessEligible && onAssess && (
+          {assessment && !currentResolution && <RubricAssessmentCard assessment={assessment} />}
+          {assessEligible && onAssess && !currentResolution && (
             <AssessTrigger assessing={assessing === true} onAssess={onAssess} />
           )}
           {correction && onCorrect && (
@@ -826,6 +829,7 @@ export function FocusedQuestionCard({
               />
             </div>
           )}
+          {reviewActions && <ReviewActionsCard {...reviewActions} />}
           {attemptId && (
             <OwnWordsTakeawayEditor
               paperId={paperId}

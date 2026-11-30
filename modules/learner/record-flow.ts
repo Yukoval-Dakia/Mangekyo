@@ -1,3 +1,4 @@
+import { workbookAppealGrade, workbookAppealGradeType } from './workbook-appeal-grade.ts';
 import type { AssessmentRevisionRefWire, CriterionObservationV2, FormalAssessmentWire } from '@mangekyo/kernel';
 import { eventAttributedKcIds, eventKcOutcome, formalItemCriteriaV2, type FormalReleaseCriterionLike } from './evidence-slice-v2.ts';
 
@@ -162,6 +163,7 @@ export const FLOW_FACT_TYPES = [
   'activity.workspaceEntry',
   'activity.workbookPaper',
   'activity.workbookAttempt',
+  workbookAppealGradeType,
   'activity.retentionPaper',
   'activity.retentionPosttest',
   'activity.retentionPosttestSubmission',
@@ -774,6 +776,17 @@ export function indexRecordFlowSnapshot(
       if (conceptId) addToMap(forecastsByConcept, conceptId, entry);
       if (paperId && itemId) addToMap(forecastsByPaperItem, `${paperId}:${itemId}`, entry);
     }
+  }
+
+  for (const fact of facts) {
+    if (fact.type !== workbookAppealGradeType) continue;
+    const grade = workbookAppealGrade(fact.data);
+    const attempt = factsById.get(grade.attemptId);
+    if (attempt?.type !== 'activity.workbookAttempt' || attempt.rev !== grade.attemptRev || rec(attempt.data).paperId !== grade.paperId) continue;
+    assessmentsByKey.set(`${grade.attemptId}:${grade.itemId}`, {
+      verdict: grade.verdict, assessedAt: grade.resolvedAt, hasFormalOutcomes: true,
+      ...(grade.score ? { scoreText: `${grade.score.earned}/${grade.score.maximum}` } : {}),
+    });
   }
 
   // Pre-compute session-wide D10 crisis isolation before indexing turns.
@@ -1879,7 +1892,7 @@ export function collectSingleConceptFaultWitnesses(
       const sourceRef = question ? rec(question.sourceQuestionRef) : {};
       const sourceQuestionId = str(sourceRef.id);
       const assessment = snap.assessmentsByKey.get(`${attemptId}:${itemId}`);
-      const rawStage = assessment?.errorStage ?? str(fb.errorStage);
+      const rawStage = assessment?.errorStage ?? (assessment?.hasFormalOutcomes ? undefined : str(fb.errorStage));
       if (!rawStage || !DRIP_ERROR_STAGES.has(rawStage as SingleConceptFaultWitness['errorStage'])) continue;
       const errorStage = rawStage as SingleConceptFaultWitness['errorStage'];
 
@@ -1976,7 +1989,7 @@ export function collectPersonalMistakeDrillSources(
       const prompt = str(question?.prompt) ?? str(fb.questionId) ?? '';
       if (!prompt) continue;
       const sourceQuestionId = str(rec(question?.sourceQuestionRef).id);
-      const rawStage = assessment?.errorStage ?? str(fb.errorStage) ?? 'modeling';
+      const rawStage = assessment?.errorStage ?? (assessment?.hasFormalOutcomes ? undefined : str(fb.errorStage));
       const errorStage: PersonalMistakeDrillSource['errorStage'] = ALL_ERROR_STAGES.has(
         rawStage as PersonalMistakeDrillSource['errorStage'],
       )

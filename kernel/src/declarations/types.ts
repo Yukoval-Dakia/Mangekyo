@@ -114,6 +114,7 @@ export type FactWrite =
     readonly factType: string;
     readonly data: Json;
     readonly purpose?: readonly string[];
+    readonly sticky?: true;
   }
   | {
     readonly kind: 'correct' | 'revise';

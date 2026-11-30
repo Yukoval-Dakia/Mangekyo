@@ -6,7 +6,7 @@ import type { WorkbookV2Assessment } from './types.ts';
 // 既有调用方从本模块导入，保持 re-export 以兼容。
 export { errorStageLabel };
 
-export function verdictMeta(assessment: WorkbookV2Assessment | undefined): {
+export function verdictMeta(assessment: Pick<WorkbookV2Assessment, 'verdict'> | undefined): {
   label: string;
   tone: 'ok' | 'warn' | 'info';
 } | null {

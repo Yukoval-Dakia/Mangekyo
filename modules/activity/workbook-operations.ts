@@ -1,3 +1,4 @@
+import { readWorkbookAppealGrades } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
 import {
   commandId,
   derivationId,
@@ -344,7 +345,7 @@ export async function runWorkbookSavePaper<TRelease extends NonNullable<Workbook
 
 export async function loadWorkbookDetail<
   TQuestion extends WorkbookQuestionView,
-  TFormal extends { releaseRef?: unknown },
+  TFormal extends { releaseRef?: unknown; score?: { earned: number; maximum: number } | null },
 >(ports: {
   paperId: FactId; snapshot: WorkbookPaperSnapshot; sealedPractice: boolean; read: ReadContext;
   unavailable: (error: unknown) => boolean; sourceView: (materialId: string) => Promise<WorkbookSourceView>;
@@ -420,7 +421,8 @@ export async function runWorkbookCorrection(ports: {
       }
       const formalResult = await ports.formalResult(attempt.paper, original.ref);
       const grades = await ports.gradesForAttempt(data.paperId, ports.attemptId);
-      if (!workbookCorrectionItems(attempt, grades, formalResult).includes(data.itemId)) {
+      if (!workbookCorrectionItems(attempt, grades, formalResult,
+        await readWorkbookAppealGrades(read, attempt.paperId, original.ref, [{ id: data.itemId }])).includes(data.itemId)) {
         throw new WorkbookSourceMismatch('这道题没有可订正的错题或部分得分结果。');
       }
       const ids = await ports.correctionIds(data.paperId, original.ref.id);
