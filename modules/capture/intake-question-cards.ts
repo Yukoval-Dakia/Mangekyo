@@ -88,8 +88,8 @@ function unclearNotice(
 
 export function projectIntakeQuestionCards(intake: IntakeDocument | unknown): readonly IntakeQuestionCard[] {
   return document(intake).extraction.drafts?.questions.map(question => {
-    const error = (!question.studentAnswer.learnerCorrected && isRedPenError(question.redInk)) ||
-      (question.parts?.some(part => !part.studentAnswer?.learnerCorrected && part.redInk && isRedPenError(part.redInk)) ?? false);
+    const error = isRedPenError(question.redInk) ||
+      (question.parts?.some(part => part.redInk && isRedPenError(part.redInk)) ?? false);
     return {
       draftId: question.draftId,
       index: question.index,
@@ -112,11 +112,11 @@ export function projectIntakeQuestionCards(intake: IntakeDocument | unknown): re
   }) ?? [];
 }
 
-export function extractIntakeFreshMaterialHints(intake: IntakeDocument | unknown, assessedDrafts?: ReadonlySet<string>): IntakeFreshMaterialHints {
+export function extractIntakeFreshMaterialHints(intake: IntakeDocument | unknown, confirmedCorrectDrafts?: ReadonlySet<string>): IntakeFreshMaterialHints {
   const questions = document(intake).extraction.drafts?.questions;
   if (questions === undefined || questions.length === 0) return {};
   const cards = projectIntakeQuestionCards(intake);
-  return { questionCount: questions.length, redPenErrorCount: cards.filter(card => card.isRedPenError && !assessedDrafts?.has(card.draftId)).length };
+  return { questionCount: questions.length, redPenErrorCount: cards.filter(card => card.isRedPenError && !confirmedCorrectDrafts?.has(card.draftId)).length };
 }
 
 function storedText(value: unknown, label: string, limit: number, allowEmpty = false): string {

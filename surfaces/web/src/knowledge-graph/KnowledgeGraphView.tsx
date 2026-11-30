@@ -64,6 +64,7 @@ const KG_BASIS_TYPE_LABELS: Record<string, string> = {
   'content.textbookPage': '教材页',
   'content.knowledgeEdge': '概念关系',
   'activity.textMaterial': '材料',
+  'activity.intakeDocument': '历史纸卷',
   'activity.workbookPaper': '试卷',
   'activity.workbookAttempt': '作答记录',
   'activity.workspaceEntry': '学习条目',
@@ -105,23 +106,6 @@ function BasisList({
     seen.add(key);
     evidence.push({ key, badge, label, href });
   };
-
-  if (flow) {
-    for (const attempt of flow.attempts) {
-      push(
-        `attempt:${attempt.attemptId}:${attempt.itemId}`,
-        attemptVerdictLabel(attempt.verdict),
-        attempt.paperTitle,
-        attempt.href || null,
-      );
-    }
-    for (const item of flow.misconceptions) {
-      push(`misconception:${item.id}`, '错因', item.summary, item.evidenceHref ?? null);
-    }
-    for (const item of flow.discussions) {
-      push(`discussion:${item.sessionId}:${item.turnId}`, '对话', item.title, item.href || null);
-    }
-  }
 
   for (const [index, raw] of basisRefs.entries()) {
     const parsed = basisRefParts(raw);
@@ -695,7 +679,7 @@ function DetailPanel({
   const relations = useMemo(() => relatedEdges(node.id, nodes, edges, pending), [node.id, nodes, edges, pending]);
   const [basisOpen, setBasisOpen] = useState(false);
   const paperReview = node.mastery.recentPaperReview;
-  const basisRefs = paperReview ? [...node.mastery.basisRefs, ...paperReview.basisRefs] : node.mastery.basisRefs;
+  const basisRefs = node.mastery.basisRefs;
   const [lesson, setLesson] = useState<{state: 'idle'} | {state: 'starting'} | {state: 'no-route'} | {state: 'error'; message: string}>({state: 'idle'});
   const [paper, setPaper] = useState<{state: 'idle'} | {state: 'drawing'} | {state: 'empty'; message?: string | undefined} | {state: 'error'; message: string}>({state: 'idle'});
   const [textbook, setTextbook] = useState<{state: 'idle'} | {state: 'generating'; mode: 'full' | 'cheatsheet'}>({state: 'idle'});
@@ -850,7 +834,6 @@ function DetailPanel({
       </div>
 
       <dl className="kg-detail-stats">
-        {paperReview && <div><dt>历史纸卷核验</dt><dd>{paperReview.correct} 对 · {paperReview.incorrect} 错 · 独立性未知</dd></div>}
         {node.counts.questions > 0 ? <div><dt>关联题</dt><dd>{node.counts.questions}</dd></div> : null}
         {node.counts.textbooks > 0 ? <div><dt>教材块</dt><dd>{node.counts.textbooks}</dd></div> : null}
         {node.counts.notes > 0 ? <div><dt>笔记</dt><dd>{node.counts.notes}</dd></div> : null}
@@ -858,15 +841,22 @@ function DetailPanel({
         {Object.values(node.counts).every(value => value === 0) ? <p className="kg-detail-empty">暂无关联材料。</p> : null}
       </dl>
 
-      <div className="kg-detail-section">
+      <section className="kg-detail-section" aria-label="独立作答掌握度依据">
         <button type="button" className="kg-detail-basis" onClick={() => setBasisOpen(open => !open)} aria-expanded={basisOpen}>
-          {basisDescription(basisRefs)}
+          独立作答掌握度依据 · {basisDescription(basisRefs)}
           <Icon name="chevron" />
         </button>
         {basisOpen ? (
           <BasisList basisRefs={basisRefs} flow={flow} onNavigate={onNavigate} />
         ) : null}
-      </div>
+      </section>
+      {paperReview && (
+        <section className="kg-detail-section" aria-label="历史纸卷核对记录（独立性未知）">
+          <h4 className="kg-detail-label">历史纸卷核对记录（独立性未知）</h4>
+          <p className="kg-detail-hint">{paperReview.correct} 对 · {paperReview.incorrect} 错</p>
+          <BasisList basisRefs={paperReview.basisRefs} flow={flow} onNavigate={onNavigate} />
+        </section>
+      )}
 
       {(flow && (flow.provenance?.length || flow.derived?.length)) ? (
         <div className="kg-detail-section">

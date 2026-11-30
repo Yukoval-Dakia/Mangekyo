@@ -3,7 +3,7 @@ import { readable, type FactSnapshot, type ReadContext } from '@mangekyo/kernel'
 import { studyRecordFact, studyTurn, studyTurnType } from './values.ts';
 import { materialType, textMaterial } from './library-values.ts';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/facts/intake-document';
-import { extractIntakeFreshMaterialHints } from '@mangekyo/module-capture/facts/intake-question-cards';
+import { extractIntakeFreshMaterialHints, projectIntakeQuestionCards } from '@mangekyo/module-capture/facts/intake-question-cards';
 import { workbookCorrection, workbookCorrectionType } from './workbook-correction.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import { readCapturedPaperGrades, type CapturedPaperGrades } from './captured-paper-grade.ts';
@@ -186,7 +186,7 @@ export type FreshMaterialSource = {
   readonly hasDerivedActivity: boolean;
 } & {readonly questionCount?: number; readonly redPenErrorCount?: number};
 
-export function collectFreshMaterialSources(facts: readonly FactSnapshot[], assessedDrafts?: ReadonlyMap<string, ReadonlySet<string>>): FreshMaterialSource[] {
+export function collectFreshMaterialSources(facts: readonly FactSnapshot[], confirmedCorrectDrafts?: ReadonlyMap<string, ReadonlySet<string>>): FreshMaterialSource[] {
   const sources = new Map<string, Omit<FreshMaterialSource, 'hasDerivedActivity'>>();
   const derived = new Set<string>();
   const intakes = new Map<string, ReturnType<typeof extractIntakeFreshMaterialHints>>();
@@ -197,7 +197,7 @@ export function collectFreshMaterialSources(facts: readonly FactSnapshot[], asse
         sources.set(fact.ref.id, { id: fact.ref.id, rev: fact.ref.rev, title: material.title, savedAt: material.savedAt });
     } else if (fact.type === intakeFactType) {
       const document = intakeDocument(fact.value);
-      intakes.set(document.materialId, extractIntakeFreshMaterialHints(document, assessedDrafts?.get(document.materialId)));
+      intakes.set(document.materialId, extractIntakeFreshMaterialHints(document, confirmedCorrectDrafts?.get(document.materialId)));
     } else if (fact.type === workbookPaperType) {
       const paper = workbookPaper(fact.value);
       if (paper.materialId !== null) derived.add(paper.materialId);
@@ -214,7 +214,7 @@ export function collectFreshMaterialSources(facts: readonly FactSnapshot[], asse
 
 export async function capturedPaperPlanning(facts: readonly FactSnapshot[], read: ReadContext) {
   const materials = new Map(facts.filter(fact => fact.type === materialType).map(fact => [fact.ref.id, fact]));
-  const assessedDrafts = new Map<string, Set<string>>();
+  const confirmedCorrectDrafts = new Map<string, Set<string>>();
   const pending: ReturnType<typeof capturedReviewCandidate>[] = [];
   const pendingMaterials = new Set<string>();
   for (const fact of facts) {
@@ -224,27 +224,40 @@ export async function capturedPaperPlanning(facts: readonly FactSnapshot[], read
     if (!material || !source.extraction.drafts?.questions.length) continue;
     const grades = await readCapturedPaperGrades(read, fact.ref.id);
     if (!grades.items.length) continue;
-    assessedDrafts.set(source.materialId, new Set(grades.items.map(item => item.draftId)));
+    const checked = new Set(grades.items.map(item => item.draftId));
+    confirmedCorrectDrafts.set(source.materialId, new Set(grades.items.filter(item => item.verdict === 'correct').map(item => item.draftId)));
     const wrong = grades.items.filter(item => item.verdict === 'incorrect');
-    if (wrong.length) {
-      pending.push(capturedReviewCandidate(material, grades.intake, wrong));
+    const unchecked = projectIntakeQuestionCards(source).filter(card => card.isRedPenError && !checked.has(card.draftId));
+    if (wrong.length || unchecked.length) {
+      pending.push(capturedReviewCandidate(material, grades.intake, wrong, unchecked));
       pendingMaterials.add(material.ref.id);
     }
   }
-  return { pending, freshSources: collectFreshMaterialSources(facts, assessedDrafts).filter(source => !pendingMaterials.has(source.id)) };
+  return { pending, freshSources: collectFreshMaterialSources(facts, confirmedCorrectDrafts).filter(source => !pendingMaterials.has(source.id)) };
 }
 
-function capturedReviewCandidate(material: FactSnapshot, intake: CapturedPaperGrades['intake'], wrong: CapturedPaperGrades['items']) {
+function reviewNumbers(items: readonly { number: string }[]) {
+  return '第 ' + items.slice(0, 5).map(item => item.number).join('、') + (items.length > 5 ? ' 等题' : ' 题');
+}
+
+function capturedReviewCandidate(
+  material: FactSnapshot, intake: CapturedPaperGrades['intake'], wrong: CapturedPaperGrades['items'],
+  unchecked: readonly { number: string }[],
+) {
   const title = textMaterial(material.value).title;
-  const minutes = Math.min(15, 3 * wrong.length);
-  const numbers = wrong.slice(0, 5).map(item => item.number).join('、');
+  const count = wrong.length + unchecked.length;
+  const minutes = Math.min(15, 3 * count);
+  const reason = [
+    wrong.length ? reviewNumbers(wrong) + '核验判错。' : '',
+    unchecked.length ? reviewNumbers(unchecked) + '有原卷红笔标记，待核对。' : '',
+  ].join('');
   return {
     id: 'captured-review:' + material.ref.id + '@' + intake.rev,
-    title: '回练《' + title + '》的 ' + wrong.length + ' 道核验错题', topic: title,
+    title: '回练《' + title + '》的 ' + count + ' 道' + (unchecked.length ? '待复盘题' : '核验错题'), topic: title,
     kind: 'review' as const, input: 'write' as const, minutes,
     open: { kind: 'material' as const, id: material.ref.id, rev: material.ref.rev },
     durationBasis: '按每题约 3 分钟估算。',
-    reason: '原答核验后，第 ' + numbers + ' 题' + (wrong.length > 5 ? '等题仍需回练。' : '仍需回练。'),
+    reason,
     evidence: [intake.id + '@' + intake.rev, ...new Set(wrong.map(item => item.question.id + '@' + item.question.rev))],
     delayImpact: '回练后可以核对这类题是否已经做会。',
   };

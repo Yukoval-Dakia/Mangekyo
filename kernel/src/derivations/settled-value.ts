@@ -1,9 +1,16 @@
+import { isFactUnavailable } from '../commands/errors.ts';
 import { updateOrInsert } from '../db/insert.ts';
-import type { DbTransaction } from '../db/types.ts';
-import type { DerivationId, Tick } from '../declarations/ids.ts';
+import { withLearnerLock } from '../db/learner.ts';
+import type { Db, DbTransaction } from '../db/types.ts';
+import type { defineDeriver } from '../declarations/define.ts';
+import { derivationId, type DerivationId, type Tick } from '../declarations/ids.ts';
+import { stableId } from '../declarations/random.ts';
 import type { Json, JsonObject, SlotRef } from '../declarations/types.ts';
 import type { CandidateHooks } from './candidate.ts';
+import { gatherSnapshot } from './gather.ts';
 import type { Manifest } from './manifest.ts';
+import { createPropagationHooks } from './propagation.ts';
+import { revalidateManifest } from './revalidate.ts';
 
 type Selection = {
   readonly slotType: SlotRef['type'];
@@ -55,4 +62,41 @@ export async function storeSettledValue(
     kind: 'effective', slot: { learner: tx.learner, type: slotType, key },
     id, previousCurrent: previous, freshness: 'current',
   });
+}
+
+/** Run an effect-free lazy derivation and settle it only while its inputs are current. */
+export function createSettledDerivation<Key, Input extends Json, Value extends Json>(
+  db: Db, scope: Parameters<typeof gatherSnapshot>[1],
+  deriver: Pick<ReturnType<typeof defineDeriver<Key, Input, Value>>, 'name' | 'version' | 'slot' | 'gather' | 'derive'>,
+) {
+  const hooks = createPropagationHooks([]);
+  return async (key: string, input: Key, isRequestedValue: (value: Value) => boolean): Promise<Value | undefined> => {
+    try {
+      const { manifest, plan } = await gatherSnapshot(db, scope, ctx => deriver.gather(ctx, input));
+      if (plan.kind !== 'input') return;
+      if (plan.effects.length) throw new Error('A synchronous derivation cannot request effects');
+      const outcome = await deriver.derive(plan.data as Input);
+      if (outcome.kind !== 'value' || !isRequestedValue(outcome.value)) return;
+      const inputs = manifest.inputs.map(item => JSON.stringify(item)).sort();
+      const basis = stableId(deriver.name, deriver.version, scope.purpose, key, ...inputs);
+      return await withLearnerLock(db, scope, async tx => {
+        const valid = await revalidateManifest(tx, manifest);
+        if (valid.kind !== 'valid' || valid.freshness !== 'current') return;
+        const { rows: [current] } = await tx.query<{ id: string; basis: string | null }>(
+          `SELECT d.id, d.scope_keys->>'basis' AS basis FROM slot_state s JOIN derivations d
+           ON (d.learner_id,d.id)=(s.learner_id,s.current_id) WHERE s.learner_id=$1 AND s.slot_type=$2 AND s.slot_key=$3`,
+          [tx.learner, deriver.slot, key]);
+        if (current?.basis === basis) return outcome.value;
+        await tx.withLearnerWrite(tick => storeSettledValue(tx, tick, {
+          kind: 'publish', previous: current ? derivationId(current.id) : null,
+          slotType: deriver.slot, key, id: derivationId(stableId(basis, tick)), deriver: deriver.name,
+          scope: { basis }, manifest, value: outcome,
+        }, hooks));
+        return outcome.value;
+      });
+    } catch (error) {
+      if (!isFactUnavailable(error)) throw error;
+      return undefined;
+    }
+  };
 }

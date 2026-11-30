@@ -148,7 +148,7 @@ describe.skipIf(!testDatabaseUrl)('intake question cards in PostgreSQL', () => {
     const draftId = material.receipt.questionCards![0]!.draftId;
     const edit = await post(material.id, {requestId: 'fresh-fix-answer', draftId, expectedRev: 2, text: '2'}, 'correction');
     expect(edit.response.status).toBe(200);
-    expect(await findToday(material.id)).toMatchObject({ open: { rev: 3 }, freshMaterial: { redPenErrorCount: 0 } });
+    expect(await findToday(material.id)).toMatchObject({ open: { rev: 3 }, freshMaterial: { redPenErrorCount: 1 } });
     const stale = await post(material.id, {requestId: 'fresh-stale-paper', mode: 'workbook', expectedIntakeRev: 2, items: [draftId]});
     expect(stale.response.status).toBe(409);
     const fresh = await post(material.id, {requestId: 'fresh-checked-paper', mode: 'workbook', expectedIntakeRev: 3,
@@ -221,7 +221,12 @@ describe.skipIf(!testDatabaseUrl)('intake question cards in PostgreSQL', () => {
   });
 
   it('waits for a current verification slot before reusing the frozen rubric', async () => {
-    const material = await finish('verified-paper', completeVisionExtraction(ocr(false)));
+    const single = ocr(true), first = single.questions[0]!;
+    const material = await finish('verified-paper', completeVisionExtraction({
+      ...single, questions: [first, ...[2, 3].map(index => ({
+        ...first, index, number: String(index), stem: '计算 1+' + index,
+      }))],
+    }));
     const draftId = material.receipt.questionCards![0]!.draftId;
     const questionId = await intakeQuestionId(factId(material.id), draftId);
     const rev = 1 as Revision, accessEpoch = '0' as Tick, recheck = 0;
@@ -232,6 +237,17 @@ describe.skipIf(!testDatabaseUrl)('intake question cards in PostgreSQL', () => {
           basis: [{ id: material.id, rev: 2, epoch: accessEpoch, type: materialType }] } } });
     const card = async () => (await intake.questionCards(material.id)).questionCards[0]!;
     expect((await card()).historicalGrade).toBeUndefined();
+    const link = await post(material.id, { requestId: 'paper-frozen-link', mode: 'bank', expectedMaterialRev: 2,
+      confirmedByLearner: true, purpose: 'teaching', linkConcepts: true,
+      items: [{ draftId, title: '加法', stem: first.stem, conceptTags: ['冻结标准回退验收'] }] });
+    expect(link.response.status).toBe(201);
+    const today = async () => {
+      const plan = await organizer.today(new URLSearchParams({ timeZone: 'Asia/Tokyo' }));
+      return [...plan.protectedItems, ...plan.items.map(row => row.candidate), ...plan.alternatives]
+        .filter(candidate => candidate.open?.id === material.id);
+    };
+    const graph = async () => (await openTransparency(db).knowledgeGraph()).nodes
+      .find(node => node.title === '冻结标准回退验收')?.mastery;
     const key = questionVerificationKey({ id: questionId, rev, recheck });
     const basis = { id: questionId, rev, accessEpoch, recheck, methodVersion: questionVerificationMethodVersion };
     const checks = verificationSteps.map(({ stepKey }, index) => ({
@@ -251,12 +267,23 @@ describe.skipIf(!testDatabaseUrl)('intake question cards in PostgreSQL', () => {
         [studioLearner, questionVerificationType, key, questionId]);
     });
     expect((await card()).historicalGrade).toEqual({ verdict: 'incorrect', basis: 'verified-question' });
+    expect(await today()).toMatchObject([{ minutes: 9, reason: '第 1 题核验判错。第 2、3 题有原卷红笔标记，待核对。' }]);
+    expect(await graph()).toMatchObject({ recentPaperReview: { correct: 0, incorrect: 1, independence: 'unknown' } });
     const edit = await post(material.id, { requestId: 'paper-frozen-rubric', draftId, expectedRev: 2, text: '2' }, 'correction');
     expect(edit.response.status).toBe(200);
     expect((await card()).historicalGrade).toEqual({ verdict: 'correct', basis: 'verified-question' });
-    await db.query('UPDATE slot_state SET current_id=NULL WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3',
-      [studioLearner, questionVerificationType, key]);
+    expect(await today()).toMatchObject([{ minutes: 6, reason: '第 2、3 题有原卷红笔标记，待核对。' }]);
+    expect(await graph()).toMatchObject({ recentPaperReview: { correct: 1, incorrect: 0, independence: 'unknown' } });
+    await handle({ learner: studioLearner, actor: 'learner', purpose: 'storage', type: 'content.disposeQuestion',
+      id: commandId(stableId('paper-verify-again', questionId)), input: { id: questionId, expectedRev: 1, stateRev: 1,
+        disposition: { action: 'recheck', scope: 'assessment', reason: '核对评分标准后复验' } } });
+    expect(await today()).toMatchObject([{ freshMaterial: { redPenErrorCount: 3 } }]);
+    const afterRecheck = await graph();
+    expect(afterRecheck).toMatchObject({ status: 'unknown', independentCount: 0, basisRefs: [] });
+    expect(afterRecheck?.recentPaperReview).toBeUndefined();
     expect((await card()).historicalGrade).toBeUndefined();
+    const grades = await db.query("SELECT lifecycle FROM derivations WHERE slot_key=$1 AND slot_type='activity.capturedPaperGrade' ORDER BY effective_tick", [intakeIdFor(factId(material.id))]);
+    expect(grades.rows).toEqual([{ lifecycle: 'stale' }, { lifecycle: 'stale' }]);
   });
 
   it('links confirmed concepts and feeds graph quick papers', async () => {

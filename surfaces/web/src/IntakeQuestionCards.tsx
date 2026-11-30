@@ -714,6 +714,9 @@ export function IntakeQuestionCards({
                 {(!card.parts?.length || card.studentAnswer.status !== 'absent') && <OriginalAnswer
                   label="黑笔作答" draftId={card.draftId} answer={card.studentAnswer}
                   revision={bundle.intakeRev} grade={card.historicalGrade} onSave={pending ? undefined : onCorrectAnswer} />}
+                {card.historicalGrade?.verdict === 'correct' && card.redPenMark.verdict === 'wrong' && (
+                  <p>原卷批注与核验结果不一致，已按{card.studentAnswer.learnerCorrected ? '更正后答案' : '当前原答'}核对为正确。</p>
+                )}
                 {onCorrectAnswer && !pending && card.historicalGrade?.basis !== 'verified-question' &&
                   !card.sharedMaterial && !card.parts?.length &&
                   ['single_choice', 'fill_blank', 'short_answer', 'calculation'].includes(card.kind) &&

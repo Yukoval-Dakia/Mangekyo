@@ -1,12 +1,12 @@
-import { createCapturedPaperGradeHost, gradeIntakeView } from '../../modules/activity/captured-paper-grade-host.ts';
-import { gatherSnapshot } from '../../kernel/src/derivations/gather.ts';
+import { gradeIntakeView } from '../../modules/activity/captured-paper-grade-view.ts';
+import capturedPaperGrade from '../../modules/activity/derivers/captured-paper-grade.ts';
 import { extractLocalDocument, identifyLocalDocument } from '@mangekyo/executor-document-extraction/local';
 import { mineruSupports } from '@mangekyo/executor-document-extraction/mineru';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { CrossModuleWrites } from '../../kernel/src/commands/contracts.ts';
 import { readHttpBody, sendHttpJson } from '../../kernel/src/http-kit.ts';
 import {
-  commandId, factId, isFactUnavailable, LifecycleError,
+  commandId, createSettledDerivation, factId, isFactUnavailable, LifecycleError,
   type CommandHooks, type Db, type DbTransaction, type Tick,
 } from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
@@ -54,8 +54,8 @@ export function openIntake(db: Db, captureModule: LoadedModule, content: LoadedM
       await hooks.onFactsChanged(tx, tick, changes);
     },
   }, undefined, { crossModuleWrites: intakeWriteTargets });
-  const grades = createCapturedPaperGradeHost({ lockedTx: host.lockedTx, purpose: intakePurpose,
-    gather: run => gatherSnapshot(db, { learner: studioLearner, purpose: intakePurpose }, run) });
+  const readGrades = createSettledDerivation(db, { learner: studioLearner, purpose: intakePurpose }, capturedPaperGrade);
+  const grades = (documentId: ReturnType<typeof intakeIdFor>, rev: number) => readGrades(documentId, { documentId }, value => value.intake.rev === rev && (value.items.length > 0 || value.references.length > 0));
   const core = createIntakeHost<Buffer>({
     prepareDeps: {
       isBuffer: Buffer.isBuffer, parseWatermark: submittedWatermark,

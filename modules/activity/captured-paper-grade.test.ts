@@ -5,22 +5,25 @@ import { questionVerificationKey, questionVerificationType } from '@mangekyo/mod
 import { questionStateId, questionStateType } from '@mangekyo/module-content/facts/question-state';
 import { expect, it } from 'vitest';
 import { readCapturedPaperGrades } from './captured-paper-grade.ts';
+import { capturedPaperPlanning } from './today-values.ts';
 
-it('reuses a current independently verified frozen rubric and waits when its witness changes', async () => {
+async function capturedPaperFixture() {
   const learner = learnerId(stableId('paper-unit-learner')), materialId = factId(stableId('paper-unit-material'));
   const documentId = factId(stableId('paper-unit-document')), rev = 1 as Revision, epoch = '1' as Tick;
   const prompt = 'What is 3 times 4?';
   const extraction = (answer: string) => completeVisionExtraction({
     version: 'vision-paper-ocr-v1', paperTitle: null, subject: null, pageNote: null, freeformText: null, warnings: [],
-    questions: [{ index: 1, number: '1', questionType: 'calculation', stem: prompt, options: [],
-      studentAnswer: { status: 'present', text: answer }, redInk: { verdict: 'wrong', correction: '14', marks: [], score: null },
-      unclearSegments: [] }],
+    questions: [1, 2, 3].map(index => ({
+      index, number: String(index), questionType: 'calculation', stem: index === 1 ? prompt : 'Other prompt ' + index, options: [],
+      studentAnswer: { status: 'present', text: index === 1 ? answer : '14' },
+      redInk: { verdict: 'wrong', correction: '12', marks: [], score: null }, unclearSegments: [],
+    })),
   });
   const before = extraction('14'), questionId = await intakeQuestionId(materialId, before.drafts!.questions[0]!.draftId);
   const stateId = await questionStateId(questionId);
   const row = (id: FactId, type: string, value: Json, version = rev): FactSnapshot =>
     ({ ref: { learner, id, rev: version }, type, value, purpose: ['storage', 'teaching'], accessEpoch: epoch });
-  const material = row(materialId, materialType, { title: '卷面', text: prompt });
+  const material = row(materialId, materialType, { title: '卷面', text: prompt, savedAt: '2026-12-01T00:00:00Z' });
   const question = row(questionId, 'content.asset', {
     kind: 'question', title: '乘法', promptBlockId: 'prompt',
     basis: [{ id: materialId, rev, epoch, type: materialType }],
@@ -55,9 +58,25 @@ it('reuses a current independently verified frozen rubric and waits when its wit
       range: async () => { throw new Error('No range requested'); },
     };
   }
+  return { read, material, documentId, rev };
+}
+
+it('reuses a current independently verified frozen rubric and waits when its witness changes', async () => {
+  const { read, documentId, rev } = await capturedPaperFixture();
   expect((await readCapturedPaperGrades(read('14', rev), documentId)).items).toMatchObject([{ verdict: 'incorrect', basis: 'verified-question' }]);
   const current = await readCapturedPaperGrades(read('12', 2 as Revision), documentId);
   expect(current).toMatchObject({ intake: { id: documentId, rev: 2 }, items: [{ verdict: 'correct', basis: 'verified-question' }] });
   expect((await readCapturedPaperGrades(read('12', 2 as Revision, '0' as Tick), documentId)).items).toEqual([]);
   expect((await readCapturedPaperGrades(read('12', 2 as Revision, null), documentId)).items).toEqual([]);
+});
+
+it('keeps unverified red marks alongside the verified review and removes only the confirmed correct item', async () => {
+  const { read, material, documentId, rev } = await capturedPaperFixture();
+  const plan = async (answer: string, epoch?: null) => {
+    const ctx = read(answer, rev, epoch);
+    return capturedPaperPlanning([material, await ctx.fact(documentId, { mode: 'following' })], ctx);
+  };
+  expect((await plan('14')).pending).toMatchObject([{ minutes: 9, reason: '第 1 题核验判错。第 2、3 题有原卷红笔标记，待核对。' }]);
+  expect((await plan('12')).pending).toMatchObject([{ minutes: 6, reason: '第 2、3 题有原卷红笔标记，待核对。' }]);
+  expect((await plan('12', null)).freshSources).toMatchObject([{ redPenErrorCount: 3 }]);
 });
