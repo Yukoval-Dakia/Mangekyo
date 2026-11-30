@@ -9,10 +9,10 @@ import { cancelWork, finishWork, readReadyWork, requestWork, type WorkRef } from
 import { isExpectedCloudCompletion, parseIntakeErasureRequest, planIntakeErasureTarget } from '../../modules/capture/intake-operations.ts';
 import { intakeDocument, intakeFactType, intakePurpose, materialType, type IntakeExtraction, type IntakeRequestedExtraction } from '../../modules/capture/intake-values.ts';
 import { captureSourceType } from '../../modules/capture/source.ts';
+import { planIntakeBankErasure } from '../../modules/content/intake-answer-reference.ts';
 import { stableId, studioHost, studioLearner } from './identity.ts';
 import { RequestError } from './sessions.ts';
 import { teachingErasure } from './teaching-erasure.ts';
-
 export const intakeCaptureId = (requestId: string) => commandId(stableId('intake-capture', requestId));
 export const intakeIdFor = (materialId: FactId) => factId(stableId('intake-document', materialId));
 type IntakeWorkPair = { readonly document: FactSnapshot; readonly material: FactSnapshot };
@@ -94,7 +94,7 @@ export function openIntakeLifecycle(db: Db, removeObject: (id: FactId) => Promis
         const plan = planIntakeErasureTarget(root, rev, { type: material.type, rev: material.ref.rev, value: material.value },
           doc && { id: doc.ref.id, type: doc.type, rev: doc.ref.rev, value: doc.value });
         if (plan.kind === 'conflict') throw new LifecycleError(409, plan.message);
-        return { ids: plan.ids, commandTypes: plan.commandTypes };
+        return planIntakeBankErasure(tx, root, plan);
       }, () => removeObject(root), teachingErasure);
     },
   };

@@ -8,7 +8,7 @@ import { allAssessments } from '../../modules/activity/learning-attempt-read.ts'
 import { readGoal, readTasks } from '../../modules/activity/learning-overview.ts';
 import { materialType, storagePurpose } from '../../modules/activity/library-values.ts';
 import { organizerNoteType, organizerNoteView, prepareOrganizerNote } from '../../modules/activity/organizer-values.ts';
-import { collectFreshMaterialSources, collectPendingCorrectionSources, factSubmittedAt, todayCompletion, todayPaper, todaySettings, visibleIntakeRepractice } from '../../modules/activity/today-values.ts';
+import { capturedPaperPlanning, collectFreshMaterialSources, collectPendingCorrectionSources, factSubmittedAt, todayCompletion, todayPaper, todaySettings, visibleIntakeRepractice } from '../../modules/activity/today-values.ts';
 import { studyRecordType, studyTurnType, submitOfflinePack } from '../../modules/activity/values.ts';
 import { workbookCorrectionType } from '../../modules/activity/workbook-correction.ts';
 import { workbookAttemptType, workbookPaperType, workbookRubricAssessmentType } from '../../modules/activity/workbook-values.ts';
@@ -79,11 +79,11 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
         readCurrentGoal: (inner, read) => readGoal(inner, access, read),
         todayCompletion, factSubmittedAt, todayPaper,
         loadGraphAndFaults: async (inner, goalId, pendingFacts, paused, read) => {
-          const flowSnap = await loadRecordFlowSnapshot(inner);
+          const flowSnap = await loadRecordFlowSnapshot(inner), captures = paused ? undefined : await capturedPaperPlanning(pendingFacts, read);
           return {
             graphSources: collectGraphConceptSources(flowSnap, goalId),
-            pendingCorrections: paused ? [] : projectPendingCorrectionCandidates(await collectPendingCorrectionSources(pendingFacts, await allAssessments(inner), host.read(inner, storagePurpose))),
-            freshSources: paused ? [] : collectFreshMaterialSources(pendingFacts), visibleIntakePapers: paused ? new Set<string>() : await visibleIntakeRepractice(pendingFacts, read),
+            pendingCorrections: paused ? [] : [...projectPendingCorrectionCandidates(await collectPendingCorrectionSources(pendingFacts, await allAssessments(inner), host.read(inner, storagePurpose))), ...captures!.pending],
+            freshSources: captures?.freshSources ?? [], visibleIntakePapers: paused ? new Set<string>() : await visibleIntakeRepractice(pendingFacts, read),
             singleConceptFaults: pendingByAttempt => collectSingleConceptFaultWitnesses(flowSnap, pendingByAttempt),
           };
         },

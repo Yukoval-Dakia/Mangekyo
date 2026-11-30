@@ -18,6 +18,8 @@ export type IntakeQuestionCard = StructuredPaperComplexity & {
   readonly studentAnswer: StructuredPaperStudentAnswer;
   readonly redPenMark: StructuredPaperRedInk;
   readonly isRedPenError: boolean;
+  readonly historicalGrade?: { readonly verdict: 'correct' | 'incorrect'; readonly basis: 'confirmed-reference' | 'verified-question' };
+  readonly referenceRev?: number;
   readonly unclearNotice: string | null;
   readonly defaultSelected: boolean;
   readonly conceptTags: readonly string[];
@@ -110,11 +112,11 @@ export function projectIntakeQuestionCards(intake: IntakeDocument | unknown): re
   }) ?? [];
 }
 
-export function extractIntakeFreshMaterialHints(intake: IntakeDocument | unknown): IntakeFreshMaterialHints {
+export function extractIntakeFreshMaterialHints(intake: IntakeDocument | unknown, assessedDrafts?: ReadonlySet<string>): IntakeFreshMaterialHints {
   const questions = document(intake).extraction.drafts?.questions;
   if (questions === undefined || questions.length === 0) return {};
   const cards = projectIntakeQuestionCards(intake);
-  return { questionCount: questions.length, redPenErrorCount: cards.filter(card => card.isRedPenError).length };
+  return { questionCount: questions.length, redPenErrorCount: cards.filter(card => card.isRedPenError && !assessedDrafts?.has(card.draftId)).length };
 }
 
 function storedText(value: unknown, label: string, limit: number, allowEmpty = false): string {

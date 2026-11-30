@@ -12,6 +12,7 @@ export type KnowledgeGraphNode = {
     retrievability: number | null;
     independentCount: number;
     basisRefs: readonly unknown[];
+    recentPaperReview?: { correct: number; incorrect: number; basisRefs: readonly unknown[] };
   };
   counts: { questions: number; textbooks: number; notes: number; notionBlocks: number };
 };

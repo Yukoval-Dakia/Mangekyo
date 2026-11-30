@@ -38,6 +38,8 @@ export type IntakeQuestionCard = {
   readonly parts?: readonly { readonly partId: string; readonly label: string; readonly prompt: string;
     readonly studentAnswer?: IntakeQuestionCard['studentAnswer']; readonly redInk?: IntakeQuestionCard['redPenMark'] }[];
   readonly isRedPenError: boolean;
+  readonly historicalGrade?: { readonly verdict: 'correct' | 'incorrect'; readonly basis: 'confirmed-reference' | 'verified-question' };
+  readonly referenceRev?: number;
   readonly unclearNotice: string | null;
   readonly conceptTags?: readonly string[];
   readonly pageNumber?: number;
@@ -93,6 +95,10 @@ const verdictLabels = {
 
 const maxConceptTags = 6;
 
+function needsReview(card: IntakeQuestionCard) {
+  return card.historicalGrade ? card.historicalGrade.verdict === 'incorrect' : card.isRedPenError;
+}
+
 function selectedCards(cards: readonly IntakeQuestionCard[], selected: ReadonlySet<string>) {
   return cards.filter(card => selected.has(card.draftId));
 }
@@ -108,12 +114,13 @@ function failureMessage(failure: unknown, fallback: string) {
   return failure instanceof ApiError && failure.message ? failure.message : fallback;
 }
 
-function OriginalAnswer({ answer, label, draftId, partId, revision, onSave }: {
+function OriginalAnswer({ answer, label, draftId, partId, revision, grade, onSave }: {
   answer?: IntakeQuestionCard['studentAnswer'] | undefined;
   label: string;
   draftId: string;
   partId?: string;
   revision: number;
+  grade?: IntakeQuestionCard['historicalGrade'];
   onSave?: ((edit: AnswerEdit) => Promise<void>) | undefined;
 }) {
   const [draft, setDraft] = useState<{ text: string; rev: number; key: string } | null>(null);
@@ -123,7 +130,9 @@ function OriginalAnswer({ answer, label, draftId, partId, revision, onSave }: {
     <strong>{label}</strong>
     {answer?.status === 'unclear' ? <span>字迹较模糊{answer.note ? ' · ' + answer.note : ''}</span>
       : answer?.text ? <MathText text={answer.text} /> : <span>未作答</span>}
-    {answer?.learnerCorrected && <span>本人已更正 · 待核验</span>}
+    {grade ? <span role="status">{answer?.learnerCorrected ? '本人已更正 · ' : '按识别原答 · '}
+      {grade.verdict === 'correct' ? '核验正确' : '核验错误'}</span>
+      : answer?.learnerCorrected && <span>本人已更正 · 待核验</span>}
     {onSave && !draft && <button type="button" className="text-button" onClick={() => {
       setError('');
       setDraft({ text: answer?.text ?? '', rev: revision, key: requestId() });
@@ -151,6 +160,32 @@ function OriginalAnswer({ answer, label, draftId, partId, revision, onSave }: {
       <button type="button" disabled={busy} onClick={() => { setDraft(null); setError(''); }}>取消</button>
     </form>}
   </div>;
+}
+
+function AnswerReference({ revision, onSave }: { revision?: number | undefined; onSave: (value: string, request: string) => Promise<void> }) {
+  const [edit, setEdit] = useState<{ value: string; request: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  if (!edit) return <button type="button" className="text-button" onClick={() => setEdit({ value: '', request: requestId() })}>
+    {revision === undefined ? '登记参考答案' : '更正参考答案'}
+  </button>;
+  return <form className="intake-correction" onSubmit={async event => {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try { await onSave(edit.value.trim(), edit.request); setEdit(null); }
+    catch (failure) { setError(failureMessage(failure, '参考答案未保存。')); }
+    finally { setBusy(false); }
+  }}>
+    <label>已核准的参考答案
+      <input required maxLength={500} value={edit.value} disabled={busy}
+        onChange={event => setEdit({ value: event.target.value, request: requestId() })} />
+    </label>
+    <p>使用独立核对过的答案。选项题填字母，纯数字按数值核对，其他答案一致时可确认。</p>
+    {error && <p role="alert">{error}</p>}
+    <button type="submit" disabled={busy || !edit.value.trim()}>核准并重判</button>
+    <button type="button" disabled={busy} onClick={() => { setEdit(null); setError(''); }}>取消</button>
+  </form>;
 }
 
 export function IntakeQuestionCards({
@@ -184,7 +219,7 @@ export function IntakeQuestionCards({
     questionCards: initialCards,
   }));
   const [selected, setSelected] = useState<ReadonlySet<string>>(() =>
-    new Set(initialCards.filter(card => card.defaultSelected || card.isRedPenError).map(card => card.draftId)));
+    new Set(initialCards.filter(needsReview).map(card => card.draftId)));
   const [loading, setLoading] = useState(false);
   const [action, setAction] = useState<ActionKind | null>(null);
   const [actionError, setActionError] = useState('');
@@ -205,10 +240,10 @@ export function IntakeQuestionCards({
   const route = settings && chatRoute(settings, 'companion');
   const cards = bundle.questionCards;
   const cardsKey = useMemo(() => cards.map(card => card.draftId).join('\n'), [cards]);
-  const redPenErrors = cards.filter(card => card.isRedPenError);
+  const redPenErrors = cards.filter(needsReview);
   const needsClarification = cards.filter(card => Boolean(card.unclearNotice));
   const chosen = selectedCards(cards, selected);
-  const chosenRedPenErrors = chosen.filter(card => card.isRedPenError);
+  const chosenRedPenErrors = chosen.filter(needsReview);
   const cardPages = useMemo(
     () => [
       ...new Set(
@@ -226,7 +261,7 @@ export function IntakeQuestionCards({
     [cardPages, pageCount],
   );
   const visibleCards = cards.filter(card => {
-    if (statusFilter === 'red' && !card.isRedPenError) return false;
+    if (statusFilter === 'red' && !needsReview(card)) return false;
     if (statusFilter === 'clarify' && !card.unclearNotice) return false;
     if (pageFilter !== null && card.pageNumber !== pageFilter) return false;
     return true;
@@ -296,7 +331,8 @@ export function IntakeQuestionCards({
       const ids = new Set(cardsKey.split('\n'));
       const next = new Set([...current].filter(id => ids.has(id)));
       for (const card of cards) {
-        if (card.defaultSelected || card.isRedPenError) next.add(card.draftId);
+        if (needsReview(card)) next.add(card.draftId);
+        else if (card.historicalGrade?.verdict === 'correct') next.delete(card.draftId);
       }
       return next;
     });
@@ -383,7 +419,7 @@ export function IntakeQuestionCards({
             requestId: requestId(),
             mode: 'workbook',
             expectedIntakeRev: bundle.intakeRev,
-            title: `${bundle.title || materialTitle} · ${chosen.every(card => card.isRedPenError) ? '错题微卷' : '拍卷回练'}`,
+            title: `${bundle.title || materialTitle} · ${chosen.every(needsReview) ? '错题微卷' : '拍卷回练'}`,
             items: chosen.map(card => card.draftId),
           },
         });
@@ -448,7 +484,7 @@ export function IntakeQuestionCards({
 
   const filterScope = pageFilter === null ? '当前筛选' : `第 ${pageFilter} 页`;
   const filterKind = statusFilter === 'red'
-    ? '红笔错题'
+    ? '待回练错题'
     : statusFilter === 'clarify'
       ? '需要人工核对的题目'
       : '题目';
@@ -460,7 +496,7 @@ export function IntakeQuestionCards({
           <h2 id="intake-question-cards-title">逐题核对卡</h2>
           <p>
             共 {cards.length} 题
-            {redPenErrors.length > 0 && ` · ${redPenErrors.length} 处红笔错题`}
+            {redPenErrors.length > 0 && ` · ${redPenErrors.length} 道待回练错题`}
             {needsClarification.length > 0 && ` · ${needsClarification.length} 题需人工核对`}
             {loading ? ' · 正在刷新' : ''}
           </p>
@@ -468,7 +504,7 @@ export function IntakeQuestionCards({
         <div className="intake-cards-filters" role="group" aria-label="快捷勾选">
           {redPenErrors.length > 0 && (
             <button type="button" onClick={() => updateSelection(redPenErrors, true)}>
-              仅选红笔错题 ({redPenErrors.length})
+              仅选待回练错题 ({redPenErrors.length})
             </button>
           )}
           <button type="button" onClick={() => updateSelection(cards, true)}>全选</button>
@@ -491,11 +527,11 @@ export function IntakeQuestionCards({
               type="button"
               className="intake-filter-chip is-red"
               aria-pressed={statusFilter === 'red'}
-              aria-label={`只看红笔错题，${redPenErrors.length} 题`}
+              aria-label={`只看待回练错题，${redPenErrors.length} 题`}
               onClick={() => setStatusFilter('red')}
             >
               <span className="intake-filter-dot" aria-hidden="true" />
-              红笔错题<span className="intake-filter-count">{redPenErrors.length}</span>
+              待回练错题<span className="intake-filter-count">{redPenErrors.length}</span>
             </button>
           )}
           {needsClarification.length > 0 && (
@@ -588,7 +624,7 @@ export function IntakeQuestionCards({
                   <span className="kind">{questionKindLabels[card.kind]}</span>
                   {card.redPenMark.verdict !== 'none' && (
                     <span className={`verdict ${card.redPenMark.verdict}`}>
-                      {card.studentAnswer.learnerCorrected ? '历史红笔批改' : verdictLabels[card.redPenMark.verdict]}
+                      {card.studentAnswer.learnerCorrected || card.historicalGrade ? '历史红笔批改' : verdictLabels[card.redPenMark.verdict]}
                     </span>
                   )}
                   {card.redPenMark.score && <span className="score">{card.redPenMark.score}</span>}
@@ -677,7 +713,22 @@ export function IntakeQuestionCards({
                 </div>
                 {(!card.parts?.length || card.studentAnswer.status !== 'absent') && <OriginalAnswer
                   label="黑笔作答" draftId={card.draftId} answer={card.studentAnswer}
-                  revision={bundle.intakeRev} onSave={pending ? undefined : onCorrectAnswer} />}
+                  revision={bundle.intakeRev} grade={card.historicalGrade} onSave={pending ? undefined : onCorrectAnswer} />}
+                {onCorrectAnswer && !pending && card.historicalGrade?.basis !== 'verified-question' &&
+                  !card.sharedMaterial && !card.parts?.length &&
+                  ['single_choice', 'fill_blank', 'short_answer', 'calculation'].includes(card.kind) &&
+                  <AnswerReference revision={card.referenceRev} onSave={async (confirmedAnswer, request) => {
+                    const path = '/materials/' + encodeURIComponent(materialId);
+                    const conceptTags = tagsForCard(card);
+                    await api<BankReceipt>(path + '/confirm-drafts', { method: 'POST', body: {
+                      requestId: request, mode: 'bank', confirmedByLearner: true, expectedMaterialRev: bundle.materialRev,
+                      purpose: 'teaching', linkConcepts: conceptTags.length > 0,
+                      items: [{ draftId: card.draftId, title: (bundle.title + ' 第 ' + card.number + ' 题').slice(0, 120),
+                        stem: card.stem, options: card.options, conceptTags, confirmedAnswer,
+                        ...(card.referenceRev === undefined ? {} : { expectedReferenceRev: card.referenceRev }) }],
+                    } });
+                    setBundle(await api<IntakeQuestionCardBundle>(path + '/question-cards', { cache: 'no-store' }));
+                  }} />}
                 {(card.redPenMark.correction !== null || card.redPenMark.marks.length > 0) && (
                   <div className="intake-red-pen">
                     <strong>红笔评语与订正</strong>
@@ -694,7 +745,7 @@ export function IntakeQuestionCards({
       <footer>
         <span aria-live="polite">
           已选 {chosen.length} / 共 {cards.length} 题
-          {redPenErrors.length > 0 && `（含 ${chosenRedPenErrors.length} 道红笔错题）`}
+          {redPenErrors.length > 0 && `（含 ${chosenRedPenErrors.length} 道待回练错题）`}
         </span>
         <label className="intake-link-concepts">
           <input
@@ -714,7 +765,7 @@ export function IntakeQuestionCards({
             disabled={action !== null || chosen.length === 0}
             onClick={() => void runAction('workbook')}
           >
-            {chosen.length > 0 && chosen.every(card => card.isRedPenError) ? '生成错题微卷' : '生成所选微卷'}
+            {chosen.length > 0 && chosen.every(needsReview) ? '生成错题微卷' : '生成所选微卷'}
           </button>
           <button
             className="tonal-button"

@@ -1,5 +1,5 @@
 import { classifyKernelError, FactNotFoundError, factId, type FactId, type FactSnapshot } from '@mangekyo/kernel';
-import { fields, record as object } from './parse.ts';
+import { fields, record as object, revision } from './parse.ts';
 import {
   AssetBasisError, assetBodyReference, isPurposeWidenedContinuation, parseAsset, questionAsset, sameJsonValue, strictlyWidens,
   type AssetBasis, type AssetReadContext, type QuestionAsset,
@@ -145,6 +145,8 @@ export type ConfirmIntakeQuestionsItem = {
     readonly studentAnswer?: ReturnType<typeof studentAnswer>; readonly redInk?: ReturnType<typeof redInk> }[];
   readonly questionId?: FactId;
   readonly conceptTags?: readonly string[];
+  readonly confirmedAnswer?: string;
+  readonly expectedReferenceRev?: ReturnType<typeof revision>;
 };
 
 export type ConfirmIntakeQuestionsInput = {
@@ -251,11 +253,19 @@ export function parseConfirmIntakeQuestions(input: unknown): ConfirmIntakeQuesti
   if (!Array.isArray(items) || items.length === 0 || items.length > 60) throw new Error('需要确认 1 到 60 道拍卷题目。');
   const parsed = items.map(value => {
     const item = object(value);
-    fields(item, 'draftId', 'title', 'stem', 'options', 'questionId', 'conceptTags', 'sharedMaterial', 'parts');
+    fields(item, 'draftId', 'title', 'stem', 'options', 'questionId', 'conceptTags', 'sharedMaterial', 'parts', 'confirmedAnswer', 'expectedReferenceRev');
     const options = item.options === undefined ? undefined
       : Array.isArray(item.options) && item.options.length <= 60 ? item.options.map(option) : null;
     if (options === null) throw new Error('题目选项数量无效。');
     const conceptTags = parseConceptTags(item.conceptTags);
+    const confirmedAnswer = item.confirmedAnswer === undefined ? undefined : text(item.confirmedAnswer, '独立参考答案', 500);
+    const expectedReferenceRev = item.expectedReferenceRev === undefined ? undefined : revision(item.expectedReferenceRev);
+    if (confirmedAnswer === undefined && expectedReferenceRev !== undefined) throw new Error('请填写新参考答案。');
+    if (confirmedAnswer !== undefined && options?.length && !options.some(option =>
+      option.label.toUpperCase() === confirmedAnswer.normalize('NFKC').trim().toUpperCase()))
+      throw new Error('参考答案须是题面上的选项字母。');
+    if (confirmedAnswer !== undefined && (item.parts !== undefined || item.sharedMaterial !== undefined))
+      throw new Error('共用材料或组合题暂不支持登记单一参考答案。');
     return {
       ...complexFields(item),
       draftId: text(item.draftId, '草案标识', 80),
@@ -264,6 +274,8 @@ export function parseConfirmIntakeQuestions(input: unknown): ConfirmIntakeQuesti
       ...(options === undefined ? {} : { options }),
       ...(item.questionId === undefined ? {} : { questionId: factId(text(item.questionId, '题目标识', 26)) }),
       ...(conceptTags === undefined ? {} : { conceptTags }),
+      ...(confirmedAnswer === undefined ? {} : { confirmedAnswer }),
+      ...(expectedReferenceRev === undefined ? {} : { expectedReferenceRev }),
     };
   });
   if (new Set(parsed.map(item => item.draftId)).size !== parsed.length) throw new Error('草案标识不能重复。');

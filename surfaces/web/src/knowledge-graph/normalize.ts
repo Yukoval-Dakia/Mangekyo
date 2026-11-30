@@ -27,6 +27,7 @@ function normalizeNode(raw: unknown): KnowledgeGraphNode | null {
   const id = asString(raw.id);
   if (!id) return null;
   const mastery = isRecord(raw.mastery) ? raw.mastery : {};
+  const paper = isRecord(mastery.recentPaperReview) ? mastery.recentPaperReview : null;
   const counts = isRecord(raw.counts) ? raw.counts : {};
   return {
     id,
@@ -38,6 +39,9 @@ function normalizeNode(raw: unknown): KnowledgeGraphNode | null {
       retrievability: typeof mastery.retrievability === 'number' ? mastery.retrievability : null,
       independentCount: readNumber(mastery.independentCount) ?? 0,
       basisRefs: asRefArray(mastery.basisRefs ?? mastery.sourceRefs),
+      ...(paper?.independence === 'unknown' ? { recentPaperReview: {
+        correct: readNumber(paper.correct) ?? 0, incorrect: readNumber(paper.incorrect) ?? 0, basisRefs: asRefArray(paper.basisRefs),
+      } } : {}),
     },
     counts: {
       questions: readNumber(counts.questions) ?? 0,

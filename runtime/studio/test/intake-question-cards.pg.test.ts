@@ -1,15 +1,21 @@
 import { createServer } from 'node:http';
 import { aroundAll, describe, expect, it } from 'vitest';
+import { createPropagationHooks } from '../../../kernel/src/derivations/propagation.ts';
 import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
-import { commandId, factId } from '../../../kernel/src/declarations/ids.ts';
+import { commandId, factId, type Revision, type Tick } from '../../../kernel/src/declarations/ids.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import {
   completeVisionExtraction,
   completeVisionIntakeCommand,
   failedVisionExtraction,
+  materialType,
   type IntakeExtraction,
 } from '../../../modules/capture/intake-values.ts';
 import type { StructuredPaperOcr } from '../../../modules/capture/vision-paper-ocr.ts';
+import { intakeQuestionId } from '../../../modules/content/intake-question-bank.ts';
+import { verificationSteps } from '../../../modules/content/question-effects.ts';
+import { evaluateQuestionVerification, questionVerificationKey, questionVerificationMethodVersion, questionVerificationType } from '../../../modules/content/question-state.ts';
+import { localVerificationExecution, numericQuestion } from '../../../modules/content/samples/fixtures/question.ts';
 import { handleIntakeRequest, intakeWriteTargets, openIntake, type IntakeMetadata } from '../intake.ts';
 import { intakeIdFor } from '../intake-lifecycle.ts';
 import { openOrganizer } from '../organizer.ts';
@@ -40,7 +46,7 @@ describe.skipIf(!testDatabaseUrl)('intake question cards in PostgreSQL', () => {
       await loadStudioTestModule('content'),
     ];
     if (!activity || !plan || !capture || !content) throw new Error('missing test module');
-    const hooks = { onFactsChanged: async () => {} };
+    const hooks = createPropagationHooks([]);
     workbook = openWorkbook(db, activity, { capture });
     intake = openIntake(db, capture, content, hooks);
     organizer = openOrganizer(db, activity, plan, hooks);
@@ -160,6 +166,97 @@ describe.skipIf(!testDatabaseUrl)('intake question cards in PostgreSQL', () => {
       confirmation: 'permanently-delete-original'}, 'erasure');
     expect(erased.response.status).toBe(200);
     expect(await findToday(paperId)).toBeUndefined();
+  });
+
+  it('regrades the current historical answer and retires its Today review without claiming independence', async () => {
+    const material = await finish('regrade', completeVisionExtraction(ocr(true)));
+    const draftId = material.receipt.questionCards![0]!.draftId;
+    const cards = () => intake.questionCards(material.id);
+    const today = () => organizer.today(new URLSearchParams({ timeZone: 'Asia/Tokyo' }));
+    const waiting = async () => {
+      const view = await today();
+      return [...view.items.map(item => item.candidate), ...view.alternatives]
+        .find(candidate => candidate.id.startsWith('captured-review:' + material.id));
+    };
+    const graph = async () => (await openTransparency(db).knowledgeGraph()).nodes.find(node => node.title === '加法重判验收')?.mastery;
+    expect((await cards()).questionCards[0]?.historicalGrade).toBeUndefined();
+    const item = { draftId, title: '加法', stem: '计算 1+1', conceptTags: ['加法重判验收'], confirmedAnswer: '2' };
+    const accepted = await post(material.id, { requestId: 'paper-reference', mode: 'bank', expectedMaterialRev: 2,
+      confirmedByLearner: true, purpose: 'teaching', linkConcepts: true, items: [item] });
+    expect(accepted.response.status).toBe(201);
+    expect((await cards()).questionCards[0]).toMatchObject({ historicalGrade: { verdict: 'incorrect', basis: 'confirmed-reference' } });
+    expect(await waiting()).toMatchObject({ open: { id: material.id, rev: 2 } });
+    expect(await graph()).toMatchObject({ status: 'unknown', independentCount: 0, recentPaperReview: { incorrect: 1, correct: 0, independence: 'unknown' } });
+    const original = (await cards()).questionCards[0]!.redPenMark;
+    const correction = { requestId: 'paper-regrade', draftId, expectedRev: 2, text: '2' };
+    const fixed = await post(material.id, correction, 'correction');
+    expect(fixed.response.status).toBe(200);
+    expect((await cards()).questionCards[0]).toMatchObject({ studentAnswer: { text: '2', learnerCorrected: true },
+      redPenMark: original, historicalGrade: { verdict: 'correct' } });
+    expect(await waiting()).toBeUndefined();
+    expect(await graph()).toMatchObject({ status: 'unknown', independentCount: 0, recentPaperReview: {
+      incorrect: 0, correct: 1, basisRefs: [{ id: intakeIdFor(factId(material.id)), rev: 3 }] } });
+    expect((await post(material.id, correction, 'correction')).response.status).toBe(200);
+    const grades = await db.query<{ lifecycle: string }>(
+      "SELECT lifecycle FROM derivations WHERE slot_key=$1 AND slot_type='activity.capturedPaperGrade' ORDER BY effective_tick",
+      [intakeIdFor(factId(material.id))]);
+    expect(grades.rows.map(row => row.lifecycle)).toEqual(['stale', 'effective']);
+    const changeReference = { requestId: 'paper-ref-change', mode: 'bank', expectedMaterialRev: 3,
+      confirmedByLearner: true, purpose: 'teaching', items: [{ ...item, confirmedAnswer: '3', expectedReferenceRev: 1 }] };
+    expect((await post(material.id, changeReference)).response.status).toBe(201);
+    expect((await cards()).questionCards[0]).toMatchObject({ historicalGrade: { verdict: 'incorrect' }, referenceRev: 2 });
+    expect(await waiting()).toMatchObject({ open: { id: material.id, rev: 3 } });
+    expect((await post(material.id, { ...changeReference, requestId: 'paper-ref-old', items: [{ ...item, expectedReferenceRev: 1 }] })).response.status).toBe(409);
+    const removed = await post(material.id, { requestId: 'paper-regrade-erase', expectedRev: 3,
+      confirmation: 'permanently-delete-original' }, 'erasure');
+    expect(removed.response.status).toBe(200);
+    expect(await waiting()).toBeUndefined();
+    expect((await graph())?.recentPaperReview).toBeUndefined();
+    const reference = await db.query("SELECT r.data FROM fact_revs r JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id) WHERE f.type='content.intakeAnswerReference' AND r.data->>'materialId'=$1", [material.id]);
+    expect(reference.rows).toEqual([]);
+    const remaining = await db.query("SELECT value FROM derivations WHERE slot_key=$1 AND slot_type='activity.capturedPaperGrade' AND value IS NOT NULL", [intakeIdFor(factId(material.id))]);
+    expect(remaining.rows).toEqual([]);
+    const commands = await db.query("SELECT id FROM commands WHERE type='content.confirmIntakeQuestions' AND input#>>'{input,materialId}'=$1", [material.id]);
+    expect(commands.rows).toEqual([]);
+  });
+
+  it('waits for a current verification slot before reusing the frozen rubric', async () => {
+    const material = await finish('verified-paper', completeVisionExtraction(ocr(false)));
+    const draftId = material.receipt.questionCards![0]!.draftId;
+    const questionId = await intakeQuestionId(factId(material.id), draftId);
+    const rev = 1 as Revision, accessEpoch = '0' as Tick, recheck = 0;
+    const handle = createCommandHandler(db, { modules: [await loadStudioTestModule('content')], hooks: createPropagationHooks([]) });
+    await handle({ learner: studioLearner, actor: 'learner', purpose: 'storage', type: 'content.saveQuestion',
+      id: commandId(stableId('paper-verification-fixture', questionId)), input: { id: questionId, purpose: 'teaching',
+        asset: { ...numericQuestion('加法', '计算 1+1', 'sum', 2, []),
+          basis: [{ id: material.id, rev: 2, epoch: accessEpoch, type: materialType }] } } });
+    const card = async () => (await intake.questionCards(material.id)).questionCards[0]!;
+    expect((await card()).historicalGrade).toBeUndefined();
+    const key = questionVerificationKey({ id: questionId, rev, recheck });
+    const basis = { id: questionId, rev, accessEpoch, recheck, methodVersion: questionVerificationMethodVersion };
+    const checks = verificationSteps.map(({ stepKey }, index) => ({
+      invocationId: stepKey, execution: localVerificationExecution(String(index + 1)),
+      result: { answerKey: '2', conditionKey: 'single-sum', reasoning: '1+1=2', eligible: true },
+    }));
+    const value = { kind: 'value', value: evaluateQuestionVerification(basis, checks) };
+    await db.tx({ learner: studioLearner }, async tx => {
+      const { rows: [clock] } = await tx.query<{tick: string}>('SELECT clock::text AS tick FROM learners WHERE id=$1', [studioLearner]);
+      const tick = clock!.tick;
+      const manifest = { version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
+        inputs: [{ kind: 'fact', mode: 'following', id: questionId, rev, accessEpoch }] };
+      await tx.query(`INSERT INTO derivations(learner_id,id,slot_type,slot_key,deriver,scope_keys,value,lifecycle,freshness,gather_tick,effective_tick,manifest)
+        VALUES ($1,$2,$3,$4,'content/question-verification','{}',$5,'effective','current',$6,$6,$7)`,
+      [studioLearner, questionId, questionVerificationType, key, JSON.stringify(value), tick, JSON.stringify(manifest)]);
+      await tx.query('INSERT INTO slot_state(learner_id,slot_type,slot_key,current_id,scope_keys) VALUES ($1,$2,$3,$4,\'{}\')',
+        [studioLearner, questionVerificationType, key, questionId]);
+    });
+    expect((await card()).historicalGrade).toEqual({ verdict: 'incorrect', basis: 'verified-question' });
+    const edit = await post(material.id, { requestId: 'paper-frozen-rubric', draftId, expectedRev: 2, text: '2' }, 'correction');
+    expect(edit.response.status).toBe(200);
+    expect((await card()).historicalGrade).toEqual({ verdict: 'correct', basis: 'verified-question' });
+    await db.query('UPDATE slot_state SET current_id=NULL WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3',
+      [studioLearner, questionVerificationType, key]);
+    expect((await card()).historicalGrade).toBeUndefined();
   });
 
   it('links confirmed concepts and feeds graph quick papers', async () => {

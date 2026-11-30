@@ -168,7 +168,9 @@ export async function eraseOriginal(db: Db, scope: LearnerScope, request: Erasur
       await erasePayloads(tx, ids, tick, commandTypes, sessionErasure);
       await tx.query(`UPDATE work SET state='cancelled',generation=generation+1,execution_ref=NULL,gather=NULL,gather_manifest=NULL
         WHERE learner_id=$1 AND slot_key=ANY($2) AND family='derivation'`, [tx.learner,ids]);
-      await tx.query("UPDATE slot_state SET pending='none',last_error=NULL,changed_tick=$3 WHERE learner_id=$1 AND slot_key=ANY($2)",
+      await tx.query(`UPDATE derivations SET value=NULL,error=NULL,lifecycle='stale',invalidated_tick=COALESCE(invalidated_tick,$3)
+        WHERE learner_id=$1 AND slot_key=ANY($2)`, [tx.learner,ids,tick]);
+      await tx.query("UPDATE slot_state SET current_id=NULL,pending='none',last_error=NULL,changed_tick=$3 WHERE learner_id=$1 AND slot_key=ANY($2)",
         [tx.learner,ids,tick]);
       return {generation:tick, object_removed:false};
     });

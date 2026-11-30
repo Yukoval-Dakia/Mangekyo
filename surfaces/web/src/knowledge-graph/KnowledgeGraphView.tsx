@@ -694,7 +694,8 @@ function DetailPanel({
 }) {
   const relations = useMemo(() => relatedEdges(node.id, nodes, edges, pending), [node.id, nodes, edges, pending]);
   const [basisOpen, setBasisOpen] = useState(false);
-  const basisRefs = node.mastery.basisRefs;
+  const paperReview = node.mastery.recentPaperReview;
+  const basisRefs = paperReview ? [...node.mastery.basisRefs, ...paperReview.basisRefs] : node.mastery.basisRefs;
   const [lesson, setLesson] = useState<{state: 'idle'} | {state: 'starting'} | {state: 'no-route'} | {state: 'error'; message: string}>({state: 'idle'});
   const [paper, setPaper] = useState<{state: 'idle'} | {state: 'drawing'} | {state: 'empty'; message?: string | undefined} | {state: 'error'; message: string}>({state: 'idle'});
   const [textbook, setTextbook] = useState<{state: 'idle'} | {state: 'generating'; mode: 'full' | 'cheatsheet'}>({state: 'idle'});
@@ -849,6 +850,7 @@ function DetailPanel({
       </div>
 
       <dl className="kg-detail-stats">
+        {paperReview && <div><dt>历史纸卷核验</dt><dd>{paperReview.correct} 对 · {paperReview.incorrect} 错 · 独立性未知</dd></div>}
         {node.counts.questions > 0 ? <div><dt>关联题</dt><dd>{node.counts.questions}</dd></div> : null}
         {node.counts.textbooks > 0 ? <div><dt>教材块</dt><dd>{node.counts.textbooks}</dd></div> : null}
         {node.counts.notes > 0 ? <div><dt>笔记</dt><dd>{node.counts.notes}</dd></div> : null}
