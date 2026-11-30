@@ -80,12 +80,11 @@ export async function registerWorkWait(
   const decision = await checkTargets(tx, targets);
   if (decision === 'waiting') {
     await clearWaits(tx, ref.workId);
-    await tx.query(
-      `INSERT INTO work_waits (learner_id, work_id, slot_type, slot_key, observed_change_tick)
-       SELECT DISTINCT $1::text, $2::text, type, key, tick
-       FROM unnest($3::text[], $4::text[], $5::bigint[]) AS observed(type, key, tick)`,
-      [tx.learner, ref.workId, targets.map(w => w.slotType), targets.map(w => w.slotKey), targets.map(w => w.changedTick)],
-    );
+    const unique = new Map(targets.map(target => [JSON.stringify([target.slotType, target.slotKey, target.changedTick]), target]));
+    await tx.insert('work_waits', [...unique.values()].map(target => ({
+      learner_id: tx.learner, work_id: ref.workId, slot_type: target.slotType,
+      slot_key: target.slotKey, observed_change_tick: target.changedTick,
+    })));
     await setWaitState(tx, ref, work, 'waiting');
     return { kind: 'waiting' };
   }

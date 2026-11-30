@@ -1,3 +1,4 @@
+import { insertMigratedRows } from '../db/insert.ts';
 import { installLegacyTodoView, installWorkIdAllocator } from './legacy-todo-view.ts';
 import type { DbQuery } from '../db/types.ts';
 
@@ -44,17 +45,28 @@ export async function migrateTodoWork(tx: DbQuery) {
     state=CASE t.state WHEN 'pending' THEN 'pending' WHEN 'completed' THEN 'satisfied'
       WHEN 'cancelled' THEN 'cancelled' WHEN 'failed' THEN 'blocked' ELSE w.state END
     FROM working_todos t WHERE w.learner_id=t.learner_id AND w.slot_type='working.todo' AND w.slot_key=t.todo_id`);
-  await tx.query(`INSERT INTO slot_state (learner_id,slot_type,slot_key,scope_keys,changed_tick)
-    SELECT learner_id,'working.todo',todo_id,'{}',registered_tick FROM working_todos ON CONFLICT DO NOTHING`);
-  await tx.query(`INSERT INTO work (learner_id,id,slot_type,slot_key,deriver,state,family,spec,revision,
-    chain_id,hop_count,registered_tick,requested_tick,result_id)
-    SELECT learner_id,CASE WHEN EXISTS (SELECT 1 FROM work w WHERE w.learner_id=t.learner_id AND w.id=t.todo_id)
-      THEN kernel_work_ulid() ELSE todo_id END,'working.todo',todo_id,spec->>'workerProfile',
-      CASE state WHEN 'pending' THEN 'pending' WHEN 'completed' THEN 'satisfied'
-        WHEN 'cancelled' THEN 'cancelled' WHEN 'failed' THEN 'blocked' END,
-      'todo',spec,revision,chain_id,hop_count,registered_tick,registered_tick,result_id
-    FROM working_todos t WHERE NOT EXISTS (SELECT 1 FROM work w WHERE
-      w.learner_id=t.learner_id AND w.slot_type='working.todo' AND w.slot_key=t.todo_id)`);
+  const { rows: slots } = await tx.query<{ learner_id: string; slot_key: string; changed_tick: string }>(
+    'SELECT learner_id, todo_id AS slot_key, registered_tick::text AS changed_tick FROM working_todos',
+  );
+  await insertMigratedRows(tx, 'slot_state', slots.map(slot => ({ ...slot, slot_type: 'working.todo', scope_keys: '{}' })),
+    { ignoreConflict: true });
+
+  const { rows: missingWork } = await tx.query<{
+    learner_id: string; id: string; slot_key: string; deriver: string; state: string;
+    spec: string; revision: number; chain_id: string; hop_count: number; registered_tick: string; result_id: string | null;
+  }>(
+    `SELECT learner_id,CASE WHEN EXISTS (SELECT 1 FROM work w WHERE w.learner_id=t.learner_id AND w.id=t.todo_id)
+       THEN kernel_work_ulid() ELSE todo_id END AS id,
+       todo_id AS slot_key,spec->>'workerProfile' AS deriver,
+       CASE state WHEN 'pending' THEN 'pending' WHEN 'completed' THEN 'satisfied'
+         WHEN 'cancelled' THEN 'cancelled' WHEN 'failed' THEN 'blocked' END AS state,
+       spec::text,revision,chain_id,hop_count,registered_tick::text,result_id
+     FROM working_todos t WHERE NOT EXISTS (SELECT 1 FROM work w WHERE
+       w.learner_id=t.learner_id AND w.slot_type='working.todo' AND w.slot_key=t.todo_id)`,
+  );
+  await insertMigratedRows(tx, 'work', missingWork.map(work => ({
+    ...work, slot_type: 'working.todo', family: 'todo', requested_tick: work.registered_tick,
+  })));
   await tx.query(`UPDATE slot_state s SET pending='none' FROM work w WHERE w.family='todo'
     AND w.state NOT IN ('ready','waiting') AND (s.learner_id,s.slot_type,s.slot_key)=(w.learner_id,w.slot_type,w.slot_key)`);
   await tx.query(`ALTER TABLE work ADD CHECK (family <> 'todo' OR

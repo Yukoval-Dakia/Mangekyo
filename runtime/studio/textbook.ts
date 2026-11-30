@@ -86,7 +86,6 @@ export function openTextbook(
     runCmdInTx: (learner, tx, req) => hostFor(learner).commandHandler([contentModule], hooks, tx)(req),
     lockedTx: (learner, run) => hostFor(learner).lockedTx(run),
     snapshot: (learner, run) => hostFor(learner).snapshot(run),
-    db,
     ...(pulse ? { readMasteryPulse: (tx, check, view) => textbookMasteryPulse(tx, check, view, pulse) } : {}),
     readMinefield: (tx, check, view, mp) => readTextbookMinefield(tx, check, view, mp as never),
     parsePulseClaim: parseTextbookPulseClaim,

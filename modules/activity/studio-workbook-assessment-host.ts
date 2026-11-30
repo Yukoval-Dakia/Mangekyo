@@ -1,7 +1,8 @@
 import {
-  createCommandReadContext, factId, FactNotFoundError, FactReadDeniedError, learnerId,
+  createCommandReadContext, factId, FactNotFoundError, FactReadDeniedError,
   parseManifest, revalidateManifest,
-  type DbTransaction, type FactId, type FactSnapshot, type Json, type ReadContext, type ReadTransaction,
+  type DbTransaction, type DerivationId, type FactId, type FactSnapshot, type GatherContext, type GatherInput, type Json,
+  type LearnerId, type Manifest, type ReadContext, type ReadTransaction,
   type Revision, type Tick,
 } from '@mangekyo/kernel';
 import {
@@ -54,20 +55,6 @@ export type StudioWorkbookAssessmentDeps = FactReadChecks & {
   readonly fail: (status: number, message: string) => never;
   readonly revisionsOnlyChangeGrants: (tx: ReadTransaction, id: FactSnapshot['ref']['id'], fromRev: number, toRev: number) => Promise<boolean>;
   readonly createAuthorizedFactReader: (tx: ReadTransaction, purpose: string, maySend?: (fact: FactSnapshot) => boolean) => Pick<ReadContext, 'fact'>;
-  readonly gatherSnapshot: (db: any, scope: { learner: unknown; purpose: string }, gather: (ctx: { read: Pick<ReadContext, 'fact'> }) => Promise<unknown>) => Promise<unknown>;
-  readonly sealCandidate: (db: any, ref: unknown, policy: unknown, snapshot: unknown) => Promise<any>;
-  readonly submitCandidate: (db: any, ref: unknown, policy: unknown, id: unknown, outcome: unknown, propagation: unknown) => Promise<unknown>;
-  readonly revalidateManifestTx: typeof revalidateManifest; readonly readWork: (db: any, ref: unknown) => Promise<any>;
-  readonly queryScopeKeys: (db: any, learner: unknown, slotKey: string) => Promise<{ scope_keys: AssessmentScope } | undefined>;
-  readonly readReadyWork: (tx: ReadTransaction, ref: unknown) => Promise<unknown>;
-  readonly runEffect: (db: any, desc: unknown, invoke: (providerEffectId: string) => Promise<any>, authorize?: (tx: ReadTransaction) => Promise<void>, manifest?: unknown) => Promise<any>;
-  readonly failWork: (db: any, ref: unknown, write?: (tx: DbTransaction) => Promise<void>) => Promise<unknown>;
-  readonly lockLearner: (tx: DbTransaction, learner: unknown) => Promise<unknown>;
-  readonly learnerTx: <T>(db: any, learner: unknown, run: (tx: DbTransaction) => Promise<T>) => Promise<T>;
-  readonly learnerSnapshot: <T>(db: any, learner: unknown, run: (tx: ReadTransaction) => Promise<T>) => Promise<T>;
-  readonly markBlocked: (db: any, learner: unknown, slotKey: string, reason: string) => Promise<void>;
-  readonly dbSnapshot: (db: any, scope: any, run: (tx: ReadTransaction) => Promise<unknown>) => Promise<unknown>;
-  readonly dbTx: (db: any, scope: any, run: (tx: DbTransaction) => Promise<unknown>) => Promise<unknown>;
   readonly readFormalAssessment: (tx: ReadTransaction, slotType: string, releaseRef: AssessmentRevisionRef,
     submissionRef: AssessmentRevisionRef, purpose: string, epochs?: { releaseEpoch?: string; submissionEpoch?: string }) => Promise<any>;
   readonly registerFormalAssessment: (tx: DbTransaction, tick: Tick, policy: unknown, paper: FactSnapshot, fact: FactSnapshot) => Promise<unknown>;
@@ -98,46 +85,50 @@ async function authorizeBankBasis(deps: StudioWorkbookAssessmentDeps, tx: ReadTr
   if (paper.type !== workbookPaperType) throw new AssessmentInputUnavailable();
   await readFrozenWorkbookBank(read, workbookPaper(paper.value));
 }
-function withBankBasis(deps: StudioWorkbookAssessmentDeps, db: any, release: AssessmentRevisionRef): any {
-  return { ...db,
-    snapshot: (scope: any, run: any) => deps.dbSnapshot(db, scope, async (tx: ReadTransaction) => {
-      await authorizeBankBasis(deps, tx, release);
-      return run(tx);
-    }),
-    tx: (scope: any, run: any) => deps.dbTx(db, scope, async (tx: DbTransaction) => {
-      await deps.lockLearner(tx, (tx as { learner: unknown }).learner);
-      await authorizeBankBasis(deps, tx, release);
-      return run(tx);
-    }),
+type WorkbookAssessmentExecution = {
+  readonly learner: LearnerId;
+  readonly readWork: () => Promise<{ slotType: string; slotKey: string; deriver: string } | null | undefined>;
+  readonly ready: (tx: ReadTransaction) => Promise<unknown>;
+  readonly readScope: (slotKey: string) => Promise<AssessmentScope | undefined>;
+  readonly snapshot: <T>(read: (tx: ReadTransaction) => Promise<T>) => Promise<T>;
+  readonly lockedTx: <T>(run: (tx: DbTransaction) => Promise<T>) => Promise<T>;
+  readonly runEffect: (
+    request: { ownerKind: 'derivation'; ownerId: string; stepKey: string; label: string; input: Json },
+    invoke: (providerEffectId: string) => Promise<Json>, authorize: (tx: ReadTransaction) => Promise<void>, manifest?: Manifest,
+  ) => Promise<Parameters<typeof workbookEvaluation>[4]>;
+  readonly fail: (slotKey: string, reason: string) => Promise<unknown>;
+  readonly candidate: (authorize?: (tx: ReadTransaction) => Promise<void>) => {
+    snapshot: <T>(read: (tx: ReadTransaction) => Promise<T>) => Promise<T>;
+    gatherAndSeal: (method: typeof policy, gather: (ctx: GatherContext) => Promise<GatherInput<Json>>) => Promise<
+      { kind: 'obsolete' | 'retry' } | { kind: 'sealed'; id: DerivationId; plan: GatherInput<Json>; manifest: Manifest }
+    >;
+    submit: (method: typeof policy, id: DerivationId, value: unknown) => Promise<unknown>;
   };
-}
-export async function executeWorkbookAssessment(deps: StudioWorkbookAssessmentDeps, db: any,
-  host: WorkbookAssessmentHost, propagation: unknown, maxOutputTokens: number, effectLabel: string,
-  ref: unknown, terminalFailure = false) {
-  const learner = learnerId((ref as { learner: string }).learner);
-  const work = await deps.readWork(db, ref);
+};
+
+export async function executeWorkbookAssessment(deps: StudioWorkbookAssessmentDeps, execution: WorkbookAssessmentExecution,
+  host: WorkbookAssessmentHost, maxOutputTokens: number, effectLabel: string, terminalFailure = false) {
+  const { learner } = execution;
+  const work = await execution.readWork();
   if (work?.slotType !== workbookAssessmentSlot) return;
   const activePolicy = work.deriver === bankPolicy.deriver ? bankPolicy : policy;
   if (work.deriver !== activePolicy.deriver) return;
-  const row = await deps.queryScopeKeys(db, learner, work.slotKey);
-  if (!row) throw new Error('Assessment work is missing its frozen scope');
-  const scope = row.scope_keys;
-  const assessmentDb = activePolicy === bankPolicy ? withBankBasis(deps, db, scope.releaseRef) : db;
+  const scope = await execution.readScope(work.slotKey);
+  if (!scope) throw new Error('Assessment work is missing its frozen scope');
+  const candidate = execution.candidate(activePolicy === bankPolicy ? tx => authorizeBankBasis(deps, tx, scope.releaseRef) : undefined);
   try {
-    const snapshot = await deps.gatherSnapshot(assessmentDb, { learner, purpose: activePolicy.purpose }, async ({ read }) => {
-      return gatherWorkbookAssessment(read, scope, error => workbookAssessmentReadFailure(deps, error));
-    });
-    const sealed = await deps.sealCandidate(assessmentDb, ref, activePolicy, snapshot);
+    const sealed = await candidate.gatherAndSeal(activePolicy, ({ read }) =>
+      gatherWorkbookAssessment(read, scope, error => workbookAssessmentReadFailure(deps, error)));
     if (sealed.kind !== 'sealed') return;
     if (terminalFailure) {
-      await deps.submitCandidate(assessmentDb, ref, activePolicy, sealed.id,
-        { kind: 'failed', reason: deps.assessmentExecutionFailed }, propagation);
+      await candidate.submit(activePolicy, sealed.id,
+        { kind: 'failed', reason: deps.assessmentExecutionFailed });
       return;
     }
     const { release, submission, questions, questionAttachments, consent, independent } =
       sealed.plan.data as FrozenWorkbookAssessmentInputs;
     const authorize = async (tx: ReadTransaction) => {
-      if (!(await deps.readReadyWork(tx, ref)) || (await deps.revalidateManifestTx(tx, sealed.manifest)).kind !== 'valid')
+      if (!(await execution.ready(tx)) || (await revalidateManifest(tx, sealed.manifest)).kind !== 'valid')
         throw new AssessmentInputUnavailable();
     };
     const evaluated: WorkbookEvaluation[] = [];
@@ -147,7 +138,7 @@ export async function executeWorkbookAssessment(deps: StudioWorkbookAssessmentDe
         if (activePolicy === bankPolicy) {
           let outcome;
           if (isSandboxBankCriterion(criterion)) {
-            await deps.learnerSnapshot(assessmentDb, learner, authorize);
+            await candidate.snapshot(authorize);
             outcome = await evaluateCodeSandboxCriterion(item, criterion, submission, host.runCodeSandbox);
           } else {
             outcome = evaluateBankCriterion(item, criterion, submission);
@@ -173,31 +164,30 @@ export async function executeWorkbookAssessment(deps: StudioWorkbookAssessmentDe
         const stepKey = JSON.stringify([itemId, criterion.criterionId]);
         const input = { prompt, rubric, ...key, answer: answer?.kind === 'text' ? answer.value : '',
           ...(attachments?.length ? { attachments } : {}), maximum: criterion.maximum, maxOutputTokens };
-        const effect = await deps.runEffect(db, {
-          learner, ownerKind: 'derivation', ownerId: sealed.id, stepKey, label: effectLabel,
+        const effect = await execution.runEffect({
+          ownerKind: 'derivation', ownerId: sealed.id, stepKey, label: effectLabel,
           input: { ...input, evaluator: criterion.evaluator, routeId },
         }, async providerEffectId => {
-          const allow = await deps.learnerTx(db, learner, async tx => {
-            await deps.lockLearner(tx, learner);
+          const allow = await execution.lockedTx(async tx => {
             await authorize(tx);
             return route.reserve(tx, {
-              learner, providerEffectId, maxOutputTokens, inputBytes: Buffer.byteLength(JSON.stringify(input)),
+              learner, providerEffectId, maxOutputTokens, inputBytes: new TextEncoder().encode(JSON.stringify(input)).byteLength,
             });
           });
           if (!allow) return { providerEffectId, result: null, denied: true };
-          await deps.learnerSnapshot(db, learner, authorize);
+          await execution.snapshot(authorize);
           const { itemId: _, ...scoringInput } = input;
           const result = boundedWorkbookReply(await route.score({ providerEffectId, ...scoringInput }));
           return { providerEffectId, result, denied: false };
-        }, authorize, independent ? { manifest: sealed.manifest, work: ref } : undefined);
+        }, authorize, independent ? sealed.manifest : undefined);
         evaluated.push(workbookEvaluation(key, criterion, input.answer, routeId, effect, Boolean(attachments?.length)));
       }
     }
     const value = workbookAssessmentValue(release, submission, evaluated);
-    await deps.submitCandidate(assessmentDb, ref, activePolicy, sealed.id, { kind: 'value', value }, propagation);
+    await candidate.submit(activePolicy, sealed.id, { kind: 'value', value });
   } catch (error) {
     if (!workbookAssessmentReadFailure(deps, error)) throw error;
-    await deps.failWork(db, ref, () => deps.markBlocked(db, learner, work.slotKey, deps.assessmentInputsBlocked));
+    await execution.fail(work.slotKey, deps.assessmentInputsBlocked);
   }
 }
 export async function afterWorkbookAssessmentFactsChanged(deps: StudioWorkbookAssessmentDeps,

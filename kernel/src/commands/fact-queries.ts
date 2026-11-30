@@ -1,5 +1,5 @@
 import type { CommandId, FactId, Revision, Tick } from '../declarations/ids.ts';
-import type { Db, DbTransaction, ReadTransaction, SqlValue } from '../db/types.ts';
+import type { DbTransaction, ReadTransaction, SqlValue } from '../db/types.ts';
 
 /**
  * Purpose- and learner-scoped reads over the kernel's own tables only
@@ -100,12 +100,11 @@ export type FactCommandBirthRow = {
 
 /** Inspect the committed command and revision metadata that produced a fact revision. */
 export async function readFactCommandBirth(
-  db: Pick<Db, 'query'> | ReadTransaction,
-  learner: string,
+  tx: ReadTransaction,
   id: FactId,
   q: FactCommandBirthQuery = {},
 ): Promise<FactCommandBirthRow | undefined> {
-  const { rows: [row] } = await db.query<FactCommandBirthRow>(
+  const { rows: [row] } = await tx.query<FactCommandBirthRow>(
     `SELECT r.rev, r.corrects_rev AS "priorRev", r.author, r.data,
        c.id AS "commandId", c.type AS "commandType", c.input AS "commandInput"
      FROM fact_revs r
@@ -116,7 +115,7 @@ export async function readFactCommandBirth(
        AND ($5::text IS NULL OR c.id=$5) AND ($6::text[] IS NULL OR c.type=ANY($6::text[]))
        AND ($7::text IS NULL OR r.author=$7)
      ORDER BY r.rev LIMIT 1`,
-    [learner, id, q.rev ?? null, q.factType ?? null, q.commandId ?? null, q.commandTypes ?? null, q.author ?? null],
+    [tx.learner, id, q.rev ?? null, q.factType ?? null, q.commandId ?? null, q.commandTypes ?? null, q.author ?? null],
   );
   if (row && typeof row.commandInput === 'string') return { ...row, commandInput: JSON.parse(row.commandInput) };
   return row;

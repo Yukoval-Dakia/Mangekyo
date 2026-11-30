@@ -6,6 +6,9 @@ import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
 import { createCommandReadContext } from '../../../kernel/src/commands/reads.ts';
 import { commandId } from '../../../kernel/src/declarations/ids.ts';
 import type { Db } from '../../../kernel/src/db/types.ts';
+import { parseManifest } from '../../../kernel/src/derivations/manifest.ts';
+import { prepareTurnStreamTable, publishTurnStreamProgress } from '../../../kernel/src/stream-kit.ts';
+import type { WorkRef } from '../../../kernel/src/work/index.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { intakeWriteTargets } from '../intake.ts';
 import { stableId, studioLearner } from '../identity.ts';
@@ -74,6 +77,21 @@ it.skipIf(!testDatabaseUrl)('enables workspace tools for authorized attachment t
     expect(firstTurn.attachment).toMatchObject({id: fullId, title: '材料', mode: 'ask'});
     expect(firstTurn.attachment!.text).toBe(text);
 
+    await prepareTurnStreamTable(db);
+    const { rows: [progressWork] } = await db.query<WorkRef>(
+      'SELECT learner_id AS learner, id AS "workId", generation::text FROM work WHERE learner_id=$1 AND slot_key=$2',
+      [studioLearner, first.id],
+    );
+    const progress = (message: string) => publishTurnStreamProgress(db, studioLearner, progressWork!, first.id, first.id,
+      { phase: 'replying', message }, async () => parseManifest({
+        version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: '0', inputs: [],
+      }));
+    await Promise.all([progress('开始回复'), progress('开始回复')]);
+    await progress('更新回复');
+    expect((await db.query(
+      'SELECT message, revision FROM studio_turn_stream WHERE learner_id=$1 AND turn_id=$2', [studioLearner, first.id],
+    )).rows).toEqual([{ message: '更新回复', revision: 2 }]);
+
     // Follow-up on an authorized attachment origin keeps learning tools enabled.
     const followParent = stableId('session-follow');
     const followOrigin = {sessionId: followParent, caseId: 'companion', parentId: null, answer: '首轮',
@@ -113,6 +131,10 @@ it.skipIf(!testDatabaseUrl)('enables workspace tools for authorized attachment t
     const follow = await studio.answer(followParent, followParent, '继续追问', 'req-follow', undefined, route);
     expect(await saved(db, follow.currentTurnId)).toMatchObject(
       {workspaceRevision: 'wrev-1', learningToolsVersion: 1, memoryVersion: 1, agentVersion: 2});
+    await expect(studio.answer(followParent, followParent, '继续追问', 'req-follow', undefined, route))
+      .resolves.toMatchObject({ currentTurnId: follow.currentTurnId });
+    await expect(studio.answer(followParent, followParent, '另一个问题', 'req-follow', undefined, route))
+      .rejects.toMatchObject({ status: 409 });
 
     // A legacy origin with attachment but no learningToolsVersion stays on the old lane.
     const legacyParent = stableId('session-legacy');

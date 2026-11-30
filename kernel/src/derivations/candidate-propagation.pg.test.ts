@@ -56,7 +56,8 @@ describe.skipIf(!testDatabaseUrl)('Candidate transactions in PostgreSQL', () => 
   beforeEach(async () => {
     hooks.onSlotChanged.mockClear();
     handle = createCommandHandler(db, { modules: [module], hooks: { onFactsChanged: async () => {} } });
-    await db.query("INSERT INTO slot_state(learner_id, slot_type, slot_key, scope_keys) VALUES ($1, $2, $3, '{}')", [learner, slotType, request.slotKey]);
+    await db.tx({ learner }, tx => tx.insert('slot_state',
+      { learner_id: learner, slot_type: slotType, slot_key: request.slotKey, scope_keys: '{}' }));
   });
 
   const register = () => db.tx({ learner }, tx => tx.withLearnerWrite(tick => requestWork(tx, tick, request)));
@@ -210,8 +211,8 @@ describe.skipIf(!testDatabaseUrl)('Production propagation in PostgreSQL', () => 
   )).rows[0];
 
   const request = (ref: SlotRef) => db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
-    await tx.query(`INSERT INTO slot_state (learner_id, slot_type, slot_key, scope_keys, changed_tick)
-      VALUES ($1, $2, $3, '{}', $4) ON CONFLICT DO NOTHING`, [learner, ref.type, ref.key, tick]);
+    await tx.insert('slot_state', { learner_id: learner, slot_type: ref.type, slot_key: ref.key, scope_keys: '{}', changed_tick: tick },
+      { ignoreConflict: true });
     return requestWork(tx, tick, { slotType: ref.type, slotKey: ref.key, deriver: ref.type });
   }));
   const readSlot = (ref: SlotRef, mode: 'following' | 'asof' | 'pinned' = 'following') => async ({ read }: GatherContext) =>

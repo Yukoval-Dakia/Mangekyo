@@ -2,7 +2,6 @@ import {
   listRecentStudyConversations,
   listPriorTeachingWrites,
   listPinnedTeachingMetadata,
-  readFirstCommandFact,
   commandId,
   factId,
   isFactUnavailable,
@@ -13,7 +12,6 @@ import {
   stableId,
   type CommandHandler,
   type CommandId,
-  type Db,
   type FactId,
   type FactSnapshot,
   type Json,
@@ -298,8 +296,7 @@ export function createSessionReadEngine<
 }
 
 export type TurnSubmissionPorts<CaseIdT extends string, SessionViewT, SettingsT extends { model: string; reasoningEffort?: string; activeProviderId: string; protocol: string; baseUrl: string; allowSearch: boolean }> = {
-  readonly db: Db;
-  readonly learner: LearnerId;
+  readonly readSubmittedTurn: (id: CommandId) => Promise<{ data: unknown } | undefined>;
   readonly purpose: string;
   readonly ulidExact: RegExp;
   readonly enableJit: boolean;
@@ -441,7 +438,7 @@ export function createTurnSubmissionEngine<
 
   async function replay(request: TurnRequest) {
     const { req, session, requestedRoute } = request;
-    const { rows: [row] } = await readFirstCommandFact(ports.db, ports.learner, ports.requestCommand(req));
+    const row = await ports.readSubmittedTurn(ports.requestCommand(req));
     if (!row) return null;
     const existing = studyTurn(row.data);
     if (existing.accountConfirmation && requestedAccount(requestedRoute) !== existing.accountRevision) {

@@ -69,7 +69,7 @@ export function openWorkspaceAccess(
   }), undefined, { crossModuleWrites: { [setWorkspaceTeachingCommand]: { set_purpose: [materialType, intakeFactType, goalType, organizerTaskType] } } });
 
   return createWorkspaceAccessHost<CheckNotionRead, StoredRoute, Awaited<ReturnType<typeof loadSettings>>>({
-    db, learner: studioLearner, ulidExact, providerIdentifier, syntheticStudyRecords,
+    ulidExact, providerIdentifier, syntheticStudyRecords,
     categories: categories.map(({ id, label }) => ({ id, label })),
     allowedTypes, materialType, studyRecordType, workbookPresentationType, workspaceEntryType, setWorkspaceTeachingCommand,
     makeError: (s, m) => new RequestError(s, m),

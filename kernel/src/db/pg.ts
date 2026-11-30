@@ -86,7 +86,7 @@ export function createPgDb(
             const result = await client.query(sql, [...params]);
             return { rows: result.rows as Row[], rowCount: result.rowCount ?? result.rows.length };
           },
-          insert: (table, values) => scopedInsert(tx, table, values),
+          insert: (table, values, options) => scopedInsert(tx, table, values, options),
           async withLearnerWrite<Result>(write: (tick: Tick) => Promise<Result>) {
             await lockLearner(tx, scope.learner);
             const tick = await nextTick(tx, scope.learner);

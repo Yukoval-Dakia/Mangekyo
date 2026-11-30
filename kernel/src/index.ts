@@ -96,7 +96,6 @@ export {
   listTurnArtifactIds,
   readClassroomCarePause,
   readCurrentTeachingFeedback,
-  readFirstCommandFact,
   readPaperReturnAssignment,
 } from './commands/studio-activity-reads.ts';
 export {

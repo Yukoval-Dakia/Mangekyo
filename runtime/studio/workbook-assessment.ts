@@ -1,12 +1,11 @@
 import { createHash } from 'node:crypto';
 import { revisionsOnlyChangeGrants } from '../../kernel/src/commands/fact-collection.ts';
-import { sealCandidate, submitCandidate } from '../../kernel/src/derivations/candidate.ts';
-import { gatherSnapshot } from '../../kernel/src/derivations/gather.ts';
+import { bindAssessmentExecution } from '../../kernel/src/derivations/studio-assessment-execution.ts';
 import {
-  createAuthorizedFactReader, createPropagationHooks, isFactNotFound, isFactReadDenied, lockLearner, markSlotFailed,
-  readSlotStatus, revalidateManifest, type CommandHooks, type Db, type FactId, type FactSnapshot, type ReadTransaction, type Tick,
+  createAuthorizedFactReader, createPropagationHooks, isFactNotFound, isFactReadDenied,
+  type CommandHooks, type Db, type FactId, type FactSnapshot, type ReadTransaction, type Tick,
 } from '../../kernel/src/index.ts';
-import { failWork, readReadyWork, readWork, runEffect, type WorkRef } from '../../kernel/src/work/index.ts';
+import type { WorkRef } from '../../kernel/src/work/index.ts';
 import type { AssessmentRelease, AssessmentRevisionRef } from '../../modules/activity/assessment-values.ts';
 import { storagePurpose } from '../../modules/activity/library-values.ts';
 import {
@@ -38,19 +37,6 @@ const deps: StudioWorkbookAssessmentDeps = {
   fail: (status, message) => { throw new RequestError(status, message); }, isFactNotFound, isFactReadDenied,
   revisionsOnlyChangeGrants: revisionsOnlyChangeGrants as StudioWorkbookAssessmentDeps['revisionsOnlyChangeGrants'],
   createAuthorizedFactReader: createAuthorizedFactReader as StudioWorkbookAssessmentDeps['createAuthorizedFactReader'],
-  gatherSnapshot: gatherSnapshot as StudioWorkbookAssessmentDeps['gatherSnapshot'],
-  sealCandidate: sealCandidate as StudioWorkbookAssessmentDeps['sealCandidate'], submitCandidate: submitCandidate as StudioWorkbookAssessmentDeps['submitCandidate'],
-  revalidateManifestTx: revalidateManifest, readWork: readWork as StudioWorkbookAssessmentDeps['readWork'],
-  readReadyWork: readReadyWork as StudioWorkbookAssessmentDeps['readReadyWork'], runEffect: runEffect as StudioWorkbookAssessmentDeps['runEffect'],
-  failWork: failWork as StudioWorkbookAssessmentDeps['failWork'], lockLearner: lockLearner as StudioWorkbookAssessmentDeps['lockLearner'],
-  queryScopeKeys: (db, learner, slotKey) => (db as Db).snapshot({ learner: learner as never },
-    tx => readSlotStatus<AssessmentScope>(tx, workbookAssessmentSlot, slotKey)).then(r => r && { scope_keys: r.scopeKeys }),
-  learnerTx: (db, learner, run) => (db as Db).tx({ learner: learner as never }, run),
-  learnerSnapshot: (db, learner, run) => (db as Db).snapshot({ learner: learner as never }, run),
-  markBlocked: async (db, learner, slotKey, reason) => {
-    await (db as Db).tx({ learner: learner as never }, tx => markSlotFailed(tx, workbookAssessmentSlot, slotKey, { status: 'blocked', reason }));
-  },
-  dbSnapshot: (db, scope, run) => (db as Db).snapshot(scope, run as never), dbTx: (db, scope, run) => (db as Db).tx(scope, run as never),
   readFormalAssessment: readFormalAssessment as StudioWorkbookAssessmentDeps['readFormalAssessment'],
   registerFormalAssessment: registerFormalAssessment as StudioWorkbookAssessmentDeps['registerFormalAssessment'],
   assessmentExecutionFailed, assessmentInputsBlocked, assessmentScopeType: 'assessment',
@@ -61,7 +47,8 @@ export function prepareWorkbookRelease(value: unknown, paperId: FactId, draft: W
 }
 export function openWorkbookAssessment(db: Db, host: WorkbookAssessmentHost = {}) {
   const afterFactsChanged: CommandHooks['onFactsChanged'] = (tx, tick, changes) => afterWorkbookAssessmentFactsChanged(deps, host, tx, tick, changes as never);
-  const execute = (ref: WorkRef, terminalFailure = false) => executeWorkbookAssessment(deps, db, host, propagation, maxOutputTokens, effectLabel, ref, terminalFailure);
+  const execute = (ref: WorkRef, terminalFailure = false) => executeWorkbookAssessment(deps,
+    bindAssessmentExecution<AssessmentScope>(db, ref, propagation, slot), host, maxOutputTokens, effectLabel, terminalFailure);
   return { afterFactsChanged, execute };
 }
 export function readSavedWorkbookAssessment(tx: ReadTransaction, releaseRef: AssessmentRevisionRef, submission: FactSnapshot, paper: FactSnapshot,

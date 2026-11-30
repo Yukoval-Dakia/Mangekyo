@@ -54,7 +54,7 @@ export function openRelationReview(db: Db, contentModule: LoadedModule, afterFac
   const host = studioHost(db);
   const handle = host.commandHandler([contentModule], createStudioCommandHooks(afterFactsChanged ? { afterFactsChanged } : {}));
   return relationHost.openRelationReviewHost({
-    db, learner: studioLearner, snapshot: run => host.snapshot(run),
+    snapshot: run => host.snapshot(run),
     decideProposal: (req, validate) => handle.decideProposal({ ...host.scope, ...req }, validate as never),
     runCommand: req => host.runCommand(handle, req as never),
   });

@@ -1,3 +1,4 @@
+import { updateOrInsert } from './db/insert.ts';
 import type { ServerResponse } from 'node:http';
 import type { Client } from 'pg';
 import { listenForNotifications } from './db/notifications.ts';
@@ -94,13 +95,14 @@ export async function publishTurnStreamProgress(
   await createLearnerHost(db, learner).lockedTx(async tx => {
     if ((await readReadyWork(tx, ref))?.slotKey !== turnId) return;
     const manifest = await validate(tx);
-    const written = await tx.query(
-      `INSERT INTO studio_turn_stream (learner_id, turn_id, phase, message, manifest) VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (learner_id, turn_id) DO UPDATE SET
-         phase=EXCLUDED.phase, message=EXCLUDED.message, manifest=EXCLUDED.manifest, revision=studio_turn_stream.revision+1
-       WHERE (studio_turn_stream.phase, studio_turn_stream.message) IS DISTINCT FROM (EXCLUDED.phase, EXCLUDED.message)`,
-      [tx.learner, turnId, progress.phase, progress.phase === 'replying' ? (progress.message ?? '') : '', JSON.stringify(manifest)],
-    );
+    const message = progress.phase === 'replying' ? progress.message ?? '' : '';
+    const serialized = JSON.stringify(manifest);
+    const written = await updateOrInsert(tx, () => tx.query(
+      `UPDATE studio_turn_stream SET phase=$3, message=$4, manifest=$5, revision=revision+1
+       WHERE learner_id=$1 AND turn_id=$2 AND (phase, message) IS DISTINCT FROM ($3, $4)`,
+      [tx.learner, turnId, progress.phase, message, serialized],
+    ), 'studio_turn_stream', { learner_id: tx.learner, turn_id: turnId, phase: progress.phase, message, manifest: serialized },
+    ['learner_id', 'turn_id']);
     if (written.rowCount) await notifyTurnStreamSession(tx, sessionId);
   });
 }

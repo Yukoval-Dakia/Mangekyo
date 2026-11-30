@@ -1,10 +1,11 @@
+import { factWriter } from '../../kernel/test/fact-writer.ts';
 import { expect, it } from 'vitest';
 import type { BusWitness, CanonicalEvidenceSliceV1, EvidenceEventV1, LearnerId, Revision, Tick } from '@mangekyo/kernel';
 import { readable } from '../../kernel/src/commands/fact-collection.ts';
 import { snapshotFactReaders } from '../../kernel/src/commands/reads.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../kernel/test/learner-database.ts';
 import { createPythonDeriverHost } from '../../executors/python-deriver/host.ts';
-import { factWriter, id, learner, seed, use } from './test/facts.ts';
+import { id, learner, seed, use } from './test/facts.ts';
 import { projectGraphConceptMastery } from './graph-mastery.ts';
 import type { TextbookMasteryEvidenceAnchor, TextbookMasteryScope } from './textbook-mastery.ts';
 import type { CognitionOutput, PythonRetentionMethod } from './retention.ts';

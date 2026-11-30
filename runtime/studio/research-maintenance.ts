@@ -40,7 +40,7 @@ type Deps = {
   loadProvider?: () => Promise<ProviderSettings>; agent?: typeof proposeKnowledgeMaintenanceWithAgent;
   verifyQuestion?: typeof verifyAuthoredQuestionDraft; gardenMeta?: typeof gardenQuestionMetadataWithModel;
   compressEmergencyCard?: typeof compressChapterEmergencyCard; reinterpretAttempts?: typeof runRetroactiveReinterpretation;
-  retentionDays?: number; now?: () => Date; afterFactsChanged?: (() => Promise<void>) | undefined;
+  retentionDays?: number; now?: () => Date; afterFactsChanged?: import('../../kernel/src/commands/contracts.ts').CommandHooks['onFactsChanged'] | undefined;
 };
 
 async function backgroundGate(tx: ReadTransaction, fact: FactSnapshot): Promise<boolean> {

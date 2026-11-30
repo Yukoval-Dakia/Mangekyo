@@ -41,17 +41,14 @@ export type CompletedEffectRecord = {
 export async function recordCompletedEffect(tx: DbTransaction, tick: Tick, record: CompletedEffectRecord) {
   const input = canonicalizeJson(record.input);
   const result = canonicalizeJson(record.result);
-  await tx.query(
-    `INSERT INTO effects (learner_id, owner_kind, owner_id, step_key, label, input_digest, input,
-       provider_effect_id, state, result, started_tick, ended_tick,
-       budget_route, reserved_usd_micros, actual_usd_micros)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'done',$9,$10,$10,$11,$12,$13)
-      ON CONFLICT (learner_id, owner_kind, owner_id, step_key, label) DO NOTHING`,
-    [tx.learner, record.ownerKind, record.ownerId, record.stepKey, record.label,
-      createHash('sha256').update(canonicalJsonString(input)).digest('hex'), JSON.stringify(input),
-      record.providerEffectId ?? null, JSON.stringify(result), tick,
-      record.budgetRoute ?? null, record.reservedUsdMicros ?? null, record.actualUsdMicros ?? null],
-  );
+  await tx.insert('effects', {
+    learner_id: tx.learner, owner_kind: record.ownerKind, owner_id: record.ownerId,
+    step_key: record.stepKey, label: record.label,
+    input_digest: createHash('sha256').update(canonicalJsonString(input)).digest('hex'), input: JSON.stringify(input),
+    provider_effect_id: record.providerEffectId ?? null, state: 'done', result: JSON.stringify(result),
+    started_tick: tick, ended_tick: tick, budget_route: record.budgetRoute ?? null,
+    reserved_usd_micros: record.reservedUsdMicros ?? null, actual_usd_micros: record.actualUsdMicros ?? null,
+  }, { ignoreConflict: ['learner_id', 'owner_kind', 'owner_id', 'step_key', 'label'] });
 }
 
 type EffectIdentity = readonly [string, EffectRequest['ownerKind'], string, string, string];

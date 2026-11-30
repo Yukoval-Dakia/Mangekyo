@@ -4,7 +4,6 @@ import {
   isFactUnavailable,
   learnerId,
   stableId,
-  type Db,
   type DbTransaction,
   type DerivationId,
   type FactId,
@@ -482,5 +481,3 @@ export function createRetentionStudioHost<
       }),
   };
 }
-
-export type { Db };

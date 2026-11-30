@@ -16,7 +16,6 @@ import {
   type CommandHandler,
   type CommandHooks,
   type CommandId,
-  type Db,
   type FactId,
   type FactSnapshot,
   type LearnerId,
@@ -838,8 +837,6 @@ export function createWorkspaceRelationHost<
   }
 
   function openRelationReviewHost(options: {
-    readonly db: Db;
-    readonly learner: LearnerId;
     readonly snapshot: <T>(run: (tx: ReadTransaction) => Promise<T>) => Promise<T>;
     readonly decideProposal: (
       req: { id: CommandId; type: string; purpose: string; proposalId: CommandId; selection: 'accept' | 'reject' },
@@ -932,12 +929,12 @@ export function createWorkspaceRelationHost<
         const token = input.undo_token;
         if (!deps.isSourceFactId(token)) throw deps.makeRequestError(400, '撤回凭据无效。');
         const born = deps.isSourceFactId(id)
-          ? await readFactCommandBirth(options.db, options.learner, factId(id), {
+          ? await options.snapshot(tx => readFactCommandBirth(tx, factId(id), {
               rev: 1,
               commandId: commandId(token),
               factType: deps.knowledgeEdgeType,
               commandTypes: [deps.createVerifiedKnowledgeEdgeCommand, deps.createKnowledgeEdgeCommand],
-            })
+            }))
           : undefined;
         const cmdInput = born?.commandInput as { input?: Record<string, unknown> } | undefined;
         const valid =

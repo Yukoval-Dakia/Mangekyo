@@ -1,5 +1,5 @@
-import type { DbQuery, ReadTransaction } from '../db/types.ts';
-import type { CommandId, FactId, LearnerId } from '../declarations/ids.ts';
+import type { ReadTransaction } from '../db/types.ts';
+import type { FactId } from '../declarations/ids.ts';
 import type { CommandReceipt, FactSnapshot } from '../declarations/types.ts';
 
 export function listNotionSourceRevisions(tx: ReadTransaction, factType: string, ids: readonly FactId[]) {
@@ -55,13 +55,6 @@ export function listPinnedTeachingMetadata(tx: ReadTransaction, ids: readonly st
        JOIN fact_revs r ON (r.learner_id, r.fact_id, r.rev)=(f.learner_id, f.id, req.rev)
        WHERE f.retracted_rev IS NULL AND r.kind='value' AND ('teaching'=ANY(f.purpose) OR 'all'=ANY(f.purpose))`,
     [tx.learner, ids, revisions],
-  );
-}
-
-export function readFirstCommandFact(db: DbQuery, learner: LearnerId, id: CommandId) {
-  return db.query<{ id: string; data: unknown }>(
-    `SELECT r.fact_id AS id, r.data FROM fact_revs r WHERE r.learner_id=$1 AND r.command_id=$2 AND r.rev=1`,
-    [learner, id],
   );
 }
 

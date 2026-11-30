@@ -51,11 +51,9 @@ export async function requestCatalogedWork(
   tx: DbTransaction, tick: Tick, request: WorkRequest, scope: string,
   options: { reuseSlot?: true; pendingState?: OutboxPendingState } = {},
 ): Promise<void> {
-  const inserted = await tx.query(
-    `INSERT INTO slot_state (learner_id,slot_type,slot_key,scope_keys,changed_tick)
-     VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
-    [tx.learner, request.slotType, request.slotKey, scope, tick],
-  );
+  const inserted = await tx.insert('slot_state', {
+    learner_id: tx.learner, slot_type: request.slotType, slot_key: request.slotKey, scope_keys: scope, changed_tick: tick,
+  }, { ignoreConflict: true });
   if (inserted.rowCount || options.reuseSlot) await requestWork(tx, tick, request, options.pendingState);
 }
 

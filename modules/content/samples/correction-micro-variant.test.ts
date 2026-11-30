@@ -8,7 +8,7 @@ import { readEffectiveSlotVersion } from '../../../kernel/src/derivations/revali
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { readActivityHelpEvents } from '../../activity/evidence-read.ts';
 import { projectHelpExposure } from '../../activity/help-exposure.ts';
-import { correctionMicroVariantFixture as fixture, seedCorrectionMicroVariant } from './fixtures/correction-micro-variant.ts';
+import { correctionMicroVariantFixture as fixture, seedCorrectionMicroVariant } from '../../../runtime/studio/test/fixtures/correction-micro-variant.ts';
 import { freezeQuestionAssessment, questionAsset } from '../asset.ts';
 
 const { learner, input, first, second, display } = fixture;

@@ -5,7 +5,7 @@ import { sealCandidate, submitCandidate, type CandidatePolicy } from '../../kern
 import { gatherSnapshot } from '../../kernel/src/derivations/gather.ts';
 import {
   createCommandHandler, createCommandReadContext, createPropagationHooks, isFactNotFound, isFactReadDenied, markSlotFailed,
-  withinLearnerTransaction, type Db, type DbTransaction, type DerivationId, type FactId, type JsonObject,
+  type Db, type DbTransaction, type DerivationId, type FactId, type JsonObject,
   type ReadTransaction, type Tick,
 } from '../../kernel/src/index.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
@@ -81,7 +81,8 @@ export function openRetention(
   pythonHost?: PythonDeriverHost, onReconciled?: (reconciliationKey: string) => Promise<void>,
 ) {
   const host = studioHost(db), deps = getRetentionDeps();
-  const posttest = posttestWriter(db, activity, propagation, { createCommandReadContext, createCommandHandler, withinLearnerTransaction, RequestError });
+  const posttest = posttestWriter({ createCommandReadContext, RequestError,
+    writeCommand: (tx, request) => host.commandHandler([activity], propagation, tx)(request) });
   const policyOf = (slotType: string) => slotType === forecastSlot.type ? forecastPolicy : reconciliationPolicy;
   return createRetentionStudioHost(method, {
     retentionPurpose, forecastUnavailable, legacyRetentionMethod, workbookGradingVersion,

@@ -14,11 +14,9 @@ import {
   stableId,
   type CommandId,
   type CommandReceipt,
-  type Db,
   type FactId,
   type FactSnapshot,
   type Json,
-  type LearnerId,
   type ReadContext,
   type ReadTransaction,
 } from '@mangekyo/kernel';
@@ -46,8 +44,6 @@ export type AccessDisplayItem = {
 };
 
 export type WorkspaceAccessHostPorts<CheckT, StoredRouteT, SettingsT extends { activeProviderId: string; providers: readonly { id: string; baseUrl: string; protocol: string; credentialRevision?: string }[] }> = {
-  readonly db: Db;
-  readonly learner: LearnerId;
   readonly ulidExact: RegExp;
   readonly providerIdentifier: RegExp;
   readonly syntheticStudyRecords: ReadonlySet<string>;
@@ -178,12 +174,12 @@ export function createWorkspaceAccessHost<
       if (typeof token !== 'string' || !ulidFactPattern.test(token)) throw ports.makeError(400, '撤回凭据无效。');
       const born =
         ports.ulidExact.test(id) &&
-        (await readFactCommandBirth(ports.db, ports.learner, factId(id), {
+        (await ports.snapshot(tx => readFactCommandBirth(tx, factId(id), {
           rev: 1,
           commandId: commandId(token),
           commandTypes: ['activity.saveWorkspaceEntry'],
           author: 'companion',
-        }));
+        })));
       if (!born || (born.data as { kind?: unknown })?.kind !== 'observation') {
         throw ports.makeError(404, '找不到可撤回的观察。');
       }

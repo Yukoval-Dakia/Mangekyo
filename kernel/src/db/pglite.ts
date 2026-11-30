@@ -37,7 +37,7 @@ export function createPgliteDb(database: PGlite): Db {
             const result = await transaction.query<Row>(sql, [...params]);
             return { rows: result.rows, rowCount: result.affectedRows ?? result.rows.length };
           },
-          insert: (table, values) => scopedInsert(tx, table, values),
+          insert: (table, values, options) => scopedInsert(tx, table, values, options),
           async withLearnerWrite<Result>(write: (tick: Tick) => Promise<Result>) {
             await lockLearner(tx, scope.learner);
             const tick = await nextTick(tx, scope.learner);

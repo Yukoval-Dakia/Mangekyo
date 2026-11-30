@@ -1,5 +1,6 @@
+import { factWriter } from '../../kernel/test/fact-writer.ts';
 import { pythonLines } from '../../executors/python-deriver/test/worker.ts';
-import { command, factWriter, ref, seed, snapshot, use } from './test/facts.ts';
+import { command, ref, seed, snapshot, use } from './test/facts.ts';
 import { expect, it } from 'vitest';
 import { derivationId, learnerId, type GatherContext, type Revision, type Tick } from '@mangekyo/kernel';
 import { isInterventionLiftInput, isInterventionLiftOutcome } from '../../executors/python-deriver/intervention-lift-schema.ts';

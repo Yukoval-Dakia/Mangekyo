@@ -1,6 +1,6 @@
 import { markSlotFailed } from './commands/fact-queries.ts';
-import type { DbTransaction, ReadTransaction } from './db/types.ts';
-import type { Tick } from './declarations/ids.ts';
+import type { Db, DbTransaction, ReadTransaction } from './db/types.ts';
+import type { CommandId, LearnerId, Tick } from './declarations/ids.ts';
 import type { Json } from './declarations/types.ts';
 import { recordCompletedEffect } from './work/effects.ts';
 
@@ -75,4 +75,17 @@ export async function failTeachingWorkHost<RefT>(
     await markSlotFailed(tx, job.slotType, job.slotKey, error, tick);
     await completeTurnStream(tx, job.slotKey);
   });
+}
+
+/** Load only the recorded turn for this learner's completed submission. */
+export async function readSubmittedTurnReplay(store: Db, learner: LearnerId, command: CommandId) {
+  const { rows: [row] } = await store.query<{ data: unknown }>(
+    `SELECT r.data FROM fact_revs r
+      JOIN commands c ON (c.learner_id,c.id)=(r.learner_id,r.command_id)
+      JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id)
+      WHERE r.learner_id=$1 AND r.command_id=$2 AND r.rev=1 AND r.kind='value'
+        AND c.type='activity.submitTurn' AND c.state='done' AND f.type='activity.studyTurn'`,
+    [learner, command],
+  );
+  return row;
 }

@@ -201,7 +201,7 @@ async function runWorkerLoop(signal: AbortSignal) {
   const protectedLanes = [[confirmedTeachingMethod, 'teaching-confirmed-v1'], [learningToolsMethod, 'learning-tools-v1']] as const;
   const lanes: ManagedWorkerLane<WorkRef, { deriver: string }>[] = [
     { queue, route: undefined, run: executeDefault },
-    { queue: capabilityTaskQueue(queue, 'correction-retest-v1'), route: { deriver: correctionRetestDeriver }, run: executeResearch },
+    { queue: capabilityTaskQueue(queue, 'correction-retest-v1'), route: { deriver: correctionRetestDeriver }, async run(ref, terminal) { await executeResearch(ref, terminal); } },
     ...protectedLanes.map(([deriver, lane]) => ({
       queue: capabilityTaskQueue(queue, lane), route: { deriver },
       async run(ref: WorkRef, terminal: boolean) {

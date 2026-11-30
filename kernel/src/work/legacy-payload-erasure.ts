@@ -1,3 +1,4 @@
+import { migrationInsertScope } from '../db/insert.ts';
 import type { DbQuery } from '../db/types.ts';
 import { installErasureFence } from '../lifecycle.ts';
 import { erasePayloads } from './payload-erasure.ts';
@@ -64,5 +65,5 @@ async function backfillWorksheetPayloads(tx: DbQuery) {
     FROM tombstones t WHERE kind='fact' AND EXISTS (
       SELECT 1 FROM work w WHERE w.learner_id=t.learner_id AND w.payload_sources @> ARRAY[t.id]
     ) GROUP BY t.learner_id`);
-  for (const row of rows) await erasePayloads(tx, row.learner_id, row.ids, row.generation);
+  for (const row of rows) await erasePayloads(migrationInsertScope(tx, row.learner_id), row.ids, row.generation);
 }

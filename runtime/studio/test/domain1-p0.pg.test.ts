@@ -15,7 +15,7 @@ import { resolveSource } from '../source-read.ts';
 import { openTransparency } from '../transparency.ts';
 import { stableId, studioLearner } from '../identity.ts';
 import { loadStudioTestModule } from './modules.ts';
-import { factWriter } from '../../../modules/learner/test/facts.ts';
+import { factWriter } from '../../../kernel/test/fact-writer.ts';
 import { retentionPaperType, retentionTeachingPurpose } from '../../../modules/activity/retention-posttest.ts';
 import { workbookPaperType } from '../../../modules/activity/workbook-values.ts';
 

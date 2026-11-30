@@ -1,6 +1,6 @@
 import { parseManifest, revalidateManifest } from '@mangekyo/kernel';
 import {
-  commandId, factId, stableId, createPropagationHooks, type DbTransaction, type FactId, type FactSnapshot,
+  commandId, factId, stableId, type CommandReceipt, type CommandRequest, type DbTransaction, type FactId, type FactSnapshot,
   type Json, type ReadContext, type ReadTransaction, FactNotFoundError, createCommandReadContext,
 } from '@mangekyo/kernel';
 import { readPosttestIssuanceBirth } from './evidence-read.ts';
@@ -16,8 +16,7 @@ import {
 
 export type PosttestWriterDeps = {
   readonly createCommandReadContext: typeof createCommandReadContext;
-  readonly createCommandHandler: typeof import('../../kernel/src/commands/handle.ts').createCommandHandler;
-  readonly withinLearnerTransaction: typeof import('../../kernel/src/db/learner.ts').withinLearnerTransaction;
+  readonly writeCommand: (tx: DbTransaction, request: CommandRequest) => Promise<CommandReceipt>;
   readonly RequestError: new (status: number, message: string) => Error;
 };
 type Issuance = ReturnType<typeof posttestIssuance>;
@@ -44,13 +43,12 @@ export async function readPosttestIssuance(tx: ReadTransaction, read: PosttestFa
   return { fact, issuance, tick: birth.tick };
 }
 
-export function posttestWriter(db: any, activity: any, hooks: ReturnType<typeof createPropagationHooks>, deps: PosttestWriterDeps) {
+export function posttestWriter(deps: PosttestWriterDeps) {
   const reader = (tx: ReadTransaction) => deps.createCommandReadContext(tx, retentionTeachingPurpose);
 
   // The same lock covers the live forecast check, formal command and reconciliation enqueue.
   async function write(tx: DbTransaction, type: string, id: FactId, data: Json) {
-    const handle = deps.createCommandHandler(deps.withinLearnerTransaction(db, tx), { modules: [activity], hooks });
-    const receipt = await handle({ learner: tx.learner, actor: 'learner', purpose: retentionTeachingPurpose,
+    const receipt = await deps.writeCommand(tx, { learner: tx.learner, actor: 'learner', purpose: retentionTeachingPurpose,
       type, id: commandId(stableId(type, id)), input: { id, data, condition: closedPosttest } });
     if (receipt.state !== 'done') throw new deps.RequestError(409, '这次后测操作已失效。');
   }

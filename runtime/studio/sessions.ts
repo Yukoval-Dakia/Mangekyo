@@ -9,7 +9,7 @@ export type { WorkspaceWriteView } from '../../executors/teaching/workspace-tool
 export { unconfirmedReplyMessage, unavailableReplyMessage } from '../../executors/teaching/session-feedback.ts';
 import { readRecordedCommand } from '../../kernel/src/commands/handle.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
-import { fenceTeachingCutoverHost } from '../../kernel/src/studio-session-host.ts';
+import { fenceTeachingCutoverHost, readSubmittedTurnReplay } from '../../kernel/src/studio-session-host.ts';
 import { requestWork } from '../../kernel/src/work/index.ts';
 import { commandId, parseManifest, type Db, type ReadTransaction } from '../../kernel/src/index.ts';
 import { first45Histories, introductoryStudyCases as cases } from '../../executors/teaching/examples.ts';
@@ -142,7 +142,7 @@ export async function openStudio(db: Db, activity: LoadedModule, { projectRecall
     }
   }
   const submissionEngine = createTurnSubmissionEngine<CaseId, Awaited<ReturnType<typeof getSession>>, Awaited<ReturnType<typeof loadSettings>>>({
-    db, learner: studioLearner, purpose, ulidExact, enableJit,
+    readSubmittedTurn: id => readSubmittedTurnReplay(db, studioLearner, id), purpose, ulidExact, enableJit,
     makeError: (s, m, c) => new RequestError(s, m, c), confirmAccount, parseCaseId: caseId,
     firstTurn, nextTurn, requestCommand, snapshot: host.snapshot, readOwnStudyTurn,
     loadHistory: s => loadHistory(db, s), readMaterialText, textSlice, attachmentSources,

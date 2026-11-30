@@ -15,7 +15,6 @@ import {
   stableId,
   type CommandId,
   type CommandReceipt,
-  type Db,
   type DbTransaction,
   type FactId,
   type FactSnapshot,
@@ -87,7 +86,6 @@ export type TextbookStudioPorts<
   readonly runCmdInTx: (learner: LearnerId, tx: DbTransaction, req: { learner: LearnerId; actor: 'learner'; purpose: string; type: string; id: CommandId; input: Json }) => Promise<CommandReceipt>;
   readonly lockedTx: <T>(learner: LearnerId, run: (tx: DbTransaction) => Promise<T>) => Promise<T>;
   readonly snapshot: <T>(learner: LearnerId, run: (tx: ReadTransaction) => Promise<T>) => Promise<T>;
-  readonly db: Db;
   readonly readMasteryPulse?: (tx: ReadTransaction, check: CheckT, view: PageView) => Promise<Record<string, unknown>>;
   readonly readMinefield: (tx: ReadTransaction, check: CheckT, view: PageView, masteryPulse: unknown) => Promise<unknown>;
   readonly parsePulseClaim: (claim: Record<string, unknown>, id: FactId) => { requestId: string; id: FactId; rev: Revision; deletionWatermark?: string };
@@ -306,11 +304,11 @@ export function createTextbookStudioHost<
       const learner = scopedLearner(input.learner);
       const id = ports.parseInput(() => ports.parsePageId(input.id));
       const undoToken = ports.parseInput(() => commandId(ports.parseKey(token)));
-      const born = await readFactCommandBirth(ports.db, learner, id, {
+      const born = await ports.snapshot(learner, tx => readFactCommandBirth(tx, id, {
         commandId: undoToken,
         factType: ports.textbookPageType,
         commandTypes: [ports.createCommand, ports.reviseDraftCommand, ports.reviseCommand],
-      });
+      }));
       const cmdInput = born?.commandInput as { input?: Record<string, unknown> } | undefined;
       const validAuthor =
         born &&
