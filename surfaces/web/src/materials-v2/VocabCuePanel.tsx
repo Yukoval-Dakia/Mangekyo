@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Icon } from '../icons';
 import { useResource } from '../workspace';
-import { isVocabText, markVocabCue, sentenceAround, tokenizeVocabText, vocabCuePath, type VocabCueReading, type VocabCueWord } from './vocab-cue';
+import { markVocabCue, vocabCuePath, type VocabCueReading, type VocabCueWord } from './vocab-cue';
+import { firstWordIndex, isVocabText, rovingWordStop, sentenceAround, tokenizeVocabText } from './vocab-cue-text';
 
 type MarkedWord = VocabCueWord & { readonly key: string };
 type Navigate = ((href: string) => void) | undefined;
@@ -63,17 +64,31 @@ export function VocabCuePanel({ materialId, text, fallback, onNavigate }: {
   const [selected, setSelected] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const interactive = isVocabText(text);
+  const tokens = useMemo(() => interactive ? tokenizeVocabText(text) : [], [text, interactive]);
+  const [stopIndex, setStopIndex] = useState(() => firstWordIndex(tokens));
+  const wordRefs = useRef(new Map<number, HTMLButtonElement>());
   const reading = cue.data;
   const states = useMemo(() => {
     const map = new Map<string, MarkedWord>();
     if (reading?.kind === 'evidence') for (const word of reading.words) map.set(word.word, { ...word, key: word.word });
     return map;
   }, [reading]);
-  useEffect(() => { setSelected(null); setError(''); }, [materialId]);
-  if (!isVocabText(text)) return <>{fallback}</>;
-  const tokens = tokenizeVocabText(text);
+  useEffect(() => { setSelected(null); setError(''); setStopIndex(firstWordIndex(tokenizeVocabText(text))); }, [materialId]);
+  if (!interactive) return <>{fallback}</>;
+  // 正文只有一个 Tab 站点；方向键在词之间移动，Enter / Space 走按钮原生的点击。
+  const stop = tokens[stopIndex]?.kind === 'word' ? stopIndex : firstWordIndex(tokens);
   const chosen = selected ? states.get(selected) : undefined;
   const rev = reading?.materialRev;
+
+  function onTextKey(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'Escape') { setSelected(null); return; }
+    const next = rovingWordStop(tokens, stop, event.key);
+    if (next === null) return;
+    event.preventDefault();
+    setStopIndex(next);
+    wordRefs.current.get(next)?.focus();
+  }
 
   async function mark(state: 'known' | 'stuck' | 'cleared') {
     if (!selected || rev === undefined || busy) return;
@@ -101,16 +116,19 @@ export function VocabCuePanel({ materialId, text, fallback, onNavigate }: {
         {cue.error ? <p className="vc-empty" role="alert">暂时无法读取词汇记录。<button type="button" className="text-button" onClick={cue.reload}>重试</button></p>
           : reading ? <Summary reading={reading} onNavigate={onNavigate} /> : <p className="vc-empty">正在读取词汇记录…</p>}
       </header>
-      <div className="vc-text" aria-label="材料正文，点按英文单词可标记">
+      <div className="vc-text" role="group" aria-label="材料正文，点按或用方向键选择英文单词" onKeyDown={onTextKey}>
         {tokens.map((token, index) => token.kind === 'text' ? token.raw : (
           <button type="button" key={`${token.word}-${index}`} className="vc-word" data-state={states.get(token.word)?.state ?? 'unknown'}
-            aria-pressed={selected === token.word} onClick={() => setSelected(selected === token.word ? null : token.word)}>
+            tabIndex={index === stop ? 0 : -1} aria-pressed={selected === token.word}
+            ref={node => { if (node) wordRefs.current.set(index, node); else wordRefs.current.delete(index); }}
+            onFocus={() => setStopIndex(index)}
+            onClick={() => setSelected(selected === token.word ? null : token.word)}>
             {token.raw}
           </button>
         ))}
       </div>
       <div className="vc-bar" role="group" aria-label="词汇标记" data-active={selected !== null}>
-        {selected === null ? <span className="vc-bar-hint">点按正文中的英文单词，标记「认识」或「卡住」。</span> : (
+        {selected === null ? <span className="vc-bar-hint">点按或用方向键选中正文里的词，标记「认识」或「卡住」。</span> : (
           <>
             <span className="vc-bar-word">{chosen?.state === 'known' ? '已标记认识' : chosen?.state === 'stuck' ? '已标记卡读' : '尚未标记'} · <strong>{selected}</strong></span>
             {chosen?.state !== 'known' && <button type="button" className="vc-action vc-action-known" disabled={busy} onClick={() => mark('known')}>认识</button>}

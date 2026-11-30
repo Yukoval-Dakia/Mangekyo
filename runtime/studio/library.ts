@@ -33,15 +33,15 @@ export function openLibrary(db: Db, captureModule: LoadedModule, content: Loaded
     reading,
     snapshot: () => host.snapshot(async tx => {
       const read = host.read(tx, storagePurpose);
-      const readValue = (id: string) => read.fact(factId(id), { mode: 'following' }).then(f => f.value, e => isFactReadDenied(e) ? null : Promise.reject(e));
+      const readValue = (id: string) => read.fact(factId(id), { mode: 'following' }).then(f => ({ value: f.value, learningUse: f.purpose.includes('teaching') || f.purpose.includes('all') }), e => isFactReadDenied(e) ? null : Promise.reject(e));
       const [materialIds, [latestGoal]] = await Promise.all([listFactIds(tx, { types: [materialType], includeRetracted: true, order: 'created_desc' }), listFactIds(tx, { types: [goalType], includeRetracted: true, order: 'created_desc', limit: 1 })]);
       const materials = [];
       for (const id of materialIds) {
-        const value = await readValue(id);
-        if (value !== null) materials.push({ id, ...textMaterial(value) });
+        const fact = await readValue(id);
+        if (fact !== null) materials.push({ id, learningUse: fact.learningUse, ...textMaterial(fact.value) });
       }
       const goal = latestGoal ? await readValue(latestGoal) : null;
-      return { materials, goal: goal === null ? null : studyGoal(goal).text };
+      return { materials, goal: goal === null ? null : studyGoal(goal.value).text };
     }),
     async capture(input: { requestId: unknown; title: unknown; text: unknown }, deletionWatermark = '0') {
       const requestId = clientRequest(input?.requestId), id = factId(stableId('text-material', requestId));

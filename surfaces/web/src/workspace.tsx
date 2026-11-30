@@ -14,7 +14,7 @@ import { VocabCuePanel } from './materials-v2/VocabCuePanel';
 import MathText from './math-text';
 import { builtinClassroomPath, builtinClassrooms, builtinPacks, builtinPackPath } from './builtin-packs';
 
-export type Material = { id: string; title: string; text: string };
+export type Material = { id: string; title: string; text: string; learningUse?: boolean };
 export type Workspace = { materials: Material[]; goal: string | null };
 export type ChatLink = { id: string; title: string; caseId: string };
 export type Resource<T> = { data: T | undefined; error: boolean; reload: () => void };
@@ -255,7 +255,7 @@ export function SavedMaterial({
       <ReadState resource={library} />
       {m ? (
         <article className="reading-paper">
-          <PageTitle title={m.title} meta="个人材料 · 仅保存">
+          <PageTitle title={m.title} meta={m.learningUse ? '个人材料 · 学习使用' : '个人材料 · 仅保存'}>
             {questionCardCount > 0 && (
               <a className="intake-cards-jump" href="#intake-question-cards" onClick={jumpToQuestionCards}>
                 直达 {questionCardCount} 道逐题核对卡 ↓
