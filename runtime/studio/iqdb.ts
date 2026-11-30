@@ -86,6 +86,7 @@ export function openIqdb(
     snapshot: host.snapshot,
     lockedTx: host.lockedTx,
     readStorage: tx => host.read(tx, 'storage'),
+    readTeaching: tx => host.read(tx, purpose),
     readStorageOrNull: (tx, id) => host.readOrNull(tx, 'storage', id, { mode: 'following' }),
     lockedTeachingCommand: run => host.lockedCommand(modules, hooks!, run as never, cross),
     ...(exec ? { execAuthorCommand: exec } : {}),
@@ -120,6 +121,6 @@ export function openIqdb(
         authored: finishEndpointResult<Awaited<ReturnType<typeof authorFn>>>(result) as never,
       };
     },
-    buildAuthoredCommands: input => buildAuthoredQuestionCommands(input as never).catch(rethrowEndpointError) as never,
+    buildAuthoredCommands: input => buildAuthoredQuestionCommands({ ...input, learner: host.scope.learner }).catch(rethrowEndpointError),
   });
 }

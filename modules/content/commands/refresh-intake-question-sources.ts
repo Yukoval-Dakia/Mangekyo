@@ -1,0 +1,33 @@
+import { defineCommand, type FactWrite } from '@mangekyo/kernel';
+import { assetType, checkQuestionTeachingSources, requireTextbookBodyBasis } from '../asset.ts';
+import { refreshIntakeQuestionSources, refreshIntakeQuestionSourcesCommand } from '../intake-question-bank.ts';
+import { fields, pageId, record, revision } from '../parse.ts';
+import { parseQuestionMetaDraft, questionMetaDraftId, questionMetaDraftType } from '../question-state.ts';
+
+export default defineCommand({
+  type: refreshIntakeQuestionSourcesCommand,
+  destructive: true,
+  schema: { parse(input: unknown) {
+    const value = record(input);
+    fields(value, 'id', 'expectedRev');
+    return { id: pageId(value.id), expectedRev: revision(value.expectedRev) };
+  } },
+  async write(ctx, { id, expectedRev }): Promise<readonly FactWrite[]> {
+    const question = await ctx.read.fact(id, { mode: 'following' });
+    if (question.type !== assetType || question.ref.rev !== expectedRev) throw new Error('题目基版已变化。');
+    const asset = await refreshIntakeQuestionSources(ctx.read, question);
+    if (!asset) return [];
+    for (const block of asset.blocks) requireTextbookBodyBasis(block.body, asset.basis ?? []);
+    await checkQuestionTeachingSources(ctx.read, asset);
+    const metadata = await ctx.read.fact(await questionMetaDraftId(question.ref), { mode: 'following' });
+    const draft = parseQuestionMetaDraft(metadata.value);
+    if (metadata.type !== questionMetaDraftType || draft.id !== id || draft.expectedRev !== expectedRev)
+      throw new Error('活元信息与题版不匹配。');
+    const nextRev = revision(expectedRev + 1);
+    return [
+      { kind: 'correct', id, expectedRev, data: asset },
+      { kind: 'create', id: await questionMetaDraftId({ ...question.ref, rev: nextRev }), factType: questionMetaDraftType,
+        purpose: metadata.purpose, data: { ...draft, expectedRev: nextRev } },
+    ];
+  },
+});

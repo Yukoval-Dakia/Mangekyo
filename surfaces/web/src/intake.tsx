@@ -37,6 +37,8 @@ export type IntakeMetadata = {
         studentAnswer: IntakeQuestionCard['studentAnswer'];
         redInk: IntakeQuestionCard['redPenMark'];
         unclearSegments: readonly string[];
+        sharedMaterial?: NonNullable<IntakeQuestionCard['sharedMaterial']>;
+        parts?: NonNullable<IntakeQuestionCard['parts']>;
         conceptTags?: readonly string[];
         pageNumber?: number;
       }[];
@@ -102,7 +104,8 @@ function questionCardsFromMetadata(metadata: IntakeMetadata): readonly IntakeQue
   return (metadata.extraction.drafts?.questions ?? []).map(question => {
     const redPenMark = question.redInk;
     const isRedPenError = redPenMark.verdict === 'wrong' || redPenMark.verdict === 'partial' ||
-      redPenMark.correction !== null;
+      redPenMark.correction !== null || (question.parts?.some(part => part.redInk &&
+        (part.redInk.verdict === 'wrong' || part.redInk.verdict === 'partial' || part.redInk.correction !== null)) ?? false);
     const unclearParts = [
       question.studentAnswer.status === 'unclear'
         ? `学生作答看不清${question.studentAnswer.note ? `（${question.studentAnswer.note}）` : ''}`
@@ -119,6 +122,8 @@ function questionCardsFromMetadata(metadata: IntakeMetadata): readonly IntakeQue
       options: question.options,
       studentAnswer: question.studentAnswer,
       redPenMark,
+      ...(question.sharedMaterial ? { sharedMaterial: question.sharedMaterial } : {}),
+      ...(question.parts ? { parts: question.parts } : {}),
       conceptTags: normalizeConceptTags(question.conceptTags),
       isRedPenError,
       unclearNotice: unclearParts.length > 0 ? unclearParts.join('；') : null,

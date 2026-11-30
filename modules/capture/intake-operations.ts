@@ -438,8 +438,8 @@ export function resolveCaptureExtraction(
   if (requested !== 'local' && requested !== 'mineru' && requested !== 'vision_llm')
     throw new RequestError(400, '请选择有效的识别方式。');
   if (requested === 'vision_llm') {
-    if (!visionOcrSupports(mediaType))
-      throw new RequestError(415, '强视觉识别只支持照片（PNG/JPEG/HEIC/HEIF/AVIF/TIFF/WebP）。');
+    if (!visionOcrSupports(mediaType) && mediaType !== 'application/pdf')
+      throw new RequestError(415, '强视觉识别支持照片和 PDF。');
     return { requested: 'vision_llm', cloud: false, asyncVision: true };
   }
   const cloud = requested === 'mineru';

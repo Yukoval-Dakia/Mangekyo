@@ -1,13 +1,14 @@
-import type { FactId } from '@mangekyo/kernel';
+import type { FactId, JsonObject } from '@mangekyo/kernel';
 import { intakeDocument, type IntakeDocument } from './intake-values.ts';
 import type {
+  StructuredPaperComplexity,
   StructuredPaperOption,
   StructuredPaperQuestionType,
   StructuredPaperRedInk,
   StructuredPaperStudentAnswer,
 } from './vision-paper-ocr.ts';
 
-export type IntakeQuestionCard = {
+export type IntakeQuestionCard = StructuredPaperComplexity & {
   readonly draftId: string;
   readonly index: number;
   readonly number: string;
@@ -44,10 +45,10 @@ export type IntakeWorkbookSelection = {
   readonly items: readonly (string | IntakeWorkbookQuestionOverride)[];
 };
 
-export type IntakeWorkbookDraftQuestion =
+export type IntakeWorkbookDraftQuestion = { readonly sharedMaterials?: readonly JsonObject[] } & (
   | { readonly kind: 'numeric'; readonly prompt: string; readonly answer: number; readonly tolerance: number; readonly unit: string | null; readonly explanation: string | null }
   | { readonly kind: 'exact'; readonly prompt: string; readonly answers: string[]; readonly selfCheck: boolean; readonly explanation: string | null }
-  | { readonly kind: 'rubric'; readonly prompt: string; readonly rubric: string; readonly rubricVersion: 'rubric-v1'; readonly explanation: string | null };
+  | { readonly kind: 'rubric'; readonly prompt: string; readonly rubric: string; readonly rubricVersion: 'rubric-v1'; readonly explanation: string | null });
 
 export type IntakeWorkbookDraft = {
   readonly title: string;
@@ -65,7 +66,7 @@ function document(input: IntakeDocument | unknown): IntakeDocument {
   return intakeDocument(input);
 }
 
-function isRedPenError(redInk: StructuredPaperRedInk): boolean {
+export function isRedPenError(redInk: StructuredPaperRedInk): boolean {
   return redInk.verdict === 'wrong' || redInk.verdict === 'partial' || redInk.correction !== null;
 }
 
@@ -85,7 +86,7 @@ function unclearNotice(
 
 export function projectIntakeQuestionCards(intake: IntakeDocument | unknown): readonly IntakeQuestionCard[] {
   return document(intake).extraction.drafts?.questions.map(question => {
-    const error = isRedPenError(question.redInk);
+    const error = isRedPenError(question.redInk) || (question.parts?.some(part => part.redInk && isRedPenError(part.redInk)) ?? false);
     return {
       draftId: question.draftId,
       index: question.index,
@@ -95,8 +96,12 @@ export function projectIntakeQuestionCards(intake: IntakeDocument | unknown): re
       options: question.options,
       studentAnswer: question.studentAnswer,
       redPenMark: question.redInk,
+      ...(question.sharedMaterial ? { sharedMaterial: question.sharedMaterial } : {}),
+      ...(question.parts ? { parts: question.parts } : {}),
       isRedPenError: error,
-      unclearNotice: unclearNotice(question.studentAnswer, question.redInk, question.unclearSegments),
+      unclearNotice: [unclearNotice(question.studentAnswer, question.redInk, question.unclearSegments),
+        ...(question.parts ?? []).filter(part => part.studentAnswer?.status === 'unclear' || part.redInk?.verdict === 'unclear')
+          .map(part => `${part.label} 作答或批注待核对`)].filter(Boolean).join('；') || null,
       defaultSelected: error,
       conceptTags: question.conceptTags ? [...question.conceptTags] : [],
       ...(question.pageNumber !== undefined ? { pageNumber: question.pageNumber } : {}),
@@ -261,9 +266,42 @@ function questionDraft(question: IntakeQuestionCard, override: IntakeWorkbookQue
   };
 }
 
+function selectedQuestionDrafts(
+  card: IntakeQuestionCard,
+  override: IntakeWorkbookQuestionOverride,
+  source?: JsonObject,
+): IntakeWorkbookDraftQuestion[] {
+  const shared = card.sharedMaterial;
+  const parentStem = card.parts?.length
+    ? [override.stem ?? card.stem, optionLines(override.options ?? card.options)].filter(Boolean).join('\n')
+    : undefined;
+  const sharedText = [shared?.text, parentStem].filter(Boolean).join('\n\n');
+  const materials = sharedText && source ? [{
+    blockId: 'shared-stem', title: shared?.title ?? '共用材料', source,
+    pieces: [{ blockId: card.parts?.length ? card.draftId : shared?.id ?? card.draftId, text: sharedText }],
+  }] : undefined;
+  const withContext = (part: IntakeQuestionCard, edits: IntakeWorkbookQuestionOverride) => {
+    const stem = edits.stem ?? part.stem;
+    const draft = questionDraft(part, { ...edits, stem: sharedText && !materials ? `${sharedText}\n\n${stem}` : stem });
+    return materials ? { ...draft, sharedMaterials: materials } : draft;
+  };
+  if (!card.parts?.length) return [withContext(card, override)];
+  if (override.confirmedAnswer != null) throw new Error('组合题的每个小题需要各自的答案。');
+  return card.parts.map(part => withContext({
+    ...card,
+    number: `${card.number} ${part.label}`,
+    stem: `${part.label} ${part.prompt}`,
+    options: [],
+    kind: 'short_answer',
+    studentAnswer: part.studentAnswer ?? { status: 'absent', text: null },
+    redPenMark: part.redInk ?? { verdict: 'none', marks: [], correction: null, score: null },
+  }, { draftId: card.draftId, ...(override.rubric === undefined ? {} : { rubric: override.rubric }) }));
+}
+
 export function buildWorkbookDraftFromIntakeSelection(
   intake: IntakeDocument | unknown,
   selection: IntakeWorkbookSelection,
+  materialWitness?: { readonly rev: number; readonly accessEpoch: string },
 ): IntakeWorkbookDraft {
   const parsed = document(intake);
   const questions = parsed.extraction.drafts?.questions;
@@ -285,11 +323,16 @@ export function buildWorkbookDraftFromIntakeSelection(
   const suffix = allSelected && !allErrors ? '（拍卷练习）' : '（错题复盘）';
   const defaultTitle = `${parsed.title.slice(0, 240 - suffix.length).toWellFormed()}${suffix}`;
   const title = (customTitle ?? defaultTitle).slice(0, 240).toWellFormed();
+  const source = materialWitness && {
+    id: parsed.materialId, rev: materialWitness.rev, epoch: materialWitness.accessEpoch, type: 'activity.textMaterial',
+  };
+  const drafts = overrides.flatMap(item => selectedQuestionDrafts(cards.get(item.draftId)!, item, source));
+  if (drafts.length > 100) throw new Error('展开小题后，微卷最多包含 100 道题。');
   return {
     title,
     materialId: parsed.materialId,
     sourceIntakeTitle: parsed.title,
     selectedDraftIds: selectedIds,
-    questions: overrides.map(item => questionDraft(cards.get(item.draftId)!, item)),
+    questions: drafts,
   };
 }

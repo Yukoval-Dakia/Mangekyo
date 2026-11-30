@@ -103,6 +103,23 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     expect(await intake.metadata(corrected.id)).toMatchObject({ fullText: '人工更正', extraction: { status: 'corrected', method: 'learner' } });
     expect((await db.query("SELECT count(*)::int AS count FROM facts WHERE type ILIKE '%question%'")).rows[0]).toEqual({ count: 0 });
   });
+  it('runs explicit PDF vision intake through the same page OCR and draft contracts', async () => {
+    const form = new FormData();
+    form.set('requestId', 'vision-pdf');
+    form.set('deletionWatermark', '0');
+    form.set('purposePreset', 'learning');
+    form.set('extraction', 'vision_llm');
+    form.set('file', new Blob(['%PDF-1.7 fixture'], { type: 'application/pdf' }), 'paper.pdf');
+    const response = await fetch(origin + '/api/intake', { method: 'POST', body: form });
+    expect(response.status).toBe(202);
+    const receipt = await response.json() as IntakeMetadata;
+    await openVisionIntakeWork(db, intake, {
+      resolveVisionConfig: () => ({ baseUrl: modelOrigin, model: 'vision-strong' }),
+      rasterizePdf: async () => [png, png],
+    }).execute(await workFor(receipt));
+    expect(await intake.metadata(receipt.id)).toMatchObject({ pageCount: 2, extraction: { method: 'vision_llm',
+      status: 'ok', drafts: { questions: [{ pageNumber: 1 }, { pageNumber: 2 }] } } });
+  });
   it('merges multi-page photo capture with per-page retry and erasure', async () => {
     const { response, receipt } = await capturePages('mp-capture', [png, png]);
     expect(response.status).toBe(202);

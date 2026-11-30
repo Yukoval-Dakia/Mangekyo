@@ -1,8 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import { commandId, factId, learnerId } from '@mangekyo/kernel';
-import { archivedIntake, intakeDocument } from './intake-values.ts';
+import { archivedIntake, completeVisionExtraction, intakeDocument } from './intake-values.ts';
 import { voiceTranscriptionRequest, voiceTranscriptionResult } from './extraction.ts';
-import { buildVisionPaperOcrPrompt } from './vision-paper-ocr.ts';
+import { buildWorkbookDraftFromIntakeSelection, projectIntakeQuestionCards } from './intake-question-cards.ts';
+import { buildVisionPaperOcrPrompt, parseStructuredPaperOcr, renderStructuredPaperMarkdown } from './vision-paper-ocr.ts';
 import { consumePublicLink, openPublicLink, publicLinkEffect, publicLinkVersion, type PublicLinkReadRequest } from './public-link.ts';
 
 it('keeps the original private intake record readable after projecting its content blocks', () => {
@@ -49,4 +50,27 @@ it('requires a current explicit grant before dispatching or reopening a link', a
 
 it('runs layered capture, paper return, Notion, textbook and graph workflows through the command handler', { timeout: 45_000 }, async () => {
   await import(new URL('./samples/capture-acceptance.test.mjs', import.meta.url).href);
+});
+
+it('round-trips shared passages and part annotations, then expands selected cards with witnessed context', () => {
+  const part = { partId: 'a', label: '(1)', prompt: '求速度', redInk: { verdict: 'wrong', marks: [], correction: '2', score: '0' } };
+  const sharedMaterial = { id: 'passage', text: '列车沿直线行驶' };
+  const question = { number: '1', questionType: 'calculation', stem: '已知初速', sharedMaterial, parts: [part] };
+  const raw = { version: 'vision-paper-ocr-v1', questions: [question, { ...question, number: '2', parts: undefined }] };
+  const ocr = parseStructuredPaperOcr(raw);
+  expect(renderStructuredPaperMarkdown(ocr).match(/列车沿直线行驶/g)).toHaveLength(1);
+  expect(() => parseStructuredPaperOcr({ ...raw, questions: [{ ...question, parts: [part, part] }] })).toThrow('小题标识不能重复');
+  const materialId = factId('01KFS4AAA00000000000000001');
+  const intake = { materialId, title: '卷', requestedExtraction: 'vision_llm', extraction: completeVisionExtraction(ocr),
+    original: { name: '卷.png', mediaType: 'image/png', size: 4, sha256: 'a'.repeat(64) } };
+  const cards = projectIntakeQuestionCards(intake);
+  expect(cards[0]).toMatchObject({ sharedMaterial, parts: [part], defaultSelected: true });
+  const draft = buildWorkbookDraftFromIntakeSelection(intake, { items: [cards[0]!.draftId] }, { rev: 2, accessEpoch: '0' });
+  expect(draft.questions).toMatchObject([{ prompt: '(1) 求速度', sharedMaterials: [{
+    source: { id: materialId, rev: 2 }, pieces: [{ text: '列车沿直线行驶\n\n已知初速' }],
+  }] }]);
+  const longStem = '长题干'.repeat(1_500);
+  const long = buildWorkbookDraftFromIntakeSelection(intake,
+    { items: [{ draftId: cards[0]!.draftId, stem: longStem }] }, { rev: 2, accessEpoch: '0' });
+  expect(long.questions[0]?.sharedMaterials?.[0]).toMatchObject({ pieces: [{ text: `列车沿直线行驶\n\n${longStem}` }] });
 });

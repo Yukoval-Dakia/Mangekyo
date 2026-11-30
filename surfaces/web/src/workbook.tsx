@@ -1356,7 +1356,8 @@ export function PaperDetail({ paperId, modelSettings, singleQuestionOnly = false
                   {question.kind === 'bank' && <BankOrigin source={question.sourceQuestionRef}/>}
                   {view.sealedPractice && question.sourceQuestionRef && <QuestionSource source={question.sourceQuestionRef} sealedPractice />}
                   <p className="workbook-answer-prompt">{question.prompt}</p>
-                  {question.kind === 'bank' && <BankAttachment question={question} paperId={paperId}/>}
+                  {question.kind === 'bank' ? <BankAttachment question={question} paperId={paperId}/>
+                    : !!question.sharedMaterials?.length && <BankAttachment question={{id: question.id, sharedMaterials: question.sharedMaterials}}/>}
                   <ResumeScratch itemId={question.id} value={draft?.scratch?.[question.id] ?? ''} disabled={answerDisabled}
                     covered={coveredItem === question.id} finish={() => coverItem(null)}
                     change={value => changeAnswer(question.id,value,'scratch')}>

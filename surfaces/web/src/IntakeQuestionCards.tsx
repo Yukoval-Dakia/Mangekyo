@@ -33,6 +33,9 @@ export type IntakeQuestionCard = {
     readonly correction: string | null;
     readonly score: string | null;
   };
+  readonly sharedMaterial?: { readonly id?: string; readonly title?: string; readonly text: string };
+  readonly parts?: readonly { readonly partId: string; readonly label: string; readonly prompt: string;
+    readonly studentAnswer?: IntakeQuestionCard['studentAnswer']; readonly redInk?: IntakeQuestionCard['redPenMark'] }[];
   readonly isRedPenError: boolean;
   readonly unclearNotice: string | null;
   readonly conceptTags?: readonly string[];
@@ -352,7 +355,7 @@ export function IntakeQuestionCards({
             items: chosen.map(card => ({
               draftId: card.draftId,
               title: `${bundle.title || materialTitle} 第 ${card.number} 题`.slice(0, 120),
-              stem: card.stem,
+              stem: card.stem, sharedMaterial: card.sharedMaterial, parts: card.parts,
               ...(card.options.length > 0
                 ? { options: card.options.map(option => ({ label: option.label, text: option.text })) }
                 : {}),
@@ -542,7 +545,18 @@ export function IntakeQuestionCards({
                 </div>
               </header>
               <div className="intake-card-copy">
+                {card.sharedMaterial && <aside>
+                  <strong>{card.sharedMaterial.title ?? '共用材料'}</strong>
+                  <MathText text={card.sharedMaterial.text} />
+                </aside>}
                 <MathText text={card.stem} />
+                {card.parts?.map(part => <div key={part.partId}>
+                  <MathText text={`${part.label} ${part.prompt}`} />
+                  {part.studentAnswer?.text && <p>作答 <MathText text={part.studentAnswer.text} /></p>}
+                  {part.redInk && <p>批改 {part.redInk.verdict === 'none' ? null : verdictLabels[part.redInk.verdict]} {part.redInk.score}
+                    <MathText text={[...part.redInk.marks, part.redInk.correction].filter(Boolean).join('；')} />
+                  </p>}
+                </div>)}
                 {card.options.length > 0 && (
                   <ul className="intake-card-options">
                     {card.options.map(option => (

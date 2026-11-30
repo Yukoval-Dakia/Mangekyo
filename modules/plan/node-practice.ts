@@ -13,6 +13,8 @@ export type ConceptNodeTarget = {
 
 export type NodePracticeCandidate = {
   readonly questionRef: string;
+  readonly parentQuestionRef?: string | null;
+  readonly partOrder?: number;
   readonly conceptId?: string;
   readonly archetypeId?: string | null;
   readonly lastOutcome: NodePracticeQuestionOutcome;
@@ -75,6 +77,9 @@ const priorityRank: Readonly<Record<NodePracticeReasonTag, number>> = {
 
 type NormalizedCandidate = {
   readonly questionRef: string;
+  readonly parentQuestionRef: string | null;
+  readonly partOrder?: number;
+  readonly unattempted: boolean;
   readonly conceptId: string;
   readonly scope: 'target' | 'prerequisite';
   readonly archetypeId: string | null;
@@ -150,6 +155,9 @@ function parseCandidate(
 
   return {
     questionRef,
+    parentQuestionRef: optionalText(row.parentQuestionRef),
+    ...(row.partOrder === undefined ? {} : { partOrder: integer(row.partOrder, 1, Number.MAX_SAFE_INTEGER) }),
+    unattempted: lastAttemptedAt === null && lastOutcome === null,
     conceptId,
     scope,
     archetypeId,
@@ -200,6 +208,74 @@ function buildReason(selected: readonly NormalizedCandidate[], foldedCount: numb
   return `${lead}：${parts.join('，')}。`;
 }
 
+type PracticePart = Pick<NodePracticeCandidate, 'questionRef' | 'parentQuestionRef' | 'partOrder' | 'archetypeId'>;
+
+function clusterParts<T extends PracticePart>(anchors: readonly T[], unattempted: readonly T[], limit: number): T[] {
+  const groups = new Map<string, T[]>();
+  const byPart = (a: T, b: T) => (a.partOrder ?? Number.MAX_SAFE_INTEGER) - (b.partOrder ?? Number.MAX_SAFE_INTEGER);
+  for (const item of [...anchors, ...unattempted]) {
+    if (!item.parentQuestionRef) continue;
+    const siblings = groups.get(item.parentQuestionRef) ?? [];
+    siblings.push(item);
+    groups.set(item.parentQuestionRef, siblings);
+  }
+
+  const included = new Set<string>();
+  const reservedArchetypes = new Set(anchors.map(item => item.archetypeId).filter(Boolean));
+  const result: T[] = [];
+  const selected = new Set(anchors.map(item => item.questionRef));
+  for (const anchor of anchors) {
+    if (included.has(anchor.questionRef)) continue;
+    const room = limit - result.length;
+    if (room <= 0) break;
+    const siblings = groups.get(anchor.parentQuestionRef ?? '') ?? [anchor];
+    const earlier = siblings.filter(item => !selected.has(item.questionRef) && item.partOrder !== undefined &&
+      anchor.partOrder !== undefined && item.partOrder < anchor.partOrder).sort(byPart);
+    const grouped = [anchor];
+    for (const item of [...siblings.filter(item => selected.has(item.questionRef)), ...earlier]) {
+      if (grouped.length >= room) break;
+      if (included.has(item.questionRef) || grouped.some(held => held.questionRef === item.questionRef)) continue;
+      if (!selected.has(item.questionRef) && item.archetypeId) {
+        if (reservedArchetypes.has(item.archetypeId)) continue;
+        reservedArchetypes.add(item.archetypeId);
+      }
+      grouped.push(item);
+    }
+    for (const item of grouped.sort(byPart)) {
+      included.add(item.questionRef);
+      result.push(item);
+    }
+  }
+  return result;
+}
+
+/** Reorder a host's shortlist and add earlier, still-eligible parts using its existing limit. */
+export function clusterNodePracticeRefs(
+  chosen: readonly string[], eligible: readonly NodePracticeCandidate[], limit: number, pullEarlier = true,
+): string[] {
+  const byRef = new Map(eligible.map(item => [item.questionRef, item]));
+  const anchors = chosen.map(questionRef => byRef.get(questionRef) ?? { questionRef });
+  const unattempted = pullEarlier ? [...byRef.values()].filter(item => item.lastAttemptedAt === null && item.lastOutcome === null) : [];
+  return clusterParts(anchors, unattempted, limit).map(item => item.questionRef);
+}
+
+export function questionPartMembership(edges: readonly { readonly kind: string; readonly fromId: string; readonly toId: string;
+  readonly scope: string }[]): ReadonlyMap<string, Pick<NodePracticeCandidate, 'parentQuestionRef' | 'partOrder'>> {
+  const byId = new Map<string, Pick<NodePracticeCandidate, 'parentQuestionRef' | 'partOrder'>>();
+  const ambiguous = new Set<string>();
+  for (const edge of edges) {
+    if (edge.kind !== 'part_of') continue;
+    const order = /^question-part:([1-9][0-9]{0,8})$/.exec(edge.scope)?.[1];
+    const existing = byId.get(edge.fromId);
+    if (existing && existing.parentQuestionRef !== edge.toId) ambiguous.add(edge.fromId);
+    byId.set(edge.fromId, { parentQuestionRef: edge.toId,
+      ...(order !== undefined ? { partOrder: Number(order) } : existing?.parentQuestionRef === edge.toId && existing.partOrder !== undefined
+        ? { partOrder: existing.partOrder } : {}) });
+  }
+  for (const id of ambiguous) byId.delete(id);
+  return byId;
+}
+
 export function selectQuestionsForConceptNode(input: SelectNodePracticeInput): NodePracticeSelection {
   const row = object(input);
   const node = parseNode(row.node);
@@ -238,13 +314,14 @@ export function selectQuestionsForConceptNode(input: SelectNodePracticeInput): N
     return { kind: 'empty', suggestedAction: 'start_classroom', reason: EMPTY_REASON };
   }
 
+  const clustered = clusterParts(selected, ordered.filter(item => item.unattempted), limit);
   const title = node.title.endsWith('自测') ? node.title : `${node.title} · 节点自测`;
   return {
     kind: 'ready',
     title,
-    questionRefs: selected.map(item => item.questionRef),
-    reason: buildReason(selected, foldedCount),
-    basis: selected.map(item => ({
+    questionRefs: clustered.map(item => item.questionRef),
+    reason: buildReason(clustered, foldedCount),
+    basis: clustered.map(item => ({
       questionRef: item.questionRef,
       conceptId: item.conceptId,
       scope: item.scope,
@@ -253,4 +330,46 @@ export function selectQuestionsForConceptNode(input: SelectNodePracticeInput): N
       evidenceRef: item.evidenceRef,
     })),
   };
+}
+
+/** Apply the information-gain plan and exposure locks before grouping sibling questions. */
+export function finalizeNodePracticeSelection(input: {
+  readonly practice: SelectNodePracticeInput;
+  readonly initial: Extract<NodePracticeSelection, { kind: 'ready' }>;
+  readonly selectionPlan: {
+    readonly selected: readonly { readonly id: string }[];
+    readonly eliminated: readonly { readonly reasonCode: string }[];
+  } | undefined;
+  readonly lockIds: Iterable<string>;
+  readonly redPenRefs: readonly string[];
+  readonly fillEarlierSiblings: boolean;
+}) {
+  const { practice, initial, selectionPlan, lockIds, redPenRefs, fillEarlierSiblings } = input;
+  const count = practice.limit;
+  const exposureLockIds = new Set(lockIds);
+  const locked = (id: string) => exposureLockIds.has(id);
+  const exposureEliminated = selectionPlan?.eliminated.every(entry => ['exposed_attempted', 'exposed_posttest', 'exposed_help', 'variant_spoiled']
+    .includes(entry.reasonCode)) ?? false;
+  const allExposureLocked = Boolean(selectionPlan && !selectionPlan.selected.length && selectionPlan.eliminated.length > 0 && exposureEliminated);
+  const linked = (id: string) => practice.candidates.some(candidate => candidate.questionRef === id);
+  let chosen: string[];
+  if (selectionPlan?.selected.length) {
+    const engine = selectionPlan.selected.map(item => item.id).filter(linked);
+    const redPen = redPenRefs.filter(id => !locked(id));
+    const ordered = [...redPen, ...engine.filter(id => !redPen.includes(id))];
+    chosen = [...new Set(ordered)].slice(0, count ?? 5);
+  } else if (allExposureLocked) chosen = [];
+  else if (selectionPlan) chosen = [...initial.questionRefs.filter(id => !locked(id))];
+  else chosen = [...initial.questionRefs];
+  const eligible = practice.candidates.filter(item => !selectionPlan || !locked(item.questionRef));
+  chosen = clusterNodePracticeRefs(chosen, eligible, count ?? Math.max(chosen.length, initial.questionRefs.length), fillEarlierSiblings);
+  const consistent = selectQuestionsForConceptNode({ ...practice,
+    candidates: practice.candidates.filter(item => chosen.includes(item.questionRef)), limit: Math.max(1, chosen.length) });
+  const fallbackBasis = initial.basis.filter(item => chosen.includes(item.questionRef));
+  const basisSource = consistent.kind === 'ready' ? consistent.basis : fallbackBasis;
+  const basisItems = [...basisSource].sort((a, b) => chosen.indexOf(a.questionRef) - chosen.indexOf(b.questionRef));
+  return { title: initial.title, questionRefs: chosen,
+    reason: consistent.kind === 'ready' ? consistent.reason : (chosen.length ? initial.reason
+      : '该知识点下的题目均已曝光，无法独立检验，建议先补拍新题或生成安全变式。'),
+    basis: basisItems };
 }

@@ -29,6 +29,8 @@ export type QuestionVerificationDraft = {
   readonly prompt: string;
   readonly answer: string;
   readonly pythonCheck?: string;
+  readonly partAnswers?: readonly string[];
+  readonly partPythonChecks?: readonly string[];
 };
 
 export type QuestionVerificationOptions = {
@@ -459,10 +461,11 @@ async function solveBlindly(
   const system = slot === 1
     ? '你是独立解题验证器。仅根据题干独立正向求解，不要编造或参考外部答案。仅输出严格 JSON 对象：{"answer": string}。'
     : '你是独立复核解题器。请换用另一独立解法或逆向校验重新求解此题。仅输出严格 JSON 对象：{"answer": string}。';
+  const instruction = draft.partAnswers ? '组合题必须在 answer 中输出各小题最终答案的字符串数组，顺序与题面一致。' : '';
   const blindPayload = JSON.stringify({ title: draft.title, prompt: draft.prompt });
   const timeoutMs = options.timeoutMs !== undefined ? Math.min(SOLVER_TIMEOUT_MS, options.timeoutMs) : SOLVER_TIMEOUT_MS;
   const completion = await invokeBackgroundCompletion(options.provider, [
-    { role: 'system', content: system },
+    { role: 'system', content: draft.partAnswers ? system.replace('{"answer": string}', '{"answer": string[]}') + instruction : system },
     { role: 'user', content: `请独立求解下列题目并仅输出 JSON 最终答案：\n${blindPayload}` },
   ], {
     requestPrefix: prefix,
@@ -473,8 +476,30 @@ async function solveBlindly(
     ...(options.signal ? { signal: options.signal } : {}),
   });
   const parsed = extractJsonObject(completion.content);
+  if (draft.partAnswers) {
+    const answers = parsed?.answer;
+    return Array.isArray(answers) && answers.length === draft.partAnswers.length &&
+      answers.every(answer => typeof answer === 'string' && answer.trim()) ? JSON.stringify(answers) : null;
+  }
   const answer = parsed && typeof parsed.answer === 'string' ? parsed.answer.trim() : '';
   return answer || null;
+}
+
+async function verifyPythonChecks(expressions: readonly string[], options: QuestionVerificationOptions) {
+  if (!expressions.length) return undefined;
+  const verify = options.pythonVerifier ?? runIsolatedPythonCheck;
+  let incomplete: Awaited<ReturnType<PythonCheckVerifier>> | undefined;
+  for (const expression of expressions) {
+    if (options.signal?.aborted) return { ran: false };
+    try {
+      const result = await verify(expression, options.signal);
+      if (result.ran && result.passed === false) return result;
+      if (!result.ran || result.passed !== true) incomplete ??= { ran: false, detail: result.detail ?? '验算未返回布尔结果。' };
+    } catch {
+      incomplete ??= { ran: false, detail: 'Python 验算执行失败。' };
+    }
+  }
+  return incomplete ?? { ran: true, passed: true };
 }
 
 /** Run answer-stripped blind dual-solving and optional isolated Python verification on a draft question. */
@@ -494,15 +519,12 @@ export async function verifyAuthoredQuestionDraft(
     throw new TeachingError('provider_timeout', '后台模型请求已取消。');
   }
 
-  const pythonExpr = draft.pythonCheck?.trim() ?? '';
-  const pythonTask = pythonExpr
-    ? (options.pythonVerifier ?? runIsolatedPythonCheck)(pythonExpr, options.signal)
-    : Promise.resolve(undefined);
+  const expressions = [draft.pythonCheck ?? '', ...(draft.partPythonChecks ?? [])].map(expression => expression.trim()).filter(Boolean);
 
   const [solve1, solve2, pythonSettled] = await Promise.allSettled([
     solveBlindly(draft, 1, options),
     solveBlindly(draft, 2, options),
-    pythonTask,
+    verifyPythonChecks(expressions, options),
   ]);
   if (options.signal?.aborted) {
     throw new TeachingError('provider_timeout', '后台模型请求已取消。');
@@ -524,9 +546,13 @@ export async function verifyAuthoredQuestionDraft(
   const pythonPassed = pythonRan ? pythonResult?.passed : undefined;
   const pythonFailed = pythonRan && pythonPassed === false;
 
-  const ans1Mismatch = ans1 !== null && !answersEquivalent(ans1, draft.answer);
-  const ans2Mismatch = ans2 !== null && !answersEquivalent(ans2, draft.answer);
-  const solversDisagree = ans1 !== null && ans2 !== null && !answersEquivalent(ans1, ans2);
+  const expected = draft.partAnswers ? JSON.stringify(draft.partAnswers) : draft.answer;
+  const equivalent = draft.partAnswers
+    ? (left: string, right: string) => (JSON.parse(left) as string[]).every((answer, index) => answersEquivalent(answer, JSON.parse(right)[index]))
+    : answersEquivalent;
+  const ans1Mismatch = ans1 !== null && !equivalent(ans1, expected);
+  const ans2Mismatch = ans2 !== null && !equivalent(ans2, expected);
+  const solversDisagree = ans1 !== null && ans2 !== null && !equivalent(ans1, ans2);
   const hasDual = ans1 !== null && ans2 !== null;
 
   if (ans1Mismatch || ans2Mismatch || solversDisagree || pythonFailed) {

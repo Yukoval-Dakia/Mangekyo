@@ -19,9 +19,12 @@ import {
   type Revision,
 } from '@mangekyo/kernel';
 import { foldArchetypeClusters } from '@mangekyo/module-content/facts/archetype-folding';
-import { assetType, parseAsset, questionPrompt, questionSolutionFields } from '@mangekyo/module-content/facts/asset-contract';
+import { assetType, parseAsset, questionPrompt, questionSolutionFields, resolveQuestionSharedMaterials } from '@mangekyo/module-content/facts/asset-contract';
+import { intakeSharedParentSources, refreshIntakeQuestionSourcesCommand } from '@mangekyo/module-content/facts/intake-question-bank';
+import { intakeGraphSteps, listIntakeQuestionEdgeIds, syncIntakeQuestionGraphCommand } from '@mangekyo/module-content/facts/intake-question-graph';
 import { knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/facts/knowledge-edge';
 import { classifySetQuestionTeachingError, parseQuestionMetaDraft, parseSetQuestionTeachingInput, questionMetaDraftId } from '@mangekyo/module-content/facts/question-state';
+import type { AuthoredQuestionDraftInput } from '@mangekyo/module-content/facts/question-authoring';
 import { buildConceptAuthoringContext, type ConceptAuthoringContext } from './authoring-context.ts';
 import { conceptLinksFromSnap, loadExposedQuestionIds, resolveProposalConceptIds, selectionEvidenceRows } from './iqdb-selection-host.ts';
 import {
@@ -51,7 +54,7 @@ export type IssueBankCallback = (
 ) => Promise<{ id: FactId }>;
 
 export type IqdbStudioPorts<Inspected extends { public: { id: FactId; rev: Revision; status: string; title: string; prompt: string }; reviewed?: boolean; version: unknown }, ProposalInput extends { requestId: string; questionRefs: readonly QuestionRefItem[]; excludeQuestionIds?: readonly string[]; durationMinutes?: number | null }> = {
-  readonly purpose: string;
+  readonly purpose: 'teaching';
   readonly verificationConfigured: boolean;
   readonly setWorkspaceTeachingCommand: string;
   readonly materialType: string;
@@ -93,6 +96,7 @@ export type IqdbStudioPorts<Inspected extends { public: { id: FactId; rev: Revis
   readonly snapshot: <T>(run: (tx: ReadTransaction) => Promise<T>) => Promise<T>;
   readonly lockedTx: <T>(run: (tx: DbTransaction) => Promise<T>) => Promise<T>;
   readonly readStorage: (tx: ReadTransaction) => ReadContext;
+  readonly readTeaching: (tx: ReadTransaction) => ReadContext;
   readonly readStorageOrNull: (tx: ReadTransaction, id: FactId) => Promise<FactSnapshot | undefined>;
   readonly lockedTeachingCommand: <T>(
     run: (tx: DbTransaction, exec: (req: { learner: FactSnapshot['ref']['learner']; actor: 'learner'; purpose: string; type: string; id: CommandId; input: Json }) => Promise<CommandReceipt>) => Promise<T>,
@@ -121,20 +125,20 @@ export type IqdbStudioPorts<Inspected extends { public: { id: FactId; rev: Revis
         context: ConceptAuthoringContext;
         witnesses: AuthoringWitnessInput[];
         snapshots: ReadonlyMap<string, FactSnapshot>;
-        authored: { questions: readonly ({ prompt: string; sourceIds: readonly string[]; format?: string; verification?: { status?: string } } & Record<string, unknown>)[] };
+        authored: { questions: readonly (AuthoredQuestionDraftInput & { readonly sourceIds: readonly string[] })[] };
       }
   >;
   readonly buildAuthoredCommands: (input: {
     requestId: string;
     mode: 'concept_gap' | 'mistake_variant';
-    drafts: readonly Record<string, unknown>[];
+    drafts: readonly AuthoredQuestionDraftInput[];
     witnesses: AuthoringWitnessInput[];
     conceptIds: readonly string[];
     sourceQuestionId?: string;
     mistakeWitnessId?: string;
     existingQuestionPrompts: readonly string[];
-    purpose: string;
-  }) => Promise<{ questions: readonly { id: FactId; prompt: string }[]; commands: readonly { key: string; type: string; input: Record<string, unknown> & Json }[] }>;
+    purpose: 'teaching';
+  }) => Promise<{ questions: readonly { id: FactId; prompt: string; draftIndex: number }[]; commands: readonly { key: string; type: string; input: Record<string, unknown> & Json }[] }>;
 };
 
 export function createIqdbStudioHost<
@@ -333,8 +337,11 @@ export function createIqdbStudioHost<
             throw ports.makeError(409, '题目基版已变化，请刷新后再试。');
           }
           const metadata = await read.fact(await questionMetaDraftId(question.ref), { mode: 'following' });
+          const shared = allowed && includeSourceMaterial ? await intakeSharedParentSources(read, question) : undefined;
+          const materialIds = new Set(ports.questionSourceMaterialIds(question, metadata));
+          if (shared) materialIds.add(shared.material.ref.id);
           const sources = await Promise.all(
-            [...ports.questionSourceMaterialIds(question, metadata)].map(async materialId => {
+            [...materialIds].map(async materialId => {
               const material = await read.fact(materialId, { mode: 'following' });
               const intakeId = await ports.readStorageOrNull(tx, ports.intakeIdFor(materialId)).then(f => f?.ref.id);
               return {
@@ -363,20 +370,45 @@ export function createIqdbStudioHost<
               input: { id: s.id, expectedRev: s.rev, enabled: true, ...(s.intakeId ? { intakeId: s.intakeId } : {}) },
             });
           }
-          const receipt = await lockedExec({
+          const execute = (type: string, target: FactId, rev: Revision, enable?: boolean) => lockedExec({
             learner: tx.learner,
             actor: 'learner',
             purpose: 'storage',
-            type: 'content.setQuestionTeaching',
-            id: commandId(stableId('iqdb-question-teaching', questionId, requestId)),
-            input: { id: questionId, expectedRev, allowed },
+            type,
+            id: commandId(target === questionId && type === 'content.setQuestionTeaching'
+              ? stableId('iqdb-question-teaching', questionId, requestId)
+              : stableId('iqdb-shared-source-teaching', type, questionId, target, requestId)),
+            input: { id: target, expectedRev: rev, ...(enable === undefined ? {} : { allowed: enable }) },
           });
+          const refresh = async (target: FactId, rev: Revision) => {
+            const receipt = await execute(refreshIntakeQuestionSourcesCommand, target, rev);
+            return receipt.wrote.find(w => w.id === target)?.rev ?? rev;
+          };
+          let questionRev = question.ref.rev;
+          if (shared) {
+            const parent = shared.parent.ref;
+            const parentRev = await refresh(parent.id, parent.rev);
+            await execute('content.setQuestionTeaching', parent.id, parentRev, true);
+            questionRev = await refresh(questionId, questionRev);
+          }
+          const receipt = await execute('content.setQuestionTeaching', questionId, questionRev, allowed);
+          const rev = receipt.wrote.find(w => w.id === questionId)?.rev ?? questionRev;
+          if (shared) {
+            const edgeIds = await listIntakeQuestionEdgeIds(tx, [questionId, shared.parent.ref.id]);
+            if (edgeIds.length) {
+              for (const step of intakeGraphSteps) await lockedExec({
+                learner: tx.learner, actor: 'learner', purpose: 'storage', type: syncIntakeQuestionGraphCommand,
+                id: commandId(stableId('iqdb-intake-graph', questionId, requestId, step)),
+                input: { id: questionId, expectedRev: rev, edgeIds, step },
+              });
+            }
+          }
           const sourceMaterialAuthorized = sources.every(s => s.teaching || pending.some(p => p.id === s.id));
           return {
             id: questionId,
-            rev: receipt.wrote.find(w => w.id === questionId)?.rev ?? expectedRev,
+            rev,
             teachingAuthorized: allowed,
-            changed: receipt.wrote.length > 0,
+            changed: receipt.wrote.length > 0 || questionRev !== expectedRev,
             sourceMaterialAuthorized,
           };
         });
@@ -422,13 +454,16 @@ export function createIqdbStudioHost<
       const issueAuthorPaper = async (title: string, items: { id: FactId; rev: number; asset: QAsset }[]) => {
         const plain = items.filter(i => !i.asset.blocks.some(b => b.body.kind === 'interaction') && i.asset.assessment_contract === undefined);
         if (!issuePaper || !ports.savePaper || !plain.length) return {};
-        const questions = plain.map(i => {
+        const questions = await ports.snapshot(tx => Promise.all(plain.map(async i => {
           const sol = questionSolutionFields(i.asset);
           const rubric = sol.rubric || sol.answer
             ? [sol.answer && `参考答案：${sol.answer}`, sol.rubric].filter(Boolean).join('\n')
             : '请独立完成并核对解析。';
-          return { kind: 'rubric' as const, prompt: questionPrompt(i.asset), rubric };
-        });
+          const sharedMaterials = await resolveQuestionSharedMaterials(ports.readTeaching(tx), i.asset);
+          if (i.asset.blocks.some(block => block.body.kind === 'sharedMaterial') && !sharedMaterials.length)
+            throw ports.makeError(409, '组合题的共用题干暂不可读取。');
+          return { kind: 'rubric' as const, prompt: questionPrompt(i.asset), rubric, ...(sharedMaterials.length ? { sharedMaterials } : {}) };
+        })));
         const paper = await ports.savePaper({
           requestId: stableId('iqdb-author-paper', requestId),
           materialId: null,
@@ -560,14 +595,7 @@ export function createIqdbStudioHost<
         existingQuestionPrompts: context.existingQuestionPrompts,
         purpose: ports.purpose,
       });
-      const verifiedIds = new Set(
-        built.questions
-          .filter((q, i) => {
-            const draft = authored.questions.find(d => d.prompt.trim() === q.prompt) ?? authored.questions[i];
-            return draft?.verification?.status === 'verified';
-          })
-          .map(q => q.id),
-      );
+      const verifiedIds = new Set(built.questions.filter(q => authored.questions[q.draftIndex]?.verification?.status === 'verified').map(q => q.id));
       const savedAssets: { id: FactId; rev: number; asset: QAsset }[] = [];
       for (const cmd of built.commands) {
         const receipt = await ports.execAuthorCommand({
@@ -586,8 +614,8 @@ export function createIqdbStudioHost<
       const paper = await issueAuthorPaper(context.topic ? `${context.topic}巩固练习` : '针对性巩固练习', savedAssets);
       return {
         source: 'ai_authored' as const,
-        questions: built.questions.map((q, i) => {
-          const matched = authored.questions.find(d => d.prompt.trim() === q.prompt) ?? authored.questions[i];
+        questions: built.questions.map(({ draftIndex, ...q }) => {
+          const matched = authored.questions[draftIndex];
           const verification = matched?.verification;
           return {
             ...q,

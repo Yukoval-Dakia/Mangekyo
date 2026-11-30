@@ -1,13 +1,20 @@
 import { createServer } from 'node:http';
 import { expect, it } from 'vitest';
 import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
+import { createCommandReadContext } from '../../../kernel/src/commands/reads.ts';
 import { commandId, factId, type FactId } from '../../../kernel/src/declarations/ids.ts';
 import type { Json } from '../../../kernel/src/declarations/types.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
-import { intakeQuestionId } from '../../../modules/content/intake-question-bank.ts';
+import { intakeConceptId, intakeQuestionId } from '../../../modules/content/intake-question-bank.ts';
+import { buildNodePracticeInput } from '../../../modules/activity/node-practice-candidates.ts';
+import { checkQuestionTeachingSources, questionAsset, questionPrompt } from '../../../modules/content/asset.ts';
+import { readAuthorizedKnowledgeGraph } from '../../../modules/content/knowledge-graph-overview.ts';
+import { selectQuestionsForConceptNode } from '../../../modules/plan/node-practice.ts';
+import { projectQuestionPrompt } from '../../../modules/content/question-verification.ts';
 import { questionStateId, questionVerificationKey, questionVerificationMethodVersion, questionVerificationType } from '../../../modules/content/question-state.ts';
 import { stableId, studioLearner } from '../identity.ts';
 import { intakeWriteTargets } from '../intake.ts';
+import { createKnowledgeGraphAccess } from '../knowledge-graph.ts';
 import { serve } from '../http.ts';
 import { openIqdb, selectionEvidenceRows } from '../iqdb.ts'; import { isCanonicalEvidenceSlice } from '../../../executors/python-deriver/schema.ts';
 import { openWorkbook } from '../workbook.ts';
@@ -15,6 +22,75 @@ import { createStudioCommandHooks } from '../command-hooks.ts';
 import { loadStudioTestModule } from './modules.ts';
 
 const body = (input: unknown) => ({ headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) });
+
+it.skipIf(!testDatabaseUrl)('authorizes an intake suite stem and sources with each selected child', () =>
+  withLearnerDatabase(studioLearner, async store => {
+    const [activity, capture, content] = await Promise.all(['activity', 'capture', 'content'].map(loadStudioTestModule));
+    const hooks = createStudioCommandHooks();
+    const handle = createCommandHandler(store, { modules: [activity!, capture!, content!], hooks, crossModuleWrites: intakeWriteTargets });
+    const send = (type: string, input: Json, key = type) => handle({
+      learner: studioLearner, actor: 'learner', purpose: 'storage', id: commandId(stableId(key)), type, input,
+    });
+    const materialId = factId(stableId('suite-material')), intakeId = factId(stableId('intake-document', materialId));
+    await send('activity.captureIntake', { materialId, intakeId, title: '拍卷',
+      original: { name: 'a.txt', mediaType: 'text/plain', size: 4, sha256: 'a'.repeat(64) },
+      extraction: { status: 'ok', method: 'utf8', text: '已知 x=2', error: null, warnings: [], pages: null, truncated: false, characterCount: 6 } });
+    const parts = [
+      { partId: 'a', label: '(1)', prompt: '求 x+1' }, { partId: 'b', label: '(2)', prompt: '求 x+2' },
+      { partId: 'c', label: '(3)', prompt: '求 x+3' },
+    ];
+    await send('content.confirmIntakeQuestions', { confirmedByLearner: true, materialId, expectedMaterialRev: 1, purpose: 'storage',
+      linkConcepts: true, items: ['suite', 'edited'].map(draftId => ({ draftId, title: '组合题', stem: '已知 x=2', parts, conceptTags: ['代入'] })) });
+    const parentId = await intakeQuestionId(materialId, 'suite');
+    const conceptId = await intakeConceptId('代入');
+    const [first, second, editedChild] = await Promise.all(['a', 'b', 'c'].map(part => intakeQuestionId(materialId, 'suite', part)));
+    const iqdb = openIqdb(store, false, openWorkbook(store, activity!).issueBank, content!, hooks, activity!, capture!);
+    await expect(iqdb.setTeaching(first!, { requestId: 'suite-denied', expectedRev: 1, allowed: true })).rejects.toMatchObject({ status: 409 });
+    await send('content.correctQuestion', { id: await intakeQuestionId(materialId, 'edited'), expectedRev: 1,
+      patch: { prompt: { block_id: 'prompt', anchor: 'x=2', replacement: 'x=4' } } });
+    await expect(iqdb.setTeaching(await intakeQuestionId(materialId, 'edited', 'a'), {
+      requestId: 'suite-stale-parent', expectedRev: 1, allowed: true, includeSourceMaterial: true,
+    })).rejects.toMatchObject({ status: 409 });
+    await store.snapshot({ learner: studioLearner }, async tx => {
+      const read = createCommandReadContext(tx, 'storage');
+      for (const id of [parentId, materialId, intakeId]) expect((await read.fact(id, { mode: 'following' })).purpose).toEqual(['storage']);
+    });
+    await send('content.correctQuestion', { id: editedChild!, expectedRev: 1,
+      patch: { prompt: { block_id: 'prompt', anchor: 'x+3', replacement: 'x^3' } } }, 'edit-child-prompt');
+    for (const id of [first!, second!]) {
+      const granted = await iqdb.setTeaching(id, { requestId: 'suite-grant', expectedRev: 1, allowed: true, includeSourceMaterial: true });
+      expect(granted).toMatchObject({ teachingAuthorized: true, sourceMaterialAuthorized: true, changed: true });
+      await store.snapshot({ learner: studioLearner }, async tx => {
+        const read = createCommandReadContext(tx, 'teaching'), asset = questionAsset((await read.fact(id, { mode: 'following' })).value);
+        await checkQuestionTeachingSources(read, asset);
+        expect(await projectQuestionPrompt(read, asset)).toMatchObject({ kind: 'ready', content: {
+          sharedMaterials: [{ source: { id: parentId }, pieces: [{ text: '已知 x=2' }] }],
+        } });
+        expect((await read.fact(materialId, { mode: 'following' })).purpose).toContain('teaching');
+        expect((await read.fact(intakeId, { mode: 'following' })).purpose).toContain('teaching');
+        const ids = id === first ? [first!] : [first!, second!];
+        const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, read, 'teaching'));
+        expect(graph.questionConceptLinks.map(link => link.questionId).sort()).toEqual([...ids].sort());
+        expect(graph.questionConceptLinks.every(link => link.conceptId === conceptId)).toBe(true);
+        expect(graph.edges.filter(edge => edge.kind === 'part_of').map(edge => edge.fromId).sort()).toEqual([...ids].sort());
+        const readableQuestions = await Promise.all(ids.map(async questionId => {
+          const fact = await read.fact(questionId, { mode: 'following' });
+          return { id: questionId, rev: fact.ref.rev, kind: 'content.asset' as const, prompt: questionPrompt(questionAsset(fact.value)) };
+        }));
+        const practice = buildNodePracticeInput({ graph, nodeId: conceptId, masteryByConcept: new Map(), attempts: [], readableQuestions });
+        expect(practice.candidates).toEqual(expect.arrayContaining(ids.map((questionRef, index) =>
+          expect.objectContaining({ questionRef, parentQuestionRef: parentId, partOrder: index + 1 }))));
+        expect(selectQuestionsForConceptNode(practice)).toMatchObject({ questionRefs: ids });
+      });
+    }
+    await iqdb.setTeaching(editedChild!, { requestId: 'suite-edited-child', expectedRev: 2, allowed: true, includeSourceMaterial: true });
+    await store.snapshot({ learner: studioLearner }, async tx => {
+      const read = createCommandReadContext(tx, 'teaching');
+      const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, read, 'teaching'));
+      expect(graph.questionConceptLinks.map(link => link.questionId)).not.toContain(editedChild);
+      expect(graph.edges.map(edge => edge.fromId)).not.toContain(editedChild);
+    });
+  }));
 
 it.skipIf(!testDatabaseUrl)('shows storage questions without weakening teaching admission', () =>
   withLearnerDatabase(studioLearner, async db => {

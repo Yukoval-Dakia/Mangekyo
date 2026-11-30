@@ -1,5 +1,7 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { platform, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { execFile } from 'node:child_process';
-import { platform } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 export const intakeSwiftTimeoutMs = 120_000;
@@ -54,13 +56,14 @@ function failedFromSwift(kind: 'pdf' | 'image', message: string) {
   return failure(kind === 'pdf' ? 'pdfkit' : 'vision', message);
 }
 
-async function runSwift(args: string[], input?: Buffer): Promise<{ readonly stdout: string; readonly stderr: string }> {
+async function runSwift(args: string[], input?: Buffer, signal?: AbortSignal): Promise<{ readonly stdout: string; readonly stderr: string }> {
   return new Promise((resolvePromise, rejectPromise) => {
     const child = execFile(
       process.env.MANGEKYO_SWIFT?.trim() || 'swift',
       args,
       {
         timeout: intakeSwiftTimeoutMs,
+        ...(signal ? { signal } : {}),
         maxBuffer: 8 * 1024 * 1024,
         killSignal: 'SIGKILL',
       },
@@ -74,6 +77,26 @@ async function runSwift(args: string[], input?: Buffer): Promise<{ readonly stdo
       child.stdin?.end(input);
     }
   });
+}
+
+export async function rasterizeIntakePdf(bytes: Buffer, limit: number, signal?: AbortSignal): Promise<Buffer[]> {
+  if (platform() !== 'darwin') throw new Error('PDF 页面渲染当前需要 macOS PDFKit。');
+  const folder = await mkdtemp(join(tmpdir(), 'mangekyo-pdf-'));
+  const path = join(folder, 'page');
+  try {
+    const script = fileURLToPath(new URL('./extract-document.swift', import.meta.url));
+    const { stdout } = await runSwift([script, 'raster-pdf', path, String(limit)], bytes, signal);
+    const result = JSON.parse(stdout);
+    if (result.ok !== true || !Number.isSafeInteger(result.pages) || result.pages < 1 || result.pages > limit)
+      throw new Error('PDF 页面渲染结果无效。');
+    return await Promise.all(Array.from({ length: result.pages }, (_, index) => readFile(`${path}-${index + 1}.png`, { signal })));
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}
+
+export function extractIntakePdfLocally(bytes: Buffer, limit: number) {
+  return extractLocalDocument('pdf', '-', bytes, limit);
 }
 
 export async function extractLocalDocument(kind: DocumentKind, storedPath: string, bytes: Buffer, textLimit: number) {

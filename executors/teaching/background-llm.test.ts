@@ -169,3 +169,34 @@ describe('Wave Bug-Zero P0/P1 regressions', () => {
   it('stream body asks for usage and NaN timeout falls back instead of degenerating', async () => { const seen: Record<string, unknown>[] = []; const spy: BackgroundLlmTransport = async (_e, body) => { seen.push(JSON.parse(body)); return { model: 'proxy/m1', content: '{"k":1}' }; }; expect(await createSettingsUnderstandingTransport(() => provider, { transport: spy, timeoutMs: Number.NaN }).sample({ instructions: 'sys', input: '{}', providerEffectId: 'eff-9' })).toBe('{"k":1}'); expect(seen[0]).toMatchObject({ stream: true, stream_options: { include_usage: true } }); });
   it('scout propagates failures and charges the reserve for paid providers', async () => { const failing = createSettingsResearchScoutHost(() => provider, { transport: async () => { throw new TeachingError('provider_timeout', '超时。'); } }); await expect(failing.sample({ providerEffectId: 'e3', prompt: '{}', maxOutputTokens: 256, reserveUsdMicros: 20_000 }, new AbortController().signal)).rejects.toMatchObject({ code: 'provider_timeout' }); const remote = { baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test', model: 'proxy/m1' }; const paid = createSettingsResearchScoutHost(() => remote, { retentionDays: 30, transport: async () => ({ model: 'proxy/m1', content: '{"actions":[]}' }) }); expect((await paid.sample({ providerEffectId: 'e4', prompt: '{}', maxOutputTokens: 256, reserveUsdMicros: 7_000 }, new AbortController().signal)).actualUsdMicros).toBe(7_000); });
 });
+
+it('verifies an authored suite against both ordered blind answers', async () => {
+  const provider = { baseUrl: 'http://127.0.0.1:3425/v1', model: 'proxy/m1' };
+  const draft = { title: '组合题', prompt: '设 x=2', answer: '2 和 4', explanation: '分别代入',
+    hints: ['观察条件', '代入', '分别计算'], parts: [
+      { label: '(1)', prompt: '求 x', answer: '2' },
+      { label: '(2)', prompt: '求 x²', answer: '4', hints: ['找出因子', '写成乘积', '2×2=4'],
+        variant: { relation: 'numbers_only', preserved: ['平方模型'], changed: ['代入数字'], spoilsNext: 'latter' } },
+    ] };
+  const checks: string[] = [];
+  const parentCheck = '2 + 2 == 4', partCheck = '2 ** 2 == 4';
+  const run = (answer: string[], parts = draft.parts, conflictingCheck?: string) => authorQuestionsWithModel({ topic: '代入' }, {
+    mode: 'concept_gap', provider, pythonVerifier: async expression => {
+      checks.push(expression);
+      return { ran: true, passed: expression !== conflictingCheck };
+    },
+    transport: async (_endpoint, body, _key, id) => {
+      if (id.startsWith('question-solve')) expect(JSON.stringify(body)).toContain('求 x²');
+      return { model: 'proxy/m1', content: JSON.stringify(id.startsWith('question-solve') ? { answer } : {
+        questions: [{ ...draft, pythonCheck: parentCheck, parts: parts.map((part, index) =>
+          index === 1 ? { ...part, pythonCheck: partCheck } : part) }],
+      }) };
+    },
+  });
+  expect((await run(['2', '4'])).questions[0]).toMatchObject({ parts: draft.parts,
+    verification: { status: 'verified', method: 'dual_solve_and_python', pythonPassed: true } });
+  expect(checks).toEqual([parentCheck, partCheck]);
+  for (const check of checks.slice()) await expect(run(['2', '4'], draft.parts, check)).rejects.toMatchObject({ code: 'model_failed' });
+  await expect(run(['2', '5'])).rejects.toMatchObject({ code: 'model_failed' });
+  await expect(run(['2', '4'], [])).rejects.toMatchObject({ code: 'model_failed' });
+});

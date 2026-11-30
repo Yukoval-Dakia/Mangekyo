@@ -104,7 +104,7 @@ export async function checkTextbookBasis(read: AssetReader, basis: readonly Asse
   }
 }
 
-function sameJsonValue(left: unknown, right: unknown): boolean {
+export function sameJsonValue(left: unknown, right: unknown): boolean {
   if (left === right) return true;
   if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object' ||
       Array.isArray(left) !== Array.isArray(right)) return false;
@@ -115,7 +115,7 @@ function sameJsonValue(left: unknown, right: unknown): boolean {
 
 const purposeWideningStepLimit = 16;
 
-function strictlyWidens(prev: readonly string[], next: readonly string[]): boolean {
+export function strictlyWidens(prev: readonly string[], next: readonly string[]): boolean {
   const covers = (superset: readonly string[], p: string) => superset.includes(p) || superset.includes('all');
   if (!prev.every(p => covers(next, p))) return false;
   return next.some(p => !covers(prev, p));
