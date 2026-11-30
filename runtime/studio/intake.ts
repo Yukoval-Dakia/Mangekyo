@@ -1,10 +1,12 @@
+import { gradeIntakeView } from '../../modules/activity/captured-paper-grade-view.ts';
+import capturedPaperGrade from '../../modules/activity/derivers/captured-paper-grade.ts';
 import { extractLocalDocument, identifyLocalDocument } from '@mangekyo/executor-document-extraction/local';
 import { mineruSupports } from '@mangekyo/executor-document-extraction/mineru';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { CrossModuleWrites } from '../../kernel/src/commands/contracts.ts';
 import { readHttpBody, sendHttpJson } from '../../kernel/src/http-kit.ts';
 import {
-  commandId, factId, isFactUnavailable, LifecycleError,
+  commandId, createSettledDerivation, factId, isFactUnavailable, LifecycleError,
   type CommandHooks, type Db, type DbTransaction, type Tick,
 } from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
@@ -24,7 +26,7 @@ import { questionMetaDraftType, questionStateType } from '../../modules/content/
 import { materialType } from '../../modules/content/text-material.ts';
 import type { openCapturePapers } from './capture-papers.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
-import { parseRequest, stableId, studioHost, ulidPattern } from './identity.ts';
+import { parseRequest, stableId, studioHost, studioLearner, ulidPattern } from './identity.ts';
 import { cloudIntakeSlot, enqueueCloudIntake, mineruToken, type CloudIntakeInput } from './intake-cloud.ts';
 import { completeIntakeWorkCommand, intakeCaptureId, intakeIdFor, openIntakeLifecycle } from './intake-lifecycle.ts';
 import { digest, openIntakeObjects } from './intake-objects.ts';
@@ -33,17 +35,14 @@ import { RequestError } from './sessions.ts';
 
 export { intakeSwiftTimeoutMs } from '@mangekyo/executor-document-extraction/local';
 export type { IntakeMetadata } from '../../modules/capture/intake-view.ts';
-
 export const intakeWriteTargets = {
   [captureIntakeCommand]: { create: [materialType] }, [correctIntakeCommand]: { correct: [materialType] },
   [completeCloudIntakeCommand]: { correct: [materialType] }, [completeVisionIntakeCommand]: { correct: [materialType] },
   [retryVisionIntakeCommand]: { correct: [materialType] }, [appendIntakePagesCommand]: { correct: [materialType] },
   [confirmIntakeQuestionsCommand]: { create: [questionAssetType, questionStateType, questionMetaDraftType] },
 } satisfies CrossModuleWrites;
-
 export const readBody = (request: IncomingMessage, limit: number) =>
   readHttpBody(request, limit, () => new RequestError(413, '请求内容过长。'));
-
 export function openIntake(db: Db, captureModule: LoadedModule, content: LoadedModule,
   hooks: CommandHooks = createStudioCommandHooks(), workbook?: { save(input: unknown): Promise<{ id: string }> }) {
   const host = studioHost(db), runtime = { modules: [captureModule, content], crossModuleWrites: intakeWriteTargets };
@@ -55,6 +54,8 @@ export function openIntake(db: Db, captureModule: LoadedModule, content: LoadedM
       await hooks.onFactsChanged(tx, tick, changes);
     },
   }, undefined, { crossModuleWrites: intakeWriteTargets });
+  const readGrades = createSettledDerivation(db, { learner: studioLearner, purpose: intakePurpose }, capturedPaperGrade);
+  const grades = (documentId: ReturnType<typeof intakeIdFor>, rev: number) => readGrades(documentId, { documentId }, value => value.intake.rev === rev && (value.items.length > 0 || value.references.length > 0));
   const core = createIntakeHost<Buffer>({
     prepareDeps: {
       isBuffer: Buffer.isBuffer, parseWatermark: submittedWatermark,
@@ -87,8 +88,9 @@ export function openIntake(db: Db, captureModule: LoadedModule, content: LoadedM
     ...(workbook ? { defaultWorkbook: workbook } : {}),
   });
   return {
-    ...core,
-    lifecycle,
+    ...core, lifecycle,
+    correct: (input: Parameters<typeof core.correct>[0]) => gradeIntakeView(core.correct(input), view => grades(intakeIdFor(factId(view.id)), view.revision)),
+    questionCards: (id: string) => gradeIntakeView(core.questionCards(id), view => grades(intakeIdFor(factId(id)), view.intakeRev)),
     paperReturn: (input: Parameters<typeof core.paperReturn>[0], papers: ReturnType<typeof openCapturePapers>) =>
       core.paperReturn(input, (sel, payload) => papers.upload(sel, payload)),
     completeCloud: (ref: WorkRef, input: CloudIntakeInput, extraction: IntakeExtraction) =>
@@ -98,9 +100,7 @@ export function openIntake(db: Db, captureModule: LoadedModule, content: LoadedM
       completeVisionIntake(db, runtime, hooks, ref, input, extraction, telemetry),
   };
 }
-
 const cardRouteRegex = new RegExp(`^/api/materials/(${ulidPattern})/(question-cards|confirm-drafts)$`);
-
 export async function handleIntakeRequest(
   intake: ReturnType<typeof openIntake>, request: IncomingMessage, response: ServerResponse, pathname: string,
   method: string | undefined, papers?: ReturnType<typeof openCapturePapers>, workbook?: { save(input: unknown): Promise<{ id: string }> },

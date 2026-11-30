@@ -37,6 +37,12 @@ export type KnowledgeGraphMastery = {
   readonly retrievability: number | null;
   readonly independentCount: number;
   readonly basisRefs: readonly { readonly id: FactId; readonly rev: Revision; readonly type: string }[];
+  readonly recentPaperReview?: {
+    readonly correct: number;
+    readonly incorrect: number;
+    readonly independence: 'unknown';
+    readonly basisRefs: readonly { readonly id: FactId; readonly rev: Revision; readonly type: string }[];
+  };
   readonly reason?: 'no-independent-evidence' | 'incomplete-coverage' | 'unavailable';
 };
 

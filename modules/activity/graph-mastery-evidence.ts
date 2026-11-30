@@ -1,4 +1,6 @@
-import type { BusWitness, FactId, ReadContext, Revision } from '@mangekyo/kernel';
+import { isFactUnavailable, listFactIds,
+  type BusWitness, type FactId, type ReadContext, type ReadTransaction, type Revision } from '@mangekyo/kernel';
+import { intakeFactType } from '@mangekyo/module-capture/facts/intake-document';
 import { activityEvidenceSlice } from './evidence-slice.ts';
 import { readConceptAttemptEvidence, type ConceptEvidenceRow } from './concept-evidence.ts';
 import type { KnowledgeGraphMastery } from '@mangekyo/module-content/facts/knowledge-graph-overview';
@@ -6,10 +8,50 @@ import { posttestSubmissionType } from './retention-posttest.ts';
 import { projectGraphConceptMastery, type GraphConceptMasteryView } from '@mangekyo/module-learner/facts/graph-mastery';
 import type { CognitionOutput, PythonRetentionMethod } from '@mangekyo/module-learner/facts/retention';
 import type { TextbookMasteryScope, TextbookMasterySources } from '@mangekyo/module-learner/facts/textbook-mastery';
+import { readCapturedPaperGrades } from './captured-paper-grade.ts';
 
 type EvidenceRead = Pick<ReadContext, 'fact'>;
 type PythonHost = { derive(deriver: string, payload: unknown): Promise<unknown> };
 type ConceptEvidence = Awaited<ReturnType<typeof readConceptAttemptEvidence>>;
+
+/** Paper outcomes remain observable without entering the independent memory estimate. */
+export async function withCapturedPaperReview(
+  tx: ReadTransaction, read: ReadContext, purpose: string, links: GraphMasteryEvidenceInput['links'],
+  mastery: ReadonlyMap<FactId, KnowledgeGraphMastery>,
+) {
+  if (links.length === 0) return mastery;
+  const documents = await listFactIds(tx, { types: [intakeFactType], purpose, order: 'changed_desc', limit: 100 });
+  const byQuestion = new Map<string, Set<FactId>>();
+  const questionIds = new Set<FactId>();
+  for (const { conceptId, questionId, questionRev } of links) {
+    questionIds.add(questionId);
+    const key = questionId + '@' + questionRev;
+    const concepts = byQuestion.get(key) ?? new Set<FactId>();
+    concepts.add(conceptId);
+    byQuestion.set(key, concepts);
+  }
+  const reviews = new Map<FactId, { correct: number; incorrect: number; refs: Map<string, KnowledgeGraphMastery['basisRefs'][number]> }>();
+  for (const id of documents) {
+    const grades = await readCapturedPaperGrades(read, id, questionIds).catch(error => {
+      if (!isFactUnavailable(error)) throw error;
+    });
+    if (!grades) continue;
+    for (const item of grades.items) {
+      const ref = { ...grades.intake, type: intakeFactType };
+      for (const conceptId of byQuestion.get(item.question.id + '@' + item.question.rev) ?? []) {
+        const review = reviews.get(conceptId) ?? { correct: 0, incorrect: 0, refs: new Map() };
+        review[item.verdict]++;
+        review.refs.set(ref.id + '@' + ref.rev, ref);
+        reviews.set(conceptId, review);
+      }
+    }
+  }
+  return new Map([...mastery].map(([id, view]) => {
+    const review = reviews.get(id);
+    return [id, review ? { ...view, recentPaperReview: { correct: review.correct, incorrect: review.incorrect,
+      independence: 'unknown' as const, basisRefs: [...review.refs.values()] } } : view];
+  }));
+}
 
 export type GraphMasteryEvidenceInput = {
   readonly tx: Parameters<typeof readConceptAttemptEvidence>[0];
