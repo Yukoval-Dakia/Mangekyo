@@ -217,7 +217,7 @@ function ChatRoom({
                       textarea.current?.focus();
                     }} />
                     {turn.answer?.startsWith(teachCompanionMarker) && !turn.carePause?.active &&
-                      <li className="turn"><a href="/practice">去做独立练习</a>，用后续独立作答检验刚才的方法。</li>}
+                      <li className="turn"><a href="/today?duration=3min">去「今天」选独立练习</a>，找一道需要用到刚才方法的新题，独立作答。</li>}
                   </ReadReply.Provider>),
                 pending && <li key={session?.status === 'pending' ? session.currentTurnId : 'sending'} className="turn">
                   {(chat.sendingAnswer || session?.pendingAnswer) && (
