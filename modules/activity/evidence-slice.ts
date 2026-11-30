@@ -1,7 +1,9 @@
+import type { WorkbookAppealGrades } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
 import type { CanonicalEvidenceSliceV1, CriterionObservationV2, EvidenceEventV1, FactId, FactRef, Revision, Tick } from '@mangekyo/kernel';
 import { projectHelpExposure, type AdmittedHelpEvent, type HelpExposureEvidence } from './help-exposure.ts';
 import { helpAppliesTo, type HelpTarget } from './help-exposure-values.ts';
 import { formalItemErrorStage, type AssessmentRevisionRef, type FormalAssessmentValue } from './assessment-values.ts';
+import { currentWorkbookScore } from './workbook-assessment-values.ts';
 import type { WorkbookAttempt } from './workbook-values.ts';
 
 export type ActivityEvidenceObservation = {
@@ -14,11 +16,12 @@ export type ActivityEvidenceObservation = {
 /** Project an authorized frozen whole paper and its settled result, if any. */
 export function workbookExamPacingEvent(
   { id, rev }: FactRef, {submittedAt, effectiveDurationMs, paper}: WorkbookAttempt, frozen: AssessmentRevisionRef,
-  formal?: { state: string; releaseRef: AssessmentRevisionRef; score: FormalAssessmentValue['score'] },
+  formal?: { state: string; releaseRef: AssessmentRevisionRef; score: FormalAssessmentValue['score']; result?: FormalAssessmentValue['result'] },
+  appeals?: WorkbookAppealGrades,
 ) {
   const releaseItems = paper.assessmentRelease?.items;
   const score = formal?.state === 'complete' && releaseItems?.length === paper.questions.length &&
-    paper.questions.every(question => releaseItems.some(item => item.itemId === question.id)) ? formal.score : null;
+    paper.questions.every(question => releaseItems.some(item => item.itemId === question.id)) ? currentWorkbookScore(paper, formal.result, formal.score, appeals) : null;
   const scored = score && Number.isFinite(score.maximum) && score.maximum > 0 &&
     Number.isFinite(score.earned) && score.earned >= 0 && score.earned <= score.maximum;
   return {
@@ -37,6 +40,7 @@ export function workbookExamPacingEvent(
 
 export function workbookExamPacingItems(ref: FactRef, attempt: WorkbookAttempt, frozen: AssessmentRevisionRef,
   formal?: { state: string; releaseRef: AssessmentRevisionRef; result?: { outcomes: readonly { itemId: string; state: string; earned?: number; errorStage?: EvidenceEventV1['error_stage'] }[] } },
+  appeals?: WorkbookAppealGrades,
 ): EvidenceEventV1[] {
   if (!attempt.pacing || attempt.paperRev !== frozen.rev || attempt.paperId !== frozen.id) return [];
   const paperKey = JSON.stringify([frozen.id, frozen.rev]);
@@ -67,9 +71,11 @@ export function workbookExamPacingItems(ref: FactRef, attempt: WorkbookAttempt, 
     const outcomes = formal.result.outcomes.filter(outcome => outcome.itemId === id && outcome.state === 'scored');
     const criteria = (releaseItems!.find(release => release.itemId === id)?.criteria ?? []).filter(criterion => criterion.maximum !== null);
     const maximum = criteria.reduce((sum, criterion) => sum + criterion.maximum!, 0);
-    const earned = outcomes.reduce((sum, outcome) => sum + (outcome.earned ?? 0), 0);
-    if (!criteria.length || outcomes.length !== criteria.length || maximum <= 0) return process;
-    const stage = formalItemErrorStage(formal.result.outcomes, id);
+    const appeal = appeals?.get(id);
+    const earned = appeal ? appeal.score?.maximum === maximum ? appeal.score.earned : undefined
+      : outcomes.length === criteria.length ? outcomes.reduce((sum, outcome) => sum + (outcome.earned ?? 0), 0) : undefined;
+    if (earned === undefined || maximum <= 0) return process;
+    const stage = appeal ? undefined : formalItemErrorStage(formal.result.outcomes, id);
     return [...process, {
       ref: JSON.stringify([ref.id, id, 'formal']), rev: ref.rev, occurred_at: attempt.submittedAt,
       concept_ids: [], item_novelty: 'same', help_level: 'unknown', outcome: 'unknown', claim_ids: [],

@@ -175,10 +175,12 @@ export function projectBatchConceptMastery(input: BatchConceptMasteryInput): Rea
     }
 
     const latest = independent.at(-1)!;
+    const observedThrough = independent.reduce((latestTick, row) =>
+      BigInt(row.recordedTick) > BigInt(latestTick) ? row.recordedTick : latestTick, latest.recordedTick);
     const usableForecast = (forecastsByConcept.get(conceptId) ?? [])
       .filter(signal =>
         Number.isFinite(signal.probability) && signal.probability >= 0 && signal.probability <= 1 &&
-        BigInt(signal.observedThrough) >= BigInt(latest.recordedTick) &&
+        BigInt(signal.observedThrough) >= BigInt(observedThrough) &&
         (signal.crossingAt === undefined || Date.parse(signal.crossingAt) >= now))
       .sort((left, right) => {
         const diff = BigInt(right.effectiveTick) - BigInt(left.effectiveTick);

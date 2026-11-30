@@ -94,7 +94,7 @@ export function w5RoutePack(
         if (effect.kind !== 'done' || typeof effect.result !== 'string') throw new RequestError(503, '复核回执待核对。');
         return effect.result;
       } }).catch(error => ({ pending: error instanceof RequestError ? error.message : '本次未取得可核对的模型评阅，申诉待复核。' }));
-      return 'pending' in result ? result : { ...result, model: result.reportedModel ?? route.provider.model, verify: basis.verify };
+      return 'pending' in result ? result : { ...result, model: result.reportedModel ?? route.provider.model, verify: basis.verify, basis: basis.manifest };
     },
   });
   return kit => {

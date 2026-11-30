@@ -1,4 +1,5 @@
-import { factId, type FactSnapshot, type ReadTransaction, type Revision, type Tick } from '../../kernel/src/index.ts';
+import { readWorkbookAppealGrade, workbookAppealGrade, workbookAppealGradeType } from '../../modules/learner/workbook-appeal-grade.ts';
+import { createAuthorizedFactReader, factId, FactReadDeniedError, type FactSnapshot, type ReadTransaction, type Revision, type Tick } from '../../kernel/src/index.ts';
 import { parseManifest } from '../../kernel/src/derivations/manifest.ts';
 import type { AuthoringWitnessInput } from '../../modules/content/textbook-authoring.ts';
 import { FLOW_DERIVATION_SLOT_TYPES, FLOW_FACT_TYPES, indexRecordFlowSnapshot, projectRecordFlow, type FlowGraphSnapshot, type RawFlowDerivation, type RawFlowFact } from '../../modules/learner/record-flow.ts';
@@ -35,12 +36,23 @@ export async function loadAuthorizedRecordFlowSnapshot(
       [tx.learner, [...FLOW_DERIVATION_SLOT_TYPES]]),
   ]);
   const snapshots = new Map<string, FactSnapshot>(), allowed: RawFlowFact[] = [];
+  const gradeReader = createAuthorizedFactReader(tx, use, fact => !options.excludedIds?.has(fact.ref.id) && (options.maySend?.(fact) ?? true));
+  async function readGradeBasis(...args: Parameters<typeof gradeReader.fact>) {
+    const fact = await gradeReader.fact(...args);
+    if (options.include && !await options.include(tx, fact).catch(() => false)) throw new FactReadDeniedError('recipient', '复核依据不可用。');
+    await checkStudioNotionFact(tx, fact, use, recipient);
+    return fact;
+  }
   for (const row of factsRes.rows) {
     if (options.excludedIds?.has(row.id)) continue;
     const snapshot = toSnapshot(tx, row);
     if (options.maySend && !options.maySend(snapshot)) continue;
     if (options.include && !await options.include(tx, snapshot).catch(() => false)) continue;
     try { await checkStudioNotionFact(tx, snapshot, use, recipient); } catch { continue; }
+    if (row.type === workbookAppealGradeType) {
+      const grade = workbookAppealGrade(row.data);
+      if (!await readWorkbookAppealGrade({ fact: readGradeBasis }, grade.paperId, { id: grade.attemptId, rev: grade.attemptRev }, grade.itemId)) continue;
+    }
     snapshots.set(row.id, snapshot); allowed.push(row);
   }
   const derivations = derivRes.rows.filter(derivation => {

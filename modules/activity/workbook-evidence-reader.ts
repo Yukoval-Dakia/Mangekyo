@@ -1,3 +1,4 @@
+import { readWorkbookAppealGrade, workbookAppealGradeId } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
 import { factId, type DerivationId, type FactId, type FactRef, type FactSnapshot, type ReadContext, type Revision, type Tick } from '@mangekyo/kernel';
 import type { AssessmentResult, AssessmentRevisionRef } from './assessment-values.ts';
 import { formalItemOutcome } from './workbook-assessment-values.ts';
@@ -155,8 +156,11 @@ export function workbookEvidenceReader<Tx extends ActivityEvidenceReadScope>({
         (await workbookItemHistory(tx, target, birth.tick, release.issued.fact.ref.id, release.issued.tick)).cross_help) {
       process = activityHelpProcess({ kind: 'unknown', reason: 'incomplete-observation', evidenceRefs: [] }, []);
     }
+    const gradeId = workbookAppealGradeId({ paperId: target.paper.id, attemptId: id, itemId: target.itemId }, submission.ref.rev);
+    const appeal = !controlled && (cutoff === undefined || await workbookWitnessesBy(tx, [{ id: gradeId, rev: 1 as Revision }], cutoff))
+      ? await readWorkbookAppealGrade(read, attempt.paperId, submission.ref, target.itemId) : undefined;
     let formal: ReturnType<typeof formalItemOutcome>;
-    if (!controlled && paper.assessmentRelease && readFormalAssessment) {
+    if (!appeal && !controlled && paper.assessmentRelease && readFormalAssessment) {
       const saved = await readFormalAssessment(tx, paper.assessmentRelease.releaseRef, submission, opened.source, cutoff).catch(error => {
         if (unavailable(error) || unavailableRelease(error)) return undefined;
         throw error;
@@ -164,12 +168,13 @@ export function workbookEvidenceReader<Tx extends ActivityEvidenceReadScope>({
       formal = formalItemOutcome(paper, target.itemId, saved);
     }
     const rawResult = attempt.feedback.find(item => item.questionId === target.itemId)?.result;
-    const result = formal ? formal.result : rawResult === 'correct' || rawResult === 'incorrect' ? rawResult : 'unknown' as const;
+    const result = appeal ? appeal.verdict === 'correct' ? 'correct' as const : 'incorrect' as const : formal ? formal.result : rawResult === 'correct' || rawResult === 'incorrect' ? rawResult : 'unknown' as const;
+    const scoreNorm = appeal?.score ? appeal.score.earned / appeal.score.maximum : formal?.scoreNorm;
     const observation = {
       submission: { id, rev: submission.ref.rev }, itemId: target.itemId, helpLevel: process.helpLevel,
       admittedAt: birth.tick, submittedAt: attempt.submittedAt,
       result, exposure: process.exposure,
-      ...(formal?.scoreNorm === undefined ? {} : { scoreNorm: formal.scoreNorm }),
+      ...(scoreNorm === undefined ? {} : { scoreNorm }),
       ...(result === 'incorrect' && formal?.errorStage !== undefined ? { errorStage: formal.errorStage } : {}),
     };
     return {

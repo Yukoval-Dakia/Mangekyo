@@ -1,5 +1,6 @@
+import { readWorkbookAppealGrade } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
 import {
-  commandId, createAuthorizedFactReader, derivationId, factId, isFactNotFound, isFactUnavailable, isKernelErrorKind, manifestFactInputs, parseManifest, readDerivationSlot, readEffectiveDerivation,
+  commandId, createAuthorizedFactReader, derivationId, factId, isFactNotFound, isFactUnavailable, isKernelErrorKind, invalidateFactViewDependents, manifestFactInputs, parseManifest, readDerivationSlot, readEffectiveDerivation,
   revalidateManifest, stableId, type CommandRuntimeOptions, type DbTransaction, type FactId, type FactReadOptions, type FactSnapshot, type HostCommandInput, type LearnerHost, type Manifest,
   type ManifestInput, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel';
@@ -53,7 +54,7 @@ type Ports = {
   checkWatermark: (tx: ReadTransaction, watermark: string) => Promise<void>;
   fail: (status: number, message: string) => never;
   readFormal: (tx: ReadTransaction, release: AssessmentRelease, ref: AssessmentRevisionRef) => Promise<FormalView>;
-  evaluate: (input: RunnerInput) => Promise<(Evaluation & { verify?: TeachingBasis['verify'] }) | { pending: string }>;
+  evaluate: (input: RunnerInput) => Promise<(Evaluation & { verify?: TeachingBasis['verify']; basis?: Manifest }) | { pending: string }>;
 };
 
 export function resolveAppealEvaluation(prior: PriorWorkbookAssessment, evaluation: SettledEvaluation, resolvedAt: string): WorkbookAppealResolution {
@@ -81,9 +82,9 @@ async function optionalFact(read: FactRead, id: FactId) {
   }
 }
 
-function appealView(fact: FactSnapshot, appeal: Appeal, attemptRev: number, message = pendingMessage) {
+function appealView(fact: FactSnapshot, appeal: Appeal, attemptRev: number, message = pendingMessage, applies = true) {
   return {
-    ...appeal, id: fact.ref.id, revision: fact.ref.rev, stale: appeal.attemptRef.rev !== attemptRev,
+    ...appeal, id: fact.ref.id, revision: fact.ref.rev, stale: appeal.attemptRef.rev !== attemptRev || !applies,
     ...(appeal.status === 'pending' ? { message } : {}),
   };
 }
@@ -243,8 +244,11 @@ export function openWorkbookAppealHost({ host, command, checkWatermark, fail, re
         const self = await optionalFact(read, workbookReviewId(workbookSelfEvaluationType, target));
         if (self?.type === workbookSelfEvaluationType) selfEvaluations.push([question.id, workbookSelfEvaluation(self.value)]);
         const fact = await optionalFact(read, workbookReviewId(workbookGradeAppealType, target));
-        if (fact?.type === workbookGradeAppealType)
-          appeals.push([question.id, appealView(fact, workbookGradeAppeal(fact.value), attemptRef.rev)]);
+        if (fact?.type === workbookGradeAppealType) {
+          const appeal = workbookGradeAppeal(fact.value);
+          const applies = appeal.status === 'pending' || Boolean(await readWorkbookAppealGrade(read, ids.paperId, attemptRef, question.id));
+          appeals.push([question.id, appealView(fact, appeal, attemptRef.rev, undefined, applies)]);
+        }
       }
       return { selfEvaluations: Object.fromEntries(selfEvaluations), appeals: Object.fromEntries(appeals) };
     });
@@ -270,7 +274,11 @@ export function openWorkbookAppealHost({ host, command, checkWatermark, fail, re
 
     const { item, fact, appeal, manifest } = gathered;
     const current = (message?: string) => appealView(fact, appeal, item.attemptRef.rev, message);
-    if (appeal.status === 'resolved' || (expectedReason !== undefined && appeal.reason !== expectedReason)) return current();
+    if (appeal.status === 'resolved') {
+      const applies = await host.snapshot(tx => readWorkbookAppealGrade(host.read(tx, storage), target.paperId, item.attemptRef, target.itemId));
+      return appealView(fact, appeal, item.attemptRef.rev, undefined, Boolean(applies));
+    }
+    if (expectedReason !== undefined && appeal.reason !== expectedReason) return current();
 
     const verifyArchive = async (tx: ReadTransaction) => {
       await checkWatermark(tx, watermark);
@@ -327,13 +335,20 @@ export function openWorkbookAppealHost({ host, command, checkWatermark, fail, re
       } else {
         await verifyArchive(tx);
       }
+      // A deterministic review can also serve teaching when the same sources allow it.
+      const localBasis = local ? await openTeaching(tx, () => true) : undefined;
+      const assessmentBasis = result.basis ?? (localBasis && !('pending' in localBasis) ? localBasis.manifest
+        : { ...manifest, inputs: manifest.inputs.filter(input => input.kind !== 'fact' || input.id !== id) });
       const now = new Date().toISOString();
       const resolution = resolveAppealEvaluation(appeal.priorAssessmentSnapshot, { ...result, verdict }, now);
       await command(tx, (_tx, _request, base) =>
-        bindWorkbookReviewWitness(base, { ...target, attemptRef: item.attemptRef, now, resolution }), {
+        bindWorkbookReviewWitness(base, { ...target, attemptRef: item.attemptRef, now, resolution,
+          assessmentBasis }), {
         type: resolveWorkbookAppeal, purpose: storage, deletionWatermark: watermark,
         id: commandId(stableId(resolveWorkbookAppeal, id, String(fact.ref.rev))), input: { ...target, expectedRev: fact.ref.rev },
       });
+      await invalidateFactViewDependents(tx, await host.clock(tx), item.attemptRef,
+        [workbookRubricAssessmentType, workbookFormalAssessmentType], appeal.priorAssessmentSnapshot.assessmentId);
       const resolved = await read.fact(id, { mode: 'following' });
       return appealView(resolved, workbookGradeAppeal(resolved.value), item.attemptRef.rev);
     });
@@ -362,7 +377,8 @@ export function openWorkbookAppealHost({ host, command, checkWatermark, fail, re
       if (action === 'self') return workbookSelfEvaluation(fact.value);
       const appeal = workbookGradeAppeal(fact.value);
       if ('reason' in input && appeal.reason !== input.reason) return fail(409, '这题的申诉理由已留档。');
-      return appealView(fact, appeal, item.attemptRef.rev);
+      const applies = appeal.status === 'pending' || Boolean(await readWorkbookAppealGrade(read, input.paperId, item.attemptRef, input.itemId));
+      return appealView(fact, appeal, item.attemptRef.rev, undefined, applies);
     });
     if ('reason' in input && body.evaluateNow !== false) return reevaluate(input, watermark, input.reason);
     return saved;

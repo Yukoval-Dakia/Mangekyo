@@ -761,7 +761,10 @@ export function WorkbookSurface({
                   paperId, attemptId: submittedAttempt.id, itemId: current.id, self: currentSelf, appeal: currentAppeal,
                   suggestPartial: currentReviewVerdict === 'partial',
                   onSelf: value => updateReview(data => ({ ...data, selfEvaluations: { ...data.selfEvaluations, [current.id]: value } })),
-                  onAppeal: value => updateReview(data => ({ ...data, appeals: { ...data.appeals, [current.id]: value } })),
+                  onAppeal: value => {
+                    updateReview(data => ({ ...data, appeals: { ...data.appeals, [current.id]: value } }));
+                    if (value.status === 'resolved') void refreshPaper().catch(() => setActionError('复核结论已保存，卷面刷新失败。'));
+                  },
                 } : undefined}
                 correctionBusy={correctingItem === current.id}
                 onCorrect={currentCorrection ? () => void handleCorrect(current.id, currentCorrection.attemptRev) : undefined}
@@ -970,7 +973,7 @@ export function WorkbookSurface({
         <div className="wbv2-submitbar">
           <p className="wbv2-attach-note ok">
             已交卷{submittedAttempt.correctCount !== undefined && submittedAttempt.total
-              ? `：${Object.values(review?.appeals ?? {}).some(appeal => appeal.status === 'resolved' && !appeal.stale) ? '原判' : ''}答对 ${submittedAttempt.correctCount} / ${submittedAttempt.total}`
+              ? `：答对 ${submittedAttempt.correctCount} / ${submittedAttempt.total}`
               : '，可在上方回看每题反馈与口诀对照。'}
           </p>
           {actionError && <p className="wbv2-error" role="alert">{actionError}</p>}

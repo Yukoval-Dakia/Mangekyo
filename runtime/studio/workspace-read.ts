@@ -1,9 +1,12 @@
+import { checkStudioNotionFact } from './notion.ts';
+import { readWorkbookAppealGrades } from '../../modules/learner/workbook-appeal-grade.ts';
 import { learningToolError } from '../../executors/teaching/tool-error.ts';
-import { createBusScope, isFactUnavailable, parseManifest, type FactSnapshot, type ManifestInput, type ReadTransaction, type Revision } from '../../kernel/src/index.ts';
+import { createAuthorizedFactReader, createBusScope, isFactUnavailable, parseManifest, type FactSnapshot, type ManifestInput, type ReadTransaction, type Revision, type Tick } from '../../kernel/src/index.ts';
+import { workbookWitnessesBy } from '../../modules/activity/evidence-read.ts';
 import { readTeachingAttemptAssessments } from '../../modules/activity/learning-attempt-read.ts';
 import { readLearningOverview } from '../../modules/activity/learning-overview.ts';
 import { isSourceFactId, parseLearningReference, sourceRefV1 } from '../../modules/activity/source-values.ts';
-import { workbookAttemptType, workbookFormalAssessmentType, workbookPaperType, workbookRubricAssessmentType } from '../../modules/activity/workbook-values.ts';
+import { workbookAttempt, workbookAttemptType, workbookFormalAssessmentType, workbookPaperType, workbookRubricAssessmentType } from '../../modules/activity/workbook-values.ts';
 import { workspaceReadRecord } from '../../modules/activity/workspace-source-projection.ts';
 import { knowledgeEdgeEvidenceType, knowledgeEdgeKinds, knowledgeEdgeType } from '../../modules/content/knowledge-edge.ts';
 import { buildLearnerModelPayload, extractAssessmentManifestFacts, findUnsupportedWorkspaceQueryFields, validateWorkspaceGraphParams } from '../../modules/content/workspace-slice.ts';
@@ -44,15 +47,29 @@ export async function workspaceAssessmentBasis(tx: ReadTransaction, slot: Assess
   return { slot, facts };
 }
 
+export function readWorkspaceAppealGrades(tx: ReadTransaction, attempt: FactSnapshot, maySend: WorkspaceSourceRecipient, track: SourceTrack, cutoff?: Tick) {
+  const { paperId, paper } = workbookAttempt(attempt.value);
+  const reader = createAuthorizedFactReader(tx, purpose, maySend);
+  return readWorkbookAppealGrades({ async fact(id, options) {
+    const fact = await reader.fact(id, options);
+    await checkStudioNotionFact(tx, fact, purpose, maySend);
+    track(fact, options.mode);
+    return fact;
+  } }, paperId, attempt.ref, paper.questions, cutoff === undefined ? undefined : id => workbookWitnessesBy(tx, [{ id, rev: 1 as Revision }], cutoff));
+}
+
 export async function readWorkspaceAttemptAssessments(tx: ReadTransaction, attempt: FactSnapshot, maySend: WorkspaceSourceRecipient,
-  track: (basis: WorkspaceAssessmentBasis) => void) {
-  const assessments = [];
+  track: (basis: WorkspaceAssessmentBasis) => void, trackFact: SourceTrack) {
+  const appeals = await readWorkspaceAppealGrades(tx, attempt, maySend, trackFact);
+  const assessments = [...appeals.values()].map(grade => ({ questionId: grade.itemId, verdict: grade.verdict,
+    feedback: '正式申诉复核', evidence: [] as string[], ...(grade.score ? { score: grade.score } : {}) }));
   for (const { ref, attempt: _attempt, ...assessment } of await readTeachingAttemptAssessments(tx, attempt,
     { purpose, recipientEligible: maySend(attempt) })) {
+    if (appeals.has(assessment.questionId)) continue;
     const basis = await workspaceAssessmentBasis(tx, ref, maySend);
     if (basis) { track(basis); assessments.push(assessment); }
   }
-  return assessments;
+  return { assessments, appeals };
 }
 
 export async function workspaceQuery(tx: ReadTransaction, args: Arguments, access: SourceAccess, semantic?: WorkspaceCandidateChannel) {
@@ -116,6 +133,6 @@ export async function workspaceRead(tx: ReadTransaction, args: Arguments, track:
     return proof ? JSON.stringify(proof) : workspaceSourceUnavailable;
   }
   const assessments = trackAssessment && attempt?.ref.id === record.sourceRef.fact.id && record.sourceRef.anchor.kind === 'whole'
-    ? await readWorkspaceAttemptAssessments(tx, attempt, maySend, trackAssessment) : [];
+    ? (await readWorkspaceAttemptAssessments(tx, attempt, maySend, trackAssessment, track)).assessments : [];
   return JSON.stringify(workspaceReadRecord(record, offset, assessments));
 }

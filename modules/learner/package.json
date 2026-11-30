@@ -41,6 +41,7 @@
     "./facts/sensory-anchor-evaluators": "./sensory-anchor-evaluators.ts",
     "./facts/workbook-grade-appeal": "./facts/workbook-grade-appeal.ts",
     "./facts/workbook-self-evaluation": "./facts/workbook-self-evaluation.ts",
-    "./facts/workbook-review-values": "./workbook-review-values.ts"
+    "./facts/workbook-review-values": "./workbook-review-values.ts",
+    "./facts/workbook-appeal-grade": "./workbook-appeal-grade.ts"
   }
 }

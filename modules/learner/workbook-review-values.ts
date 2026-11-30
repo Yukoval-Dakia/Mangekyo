@@ -1,4 +1,4 @@
-import { derivationId, factId, stableId, type FactId, type ReadContext, type Revision } from '@mangekyo/kernel';
+import { derivationId, factId, stableId, type FactId, type Manifest, type ReadContext, type Revision } from '@mangekyo/kernel';
 
 export const workbookSelfEvaluationType = 'learner.workbookSelfEvaluation';
 export const workbookGradeAppealType = 'learner.workbookGradeAppeal';
@@ -104,14 +104,20 @@ function priorAssessment(value: unknown, target: WorkbookReviewTarget) {
 }
 export type PriorWorkbookAssessment = ReturnType<typeof priorAssessment>;
 
+export function workbookAppealScoring(row: Record<string, unknown>) {
+  return {
+    verdict: oneOf(row.verdict, verdicts, '复核判分'),
+    ...(row.score === undefined ? {} : { score: score(row.score) }),
+    resolvedAt: instant(row.resolvedAt),
+  };
+}
+
 export function workbookAppealResolution(value: unknown) {
   const row = reviewObject(value);
   return {
+    ...workbookAppealScoring(row),
     outcome: oneOf(row.outcome, ['upheld', 'partially_upheld', 'overturned'], '复核结论'),
-    verdict: oneOf(row.verdict, verdicts, '复核判分'),
-    ...(row.score === undefined ? {} : { score: score(row.score) }),
     rationale: text(row.rationale, '复核说明', 16_000),
-    resolvedAt: instant(row.resolvedAt),
     model: text(row.model, '复核方法', 300),
   };
 }
@@ -142,6 +148,7 @@ type ReviewWitness = ReturnType<typeof workbookReviewTarget> & {
   now: string;
   prior?: PriorWorkbookAssessment;
   resolution?: WorkbookAppealResolution;
+  assessmentBasis?: Manifest;
 };
 const witnessKey = Symbol('verifiedWorkbookReview');
 

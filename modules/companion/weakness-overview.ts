@@ -3,15 +3,15 @@ import type { QuestionConceptLink, KnowledgeGraphNodeDraft } from '@mangekyo/mod
 import type { ConceptMasteryView } from '@mangekyo/module-learner/facts/knowledge-mastery';
 import { widenedRevOr } from '@mangekyo/module-learner/facts/widened-rev';
 import { projectWeaknessAndErrorSummary, type ErrorStage, type WeaknessAndErrorSummaryView, type WeaknessConceptInput, type WeaknessErrorSample, type WeaknessEvidenceRef } from '@mangekyo/module-learner/facts/weakness-error-summary';
-import type { AssessmentResult } from './assessment-values.ts';
-import { workbookMistakes } from './workbook-assessment-values.ts';
-import type { ConceptEvidenceRow } from './concept-evidence.ts';
-import { allAssessments } from './learning-attempt-read.ts';
-import { readWorkbookCorrections, sameWorkbookCorrectionAttempt, workbookCorrectionItems } from './workbook-correction.ts';
-import { listWorkbookCorrectionIds } from './workbook-operations.ts';
-import { posttestIssuanceType, retentionPaperType } from './retention-posttest.ts';
-import { readWorkbookAttempts } from './workbook-views.ts';
-import { workbookPaperType, type WorkbookPaper } from './workbook-values.ts';
+import type { AssessmentResult } from '@mangekyo/module-activity/facts/assessment-values';
+import { workbookMistakes } from '@mangekyo/module-activity/facts/workbook-assessment-values';
+import type { ConceptEvidenceRow } from '@mangekyo/module-activity/facts/concept-evidence';
+import { allAssessments } from '@mangekyo/module-activity/facts/learning-attempt-read';
+import { readWorkbookCorrections, sameWorkbookCorrectionAttempt, workbookCorrectionItems } from '@mangekyo/module-activity/facts/workbook-correction';
+import { listWorkbookCorrectionIds } from '@mangekyo/module-activity/facts/workbook-operations';
+import { posttestIssuanceType, retentionPaperType } from '@mangekyo/module-activity/facts/retention-posttest';
+import { readWorkbookAttempts } from '@mangekyo/module-activity/facts/workbook-views';
+import { workbookPaperType, type WorkbookPaper } from '@mangekyo/module-activity/facts/workbook-values';
 const paperTypes = new Set<string>([workbookPaperType, retentionPaperType, posttestIssuanceType]);
 export type WeaknessOverviewPorts = {
   readonly asOf: string; readonly read: ReadContext;
@@ -35,17 +35,17 @@ export async function gatherWeaknessOverview(tx: ReadTransaction, ports: Weaknes
     const byRev = conceptByQuestion.get(questionId) ?? conceptByQuestion.set(questionId, new Map()).get(questionId)!;
     (byRev.get(questionRev) ?? byRev.set(questionRev, []).get(questionRev)!).push(conceptId);
   }
-  for (const { id, rev, attempt, fact } of attemptFacts) {
+  for (const { id, rev, attempt, fact, appeals } of attemptFacts) {
     paperBySubmission.set(id, factId(attempt.paperId));
     const formal = attempt.paper.assessmentRelease ? await ports.formalFor(attempt.paper, { id, rev }).catch(error => {
       if (ports.isUnavailable(error)) return undefined; throw error;
     }) : undefined;
     const byItem = new Map(attempt.paper.questions.map(q => [q.id, q.sourceQuestionRef] as const));
-    for (const entry of workbookMistakes(attempt, grades.get(id) ?? [], seen, formal)) {
+    for (const entry of workbookMistakes(attempt, grades.get(id) ?? [], seen, formal, appeals)) {
       const source = byItem.get(entry.questionId);
       if (source && entry.errorStage) stageByKey.set(`${id}:${source.id}`, { errorStage: entry.errorStage, itemId: entry.questionId });
     }
-    const eligible = workbookCorrectionItems(attempt, grades.get(id) ?? [], formal).filter(itemId => byItem.get(itemId));
+    const eligible = workbookCorrectionItems(attempt, grades.get(id) ?? [], formal, appeals).filter(itemId => byItem.get(itemId));
     if (!eligible.length) continue;
     const correctionIds = await listWorkbookCorrectionIds(tx, factId(attempt.paperId), id);
     const corrected = new Set((correctionIds.length ? (await readWorkbookCorrections(correctionIds, ports.read, ports.isUnavailable)).get(id) ?? [] : []).filter(saved => sameWorkbookCorrectionAttempt(saved, fact as FactSnapshot)).map(saved => saved.itemId));

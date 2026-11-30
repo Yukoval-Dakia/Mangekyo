@@ -1,3 +1,4 @@
+import { readWorkbookAppealGrades, type WorkbookAppealGrades } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
 import {
   factId, FactNotFoundError, type CanonicalEvidenceSliceV1, type EvidenceEventV1,
   type FactId, type FactSnapshot, type ReadContext, type Revision, type Tick,
@@ -104,7 +105,7 @@ const blankExamEvent = () => ({
 
 export function buildWorkbookExamTimeValueInput(params: ExamTimeValueTarget & {
   readonly learner: FactId | string; readonly watermark: Tick;
-  readonly asOfAt: string; readonly formal?: ExamTimeValueFormalInput;
+  readonly asOfAt: string; readonly formal?: ExamTimeValueFormalInput; readonly appeals?: WorkbookAppealGrades;
   readonly estimates?: readonly ExamTimeValueEstimate[];
   readonly errorStages?: Readonly<Record<string, NonNullable<EvidenceEventV1['error_stage']>>>;
 }): { readonly request: ExamTimeValueSliceRequest; readonly recordedDurationMs: number } | undefined {
@@ -138,14 +139,16 @@ export function buildWorkbookExamTimeValueInput(params: ExamTimeValueTarget & {
   for (const item of release.items) {
     const position = timing.positions.get(item.itemId);
     if (!position) continue;
-    const score = settledItemScore(item, formal.result.outcomes);
+    const appeal = params.appeals?.get(item.itemId);
+    const maximum = item.criteria.reduce((sum, criterion) => sum + (criterion.maximum ?? 0), 0);
+    const score = appeal ? appeal.score?.maximum === maximum ? appeal.score : undefined : settledItemScore(item, formal.result.outcomes);
     if (!score) continue;
-    const ref = JSON.stringify(['formal', formal.derivationId, item.itemId]);
+    const ref = JSON.stringify(['formal', appeal?.ref.id ?? formal.derivationId, item.itemId]);
     if (ref === processRefByItem.get(item.itemId)) return undefined;
     formalRefByItem.set(item.itemId, ref);
-    const errorStage = errorStages?.[item.itemId];
+    const errorStage = appeal ? undefined : errorStages?.[item.itemId];
     formalEvents.push({
-      ref, rev: 1 as Revision, occurred_at: formalOccurredAt,
+      ref, rev: appeal?.ref.rev ?? 1 as Revision, occurred_at: appeal?.resolvedAt ?? formalOccurredAt,
       ...blankExamEvent(),
       ...(errorStage ? { error_stage: errorStage } : {}),
       exam_pacing_item: {
@@ -250,6 +253,7 @@ type ExamTimeValueChecks<TFormal> = {
 export type AuthorizedExamTimeValueBundle = {
   readonly paperRef: ExamTimeValueRef; readonly attemptRef: ExamTimeValueRef;
   readonly paperEpoch: string; readonly submissionEpoch: string;
+  readonly gradeRefs?: readonly string[];
   readonly attempt: WorkbookAttempt; readonly request: ExamTimeValueSliceRequest; readonly purpose: string;
 };
 
@@ -297,15 +301,17 @@ export async function gatherAuthorizedExamTimeValueBundle(ports: ExamTimeValueCh
       releaseEpoch: paper.accessEpoch, submissionEpoch: submission.accessEpoch,
     });
     const { rows: [clockRow] } = await ports.tx.query<{ tick: Tick }>('SELECT clock::text AS tick FROM learners WHERE id=$1', [ports.tx.learner]);
+    const appeals = await readWorkbookAppealGrades(ports.read, attempt.paperId, submission.ref, attempt.paper.questions);
     const built = buildWorkbookExamTimeValueInput({
       learner: ports.tx.learner, paperRef, attemptRef, attempt,
-      watermark: clockRow?.tick ?? ('0' as Tick), asOfAt: ports.asOfAt, formal,
+      watermark: clockRow?.tick ?? ('0' as Tick), asOfAt: ports.asOfAt, formal, appeals,
       ...(ports.estimates ? { estimates: ports.estimates } : {}),
       ...(ports.errorStages ? { errorStages: ports.errorStages } : {}),
     });
     return built ? {
       paperRef, attemptRef, paperEpoch: paper.accessEpoch, submissionEpoch: submission.accessEpoch,
       attempt, request: built.request, purpose: ports.purpose,
+      ...(appeals.size ? { gradeRefs: [...appeals.values()].map(grade => `${grade.ref.id}@${grade.ref.rev}`) } : {}),
     } : undefined;
   } catch (error) {
     if (error instanceof FactNotFoundError || error instanceof WorkbookSourceMismatch || ports.isUnavailable(error)) return undefined;
@@ -332,6 +338,8 @@ export async function revalidateAuthorizedExamTimeValueBundle(ports: ExamTimeVal
     if (!release) return false;
     if (bundle.attempt.paper.materialId !== null) await ports.read.fact(factId(bundle.attempt.paper.materialId), { mode: 'following' });
     await readFrozenWorkbookBank(ports.read as Pick<ReadContext, 'fact'>, bundle.attempt.paper);
+    const appeals = await readWorkbookAppealGrades(ports.read, bundle.paperRef.id, submission.ref, bundle.attempt.paper.questions);
+    if (JSON.stringify([...appeals.values()].map(grade => `${grade.ref.id}@${grade.ref.rev}`)) !== JSON.stringify(bundle.gradeRefs ?? [])) return false;
     const formal = await ports.readFormal(release, bundle.attemptRef, {
       releaseEpoch: bundle.paperEpoch, submissionEpoch: bundle.submissionEpoch,
     });

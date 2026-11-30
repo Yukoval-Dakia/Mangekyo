@@ -32,6 +32,10 @@
     "./facts/learning-attempt-read": "./learning-attempt-read.ts",
     "./facts/workbook-bank": "./workbook-bank.ts",
     "./facts/question-assessment": "./question-assessment.ts",
-    "./facts/assessment-values": "./assessment-values.ts"
+    "./facts/assessment-values": "./assessment-values.ts",
+    "./facts/workbook-correction": "./workbook-correction.ts",
+    "./facts/workbook-operations": "./workbook-operations.ts",
+    "./facts/retention-posttest": "./retention-posttest.ts",
+    "./facts/workbook-views": "./workbook-views.ts"
   }
 }

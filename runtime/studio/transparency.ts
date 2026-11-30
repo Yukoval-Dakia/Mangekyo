@@ -9,7 +9,7 @@ import { projectRetentionHandoff, readAiActivity } from '../../modules/companion
 import { mapConceptForecastInputs, readConceptAttemptEvidence } from '../../modules/activity/concept-evidence.ts';
 import { projectGraphMastery } from '../../modules/activity/graph-mastery-evidence.ts';
 import { studyTurn } from '../../modules/activity/values.ts';
-import { gatherWeaknessOverview } from '../../modules/activity/weakness-overview.ts';
+import { gatherWeaknessOverview } from '../../modules/companion/weakness-overview.ts';
 import { readActiveNotionSelectionSummary } from '../../modules/capture/notion-source.ts';
 import { authorizeResearchTodoSpec, readActiveMisconceptionConceptIds, readMemoryOverview } from '../../modules/companion/memory-overview.ts';
 import { researchPurpose, researchSettings } from '../../modules/companion/research.ts';

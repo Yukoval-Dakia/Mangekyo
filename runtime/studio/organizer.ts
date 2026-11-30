@@ -82,7 +82,7 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
           const flowSnap = await loadRecordFlowSnapshot(inner);
           return {
             graphSources: collectGraphConceptSources(flowSnap, goalId),
-            pendingCorrections: paused ? [] : projectPendingCorrectionCandidates(collectPendingCorrectionSources(pendingFacts, await allAssessments(inner))),
+            pendingCorrections: paused ? [] : projectPendingCorrectionCandidates(await collectPendingCorrectionSources(pendingFacts, await allAssessments(inner), host.read(inner, storagePurpose))),
             freshSources: paused ? [] : collectFreshMaterialSources(pendingFacts),
             singleConceptFaults: pendingByAttempt => collectSingleConceptFaultWitnesses(flowSnap, pendingByAttempt),
           };

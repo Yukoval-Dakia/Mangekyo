@@ -1,3 +1,4 @@
+import type { WorkbookAppealGrades } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
 import { FactNotFoundError, type FactId, type Json, type JsonObject, type ReadContext, type Revision } from '@mangekyo/kernel';
 import {
   assessmentRelease, assessmentResult, formalAssessmentValue, formalItemErrorStage, isAssessmentErrorStage,
@@ -82,6 +83,18 @@ export function scoredFormalOutcome(
   return { earned: scored.reduce((sum, outcome) => sum + outcome.earned, 0), maximum };
 }
 
+export function currentWorkbookScore(paper: WorkbookPaper, result: AssessmentResult | undefined,
+  original: { earned: number; maximum: number } | null | undefined, appeals?: WorkbookAppealGrades) {
+  if (!original || !appeals?.size) return original;
+  let earned = original.earned;
+  for (const [itemId, appeal] of appeals) {
+    const previous = result && scoredFormalOutcome(paper, itemId, result.outcomes);
+    if (!previous || appeal.score?.maximum !== previous.maximum) return null;
+    earned += appeal.score.earned - previous.earned;
+  }
+  return { earned, maximum: original.maximum };
+}
+
 /** Does the stored rubric assessment quote the same answer for this question? */
 export function matchingRubricAssessment(
   attempt: WorkbookAttempt, question: WorkbookRubricQuestion, assessment: WorkbookRubricAssessment, attemptId: string,
@@ -111,9 +124,14 @@ export function formalItemOutcome(
 }
 
 export function workbookAttemptView(id: string, attempt: WorkbookAttempt, assessments: WorkbookRubricAssessmentView[],
-  formal?: AssessmentResult): WorkbookAttemptView {
+  formal?: AssessmentResult, appeals?: WorkbookAppealGrades): WorkbookAttemptView {
   const bank = new Set(attempt.paper.questions.filter(question => question.kind === 'bank').map(question => question.id));
   const feedback = attempt.feedback.map(item => {
+    const appeal = appeals?.get(item.questionId);
+    if (appeal) {
+      const { errorStage: _stage, ...previous } = item;
+      return { ...previous, result: appeal.verdict };
+    }
     const sandboxResult = formal?.outcomes.find(outcome => outcome.itemId === item.questionId &&
       (outcome.state === 'scored' || outcome.state === 'partial') && outcome.sandboxResult !== undefined);
     const sandbox = sandboxResult !== undefined &&
@@ -144,10 +162,10 @@ export function workbookAttemptView(id: string, attempt: WorkbookAttempt, assess
     ...(attempt.paperRev === undefined ? {} : { paperRev: attempt.paperRev }),
     ...(attempt.pacing === undefined ? {} : { pacing: attempt.pacing }),
     ...(attempt.preSubmitRevised ? { preSubmitRevised: true as const } : {}),
-    answers: attempt.answers, feedback, assessments, correctCount: workbookCorrectCount(feedback),
-    total: attempt.paper.questions.filter(question => question.kind === 'bank'
+    answers: attempt.answers, feedback, assessments: assessments.filter(grade => !appeals?.has(grade.questionId)), correctCount: workbookCorrectCount(feedback),
+    total: attempt.paper.questions.filter(question => appeals?.has(question.id) || (question.kind === 'bank'
       ? feedback.some(item => item.questionId === question.id && ['correct','partial','incorrect'].includes(item.result))
-      : question.kind !== 'rubric' && (question.kind !== 'exact' || !question.selfCheck)).length,
+      : question.kind !== 'rubric' && (question.kind !== 'exact' || !question.selfCheck))).length,
   };
 }
 
@@ -260,7 +278,7 @@ export function workbookSummary(id: FactId, paper: WorkbookPaper, source: Workbo
 
 export function workbookMistakes(
   attempt: WorkbookAttempt, assessments: readonly WorkbookRubricAssessmentView[], seen: Set<string>,
-  formal?: AssessmentResult,
+  formal?: AssessmentResult, appeals?: WorkbookAppealGrades,
 ) {
   const result = [];
   for (const f of attempt.feedback) {
@@ -273,23 +291,24 @@ export function workbookMistakes(
         formalVerdict = scored.earned === scored.maximum ? 'correct' : scored.earned > 0 ? 'partial' : 'incorrect';
       }
     }
-    const verdict = grade?.verdict ?? formalVerdict ?? f.result;
+    const appeal = appeals?.get(f.questionId);
+    const verdict = appeal?.verdict ?? grade?.verdict ?? formalVerdict ?? f.result;
     if (verdict === 'pending' || verdict === 'unanswered' || verdict === 'self-check' || seen.has(key)) continue;
     seen.add(key);
     if (verdict !== 'incorrect' && verdict !== 'partial') continue;
     const q = attempt.paper.questions.find(q => q.id === f.questionId);
-    if (!q || !f.expected) continue;
-    const expected = f.expected.kind === 'exact'
+    if (!q || (!f.expected && !appeal)) continue;
+    const expected = !f.expected ? '' : f.expected.kind === 'exact'
       ? f.expected.values.join(' / ')
       : f.expected.kind === 'rubric'
         ? f.expected.rubric
         : [f.expected.value, f.expected.unit].filter(x => x !== null).join(' ');
-    const errorStage = grade?.errorStage ?? formalItemErrorStage(formal?.outcomes, f.questionId);
+    const errorStage = appeal ? undefined : grade?.errorStage ?? formalItemErrorStage(formal?.outcomes, f.questionId);
     const formalFeedback = formal?.outcomes.flatMap(outcome =>
       outcome.itemId === f.questionId && 'feedback' in outcome && outcome.feedback ? [outcome.feedback] : []).join('\n') || null;
     result.push({ paperId: attempt.paperId, title: attempt.paper.title, questionId: q.id,
       prompt: q.prompt, answer: String(f.answer), expected,
-      explanation: grade?.feedback ?? formalFeedback ?? f.explanation,
+      explanation: appeal ? '按申诉复核结果判分。' : grade?.feedback ?? formalFeedback ?? f.explanation,
       ...(errorStage ? { errorStage } : {}) });
   }
   return result;

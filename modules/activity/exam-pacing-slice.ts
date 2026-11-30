@@ -1,3 +1,4 @@
+import { readWorkbookAppealGrades } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
 import {
   factId, isFactUnavailable, type CanonicalEvidenceSliceV1, type EvidenceEventV1, type FactId,
   type FactSnapshot, type ReadContext, type ReadTransaction, type Revision, type Tick,
@@ -36,6 +37,7 @@ export type GatheredExamPacingSlice = {
   readonly checked: readonly {
     readonly attemptId: FactId; readonly attemptRev: Revision; readonly attemptEpoch: string;
     readonly paperId: FactId; readonly paperRev: Revision; readonly paperEpoch: string;
+    readonly gradeRefs?: readonly string[];
   }[];
 };
 
@@ -147,20 +149,22 @@ export async function gatherExamPacingSlice(
       });
     }
 
+    const appeals = await readWorkbookAppealGrades(deps.read, paperId, attemptFact.ref, attempt.paper.questions);
     // plan/exam-pacing@1 requires whole-paper effective_duration_ms >= 1; omit 0ms so valid attempts do not fail validation.
     const { effectiveDurationMs, ...attemptWithoutDuration } = attempt;
     const normalizedAttempt = effectiveDurationMs === 0 ? attemptWithoutDuration : attempt;
     const formalForEvent = formal && formal.state === 'complete' && formal.releaseRef && formal.score
-      ? { state: formal.state, releaseRef: formal.releaseRef, score: formal.score } : undefined;
+      ? { state: formal.state, releaseRef: formal.releaseRef, score: formal.score, ...(formal.result ? { result: formal.result } : {}) } : undefined;
     const formalForItems = formal && formal.state === 'complete' && formal.releaseRef
       ? { state: formal.state, releaseRef: formal.releaseRef, ...(formal.result ? { result: formal.result } : {}) } : undefined;
 
-    events.push(workbookExamPacingEvent(attemptFact.ref, normalizedAttempt, paperRef, formalForEvent) as EvidenceEventV1);
-    events.push(...workbookExamPacingItems(attemptFact.ref, attempt, paperRef, formalForItems));
+    events.push(workbookExamPacingEvent(attemptFact.ref, normalizedAttempt, paperRef, formalForEvent, appeals) as EvidenceEventV1);
+    events.push(...workbookExamPacingItems(attemptFact.ref, attempt, paperRef, formalForItems, appeals));
     if (attempt.submittedAt > maxOccurredAt) maxOccurredAt = attempt.submittedAt;
     checked.push({
       attemptId: attemptFact.ref.id, attemptRev: attemptFact.ref.rev, attemptEpoch: attemptFact.accessEpoch,
       paperId: paperRef.id, paperRev: paperRef.rev, paperEpoch: verified.paperFact.accessEpoch,
+      ...(appeals.size ? { gradeRefs: [...appeals.values()].map(grade => `${grade.ref.id}@${grade.ref.rev}`) } : {}),
     });
   }
 
@@ -185,6 +189,8 @@ export async function verifyExamPacingSlice(
       if (attemptFact.ref.rev !== item.attemptRev || attemptFact.accessEpoch !== item.attemptEpoch) return false;
       const verified = await verifyAttemptPaper(tx, deps, attemptFact, item.paperId, item.paperRev);
       if (!verified || verified.paperFact.accessEpoch !== item.paperEpoch) return false;
+      const appeals = await readWorkbookAppealGrades(deps.read, item.paperId, attemptFact.ref, verified.attempt.paper.questions);
+      if (JSON.stringify([...appeals.values()].map(grade => `${grade.ref.id}@${grade.ref.rev}`)) !== JSON.stringify(item.gradeRefs ?? [])) return false;
     } catch (error) {
       if (isUnavailableError(error) || (error instanceof Error && error.message === 'epoch_changed')) return false;
       throw error;
