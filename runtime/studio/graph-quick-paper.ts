@@ -8,7 +8,7 @@ import { readAuthorizedKnowledgeGraph } from '../../modules/content/knowledge-gr
 import { projectBatchConceptMastery } from '../../modules/learner/knowledge-mastery.ts';
 import { buildSelectionEvidenceSlice, buildUnifiedExposureLocks, finalizeQuestionSelection, recallSelectionCandidates,
   type QuestionSelectionPlan } from '../../modules/learner/question-selection.ts';
-import { clusterNodePracticeRefs, selectQuestionsForConceptNode } from '../../modules/plan/node-practice.ts';
+import { finalizeNodePracticeSelection, selectQuestionsForConceptNode } from '../../modules/plan/node-practice.ts';
 import type { PythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import { storageRead, studioLearner } from './identity.ts';
 import { intakeIdFor } from './intake-lifecycle.ts';
@@ -73,15 +73,14 @@ export async function issueGraphQuickPaperResponse(
       asOfAt: new Date().toISOString(), events: evidenceRows.events, omissions: evidenceRows.omissions, exposureLocks, candidates, snap,
       ...(durationMinutes === undefined ? {} : { budgetMin: durationMinutes }) });
     const selectionInput = { snap, candidates, exposureLocks, slice: slice.slice };
-    if (selection.kind === 'empty') return { kind: 'empty' as const, suggestedAction: 'start_classroom' as const, reason: selection.reason,
-      selectionInput, questions, solutions };
-    const rawDraft = mapQuickPaperDraft({ ...selection, questionRefs: selection.questionRefs.map(factId) }, questions), draft = rawDraft && applyAssetQuestionSolutions(rawDraft, solutions);
-    return draft ? { kind: 'ready' as const, selection, draft, selectionInput, questions, solutions, legacyInput }
+    if (selection.kind === 'empty') return { ...selection, selectionInput };
+    const hasReadableQuestion = selection.questionRefs.some(id => questions.some(question => question.id === id));
+    return hasReadableQuestion ? { kind: 'ready' as const, selection, selectionInput, questions, solutions, legacyInput }
       : { kind: 'empty' as const, suggestedAction: 'start_classroom' as const,
-        reason: '该知识点尚未收录可自测题，建议先开 10 分钟微课或拍入相关练习。', selectionInput, questions, solutions };
+        reason: '该知识点尚未收录可自测题，建议先开 10 分钟微课或拍入相关练习。', selectionInput };
   });
   let selectionPlan: QuestionSelectionPlan | undefined;
-  if ('selectionInput' in prepared && pythonHost) {
+  if (pythonHost) {
     const derived = await pythonHost.derive('plan/information-gain@2', prepared.selectionInput.slice);
     const infoGain = derived?.kind === 'ok' && derived.outcome.kind === 'value'
       ? derived.outcome.value as Parameters<typeof finalizeQuestionSelection>[0]['infoGain']
@@ -93,33 +92,12 @@ export async function issueGraphQuickPaperResponse(
   }
   if (prepared.kind !== 'ready') return { status: 200, body: { kind: 'empty', suggestedAction: prepared.suggestedAction,
     reason: prepared.reason, ...(selectionPlan ? { selectionPlan } : {}) } };
-  const exposureLockIds = new Set(prepared.selectionInput.exposureLocks.lockIds);
-  const locked = (id: string) => exposureLockIds.has(id);
-  const exposureEliminated = selectionPlan?.eliminated.every(entry => ['exposed_attempted', 'exposed_posttest', 'exposed_help', 'variant_spoiled']
-    .includes(entry.reasonCode)) ?? false;
-  const allExposureLocked = Boolean(selectionPlan && !selectionPlan.selected.length && selectionPlan.eliminated.length > 0 && exposureEliminated);
-  const linked = (id: string) => prepared.legacyInput.candidates.some(candidate => candidate.questionRef === id);
-  let chosen: string[];
-  if (selectionPlan?.selected.length) {
-    const engine = selectionPlan.selected.map(item => item.id).filter(linked);
-    const redPen = prepared.questions.filter(q => q.isRedPenError && !locked(q.id));
-    const ordered = [...redPen.map(q => q.id as string), ...engine.filter(id => !redPen.some(q => q.id === id))];
-    chosen = [...new Set(ordered)].slice(0, count ?? 5);
-  } else if (allExposureLocked) chosen = [];
-  else if (selectionPlan) chosen = [...prepared.selection.questionRefs.filter(id => !locked(id))];
-  else chosen = [...prepared.selection.questionRefs];
-  const eligible = prepared.legacyInput.candidates.filter(item => !selectionPlan || !locked(item.questionRef));
-  chosen = clusterNodePracticeRefs(chosen, eligible, count ?? Math.max(chosen.length, prepared.selection.questionRefs.length), durationMinutes === undefined);
-  const consistent = selectQuestionsForConceptNode({ ...prepared.legacyInput,
-    candidates: prepared.legacyInput.candidates.filter(item => chosen.includes(item.questionRef)), limit: Math.max(1, chosen.length) });
-  const fallbackBasis = prepared.selection.basis.filter(item => chosen.includes(item.questionRef));
-  const basisSource = consistent.kind === 'ready' ? consistent.basis : fallbackBasis;
-  const basisItems = [...basisSource].sort((a, b) => chosen.indexOf(a.questionRef) - chosen.indexOf(b.questionRef));
-  const selection = { title: prepared.selection.title, questionRefs: chosen,
-    reason: consistent.kind === 'ready' ? consistent.reason : (chosen.length ? prepared.selection.reason
-      : '该知识点下的题目均已曝光，无法独立检验，建议先补拍新题或生成安全变式。'),
-    basis: basisItems };
-  const rawDraft = mapQuickPaperDraft({ title: selection.title, questionRefs: chosen.map(factId) }, prepared.questions);
+  const selection = finalizeNodePracticeSelection({
+    practice: prepared.legacyInput, initial: prepared.selection, selectionPlan,
+    lockIds: prepared.selectionInput.exposureLocks.lockIds, fillEarlierSiblings: durationMinutes === undefined,
+    redPenRefs: prepared.questions.filter(question => question.isRedPenError).map(question => question.id),
+  });
+  const rawDraft = mapQuickPaperDraft({ title: selection.title, questionRefs: selection.questionRefs.map(factId) }, prepared.questions);
   const draft = rawDraft && applyAssetQuestionSolutions(rawDraft, prepared.solutions);
   if (!draft) return { status: 200, body: { kind: 'empty', suggestedAction: 'start_classroom',
     reason: selection.reason, ...(selectionPlan ? { selectionPlan } : {}) } };

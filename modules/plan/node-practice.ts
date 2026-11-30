@@ -331,3 +331,45 @@ export function selectQuestionsForConceptNode(input: SelectNodePracticeInput): N
     })),
   };
 }
+
+/** Apply the information-gain plan and exposure locks before grouping sibling questions. */
+export function finalizeNodePracticeSelection(input: {
+  readonly practice: SelectNodePracticeInput;
+  readonly initial: Extract<NodePracticeSelection, { kind: 'ready' }>;
+  readonly selectionPlan: {
+    readonly selected: readonly { readonly id: string }[];
+    readonly eliminated: readonly { readonly reasonCode: string }[];
+  } | undefined;
+  readonly lockIds: Iterable<string>;
+  readonly redPenRefs: readonly string[];
+  readonly fillEarlierSiblings: boolean;
+}) {
+  const { practice, initial, selectionPlan, lockIds, redPenRefs, fillEarlierSiblings } = input;
+  const count = practice.limit;
+  const exposureLockIds = new Set(lockIds);
+  const locked = (id: string) => exposureLockIds.has(id);
+  const exposureEliminated = selectionPlan?.eliminated.every(entry => ['exposed_attempted', 'exposed_posttest', 'exposed_help', 'variant_spoiled']
+    .includes(entry.reasonCode)) ?? false;
+  const allExposureLocked = Boolean(selectionPlan && !selectionPlan.selected.length && selectionPlan.eliminated.length > 0 && exposureEliminated);
+  const linked = (id: string) => practice.candidates.some(candidate => candidate.questionRef === id);
+  let chosen: string[];
+  if (selectionPlan?.selected.length) {
+    const engine = selectionPlan.selected.map(item => item.id).filter(linked);
+    const redPen = redPenRefs.filter(id => !locked(id));
+    const ordered = [...redPen, ...engine.filter(id => !redPen.includes(id))];
+    chosen = [...new Set(ordered)].slice(0, count ?? 5);
+  } else if (allExposureLocked) chosen = [];
+  else if (selectionPlan) chosen = [...initial.questionRefs.filter(id => !locked(id))];
+  else chosen = [...initial.questionRefs];
+  const eligible = practice.candidates.filter(item => !selectionPlan || !locked(item.questionRef));
+  chosen = clusterNodePracticeRefs(chosen, eligible, count ?? Math.max(chosen.length, initial.questionRefs.length), fillEarlierSiblings);
+  const consistent = selectQuestionsForConceptNode({ ...practice,
+    candidates: practice.candidates.filter(item => chosen.includes(item.questionRef)), limit: Math.max(1, chosen.length) });
+  const fallbackBasis = initial.basis.filter(item => chosen.includes(item.questionRef));
+  const basisSource = consistent.kind === 'ready' ? consistent.basis : fallbackBasis;
+  const basisItems = [...basisSource].sort((a, b) => chosen.indexOf(a.questionRef) - chosen.indexOf(b.questionRef));
+  return { title: initial.title, questionRefs: chosen,
+    reason: consistent.kind === 'ready' ? consistent.reason : (chosen.length ? initial.reason
+      : '该知识点下的题目均已曝光，无法独立检验，建议先补拍新题或生成安全变式。'),
+    basis: basisItems };
+}
