@@ -97,6 +97,7 @@ export {
   readClassroomCarePause,
   readCurrentTeachingFeedback,
   readPaperReturnAssignment,
+  sourcesExistedAtTurnStart,
 } from './commands/studio-activity-reads.ts';
 export {
   findResearchReviewWork,

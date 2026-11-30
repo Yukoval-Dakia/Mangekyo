@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
-import { api, submissionId } from "../api";
 import { Icon } from "../icons";
+import { purposeChoices, purposePresets, readStoredPurpose, rememberPurpose, type IntakePurpose } from "../intake-purpose";
 import { materialFetchHelpers } from "../quick-capture-api";
 import { chatPath, materialPath, type ChatLink, type Material } from "../workspace";
 
@@ -39,6 +39,15 @@ export function QuickCaptureModal({
   const [text, setText] = useState("");
   const [file, setFile] = useState<File>();
   const [busy, setBusy] = useState(false);
+  const [purpose, setPurpose] = useState(readStoredPurpose);
+  const [temporaryText, setTemporaryText] = useState<string | null>(null);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  function updatePurpose(next: IntakePurpose) {
+    setPurpose(next);
+    rememberPurpose(next);
+    setTemporaryText(null);
+  }
   const [error, setError] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
 
@@ -87,18 +96,18 @@ export function QuickCaptureModal({
     if (busy || (!text.trim() && !file)) return;
     setBusy(true);
     setError("");
+    setTemporaryText(null);
+    const controller = new AbortController();
+    request.current = controller;
     try {
-      if (file) {
-        const result = await materialFetchHelpers.submitIntake(file, file.name.replace(/\.[^.]+$/, "") || "快速交入");
-        onSaved(`/materials/saved/${encodeURIComponent(result.id!)}`);
-      } else {
-        const result = await api<{ id?: string }>("/materials", {
-          method: "POST",
-          body: { title: "快速交入", text: text.trim(), requestId: submissionId() },
-        });
-        if (!result.id) throw new Error("服务端没有返回材料编号。");
-        onSaved(`/materials/saved/${encodeURIComponent(result.id)}`);
-      }
+      const original = file ?? new File([text.trim()], '交入文本.txt', {type: 'text/plain'});
+      const title = file ? file.name.replace(/\.[^.]+$/, "") : text.trim().slice(0, 60);
+      const result = await materialFetchHelpers.submitIntake(original, title || "快速交入", purpose, controller.signal);
+      if (result.purposePreset === 'ephemeral_24h') {
+        setTemporaryText(result.text);
+        setFile(undefined);
+        setText('');
+      } else onSaved(`/materials/saved/${encodeURIComponent(result.id)}`);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "交入尚未确认，请重试。");
     } finally {
@@ -167,6 +176,17 @@ export function QuickCaptureModal({
             <span>{file ? file.name : "选择拍照或 PDF"}</span>
             <Icon name="document" />
           </label>
+          <label className="field">
+            <span>交入用途</span>
+            <select value={purpose} disabled={busy} onChange={event => updatePurpose(event.target.value as IntakePurpose)}>
+              {purposeChoices.map(choice => <option key={choice} value={choice}>{purposePresets[choice].label}</option>)}
+            </select>
+          </label>
+          <p>{purposePresets[purpose].privacy}</p>
+          {temporaryText !== null && <details open>
+            <summary>临时原件已销毁 · 本次识别结果</summary>
+            <p style={{whiteSpace: 'pre-wrap'}}>{temporaryText || '本机没有识别出文字。'}</p>
+          </details>}
           {error && <p className="error-text" role="alert">{error}</p>}
           <div className="dialog-actions">
             <button className="text-button" type="button" onClick={() => onNavigate("/intake")}>

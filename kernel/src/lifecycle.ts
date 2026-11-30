@@ -180,5 +180,7 @@ export async function eraseOriginal(db: Db, scope: LearnerScope, request: Erasur
       'UPDATE erasure_requests SET object_removed=true WHERE learner_id=$1 AND request_id=$2', keys.slice(0,2))));
   }
   return {id:request.root, generation:saved.generation, blocked:true, original:removed ? 'removed' : 'pending',
-    copies:'unverified', backups:'unverified', devices:'unverified'} as const;
+    copies:'unverified', backups:'unverified', devices:'unverified',
+    stage: removed ? 'offline_backup_notice' : 'blocked',
+    stages: {accessBlocked:true, onlinePurged:removed, offlineBackupsUnverified:true}} as const;
 }

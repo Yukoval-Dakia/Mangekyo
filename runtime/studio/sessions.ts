@@ -20,11 +20,12 @@ import {
   mcpRevision, requiresAccountConfirmation, resolveMcpGrants, routeMatchesInput,
   sameRoute, workspaceGrantChecker, workspaceRouteRevision,
 } from './harness.ts';
-import { isStudyCaseId, studyTurn } from '../../modules/activity/values.ts';
+import { isStudyCaseId, studyTurn, studyTurnForRouting } from '../../modules/activity/values.ts';
 import {
   createSessionReadEngine,
   createTurnSubmissionEngine,
 } from '../../modules/companion/sessions-studio-host.ts';
+import { intakeFactType, materialType } from '../../modules/capture/intake-values.ts';
 import { evaluateCrisisSupport } from '../../executors/teaching/crisis-support.ts';
 import { attachmentCurrent, attachmentSources, readMaterialText, readOwnStudyTurn, textSlice } from './reading.ts';
 export { readOwnStudyTurn, readTeachingTurn } from './reading.ts';
@@ -37,7 +38,7 @@ import { currentObjectAlias, readCurrentLearningObject } from './current-learnin
 import { studioJitCounter, type StudioJitCounter } from './first-turn-jit.ts';
 import {
   confirmedTeachingMethod, firstTurn, learningToolsMethod, methodName, modelRecipientId,
-  nextTurn, purpose, requestCommand, slotType, sourceId, stableId, studioHost, studioLearner, textbookUndoId, ulidExact,
+  nextTurn, purpose, requestCommand, slotType, sourceId, stableId, studioHost, studioLearner, studioModule, textbookUndoId, ulidExact,
 } from './identity.ts';
 import { mountPermissionFields, turnArtifacts } from './presentation-store.ts';
 import { RequestError } from '../../modules/capture/request.ts';
@@ -112,9 +113,9 @@ export async function openStudio(db: Db, activity: LoadedModule, { projectRecall
     async afterFactsChanged(tx, tick, changes) {
       for (const change of changes) {
         if (change.factType !== 'activity.studyTurn' || change.kind !== 'create') continue;
-        const { id } = change.ref, submission = studyTurn((await host.read(tx, purpose).fact(id, { mode: 'following' })).value);
+        const { id } = change.ref, submission = studyTurn((await readOwnStudyTurn(tx, id)).value);
         const origin = submission.parentId && submission.accountRevision
-          ? studyTurn((await host.read(tx, purpose).fact(submission.sessionId, { mode: 'following' })).value)
+          ? studyTurnForRouting(studyTurn((await readOwnStudyTurn(tx, submission.sessionId)).value))
           : submission;
         if (submission.accountRevision) {
           const settings = await checkProviderAccount(tx,
@@ -132,7 +133,8 @@ export async function openStudio(db: Db, activity: LoadedModule, { projectRecall
       }
     },
   });
-  const handle = host.boundHandler([activity], hooks);
+  const sources = await Promise.all(['capture', 'content'].map(studioModule));
+  const handle = host.boundHandler([activity, ...sources], hooks, undefined, { crossModuleWrites: { 'activity.submitTurn': { set_purpose: [materialType, intakeFactType] } } });
   await db.query('INSERT INTO learners(id) VALUES($1) ON CONFLICT DO NOTHING', [studioLearner]);
   await fenceTeachingCutoverHost(host.lockedTx, slotType, confirmAccount().message);
   for (const studyCase of cases) {

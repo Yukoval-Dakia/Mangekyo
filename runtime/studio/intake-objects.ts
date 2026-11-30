@@ -9,7 +9,7 @@ export { digest } from '@mangekyo/executor-document-extraction/original';
 export function openIntakeObjects(db: Db) {
   const root = resolveIntakeDataDir(), host = studioHost(db);
   return openOwnedOriginalFiles(root, {
-    decode: intakeOriginal, maximumSize: intakeFileLimit,
+    ephemeral: true, decode: intakeOriginal, maximumSize: intakeFileLimit,
     unavailable: () => new RequestError(404, '原件暂不可读取。'),
     conflict: () => new RequestError(409, '原件的存储归属或内容不匹配。'),
     unavailableOwner: error => error instanceof RequestError,

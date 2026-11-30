@@ -9,6 +9,7 @@ import { normalizeConceptTags } from './shared/safe-values';
 import './intake.css';
 
 export type IntakeMetadata = {
+  purposePreset?: 'save_only' | 'learning' | 'turn_only';
   revision: number;
   id: string;
   title: string;
@@ -81,6 +82,7 @@ const statusLabels = {
 };
 
 function extractionStatusLabel(metadata: IntakeMetadata) {
+  if (metadata.purposePreset === 'save_only' && metadata.extraction.method === 'learner' && metadata.extraction.status === 'failed') return '原件已保存';
   if (metadata.extraction.status !== 'pending') return statusLabels[metadata.extraction.status];
   return metadata.requestedExtraction === 'mineru' ? '等待 MinerU 识别' : '等待视觉模型识别';
 }

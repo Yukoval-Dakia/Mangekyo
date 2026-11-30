@@ -1,5 +1,5 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { captureIntakeCommand, captureIntakeSchema, intakeFactType, materialType, intakePurpose } from '../intake-values.ts';
+import { captureIntakeCommand, captureIntakeSchema, intakeFactType, materialType, intakePreset, intakePurposes, intakeResearchPurpose } from '../intake-values.ts';
 
 export default defineCommand({
   type: captureIntakeCommand,
@@ -11,14 +11,14 @@ export default defineCommand({
       id: materialId,
       factType: materialType,
       data: data.material,
-      purpose: [intakePurpose],
+      purpose: intakePurposes(intakePreset(data.document.purposePreset)).filter(use => use !== intakeResearchPurpose),
     },
     {
       kind: 'create',
       id: intakeId,
       factType: intakeFactType,
       data: data.document,
-      purpose: [intakePurpose],
+      purpose: intakePurposes(intakePreset(data.document.purposePreset)),
     },
   ],
 });

@@ -54,9 +54,9 @@ function failedFromSwift(kind: 'pdf' | 'image', message: string) {
   return failure(kind === 'pdf' ? 'pdfkit' : 'vision', message);
 }
 
-async function runSwift(args: string[]): Promise<{ readonly stdout: string; readonly stderr: string }> {
+async function runSwift(args: string[], input?: Buffer): Promise<{ readonly stdout: string; readonly stderr: string }> {
   return new Promise((resolvePromise, rejectPromise) => {
-    execFile(
+    const child = execFile(
       process.env.MANGEKYO_SWIFT?.trim() || 'swift',
       args,
       {
@@ -69,6 +69,10 @@ async function runSwift(args: string[]): Promise<{ readonly stdout: string; read
         else resolvePromise({ stdout, stderr });
       },
     );
+    if (input) {
+      child.stdin?.on('error', rejectPromise);
+      child.stdin?.end(input);
+    }
   });
 }
 
@@ -104,7 +108,7 @@ export async function extractLocalDocument(kind: DocumentKind, storedPath: strin
   }
   const script = fileURLToPath(new URL('./extract-document.swift', import.meta.url));
   try {
-    const { stdout } = await runSwift([script, kind, storedPath]);
+    const { stdout } = await runSwift([script, kind, storedPath], storedPath === '-' ? bytes : undefined);
     const result = JSON.parse(stdout) as Record<string, unknown>;
     if (result.ok !== true) {
       return failedFromSwift(kind, typeof result.error === 'string' && result.error ? result.error : '本地文字抽取失败。');

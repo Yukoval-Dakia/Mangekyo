@@ -27,6 +27,7 @@ import {
   studyCurrentObjectRequest,
   studyMcpGrants,
   studyTurn,
+  studyTurnForRouting,
   turnResearchAccess,
   type StudyTurnReplay,
 } from '@mangekyo/module-activity/facts/values';
@@ -123,13 +124,14 @@ export function createSessionReadEngine<
     for (const row of rows) {
       const snapshot = await requireSessionTurn(tx, row.id);
       const stored = studyTurn(snapshot.value);
-      if (!stored.parentId && stored.attachment) {
+      if (!stored.parentId && stored.attachment && !stored.turnOnly) {
         materialAvailable = (await ports.attachmentCurrent(tx, stored)) && (await grantCurrent(stored));
       }
+      const allowed = stored.turnOnly ? await ports.attachmentCurrent(tx, stored) && await grantCurrent(stored) : materialAvailable;
       const { attachment: _attachment, ...withoutAttachment } = stored;
-      const submission = stored.classroom ? { ...withoutAttachment, answer: null } : materialAvailable ? stored : withoutAttachment;
+      const submission = stored.classroom ? { ...withoutAttachment, answer: null } : allowed ? stored : withoutAttachment;
       const authority = row.value
-        ? await ports.resolveTurnAuthority(tx, row.id, stored, row.manifest, materialAvailable, grantCurrent, check)
+        ? await ports.resolveTurnAuthority(tx, row.id, stored, row.manifest, allowed, grantCurrent, check)
         : 'withdrawn';
       let feedback = authority === 'authorized' ? (row.value as DisplayTurnT | null) : null;
       if (!feedback && row.settled) feedback = ports.unavailableReply(submission.model, authority === 'unconfirmed');
@@ -156,6 +158,8 @@ export function createSessionReadEngine<
       const root = studyTurn(fact.value);
       if (row.isCrisis || ports.isCrisisText(root.answer ?? '')) {
         result.push({ id: row.id, title: '安全支持对话', caseId: root.caseId });
+      } else if (root.turnOnly) {
+        result.push({ id: row.id, title: '仅本轮使用的对话', caseId: root.caseId });
       } else if (root.answer) {
         result.push({ id: row.id, title: root.answer.slice(0, 100), caseId: root.caseId });
       }
@@ -311,7 +315,8 @@ export type TurnSubmissionPorts<CaseIdT extends string, SessionViewT, SettingsT 
   readonly loadHistory: (session: string) => Promise<readonly { id: string; status: string; submission: ReturnType<typeof studyTurn> }[]>;
   readonly readMaterialText: (tx: ReadTransaction, id: string) => Promise<{ title: string; text: string } | null>;
   readonly textSlice: (text: string, start: number, len: number) => { content: string };
-  readonly attachmentSources: (tx: ReadTransaction, resolved: Extract<StudyTurnReplay['attachment'], { text: string }>) => Promise<{ digest: string } | undefined>;
+  readonly attachmentSources: (tx: ReadTransaction, resolved: Extract<StudyTurnReplay['attachment'], { text: string }>,
+    binding?: { id: FactId; phase: 'bind' }) => Promise<{ digest: string; turnOnly: boolean } | undefined>;
   readonly loadSettingsForTurn: (selected: CaseIdT, prepare: boolean) => Promise<SettingsT>;
   readonly resolveMcpGrants: (grants: NonNullable<StudyTurnReplay['grants']>, settings: SettingsT) => void;
   readonly workspaceRouteRevision: (settings: SettingsT) => Promise<string | undefined>;
@@ -340,7 +345,7 @@ export function createTurnSubmissionEngine<
       throw ports.makeError(400, '本轮后台理解授权仅用于普通同伴对话。');
     }
     const id = parent ? ports.nextTurn(session, parent) : ports.firstTurn(req);
-    const origin = parent ? await ports.snapshot(async tx => studyTurn((await ports.readOwnStudyTurn(tx, session)).value)) : undefined;
+    const origin = parent ? await ports.snapshot(async tx => studyTurnForRouting(studyTurn((await ports.readOwnStudyTurn(tx, session)).value))) : undefined;
     const requested = request.attachment;
     const attachmentInfo = requested && (await ports.snapshot(async tx => {
       const bad = (): never => {
@@ -351,10 +356,13 @@ export function createTurnSubmissionEngine<
         : await ports.readMaterialText(tx, requested.id).then(s =>
             s ? { id: requested.id, title: s.title, text: ports.textSlice(s.text, 0, 16_000).content, mode: requested.mode } : bad(),
           );
-      const basis = await ports.attachmentSources(tx, resolved);
+      const basis = await ports.attachmentSources(tx, resolved, !parent && selected === 'companion' ? { id, phase: 'bind' } : undefined);
       return basis ? { attachment: resolved, basis } : bad();
     }));
     const attachment = attachmentInfo?.attachment;
+    const turnOnly = attachmentInfo?.basis.turnOnly;
+    if (turnOnly && (attachment?.mode !== 'ask' || grants?.length || currentObject || allowBackgroundUnderstanding))
+      throw ports.makeError(400, '仅本轮材料只可用于本轮提问，请关闭外部工具、学习对象和后台理解。');
     if (requested && attachment) request.attachment = attachment;
     const settings = await ports.loadSettingsForTurn(selected, (origin?.attachment ?? attachment)?.mode === 'prepare');
     if (grants?.length) {
@@ -365,7 +373,7 @@ export function createTurnSubmissionEngine<
         throw ports.makeError(409, 'MCP 设置已变化，请重新选择本轮工具。');
       }
     }
-    const workspaceRevision = selected === 'companion' && !(origin?.attachment && !origin.workspaceRevision)
+    const workspaceRevision = !turnOnly && selected === 'companion' && !(origin?.attachment && !origin.workspaceRevision)
       ? await ports.workspaceRouteRevision(settings)
       : undefined;
     const account = ports.providerAccount(settings);
@@ -417,13 +425,14 @@ export function createTurnSubmissionEngine<
       sessionId: session,
       parentId: parent,
       answer,
+      ...(turnOnly ? { turnOnly: true } : {}),
       ...(allowBackgroundUnderstanding ? { allowBackgroundUnderstanding: true } : {}),
       ...(attachmentInfo ? { attachment: attachmentInfo.attachment, attachmentBasis: attachmentInfo.basis.digest } : {}),
       ...(boundObject ? { currentObject: boundObject } : {}),
       ...(learningToolsVersion ? { learningToolsVersion } : {}),
       ...(jitCounter ? { jitContextVersion: 1, jitCounterId: jitCounter.id } : {}),
       ...(accountRevision ? { accountRevision, accountConfirmation: 1 } : {}),
-      ...(selected === 'companion' || selected === 'riding' ? { agentVersion: workspaceRevision ? 2 : 1, allowSearch: settings.allowSearch } : {}),
+      ...(!turnOnly && (selected === 'companion' || selected === 'riding') ? { agentVersion: workspaceRevision ? 2 : 1, allowSearch: settings.allowSearch } : {}),
       ...(workspaceRevision ? { workspaceRevision, ...(!grants?.length ? { memoryVersion: 1 } : {}) } : {}),
       model: settings.model,
       reasoningEffort: settings.reasoningEffort,
@@ -432,7 +441,7 @@ export function createTurnSubmissionEngine<
       baseUrl: settings.baseUrl,
       ...(grants?.length ? { mcpGrants: grants, mcpRevision: ports.mcpRevision(grants, settings) } : {}),
     };
-    await ports.handleSubmit({ purpose: ports.purpose, id: ports.requestCommand(req), type: 'activity.submitTurn', input: { id, data } as Json });
+    await ports.handleSubmit({ purpose: turnOnly ? 'storage' : ports.purpose, id: ports.requestCommand(req), type: 'activity.submitTurn', input: { id, data } as Json });
     return ports.getSession(session);
   }
 

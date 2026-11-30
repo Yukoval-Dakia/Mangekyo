@@ -10,6 +10,7 @@ import {
   parseManifest,
   readDerivationSlot,
   stableId,
+  turnOnlyPurpose,
   type storeSettledValue,
   type DbTransaction,
   type FactId,
@@ -44,6 +45,7 @@ export type TeachStudioPorts<
     sessionId: FactId;
     parentId: FactId | null;
     answer: string | null;
+    turnOnly?: true;
     memoryVersion?: number;
     agentVersion?: number;
     workspaceRevision?: string;
@@ -100,7 +102,7 @@ export type TeachStudioPorts<
   readonly snapshot: <T>(run: (tx: ReadTransaction) => Promise<T>) => Promise<T>;
   readonly lockedTx: <T>(run: (tx: DbTransaction) => Promise<T>) => Promise<T>;
   readonly clock: (tx: ReadTransaction) => Promise<Tick>;
-  readonly readForPurpose: (tx: ReadTransaction) => ReadContext;
+  readonly readForPurpose: (tx: ReadTransaction, use?: string) => ReadContext;
   readonly readWork: (ref: TeachStudioWorkRef) => Promise<{ slotType: string; slotKey: string; deriver: string } | null | undefined>;
   readonly readReadyWork: (tx: ReadTransaction, ref: TeachStudioWorkRef) => Promise<unknown>;
   readonly finishWork: (ref: TeachStudioWorkRef, onFinish: (tx: DbTransaction, tick: Tick) => Promise<void>) => Promise<boolean>;
@@ -139,6 +141,7 @@ export type TeachStudioPorts<
   ) => Promise<void>;
   readonly publishSessionDelta: (sessionId: FactId, turnId: string, seq: number, delta: string) => Promise<number>;
   readonly publishSessionActivity: (sessionId: FactId, turnId: string, activity: unknown) => Promise<void>;
+  readonly privateTurnRoute: (turn: SubmissionT) => SubmissionT;
   readonly parseStudyTurn: (value: unknown) => SubmissionT;
   readonly readOwnStudyTurn: (tx: ReadTransaction, id: string) => Promise<FactSnapshot>;
   readonly readTeachingTurn: (tx: ReadTransaction, id: string) => Promise<FactSnapshot>;
@@ -294,6 +297,7 @@ export async function executeStudioTeachHost<
     sessionId: FactId;
     parentId: FactId | null;
     answer: string | null;
+    turnOnly?: true;
     memoryVersion?: number;
     agentVersion?: number;
     workspaceRevision?: string;
@@ -358,6 +362,7 @@ export async function executeStudioTeachHost<
   let memoryTurn: string | undefined;
   let checkTurnAccount: (() => Promise<boolean>) | undefined;
   let attachmentOrigin: SubmissionT | undefined;
+  let turnPurpose = ports.purpose;
   let authorizeWorkspaceRecipient: (() => Promise<void>) | undefined;
 
   const ledger = ports.createLedger();
@@ -399,7 +404,7 @@ export async function executeStudioTeachHost<
       const fact = await ports.readOwnStudyTurn(tx, id);
       const teaching = fact.purpose.includes(ports.purpose) || fact.purpose.includes('all');
       if (teaching) trackFact(id, fact);
-      return { data: ports.parseStudyTurn(fact.value), teaching };
+      return { data: ports.privateTurnRoute(ports.parseStudyTurn(fact.value)), teaching };
     });
 
   async function readFeedback(tx: ReadTransaction, id: string, check: CheckT, prior?: SubmissionT) {
@@ -437,7 +442,7 @@ export async function executeStudioTeachHost<
     const manifest = parseManifest({
       version: 1,
       learner,
-      purpose: ports.purpose,
+      purpose: turnPurpose,
       gatherTick: await ports.clock(tx),
       inputs: [...inputs.values()],
     });
@@ -457,7 +462,7 @@ export async function executeStudioTeachHost<
       const manifest = await validInputs(tx);
       const id = derivationId(stableId('feedback', ref.learner, ref.workId, ref.generation));
       const sourceIds = ledger.sourceIdsForDigest(feedback.workspaceBasis, ports.memoryId);
-      const summary = ports.companionForegroundSummary(feedback, sourceIds.length);
+      const summary = turnPurpose === ports.purpose ? ports.companionForegroundSummary(feedback, sourceIds.length) : undefined;
       const digest = summary ? ports.foregroundDigest(job.slotKey, manifest, sourceIds, summary) : undefined;
       await ports.publishFeedback(
         tx,
@@ -478,9 +483,22 @@ export async function executeStudioTeachHost<
     });
 
   try {
-    const turn = await ports.snapshot(tx => ports.readTeachingTurn(tx, slotKey));
+    const { turn, submission } = await ports.snapshot(async tx => {
+      const turn = await ports.readOwnStudyTurn(tx, slotKey);
+      const submission = ports.parseStudyTurn(turn.value);
+      if (submission.turnOnly) {
+        turnPurpose = turnOnlyPurpose(slotKey);
+        if (submission.sessionId !== slotKey || submission.parentId || !submission.attachment ||
+            !turn.purpose.includes(turnPurpose)) stale();
+        const scoped = ports.readForPurpose(tx, turnPurpose);
+        const material = submission.attachment!.id;
+        for (const id of [material, factId(stableId('intake-document', material))]) {
+          trackFact(id, await scoped.fact(id, { mode: 'following' }));
+        }
+      } else if (!turn.purpose.includes(ports.purpose) && !turn.purpose.includes('all')) stale();
+      return { turn, submission };
+    });
     trackFact(turn.ref.id, turn);
-    const submission = ports.parseStudyTurn(turn.value);
     if (submission.memoryVersion === 1) memoryTurn = job.slotKey;
     const prepared = await ports.prepareTeachingTurn(submission, job.deriver, priorTurn);
     const { original, origin, learningV1, task, settings, checkWorkspaceRoute, authorizeWorkspace, grants, mcpServers } = prepared;
@@ -506,7 +524,7 @@ export async function executeStudioTeachHost<
 
     let deltaSeq = 0;
     const runModelEffect = ports.createModelEffect({
-      purpose: ports.purpose,
+      purpose: turnPurpose,
       learningV1,
       settings,
       submission,

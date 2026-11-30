@@ -1,3 +1,4 @@
+import { executeToolBatch, runUnifiedAgentLoop } from './agent-loop.ts';
 import {artifactMountTrace} from './artifact-trace.ts';
 import type {FirstTurnJitContext} from './first-turn-jit.ts';
 import {learningToolError} from './tool-error.ts';
@@ -212,10 +213,16 @@ async function runStudyRounds(initial: Message[], options: StudyRunOptions, stre
   const emitActivity = async (activity: TeachingActivity) => {
     if (streamReply && options.onActivity) await options.onActivity(activity);
   };
-  for (let round = 0; round <= maxToolCalls; round++) {
+  function prepareRound() {
     const definitions = discovery ? [...coreDefinitions, ...discovery.takeDefinitions()] : coreDefinitions;
-    const available = trace.length < maxToolCalls && definitions.length > 0;
-    const context = definitions.length ? projectWorkspaceContext(messages, previews) : messages;
+    return { definitions, available: trace.length < maxToolCalls && definitions.length > 0 };
+  }
+
+  type PreparedRound = ReturnType<typeof prepareRound>;
+  const transformContext = ({ definitions }: PreparedRound) =>
+    definitions.length ? projectWorkspaceContext(messages, previews) : messages;
+
+  async function streamModel(round: number, { definitions, available }: PreparedRound, context: ReturnType<typeof transformContext>) {
     const body = JSON.stringify({ model, ...(reasoningEffort === 'default' ? {} : {reasoning_effort: reasoningEffort}), stream: true,
       ...(!anthropic ? { stream_options: { include_usage: true } } : {}), max_completion_tokens: options.maxCompletionTokens ?? 4096,
       messages: anthropic ? context : projectChatImages(context),
@@ -336,21 +343,15 @@ async function runStudyRounds(initial: Message[], options: StudyRunOptions, stre
         deliveries.delete(message);
       }
     }
-    if (!reply.calls) {
-      const writes = options.learningTools?.writes() ?? workspace?.writes();
-      for (const write of writes ?? []) collectAllowedCitationIds(write.id, allowedCitationIds);
-      const finalMessage = reply.message ? sanitizeInlineCitations(reply.message, allowedCitationIds).trim() : '';
-      if (!finalMessage && writes?.length)
-        return {message:'已为你完成这次保存。之后可以在「我」页面随时查看、修改或撤回。',
-          completion:'receipts_only' as const, trace, ...(reply.reportedModel ? {reportedModel:reply.reportedModel} : {}),
-          ...(reply.usage ? {usage: reply.usage} : {})};
-      if (!finalMessage || finalMessage.length > maxReply) throw new TeachingError('provider_response', '模型没有返回可用的答复。');
-      return { message: finalMessage, ...(reply.reportedModel ? { reportedModel: reply.reportedModel } : {}),
-        ...(reply.usage ? {usage: reply.usage} : {}), ...(trace.length ? {trace} : {}) };
-    }
+    return reply;
+  }
+
+  async function executeBatch(round: number, { definitions, available }: PreparedRound, reply: ModelReply) {
+    if (!reply.calls) return { done: true as const, value: reply };
     if (!available || (!tools && !learning && !options.beliefTools) ||
         !reply.reportedModel || !reply.calls.length || reply.calls.length + trace.length > maxToolCalls)
       throw new TeachingError('evidence_limit', '本轮工具请求缺少模型标识或超过工具预算。');
+    const index = round * stride;
     const calls = reply.calls;
     const availableNames = new Set(definitions.map(tool => tool.function.name));
     messages.push({ role: 'assistant', tool_calls: calls, ...(reply.providerTurn ? {providerTurn: reply.providerTurn} : {}), content: null });
@@ -531,34 +532,30 @@ async function runStudyRounds(initial: Message[], options: StudyRunOptions, stre
     if (options.learningTools && recovery) {
       await runLearningBatch(options.learningTools, calls, availableNames,
         (call, position, priorRead) => recovery.run(call, () => executeCall(call, position, priorRead)), appendResult);
-      continue;
+    } else {
+      await executeToolBatch(calls, {
+        legacyReadOrder: true, execute: executeCall, append: appendResult,
+        access: call => workspace?.executeRead && parallelReadOnlyWorkspaceTools.has(call.function.name) ? 'read' : 'serial',
+      });
     }
-    for (let position = 0; position < calls.length;) {
-      const start = position++;
-      const first = calls[start]!;
-      if (workspace?.executeRead && parallelReadOnlyWorkspaceTools.has(first.function.name)) {
-        while (position < calls.length && parallelReadOnlyWorkspaceTools.has(calls[position]!.function.name)) position++;
-      }
-      if (position === start + 1) {
-        appendResult(first, await executeCall(first, start));
-        continue;
-      }
-      let priorRead: Promise<unknown> = Promise.resolve();
-      const results = await Promise.allSettled(calls.slice(start, position).map((call, offset) => {
-        const previousRead = priorRead;
-        const current = (async () => {
-          const result = await executeCall(call, start + offset, previousRead);
-          await previousRead;
-          return result;
-        })();
-        priorRead = current;
-        return current;
-      }));
-      for (const [offset, result] of results.entries()) {
-        if (result.status === 'rejected') throw result.reason;
-        appendResult(calls[start + offset]!, result.value);
-      }
-    }
+    return { done: false as const };
   }
-  throw new TeachingError('evidence_limit', '本轮工具额度已用完。');
+
+  return runUnifiedAgentLoop({
+    maxRounds: Math.floor(maxToolCalls) + 1, prepareRound, transformContext, streamModel, executeToolBatch: executeBatch,
+    finishTurn(result) {
+      if (!result) throw new TeachingError('evidence_limit', '本轮工具额度已用完。');
+      const reply = result.value;
+      const writes = options.learningTools?.writes() ?? workspace?.writes();
+      for (const write of writes ?? []) collectAllowedCitationIds(write.id, allowedCitationIds);
+      const finalMessage = reply.message ? sanitizeInlineCitations(reply.message, allowedCitationIds).trim() : '';
+      if (!finalMessage && writes?.length)
+        return {message:'已为你完成这次保存。之后可以在「我」页面随时查看、修改或撤回。',
+          completion:'receipts_only' as const, trace, ...(reply.reportedModel ? {reportedModel:reply.reportedModel} : {}),
+          ...(reply.usage ? {usage: reply.usage} : {})};
+      if (!finalMessage || finalMessage.length > maxReply) throw new TeachingError('provider_response', '模型没有返回可用的答复。');
+      return { message: finalMessage, ...(reply.reportedModel ? { reportedModel: reply.reportedModel } : {}),
+        ...(reply.usage ? {usage: reply.usage} : {}), ...(trace.length ? {trace} : {}) };
+    },
+  });
 }

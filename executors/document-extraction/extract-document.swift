@@ -79,9 +79,8 @@ func renderPDF(_ page: PDFPage) -> CGImage? {
     return context.makeImage()
 }
 
-func extractPDF(_ path: String) {
-    checkFile(path)
-    guard let document = PDFDocument(url: URL(fileURLWithPath: path)) else {
+func extractPDF(_ path: String, _ bytes: Data?) {
+    guard let document = bytes.map({ PDFDocument(data: $0) }) ?? PDFDocument(url: URL(fileURLWithPath: path)) else {
         writeFailure("无法打开 PDF 原件。")
     }
     if document.pageCount == 0 || document.pageCount > maximumPages {
@@ -144,10 +143,9 @@ func extractPDF(_ path: String) {
     ]))
 }
 
-func extractImage(_ path: String) {
-    checkFile(path)
+func extractImage(_ path: String, _ bytes: Data?) {
     let url = URL(fileURLWithPath: path)
-    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+    guard let source = bytes.map({ CGImageSourceCreateWithData($0 as CFData, nil) }) ?? CGImageSourceCreateWithURL(url as CFURL, nil) else {
         writeFailure("无法打开照片原件。")
     }
     guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] else {
@@ -194,10 +192,21 @@ guard CommandLine.arguments.dropFirst().count == 2 else {
 }
 let kind = CommandLine.arguments[1]
 let path = CommandLine.arguments[2]
+let bytes: Data?
+if path == "-" {
+    let payload = FileHandle.standardInput.readDataToEndOfFile()
+    if payload.isEmpty || payload.count > maximumFileSize {
+        writeFailure("文件大小超出本地抽取上限（25 MB）。")
+    }
+    bytes = payload
+} else {
+    checkFile(path)
+    bytes = nil
+}
 if kind == "pdf" {
-    extractPDF(path)
+    extractPDF(path, bytes)
 } else if kind == "image" {
-    extractImage(path)
+    extractImage(path, bytes)
 } else {
     writeFailure("不支持的本地抽取类型。")
 }

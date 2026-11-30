@@ -1,3 +1,4 @@
+import { createCommandReadContext } from '../../../kernel/src/index.ts';
 import { workerStorage } from '../../../kernel/src/schema.ts';
 import { derivationId, factId } from '../../../kernel/src/declarations/ids.ts';
 import type { ManifestInput } from '../../../kernel/src/derivations/manifest.ts';
@@ -50,11 +51,12 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
     }
   }));
 
-  function capture(requestId: string, extraction: string | null = 'mineru', mediaType = 'application/pdf', watermark = '0') {
+  function capture(requestId: string, extraction: string | null = 'mineru', mediaType = 'application/pdf', watermark = '0', preset: string | null = 'learning') {
     const form = new FormData();
     form.set('requestId', requestId);
     form.set('deletionWatermark', watermark);
     if (extraction !== null) form.set('extraction', extraction);
+    if (preset) form.set('purposePreset', preset);
     form.set('file', new Blob([mediaType === 'text/plain' ? '本地文本' : pdf], { type: mediaType }),
       mediaType === 'text/plain' ? 'note.txt' : 'exam.pdf');
     return fetch(origin + '/api/intake', { method: 'POST', body: form });
@@ -160,6 +162,7 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
       expect((await intake.original(a.id)).bytes.toString()).toBe('本地文本');
       fail = false;
       const [first,replay] = await Promise.all([b.capture(input),b.capture(input)]);
+      if (!('id' in first) || !('id' in replay)) throw new Error('Expected retained receipts');
       expect([first.created,replay.created].sort()).toEqual([false,true]);
       expect(first.id).toBe(a.id);
       expect((await b.original(first.id)).bytes.toString()).toBe('second store');
@@ -192,12 +195,14 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
       const marker = join(location,'store-id');
       await rename(marker,marker + '.offline');
       const blocked = await (await erase(prior)).json() as {generation:string};
-      expect(blocked).toMatchObject({blocked:true,original:'pending'});
+      expect(blocked).toMatchObject({blocked:true,original:'pending',stage:'blocked',
+        stages:{accessBlocked:true,onlinePurged:false,offlineBackupsUnverified:true}});
       expect((await fetch(path + '/original')).status).toBe(404);
       await rename(marker + '.offline',marker);
       const receipt = await (await erase(prior)).json() as {generation:string};
       expect(receipt.generation).toBe(blocked.generation);
-      expect(receipt).toMatchObject({blocked:true,original:'removed',copies:'unverified'});
+      expect(receipt).toMatchObject({blocked:true,original:'removed',copies:'unverified',stage:'offline_backup_notice',
+        stages:{accessBlocked:true,onlinePurged:true,offlineBackupsUnverified:true}});
       expect(await (await erase(prior)).json()).toEqual(receipt);
       expect(await readdir(location)).toEqual(['store-id']);
       expect(await state()).toMatchObject({watermark:receipt.generation,tombstones:[{generation:receipt.generation},{generation:receipt.generation}]});
@@ -319,5 +324,16 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
       [[reply(reader),reply(dependent),reply(control)]])).rows).toEqual([{value:null},{value:null},{value:{message:control}}]);
     await expect(runEffect(db,sample,send)).resolves.toEqual({kind:'unknown',providerEffectId:effect?.provider_effect_id});
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([null, 'turn_only'])('keeps restricted intake (%s) outside teaching and research reads', async preset => {
+    const response = await capture('private-' + preset, null, 'text/plain', (await state()).watermark, preset);
+    expect(response.status).toBe(201);
+    const receipt = await response.json() as IntakeMetadata;
+    expect(receipt.purposePreset).toBe(preset ?? 'save_only');
+    await db.snapshot({learner:studioLearner}, async tx => {
+      for (const purpose of ['teaching', 'background-research'])
+        await expect(createCommandReadContext(tx, purpose).fact(intakeIdFor(factId(receipt.id)), {mode:'following'})).rejects.toThrow();
+    });
   });
 });
