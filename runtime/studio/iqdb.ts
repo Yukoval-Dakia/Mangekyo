@@ -121,6 +121,6 @@ export function openIqdb(
         authored: finishEndpointResult<Awaited<ReturnType<typeof authorFn>>>(result) as never,
       };
     },
-    buildAuthoredCommands: input => buildAuthoredQuestionCommands({ ...input, learner: host.scope.learner }).catch(rethrowEndpointError) as never,
+    buildAuthoredCommands: input => buildAuthoredQuestionCommands({ ...input, learner: host.scope.learner }).catch(rethrowEndpointError),
   });
 }

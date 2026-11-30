@@ -20,8 +20,10 @@ import {
 } from '@mangekyo/kernel';
 import { foldArchetypeClusters } from '@mangekyo/module-content/facts/archetype-folding';
 import { assetType, parseAsset, questionPrompt, questionSolutionFields, resolveQuestionSharedMaterials } from '@mangekyo/module-content/facts/asset-contract';
+import { intakeSharedParentSources, refreshIntakeQuestionSourcesCommand } from '@mangekyo/module-content/facts/intake-question-bank';
 import { knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/facts/knowledge-edge';
 import { classifySetQuestionTeachingError, parseQuestionMetaDraft, parseSetQuestionTeachingInput, questionMetaDraftId } from '@mangekyo/module-content/facts/question-state';
+import type { AuthoredQuestionDraftInput } from '@mangekyo/module-content/facts/question-authoring';
 import { buildConceptAuthoringContext, type ConceptAuthoringContext } from './authoring-context.ts';
 import { conceptLinksFromSnap, loadExposedQuestionIds, resolveProposalConceptIds, selectionEvidenceRows } from './iqdb-selection-host.ts';
 import {
@@ -51,7 +53,7 @@ export type IssueBankCallback = (
 ) => Promise<{ id: FactId }>;
 
 export type IqdbStudioPorts<Inspected extends { public: { id: FactId; rev: Revision; status: string; title: string; prompt: string }; reviewed?: boolean; version: unknown }, ProposalInput extends { requestId: string; questionRefs: readonly QuestionRefItem[]; excludeQuestionIds?: readonly string[]; durationMinutes?: number | null }> = {
-  readonly purpose: string;
+  readonly purpose: 'teaching';
   readonly verificationConfigured: boolean;
   readonly setWorkspaceTeachingCommand: string;
   readonly materialType: string;
@@ -122,19 +124,19 @@ export type IqdbStudioPorts<Inspected extends { public: { id: FactId; rev: Revis
         context: ConceptAuthoringContext;
         witnesses: AuthoringWitnessInput[];
         snapshots: ReadonlyMap<string, FactSnapshot>;
-        authored: { questions: readonly ({ prompt: string; sourceIds: readonly string[]; format?: string; verification?: { status?: string } } & Record<string, unknown>)[] };
+        authored: { questions: readonly (AuthoredQuestionDraftInput & { readonly sourceIds: readonly string[] })[] };
       }
   >;
   readonly buildAuthoredCommands: (input: {
     requestId: string;
     mode: 'concept_gap' | 'mistake_variant';
-    drafts: readonly Record<string, unknown>[];
+    drafts: readonly AuthoredQuestionDraftInput[];
     witnesses: AuthoringWitnessInput[];
     conceptIds: readonly string[];
     sourceQuestionId?: string;
     mistakeWitnessId?: string;
     existingQuestionPrompts: readonly string[];
-    purpose: string;
+    purpose: 'teaching';
   }) => Promise<{ questions: readonly { id: FactId; prompt: string; draftIndex: number }[]; commands: readonly { key: string; type: string; input: Record<string, unknown> & Json }[] }>;
 };
 
@@ -334,8 +336,11 @@ export function createIqdbStudioHost<
             throw ports.makeError(409, '题目基版已变化，请刷新后再试。');
           }
           const metadata = await read.fact(await questionMetaDraftId(question.ref), { mode: 'following' });
+          const shared = allowed && includeSourceMaterial ? await intakeSharedParentSources(read, question) : undefined;
+          const materialIds = new Set(ports.questionSourceMaterialIds(question, metadata));
+          if (shared) materialIds.add(shared.material.ref.id);
           const sources = await Promise.all(
-            [...ports.questionSourceMaterialIds(question, metadata)].map(async materialId => {
+            [...materialIds].map(async materialId => {
               const material = await read.fact(materialId, { mode: 'following' });
               const intakeId = await ports.readStorageOrNull(tx, ports.intakeIdFor(materialId)).then(f => f?.ref.id);
               return {
@@ -364,20 +369,34 @@ export function createIqdbStudioHost<
               input: { id: s.id, expectedRev: s.rev, enabled: true, ...(s.intakeId ? { intakeId: s.intakeId } : {}) },
             });
           }
-          const receipt = await lockedExec({
+          const execute = (type: string, target: FactId, rev: Revision, enable?: boolean) => lockedExec({
             learner: tx.learner,
             actor: 'learner',
             purpose: 'storage',
-            type: 'content.setQuestionTeaching',
-            id: commandId(stableId('iqdb-question-teaching', questionId, requestId)),
-            input: { id: questionId, expectedRev, allowed },
+            type,
+            id: commandId(target === questionId && type === 'content.setQuestionTeaching'
+              ? stableId('iqdb-question-teaching', questionId, requestId)
+              : stableId('iqdb-shared-source-teaching', type, questionId, target, requestId)),
+            input: { id: target, expectedRev: rev, ...(enable === undefined ? {} : { allowed: enable }) },
           });
+          const refresh = async (target: FactId, rev: Revision) => {
+            const receipt = await execute(refreshIntakeQuestionSourcesCommand, target, rev);
+            return receipt.wrote.find(w => w.id === target)?.rev ?? rev;
+          };
+          let questionRev = question.ref.rev;
+          if (shared) {
+            const parent = shared.parent.ref;
+            const parentRev = await refresh(parent.id, parent.rev);
+            await execute('content.setQuestionTeaching', parent.id, parentRev, true);
+            questionRev = await refresh(questionId, questionRev);
+          }
+          const receipt = await execute('content.setQuestionTeaching', questionId, questionRev, allowed);
           const sourceMaterialAuthorized = sources.every(s => s.teaching || pending.some(p => p.id === s.id));
           return {
             id: questionId,
-            rev: receipt.wrote.find(w => w.id === questionId)?.rev ?? expectedRev,
+            rev: receipt.wrote.find(w => w.id === questionId)?.rev ?? questionRev,
             teachingAuthorized: allowed,
-            changed: receipt.wrote.length > 0,
+            changed: receipt.wrote.length > 0 || questionRev !== expectedRev,
             sourceMaterialAuthorized,
           };
         });

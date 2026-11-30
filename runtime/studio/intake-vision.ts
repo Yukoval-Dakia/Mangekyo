@@ -1,8 +1,8 @@
 import {
-  collectVisionOcrTelemetry, extractMultiPagePaperWithVisionOrFallback, isWeakVisionModel, mapVisionPageOutcomes,
+  collectVisionOcrTelemetry, extractMultiPagePaperWithVisionOrFallback, isWeakVisionModel, mapVisionPageOutcomes, prepareVisionPdfPages,
   readVisionLlmConfigFromEnv, visionOcrEffectRecords, type LocalExtractionResult, type VisionLlmConfig, type VisionOcrCallTelemetry,
 } from '@mangekyo/executor-document-extraction/vision-ocr';
-import { extractIntakePdfLocally, rasterizeIntakePdf } from '@mangekyo/executor-document-extraction/local';
+import type { rasterizeIntakePdf } from '@mangekyo/executor-document-extraction/local';
 import type { CrossModuleWrites } from '../../kernel/src/commands/contracts.ts';
 import type { CommandHooks, Db, DbTransaction, ReadTransaction, Tick } from '../../kernel/src/index.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
@@ -77,16 +77,9 @@ export function openVisionIntakeWork(db: Db, intake: {
           const result = await intake.originalPage(frozen.material.ref.id, page).catch(() => null);
           if (!result || result.bytes === null) return publish(failedVisionExtraction(`第 ${page} 页原件无法读取。`, 'vision_llm', plan.totalPages));
           if (pdf) {
-            try {
-              const pages = await (deps.rasterizePdf ?? rasterizeIntakePdf)(result.bytes, maxIntakePhotoPages, signal);
-              pageInputs.push(...pages.map((bytes, i) => ({ page: i + 1, bytes, name: entry.name })));
-            } catch {
-              if (signal?.aborted) throw signal.reason;
-              return publish(fallbackVisionExtraction(await (deps.fallbackExtractLocal
-                ? deps.fallbackExtractLocal('pdf', entry.name, result.bytes, intakeTextLimit)
-                : extractIntakePdfLocally(result.bytes, intakeTextLimit)),
-              `PDF 无法渲染为 1–${maxIntakePhotoPages} 页，已尝试本机文字抽取。`));
-            }
+            const prepared = await prepareVisionPdfPages(result.bytes, entry.name, maxIntakePhotoPages, intakeTextLimit, signal, deps);
+            if (prepared.kind === 'fallback') return publish(fallbackVisionExtraction(prepared.local, prepared.reason));
+            pageInputs.push(...prepared.pages);
           } else pageInputs.push({ page, bytes: result.bytes, name: entry.name });
         }
         await host.snapshot(unchanged);

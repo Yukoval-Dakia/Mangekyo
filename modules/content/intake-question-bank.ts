@@ -1,6 +1,9 @@
-import { classifyKernelError, FactNotFoundError, factId, type FactId } from '@mangekyo/kernel';
+import { classifyKernelError, FactNotFoundError, factId, type FactId, type FactSnapshot } from '@mangekyo/kernel';
 import { fields, record as object } from './parse.ts';
-import type { AssetReadContext } from './asset.ts';
+import {
+  AssetBasisError, assetBodyReference, isPurposeWidenedContinuation, questionAsset, sameJsonValue, strictlyWidens,
+  type AssetBasis, type AssetReadContext, type QuestionAsset,
+} from './asset.ts';
 import { knowledgeEdgeType } from './knowledge-edge.ts';
 import {
   contentStableId,
@@ -11,6 +14,7 @@ import {
 } from './knowledge-entity.ts';
 
 export const confirmIntakeQuestionsCommand = 'content.confirmIntakeQuestions';
+export const refreshIntakeQuestionSourcesCommand = 'content.refreshIntakeQuestionSources';
 export class IntakeQuestionConfirmConflict extends Error {}
 export const materialType = 'activity.textMaterial';
 export const assetType = 'content.asset';
@@ -28,6 +32,107 @@ export async function intakeConceptId(name: string): Promise<FactId> {
 
 export async function intakeQuestionConceptEdgeId(questionId: FactId, conceptId: FactId): Promise<FactId> {
   return contentStableId(knowledgeEdgeType, 'targets_concept', questionId, conceptId);
+}
+
+const changedSource = () => new AssetBasisError('题目来源未授权教学用途或依据已变化。');
+
+type IntakeRead = AssetReadContext['read'];
+
+async function openIntakeMaterial(read: IntakeRead, source: AssetBasis) {
+  const pinned = await read.fact(source.id, { mode: 'pinned', rev: source.rev });
+  const current = await read.fact(source.id, { mode: 'following' });
+  if (pinned.type !== materialType || current.type !== materialType) throw changedSource();
+  if (current.ref.rev !== source.rev || current.accessEpoch !== source.epoch) {
+    if (!(await isPurposeWidenedContinuation(read, pinned, source.epoch))) throw changedSource();
+  }
+  return current;
+}
+
+function rebindIntakeSources(asset: QuestionAsset, sources: ReadonlyMap<FactId, FactSnapshot>): QuestionAsset {
+  const basis = (asset.basis ?? []).map(witness => {
+    const next = sources.get(witness.id);
+    return next ? { ...witness, rev: next.ref.rev, epoch: next.accessEpoch } : witness;
+  });
+  const blocks = asset.blocks.map(block => {
+    const reference = assetBodyReference(block.body);
+    const next = reference && sources.get(reference.fact.id);
+    if (!next || reference.type !== next.type || reference.fact.learner !== next.ref.learner ||
+        !asset.basis?.some(witness => witness.id === reference.fact.id &&
+          witness.rev === reference.fact.rev && witness.type === reference.type)) return block;
+    const ref = { ...reference, fact: next.ref };
+    if (block.body.kind === 'reference') return { ...block, body: { ...block.body, target: ref } };
+    if (block.body.kind === 'sharedMaterial') return { ...block, body: { ...block.body, source: ref } };
+    return block;
+  });
+  return { ...asset, basis, blocks };
+}
+
+// A previous sibling can have refreshed the same parent before widening its purpose.
+async function checkIntakeParentContinuation(
+  read: IntakeRead, witness: AssetBasis, pinned: FactSnapshot, current: FactSnapshot, rebound: QuestionAsset,
+) {
+  let previous = pinned;
+  let epoch = BigInt(witness.epoch);
+  let refreshed = false;
+  if (current.type !== assetType || current.ref.rev - pinned.ref.rev > 16) throw changedSource();
+  for (let rev = pinned.ref.rev + 1; rev <= current.ref.rev; rev++) {
+    const next = rev === current.ref.rev ? current
+      : await read.fact(pinned.ref.id, { mode: 'pinned', rev: rev as AssetBasis['rev'] });
+    if (sameJsonValue(previous.value, next.value) && strictlyWidens(previous.purpose, next.purpose)) {
+      epoch += 1n;
+    } else if (!refreshed && sameJsonValue(previous.purpose, next.purpose) &&
+        !sameJsonValue(previous.value, next.value) && sameJsonValue(questionAsset(next.value), rebound)) {
+      refreshed = true;
+    } else throw changedSource();
+    previous = next;
+  }
+  if (epoch !== BigInt(current.accessEpoch)) throw changedSource();
+}
+
+/** Identify only the shared stem tied to the same fixed intake material as this child. */
+export async function intakeSharedParentSources(read: IntakeRead, question: FactSnapshot) {
+  const asset = questionAsset(question.value);
+  const materialSources = asset.basis?.filter(source => source.type === materialType) ?? [];
+  const parents = asset.blocks.flatMap(({ body }) =>
+    body.kind === 'sharedMaterial' && body.source.type === assetType ? [body.source] : []);
+  if (!materialSources.length || !parents.length) return;
+  const [reference] = parents;
+  if (parents.length !== 1 || !reference || reference.anchor.kind !== 'block') return;
+  if (reference.fact.learner !== question.ref.learner) throw changedSource();
+  const parentId = reference.fact.id;
+  const witness = asset.basis?.find(source => source.id === parentId && source.rev === reference.fact.rev && source.type === assetType);
+  if (!witness || parentId === question.ref.id) throw changedSource();
+  const pinned = await read.fact(parentId, { mode: 'pinned', rev: witness.rev });
+  if (pinned.type !== assetType) throw changedSource();
+  const parent = questionAsset(pinned.value);
+  const [source] = parent.basis ?? [];
+  if (source?.type !== materialType || !parent.blocks.some(({ body }) =>
+    body.kind === 'reference' && body.role === 'citation' && body.target.anchor.kind === 'whole' &&
+    body.target.type === source.type && body.target.fact.learner === question.ref.learner &&
+    body.target.fact.id === source.id && body.target.fact.rev === source.rev)) return;
+  if (parent.promptBlockId !== reference.anchor.blockId || parent.basis?.length !== 1 ||
+      !materialSources.some(material => sameJsonValue(material, source))) throw changedSource();
+  const material = await openIntakeMaterial(read, source);
+  const current = await read.fact(parentId, { mode: 'following' });
+  await checkIntakeParentContinuation(read, witness, pinned, current, rebindIntakeSources(parent, new Map([[source.id, material]])));
+  return { parent: current, material };
+}
+
+/** Rebind fixed references after the sources have been granted teaching purpose. */
+export async function refreshIntakeQuestionSources(read: IntakeRead, question: FactSnapshot) {
+  const asset = questionAsset(question.value);
+  const shared = await intakeSharedParentSources(read, question);
+  const sources = new Map<FactId, FactSnapshot>();
+  if (shared) {
+    sources.set(shared.parent.ref.id, shared.parent);
+    sources.set(shared.material.ref.id, shared.material);
+  } else {
+    for (const witness of asset.basis ?? []) {
+      if (witness.type === materialType) sources.set(witness.id, await openIntakeMaterial(read, witness));
+    }
+  }
+  const next = rebindIntakeSources(asset, sources);
+  return sources.size && !sameJsonValue(asset, next) ? next : undefined;
 }
 
 export type ConfirmIntakeQuestionsItem = {

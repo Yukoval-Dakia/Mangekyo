@@ -1,12 +1,31 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { extractLocalDocument } from './local.ts';
+import { extractIntakePdfLocally, extractLocalDocument, rasterizeIntakePdf } from './local.ts';
 import {
   normalizeImageForVisionOcr,
   type NormalizedVisionImage,
   type VisionImageNormalizeOptions,
 } from './image.ts';
+
+export async function prepareVisionPdfPages(
+  bytes: Buffer, name: string, pageLimit: number, textLimit: number, signal?: AbortSignal,
+  deps?: {
+    rasterizePdf?: typeof rasterizeIntakePdf;
+    fallbackExtractLocal?: (kind: string, path: string, bytes: Buffer, limit: number) => Promise<LocalExtractionResult>;
+  },
+) {
+  try {
+    const pages = await (deps?.rasterizePdf ?? rasterizeIntakePdf)(bytes, pageLimit, signal);
+    return { kind: 'pages' as const, pages: pages.map((bytes, index) => ({ page: index + 1, bytes, name })) };
+  } catch {
+    if (signal?.aborted) throw signal.reason;
+    const local = await (deps?.fallbackExtractLocal
+      ? deps.fallbackExtractLocal('pdf', name, bytes, textLimit)
+      : extractIntakePdfLocally(bytes, textLimit));
+    return { kind: 'fallback' as const, local, reason: `PDF 无法渲染为 1–${pageLimit} 页，已尝试本机文字抽取。` };
+  }
+}
 
 export type VisionOcrErrorCode =
   | 'invalid_config'
