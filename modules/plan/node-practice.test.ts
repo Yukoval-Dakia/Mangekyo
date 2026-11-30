@@ -117,3 +117,16 @@ describe('selectQuestionsForConceptNode (F4 知识图谱节点一键抽题自测
     })).toThrow(/超出范围/);
   });
 });
+
+it('pulls unattempted predecessors into a limited shortlist and orders selected siblings', () => {
+  const first = { ...q('part-1'), parentQuestionRef: 'parent', partOrder: 1 };
+  const second = { ...q('part-2'), parentQuestionRef: 'parent', partOrder: 2, isRedPenError: true };
+  const other = { ...q('other'), lastOutcome: 'incorrect' } as const;
+  const input = { node: { id: 'node', title: '目标', masteryState: 'weak', directPrerequisiteIds: [] } as const,
+    candidates: [second, other, first].map(({ conceptId: _, ...candidate }) => candidate) };
+  expect(selectQuestionsForConceptNode({ ...input, limit: 2 })).toMatchObject({ questionRefs: ['part-1', 'part-2'] });
+  expect(selectQuestionsForConceptNode({ ...input, limit: 1 })).toMatchObject({ questionRefs: ['part-2'] });
+  const attempted = { ...first, conceptId: 'node', lastOutcome: 'correct', helpLevel: 'independent' } as const;
+  expect(selectQuestionsForConceptNode({ ...input, candidates: [...input.candidates.slice(0, 2), attempted], limit: 2 }))
+    .toMatchObject({ questionRefs: ['part-2', 'other'] });
+});

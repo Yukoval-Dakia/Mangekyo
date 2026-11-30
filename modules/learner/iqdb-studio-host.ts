@@ -19,7 +19,7 @@ import {
   type Revision,
 } from '@mangekyo/kernel';
 import { foldArchetypeClusters } from '@mangekyo/module-content/facts/archetype-folding';
-import { assetType, parseAsset, questionPrompt, questionSolutionFields } from '@mangekyo/module-content/facts/asset-contract';
+import { assetType, parseAsset, questionPrompt, questionSolutionFields, resolveQuestionSharedMaterials } from '@mangekyo/module-content/facts/asset-contract';
 import { knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/facts/knowledge-edge';
 import { classifySetQuestionTeachingError, parseQuestionMetaDraft, parseSetQuestionTeachingInput, questionMetaDraftId } from '@mangekyo/module-content/facts/question-state';
 import { buildConceptAuthoringContext, type ConceptAuthoringContext } from './authoring-context.ts';
@@ -93,6 +93,7 @@ export type IqdbStudioPorts<Inspected extends { public: { id: FactId; rev: Revis
   readonly snapshot: <T>(run: (tx: ReadTransaction) => Promise<T>) => Promise<T>;
   readonly lockedTx: <T>(run: (tx: DbTransaction) => Promise<T>) => Promise<T>;
   readonly readStorage: (tx: ReadTransaction) => ReadContext;
+  readonly readTeaching: (tx: ReadTransaction) => ReadContext;
   readonly readStorageOrNull: (tx: ReadTransaction, id: FactId) => Promise<FactSnapshot | undefined>;
   readonly lockedTeachingCommand: <T>(
     run: (tx: DbTransaction, exec: (req: { learner: FactSnapshot['ref']['learner']; actor: 'learner'; purpose: string; type: string; id: CommandId; input: Json }) => Promise<CommandReceipt>) => Promise<T>,
@@ -134,7 +135,7 @@ export type IqdbStudioPorts<Inspected extends { public: { id: FactId; rev: Revis
     mistakeWitnessId?: string;
     existingQuestionPrompts: readonly string[];
     purpose: string;
-  }) => Promise<{ questions: readonly { id: FactId; prompt: string }[]; commands: readonly { key: string; type: string; input: Record<string, unknown> & Json }[] }>;
+  }) => Promise<{ questions: readonly { id: FactId; prompt: string; draftIndex: number }[]; commands: readonly { key: string; type: string; input: Record<string, unknown> & Json }[] }>;
 };
 
 export function createIqdbStudioHost<
@@ -422,13 +423,16 @@ export function createIqdbStudioHost<
       const issueAuthorPaper = async (title: string, items: { id: FactId; rev: number; asset: QAsset }[]) => {
         const plain = items.filter(i => !i.asset.blocks.some(b => b.body.kind === 'interaction') && i.asset.assessment_contract === undefined);
         if (!issuePaper || !ports.savePaper || !plain.length) return {};
-        const questions = plain.map(i => {
+        const questions = await ports.snapshot(tx => Promise.all(plain.map(async i => {
           const sol = questionSolutionFields(i.asset);
           const rubric = sol.rubric || sol.answer
             ? [sol.answer && `参考答案：${sol.answer}`, sol.rubric].filter(Boolean).join('\n')
             : '请独立完成并核对解析。';
-          return { kind: 'rubric' as const, prompt: questionPrompt(i.asset), rubric };
-        });
+          const sharedMaterials = await resolveQuestionSharedMaterials(ports.readTeaching(tx), i.asset);
+          if (i.asset.blocks.some(block => block.body.kind === 'sharedMaterial') && !sharedMaterials.length)
+            throw ports.makeError(409, '组合题的共用题干暂不可读取。');
+          return { kind: 'rubric' as const, prompt: questionPrompt(i.asset), rubric, ...(sharedMaterials.length ? { sharedMaterials } : {}) };
+        })));
         const paper = await ports.savePaper({
           requestId: stableId('iqdb-author-paper', requestId),
           materialId: null,
@@ -560,14 +564,7 @@ export function createIqdbStudioHost<
         existingQuestionPrompts: context.existingQuestionPrompts,
         purpose: ports.purpose,
       });
-      const verifiedIds = new Set(
-        built.questions
-          .filter((q, i) => {
-            const draft = authored.questions.find(d => d.prompt.trim() === q.prompt) ?? authored.questions[i];
-            return draft?.verification?.status === 'verified';
-          })
-          .map(q => q.id),
-      );
+      const verifiedIds = new Set(built.questions.filter(q => authored.questions[q.draftIndex]?.verification?.status === 'verified').map(q => q.id));
       const savedAssets: { id: FactId; rev: number; asset: QAsset }[] = [];
       for (const cmd of built.commands) {
         const receipt = await ports.execAuthorCommand({
@@ -586,8 +583,8 @@ export function createIqdbStudioHost<
       const paper = await issueAuthorPaper(context.topic ? `${context.topic}巩固练习` : '针对性巩固练习', savedAssets);
       return {
         source: 'ai_authored' as const,
-        questions: built.questions.map((q, i) => {
-          const matched = authored.questions.find(d => d.prompt.trim() === q.prompt) ?? authored.questions[i];
+        questions: built.questions.map(({ draftIndex, ...q }) => {
+          const matched = authored.questions[draftIndex];
           const verification = matched?.verification;
           return {
             ...q,

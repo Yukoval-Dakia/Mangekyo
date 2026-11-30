@@ -315,12 +315,14 @@ export async function readAuthorizedKnowledgeGraph(
         }
         const fromConcept = resolveConceptId(projected.from);
         const toConcept = resolveConceptId(projected.to);
-        if (fromConcept && toConcept) {
+        const questionPart = projected.kind === 'part_of' && projected.from.kind === 'question' && projected.to.kind === 'question'
+          && !projected.from.blockId && !projected.to.blockId;
+        if ((fromConcept && toConcept) || questionPart) {
           if (!seenEdges.has(fact.ref.id)) {
             seenEdges.add(fact.ref.id);
             edges.push({
               id: fact.ref.id, rev: fact.ref.rev, kind: projected.kind,
-              fromId: fromConcept, toId: toConcept, scope: projected.scope,
+              fromId: fromConcept ?? projected.from.sourceUse.id, toId: toConcept ?? projected.to.sourceUse.id, scope: projected.scope,
               verified: Boolean(original.verification), verificationMethod,
               confidence: projected.confidence ?? null, sourceRefs: original.sourceUses,
             });
@@ -538,13 +540,14 @@ export function composeKnowledgeGraphResponse(
   graph: Pick<AuthorizedKnowledgeGraph, 'nodes' | 'edges' | 'pendingProposals'>,
   masteryByConcept: ReadonlyMap<FactId, KnowledgeGraphMastery>,
 ): KnowledgeGraphResponse {
+  const nodeIds = new Set(graph.nodes.map(node => node.id));
   return {
     asOf,
     nodes: graph.nodes.map(node => ({
       ...node,
       mastery: masteryByConcept.get(node.id) ?? defaultUnknownMastery,
     })),
-    edges: graph.edges,
+    edges: graph.edges.filter(edge => nodeIds.has(edge.fromId) && nodeIds.has(edge.toId)),
     pendingProposals: graph.pendingProposals,
   };
 }

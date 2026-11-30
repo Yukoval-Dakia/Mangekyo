@@ -2,13 +2,14 @@ import {
   collectVisionOcrTelemetry, extractMultiPagePaperWithVisionOrFallback, isWeakVisionModel, mapVisionPageOutcomes,
   readVisionLlmConfigFromEnv, visionOcrEffectRecords, type LocalExtractionResult, type VisionLlmConfig, type VisionOcrCallTelemetry,
 } from '@mangekyo/executor-document-extraction/vision-ocr';
+import { extractIntakePdfLocally, rasterizeIntakePdf } from '@mangekyo/executor-document-extraction/local';
 import type { CrossModuleWrites } from '../../kernel/src/commands/contracts.ts';
 import type { CommandHooks, Db, DbTransaction, ReadTransaction, Tick } from '../../kernel/src/index.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { recordCompletedEffect, type WorkRef } from '../../kernel/src/work/index.ts';
 import {
   completeMultiPageVisionExtraction, completeVisionIntakeCommand, failedVisionExtraction,
-  intakeDocumentPages, intakeTextLimit, planMultiPageVisionWork, type IntakeExtraction,
+  fallbackVisionExtraction, intakeDocumentPages, intakeTextLimit, maxIntakePhotoPages, planMultiPageVisionWork, type IntakeExtraction,
 } from '../../modules/capture/intake-values.ts';
 import { buildVisionPaperOcrPrompt, parseStructuredPaperOcr, visionIntakeDeriver, visionIntakeRoute, visionIntakeSlot } from '../../modules/capture/vision-paper-ocr.ts';
 import {
@@ -54,6 +55,7 @@ export function openVisionIntakeWork(db: Db, intake: {
   completeVision(ref: WorkRef, input: VisionIntakeInput, extraction: IntakeExtraction, telemetry?: readonly VisionOcrCallTelemetry[]): Promise<void>;
 }, deps: {
   resolveVisionConfig?: () => VisionLlmConfig | null | Promise<VisionLlmConfig | null>; fetch?: typeof fetch;
+  rasterizePdf?: typeof rasterizeIntakePdf;
   fallbackExtractLocal?: (kind: string, path: string, bytes: Buffer, limit: number) => Promise<LocalExtractionResult>;
 } = {}) {
   return {
@@ -65,6 +67,7 @@ export function openVisionIntakeWork(db: Db, intake: {
           await finish();
         };
         if (terminalFailure) return publish(failedVisionExtraction('视觉识别未能在规定时间内完成。'));
+        const pdf = frozen.value.original.mediaType === 'application/pdf';
         const plan = planMultiPageVisionWork(frozen.value);
         if (!plan.pagesToRun.length) return publish(completeMultiPageVisionExtraction(plan.preservedPages, { titleHint: frozen.value.title }));
         const allPages = intakeDocumentPages(frozen.value), pageInputs: { page: number; bytes: Buffer; name: string }[] = [];
@@ -73,21 +76,34 @@ export function openVisionIntakeWork(db: Db, intake: {
           if (!entry) return publish(failedVisionExtraction(`第 ${page} 页原件缺少元数据。`, 'vision_llm', plan.totalPages));
           const result = await intake.originalPage(frozen.material.ref.id, page).catch(() => null);
           if (!result || result.bytes === null) return publish(failedVisionExtraction(`第 ${page} 页原件无法读取。`, 'vision_llm', plan.totalPages));
-          pageInputs.push({ page, bytes: result.bytes, name: entry.name });
+          if (pdf) {
+            try {
+              const pages = await (deps.rasterizePdf ?? rasterizeIntakePdf)(result.bytes, maxIntakePhotoPages, signal);
+              pageInputs.push(...pages.map((bytes, i) => ({ page: i + 1, bytes, name: entry.name })));
+            } catch {
+              if (signal?.aborted) throw signal.reason;
+              return publish(fallbackVisionExtraction(await (deps.fallbackExtractLocal
+                ? deps.fallbackExtractLocal('pdf', entry.name, result.bytes, intakeTextLimit)
+                : extractIntakePdfLocally(result.bytes, intakeTextLimit)),
+              `PDF 无法渲染为 1–${maxIntakePhotoPages} 页，已尝试本机文字抽取。`));
+            }
+          } else pageInputs.push({ page, bytes: result.bytes, name: entry.name });
         }
         await host.snapshot(unchanged);
         const resolved = deps.resolveVisionConfig ? { config: await deps.resolveVisionConfig(), route: 'custom' } : await resolveVisionIntakeTarget();
         const visionConfig = resolved?.config ?? null;
+        const totalPages = pdf ? pageInputs.length : plan.totalPages;
         const outcomes = await extractMultiPagePaperWithVisionOrFallback({
           pages: pageInputs.map(p => ({ page: p.page, bytes: p.bytes,
-            ...buildVisionPaperOcrPrompt({ filename: p.name, titleHint: frozen.value.title, pageNumber: p.page, totalPages: plan.totalPages }) })),
+            ...buildVisionPaperOcrPrompt({ filename: p.name, titleHint: frozen.value.title, pageNumber: p.page, totalPages }) })),
           textLimit: intakeTextLimit, visionConfig, signal, parseStructuredOutput: parseStructuredPaperOcr,
           ...(deps.fetch && { fetch: deps.fetch }), ...(deps.fallbackExtractLocal && { fallbackExtractLocal: deps.fallbackExtractLocal }),
         });
         await host.snapshot(unchanged);
-        await publish(completeMultiPageVisionExtraction([...plan.preservedPages, ...mapVisionPageOutcomes(outcomes.pages)],
-          { titleHint: frozen.value.title }), collectVisionOcrTelemetry(outcomes.pages,
-          { totalPages: plan.totalPages, route: resolved?.route ?? 'custom', requestedModel: visionConfig?.model ?? '' }));
+        const { pageExtractions, ...merged } = completeMultiPageVisionExtraction([...plan.preservedPages, ...mapVisionPageOutcomes(outcomes.pages)],
+          { titleHint: frozen.value.title });
+        await publish(pdf ? merged : { ...merged, ...(pageExtractions === undefined ? {} : { pageExtractions }) },
+          collectVisionOcrTelemetry(outcomes.pages, { totalPages, route: resolved?.route ?? 'custom', requestedModel: visionConfig?.model ?? '' }));
       }),
   };
 }

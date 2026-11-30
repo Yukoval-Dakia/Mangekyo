@@ -1,3 +1,5 @@
+import { Fragment } from 'react';
+import { groupPrintQuestions } from './print-materials';
 import { BankAttachment, type BankQuestion } from './bank-question';
 import MathText from './math-text';
 import { ReadState, useResource } from './workspace';
@@ -37,17 +39,26 @@ export default function PrintPaper({id}: {id: string}) {
       <h1>{paper.title}</h1>
       <p>卷号 {id}</p>
       <p>姓名 __________________　日期 __________________</p>
-      {paper.questions.map((question, index) => <section key={question.id} id={question.id}>
-        <h2>第 {index + 1} 题 <small>· {question.id}</small></h2>
-        <div className="formatted-reply"><MathText text={question.prompt}/></div>
-        {question.kind === 'bank' && <>
-          <BankAttachment question={{id: question.id, sharedMaterials: question.sharedMaterials ?? [], interaction: question.interaction}}/>
-          {question.responseSchema?.flatMap(slot => slot.fields.map(field =>
-            <p key={JSON.stringify([slot.slotId, field.path])}>{slot.slotId}{field.path}　__________________</p>))}
-        </>}
-        {question.unit && <small>单位　{question.unit}</small>}
-        <div className="answer-lines" />
-      </section>)}
+      {groupPrintQuestions(paper.questions).map(group => <Fragment key={group.start}>
+        {group.materials.length > 0 && <section className="print-shared-material">
+          <h2>{group.questions.length === 1 ? '共用材料' : `阅读下面的共用材料，完成第 ${group.start + 1}–${group.start + group.questions.length} 题`}</h2>
+          {group.materials.map((material, index) => <div className="formatted-reply" key={index}>
+            {material.title && material.title !== '共用材料' && <h3>{material.title}</h3>}
+            {material.text.map((text, piece) => <MathText key={piece} text={text}/>)}
+          </div>)}
+        </section>}
+        {group.questions.map((question, index) => <section key={question.id} id={question.id}>
+          <h2>第 {group.start + index + 1} 题 <small>· {question.id}</small></h2>
+          <div className="formatted-reply"><MathText text={question.prompt}/></div>
+          {question.kind === 'bank' && <>
+            <BankAttachment question={{id: question.id, sharedMaterials: [], interaction: question.interaction}}/>
+            {question.responseSchema?.flatMap(slot => slot.fields.map(field =>
+              <p key={JSON.stringify([slot.slotId, field.path])}>{slot.slotId}{field.path}　__________________</p>))}
+          </>}
+          {question.unit && <small>单位　{question.unit}</small>}
+          <div className="answer-lines" />
+        </section>)}
+      </Fragment>)}
     </>}
   </main>;
 }

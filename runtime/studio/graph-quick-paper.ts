@@ -8,7 +8,7 @@ import { readAuthorizedKnowledgeGraph } from '../../modules/content/knowledge-gr
 import { projectBatchConceptMastery } from '../../modules/learner/knowledge-mastery.ts';
 import { buildSelectionEvidenceSlice, buildUnifiedExposureLocks, finalizeQuestionSelection, recallSelectionCandidates,
   type QuestionSelectionPlan } from '../../modules/learner/question-selection.ts';
-import { selectQuestionsForConceptNode } from '../../modules/plan/node-practice.ts';
+import { clusterNodePracticeRefs, selectQuestionsForConceptNode } from '../../modules/plan/node-practice.ts';
 import type { PythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import { storageRead, studioLearner } from './identity.ts';
 import { intakeIdFor } from './intake-lifecycle.ts';
@@ -46,6 +46,7 @@ export async function issueGraphQuickPaperResponse(
         asset.basis?.forEach(source => { if (source.type === 'activity.textMaterial') materialIds.add(source.id); });
         if (asset.kind === 'question' && questionPrompt(asset).trim()) {
           const sharedMaterials = await resolveQuestionSharedMaterials(gated, asset);
+          if (sharedMaterials.length !== asset.blocks.filter(block => block.body.kind === 'sharedMaterial').length) continue;
           solutions.set(opened.ref.id, questionSolutionFields(asset));
           questions.push({ id: opened.ref.id, rev: opened.ref.rev, kind: 'content.asset', prompt: questionPrompt(asset), ...(sharedMaterials.length ? { sharedMaterials } : {}) });
         }
@@ -107,6 +108,8 @@ export async function issueGraphQuickPaperResponse(
   } else if (allExposureLocked) chosen = [];
   else if (selectionPlan) chosen = [...prepared.selection.questionRefs.filter(id => !locked(id))];
   else chosen = [...prepared.selection.questionRefs];
+  const eligible = prepared.legacyInput.candidates.filter(item => !selectionPlan || !locked(item.questionRef));
+  chosen = clusterNodePracticeRefs(chosen, eligible, count ?? Math.max(chosen.length, prepared.selection.questionRefs.length), durationMinutes === undefined);
   const consistent = selectQuestionsForConceptNode({ ...prepared.legacyInput,
     candidates: prepared.legacyInput.candidates.filter(item => chosen.includes(item.questionRef)), limit: Math.max(1, chosen.length) });
   const fallbackBasis = prepared.selection.basis.filter(item => chosen.includes(item.questionRef));

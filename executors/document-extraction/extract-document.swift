@@ -79,6 +79,25 @@ func renderPDF(_ page: PDFPage) -> CGImage? {
     return context.makeImage()
 }
 
+func rasterizePDF(_ path: String, bytes: Data, limit: Int) {
+    guard let document = PDFDocument(data: bytes), !document.isLocked,
+          document.pageCount > 0, document.pageCount <= limit else {
+        writeFailure("PDF 无法打开或页数超过结构化识别上限。")
+    }
+    for index in 0..<document.pageCount {
+        guard let page = document.page(at: index), let image = renderPDF(page),
+              let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+            writeFailure("PDF 页面无法渲染。")
+        }
+        do {
+            try data.write(to: URL(fileURLWithPath: path + "-\(index + 1).png"), options: .atomic)
+        } catch {
+            writeFailure("PDF 页面无法保存。")
+        }
+    }
+    print(json(["ok": true, "pages": document.pageCount]))
+}
+
 func extractPDF(_ path: String, _ bytes: Data?) {
     guard let document = bytes.map({ PDFDocument(data: $0) }) ?? PDFDocument(url: URL(fileURLWithPath: path)) else {
         writeFailure("无法打开 PDF 原件。")
@@ -187,26 +206,33 @@ func extractImage(_ path: String, _ bytes: Data?) {
     }
 }
 
-guard CommandLine.arguments.dropFirst().count == 2 else {
+guard CommandLine.arguments.count == 3 || CommandLine.arguments.count == 4 else {
     writeFailure("本地抽取脚本需要类型和文件路径。")
 }
 let kind = CommandLine.arguments[1]
 let path = CommandLine.arguments[2]
-let bytes: Data?
-if path == "-" {
+func readInput() -> Data {
     let payload = FileHandle.standardInput.readDataToEndOfFile()
     if payload.isEmpty || payload.count > maximumFileSize {
         writeFailure("文件大小超出本地抽取上限（25 MB）。")
     }
-    bytes = payload
-} else {
-    checkFile(path)
-    bytes = nil
+    return payload
 }
-if kind == "pdf" {
-    extractPDF(path, bytes)
-} else if kind == "image" {
-    extractImage(path, bytes)
+if kind == "raster-pdf", CommandLine.arguments.count == 4, let limit = Int(CommandLine.arguments[3]) {
+    rasterizePDF(path, bytes: readInput(), limit: limit)
 } else {
-    writeFailure("不支持的本地抽取类型。")
+    let bytes: Data?
+    if path == "-" {
+        bytes = readInput()
+    } else {
+        checkFile(path)
+        bytes = nil
+    }
+    if kind == "pdf" {
+        extractPDF(path, bytes)
+    } else if kind == "image" {
+        extractImage(path, bytes)
+    } else {
+        writeFailure("不支持的本地抽取类型。")
+    }
 }

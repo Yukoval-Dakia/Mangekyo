@@ -511,7 +511,8 @@ export function IntakeSurface({
         setNotice(`「${file.name}」已离线排队，连网后按当前设置自动交入。`);
         return;
       }
-      const extraction = purpose === 'learning' && VISION_OCR_MEDIA_TYPES.has(file.type) ? 'vision_llm' : 'local';
+      const structured = VISION_OCR_MEDIA_TYPES.has(file.type) || file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+      const extraction = purpose === 'learning' && structured ? 'vision_llm' : 'local';
       const nextEntry = await postIntakeForm(request, extraction, (form) => form.set('file', file));
       if (!nextEntry) return;
       const policySuffix =

@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
 import { commandId, factId, type FactId } from '../../../kernel/src/declarations/ids.ts';
 import type { Json } from '../../../kernel/src/declarations/types.ts';
-import { intakeQuestionId } from '../../../modules/content/intake-question-bank.ts';
+import { intakeConceptId, intakeQuestionId } from '../../../modules/content/intake-question-bank.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { createPythonDeriverHost } from '../../../executors/python-deriver/host.ts';
 import { stableId, studioLearner } from '../identity.ts';
@@ -53,6 +53,14 @@ it.skipIf(!testDatabaseUrl)('issues authorized node quick papers and filters rev
     const redQ = await intakeQuestionId(redMaterialId, 'red-1');
     await edge('red-link', { kind: 'targets_concept', scope: 'qp', from: { kind: 'question', sourceUse: use(redQ) }, to: { kind: 'concept', sourceUse: use(id('asset-node')) }, sourceUses: [use(redQ), use(id('asset-node'))] }, 'storage');
 
+    const suite = { confirmedByLearner: true, materialId, expectedMaterialRev: 1, purpose: 'storage', linkConcepts: true,
+      items: [{ draftId: 'suite', title: '组合题', stem: '已知质量不变', sharedMaterial: { text: '阅读列车运行记录' }, conceptTags: ['组合概念'],
+        parts: [{ partId: 'b', label: '(1)', prompt: '求速度' }, { partId: 'a', label: '(2)', prompt: '求位移' }] }] };
+    await send('content.confirmIntakeQuestions', 'suite', suite, 'storage');
+    expect((await send('content.confirmIntakeQuestions', 'suite-retry', suite, 'storage')).wrote).toEqual([]);
+    const partIds = await Promise.all(['b', 'a'].map(part => intakeQuestionId(materialId, 'suite', part)));
+    const suiteNode = await intakeConceptId('组合概念');
+
     const student = { workbook: openWorkbook(db, activity!) } as never;
     const probe = createServer(); await new Promise<void>(resolve => probe.listen(0, '127.0.0.1', resolve));
     const port = (probe.address() as {port: number}).port; await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()));
@@ -73,6 +81,18 @@ it.skipIf(!testDatabaseUrl)('issues authorized node quick papers and filters rev
       const badDuration = await fetch(`http://127.0.0.1:${(server.address() as {port: number}).port}/api/knowledge/graph/${id('empty')}/quick-paper`,
         { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ requestId: 'bad-duration', durationMinutes: 500 }) });
       expect(badDuration.status).toBe(400);
+      const combination = await call(suiteNode, 'suite-paper', 2);
+      expect(combination).toMatchObject({ status: 201, body: { questionCount: 2, basis: partIds.map(questionRef => ({ questionRef })) } });
+      const printUrl = `http://127.0.0.1:${port}/api/papers/${combination.body.paperId}/print`;
+      const print = await fetch(printUrl);
+      expect(print.status).toBe(200);
+      expect(await print.json()).toMatchObject({ questions: ['(1) 求速度', '(2) 求位移'].map(prompt => ({ prompt,
+        sharedMaterials: [{ pieces: [{ text: '阅读列车运行记录\n\n已知质量不变' }] }] })) });
+      const parentId = await intakeQuestionId(materialId, 'suite');
+      await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+        tx.query('UPDATE facts SET retracted_rev=current_rev, changed_tick=$2 WHERE learner_id=$1 AND id=$3', [studioLearner, tick, parentId])));
+      expect((await fetch(printUrl)).status).toBeGreaterThanOrEqual(400);
+      expect(await call(suiteNode, 'suite-revoked', 2)).toMatchObject({ status: 200, body: { kind: 'empty' } });
       const first = await call(id('target'), 'prereq-request');
       expect(first).toMatchObject({ status: 201, body: { kind: 'paper', title: '目标 · 节点自测', questionCount: 1, href: `/papers/${first.body.paperId}` } });
       expect(first.body.basis).toMatchObject([{ scope: 'prerequisite', questionRef: id('pre-q') }]);

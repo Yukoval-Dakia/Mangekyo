@@ -55,7 +55,18 @@ export type StructuredPaperRedInk = {
 
 const redInkVerdicts = ['correct', 'wrong', 'partial', 'none', 'unclear'] as const;
 
-export type StructuredPaperQuestion = {
+export type StructuredPaperComplexity = {
+  readonly sharedMaterial?: { readonly id?: string; readonly title?: string; readonly text: string };
+  readonly parts?: readonly {
+    readonly partId: string;
+    readonly label: string;
+    readonly prompt: string;
+    readonly studentAnswer?: StructuredPaperStudentAnswer;
+    readonly redInk?: StructuredPaperRedInk;
+  }[];
+};
+
+export type StructuredPaperQuestion = StructuredPaperComplexity & {
   readonly index: number;
   readonly number: string;
   readonly questionType: StructuredPaperQuestionType;
@@ -78,7 +89,7 @@ export type StructuredPaperOcr = {
   readonly warnings: readonly string[];
 };
 
-export type StructuredPaperDraftQuestion = {
+export type StructuredPaperDraftQuestion = StructuredPaperComplexity & {
   readonly draftId: string;
   readonly index: number;
   readonly questionNumber: string;
@@ -249,6 +260,39 @@ const questionTypeAliases: Readonly<Record<string, StructuredPaperQuestionType>>
   essay: 'short_answer',
 };
 
+function complexFields(row: Record<string, unknown>): StructuredPaperComplexity {
+  const fields: { sharedMaterial?: NonNullable<StructuredPaperComplexity['sharedMaterial']>; parts?: NonNullable<StructuredPaperComplexity['parts']> } = {};
+  if (row.sharedMaterial != null) {
+    const material = object(row.sharedMaterial);
+    const id = clean(material.id, 80);
+    const title = clean(material.title, titleLimit);
+    fields.sharedMaterial = {
+      text: text(material.text, '共用材料', stemLimit).trim(),
+      ...(id === null ? {} : { id }), ...(title === null ? {} : { title }),
+    };
+  }
+  if (row.parts != null) {
+    if (!Array.isArray(row.parts) || row.parts.length > 20) throw new Error('小题数量无效。');
+    const parts = row.parts.map((value, index) => {
+      const part = object(value);
+      return {
+        partId: clean(part.partId, 80) ?? String(index + 1),
+        label: text(part.label, '小题题号', labelLimit).trim(),
+        prompt: text(part.prompt, '小题题干', stemLimit).trim(),
+        ...(part.studentAnswer == null ? {} : { studentAnswer: normalizeStudentAnswer(part.studentAnswer) }),
+        ...(part.redInk == null ? {} : { redInk: normalizeRedInk(part.redInk) }),
+      };
+    });
+    if (new Set(parts.map(part => part.partId)).size !== parts.length) throw new Error('小题标识不能重复。');
+    if (parts.length) fields.parts = parts;
+  }
+  return fields;
+}
+
+function unclearPart(question: StructuredPaperComplexity): boolean {
+  return question.parts?.some(part => part.studentAnswer?.status === 'unclear' || part.redInk?.verdict === 'unclear') ?? false;
+}
+
 function normalizeQuestion(value: unknown, index: number): StructuredPaperQuestion {
   const row = object(value);
   const rawType = typeof row.questionType === 'string' ? row.questionType.trim() : row.questionType;
@@ -267,6 +311,7 @@ function normalizeQuestion(value: unknown, index: number): StructuredPaperQuesti
   const unclearSegments = cleanList(row.unclearSegments, '模糊提示', noteLimit, 12);
   const conceptTags = normalizeConceptTags(row.conceptTags, { strict: false, max: maxOcrConceptTags });
   return {
+    ...complexFields(row),
     index,
     number,
     questionType: questionType as StructuredPaperQuestionType,
@@ -371,6 +416,25 @@ const redInkVerdictLabels: Record<StructuredPaperRedInk['verdict'], string> = {
   correct: '正确', wrong: '错误', partial: '部分正确', none: '未批改', unclear: '批改内容看不清',
 };
 
+function renderAnnotations(lines: string[], studentAnswer?: StructuredPaperStudentAnswer, redInk?: StructuredPaperRedInk): void {
+  if (studentAnswer?.status === 'present' && studentAnswer.text !== null) {
+    lines.push(`**学生作答（黑笔）**：${studentAnswer.text}`);
+  } else if (studentAnswer?.status === 'unclear') {
+    lines.push(`**学生作答（黑笔）**：看不清${studentAnswer.note ? `（${studentAnswer.note}）` : ''}`);
+  } else if (studentAnswer) {
+    lines.push('**学生作答（黑笔）**：未作答');
+  }
+  lines.push('');
+  if (redInk && (redInk.verdict !== 'none' || redInk.marks.length || redInk.correction !== null || redInk.score !== null)) {
+    const parts: string[] = [`批改：${redInkVerdictLabels[redInk.verdict]}`];
+    if (redInk.marks.length) parts.push(`标记：${redInk.marks.join('、')}`);
+    if (redInk.score !== null) parts.push(`得分：${redInk.score}`);
+    if (redInk.correction !== null) parts.push(`订正：${redInk.correction}`);
+    lines.push(`**红笔批改**：${parts.join('；')}`);
+    lines.push('');
+  }
+}
+
 export function renderStructuredPaperMarkdown(ocr: StructuredPaperOcr): string {
   const lines: string[] = [];
   lines.push(`# ${ocr.paperTitle ?? '拍照试卷'}`);
@@ -383,7 +447,11 @@ export function renderStructuredPaperMarkdown(ocr: StructuredPaperOcr): string {
     lines.push(ocr.freeformText);
     lines.push('');
   }
+  let previousMaterial: string | undefined;
   for (const question of ocr.questions) {
+    const material = question.sharedMaterial;
+    if (material && previousMaterial !== material.text) lines.push(`## ${material.title ?? '共用材料'}`, '', material.text, '');
+    previousMaterial = material?.text;
     lines.push(`## ${question.number}.（${questionTypeLabels[question.questionType]}）`);
     lines.push('');
     lines.push(question.stem);
@@ -392,23 +460,10 @@ export function renderStructuredPaperMarkdown(ocr: StructuredPaperOcr): string {
       lines.push(`- ${option.label ? `${option.label}. ` : ''}${option.text}`);
     }
     if (question.options.length) lines.push('');
-    const { studentAnswer } = question;
-    if (studentAnswer.status === 'present' && studentAnswer.text !== null) {
-      lines.push(`**学生作答（黑笔）**：${studentAnswer.text}`);
-    } else if (studentAnswer.status === 'unclear') {
-      lines.push(`**学生作答（黑笔）**：看不清${studentAnswer.note ? `（${studentAnswer.note}）` : ''}`);
-    } else {
-      lines.push('**学生作答（黑笔）**：未作答');
-    }
-    lines.push('');
-    const { redInk } = question;
-    if (redInk.verdict !== 'none' || redInk.marks.length || redInk.correction !== null || redInk.score !== null) {
-      const parts: string[] = [`批改：${redInkVerdictLabels[redInk.verdict]}`];
-      if (redInk.marks.length) parts.push(`标记：${redInk.marks.join('、')}`);
-      if (redInk.score !== null) parts.push(`得分：${redInk.score}`);
-      if (redInk.correction !== null) parts.push(`订正：${redInk.correction}`);
-      lines.push(`**红笔批改**：${parts.join('；')}`);
-      lines.push('');
+    renderAnnotations(lines, question.studentAnswer, question.redInk);
+    for (const part of question.parts ?? []) {
+      lines.push(`### ${part.label}`, '', part.prompt, '');
+      renderAnnotations(lines, part.studentAnswer, part.redInk);
     }
     if (question.conceptTags && question.conceptTags.length > 0) {
       lines.push(`**知识点**：${question.conceptTags.join('、')}`);
@@ -439,6 +494,8 @@ export function structuredPaperToDrafts(ocr: StructuredPaperOcr, options?: { rea
       questionNumber: question.number,
       questionType: question.questionType,
       stem: question.stem,
+      ...(question.sharedMaterial ? { sharedMaterial: question.sharedMaterial } : {}),
+      ...(question.parts ? { parts: question.parts } : {}),
       options: question.options,
       studentAnswer: question.studentAnswer,
       redInk: question.redInk,
@@ -447,7 +504,7 @@ export function structuredPaperToDrafts(ocr: StructuredPaperOcr, options?: { rea
       ...(resolvedPage !== undefined ? { pageNumber: resolvedPage } : {}),
       confirmationStatus: 'pending_confirmation',
       needsClarification: question.studentAnswer.status === 'unclear' ||
-        question.redInk.verdict === 'unclear' || question.unclearSegments.length > 0,
+        question.redInk.verdict === 'unclear' || question.unclearSegments.length > 0 || unclearPart(question),
     };
   });
   const pendingConfirmationCount = questions.length > 0 ? questions.length : 1;
@@ -487,11 +544,13 @@ export function validateStructuredPaperDrafts(input: unknown): StructuredPaperDr
       throw new Error('切题草案选项格式无效。');
     if (item.confirmationStatus !== 'pending_confirmation')
       throw new Error('切题草案确认状态无效。');
+    const complex = complexFields(item);
     const studentAnswer = normalizeStudentAnswer(item.studentAnswer);
     const redInk = normalizeRedInk(item.redInk);
     const unclearSegments = cleanList(item.unclearSegments, '模糊提示', noteLimit, 12);
     const conceptTags = normalizeConceptTags(item.conceptTags, { strict: true, max: maxDraftConceptTags });
     return {
+      ...complex,
       draftId,
       index,
       questionNumber: clean(item.questionNumber, labelLimit) ?? String(index),
@@ -506,7 +565,7 @@ export function validateStructuredPaperDrafts(input: unknown): StructuredPaperDr
       confirmationStatus: 'pending_confirmation',
       needsClarification: studentAnswer.status === 'unclear' ||
         redInk.verdict === 'unclear' || unclearSegments.length > 0 ||
-        item.needsClarification === true,
+        item.needsClarification === true || unclearPart(complex),
     };
   });
   const seen = new Set<string>();
@@ -551,7 +610,8 @@ export function buildVisionPaperOcrPrompt(options?: VisionPaperOcrPromptOptions)
     '5. 反光、遮挡或潦草看不清处严禁猜测：学生作答标{"status":"unclear","text":null}并写入unclearSegments；红笔批改看不清把redInk.verdict标为"unclear"。',
     '6. 若为纯讲义/非题目材料，正文放freeformText，questions放空数组；两者至少其一非空。',
     '7. 为每道题提炼1–3个简洁规范的中文学科核心知识点名放入conceptTags（如["交变电流的产生","正弦式交变电流"]），不带题号、章节号或泛称；无把握可给空数组。',
-    'JSON结构：{"version":"vision-paper-ocr-v1","paperTitle":string|null,"subject":string|null,"pageNote":string|null,"questions":[{"number":string,"questionType":"single_choice"|"multiple_choice"|"fill_blank"|"short_answer"|"calculation"|"proof"|"code"|"other","stem":string,"options":[{"label":string,"text":string}],"studentAnswer":{"status":"present"|"unclear"|"absent","text":string|null,"note"?:string},"redInk":{"verdict":"correct"|"wrong"|"partial"|"none"|"unclear","marks":string[],"correction":string|null,"score":string|null},"unclearSegments":string[],"conceptTags":string[]}],"freeformText":string|null,"warnings":string[]}',
+    '8. 阅读材料写入 sharedMaterial，关联题使用同一 id 和完整材料原文；stem 只写本题题干。大题公共条件留在 stem，(1)/(2)/(3) 等小题按原卷顺序写入 parts，每小题使用唯一 partId，保留题号、题干及归属它的作答和批改。无共用材料或小题时省略相应字段。',
+    'JSON结构：{"version":"vision-paper-ocr-v1","paperTitle":string|null,"subject":string|null,"pageNote":string|null,"questions":[{"number":string,"questionType":"single_choice"|"multiple_choice"|"fill_blank"|"short_answer"|"calculation"|"proof"|"code"|"other","stem":string,"options":[{"label":string,"text":string}],"studentAnswer":{"status":"present"|"unclear"|"absent","text":string|null,"note"?:string},"redInk":{"verdict":"correct"|"wrong"|"partial"|"none"|"unclear","marks":string[],"correction":string|null,"score":string|null},"sharedMaterial"?:{"id"?:string,"title"?:string,"text":string},"parts"?:[{"partId":string,"label":string,"prompt":string,"studentAnswer"?:同上,"redInk"?:同上}],"unclearSegments":string[],"conceptTags":string[]}],"freeformText":string|null,"warnings":string[]}',
   ].join('\n');
   const hints: string[] = [];
   const filename = clean(options?.filename, 180);

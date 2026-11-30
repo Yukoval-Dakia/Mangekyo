@@ -367,7 +367,8 @@ export function createIntakeHost<Bytes extends Uint8Array>(ports: IntakeHostPort
         if (!target) throw ports.makeError(500, '练习模块未启用。');
         const facts = await readFacts(materialId);
         const draft = ports.parseRequest(
-          () => buildWorkbookDraftFromIntakeSelection(facts.document.value, value as IntakeWorkbookSelection),
+          () => buildWorkbookDraftFromIntakeSelection(facts.document.value, value as IntakeWorkbookSelection,
+            { rev: facts.material.ref.rev, accessEpoch: facts.material.accessEpoch }),
           '微卷选题格式无效。',
         );
         const saved = await target.save({ requestId: value.requestId, title: draft.title, materialId: draft.materialId, questions: draft.questions });

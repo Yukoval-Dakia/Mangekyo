@@ -1,4 +1,5 @@
 import { classifyKernelError, FactNotFoundError, factId, type FactId } from '@mangekyo/kernel';
+import { fields, record as object } from './parse.ts';
 import type { AssetReadContext } from './asset.ts';
 import { knowledgeEdgeType } from './knowledge-edge.ts';
 import {
@@ -17,8 +18,8 @@ export const intakeConceptScope = 'intake-confirmed';
 const maxConceptTagsPerQuestion = 6;
 const conceptTagLimit = 120;
 
-export async function intakeQuestionId(materialId: FactId, draftId: string): Promise<FactId> {
-  return contentStableId('content.intakeQuestion', materialId, draftId);
+export async function intakeQuestionId(materialId: FactId, draftId: string, partId?: string): Promise<FactId> {
+  return contentStableId('content.intakeQuestion', materialId, draftId, ...(partId === undefined ? [] : [partId]));
 }
 
 export async function intakeConceptId(name: string): Promise<FactId> {
@@ -34,6 +35,9 @@ export type ConfirmIntakeQuestionsItem = {
   readonly title: string;
   readonly stem: string;
   readonly options?: readonly { readonly label: string; readonly text: string }[];
+  readonly sharedMaterial?: { readonly id?: string; readonly title?: string; readonly text: string };
+  readonly parts?: readonly { readonly partId: string; readonly label: string; readonly prompt: string;
+    readonly studentAnswer?: ReturnType<typeof studentAnswer>; readonly redInk?: ReturnType<typeof redInk> }[];
   readonly questionId?: FactId;
   readonly conceptTags?: readonly string[];
 };
@@ -56,11 +60,6 @@ export type IntakeQuestionConfirmationSummary = {
   readonly linkedEdgeCount: number;
 };
 
-function object(input: unknown, label: string): Record<string, unknown> {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error(`${label}格式无效。`);
-  return input as Record<string, unknown>;
-}
-
 function text(input: unknown, label: string, limit: number, allowEmpty = false): string {
   if (typeof input !== 'string' || (!allowEmpty && !input.trim()) || input.length > limit || !input.isWellFormed() || input.includes('\u0000')) {
     throw new Error(`${label}无效。`);
@@ -69,7 +68,7 @@ function text(input: unknown, label: string, limit: number, allowEmpty = false):
 }
 
 function option(input: unknown): { readonly label: string; readonly text: string } {
-  const row = object(input, '题目选项');
+  const row = object(input);
   if (Object.keys(row).length !== 2) throw new Error('题目选项字段无效。');
   return { label: text(row.label, '选项字母', 40, true), text: text(row.text, '选项内容', 4_000) };
 }
@@ -92,10 +91,46 @@ function parseConceptTags(input: unknown): readonly string[] | undefined {
   return tags;
 }
 
+function studentAnswer(input: unknown) {
+  const { status, text: answer, note } = object(input);
+  if (status !== 'present' && status !== 'absent' && status !== 'unclear') throw new Error('小题作答状态无效。');
+  return { status, text: status === 'present' ? text(answer, '小题作答', 8_000) : null,
+    ...(note === undefined ? {} : { note: text(note, '作答备注', 500) }) };
+}
+
+function redInk(input: unknown) {
+  const { verdict, marks, correction, score } = object(input);
+  if (verdict !== 'correct' && verdict !== 'wrong' && verdict !== 'partial' && verdict !== 'unclear' && verdict !== 'none')
+    throw new Error('小题批改状态无效。');
+  if (!Array.isArray(marks) || marks.length > 12) throw new Error('小题批改标记无效。');
+  return { verdict, marks: marks.map(mark => text(mark, '小题批改标记', 500)),
+    correction: correction === null ? null : text(correction, '小题订正', 8_000),
+    score: score === null ? null : text(score, '小题分数', 40) };
+}
+
+function complexFields(item: Record<string, unknown>) {
+  const shared = item.sharedMaterial === undefined ? undefined : object(item.sharedMaterial);
+  if (shared) fields(shared, 'id', 'title', 'text');
+  const parts = item.parts;
+  if (parts !== undefined && (!Array.isArray(parts) || parts.length > 20)) throw new Error('小题数量无效。');
+  const parsed = parts?.map(value => {
+    const part = object(value);
+    fields(part, 'partId', 'label', 'prompt', 'studentAnswer', 'redInk');
+    return { partId: text(part.partId, '小题标识', 80), label: text(part.label, '小题题号', 40), prompt: text(part.prompt, '小题题干', 20_000),
+      ...(part.studentAnswer === undefined ? {} : { studentAnswer: studentAnswer(part.studentAnswer) }),
+      ...(part.redInk === undefined ? {} : { redInk: redInk(part.redInk) }) };
+  });
+  if (parsed && new Set(parsed.map(part => part.partId)).size !== parsed.length) throw new Error('小题标识不能重复。');
+  return { ...(parsed?.length ? { parts: parsed } : {}), ...(shared ? { sharedMaterial: {
+    text: text(shared.text, '共用材料', 20_000),
+    ...(shared.id === undefined ? {} : { id: text(shared.id, '材料标识', 80) }),
+    ...(shared.title === undefined ? {} : { title: text(shared.title, '材料标题', 240) }),
+  } } : {}) };
+}
+
 export function parseConfirmIntakeQuestions(input: unknown): ConfirmIntakeQuestionsInput {
-  const row = object(input, '拍卷题目确认');
-  const allowed = new Set(['confirmedByLearner', 'materialId', 'expectedMaterialRev', 'purpose', 'linkConcepts', 'items']);
-  if (Object.keys(row).some(key => !allowed.has(key))) throw new Error('拍卷题目确认包含未知字段。');
+  const row = object(input);
+  fields(row, 'confirmedByLearner', 'materialId', 'expectedMaterialRev', 'purpose', 'linkConcepts', 'items');
   if (row.confirmedByLearner !== true) throw new Error('将拍卷题目加入正式题库需要学习者显式确认。');
   const expectedMaterialRev = row.expectedMaterialRev;
   if (typeof expectedMaterialRev !== 'number' || !Number.isSafeInteger(expectedMaterialRev) || expectedMaterialRev < 1) {
@@ -110,14 +145,14 @@ export function parseConfirmIntakeQuestions(input: unknown): ConfirmIntakeQuesti
   const items = row.items;
   if (!Array.isArray(items) || items.length === 0 || items.length > 60) throw new Error('需要确认 1 到 60 道拍卷题目。');
   const parsed = items.map(value => {
-    const item = object(value, '拍卷题目');
-    const itemAllowed = new Set(['draftId', 'title', 'stem', 'options', 'questionId', 'conceptTags']);
-    if (Object.keys(item).some(key => !itemAllowed.has(key))) throw new Error('拍卷题目包含未知字段。');
+    const item = object(value);
+    fields(item, 'draftId', 'title', 'stem', 'options', 'questionId', 'conceptTags', 'sharedMaterial', 'parts');
     const options = item.options === undefined ? undefined
       : Array.isArray(item.options) && item.options.length <= 60 ? item.options.map(option) : null;
     if (options === null) throw new Error('题目选项数量无效。');
     const conceptTags = parseConceptTags(item.conceptTags);
     return {
+      ...complexFields(item),
       draftId: text(item.draftId, '草案标识', 80),
       title: text(item.title, '题目标题', 240),
       stem: text(item.stem, '题干', 20_000),
@@ -169,7 +204,10 @@ export async function summarizeIntakeQuestionConfirmation(
   wrote: readonly { readonly id: FactId }[],
 ): Promise<IntakeQuestionConfirmationSummary> {
   const wroteIds = new Set(wrote.map(ref => ref.id));
-  const questionIds = await Promise.all(input.items.map(item => intakeQuestionId(input.materialId, item.draftId)));
+  const idsByItem = await Promise.all(input.items.map(item => Promise.all(item.parts?.length
+    ? item.parts.map(part => intakeQuestionId(input.materialId, item.draftId, part.partId))
+    : [intakeQuestionId(input.materialId, item.draftId)])));
+  const questionIds = idsByItem.flat();
   const savedCount = questionIds.filter(id => wroteIds.has(id)).length;
   const skippedCount = questionIds.length - savedCount;
   if (input.linkConcepts !== true) {
@@ -181,7 +219,7 @@ export async function summarizeIntakeQuestionConfirmation(
   const edgeIds = new Set<FactId>();
   for (let index = 0; index < input.items.length; index += 1) {
     const item = input.items[index]!;
-    const questionId = questionIds[index]!;
+
     for (const tag of item.conceptTags ?? []) {
       const normalized = normalizeKnowledgeName(tag);
       let conceptId = conceptIdByNormalized.get(normalized);
@@ -205,7 +243,7 @@ export async function summarizeIntakeQuestionConfirmation(
         seenConceptIds.add(conceptId);
         conceptIds.push(conceptId);
       }
-      edgeIds.add(await intakeQuestionConceptEdgeId(questionId, conceptId));
+      for (const id of idsByItem[index]!) edgeIds.add(await intakeQuestionConceptEdgeId(id, conceptId));
     }
   }
   const createdConceptCount = conceptIds.filter(id => wroteIds.has(id)).length;

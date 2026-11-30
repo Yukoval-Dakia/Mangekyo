@@ -163,7 +163,9 @@ export function intakeDocumentPages(document: IntakeDocument): readonly IntakePa
 
 export function retryableVisionPages(document: IntakeDocument): readonly number[] {
   const { extraction } = document;
-  if ((document.purposePreset && document.purposePreset !== 'learning') || !visionOcrSupports(document.original.mediaType)) return [];
+  if (document.purposePreset && document.purposePreset !== 'learning') return [];
+  if (!visionOcrSupports(document.original.mediaType) &&
+      !(document.original.mediaType === 'application/pdf' && document.requestedExtraction === 'vision_llm')) return [];
   if (extraction.status === 'corrected' || extraction.method === 'learner') return [];
   if (extraction.status === 'pending') return [];
   if (extraction.pageExtractions && extraction.pageExtractions.length > 0) {
@@ -171,7 +173,8 @@ export function retryableVisionPages(document: IntakeDocument): readonly number[
       .filter(item => item.status === 'fallback' || item.status === 'failed')
       .map(item => item.page);
   }
-  if (extraction.method === 'vision_fallback' || extraction.stage === 'fallback' || extraction.status === 'failed') {
+  if (extraction.method === 'vision_fallback' || extraction.stage === 'fallback' || extraction.status === 'failed' ||
+      (document.original.mediaType === 'application/pdf' && extraction.status === 'partial')) {
     return intakeDocumentPages(document).map(item => item.page);
   }
   return [];

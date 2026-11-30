@@ -46,6 +46,14 @@ export type AuthoredQuestionDiscriminator = {
   readonly before: string;
   readonly after: readonly [string, string];
 };
+export type AuthoredQuestionPart = {
+  readonly label: string;
+  readonly prompt: string;
+  readonly answer: string;
+  readonly rubric?: string | readonly string[];
+  readonly explanation?: string;
+  readonly conceptIds?: readonly string[];
+};
 export type AuthoredQuestionDraft = {
   readonly mode: QuestionAuthorMode;
   readonly title: string;
@@ -68,6 +76,7 @@ export type AuthoredQuestionDraft = {
   readonly interaction?: InteractiveArtifactV1;
   readonly response_schema?: readonly Record<string, unknown>[];
   readonly assessment_contract?: readonly Record<string, unknown>[];
+  readonly parts?: readonly AuthoredQuestionPart[];
   readonly verification: AuthoredQuestionVerification;
 };
 export type QuestionAuthorOptions = {
@@ -179,7 +188,8 @@ function systemPrompt(mode: QuestionAuthorMode, count: number, format: QuestionA
         ? ['若某题适合交互表达，可携带合法 interaction、response_schema、assessment_contract；否则省略这些字段按普通文字题输出。', ...interactiveCatalogInstructions]
         : []),
     `恰好生成 ${count} 道题。hints 恰好三条：L1 仅给方向、单行且不超过25字；L2 给关键第一步；L3 给完整思路。`,
-    `仅输出 JSON：{"questions":[{"title":string,"prompt":string,"answer":string,"explanation":string,"rubric":[string],"hints":[string,string,string],"difficulty":"foundation"|"standard"|"challenge","conceptIds":[string],"sourceIds":[string],"errorStage":string,"mistakeReason":string,"variantRationale":string,"variant":{"relation":"single_condition"|"representation_transfer"|"numbers_only"|"confusable","preserved":[string],"changed":[string],"spoilsNext":"none"|"former"|"latter"|"unknown"},"discriminator":{"term":string,"scope":string,"change":string,"before":string,"after":[string,string]},"pythonCheck":string${format === 'text' ? '' : ',"interaction":object,"response_schema":[object],"assessment_contract":[object]'}}]}。`,
+    ...(format === 'interactive' ? [] : ['同一母题可用 parts 描述 1–6 个按顺序排列、可独立作答的小题。母题 prompt 只写共同题干，每个小题都要有 label、prompt、answer，可附 rubric、explanation、conceptIds。普通单题省略 parts，组合题不要混用交互契约。']),
+    `仅输出 JSON：{"questions":[{"title":string,"prompt":string,"answer":string,"explanation":string,"rubric":[string],"hints":[string,string,string],"difficulty":"foundation"|"standard"|"challenge","conceptIds":[string],"sourceIds":[string],"errorStage":string,"mistakeReason":string,"variantRationale":string,"variant":{"relation":"single_condition"|"representation_transfer"|"numbers_only"|"confusable","preserved":[string],"changed":[string],"spoilsNext":"none"|"former"|"latter"|"unknown"},"discriminator":{"term":string,"scope":string,"change":string,"before":string,"after":[string,string]},"pythonCheck":string${format === 'interactive' ? '' : ',"parts"?:[{"label":string,"prompt":string,"answer":string,"rubric"?:string|string[],"explanation"?:string,"conceptIds"?:string[]}]'}${format === 'text' ? '' : ',"interaction":object,"response_schema":[object],"assessment_contract":[object]'}}]}。`,
   ].join('\n');
 }
 
@@ -257,6 +267,28 @@ function sanitizeInteractionPayload(
   return { interaction: checked.view, responseSchema, assessmentContract };
 }
 
+function sanitizeParts(raw: unknown, concepts: ReadonlySet<string>): readonly AuthoredQuestionPart[] | null {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 6) return null;
+  const parts: AuthoredQuestionPart[] = [];
+  const labels = new Set<string>();
+  for (const value of raw) {
+    if (!isRecord(value)) return null;
+    const label = text(value.label, 40), prompt = text(value.prompt, 8_000), answer = text(value.answer, 4_000);
+    if (!label || !prompt || !answer || labels.has(label)) return null;
+    const explanation = text(value.explanation, 4_000);
+    const rubric = Array.isArray(value.rubric)
+      ? value.rubric.map(item => text(item, 500))
+      : value.rubric === undefined ? undefined : text(value.rubric, 8_000);
+    if (Array.isArray(rubric) ? rubric.length > 12 || rubric.some(item => !item) : rubric === '') return null;
+    if (value.explanation !== undefined && !explanation) return null;
+    if (value.conceptIds !== undefined && (!Array.isArray(value.conceptIds) || value.conceptIds.some(id => typeof id !== 'string'))) return null;
+    labels.add(label);
+    parts.push({ label, prompt, answer, ...(explanation ? { explanation } : {}),
+      ...(rubric === undefined ? {} : { rubric }), ...(value.conceptIds === undefined ? {} : { conceptIds: allowedValues(value.conceptIds, concepts) }) });
+  }
+  return parts;
+}
+
 function sanitizeQuestions(raw: Record<string, unknown>, context: ConceptAuthoringContext,
   mode: QuestionAuthorMode, format: QuestionAuthorFormat,
   validateInteraction?: QuestionAuthorOptions['validateInteraction']): SanitizedQuestionCandidate[] {
@@ -292,8 +324,11 @@ function sanitizeQuestions(raw: Record<string, unknown>, context: ConceptAuthori
     const interactionPayload = format === 'text' || item.interaction === undefined
       ? null
       : sanitizeInteractionPayload(item, validateInteraction);
+    const parts = item.parts === undefined ? undefined : sanitizeParts(item.parts, concepts);
+    if (parts === null || (parts && (format === 'interactive' || item.interaction !== undefined ||
+        item.response_schema !== undefined || item.assessment_contract !== undefined))) continue;
     if (format === 'interactive' && !interactionPayload) continue;
-    drafts.push({ mode, title, prompt, answer, explanation, rubric,
+    drafts.push({ mode, title, prompt, answer, explanation, rubric, ...(parts ? { parts } : {}),
       hints: [hints[0]!, hints[1]!, hints[2]!], difficulty, conceptIds: allowedValues(item.conceptIds, concepts),
       sourceIds: allowedValues(item.sourceIds, sources),
       ...(context.sourceQuestion ? { sourceQuestionId: context.sourceQuestion.id } : {}),
@@ -339,7 +374,11 @@ export async function authorQuestionsWithModel(
     if (!candidates.length) throw new AuthoringError('model_failed', '模型未返回通过校验的有效题目。');
     const verified = await Promise.all(candidates.map(async (candidate, index) => ({
       ...candidate,
-      verification: await verifyAuthoredQuestionDraft(candidate, {
+      verification: await verifyAuthoredQuestionDraft(candidate.parts ? {
+        title: candidate.title, answer: candidate.answer,
+        prompt: [candidate.prompt, ...candidate.parts.map(part => `${part.label} ${part.prompt}`)].join('\n\n'),
+        partAnswers: candidate.parts.map(part => part.answer),
+      } : candidate, {
         ...(options.verify !== undefined ? { verify: options.verify } : {}),
         ...(options.provider !== undefined ? { provider: options.provider } : {}),
         ...(options.requestId !== undefined ? { requestId: `${options.requestId}:${index}` } : {}),

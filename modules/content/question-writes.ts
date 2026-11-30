@@ -115,9 +115,13 @@ export async function writeQuestion(ctx: CommandContext, input: ReturnType<typeo
   }
   await verifyQuestion(ctx, id, revision(1), input.asset);
   if (input.teaching) await checkQuestionTeachingSources(ctx.read, input.asset);
-  const purpose = input.teaching ? ['storage', 'teaching'] : ['storage'];
+  return createQuestionWrites(ctx, id, input.asset, input.teaching ? ['storage', 'teaching'] : ['storage'], practice);
+}
+
+export async function createQuestionWrites(ctx: CommandContext, id: FactId, asset: QuestionAsset,
+  purpose: readonly string[], practice?: ReturnType<typeof arithmeticPractice>): Promise<readonly FactWrite[]> {
   return [
-    { kind: 'create', id, factType: assetType, data: input.asset, purpose },
+    { kind: 'create', id, factType: assetType, data: asset, purpose },
     { kind: 'create', id: await questionStateId(id), factType: questionStateType, purpose,
       data: { questionId: id, restrictions: [], last: null, recheck: 0,
         ...(practice ? {arithmeticPractice:practice} : {}) } },

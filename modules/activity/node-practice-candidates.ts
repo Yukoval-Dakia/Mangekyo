@@ -1,9 +1,9 @@
 import type { FactId, JsonObject } from '@mangekyo/kernel';
 import type { ConceptEvidenceRow } from './concept-evidence.ts';
 import type { AuthorizedKnowledgeGraph } from '@mangekyo/module-content/facts/knowledge-graph-overview';
-import type { ConceptMasteryState, NodePracticeCandidate, SelectNodePracticeInput } from '@mangekyo/module-plan/facts/node-practice';
+import { questionPartMembership, type ConceptMasteryState, type NodePracticeCandidate, type SelectNodePracticeInput } from '@mangekyo/module-plan/facts/node-practice';
 import { intakeDocument } from '@mangekyo/module-capture/facts/intake-document';
-import { projectIntakeQuestionCards } from '@mangekyo/module-capture/facts/intake-question-cards';
+import { isRedPenError, projectIntakeQuestionCards } from '@mangekyo/module-capture/facts/intake-question-cards';
 import { intakeQuestionId } from '@mangekyo/module-content/facts/intake-question-bank';
 
 export type NodePracticeQuestion =
@@ -26,7 +26,8 @@ export async function collectRedPenQuestionIds(intakeDocuments: readonly unknown
     try {
       const materialId = intakeDocument(intake).materialId;
       for (const card of projectIntakeQuestionCards(intake)) {
-        if (card.isRedPenError) ids.add(await intakeQuestionId(materialId, card.draftId));
+        if (card.isRedPenError && !card.parts?.length) ids.add(await intakeQuestionId(materialId, card.draftId));
+        for (const part of card.parts ?? []) if (part.redInk && isRedPenError(part.redInk)) ids.add(await intakeQuestionId(materialId, card.draftId, part.partId));
       }
     } catch { /* unrelated or malformed documents cannot affect quick-paper priority */ }
   }));
@@ -42,6 +43,7 @@ export function buildNodePracticeInput(input: {
   const directPrerequisiteIds = input.graph.edges
     .filter(edge => edge.kind === 'prereq_of' && edge.toId === input.nodeId)
     .map(edge => edge.fromId);
+  const membership = questionPartMembership(input.graph.edges);
   const readableIds = new Set(input.readableQuestions.map(question => question.id));
   const latestByQuestion = new Map<string, ConceptEvidenceRow>();
   for (const attempt of input.attempts) {
@@ -54,7 +56,7 @@ export function buildNodePracticeInput(input: {
     .map(link => {
       const attempt = latestByQuestion.get(link.questionId);
       return {
-        questionRef: link.questionId, conceptId: link.conceptId, lastOutcome: attempt?.outcome ?? null,
+        ...membership.get(link.questionId), questionRef: link.questionId, conceptId: link.conceptId, lastOutcome: attempt?.outcome ?? null,
         helpLevel: attempt ? (attempt.exposure === 'independent' ? 'independent' : attempt.exposure === 'exposed' ? 'hinted' : 'unknown') : null,
         lastAttemptedAt: attempt?.occurredAt ?? null,
         isRedPenError: Boolean(input.readableQuestions.find(question => question.id === link.questionId)?.isRedPenError),
