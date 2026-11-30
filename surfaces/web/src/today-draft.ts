@@ -88,7 +88,7 @@ export function forgetPackDrafts(key: string) {
   sessionStorage.removeItem(key);
 }
 
-export function savedDrafts(pack: PackRef, watermark: string): Draft[] {
+function savedDrafts(pack: PackRef, watermark: string): Draft[] {
   const key = answerKey(pack);
   const prefix = key + ':pending:';
   const drafts: Draft[] = [];

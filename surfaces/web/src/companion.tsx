@@ -66,7 +66,11 @@ function splitLongRange(text: string, range: TextRange): TextRange[] {
       const index = window.lastIndexOf(separator);
       if (index >= MATERIAL_EXCERPT_LIMIT * 0.55) cut = Math.max(cut, index + separator.length);
     }
-    if (cut === 0) cut = MATERIAL_EXCERPT_LIMIT;
+    if (cut === 0) {
+      cut = MATERIAL_EXCERPT_LIMIT;
+      if (text.codePointAt(cursor + cut - 1) !== undefined &&
+          text.codePointAt(cursor + cut - 1)! > 0xffff) cut -= 1;
+    }
     const piece = trimRange(text, cursor, cursor + cut);
     if (piece.end > piece.start) pieces.push(piece);
     cursor += cut;
@@ -88,7 +92,18 @@ function sectionLabel(text: string, index: number): string {
   return `${prefix} · ${clean.slice(0, 28)}${clean.length > 28 ? '…' : ''}`;
 }
 
-function materialSections(raw: string): MaterialSection[] {
+export function providerDisplayName(settings: Settings | undefined, route: Route | undefined): string | null {
+  const profile = settings?.providers.find(provider => provider.id === route?.providerId);
+  if (profile?.label.trim()) return profile.label.trim();
+  if (!route) return null;
+  try {
+    const hostname = new URL(route.baseUrl).hostname.toLowerCase();
+    if (['localhost', '127.0.0.1', '[::1]', '::1'].includes(hostname)) return '本机模型';
+    return hostname.replace(/^www\./, '').split('.')[0] || null;
+  } catch { return null; }
+}
+
+export function materialSections(raw: string): MaterialSection[] {
   const text = raw.trim();
   if (!text) return [];
   if (text.length <= MATERIAL_EXCERPT_LIMIT) return [{ text, label: '整份材料' }];
@@ -460,7 +475,9 @@ function ChatRoom({
               <div className="companion-composer-tools">
                 {route && (
                   <span className="companion-route-pill" title="本次学习请求的发送状态">
-                    {routeUnavailable ? '等待发送账户' : `已连接 · ${taskLabels[task]}`}
+                    {routeUnavailable ? '等待发送账户'
+                      : source ? `${providerDisplayName(allSettings, route) ?? '已连接学习服务'} · 会收到这段摘录和你的问题`
+                        : `已连接 · ${taskLabels[task]}`}
                   </span>
                 )}
                 {!pending && !unavailable && !chat.retryOperation && (
