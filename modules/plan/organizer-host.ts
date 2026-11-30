@@ -18,7 +18,7 @@ import { openPack } from './offline-pack.ts';
 import saveRule from './commands/save-rule.ts';
 import setGoalStatus from './commands/set-goal-status.ts';
 import { createOrganizerTask, setOrganizerTaskDone } from './organizer-task-values.ts';
-import { parseOfflinePackSubmit, parseOrganizerTaskInput, parseOrganizerOpenRev } from './organizer-slice.ts';
+import { mergePackCandidatesWithCompletion, parseOfflinePackSubmit, parseOrganizerTaskInput, parseOrganizerOpenRev } from './organizer-slice.ts';
 import { projectFaultMicrocardDrips, type FaultMicrocardDripProposal } from './asymmetric-recipe.ts';
 import { countStabilizedMicrocardsByDrip, parseMicroDrillStudyRecord, type MicroDrillProgressRecord } from './micro-drill-host.ts';
 import { planRule, planRuleType, revokedDripIdsFromRules, TomorrowWarmupConflict, type PlanRule } from './rules.ts';
@@ -36,6 +36,7 @@ import {
   resolveTodayHostView,
   resolveTomorrowWarmupPreview,
   tomorrowWarmupDay,
+  buildTodayContinuity,
   type TodayHostView,
 } from './today-host-extras.ts';
 
@@ -132,6 +133,7 @@ export async function runTodayHostGatherAndDerive<FreshSource>(options: {
   >;
   readonly todayCompletion: (fact: FactSnapshot, day: string, dayOf: (iso: string) => string) => string | null;
   readonly factSubmittedAt: (value: unknown) => string | undefined;
+  readonly noModel?: (() => Promise<boolean>) | undefined;
   readonly todayPaper: (fact: FactSnapshot, completed: ReadonlySet<string | null>, day: string,
     visibleIntakePapers?: ReadonlySet<string>) => PlanCandidate | null | undefined;
   readonly loadGraphAndFaults: (
@@ -155,6 +157,8 @@ export async function runTodayHostGatherAndDerive<FreshSource>(options: {
   let hostView: TodayHostView | undefined;
   let tomorrowCandidates: Parameters<typeof todayDeriver.derive>[0]['candidates'] = [];
   let faultMicrocardDrips: readonly FaultMicrocardDripProposal[] = [];
+  const noModel = await options.noModel?.() ?? false;
+  const previousCompletions: { submittedAt: string; title: string }[] = [];
   const tomorrowTarget = (() => {
     try {
       return tomorrowWarmupDay(restSettings.now, restSettings.timeZone);
@@ -184,6 +188,14 @@ export async function runTodayHostGatherAndDerive<FreshSource>(options: {
         papers.push(fact);
       } else if (fact.type === options.workbookAttemptType || fact.type === options.studyRecordType) {
         completed.add(options.todayCompletion(fact, day, dayOf));
+        const previousDay = new Date(Date.parse(day + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
+        const submittedAt = options.factSubmittedAt(fact.value);
+        if (submittedAt !== undefined && dayOf(submittedAt) === previousDay) {
+          const title = fact.type === options.workbookAttemptType
+            ? (fact.value as { paper?: { title?: unknown } }).paper?.title
+            : (fact.value as { title?: unknown }).title;
+          if (typeof title === 'string' && title.trim()) previousCompletions.push({ submittedAt, title: title.trim() });
+        }
         if (tomorrowTarget) tomorrowCompleted.add(options.todayCompletion(fact, tomorrowTarget.day, dayOf));
         collectTrackCompletionFromFact(lastCompletedByTrack, fact.type, fact.value, dayOf);
         if (fact.type === options.studyRecordType && typeof (fact.value as { text?: unknown })?.text === 'string') {
@@ -262,7 +274,10 @@ export async function runTodayHostGatherAndDerive<FreshSource>(options: {
           graphAndBank,
           (fact, done, date) => options.todayPaper(fact, done, date, loaded.visibleIntakePapers),
         );
-    const candidates = applyMicroFilter(todayCandidates, hostView, gatheredRules);
+    const builtinCandidates = noModel && todayCandidates.length === 0
+      ? mergePackCandidatesWithCompletion(completed, day)
+      : [];
+    const candidates = applyMicroFilter([...todayCandidates, ...builtinCandidates], hostView, gatheredRules);
     return {
       ...restSettings,
       observedThrough: snapshotTick,
@@ -270,7 +285,7 @@ export async function runTodayHostGatherAndDerive<FreshSource>(options: {
       ...(goal ? { goal } : {}),
       rules: gatheredRules,
       candidates,
-      includeBuiltinPacks: false,
+      includeBuiltinPacks: noModel && todayCandidates.length === 0,
       lastCompletedByTrack,
       constraints: { budget_min: null, locks: [], deadlines: [] },
     };
@@ -291,6 +306,9 @@ export async function runTodayHostGatherAndDerive<FreshSource>(options: {
     ...input,
     candidates: tomorrowCandidates,
   });
+  const continuity = buildTodayContinuity(
+    hostView.inactiveDays, previousCompletions, outcome.value.items[0]?.candidate.title,
+  );
   return {
     ...outcome.value,
     alternatives: input.candidates.filter(c => outcome.value.shortlist.includes(c.id)),
@@ -304,6 +322,7 @@ export async function runTodayHostGatherAndDerive<FreshSource>(options: {
     asymmetricAllocation,
     tomorrowWarmup,
     faultMicrocardDrips,
+    continuity,
     reentry: null,
     ...(paused ? { paused: true as const } : {}),
   };

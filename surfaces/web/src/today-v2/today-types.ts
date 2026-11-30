@@ -142,6 +142,7 @@ export type TodayPlanV2 = {
   tomorrowWarmup?: TomorrowWarmupSummary;
   faultMicrocardDrips?: readonly import('../workbook-v2').FaultMicrocardDrip[];
   reentryPlan?: TodayReentryPlan | null;
+  continuity?: { completedTitle: string; nextTitle: string } | null;
   totalMinutes: number;
   budgetMinutes: number;
   budgetBasis: string;
@@ -166,7 +167,6 @@ export type TodaySurfaceProps = {
   onCiteToCompanion?: (citation: CompanionCitation) => void;
   confirmables?: readonly Confirmable[];
   emptyLibrary?: boolean;
-  noModel?: boolean;
 };
 
 export type PendingOperation = {
@@ -207,11 +207,6 @@ export const CAMPAIGN_LABELS: Record<string, string> = {
 
 export function answerModeLabel(mode: TodayMode): string {
   return ANSWER_MODE_OPTIONS.find((option) => option.value === mode)?.label ?? '常规';
-}
-
-// 所有 pack 引用一律拦截：内置示例包已从「今天」移除，杜绝旧计划、旧缓存与 pack/reflection 再次露出。
-export function isBlockedCandidate(candidate: TodayCandidate): boolean {
-  return candidate.open?.kind === 'pack';
 }
 
 // 图谱概念候选：id 形如 concept:<ulid>@<rev> 且 open 指向 activity 时，可 1 键抽题直达书桌。

@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { runCodeSandbox } from '@mangekyo/executor-code-sandbox';
 import { readMineru, submitMineru } from '@mangekyo/executor-document-extraction/mineru';
 import { createPythonDeriverHost } from '../../executors/python-deriver/host.ts';
-import { createSettingsResearchScoutHost, createSettingsUnderstandingTransport } from '../../executors/teaching/background-llm.ts';
+import { createSettingsResearchScoutHost, createSettingsUnderstandingTransport, isLocalZeroCostProvider } from '../../executors/teaching/background-llm.ts';
 import type { WorkerTariff } from '../../executors/teaching/research-worker.ts';
 import { capabilityTaskQueue } from '../../executors/temporal/src/index.ts';
 import { runManagedTemporalWorkerLoop, type ManagedWorkerLane } from '../../executors/temporal/src/worker-loop.ts';
@@ -152,7 +152,7 @@ async function openWeb() {
     relationReview: openRelationReview(db, content, research.activityChanged), workbook,
     takeaways: openTakeaway(db, activity, activityHooks),
     practiceAdmission: openPracticeAdmission(db, content, activity, createStudioCommandHooks()),
-    organizer: openOrganizer(db, activity, plan, activityHooks, carePause), memory: openMemory(db, companion),
+    organizer: openOrganizer(db, activity, plan, activityHooks, carePause, async () => { const settings = await loadSettings().catch(() => null); return !settings?.providers.length || (!settings.apiKey && !isLocalZeroCostProvider(settings)); }), memory: openMemory(db, companion),
     memoryManagement: openMemoryManagement(db, activity, companion), intake,
     capturePapers: openCapturePapers(db, capture, activity, captureHooks),
     workspace: openWorkspaceAccess(db, activity, content, capture, plan, research.activityChanged),

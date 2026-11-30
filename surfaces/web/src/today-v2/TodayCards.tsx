@@ -341,6 +341,7 @@ export function TodayHeroCard({
     <article className="tv2-hero" aria-label="今日主推荐">
       <div className="tv2-hero-kicker">
         <Chip tone="forest">{kindLabel[candidate.kind] ?? '今日推荐'}</Chip>
+        {candidate.open?.kind === 'pack' && <Chip tone="neutral">内置体验 / 无需模型</Chip>}
         <Chip>
           <span className="tnum">约 {candidate.minutes} 分钟</span>
         </Chip>
@@ -509,6 +510,7 @@ export function TodayQueueCard({
       <div className="tv2-queue-card">
         <div className="tv2-queue-copy">
           <strong>{candidate.title}</strong>
+          {candidate.open?.kind === 'pack' && <Chip tone="neutral">内置体验 / 无需模型</Chip>}
           <FreshMaterialChip candidate={candidate} />
           <small className="tv2-queue-meta tnum">{metaSegments.join(' · ')}</small>
           {candidate.reason && !isTechnicalIdentifier(candidate.reason) && (

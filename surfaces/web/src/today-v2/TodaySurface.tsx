@@ -32,7 +32,6 @@ import {
   answerModeLabel,
   conceptRecordHref,
   formatDayLabel,
-  isBlockedCandidate,
   isConceptCandidate,
   kindLabel,
   type ActiveRoom,
@@ -392,9 +391,9 @@ export function TodaySurface({
   const locked = busy || loading || !!pendingOperation;
   const restRule = plan.rules.find((rule) => rule.data.kind === 'rest' && rule.data.date === plan.day);
   const recipeRule = [...plan.rules].reverse().find((rule) => rule.data.kind === 'recipe');
-  const usableProtected = plan.protectedItems.filter((candidate) => !isBlockedCandidate(candidate));
-  const usableItems = plan.items.filter((item) => !isBlockedCandidate(item.candidate));
-  const usableAlternatives = plan.alternatives.filter((candidate) => !isBlockedCandidate(candidate));
+  const usableProtected = plan.protectedItems;
+  const usableItems = plan.items;
+  const usableAlternatives = plan.alternatives;
   const activeProtected = usableProtected.filter((candidate) => candidate.state !== 'completed');
   const completedProtected = usableProtected.filter((candidate) => candidate.state === 'completed');
   const scheduledCandidates = [...usableProtected, ...usableItems.map((item) => item.candidate)];
@@ -608,6 +607,15 @@ export function TodaySurface({
       </header>
 
       {activeRoom && !plan.paused && <ResumeRoomStrip room={activeRoom} onNavigate={onNavigate} />}
+
+      {plan.continuity && (
+        <div className="tv2-confirm" role="status">
+          <Dot tone="forest" />
+          <span>
+            昨天完成了「{plan.continuity.completedTitle}」，今天接着做「{plan.continuity.nextTitle}」。
+          </span>
+        </div>
+      )}
 
       <div className="tv2-filterline">
         <span className="tv2-filterline-label">现在有空：</span>

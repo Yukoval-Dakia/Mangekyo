@@ -47,9 +47,25 @@ export type TodayHostView = {
   readonly asymmetricRecipe: SubjectTrackRecipe;
   readonly today: string | undefined;
   readonly timeZone: string;
+  readonly inactiveDays: number;
   readonly lockedActivityIds: readonly string[];
   readonly filter: { bucket?: MicroTimeBucket; inputMode: 'one_hand' | 'any' } | undefined;
 };
+
+export type TodayContinuity = {
+  readonly completedTitle: string;
+  readonly nextTitle: string;
+};
+
+export function buildTodayContinuity(
+  inactiveDays: number,
+  completions: readonly { readonly submittedAt: string; readonly title: string }[],
+  nextTitle: string | undefined,
+): TodayContinuity | null {
+  if (inactiveDays < 1 || inactiveDays >= 21 || !nextTitle || completions.length === 0) return null;
+  const latest = [...completions].sort((left, right) => Date.parse(right.submittedAt) - Date.parse(left.submittedAt))[0]!;
+  return { completedTitle: latest.title, nextTitle };
+}
 
 function resolveActiveRecipe(
   goals: readonly { text: string | null }[],
@@ -227,7 +243,7 @@ export function resolveTodayHostView(
     })),
     lockedActivityIds: settings.paused ? [] : lockedActivityIds,
   });
-  return { campaignState, reentryPlan, asymmetricRecipe: resolveActiveRecipe(goals, rules), today, timeZone, lockedActivityIds, filter };
+  return { campaignState, reentryPlan, asymmetricRecipe: resolveActiveRecipe(goals, rules), today, timeZone, inactiveDays, lockedActivityIds, filter };
 }
 
 export function resolveTomorrowWarmupPreview(

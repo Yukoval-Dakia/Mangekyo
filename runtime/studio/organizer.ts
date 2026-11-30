@@ -42,9 +42,9 @@ export const projectOrganizerCandidatesForDay = (
   pendingCorrections: ReturnType<typeof projectPendingCorrectionCandidates>,
   graphAndBank: ReturnType<typeof projectGraphAndBankCandidates>,
 ) => projectCandidatesHost(papers, completed, day, now, freshSources, pendingCorrections, graphAndBank, todayPaper, projectFreshMaterialCandidates);
-
 export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule,
-  hooks: CommandHooks = createStudioCommandHooks(), carePause?: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> }) {
+  hooks: CommandHooks = createStudioCommandHooks(), carePause?: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> },
+  noModel?: () => Promise<boolean>) {
   const host = studioHost(db), access = { callerPurpose: storagePurpose, maySend: () => true };
   const bus = createBusScope({ db, learner: studioLearner }, {
     actor: 'learner', purpose: storagePurpose, maySend: access.maySend, defaultPreset: 'organizer',
@@ -71,7 +71,7 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
     today: (params: URLSearchParams) => {
       const settings = validate(p => todaySettings(p, new Date().toISOString()), params);
       return host.snapshot(async tx => runTodayHostGatherAndDerive({
-        tx, paused: (await carePause?.paused(tx)) === true, durationParam: params.get('duration'), settings,
+        tx, paused: (await carePause?.paused(tx)) === true, durationParam: params.get('duration'), settings, noModel,
         workbookPaperType, workbookAttemptType, studyRecordType, validate,
         gatherWith: work => gatherSnapshot({ ...db, snapshot: (_, fn) => fn(tx) }, { learner: studioLearner, purpose: storagePurpose },
           ctx => todayDeriver.gather(ctx, work)),
