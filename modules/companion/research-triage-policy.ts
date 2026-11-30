@@ -1,4 +1,5 @@
 import type { Json } from '@mangekyo/kernel';
+import { estimateScoutTokens, scoutTokenCeiling } from './scout-snapshot.ts';
 import { triagePromptBlock, triageSkillById } from './research-triage-cards.ts';
 import { parseTriageResponse as parseResponse, TriageResponseError } from './research-triage-response.ts';
 import { allowedTriageIds, type TriageSnapshot } from './research-triage-snapshot.ts';
@@ -14,6 +15,11 @@ type ReviewAction = ReturnType<typeof reviewAction>;
 export function response(action: ReviewAction | typeof noop) {
   return { matched_skill: null, reason_brief: '按已启用的复习单菜单处理。',
     actions: [action], memo_table: [], next_recheck_hint: null };
+}
+
+export function paidScoutInput(candidate: Json, action: ReviewAction) {
+  const input = { candidate, menu: [noop, action], response_format: response(noop) };
+  return estimateScoutTokens(JSON.stringify(input)) <= scoutTokenCeiling ? input : undefined;
 }
 
 export function coverage(visible: number, candidates: number, limit: number) {

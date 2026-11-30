@@ -12,7 +12,7 @@ import {
   classifyKernelError, createAuthorizedFactReader, createCommandReadContext, factId, turnOnlyPurpose, FactReadDeniedError, LifecycleError,
   type CommandHooks, type Db, type DbTransaction, type FactId, type FactReadOptions, type FactSnapshot,
   type Json, type LearnerId, type Manifest, type ReadTransaction,
-} from '../../kernel/src/index.ts';
+} from '../../kernel/src/host-api.ts';
 import { assertDeletionWatermark, deletionWatermark } from '../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { recordLocalRead } from '../../kernel/src/work/effects.ts';

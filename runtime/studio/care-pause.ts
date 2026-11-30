@@ -1,4 +1,4 @@
-import { commandId, factId, type Db, type ReadTransaction } from '../../kernel/src/index.ts';
+import { commandId, factId, type Db, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { pauseCare, resumeCare, readCarePause, carePauseTtlMs, type CarePauseStatus } from '../../modules/companion/care-pause.ts';

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lockLearner, type Db, type DbTransaction } from '../../kernel/src/index.ts';
+import { lockLearner, type Db, type DbTransaction } from '../../kernel/src/host-api.ts';
 import type { ModelTask } from '../../executors/teaching/model-routes.ts';
 import { readJsonConfig, writeJsonConfig } from '../../executors/teaching/local-config.ts';
 import { autoAuthorizeActiveRoute, defaultStored as defaultWorkspaceAccess, normalizeStored as normalizeWorkspaceAccess } from '../../executors/teaching/workspace-provider-grants.ts';

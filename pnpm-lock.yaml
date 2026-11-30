@@ -125,6 +125,9 @@ importers:
       '@mangekyo/module-learner':
         specifier: workspace:*
         version: link:../learner
+      '@mangekyo/module-plan':
+        specifier: workspace:*
+        version: link:../plan
 
   modules/content:
     dependencies:

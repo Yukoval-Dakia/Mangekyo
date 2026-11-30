@@ -1,5 +1,5 @@
 import type { NotionRecipient } from './notion.ts';
-import type { Db, Manifest, ReadTransaction } from '../../kernel/src/index.ts';
+import type { Db, Manifest, ReadTransaction } from '../../kernel/src/host-api.ts';
 import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
 import { recordLocalRead } from '../../kernel/src/work/effects.ts';
 import { TeachingError } from '../../executors/teaching/provider.ts';

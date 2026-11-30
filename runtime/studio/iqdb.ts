@@ -1,4 +1,4 @@
-import { createCommandReadContext, isFactNotFound, isFactReadDenied, type CommandHooks, type Db, type FactId, type Json, type ReadTransaction } from '../../kernel/src/index.ts';
+import { createCommandReadContext, isFactNotFound, isFactReadDenied, type CommandHooks, type Db, type FactId, type Json, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { assertDeletionWatermark, deletionWatermark } from '../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { recordLocalRead } from '../../kernel/src/work/effects.ts';

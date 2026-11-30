@@ -2,7 +2,7 @@ import { readFactCollection, readValueRevisions } from '../../kernel/src/command
 import { gatherSnapshot } from '../../kernel/src/derivations/gather.ts';
 import {
   commandId, createBusScope, factId, type CommandHooks, type Db, type FactSnapshot, type Json, type ReadTransaction,
-} from '../../kernel/src/index.ts';
+} from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { allAssessments } from '../../modules/activity/learning-attempt-read.ts';
 import { readGoal, readTasks } from '../../modules/activity/learning-overview.ts';

@@ -1,5 +1,5 @@
 import { factId, isFactUnavailable, readAvailable, readLearnerClock, snapshotFactReaders,
-  type Db, type FactId, type FactSnapshot } from '../../kernel/src/index.ts';
+  type Db, type FactId, type FactSnapshot } from '../../kernel/src/host-api.ts';
 import { readConceptAttemptEvidence } from '../../modules/activity/concept-evidence.ts';
 import { buildNodePracticeInput, collectRedPenQuestionIds, mapQuickPaperDraft, type NodePracticeQuestion } from '../../modules/activity/node-practice-candidates.ts';
 import { workspaceEntry } from '../../modules/activity/workspace-values.ts';

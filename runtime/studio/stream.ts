@@ -1,6 +1,6 @@
 import type { ServerResponse } from 'node:http';
 import type { TeachingProgress } from '../../executors/teaching/index.ts';
-import { listCurrentSlotFacts, type Db, type Manifest, type ReadTransaction } from '../../kernel/src/index.ts';
+import { listCurrentSlotFacts, type Db, type Manifest, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import {
   completeTurnStreamState as completeTurnStream,
   formatSseEvent,

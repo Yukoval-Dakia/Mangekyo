@@ -1,4 +1,4 @@
-import { commandId, factId, isFactReadDenied, listFactIds, mapKernelError, type CommandHooks, type Db, type Json } from '../../kernel/src/index.ts';
+import { commandId, factId, isFactReadDenied, listFactIds, mapKernelError, type CommandHooks, type Db, type Json } from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { storagePurpose } from '../../modules/activity/library-values.ts';
 import { captureMaterial } from '../../modules/capture/intake-values.ts';

@@ -18,7 +18,7 @@ import {
   type FactSnapshot,
   type Json,
   type ReadTransaction,
-} from '../../kernel/src/index.ts';
+} from '../../kernel/src/host-api.ts';
 import { AuthoringError } from '../../executors/teaching/background-llm.ts';
 import type { ModelTask } from '../../executors/teaching/model-routes.ts';
 import { TeachingError } from '../../executors/teaching/provider.ts';

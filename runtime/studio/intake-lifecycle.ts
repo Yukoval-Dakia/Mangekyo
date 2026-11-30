@@ -2,7 +2,7 @@ import type { CrossModuleWrites } from '../../kernel/src/commands/contracts.ts';
 import {
   commandId, createCommandReadContext, factId, isFactUnavailable, LifecycleError,
   type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type LearnerHost, type ReadTransaction, type Tick,
-} from '../../kernel/src/index.ts';
+} from '../../kernel/src/host-api.ts';
 import { assertDeletionWatermark, assertUnburned, deletionState, eraseOriginal } from '../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { cancelWork, finishWork, readReadyWork, requestWork, type WorkRef } from '../../kernel/src/work/index.ts';

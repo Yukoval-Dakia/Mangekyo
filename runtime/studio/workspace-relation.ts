@@ -1,7 +1,7 @@
 import { learningToolError } from '../../executors/teaching/tool-error.ts';
 import { openLearningLimit, type WorkspaceWriteReceipt } from '../../executors/teaching/workspace-tools.ts';
 import { readCommandProposals } from '../../kernel/src/commands/handle.ts';
-import type { CommandHooks, Db, ReadTransaction } from '../../kernel/src/index.ts';
+import type { CommandHooks, Db, ReadTransaction } from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { isSourceFactId, parseLearningReference, type SourceRefV1 } from '../../modules/activity/source-values.ts';
 import {

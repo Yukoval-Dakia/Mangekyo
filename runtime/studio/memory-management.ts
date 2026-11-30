@@ -1,4 +1,4 @@
-import { commandId, factId, isKernelErrorKind, mapKernelError, readFactCommandBirth, type Db } from '../../kernel/src/index.ts';
+import { commandId, factId, isKernelErrorKind, mapKernelError, readFactCommandBirth, type Db } from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { studyTurn, turnResearchAccess, turnResearchPurpose } from '../../modules/activity/values.ts';
 import { setWorkspaceTeachingCommand } from '../../modules/activity/workspace-values.ts';

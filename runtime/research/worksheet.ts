@@ -1,4 +1,4 @@
-import type { Db, ReadTransaction } from '../../kernel/src/index.ts';
+import type { Db, ReadTransaction } from '../../kernel/src/host-api.ts';
 import { createCommandHandler, createPropagationHooks, withLearnerLock } from '../../kernel/src/index.ts';
 import { planReview, readEligibleReview, reviewDedupKey } from '../../modules/companion/worksheet-policy.ts';
 import { generateResearchDraft, ResearchDispatchDenied, type WorkerTariff } from '../../executors/teaching/research-worker.ts';

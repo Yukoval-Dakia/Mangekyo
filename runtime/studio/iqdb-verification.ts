@@ -5,7 +5,7 @@ import { readCurrentSlotOutcome } from '../../kernel/src/derivations/revalidate.
 import {
   createPropagationHooks, FactNotFoundError, guardAccess, readSlotStatus, revalidateManifest,
   type Db, type DbTransaction, type ReadContext, type ReadTransaction,
-} from '../../kernel/src/index.ts';
+} from '../../kernel/src/host-api.ts';
 import { failWork, readReadyWork, requestCatalogedWork, runEffect, type WorkRef } from '../../kernel/src/work/index.ts';
 import deriver from '../../modules/content/derivers/question-verification.ts';
 import { bindQuestionExecution, independentQuestionExecutions, matchesQuestionExecution, verificationSteps } from '../../modules/content/question-effects.ts';

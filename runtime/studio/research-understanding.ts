@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { createAuthorizedFactReader, type Db, type ReadTransaction, type Tick } from '../../kernel/src/index.ts';
+import { createAuthorizedFactReader, type Db, type ReadTransaction, type Tick } from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { cancelWork, failWork, finishWork, readReadyWork, type WorkRef } from '../../kernel/src/work/index.ts';
 import { runEffect } from '../../kernel/src/work/effects.ts';

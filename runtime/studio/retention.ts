@@ -7,7 +7,7 @@ import {
   createCommandHandler, createCommandReadContext, createPropagationHooks, isFactNotFound, isFactReadDenied, markSlotFailed,
   type Db, type DbTransaction, type DerivationId, type FactId, type JsonObject,
   type ReadTransaction, type Tick,
-} from '../../kernel/src/index.ts';
+} from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { failWork, readWork, requestCatalogedWork, type WorkRef } from '../../kernel/src/work/index.ts';
 import { throughTick, validatesWorkbookHistory, workbookReadAtWatermark } from '../../modules/activity/evidence-read.ts';

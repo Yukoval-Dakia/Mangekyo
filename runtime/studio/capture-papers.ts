@@ -1,7 +1,7 @@
 import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
 import { readRecordedCommand } from '../../kernel/src/commands/handle.ts';
 import { readEffectiveSlotVersion } from '../../kernel/src/derivations/revalidate.ts';
-import { commandId, createCommandReadContext, type CommandHooks, type Db } from '../../kernel/src/index.ts';
+import { commandId, createCommandReadContext, type CommandHooks, type Db } from '../../kernel/src/host-api.ts';
 import { assertDeletionWatermark, assertUnburned } from '../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { issuedPosttestPaper, posttestIssuanceType, retentionPaperType, retentionTeachingPurpose } from '../../modules/activity/retention-posttest.ts';

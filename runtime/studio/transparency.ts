@@ -4,7 +4,7 @@ import { manifestFactInputs } from '../../kernel/src/derivations/revalidate.ts';
 import {
   createCommandReadContext, factId, isFactUnavailable, parseManifest, readable, revalidateManifest, snapshotFactReaders,
   type BusWitness, type Db, type FactSnapshot, type LearnerId, type ReadTransaction, type Revision, type Tick,
-} from '../../kernel/src/index.ts';
+} from '../../kernel/src/host-api.ts';
 import { effectBudgetUsage } from '../../kernel/src/work/effects.ts';
 import { projectRetentionHandoff, readAiActivity } from '../../modules/companion/ai-activity.ts';
 import { mapConceptForecastInputs, readConceptAttemptEvidence } from '../../modules/activity/concept-evidence.ts';

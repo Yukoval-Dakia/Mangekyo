@@ -2,7 +2,7 @@ import type { ClassroomEvidence } from '../../modules/activity/classroom.ts';
 import { assertClassroomAction } from './classroom.ts';
 import { learningToolError } from '../../executors/teaching/tool-error.ts';
 import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
-import { commandId, type Db, type Json, type Manifest, type ReadTransaction } from '../../kernel/src/index.ts';
+import { commandId, type Db, type Json, type Manifest, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { createNotionReader, NotionReadUnconfirmed, notionReadScope, teachingResultAuthority, type CheckNotionRead } from './notion.ts';
 import { assessmentRelease } from '../../modules/activity/assessment-values.ts';
 import { artifactMount } from '../../modules/content/artifact.ts';

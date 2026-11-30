@@ -1,7 +1,7 @@
 import { assessWithAgent } from '../../executors/teaching/assessment-agent.ts';
 import { openWorkbookAppealHost } from '../../modules/companion/workbook-appeal-host.ts';
 import { readFactCollection } from '../../kernel/src/commands/fact-collection.ts';
-import { commandId, mapKernelError, type CommandHooks, type Db, type ReadTransaction } from '../../kernel/src/index.ts';
+import { commandId, mapKernelError, type CommandHooks, type Db, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { assertDeletionWatermark } from '../../kernel/src/lifecycle.ts';
 import { gatherExamPacingSlice, verifyExamPacingSlice, type ExamPacingSliceDeps } from '../../modules/activity/exam-pacing-slice.ts';

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFactCollection } from '../../kernel/src/commands/fact-collection.ts';
 import {
   isFactNotFound, isFactReadDenied, isFactUnavailable, readable, type Db, type FactId, type Json,
-} from '../../kernel/src/index.ts';
+} from '../../kernel/src/host-api.ts';
 import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
 import { assertDeletionWatermark } from '../../kernel/src/lifecycle.ts';
 import { recordCompletedEffect } from '../../kernel/src/work/effects.ts';

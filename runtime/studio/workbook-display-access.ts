@@ -1,4 +1,4 @@
-import { factId, isFactUnavailable, type Db, type FactId } from '../../kernel/src/index.ts';
+import { factId, isFactUnavailable, type Db, type FactId } from '../../kernel/src/host-api.ts';
 import { recordWorkbookPresentationCommand, workbookPresentation, workbookPresentationType } from '../../modules/activity/workbook-presentation.ts';
 import { workbookAttempt, workbookAttemptType, workbookPaperType } from '../../modules/activity/workbook-values.ts';
 import { mapDisplayedQuestionNumbers, ulidCursorPattern } from '../../modules/learner/diagnosis-slice.ts';

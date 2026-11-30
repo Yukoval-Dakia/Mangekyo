@@ -22,7 +22,7 @@ async function freePort() {
   });
 }
 
-it.skipIf(!testDatabaseUrl)('keeps the studio HTTP surface alive while Temporal is unreachable', { timeout: 60_000 }, async () => {
+it.skipIf(!testDatabaseUrl)('PRD §9.10 serves Today and grading without a model route or Temporal', { timeout: 60_000 }, async () => {
   const schema = `test_${Date.now().toString(36)}${Math.floor(Math.random() * 1e6)}`;
   const pool = new pg.Pool({ connectionString: testDatabaseUrl });
   const httpPort = await freePort();
@@ -63,6 +63,22 @@ it.skipIf(!testDatabaseUrl)('keeps the studio HTTP surface alive while Temporal 
       commands: expect.arrayContaining([{ module: 'activity', type: 'activity.recordEvidence' }]),
       facts: expect.arrayContaining([{ module: 'activity', type: 'activity.studyTurn' }]),
     });
+    const origin = `http://127.0.0.1:${httpPort}`;
+    const post = (route: string, body: object) => fetch(origin + route, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      signal: AbortSignal.timeout(3000),
+    });
+    const saved = await post('/api/papers', { requestId: 'offline-prd-paper', title: '离线复习卷',
+      questions: [{ kind: 'numeric', prompt: '1 + 1 = ?', answer: 2, tolerance: 0 }] });
+    expect(saved.status).toBe(201);
+    const { id } = await saved.json() as { id: string };
+    const today = await fetch(origin + '/api/today?timeZone=UTC', { signal: AbortSignal.timeout(3000) });
+    expect(today.status).toBe(200);
+    expect(await today.json()).toMatchObject({ items: [{ candidate: { open: { id, kind: 'activity' } } }] });
+    const attempt = await post(`/api/papers/${id}/attempts`, { requestId: 'offline-prd-attempt', answers: { q1: '2' } });
+    expect(attempt.status).toBe(200);
+    const paper = await fetch(`${origin}/api/papers/${id}`, { signal: AbortSignal.timeout(3000) });
+    expect(await paper.json()).toMatchObject({ attempts: [{ feedback: [{ result: 'correct' }] }] });
     for (let i = 0; i < 5; i++) {
       expect((await get()).status).toBe(200);
       await delay(300);

@@ -3,7 +3,7 @@ import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
 import {
   isFactNotFound, isFactReadDenied, isFactUnavailable, snapshotFactReaders,
   type CommandHooks, type Db, type FactId, type FactSnapshot, type ReadContext, type ReadTransaction,
-} from '../../kernel/src/index.ts';
+} from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import {
   historicalWorkbookMount as hostMount, openStudioWorkbookContext,

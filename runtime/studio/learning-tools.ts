@@ -5,7 +5,7 @@ import { ClaimInputError } from '../../modules/companion/claim.ts';
 import { adaptWorkspaceResult, learningHostDefinitions, learningToolFallback, toolFailure, workspaceToolAliases, type LearningTools } from '../../executors/teaching/learning-tools.ts';
 import { executeNotionRead, notionReadDefinition, notionReadWriteKeys, type NotionReadHostPort, type NotionReadOutput } from '../../executors/teaching/notion-read-tool.ts';
 import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
-import { isFactUnavailable, readLearnerClock, type Db, type ReadTransaction } from '../../kernel/src/index.ts';
+import { isFactUnavailable, readLearnerClock, type Db, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { parseManifest } from '../../kernel/src/derivations/manifest.ts';
 import { revalidateManifest } from '../../kernel/src/derivations/revalidate.ts';
 import { recordLocalRead } from '../../kernel/src/work/effects.ts';

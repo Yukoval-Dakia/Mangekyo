@@ -1,7 +1,7 @@
 import type { DeliveredToolRange } from '../../executors/teaching/learning-tools.ts';
 import { learningToolError } from '../../executors/teaching/tool-error.ts';
 import type { WorkspaceWriteReceipt } from '../../executors/teaching/workspace-tools.ts';
-import { commandId, factId, isFactUnavailable, type Db, type ReadTransaction } from '../../kernel/src/index.ts';
+import { commandId, factId, isFactUnavailable, type Db, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { beliefInput, beliefReceiptAction, beliefToolFailure, checkedHypothesis, directiveTarget, hypothesisRequest, memoryReceipt, memoryRetrieveQuery, pendingMemoryReply, quoteFromTurn, saveBeliefCommand, turnClaimData, turnHypothesisData, turnMemoryAction, validateDirectiveScope } from '../../modules/companion/belief.ts';
 import { applyClaimCommand, claimEvidence, claimId, ClaimInputError, claimRef, editableTurnClaim, editableTurnDirective, structuredClaim } from '../../modules/companion/claim.ts';
 import { memoryAssertionType } from '../../modules/companion/memory-assertion.ts';

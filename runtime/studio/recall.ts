@@ -1,5 +1,5 @@
 import { studyKit } from '../../executors/teaching/study-kit.ts';
-import { createCommandReadContext, type CommandHooks, type Db, type FactRef, type ReadTransaction } from '../../kernel/src/index.ts';
+import { createCommandReadContext, type CommandHooks, type Db, type FactRef, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { helpExposure, helpExposureRequest, helpExposureType, sameHelpRef } from '../../modules/activity/help-exposure-values.ts';
 import { readActivityHelpEvents, readActivitySubmissionBirth } from '../../modules/activity/learning-attempt-read.ts';

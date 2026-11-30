@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Db, FactSnapshot, ReadTransaction } from '../../kernel/src/index.ts';
+import type { Db, FactSnapshot, ReadTransaction } from '../../kernel/src/host-api.ts';
 import { recordLocalRead } from '../../kernel/src/work/effects.ts';
 import { type StudioMemoryScope } from '../../modules/activity/current-object-basis.ts';
 import { readLearningOverview } from '../../modules/activity/learning-overview.ts';
