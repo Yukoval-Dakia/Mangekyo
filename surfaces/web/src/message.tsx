@@ -1,5 +1,5 @@
 import { createContext, lazy, Suspense, useContext } from 'react';
-import { ReadAloud } from './classroom-voice';
+import { SpeechReadAloudButton } from './shared/SpeechControls';
 import { stabilizeStreamingText } from './stream-delta';
 import { stripCitationsText, stripPendingCiteTail, type IndexedCitation } from './shell/inline-citations';
 const MathText = lazy(() => import('./math-text'));
@@ -25,7 +25,7 @@ export function Message({
         <MathText text={displayed} citations={citations} onNavigate={onNavigate} />
       </Suspense>
       {streaming && <span className="mk-stream-cursor" aria-hidden="true" />}
-      {useContext(ReadReply) && <ReadAloud text={stripCitationsText(text)} />}
+      {useContext(ReadReply) && <SpeechReadAloudButton text={stripCitationsText(text)} />}
     </div>
   );
 }

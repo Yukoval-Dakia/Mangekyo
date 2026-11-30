@@ -135,6 +135,7 @@ function summarise(call: FunctionCall, args: Record<string, unknown>, output: st
     case 'record_observation': return '记录学情观察 · ' + String(args.title ?? '').slice(0, 160);
     case 'save_page': return '提交教材块变更';
     case 'save_question': return '提交题面草稿';
+    case 'save_method_template': return '保存学法模板';
     case 'save_edge':
     case 'save_relation': return '提交有向知识边\n' + output.slice(0,700);
     case 'retrieve_memory': return '查找已获准的记忆';

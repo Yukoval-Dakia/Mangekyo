@@ -402,3 +402,18 @@ export async function undoStudyMethodTemplate(
   await recordEffect(tx, ownerId, stepKey, studyMethodTemplateUndoLabel, input, receipt);
   return receipt;
 }
+
+/** Accept only a save request grounded in the current learner-authored turn. */
+export async function runStudyMethodTool(
+  tx: DbTransaction, requestId: string, args: Record<string, unknown>, answer: string | null,
+) {
+  const { confirmedExcerpt, ...draft } = args;
+  if (typeof confirmedExcerpt !== 'string' || !answer?.split(/\r?\n/).some(line => line.trim() === confirmedExcerpt.trim()) ||
+      !/^(?:请|可以|确认|同意|帮我|就)?(?:保存|更新|修订|改版)/u.test(confirmedExcerpt.trim()))
+    throw new StudyMethodHostValidationError('请先取得学习者本轮的明确保存请求，并逐字引用。');
+  if (typeof draft.name !== 'string' || !draft.name.trim() || !confirmedExcerpt.includes(draft.name.trim()))
+    throw new StudyMethodHostValidationError('保存请求应包含学习者确认的学法名称。');
+  return saveStudyMethodTemplate(tx, studyMethodTemplateOwnerId, {
+    template: { ...draft, author: 'co_created' }, requestId,
+  });
+}

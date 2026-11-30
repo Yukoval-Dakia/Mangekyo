@@ -813,6 +813,7 @@ export async function executeStudioTeachHost<
             workspace,
             turnMemory,
             manageBeliefs,
+            methodTemplates,
           }: {
             workspace: unknown;
             turnMemory: {
@@ -821,12 +822,14 @@ export async function executeStudioTeachHost<
               offerManagement: (step: number, packet: MemoryPacketT) => void;
             };
             manageBeliefs: boolean;
+            methodTemplates: boolean;
           }) =>
             ports.openLearningTools({
               turn: slotKey,
               workspace,
               maySend,
               manageBeliefs,
+              methodTemplates,
               authorize: authorizeLearning,
               trackRetention,
               ...(ports.notion ? { notion: ports.notion } : {}),

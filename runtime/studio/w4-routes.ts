@@ -17,7 +17,9 @@ import {
   createNotionFlowInclude, evaluatePlaybookHost, loadPlaybookRetireContext, readLivingMineRadarHost, scanPlaybookEntries,
 } from '../../modules/companion/living-mine-host.ts';
 import { captureSourceType } from '../../modules/capture/source.ts';
-import type { RoutePack } from './endpoint-kit.ts';
+import { transcribeSpeech } from '../../executors/teaching/speech-transcription.ts';
+import { readJsonBody, type RoutePack } from './endpoint-kit.ts';
+import { openTransparency } from './transparency.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { studioHost, studioLearner } from './identity.ts';
 import { createNotionReader, notionReadScope, NotionReadUnconfirmed, verifyNotionFact, type CheckNotionRead } from './notion.ts';
@@ -75,6 +77,9 @@ export function w4RoutePack(
     const readScope = <T>(run: (tx: ReadTransaction, check: CheckNotionRead) => Promise<T>) =>
       notionReadScope(db, studioLearner, { readOnly: true }).read(run).catch(translateError);
 
+    kit.raw('POST', '/api/speech/transcribe', async (req, res) => kit.runAbortable(res, async signal =>
+      transcribeSpeech(await readJsonBody(req), signal, (status, message, code) => new RequestError(status, message, code))));
+    kit.get('/api/plan/exam-forecast', openTransparency(db).examForecast);
     kit.get('/api/kb/gardening', () => readScope(async (tx, check) => (await loadInboxResolved(tx, check)).plan));
 
     kit.offline('/api/kb/gardening/actions', offlineWrite(

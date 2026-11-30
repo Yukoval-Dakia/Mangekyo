@@ -4,7 +4,7 @@ import type {PythonRead, PythonReadValue} from './python-sdk.ts';
 
 export const hostedReads = ['search_learning', 'open_learning', 'read_context'] as const;
 export const hostedWrites = ['save_page', 'save_question', 'save_belief', 'save_edge', 'manage_activity'] as const;
-export const onDemandTools = ['schedule_followup', 'evolve_graph', 'refresh_living_slots', 'notion_read'] as const;
+export const onDemandTools = ['schedule_followup', 'evolve_graph', 'refresh_living_slots', 'notion_read', 'save_method_template'] as const;
 
 export type HostedRead = typeof hostedReads[number];
 export type HostedWrite = typeof hostedWrites[number];
@@ -182,8 +182,26 @@ export const narrowWorkspaceDefinitions: ToolDefinition[] = [
 ].map(name => workspaceDefinitionByName.get(name)!)
   .concat(renamed('save_edge'), saveQuestionDefinition);
 
+const methodStepProperties = {
+  stepId: {type:'string'}, kind: {type:'string', enum:['predict','try_first','worked_example','faded_example','counterexample',
+    'teach_companion','independent_check','independent_transfer','self_explanation','reflection_summary']},
+  title: {type:'string'}, promptHint: {type:'string'}, observationRequired: {type:'boolean'}, blocksSpoiler: {type:'boolean'},
+  maxMinutes: {type:'integer',minimum:1},
+};
+
+const saveMethodTemplateDefinition = tool('save_method_template',
+  '仅在学习者本轮明确确认保存或修订具名学法后调用。confirmedExcerpt 引用本轮完整一行，以「请保存」或「请修订」等明确指令开头并包含学法名称。' +
+  '新建从版本 1 开始；修订沿用 templateId，声明当前 replacesVersion，新 version 加 1。教同伴后须有防剧透的独立检查或独立迁移。' +
+  '工具成功后告知版本和课堂入口，保留撤销令牌。', {
+    confirmedExcerpt: {type:'string'}, templateId: {type:'string'}, version: {type:'integer',minimum:1},
+    replacesVersion: {type:'integer',minimum:1}, name: {type:'string'}, goal: {type:'string'},
+    disciplineTags: {type:'array',items:{type:'string'}}, observationRequirements: {type:'array',items:{type:'string'}},
+    steps: {type:'array',items:{type:'object',additionalProperties:false,properties:methodStepProperties,
+      required:Object.keys(methodStepProperties).filter(key => key !== 'maxMinutes')}},
+  }, ['confirmedExcerpt','templateId','version','name','goal','disciplineTags','steps','observationRequirements']);
+
 export function learningHostDefinitions(manageBeliefs: boolean, allowedIntents: readonly string[],
-  artifact?: ToolDefinition, notionRead?: ToolDefinition): LearningTools['definitions'] {
+  artifact?: ToolDefinition, notionRead?: ToolDefinition, methodTemplates?: boolean): LearningTools['definitions'] {
   return {
     search_learning:renamed('search_learning'),open_learning:renamed('open_learning'),
     read_context:tool('read_context','读取已授权学习上下文，intent 支持 radar、tutoring、conversation、planning、execution、history。从返回的 omitted.expand 可打开更多本轮已授权内容。当前只读当前视点。' +
@@ -196,6 +214,7 @@ export function learningHostDefinitions(manageBeliefs: boolean, allowedIntents: 
     },['intent']),
     save_page:renamed('save_page'),save_edge:renamed('save_edge'),
     save_question:saveQuestionDefinition,
+    ...(methodTemplates ? {save_method_template:saveMethodTemplateDefinition} : {}),
     manage_activity:tool('manage_activity','用正常挂载命令为当前回合发放作品。动作 mount_artifact。',{
       action:{const:'mount_artifact'},...((artifact?.function.parameters.properties ?? {}) as object),
     },['action','view']),

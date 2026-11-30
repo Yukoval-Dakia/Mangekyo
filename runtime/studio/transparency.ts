@@ -1,3 +1,5 @@
+import { microDrillDayFor } from '../../modules/plan/micro-drill-host.ts';
+import { freezeExamScoreForecast, gatherExamScoreForecast, readExamForecastTarget } from '../../modules/plan/exam-score-forecast-host.ts';
 import { projectArtifactMountTrace } from '../../executors/teaching/artifact-trace.ts';
 import { manifestFactInputs } from '../../kernel/src/derivations/revalidate.ts';
 import {
@@ -50,12 +52,14 @@ export function openTransparency(db: Db, pulseHost?: TextbookPulseHost, learner:
   const readRetention = (tx: ReadTransaction, check: CheckNotionRead) =>
     readAuthorizedRetention(tx, { callerPurpose: teachingPurpose, maySend: () => true }, notionCheck(tx, teachingPurpose, check));
 
-  async function readMasterySnapshot(tx: ReadTransaction, use: string, check: CheckNotionRead, asOf: string) {
+  async function readMasterySnapshot(tx: ReadTransaction, use: string, check: CheckNotionRead, asOf: string, retentionUse = teachingPurpose) {
     const readers = snapshotFactReaders(tx), read = gatedReader(tx, readers, use, check), readCtx = { ...createCommandReadContext(tx, use), fact: read.fact };
     const graph = await readAuthorizedKnowledgeGraph(tx, graphAccess(tx, read, use, check));
     const misconceptions = await readActiveMisconceptionConceptIds(tx, { readStorage: read, isUnavailable: isFactUnavailable, ...hypothesisReaders(tx, check) });
     const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(tx, readCtx, graph.questionConceptLinks, isFactUnavailable);
-    const retention = await readRetention(tx, check), conceptIds = graph.nodes.map(node => node.id);
+    const retention = retentionUse === teachingPurpose ? await readRetention(tx, check)
+      : await readAuthorizedRetention(tx, { callerPurpose: retentionUse, maySend: () => true }, notionCheck(tx, retentionUse, check));
+    const conceptIds = graph.nodes.map(node => node.id);
     let mastery;
     if (pulseHost) {
       const reopen = async (refs: readonly BusWitness[]) => {
@@ -80,6 +84,12 @@ export function openTransparency(db: Db, pulseHost?: TextbookPulseHost, learner:
   }
 
   return {
+    examForecast() {
+      const asOf = new Date().toISOString(), day = microDrillDayFor(asOf);
+      const gather = async (tx: ReadTransaction, check: CheckNotionRead) => gatherExamScoreForecast(tx, asOf,
+        await readExamForecastTarget(tx, day), () => readMasterySnapshot(tx, 'storage', check, asOf, 'storage'));
+      return notionReadScope(db, learner).read(gather, async (tx, check) => freezeExamScoreForecast(tx, asOf, await gather(tx, check)));
+    },
     knowledgeGraph(query?: URLSearchParams) {
       const requested = query?.get('purpose');
       if (requested && requested !== 'storage' && requested !== teachingPurpose) throw new RequestError(400, '图谱读取用途无效。');
