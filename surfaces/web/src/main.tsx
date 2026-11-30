@@ -35,7 +35,7 @@ import { Today, todayActivityRef } from './today';
 import { AppShell, destinations } from './shell/AppShell';
 import { IntakeSurface, TodaySurface } from './today-v2';
 import { MaterialsPage } from './materials-page';
-import { TodayActivity, type Duration } from './today-pack';
+import type { Duration } from './today-pack';
 import { WorkbookSurface, type CompanionCitation } from './workbook-v2';
 import './styles/tokens.css';
 import './styles/m3e.css';
@@ -232,12 +232,7 @@ function App() {
       const durationParam = params.get('duration');
       const duration: Duration | undefined =
         durationParam === '3min' || durationParam === '15min' || durationParam === '45min+' ? durationParam : undefined;
-      const kind = params.get('kind');
-      const activityId = params.get('id');
-      const rev = Number(params.get('rev'));
-      if ((kind === 'pack' || kind === 'activity') && activityId && Number.isSafeInteger(rev) && rev > 0) {
-        content = <TodayActivity refValue={{ kind, id: activityId, rev }} mode={mode} duration={duration} />;
-      } else content = (
+      content = (
         <TodaySurface
           key={routeKey}
           mode={mode}
