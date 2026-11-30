@@ -21,6 +21,7 @@ import {
 import { foldArchetypeClusters } from '@mangekyo/module-content/facts/archetype-folding';
 import { assetType, parseAsset, questionPrompt, questionSolutionFields, resolveQuestionSharedMaterials } from '@mangekyo/module-content/facts/asset-contract';
 import { intakeSharedParentSources, refreshIntakeQuestionSourcesCommand } from '@mangekyo/module-content/facts/intake-question-bank';
+import { intakeGraphSteps, listIntakeQuestionEdgeIds, syncIntakeQuestionGraphCommand } from '@mangekyo/module-content/facts/intake-question-graph';
 import { knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/facts/knowledge-edge';
 import { classifySetQuestionTeachingError, parseQuestionMetaDraft, parseSetQuestionTeachingInput, questionMetaDraftId } from '@mangekyo/module-content/facts/question-state';
 import type { AuthoredQuestionDraftInput } from '@mangekyo/module-content/facts/question-authoring';
@@ -391,10 +392,21 @@ export function createIqdbStudioHost<
             questionRev = await refresh(questionId, questionRev);
           }
           const receipt = await execute('content.setQuestionTeaching', questionId, questionRev, allowed);
+          const rev = receipt.wrote.find(w => w.id === questionId)?.rev ?? questionRev;
+          if (shared) {
+            const edgeIds = await listIntakeQuestionEdgeIds(tx, [questionId, shared.parent.ref.id]);
+            if (edgeIds.length) {
+              for (const step of intakeGraphSteps) await lockedExec({
+                learner: tx.learner, actor: 'learner', purpose: 'storage', type: syncIntakeQuestionGraphCommand,
+                id: commandId(stableId('iqdb-intake-graph', questionId, requestId, step)),
+                input: { id: questionId, expectedRev: rev, edgeIds, step },
+              });
+            }
+          }
           const sourceMaterialAuthorized = sources.every(s => s.teaching || pending.some(p => p.id === s.id));
           return {
             id: questionId,
-            rev: receipt.wrote.find(w => w.id === questionId)?.rev ?? questionRev,
+            rev,
             teachingAuthorized: allowed,
             changed: receipt.wrote.length > 0 || questionRev !== expectedRev,
             sourceMaterialAuthorized,

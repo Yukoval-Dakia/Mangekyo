@@ -1,7 +1,7 @@
 import { classifyKernelError, FactNotFoundError, factId, type FactId, type FactSnapshot } from '@mangekyo/kernel';
 import { fields, record as object } from './parse.ts';
 import {
-  AssetBasisError, assetBodyReference, isPurposeWidenedContinuation, questionAsset, sameJsonValue, strictlyWidens,
+  AssetBasisError, assetBodyReference, isPurposeWidenedContinuation, parseAsset, questionAsset, sameJsonValue, strictlyWidens,
   type AssetBasis, type AssetReadContext, type QuestionAsset,
 } from './asset.ts';
 import { knowledgeEdgeType } from './knowledge-edge.ts';
@@ -38,7 +38,7 @@ const changedSource = () => new AssetBasisError('题目来源未授权教学用�
 
 type IntakeRead = AssetReadContext['read'];
 
-async function openIntakeMaterial(read: IntakeRead, source: AssetBasis) {
+export async function openIntakeMaterial(read: IntakeRead, source: AssetBasis) {
   const pinned = await read.fact(source.id, { mode: 'pinned', rev: source.rev });
   const current = await read.fact(source.id, { mode: 'following' });
   if (pinned.type !== materialType || current.type !== materialType) throw changedSource();
@@ -67,21 +67,21 @@ function rebindIntakeSources(asset: QuestionAsset, sources: ReadonlyMap<FactId, 
   return { ...asset, basis, blocks };
 }
 
-// A previous sibling can have refreshed the same parent before widening its purpose.
-async function checkIntakeParentContinuation(
-  read: IntakeRead, witness: AssetBasis, pinned: FactSnapshot, current: FactSnapshot, rebound: QuestionAsset,
+// A source-only correction may occur between pure purpose widenings.
+export async function checkIntakeAssetContinuation(
+  read: IntakeRead, expectedEpoch: string, pinned: FactSnapshot, current: FactSnapshot, rebound: unknown,
 ) {
   let previous = pinned;
-  let epoch = BigInt(witness.epoch);
+  let epoch = BigInt(expectedEpoch);
   let refreshed = false;
-  if (current.type !== assetType || current.ref.rev - pinned.ref.rev > 16) throw changedSource();
+  if (pinned.type !== assetType || current.type !== assetType || current.ref.rev - pinned.ref.rev > 16) throw changedSource();
   for (let rev = pinned.ref.rev + 1; rev <= current.ref.rev; rev++) {
     const next = rev === current.ref.rev ? current
       : await read.fact(pinned.ref.id, { mode: 'pinned', rev: rev as AssetBasis['rev'] });
     if (sameJsonValue(previous.value, next.value) && strictlyWidens(previous.purpose, next.purpose)) {
       epoch += 1n;
     } else if (!refreshed && sameJsonValue(previous.purpose, next.purpose) &&
-        !sameJsonValue(previous.value, next.value) && sameJsonValue(questionAsset(next.value), rebound)) {
+        !sameJsonValue(previous.value, next.value) && sameJsonValue(parseAsset(next.value), rebound)) {
       refreshed = true;
     } else throw changedSource();
     previous = next;
@@ -114,7 +114,7 @@ export async function intakeSharedParentSources(read: IntakeRead, question: Fact
       !materialSources.some(material => sameJsonValue(material, source))) throw changedSource();
   const material = await openIntakeMaterial(read, source);
   const current = await read.fact(parentId, { mode: 'following' });
-  await checkIntakeParentContinuation(read, witness, pinned, current, rebindIntakeSources(parent, new Map([[source.id, material]])));
+  await checkIntakeAssetContinuation(read, witness.epoch, pinned, current, rebindIntakeSources(parent, new Map([[source.id, material]])));
   return { parent: current, material };
 }
 
