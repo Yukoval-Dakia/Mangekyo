@@ -15,7 +15,7 @@ export { lockLearner, withinLearnerTransaction, withLearnerLock } from './db/lea
 export { parseManifest, type Manifest, type ManifestInput } from './derivations/manifest.ts';
 export { createPropagationHooks } from './derivations/propagation.ts';
 export { invalidateDerivationTree } from './derivations/propagation.ts';
-export { revalidateManifest } from './derivations/revalidate.ts';
+export { manifestFactInputs, revalidateManifest } from './derivations/revalidate.ts';
 export { storeSettledValue } from './derivations/settled-value.ts';
 export { cancelPendingWork } from './work/index.ts';
 export {

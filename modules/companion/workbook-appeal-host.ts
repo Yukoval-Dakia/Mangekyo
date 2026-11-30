@@ -1,17 +1,18 @@
 import {
-  commandId, createAuthorizedFactReader, derivationId, factId, isFactNotFound, isFactUnavailable, isKernelErrorKind, parseManifest,
+  commandId, createAuthorizedFactReader, derivationId, factId, isFactNotFound, isFactUnavailable, isKernelErrorKind, manifestFactInputs, parseManifest, readDerivationSlot, readEffectiveDerivation,
   revalidateManifest, stableId, type CommandRuntimeOptions, type DbTransaction, type FactId, type FactReadOptions, type FactSnapshot, type HostCommandInput, type LearnerHost, type Manifest,
-  type ManifestInput, type ReadTransaction,
+  type ManifestInput, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel';
 import type { AssessmentRelease, AssessmentRevisionRef } from '@mangekyo/module-content/facts/assessment';
-import { formatQuestionPromptWithSharedMaterials } from '@mangekyo/module-content/facts/asset-contract';
+import { checkQuestionTeachingSources, formatQuestionPromptWithSharedMaterials } from '@mangekyo/module-content/facts/asset-contract';
 import type { AssessmentResult } from '@mangekyo/module-activity/facts/assessment-values';
 import { allAssessments } from '@mangekyo/module-activity/facts/learning-attempt-read';
 import { evaluateBankCriterion, frozenWorkbookSubmission, isCodeTestSuiteCriterion, isLocalQuestionCriterion } from '@mangekyo/module-activity/facts/question-assessment';
 import { matchingRubricAssessment, scoredFormalOutcome } from '@mangekyo/module-activity/facts/workbook-assessment-values';
 import { readFrozenWorkbookBank } from '@mangekyo/module-activity/facts/workbook-bank';
 import {
-  gradeWorkbook, workbookAttempt, workbookAttemptType, workbookPaperType, WorkbookSourceMismatch,
+  gradeWorkbook, sharedMaterialWitnesses, workbookAttempt, workbookAttemptType, workbookFormalAssessmentType, workbookPaperType,
+  workbookRubricAssessmentType,
   type WorkbookAssessmentVerdict,
 } from '@mangekyo/module-activity/facts/workbook-values';
 import {
@@ -22,6 +23,15 @@ import {
 } from '@mangekyo/module-learner/facts/workbook-review-values';
 
 const storage = 'storage';
+const teaching = 'teaching';
+const teachingPending = '试卷、作答或复核依据的教学用途授权未能核实，申诉待复核。';
+const revisionPending = '作答版本已变化，原申诉待复核。';
+type FactWitness = Extract<ManifestInput, { kind: 'fact' }>;
+type TeachingBasis = {
+  facts: FactSnapshot[];
+  manifest: Manifest;
+  verify: (tx: ReadTransaction) => Promise<void>;
+};
 const unavailableMessage = '作答或原题当前不可读取。';
 const pendingMessage = '已留档，等待独立复核。';
 type FactRead = { fact(id: FactId, options: FactReadOptions): Promise<FactSnapshot> };
@@ -33,11 +43,8 @@ type FormalView = { derivationId?: string; result?: AssessmentResult };
 type RunnerInput = {
   id: FactId;
   rev: number;
-  watermark: string;
   input: { question: string; rubric: string; answer: string; appeal: { reason: string; prior: PriorWorkbookAssessment } };
-  verify: (tx: ReadTransaction, maySend: (fact: FactSnapshot) => boolean) => Promise<void>;
-  facts: FactSnapshot[];
-  manifest: Manifest;
+  openTeaching: (tx: ReadTransaction, maySend: (fact: FactSnapshot) => boolean) => Promise<TeachingBasis | { pending: string }>;
   local?: Evaluation;
 };
 type Ports = {
@@ -46,7 +53,7 @@ type Ports = {
   checkWatermark: (tx: ReadTransaction, watermark: string) => Promise<void>;
   fail: (status: number, message: string) => never;
   readFormal: (tx: ReadTransaction, release: AssessmentRelease, ref: AssessmentRevisionRef) => Promise<FormalView>;
-  evaluate: (input: RunnerInput) => Promise<Evaluation | { pending: string }>;
+  evaluate: (input: RunnerInput) => Promise<(Evaluation & { verify?: TeachingBasis['verify'] }) | { pending: string }>;
 };
 
 export function resolveAppealEvaluation(prior: PriorWorkbookAssessment, evaluation: SettledEvaluation, resolvedAt: string): WorkbookAppealResolution {
@@ -89,17 +96,15 @@ export function openWorkbookAppealHost({ host, command, checkWatermark, fail, re
 
   async function loadAttempt(read: FactRead, paperId: FactId, attemptId: FactId) {
     try {
-      const [paper, submitted] = await Promise.all([
-        read.fact(paperId, { mode: 'following' }), read.fact(attemptId, { mode: 'following' }),
-      ]);
+      const paper = await read.fact(paperId, { mode: 'following' });
+      const submitted = await read.fact(attemptId, { mode: 'following' });
       if (paper.type !== workbookPaperType || submitted.type !== workbookAttemptType) return fail(404, unavailableMessage);
       const attempt = workbookAttempt(submitted.value);
       if (attempt.paperId !== paperId) return fail(404, unavailableMessage);
       if (attempt.paperRev !== undefined) await read.fact(paperId, { mode: 'pinned', rev: attempt.paperRev });
-      await readFrozenWorkbookBank(read, attempt.paper);
       return { attempt, attemptRef: { id: submitted.ref.id, rev: submitted.ref.rev } };
     } catch (error) {
-      if (isFactUnavailable(error) || error instanceof WorkbookSourceMismatch) return fail(404, unavailableMessage);
+      if (isFactUnavailable(error)) return fail(404, unavailableMessage);
       throw error;
     }
   }
@@ -110,6 +115,78 @@ export function openWorkbookAppealHost({ host, command, checkWatermark, fail, re
     const feedback = attempt.feedback.find(entry => entry.questionId === target.itemId);
     if (!question || !feedback) return fail(404, '找不到这次作答的该题。');
     return { attempt, attemptRef, question, feedback };
+  }
+
+  async function readTeachingBasis(
+    tx: ReadTransaction,
+    maySend: (fact: FactSnapshot) => boolean,
+    target: WorkbookReviewTarget,
+    prior: PriorWorkbookAssessment,
+  ): Promise<TeachingBasis> {
+    const facts = new Map<string, FactSnapshot>();
+    const inputs = new Map<string, FactWitness>();
+    const read = host.trackingReader(tx, teaching, maySend, (fact, mode) => {
+      const key = JSON.stringify([fact.ref.id, fact.ref.rev, mode]);
+      facts.set(key, fact);
+      inputs.set(key, { kind: 'fact', id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch,
+        mode: mode === 'pinned' ? 'pinned' : 'following' });
+    });
+    const { attempt, question } = await loadItem(read, target);
+    const checkUpstream = async (source: FactSnapshot) => {
+      if (source.ref.id === target.paperId || source.ref.id === target.attemptId) return;
+      await checkQuestionTeachingSources(read, { basis: [
+        { id: source.ref.id, rev: source.ref.rev, epoch: source.accessEpoch, type: source.type },
+      ] });
+    };
+    if (question.kind === 'bank') await readFrozenWorkbookBank(read, { ...attempt.paper, questions: [question] });
+    await checkQuestionTeachingSources(read, { basis: sharedMaterialWitnesses(question.sharedMaterials) });
+    if (attempt.paper.materialId !== null)
+      await checkUpstream(await read.fact(factId(attempt.paper.materialId), { mode: 'following' }));
+
+    const rule = attempt.paper.assessmentRelease?.items.find(entry => entry.itemId === target.itemId);
+    const refs = [question.sourceQuestionRef, rule?.promptRef, rule?.workRef, ...(rule?.criteria.map(entry => entry.source.ref) ?? [])];
+    for (const ref of refs) {
+      if (!ref) continue;
+      await checkUpstream(await read.fact(factId(ref.id), { mode: 'pinned', rev: ref.rev }));
+    }
+    for (const basis of attempt.basis ?? []) {
+      const source = await read.fact(basis.id, { mode: 'following' });
+      if (source.ref.rev !== basis.rev || source.accessEpoch !== basis.epoch) throw new Error(teachingPending);
+      await checkUpstream(source);
+    }
+
+    let priorWitness: Extract<ManifestInput, { kind: 'slot' }> | undefined;
+    if (prior.source !== 'feedback') {
+      const id = prior.assessmentId;
+      const slot = id && await readDerivationSlot(tx, id);
+      const type = prior.source === 'formal' ? workbookFormalAssessmentType : workbookRubricAssessmentType;
+      if (!id || !slot || slot.slotType !== type) throw new Error(teachingPending);
+      const row = await readEffectiveDerivation(tx, { ...slot, id });
+      if (!row) throw new Error(teachingPending);
+      const original = parseManifest(row.manifest);
+      if ((await revalidateManifest(tx, original, teaching)).kind !== 'valid') throw new Error(teachingPending);
+      const witnesses = await manifestFactInputs(tx, original.inputs);
+      if (![target.paperId, target.attemptId].every(id => witnesses.some(witness => witness.id === id)))
+        throw new Error(teachingPending);
+      for (const witness of witnesses) {
+        const source = await read.fact(witness.id, witness.mode === 'following' ? { mode: 'following' }
+          : { mode: 'pinned', rev: witness.rev as Revision });
+        if (source.ref.rev !== witness.rev || source.accessEpoch !== witness.accessEpoch) throw new Error(teachingPending);
+        await checkUpstream(source);
+      }
+      priorWitness = { kind: 'slot', ...slot, derivationId: id, mode: 'pinned' };
+    }
+
+    const manifest = parseManifest({ version: 1, learner: tx.learner, purpose: teaching,
+      gatherTick: await host.clock(tx), inputs: [...inputs.values()] });
+    const verify = async (inner: ReadTransaction) => {
+      const reader = createAuthorizedFactReader(inner, teaching, maySend);
+      for (const witness of inputs.values()) await reader.reopen(witness);
+      if (priorWitness && (await revalidateManifest(inner, { ...manifest, inputs: [priorWitness] })).kind !== 'valid')
+        throw new Error(teachingPending);
+    };
+    await verify(tx);
+    return { facts: [...facts.values()], manifest, verify };
   }
 
   async function originalAssessment(tx: ReadTransaction, input: WorkbookReviewTarget, item: Awaited<ReturnType<typeof loadItem>>) {
@@ -177,10 +254,8 @@ export function openWorkbookAppealHost({ host, command, checkWatermark, fail, re
     const id = workbookReviewId(workbookGradeAppealType, target);
     const gathered = await host.snapshot(async tx => {
       await checkWatermark(tx, watermark);
-      const facts = new Map<string, FactSnapshot>();
-      const inputs = new Map<string, ManifestInput>();
+      const inputs = new Map<string, FactWitness>();
       const read = host.trackingReader(tx, storage, () => true, (fact, mode) => {
-        facts.set(fact.ref.id, fact);
         inputs.set(JSON.stringify([fact.ref.id, mode, fact.ref.rev]), { kind: 'fact', id: fact.ref.id,
           rev: fact.ref.rev, mode: mode === 'pinned' ? 'pinned' : 'following', accessEpoch: fact.accessEpoch });
       });
@@ -190,23 +265,36 @@ export function openWorkbookAppealHost({ host, command, checkWatermark, fail, re
       const appeal = workbookGradeAppeal(fact.value);
       const manifest = parseManifest({ version: 1, learner: tx.learner, purpose: storage,
         gatherTick: await host.clock(tx), inputs: [...inputs.values()] });
-      return { item, fact, appeal, manifest, facts: [...facts.values()] };
+      return { item, fact, appeal, manifest };
     });
 
-    const { item, fact, appeal, manifest, facts } = gathered;
+    const { item, fact, appeal, manifest } = gathered;
     const current = (message?: string) => appealView(fact, appeal, item.attemptRef.rev, message);
-    if (appeal.status === 'resolved' || appeal.attemptRef.rev !== item.attemptRef.rev ||
-        (expectedReason !== undefined && appeal.reason !== expectedReason)) return current();
+    if (appeal.status === 'resolved' || (expectedReason !== undefined && appeal.reason !== expectedReason)) return current();
 
-    const verify = async (tx: ReadTransaction, maySend: (fact: FactSnapshot) => boolean) => {
+    const verifyArchive = async (tx: ReadTransaction) => {
+      await checkWatermark(tx, watermark);
       if ((await revalidateManifest(tx, manifest)).kind !== 'valid') fail(409, '复核依据已变化，请重新打开作答。');
-      await loadItem(createAuthorizedFactReader(tx, storage, maySend), target);
+    };
+    const openTeaching: RunnerInput['openTeaching'] = async (tx, maySend) => {
+      try {
+        const basis = await readTeachingBasis(tx, maySend, target, appeal.priorAssessmentSnapshot);
+        if (appeal.attemptRef.rev !== item.attemptRef.rev) return { pending: revisionPending };
+        return { ...basis, async verify(inner) {
+          await verifyArchive(inner);
+          try { await basis.verify(inner); }
+          catch { fail(409, teachingPending); }
+        } };
+      } catch {
+        return { pending: teachingPending };
+      }
     };
 
     const { question, feedback, attempt } = item;
     if (question.kind === 'exact' && question.selfCheck)
       return current('原卷只提供自查参考，当前缺少正式评分规则，申诉待复核。');
     const local = localEvaluation(item);
+    if (local && appeal.attemptRef.rev !== item.attemptRef.rev) return current(revisionPending);
     const rule = attempt.paper.assessmentRelease?.items.find(entry => entry.itemId === target.itemId);
     if (!local && (feedback.answer === null || attempt.questionAttachments?.[target.itemId]?.length))
       return current('现有作答需按原卷核对附件或缺失证据，申诉待复核。');
@@ -219,7 +307,7 @@ export function openWorkbookAppealHost({ host, command, checkWatermark, fail, re
       appeal: { reason: appeal.reason, prior: appeal.priorAssessmentSnapshot } };
     if (!local && Math.max(input.question.length, input.answer.length, input.rubric.length) > 16_000)
       return current('原卷复核材料超出当前评阅容量，申诉待复核。');
-    const result = await evaluate({ id, rev: fact.ref.rev, watermark, input, verify, facts, manifest, ...(local ? { local } : {}) });
+    const result = await evaluate({ id, rev: fact.ref.rev, input, openTeaching, ...(local ? { local } : {}) });
     if ('pending' in result) return current(result.pending);
     const { verdict } = result;
     if (verdict === 'pending' || (maximum && result.score?.maximum !== maximum))
@@ -233,7 +321,12 @@ export function openWorkbookAppealHost({ host, command, checkWatermark, fail, re
         const live = await loadItem(read, target);
         return appealView(latest, workbookGradeAppeal(latest.value), live.attemptRef.rev);
       }
-      await verify(tx, () => true);
+      if (result.verify) {
+        try { await result.verify(tx); }
+        catch { return current(teachingPending); }
+      } else {
+        await verifyArchive(tx);
+      }
       const now = new Date().toISOString();
       const resolution = resolveAppealEvaluation(appeal.priorAssessmentSnapshot, { ...result, verdict }, now);
       await command(tx, (_tx, _request, base) =>

@@ -72,13 +72,14 @@ export function w5RoutePack(
     host, checkWatermark: assertDeletionWatermark,
     command: async (tx, bindCommandRead, input) => host.boundHandler([await studioModule('learner')], deps.hooks ?? createStudioCommandHooks(), tx, { bindCommandRead })(input),
     readFormal: readWorkbookAssessment, fail: (status, message) => { throw new RequestError(status, message); },
-    async evaluate({ id, rev, watermark, input, verify, facts, manifest, local }) {
+    async evaluate({ id, rev, input, openTeaching, local }) {
       const route = await resolveAuthorizedProvider({ task: 'assessment', background: true });
       if (!route) return { pending: '尚无可用且获准的评阅模型，申诉待复核。' };
       if (local) return local;
+      const basis = await host.snapshot(tx => openTeaching(tx, route.maySend));
+      if ('pending' in basis) return basis;
       const authorize = async (tx: ReadTransaction) => {
-        await assertDeletionWatermark(tx, watermark);
-        await verify(tx, route.maySend);
+        await basis.verify(tx);
         const live = await resolveAuthorizedProvider({ task: 'assessment', background: true });
         if (!live || live.workspaceRevision !== route.workspaceRevision || !sameActiveProvider(live.provider, route.provider) || live.provider.apiKey !== route.provider.apiKey) throw new RequestError(409, '评阅模型或授权已变化，申诉待复核。');
       };
@@ -86,14 +87,14 @@ export function w5RoutePack(
         const effect = await runEffect(db, { learner: studioLearner, ownerKind: 'session', ownerId: id,
           stepKey: `${rev}:${route.workspaceRevision}:${step.index}`, label: 'workbook-grade-appeal', input: { ...step } },
         (effectId, check) => invoke(effectId, async send => {
-          const value = await confirmedEndpointCall(db, check, facts, route.maySend, send, {}, studioLearner, 'teaching', authorize);
+          const value = await confirmedEndpointCall(db, check, basis.facts, route.maySend, send, {}, studioLearner, 'teaching', authorize);
           if (value === undefined) throw new RequestError(502, '评阅模型未返回结果。');
           return value;
-        }), authorize, { manifest });
+        }), authorize, { manifest: basis.manifest });
         if (effect.kind !== 'done' || typeof effect.result !== 'string') throw new RequestError(503, '复核回执待核对。');
         return effect.result;
       } }).catch(error => ({ pending: error instanceof RequestError ? error.message : '本次未取得可核对的模型评阅，申诉待复核。' }));
-      return 'pending' in result ? result : { ...result, model: result.reportedModel ?? route.provider.model };
+      return 'pending' in result ? result : { ...result, model: result.reportedModel ?? route.provider.model, verify: basis.verify };
     },
   });
   return kit => {
