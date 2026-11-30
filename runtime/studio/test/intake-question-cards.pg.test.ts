@@ -54,7 +54,7 @@ describe.skipIf(!testDatabaseUrl)('intake question cards in PostgreSQL', () => {
 
   async function capture(key: string) {
     const form = new FormData();
-    form.set('requestId', 'request-' + key); form.set('deletionWatermark', '0');
+    form.set('requestId', 'request-' + key); form.set('deletionWatermark', (await intake.lifecycle.state()).watermark);
     form.set('file', new Blob([png], { type: 'image/png' }), key + '.png');
     form.set('purposePreset', 'learning');
     const response = await fetch(origin + '/api/intake', { method: 'POST', body: form });
@@ -130,13 +130,36 @@ describe.skipIf(!testDatabaseUrl)('intake question cards in PostgreSQL', () => {
     expect(await workbook.get(String(paper.body.paperId))).toMatchObject({ id: paper.body.paperId, title: 'cards（错题复盘）' });
   });
 
-  it('passes red-pen hints into today candidates', async () => {
+  it('updates Today after correcting an answer, saving a practice paper and revoking the source', async () => {
     const material = await finish('fresh', completeVisionExtraction(ocr(true)));
-    const today = await organizer.today(new URLSearchParams({ timeZone: new Date().getUTCHours() >= 12 ? 'America/Los_Angeles' : 'Asia/Tokyo' }));
-    const candidate = [...today.alternatives, ...today.items.map(item => item.candidate)]
-      .find(item => item.id === `material:${material.id}@2`);
-    expect(candidate?.freshMaterial).toMatchObject({ questionCount: 1, redPenErrorCount: 1 });
-    expect(candidate?.title).toBe('复盘刚拍《fresh》里的 1 道错题');
+    const findToday = async (id: string) => {
+      const today = await organizer.today(new URLSearchParams({ timeZone: 'Asia/Tokyo' }));
+      return [...today.protectedItems, ...today.alternatives, ...today.items.map(item => item.candidate)].find(item => item.open?.id === id);
+    };
+    expect(await findToday(material.id)).toMatchObject({
+      title: '复盘刚拍《fresh》里的 1 道错题', open: { rev: 2 }, freshMaterial: { questionCount: 1, redPenErrorCount: 1 },
+    });
+    const draftId = material.receipt.questionCards![0]!.draftId;
+    const edit = await post(material.id, {requestId: 'fresh-fix-answer', draftId, expectedRev: 2, text: '2'}, 'correction');
+    expect(edit.response.status).toBe(200);
+    expect(await findToday(material.id)).toMatchObject({ open: { rev: 3 }, freshMaterial: { redPenErrorCount: 0 } });
+    const stale = await post(material.id, {requestId: 'fresh-stale-paper', mode: 'workbook', expectedIntakeRev: 2, items: [draftId]});
+    expect(stale.response.status).toBe(409);
+    const fresh = await post(material.id, {requestId: 'fresh-checked-paper', mode: 'workbook', expectedIntakeRev: 3,
+      items: [{ draftId, confirmedAnswer: 2 }]});
+    expect(fresh.response.status).toBe(201);
+    const paperId = String(fresh.body.paperId);
+    expect(await findToday(material.id)).toBeUndefined();
+    expect(await findToday(paperId)).toMatchObject({open: {kind: 'activity', id: paperId}});
+    const paper = await workbook.get(paperId);
+    const result = await workbook.submit(paperId, {requestId: 'fresh-practice-attempt', paperRev: paper.revision,
+      answers: {[paper.questions[0]!.id]: '2'}});
+    expect(result.attempts[0]?.feedback[0]?.result).toBe('correct');
+    expect(await findToday(paperId)).toMatchObject({state: 'completed'});
+    const erased = await post(material.id, {requestId: 'fresh-delete-source', expectedRev: 3,
+      confirmation: 'permanently-delete-original'}, 'erasure');
+    expect(erased.response.status).toBe(200);
+    expect(await findToday(paperId)).toBeUndefined();
   });
 
   it('links confirmed concepts and feeds graph quick papers', async () => {

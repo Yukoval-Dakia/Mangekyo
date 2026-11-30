@@ -463,6 +463,18 @@ function OriginalDetails({
       onNavigate={onNavigate}
       pageCount={pageCount}
       onSelectPage={setActivePage}
+      onCorrectAnswer={async edit => {
+        try {
+          const value = await api<IntakeMetadata>('/materials/' + encodeURIComponent(metadata.id) + '/correction', {
+            method: 'POST', body: edit,
+          });
+          adoptMetadata(value);
+          changed?.();
+        } catch (failure) {
+          if (failure instanceof ApiError && failure.status === 409) setRefresh(n => n + 1);
+          throw failure;
+        }
+      }}
     />
   );
 

@@ -281,15 +281,13 @@ export function createIntakeHost<Bytes extends Uint8Array>(ports: IntakeHostPort
         return useEphemeral(materialId, deletionWatermark, expiresAt, input.signal, pages);
       const intakeId = ports.intakeIdFor(materialId);
       const learning = purposePreset === 'learning';
+      if (learning && input.extraction === 'mineru') throw ports.makeError(400, '多页合并拍卷请使用本地或视觉模型识别。');
       const { requested, asyncVision } = intakeOps.resolveCaptureExtraction(
         learning ? (input.extraction ?? 'vision_llm') : 'local',
         original.mediaType,
         ports.mineruSupports,
         { asyncPhotoDefault: true },
       );
-      if (learning && (requested === 'mineru' || !asyncVision)) {
-        throw ports.makeError(requested === 'mineru' ? 400 : 415, '多页合并拍卷仅支持视觉模型识别。');
-      }
       return commitCapture(
         materialId,
         requestId,
@@ -299,8 +297,8 @@ export function createIntakeHost<Bytes extends Uint8Array>(ports: IntakeHostPort
           materialId,
           pages.map(item => ({ bytes: item.bytes, original: item.original })),
           async (staged, install) => {
-            const extraction = learning ? pendingVisionExtraction('queued', { pageCount: originals.length })
-              : purposePreset === 'turn_only' ? await extractLocalPages(pages, staged) : retainedWithoutExtraction;
+            const extraction = asyncVision ? pendingVisionExtraction('queued', { pageCount: originals.length })
+              : learning || purposePreset === 'turn_only' ? await extractLocalPages(pages, staged) : retainedWithoutExtraction;
             await commit(
               install,
               {
@@ -312,9 +310,9 @@ export function createIntakeHost<Bytes extends Uint8Array>(ports: IntakeHostPort
                 purposePreset,
                 extraction,
                 savedAt: new Date().toISOString(),
-                ...(learning ? { requestedExtraction: 'vision_llm' } : {}),
+                ...(asyncVision ? { requestedExtraction: 'vision_llm' } : {}),
               },
-              learning ? (tx, tick) => ports.enqueueVision(tx, tick, intakeId) : undefined,
+              asyncVision ? (tx, tick) => ports.enqueueVision(tx, tick, intakeId) : undefined,
             );
           },
         ),
@@ -366,12 +364,15 @@ export function createIntakeHost<Bytes extends Uint8Array>(ports: IntakeHostPort
         const target = workbookOverride ?? ports.defaultWorkbook;
         if (!target) throw ports.makeError(500, '练习模块未启用。');
         const facts = await readFacts(materialId);
+        if (value.expectedIntakeRev !== undefined && value.expectedIntakeRev !== facts.document.ref.rev)
+          throw ports.makeError(409, '题卡已更新，请重新核对再生成练习。');
         const draft = ports.parseRequest(
           () => buildWorkbookDraftFromIntakeSelection(facts.document.value, value as IntakeWorkbookSelection,
             { rev: facts.material.ref.rev, accessEpoch: facts.material.accessEpoch }),
           '微卷选题格式无效。',
         );
-        const saved = await target.save({ requestId: value.requestId, title: draft.title, materialId: draft.materialId, questions: draft.questions });
+        const saved = await target.save({ requestId: value.requestId, title: draft.title, materialId: draft.materialId, questions: draft.questions,
+          expectedIntakeRev: facts.document.ref.rev });
         return { kind: 'workbook' as const, paperId: saved.id, href: '/papers/' + saved.id, title: draft.title, questionCount: draft.questions.length };
       }
       if (value.mode !== 'bank') throw ports.makeError(400, '拍卷确认方式无效。');

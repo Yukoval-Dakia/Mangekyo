@@ -132,16 +132,19 @@ export async function runTodayHostGatherAndDerive<FreshSource>(options: {
   >;
   readonly todayCompletion: (fact: FactSnapshot, day: string, dayOf: (iso: string) => string) => string | null;
   readonly factSubmittedAt: (value: unknown) => string | undefined;
-  readonly todayPaper: (fact: FactSnapshot, completed: ReadonlySet<string | null>, day: string) => PlanCandidate | null | undefined;
+  readonly todayPaper: (fact: FactSnapshot, completed: ReadonlySet<string | null>, day: string,
+    visibleIntakePapers?: ReadonlySet<string>) => PlanCandidate | null | undefined;
   readonly loadGraphAndFaults: (
     tx: ReadTransaction,
     goalId: string | undefined,
     pendingFacts: readonly FactSnapshot[],
     paused: boolean,
+    read: ReadContext,
   ) => Promise<{
     graphSources: Parameters<typeof projectGraphAndBankCandidates>[0];
     pendingCorrections: ReturnType<typeof projectPendingCorrectionCandidates>;
     freshSources: readonly FreshSource[];
+    visibleIntakePapers?: ReadonlySet<string>;
     singleConceptFaults: (pendingByAttempt: ReadonlyMap<string, ReadonlySet<string>>) => readonly Omit<import("./asymmetric-recipe.ts").FaultWitnessInput, "stabilizedCardCount">[];
   }>;
 }) {
@@ -197,7 +200,7 @@ export async function runTodayHostGatherAndDerive<FreshSource>(options: {
       }
     }
 
-    const loaded = await options.loadGraphAndFaults(tx, goal?.id, pendingFacts, paused);
+    const loaded = await options.loadGraphAndFaults(tx, goal?.id, pendingFacts, paused, read);
     const gatheredRules = rules.map(r => r.data);
     hostView = resolveTodayHostView(
       {
@@ -245,7 +248,7 @@ export async function runTodayHostGatherAndDerive<FreshSource>(options: {
           loaded.freshSources,
           loaded.pendingCorrections,
           graphAndBank,
-          options.todayPaper,
+          (fact, done, date) => options.todayPaper(fact, done, date, loaded.visibleIntakePapers),
         );
     tomorrowCandidates = paused || !tomorrowTarget
       ? []
@@ -257,7 +260,7 @@ export async function runTodayHostGatherAndDerive<FreshSource>(options: {
           loaded.freshSources,
           loaded.pendingCorrections,
           graphAndBank,
-          options.todayPaper,
+          (fact, done, date) => options.todayPaper(fact, done, date, loaded.visibleIntakePapers),
         );
     const candidates = applyMicroFilter(todayCandidates, hostView, gatheredRules);
     return {

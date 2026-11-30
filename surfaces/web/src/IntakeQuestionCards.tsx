@@ -26,6 +26,7 @@ export type IntakeQuestionCard = {
     readonly status: 'present' | 'unclear' | 'absent';
     readonly text: string | null;
     readonly note?: string;
+    readonly learnerCorrected?: true;
   };
   readonly redPenMark: {
     readonly verdict: 'correct' | 'wrong' | 'partial' | 'none' | 'unclear';
@@ -67,6 +68,7 @@ type BankReceipt = {
   readonly linkedEdgeCount?: number;
 };
 
+type AnswerEdit = { readonly draftId: string; readonly partId?: string; readonly expectedRev: number; readonly text: string | null; readonly requestId: string };
 type ActionKind = 'workbook' | 'bank' | 'classroom';
 
 type StatusFilter = 'all' | 'red' | 'clarify';
@@ -106,6 +108,51 @@ function failureMessage(failure: unknown, fallback: string) {
   return failure instanceof ApiError && failure.message ? failure.message : fallback;
 }
 
+function OriginalAnswer({ answer, label, draftId, partId, revision, onSave }: {
+  answer?: IntakeQuestionCard['studentAnswer'] | undefined;
+  label: string;
+  draftId: string;
+  partId?: string;
+  revision: number;
+  onSave?: ((edit: AnswerEdit) => Promise<void>) | undefined;
+}) {
+  const [draft, setDraft] = useState<{ text: string; rev: number; key: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  return <div className="intake-student-answer">
+    <strong>{label}</strong>
+    {answer?.status === 'unclear' ? <span>字迹较模糊{answer.note ? ' · ' + answer.note : ''}</span>
+      : answer?.text ? <MathText text={answer.text} /> : <span>未作答</span>}
+    {answer?.learnerCorrected && <span>本人已更正 · 待核验</span>}
+    {onSave && !draft && <button type="button" className="text-button" onClick={() => {
+      setError('');
+      setDraft({ text: answer?.text ?? '', rev: revision, key: requestId() });
+    }}>更正原答</button>}
+    {onSave && draft && <form className="intake-correction" onSubmit={async event => {
+      event.preventDefault();
+      setBusy(true);
+      setError('');
+      try {
+        await onSave({ draftId, ...(partId === undefined ? {} : { partId }), expectedRev: draft.rev,
+          text: draft.text.trim() || null, requestId: draft.key });
+        setDraft(null);
+      } catch (failure) {
+        setError(failureMessage(failure, '原答更正未能保存。你的编辑仍在。'));
+      } finally {
+        setBusy(false);
+      }
+    }}>
+      <label>本人当时的作答
+        <textarea value={draft.text} maxLength={8000} disabled={busy}
+          onChange={event => setDraft({ ...draft, text: event.target.value, key: requestId() })} />
+      </label>
+      {error && <p role="alert">{error}</p>}
+      <button type="submit" disabled={busy}>保存原答</button>
+      <button type="button" disabled={busy} onClick={() => { setDraft(null); setError(''); }}>取消</button>
+    </form>}
+  </div>;
+}
+
 export function IntakeQuestionCards({
   materialId,
   materialTitle,
@@ -116,6 +163,7 @@ export function IntakeQuestionCards({
   onNavigate,
   pageCount,
   onSelectPage,
+  onCorrectAnswer,
 }: {
   materialId: string;
   materialTitle: string;
@@ -126,6 +174,7 @@ export function IntakeQuestionCards({
   onNavigate?: ((href: string) => void) | undefined;
   pageCount?: number | null | undefined;
   onSelectPage?: ((page: number) => void) | undefined;
+  onCorrectAnswer?: ((edit: AnswerEdit) => Promise<void>) | undefined;
 }) {
   const [bundle, setBundle] = useState<IntakeQuestionCardBundle>(() => ({
     materialId,
@@ -333,7 +382,8 @@ export function IntakeQuestionCards({
           body: {
             requestId: requestId(),
             mode: 'workbook',
-            title: `${bundle.title || materialTitle} · 错题微卷`,
+            expectedIntakeRev: bundle.intakeRev,
+            title: `${bundle.title || materialTitle} · ${chosen.every(card => card.isRedPenError) ? '错题微卷' : '拍卷回练'}`,
             items: chosen.map(card => card.draftId),
           },
         });
@@ -538,7 +588,7 @@ export function IntakeQuestionCards({
                   <span className="kind">{questionKindLabels[card.kind]}</span>
                   {card.redPenMark.verdict !== 'none' && (
                     <span className={`verdict ${card.redPenMark.verdict}`}>
-                      {verdictLabels[card.redPenMark.verdict]}
+                      {card.studentAnswer.learnerCorrected ? '历史红笔批改' : verdictLabels[card.redPenMark.verdict]}
                     </span>
                   )}
                   {card.redPenMark.score && <span className="score">{card.redPenMark.score}</span>}
@@ -552,8 +602,10 @@ export function IntakeQuestionCards({
                 <MathText text={card.stem} />
                 {card.parts?.map(part => <div key={part.partId}>
                   <MathText text={`${part.label} ${part.prompt}`} />
-                  {part.studentAnswer?.text && <p>作答 <MathText text={part.studentAnswer.text} /></p>}
-                  {part.redInk && <p>批改 {part.redInk.verdict === 'none' ? null : verdictLabels[part.redInk.verdict]} {part.redInk.score}
+                  <OriginalAnswer label="小题原答" draftId={card.draftId} partId={part.partId}
+                    answer={part.studentAnswer} revision={bundle.intakeRev} onSave={pending ? undefined : onCorrectAnswer} />
+                  {part.redInk && <p>{part.studentAnswer?.learnerCorrected ? '历史红笔批改' : '批改'}
+                    {part.redInk.verdict === 'none' || part.studentAnswer?.learnerCorrected ? null : verdictLabels[part.redInk.verdict]} {part.redInk.score}
                     <MathText text={[...part.redInk.marks, part.redInk.correction].filter(Boolean).join('；')} />
                   </p>}
                 </div>)}
@@ -623,16 +675,9 @@ export function IntakeQuestionCards({
                     <span className="intake-concept-limit">最多 6 个概念标签</span>
                   )}
                 </div>
-                <div className="intake-student-answer">
-                  <strong>黑笔作答</strong>
-                  {card.studentAnswer.status === 'absent' && <span>未作答</span>}
-                  {card.studentAnswer.status === 'unclear' && (
-                    <span>字迹较模糊{card.studentAnswer.note ? ` · ${card.studentAnswer.note}` : ''}</span>
-                  )}
-                  {card.studentAnswer.status === 'present' && card.studentAnswer.text !== null && (
-                    <MathText text={card.studentAnswer.text} />
-                  )}
-                </div>
+                {(!card.parts?.length || card.studentAnswer.status !== 'absent') && <OriginalAnswer
+                  label="黑笔作答" draftId={card.draftId} answer={card.studentAnswer}
+                  revision={bundle.intakeRev} onSave={pending ? undefined : onCorrectAnswer} />}
                 {(card.redPenMark.correction !== null || card.redPenMark.marks.length > 0) && (
                   <div className="intake-red-pen">
                     <strong>红笔评语与订正</strong>

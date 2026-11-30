@@ -297,16 +297,22 @@ export async function runWorkbookSavePaper<TRelease extends NonNullable<Workbook
   readPaperOrNull: (paperId: FactId) => Promise<WorkbookPaper | null>;
   sourceAvailable: (materialId: string) => Promise<boolean>;
   saveCommand: (request: {
-    id: CommandId; type: typeof saveWorkbookPaperCommand; input: { id: FactId; data: WorkbookPaper };
+    id: CommandId; type: typeof saveWorkbookPaperCommand; input: { id: FactId; data: WorkbookPaper; expectedIntakeRev?: number };
   }) => Promise<void>;
 }): Promise<FactId> {
   let draft: WorkbookDraft & Pick<WorkbookPaper, 'assessmentRelease'>;
   let paperId: FactId;
+  let expectedIntakeRev: number | undefined;
   try {
-    const row = ports.input as { requestId?: unknown; assessmentRelease?: unknown } | null;
+    const row = ports.input as { requestId?: unknown; assessmentRelease?: unknown; expectedIntakeRev?: unknown } | null;
     const request = workbookRequestId(row?.requestId);
     paperId = factId(ports.stableId('workbook-paper', request));
     draft = workbookDraft(ports.input);
+    if (row?.expectedIntakeRev !== undefined) {
+      if (typeof row.expectedIntakeRev !== 'number' || !Number.isSafeInteger(row.expectedIntakeRev) || row.expectedIntakeRev < 1)
+        throw new Error('题卡版本无效。');
+      expectedIntakeRev = row.expectedIntakeRev;
+    }
     if (row?.assessmentRelease !== undefined) {
       draft.assessmentRelease = ports.prepareRelease(row.assessmentRelease, paperId, draft);
     }
@@ -327,7 +333,7 @@ export async function runWorkbookSavePaper<TRelease extends NonNullable<Workbook
   try {
     await ports.saveCommand({
       id: commandId(ports.stableId('save-workbook-paper', paperId)), type: saveWorkbookPaperCommand,
-      input: { id: paperId, data },
+      input: { id: paperId, data, ...(expectedIntakeRev === undefined ? {} : { expectedIntakeRev }) },
     });
   } catch (error) {
     if (error instanceof WorkbookSourceMismatch) ports.checks.fail(409, error.message);

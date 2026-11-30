@@ -30,7 +30,7 @@ import { MemoryOverviewPanel } from './memory-overview';
 import { NotionSettings } from './notion-settings';
 import { OnboardingSurface } from './onboarding';
 import { pendingErasures } from './erasure';
-import { Today } from './today';
+import { Today, todayActivityRef } from './today';
 import { AppShell, destinations } from './shell/AppShell';
 import { IntakeSurface, TodaySurface } from './today-v2';
 import { MaterialsPage } from './materials-page';
@@ -224,9 +224,9 @@ function App() {
       <p role="status">正在打开对话…</p>
     );
   else if (path === '/today') {
-    if (posttest !== null) content = <Today key={routeKey} />;
+    const params = new URLSearchParams(routeState.search);
+    if (posttest !== null || todayActivityRef(params)) content = <Today key={routeKey} />;
     else {
-      const params = new URLSearchParams(routeState.search);
       const modeParam = params.get('mode');
       const mode = modeParam === 'one-hand' || modeParam === 'voice' ? modeParam : 'any';
       const durationParam = params.get('duration');

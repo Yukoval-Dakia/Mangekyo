@@ -44,6 +44,7 @@ export type StructuredPaperStudentAnswer = {
   readonly status: 'present' | 'unclear' | 'absent';
   readonly text: string | null;
   readonly note?: string;
+  readonly learnerCorrected?: true;
 };
 
 export type StructuredPaperRedInk = {
@@ -191,7 +192,7 @@ function normalizeConceptTags(value: unknown, options: { readonly strict: boolea
  * the parser normalizes them to honest `unclear` instead of trusting the tag. */
 const unclearMarkers = /^[\[\(（【\s]*(?:看不清|无法辨认|无法识别|看不清楚|无法看清|模糊不清|辨认不清|难以辨认|无法确认|无法判断|unclear|illegible|unreadable|unrecognizable|\?+)(?:[\s:：,，;；\-—]*(?:[（(][^()（）]{0,40}[)）]|[\[\【][^\[\]【】]{0,40}[\]\】]))?[\]\)）】\s]*$/i;
 
-function normalizeStudentAnswer(value: unknown): StructuredPaperStudentAnswer {
+function normalizeStudentAnswer(value: unknown, stored = false): StructuredPaperStudentAnswer {
   if (value === undefined || value === null) {
     return { status: 'absent', text: null };
   }
@@ -200,6 +201,11 @@ function normalizeStudentAnswer(value: unknown): StructuredPaperStudentAnswer {
   if (status !== 'present' && status !== 'unclear' && status !== 'absent')
     throw new Error('学生作答状态无效。');
   const rawText = clean(row.text, answerLimit);
+  if (stored && row.learnerCorrected === true) {
+    if (status === 'present' && rawText !== null) return { status, text: rawText, learnerCorrected: true };
+    if (status === 'absent' && row.text === null) return { status, text: null, learnerCorrected: true };
+    throw new Error('本人更正的原答无效。');
+  }
   const note = clean(row.note, noteLimit) ?? undefined;
   if (status === 'present') {
     if (rawText === null || unclearMarkers.test(rawText)) {
@@ -260,7 +266,7 @@ const questionTypeAliases: Readonly<Record<string, StructuredPaperQuestionType>>
   essay: 'short_answer',
 };
 
-function complexFields(row: Record<string, unknown>): StructuredPaperComplexity {
+function complexFields(row: Record<string, unknown>, stored = false): StructuredPaperComplexity {
   const fields: { sharedMaterial?: NonNullable<StructuredPaperComplexity['sharedMaterial']>; parts?: NonNullable<StructuredPaperComplexity['parts']> } = {};
   if (row.sharedMaterial != null) {
     const material = object(row.sharedMaterial);
@@ -279,7 +285,7 @@ function complexFields(row: Record<string, unknown>): StructuredPaperComplexity 
         partId: clean(part.partId, 80) ?? String(index + 1),
         label: text(part.label, '小题题号', labelLimit).trim(),
         prompt: text(part.prompt, '小题题干', stemLimit).trim(),
-        ...(part.studentAnswer == null ? {} : { studentAnswer: normalizeStudentAnswer(part.studentAnswer) }),
+        ...(part.studentAnswer == null ? {} : { studentAnswer: normalizeStudentAnswer(part.studentAnswer, stored) }),
         ...(part.redInk == null ? {} : { redInk: normalizeRedInk(part.redInk) }),
       };
     });
@@ -544,8 +550,8 @@ export function validateStructuredPaperDrafts(input: unknown): StructuredPaperDr
       throw new Error('切题草案选项格式无效。');
     if (item.confirmationStatus !== 'pending_confirmation')
       throw new Error('切题草案确认状态无效。');
-    const complex = complexFields(item);
-    const studentAnswer = normalizeStudentAnswer(item.studentAnswer);
+    const complex = complexFields(item, true);
+    const studentAnswer = normalizeStudentAnswer(item.studentAnswer, true);
     const redInk = normalizeRedInk(item.redInk);
     const unclearSegments = cleanList(item.unclearSegments, '模糊提示', noteLimit, 12);
     const conceptTags = normalizeConceptTags(item.conceptTags, { strict: true, max: maxDraftConceptTags });
