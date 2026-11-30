@@ -1,7 +1,7 @@
 import { derivationId, factId, readEffectiveDerivation, stableId, type FactId, type ReadTransaction, type Revision, type SlotRef } from '@mangekyo/kernel';
-import { addSetValue, purposeAllowed } from './content-guard.ts';
-import type { GardeningGreenAction, GardeningInboxPlan, GardeningYellowProposal, KbGardeningSnapshot } from './kb-gardening.ts';
-import { questionStateId } from './question-state.ts';
+import { addSetValue, purposeAllowed } from '@mangekyo/module-content/facts/content-guard';
+import type { GardeningGreenAction, GardeningInboxPlan, GardeningYellowProposal, KbGardeningSnapshot } from '@mangekyo/module-content/facts/kb-gardening';
+import { questionStateId } from '@mangekyo/module-content/facts/question-state';
 
 /** Studio host assembly for the knowledge-gardening inbox (pure domain snapshot + effect planning). */
 export type HostSourceUse = { id: string; rev: number; accessEpoch?: string | number };

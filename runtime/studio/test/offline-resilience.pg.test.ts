@@ -56,6 +56,13 @@ it.skipIf(!testDatabaseUrl)('keeps the studio HTTP surface alive while Temporal 
       }
     }
     expect(ready, log).toBe(true);
+    const surface = await fetch(`http://127.0.0.1:${httpPort}/api/kernel/surface`, { signal: AbortSignal.timeout(3000) });
+    expect(surface.status).toBe(200);
+    expect(await surface.json()).toMatchObject({
+      modules: expect.arrayContaining(['activity', 'plan']),
+      commands: expect.arrayContaining([{ module: 'activity', type: 'activity.recordEvidence' }]),
+      facts: expect.arrayContaining([{ module: 'activity', type: 'activity.studyTurn' }]),
+    });
     for (let i = 0; i < 5; i++) {
       expect((await get()).status).toBe(200);
       await delay(300);

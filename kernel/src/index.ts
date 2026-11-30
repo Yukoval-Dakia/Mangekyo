@@ -18,7 +18,21 @@ export { invalidateDerivationTree } from './derivations/propagation.ts';
 export { revalidateManifest } from './derivations/revalidate.ts';
 export { storeSettledValue } from './derivations/settled-value.ts';
 export { cancelPendingWork } from './work/index.ts';
-export { createBusScope, guardAccess } from './bus.ts';
+export {
+  classifyMutationToolError,
+  cosineSimilarity,
+  createBusScope,
+  createToolError,
+  guardAccess,
+  mergeStickyOverlay,
+  rrfFuse,
+} from './bus.ts';
+export {
+  deriveDeclarationSurface,
+  type DeclarationSurface,
+  type DeclarationSurfaceCatalog,
+  type DeclarationToolEntry,
+} from './declarations/surface.ts';
 export { createLearnerHost, type HostCommandInput, type LearnerHost } from './host.ts';
 export {
   classifyKernelError,

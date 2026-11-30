@@ -11,7 +11,7 @@ import {
   bindEffectiveSlotRead, classifyGardeningError, executeGardeningCommands, loadGardeningInbox, makeContentVerifier,
   parseGardeningActionRequest, parseGardeningUndoRequest, readQuestionStateRev, runGardeningActions, runGardeningUndo,
   scanKbHostContent, type GardeningCommandSpec, type VerifyContentUse,
-} from '../../modules/content/kb-gardening-host.ts';
+} from '../../modules/companion/kb-gardening-host.ts';
 import {
   createNotionFlowInclude, evaluatePlaybookHost, loadPlaybookRetireContext, readLivingMineRadarHost, scanPlaybookEntries,
 } from '../../modules/companion/living-mine-host.ts';

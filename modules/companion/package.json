@@ -13,7 +13,8 @@
     "./facts/memory-slice": "./memory-slice.ts",
     "./facts/maintenance-policy": "./maintenance-policy.ts",
     "./living-mine-radar": "./living-mine-radar.ts",
-    "./facts/living-mine-radar": "./living-mine-radar.ts"
+    "./facts/living-mine-radar": "./living-mine-radar.ts",
+    "./facts/ai-activity": "./ai-activity.ts"
   },
   "dependencies": {
     "@mangekyo/kernel": "workspace:*",

@@ -17,6 +17,10 @@ export const firstTurn = (request: string) => factId(stableId('session', request
 export const nextTurn = (session: string, parent: string) => factId(stableId('answer', session, parent));
 export const sourceId = (studyCase: string, id: string) =>
   factId(stableId('learning-history-v1', studyCase, id));
+export const syntheticStudyRecords = new Set<string>([
+  sourceId('independent', 'work-01'), sourceId('independent', 'work-02'),
+  sourceId('workedExample', 'work-01'), sourceId('workedExample', 'work-02'),
+]);
 export const slotType = 'activity.teachingFeedback';
 export const methodName = 'activity/evidence-tutor';
 export const learningToolsMethod = 'activity/evidence-tutor-learning-tools-v1';

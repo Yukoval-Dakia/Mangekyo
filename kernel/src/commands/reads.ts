@@ -24,7 +24,14 @@ export class UnsupportedReadError extends Error {}
 
 export type FactReadDenial = 'purpose' | 'retracted' | 'recipient' | 'changed';
 
+const deniedFact = Symbol.for('@mangekyo/kernel.read-error.fact-denied.v1');
 export class FactReadDeniedError extends Error {
+  readonly [deniedFact] = true;
+  static override [Symbol.hasInstance](value: unknown): boolean {
+    return super[Symbol.hasInstance](value) ||
+      (this === FactReadDeniedError && value instanceof Error && Reflect.get(value, deniedFact) === true);
+  }
+
   readonly reason: FactReadDenial;
 
   constructor(reason: FactReadDenial, message: string) {

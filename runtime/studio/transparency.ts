@@ -5,7 +5,7 @@ import {
   type BusWitness, type Db, type FactSnapshot, type LearnerId, type ReadTransaction, type Revision, type Tick,
 } from '../../kernel/src/index.ts';
 import { effectBudgetUsage } from '../../kernel/src/work/effects.ts';
-import { projectRetentionHandoff, readAiActivity } from '../../modules/activity/ai-activity.ts';
+import { projectRetentionHandoff, readAiActivity } from '../../modules/companion/ai-activity.ts';
 import { mapConceptForecastInputs, readConceptAttemptEvidence } from '../../modules/activity/concept-evidence.ts';
 import { projectGraphMastery } from '../../modules/activity/graph-mastery-evidence.ts';
 import { studyTurn } from '../../modules/activity/values.ts';

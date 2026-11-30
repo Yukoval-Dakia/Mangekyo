@@ -1,10 +1,10 @@
 import { FactNotFoundError, factId, type FactId, type ReadContext, type Tick } from '@mangekyo/kernel';
 import { assetType } from '@mangekyo/module-content/facts/asset-contract';
 import { graphProposalCommands, type KnowledgeGraphProposal } from '@mangekyo/module-content/facts/knowledge-graph-overview';
-import type { ActivityEvidenceReadScope } from './evidence-read.ts';
-import { readAuthorizedForegroundDigests } from './foreground-digest.ts';
-import { inspectBankQuestion } from './iqdb-selection.ts';
-import { studyTurn } from './values.ts';
+import type { ActivityEvidenceReadScope } from '@mangekyo/module-activity/facts/evidence-read';
+import { readAuthorizedForegroundDigests } from '@mangekyo/module-activity/facts/foreground-digest';
+import { inspectBankQuestion } from '@mangekyo/module-activity/facts/iqdb-selection';
+import { studyTurn } from '@mangekyo/module-activity/facts/values';
 
 export type AiRunningKind = 'teaching' | 'research' | 'retention' | 'intake' | 'assessment' | 'verification' | 'other';
 export type AiRunningState = 'queued' | 'running' | 'waiting' | 'blocked';

@@ -1,14 +1,10 @@
-import { useDraftWatermark } from './draft-watermark';
 import { EraseOriginal } from './erasure';
-import { latestKey, bindDeletionWatermark, synchronizeDeletion, verifyGenerationReceipt } from './deletion-watermark';
-import { enqueue } from './offline-queue';
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
-import { ApiError, api, remember, remembered, requestId, submissionId } from './api';
+import { ApiError, api, requestId } from './api';
 import { Icon } from './icons';
 import { IntakeQuestionCards, type IntakeQuestionCard } from './IntakeQuestionCards';
 import MathText from './math-text';
 import type { Settings } from './api';
-import { PageTitle, materialPath } from './workspace';
 import { normalizeConceptTags } from './shared/safe-values';
 import './intake.css';
 
@@ -67,45 +63,14 @@ export type IntakeMetadata = {
 };
 
 const intakeLimit = 25 * 1024 * 1024;
+
+function typeLabel(mediaType: string) {
+  if (mediaType === 'application/pdf') return 'PDF';
+  if (mediaType.startsWith('image/')) return '照片';
+  return mediaType === 'text/markdown' ? 'Markdown' : '文本';
+}
+
 const MAX_EXTRACTION_POLL_ATTEMPTS = 60;
-
-function fingerprint(file: File) {
-  return `${file.name}:${file.size}:${file.lastModified}`;
-}
-
-type Extraction = 'local' | 'mineru';
-type PendingRequest = { requestId: string; conflict?: boolean };
-
-// Match the intake endpoint's title, including its filename fallback.
-function intakeTitle(input: string, file: File) {
-  const controls = /[\u0000-\u001f\u007f]/g;
-  const title = input.trim().replace(controls, '').slice(0, 240);
-  const name = file.name.replace(/\\/g, '/').split('/').pop()!.replace(controls, '').trim().slice(0, 180);
-  return title && title.isWellFormed() ? title : name.replace(/\.[^.]+$/, '') || '材料原件';
-}
-
-type StoredRequest = PendingRequest & { fingerprint?: string; extraction?: Extraction };
-
-function storedRequest(key: string): StoredRequest | null {
-  try {
-    const value = JSON.parse(remembered(key) ?? 'null');
-    return value && typeof value.requestId === 'string' && value.requestId.length > 0 ? value : null;
-  } catch {
-    return null;
-  }
-}
-
-function legacyRequest(identity: string, extraction: Extraction): PendingRequest | null {
-  const value = storedRequest('intake-pending');
-  if (value?.fingerprint !== identity || (value.extraction ?? 'local') !== extraction) return null;
-  return { requestId: value.requestId };
-}
-
-function supportsMineru(file: File) {
-  const supportedType = ['application/pdf', 'image/png', 'image/jpeg'].includes(file.type);
-  const unknownType = !file.type || file.type === 'application/octet-stream';
-  return supportedType || (unknownType && /\.(pdf|png|jpe?g)$/i.test(file.name));
-}
 
 const statusLabels = {
   pending: '等待识别',
@@ -118,12 +83,6 @@ const statusLabels = {
 function extractionStatusLabel(metadata: IntakeMetadata) {
   if (metadata.extraction.status !== 'pending') return statusLabels[metadata.extraction.status];
   return metadata.requestedExtraction === 'mineru' ? '等待 MinerU 识别' : '等待视觉模型识别';
-}
-
-function typeLabel(mediaType: string) {
-  if (mediaType === 'application/pdf') return 'PDF';
-  if (mediaType.startsWith('image/')) return '照片';
-  return mediaType === 'text/markdown' ? 'Markdown' : '文本';
 }
 
 function pageStatusLabel(
@@ -165,239 +124,6 @@ function questionCardsFromMetadata(metadata: IntakeMetadata): readonly IntakeQue
       defaultSelected: isRedPenError,
     };
   });
-}
-
-export function Intake({}: Record<string, never>) {
-  const watermark = useDraftWatermark();
-  const [file, setFile] = useState<File | null>(null);
-  const [title, setTitle] = useState('');
-  const [mineruAvailable, setMineruAvailable] = useState(false);
-  const [extraction, setExtraction] = useState<Extraction>('local');
-  const pending = useRef(new Map<string, PendingRequest>());
-  const fileInput = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [result, setResult] = useState<IntakeMetadata | null>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    void api<{ mineru: boolean }>('/intake/options', { signal: controller.signal })
-      .then(options => {
-        if (!controller.signal.aborted) setMineruAvailable(options.mineru === true);
-      })
-      .catch(() => {}); // Local extraction remains available offline.
-    return () => controller.abort();
-  }, []);
-
-  useEffect(() => {
-    const clear = () => setResult(null);
-    const stored = (e:StorageEvent) => {if (e.key === latestKey) clear();};
-    window.addEventListener(latestKey,clear);
-    window.addEventListener('storage',stored);
-    return () => {window.removeEventListener(latestKey,clear);window.removeEventListener('storage',stored);};
-  },[]);
-  function selectFile(selected: File | null) {
-    setFile(selected);
-    setExtraction('local');
-    setError('');
-    if (!selected && fileInput.current) fileInput.current.value = '';
-  }
-
-  const identity = file ? fingerprint(file) : '';
-  const normalizedTitle = file ? intakeTitle(title, file) : '';
-  const intentKey = 'intake-pending:v2:' + JSON.stringify([identity, extraction, normalizedTitle]);
-  const cloudAllowed = mineruAvailable && file !== null && supportsMineru(file);
-
-  function matchingRequest(): PendingRequest | null {
-    return storedRequest(intentKey) ?? pending.current.get(intentKey) ?? legacyRequest(identity, extraction);
-  }
-
-  const previous = file && matchingRequest();
-
-  async function submit(startNew = false) {
-    if (busy || !file || !watermark.ready) return;
-    if (file.size === 0) {
-      setError('这个文件是空的，请换一个。');
-      return;
-    }
-    if (file.size > intakeLimit) {
-      setError('文件超过 25 MB，请换一个文件。');
-      return;
-    }
-    if (extraction === 'mineru' && !cloudAllowed) {
-      setError('这份文件无法使用 MinerU，请选择本机抽取。');
-      return;
-    }
-    const existing = matchingRequest();
-    if (startNew !== (existing?.conflict === true)) return;
-    const request = (!startNew && existing?.requestId) || submissionId();
-    const record: PendingRequest = { requestId: request };
-    remember(intentKey, JSON.stringify(record));
-    if (extraction === 'mineru' && storedRequest(intentKey)?.requestId !== request) {
-      setError('浏览器无法保存重试标识。请允许本地存储后再发送给 MinerU。');
-      return;
-    }
-    pending.current.set(intentKey, record);
-    const form = new FormData();
-    form.set('extraction', extraction);
-    form.set('requestId', request);
-    form.set('title', title);
-    form.set('file', file);
-    setBusy(true);
-    setError('');
-    try {
-      if (!navigator.onLine) {
-        if (extraction !== 'local') throw new Error('请在联网后确认云识别。');
-        await enqueue({kind:'file',id:request,title,file});
-        remember(intentKey,null);
-        pending.current.delete(intentKey);
-        selectFile(null);
-        setTitle('');
-        setResult(null);
-        return;
-      }
-      const watermark = bindDeletionWatermark(request);
-      await synchronizeDeletion();
-      form.set('deletionWatermark',watermark);
-      const response = await fetch('/api/intake', { method: 'POST', body: form });
-      verifyGenerationReceipt(response,watermark);
-      if (!response.ok) {
-        const failure = await response.json().catch(() => null);
-        if (response.status === 410 || failure?.code === 'deletion_watermark_stale') {
-          pending.current.delete(intentKey);
-          remember(intentKey,null);
-          if (storedRequest('intake-pending')?.requestId === request) remember('intake-pending', null);
-          selectFile(null);
-          setTitle('');
-          throw new Error('删除状态已变化，旧提交已清除。需要时请重新选择文件。');
-        }
-        if (response.status === 409) {
-          const conflict = { requestId: request, conflict: true };
-          pending.current.set(intentKey, conflict);
-          remember(intentKey, JSON.stringify(conflict));
-        }
-        throw new Error(failure?.error ?? '交入未确认，请再试一次。');
-      }
-      const value: IntakeMetadata = await response.json();
-      if (!value?.id || !value.original || !value.extraction) throw new Error('未收到完整回执，请继续原提交。');
-      let settled = value;
-      if (settled.backgroundResearch === 'private') {
-        try {
-          settled = await api<IntakeMetadata>('/materials/' + encodeURIComponent(settled.id) + '/research-permission', {
-            method: 'PUT', body: { expectedRev: settled.revision, enabled: true },
-          });
-        } catch {
-          // 后台用途开启失败不阻塞本次交入回执；详情页仍可手动开启。
-        }
-      }
-      setResult(settled);
-      if (storedRequest(intentKey)?.requestId === request) remember(intentKey, null);
-      if (storedRequest('intake-pending')?.requestId === request) remember('intake-pending', null);
-      pending.current.delete(intentKey);
-      selectFile(null);
-      setTitle('');
-    } catch (submitError) {
-      setError(submitError instanceof Error && !(submitError instanceof TypeError || submitError instanceof SyntaxError)
-        ? submitError.message : '交入结果尚未确认。请继续原提交以取回回执。');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <>
-      <PageTitle title="交入材料" meta="原件保存在这台电脑的私人数据目录。" />
-      <section className="intake-panel">
-        <form onSubmit={event => { event.preventDefault(); void submit(); }}>
-          <label className="intake-drop">
-            <input
-              type="file"
-              accept=".pdf,.png,.jpg,.jpeg,.heic,.heif,.avif,.tif,.tiff,.txt,.md,.markdown"
-              disabled={busy}
-              ref={fileInput}
-              onChange={event => selectFile(event.target.files?.[0] ?? null)}
-            />
-            <span className="intake-drop-copy">
-              <strong>选择文件</strong>
-              <small>支持 PDF、照片、UTF-8 文本和 Markdown，单份不超过 25 MB。</small>
-            </span>
-          </label>
-          <label className="field">
-            <span>标题（可以留空）</span>
-            <input
-              value={title}
-              disabled={busy}
-              maxLength={240}
-              onChange={event => { setTitle(event.target.value); setError(''); }}
-              placeholder="例如：第三章错题卷"
-            />
-          </label>
-          {file && (
-            <p className="intake-file-line">
-              <Icon name="document" />
-              {file.name} · {Math.round(file.size / 1024)} KB
-            </p>
-          )}
-          {cloudAllowed && (
-            <fieldset className="intake-extraction" disabled={busy} aria-describedby="extraction-destination">
-              <legend>文字抽取方式</legend>
-              <div className="intake-methods">
-                {(['local', 'mineru'] as const).map(method => (
-                  <label key={method}>
-                    <input type="radio" name="extraction" checked={extraction === method}
-                      onChange={() => { setExtraction(method); setError(''); }} />
-                    {method === 'local' ? '本机抽取' : 'MinerU 云识别'}
-                  </label>
-                ))}
-              </div>
-              <p className="field-help" id="extraction-destination">
-                {extraction === 'mineru' ? '提交后会把这份原件发送给 MinerU 识别。' : '文件仅在本机处理。'}
-              </p>
-            </fieldset>
-          )}
-          {!cloudAllowed && <p className="field-help">文件仅在本机处理。macOS 支持 PDF 和照片识别，UTF-8 文本可直接读取。</p>}
-          {watermark.notice}
-          {file && <p className="field-help">
-            {previous?.conflict ? <>原提交标识有冲突，请先到<a href="/materials">材料列表</a>核对。另开一次会创建新材料{extraction === 'mineru' ? '，并可能再次产生识别费用' : ''}。</>
-              : previous ? '有尚未确认的提交。继续会沿用原请求标识。'
-              : '本次将新建材料。更改标题或抽取方式会另开一次交入；切回原选项可继续未确认的提交。'}
-          </p>}
-          {error && (
-            <p className="error-text" role="alert">
-              {error}
-            </p>
-          )}
-          <div className="dialog-actions intake-actions">
-            <button type="button" className="text-button" disabled={busy || !file} onClick={() => selectFile(null)}>
-              重选
-            </button>
-            {previous?.conflict && <button type="button" className="primary-button" disabled={busy || !watermark.ready} onClick={() => void submit(true)}>
-              {extraction === 'mineru' ? '另开一次并发送给 MinerU' : '另开一次本机交入'}
-            </button>}
-            {!previous?.conflict && <button type="submit" className="primary-button" disabled={busy || !file || !watermark.ready}>
-              {busy ? '正在保存…' : extraction === 'mineru' ? (previous ? '继续原提交给 MinerU' : '保存并发送给 MinerU') : (previous ? '继续原提交' : '保存并抽取')}
-            </button>}
-          </div>
-        </form>
-      </section>
-      {result && (
-        <section className="intake-result">
-          <div className="intake-result-head">
-            <div>
-              <span className="intake-badge">原件已保存</span>
-              <h2>{result.title}</h2>
-              <p>
-                {typeLabel(result.original.mediaType)} · {result.original.size} 字节
-              </p>
-            </div>
-            <a className="tonal-button" href={materialPath(result.id)}>
-              打开材料详情 <Icon name="arrow" />
-            </a>
-          </div>
-          <MaterialOriginal id={result.id} receipt={result} />
-        </section>
-      )}
-    </>
-  );
 }
 
 type OriginalProps = {

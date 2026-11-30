@@ -105,7 +105,15 @@ export async function installErasureFence(tx: DbQuery, priced: boolean, comparis
     END $$`);
 }
 
+const lifecycleError = Symbol.for('@mangekyo/kernel.error.lifecycle.v1');
 export class LifecycleError extends Error {
+  readonly [lifecycleError] = true;
+
+  static override [Symbol.hasInstance](value: unknown): boolean {
+    return super[Symbol.hasInstance](value) ||
+      (this === LifecycleError && value instanceof Error && Reflect.get(value, lifecycleError) === true);
+  }
+
   constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
 }
 

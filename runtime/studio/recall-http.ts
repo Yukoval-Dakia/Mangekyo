@@ -1,12 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
-import {factId, mapKernelError, type CommandHooks, type Db} from '../../kernel/src/index.ts';
+import type { CommandHooks, Db } from '../../kernel/src/index.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { studyKit } from '../../executors/teaching/study-kit.ts';
 import { studyTurn } from '../../modules/activity/values.ts';
 import { purpose, studioHost, studioLearner } from './identity.ts';
-import type { NotionReadScope } from './notion.ts';
-import { openRecall, recallItemId, RecallRequestError } from './recall.ts';
+import { createRecallHttpView } from '../../modules/plan/recall-studio-host.ts';
+import { openRecall, RecallRequestError } from './recall.ts';
 import { displaySigner, parseDisplayBody, readMount, readRequestId, verifyDisplayReceipt } from '../../modules/activity/recall-http-support.ts';
 
 export { recallDisplayToken } from '../../modules/activity/recall-http-support.ts';
@@ -25,66 +25,14 @@ export function openRecallHttp(db: Db, activity: LoadedModule, hooks?: CommandHo
     },
   });
 
-  async function requireSessionTurn(sessionId: string, turnId: string) {
-    await host.snapshot(async tx => {
-      const read = host.read(tx, purpose);
-      const root = await read.fact(factId(sessionId), { mode: 'following' });
-      const turn = sessionId === turnId ? root : await read.fact(factId(turnId), { mode: 'following' });
-      if (root.type !== 'activity.studyTurn' || turn.type !== root.type ||
-          studyTurn(root.value).sessionId !== sessionId || studyTurn(root.value).parentId !== null ||
-          studyTurn(turn.value).sessionId !== sessionId) throw new RecallRequestError(404, '回忆题不属于该会话。');
-    }).catch(error => {
-      throw mapKernelError(error, {
-        not_found: () => new RecallRequestError(404, '回忆题不属于该会话。'),
-        denied: () => new RecallRequestError(403, '回忆题依据已不可读。'),
-      });
-    });
-  }
-
-  return {
-    async project(sessionId: string, turnId: string, derivationId: string, rawKit: unknown, notion: NotionReadScope) {
-      if (rawKit === undefined) return undefined;
-      const kit = studyKit(rawKit);
-      if (!kit) throw new RecallRequestError(409, '此会话的回忆题格式无效。');
-      await requireSessionTurn(sessionId, turnId);
-      const items = [];
-      for (const index of kit.questions.keys()) {
-        const mount = { turnId, derivationId, itemId: recallItemId(turnId, derivationId, index) };
-        try {
-          items.push(await service.get(mount, notion));
-        } catch (error) {
-          if (index !== 0 || !(error instanceof RecallRequestError) || error.status !== 404) throw error;
-          // One mount seals this version's complete set of items.
-          items.push(await service.mount(mount, notion));
-        }
-      }
-      return { title: kit.title, lesson: kit.lesson, items };
-    },
-    async readState(sessionId: string, query: URLSearchParams) {
-      if (query.size !== 3) throw new RecallRequestError(400, '回忆题挂载标识无效。');
-      const mount = readMount(Object.fromEntries(query));
-      await requireSessionTurn(sessionId, mount.turnId);
-      return service.readState(mount);
-    },
-    async reveal(sessionId: string, body: Record<string, unknown>) {
-      const mount = readMount(body.mount);
-      const requestId = readRequestId(body.requestId);
-      await requireSessionTurn(sessionId, mount.turnId);
-      const data = await service.requestReveal(body);
-      return { data, token: sign({ sessionId, mount, revealId: data.revealId, requestId }).toString('hex') };
-    },
-    async display(sessionId: string, body: Record<string, unknown>, headers: IncomingHttpHeaders) {
-      const { mount, revealId, requestId, token } = parseDisplayBody(body, headers);
-      await requireSessionTurn(sessionId, mount.turnId);
-      return service.confirmDisplay({ sessionId, mount, revealId, requestId, token });
-    },
-    async submit(sessionId: string, body: Record<string, unknown>) {
-      const mount = readMount(body.mount);
-      await requireSessionTurn(sessionId, mount.turnId);
-      // This host cannot account for all pre-submission help channels.
-      return service.submit(body);
-    },
-  };
+  return createRecallHttpView({
+    service, studyKit, studyTurn, readMount, readRequestId,
+    parseDisplayBody: (body, headers: IncomingHttpHeaders) => parseDisplayBody(body, headers),
+    signReveal: grant => sign(grant).toString('hex'),
+    makeError: (status, message) => new RecallRequestError(status, message),
+    isNotFound: error => error instanceof RecallRequestError && error.status === 404,
+    snapshot: run => host.snapshot(tx => run(host.read(tx, purpose))),
+  });
 }
 
 export type RecallHttp = ReturnType<typeof openRecallHttp>;

@@ -1,61 +1,55 @@
-import { factId as classroomFactId } from './classroom.ts';
-import type { ClassroomOperation } from '../../modules/activity/classroom.ts';
-import type { openStudioNotion } from './notion.ts';
-import type { openMemoryManagement } from './memory-management.ts';
-import { browseMcpTools } from '../../executors/teaching/mcp-client.ts';
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { readFile } from 'node:fs/promises';
-import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LifecycleError, type Db } from '../../kernel/src/index.ts';
-import { cases, caseId, clientRequest, getSession, recentConversations, RequestError, type openStudio } from './sessions.ts';
-import { TextbookConflictError, type openTextbook } from './textbook.ts';
-import type { openRelationReview } from './workspace-relation.ts';
-import { studioLearner, ulidExact, ulidPattern } from './identity.ts';
-import type { openLibrary } from './library.ts';
-import type { openPractice } from './practice.ts';
-import { handleIntakeRequest, readBody, type openIntake } from './intake.ts';
+import type { PythonDeriverHost } from '../../executors/python-deriver/host.ts';
+import { offlineCrisisSupportCard } from '../../executors/teaching/crisis-support.ts';
+import { browseMcpTools } from '../../executors/teaching/mcp-client.ts';
+import { createLocalSpaHttpServer } from '../../kernel/src/http-kit.ts';
+import type { Db, DeclarationSurface } from '../../kernel/src/index.ts';
+import type { ClassroomOperation } from '../../modules/activity/classroom.ts';
 import { parseWorkbookAttachmentMultipart, workbookAttachmentErrorStatus, workbookAttachmentFileLimit } from '../../modules/activity/workbook-attachments.ts';
+import { ridingReview } from '../../modules/activity/workbook-views.ts';
 import type { openCapturePapers } from './capture-papers.ts';
-import type { openWorkbook } from './workbook.ts';
-import { openTakeaway } from './takeaway.ts';
+import type { CarePause } from './care-pause.ts';
+import { factId as classroomFactId } from './classroom.ts';
+import { compilePattern, createStudioRouteKit, readJsonBody, runAbortable, sendJson, type RoutePack } from './endpoint-kit.ts';
 import { issueGraphQuickPaperResponse } from './graph-quick-paper.ts';
-import type { openPracticeAdmission } from './sealed-practice.ts';
-import { readWorkbookDisplayAccess } from './workbook-display-access.ts';
-import type { openOrganizer } from './organizer.ts';
-import type { openMemory } from './memory.ts';
-import type { openWorkspaceAccess } from './workspace-access.ts';
-import type { openResearch } from './research.ts';
-import type { openRetention } from './retention.ts';
-import type { openRetentionComparison } from './retention-comparison.ts';
+import { studioLearner, ulidExact, ulidPattern } from './identity.ts';
+import { handleIntakeRequest, readBody, type openIntake } from './intake.ts';
 import type { openIqdb } from './iqdb.ts';
-import { openTransparency } from './transparency.ts';
+import type { openLibrary } from './library.ts';
+import type { openMemory } from './memory.ts';
+import type { openMemoryManagement } from './memory-management.ts';
+import type { openStudioNotion } from './notion.ts';
 import type { openOnboarding } from './onboarding.ts';
+import type { openOrganizer } from './organizer.ts';
+import type { openPractice } from './practice.ts';
+import { actOnArtifact } from './presentation-store.ts';
 import { recallDisplayToken, type RecallHttp } from './recall-http.ts';
 import { RecallRequestError } from './recall.ts';
-import type { CarePause } from './care-pause.ts';
-import { offlineCrisisSupportCard } from '../../executors/teaching/crisis-support.ts';
-import type { PythonDeriverHost } from '../../executors/python-deriver/host.ts';
-import { ridingReview } from '../../modules/activity/workbook-views.ts';
-import { serveSessionEvents } from './stream.ts';
-import { freezeProviderAccount, saveLearnerSettings, publicSettings, loadSettings } from './settings.ts';
-import { actOnArtifact } from './presentation-store.ts';
 import type { openKnowledgeMaintenance } from './research-maintenance.ts';
-import { compilePattern, createStudioRouteKit, readJsonBody, runAbortable, sendJson, type RoutePack } from './endpoint-kit.ts';
-export { ulidPattern };
-export { compilePattern };
+import type { openResearch } from './research.ts';
+import type { openRetentionComparison } from './retention-comparison.ts';
+import type { openRetention } from './retention.ts';
+import type { openPracticeAdmission } from './sealed-practice.ts';
+import { cases, caseId, clientRequest, getSession, recentConversations, RequestError, type openStudio } from './sessions.ts';
+import { freezeProviderAccount, loadSettings, publicSettings, saveLearnerSettings } from './settings.ts';
+import { serveSessionEvents } from './stream.ts';
+import { openTakeaway } from './takeaway.ts';
+import { TextbookConflictError, type openTextbook } from './textbook.ts';
+import { openTransparency } from './transparency.ts';
+import { readWorkbookDisplayAccess } from './workbook-display-access.ts';
+import type { openWorkbook } from './workbook.ts';
+import type { openWorkspaceAccess } from './workspace-access.ts';
+import type { openRelationReview } from './workspace-relation.ts';
+
+export { compilePattern, readJsonBody, sendJson, ulidPattern };
+
 function knownMountIds(query: URLSearchParams) {
   const ids = query.getAll('knownMountIds');
   if (ids.length > 64 || ids.some(id => !ulidExact.test(id))) throw new RequestError(400, '作品已见标识无效或过多。');
   return new Set(ids);
 }
-export { readJsonBody, sendJson };
+
 const root = fileURLToPath(new URL('../../surfaces/web/dist/', import.meta.url));
-const types: Record<string, string> = {
-  '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html; charset=utf-8',
-  '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf',
-  '.png': 'image/png', '.webp': 'image/webp', '.ico': 'image/x-icon',
-};
 const pages = new Set([
   '/', '/today', '/onboarding', '/papers', '/papers/new', '/papers/issued', '/plan', '/notes', '/review', '/intake', '/materials',
   '/materials/workspace', '/textbooks', '/textbooks/page', '/materials/riding', '/practice/riding', '/companion', '/me', '/classroom',
@@ -63,6 +57,7 @@ const pages = new Set([
 ]);
 const appPageRegex = new RegExp(`^/(?:(?:classroom|papers)/${ulidPattern}(?:/print)?|materials/(?:saved|records)/${ulidPattern})$`);
 const readingPathRegex = new RegExp(`^/api/materials/(${ulidPattern})/reading$`);
+
 type StudioDeps = {
   notion: ReturnType<typeof openStudioNotion>; textbook: ReturnType<typeof openTextbook>;
   relationReview: ReturnType<typeof openRelationReview>; workbook: ReturnType<typeof openWorkbook>;
@@ -74,10 +69,10 @@ type StudioDeps = {
   retentionComparison: ReturnType<typeof openRetentionComparison>; iqdb: ReturnType<typeof openIqdb>;
   transparency?: ReturnType<typeof openTransparency>; carePause: CarePause;
   onboarding?: ReturnType<typeof openOnboarding>; maintenance?: ReturnType<typeof openKnowledgeMaintenance>;
-  pythonHost?: PythonDeriverHost;
-  /** Optional declarative route packs mounted after the built-in routes (see endpoint-kit.ts). */
+  pythonHost?: PythonDeriverHost; declarationSurface?: DeclarationSurface;
   routePacks?: readonly RoutePack[];
 };
+
 export function serve(
   db: Db, studio: Awaited<ReturnType<typeof openStudio>>, library: ReturnType<typeof openLibrary>,
   practice: ReturnType<typeof openPractice>, student: StudioDeps, port: number,
@@ -89,6 +84,7 @@ export function serve(
   const tb = (id: string) => ({ learner: studioLearner, id });
   const { notion, textbook, relationReview, workbook, takeaways, organizer, memory, memoryManagement,
     capturePapers, workspace, research, recall, retention, retentionComparison, iqdb, carePause } = student;
+  if (student.declarationSurface) get('/api/kernel/surface', () => student.declarationSurface!.catalog());
   get('/api/iqdb/questions', () => iqdb.questions());
   raw('POST', '/api/iqdb/author', async (req, res) => {
     const input = await readJsonBody(req); await runAbortable(res, s => iqdb.author(input, s), 201);
@@ -156,16 +152,13 @@ export function serve(
   get('/api/textbooks/:ulid/proposals/:ulid', ([id, proposalId]) => textbook.proposal(tb(id!), proposalId!));
   post('/api/textbooks/:ulid/proposals/:ulid', ({ blockIds }, [id, proposalId]) => textbook.proposal(tb(id!), proposalId!, { blockIds }));
   postOne('/api/textbooks/:ulid/undo', (id, { undo_token }) => textbook.undo(tb(id), undo_token));
-  get('/api/textbooks/:ulid/minefield', ([id], url) => {
+  const parseRev = (url: URL) => {
     const rev = url.searchParams.has('rev') ? Number(url.searchParams.get('rev')) : undefined;
     if (rev !== undefined && (!Number.isInteger(rev) || rev < 1 || rev > 2147483647)) throw new RequestError(400, '教材版本无效。');
-    return textbook.minefield({ ...tb(id!), rev });
-  });
-  get('/api/textbooks/:ulid', ([id], url) => {
-    const rev = url.searchParams.has('rev') ? Number(url.searchParams.get('rev')) : undefined;
-    if (rev !== undefined && (!Number.isInteger(rev) || rev < 1 || rev > 2147483647)) throw new RequestError(400, '教材版本无效。');
-    return textbook.get({ ...tb(id!), rev });
-  });
+    return rev;
+  };
+  get('/api/textbooks/:ulid/minefield', ([id], url) => textbook.minefield({ ...tb(id!), rev: parseRev(url) }));
+  get('/api/textbooks/:ulid', ([id], url) => textbook.get({ ...tb(id!), rev: parseRev(url) }));
   postOne('/api/textbooks/:ulid', (id, { requestId, clientEditSeq, expectedRev, edits }) =>
     textbook.revise({ ...tb(id), requestId, expectedRev, clientEditSeq, edits }));
   get('/api/capture/papers', () => capturePapers.list());
@@ -275,60 +268,25 @@ export function serve(
   get('/api/sessions/:ulid', ([id], url) => getSession(db, id!, recall.project, knownMountIds(url.searchParams)));
   postOne('/api/sessions/:ulid/answers', (id, i) => studio.answer(id, i.parentId, i.answer, ...turnTail(i)), 202);
   for (const pack of student.routePacks ?? []) pack(kit);
-  const extraHosts = new Set((process.env.MANGEKYO_ALLOWED_HOSTS ?? '').split(',').map(h => h.trim().toLowerCase()).filter(Boolean));
-  const hosts = new Set([...['localhost', '127.0.0.1', '[::1]'].map(host => host + ':' + port), ...extraHosts]);
-  const server = createServer(async (req, res) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff').setHeader('Referrer-Policy', 'no-referrer').setHeader('Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
-      "font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
-    try {
-      const host = req.headers.host?.toLowerCase(), origin = req.headers.origin?.toLowerCase();
-      if (!host || !hosts.has(host)) {
-        console.warn('[studio-http] 403 host', { method: req.method, url: req.url, host });
-        throw new RequestError(403, '此入口仅供本机页面使用。');
-      }
-      const url = new URL(req.url ?? '/', 'http://' + host), path = url.pathname, method = req.method;
-      const isPageGet = method === 'GET' && ((path !== '/api' && !path.startsWith('/api/')) || path === '/api/notion/oauth/callback');
-      const allowedOrigin = !origin || origin === 'http://' + host ||
-        (isPageGet && origin === 'null') ||
-        (extraHosts.has(host) && origin === 'https://' + host);
-      if (!allowedOrigin) {
-        console.warn('[studio-http] 403 origin', { method, path, host, origin });
-        throw new RequestError(403, '此入口仅供本机页面使用。');
-      }
-      const secMode = req.headers['sec-fetch-mode'], secDest = req.headers['sec-fetch-dest'];
-      const crossSiteNav = isPageGet && (secMode === 'navigate' || (!secMode && !secDest));
-      if (req.headers['sec-fetch-site'] === 'cross-site' && !crossSiteNav) {
-        console.warn('[studio-http] 403 cross-site', { method, path, secMode, secDest });
-        throw new RequestError(403, '此入口仅供本机页面使用。');
-      }
+
+  return createLocalSpaHttpServer({
+    port,
+    allowedHostsEnv: process.env.MANGEKYO_ALLOWED_HOSTS,
+    webDistRoot: root,
+    spaPages: pages,
+    spaPageRegex: appPageRegex,
+    oauthCallbackPath: '/api/notion/oauth/callback',
+    routes,
+    makeError: (s, m, c) => new RequestError(s, m, c),
+    customErrorResponse: error => error instanceof TextbookConflictError ? { status: 409, body: error.toJSON() } : undefined,
+    isExpectedRequestError: error =>
+      error instanceof RequestError ? { status: error.status, message: error.message, ...(error.responseCode && { responseCode: error.responseCode }) }
+      : error instanceof RecallRequestError ? { status: error.status, message: error.message }
+      : undefined,
+    async beforeRoutes(req, res, path, method) {
       const reading = method === 'GET' ? readingPathRegex.exec(path) : null;
-      if (reading?.[1]) return sendJson(res, 200, await library.reading(reading[1]));
-      if (await handleIntakeRequest(student.intake, req, res, path, method, student.capturePapers, student.workbook)) return;
-      for (const entry of routes) if (entry.method === method) {
-        const params = entry.match(path);
-        if (params) return await entry.action(req, res, params, url);
-      }
-      if (method !== 'GET' || path.startsWith('/api/')) throw new RequestError(404, '这个入口不存在。');
-      const file = resolve(root, '.' + decodeURIComponent(pages.has(path) || appPageRegex.test(path) ? '/index.html' : path));
-      if (!file.startsWith(resolve(root) + sep) || !types[extname(file)]) throw new RequestError(404, '找不到页面。');
-      const bytes = await readFile(file).catch(() => { throw new RequestError(404, '找不到页面，请先构建界面。'); });
-      res.writeHead(200, { 'Content-Type': types[extname(file)]! }).end(bytes);
-    } catch (error) {
-      if (error instanceof TextbookConflictError) return sendJson(res, 409, error.toJSON());
-      if (error instanceof LifecycleError) return sendJson(res, error.status, { error: error.message, code: error.code });
-      const expected = error instanceof RequestError || error instanceof RecallRequestError;
-      if (!expected) console.error('studio request failed', error instanceof Error ? error.name : 'error');
-      sendJson(res, expected ? error.status : 500, {
-        error: expected ? error.message : '服务未能完成请求。',
-        ...(error instanceof RequestError && error.responseCode ? { code: error.responseCode } : {}),
-        ...(error instanceof RequestError && error.responseCode === 'model_unavailable' ? { next: 'settings' } : {}),
-      });
-    }
+      if (reading?.[1]) { sendJson(res, 200, await library.reading(reading[1])); return true; }
+      return handleIntakeRequest(student.intake, req, res, path, method, student.capturePapers, student.workbook);
+    },
   });
-  // Long synchronous model turns can exceed the Node 5s default keep-alive window;
-  // keep reused connections open across them with headersTimeout strictly higher.
-  server.keepAliveTimeout = 65_000;
-  server.headersTimeout = 66_000;
-  return server;
 }
