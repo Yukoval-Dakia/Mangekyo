@@ -159,7 +159,8 @@ export type AuthoredQuestionMode = 'concept_gap' | 'mistake_variant';
 export type AuthoredQuestionDraftInput = {
   readonly title?: string; readonly prompt: string; readonly answer: string; readonly explanation?: string;
   readonly parts?: readonly { readonly label: string; readonly prompt: string; readonly answer: string;
-    readonly rubric?: string | readonly string[]; readonly explanation?: string; readonly conceptIds?: readonly string[] }[];
+    readonly rubric?: string | readonly string[]; readonly explanation?: string; readonly conceptIds?: readonly string[];
+    readonly variant?: NonNullable<AuthoredQuestionDraftInput['variant']> }[];
   readonly rubric?: string | readonly string[]; readonly hints?: readonly string[]; readonly difficulty?: string;
   readonly conceptIds?: readonly string[]; readonly sourceIds?: readonly string[]; readonly sourceQuestionId?: string;
   readonly errorStage?: string; readonly mistakeReason?: string; readonly variantRationale?: string;
@@ -348,7 +349,8 @@ export async function buildAuthoredQuestionCommands(input: {
     if (!input.learner || draft.format === 'interactive' || draft.interaction || draft.response_schema || draft.assessment_contract)
       invalid('parts', '组合题需要内核学习者作用域和文字题契约。');
     const labels = new Set<string>();
-    const children = await Promise.all(array(draft.parts, 'parts', 6, 1).map(async (value, partIndex) => {
+    array(draft.parts, 'parts', 6, 1);
+    const children = await Promise.all(draft.parts.map(async (value, partIndex) => {
       const part = record(value);
       const label = authoredText(part.label, 'parts.label', 40);
       if (labels.has(label)) invalid('parts', '小题题号不能重复。');
@@ -361,6 +363,7 @@ export async function buildAuthoredQuestionCommands(input: {
         title: safeSlice(`${draft.title?.trim() || safeSlice(prompt, 70)} ${label}`, 240),
         prompt: childPrompt, answer: authoredText(part.answer, 'parts.answer', 4000),
         ...compact({ sourceIds: draft.sourceIds, difficulty: draft.difficulty, verification: draft.verification,
+          variant: value.variant === undefined ? draft.variant : value.variant,
           explanation: part.explanation === undefined ? undefined : authoredText(part.explanation, 'parts.explanation', 4000),
           rubric: part.rubric === undefined ? undefined : rubricText(part.rubric, 'parts.rubric') }),
       };

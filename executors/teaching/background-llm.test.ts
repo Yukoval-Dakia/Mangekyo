@@ -174,7 +174,9 @@ it('verifies an authored suite against both ordered blind answers', async () => 
   const provider = { baseUrl: 'http://127.0.0.1:3425/v1', model: 'proxy/m1' };
   const draft = { title: '组合题', prompt: '设 x=2', answer: '2 和 4', explanation: '分别代入',
     hints: ['观察条件', '代入', '分别计算'], parts: [
-      { label: '(1)', prompt: '求 x', answer: '2' }, { label: '(2)', prompt: '求 x²', answer: '4' },
+      { label: '(1)', prompt: '求 x', answer: '2' },
+      { label: '(2)', prompt: '求 x²', answer: '4',
+        variant: { relation: 'numbers_only', preserved: ['平方模型'], changed: ['代入数字'], spoilsNext: 'latter' } },
     ] };
   const checks: string[] = [];
   const parentCheck = '2 + 2 == 4', partCheck = '2 ** 2 == 4';

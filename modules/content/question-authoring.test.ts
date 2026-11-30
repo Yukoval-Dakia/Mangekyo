@@ -40,3 +40,25 @@ it.each([{ parentConceptIds: undefined }, { parentConceptIds: [] }])(
       .map(command => parseEdgeWrite(command.input).edge).filter(edge => edge.kind === 'targets_concept');
     expect(targets).toMatchObject([{ from: { sourceUse: { id: questions[0]!.id } }, to: { sourceUse: { id: concept } } }]);
   });
+
+it('preserves the suite variant on inherited edges and honors a part override', async () => {
+  const learner = learnerId('01KFS4AAA00000000000000001');
+  const sourceQuestionId = factId('01KFS4AAA00000000000000002');
+  const variant = { familyId: 'square-suite', relation: 'numbers_only', preserved: ['平方模型'],
+    changed: ['代入数字'], spoilsNext: 'none' } as const;
+  const override = { ...variant, spoilsNext: 'former' } as const;
+  const draft = { prompt: '已知 x=3', answer: '3、9、27', variant, parts: [
+    { label: '(1)', prompt: '求 x', answer: '3' },
+    { label: '(2)', prompt: '求 x²', answer: '9' },
+    { label: '(3)', prompt: '求 x³', answer: '27', variant: override },
+  ] };
+  const { commands, questions } = await buildAuthoredQuestionCommands({
+    requestId: 'suite-variant', mode: 'mistake_variant', learner, sourceQuestionId, drafts: [draft],
+    witnesses: [{ id: sourceQuestionId, rev: 1, epoch: '0', type: 'content.asset', kind: 'question' }],
+  });
+  const edges = commands.filter(command => command.type === 'content.createKnowledgeEdge')
+    .map(command => parseEdgeWrite(command.input).edge).filter(edge => edge.kind === 'variant_of');
+  expect(edges).toMatchObject([variant, variant, override].map((metadata, index) => ({
+    from: { sourceUse: { id: questions[index]!.id } }, to: { sourceUse: { id: sourceQuestionId } }, variant: metadata,
+  })));
+});
