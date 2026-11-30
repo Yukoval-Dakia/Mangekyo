@@ -15,6 +15,8 @@ import {
   intakeFilename,
   intakeMultiPageBodyLimit,
   intakeOriginal,
+  intakePreset,
+  intakeRetention,
   IntakeResearchConflict,
   intakeResearchPermission,
   IntakeVisionRetryConflict,
@@ -35,7 +37,14 @@ import { paperReturnSelection } from './paper.ts';
 import { clientRequest, RequestError } from './request.ts';
 import { captureSourceCommand, captureSourceType, sourceEnvelope } from './source.ts';
 
-export type IntakeCaptureInput = {
+type IntakePrivacyInput = { readonly purposePreset?: unknown; readonly expiresAt?: unknown; readonly signal?: AbortSignal | undefined };
+
+export function parseIntakePrivacy(input: IntakePrivacyInput, now = Date.now()) {
+  try { return intakeRetention(intakePreset(input.purposePreset), input.expiresAt, now); }
+  catch (error) { throw new RequestError(400, error instanceof Error ? error.message : '交入用途无效。'); }
+}
+
+export type IntakeCaptureInput = IntakePrivacyInput & {
   readonly requestId: unknown;
   readonly title?: unknown;
   readonly filename?: unknown;
@@ -51,7 +60,7 @@ export type IntakePageFileInput<Bytes extends Uint8Array = Uint8Array> = {
   readonly bytes: Bytes;
 };
 
-export type IntakeMultiPageCaptureInput<Bytes extends Uint8Array = Uint8Array> = {
+export type IntakeMultiPageCaptureInput<Bytes extends Uint8Array = Uint8Array> = IntakePrivacyInput & {
   readonly requestId: unknown;
   readonly title?: unknown;
   readonly extraction?: unknown;
@@ -156,8 +165,11 @@ export function parseMultipartIntakeForm(
     requestId: intakeFormText(form, 'requestId'),
     title: intakeFormText(form, 'title'),
     extraction: intakeFormText(form, 'extraction'),
+    purposePreset: intakeFormText(form, 'purposePreset'), expiresAt: intakeFormText(form, 'expiresAt'),
   };
   if (intent === 'paper-return' && hasPapers) {
+    if (baseFields.purposePreset !== undefined || baseFields.expiresAt !== undefined)
+      throw new RequestError(400, '纸卷拍回使用独立的授权入口。');
     if (files.length !== 1) throw new RequestError(400, '纸卷拍回单次仅支持上传一个文件。');
     const file = files[0]!;
     return {
@@ -223,6 +235,7 @@ export function buildHeaderIntakeInput(
       filename: typeof headers['x-filename'] === 'string' ? decodeLatin1Utf8(headers['x-filename']) : undefined,
       declaredType: contentType,
       extraction: headers['x-intake-extraction'],
+      purposePreset: headers['x-intake-purpose-preset'], expiresAt: headers['x-intake-expires-at'],
     },
   };
 }
@@ -237,6 +250,7 @@ export function prepareIntakeCapture<Detected extends DetectedDocument>(
     readonly sha256: (bytes: Uint8Array) => string;
   },
 ) {
+  const privacy = parseIntakePrivacy(input);
   const requestId = clientRequest(input.requestId);
   if (!deps.isBuffer(input.bytes) || input.bytes.length === 0) throw new RequestError(400, '请选择要交入的文件。');
   if (input.bytes.length > intakeFileLimit) throw new RequestError(413, '文件超过 25 MB。');
@@ -257,7 +271,7 @@ export function prepareIntakeCapture<Detected extends DetectedDocument>(
   } catch (error) {
     throw new RequestError(400, error instanceof Error ? error.message : '交入材料无效。');
   }
-  return { requestId, materialId, deletionWatermark, detected, title, original };
+  return { requestId, materialId, deletionWatermark, detected, title, original, ...privacy };
 }
 
 type PhotoPageDeps<Detected extends DetectedDocument> = {
@@ -308,10 +322,11 @@ export function prepareIntakeMultiPageCapture<Detected extends DetectedDocument,
     readonly parseWatermark: (input: { deletionWatermark?: unknown }) => string;
   },
 ) {
+  const privacy = parseIntakePrivacy(input);
   const requestId = clientRequest(input.requestId);
   if (!Array.isArray(input.pages) || input.pages.length === 0) throw new RequestError(400, '请选择要交入的文件。');
   if (input.pages.length > maxIntakePhotoPages) throw new RequestError(400, `单次最多合并 ${maxIntakePhotoPages} 页试卷照片。`);
-  if (input.pages.length > 1 && input.extraction !== undefined && input.extraction !== 'vision_llm') {
+  if (privacy.purposePreset === 'learning' && input.pages.length > 1 && input.extraction !== undefined && input.extraction !== 'vision_llm') {
     throw new RequestError(400, '多页合并拍卷仅支持视觉模型识别。');
   }
   const materialId = deps.materialIdFor(requestId);
@@ -323,7 +338,7 @@ export function prepareIntakeMultiPageCapture<Detected extends DetectedDocument,
     unsupported: '多页合并拍卷仅支持照片（PNG/JPEG/HEIC/HEIF/AVIF/TIFF/WebP）。',
     invalid: '交入材料无效。',
     fallbackName: i => `试卷第${i}页`,
-    requireVision: input.pages.length > 1,
+    requireVision: privacy.purposePreset === 'learning' && input.pages.length > 1,
   }).map(item => ({ ...item, original: { ...item.original, page: item.page } as IntakePageOriginal }));
   const firstOriginal = pages[0]!.original;
   const baseName = firstOriginal.name.replace(/\.[^.]+$/, '') || '多页试卷';
@@ -335,7 +350,7 @@ export function prepareIntakeMultiPageCapture<Detected extends DetectedDocument,
   }
   const { page: _firstPage, ...coverOriginal } = firstOriginal;
   return {
-    requestId, materialId, deletionWatermark, title,
+    requestId, materialId, deletionWatermark, title, ...privacy,
     original: coverOriginal as IntakeOriginal,
     originals: pages.map(item => item.original),
     pages,
@@ -697,6 +712,7 @@ export type IntakeHttpAdapter<Bytes extends Uint8Array> = {
   readonly mineruEnabled: () => boolean;
   readonly visionOcrEnabled?: () => boolean;
   readonly hasPapers: boolean;
+  readonly signal?: AbortSignal | undefined;
   readonly lifecycleState: () => Promise<{ readonly watermark: string }>;
   readonly erase: (id: string, input: Record<string, unknown>) => Promise<unknown>;
   readonly metadata: (id: string) => Promise<unknown>;
@@ -778,6 +794,7 @@ export async function dispatchIntakeHttp<Bytes extends Uint8Array>(
   };
   if (route.kind === 'intake') {
     try {
+      const signal = adapter.signal;
       let result: unknown;
       let watermark: string;
       if (mediaType === 'multipart/form-data') {
@@ -787,24 +804,25 @@ export async function dispatchIntakeHttp<Bytes extends Uint8Array>(
         watermark = parsed.watermark;
         if (parsed.kind === 'capture-pages') {
           if (!adapter.capturePages) throw new RequestError(400, '当前宿主尚未启用多页合并拍卷。');
-          result = await adapter.capturePages({ ...parsed.fields, pages: await readPages(parsed.files) });
+          result = await adapter.capturePages({ ...parsed.fields, signal, pages: await readPages(parsed.files) });
         } else {
           const upload = { ...parsed.fields, bytes: adapter.fromArrayBuffer(await parsed.file.arrayBuffer()) };
           result = parsed.kind === 'paper-return'
             ? await adapter.paperReturn({ ...upload, ...parsed.paperFields })
-            : await adapter.capture(upload);
+            : await adapter.capture({ ...upload, signal });
         }
       } else {
         const requestId = requireHeaderRequestId(adapter.headers);
         const bytes = await adapter.readBody(intakeFileLimit);
         const parsed = buildHeaderIntakeInput(adapter.headers, requestId, mediaType, adapter.parseWatermark);
         watermark = parsed.watermark;
-        result = await adapter.capture({ ...parsed.fields, bytes });
+        result = await adapter.capture({ ...parsed.fields, signal, bytes });
       }
       const asyncReceipt = typeof result === 'object' && result !== null &&
         (result as { requestedExtraction?: unknown }).requestedExtraction === 'vision_llm' &&
         (result as { extraction?: { status?: unknown } }).extraction?.status === 'pending';
-      return { kind: 'json', status: asyncReceipt ? 202 : 201, headers: { 'X-Deletion-Watermark': watermark }, body: result };
+      return { kind: 'json', status: asyncReceipt ? 202 : 201,
+        headers: { 'X-Deletion-Watermark': watermark, 'Cache-Control': 'private, no-store' }, body: result };
     } catch (error) {
       return fail(error, '交入未能完成。', { includeCode: true });
     }

@@ -51,13 +51,13 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     }
   }));
   async function capture(requestId: string) {
-    const form = new FormData(); form.set('requestId', requestId); form.set('deletionWatermark', '0');
+    const form = new FormData(); form.set('requestId', requestId); form.set('deletionWatermark', '0'); form.set('purposePreset', 'learning');
     form.set('file', new Blob([png], { type: 'image/png' }), 'paper.png');
     const started = Date.now(), response = await fetch(origin + '/api/intake', { method: 'POST', body: form });
     return { response, elapsed: Date.now() - started, receipt: await response.json() as IntakeMetadata };
   }
   async function capturePages(requestId: string, pages: readonly Buffer[]) {
-    const form = new FormData(); form.set('requestId', requestId); form.set('deletionWatermark', '0');
+    const form = new FormData(); form.set('requestId', requestId); form.set('deletionWatermark', '0'); form.set('purposePreset', 'learning');
     for (const [index, bytes] of pages.entries()) form.append('files', new Blob([new Uint8Array(bytes)], { type: 'image/png' }), `p${index + 1}.png`);
     const response = await fetch(origin + '/api/intake', { method: 'POST', body: form });
     return { response, receipt: await response.json() as IntakeMetadata };

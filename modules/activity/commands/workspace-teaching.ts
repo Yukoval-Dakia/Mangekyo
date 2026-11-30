@@ -52,6 +52,7 @@ export default defineCommand({
       targets.push(intakeFact);
     }
     return targets.flatMap((fact): FactWrite[] => {
+      if (input.enabled && fact.purpose.includes('turn-only')) throw new Error('仅本轮使用的内容不能开放后续用途。');
       if (fact.purpose.includes('all')) throw new Error('这条记录允许全部用途，请先明确其他用途。');
       if (fact.purpose.includes(use) === input.enabled) return [];
       const purpose = input.enabled

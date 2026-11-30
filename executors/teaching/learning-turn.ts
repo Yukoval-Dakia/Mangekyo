@@ -1,8 +1,9 @@
+import { executeToolBatch } from './agent-loop.ts';
 import {createHash} from 'node:crypto';
 import {pythonCodeError, runCalculation, type CalculationInput} from './agent-tools.ts';
 import type {TeachingDependencies} from './index.ts';
 import {
-  formatLearningResult, hostedReads, hostedWrites, onDemandTools, saveBeliefDefinition, settledToolBatch, toolFailure,
+  formatLearningResult, hostedReads, hostedWrites, onDemandTools, saveBeliefDefinition, toolFailure,
   type HostedTool, type LearningError, type LearningTools, type ResultHandle, type ToolArgs,
 } from './learning-tools.ts';
 import type {FunctionCall} from './provider-stream.ts';
@@ -222,41 +223,16 @@ export function createLearningTurn(host: LearningTools, results: ReturnType<type
 export async function runLearningBatch<T>(host: LearningTools, calls: readonly FunctionCall[],
   available: ReadonlySet<string>, execute: (call: FunctionCall, index: number, priorRead?: Promise<unknown>) => Promise<T>,
   append: (call: FunctionCall, result: T) => void) {
-  const writeKeys = calls.map(call => {
-    const name = call.function.name;
-    const args = learningArguments(call.function.arguments);
-    return args && available.has(name) && writeNames.has(name)
-      ? host.writeKeys(name as Parameters<LearningTools['writeKeys']>[0], args) : [];
+  await executeToolBatch(calls, {
+    readLimit: 4, execute, append,
+    access(call) {
+      const name = call.function.name;
+      if (readNames.has(name)) return 'read';
+      const args = learningArguments(call.function.arguments);
+      return args && available.has(name) && writeNames.has(name)
+        ? host.writeKeys(name as Parameters<LearningTools['writeKeys']>[0], args) : 'serial';
+    },
   });
-  for (let start = 0; start < calls.length;) {
-    let end = start + 1;
-    const reading = readNames.has(calls[start]!.function.name);
-    if (reading) {
-      while (end < Math.min(start + 4, calls.length) && readNames.has(calls[end]!.function.name)) end++;
-    } else if (writeKeys[start]!.length) {
-      while (end < calls.length && writeKeys[end]!.length) end++;
-    }
-    let priorRead: Promise<unknown> = Promise.resolve();
-    const tails = new Map<string, Promise<unknown>>();
-    const outcomes = await settledToolBatch(calls.slice(start, end).map((call, offset) => () => {
-      const index = start + offset;
-      if (reading) {
-        const previous = priorRead;
-        const run = execute(call, index, previous);
-        priorRead = Promise.all([previous, run]);
-        // The current provider round reports the original error after every reader settles.
-        void priorRead.catch(() => {});
-        return run;
-      }
-      const keys = writeKeys[index]!;
-      if (!keys.length) return execute(call, index);
-      const run = Promise.all(keys.map(key => tails.get(key))).then(() => execute(call, index));
-      for (const key of keys) tails.set(key, run);
-      return run;
-    }));
-    for (const [offset, result] of outcomes.entries()) append(calls[start + offset]!, result);
-    start = end;
-  }
 }
 
 export function learningRecovery() {

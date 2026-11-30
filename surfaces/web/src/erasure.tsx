@@ -3,7 +3,9 @@ import { api,ApiError,requestId } from './api';
 import { synchronizeDeletion } from './deletion-watermark';
 
 type Receipt = {id:string; generation:string; blocked:true; original:'removed'|'pending';
-  copies:'unverified'; backups:'unverified'; devices:'unverified'};
+  copies:'unverified'; backups:'unverified'; devices:'unverified';
+  stage?:'blocked'|'online_purged'|'offline_backup_notice';
+  stages?:{accessBlocked:true; onlinePurged:boolean; offlineBackupsUnverified:true}};
 type Intent = {requestId:string; expectedRev:number; receipt?:Receipt};
 const keyPrefix = 'mangekyo:erase-original:';
 const key = (id:string) => keyPrefix+id;
@@ -77,11 +79,19 @@ export function ErasureProgress({id,initial,start,onReset}:{id:string;initial:In
   useEffect(() => {
     if (start && !started.current) {started.current=true;void sendConfirmed();}
   },[start]);
+  const receipt = intent.receipt;
+  const onlinePurged = receipt?.stages?.onlinePurged ?? receipt?.original === 'removed';
   return <section className="goal-panel">
     <h1>原件删除进度</h1>
-    {intent.receipt && <p>已阻断访问 · 删除代次 {intent.receipt.generation} ·
-      {intent.receipt.original === 'removed' ? '本机原件已清除' : '本机原件待清除'}。</p>}
-    <p>其他产物、第三方副本、离线设备与备份的清除状态未核实。</p>
+    <ol aria-label="永久删除三个阶段" aria-live="polite">
+      <li aria-current={receipt && !onlinePurged ? 'step' : undefined}>
+        {receipt ? `在线访问已立即阻断并写入防复活墓碑（代次 #${receipt.generation}）` : '等待确认在线访问阻断'}
+      </li>
+      <li>{onlinePurged ? '在线数据库载荷、效果记录与本机原件已清除' : receipt ? '在线数据库载荷与效果记录已清除，本机原件待重试' : '等待在线清除回执'}</li>
+      <li aria-current={onlinePurged ? 'step' : undefined}>
+        离线备份、其他未同步设备与外部副本无法远端核实。设备重连时同步删除水位，拦截旧请求。
+      </li>
+    </ol>
     {error && <p role="alert">{error}</p>}
     {intent.receipt?.original !== 'removed' && <button className="tonal-button" disabled={busy} onClick={() => void send()}>
       {busy ? '正在核对…' : '以原请求继续核对'}</button>}

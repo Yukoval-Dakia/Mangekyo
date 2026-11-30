@@ -14,6 +14,7 @@ import { visionOcrSupports, type StructuredPaperDrafts } from './vision-paper-oc
 
 export type IntakeMetadata = {
   readonly id: string;
+  readonly purposePreset?: IntakeDocument['purposePreset'];
   readonly title: string;
   readonly text: string;
   readonly characterCount: number;
@@ -51,6 +52,7 @@ export function projectIntakeMetadata(document: IntakeDocument, material: {title
     (visionOcrSupports(document.original.mediaType) ? 1 : null);
   return {
     id: document.materialId,
+    ...(document.purposePreset ? { purposePreset: document.purposePreset } : {}),
     title: material.title,
     text: material.text,
     characterCount: document.extraction.characterCount,
@@ -68,7 +70,7 @@ export function projectIntakeMetadata(document: IntakeDocument, material: {title
     retryableVisionPages: retryableVisionPages(document),
     corrected: document.extraction.status === 'corrected',
     canRetryVision: canRetryVisionExtraction(document),
-    ...(document.extraction.status === 'corrected' && document.extraction.method === 'learner' ? {
+    ...(document.purposePreset === 'learning' || (document.extraction.status === 'corrected' && document.extraction.method === 'learner') ? {
       backgroundResearch: purpose.includes('all') ? 'all' : purpose.includes(intakeResearchPurpose) ? 'allowed' : 'private',
     } : {}),
   };

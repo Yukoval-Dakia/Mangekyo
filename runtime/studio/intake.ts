@@ -127,7 +127,10 @@ export async function handleIntakeRequest(
   }
   if (!intakeOps.parseIntakeRoute(pathname, method)) return false;
   const visionOcr = method === 'GET' && pathname === '/api/intake/options' ? Boolean(await resolveVisionIntakeConfig()) : false;
+  const connection = new AbortController();
+  response.once('close', () => connection.abort());
   const outcome = await intakeOps.dispatchIntakeHttp(pathname, method, {
+    signal: connection.signal,
     headers: request.headers, readBody: limit => readBody(request, limit), fromArrayBuffer: buf => Buffer.from(buf),
     decodeUtf8Bytes: bytes => bytes.toString('utf8'), parseWatermark: submittedWatermark,
     readLifecycleError: (error, includeCode) => error instanceof LifecycleError
@@ -137,6 +140,7 @@ export async function handleIntakeRequest(
     ...intake, paperReturn: input => intake.paperReturn(input, papers!),
   });
   if (!outcome) return false;
+  if (connection.signal.aborted) return true;
   if (outcome.kind === 'bytes') {
     response.writeHead(outcome.status, outcome.headers).end(outcome.bytes);
     return true;

@@ -95,6 +95,8 @@ export default defineCommand({
     if (archived.materialId !== input.materialId) {
       throw new IntakeAppendPagesConflict('材料标识与交入记录不匹配。');
     }
+    if (archived.purposePreset && archived.purposePreset !== 'learning')
+      throw new IntakeAppendPagesConflict('所选用途不允许续拍后进入后台识别。');
     if (!visionOcrSupports(archived.original.mediaType)) {
       throw new IntakeAppendPagesConflict('只有照片试卷支持续拍加页合并。');
     }

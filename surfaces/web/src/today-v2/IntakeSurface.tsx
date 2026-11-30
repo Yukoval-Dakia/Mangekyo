@@ -7,7 +7,7 @@ import {
   type DragEvent,
   type KeyboardEvent,
 } from 'react';
-import { api, ApiError, deletedSubmission, remember, remembered, requestId, submissionId } from '../api';
+import { api, ApiError, remember, remembered, requestId, submissionId } from '../api';
 import {
   bindDeletionWatermark,
   latestKey,
@@ -16,6 +16,7 @@ import {
 } from '../deletion-watermark';
 import { Icon } from '../icons';
 import type { IntakeMetadata } from '../intake';
+import { purposeChoices, purposePresets, readStoredPurpose, rememberPurpose, type IntakePurpose, type TemporaryIntakeReceipt } from '../intake-purpose';
 import { enqueue } from '../offline-queue';
 import { readFileAsDataUrl, safeParseJson } from '../shared/safe-values';
 import { materialPath, type Material, type Workspace } from '../workspace';
@@ -31,7 +32,7 @@ import {
 import './today-v2.css';
 
 export type IntakeStatus = 'organizing' | 'indexed' | 'needs-confirm' | 'saved';
-export type IntakePurpose = 'save-only' | 'learning';
+export type { IntakePurpose } from '../intake-purpose';
 
 export type IntakeFeedEntry = {
   id: string;
@@ -76,7 +77,6 @@ const VISION_OCR_MEDIA_TYPES = new Set([
 ]);
 const LINK_PATTERN = /^https?:\/\/\S+$/i;
 const IMAGE_EXTENSION_PATTERN = /\.(?:png|jpe?g|webp|heic|heif|avif|tiff?)$/i;
-const PURPOSE_STORAGE_KEY = 'today-v2:intake-default-purpose';
 
 function isPhotoFile(file: File): boolean {
   return file.type.startsWith('image/') || IMAGE_EXTENSION_PATTERN.test(file.name);
@@ -88,6 +88,7 @@ type PendingPage = {
 };
 
 function statusFromMetadata(metadata: IntakeMetadata): IntakeStatus {
+  if (metadata.purposePreset === 'save_only' || metadata.purposePreset === 'turn_only') return 'saved';
   const extractionStatus = metadata.extraction?.status;
   if (extractionStatus === 'pending') return 'organizing';
   if (extractionStatus === 'partial' || extractionStatus === 'failed') return 'needs-confirm';
@@ -110,7 +111,7 @@ function entryFromMetadata(
   const thumbnailUrl = isImage
     ? fallback.localPreviewUrl ?? `/api/materials/${encodeURIComponent(metadata.id)}/original`
     : undefined;
-  const purpose: IntakePurpose = metadata.backgroundResearch === 'private' ? 'save-only' : 'learning';
+  const purpose: IntakePurpose = metadata.purposePreset ?? (metadata.backgroundResearch === 'private' ? 'save_only' : 'learning');
   const questionCount = metadata.questionCards?.length ?? metadata.extraction?.drafts?.questions.length ?? 0;
   const pageCount =
     typeof metadata.pageCount === 'number' && metadata.pageCount > 1
@@ -151,7 +152,7 @@ function feedFromWorkspace(materials: readonly Material[]): IntakeFeedEntry[] {
       title: trimmedTitle,
       mediaType: isLink ? 'text/uri-list' : 'text/plain',
       status: 'saved',
-      purpose: 'save-only',
+      purpose: 'save_only',
       href: materialPath(material.id),
       ...(safePreview ? { preview: safePreview } : {}),
     };
@@ -315,11 +316,6 @@ function mergeEntriesById(
   });
 }
 
-function readStoredPurpose(): IntakePurpose {
-  const saved = remembered(PURPOSE_STORAGE_KEY);
-  return saved === 'save-only' ? 'save-only' : 'learning';
-}
-
 export function IntakeSurface({
   onNavigate,
   onMaterialSaved,
@@ -437,29 +433,33 @@ export function IntakeSurface({
   function updatePurpose(next: IntakePurpose) {
     if (next === purpose) return;
     setLocalPurpose(next);
-    remember(PURPOSE_STORAGE_KEY, next);
+    rememberPurpose(next);
     onPurposeChange?.(next);
-    setNotice(
-      next === 'save-only'
-        ? '已切换为「仅保存」：新交入原件仅自己可见，随时可改。'
-        : '已确认默认策略「学习使用」：新交入材料允许抽取与整理，单份随时可改回仅保存。',
-    );
+    setNotice('');
+    setTemporaryText(null);
   }
+
+  const [temporaryText, setTemporaryText] = useState<string | null>(null);
+  const temporaryRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => temporaryRequest.current?.abort(), []);
 
   async function postIntakeForm(
     request: string,
     extraction: 'local' | 'vision_llm',
     attachFiles: (form: FormData) => void,
-  ): Promise<IntakeFeedEntry> {
+  ): Promise<IntakeFeedEntry | null> {
+    const controller = purpose === 'ephemeral_24h' ? new AbortController() : undefined;
+    temporaryRequest.current = controller ?? null;
     const watermark = bindDeletionWatermark(request);
     await synchronizeDeletion();
     const form = new FormData();
     form.set('extraction', extraction);
+    form.set('purposePreset', purpose);
     form.set('requestId', request);
     form.set('deletionWatermark', watermark);
     form.set('title', '');
     attachFiles(form);
-    const response = await fetch('/api/intake', { method: 'POST', body: form });
+    const response = await fetch('/api/intake', { method: 'POST', body: form, ...(controller ? {signal: controller.signal} : {}) });
     verifyGenerationReceipt(response, watermark);
     if (!response.ok) {
       const failure = await response.json().catch(() => null);
@@ -472,18 +472,14 @@ export function IntakeSurface({
         typeof failure?.code === 'string' ? failure.code : undefined,
       );
     }
-    let metadata = (await response.json()) as IntakeMetadata;
-    if (!metadata?.id) throw new Error('交入回执不完整。');
-    if (purpose === 'learning' && metadata.backgroundResearch === 'private') {
-      try {
-        metadata = await api<IntakeMetadata>(
-          `/materials/${encodeURIComponent(metadata.id)}/research-permission`,
-          { method: 'PUT', body: { expectedRev: metadata.revision, enabled: true } },
-        );
-      } catch {
-        // Keep the actual backend state ('private') honestly if permission update did not settle.
-      }
+    const metadata = await response.json() as IntakeMetadata | TemporaryIntakeReceipt;
+    if (metadata.purposePreset === 'ephemeral_24h') {
+      if (!metadata.shredded) throw new Error('临时销毁尚未确认。');
+      setTemporaryText(metadata.text);
+      setNotice('临时原件已销毁。');
+      return null;
     }
+    if (!metadata.id) throw new Error('交入回执不完整。');
     const nextEntry = entryFromMetadata(metadata, { savedAt: '刚刚' });
     setMaterials((current) => [
       nextEntry,
@@ -506,25 +502,28 @@ export function IntakeSurface({
     setBusy(true);
     setError('');
     setNotice('');
+    setTemporaryText(null);
     const request = submissionId();
     try {
       if (!navigator.onLine) {
+        if (purpose !== 'save_only') throw new Error('当前用途需要联网，请连接后重新交入。');
         await enqueue({ kind: 'file', id: request, title: '', file });
         setNotice(`「${file.name}」已离线排队，连网后按当前设置自动交入。`);
         return;
       }
       const extraction = purpose === 'learning' && VISION_OCR_MEDIA_TYPES.has(file.type) ? 'vision_llm' : 'local';
       const nextEntry = await postIntakeForm(request, extraction, (form) => form.set('file', file));
+      if (!nextEntry) return;
       const policySuffix =
         nextEntry.status === 'organizing'
           ? '正在后台整理中。'
           : nextEntry.status === 'saved'
-            ? '已按仅保存收进私人目录。'
+            ? '已按所选用途收进私人目录。'
             : '已收进材料库。';
       setNotice(`「${nextEntry.title}」已交入，${policySuffix}`);
     } catch (failure) {
       setError(
-        failure instanceof ApiError && failure.message
+        failure instanceof Error && failure.message
           ? failure.message
           : '交入结果尚未确认，请核对下方历史或重试。',
       );
@@ -543,51 +542,27 @@ export function IntakeSurface({
     setBusy(true);
     setError('');
     setNotice('');
+    setTemporaryText(null);
     const isLink = LINK_PATTERN.test(trimmed);
     const title = isLink ? trimmed.slice(0, 240) : trimmed.slice(0, 60);
     const request = submissionId();
     try {
+      const original = new File([trimmed], '交入文本.txt', {type: 'text/plain'});
       if (!navigator.onLine) {
-        await enqueue({ kind: 'material', id: request, title, text: trimmed });
+        if (purpose !== 'save_only') throw new Error('当前用途需要联网，请连接后重新交入。');
+        await enqueue({ kind: 'file', id: request, title, file: original });
         setText('');
-        setNotice('已离线排队，连网后自动保存。');
+        setNotice('已离线排队，连网后按仅保存交入。');
         return;
       }
-      const result = await api<{ id?: string }>('/materials', {
-        method: 'POST',
-        body: { requestId: request, title, text: trimmed },
+      const entry = await postIntakeForm(request, 'local', form => {
+        form.set('title', title);
+        form.set('file', original);
       });
       setText('');
-      const createdId = result?.id;
-      if (createdId) markPlainMaterialId(createdId);
-      const entryId = createdId ?? request;
-      const nextEntry: IntakeFeedEntry = {
-        id: entryId,
-        title,
-        mediaType: isLink ? 'text/uri-list' : 'text/plain',
-        status: 'saved',
-        purpose: 'save-only',
-        savedAt: '刚刚',
-        ...(trimmed !== title ? { preview: trimmed } : {}),
-        ...(createdId ? { href: materialPath(createdId) } : {}),
-      };
-      setMaterials((current) => [nextEntry, ...(current ?? [])].slice(0, maxHistory));
-      onMaterialSaved?.();
-      setNotice(
-        isLink
-          ? '公开链接已按「仅保存」记下，不会抓取外部预览。'
-          : '已按「仅保存」记下这句话，随时可以在材料详情调整用途。',
-      );
+      if (entry) setNotice(`「${entry.title}」已按所选用途交入。`);
     } catch (failure) {
-      if (deletedSubmission(failure)) {
-        setError('删除状态已变化，请再提交一次。');
-      } else {
-        setError(
-          failure instanceof ApiError && failure.message
-            ? failure.message
-            : '没有记下，文字还在，请再试一次。',
-        );
-      }
+      setError(failure instanceof Error && failure.message ? failure.message : '没有记下，文字还在，请再试一次。');
     } finally {
       setBusy(false);
     }
@@ -697,6 +672,7 @@ export function IntakeSurface({
     setBusy(true);
     setError('');
     setNotice('');
+    setTemporaryText(null);
     const request = submissionId();
     try {
       if (!navigator.onLine) {
@@ -705,12 +681,13 @@ export function IntakeSurface({
       }
       const nextEntry = await postIntakeForm(
         request,
-        files.length > 1 || purpose === 'learning' ? 'vision_llm' : 'local',
+        purpose === 'learning' ? 'vision_llm' : 'local',
         (form) => {
           for (const file of files) form.append('files', file);
         },
       );
       setPendingPages([]);
+      if (!nextEntry) return;
       setNotice(
         nextEntry.status === 'organizing'
           ? `「${nextEntry.title}」共 ${files.length} 页已交入，正在后台逐页识别。`
@@ -718,7 +695,7 @@ export function IntakeSurface({
       );
     } catch (failure) {
       setError(
-        failure instanceof ApiError && failure.message
+        failure instanceof Error && failure.message
           ? failure.message
           : '交入结果尚未确认，请核对下方历史或重试。',
       );
@@ -922,38 +899,21 @@ export function IntakeSurface({
           <div className="tv2-privacy-copy">
             <span className="tv2-privacy-title">
               <Icon name="lock" />
-              <strong>{purpose === 'save-only' ? '默认：仅保存' : '已确认默认：学习使用'}</strong>
+              <strong>{purposePresets[purpose].label}</strong>
             </span>
-            <span className="tv2-privacy">
-              {purpose === 'save-only'
-                ? pendingPages.length > 1
-                  ? '多页拍照将自动视觉识题便于核对，默认仅保存不开放教学，随时可改。'
-                  : '原件收进私人目录，不进入抽取、题库或后台整理；公开链接不抓取预览，随时可改。'
-                : '新交入文件允许抽取文字并参与整理，单份原件随时可在详情改回仅保存。'}
-            </span>
+            <span className="tv2-privacy">{purposePresets[purpose].privacy}</span>
           </div>
           <div className="tv2-seg tv2-seg--compact" role="group" aria-label="切换默认用途">
-            <button
-              type="button"
-              className="tv2-seg-btn"
-              aria-pressed={purpose === 'save-only'}
-              disabled={busy}
-              onClick={() => updatePurpose('save-only')}
-            >
-              仅保存
-            </button>
-            <button
-              type="button"
-              className="tv2-seg-btn"
-              aria-pressed={purpose === 'learning'}
-              disabled={busy}
-              onClick={() => updatePurpose('learning')}
-            >
-              学习使用
-            </button>
+            {purposeChoices.map(choice => <button key={choice} type="button" className="tv2-seg-btn"
+              aria-pressed={purpose === choice} disabled={busy} onClick={() => updatePurpose(choice)}>
+              {purposePresets[choice].label}
+            </button>)}
           </div>
         </div>
 
+        {busy && purpose === 'ephemeral_24h' && <button type="button" className="tv2-btn" onClick={() => temporaryRequest.current?.abort()}>
+          取消临时交入
+        </button>}
         {error && (
           <p className="tv2-error" role="alert">
             {error}
@@ -964,6 +924,12 @@ export function IntakeSurface({
             {notice}
           </p>
         )}
+        {temporaryText !== null && <details open>
+          <summary>本次临时识别结果</summary>
+          {temporaryText ? <p style={{whiteSpace: 'pre-wrap'}}>{temporaryText}</p> : <p>本机没有识别出文字。</p>}
+          <button type="button" className="tv2-btn" onClick={() => setTemporaryText(null)}>清除屏幕上的结果</button>
+        </details>}
+
       </div>
 
       <section className="tv2-section" aria-label="交入历史">

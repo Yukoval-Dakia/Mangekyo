@@ -16,6 +16,43 @@ export { completeVisionIntakeCommand } from './vision-paper-ocr.ts';
 
 export const intakePurpose = 'storage';
 export const intakeResearchPurpose = 'background-research';
+export const intakePurposePresets = ['save_only', 'learning', 'turn_only', 'ephemeral_24h'] as const;
+export type IntakePurposePreset = typeof intakePurposePresets[number];
+
+export function intakePreset(value: unknown): IntakePurposePreset {
+  if (value === undefined) return 'save_only';
+  if (value === 'save_only' || value === 'learning' || value === 'turn_only' || value === 'ephemeral_24h') return value;
+  throw new Error('交入用途无效。');
+}
+
+export function intakePurposes(preset: IntakePurposePreset): readonly string[] {
+  switch (preset) {
+    case 'save_only': return [intakePurpose];
+    case 'learning': return [intakePurpose, 'teaching', intakeResearchPurpose];
+    case 'turn_only': return [intakePurpose, 'turn-only'];
+    case 'ephemeral_24h': return [];
+  }
+}
+
+export function intakeRetention(purposePreset: IntakePurposePreset, expiresAt: unknown, createdAtMs: number):
+  { purposePreset: IntakeDocument['purposePreset'] & string; expiresAt?: never } |
+  { purposePreset: 'ephemeral_24h'; expiresAt: string } {
+  const maximum = createdAtMs + 24 * 60 * 60 * 1000;
+  if (purposePreset !== 'ephemeral_24h') {
+    if (expiresAt !== undefined) throw new Error('仅临时交入可设置到期时间。');
+    return { purposePreset };
+  }
+  const expiry = expiresAt === undefined ? maximum : typeof expiresAt === 'string' ? Date.parse(expiresAt) : NaN;
+  if (!Number.isFinite(expiry) || expiry <= createdAtMs || expiry > maximum)
+    throw new Error('临时交入的到期时间须在未来 24 小时内。');
+  return { purposePreset, expiresAt: new Date(expiry).toISOString() };
+}
+
+export const retainedWithoutExtraction: IntakeExtraction = {
+  status: 'failed', method: 'learner', text: '', error: '按所选用途仅保留原件，未安排识别。',
+  warnings: [], pages: null, truncated: false, characterCount: 0,
+};
+
 export const materialType = materialFact.type;
 export const captureMaterial = 'activity.captureTextMaterial';
 export const intakeFactType = 'activity.intakeDocument';
@@ -109,6 +146,7 @@ export type IntakeExtraction = {
 };
 
 export type IntakeDocument = {
+  readonly purposePreset?: Exclude<IntakePurposePreset, 'ephemeral_24h'>;
   readonly materialId: FactId;
   readonly title: string;
   readonly original: IntakeOriginal;
@@ -125,7 +163,7 @@ export function intakeDocumentPages(document: IntakeDocument): readonly IntakePa
 
 export function retryableVisionPages(document: IntakeDocument): readonly number[] {
   const { extraction } = document;
-  if (!visionOcrSupports(document.original.mediaType)) return [];
+  if ((document.purposePreset && document.purposePreset !== 'learning') || !visionOcrSupports(document.original.mediaType)) return [];
   if (extraction.status === 'corrected' || extraction.method === 'learner') return [];
   if (extraction.status === 'pending') return [];
   if (extraction.pageExtractions && extraction.pageExtractions.length > 0) {
@@ -477,7 +515,11 @@ export function intakeDocument(input: unknown): IntakeDocument {
   } else if (extraction.pageExtractions && extraction.pageExtractions.length !== 1) {
     throw new Error('单页原件不能包含多页识别记录。');
   }
+  const preset = value.purposePreset === undefined ? undefined : intakePreset(value.purposePreset);
+  if (preset === 'ephemeral_24h' || value.expiresAt !== undefined)
+    throw new Error('临时原件不能写入留存记录。');
   const document: IntakeDocument = {
+    ...(preset === undefined ? {} : { purposePreset: preset }),
     materialId: factId(text(value.materialId, '材料标识', 26, false)),
     title: materialFact.schema.parse({ title: value.title, text: '占位' }).title,
     original,
@@ -507,7 +549,7 @@ export function materialPreview(text: string): { readonly text: string; readonly
 export function intakePreview(extraction: IntakeExtraction): string {
   if (extraction.status === 'pending')
     return extraction.method === 'vision_llm' ? intakeVisionPendingText : intakePendingText;
-  if (extraction.status === 'failed') return intakeFailureText;
+  if (extraction.status === 'failed') return extraction.error === retainedWithoutExtraction.error ? retainedWithoutExtraction.error! : intakeFailureText;
   return materialPreview(extraction.text).text;
 }
 
@@ -647,6 +689,9 @@ export function captureIntakeInput(input: unknown): CaptureIntakeInput {
   const materialId = factId(text(value.materialId, '材料标识', 26));
   const intakeId = factId(text(value.intakeId, '交入记录标识', 26));
   const document = intakeDocument({ ...value, materialId });
+  const preset = intakePreset(document.purposePreset);
+  if (document.purposePreset && preset !== 'learning' && document.requestedExtraction)
+    throw new Error('所选用途不允许后台识别。');
   const material = materialFact.schema.parse({
     title: document.title,
     text: intakePreview(document.extraction),

@@ -56,6 +56,7 @@ describe.skipIf(!testDatabaseUrl)('intake question cards in PostgreSQL', () => {
     const form = new FormData();
     form.set('requestId', 'request-' + key); form.set('deletionWatermark', '0');
     form.set('file', new Blob([png], { type: 'image/png' }), key + '.png');
+    form.set('purposePreset', 'learning');
     const response = await fetch(origin + '/api/intake', { method: 'POST', body: form });
     return { response, receipt: await response.json() as IntakeMetadata };
   }

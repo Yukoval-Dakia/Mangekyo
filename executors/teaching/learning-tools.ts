@@ -116,15 +116,6 @@ export function formatLearningResult(result: LearningResult): string {
     : error(result));
 }
 
-/** Wait for the original order before appending receipts, even when calls complete out of order. */
-export async function settledToolBatch<T>(calls: readonly (() => Promise<T>)[]): Promise<T[]> {
-  const completed = await Promise.allSettled(calls.map(call => call()));
-  return completed.map(result => {
-    if (result.status === 'rejected') throw result.reason;
-    return result.value;
-  });
-}
-
 export const workspaceToolAliases = {search_learning:'search_workspace',open_learning:'open_learning',
   save_page:'save_page',save_edge:'save_relation'} as const;
 function renamed<K extends keyof typeof workspaceToolAliases>(name: K) {

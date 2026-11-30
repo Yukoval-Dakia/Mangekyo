@@ -26,6 +26,7 @@ import {
   intakePurpose,
   pendingMineruExtraction,
   pendingVisionExtraction,
+  retainedWithoutExtraction,
   retryVisionIntakeCommand,
   setIntakeResearchCommand,
   type IntakeExtraction,
@@ -57,6 +58,10 @@ export type IntakeHostPorts<Bytes extends Uint8Array> = {
     readPage: (id: string, page: number, entry: { sha256: string }) => Promise<Bytes>;
     withOriginal: <R>(id: FactId, bytes: Bytes, original: IntakeOriginal, fn: (staged: string, install: () => Promise<void>) => Promise<R>) => Promise<R>;
     withOriginals: <R>(id: FactId, pages: readonly { bytes: Bytes; original: IntakeOriginal }[], fn: (staged: readonly string[], install: () => Promise<void>) => Promise<R>) => Promise<R>;
+    withEphemeralOriginals: <R>(
+      id: FactId, entries: readonly { bytes: Bytes; original: IntakeOriginal }[], expiresAtMs: number,
+      use: (read: (page: number, expected: IntakeOriginal) => Promise<Bytes>) => Promise<R>, signal?: AbortSignal,
+    ) => Promise<R>;
     appendOriginals: <R>(
       id: FactId,
       startPage: number,
@@ -159,6 +164,31 @@ export function createIntakeHost<Bytes extends Uint8Array>(ports: IntakeHostPort
     return { ...(await metadataFor(materialId)), created: installed };
   }
 
+  async function useEphemeral(
+    materialId: FactId, watermark: string, expiresAt: string, signal: AbortSignal | undefined,
+    entries: readonly { bytes: Bytes; original: IntakeOriginal; detected: intakeOps.DetectedDocument }[],
+  ) {
+    signal?.throwIfAborted();
+    const expiry = Date.parse(expiresAt);
+    const check = () => ports.snapshot(tx => ports.checkCaptureLifecycle(tx, materialId, watermark));
+    await check();
+    return ports.objects.withEphemeralOriginals(materialId, entries, expiry, async read => {
+      const pages: string[] = [];
+      for (const [index, entry] of entries.entries()) {
+        signal?.throwIfAborted();
+        const bytes = await read(index + 1, entry.original);
+        try {
+          const extracted = await ports.extractLocal(entry.detected.kind, '-', bytes);
+          if (extracted.text) pages.push(extracted.text);
+        } finally { bytes.fill(0); }
+      }
+      signal?.throwIfAborted();
+      if (Date.now() >= expiry) throw ports.makeError(410, '临时原件已到期。');
+      await check();
+      return { purposePreset: 'ephemeral_24h' as const, expiresAt, shredded: true, text: pages.join('\n\n').slice(0, 2_000_000) };
+    }, signal);
+  }
+
   return {
     metadata: metadataFor,
     cloudOriginal: (materialId: string, sha256: string) => ports.objects.read(materialId, { sha256 }),
@@ -178,17 +208,20 @@ export function createIntakeHost<Bytes extends Uint8Array>(ports: IntakeHostPort
       return { original: entry, bytes: await ports.objects.readPage(facts.id, page, entry) };
     },
     capture: async (input: Omit<intakeOps.IntakeCaptureInput, 'bytes'> & { readonly bytes: Bytes }) => {
-      const { requestId, materialId, deletionWatermark, detected, title, original } = intakeOps.prepareIntakeCapture(input, ports.prepareDeps);
+      const { requestId, materialId, deletionWatermark, detected, title, original, purposePreset, expiresAt } = intakeOps.prepareIntakeCapture(input, ports.prepareDeps);
+      if (purposePreset === 'ephemeral_24h')
+        return useEphemeral(materialId, deletionWatermark, expiresAt, input.signal, [{ ...input, original, detected }]);
       const intakeId = ports.intakeIdFor(materialId);
-      const { requested, cloud, asyncVision } = intakeOps.resolveCaptureExtraction(input.extraction, detected.mediaType, ports.mineruSupports, { asyncPhotoDefault: true });
+      const requestedExtraction = purposePreset === 'learning' ? input.extraction : 'local';
+      const { requested, cloud, asyncVision } = intakeOps.resolveCaptureExtraction(requestedExtraction, detected.mediaType, ports.mineruSupports, { asyncPhotoDefault: true });
       if (cloud && !ports.hasMineruToken()) throw ports.makeError(503, 'MinerU 云识别尚未配置。');
       return commitCapture(
         materialId,
         requestId,
         deletionWatermark,
-        prior => intakeOps.matchesCaptureReplay(prior, original, title, detected.mediaType, requested),
+        prior => (prior.purposePreset ?? 'save_only') === purposePreset && intakeOps.matchesCaptureReplay(prior, original, title, detected.mediaType, requested),
         commit => ports.objects.withOriginal(materialId, input.bytes, original, async (staged, install) => {
-          const extraction: IntakeExtraction = cloud
+          const extraction: IntakeExtraction = purposePreset === 'save_only' && detected.kind !== 'text' ? retainedWithoutExtraction : cloud
             ? pendingMineruExtraction()
             : asyncVision
               ? pendingVisionExtraction('queued')
@@ -200,6 +233,7 @@ export function createIntakeHost<Bytes extends Uint8Array>(ports: IntakeHostPort
               intakeId,
               title,
               original,
+              purposePreset,
               extraction,
               savedAt: new Date().toISOString(),
               ...(cloud ? { requestedExtraction: 'mineru' } : asyncVision ? { requestedExtraction: 'vision_llm' } : {}),
@@ -210,22 +244,25 @@ export function createIntakeHost<Bytes extends Uint8Array>(ports: IntakeHostPort
       );
     },
     capturePages: async (input: Omit<intakeOps.IntakeMultiPageCaptureInput<Bytes>, 'pages'> & { readonly pages: readonly { filename?: unknown; declaredType?: unknown; bytes: Bytes }[] }) => {
-      const { requestId, materialId, deletionWatermark, title, original, originals, pages } = intakeOps.prepareIntakeMultiPageCapture(input, ports.prepareDeps);
+      const { requestId, materialId, deletionWatermark, title, original, originals, pages, purposePreset, expiresAt } = intakeOps.prepareIntakeMultiPageCapture(input, ports.prepareDeps);
+      if (purposePreset === 'ephemeral_24h')
+        return useEphemeral(materialId, deletionWatermark, expiresAt, input.signal, pages);
       const intakeId = ports.intakeIdFor(materialId);
+      const learning = purposePreset === 'learning';
       const { requested, asyncVision } = intakeOps.resolveCaptureExtraction(
-        input.extraction === undefined && pages.length === 1 ? 'vision_llm' : input.extraction,
+        learning ? (input.extraction ?? 'vision_llm') : 'local',
         original.mediaType,
         ports.mineruSupports,
         { asyncPhotoDefault: true },
       );
-      if (requested === 'mineru' || !asyncVision) {
+      if (learning && (requested === 'mineru' || !asyncVision)) {
         throw ports.makeError(requested === 'mineru' ? 400 : 415, '多页合并拍卷仅支持视觉模型识别。');
       }
       return commitCapture(
         materialId,
         requestId,
         deletionWatermark,
-        prior => intakeOps.matchesMultiPageCaptureReplay(prior, originals, title, requested),
+        prior => (prior.purposePreset ?? 'save_only') === purposePreset && intakeOps.matchesMultiPageCaptureReplay(prior, originals, title, requested),
         commit => ports.objects.withOriginals(
           materialId,
           pages.map(item => ({ bytes: item.bytes, original: item.original })),
@@ -237,11 +274,12 @@ export function createIntakeHost<Bytes extends Uint8Array>(ports: IntakeHostPort
               title,
               original,
               originals,
-              extraction: pendingVisionExtraction('queued', { pageCount: originals.length }),
+              purposePreset,
+              extraction: learning ? pendingVisionExtraction('queued', { pageCount: originals.length }) : retainedWithoutExtraction,
               savedAt: new Date().toISOString(),
-              requestedExtraction: 'vision_llm',
+              ...(learning ? { requestedExtraction: 'vision_llm' } : {}),
             },
-            (tx, tick) => ports.enqueueVision(tx, tick, intakeId),
+            learning ? (tx, tick) => ports.enqueueVision(tx, tick, intakeId) : undefined,
           ),
         ),
       );

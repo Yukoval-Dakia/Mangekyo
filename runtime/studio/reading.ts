@@ -42,6 +42,10 @@ export async function attachmentSources(tx: ReadTransaction, attachment: ReturnT
   const source = await readMaterialText(tx, attachment.id);
   if (!source || source.title !== attachment.title || !source.text.includes(attachment.text)) return;
   const read = storageRead(tx);
+  if (source.sourceRef.textFact) {
+    const fact = await read.fact(factId(source.sourceRef.textFact.id), { mode: 'following' });
+    if (fact.purpose.includes('turn-only') || (intakeDocument(fact.value).purposePreset === 'save_only' && !fact.purpose.includes(purpose))) return;
+  }
   const witnesses = await Promise.all([source.sourceRef.fact, ...(source.sourceRef.textFact ? [source.sourceRef.textFact] : [])]
     .map(async ({ id, rev }) => {
       const { ref, accessEpoch } = await read.fact(factId(id), { mode: 'pinned', rev: rev as Revision });
