@@ -1,13 +1,15 @@
 import {Suspense, lazy, useCallback, useEffect, useState} from 'react';
 import type {Settings} from './api';
 import {MaterialsSurface} from './materials-v2/MaterialsSurface';
+import {VocabCueListHint} from './materials-v2/VocabCuePanel';
+import type {VocabCueReading} from './materials-v2/vocab-cue';
 import {RefreshIcon} from './materials-v2/ProvenanceWidgets';
 import type {CompanionCitationPayload, NormalizedMasteryState, PracticeQuestionPayload} from './materials-v2/types';
 import {KnowledgeGraphView} from './knowledge-graph/KnowledgeGraphView';
 import type {KnowledgeGraphNode} from './knowledge-graph/types';
 import IssuedPapers from './issued-papers';
 import {Organizer} from './organizer';
-import type {Material} from './workspace';
+import {useResource, type Material, type Resource} from './workspace';
 import type {CompanionCitation} from './today-v2';
 import {Icon} from './icons';
 import {latestKey} from './deletion-watermark';
@@ -50,9 +52,11 @@ function formatBankCitation(payload: CompanionCitationPayload): CompanionCitatio
 function OriginalsOverview({
   materials,
   onNavigate,
+  vocabCues,
 }: {
   readonly materials: readonly Material[];
   readonly onNavigate: (href: string) => void;
+  readonly vocabCues: Resource<{cues: Record<string, VocabCueReading>}> | undefined;
 }) {
   const [view, setView] = useState<'originals' | 'notes' | 'external'>('originals');
   const [refreshSignal, setRefreshSignal] = useState(0);
@@ -88,6 +92,7 @@ function OriginalsOverview({
                 <a href={`/materials/saved/${encodeURIComponent(material.id)}`} onClick={event => {event.preventDefault(); onNavigate(`/materials/saved/${encodeURIComponent(material.id)}`);}}>
                   <strong>{material.title || '未命名原件'}</strong>
                   <span>{material.text ? material.text.slice(0, 80) : '打开查看原件内容与出处。'}</span>
+                  <VocabCueListHint reading={vocabCues?.data?.cues[material.id]} />
                 </a>
               </li>
             ))}
@@ -192,6 +197,8 @@ export function MaterialsPage({
   const [focusNodeId, setFocusNodeId] = useState<string | null>(() =>
     typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('focus'),
   );
+  const vocabCues = useResource<{cues: Record<string, VocabCueReading>}>(materials.length
+    ? `/materials/vocab-cues?ids=${materials.map(material => encodeURIComponent(material.id)).join(',')}` : null);
 
   useEffect(() => {
     const syncFocus = () => setFocusNodeId(new URLSearchParams(window.location.search).get('focus'));
@@ -243,7 +250,7 @@ export function MaterialsPage({
         </div>
       )}
       renderOriginals={() => (
-        <OriginalsOverview materials={materials} onNavigate={onNavigate} />
+        <OriginalsOverview materials={materials} onNavigate={onNavigate} vocabCues={vocabCues} />
       )}
     />
   );

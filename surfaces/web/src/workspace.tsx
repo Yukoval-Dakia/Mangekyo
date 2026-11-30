@@ -10,10 +10,11 @@ import { LearningUnderstandings } from './learning-understandings';
 import { LearningMemory } from './study-tools';
 import { NotionSettings } from './notion-settings';
 import { MaterialOriginal } from './intake';
+import { VocabCuePanel } from './materials-v2/VocabCuePanel';
 import MathText from './math-text';
 import { builtinPacks, builtinPackPath } from './builtin-packs';
 
-export type Material = { id: string; title: string; text: string };
+export type Material = { id: string; title: string; text: string; learningUse?: boolean };
 export type Workspace = { materials: Material[]; goal: string | null };
 export type ChatLink = { id: string; title: string; caseId: string };
 export type Resource<T> = { data: T | undefined; error: boolean; reload: () => void };
@@ -247,7 +248,7 @@ export function SavedMaterial({
       <ReadState resource={library} />
       {m ? (
         <article className="reading-paper">
-          <PageTitle title={m.title} meta="个人材料 · 仅保存">
+          <PageTitle title={m.title} meta={m.learningUse ? '个人材料 · 学习使用' : '个人材料 · 仅保存'}>
             {questionCardCount > 0 && (
               <a className="intake-cards-jump" href="#intake-question-cards" onClick={jumpToQuestionCards}>
                 直达 {questionCardCount} 道逐题核对卡 ↓
@@ -272,9 +273,8 @@ export function SavedMaterial({
             onQuestionCardCountChange={(materialId, count) => setQuestionCardReading({id: materialId, count})}
           />
           {plainTextMaterial && (
-            <section className="reading-plain-text formatted-reply" aria-label="材料正文">
-              <MathText text={m.text} />
-            </section>
+            <VocabCuePanel materialId={m.id} text={m.text} onNavigate={onNavigate}
+              fallback={<section className="reading-plain-text formatted-reply" aria-label="材料正文"><MathText text={m.text} /></section>} />
           )}
         </article>
       ) : (

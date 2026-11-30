@@ -71,6 +71,7 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
     const capture = await loadStudioTestModule('capture');
     const content = await loadStudioTestModule('content');
     const plan = await loadStudioTestModule('plan');
+    const learner = await loadStudioTestModule('learner');
     const access = openWorkspaceAccess(db, activity, content, capture, plan); expect(access.categories).toEqual(expect.arrayContaining([{id: 'goal', label: '目标'}, {id: 'task', label: '任务'}]));
     const textbook = openTextbook(db, content, {async onFactsChanged() {}});
     const turnId = stableId('textbook source turn');
@@ -112,7 +113,7 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
     expect(await textbook.get({...pageInput,purpose:'storage'})).toMatchObject({rev:3,accessEpoch:'2',title:'我的教材'});
     const overview = (callerPurpose = learningOverviewPurpose, maySend: (fact: LearningOverviewFact) => boolean = () => true) =>
       db.snapshot({learner: studioLearner}, tx => readLearningOverview(tx, {callerPurpose, maySend}));
-    const library = openLibrary(db, capture, content, plan), organizer = openOrganizer(db, activity, plan);
+    const library = openLibrary(db, capture, content, plan, learner), organizer = openOrganizer(db, activity, plan);
     const noteSource = await library.capture({requestId:'private-note-source', title:'仅本人可见的来源', text:'来源正文'});
     const note = await organizer.note({requestId:'linked-note', materialId:noteSource.id, title:'关联笔记', markdown:'本人记录'});
     const noteGrant = await access.setTeaching(note.id,{enabled:true,expectedRev:1});
