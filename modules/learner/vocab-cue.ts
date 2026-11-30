@@ -162,13 +162,18 @@ export function wordAt(text: string, word: string, at: number): boolean {
 
 /** 从正文按字符偏移取所在的一句话；偏移处的词对不上时返回空串，不猜。 */
 export function sentenceAt(text: string, word: string, at: number): string {
-  if (!wordAt(text, word, at)) return '';
+  return sentenceWithWordAt(text, word, at)?.sentence.slice(0, sentenceLimit) ?? '';
+}
+
+export function sentenceWithWordAt(text: string, word: string, at: number) {
+  if (!wordAt(text, word, at)) return;
   let start = at;
   while (start > 0 && !sentenceBoundary.test(text[start - 1] ?? '')) start--;
   let end = at + word.length;
   while (end < text.length && !sentenceBoundary.test(text[end] ?? '')) end++;
   if (end < text.length && /[.!?。！？]/.test(text[end] ?? '')) end++;
-  return text.slice(start, end).trim().slice(0, sentenceLimit);
+  const raw = text.slice(start, end);
+  return { sentence: raw.trim(), wordIndex: at - start - (raw.length - raw.trimStart().length) };
 }
 
 export function isVocabCueReading(value: unknown): value is VocabCueReading {

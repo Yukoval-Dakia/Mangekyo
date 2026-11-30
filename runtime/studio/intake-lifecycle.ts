@@ -11,6 +11,7 @@ import { intakeDocument, intakeFactType, intakePurpose, materialType, type Intak
 import { captureSourceType } from '../../modules/capture/source.ts';
 import { planIntakeBankErasure } from '../../modules/content/intake-answer-reference.ts';
 import { declareVocabCueCommand, vocabCueType } from '../../modules/learner/vocab-cue.ts';
+import { completeVocabRehearsal, vocabRehearsalType } from '../../modules/learner/vocab-rehearsal.ts';
 import { stableId, studioHost, studioLearner } from './identity.ts';
 import { RequestError } from './sessions.ts';
 import { teachingErasure } from './teaching-erasure.ts';
@@ -89,11 +90,8 @@ export function openIntakeLifecycle(db: Db, removeObject: (id: FactId) => Promis
           doc && { id: doc.ref.id, type: doc.type, rev: doc.ref.rev, value: doc.value });
         if (sourcePlan.kind === 'conflict') throw new LifecycleError(409, sourcePlan.message);
         const bankPlan = await planIntakeBankErasure(tx, root, sourcePlan);
-        const vocabCues = await listFactIds(tx, { types: [vocabCueType], jsonField: ['materialId', root], includeRetracted: true });
-        return {
-          ids: [...bankPlan.ids, ...vocabCues],
-          commandTypes: [...bankPlan.commandTypes, declareVocabCueCommand],
-        };
+        const vocabCues = await listFactIds(tx, { types: [vocabCueType, vocabRehearsalType], jsonField: ['materialId', root], includeRetracted: true });
+        return { ids: [...bankPlan.ids, ...vocabCues], commandTypes: [...bankPlan.commandTypes, declareVocabCueCommand, completeVocabRehearsal] };
       }, () => removeObject(root), teachingErasure);
     },
   };

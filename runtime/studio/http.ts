@@ -194,7 +194,7 @@ export function serve(
   get('/api/review', async () => [...await workbook.review(), ...ridingReview(await practice.read())]);
   get('/api/today', (_p, url) => organizer.today(url.searchParams)); get('/api/today/open', (_p, url) => organizer.open(url.searchParams));
   post('/api/today/(rules|goal)', (input, [k]) => organizer[k === 'rules' ? 'rule' : 'goal'](input));
-  offline('/api/today/submit', input => organizer.submit(input));
+  offline('/api/today/submit', (input, wm) => organizer.submit(input, input.kind === 'vocab' ? wm : undefined));
   get('/api/organizer/index', async () => {
     const { tasks, notes } = await organizer.snapshot(false);
     return { tasks, notes: notes.map(({ id, title }) => ({ id, title })) };

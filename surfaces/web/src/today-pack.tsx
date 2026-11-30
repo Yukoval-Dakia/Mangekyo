@@ -15,7 +15,7 @@ import {
 } from './deletion-watermark';
 import './today-pack.css';
 
-export type ActivityRef = { kind: 'activity' | 'pack' | 'material'; id: string; rev: number };
+export type ActivityRef = { kind: 'activity' | 'pack' | 'material' | 'vocab'; id: string; rev: number };
 type Pack = {
   kind: 'pack';
   id: string;

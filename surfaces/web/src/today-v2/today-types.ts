@@ -237,6 +237,7 @@ export function formatDayLabel(day: string | undefined): string {
 }
 
 export function actionVerb(candidate: TodayCandidate): string {
+  if (candidate.open?.kind === 'vocab') return '读原句';
   if (candidate.state === 'in-progress') return '继续';
   if (candidate.state === 'completed') return '再做一次';
   return '开始';
