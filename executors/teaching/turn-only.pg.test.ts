@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -14,12 +14,19 @@ import { resolveSource } from '../../runtime/studio/source-read.ts';
 import { prepareSessionEvents } from '../../runtime/studio/stream.ts';
 import { teach } from '../../runtime/studio/teach.ts';
 import { parseWorkspaceSearch, searchWorkspaceRecords } from '../../runtime/studio/workspace-search.ts';
+import { extractLocalDocument } from '../document-extraction/local.ts';
 import { responseFrame, sseResponse } from './test/chat.ts';
 
-it.skipIf(!testDatabaseUrl)('binds a private attachment once, keeps its transcript, and excludes it from the next model send and retrieval', () =>
+vi.mock(import('../document-extraction/local.ts'), async importOriginal => {
+  const local = await importOriginal();
+  return { ...local, extractLocalDocument: vi.fn(local.extractLocalDocument) };
+});
+
+it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)('binds a private %s attachment once and excludes it from the next model send and retrieval', fixture =>
   withLearnerDatabase(studioLearner, async db => {
     const directory = await mkdtemp(join(tmpdir(), 'turn-only-'));
     const secret = 'G5BoundSource3176', privateReply = 'G5PrivateReply9861', privateQuestion = 'G5PrivateQuestion8241';
+    const pageTexts = fixture === 'photos' ? [secret, 'G5BoundSecondPage5201'] : [secret];
     const baseUrl = 'http://127.0.0.1:9/v1', model = 'm-turn-only';
     const route = { providerId: 'default', baseUrl, model, protocol: 'openai', reasoningEffort: 'high',
       accountRevision: 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7' };
@@ -37,9 +44,38 @@ it.skipIf(!testDatabaseUrl)('binds a private attachment once, keeps its transcri
       const [activity, capture, content] = await Promise.all(['activity', 'capture', 'content'].map(studioModule));
       await prepareSessionEvents(db);
       const studio = await openStudio(db, activity!);
-      const intake = await openIntake(db, capture!, content!).capture({requestId: 'scoped-original', filename: 'private.txt',
-        bytes: Buffer.from(secret), purposePreset: 'turn_only', deletionWatermark: '0'});
+      const intakeHost = openIntake(db, capture!, content!);
+      const input = { requestId: 'scoped-original', purposePreset: 'turn_only', deletionWatermark: '0' };
+      let intake;
+      if (fixture === 'photos') {
+        const pages = pageTexts.map((_, index) => ({
+          filename: `page-${index + 1}.jpg`, bytes: Buffer.from([0xff, 0xd8, 0xff, index]),
+        }));
+        const extractLocal = vi.mocked(extractLocalDocument);
+        for (const [index, text] of pageTexts.entries()) extractLocal.mockImplementationOnce(async (kind, staged, bytes) => {
+          expect(kind).toBe('image');
+          expect(bytes).toEqual(pages[index]!.bytes);
+          expect(await readFile(staged)).toEqual(bytes);
+          return { status: 'ok', method: 'vision', text, error: null, warnings: [], pages: 1, truncated: false, characterCount: text.length };
+        });
+        intake = await intakeHost.capturePages({ ...input, pages, extraction: 'vision_llm' });
+        expect(extractLocal).toHaveBeenCalledTimes(2);
+        const unavailable = { status: 'failed' as const, method: 'vision' as const, text: '', error: '本地识别不可用。',
+          warnings: [], pages: null, truncated: false, characterCount: 0 };
+        extractLocal.mockResolvedValueOnce(unavailable).mockResolvedValueOnce(unavailable);
+        const retained = await intakeHost.capturePages({ ...input, requestId: 'unreadable-photos', pages, extraction: 'mineru' });
+        if (!('id' in retained)) throw new Error('Expected retained original');
+        expect(extractLocal).toHaveBeenCalledTimes(4);
+        expect(retained).toMatchObject({ pageCount: 2, fullText: null, canRetryVision: false, extraction: { status: 'failed', error: unavailable.error } });
+        expect((await intakeHost.originalPage(retained.id, 2)).bytes).toEqual(pages[1]!.bytes);
+        expect((await db.query('SELECT id FROM work WHERE slot_key=$1', [intakeIdFor(factId(retained.id))])).rows).toEqual([]);
+      } else {
+        intake = await intakeHost.capture({ ...input, filename: 'private.txt', bytes: Buffer.from(secret) });
+      }
       if (!('id' in intake)) throw new Error('Expected retained original');
+      expect(intake.fullText).toBe(pageTexts.join('\n\n'));
+      expect(intake.requestedExtraction).toBeUndefined();
+      expect((await db.query('SELECT id FROM work WHERE slot_key=$1', [intakeIdFor(factId(intake.id))])).rows).toEqual([]);
       const attachment = {id: intake.id, mode: 'ask'};
       const start = (request: string) => studio.start('companion', request, privateQuestion, attachment, undefined, route);
       await expect(studio.start('companion', 'private-background', privateQuestion, attachment, undefined, route, undefined, true))
@@ -70,10 +106,10 @@ it.skipIf(!testDatabaseUrl)('binds a private attachment once, keeps its transcri
       expect(next.currentTurnId).not.toBe(first.id);
       await execute();
       expect(payloads).toHaveLength(2);
-      expect(payloads[0]).toContain(secret);
+      for (const text of pageTexts) expect(payloads[0]).toContain(text);
       expect(JSON.parse(payloads[0]!).tools).toBeUndefined();
       expect(payloads[1]).toContain('下一轮的问题');
-      for (const content of [secret, privateReply, privateQuestion]) expect(payloads[1]).not.toContain(content);
+      for (const content of [...pageTexts, privateReply, privateQuestion]) expect(payloads[1]).not.toContain(content);
       expect(JSON.stringify(await getSession(db, first.id))).toContain(privateReply);
       expect(JSON.stringify(await recentConversations(db))).not.toContain(privateQuestion);
       expect(completed).not.toHaveBeenCalled();
@@ -97,6 +133,7 @@ it.skipIf(!testDatabaseUrl)('binds a private attachment once, keeps its transcri
       });
     } finally {
       fetch.mockRestore();
+      vi.mocked(extractLocalDocument).mockReset();
       vi.unstubAllEnvs();
       await rm(directory, {recursive:true, force:true});
     }

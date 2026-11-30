@@ -24,6 +24,7 @@ import {
   intakeDocument,
   intakeDocumentPages,
   intakePurpose,
+  intakeTextLimit,
   pendingMineruExtraction,
   pendingVisionExtraction,
   retainedWithoutExtraction,
@@ -189,6 +190,37 @@ export function createIntakeHost<Bytes extends Uint8Array>(ports: IntakeHostPort
     }, signal);
   }
 
+  async function extractLocalPages(
+    pages: readonly { bytes: Bytes; detected: intakeOps.DetectedDocument }[],
+    staged: readonly string[],
+  ): Promise<IntakeExtraction> {
+    const results: IntakeExtraction[] = [];
+    for (const [index, { bytes, detected }] of pages.entries()) {
+      results.push(await ports.extractLocal(detected.kind, staged[index]!, bytes));
+    }
+    const readable = results.filter(result => result.text.trim());
+    const first = readable[0];
+    if (!first) {
+      const failure = results.find(result => result.error);
+      return {
+        ...retainedWithoutExtraction, method: failure?.method ?? results[0]!.method, pages: pages.length,
+        error: failure?.error ?? '多页原件已保存，本地识别未得到可读文字。',
+      };
+    }
+    const merged = readable.map(result => result.text.trim()).join('\n\n');
+    const text = merged.slice(0, intakeTextLimit).toWellFormed();
+    const truncated = merged.length > intakeTextLimit || readable.some(result => result.truncated);
+    const warnings = [
+      ...(results.length > readable.length ? ['部分页面未识别到文字，原件已保存。'] : []),
+      ...(merged.length > intakeTextLimit ? ['合并正文超过保存上限，已保留前 200 万字。'] : []),
+      ...readable.flatMap(result => result.warnings),
+    ].slice(0, 8);
+    return {
+      status: truncated || warnings.length > 0 || results.some(result => result.status !== 'ok') ? 'partial' : 'ok',
+      method: first.method, text, error: null, warnings, pages: pages.length, truncated, characterCount: text.length,
+    };
+  }
+
   return {
     metadata: metadataFor,
     cloudOriginal: (materialId: string, sha256: string) => ports.objects.read(materialId, { sha256 }),
@@ -266,21 +298,25 @@ export function createIntakeHost<Bytes extends Uint8Array>(ports: IntakeHostPort
         commit => ports.objects.withOriginals(
           materialId,
           pages.map(item => ({ bytes: item.bytes, original: item.original })),
-          (_staged, install) => commit(
-            install,
-            {
-              materialId,
-              intakeId,
-              title,
-              original,
-              originals,
-              purposePreset,
-              extraction: learning ? pendingVisionExtraction('queued', { pageCount: originals.length }) : retainedWithoutExtraction,
-              savedAt: new Date().toISOString(),
-              ...(learning ? { requestedExtraction: 'vision_llm' } : {}),
-            },
-            learning ? (tx, tick) => ports.enqueueVision(tx, tick, intakeId) : undefined,
-          ),
+          async (staged, install) => {
+            const extraction = learning ? pendingVisionExtraction('queued', { pageCount: originals.length })
+              : purposePreset === 'turn_only' ? await extractLocalPages(pages, staged) : retainedWithoutExtraction;
+            await commit(
+              install,
+              {
+                materialId,
+                intakeId,
+                title,
+                original,
+                originals,
+                purposePreset,
+                extraction,
+                savedAt: new Date().toISOString(),
+                ...(learning ? { requestedExtraction: 'vision_llm' } : {}),
+              },
+              learning ? (tx, tick) => ports.enqueueVision(tx, tick, intakeId) : undefined,
+            );
+          },
         ),
       );
     },
