@@ -4,7 +4,7 @@ import './companion.css';
 import { recordFromQuery, recordFromSession, recordLabel, type CurrentObject } from './current-record';
 import { builtinPackPath, findBuiltinPack } from './builtin-packs';
 import { chatRoute, taskLabels, type Route } from './model-route';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { api, remembered, remember, sessionPath, type Session, type Settings, type StudyAttachment } from './api';
 import { teachCompanionMarker, useConversation, withPublicSearch } from './conversation';
 import { Icon, Mark } from './icons';
@@ -13,6 +13,115 @@ import { TeachingTurn } from './demo';
 import { AgentThinkingSteps } from './shell/AgentThinkingSteps';
 import { TurnArtifacts } from './presentation/TurnArtifact';
 import { chatPath, materialPath, PageTitle, ReadState, useResource, type ChatLink, type Material, type Resource } from './workspace';
+
+const MATERIAL_EXCERPT_LIMIT = 3000;
+
+type MaterialSection = {
+  text: string;
+  label: string;
+};
+
+type TextRange = { start: number; end: number };
+
+function trimRange(text: string, start: number, end: number): TextRange {
+  while (start < end && /\s/.test(text[start]!)) start += 1;
+  while (end > start && /\s/.test(text[end - 1]!)) end -= 1;
+  return { start, end };
+}
+
+function paragraphRanges(text: string): TextRange[] {
+  const ranges: TextRange[] = [];
+  let cursor = 0;
+  let start = -1;
+  while (cursor <= text.length) {
+    const newline = text.indexOf('\n', cursor);
+    const end = newline === -1 ? text.length : newline;
+    const line = text.slice(cursor, end);
+    const heading = /^\s*#{1,6}\s+/.test(line);
+    if (!line.trim()) {
+      if (start >= 0) {
+        ranges.push(trimRange(text, start, cursor));
+        start = -1;
+      }
+    } else if (start < 0) {
+      start = cursor;
+    } else if (heading) {
+      ranges.push(trimRange(text, start, cursor));
+      start = cursor;
+    }
+    if (newline === -1) break;
+    cursor = newline + 1;
+  }
+  if (start >= 0) ranges.push(trimRange(text, start, text.length));
+  return ranges.filter(range => range.end > range.start);
+}
+
+function splitLongRange(text: string, range: TextRange): TextRange[] {
+  const pieces: TextRange[] = [];
+  let cursor = range.start;
+  while (range.end - cursor > MATERIAL_EXCERPT_LIMIT) {
+    const window = text.slice(cursor, cursor + MATERIAL_EXCERPT_LIMIT);
+    let cut = 0;
+    for (const separator of ['\n\n', '\n', '。', '！', '？', '. ', '! ', '? ', '；', '; ', ' ']) {
+      const index = window.lastIndexOf(separator);
+      if (index >= MATERIAL_EXCERPT_LIMIT * 0.55) cut = Math.max(cut, index + separator.length);
+    }
+    if (cut === 0) {
+      cut = MATERIAL_EXCERPT_LIMIT;
+      if (text.codePointAt(cursor + cut - 1) !== undefined &&
+          text.codePointAt(cursor + cut - 1)! > 0xffff) cut -= 1;
+    }
+    const piece = trimRange(text, cursor, cursor + cut);
+    if (piece.end > piece.start) pieces.push(piece);
+    cursor += cut;
+  }
+  const last = trimRange(text, cursor, range.end);
+  if (last.end > last.start) pieces.push(last);
+  return pieces;
+}
+
+function sectionLabel(text: string, index: number): string {
+  const firstLine = text.split('\n').find(line => line.trim())?.trim() ?? '';
+  const clean = firstLine
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/[*_`>#]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const prefix = index === 0 ? '开头' : `第 ${index + 1} 段`;
+  if (!clean) return prefix;
+  return `${prefix} · ${clean.slice(0, 28)}${clean.length > 28 ? '…' : ''}`;
+}
+
+export function providerDisplayName(settings: Settings | undefined, route: Route | undefined): string | null {
+  const profile = settings?.providers.find(provider => provider.id === route?.providerId);
+  if (profile?.label.trim()) return profile.label.trim();
+  if (!route) return null;
+  try {
+    const hostname = new URL(route.baseUrl).hostname.toLowerCase();
+    if (['localhost', '127.0.0.1', '[::1]', '::1'].includes(hostname)) return '本机模型';
+    return hostname.replace(/^www\./, '').split('.')[0] || null;
+  } catch { return null; }
+}
+
+export function materialSections(raw: string): MaterialSection[] {
+  const text = raw.trim();
+  if (!text) return [];
+  if (text.length <= MATERIAL_EXCERPT_LIMIT) return [{ text, label: '整份材料' }];
+
+  const paragraphs = paragraphRanges(text).flatMap(range =>
+    range.end - range.start <= MATERIAL_EXCERPT_LIMIT ? [range] : splitLongRange(text, range),
+  );
+  const merged: TextRange[] = [];
+  for (const range of paragraphs) {
+    const current = merged.at(-1);
+    if (current && range.end - current.start <= 1800) current.end = range.end;
+    else merged.push({ ...range });
+  }
+  return merged
+    .map(range => ({ text: text.slice(range.start, range.end).trim(), label: '' }))
+    .filter(section => section.text.length > 0)
+    .map((section, index) => ({ ...section, label: sectionLabel(section.text, index) }));
+}
 
 function LinkedChat({ id, chats, settings }: { settings: Settings | undefined; id: string; chats: Resource<ChatLink[]> }) {
   const record = useResource<Session>(sessionPath(id));
@@ -112,8 +221,11 @@ function ChatRoom({
   const openingKey = 'free-chat:' + (source ? source.id + ':' + prepare : openingRecord ? JSON.stringify(openingRecord) : mode);
   const draftKey = sessionId ? 'free-chat:' + sessionId : openingKey;
   const [opening, setOpening] = useState(() => remembered(draftKey) ?? (prepare ? '请结合这段材料准备一份短讲义和可以自测的练习题。' : new URLSearchParams(location.search).has('review') ? '根据我这些实际错答，我在哪一步可能有困难？请引用其中一题，给我一道能验证你判断的追问。' : ''));
-  const [excerpt, setExcerpt] = useState(() => source?.text.slice(0, 3000) ?? '');
-  const excerptValid = !source || Boolean(excerpt.trim() && source.text.includes(excerpt) && excerpt.length <= 3000);
+  const sections = useMemo(() => materialSections(source?.text ?? ''), [source?.text]);
+  const [excerptIndex, setExcerptIndex] = useState(0);
+  const activeExcerptIndex = Math.min(excerptIndex, Math.max(0, sections.length - 1));
+  const excerpt = sections[activeExcerptIndex];
+  const excerptValid = !source || Boolean(excerpt?.text);
   const shared = session?.attachment ?? initial?.attachment;
   const textarea = useRef<HTMLTextAreaElement>(null);
   const lastId = useRef<string | undefined>(initial?.id);
@@ -126,6 +238,9 @@ function ChatRoom({
       chats.reload();
     }
   }, [sessionId, mode]);
+  useEffect(() => {
+    setExcerptIndex(0);
+  }, [source?.id]);
   useEffect(() => {
     if (document.activeElement === textarea.current) feedEnd.current?.scrollIntoView({ block: 'nearest' });
   }, [streamingReply, session?.turns.length]);
@@ -165,7 +280,7 @@ function ChatRoom({
     if (sessionId) chat.send(permitted, route, selectedRecord, (allowBackgroundUnderstanding && !teaching) || undefined, searchQuery);
     else if (excerptValid) {
       const attachment: StudyAttachment | undefined = source
-        ? { id: source.id, title: source.title, text: excerpt, mode: prepare ? 'prepare' : 'ask' }
+        ? { id: source.id, title: source.title, text: excerpt!.text, mode: prepare ? 'prepare' : 'ask' }
         : undefined;
       chat.start(messageToSend, attachment, permitted, route, selectedRecord, (allowBackgroundUnderstanding && !teaching) || undefined);
     }
@@ -187,17 +302,35 @@ function ChatRoom({
         <section className="personal-chat" aria-label="学习同伴">
           {shared && <a className="context-tag" href={materialPath(shared.id)}><Icon name="book" />{shared.title}</a>}
           {source && !sessionId && <div className="source-focus">
-            <h2>{prepare ? '从材料备课' : '带着材料提问'}</h2>
-            <a href={materialPath(source.id)}>{source.title}</a>
-            <details open={!excerptValid || undefined}>
-              <summary>查看将发送的选段</summary>
-              <label className="field"><span>材料原文</span>
-                <textarea rows={4} maxLength={3000} value={excerpt} disabled={busy || !!chat.retryOperation} onChange={e => setExcerpt(e.target.value)} />
+            <div className="material-focus-heading">
+              <div>
+                <h2>{prepare ? '从材料备课' : '带着材料提问'}</h2>
+                <a href={materialPath(source.id)}>{source.title}</a>
+              </div>
+              {excerpt && <span className="material-focus-count">{sections.length > 1 ? `第 ${activeExcerptIndex + 1} 段` : '整份材料'}</span>}
+            </div>
+            {sections.length > 1 ? (
+              <label className="field material-focus-picker">
+                <span>想重点讨论哪一段？</span>
+                <select
+                  value={activeExcerptIndex}
+                  disabled={busy || !!chat.retryOperation}
+                  onChange={event => setExcerptIndex(Number(event.currentTarget.value))}
+                >
+                  {sections.map((section, index) => (
+                    <option key={section.label + index} value={index}>{section.label}</option>
+                  ))}
+                </select>
+                <small>默认带上开头一段，可以换成更贴近你问题的部分。</small>
               </label>
-              <p className="field-help">{excerptValid
-                ? '发送时会将材料标题和这一段交给下方显示的模型服务，并保存在这次对话。'
-                : '请保留一段连续的原文，最多 3000 字。'}</p>
-            </details>
+            ) : (
+              <p className="field-help">{excerpt ? '这份材料会一起带给同伴。' : '这份材料暂时没有可读正文，可以先打开原文查看。'}</p>
+            )}
+            {excerpt && <details className="material-focus-preview">
+              <summary>看看将一起发送的摘录</summary>
+              <p>{excerpt.text}</p>
+            </details>}
+            <p className="field-help">摘录会保存在这次对话中，原始材料不会被改写。</p>
           </div>}
           {mode === 'riding' && findBuiltinPack('riding', 'lesson') && (
             <a className="context-tag" href={builtinPackPath(findBuiltinPack('riding', 'lesson')!)}>
@@ -298,19 +431,22 @@ function ChatRoom({
                 (allSettings && JSON.stringify(route) !== JSON.stringify(chatRoute(allSettings, task)))) &&
               <button type="button" className="text-button" disabled={loadingRoute} onClick={() => void reviewNewRoute()}>查看当前账户以发起新请求</button>}
             {routeError && <p role="alert">{routeError}</p>}
-            {grants.length > 0 && <fieldset disabled={pending || unavailable || !!chat.retryOperation}>
-              <legend>本轮允许使用的 MCP 工具</legend>
-              <p className="field-help">选中的服务可收到同伴为调用工具传入的内容，其中可能包含本轮材料、对话或备忘。</p>
-              {grants.map(server => {
-                const key = JSON.stringify(server);
-                return <label key={key} className="workbook-check">
-                  <input type="checkbox" checked={selectedTools.includes(key)} onChange={e =>
-                    setSelectedTools(current => e.target.checked ? [...current, key] : current.filter(item => item !== key))} />
-                  <span>{allSettings?.mcpServers.find(connection => connection.id === server.id)?.label || '外部工具'}
-                    <br/><small>{server.allowedTools.join('、')}</small></span>
-                </label>;
-              })}
-            </fieldset>}
+            {grants.length > 0 && <details className="companion-tools">
+              <summary>外部工具（可选）</summary>
+              <fieldset disabled={pending || unavailable || !!chat.retryOperation}>
+                <legend>允许同伴使用的外部服务</legend>
+                <p className="field-help">只在这次对话中生效。开启后，相关服务可能收到当前材料和对话内容。</p>
+                {grants.map(server => {
+                  const key = JSON.stringify(server);
+                  const label = allSettings?.mcpServers.find(connection => connection.id === server.id)?.label || '外部学习工具';
+                  return <label key={key} className="workbook-check">
+                    <input type="checkbox" checked={selectedTools.includes(key)} onChange={e =>
+                      setSelectedTools(current => e.target.checked ? [...current, key] : current.filter(item => item !== key))} />
+                    <span>{label}<br/><small>仅在本次对话中使用</small></span>
+                  </label>;
+                })}
+              </fieldset>
+            </details>}
             {allSettings?.allowSearch && <details className="companion-search-option">
               <summary>{searchQuery ? '已添加公开搜索主题' : '搜索公开资料'}</summary>
               <label className="field"><span>公开搜索主题（选填）</span>
@@ -338,11 +474,10 @@ function ChatRoom({
             <div className="companion-composer-bar">
               <div className="companion-composer-tools">
                 {route && (
-                  <span
-                    className="companion-route-pill"
-                    title={`${taskLabels[task]} · ${route.providerId} · ${route.model} · ${route.protocol} · ${route.reasoningEffort}`}
-                  >
-                    {route.model}
+                  <span className="companion-route-pill" title="本次学习请求的发送状态">
+                    {routeUnavailable ? '等待发送账户'
+                      : source ? `${providerDisplayName(allSettings, route) ?? '已连接学习服务'} · 会收到这段摘录和你的问题`
+                        : `已连接 · ${taskLabels[task]}`}
                   </span>
                 )}
                 {!pending && !unavailable && !chat.retryOperation && (

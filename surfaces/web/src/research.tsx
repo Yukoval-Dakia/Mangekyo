@@ -187,7 +187,7 @@ function WorksheetSource({ href, unavailable }: { href: string; unavailable: () 
 function WorksheetContents({ sheet }: { sheet: Sheet }) {
   return <>
     <h3>{sheet.title}</h3>
-    <p className="field-help">Tier {sheet.tier} · 复习单生成费用 {sheet.cost}</p>
+    <p className="field-help">根据你这次的真实作答整理，先回看最影响下一步的地方。</p>
     <ol>{sheet.steps.map((step, i) => <li key={i}>{step}</li>)}</ol>
   </>;
 }

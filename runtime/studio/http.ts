@@ -211,6 +211,9 @@ export function serve(
   get('/api/workspace', () => library.snapshot());
   get('/api/conversations', () => recentConversations(db));
   get('/api/materials/:ulid/reading', ([id]) => library.reading(id!));
+  get('/api/materials/vocab-cues', (_p, url) => library.vocabCue.list((url.searchParams.get('ids') ?? '').split(',').filter(Boolean)));
+  get('/api/materials/:ulid/vocab-cue', ([id]) => library.vocabCue.read(id!));
+  offline('/api/materials/:ulid/vocab-cue', (input, wm, [id]) => library.vocabCue.mark({ ...input, materialId: id, deletionWatermark: wm }), 201);
   offline('/api/materials', ({ requestId, title, text }, wm) => library.capture({ requestId, title, text }, wm), 201);
   post('/api/goal', ({ requestId, text }) => library.setGoal({ requestId, text }));
   get('/api/practice/riding', () => practice.read());

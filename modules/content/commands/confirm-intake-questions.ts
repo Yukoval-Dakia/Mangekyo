@@ -7,6 +7,7 @@ import { knowledgeEdgeType, parseKnowledgeEdge, sourceUse, type KnowledgeSourceU
 import { contentStableId, knowledgeName, knowledgeNameId, knowledgeNameType, normalizeKnowledgeName, openKnowledgeEntity,
   openKnowledgeName } from '../knowledge-entity.ts';
 import { createQuestionWrites, writeQuestion } from '../question-writes.ts';
+import { intakeAnswerReference, intakeAnswerReferenceId, intakeAnswerReferenceType } from '../intake-answer-reference.ts';
 
 export default defineCommand({
   type: confirmIntakeQuestionsCommand, destructive: true, schema: { parse: parseConfirmIntakeQuestions },
@@ -112,7 +113,28 @@ export default defineCommand({
       };
       const fullPrompt = intakeQuestionFullPrompt(item);
       if (!item.parts?.length && !item.sharedMaterial) {
-        await link(await save(id, stemAsset(item.title, fullPrompt), tags.length > 0));
+        const use = await save(id, stemAsset(item.title, fullPrompt), tags.length > 0);
+        if (item.confirmedAnswer !== undefined) {
+          const saved = newQuestions.get(id) ?? questionAsset((await ctx.read.fact(id, { mode: 'following' })).value);
+          if (!teaching || saved.assessment_contract) throw new IntakeQuestionConfirmConflict('请使用已授权的题目评分标准。');
+          if (questionPrompt(saved) !== fullPrompt || !saved.basis?.some(source => source.id === material.ref.id))
+            throw new IntakeQuestionConfirmConflict('参考答案与已保存的题面或原件不符。');
+          const referenceId = await intakeAnswerReferenceId(id);
+          const existing = await find(referenceId);
+          const data = intakeAnswerReference({ materialId: material.ref.id, questionId: id, questionRev: use.rev, answer: item.confirmedAnswer });
+          if (existing?.type === intakeAnswerReferenceType) {
+            const held = intakeAnswerReference(existing.value);
+            if (held.materialId !== material.ref.id || held.questionId !== id) throw new IntakeQuestionConfirmConflict('参考答案与原件不符。');
+            if (held.answer !== data.answer || held.questionRev !== data.questionRev) {
+              if (item.expectedReferenceRev !== existing.ref.rev)
+                throw new IntakeQuestionConfirmConflict('参考答案已变化，请刷新后再更正。');
+              writes.push({ kind: 'correct', id: referenceId, expectedRev: existing.ref.rev, data });
+            }
+          } else if (!existing && item.expectedReferenceRev === undefined) {
+            writes.push({ kind: 'create', id: referenceId, factType: intakeAnswerReferenceType, data, purpose: ['storage'] });
+          } else throw new IntakeQuestionConfirmConflict('参考答案标识已占用。');
+        }
+        await link(use);
         continue;
       }
       const shared = item.sharedMaterial;

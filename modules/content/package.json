@@ -12,6 +12,7 @@
     "./variant-pool": "./variant-pool.ts",
     "./facts/asset": "./facts/asset.ts",
     "./facts/intake-question-bank": "./intake-question-bank.ts",
+    "./facts/intake-answer-reference": "./intake-answer-reference.ts",
     "./facts/intake-question-graph": "./intake-question-graph.ts",
     "./facts/asset-contract": "./asset.ts",
     "./facts/knowledge-edge": "./knowledge-edge.ts",

@@ -8,7 +8,7 @@ import { allAssessments } from '../../modules/activity/learning-attempt-read.ts'
 import { readGoal, readTasks } from '../../modules/activity/learning-overview.ts';
 import { materialType, storagePurpose } from '../../modules/activity/library-values.ts';
 import { organizerNoteType, organizerNoteView, prepareOrganizerNote } from '../../modules/activity/organizer-values.ts';
-import { collectFreshMaterialSources, collectPendingCorrectionSources, factSubmittedAt, todayCompletion, todayPaper, todaySettings, visibleIntakeRepractice } from '../../modules/activity/today-values.ts';
+import { capturedPaperPlanning, collectFreshMaterialSources, collectPendingCorrectionSources, factSubmittedAt, todayCompletion, todayPaper, todaySettings, visibleIntakeRepractice } from '../../modules/activity/today-values.ts';
 import { studyRecordType, studyTurnType, submitOfflinePack } from '../../modules/activity/values.ts';
 import { workbookCorrectionType } from '../../modules/activity/workbook-correction.ts';
 import { workbookAttemptType, workbookPaperType, workbookRubricAssessmentType } from '../../modules/activity/workbook-values.ts';
@@ -29,22 +29,18 @@ import { parseRequest, stableId, studioHost, studioLearner } from './identity.ts
 import { loadRecordFlowSnapshot } from './record-flow.ts';
 import { clientRequest, RequestError } from './sessions.ts';
 
-const validate = <Input, Value>(parse: (input: Input) => Value, input: Input): Value =>
-  parseRequest(() => parse(input), '内容格式无效。');
-export const translateOrganizerError = (error: unknown): Error =>
-  translateOrganizerHostError(error, (s, m) => new RequestError(s, m), e => e instanceof RequestError);
+const validate = <Input, Value>(parse: (input: Input) => Value, input: Input): Value => parseRequest(() => parse(input), '内容格式无效。');
+export const translateOrganizerError = (error: unknown): Error => translateOrganizerHostError(error, (s, m) => new RequestError(s, m), e => e instanceof RequestError);
 const todayFactTypes = [planRuleType, materialType, intakeFactType, studyTurnType, workbookPaperType, workbookAttemptType, workbookRubricAssessmentType, workbookCorrectionType, studyRecordType];
 const requestOf = (input: unknown) => clientRequest(input && typeof input === 'object' ? (input as Record<string, unknown>).requestId : undefined);
 
 export const projectOrganizerCandidatesForDay = (
   papers: readonly FactSnapshot[], completed: ReadonlySet<string | null>, day: string, now: string,
-  freshSources: ReturnType<typeof collectFreshMaterialSources>,
-  pendingCorrections: ReturnType<typeof projectPendingCorrectionCandidates>,
+  freshSources: ReturnType<typeof collectFreshMaterialSources>, pendingCorrections: ReturnType<typeof projectPendingCorrectionCandidates>,
   graphAndBank: ReturnType<typeof projectGraphAndBankCandidates>,
 ) => projectCandidatesHost(papers, completed, day, now, freshSources, pendingCorrections, graphAndBank, todayPaper, projectFreshMaterialCandidates);
-export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule,
-  hooks: CommandHooks = createStudioCommandHooks(), carePause?: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> },
-  noModel?: () => Promise<boolean>) {
+export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule, hooks: CommandHooks = createStudioCommandHooks(),
+  carePause?: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> }, noModel?: () => Promise<boolean>) {
   const host = studioHost(db), access = { callerPurpose: storagePurpose, maySend: () => true };
   const bus = createBusScope({ db, learner: studioLearner }, {
     actor: 'learner', purpose: storagePurpose, maySend: access.maySend, defaultPreset: 'organizer',
@@ -79,11 +75,11 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
         readCurrentGoal: (inner, read) => readGoal(inner, access, read),
         todayCompletion, factSubmittedAt, todayPaper,
         loadGraphAndFaults: async (inner, goalId, pendingFacts, paused, read) => {
-          const flowSnap = await loadRecordFlowSnapshot(inner);
+          const flowSnap = await loadRecordFlowSnapshot(inner), captures = paused ? undefined : await capturedPaperPlanning(pendingFacts, read);
           return {
             graphSources: collectGraphConceptSources(flowSnap, goalId),
-            pendingCorrections: paused ? [] : projectPendingCorrectionCandidates(await collectPendingCorrectionSources(pendingFacts, await allAssessments(inner), host.read(inner, storagePurpose))),
-            freshSources: paused ? [] : collectFreshMaterialSources(pendingFacts), visibleIntakePapers: paused ? new Set<string>() : await visibleIntakeRepractice(pendingFacts, read),
+            pendingCorrections: paused ? [] : [...projectPendingCorrectionCandidates(await collectPendingCorrectionSources(pendingFacts, await allAssessments(inner), host.read(inner, storagePurpose))), ...captures!.pending],
+            freshSources: captures?.freshSources ?? [], visibleIntakePapers: paused ? new Set<string>() : await visibleIntakeRepractice(pendingFacts, read),
             singleConceptFaults: pendingByAttempt => collectSingleConceptFaultWitnesses(flowSnap, pendingByAttempt),
           };
         },

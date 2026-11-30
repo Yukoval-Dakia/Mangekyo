@@ -1,6 +1,6 @@
 import type { CrossModuleWrites } from '../../kernel/src/commands/contracts.ts';
 import {
-  commandId, createCommandReadContext, factId, isFactUnavailable, LifecycleError,
+  commandId, createCommandReadContext, factId, isFactUnavailable, LifecycleError, listFactIds,
   type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type LearnerHost, type ReadTransaction, type Tick,
 } from '../../kernel/src/host-api.ts';
 import { assertDeletionWatermark, assertUnburned, deletionState, eraseOriginal } from '../../kernel/src/lifecycle.ts';
@@ -9,10 +9,11 @@ import { cancelWork, finishWork, readReadyWork, requestWork, type WorkRef } from
 import { isExpectedCloudCompletion, parseIntakeErasureRequest, planIntakeErasureTarget } from '../../modules/capture/intake-operations.ts';
 import { intakeDocument, intakeFactType, intakePurpose, materialType, type IntakeExtraction, type IntakeRequestedExtraction } from '../../modules/capture/intake-values.ts';
 import { captureSourceType } from '../../modules/capture/source.ts';
+import { planIntakeBankErasure } from '../../modules/content/intake-answer-reference.ts';
+import { declareVocabCueCommand, vocabCueType } from '../../modules/learner/vocab-cue.ts';
 import { stableId, studioHost, studioLearner } from './identity.ts';
 import { RequestError } from './sessions.ts';
 import { teachingErasure } from './teaching-erasure.ts';
-
 export const intakeCaptureId = (requestId: string) => commandId(stableId('intake-capture', requestId));
 export const intakeIdFor = (materialId: FactId) => factId(stableId('intake-document', materialId));
 type IntakeWorkPair = { readonly document: FactSnapshot; readonly material: FactSnapshot };
@@ -24,10 +25,8 @@ export async function enqueueIntakeWork(tx: DbTransaction, tick: Tick, slotType:
   await requestWork(tx, tick, { slotType, slotKey: intakeId, deriver }, 'routed_pending');
 }
 
-export async function readPendingIntakeWork(
-  tx: ReadTransaction, ref: WorkRef, slotType: string, deriver: string,
-  requested: IntakeRequestedExtraction, acceptMedia?: (mediaType: string) => boolean,
-) {
+export async function readPendingIntakeWork(tx: ReadTransaction, ref: WorkRef, slotType: string, deriver: string,
+  requested: IntakeRequestedExtraction, acceptMedia?: (mediaType: string) => boolean) {
   const work = await readReadyWork(tx, ref);
   if (!work || work.slotType !== slotType || work.deriver !== deriver) return null;
   const read = createCommandReadContext(tx, intakePurpose), document = await read.fact(factId(work.slotKey), { mode: 'following' });
@@ -39,16 +38,12 @@ export async function readPendingIntakeWork(
   return material.type === materialType ? { document, material, value } : null;
 }
 
-export const sameIntakeWorkSnapshot = (now: IntakeWorkPair | null, frozen: IntakeWorkPair, checkEpoch = false): boolean => Boolean(
-  now && now.document.ref.id === frozen.document.ref.id && now.material.ref.id === frozen.material.ref.id &&
+export const sameIntakeWorkSnapshot = (now: IntakeWorkPair | null, frozen: IntakeWorkPair, checkEpoch = false): boolean => Boolean(now && now.document.ref.id === frozen.document.ref.id && now.material.ref.id === frozen.material.ref.id &&
   now.document.ref.rev === frozen.document.ref.rev && now.material.ref.rev === frozen.material.ref.rev &&
   (!checkEpoch || (now.document.accessEpoch === frozen.document.accessEpoch && now.material.accessEpoch === frozen.material.accessEpoch)));
 
-export async function runPendingIntakeWork<T>(
-  db: Db, ref: WorkRef, load: (tx: ReadTransaction) => Promise<T | null>,
-  isStopped: (error: unknown) => boolean,
-  run: (ctx: { frozen: T; host: LearnerHost; finish: () => Promise<unknown> }) => Promise<void>,
-) {
+export async function runPendingIntakeWork<T>(db: Db, ref: WorkRef, load: (tx: ReadTransaction) => Promise<T | null>,
+  isStopped: (error: unknown) => boolean, run: (ctx: { frozen: T; host: LearnerHost; finish: () => Promise<unknown> }) => Promise<void>) {
   if (ref.learner !== studioLearner) throw new Error('Invalid intake learner');
   const host = studioHost(db);
   try {
@@ -64,8 +59,7 @@ export async function runPendingIntakeWork<T>(
 export async function completeIntakeWorkCommand(
   db: Db, runtime: { modules: LoadedModule[]; crossModuleWrites: CrossModuleWrites }, hooks: CommandHooks,
   ref: WorkRef, { document, material }: IntakeWorkPair, extraction: IntakeExtraction,
-  opts: { slotType: string; commandType: string; stableTag: string; afterChanged?: (tx: DbTransaction, tick: Tick) => Promise<void> },
-) {
+  opts: { slotType: string; commandType: string; stableTag: string; afterChanged?: (tx: DbTransaction, tick: Tick) => Promise<void> }) {
   await studioHost(db).boundHandler(runtime.modules, {
     ...hooks, async onFactsChanged(tx, tick, changes) {
       if (!isExpectedCloudCompletion(await readReadyWork(tx, ref), opts.slotType, document.ref, material.ref, changes))
@@ -91,10 +85,15 @@ export function openIntakeLifecycle(db: Db, removeObject: (id: FactId) => Promis
       return eraseOriginal(db, host.scope, { actor: 'learner', confirmed: true, requestId: commandId(stableId('erase-intake', requestKey)), root, expectedRev: rev }, async tx => {
         const read = host.read(tx, intakePurpose), material = await read.fact(root, { mode: 'following' });
         const doc = material.type === captureSourceType ? undefined : await read.fact(intakeIdFor(root), { mode: 'following' });
-        const plan = planIntakeErasureTarget(root, rev, { type: material.type, rev: material.ref.rev, value: material.value },
+        const sourcePlan = planIntakeErasureTarget(root, rev, { type: material.type, rev: material.ref.rev, value: material.value },
           doc && { id: doc.ref.id, type: doc.type, rev: doc.ref.rev, value: doc.value });
-        if (plan.kind === 'conflict') throw new LifecycleError(409, plan.message);
-        return { ids: plan.ids, commandTypes: plan.commandTypes };
+        if (sourcePlan.kind === 'conflict') throw new LifecycleError(409, sourcePlan.message);
+        const bankPlan = await planIntakeBankErasure(tx, root, sourcePlan);
+        const vocabCues = await listFactIds(tx, { types: [vocabCueType], jsonField: ['materialId', root], includeRetracted: true });
+        return {
+          ids: [...bankPlan.ids, ...vocabCues],
+          commandTypes: [...bankPlan.commandTypes, declareVocabCueCommand],
+        };
       }, () => removeObject(root), teachingErasure);
     },
   };

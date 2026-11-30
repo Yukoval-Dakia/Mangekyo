@@ -21,7 +21,7 @@ import { openCarePause } from './care-pause.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import type { StudioJitCounter } from './first-turn-jit.ts';
 import { serve } from './http.ts';
-import { confirmedTeachingMethod, learningToolsMethod, purpose, studioHost, studioModule } from './identity.ts';
+import { confirmedTeachingMethod, learningToolsMethod, studioHost, studioModule } from './identity.ts';
 import { cloudIntakeRoute, cloudIntakeSlot, mineruToken, openCloudIntakeWork } from './intake-cloud.ts';
 import { openVisionIntakeWork, visionIntakeRoute, visionIntakeSlot } from './intake-vision.ts';
 import { openIntake } from './intake.ts';
@@ -43,7 +43,7 @@ import { openResearch } from './research.ts';
 import { openRetentionComparison, retentionComparisonWork } from './retention-comparison.ts';
 import { isRetentionSlot, openRetention } from './retention.ts';
 import { openPracticeAdmission } from './sealed-practice.ts';
-import { openStudio, RequestError } from './sessions.ts';
+import { openStudio } from './sessions.ts';
 import { openShadowAudio } from './presentation-store.ts';
 import { loadSettings } from './settings.ts';
 import { listenForSessionEvents, prepareSessionEvents } from './stream.ts';
@@ -94,10 +94,7 @@ const loadHostModule = async <T>(envName: string, exportName: string, errorMessa
   if (errorMessage && (loaded === undefined || (check && !check(loaded)))) throw new Error(errorMessage);
   return loaded;
 };
-const [activity, capture, content, companion, learner, plan] = await Promise.all([
-  studioModule('activity'), studioModule('capture'), studioModule('content'),
-  studioModule('companion'), studioModule('learner'), studioModule('plan'),
-]);
+const [activity, capture, content, companion, learner, plan] = await Promise.all([studioModule('activity'), studioModule('capture'), studioModule('content'), studioModule('companion'), studioModule('learner'), studioModule('plan')]);
 const declarationSurface = deriveDeclarationSurface([activity, capture, content, companion, learner, plan]);
 const understandingTransport = (await loadHostModule<UnderstandingTransport>('MANGEKYO_UNDERSTANDING_MODULE', 'understandingTransport', '宿主模块须导出 understandingTransport')) ?? createSettingsUnderstandingTransport(() => loadSettings(), { maySend: paidExtractionRecipient });
 const loadedScout = await loadHostModule<ResearchScoutHost>('MANGEKYO_RESEARCH_SCOUT_MODULE', 'researchScoutHost');
@@ -106,8 +103,7 @@ const tariff = await loadHostModule<WorkerTariff>('MANGEKYO_RESEARCH_WORKER_TARI
 const carePause = openCarePause(db, companion);
 const research = openResearch(db, activity, companion, scoutHost, understandingTransport, undefined, tariff, carePause);
 const retentionEnv = process.env.MANGEKYO_RESEARCH_RETENTION_DAYS;
-const retentionDays = retentionEnv !== undefined && retentionEnv.trim() !== '' &&
-  Number.isSafeInteger(Number(retentionEnv)) && Number(retentionEnv) >= 0 ? Number(retentionEnv) : undefined;
+const retentionDays = retentionEnv !== undefined && retentionEnv.trim() !== '' && Number.isSafeInteger(Number(retentionEnv)) && Number(retentionEnv) >= 0 ? Number(retentionEnv) : undefined;
 const maintenance = openKnowledgeMaintenance(db, {
   content, activity, carePause, ...(retentionDays === undefined ? {} : { retentionDays }), afterFactsChanged: research.activityChanged,
 });
@@ -116,9 +112,7 @@ const intake = openIntake(db, capture, content, captureHooks);
 const cloudIntake = openCloudIntakeWork(db, intake, { submit: submitMineru, read: readMineru });
 const visionIntake = openVisionIntakeWork(db, intake);
 const assessmentHost = await loadHostModule<WorkbookAssessmentHost>('MANGEKYO_WORKBOOK_ASSESSMENT_MODULE', 'workbookAssessmentHost', '自动评估宿主模块须导出 workbookAssessmentHost');
-const workbookAssessment = openWorkbookAssessment(db, {
-  runCodeSandbox: runCodeSandbox as NonNullable<WorkbookAssessmentHost['runCodeSandbox']>, ...(assessmentHost ?? {}),
-});
+const workbookAssessment = openWorkbookAssessment(db, { runCodeSandbox: runCodeSandbox as NonNullable<WorkbookAssessmentHost['runCodeSandbox']>, ...(assessmentHost ?? {}) });
 const pythonHost = createPythonDeriverHost();
 const retentionComparison = openRetentionComparison(db, pythonHost);
 const configuredRetentionMethod = process.env.MANGEKYO_RETENTION_METHOD || defaultRetentionMethod;
@@ -154,14 +148,15 @@ async function openWeb() {
     relationReview: openRelationReview(db, content, research.activityChanged), workbook,
     takeaways: openTakeaway(db, activity, activityHooks), practiceAdmission: openPracticeAdmission(db, content, activity, createStudioCommandHooks()),
     organizer: openOrganizer(db, activity, plan, activityHooks, carePause, async () => { const settings = await loadSettings().catch(() => null); return !settings?.providers.length || (!settings.apiKey && !isLocalZeroCostProvider(settings)); }), memory: openMemory(db, companion),
-    memoryManagement: openMemoryManagement(db, activity, companion), intake, capturePapers: openCapturePapers(db, capture, activity, captureHooks),
-    workspace: openWorkspaceAccess(db, activity, content, capture, plan, research.activityChanged),
+    memoryManagement: openMemoryManagement(db, activity, companion), intake,
+    capturePapers: openCapturePapers(db, capture, activity, captureHooks), workspace: openWorkspaceAccess(db, activity, content, capture, plan, research.activityChanged),
     research, recall, retention, retentionComparison,
     iqdb: openIqdb(db, Boolean(iqdbHost), workbook.issueBank, content, activityHooks, activity, capture, { savePaper: workbook.save, pythonHost }),
-    transparency: openTransparency(db, pulseHost), carePause, declarationSurface, routePacks: [w3RoutePack(db, workbook.issueBank), w4RoutePack(db, { carePause, content, learner }), w5RoutePack(db, { pythonHost, retentionComparison, assessmentSlotType: workbookAssessmentSlot, activity, hooks: activityHooks }), shadowLoop.routes],
+    transparency: openTransparency(db, pulseHost), carePause, declarationSurface,
+    routePacks: [w3RoutePack(db, workbook.issueBank), w4RoutePack(db, { carePause, content, learner }), w5RoutePack(db, { pythonHost, retentionComparison, assessmentSlotType: workbookAssessmentSlot, activity, hooks: activityHooks }), shadowLoop.routes],
     onboarding: openOnboarding(db, { plan, content, companion }, { hooks: activityHooks }), maintenance, pythonHost,
   };
-  return serve(db, studio, openLibrary(db, capture, content, plan), openPractice(db, activity), student, port).listen(port, listenHost, () => console.log('Mangekyō http://' + listenHost + ':' + port));
+  return serve(db, studio, openLibrary(db, capture, content, plan, learner), openPractice(db, activity), student, port).listen(port, listenHost, () => console.log('Mangekyō http://' + listenHost + ':' + port));
 }
 
 const server = mode === 'worker' ? undefined : await openWeb();

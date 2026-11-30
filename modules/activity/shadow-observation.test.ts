@@ -1,16 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import {
-  artifactAudioResult, audioAssetIds, findAudioAsset, shadowObservationInput, shadowObservationFactId,
-} from './shadow-observation.ts';
+import { artifactAudioResult, audioAssetIds, findAudioAsset, shadowObservationInput, shadowObservationFactId } from './shadow-observation.ts';
 
-const view = {
-  version: 1, id: 'v', revision: 'r1', title: '示范', fallback: 'The river is cold.',
-  sections: [{ id: 's1', title: '段', layout: 'stack', nodes: [
-    { kind: 'text', id: 'n1', text: '先听示范。' },
-    { kind: 'asset', id: 'n-audio', label: 'The river is cold.', assetId: 'demo_river', media: 'audio' },
-    { kind: 'asset', id: 'n-image', label: '图', assetId: 'demo_image', media: 'image' },
-  ] }],
-};
+const view = { version: 1, id: 'v', revision: 'r1', title: '示范', fallback: 'The river is cold.', sections: [{ id: 's1', title: '段', layout: 'stack', nodes: [{ kind: 'text', id: 'n1', text: '先听示范。' }, { kind: 'asset', id: 'n-audio', label: 'The river is cold.', assetId: 'demo_river', media: 'audio' }, { kind: 'asset', id: 'n-image', label: '图', assetId: 'demo_image', media: 'image' }] }] };
 
 describe('shadow observation references', () => {
   it('只认作品视图里的音频块，并把标签当原句', () => {

@@ -8,7 +8,7 @@ import {
 import { effectBudgetUsage } from '../../kernel/src/work/effects.ts';
 import { projectRetentionHandoff, readAiActivity } from '../../modules/companion/ai-activity.ts';
 import { mapConceptForecastInputs, readConceptAttemptEvidence } from '../../modules/activity/concept-evidence.ts';
-import { projectGraphMastery } from '../../modules/activity/graph-mastery-evidence.ts';
+import { projectGraphMastery, withCapturedPaperReview } from '../../modules/activity/graph-mastery-evidence.ts';
 import { studyTurn } from '../../modules/activity/values.ts';
 import { gatherWeaknessOverview } from '../../modules/companion/weakness-overview.ts';
 import { readActiveNotionSelectionSummary } from '../../modules/capture/notion-source.ts';
@@ -78,7 +78,7 @@ export function openTransparency(db: Db, pulseHost?: TextbookPulseHost, learner:
       const { rows, conceptsByQuestion } = mapConceptForecastInputs(extractProbabilisticForecastInputs(retention.forecasts as never) as never, graph.questionConceptLinks);
       mastery = projectBatchConceptMastery({ asOf, conceptIds, attempts, forecasts: extractConceptForecastSignals(rows, new Set(conceptIds), conceptsByQuestion), incompleteConceptIds, activeMisconceptionConceptIds: misconceptions });
     }
-    return { readers, read, readCtx, graph, attempts, retention, mastery };
+    return { readers, read, readCtx, graph, attempts, retention, mastery: await withCapturedPaperReview(tx, { ...readCtx, slot: readCurrentQuestionVerification(tx) }, use, graph.questionConceptLinks, mastery) };
   }
 
   return {
