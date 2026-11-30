@@ -38,6 +38,9 @@
     "./exam-minefield-view": "./exam-minefield-view.ts",
     "./facts/exam-minefield-view": "./exam-minefield-view.ts",
     "./sensory-anchor-evaluators": "./sensory-anchor-evaluators.ts",
-    "./facts/sensory-anchor-evaluators": "./sensory-anchor-evaluators.ts"
+    "./facts/sensory-anchor-evaluators": "./sensory-anchor-evaluators.ts",
+    "./facts/workbook-grade-appeal": "./facts/workbook-grade-appeal.ts",
+    "./facts/workbook-self-evaluation": "./facts/workbook-self-evaluation.ts",
+    "./facts/workbook-review-values": "./workbook-review-values.ts"
   }
 }

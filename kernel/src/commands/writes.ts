@@ -31,6 +31,7 @@ type PreparedWrite =
     readonly factType: string;
     data: Json;
     readonly purpose: readonly string[];
+    readonly sticky: boolean;
   }
   | {
     readonly kind: 'correct' | 'revise';
@@ -109,7 +110,9 @@ function assertKnownFields(write: Record<string, unknown>, allowed: readonly str
 function validateWrite(write: FactWrite, writeTarget: FactWriteTarget, options: WriteOptions): PreparedWrite {
   if (!isRecord(write)) throw new Error('Each fact write must be an object');
   if (write.kind === 'create') {
-    assertKnownFields(write, ['kind', 'id', 'factType', 'data', 'purpose']);
+    assertKnownFields(write, ['kind', 'id', 'factType', 'data', 'purpose', 'sticky']);
+    if (write.sticky !== undefined && (write.sticky !== true || options.actor !== 'learner'))
+      throw new Error('Sticky creation requires a learner write');
     const declaration = typeof write.factType === 'string' && writeTarget(write.factType, write.kind);
     if (!declaration) {
       throw new Error('Create write must target a registry-owned fact type');
@@ -119,6 +122,7 @@ function validateWrite(write: FactWrite, writeTarget: FactWriteTarget, options: 
       id: factId(write.id),
       factType: write.factType,
       data: parseFactData(declaration, write.factType, write.data, 'Create write data'),
+      sticky: write.sticky === true,
       purpose: write.purpose === undefined ? ['storage'] : validatePurpose(write.purpose, 'Create write purpose'),
     };
   }
@@ -300,7 +304,7 @@ export async function applyFactWrites(
         current_rev: 1,
         access_epoch: 0,
         purpose: write.purpose,
-        sticky: false,
+        sticky: write.sticky,
         retracted_rev: null,
         created_tick: tick,
         changed_tick: tick,
@@ -311,7 +315,7 @@ export async function applyFactWrites(
         rev: 1,
         data: JSON.stringify(write.data),
         purpose: write.purpose,
-        sticky: false,
+        sticky: write.sticky,
         source_derivation_id: null,
         kind: 'value',
         author: options.actor,

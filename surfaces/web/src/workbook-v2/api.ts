@@ -1,6 +1,7 @@
 // workbook-v2 API 适配层。JSON 走顶层 api()；附件为 multipart，单独 fetch（surfaces 不受 runtime 禁限）。
 import { api, ApiError, deletedSubmission, requestId, submissionId } from '../api.ts';
 import type {
+  AppealView,
   AttachmentReceipt,
   AttachmentScope,
   DualBacktraceResult,
@@ -13,9 +14,12 @@ import type {
   QuestionAttachmentsPayload,
   ReviewAttachment,
   ReviewAttachmentsMap,
+  SelfEvaluationVerdict,
+  SelfEvaluationView,
   TakeawayReview,
   TakeawaySaveReceipt,
   TakeawayUndoReceipt,
+  WorkbookReviewActions,
   WorkbookV2Detail,
 } from './types.ts';
 
@@ -232,3 +236,29 @@ export function isNotFound(error: unknown): boolean {
 }
 
 export type { CompanionCitation } from './types.ts';
+
+function reviewPath(paperId: string, attemptId: string) {
+  return `/papers/${enc(paperId)}/attempts/${enc(attemptId)}`;
+}
+
+export function loadReviewActions(paperId: string, attemptId: string, signal: AbortSignal) {
+  return api<WorkbookReviewActions>(reviewPath(paperId, attemptId) + '/review-actions', { signal });
+}
+
+export function saveSelfEvaluation(paperId: string, attemptId: string, itemId: string, verdict: SelfEvaluationVerdict, note: string) {
+  return api<SelfEvaluationView>(reviewPath(paperId, attemptId) + '/self-evaluations', {
+    method: 'POST', body: { requestId: requestId(), itemId, verdict, ...(note.trim() ? { note } : {}) },
+  });
+}
+
+export function submitGradeAppeal(paperId: string, attemptId: string, itemId: string, reason: string) {
+  return api<AppealView>(reviewPath(paperId, attemptId) + '/appeals', {
+    method: 'POST', body: { requestId: requestId(), itemId, reason },
+  });
+}
+
+export function reevaluateGradeAppeal(paperId: string, attemptId: string, itemId: string) {
+  return api<AppealView>(reviewPath(paperId, attemptId) + `/appeals/${enc(itemId)}/reevaluate`, {
+    method: 'POST', body: { requestId: requestId() },
+  });
+}

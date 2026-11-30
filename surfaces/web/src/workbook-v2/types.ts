@@ -428,3 +428,37 @@ export type DualBacktraceDrawerProps = {
   readonly onCite?: ((citation: CompanionCitation) => void) | undefined;
   readonly onNavigateQuestion?: ((href: string) => void) | undefined;
 };
+
+export type SelfEvaluationVerdict = 'mastered' | 'partial' | 'need_help';
+export type SelfEvaluationView = {
+  verdict: SelfEvaluationVerdict;
+  note?: string;
+  recordedAt: string;
+  attemptRef: { id: string; rev: number };
+};
+type AppealScore = { earned: number; maximum: number };
+type AppealPriorAssessment = {
+  verdict: string;
+  feedback: string;
+  score?: AppealScore;
+  attemptRef: { id: string; rev: number };
+  assessmentId?: string;
+};
+type AppealResolution = {
+  outcome: 'upheld' | 'partially_upheld' | 'overturned';
+  verdict: WorkbookV2Assessment['verdict'];
+  score?: AppealScore;
+  rationale: string;
+  resolvedAt: string;
+  model: string;
+};
+type AppealEntry = {
+  reason: string;
+  submittedAt: string;
+  priorAssessmentSnapshot: AppealPriorAssessment;
+} & ({ status: 'pending'; message?: string } | { status: 'resolved'; resolution: AppealResolution });
+export type AppealView = AppealEntry & { stale: boolean; history: readonly AppealEntry[] };
+export type WorkbookReviewActions = {
+  selfEvaluations: Record<string, SelfEvaluationView>;
+  appeals: Record<string, AppealView>;
+};

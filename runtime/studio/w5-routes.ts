@@ -1,3 +1,5 @@
+import { assessWithAgent } from '../../executors/teaching/assessment-agent.ts';
+import { openWorkbookAppealHost } from '../../modules/companion/workbook-appeal-host.ts';
 import { readFactCollection } from '../../kernel/src/commands/fact-collection.ts';
 import { commandId, factId, mapKernelError, type CommandHooks, type Db, type ReadTransaction } from '../../kernel/src/index.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
@@ -18,16 +20,16 @@ import {
   MicroDrillInputError, parseMicroDrillStudyRecord, summarizeMicroDrillProgress, type MicroDrillProgressRecord,
 } from '../../modules/plan/micro-drill-host.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
-import type { RoutePack } from './endpoint-kit.ts';
-import { purpose, stableId, studioHost, studioLearner, ulidExact } from './identity.ts';
+import { confirmedEndpointCall, resolveAuthorizedProvider, type RoutePack } from './endpoint-kit.ts';
+import { sameActiveProvider } from './harness.ts';
+import { purpose, stableId, studioHost, studioLearner, studioModule, ulidExact } from './identity.ts';
 import { createNotionReader, notionReadScope, NotionReadUnconfirmed, type CheckNotionRead } from './notion.ts';
 import { loadRecordFlowSnapshot } from './record-flow.ts';
 import { retentionComparisonWork } from './retention-comparison.ts';
 import { isPracticeWorkbook } from './sealed-practice.ts';
 import { clientRequest, RequestError } from './sessions.ts';
 import { readWorkbookAssessment } from './workbook-assessment.ts';
-
-/** W5 thin host routes: study-method template library/undo, shadow-calibration PK and exam-pacing reads. */
+import { runEffect } from '../../kernel/src/work/index.ts';
 export function w5RoutePack(
   db: Db,
   deps: {
@@ -66,8 +68,40 @@ export function w5RoutePack(
     readFormal: (inner, release, ref, epochs) =>
       readWorkbookAssessment(inner, release, ref, { ...epochs, purpose: storagePurpose }),
   });
-
+  const reviews = openWorkbookAppealHost({
+    host, checkWatermark: assertDeletionWatermark,
+    command: async (tx, bindCommandRead, input) => host.boundHandler([await studioModule('learner')], deps.hooks ?? createStudioCommandHooks(), tx, { bindCommandRead })(input),
+    readFormal: readWorkbookAssessment, fail: (status, message) => { throw new RequestError(status, message); },
+    async evaluate({ id, rev, watermark, input, verify, facts, manifest, local }) {
+      const route = await resolveAuthorizedProvider({ task: 'assessment', background: true });
+      if (!route) return { pending: '尚无可用且获准的评阅模型，申诉待复核。' };
+      if (local) return local;
+      const authorize = async (tx: ReadTransaction) => {
+        await assertDeletionWatermark(tx, watermark);
+        await verify(tx, route.maySend);
+        const live = await resolveAuthorizedProvider({ task: 'assessment', background: true });
+        if (!live || live.workspaceRevision !== route.workspaceRevision || !sameActiveProvider(live.provider, route.provider) || live.provider.apiKey !== route.provider.apiKey) throw new RequestError(409, '评阅模型或授权已变化，申诉待复核。');
+      };
+      const result = await assessWithAgent(input, { provider: route.provider, async runEffect(step, invoke) {
+        const effect = await runEffect(db, { learner: studioLearner, ownerKind: 'session', ownerId: id,
+          stepKey: `${rev}:${route.workspaceRevision}:${step.index}`, label: 'workbook-grade-appeal', input: { ...step } },
+        (effectId, check) => invoke(effectId, async send => {
+          const value = await confirmedEndpointCall(db, check, facts, route.maySend, send, {}, studioLearner, 'teaching', authorize);
+          if (value === undefined) throw new RequestError(502, '评阅模型未返回结果。');
+          return value;
+        }), authorize, { manifest });
+        if (effect.kind !== 'done' || typeof effect.result !== 'string') throw new RequestError(503, '复核回执待核对。');
+        return effect.result;
+      } }).catch(error => ({ pending: error instanceof RequestError ? error.message : '本次未取得可核对的模型评阅，申诉待复核。' }));
+      return 'pending' in result ? result : { ...result, model: result.reportedModel ?? route.provider.model };
+    },
+  });
   return kit => {
+    const path = '/api/papers/:ulid/attempts/:ulid';
+    kit.get(path + '/review-actions', ([p, a]) => reviews.get(p!, a!));
+    kit.offline(path + '/self-evaluations', (raw, wm, [p, a]) => reviews.write(p!, a!, raw, clientRequest(raw.requestId), wm, 'self'));
+    kit.offline(path + '/appeals', (raw, wm, [p, a]) => reviews.write(p!, a!, raw, clientRequest(raw.requestId), wm, 'appeal'));
+    kit.offline(path + '/appeals/:item/reevaluate', (_, wm, [p, a, item]) => reviews.reevaluate(p!, a!, item!, wm));
     kit.get('/api/study-method-templates', () => readOnly(async tx =>
       ({ templates: (await loadStudyMethodLibrary(tx, owner)).templates })));
 
