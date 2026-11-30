@@ -8,9 +8,10 @@ import {
   InvalidReadRequestError,
   snapshotFactReaders,
   type FactAccessActor,
+  type FactAccessRef,
 } from './commands/reads.ts';
 import type { Db, LearnerScope, ReadTransaction } from './db/types.ts';
-import { factId, type FactId } from './declarations/ids.ts';
+import type { FactId, LearnerId, Tick } from './declarations/ids.ts';
 import { stableId } from './declarations/random.ts';
 import type { CommandReceipt, FactSnapshot, JsonObject } from './declarations/types.ts';
 import type {
@@ -40,6 +41,7 @@ type BusActor<T, Preset extends string> = FactAccessActor & {
 
 const ALLOWED_QUERY_KEYS = new Set(['types', 'limit', 'textQuery', 'vector', 'edgeHop', 'spoilerFilter']);
 const RRF_K = 60;
+const DEFAULT_EDGE_TYPE = 'content.knowledgeEdge';
 type StoredHandle = { entry: BusHandleEntry; witness: BusWitness };
 
 async function* activeFactPages(tx: ReadTransaction, types: readonly string[], purpose: string) {
@@ -150,28 +152,76 @@ function lexicalOverlapScore(text: string, rawQuery: string, tokens: readonly st
   return score;
 }
 
-function readEdgeEndpoints(value: unknown): { fromId: string; toId: string; kind: string } | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  const record = value as Record<string, unknown>;
-  if (typeof record.from_ref === 'string' && typeof record.to_ref === 'string' && typeof record.kind === 'string') {
-    return { fromId: record.from_ref, toId: record.to_ref, kind: record.kind };
+type EdgeWitnessRef = FactAccessRef & { readonly rev: number; readonly accessEpoch: Tick };
+
+function edgeRecord(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  return value as Record<string, unknown>;
+}
+
+function edgeFactId(value: unknown): FactId | undefined {
+  if (typeof value !== 'string' || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(value)) return undefined;
+  return value as FactId;
+}
+
+function readEdgeWitness(value: unknown): EdgeWitnessRef | undefined {
+  const record = edgeRecord(value);
+  if (!record) return undefined;
+  const { rev, mode = 'pinned', learner, type } = record;
+  const id = edgeFactId(record.id);
+  const epoch = record.accessEpoch;
+  const accessEpoch = typeof epoch === 'number' && Number.isSafeInteger(epoch) && epoch >= 0 ? String(epoch) : epoch;
+  if (!id || typeof rev !== 'number' || !Number.isInteger(rev) || rev < 1 || rev > 2_147_483_647 ||
+      typeof accessEpoch !== 'string' || !/^(0|[1-9][0-9]{0,18})$/.test(accessEpoch) ||
+      (mode !== 'pinned' && mode !== 'following') ||
+      (learner !== undefined && typeof learner !== 'string') ||
+      (type !== undefined && typeof type !== 'string')) return undefined;
+  return {
+    id, rev, accessEpoch: accessEpoch as Tick, mode,
+    ...(learner === undefined ? {} : { learner: learner as LearnerId }),
+    ...(type === undefined ? {} : { type }),
+  };
+}
+
+function readEdgeEndpoint(value: unknown): { id: FactId; witness?: EdgeWitnessRef } | undefined {
+  const record = edgeRecord(value);
+  if (record && ['sourceUse', 'rev', 'accessEpoch', 'mode'].some(key => key in record)) {
+    const witness = readEdgeWitness('sourceUse' in record ? record.sourceUse : record);
+    return witness ? { id: witness.id, witness } : undefined;
   }
-  const edge = (record.edge && typeof record.edge === 'object' ? record.edge : record) as Record<string, unknown>;
-  const kind = typeof edge.kind === 'string' ? edge.kind : undefined;
-  const fromObj = edge.from as { sourceUse?: { id?: unknown }; id?: unknown } | undefined;
-  const toObj = edge.to as { sourceUse?: { id?: unknown }; id?: unknown } | undefined;
-  const fromId = typeof fromObj?.sourceUse?.id === 'string'
-    ? fromObj.sourceUse.id
-    : typeof fromObj?.id === 'string'
-      ? fromObj.id
-      : undefined;
-  const toId = typeof toObj?.sourceUse?.id === 'string'
-    ? toObj.sourceUse.id
-    : typeof toObj?.id === 'string'
-      ? toObj.id
-      : undefined;
-  if (fromId && toId && kind) return { fromId, toId, kind };
-  return undefined;
+  const id = edgeFactId(record ? record.id : value);
+  return id ? { id } : undefined;
+}
+
+function readTraversalEdge(snapshot: FactSnapshot) {
+  const record = edgeRecord(snapshot.value);
+  const edge = edgeRecord(record?.edge) ?? record;
+  if (!edge || typeof edge.kind !== 'string') return undefined;
+  const unified = 'from_ref' in edge || 'to_ref' in edge;
+  const from = readEdgeEndpoint(unified ? edge.from_ref : edge.from);
+  const to = readEdgeEndpoint(unified ? edge.to_ref : edge.to);
+  if (!from || !to) return undefined;
+
+  const witnesses: EdgeWitnessRef[] = [];
+  for (const key of ['sourceUses', 'basis']) {
+    if (!(key in edge)) continue;
+    const sources = edge[key];
+    if (!Array.isArray(sources)) return undefined;
+    for (const source of sources) {
+      const witness = readEdgeWitness(source);
+      if (!witness) return undefined;
+      witnesses.push(witness);
+    }
+  }
+  if (snapshot.type === DEFAULT_EDGE_TYPE && !witnesses.length) return undefined;
+  if ('verification' in edge) {
+    const verification = readEdgeWitness(edge.verification);
+    if (!verification) return undefined;
+    witnesses.push(verification);
+  }
+  if (from.witness) witnesses.push(from.witness);
+  if (to.witness) witnesses.push(to.witness);
+  return { fromId: from.id, toId: to.id, kind: edge.kind, witnesses };
 }
 
 async function traverseAuthorizedEdges<T, Preset extends string>(
@@ -181,24 +231,27 @@ async function traverseAuthorizedEdges<T, Preset extends string>(
   options: { edgeType?: string; kinds?: readonly string[]; maxHops?: 1 | 2; allows?: (fact: FactSnapshot) => boolean },
 ): Promise<{ neighborIds: FactId[]; edgeWitnesses: BusWitness[] }> {
   if (!seedIds.length) return { neighborIds: [], edgeWitnesses: [] };
-  const edgeType = options.edgeType ?? 'content.knowledgeEdge';
+  const edgeType = options.edgeType ?? DEFAULT_EDGE_TYPE;
   const maxHops = options.maxHops ?? 1;
   const allowedKinds = options.kinds?.length ? new Set(options.kinds) : undefined;
-  const authorizedEdges: { fromId: FactId; toId: FactId; witness: BusWitness }[] = [];
+  const reader = snapshotFactReaders(tx)(actor.purpose,
+    fact => actor.maySend(fact) === true && (options.allows?.(fact) ?? true));
+  const authorizedEdges: { fromId: FactId; toId: FactId; witnesses: BusWitness[] }[] = [];
   for await (const ids of activeFactPages(tx, [edgeType], actor.purpose)) {
-    const reader = snapshotFactReaders(tx)(actor.purpose, fact => actor.maySend(fact));
     await reader.preloadFollowing(ids);
     for (const id of ids) {
       try {
         const snapshot = await reader.fact(id, { mode: 'following' });
-        if (options.allows && !options.allows(snapshot)) continue;
-        const parsed = readEdgeEndpoints(snapshot.value);
+        const parsed = readTraversalEdge(snapshot);
         if (!parsed || (allowedKinds && !allowedKinds.has(parsed.kind))) continue;
-        authorizedEdges.push({
-          fromId: factId(parsed.fromId),
-          toId: factId(parsed.toId),
-          witness: { ...snapshot.ref, type: snapshot.type, accessEpoch: snapshot.accessEpoch, mode: 'following' },
-        });
+        const witnesses: BusWitness[] = [
+          { ...snapshot.ref, type: snapshot.type, accessEpoch: snapshot.accessEpoch, mode: 'following' },
+        ];
+        for (const ref of parsed.witnesses) {
+          const { ref: opened, type, accessEpoch } = await reader.reopen(ref);
+          witnesses.push({ ...opened, type, accessEpoch, mode: ref.mode });
+        }
+        authorizedEdges.push({ fromId: parsed.fromId, toId: parsed.toId, witnesses });
       } catch (error) {
         if (!isFactUnavailable(error)) throw error;
       }
@@ -210,8 +263,8 @@ async function traverseAuthorizedEdges<T, Preset extends string>(
     if (cached !== undefined) return cached;
     let permit: boolean;
     try {
-      const fact = await guardAccess(tx, { id, mode: 'following' }, actor);
-      permit = !options.allows || options.allows(fact);
+      await reader.fact(id, { mode: 'following' });
+      permit = true;
     } catch (error) {
       if (!isFactUnavailable(error)) throw error;
       permit = false;
@@ -224,7 +277,7 @@ async function traverseAuthorizedEdges<T, Preset extends string>(
     if (await canTraverse(seed)) visited.add(seed);
   }
   let frontier = new Set(visited);
-  const usedEdges = new Map<string, BusWitness>();
+  const usedWitnesses = new Map<string, BusWitness>();
   const discovered: FactId[] = [];
   for (let hop = 0; hop < maxHops && frontier.size > 0; hop += 1) {
     const nextFrontier = new Set<FactId>();
@@ -233,7 +286,9 @@ async function traverseAuthorizedEdges<T, Preset extends string>(
       const backward = frontier.has(edge.toId) ? edge.fromId : undefined;
       for (const candidate of [forward, backward]) {
         if (!candidate || !(await canTraverse(candidate))) continue;
-        usedEdges.set(`${edge.witness.id}:${edge.witness.rev}`, edge.witness);
+        for (const witness of edge.witnesses) {
+          usedWitnesses.set(`${witness.id}:${witness.rev}:${witness.accessEpoch}:${witness.mode}`, witness);
+        }
         if (!visited.has(candidate)) {
           visited.add(candidate);
           nextFrontier.add(candidate);
@@ -243,7 +298,7 @@ async function traverseAuthorizedEdges<T, Preset extends string>(
     }
     frontier = nextFrontier;
   }
-  return { neighborIds: discovered, edgeWitnesses: [...usedEdges.values()] };
+  return { neighborIds: discovered, edgeWitnesses: [...usedWitnesses.values()] };
 }
 
 export function classifyMutationToolError(

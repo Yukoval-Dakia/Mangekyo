@@ -39,6 +39,7 @@ export type BusResolveOptions = {
 export type BusReadResult<T> = {
   readonly items: readonly T[];
   readonly witnesses: readonly BusWitness[];
+  /** Traversed edges and their verified sources, plus neighbors opened by resolve. */
   readonly expandedWitnesses?: readonly BusWitness[];
   /** Large projections may appear only in handles, while their references remain in witnesses. */
   readonly handles?: Readonly<Record<BusHandleId, Omit<BusHandleEntry, 'content'>>>;

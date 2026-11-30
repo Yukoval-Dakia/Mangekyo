@@ -19,6 +19,7 @@ const rev1 = 1 as Revision;
 
 const itemFact = defineFact({ type: 'bus.item', schema: { parse: (value: unknown) => value as JsonObject } });
 const edgeFact = defineFact({ type: 'bus.edge', schema: { parse: (value: unknown) => value as JsonObject } });
+const knowledgeEdgeFact = defineFact({ type: 'content.knowledgeEdge', schema: edgeFact.schema });
 const saveItem = defineCommand({
   type: 'bus.saveItem',
   requiredPurpose: 'teaching',
@@ -34,8 +35,11 @@ const saveEdge = defineCommand({
   type: 'bus.saveEdge',
   requiredPurpose: 'teaching',
   destructive: false,
-  schema: { parse: (value: unknown) => value as { id: string; from_ref: string; to_ref: string; kind: string } },
-  write: (_ctx, input) => [{ kind: 'create', id: factId(input.id), factType: edgeFact.type, purpose: ['teaching'], data: input }],
+  schema: { parse: (value: unknown) => value as JsonObject & { id: string } },
+  write: (_ctx, { id, ...data }) => [{
+    kind: 'create', id: factId(id), factType: 'sourceUses' in data ? knowledgeEdgeFact.type : edgeFact.type,
+    purpose: ['teaching'], data,
+  }],
 });
 const retractItem = defineCommand({
   type: 'bus.retractItem',
@@ -44,11 +48,16 @@ const retractItem = defineCommand({
   schema: { parse: (value: unknown) => value as { id: string; expectedRev: Revision } },
   write: (_ctx, input) => [{ kind: 'retract', id: factId(input.id), expectedRev: input.expectedRev }],
 });
+const setPurpose = defineCommand({
+  type: 'bus.setPurpose', requiredPurpose: 'teaching', destructive: true,
+  schema: { parse: (value: unknown) => value as { id: string; expectedRev: Revision; purpose: string[] } },
+  write: (_ctx, { id, ...input }) => [{ kind: 'set_purpose', id: factId(id), ...input }],
+});
 const busMod: LoadedModule = {
   definition: defineModule({ name: 'bus-test' }),
-  facts: new Map([[itemFact.type, itemFact], [edgeFact.type, edgeFact]]),
+  facts: new Map([[itemFact.type, itemFact], [edgeFact.type, edgeFact], [knowledgeEdgeFact.type, knowledgeEdgeFact]]),
   commands: new Map<string, Record<string, unknown>>([
-    [saveItem.type, saveItem], [saveEdge.type, saveEdge], [retractItem.type, retractItem],
+    [saveItem.type, saveItem], [saveEdge.type, saveEdge], [retractItem.type, retractItem], [setPurpose.type, setPurpose],
   ]),
   slots: new Map(),
   derivers: new Map(),
@@ -121,6 +130,60 @@ describe('Wave G1 unified kernel bus and declaration surface', () => {
         ref: { learner, id: idA, rev: rev1 }, type: 'activity.workbookPaper', accessEpoch: '1' as FactSnapshot['accessEpoch'],
         purpose: ['teaching'], value: { title: '随堂小测', questions: [{ id: 'q1', kind: 'exact' }] },
       })).toMatchObject({ modality: 'workbook', items: [{ id: 'q1', kind: 'exact' }] });
+    }, { postgres: false });
+  });
+
+  it.each([
+    { shape: 'sourceUses', changed: 'support', edgeType: knowledgeEdgeFact.type },
+    { shape: 'basis', changed: 'support', edgeType: edgeFact.type },
+    { shape: 'basis', changed: 'endpoint', edgeType: edgeFact.type },
+  ])('rechecks $shape when $changed access changes', async ({ shape, changed, edgeType }) => {
+    await withLearnerDatabase(learner, async db => {
+      const handle = createCommandHandler(db, { modules: [busMod], hooks: createPropagationHooks([]) });
+      const bus = createBusScope({ db, learner }, {
+        actor: 'companion', purpose: 'teaching', defaultPreset: 'full', presets, maySend: () => true,
+      }, handle);
+      const write = async (name: string, type: string, input: JsonObject) => {
+        expect(await handle({ learner, actor: 'learner', purpose: 'teaching', id: cmd(name), type, input }))
+          .toMatchObject({ state: 'done' });
+      };
+      const sourceUse = (id: string) => ({ id, rev: rev1, accessEpoch: '0' });
+      for (const [name, id] of [['from', idA], ['to', idB], ['support', idC]] as const) {
+        await write(name, saveItem.type, { id, data: { title: name } });
+      }
+      const from = { kind: 'concept', sourceUse: sourceUse(idA) };
+      const to = { kind: 'concept', sourceUse: sourceUse(idB) };
+      const support = { ...sourceUse(idC), learner, type: itemFact.type, mode: 'pinned' };
+      await write('edge', saveEdge.type, {
+        id: idEdge1, kind: 'prerequisite',
+        ...(shape === 'sourceUses'
+          ? { from, to, scope: '', sourceUses: [from.sourceUse, to.sourceUse, sourceUse(idC)] }
+          : { from_ref: from, to_ref: to, basis: [support] }),
+      });
+      const query = () => bus.query({ types: [itemFact.type], edgeHop: { fromIds: [idA], edgeType } });
+      const resolve = () => bus.resolve([{ id: idA, mode: 'following' }], 'full', { expandEdges: { edgeType } });
+      const queried = await query();
+      expect(queried.items.map(item => item.id)).toEqual([idB]);
+      expect(queried.expandedWitnesses).toContainEqual(support);
+      expect((await resolve()).expandedWitnesses).toContainEqual(support);
+      expect(await bus.query({
+        types: [itemFact.type], edgeHop: { fromIds: [idA], edgeType }, spoilerFilter: fact => fact.ref.id !== idC,
+      })).toEqual({ items: [], witnesses: [] });
+
+      await write('change-access', setPurpose.type, {
+        id: changed === 'support' ? idC : idB, expectedRev: rev1,
+        purpose: changed === 'support' ? ['storage'] : ['storage', 'teaching'],
+      });
+      const refs = [idA, idB].map(id => ({ id, mode: 'following' as const }));
+      expect((await bus.resolve(refs, 'full')).items.map(item => item.id)).toEqual([idA, idB]);
+      expect(await query()).toEqual({ items: [], witnesses: [] });
+      expect((await resolve()).expandedWitnesses).toEqual([]);
+      if (changed === 'support') {
+        await write('restore-support', setPurpose.type, { id: idC, expectedRev: 2, purpose: ['teaching'] });
+        expect((await bus.resolve([{ id: idC, mode: 'following' }], 'full')).witnesses[0]?.accessEpoch).toBe('2');
+        expect(await query()).toEqual({ items: [], witnesses: [] });
+        expect((await resolve()).expandedWitnesses).toEqual([]);
+      }
     }, { postgres: false });
   });
 
