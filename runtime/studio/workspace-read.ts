@@ -55,7 +55,7 @@ export function readWorkspaceAppealGrades(tx: ReadTransaction, attempt: FactSnap
     await checkStudioNotionFact(tx, fact, purpose, maySend);
     track(fact, options.mode);
     return fact;
-  } }, paperId, attempt.ref, paper.questions, cutoff === undefined ? undefined : id => workbookWitnessesBy(tx, [{ id, rev: 1 as Revision }], cutoff));
+  } }, paperId, attempt.ref, paper.questions, cutoff === undefined ? undefined : ref => workbookWitnessesBy(tx, [ref], cutoff));
 }
 
 export async function readWorkspaceAttemptAssessments(tx: ReadTransaction, attempt: FactSnapshot, maySend: WorkspaceSourceRecipient,

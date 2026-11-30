@@ -6,6 +6,7 @@ import { commandId, derivationId, factId, isFactUnavailable, readEffectiveDeriva
 import { applyFactWrites } from '../../../kernel/src/commands/writes.ts';
 import { readConceptAttemptEvidence } from '../../../modules/activity/concept-evidence.ts';
 import { gatherWeaknessOverview } from '../../../modules/companion/weakness-overview.ts';
+import { readWorkbookAppealGrade } from '../../../modules/learner/workbook-appeal-grade.ts';
 import { projectBatchConceptMastery } from '../../../modules/learner/knowledge-mastery.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { workbookPaperType, workbookRubricAssessmentVersion, workbookRubricVersion } from '../../../modules/activity/workbook-values.ts';
@@ -224,17 +225,46 @@ it.skipIf(!testDatabaseUrl)('persists three separate review actions through real
         history: [{ priorAssessmentSnapshot: { verdict: 'incorrect', score: { earned: 0, maximum: 4 }, feedback: '原判零分' }, resolution: { outcome: 'overturned' } }],
       } } });
 
+      const q2Target = { id: attemptId, rev: 2 as Revision };
+      const currentQ2 = () => host.snapshot(tx => readWorkbookAppealGrade(host.read(tx, 'teaching'), paperId, q2Target, 'q2'));
+      const beforeRenewal = await currentQ2();
+      expect(beforeRenewal).toMatchObject({ verdict: 'partial' });
+      await grant(sourceId, 2, false);
+      expect(await call('/appeals/q2/reevaluate', { requestId: 'recheck-q2-revoked' })).toMatchObject({
+        status: 'pending', message: expect.stringContaining('教学用途'), history: [{ status: 'resolved' }],
+      });
+      expect(await currentQ2()).toBeUndefined();
+      expect(prompts).toHaveLength(2);
+      await grant(sourceId, 3, true);
+      expect(await call('/appeals/q2/reevaluate', { requestId: 'recheck-q2-restored' })).toMatchObject({
+        status: 'resolved', stale: false, attemptRef: q2Target, history: [{ status: 'resolved' }, { status: 'resolved' }],
+      });
+      expect(await currentQ2()).toMatchObject({ ref: { id: beforeRenewal!.ref.id, rev: 2 },
+        basis: { inputs: expect.arrayContaining([expect.objectContaining({ id: sourceId, rev: 4, accessEpoch: '3' })]) } });
+
+      await grant(sourceId, 4, false);
+      await grant(sourceId, 5, true);
+      expect(await call('/review-actions')).toMatchObject({ appeals: { q2: { stale: true } } });
+      const renewed = { ...appeal('q2'), requestId: 'resubmit-q2', reason: '授权已恢复，请复核分步答案', evaluateNow: false };
+      expect(await call('/appeals', renewed)).toMatchObject({ status: 'pending', stale: false, reason: renewed.reason });
+      expect(await call('/appeals/q2/reevaluate', { requestId: 'recheck-q2-resubmitted' })).toMatchObject({
+        status: 'resolved', stale: false, attemptRef: q2Target,
+        history: [{ reason: appeal('q2').reason }, { reason: appeal('q2').reason }, { reason: renewed.reason }],
+      });
+      expect(await currentQ2()).toMatchObject({ ref: { id: beforeRenewal!.ref.id, rev: 3 }, verdict: 'partial' });
+      expect(prompts).toHaveLength(4);
+
       const denied = [
-        ['q4', sourceId], ['q5', originalGradeBasis], ['q6', paperId], ['q7', attemptId],
+        ['q4', sourceId, 6], ['q5', originalGradeBasis, 2], ['q6', paperId, 2], ['q7', attemptId, 2],
       ] as const;
-      for (const [itemId, basisId] of denied) {
+      for (const [itemId, basisId, rev] of denied) {
         const pending = await call('/appeals', { ...appeal(itemId), evaluateNow: false });
         if (itemId === 'q5') expect(pending).toMatchObject({ priorAssessmentSnapshot: { source: 'rubric', feedback: '原判零分' } });
-        await grant(basisId, 2, false);
+        await grant(basisId, rev, false);
         const result = await call('/appeals/' + itemId + '/reevaluate', { requestId: 'denied-' + itemId });
         expect(result).toMatchObject({ status: 'pending', message: expect.stringContaining('教学用途') });
         expect(result).not.toHaveProperty('resolution');
-        expect(prompts).toHaveLength(2);
+        expect(prompts).toHaveLength(4);
         expect(await call('/review-actions')).toMatchObject({ appeals: { [itemId]: { status: 'pending' } } });
         if (basisId === paperId) await grant(paperId, 3, true);
       }

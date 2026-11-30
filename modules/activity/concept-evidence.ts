@@ -1,5 +1,5 @@
 import { readWorkbookAppealGrade } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
-import { FactNotFoundError, factId, parseManifest, type CriterionObservationV2, type EvidenceEventV1, type FactId, type FactSnapshot, type ReadContext, type Revision, type Tick } from '@mangekyo/kernel';
+import { FactNotFoundError, factId, listRevisionProvenance, parseManifest, type CriterionObservationV2, type EvidenceEventV1, type FactId, type FactSnapshot, type ReadContext, type Revision, type Tick } from '@mangekyo/kernel';
 import type { QuestionConceptLink } from '@mangekyo/module-content/facts/knowledge-graph-overview';
 import { eventAttributedKcIds, eventKcOutcome, formalItemCriteriaV2 } from '@mangekyo/module-learner/facts/evidence-slice-v2';
 import { widenedRevOr } from '@mangekyo/module-learner/facts/widened-rev';
@@ -330,7 +330,7 @@ export async function readConceptAttemptEvidence(
       pushRows(targets, process, outcome, { itemId: question.id,
         ...(scoreNorm !== undefined ? { scoreNorm } : {}), ...(errorStage !== undefined ? { errorStage } : {}),
         ...(authorizedCriteria?.length ? { criteria: authorizedCriteria } : {}),
-        ...(appeal ? { recordedTick: await factBirthTick(tx, appeal.ref.id) ?? birth.tick } : {}) }, { id: paperFact.ref.id, rev: paperFact.ref.rev, type: paperFact.type },
+        ...(appeal ? { recordedTick: (await listRevisionProvenance(tx, [appeal.ref]))[0]?.tick ?? birth.tick } : {}) }, { id: paperFact.ref.id, rev: paperFact.ref.rev, type: paperFact.type },
       ...(appeal ? [{ ...appeal.ref, type: 'learner.workbookAppealGrade' }, ...appeal.basisRefs] : []));
     }
   }

@@ -1,4 +1,5 @@
 import { defineCommand, isFactNotFound, type FactWrite } from '@mangekyo/kernel';
+import { readWorkbookAppealGrade } from '../workbook-appeal-grade.ts';
 import { appealInput, submitWorkbookAppeal, workbookGradeAppeal, workbookGradeAppealType, workbookReviewId, workbookReviewWitness } from '../workbook-review-values.ts';
 
 export default defineCommand({
@@ -18,7 +19,8 @@ export default defineCommand({
     if (!current) return [{ kind: 'create', id, factType: workbookGradeAppealType, data: { ...data, history: [] }, purpose: ['storage'] }];
     if (current.type !== workbookGradeAppealType) throw new Error('申诉记录类型不符。');
     const { paperId, attemptId, itemId, history, ...previous } = workbookGradeAppeal(current.value);
-    if (previous.attemptRef.rev === attemptRef.rev) return [];
+    if (previous.attemptRef.rev === attemptRef.rev &&
+        (previous.status === 'pending' || await readWorkbookAppealGrade(read, paperId, attemptRef, itemId))) return [];
     return [{ kind: 'correct', id, expectedRev: current.ref.rev, data: { ...data, history: previous.status === 'pending' ? [...history, previous] : history } }];
   },
 });

@@ -1,3 +1,4 @@
+export { revisionsOnlyChangeGrants } from './commands/fact-collection.ts';
 export * from './declarations/index.ts';
 export { createHmac, randomInt, stableId, timingSafeEqual } from './declarations/random.ts';
 export { FactNotFoundError } from './declarations/read-errors.ts';

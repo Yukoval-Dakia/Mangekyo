@@ -1,6 +1,8 @@
-import { factId, isFactUnavailable, parseManifest, stableId, type FactId, type FactSnapshot, type ReadContext, type Revision } from '@mangekyo/kernel';
+import { factId, isFactUnavailable, parseManifest, stableId, type FactId, type FactSnapshot, type Manifest, type ReadContext, type Revision } from '@mangekyo/kernel';
 import { reviewObject, reviewRevision, workbookAppealScoring, workbookReviewTarget, type WorkbookReviewTarget } from './workbook-review-values.ts';
 
+export const alignWorkbookAppealGradePurpose = 'learner.alignWorkbookAppealGradePurpose';
+export const workbookAppealGradePurposes = (basis: Manifest) => basis.purpose === 'teaching' ? ['storage', 'teaching'] : ['storage'];
 export const workbookAppealGradeType = 'learner.workbookAppealGrade';
 export const workbookAppealGradeId = ({ paperId, attemptId, itemId }: WorkbookReviewTarget, rev: Revision) =>
   factId(stableId(workbookAppealGradeType, paperId, attemptId, itemId, String(rev)));
@@ -21,11 +23,11 @@ type GradeBasisRef = Pick<FactSnapshot, 'type'> & Pick<FactSnapshot['ref'], 'id'
 export type WorkbookAppealGrades = ReadonlyMap<string, WorkbookAppealGrade & { ref: FactSnapshot['ref']; basisRefs: readonly GradeBasisRef[] }>;
 type FactRead = { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> };
 
-export async function readWorkbookAppealGrade(read: FactRead, paperId: string, attempt: { id: FactId; rev: Revision }, itemId: string) {
+export async function readWorkbookAppealGrade(read: FactRead, paperId: string, attempt: { id: FactId; rev: Revision }, itemId: string, includes?: (ref: FactSnapshot['ref']) => boolean | Promise<boolean>) {
   const target = { paperId: factId(paperId), attemptId: attempt.id, itemId };
   try {
     const fact = await read.fact(workbookAppealGradeId(target, attempt.rev), { mode: 'following' });
-    if (fact.type !== workbookAppealGradeType) return;
+    if (fact.type !== workbookAppealGradeType || (includes && !await includes(fact.ref))) return;
     const grade = workbookAppealGrade(fact.value);
     if (grade.paperId !== target.paperId || grade.attemptId !== attempt.id || grade.attemptRev !== attempt.rev ||
         grade.itemId !== itemId || grade.basis.learner !== fact.ref.learner) return;
@@ -47,11 +49,10 @@ export async function readWorkbookAppealGrade(read: FactRead, paperId: string, a
 }
 
 export async function readWorkbookAppealGrades(read: FactRead, paperId: string, attempt: { id: FactId; rev: Revision }, items: readonly { id: string }[],
-  includes: (id: FactId) => boolean | Promise<boolean> = () => true) {
+  includes?: (ref: FactSnapshot['ref']) => boolean | Promise<boolean>) {
   const grades = new Map<string, NonNullable<Awaited<ReturnType<typeof readWorkbookAppealGrade>>>>();
   for (const { id } of items) {
-    if (!await includes(workbookAppealGradeId({ paperId: factId(paperId), attemptId: attempt.id, itemId: id }, attempt.rev))) continue;
-    const grade = await readWorkbookAppealGrade(read, paperId, attempt, id);
+    const grade = await readWorkbookAppealGrade(read, paperId, attempt, id, includes);
     if (grade) grades.set(id, grade);
   }
   return grades;

@@ -156,14 +156,17 @@ export async function readRevisionManifestTick(tx: ReadTransaction, id: FactId, 
 
 export type FactRevisionProvenance = { readonly id: FactId; readonly author: string; readonly tick: Tick };
 
-export async function listRevisionProvenance(tx: ReadTransaction, refs: readonly { id: FactId; rev: Revision }[]) {
+export async function listRevisionProvenance(tx: {
+  learner: ReadTransaction['learner'];
+  query<Row>(sql: string, params: readonly (string | readonly string[])[]): Promise<{ rows: readonly Row[] }>;
+}, refs: readonly { id: FactId; rev: Revision }[]) {
   if (!refs.length) return [] as FactRevisionProvenance[];
   const { rows } = await tx.query<{ fact_id: FactId; author: string; tick: string | bigint | number }>(
     `SELECT original.fact_id,original.author,source.tick FROM fact_revs source
      JOIN fact_revs original ON (original.learner_id,original.fact_id,original.rev)=(source.learner_id,source.fact_id,1)
      JOIN unnest($2::text[],$3::int[]) chosen(id,rev) ON (source.fact_id,source.rev)=(chosen.id,chosen.rev)
      WHERE source.learner_id=$1`,
-    [tx.learner, refs.map(ref => ref.id), refs.map(ref => ref.rev)],
+    [tx.learner, refs.map(ref => ref.id), refs.map(ref => String(ref.rev))],
   );
   return rows.map(row => ({ id: row.fact_id, author: row.author, tick: String(row.tick) as Tick }));
 }

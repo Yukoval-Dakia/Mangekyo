@@ -1,5 +1,5 @@
-import { defineCommand, type FactWrite } from '@mangekyo/kernel';
-import { workbookAppealGradeId, workbookAppealGradeType } from '../workbook-appeal-grade.ts';
+import { defineCommand, isFactNotFound, type FactWrite } from '@mangekyo/kernel';
+import { workbookAppealGradeId, workbookAppealGradePurposes, workbookAppealGradeType } from '../workbook-appeal-grade.ts';
 import { resolveWorkbookAppeal, reviewObject, reviewRevision, workbookGradeAppeal, workbookGradeAppealType,
   workbookReviewId, workbookReviewTarget, workbookReviewWitness } from '../workbook-review-values.ts';
 
@@ -20,11 +20,17 @@ export default defineCommand({
     const settled = { ...pending, status: 'resolved' as const, resolution };
     const target = { paperId, attemptId, itemId };
     const { verdict, score, resolvedAt } = resolution;
+    const gradeId = workbookAppealGradeId(target, attemptRef.rev);
+    const previous = await read.fact(gradeId, { mode: 'following' }).catch(error => {
+      if (isFactNotFound(error)) return undefined;
+      throw error;
+    });
+    if (previous && previous.type !== workbookAppealGradeType) throw new Error('复核判分记录类型不符。');
+    const data = { ...target, attemptRev: attemptRef.rev, verdict, ...(score ? { score } : {}), resolvedAt, basis: assessmentBasis };
     return [
       { kind: 'correct', id, expectedRev: input.expectedRev, data: { ...target, ...settled, history: [...history, settled] } },
-      { kind: 'create', id: workbookAppealGradeId(target, attemptRef.rev), factType: workbookAppealGradeType,
-        purpose: [...new Set(['storage', assessmentBasis.purpose])],
-        data: { ...target, attemptRev: attemptRef.rev, verdict, ...(score ? { score } : {}), resolvedAt, basis: assessmentBasis } },
+      previous ? { kind: 'correct', id: gradeId, expectedRev: previous.ref.rev, data }
+        : { kind: 'create', id: gradeId, factType: workbookAppealGradeType, purpose: workbookAppealGradePurposes(assessmentBasis), data },
     ];
   },
 });

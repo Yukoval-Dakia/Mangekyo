@@ -1,4 +1,4 @@
-import { readWorkbookAppealGrade, workbookAppealGradeId } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
+import { readWorkbookAppealGrade } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
 import { factId, type DerivationId, type FactId, type FactRef, type FactSnapshot, type ReadContext, type Revision, type Tick } from '@mangekyo/kernel';
 import type { AssessmentResult, AssessmentRevisionRef } from './assessment-values.ts';
 import { formalItemOutcome } from './workbook-assessment-values.ts';
@@ -156,9 +156,8 @@ export function workbookEvidenceReader<Tx extends ActivityEvidenceReadScope>({
         (await workbookItemHistory(tx, target, birth.tick, release.issued.fact.ref.id, release.issued.tick)).cross_help) {
       process = activityHelpProcess({ kind: 'unknown', reason: 'incomplete-observation', evidenceRefs: [] }, []);
     }
-    const gradeId = workbookAppealGradeId({ paperId: target.paper.id, attemptId: id, itemId: target.itemId }, submission.ref.rev);
-    const appeal = !controlled && (cutoff === undefined || await workbookWitnessesBy(tx, [{ id: gradeId, rev: 1 as Revision }], cutoff))
-      ? await readWorkbookAppealGrade(read, attempt.paperId, submission.ref, target.itemId) : undefined;
+    const appeal = controlled ? undefined : await readWorkbookAppealGrade(read, attempt.paperId, submission.ref, target.itemId,
+      cutoff === undefined ? undefined : ref => workbookWitnessesBy(tx, [ref], cutoff));
     let formal: ReturnType<typeof formalItemOutcome>;
     if (!appeal && !controlled && paper.assessmentRelease && readFormalAssessment) {
       const saved = await readFormalAssessment(tx, paper.assessmentRelease.releaseRef, submission, opened.source, cutoff).catch(error => {

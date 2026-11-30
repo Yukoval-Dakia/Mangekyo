@@ -1,4 +1,4 @@
-import { isJson, type Asset as KernelAsset, learnerId, parseFactRevisionBasis, type FactRevisionBasis, type FactRef, type FactSnapshot, type JsonObject, type ReadContext } from '@mangekyo/kernel';
+import { isJson, type Asset as KernelAsset, learnerId, parseFactRevisionBasis, type FactRevisionBasis, type FactId, type FactRef, type FactSnapshot, type JsonObject, type ReadContext, type Revision } from '@mangekyo/kernel';
 import { bindQuestionAssessment } from './assessment-values.ts';
 import { parseKnowledgeEntity, type KnowledgeEntityKind } from './knowledge-entity.ts';
 import { fields, key, list, optionalKey, pageId, record, revision, text } from './parse.ts';
@@ -520,19 +520,28 @@ export async function checkSharedMaterialProvenance(read: AssetReader, witnesses
   }
 }
 
-export async function checkQuestionTeachingSources(read: AssetReader, asset: Pick<QuestionAsset, 'basis'>) {
+export async function checkQuestionTeachingSources(read: AssetReader, asset: Pick<QuestionAsset, 'basis'>,
+  grantOnly?: (id: FactId, before: Revision, after: Revision) => Promise<boolean>) {
   const pending: QuestionSource[] = (asset.basis ?? []).map(source => ({ mode: 'pinned', ...source }));
   const checked = new Map<string, FactSnapshot>();
   const unavailable = () => new AssetBasisError('题目来源未授权教学用途或依据已变化。');
 
   while (pending.length) {
-    const source = pending.pop()!;
+    let source = pending.pop()!;
     const key = `${source.mode}:${source.id}:${source.rev}`;
     const previous = checked.get(key);
     if (!previous && checked.size >= assetBasisLimit) throw unavailable();
-    const fact = previous ?? await read.fact(source.id, source.mode === 'pinned'
+    let fact = previous ?? await read.fact(source.id, source.mode === 'pinned'
       ? { mode: 'pinned', rev: source.rev, requirePurpose: 'teaching' }
       : { mode: 'following' });
+    if (grantOnly && (fact.ref.rev !== source.rev || fact.accessEpoch !== source.epoch)) {
+      const current = source.mode === 'following' ? fact : await read.fact(source.id, { mode: 'following' });
+      await read.fact(source.id, { mode: 'pinned', rev: source.rev, requirePurpose: 'teaching' });
+      if (current.ref.rev <= source.rev || BigInt(current.accessEpoch) <= BigInt(source.epoch) ||
+          !await grantOnly(source.id, source.rev, current.ref.rev)) throw unavailable();
+      source = { ...source, rev: current.ref.rev, epoch: current.accessEpoch };
+      fact = current;
+    }
     if (fact.ref.id !== source.id || fact.ref.rev !== source.rev || fact.accessEpoch !== source.epoch ||
         (source.mode === 'pinned' && fact.type !== source.type) ||
         (!fact.purpose.includes('teaching') && !fact.purpose.includes('all'))) throw unavailable();

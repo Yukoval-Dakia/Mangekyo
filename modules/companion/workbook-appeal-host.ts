@@ -1,7 +1,7 @@
-import { readWorkbookAppealGrade } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
+import { alignWorkbookAppealGradePurpose, readWorkbookAppealGrade, workbookAppealGradeId, workbookAppealGradePurposes } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
 import {
   commandId, createAuthorizedFactReader, derivationId, factId, isFactNotFound, isFactUnavailable, isKernelErrorKind, invalidateFactViewDependents, manifestFactInputs, parseManifest, readDerivationSlot, readEffectiveDerivation,
-  revalidateManifest, stableId, type CommandRuntimeOptions, type DbTransaction, type FactId, type FactReadOptions, type FactSnapshot, type HostCommandInput, type LearnerHost, type Manifest,
+  revalidateManifest, revisionsOnlyChangeGrants, stableId, type CommandRuntimeOptions, type DbTransaction, type FactId, type FactReadOptions, type FactSnapshot, type HostCommandInput, type LearnerHost, type Manifest,
   type ManifestInput, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel';
 import type { AssessmentRelease, AssessmentRevisionRef } from '@mangekyo/module-content/facts/assessment';
@@ -122,7 +122,7 @@ export function openWorkbookAppealHost({ host, command, checkWatermark, fail, re
     tx: ReadTransaction,
     maySend: (fact: FactSnapshot) => boolean,
     target: WorkbookReviewTarget,
-    prior: PriorWorkbookAssessment,
+    prior: PriorWorkbookAssessment, renewed: boolean,
   ): Promise<TeachingBasis> {
     const facts = new Map<string, FactSnapshot>();
     const inputs = new Map<string, FactWitness>();
@@ -133,14 +133,16 @@ export function openWorkbookAppealHost({ host, command, checkWatermark, fail, re
         mode: mode === 'pinned' ? 'pinned' : 'following' });
     });
     const { attempt, question } = await loadItem(read, target);
+    const grantOnly = renewed ? (id: FactId, before: Revision, after: Revision) =>
+      revisionsOnlyChangeGrants(tx, id, before, after) : undefined;
     const checkUpstream = async (source: FactSnapshot) => {
       if (source.ref.id === target.paperId || source.ref.id === target.attemptId) return;
       await checkQuestionTeachingSources(read, { basis: [
         { id: source.ref.id, rev: source.ref.rev, epoch: source.accessEpoch, type: source.type },
-      ] });
+      ] }, grantOnly);
     };
     if (question.kind === 'bank') await readFrozenWorkbookBank(read, { ...attempt.paper, questions: [question] });
-    await checkQuestionTeachingSources(read, { basis: sharedMaterialWitnesses(question.sharedMaterials) });
+    await checkQuestionTeachingSources(read, { basis: sharedMaterialWitnesses(question.sharedMaterials) }, grantOnly);
     if (attempt.paper.materialId !== null)
       await checkUpstream(await read.fact(factId(attempt.paper.materialId), { mode: 'following' }));
 
@@ -152,7 +154,11 @@ export function openWorkbookAppealHost({ host, command, checkWatermark, fail, re
     }
     for (const basis of attempt.basis ?? []) {
       const source = await read.fact(basis.id, { mode: 'following' });
-      if (source.ref.rev !== basis.rev || source.accessEpoch !== basis.epoch) throw new Error(teachingPending);
+      if (source.ref.rev !== basis.rev || source.accessEpoch !== basis.epoch) {
+        if (!grantOnly || source.ref.rev <= basis.rev || BigInt(source.accessEpoch) <= BigInt(basis.epoch) ||
+            !await grantOnly(basis.id, basis.rev, source.ref.rev)) throw new Error(teachingPending);
+        await read.fact(basis.id, { mode: 'pinned', rev: basis.rev });
+      }
       await checkUpstream(source);
     }
 
@@ -256,8 +262,24 @@ export function openWorkbookAppealHost({ host, command, checkWatermark, fail, re
 
   async function reevaluate(target: WorkbookReviewTarget, watermark: string, expectedReason?: string) {
     const id = workbookReviewId(workbookGradeAppealType, target);
-    const gathered = await host.snapshot(async tx => {
+    const gathered = await host.lockedTx(async tx => {
       await checkWatermark(tx, watermark);
+      const storageRead = host.read(tx, storage);
+      const existing = await optionalFact(storageRead, id);
+      if (!existing || existing.type !== workbookGradeAppealType) return fail(404, '找不到该题的申诉。');
+      const previous = workbookGradeAppeal(existing.value);
+      const liveItem = await loadItem(storageRead, target);
+      const applies = previous.attemptRef.rev === liveItem.attemptRef.rev &&
+        previous.status === 'resolved' && Boolean(await readWorkbookAppealGrade(storageRead, target.paperId, liveItem.attemptRef, target.itemId));
+      if (previous.status === 'resolved') {
+        if (applies || previous.attemptRef.rev !== liveItem.attemptRef.rev || expectedReason !== undefined)
+          return { view: appealView(existing, previous, liveItem.attemptRef.rev, undefined, applies) };
+        const prior = await originalAssessment(tx, target, liveItem);
+        await command(tx, (_tx, _request, base) => bindWorkbookReviewWitness(base, {
+          ...target, attemptRef: liveItem.attemptRef, now: new Date().toISOString(), prior,
+        }), { type: submitWorkbookAppeal, purpose: storage, deletionWatermark: watermark,
+          id: commandId(stableId(submitWorkbookAppeal, id, String(existing.ref.rev))), input: { ...target, reason: previous.reason } });
+      }
       const inputs = new Map<string, FactWitness>();
       const read = host.trackingReader(tx, storage, () => true, (fact, mode) => {
         inputs.set(JSON.stringify([fact.ref.id, mode, fact.ref.rev]), { kind: 'fact', id: fact.ref.id,
@@ -272,12 +294,9 @@ export function openWorkbookAppealHost({ host, command, checkWatermark, fail, re
       return { item, fact, appeal, manifest };
     });
 
+    if ('view' in gathered) return gathered.view;
     const { item, fact, appeal, manifest } = gathered;
     const current = (message?: string) => appealView(fact, appeal, item.attemptRef.rev, message);
-    if (appeal.status === 'resolved') {
-      const applies = await host.snapshot(tx => readWorkbookAppealGrade(host.read(tx, storage), target.paperId, item.attemptRef, target.itemId));
-      return appealView(fact, appeal, item.attemptRef.rev, undefined, Boolean(applies));
-    }
     if (expectedReason !== undefined && appeal.reason !== expectedReason) return current();
 
     const verifyArchive = async (tx: ReadTransaction) => {
@@ -286,7 +305,8 @@ export function openWorkbookAppealHost({ host, command, checkWatermark, fail, re
     };
     const openTeaching: RunnerInput['openTeaching'] = async (tx, maySend) => {
       try {
-        const basis = await readTeachingBasis(tx, maySend, target, appeal.priorAssessmentSnapshot);
+        const renewed = appeal.history.some(entry => entry.status === 'resolved' && entry.attemptRef.rev === appeal.attemptRef.rev);
+        const basis = await readTeachingBasis(tx, maySend, target, appeal.priorAssessmentSnapshot, renewed);
         if (appeal.attemptRef.rev !== item.attemptRef.rev) return { pending: revisionPending };
         return { ...basis, async verify(inner) {
           await verifyArchive(inner);
@@ -347,6 +367,14 @@ export function openWorkbookAppealHost({ host, command, checkWatermark, fail, re
         type: resolveWorkbookAppeal, purpose: storage, deletionWatermark: watermark,
         id: commandId(stableId(resolveWorkbookAppeal, id, String(fact.ref.rev))), input: { ...target, expectedRev: fact.ref.rev },
       });
+      const grade = await read.fact(workbookAppealGradeId(target, item.attemptRef.rev), { mode: 'following' });
+      const gradePurposes = workbookAppealGradePurposes(assessmentBasis);
+      if (gradePurposes.length !== grade.purpose.length || gradePurposes.some(use => !grade.purpose.includes(use))) {
+        await command(tx, (_tx, _request, base) => bindWorkbookReviewWitness(base, {
+          ...target, attemptRef: item.attemptRef, now, resolution,
+        }), { type: alignWorkbookAppealGradePurpose, purpose: storage, deletionWatermark: watermark,
+          id: commandId(stableId(alignWorkbookAppealGradePurpose, id, String(fact.ref.rev))), input: target });
+      }
       await invalidateFactViewDependents(tx, await host.clock(tx), item.attemptRef,
         [workbookRubricAssessmentType, workbookFormalAssessmentType], appeal.priorAssessmentSnapshot.assessmentId);
       const resolved = await read.fact(id, { mode: 'following' });
