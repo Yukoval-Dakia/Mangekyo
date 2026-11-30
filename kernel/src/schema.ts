@@ -1,3 +1,4 @@
+import { insertMigratedRows } from './db/insert.ts';
 import { finishWorkPayloadCutover } from './work/legacy-payload-erasure.ts';
 import { migrateWorkPayloads } from './work/payload-erasure.ts';
 import { installErasureFence, migrateLifecycle, requireLifecycleCutover } from './lifecycle.ts';
@@ -199,16 +200,16 @@ async function migrateDurableWork(tx: DbQuery): Promise<void> {
   const batchSize = 500;
   for (let offset = 0; offset < rows.length; offset += batchSize) {
     const batch = rows.slice(offset, offset + batchSize);
-    await tx.query(`WITH allocated AS (
-      SELECT * FROM unnest($1::text[], $2::text[], $3::text[]) AS t(learner_id, id, intent_id)
-    ), ready AS (
-      UPDATE work w SET execution_ref = a.intent_id FROM allocated a
-      WHERE w.learner_id = a.learner_id AND w.id = a.id
-      RETURNING w.learner_id, w.execution_ref, w.id, w.generation
-    )
-    INSERT INTO work_outbox (learner_id, intent_id, work_id, generation, state)
-    SELECT learner_id, execution_ref, id, generation, 'pending' FROM ready`,
-    [batch.map(row => row.learner_id), batch.map(row => row.id), batch.map(() => newUlid())]);
+    const { rows: ready } = await tx.query<{ learner_id: string; intent_id: string; work_id: string; generation: string }>(
+      `WITH allocated AS (
+        SELECT * FROM unnest($1::text[], $2::text[], $3::text[]) AS t(learner_id, id, intent_id)
+      )
+      UPDATE work w SET execution_ref=a.intent_id FROM allocated a
+      WHERE w.learner_id=a.learner_id AND w.id=a.id
+      RETURNING w.learner_id, w.execution_ref AS intent_id, w.id AS work_id, w.generation::text`,
+      [batch.map(row => row.learner_id), batch.map(row => row.id), batch.map(() => newUlid())],
+    );
+    await insertMigratedRows(tx, 'work_outbox', ready.map(row => ({ ...row, state: 'pending' })));
   }
   await tx.query("ALTER TABLE work ADD CHECK (state <> 'ready' OR execution_ref IS NOT NULL)");
 }

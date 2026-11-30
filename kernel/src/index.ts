@@ -18,7 +18,21 @@ export { invalidateDerivationTree } from './derivations/propagation.ts';
 export { revalidateManifest } from './derivations/revalidate.ts';
 export { storeSettledValue } from './derivations/settled-value.ts';
 export { cancelPendingWork } from './work/index.ts';
-export { createBusScope, guardAccess } from './bus.ts';
+export {
+  classifyMutationToolError,
+  cosineSimilarity,
+  createBusScope,
+  createToolError,
+  guardAccess,
+  mergeStickyOverlay,
+  rrfFuse,
+} from './bus.ts';
+export {
+  deriveDeclarationSurface,
+  type DeclarationSurface,
+  type DeclarationSurfaceCatalog,
+  type DeclarationToolEntry,
+} from './declarations/surface.ts';
 export { createLearnerHost, type HostCommandInput, type LearnerHost } from './host.ts';
 export {
   classifyKernelError,
@@ -40,12 +54,14 @@ export {
   listCompletedEffects,
   listCurrentSlotFacts,
   listEffectLabels,
+  listEffectReceipts,
   listFactIds,
   listFactRevisions,
   listFactsStatus,
   listRevisionProvenance,
   markSlotFailed,
   readDerivationSlot,
+  readEffectReceipt,
   readEffectiveDerivation,
   readFactBirthTick,
   readFactCommandBirth,
@@ -69,3 +85,48 @@ export {
   type FactStatusRow,
   type SlotFailure,
 } from './commands/fact-queries.ts';
+export {
+  findLatestRecallSubmission,
+  listArtifactActionReceipts,
+  listNotionDenialSteps,
+  listNotionSourceRevisions,
+  listPinnedTeachingMetadata,
+  listPriorTeachingWrites,
+  listRecentStudyConversations,
+  listTurnArtifactIds,
+  readClassroomCarePause,
+  readCurrentTeachingFeedback,
+  readPaperReturnAssignment,
+} from './commands/studio-activity-reads.ts';
+export {
+  findResearchReviewWork,
+  listAiActivityCompletedTodos,
+  listAiActivityEffects,
+  listAiActivityFeedback,
+  listAiActivityNotionSelections,
+  listAiActivityProposals,
+  listAiActivityQuestionDrafts,
+  listAiActivityQuestions,
+  listAiActivityWork,
+  listAiActivityWorksheets,
+  listPendingReviewTodos,
+  listResearchDeltas,
+  listResearchForeground,
+  listResearchReviewAttempts,
+  listScopedMemoryIds,
+  listScopedUnderstandingIds,
+  readGrantedCorrectionBirth,
+  readResearchWatermark,
+} from './commands/studio-research-reads.ts';
+export {
+  findTextbookEditReceipt,
+  listGardeningContent,
+  listGardeningDependencies,
+  listKnowledgeEdgeCandidateIds,
+  listStoredQuestionIds,
+  readOnboardingAssetCounts,
+  readOnboardingGoalAndExamCount,
+  readWorkspaceAccessRow,
+  type WorkspaceAccessCatalog,
+  type WorkspaceAccessRow,
+} from './commands/studio-workspace-reads.ts';

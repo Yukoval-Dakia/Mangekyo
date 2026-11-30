@@ -1,3 +1,4 @@
+import { migrationInsertScope } from '../db/insert.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../test/learner-database.ts';
 import { aroundEach, describe, expect, it, vi } from 'vitest';
 import { effectBudgetUsage, EffectBudgetExceeded, EffectIdentityMismatch, recordLocalRead } from './effects.ts';
@@ -51,10 +52,9 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
   const slot = (key: string) => ({ learner, type: 'test.grade', key });
   const scope = { knowledgePoint: 'K' };
   async function addSlot(key: string, eligible = false) {
-    await db.query(
-      "INSERT INTO slot_state (learner_id, slot_type, slot_key, scope_keys, evidence_eligible) VALUES ($1, 'test.grade', $2, $3, $4)",
-      [learner, key, JSON.stringify(scope), eligible],
-    );
+    await db.tx({ learner }, tx => tx.insert('slot_state', {
+      learner_id: learner, slot_type: 'test.grade', slot_key: key, scope_keys: JSON.stringify(scope), evidence_eligible: eligible,
+    }));
   }
   const request = (slotKey: string) => db.tx({ learner }, tx =>
     tx.withLearnerWrite(tick => requestWork(tx, tick, { slotType: 'test.grade', slotKey, deriver: 'derive' })));
@@ -517,7 +517,8 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
   });
 
   it('registers transactionally, retries the same handoff and fences late and competing completions', async () => {
-    await db.query("INSERT INTO slot_state (learner_id, slot_type, slot_key, scope_keys) VALUES ($1, 'slot', 'private body', '{}')", [learner]);
+    await db.tx({ learner }, tx => tx.insert('slot_state',
+      { learner_id: learner, slot_type: 'slot', slot_key: 'private body', scope_keys: '{}' }));
     const request = { slotType: 'slot', slotKey: 'private body', deriver: 'derive' };
     const register = () => db.tx({ learner }, tx => tx.withLearnerWrite(tick => requestWork(tx, tick, request)));
     await expect(db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
@@ -612,26 +613,39 @@ it.skipIf(!testDatabaseUrl).each(['valid', 'erased', 'revoked'])('backfills %s v
       async query<Row>(...args: Parameters<Db['query']>) {
         const result = await tx.query<Row>(...args);
         if (args[0] !== 'INSERT INTO kernel_schema_migrations (version) VALUES ($1)' || args[1]?.[0] !== 13) return result;
-        await tx.query(`INSERT INTO facts (learner_id,id,type,current_rev,created_tick,changed_tick,purpose)
-          SELECT $1,id,type,1,1,1,'{storage,teaching,background-research}' FROM unnest($2::text[],$3::text[]) AS f(id,type)`,
-        [learner, [original, grant, paper, settings, correction],
-          ['content.asset','activity.workbookAttempt','activity.workbookPaper','companion.researchSettings','activity.workbookCorrection']]);
-        await tx.query(`INSERT INTO fact_revs (learner_id,fact_id,rev,data,purpose,sticky,kind,author,command_id,tick)
-          SELECT learner_id,id,1,CASE id WHEN $2 THEN $3::jsonb WHEN $4 THEN '{"enabled":true}' ELSE '{}' END,
-            purpose,false,'value','learner',id,1 FROM facts WHERE learner_id=$1`,
-        [learner, original, JSON.stringify({ basis: [{ id: source, rev: 1 }] }), settings]);
-        await tx.query(`INSERT INTO slot_state (learner_id,slot_type,slot_key,scope_keys) VALUES
-          ($1,'companion.researchWake',$2,'{}'),($1,'working.todo',$3,'{}'),($1,'working.todo',$4,'{}')`,
-        [learner, settings, correction, ordinary]);
-        await tx.query(`INSERT INTO work (learner_id,id,slot_type,slot_key,deriver,state,execution_ref) VALUES
-          ($1,$2,'companion.researchWake',$2,'studio/research-wake-v1','satisfied',NULL)`, [learner, settings]);
-        await tx.query(`INSERT INTO work (learner_id,id,slot_type,slot_key,deriver,state,execution_ref,family,spec,chain_id,hop_count,registered_tick) VALUES
-          ($1,$2,'working.todo',$2,'deterministic_compute','ready',$3,'todo',$4,$2,0,1),
-          ($1,$5,'working.todo',$5,'deterministic_compute','pending',NULL,'todo',$6,$5,0,1)`,
-        [learner, correction, execution, JSON.stringify({ ...spec, dedupKey: `correction-retest:${correction}:1` }), ordinary,
-          JSON.stringify({ ...spec, dedupKey: `review-attempt:${correction}:1:0` })]);
-        await tx.query("INSERT INTO work_outbox VALUES ($1,$2,$3,1,'pending')", [learner, execution, correction]);
-        if (authority === 'erased') await tx.query("INSERT INTO tombstones VALUES ($1,$2,'fact',1)", [learner, source]);
+        const scope = migrationInsertScope(tx, learner);
+        const seedFacts = [
+          [original, 'content.asset'], [grant, 'activity.workbookAttempt'], [paper, 'activity.workbookPaper'],
+          [settings, 'companion.researchSettings'], [correction, 'activity.workbookCorrection'],
+        ] as const;
+        const purpose = ['storage', 'teaching', 'background-research'];
+        await scope.insert('facts', seedFacts.map(([id, type]) => ({
+          learner_id: learner, id, type, current_rev: 1, created_tick: 1, changed_tick: 1, purpose,
+        })));
+        await scope.insert('fact_revs', seedFacts.map(([id]) => ({
+          learner_id: learner, fact_id: id, rev: 1, purpose, sticky: false, kind: 'value', author: 'learner', command_id: id, tick: 1,
+          data: JSON.stringify(id === original ? { basis: [{ id: source, rev: 1 }] } : id === settings ? { enabled: true } : {}),
+        })));
+        await scope.insert('slot_state', [[settings, 'companion.researchWake'], [correction, 'working.todo'], [ordinary, 'working.todo']]
+          .map(([key, type]) => ({ learner_id: learner, slot_type: type!, slot_key: key!, scope_keys: '{}' })));
+        await scope.insert('work', {
+          learner_id: learner, id: settings, slot_type: 'companion.researchWake', slot_key: settings,
+          deriver: 'studio/research-wake-v1', state: 'satisfied', execution_ref: null,
+        });
+        for (const [id, state, executionRef, key] of [
+          [correction, 'ready', execution, `correction-retest:${correction}:1`],
+          [ordinary, 'pending', null, `review-attempt:${correction}:1:0`],
+        ] as const) {
+          await scope.insert('work', {
+            learner_id: learner, id, slot_type: 'working.todo', slot_key: id, deriver: 'deterministic_compute',
+            state, execution_ref: executionRef, family: 'todo', spec: JSON.stringify({ ...spec, dedupKey: key }),
+            chain_id: id, hop_count: 0, registered_tick: 1,
+          });
+        }
+        await scope.insert('work_outbox', {
+          learner_id: learner, intent_id: execution, work_id: correction, generation: 1, state: 'pending',
+        });
+        if (authority === 'erased') await scope.insert('tombstones', { learner_id: learner, id: source, kind: 'fact', generation: 1 });
         if (authority === 'revoked') await tx.query('UPDATE facts SET access_epoch=1 WHERE learner_id=$1 AND id=$2', [learner, grant]);
         return result;
       },
@@ -647,11 +661,17 @@ it.skipIf(!testDatabaseUrl).each(['valid', 'erased', 'revoked'])('backfills %s v
 
 it.skipIf(!testDatabaseUrl)('rolls back a failed migration and serializes concurrent migration of legacy work', () =>
   withLearnerDatabase(learner, async db => {
-    await db.query(`INSERT INTO slot_state (learner_id, slot_type, slot_key, pending, scope_keys)
-      VALUES ($1, 'slot', 'a', 'running', '{}'), ($1, 'slot', 'b', 'waiting', '{}')`, [learner]);
-    await db.query(`INSERT INTO work (learner_id, id, slot_type, slot_key, deriver, state, gather, token)
-      VALUES ($1, 'a', 'slot', 'a', 'derive', 'running', '{}', 'old'), ($1, 'b', 'slot', 'b', 'derive', 'waiting', NULL, NULL)`, [learner]);
-    await db.query("INSERT INTO work_waits VALUES ($1, 'b', 'slot', 'a', 7)", [learner]);
+    await db.tx({ learner }, async tx => {
+      await tx.insert('slot_state', [
+        { learner_id: learner, slot_type: 'slot', slot_key: 'a', pending: 'running', scope_keys: '{}' },
+        { learner_id: learner, slot_type: 'slot', slot_key: 'b', pending: 'waiting', scope_keys: '{}' },
+      ]);
+      await tx.insert('work', [
+        { learner_id: learner, id: 'a', slot_type: 'slot', slot_key: 'a', deriver: 'derive', state: 'running', gather: '{}', token: 'old' },
+        { learner_id: learner, id: 'b', slot_type: 'slot', slot_key: 'b', deriver: 'derive', state: 'waiting', gather: null, token: null },
+      ]);
+      await tx.insert('work_waits', { learner_id: learner, work_id: 'b', slot_type: 'slot', slot_key: 'a', observed_change_tick: 7 });
+    });
     await db.query('CREATE TABLE work_outbox (blocker int)');
     await expect(applyKernelSchema(db)).rejects.toThrow();
     expect((await db.query('SELECT token FROM work ORDER BY id')).rows).toEqual([{ token: 'old' }, { token: null }]);

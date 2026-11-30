@@ -1,6 +1,4 @@
-import { commandId, factId, learnerId, type BusWitness, type FactSnapshot, type FactWrite, type Json, type LearnerId, type Revision, type Tick } from '@mangekyo/kernel';
-import { applyFactWrites } from '../../../kernel/src/commands/writes.ts';
-import type { Db } from '../../../kernel/src/db/types.ts';
+import { commandId, factId, learnerId, type BusWitness, type FactSnapshot, type FactWrite, type Revision, type Tick } from '@mangekyo/kernel';
 
 export const id = (n: number) => factId(String(n).padStart(26, '0'));
 export const command = (n: number) => commandId(id(n));
@@ -11,9 +9,3 @@ export const snapshot = (ref: BusWitness, value: FactSnapshot['value'] = {}, pur
   ({type: ref.type, ref, accessEpoch: ref.accessEpoch, value, purpose});
 export const seed = ({id, type}: Pick<BusWitness, 'id' | 'type'>, purpose: readonly string[]): FactWrite =>
   ({kind: 'create', id, factType: type, data: {}, purpose});
-
-/** Seed arbitrary evidence types while exercising the kernel's transactional writes and access epochs. */
-export const factWriter = (db: Db, scope: { learner: LearnerId; purpose: string }) =>
-  (writes: readonly FactWrite[], n: number) => db.tx(scope, tx => tx.withLearnerWrite(tick =>
-    applyFactWrites(tx, tick, writes, {actor: 'learner', purpose: scope.purpose, commandId: command(n)},
-      type => ({type, schema: {parse: (value: Json) => value}}))));

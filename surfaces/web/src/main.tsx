@@ -14,7 +14,6 @@ import {WorkspaceLibrary, WorkspaceRecord} from './workspace-records';
 import { Workbook } from './workbook';
 import IssuedPapers from './issued-papers';
 import { Organizer } from './organizer';
-import { Intake } from './intake';
 import { Mistakes } from './review';
 import { QuestionBank } from './iqdb';
 import {

@@ -1,9 +1,10 @@
-import type {ReadTransaction} from '../../kernel/src/index.ts';
-import {createCommandHandler, lockLearner, withinLearnerTransaction} from '../../kernel/src/index.ts';
+import type {Db, ReadTransaction} from '../../kernel/src/index.ts';
+import {lockLearner} from '../../kernel/src/index.ts';
 import { createResearchHost } from '../../modules/companion/research-host-support.ts';
 import { eligibleBasis, executeWorksheet, modelReviewSpec, worksheetView } from '../research/worksheet.ts';
 import { grantHooks, workerCap, workerOffer } from '../research/worker-dispatch.ts';
 import { workerConsent } from '../../modules/companion/worker-consent.ts';
+import type { LoadedModule } from '../../kernel/src/loader.ts';
 import type { WorkerTariff } from '../../executors/teaching/research-worker.ts';
 import { startOrWakeCoordinator } from '../../executors/temporal/src/index.ts';
 
@@ -17,7 +18,7 @@ import { workbookCorrectionType } from '../../modules/activity/workbook-correcti
 import { storagePurpose } from '../../modules/activity/library-values.ts';
 import { setWorkbookResearchUse, workbookAttempt, workbookAttemptType, workbookPaperType } from '../../modules/activity/workbook-values.ts';
 import {allowRetentionReview, configureResearch, researchPurpose, researchScoutBudget, researchSettingsType, retentionReviewPermission, retentionReviewPermissionType} from '../../modules/companion/research.ts';
-import { stableId, studioLearner } from './identity.ts';
+import { stableId, studioHost, studioLearner } from './identity.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { readMissedPosttest } from './learner-radar.ts';
 import { newResearchWatermark } from './research-foreground.ts';
@@ -46,25 +47,36 @@ async function updateSettings<T>(action: () => Promise<T>) {
 }
 
 const researchHostDeps = {
-  scope, wake, idleRecheckMs, eligibleBasis, executeWorksheet, modelReviewSpec, worksheetView, workerOffer,
-  grantHooks, startOrWakeCoordinator, effectBudgetUsage, createCommandHandler, consumePricedEffect,
+  scope, wake, idleRecheckMs, eligibleBasis, modelReviewSpec, worksheetView, workerOffer,
+  grantHooks, startOrWakeCoordinator, effectBudgetUsage, consumePricedEffect,
   researchSettingsType, workbookCorrectionType, storagePurpose, setWorkbookResearchUse, settingsId,
   retentionReviewPermissionType, researchPurpose, workbookAttempt, workbookPaperType, workspaceEntryType,
   activityEvidenceTypes, turnEvidenceType, newResearchWatermark, comparisonAttempts, activeRetentionReview,
   researchReader, retentionReviewPermissionId, readWorksheet, whenAvailable, extractorProfile,
-  openUnderstandingExtraction, eligibleExtraction, discoverUnderstandingTodos, eligibleCorrectionRetest,
-  registerCorrectionRetest, correctionRetestDeriver, executeCorrectionRetest, prepareResearchTriage,
-  preparePaidResearchTriage, researchDecision, scoutEffectIdentity, sampleResearchScout,
+  eligibleExtraction, discoverUnderstandingTodos, eligibleCorrectionRetest,
+  registerCorrectionRetest, correctionRetestDeriver, prepareResearchTriage,
+  preparePaidResearchTriage, researchDecision, scoutEffectIdentity,
   ScoutAuthorizationChanged, independentScoutSource, checkTodoTriggers, emitTodo, recordTodoEvent,
-  enqueueWork, cancelResearchTodos, saveFactWatermark, readWork, acknowledgeStartedWork, finishWork,
-  cancelWork, failWork, settings, createStudioCommandHooks, workbookAttemptType, workbookSource, lockLearner,
+  enqueueWork, cancelResearchTodos, saveFactWatermark,
+  settings, createStudioCommandHooks, workbookAttemptType, workbookSource, lockLearner,
   workerCap, paidExtractionRecipient, clientRequest, RequestError, workerConsent, researchScoutBudget,
   updateSettings, configureResearch, commandId, stableId, readMissedPosttest, retentionReviewPermission,
-  withinLearnerTransaction, wakeSlot, todoSlot, allowRetentionReview,
+  wakeSlot, todoSlot, allowRetentionReview,
 };
 
-export function openResearch(db: any, activity: any, companion: any, scoutHost?: any, understandingTransport?: any,
-  correctionAuthority?: any, tariff?: any, carePause?: {paused: (tx: ReadTransaction, now?: number) => Promise<boolean>}) {
-  return createResearchHost(researchHostDeps).openResearch(db, activity, companion, scoutHost, understandingTransport,
-    correctionAuthority, tariff, carePause);
+export function openResearch(db: Db, activity: LoadedModule, companion: LoadedModule, scoutHost?: ResearchScoutHost,
+  understandingTransport?: UnderstandingTransport, correctionAuthority?: CorrectionRetestAuthority,
+  tariff?: WorkerTariff, carePause?: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> }) {
+  const host = studioHost(db);
+  return createResearchHost(researchHostDeps, {
+    snapshot: host.snapshot, tx: host.tx, readCurrentSettings: () => host.snapshot(settings),
+    commands: hooks => host.commandHandler([activity, companion], hooks),
+    retentionCommands: (tx, hooks) => host.commandHandler([companion], hooks, tx),
+    openExtraction: (transport, paid) => openUnderstandingExtraction(db, companion, transport, paid),
+    sampleScout: (...args) => sampleResearchScout(db, ...args),
+    readWork: ref => readWork(db, ref), acknowledgeStartedWork: id => acknowledgeStartedWork(db, id),
+    finishWork: ref => finishWork(db, ref), cancelWork: ref => cancelWork(db, ref), failWork: ref => failWork(db, ref),
+    executeCorrectionRetest: (...args) => executeCorrectionRetest(db, ...args),
+    executeWorksheet: (...args) => executeWorksheet(db, companion, ...args),
+  }).openResearch(scoutHost, understandingTransport, correctionAuthority, tariff, carePause);
 }

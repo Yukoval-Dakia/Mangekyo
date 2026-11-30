@@ -1,3 +1,4 @@
+import { factWriter } from '../../kernel/test/fact-writer.ts';
 import { type BusWitness, type Revision, type Tick } from '@mangekyo/kernel';
 import { expect, it } from 'vitest';
 import { readable } from '../../kernel/src/commands/fact-collection.ts';
@@ -11,7 +12,7 @@ import {
   correctionContradictions, correctionRetestDue, planCorrectionCheck, type ActiveMisconception, type CorrectionObservation,
   type CorrectionReopen, type CorrectionVariant,
 } from './correction-check.ts';
-import { factWriter, learner, seed, snapshot, use as ref } from './test/facts.ts';
+import { learner, seed, snapshot, use as ref } from './test/facts.ts';
 
 const day = 86_400_000;
 const now = Date.parse('2026-11-21T05:00:00.000Z');

@@ -4,14 +4,15 @@ import {
   type ReadTransaction, type Revision, type Tick,
 } from '../../kernel/src/index.ts';
 import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
+import { bindStudioSessionEffectWriter } from '../../kernel/src/studio-session-host.ts';
 import { assertDeletionWatermark } from '../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { buildKbGardeningPlan } from '../../modules/content/kb-gardening.ts';
 import {
-  bindEffectiveSlotRead, classifyGardeningError, executeGardeningCommands, loadGardeningInbox, makeContentVerifier,
+  bindEffectiveSlotRead, classifyGardeningError, executeGardeningCommands, gardeningOwnerId, loadGardeningInbox, makeContentVerifier,
   parseGardeningActionRequest, parseGardeningUndoRequest, readQuestionStateRev, runGardeningActions, runGardeningUndo,
   scanKbHostContent, type GardeningCommandSpec, type VerifyContentUse,
-} from '../../modules/content/kb-gardening-host.ts';
+} from '../../modules/companion/kb-gardening-host.ts';
 import {
   createNotionFlowInclude, evaluatePlaybookHost, loadPlaybookRetireContext, readLivingMineRadarHost, scanPlaybookEntries,
 } from '../../modules/companion/living-mine-host.ts';
@@ -79,16 +80,16 @@ export function w4RoutePack(
     kit.offline('/api/kb/gardening/actions', offlineWrite(
       parseGardeningActionRequest,
       async (tx, check) => { await loadInboxResolved(tx, check); },
-      (tx, check, parsed) => runGardeningActions(tx as never,
-        { loadInbox: inner => loadInboxResolved(inner, check), executeCommands, questionStateRev: readQuestionStateRev },
+      (tx, check, parsed) => runGardeningActions(tx,
+        { loadInbox: inner => loadInboxResolved(inner, check), executeCommands, recordEffect: bindStudioSessionEffectWriter(tx, gardeningOwnerId), questionStateRev: readQuestionStateRev },
         { ...parsed, effectDigest: digest(parsed.effectInput) }),
     ));
 
     kit.offline('/api/kb/gardening/undo', offlineWrite(
       parseGardeningUndoRequest,
       async (tx, check) => { await scanKbHostContent(tx, verifierFor(tx, check)); },
-      (tx, check, parsed) => runGardeningUndo(tx as never,
-        { executeCommands, questionStateRev: readQuestionStateRev, verifyContent: verifierFor(tx, check) },
+      (tx, check, parsed) => runGardeningUndo(tx,
+        { executeCommands, recordEffect: bindStudioSessionEffectWriter(tx, gardeningOwnerId), questionStateRev: readQuestionStateRev, verifyContent: verifierFor(tx, check) },
         async inner => new Map((await scanKbHostContent(inner, verifierFor(inner, check))).entries) as never,
         { ...parsed, effectDigest: digest(parsed.effectInput) }),
     ));

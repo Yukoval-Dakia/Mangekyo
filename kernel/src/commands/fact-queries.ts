@@ -1,5 +1,5 @@
 import type { CommandId, FactId, Revision, Tick } from '../declarations/ids.ts';
-import type { Db, DbTransaction, ReadTransaction, SqlValue } from '../db/types.ts';
+import type { DbTransaction, ReadTransaction, SqlValue } from '../db/types.ts';
 
 /**
  * Purpose- and learner-scoped reads over the kernel's own tables only
@@ -100,12 +100,11 @@ export type FactCommandBirthRow = {
 
 /** Inspect the committed command and revision metadata that produced a fact revision. */
 export async function readFactCommandBirth(
-  db: Pick<Db, 'query'> | ReadTransaction,
-  learner: string,
+  tx: ReadTransaction,
   id: FactId,
   q: FactCommandBirthQuery = {},
 ): Promise<FactCommandBirthRow | undefined> {
-  const { rows: [row] } = await db.query<FactCommandBirthRow>(
+  const { rows: [row] } = await tx.query<FactCommandBirthRow>(
     `SELECT r.rev, r.corrects_rev AS "priorRev", r.author, r.data,
        c.id AS "commandId", c.type AS "commandType", c.input AS "commandInput"
      FROM fact_revs r
@@ -116,7 +115,7 @@ export async function readFactCommandBirth(
        AND ($5::text IS NULL OR c.id=$5) AND ($6::text[] IS NULL OR c.type=ANY($6::text[]))
        AND ($7::text IS NULL OR r.author=$7)
      ORDER BY r.rev LIMIT 1`,
-    [learner, id, q.rev ?? null, q.factType ?? null, q.commandId ?? null, q.commandTypes ?? null, q.author ?? null],
+    [tx.learner, id, q.rev ?? null, q.factType ?? null, q.commandId ?? null, q.commandTypes ?? null, q.author ?? null],
   );
   if (row && typeof row.commandInput === 'string') return { ...row, commandInput: JSON.parse(row.commandInput) };
   return row;
@@ -250,6 +249,28 @@ export const listCompletedEffects = (tx: ReadTransaction, q: CompletedEffectsQue
      WHERE learner_id=$1 AND owner_kind=$2 AND owner_id=$3 AND label=$4 AND state='done'`,
     [tx.learner, q.ownerKind, q.ownerId, q.label],
   );
+
+export async function listEffectReceipts(
+  tx: ReadTransaction,
+  scope: Pick<CompletedEffectsQuery, 'ownerKind' | 'ownerId'> & { readonly labels: readonly string[] },
+) {
+  const { rows } = await tx.query<{ step_key: string; label: string; state: string; result: unknown }>(
+    `SELECT step_key, label, state, result FROM effects
+      WHERE learner_id=$1 AND owner_kind=$2 AND owner_id=$3
+        AND label=ANY($4::text[]) ORDER BY ended_tick DESC, step_key DESC`,
+    [tx.learner, scope.ownerKind, scope.ownerId, scope.labels],
+  );
+  return rows;
+}
+
+export async function readEffectReceipt(tx: ReadTransaction, scope: CompletedEffectsQuery & { readonly stepKey: string }) {
+  const { rows: [row] } = await tx.query<{ state: string; result: unknown; input_digest: string }>(
+    `SELECT state, result, input_digest FROM effects
+      WHERE learner_id=$1 AND owner_kind=$2 AND owner_id=$3 AND step_key=$4 AND label=$5`,
+    [tx.learner, scope.ownerKind, scope.ownerId, scope.stepKey, scope.label],
+  );
+  return row;
+}
 
 export type SlotFailure = { readonly status: 'blocked' | 'failed' | 'unknown'; readonly message?: string; readonly reason?: string };
 

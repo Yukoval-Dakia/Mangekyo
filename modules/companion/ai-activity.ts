@@ -1,10 +1,25 @@
-import { FactNotFoundError, factId, type FactId, type ReadContext, type Tick } from '@mangekyo/kernel';
+import {
+  listAiActivityWork,
+  listAiActivityCompletedTodos,
+  listAiActivityFeedback,
+  listAiActivityEffects,
+  listAiActivityProposals,
+  listAiActivityQuestions,
+  listAiActivityQuestionDrafts,
+  listAiActivityWorksheets,
+  listAiActivityNotionSelections,
+  FactNotFoundError,
+  factId,
+  type FactId,
+  type ReadContext,
+  type Tick,
+} from '@mangekyo/kernel';
 import { assetType } from '@mangekyo/module-content/facts/asset-contract';
 import { graphProposalCommands, type KnowledgeGraphProposal } from '@mangekyo/module-content/facts/knowledge-graph-overview';
-import type { ActivityEvidenceReadScope } from './evidence-read.ts';
-import { readAuthorizedForegroundDigests } from './foreground-digest.ts';
-import { inspectBankQuestion } from './iqdb-selection.ts';
-import { studyTurn } from './values.ts';
+import type { ActivityEvidenceReadScope } from '@mangekyo/module-activity/facts/evidence-read';
+import { readAuthorizedForegroundDigests } from '@mangekyo/module-activity/facts/foreground-digest';
+import { inspectBankQuestion } from '@mangekyo/module-activity/facts/iqdb-selection';
+import { studyTurn } from '@mangekyo/module-activity/facts/values';
 
 export type AiRunningKind = 'teaching' | 'research' | 'retention' | 'intake' | 'assessment' | 'verification' | 'other';
 export type AiRunningState = 'queued' | 'running' | 'waiting' | 'blocked';
@@ -101,10 +116,6 @@ const researchWorksheetType = 'companion.researchWorksheet';
 const notionSelectionType = 'capture.notionSelection';
 
 /** Live, unerased current-revision rows of one fact type, newest first. */
-const liveFactsSql = (select: string) => `SELECT ${select} FROM facts f
-  JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-  WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL
-    AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)`;
 
 function classifySlot(slotType: string): { kind: AiRunningKind; label: string } {
   if (slotType === 'activity.studyFeedback' || slotType === 'activity.teachingFeedback') return { kind: 'teaching', label: '同伴对话' };
@@ -192,74 +203,15 @@ export async function readAiActivity(
     catch (error) { if (unavailable(error)) return undefined; throw error; }
   };
 
-  const workRows = await tx.query<{
-    id: string; family: string; slot_type: string; slot_key: string; deriver: string; state: string;
-    requested_tick: Tick; generation: number; pending: string | null; scope_keys: unknown;
-    spec: unknown; chain_id: string | null; hop_count: number | null;
-  }>(`
-    SELECT w.id, w.family, w.slot_type, w.slot_key, w.deriver, w.state,
-           w.requested_tick::text, w.generation::int, s.pending, s.scope_keys,
-           w.spec, w.chain_id, w.hop_count
-    FROM work w
-    LEFT JOIN slot_state s ON (s.learner_id,s.slot_type,s.slot_key)=(w.learner_id,w.slot_type,w.slot_key)
-    WHERE w.learner_id=$1 AND w.state IN ('pending','ready','waiting','blocked')
-      AND NOT (w.slot_type = $2 AND w.state = 'blocked')
-    ORDER BY w.requested_tick DESC, w.id LIMIT 48`, [tx.learner, ports.feedbackSlotType]);
-  const completedTodoRows = await tx.query<{
-    id: string; spec: unknown; state: string; chain_id: string | null; hop_count: number | null; registered_tick: Tick;
-  }>(`
-    SELECT id, spec, state, chain_id, hop_count, COALESCE(registered_tick, requested_tick)::text AS registered_tick
-    FROM work
-    WHERE learner_id=$1 AND family IN ('todo','routed_todo') AND state IN ('satisfied','unavailable')
-    ORDER BY COALESCE(registered_tick, requested_tick) DESC, id LIMIT 24`, [tx.learner]);
-  const feedbackRows = await tx.query<{ slot_key: string; effective_tick: Tick; manifest: unknown; value: unknown }>(`
-    SELECT d.slot_key, d.effective_tick::text, d.manifest, d.value
-    FROM slot_state s
-    JOIN derivations d ON (d.learner_id,d.id)=(s.learner_id,s.current_id)
-    JOIN facts f ON (f.learner_id,f.id)=(s.learner_id,s.slot_key)
-    WHERE s.learner_id=$1 AND s.slot_type=$2
-      AND d.lifecycle='effective' AND d.selection_ended_tick IS NULL AND d.invalidated_tick IS NULL
-      AND NOT d.is_shadow AND f.retracted_rev IS NULL AND NOT COALESCE(d.value ? 'carePause', FALSE)
-      AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)
-    ORDER BY d.effective_tick DESC, d.id DESC LIMIT 24`, [tx.learner, ports.feedbackSlotType]);
-  const effectRows = await tx.query<{
-    owner_kind: 'derivation' | 'session'; owner_id: string; step_key: string; label: string;
-    state: 'started' | 'done' | 'unknown'; budget_route: string | null;
-    reserved_usd_micros: string | null; actual_usd_micros: string | null;
-    started_tick: Tick; ended_tick: Tick | null; result: unknown; input_model: string | null;
-    fact_retracted: boolean | null; fact_erased: boolean;
-  }>(`
-    SELECT e.owner_kind, e.owner_id, e.step_key, e.label, e.state, e.budget_route,
-           e.reserved_usd_micros::text, e.actual_usd_micros::text,
-           e.started_tick::text, e.ended_tick::text, e.result, e.input->>'model' AS input_model,
-           (f.retracted_rev IS NOT NULL) AS fact_retracted,
-           EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=e.learner_id AND t.kind='fact' AND t.id=e.owner_id) AS fact_erased
-    FROM effects e
-    LEFT JOIN facts f ON e.owner_kind='session' AND f.learner_id=e.learner_id AND f.id=e.owner_id
-    WHERE e.learner_id=$1 AND e.label NOT LIKE 'local:%'
-      AND (e.reserved_usd_micros IS NOT NULL OR e.provider_effect_id IS NOT NULL OR e.label='teaching-model')
-    ORDER BY e.started_tick DESC, e.owner_id, e.step_key LIMIT 24`, [tx.learner]);
-  const proposalRows = await tx.query<{ id: string; type: string; input: unknown; created_tick: Tick }>(`
-    SELECT p.command_id AS id, c.type, p.input, p.created_tick::text
-    FROM proposals p
-    JOIN commands c ON (c.learner_id,c.id)=(p.learner_id,p.command_id)
-    WHERE p.learner_id=$1 AND p.state='pending'
-    ORDER BY p.created_tick DESC, p.command_id LIMIT 128`, [tx.learner]);
-  const questionRows = await tx.query<{ id: string; created_tick: Tick }>(
-    `${liveFactsSql("f.id, f.created_tick::text")} AND r.data->>'kind'='question'
-     ORDER BY f.changed_tick DESC, f.id LIMIT 64`, [tx.learner, assetType]);
-  const metaDraftRows = await tx.query<{ id: string; created_tick: Tick; question_id: string | null }>(
-    `${liveFactsSql("f.id, f.created_tick::text, r.data->>'id' AS question_id")}
-       AND COALESCE((r.data->>'sticky')::boolean, false)=false
-     ORDER BY f.changed_tick DESC, f.id LIMIT 32`, [tx.learner, questionMetaDraftType]);
-  const worksheetRows = await tx.query<{ id: string; tick: Tick }>(`
-    SELECT f.id, f.changed_tick::text AS tick FROM facts f
-    WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL
-      AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)
-    ORDER BY f.changed_tick DESC, f.id LIMIT 12`, [tx.learner, researchWorksheetType]);
-  const notionRows = await tx.query<{ id: string; selection_id: string | null; tick: Tick }>(
-    `${liveFactsSql("f.id, r.data->>'id' AS selection_id, f.changed_tick::text AS tick")}
-     ORDER BY f.changed_tick DESC, f.id LIMIT 16`, [tx.learner, notionSelectionType]);
+  const workRows = await listAiActivityWork(tx, ports.feedbackSlotType);
+  const completedTodoRows = await listAiActivityCompletedTodos(tx);
+  const feedbackRows = await listAiActivityFeedback(tx, ports.feedbackSlotType);
+  const effectRows = await listAiActivityEffects(tx);
+  const proposalRows = await listAiActivityProposals(tx);
+  const questionRows = await listAiActivityQuestions(tx, assetType);
+  const metaDraftRows = await listAiActivityQuestionDrafts(tx, questionMetaDraftType);
+  const worksheetRows = await listAiActivityWorksheets(tx, researchWorksheetType);
+  const notionRows = await listAiActivityNotionSelections(tx, notionSelectionType);
   const digestResult = await readAuthorizedForegroundDigests(tx, ports.feedbackSlotType, '0', {
     read: ports.readTeaching, maySend: () => true, authorize: async () => {},
     isManifestValid: async raw => Boolean(await ports.validateTurnManifest(raw)),

@@ -6,6 +6,7 @@
   "exports": {
     ".": "./module.ts",
     "./textbook-authoring": "./textbook-authoring.ts",
+    "./facts/textbook-authoring": "./textbook-authoring.ts",
     "./question-authoring": "./question-authoring.ts",
     "./variant-pool": "./variant-pool.ts",
     "./facts/asset": "./facts/asset.ts",
@@ -42,6 +43,8 @@
     "./facts/dual-backtrace": "./dual-backtrace.ts",
     "./entity-resolver": "./entity-resolver.ts",
     "./kb-gardening": "./kb-gardening.ts",
+    "./facts/kb-gardening": "./kb-gardening.ts",
+    "./facts/content-guard": "./content-guard.ts",
     "./code-sandbox-contract": "./code-sandbox-contract.ts",
     "./study-method-template": "./study-method-template.ts",
     "./calc-artifact-binding": "./calc-artifact-binding.ts",

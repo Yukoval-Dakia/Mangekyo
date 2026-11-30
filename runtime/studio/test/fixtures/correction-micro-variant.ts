@@ -1,13 +1,13 @@
-import { commandId, factId, learnerId, type FactId, type JsonObject, type Revision, type Tick } from '@mangekyo/kernel';
+import { commandId, factId, learnerId, type FactId, type JsonObject, type Revision, type Tick } from '../../../../kernel/src/index.ts';
 import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts';
 import type { Db } from '../../../../kernel/src/db/types.ts';
-import { loadStudioTestModule } from '../../../../runtime/studio/test/modules.ts';
-import { helpExposureRequest, type HelpTarget } from '../../../activity/help-exposure-values.ts';
-import { createKnowledgeEdgeCommand } from '../../knowledge-edge.ts';
-import { verificationSteps } from '../../question-effects.ts';
-import { evaluateQuestionVerification, questionVerificationKey, questionVerificationMethodVersion, questionVerificationType } from '../../question-state.ts';
-import { saveQuestionCommand } from '../../question-writes.ts';
-import { localVerificationExecution, numericQuestion } from './question.ts';
+import { loadStudioTestModule } from '../modules.ts';
+import { helpExposureRequest, type HelpTarget } from '../../../../modules/activity/help-exposure-values.ts';
+import { createKnowledgeEdgeCommand } from '../../../../modules/content/knowledge-edge.ts';
+import { verificationSteps } from '../../../../modules/content/question-effects.ts';
+import { evaluateQuestionVerification, questionVerificationKey, questionVerificationMethodVersion, questionVerificationType } from '../../../../modules/content/question-state.ts';
+import { saveQuestionCommand } from '../../../../modules/content/question-writes.ts';
+import { localVerificationExecution, numericQuestion } from '../../../../modules/content/samples/fixtures/question.ts';
 
 const id = (suffix: string) => factId(suffix.padStart(26, '0'));
 const learner = learnerId(id('100'));

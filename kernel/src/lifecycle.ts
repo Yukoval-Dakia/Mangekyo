@@ -105,7 +105,15 @@ export async function installErasureFence(tx: DbQuery, priced: boolean, comparis
     END $$`);
 }
 
+const lifecycleError = Symbol.for('@mangekyo/kernel.error.lifecycle.v1');
 export class LifecycleError extends Error {
+  readonly [lifecycleError] = true;
+
+  static override [Symbol.hasInstance](value: unknown): boolean {
+    return super[Symbol.hasInstance](value) ||
+      (this === LifecycleError && value instanceof Error && Reflect.get(value, lifecycleError) === true);
+  }
+
   constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
 }
 
@@ -157,7 +165,7 @@ export async function eraseOriginal(db: Db, scope: LearnerScope, request: Erasur
     return tx.withLearnerWrite(async tick => {
       await tx.insert('erasure_requests', {learner_id:tx.learner, request_id:request.requestId, root_id:request.root,
         expected_rev:request.expectedRev, generation:tick});
-      await erasePayloads(tx, tx.learner, ids, tick, commandTypes, sessionErasure);
+      await erasePayloads(tx, ids, tick, commandTypes, sessionErasure);
       await tx.query(`UPDATE work SET state='cancelled',generation=generation+1,execution_ref=NULL,gather=NULL,gather_manifest=NULL
         WHERE learner_id=$1 AND slot_key=ANY($2) AND family='derivation'`, [tx.learner,ids]);
       await tx.query("UPDATE slot_state SET pending='none',last_error=NULL,changed_tick=$3 WHERE learner_id=$1 AND slot_key=ANY($2)",

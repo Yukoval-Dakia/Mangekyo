@@ -1,4 +1,4 @@
-import { derivationId, type DerivationId, type FactId, type Json, type JsonObject, type Tick } from '@mangekyo/kernel';
+import { derivationId, type DerivationId, type FactId, type Json, type JsonObject, type ManifestInput, type Tick } from '@mangekyo/kernel';
 import type { ClassroomModelEvidence } from './classroom-evidence.ts';
 import type { TeachingModelStep } from './index.ts';
 
@@ -18,13 +18,7 @@ export type TurnSlotInput = {
   mode: 'pinned' | 'following' | 'asof';
 };
 
-export type TurnRangeInput = {
-  kind: 'range';
-  slotType: string;
-  scope: Record<string, unknown>;
-  watermark: Tick;
-  members: { slotKey: string; derivationId: DerivationId }[];
-};
+export type TurnRangeInput = Extract<ManifestInput, { kind: 'range' }>;
 
 export type TurnManifestInput = TurnFactInput | TurnSlotInput | TurnRangeInput;
 

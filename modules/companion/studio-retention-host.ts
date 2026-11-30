@@ -5,17 +5,17 @@ import {
 import {
   readAnyRetentionMethod, type RetentionForecast, type RetentionObservation, type RetentionTarget,
 } from '@mangekyo/module-learner/facts/retention';
-import { posttestAttemptFor, posttestIdFor } from './retention-host-support.ts';
+import { posttestAttemptFor, posttestIdFor } from '@mangekyo/module-activity/facts/retention-host-support';
 import {
   posttestOpensAt, posttestSubmissionType, workbookRetentionTarget, type RetentionWindow,
-} from './retention-posttest.ts';
+} from '@mangekyo/module-activity/facts/retention-posttest';
 import {
   findWorkbookRetentionSlot as findSlot, listWorkbookPosttestSlots, recordedWorkbookForecast,
   validWorkbookMethod, verifiesOriginalSitting, verifyFrozenWorkbookClaims, workbookEvidenceWatermark,
   type PosttestListItem, type SlotRow,
-} from './retention-history.ts';
-import { throughTick, validatesWorkbookHistory, type FactReadChecks } from './evidence-read.ts';
-import { sameWorkbookJson, type WorkbookPaper } from './workbook-values.ts';
+} from '@mangekyo/module-activity/facts/retention-history';
+import { throughTick, validatesWorkbookHistory, type FactReadChecks } from '@mangekyo/module-activity/facts/evidence-read';
+import { sameWorkbookJson, type WorkbookPaper } from '@mangekyo/module-activity/facts/workbook-values';
 export type OpenedRetentionTarget = {
   paper: WorkbookPaper; target: ReturnType<typeof workbookRetentionTarget>; question: any; source: any;
   accessEpoch: Tick; sealed: boolean;

@@ -1,3 +1,4 @@
+import { updateOrInsert } from '../db/insert.ts';
 import type { DbTransaction } from '../db/types.ts';
 import type { DerivationId, Tick } from '../declarations/ids.ts';
 import type { Json, JsonObject, SlotRef } from '../declarations/types.ts';
@@ -42,12 +43,13 @@ export async function storeSettledValue(
        WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3`, values,
     );
   } else {
-    await tx.query(
-      `INSERT INTO slot_state (learner_id,slot_type,slot_key,current_id,last_id,changed_tick,scope_keys)
-       VALUES ($1,$2,$3,$4,$4,$5,$6) ON CONFLICT (learner_id,slot_type,slot_key)
-       DO UPDATE SET current_id=EXCLUDED.current_id,last_id=EXCLUDED.last_id,changed_tick=EXCLUDED.changed_tick`,
-      [...values, scope],
-    );
+    await updateOrInsert(tx, () => tx.query(
+      `UPDATE slot_state SET current_id=$4,last_id=$4,changed_tick=$5
+       WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3`, values,
+    ), 'slot_state', {
+      learner_id: tx.learner, slot_type: slotType, slot_key: key,
+      current_id: id, last_id: id, changed_tick: tick, scope_keys: scope,
+    }, ['learner_id', 'slot_type', 'slot_key']);
   }
   await hooks.onSlotChanged(tx, tick, {
     kind: 'effective', slot: { learner: tx.learner, type: slotType, key },

@@ -1,303 +1,104 @@
-import { commandId, createCommandReadContext, factId, isFactNotFound, isFactReadDenied, listCompletedEffects,
-  type CommandHooks, type Db, type DbTransaction, type FactId, type ReadTransaction,
-  type Json, type Revision } from '../../kernel/src/index.ts';
+import { createCommandReadContext, isFactNotFound, isFactReadDenied, type CommandHooks, type Db, type FactId, type Json, type ReadTransaction } from '../../kernel/src/index.ts';
 import { assertDeletionWatermark, deletionWatermark } from '../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { recordLocalRead } from '../../kernel/src/work/effects.ts';
-import { AuthoringError } from '../../executors/teaching/background-llm.ts';
 import type { PythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import type { ProviderSettings } from '../../executors/teaching/provider-settings.ts';
 import { authorQuestionsWithModel, type PythonCheckVerifier } from '../../executors/teaching/question-author.ts';
-import { bankProposalView, inspectTeachingBankQuestion, parsePaper, parseProposal, questionSourceMaterialIds,
-  recordedReferences, selectBankQuestions, storedIqdbQuestionView, type QuestionRef } from '../../modules/activity/iqdb-selection.ts';
+import {
+  bankProposalView, inspectTeachingBankQuestion, parsePaper, parseProposal, questionSourceMaterialIds,
+  recordedReferences, selectBankQuestions, storedIqdbQuestionView, type QuestionRef,
+} from '../../modules/activity/iqdb-selection.ts';
 import { readConceptAttemptEvidence } from '../../modules/activity/concept-evidence.ts';
 import { setWorkspaceTeachingCommand } from '../../modules/activity/workspace-values.ts';
 import { intakeFactType } from '../../modules/capture/intake-values.ts';
-import { assetType, parseAsset, questionPrompt, questionSolutionFields } from '../../modules/content/asset.ts';
 import { materialType } from '../../modules/content/intake-question-bank.ts';
-import { knowledgeEdgeType, parseKnowledgeEdge } from '../../modules/content/knowledge-edge.ts';
-import { buildAuthoredQuestionCommands, QuestionAuthoringError } from '../../modules/content/question-authoring.ts';
-import { classifySetQuestionTeachingError, parseQuestionMetaDraft, parseSetQuestionTeachingInput,
-  questionMetaDraftId } from '../../modules/content/question-state.ts';
-import { buildSelectionEvidenceSlice, buildUnifiedExposureLocks, finalizeQuestionSelection, recallSelectionCandidates, sanitizeSelectionPlan,
-  type QuestionSelectionPlan, type SelectionQuestionMeta } from '../../modules/learner/question-selection.ts';
-import {
-  conceptLinksFromSnap, loadExposedQuestionIds, resolveProposalConceptIds, selectionEvidenceRows,
-} from '../../modules/learner/iqdb-selection-host.ts';
-import type { FlowGraphSnapshot } from '../../modules/learner/record-flow.ts';
-import { findUnexposedVariantInPool, type VariantPoolEdge } from '../../modules/content/variant-pool.ts';
+import { buildAuthoredQuestionCommands } from '../../modules/content/question-authoring.ts';
+import { findUnexposedVariantInPool } from '../../modules/content/variant-pool.ts';
 import { resolveKnowledgeEntity, type ResolvableEntityInput } from '../../modules/content/entity-resolver.ts';
-import { foldArchetypeClusters } from '../../modules/content/archetype-folding.ts';
 import { foldingInputsFromSnapshots } from '../../modules/content/archetype-folding-input.ts';
-import { buildConceptAuthoringContext } from '../../modules/learner/authoring-context.ts';
-import { widenedRevOr } from '../../modules/learner/widened-rev.ts';
-import { parseRequest, purpose, stableId, storageRead, studioHost } from './identity.ts';
+import { conceptLinksFromSnap, loadExposedQuestionIds, selectionEvidenceRows } from '../../modules/learner/iqdb-selection-host.ts';
+import { createIqdbStudioHost, type IssueBankCallback } from '../../modules/learner/iqdb-studio-host.ts';
+import { parseRequest, purpose, storageRead, studioHost } from './identity.ts';
 import { intakeIdFor } from './intake-lifecycle.ts';
 import { enqueueQuestionVerification, readCurrentQuestionVerification } from './iqdb-verification.ts';
 import { notionSendBasis } from './notion.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from './record-flow.ts';
 import { clientRequest, RequestError } from './sessions.ts';
-import { confirmedEndpointCall, endpointEffectIdentity, type EndpointFailure, finishEndpointResult,
-  preConfirmNotionDispatch, rethrowEndpointError, resolveAuthorizedProvider, runEndpointEffect } from './endpoint-kit.ts';
-export { conceptLinksFromSnap, loadExposedQuestionIds, selectionEvidenceRows };
-export type IssueBank = (tx: DbTransaction, input: { requestId: string; questionRefs: readonly QuestionRef[]; deletionWatermark: string }) => Promise<{ id: FactId }>;
-export type IqdbAuthoringDeps = { savePaper?: (input: Record<string, unknown>) => Promise<{ id: string }>;
-  loadProvider?: () => Promise<ProviderSettings>; authorQuestions?: typeof authorQuestionsWithModel;
-  pythonVerifier?: PythonCheckVerifier; pythonHost?: PythonDeriverHost };
-const proposalLabel = 'iqdb-proposal';
-const nonBasisSources = new Set(['activity.workbookAttempt', 'activity.workbookPaper', 'activity.retentionPosttestSubmission', 'activity.recallSubmission']);
-const validated = <Result>(parse: () => Result) => parseRequest(parse, '题库请求无效。');
-export const inspectQuestion = (tx: ReadTransaction, id: FactId, pinned?: QuestionRef['rev']) =>
-  inspectTeachingBankQuestion({ ...createCommandReadContext(tx, purpose), slot: readCurrentQuestionVerification(tx) },
-    storageRead(tx), id, pinned).catch(e => { if (isFactNotFound(e) || isFactReadDenied(e)) return undefined; throw e; });
-async function listQuestions(tx: ReadTransaction, { teachingOnly = false }: { teachingOnly?: boolean } = {}) {
-  const { rows } = await tx.query<{ id: FactId; purpose: readonly string[] }>(
-    `SELECT f.id, f.purpose FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-     WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL AND r.data->>'kind'='question'
-       AND f.purpose && ARRAY['storage',$3,'all']::text[] ORDER BY f.id`, [tx.learner, assetType, purpose]);
-  const questions = [];
-  for (const { id, purpose: purposes } of rows) {
-    const strict = (purposes.includes('teaching') || purposes.includes('all')) ? await inspectQuestion(tx, id) : undefined;
-    const opened = strict ? { view: strict, teachingAuthorized: true } : await storedIqdbQuestionView(tx, { id, purposes, teachingOnly, teachingPurpose: purpose });
-    if (opened) questions.push({ ...opened.view.public, teachingAuthorized: opened.teachingAuthorized });
-  }
-  return questions;
-}
+import {
+  confirmedEndpointCall, endpointEffectIdentity, finishEndpointResult, preConfirmNotionDispatch,
+  resolveAuthorizedProvider, rethrowEndpointError, runEndpointEffect, type EndpointFailure,
+} from './endpoint-kit.ts';
 
-export function openIqdb(db: Db, verificationConfigured: boolean, issueBank: IssueBank,
-  content?: LoadedModule, hooks?: CommandHooks, activity?: LoadedModule, capture?: LoadedModule, authoring?: IqdbAuthoringDeps) {
+export { conceptLinksFromSnap, loadExposedQuestionIds, selectionEvidenceRows };
+export type IssueBank = IssueBankCallback;
+export type IqdbAuthoringDeps = {
+  savePaper?: (input: Record<string, unknown>) => Promise<{ id: string }>;
+  loadProvider?: () => Promise<ProviderSettings>;
+  authorQuestions?: typeof authorQuestionsWithModel;
+  pythonVerifier?: PythonCheckVerifier;
+  pythonHost?: PythonDeriverHost;
+};
+
+export const inspectQuestion = (tx: ReadTransaction, id: FactId, pinned?: QuestionRef['rev']) =>
+  inspectTeachingBankQuestion({ ...createCommandReadContext(tx, purpose), slot: readCurrentQuestionVerification(tx) }, storageRead(tx), id, pinned)
+    .catch(e => (isFactNotFound(e) || isFactReadDenied(e) ? undefined : Promise.reject(e)));
+
+export function openIqdb(
+  db: Db, verificationConfigured: boolean, issueBank: IssueBank,
+  content?: LoadedModule, hooks?: CommandHooks, activity?: LoadedModule, capture?: LoadedModule, authoring?: IqdbAuthoringDeps,
+) {
   const host = studioHost(db), modules = [content, activity, capture].filter((m): m is LoadedModule => Boolean(m));
-  const exec = modules.length && hooks ? host.boundHandler(modules, hooks, undefined,
-    activity ? { crossModuleWrites: { [setWorkspaceTeachingCommand]: { set_purpose: [materialType, intakeFactType] } } } : undefined) : undefined;
-  return {
-    questions: () => host.snapshot(async tx => {
-      const questions = await listQuestions(tx);
-      const { snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage' });
-      const folding = foldingInputsFromSnapshots(snapshots);
-      const archetypeFolding = foldArchetypeClusters({ ...folding, requiredPurpose: 'storage' });
-      return { questions, archetypeFolding };
-    }),
-    async proposals({ deletionWatermark: _, ...raw }: Record<string, unknown>, watermark: string) {
-      const input = validated(() => parseProposal(raw)), proposalId = stableId(proposalLabel, input.requestId);
-      let selectionPlan: ReturnType<typeof finalizeQuestionSelection> | undefined;
-      let selectedRefs = input.questionRefs;
-      if (!input.questionRefs.length) {
-        const prepared = await host.snapshot(async tx => {
-          await assertDeletionWatermark(tx, watermark);
-          const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose });
-          const questions = await listQuestions(tx, { teachingOnly: true }), authQ = new Map<string, number>(questions.map(q => [q.id, q.rev]));
-          const authorizedSnap: FlowGraphSnapshot = { ...snap, factsById: new Map([...snap.factsById].filter(([id, f]) => !(f.type === assetType && (f.data as { kind?: unknown } | null)?.kind === 'question' && !authQ.has(id)))) };
-          const metas = new Map<string, SelectionQuestionMeta>(), read = createCommandReadContext(tx, purpose), unavail = (e: unknown) => isFactNotFound(e) || isFactReadDenied(e);
-          const authRev = async (id: FactId, rev: Revision) => { const cur = authQ.get(id); return cur !== undefined && (cur === rev || Boolean(await widenedRevOr(read, id, rev, cur as Revision, unavail))); };
-          for (const question of questions) {
-            const metadata = await read.fact(await questionMetaDraftId({ learner: tx.learner, id: question.id, rev: question.rev }), { mode: 'following' }).catch(error => unavail(error) ? undefined : Promise.reject(error));
-            if (metadata) {
-              const draft = parseQuestionMetaDraft(metadata.value);
-              if (draft.id === question.id && draft.expectedRev === question.rev) metas.set(question.id, draft.append_metadata ?? {});
-            }
-          }
-          const resolvedConceptIds = resolveProposalConceptIds(
-            authorizedSnap,
-            input,
-            (q, c) => resolveKnowledgeEntity(q, c as readonly ResolvableEntityInput[]),
-            assetType,
-          );
-          const selectionRequest = resolvedConceptIds.length ? { ...input, conceptIds: resolvedConceptIds } : input;
-          const candidates = recallSelectionCandidates(selectionRequest, { snap: authorizedSnap, questions, questionMetas: metas });
-          const exposureLocks = buildUnifiedExposureLocks({
-            snap: authorizedSnap,
-            exposedQuestionIds: await loadExposedQuestionIds(tx),
-            ...(input.excludeQuestionIds?.length ? { sources: { explicitExclude: input.excludeQuestionIds } } : {}),
-          });
-          const links = []; for (const l of conceptLinksFromSnap(authorizedSnap, authQ)) if (authorizedSnap.factsById.get(l.questionId)?.type !== assetType || await authRev(l.questionId, l.questionRev)) links.push(l);
-          const attemptRows = await readConceptAttemptEvidence(tx, read, links, unavail), vettedAttempts = [];
-          for (const row of attemptRows.attempts) {
-            const inline = row.basisRefs.some(b => b.id === row.questionId && (b.type === 'activity.workbookPaper' || b.type === 'activity.retentionPaper')), qFact = inline ? undefined : authorizedSnap.factsById.get(row.questionId);
-            if (inline || (qFact && (qFact.type !== assetType || await authRev(row.questionId, row.questionRev)))) vettedAttempts.push(row);
-          }
-          const evidenceRows = selectionEvidenceRows(vettedAttempts, authorizedSnap);
-          const slice = buildSelectionEvidenceSlice({ clockWatermark: watermark, asOfAt: new Date().toISOString(), exposureLocks,
-            events: evidenceRows.events, omissions: evidenceRows.omissions, candidates, snap: authorizedSnap, budgetMin: input.durationMinutes });
-          return { snap: authorizedSnap, candidates, exposureLocks, slice: slice.slice, keywordRefs: selectBankQuestions(input, questions), questions, selectionRequest };
-        });
-        const hasReceipt = await host.snapshot(tx => listCompletedEffects(tx, { ownerKind: 'session', ownerId: proposalId, label: proposalLabel }))
-          .then(({ rows }) => rows.length > 0);
-        let infoGain: Parameters<typeof finalizeQuestionSelection>[0]['infoGain'] = { kind: 'unavailable', reason: '未配置推导器。' };
-        if (!hasReceipt && authoring?.pythonHost) {
-          const derived = await authoring.pythonHost.derive('plan/information-gain@2', prepared.slice);
-          infoGain = derived.kind === 'failed' ? { kind: 'unavailable', reason: derived.reason }
-            : derived.outcome.kind === 'unknown' ? { kind: 'unavailable', reason: derived.outcome.reason }
-            : derived.outcome.value as Parameters<typeof finalizeQuestionSelection>[0]['infoGain'];
-        }
-        const livePlan = finalizeQuestionSelection({ request: prepared.selectionRequest, candidates: prepared.candidates,
-          exposureLocks: prepared.exposureLocks, infoGain, snap: prepared.snap });
-        const mapped = new Set(prepared.candidates.filter(candidate => candidate.conceptIds.length).map(candidate => candidate.id)),
-          exposed = new Set(prepared.exposureLocks.lockIds), engineIds = new Set(livePlan.selected.map(item => item.id));
-        const keywordSupplement = prepared.keywordRefs
-          .filter(ref => !exposed.has(ref.id) && !mapped.has(ref.id) && !engineIds.has(ref.id)).slice(0, 5);
-        selectionPlan = livePlan;
-        selectedRefs = [...livePlan.selected.map(selected => ({ id: factId(selected.id), rev: selected.rev as QuestionRef['rev'] })),
-          ...keywordSupplement].slice(0, 20);
-      }
-      const saved = await recordLocalRead(db, { ...host.scope, ownerKind: 'session', ownerId: proposalId, stepKey: 'plan', label: proposalLabel, input },
-        async _tx => JSON.stringify({ ...input, questionRefs: selectedRefs, ...(selectionPlan ? { selectionPlan } : {}) }),
-        tx => assertDeletionWatermark(tx, watermark))
+  const cross = activity ? { crossModuleWrites: { [setWorkspaceTeachingCommand]: { set_purpose: [materialType, intakeFactType] } } } : undefined;
+  const exec = modules.length && hooks ? host.boundHandler(modules, hooks, undefined, cross) : undefined;
+  const authorFn = authoring?.authorQuestions ?? authorQuestionsWithModel;
+
+  return createIqdbStudioHost({
+    purpose, verificationConfigured, setWorkspaceTeachingCommand, materialType, intakeFactType,
+    hasTeachingModules: Boolean(exec), hasActivityAndCapture: Boolean(activity && capture),
+    makeError: (s, m, c) => new RequestError(s, m, c),
+    parseClientRequest: clientRequest,
+    validated: parse => parseRequest(parse, '题库请求无效。'),
+    parseProposal, parsePaper, selectBankQuestions, bankProposalView, recordedReferences, questionSourceMaterialIds,
+    intakeIdFor, inspectQuestion, storedQuestionView: storedIqdbQuestionView,
+    enqueueVerification: (tx, version) => enqueueQuestionVerification(tx, version as never),
+    foldingInputs: foldingInputsFromSnapshots,
+    resolveEntity: (q, c) => resolveKnowledgeEntity(q, c as readonly ResolvableEntityInput[]),
+    readAttemptEvidence: (tx, read, links, unavail) => readConceptAttemptEvidence(tx, read, links, unavail) as never,
+    findUnexposedVariant: opts => findUnexposedVariantInPool(opts as never),
+    ...(authoring?.pythonHost ? {
+      deriveInfoGain: async slice => {
+        const derived = await authoring.pythonHost!.derive('plan/information-gain@2', slice as Json);
+        return derived.kind === 'failed' ? { kind: 'unavailable' as const, reason: derived.reason }
+          : derived.outcome.kind === 'unknown' ? { kind: 'unavailable' as const, reason: derived.outcome.reason }
+          : derived.outcome.value as never;
+      },
+    } : {}),
+    recordProposalReceipt: (proposalId, input, compute, watermark) =>
+      recordLocalRead(db, { ...host.scope, ownerKind: 'session', ownerId: proposalId, stepKey: 'plan', label: 'iqdb-proposal', input },
+        compute, tx => assertDeletionWatermark(tx, watermark))
         .catch(e => Promise.reject(e instanceof Error && e.message === 'Workspace read receipt does not match the request'
-          ? new RequestError(409, '这个请求标识已经用于另一份提案。') : e));
-      const persisted = JSON.parse(saved) as { selectionPlan?: QuestionSelectionPlan };
-      return host.lockedTx(async tx => {
-        await assertDeletionWatermark(tx, watermark);
-        const requested = recordedReferences(saved), selected: NonNullable<Awaited<ReturnType<typeof inspectQuestion>>>[] = [];
-        for (const ref of requested) {
-          const opened = await inspectQuestion(tx, ref.id, ref.rev);
-          if (!opened) continue;
-          if (verificationConfigured && opened.public.status === 'needs_verification' && !opened.reviewed) await enqueueQuestionVerification(tx, opened.version);
-          selected.push(opened);
-        }
-        const view = bankProposalView(input, proposalId, requested, selected);
-        const plan = persisted.selectionPlan ? sanitizeSelectionPlan(persisted.selectionPlan,
-          (await loadAuthorizedRecordFlowSnapshot(tx, { purpose })).snap, new Map(selected.map(q => [q.public.id, q.public.rev])),
-          new Map((await listQuestions(tx, { teachingOnly: true })).map(q => [q.id, q.rev]))) : undefined;
-        return plan ? { ...view, selectionPlan: plan, estimatedMinutes: plan.estimatedMinutes, selected: plan.selected,
-          eliminated: plan.eliminated, coverageReport: plan.coverageReport, deriverStatus: plan.deriverStatus,
-          exposureLockCount: plan.exposureLockCount } : view;
-      });
-    },
-    async papers({ deletionWatermark: _, ...raw }: Record<string, unknown>, watermark: string) {
-      const input = validated(() => parsePaper(raw));
-      return host.lockedTx(async tx => {
-        await assertDeletionWatermark(tx, watermark);
-        const refs = input.sourceRef ? [input.sourceRef]
-          : await listCompletedEffects(tx, { ownerKind: 'session', ownerId: input.proposalId!, label: proposalLabel })
-            .then(({ rows: [saved] }) => {
-              if (!saved) throw new RequestError(404, '找不到这份题库提案。');
-              return recordedReferences(saved.result as string);
-            });
-        if (!refs.length) throw new RequestError(409, '请重新选择当前获准且已独立验收的固定题版。');
-        return issueBank(tx, { requestId: input.requestId, questionRefs: refs, deletionWatermark: watermark });
-      });
-    },
-    async setTeaching(id: string, raw: Record<string, unknown>) {
-      if (!exec) throw new RequestError(503, '当前服务不支持题库教学授权。');
-      const { questionId, requestId, expectedRev, allowed, includeSourceMaterial } = validated(() => parseSetQuestionTeachingInput(id, raw));
-      try {
-        return await host.lockedCommand(modules, hooks!, async (tx, lockedExec) => {
-          const read = host.read(tx, 'storage'), question = await read.fact(questionId, { mode: 'following' });
-          if (question.type !== assetType || question.ref.rev !== expectedRev) throw new RequestError(409, '题目基版已变化，请刷新后再试。');
-          const metadata = await read.fact(await questionMetaDraftId(question.ref), { mode: 'following' });
-          const sources = await Promise.all([...questionSourceMaterialIds(question, metadata)].map(async materialId => {
-            const material = await read.fact(materialId, { mode: 'following' });
-            const intakeId = await host.readOrNull(tx, 'storage', intakeIdFor(materialId), { mode: 'following' }).then(f => f?.ref.id);
-            return { id: materialId, rev: material.ref.rev, ...(intakeId && { intakeId }),
-              teaching: material.purpose.includes('teaching') || material.purpose.includes('all') };
-          }));
-          const pending = allowed && includeSourceMaterial ? sources.filter(s => !s.teaching) : [];
-          if (pending.length && (!activity || !capture)) throw new RequestError(409, '题目来源未授权教学用途，请先开放对应来源材料的教学权限。');
-          for (const s of pending) {
-            const current = await host.read(tx, 'storage').fact(s.id, { mode: 'following' });
-            if (current.ref.rev !== s.rev) throw new RequestError(409, '题目来源版本已变化，请刷新后再试。');
-          }
-          for (const s of pending) await lockedExec({ learner: tx.learner, actor: 'learner', purpose: 'storage', type: setWorkspaceTeachingCommand,
-            id: commandId(stableId('iqdb-question-source-teaching', questionId, s.id, requestId)),
-            input: { id: s.id, expectedRev: s.rev, enabled: true, ...(s.intakeId && { intakeId: s.intakeId }) } });
-          const receipt = await lockedExec({ learner: tx.learner, actor: 'learner', purpose: 'storage', type: 'content.setQuestionTeaching',
-            id: commandId(stableId('iqdb-question-teaching', questionId, requestId)), input: { id: questionId, expectedRev, allowed } });
-          const sourceMaterialAuthorized = sources.every(s => s.teaching || pending.some(p => p.id === s.id));
-          return { id: questionId, rev: receipt.wrote.find(w => w.id === questionId)?.rev ?? expectedRev,
-            teachingAuthorized: allowed, changed: receipt.wrote.length > 0, sourceMaterialAuthorized };
-        }, { crossModuleWrites: { [setWorkspaceTeachingCommand]: { set_purpose: [materialType, intakeFactType] } } });
-      } catch (error) {
-        const mapped = classifySetQuestionTeachingError(error, { notFound: isFactNotFound(error),
-          deniedReason: isFactReadDenied(error) ? error.reason : undefined });
-        if (mapped) throw new RequestError(mapped.status, mapped.message);
-        throw error;
-      }
-    },
-    async author(raw: Record<string, unknown>, signal?: AbortSignal) {
-      if (!exec) throw new RequestError(503, '当前服务不支持题库自主命题。');
-      const requestId = clientRequest(raw.requestId), mode = raw.mode;
-      if (mode !== 'concept_gap' && mode !== 'mistake_variant') throw new RequestError(400, '出题模式无效。');
-      const optId = (v: unknown, msg: string) => {
-        if (v === undefined) return undefined;
-        if (typeof v !== 'string') throw new RequestError(400, msg);
-        try { return factId(v); } catch { throw new RequestError(400, msg); }
-      };
-      const conceptId = optId(raw.conceptId, '知识点标识无效。'), sourceQuestionId = optId(raw.sourceQuestionId, '原题标识无效。');
-      const attemptId = optId(raw.attemptId, '作答标识无效。'), count = raw.count;
-      if (count !== undefined && (typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > 3))
-        throw new RequestError(400, '出题数量须为 1 到 3。');
-      const issuePaper = raw.issuePaper === true, forceGenerate = raw.forceGenerate === true;
-      const format = raw.format;
-      const badFormat = format !== 'text' && format !== 'interactive' && format !== 'auto';
-      if (format !== undefined && badFormat) throw new RequestError(400, '题型格式无效。');
-      type QAsset = Extract<ReturnType<typeof parseAsset>, { kind: 'question' }>;
-      const issueAuthorPaper = async (title: string, items: { id: FactId; rev: number; asset: QAsset }[]) => {
-        // 未入正式题库的 AI 命题草稿仅对纯文字已验算题发独立练习卷：不伪造 bank sourceQuestionRef，绝不静默剥离交互/评估契约。
-        const plain = items.filter(i => !i.asset.blocks.some(b => b.body.kind === 'interaction') && i.asset.assessment_contract === undefined);
-        if (!issuePaper || !authoring?.savePaper || !plain.length) return {};
-        const questions = plain.map(i => {
-          const sol = questionSolutionFields(i.asset);
-          const rubric = sol.rubric || sol.answer ? [sol.answer && `参考答案：${sol.answer}`, sol.rubric].filter(Boolean).join('\n')
-            : '请独立完成并核对解析。';
-          return { kind: 'rubric' as const, prompt: questionPrompt(i.asset), rubric };
-        });
-        const paper = await authoring.savePaper({ requestId: stableId('iqdb-author-paper', requestId), materialId: null,
-          title: title.slice(0, 120) || '针对性巩固练习', questions });
-        return { paperId: paper.id, paperHref: `/papers/${encodeURIComponent(paper.id)}` };
-      };
+          ? new RequestError(409, '这个请求标识已经用于另一份提案。') : e)),
+    assertWatermark: (tx, wm) => assertDeletionWatermark(tx, wm),
+    readWatermark: deletionWatermark,
+    loadFlow: loadAuthorizedRecordFlowSnapshot,
+    authoringWitnesses,
+    snapshot: host.snapshot,
+    lockedTx: host.lockedTx,
+    readStorage: tx => host.read(tx, 'storage'),
+    readStorageOrNull: (tx, id) => host.readOrNull(tx, 'storage', id, { mode: 'following' }),
+    lockedTeachingCommand: run => host.lockedCommand(modules, hooks!, run as never, cross),
+    ...(exec ? { execAuthorCommand: exec } : {}),
+    issueBank,
+    ...(authoring?.savePaper ? { savePaper: authoring.savePaper } : {}),
+    runAuthorModelCall: async ({ requestId, mode, conceptId, sourceQuestionId, attemptId, count, format, issuePaper, signal, prepareWithMaySend }) => {
       const resolution = (await resolveAuthorizedProvider({ loadProvider: authoring?.loadProvider }))!;
-      const prepared = await host.snapshot(async tx => {
-        const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose, maySend: resolution.maySend });
-        const context = buildConceptAuthoringContext({ mode, ...(conceptId ? { conceptId } : {}),
-          ...(sourceQuestionId ? { sourceQuestionId } : {}), ...(attemptId ? { attemptId } : {}) }, snap);
-        if (mode === 'mistake_variant' && !forceGenerate && context.sourceQuestion?.id) {
-          const edges: VariantPoolEdge[] = [];
-          for (const s of snapshots.values()) if (s.type === knowledgeEdgeType)
-            try { edges.push({ id: s.ref.id, edge: parseKnowledgeEdge(s.value) }); } catch {}
-          const exposed = await loadExposedQuestionIds(tx);
-          const sourceQ = factId(context.sourceQuestion.id);
-          const poolQuestion = async (id: string) => {
-            const snap = snapshots.get(id);
-            if (snap?.type !== assetType) return false;
-            const inspection = await inspectQuestion(tx, id as FactId);
-            if (!inspection || inspection.public.status !== 'release_ready') return false;
-            try { const asset = parseAsset(snap.value);
-              return asset.kind === 'question' && Boolean(questionPrompt(asset).trim()); } catch { return false; }
-          };
-          const hit = await findUnexposedVariantInPool({ sourceQuestionId: sourceQ, edges,
-            isExposed: async id => exposed.has(id) || !(await poolQuestion(id)) });
-          const cand = hit ? snapshots.get(hit.questionId) : undefined;
-          const asset = cand?.type === assetType ? parseAsset(cand.value) : undefined;
-          const interactive = asset?.kind === 'question' && asset.blocks.some(block => block.body.kind === 'interaction');
-          const formatHit = format === 'text' ? !interactive : format !== 'interactive' || interactive;
-          if (cand && asset?.kind === 'question' && questionPrompt(asset).trim() && formatHit)
-            return { kind: 'pool' as const, id: cand.ref.id, rev: cand.ref.rev, asset, topic: context.topic, interactive };
-        }
-        if (!context.hasSufficientBasis) throw new RequestError(404, '当前还没有足够的学习资料或原题记录作为出题依据。', 'no_sufficient_basis');
-        const witnesses = authoringWitnesses(snapshots, [...context.witnessFactIds, ...(context.concept ? [context.concept.id] : []),
-          ...(context.sourceQuestion ? [context.sourceQuestion.id] : []), ...context.sourceSnippets.map(s => s.id),
-          ...context.mistakes.map(m => m.attemptId)]);
-        return { kind: 'ai' as const, context, witnesses, snapshots };
-      });
-      if (prepared.kind === 'pool') {
-        const prompt = questionPrompt(prepared.asset);
-        const issued = issuePaper && issueBank ? await host.lockedTx(async tx => issueBank(tx, {
-          requestId: stableId('iqdb-author-paper', requestId),
-          questionRefs: [{ id: prepared.id, rev: prepared.rev as QuestionRef['rev'] }], deletionWatermark: await deletionWatermark(tx),
-        })) : undefined;
-        const paper = issued ? { paperId: issued.id, paperHref: `/papers/${encodeURIComponent(issued.id)}` } : {};
-        const href = `/materials/records/${encodeURIComponent(prepared.id)}`;
-        return { source: 'variant_pool' as const,
-          questions: [{ id: prepared.id, prompt, href, format: prepared.interactive ? 'interactive' : 'text' }], ...paper };
-      }
-      if (mode === 'mistake_variant' && !prepared.context.sourceQuestion?.prompt?.trim())
-        throw new RequestError(400, '缺少原题题干，无法生成变式。', 'invalid_input');
-      const notionWitnesses = await preConfirmNotionDispatch(db, prepared.snapshots.values(), resolution.maySend, purpose)
-        .catch(rethrowEndpointError);
+      const prepared = await prepareWithMaySend(resolution.maySend);
+      if (prepared.kind === 'pool') return prepared;
+      const notionWitnesses = await preConfirmNotionDispatch(db, prepared.snapshots.values(), resolution.maySend, purpose).catch(rethrowEndpointError);
       const effectInput = { mode, ...(conceptId ? { conceptId } : {}), ...(sourceQuestionId ? { sourceQuestionId } : {}),
-        ...(attemptId ? { attemptId } : {}), ...(count ? { count } : {}), ...(format ? { format } : {}), ...(issuePaper ? { issuePaper } : {}),
-        provider: resolution.provider.model };
-      const authorFn = authoring?.authorQuestions ?? authorQuestionsWithModel;
+        ...(attemptId ? { attemptId } : {}), ...(count ? { count } : {}), ...(format ? { format } : {}),
+        ...(issuePaper ? { issuePaper } : {}), provider: resolution.provider.model };
       const result = await runEndpointEffect(db, endpointEffectIdentity('iqdb-author', requestId, effectInput as Json),
         async (providerEffectId, checkDispatch) => {
           const failure: { current?: EndpointFailure } = {};
@@ -314,37 +115,11 @@ export function openIqdb(db: Db, verificationConfigured: boolean, issueBank: Iss
           return authored as unknown as Json;
         }, { ...(notionWitnesses.length ? { authorize: async tx => { await notionSendBasis(tx, notionWitnesses, resolution.maySend, undefined, purpose); } } : {}),
           ...(signal ? { signal } : {}) });
-      const authored = finishEndpointResult<Awaited<ReturnType<typeof authorFn>>>(result);
-      const drafts = authored.questions.map(q => ({ ...q, sourceIds: q.sourceIds.filter(id => {
-        const t = prepared.snapshots.get(id)?.type; return Boolean(t && !nonBasisSources.has(t));
-      }) }));
-      const conceptIds = [...new Set([...(prepared.context.concept ? [prepared.context.concept.id] : []),
-        ...(prepared.context.sourceQuestion?.conceptIds ?? [])])];
-      const mistakeWitnessId = prepared.context.sourceQuestion?.attemptId ?? prepared.context.mistakes[0]?.attemptId;
-      const built = await buildAuthoredQuestionCommands({ requestId, mode, drafts, witnesses: prepared.witnesses, conceptIds,
-        ...(prepared.context.sourceQuestion ? { sourceQuestionId: prepared.context.sourceQuestion.id } : {}),
-        ...(mistakeWitnessId ? { mistakeWitnessId } : {}), existingQuestionPrompts: prepared.context.existingQuestionPrompts, purpose })
-        .catch(rethrowEndpointError);
-      const verifiedIds = new Set(built.questions.filter((q, i) => {
-        const draft = authored.questions.find(d => d.prompt.trim() === q.prompt) ?? authored.questions[i];
-        return draft?.verification?.status === 'verified';
-      }).map(q => q.id));
-      const savedAssets: { id: FactId; rev: number; asset: QAsset }[] = [];
-      for (const cmd of built.commands) {
-        const receipt = await exec({ actor: 'companion', purpose, type: cmd.type,
-          id: commandId(stableId('iqdb-author', requestId, cmd.key)), input: cmd.input });
-        if (cmd.type === 'content.saveQuestion' && verifiedIds.has(factId(String(cmd.input.id)))) {
-          const qId = factId(String(cmd.input.id)), rev = receipt.wrote.find(w => w.id === qId)?.rev ?? 1;
-          savedAssets.push({ id: qId, rev, asset: parseAsset(cmd.input.asset) as QAsset });
-        }
-      }
-      const paper = await issueAuthorPaper(prepared.context.topic ? `${prepared.context.topic}巩固练习` : '针对性巩固练习', savedAssets);
-      return { source: 'ai_authored' as const, questions: built.questions.map((q, i) => {
-        const matched = authored.questions.find(d => d.prompt.trim() === q.prompt) ?? authored.questions[i];
-        const verification = matched?.verification;
-        return { ...q, href: `/materials/records/${encodeURIComponent(q.id)}`, ...(matched?.format ? { format: matched.format } : {}),
-          ...(verification ? { verification } : {}) };
-      }), ...paper };
+      return {
+        kind: 'authored' as const, context: prepared.context, witnesses: prepared.witnesses, snapshots: prepared.snapshots,
+        authored: finishEndpointResult<Awaited<ReturnType<typeof authorFn>>>(result) as never,
+      };
     },
-  };
+    buildAuthoredCommands: input => buildAuthoredQuestionCommands(input as never).catch(rethrowEndpointError) as never,
+  });
 }

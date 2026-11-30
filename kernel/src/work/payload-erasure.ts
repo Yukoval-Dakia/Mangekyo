@@ -1,3 +1,4 @@
+import type { LearnerInsertScope } from '../db/insert.ts';
 import type { DbQuery } from '../db/types.ts';
 import { eraseSessionPayloads, type SessionErasure } from './session-erasure.ts';
 
@@ -16,8 +17,9 @@ export async function migrateWorkPayloads(tx: DbQuery) {
   await tx.query('UPDATE kernel_runtime_identity SET minimum_worker_schema=15');
 }
 
-export async function erasePayloads(tx: DbQuery, learner: string, ids: readonly string[], tick: string,
+export async function erasePayloads(tx: LearnerInsertScope, ids: readonly string[], tick: string,
   commandTypes: readonly string[] = [], sessionErasure?: SessionErasure) {
+  const learner = tx.learner;
   const {rows} = await tx.query<{id: string}>(`WITH RECURSIVE affected(id) AS (
     SELECT unnest($2::text[])
     UNION
@@ -26,8 +28,9 @@ export async function erasePayloads(tx: DbQuery, learner: string, ids: readonly 
   ) SELECT id FROM affected`, [learner,ids]);
   const erased = rows.map(row => row.id);
   const sessions = sessionErasure ? await eraseSessionPayloads(tx, learner, erased, tick, sessionErasure) : [];
-  await tx.query(`INSERT INTO tombstones SELECT $1,id,'fact',$3::bigint FROM unnest($2::text[]) AS id
-    ON CONFLICT DO NOTHING`, [learner,erased,tick]);
+  const burn = (kind: 'fact' | 'command', ids: readonly string[]) => tx.insert('tombstones',
+    ids.map(id => ({ learner_id: learner, id, kind, generation: tick })), { ignoreConflict: true });
+  await burn('fact', erased);
   const { rows: commands } = await tx.query<{id: string}>(`SELECT c.id FROM fact_revs r
     JOIN commands c ON (c.learner_id,c.id)=(r.learner_id,r.command_id)
     WHERE r.learner_id=$1 AND r.fact_id=ANY($2)
@@ -36,8 +39,7 @@ export async function erasePayloads(tx: DbQuery, learner: string, ids: readonly 
       AND (input #>> '{input,intakeId}'=ANY($2) OR input #>> '{input,materialId}'=ANY($2))`,
   [learner,erased,commandTypes]);
   const commandIds = commands.map(row => row.id);
-  await tx.query(`INSERT INTO tombstones SELECT $1,id,'command',$3::bigint FROM unnest($2::text[]) AS id
-    ON CONFLICT DO NOTHING`, [learner,commandIds,tick]);
+  await burn('command', commandIds);
   await tx.query('DELETE FROM proposals WHERE learner_id=$1 AND command_id=ANY($2)', [learner,commandIds]);
   await tx.query('DELETE FROM commands WHERE learner_id=$1 AND id=ANY($2)', [learner,commandIds]);
   await tx.query('DELETE FROM fact_revs WHERE learner_id=$1 AND fact_id=ANY($2)', [learner,erased]);
@@ -46,19 +48,22 @@ export async function erasePayloads(tx: DbQuery, learner: string, ids: readonly 
     AND payload_sources IS NOT NULL
     AND (payload_sources && $2::text[] OR COALESCE(result_id,publication_fact_id)=ANY($2))`, [learner,erased]);
   const works = affectedWork.map(row => row.id);
-  await tx.query(`WITH removed AS (
-    DELETE FROM effects WHERE learner_id=$1 AND (payload_work_id=ANY($4::text[])
-      OR owner_id=ANY($2::text[]) OR (owner_kind='session' AND owner_id=ANY($5::text[])))
-    RETURNING *
-  )
-  INSERT INTO erased_effect_receipts(learner_id,provider_effect_id,owner_id,started_tick,erased_tick,settlement,
-    reserved_usd_micros,actual_usd_micros,budget_route,owner_kind,step_key,label)
-  SELECT $1,provider_effect_id,owner_id,started_tick,$3,CASE WHEN state='done' THEN 'done' ELSE 'unknown' END,
-    reserved_usd_micros,actual_usd_micros,budget_route,
-    CASE WHEN owner_id<>ALL($2) THEN owner_kind END,
-    CASE WHEN owner_id<>ALL($2) THEN step_key END,
-    CASE WHEN owner_id<>ALL($2) THEN label END
-  FROM removed WHERE provider_effect_id IS NOT NULL`, [learner,erased,tick,works,sessions]);
+  const { rows: removed } = await tx.query<{
+    learner_id: string; provider_effect_id: string | null; owner_id: string; started_tick: string; erased_tick: string;
+    settlement: 'done' | 'unknown'; reserved_usd_micros: string | null; actual_usd_micros: string | null;
+    budget_route: string | null; owner_kind: string | null; step_key: string | null; label: string | null;
+  }>(
+    `DELETE FROM effects WHERE learner_id=$1 AND (payload_work_id=ANY($4::text[])
+       OR owner_id=ANY($2::text[]) OR (owner_kind='session' AND owner_id=ANY($5::text[])))
+     RETURNING learner_id,provider_effect_id,owner_id,started_tick::text,$3::text AS erased_tick,
+       CASE WHEN state='done' THEN 'done' ELSE 'unknown' END AS settlement,
+       reserved_usd_micros::text,actual_usd_micros::text,budget_route,
+       CASE WHEN owner_id<>ALL($2) THEN owner_kind END AS owner_kind,
+       CASE WHEN owner_id<>ALL($2) THEN step_key END AS step_key,
+       CASE WHEN owner_id<>ALL($2) THEN label END AS label`,
+    [learner,erased,tick,works,sessions],
+  );
+  await tx.insert('erased_effect_receipts', removed.filter(row => row.provider_effect_id !== null));
   await tx.query(`WITH cancelled AS (
     UPDATE work SET state='cancelled',revision=revision+1,generation=generation+1,
       execution_ref=NULL,gather=NULL,gather_manifest=NULL

@@ -21,7 +21,7 @@ import {openTextbook} from '../textbook.ts';
 import {readCurrentLearningObject} from '../current-learning-object.ts';
 import {openResearch} from '../research.ts';
 import {openRelationReview} from '../workspace-relation.ts';
-import {factWriter} from '../../../modules/learner/test/facts.ts';
+import {factWriter} from '../../../kernel/test/fact-writer.ts';
 import {retentionPaperType,retentionTeachingPurpose} from '../../../modules/activity/retention-posttest.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { loadStudioTestModule } from './modules.ts';

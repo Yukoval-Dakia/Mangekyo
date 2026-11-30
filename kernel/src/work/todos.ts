@@ -1,3 +1,4 @@
+import { updateOrInsert } from '../db/insert.ts';
 import { z } from 'zod';
 import type { DbQuery, DbTransaction, ReadTransaction } from '../db/types.ts';
 import { lockLearner } from '../db/learner.ts';
@@ -120,11 +121,9 @@ export async function readLatestTodoUnavailable(tx: ReadTransaction, dedupKey: s
 }
 
 export async function enqueueWork(tx: DbTransaction, tick: Tick, work: WorkRequest) {
-  await tx.query(
-    `INSERT INTO slot_state (learner_id, slot_type, slot_key, scope_keys, changed_tick)
-     VALUES ($1, $2, $3, '{}', $4) ON CONFLICT (learner_id, slot_type, slot_key) DO NOTHING`,
-    [tx.learner, work.slotType, work.slotKey, tick],
-  );
+  await tx.insert('slot_state', {
+    learner_id: tx.learner, slot_type: work.slotType, slot_key: work.slotKey, scope_keys: '{}', changed_tick: tick,
+  }, { ignoreConflict: ['learner_id', 'slot_type', 'slot_key'] });
   return requestWork(tx, tick, work);
 }
 
@@ -257,10 +256,11 @@ export function cancelResearchTodos(tx: DbTransaction) {
 
 export async function recordTodoEvent(tx: DbTransaction, tick: Tick, input: TodoEvent) {
   const { type, subject } = todoEvent.parse(input);
-  await tx.query(`INSERT INTO working_todo_events (learner_id, event_type, subject, seen_tick)
-    VALUES ($1, $2, $3, $4) ON CONFLICT (learner_id, event_type, subject)
-    DO UPDATE SET seen_tick = GREATEST(working_todo_events.seen_tick, EXCLUDED.seen_tick)`,
-  [tx.learner, type, subject, tick]);
+  await updateOrInsert(tx, () => tx.query(
+    `UPDATE working_todo_events SET seen_tick=GREATEST(seen_tick,$4)
+     WHERE learner_id=$1 AND event_type=$2 AND subject=$3`, [tx.learner, type, subject, tick],
+  ), 'working_todo_events', { learner_id: tx.learner, event_type: type, subject, seen_tick: tick },
+  ['learner_id', 'event_type', 'subject']);
 }
 
 export async function completeTodo(tx: DbTransaction, tick: Tick, ref: WorkRef, todo: Todo, resultId: string) {
@@ -324,6 +324,7 @@ export async function newFactWatermark(tx: ReadTransaction) {
 }
 
 export function saveFactWatermark(tx: DbTransaction, tick: Tick) {
-  return tx.query(`INSERT INTO working_todo_watermarks (learner_id, fact_tick) VALUES ($1, $2)
-    ON CONFLICT (learner_id) DO UPDATE SET fact_tick = EXCLUDED.fact_tick`, [tx.learner, tick]);
+  return updateOrInsert(tx, () => tx.query(
+    'UPDATE working_todo_watermarks SET fact_tick=$2 WHERE learner_id=$1', [tx.learner, tick],
+  ), 'working_todo_watermarks', { learner_id: tx.learner, fact_tick: tick }, ['learner_id']);
 }

@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
 import {
-  createCommandHandler, isFactNotFound, isFactReadDenied, isFactUnavailable, snapshotFactReaders, withinLearnerTransaction,
+  isFactNotFound, isFactReadDenied, isFactUnavailable, snapshotFactReaders,
   type CommandHooks, type Db, type FactId, type FactSnapshot, type ReadContext, type ReadTransaction,
 } from '../../kernel/src/index.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
@@ -10,7 +10,7 @@ import {
   type StudioWorkbookContextDeps, type WorkbookContextAuthority as HostAuthority,
 } from '../../modules/activity/studio-workbook-context-host.ts';
 import { WorkbookSourceMismatch } from '../../modules/activity/workbook-values.ts';
-import { stableId, studioLearner } from './identity.ts';
+import { stableId, studioHost, studioLearner } from './identity.ts';
 import { notionReadScope, NotionReadUnchecked } from './notion.ts';
 import type { openRetention } from './retention.ts';
 import { isWorkbookNotionSource, retentionPurpose, selectedWorkbookRead } from './retention-workbook.ts';
@@ -23,10 +23,9 @@ export function historicalWorkbookMount(tx: ReadTransaction, id: FactId, fact: F
   return hostMount(tx, id, fact, read, error => error instanceof WorkbookSourceMismatch || isFactUnavailable(error));
 }
 export function openWorkbookContext(db: Db, activity: LoadedModule, hooks: CommandHooks, authority: WorkbookContextAuthority) {
-  const key = randomBytes(32);
+  const key = randomBytes(32), host = studioHost(db);
   return openStudioWorkbookContext({
-    retentionPurpose, stableId, canonicalJsonString, equal: timingSafeEqual, activity, hooks, db,
-    learner: studioLearner, isFactNotFound, isFactReadDenied,
+    retentionPurpose, stableId, canonicalJsonString, equal: timingSafeEqual, isFactNotFound, isFactReadDenied,
     sign: (...scope: unknown[]) => createHmac('sha256', key).update(canonicalJsonString(scope)).digest('base64url'),
     fail: (status, message) => { throw new RequestError(status, message); },
     isNotionReadUnchecked: error => error instanceof NotionReadUnchecked,
@@ -34,7 +33,6 @@ export function openWorkbookContext(db: Db, activity: LoadedModule, hooks: Comma
     snapshotFactReaders: snapshotFactReaders as StudioWorkbookContextDeps['snapshotFactReaders'],
     resolveSource: resolveSource as StudioWorkbookContextDeps['resolveSource'],
     notionReadScope: ({ signal }) => notionReadScope(db, studioLearner, { signal }) as never,
-    createCommandHandler: (tx, commands) => createCommandHandler(tx as never, commands as never),
-    withinLearnerTransaction: (innerDb, tx) => withinLearnerTransaction(innerDb as Db, tx as never),
+    recordHelpExposure: (tx, request) => host.boundHandler([activity], hooks, tx)(request),
   }, authority);
 }

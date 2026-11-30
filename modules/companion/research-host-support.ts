@@ -1,4 +1,4 @@
-import { factId, type FactSnapshot, type ReadTransaction, type Tick } from '@mangekyo/kernel';
+import { factId, type CommandHandler, type CommandHooks, type DbTransaction, type FactId, type FactSnapshot, type ReadTransaction, type Tick } from '@mangekyo/kernel';
 
 type TodoInput = {sourceFactRev: {id: string; revision: number; accessEpoch: string; anchor?: string | undefined}; dedupKey: string; trigger: {kind: 'immediate'}; workerProfile: string; goal: string; refs: unknown[]; autonomyTier: number; budgetCap: number; settingsRevision: number; expiresAtMs: number};
 type TodoSpec = {sourceFactRev: {id: string; revision: number; accessEpoch: string; anchor?: string | undefined}; dedupKey: string; workerProfile: any; goal: string; budgetCap: number; settingsRevision: number; trigger: {kind: string}; refs: unknown[]; parentTodoId?: string | undefined; expiresAtMs: number; autonomyTier: number};
@@ -7,6 +7,7 @@ import { extractedUnderstanding, extractorProfile, extractionGoal, extractionKey
 import { claimType } from './claim.ts';
 import { memoryAssertionType } from './memory-assertion.ts';
 import { researchPurpose } from './research.ts';
+import type { WorkerConsent } from './worker-consent.ts';
 import { textbookPageType } from '@mangekyo/module-content/facts/textbook-page';
 
 export const windowMs = 86_400_000;
@@ -227,42 +228,58 @@ export async function researchReadSnapshot(deps: {
 }
 
 
-type Db = any;
-type LoadedModule = any;
 type ResearchScoutHost = any;
 type UnderstandingTransport = any;
 type CorrectionRetestAuthority = any;
 type WorkerTariff = any;
-type CommandHooks = any;
-type DbTransaction = any;
 type AdvanceCoordinator = any;
 type Client = any;
 type WorkRef = any;
 
-export function createResearchHost(deps: Record<string, any>) {
+type ResearchExecution = {
+  readonly snapshot: <T>(read: (tx: ReadTransaction) => Promise<T>) => Promise<T>;
+  readonly tx: <T>(run: (tx: DbTransaction) => Promise<T>) => Promise<T>;
+  readonly readCurrentSettings: () => Promise<{ coordinatorRef: string; workerGrant: WorkerConsent | null } | null>;
+  readonly commands: (hooks: CommandHooks) => CommandHandler;
+  readonly retentionCommands: (tx: DbTransaction, hooks: CommandHooks) => CommandHandler;
+  readonly openExtraction: (transport?: UnderstandingTransport, paid?: any) =>
+    ((ref: WorkRef, todoId: FactId, current: (tx: ReadTransaction, revision: number) => Promise<boolean>) => Promise<unknown>) | undefined;
+  readonly sampleScout: (settingsId: FactId, revision: number, budget: any, host: ResearchScoutHost, prepared: any,
+    authorize: (tx: ReadTransaction) => Promise<void>, signal: AbortSignal) => Promise<any>;
+  readonly readWork: (ref: WorkRef) => Promise<{ slotType: string; slotKey: string; deriver: string } | null | undefined>;
+  readonly acknowledgeStartedWork: (id: string) => Promise<unknown>;
+  readonly finishWork: (ref: WorkRef) => Promise<unknown>;
+  readonly cancelWork: (ref: WorkRef) => Promise<unknown>;
+  readonly failWork: (ref: WorkRef) => Promise<unknown>;
+  readonly executeCorrectionRetest: (ref: WorkRef, todoId: FactId,
+    current: (tx: ReadTransaction, revision: number) => Promise<boolean>, authority?: CorrectionRetestAuthority) => Promise<unknown>;
+  readonly executeWorksheet: (ref: WorkRef, todoId: FactId, settingsId: FactId, wake: any,
+    tariff: WorkerTariff | undefined, signal: AbortSignal) => Promise<boolean>;
+};
+
+export function createResearchHost(deps: Record<string, any>, execution: ResearchExecution) {
   const {
-    scope, wake, idleRecheckMs, eligibleBasis, executeWorksheet, modelReviewSpec, worksheetView, workerOffer,
-    grantHooks, startOrWakeCoordinator, effectBudgetUsage, createCommandHandler, consumePricedEffect,
+    scope, wake, idleRecheckMs, eligibleBasis, modelReviewSpec, worksheetView, workerOffer,
+    grantHooks, startOrWakeCoordinator, effectBudgetUsage, consumePricedEffect,
     researchSettingsType, workbookCorrectionType, storagePurpose, setWorkbookResearchUse, settingsId,
     retentionReviewPermissionType, researchPurpose, workbookAttempt, workbookPaperType, workspaceEntryType,
     activityEvidenceTypes, turnEvidenceType, newResearchWatermark, comparisonAttempts, activeRetentionReview,
     researchReader, retentionReviewPermissionId, readWorksheet, whenAvailable, extractorProfile,
-    openUnderstandingExtraction, eligibleExtraction, discoverUnderstandingTodos, eligibleCorrectionRetest,
-    registerCorrectionRetest, correctionRetestDeriver, executeCorrectionRetest, prepareResearchTriage,
-    preparePaidResearchTriage, researchDecision, scoutEffectIdentity, sampleResearchScout,
+    eligibleExtraction, discoverUnderstandingTodos, eligibleCorrectionRetest,
+    registerCorrectionRetest, correctionRetestDeriver, prepareResearchTriage,
+    preparePaidResearchTriage, researchDecision, scoutEffectIdentity,
     ScoutAuthorizationChanged, independentScoutSource, checkTodoTriggers, emitTodo, recordTodoEvent,
-    enqueueWork, cancelResearchTodos, saveFactWatermark, readWork, acknowledgeStartedWork, finishWork,
-    cancelWork, failWork, settings, createStudioCommandHooks, workbookAttemptType, workbookSource, lockLearner,
+    enqueueWork, cancelResearchTodos, saveFactWatermark,
+    settings, createStudioCommandHooks, workbookAttemptType, workbookSource, lockLearner,
     workerCap, paidExtractionRecipient, clientRequest, RequestError, workerConsent, researchScoutBudget,
     updateSettings, configureResearch, commandId, stableId, readMissedPosttest, retentionReviewPermission,
-    withinLearnerTransaction, wakeSlot, todoSlot, allowRetentionReview
+    wakeSlot, todoSlot, allowRetentionReview
   } = deps;
-function openResearch(db: Db, activity: LoadedModule, companion: LoadedModule,
-  scoutHost?: ResearchScoutHost, understandingTransport?: UnderstandingTransport,
+function openResearch(scoutHost?: ResearchScoutHost, understandingTransport?: UnderstandingTransport,
   correctionAuthority?: CorrectionRetestAuthority, tariff?: WorkerTariff,
   carePause?: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> }) {
   const held = (tx: ReadTransaction, now = Date.now()) => carePause?.paused(tx, now) ?? Promise.resolve(false);
-  const extract = openUnderstandingExtraction(db, companion, understandingTransport);
+  const extract = execution.openExtraction(understandingTransport);
   const settingsCurrent = async (tx: ReadTransaction, revision: number) => {
     const current = await settings(tx);
     return current?.enabled === true && current.revision === revision;
@@ -278,14 +295,14 @@ function openResearch(db: Db, activity: LoadedModule, companion: LoadedModule,
       }
     }
   } });
-  const handle = createCommandHandler(db, { modules: [activity, companion], hooks });
+  const handle = execution.commands(hooks);
 
-  const read = () => db.snapshot(scope, async (tx: any) => ({
+  const read = () => execution.snapshot(async (tx: any) => ({
     ...await researchReadSnapshot({settings, workerOffer, comparisonAttempts, effectBudgetUsage}, tx, tariff),
     ...(scoutHost && {scoutOffer: {route: scoutHost.route, maxRetentionDays: scoutHost.retentionDays,
       maxPerCallMicros: scoutHost.reserveUsdMicros}}),
   }));
-  const permission = (paperId: string, attemptId: string) => db.snapshot(scope, async (tx: any) => {
+  const permission = (paperId: string, attemptId: string) => execution.snapshot(async (tx: any) => {
     const fact = await workbookSource(tx, paperId, attemptId);
     return { allowed: fact.purpose.includes(researchPurpose), revision: fact.ref.rev };
   });
@@ -293,7 +310,7 @@ function openResearch(db: Db, activity: LoadedModule, companion: LoadedModule,
   const readRetentionPermission = (tx: ReadTransaction, key: string) =>
     whenAvailable(() => researchReader(tx).fact(retentionReviewPermissionId(key), { mode: 'following' }));
 
-  const retentionReview = (key: string) => db.snapshot(scope, async (tx: any) => {
+  const retentionReview = (key: string) => execution.snapshot(async (tx: any) => {
     const current = await settings(tx);
     const fact = await readRetentionPermission(tx, key);
     const active = fact && await activeRetentionReview(tx, fact);
@@ -335,7 +352,7 @@ function openResearch(db: Db, activity: LoadedModule, companion: LoadedModule,
   };
 
   const advance: AdvanceCoordinator = async ({ coordinatorRef }: any, signal: AbortSignal) => {
-    const scan = await db.tx(scope, async (tx: any) => {
+    const scan = await execution.tx(async (tx: any) => {
       await lockLearner(tx, tx.learner);
       const current = await settings(tx);
       if (!current?.enabled || current.coordinatorRef !== coordinatorRef) return { status: 'disabled' } as const;
@@ -388,10 +405,10 @@ function openResearch(db: Db, activity: LoadedModule, companion: LoadedModule,
       if (!source || !await independentScoutSource(tx, source) || budget.expiresAtMs <= Date.now())
         throw new ScoutAuthorizationChanged();
     };
-    const review = await sampleResearchScout(db, settingsId, settingsRevision, budget, scoutHost,
+    const review = await execution.sampleScout(settingsId, settingsRevision, budget, scoutHost,
       prepared, authorizeScout, signal);
     if (review === undefined) return scan.waiting;
-    return db.tx(scope, async (tx: any) => {
+    return execution.tx(async (tx: any) => {
       signal.throwIfAborted();
       const consumed = await consumePricedEffect(tx, scoutEffectIdentity(settingsId, prepared.intent.dedupKey), review === 'superseded' ? 'discard' : async (tick: any) => {
         if (!review) return null;
@@ -422,7 +439,7 @@ function openResearch(db: Db, activity: LoadedModule, companion: LoadedModule,
       } catch {
         throw new RequestError(400, '前哨额度、到期时间、服务标识或留存天数无效。');
       }
-      const configure = grant && enabled ? createCommandHandler(db, {modules:[activity, companion], hooks:grantHooks(hooks, grant, tariff)}) : handle;
+      const configure = grant && enabled ? execution.commands(grantHooks(hooks, grant, tariff)) : handle;
       const receipt = await whenAvailable(() => updateSettings(() => configure({
         ...scope, actor: 'learner', purpose: researchPurpose, type: configureResearch,
         id: commandId(stableId('configure-research', requestId)), input: { id: settingsId, revision, enabled, ...(grant !== undefined && {workerGrant:grant}), ...(scoutBudget !== undefined && { scoutBudget }) },
@@ -434,13 +451,13 @@ function openResearch(db: Db, activity: LoadedModule, companion: LoadedModule,
     retentionReview,
     async allowRetentionReview(key: string, input: Record<string, unknown>) {
       const { requestId, revision, value: allowed } = researchSettingInput(input, 0, 'allowed', clientRequest, RequestError);
-      await updateSettings(() => db.tx(scope, async (tx: any) => {
+      await updateSettings(() => execution.tx(async (tx: any) => {
         await lockLearner(tx, tx.learner);
         const previous = await readRetentionPermission(tx, key);
         const resultId = allowed ? await readMissedPosttest(tx, key)
           : previous && retentionReviewPermission(previous.value).resultId;
         if (!resultId) throw new RequestError(409, '当前没有可授权的独立后测偏差。');
-        const handlePermission = createCommandHandler(withinLearnerTransaction(db, tx), { modules: [companion], hooks });
+        const handlePermission = execution.retentionCommands(tx, hooks);
         await handlePermission({ ...scope, actor: 'learner', purpose: researchPurpose, type: allowRetentionReview,
           id: commandId(stableId('allow-retention-review', key, requestId)),
           input: { id: retentionReviewPermissionId(key), revision, permission: { key, resultId, allowed } } });
@@ -458,12 +475,12 @@ function openResearch(db: Db, activity: LoadedModule, companion: LoadedModule,
       if (!receipt) throw new RequestError(404, '找不到这次作答。');
       return permission(paperId, attemptId);
     },
-    worksheet: (paperId: string, attemptId: string) => db.snapshot(scope, async (tx: any) => {
+    worksheet: (paperId: string, attemptId: string) => execution.snapshot(async (tx: any) => {
       const current = await settings(tx);
       return worksheetView(tx, await workbookSource(tx, paperId, attemptId), current?.enabled ? current.revision : undefined);
     }),
     async source(paperId: string, attemptId: string, id: string) {
-      const result = await db.snapshot(scope, async (tx: any) => readWorksheet(tx, await workbookSource(tx, paperId, attemptId)));
+      const result = await execution.snapshot(async (tx: any) => readWorksheet(tx, await workbookSource(tx, paperId, attemptId)));
       if (result?.worksheet.id !== id) throw new RequestError(404, '这份复习依据当前不可读。');
       return result.source;
     },
@@ -472,7 +489,7 @@ function openResearch(db: Db, activity: LoadedModule, companion: LoadedModule,
     turnCompleted,
     advance,
     async reconcile() {
-      await db.tx(scope, async (tx: any) => {
+      await execution.tx(async (tx: any) => {
         if (!(await settings(tx))?.enabled) return;
         await lockLearner(tx, tx.learner);
         if (!(await settings(tx))?.enabled) return;
@@ -485,46 +502,46 @@ function openResearch(db: Db, activity: LoadedModule, companion: LoadedModule,
       });
     },
     async relayWake(client: Client, taskQueue: string, ref: WorkRef, id: string) {
-      const work = await readWork(db, ref);
+      const work = await execution.readWork(ref);
       if (!work) return true;
       if (work.slotType !== wakeSlot) return false;
-      const current = await db.snapshot(scope, settings);
+      const current = await execution.readCurrentSettings();
       if (current) await startOrWakeCoordinator(client, current.coordinatorRef, id, { taskQueue });
-      await acknowledgeStartedWork(db, id);
-      await finishWork(db, ref);
+      await execution.acknowledgeStartedWork(id);
+      await execution.finishWork(ref);
       return true;
     },
     async execute(ref: WorkRef, terminal = false, signal = new AbortController().signal) {
-      const work = await readWork(db, ref);
+      const work = await execution.readWork(ref);
       if (!work) return true;
       if (work.slotType === 'companion.researchDelivery') {
-        await cancelWork(db, ref);
+        await execution.cancelWork(ref);
         return true;
       }
       if (work.slotType !== todoSlot) return false;
       const todoId = factId(work.slotKey);
       if (terminal) {
-        await failWork(db, ref);
+        await execution.failWork(ref);
         return true;
       }
       // A paid todo acknowledged before the pause took effect must not bill or send.
-      if (await db.snapshot(scope, (tx: any) => held(tx))) {
-        await cancelWork(db, ref);
+      if (await execution.snapshot((tx: any) => held(tx))) {
+        await execution.cancelWork(ref);
         return true;
       }
       if (work.deriver === extractorProfile) {
-        const grant = (await db.snapshot(scope, settings))?.workerGrant;
+        const grant = (await execution.readCurrentSettings())?.workerGrant;
         const run = tariff && grant?.profile === extractorProfile ?
-          openUnderstandingExtraction(db, companion, undefined, {tariff, grant, signal}) : extract;
+          execution.openExtraction(undefined, {tariff, grant, signal}) : extract;
         if (run) await run(ref, todoId, settingsCurrent);
-        else await cancelWork(db, ref);
+        else await execution.cancelWork(ref);
         return true;
       }
       if (work.deriver === correctionRetestDeriver) {
-        await executeCorrectionRetest(db, ref, todoId, settingsCurrent, correctionAuthority);
+        await execution.executeCorrectionRetest(ref, todoId, settingsCurrent, correctionAuthority);
         return true;
       }
-      return executeWorksheet(db, companion, ref, todoId, settingsId, wake, tariff, signal);
+      return execution.executeWorksheet(ref, todoId, settingsId, wake, tariff, signal);
     },
   };
 }

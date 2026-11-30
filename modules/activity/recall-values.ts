@@ -106,7 +106,8 @@ export function recallSubmitInput(value: unknown) {
   return { mount: parseRecallMount(mount), requestId: workbookRequestId(requestId), answer: recallText(answer, 4000) };
 }
 
-export function recallMountedItem(issuance: Pick<ReturnType<typeof recallIssuance>, 'items'> & {
+export function recallMountedItem(issuance: {
+  items: readonly ReturnType<typeof recallIssuance>['items'][number][];
   turn: HelpRef; version: string;
 }, mount: RecallMount) {
   if (issuance.turn.id === mount.turnId && issuance.version === mount.derivationId) {

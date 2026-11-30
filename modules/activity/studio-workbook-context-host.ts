@@ -1,6 +1,6 @@
 import {
   createCommandReadContext, factId, FactNotFoundError, FactReadDeniedError,
-  type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision,
+  type CommandReceipt, type DbTransaction, type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel';
 import { knowledgeEdgeType } from '@mangekyo/module-content/facts/knowledge-edge';
 import {
@@ -40,12 +40,9 @@ export type StudioWorkbookContextDeps = FactReadChecks & {
   readonly notionReadScope: (options: { signal: AbortSignal }) => {
     read<T>(run: (tx: ReadTransaction, check: any) => Promise<T>): Promise<T>;
     publishAfterChecks<T, P>(prepare: (tx: ReadTransaction, check: any, collect: boolean) => Promise<P>,
-      publish: (tx: ReadTransaction, prepared: P) => Promise<T>): Promise<T>;
+      publish: (tx: DbTransaction, prepared: P) => Promise<T>): Promise<T>;
   };
-  readonly createCommandHandler: (tx: any, modules: any) => (request: any) => Promise<any>;
-  readonly withinLearnerTransaction: (db: any, tx: ReadTransaction) => any;
-  readonly activity: unknown; readonly hooks: unknown;
-  readonly db: unknown; readonly learner: ReadTransaction['learner'];
+  readonly recordHelpExposure: (tx: DbTransaction, request: ReturnType<typeof helpExposureRequest>) => Promise<CommandReceipt>;
 };
 const unavailable = (deps: Pick<StudioWorkbookContextDeps, 'isFactNotFound' | 'isFactReadDenied'>, error: unknown) =>
   deps.isFactNotFound(error) || deps.isFactReadDenied(error) ||
@@ -182,10 +179,9 @@ export function openStudioWorkbookContext(deps: StudioWorkbookContextDeps, autho
         return await deps.notionReadScope({ signal }).publishAfterChecks(prepare, async (tx, prepared) => {
           if (!prepared) denied();
           const { openingId, displayRef, presentation, card } = prepared!;
-          const handle = deps.createCommandHandler(deps.withinLearnerTransaction(deps.db, tx), { modules: [deps.activity], hooks: deps.hooks });
           const eventId = event.phase === 'opened' ? openingId : factId(deps.stableId('paper-capsule-display', openingId));
           signal.throwIfAborted();
-          const receipt = await handle({ learner: deps.learner, actor: 'learner',
+          const receipt = await deps.recordHelpExposure(tx, {
             ...helpExposureRequest(eventId, { ...presentation, kind: event.phase }), purpose: prepared!.purpose });
           if (receipt.state !== 'done' || receipt.wrote[0]?.id !== eventId) denied();
           return event.phase === 'opened' ? { kind: card.kind, text: card.text, displayRef } : { recorded: true };

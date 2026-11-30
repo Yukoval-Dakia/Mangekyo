@@ -1,5 +1,5 @@
 import type { CommandId, FactId, Revision, Tick } from './declarations/ids.ts';
-import type { CommandReceipt, FactRef, Json, JsonObject } from './declarations/types.ts';
+import type { CommandReceipt, FactRef, FactSnapshot, Json, JsonObject } from './declarations/types.ts';
 
 // Scope, recipient and the default query projection are bound by the host.
 export type BusRef = { readonly id: FactId; readonly accessEpoch?: Tick; readonly type?: string } & (
@@ -11,13 +11,73 @@ export type BusWitness = FactRef & {
   readonly mode: 'pinned' | 'following';
   readonly accessEpoch: Tick;
 };
-export type BusReadResult<T> = { readonly items: readonly T[]; readonly witnesses: readonly BusWitness[] };
-export type BusQuery = { readonly types: readonly string[]; readonly limit?: number };
-export type BusMutation = { readonly deletionWatermark?: string; readonly id: CommandId; readonly type: string; readonly input: Json };
+export type BusHandleId = `@res_${string}`;
+export type BusHandleEntry = {
+  readonly handle: BusHandleId;
+  readonly id: FactId;
+  readonly rev: Revision;
+  readonly type: string;
+  readonly bytes: number;
+  readonly preview: string;
+  readonly content: string;
+};
+export type BusEdgeHopFilter = {
+  readonly fromIds: readonly FactId[];
+  readonly edgeType?: string;
+  readonly kinds?: readonly string[];
+  readonly maxHops?: 1 | 2;
+};
+export type BusResolveOptions = {
+  readonly expandEdges?: {
+    readonly edgeType?: string;
+    readonly kinds?: readonly string[];
+    readonly hops?: 1 | 2;
+  };
+  readonly materializeThresholdBytes?: number;
+  readonly overlay?: (snapshot: FactSnapshot) => Promise<JsonObject | undefined> | JsonObject | undefined;
+};
+export type BusReadResult<T> = {
+  readonly items: readonly T[];
+  readonly witnesses: readonly BusWitness[];
+  /** Traversed edges and their verified sources, plus neighbors opened by resolve. */
+  readonly expandedWitnesses?: readonly BusWitness[];
+  /** Large projections may appear only in handles, while their references remain in witnesses. */
+  readonly handles?: Readonly<Record<BusHandleId, Omit<BusHandleEntry, 'content'>>>;
+};
+export type BusQuery = {
+  readonly types: readonly string[];
+  readonly limit?: number;
+  readonly textQuery?: string;
+  readonly vector?: readonly number[];
+  readonly edgeHop?: BusEdgeHopFilter;
+  readonly spoilerFilter?: (snapshot: FactSnapshot) => boolean;
+};
+export type BusMutation = {
+  readonly deletionWatermark?: string;
+  readonly id: CommandId;
+  readonly type: string;
+  readonly input: Json;
+  readonly targetId?: FactId;
+  readonly expectedRev?: Revision;
+  readonly autonomyTier?: 1 | 2 | 3 | 4;
+};
+export type BusMutationOutcome<Receipt = CommandReceipt> =
+  | {
+      readonly ok: true;
+      readonly autonomy: 'green' | 'yellow' | 'red';
+      readonly receipt?: Receipt;
+      readonly undoToken?: CommandId;
+      readonly proposalId?: CommandId;
+      readonly confirmationRequired?: boolean;
+      readonly warnings?: readonly string[];
+    }
+  | ToolError;
 export type PipelineBus<Projection, Preset, Mutation = BusMutation, Receipt = CommandReceipt> = {
   query(filter: BusQuery): Promise<BusReadResult<Projection>>;
-  resolve(refs: readonly BusRef[], preset: Preset): Promise<BusReadResult<Projection>>;
+  resolve(refs: readonly BusRef[], preset: Preset, options?: BusResolveOptions): Promise<BusReadResult<Projection>>;
   mutate(command: Mutation): Promise<Receipt>;
+  mutateSafe?(command: BusMutation, fallbackNext?: { readonly tool: string; readonly args: JsonObject }): Promise<BusMutationOutcome<Receipt>>;
+  openHandle?(handle: BusHandleId): Promise<BusHandleEntry | undefined>;
 };
 
 // The owning module supplies its parsed block bodies, frozen items and typed anchors.

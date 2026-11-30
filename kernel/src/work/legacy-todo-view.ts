@@ -15,7 +15,9 @@ export async function installWorkIdAllocator(tx: DbQuery) {
     $$`);
 }
 
-/** V6 workers can keep their pinned deployment, including a restart while a coordinator sleeps. */
+/** V6 workers can keep their pinned deployment, including a restart while a coordinator sleeps.
+ * Their INSTEAD OF trigger runs in PostgreSQL, outside the TypeScript transaction adapter.
+ */
 export async function installLegacyTodoView(tx: DbQuery) {
   await tx.query(`CREATE VIEW working_todos AS SELECT learner_id, slot_key AS todo_id, dedup_key,
     spec - 'priority' AS spec, revision,

@@ -1,3 +1,4 @@
+import { factWriter } from '../../kernel/test/fact-writer.ts';
 import type { BusWitness, Revision, Tick } from '@mangekyo/kernel';
 import { expect, it } from 'vitest';
 import { readable } from '../../kernel/src/commands/fact-collection.ts';
@@ -5,7 +6,7 @@ import { createAuthorizedFactReader } from '../../kernel/src/commands/reads.ts';
 import type { ReadTransaction } from '../../kernel/src/db/types.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../kernel/test/learner-database.ts';
 import { projectMemoryOverview, readMemoryOverview, type MemoryRecentChangeKind } from './memory-overview.ts';
-import { factWriter, learner, seed, snapshot, use as ref } from './test/facts.ts';
+import { learner, seed, snapshot, use as ref } from './test/facts.ts';
 
 const scope = { learner, purpose: 'teaching', recipientId: 'learner',
   asOf: '2026-11-21T05:00:00.000Z', clockWatermark: '9' as Tick };

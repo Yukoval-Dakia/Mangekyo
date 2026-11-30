@@ -316,7 +316,7 @@ export function prepareIntakeMultiPageCapture<Detected extends DetectedDocument,
   }
   const materialId = deps.materialIdFor(requestId);
   const deletionWatermark = deps.parseWatermark(input);
-  const pages = preparePhotoPages(input.pages, deps, {
+  const pages = preparePhotoPages<Detected, Bytes>(input.pages, deps, {
     empty: i => `第 ${i} 页文件为空。`,
     overFile: i => `第 ${i} 页文件超过 25 MB。`,
     overTotal: '多页合并文件总大小超过 60 MB。',
@@ -371,7 +371,7 @@ export function prepareIntakeAppendPages<Detected extends DetectedDocument, Byte
   if (!Array.isArray(input.pages) || input.pages.length === 0 || input.pages.length >= maxIntakePhotoPages) {
     throw new RequestError(400, `单次续拍可追加 1 到 ${maxIntakePhotoPages - 1} 页照片。`);
   }
-  const prepared = preparePhotoPages(input.pages, deps, {
+  const prepared = preparePhotoPages<Detected, Bytes>(input.pages, deps, {
     empty: i => `第 ${i} 张续拍照片为空。`,
     overFile: i => `第 ${i} 张续拍照片超过 25 MB。`,
     overTotal: '续拍照片总大小超过 60 MB。',

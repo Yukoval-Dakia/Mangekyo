@@ -83,8 +83,8 @@ export function openMemoryManagement(db: Db, activity: LoadedModule, companion: 
           id: undoCmdId, input: { id, ...(extracted.belief ? {} : { action: 'undo-extracted' }), token } }));
         return { status: 'withdrawn', ref: receipt.wrote[0] };
       }
-      const born = ulidExact.test(id) ? await readFactCommandBirth(db, studioLearner, factId(id),
-        { rev: 1, factType: claimType, commandTypes: [applyClaimCommand, manageClaimCommand, saveBeliefCommand] }) : undefined;
+      const born = ulidExact.test(id) ? await host.snapshot(tx => readFactCommandBirth(tx, factId(id),
+        { rev: 1, factType: claimType, commandTypes: [applyClaimCommand, manageClaimCommand, saveBeliefCommand] })) : undefined;
       if (!born || claimUndoToken(born.commandId, id) !== token) throw new RequestError(404, '找不到该条目对应的可撤回凭据。');
       const handle = claimHandler(async tx => { if (!await areMemoryClaimsCurrent(tx, [id], undefined, undefined, true)) throw new ClaimInputError('已有后续变更。'); });
       const receipt = await translate(() => handle({ purpose: 'storage', id: undoCmdId, type: undoClaimCommand, input: { id, rev: 1, accessEpoch: '0' } }));

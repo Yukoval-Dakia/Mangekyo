@@ -4,6 +4,8 @@ export { learnerId } from '../declarations/ids.ts';
 export type { LearnerId, Tick } from '../declarations/ids.ts';
 
 export type SqlValue = string | number | bigint | boolean | null | Uint8Array | Date | readonly SqlValue[];
+export type InsertRow = Readonly<Record<string, SqlValue>>;
+export type InsertOptions = { readonly ignoreConflict?: true | readonly string[] };
 
 export type QueryResult<Row> = {
   readonly rows: readonly Row[];
@@ -21,7 +23,7 @@ export type DbQuery = {
 export type ReadTransaction = DbQuery & LearnerScope;
 
 export type DbTransaction = ReadTransaction & {
-  insert<Row>(table: string, values: Readonly<Record<string, SqlValue>>): Promise<QueryResult<Row>>;
+  insert<Row>(table: string, values: InsertRow | readonly InsertRow[], options?: InsertOptions): Promise<QueryResult<Row>>;
   withLearnerWrite<Result>(write: (tick: Tick) => Promise<Result>): Promise<Result>;
 };
 

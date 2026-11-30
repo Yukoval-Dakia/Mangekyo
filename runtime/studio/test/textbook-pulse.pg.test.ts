@@ -8,7 +8,7 @@ import { closedPosttest, issuePosttestCommand } from '../../../modules/activity/
 import { saveWorkbookPaperCommand, submitWorkbookAttemptCommand, workbookGradingVersion } from '../../../modules/activity/workbook-values.ts';
 import { saveWorkspaceEntryCommand, setWorkspaceTeachingCommand } from '../../../modules/activity/workspace-values.ts';
 import { createKnowledgeEdgeCommand } from '../../../modules/content/knowledge-edge.ts';
-import { seedCorrectionMicroVariant, correctionMicroVariantFixture as fixture } from '../../../modules/content/samples/fixtures/correction-micro-variant.ts';
+import { seedCorrectionMicroVariant, correctionMicroVariantFixture as fixture } from './fixtures/correction-micro-variant.ts';
 import { localVerificationExecution } from '../../../modules/content/samples/fixtures/question.ts';
 import { verificationSteps } from '../../../modules/content/question-effects.ts';
 import { evaluateQuestionVerification, questionVerificationKey, questionVerificationMethodVersion, questionVerificationType } from '../../../modules/content/question-state.ts';
