@@ -35,11 +35,11 @@ export type DecisionTraceItem = {
 };
 
 export const ME_SECTIONS: readonly { id: MeSection; label: string; hint: string }[] = [
-  { id: 'memory', label: '我的记忆与画像', hint: '系统记住了什么、为什么这样判断' },
-  { id: 'goals', label: '当前学习目标', hint: '近期想弄懂什么、节奏与预算' },
-  { id: 'privacy', label: '数据自主与隐私', hint: '材料授权、连接、导出与删除' },
-  { id: 'models', label: '模型与双预算', hint: '同伴模型与后台教研 / 维护预算' },
-] as const;
+  { id: 'memory', label: '画像', hint: '同伴记住的内容和对你学习状态的判断。' },
+  { id: 'goals', label: '目标', hint: '你想学什么，以及用什么节奏继续。' },
+  { id: 'privacy', label: '隐私', hint: '决定材料如何使用，查看授权和删除进度。' },
+  { id: 'models', label: '教研与费用', hint: '选择同伴模型，管理后台教研和付费授权。' },
+];
 
 export function isMeSection(value: string | null | undefined): value is MeSection {
   return ME_SECTIONS.some(section => section.id === value);
@@ -82,6 +82,7 @@ export type DecisionTraceCardProps = {
 };
 
 export type DataSovereigntyPanelProps = {
+  onNavigate?: ((href: string) => void) | undefined;
   renderNotionSettings?: (() => ReactNode) | undefined;
   renderErasure?: (() => ReactNode) | undefined;
 };

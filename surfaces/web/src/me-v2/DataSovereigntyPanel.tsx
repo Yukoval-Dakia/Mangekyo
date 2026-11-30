@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../api';
 import { Icon } from '../icons';
+import { purposeChoices, purposePresets, readStoredPurpose, rememberPurpose, type IntakePurpose } from '../intake-purpose';
+import { WorkspaceAccessPanel } from '../workspace-access';
 import type { DataSovereigntyPanelProps } from './types';
 
 type CarePauseState = {
@@ -70,39 +72,30 @@ function useCareSupport() {
 }
 
 function DataPurposeCard() {
+  const [purpose, setPurpose] = useState(readStoredPurpose);
+  const [message, setMessage] = useState('');
   return (
     <article className="me-v2-card" aria-labelledby="me-v2-purpose">
       <div className="me-v2-card-head">
         <div>
-          <h3 id="me-v2-purpose">默认用途与仅保存权限</h3>
-          <p className="me-v2-card-sub">新材料默认「仅保存」。在学习设置里可逐条查看与收窄授权。</p>
+          <h2 id="me-v2-purpose">交入材料的默认用途</h2>
+          <p className="me-v2-card-sub">用于此浏览器的新交入。你也可以在交入时直接更改。</p>
         </div>
       </div>
-      <p className="me-v2-copy">
-        同伴对你的理解来自已获准的学习活动。你可以随时在「学习设置 → 访问与授权」中查看每个来源的用途，
-        或收窄为「仅保存」。
-      </p>
-      <p className="me-v2-foot">当前默认：<strong>仅保存</strong></p>
-    </article>
-  );
-}
-
-function NotionCard({ render }: { render?: (() => React.ReactNode) | undefined }) {
-  return (
-    <article className="me-v2-card" aria-labelledby="me-v2-notion">
-      <div className="me-v2-card-head">
-        <div>
-          <h3 id="me-v2-notion">Notion 只读连接与选源</h3>
-          <p className="me-v2-card-sub">授权后，只读来源可用于备课。撤销或收窄立即生效。</p>
-        </div>
-      </div>
-      {render ? (
-        <div className="me-v2-slot">{render()}</div>
-      ) : (
-        <p className="me-v2-empty-inline">
-          Notion 授权面板尚未装配；装配后可在这里授予、查看或撤销只读来源。
-        </p>
-      )}
+      <label className="me-v2-purpose-field">
+        <span id="me-purpose-label">默认用途</span>
+        <select value={purpose} aria-labelledby="me-purpose-label" aria-describedby="me-purpose-description" onChange={event => {
+          const next = event.target.value as IntakePurpose;
+          rememberPurpose(next);
+          const saved = readStoredPurpose();
+          setPurpose(saved);
+          setMessage(saved === next ? '默认用途已保存。' : '这个浏览器无法保存默认用途。');
+        }}>
+          {purposeChoices.map(choice => <option key={choice} value={choice}>{purposePresets[choice].label}</option>)}
+        </select>
+      </label>
+      <p className="me-v2-foot" id="me-purpose-description">{purposePresets[purpose].privacy}</p>
+      <p role="status" className="me-v2-foot me-v2-purpose-status">{message}</p>
     </article>
   );
 }
@@ -113,11 +106,11 @@ function ErasureCard({ render }: { render?: (() => React.ReactNode) | undefined 
     <article className="me-v2-card" aria-labelledby="me-v2-erasure">
       <div className="me-v2-card-head">
         <div>
-          <h3 id="me-v2-erasure">导出、删除与安心暂停</h3>
-          <p className="me-v2-card-sub">你可随时导出全部数据、发起不可逆永久删除，或安心暂停后台教研。</p>
+          <h3 id="me-v2-erasure">原件删除</h3>
+          <p className="me-v2-card-sub">查看已提交的删除请求与清除进度。</p>
         </div>
       </div>
-      {state === 'ready' && support?.card && (
+      {state === 'ready' && support?.pause?.active && support.card && (
         <div className="me-v2-care-card">
           <p>
             <Icon name="lock" /> <strong>{support.card.title ?? '需要帮助'}</strong>
@@ -145,19 +138,33 @@ function ErasureCard({ render }: { render?: (() => React.ReactNode) | undefined 
         <div className="me-v2-slot">{render()}</div>
       ) : (
         <p className="me-v2-empty-inline">
-          导出与删除面板尚未装配；装配后可在这里导出数据或发起永久删除。
+          暂时无法查看原件删除请求。
         </p>
       )}
     </article>
   );
 }
 
-export function DataSovereigntyPanel({ renderNotionSettings, renderErasure }: DataSovereigntyPanelProps) {
+export function DataSovereigntyPanel({ renderNotionSettings, renderErasure, onNavigate }: DataSovereigntyPanelProps) {
+  const [accessOpen, setAccessOpen] = useState(false);
+  const [notionReturn] = useState(() => new URLSearchParams(location.search).has('notion'));
   return (
     <div className="me-v2-stack">
       <DataPurposeCard />
-      <NotionCard render={renderNotionSettings} />
-      <ErasureCard render={renderErasure} />
+      <div className="me-v2-disclosures">
+        <details onToggle={event => setAccessOpen(event.currentTarget.open)}>
+          <summary><strong>学习记录授权</strong><span>查看同伴能用哪些记录，或撤回教学授权。</span></summary>
+          {accessOpen && <WorkspaceAccessPanel onNavigate={onNavigate} />}
+        </details>
+        {renderNotionSettings && <details open={notionReturn || undefined}>
+          <summary><strong>Notion 连接</strong><span>选择同伴可读取的页面。</span></summary>
+          <div className="me-v2-disclosure-body">{renderNotionSettings()}</div>
+        </details>}
+        <details>
+          <summary><strong>删除进度</strong><span>查看已发起的原件删除请求。</span></summary>
+          <ErasureCard render={renderErasure} />
+        </details>
+      </div>
     </div>
   );
 }

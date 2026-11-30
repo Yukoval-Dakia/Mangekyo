@@ -74,9 +74,10 @@ function ResearchChoice({ path, field, label, help, children, onSaved }: {
     <p className="field-help">{help}</p>
     {receipt && 'enabled' in receipt && <>
       {receipt.scoutBudget && <p>{receipt.scoutBudget.expiresAtMs > Date.now() ? '已授权前哨将开放作答的卷名和作答摘要发送至' : '前哨授权已到期，原接收方为'} {receipt.scoutBudget.route}。
-        每次上限 {receipt.scoutBudget.maxPerCallMicros} USD 微元，累计上限 {receipt.scoutBudget.limitMicros} USD 微元，留存上限 {receipt.scoutBudget.maxRetentionDays} 天，
+        每次最多 {dollars(receipt.scoutBudget.maxPerCallMicros)}，累计最多 {dollars(receipt.scoutBudget.limitMicros)}，最多保留 {receipt.scoutBudget.maxRetentionDays} 天，
         有效至 {new Date(receipt.scoutBudget.expiresAtMs).toLocaleString()}。</p>}
-      {receipt.settledUsdMicros !== undefined && <p>前哨累计实付 {receipt.settledUsdMicros} USD 微元，待核占用 {receipt.heldUsdMicros} USD 微元。</p>}
+      {receipt.settledUsdMicros !== undefined && <p>累计实付 {dollars(receipt.settledUsdMicros)}。
+        {receipt.heldUsdMicros !== undefined && ` 待核费用已占用 ${dollars(receipt.heldUsdMicros)}。`}</p>}
     </>}
     <div className="research-controls">
       <span role="status">{readFailed ? '无法读取当前状态' : !receipt ? '正在读取…' :
@@ -92,6 +93,19 @@ function ResearchChoice({ path, field, label, help, children, onSaved }: {
   </section>;
 }
 
+const microsPerDollar = 1_000_000;
+
+function dollars(micros: number | string) {
+  return `${new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 6 }).format(Number(micros) / microsPerDollar)} 美元`;
+}
+
+function parseDollars(value: string) {
+  const parts = /^(\d+)(?:\.(\d{1,6}))?$/.exec(value.trim());
+  if (!parts) return Number.NaN;
+  const micros = Number(parts[1]) * microsPerDollar + Number((parts[2] ?? '').padEnd(6, '0'));
+  return Number.isSafeInteger(micros) ? micros : Number.NaN;
+}
+
 function ScoutGrant({ offer, current, revision, refresh }: {
   offer: ScoutOffer; current: ScoutBudget | null | undefined; revision: number; refresh: () => void;
 }) {
@@ -101,12 +115,12 @@ function ScoutGrant({ offer, current, revision, refresh }: {
   const [error, setError] = useState('');
   const pending = useRef<{ body: string; id: string } | null>(null);
   const expiresAtMs = Date.parse(until);
-  const valid = /^\d+$/.test(limit) && Number.isSafeInteger(Number(limit)) &&
-    Number(limit) >= offer.maxPerCallMicros && expiresAtMs > Date.now();
+  const limitMicros = parseDollars(limit);
+  const valid = limitMicros >= offer.maxPerCallMicros && expiresAtMs > Date.now();
 
   async function save(grant: boolean) {
     if (busy || (grant && !valid)) return;
-    const scoutBudget = grant ? { ...offer, limitMicros: Number(limit), expiresAtMs } : null;
+    const scoutBudget = grant ? { ...offer, limitMicros, expiresAtMs } : null;
     const body = JSON.stringify({ revision, enabled: true, scoutBudget });
     if (pending.current?.body !== body) pending.current = { body, id: requestId() };
     setBusy(true);
@@ -122,22 +136,26 @@ function ScoutGrant({ offer, current, revision, refresh }: {
   }
 
   return <details className="research-sheet">
-    <summary>付费前哨授权</summary>
+    <summary>付费复习筛选授权</summary>
     <p>接收方 {offer.route} 会收到已开放作答的标识、卷名、提交时间和首道错题序号，用于选择复习任务。
-      最多留存 {offer.maxRetentionDays} 天，每次最多 {offer.maxPerCallMicros} USD 微元。</p>
-    <p>1 美元为 1,000,000 微元。累计上限包含已付及待结算的费用。</p>
-    <label>累计上限（USD 微元）<input type="number" min={offer.maxPerCallMicros} step="1" value={limit}
-      onChange={e => setLimit(e.target.value)} /></label>
-    <label>授权到期时间<input type="datetime-local" value={until} onChange={e => setUntil(e.target.value)} /></label>
-    <button type="button" disabled={busy || !valid} onClick={() => void save(true)}>确认外发范围与费用上限</button>
-    {current && <button type="button" disabled={busy} onClick={() => void save(false)}>撤回付费授权</button>}
+      最多留存 {offer.maxRetentionDays} 天，每次最多 {dollars(offer.maxPerCallMicros)}。</p>
+    <p className="field-help">累计上限包含已支付和待核对的费用。</p>
+    <div className="settings-grid">
+      <label className="field">累计上限（美元）<input inputMode="decimal" value={limit}
+        onChange={e => setLimit(e.target.value)} /></label>
+      <label className="field">授权到期时间<input type="datetime-local" value={until} onChange={e => setUntil(e.target.value)} /></label>
+    </div>
+    <div className="research-controls">
+      <button type="button" className="tonal-button" disabled={busy || !valid} onClick={() => void save(true)}>确认授权</button>
+      {current && <button type="button" className="text-button" disabled={busy} onClick={() => void save(false)}>撤回付费授权</button>}
+    </div>
     {error && <p role="alert">{error}</p>}
   </details>;
 }
 
 export function ResearchSettings() {
   return <ResearchChoice path="/research/settings" field="enabled" label="启用后台教研"
-    help="从这里启用时只运行本地教研。关闭会撤回付费前哨授权。你可以在原卷或后测对账中逐次开放作答。" />;
+    help="从这里启用时只运行本地教研。关闭会撤回付费复习筛选授权。你可以在原卷或后测对账中逐次开放作答。" />;
 }
 
 function WorksheetSource({ href, unavailable }: { href: string; unavailable: () => void }) {

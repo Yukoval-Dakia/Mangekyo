@@ -8,6 +8,7 @@ import { ClassroomStart } from './classroom-start';
 import { ClassroomRoom } from './classroom';
 import { Companion } from './companion';
 import { SettingsDialog } from './settings';
+import { TextbookAccessDialog } from './workspace-access';
 import { StarterLesson, StarterPractice } from './starter';
 import { builtinClassroomFromRoute, builtinPackFromRoute } from './builtin-packs';
 import {WorkspaceLibrary, WorkspaceRecord} from './workspace-records';
@@ -333,7 +334,7 @@ function App() {
       <MeSurface
         key={routeKey}
         library={library}
-        settings={settings.data && forTask(settings.data, 'companion')}
+        settings={settings.data}
         onNavigate={navigate}
         onOpenGoalEditor={() => open('goal')}
         onOpenSettings={() => open('settings')}
@@ -361,7 +362,7 @@ function App() {
               <p className="me-v2-empty-inline">暂无待核对的删除请求。</p>
             )}
             <p className="me-v2-foot">
-              永久删除原件请前往具体材料页操作；导出与更多数据权利在「学习设置 → 访问与授权」中说明。
+              请在材料详情中发起原件的永久删除。
             </p>
           </div>
         )}
@@ -392,9 +393,13 @@ function App() {
           {notice}
         </p>
       </AppShell>
-      {(dialog === 'settings' || dialog === 'textbook-access') && (
+      {dialog === 'textbook-access' && <TextbookAccessDialog onClose={close} onNavigate={navigate} />}
+      {dialog === 'settings' && (
         <SettingsDialog
-          textbookAccess={dialog === 'textbook-access'}
+          onOpenResearch={() => {
+            close();
+            navigate('/me?section=models');
+          }}
           onClose={close}
           onSave={value => {
             settings.replace(value);

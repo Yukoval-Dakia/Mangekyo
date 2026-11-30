@@ -76,7 +76,6 @@
   font-size: 11px;
   font-weight: 660;
   line-height: 1.1;
-  box-shadow: var(--shadow-sm);
   transition:
     background-color var(--duration-short) var(--m3e-spring-effects-fast),
     border-radius var(--duration-spatial-fast) var(--m3e-spring-spatial-fast),
@@ -1470,7 +1469,6 @@ a.mk-cite-badge:hover {
     border-radius: var(--radius-md);
     background: var(--soft-green);
     color: var(--on-soft-green);
-    box-shadow: var(--shadow-sm);
     display: inline-flex;
     align-items: center;
     gap: 6px;

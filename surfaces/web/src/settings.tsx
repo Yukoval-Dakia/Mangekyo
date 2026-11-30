@@ -1,10 +1,8 @@
 import { taskLabels, type ModelTask } from './model-route';
 import { McpToolPicker } from './mcp-tool-picker';
-import { WorkspaceAccessPanel } from './workspace-access';
 import './settings.css';
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, type Settings } from "./api";
-import { ResearchSettings } from "./research";
 import { Icon } from "./icons";
 import {
   draftFromSettings,
@@ -20,19 +18,52 @@ import {
   type SettingsDraft,
 } from "./settings-draft";
 
-const reasoningEfforts = ["default", "low", "medium", "high", "xhigh", "max"];
+const effortLabels = {
+  default: '跟随服务默认值',
+  low: '低',
+  medium: '中',
+  high: '高',
+  xhigh: '很高',
+  max: '最高',
+};
 
-export function SettingsDialog({ onClose, onSave, textbookAccess = false }: {
-  textbookAccess?: boolean;
+const sections = [
+  { id: 'models', label: '模型', icon: 'chat' },
+  { id: 'tasks', label: '任务分配', icon: 'activity' },
+  { id: 'search', label: '公开搜索', icon: 'search' },
+  { id: 'tools', label: '外部工具', icon: 'settings' },
+] as const;
+type SettingsSection = typeof sections[number]['id'];
+
+export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
+  onOpenResearch: () => void;
   onClose: () => void;
   onSave: (settings: Settings) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [draft, setDraft] = useState<SettingsDraft>();
+  const [original, setOriginal] = useState<SettingsDraft>();
   const [editing, setEditing] = useState<string>();
+  const [editingTool, setEditingTool] = useState<string>();
+  const [section, setSection] = useState<SettingsSection>('models');
+  const [loadAttempt, retryLoad] = useState(0);
+  const [readFailed, setReadFailed] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState<(() => void)>();
+  const pane = useRef<HTMLDivElement>(null);
+  const dirty = !!draft && JSON.stringify(draft) !== JSON.stringify(original);
+
+  function changeSection(next: SettingsSection) {
+    setSection(next);
+    pane.current?.scrollTo(0, 0);
+  }
+
+  function leave(action: () => void) {
+    if (saving) return;
+    if (dirty) setConfirmDiscard(() => action);
+    else action();
+  }
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [replaceConfig, setReplaceConfig] = useState(false);
 
   useEffect(() => {
     dialog.current?.showModal();
@@ -42,26 +73,14 @@ export function SettingsDialog({ onClose, onSave, textbookAccess = false }: {
     const controller = new AbortController();
     api<Settings>("/settings", { signal: controller.signal }).then((result) => {
       if (controller.signal.aborted) return;
-      setDraft(draftFromSettings(result));
-      setEditing(result.activeProviderId);
+      const initial = draftFromSettings(result);
+      setDraft(initial);
+      setOriginal(initial);
     }).catch(() => {
-      if (controller.signal.aborted) return;
-      const provider = newProvider("auto/deepseek-v4.1-flash", "high");
-      setDraft({
-        activeProviderId: provider.id,
-        providers: [provider],
-        mcpServers: [],
-        exaKey: "",
-        hasExaKey: false,
-        removeExaKey: false,
-        allowSearch: false,
-      });
-      setEditing(provider.id);
-      setReplaceConfig(true);
-      setError("无法读取原有配置。请填写完整的新设置。");
+      if (!controller.signal.aborted) setReadFailed(true);
     });
     return () => controller.abort();
-  }, []);
+  }, [loadAttempt]);
 
   function changeProvider(id: string, update: Partial<ProviderDraft>) {
     setDraft((current) => current && {
@@ -88,13 +107,16 @@ export function SettingsDialog({ onClose, onSave, textbookAccess = false }: {
     if (!draft || draft.providers.length === 1) return;
     const providers = draft.providers.filter((provider) => provider.id !== id);
     const activeProviderId = draft.activeProviderId === id ? providers[0]!.id : draft.activeProviderId;
-    setDraft({ ...draft, providers, activeProviderId });
+    const routes = Object.fromEntries(Object.entries(draft.routes ?? {}).filter(([, providerId]) => providerId !== id));
+    setDraft({ ...draft, providers, activeProviderId, routes });
     if (editing === id) setEditing(activeProviderId);
   }
 
   function addMcp() {
     if (!draft || draft.mcpServers.length >= 100) return;
-    setDraft({ ...draft, mcpServers: [...draft.mcpServers, newMcpServer()] });
+    const server = newMcpServer();
+    setDraft({ ...draft, mcpServers: [...draft.mcpServers, server] });
+    setEditingTool(server.id);
   }
 
   function removeMcp(id: string) {
@@ -106,18 +128,20 @@ export function SettingsDialog({ onClose, onSave, textbookAccess = false }: {
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!draft || saving) return;
+    if (!draft || !dirty || saving) return;
     setError("");
-    if (draft.providers.some((provider) => !provider.baseUrl.trim())) {
-      setError("每个模型配置都需要服务地址。");
+    const badProvider = draft.providers.find(provider => !validAddress(provider.baseUrl) || !provider.model.trim());
+    if (badProvider) {
+      changeSection('models');
+      setEditing(badProvider.id);
+      setError("请填写模型名称和有效的服务地址。");
       return;
     }
-    if (draft.providers.some((provider) => !provider.model.trim())) {
-      setError("每个模型配置都需要模型名称。");
-      return;
-    }
-    if (draft.mcpServers.some((server) => !server.url.trim())) {
-      setError("每个 MCP 服务都需要地址。");
+    const badConnection = draft.mcpServers.find(server => !validAddress(server.url));
+    if (badConnection) {
+      changeSection('tools');
+      setEditingTool(badConnection.id);
+      setError("请为外部工具填写有效的服务地址。");
       return;
     }
     setSaving(true);
@@ -139,158 +163,169 @@ export function SettingsDialog({ onClose, onSave, textbookAccess = false }: {
 
   const activeProvider = draft?.providers.find((provider) => provider.id === draft.activeProviderId);
 
+  const close = () => dialog.current?.close();
   return (
     <dialog
       ref={dialog}
       className="settings-dialog settings-dialog--structured"
       aria-labelledby="settings-title"
       onClose={onClose}
-      onCancel={(event) => { if (saving) event.preventDefault(); }}
+      onCancel={event => {
+        event.preventDefault();
+        if (confirmDiscard) setConfirmDiscard(undefined);
+        else leave(close);
+      }}
     >
-      <div className="dialog-heading settings-dialog-header">
-        <div>
-          <h2 id="settings-title">学习设置</h2>
-          <p>管理模型、学习记录访问、外部工具连接与公开参考搜索。</p>
+      <header className="settings-dialog-header">
+        <h2 id="settings-title">学习设置</h2>
+        <button type="button" className="icon-button" aria-label="关闭学习设置" disabled={saving} onClick={() => leave(close)}><Icon name="close" /></button>
+      </header>
+      <div className="settings-layout" inert={!!confirmDiscard}>
+        <nav className="settings-nav" aria-label="学习设置分区">
+          {sections.map(item => (
+            <button key={item.id} type="button" aria-current={section === item.id ? 'true' : undefined}
+              disabled={saving} onClick={() => changeSection(item.id)}>
+              <Icon name={item.icon} />{item.label}
+            </button>
+          ))}
+          <button type="button" disabled={saving} onClick={() => leave(onOpenResearch)}>
+            <Icon name="today" />教研与费用<Icon name="chevron" />
+          </button>
+        </nav>
+        <div className="settings-dialog-body" ref={pane}>
+          {readFailed ? (
+            <div className="settings-empty">
+              <p role="alert">暂时无法读取学习设置。</p>
+              <button type="button" className="tonal-button" onClick={() => {
+                setReadFailed(false);
+                retryLoad(attempt => attempt + 1);
+              }}>重新读取</button>
+            </div>
+          ) : !draft ? <p className="settings-empty" role="status">正在读取设置…</p> : (
+            <form id="settings-dialog-form" noValidate onSubmit={event => void save(event)}>
+              <fieldset disabled={saving} className="settings-form-fields">
+                {section === 'models' && (
+                  <section className="settings-section" aria-labelledby="providers-title">
+                    <div className="settings-section-heading">
+                      <div>
+                        <h3 id="providers-title">模型</h3>
+                        <p className="field-help">未单独分配模型的任务使用默认模型。</p>
+                      </div>
+                      <button type="button" className="tonal-button" disabled={draft.providers.length >= 100} onClick={addProvider}><Icon name="plus" />添加模型</button>
+                    </div>
+                    <div className="settings-list" role="group" aria-label="默认模型">
+                      {draft.providers.map(provider => (
+                        <ProviderCard key={provider.id} provider={provider}
+                          active={provider.id === draft.activeProviderId} open={provider.id === editing}
+                          canRemove={draft.providers.length > 1} disabled={saving}
+                          onActivate={() => setDraft({ ...draft, activeProviderId: provider.id })}
+                          onToggle={() => setEditing(editing === provider.id ? undefined : provider.id)}
+                          onRemove={() => removeProvider(provider.id)}
+                          onChange={update => changeProvider(provider.id, update)} />
+                      ))}
+                    </div>
+                  </section>
+                )}
+                {section === 'tasks' && (
+                  <section className="settings-section" aria-labelledby="routes-title">
+                    <h3 id="routes-title">任务分配</h3>
+                    <p className="field-help">为需要的任务选用其他已添加的模型。</p>
+                    <div className="settings-list">
+                      {Object.entries(taskLabels).map(([task, label]) => (
+                        <label className="settings-route field" key={task}>
+                          <span id={`settings-route-label-${task}`}>{label}</span>
+                          <select aria-labelledby={`settings-route-label-${task}`} value={draft.routes?.[task as ModelTask] ?? ''} onChange={event => {
+                            const routes = { ...draft.routes };
+                            if (event.target.value) routes[task as ModelTask] = event.target.value;
+                            else delete routes[task as ModelTask];
+                            setDraft({ ...draft, routes });
+                          }}>
+                            <option value="">默认 · {activeProvider?.label || activeProvider?.model}</option>
+                            {draft.providers.map(provider => (
+                              <option key={provider.id} value={provider.id}>{provider.label || provider.model || '未命名模型'}</option>
+                            ))}
+                          </select>
+                        </label>
+                      ))}
+                    </div>
+                  </section>
+                )}
+                {section === 'search' && <SearchSettings draft={draft} onChange={setDraft} />}
+                {section === 'tools' && (
+                  <section className="settings-section" aria-labelledby="mcp-title">
+                    <div className="settings-section-heading">
+                      <div>
+                        <h3 id="mcp-title">外部工具</h3>
+                        <p className="field-help">连接服务，选择可在同伴对话中使用的工具。</p>
+                      </div>
+                      <button type="button" className="tonal-button" disabled={draft.mcpServers.length >= 100} onClick={addMcp}><Icon name="plus" />添加连接</button>
+                    </div>
+                    {!draft.mcpServers.length && <p className="settings-empty">还没有外部工具连接。</p>}
+                    <div className="settings-list">
+                      {draft.mcpServers.map(server => (
+                        <McpCard key={server.id} server={server} disabled={saving}
+                          open={server.id === editingTool}
+                          onToggle={() => setEditingTool(editingTool === server.id ? undefined : server.id)}
+                          onChange={update => changeMcp(server.id, update)} onRemove={() => removeMcp(server.id)} />
+                      ))}
+                    </div>
+                  </section>
+                )}
+              </fieldset>
+            </form>
+          )}
         </div>
-        <button type="button" className="icon-button" aria-label="关闭学习设置" disabled={saving} onClick={() => dialog.current?.close()}><Icon name="close" /></button>
       </div>
-      <div className="settings-dialog-body">
-        {draft ? (
-          <form id="settings-dialog-form" onSubmit={(event) => void save(event)}>
-            <section className="settings-section" aria-labelledby="providers-title">
-              <div className="settings-section-heading">
-                <h3 id="providers-title">模型配置</h3>
-                <button type="button" className="text-button" disabled={draft.providers.length >= 100} onClick={addProvider}>添加配置</button>
-              </div>
-              <p className="field-help">当前使用：{activeProvider?.label || "未命名"} · {activeProvider?.model || "未填写模型"}</p>
-              <div className="settings-list">
-                {draft.providers.map((provider) => (
-                  <ProviderCard
-                    key={provider.id}
-                    provider={provider}
-                    active={provider.id === draft.activeProviderId}
-                    open={provider.id === editing}
-                    canRemove={draft.providers.length > 1}
-                    disabled={saving}
-                    onActivate={() => setDraft({ ...draft, activeProviderId: provider.id })}
-                    onToggle={() => setEditing(editing === provider.id ? undefined : provider.id)}
-                    onRemove={() => removeProvider(provider.id)}
-                    onChange={(update) => changeProvider(provider.id, update)}
-                  />
-                ))}
-              </div>
-            </section>
-
-            <section className="settings-section" aria-label="按用途选择模型">
-              <h3>按用途选择模型</h3>
-              {Object.entries(taskLabels).map(([task, label]) => <label key={task} className="field">
-                <span>{label}</span>
-                <select value={draft.routes?.[task as ModelTask] ?? ''} onChange={e => {
-                  const routes = {...draft.routes};
-                  if (e.target.value) routes[task as ModelTask] = e.target.value;
-                  else delete routes[task as ModelTask];
-                  setDraft({...draft, routes});
-                }}>
-                  <option value="">跟随当前模型</option>
-                  {draft.providers.map(p => <option key={p.id} value={p.id}>{p.label} · {p.model}</option>)}
-                </select>
-              </label>)}
-            </section>
-            <section className="settings-section" aria-labelledby="mcp-title">
-              <div className="settings-section-heading">
-                <h3 id="mcp-title">外部工具连接</h3>
-                <button type="button" className="text-button" disabled={draft.mcpServers.length >= 100} onClick={addMcp}>添加连接</button>
-              </div>
-              <p className="field-help">只开放清单内的工具名称。未列出的工具不会提供给模型。</p>
-              {draft.mcpServers.length === 0 && <p className="settings-empty">尚未添加外部工具连接。</p>}
-              <div className="settings-list">
-                {draft.mcpServers.map((server) => (
-                  <McpCard
-                    key={server.id}
-                    server={server}
-                    disabled={saving}
-                    onChange={(update) => changeMcp(server.id, update)}
-                    onRemove={() => removeMcp(server.id)}
-                  />
-                ))}
-              </div>
-            </section>
-
-            <section className="settings-section" aria-labelledby="search-title">
-              <h3 id="search-title">公开参考搜索</h3>
-              <label className="workbook-check">
-                <input
-                  type="checkbox"
-                  checked={draft.allowSearch}
-                  disabled={draft.removeExaKey}
-                  onChange={(event) => setDraft({ ...draft, allowSearch: event.target.checked })}
-                />
-                <span>允许 Exa 搜索公开参考</span>
-              </label>
-              <p className="field-help" id="search-help">
-                开启后，学习助手可把公开检索词发送给 Exa。可直接使用 Exa 的公共额度，也可填写自己的密钥。
-              </p>
-              <label className="field">
-                <span>Exa API 密钥</span>
-                <input
-                  type="password"
-                  maxLength={8192}
-                  autoComplete="new-password"
-                  aria-describedby="exa-key-help"
-                  value={draft.exaKey}
-                  placeholder={draft.hasExaKey ? "输入新密钥" : "输入 Exa 密钥（如需）"}
-                  disabled={draft.removeExaKey}
-                  onChange={(event) => setDraft({ ...draft, exaKey: event.target.value, removeExaKey: false })}
-                />
-              </label>
-              {draft.hasExaKey && (
-                <button
-                  type="button"
-                  className="text-button"
-                  disabled={saving}
-                  onClick={() => setDraft({
-                    ...draft,
-                    exaKey: "",
-                    removeExaKey: !draft.removeExaKey,
-                    allowSearch: draft.removeExaKey ? draft.allowSearch : false,
-                  })}
-                >
-                  {draft.removeExaKey ? "保留已有 Exa 密钥" : "移除 Exa 密钥并关闭搜索"}
-                </button>
-              )}
-              {draft.removeExaKey && <p role="status">保存设置后会移除 Exa 密钥并关闭搜索。</p>}
-              <p className="field-help" id="exa-key-help">
-                {draft.removeExaKey
-                  ? "可在保存前选择保留原密钥。"
-                  : draft.hasExaKey
-                    ? "已配置 Exa 密钥。留空可继续使用当前密钥；关闭搜索不会删除密钥。"
-                    : "留空使用公共额度，填写密钥可使用自己的 Exa 账户。"}
-              </p>
-            </section>
-
-            {replaceConfig && <p role="status" className="field-help">将写入一份全新的设置。</p>}
-            {error && <p role="alert" className="error-text">{error}</p>}
-          </form>
-        ) : (
-          <div className="dialog-loading" role="status">
-            正在读取设置…
-          </div>
-        )}
-        <details className="settings-advanced">
-          <summary>高级隐私与细粒度访问控制</summary>
-          <div className="settings-advanced-body">
-            <ResearchSettings />
-            {draft && <WorkspaceAccessPanel disabled={saving} textbookAccess={textbookAccess} />}
-          </div>
-        </details>
-      </div>
-      {draft && (
-        <div className="dialog-actions settings-dialog-actions">
-          <button type="button" className="text-button" disabled={saving} onClick={() => dialog.current?.close()}>取消</button>
-          <button type="submit" form="settings-dialog-form" className="primary-button" disabled={saving}>{saving ? "保存中…" : "保存设置"}</button>
+      {confirmDiscard ? (
+        <div className="settings-dialog-actions" role="group" aria-label="确认放弃设置">
+          <p role="alert">离开会丢弃未保存的更改。</p>
+          <button type="button" className="text-button" ref={button => button?.focus()} onClick={() => setConfirmDiscard(undefined)}>继续编辑</button>
+          <button type="button" className="tonal-button" onClick={confirmDiscard}>放弃更改</button>
+        </div>
+      ) : draft && (
+        <div className="settings-dialog-actions">
+          {error && <p className="error-text settings-save-error" role="alert">{error}</p>}
+          <p role="status">{saving ? '正在保存设置…' : dirty ? '有未保存的更改' : '所有更改已保存'}</p>
+          <button type="button" className="text-button" disabled={saving} onClick={() => leave(close)}>关闭</button>
+          <button type="submit" form="settings-dialog-form" className="primary-button" disabled={!dirty || saving}>保存设置</button>
         </div>
       )}
     </dialog>
+  );
+}
+
+function validAddress(value: string) {
+  if (!URL.canParse(value.trim())) return false;
+  const url = new URL(value.trim());
+  return url.protocol === 'http:' || url.protocol === 'https:';
+}
+
+function SearchSettings({ draft, onChange }: { draft: SettingsDraft; onChange: (draft: SettingsDraft) => void }) {
+  return (
+    <section className="settings-section" aria-labelledby="search-title">
+      <h3 id="search-title">公开搜索</h3>
+      <label className="settings-toggle settings-card">
+        <span><strong id="settings-search-label">允许搜索公开资料</strong><small id="settings-search-description">开启后，同伴可以将公开检索词发送给 Exa。</small></span>
+        <input type="checkbox" role="switch" aria-labelledby="settings-search-label" aria-describedby="settings-search-description" checked={draft.allowSearch} disabled={draft.removeExaKey}
+          onChange={event => onChange({ ...draft, allowSearch: event.target.checked })} />
+      </label>
+      <details className="settings-disclosure">
+        <summary>使用自己的 Exa 账户</summary>
+        <label className="field">
+          <span>Exa API 密钥</span>
+          <input type="password" maxLength={8192} autoComplete="new-password" value={draft.exaKey}
+            placeholder={draft.hasExaKey ? '已配置 · 输入新密钥可替换' : '选填'}
+            disabled={draft.removeExaKey}
+            onChange={event => onChange({ ...draft, exaKey: event.target.value, removeExaKey: false })} />
+        </label>
+        <p className="field-help">{draft.removeExaKey ? '保存后会移除密钥并关闭搜索。' : '没有配置密钥时使用 Exa 的公共额度。'}</p>
+        {draft.hasExaKey && (
+          <button type="button" className="text-button" onClick={() => onChange({
+            ...draft, exaKey: '', removeExaKey: !draft.removeExaKey,
+          })}>{draft.removeExaKey ? '保留已有密钥' : '移除已有密钥'}</button>
+        )}
+      </details>
+    </section>
   );
 }
 
@@ -312,12 +347,10 @@ function ProviderCard({ provider, active, open, canRemove, disabled, onActivate,
       <div className="settings-card-head">
         <label className="settings-choice">
           <input type="radio" name="active-provider" checked={active} disabled={disabled} onChange={onActivate} />
-          <span>{provider.label || "未命名配置"}</span>
+          <span><strong>{provider.label || "未命名模型"}</strong><small>{provider.model || "待填写模型"}{active ? " · 默认" : ""}</small></span>
         </label>
         <div className="settings-card-actions">
-          <span className="settings-meta">{provider.model || "未填写模型"}</span>
           <button type="button" className="text-button" aria-expanded={open} disabled={disabled} onClick={onToggle}>{open ? "收起" : "编辑"}</button>
-          {canRemove && <button type="button" className="text-button danger" disabled={disabled} onClick={onRemove}>删除</button>}
         </div>
       </div>
       {open && (
@@ -328,26 +361,8 @@ function ProviderCard({ provider, active, open, canRemove, disabled, onActivate,
           </label>
           <label className="field">
             <span>服务地址</span>
-            <input type="url" required maxLength={2000} value={provider.baseUrl} placeholder="https://api.example.com/v1" disabled={disabled} onChange={(event) => onChange({ baseUrl: event.target.value })} />
+            <input type="url" required maxLength={2000} value={provider.baseUrl} placeholder="https://api.example.com/v1" disabled={disabled} onChange={(event) => onChange({ baseUrl: event.target.value, apiKey: "" })} />
           </label>
-          <div className="settings-grid">
-            <label className="field">
-              <span>协议</span>
-              <select value={provider.protocol} disabled={disabled} onChange={(event) => onChange({ protocol: event.target.value === "anthropic" ? "anthropic" : "openai" })}>
-                <option value="openai">OpenAI 兼容</option>
-                <option value="anthropic">Anthropic</option>
-              </select>
-            </label>
-            <label className="field">
-              <span>思考强度</span>
-              <select value={provider.reasoningEffort} disabled={disabled} onChange={(event) => onChange({ reasoningEffort: event.target.value })}>
-                {!reasoningEfforts.includes(provider.reasoningEffort) && provider.reasoningEffort && (
-                  <option value={provider.reasoningEffort}>{provider.reasoningEffort}</option>
-                )}
-                {reasoningEfforts.map((effort) => <option key={effort} value={effort}>{effort === "default" ? "跟随服务默认值" : effort}</option>)}
-              </select>
-            </label>
-          </div>
           <label className="field">
             <span>模型</span>
             <input type="text" required maxLength={200} value={provider.model} placeholder="auto/deepseek-v4.1-flash" disabled={disabled} onChange={(event) => onChange({ model: event.target.value })} />
@@ -380,13 +395,37 @@ function ProviderCard({ provider, active, open, canRemove, disabled, onActivate,
                   ? "已配置密钥。留空可继续使用当前密钥。"
                   : "端点需要鉴权时填写。保存后仅显示密钥配置状态。"}
           </p>
+          <details className="settings-disclosure">
+            <summary>协议与思考强度</summary>
+            <div className="settings-grid">
+            <label className="field">
+              <span>协议</span>
+              <select value={provider.protocol} disabled={disabled} onChange={(event) => onChange({ protocol: event.target.value === "anthropic" ? "anthropic" : "openai", apiKey: "" })}>
+                <option value="openai">OpenAI 兼容</option>
+                <option value="anthropic">Anthropic</option>
+              </select>
+            </label>
+            <label className="field">
+              <span>思考强度</span>
+              <select value={provider.reasoningEffort} disabled={disabled} onChange={(event) => onChange({ reasoningEffort: event.target.value })}>
+                {!Object.hasOwn(effortLabels, provider.reasoningEffort) && provider.reasoningEffort && (
+                  <option value={provider.reasoningEffort}>{provider.reasoningEffort}</option>
+                )}
+                {Object.entries(effortLabels).map(([effort, label]) => <option key={effort} value={effort}>{label}</option>)}
+              </select>
+            </label>
+          </div>
+          </details>
+          {canRemove && <button type="button" className="text-button danger" disabled={disabled} onClick={onRemove}>移除模型</button>}
         </div>
       )}
     </div>
   );
 }
 
-function McpCard({ server, disabled, onChange, onRemove }: {
+function McpCard({ server, disabled, open, onToggle, onChange, onRemove }: {
+  open: boolean;
+  onToggle: () => void;
   server: McpDraft;
   disabled: boolean;
   onChange: (update: Partial<McpDraft>) => void;
@@ -400,21 +439,20 @@ function McpCard({ server, disabled, onChange, onRemove }: {
       <div className="settings-card-head">
         <label className="settings-choice">
           <input type="checkbox" checked={server.enabled} disabled={disabled} onChange={(event) => onChange({ enabled: event.target.checked })} />
-          <span>{server.label || "未命名 MCP 服务"}</span>
+          <span><strong>{server.label || "未命名连接"}</strong><small>{tools.length ? `${tools.length} 个已选工具` : "未选择工具"}</small></span>
         </label>
         <div className="settings-card-actions">
-          <span className="settings-meta">{tools.length ? `${tools.length} 个工具` : "未开放工具"}</span>
-          <button type="button" className="text-button danger" disabled={disabled} onClick={onRemove}>删除</button>
+          <button type="button" className="text-button" aria-expanded={open} disabled={disabled} onClick={onToggle}>{open ? "收起" : "编辑"}</button>
         </div>
       </div>
-      <div className="settings-card-body">
+      {open && <div className="settings-card-body">
         <label className="field">
           <span>名称</span>
           <input type="text" maxLength={120} value={server.label ?? ""} placeholder="可选" disabled={disabled} onChange={(event) => onChange({ label: event.target.value })} />
         </label>
         <label className="field">
           <span>服务地址</span>
-          <input type="url" required maxLength={2000} value={server.url} placeholder="https://example.com/mcp" disabled={disabled} onChange={(event) => onChange({ url: event.target.value })} />
+          <input type="url" required maxLength={2000} value={server.url} placeholder="https://example.com/mcp" disabled={disabled} onChange={(event) => onChange({ url: event.target.value, token: "", allowedToolsText: "", allowedTools: [] })} />
         </label>
         <label className="field">
           <span>访问令牌</span>
@@ -444,20 +482,9 @@ function McpCard({ server, disabled, onChange, onRemove }: {
                 ? "已配置令牌。留空可继续使用当前令牌。"
                 : "服务需要鉴权时填写。保存后仅显示令牌配置状态。"}
         </p>
-        <label className="field">
-          <span>允许的工具名称</span>
-          <textarea
-            rows={3}
-            maxLength={4000}
-            value={server.allowedToolsText}
-            placeholder="search, fetch_page（逗号或换行分隔）"
-            disabled={disabled}
-            onChange={(event) => onChange({ allowedToolsText: event.target.value, allowedTools: parseAllowedTools(event.target.value) })}
-          />
-        </label>
-        <McpToolPicker key={JSON.stringify([server.url,server.token,server.removeToken])} server={server} disabled={disabled} onChange={onChange} />
-        <p className="field-help">模型只能调用这里列出的工具；清单为空时不开放任何工具。</p>
-      </div>
+        <McpToolPicker key={JSON.stringify([server.url, server.token, server.removeToken])} server={server} disabled={disabled} onChange={onChange} />
+        <button type="button" className="text-button danger" disabled={disabled} onClick={onRemove}>移除连接</button>
+      </div>}
     </div>
   );
 }

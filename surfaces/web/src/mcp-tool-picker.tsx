@@ -9,6 +9,10 @@ export function McpToolPicker({server, disabled, onChange}: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const selected = parseAllowedTools(server.allowedToolsText);
+  const known = new Map(catalog?.map(tool => [tool.name, tool.description]));
+  for (const name of selected) {
+    if (!known.has(name)) known.set(name, '');
+  }
   async function browse() {
     setBusy(true); setError('');
     try {
@@ -25,12 +29,12 @@ export function McpToolPicker({server, disabled, onChange}: {
     </button>
     {error && <p role="alert">{error}</p>}
     {catalog?.length === 0 && <p role="status">服务未提供工具。</p>}
-    {catalog?.map(tool => <label className="workbook-check" key={tool.name}>
-      <input type="checkbox" checked={selected.includes(tool.name)} disabled={disabled} onChange={event => {
-        const next = event.target.checked ? [...selected, tool.name] : selected.filter(name => name !== tool.name);
+    {[...known].map(([name, description]) => <label className="workbook-check" key={name}>
+      <input type="checkbox" checked={selected.includes(name)} disabled={disabled} onChange={event => {
+        const next = event.target.checked ? [...selected, name] : selected.filter(item => item !== name);
         onChange({allowedToolsText: next.join(', '), allowedTools: next});
       }} />
-      <span>{tool.name}{tool.description && <small> · {tool.description.slice(0, 180)}</small>}</span>
+      <span>{name}{description && <small> · {description.slice(0, 180)}</small>}</span>
     </label>)}
   </>;
 }
