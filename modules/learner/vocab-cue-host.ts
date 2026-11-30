@@ -31,6 +31,8 @@ type Refreshed = { readonly value: VocabCueReading; readonly view: VocabCueReadi
 
 const materialIdPattern = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const sameIds = (left: readonly string[], right: readonly string[]) => left.length === right.length && left.every((id, index) => id === right[index]);
+const cueSignature = ({ ref, value }: VocabCueEvidence) =>
+  `${ref.id}@${ref.rev}:${vocabCue(value).materialId}@${vocabCue(value).materialRev}`;
 
 /**
  * 选读读取方：先读当前有效的槽位值，清单仍有效且词汇记录集合未变时直接返回；
@@ -51,7 +53,7 @@ export function openVocabCueHost(ports: VocabCuePorts) {
     return { kind: 'open', material: { id: fact.ref.id, rev: fact.ref.rev, ...materialText(fact.value) } };
   }
 
-  async function readableCues(tx: ReadTransaction) {
+  async function readableCues(tx: ReadTransaction): Promise<VocabCueEvidence[]> {
     const read = createCommandReadContext(tx, ports.purpose), cues: VocabCueEvidence[] = [];
     for (const id of await listFactIds(tx, { types: [vocabCueType] })) {
       const cue = await readable(() => read.fact(id, { mode: 'following' }));
@@ -112,7 +114,7 @@ export function openVocabCueHost(ports: VocabCuePorts) {
   }
 
   async function refresh(tx: ReadTransaction, material: Material): Promise<Refreshed> {
-    const cueIds = (await listFactIds(tx, { types: [vocabCueType] })).sort();
+    const cueIds = (await readableCues(tx)).map(cueSignature).sort();
     const current = await settled(tx, material, cueIds);
     if (current) return { value: current, view: await present(tx, current) };
     const { value, manifest } = await compute(tx, material, cueIds);
@@ -141,11 +143,17 @@ export function openVocabCueHost(ports: VocabCuePorts) {
   }
 
   async function mark(input: Record<string, unknown>): Promise<{ cue: { word: string; state: string; rev: number } | null; reading: VocabCueReadingView | null }> {
+    const allowedFields = new Set(['requestId', 'deletionWatermark', 'word', 'state', 'materialId', 'materialRev', 'offset']);
+    if (Object.keys(input).some(field => !allowedFields.has(field))) return invalid(400, '词汇标记包含未知字段。');
     const requestId = input.requestId;
     if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/u.test(requestId)) return invalid(400, '请求标识无效。');
     const watermark = input.deletionWatermark;
+    const commandInput: Record<string, unknown> = { word: input.word, state: input.state };
+    if (input.materialId !== undefined) commandInput.materialId = input.materialId;
+    if (input.materialRev !== undefined) commandInput.materialRev = input.materialRev;
+    if (input.offset !== undefined) commandInput.offset = input.offset;
     const receipt = await ports.command({
-      type: declareVocabCueCommand, id: commandId(stableId('vocab-cue-command', requestId)), input: input as Json,
+      type: declareVocabCueCommand, id: commandId(stableId('vocab-cue-command', requestId)), input: commandInput as Json,
       ...(typeof watermark === 'string' ? { deletionWatermark: watermark } : {}),
     }).catch(error => {
       if (isFactReadDenied(error)) return invalid(403, '这份材料仅保存，获准学习后才能记录词汇。');

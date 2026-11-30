@@ -29,22 +29,18 @@ import { parseRequest, stableId, studioHost, studioLearner } from './identity.ts
 import { loadRecordFlowSnapshot } from './record-flow.ts';
 import { clientRequest, RequestError } from './sessions.ts';
 
-const validate = <Input, Value>(parse: (input: Input) => Value, input: Input): Value =>
-  parseRequest(() => parse(input), '内容格式无效。');
-export const translateOrganizerError = (error: unknown): Error =>
-  translateOrganizerHostError(error, (s, m) => new RequestError(s, m), e => e instanceof RequestError);
+const validate = <Input, Value>(parse: (input: Input) => Value, input: Input): Value => parseRequest(() => parse(input), '内容格式无效。');
+export const translateOrganizerError = (error: unknown): Error => translateOrganizerHostError(error, (s, m) => new RequestError(s, m), e => e instanceof RequestError);
 const todayFactTypes = [planRuleType, materialType, intakeFactType, studyTurnType, workbookPaperType, workbookAttemptType, workbookRubricAssessmentType, workbookCorrectionType, studyRecordType];
 const requestOf = (input: unknown) => clientRequest(input && typeof input === 'object' ? (input as Record<string, unknown>).requestId : undefined);
 
 export const projectOrganizerCandidatesForDay = (
   papers: readonly FactSnapshot[], completed: ReadonlySet<string | null>, day: string, now: string,
-  freshSources: ReturnType<typeof collectFreshMaterialSources>,
-  pendingCorrections: ReturnType<typeof projectPendingCorrectionCandidates>,
+  freshSources: ReturnType<typeof collectFreshMaterialSources>, pendingCorrections: ReturnType<typeof projectPendingCorrectionCandidates>,
   graphAndBank: ReturnType<typeof projectGraphAndBankCandidates>,
 ) => projectCandidatesHost(papers, completed, day, now, freshSources, pendingCorrections, graphAndBank, todayPaper, projectFreshMaterialCandidates);
-export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule,
-  hooks: CommandHooks = createStudioCommandHooks(), carePause?: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> },
-  noModel?: () => Promise<boolean>) {
+export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule, hooks: CommandHooks = createStudioCommandHooks(),
+  carePause?: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> }, noModel?: () => Promise<boolean>) {
   const host = studioHost(db), access = { callerPurpose: storagePurpose, maySend: () => true };
   const bus = createBusScope({ db, learner: studioLearner }, {
     actor: 'learner', purpose: storagePurpose, maySend: access.maySend, defaultPreset: 'organizer',

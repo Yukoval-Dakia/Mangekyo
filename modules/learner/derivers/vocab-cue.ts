@@ -1,4 +1,4 @@
-import { defineDeriver, factId, readable, type GatherContext } from '@mangekyo/kernel';
+import { defineDeriver, factId, readable, type GatherContext, type Revision } from '@mangekyo/kernel';
 import {
   materialText, projectVocabCueReading, textMaterialType, vocabCue, vocabCueDeriver, vocabCueSlotType, vocabCueType,
   type VocabCue, type VocabCueEvidence, type VocabCueGatherData, type VocabCueReading, type VocabCueSlotKey,
@@ -14,8 +14,10 @@ export default defineDeriver<VocabCueSlotKey, VocabCueGatherData, VocabCueReadin
     const material = await ctx.read.fact(factId(key.materialId), { mode: 'pinned', rev: key.materialRev });
     if (material.type !== textMaterialType) throw new Error('选读统计需要学习材料。');
     const cues: VocabCueEvidence[] = [];
-    for (const id of key.cueIds) {
-      const cue = await readable(() => ctx.read.fact<VocabCue>(factId(id), { mode: 'following' }));
+    for (const signature of key.cueIds) {
+      const [cueId, withMaterial] = signature.split('@');
+      const [cueRev] = withMaterial?.split(':') ?? [];
+      const cue = await readable(() => ctx.read.fact<VocabCue>(factId(cueId!), { mode: 'pinned', rev: Number(cueRev) as Revision }));
       if (!cue || cue.type !== vocabCueType) continue;
       const value = vocabCue(cue.value);
       // 原句所在材料版本必须仍获准学习，否则这条声明不进入选读证据。

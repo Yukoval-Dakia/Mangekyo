@@ -13,7 +13,7 @@ const route = {
 } as const satisfies Route;
 
 it('keeps astral characters intact at UTF-16 excerpt boundaries', () => {
-  const text = 'a'.repeat(3000) + '🙂' + 'b'.repeat(2999);
+  const text = 'a'.repeat(2999) + '🙂' + 'b'.repeat(3000);
   const sections = materialSections(text);
   expect(sections.every(section => !/\p{Surrogate}/u.test(section.text))).toBe(true);
   expect(sections.flatMap(section => [...section.text]).length).toBe([...text].length);
