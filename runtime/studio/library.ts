@@ -9,14 +9,12 @@ import { parseRequest, stableId, studioHost } from './identity.ts';
 import { readMaterialText } from './reading.ts';
 import { clientRequest, RequestError } from './sessions.ts';
 
-const validate = <Value>(parse: (input: unknown) => Value, input: unknown, message: string) =>
-  parseRequest(() => parse(input), message);
+const validate = <Value>(parse: (input: unknown) => Value, input: unknown, message: string) => parseRequest(() => parse(input), message);
 
 export function openLibrary(db: Db, captureModule: LoadedModule, content: LoadedModule, plan: LoadedModule,
   hooks: CommandHooks = createStudioCommandHooks()) {
   const host = studioHost(db);
-  const exec = host.boundHandler([captureModule, content, plan], hooks, undefined,
-    { crossModuleWrites: { [captureMaterial]: { create: [materialType] } } });
+  const exec = host.boundHandler([captureModule, content, plan], hooks, undefined, { crossModuleWrites: { [captureMaterial]: { create: [materialType] } } });
   const write = (type: string, requestId: string, input: Json, deletionWatermark?: string) =>
     exec({ purpose: storagePurpose, type, id: commandId(stableId('library', requestId)), input, ...(deletionWatermark === undefined ? {} : { deletionWatermark }) })
       .catch(error => { throw mapKernelError(error, { duplicate_command: () => new RequestError(409, '同一个请求标识已经用于不同内容。') }); });
@@ -29,10 +27,7 @@ export function openLibrary(db: Db, captureModule: LoadedModule, content: Loaded
     snapshot: () => host.snapshot(async tx => {
       const read = host.read(tx, storagePurpose);
       const readValue = (id: string) => read.fact(factId(id), { mode: 'following' }).then(f => f.value, e => isFactReadDenied(e) ? null : Promise.reject(e));
-      const [materialIds, [latestGoal]] = await Promise.all([
-        listFactIds(tx, { types: [materialType], includeRetracted: true, order: 'created_desc' }),
-        listFactIds(tx, { types: [goalType], includeRetracted: true, order: 'created_desc', limit: 1 }),
-      ]);
+      const [materialIds, [latestGoal]] = await Promise.all([listFactIds(tx, { types: [materialType], includeRetracted: true, order: 'created_desc' }), listFactIds(tx, { types: [goalType], includeRetracted: true, order: 'created_desc', limit: 1 })]);
       const materials = [];
       for (const id of materialIds) {
         const value = await readValue(id);

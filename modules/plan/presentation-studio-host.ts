@@ -59,11 +59,14 @@ export type PresentationStudioPorts<
   readonly parseTurn: (v: unknown) => { sessionId: string } & Record<string, unknown>;
   readonly checkTurnAuthority: (tx: ReadTransaction, turnId: string, submission: Record<string, unknown>, manifest: unknown, check: CheckT) => Promise<'authorized' | 'unconfirmed' | 'withdrawn'>;
   readonly parseAssessmentRelease: (raw: unknown) => ReleaseT;
+  /** 宿主能为本次会话解析出字节的资产标识；没有宿主字节的资产不进入授权。 */
+  readonly grantedAssets: (tx: ReadTransaction, sessionId: string, view: View) => Promise<readonly string[]>;
   readonly projectMountState: (
     view: View,
     prompt: string | null,
     history: readonly { stateRev: number; requestId: string; action: ActionT; prediction: boolean; id: string; receipt: CommandReceipt | null; witness: FactSnapshot }[],
     meta: { learnerId: string; sessionId: string; turnId: string; mountId: string },
+    assets: readonly string[],
   ) => {
     mount: { turnId: string; stateRev: number };
     grant: unknown;
@@ -146,7 +149,7 @@ export function createPresentationStudioHost<
         sessionId,
         turnId: data.turnId,
         mountId,
-      });
+      }, await ports.grantedAssets(tx, sessionId, result.view));
     const release = data.assessment ? ports.parseAssessmentRelease(data.assessment.release) : undefined;
     if (!projected.ok) throw new MountUnavailable(projected.code);
     const calc = data.calcBindings !== undefined ? await ports.verifyStoredCalcBindings(tx, check, data.calcBindings) : undefined;

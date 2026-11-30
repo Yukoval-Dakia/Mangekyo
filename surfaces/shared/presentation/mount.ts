@@ -43,8 +43,11 @@ export function operationLocks(view: Artifact, mount: ArtifactMount, state?: Hos
   return locks;
 }
 
-/** Project the exercise screen after the host has authorized its mount. */
-export function exerciseView(full: Artifact, predictionPrompt: string | null): Artifact {
+/**
+ * Project the exercise screen after the host has authorized its mount.
+ * 只有宿主确认能解析出字节的资产才保留为媒体块；其余降级为文字。
+ */
+export function exerciseView(full: Artifact, predictionPrompt: string | null, assets: readonly string[] = []): Artifact {
   return predictionPrompt !== null
     ? {
         version: 1,
@@ -75,7 +78,7 @@ export function exerciseView(full: Artifact, predictionPrompt: string | null): A
         sections: full.sections.map((section) => ({
           ...section,
           nodes: section.nodes.map((n) =>
-            n.kind === 'asset' ? { kind: 'text' as const, id: n.id, text: n.label + '（媒体尚未授权）' } : n,
+            n.kind === 'asset' && !assets.includes(n.assetId) ? { kind: 'text' as const, id: n.id, text: n.label + '（媒体尚未授权）' } : n,
           ),
         })),
       };

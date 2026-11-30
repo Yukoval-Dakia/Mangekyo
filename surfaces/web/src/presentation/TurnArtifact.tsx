@@ -4,6 +4,7 @@ import { ApiError } from '../api';
 import { assessmentMessage } from './artifact-assessment';
 import { editorDrafts } from './editor-draft.ts';
 import { ArtifactView } from './ArtifactView';
+import { artifactAssetResolver } from './shadow-loop';
 import { sendIntent, type ArtifactIntentV1, type ArtifactSnapshotV1 } from './session-artifacts';
 import { StrokeFigure, type MountedStroke } from './graphics';
 
@@ -98,6 +99,8 @@ export function TurnArtifact({ snapshot, apply }: { snapshot: ArtifactSnapshotV1
           drafts={apply ? editorDrafts : undefined}
           view={snapshot.view}
           mount={snapshot}
+          sessionId={snapshot.sessionId}
+          resolveAsset={artifactAssetResolver(snapshot.sessionId)}
           hostState={snapshot.hostState}
           unavailable={snapshot.unavailable}
           saved={snapshot.saved}

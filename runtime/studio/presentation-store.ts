@@ -2,7 +2,8 @@ import type { ClassroomEvidence } from '../../modules/activity/classroom.ts';
 import { assertClassroomAction } from './classroom.ts';
 import { learningToolError } from '../../executors/teaching/tool-error.ts';
 import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
-import { commandId, type Db, type Json, type Manifest, type ReadTransaction } from '../../kernel/src/host-api.ts';
+import { commandId, readEffectReceipt, type Db, type Json, type Manifest, type ReadTransaction } from '../../kernel/src/host-api.ts';
+import { artifactAudioEffectLabel, audioAssetIds } from '../../modules/activity/shadow-observation.ts';
 import { createNotionReader, NotionReadUnconfirmed, notionReadScope, teachingResultAuthority, type CheckNotionRead } from './notion.ts';
 import { assessmentRelease } from '../../modules/activity/assessment-values.ts';
 import { artifactMount } from '../../modules/content/artifact.ts';
@@ -61,6 +62,8 @@ function makePresentationEngine(db: Db, readWitness?: ReadArtifactAssessmentWitn
       (await teachingResultAuthority(tx, turnId, sub as never, man, workspaceGrantChecker(tx), check)).state,
     parseAssessmentRelease: assessmentRelease,
     projectMountState: projectArtifactMountState as never,
+    grantedAssets: async (tx, sessionId, view) => (await Promise.all([...audioAssetIds(view)].map(async assetId =>
+      (await readEffectReceipt(tx, { ownerKind: 'session', ownerId: sessionId, stepKey: assetId, label: artifactAudioEffectLabel })) ? assetId : null))).filter((id): id is string => id !== null),
     readArtifactAssessment,
     savedCheckpoints: h => savedArtifactCheckpoints(h as never),
     artifactIntentCommandId,
@@ -81,8 +84,7 @@ function makePresentationEngine(db: Db, readWitness?: ReadArtifactAssessmentWitn
 }
 
 const dummyDb = {} as Db;
-export const mountArtifact = (db: Db, turnId: string, step: number, args: Record<string, unknown>, authorize: (tx: ReadTransaction) => Promise<Manifest>, readWitness?: ReadArtifactAssessmentWitness) =>
-  makePresentationEngine(db, readWitness).mountArtifact(turnId, step, args, authorize);
+export const mountArtifact = (db: Db, turnId: string, step: number, args: Record<string, unknown>, authorize: (tx: ReadTransaction) => Promise<Manifest>, readWitness?: ReadArtifactAssessmentWitness) => makePresentationEngine(db, readWitness).mountArtifact(turnId, step, args, authorize);
 export const turnArtifacts = (tx: ReadTransaction, session: string, turn: string, check: CheckNotionRead) =>
   makePresentationEngine(dummyDb).turnArtifacts(tx, session, turn, check);
 export const classroomMountEvidence = (tx: ReadTransaction, session: string, turn: string, check: CheckNotionRead) =>

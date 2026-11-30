@@ -15,6 +15,7 @@ import { requestId } from '../api.ts';
 import { SceneFigure, CurveFigure, type Reading } from './graphics.tsx';
 import type { editorDrafts } from './editor-draft.ts';
 import { Asset, Audition, type ResolveAsset } from './media.tsx';
+import { ShadowLoop } from './ShadowLoop.tsx';
 import {
   CalcBindingStrip,
   extractCalcBindingsFromUnknown,
@@ -32,6 +33,8 @@ export interface ArtifactViewProps {
   hostState?: HostStateV1 | undefined;
   onAction: (request: ArtifactIntentV1) => void;
   resolveAsset?: ResolveAsset;
+  /** 作品所属会话；示范音字节按会话从效果账本读取。 */
+  sessionId?: string | undefined;
   calcBindings?: readonly CalcArtifactBinding[] | undefined;
   calcVerification?: CalcBindingsFreezeVerification | undefined;
 }
@@ -55,6 +58,7 @@ export function ArtifactView({
   resolveAsset,
   hostState, saved, unavailable, drafts,
   calcBindings, calcVerification,
+  sessionId,
 }: ArtifactViewProps) {
   if (
     !mount ||
@@ -69,6 +73,7 @@ export function ArtifactView({
       key={mount.mountId}
       drafts={drafts} unavailable={unavailable} saved={saved} view={view}
       mount={mount}
+      sessionId={sessionId}
       hostState={hostState}
       onAction={onAction}
       resolve={resolveAsset}
@@ -85,6 +90,7 @@ function Revision({
   onAction,
   resolve, saved, unavailable, drafts,
   calcBindings, calcVerification,
+  sessionId,
 }: {
   drafts: ArtifactViewProps["drafts"];
   saved: ArtifactViewProps["saved"];
@@ -96,6 +102,7 @@ function Revision({
   resolve: ResolveAsset | undefined;
   calcBindings: ArtifactViewProps['calcBindings'];
   calcVerification: ArtifactViewProps['calcVerification'];
+  sessionId: string | undefined;
 }) {
   const result = useMemo(() => validateArtifact(view), [view]);
   const extractedCalc = useMemo(() => extractCalcBindingsFromUnknown(view), [view]);
@@ -121,6 +128,7 @@ function Revision({
     <Editor
       key={JSON.stringify([definition.id, definition.revision, mount.stateRev])}
       mount={mount}
+      sessionId={sessionId}
       hostState={hostState}
       drafts={drafts} unavailable={unavailable} saved={saved} view={definition}
       onAction={onAction}
@@ -147,6 +155,7 @@ function Editor({
   resolve,
   alternative, saved, unavailable, drafts,
   calcBindings, calcVerification,
+  sessionId,
 }: {
   drafts: ArtifactViewProps["drafts"];
   saved: ArtifactViewProps["saved"];
@@ -159,6 +168,7 @@ function Editor({
   resolve: ResolveAsset | undefined;
   calcBindings: ArtifactViewProps['calcBindings'];
   calcVerification: ArtifactViewProps['calcVerification'];
+  sessionId: string | undefined;
 }) {
   const locks = operationLocks(view, mount, hostState);
   for (const [id, reason] of Object.entries(unavailable ?? {})) locks.set(id,reason);
@@ -396,6 +406,14 @@ function Editor({
           />
         );
       case 'asset':
+        if (n.media === 'audio' && sessionId) {
+          return (
+            <div className="av-audio">
+              <p className="av-audio-label">{n.label}</p>
+              <ShadowLoop sessionId={sessionId} mountId={mount.mountId} nodeId={n.id} assetId={n.assetId} label={n.label} resolve={resolve} />
+            </div>
+          );
+        }
         return <Asset id={n.assetId} label={n.label} media={n.media} resolve={resolve} />;
       case 'action':
         return (

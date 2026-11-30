@@ -11,6 +11,7 @@ import { workCancellationSignal, type WorkFailureCause } from '../../executors/t
 import { createPgDb } from '../../kernel/src/db/pg.ts';
 import { deriveDeclarationSurface } from '../../kernel/src/index.ts';
 import { applyKernelSchema, workerStorage } from '../../kernel/src/schema.ts';
+import { openShadowObservationHost } from '../../modules/activity/shadow-observation-host.ts';
 import { acknowledgeStartedWork, readWork, relayPending, type WorkRef } from '../../kernel/src/work/index.ts';
 import { questionVerificationType } from '../../modules/content/question-verification.ts';
 import { defaultRetentionMethod } from '../../modules/learner/retention.ts';
@@ -21,7 +22,7 @@ import { openCarePause } from './care-pause.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import type { StudioJitCounter } from './first-turn-jit.ts';
 import { serve } from './http.ts';
-import { confirmedTeachingMethod, learningToolsMethod, studioModule } from './identity.ts';
+import { confirmedTeachingMethod, learningToolsMethod, purpose, studioHost, studioModule } from './identity.ts';
 import { cloudIntakeRoute, cloudIntakeSlot, mineruToken, openCloudIntakeWork } from './intake-cloud.ts';
 import { openVisionIntakeWork, visionIntakeRoute, visionIntakeSlot } from './intake-vision.ts';
 import { openIntake } from './intake.ts';
@@ -43,7 +44,7 @@ import { openResearch } from './research.ts';
 import { openRetentionComparison, retentionComparisonWork } from './retention-comparison.ts';
 import { isRetentionSlot, openRetention } from './retention.ts';
 import { openPracticeAdmission } from './sealed-practice.ts';
-import { openStudio } from './sessions.ts';
+import { openStudio, RequestError } from './sessions.ts';
 import { loadSettings } from './settings.ts';
 import { listenForSessionEvents, prepareSessionEvents } from './stream.ts';
 import { openTakeaway } from './takeaway.ts';
@@ -145,6 +146,8 @@ async function openWeb() {
     onResearchFactsChanged: research.workbookChanged, pythonHost,
   });
   const activityHooks = createStudioCommandHooks({ afterFactsChanged: research.activityChanged });
+  const shadowLoop = openShadowObservationHost({ purpose, snapshot: run => studioHost(db).snapshot(run), fail: (status, message) => new RequestError(status, message),
+    command: input => studioHost(db).boundHandler([activity], activityHooks)({ purpose, ...input }) });
   const pulseHost = { python: pythonHost, backtrace: (tx: unknown, read: unknown, facts: unknown) => workbookBacktrace(tx as never, read as never, facts as never) as never };
   const textbook = openTextbook(db, content, activityHooks, pulseHost, workbook.issueBank);
   const student = {
@@ -159,8 +162,8 @@ async function openWeb() {
     research, recall, retention, retentionComparison,
     iqdb: openIqdb(db, Boolean(iqdbHost), workbook.issueBank, content, activityHooks, activity, capture, { savePaper: workbook.save, pythonHost }),
     transparency: openTransparency(db, pulseHost), carePause, declarationSurface,
-    routePacks: [w3RoutePack(db, workbook.issueBank), w4RoutePack(db, { carePause, content, learner }),
-      w5RoutePack(db, { pythonHost, retentionComparison, assessmentSlotType: workbookAssessmentSlot, activity, hooks: activityHooks })],
+    shadowLoop,
+    routePacks: [w3RoutePack(db, workbook.issueBank), w4RoutePack(db, { carePause, content, learner }), w5RoutePack(db, { pythonHost, retentionComparison, assessmentSlotType: workbookAssessmentSlot, activity, hooks: activityHooks })],
     onboarding: openOnboarding(db, { plan, content, companion }, { hooks: activityHooks }), maintenance, pythonHost,
   };
   return serve(db, studio, openLibrary(db, capture, content, plan), openPractice(db, activity), student, port)

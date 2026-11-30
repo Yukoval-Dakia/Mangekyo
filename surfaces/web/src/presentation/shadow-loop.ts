@@ -1,0 +1,70 @@
+import { api, submissionId } from '../api';
+
+export type ShadowObservationView = {
+  readonly id: string;
+  readonly rev: number;
+  readonly mountId: string;
+  readonly mountRev: number;
+  readonly nodeId: string;
+  readonly assetId: string;
+  readonly sentence: string;
+  readonly note: string;
+};
+
+type ObservationList = readonly ShadowObservationView[];
+export async function fetchShadowObservations(mountId: string): Promise<ObservationList> {
+  return api<ObservationList>(`/activities/shadow-observations?mountId=${encodeURIComponent(mountId)}`);
+}
+
+export async function saveShadowObservation(input: {
+  readonly mountId: string; readonly nodeId: string; readonly note: string;
+}): Promise<{ readonly observation: ShadowObservationView | null }> {
+  return api<{ observation: ShadowObservationView | null }>('/activities/shadow-observations', {
+    method: 'POST', body: { requestId: submissionId(), ...input },
+  });
+}
+
+/** 示范音字节：只从本站效果账本读取；拿不到就当没有，不在前端伪造。 */
+export function artifactAssetResolver(sessionId: string) {
+  return async (assetId: string): Promise<Blob | null> => {
+    const response = await fetch(`/api/artifacts/assets/${encodeURIComponent(assetId)}?session=${encodeURIComponent(sessionId)}`);
+    return response.ok ? response.blob() : null;
+  };
+}
+
+/** 浏览器支持的录音 MIME；没有 MediaRecorder 时返回 null，界面退化为只听示范。 */
+export function recordingMimeType(): string | null {
+  if (typeof MediaRecorder === 'undefined') return null;
+  return ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find(type => MediaRecorder.isTypeSupported(type)) ?? null;
+}
+
+/**
+ * 开始录音：再次点按或到达上限时停止，产出只在本页内存里的 Blob。
+ * 停止后由调用方立即释放麦克风轨道。
+ */
+export function openRecorder(stream: MediaStream, mimeType: string, onStop: (blob: Blob, failed: boolean) => void, maxMs = 20_000) {
+  const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+  const chunks: BlobPart[] = [];
+  const timer = setTimeout(() => { if (recorder.state === 'recording') recorder.stop(); }, maxMs);
+  recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+  recorder.onstop = () => { clearTimeout(timer); onStop(new Blob(chunks, { type: recorder.mimeType || mimeType || 'audio/webm' }), false); };
+  recorder.onerror = () => { clearTimeout(timer); onStop(new Blob(chunks), true); };
+  recorder.start();
+  return { stop: () => { if (recorder.state === 'recording') recorder.stop(); } };
+}
+
+export const stopStream = (stream: MediaStream | null) => stream?.getTracks().forEach(track => track.stop());
+
+/** 用 Web Audio 解码与播放：两路声音共用一个上下文，交替连播不需要两个 <audio> 互相等待。 */
+export async function decodeAudio(context: AudioContext, blob: Blob): Promise<AudioBuffer | null> {
+  try { return await context.decodeAudioData(await blob.arrayBuffer()); } catch { return null; }
+}
+
+export function playBuffer(context: AudioContext, buffer: AudioBuffer, onEnded: () => void): () => void {
+  const source = context.createBufferSource();
+  source.buffer = buffer;
+  source.connect(context.destination);
+  source.onended = onEnded;
+  void context.resume().then(() => source.start());
+  return () => { source.onended = null; try { source.stop(); } catch { /* already ended */ } };
+}

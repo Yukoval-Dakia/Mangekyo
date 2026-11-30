@@ -165,10 +165,12 @@ export function projectArtifactMountState<Event extends { action: ArtifactAction
   predictionPrompt: string | null,
   history: readonly Event[],
   scope: Pick<ArtifactMountV1, 'learnerId' | 'sessionId' | 'turnId' | 'mountId'>,
+  /** 宿主确认能解析到字节的资产；视图里的每个 asset 节点都必须在其中，否则整份作品不可用。 */
+  assets: readonly string[] = [],
 ) {
   const prediction = history.find((e) => e.prediction);
   const predicting = Boolean(predictionPrompt && !prediction);
-  const view = exerciseView(approvedView, predicting ? predictionPrompt : null);
+  const view = exerciseView(approvedView, predicting ? predictionPrompt : null, assets);
   const stateRev = history.length;
   const base = {
     ...scope,
@@ -210,6 +212,7 @@ export function projectArtifactMountState<Event extends { action: ArtifactAction
     ...base,
     phase: 'exercise' as const,
     viewDigest: artifactViewDigest(view),
+    assets,
     actions: view.sections.flatMap((s) =>
       s.nodes.flatMap((n) =>
         n.kind === 'action' && !locks.has(n.id) && !Object.hasOwn(unavailable, n.id)
