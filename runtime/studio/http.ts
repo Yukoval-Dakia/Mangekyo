@@ -56,7 +56,6 @@ const pages = new Set([
   '/classroom/first45',
 ]);
 const appPageRegex = new RegExp(`^/(?:(?:classroom|papers)/${ulidPattern}(?:/print)?|materials/(?:saved|records)/${ulidPattern})$`);
-const readingPathRegex = new RegExp(`^/api/materials/(${ulidPattern})/reading$`);
 
 type StudioDeps = {
   notion: ReturnType<typeof openStudioNotion>; textbook: ReturnType<typeof openTextbook>;
@@ -226,6 +225,7 @@ export function serve(
   get('/api/cases', () => ({ cases }));
   get('/api/workspace', () => library.snapshot());
   get('/api/conversations', () => recentConversations(db));
+  if (library.vocabCue) library.vocabCue.routes(kit);
   offline('/api/materials', ({ requestId, title, text }, wm) => library.capture({ requestId, title, text }, wm), 201);
   post('/api/goal', ({ requestId, text }) => library.setGoal({ requestId, text }));
   get('/api/practice/riding', () => practice.read());
@@ -284,8 +284,6 @@ export function serve(
       : error instanceof RecallRequestError ? { status: error.status, message: error.message }
       : undefined,
     async beforeRoutes(req, res, path, method) {
-      const reading = method === 'GET' ? readingPathRegex.exec(path) : null;
-      if (reading?.[1]) { sendJson(res, 200, await library.reading(reading[1])); return true; }
       return handleIntakeRequest(student.intake, req, res, path, method, student.capturePapers, student.workbook);
     },
   });

@@ -10,6 +10,7 @@ import { LearningUnderstandings } from './learning-understandings';
 import { LearningMemory } from './study-tools';
 import { NotionSettings } from './notion-settings';
 import { MaterialOriginal } from './intake';
+import { VocabCuePanel } from './materials-v2/VocabCuePanel';
 import MathText from './math-text';
 import { builtinClassroomPath, builtinClassrooms, builtinPacks, builtinPackPath } from './builtin-packs';
 
@@ -279,9 +280,8 @@ export function SavedMaterial({
             onQuestionCardCountChange={(materialId, count) => setQuestionCardReading({id: materialId, count})}
           />
           {plainTextMaterial && (
-            <section className="reading-plain-text formatted-reply" aria-label="材料正文">
-              <MathText text={m.text} />
-            </section>
+            <VocabCuePanel materialId={m.id} text={m.text} onNavigate={onNavigate}
+              fallback={<section className="reading-plain-text formatted-reply" aria-label="材料正文"><MathText text={m.text} /></section>} />
           )}
         </article>
       ) : (

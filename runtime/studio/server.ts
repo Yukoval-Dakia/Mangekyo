@@ -163,7 +163,7 @@ async function openWeb() {
       w5RoutePack(db, { pythonHost, retentionComparison, assessmentSlotType: workbookAssessmentSlot, activity, hooks: activityHooks })],
     onboarding: openOnboarding(db, { plan, content, companion }, { hooks: activityHooks }), maintenance, pythonHost,
   };
-  return serve(db, studio, openLibrary(db, capture, content, plan), openPractice(db, activity), student, port)
+  return serve(db, studio, openLibrary(db, capture, content, plan, learner), openPractice(db, activity), student, port)
     .listen(port, listenHost, () => console.log('Mangekyō http://' + listenHost + ':' + port));
 }
 
