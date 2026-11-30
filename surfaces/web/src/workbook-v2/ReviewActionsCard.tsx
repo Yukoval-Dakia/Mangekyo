@@ -64,6 +64,11 @@ export function ReviewActionsCard({ paperId, attemptId, itemId, self, appeal, su
 
   const changed = verdict !== self?.verdict || note.trim() !== (self?.note ?? '');
   const resolution = appeal?.status === 'resolved' ? appeal.resolution : undefined;
+  const currentHistoryIndex = appeal?.history.findLastIndex(entry =>
+    entry.priorAssessmentSnapshot.attemptRef.id === appeal.priorAssessmentSnapshot.attemptRef.id &&
+    entry.priorAssessmentSnapshot.attemptRef.rev === appeal.priorAssessmentSnapshot.attemptRef.rev &&
+    entry.submittedAt === appeal.submittedAt && entry.reason === appeal.reason && entry.status === appeal.status &&
+    (entry.status === 'pending' || entry.resolution.resolvedAt === resolution?.resolvedAt)) ?? -1;
   return (
     <div className="wbv2-review-actions">
       <section className="wbv2-review-action" aria-label="本人自评">
@@ -100,8 +105,8 @@ export function ReviewActionsCard({ paperId, attemptId, itemId, self, appeal, su
               <GradeRecord entry={appeal} />
               <p>申诉理由</p>
               <MathText text={appeal.reason} />
-              {appeal.history.filter(entry => entry.priorAssessmentSnapshot.attemptRef.rev !== appeal.priorAssessmentSnapshot.attemptRef.rev).map(entry => (
-                <details key={entry.submittedAt}>
+              {appeal.history.map((entry, index) => index === currentHistoryIndex ? null : (
+                <details key={`${entry.submittedAt}:${index}`}>
                   <summary>此前申诉 · 作答版本 {entry.priorAssessmentSnapshot.attemptRef.rev}</summary>
                   <GradeRecord entry={entry} />
                   {entry.status === 'resolved' && <MathText text={outcomeLabels[entry.resolution.outcome] + ' · ' + entry.resolution.rationale} />}
