@@ -1,5 +1,4 @@
-import { microDrillDayFor } from '../../modules/plan/micro-drill-host.ts';
-import { freezeExamScoreForecast, gatherExamScoreForecast, readExamForecastTarget } from '../../modules/plan/exam-score-forecast-host.ts';
+import { readAndFreezeExamScoreForecast } from '../../modules/plan/exam-score-forecast-host.ts';
 import { projectArtifactMountTrace } from '../../executors/teaching/artifact-trace.ts';
 import { manifestFactInputs } from '../../kernel/src/derivations/revalidate.ts';
 import {
@@ -83,12 +82,8 @@ export function openTransparency(db: Db, pulseHost?: TextbookPulseHost, learner:
   }
 
   return {
-    examForecast() {
-      const asOf = new Date().toISOString(), day = microDrillDayFor(asOf);
-      const gather = async (tx: ReadTransaction, check: CheckNotionRead) => gatherExamScoreForecast(tx, asOf,
-        await readExamForecastTarget(tx, day), () => readMasterySnapshot(tx, 'storage', check, asOf, 'storage'));
-      return notionReadScope(db, learner).read(gather, async (tx, check) => freezeExamScoreForecast(tx, asOf, await gather(tx, check)));
-    },
+    examForecast: () => readAndFreezeExamScoreForecast<CheckNotionRead>(notionReadScope(db, learner).read,
+      (tx, check, asOf) => readMasterySnapshot(tx, 'storage', check, asOf, 'storage')),
     knowledgeGraph(query?: URLSearchParams) {
       const requested = query?.get('purpose');
       if (requested && requested !== 'storage' && requested !== teachingPurpose) throw new RequestError(400, '图谱读取用途无效。');

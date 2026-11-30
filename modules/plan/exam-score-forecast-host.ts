@@ -4,6 +4,7 @@ import {
   type DbTransaction, type FactId, type FactSnapshot, type ManifestInput, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel';
 import { estimateCalibratedExamScoreInterval, type ExamScoreForecastInput } from './exam-score-forecast.ts';
+import { microDrillDayFor } from './micro-drill-host.ts';
 import { planRule, planRuleType } from './rules.ts';
 
 const forecastSlot = 'predict.forecast';
@@ -144,4 +145,18 @@ export async function freezeExamScoreForecast(tx: DbTransaction, asOf: string, g
     manifest,
   }, hooks); });
   return interval;
+}
+
+export function readAndFreezeExamScoreForecast<Check>(
+  read: <P, T>(
+    gather: (tx: ReadTransaction, check: Check) => Promise<P>,
+    publish: (tx: DbTransaction, check: Check) => Promise<T>,
+  ) => Promise<T>,
+  load: (tx: ReadTransaction, check: Check, asOf: string) => Promise<Evidence>,
+) {
+  const asOf = new Date().toISOString();
+  const day = microDrillDayFor(asOf);
+  const gather = async (tx: ReadTransaction, check: Check) => gatherExamScoreForecast(tx, asOf,
+    await readExamForecastTarget(tx, day), () => load(tx, check, asOf));
+  return read(gather, async (tx, check) => freezeExamScoreForecast(tx, asOf, await gather(tx, check)));
 }
