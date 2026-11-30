@@ -1,4 +1,6 @@
-import { expect, it } from 'vitest';
+import { factId, learnerId, stableId, type CriterionObservationV2, type FactId, type FactSnapshot, type Revision, type Tick } from '@mangekyo/kernel';
+import { expect, it, vi } from 'vitest';
+import { gatherExamScoreForecast } from './exam-score-forecast-host.ts';
 import { estimateCalibratedExamScoreInterval, type ExamScoreForecastInput } from './exam-score-forecast.ts';
 
 const input: ExamScoreForecastInput = {
@@ -25,4 +27,43 @@ it('reports a bounded interval that widens with uncertainty and reconciliation e
     calibration: input.calibration.map(row => ({ ...row, predicted: 0.5 })) });
   expect(wider).toMatchObject({ kind: 'interval', low: 0, high: 100, calibrationMae: 0.5 });
   expect(JSON.stringify(wider)).not.toMatch(/提分|每分钟|保证/);
+});
+
+it('uses each concept’s rubric score when forecasting an exam', async () => {
+  const learner = learnerId(stableId('learner')), rev = 1 as Revision, occurredAt = '2026-11-30T00:00:00.000Z';
+  const fact = (key: string, type: string): FactSnapshot => ({
+    ref: { learner, id: factId(stableId(key)), rev }, type, accessEpoch: '0' as Tick, purpose: ['storage'], value: {},
+  });
+  const concepts = [fact('A', 'content.asset'), fact('B', 'content.asset')];
+  const submissions = [1, 2, 3].map(i => fact('submission-' + i, 'activity.workbookAttempt'));
+  const questionId = factId(stableId('multi-concept-item'));
+  const criteria = concepts.map(({ ref: { id } }, index): CriterionObservationV2 => ({
+    criterion_id: 'criterion-' + index, input_refs: [{ slot_id: 'answer', path: '/value' }],
+    earned: index === 0 ? 9 : 1, maximum: 10, outcome: 'partial',
+    kc_links: [{ kc_id: id, weight: 1, role: 'target', source: 'authored' }],
+    evaluator: { id: 'rubric', version: '1' },
+  }));
+  const attempts = submissions.flatMap(submission => concepts.map(({ ref: { id } }) => ({
+    conceptId: id, submission: { ...submission.ref, type: submission.type }, questionId, itemId: 'item', occurredAt,
+    outcome: 'partial' as const, exposure: 'independent', scoreNorm: 0.5, criteria, basisRefs: [],
+  })));
+  const nodes = concepts.map(({ ref, type }, index) => ({ id: ref.id, rev, factType: type, title: index === 0 ? 'A' : 'B', aliases: [] }));
+  const reconciliations = nodes.map(({ id }, index) => {
+    const key = stableId('reconciliation', String(index));
+    return {
+      view: { id: key, key, kind: 'reconciliation', forecastId: key, status: 'matched',
+        observation: { result: 'correct', exposure: 'independent' }, evidence: [{ id: submissions[index]!.ref.id }] },
+      forecast: { estimate: { kind: 'probabilistic', probability: 1 }, input: { target: { itemId: 'item', dimensions: { kcId: id } } },
+        method: { id: 'retention', version: '1' } }, facts: [],
+    };
+  });
+  const gathered = await gatherExamScoreForecast({ learner, query: vi.fn().mockResolvedValue({ rows: [{ clock: '1' }], rowCount: 1 }) },
+    occurredAt, { fact: fact('exam', 'plan.rule'), exam: { kind: 'exam', date: '2026-12-01', scope: ['A', 'B'],
+      weights: [{ topic: 'A', weight: 80 }, { topic: 'B', weight: 20 }] } }, async () => ({
+      graph: { nodes }, attempts, mastery: new Map(nodes.map(({ id }) => [id, { status: 'steady' }])), retention: { reconciliations },
+      read: { fact: vi.fn().mockImplementation(async (id: FactId) => [...concepts, ...submissions].find(row => row.ref.id === id)) },
+    }));
+  expect(gathered.input?.mastery[0]?.mean).toBeCloseTo(0.74);
+  expect(gathered.input?.mastery[1]?.mean).toBeCloseTo(0.26);
+  expect(gathered.forecast).toMatchObject({ kind: 'interval', low: 34, high: 94 });
 });

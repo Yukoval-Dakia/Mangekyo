@@ -36,6 +36,7 @@
     "./micro-drill-host": "./micro-drill-host.ts"
   },
   "dependencies": {
-    "@mangekyo/kernel": "workspace:*"
+    "@mangekyo/kernel": "workspace:*",
+    "@mangekyo/module-learner": "workspace:*"
   }
 }

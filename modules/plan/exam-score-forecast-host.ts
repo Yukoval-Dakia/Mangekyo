@@ -1,8 +1,9 @@
 import {
   createCommandReadContext, createPropagationHooks, derivationId, factId, listActiveFactsByTypes,
   parseManifest, revalidateManifest, readEffectiveDerivation, readLearnerClock, readable, stableId, storeSettledValue,
-  type DbTransaction, type FactId, type FactSnapshot, type ManifestInput, type ReadTransaction, type Revision,
+  type CriterionObservationV2, type DbTransaction, type FactId, type FactSnapshot, type ManifestInput, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel';
+import { eventAttributedKcIds, eventKcPartialScore } from '@mangekyo/module-learner/facts/evidence-slice-v2';
 import { estimateCalibratedExamScoreInterval, type ExamScoreForecastInput } from './exam-score-forecast.ts';
 import { microDrillDayFor } from './micro-drill-host.ts';
 import { planRule, planRuleType } from './rules.ts';
@@ -16,7 +17,7 @@ type BasisRef = { id: FactId; rev: Revision; type: string };
 type Attempt = {
   conceptId: FactId; submission: BasisRef; questionId: FactId; itemId?: string; occurredAt: string;
   outcome: 'correct' | 'incorrect' | 'partial' | 'unknown'; scoreNorm?: number; exposure: string;
-  basisRefs: readonly BasisRef[];
+  criteria?: readonly CriterionObservationV2[]; basisRefs: readonly BasisRef[];
 };
 type Reconciliation = {
   view: { id: string; key: string; kind: string; forecastId?: string; status?: string;
@@ -83,7 +84,9 @@ export async function gatherExamScoreForecast(tx: ReadTransaction, asOf: string,
     const attempts = new Map<string, number>();
     for (const row of evidence.attempts) {
       if (row.conceptId !== id || row.exposure !== 'independent' || !(Date.parse(row.occurredAt) <= Date.parse(asOf))) continue;
-      const score = row.outcome === 'correct' ? 1 : row.outcome === 'incorrect' ? 0 : row.outcome === 'partial' ? row.scoreNorm : undefined;
+      if (row.outcome === 'unknown') continue;
+      const score = row.outcome === 'correct' ? 1 : row.outcome === 'incorrect' ? 0
+        : eventAttributedKcIds(row) === null ? row.scoreNorm : eventKcPartialScore(row, id);
       if (score === undefined || !Number.isFinite(score) || score < 0 || score > 1) continue;
       const key = JSON.stringify([row.submission.id, row.questionId, row.itemId ?? '']);
       if (attempts.has(key)) continue;
