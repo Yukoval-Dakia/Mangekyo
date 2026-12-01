@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import type { Settings } from '../api';
 import type { Resource, Workspace } from '../workspace';
 
-export type MeSection = 'memory' | 'goals' | 'privacy' | 'models';
+export type MeSection = 'memory' | 'goals' | 'privacy' | 'models' | 'about';
 
 /** 宏观战役态 3 态枚举，精确对齐域 3 `modules/plan/campaign-and-micro.ts`。 */
 export type CampaignMode = 'steady' | 'sprint' | 'decompress';
@@ -20,6 +20,7 @@ export const ME_SECTIONS: readonly { id: MeSection; label: string; hint: string 
   { id: 'goals', label: '目标', hint: '你想学什么，以及用什么节奏继续。' },
   { id: 'privacy', label: '连接与隐私', hint: '决定材料如何使用，查看授权和删除进度。' },
   { id: 'models', label: '模型与能力', hint: '选择同伴模型，管理自动整理与备课。' },
+  { id: 'about', label: '关于与更新', hint: '当前版本、更新进度与安全回退。' },
 ];
 
 export function isMeSection(value: string | null | undefined): value is MeSection {

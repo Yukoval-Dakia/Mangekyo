@@ -54,7 +54,7 @@
 
 @media (max-width: 840px) {
   .me-v2-layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }
-  .me-v2-tabs { grid-template-columns: repeat(4, auto); }
+  .me-v2-tabs { grid-template-columns: repeat(5, auto); }
   .me-v2-tabs a { justify-content: center; white-space: nowrap; }
 }
 
@@ -710,4 +710,65 @@
   .me-v2-trace-chevron {
     transition: none;
   }
+}
+
+/* 关于与更新（R1）— 版本卡、进度、历史、回退确认 */
+.about-updates-card code, .about-updates-history code {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.about-updates-pill, .about-updates-codename {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 10px;
+  margin-inline-end: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--secondary-container);
+  color: var(--on-secondary-container);
+  font-size: 12.5px;
+  font-weight: 640;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.about-updates-codename { background: var(--surface-container-high); color: var(--ink); text-transform: none; }
+.about-updates-list { margin: 0 0 12px; padding-inline-start: 18px; font-size: 14.5px; line-height: 1.7; }
+.about-updates-id { display: block; margin-top: 6px; }
+.about-updates-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 8px; }
+.about-updates-progress { width: 100%; height: 6px; margin: 4px 0 12px; accent-color: var(--primary); }
+.about-updates-history { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.about-updates-history li {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px;
+  padding: 10px 14px; border-radius: var(--radius-md); background: var(--surface);
+}
+.about-updates-history li[data-active="true"] { box-shadow: inset 3px 0 0 var(--primary); }
+.about-updates-history small { color: var(--muted); font-size: 12.5px; }
+.about-updates-history em { font-style: normal; color: var(--primary); font-size: 12.5px; font-weight: 640; }
+.about-updates-confirm { border: 0; border-radius: var(--radius-lg); padding: 24px; width: min(420px, calc(100vw - 32px)); color: var(--ink); background: var(--surface-container-high); }
+.about-updates-confirm::backdrop { background: rgb(0 0 0 / 0.4); }
+.about-updates-confirm h2 { font-size: 20px; margin-bottom: 8px; }
+.about-updates-confirm p { font-size: 14.5px; line-height: 1.65; color: var(--muted); }
+.about-updates-confirm menu { display: flex; justify-content: flex-end; gap: 8px; margin: 18px 0 0; padding: 0; }
+.update-dot {
+  position: absolute; display: block; top: 4px; right: 8px; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--primary); box-shadow: 0 0 0 2px var(--surface);
+}
+.rail-nav-pill, .icon-button { position: relative; }
+.update-ready-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
+  min-height: 44px; margin: 0 0 12px; padding: 8px 16px;
+  border-radius: var(--radius-md); background: var(--secondary-container); color: var(--on-secondary-container);
+  font-size: 14px;
+}
+.update-ready-bar span { flex: 1 1 200px; min-width: 0; }
+.settings-version-foot { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; color: var(--muted); }
+.settings-update-pill {
+  display: inline-flex; align-items: center; min-height: 26px; padding: 0 10px; border-radius: var(--radius-pill);
+  background: var(--secondary-container); color: var(--on-secondary-container); font-weight: 640; text-decoration: none;
+}
+@media (max-width: 480px) {
+  .me-v2-tabs a { font-size: 12px; }
+  .about-updates-card { padding: 16px; }
+  .update-ready-bar { padding: 8px 12px; font-size: 13.5px; }
 }

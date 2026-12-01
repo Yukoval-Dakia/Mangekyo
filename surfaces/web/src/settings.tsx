@@ -5,6 +5,7 @@ import './settings.css';
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, type Settings } from "./api";
 import { Icon } from "./icons";
+import { useUpdates } from './shell/update-signal';
 import {
   draftFromSettings,
   keyConfigured,
@@ -42,6 +43,7 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
   onSave: (settings: Settings) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const updates = useUpdates();
   const [draft, setDraft] = useState<SettingsDraft>();
   const [original, setOriginal] = useState<SettingsDraft>();
   const [editing, setEditing] = useState<string>();
@@ -286,6 +288,9 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
       ) : draft && (
         <div className="settings-dialog-actions">
           {error && <p className="error-text settings-save-error" role="alert">{error}</p>}
+          {updates.data && <p className="settings-version-foot">v{updates.data.current.version}
+            {updates.data.available && <a href="/me?section=about"><span className="settings-update-pill">有新版本 v{updates.data.available.version}</span></a>}
+          </p>}
           <p role="status">{saving ? '正在保存设置…' : dirty ? '有未保存的更改' : '所有更改已保存'}</p>
           <button type="button" className="text-button" disabled={saving} onClick={() => leave(close)}>关闭</button>
           <button type="submit" form="settings-dialog-form" className="primary-button" disabled={!dirty || saving}>保存设置</button>

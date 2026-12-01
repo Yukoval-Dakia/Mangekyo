@@ -9,6 +9,8 @@ import { CompanionDrawer } from "./CompanionDrawer";
 import { HelpSheet } from "./HelpSheet";
 import { QuickCaptureModal, type QuickModalMode } from "./QuickCaptureModal";
 import { isSafeInternalHref } from '../shared/safe-navigation';
+import { busy, useUpdates } from './update-signal';
+import { UpdateReadyBar } from './UpdateReadyBar';
 
 export const destinations: { path: string; text: string; icon: IconName }[] = [
   { path: "/today", text: "今天", icon: "today" },
@@ -78,6 +80,13 @@ export function AppShell({
   running: boolean;
   children: ReactNode;
 }) {
+  const updates = useUpdates(30_000);
+  const inProgress = busy(updates.data?.state?.status);
+  useEffect(() => {
+    if (!inProgress) return;
+    const timer = window.setInterval(() => updates.refresh(), 1500);
+    return () => window.clearInterval(timer);
+  }, [inProgress, updates.refresh]);
   const [drawer, setDrawer] = useState<"none" | "ai" | "companion">("none");
   const [quickModal, setQuickModal] = useState<QuickModalMode | null>(null);
   const [help, setHelp] = useState(false);
@@ -192,6 +201,10 @@ export function AppShell({
 
   // 专注态（做卷 / 背诵 / 上课）全隐藏导航，仅保留顶部返回条。
   const focusingPaper = /^\/(?:papers\/[0-9A-HJKMNP-TV-Z]{26}(?:\?|\/|$)|memorize\/session(?:\?|$)|classroom\/(?:session(?:\?|\/|$)|[0-9A-HJKMNP-TV-Z]{26}(?:\?|\/|$)))/.test(route);
+  // 专注态（试卷、背诵、进行中的课堂）绝对静默：不显示更新提示，也从不强制刷新。
+  const updateQuiet = focusingPaper || /^\/classroom(?:\/|$)/.test(route);
+  const updateBadge = !updateQuiet && !!updates.data?.available;
+  const stale = !!updates.boot && !!updates.served && updates.boot !== updates.served;
   const showMemoryReturn = location.pathname !== "/me/memory" &&
     new URLSearchParams(location.search).get("from") === "/me/memory";
   const badgeText = inboxCount > 9 ? "9+" : String(inboxCount);
@@ -202,13 +215,14 @@ export function AppShell({
           key={destination.path}
           href={destination.path}
           aria-current={active === destination.path ? "page" : undefined}
-          aria-label={destination.path === "/inbox" && inboxCount ? `收件箱，${inboxCount} 条待你决定` : destination.text}
+          aria-label={destination.path === "/inbox" && inboxCount ? `收件箱，${inboxCount} 条待你决定` : destination.path === "/me" && updateBadge ? "我，有新版本可用" : destination.text}
         >
           <span className="rail-nav-pill">
             <Icon name={destination.icon} />
             {destination.path === "/inbox" && inboxCount > 0 && (
               <span className="nav-badge" aria-hidden="true">{badgeText}</span>
             )}
+            {destination.path === "/me" && updateBadge && <i className="update-dot" aria-hidden="true" />}
           </span>
           <span>{destination.text}</span>
         </a>
@@ -305,13 +319,15 @@ export function AppShell({
               <Icon name="chat" />
               <span className="drawer-switch-label">学习同伴</span>
             </button>
-            <button className="icon-button top-settings-button" type="button" onClick={onOpenSettings} aria-label="学习设置">
+            <button className="icon-button top-settings-button" type="button" onClick={onOpenSettings} aria-label={updateBadge ? "学习设置，有新版本可用" : "学习设置"}>
               <Icon name="settings" />
+              {updateBadge && <i className="update-dot" aria-hidden="true" />}
             </button>
           </div>
         </header>
         <main id="main-content" className="page-body">
           <OfflineStatus />
+          {!updateQuiet && <UpdateReadyBar stale={stale} data={updates.data} />}
           {showMemoryReturn && (
             <nav aria-label="返回记忆网络">
               <a className="text-button" href="/me/memory">‹ 返回记忆网络</a>

@@ -43,6 +43,7 @@ import { openRetentionComparison, retentionComparisonWork } from './retention-co
 import { isRetentionSlot, openRetention } from './retention.ts';
 import { openPracticeAdmission } from './sealed-practice.ts';
 import { openStudio } from './sessions.ts';
+import { systemReleaseRoutePack } from './system-release.ts';
 import { openShadowAudio } from './presentation-store.ts';
 import { loadSettings } from './settings.ts';
 import { listenForSessionEvents, prepareSessionEvents } from './stream.ts';
@@ -153,6 +154,7 @@ async function openWeb() {
       w5RoutePack(db, { pythonHost, hooks: activityHooks }),
       shadowLoop.routes,
       openMemorize(db, activityHooks).routes,
+      systemReleaseRoutePack(db),
     ],
     onboarding: openOnboarding(db, { plan, content, companion }, { hooks: activityHooks }), maintenance, pythonHost,
   };

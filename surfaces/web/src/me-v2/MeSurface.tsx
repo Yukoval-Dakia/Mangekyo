@@ -5,6 +5,7 @@ import { CampaignModeCard } from './CampaignModeCard';
 import { GoalsPanel } from './GoalsPanel';
 import { DataSovereigntyPanel } from './DataSovereigntyPanel';
 import { ModelBudgetPanel } from './ModelBudgetPanel';
+import { AboutUpdatesPanel } from './AboutUpdatesPanel';
 import {
   ME_SECTIONS,
   sectionFromSearch,
@@ -13,7 +14,7 @@ import {
 } from './types';
 
 const sectionIcons: Record<MeSection, IconName> = {
-  memory: 'book', goals: 'today', privacy: 'lock', models: 'activity',
+  memory: 'book', goals: 'today', privacy: 'lock', models: 'activity', about: 'settings',
 };
 
 function sectionHref(section: MeSection) {
@@ -94,7 +95,7 @@ export function MeSurface(props: MeSurfaceProps) {
               onNavigate={props.onNavigate}
             />
           )}
-
+          {section === 'about' && <AboutUpdatesPanel />}
         </div>
       </div>
     </div>
