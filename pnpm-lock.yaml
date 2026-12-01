@@ -140,9 +140,6 @@ importers:
       '@mangekyo/kernel':
         specifier: workspace:*
         version: link:../../kernel
-      '@mangekyo/module-activity':
-        specifier: workspace:*
-        version: link:../activity
       '@mangekyo/module-content':
         specifier: workspace:*
         version: link:../content
