@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { factId, type FactId, type Revision } from '@mangekyo/kernel';
-import { foldArchetypeClusters } from './archetype-folding.ts'; import { buildDualBacktrace, type DualBacktraceAttemptInput } from './dual-backtrace.ts';
+import { foldArchetypeClusters } from '@mangekyo/module-content/facts/archetype-folding'; import { buildDualBacktrace, type DualBacktraceAttemptInput } from './dual-backtrace.ts';
 describe('Wave Feature-3 W3-B: archetype clustering & dual backtrace', () => {
   const id = (tail: string): FactId => factId(`01KFS4W3B000000000000000${tail}`);
   it('folds instance_of, transitive variant_of family, unique shared_concept and enforces revocation/purpose gates', () => {

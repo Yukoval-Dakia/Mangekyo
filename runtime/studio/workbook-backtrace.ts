@@ -1,6 +1,6 @@
 import { isFactNotFound, isFactReadDenied, type ReadContext, type ReadTransaction } from '../../kernel/src/index.ts';
 import { studioWorkbookBacktrace, type StudioBacktraceDeps, type StudioBacktraceInput } from '../../modules/activity/studio-backtrace-host.ts';
-import { backtrace } from '../../modules/learner/retention-backtrace.ts';
+import { backtrace } from '../../modules/plan/retention-backtrace.ts';
 import { scopedKnowledgeEdges } from './knowledge-graph.ts';
 import { retentionHistoryValid } from './retention.ts';
 import { readPosttestIssuance } from './retention-posttest.ts';

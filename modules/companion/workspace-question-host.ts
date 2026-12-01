@@ -2,10 +2,10 @@ import {
   commandId, createAuthorizedFactReader, factId, isFactNotFound, isFactReadDenied, isFactUnavailable, stableId,
   type FactId, type FactSnapshot, type LearnerId, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
-import { AssetBasisError, assetType } from './asset.ts';
-import { parseSaveQuestion, QuestionAuthoringError } from './question-authoring.ts';
-import { questionMetaDraftId, questionStateId } from './question-state.ts';
-import { buildWorkspaceQuestionCommands } from './workspace-slice.ts';
+import { AssetBasisError, assetType } from '@mangekyo/module-content/facts/asset-contract';
+import { parseSaveQuestion, QuestionAuthoringError } from '@mangekyo/module-content/facts/question-authoring';
+import { questionMetaDraftId, questionStateId } from '@mangekyo/module-content/facts/question-state';
+import { buildWorkspaceQuestionCommands } from '@mangekyo/module-content/facts/workspace-slice';
 
 export type DraftWitness = { id: FactId; rev: number; epoch: Tick };
 type QuestionReceipt = {

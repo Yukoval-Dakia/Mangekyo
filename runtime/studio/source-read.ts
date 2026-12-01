@@ -14,7 +14,7 @@ import {
   KnowledgeEdgeBasisError, knowledgeEdgeEvidenceType, knowledgeEdgeType, knowledgeUseKey,
   matchingKnowledgeEdgeEvidence, parseEdgeEvidence, parseKnowledgeEdge, type KnowledgeEdge,
 } from '../../modules/content/knowledge-edge.ts';
-import { traverseKnowledgeGraph } from '../../modules/content/knowledge-traversal.ts';
+import { traverseKnowledgeGraph } from '../../modules/plan/knowledge-traversal.ts';
 import { openTextbookReference, textbookPageFrom, textbookPageType } from '../../modules/content/textbook-page.ts';
 import { createKnowledgeGraphStudioEngine, type SourceAccess, type SourceReadMode, type SourceTrack } from '../../modules/plan/knowledge-graph-studio-host.ts';
 import { purpose, purposeReader, syntheticStudyRecords } from './identity.ts';

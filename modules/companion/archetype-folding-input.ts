@@ -1,7 +1,7 @@
 import type { FactId, FactSnapshot } from '@mangekyo/kernel';
-import { parseAsset } from './asset.ts';
-import { parseKnowledgeEdge } from './knowledge-edge.ts';
-import type { ArchetypeClusterArchetypeInput, ArchetypeClusterEdgeInput, ArchetypeClusterQuestionInput } from './archetype-folding.ts';
+import { parseAsset } from '@mangekyo/module-content/facts/asset-contract';
+import { parseKnowledgeEdge } from '@mangekyo/module-content/facts/knowledge-edge';
+import type { ArchetypeClusterArchetypeInput, ArchetypeClusterEdgeInput, ArchetypeClusterQuestionInput } from '@mangekyo/module-content/facts/archetype-folding';
 
 /** Fold inputs from an authorized fact snapshot map: same visibility boundary as the caller's question list. */
 export function foldingInputsFromSnapshots(snapshots: ReadonlyMap<string, FactSnapshot>): {

@@ -6,7 +6,7 @@ import { extractMaintenanceInputFromFlow, textbookMaintenanceTopics, type Textbo
 import { scanForegroundActive } from '../../modules/companion/living-mine-host.ts';
 import { extractAttemptItemDurations, MAINTENANCE_CALL_LABEL, runKnowledgeMaintenanceHost, shouldSkipNeedsReview, skipMaintenance } from '../../modules/companion/maintenance-studio-host.ts';
 import { buildAuthoredQuestionCommands } from '../../modules/content/question-authoring.ts';
-import { buildQuestionMetaGardeningProposal, selectQuestionsForMetaGardening, type QuestionGardeningCandidate } from '../../modules/content/question-meta-gardening.ts';
+import { buildQuestionMetaGardeningProposal, selectQuestionsForMetaGardening, type QuestionGardeningCandidate } from '../../modules/plan/question-meta-gardening.ts';
 import { checkQuestionTeachingSources, parseAsset, questionPrompt, questionSolutionFields } from '../../modules/content/asset.ts';
 import { parseKnowledgeEdge, verifyKnowledgeEdge } from '../../modules/content/knowledge-edge.ts';
 import { parseQuestionMetaDraft, questionMetaDraftId, questionVerificationKey, questionVerificationType, readQuestionState } from '../../modules/content/question-state.ts';

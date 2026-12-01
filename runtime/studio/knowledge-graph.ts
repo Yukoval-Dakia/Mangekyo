@@ -1,7 +1,7 @@
 import type { FactSnapshot, ReadTransaction } from '../../kernel/src/index.ts';
 import type { SourceRefV1 } from '../../modules/activity/source-values.ts';
 import type { KnowledgeEdgeKind } from '../../modules/content/knowledge-edge.ts';
-import type { Traversed } from '../../modules/content/knowledge-traversal.ts';
+import type { Traversed } from '../../modules/plan/knowledge-traversal.ts';
 import { graphStudioEngine, type resolveSource, type SourceAccess } from './source-read.ts';
 export {
   createKnowledgeGraphAccess, scopedKnowledgeEdges, readKnowledgeSources, openKnowledgeEdgeEvidence, openKnowledgeEdge,

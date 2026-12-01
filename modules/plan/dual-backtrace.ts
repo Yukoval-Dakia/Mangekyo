@@ -1,5 +1,5 @@
 import type { DualBacktraceEntryWire, DualBacktraceResultWire, FactId, Revision } from '@mangekyo/kernel';
-import { addSetValue, compareText, purposeAllowed } from './content-guard.ts';
+import { addSetValue, compareText, purposeAllowed } from '@mangekyo/module-content/facts/content-guard';
 
 export type DualBacktraceHelpExposure =
   | 'none' | 'unexposed' | 'hint' | 'solution_seen' | 'worked_example' | 'assisted' | 'unknown';
@@ -212,7 +212,11 @@ export function buildDualBacktrace(input: BuildDualBacktraceInput): DualBacktrac
     const queue: FactId[] = [targetQId];
     for (let head = 0; head < queue.length; head++) {
       for (const next of variantAdjacency.get(queue[head]!) ?? []) {
-        if (!visited.has(next)) { visited.add(next); targetVariantFamily.add(next); queue.push(next); }
+        if (!visited.has(next)) {
+          visited.add(next);
+          targetVariantFamily.add(next);
+          queue.push(next);
+        }
       }
     }
   }

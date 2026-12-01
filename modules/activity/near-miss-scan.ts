@@ -1,5 +1,5 @@
 import type { FactId, FactSnapshot, ReadContext, Revision } from '@mangekyo/kernel';
-import { findPoolVariant, nearMissPoolEmpty, nearMissPoolHit, poolCandidatePrompt, type VariantPoolCandidate } from '@mangekyo/module-content/facts/near-miss-pool';
+import { findPoolVariant, nearMissPoolEmpty, nearMissPoolHit, poolCandidatePrompt, type VariantPoolCandidate } from '@mangekyo/module-plan/facts/near-miss-pool';
 import type { FlowGraphSnapshot } from '@mangekyo/module-learner/facts/record-flow';
 import { latestItemErrorStage, readPaperItem, verifyFrozenPaperAccess, type PaperReadChecks } from './backtrace-evidence.ts';
 import type { workbookPaper } from './workbook-values.ts';

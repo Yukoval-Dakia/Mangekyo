@@ -37,10 +37,14 @@
     "./facts/exam-minefield-view": "./exam-minefield-view.ts",
     "./facts/textbook-minefield": "./textbook-minefield.ts",
     "./micro-drill-host": "./micro-drill-host.ts",
-    "./facts/vocab-deck-practice": "./vocab-deck-practice.ts"
+    "./facts/vocab-deck-practice": "./vocab-deck-practice.ts",
+    "./facts/dual-backtrace": "./dual-backtrace.ts",
+    "./facts/near-miss-pool": "./near-miss-pool.ts",
+    "./facts/metacognitive-patterns": "./metacognitive-patterns.ts"
   },
   "dependencies": {
     "@mangekyo/kernel": "workspace:*",
-    "@mangekyo/module-learner": "workspace:*"
+    "@mangekyo/module-learner": "workspace:*",
+    "@mangekyo/module-content": "workspace:*"
   }
 }

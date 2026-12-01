@@ -8,7 +8,7 @@ import {
   projectMetacognitivePatterns,
   type MasteryIllusionAlert,
   type MetacognitiveObservation,
-} from '@mangekyo/module-learner/facts/metacognitive-patterns';
+} from '@mangekyo/module-plan/facts/metacognitive-patterns';
 import {
   crisisScopeFromSnap,
   projectRecordFlow,

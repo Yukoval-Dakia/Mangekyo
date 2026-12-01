@@ -1,8 +1,8 @@
 import type { FactId, FactSnapshot, Revision } from '@mangekyo/kernel';
-import { assetType, parseAsset, questionPrompt } from './asset.ts';
-import { knowledgeEdgeType, parseKnowledgeEdge } from './knowledge-edge.ts';
-import { findUnexposedVariantInPool, type VariantPoolCandidate, type VariantPoolEdge } from './variant-pool.ts';
-export type { VariantPoolCandidate } from './variant-pool.ts';
+import { assetType, parseAsset, questionPrompt } from '@mangekyo/module-content/facts/asset-contract';
+import { knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/facts/knowledge-edge';
+import { findUnexposedVariantInPool, type VariantPoolCandidate, type VariantPoolEdge } from '@mangekyo/module-content/facts/variant-pool';
+export type { VariantPoolCandidate } from '@mangekyo/module-content/facts/variant-pool';
 
 /** Collect authorized variant-pool edges from a snapshot map. */
 export function snapVariantEdges(snapshots: ReadonlyMap<string, FactSnapshot>): readonly VariantPoolEdge[] {

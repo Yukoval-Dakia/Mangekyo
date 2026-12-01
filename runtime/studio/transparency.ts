@@ -17,7 +17,7 @@ import { researchPurpose } from '../../modules/companion/research.ts';
 import { composeKnowledgeGraphResponse, openPendingTextbookProposal, readAuthorizedKnowledgeGraph } from '../../modules/content/knowledge-graph-overview.ts';
 import { extractProbabilisticForecastInputs } from '../../modules/learner/diagnosis-slice.ts';
 import { extractConceptForecastSignals, projectBatchConceptMastery, projectCalibrationSummary, type CalibrationInputRecord } from '../../modules/learner/knowledge-mastery.ts';
-import { projectMetacognitivePatterns } from '../../modules/learner/metacognitive-patterns.ts';
+import { projectMetacognitivePatterns } from '../../modules/plan/metacognitive-patterns.ts';
 import { openObjectiveCitations } from './belief-evidence.ts';
 import { openHypothesisObject } from './hypothesis-object.ts';
 import { purpose as teachingPurpose, slotType, stableId, studioLearner } from './identity.ts';

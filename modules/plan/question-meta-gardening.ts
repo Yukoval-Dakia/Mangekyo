@@ -1,9 +1,9 @@
 import type { FactId, JsonObject, QuestionMetaStickyFieldKeyWire, Revision } from '@mangekyo/kernel';
-import { assetType, type AssetBasis } from './asset.ts';
-import { compareText, purposeAllowed } from './content-guard.ts';
-import { jsonDeepEqual } from './parse.ts';
-import { parseQuestionMetaProposal } from './question-writes.ts';
-import { questionSolutionKey, questionTagKey, validateQuestionMetaReferences, type QuestionMetaDraft } from './question-state.ts';
+import { assetType, type AssetBasis } from '@mangekyo/module-content/facts/asset-contract';
+import { compareText, purposeAllowed } from '@mangekyo/module-content/facts/content-guard';
+import { jsonDeepEqual } from '@mangekyo/module-content/facts/parse';
+import { parseQuestionMetaProposal } from '@mangekyo/module-content/facts/question-writes';
+import { questionSolutionKey, questionTagKey, validateQuestionMetaReferences, type QuestionMetaDraft } from '@mangekyo/module-content/facts/question-state';
 
 export type QuestionMetaGap =
   | 'missing_target_skill'

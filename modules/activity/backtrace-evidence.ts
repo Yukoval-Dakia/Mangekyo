@@ -3,7 +3,7 @@ import {
   type FactId, type FactSnapshot, type ReadContext, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import { RequestError } from '@mangekyo/module-capture/facts/request';
-import { buildDualBacktrace, type DualBacktraceAttemptInput, type DualBacktraceEdgeInput, type DualBacktraceHelpExposure, type DualBacktraceResult } from '@mangekyo/module-content/facts/dual-backtrace';
+import { buildDualBacktrace, type DualBacktraceAttemptInput, type DualBacktraceEdgeInput, type DualBacktraceHelpExposure, type DualBacktraceResult } from '@mangekyo/module-plan/facts/dual-backtrace';
 import { parseKnowledgeEdge } from '@mangekyo/module-content/facts/knowledge-edge';
 import type { FlowGraphSnapshot } from '@mangekyo/module-learner/facts/record-flow';
 import {

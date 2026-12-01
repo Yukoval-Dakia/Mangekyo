@@ -21,7 +21,7 @@ import { readVocabPracticeWords } from '../../modules/learner/memorize-read.ts';
 import { projectVocabDeckPractice } from '../../modules/plan/vocab-deck-practice.ts';
 import { collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '../../modules/learner/record-flow.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
-import { conceptVisualEnhancementFor } from '@mangekyo/module-content/facts/concept-visual';
+import { conceptVisualEnhancementFor } from '../../modules/companion/concept-visual.ts';
 import { endpointCommand, endpointRequestId, isRequestError, openStudioEndpointHost, requestError } from './endpoint-kit.ts';
 import { parseRequest, purpose, stableId, studioLearner, studioModule } from './identity.ts';
 import { loadRecordFlowSnapshot } from './record-flow.ts';
