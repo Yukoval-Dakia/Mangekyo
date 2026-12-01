@@ -16,19 +16,18 @@ export type StudyEntry = {
 
 export type SubmittedFeedback = { readonly state: 'correct' | 'incorrect' | 'partial' | 'pending' | 'unknown' | 'unsubmitted'; readonly text: string | null };
 export type AnswerReader = (attemptId: string, questionId: string) => Promise<SubmittedFeedback | undefined>;
-type QuestionText = Parameters<typeof readStudySource>[2];
 
 /**
  * 出处读取统一走教学用途。材料读不到、题目撤权或来源删除时该处直接省略，
  * 不返回标题、残句、作答，也不返回「曾有几处」——隐藏计数本身也可能泄露。
  */
-export async function readStudyOccurrence(tx: ReadTransaction, readers: StudyReaders, id: string, questionText: QuestionText, answer: AnswerReader): Promise<StudyOccurrence | undefined> {
+export async function readStudyOccurrence(tx: ReadTransaction, readers: StudyReaders, id: string, answer: AnswerReader): Promise<StudyOccurrence | undefined> {
   const fact = await readable(() => readers.question.fact(factId(id), { mode: 'following' }));
   if (!fact || fact.type !== studyMarkType) return;
   const mark = studyMark(fact.value);
   // 撤回是 correct 而非墓碑：读到 withdrawn 直接视为不存在，绝不渲染原句/标题/作答。
   if (mark.withdrawn === true) return;
-  const source = await readStudySource(readers, mark, questionText);
+  const source = await readStudySource(readers, mark);
   if (!source || !studySlice(source.text, mark)) return;
   const excerpt = studySentence(source.text, mark.start, mark.end);
   const occurrence: StudyOccurrence = { id: fact.ref.id, rev: fact.ref.rev, mark, title: source.title, text: source.text, sentence: excerpt.sentence, wordIndex: excerpt.wordIndex,
@@ -38,14 +37,15 @@ export async function readStudyOccurrence(tx: ReadTransaction, readers: StudyRea
     types: ['activity.workbookAttempt'], purpose: 'storage', jsonField: ['paperId', mark.paperId], order: 'created_desc', limit: 1,
   });
   const judged = attemptId ? await answer(attemptId, mark.questionId) : undefined;
-  return judged === undefined ? { ...occurrence, answer: { state: mark.attemptId ? 'unknown' : 'unsubmitted', text: null } } : { ...occurrence, answer: judged };
+  if (attemptId && !judged) return;
+  return { ...occurrence, answer: judged ?? { state: 'unsubmitted', text: null } };
 }
 
-export async function readStudyEntries(tx: ReadTransaction, readers: StudyReaders, questionText: QuestionText, answer: AnswerReader): Promise<StudyEntry[]> {
+export async function readStudyEntries(tx: ReadTransaction, readers: StudyReaders, answer: AnswerReader): Promise<StudyEntry[]> {
   const ids = await listFactIds(tx, { types: [studyMarkType], purpose: 'storage', order: 'changed_desc' });
   const entries = new Map<string, StudyOccurrence[]>();
   for (const id of ids) {
-    const occurrence = await readStudyOccurrence(tx, readers, id, questionText, answer);
+    const occurrence = await readStudyOccurrence(tx, readers, id, answer);
     if (!occurrence) continue;
     entries.set(occurrence.mark.key, [...(entries.get(occurrence.mark.key) ?? []), occurrence]);
   }

@@ -19,7 +19,6 @@ export function memorizeWriteError(error: unknown, fail: MemorizeFail): never {
   throw error;
 }
 
-type MemorizeQuestionText = Parameters<typeof readStudySource>[2];
 export function prepareMarkPlan(input: Record<string, unknown>, fail: MemorizeFail) {
   const key = requestId(input.requestId, fail);
   if ('withdrawn' in input) throw fail(400, '标词记录无效。');
@@ -29,14 +28,14 @@ export function prepareMarkPlan(input: Record<string, unknown>, fail: MemorizeFa
 export function prepareWithdrawPlan(input: Record<string, unknown>, fail: MemorizeFail) {
   return { ...prepareStudyWithdraw(memorizeUlid(input.id, fail, '标词记录无效。')), requestId: requestId(input.requestId, fail) };
 }
-export async function prepareCompletePlan(tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, questionText: MemorizeQuestionText, answer: AnswerReader, input: Record<string, unknown>, fail: MemorizeFail) {
+export async function prepareCompletePlan(tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, answer: AnswerReader, input: Record<string, unknown>, fail: MemorizeFail) {
   const key = requestId(input.requestId, fail);
   const { kind, day } = input;
   if ((kind !== 'personal' && kind !== 'catalog') || typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
       !Number.isFinite(Date.parse(day)) || new Date(day).toISOString().slice(0, 10) !== day) {
     throw fail(400, '回看记录无效。');
   }
-  let completion: Parameters<typeof prepareMemorizeCompletion>[5];
+  let completion: { readonly kind: 'catalog' | 'personal'; readonly id: string; readonly day: string; readonly entryId?: string };
   if (kind === 'catalog') {
     try {
       const entry = catalogRead({ catalogId: input.id, entryId: input.entryId, day });
@@ -45,7 +44,7 @@ export async function prepareCompletePlan(tx: ReadTransaction, readers: StudyRea
   } else {
     completion = { kind, id: memorizeUlid(input.id, fail, '标词记录无效。'), day };
   }
-  const plan = await prepareMemorizeCompletion(tx, readers, progressRead, questionText, answer, completion);
+  const plan = await prepareMemorizeCompletion(tx, readers, progressRead, answer, completion);
   if (plan === null) throw fail(404, '这条原句当前无法回看。');
   return plan && { ...plan, requestId: key };
 }
@@ -57,8 +56,8 @@ export async function memorizeMarkReceipt(receipt: { wrote: readonly { id: FactI
   if (!current) throw new Error('找不到标词回执。');
   return { id: current.ref.id, rev: current.ref.rev };
 }
-export async function memorizeCard(tx: ReadTransaction, readers: StudyReaders, questionText: MemorizeQuestionText, answer: AnswerReader, id: string, fail: MemorizeFail) {
-  const found = await readMemorizeOccurrence(tx, readers, questionText, answer, id);
+export async function memorizeCard(tx: ReadTransaction, readers: StudyReaders, answer: AnswerReader, id: string, fail: MemorizeFail) {
+  const found = await readMemorizeOccurrence(tx, readers, answer, id);
   if (!found) throw fail(404, '这处原句当前无法回看。');
   return found;
 }

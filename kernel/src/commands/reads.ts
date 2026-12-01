@@ -41,7 +41,7 @@ export class FactReadDeniedError extends Error {
 }
 
 type ParsedFactOptions =
-  | { readonly mode: 'following' }
+  | { readonly mode: 'following'; readonly requirePurpose?: string }
   | { readonly mode: 'pinned'; readonly rev: number };
 
 type FactRow = {
@@ -83,7 +83,7 @@ function parseFactOptions(options: FactReadOptions): ParsedFactOptions {
     throw new InvalidReadRequestError('Fact read options must be an object');
   }
   if (options.mode === 'following') {
-    return { mode: 'following' };
+    return { mode: 'following', ...(options.requirePurpose === undefined ? {} : { requirePurpose: options.requirePurpose }) };
   }
   if (options.mode === 'pinned') {
     return { mode: 'pinned', rev: requireRevision(options.rev) };
@@ -172,7 +172,7 @@ function projectFactRow(tx: ReadTransaction, purpose: string, factId: FactId,
 
   const currentPurpose = toPurposeList(fact.purpose, 'facts.purpose');
   const revisionPurpose = toPurposeList(fact.revision_purpose, 'fact_revs.purpose');
-  const required = options.mode === 'pinned' ? requirePurpose(options.requirePurpose ?? purpose) : purpose;
+  const required = options.requirePurpose === undefined ? purpose : requirePurpose(options.requirePurpose);
   if (![purpose, required].every(use => purposeAllows(currentPurpose, use) && purposeAllows(revisionPurpose, use))) {
     throw new FactReadDeniedError(
       'purpose',
@@ -235,7 +235,7 @@ export type FactAccessRef = {
   readonly accessEpoch?: Tick;
   readonly type?: string;
 } & (
-  | {readonly mode: 'following'; readonly rev?: number}
+  | {readonly mode: 'following'; readonly rev?: number; readonly requirePurpose?: string}
   | {readonly mode: 'pinned'; readonly rev: number; readonly requirePurpose?: string}
 );
 
@@ -249,7 +249,7 @@ async function guardFactAccess(tx: ReadTransaction, ref: FactAccessRef, actor: F
   if (ref.learner !== undefined && ref.learner !== tx.learner) {
     throw new FactReadDeniedError('recipient', 'Fact is unavailable to the recipient');
   }
-  const options = ref.mode === 'pinned' ? {...ref, rev: ref.rev as Revision} : {mode: ref.mode};
+  const options = ref.mode === 'pinned' ? {...ref, rev: ref.rev as Revision} : {mode: ref.mode, ...(ref.requirePurpose === undefined ? {} : {requirePurpose: ref.requirePurpose})};
   const snapshot = await load(tx, requirePurpose(actor.purpose), ref.id, options);
   if (actor.maySend(snapshot) !== true) {
     throw new FactReadDeniedError('recipient', 'Fact is unavailable to the recipient');

@@ -41,6 +41,17 @@ export type FactIdsQuery = {
   readonly limit?: number;
 };
 
+/** 列出事实当前修订的 JSON；仅内核表读取，供需要按数组或嵌套字段溯源的调用方使用。 */
+export async function readCurrentFactValues(tx: ReadTransaction, ids: readonly FactId[]): Promise<readonly { readonly id: FactId; readonly value: unknown }[]> {
+  if (!ids.length) return [];
+  const { rows } = await tx.query<{ id: FactId; data: unknown }>(
+    `SELECT f.id, r.data FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+     WHERE f.learner_id=$1 AND f.id=ANY($2::text[])`,
+    [tx.learner, ids],
+  );
+  return rows.map(row => ({ id: row.id, value: row.data }));
+}
+
 /** Enumerate matching fact ids for a learner using kernel tables only. */
 export async function listFactIds(tx: ReadTransaction, q: FactIdsQuery): Promise<FactId[]> {
   const order = factOrderSql[q.order ?? 'id'];

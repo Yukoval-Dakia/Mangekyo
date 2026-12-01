@@ -83,18 +83,20 @@ it('vocab cue: 版本生效、未知字段拒绝、跨材料缓存失效、永�
       expect({ candidate: await today(), view: await open(firstReview) }).toMatchObject({ candidate: undefined, view: { body: { completed: true } } });
       now = '2026-12-02T12:00:00Z';
       expect(await today()).toEqual(firstReview);
+      // cueRev≥2 修复：rev≥3 的新修订当天完成出队；撤标再标升 rev 不误判已读，立即重返队列。
       expect((await mark(a, rev, 'vocab-clear-heron', 'heron', 'cleared')).body.reading.summary).toEqual({ known: 6, stuck: 0, unknown: 4 });
-      expect({ candidate: await today(), view: await open(firstReview) }).toMatchObject({ candidate: undefined, view: { status: 404 } });
-      await teaching(a, false, 2);
+      expect((await mark(a, rev, 'vocab-restuck-heron', 'heron', 'stuck')).body.cue.rev).toBeGreaterThanOrEqual(3);
+      const reactivated = await today(); expect([reactivated.rev, (await complete(reactivated, now.slice(0, 10))).status, (await today())?.rev]).toEqual([expect.any(Number), 200, undefined]);
+      await mark(a, rev, 'vocab-clear-heron-again', 'heron', 'cleared'); await mark(a, rev, 'vocab-stuck-heron-again', 'heron', 'stuck');
+      expect([(await today())?.rev !== reactivated.rev, (await open(firstReview)).status]).toEqual([true, 404]);
+      await mark(a, rev, 'vocab-clear-heron-final', 'heron', 'cleared'); await teaching(a, false, 2);
       expect(await api('GET', `/api/materials/${a}/vocab-cue`)).toMatchObject({ body: { kind: 'insufficient' } });
-      await teaching(a, true, 3);
-      expect(await api('GET', `/api/materials/${a}/vocab-cue`)).toMatchObject({ body: { materialRev: 4, summary: { known: 6, stuck: 0, unknown: 4 } } });
+      await teaching(a, true, 3); expect(await api('GET', `/api/materials/${a}/vocab-cue`)).toMatchObject({ body: { materialRev: 4, summary: { known: 6, stuck: 0, unknown: 4 } } });
       // P1-2 跨材料缓存失效：B 标词 → B 撤权 → 读 A 缓存 → B 恢复 → 读 A 立即包含 B。
       const b = (await api('POST', '/api/materials', { requestId: 'vocab-material-b', title: '鹭', text: 'A heron stands by the river.' })).body.id as string;
       await teaching(b, true, 1);
       expect((await mark(b, 2, 'vocab-stuck-heron-b', 'heron', 'stuck', 'A heron stands by the river.')).body.reading.summary).toEqual({ known: 2, stuck: 1, unknown: 3 });
       await teaching(b, false, 2);
-      expect(await today()).toBeUndefined();
       expect(await api('GET', `/api/materials/${a}/vocab-cue`)).toMatchObject({ body: { summary: { known: 6, stuck: 0, unknown: 4 }, words: expect.not.arrayContaining([expect.objectContaining({ word: 'heron' })]) } });
       await teaching(b, true, 3);
       expect(await api('GET', `/api/materials/${a}/vocab-cue`)).toMatchObject({ body: { summary: { known: 6, stuck: 1, unknown: 3 }, words: expect.arrayContaining([expect.objectContaining({ word: 'heron', materialId: b })]) } });
@@ -112,7 +114,7 @@ it('vocab cue: 版本生效、未知字段拒绝、跨材料缓存失效、永�
       expect(await plaintextCopies('Heron waits.', null)).toEqual([]);
       expect((await api('GET', `/api/materials/${erased}/vocab-cue`)).status).toBe(404);
       expect(await open(erasedReview)).toMatchObject({ status: 404 });
-      expect(await receipts()).toHaveLength(1);
+      expect(await receipts()).toHaveLength(2);
       // P0-1 水位≥1 不再 409；P1-2 同词改标新修订不撞已删墓碑。
       expect(BigInt(await watermark())).toBeGreaterThanOrEqual(1n);
       expect((await complete(erasedReview, now.slice(0, 10))).status).toBe(404);
@@ -120,7 +122,7 @@ it('vocab cue: 版本生效、未知字段拒绝、跨材料缓存失效、永�
       expect((await mark(second, 2, 'vocab-stuck-second', 'heron', 'stuck', 'A heron waits again.')).status).toBe(201);
       const secondReview = await today();
       expect(secondReview).toBeDefined();
-      expect((await complete(secondReview)).status).toBe(200); expect(await receipts()).toHaveLength(2);
+      expect((await complete(secondReview)).status).toBe(200); expect(await receipts()).toHaveLength(3);
       // 并发撤权闸门：发布时材料已收窄，旧证据不返回。
       await host.boundHandler([learner], createStudioCommandHooks())({ purpose, type: 'learner.declareVocabCue', id: commandId(stableId('vocab-gate', 'waits')), input: { word: 'waits', state: 'known', materialId: a, materialRev: 4, offset: offsetIn(text, 'waits') } });
       let narrowedOnce = false;

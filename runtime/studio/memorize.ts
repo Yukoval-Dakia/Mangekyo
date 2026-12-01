@@ -11,11 +11,10 @@ import { RequestError } from './sessions.ts';
 const fail = (status: number, message: string) => new RequestError(status, message);
 export function openMemorize(db: Db, hooks: CommandHooks = createStudioCommandHooks()) {
   const host = studioHost(db), learnerModule = async () => [await studioModule('learner')];
-  const questionText = (tx: ReadTransaction) => (paperId: string, paperRev: number, questionId: string, attemptId: string | undefined) => readFrozenQuestionText(tx, host.read(tx, 'storage'), paperId, paperRev, questionId, attemptId);
   const answerOf = (tx: ReadTransaction) => (attemptId: string, questionId: string) => readSubmittedFeedback(host.read(tx, 'storage'), attemptId, questionId);
-  const readers = (tx: ReadTransaction): StudyReaders => ({ material: host.read(tx, purpose), question: host.read(tx, 'storage') });
-  const run = async (tx: DbTransaction, plan: { type: string; id: string; input: unknown }, requestId: string, watermark?: string) => host.boundHandler(await learnerModule(), hooks, tx)({ purpose: plan.type === markStudyText || plan.type === withdrawStudyMark ? 'storage' : purpose, type: plan.type, id: commandId(stableId(plan.type, plan.id, requestId)), input: plan.input as Json, ...(watermark === undefined ? {} : { deletionWatermark: watermark }) })
-    .catch(error => memorizeWriteError(error, fail));
+  const questionSource = (tx: ReadTransaction) => readFrozenQuestionText.bind(undefined, tx, host.read(tx, 'storage'), host.read(tx, purpose));
+  const readers = (tx: ReadTransaction): StudyReaders => ({ material: host.read(tx, purpose), question: { fact: host.read(tx, 'storage').fact, questionSource: questionSource(tx) } });
+  const run = async (tx: DbTransaction, plan: { type: string; id: string; input: unknown }, requestId: string, watermark?: string) => host.boundHandler(await learnerModule(), hooks, tx, { bindCommandRead: (inner, _request, base) => ({ ...base, questionSource: questionSource(inner) }) })({ purpose: plan.type === markStudyText || plan.type === withdrawStudyMark ? 'storage' : purpose, type: plan.type, id: commandId(stableId(plan.type, plan.id, requestId)), input: plan.input as Json, ...(watermark === undefined ? {} : { deletionWatermark: watermark }) }).catch(error => memorizeWriteError(error, fail));
   const mark = (input: Record<string, unknown>, watermark?: string) => host.lockedTx(async tx => {
     const plan = prepareMarkPlan(input, fail);
     const receipt = await run(tx, plan, plan.requestId, watermark);
@@ -23,14 +22,14 @@ export function openMemorize(db: Db, hooks: CommandHooks = createStudioCommandHo
   });
   const unmark = (input: Record<string, unknown>, watermark?: string) => host.lockedTx(tx => { const plan = prepareWithdrawPlan(input, fail); return run(tx, plan, plan.requestId, watermark); });
   const complete = (input: Record<string, unknown>, watermark?: string) => host.lockedTx(async tx => {
-    const plan = await prepareCompletePlan(tx, readers(tx), host.read(tx, purpose), questionText(tx), answerOf(tx), input, fail);
+    const plan = await prepareCompletePlan(tx, readers(tx), host.read(tx, purpose), answerOf(tx), input, fail);
     if (plan) await run(tx, plan, plan.requestId, watermark);
     return { completed: true };
   });
-  const card = (id: string) => host.snapshot(tx => memorizeCard(tx, readers(tx), questionText(tx), answerOf(tx), id, fail));
+  const card = (id: string) => host.snapshot(tx => memorizeCard(tx, readers(tx), answerOf(tx), id, fail));
   const dayOf = (params: URLSearchParams) => memorizeDay(todaySettings, params, fail);
-  const overview = (params: URLSearchParams) => host.snapshot(tx => readMemorizeOverview(tx, readers(tx), host.read(tx, purpose), questionText(tx), answerOf(tx), dayOf(params), memorizeLimit(params.get('limit'), 8, fail)));
-  const queue = (params: URLSearchParams) => host.snapshot(tx => readMemorizeQueue(tx, readers(tx), host.read(tx, purpose), questionText(tx), answerOf(tx), dayOf(params), params.get('deck'), memorizeLimit(params.get('size'), 20, fail)));
+  const overview = (params: URLSearchParams) => host.snapshot(tx => readMemorizeOverview(tx, readers(tx), host.read(tx, purpose), answerOf(tx), dayOf(params), memorizeLimit(params.get('limit'), 8, fail)));
+  const queue = (params: URLSearchParams) => host.snapshot(tx => readMemorizeQueue(tx, readers(tx), host.read(tx, purpose), answerOf(tx), dayOf(params), params.get('deck'), memorizeLimit(params.get('size'), 20, fail)));
   return { mark, unmark, complete, overview, queue, card, routes(kit: StudioRouteKit) {
     kit.get('/api/memorize/overview', (_p, url) => overview(new URLSearchParams(url.search)));
     kit.get('/api/memorize/queue', (_p, url) => queue(new URLSearchParams(url.search)));

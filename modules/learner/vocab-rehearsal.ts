@@ -47,9 +47,8 @@ export async function vocabRehearsalForDay(read: ReadContext, ref: ReturnType<ty
 export async function nextVocabRehearsal(tx: ReadTransaction, read: ReadContext, day: string) {
   const ids = await listFactIds(tx, { types: [vocabCueType], purpose: vocabCuePurpose, jsonField: ['state', 'stuck'], order: 'changed_desc' });
   for (const id of ids) {
-    if (await vocabRehearsed(read, id, 1, day)) continue;
     const source = await readVocabRehearsal(read, id);
-    if (source) return source;
+    if (source && !await vocabRehearsed(read, id, source.cueRev, day)) return source;
   }
   return undefined;
 }

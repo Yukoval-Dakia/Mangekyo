@@ -99,30 +99,18 @@ export class StudyMarkUnavailable extends Error {
 
 /** 标记时绑定的那份来源正文：材料取钉住版本，题目取那次作答里冻结的题面。 */
 /** 材料走 teaching 读取器（改为仅保存立即不可读，D06）；题目/作答走 storage 读取器。 */
-export type StudyReaders = { readonly material: Pick<ReadContext, 'fact'>; readonly question: Pick<ReadContext, 'fact'> };
-export async function readStudySource(readers: StudyReaders, mark: StudyMark, questionText?: (paperId: string, paperRev: Revision, questionId: string, attemptId: string | undefined) => Promise<{ title: string; text: string } | undefined>): Promise<MarkedText | undefined> {
+/** 题面授权由宿主注入（教学用途复验材料、来源题与题库依据），learner 不反向依赖 activity。 */
+export type QuestionSource = (paperId: string, paperRev: Revision, questionId: string, attemptId: string | undefined) => Promise<{ title: string; text: string } | undefined>;
+export type StudyReaders = { readonly material: Pick<ReadContext, 'fact'>; readonly question: Pick<ReadContext, 'fact'> & { readonly questionSource?: QuestionSource } };
+export async function readStudySource(readers: StudyReaders, mark: StudyMark): Promise<MarkedText | undefined> {
   if (mark.kind === 'material') {
     // 材料必须同时对 teaching 开放：仅保存（save_only）时，即使调用方持 storage 读取器也不可读。
     const material = await readable(() => readers.material.fact(factId(mark.materialId), { mode: 'pinned', rev: mark.materialRev, requirePurpose: 'teaching' }));
     if (material?.type !== textMaterialType) return;
     return materialText(material.value);
   }
-  // 题目来源只读事实、不依赖其它模块：绑定 attempt 时取那次作答冻结的题面，否则取钉住版本的试卷。
-  const read = readers.question;
-  type Paper = { title?: unknown; questions?: readonly { id?: string; prompt?: string }[] };
-  const paperId = factId(mark.paperId);
-  const revision = await readable(() => read.fact(paperId, { mode: 'pinned', rev: mark.paperRev }));
-  if (revision?.type !== 'activity.workbookPaper') return;
-  let paper = revision.value as Paper;
-  if (mark.attemptId) {
-    const frozen = await readable(() => read.fact(factId(mark.attemptId!), { mode: 'following' }));
-    if (frozen?.type !== 'activity.workbookAttempt') return;
-    const attempt = frozen.value as { paperId?: string; paper?: Paper };
-    if (attempt.paperId !== mark.paperId || !attempt.paper) return;
-    paper = attempt.paper;
-  }
-  const question = paper?.questions?.find(item => item.id === mark.questionId);
-  return question?.prompt !== undefined && paper?.title !== undefined ? { title: String(paper.title), text: question.prompt } : questionText?.(mark.paperId, mark.paperRev, mark.questionId, mark.attemptId);
+  // 题目来源的正文与授权都由宿主注入的教学读取器决定；读不到就不返回任何题面或卷名。
+  return readers.question.questionSource?.(mark.paperId, mark.paperRev, mark.questionId, mark.attemptId);
 }
 
 export function studySlice(text: string, mark: Pick<StudyMark, 'language' | 'start' | 'end' | 'head'>) {

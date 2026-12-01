@@ -46,8 +46,8 @@ export type DeckCard =
       readonly definition?: string; readonly sentence: string; readonly wordIndex: number; readonly occurrences: StudyEntry['occurrences']; readonly entryId: string; readonly completed: boolean };
 
 /** 个人复习与词书叠加：真题出处挂在同一词下，词书提供释义与例句。 */
-export async function readDeckCards(tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, questionText: Parameters<typeof readStudyEntries>[2], answer: AnswerReader, day: string, limit = 8): Promise<readonly DeckCard[]> {
-  const entries = await readStudyEntries(tx, readers, questionText, answer);
+export async function readDeckCards(tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, answer: AnswerReader, day: string, limit = 8): Promise<readonly DeckCard[]> {
+  const entries = await readStudyEntries(tx, readers, answer);
   const english = memorizeCatalogs[0]!, personal: DeckCard[] = [];
   for (const entry of entries) {
     // 当日已回看过的项不再出现（同词多处合并为 1 项：任一处读过即完成这次回看，不代表掌握）；次日仍卡住可再安排。
@@ -65,21 +65,21 @@ export async function readDeckCards(tx: ReadTransaction, readers: StudyReaders, 
  * 宿主编排（PRD §5 允许的宿主读取聚合，不登记路由、不碰 SQL）。
  * 注入读取端口与判分端口，把概览、词书队列、单条卡片的形状一次组好。
  */
-export async function readMemorizeOverview(tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, questionText: Parameters<typeof readStudyEntries>[2], answer: AnswerReader, day: string, limit: number) {
-  const personal = await readDeckCards(tx, readers, progressRead, questionText, answer, day, limit);
+export async function readMemorizeOverview(tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, answer: AnswerReader, day: string, limit: number) {
+  const personal = await readDeckCards(tx, readers, progressRead, answer, day, limit);
   const progress = await Promise.all(memorizeCatalogs.map(catalog => catalogProgress(tx, progressRead, catalog, day)));
   return { day, personal, catalogs: memorizeCatalogs.map((catalog, index) => ({ id: catalog.id, title: catalog.title, language: catalog.language, builtin: true, progress: progress[index] })) };
 }
 
-export async function readMemorizeQueue(tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, questionText: Parameters<typeof readStudyEntries>[2], answer: AnswerReader, day: string, deckId: string | null, size: number) {
-  const deck = deckId && deckId !== 'personal' ? await readCatalogQueue(tx, readers, progressRead, questionText, answer, deckId, day, size) : undefined;
-  const overview = await readMemorizeOverview(tx, readers, progressRead, questionText, answer, day, deckId === 'personal' ? size : 8);
+export async function readMemorizeQueue(tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, answer: AnswerReader, day: string, deckId: string | null, size: number) {
+  const deck = deckId && deckId !== 'personal' ? await readCatalogQueue(tx, readers, progressRead, answer, deckId, day, size) : undefined;
+  const overview = await readMemorizeOverview(tx, readers, progressRead, answer, day, deckId === 'personal' ? size : 8);
   return { deck, ...overview };
 }
 
 /** 单条回看：读不到或撤权即 undefined，由宿主转成 404，不泄露标题与残句。 */
-export async function readMemorizeOccurrence(tx: ReadTransaction, readers: StudyReaders, questionText: Parameters<typeof readStudyEntries>[2], answer: AnswerReader, id: string) {
-  return readStudyOccurrence(tx, readers, id, questionText, answer);
+export async function readMemorizeOccurrence(tx: ReadTransaction, readers: StudyReaders, answer: AnswerReader, id: string) {
+  return readStudyOccurrence(tx, readers, id, answer);
 }
 
 /** 标词命令：解析并复用稳定身份，幂等。 */
@@ -93,7 +93,7 @@ export function prepareStudyWithdraw(id: string) {
 }
 
 /** 完成一次背诵：词书按内置条目，个人按词位与当日；幂等，不代表掌握。 */
-export async function prepareMemorizeCompletion(tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, questionText: Parameters<typeof readStudyEntries>[2], answer: AnswerReader,
+export async function prepareMemorizeCompletion(tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, answer: AnswerReader,
   input: { readonly kind: 'catalog' | 'personal'; readonly id: string; readonly day: string; readonly entryId?: string },
 ) {
   if (input.kind === 'catalog') {
@@ -101,17 +101,17 @@ export async function prepareMemorizeCompletion(tx: ReadTransaction, readers: St
     if (await catalogReadToday(progressRead, entry.catalogId, entry.entryId, entry.day)) return undefined;
     return { type: 'learner.readCatalogEntry', id: `${entry.catalogId}:${entry.entryId}:${entry.day}`, input: entry };
   }
-  const found = await readStudyOccurrence(tx, readers, input.id, questionText, answer);
+  const found = await readStudyOccurrence(tx, readers, input.id, answer);
   if (!found) return null;
   return { type: 'learner.completeStudyMark', id: `${found.id}:${found.rev}:${input.day}`,
     input: { cueId: found.id, cueRev: found.rev, materialId: found.mark.kind === 'material' ? found.mark.materialId : found.mark.paperId, day: input.day } };
 }
 
 /** 词书队列：按词书顺序取下一组未读词条；同词若已在真题标过，把出处一并带上。 */
-export async function readCatalogQueue(tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, questionText: Parameters<typeof readStudyEntries>[2], answer: AnswerReader, catalogId: string, day: string, size = 20) {
+export async function readCatalogQueue(tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, answer: AnswerReader, catalogId: string, day: string, size = 20) {
   const catalog = catalogById(catalogId);
   if (!catalog || (catalog.language !== 'en' && catalog.language !== 'zh')) return undefined;
-  const personal = await readStudyEntries(tx, readers, questionText, answer);
+  const personal = await readStudyEntries(tx, readers, answer);
   const queue: DeckCard[] = [];
   for (const entry of catalog.entries) {
     if (queue.length >= size) break;

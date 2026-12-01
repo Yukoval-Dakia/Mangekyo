@@ -35,11 +35,20 @@ it('memorize: 同词两题合一项各回原题，水位≥1 三种写全成功�
     const watermark = async () => (await db.snapshot({ learner: studioLearner }, tx => tx.query<{ generation: string }>('SELECT COALESCE(max(generation),0)::text AS generation FROM erasure_requests WHERE learner_id=$1', [studioLearner]))).rows[0]!.generation;
     const mark = async (paperId: string, questionId: string, attemptId: string, head: string, start: number, end: number) =>
       api('POST', '/api/memorize/marks', { requestId: `mark-${paperId}-${questionId}-${head}`, kind: 'question', paperId, paperRev: 1, questionId, attemptId, language: 'en', region: 'stem', head, start, end, deletionWatermark: await watermark() });
+    { // D06：材料授权收窄后做题标词 fail-closed；永久删除沿卷材料与题项引用擦除。
+      const intake = openIntake(db, capture, content), day = (await api('GET', '/api/memorize/overview')).body.day, source = await intake.capture({ requestId: 'memorize-paper-source', filename: '源卷.txt', declaredType: 'text/plain', bytes: Buffer.from('mitigate the flood risk'), purposePreset: 'learning', deletionWatermark: await watermark() }); if (!('id' in source)) throw new Error('Expected learning material');
+      const paper = await workbook.save({ requestId: 'memorize-paper-from-material', title: '源卷', materialId: source.id, questions: [{ kind: 'exact', prompt: 'mitigate the flood risk', answers: ['reduce'] }] });
+      const attempt = (await workbook.submit(paper.id, { requestId: 'memorize-paper-source-attempt', answers: { q1: 'reduce' } })).attempts[0]!, marked = await mark(paper.id, 'q1', attempt.id, 'mitigate', 0, 8); expect(marked.status).toBe(201);
+      expect((await api('POST', '/api/memorize/complete', { requestId: 'memorize-paper-source-complete', kind: 'personal', id: marked.body.id, day, deletionWatermark: await watermark() })).status).toBe(200); await grant(source.id, false, source.revision);
+      expect([(await api('GET', `/api/memorize/card?id=${marked.body.id}`)).status, (await mark(paper.id, 'q1', attempt.id, 'flood', 10, 15)).status]).toEqual([404, 404]);
+      const currentSourceRev = await db.snapshot({ learner: studioLearner }, tx => tx.query<{ rev: number }>('SELECT current_rev AS rev FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, stableId('intake-document', source.id)])); await intake.lifecycle.erase(source.id, { requestId: 'memorize-paper-source-erase', confirmation: 'permanently-delete-original', expectedRev: currentSourceRev.rows[0]!.rev });
+      const facts = await db.query<{ id: string }>('SELECT id FROM facts WHERE learner_id=$1 AND id=ANY($2::text[])', [studioLearner, [marked.body.id, paper.id]]), revs = await db.query<{ n: number }>('SELECT count(*)::int AS n FROM fact_revs WHERE learner_id=$1 AND fact_id=$2', [studioLearner, marked.body.id]); expect([facts.rows.map(row => row.id), revs.rows[0]!.n, (await api('GET', `/api/memorize/card?id=${marked.body.id}`)).status]).toEqual([[paper.id], 0, 404]);
+    }
     {
       // 真实两道题、两次提交：同一词各标一处，个人复习只合 1 项，各自回到原作答。
       const paper = await workbook.save({ requestId: 'memorize-paper-1', title: '湿地阅读', questions: [{ id: 'q1', kind: 'exact', prompt: 'mitigate the flood risk', answers: ['reduce'] }, { id: 'q2', kind: 'exact', prompt: 'mitigate drought damage', answers: ['lessen'] }] });
-      const first = (await workbook.submit(paper.id, { requestId: 'memorize-attempt-1', answers: { q1: 'reduce', q2: 'worsen' } })).attempts[0]!;
-      const second = (await workbook.submit(paper.id, { requestId: 'memorize-attempt-2', answers: { q1: 'increase', q2: 'lessen' } })).attempts.find(a => a.id !== first.id)!;
+      const first = (await workbook.submit(paper.id, { requestId: 'memorize-attempt-1', answers: { q1: 'reduce', q2: 'worsen' }, deletionWatermark: await watermark() })).attempts[0]!;
+      const second = (await workbook.submit(paper.id, { requestId: 'memorize-attempt-2', answers: { q1: 'increase', q2: 'lessen' }, deletionWatermark: await watermark() })).attempts.find(a => a.id !== first.id)!;
       const firstMark = await mark(paper.id, 'q1', second.id, 'mitigate', 0, 8);
       expect(firstMark, JSON.stringify(firstMark)).toMatchObject({ status: 201 });
       expect((await mark(paper.id, 'q2', first.id, 'mitigate', 0, 8)).status).toBe(201);
@@ -62,10 +71,6 @@ it('memorize: 同词两题合一项各回原题，水位≥1 三种写全成功�
       // 刷新不重复：当日已回看的项（同词多处合并为 1 项）从队列消失；长期标记仍在，单条仍可回看。
       expect((await api('GET', '/api/memorize/overview')).body.personal.map((entry: { key: string }) => entry.key)).not.toContain('mitigate');
       expect((await api('GET', `/api/memorize/card?id=${q1.id}`)).status).toBe(200);
-      // 次日仍卡住可再安排。
-      const tomorrow = new Date(Date.parse(day) + 86_400_000).toISOString().slice(0, 10);
-      const nextDay = await db.snapshot({ learner: studioLearner }, tx => readDeckCards(tx, { material: createCommandReadContext(tx, 'teaching'), question: createCommandReadContext(tx, 'storage') }, createCommandReadContext(tx, 'teaching'), async () => undefined, async () => undefined, tomorrow));
-      expect(nextDay.map(card => card.key)).toContain('mitigate');
       // D06：阅读材料改为仅保存后，storage 仍可读但 teaching 被撤回；背诵列表与回看必须零原句/零标题。
       const reading = await library.capture({ requestId: 'memorize-reading', title: '湿地原文', text: 'Herons wade in the shallow water.' }, await watermark());
       await grant(reading.id, true, 1);

@@ -58,6 +58,7 @@ export {
   listEffectReceipts,
   listFactIds,
   listFactRevisions,
+  readCurrentFactValues,
   listFactsStatus,
   listRevisionProvenance,
   markSlotFailed,

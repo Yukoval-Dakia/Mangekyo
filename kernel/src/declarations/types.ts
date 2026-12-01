@@ -51,7 +51,7 @@ export type RangeSnapshot<Value = Json> = {
 
 export type FactReadOptions =
   | { readonly mode: 'pinned'; readonly rev: Revision; readonly requirePurpose?: string }
-  | { readonly mode: 'following' };
+  | { readonly mode: 'following'; readonly requirePurpose?: string };
 
 export type ReadContext = {
   fact<Value = Json>(
