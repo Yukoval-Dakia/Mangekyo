@@ -1,4 +1,3 @@
-import { createServer } from 'node:http';
 import { expect, it } from 'vitest';
 import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
 import { createCommandReadContext } from '../../../kernel/src/commands/reads.ts';
@@ -9,6 +8,7 @@ import { notionSelectionWitness, readNotionSelection } from '../../../modules/ca
 import { prepareNotionIngest } from '../../../modules/capture/notion-source.ts';
 import { captureSourceCommand } from '../../../modules/capture/source.ts';
 import { createLearningTurn } from '../../../executors/teaching/learning-turn.ts';
+import { mockNotion } from '../../../executors/document-extraction/notion.test-fixture.ts';
 import type { LearningTools } from '../../../executors/teaching/learning-tools.ts';
 import { studyToolResults } from '../../../executors/teaching/study-tool-results.ts';
 import { createStudioCommandHooks } from '../command-hooks.ts';
@@ -17,32 +17,18 @@ import { openLearningTools } from '../learning-tools.ts';
 import { confirmNotionRead, notionSendBasis, openStudioNotion } from '../notion.ts';
 import { loadStudioTestModule } from './modules.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
-import { closeServer, listenLoopback } from './fixtures/studio-http.ts';
 
 const page = '00000000-0000-0000-0000-000000000001';
 const block = '00000000-0000-0000-0000-00000000000b';
-const list = (results: unknown[]) => ({object: 'list', results, has_more: false, next_cursor: null});
-const paragraph = (id: string, text: string) => ({object: 'block', id, type: 'paragraph', has_children: false,
-  paragraph: {rich_text: [{plain_text: text}]}});
-const meta = (edited: string) => ({object: 'page', id: page, last_edited_time: edited, properties: {}});
-
-async function notionFixture(state: {edited: string; text: string; status?: number | undefined}) {
-  const server = createServer((req, res) => {
-    const status = state.status ?? 200;
-    const reply = req.url === `/v1/pages/${page}` ? meta(state.edited)
-      : req.url?.startsWith(`/v1/blocks/${page}/children`) ? list([paragraph(block, state.text)]) : {};
-    res.writeHead(status, {'Content-Type': 'application/json'}).end(JSON.stringify(reply));
-  });
-  return { server, origin: `http://127.0.0.1:${await listenLoopback(server)}` };
-}
-
 it.skipIf(!testDatabaseUrl)('wires notion_read through the authorized host port end to end', () =>
   withLearnerDatabase(studioLearner, async db => {
-    const state = {edited: '2026-11-21T08:00:00.000Z', text: 'old text', status: undefined as number | undefined};
-    const {server, origin} = await notionFixture(state);
-    const config = openStudioTestConfig('mangekyo-notion-read-', { MANGEKYO_NOTION_TEST_ORIGIN: origin });
+    const edited = '2026-11-21T08:00:00.000Z', secret = 'private Notion text ' + 'x'.repeat(3000);
+    const fixture = await mockNotion(() => ({ url: `https://www.notion.so/${page}`, title: '微积分',
+      page_last_edited_at: edited, text: '<page><content>markdown without block identity</content></page>' }));
+    const config = openStudioTestConfig('mangekyo-notion-read-');
     const baseUrl = 'https://model.example/v1';
     try {
+      expect(await (await fixture.begin()).finish()).toEqual({ ok: true });
       config.writeSettings({version: 2, activeProviderId: 'alpha', allowSearch: false,
         mcpServers: [], providers: [{id: 'alpha', label: 'alpha', baseUrl, protocol: 'openai', model: 'm-a',
           reasoningEffort: 'high', apiKey: 'test', credentialRevision: 'cred-1'}]});
@@ -58,9 +44,9 @@ it.skipIf(!testDatabaseUrl)('wires notion_read through the authorized host port 
       const sel = (await db.snapshot({learner: studioLearner}, tx =>
         readNotionSelection(createCommandReadContext(tx, 'storage'), studioLearner, 'course')))!;
       const ingest = await prepareNotionIngest(sel, {
-        root: sel.root, dispatch: notionSelectionWitness(sel), pageId: page, title: '微积分', lastEditedTime: state.edited,
-        blocks: [{id: block, parentId: null, text: 'old text', body: {type: 'paragraph', data: {}}}],
-      }, state.edited);
+        root: sel.root, dispatch: notionSelectionWitness(sel), pageId: page, title: '微积分', lastEditedTime: edited,
+        blocks: [{id: block, parentId: null, text: secret, body: {type: 'paragraph', data: {}}}],
+      }, edited);
       await createCommandHandler(db, {modules: [capture], hooks: createStudioCommandHooks()})({
         learner: studioLearner, actor: 'companion', purpose: 'storage', id: commandId(stableId('ingest', 'nr')),
         type: captureSourceCommand, input: {...ingest, purpose: ['storage', 'learning', 'teaching']} as unknown as Json,
@@ -88,27 +74,22 @@ it.skipIf(!testDatabaseUrl)('wires notion_read through the authorized host port 
       expect(learning.discoverable.map(t => t.function.name)).toContain('notion_read');
       const read = await learning.execute('notion_read', {source_id: ingest.id}, 1, Promise.resolve());
       const body = JSON.parse(read!.content);
-      expect(body).toMatchObject({ok: true, data: {sourceId: ingest.id, status: 'refreshed',
-        title: '微积分', blocks: [{id: block, text: 'old text'}]}});
-      state.text = 'new text ' + 'x'.repeat(3000); state.edited = '2026-11-21T09:00:00.000Z';
+      expect(body).toMatchObject({ok: true, archived: true});
+      const handle = body.handle as string;
       const fresh = await learning.execute('notion_read', {source_id: ingest.id, refresh: true}, 2, Promise.resolve());
-      const freshBody = JSON.parse(fresh!.content);
-      const handle = (freshBody.handle ?? freshBody.data?.handle) as string | undefined;
-      expect(handle ?? freshBody).toMatch(/^@res_/);
-      const again = await learning.execute('notion_read', {source_id: ingest.id, refresh: true}, 3, Promise.resolve());
-      const againBody = JSON.parse(again!.content);
-      expect(againBody).toMatchObject({ok: true, archived: true});
-      const expanded = await learning.execute('open_tool_result', {handle: againBody.handle}, 4, Promise.resolve());
-      expect(JSON.parse(expanded!.content).text).toContain('"rev":2');
-      expect(JSON.parse(expanded!.content).text).toContain('"status":"unchanged"');
-      await notion.mutate('revoke', {requestId: 'nr-revoke', deletionWatermark: '0', selectionId: 'course',
-        expectedEpoch: '1', recipient: {id: modelId, purpose: 'teaching'}});
+      expect(JSON.parse(fresh!.content)).toMatchObject({ok: false, code: 'basis_stale'});
+      const expanded = await learning.execute('open_tool_result', {handle}, 3, Promise.resolve());
+      expect(JSON.parse(expanded!.content).text).toContain('private Notion text');
+      const disconnected = await notion.disconnectOAuth();
+      expect(BigInt(disconnected.watermark)).toBeGreaterThan(0n);
+      expect((await notion.settings()).selections).toMatchObject([{ active: false, sources: [] }]);
       const denied = await learning.execute('notion_read', {source_id: ingest.id}, 5, Promise.resolve());
       expect(JSON.parse(denied!.content)).toMatchObject({ok: false, code: 'access_revoked', field: 'source_id'});
-      const opened = await learning.execute('open_tool_result', {handle: handle!}, 6, Promise.resolve());
+      const opened = await learning.execute('open_tool_result', {handle}, 6, Promise.resolve());
       expect(JSON.parse(opened!.content)).toMatchObject({ok: false, code: 'access_revoked'});
+      expect(opened!.content).not.toContain('private Notion text');
     } finally {
       config.close();
-      await closeServer(server);
+      await fixture.close();
     }
   }));

@@ -5,7 +5,7 @@ import {
 } from '@mangekyo/kernel';
 import { notionConfirmPageAccess, notionReadPage, NotionSourceChanged, NotionSourceUnavailable } from './notion-api.ts';
 import { notionBlockSlot } from './notion-block-work.ts';
-import { notionSelectionType, notionSelectionWitness } from './notion-selection.ts';
+import { notionSelectionType, notionSelectionWitness, revokeNotionSelectionCommand } from './notion-selection.ts';
 import {
   buildNotionInvalidationTarget, filterInvalidatedNotionTargets, notionBlockRetirementMatchesSlot,
   notionPageObservationType, notionRecordPurpose, notionRefreshHasChanges, notionRevisionDiff,
@@ -134,6 +134,26 @@ export type NotionSettingsDeps = {
   readonly deletionWatermark: (tx: ReadTransaction) => Promise<string>;
 };
 
+export async function withdrawNotionConnection(tx: DbTransaction, watermark: string,
+  revoke: (command: { type: string; id: ReturnType<typeof commandId>; input: { selectionId: string; expectedEpoch: string } }) => Promise<unknown>,
+  force: boolean,
+) {
+  const { rows } = await tx.query<{ id: string; epoch: number }>(`SELECT r.data->>'id' AS id, r.rev AS epoch
+    FROM facts f JOIN fact_revs r ON (f.learner_id,f.id,f.current_rev)=(r.learner_id,r.fact_id,r.rev)
+    WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL AND r.data->'active'='true'::jsonb
+    ORDER BY f.id`, [tx.learner, notionSelectionType]);
+  for (const { id, epoch } of rows) await revoke({
+    type: revokeNotionSelectionCommand,
+    id: commandId(stableId('notion-connection-withdrawal', id, String(epoch))),
+    input: { selectionId: id, expectedEpoch: String(epoch) },
+  });
+  if (!rows.length && !force) return watermark;
+  return tx.withLearnerWrite(async tick => {
+    await tx.insert('tombstones', { learner_id: tx.learner, id: stableId('notion-connection', tick), kind: 'fact', generation: tick });
+    return tick;
+  });
+}
+
 export function openNotionSettings(deps: NotionSettingsDeps) {
   return deps.snapshot(async tx => {
     const { rows } = await tx.query<{ id: string }>(`SELECT r.data->>'id' AS id FROM facts f JOIN fact_revs r
@@ -145,7 +165,7 @@ export function openNotionSettings(deps: NotionSettingsDeps) {
       if (!current) continue;
       const { root, preset, recipients, selectionEpoch: epoch, active } = current;
       const visible = [];
-      if (active) for (const source of await deps.sources(tx, current, true)) {
+      if (active && deps.connection.configured) for (const source of await deps.sources(tx, current, true)) {
         try {
           const fact = await deps.readSource(tx, source.id);
           visible.push({ id: source.id, rev: source.rev, accessEpoch: fact.accessEpoch, purpose: fact.purpose });

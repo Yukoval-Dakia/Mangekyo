@@ -102,14 +102,30 @@ export function serve(
   json('POST', '/api/care/pause/resume', resumePause);
   json('DELETE', '/api/care/pause', resumePause);
   offline('/api/iqdb/proposals', (input, wm) => iqdb.proposals(input, wm), 201); offline('/api/iqdb/papers', (input, wm) => iqdb.papers(input, wm), 201);
-  get('/api/notion/settings', (_p, url) => notion.settings(url.host)); post('/api/notion/oauth/config', (input, _p, req) => notion.saveOAuthConfig(input, req.headers.host));
-  post('/api/notion/oauth/start', (_input, _p, req) => notion.startOAuth(req.headers.host)); post('/api/notion/oauth/disconnect', (_input, _p, req) => notion.disconnectOAuth(req.headers.host));
-  raw('GET', '/api/notion/oauth/callback', async (_req, res, _p, url) => {
-    const out = await notion.completeOAuth(url.searchParams);
+  get('/api/notion/settings', () => notion.settings());
+  const notionCookie = (value: string, age: number, secure: boolean) =>
+    `notion_oauth=${value}; Path=/api/notion/oauth/callback; HttpOnly; SameSite=Lax; Max-Age=${age}${secure ? '; Secure' : ''}`;
+  post('/api/notion/oauth/start', async (_input, _p, req, res) => {
+    const binder = crypto.randomUUID();
+    const started = await notion.startOAuth(req.headers.host, binder);
+    res.setHeader('Set-Cookie', notionCookie(binder, 600, started.redirectUri.startsWith('https:')));
+    return { authorizeUrl: started.authorizeUrl };
+  });
+  post('/api/notion/oauth/disconnect', async (input, _p, _req, res) => {
+    if (input.confirmed !== true) throw requestError(400, '请确认断开 Notion 连接。');
+    const receipt = await notion.disconnectOAuth();
+    res.setHeader('X-Deletion-Watermark', receipt.watermark);
+    return receipt;
+  });
+  raw('GET', '/api/notion/oauth/callback', async (req, res, _p, url) => {
+    const binder = /(?:^|;\s*)notion_oauth=([a-f0-9-]+)(?:;|$)/.exec(req.headers.cookie ?? '')?.[1] ?? '';
+    const out = await notion.completeOAuth(url.searchParams, binder, req.headers.host)
+      .catch(() => ({ ok: false as const, reason: '未能完成 Notion 授权，请重试。' }));
     const loc = out.ok
       ? '/me?section=privacy&notion=connected'
       : `/me?section=privacy&notion=error&reason=${encodeURIComponent(out.reason)}`;
-    res.writeHead(302, { Location: loc }).end();
+    res.writeHead(302, { Location: loc, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
+      'Set-Cookie': notionCookie('', 0, !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(url.host)) }).end();
   });
   offline('/api/notion/selections/(grant|revoke|sync)', (input, _wm, [action]) => notion.mutate(action!, input));
   offline('/api/notion/sources/:ulid/(purpose|retract)', (input, _wm, [id, action]) => notion.mutate(action!, input, id!));

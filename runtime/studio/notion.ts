@@ -1,7 +1,7 @@
 import { openNotionReadTransport } from '@mangekyo/executor-document-extraction/notion';
 import {
-  completeNotionOAuthCallback, disconnectNotionOAuth, getNotionOAuthStatus,
-  resolveNotionAccessToken, saveNotionOAuthConfig, startNotionOAuth,
+  completeNotionOAuthCallback, disconnectNotionOAuth, getNotionOAuthStatus, notionGrantId,
+  officialNotionEndpoint, resolveNotionAccessToken, startNotionOAuth, testNotionEndpoint,
 } from '../../executors/document-extraction/notion-oauth.ts';
 import type { NotionReadHostOutcome, NotionReadInput } from '../../executors/teaching/notion-read-tool.ts';
 import type { WorkFailureCause } from '../../executors/temporal/src/work-failure.ts';
@@ -19,10 +19,10 @@ import { recordLocalRead } from '../../kernel/src/work/effects.ts';
 import { blockRoutedWork, cancelWork, readReadyWork, requestCatalogedWork, type WorkRef } from '../../kernel/src/work/index.ts';
 import { readRoutedWorkForRecovery, reconcileRoutedWork } from '../../kernel/src/work/route-recovery.ts';
 import type { studyTurn } from '../../modules/activity/values.ts';
-import { notionConfirmPageAccess, NotionSourceChanged, NotionSourceUnavailable, NotionTemporaryFailure, notionVersion } from '../../modules/capture/notion-api.ts';
+import { notionConfirmPageAccess, NotionSourceChanged, NotionSourceUnavailable, NotionTemporaryFailure } from '../../modules/capture/notion-api.ts';
 import { changedNotionBlockWork, gatherNotionBlock, NotionBlockResolverUnavailable, notionBlockDeriver, notionBlockSlot, notionBlockWorkKey, parseNotionBlockWorkKey } from '../../modules/capture/notion-block-work.ts';
 import { openCurrentNotionBlock } from '../../modules/capture/notion-blocks.ts';
-import { checkNotionDenial, notionReadTool, notionSources, openNotionRead, openNotionSettings, retireNotionChanges } from '../../modules/capture/notion-host-support.ts';
+import { checkNotionDenial, notionReadTool, notionSources, openNotionRead, openNotionSettings, retireNotionChanges, withdrawNotionConnection } from '../../modules/capture/notion-host-support.ts';
 import { notionPageKey, notionPageReadFence, type CheckNotionRead } from '../../modules/capture/notion-read-plan.ts';
 import { buildNotionPresets, notionLearningReader as learningReader, readNotionSelection, type NotionReadOptions, type NotionSelection } from '../../modules/capture/notion-selection.ts';
 import { NotionSelectionUnavailable, openSelectedNotionSource, refreshNotionSourceCommand } from '../../modules/capture/notion-source.ts';
@@ -46,10 +46,10 @@ export { NotionReadTemporaryFailure, NotionReadUnchecked, NotionReadUnconfirmed 
 export type { CheckNotionRead } from '../../modules/capture/notion-read-plan.ts';
 
 function notionConnection() {
-  const local = process.env.MANGEKYO_NOTION_TEST_ORIGIN;
-  if (local && !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(local)) throw new Error('Invalid local Notion test origin');
-  return openNotionReadTransport(local || 'https://api.notion.com', local ? 'isolated-notion-fixture' : resolveNotionAccessToken(),
-    notionVersion, (status, message) => (status === 502 ? new NotionTemporaryFailure(status) : new RequestError(status, message)));
+  const grant = notionGrantId();
+  return openNotionReadTransport(testNotionEndpoint() ?? officialNotionEndpoint,
+    grant ? rejected => resolveNotionAccessToken(grant, rejected) : undefined,
+    (status, message) => (status === 502 ? new NotionTemporaryFailure(status) : new RequestError(status, message)));
 }
 
 type Access = { purpose: string; recipientId: string; maySend: (fact: FactSnapshot) => boolean };
@@ -73,7 +73,7 @@ const selectedAccess = (tx: ReadTransaction, access: Access, requireCurrentSelec
 export const readStudioNotionSource = (tx: ReadTransaction, sourceId: FactId, options: NotionReadOptions, access: Access) =>
   openSelectedNotionSource(selectedAccess(tx, access), sourceId, options);
 export type NotionRecipient = ((fact: FactSnapshot) => boolean) & { notionRecipientId?: string };
-export const hasRemoteNotion = () => Boolean(process.env.MANGEKYO_NOTION_TEST_ORIGIN || resolveNotionAccessToken());
+export const hasRemoteNotion = () => Boolean(notionGrantId() || getNotionOAuthStatus().state === 'reauth_required');
 export const notionRecipient = (recipientId?: string, maySend: (fact: FactSnapshot) => boolean = () => true): NotionRecipient =>
   recipientId ? Object.assign(maySend, { notionRecipientId: recipientId }) : maySend;
 
@@ -129,8 +129,12 @@ function notionHost(db: Db, learner: LearnerId = studioLearner) {
   async function provider<T>(selection: NotionSelection, watermark: string, stream: Parameters<ReturnType<typeof notionConnection>['read']>[0],
     page?: string, signal?: AbortSignal, rememberDenial = true, preserveTemporary = false) {
     const { id, selectionEpoch: epoch } = selection;
+    const grant = notionGrantId();
     try {
-      return await notionConnection().read(stream, () => host.snapshot(tx => live(tx, id, epoch, watermark, page)), signal) as T;
+      return await notionConnection().read(stream, () => host.snapshot(tx => {
+        if (!grant || notionGrantId() !== grant) throw new RequestError(503, 'Notion 连接已变更。');
+        return live(tx, id, epoch, watermark, page);
+      }), signal) as T;
     } catch (error) {
       signal?.throwIfAborted();
       if (error instanceof NotionSourceUnavailable && error.invalidated) {
@@ -277,22 +281,23 @@ export function openStudioNotion(db: Db, capture: LoadedModule, afterFactsChange
     readRoutedRecovery: tx => readRoutedWorkForRecovery(tx, blockRecovery),
     reconcileRecovery: (tx, ids) => reconcileRoutedWork(tx, blockRecovery, planNotionBlockRecovery(blockAccess(tx), ids, blockWithdrawn)),
   });
+  const clear = (force: boolean) => host.lockedTx(async tx => {
+    const watermark = await deletionWatermark(tx);
+    return withdrawNotionConnection(tx, watermark, command => runCmd(tx, command, watermark), force);
+  });
   return {
     mutate,
-    settings: async (hostHeader?: string) => ({
+    settings: async () => ({
       ...(await openNotionSettings({ snapshot: host.snapshot, connection: connection(), availablePresets, selectionAt, sources: notionSources, deletionWatermark, readSource: readOwn })),
-      oauth: getNotionOAuthStatus(hostHeader),
+      oauth: getNotionOAuthStatus(),
     }),
-    saveOAuthConfig: async (input: Record<string, unknown>, hostHeader?: string) => {
-      try { return saveNotionOAuthConfig(input, hostHeader); }
-      catch (error) { throw new RequestError(400, error instanceof Error ? error.message : 'Notion OAuth 配置无效。'); }
+    startOAuth: async (hostHeader: string | undefined, binder: string) => {
+      try { return await startNotionOAuth(hostHeader, binder); }
+      catch { throw new RequestError(503, '无法启动 Notion 连接，请稍后重试。'); }
     },
-    startOAuth: async (hostHeader?: string) => {
-      try { return startNotionOAuth(hostHeader); }
-      catch (error) { throw new RequestError(400, error instanceof Error ? error.message : '无法启动 Notion OAuth 登录。'); }
-    },
-    completeOAuth: (params: URLSearchParams) => completeNotionOAuthCallback(params, { notionVersion }),
-    disconnectOAuth: async (hostHeader?: string) => disconnectNotionOAuth(hostHeader),
+    completeOAuth: (params: URLSearchParams, binder: string, hostHeader: string | undefined) =>
+      completeNotionOAuthCallback(params, binder, hostHeader, () => clear(false)),
+    disconnectOAuth: () => disconnectNotionOAuth(() => clear(true)),
     read: (id: string, view: string | null, send: (data: unknown) => void) =>
       openNotionRead({ snapshot: host.snapshot, locked: host.lockedTx, live, provider, stale, selectionAt, deletionWatermark, ownerAccess, learningReader, openFollowing, RequestError }, id, view, send),
     readTool: (input: NotionReadInput, step: number, access: Access, authorize: (tx: ReadTransaction) => Promise<void>) =>
