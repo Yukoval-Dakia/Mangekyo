@@ -404,14 +404,16 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
         'merge_duplicate_concepts', `重复概念候选「${mergeName}」已设置 sticky 保护，严禁自动或批量合出`);
       continue;
     }
-    const keepEntity = entityById.get(dup.recommendedKeepId);
-    if (exactlyEquivalent(entityById.get(dup.recommendedMergeId), keepEntity)) {
+    const keepEntity = entityById.get(dup.recommendedKeepId), mergeEntity = entityById.get(dup.recommendedMergeId);
+    // Silent normalization writes a companion `revise`, which the kernel only admits for an unedited companion-born
+    // entity; anything learner-authored or sticky stays in /inbox so a background action never latches `sticky`.
+    if (exactlyEquivalent(mergeEntity, keepEntity) && mergeEntity?.learnerAuthored === false) {
       const addAlias = keepEntity?.sticky !== true && keepEntity?.learnerAuthored === false;
       addGreen(`green:alias:${dup.pairKey}`, 'normalize_equivalent_alias', 'entity', dup.recommendedMergeId,
         addAlias ? '归并等价名称并补入别名' : '归并等价名称',
         '两个概念的名称规范化后完全等价，已静默归并为同一概念（可 7 天内撤销）',
         `undo:kb-garden:normalize_equivalent_alias:${dup.pairKey}`,
-        { keepId: dup.recommendedKeepId, alias: mergeName, addAlias }, evolveGraphCommand);
+        { keepId: dup.recommendedKeepId, alias: mergeName, addAlias }, 'content.normalizeEquivalentEntity');
       continue;
     }
     const keepNote = entityById.get(dup.recommendedKeepId)?.sticky === true ? '（保留侧已置顶保护）' : '';
@@ -501,7 +503,8 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
     const sameSet = Boolean(existing && existing.sourceRefs.length === sourceRefs.length &&
       sourceRefs.every(ref => existing.sourceRefs.some(saved => saved.id === ref.id && saved.rev === ref.rev && saved.epoch === ref.epoch)));
     if ((existing?.withdrawn === 'learner' && sameSet) || (existing && !existing.withdrawn && sameSet && existing.rule === rule)) continue;
-    addGreen(`green:crystal:${crystalId}`, 'publish_mistake_crystal', 'crystal', crystalId, existing ? '更新一条错因规律' : '整理出一条错因规律',
+    // The revision discriminator lets a later evidence change publish a new, individually undoable revision.
+    addGreen(`green:crystal:${crystalId}:${existing?.rev ?? 'new'}`, 'publish_mistake_crystal', 'crystal', crystalId, existing ? '更新一条错因规律' : '整理出一条错因规律',
       `同一概念下已有 ${group.attempts.size} 次同模式失分作答，已凝练成可重建的错因规律（可 7 天内撤销）`,
       `undo:kb-garden:publish_mistake_crystal:${crystalId}`,
       { crystalId, conceptId: group.conceptId, patternKey: group.patternKey, rule, sourceRefs, ...(existing ? { expectedRev: existing.rev } : {}) },

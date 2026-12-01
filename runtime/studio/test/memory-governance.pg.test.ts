@@ -38,9 +38,9 @@ it.skipIf(!testDatabaseUrl)('silent gardening: alias merge, edge retirement, cry
     await db.tx({ learner: studioLearner }, async tx => {
       for (const [cid, data] of [[a, { kind: 'concept', title: 'ChainRule', blocks: [], aliases: [], merged_into: null }],
         [b, { kind: 'concept', title: '链式法则', blocks: [], aliases: ['ChainRule'], merged_into: null }]] as const) {
-        await tx.query(`INSERT INTO facts(learner_id,id,type,current_rev,purpose,created_tick,changed_tick) VALUES ($1,$2,'content.asset',1,$3,1,1)`, [studioLearner, cid, cRow!.purpose]);
+        await tx.query(`INSERT INTO facts(learner_id,id,type,current_rev,purpose,created_tick,changed_tick) VALUES ($1,$2,'content.asset',1,$3,1,1)`, [studioLearner, cid, cRow!.purpose as readonly string[]]);
         await tx.query(`INSERT INTO fact_revs(learner_id,fact_id,rev,data,purpose,sticky,kind,author,command_id,tick) VALUES ($1,$2,1,$3,$4,false,'value','companion',$2,1)`,
-          [studioLearner, cid, JSON.stringify(data) as never, cRow!.purpose]);
+          [studioLearner, cid, JSON.stringify(data) as never, cRow!.purpose as readonly string[]]);
       }
     });
     const aUse = { id: a, rev: 1, accessEpoch: '0' }, cUse = { id: c, rev: 1, accessEpoch: '0' }, dUse = { id: d, rev: 1, accessEpoch: '0' };
@@ -97,6 +97,20 @@ it.skipIf(!testDatabaseUrl)('silent gardening: alias merge, edge retirement, cry
     const effects = await db.snapshot({ learner: studioLearner }, async tx => (await readGardeningEffects(tx)).green.map(item => ({ actionId: item.actionId, token: item.undoToken, at: item.recordedAt })));
     expect(effects.every(item => Boolean(item.at))).toBe(true);
 
+    // A fourth graded mistake publishes revision 2 through a companion revise: no sticky latch, or D06 retirement would be locked out.
+    const fourth = id('att4');
+    await send('activity.submitWorkbookAttempt', 'att-4', { id: fourth, data: { paperId: paper, requestId: 'att-req-004', submittedAt: '2026-12-01T09:05:00.000Z', answers: { item1: '0' } } }, 'learner', 'storage');
+    await send('activity.setWorkspaceTeaching', 'att-use-3', { id: fourth, expectedRev: 1, enabled: true }, 'learner', 'storage');
+    await send('companion.manageMemoryAssertion', 'hypothesis-3', { id: id('hypothesis-3'), action: 'save',
+      data: { text: '把切线斜率和函数值混在一起', scope: { subject: '微积分' }, links: [{ kind: 'concept', id: a }], evidence: [{ id: fourth, rev: 2, itemId: 'item1', direction: 'support' }] } });
+    await send('companion.manageMemoryAssertion', 'hypothesis-teach-3', { id: id('hypothesis-3'), action: 'teaching', expectedRev: 1, enabled: true }, 'learner', 'storage');
+    const updated = await silent() as { applied: string[]; skipped: unknown[] };
+    expect(updated.skipped).toEqual([]);
+    expect(updated.applied.map(action => action.split(':')[1])).toContain('crystal');
+    expect(await row(db, 'SELECT current_rev, sticky FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, crystalId])).toMatchObject({ current_rev: 2, sticky: false });
+    expect(((await value(db, crystalId))!.sourceRefs as unknown[]).length).toBe(4);
+    expect((await row(db, 'SELECT sticky FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, b]))!.sticky).toBe(false);
+
     const server = await startStudioHttp(db, { routePacks: [w4RoutePack(db, { carePause: openCarePause(db, companion), content, learner, companion })] });
     const post = studioJsonApi<{ error?: string }>(server.origin);
     try {
@@ -104,6 +118,7 @@ it.skipIf(!testDatabaseUrl)('silent gardening: alias merge, edge retirement, cry
       expect((await post('POST', '/api/kb/gardening/undo', { actionId: alias.actionId, undo_token: alias.token, requestId: 'undo-alias' })).status).toBe(200);
       expect((await value(db, b))!.merged_into).toBeNull();
       expect((await value(db, a))!.aliases).toEqual([]);
+      expect((await row(db, 'SELECT sticky FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, b]))!.sticky).toBe(false);
       await db.query(`UPDATE effects SET result=jsonb_set(result,'{recordedAt}','"2020-01-01T00:00:00.000Z"') WHERE learner_id=$1 AND owner_id=$2 AND label=$3 AND result->>'actionId'=$4`,
         [studioLearner, gardeningOwnerId, GARDENING_GREEN_LABEL, retired.actionId]);
       const expired = await post('POST', '/api/kb/gardening/undo', { actionId: retired.actionId, undo_token: retired.token, requestId: 'undo-late' });
@@ -114,15 +129,19 @@ it.skipIf(!testDatabaseUrl)('silent gardening: alias merge, edge retirement, cry
         const saved = (await readGardeningEffects(tx)).green.find(item => item.actionId === retired.actionId);
         expect((saved!.result.action as Record<string, unknown>).title).toBeUndefined();
       });
+      await db.tx({ learner: studioLearner }, async tx => {
+        // Two of four witnesses revoked: the crystal stays readable with three, so drop below the minimum to exercise retirement.
+        await tx.query(`UPDATE facts SET purpose=ARRAY['storage'],access_epoch=access_epoch+1 WHERE learner_id=$1 AND id IN ($2,$3)`, [studioLearner, attempts[0]!, attempts[1]!]);
+        expect((await tx.query('SELECT 1 FROM retrieval_index WHERE learner_id=$1 AND fact_id=$2', [studioLearner, crystalId])).rowCount).toBe(0);
+      });
+      expect((await db.snapshot({ learner: studioLearner }, tx => readMistakeCrystals(tx, () => true))).crystals).toEqual([]);
+      const second = await silent() as { applied: string[]; skipped: unknown[]; scanned: number };
+      expect(second.applied.map(action => action.split(':')[1])).toContain('retire_crystal');
+      expect(await value(db, crystalId)).toMatchObject({ withdrawn: 'revoked', rule: '', sourceRefs: [] });
+      const publish = (await db.snapshot({ learner: studioLearner }, async tx => (await readGardeningEffects(tx)).green.find(item => item.actionId === `green:crystal:${crystalId}:1`)))!;
+      const revived = await post('POST', '/api/kb/gardening/undo', { actionId: publish.actionId, undo_token: publish.undoToken, requestId: 'undo-crystal-revoked' });
+      expect(revived.status).toBe(409);
     } finally { await server.close(); }
 
-    await db.tx({ learner: studioLearner }, async tx => {
-      await tx.query(`UPDATE facts SET purpose=ARRAY['storage'],access_epoch=access_epoch+1 WHERE learner_id=$1 AND id=$2`, [studioLearner, attempts[0]!]);
-      expect((await tx.query('SELECT 1 FROM retrieval_index WHERE learner_id=$1 AND fact_id=$2', [studioLearner, crystalId])).rowCount).toBe(0);
-    });
-    expect((await db.snapshot({ learner: studioLearner }, tx => readMistakeCrystals(tx, () => true))).crystals).toEqual([]);
-    const second = await silent() as { applied: string[]; skipped: unknown[]; scanned: number };
-    expect(second.applied.map(action => action.split(':')[1])).toContain('retire_crystal');
-    expect(await value(db, crystalId)).toMatchObject({ withdrawn: 'revoked', rule: '', sourceRefs: [] });
     expect((await value(db, b))!.merged_into).toBeNull();
   }));

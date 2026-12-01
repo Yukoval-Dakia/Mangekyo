@@ -83,6 +83,7 @@ export function parseMergeKnowledgeEntity(input: unknown) {
 
 export async function mergeKnowledgeEntity(
   ctx: CommandContext, { id, expectedRev, into, targetRev }: ReturnType<typeof parseMergeKnowledgeEntity>,
+  kind: 'correct' | 'revise' = 'correct',
 ): Promise<readonly FactWrite[]> {
   const source = await ctx.read.fact(id, { mode: 'following' });
   const target = await openKnowledgeEntity(ctx.read, into);
@@ -97,5 +98,5 @@ export async function mergeKnowledgeEntity(
   if (!source.purpose.every(purpose => target.snapshot.purpose.includes('all') || target.snapshot.purpose.includes(purpose))) {
     throw new Error('合并目标没有覆盖来源实体的允许用途。');
   }
-  return [{ kind: 'correct', id, expectedRev, data: { ...parseAsset(source.value), merged_into: into } }];
+  return [{ kind, id, expectedRev, data: { ...parseAsset(source.value), merged_into: into } }];
 }

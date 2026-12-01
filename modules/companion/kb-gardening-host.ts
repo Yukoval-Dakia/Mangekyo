@@ -35,6 +35,8 @@ export const GARDENING_UNDO_WINDOW_MS = 7 * 86_400_000;
 const addKnowledgeAliasCommand = 'content.addKnowledgeAlias';
 const removeKnowledgeAliasCommand = 'content.removeKnowledgeAlias';
 const restoreKnowledgeEntityCommand = 'content.restoreKnowledgeEntity';
+const normalizeEquivalentEntityCommand = 'content.normalizeEquivalentEntity';
+const restoreNormalizedEntityCommand = 'content.restoreNormalizedEntity';
 const publishMistakeCrystalCommand = 'companion.publishMistakeCrystal';
 const attemptType = 'activity.workbookAttempt';
 
@@ -746,8 +748,8 @@ async function planGreenCommands(
     const keep = requireRow(typeof keepId === 'string' ? liveEntry(entries, keepId) : undefined, 409, '保留侧实体已不可用，请刷新后重试。', 'action_stale');
     if (typeof alias !== 'string' || typeof keep.data.merged_into === 'string') reject(409, '保留侧实体已成为重定向实体。', 'action_stale');
     const commands: GardeningCommandSpec[] = [{
-      type: evolveGraphCommand, actor: 'learner', commandKey: `alias-merge:${green.actionId}`,
-      input: { action: 'merge', id: target.id, expectedRev: target.rev, into: keep.id, targetRev: keep.rev },
+      type: normalizeEquivalentEntityCommand, actor: 'companion', commandKey: `alias-merge:${green.actionId}`,
+      input: { id: target.id, expectedRev: target.rev, into: keep.id, targetRev: keep.rev },
     }];
     const keepNames = [keep.data.title, ...(Array.isArray(keep.data.aliases) ? keep.data.aliases : [])]
       .filter((name): name is string => typeof name === 'string').map(normalizeKnowledgeName);
@@ -782,7 +784,7 @@ async function planGreenCommands(
     if (existing?.revoked || existing?.retracted || (expectedRev !== undefined && (!existing || existing.rev !== expectedRev)))
       reject(409, '错因规律已变化，请刷新后重试。', 'action_stale');
     if (green.actionKind === 'retire_mistake_crystal') {
-      return { decision, commands: [{ type: publishMistakeCrystalCommand, actor: 'learner', purpose: 'storage', commandKey: `crystal-retire:${green.actionId}`,
+      return { decision, commands: [{ type: publishMistakeCrystalCommand, actor: 'companion', purpose: 'storage', commandKey: `crystal-retire:${green.actionId}`,
         input: { action: 'withdraw', id: crystal, expectedRev, by: 'revoked' } }],
         green: { ...base, undo: { kind: 'retired_crystal', crystalId: crystal } } };
     }
@@ -927,7 +929,7 @@ export async function planGardeningUndo(
       commands.push({ type: removeKnowledgeAliasCommand, actor: 'companion', commandKey: `undo-alias:${record.undoToken}`,
         input: { id: keep.id, expectedRev: keep.rev, alias: String(undo.alias) } });
     }
-    commands.push({ type: restoreKnowledgeEntityCommand, actor: 'learner', commandKey: `undo-merge:${record.undoToken}`, input: { id: merged.id, expectedRev: merged.rev } });
+    commands.push({ type: restoreNormalizedEntityCommand, actor: 'companion', commandKey: `undo-merge:${record.undoToken}`, input: { id: merged.id, expectedRev: merged.rev } });
     return { commands };
   }
   if (undo.kind === 'restore_retired_edge') {
@@ -948,7 +950,7 @@ export async function planGardeningUndo(
   if (undo.kind === 'undo_crystal') {
     const crystal = requireAuthorized(String(undo.crystalId));
     const priorRev = typeof undo.priorRev === 'number' ? undo.priorRev : null;
-    return { commands: [{ type: publishMistakeCrystalCommand, actor: 'learner', purpose: 'storage', commandKey: `undo-crystal:${record.undoToken}`,
+    return { commands: [{ type: publishMistakeCrystalCommand, actor: 'companion', purpose: 'storage', commandKey: `undo-crystal:${record.undoToken}`,
       input: priorRev === null ? { action: 'withdraw', id: crystal.id, expectedRev: crystal.rev, by: 'learner' }
         : { action: 'restore', id: crystal.id, expectedRev: crystal.rev, priorRev } }] };
   }
@@ -1110,8 +1112,16 @@ export async function runSilentGardening(
   open: <T>(run: (tx: ReadTransaction, deps: GardeningRunDeps) => Promise<T>) => Promise<T>,
   at = new Date(), limit = 12,
 ) {
-  const candidates = await open(async (tx, deps) => ((await deps.loadInbox!(tx)).plan.green as (GardeningGreenAction & { executed?: boolean })[])
-    .filter(action => SILENT_GREEN_KINDS.includes(action.actionKind) && action.executed !== true).map(action => action.actionId));
+  // A learner undo is final for silent gardening (otherwise the next pass would undo the undo); an explicit
+  // apply_green request may still re-run the same action on request.
+  const undoKey = (action: { actionKind: string; targetId: string }) => `${action.actionKind}|${action.targetId}`;
+  const candidates = await open(async (tx, deps) => {
+    const undone = new Set((await readGardeningEffects(tx)).green.filter(row => row.undone)
+      .map(row => undoKey(row.result.action as unknown as { actionKind: string; targetId: string })));
+    return ((await deps.loadInbox!(tx)).plan.green as (GardeningGreenAction & { executed?: boolean })[])
+      .filter(action => SILENT_GREEN_KINDS.includes(action.actionKind) && action.executed !== true && !undone.has(undoKey(action)))
+      .map(action => action.actionId);
+  });
   const applied: string[] = [], skipped: { actionId: string; reason: string }[] = [];
   for (const actionId of candidates.slice(0, limit)) {
     const requestId = `silent:${stableId('kb-gardening-silent', actionId, at.toISOString())}`;

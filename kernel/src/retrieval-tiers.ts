@@ -1,7 +1,10 @@
 import type { DbQuery, ReadTransaction } from './db/types.ts';
+import { upgradeRetrievalFunctions } from './retrieval-index.ts';
 
 /** Hot / warm / cold pool reclassification over the rebuildable retrieval index (never a second truth store). */
 export async function migrateRetrievalTiers(tx: DbQuery) {
+  // v21 also carries the D2-b trigger bodies: a database already at v20 must not keep the old functions.
+  await upgradeRetrievalFunctions(tx);
   await tx.query(`CREATE FUNCTION reclassify_retrieval_tiers(who text, at timestamptz, stable_ids text[]) RETURNS jsonb LANGUAGE plpgsql AS $tiers$
     DECLARE result jsonb;
     BEGIN

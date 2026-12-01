@@ -26,8 +26,19 @@ export async function migrateRetrievalIndex(tx: DbQuery) {
   await tx.query('CREATE INDEX retrieval_concepts_gin ON retrieval_index USING gin(concept_ids)');
   await tx.query('CREATE INDEX retrieval_basis_gin ON retrieval_index USING gin(basis_ids)');
   await tx.query('CREATE INDEX retrieval_current_tier_idx ON retrieval_index(learner_id,tier,valid_at DESC) WHERE invalid_at IS NULL');
-  await tx.query(`CREATE FUNCTION retrieval_trgm(text,text) RETURNS real IMMUTABLE LANGUAGE sql AS 'SELECT 0::real'`);
-  await tx.query(`CREATE FUNCTION retrieval_trgm_match(text,text) RETURNS boolean STABLE LANGUAGE sql AS 'SELECT false'`);
+  await defineRetrievalFunctions(tx);
+  await tx.query(`CREATE TRIGGER clear_retrieval_update AFTER UPDATE OF current_rev,access_epoch,purpose,retracted_rev ON facts
+    FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION clear_retrieval_fact()`);
+  await tx.query('CREATE TRIGGER clear_retrieval_erase AFTER DELETE ON facts FOR EACH ROW EXECUTE FUNCTION clear_retrieval_fact()');
+  await tx.query('CREATE TRIGGER clear_retrieval_tombstone AFTER INSERT ON tombstones FOR EACH ROW EXECUTE FUNCTION clear_retrieval_fact()');
+  await tx.query('CREATE TRIGGER refresh_retrieval_revision AFTER INSERT ON fact_revs FOR EACH ROW EXECUTE FUNCTION refresh_retrieval_fact()');
+  await tx.query(`SELECT rebuild_retrieval_fact(learner_id,id) FROM facts WHERE type IN ${indexedTypes} AND retracted_rev IS NULL`);
+}
+
+/** Idempotent (re)definition of every retrieval function; shared by the v20 install and the v21 in-place upgrade. */
+export async function defineRetrievalFunctions(tx: DbQuery) {
+  await tx.query(`CREATE OR REPLACE FUNCTION retrieval_trgm(text,text) RETURNS real IMMUTABLE LANGUAGE sql AS 'SELECT 0::real'`);
+  await tx.query(`CREATE OR REPLACE FUNCTION retrieval_trgm_match(text,text) RETURNS boolean STABLE LANGUAGE sql AS 'SELECT false'`);
   await tx.query(`DO $migration$
     DECLARE extension_schema text;
     BEGIN
@@ -38,14 +49,14 @@ export async function migrateRetrievalIndex(tx: DbQuery) {
       SELECT n.nspname INTO extension_schema FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace
       WHERE e.extname='pg_trgm';
       IF extension_schema IS NOT NULL THEN
-        EXECUTE format('CREATE INDEX retrieval_alias_gin ON retrieval_index USING gin (alias_text %I.gin_trgm_ops)',extension_schema);
+        EXECUTE format('CREATE INDEX IF NOT EXISTS retrieval_alias_gin ON retrieval_index USING gin (alias_text %I.gin_trgm_ops)',extension_schema);
         EXECUTE format('CREATE OR REPLACE FUNCTION retrieval_trgm(text,text) RETURNS real IMMUTABLE LANGUAGE sql AS %L',
           format('SELECT %I.word_similarity($1,$2)',extension_schema));
         EXECUTE format('CREATE OR REPLACE FUNCTION retrieval_trgm_match(text,text) RETURNS boolean STABLE LANGUAGE sql AS %L',
           format('SELECT $1 OPERATOR(%I.<%%) $2',extension_schema));
       END IF;
     END $migration$`);
-  await tx.query(`CREATE FUNCTION retrieval_terms(input text) RETURNS tsvector LANGUAGE sql IMMUTABLE AS $terms$
+  await tx.query(`CREATE OR REPLACE FUNCTION retrieval_terms(input text) RETURNS tsvector LANGUAGE sql IMMUTABLE AS $terms$
     SELECT to_tsvector('simple', input || ' ' || COALESCE((
       SELECT string_agg(substr(input,offset_at,2),' ')
       FROM generate_series(1,length(input)-1) offset_at
@@ -53,7 +64,7 @@ export async function migrateRetrievalIndex(tx: DbQuery) {
         AND substr(input,offset_at,2) ~ '[㐀-䶿一-鿿豈-﫿]'
     ),''))
   $terms$`);
-  await tx.query(`CREATE FUNCTION retrieval_source_refs(kind text, data jsonb)
+  await tx.query(`CREATE OR REPLACE FUNCTION retrieval_source_refs(kind text, data jsonb)
     RETURNS TABLE(id text, rev text, epoch text) LANGUAGE sql IMMUTABLE AS $refs$
     WITH direct_refs AS (
       SELECT ref FROM jsonb_path_query(data,'$.basis[*]') ref
@@ -89,7 +100,7 @@ export async function migrateRetrievalIndex(tx: DbQuery) {
     )
     SELECT DISTINCT ref->>'id',ref->>'rev',COALESCE(ref->>'accessEpoch',ref->>'epoch') FROM direct_refs WHERE ref->>'id' IS NOT NULL
   $refs$`);
-  await tx.query(`CREATE FUNCTION rebuild_retrieval_fact(who text,target text) RETURNS void LANGUAGE plpgsql AS $project$
+  await tx.query(`CREATE OR REPLACE FUNCTION rebuild_retrieval_fact(who text,target text) RETURNS void LANGUAGE plpgsql AS $project$
     DECLARE subject record; terms text; dependencies text[]; concepts text[]; labels text[]; available boolean;
       expires timestamptz; begins timestamptz; occurred timestamptz; base_time timestamptz := statement_timestamp();
     BEGIN
@@ -185,7 +196,7 @@ export async function migrateRetrievalIndex(tx: DbQuery) {
         ON CONFLICT DO NOTHING;
       END IF;
     END $project$`);
-  await tx.query(`CREATE FUNCTION clear_retrieval_fact() RETURNS trigger LANGUAGE plpgsql AS $clear$
+  await tx.query(`CREATE OR REPLACE FUNCTION clear_retrieval_fact() RETURNS trigger LANGUAGE plpgsql AS $clear$
     DECLARE who text; target text; queue text;
     BEGIN
       IF TG_TABLE_NAME='tombstones' THEN
@@ -222,7 +233,7 @@ export async function migrateRetrievalIndex(tx: DbQuery) {
       PERFORM clear_retrieval_use(who,target);
       RETURN NULL;
     END $clear$`);
-  await tx.query(`CREATE FUNCTION refresh_retrieval_fact() RETURNS trigger LANGUAGE plpgsql AS $refresh$
+  await tx.query(`CREATE OR REPLACE FUNCTION refresh_retrieval_fact() RETURNS trigger LANGUAGE plpgsql AS $refresh$
     DECLARE replaced text; kind text; queue text;
     BEGIN
       IF NEW.kind='value' THEN
@@ -250,10 +261,10 @@ export async function migrateRetrievalIndex(tx: DbQuery) {
       END IF;
       RETURN NULL;
     END $refresh$`);
-  await tx.query(`CREATE TRIGGER clear_retrieval_update AFTER UPDATE OF current_rev,access_epoch,purpose,retracted_rev ON facts
-    FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION clear_retrieval_fact()`);
-  await tx.query('CREATE TRIGGER clear_retrieval_erase AFTER DELETE ON facts FOR EACH ROW EXECUTE FUNCTION clear_retrieval_fact()');
-  await tx.query('CREATE TRIGGER clear_retrieval_tombstone AFTER INSERT ON tombstones FOR EACH ROW EXECUTE FUNCTION clear_retrieval_fact()');
-  await tx.query('CREATE TRIGGER refresh_retrieval_revision AFTER INSERT ON fact_revs FOR EACH ROW EXECUTE FUNCTION refresh_retrieval_fact()');
-  await tx.query(`SELECT rebuild_retrieval_fact(learner_id,id) FROM facts WHERE type IN ${indexedTypes} AND retracted_rev IS NULL`);
+}
+
+/** v21: a database already at v20 keeps its old trigger bodies unless they are redefined; crystals are then indexed. */
+export async function upgradeRetrievalFunctions(tx: DbQuery) {
+  await defineRetrievalFunctions(tx);
+  await tx.query("SELECT rebuild_retrieval_fact(learner_id,id) FROM facts WHERE type='companion.mistakeCrystal' AND retracted_rev IS NULL");
 }

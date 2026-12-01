@@ -53,7 +53,8 @@ studioPgTest('W4 host: gardening inbox/actions/undo, living-mine radar, playbook
       const tick = '1' as import('../../../kernel/src/host-api.ts').Tick;
       await db.tx({ learner: studioLearner }, async tx => {
         for (const [id, title, sticky, defined] of [[c1, '极限', false, true], [c2, '极限', false, true], [cS, '无穷小', true, false], [cP, '无穷小', false, false], [cD1, '导数', false, false], [cD2, '导数', false, false], [cE1, '连续', false, true], [cE2, '连续', false, true]] as const) {
-          await seedStudioFact(tx, tick, id, 'content.asset', conceptData(title, defined), ['storage'], { sticky, commandId: 'seed' });
+          // Definition-free duplicates are companion-born (silent revise only admits unedited companion drafts).
+          await seedStudioFact(tx, tick, id, 'content.asset', conceptData(title, defined), ['storage'], { sticky, author: defined ? 'learner' : 'companion', commandId: 'seed' });
         }
       });
       await concept('cGone', '临时概念'); await concept('c5', '压缩目标概念');

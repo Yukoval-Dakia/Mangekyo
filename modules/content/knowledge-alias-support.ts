@@ -6,6 +6,9 @@ import { pageId, record, revision } from './parse.ts';
 export const addKnowledgeAliasCommand = 'content.addKnowledgeAlias';
 export const removeKnowledgeAliasCommand = 'content.removeKnowledgeAlias';
 export const restoreKnowledgeEntityCommand = 'content.restoreKnowledgeEntity';
+/** Companion `revise` variants for silent gardening: they never latch `sticky` on an unedited companion-born entity. */
+export const normalizeEquivalentEntityCommand = 'content.normalizeEquivalentEntity';
+export const restoreNormalizedEntityCommand = 'content.restoreNormalizedEntity';
 
 export function parseKnowledgeAliasInput(value: unknown) {
   const input = record(value);
@@ -39,9 +42,10 @@ export function parseKnowledgeRestoreInput(value: unknown) {
 }
 
 /** Reverse a gardening redirect: the entity itself is restored; repointed references keep their own undo. */
-export async function writeKnowledgeRestore(read: Pick<ReadContext, 'fact'>, { id, expectedRev }: ReturnType<typeof parseKnowledgeRestoreInput>): Promise<readonly FactWrite[]> {
+export async function writeKnowledgeRestore(read: Pick<ReadContext, 'fact'>, { id, expectedRev }: ReturnType<typeof parseKnowledgeRestoreInput>,
+  kind: 'correct' | 'revise' = 'correct'): Promise<readonly FactWrite[]> {
   const current = await read.fact(id, { mode: 'following' });
   const asset = parseAsset(current.value);
   if (current.ref.rev !== expectedRev || !('merged_into' in asset) || asset.merged_into === null) throw new Error('该实体当前不是重定向实体。');
-  return [{ kind: 'correct', id, expectedRev, data: { ...asset, merged_into: null } }];
+  return [{ kind, id, expectedRev, data: { ...asset, merged_into: null } }];
 }
