@@ -4,7 +4,7 @@ import { backtrace } from '../../modules/plan/retention-backtrace.ts';
 import { scopedKnowledgeEdges } from './knowledge-graph.ts';
 import { retentionHistoryValid } from './retention.ts';
 import { readPosttestIssuance } from './retention-posttest.ts';
-import { openRetentionTarget, readItemConceptLinks, retentionPurpose, retentionWorkbookEvidence } from './retention-workbook.ts';
+import { openRetentionTarget, readItemConceptLinks, retentionPurpose, studioWorkbookEvidence } from './retention-workbook.ts';
 import { RequestError } from './sessions.ts';
 
 let cachedDeps: StudioBacktraceDeps | undefined;
@@ -12,7 +12,7 @@ const getDeps = (): StudioBacktraceDeps => cachedDeps ??= {
   retentionPurpose, isRequestError: error => error instanceof RequestError, isFactNotFound, isFactReadDenied,
   openRetentionTarget: openRetentionTarget as StudioBacktraceDeps['openRetentionTarget'],
   readItemConceptLinks: readItemConceptLinks as StudioBacktraceDeps['readItemConceptLinks'],
-  readWorkbookEvidence: retentionWorkbookEvidence(readPosttestIssuance).readWorkbookEvidence as StudioBacktraceDeps['readWorkbookEvidence'],
+  readWorkbookEvidence: studioWorkbookEvidence(retentionPurpose, () => true, readPosttestIssuance).readWorkbookEvidence as StudioBacktraceDeps['readWorkbookEvidence'],
   scopedKnowledgeEdges: scopedKnowledgeEdges as unknown as StudioBacktraceDeps['scopedKnowledgeEdges'],
   retentionHistoryValid: retentionHistoryValid as StudioBacktraceDeps['retentionHistoryValid'],
   backtrace: backtrace as unknown as StudioBacktraceDeps['backtrace'],

@@ -1,4 +1,4 @@
-import { listCompletedEffects, type FactId, type ReadTransaction } from '../../kernel/src/index.ts';
+import { type FactId, type ReadTransaction } from '../../kernel/src/index.ts';
 import { preservesUnexposedPractice } from '../../modules/activity/arithmetic-practice-history.ts';
 import { helpExposureType } from '../../modules/activity/help-exposure-values.ts';
 import { readIndependentSealedPractice } from '../../modules/activity/sealed-practice.ts';
@@ -7,6 +7,7 @@ import { posttestSubmissionType } from '../../modules/activity/retention-posttes
 import { workbookAttemptType } from '../../modules/activity/workbook-values.ts';
 import { independentArithmeticV1 } from '../../modules/content/arithmetic-practice.ts';
 import { learningPythonReadLabel, questionNegativeRefs } from '../../executors/teaching/question-read-receipts.ts';
+import { questionReceiptsCurrent as questionReceiptsCurrentHost } from '../../modules/companion/question-exposure-studio-host.ts';
 import { purpose, teachingRead } from './identity.ts';
 
 export const companionReplyStartedLabel = 'local:companion-reply-started';
@@ -61,15 +62,5 @@ export async function questionNegativeCurrent(tx: ReadTransaction, id: FactId, t
   return preservesUnexposedPractice(id,practice,rows);
 }
 
-export async function questionReceiptsCurrent(tx: ReadTransaction, turn: string, use: 'dispatch' | 'publish' | 'history') {
-  const { rows } = await listCompletedEffects(tx,{ownerKind:'session',ownerId:turn,label:learningPythonReadLabel});
-  const sources = questionNegativeRefs(rows.map(({result}) => result as string));
-  if (!sources) return false;
-  // Settlement verified the contemporaneous assertion. A later exposure
-  // changes new reads, while the historical answer keeps its source authority.
-  if (use === 'history') return true;
-  for (const id of sources) {
-    if (!await questionNegativeCurrent(tx,id,turn,use === 'dispatch')) return false;
-  }
-  return true;
-}
+export const questionReceiptsCurrent = (tx: ReadTransaction, turn: string, use: 'dispatch' | 'publish' | 'history') =>
+  questionReceiptsCurrentHost({ learningPythonReadLabel, questionNegativeRefs, questionNegativeCurrent }, tx, turn, use);

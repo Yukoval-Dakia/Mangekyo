@@ -1,13 +1,14 @@
 import { isDeepStrictEqual } from 'node:util';
 import { manifestFactInputs } from '../../kernel/src/derivations/revalidate.ts';
 import {
-  createCommandReadContext, readAvailable, readFactOrigin, revalidateManifest,
+  revalidateManifest,
   type FactSnapshot, type Manifest, type ReadTransaction,
 } from '../../kernel/src/index.ts';
 import { readLocalReceiptBases } from '../../kernel/src/work/local-read-basis.ts';
 import type { StudyObjectWitness } from '../../modules/activity/current-object-basis.ts';
 import { saveBeliefCommand, type memoryReceipt } from '../../modules/companion/belief.ts';
-import { claimType, matchesClaimEvidence, type ClaimRef } from '../../modules/companion/claim.ts';
+import { claimType, type ClaimRef } from '../../modules/companion/claim.ts';
+import { createMemoryClaimReads } from '../../modules/companion/memory-studio-host.ts';
 import { memoryAssertionType } from '../../modules/companion/memory-assertion.ts';
 import { activeClaimSuccessorSql, checkMemoryClaimsCurrent, parseStoredClaim, queryCurrentMemoryClaims } from '../../modules/companion/memory-overview.ts';
 import { listMemoryHolds } from '../../modules/companion/memory-keypoints.ts';
@@ -63,22 +64,4 @@ export async function recoverTurnMemoryReceipts(tx: ReadTransaction, turns: stri
   return groupRecoveredTurnReceipts(rows, claimUndoToken);
 }
 
-export const openClaimFact = (tx: ReadTransaction, id: ClaimRef['id'], callerPurpose = purpose) =>
-  readAvailable(() => createCommandReadContext(tx, callerPurpose).fact(id, { mode: 'following' }));
-export async function openClaimEvidence(tx: ReadTransaction, ref: ClaimRef, excerpt: string, start = 0, legacy = false) {
-  const fact = await openClaimFact(tx, ref.id);
-  if (!fact || !matchesClaimEvidence(fact, ref, excerpt, start, legacy)) return;
-  return (await readFactOrigin(tx, ref.id, ref.rev))?.author === 'learner' ? fact : undefined;
-}
-export async function managedClaimEvidence(tx: ReadTransaction, claim: ReturnType<typeof readClaimValue>) {
-  if (!claim) return 'unknown';
-  if (claim.version === 0) return claim.source ? (await openClaimEvidence(tx, claim.source, claim.quote, 0, true) ? 'current' : 'unavailable') : 'unknown';
-  if (claim.scope.kind === 'object') {
-    for (const ref of claim.scope.basis) {
-      const object = await openClaimFact(tx, ref.id);
-      if (object?.ref.rev !== ref.rev || object.accessEpoch !== ref.accessEpoch) return 'unavailable';
-    }
-  }
-  for (const ref of claim.evidence_refs) if (!await openClaimEvidence(tx, ref, ref.excerpt, ref.start)) return 'unavailable';
-  return claim.evidence_refs.length ? 'current' : 'unknown';
-}
+export const { openClaimFact, openClaimEvidence, managedClaimEvidence } = createMemoryClaimReads(purpose);

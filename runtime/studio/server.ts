@@ -29,7 +29,8 @@ import { openIqdb } from './iqdb.ts';
 import { openLibrary } from './library.ts';
 import { openMemoryManagement } from './memory-management.ts';
 import { openMemory } from './memory.ts';
-import { executeNotionBlockWork, notionBlockRoute, NotionReadTemporaryFailure, openStudioNotion } from './notion.ts';
+import { notionBlockDeriver } from '../../modules/capture/notion-block-work.ts';
+import { executeNotionBlockWork, NotionReadTemporaryFailure, openStudioNotion } from './notion.ts';
 import { openOnboarding } from './onboarding.ts';
 import { openOrganizer } from './organizer.ts';
 import { openPractice } from './practice.ts';
@@ -202,7 +203,7 @@ async function runWorkerLoop(signal: AbortSignal) {
       },
     })),
     {
-      queue: capabilityTaskQueue(queue, 'notion-block-v1'), route: notionBlockRoute,
+      queue: capabilityTaskQueue(queue, 'notion-block-v1'), route: { deriver: notionBlockDeriver },
       isRemoteUnavailable: e => e instanceof NotionReadTemporaryFailure,
       run: (ref: WorkRef, terminal: boolean, cause?: WorkFailureCause) => executeNotionBlockWork(db, ref, terminal, cause),
     },

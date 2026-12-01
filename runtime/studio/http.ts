@@ -10,7 +10,7 @@ import { ridingReview } from '../../modules/activity/workbook-views.ts';
 import type { openCapturePapers } from './capture-papers.ts';
 import type { CarePause } from './care-pause.ts';
 import { factId as classroomFactId } from './classroom.ts';
-import { compilePattern, createStudioRouteKit, endpointRequestId, expectedStudioRequestError, readJsonBody, requestError, runAbortable, sendJson, type RoutePack } from './endpoint-kit.ts';
+import { compilePattern, createStudioRouteKit, endpointRequestId, isRequestError, readJsonBody, requestError, runAbortable, sendJson, type RoutePack } from './endpoint-kit.ts';
 import { issueGraphQuickPaperResponse } from './graph-quick-paper.ts';
 import { studioLearner, ulidExact, ulidPattern } from './identity.ts';
 import { handleIntakeRequest, readBody, type openIntake } from './intake.ts';
@@ -285,7 +285,8 @@ export function serve(
     makeError: requestError,
     customErrorResponse: error => error instanceof TextbookConflictError ? { status: 409, body: error.toJSON() } : undefined,
     isExpectedRequestError: error =>
-      expectedStudioRequestError(error) ?? (error instanceof RecallRequestError ? { status: error.status, message: error.message } : undefined),
+      (isRequestError(error) ? { status: error.status, message: error.message, ...(error.responseCode && { responseCode: error.responseCode }) } : undefined) ??
+      (error instanceof RecallRequestError ? { status: error.status, message: error.message } : undefined),
     async beforeRoutes(req, res, path, method) {
       return handleIntakeRequest(student.intake, req, res, path, method, student.capturePapers, student.workbook);
     },

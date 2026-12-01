@@ -19,7 +19,7 @@ export { workspaceInput, workspaceProofKey, type WorkspaceWitness };
 import { createWorkspaceAgentHost } from '../../modules/companion/workspace-agent-host.ts';
 import { presentationCatalog } from '../../surfaces/shared/presentation/index.ts';
 import type { ReadArtifactAssessmentWitness } from './artifact-assessment.ts';
-import { openObjectiveActivity } from './belief-evidence.ts';
+import { openObjectiveActivity } from '../../modules/companion/belief-studio-host.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import type { OpenedCurrentLearningObject } from './current-learning-object.ts';
 import { purpose, studioHost, studioLearner, studioModule, toWitness, ulidExact } from './identity.ts';

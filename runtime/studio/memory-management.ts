@@ -8,7 +8,7 @@ import { hiddenMemoryPurpose, manageMemoryAssertionCommand, memoryAssertionType 
 import { setMemoryHoldCommand } from '../../modules/companion/memory-keypoints.ts';
 import { listManagedMemory, readHiddenAssertionUndo } from '../../modules/companion/memory-overview.ts';
 import { buildManageExtractedInput, isUndoToken, parseRevokeSourceInput } from '../../modules/companion/memory-slice.ts';
-import { hypothesisIsHead, openObjectiveCitations } from './belief-evidence.ts';
+import { hypothesisIsHead, openObjectiveCitations } from '../../modules/companion/belief-studio-host.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { openStudioEndpointHost } from './endpoint-kit.ts';
 import { openHypothesisObject } from './hypothesis-object.ts';

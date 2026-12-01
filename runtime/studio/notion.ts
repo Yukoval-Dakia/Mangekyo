@@ -223,7 +223,6 @@ export async function confirmNotionDispatch(db: Db, pages: Awaited<ReturnType<ty
 }
 
 const blockPolicy = { slot: { type: notionBlockSlot }, deriver: notionBlockDeriver, purpose: learningReader.purpose };
-export const notionBlockRoute = { deriver: notionBlockDeriver };
 const blockRecovery = { slotType: notionBlockSlot, deriver: notionBlockDeriver, code: 'notion-remote-unconfirmed', migrateDefaultLane: true };
 const blockAccess = (tx: ReadTransaction) => selectedAccess(tx, { purpose: learningReader.purpose, recipientId: learningReader.id, maySend: () => true }, true);
 const exhaustBlock = (db: Db, ref: WorkRef, remote: boolean) =>

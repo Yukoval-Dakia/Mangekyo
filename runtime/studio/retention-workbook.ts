@@ -56,10 +56,7 @@ export function studioWorkbookEvidence(as: string, maySend: WorkspaceSourceRecip
     reject: (status, message) => new RequestError(status, message), edgeType: knowledgeEdgeType, questionType,
   });
 }
-export function retentionWorkbookEvidence(readIssuance: typeof readPosttestIssuance = (...args) => readPosttestIssuance(...args)) {
-  return studioWorkbookEvidence(retentionPurpose, () => true, readIssuance);
-}
 export const {
   openRetentionTarget, openControlledSubmission, readWorkbookObservation, readWorkbookEvidence,
   readComparableWorkbookEvidence, readItemDimensions, readItemConceptLinks,
-} = retentionWorkbookEvidence();
+} = studioWorkbookEvidence(retentionPurpose, () => true);

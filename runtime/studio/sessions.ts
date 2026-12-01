@@ -32,7 +32,7 @@ export { readOwnStudyTurn, readTeachingTurn } from './reading.ts';
 import type { RecallHttp } from './recall-http.ts';
 import { checkProviderAccount, loadSettings, providerAccount } from './settings.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
-import type { ForegroundDigest } from './foreground-digest.ts';
+import type { ForegroundDigest } from '../../modules/activity/foreground-digest.ts';
 import { areMemoryClaimsCurrent, recoverTurnMemoryReceipts, teachingMemoryBasis } from './memory-claims.ts';
 import { currentObjectAlias, readCurrentLearningObject } from './current-learning-object.ts';
 import { studioJitCounter, type StudioJitCounter } from './first-turn-jit.ts';

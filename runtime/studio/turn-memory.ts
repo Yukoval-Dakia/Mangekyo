@@ -7,7 +7,7 @@ import { applyClaimCommand, claimEvidence, claimId, ClaimInputError, claimRef, e
 import { memoryAssertionType } from '../../modules/companion/memory-assertion.ts';
 import { extractDeliveredClaimRefs, mergeDeliveredRanges } from '../../modules/companion/memory-slice.ts';
 import type { ActivityCitation } from '../../modules/companion/understanding.ts';
-import { hypothesisIsHead, openObjectiveCitations } from './belief-evidence.ts';
+import { hypothesisIsHead, openObjectiveCitations } from '../../modules/companion/belief-studio-host.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import type { OpenedCurrentLearningObject } from './current-learning-object.ts';
 import { openHypothesisObject } from './hypothesis-object.ts';

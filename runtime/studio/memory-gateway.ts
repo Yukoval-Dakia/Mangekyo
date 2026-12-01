@@ -14,7 +14,7 @@ import {
 } from '../../modules/companion/memory-gateway-host.ts';
 import { learnerPreferenceType } from '../../modules/learner/preference-values.ts';
 import { memoryGraphNeighbors, projectLearnerModelFlowSignals } from '../../modules/learner/record-flow.ts';
-import { openObjectiveCitations } from './belief-evidence.ts';
+import { openObjectiveCitations } from '../../modules/companion/belief-studio-host.ts';
 import { openHypothesisObject } from './hypothesis-object.ts';
 import { purpose, purposeReader, slotType, studioHost, studioLearner, toWitness } from './identity.ts';
 import { currentMemoryClaims, openClaimEvidence, readClaimValue } from './memory-claims.ts';
@@ -53,7 +53,7 @@ export async function readMemoryGateway(options: {
       openGraphEdge: async (inner, id) => (await graphStudioEngine.openKnowledgeEdge(inner, id, access))?.opened.map(([fact, mode]) => toWitness(fact, mode)),
       currentClaims: currentMemoryClaims,
       readClaimValue,
-      openClaimEvidence,
+      openClaimEvidence: (inner, evidence, excerpt, start, legacy) => openClaimEvidence(inner, evidence as never, excerpt, start, legacy) as never,
       openObjectiveCitations: (inner, refs) => openObjectiveCitations(inner, refs, purpose, maySend),
       openHypothesisObject: (inner, data) => openHypothesisObject(inner, data, maySend),
       openUnderstandingCitations: (inner, refs) => openUnderstandingCitations(inner, refs, purpose, maySend),

@@ -1,10 +1,9 @@
 import type { Db, ReadTransaction } from '../../kernel/src/host-api.ts';
 import { createCommandHandler, createPropagationHooks, withLearnerLock } from '../../kernel/src/index.ts';
-import { planReview, readEligibleReview, reviewDedupKey } from '../../modules/companion/worksheet-policy.ts';
+import { readEligibleReview } from '../../modules/companion/worksheet-policy.ts';
 import { generateResearchDraft } from '../../executors/teaching/research-worker.ts';
 import { invokeBackgroundCompletion } from '../../executors/teaching/background-llm.ts';
 import { learnerId, type FactId } from '../../kernel/src/declarations/ids.ts';
-import type { FactSnapshot } from '../../kernel/src/declarations/types.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { cancelWork, failWork, readReadyWork, type WorkRef, type WorkRequest } from '../../kernel/src/work/index.ts';
 import {
@@ -12,22 +11,15 @@ import {
 } from '../../kernel/src/work/todos.ts';
 import type { FactRevisionBasis } from '../../kernel/src/declarations/fact-basis.ts';
 import { isWorksheetProfile, researchPurpose, ResearchBasisChanged, publishWorksheet, worksheetDraft } from '../../modules/companion/research.ts';
+import { createWorksheetReads } from '../../modules/companion/research-studio-host.ts';
 import { researchReader, readWorksheet, reviewAccess, worksheetPublication, whenAvailable } from '../studio/research-sources.ts';
 import { runEffect } from '../../kernel/src/work/effects.ts';
 import { bindWorkPayload } from '../../kernel/src/work/payload.ts';
 import { resolveAuthorizedProvider } from '../studio/endpoint-kit.ts';
 
-export const modelReviewSpec = (tx: ReadTransaction, spec: TodoSpec) => planReview(reviewAccess(tx), spec);
 export const eligibleBasis = (tx: ReadTransaction, spec: TodoSpec, settingsId: FactId) =>
   whenAvailable(() => readEligibleReview(reviewAccess(tx), spec, settingsId));
-
-export async function worksheetView(tx: ReadTransaction, source: FactSnapshot | null, settingsRevision?: number) {
-  const worksheet = (source && await readWorksheet(tx, source))?.worksheet ?? null;
-  if (worksheet || !source?.purpose.includes(researchPurpose) || settingsRevision === undefined) return { worksheet };
-  const reason = await readLatestTodoUnavailable(tx, reviewDedupKey({ id: source.ref.id, revision: source.ref.rev, accessEpoch: source.accessEpoch }),
-    settingsRevision);
-  return { worksheet, ...(reason === 'model_unavailable' && { failure: reason }) };
-}
+export const { modelReviewSpec, worksheetView } = createWorksheetReads({ reviewAccess, readWorksheet, readLatestTodoUnavailable, researchPurpose });
 const sameAttachmentBasis = (left: readonly FactRevisionBasis[], right: readonly FactRevisionBasis[]) => left.length === right.length
   && left.every((e, i) => e.id === right[i]?.id && e.rev === right[i]?.rev && e.epoch === right[i]?.epoch);
 

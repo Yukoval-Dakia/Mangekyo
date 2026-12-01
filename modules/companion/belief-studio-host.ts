@@ -1,12 +1,14 @@
-import { createAuthorizedFactReader, factId, readable, type ReadTransaction } from '../../kernel/src/index.ts';
-import { readActivitySubmissionBirth } from '../../modules/activity/learning-attempt-read.ts';
-import { posttestSubmissionType } from '../../modules/activity/retention-posttest.ts';
-import { workbookAttemptType } from '../../modules/activity/workbook-values.ts';
-import { objectiveBeliefEvidence } from '../../modules/companion/belief.ts';
-import { memoryAssertionType } from '../../modules/companion/memory-assertion.ts';
-import { opensCitation, type ActivityCitation } from '../../modules/companion/understanding.ts';
-import { areMemoryClaimsCurrent, claimWitness } from './memory-claims.ts';
-import type { WorkspaceSourceRecipient } from './source-read.ts';
+import { createAuthorizedFactReader, factId, readable, type FactSnapshot, type ReadTransaction } from '@mangekyo/kernel';
+import { readActivitySubmissionBirth } from '@mangekyo/module-activity/facts/learning-attempt-read';
+import { posttestSubmissionType } from '@mangekyo/module-activity/facts/retention-posttest';
+import { workbookAttemptType } from '@mangekyo/module-activity/facts/workbook-values';
+import { objectiveBeliefEvidence } from './belief.ts';
+import { memoryAssertionType } from './memory-assertion.ts';
+import { checkMemoryClaimsCurrent } from './memory-overview.ts';
+import { opensCitation, type ActivityCitation } from './understanding.ts';
+
+export type WorkspaceSourceRecipient = ((fact: FactSnapshot) => boolean) & {notionRecipientId?: string};
+const claimWitness = (fact: FactSnapshot) => ({id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch});
 
 export function openObjectiveActivity(tx: ReadTransaction, id: string, purpose: string, maySend: WorkspaceSourceRecipient) {
   return readable(async () => {
@@ -21,5 +23,5 @@ export async function openObjectiveCitations(tx: ReadTransaction, refs: readonly
   return sources.filter((source, index): source is NonNullable<typeof source> => !!source && opensCitation(source, refs[index]!));
 }
 export function hypothesisIsHead(tx: ReadTransaction, id: string, ownTurn?: string, except?: string) {
-  return areMemoryClaimsCurrent(tx, [id], ownTurn, except, true, memoryAssertionType);
+  return checkMemoryClaimsCurrent(tx, [id], ownTurn, except, true, memoryAssertionType);
 }

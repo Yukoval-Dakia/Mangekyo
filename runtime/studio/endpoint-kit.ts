@@ -47,11 +47,6 @@ type ErrorClassifier = (error: unknown) => EndpointFailure | null | undefined;
 export const requestError = (status: number, message: string, code?: string) => new RequestError(status, message, code);
 export const isRequestError = (error: unknown) => error instanceof RequestError;
 
-export function expectedStudioRequestError(error: unknown) {
-  if (isRequestError(error)) return { status: error.status, message: error.message, ...(error.responseCode && { responseCode: error.responseCode }) };
-  return undefined;
-}
-
 export function endpointFactId(value: string, label: string): FactId {
   if (!ulidExact.test(value)) throw requestError(400, `${label}无效。`);
   return value as FactId;

@@ -22,7 +22,7 @@ import { executeStudioTeachHost } from '../../modules/plan/teach-studio-host.ts'
 import type { ReadArtifactAssessmentWitness } from './artifact-assessment.ts';
 import { readCurrentLearningObject, type OpenedCurrentLearningObject } from './current-learning-object.ts';
 import { jitWitnessesCurrent, prepareFirstTurnJit, studioJitCounter, type StudioJitCounter } from './first-turn-jit.ts';
-import { foregroundDigest } from './foreground-digest.ts';
+import { buildForegroundDigest } from '../../modules/activity/foreground-digest.ts';
 import { requiresAccountConfirmation, sameRoute, workspaceGrantChecker, workspaceRouteRevision } from './harness.ts';
 import {
   confirmedTeachingMethod, learningToolsMethod, methodName, modelRecipientId,
@@ -100,7 +100,7 @@ export async function teach(
     readRetentionBasis: (tx, slot, maySend) => readRetentionBasis(tx, slot as RadarSlot, { callerPurpose: purpose, maySend }),
     verifyRetentionBases, teachingMemoryBasis, questionReceiptsCurrent,
     companionForegroundSummary: (feedback, count) => companionForegroundSummary(feedback as never, count),
-    foregroundDigest: (slotKey, manifest, sourceIds, summary) => foregroundDigest(slotKey, manifest, sourceIds, summary as never),
+    foregroundDigest: (slotKey, manifest, sourceIds, summary) => buildForegroundDigest(slotKey, manifest.inputs, sourceIds, summary as never),
     prepareTeachingTurn: (submission, deriver, loadPriorTurn) =>
       prepareTeachingTurn({ submission, deriver, methodName, learningToolsMethod }, {
         loadPriorTurn, requiresAccountConfirmation, resolveTask: turnTask,
