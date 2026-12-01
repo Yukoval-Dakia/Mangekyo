@@ -242,13 +242,15 @@ export class NotionMcpSession {
     return headers;
   }
 
-  private async post(payload: unknown, deadline: Deadline, token: string): Promise<Response> {
+  private async post(payload: unknown, deadline: Deadline, token: string, additions: Record<string, string> = {}): Promise<Response> {
     const body = JSON.stringify(payload);
     if (Buffer.byteLength(body) > maximumRequestBytes) throw new NotionMcpTransportFailure('MCP request exceeds the byte limit');
+    const headers = this.headers(token);
+    for (const [key, value] of Object.entries(additions)) headers.set(key, value);
     try {
       return await fetch(this.url, {
         method: 'POST',
-        headers: this.headers(token),
+        headers,
         body,
         redirect: 'error',
         signal: deadline.signal,
@@ -260,36 +262,42 @@ export class NotionMcpSession {
 
   private async ensureInitialized(deadline: Deadline, token: string): Promise<string> {
     if (this.initialized) return token;
-    const id = this.nextId++;
-    const response = await this.post({
-      jsonrpc: '2.0',
-      id,
-      method: 'initialize',
-      params: {
-        protocolVersion: proposedProtocolVersion,
-        capabilities: {},
-        clientInfo: { name: 'mangekyo-capture', version: '1' },
-      },
-    }, deadline, token);
-    const sessionId = response.headers.get('mcp-session-id');
-    if (sessionId !== null) {
-      if (!sessionId || sessionId.length > 1024 || !visibleAscii.test(sessionId)) {
-        await cancelBody(response);
-        throw new NotionMcpTransportFailure('MCP session ID is invalid');
+    try {
+      const id = this.nextId++;
+      const response = await this.post({
+        jsonrpc: '2.0',
+        id,
+        method: 'initialize',
+        params: {
+          protocolVersion: proposedProtocolVersion,
+          capabilities: {},
+          clientInfo: { name: 'mangekyo-capture', version: '1' },
+        },
+      }, deadline, token);
+      const sessionId = response.headers.get('mcp-session-id');
+      if (sessionId !== null) {
+        if (!sessionId || sessionId.length > 1024 || !visibleAscii.test(sessionId)) {
+          await cancelBody(response);
+          throw new NotionMcpTransportFailure('MCP session ID is invalid');
+        }
+        this.sessionId = sessionId;
       }
-      this.sessionId = sessionId;
+      const result = rpcResult(await readRpcResponse(response, id, deadline));
+      if (!isObject(result) || typeof result.protocolVersion !== 'string' ||
+          !supportedProtocolVersions.has(result.protocolVersion) || !isObject(result.capabilities)) {
+        throw new NotionMcpTransportFailure('MCP initialize result is invalid');
+      }
+      this.negotiatedVersion = result.protocolVersion;
+      const notice = await this.post({ jsonrpc: '2.0', method: 'notifications/initialized' }, deadline, token);
+      await cancelBody(notice);
+      if (!notice.ok && notice.status !== 202) throw new NotionMcpTransportFailure('MCP initialized notification failed');
+      this.initialized = true;
+      return token;
+    } catch (error) {
+      this.sessionId = undefined;
+      this.negotiatedVersion = undefined;
+      throw error;
     }
-    const result = rpcResult(await readRpcResponse(response, id, deadline));
-    if (!isObject(result) || typeof result.protocolVersion !== 'string' ||
-        !supportedProtocolVersions.has(result.protocolVersion) || !isObject(result.capabilities)) {
-      throw new NotionMcpTransportFailure('MCP initialize result is invalid');
-    }
-    this.negotiatedVersion = result.protocolVersion;
-    const notice = await this.post({ jsonrpc: '2.0', method: 'notifications/initialized' }, deadline, token);
-    await cancelBody(notice);
-    if (!notice.ok && notice.status !== 202) throw new NotionMcpTransportFailure('MCP initialized notification failed');
-    this.initialized = true;
-    return token;
   }
 
   /** Call one MCP tool. The token provider is consulted for every batch so a
@@ -324,16 +332,11 @@ export class NotionMcpSession {
         jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args },
       }, deadline, token), id, deadline));
     }
-    const headers = this.headers(token);
-    headers.set('mcp-protocol-version', latest);
-    headers.set('mcp-method', 'tools/call');
-    headers.set('mcp-name', name);
-    const response = await fetch(this.url, { method: 'POST', headers, redirect: 'error', signal: deadline.signal,
-      body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args, _meta: {
+    const response = await this.post({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args, _meta: {
         'io.modelcontextprotocol/protocolVersion': latest,
         'io.modelcontextprotocol/clientCapabilities': {},
         'io.modelcontextprotocol/clientInfo': { name: 'Mangekyo', version: '1' },
-      } } }) });
+      } } }, deadline, token, { 'mcp-protocol-version': latest, 'mcp-method': 'tools/call', 'mcp-name': name });
     if (response.status === 400) {
       const failure = parseResponsePayload(await readBoundedText(response, maximumResponseBytes), id);
       const data = isObject(failure?.error) && failure.error.code === -32022 && isObject(failure.error.data) ? failure.error.data : undefined;

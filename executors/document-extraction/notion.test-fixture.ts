@@ -1,25 +1,27 @@
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, type RequestListener } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { completeNotionOAuthCallback, startNotionOAuth } from './notion-oauth.ts';
 
-export async function mockNotion(page: (id: string) => unknown = () => null) {
-  const state = { refreshes: 0, exchanges: 0, calls: 0, reject: false, revoked: false, truncated: false, legacy: false, registration: 0 };
+export async function mockNotion(page: (id: string) => unknown = () => null, separateIssuer = false) {
+  const state = { refreshes: 0, exchanges: 0, calls: 0, reject: false, revoked: false, truncated: false,
+    legacy: false, registration: 0, omitExpiry: false, omitRefresh: false };
   const folder = await mkdtemp(join(tmpdir(), 'mangekyo-notion-fixture-'));
-  let origin = '', challenge = '', redirect = '';
-  const server = createServer(async (req, res) => {
+  let origin = '', authOrigin = '', issuer = '', challenge = '', redirect = '';
+  const handler: RequestListener = async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += String(chunk);
     const form = new URLSearchParams(raw);
     const send = (body: unknown, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body)); };
     switch (req.url) {
-      case '/meta': return send({ resource: `${origin}/mcp`, authorization_servers: [origin] });
+      case '/meta': return send({ resource: `${origin}/mcp`, authorization_servers: [issuer] });
+      case '/.well-known/oauth-authorization-server/tenant':
       case '/.well-known/oauth-authorization-server': return send({
-        issuer: origin, authorization_endpoint: `${origin}/authorize`, token_endpoint: `${origin}/token`,
-        registration_endpoint: `${origin}/register`, revocation_endpoint: `${origin}/revoke`,
+        issuer, authorization_endpoint: `${authOrigin}/authorize`, token_endpoint: `${authOrigin}/token`,
+        registration_endpoint: `${authOrigin}/register`, revocation_endpoint: `${authOrigin}/revoke`,
         code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['none'], authorization_response_iss_parameter_supported: true,
       });
       case '/register': state.registration++; return send({ client_id: 'fixture-client' }, 201);
@@ -32,8 +34,9 @@ export async function mockNotion(page: (id: string) => unknown = () => null) {
           createHash('sha256').update(form.get('code_verifier') ?? '').digest('base64url') === challenge;
         const refreshOk = !state.reject && form.get('refresh_token') === `fixture-refresh-${state.refreshes - 1}`;
         if (!bound || (refresh ? !refreshOk : !pkce)) return send({ error: 'invalid_grant' }, 400);
-        return send({ token_type: 'Bearer', access_token: `fixture-access-${state.refreshes}`, refresh_token: `fixture-refresh-${state.refreshes}`,
-          expires_in: 3600, workspace_name: 'Study Vault', workspace_id: 'workspace-1' });
+        return send({ token_type: 'Bearer', access_token: `fixture-access-${state.refreshes}`,
+          ...(state.omitRefresh ? {} : { refresh_token: `fixture-refresh-${state.refreshes}` }),
+          ...(state.omitExpiry ? {} : { expires_in: 3600 }), workspace_name: 'Study Vault', workspace_id: 'workspace-1' });
       }
       case '/mcp': {
         if (!req.headers.authorization) {
@@ -63,27 +66,35 @@ export async function mockNotion(page: (id: string) => unknown = () => null) {
       }
       default: return send({}, 404);
     }
-  });
+  };
+  const server = createServer(handler);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Missing fixture address');
   origin = `http://127.0.0.1:${address.port}`;
-  const previous = [process.env.MANGEKYO_NOTION_TEST_ORIGIN, process.env.MANGEKYO_NOTION_TEST_DIR];
-  Object.assign(process.env, { MANGEKYO_NOTION_TEST_ORIGIN: `${origin}/mcp`, MANGEKYO_NOTION_TEST_DIR: folder });
+  const auth = separateIssuer ? createServer(handler) : server;
+  if (separateIssuer) { auth.listen(0, '127.0.0.1'); await once(auth, 'listening'); }
+  const authAddress = auth.address();
+  if (!authAddress || typeof authAddress === 'string') throw new Error('Missing OAuth fixture address');
+  authOrigin = `http://127.0.0.1:${authAddress.port}`;
+  issuer = `${authOrigin}${separateIssuer ? '/tenant' : ''}`;
+  const previous = [process.env.MANGEKYO_NOTION_MCP_TEST_ORIGIN, process.env.MANGEKYO_NOTION_TEST_DIR];
+  Object.assign(process.env, { MANGEKYO_NOTION_MCP_TEST_ORIGIN: `${origin}/mcp`, MANGEKYO_NOTION_TEST_DIR: folder });
   return { state, folder, endpoint: `${origin}/mcp`, async begin() {
     const host = `127.0.0.1:${address.port}`;
     const start = await startNotionOAuth(host, 'browser-fixture');
     const params = new URL(start.authorizeUrl).searchParams;
     challenge = params.get('code_challenge') ?? '';
     redirect = start.redirectUri;
-    return { params, finish: (binder = 'browser-fixture', issuer = origin) => completeNotionOAuthCallback(new URLSearchParams({
-      state: params.get('state') ?? '', code: 'one-time', iss: issuer,
+    return { params, finish: (binder = 'browser-fixture', responseIssuer = issuer) => completeNotionOAuthCallback(new URLSearchParams({
+      state: params.get('state') ?? '', code: 'one-time', iss: responseIssuer,
     }), binder, host, async () => {}) };
   }, async close() {
-    const keys = ['MANGEKYO_NOTION_TEST_ORIGIN', 'MANGEKYO_NOTION_TEST_DIR'];
+    const keys = ['MANGEKYO_NOTION_MCP_TEST_ORIGIN', 'MANGEKYO_NOTION_TEST_DIR'];
     keys.forEach((key, index) => { const value = previous[index]; if (value === undefined) delete process.env[key]; else process.env[key] = value; });
     await server[Symbol.asyncDispose]();
+    if (auth !== server) await auth[Symbol.asyncDispose]();
     await rm(folder, { recursive: true, force: true });
   } };
 }

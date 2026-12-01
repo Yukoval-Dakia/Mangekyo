@@ -102,27 +102,30 @@ export function serve(
   json('POST', '/api/care/pause/resume', resumePause);
   json('DELETE', '/api/care/pause', resumePause);
   offline('/api/iqdb/proposals', (input, wm) => iqdb.proposals(input, wm), 201); offline('/api/iqdb/papers', (input, wm) => iqdb.papers(input, wm), 201);
-  get('/api/notion/settings', () => notion.settings());
+  get('/api/notion/settings', (_p, url) => notion.settings(url.host));
+  post('/api/notion/oauth/config', async (input, _p, req) => notion.saveRestConfig(input, req.headers.host));
   const notionCookie = (value: string, age: number, secure: boolean) =>
     `notion_oauth=${value}; Path=/api/notion/oauth/callback; HttpOnly; SameSite=Lax; Max-Age=${age}${secure ? '; Secure' : ''}`;
-  post('/api/notion/oauth/start', async (_input, _p, req, res) => {
+  post('/api/notion/oauth/start', async (input, _p, req, res) => {
+    if (input.connection === undefined || input.connection === 'rest') return notion.startOAuth(req.headers.host);
+    if (input.connection !== 'mcp') throw requestError(400, '请选择 Notion 连接方式。');
     const binder = crypto.randomUUID();
     const started = await notion.startOAuth(req.headers.host, binder);
     res.setHeader('Set-Cookie', notionCookie(binder, 600, started.redirectUri.startsWith('https:')));
     return { authorizeUrl: started.authorizeUrl };
   });
-  post('/api/notion/oauth/disconnect', async (input, _p, _req, res) => {
+  post('/api/notion/oauth/disconnect', async input => {
     if (input.confirmed !== true) throw requestError(400, '请确认断开 Notion 连接。');
-    const receipt = await notion.disconnectOAuth();
-    res.setHeader('X-Deletion-Watermark', receipt.watermark);
-    return receipt;
+    if (input.connection === 'rest') return notion.disconnectRest();
+    if (input.connection === 'mcp') return notion.disconnectOAuth();
+    throw requestError(400, '请选择 Notion 连接方式。');
   });
   raw('GET', '/api/notion/oauth/callback', async (req, res, _p, url) => {
     const binder = /(?:^|;\s*)notion_oauth=([a-f0-9-]+)(?:;|$)/.exec(req.headers.cookie ?? '')?.[1] ?? '';
     const out = await notion.completeOAuth(url.searchParams, binder, req.headers.host)
       .catch(() => ({ ok: false as const, reason: '未能完成 Notion 授权，请重试。' }));
     const loc = out.ok
-      ? '/me?section=privacy&notion=connected'
+      ? `/me?section=privacy&notion=${url.searchParams.get('state')?.startsWith('mcp-') ? 'connected' : 'rest-connected'}`
       : `/me?section=privacy&notion=error&reason=${encodeURIComponent(out.reason)}`;
     res.writeHead(302, { Location: loc, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
       'Set-Cookie': notionCookie('', 0, !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(url.host)) }).end();
@@ -130,6 +133,7 @@ export function serve(
   offline('/api/notion/selections/(grant|revoke|sync)', (input, _wm, [action]) => notion.mutate(action!, input));
   offline('/api/notion/sources/:ulid/(purpose|retract)', (input, _wm, [id, action]) => notion.mutate(action!, input, id!));
   raw('GET', '/api/notion/sources/:ulid', (_req, res, [id], url) => notion.read(id!, url.searchParams.get('view'), d => sendJson(res, 200, d)));
+  offline('/api/notion/mcp/verify', input => notion.verifyPage(input));
   get('/api/workspace/access', (_p, url) => workspace.list(url.searchParams)); getOne('/api/workspace/records/:ulid/flow', id => workspace.flow(id));
   get('/api/workspace/access/providers', () => workspace.providers()); get('/api/workspace/access/records/:ulid', ([id], url) => workspace.record(id!, url.searchParams));
   putOne('/api/workspace/access/records/:ulid', (id, input) => workspace.setTeaching(id, input)); postOne('/api/workspace/observations/:ulid/undo', (id, input) => workspace.undoObservation(id, input));

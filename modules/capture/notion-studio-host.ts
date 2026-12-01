@@ -109,6 +109,7 @@ export type NotionMutatePorts = {
   readonly makeError: (status: number, message: string) => Error;
   readonly denialOwner: (id: string, epoch: string) => string;
   readonly availablePresets: () => Promise<ReturnType<typeof buildNotionPresets>>;
+  readonly mcpConnected?: () => boolean;
   readonly selectionAt: (tx: ReadTransaction, id: string) => Promise<NotionSelection | null>;
   readonly live: (tx: ReadTransaction, id: string, epoch: string, watermark: string, page?: string) => Promise<NotionSelection>;
   readonly checkDenial: (tx: ReadTransaction, id: string, epoch: string, page?: string) => Promise<void>;
@@ -142,7 +143,8 @@ export function createNotionMutator(ports: NotionMutatePorts) {
         { action: 'sync', selectionId, epoch, watermark },
         async () => JSON.stringify(await save()),
         async () => {
-          await ports.live(tx, selectionId, epoch, watermark);
+          const selection = await ports.live(tx, selectionId, epoch, watermark);
+          if (selection.remote === 'mcp') throw ports.makeError(422, 'Notion MCP 仅核实页面访问。同步请使用 REST。');
         },
       );
       const result = JSON.parse(encoded) as SyncReceipt;
@@ -289,6 +291,8 @@ export function createNotionMutator(ports: NotionMutatePorts) {
         { action, fields: fields as Json, watermark },
         async () => {
           if ('settings' in change) {
+            if (change.settings.remote === 'mcp' && !ports.mcpConnected?.())
+              throw ports.makeError(409, 'Notion MCP 连接已失效。');
             const bad = checkNotionPresetGrant(await ports.availablePresets(), change.settings);
             if (bad) throw ports.makeError(bad.status, bad.message);
           }

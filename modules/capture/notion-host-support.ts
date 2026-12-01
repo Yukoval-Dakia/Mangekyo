@@ -5,7 +5,9 @@ import {
 } from '@mangekyo/kernel';
 import { notionConfirmPageAccess, notionReadPage, NotionSourceChanged, NotionSourceUnavailable } from './notion-api.ts';
 import { notionBlockSlot } from './notion-block-work.ts';
-import { notionSelectionType, notionSelectionWitness, revokeNotionSelectionCommand } from './notion-selection.ts';
+import { notionEpoch, notionSelectionType, notionSelectionWitness, revokeNotionSelectionCommand, type NotionSelection } from './notion-selection.ts';
+import { notionSelectionId } from './notion-values.ts';
+import { submittedWatermark } from './request.ts';
 import {
   buildNotionInvalidationTarget, filterInvalidatedNotionTargets, notionBlockRetirementMatchesSlot,
   notionPageObservationType, notionRecordPurpose, notionRefreshHasChanges, notionRevisionDiff,
@@ -136,22 +138,35 @@ export type NotionSettingsDeps = {
 
 export async function withdrawNotionConnection(tx: DbTransaction, watermark: string,
   revoke: (command: { type: string; id: ReturnType<typeof commandId>; input: { selectionId: string; expectedEpoch: string } }) => Promise<unknown>,
-  force: boolean,
+  remote: 'rest' | 'mcp',
 ) {
   const { rows } = await tx.query<{ id: string; epoch: number }>(`SELECT r.data->>'id' AS id, r.rev AS epoch
     FROM facts f JOIN fact_revs r ON (f.learner_id,f.id,f.current_rev)=(r.learner_id,r.fact_id,r.rev)
     WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL AND r.data->'active'='true'::jsonb
-    ORDER BY f.id`, [tx.learner, notionSelectionType]);
+      AND coalesce(r.data->>'remote', 'rest')=$3
+    ORDER BY f.id`, [tx.learner, notionSelectionType, remote]);
   for (const { id, epoch } of rows) await revoke({
     type: revokeNotionSelectionCommand,
-    id: commandId(stableId('notion-connection-withdrawal', id, String(epoch))),
+    id: commandId(stableId('notion-connection-withdrawal', id, String(epoch), watermark)),
     input: { selectionId: id, expectedEpoch: String(epoch) },
   });
-  if (!rows.length && !force) return watermark;
-  return tx.withLearnerWrite(async tick => {
-    await tx.insert('tombstones', { learner_id: tx.learner, id: stableId('notion-connection', tick), kind: 'fact', generation: tick });
-    return tick;
-  });
+}
+
+export async function verifyMcpPage(input: Record<string, unknown>, snapshot: NotionSettingsDeps['snapshot'],
+  live: (tx: ReadTransaction, id: string, epoch: string, watermark: string) => Promise<NotionSelection>,
+  read: (selection: NotionSelection, watermark: string) => Promise<unknown>,
+  ErrorType: new (status: number, message: string) => Error,
+) {
+  let id, epoch;
+  try { id = notionSelectionId(input.selectionId); epoch = notionEpoch(input.expectedEpoch); }
+  catch { throw new ErrorType(400, 'Notion MCP 页面或授权版本无效。'); }
+  if (input.deletionWatermark === undefined) throw new ErrorType(400, '需要设备原始删除水位。');
+  const watermark = submittedWatermark(input);
+  const selection = await snapshot(tx => live(tx, id, epoch, watermark));
+  if (selection.remote !== 'mcp') throw new ErrorType(422, '请选择 MCP 连接下的页面。');
+  await read(selection, watermark);
+  await snapshot(tx => live(tx, id, epoch, watermark));
+  return { selectionId: id, epoch, verified: true };
 }
 
 export function openNotionSettings(deps: NotionSettingsDeps) {
@@ -163,7 +178,7 @@ export function openNotionSettings(deps: NotionSettingsDeps) {
     for (const { id } of rows) {
       const current = await deps.selectionAt(tx, id);
       if (!current) continue;
-      const { root, preset, recipients, selectionEpoch: epoch, active } = current;
+      const { root, preset, recipients, selectionEpoch: epoch, active, remote } = current;
       const visible = [];
       if (active && deps.connection.configured) for (const source of await deps.sources(tx, current, true)) {
         try {
@@ -171,7 +186,7 @@ export function openNotionSettings(deps: NotionSettingsDeps) {
           visible.push({ id: source.id, rev: source.rev, accessEpoch: fact.accessEpoch, purpose: fact.purpose });
         } catch { continue; }
       }
-      selections.push({ selectionId: id, epoch, active, root, preset, recipients, label: root.id, sources: visible });
+      selections.push({ selectionId: id, epoch, active, root, preset, recipients, remote: remote ?? 'rest', label: root.id, sources: visible });
     }
     return { configured: deps.connection.configured, presets: await deps.availablePresets(), selections, watermark: await deps.deletionWatermark(tx) };
   });

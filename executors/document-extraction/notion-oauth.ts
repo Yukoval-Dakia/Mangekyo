@@ -1,17 +1,20 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
+import { withNotionOAuthLock } from './notion-oauth-lock.ts';
 
 export const officialNotionEndpoint = 'https://mcp.notion.com/mcp';
 type Fields = Record<string, unknown>;
 type Server = { issuer: string; authorize: string; token: string; register: string; revoke?: string; requireIssuer: boolean };
 type Client = { id: string; redirect: string; resource: string; server: Server };
-type Grant = { id: string; access: string; refresh: string; issued: number; expires: number; workspaceName?: string; workspaceId?: string };
-type Store = { client?: Client; grant?: Grant; reauth?: true; fence?: string };
-type Pending = { verifier: string; binder: string; expires: number; server: Server; client: Client; fence: string | undefined };
+type Grant = { id: string; access: string; refresh?: string; issued: number; expires?: number; workspaceName?: string; workspaceId?: string };
+type Store = { client?: Client; grant?: Grant; reauth?: true; disconnecting?: string; revision?: string };
+type Pending = { verifier: string; binder: string; expires: number; server: Server; client: Client; revision: string | undefined };
 const pending = new Map<string, Pending>();
+export class NotionOAuthError extends Error {
+  constructor(message: string, readonly status: number, readonly code: string) { super(message); }
+}
 const nonce = () => randomBytes(32).toString('base64url');
 const challenge = (value: string) => createHash('sha256').update(value).digest('base64url');
 const text = (value: unknown, max = 4096) => typeof value === 'string' && value.length <= max &&
@@ -20,7 +23,7 @@ const fields = (value: unknown): Fields => value && typeof value === 'object' &&
 const contains = (value: unknown, item: string) => Array.isArray(value) && value.includes(item);
 
 export const testNotionEndpoint = () => {
-  const value = process.env.MANGEKYO_NOTION_TEST_ORIGIN;
+  const value = process.env.MANGEKYO_NOTION_MCP_TEST_ORIGIN;
   if (!value) return undefined;
   const url = new URL(value);
   if (!process.env.MANGEKYO_NOTION_TEST_DIR || url.protocol !== 'http:' || url.hostname !== '127.0.0.1' ||
@@ -65,21 +68,8 @@ function writeStore(store: Store) {
   }
 }
 
-async function exclusive<T>(run: () => Promise<T>): Promise<T> {
-  const folder = directory();
-  mkdirSync(folder, { recursive: true, mode: 0o700 });
-  const lock = join(folder, 'write.lock');
-  const deadline = Date.now() + 20_000;
-  let descriptor: number;
-  for (;;) {
-    try { descriptor = openSync(lock, 'wx', 0o600); break; }
-    catch (error) {
-      if (fields(error).code !== 'EEXIST' || Date.now() >= deadline) throw error;
-      await delay(25);
-    }
-  }
-  try { return await run(); }
-  finally { closeSync(descriptor); unlinkSync(lock); }
+function exclusive<T>(run: () => Promise<T>): Promise<T> {
+  return withNotionOAuthLock(directory(), () => new NotionOAuthError('Notion 授权正在更新，请重试。', 503, 'notion_oauth_locked'), run);
 }
 
 function sameOrigin(value: unknown, origin: string) {
@@ -122,22 +112,33 @@ async function discover(): Promise<Server> {
   });
   await probe.body?.cancel();
   const metadata = /\bresource_metadata="([^"]+)"/i.exec(probe.headers.get('www-authenticate') ?? '')?.[1];
-  if (probe.status !== 401 || !metadata) throw new Error('无法确认 Notion MCP 授权资源。');
+  if (probe.status !== 401 || !metadata) throw new NotionOAuthError('无法确认 Notion MCP 授权资源。', 502, 'notion_oauth_resource_missing');
   const protectedResource = await exchange(sameOrigin(metadata, origin));
-  if (!protectedResource.ok || protectedResource.data.resource !== endpoint ||
-      !contains(protectedResource.data.authorization_servers, origin)) throw new Error('Notion 授权资源校验失败。');
-  const { ok, data } = await exchange(`${origin}/.well-known/oauth-authorization-server`);
-  if (!ok || data.issuer !== origin || !contains(data.code_challenge_methods_supported, 'S256') ||
-      !contains(data.token_endpoint_auth_methods_supported, 'none')) throw new Error('Notion 授权服务器校验失败。');
-  return {
-    issuer: origin, authorize: sameOrigin(data.authorization_endpoint, origin), token: sameOrigin(data.token_endpoint, origin),
-    register: sameOrigin(data.registration_endpoint, origin), requireIssuer: data.authorization_response_iss_parameter_supported === true,
-    ...(data.revocation_endpoint ? { revoke: sameOrigin(data.revocation_endpoint, origin) } : {}),
-  };
+  const issuers = protectedResource.data.authorization_servers;
+  if (!protectedResource.ok || protectedResource.data.resource !== endpoint || !Array.isArray(issuers))
+    throw new NotionOAuthError('Notion 授权资源校验失败。', 502, 'notion_oauth_resource_invalid');
+  for (const value of issuers.slice(0, 4)) {
+    const issuer = text(value);
+    try {
+      const base = new URL(issuer);
+      if ((base.protocol !== 'https:' && !(testNotionEndpoint() && base.protocol === 'http:' && base.hostname === '127.0.0.1' &&
+          !['4317', '55432'].includes(base.port))) || base.username || base.password || base.search || base.hash) continue;
+      const { ok, data } = await exchange(`${base.origin}/.well-known/oauth-authorization-server${base.pathname === '/' ? '' : base.pathname}`);
+      if (!ok || data.issuer !== issuer || !contains(data.code_challenge_methods_supported, 'S256') ||
+          (data.token_endpoint_auth_methods_supported !== undefined && !contains(data.token_endpoint_auth_methods_supported, 'none'))) continue;
+      return {
+        issuer, authorize: sameOrigin(data.authorization_endpoint, base.origin), token: sameOrigin(data.token_endpoint, base.origin),
+        register: sameOrigin(data.registration_endpoint, base.origin), requireIssuer: data.authorization_response_iss_parameter_supported === true,
+        ...(data.revocation_endpoint ? { revoke: sameOrigin(data.revocation_endpoint, base.origin) } : {}),
+      };
+    } catch { continue; }
+  }
+  throw new NotionOAuthError('Notion 授权服务器元数据校验失败。', 502, 'notion_oauth_metadata_invalid');
 }
 
 function callbackUrl(host: string | undefined) {
-  if (!host || !/^(?:[a-z0-9.-]+|\[::1\])(?::\d{1,5})?$/i.test(host)) throw new Error('Notion 回调地址无效。');
+  if (!host || !/^(?:[a-z0-9.-]+|\[::1\])(?::\d{1,5})?$/i.test(host))
+    throw new NotionOAuthError('Notion 回调地址无效。', 400, 'notion_oauth_redirect_invalid');
   const local = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host);
   return new URL(`${local ? 'http' : 'https'}://${host}/api/notion/oauth/callback`).href;
 }
@@ -148,24 +149,25 @@ export async function startNotionOAuth(host: string | undefined, binder: string)
   const server = await discover();
   return exclusive(async () => {
     const store = readStore();
+    if (store.disconnecting) throw new NotionOAuthError('请先完成断开 Notion MCP 连接。', 409, 'notion_oauth_disconnecting');
     let client = store.client;
-    if (client?.redirect !== redirect || client.resource !== endpoint) {
-      if (store.grant) throw new Error('Notion 连接已绑定到另一个回调地址。');
+    if (client?.redirect !== redirect || client.resource !== endpoint || client.server.issuer !== server.issuer) {
+      if (store.grant) throw new NotionOAuthError('Notion MCP 连接已绑定到另一个回调地址或发行方。', 409, 'notion_oauth_redirect_conflict');
       const { ok, data } = await exchange(server.register, {
         client_name: 'Mangekyō', redirect_uris: [redirect], grant_types: ['authorization_code', 'refresh_token'],
         response_types: ['code'], token_endpoint_auth_method: 'none',
       });
       const id = text(data.client_id, 512);
       if (!ok || !id || (data.token_endpoint_auth_method !== undefined && data.token_endpoint_auth_method !== 'none'))
-        throw new Error('无法注册 Notion OAuth 客户端。');
+        throw new NotionOAuthError('无法注册 Notion OAuth 客户端。', 502, 'notion_oauth_registration_failed');
       client = { id, redirect, resource: endpoint, server };
       writeStore({ ...store, client });
     }
     const now = Date.now();
     for (const [state, session] of pending) if (session.expires <= now || session.binder === binder) pending.delete(state);
     if (pending.size >= 32) throw new Error('Notion 授权会话已满，请稍后重试。');
-    const verifier = nonce(), state = nonce();
-    pending.set(state, { verifier, binder, server, client, fence: store.fence, expires: now + 600_000 });
+    const verifier = nonce(), state = `mcp-${nonce()}`;
+    pending.set(state, { verifier, binder, server, client, revision: store.revision, expires: now + 600_000 });
     const authorizationUrl = new URL(server.authorize);
     authorizationUrl.search = new URLSearchParams({
       response_type: 'code', resource: endpoint, client_id: client.id, redirect_uri: redirect, state,
@@ -179,13 +181,14 @@ function tokens(data: Fields, id: string, prior?: Grant): Grant {
   const access = text(data.access_token);
   const refresh = text(data.refresh_token) || prior?.refresh;
   const lifetime = data.expires_in;
-  if (!/^[\x21-\x7e]+$/.test(access) || !refresh || text(data.token_type).toLowerCase() !== 'bearer' ||
-      typeof lifetime !== 'number' || !Number.isSafeInteger(lifetime) || lifetime <= 0 || lifetime > 31_536_000)
+  if (!/^[\x21-\x7e]+$/.test(access) || text(data.token_type).toLowerCase() !== 'bearer' ||
+      (data.refresh_token !== undefined && !text(data.refresh_token)) ||
+      (lifetime !== undefined && (typeof lifetime !== 'number' || !Number.isSafeInteger(lifetime) || lifetime <= 0 || lifetime > 31_536_000)))
     throw new Error('Notion 返回了无效的令牌响应。');
   const workspaceName = prior?.workspaceName ?? text(data.workspace_name, 256);
   const workspaceId = prior?.workspaceId ?? text(data.workspace_id, 128);
   const issued = Date.now();
-  return { id, access, refresh, issued, expires: issued + lifetime * 1000,
+  return { id, access, issued, ...(refresh ? { refresh } : {}), ...(lifetime === undefined ? {} : { expires: issued + lifetime * 1000 }),
     ...(workspaceName ? { workspaceName } : {}), ...(workspaceId ? { workspaceId } : {}) };
 }
 
@@ -199,7 +202,7 @@ export async function completeNotionOAuthCallback(params: URLSearchParams, binde
     const { client, server } = session;
     const issuer = params.get('iss');
     const store = readStore();
-    if (session.expires <= Date.now() || session.fence !== store.fence || client.id !== store.client?.id ||
+    if (store.disconnecting || session.expires <= Date.now() || session.revision !== store.revision || client.id !== store.client?.id ||
         callbackUrl(host) !== client.redirect || client.resource !== resource() ||
         ((server.requireIssuer || issuer !== null) && issuer !== server.issuer))
       return { ok: false, reason: 'Notion 授权会话校验失败。' } as const;
@@ -213,7 +216,7 @@ export async function completeNotionOAuthCallback(params: URLSearchParams, binde
       if (!ok) throw new Error();
       const grant = tokens(data, nonce());
       await beforeConnect();
-      writeStore({ client: { ...client, server }, grant, fence: nonce() });
+      writeStore({ client: { ...client, server }, grant, revision: nonce() });
       pending.clear();
       return { ok: true } as const;
     } catch { return { ok: false, reason: '未能完成 Notion 授权，请重试。' } as const; }
@@ -221,20 +224,25 @@ export async function completeNotionOAuthCallback(params: URLSearchParams, binde
 }
 
 export function notionGrantId() {
-  try { return readStore().grant?.id; } catch { return undefined; }
+  try { const store = readStore(); return store.disconnecting ? undefined : store.grant?.id; } catch { return undefined; }
 }
 
 export async function resolveNotionAccessToken(id: string, rejected?: string) {
   const usable = (grant: Grant) => grant.access !== rejected &&
-    grant.expires - Date.now() > Math.min(300_000, (grant.expires - grant.issued) / 10);
-  const current = readStore().grant;
+    (grant.expires === undefined || grant.expires - Date.now() > Math.min(300_000, (grant.expires - grant.issued) / 10));
+  const stored = readStore();
+  const current = stored.disconnecting ? undefined : stored.grant;
   if (!current || current.id !== id) throw new Error('Notion 连接已变更。');
   if (usable(current)) return current.access;
   return exclusive(async () => {
     const store = readStore();
     const { client, grant } = store;
-    if (!grant || grant.id !== id || !client) throw new Error('Notion 连接已变更。');
+    if (store.disconnecting || !grant || grant.id !== id || !client) throw new Error('Notion 连接已变更。');
     if (usable(grant)) return grant.access;
+    if (!grant.refresh) {
+      writeStore({ client, reauth: true, revision: nonce() });
+      throw new Error('Notion 授权已过期，需要重新连接。');
+    }
     const { ok, data } = await exchange(client.server.token, new URLSearchParams({
       grant_type: 'refresh_token', client_id: client.id, resource: client.resource, refresh_token: grant.refresh,
     }));
@@ -243,32 +251,37 @@ export async function resolveNotionAccessToken(id: string, rejected?: string) {
       writeStore({ ...store, grant: updated });
       return updated.access;
     }
-    if (data.error === 'invalid_grant' || data.error === 'invalid_client') writeStore({ client, reauth: true, fence: nonce() });
+    if (data.error === 'invalid_grant' || data.error === 'invalid_client') writeStore({ client, reauth: true, revision: nonce() });
     throw new Error('未能续期 Notion 授权。');
   });
 }
 
-export async function disconnectNotionOAuth(clear: () => Promise<string>) {
-  const { client, grant, watermark } = await exclusive(async () => {
-    const { client, grant } = readStore();
+export async function disconnectNotionOAuth(clear: () => Promise<void>) {
+  const { client, grant, revision } = await exclusive(async () => {
+    const store = readStore();
+    const { client, grant } = store;
     pending.clear();
-    writeStore({ ...(client ? { client } : {}), fence: nonce() });
-    return { client, grant, watermark: await clear() };
+    if (!store.disconnecting) writeStore({ ...store, disconnecting: nonce() });
+    await clear();
+    const revision = nonce();
+    writeStore({ ...(client ? { client } : {}), revision });
+    return { client, grant, revision };
   });
   let remoteRevoked = false;
   if (client && grant) {
     try {
       if (client.server.revoke) remoteRevoked = (await exchange(client.server.revoke, new URLSearchParams({
-        token: grant.refresh, token_type_hint: 'refresh_token', client_id: client.id,
+        token: grant.refresh ?? grant.access, token_type_hint: grant.refresh ? 'refresh_token' : 'access_token', client_id: client.id,
       }))).ok;
     } catch { /* The local fence is already committed. */ }
   }
-  return { disconnected: true, watermark, remoteRevoked };
+  return { disconnected: true, revision, remoteRevoked };
 }
 
 export function getNotionOAuthStatus() {
   const store = (() => { try { return readStore(); } catch { return { reauth: true } as Store; } })();
   const grant = store.grant;
-  if (!grant) return { state: store.reauth ? 'reauth_required' : 'none', endpoint: officialNotionEndpoint };
-  return { state: 'connected', workspaceName: grant.workspaceName, endpoint: officialNotionEndpoint };
+  if (!grant || store.disconnecting) return { state: store.disconnecting ? 'disconnecting' : store.reauth ? 'reauth_required' : 'none',
+    connected: false, endpoint: officialNotionEndpoint, revision: store.disconnecting ?? store.revision };
+  return { state: 'connected', connected: true, workspaceName: grant.workspaceName, endpoint: officialNotionEndpoint, revision: store.revision };
 }

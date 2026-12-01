@@ -2,7 +2,8 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { expect, it, vi } from 'vitest';
 import { learnerId } from '@mangekyo/kernel';
-import { NotionChildUnavailable, NotionSourceUnconfirmed, notionReadPage, notionReadRows, notionVersion, type NotionReadRequest, type NotionReadResponse } from './notion-api.ts';
+import { openRestNotionReadTransport } from '../../executors/document-extraction/notion-rest-transport.ts';
+import { NotionChildUnavailable, NotionSourceUnconfirmed, notionReadPage, notionReadRows, notionVersion } from './notion-api.ts';
 import { applyNotionSourceInvalidation, notionBoundedSnapshotForSend, openNotionBoundedSnapshot, prepareNotionBoundedSnapshot, type NotionBoundedSnapshot, type NotionBoundedUse } from './notion-source.ts';
 import { notionSourceProjection } from './notion-values.ts';
 
@@ -62,18 +63,9 @@ it('reads paginated sources and closes bounded handles at the scope of remote ac
   onTestFinished(() => server[Symbol.asyncDispose]());
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('missing test listener');
-  const run = async <T>(requests: Generator<NotionReadRequest, T, NotionReadResponse> | AsyncGenerator<NotionReadRequest, T, NotionReadResponse>) => {
-    let step = await requests.next();
-    while (!step.done) {
-      const request = step.value;
-      const reply = await fetch(`http://127.0.0.1:${address.port}${request.path}`, {
-        method: request.method, headers: { authorization: 'Bearer isolated-token', 'notion-version': notionVersion },
-        ...(request.method === 'POST' ? { body: JSON.stringify(request.body) } : {}),
-      });
-      step = await requests.next({ status: reply.status, body: reply.ok ? await reply.json() : null });
-    }
-    return step.value;
-  };
+  const transport = openRestNotionReadTransport(`http://127.0.0.1:${address.port}`, 'isolated-token', notionVersion,
+    (_status, message) => new Error(message));
+  const run = <T>(requests: Parameters<typeof transport.read<T>>[0]) => transport.read(requests, async () => {});
   const previous = { pageId: id(3), lastEditedTime: timestamp };
   const rows = await run(notionReadRows(root, previous));
   expect(rows).toEqual([previous, { pageId: id(2), lastEditedTime: timestamp }]);

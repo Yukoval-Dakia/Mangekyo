@@ -10,6 +10,7 @@ import {Icon} from '../icons.tsx';
 import {navigateHref} from '../shared/safe-navigation.ts';
 import {isRecord, isUlid, parseQuickPaperResponse} from '../shared/safe-values.ts';
 import {normalizeKnowledgeGraphResponse} from './normalize.ts';
+import {subscribeNotionConnection} from '../notion-connection-events.ts';
 import {
   basisDescription,
   buildGraphLayout,
@@ -1100,7 +1101,7 @@ function DetailPanel({
   );
 }
 
-export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
+function KnowledgeGraphContent(props: KnowledgeGraphViewProps) {
   const {data, loading, error, notFound} = useGraphData(props);
   const [mode, setMode] = useState<GraphViewMode>('graph');
   const [filter, setFilter] = useState<MasteryFilter>('all');
@@ -1228,4 +1229,10 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
 
 export function KnowledgeGraphPanel(props: KnowledgeGraphViewProps) {
   return <KnowledgeGraphView {...props} />;
+}
+
+export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
+  const [revision, setRevision] = useState(0);
+  useEffect(() => subscribeNotionConnection('rest', () => setRevision(value => value + 1)), []);
+  return <KnowledgeGraphContent key={revision} {...props} />;
 }

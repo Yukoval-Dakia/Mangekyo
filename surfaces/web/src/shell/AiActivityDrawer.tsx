@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {subscribeNotionConnection} from "../notion-connection-events";
 import { ApiError, runResearchMaintenance } from "../api";
 import { Icon } from "../icons";
 import { formatUsdMicros } from "../shared/format-time";
@@ -371,6 +372,11 @@ export function AiActivityDrawer({
       }
     }
   }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    return subscribeNotionConnection('rest', () => { setState({status: "loading"}); void load(true); });
+  }, [open, load]);
 
   useEffect(() => {
     if (!open) return;

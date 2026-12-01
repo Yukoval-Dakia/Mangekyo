@@ -8,7 +8,7 @@ export const revokeNotionSelectionCommand = 'capture.revokeNotionSelection';
 export type NotionRetainedPreset = 'storage' | 'learning';
 export type NotionPreset = NotionRetainedPreset | 'turn-only' | 'temporary';
 export type NotionRecipientUse = { readonly id: string; readonly purpose: string };
-type SelectionSettings = { id: string; root: NotionRoot; preset: NotionPreset; recipients: NotionRecipientUse[] };
+type SelectionSettings = { id: string; root: NotionRoot; preset: NotionPreset; recipients: NotionRecipientUse[]; remote?: 'mcp' };
 type ContinuousUse = NotionRecipientUse & { sinceEpoch: string };
 export type NotionSelection = SelectionSettings & {
   active: boolean; selectionEpoch: string; learner: LearnerId; continuity: readonly ContinuousUse[];
@@ -50,7 +50,7 @@ function recipientUse(input: unknown): NotionRecipientUse {
 }
 
 function settings(row: Record<string, unknown>): SelectionSettings {
-  const { preset, recipients } = row;
+  const { preset, recipients, remote } = row;
   if (preset !== 'storage' && preset !== 'learning' && preset !== 'turn-only' && preset !== 'temporary')
     throw new Error('请选择 Notion 用途。');
   const permitted = preset === 'turn-only' || preset === 'temporary'
@@ -60,7 +60,10 @@ function settings(row: Record<string, unknown>): SelectionSettings {
   if (uses.some(use => !permitted.includes(use.purpose))) throw new Error('该用途不属于所选预设。');
   if (new Set(uses.map(use => JSON.stringify([use.id, use.purpose]))).size !== uses.length)
     throw new Error('Notion 接收方与用途重复。');
-  return { id: notionSelectionId(row.selectionId), root: notionRoot(row.root), preset, recipients: uses };
+  const root = notionRoot(row.root);
+  if (remote !== undefined && (remote !== 'mcp' || root.kind !== 'page' || preset !== 'storage' || uses.length))
+    throw new Error('Notion MCP 只支持本人核实单页的访问。');
+  return { id: notionSelectionId(row.selectionId), root, preset, recipients: uses, ...(remote === 'mcp' ? { remote } : {}) };
 }
 
 export function selectionValue(input: unknown): SelectionSettings & { active: boolean; continuity?: ContinuousUse[] } {
@@ -129,13 +132,14 @@ export function selectionChange(input: unknown) {
 
 export function selectionGrant(input: unknown) {
   const row = notionRecord(input);
-  onlyFields(row, ['selectionId', 'expectedEpoch', 'root', 'preset', 'recipients']);
+  onlyFields(row, ['selectionId', 'expectedEpoch', 'root', 'preset', 'recipients', 'remote']);
   return { ...changeTarget(row), settings: settings(row) };
 }
 
 export async function changeNotionSelection(ctx: CommandContext, target: ReturnType<typeof selectionChange>, grant?: SelectionSettings) {
   const current = await readNotionSelection(ctx.read, ctx.learner, target.selectionId);
   if ((current?.selectionEpoch ?? '0') !== target.expectedEpoch) throw new Error('选源代次已变更。');
+  if (current && grant && current.remote !== grant.remote) throw new Error('Notion 选源不能更改连接方式。');
   const id = await notionSelectionFactId(ctx.learner, target.selectionId);
   if (!current) {
     if (!grant) throw new Error('找不到选源。');
@@ -151,9 +155,9 @@ export async function changeNotionSelection(ctx: CommandContext, target: ReturnT
     const excluded = target.recipient;
     const recipients = current.recipients.filter(use => use.id !== excluded.id || use.purpose !== excluded.purpose);
     if (recipients.length === current.recipients.length) throw new Error('找不到选定的接收方与用途。');
-    data = { id: current.id, root: current.root, preset: current.preset, recipients, active: true };
+    data = { id: current.id, root: current.root, preset: current.preset, recipients, active: true, ...(current.remote && { remote: current.remote }) };
   } else {
-    data = { id: current.id, root: current.root, preset: current.preset, recipients: [], active: false };
+    data = { id: current.id, root: current.root, preset: current.preset, recipients: [], active: false, ...(current.remote && { remote: current.remote }) };
   }
   const expectedRev = Number(current.selectionEpoch) as FactSnapshot['ref']['rev'];
   const continuity = nextContinuity(data, ctx.learner, String(expectedRev + 1), current);

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, requestId } from './api';
-import { latestKey, observedDeletionWatermark, synchronizeDeletion, validWatermark, verifyGenerationReceipt } from './deletion-watermark';
+import { latestKey, validWatermark, verifyGenerationReceipt } from './deletion-watermark';
+import { publishNotionConnectionChange, subscribeNotionConnection } from './notion-connection-events';
 import { Disclosure } from './research';
 import './notion-settings.css';
 
@@ -11,51 +12,31 @@ type Recipient = {id: string; purpose: string; label?: string};
 type Source = {id: string; rev: number; accessEpoch?: string; purpose?: string[]};
 type Selection = {
   selectionId: string; epoch: string; active: boolean; label: string; root: Root;
-  preset: Preset; recipients: Recipient[]; sources: Source[];
+  preset: Preset; recipients: Recipient[]; sources: Source[]; remote: 'rest' | 'mcp';
 };
 type OAuthStatus = {
-  state: 'none' | 'connected' | 'reauth_required'; connected: boolean;
+  state: 'none' | 'connected' | 'reauth_required' | 'disconnecting'; connected: boolean;
   workspaceName?: string; workspaceId?: string; connectedAt?: string; endpoint: string;
+  revision?: string;
 };
+type RestStatus = { hasClientConfig: boolean; connected: boolean; authSource: 'oauth' | 'env_token' | 'none'; workspaceName?: string; redirectUri: string };
 type Settings = {
   configured: boolean; watermark: string; selections: Selection[];
   presets: {id: Preset; available: boolean; reason?: string; allowedRecipients: Recipient[]}[];
   oauth?: OAuthStatus;
+  rest?: RestStatus;
 };
 type Command = {
-  action: 'grant' | 'sync' | 'revoke' | 'purpose';
+  action: 'grant' | 'sync' | 'revoke' | 'purpose' | 'verify';
   sourceId?: string;
   body: {requestId: string; selectionId: string; expectedEpoch: string; deletionWatermark: string;
-    root?: Root; preset?: Preset; recipients?: Recipient[]; recipient?: Recipient; expectedRev?: number; accessEpoch?: string};
+    root?: Root; preset?: Preset; recipients?: Recipient[]; recipient?: Recipient; expectedRev?: number; accessEpoch?: string; remote?: 'mcp'};
 };
 
 const normalized = (id: string) => id.toLowerCase().replaceAll('-', '');
 const sameRoot = (a: Root, b: Root) => a.kind === b.kind && normalized(a.id) === normalized(b.id);
 const sameRecipient = (a: Recipient, b: Recipient) => a.id === b.id && a.purpose === b.purpose;
 const purposeLabel = (purpose: string) => ({storage: '本人存储', learning: '学习阅读', teaching: '教学'}[purpose] || purpose);
-const disconnectKey = 'mangekyo:notion-disconnect-watermark';
-function reloadAfterDisconnect(status: 'updated' | 'disconnected' | 'removed-local') {
-  document.documentElement.style.visibility = 'hidden';
-  const url = new URL(window.location.href);
-  if (url.pathname === '/me' && url.searchParams.get('section') === 'privacy') {
-    url.searchParams.set('notion', status);
-    window.history.replaceState(window.history.state, '', url);
-  }
-  window.location.reload();
-}
-
-if (typeof window !== 'undefined') {
-  const observed = () => {
-    try { return window.localStorage.getItem(disconnectKey); } catch { return null; }
-  };
-  const initial = observed();
-  window.addEventListener('storage', event => {
-    if (event.key === disconnectKey && validWatermark(event.newValue)) reloadAfterDisconnect('updated');
-  });
-  window.addEventListener('pageshow', event => {
-    if (event.persisted && observed() !== initial) reloadAfterDisconnect('updated');
-  });
-}
 
 async function readSettings(signal?: AbortSignal): Promise<Settings> {
   const response = await fetch('/api/notion/settings', {cache: 'no-store', signal: signal ?? null});
@@ -70,10 +51,12 @@ function configuration(settings: Settings) {
 }
 
 function commandBasis(state: Settings, cmd: Command) {
+  const remote = cmd.body.remote ?? 'rest';
   const selection = state.selections.find(s => s.selectionId === cmd.body.selectionId ||
-    (cmd.body.root && sameRoot(s.root, cmd.body.root)));
+    (s.remote === remote && cmd.body.root && sameRoot(s.root, cmd.body.root)));
   const source = cmd.action === 'purpose' ? selection?.sources.find(r => r.id === cmd.sourceId) : undefined;
-  return JSON.stringify([configuration(state), selection?.selectionId, selection?.epoch, source]);
+  return JSON.stringify([configuration(state), selection?.selectionId, selection?.epoch, selection?.remote, source,
+    remote === 'mcp' ? state.oauth?.revision : undefined]);
 }
 
 type Confirmation = {epoch: string; sources: Source[]};
@@ -88,6 +71,10 @@ function checkReceipt(cmd: Command, receipt: Record<string, unknown>): Confirmat
     ]};
   }
   const epoch = cmd.action === 'sync' ? cmd.body.expectedEpoch : String(BigInt(cmd.body.expectedEpoch) + 1n);
+  if (cmd.action === 'verify') {
+    if (receipt.selectionId !== cmd.body.selectionId || receipt.epoch !== cmd.body.expectedEpoch || receipt.verified !== true) throw new Error();
+    return {epoch: cmd.body.expectedEpoch, sources: []};
+  }
   if (receipt.selectionId !== cmd.body.selectionId || receipt.epoch !== epoch) throw new Error();
   if (cmd.action === 'sync') {
     if (!Array.isArray(receipt.sources) || !receipt.sources.every(r =>
@@ -120,6 +107,7 @@ function ConnectionCard({ oauth, busy, onConnect, onDisconnect }: ConnectionCard
   const dialog = useRef<HTMLDialogElement>(null);
   const connected = oauth.state === 'connected';
   const reauth = oauth.state === 'reauth_required';
+  const disconnecting = oauth.state === 'disconnecting';
   return <>
     <section className="notion-card" aria-label="Notion 官方 MCP 连接">
       <header className="notion-card-head">
@@ -140,7 +128,7 @@ function ConnectionCard({ oauth, busy, onConnect, onDisconnect }: ConnectionCard
       </>}
       {connected && <>
         <div className="notion-summary">
-          <p>仅可访问你在这里选定、且 Notion 允许读取的页面。</p>
+          <p>核实所选页面的访问权限。内容与数据库同步使用 REST。</p>
           <Disclosure title="连接详情">
             <p className="notion-endpoint">MCP 端点：<code>{oauth.endpoint}</code></p>
           </Disclosure>
@@ -163,10 +151,14 @@ function ConnectionCard({ oauth, busy, onConnect, onDisconnect }: ConnectionCard
           <button type="button" className="text-button danger" disabled={busy} onClick={() => dialog.current?.showModal()}>移除连接</button>
         </div>
       </>}
+      {disconnecting && <div className="notion-actions">
+        <p role="status">读取已暂停。请重试以完成撤回授权。</p>
+        <button type="button" className="text-button danger" disabled={busy} onClick={onDisconnect}>重试断开连接</button>
+      </div>}
     </section>
     <dialog ref={dialog} className="settings-dialog notion-dialog" role="alertdialog" aria-label={connected ? '确认断开 Notion 连接' : '确认移除 Notion 连接'}>
       <h2>{connected ? '断开 Notion 连接？' : '移除 Notion 连接？'}</h2>
-      <p>将清除本机连接凭据、撤回本机选源授权，并关闭标签页中正在展示的 Notion 内容。</p>
+      <p>将清除 MCP 凭据并撤回 MCP 选源授权。REST 同步可继续使用。</p>
       <div className="notion-dialog-actions">
         <button type="button" className="tonal-button" autoFocus onClick={() => dialog.current?.close()}>取消</button>
         <button type="button" className="text-button danger" onClick={() => { dialog.current?.close(); onDisconnect(); }}>
@@ -177,8 +169,9 @@ function ConnectionCard({ oauth, busy, onConnect, onDisconnect }: ConnectionCard
   </>;
 }
 
-function GrantForm({settings, submit}: {settings: Settings; submit: (cmd: Command) => void}) {
+function GrantForm({settings, remote, submit}: {settings: Settings; remote: 'rest' | 'mcp'; submit: (cmd: Command) => void}) {
   const [link, setLink] = useState('');
+  const [kind, setKind] = useState<Root['kind']>('page');
   const [preset, setPreset] = useState<Preset>('storage');
   const [checked, setChecked] = useState<string[]>([]);
   const option = settings.presets.find(item => item.id === preset);
@@ -186,21 +179,26 @@ function GrantForm({settings, submit}: {settings: Settings; submit: (cmd: Comman
   const models = option?.allowedRecipients.filter(r => r.purpose === 'teaching') ?? [];
   const recipients = preset === 'learning'
     ? [...(reader ? [reader] : []), ...models.filter(r => checked.includes(r.id))] : [];
-  const id = notionLinkPage(link);
-  const root = id ? { kind: 'page' as const, id } : undefined;
-  const allowed = settings.configured && option?.available && !!root && (preset === 'storage' || preset === 'learning' && recipients.length > 0);
-  const previous = root && settings.selections.find(item => sameRoot(item.root, root));
+  const mcp = remote === 'mcp';
+  const id = (mcp ? undefined : /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.exec(link.trim())?.[0]) || notionLinkPage(link);
+  const root = id ? { kind, id } : undefined;
+  const allowed = (mcp ? settings.oauth?.connected : settings.configured) && option?.available && !!root &&
+    (preset === 'storage' || preset === 'learning' && recipients.length > 0);
+  const previous = root && settings.selections.find(item => item.remote === remote && sameRoot(item.root, root));
 
   return <form className="notion-grant" onSubmit={event => {
     event.preventDefault();
     if (!allowed || !root) return;
     submit({action: 'grant', body: {requestId: requestId(), deletionWatermark: settings.watermark,
       selectionId: previous?.selectionId ?? requestId(), expectedEpoch: previous?.epoch ?? '0', root, preset,
-      recipients: recipients.map(({id, purpose}) => ({id, purpose}))}});
+      recipients: recipients.map(({id, purpose}) => ({id, purpose})), ...(mcp ? { remote: 'mcp' } : {})}});
   }}>
-    <label className="field">Notion 页面链接<input type="url" value={link} onChange={event => { setLink(event.target.value); setChecked([]); }}
-      placeholder="使用 Notion 的「复制链接」" /></label>
-    {root && <fieldset className="notion-presets"><legend>授权用途</legend>{settings.presets.map(item => {
+    {!mcp && <label className="field">来源类型<select value={kind} onChange={event => setKind(event.target.value as Root['kind'])}>
+      <option value="page">页面</option><option value="data-source">数据源</option>
+    </select></label>}
+    <label className="field">{mcp ? 'Notion 页面链接' : 'Notion 页面链接或来源 ID'}<input type={mcp ? 'url' : 'text'}
+      value={link} onChange={event => { setLink(event.target.value); setChecked([]); }} /></label>
+    {root && !mcp && <fieldset className="notion-presets"><legend>授权用途</legend>{settings.presets.map(item => {
       const usable = item.available && (item.id === 'storage' || item.id === 'learning' &&
         item.allowedRecipients.some(r => r.purpose === 'teaching' || (r.id === 'studio:learning-reader' && r.purpose === 'learning')));
       return <label key={item.id} className="notion-choice"><input type="radio" name="notion-purpose"
@@ -230,6 +228,39 @@ function notionLinkPage(input: string) {
   } catch { return undefined; }
 }
 
+function RestConnection({status, busy, connect, disconnect}: {status: RestStatus; busy: boolean;
+  connect: (credentials?: {clientId: string; clientSecret: string}) => void; disconnect: () => void}) {
+  const [id, setId] = useState(''), [secret, setSecret] = useState('');
+  const dialog = useRef<HTMLDialogElement>(null);
+  const environmentToken = status.authSource === 'env_token';
+  return <section className="notion-card" aria-label="Notion REST 连接">
+    <strong>REST 同步</strong>
+    <p role="status">{status.connected ? `已连接${status.workspaceName ? ` · ${status.workspaceName}` : ''}` : '保留现有页面、块和数据源同步。'}</p>
+    {status.connected && <div className="notion-actions">
+      <button type="button" className="text-button danger" disabled={busy} onClick={() => dialog.current?.showModal()}>
+        {environmentToken ? '撤回 REST 选源' : '断开 REST 连接'}
+      </button>
+    </div>}
+    {status.hasClientConfig && <button type="button" className="tonal-button" disabled={busy} onClick={() => connect()}>
+      {status.connected ? '重新授权' : '连接 REST'}
+    </button>}
+    <Disclosure title="REST 凭据">
+      <label className="field">OAuth Client ID<input value={id} onChange={event => setId(event.target.value)} /></label>
+      <label className="field">OAuth Client Secret<input type="password" value={secret} onChange={event => setSecret(event.target.value)} /></label>
+      <p className="notion-copy">回调：{status.redirectUri}</p>
+      <button type="button" className="tonal-button" disabled={busy || !id || !secret} onClick={() => connect({clientId: id, clientSecret: secret})}>使用 REST 应用授权</button>
+    </Disclosure>
+    <dialog ref={dialog} className="settings-dialog notion-dialog" role="alertdialog" aria-label="确认断开 REST 连接">
+      <h2>{environmentToken ? '撤回 REST 选源？' : '断开 REST 连接？'}</h2>
+      <p>{environmentToken ? '将撤回本机的 REST 选源授权。环境变量由宿主管理。' : '将清除已保存的 REST 令牌并撤回 REST 选源授权。'}</p>
+      <div className="notion-dialog-actions">
+        <button type="button" className="tonal-button" autoFocus onClick={() => dialog.current?.close()}>取消</button>
+        <button type="button" className="text-button danger" onClick={() => { dialog.current?.close(); disconnect(); }}>确认断开 REST 连接</button>
+      </div>
+    </dialog>
+  </section>;
+}
+
 export function NotionSettings() {
   const [settings, setSettings] = useState<Settings>();
   const [version, setVersion] = useState(0);
@@ -239,34 +270,37 @@ export function NotionSettings() {
   const [success, setSuccess] = useState<{config: string; cmd: Command; epoch: string; sources: Selection['sources']}>();
   const [busy, setBusy] = useState(false);
   const [oauthBusy, setOauthBusy] = useState(false);
+  const [remote, setRemote] = useState<'rest' | 'mcp'>('rest');
   const lock = useRef(false);
   function refresh() { setSettings(undefined); setError(false); setVersion(v => v + 1); }
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const state = params.get('notion');
     if (state) {
-      if (state === 'connected') setNotice('已完成 Notion 授权连接。');
-      if (state === 'disconnected') setNotice('已断开 Notion 连接。');
-      if (state === 'removed-local') setNotice('已断开本机连接。Notion 端的撤销状态未确认。');
-      if (state === 'error') setNotice(params.get('reason') || 'Notion 连接未完成。');
-      if (state === 'connected' || state === 'disconnected' || state === 'removed-local') {
-        const previous = observedDeletionWatermark();
-        void synchronizeDeletion().then(watermark => {
-          if (state === 'connected' && validWatermark(previous) && BigInt(watermark) > BigInt(previous))
-            localStorage.setItem(disconnectKey, watermark);
-        }).catch(() => {});
+      if (state === 'connected' || state === 'rest-connected') {
+        const connection = state === 'connected' ? 'mcp' : 'rest';
+        setRemote(connection);
+        publishNotionConnectionChange(connection);
+        setNotice('已完成 Notion 授权连接。');
       }
+      if (state === 'error') setNotice(params.get('reason') || 'Notion 连接未完成。');
       params.delete('notion'); params.delete('reason');
       const next = params.toString();
       window.history.replaceState(null, '', window.location.pathname + (next ? '?' + next : ''));
     }
   }, []);
-  async function launchOAuth() {
+  async function launchOAuth(connection: 'rest' | 'mcp', credentials?: { clientId: string; clientSecret: string }) {
     if (oauthBusy) return;
     setOauthBusy(true);
     setNotice('');
     try {
-      const res = await fetch('/api/notion/oauth/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const send = (path: string, body: object) => fetch(path, { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (credentials) {
+        const config = await send('/api/notion/oauth/config', credentials);
+        if (!config.ok) throw new Error('未能保存 Notion REST 凭据。');
+      }
+      const res = await send('/api/notion/oauth/start', { connection });
       const body = await res.json().catch(() => ({})) as { authorizeUrl?: string; error?: string };
       if (!res.ok || !body.authorizeUrl) throw new Error(body.error || '无法发起 Notion 连接。');
       window.location.assign(body.authorizeUrl);
@@ -275,26 +309,24 @@ export function NotionSettings() {
       setOauthBusy(false);
     }
   }
-  async function disconnectOAuth() {
+  async function disconnectOAuth(connection: 'rest' | 'mcp') {
     if (oauthBusy) return;
     setOauthBusy(true);
     setNotice('');
     try {
-      const res = await fetch('/api/notion/oauth/disconnect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"confirmed":true}' });
+      const res = await fetch('/api/notion/oauth/disconnect', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmed: true, connection }) });
       if (!res.ok) throw new Error('断开 Notion 连接失败。');
       const receipt = await res.json();
-      if (receipt.disconnected !== true || !validWatermark(receipt.watermark)) throw new Error('未收到断连回执。');
-      verifyGenerationReceipt(res, receipt.watermark);
-      try {
-        const previous = observedDeletionWatermark();
-        if (validWatermark(previous) && BigInt(receipt.watermark) > BigInt(previous)) localStorage.setItem(latestKey, receipt.watermark);
-        localStorage.setItem(disconnectKey, receipt.watermark);
-      } finally {
-        window.dispatchEvent(new Event(latestKey));
-        reloadAfterDisconnect(receipt.remoteRevoked ? 'disconnected' : 'removed-local');
-      }
+      if (receipt.disconnected !== true || typeof receipt.revision !== 'string') throw new Error('未收到断连回执。');
+      publishNotionConnectionChange(connection, receipt.revision);
+      setNotice(receipt.remoteRevoked ? '已断开 Notion MCP 连接。' : '已撤回本机连接授权。');
     } catch (e) {
       setNotice(e instanceof Error ? e.message : '断开 Notion 连接失败。');
+      if (connection === 'mcp') void readSettings().then(current => {
+        if (current.oauth?.state === 'disconnecting' && typeof current.oauth.revision === 'string')
+          publishNotionConnectionChange('mcp', current.oauth.revision);
+      }).catch(() => {});
       refresh();
     } finally {
       setOauthBusy(false);
@@ -314,9 +346,16 @@ export function NotionSettings() {
     const invalidate = () => { setSuccess(undefined); refresh(); };
     const stored = (e: StorageEvent) => { if (e.key === latestKey) invalidate(); };
     const events = ['online', 'offline', 'focus', latestKey];
+    const disconnectRest = subscribeNotionConnection('rest', invalidate);
+    const disconnectMcp = subscribeNotionConnection('mcp', invalidate);
     events.forEach(name => window.addEventListener(name, invalidate));
     window.addEventListener('storage', stored);
-    return () => { events.forEach(name => window.removeEventListener(name, invalidate)); window.removeEventListener('storage', stored); };
+    return () => {
+      disconnectRest();
+      disconnectMcp();
+      events.forEach(name => window.removeEventListener(name, invalidate));
+      window.removeEventListener('storage', stored);
+    };
   }, []);
   async function submit(cmd: Command) {
     if (lock.current || !settings || !navigator.onLine) return;
@@ -334,12 +373,13 @@ export function NotionSettings() {
         return;
       }
       sent = true;
-      const path = cmd.action === 'purpose' ? '/sources/' + cmd.sourceId + '/purpose' : '/selections/' + cmd.action;
+      const path = cmd.action === 'purpose' ? '/sources/' + cmd.sourceId + '/purpose' :
+        cmd.action === 'verify' ? '/mcp/verify' : '/selections/' + cmd.action;
       const response = await fetch('/api/notion' + path, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(cmd.body),
       });
       if (!response.ok) throw new ApiError(response.status);
-      verifyGenerationReceipt(response, cmd.body.deletionWatermark);
+      verifyGenerationReceipt(response, cmd.action === 'verify' ? current.watermark : cmd.body.deletionWatermark);
       const confirmation = checkReceipt(cmd, await response.json());
       setSuccess({config: configuration(current), cmd, ...confirmation});
     } catch (e) {
@@ -361,24 +401,39 @@ export function NotionSettings() {
   const confirmed = settings && success && current && configuration(settings) === success.config &&
     current.epoch === success.epoch && success.sources.every(ref => current.sources.some(r => r.id === ref.id && r.rev === ref.rev &&
       (!ref.accessEpoch || (r.accessEpoch === ref.accessEpoch && r.purpose?.length === 1 && r.purpose[0] === 'storage'))));
-  const connected = settings?.oauth?.state === 'connected';
+  const connected = remote === 'mcp' ? settings?.oauth?.connected : settings?.configured;
+  const selections = remote === 'mcp' && !connected ? [] :
+    settings?.selections.filter(selection => selection.remote === remote) ?? [];
   return <>
-    {confirmed && <p role="status">已收到操作回执。</p>}
+    {confirmed && <p role="status">{success.cmd.action === 'verify' ? '已核实此页访问权限。' : '已收到操作回执。'}</p>}
     {notice && <p role="status">{notice}</p>}
     {error ? <p role="alert">无法读取 Notion 授权状态。 <button onClick={refresh}>重新读取</button></p> :
       !settings ? <p role="status">正在读取 Notion 授权…</p> : <>
-        {settings.oauth && <ConnectionCard oauth={settings.oauth} busy={oauthBusy} onConnect={() => void launchOAuth()} onDisconnect={() => void disconnectOAuth()} />}
-        {connected && <fieldset className="notion-sources" disabled={busy || !navigator.onLine}>
+        <div className="notion-actions" role="group" aria-label="Notion 连接方式">
+          <button className="tonal-button" aria-pressed={remote === 'rest'} onClick={() => { setRemote('rest'); setSuccess(undefined); }}>REST 同步</button>
+          <button className="tonal-button" aria-pressed={remote === 'mcp'} onClick={() => { setRemote('mcp'); setSuccess(undefined); }}>官方 MCP</button>
+        </div>
+        {remote === 'rest' && settings.rest && <RestConnection status={settings.rest} busy={oauthBusy}
+          connect={credentials => void launchOAuth('rest', credentials)} disconnect={() => void disconnectOAuth('rest')} />}
+        {remote === 'mcp' && settings.oauth && <ConnectionCard oauth={settings.oauth} busy={oauthBusy}
+          onConnect={() => void launchOAuth('mcp')} onDisconnect={() => void disconnectOAuth('mcp')} />}
+        {(connected || selections.length > 0) && <fieldset className="notion-sources" disabled={busy || !navigator.onLine}>
           <legend>只读来源</legend>
           {pending && commandBasis(settings, pending.cmd) === pending.basis && <button onClick={() => void submit(pending.cmd)}>重试原操作</button>}
-          <GrantForm settings={settings} submit={submit}/>
+          {connected && <GrantForm key={remote} settings={settings} submit={submit} remote={remote}/>}
           <h3>已有授权</h3>
-          {!settings.selections.length && <p>还没有授权来源。</p>}
-          {settings.selections.map(s => <section key={s.selectionId}>
+          {!selections.length && <p>还没有授权来源。</p>}
+          {selections.map(s => <section key={s.selectionId}>
             <strong>{s.label || s.root.id}</strong>
             <p>{s.root.kind === 'page' ? '页面' : '数据源'}{s.label && s.label !== s.root.id && ' · ' + s.root.id} · 授权版本 {s.epoch}</p>
             <p>{s.active ? '本机已授权' : '本机已撤销'} · {purposes[s.preset]}</p>
-            {s.active && <><p>接收方 · 本人（保存）</p>
+              {s.remote === 'mcp' && s.active && <button className="tonal-button" onClick={() => void submit({action: 'verify',
+                body: {requestId: requestId(), selectionId: s.selectionId, expectedEpoch: s.epoch,
+                  deletionWatermark: settings.watermark, remote: 'mcp'}})}>核实此页访问</button>}
+              {s.remote === 'mcp' && s.active && <button className="text-button" onClick={() => void submit({action: 'revoke',
+                body: {requestId: requestId(), selectionId: s.selectionId, expectedEpoch: s.epoch,
+                  deletionWatermark: settings.watermark}})}>撤销授权</button>}
+              {s.remote === 'rest' && s.active && <><p>接收方 · 本人（保存）</p>
               {s.recipients.map(recipient => {
                 const option = settings.presets.find(p => p.id === s.preset)?.allowedRecipients.find(r => sameRecipient(r, recipient));
                 const name = option?.label || recipient.label || recipient.id;

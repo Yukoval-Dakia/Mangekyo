@@ -163,7 +163,7 @@ export async function applyNotionSourceInvalidation(
 }
 
 function matchesRoot(selection: NotionSelection, source: SourceEnvelope) {
-  return selection.active && source.kind === 'notion' && source.sourceSelectionId === selection.id &&
+  return selection.active && selection.remote !== 'mcp' && source.kind === 'notion' && source.sourceSelectionId === selection.id &&
     source.sourceRoot?.kind === selection.root.kind &&
     source.sourceRoot.id === selection.root.id && (selection.root.kind === 'data-source' || source.externalId === selection.root.id);
 }
