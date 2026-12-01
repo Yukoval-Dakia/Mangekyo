@@ -12,7 +12,7 @@ import {
   type CompiledHttpRoute,
   type EndpointFailureRecord,
 } from '../../kernel/src/http-kit.ts';
-import { assertDeletionWatermark, LifecycleError } from '../../kernel/src/lifecycle.ts';
+import { assertDeletionWatermark } from '../../kernel/src/lifecycle.ts';
 import {
   commandId,
   isFactUnavailable,
@@ -48,9 +48,6 @@ export const requestError = (status: number, message: string, code?: string) => 
 export const isRequestError = (error: unknown) => error instanceof RequestError;
 
 export function expectedStudioRequestError(error: unknown) {
-  if (error instanceof LifecycleError) {
-    return { status: error.status, message: error.message, ...(error.code !== undefined && { responseCode: error.code }) };
-  }
   if (isRequestError(error)) return { status: error.status, message: error.message, ...(error.responseCode && { responseCode: error.responseCode }) };
   return undefined;
 }

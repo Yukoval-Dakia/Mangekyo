@@ -1,8 +1,6 @@
 import { expect, it } from 'vitest';
-import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
 import { createCommandReadContext } from '../../../kernel/src/commands/reads.ts';
 import { commandId, factId, type FactId } from '../../../kernel/src/declarations/ids.ts';
-import type { Json } from '../../../kernel/src/declarations/types.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { intakeConceptId, intakeQuestionId } from '../../../modules/content/intake-question-bank.ts';
 import { buildNodePracticeInput } from '../../../modules/activity/node-practice-candidates.ts';
@@ -14,36 +12,34 @@ import { questionStateId, questionVerificationKey, questionVerificationMethodVer
 import { stableId, studioLearner } from '../identity.ts';
 import { intakeWriteTargets } from '../intake.ts';
 import { createKnowledgeGraphAccess } from '../knowledge-graph.ts';
-import { openIqdb, selectionEvidenceRows } from '../iqdb.ts'; import { isCanonicalEvidenceSlice } from '../../../executors/python-deriver/schema.ts';
+import { isCanonicalEvidenceSlice } from '../../../executors/python-deriver/schema.ts';
+import { openIqdb, selectionEvidenceRows } from '../iqdb.ts';
 import { openWorkbook } from '../workbook.ts';
 import { createStudioCommandHooks } from '../command-hooks.ts';
-import { loadStudioTestModule } from './modules.ts';
+import { loadStudioTestModule, studioTestCommands } from './modules.ts';
 import { jsonBody as body, startStudioHttp } from './fixtures/studio-http.ts';
 
 it.skipIf(!testDatabaseUrl)('authorizes an intake suite stem and sources with each selected child', () =>
   withLearnerDatabase(studioLearner, async store => {
     const [activity, capture, content] = await Promise.all(['activity', 'capture', 'content'].map(loadStudioTestModule));
     const hooks = createStudioCommandHooks();
-    const handle = createCommandHandler(store, { modules: [activity!, capture!, content!], hooks, crossModuleWrites: intakeWriteTargets });
-    const send = (type: string, input: Json, key = type) => handle({
-      learner: studioLearner, actor: 'learner', purpose: 'storage', id: commandId(stableId(key)), type, input,
-    });
+    const { send } = studioTestCommands(store, [activity!, capture!, content!], stableId, 'storage', { hooks, crossModuleWrites: intakeWriteTargets });
     const materialId = factId(stableId('suite-material')), intakeId = factId(stableId('intake-document', materialId));
-    await send('activity.captureIntake', { materialId, intakeId, title: '拍卷',
+    await send('activity.captureIntake', 'activity.captureIntake', { materialId, intakeId, title: '拍卷',
       original: { name: 'a.txt', mediaType: 'text/plain', size: 4, sha256: 'a'.repeat(64) },
       extraction: { status: 'ok', method: 'utf8', text: '已知 x=2', error: null, warnings: [], pages: null, truncated: false, characterCount: 6 } });
     const parts = [
       { partId: 'a', label: '(1)', prompt: '求 x+1' }, { partId: 'b', label: '(2)', prompt: '求 x+2' },
       { partId: 'c', label: '(3)', prompt: '求 x+3' },
     ];
-    await send('content.confirmIntakeQuestions', { confirmedByLearner: true, materialId, expectedMaterialRev: 1, purpose: 'storage',
+    await send('content.confirmIntakeQuestions', 'content.confirmIntakeQuestions', { confirmedByLearner: true, materialId, expectedMaterialRev: 1, purpose: 'storage',
       linkConcepts: true, items: ['suite', 'edited'].map(draftId => ({ draftId, title: '组合题', stem: '已知 x=2', parts, conceptTags: ['代入'] })) });
     const parentId = await intakeQuestionId(materialId, 'suite');
     const conceptId = await intakeConceptId('代入');
     const [first, second, editedChild] = await Promise.all(['a', 'b', 'c'].map(part => intakeQuestionId(materialId, 'suite', part)));
     const iqdb = openIqdb(store, false, openWorkbook(store, activity!).issueBank, content!, hooks, activity!, capture!);
     await expect(iqdb.setTeaching(first!, { requestId: 'suite-denied', expectedRev: 1, allowed: true })).rejects.toMatchObject({ status: 409 });
-    await send('content.correctQuestion', { id: await intakeQuestionId(materialId, 'edited'), expectedRev: 1,
+    await send('content.correctQuestion', 'content.correctQuestion', { id: await intakeQuestionId(materialId, 'edited'), expectedRev: 1,
       patch: { prompt: { block_id: 'prompt', anchor: 'x=2', replacement: 'x=4' } } });
     await expect(iqdb.setTeaching(await intakeQuestionId(materialId, 'edited', 'a'), {
       requestId: 'suite-stale-parent', expectedRev: 1, allowed: true, includeSourceMaterial: true,
@@ -52,8 +48,8 @@ it.skipIf(!testDatabaseUrl)('authorizes an intake suite stem and sources with ea
       const read = createCommandReadContext(tx, 'storage');
       for (const id of [parentId, materialId, intakeId]) expect((await read.fact(id, { mode: 'following' })).purpose).toEqual(['storage']);
     });
-    await send('content.correctQuestion', { id: editedChild!, expectedRev: 1,
-      patch: { prompt: { block_id: 'prompt', anchor: 'x+3', replacement: 'x^3' } } }, 'edit-child-prompt');
+    await send('content.correctQuestion', 'edit-child-prompt', { id: editedChild!, expectedRev: 1,
+      patch: { prompt: { block_id: 'prompt', anchor: 'x+3', replacement: 'x^3' } } });
     for (const id of [first!, second!]) {
       const granted = await iqdb.setTeaching(id, { requestId: 'suite-grant', expectedRev: 1, allowed: true, includeSourceMaterial: true });
       expect(granted).toMatchObject({ teachingAuthorized: true, sourceMaterialAuthorized: true, changed: true });
@@ -92,10 +88,8 @@ it.skipIf(!testDatabaseUrl)('authorizes an intake suite stem and sources with ea
 it.skipIf(!testDatabaseUrl)('shows storage questions without weakening teaching admission', () =>
   withLearnerDatabase(studioLearner, async db => {
     const [activity, capture, content] = await Promise.all(['activity', 'capture', 'content'].map(loadStudioTestModule));
-    const handle = createCommandHandler(db, { modules: [activity!, capture!, content!], hooks: { async onFactsChanged() {} },
-      crossModuleWrites: { ...intakeWriteTargets, 'activity.setWorkspaceTeaching': { set_purpose: ['activity.textMaterial', 'activity.intakeDocument'] } } });
-    const send = (type: string, key: string, input: Json, purpose = 'storage') => handle({
-      learner: studioLearner, actor: 'learner', purpose, id: commandId(stableId('iqdb-visibility', key)), type, input,
+    const { handle, send } = studioTestCommands(db, [activity!, capture!, content!], 'iqdb-visibility', 'storage', {
+      crossModuleWrites: { ...intakeWriteTargets, 'activity.setWorkspaceTeaching': { set_purpose: ['activity.textMaterial', 'activity.intakeDocument'] } },
     });
     const materialId = factId(stableId('iqdb-material'));
     const intakeId = factId(stableId('intake-document', materialId));

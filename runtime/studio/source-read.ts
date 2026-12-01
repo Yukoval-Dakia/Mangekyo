@@ -59,7 +59,10 @@ export const graphStudioEngine = createKnowledgeGraphStudioEngine<SourceRefV1, K
   verifyNotionFact: (tx, fact, use, check, remoteOnly) => verifyNotionFact(tx, fact, use, check as never, remoteOnly),
 });
 
-export const { sourcePurpose, sourceMaySend } = graphStudioEngine;
+export const {
+  sourcePurpose, sourceMaySend, createKnowledgeGraphAccess,
+  scopedKnowledgeEdges, readKnowledgeSources, openKnowledgeEdgeEvidence, openKnowledgeEdge,
+} = graphStudioEngine;
 
 export function resolveSource(
   tx: ReadTransaction, input: unknown, access: SourceAccess, mode: SourceReadMode = 'pinned',

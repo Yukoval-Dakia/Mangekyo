@@ -9,14 +9,15 @@ export function loadStudioTestModule(name: string) {
 }
 
 export function studioTestCommands(
-  db: Db, modules: readonly LoadedModule[], namespace: string, defaultPurpose: string,
+  db: Db, modules: readonly LoadedModule[], namespace: string | ((key: string) => string), defaultPurpose: string,
   options: Partial<Pick<Parameters<typeof createCommandHandler>[1], 'hooks' | 'crossModuleWrites'>> = {},
 ) {
   const handle = createCommandHandler(db, { modules, hooks: { async onFactsChanged() {} }, ...options });
+  const identity = typeof namespace === 'string' ? (key: string) => stableId(namespace, key) : namespace;
   const sendAs = (type: string, key: string, input: unknown, actor: CommandRequest['actor'] = 'learner', purpose = defaultPurpose) =>
-    handle({ learner: studioLearner, actor, purpose, id: commandId(stableId(namespace, key)), type, input: input as CommandRequest['input'] });
+    handle({ learner: studioLearner, actor, purpose, id: commandId(identity(key)), type, input: input as CommandRequest['input'] });
   return {
-    sendAs,
+    handle, sendAs,
     send: (type: string, key: string, input: unknown, purpose = defaultPurpose) => sendAs(type, key, input, 'learner', purpose),
   };
 }

@@ -1,12 +1,11 @@
 import { expect, it } from 'vitest';
-import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
-import { commandId, derivationId, factId, type Tick } from '../../../kernel/src/declarations/ids.ts';
+import { derivationId, factId, type Tick } from '../../../kernel/src/declarations/ids.ts';
 import { storeSettledValue } from '../../../kernel/src/derivations/settled-value.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { openCarePause } from '../care-pause.ts';
 import { stableId, studioLearner } from '../identity.ts';
 import { openOrganizer } from '../organizer.ts';
-import { loadStudioTestModule } from './modules.ts';
+import { loadStudioTestModule, studioTestCommands } from './modules.ts';
 import { workbookRubricAssessmentVersion, workbookRubricVersion } from '../../../modules/activity/workbook-values.ts';
 
 it.skipIf(!testDatabaseUrl)('已提交试卷的未订正错题流向今天、订正后退场、照护暂停时诚实抑制', () =>
@@ -17,20 +16,16 @@ it.skipIf(!testDatabaseUrl)('已提交试卷的未订正错题流向今天、订
     const hooks = { onFactsChanged: async () => {} };
     const gate = openCarePause(db, companion);
     const organizer = openOrganizer(db, activity, plan, hooks, gate);
-    const handle = createCommandHandler(db, { modules: [activity, plan], hooks });
-    const req = (type: string, input: unknown, id: string) =>
-      ({ learner: studioLearner, type, input: input as never, actor: 'learner' as const, purpose: 'storage', id: commandId(id) });
+    const { send } = studioTestCommands(db, [activity, plan], 'cmd', 'storage', { hooks });
     const today = () => organizer.today(new URLSearchParams({ timeZone: new Date().getUTCHours() >= 12 ? 'America/Los_Angeles' : 'Asia/Tokyo' }));
 
     const paperId = factId(stableId('wb-paper', 'pending-corrections'));
-    await handle(req('activity.saveWorkbookPaper',
+    await send('activity.saveWorkbookPaper', 'paper',
       { id: paperId, data: { title: '订正卷', materialId: null, savedAt: new Date().toISOString(),
-        questions: [{ id: 'q1', kind: 'numeric', prompt: '1 + 1 = ?', answer: 2, tolerance: 0, unit: null, explanation: null }, { id: 'q2', kind: 'rubric', prompt: '解释等式', rubric: '说明算理', rubricVersion: workbookRubricVersion, explanation: null }] } },
-      stableId('cmd', 'paper')));
-    const attemptReceipt = await handle(req('activity.submitWorkbookAttempt',
+        questions: [{ id: 'q1', kind: 'numeric', prompt: '1 + 1 = ?', answer: 2, tolerance: 0, unit: null, explanation: null }, { id: 'q2', kind: 'rubric', prompt: '解释等式', rubric: '说明算理', rubricVersion: workbookRubricVersion, explanation: null }] } });
+    const attemptReceipt = await send('activity.submitWorkbookAttempt', 'attempt',
       { id: stableId('wb-attempt', 'pending-corrections'),
-        data: { paperId, requestId: 'pc-attempt-1', submittedAt: new Date().toISOString(), answers: { q1: '9', q2: '接近' } } },
-      stableId('cmd', 'attempt')));
+        data: { paperId, requestId: 'pc-attempt-1', submittedAt: new Date().toISOString(), answers: { q1: '9', q2: '接近' } } });
     const attempt = attemptReceipt.wrote[0]!;
     const gradeId = derivationId(stableId('wb-rubric', 'pending-corrections'));
     await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
@@ -62,11 +57,11 @@ it.skipIf(!testDatabaseUrl)('已提交试卷的未订正错题流向今天、订
     await gate.resume();
 
     // 写入对应题位订正后，候选自动退场、诚实降级。
-    await handle(req('activity.recordWorkbookCorrection',
+    await send('activity.recordWorkbookCorrection', 'correction',
       { id: stableId('wb-correction', 'pending-corrections'),
-        data: { paperId, attempt: { id: attempt.id, rev: attempt.rev }, itemId: 'q1' } },
-      stableId('cmd', 'correction')));
-    await handle(req('activity.recordWorkbookCorrection', { id: stableId('wb-correction', 'pending-corrections-rubric'), data: { paperId, attempt: { id: attempt.id, rev: attempt.rev }, itemId: 'q2' } }, stableId('cmd', 'correction-rubric')));
+        data: { paperId, attempt: { id: attempt.id, rev: attempt.rev }, itemId: 'q1' } });
+    await send('activity.recordWorkbookCorrection', 'correction-rubric',
+      { id: stableId('wb-correction', 'pending-corrections-rubric'), data: { paperId, attempt: { id: attempt.id, rev: attempt.rev }, itemId: 'q2' } });
     const cleared = await today();
     expect(cleared.items.every(item => !item.candidate.id.startsWith('correction:'))).toBe(true);
   }));

@@ -1,8 +1,6 @@
 import { expect, it } from 'vitest';
-import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
 import { createCommandReadContext } from '../../../kernel/src/commands/reads.ts';
-import { commandId, factId, type FactId, type Revision, type Tick } from '../../../kernel/src/declarations/ids.ts';
-import type { Json } from '../../../kernel/src/declarations/types.ts';
+import { factId, type FactId, type Revision, type Tick } from '../../../kernel/src/declarations/ids.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { readConceptAttemptEvidence } from '../../../modules/activity/concept-evidence.ts';
 import { throughTick, workbookItemHistory } from '../../../modules/activity/evidence-read.ts';
@@ -14,7 +12,7 @@ import { readItemConceptLinks } from '../retention-workbook.ts';
 import { resolveSource } from '../source-read.ts';
 import { openTransparency } from '../transparency.ts';
 import { stableId, studioLearner } from '../identity.ts';
-import { loadStudioTestModule } from './modules.ts';
+import { loadStudioTestModule, studioTestCommands } from './modules.ts';
 import { factWriter } from '../../../kernel/test/fact-writer.ts';
 import { retentionPaperType, retentionTeachingPurpose } from '../../../modules/activity/retention-posttest.ts';
 import { workbookPaperType } from '../../../modules/activity/workbook-values.ts';
@@ -25,10 +23,7 @@ const rev1 = 1 as Revision;
 it.skipIf(!testDatabaseUrl)('connects asset concepts, spaced posttests, and live graph mastery in PostgreSQL', () =>
   withLearnerDatabase(studioLearner, async db => {
     const [activity, content] = await Promise.all([loadStudioTestModule('activity'), loadStudioTestModule('content')]);
-    const handle = createCommandHandler(db, { modules: [activity!, content!], hooks: { async onFactsChanged() {} } });
-    const send = (type: string, key: string, input: Json, purpose = 'teaching') => handle({
-      learner: studioLearner, actor: 'learner', purpose, id: commandId(stableId('d1p0-cmd', key)), type, input,
-    });
+    const { send } = studioTestCommands(db, [activity!, content!], 'd1p0-cmd', 'teaching');
     const note = fact('note');
     await send('activity.organizerCreateNote', 'note', { id: note, title: 'P0 笔记', markdown: '概念依据', materialId: null }, 'storage');
     await send('activity.setWorkspaceTeaching', 'note-open', { id: note, expectedRev: 1, enabled: true }, 'storage');

@@ -1,7 +1,7 @@
-import { checkStudioNotionFact } from './notion.ts';
+import { createNotionReader } from './notion.ts';
 import { readWorkbookAppealGrades } from '../../modules/learner/workbook-appeal-grade.ts';
 import { learningToolError } from '../../executors/teaching/tool-error.ts';
-import { createAuthorizedFactReader, createBusScope, isFactUnavailable, parseManifest, type FactSnapshot, type ManifestInput, type ReadTransaction, type Revision, type Tick } from '../../kernel/src/index.ts';
+import { createBusScope, isFactUnavailable, parseManifest, type FactSnapshot, type ManifestInput, type ReadTransaction, type Revision, type Tick } from '../../kernel/src/index.ts';
 import { workbookWitnessesBy } from '../../modules/activity/evidence-read.ts';
 import { readTeachingAttemptAssessments } from '../../modules/activity/learning-attempt-read.ts';
 import { readLearningOverview } from '../../modules/activity/learning-overview.ts';
@@ -49,13 +49,9 @@ export async function workspaceAssessmentBasis(tx: ReadTransaction, slot: Assess
 
 export function readWorkspaceAppealGrades(tx: ReadTransaction, attempt: FactSnapshot, maySend: WorkspaceSourceRecipient, track: SourceTrack, cutoff?: Tick) {
   const { paperId, paper } = workbookAttempt(attempt.value);
-  const reader = createAuthorizedFactReader(tx, purpose, maySend);
-  return readWorkbookAppealGrades({ async fact(id, options) {
-    const fact = await reader.fact(id, options);
-    await checkStudioNotionFact(tx, fact, purpose, maySend);
-    track(fact, options.mode);
-    return fact;
-  } }, paperId, attempt.ref, paper.questions, cutoff === undefined ? undefined : ref => workbookWitnessesBy(tx, [ref], cutoff));
+  const reader = createNotionReader(tx, { purpose, recipient: maySend, track: (fact, mode) => track(fact, mode!) });
+  return readWorkbookAppealGrades(reader, paperId, attempt.ref, paper.questions,
+    cutoff === undefined ? undefined : ref => workbookWitnessesBy(tx, [ref], cutoff));
 }
 
 export async function readWorkspaceAttemptAssessments(tx: ReadTransaction, attempt: FactSnapshot, maySend: WorkspaceSourceRecipient,

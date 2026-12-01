@@ -18,7 +18,7 @@ import { readCurrentLearningObject } from './current-learning-object.ts';
 import { clientRequest, readClassroomSession, RequestError, type DisplayTurn } from './sessions.ts';
 import { freezeProviderAccount, loadSettings, providerAccount } from './settings.ts';
 
-function makeClassroomEngine(db: Db, activity?: LoadedModule, hooks?: CommandHooks) {
+export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHooks) {
   const host = studioHost(db);
   return createClassroomStudioHost<Classroom, ClassroomOperation, ReturnType<typeof studyTurn>, CheckNotionRead>({
     purpose, slotType, classroomType, classroomCommand,
@@ -81,8 +81,8 @@ function makeClassroomEngine(db: Db, activity?: LoadedModule, hooks?: CommandHoo
     checkForTx: tx => notionReadScope(db, studioLearner).check(tx),
     bindClassroomPrep: (base, prep) => bindClassroomPreparation(base, prep as never),
     executeClassroomCommand: (bindCommandRead: NonNullable<CommandRuntimeOptions['bindCommandRead']>, req) =>
-      host.boundHandler([activity!], hooks!, undefined, { bindCommandRead })(req),
-  });
+      host.boundHandler([activity], hooks, undefined, { bindCommandRead })(req),
+  }).open();
 }
 
 export const assertClassroomAction = (tx: ReadTransaction, session: string, turn: string) =>
@@ -90,8 +90,5 @@ export const assertClassroomAction = (tx: ReadTransaction, session: string, turn
     classroomType, teachingRead, parseTurn: studyTurn, parseClassroomFact: classroomFact,
     activeStep: activeClassroomStep as never, makeError: (s, m) => new RequestError(s, m),
   });
-
-export const openClassrooms = (db: Db, activity: LoadedModule, hooks: CommandHooks) =>
-  makeClassroomEngine(db, activity, hooks).open();
 
 export { factId };

@@ -5,7 +5,7 @@ import {
 } from '../../kernel/src/index.ts';
 import { mapConceptForecastInputs, readConceptAttemptEvidence, type ConceptEvidenceRow } from '../../modules/activity/concept-evidence.ts';
 import { sourceRefV1, type SourceRefV1 } from '../../modules/activity/source-values.ts';
-import { openWorkbookDiagnosisSource as openSource, openWorkbookQuestionSources as openQuestions, readReleasedAssessment as readReleased, readWorkbookDiagnosis as readDiagnosis, studioDiagnosisSourceUnavailable, type StudioDiagnosisDeps } from '../../modules/activity/studio-diagnosis-host.ts';
+import { openWorkbookDiagnosisSource as openSource, openWorkbookQuestionSources as openQuestions, readReleasedAssessment as readReleased, readWorkbookDiagnosis as readDiagnosis, type StudioDiagnosisDeps } from '../../modules/activity/studio-diagnosis-host.ts';
 import type { WorkbookAttempt } from '../../modules/activity/workbook-values.ts';
 import type { WorkbookDiagnosisContext } from '../../modules/activity/workbook-views.ts';
 import { intakeTextOf } from '../../modules/activity/workspace-source-projection.ts';
@@ -40,7 +40,6 @@ export function openWorkbookDiagnosisSource(tx: ReadTransaction, reference: stri
 export function openWorkbookQuestionSources(tx: ReadTransaction, submission: FactSnapshot, access: Access, itemId?: string) { return openQuestions(getDeps(), tx, submission, access, itemId); }
 export function readReleasedAssessment(tx: ReadTransaction, attempt: WorkbookAttempt, submission: FactSnapshot, access: Access, cutoff?: Tick) { return readReleased(getDeps(), tx, attempt, submission, access, cutoff); }
 export function readWorkbookDiagnosis(tx: ReadTransaction, reference: string | SourceRefV1, access: Access) { return readDiagnosis(getDeps(), tx, reference, access); }
-export function sourceUnavailable(error: unknown) { return studioDiagnosisSourceUnavailable(getDeps(), error); }
 
 function trackingReader(tx: ReadTransaction, access: Access, use = purpose): ReadContext {
   const reader = createAuthorizedFactReader(tx, use, access.maySend);

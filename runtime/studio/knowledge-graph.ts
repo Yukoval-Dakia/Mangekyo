@@ -1,9 +1,11 @@
-import type { FactId, FactSnapshot, ReadContext, ReadTransaction, snapshotFactReaders } from '../../kernel/src/index.ts';
+import type { FactSnapshot, ReadTransaction } from '../../kernel/src/index.ts';
 import type { SourceRefV1 } from '../../modules/activity/source-values.ts';
-import type { KnowledgeEdge, KnowledgeEdgeKind } from '../../modules/content/knowledge-edge.ts';
+import type { KnowledgeEdgeKind } from '../../modules/content/knowledge-edge.ts';
 import type { Traversed } from '../../modules/content/knowledge-traversal.ts';
-import type { CheckNotionRead } from './notion.ts';
 import { graphStudioEngine, type resolveSource, type SourceAccess } from './source-read.ts';
+export {
+  createKnowledgeGraphAccess, scopedKnowledgeEdges, readKnowledgeSources, openKnowledgeEdgeEvidence, openKnowledgeEdge,
+} from './source-read.ts';
 
 export type WorkspaceSource = NonNullable<Awaited<ReturnType<typeof resolveSource>>>;
 export type GraphQuery = {
@@ -11,28 +13,7 @@ export type GraphQuery = {
   edgeKinds: readonly KnowledgeEdgeKind[]; conceptsOnly?: boolean;
 };
 
-export const createKnowledgeGraphAccess = (
-  tx: ReadTransaction, read: Pick<ReadContext, 'fact'>, use: string,
-  check?: CheckNotionRead, preloadFollowing?: (ids: readonly FactId[]) => Promise<void>,
-) => graphStudioEngine.createKnowledgeGraphAccess(tx, read, use, check, preloadFollowing);
-
-export const scopedKnowledgeEdges = (tx: ReadTransaction, access: SourceAccess, facts: ReturnType<typeof snapshotFactReaders>) =>
-  graphStudioEngine.scopedKnowledgeEdges(tx, access, facts);
-
-export const readKnowledgeSources = (
-  tx: ReadTransaction, edge: KnowledgeEdge, access: SourceAccess,
-  reads?: Parameters<typeof graphStudioEngine.readKnowledgeSources>[3],
-) => graphStudioEngine.readKnowledgeSources(tx, edge, access, reads);
-
-export const openKnowledgeEdgeEvidence = (tx: ReadTransaction, input: string | SourceRefV1, access: SourceAccess) =>
-  graphStudioEngine.openKnowledgeEdgeEvidence(tx, input, access);
-
-export const openKnowledgeEdge = (
-  tx: ReadTransaction, input: string | SourceRefV1, access: SourceAccess,
-  reads?: Parameters<typeof graphStudioEngine.openKnowledgeEdge>[3],
-) => graphStudioEngine.openKnowledgeEdge(tx, input, access, reads);
-
-type OpenedEdgeValue = NonNullable<Awaited<ReturnType<typeof openKnowledgeEdge>>>['value'];
+type OpenedEdgeValue = NonNullable<Awaited<ReturnType<typeof graphStudioEngine.openKnowledgeEdge>>>['value'];
 export type EdgeHit = Traversed<OpenedEdgeValue>;
 
 export function readKnowledgeGraph<Result>(

@@ -1,4 +1,4 @@
-import { commandId, factId, type Db, type Json, type ReadTransaction } from '../../kernel/src/host-api.ts';
+import { factId, type Db, type Json, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { readGoal } from '../../modules/activity/learning-overview.ts';
 import { declarePreferenceCommand, retractPreferenceCommand, revisePreferenceCommand } from '../../modules/learner/preference-values.ts';
 import { readMemoryNetworkView } from '../../modules/companion/memory-network.ts';
@@ -6,23 +6,21 @@ import type { MemoryOverviewResponse } from '../../modules/companion/memory-over
 import { memoryPreferenceWriteError, validateMemoryPreference } from '../../modules/companion/memory-preference-write.ts';
 import { describeBasisFact, projectLearnerModelFlowSignals, recordFlowStudyMarks, type FlowGraphSnapshot } from '../../modules/learner/record-flow.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
-import { openStudioEndpointHost } from './endpoint-kit.ts';
+import { endpointCommand, endpointRequestId, openStudioEndpointHost, requestError } from './endpoint-kit.ts';
 import { stableId, studioModule } from './identity.ts';
-import { clientRequest, RequestError } from './sessions.ts';
 
 export function openMemoryNetwork(db: Db) {
   const host = openStudioEndpointHost(db);
   async function preferenceWrite(action: 'declare' | 'revise' | 'retract', input: Record<string, unknown>) {
     const learner = await studioModule('learner');
     const handle = host.boundHandler([learner], createStudioCommandHooks());
-    const request = clientRequest(input.requestId), id = action === 'declare' ? factId(stableId('learner-preference', request)) : factId(String(input.id));
+    const request = endpointRequestId(input), id = action === 'declare' ? factId(stableId('learner-preference', request)) : factId(String(input.id));
     const body = action === 'declare'
       ? { id, teach: true, data: { text: input.text ?? null, tags: [], scope: {} } }
       : action === 'revise' ? { id, expectedRev: input.expectedRev, preserveScope: true, data: { text: input.text ?? null, tags: [], scope: {} } }
       : { id, expectedRev: input.expectedRev };
     const type = action === 'declare' ? declarePreferenceCommand : action === 'revise' ? revisePreferenceCommand : retractPreferenceCommand;
-    const command = commandId(stableId('memory-preference-command', action, id, request));
-    const receipt = await handle({ purpose: 'storage', id: command, type, input: body as Json });
+    const receipt = await handle(endpointCommand('storage', type, stableId('memory-preference-command', action, id, request), body as Json));
     return { ref: receipt.wrote[0] ?? { id, rev: 0 } };
   }
   return {
@@ -44,9 +42,8 @@ export function openMemoryNetwork(db: Db) {
       });
     },
     async mutatePreference(action: 'declare' | 'revise' | 'retract', input: Record<string, unknown>) {
-      const fail = (status: number, message: string) => new RequestError(status, message);
-      validateMemoryPreference(action, input, fail);
-      return preferenceWrite(action, input).catch(error => { throw memoryPreferenceWriteError(error, fail); });
+      validateMemoryPreference(action, input, requestError);
+      return preferenceWrite(action, input).catch(error => { throw memoryPreferenceWriteError(error, requestError); });
     },
   };
 }

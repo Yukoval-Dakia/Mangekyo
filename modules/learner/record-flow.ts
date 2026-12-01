@@ -1,6 +1,6 @@
 import { workbookAppealGrade, workbookAppealGradeType } from './workbook-appeal-grade.ts';
 import type { AssessmentRevisionRefWire, CriterionObservationV2, FormalAssessmentWire } from '@mangekyo/kernel';
-import { eventAttributedKcIds, eventKcOutcome, formalItemCriteriaV2, type FormalReleaseCriterionLike } from './evidence-slice-v2.ts';
+import { eventAttributedKcIds, eventKcOutcome, formalItemCriteriaV2, type FormalCriterionOutcomeLike, type FormalReleaseCriterionLike } from './evidence-slice-v2.ts';
 
 export type RecordFlowMasteryLevel = 'unknown' | 'fragile' | 'developing' | 'solid';
 
@@ -235,22 +235,8 @@ type IndexedNeighbor = {
   readonly edgeFactId?: string;
 };
 
-export type IndexedAssessmentCriterion = {
-  readonly criterionId: string;
-  readonly state?: string;
-  readonly outcome?: string;
-  readonly earned?: number | null;
-  readonly maximum?: number | null;
-  readonly errorStage?: string;
-  readonly evaluator?: { readonly id: string; readonly version: string };
-  readonly inputs?: readonly { readonly slotId: string; readonly path: string }[];
-  readonly kcLinks?: readonly {
-    readonly kcId: string;
-    readonly weight: number;
-    readonly role: 'target' | 'prerequisite';
-    readonly source: 'authored' | 'verified_edge' | 'question_fallback';
-  }[];
-  readonly interaction?: 'conjunctive' | 'compensatory';
+export type IndexedAssessmentCriterion = FormalCriterionOutcomeLike & {
+  readonly interaction?: NonNullable<CriterionObservationV2['interaction']>;
 };
 
 type IndexedAssessment = {

@@ -19,23 +19,13 @@ export type EvidenceSliceAuthorizationV2 = CanonicalEvidenceSliceV2['authorizati
 const compareText = (left: string, right: string): number => left < right ? -1 : left > right ? 1 : 0;
 const validErrorStages = new Set(['reading', 'modeling', 'strategy', 'execution', 'expression']);
 
-export type FormalCriterionOutcomeLike = {
-  readonly criterionId: string;
-  readonly state?: string;
-  readonly outcome?: string;
-  readonly earned?: number | null;
-  readonly maximum?: number | null;
-  readonly errorStage?: string;
-  readonly evaluator?: { readonly id: string; readonly version: string };
-  readonly inputs?: readonly { readonly slotId: string; readonly path: string }[];
-  readonly kcLinks?: readonly {
-    readonly kcId: string;
-    readonly weight: number;
-    readonly role: CriterionKcLinkV2['role'];
-    readonly source: CriterionKcLinkV2['source'];
-  }[];
-  readonly interaction?: CriterionObservationV2['interaction'];
-};
+export type FormalCriterionOutcomeLike = Pick<FormalReleaseCriterionLike, 'criterionId' | 'kcLinks' | 'interaction'> &
+  Partial<Pick<FormalReleaseCriterionLike, 'maximum' | 'evaluator' | 'inputs'>> & {
+    readonly state?: string;
+    readonly outcome?: string;
+    readonly earned?: number | null;
+    readonly errorStage?: string;
+  };
 
 export type FormalItemAssessmentProjection = {
   readonly criteria: readonly CriterionObservationV2[];
