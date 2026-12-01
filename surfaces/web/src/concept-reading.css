@@ -5,7 +5,6 @@
   border-radius: 18px;
   overflow-wrap: anywhere;
 }
-.concept-reading summary { cursor: pointer; font-weight: 650; }
 .concept-reading h3 { font-size: 1rem; margin-top: 1.25rem; }
 .product-shell .concept-reading a { color: var(--forest); text-decoration: underline; text-underline-offset: .18em; }
 .concept-reading li { line-height: 1.8; }

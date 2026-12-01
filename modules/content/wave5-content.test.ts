@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { factId, type Revision } from '@mangekyo/kernel'; import type { AnswerSlot, AssessmentCriterion } from './assessment-values.ts';
 import { CodeSandboxExecutorError, codeTestSuiteEvaluator, isolatedCodeSandboxExecutorKind, projectCodeSandboxOutcome, validateCodeTestSuiteCriterion } from './code-sandbox-contract.ts'; import { StudyMethodInvariantError, builtInStudyMethodTemplateById, builtInStudyMethodTemplates, instantiateStudyMethodPlan, parseStudyMethodTemplate, reviseStudyMethodTemplate } from './study-method-template.ts'; import { CalcArtifactSpoilerError, attachCalcBindingsToInteractionView, extractCalcHandlesFromView, parseCalcArtifactBinding, verifyCalcBindingsFrozen } from './calc-artifact-binding.ts';
+import { conceptVisualEnhancementFor } from './concept-visual.ts'; import { validateArtifact } from '../../surfaces/shared/presentation/index.ts';
 describe('Wave Feature-5 W5-Content: sandbox contract, study method template, calc binding', () => {
   const fid = (t: string) => factId(`01KFS5W5C000000000000000${t}`), shaA = 'a'.repeat(64), shaB = 'b'.repeat(64);
   const slot = (kind: AnswerSlot['fields'][number]['kind']): AnswerSlot[] => [{ slotId: 'code', schemaVersion: '1', fields: [{ path: '', kind }] }];
@@ -30,3 +31,28 @@ describe('Wave Feature-5 W5-Content: sandbox contract, study method template, ca
     const view = { prompt: '对比 @calc_plt2 与 @calc_tbl1', nested: ['@calc_tbl1'] }, attached = attachCalcBindingsToInteractionView(view, [b1, b2]);
     expect([extractCalcHandlesFromView(view), 'calcBindings' in view, attached.calcBindings.length, verifyCalcBindingsFrozen([b1], [{ artifactId: fid('21'), artifactRev: 1 as Revision, outputSha256: shaA }]).status, verifyCalcBindingsFrozen([b1], [{ artifactId: fid('21'), artifactRev: 2 as Revision, outputSha256: shaB }]).status, verifyCalcBindingsFrozen([b1, b2], [{ artifactId: fid('21'), artifactRev: 1 as Revision, outputSha256: shaA }]).status, verifyCalcBindingsFrozen([b1], []).preservedFrozen]).toEqual([['@calc_plt2', '@calc_tbl1'], false, 2, 'exact', 'drifted_keep_frozen', 'missing_keep_frozen', true]); expect(extractCalcHandlesFromView({ mail: 'user@calc_team.com', bare: '@calc_' })).toEqual([]); expect(() => parseCalcArtifactBinding({ ...b1, ANSWER: '42' })).toThrow(CalcArtifactSpoilerError); expect(() => verifyCalcBindingsFrozen([b1, b1], [])).toThrow(); expect(() => verifyCalcBindingsFrozen([b1], [{ artifactId: fid('21'), artifactRev: 1 as Revision, outputSha256: shaA }, { artifactId: fid('21'), artifactRev: 1 as Revision, outputSha256: shaA }])).toThrow();
   }); });
+describe('Wave C concept visual templates', () => {
+  const object = { id: factId('01KFS5W5C00000000000000031'), rev: 3 as Revision };
+  it('builds three discipline templates as closed-schema artifacts and rejects false matches', () => {
+    for (const [title, text, template, count] of [['安培力、洛伦兹力与圆周运动', '磁场 半径 周期', 'magnetic-circular-motion', 4], ['函数单调性与导数', '导数 单调', 'derivative-monotonicity', 2], ['酸碱中和滴定曲线', 'pH 滴定 酸碱', 'acid-base-titration', 2]] as const) {
+      const enhancement = conceptVisualEnhancementFor({ ...object, title, text });
+      expect([enhancement?.template, enhancement?.objectRef, enhancement?.formulas.length]).toEqual([template, object, count]);
+      const parsed = validateArtifact(JSON.parse(JSON.stringify(enhancement?.artifact)));
+      expect(parsed.ok).toBe(true);
+      if (!parsed.ok || !enhancement?.response) continue;
+      const { sceneId, frames } = enhancement.response;
+      for (const frame of frames) {
+        const sections = parsed.view.sections.map(section => ({ ...section, nodes: section.nodes.map(node =>
+          node.kind === 'scene' && node.id === sceneId ? { ...node, objects: [...node.objects, ...frame.objects] } : node) }));
+        expect(validateArtifact({ ...parsed.view, sections }).ok).toBe(true);
+      }
+    }
+    const frames = conceptVisualEnhancementFor({ ...object, title: '安培力、洛伦兹力与圆周运动', text: '' })?.response?.frames;
+    expect([frames?.[37]?.readouts, frames?.[53]?.readouts, frames?.[41]?.readouts, frames?.[38]?.readouts]).toEqual([
+      ['轨道半径 r · 40.0 mm', '周期 T · 125.7 ns'], ['轨道半径 r · 50.0 mm', '周期 T · 125.7 ns'],
+      ['轨道半径 r · 33.3 mm', '周期 T · 104.7 ns'], ['轨道半径 r · 32.0 mm', '周期 T · 100.5 ns'],
+    ]);
+    expect(conceptVisualEnhancementFor({ ...object, title: '牛顿第二定律', text: 'F=ma' })).toBeUndefined();
+    expect(conceptVisualEnhancementFor({ ...object, rev: 0 as Revision, title: '安培力、洛伦兹力与圆周运动', text: '磁场 半径 周期' })).toBeUndefined();
+  });
+});

@@ -19,6 +19,7 @@ import { projectPendingCorrectionCandidates } from '../../modules/plan/today.ts'
 import { projectVocabRehearsal } from '../../modules/plan/vocab-rehearsal.ts';
 import { collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '../../modules/learner/record-flow.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
+import { conceptVisualEnhancementFor } from '@mangekyo/module-content/facts/concept-visual';
 import { endpointCommand, endpointRequestId, isRequestError, openStudioEndpointHost, requestError } from './endpoint-kit.ts';
 import { parseRequest, purpose, stableId, studioLearner, studioModule } from './identity.ts';
 import { loadRecordFlowSnapshot } from './record-flow.ts';
@@ -47,11 +48,15 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
     return source;
   }
   return {
-    snapshot: (includeHistory = true) => host.snapshot(async tx => {
+    snapshot: (includeHistory = true, visualNoteId?: string | null) => host.snapshot(async tx => {
       const read = host.read(tx, storagePurpose), taskOverview = await readTasks(tx, access, null);
       const tasks = 'items' in taskOverview ? taskOverview.items : [], notes = [];
-      for await (const current of readFactCollection(tx, read, [organizerNoteType], { newestFirst: true }))
-        notes.push(organizerNoteView(current, includeHistory ? await readValueRevisions(tx, read, current.ref.id) : []));
+      for await (const current of readFactCollection(tx, read, [organizerNoteType], { newestFirst: true })) {
+        const note = organizerNoteView(current, includeHistory ? await readValueRevisions(tx, read, current.ref.id) : []);
+        const conceptVisual = note.id === visualNoteId && (!note.source || await read.fact(note.source.id, { mode: 'following' }).catch(() => undefined))
+          ? conceptVisualEnhancementFor({ id: note.id, rev: note.rev, title: note.title, text: note.markdown }) : undefined;
+        notes.push(conceptVisual ? { ...note, conceptVisual } : note);
+      }
       return { tasks, notes };
     }),
     today: (params: URLSearchParams) => host.snapshot(async tx => runTodayHostGatherAndDerive({

@@ -6,7 +6,7 @@ import { openWorkbook } from '../workbook.ts';
 import { openWorkspaceAccess } from '../workspace-access.ts';
 import { resolveSource } from '../source-read.ts';
 import { studioLearner } from '../identity.ts';
-import { loadStudioTestModule } from './modules.ts';
+import { loadStudioTestModule, studioFactEpoch, studioTestCommands } from './modules.ts';
 import { jsonBody, startStudioHttp } from './fixtures/studio-http.ts';
 
 const proposal = {
@@ -125,6 +125,25 @@ it.skipIf(!testDatabaseUrl)('serves onboarding status/apply idempotently and rec
       const questionRecord = await call(`/api/workspace/access/records/${qId}?offset=0`);
       expect(questionRecord).toMatchObject({ status: 200, body: { id: qId, title: '斜面受力', kind: 'question',
         question: { prompt: '求光滑斜面加速度', answer: '$a=g\\sin\\theta$', rubric: '分解重力并列牛顿第二定律' } } });
+
+      const { send } = studioTestCommands(db, [activity!, capture!, companion!, content!, plan!], 'wave-c-visual', 'storage');
+      const sourceNoteId = '0000001W4FJW4000000000000A';
+      await send('activity.organizerCreateNote', 'concept-source', { id: sourceNoteId, title: '磁场笔记', markdown: '磁场学习记录', materialId: null }, 'storage');
+      const conceptId = '000000123R2FG000000000000D';
+      const epoch = await studioFactEpoch(db)(sourceNoteId);
+      await send('content.createKnowledgeEntity', 'concept', {
+        id: conceptId, purpose: 'storage', summary: '安培力是宏观表现；带电粒子垂直进入匀强磁场时洛伦兹力提供向心力，轨迹半径 r=mv/(qB)，周期 T=2πm/(qB)。',
+        entity: { kind: 'concept', canonicalName: '安培力、洛伦兹力与圆周运动', aliases: [], merged_into: null },
+        resolution: { decision: 'no-match', reason: 'Wave C 结构化概念投影验证', candidates: [], sourceUses: [{ id: sourceNoteId, rev: 1, accessEpoch: epoch }] },
+      }, 'storage');
+      const visualRecord = await call(`/api/workspace/access/records/${conceptId}?offset=0`);
+      expect(visualRecord.status).toBe(200);
+      expect(visualRecord.body.conceptVisual).toMatchObject({ template: 'magnetic-circular-motion', objectRef: { id: conceptId, rev: 1 }, source: 'builtin-reference' });
+      expect(visualRecord.body.conceptVisual?.response.frames).toHaveLength(80);
+      await db.tx({ learner: studioLearner }, tx => tx.query('UPDATE facts SET retracted_rev=current_rev WHERE learner_id=$1 AND id=$2', [studioLearner, sourceNoteId]));
+      expect((await call(`/api/workspace/access/records/${conceptId}?offset=0`)).body.conceptVisual).toBeUndefined();
+      await db.tx({ learner: studioLearner }, tx => tx.query('UPDATE facts SET retracted_rev=current_rev WHERE learner_id=$1 AND id=$2', [studioLearner, conceptId]));
+      expect((await call(`/api/workspace/access/records/${conceptId}?offset=0`)).status).toBe(404);
 
       // Multi-part starter question writes parent shared stem + independent sub-question assets + part_of edges + sharedMaterials in quick-paper.
       const multiProposal = structuredClone(proposed.body.proposal);

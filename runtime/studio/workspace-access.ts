@@ -20,6 +20,9 @@ export { displayOf } from '../../modules/activity/workspace-source-projection.ts
 import { setWorkspaceTeachingCommand, validateWorkspaceTeachingRequest, workspaceEntryType, WorkspaceInputError, workspaceTeachingUse } from '../../modules/activity/workspace-values.ts';
 import { intakeFactType } from '../../modules/capture/intake-values.ts';
 import { createWorkspaceAccessHost } from '../../modules/companion/workspace-access-host.ts';
+import { conceptVisualEnhancementFor } from '@mangekyo/module-content/facts/concept-visual';
+import { assetType, parseAsset } from '../../modules/content/asset.ts';
+import { validateArtifact } from '../../surfaces/shared/presentation/index.ts';
 import { goalType } from '../../modules/plan/goal-values.ts';
 import { organizerTaskType } from '../../modules/plan/organizer-task-values.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
@@ -77,6 +80,17 @@ export function openWorkspaceAccess(
     isWorkspaceInputError: e => e instanceof WorkspaceInputError,
     parseCatalogQuery: workspaceCatalogQuery, parseCatalogPage: workspaceCatalogPage, encodeCursor: encodeCursor as never,
     purposesOf, itemOf: itemOf as never, workspaceRecordPage: workspaceRecordPage as never,
+    enhanceRecordPage: (page, fact) => {
+      const objectRef = { id: fact.ref.id, rev: fact.ref.rev };
+      const embedded = fact.type === assetType ? parseAsset(fact.value).blocks.find(block => block.body.kind === 'interaction')?.body : undefined;
+      const artifact = embedded?.kind === 'interaction' ? validateArtifact(embedded.view) : undefined;
+      if (artifact?.ok && !artifact.view.interaction && artifact.view.sections.every(section => section.nodes.every(node =>
+        node.kind === 'text' || node.kind === 'range' || node.kind === 'curve' ||
+        (node.kind === 'scene' && node.objects.every(object => object.kind !== 'stepTarget'))
+      ))) return { ...page, conceptVisual: { source: 'embedded-artifact', objectRef, artifact: artifact.view } };
+      const conceptVisual = conceptVisualEnhancementFor({ ...objectRef, title: String(page.title), text: String(page.text) });
+      return conceptVisual ? { ...page, conceptVisual } : page;
+    },
     displayOf: displayOf as never, activityQuestions,
     readFrozenWorkbookRecord: async (read, snapshot, track) => { await readFrozenWorkbookRecord(read, snapshot, track); },
     parseSourceRefV1: sourceRefV1 as never,

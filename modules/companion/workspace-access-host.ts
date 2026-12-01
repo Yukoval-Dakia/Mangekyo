@@ -64,6 +64,7 @@ export type WorkspaceAccessHostPorts<CheckT, StoredRouteT, SettingsT extends { a
   readonly purposesOf: (raw: readonly string[]) => readonly string[];
   readonly itemOf: (row: AccessRowItem, read: AccessDisplayItem) => Record<string, unknown>;
   readonly workspaceRecordPage: (row: AccessRowItem, read: AccessDisplayItem, offset: number, limit: number) => Record<string, unknown>;
+  readonly enhanceRecordPage: (page: Record<string, unknown>, fact: FactSnapshot) => Record<string, unknown>;
   readonly displayOf: (type: string, value: unknown) => AccessDisplayItem['display'];
   readonly activityQuestions: (fact: FactSnapshot) => readonly { prompt: string }[] | undefined;
   readonly readFrozenWorkbookRecord: (read: ReadContext, snapshot: FactSnapshot, track: (fact: FactSnapshot) => void) => Promise<void>;
@@ -290,6 +291,9 @@ export function createWorkspaceAccessHost<
         const read = await readDisplay(tx, row, check);
         if (!read) throw ports.makeError(403, '这条学习记录当前不可读取。');
         const page = ports.workspaceRecordPage(row, read, offset, limit);
+        const visual = offset === 0 && page.kind === 'concept' &&
+          await ports.resolveLearnerSource(tx, read.fact.ref.id, check)
+          ? ports.enhanceRecordPage(page, read.fact) : page;
         const related: { id: string; title: string }[] = [];
         for (const linkedId of read.display.links ?? []) {
           const linked = await currentRow(tx, factId(linkedId));
@@ -297,7 +301,7 @@ export function createWorkspaceAccessHost<
           const target = await readDisplay(tx, linked, check);
           if (target) related.push({ id: linkedId, title: target.display.title });
         }
-        return { ...page, related };
+        return { ...visual, related };
       });
     },
     setTeaching: async (id: string, input: unknown): Promise<{ id: string; rev: number; teaching: boolean; research?: boolean; changed: boolean }> => {

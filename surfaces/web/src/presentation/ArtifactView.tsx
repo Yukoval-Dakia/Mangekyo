@@ -32,6 +32,8 @@ export interface ArtifactViewProps {
   mount: ArtifactMount | null;
   hostState?: HostStateV1 | undefined;
   onAction: (request: ArtifactIntentV1) => void;
+  onRangeChange?: ((id: string, index: number) => void) | undefined;
+  hideTitle?: boolean | undefined;
   resolveAsset?: ResolveAsset;
   /** 作品所属会话；示范音字节按会话从效果账本读取。 */
   sessionId?: string | undefined;
@@ -55,6 +57,7 @@ export function ArtifactView({
   view,
   mount,
   onAction,
+  onRangeChange, hideTitle,
   resolveAsset,
   hostState, saved, unavailable, drafts,
   calcBindings, calcVerification,
@@ -76,6 +79,7 @@ export function ArtifactView({
       sessionId={sessionId}
       hostState={hostState}
       onAction={onAction}
+      onRangeChange={onRangeChange} hideTitle={hideTitle}
       resolve={resolveAsset}
       calcBindings={calcBindings}
       calcVerification={calcVerification}
@@ -88,6 +92,7 @@ function Revision({
   mount,
   hostState,
   onAction,
+  onRangeChange, hideTitle,
   resolve, saved, unavailable, drafts,
   calcBindings, calcVerification,
   sessionId,
@@ -99,6 +104,8 @@ function Revision({
   mount: ArtifactMount;
   hostState: HostStateV1 | undefined;
   onAction: ArtifactViewProps['onAction'];
+  onRangeChange: ArtifactViewProps['onRangeChange'];
+  hideTitle: ArtifactViewProps['hideTitle'];
   resolve: ResolveAsset | undefined;
   calcBindings: ArtifactViewProps['calcBindings'];
   calcVerification: ArtifactViewProps['calcVerification'];
@@ -132,6 +139,7 @@ function Revision({
       hostState={hostState}
       drafts={drafts} unavailable={unavailable} saved={saved} view={definition}
       onAction={onAction}
+      onRangeChange={onRangeChange} hideTitle={hideTitle}
       resolve={resolve}
       alternative={result.ok ? undefined : definition.fallback}
       calcBindings={effectiveCalcBindings}
@@ -152,6 +160,7 @@ function Editor({
   hostState,
   view,
   onAction,
+  onRangeChange, hideTitle,
   resolve,
   alternative, saved, unavailable, drafts,
   calcBindings, calcVerification,
@@ -165,6 +174,8 @@ function Editor({
   alternative: string | undefined;
   view: Artifact;
   onAction: ArtifactViewProps['onAction'];
+  onRangeChange: ArtifactViewProps['onRangeChange'];
+  hideTitle: ArtifactViewProps['hideTitle'];
   resolve: ResolveAsset | undefined;
   calcBindings: ArtifactViewProps['calcBindings'];
   calcVerification: ArtifactViewProps['calcVerification'];
@@ -243,6 +254,7 @@ function Editor({
     if (objectId) record({ ...step, objectId });
     else pending.current.set(id, step);
     update(id, { kind: 'quantity', value, unit: range.unit });
+    onRangeChange?.(id, index);
   }
   function dispatch(action: Extract<ViewNode, { kind: 'action' }>) {
     if (locks.has(action.id)) return;
@@ -464,7 +476,7 @@ function Editor({
     );
   return (
     <article className="av-sheet">
-      <h2>{view.title}</h2>
+      {!hideTitle && <h2>{view.title}</h2>}
       {view.sections.map((s) => (
         <section key={s.id}>
           <h3>{s.title}</h3>

@@ -6,6 +6,7 @@
     "@mangekyo/executor-code-sandbox": "workspace:*",
     "@mangekyo/executor-document-extraction": "workspace:*",
     "@mangekyo/module-activity": "workspace:*",
+    "@mangekyo/module-content": "workspace:*",
     "@temporalio/client": "1.26.0",
     "pg": "^8.23.1",
     "tsx": "^4.20.0"

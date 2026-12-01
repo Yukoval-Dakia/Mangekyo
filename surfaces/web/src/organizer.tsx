@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, requestId } from './api';
 import { Icon } from './icons';
-import { Message } from './message';
+import MathText from './math-text';
+import { ConceptVisualStage } from './presentation/ConceptVisualStage';
+import { Disclosure } from './research';
+import { citeToCompanionDrawer } from './shell/AppShell';
 import { PageTitle, ReadState, useResource, type Resource } from './workspace';
 import { RefreshIcon } from './materials-v2/ProvenanceWidgets';
 import './organizer.css';
@@ -35,6 +38,7 @@ export type OrganizerNoteVersion = {
 export type OrganizerNote = OrganizerNoteVersion & {
   readonly id: string;
   readonly versions: readonly OrganizerNoteVersion[];
+  readonly conceptVisual?: unknown;
 };
 
 type OrganizerSnapshot = {
@@ -244,7 +248,10 @@ function NoteEditor({
     try {
       const raw = JSON.parse(sessionStorage.getItem(draftKey) ?? 'null');
       if (raw && typeof raw.title === 'string' && typeof raw.markdown === 'string' &&
-          typeof raw.sourceId === 'string' && Number.isInteger(raw.base)) return raw as {title:string; markdown:string; sourceId:string; base:number};
+          typeof raw.sourceId === 'string' && Number.isInteger(raw.base) &&
+          (!note || raw.title !== note.title || raw.markdown !== note.markdown || raw.sourceId !== (note.source?.id ?? ''))) {
+        return raw as {title:string; markdown:string; sourceId:string; base:number};
+      }
     } catch { /* Storage can be disabled. */ }
     return null;
   });
@@ -252,13 +259,15 @@ function NoteEditor({
   const [markdown, setMarkdown] = useState(draft?.markdown ?? note?.markdown ?? '');
   const [sourceId, setSourceId] = useState(draft?.sourceId ?? note?.source?.id ?? initialMaterialId ?? '');
   const [expectedRev, setExpectedRev] = useState(draft?.base ?? note?.rev ?? 0);
+  const [editing, setEditing] = useState(!note || Boolean(draft));
   function clearDraft() {
     try { sessionStorage.removeItem(draftKey); } catch { /* Storage can be disabled. */ }
   }
   useEffect(() => {
+    if (!editing) return;
     try { sessionStorage.setItem(draftKey, JSON.stringify({title, markdown, sourceId, base:expectedRev})); }
     catch { /* The live editor remains usable. */ }
-  }, [title, markdown, sourceId, expectedRev, draftKey]);
+  }, [title, markdown, sourceId, expectedRev, draftKey, editing]);
   const [busyAction, setBusyAction] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -293,6 +302,7 @@ function NoteEditor({
       clearDraft();
       if (note) {
         setExpectedRev(savedNote.rev);
+        setEditing(false);
         setMessage(`已保存，当前是第 ${savedNote.rev} 版。`);
         onReload();
       } else {
@@ -336,21 +346,53 @@ function NoteEditor({
     }
   }
 
+  const history = note && (
+    <Disclosure title="来源、修订与用途">
+      <p className="muted">第 {note.rev} 版{note.source ? ` · ${note.source.title}` : ' · 独立笔记'}</p>
+      <ol className="organizer-version-list">
+        {[...note.versions].reverse().map(version => (
+          <li key={version.rev} className={version.rev === note.rev ? 'is-current' : undefined}>
+            <span>第 {version.rev} 版</span>
+            <small>{version.title || '未命名笔记'}</small>
+            {version.source && <a className="organizer-source-link" href={`/materials/saved/${encodeURIComponent(version.source.id)}`}>查看材料</a>}
+            {version.rev < note.rev && <button className="text-button" type="button" disabled={busyFor}
+              onClick={() => void restore(version)}>恢复此版本</button>}
+          </li>
+        ))}
+      </ol>
+    </Disclosure>
+  );
+
+  if (note && !editing) return (
+    <article className="organizer-card organizer-note-reading">
+      <h2>{note.title}</h2>
+      <div className="organizer-note-actions">
+        <button type="button" className="primary-button" onClick={() => citeToCompanionDrawer({
+          title: note.title, text: note.title, currentObject: { kind: 'page', id: note.id, rev: note.rev },
+        })}>问同伴</button>
+        <button type="button" className="text-button" onClick={() => setEditing(true)}>编辑笔记</button>
+      </div>
+      {failureElement(error)}
+      {noticeElement(message)}
+      <div className="organizer-preview"><MathText text={note.markdown} /></div>
+      <ConceptVisualStage enhancement={note.conceptVisual} object={{ id: note.id, rev: note.rev }} />
+      {history}
+    </article>
+  );
+
   return (
     <section className="organizer-card organizer-editor">
       <div className="organizer-editor-heading">
         <div>
           <h2>{note ? '编辑笔记' : '新建笔记'}</h2>
           {note ? (
-            <p>第 {note.rev} 版 · 每次保存都会保留历史</p>
+            <p>编辑后可保存新版本。</p>
           ) : (
             <p>使用 Markdown 写下理解、疑问和摘录。</p>
           )}
         </div>
         {note && (
-          <a className="text-button" href={`/notes?id=${encodeURIComponent(note.id)}`}>
-            <Icon name="history" /> 版本历史
-          </a>
+          <button className="text-button" type="button" onClick={() => setEditing(false)}>阅读笔记</button>
         )}
       </div>
       {note && note.rev !== expectedRev && <aside className="organizer-notice">
@@ -402,47 +444,16 @@ function NoteEditor({
           </label>
           <div className="organizer-preview">
             <span>预览</span>
-            {markdown.trim() ? <Message text={markdown} /> : <p className="muted">开始写后这里会显示排版效果。</p>}
+            {markdown.trim() ? <MathText text={markdown} /> : <p className="muted">开始写后这里会显示排版效果。</p>}
           </div>
         </div>
-        {note && (
-          <details className="organizer-versions">
-            <summary>
-              <Icon name="history" />
-              <span>版本历史 · {note.versions.length} 版</span>
-              <Icon name="chevron" />
-            </summary>
-            <ol className="organizer-version-list">
-              {[...note.versions].reverse().map((version) => (
-                <li key={version.rev} className={version.rev === note.rev ? 'is-current' : undefined}>
-                  <span>第 {version.rev} 版</span>
-                  <small>{version.title || '未命名笔记'}</small>
-                  {version.source && (
-                    <a className="organizer-source-link" href={`/materials/saved/${encodeURIComponent(version.source.id)}`}>
-                      查看材料
-                    </a>
-                  )}
-                  {version.rev < note.rev && (
-                    <button
-                      className="text-button"
-                      disabled={busyFor}
-                      onClick={() => void restore(version)}
-                      type="button"
-                    >
-                      恢复此版本
-                    </button>
-                  )}
-                </li>
-              ))}
-            </ol>
-          </details>
-        )}
         <div className="organizer-editor-actions">
           <button className="primary-button" disabled={busyFor || !title.trim() || !markdown.trim()}>
             {busyFor ? '保存中…' : note ? '保存新版本' : '创建笔记'}
           </button>
         </div>
       </form>
+      {history}
     </section>
   );
 }
@@ -458,9 +469,9 @@ export function Organizer({
   embedded?: boolean;
   refreshSignal?: number;
 }) {
-  const resource = useResource<OrganizerSnapshot>('/organizer');
   const query = useState(() => new URLSearchParams(location.search))[0];
   const [selectedId, setSelectedId] = useState(query.get('id'));
+  const resource = useResource<OrganizerSnapshot>(selectedId ? `/organizer?visualNoteId=${encodeURIComponent(selectedId)}` : '/organizer');
   const [newDraft, setNewDraft] = useState(0);
   const [materialParam, setMaterialParam] = useState(query.get('material'));
   const [waitingFor, setWaitingFor] = useState<string | null>(null);
@@ -537,7 +548,7 @@ export function Organizer({
       {noticeElement(status)}
       {unknownMaterial && <p className="organizer-notice problem" role="alert">找不到要链接的材料。</p>}
       <div className="organizer-notes-layout">
-        <section className="organizer-card organizer-note-list">
+        {!selectedNote && <section className="organizer-card organizer-note-list">
           <div className="organizer-list-heading">
             <h2>全部笔记</h2>
             <button
@@ -587,7 +598,10 @@ export function Organizer({
               ))}
             </div>
           )}
-        </section>
+        </section>}
+        {selectedNote && <div className="organizer-note-actions">
+          <button className="text-button" type="button" onClick={() => select(null)}>全部笔记</button>
+        </div>}
         {resource.error || !resource.data ? (
           <section className="organizer-card">
             <ReadState resource={resource} />

@@ -164,6 +164,9 @@ importers:
       '@mangekyo/module-activity':
         specifier: workspace:*
         version: link:../../modules/activity
+      '@mangekyo/module-content':
+        specifier: workspace:*
+        version: link:../../modules/content
       '@temporalio/client':
         specifier: 1.26.0
         version: 1.26.0(long@5.3.2)(protobufjs@8.8.1)

@@ -1,6 +1,7 @@
 import {useState, type ReactNode} from 'react';
 import {Message} from './message';
 import {PageTitle, ReadState, useResource} from './workspace';
+import {Disclosure} from './research';
 import type { SourceRefV1 } from '../../../modules/activity/source-values';
 import './concept-reading.css';
 
@@ -72,19 +73,17 @@ function Results({conceptId, hops}: {conceptId: string; hops: number}) {
 }
 
 export function ConceptReading({conceptId}: {conceptId: string}) {
-  const [open, setOpen] = useState(false);
   const [hops, setHops] = useState(1);
-  return <details className="concept-reading" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>先修概念、相关题与变式</summary>
-    {open && <>
+  return <Disclosure title="先修概念、相关题与变式">
+    <div className="concept-reading">
       <div className="filter-row" role="group" aria-label="关联范围">
         {[1, 2].map(n => <button key={n} aria-pressed={hops === n} onClick={() => setHops(n)}>
           {n === 1 ? '只看一跳' : '看到两跳'}
         </button>)}
       </div>
       <Results key={hops} conceptId={conceptId} hops={hops} />
-    </>}
-  </details>;
+    </div>
+  </Disclosure>;
 }
 
 export function FixedRecord({id, refValue}: {id: string; refValue: string}) {

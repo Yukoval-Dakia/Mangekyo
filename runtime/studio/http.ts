@@ -193,7 +193,7 @@ export function serve(
     const { tasks, notes } = await organizer.snapshot(false);
     return { tasks, notes: notes.map(({ id, title }) => ({ id, title })) };
   });
-  get('/api/organizer', () => organizer.snapshot());
+  get('/api/organizer', (_p, url) => organizer.snapshot(true, url.searchParams.get('visualNoteId')));
   post('/api/organizer/(tasks|notes)', (input, [k]) => organizer[k === 'tasks' ? 'task' : 'note'](input));
   get('/api/memory/claims', (_p, url) => memoryManagement.list(url.searchParams.get('before')));
   postOne('/api/memory/claims/sources/:ulid/revoke', (id, input) => memoryManagement.revokeSource(id, input));
