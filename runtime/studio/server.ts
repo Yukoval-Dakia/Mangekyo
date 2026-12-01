@@ -3,8 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { runCodeSandbox } from '@mangekyo/executor-code-sandbox';
 import { readMineru, submitMineru } from '@mangekyo/executor-document-extraction/mineru';
 import { createPythonDeriverHost } from '../../executors/python-deriver/host.ts';
-import { createSettingsResearchScoutHost, createSettingsUnderstandingTransport, isLocalZeroCostProvider } from '../../executors/teaching/background-llm.ts';
-import type { WorkerTariff } from '../../executors/teaching/research-worker.ts';
+import { createSettingsUnderstandingTransport, isLocalZeroCostProvider } from '../../executors/teaching/background-llm.ts';
 import { capabilityTaskQueue } from '../../executors/temporal/src/index.ts';
 import { runManagedTemporalWorkerLoop, type ManagedWorkerLane } from '../../executors/temporal/src/worker-loop.ts';
 import { workCancellationSignal, type WorkFailureCause } from '../../executors/temporal/src/worker.ts';
@@ -37,9 +36,9 @@ import { openPractice } from './practice.ts';
 import { openRecallHttp } from './recall-http.ts';
 import { correctionRetestDeriver } from './research-correction.ts';
 import { openKnowledgeMaintenance } from './research-maintenance.ts';
-import { validateResearchScoutHost, type ResearchScoutHost } from './research-scout.ts';
-import { paidExtractionRecipient, type UnderstandingTransport } from './research-understanding.ts';
+import { backgroundExtractionRecipient, type UnderstandingTransport } from './research-understanding.ts';
 import { openResearch } from './research.ts';
+import { currentResearchSettings, initialResearchSettings } from './research-sources.ts';
 import { openRetentionComparison, retentionComparisonWork } from './retention-comparison.ts';
 import { isRetentionSlot, openRetention } from './retention.ts';
 import { openPracticeAdmission } from './sealed-practice.ts';
@@ -96,16 +95,11 @@ const loadHostModule = async <T>(envName: string, exportName: string, errorMessa
 };
 const [activity, capture, content, companion, learner, plan] = await Promise.all([studioModule('activity'), studioModule('capture'), studioModule('content'), studioModule('companion'), studioModule('learner'), studioModule('plan')]);
 const declarationSurface = deriveDeclarationSurface([activity, capture, content, companion, learner, plan]);
-const understandingTransport = (await loadHostModule<UnderstandingTransport>('MANGEKYO_UNDERSTANDING_MODULE', 'understandingTransport', '宿主模块须导出 understandingTransport')) ?? createSettingsUnderstandingTransport(() => loadSettings(), { maySend: paidExtractionRecipient });
-const loadedScout = await loadHostModule<ResearchScoutHost>('MANGEKYO_RESEARCH_SCOUT_MODULE', 'researchScoutHost');
-const scoutHost = validateResearchScoutHost(loadedScout ?? createSettingsResearchScoutHost(() => loadSettings()));
-const tariff = await loadHostModule<WorkerTariff>('MANGEKYO_RESEARCH_WORKER_TARIFF', 'workerTariff');
+const understandingTransport = (await loadHostModule<UnderstandingTransport>('MANGEKYO_UNDERSTANDING_MODULE', 'understandingTransport', '宿主模块须导出 understandingTransport')) ?? createSettingsUnderstandingTransport(() => loadSettings(), { maySend: backgroundExtractionRecipient });
 const carePause = openCarePause(db, companion);
-const research = openResearch(db, activity, companion, scoutHost, understandingTransport, undefined, tariff, carePause);
-const retentionEnv = process.env.MANGEKYO_RESEARCH_RETENTION_DAYS;
-const retentionDays = retentionEnv !== undefined && retentionEnv.trim() !== '' && Number.isSafeInteger(Number(retentionEnv)) && Number(retentionEnv) >= 0 ? Number(retentionEnv) : undefined;
+const research = openResearch(db, activity, companion, understandingTransport, undefined, carePause);
 const maintenance = openKnowledgeMaintenance(db, {
-  content, activity, carePause, ...(retentionDays === undefined ? {} : { retentionDays }), afterFactsChanged: research.activityChanged,
+  content, activity, carePause, afterFactsChanged: research.activityChanged,
 });
 const captureHooks = createStudioCommandHooks({ afterFactsChanged: research.activityChanged });
 const intake = openIntake(db, capture, content, captureHooks);
@@ -132,7 +126,8 @@ if (!['127.0.0.1', '::1', '0.0.0.0'].includes(listenHost)) throw new Error('MANG
 async function openWeb() {
   const recall = openRecallHttp(db, activity, createStudioCommandHooks());
   const studio = await openStudio(db, activity, {
-    projectRecall: recall.project, jitCounters, enableJit: process.env.MANGEKYO_STUDIO_ENABLE_JIT === '1',
+    projectRecall: recall.project, jitCounters, enableJit: () => studioHost(db).snapshot(async tx =>
+      !await carePause.paused(tx) && ((await currentResearchSettings(tx))?.jitPrep ?? initialResearchSettings().jitPrep)),
   });
   const workbook = openWorkbook(db, activity, {
     capture, assessment: workbookAssessment, context: { backtrace: workbookBacktrace, activePosttest: retention.activePosttest },

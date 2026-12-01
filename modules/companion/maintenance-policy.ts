@@ -11,9 +11,9 @@ export const DEFAULT_MAINTENANCE_MAX_SIGNALS = 10;
 export const MAX_MAINTENANCE_EDGE_PROPOSALS = 3;
 
 export type MaintenanceMasteryLevel = RecordFlowMasteryLevel;
-export type MaintenanceSignalKind = 'attempt' | 'misconception' | 'discussion' | 'concept';
+export type MaintenanceSignalKind = 'attempt' | 'misconception' | 'discussion' | 'concept' | 'material';
 export type MaintenanceEdgeKind = 'prereq_of' | 'related_to';
-export type MaintenanceTrigger = 'new_signal' | 'idle_cruise';
+export type MaintenanceTrigger = 'new_signal' | 'idle_cruise' | 'empty_textbook_bootstrap';
 
 export type MaintenanceConceptUse = {
   readonly id: string;
@@ -44,6 +44,16 @@ export type MaintenanceTextbookPageInput = {
   readonly updatedTick?: string;
 };
 
+export type TextbookMaintenanceTarget = {
+  readonly title: string;
+  readonly conceptIds: readonly string[];
+  readonly sourceIds: readonly string[];
+  readonly reason: 'goal' | 'mistakes' | 'material';
+  readonly goalId?: string;
+  readonly goalRevision?: number;
+  readonly pageId?: string;
+};
+
 export type MaintenanceEdgeInput = {
   readonly fromId: string;
   readonly toId: string;
@@ -62,6 +72,7 @@ export type MaintenanceBuildInput = {
   readonly currentDate: string;
   readonly nowMs: number;
   readonly carePaused?: boolean;
+  readonly textbookTarget?: TextbookMaintenanceTarget;
   readonly lastRunAtMs?: number | null;
   readonly lastRunTick?: string | bigint | null;
   readonly latestSignalTick?: string | bigint | null;
@@ -92,10 +103,19 @@ export type MaintenanceContextConcept = {
 export type MaintenanceContext = {
   readonly currentDate: string;
   readonly trigger: MaintenanceTrigger;
+  readonly textbookTarget?: TextbookMaintenanceTarget;
   readonly concepts: readonly MaintenanceContextConcept[];
   readonly edges: readonly MaintenanceEdgeInput[];
   readonly recentSignals: readonly MaintenanceSignalInput[];
   readonly textbookPages?: readonly { readonly id: string; readonly title: string; readonly excerpt?: string; readonly conceptIds: readonly string[] }[];
+};
+
+export type SuggestedTextbookPage = {
+  readonly mode: 'full' | 'cheatsheet';
+  readonly title: string;
+  readonly conceptIds: readonly string[];
+  readonly basis: string;
+  readonly sourceIds: readonly string[];
 };
 
 export type SuggestedMaintenanceEdge = {
@@ -118,6 +138,7 @@ export type MaintenanceProposal = {
   readonly suggestedEdges: readonly SuggestedMaintenanceEdge[];
   readonly suggestedPrepNote?: SuggestedPrepNote;
   readonly suggestedTextbookUpdates?: readonly SuggestedTextbookUpdate[];
+  readonly suggestedTextbookPages?: readonly SuggestedTextbookPage[];
   readonly suggestedQuestions?: readonly SuggestedMaintenanceQuestion[];
 };
 
@@ -173,6 +194,7 @@ export type MaintenanceActionPlan = {
   readonly edgeProposals: readonly PlannedKnowledgeEdgeProposal[];
   readonly prepNote: PlannedPrepNote | null;
   readonly textbookUpdates: readonly PlannedTextbookUpdate[];
+  readonly textbookCreations: readonly PlannedTextbookCreation[];
   readonly questionDrafts: readonly PlannedQuestionDraft[];
   readonly rejectedCount: number;
 };
@@ -197,6 +219,14 @@ export type PlannedTextbookUpdate = {
   readonly suggestedAddition?: string;
 };
 
+export type PlannedTextbookCreation = {
+  readonly dedupKey: string;
+  readonly mode: 'full' | 'cheatsheet';
+  readonly title: string;
+  readonly conceptIds: readonly string[];
+  readonly target: TextbookMaintenanceTarget;
+};
+
 export type PlannedQuestionDraft = {
   readonly dedupKey: string;
   readonly conceptId: string;
@@ -215,6 +245,7 @@ const SIGNAL_PRIORITY: Readonly<Record<MaintenanceSignalKind, number>> = {
   attempt: 3,
   discussion: 2,
   concept: 1,
+  material: 3,
 };
 
 function cleanText(value: unknown, maxLength: number): string {
@@ -320,6 +351,17 @@ export function extractMaintenanceInputFromFlow(
 
   for (const fact of snap.factsById.values()) {
     const data = rec(fact.data);
+    if (fact.type === 'activity.studyGoal') {
+      trackTick(fact.createdTick);
+      continue;
+    }
+    if (['capture.source', 'activity.textMaterial', 'activity.intakeDocument'].includes(fact.type)) {
+      trackTick(fact.createdTick);
+      const title = cleanText(data.title, 120);
+      const excerpt = extractFlowExcerpt(data) ?? cleanText(rec(data.extraction).text, 240);
+      if (title && excerpt) recentSignals.push({ id: fact.id, kind: 'material', title, excerpt, tick: fact.createdTick });
+      continue;
+    }
     if (fact.type === 'content.knowledgeEdge') {
       const fromId = str(rec(rec(data.from).sourceUse).id);
       const toId = str(rec(rec(data.to).sourceUse).id);
@@ -331,7 +373,7 @@ export function extractMaintenanceInputFromFlow(
     }
 
     if (fact.type === 'content.textbookPage') {
-      if (snap.feedbackByTurnId.get(fact.id)?.isCrisis) continue;
+      if (snap.feedbackByTurnId.get(fact.id)?.isCrisis || data.archived) continue;
       trackTick(fact.createdTick);
       const conceptIds = new Set<string>();
       for (const edge of snap.neighborsById.get(fact.id) ?? []) {
@@ -362,7 +404,7 @@ export function extractMaintenanceInputFromFlow(
       const flow = projectRecordFlow(fact.id, snap);
       if (!flow) continue;
       trackTick(fact.createdTick);
-      const summary = extractConceptSummary(fact.data);
+      const summary = extractConceptSummary(fact.data) ?? cleanText(data.body, 600);
       const errorStages = dedupeStrings(
         [
           ...flow.misconceptions.map((m) => m.errorStage ?? '').filter(Boolean),
@@ -469,6 +511,59 @@ export function extractMaintenanceInputFromFlow(
   };
 }
 
+export type TextbookLearningGoal = { id: string; rev: number; text: string };
+
+export function textbookMaintenanceTopics(input: MaintenanceBuildInput, goal?: TextbookLearningGoal) {
+  const goalText = goal?.text.toLocaleLowerCase();
+  const relevantToGoal = (title: string) => Number(Boolean(goalText?.includes(title.toLocaleLowerCase())));
+  const rank = (concept: MaintenanceConceptInput) => Number(concept.masteryLevel === 'unknown' || concept.masteryLevel === 'fragile');
+  const concepts = [...input.concepts].sort((left, right) =>
+    relevantToGoal(right.title) - relevantToGoal(left.title) || rank(right) - rank(left) ||
+    right.errorStages.length - left.errorStages.length || left.attemptCount - right.attemptCount ||
+    (right.linkedQuestionCount ?? 0) - (left.linkedQuestionCount ?? 0) || left.id.localeCompare(right.id));
+  return concepts;
+}
+
+export function chooseTextbookMaintenanceTarget(snap: FlowGraphSnapshot, input: MaintenanceBuildInput, empty: boolean, goal?: TextbookLearningGoal) {
+  const concepts = textbookMaintenanceTopics(input, goal);
+  const cutoff = toBigIntTick(input.lastRunTick);
+  const isNew = (id: string) => toBigIntTick(snap.factsById.get(id)?.createdTick) > cutoff;
+  const conceptSources = concepts.map(concept => {
+    const flow = projectRecordFlow(concept.id, snap);
+    const wrongAttempts = (flow?.attempts ?? []).filter(attempt =>
+      snap.factsById.has(attempt.attemptId) && (attempt.verdict === 'incorrect' || attempt.verdict === 'partial' || attempt.errorStage));
+    const mistakes = [...new Set([...wrongAttempts.map(attempt => attempt.attemptId),
+      ...(flow?.misconceptions ?? []).map(item => item.id).filter(id => snap.factsById.has(id))])];
+    const associated = new Set([...(flow?.provenance ?? []), ...(flow?.graphNeighbors ?? [])].map(item => item.id));
+    const materials = [...snap.factsById.values()].filter(fact =>
+      ['capture.source', 'activity.textMaterial', 'activity.intakeDocument'].includes(fact.type) &&
+      (associated.has(fact.id) || str(rec(fact.data).title).toLocaleLowerCase().includes(concept.title.toLocaleLowerCase()))).map(fact => fact.id);
+    const pageId = input.textbookPages?.find(page => page.conceptIds.includes(concept.id))?.id;
+    const independentCount = new Set([...wrongAttempts.map(attempt => `paper:${attempt.paperId}`), ...materials]).size;
+    return { concept, mistakes, materials, independentCount, ...(pageId ? { pageId } : {}) };
+  });
+  if (empty && goal && concepts[0]) {
+    const first = conceptSources[0]!;
+    const sources = [...first.mistakes, ...first.materials];
+    const independent = [...new Set(sources)];
+    if (concepts[1] || first.independentCount >= 2) return {
+      title: first.concept.title, conceptIds: concepts.slice(0, 2).map(concept => concept.id),
+      sourceIds: independent.slice(0, 6), goalId: goal.id, goalRevision: goal.rev, reason: 'goal',
+    } satisfies TextbookMaintenanceTarget;
+  }
+  for (const reason of ['mistakes', 'material'] as const) {
+    for (const { concept, mistakes, materials, pageId } of conceptSources) {
+      const evidence = reason === 'mistakes' ? mistakes : materials;
+      if (!evidence.some(isNew)) continue;
+      return {
+        title: concept.title, conceptIds: [concept.id], sourceIds: evidence.slice(0, 6), reason,
+        ...(goal ? { goalId: goal.id, goalRevision: goal.rev } : {}), ...(pageId ? { pageId } : {}),
+      } satisfies TextbookMaintenanceTarget;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Decide whether idle autonomous knowledge maintenance should trigger and assemble
  * a bounded, deterministic context for `proposeKnowledgeMaintenanceWithAgent`.
@@ -556,7 +651,9 @@ export function buildMaintenanceContext(
   const hasMaintenanceBacklog = isolatedCount >= 2 || weakOrErrorCount >= 1 || missingQuestionCount > 0;
 
   let trigger: MaintenanceTrigger | null = null;
-  if (hasNewHighSignal && elapsedMs >= minIntervalMs) {
+  if (input.textbookTarget?.reason === 'goal' && elapsedMs >= minIntervalMs) {
+    trigger = 'empty_textbook_bootstrap';
+  } else if ((hasNewHighSignal || input.textbookTarget) && elapsedMs >= minIntervalMs) {
     trigger = 'new_signal';
   } else if (elapsedMs >= idleCooldownMs && hasMaintenanceBacklog) {
     trigger = 'idle_cruise';
@@ -570,6 +667,9 @@ export function buildMaintenanceContext(
 
   // Deterministic ranking: errorStages > fragile > isolated > missing summary > recent attempts > tick > id.
   const rankedConcepts = [...allConcepts].sort((a, b) => {
+    const priorities = input.textbookTarget?.conceptIds;
+    const targeted = Number(Boolean(priorities?.includes(b.id))) - Number(Boolean(priorities?.includes(a.id)));
+    if (targeted) return targeted;
     const errDiff = (b.errorStages.length > 0 ? 1 : 0) - (a.errorStages.length > 0 ? 1 : 0);
     if (errDiff !== 0) return errDiff;
     const errCountDiff = b.errorStages.length - a.errorStages.length;
@@ -622,6 +722,9 @@ export function buildMaintenanceContext(
   }
   const selectedSignals = normalizedSignals
     .sort((a, b) => {
+      const targetSources = input.textbookTarget?.sourceIds;
+      const needed = Number(Boolean(targetSources?.includes(b.id))) - Number(Boolean(targetSources?.includes(a.id)));
+      if (needed) return needed;
       const tickA = toBigIntTick(a.tick);
       const tickB = toBigIntTick(b.tick);
       if (tickB !== tickA) return tickB > tickA ? 1 : -1;
@@ -635,6 +738,7 @@ export function buildMaintenanceContext(
   return {
     currentDate: cleanText(input.currentDate, 32) || '1970-01-01',
     trigger,
+    ...(input.textbookTarget ? { textbookTarget: input.textbookTarget } : {}),
     concepts: selectedConcepts,
     edges: selectedEdges,
     recentSignals: selectedSignals,
@@ -663,6 +767,7 @@ export function planMaintenanceActions(
       edgeProposals: [],
       prepNote: null,
       textbookUpdates: [],
+      textbookCreations: [],
       questionDrafts: [],
       rejectedCount: 0,
     };
@@ -767,7 +872,7 @@ export function planMaintenanceActions(
   const textbookUpdates: PlannedTextbookUpdate[] = [];
   const seenPageIds = new Set<string>();
   const validPages = new Map((context.textbookPages ?? []).map(page => [page.id, page]));
-  const maxTextbookUpdates = Math.max(0, Math.min(2, Math.floor(cap(options.maxTextbookUpdates, 2))));
+  const maxTextbookUpdates = Math.max(0, Math.min(1, Math.floor(cap(options.maxTextbookUpdates, 1))));
   const pageUseOf = (id: string): MaintenanceConceptUse => options.pageUses?.get(id) ?? options.conceptUses?.get(id) ?? { id, rev: 1, accessEpoch: '0' };
   for (const raw of proposal.suggestedTextbookUpdates ?? []) {
     const pageId = cleanText(raw.pageId, 128);
@@ -799,6 +904,33 @@ export function planMaintenanceActions(
       rationale: cleanText(raw.rationale, 500) || '依据已获准教材页与概念证据补充维护',
       suggestedAddition,
     });
+  }
+
+  const textbookCreations: PlannedTextbookCreation[] = [];
+  const target = context.textbookTarget;
+  if (target && !target.pageId) {
+    for (const raw of proposal.suggestedTextbookPages ?? []) {
+      if (textbookCreations.length >= 1) {
+        rejectedCount += 1;
+        continue;
+      }
+      const title = cleanText(raw.title, 240);
+      const mode = raw.mode;
+      const conceptIds = [...new Set(raw.conceptIds ?? [])].sort();
+      const basisText = cleanText(raw.basis, 500);
+      if (!title || (mode !== 'full' && mode !== 'cheatsheet') || !basisText ||
+          JSON.stringify(conceptIds) !== JSON.stringify([...target.conceptIds].sort()) ||
+          (raw.sourceIds ?? []).some(id => !target.sourceIds.includes(id))) {
+        rejectedCount += 1;
+        continue;
+      }
+      textbookCreations.push({
+        dedupKey: `${target.goalId ?? 'no-goal'}:${conceptIds.join(',')}:${mode}`,
+        mode, title: target.title, conceptIds: target.conceptIds, target,
+      });
+    }
+  } else if ((proposal.suggestedTextbookPages ?? []).length) {
+    rejectedCount += proposal.suggestedTextbookPages!.length;
   }
 
   // 4. Accept only grounded drafts for weak, erroneous, or question-less concepts.
@@ -842,13 +974,14 @@ export function planMaintenanceActions(
     });
   }
 
-  const hasActions = edgeProposals.length > 0 || prepNote !== null || textbookUpdates.length > 0 || questionDrafts.length > 0;
+  const hasActions = edgeProposals.length > 0 || prepNote !== null || textbookUpdates.length > 0 || textbookCreations.length > 0 || questionDrafts.length > 0;
   return {
     shouldAct: hasActions,
     rationale,
     edgeProposals,
     prepNote,
     textbookUpdates,
+    textbookCreations,
     questionDrafts,
     rejectedCount,
   };

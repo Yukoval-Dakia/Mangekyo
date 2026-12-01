@@ -1,5 +1,6 @@
 import type { CommandContext, FactId, FactWrite, Revision } from '@mangekyo/kernel';
 import { editSequence, fields, key, list, optionalKey, pageId, record, revision, text } from './parse.ts';
+import { textbookUpdateSource, type TextbookUpdateSource } from './asset.ts';
 import {
   checkTextbookTree,
   checkTextbookBasis,
@@ -35,6 +36,7 @@ export type TextbookRevision = {
   readonly clientEditSeq: number;
   readonly edits: readonly TextbookEdit[];
   readonly basis?: readonly TextbookBasis[];
+  readonly updateSource?: TextbookUpdateSource;
 };
 
 export function textbookPositionAnchors(edit: TextbookEdit): readonly string[] {
@@ -109,7 +111,7 @@ function parseEdit(input: unknown): TextbookEdit {
 
 export function parseTextbookRevision(input: unknown): TextbookRevision {
   const value = record(input);
-  fields(value, 'id', 'expectedRev', 'clientEditSeq', 'edits', 'basis');
+  fields(value, 'id', 'expectedRev', 'clientEditSeq', 'edits', 'basis', 'updateSource');
   const edits = list(value.edits).map(parseEdit);
   if (!edits.length) throw new Error('教材修订必须包含编辑。');
   if (new Set(edits.map(edit => edit.blockId)).size !== edits.length) {
@@ -121,6 +123,7 @@ export function parseTextbookRevision(input: unknown): TextbookRevision {
     clientEditSeq: editSequence(value.clientEditSeq),
     edits,
     ...(value.basis === undefined ? {} : {basis:parseTextbookBasis(value.basis)}),
+    ...(value.updateSource === undefined ? {} : { updateSource: textbookUpdateSource(value.updateSource) }),
   };
 }
 
@@ -247,7 +250,10 @@ export async function writeTextbookRevision(
   const current = await ctx.read.fact(input.id, { mode: 'following' });
   if (current.ref.rev !== input.expectedRev) throw new Error(`Fact revision conflict: ${input.id}`);
   const data = await applyTextbookRevision(ctx, textbookPageFrom(current), input, kind === 'revise');
-  return [{ kind, id: input.id, expectedRev: input.expectedRev, data }];
+  const { updateSource, ...body } = data;
+  return [{ kind, id: input.id, expectedRev: input.expectedRev, data: {
+    ...body, updatedAt: new Date().toISOString(), ...(input.updateSource ? { updateSource: input.updateSource } : {}),
+  } }];
 }
 
 type EditReview = {

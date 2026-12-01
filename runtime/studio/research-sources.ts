@@ -1,5 +1,5 @@
 import {
-  commandId, createCommandReadContext, factId, listFactIds, readAvailable, type FactId, type FactSnapshot, type ReadTransaction,
+  commandId, createCommandReadContext, factId, readAvailable, type FactId, type FactSnapshot, type ReadTransaction,
 } from '../../kernel/src/index.ts';
 import { projectWorksheet, type ReviewAccess } from '../../modules/companion/worksheet-policy.ts';
 import { isDeepStrictEqual } from 'node:util';
@@ -12,12 +12,16 @@ import { RequestError } from './sessions.ts';
 
 export const researchReader = (tx: ReadTransaction) => createCommandReadContext(tx, researchPurpose);
 export const settingsId = factId(stableId('research-settings', studioLearner));
+export function initialResearchSettings() {
+  const retention = process.env.MANGEKYO_RESEARCH_RETENTION_DAYS?.trim();
+  return { retentionDays: retention && [0, 7, 30, 90].includes(Number(retention)) ? Number(retention) : 30,
+    jitPrep: process.env.MANGEKYO_STUDIO_ENABLE_JIT !== '0' };
+}
 
 export function currentResearchSettings(tx: ReadTransaction) {
   return whenAvailable(async () => {
     const {ref, accessEpoch, value} = await researchReader(tx).fact(settingsId, {mode:'following'});
-    const {enabled, coordinatorRef, scoutConsent, workerGrant} = researchSettings(value);
-    return {enabled, coordinatorRef, workerGrant, scoutBudget:scoutConsent, revision:ref.rev, accessEpoch};
+    return { ...researchSettings(value, initialResearchSettings()), revision: ref.rev, accessEpoch };
   });
 }
 
@@ -86,17 +90,4 @@ export function readWorksheetById(tx: ReadTransaction, id: FactId) {
 export async function readWorksheet(tx: ReadTransaction, attempt: FactSnapshot) {
   if (!attempt.purpose.includes(researchPurpose)) return null;
   return readWorksheetById(tx, (await worksheetPublication(tx, attempt.ref.id, attempt.ref.rev, attempt.accessEpoch)).factId);
-}
-
-export async function comparisonAttempts(tx: ReadTransaction) {
-  const ids = await listFactIds(tx, { types: [workbookAttemptType], purpose: researchPurpose, order: 'changed_desc', limit: 50 });
-  const attempts = [];
-  for (const id of ids) {
-    const source = await whenAvailable(() => researchReader(tx).fact(id, { mode: 'following' }));
-    if (!source || !await independentScoutSource(tx, source)) continue;
-    const attempt = workbookAttempt(source.value);
-    if (attempt.feedback.some(item => item.result === 'incorrect')) attempts.push({id:source.ref.id,
-      title:attempt.paper.title, submittedAt:attempt.submittedAt, revision:source.ref.rev, accessEpoch:source.accessEpoch});
-  }
-  return attempts;
 }

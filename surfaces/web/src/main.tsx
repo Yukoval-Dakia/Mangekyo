@@ -278,7 +278,7 @@ function App() {
   );
   else if (path === '/textbooks' || path === '/textbooks/page') content = (
     <Suspense fallback={<p role="status">正在打开教材…</p>}>
-      <StudioTextbooks key={textbookVersion} openAccess={() => open('textbook-access')} editor={path.endsWith('/page')} />
+      <StudioTextbooks key={textbookVersion} openAccess={() => open('textbook-access')} openGoal={() => open('goal')} editor={path.endsWith('/page')} />
     </Suspense>
   );
   else if (path === '/intake') content = (

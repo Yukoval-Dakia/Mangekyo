@@ -22,6 +22,7 @@ export type AuthoringWitnessInput = {
 export type TextbookAuthoringContextInput = {
   readonly hasSufficientBasis?: boolean; readonly hasBasis?: boolean; readonly emptyReason?: string; readonly topic?: string;
   readonly concept?: AuthoringWitnessInput & { readonly title: string; readonly summary?: string | null }; readonly conceptId?: string;
+  readonly conceptIds?: readonly string[];
   readonly conceptTitle?: string; readonly sourceSnippets?: readonly AuthoringWitnessInput[];
   readonly snippets?: readonly AuthoringWitnessInput[]; readonly witnesses?: readonly AuthoringWitnessInput[];
   readonly witnessFactIds?: readonly string[];
@@ -259,14 +260,24 @@ export async function buildAuthoredTextbookCommands(input: {
         sourceUses: [pageUse, useOf(witness)], scope,
       }, purpose);
     };
-    if (concept) commands.push(await chapterEdge('concept', 'explains', concept, 'concept'));
+    const explained = new Set<string>();
+    if (concept) {
+      explained.add(concept.id);
+      commands.push(await chapterEdge('concept', 'explains', concept, 'concept'));
+    }
+    for (const witness of witnesses) {
+      if (explained.size >= 4) break;
+      if (!input.context.conceptIds?.includes(witness.id) || explained.has(witness.id) || authoringEndpointKind(witness) !== 'concept') continue;
+      explained.add(witness.id);
+      commands.push(await chapterEdge(`concept-${explained.size}`, 'explains', witness, 'concept'));
+    }
     const selected = new Set([...cleanList(draft.sourceIds, '来源引用', 128),
       ...(draft.sections ?? []).flatMap(section => cleanList(section.sourceIds, '章节来源引用', 128))]);
     const ordered = [...witnesses.filter(witness => selected.has(witness.id)), ...witnesses.filter(witness => !selected.has(witness.id))];
     let edgeIndex = 0;
     for (const witness of ordered) {
       const kind = authoringEndpointKind(witness);
-      if (!kind || witness.id === concept?.id) continue;
+      if (!kind || explained.has(witness.id)) continue;
       if (edgeIndex++ >= 8) break;
       commands.push(await chapterEdge(`source-${edgeIndex}`, 'derived_from', witness, kind));
     }

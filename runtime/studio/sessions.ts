@@ -106,7 +106,7 @@ export async function getSession(db: Db, session: string, projectRecall?: Recall
 }
 
 export async function openStudio(db: Db, activity: LoadedModule, { projectRecall, jitCounters = [], enableJit = false }: {
-  projectRecall?: RecallHttp['project']; jitCounters?: readonly StudioJitCounter[]; enableJit?: boolean;
+  projectRecall?: RecallHttp['project']; jitCounters?: readonly StudioJitCounter[]; enableJit?: boolean | (() => Promise<boolean>);
 } = {}) {
   const host = studioHost(db);
   const hooks = createStudioCommandHooks({
@@ -138,7 +138,8 @@ export async function openStudio(db: Db, activity: LoadedModule, { projectRecall
   await db.query('INSERT INTO learners(id) VALUES($1) ON CONFLICT DO NOTHING', [studioLearner]);
   await fenceTeachingCutoverHost(host.lockedTx, slotType, confirmAccount().message);
   const submissionEngine = createTurnSubmissionEngine<CaseId, Awaited<ReturnType<typeof getSession>>, Awaited<ReturnType<typeof loadSettings>>>({
-    readSubmittedTurn: id => readSubmittedTurnReplay(db, studioLearner, id), purpose, ulidExact, enableJit,
+    readSubmittedTurn: id => readSubmittedTurnReplay(db, studioLearner, id), purpose, ulidExact,
+    enableJit: typeof enableJit === 'function' ? enableJit : async () => enableJit,
     makeError: (s, m, c) => new RequestError(s, m, c), confirmAccount, parseCaseId: caseId,
     firstTurn, nextTurn, requestCommand, snapshot: host.snapshot, readOwnStudyTurn,
     loadHistory: s => loadHistory(db, s), readMaterialText, textSlice, attachmentSources,

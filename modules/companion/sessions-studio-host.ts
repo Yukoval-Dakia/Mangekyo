@@ -303,7 +303,7 @@ export type TurnSubmissionPorts<CaseIdT extends string, SessionViewT, SettingsT 
   readonly readSubmittedTurn: (id: CommandId) => Promise<{ data: unknown } | undefined>;
   readonly purpose: string;
   readonly ulidExact: RegExp;
-  readonly enableJit: boolean;
+  readonly enableJit: () => Promise<boolean>;
   readonly makeError: (status: number, message: string, code?: string) => Error;
   readonly confirmAccount: () => Error;
   readonly parseCaseId: (value: unknown) => CaseIdT;
@@ -378,7 +378,7 @@ export function createTurnSubmissionEngine<
       : undefined;
     const account = ports.providerAccount(settings);
     const supplied = requestedAccount(requestedRoute);
-    const jitCounter = ports.enableJit && account && !parent && workspaceRevision && !grants?.length && !attachment
+    const jitCounter = account && !parent && workspaceRevision && !grants?.length && !attachment && await ports.enableJit()
       ? ports.selectJitCounter(settings)
       : undefined;
     const learningToolsVersion = workspaceRevision && account && supplied === account.accountRevision && !jitCounter && !grants?.length && (!origin || origin.learningToolsVersion === 1)

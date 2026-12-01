@@ -16,8 +16,10 @@ import {
   type RecordFlowView,
 } from '@mangekyo/module-learner/facts/record-flow';
 
-/** Hard cap: background maintenance backfill never exceeds 20% of compute budget. */
-export const MAX_MAINTENANCE_BUDGET_RATIO = 0.2;
+/** Anti-spam pacing: per batch, background backfill processes at most this share of the queue. */
+export const MAINTENANCE_PACE_SHARES = { gentle: 0.1, standard: 0.2, active: 0.3 } as const;
+export type MaintenancePaceShare = keyof typeof MAINTENANCE_PACE_SHARES;
+export const MAX_MAINTENANCE_PACE_SHARE = MAINTENANCE_PACE_SHARES.active;
 
 export type LivingMineMetricKey = LivingMineMetricKeyWire;
 export type WarmBackfillTier = 'hot' | 'warm' | 'cold';
@@ -491,8 +493,8 @@ export function buildLivingMineRadar(input: LivingMineRadarInput): LivingMineRad
 
 export function selectWarmBackfillBatch(candidates: readonly WarmBackfillCandidate[], options: WarmBackfillBatchOptions): WarmBackfillBatchResult {
   const rawShare = options.budgetShare ?? 0.2;
-  // The maintenance quota is hard-capped at 20% no matter what share callers request.
-  const budgetShare = Math.min(MAX_MAINTENANCE_BUDGET_RATIO, clamp01(rawShare));
+  // The pacing share is hard-capped at the most active tier no matter what callers request.
+  const budgetShare = Math.min(MAX_MAINTENANCE_PACE_SHARE, clamp01(rawShare));
   const coldBehind = candidates.filter(item => item.tier === 'cold' || item.status === 'behind').sort(sortCandidates);
   // User-pinned (sticky) objects are never auto-processed by background backfill.
   const nonColdSorted = candidates.filter(item => item.tier !== 'cold' && item.status !== 'behind' && item.sticky !== true).sort(sortBatchCandidates);
@@ -503,5 +505,5 @@ export function selectWarmBackfillBatch(candidates: readonly WarmBackfillCandida
   const heldBack = nonColdSorted.filter(item => !selectableIds.has(item.id));
   const shareCap = budgetShare <= 0 ? 0 : options.totalSlotBudget !== undefined ? Math.floor(Math.max(0, options.totalSlotBudget) * budgetShare) : selectable.length === 0 ? 0 : Math.max(1, Math.floor(selectable.length * budgetShare));
   const budgetCap = options.maxItems === undefined ? shareCap : Math.min(shareCap, Math.max(0, Number.isFinite(options.maxItems) ? Math.floor(options.maxItems) : 0));
-  return {selected: selectable.slice(0, budgetCap), deferred: [...selectable.slice(budgetCap), ...heldBack], coldBehind, budgetShare, budgetCap, statusLabel: budgetCap > 0 ? '后台回填按维护配额运行' : '当前维护配额暂不安排回填'};
+  return {selected: selectable.slice(0, budgetCap), deferred: [...selectable.slice(budgetCap), ...heldBack], coldBehind, budgetShare, budgetCap, statusLabel: budgetCap > 0 ? '后台回填按整理节奏运行' : '当前整理节奏暂不安排回填'};
 }

@@ -10,7 +10,6 @@ import {
   factId,
   isFactUnavailable,
   listFactIds,
-  parseManifest,
   readLearnerClock,
   stableId,
   type BusWitness,
@@ -25,7 +24,7 @@ import {
   type ReadTransaction,
   type Tick,
 } from '@mangekyo/kernel';
-import { independentlyAuthoredPaper, sameWorkbookJson, setWorkbookResearchUse, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, WorkbookSourceMismatch } from '@mangekyo/module-activity/facts/workbook-values';
+import { sameWorkbookJson, setWorkbookResearchUse, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, WorkbookSourceMismatch } from '@mangekyo/module-activity/facts/workbook-values';
 import { readActivitySubmissionBirth, workbookLinkCandidates } from '@mangekyo/module-activity/facts/evidence-read';
 import { posttestIssuanceType } from '@mangekyo/module-activity/facts/retention-posttest';
 import { knowledgeEdgeType } from '@mangekyo/module-content/facts/knowledge-edge';
@@ -39,7 +38,7 @@ import {
   type ResearchHostDeps,
 } from './research-host-support.ts';
 import { researchPurpose, researchSettingsType, researchWorksheetType, retentionReviewPermissionType } from './research.ts';
-import { coverage, paidScoutInput, projectResearchOverview, projectReviewTodo, researchTriageRequest, reviewAction, reviewGoal } from './research-triage-policy.ts';
+import { coverage, projectResearchOverview, projectReviewTodo, researchTriageRequest, reviewAction, reviewGoal } from './research-triage-policy.ts';
 import type { TriageSnapshot } from './research-triage-snapshot.ts';
 import {
   conversationExtractionInstructions,
@@ -48,11 +47,7 @@ import {
   extractUnderstandings,
   publishUnderstandingCommand,
 } from './understanding.ts';
-import { isWorksheetProfile, type WorkerConsent } from './worker-consent.ts';
 import { completedWorksheetEvent, reviewDedupKey, summarizeReviewAttempt, worksheetInventoryItem } from './worksheet-policy.ts';
-
-export const scoutEffectIdentity = (settingsId: FactId, dedupKey: string) =>
-  ({ ownerKind: 'session', ownerId: settingsId, stepKey: dedupKey, label: 'background-research-scout-v1' }) as const;
 
 const RETRY_SHEET_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const RECENT_WINDOW = 8;
@@ -68,10 +63,8 @@ export type TriageEnginePorts<TodoSpecT extends { dedupKey: string; sourceFactRe
   readonly readWorksheetById: (tx: ReadTransaction, id: FactId) => Promise<Parameters<typeof worksheetInventoryItem>[0] | null>;
   readonly readTodo: (tx: ReadTransaction, id: string) => Promise<{ id: string; state: string; resultId?: string | null; spec: TodoSpecT; revision?: number } | null | undefined>;
   readonly activeRetentionReview: (tx: ReadTransaction, fact: FactSnapshot) => Promise<unknown>;
-  readonly independentScoutSource: (tx: ReadTransaction, fact: FactSnapshot) => Promise<boolean>;
   readonly reviewMaterialAvailable: (tx: ReadTransaction, paper: ReturnType<typeof workbookAttempt>['paper']) => Promise<boolean>;
   readonly worksheetPublication: (tx: ReadTransaction, id: FactId, rev: number, epoch: Tick) => Promise<{ factId: FactId }>;
-  readonly canProcessPricedEffect: (tx: ReadTransaction, id: ReturnType<typeof scoutEffectIdentity>) => Promise<boolean>;
   readonly readResearchForeground: (tx: ReadTransaction, reviewed: Tick) => Promise<{ events: readonly { event_id: string }[] & readonly Json[]; coverage: ReturnType<typeof coverage> }>;
   readonly readLearningOverview: (tx: ReadTransaction) => Promise<Parameters<typeof projectResearchOverview>[0]>;
   readonly readRetentionRadar: (tx: ReadTransaction) => Promise<Parameters<typeof researchTriageRequest>[0]['retention']>;
@@ -144,16 +137,13 @@ async function readTriageReviewAttempts<TodoSpecT extends { dedupKey: string; so
   discovery: boolean,
   settingsRevision: number,
   now: number,
-  mode: 'all-local' | 'free' | 'paid',
   ports: TriageEnginePorts<TodoSpecT>,
-  settingsId?: FactId,
 ) {
   const { rows } = await listResearchReviewAttempts(tx, workbookAttemptType, researchPurpose, RECENT_WINDOW, discovery, retentionReviewPermissionType);
   const facts: Record<string, Json> = {};
   const read = ports.researchReader(tx);
   let intent: Record<string, unknown> & { sourceFactRev: { id: FactId; revision: FactSnapshot['ref']['rev']; accessEpoch: Tick; anchor: string } } | undefined;
   let olderCandidate: Json | undefined;
-  let paidCandidate: Json | undefined;
 
   for (const { id: rawId, recent } of rows) {
     if (!recent && intent) break;
@@ -165,17 +155,14 @@ async function readTriageReviewAttempts<TodoSpecT extends { dedupKey: string; so
     const attempt = retention ? undefined : workbookAttempt(fact.value);
     if (attempt?.paper.questions.some(question => question.sourceQuestionRef)) continue;
     const anchor = retention ? ports.retentionReviewAnchor : attempt?.feedback.find(item => item.result === 'incorrect')?.questionId;
-    const independent = attempt && independentlyAuthoredPaper(attempt.paper);
     if (discovery && !intent && anchor) {
-      const eligibleLane = mode === 'paid'
-        ? independent && (await ports.independentScoutSource(tx, fact))
-        : (mode === 'all-local' || !independent) && (!attempt || (await ports.reviewMaterialAvailable(tx, attempt.paper)));
+      const eligibleLane = !attempt || (await ports.reviewMaterialAvailable(tx, attempt.paper));
       if (!eligibleLane) continue;
       const sourceFactRev = { id, revision: fact.ref.rev, accessEpoch: fact.accessEpoch, anchor };
       const dedupKey = reviewDedupKey(sourceFactRev);
       const pub = await ports.worksheetPublication(tx, id, fact.ref.rev, fact.accessEpoch);
       const known = await findResearchReviewWork(tx, pub.factId, dedupKey, JSON.stringify(sourceFactRev), String(settingsRevision));
-      if (!known.rowCount && (!settingsId || (await ports.canProcessPricedEffect(tx, scoutEffectIdentity(settingsId, dedupKey))))) {
+      if (!known.rowCount) {
         intent = {
           dedupKey,
           workerProfile: 'deterministic_compute',
@@ -191,15 +178,10 @@ async function readTriageReviewAttempts<TodoSpecT extends { dedupKey: string; so
       }
     }
     const summary = summarizeReviewAttempt(fact, attempt, anchor, attempt && ports.textSlice(attempt.paper.title, 0, 100).content);
-    if (mode === 'paid' && intent?.sourceFactRev.id === id) {
-      paidCandidate = summary.data;
-      facts[id] = summary;
-      break;
-    }
     if (recent) facts[id] = summary;
     else if (intent?.sourceFactRev.id === id) olderCandidate = summary;
   }
-  return { facts, intent: intent as unknown as TodoSpecT | undefined, olderCandidate, paidCandidate };
+  return { facts, intent: intent as unknown as TodoSpecT | undefined, olderCandidate };
 }
 
 export async function prepareResearchTriageEngine<TodoSpecT extends { dedupKey: string; sourceFactRev: { id: FactId; revision: number; accessEpoch: string; anchor?: string | undefined }; settingsRevision: number; expiresAtMs: number }>(
@@ -207,7 +189,6 @@ export async function prepareResearchTriageEngine<TodoSpecT extends { dedupKey: 
   reviewed: Tick,
   settingsRevision: number,
   now: number,
-  paidConfigured: boolean,
   eligible: (spec: TodoSpecT) => Promise<boolean>,
   ports: TriageEnginePorts<TodoSpecT>,
 ) {
@@ -216,7 +197,7 @@ export async function prepareResearchTriageEngine<TodoSpecT extends { dedupKey: 
   const { events, discovery } = background;
   for (const event of foreground.events) events[(event as { event_id: string }).event_id] = event;
   if (!Object.keys(events).length) return null;
-  const { facts, intent, olderCandidate } = await readTriageReviewAttempts(tx, discovery, settingsRevision, now, paidConfigured ? 'free' : 'all-local', ports);
+  const { facts, intent, olderCandidate } = await readTriageReviewAttempts(tx, discovery, settingsRevision, now, ports);
   const { rows } = await listPendingReviewTodos(tx, RECENT_WINDOW + 1);
   const todos: Record<string, Json> = {};
   for (const { todo_id } of rows.slice(0, RECENT_WINDOW)) {
@@ -248,35 +229,6 @@ export async function prepareResearchTriageEngine<TodoSpecT extends { dedupKey: 
     action,
   });
   return { snapshot, request, intent, action };
-}
-
-export async function preparePaidResearchTriageEngine<TodoSpecT extends { dedupKey: string; sourceFactRev: { id: FactId; revision: number; accessEpoch: string; anchor?: string | undefined }; settingsRevision: number; expiresAtMs: number }>(
-  tx: ReadTransaction,
-  settingsId: FactId,
-  settingsRevision: number,
-  now: number,
-  grant: WorkerConsent | null,
-  ports: TriageEnginePorts<TodoSpecT>,
-) {
-  const { facts, intent, paidCandidate } = await readTriageReviewAttempts(tx, true, settingsRevision, now, 'paid', ports, settingsId);
-  if (!intent || !paidCandidate) return null;
-  const action = reviewAction(intent.sourceFactRev.id, grant && isWorksheetProfile(grant.profile) ? grant.profile : undefined);
-  const paidInput = paidScoutInput(paidCandidate, action);
-  if (!paidInput) return null;
-  const { id, revision: rev, accessEpoch } = intent.sourceFactRev;
-  return {
-    snapshot: { facts, todos: {}, inventory: {}, forecasts: {}, memos: {}, work: {}, signals: {}, events: {}, chain: null, budget: { remaining: 0 } } satisfies TriageSnapshot,
-    intent,
-    action,
-    manifest: parseManifest({
-      version: 1,
-      learner: tx.learner,
-      purpose: researchPurpose,
-      gatherTick: await readLearnerClock(tx),
-      inputs: [{ kind: 'fact', id, rev: rev as FactSnapshot['ref']['rev'], accessEpoch, mode: 'following' }],
-    }),
-    paidInput,
-  };
 }
 
 export async function readRecordedCorrectionHost<RecordedCorrectionT extends { source: BusWitness; originalQuestion: BusWitness; researchAuthorization?: BusWitness; frozenPaper?: BusWitness; admittedAt: Tick; correctedAt: string }>(
@@ -358,10 +310,7 @@ export function createUnderstandingExtractionExecutor<WorkRefT>(options: {
   readonly learner: LearnerId;
   readonly understandingHostDeps: ResearchHostDeps;
   readonly maySend?: (fact: FactSnapshot) => boolean;
-  readonly budgetCap: number;
   readonly route: string;
-  readonly isPaid: boolean;
-  readonly paidProfile?: string;
   readonly claimUndoToken: (cmd: CommandId, id: FactId) => string;
   readonly snapshot: <T>(run: (tx: ReadTransaction) => Promise<T>) => Promise<T>;
   readonly readTodo: (tx: ReadTransaction, id: string) => Promise<{ state: string; revision: number; spec: { settingsRevision: number; expiresAtMs: number; sourceFactRev: { anchor?: string | undefined } } } | null | undefined>;
@@ -386,8 +335,7 @@ export function createUnderstandingExtractionExecutor<WorkRefT>(options: {
     bindCommandRead: (tx: ReadTransaction, req: unknown, base: ReadContext) => ReadContext;
   }) => Promise<CommandReceipt>;
 }) {
-  if (options.isPaid && (!options.budgetCap || options.paidProfile !== extractorProfile)) return undefined;
-  const { understandingHostDeps: deps, maySend, budgetCap, route } = options;
+  const { understandingHostDeps: deps, maySend, route } = options;
 
   return async function execute(ref: WorkRefT, todoId: string, settingsCurrent: (tx: ReadTransaction, rev: number) => Promise<boolean>) {
     const prepare = async (tx: ReadTransaction) => {
@@ -395,9 +343,9 @@ export function createUnderstandingExtractionExecutor<WorkRefT>(options: {
       if (todo?.state !== 'dispatched' || !(await options.readReadyWork(tx, ref)) || !(await settingsCurrent(tx, todo.spec.settingsRevision))) {
         return null;
       }
-      const source = await eligibleExtractionSupport(deps, tx, todo.spec as never, maySend, budgetCap, researchPurpose);
+      const source = await eligibleExtractionSupport(deps, tx, todo.spec as never, maySend, 0, researchPurpose);
       if (!source || (await learnerGovernedSinceSupport(deps, tx, source.born, source.ref.id))) return null;
-      const prior = options.isPaid || source.quoteOnly ? [] : await existingUnderstandingsSupport(deps, tx, source.ref.id, maySend);
+      const prior = source.quoteOnly ? [] : await existingUnderstandingsSupport(deps, tx, source.ref.id, maySend);
       const target = prior.map((entry: { ref: { id: string }; data: { kind: string; text: string; scope: unknown; ttl?: string | null }; directions: unknown }) => ({
         id: entry.ref.id,
         kind: entry.data.kind,
@@ -496,7 +444,7 @@ export function createUnderstandingExtractionExecutor<WorkRefT>(options: {
           current?.revision !== todo.revision ||
           !(await options.readReadyWork(tx, ref)) ||
           !(await settingsCurrent(tx, todo.spec.settingsRevision)) ||
-          !(await eligibleExtractionSupport(deps, tx, todo.spec as never, maySend, budgetCap, researchPurpose)) ||
+          !(await eligibleExtractionSupport(deps, tx, todo.spec as never, maySend, 0, researchPurpose)) ||
           (await openUnderstandingCitationsSupport(deps, tx, citations, researchPurpose, maySend)).length !== citations.length ||
           (await learnerGovernedSinceSupport(deps, tx, source.born, source.ref.id)) ||
           !(await options.completeTodoInTx(tx, tick, ref, current, entries[0]!.id))

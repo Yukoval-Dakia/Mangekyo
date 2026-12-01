@@ -8,13 +8,14 @@ import { organizerNote, organizerNoteType, projectLegacyTextbookNote as legacyVi
 import { sourceReference } from '../../modules/activity/source-values.ts';
 import { parseTextbookPulseClaim, textbookPulseClaimMatches } from '../../modules/activity/textbook-pulse-evidence.ts';
 import { buildConceptAuthoringContext } from '../../modules/learner/authoring-context.ts';
+import { textbookShelfMetadata } from '../../modules/learner/record-flow.ts';
 import { editSequence, key, pageId, revision } from '../../modules/content/parse.ts';
 import { buildAuthoredTextbookCommands } from '../../modules/content/textbook-authoring.ts';
 import { parseTextbookRevision, previewTextbookRevision, selectTextbookEdits, type TextbookRevision } from '../../modules/content/textbook-edits.ts';
 import { checkTextbookBasis, openTextbookBlock, parseTextbookPage, textbookPageFrom, textbookPageType } from '../../modules/content/textbook-page.ts';
 import {
   accessPurpose, checkBodyReference, classifyTextbookWriteError, creationPurposes, pageView, parseProposalBlockSelection,
-  projectTextbookProposalView, TextbookConflictError, TextbookReferenceScopeError, textbookWriteReceipt as writeReceipt,
+  projectTextbookProposalView, TextbookConflictError, TextbookReferenceScopeError, textbookShelfPage, textbookWriteReceipt as writeReceipt,
   type TextbookPageView, type TextbookSummary, type TextbookWriteReceipt,
 } from '../../modules/content/textbook-view.ts';
 import { createTextbookStudioHost } from '../../modules/plan/textbook-studio-host.ts';
@@ -55,6 +56,10 @@ export function openTextbook(
     parseTextbookPage: v => parseTextbookPage(v) as unknown as Record<string, unknown>,
     parseTextbookRevision, parseBlockSelection: parseProposalBlockSelection,
     textbookPageFrom: f => textbookPageFrom(f) as never,
+    listPageMetadata: async tx => {
+      const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage' });
+      return fact => ({ ...textbookShelfMetadata(snap, fact.ref.id), ...textbookShelfPage(textbookPageFrom(fact)) });
+    },
     organizerNoteTitle: v => organizerNote(v).title,
     legacyView, pageView, checkTextbookBasis: (r, b) => checkTextbookBasis(r as never, b as never),
     previewRevision: (ctx, edit) => previewTextbookRevision(ctx as never, edit),

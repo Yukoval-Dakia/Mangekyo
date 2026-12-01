@@ -163,8 +163,6 @@ export type AiActivity = {
     currency: "USD_MICROS";
     spentMicros: number;
     settledMicros?: number;
-    heldMicros?: number;
-    limitMicros: number | null;
     recentCalls: AiUsageCallItem[];
   };
   pendingProposals: AiPendingProposalItem[];
@@ -173,7 +171,7 @@ export type AiActivity = {
 export type ActivityFallback = {
   asOf: string;
   research:
-    | { status: "ready"; enabled: boolean; hasBudget: boolean; settledUsdMicros?: string; heldUsdMicros?: string }
+    | { status: "ready"; enabled: boolean }
     | { status: "unavailable" };
   today:
     | { status: "ready"; day: string; itemCount: number; totalMinutes: number; resting: boolean }
@@ -188,9 +186,6 @@ export type ActivityFallback = {
 
 type ResearchSettingsSnapshot = {
   enabled?: boolean;
-  scoutBudget?: unknown;
-  heldUsdMicros?: string;
-  settledUsdMicros?: string;
 };
 
 type TodaySnapshot = {
@@ -244,9 +239,6 @@ export async function readAiActivity(signal: AbortSignal, forceProbe = false) {
         ? {
             status: "ready",
             enabled: Boolean(researchData.enabled),
-            hasBudget: Boolean(researchData.scoutBudget),
-            ...(typeof researchData.settledUsdMicros === "string" ? { settledUsdMicros: researchData.settledUsdMicros } : {}),
-            ...(typeof researchData.heldUsdMicros === "string" ? { heldUsdMicros: researchData.heldUsdMicros } : {}),
           }
         : { status: "unavailable" },
       today: todayData

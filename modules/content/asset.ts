@@ -75,7 +75,15 @@ export type TextbookPage = TextbookPageState & {
   readonly blocks: readonly TextbookBlock[];
   readonly tags?: readonly string[];
   readonly basis?: readonly TextbookBasis[];
+  readonly updatedAt?: string;
+  readonly updateSource?: TextbookUpdateSource;
 };
+
+export type TextbookUpdateSource = 'goal' | 'mistakes' | 'material';
+export function textbookUpdateSource(value: unknown): TextbookUpdateSource {
+  if (value === 'goal' || value === 'mistakes' || value === 'material') return value;
+  throw new Error('教材更新来源无效。');
+}
 
 export type AssetBasis = { readonly id: FactRef['id']; readonly rev: FactRef['rev']; readonly epoch: string; readonly type: string };
 export type TextbookBasis = AssetBasis;
@@ -318,9 +326,12 @@ function parseTags(value: Record<string, unknown>) {
 
 export function parseTextbookPage(input: unknown): TextbookPage {
   const value = record(input);
-  fields(value, 'title', 'blocks', 'tags', 'basis', ...textbookPageStateFields);
+  fields(value, 'title', 'blocks', 'tags', 'basis', 'updatedAt', 'updateSource', ...textbookPageStateFields);
   const blocks = parseAssetBlocks(value.blocks, parseTextbookBlockBody);
-  return { ...parseUnit(value), blocks, ...parseTags(value), ...parseTextbookPageState(value, blocks) };
+  const { updatedAt } = value;
+  if (updatedAt !== undefined && (typeof updatedAt !== 'string' || !Number.isFinite(Date.parse(updatedAt)))) throw new Error('教材更新时间无效。');
+  return { ...parseUnit(value), blocks, ...parseTags(value), ...parseTextbookPageState(value, blocks),
+    ...(updatedAt ? { updatedAt } : {}), ...(value.updateSource === undefined ? {} : { updateSource: textbookUpdateSource(value.updateSource) }) };
 }
 
 export function parseAsset(input: unknown): Asset {

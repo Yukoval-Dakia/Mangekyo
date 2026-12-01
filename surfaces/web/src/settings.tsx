@@ -4,6 +4,7 @@ import './settings.css';
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, type Settings } from "./api";
 import { Icon } from "./icons";
+import { Disclosure } from './research';
 import {
   draftFromSettings,
   keyConfigured,
@@ -189,7 +190,7 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
             </button>
           ))}
           <button type="button" disabled={saving} onClick={() => leave(onOpenResearch)}>
-            <Icon name="today" />教研与费用<Icon name="chevron" />
+            <Icon name="today" />后台主动整理<Icon name="chevron" />
           </button>
         </nav>
         <div className="settings-dialog-body" ref={pane}>
@@ -309,8 +310,7 @@ function SearchSettings({ draft, onChange }: { draft: SettingsDraft; onChange: (
         <input type="checkbox" role="switch" aria-labelledby="settings-search-label" aria-describedby="settings-search-description" checked={draft.allowSearch} disabled={draft.removeExaKey}
           onChange={event => onChange({ ...draft, allowSearch: event.target.checked })} />
       </label>
-      <details className="settings-disclosure">
-        <summary>使用自己的 Exa 账户</summary>
+      <Disclosure title="使用自己的 Exa 账户">
         <label className="field">
           <span>Exa API 密钥</span>
           <input type="password" maxLength={8192} autoComplete="new-password" value={draft.exaKey}
@@ -324,7 +324,7 @@ function SearchSettings({ draft, onChange }: { draft: SettingsDraft; onChange: (
             ...draft, exaKey: '', removeExaKey: !draft.removeExaKey,
           })}>{draft.removeExaKey ? '保留已有密钥' : '移除已有密钥'}</button>
         )}
-      </details>
+      </Disclosure>
     </section>
   );
 }
@@ -395,8 +395,7 @@ function ProviderCard({ provider, active, open, canRemove, disabled, onActivate,
                   ? "已配置密钥。留空可继续使用当前密钥。"
                   : "端点需要鉴权时填写。保存后仅显示密钥配置状态。"}
           </p>
-          <details className="settings-disclosure">
-            <summary>协议与思考强度</summary>
+          <Disclosure title="协议与思考强度">
             <div className="settings-grid">
             <label className="field">
               <span>协议</span>
@@ -415,7 +414,7 @@ function ProviderCard({ provider, active, open, canRemove, disabled, onActivate,
               </select>
             </label>
           </div>
-          </details>
+          </Disclosure>
           {canRemove && <button type="button" className="text-button danger" disabled={disabled} onClick={onRemove}>移除模型</button>}
         </div>
       )}

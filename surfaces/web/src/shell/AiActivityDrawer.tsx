@@ -155,7 +155,7 @@ function runningItemTitle(item: AiRunningItem) {
   return title;
 }
 
-const BLOCKED_HINT = "该后台整理已暂停，不会继续消耗额度；可在对应页面核对设置或重新触发。";
+const BLOCKED_HINT = "该后台整理已暂停。可以前往对应页面核对状态。";
 
 const USAGE_CALL_LABELS: Readonly<Record<string, string>> = {
   "vision-ocr": "试卷视觉识题",
@@ -258,31 +258,28 @@ function usageCallMeta(call: AiUsageCallItem) {
   if (stateLabel) parts.push(stateLabel);
   const tokens = callTokenText(call);
   if (tokens) parts.push(`${tokens} tokens`);
-  const micros = call.actualMicros ?? call.reservedMicros ?? call.costMicros;
+  const micros = call.actualMicros ?? call.costMicros;
   const cost = formatUsdMicros(micros);
-  parts.push(cost ?? (model ? "本地网关 · 免费" : "费用待结算"));
+  if (cost) parts.push(cost);
   return parts.join(" · ");
 }
 
 function usageHeadline(activity: AiActivity) {
   const spent = activity.usage.spentMicros;
   const summary = summarizeUsageTokens(activity.usage.recentCalls);
-  const limit = typeof activity.usage.limitMicros === "number" && Number.isFinite(activity.usage.limitMicros)
-    ? ` / ${formatUsdMicros(activity.usage.limitMicros)} USD`
-    : " USD（未设上限）";
   if (spent === 0 && summary) {
     const tokenText = summary.countedCalls
-      ? `本次已用 ${summary.total.toLocaleString("zh-CN")} tokens`
+      ? `已记录 ${summary.total.toLocaleString("zh-CN")} tokens`
       : "token 明细待记录";
-    const models = summary.modelNames.length ? summary.modelNames.join("、") : "本地模型";
+    const models = summary.modelNames.join("、");
     return {
-      metric: `本地网关 · ${tokenText}`,
-      hint: `模型：${models} · 费用 ${formatUsdMicros(spent) ?? "$0.0000"}${limit}`,
+      metric: tokenText,
+      hint: models || null,
       summary,
     };
   }
   return {
-    metric: `${formatUsdMicros(spent) ?? "$0.0000"}${limit}`,
+    metric: spent ? `已结算 ${formatUsdMicros(spent)}` : "暂无金额记录",
     hint: null,
     summary,
   };
@@ -472,12 +469,6 @@ export function AiActivityDrawer({
                   </strong>
                 </li>
               </ul>
-              {state.fallback.research.status === "ready" && (state.fallback.research.settledUsdMicros || state.fallback.research.heldUsdMicros) && (
-                <p className="drawer-hint">
-                  教研已结算 {formatUsdMicros(state.fallback.research.settledUsdMicros) ?? "$0.0000"}，
-                  预占 {formatUsdMicros(state.fallback.research.heldUsdMicros) ?? "$0.0000"}。
-                </p>
-              )}
             </Section>
             <Section title="后台学习整理"><Empty text="暂时没有后台整理记录。" /></Section>
             <Section title="工具调用与依据"><Empty text="暂无工具调用记录。" /></Section>
@@ -629,12 +620,6 @@ export function AiActivityDrawer({
                   </>
                 );
               })()}
-              {((activity.usage.settledMicros ?? 0) > 0 || (activity.usage.heldMicros ?? 0) > 0) && (
-                <p className="drawer-hint">
-                  已结算 {formatUsdMicros(activity.usage.settledMicros) ?? "$0.0000"} ·
-                  {' '}预占 {formatUsdMicros(activity.usage.heldMicros) ?? "$0.0000"}
-                </p>
-              )}
               {activity.usage.recentCalls.length ? (
                 <ul className="drawer-card-list">
                   {activity.usage.recentCalls.map(call => (

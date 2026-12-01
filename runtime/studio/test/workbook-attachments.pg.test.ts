@@ -12,7 +12,7 @@ import { workbookDraft } from '../../../modules/activity/workbook-values.ts';
 import { stableId, studioLearner } from '../identity.ts';
 import { openIntake } from '../intake.ts';
 import { openResearch } from '../research.ts';
-import { saveSettings } from '../settings.ts';
+import { saveLearnerSettings } from '../settings.ts';
 import { openWorkbook } from '../workbook.ts';
 import { openWorkbookAssessment, prepareWorkbookRelease, workbookAssessmentSlot } from '../workbook-assessment.ts';
 import { loadStudioTestModule } from './modules.ts';
@@ -45,7 +45,9 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
     directory = await mkdtemp(join(tmpdir(), 'mangekyo-wb-attach-'));
     vi.stubEnv('MANGEKYO_INTAKE_DATA_DIR', directory);
     vi.stubEnv('MANGEKYO_SETTINGS_FILE', join(directory, 'provider.json'));
+    vi.stubEnv('MANGEKYO_WORKSPACE_ACCESS_FILE', join(directory, 'workspace-access.json'));
     const llm = createServer(async (req, res) => {
+      if (req.method !== 'POST') { res.writeHead(200).end(); return; }
       const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(chunk as Buffer);
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { messages: { content: string }[] };
       const payload = JSON.parse(body.messages[1]!.content) as { source?: { attachments?: WorkbookAttachmentEvidence[] } };
@@ -53,10 +55,9 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
       res.writeHead(200, { 'content-type': 'application/json', 'x-actual-usd-micros': '1000' });
       res.end(JSON.stringify({ model: 'test-vision', choices: [{ message: { content: JSON.stringify({ title: '单题图证复习', steps: ['对照手写过程检查关键一步。'] }) } }] }));});
     const llmPort = await listenLoopback(llm);
-    await saveSettings({ baseUrl: `http://127.0.0.1:${llmPort}/v1`, apiKey: 'test-key', model: 'test-vision', protocol: 'openai' });
-    const tariff = { route: 'vision-research', endpoint: `http://127.0.0.1:${llmPort}/v1/chat/completions`, model: 'test-vision', reserveUsdMicros: 5000, retentionDays: 0, protocol: 'openai' as const };
+    await saveLearnerSettings(db, { baseUrl: `http://127.0.0.1:${llmPort}/v1`, apiKey: 'test-key', model: 'test-vision', protocol: 'openai' });
     const [activity, capture, content, companion] = await Promise.all(['activity', 'capture', 'content', 'companion'].map(loadStudioTestModule));
-    research = openResearch(db, activity!, companion!, undefined, undefined, undefined, tariff);
+    research = openResearch(db, activity!, companion!);
     assessment = openWorkbookAssessment(db, {
       readVerifiedEvidence: target => target.releaseRef.id === releaseRef.id && target.itemId === 'q2' ? {
         witness: { ref: witnessRef, origin: 'independent-solution', releaseRef, frozenItem, requiredSampleRefs: [sampleRef],
@@ -139,10 +140,12 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
     await drainWork();
     expect(seenGrading).toEqual([[{ originalId: webp.originalId, rev: 1, url: webp.url, mimeType: 'image/webp' }]]);
 
-    const offer = ((await api('/api/research/settings')).json.workerOffers as Record<string, unknown>[])[0]!;
-    expect((await api('/api/research/settings', 'PUT', { requestId: 'res-cfg-001', revision: 0, enabled: true, workerGrant: {
-      profile: 'heavy_tutor_prep', ...offer, limitMicros: Number(offer.maxPerCallMicros) * 4, expiresAtMs: Date.now() + 3_600_000,
-    } })).status).toBe(200);
+    expect((await api('/api/research/settings')).json).toMatchObject({ enabled: true, revision: 0 });
+    await research.reconcile();
+    await db.query(`WITH granted AS (UPDATE facts SET purpose=array_append(purpose,'teaching')
+      WHERE learner_id=$1 AND id=ANY($2) AND NOT 'teaching'=ANY(purpose) RETURNING id,current_rev)
+      UPDATE fact_revs r SET purpose=array_append(r.purpose,'teaching') FROM granted g
+      WHERE r.learner_id=$1 AND r.fact_id=g.id AND r.rev=g.current_rev`, [studioLearner, [attempt.id, png.originalId]]);
     expect((await api(`/api/papers/${paperId}/attempts/${attempt.id}/research-permission`, 'PUT', { requestId: 'res-perm-001', revision: 1, allowed: true })).status).toBe(200);
     await drainWork();
     expect(((await api(`/api/papers/${paperId}`)).json.attempts as { id: string; formalAssessment?: { state: string } }[]).find(item => item.id === attempt.id)?.formalAssessment?.state).toBe('complete');

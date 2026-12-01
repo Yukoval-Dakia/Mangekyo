@@ -20,6 +20,7 @@ import { openTransparency } from './transparency.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { createNotionReader, NotionReadUnconfirmed, verifyNotionFact, type CheckNotionRead } from './notion.ts';
 import { loadAuthorizedRecordFlowSnapshot } from './record-flow.ts';
+import { currentResearchSettings } from './research-sources.ts';
 
 /** W4 thin host routes: kb gardening inbox/actions/undo plus living-mine radar and playbook effectiveness reads. */
 export function w4RoutePack(
@@ -79,7 +80,8 @@ export function w4RoutePack(
       const gate = createNotionFlowInclude<FactSnapshot>(fact => verifyNotionFact(tx, fact, 'storage', check, true), errChecks);
       const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage', include: gate.include });
       gate.assertConfirmed();
-      return readLivingMineRadarHost(tx, { snap, carePaused: await deps.carePause.paused(tx), kbEntropyRadar, verifyContent: verify });
+      return readLivingMineRadarHost(tx, { snap, carePaused: await deps.carePause.paused(tx), kbEntropyRadar, verifyContent: verify,
+        pace: (await currentResearchSettings(tx))?.pace ?? 'standard' });
     }));
 
     kit.get('/api/research/playbooks/effectiveness', () => host.readNotion(async (tx, check) =>

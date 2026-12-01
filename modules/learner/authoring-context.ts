@@ -267,7 +267,7 @@ export function buildConceptAuthoringContext(query: ConceptAuthoringQuery, snap:
   const conceptFact = explicitConcept ?? topicConcept ?? linkedConcept;
   const flow = conceptFact ? projectRecordFlow(conceptFact.id, snap) : sourceQuestion ? projectRecordFlow(sourceQuestion.id, snap) : null;
   const conceptData = rec(conceptFact?.data);
-  const summary = text(conceptData.summary) || text(blockText(conceptFact));
+  const summary = text(conceptData.summary) || text(blockText(conceptFact)) || text(conceptData.body);
   const concept = conceptFact && flow ? { id: conceptFact.id, rev: conceptFact.rev, title: flow.identity.title, ...(summary ? { summary } : {}), ...(flow.identity.subject ? { subject: flow.identity.subject } : {}) } : undefined;
   const mastery = flow?.mastery ?? { level: 'unknown' as const, score: null, retrievability: null, evidenceCount: 0 };
   const forgettingTrend: AuthoringForgettingTrend = mastery.retrievability === null ? 'unknown' : mastery.retrievability < 0.55 ? 'urgent' : mastery.retrievability < 0.78 ? 'fading' : 'stable';

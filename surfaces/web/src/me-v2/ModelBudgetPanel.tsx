@@ -61,8 +61,8 @@ export function ModelBudgetPanel({
   return (
     <div className="me-v2-stack">
       <CompanionModelCard settings={settings} onOpenSettings={onOpenSettings} />
-      <article className="me-v2-card" aria-labelledby="me-v2-budget">
-        <div className="me-v2-card-head"><h2 id="me-v2-budget">后台教研</h2></div>
+      <article className="me-v2-card" aria-labelledby="me-v2-background">
+        <div className="me-v2-card-head"><h2 id="me-v2-background">后台主动整理</h2></div>
         <ResearchSettings />
       </article>
     </div>

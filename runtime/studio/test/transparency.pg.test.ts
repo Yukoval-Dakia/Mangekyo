@@ -26,7 +26,7 @@ it.skipIf(!testDatabaseUrl)('serves /api/ai/activity, /api/knowledge/graph, and 
     };
 
     try {
-      expect((await get('/api/ai/activity')).body).toMatchObject({ running: [], handoffs: [], recentTools: [], usage: { currency: 'USD_MICROS', spentMicros: 0, limitMicros: null, recentCalls: [] }, pendingProposals: [] });
+      expect((await get('/api/ai/activity')).body).toMatchObject({ running: [], handoffs: [], recentTools: [], usage: { currency: 'USD_MICROS', spentMicros: 0, recentCalls: [] }, pendingProposals: [] });
       expect((await get('/api/knowledge/graph')).body).toMatchObject({ nodes: [], edges: [], pendingProposals: [] });
       const memHead = await fetch(origin + '/api/memory/overview');
       expect(memHead.headers.get('content-security-policy')).toContain("font-src 'self' data:");
@@ -152,7 +152,7 @@ it.skipIf(!testDatabaseUrl)('serves /api/ai/activity, /api/knowledge/graph, and 
       const recKey = stableId('tr', 'rec-key');
       const recId = stableId('tr', 'rec-id');
       const settingsId = factId(stableId('research-settings', studioLearner));
-      await send('companion.configureResearch', 'res-cfg', { id: settingsId, revision: 0, enabled: true, scoutBudget: { route: 'default', limitMicros: 500000, maxPerCallMicros: 50000, maxRetentionDays: 0, expiresAtMs: Date.now() + 3600_000 } }, 'learner', 'background-research');
+      await send('companion.configureResearch', 'res-cfg', { id: settingsId, revision: 0, enabled: true }, 'learner', 'background-research');
       await db.tx({ learner: studioLearner }, async tx => tx.withLearnerWrite(async tick => {
         const fcManifest = { version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick, inputs: [{ kind: 'fact', id: sealedPaperId, rev: 1, accessEpoch: '0', mode: 'following' }] };
         const fcVal = { kind: 'value', value: { method: { id: 'cognition', version: '3' }, estimate: { kind: 'probabilistic', probability: 0.42, interval: [0.3, 0.55], uncertainty: 0.1, effectiveEvidence: 2, bucket: { kcId: c1, representation: 'symbolic', context: 'practice', method: 'direct' }, basis: null }, input: { target: { activity: 'frozen-workbook-item', paper: { id: sealedPaperId, rev: 1 }, itemId: 'item1', condition: 'same-item', gradingVersion: 'v1' }, window: { requestedAt: '2026-11-21T09:10:00.000Z', through: '2026-11-22T09:10:00.000Z' }, observedThrough: tick, observations: [] } } };
@@ -237,7 +237,7 @@ it.skipIf(!testDatabaseUrl)('serves /api/ai/activity, /api/knowledge/graph, and 
       expect(ai.handoffs.find(h => h.id === turnId2)?.href).toBe(`/classroom/${classroomId}`);
       expect(ai.handoffs.find(h => h.id === turnId)?.href).toBe('/companion');
       expect(ai.recentTools).toMatchObject([{ toolCount: 0, basisCount: 1 }, { toolCount: 2, basisCount: 1 }]);
-      expect(ai.usage).toMatchObject({ currency: 'USD_MICROS', spentMicros: 1400, limitMicros: 500000 });
+      expect(ai.usage).toMatchObject({ currency: 'USD_MICROS', spentMicros: 1400 });
       const call = ai.usage.recentCalls.find(c => c.ownerId === turnId2);
       expect(call).toMatchObject({ model: 'kimi-k3.1-pro', route: 'magpie', promptTokens: 120, completionTokens: 45, totalTokens: 165 });
       expect(ai.usage.recentCalls.find(c => c.ownerId === turnId)?.model).toBe('group/powerful');

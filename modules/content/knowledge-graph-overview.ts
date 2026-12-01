@@ -565,6 +565,7 @@ export async function openPendingTextbookProposal(
 ) {
   try {
     const edit = parseTextbookRevision(input);
+    if (edit.updateSource) return undefined;
     const pageFact = await read.fact(edit.id, { mode: 'following' });
     if (pageFact.type !== textbookPageType) return undefined;
     const page = textbookPageFrom(pageFact);

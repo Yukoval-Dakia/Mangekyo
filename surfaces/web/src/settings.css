@@ -259,3 +259,20 @@ dialog.settings-dialog.settings-dialog--structured[open] {
 @media (prefers-reduced-motion: reduce) {
   .settings-toggle input::before { transition: none; }
 }
+.settings-disclosure-button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 0;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  text-align: start;
+  cursor: pointer;
+}
+
+.settings-disclosure-button small { display: block; color: var(--muted); margin-top: 4px; }
+.settings-disclosure-button[aria-expanded="true"] svg { transform: rotate(90deg); }

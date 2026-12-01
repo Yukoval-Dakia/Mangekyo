@@ -172,6 +172,7 @@ export const FLOW_FACT_TYPES = [
   'activity.helpExposure',
   'activity.studyTurn',
   'activity.textMaterial',
+  'activity.intakeDocument',
   'activity.organizerNote',
   'activity.studyRecord',
   'activity.studyGoal',
@@ -1531,6 +1532,14 @@ function buildOriginLabel(provenance: readonly RecordFlowProvenance[]): string |
  * Project a full structured `RecordFlowView` for any learning record, concept,
  * question, paper, attempt, textbook page, or source material.
  */
+export function textbookShelfMetadata(snap: FlowGraphSnapshot, id: string) {
+  const flow = projectRecordFlow(id, snap);
+  const concepts = flow?.graphNeighbors.filter(node => node.kind === 'concept') ?? [];
+  const related = [...(flow?.graphNeighbors ?? []), ...concepts.flatMap(node => projectRecordFlow(node.id, snap)?.graphNeighbors ?? [])];
+  const subject = flow?.identity.subject ?? concepts.map(node => projectRecordFlow(node.id, snap)?.identity.subject).find(Boolean);
+  return { ...(subject ? { subject } : {}), exerciseCount: new Set(related.filter(node => node.kind === 'question').map(node => node.id)).size };
+}
+
 export function projectRecordFlow(targetId: string, snap: FlowGraphSnapshot): RecordFlowView | null {
   const target = snap.factsById.get(targetId);
   if (!target || isCrisisStudyTurn(target, snap)) return null;

@@ -9,6 +9,8 @@ import { stableId, studioLearner } from '../identity.ts';
 import { openTransparency } from '../transparency.ts';
 import { openKnowledgeMaintenance } from '../research-maintenance.ts';
 import { openCarePause } from '../care-pause.ts';
+import { createStudioCommandHooks } from '../command-hooks.ts';
+import { openTextbook } from '../textbook.ts';
 import { loadStudioTestModule, studioTestCommands } from './modules.ts';
 import { jsonBody, startStudioHttp } from './fixtures/studio-http.ts';
 const provider: ProviderSettings = { baseUrl: 'http://127.0.0.1:3425/v1', model: 'mock-model', protocol: 'openai',
@@ -23,7 +25,7 @@ it.skipIf(!testDatabaseUrl)('runs knowledge maintenance host end-to-end on Postg
     let edgeSpec: { kind: 'related_to' | 'prereq_of'; swap?: boolean } = { kind: 'related_to' };
     let onAgentEnter: (() => void) | null = null, agentGate: Promise<void> | null = null;
     const gardenInputs: { questionId: string; explanation?: string | null; answer?: string | null }[] = [];
-    const maintenance = openKnowledgeMaintenance(db, { content: content!, activity: activity!, carePause, retentionDays: 0,
+    const maintenance = openKnowledgeMaintenance(db, { content: content!, activity: activity!, carePause,
       gardenMeta: async input => {
         gardenAttempts += 1;
         if (nextGardenErr) throw nextGardenErr;
@@ -96,56 +98,17 @@ it.skipIf(!testDatabaseUrl)('runs knowledge maintenance host end-to-end on Postg
       expect(prepRow?.type).toBe('activity.workspaceEntry');
       expect((prepRow!.basis as any[]).length).toBeGreaterThan(0);
 
-      // D06: 仅授权 teaching 的概念对 force:false 空闲巡航不可见（即便跨过冷却期）
-      const t2 = new Date('2026-11-24T10:00:00+08:00'), t3 = new Date('2026-11-24T12:00:00+08:00');
-      expect(await maintenance.run({ force: false, now: () => t2 })).toMatchObject({ ran: false, reason: 'no_maintenance_needed' });
-      expect(agentCalls).toBe(1);
-
-      // D07: 开放 background-research 后，远程付费模型无预算必须拒绝；预算只够一次时第二次自动触顶
-      await db.tx({ learner: studioLearner }, async tx => {
-        await tx.query(`UPDATE facts SET purpose=ARRAY['storage','teaching','background-research'] WHERE learner_id=$1 AND id=ANY($2)`, [tx.learner, [c1, c2]]);
-        await tx.query(`UPDATE fact_revs SET purpose=ARRAY['storage','teaching','background-research'] WHERE learner_id=$1 AND fact_id=ANY($2)`, [tx.learner, [c1, c2]]);
-      });
+      const t2 = new Date('2026-11-24T10:00:00+08:00');
       activeProvider = { ...provider, baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test' };
-      expect(await maintenance.run({ force: false, now: () => t2 })).toMatchObject({ ran: false, reason: 'paid_budget_required' });
-      expect(agentCalls).toBe(1);
-      await send('companion.configureResearch', 'research-budget', { id: settingsId, revision: 1, enabled: true,
-        scoutBudget: { route: 'mock', limitMicros: 50000, maxPerCallMicros: 50000, maxRetentionDays: 0, expiresAtMs: t3.getTime() + 3600_000 } }, 'learner', 'background-research');
-      // 20% 维护配额硬上限：50000 的 20% = 10000 < 单次 50000，越顶必须拒绝。
-      expect(await maintenance.run({ force: false, now: () => t2 })).toMatchObject({ ran: false, reason: 'paid_budget_required' });
-      await send('companion.configureResearch', 'research-budget-cap', { id: settingsId, revision: 2, enabled: true,
-        scoutBudget: { route: 'mock', limitMicros: 250000, maxPerCallMicros: 50000, maxRetentionDays: 0, expiresAtMs: t3.getTime() + 3600_000 } }, 'learner', 'background-research');
       edgeSpec = { kind: 'prereq_of' };
-      expect(await maintenance.run({ force: false, now: () => t2 })).toMatchObject({ ran: true, proposedEdges: 1 });
+      expect(await maintenance.run({ now: () => t2 })).toMatchObject({ ran: true, proposedEdges: 1 });
       expect(agentCalls).toBe(2);
-      const edgePurpose = async (fromId: string) => (await db.snapshot({ learner: studioLearner }, tx => tx.query<{ purpose: string }>(
-        `SELECT input->'input'->>'purpose' AS purpose FROM commands WHERE learner_id=$1 AND type='content.createKnowledgeEdge' AND input->'input'->'edge'->>'kind'='prereq_of' AND input->'input'->'edge'->'from'->'sourceUse'->>'id'=$2`, [tx.learner, fromId]))).rows[0]?.purpose;
-      expect(await edgePurpose(lastFrom)).toBe('teaching');
-      expect((await db.snapshot({ learner: studioLearner }, tx => tx.query<{ settled: string }>(
-        `SELECT COALESCE(sum(actual_usd_micros),0)::text AS settled FROM effects WHERE learner_id=$1 AND reserved_usd_micros IS NOT NULL`, [tx.learner]))).rows[0]?.settled).toBe('50000');
-      expect(await maintenance.run({ force: false, now: () => t3 })).toMatchObject({ ran: false, reason: 'paid_budget_required' });
-      expect(agentCalls).toBe(2);
-      const gq2 = factId(stableId('mt', 'gq2'));
-      await send('content.saveQuestion', 'gq2', { id: gq2, purpose: 'teaching', asset: { kind: 'question', title: '园艺题二', promptBlockId: 'prompt', blocks: [{ id: 'prompt', parentId: null, body: { kind: 'text', text: '求导数。' } }] } });
-      const bgIds = [gq, gq2, await questionStateId(gq), await questionStateId(gq2),
-        await questionMetaDraftId({ learner: studioLearner, id: gq, rev: 1 as never }),
-        await questionMetaDraftId({ learner: studioLearner, id: gq2, rev: 1 as never })];
-      await db.tx({ learner: studioLearner }, tx => tx.query(`WITH a AS (UPDATE facts SET purpose=array_append(purpose,'background-research') WHERE learner_id=$1 AND id=ANY($2)) UPDATE fact_revs SET purpose=array_append(purpose,'background-research') WHERE learner_id=$1 AND fact_id=ANY($2)`, [tx.learner, bgIds]));
-      await send('companion.configureResearch', 'research-budget-2', { id: settingsId, revision: 3, enabled: true, scoutBudget: { route: 'mock', limitMicros: 251500, maxPerCallMicros: 100, maxRetentionDays: 0, expiresAtMs: t3.getTime() + 180 * 60_000 } }, 'learner', 'background-research');
-      expect(await maintenance.run({ force: false, now: () => new Date(t3.getTime() + 30 * 60_000) })).toMatchObject({ ran: true });
-      const ledger = () => db.snapshot({ learner: studioLearner }, tx => tx.query<{ settled: string; held: string }>(
-        `SELECT COALESCE(sum(actual_usd_micros),0)::text AS settled, COALESCE(sum(reserved_usd_micros) FILTER (WHERE actual_usd_micros IS NULL),0)::text AS held FROM effects WHERE learner_id=$1 AND reserved_usd_micros IS NOT NULL`, [tx.learner])).then(({ rows }) => rows[0]!);
-      expect(await ledger()).toEqual({ settled: '50300', held: '0' });
-      expect(await maintenance.run({ force: false, now: () => new Date(t3.getTime() + 65 * 60_000) })).toMatchObject({ ran: false, reason: 'paid_budget_required' });
-      await send('companion.configureResearch', 'research-budget-3', { id: settingsId, revision: 4, enabled: true, scoutBudget: { route: 'mock', limitMicros: 253000, maxPerCallMicros: 100, maxRetentionDays: 0, expiresAtMs: t3.getTime() + 180 * 60_000 } }, 'learner', 'background-research');
-      const noRetention = openKnowledgeMaintenance(db, { content: content!, activity: activity!, carePause, loadProvider: async () => activeProvider });
-      expect(await noRetention.run({ force: false, now: () => new Date(t3.getTime() + 70 * 60_000) })).toMatchObject({ ran: false, reason: 'retention_not_authorized' });
+      expect(await maintenance.run({ now: () => new Date(t2.getTime() + 60_000) })).toMatchObject({ ran: false, reason: 'no_maintenance_needed' });
       const attemptsBefore = gardenAttempts;
       nextGardenErr = new AuthoringError('model_unavailable', '模型不可用');
-      expect(await maintenance.run({ force: false, now: () => new Date(t3.getTime() + 70 * 60_000) })).toMatchObject({ ran: true, gardenedQuestionMeta: 0 });
+      expect(await maintenance.run({ force: true })).toMatchObject({ ran: true, gardenedQuestionMeta: 0 });
       nextGardenErr = null;
       expect(gardenAttempts).toBeGreaterThan(attemptsBefore);
-      expect(await ledger()).toEqual({ settled: '50400', held: '0' });
 
       await carePause.pause('test-pause', Date.now());
       expect(await call('POST', '/api/research/maintenance/run')).toMatchObject({ status: 200, body: { ran: false, reason: 'care_paused', proposedEdges: 0 } });
@@ -160,26 +123,17 @@ it.skipIf(!testDatabaseUrl)('runs knowledge maintenance host end-to-end on Postg
       nextAgentErr = new TeachingError('provider_timeout', '模型响应超时');
       expect(await call('POST', '/api/research/maintenance/run')).toMatchObject({ status: 502, body: { code: 'provider_timeout' } });
 
-      // P1b + P2: 端点去 teaching 后降级 storage；inFlight 期间并发 force:true 返回 in_progress 不串味
-      await db.tx({ learner: studioLearner }, async tx => {
-        await tx.query(`UPDATE facts SET purpose=ARRAY['storage','background-research'] WHERE learner_id=$1 AND id=$2`, [tx.learner, c2]);
-        await tx.query(`UPDATE fact_revs SET purpose=ARRAY['storage','background-research'] WHERE learner_id=$1 AND fact_id=$2`, [tx.learner, c2]);
-      });
-      nextAgentErr = null; activeProvider = provider; edgeSpec = { kind: 'prereq_of', swap: true };
-      const d06 = await maintenance.run({ force: false, now: () => new Date('2026-11-25T08:00:00+08:00') });
+      await db.query(`UPDATE facts SET purpose=ARRAY['storage'], access_epoch=access_epoch+1 WHERE learner_id=$1 AND id=$2`, [studioLearner, c2]);
+      nextAgentErr = null; activeProvider = provider; edgeSpec = { kind: 'prereq_of' };
       let release!: () => void, entered!: () => void;
-      const enteredP = new Promise<void>(r => { entered = r; });
-      onAgentEnter = entered; agentGate = new Promise<void>(r => { release = r; });
-      const bg = maintenance.run({ force: false, now: () => new Date('2026-11-25T09:00:00+08:00') });
-      await enteredP;
+      const enteredP = new Promise<void>(resolve => { entered = resolve; });
+      onAgentEnter = entered; agentGate = new Promise<void>(resolve => { release = resolve; });
+      const running = maintenance.run({ force: true });
+      await Promise.race([enteredP, running.then(() => { throw new Error('Expected an actual agent call'); })]);
       expect(await maintenance.run({ force: true })).toMatchObject({ ran: false, reason: 'in_progress' });
       onAgentEnter = null; agentGate = null; release();
-      expect(await bg).toMatchObject({ ran: true, proposedEdges: 1, prepNoteId: null });
-      expect(await edgePurpose(lastFrom)).toBe('storage');
-      expect(d06.prepNoteId).toBeTruthy();
-      expect((await db.snapshot({ learner: studioLearner }, tx => tx.query<{ purpose: string[] }>(
-        'SELECT purpose FROM facts WHERE learner_id=$1 AND id=ANY($2)', [tx.learner, [run.body.prepNoteId, d06.prepNoteId]])))
-        .rows.map(r => r.purpose).sort((x, y) => x.length - y.length)).toEqual([['storage'], ['storage', 'teaching']]);
+      expect(await running).toMatchObject({ ran: true, proposedEdges: 0 });
+      expect(lastFrom).toBe(c1);
       // metaRev 递增后二次园艺换新 commandId；meta 草稿读拒时 sticky 保护跳过候选。
       const metaCount = () => db.snapshot({ learner: studioLearner }, tx => tx.query<{ count: string }>(
         `SELECT count(*)::text AS count FROM commands WHERE learner_id=$1 AND type='content.proposeQuestionMeta' AND input->'input'->>'id'=$2`,
@@ -206,4 +160,80 @@ it.skipIf(!testDatabaseUrl)('runs knowledge maintenance host end-to-end on Postg
     } finally {
       await close();
     }
+  }));
+
+it.skipIf(!testDatabaseUrl)('publishes one grounded live chapter from a storage-scoped goal and fails closed after withdrawal', () =>
+  withLearnerDatabase(studioLearner, async db => {
+    const [activity, companion, content, plan, capture] = await Promise.all(['activity', 'companion', 'content', 'plan', 'capture'].map(loadStudioTestModule));
+    const { sendAs: send } = studioTestCommands(db, [activity!, content!, plan!, capture!], 'mt-bootstrap', 'teaching',
+      { crossModuleWrites: {
+        'activity.captureTextMaterial': { create: ['activity.textMaterial'] },
+        'activity.setWorkspaceTeaching': { set_purpose: ['activity.textMaterial', 'activity.intakeDocument', 'activity.studyGoal', 'plan.organizerTask'] },
+      } });
+    const carePause = openCarePause(db, companion!);
+    const textbook = openTextbook(db, content!, createStudioCommandHooks());
+    const observer = openKnowledgeMaintenance(db, { activity: activity!, content: content!, carePause });
+    let seen: string[] = [];
+    const maintenance = openKnowledgeMaintenance(db, { activity: activity!, content: content!, carePause,
+      loadProvider: async () => ({ ...provider, baseUrl: 'https://api.example.com/v1', apiKey: 'test' }),
+      agent: async context => {
+        seen = context.concepts.map(concept => concept.title);
+        const target = context.textbookTarget;
+        if (target?.reason === 'goal') expect((await observer.shelf(true)).preparing).toEqual({ title: target.title, reason: 'goal' });
+        const page = target && { mode: 'full' as const, title: target.title, conceptIds: [...target.conceptIds],
+          sourceIds: [...target.sourceIds], basis: '学习目标' };
+        return { proposal: { shouldAct: Boolean(page), rationale: '教材起草', suggestedEdges: [], suggestedSummaryUpdates: [],
+          ...(target?.pageId ? { suggestedTextbookUpdates: [{ pageId: target.pageId, changeSummary: '补充例题',
+            rationale: '已获准的新材料', suggestedAddition: '在分段点分别求两个极限。' }] } :
+            page ? { suggestedTextbookPages: [page, page] } : {}) }, usage: { model: provider.model, durationMs: 1 } };
+      },
+      authorTextbook: async context => ({
+        draft: { mode: 'full', title: context.topic, summary: '可读正文', tags: [], sourceIds: [], sections: [
+          { kind: 'overview', heading: '要点', body: '在具体的例子中理解连续性。' },
+          { kind: 'pitfall', heading: '易错点', body: '分段点需要核对左右两侧。' },
+        ] }, usage: { model: provider.model, durationMs: 1 },
+      }),
+    });
+    const goal = factId(stableId('bootstrap-goal'));
+    await send('activity.setStudyGoal', 'goal', { id: goal, data: { text: '复习连续性' } }, 'learner', 'storage');
+    const concept = async (title: string, purpose: string) => {
+      const id = factId(stableId('bootstrap-concept', title));
+      await send('activity.saveWorkspaceEntry', title, { id, purpose, entry: { kind: 'concept', title, body: `${title}的定义`, tags: [], links: [] }, basis: [] });
+      return id;
+    };
+    const first = await concept('连续性', 'teaching');
+    await concept('极限', 'teaching');
+    await concept('禁止发出的存档主题', 'storage');
+    await carePause.pause('bootstrap-paused');
+    expect((await maintenance.run()).reason).toBe('care_paused');
+    expect(seen).toEqual([]);
+    await carePause.resume();
+    expect(await maintenance.run()).toMatchObject({ ran: true, reason: 'empty_textbook_bootstrap', authoredTextbookPages: 1 });
+    expect(seen).not.toContain('禁止发出的存档主题');
+    const shelf = () => textbook.list({ learner: studioLearner, shelf: true });
+    expect((await shelf()).pages).toMatchObject([{ title: '连续性', updateSource: 'goal', form: 'full' }]);
+    expect((await maintenance.run()).authoredTextbookPages).toBe(0);
+    expect((await db.query("SELECT id FROM commands WHERE state='proposed'")).rows).toEqual([]);
+    expect((await db.query("SELECT id FROM facts WHERE type='content.knowledgeEdge'")).rows).toHaveLength(2);
+    const addMaterial = async (title: string) => {
+      const id = factId(stableId('bootstrap-material', title));
+      await send('activity.captureTextMaterial', title, { id, data: { title, text: '包含跨越分段点的函数。' } }, 'learner', 'storage');
+      await send('activity.setWorkspaceTeaching', `grant-${title}`, { id, expectedRev: 1, enabled: true }, 'learner', 'storage');
+      return id;
+    };
+    const material = await addMaterial('连续性作业补充');
+    expect(await maintenance.run({ now: () => new Date(Date.now() + 6 * 60_000) })).toMatchObject({ ran: true, proposedTextbookUpdates: 1, authoredTextbookPages: 0 });
+    expect((await shelf()).pages).toMatchObject([{ title: '连续性', updateSource: 'material', rev: 2 }]);
+    const pageId = (await shelf()).pages[0]!.id;
+    await send('content.reviseTextbookPage', 'my-edit', { id: pageId, expectedRev: 2, clientEditSeq: 1,
+      edits: [{ kind: 'insert', blockId: 'learner-note', parentId: null, beforeId: null, body: { kind: 'text', text: '我的理解' } }] });
+    await addMaterial('连续性补充例题');
+    expect(await maintenance.run({ now: () => new Date(Date.now() + 26 * 3_600_000) })).toMatchObject({ proposedTextbookUpdates: 1 });
+    expect((await shelf()).pages[0]?.rev).toBe(3);
+    expect((await db.query("SELECT id FROM commands WHERE state='proposed' AND type='content.reviseTextbookPage'")).rows).toHaveLength(1);
+    expect((await openTransparency(db).aiActivity()).pendingProposals).toEqual([]);
+    await send('activity.setWorkspaceTeaching', 'withdraw-material', { id: material, expectedRev: 2, enabled: false }, 'learner', 'storage');
+    expect((await shelf()).pages).toEqual([]);
+    await send('activity.setWorkspaceTeaching', 'withdraw-concept', { id: first, expectedRev: 1, enabled: false }, 'learner', 'storage');
+    expect((await maintenance.run({ now: () => new Date(Date.now() + 40 * 60_000) })).authoredTextbookPages).toBe(0);
   }));

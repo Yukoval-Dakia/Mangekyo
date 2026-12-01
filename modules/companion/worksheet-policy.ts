@@ -5,9 +5,8 @@ import {
   readWorkbookQuestionAttachments,
   type WorkbookAttachmentEvidence,
 } from '@mangekyo/module-activity/facts/workbook-attachments';
-import { isWorksheetProfile, type WorkerConsent } from './worker-consent.ts';
 import { readResearchSource, researchOrderType, researchWorksheetType, researchWorksheet,
-  readResearchBasis, researchOrder, researchSettings, researchPurpose, ResearchBasisChanged,
+  readResearchBasis, researchOrder, researchPurpose, ResearchBasisChanged, isWorksheetProfile,
   retentionReviewPermissionType, type retentionReviewPermission } from './research.ts';
 
 const {type: workbookAttemptType, schema: {parse: workbookAttempt}} = attemptFact;
@@ -52,33 +51,15 @@ export function retentionReviewEvidence(permission: ReturnType<typeof retentionR
     href: `/api/retention/${permission.key}` };
 }
 
-export async function comparisonWitness(access: ReviewAccess, grant: WorkerConsent) {
-  if (!grant.comparisonAttemptId || !grant.comparisonRevision || grant.comparisonAccessEpoch === undefined) return null;
-  const other = await access.open(grant.comparisonAttemptId);
-  if (!other || other.ref.rev !== grant.comparisonRevision || other.accessEpoch !== grant.comparisonAccessEpoch ||
-      !other.purpose.includes(researchPurpose) || !await access.independent(other)) return null;
-  const anchor = workbookAttempt(other.value).feedback.find(item => item.result === 'incorrect')?.questionId;
-  return anchor ? { id:other.ref.id, revision:other.ref.rev, accessEpoch:other.accessEpoch, anchor } : null;
-}
-
-export async function planReview<T extends ReviewSpec>(access: ReviewAccess, spec: T, grant: WorkerConsent | null, budgetCap: number) {
-  if (!grant || !isWorksheetProfile(grant.profile) || !budgetCap) return spec;
+export async function planReview<T extends ReviewSpec>(access: ReviewAccess, spec: T) {
   const source = await access.open(spec.sourceFactRev.id);
   if (!source) return spec;
   if (source.type === retentionReviewPermissionType) {
-    if (grant.profile !== 'heavy_tutor_prep' || spec.sourceFactRev.anchor !== retentionReviewAnchor ||
-        !await access.retention(source)) return spec;
-    return { ...spec, refs: [], workerProfile: grant.profile, budgetCap };
+    if (spec.sourceFactRev.anchor !== retentionReviewAnchor || !await access.retention(source)) return spec;
+    return { ...spec, refs: [], workerProfile: 'heavy_tutor_prep' };
   }
   if (!await access.independent(source)) return spec;
-  const refs: ReviewRef[] = [];
-  if (grant.profile === 'deep_analyst') {
-    if (source.ref.id === grant.comparisonAttemptId) return spec;
-    const witness = await comparisonWitness(access, grant);
-    if (!witness) return null;
-    refs.push(witness);
-  }
-  return {...spec, refs, workerProfile:grant.profile, budgetCap};
+  return { ...spec, refs: [], workerProfile: 'heavy_tutor_prep' };
 }
 
 export async function readComparison(access: ReviewAccess, ref: ReviewRef) {
@@ -94,45 +75,23 @@ export async function readComparison(access: ReviewAccess, ref: ReviewRef) {
     evidence: reviewEvidence(source.value, ref.anchor, attachments),
   };
 }
-export async function readEligibleReview(access: ReviewAccess, spec: ReviewSpec, settingsId: FactId, quote?: (grant: WorkerConsent) => number) {
+export async function readEligibleReview(access: ReviewAccess, spec: ReviewSpec, settingsId: FactId) {
   const { id, revision, accessEpoch, anchor } = spec.sourceFactRev;
-  const model = isWorksheetProfile(spec.workerProfile);
-  if ((!model && (spec.workerProfile !== 'deterministic_compute' || spec.budgetCap !== 0)) || spec.goal !== reviewGoal ||
-      spec.autonomyTier !== 1 || spec.expiresAtMs <= Date.now() || !anchor) return null;
-
+  const model = isWorksheetProfile(spec.workerProfile) || spec.workerProfile === 'deterministic_compute';
+  if (!model || spec.goal !== reviewGoal || spec.autonomyTier !== 1 || spec.expiresAtMs <= Date.now() || !anchor) return null;
+  // Comparison-witness refs belonged to the retired paid deep-analysis grant; only clean specs stay eligible.
+  if (spec.refs.length) return null;
   if (spec.dedupKey !== reviewDedupKey(spec.sourceFactRev)) return null;
   const basis = researchOrder({ settingsId, settingsRevision: spec.settingsRevision,
     source: { attemptId: id, revision, accessEpoch, questionId: anchor } });
   const read = access.read;
-  for (const ref of spec.refs) {
-    const fact = await read.fact(ref.id, { mode: 'following' });
-    if (fact.ref.rev !== ref.revision || fact.accessEpoch !== ref.accessEpoch) return null;
-  }
   const source = await readResearchBasis(read, basis);
   const isRetention = source.type === retentionReviewPermissionType;
   const retention = isRetention && anchor === retentionReviewAnchor ? await access.retention(source) : null;
   if (isRetention && !retention) return null;
-  let grant: WorkerConsent | null = null;
   const sourceIds = [source.ref.id];
   const attachmentBasis: FactRevisionBasis[] = [];
-  let comparison: ReviewEvidence | null = null;
-  if (model) {
-    grant = researchSettings((await read.fact(settingsId, {mode:'following'})).value).workerGrant;
-    if (!grant || grant.profile !== spec.workerProfile || !spec.budgetCap ||
-        (quote && quote(grant) !== spec.budgetCap) ||
-        (retention ? grant.profile !== 'heavy_tutor_prep' : !await access.independent(source))) return null;
-    if (grant.profile === 'deep_analyst') {
-      const [ref] = spec.refs;
-      if (spec.refs.length !== 1 || !ref || ref.id === id || ref.id !== grant.comparisonAttemptId ||
-          ref.revision !== grant.comparisonRevision || ref.accessEpoch !== grant.comparisonAccessEpoch) return null;
-      const reopened = await readComparison(access, ref);
-      if (!reopened) return null;
-      sourceIds.push(reopened.sourceId, ...reopened.attachmentBasis.map(entry => entry.id));
-      attachmentBasis.push(...reopened.attachmentBasis);
-      comparison = reopened.evidence;
-    } else if (spec.refs.length) return null;
-  }
-  if (retention) return { basis, evidence: null, retention: retentionReviewEvidence(retention), grant, comparison, sourceIds, attachmentBasis };
+  if (retention) return { basis, evidence: null, retention: retentionReviewEvidence(retention), comparison: null, sourceIds, attachmentBasis };
   if (source.type !== workbookAttemptType) return null;
   const attempt = workbookAttempt(source.value);
   if (attempt.feedback.find(item => item.result === 'incorrect')?.questionId !== anchor) return null;
@@ -143,7 +102,7 @@ export async function readEligibleReview(access: ReviewAccess, spec: ReviewSpec,
     if (!attachmentBasis.some(entry => entry.id === item.basis.id)) attachmentBasis.push(item.basis);
   }
   const attachments = opened.map(({ originalId, rev, url, mimeType }) => ({ originalId, rev, url, mimeType }));
-  return { basis, grant, comparison, sourceIds, attachmentBasis, retention: null, evidence: reviewEvidence(source.value, anchor, attachments) };
+  return { basis, comparison: null, sourceIds, attachmentBasis, retention: null, evidence: reviewEvidence(source.value, anchor, attachments) };
 }
 
 

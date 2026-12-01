@@ -2,6 +2,7 @@ import { readWorkbookAppealGrade, workbookAppealGrade, workbookAppealGradeType }
 import { createAuthorizedFactReader, factId, FactReadDeniedError, type FactSnapshot, type ReadTransaction, type Revision, type Tick } from '../../kernel/src/index.ts';
 import { parseManifest } from '../../kernel/src/derivations/manifest.ts';
 import type { AuthoringWitnessInput } from '../../modules/content/textbook-authoring.ts';
+import { checkQuestionTeachingSources, checkSharedMaterialProvenance, textbookPageFrom, textbookPageType } from '../../modules/content/asset.ts';
 import { FLOW_DERIVATION_SLOT_TYPES, FLOW_FACT_TYPES, indexRecordFlowSnapshot, projectRecordFlow, type FlowGraphSnapshot, type RawFlowDerivation, type RawFlowFact } from '../../modules/learner/record-flow.ts';
 import { checkStudioNotionFact, type NotionRecipient } from './notion.ts';
 export const authoringWitnesses = (snapshots: ReadonlyMap<string, FactSnapshot>, ids: Iterable<string>): AuthoringWitnessInput[] =>
@@ -48,7 +49,14 @@ export async function loadAuthorizedRecordFlowSnapshot(
     const snapshot = toSnapshot(tx, row);
     if (options.maySend && !options.maySend(snapshot)) continue;
     if (options.include && !await options.include(tx, snapshot).catch(() => false)) continue;
-    try { await checkStudioNotionFact(tx, snapshot, use, recipient); } catch { continue; }
+    try {
+      await checkStudioNotionFact(tx, snapshot, use, recipient);
+      if (snapshot.type === textbookPageType) {
+        const page = textbookPageFrom(snapshot);
+        if (use === 'teaching') await checkQuestionTeachingSources({ fact: readGradeBasis }, page);
+        else await checkSharedMaterialProvenance({ fact: readGradeBasis }, page.basis ?? []);
+      }
+    } catch { continue; }
     if (row.type === workbookAppealGradeType) {
       const grade = workbookAppealGrade(row.data);
       if (!await readWorkbookAppealGrade({ fact: readGradeBasis }, grade.paperId, { id: grade.attemptId, rev: grade.attemptRev }, grade.itemId)) continue;

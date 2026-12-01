@@ -6,14 +6,12 @@ import type {
 } from '@mangekyo/kernel';
 import {
   invokeBackgroundCompletion,
-  isLocalZeroCostProvider,
   mapTeachingErrorToAuthoringError,
-  resolveBackgroundProvider,
   AuthoringError,
   type BackgroundLlmProvider,
   type BackgroundLlmTransport,
 } from './background-llm.ts';
-import type { LivingAssetExpanderPlaybookId, WorkerTariff } from './research-worker.ts';
+import type { LivingAssetExpanderPlaybookId } from './research-worker.ts';
 import type { AuthoredTextbookDraft, AuthoredTextbookSection } from './textbook-author.ts';
 import { extractJsonObject } from './onboarding-agent.ts';
 export {
@@ -21,11 +19,11 @@ export {
   type LivingAssetExpanderPlaybookId,
 } from './research-worker.ts';
 export type LivingAssetExpanderPlanning = {
-  readonly profile: ResearchWorkerProfile;
-  readonly priority: ResearchWorkerPriority;
+  readonly profile: 'kb_gardener';
+  readonly priority: 'P1';
   readonly maxProposalsPerRun: number;
 };
-/** Planning lanes for living-asset playbooks: kb_gardener P1 maintenance respecting budget cap. */
+/** Planning lanes for living-asset playbooks: kb_gardener paced background maintenance. */
 export const LIVING_ASSET_EXPANDER_PLANNING: Readonly<Record<LivingAssetExpanderPlaybookId, LivingAssetExpanderPlanning>> =
   Object.freeze(Object.assign(Object.create(null) as Record<LivingAssetExpanderPlaybookId, LivingAssetExpanderPlanning>, {
     prereq_bridge_note: Object.freeze({ profile: 'kb_gardener', priority: 'P1', maxProposalsPerRun: 1 }),
@@ -37,256 +35,6 @@ export type LivingMineMetricKey = LivingMineMetricKeyWire;
 export type LivingMineRadarHandle = LivingMineRadarHandleWire;
 export type LivingMineMetricBucket = LivingMineMetricBucketWire;
 export type LivingMineRadar = LivingMineRadarWire;
-
-export type ResearchWorkerProfile =
-  | 'deep_analyst'
-  | 'heavy_tutor_prep'
-  | 'kb_gardener'
-  | 'question_author'
-  | 'personalized_extractor';
-export type ResearchWorkerPriority = 'P0' | 'P1';
-export type ResearchWorkerProviderResolver = (
-  profile: ResearchWorkerProfile,
-) => BackgroundLlmProvider | null | undefined | Promise<BackgroundLlmProvider | null | undefined>;
-
-export const MAX_MAINTENANCE_BUDGET_RATIO = 0.2;
-
-const finiteMicros = (value: number): number =>
-  Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
-
-export function checkMaintenanceBudgetQuota(input: {
-  readonly totalBudgetMicros: number;
-  readonly spentMaintenanceMicros: number;
-  readonly reserveUsdMicros: number;
-  readonly maxRatio?: number;
-}) {
-  const rawRatio = input.maxRatio ?? MAX_MAINTENANCE_BUDGET_RATIO;
-  const positiveRatio = Number.isFinite(rawRatio) ? Math.max(Number.MIN_VALUE, rawRatio) : MAX_MAINTENANCE_BUDGET_RATIO;
-  const effectiveRatio = Math.min(MAX_MAINTENANCE_BUDGET_RATIO, positiveRatio);
-  const totalBudgetMicros = finiteMicros(input.totalBudgetMicros);
-  const spentMaintenanceMicros = finiteMicros(input.spentMaintenanceMicros);
-  const reserveUsdMicros = finiteMicros(input.reserveUsdMicros);
-  const limitMicros = Math.floor(totalBudgetMicros * effectiveRatio);
-  const projectedMicros = spentMaintenanceMicros + reserveUsdMicros;
-  const exceeded = projectedMicros > limitMicros;
-  return {
-    allowed: !exceeded,
-    exceeded,
-    effectiveRatio,
-    limitMicros,
-    projectedMicros,
-    remainingMicros: Math.max(0, limitMicros - spentMaintenanceMicros),
-  };
-}
-
-export type SettingsResearchWorkerHostOptions = {
-  readonly route?: string;
-  readonly reserveUsdMicros?: number;
-  readonly retentionDays?: number;
-  readonly timeoutMs?: number;
-  readonly maxTokens?: number;
-  readonly transport?: BackgroundLlmTransport;
-  readonly isForegroundActive?: () => boolean;
-  readonly foregroundSignal?: AbortSignal;
-  readonly budget?: {
-    readonly totalBudgetMicros: number;
-    readonly spentMaintenanceMicros: number;
-    readonly maxRatio?: number;
-  };
-};
-
-export type SettingsResearchWorkerExecution = {
-  readonly profile: ResearchWorkerProfile;
-  readonly instructions: string;
-  readonly input: string;
-  readonly providerEffectId?: string;
-  readonly maxOutputTokens?: number;
-  readonly priority?: ResearchWorkerPriority;
-  readonly reserveUsdMicros?: number;
-  readonly signal?: AbortSignal;
-};
-
-type WorkerUsage = {
-  readonly model: string;
-  readonly reportedModel?: string;
-  readonly inputTokens?: number;
-  readonly outputTokens?: number;
-  readonly durationMs: number;
-};
-
-export type SettingsResearchWorkerRunResult =
-  | { readonly status: 'completed'; readonly reply: string; readonly actualUsdMicros: number; readonly usage: WorkerUsage }
-  | { readonly status: 'skipped'; readonly reason: 'no_provider' }
-  | { readonly status: 'budget_denied'; readonly reserveUsdMicros: number; readonly quota: ReturnType<typeof checkMaintenanceBudgetQuota> }
-  | { readonly status: 'preempted'; readonly reason: 'yieldedToForeground' | 'aborted' };
-
-export type SettingsResearchWorkerHost = {
-  readonly route: string;
-  readonly reserveUsdMicros: number;
-  readonly retentionDays: number;
-  readonly profiles: readonly ResearchWorkerProfile[];
-  execute(execution: SettingsResearchWorkerExecution): Promise<SettingsResearchWorkerRunResult>;
-};
-
-function combinedAbortSignal(signals: readonly (AbortSignal | undefined)[]) {
-  const active = signals.filter((signal): signal is AbortSignal => signal !== undefined);
-  if (!active.length) return { signal: undefined, cleanup: () => undefined, foregroundAborted: () => false };
-  if (active.length === 1) {
-    const signal = active[0]!;
-    const foreground = signals[0];
-    return {
-      signal,
-      cleanup: () => undefined,
-      foregroundAborted: () => foreground === signal && signal.aborted,
-    };
-  }
-  const controller = new AbortController();
-  const listeners: { signal: AbortSignal; listener: () => void }[] = [];
-  for (const signal of active) {
-    if (signal.aborted) {
-      controller.abort();
-      break;
-    }
-    const listener = () => controller.abort();
-    signal.addEventListener('abort', listener, { once: true });
-    listeners.push({ signal, listener });
-  }
-  const foreground = signals[0];
-  return {
-    signal: controller.signal,
-    cleanup: () => {
-      for (const { signal, listener } of listeners) signal.removeEventListener('abort', listener);
-      listeners.length = 0;
-    },
-    foregroundAborted: () => foreground?.aborted === true,
-  };
-}
-
-function usageFromCompletion(
-  completion: Awaited<ReturnType<typeof invokeBackgroundCompletion>>,
-  startedAt: number,
-): WorkerUsage {
-  return {
-    model: completion.model,
-    ...(completion.reportedModel ? { reportedModel: completion.reportedModel } : {}),
-    ...(completion.inputTokens !== undefined ? { inputTokens: completion.inputTokens } : {}),
-    ...(completion.outputTokens !== undefined ? { outputTokens: completion.outputTokens } : {}),
-    durationMs: Date.now() - startedAt,
-  };
-}
-
-export function buildSettingsWorkerTariff(
-  provider: BackgroundLlmProvider,
-  options: { readonly route?: string; readonly reserveUsdMicros?: number; readonly retentionDays?: number } = {},
-): WorkerTariff {
-  const { provider: resolved, endpoint, profile } = resolveBackgroundProvider(provider);
-  if (options.reserveUsdMicros !== undefined &&
-      (!Number.isSafeInteger(options.reserveUsdMicros) || options.reserveUsdMicros <= 0)) {
-    throw new AuthoringError('invalid_input', '教研报价 reserveUsdMicros 必须为正整数微元。');
-  }
-  if (options.retentionDays !== undefined &&
-      (!Number.isSafeInteger(options.retentionDays) || options.retentionDays < 0)) {
-    throw new AuthoringError('invalid_input', '教研报价 retentionDays 必须为非负整数。');
-  }
-  return {
-    route: options.route?.trim() || 'settings:research-worker-v1',
-    endpoint,
-    model: profile.model,
-    reserveUsdMicros: options.reserveUsdMicros ?? 20_000,
-    retentionDays: options.retentionDays ?? 0,
-    protocol: resolved.protocol ?? 'openai',
-  };
-}
-
-export function createSettingsResearchWorkerHost(
-  resolveProvider: ResearchWorkerProviderResolver,
-  options: SettingsResearchWorkerHostOptions = {},
-): SettingsResearchWorkerHost {
-  const reserveDefault = options.reserveUsdMicros ?? 20_000;
-  const foregroundInactive = () => options.isForegroundActive?.() === true || options.foregroundSignal?.aborted === true;
-  let committedMaintenanceMicros = 0;
-  let inFlightMaintenanceMicros = 0;
-  return {
-    route: options.route ?? 'settings:research-worker-v1',
-    reserveUsdMicros: reserveDefault,
-    retentionDays: options.retentionDays ?? 0,
-    profiles: ['deep_analyst', 'heavy_tutor_prep', 'kb_gardener', 'question_author', 'personalized_extractor'],
-    async execute(execution) {
-      const priority = execution.priority ?? 'P0';
-      if (foregroundInactive()) return { status: 'preempted', reason: 'yieldedToForeground' };
-      if (execution.signal?.aborted || options.foregroundSignal?.aborted) {
-        return { status: 'preempted', reason: options.foregroundSignal?.aborted ? 'yieldedToForeground' : 'aborted' };
-      }
-      const combined = combinedAbortSignal([options.foregroundSignal, execution.signal]);
-      let reservedMaintenanceMicros = 0;
-      try {
-        const provider = await resolveProvider(execution.profile);
-        if (!provider?.baseUrl?.trim()) return { status: 'skipped', reason: 'no_provider' };
-        const resolved = resolveBackgroundProvider(provider).provider;
-        const localZeroCost = isLocalZeroCostProvider(resolved);
-        const reserveUsdMicros = execution.reserveUsdMicros ?? reserveDefault;
-        if (!localZeroCost && (!Number.isFinite(reserveUsdMicros) || reserveUsdMicros <= 0)) {
-          throw new AuthoringError('invalid_input', '付费教研执行的 reserveUsdMicros 必须为正数，拒绝零价绕过配额。');
-        }
-        const maintenanceGated = (priority === 'P1' || execution.profile === 'kb_gardener') && !localZeroCost;
-        if (maintenanceGated && options.budget) {
-          const quota = checkMaintenanceBudgetQuota({
-            totalBudgetMicros: options.budget.totalBudgetMicros,
-            spentMaintenanceMicros: options.budget.spentMaintenanceMicros + committedMaintenanceMicros + inFlightMaintenanceMicros,
-            reserveUsdMicros,
-            ...(options.budget.maxRatio !== undefined ? { maxRatio: options.budget.maxRatio } : {}),
-          });
-          if (!quota.allowed) return { status: 'budget_denied', reserveUsdMicros, quota };
-        }
-        if (maintenanceGated) {
-          reservedMaintenanceMicros = reserveUsdMicros;
-          inFlightMaintenanceMicros += reserveUsdMicros;
-        }
-        if (foregroundInactive()) return { status: 'preempted', reason: 'yieldedToForeground' };
-        if (combined.signal?.aborted) {
-          return { status: 'preempted', reason: combined.foregroundAborted() ? 'yieldedToForeground' : 'aborted' };
-        }
-        const startedAt = Date.now();
-        const completion = await invokeBackgroundCompletion(provider, [
-          { role: 'system', content: execution.instructions },
-          { role: 'user', content: execution.input },
-        ], {
-          requestPrefix: `research-worker-${execution.profile}`,
-          ...(execution.providerEffectId !== undefined ? { requestId: execution.providerEffectId } : {}),
-          ...(execution.maxOutputTokens !== undefined ? { maxTokens: execution.maxOutputTokens } : {}),
-          ...(options.maxTokens !== undefined && execution.maxOutputTokens === undefined ? { maxTokens: options.maxTokens } : {}),
-          ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-          ...(options.transport ? { transport: options.transport } : {}),
-          ...(combined.signal ? { signal: combined.signal } : {}),
-        });
-        if (reservedMaintenanceMicros) {
-          inFlightMaintenanceMicros -= reservedMaintenanceMicros;
-          committedMaintenanceMicros += reservedMaintenanceMicros;
-          reservedMaintenanceMicros = 0;
-        }
-        if (foregroundInactive() || combined.signal?.aborted) {
-          return { status: 'preempted', reason: combined.foregroundAborted() || foregroundInactive() ? 'yieldedToForeground' : 'aborted' };
-        }
-        return {
-          status: 'completed',
-          reply: completion.content,
-          actualUsdMicros: localZeroCost ? 0 : reserveUsdMicros,
-          usage: usageFromCompletion(completion, startedAt),
-        };
-      } catch (error) {
-        if (combined.signal?.aborted || execution.signal?.aborted) {
-          return { status: 'preempted', reason: combined.foregroundAborted() || foregroundInactive() ? 'yieldedToForeground' : 'aborted' };
-        }
-        throw mapTeachingErrorToAuthoringError(error);
-      } finally {
-        if (reservedMaintenanceMicros) {
-          inFlightMaintenanceMicros -= reservedMaintenanceMicros;
-        }
-        combined.cleanup();
-      }
-    },
-  };
-}
 
 export const ALLOWED_LIVE_REINTERPRETATION_SLOTS = [
   'derived_error_analysis',
@@ -337,6 +85,27 @@ export type LiveReinterpretationProposal = {
   readonly provenance: 'system_inference';
   readonly undo_token: string;
 };
+
+type WorkerUsage = {
+  readonly model: string;
+  readonly reportedModel?: string;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly durationMs: number;
+};
+
+function usageFromCompletion(
+  completion: Awaited<ReturnType<typeof invokeBackgroundCompletion>>,
+  startedAt: number,
+): WorkerUsage {
+  return {
+    model: completion.model,
+    ...(completion.reportedModel ? { reportedModel: completion.reportedModel } : {}),
+    ...(completion.inputTokens !== undefined ? { inputTokens: completion.inputTokens } : {}),
+    ...(completion.outputTokens !== undefined ? { outputTokens: completion.outputTokens } : {}),
+    durationMs: Date.now() - startedAt,
+  };
+}
 
 export type RetroactiveReinterpretationResult = {
   readonly proposals: readonly LiveReinterpretationProposal[];

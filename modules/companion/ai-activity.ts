@@ -56,14 +56,13 @@ export type AiUsageCall = {
   readonly label: string; readonly state: 'started' | 'done' | 'unknown';
   readonly model: string | null; readonly route: string | null;
   readonly promptTokens: number | null; readonly completionTokens: number | null; readonly totalTokens: number | null;
-  readonly reservedMicros: number | null; readonly actualMicros: number | null;
+  readonly actualMicros: number | null;
   readonly startedTick: Tick; readonly endedTick: Tick | null;
 };
 
 export type AiUsageSummary = {
   readonly currency: 'USD_MICROS'; readonly spentMicros: number;
-  readonly settledMicros: number; readonly heldMicros: number;
-  readonly limitMicros: number | null; readonly recentCalls: readonly AiUsageCall[];
+  readonly settledMicros: number; readonly recentCalls: readonly AiUsageCall[];
 };
 
 export type AiPendingProposalKind = 'knowledge_edge' | 'graph_evolution' | 'knowledge_entity' | 'textbook_patch' | 'question_draft' | 'question_meta' | 'other';
@@ -102,7 +101,6 @@ export type AiActivityPorts = {
   readonly openNotionSelection: (selectionId: string) => Promise<
     { readonly title: string; readonly summary: string; readonly sourceCount: number } | undefined>;
   readonly readBudgetUsage: () => Promise<{ readonly settled: bigint; readonly held: bigint }>;
-  readonly readBudgetLimit: () => Promise<number | null>;
   readonly readGraphProposals: () => Promise<readonly KnowledgeGraphProposal[]>;
   readonly openTextbookProposal: (proposalId: string, input: unknown) => Promise<
     { readonly pageId: FactId; readonly title: string; readonly blockCount: number } | undefined>;
@@ -219,7 +217,6 @@ export async function readAiActivity(
   });
   const retentionHandoffs = await ports.readRetentionHandoffs();
   const budgetUsage = await ports.readBudgetUsage();
-  const limitMicros = await ports.readBudgetLimit();
   const graphProposals = await ports.readGraphProposals();
 
   const running: AiRunningTask[] = [];
@@ -356,17 +353,14 @@ export async function readAiActivity(
       stepKey: row.step_key, label: row.label, state: row.state,
       model: effectModel(result, row.input_model), route: row.budget_route,
       ...effectTokens(result),
-      reservedMicros: row.reserved_usd_micros === null ? null : Number(row.reserved_usd_micros),
       actualMicros: row.actual_usd_micros === null ? null : Number(row.actual_usd_micros),
       startedTick: row.started_tick, endedTick: row.ended_tick,
     });
   }
 
   const settledMicros = Number(budgetUsage.settled);
-  const heldMicros = Number(budgetUsage.held);
   const usage: AiUsageSummary = {
-    currency: 'USD_MICROS', spentMicros: settledMicros + heldMicros,
-    settledMicros, heldMicros, limitMicros, recentCalls: recentCalls.slice(0, 20),
+    currency: 'USD_MICROS', spentMicros: settledMicros, settledMicros, recentCalls: recentCalls.slice(0, 20),
   };
 
   const pendingProposals: AiPendingProposal[] = [];

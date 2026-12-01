@@ -49,6 +49,11 @@ export type TextbookPageView = {
 };
 
 export type TextbookSummary = {
+  readonly updatedAt?: string;
+  readonly updateSource?: 'goal' | 'mistakes' | 'material';
+  readonly form?: 'full' | 'cheatsheet' | 'note';
+  readonly subject?: string;
+  readonly exerciseCount?: number;
   readonly kind: 'textbook' | 'legacyNote';
   readonly id: string;
   readonly rev: number;
@@ -56,6 +61,14 @@ export type TextbookSummary = {
   readonly purpose: readonly string[];
   readonly readOnly: boolean;
 };
+
+export function textbookShelfPage(page: ReturnType<typeof textbookPageFrom>): Partial<TextbookSummary> {
+  return {
+    ...(page.updatedAt ? { updatedAt: page.updatedAt } : {}),
+    ...(page.updateSource ? { updateSource: page.updateSource } : {}),
+    form: page.tags?.includes('cheatsheet') ? 'cheatsheet' : page.tags?.includes('live-textbook') ? 'full' : 'note',
+  };
+}
 
 export type TextbookWriteReceipt = CommandReceipt & {
   readonly requestId: string;

@@ -60,7 +60,8 @@ export type TextbookStudioPorts<
   readonly parseTextbookPage: (v: unknown) => Record<string, unknown>;
   readonly parseTextbookRevision: (v: unknown) => EditRevision;
   readonly parseBlockSelection: (v: unknown) => readonly string[];
-  readonly textbookPageFrom: (fact: FactSnapshot) => { title: string; basis?: readonly unknown[]; blocks: readonly { body: { kind: string } }[] };
+  readonly textbookPageFrom: (fact: FactSnapshot) => { title: string; archived?: true; basis?: readonly unknown[]; blocks: readonly { body: { kind: string } }[] };
+  readonly listPageMetadata?: (tx: ReadTransaction) => Promise<(fact: FactSnapshot) => Partial<Summary>>;
   readonly organizerNoteTitle: (value: unknown) => string;
   readonly legacyView: (fact: FactSnapshot) => LegacyView;
   readonly pageView: (read: ReadContext, fact: FactSnapshot) => Promise<PageView>;
@@ -329,17 +330,20 @@ export function createTextbookStudioHost<
         });
       return { status: born.priorRev === null ? 'withdrawn' : 'reverted', ref: { id, rev: receipt.wrote[0]!.rev } };
     },
-    list: (input: { learner: unknown; purpose?: unknown }) => {
+    list: (input: { learner: unknown; purpose?: unknown; shelf?: boolean }) => {
       const { learner, purpose } = scopedRead(input);
       return runRead(learner, async (tx, check) => {
-        const ids = await listFactIds(tx, { types: [ports.textbookPageType, ports.organizerNoteType], order: 'created_desc_id_desc' });
+        const ids = await listFactIds(tx, { types: [ports.textbookPageType, ports.organizerNoteType], order: 'changed_desc' });
         const pages: Summary[] = [];
         const legacyNotes: Summary[] = [];
+        const metadata = input.shelf ? await ports.listPageMetadata?.(tx) : undefined;
         for (const id of ids) {
           const fact = await readAvailable(() => readFact(tx, check, purpose, id));
           if (!fact) continue;
-          const view = fact.type === ports.textbookPageType
-            ? { title: ports.textbookPageFrom(fact).title, kind: 'textbook' as const, readOnly: false }
+          const textbook = fact.type === ports.textbookPageType ? ports.textbookPageFrom(fact) : undefined;
+          if (textbook?.archived) continue;
+          const view = textbook
+            ? { title: textbook.title, kind: 'textbook' as const, readOnly: false, ...metadata?.(fact) }
             : { title: ports.organizerNoteTitle(fact.value), kind: 'legacyNote' as const, readOnly: true };
           (view.kind === 'textbook' ? pages : legacyNotes).push({ id, rev: fact.ref.rev, purpose: fact.purpose, ...view } as unknown as Summary);
         }

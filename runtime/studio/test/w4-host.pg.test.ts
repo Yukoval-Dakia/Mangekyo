@@ -18,7 +18,7 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
     const carePause = openCarePause(db, mods.companion!);
     let agentCalls = 0;
     const maintenance = openKnowledgeMaintenance(db, {
-      content: mods.content!, activity: mods.activity!, carePause, retentionDays: 0,
+      content: mods.content!, activity: mods.activity!, carePause,
       agent: async () => { agentCalls += 1; return { proposal: { shouldAct: true, rationale: 't', suggestedEdges: [], suggestedSummaryUpdates: [] }, usage: { model: 'm', durationMs: 1 } }; },
       loadProvider: async () => ({ baseUrl: 'http://127.0.0.1:3425/v1', model: 'mock', protocol: 'openai', reasoningEffort: 'low', apiKey: '', activeProviderId: 'mock', providers: [], mcpServers: [], exaApiKey: '', allowSearch: false }) as never,
     });
@@ -62,7 +62,7 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
       await send('content.saveQuestion', 'qUsed', { id: qUsed, asset: questionAsset('已出卷作答草稿题') });
       await send('content.saveQuestion', 'qEmpty', { id: qEmpty, asset: questionAsset('悬空引用载题') });
       await send('content.createTextbookPage', 'tbStale', { id: tbStale, clientEditSeq: 1, purpose: ['storage'],
-        page: { title: '闲置伴生草稿页', blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '草稿' } }], tags: ['studio:companion-generated'] } }, 'companion');
+        page: { title: '闲置伴生草稿页', updatedAt: new Date(0).toISOString(), blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '草稿' } }], tags: ['studio:companion-generated'] } }, 'companion');
       // 过期草稿以写入时钟回拨表达；qUsed 被真实试卷引用，绝不可进入 staleUnusedDrafts（P0-1）。
       await db.tx({ learner: studioLearner }, async tx => {
         await tx.query(`INSERT INTO facts (learner_id, id, type, current_rev, access_epoch, purpose, sticky, created_tick, changed_tick)
@@ -215,7 +215,7 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
       // radar: supply_shortages reports 0-question concept (P1-5), pending work triggers foregroundActive (P2-1), care-pause zeroes.
       const radar1 = await api('GET', '/api/research/radar');
       expect(radar1.status).toBe(200);
-      expect(radar1.body.maintenanceBudgetCapRatio).toBeLessThanOrEqual(0.2);
+      expect(radar1.body.maintenancePaceShare).toBe(0.2);
       expect(radar1.body.foregroundActive).toBe(false);
       expect(radar1.body.warmBackfillBatch.budgetShare).toBeLessThanOrEqual(0.2);
       expect(radar1.body.radar.metrics.supply_shortages.count).toBeGreaterThanOrEqual(1);
@@ -294,7 +294,7 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
       await runLivingMineMaintenanceAddons({
         snapshots: addonsSnaps, stickyIds: stickyAll, purpose: 'storage', teachingIds: new Set(), nowMs: 1,
         witnesses: () => [{ id: c5, rev: 1, accessEpoch: '0', type: 'content.asset', kind: 'concept', title: '可压缩概念' }],
-        pricedCall: async (_s, _i, fn) => ({ outcome: 'ok', value: await fn('pe1') }),
+        modelCall: async (_s, _i, fn) => ({ outcome: 'ok', value: await fn('pe1') }),
         executeCommand: async () => ({ state: 'done' }), compressionPurpose: 'storage',
         compress: async () => { compressCalled += 1; return mockCard; },
         reinterpret: async () => { reinterpretCalled += 1; return { proposals: [] }; },
@@ -303,7 +303,7 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
       const okAddon = await runLivingMineMaintenanceAddons({
         snapshots: addonsSnaps, stickyIds: new Set(), purpose: 'storage', teachingIds: new Set(), nowMs: 2,
         witnesses: () => [{ id: cS, rev: 1, accessEpoch: '0', type: 'content.asset', kind: 'concept', title: '置顶概念' }],
-        pricedCall: async (_s, _i, fn) => ({ outcome: 'ok', value: await fn('pe2') }),
+        modelCall: async (_s, _i, fn) => ({ outcome: 'ok', value: await fn('pe2') }),
         executeCommand: async () => ({ state: 'done' }), compressionPurpose: 'storage',
         compress: async () => mockCard,
         buildCommands: options => buildAuthoredTextbookCommands(options as never) as never,});

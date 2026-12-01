@@ -1,10 +1,3 @@
-import { providerAccount, type ProviderSettings, type ProviderAccount } from './provider-settings.ts';
-import type { ModelTask } from './model-routes.ts';
-import { anthropicRequestBody, readAnthropicCompletion } from './anthropic-provider.ts';
-import { readProviderCompletion } from './provider-stream.ts';
-import { providerEndpoint, verifyTeachingModel, type TeachingProvider } from './provider.ts';
-import { LIVING_ASSET_EXPANDER_PLAYBOOKS, type LivingAssetExpanderPlaybookId } from './teaching-skills.ts';
-
 export {
   LIVING_ASSET_EXPANDER_PLAYBOOKS,
   type LivingAssetExpanderPlaybook,
@@ -15,6 +8,8 @@ export type LivingAssetExpanderTask = {
   readonly playbook: LivingAssetExpanderPlaybookId;
   readonly evidence: string;
 };
+
+import { LIVING_ASSET_EXPANDER_PLAYBOOKS, type LivingAssetExpanderPlaybookId } from './teaching-skills.ts';
 
 /** Structured background expansion instructions driven by a registered playbook (data-only evidence). */
 export function livingAssetExpanderInstructions(playbookId: LivingAssetExpanderPlaybookId): string {
@@ -34,101 +29,7 @@ export function livingAssetExpanderTask(task: LivingAssetExpanderTask): { readon
   };
 }
 
-/** Installed only for a gateway contract that enforces the hard price header on every request. */
-export type WorkerTariff = Readonly<{route: string; endpoint: string; model: string;
-  reserveUsdMicros: number; retentionDays: number; protocol: 'openai' | 'anthropic'}>;
-
-type LoadSettings = (task: ModelTask) => Promise<ProviderSettings>;
-type PriceGrant = ProviderAccount & {profile: string; model: string; route: string; expiresAtMs: number;
-  maxRetentionDays: number; maxPerCallMicros: number};
 export class ResearchDispatchDenied extends Error {}
-const questionAuthorStages = ['author', 'solve-0', 'solve-1'] as const;
-export function workerCap(grant: PriceGrant, tariff?: WorkerTariff) {
-  if (!tariff || grant.route !== tariff.route || grant.model !== tariff.model || grant.expiresAtMs <= Date.now() ||
-      !(tariff.retentionDays >= 0 && tariff.retentionDays <= grant.maxRetentionDays) ||
-      !Number.isSafeInteger(tariff.reserveUsdMicros) || tariff.reserveUsdMicros <= 0 ||
-      tariff.reserveUsdMicros > grant.maxPerCallMicros) return 0;
-  const cap = tariff.reserveUsdMicros * (grant.profile === 'question_author' ? questionAuthorStages.length : 1);
-  return Number.isSafeInteger(cap) ? cap : 0;
-}
-export async function workerOffers(tariff: WorkerTariff, loadSettings: LoadSettings) {
-  const offers = [];
-  for (const task of ['preparation','diagnostic'] as const) {
-    const provider = await loadSettings(task);
-    const account = providerAccount(provider);
-    if (account && matchesTariff(provider, tariff)) offers.push({task, ...account, model:tariff.model, route:tariff.route,
-      maxRetentionDays:tariff.retentionDays, maxPerCallMicros:tariff.reserveUsdMicros});
-  }
-  return offers;
-}
-
-export function workerPricing(grant: PriceGrant & {limitMicros: number}, tariff: WorkerTariff, todoId: string, stage: string) {
-  const pricing = { route: grant.route, reserveUsdMicros: tariff.reserveUsdMicros, limitUsdMicros: grant.limitMicros,
-    actualUsdMicros: (value: unknown) => value && typeof value === 'object' && 'actualUsdMicros' in value &&
-      typeof value.actualUsdMicros === 'number' ? value.actualUsdMicros : null };
-  if (grant.profile !== 'question_author') return pricing;
-  const [author, ...solvers] = questionAuthorStages;
-  if (stage === author) return {...pricing, workStages:{ followups:solvers.map(key => todoId + ':' + key) }};
-  if (solvers.some(key => key === stage)) return {...pricing, workStages:'claim' as const};
-  throw new Error('Unknown question author stage');
-}
-
-export function totalWorkerCost(amounts: Iterable<number | null>) {
-  let total = 0;
-  for (const amount of amounts) {
-    if (amount === null || !Number.isSafeInteger(amount) || amount < 0) return null;
-    total += amount;
-    if (!Number.isSafeInteger(total)) return null;
-  }
-  return total;
-}
-export async function workerAccount(grant: PriceGrant, tariff: WorkerTariff, loadSettings: LoadSettings) {
-  const provider = await loadSettings(grant.profile === 'deep_analyst' || grant.profile === 'personalized_extractor'
-    ? 'diagnostic' : 'preparation');
-  const account = providerAccount(provider);
-  if (!workerCap(grant, tariff) || !account || account.providerId !== grant.providerId ||
-      account.accountRevision !== grant.accountRevision || !matchesTariff(provider, tariff))
-    throw new ResearchDispatchDenied('教研账户、报价或授权已变更。');
-  return provider;
-}
-
-export function matchesTariff(provider: TeachingProvider, tariff: WorkerTariff) {
-  return providerEndpoint(provider) === tariff.endpoint && provider.model === tariff.model &&
-    provider.protocol === tariff.protocol && Number.isSafeInteger(tariff.reserveUsdMicros) && tariff.reserveUsdMicros > 0 &&
-    Number.isSafeInteger(tariff.retentionDays) && tariff.retentionDays >= 0;
-}
-
-export async function sampleWorker(provider: TeachingProvider, tariff: WorkerTariff, id: string,
-  instructions: string, input: string, signal: AbortSignal) {
-  if (!matchesTariff(provider, tariff)) throw new Error('教研模型与已安装的报价不符。');
-  const anthropic = provider.protocol === 'anthropic';
-  const headers = new Headers({'content-type':'application/json', 'x-client-request-id':id,
-    'x-max-usd-micros': String(tariff.reserveUsdMicros)});
-  if (anthropic) headers.set('anthropic-version', '2023-06-01');
-  if (provider.apiKey) headers.set(anthropic ? 'x-api-key' : 'authorization', anthropic ? provider.apiKey : 'Bearer ' + provider.apiKey);
-  const body = {model: provider.model, max_tokens: 1600, stream: false,
-    messages: [{role:'system', content:instructions}, {role:'user', content:input}]};
-  const response = await fetch(tariff.endpoint, {method:'POST', headers, signal, redirect:'error',
-    body: JSON.stringify(anthropic ? anthropicRequestBody(body) : body)});
-  const raw = response.headers.get('x-actual-usd-micros');
-  const actual = raw && /^(0|[1-9][0-9]*)$/.test(raw) ? Number(raw) : NaN;
-  const actualUsdMicros = Number.isSafeInteger(actual) ? actual : null;
-  const malformedCost = raw !== null && actualUsdMicros === null;
-  let reply: string | null = null;
-  let servedModel: string | null = null;
-  try {
-    if (response.ok && !malformedCost) {
-      const result = anthropic ? await readAnthropicCompletion(response, {}) : await readProviderCompletion(response, {});
-      servedModel = verifyTeachingModel(result.model, provider.apiKey, provider.model);
-      const secret = provider.apiKey?.trim();
-      if ('content' in result && typeof result.content === 'string' && result.content.trim() &&
-          result.content.length <= 24000 && Buffer.byteLength(result.content) <= 24000 &&
-          (!secret || !result.content.includes(secret))) reply = result.content;
-    }
-  } catch { /* A malformed reply can still carry a valid monetary receipt. */ }
-  finally { await response.body?.cancel().catch(() => undefined); }
-  return { reply, actualUsdMicros, servedModel };
-}
 
 type Call = (stage: string, instructions: string, input: string) => Promise<string>;
 const prose = (value: unknown, limit = 950) => {
@@ -152,7 +53,7 @@ export async function generateResearchDraft(profile: 'heavy_tutor_prep'|'deep_an
     if (!Array.isArray(draft.steps) || draft.steps.length < 1 || draft.steps.length > 6) throw new Error('教研输出步骤无效。');
     return {title: prose(draft.title, 120), steps: draft.steps.map(step => prose(step, 1000))};
   }
-  const [author, solve, independentSolve] = questionAuthorStages;
+  const [author, solve, independentSolve] = ['author', 'solve-0', 'solve-1'] as const;
   const item = parseDraftObject(await call(author, '设计一道考查同一错因的全新数值变式。仅输出 JSON {title,question,answer:number}。', input));
   const title = prose(item.title, 120);
   const question = prose(item.question);
@@ -169,31 +70,4 @@ export async function generateResearchDraft(profile: 'heavy_tutor_prep'|'deep_an
     return check.value;
   });
   return {title, steps: [question, '验算答案：' + answer, ...solutions]};
-}
-
-/** Once dispatch starts the response or an unknown outcome owns the charge. Saving output may be withheld independently. */
-export async function workerStage(
-  dispatch: (start: (provider:TeachingProvider) => {response:ReturnType<typeof sampleWorker>}) =>
-    Promise<{response:ReturnType<typeof sampleWorker>}>,
-  save: (reply:string) => Promise<unknown>, tariff:WorkerTariff, id:string, instructions:string, input:string, signal:AbortSignal,
-) {
-  let started = false;
-  try {
-    const {response} = await dispatch(provider => {
-      started = true;
-      const response = sampleWorker(provider, tariff, id, instructions, input, AbortSignal.any([signal, AbortSignal.timeout(60_000)]));
-      void response.catch(() => {});
-      return {response};
-    });
-    const {reply, actualUsdMicros, servedModel} = await response;
-    let saved = false;
-    if (reply && (actualUsdMicros === null || actualUsdMicros <= tariff.reserveUsdMicros)) {
-      try { await save(reply); saved = true; }
-      catch { /* A rejected output cannot discard its monetary receipt. */ }
-    }
-    return {saved, actualUsdMicros, servedModel};
-  } catch (error) {
-    if (started) throw error;
-    return {saved:false, actualUsdMicros:0, servedModel:null};
-  }
 }

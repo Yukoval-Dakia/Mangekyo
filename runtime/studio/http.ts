@@ -96,6 +96,7 @@ export function serve(
   });
   get('/api/memory/overview', () => transparency.memoryOverview()); get('/api/care/support', async () => ({ card: offlineCrisisSupportCard, pause: await carePause.read() }));
   const resumePause = async () => ({ pause: await carePause.resume() });
+  post('/api/care/pause', input => carePause.pause(endpointRequestId(input)));
   json('POST', '/api/care/pause/resume', resumePause);
   json('DELETE', '/api/care/pause', resumePause);
   offline('/api/iqdb/proposals', (input, wm) => iqdb.proposals(input, wm), 201); offline('/api/iqdb/papers', (input, wm) => iqdb.papers(input, wm), 201);
@@ -120,12 +121,15 @@ export function serve(
   postOne('/api/workspace/relations/:ulid/undo', (id, input) => relationReview.undo(id, input));
   putOne('/api/workspace/access/providers/:slug', (id, input) => workspace.setProvider(id, input));
   get('/api/research/settings', () => research.read()); put('/api/research/settings', input => research.configure(input));
-  if (student.maintenance) json('POST', '/api/research/maintenance/run', () => student.maintenance!.run({ force: true }));
+  if (student.maintenance) json('POST', '/api/research/maintenance/run', (_p, url) => student.maintenance!.run({ force: !url.searchParams.has('automatic') }));
   get('/api/papers/:ulid/attempts/:ulid/research-permission', ([paperId, attemptId]) => research.permission(paperId!, attemptId!));
   put('/api/papers/:ulid/attempts/:ulid/research-permission', (input, [paperId, attemptId]) => research.allow(paperId!, attemptId!, input));
   get('/api/papers/:ulid/attempts/:ulid/research', ([paperId, attemptId]) => research.worksheet(paperId!, attemptId!));
   get('/api/papers/:ulid/attempts/:ulid/research/:ulid/source', ([paperId, attemptId, id]) => research.source(paperId!, attemptId!, id!));
-  get('/api/textbooks', () => textbook.list({ learner: studioLearner }));
+  get('/api/textbooks', async (_p, url) => {
+    const detailed = url.searchParams.has('shelf'), shelf = await textbook.list({ learner: studioLearner, shelf: detailed });
+    return detailed ? { ...shelf, ...await student.maintenance?.shelf(shelf.pages.length === 0) } : shelf;
+  });
   abortablePost('/api/textbooks/generate', (input, signal) => textbook.generate({ ...input, learner: studioLearner }, signal), 201);
   post('/api/textbooks', ({ requestId, clientEditSeq, page }) => textbook.create({ learner: studioLearner, requestId, clientEditSeq, page }), 201);
   offline('/api/textbooks/:ulid/pulse/questions', (input, _wm, [id]) => textbook.claim(tb(id!), input));

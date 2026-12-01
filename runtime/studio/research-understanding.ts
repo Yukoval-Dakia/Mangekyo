@@ -5,7 +5,6 @@ import { cancelWork, failWork, finishWork, readReadyWork, type WorkRef } from '.
 import { runEffect } from '../../kernel/src/work/effects.ts';
 import { readActiveTodos } from '../../kernel/src/work/todo-reads.ts';
 import { completeTodo, endDispatchedTodo, readTodo, type TodoSpec } from '../../kernel/src/work/todos.ts';
-import type { WorkerTariff } from '../../executors/teaching/research-worker.ts';
 import { readActivitySubmissionBirth } from '../../modules/activity/learning-attempt-read.ts';
 import { posttestSubmissionType } from '../../modules/activity/retention-posttest.ts';
 import { studyTurn, turnAllowsBackgroundUnderstanding } from '../../modules/activity/values.ts';
@@ -23,15 +22,13 @@ import {
 import { createUnderstandingExtractionExecutor, publishUnderstandingCommand } from '../../modules/companion/research-triage-engine.ts';
 import { researchPurpose } from '../../modules/companion/research.ts';
 import type { ActivityCitation } from '../../modules/companion/understanding.ts';
-import type { WorkerConsent } from '../../modules/companion/worker-consent.ts';
-import { workerCall, workerCap } from '../research/worker-dispatch.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { workspaceGrantChecker } from './harness.ts';
 import { notionModelRecipient, purpose, slotType, studioHost, studioLearner } from './identity.ts';
 import { claimUndoToken } from './memory-claims.ts';
 import { textSlice } from './reading.ts';
 import { companionTeachingMethods, completedCompanionTurns } from './research-foreground.ts';
-import { currentResearchSettings, independentScoutSource, researchReader, whenAvailable } from './research-sources.ts';
+import { currentResearchSettings, researchReader, whenAvailable } from './research-sources.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
 import { openWorkbookQuestionSources } from './workbook-diagnosis.ts';
 import { undoTextbookCommand } from './workspace-textbook.ts';
@@ -43,15 +40,15 @@ export type UnderstandingTransport = {
 
 const mayResearch: WorkspaceSourceRecipient = fact =>
   fact.type === turnEvidenceType ? turnAllowsBackgroundUnderstanding(fact) : fact.purpose.includes(researchPurpose) || fact.purpose.includes('all');
-export const paidExtractionRecipient: WorkspaceSourceRecipient = fact =>
+export const backgroundExtractionRecipient: WorkspaceSourceRecipient = fact =>
   fact.purpose.includes(researchPurpose) && (fact.type === workbookAttemptType || (fact.type === turnEvidenceType && turnAllowsBackgroundUnderstanding(fact)));
 
 const understandingHostDeps: ResearchHostDeps = {
-  mayResearch, paidExtractionRecipient, claimType, memoryAssertionType, whenAvailable, createAuthorizedFactReader,
+  mayResearch, claimType, memoryAssertionType, whenAvailable, createAuthorizedFactReader,
   digest: (v: string) => createHash('sha256').update(v).digest('hex'), studyTurn, turnAllowsBackgroundUnderstanding,
   workbookAttemptType, posttestSubmissionType, readActivitySubmissionBirth,
   readActiveTodos: readActiveTodos as unknown as ResearchHostDeps['readActiveTodos'],
-  resolveSource, openWorkbookQuestionSources, undoTextbookCommand, textSlice, researchReader, independentScoutSource,
+  resolveSource, openWorkbookQuestionSources, undoTextbookCommand, textSlice, researchReader,
   currentResearchSettings, workspaceGrantChecker, notionModelRecipient, teachingPurpose: purpose, teachingSlotType: slotType,
   companionTeachingMethods, completedCompanionTurns,
 } as unknown as ResearchHostDeps;
@@ -67,19 +64,17 @@ export const readRadarTodo = (tx: ReadTransaction, maySend: WorkspaceSourceRecip
 
 export function openUnderstandingExtraction(
   db: Db, companion: LoadedModule, transport: UnderstandingTransport | undefined,
-  paid?: { grant: WorkerConsent; tariff: WorkerTariff; signal: AbortSignal },
 ) {
-  if (!transport && !paid) return undefined;
+  if (!transport) return undefined;
   if (transport && (!transport.route.trim() || transport.cost !== 0 || typeof transport.sample !== 'function')) {
     throw new Error('个性化抽取只接受已授权的零成本模型传输。');
   }
   const host = studioHost(db), scope = { learner: studioLearner };
-  const route = paid?.grant.route ?? transport!.route;
+  const route = transport.route;
   return createUnderstandingExtractionExecutor<WorkRef>({
     learner: studioLearner, understandingHostDeps,
-    ...(paid ? { maySend: paidExtractionRecipient } : transport?.maySend ? { maySend: transport.maySend } : {}),
-    budgetCap: paid ? workerCap(paid.grant, paid.tariff) : 0,
-    route, isPaid: Boolean(paid), ...(paid ? { paidProfile: paid.grant.profile } : {}),
+    ...(transport.maySend ? { maySend: transport.maySend } : {}),
+    route,
     claimUndoToken, snapshot: host.snapshot,
     readTodo: (tx, id) => readTodo(tx, id),
     readReadyWork: (tx, ref) => readReadyWork(tx, ref),
@@ -87,15 +82,13 @@ export function openUnderstandingExtraction(
     failWork: (ref, todoId) => failWork(db, ref, tx => endDispatchedTodo(tx, todoId, 'failed')),
     finishWork: ref => finishWork(db, ref),
     completeTodoInTx: (tx, tick, ref, todo, resId) => completeTodo(tx, tick, ref, todo as never, resId),
-    invokeModel: async ({ todoId, sourceId, instructions, input, basisDigest, matches, readOutput }) =>
-      paid
-        ? { kind: 'done', result: readOutput(await workerCall(db, todoId, sourceId, paid.grant, paid.tariff, matches, paid.signal).call('extract', instructions, input)) }
-        : runEffect(db, { ...scope, ownerKind: 'derivation', ownerId: todoId, stepKey: 'extraction-v1', label: 'model:' + route,
+    invokeModel: async ({ todoId, instructions, input, basisDigest, matches, readOutput }) =>
+      runEffect(db, { ...scope, ownerKind: 'derivation', ownerId: todoId, stepKey: 'extraction-v1', label: 'model:' + route,
             input: { instructions, input, ...(basisDigest ? { basis: basisDigest } : {}) } },
             (_effId, checkDispatch) => host.startLockedEffect(async tx => {
               await checkDispatch(tx);
               await matches(tx);
-              const response = transport!.sample({ instructions, input, providerEffectId: _effId });
+              const response = transport.sample({ instructions, input, providerEffectId: _effId });
               void response.catch(() => {});
               return response;
             }, async response => readOutput(await response)), matches),

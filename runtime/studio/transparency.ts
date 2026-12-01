@@ -13,7 +13,7 @@ import { studyTurn } from '../../modules/activity/values.ts';
 import { gatherWeaknessOverview } from '../../modules/companion/weakness-overview.ts';
 import { readActiveNotionSelectionSummary } from '../../modules/capture/notion-source.ts';
 import { authorizeResearchTodoSpec, readActiveMisconceptionConceptIds, readMemoryOverview } from '../../modules/companion/memory-overview.ts';
-import { researchPurpose, researchSettings } from '../../modules/companion/research.ts';
+import { researchPurpose } from '../../modules/companion/research.ts';
 import { composeKnowledgeGraphResponse, openPendingTextbookProposal, readAuthorizedKnowledgeGraph } from '../../modules/content/knowledge-graph-overview.ts';
 import { extractProbabilisticForecastInputs } from '../../modules/learner/diagnosis-slice.ts';
 import { extractConceptForecastSignals, projectBatchConceptMastery, projectCalibrationSummary, type CalibrationInputRecord } from '../../modules/learner/knowledge-mastery.ts';
@@ -135,7 +135,6 @@ export function openTransparency(db: Db, pulseHost?: TextbookPulseHost, learner:
         readRetentionHandoffs: async () => { const { forecasts, reconciliations } = await readRetention(tx, check); return [...forecasts, ...reconciliations].map(({ view }) => projectRetentionHandoff(view)); },
         openNotionSelection: selectionId => readActiveNotionSelectionSummary(tx, createCommandReadContext(tx, 'storage'), id => readable(() => readStorage.fact(id, { mode: 'following' })), selectionId),
         readBudgetUsage: () => effectBudgetUsage(tx),
-        readBudgetLimit: async () => (await readable(() => readResearch.fact(settingsId, { mode: 'following' }).then(f => researchSettings(f.value))))?.scoutConsent?.limitMicros ?? null,
         readGraphProposals: async () => (await readAuthorizedKnowledgeGraph(tx, graphAccess(tx, readStorage, 'storage', check))).pendingProposals,
         openTextbookProposal: (_proposalId, input) => openPendingTextbookProposal(readStorage, input, isFactUnavailable),
       });

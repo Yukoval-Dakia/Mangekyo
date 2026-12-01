@@ -1,6 +1,5 @@
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
-import { scoutReceipt } from '../../../executors/temporal/src/research-scout.ts';
 import { researchDecision, reviewAction, noop, response } from '../../../modules/companion/research-triage-policy.ts';
 import { loadTriageFixtures, scoreTriageFixture, scoreTriageFixtures } from '../../../modules/companion/research-triage-fixtures.ts';
 import { parseTriageResponse, TriageResponseError } from '../../../modules/companion/research-triage-policy.ts';
@@ -79,37 +78,6 @@ describe('research triage response validation', () => {
     });
     expect(result).toMatchObject({ok:false,classification:'withdrawal_false_positive'});
   });
-});
-
-it('golden admits only the selected Scout action within the current paid menu', () => {
-  const snapshot = parseTriageSnapshot(snapshotWithTodos());
-  const review = reviewAction(firstTodo, 'heavy_tutor_prep');
-  const comparison = reviewAction(firstTodo, 'deep_analyst');
-  const variant = reviewAction(firstTodo, 'question_author');
-  const cases = [
-    ['tutor prep', review, response(review), 1, 'review'],
-    ['comparison', comparison, response(comparison), 1, 'review'],
-    ['verified variant', variant, response(variant), 1, 'review'],
-    ['declined offer', review, validResponse, 1, 'noop'],
-    ['empty menu', undefined, validResponse, 1, 'noop'],
-    ['unoffered action', undefined, response(review), 1, 'invalid_reply'],
-    ['different source', review, response({...review, source_fact_id:secondTodo}), 1, 'invalid_reply'],
-    ['different profile', review, response(comparison), 1, 'invalid_reply'],
-    ['extra action', review, {...validResponse, actions:[review,noop]}, 1, 'invalid_reply'],
-    ['altered action', review, {...validResponse, actions:[{...review,budget_cap:0}]}, 1, 'invalid_reply'],
-    ['empty actions', review, {...validResponse, actions:[]}, 1, 'invalid_reply'],
-    ['truncated JSON', review, '{"actions":', 1, 'invalid_reply'],
-    ['oversize reply', review, ' '.repeat(8193) + JSON.stringify(response(review)), 1, 'invalid_reply'],
-    ['above quoted hard cap', review, response(review), 2, 'price_exceeded'],
-    ['unknown charge', review, response(review), undefined, 'review'],
-  ] as const;
-  const results = cases.map(([id, action, body, actualUsdMicros, expected]) => {
-    const reply = typeof body === 'string' ? body : JSON.stringify(body);
-    const receipt = scoutReceipt({reply, ...(actualUsdMicros === undefined ? {} : {actualUsdMicros})},
-      1, raw => researchDecision({snapshot,action},raw));
-    return {id, expected, ...receipt, passed:receipt.decision === expected && receipt.actualUsdMicros === (actualUsdMicros ?? null)};
-  });
-  expect(results.filter(row => row.passed), JSON.stringify(results)).toHaveLength(15);
 });
 
 describe('research triage fixtures', () => {

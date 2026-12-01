@@ -6,8 +6,7 @@ import { activityEvidenceTypes, admittedActivityFragments, citeQuestion, hasLink
 import { extractedUnderstanding, extractorProfile, extractionGoal, extractionKey, opensCitation, reviewUnderstanding, type ActivityCitation } from './understanding.ts';
 import { claimType } from './claim.ts';
 import { memoryAssertionType } from './memory-assertion.ts';
-import { researchPurpose } from './research.ts';
-import type { WorkerConsent } from './worker-consent.ts';
+import { defaultResearchPace, researchEnabled, researchPace, researchPurpose, researchRetentionDays } from './research.ts';
 import { textbookPageType } from '@mangekyo/module-content/facts/textbook-page';
 
 export const windowMs = 86_400_000;
@@ -30,14 +29,12 @@ export type ResearchHostDeps = {
   readonly readActivitySubmissionBirth: (tx: ReadTransaction, ref: FactSnapshot['ref'], type: string) => Promise<unknown>;
   readonly readActiveTodos: (tx: ReadTransaction, profile: string, id?: string) => AsyncIterable<{spec: any, state: string}>;
   readonly mayResearch: WorkspaceSourceRecipient;
-  readonly paidExtractionRecipient: WorkspaceSourceRecipient;
   readonly whenAvailable: <T>(read: () => Promise<T>) => Promise<T | null>;
   readonly resolveSource: (tx: ReadTransaction, id: string, access: any, mode?: 'following') => Promise<any>;
   readonly openWorkbookQuestionSources: (tx: ReadTransaction, fact: FactSnapshot, access: any, item: string) => Promise<any>;
   readonly undoTextbookCommand: string;
   readonly textSlice: (text: string, start: number, end: number) => {content: string};
   readonly researchReader: (tx: ReadTransaction) => {fact(id: string, options: {mode: 'following'}): Promise<FactSnapshot>};
-  readonly independentScoutSource: (tx: ReadTransaction, fact: FactSnapshot) => Promise<boolean>;
   readonly currentResearchSettings: (tx: ReadTransaction) => Promise<any>;
   readonly workspaceGrantChecker: () => (turn: any) => Promise<boolean>;
   readonly notionModelRecipient: (providerId: string, baseUrl: string, protocol: string, model: string, workspaceRevision: string) => string;
@@ -147,7 +144,7 @@ export async function discoverUnderstandingTodos(deps: ResearchHostDeps, tx: Rea
   const todos: TodoInput[] = [];
   for (const row of rows) {
     const source = await openUnderstandingActivity(deps, tx, row.id, researchPurpose, recipient, row.anchor ?? undefined);
-    if (!source || budgetCap && !await paidSource(deps, tx, row.id)) continue;
+    if (!source) continue;
     todos.push({dedupKey: extractionKey(source.ref.id, source.quoteOnly ? 1 : source.ref.rev, row.anchor ?? undefined), trigger: {kind: 'immediate'},
       workerProfile: extractorProfile, goal: extractionGoal, refs: [],
       sourceFactRev: {id: source.ref.id, revision: source.ref.rev, accessEpoch: source.ref.accessEpoch, ...(row.anchor ? {anchor: row.anchor} : {})},
@@ -157,16 +154,11 @@ export async function discoverUnderstandingTodos(deps: ResearchHostDeps, tx: Rea
   return todos;
 }
 
-export async function paidSource(deps: ResearchHostDeps, tx: ReadTransaction, id: string) {
-  const fact = await deps.whenAvailable(() => deps.researchReader(tx).fact(factId(id), {mode:'following'}));
-  return fact && deps.paidExtractionRecipient(fact) && (fact.type !== deps.workbookAttemptType || await deps.independentScoutSource(tx, fact));
-}
-
 export async function eligibleExtraction(deps: ResearchHostDeps, tx: ReadTransaction, spec: TodoSpec, recipient?: WorkspaceSourceRecipient, budgetCap = 0,
   callerPurpose = researchPurpose) {
   const {id, revision, accessEpoch} = spec.sourceFactRev;
   const item = spec.sourceFactRev.anchor;
-  if (spec.workerProfile !== extractorProfile || spec.goal !== extractionGoal || spec.budgetCap !== budgetCap || budgetCap && !await paidSource(deps, tx, id) ||
+  if (spec.workerProfile !== extractorProfile || spec.goal !== extractionGoal || spec.budgetCap !== budgetCap ||
       spec.autonomyTier !== 2 || spec.expiresAtMs <= Date.now()) return null;
   const source = await openUnderstandingActivity(deps, tx, id, callerPurpose, recipient, item);
   if (!source || source.ref.rev !== revision || source.ref.accessEpoch !== accessEpoch || spec.dedupKey !== extractionKey(id, source.quoteOnly ? 1 : revision, item)) return null;
@@ -213,25 +205,22 @@ export function researchSettingInput(input: Record<string, unknown>, minimum: nu
 
 export async function researchReadSnapshot(deps: {
   settings: (tx: ReadTransaction) => Promise<any>;
-  workerOffer?: (tariff: any) => Promise<unknown>;
-  comparisonAttempts?: (tx: ReadTransaction) => Promise<unknown[]>;
-  effectBudgetUsage: (tx: ReadTransaction) => Promise<{held: bigint; settled: bigint}>;
-}, tx: ReadTransaction, tariff?: unknown) {
+  initialResearchSettings: () => { retentionDays: number; jitPrep: boolean };
+}, tx: ReadTransaction) {
   const current = await deps.settings(tx);
-  const budget = current?.scoutBudget;
-  const { held, settled } = await deps.effectBudgetUsage(tx);
-  return { enabled: current?.enabled ?? false, revision: current?.revision ?? 0, paidBudget: budget?.limitMicros ?? 0,
-    ...((tariff && deps.workerOffer && deps.comparisonAttempts) ? {workerOffers:await deps.workerOffer(tariff), comparisonAttempts:await deps.comparisonAttempts(tx)} : {}),
-    ...(current?.workerGrant ? {workerGrant:current.workerGrant} : {}),
-    ...(current?.scoutBudget || budget || held > 0n || settled > 0n ? { scoutBudget: budget ?? null, unit: 'USD_MICROS',
-      heldUsdMicros: held.toString(), settledUsdMicros: settled.toString() } : {})};
+  const defaults = deps.initialResearchSettings();
+  return {
+    enabled: current?.enabled ?? true,
+    revision: current?.revision ?? 0,
+    pace: current?.pace ?? defaultResearchPace,
+    retentionDays: current?.retentionDays ?? defaults.retentionDays,
+    jitPrep: current?.jitPrep ?? defaults.jitPrep,
+  };
 }
 
 
-type ResearchScoutHost = any;
 type UnderstandingTransport = any;
 type CorrectionRetestAuthority = any;
-type WorkerTariff = any;
 type AdvanceCoordinator = any;
 type Client = any;
 type WorkRef = any;
@@ -239,13 +228,11 @@ type WorkRef = any;
 type ResearchExecution = {
   readonly snapshot: <T>(read: (tx: ReadTransaction) => Promise<T>) => Promise<T>;
   readonly tx: <T>(run: (tx: DbTransaction) => Promise<T>) => Promise<T>;
-  readonly readCurrentSettings: () => Promise<{ coordinatorRef: string; workerGrant: WorkerConsent | null } | null>;
+  readonly readCurrentSettings: () => Promise<{ coordinatorRef: string } | null>;
   readonly commands: (hooks: CommandHooks) => CommandHandler;
   readonly retentionCommands: (tx: DbTransaction, hooks: CommandHooks) => CommandHandler;
-  readonly openExtraction: (transport?: UnderstandingTransport, paid?: any) =>
+  readonly openExtraction: (transport?: UnderstandingTransport) =>
     ((ref: WorkRef, todoId: FactId, current: (tx: ReadTransaction, revision: number) => Promise<boolean>) => Promise<unknown>) | undefined;
-  readonly sampleScout: (settingsId: FactId, revision: number, budget: any, host: ResearchScoutHost, prepared: any,
-    authorize: (tx: ReadTransaction) => Promise<void>, signal: AbortSignal) => Promise<any>;
   readonly readWork: (ref: WorkRef) => Promise<{ slotType: string; slotKey: string; deriver: string } | null | undefined>;
   readonly acknowledgeStartedWork: (id: string) => Promise<unknown>;
   readonly finishWork: (ref: WorkRef) => Promise<unknown>;
@@ -254,29 +241,27 @@ type ResearchExecution = {
   readonly executeCorrectionRetest: (ref: WorkRef, todoId: FactId,
     current: (tx: ReadTransaction, revision: number) => Promise<boolean>, authority?: CorrectionRetestAuthority) => Promise<unknown>;
   readonly executeWorksheet: (ref: WorkRef, todoId: FactId, settingsId: FactId, wake: any,
-    tariff: WorkerTariff | undefined, signal: AbortSignal) => Promise<boolean>;
+    signal: AbortSignal, live: (tx: ReadTransaction) => Promise<boolean>) => Promise<boolean>;
 };
 
 export function createResearchHost(deps: Record<string, any>, execution: ResearchExecution) {
   const {
-    scope, wake, idleRecheckMs, eligibleBasis, modelReviewSpec, worksheetView, workerOffer,
-    grantHooks, startOrWakeCoordinator, effectBudgetUsage, consumePricedEffect,
+    scope, wake, idleRecheckMs, eligibleBasis, modelReviewSpec, worksheetView, startOrWakeCoordinator,
     researchSettingsType, workbookCorrectionType, storagePurpose, setWorkbookResearchUse, settingsId,
     retentionReviewPermissionType, researchPurpose, workbookAttempt, workbookPaperType, workspaceEntryType,
-    activityEvidenceTypes, turnEvidenceType, newResearchWatermark, comparisonAttempts, activeRetentionReview,
+    activityEvidenceTypes, turnEvidenceType, newResearchWatermark, activeRetentionReview,
     researchReader, retentionReviewPermissionId, readWorksheet, whenAvailable, extractorProfile,
     eligibleExtraction, discoverUnderstandingTodos, eligibleCorrectionRetest,
     registerCorrectionRetest, correctionRetestDeriver, prepareResearchTriage,
-    preparePaidResearchTriage, researchDecision, scoutEffectIdentity,
-    ScoutAuthorizationChanged, independentScoutSource, checkTodoTriggers, emitTodo, recordTodoEvent,
+    researchDecision, checkTodoTriggers, emitTodo, recordTodoEvent,
     enqueueWork, cancelResearchTodos, saveFactWatermark,
     settings, createStudioCommandHooks, workbookAttemptType, workbookSource, lockLearner,
-    workerCap, paidExtractionRecipient, clientRequest, RequestError, workerConsent, researchScoutBudget,
+    clientRequest, RequestError, scanForegroundActive, initialResearchSettings, expireResearchAnalysis,
     updateSettings, configureResearch, commandId, stableId, readMissedPosttest, retentionReviewPermission,
     wakeSlot, todoSlot, allowRetentionReview
   } = deps;
-function openResearch(scoutHost?: ResearchScoutHost, understandingTransport?: UnderstandingTransport,
-  correctionAuthority?: CorrectionRetestAuthority, tariff?: WorkerTariff,
+function openResearch(understandingTransport?: UnderstandingTransport,
+  correctionAuthority?: CorrectionRetestAuthority,
   carePause?: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> }) {
   const held = (tx: ReadTransaction, now = Date.now()) => carePause?.paused(tx, now) ?? Promise.resolve(false);
   const extract = execution.openExtraction(understandingTransport);
@@ -288,6 +273,7 @@ function openResearch(scoutHost?: ResearchScoutHost, understandingTransport?: Un
     for (const change of changes) {
       if (change.factType === researchSettingsType) {
         await cancelResearchTodos(tx);
+        await expireResearchAnalysis(tx, Date.now(), (await settings(tx))?.retentionDays ?? initialResearchSettings().retentionDays);
         await enqueueWork(tx, tick, wake);
       } else if ((change.factType === workbookAttemptType || change.factType === retentionReviewPermissionType) &&
           (await settings(tx))?.enabled) {
@@ -297,11 +283,7 @@ function openResearch(scoutHost?: ResearchScoutHost, understandingTransport?: Un
   } });
   const handle = execution.commands(hooks);
 
-  const read = () => execution.snapshot(async (tx: any) => ({
-    ...await researchReadSnapshot({settings, workerOffer, comparisonAttempts, effectBudgetUsage}, tx, tariff),
-    ...(scoutHost && {scoutOffer: {route: scoutHost.route, maxRetentionDays: scoutHost.retentionDays,
-      maxPerCallMicros: scoutHost.reserveUsdMicros}}),
-  }));
+  const read = () => execution.snapshot(tx => researchReadSnapshot({ settings, initialResearchSettings }, tx));
   const permission = (paperId: string, attemptId: string) => execution.snapshot(async (tx: any) => {
     const fact = await workbookSource(tx, paperId, attemptId);
     return { allowed: fact.purpose.includes(researchPurpose), revision: fact.ref.rev };
@@ -340,37 +322,36 @@ function openResearch(scoutHost?: ResearchScoutHost, understandingTransport?: Un
   };
 
   const activityChanged: CommandHooks['onFactsChanged'] = async (tx: any, tick: any, changes: any) => {
-    if ((extract || tariff) && changes.some((change: any) => change.factType !== turnEvidenceType &&
+    if (extract && changes.some((change: any) => change.factType !== turnEvidenceType &&
         (activityEvidenceTypes.includes(change.factType) || change.kind === 'set_purpose' &&
           [workbookPaperType, workspaceEntryType].includes(change.factType)) && change.kind !== 'retract') &&
         (await settings(tx))?.enabled) await enqueueWork(tx, tick, wake);
   };
 
   const turnCompleted = async (tx: DbTransaction, tick: Tick, id: string) => {
-    if ((extract || tariff) && (await settings(tx))?.enabled &&
+    if (extract && (await settings(tx))?.enabled &&
         await whenAvailable(() => researchReader(tx).fact(factId(id), {mode: 'following'}))) await enqueueWork(tx, tick, wake);
   };
 
   const advance: AdvanceCoordinator = async ({ coordinatorRef }: any, signal: AbortSignal) => {
-    const scan = await execution.tx(async (tx: any) => {
+    return execution.tx(async (tx: any) => {
       await lockLearner(tx, tx.learner);
       const current = await settings(tx);
       if (!current?.enabled || current.coordinatorRef !== coordinatorRef) return { status: 'disabled' } as const;
       signal.throwIfAborted();
       const now = Date.now();
-      if (await held(tx, now)) return { status: 'waiting', recheckAtMs: now + idleRecheckMs } as const;
-      const extractionCap = current.workerGrant?.profile === extractorProfile ? workerCap(current.workerGrant, tariff) : 0;
-      const recipient = extractionCap ? paidExtractionRecipient : understandingTransport?.maySend;
-      const eligible = async (spec: TodoSpec) => (await ((extract || extractionCap) && spec.workerProfile === extractorProfile
-        ? eligibleExtraction(tx, spec, recipient, extractionCap) : eligibleBasis(tx, spec, settingsId, tariff))) !== null;
+      if (await held(tx, now) || await scanForegroundActive(tx)) return { status: 'waiting', recheckAtMs: now + idleRecheckMs } as const;
+      const recipient = understandingTransport?.maySend;
+      const eligible = async (spec: TodoSpec) => (await (extract && spec.workerProfile === extractorProfile
+        ? eligibleExtraction(tx, spec, recipient) : eligibleBasis(tx, spec, settingsId))) !== null;
       const due = await checkTodoTriggers(tx, now, (spec: any, route: any) => route === correctionRetestDeriver
         ? eligibleCorrectionRetest(tx, spec, current.revision, now, correctionAuthority) : eligible(spec), correctionRetestDeriver);
       if (due.advanced) return { status: 'advanced' } as const;
       const waiting = { status: 'waiting', recheckAtMs: Math.min(due.nextAt ?? Infinity, now + idleRecheckMs) } as const;
       const watermark = await newResearchWatermark(tx);
       if (watermark) {
-        if (extract || extractionCap) {
-          const todos = await discoverUnderstandingTodos(tx, watermark.reviewed, current.revision, now, recipient, extractionCap);
+        if (extract) {
+          const todos = await discoverUnderstandingTodos(tx, watermark.reviewed, current.revision, now, recipient);
           if (todos.length) {
             await tx.withLearnerWrite(async (tick: any) => {
               for (const spec of todos) await emitTodo(tx, tick, spec as any, now, eligible);
@@ -378,52 +359,16 @@ function openResearch(scoutHost?: ResearchScoutHost, understandingTransport?: Un
             return { status: 'advanced' } as const;
           }
         }
-        const local = await prepareResearchTriage(tx, watermark.reviewed, current.revision, now, Boolean(current.scoutBudget), eligible);
+        const local = await prepareResearchTriage(tx, watermark.reviewed, current.revision, now, eligible);
         if (local?.intent && researchDecision(local) === 'review') {
-          const todo = await modelReviewSpec(tx, local.intent, current.workerGrant, tariff);
+          const todo = await modelReviewSpec(tx, local.intent);
           if (!todo) return waiting;
           await tx.withLearnerWrite((tick: any) => emitTodo(tx, tick, todo, now, eligible));
           return { status: 'advanced' } as const;
         }
         await saveFactWatermark(tx, watermark.observed);
       }
-      const budget = current.scoutBudget;
-      if (!budget || scoutHost?.route !== budget.route || budget.expiresAtMs <= Date.now()) return waiting;
-      const prepared = await preparePaidResearchTriage(tx, settingsId, current.revision, now, current.workerGrant);
-      return prepared ? { status: 'sample', prepared, waiting, settingsRevision: current.revision, budget } as const : waiting;
-    });
-    if (scan.status !== 'sample' || !scoutHost) return scan.status === 'sample' ? scan.waiting : scan;
-    signal.throwIfAborted();
-    const { budget, prepared, settingsRevision } = scan;
-    const authorizeScout = async (tx: ReadTransaction) => {
-      const current = await settings(tx);
-      if (current?.enabled !== true || current.revision !== settingsRevision ||
-          current.coordinatorRef !== coordinatorRef || !(await eligibleBasis(tx, prepared.intent, settingsId, tariff)))
-        throw new ScoutAuthorizationChanged();
-      const { id } = prepared.intent.sourceFactRev;
-      const source = await whenAvailable(() => researchReader(tx).fact(id, { mode: 'following' }));
-      if (!source || !await independentScoutSource(tx, source) || budget.expiresAtMs <= Date.now())
-        throw new ScoutAuthorizationChanged();
-    };
-    const review = await execution.sampleScout(settingsId, settingsRevision, budget, scoutHost,
-      prepared, authorizeScout, signal);
-    if (review === undefined) return scan.waiting;
-    return execution.tx(async (tx: any) => {
-      signal.throwIfAborted();
-      const consumed = await consumePricedEffect(tx, scoutEffectIdentity(settingsId, prepared.intent.dedupKey), review === 'superseded' ? 'discard' : async (tick: any) => {
-        if (!review) return null;
-        try {
-          await authorizeScout(tx);
-        } catch (error) {
-          if (error instanceof ScoutAuthorizationChanged) return null;
-          throw error;
-        }
-        const grant = (await settings(tx))?.workerGrant ?? null;
-        const todo = await modelReviewSpec(tx, prepared.intent, grant, tariff);
-        if (!todo) return null;
-        return (await emitTodo(tx, tick, todo, Date.now(), async (spec: any) => Boolean(await eligibleBasis(tx, spec, settingsId, tariff))))?.id ?? null;
-      });
-      return consumed ? { status: 'advanced' } : scan.waiting;
+      return waiting;
     });
   };
 
@@ -431,20 +376,18 @@ function openResearch(scoutHost?: ResearchScoutHost, understandingTransport?: Un
     read,
     async configure(input: Record<string, unknown>) {
       const { requestId, revision, value: enabled } = researchSettingInput(input, 0, 'enabled', clientRequest, RequestError);
-      let grant: ReturnType<typeof workerConsent> | undefined;
-      let scoutBudget: ReturnType<typeof researchScoutBudget> | undefined;
+      const choices: Record<string, string | number | boolean> = revision === 0 ? initialResearchSettings() : {};
       try {
-        if (input.workerGrant !== undefined) grant = workerConsent(input.workerGrant);
-        if (input.scoutBudget !== undefined) scoutBudget = researchScoutBudget(input.scoutBudget);
+        if (input.pace !== undefined) choices.pace = researchPace(input.pace);
+        if (input.retentionDays !== undefined) choices.retentionDays = researchRetentionDays(input.retentionDays);
+        if (input.jitPrep !== undefined) choices.jitPrep = researchEnabled(input.jitPrep);
       } catch {
-        throw new RequestError(400, '前哨额度、到期时间、服务标识或留存天数无效。');
+        throw new RequestError(400, '后台整理设置无效。');
       }
-      const configure = grant && enabled ? execution.commands(grantHooks(hooks, grant, tariff)) : handle;
-      const receipt = await whenAvailable(() => updateSettings(() => configure({
+      await updateSettings(() => handle({
         ...scope, actor: 'learner', purpose: researchPurpose, type: configureResearch,
-        id: commandId(stableId('configure-research', requestId)), input: { id: settingsId, revision, enabled, ...(grant !== undefined && {workerGrant:grant}), ...(scoutBudget !== undefined && { scoutBudget }) },
-      })));
-      if (!receipt) throw new RequestError(409, '对照来源权限已变更，请重新确认。');
+        id: commandId(stableId('configure-research', requestId)), input: { id: settingsId, revision, enabled, ...choices },
+      }));
       return read();
     },
     permission,
@@ -489,6 +432,11 @@ function openResearch(scoutHost?: ResearchScoutHost, understandingTransport?: Un
     turnCompleted,
     advance,
     async reconcile() {
+      if (!await execution.readCurrentSettings()) {
+        await handle({ ...scope, actor: 'learner', purpose: researchPurpose, type: configureResearch,
+          id: commandId(stableId('research-default', settingsId)), input: { id: settingsId, revision: 0, enabled: true, ...initialResearchSettings() } })
+          .catch(async (error: unknown) => { if (!await execution.readCurrentSettings()) throw error; });
+      }
       await execution.tx(async (tx: any) => {
         if (!(await settings(tx))?.enabled) return;
         await lockLearner(tx, tx.learner);
@@ -524,16 +472,12 @@ function openResearch(scoutHost?: ResearchScoutHost, understandingTransport?: Un
         await execution.failWork(ref);
         return true;
       }
-      // A paid todo acknowledged before the pause took effect must not bill or send.
       if (await execution.snapshot((tx: any) => held(tx))) {
         await execution.cancelWork(ref);
         return true;
       }
       if (work.deriver === extractorProfile) {
-        const grant = (await execution.readCurrentSettings())?.workerGrant;
-        const run = tariff && grant?.profile === extractorProfile ?
-          execution.openExtraction(undefined, {tariff, grant, signal}) : extract;
-        if (run) await run(ref, todoId, settingsCurrent);
+        if (extract) await extract(ref, todoId, settingsCurrent);
         else await execution.cancelWork(ref);
         return true;
       }
@@ -541,7 +485,8 @@ function openResearch(scoutHost?: ResearchScoutHost, understandingTransport?: Un
         await execution.executeCorrectionRetest(ref, todoId, settingsCurrent, correctionAuthority);
         return true;
       }
-      return execution.executeWorksheet(ref, todoId, settingsId, wake, tariff, signal);
+      return execution.executeWorksheet(ref, todoId, settingsId, wake, signal,
+        async tx => !await held(tx) && !await scanForegroundActive(tx));
     },
   };
 }

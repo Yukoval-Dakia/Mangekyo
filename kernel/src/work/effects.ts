@@ -19,6 +19,7 @@ export type EffectRequest = {
   readonly label: string;
   readonly input: Json;
   readonly payloadWork?: WorkRef;
+  readonly status?: { readonly expiresAtMs: number; readonly data: JsonObject };
 };
 export type EffectResult =
   | { readonly kind: 'done'; readonly result: Json }
@@ -107,6 +108,28 @@ export async function effectBudgetUsage(tx: ReadTransaction) {
       ) charges`, [tx.learner],
   );
   return { settled: BigInt(row!.settled), held: BigInt(row!.held) };
+}
+
+export async function expireResearchAnalysis(tx: DbTransaction, nowMs: number, retentionDays: number) {
+  await lockLearner(tx, tx.learner);
+  await tx.query(`UPDATE effects SET result=CASE
+      WHEN label='knowledge-maintenance-v1' THEN result - 'rationale'
+      ELSE NULL END
+    WHERE learner_id=$1 AND state='done' AND result IS NOT NULL AND (
+      (label='knowledge-maintenance-v1' AND result ? 'rationale') OR
+      (label='knowledge-maintenance-call-v1' AND (
+        result ? 'value' OR result ? 'failure' OR result ? 'refund' OR $2=0::bigint OR
+        COALESCE((result->>'recordedAtMs')::bigint,0) <= $3::bigint-$2*86400000::bigint)))`,
+    [tx.learner, retentionDays, nowMs]);
+  await tx.query(`UPDATE effects SET input=input-'status' WHERE learner_id=$1 AND label='knowledge-maintenance-call-v1'
+    AND (input->'status'->>'expiresAtMs')::bigint<=$2`, [tx.learner, nowMs]);
+}
+
+export async function readActiveEffectStatus(tx: ReadTransaction, label: string, nowMs: number) {
+  const { rows: [row] } = await tx.query<{ data: JsonObject }>(`SELECT input->'status'->'data' AS data FROM effects
+    WHERE learner_id=$1 AND label=$2 AND state='started' AND (input->'status'->>'expiresAtMs')::bigint>$3
+    ORDER BY started_tick DESC LIMIT 1`, [tx.learner, label, nowMs]);
+  return row?.data;
 }
 
 async function requireBudget(tx: ReadTransaction, budget: EffectBudget, calls: number) {
@@ -241,7 +264,7 @@ export async function runEffect(
     else if (budget && stages) await reserveFollowups(tx, identity, work!, budget, stages.followups, true);
     else if (budget) await requireBudget(tx, budget, 1);
     const providerEffectId = newUlid();
-    const inputMetadata = effectInputMetadata(input);
+    const inputMetadata = request.status ? { ...effectInputMetadata(input), status: request.status } : effectInputMetadata(input);
     return tx.withLearnerWrite(async tick => {
       // The unsent hold becomes an immutable dispatch claim without releasing budget.
       if (stages === 'claim') await tx.query(`DELETE FROM effects
@@ -337,7 +360,7 @@ export async function runEffect(
       if (!current.rowCount) return { kind: 'unknown', providerEffectId: reservation.providerEffectId };
     }
     const updated = await tx.query(
-      `UPDATE effects SET state = $6, result = $7, ended_tick = $8
+      `UPDATE effects SET state = $6, result = $7, ended_tick = $8, input = input - 'status'
        WHERE learner_id = $1 AND owner_kind = $2 AND owner_id = $3 AND step_key = $4 AND label = $5
          AND state = 'started' AND started_tick = $9`,
       [...identity, outcome.kind, encoded, tick, reservation.tick],

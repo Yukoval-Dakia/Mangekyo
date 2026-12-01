@@ -18,15 +18,18 @@ import {
 } from '@mangekyo/kernel';
 import {
   buildMaintenanceContext,
+  chooseTextbookMaintenanceTarget,
+  DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS,
+  DEFAULT_MAINTENANCE_MIN_INTERVAL_MS,
   extractMaintenanceInputFromFlow,
   planMaintenanceActions,
   type MaintenanceContext,
   type MaintenanceConceptUse,
-  type MaintenanceProposal,
+  type MaintenanceProposal, type TextbookLearningGoal, type TextbookMaintenanceTarget,
 } from './maintenance-policy.ts';
-import { MAX_MAINTENANCE_BUDGET_RATIO } from './living-mine-radar.ts';
 import { runLivingMineMaintenanceAddons, scanForegroundActive, scanStickyFactIds } from './living-mine-host.ts';
-import { researchPurpose } from './research.ts';
+import { type ResearchPace } from './research.ts';
+import type { FlowGraphSnapshot } from '@mangekyo/module-learner/facts/record-flow';
 
 export const MAINTENANCE_LABEL = 'knowledge-maintenance-v1';
 export const MAINTENANCE_CALL_LABEL = 'knowledge-maintenance-call-v1';
@@ -37,15 +40,16 @@ export const skipMaintenance = (reason: string) => ({
   proposedEdges: 0,
   prepNoteId: null,
   proposedTextbookUpdates: 0,
+  authoredTextbookPages: 0,
   authoredQuestions: 0,
   gardenedQuestionMeta: 0,
   compressedEmergencyCards: 0,
   reinterpretedAttempts: 0,
 });
 
-export type PricedMaintenanceOutcome =
+export type MaintenanceModelOutcome =
   | { outcome: 'ok'; value: Json }
-  | { outcome: 'refunded'; code: string; message: string }
+  | { outcome: 'unavailable'; code: string; message: string }
   | { outcome: 'failed'; code: string; message: string };
 
 export type MaintenanceStudioPorts<Provider, Snap, Candidate, SelectedGap> = {
@@ -55,16 +59,11 @@ export type MaintenanceStudioPorts<Provider, Snap, Candidate, SelectedGap> = {
   readonly makeRunKey: (currentDate: string, nowMs: number) => string;
   readonly makeError: (status: number, message: string, code?: string) => Error;
   readonly resolveProvider: (force: boolean) => Promise<{ provider: Provider; maySend: (fact: FactSnapshot) => boolean } | { skipReason: string }>;
-  readonly isZeroCost: (provider: Provider) => boolean;
-  readonly activeProviderId: (provider: Provider) => string;
   readonly carePaused: (tx: ReadTransaction, nowMs: number) => Promise<boolean>;
-  readonly retentionDays?: number;
-  readonly currentResearchSettings: (tx: ReadTransaction) => Promise<{
-    enabled: boolean;
-    revision: number;
-    scoutBudget?: { route: string; maxPerCallMicros: number; limitMicros: number; maxRetentionDays: number; expiresAtMs: number } | null;
-  } | null>;
-  readonly backgroundGate: (tx: ReadTransaction, fact: FactSnapshot) => Promise<boolean>;
+  readonly currentResearchSettings: (tx: ReadTransaction) => Promise<{ enabled: boolean; revision: number; pace: ResearchPace; retentionDays: number } | null>;
+  readonly shelfEmpty: (tx: ReadTransaction) => Promise<boolean>;
+  readonly currentGoal: (tx: ReadTransaction) => Promise<TextbookLearningGoal | undefined>;
+  readonly backgroundGate: (tx: ReadTransaction, fact: FactSnapshot, maySend: (fact: FactSnapshot) => boolean, force: boolean) => Promise<boolean>;
   readonly loadFlow: (
     tx: ReadTransaction,
     opts: { purpose: string; maySend: (fact: FactSnapshot) => boolean; include?: (tx: ReadTransaction, fact: FactSnapshot) => Promise<boolean> },
@@ -82,34 +81,46 @@ export type MaintenanceStudioPorts<Provider, Snap, Candidate, SelectedGap> = {
     force: boolean,
   ) => Promise<Candidate[]>;
   readonly selectForGardening: (candidates: Candidate[], force: boolean) => readonly SelectedGap[];
-  readonly runPricedEffect: (params: {
+  readonly runModelEffect: (params: {
     runKey: string;
     step: string;
     input: Json;
-    slots: number;
     force: boolean;
+    settingsRevision: number;
     readPurpose: string;
     snapshots: ReadonlyMap<string, FactSnapshot>;
     maySend: (fact: FactSnapshot) => boolean;
-    charge: {
-      route: string;
-      maxPerCallMicros: number;
-      limitMicros: number;
-      maintenanceLimitMicros: number;
-      settingsRevision: number;
-    } | null;
     nowMs: () => number;
     invokeModel: (providerEffectId: string) => Promise<Json>;
-  }) => Promise<PricedMaintenanceOutcome | undefined>;
+  }) => Promise<MaintenanceModelOutcome | undefined>;
   readonly invokeAgent: (context: MaintenanceContext, provider: Provider, effectId: string) => Promise<{
     proposal: MaintenanceProposal;
     usage: { model: string; reportedModel?: string; inputTokens?: number; outputTokens?: number; durationMs: number };
   }>;
   readonly verifyQuestion: (draft: { title: string; prompt: string; answer: string }, provider: Provider, effectId: string) => Promise<{ status: string } & Record<string, unknown>>;
-  readonly buildTextbookRevisionProposal: (
-    snapshots: ReadonlyMap<string, FactSnapshot>,
-    update: ReturnType<typeof planMaintenanceActions>['textbookUpdates'][number],
-  ) => Promise<{ type: string; key: string; input: Json } | undefined>;
+  readonly authorTextbookPage: (
+    creation: ReturnType<typeof planMaintenanceActions>['textbookCreations'][number],
+    provider: Provider,
+    effectId: string,
+    snap: Snap,
+  ) => Promise<{ draft: Json; witnesses: readonly string[] } | undefined>;
+  readonly buildTextbookCreationCommands: (opts: {
+    creation: ReturnType<typeof planMaintenanceActions>['textbookCreations'][number];
+    draft: Json;
+    purpose: 'storage' | 'teaching';
+    witnesses: readonly string[];
+    snapshots: ReadonlyMap<string, FactSnapshot>;
+  }) => Promise<readonly { key: string; type: string; input: Json }[]>;
+  readonly publishTextbookCreation: (
+    target: TextbookMaintenanceTarget, key: string, commands: readonly { key: string; type: string; input: Json }[],
+    snapshots: ReadonlyMap<string, FactSnapshot>, nowMs: number,
+  ) => Promise<boolean>;
+  readonly updateTextbook: (
+    snapshots: ReadonlyMap<string, FactSnapshot>, update: ReturnType<typeof planMaintenanceActions>['textbookUpdates'][number],
+    target?: TextbookMaintenanceTarget,
+  ) => Promise<'done' | 'proposed' | undefined>;
+  readonly onTextbookStart: (target: TextbookMaintenanceTarget) => void;
+  readonly onTextbookEnd: () => void;
   readonly buildAuthoredQuestionCmds: (
     snapshots: ReadonlyMap<string, FactSnapshot>,
     draft: ReturnType<typeof planMaintenanceActions>['questionDrafts'][number],
@@ -120,7 +131,7 @@ export type MaintenanceStudioPorts<Provider, Snap, Candidate, SelectedGap> = {
     selected: SelectedGap,
     snapshots: ReadonlyMap<string, FactSnapshot>,
     provider: Provider,
-    pricedCall: (step: string, input: Json, invoke: (effectId: string) => Promise<Json>, slots?: number) => Promise<PricedMaintenanceOutcome | undefined>,
+    modelCall: (step: string, input: Json, invoke: (effectId: string) => Promise<Json>) => Promise<MaintenanceModelOutcome | undefined>,
     readPurpose: string,
   ) => Promise<{ proposed: boolean; inputTokens: number; outputTokens: number; durationMs: number }>;
   readonly compressCard: Parameters<typeof runLivingMineMaintenanceAddons>[0]['compress'];
@@ -139,13 +150,13 @@ export type MaintenanceStudioPorts<Provider, Snap, Candidate, SelectedGap> = {
   readonly executeHandler?: CommandHandler;
 };
 
-export async function runKnowledgeMaintenanceHost<Provider, Snap, Candidate, SelectedGap>(
+export async function runKnowledgeMaintenanceHost<Provider, Snap extends FlowGraphSnapshot, Candidate, SelectedGap>(
   ports: MaintenanceStudioPorts<Provider, Snap, Candidate, SelectedGap>,
   options: { force?: boolean; now: () => Date },
 ) {
   const force = options.force === true;
   const nowMs = options.now().getTime();
-  const readPurpose = force ? 'teaching' : researchPurpose;
+  const readPurpose = 'teaching';
   const currentDate = new Intl.DateTimeFormat('en-CA', {
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
   }).format(new Date(nowMs));
@@ -158,27 +169,10 @@ export async function runKnowledgeMaintenanceHost<Provider, Snap, Candidate, Sel
     if (await ports.carePaused(tx, nowMs)) return skipMaintenance('care_paused');
     if (!force && await scanForegroundActive(tx)) return skipMaintenance('yielded_to_foreground');
     const settings = force ? null : await ports.currentResearchSettings(tx);
-    if (!force && !settings?.enabled) return skipMaintenance('research_disabled');
-    const budget = settings?.scoutBudget;
-    const zeroCost = ports.isZeroCost(provider);
-    if (!force && !zeroCost && budget && (ports.retentionDays === undefined || ports.retentionDays > budget.maxRetentionDays)) {
-      return skipMaintenance('retention_not_authorized');
-    }
-    const maintenanceLimit = !force && !zeroCost && budget && budget.maxPerCallMicros > 0 && budget.expiresAtMs > nowMs
-      ? BigInt(budget.limitMicros) / BigInt(Math.round(1 / MAX_MAINTENANCE_BUDGET_RATIO))
-      : null;
-    const paidBudget = maintenanceLimit !== null && budget && maintenanceLimit >= BigInt(budget.maxPerCallMicros)
-      ? {
-          route: budget.route,
-          maxPerCallMicros: budget.maxPerCallMicros,
-          limitMicros: budget.limitMicros,
-          maintenanceLimitMicros: Number(maintenanceLimit),
-          settingsRevision: settings!.revision,
-        }
-      : null;
-    const include = force ? undefined : (txInner: ReadTransaction, fact: FactSnapshot) => ports.backgroundGate(txInner, fact);
+    if (settings?.enabled === false) return skipMaintenance('research_disabled');
+    const include = (txInner: ReadTransaction, fact: FactSnapshot) => ports.backgroundGate(txInner, fact, maySend, force);
     const [{ snap, snapshots }, stickyIds] = await Promise.all([
-      ports.loadFlow(tx, { purpose: readPurpose, maySend, ...(include ? { include } : {}) }),
+      ports.loadFlow(tx, { purpose: readPurpose, maySend, include }),
       scanStickyFactIds(tx),
     ]);
     const conceptUses = new Map<string, MaintenanceConceptUse>();
@@ -191,54 +185,55 @@ export async function runKnowledgeMaintenanceHost<Provider, Snap, Candidate, Sel
     }
     const last = await readLatestCompletedEffect(tx, MAINTENANCE_LABEL);
     const lastRes = last?.result as { ranAtMs?: number } | undefined;
-    const context = buildMaintenanceContext(
-      ports.extractFlowInput(snap, {
+    const flow = ports.extractFlowInput(snap, {
         currentDate,
         nowMs,
         lastRunAtMs: lastRes?.ranAtMs ?? null,
-        lastRunTick: last?.endedTick ?? null,
+      lastRunTick: last?.endedTick ?? null,
         accessEpochs,
-      }),
-      force ? { minIntervalMs: 0, idleCooldownMs: 0, force: true } : {},
-    );
+    });
+    const textbookTarget = force ? undefined : chooseTextbookMaintenanceTarget(snap, flow, await ports.shelfEmpty(tx), await ports.currentGoal(tx));
+    const pace = settings?.pace ?? 'standard';
+    const context = buildMaintenanceContext({ ...flow, ...(textbookTarget ? { textbookTarget } : {}) },
+      force ? { minIntervalMs: 0, idleCooldownMs: 0, force: true } : {
+        minIntervalMs: DEFAULT_MAINTENANCE_MIN_INTERVAL_MS * (pace === 'gentle' ? 2 : 1),
+        idleCooldownMs: DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS * (pace === 'gentle' ? 2 : pace === 'active' ? 1 / 2 : 1),
+      });
     if (!context) return skipMaintenance('no_maintenance_needed');
     const teachingRead = createAuthorizedFactReader(tx, readPurpose, maySend);
     const gardenCandidates = await ports.collectGardenCandidates(tx, snapshots, teachingIds, readPurpose, teachingRead, force);
-    return { ran: true as const, context, conceptUses, paidBudget, teachingIds, snapshots, stickyIds, gardenCandidates };
+    return { ran: true as const, context, conceptUses, teachingIds, snapshots, stickyIds, gardenCandidates, snap,
+      settingsRevision: settings?.revision ?? 0 };
   });
 
   if (prepared.ran === false) return prepared;
-  const { context, conceptUses, paidBudget, teachingIds, snapshots, stickyIds, gardenCandidates } = prepared;
-  const charge = !force && !ports.isZeroCost(provider) ? paidBudget : null;
-  if (!force && !ports.isZeroCost(provider) && !charge) return skipMaintenance('paid_budget_required');
-  if (charge && charge.route !== ports.activeProviderId(provider)) return skipMaintenance('budget_route_mismatch');
-
+  const { context, conceptUses, teachingIds, snapshots, stickyIds, gardenCandidates, snap, settingsRevision } = prepared;
   const gardenUsage = { inputTokens: 0, outputTokens: 0, durationMs: 0 };
   const runKey = ports.makeRunKey(currentDate, nowMs);
-  const pricedCall = (step: string, input: Json, invokeModel: (providerEffectId: string) => Promise<Json>, slots = 1) =>
-    ports.runPricedEffect({
+  const modelCall = (step: string, input: Json, invokeModel: (providerEffectId: string) => Promise<Json>) =>
+    ports.runModelEffect({
       runKey,
       step,
       input,
-      slots,
       force,
+      settingsRevision,
       readPurpose,
       snapshots,
       maySend,
-      charge,
       nowMs: () => options.now().getTime(),
       invokeModel,
     });
 
-  const agentEffect = await pricedCall(
+  if (context.textbookTarget) ports.onTextbookStart(context.textbookTarget);
+  const agentEffect = await modelCall(
     'agent',
     { trigger: context.trigger, force, currentDate },
     effectId => ports.invokeAgent(context, provider, effectId) as Promise<Json>,
   );
-  if (!agentEffect) return skipMaintenance(charge ? 'paid_budget_required' : 'effect_outcome_unknown');
+  if (!agentEffect) return skipMaintenance('effect_outcome_unknown');
   if (agentEffect.outcome !== 'ok') {
     if (!force) return skipMaintenance(agentEffect.code);
-    const unavail = agentEffect.outcome === 'refunded';
+    const unavail = agentEffect.outcome === 'unavailable';
     throw ports.makeError(unavail ? 503 : 502, agentEffect.message, unavail ? 'model_unavailable' : agentEffect.code);
   }
 
@@ -252,6 +247,7 @@ export async function runKnowledgeMaintenanceHost<Provider, Snap, Candidate, Sel
   let proposedEdges = 0;
   let prepNoteId: string | null = null;
   let proposedTextbookUpdates = 0;
+  let authoredTextbookPages = 0;
   let authoredQuestions = 0;
   let gardenedQuestionMeta = 0;
 
@@ -298,28 +294,39 @@ export async function runKnowledgeMaintenanceHost<Provider, Snap, Candidate, Sel
   }
 
   for (const update of plan.textbookUpdates) {
-    try {
-      const prop = await ports.buildTextbookRevisionProposal(snapshots, update);
-      if (!prop) continue;
-      const tbRes = await ports.handle({
-        actor: 'companion',
-        purpose: readPurpose,
-        type: prop.type,
-        id: commandId(stableId('knowledge-maintenance-tb', prop.key)),
-        input: prop.input,
-      });
-      if (tbRes.state === 'proposed') proposedTextbookUpdates += 1;
-    } catch { /* ignore textbook conflict */ }
+    if (!force && context.textbookTarget?.pageId !== update.pageId) continue;
+    const state = await ports.updateTextbook(snapshots, update, context.textbookTarget).catch(() => undefined);
+    if (state) proposedTextbookUpdates += 1;
   }
+
+  const creation = plan.textbookCreations[0];
+  if (creation) {
+    const authorEffect = await modelCall(
+      `author-textbook:${creation.dedupKey}`,
+      { creation: creation.dedupKey, title: creation.title, conceptIds: creation.conceptIds, startedAtMs: nowMs },
+      effectId => ports.authorTextbookPage(creation, provider, effectId, snap) as Promise<Json>,
+    );
+    if (authorEffect?.outcome === 'ok') {
+      const authored = authorEffect.value as { draft: Json; witnesses: readonly string[] };
+      const teachingBasis = authored.witnesses.length > 0 && authored.witnesses.every(id => teachingIds.has(id));
+      try {
+        const commands = await ports.buildTextbookCreationCommands({
+          creation, draft: authored.draft, purpose: force || teachingBasis ? 'teaching' : 'storage',
+          witnesses: authored.witnesses, snapshots,
+        });
+        if (await ports.publishTextbookCreation(creation.target, creation.dedupKey, commands, snapshots, options.now().getTime())) authoredTextbookPages += 1;
+      } catch { /* The source or chapter may have changed before publication. */ }
+    }
+  }
+  ports.onTextbookEnd();
 
   for (const draft of plan.questionDrafts) {
     const qPurpose = force ? 'teaching' : readPurpose;
     if (!ports.authoringWitnesses(snapshots, [draft.conceptId]).length) continue;
-    const verificationEffect = await pricedCall(
+    const verificationEffect = await modelCall(
       `verify:${draft.dedupKey}`,
-      { draft: draft.dedupKey, slots: 2 },
+      { draft: draft.dedupKey },
       effectId => ports.verifyQuestion({ title: draft.prompt.slice(0, 80), prompt: draft.prompt, answer: draft.answer }, provider, effectId) as Promise<Json>,
-      2,
     );
     if (verificationEffect?.outcome !== 'ok') continue;
     const verification = verificationEffect.value as { status: string } & Record<string, unknown>;
@@ -339,14 +346,15 @@ export async function runKnowledgeMaintenanceHost<Provider, Snap, Candidate, Sel
     } catch { /* ignore single authored question failure */ }
   }
 
-  const addons = await runLivingMineMaintenanceAddons({
+  const addons = authoredTextbookPages || proposedTextbookUpdates || context.textbookTarget ?
+    { compressedEmergencyCards: 0, reinterpretedAttempts: 0, liveOverlayProposals: 0 } : await runLivingMineMaintenanceAddons({
     snapshots,
     stickyIds,
     purpose: readPurpose,
     teachingIds,
     nowMs,
     witnesses: ids => ports.authoringWitnesses(snapshots, ids),
-    pricedCall: pricedCall as never,
+    modelCall: modelCall as never,
     executeCommand: (key, type, input) => ports.handle({ actor: 'companion', purpose: readPurpose, type, id: commandId(key), input }),
     compress: ports.compressCard,
     compressionPurpose: force ? 'teaching' : 'storage',
@@ -356,7 +364,7 @@ export async function runKnowledgeMaintenanceHost<Provider, Snap, Candidate, Sel
 
   for (const selected of ports.selectForGardening(gardenCandidates, force)) {
     try {
-      const stepOut = await ports.runGardenStep(selected, snapshots, provider, pricedCall, readPurpose);
+      const stepOut = await ports.runGardenStep(selected, snapshots, provider, modelCall, readPurpose);
       gardenUsage.inputTokens += stepOut.inputTokens;
       gardenUsage.outputTokens += stepOut.outputTokens;
       gardenUsage.durationMs += stepOut.durationMs;
@@ -383,12 +391,12 @@ export async function runKnowledgeMaintenanceHost<Provider, Snap, Candidate, Sel
       proposedEdges,
       prepNoteId,
       proposedTextbookUpdates,
+      authoredTextbookPages,
       authoredQuestions,
       gardenedQuestionMeta,
       compressedEmergencyCards: addons.compressedEmergencyCards,
       reinterpretedAttempts: addons.reinterpretedAttempts,
       liveOverlayProposals: addons.liveOverlayProposals,
-      rationale: plan.rationale,
     } as Json,
   });
 
@@ -399,6 +407,7 @@ export async function runKnowledgeMaintenanceHost<Provider, Snap, Candidate, Sel
     proposedEdges,
     prepNoteId,
     proposedTextbookUpdates,
+    authoredTextbookPages,
     authoredQuestions,
     gardenedQuestionMeta,
     compressedEmergencyCards: addons.compressedEmergencyCards,

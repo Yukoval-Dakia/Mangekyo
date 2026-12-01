@@ -1,7 +1,7 @@
 import { stableId } from '@mangekyo/kernel';
 import type { FactId, Json, ReadTransaction, Revision } from '@mangekyo/kernel';
 import {
-  buildLivingMineRadar, selectWarmBackfillBatch, MAX_MAINTENANCE_BUDGET_RATIO,
+  buildLivingMineRadar, selectWarmBackfillBatch, MAINTENANCE_PACE_SHARES,
   type DerivationWatermarkTarget, type LivingMineExamConceptInput, type LivingMineHighConfMissInput,
   type LivingMineRadarInput, type LivingMineStaleItemInput, type LivingMineSupplyConceptInput,
 } from './living-mine-radar.ts';
@@ -290,12 +290,13 @@ export async function scanLivingMineInputs(
 export function buildLivingMineRadarHost(
   input: Omit<LivingMineRadarInput, 'kbEntropyRadar'> & { kbEntropyRadar?: KbEntropyInput },
   foregroundActive: boolean,
+  pace: keyof typeof MAINTENANCE_PACE_SHARES = 'standard',
 ) {
   const radar = buildLivingMineRadar(input);
   const warmBackfillBatch = selectWarmBackfillBatch(radar.metrics.warm_backfill_queue.candidates, {
-    foregroundActive, budgetShare: MAX_MAINTENANCE_BUDGET_RATIO,
+    foregroundActive, budgetShare: MAINTENANCE_PACE_SHARES[pace],
   });
-  return { radar, warmBackfillBatch, foregroundActive, maintenanceBudgetCapRatio: MAX_MAINTENANCE_BUDGET_RATIO };
+  return { radar, warmBackfillBatch, foregroundActive, maintenancePaceShare: MAINTENANCE_PACE_SHARES[pace] };
 }
 
 export function createNotionFlowInclude<Fact>(
@@ -326,6 +327,7 @@ export async function readLivingMineRadarHost(
     readonly carePaused: boolean;
     readonly kbEntropyRadar: KbEntropyInput;
     readonly verifyContent?: VerifySourceUse;
+    readonly pace?: keyof typeof MAINTENANCE_PACE_SHARES;
   },
 ) {
   const [scanned, foregroundActive] = await Promise.all([
@@ -335,7 +337,7 @@ export async function readLivingMineRadarHost(
   return buildLivingMineRadarHost({
     snap: input.snap, generatedAt: new Date().toISOString(), carePaused: input.carePaused,
     ...scanned, kbEntropyRadar: input.kbEntropyRadar,
-  }, foregroundActive);
+  }, foregroundActive, input.pace);
 }
 
 export type MaintenanceCompressionCandidate = {
@@ -464,7 +466,7 @@ export async function runLivingMineMaintenanceAddons(input: {
   readonly teachingIds: ReadonlySet<string>;
   readonly witnesses: (ids: Iterable<string>) => readonly Record<string, unknown>[];
   readonly executeCommand: (key: string, type: string, commandInput: Json) => Promise<{ readonly state: string }>;
-  readonly pricedCall: PricedInvoke;
+  readonly modelCall: PricedInvoke;
   readonly compress?: CompressLike | undefined;
   readonly reinterpret?: ReinterpretLike | undefined;
   readonly nowMs: number;
@@ -482,7 +484,7 @@ export async function runLivingMineMaintenanceAddons(input: {
     for (const candidate of candidates) {
       try {
         const key = stableId('knowledge-maintenance-compress', candidate.candidateKey, String(input.nowMs));
-        const effect = await input.pricedCall(`compress:${key}`, { candidate: candidate.candidateKey },
+        const effect = await input.modelCall(`compress:${key}`, { candidate: candidate.candidateKey },
           providerEffectId => input.compress!(candidate, { requestId: providerEffectId }) as Promise<Json>);
         if (effect?.outcome !== 'ok') continue;
         const card = effect.value as { draft: unknown };
@@ -507,7 +509,7 @@ export async function runLivingMineMaintenanceAddons(input: {
   if (evidence && input.reinterpret) {
     try {
       const key = stableId('knowledge-maintenance-reinterpret', evidence.pattern.id, String(input.nowMs));
-      const effect = await input.pricedCall(`reinterpret:${key}`, { pattern: evidence.pattern.id },
+      const effect = await input.modelCall(`reinterpret:${key}`, { pattern: evidence.pattern.id },
         providerEffectId => input.reinterpret!(evidence, { requestId: providerEffectId }) as Promise<Json>);
       if (effect?.outcome === 'ok') {
         const retro = effect.value as { proposals: readonly Record<string, unknown>[] };

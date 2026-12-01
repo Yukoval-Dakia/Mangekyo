@@ -1,7 +1,8 @@
 import type { Db, ReadTransaction } from '../../kernel/src/host-api.ts';
 import { createCommandHandler, createPropagationHooks, withLearnerLock } from '../../kernel/src/index.ts';
 import { planReview, readEligibleReview, reviewDedupKey } from '../../modules/companion/worksheet-policy.ts';
-import { generateResearchDraft, ResearchDispatchDenied, type WorkerTariff } from '../../executors/teaching/research-worker.ts';
+import { generateResearchDraft } from '../../executors/teaching/research-worker.ts';
+import { invokeBackgroundCompletion } from '../../executors/teaching/background-llm.ts';
 import { learnerId, type FactId } from '../../kernel/src/declarations/ids.ts';
 import type { FactSnapshot } from '../../kernel/src/declarations/types.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
@@ -10,17 +11,15 @@ import {
   completeTodo, enqueueWork, readTodo, readLatestTodoUnavailable, rememberTodoUnavailable, type TodoSpec,
 } from '../../kernel/src/work/todos.ts';
 import type { FactRevisionBasis } from '../../kernel/src/declarations/fact-basis.ts';
-import { researchPurpose, ResearchBasisChanged, publishWorksheet, worksheetDraft } from '../../modules/companion/research.ts';
-import { readWorksheet, reviewAccess, worksheetPublication, whenAvailable } from '../studio/research-sources.ts';
-import { EffectBudgetExceeded } from '../../kernel/src/work/effects.ts';
+import { isWorksheetProfile, researchPurpose, ResearchBasisChanged, publishWorksheet, worksheetDraft } from '../../modules/companion/research.ts';
+import { researchReader, readWorksheet, reviewAccess, worksheetPublication, whenAvailable } from '../studio/research-sources.ts';
+import { runEffect } from '../../kernel/src/work/effects.ts';
 import { bindWorkPayload } from '../../kernel/src/work/payload.ts';
-import { workerCall, workerCap } from './worker-dispatch.ts';
-import { isWorksheetProfile, type WorkerConsent } from '../../modules/companion/worker-consent.ts';
+import { resolveAuthorizedProvider } from '../studio/endpoint-kit.ts';
 
-export const modelReviewSpec = (tx: ReadTransaction, spec: TodoSpec, grant: WorkerConsent | null, tariff?: WorkerTariff) =>
-  planReview(reviewAccess(tx), spec, grant, grant ? workerCap(grant, tariff) : 0);
-export const eligibleBasis = (tx: ReadTransaction, spec: TodoSpec, settingsId: FactId, tariff?: WorkerTariff) =>
-  whenAvailable(() => readEligibleReview(reviewAccess(tx), spec, settingsId, grant => workerCap(grant, tariff)));
+export const modelReviewSpec = (tx: ReadTransaction, spec: TodoSpec) => planReview(reviewAccess(tx), spec);
+export const eligibleBasis = (tx: ReadTransaction, spec: TodoSpec, settingsId: FactId) =>
+  whenAvailable(() => readEligibleReview(reviewAccess(tx), spec, settingsId));
 
 export async function worksheetView(tx: ReadTransaction, source: FactSnapshot | null, settingsRevision?: number) {
   const worksheet = (source && await readWorksheet(tx, source))?.worksheet ?? null;
@@ -33,7 +32,7 @@ const sameAttachmentBasis = (left: readonly FactRevisionBasis[], right: readonly
   && left.every((e, i) => e.id === right[i]?.id && e.rev === right[i]?.rev && e.epoch === right[i]?.epoch);
 
 export async function executeWorksheet(db: Db, companion: LoadedModule, ref: WorkRef, todoId: FactId, settingsId: FactId,
-  wake: WorkRequest, tariff: WorkerTariff | undefined, signal: AbortSignal) {
+  wake: WorkRequest, signal: AbortSignal, foregroundIdle: (tx: ReadTransaction) => Promise<boolean>) {
   const scope = { learner: learnerId(ref.learner) };
   const prepared = await withLearnerLock(db, scope, async tx => {
     if (!(await readReadyWork(tx, ref))) return null;
@@ -46,33 +45,82 @@ export async function executeWorksheet(db: Db, companion: LoadedModule, ref: Wor
     const publication = await worksheetPublication(tx, attemptId, revision, accessEpoch);
     if (!await bindWorkPayload(tx, ref, eligible.sourceIds, publication)) return null;
     return { todo, publication, basis: eligible.basis, evidence: eligible.evidence, retention: eligible.retention,
-      grant: eligible.grant, comparison: eligible.comparison, attachmentBasis: eligible.attachmentBasis } as const;
+      sourceIds: eligible.sourceIds, attachmentBasis: eligible.attachmentBasis } as const;
   });
   if (!prepared) return await cancelWork(db, ref), true;
   const profile = prepared.todo.spec.workerProfile, { factId: id, commandId } = prepared.publication;
   const liveStill = async (tx: ReadTransaction) => {
-    const current = await readTodo(tx, todoId), live = current && await eligibleBasis(tx, current.spec, settingsId, tariff);
+    const current = await readTodo(tx, todoId), live = current && await eligibleBasis(tx, current.spec, settingsId);
     return current && live && current.revision === prepared.todo.revision &&
       sameAttachmentBasis(live.attachmentBasis, prepared.attachmentBasis) ? current : null;
   };
   const check = async (tx: ReadTransaction) => {
-    if (!await liveStill(tx) || !await readReadyWork(tx, ref)) throw new ResearchBasisChanged('教研授权失效。');
+    if (!await foregroundIdle(tx) || !await liveStill(tx) || !await readReadyWork(tx, ref))
+      throw new ResearchBasisChanged('教研授权失效或需要让路。');
   };
-  const { grant, todo, evidence, retention, comparison } = prepared;
+  const { todo, evidence, retention } = prepared;
   const unavailable = async () => (await failWork(db, ref, (tx, tick) => rememberTodoUnavailable(tx, tick, todoId, 'model_unavailable')), true);
-  if ((!evidence && !retention) || !isWorksheetProfile(profile) || (retention && profile !== 'heavy_tutor_prep') || !grant || !tariff ||
-      workerCap(grant, tariff) !== todo.spec.budgetCap) return unavailable();
-  const runner = workerCall(db, todoId, prepared.basis.source.attemptId, grant, tariff, check, signal, ref);
+  const isProfile = isWorksheetProfile(profile) || profile === 'deterministic_compute';
+  if ((!evidence && !retention) || !isProfile || (retention && profile !== 'heavy_tutor_prep' && profile !== 'deterministic_compute')) return unavailable();
+  const effectiveProfile = profile === 'question_author' ? profile : 'heavy_tutor_prep';
+  const resolution = !retention && profile !== 'deterministic_compute'
+    ? await resolveAuthorizedProvider({ background: true, task: 'preparation' }) : undefined;
+  const call = async (stage: string, instructions: string, input: string) => {
+    if (!resolution) throw new ResearchBasisChanged('教研模型不可用。');
+    const authorize = async (tx: ReadTransaction) => {
+      signal.throwIfAborted();
+      await check(tx);
+      const current = await resolveAuthorizedProvider({ background: true, task: 'preparation' });
+      if (!current || current.workspaceRevision !== resolution.workspaceRevision ||
+          current.provider.model !== resolution.provider.model || current.provider.baseUrl !== resolution.provider.baseUrl)
+        throw new ResearchBasisChanged('教研接收方已变更。');
+      for (const sourceId of prepared.sourceIds) {
+        const source = await researchReader(tx).fact(sourceId, { mode: 'following' });
+        if ((!source.purpose.includes('teaching') && !source.purpose.includes('all')) || !resolution.maySend(source))
+          throw new ResearchBasisChanged('教研来源未获教学授权。');
+      }
+    };
+    const effect = await runEffect(db, {
+      learner: scope.learner, ownerKind: 'derivation', ownerId: prepared.basis.source.attemptId,
+      stepKey: todoId + ':' + stage, label: 'research-worker-v1',
+      input: { stage, instructions, input },
+      payloadWork: ref,
+    }, (providerEffectId, checkDispatch) => db.tx(scope, async tx => {
+      await checkDispatch(tx);
+      await authorize(tx);
+      const response = invokeBackgroundCompletion(resolution.provider, [
+        { role: 'system', content: instructions },
+        { role: 'user', content: input },
+      ], {
+        requestId: providerEffectId,
+        requestPrefix: 'research-worksheet',
+        maxTokens: 1600,
+        timeoutMs: 60_000,
+        signal,
+      });
+      void response.catch(() => {});
+      return { response };
+    }).then(async ({ response }) => (await response).content), authorize);
+    if (effect.kind !== 'done' || typeof effect.result !== 'string') {
+      throw new ResearchBasisChanged('教研模型未给出确定回执。');
+    }
+    return effect.result;
+  };
   let draft;
-  try { draft = worksheetDraft(await generateResearchDraft(profile, JSON.stringify({ source: evidence ?? retention, comparison }),
-    runner.call, Boolean(retention))); }
-  catch (error) { if (error instanceof EffectBudgetExceeded || error instanceof ResearchDispatchDenied) return unavailable(); throw error; }
+  try {
+    draft = resolution
+      ? worksheetDraft(await generateResearchDraft(effectiveProfile, JSON.stringify({ source: evidence }), call))
+      : { title: retention ? '独立后测复习单' : `第 ${evidence?.questionNumber ?? 1} 题复习单`,
+          steps: ['遮住参考解答，独立重做一遍。', '对照原作与参考思路，标出最早出现偏差的步骤。', '换一道同类题，再检查这个步骤。'] };
+  }
+  catch (error) { if (error instanceof ResearchBasisChanged) return unavailable(); throw error; }
   const propagation = createPropagationHooks([]), publish = createCommandHandler(db, {
     modules: [companion],
     hooks: { async onFactsChanged(tx, tick, changes) {
       await propagation.onFactsChanged(tx, tick, changes);
       const current = await liveStill(tx);
-      if (!current || !(await readReadyWork(tx, ref)) || !await completeTodo(tx, tick, ref, current, id)) throw new ResearchBasisChanged('工作单已失效。');
+      if (!current || !await foregroundIdle(tx) || !(await readReadyWork(tx, ref)) ||
+          !await completeTodo(tx, tick, ref, current, id)) throw new ResearchBasisChanged('工作单已失效。');
       await enqueueWork(tx, tick, wake);
     } },
   });
@@ -81,8 +129,8 @@ export async function executeWorksheet(db: Db, companion: LoadedModule, ref: Wor
     id: commandId,
     input: { id, todoId, basis: prepared.basis, draft,
       ...(prepared.attachmentBasis.length ? { attachmentBasis: prepared.attachmentBasis } : {}),
-      actualUsdMicros:runner.actualUsdMicros(), references:todo.spec.refs.map(({id, revision, accessEpoch, anchor}) => ({id,revision,accessEpoch,anchor:anchor!})),
-      method:profile, questionNumber:evidence?.questionNumber ?? 1 },
+      references: todo.spec.refs.map(({id, revision, accessEpoch, anchor}) => ({id, revision, accessEpoch, anchor: anchor!})),
+      method: resolution ? 'local-agent' : 'deterministic-v1', questionNumber: evidence?.questionNumber ?? 1 },
   }));
   if (!receipt) await cancelWork(db, ref);
   return true;
