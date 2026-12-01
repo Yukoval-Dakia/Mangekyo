@@ -246,8 +246,8 @@ function magneticCircularMotionEnhancement(objectRef: ConceptVisualObjectRef): C
       { id: 'period', title: '圆周周期', latex: 'T=\\frac{2\\pi m}{|q|B}', condition: '固定比荷与磁场时，周期与速度无关。' },
     ],
     comparison: {
-      wrong: '把安培力 F=BIL 与洛伦兹力 F=qvB 混用，或以为速度越大周期越短。',
-      correct: '安培力是载流导线中大量电荷受力的宏观表现；圆周运动中 v 同时决定 r，代入后 T 与 v 无关。',
+      wrong: '把安培力 $F=BIL$ 与洛伦兹力 $F=qvB$ 混用，或以为速度越大周期越短。',
+      correct: '安培力是载流导线中大量电荷受力的宏观表现；圆周运动中 $v$ 同时决定 $r$，代入后 $T$ 与 $v$ 无关。',
     },
     artifact: magneticCircularMotionArtifact(),
     response: magneticResponse,
@@ -265,8 +265,8 @@ function derivativeMonotonicityEnhancement(objectRef: ConceptVisualObjectRef): C
       { id: 'monotonicity-rule', title: '单调性判据', latex: "f'(x)>0\\Rightarrow f\\nearrow,\\quad f'(x)<0\\Rightarrow f\\searrow", condition: '在区间内逐点成立；单点符号不能判定整个区间。' },
     ],
     comparison: {
-      wrong: '把 f′(x₀)=0 直接当成极值点，或用某一点导数符号替代区间判据。',
-      correct: '先看区间内符号；f′=0 只是候选，还必须检查左右符号是否改变。',
+      wrong: "把 $f'(x_0)=0$ 直接当成极值点，或用某一点导数符号替代区间判据。",
+      correct: "先看区间内符号；$f'(x_0)=0$ 只是候选，还必须检查左右符号是否改变。",
     },
     artifact: derivativeMonotonicityArtifact(),
     response: derivativeResponse,

@@ -144,11 +144,11 @@ function Stage({ data, mountId }: { data: Enhancement; mountId: string }) {
       {data.comparison && <article className="concept-comparison-card" aria-label="易错对比">
         <div>
           <span className="m3e-tonal-chip m3e-tonal-chip--amber">容易混淆</span>
-          <p>{data.comparison.wrong}</p>
+          <div><MathText text={data.comparison.wrong} /></div>
         </div>
         <div>
           <span className="m3e-tonal-chip m3e-tonal-chip--strong">正确判据</span>
-          <p>{data.comparison.correct}</p>
+          <div><MathText text={data.comparison.correct} /></div>
         </div>
       </article>}
 

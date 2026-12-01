@@ -206,10 +206,6 @@ dialog.settings-dialog.settings-dialog--structured[open] {
 .settings-toggle input:checked { background: var(--primary); border-color: var(--primary); }
 .settings-toggle input:checked::before { background: var(--on-primary); transform: translateX(16px); }
 
-.settings-disclosure {
-  border-top: 1px solid var(--line);
-  padding-top: 4px;
-}
 .settings-disclosure summary { padding-block: 10px; cursor: pointer; font-weight: 620; }
 .settings-disclosure .field-help { margin-top: 7px; }
 
@@ -259,20 +255,3 @@ dialog.settings-dialog.settings-dialog--structured[open] {
 @media (prefers-reduced-motion: reduce) {
   .settings-toggle input::before { transition: none; }
 }
-.settings-disclosure-button {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  min-height: 44px;
-  padding: 8px 0;
-  color: var(--ink);
-  background: transparent;
-  border: 0;
-  text-align: start;
-  cursor: pointer;
-}
-
-.settings-disclosure-button small { display: block; color: var(--muted); margin-top: 4px; }
-.settings-disclosure-button[aria-expanded="true"] svg { transform: rotate(90deg); }

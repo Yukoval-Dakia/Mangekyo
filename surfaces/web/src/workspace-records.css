@@ -230,43 +230,6 @@
   text-decoration: underline;
 }
 
-.record-flow .settings-disclosure {
-  min-width: 0;
-  border-top: 1px solid var(--line);
-  padding-top: 2px;
-}
-
-.record-flow .settings-disclosure-button {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  min-height: 44px;
-  padding: 8px 0;
-  color: var(--ink);
-  background: transparent;
-  border: 0;
-  text-align: start;
-  cursor: pointer;
-}
-
-.record-flow .settings-disclosure-button small {
-  display: block;
-  color: var(--muted);
-  margin-top: 3px;
-  font-size: 11.5px;
-}
-
-.record-flow .settings-disclosure-button svg {
-  flex: none;
-  transition: transform var(--duration-short) var(--m3e-spring-effects-fast);
-}
-
-.record-flow .settings-disclosure-button[aria-expanded="true"] svg {
-  transform: rotate(90deg);
-}
-
 .record-flow .settings-disclosure .record-flow-side {
   padding-block: 8px 4px;
 }
