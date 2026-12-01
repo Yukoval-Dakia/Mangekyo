@@ -6,10 +6,11 @@ import { intakeFileLimit, intakeOriginal } from '../../modules/capture/intake-va
 import { studioHost } from './identity.ts';
 import { RequestError } from './sessions.ts';
 export { digest } from '@mangekyo/executor-document-extraction/original';
-export function openIntakeObjects(db: Db) {
+export function openIntakeObjects(db: Db, options?: { maximumPages?: number; decode?: (value: unknown) => { name: string; mediaType: string; size: number; sha256: string } }) {
   const root = resolveIntakeDataDir(), host = studioHost(db);
   return openOwnedOriginalFiles(root, {
-    ephemeral: true, decode: intakeOriginal, maximumSize: intakeFileLimit,
+    ephemeral: true, decode: options?.decode ?? intakeOriginal, maximumSize: intakeFileLimit,
+    ...(options?.maximumPages === undefined ? {} : { maximumPages: options.maximumPages }),
     unavailable: () => new RequestError(404, '原件暂不可读取。'),
     conflict: () => new RequestError(409, '原件的存储归属或内容不匹配。'),
     unavailableOwner: error => error instanceof RequestError,

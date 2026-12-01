@@ -55,7 +55,8 @@
     "./facts/near-miss-pool": "./near-miss-pool.ts",
     "./facts/study-method-template": "./study-method-template.ts",
     "./facts/concept-visual": "./concept-visual.ts",
-    "./facts/code-sandbox-contract": "./code-sandbox-contract.ts"
+    "./facts/code-sandbox-contract": "./code-sandbox-contract.ts",
+    "./facts/vocab-deck": "./vocab-deck.ts"
   },
   "dependencies": {
     "@mangekyo/kernel": "workspace:*"

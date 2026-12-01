@@ -4,7 +4,7 @@ import { commandId, createBusScope, factId, type CommandHooks, type Db, type Fac
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { allAssessments } from '../../modules/activity/learning-attempt-read.ts';
 import { readGoal, readTasks } from '../../modules/activity/learning-overview.ts';
-import { materialType, storagePurpose } from '../../modules/activity/library-values.ts';
+import { materialType, storagePurpose, textMaterial } from '../../modules/activity/library-values.ts';
 import { organizerNoteType, organizerNoteView, prepareOrganizerNote } from '../../modules/activity/organizer-values.ts';
 import { capturedPaperPlanning, collectPendingCorrectionSources, factSubmittedAt, todayCompletion, todayPaper, todaySettings, visibleIntakeRepractice } from '../../modules/activity/today-values.ts';
 import { studyRecordType, studyTurnType, submitOfflinePack } from '../../modules/activity/values.ts';
@@ -17,6 +17,8 @@ import { openOrganizerTargetHost, organizerPlanWrites, runTodayHostGatherAndDeri
 import { planRuleType } from '../../modules/plan/rules.ts';
 import { projectPendingCorrectionCandidates } from '../../modules/plan/today.ts';
 import { projectVocabRehearsal } from '../../modules/plan/vocab-rehearsal.ts';
+import { readVocabPracticeWords } from '../../modules/learner/memorize-read.ts';
+import { projectVocabDeckPractice } from '../../modules/plan/vocab-deck-practice.ts';
 import { collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '../../modules/learner/record-flow.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { conceptVisualEnhancementFor } from '@mangekyo/module-content/facts/concept-visual';
@@ -69,17 +71,34 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
         loadGraphAndFaults: async (inner, goalId, pendingFacts, paused, read, day) => {
           const flowSnap = await loadRecordFlowSnapshot(inner), captures = paused ? undefined : await capturedPaperPlanning(pendingFacts, read);
           const vocab = paused ? undefined : await nextVocabRehearsal(inner, host.read(inner, purpose), day);
+          const graphSources = collectGraphConceptSources(flowSnap, goalId);
+          let deckPractice;
+          if (!paused) {
+            let texts = '', stems = '';
+            for (const fact of pendingFacts) {
+              if (fact.type === materialType && texts.length < 2000) { try { texts += '\n' + textMaterial(fact.value).text.slice(0, 2000); } catch { /* 跳过无法解析的材料 */ } }
+              if (fact.type === workbookPaperType && stems.length < 2000) {
+                for (const q of (fact.value as { questions?: readonly { prompt?: unknown }[] }).questions ?? []) {
+                  if (typeof q.prompt === 'string' && stems.length < 2000) stems += '\n' + q.prompt.slice(0, 400);
+                }
+              }
+            }
+            const concepts = graphSources.map(source => source.title).join('\n').slice(0, 2000);
+            deckPractice = projectVocabDeckPractice({ words: await readVocabPracticeWords(inner, host.read(inner, storagePurpose), day), contextHits: [texts.slice(0, 2000), stems.slice(0, 2000), concepts], day });
+          }
           return {
-            graphSources: collectGraphConceptSources(flowSnap, goalId), vocabRehearsal: vocab && projectVocabRehearsal(vocab),
+            graphSources, vocabRehearsal: deckPractice ?? (vocab && projectVocabRehearsal(vocab)),
             pendingCorrections: paused ? [] : [...projectPendingCorrectionCandidates(await collectPendingCorrectionSources(pendingFacts, await allAssessments(inner), host.read(inner, storagePurpose))), ...captures!.pending],
             freshSources: captures?.freshSources ?? [], visibleIntakePapers: paused ? new Set<string>() : await visibleIntakeRepractice(pendingFacts, read),
             singleConceptFaults: pendingByAttempt => collectSingleConceptFaultWitnesses(flowSnap, pendingByAttempt),
           };
         },
     })),
-    open: (params: URLSearchParams) => params.get('kind') === 'vocab'
-      ? host.snapshot(tx => rehearsal(tx, params.get('id'), Number(params.get('rev')), params), { lockLearner: true })
-      : openOrganizerTargetHost(params, bus, { materialType, workbookPaperType, validate, makeError: requestError }),
+    open: (params: URLSearchParams) => params.get('kind') !== 'vocab'
+      ? openOrganizerTargetHost(params, bus, { materialType, workbookPaperType, validate, makeError: requestError })
+      : params.get('id') === 'session'
+        ? { kind: 'vocab', id: 'session', rev: 1, href: '/memorize/session?plan=today&from=/today' }
+        : host.snapshot(tx => rehearsal(tx, params.get('id'), Number(params.get('rev')), params), { lockLearner: true }),
     ...writes,
     submit: async (input: Record<string, unknown>, deletionWatermark?: string) => {
       if (input.kind !== 'vocab') return writes.submit(input, deletionWatermark);

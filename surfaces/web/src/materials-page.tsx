@@ -1,7 +1,7 @@
 import {Suspense, lazy, useCallback, useEffect, useState} from 'react';
 import type {Settings} from './api';
 import {MaterialsSurface} from './materials-v2/MaterialsSurface';
-import {MemorizePage} from './memorize/MemorizePage';
+import {VocabLibraryPanel} from './materials-v2/VocabLibraryPanel';
 import {VocabCueListHint} from './materials-v2/VocabCuePanel';
 import type {VocabCueReading} from './materials-v2/vocab-cue';
 import {RefreshIcon} from './materials-v2/ProvenanceWidgets';
@@ -198,16 +198,7 @@ export function MaterialsPage({
         <OriginalsOverview materials={materials} onNavigate={onNavigate} vocabCues={vocabCues} />
       )}
       renderMemorize={() => (
-        <div className="mv2-memorize-panel">
-          <div className="mv2-memorize-import">
-            <span className="mv2-muted">可将文本词表先保存为原件。Anki 导入即将开放。</span>
-            <button type="button" className="mv2-btn mv2-btn-tonal mv2-btn-sm" onClick={() => onNavigate('/intake')}>
-              <Icon name="plus" />
-              <span>交入词表材料</span>
-            </button>
-          </div>
-          <MemorizePage session={false} deck={null} onNavigate={onNavigate} />
-        </div>
+        <VocabLibraryPanel onNavigate={onNavigate} />
       )}
     />
   );

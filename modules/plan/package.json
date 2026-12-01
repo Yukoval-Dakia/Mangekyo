@@ -36,7 +36,8 @@
     "./facts/unified-activity": "./unified-activity.ts",
     "./facts/exam-minefield-view": "./exam-minefield-view.ts",
     "./facts/textbook-minefield": "./textbook-minefield.ts",
-    "./micro-drill-host": "./micro-drill-host.ts"
+    "./micro-drill-host": "./micro-drill-host.ts",
+    "./facts/vocab-deck-practice": "./vocab-deck-practice.ts"
   },
   "dependencies": {
     "@mangekyo/kernel": "workspace:*",

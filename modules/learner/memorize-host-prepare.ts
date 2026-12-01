@@ -2,6 +2,7 @@ import { type FactId, type ReadContext, type ReadTransaction } from '@mangekyo/k
 import { catalogRead, prepareMemorizeCompletion, prepareStudyMark, prepareStudyWithdraw, readMemorizeOccurrence } from './memorize-read.ts';
 import type { AnswerReader } from './study-mark-read.ts';
 import { openStudyMarkForWrite, StudyMarkUnavailable, type StudyReaders, type readStudySource } from './study-mark.ts';
+import { recordVocabEncounterCommand, vocabEncounterId, vocabEncounterInput } from './vocab-encounter.ts';
 
 /** 宿主的请求准备、错误/状态码映射与日期计算统一在这里，runtime 只做 HTTP 转发（PRD §5）。 */
 export type MemorizeFail = (status: number, message: string) => Error;
@@ -73,4 +74,15 @@ export function memorizeLimit(value: string | null, fallback: number, fail: Memo
   const limit = Number(value);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw fail(400, '队列数量无效。');
   return limit;
+}
+
+/** 记忆行为上报：同一天同一请求幂等；host 把 requestId 放入 requestKey 作为事实身份种子。 */
+export function prepareVocabEncounterPlan(input: Record<string, unknown>, fail: MemorizeFail) {
+  const requestIdValue = requestId(input.requestId, fail);
+  try {
+    const encounter = vocabEncounterInput({ ...input, requestKey: requestIdValue, createdAt: new Date().toISOString() });
+    return { type: recordVocabEncounterCommand, id: vocabEncounterId(encounter.requestKey), input: encounter, requestId: requestIdValue };
+  } catch (error) {
+    throw fail(400, error instanceof Error ? error.message : '记忆记录无效。');
+  }
 }

@@ -1,6 +1,35 @@
 import { api, submissionId } from '../api';
 import { synchronizeDeletion } from '../deletion-watermark';
 
+export type MemorizeTaskMode = 'recognize' | 'cloze' | 'shadow' | 'transfer';
+export type MemorizeOutcome = 'correct' | 'incorrect' | 'revealed';
+export type MemorizeOrigin = 'personal' | 'imported' | 'catalog';
+export type SessionCard = {
+  readonly key: string; readonly head: string; readonly lang: 'en' | 'zh';
+  readonly gloss: string; readonly phonetic?: string; readonly example?: string;
+  readonly cloze?: { readonly target: string; readonly hint?: string };
+  readonly audioKey?: string; readonly deckId?: string; readonly origin: MemorizeOrigin;
+  readonly mode: MemorizeTaskMode; readonly distractors?: readonly string[];
+  readonly backtrace?: readonly string[];
+};
+export type MemorizeDeckSummary = {
+  readonly id: string; readonly title: string; readonly lang: 'en' | 'zh';
+  readonly entryCount: number; readonly mediaCount: number; readonly enabled: boolean;
+  readonly learned: number; readonly hasAudio: boolean; readonly hasExamples: boolean;
+  readonly rev?: number;
+};
+export type ImportPreview = {
+  readonly previewToken: string; readonly deckName: string; readonly lang: 'en' | 'zh';
+  readonly counts: { readonly total: number; readonly merged: number; readonly skipped: number; readonly kept: number };
+  readonly warnings: readonly string[];
+  readonly sample: readonly { readonly head: string; readonly gloss: string; readonly example?: string; readonly hasAudio: boolean; readonly phonetic?: string }[];
+  readonly mapping?: { readonly head: string; readonly gloss: string; readonly example?: string; readonly phonetic?: string };
+};
+export type ImportCommitResult = {
+  readonly deckId: string; readonly title: string; readonly entryCount: number;
+  readonly mediaCount: number; readonly merged: number; readonly skipped: number;
+};
+
 export type Occurrence = {
   readonly id: string; readonly rev: number;
   readonly sentence: string; readonly wordIndex: number; readonly title: string; readonly text: string;
@@ -15,6 +44,7 @@ export type DeckCard = PersonalCard | CatalogCard;
 export type Overview = {
   readonly day: string; readonly personal: readonly PersonalCard[];
   readonly catalogs: readonly { readonly id: string; readonly title: string; readonly language: 'en' | 'zh'; readonly builtin: true; readonly progress: { readonly todayRead: number; readonly totalRead: number; readonly total: number } }[];
+  readonly decks?: readonly MemorizeDeckSummary[];
 };
 export type Queue = Overview & { readonly deck?: { readonly catalog: { readonly id: string; readonly title: string; readonly language: 'en' | 'zh'; readonly builtin: true }; readonly cards: readonly CatalogCard[] } };
 
@@ -36,6 +66,48 @@ export function withdrawStudyMark(id: string) {
 }
 export function completeMemorize(input: { readonly kind: 'personal' | 'catalog'; readonly id: string; readonly day: string; readonly entryId?: string }) {
   return submitMemorize<{ readonly completed: true }>('/memorize/complete', input);
+}
+
+/* Wave E 词书会话：薄封装，全部复用统一 api()（含水印回执校验）。 */
+export function fetchMemorizeSession(input: { readonly plan?: string; readonly deck?: string; readonly day?: string; readonly size?: number }, signal?: AbortSignal) {
+  const params = new URLSearchParams({ timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+  if (input.plan) params.set('plan', input.plan);
+  if (input.deck) params.set('deck', input.deck);
+  if (input.day) params.set('day', input.day);
+  if (input.size) params.set('size', String(input.size));
+  return api<{ readonly cards: readonly SessionCard[]; readonly day: string; readonly source: { readonly kind: string; readonly label: string } }>(
+    `/memorize/session?${params}`, signal === undefined ? {} : { signal });
+}
+export function postVocabEncounter(input: {
+  readonly key: string; readonly lang: 'en' | 'zh'; readonly deckId?: string; readonly day: string;
+  readonly signal: { readonly outcome: MemorizeOutcome; readonly hintUsed: boolean; readonly latencyMs: number; readonly taskMode: MemorizeTaskMode; readonly sourceOrigin: MemorizeOrigin };
+}) {
+  return submitMemorize<{ readonly key: string; readonly level: number; readonly dueDay: string }>('/memorize/encounter', input);
+}
+export function previewVocabImport(file: File): Promise<ImportPreview> {
+  // multipart 上传不走统一 api() 的 JSON 通道；preview 不写事实、无删除水位绑定。
+  const form = new FormData();
+  form.append('file', file, file.name);
+  return fetch('/api/memorize/import/preview', { method: 'POST', body: form }).then(async response => {
+    if (!response.ok) {
+      const failure = await response.json().catch(() => null);
+      throw new Error(typeof failure?.error === 'string' ? failure.error : '暂时无法识别这个文件。请确认是 .apkg / .tsv / .csv / .txt。');
+    }
+    return response.json() as Promise<ImportPreview>;
+  });
+}
+export function commitVocabImport(input: { readonly previewToken: string; readonly title?: string; readonly enabled: boolean }) {
+  return submitMemorize<ImportCommitResult>('/memorize/import/commit', { previewToken: input.previewToken, ...(input.title ? { title: input.title } : {}), enabled: input.enabled });
+}
+export function patchVocabDeck(id: string, input: { readonly expectedRev: number; readonly enabled?: boolean; readonly title?: string }) {
+  return api<{ readonly id: string; readonly rev: number; readonly enabled: boolean; readonly title: string }>(`/memorize/decks/${encodeURIComponent(id)}`, {
+    method: 'PATCH', body: { requestId: submissionId(), expectedRev: input.expectedRev, ...(input.enabled === undefined ? {} : { enabled: input.enabled }), ...(input.title === undefined ? {} : { title: input.title }) },
+  });
+}
+export function eraseVocabDeck(id: string, input: { readonly expectedRev: number }) {
+  return api<{ readonly erased: true }>(`/memorize/decks/${encodeURIComponent(id)}`, {
+    method: 'DELETE', body: { requestId: submissionId(), expectedRev: input.expectedRev, confirmed: true },
+  });
 }
 
 export type StudyRegion = 'passage' | 'stem' | 'option';

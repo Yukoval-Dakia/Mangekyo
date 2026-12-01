@@ -140,6 +140,10 @@ function App() {
       navigate(`/classroom${query.size ? '?' + query : ''}${location.hash}`, true);
     }
   }, [path, routeState.search, navigate]);
+  useEffect(() => {
+    // Wave E：/memorize 软重定向到材料页「词书与记忆库」分区；/memorize/session 保留专注舞台。
+    if (routeState.pathname === '/memorize') navigate('/materials?tab=memorize', true);
+  }, [routeState.pathname, navigate]);
 
   const printPaperMatch = /^\/papers\/([0-9A-HJKMNP-TV-Z]{26})\/print$/.exec(path);
   const builtinPack = builtinPackFromRoute(path, routeState.search);
@@ -291,8 +295,9 @@ function App() {
   );
   else if (path === '/materials/workspace') content = <WorkspaceLibrary key={routeKey} />;
   else if (path.startsWith('/materials/records/')) content = <WorkspaceRecord id={path.split('/')[3]!} />;
-  else if (path === '/memorize' || path === '/memorize/session') content = (
-    <MemorizePage key={routeKey} session={path === '/memorize/session'} deck={new URLSearchParams(routeState.search).get('deck')} onNavigate={navigate} />
+  else if (path === '/memorize') content = <p role="status">正在打开词书…</p>;
+  else if (path === '/memorize/session') content = (
+    <MemorizePage key={routeKey} search={routeState.search} onNavigate={navigate} />
   );
   else if (path === '/textbooks' || path === '/textbooks/page') content = (
     <Suspense fallback={<p role="status">正在打开教材…</p>}>

@@ -1,0 +1,121 @@
+import { zipSync, strToU8, type Zippable } from 'fflate';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { zstdCompressSync } from 'node:zlib';
+import { expect, it } from 'vitest';
+import { parseVocabImport, VocabImportError, stageVocabStaging, readVocabStaging, sweepVocabStaging } from './anki.ts';
+
+const sep = '\x1f';
+function buildSqlite(setup: (db: DatabaseSync) => void): Buffer {
+  const dir = mkdtempSync(join(tmpdir(), 'anki-fixture-'));
+  const path = join(dir, 'c.sqlite');
+  const db = new DatabaseSync(path);
+  db.exec('CREATE TABLE col (models text, decks text); CREATE TABLE notes (id integer, guid text, mid integer, tags text, flds text); CREATE TABLE cards (nid integer, did integer);');
+  setup(db);
+  db.close();
+  const bytes = readFileSync(path);
+  rmSync(dir, { recursive: true, force: true });
+  return bytes;
+}
+const insertNote = (db: DatabaseSync, id: number, mid: number, tags: string, flds: string) => {
+  db.prepare('INSERT INTO notes VALUES (?,?,?,?,?)').run(id, `g${id}`, mid, tags, flds);
+  db.prepare('INSERT INTO cards VALUES (?,?)').run(id, 1);
+};
+function anki2Db() {
+  return buildSqlite(db => {
+    const models = { '100': { flds: [{ name: 'Word', ord: 0 }, { name: 'Definition', ord: 1 }, { name: 'Example', ord: 2 }, { name: 'Phonetic', ord: 3 }] } };
+    db.prepare('INSERT INTO col VALUES (?,?)').run(JSON.stringify(models), JSON.stringify({ '1': { name: 'Test Deck' } }));
+    insertNote(db, 1, 100, 'fruit food', `apple${sep}a fruit &amp; more[sound:evil.exe][sound:big.mp3]${sep}<div>I ate an {{c1::apple::fruit}} <b>yesterday</b>.[sound:apple.mp3]</div>${sep}[ˈæpəl]`);
+    insertNote(db, 2, 100, '', `Apple${sep}a fruit${sep}${sep}`);
+    insertNote(db, 3, 100, '', `banana${sep}a yellow fruit${sep}She likes bananas very much indeed${sep}`);
+    insertNote(db, 4, 100, '', `${sep}no head at all${sep}${sep}`);
+  });
+}
+const varint = (value: number) => {
+  const out: number[] = [];
+  while (value > 0x7f) { out.push((value & 0x7f) | 0x80); value >>>= 7; }
+  out.push(value);
+  return Buffer.from(out);
+};
+const ld = (field: number, bytes: Buffer) => Buffer.concat([varint(field << 3 | 2), varint(bytes.length), bytes]);
+const sha1Hex = 'ab'.repeat(20);
+const protoMediaIndex = () => ld(1, Buffer.concat([ld(1, Buffer.from('sound.mp3')), ld(3, Buffer.from(sha1Hex, 'hex'))]));
+function anki21bDb() {
+  return buildSqlite(db => {
+    db.exec('CREATE TABLE notetypes (id integer, name text, config text); CREATE TABLE decks (id integer, name text);');
+    db.prepare('INSERT INTO notetypes VALUES (?,?,?)').run(200, 'basic', JSON.stringify({ flds: [{ name: '词头', ord: 0 }, { name: '释义', ord: 1 }] }));
+    db.prepare('INSERT INTO decks VALUES (?,?)').run(1, '中文词书');
+    db.prepare('INSERT INTO col VALUES (?,?)').run('', '');
+    insertNote(db, 9, 200, '', `词汇[sound:sound.mp3]${sep}vocabulary`);
+  });
+}
+const mp3 = Buffer.from('fake-mp3-bytes');
+const apkg = (files: Zippable) => Buffer.from(zipSync(files));
+
+it('parses anki2 collection with media whitelist, cloze, dedup and html cleaning', () => {
+  const mediaIndex = JSON.stringify({ '0': 'apple.mp3', '1': 'evil.exe', '2': 'big.mp3' });
+  const zip = apkg({
+    'collection.anki2': anki2Db(), media: strToU8(mediaIndex),
+    '0': mp3, '1': strToU8('exe'), '2': [new Uint8Array(2 * 1024 * 1024 + 1), { level: 9 }],
+  });
+  const result = parseVocabImport('deck.apkg', zip);
+  expect(result.deckName).toBe('Test Deck');
+  expect(result.stats).toEqual({ total: 4, merged: 1, skipped: 1 });
+  expect(result.entries.length).toBe(2);
+  const apple = result.entries.find(entry => entry.head === 'apple')!;
+  expect(apple.gloss).toContain('a fruit & more');
+  expect(apple.example).toBe('I ate an apple yesterday.');
+  expect(apple.cloze).toEqual({ target: 'apple', hint: 'fruit' });
+  expect(apple.phonetic).toBe('[ˈæpəl]');
+  expect(apple.tags).toEqual(['fruit', 'food']);
+  expect(result.media.map(item => item.key)).toEqual(['apple.mp3']);
+  expect(result.media[0]!.mediaType).toBe('audio/mpeg');
+  expect(result.warnings.join()).toMatch(/超过 2MB/);
+  expect(result.warnings.join()).toMatch(/类型不支持/);
+});
+
+it('parses anki21b zstd collection with notetypes table and protobuf media index', () => {
+  const zip = apkg({ 'collection.anki21b': zstdCompressSync(anki21bDb()), media: protoMediaIndex(), [sha1Hex]: mp3 });
+  const result = parseVocabImport('zh.apkg', zip);
+  expect(result.deckName).toBe('中文词书');
+  expect(result.lang).toBe('zh');
+  expect(result.entries[0]).toMatchObject({ head: '词汇', gloss: 'vocabulary', lang: 'zh' });
+  expect(result.media.map(item => item.key)).toEqual(['sound.mp3']);
+});
+
+it('decodes gb18030 tsv, csv with header and quoted cells, and dash txt', () => {
+  const word = [0xba, 0xba, 0xd3, 0xef];
+  const tsv = Buffer.concat([Buffer.from([...word, 0x09]), Buffer.from('word\n'), Buffer.from([...word, 0x09]), Buffer.from('word dup\n')]);
+  const result = parseVocabImport('v.tsv', tsv);
+  expect(result.entries[0]).toMatchObject({ head: '汉语', gloss: 'word dup', lang: 'zh' });
+  const csv = parseVocabImport('v.csv', Buffer.from('Word,Definition,Example\ncat,a small pet,"The cat sat, quietly."\n'));
+  expect(csv.entries[0]).toMatchObject({ head: 'cat', gloss: 'a small pet', example: 'The cat sat, quietly.' });
+  const txt = parseVocabImport('v.txt', Buffer.from('ephemeral - lasting a short time\n'));
+  expect(txt.entries[0]).toMatchObject({ head: 'ephemeral', gloss: 'lasting a short time' });
+});
+
+it('rejects zip bombs, corrupt archives and unsupported files with status codes', () => {
+  const bomb = apkg({ big: [new Uint8Array(11 * 1024 * 1024), { level: 9 }] });
+  try { parseVocabImport('bomb.apkg', bomb); expect.unreachable(); } catch (error) { expect((error as VocabImportError).status).toBe(422); }
+  try { parseVocabImport('x.apkg', Buffer.from('not a zip')); expect.unreachable(); } catch (error) { expect((error as VocabImportError).status).toBe(400); }
+  try { parseVocabImport('x.bin', Buffer.from('xx')); expect.unreachable(); } catch (error) { expect((error as VocabImportError).status).toBe(422); }
+});
+
+it('stages, reads back and sweeps plaintext vocab staging with owner marker', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'vocabstage-test-'));
+  const owner = `${'A'.repeat(26)}:${'B'.repeat(26)}`;
+  const result = parseVocabImport('v.tsv', Buffer.from('cat\ta small pet\n'));
+  const token = await stageVocabStaging(root, result, owner);
+  const staged = await readVocabStaging(root, token, owner);
+  expect(staged.result.entries[0]).toMatchObject({ head: 'cat' });
+  await expect(readVocabStaging(root, token, `${'C'.repeat(26)}:${'D'.repeat(26)}`)).rejects.toThrow('归属不匹配');
+  const metaPath = join(root, `vocabstage-${token}`, 'meta.json');
+  const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+  meta.expiresAt = Date.now() - 1;
+  writeFileSync(metaPath, JSON.stringify(meta));
+  await sweepVocabStaging(root);
+  await expect(readVocabStaging(root, token, owner)).rejects.toThrow('不存在');
+  rmSync(root, { recursive: true, force: true });
+});

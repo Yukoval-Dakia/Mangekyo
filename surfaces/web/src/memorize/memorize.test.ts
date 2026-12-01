@@ -30,3 +30,30 @@ it('D1/D7/S3: 内置词书与语文包从空历史可读，无释义不伪造，
   expect(answerLabel({ state: 'incorrect', text: 'B' })?.tone).toBe('warn');
   expect(sourceLabel({ id: 'X', rev: 1, sentence: 's', wordIndex: 0, title: '模拟卷二', text: 's', mark: { kind: 'question', language: 'en', key: 'k', head: 'h', region: 'stem', start: 0, end: 1, questionId: 'q24' }, questionTitle: '第 24 题' })).toBe('模拟卷二 · 第 24 题');
 });
+
+it('Wave E: encounter/import-commit 纳入删除水位守卫；会话队列 incorrect 队尾复检一次、零自评', async () => {
+  expect(guardedPath('/memorize/encounter')).toBe(true);
+  expect(guardedPath('/memorize/import/commit')).toBe(true);
+  const { advanceQueue, clozeMatches, effectiveMode, markHint } = await import('./session-model');
+  const card = (key: string, mode: 'recognize' | 'cloze' | 'shadow' | 'transfer' = 'recognize') => ({
+    key, head: key, lang: 'en' as const, gloss: 'g', origin: 'imported' as const, mode,
+    distractors: ['x1', 'x2', 'x3'], example: `We ${key} every day.`, deckId: 'D',
+  });
+  const queue = [card('apple'), card('berry')];
+  const first = advanceQueue(queue, new Map(), 0, 'incorrect');
+  expect(first.cards.map(item => item.key)).toEqual(['berry', 'apple']);
+  expect(first.next).toBe(0);
+  const second = advanceQueue(first.cards, first.progress, 1, 'incorrect');
+  expect(second.cards.map(item => item.key)).toEqual(['berry', 'apple']);
+  expect(second.next).toBe(1);
+  const correct = advanceQueue(queue, new Map(), 0, 'correct');
+  expect(correct.cards).toHaveLength(2);
+  expect(markHint(new Map(), card('apple')).get('apple')?.hintUsed).toBe(true);
+  expect(clozeMatches(card('apple', 'cloze'), ' Apple ')).toBe(true);
+  expect(effectiveMode(card('fig', 'shadow'))).toBe('cloze');
+  expect(effectiveMode({ ...card('fig', 'shadow'), audioKey: 'a.mp3' })).toBe('shadow');
+  expect(effectiveMode(card('fig', 'transfer'))).toBe('cloze');
+  const stage = (await import('./SessionStage.tsx?raw')).default as string;
+  for (const banned of ['Again', 'Hard', 'Good', 'Easy', '认识', '模糊', '不认识']) expect(stage).not.toContain(banned);
+  expect(stage).not.toMatch(/<details|<summary/);
+});

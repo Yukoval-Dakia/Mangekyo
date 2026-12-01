@@ -5,6 +5,7 @@
   "exports": {
     "./local": "./local.ts",
     "./original": "./original.ts",
+    "./anki": "./anki.ts",
     "./mineru": "./mineru.ts",
     "./notion": "./notion.ts",
     "./image": "./image.ts",

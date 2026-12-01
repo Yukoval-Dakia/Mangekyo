@@ -20,10 +20,10 @@ export type MultiPageOriginalEntry = { readonly bytes: Buffer; readonly original
 
 export const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const noEntry = (error: unknown) => (error as NodeJS.ErrnoException)?.code === 'ENOENT';
-const maxStoredPages = 16;
+const defaultMaxStoredPages = 16;
 
-function pageFileNames(page: number): { readonly data: string; readonly meta: string } {
-  if (!Number.isSafeInteger(page) || page < 1 || page > maxStoredPages) {
+function pageFileNames(page: number, maximumPages = defaultMaxStoredPages): { readonly data: string; readonly meta: string } {
+  if (!Number.isSafeInteger(page) || page < 1 || page > maximumPages) {
     throw new Error('原件页码无效。');
   }
   return page === 1
@@ -79,12 +79,12 @@ async function shredDirectory(directory: string) {
 
 /** The directory name is consumed at creation and never reused. Only its owner marker survives shredding. */
 export async function stageEphemeralOriginal<T>(
-  directory: string, entries: readonly MultiPageOriginalEntry[], owner: string, expiresAtMs: number, use: () => Promise<T>,
+  directory: string, entries: readonly MultiPageOriginalEntry[], owner: string, expiresAtMs: number, use: () => Promise<T>, maximumPages = defaultMaxStoredPages,
 ) {
   const now = Date.now();
   if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= now || expiresAtMs - now > maximumEphemeralMs)
     throw new Error('临时原件的留存期限须在 24 小时内。');
-  if (!entries.length || entries.length > maxStoredPages) throw new Error('原件页数无效。');
+  if (!entries.length || entries.length > maximumPages) throw new Error('原件页数无效。');
   await mkdir(dirname(directory), {recursive: true, mode: 0o700});
   await mkdir(directory, {mode: 0o700});
   const envelope = Buffer.alloc(envelopeSize);
@@ -94,7 +94,7 @@ export async function stageEphemeralOriginal<T>(
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     for (const [index, entry] of entries.entries()) {
-      const {data, meta} = pageFileNames(index + 1);
+      const {data, meta} = pageFileNames(index + 1, maximumPages);
       await writeFile(join(directory, data), seal(entry.bytes, key, data), {mode: 0o600});
       await writeFile(join(directory, meta), seal(Buffer.from(JSON.stringify(entry.original)), key, meta), {mode: 0o600});
     }
@@ -117,9 +117,10 @@ type OriginalFileOptions = {
   unavailable: () => Error;
   conflict: () => Error;
   ephemeral?: boolean;
+  maximumPages?: number;
 };
 
-export function openOriginalFiles({decode, maximumSize, unavailable, conflict, ephemeral}: OriginalFileOptions) {
+export function openOriginalFiles({decode, maximumSize, unavailable, conflict, ephemeral, maximumPages = defaultMaxStoredPages}: OriginalFileOptions) {
   async function ownerAt(directory: string) {
     const stat = await lstat(directory).catch(error => { if (!noEntry(error)) throw error; });
     if (!stat) return undefined;
@@ -153,7 +154,7 @@ export function openOriginalFiles({decode, maximumSize, unavailable, conflict, e
   }
 
   async function verifiedPage(directory: string, expected: OriginalWitness, page: number, key?: Buffer) {
-    const names = pageFileNames(page);
+    const names = pageFileNames(page, maximumPages);
     const meta = await readFile(join(directory,names.meta)).catch(error => {
       if (noEntry(error)) throw unavailable();
       throw error;
@@ -214,8 +215,9 @@ export async function stageOriginals<T>(
   entries: readonly MultiPageOriginalEntry[],
   owner: string,
   use: (staged: StagedOriginal) => Promise<T>,
+  maximumPages = defaultMaxStoredPages,
 ) {
-  if (!entries.length || entries.length > maxStoredPages) throw new Error('原件页数无效。');
+  if (!entries.length || entries.length > maximumPages) throw new Error('原件页数无效。');
   await mkdir(root,{recursive:true,mode:0o700});
   const temporary = await mkdtemp(join(root,'.incoming-'));
   const staged = join(temporary,'object');
@@ -225,7 +227,7 @@ export async function stageOriginals<T>(
     const identity = await lstat(staged,{bigint:true});
     for (let index = 0; index < entries.length; index += 1) {
       const entry = entries[index]!;
-      const names = pageFileNames(index + 1);
+      const names = pageFileNames(index + 1, maximumPages);
       const dataPath = join(staged, names.data);
       await writeFile(dataPath, entry.bytes, { mode: 0o600 });
       await writeFile(join(staged, names.meta), JSON.stringify(entry.original), { mode: 0o600 });
@@ -280,6 +282,7 @@ export function openOwnedOriginalFiles(root: string, options: OriginalFileOption
   whenUncommitted(id: string, undo: () => Promise<void>): Promise<void>;
 }) {
   const { unavailable, conflict, locations, unavailableOwner, whenUncommitted } = options;
+  const maximumPages = options.maximumPages ?? defaultMaxStoredPages;
   const { ownerAt, eraseContents, verifiedBytes } = openOriginalFiles({ ...options, ephemeral: false });
   const ephemeralFiles = openOriginalFiles({ ...options, ephemeral: true });
   // Keep temporary keys and ciphertext outside the retained-original backup directory.
@@ -297,7 +300,7 @@ export function openOwnedOriginalFiles(root: string, options: OriginalFileOption
   }
 
   async function readPage(id: string, page: number, expected: OriginalWitness) {
-    if (!Number.isSafeInteger(page) || page < 1 || page > maxStoredPages) throw unavailable();
+    if (!Number.isSafeInteger(page) || page < 1 || page > maximumPages) throw unavailable();
     const {owner,scoped,legacy} = await locations(id);
     const marked = await ownerAt(scoped);
     if (marked === owner) return verifiedBytes(scoped, expected, page);
@@ -364,7 +367,7 @@ export function openOwnedOriginalFiles(root: string, options: OriginalFileOption
         }).catch(() => undefined);
         throw error;
       }
-    });
+    }, maximumPages);
   }
 
   async function withOriginal<T>(id: string, bytes: Buffer, original: OriginalMetadata,
@@ -379,7 +382,7 @@ export function openOwnedOriginalFiles(root: string, options: OriginalFileOption
     save: (stagedPaths: readonly string[], install: () => Promise<void>) => Promise<T>,
     appendOptions?: { readonly whenUncommitted?: (undo: () => Promise<void>) => Promise<void> },
   ) {
-    if (!Number.isSafeInteger(startPage) || startPage < 2 || !entries.length || startPage + entries.length - 1 > maxStoredPages) {
+    if (!Number.isSafeInteger(startPage) || startPage < 2 || !entries.length || startPage + entries.length - 1 > maximumPages) {
       throw conflict();
     }
     const { owner, scoped, legacy } = await locations(id);
@@ -416,7 +419,7 @@ export function openOwnedOriginalFiles(root: string, options: OriginalFileOption
     try {
       for (let index = 0; index < entries.length; index += 1) {
         const page = startPage + index;
-        const names = pageFileNames(page);
+        const names = pageFileNames(page, maximumPages);
         const dataPath = join(temporary, names.data);
         const metaPath = join(temporary, names.meta);
         await writeFile(dataPath, entries[index]!.bytes, { mode: 0o600 });
@@ -436,7 +439,7 @@ export function openOwnedOriginalFiles(root: string, options: OriginalFileOption
         if (marked !== owner) throw conflict();
         try {
           for (const file of stagedFiles) {
-            const names = pageFileNames(file.page);
+            const names = pageFileNames(file.page, maximumPages);
             const dataTarget = join(scoped, names.data);
             const metaTarget = join(scoped, names.meta);
             const existing = await lstat(metaTarget).catch(error => { if (!noEntry(error)) throw error; });
@@ -496,7 +499,7 @@ export function openOwnedOriginalFiles(root: string, options: OriginalFileOption
           signal?.removeEventListener('abort', cancel);
           await cancelled;
         }
-      });
+      }, maximumPages);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw conflict();
       throw error;

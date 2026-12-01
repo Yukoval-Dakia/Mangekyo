@@ -343,7 +343,7 @@ export function describeAuthoringError(error: unknown): AuthoringUiError {
 
 export async function api<T>(
   path: string,
-  options: { method?: "POST" | "PUT"; body?: object; signal?: AbortSignal; cache?: RequestCache } = {},
+  options: { method?: "POST" | "PUT" | "PATCH" | "DELETE"; body?: object; signal?: AbortSignal; cache?: RequestCache } = {},
 ): Promise<T> {
   const body = options.body;
   let watermark:string|undefined;

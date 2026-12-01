@@ -1,6 +1,10 @@
 import { listFactIds, readCurrentFactValues, type FactId, type ReadTransaction } from '@mangekyo/kernel';
 import { frozenBankQuestionBasis } from '@mangekyo/module-content/facts/asset-contract';
+import { eraseVocabDeckCommand, importVocabDeckCommand, updateVocabDeckCommand, vocabDeckChunkCount, vocabDeckChunkId, vocabDeckType } from '@mangekyo/module-content/facts/vocab-deck';
 import { declareVocabCueCommand, vocabCueType } from './vocab-cue.ts';
+import { memorizeCatalogs } from '@mangekyo/module-content/facts/memorize-catalog';
+import { vocabEncounterType } from './vocab-encounter.ts';
+import { vocabScheduleId } from './memorize-schedule.ts';
 import { completeVocabRehearsal, vocabRehearsalType } from './vocab-rehearsal.ts';
 import { markStudyText, studyMarkType, withdrawStudyMark } from './study-mark.ts';
 
@@ -49,4 +53,44 @@ export async function memorizeErasurePlan(tx: ReadTransaction, materialId: strin
   const rehearsals = await byField(tx, [vocabRehearsalType], 'cueId', marks);
   const ids: FactId[] = [...new Set([...direct, ...marks, ...rehearsals])];
   return { ids, commandTypes: [declareVocabCueCommand, completeVocabRehearsal, markStudyText, withdrawStudyMark, 'learner.completeStudyMark'] as const };
+}
+
+/** D06：整包删除一本导入词书。绝不触碰 learner.studyMark / vocabCue / vocabRehearsal——试卷与阅读原件的标词独立存续。 */
+export async function eraseVocabDeckPlan(tx: ReadTransaction, deckId: string) {
+  const keyOf = (lang: 'en' | 'zh', head: string) => (lang === 'en' ? head.toLowerCase() : head).replace(/[\s\p{P}\p{S}]/gu, '');
+  const entriesOf = async (root: string, entryCount: number) => {
+    const chunkIds: FactId[] = [];
+    for (let index = 0; index < vocabDeckChunkCount(entryCount); index += 1) chunkIds.push(vocabDeckChunkId(root, index));
+    const keys: string[] = [];
+    for (const row of await readCurrentFactValues(tx, chunkIds)) {
+      for (const entry of (row.value as { entries?: readonly { head?: string; lang?: 'en' | 'zh' }[] }).entries ?? []) {
+        if (typeof entry.head === 'string' && entry.lang) keys.push(keyOf(entry.lang, entry.head));
+      }
+    }
+    return { chunkIds, keys };
+  };
+  const deckRows = await readCurrentFactValues(tx, [deckId as FactId]);
+  const entryCount = (deckRows[0]?.value as { entryCount?: number } | undefined)?.entryCount ?? 0;
+  const own = await entriesOf(deckId, entryCount);
+  const ids = new Set<FactId>([deckId as FactId, ...own.chunkIds]);
+  for (const id of await listFactIds(tx, { types: [vocabEncounterType], jsonField: ['deckId', deckId], ...every })) ids.add(id);
+  // 只擦除此包词条；仍被未撤回标词、内置词书或其他启用词书引用的 key 的排程保留。
+  const kept = new Set<string>();
+  for (const row of await readCurrentFactValues(tx, await listFactIds(tx, { types: [studyMarkType] }))) {
+    const value = row.value as { key?: string; withdrawn?: boolean };
+    if (typeof value.key === 'string' && value.withdrawn !== true) kept.add(value.key);
+  }
+  for (const catalog of memorizeCatalogs) {
+    for (const entry of catalog.entries) kept.add(entry.language === 'en' ? keyOf('en', entry.word) : entry.id);
+  }
+  for (const row of await readCurrentFactValues(tx, await listFactIds(tx, { types: [vocabDeckType] }))) {
+    const value = row.value as { entryCount?: number; enabled?: boolean };
+    if (String(row.id) === deckId || value.enabled !== true || typeof value.entryCount !== 'number') continue;
+    for (const key of (await entriesOf(String(row.id), value.entryCount)).keys) kept.add(key);
+  }
+  for (const key of own.keys) if (!kept.has(key)) ids.add(vocabScheduleId(key));
+  return {
+    ids: [...ids],
+    commandTypes: [importVocabDeckCommand, updateVocabDeckCommand, eraseVocabDeckCommand, 'learner.recordVocabEncounter'] as const,
+  };
 }

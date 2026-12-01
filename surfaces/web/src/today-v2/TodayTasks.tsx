@@ -1,8 +1,15 @@
 import { AuthoringFeedback } from '../AuthoringFeedback';
 import { builtinPackPath, defaultPracticePack } from '../builtin-packs';
 import { Icon } from '../icons';
-import { openLink, type Duration } from '../today-pack';
+import { openLink, type ActivityRef, type Duration } from '../today-pack';
 import { formatFeedTime, handleSpaNavigation, isTechnicalIdentifier } from './shared';
+
+/* Wave E：词书会话候选（open.kind=vocab 且 id=session）直达专注舞台；其余维持 openLink。 */
+function vocabSessionHref(ref: ActivityRef, mode: string, duration: Duration | undefined): string {
+  if (ref.kind === 'vocab' && ref.id === 'session') return '/memorize/session?plan=today&from=/today';
+  return openLink(ref, mode, duration);
+}
+
 import {
   actionVerb,
   conceptRecordHref,
@@ -67,7 +74,7 @@ export function TodayTaskRow({
 }) {
   const { candidate } = entry;
   const completed = candidate.state === 'completed';
-  const openHref = candidate.open ? openLink(candidate.open, mode, duration) : null;
+  const openHref = candidate.open ? vocabSessionHref(candidate.open, mode, duration) : null;
   const conceptPractice = isConceptCandidate(candidate);
   const conceptIssuable = conceptPractice && (candidate.linkedQuestionCount ?? 0) > 0;
   const conceptHref = conceptPractice ? conceptRecordHref(candidate) : null;

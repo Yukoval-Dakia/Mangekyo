@@ -100,3 +100,100 @@
 @media (max-width: 1023.98px) {
   .recite[data-trace="open"] .recite-main { display: none; }
 }
+
+/* Wave E 会话交互态：零自评，客观作答。 */
+.recite-status { max-width: 680px; margin: 20vh auto; text-align: center; color: var(--muted); }
+.recite-phonetic { font-size: 0.55em; color: var(--muted); font-weight: 400; margin-inline-start: 8px; }
+.recite-task { font-size: 1rem; font-weight: 500; color: var(--muted); margin: 10px 0 4px; }
+.recite-choices { display: grid; gap: 10px; margin: 14px 0; }
+.recite-choice { min-height: 48px; padding: 10px 16px; border-radius: 16px; border: 1px solid var(--outline-variant, var(--line)); background: var(--surface); font-size: 1.02rem; text-align: start; cursor: pointer; overflow-wrap: anywhere; }
+.recite-choice:hover:not(:disabled) { background: var(--surface-container-low); }
+.recite-choice[data-state="correct"] { background: var(--secondary-container); border-color: transparent; color: var(--on-secondary-container); font-weight: 600; }
+.recite-choice[data-state="wrong"] { background: var(--danger-container); border-color: transparent; color: var(--on-danger-container); }
+.recite-choice:disabled { cursor: default; }
+.recite-reveal { margin: 12px 0; padding: 12px 16px; border-radius: 14px; background: var(--surface-container-low); }
+.recite-reveal p { margin: 0 0 8px; }
+.recite-reveal .primary-button { min-height: 44px; padding: 0 20px; border-radius: 999px; }
+.recite-blank { background: var(--m3e-amber-container); color: var(--m3e-on-amber-container); border-radius: 6px; padding: 0 6px; font-weight: 700; }
+.recite-chunks { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0; }
+.recite-chunk { min-height: 48px; min-width: 56px; padding: 8px 18px; border-radius: 14px; border: 1px solid var(--outline-variant, var(--line)); background: var(--surface); font-size: 1.05rem; cursor: pointer; }
+.recite-chunk:hover { background: var(--surface-container-low); }
+.recite-typed { display: flex; gap: 10px; margin: 14px 0; }
+.recite-typed input { flex: 1; min-width: 0; min-height: 48px; padding: 0 14px; border-radius: 14px; border: 1px solid var(--line-strong, var(--line)); font-size: 1.05rem; background: var(--surface); color: var(--ink); }
+.recite-typed .primary-button { min-height: 48px; padding: 0 20px; border-radius: 999px; }
+.recite-shadow { margin: 12px 0; }
+.recite-play { display: inline-flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 20px; border-radius: 999px; border: 0; background: var(--secondary-container); color: var(--on-secondary-container); font-weight: 600; font-size: 1rem; cursor: pointer; }
+.recite-hint { display: block; margin: 10px 0 0; }
+.recite-hint-text { margin: 10px 0; padding: 10px 14px; border-radius: 12px; background: var(--m3e-amber-container); color: var(--m3e-on-amber-container); font-size: 0.95rem; }
+.recite .recite-main { max-width: 680px; margin: 0 auto; width: 100%; }
+
+/* 词书库面板 */
+.vocab-library { display: grid; gap: 4px; }
+.vocab-library-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.vocab-library-head h2 { margin: 0; font-size: 1.15rem; }
+.vocab-library-head .primary-button { min-height: 44px; padding: 0 18px; border-radius: 999px; }
+.vocab-block { margin: 14px 0; }
+.vocab-block h3 { font-size: 1rem; margin: 0 0 4px; }
+.vocab-block h4 { margin: 6px 0 2px; font-size: 1.02rem; }
+.vocab-block-note { margin: 2px 0 8px; color: var(--muted); font-size: 0.88rem; }
+.vocab-start { display: inline-block; min-height: 44px; padding: 10px 18px; margin: 6px 0; border-radius: 999px; text-decoration: none; }
+.vocab-deck-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); }
+.vocab-deck { position: relative; padding: 14px 16px; border-radius: 16px; background: var(--surface); box-shadow: var(--shadow-sm); }
+.vocab-deck[data-paused="true"] { opacity: 0.75; }
+.vocab-deck-head { display: flex; align-items: center; gap: 6px; }
+.vocab-deck-head .vocab-menu-wrap { margin-inline-start: auto; }
+.vocab-deck-meta { margin: 2px 0; color: var(--muted); font-size: 0.85rem; }
+.vocab-progress { height: 8px; border-radius: 999px; background: var(--surface-container); overflow: hidden; margin: 8px 0 4px; }
+.vocab-progress i { display: block; height: 100%; border-radius: 999px; background: var(--primary); transition: width 0.3s ease; }
+.vocab-menu-wrap { position: relative; }
+.vocab-menu-button { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 50%; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
+.vocab-menu-button:hover { background: var(--surface-container-low); }
+.vocab-menu-pop { position: absolute; inset-inline-end: 0; top: 44px; z-index: 5; width: min(280px, calc(100vw - 48px)); padding: 8px; border-radius: 16px; background: var(--surface-container-high); box-shadow: var(--shadow); display: grid; gap: 2px; }
+.vocab-menu-pop button { min-height: 44px; padding: 8px 12px; border: 0; border-radius: 12px; background: transparent; text-align: start; font-size: 0.95rem; cursor: pointer; color: var(--ink); }
+.vocab-menu-pop button:hover { background: var(--surface-container-low); }
+.vocab-menu-pop .vocab-danger { color: var(--danger); font-weight: 600; }
+.vocab-menu-note { margin: 4px 0; padding: 8px 12px; color: var(--muted); font-size: 0.8rem; line-height: 1.5; }
+.vocab-drop { display: grid; place-items: center; gap: 4px; padding: 26px 18px; border: 2px dashed var(--line-strong, var(--line)); border-radius: 20px; background: var(--surface-container-low); text-align: center; cursor: pointer; }
+.vocab-drop[data-dragging="true"] { border-color: var(--primary); background: var(--secondary-container); }
+.vocab-drop strong { font-size: 1rem; }
+.vocab-drop span { color: var(--muted); font-size: 0.9rem; }
+.vocab-drop small { color: var(--muted); font-size: 0.78rem; }
+.vocab-drop--library { margin: 8px 0; }
+.vocab-fineprint { margin: 10px 0 0; color: var(--muted); font-size: 0.8rem; line-height: 1.55; }
+.vocab-stage-line { margin: 10px 0; color: var(--primary); font-size: 0.9rem; }
+
+/* 导入 Dialog：桌面 560px 居中，窄屏 bottom sheet。 */
+.vocab-dialog-scrim { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; padding: 16px; background: var(--scrim); }
+.vocab-dialog { width: 100%; max-width: 560px; max-height: min(86vh, 760px); overflow: auto; padding: 18px 20px 16px; border-radius: 24px; background: var(--surface); box-shadow: var(--shadow); }
+.vocab-dialog-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.vocab-dialog-head h2 { margin: 0; font-size: 1.15rem; }
+.vocab-dialog-foot { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
+.vocab-dialog-foot .primary-button { min-height: 44px; padding: 0 20px; border-radius: 999px; }
+.vocab-dialog-foot--stack { flex-direction: column; align-items: stretch; }
+.vocab-dialog-foot--stack .primary-button, .vocab-dialog-foot--stack .text-button, .vocab-dialog-foot--stack .vocab-danger-link { min-height: 46px; }
+.vocab-danger-link { border: 0; background: transparent; color: var(--danger); font-weight: 600; cursor: pointer; padding: 8px; }
+.vocab-field { display: grid; gap: 4px; margin: 8px 0; }
+.vocab-field span { font-size: 0.85rem; color: var(--muted); }
+.vocab-field input { min-height: 44px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--line-strong, var(--line)); background: var(--surface); color: var(--ink); font-size: 1rem; }
+.vocab-preview-stats { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.vocab-preview-stats span { padding: 2px 10px; border-radius: 999px; background: var(--surface-container); color: var(--muted); font-size: 0.8rem; }
+.vocab-warnings { margin: 6px 0; padding-inline-start: 18px; color: var(--m3e-amber, var(--muted)); font-size: 0.85rem; }
+.vocab-sample { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 8px; }
+.vocab-sample li { display: grid; gap: 2px; padding: 10px 14px; border-radius: 14px; background: var(--surface-container-low); }
+.vocab-sample strong { font-size: 1.02rem; }
+.vocab-sample span { font-size: 0.9rem; }
+.vocab-sample small { color: var(--muted); overflow-wrap: anywhere; }
+.vocab-sample em { font-style: normal; font-size: 0.78rem; color: var(--primary); }
+.vocab-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 0; }
+.vocab-switch-row small { display: block; color: var(--muted); font-size: 0.8rem; margin-top: 2px; }
+.vocab-switch-row input[role="switch"] { flex: none; width: 48px; height: 28px; accent-color: var(--primary); cursor: pointer; }
+.vocab-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.vocab-chip { padding: 4px 12px; border-radius: 999px; background: var(--surface-container); color: var(--muted); font-size: 0.85rem; }
+.vocab-chip[data-tone="ok"] { background: var(--secondary-container); color: var(--on-secondary-container); font-weight: 600; }
+.vocab-chip[data-tone="warn"] { background: var(--m3e-amber-container); color: var(--m3e-on-amber-container); }
+.vocab-snackbar { position: fixed; left: 50%; bottom: 88px; z-index: 40; transform: translateX(-50%); padding: 10px 18px; border-radius: 999px; background: var(--surface-container-high); color: var(--on-surface, var(--ink)); box-shadow: var(--shadow); font-size: 0.9rem; white-space: nowrap; }
+@media (max-width: 640px) {
+  .vocab-dialog-scrim { padding: 0; align-items: end; place-items: end stretch; }
+  .vocab-dialog { max-width: none; max-height: 88vh; border-radius: 24px 24px 0 0; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+}
+@media (min-width: 761px) { .vocab-snackbar { bottom: 24px; } }
