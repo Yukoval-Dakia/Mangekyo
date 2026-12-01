@@ -1,33 +1,23 @@
-import { createServer } from 'node:net';
 import { expect, it } from 'vitest';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
-import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
-import { commandId, factId } from '../../../kernel/src/declarations/ids.ts';
-import type { Json } from '../../../kernel/src/declarations/types.ts';
+import { factId } from '../../../kernel/src/declarations/ids.ts';
 import { AuthoringError } from '../../../executors/teaching/background-llm.ts';
 import { TeachingError } from '../../../executors/teaching/provider.ts';
 import type { ProviderSettings } from '../../../executors/teaching/provider-settings.ts';
 import { questionMetaDraftId, questionStateId } from '../../../modules/content/question-state.ts';
 import { stableId, studioLearner } from '../identity.ts';
-import { serve } from '../http.ts';
 import { openTransparency } from '../transparency.ts';
 import { openKnowledgeMaintenance } from '../research-maintenance.ts';
 import { openCarePause } from '../care-pause.ts';
-import { loadStudioTestModule } from './modules.ts';
-
-const port = () => new Promise<number>((resolve, reject) => {
-  const probe = createServer();
-  probe.once('error', reject).listen(0, '127.0.0.1', () => { const a = probe.address(); probe.close(() => resolve(typeof a === 'object' && a ? a.port : 0)); });
-});
+import { loadStudioTestModule, studioTestCommands } from './modules.ts';
+import { jsonBody, startStudioHttp } from './fixtures/studio-http.ts';
 const provider: ProviderSettings = { baseUrl: 'http://127.0.0.1:3425/v1', model: 'mock-model', protocol: 'openai',
   reasoningEffort: 'low', apiKey: '', activeProviderId: 'mock', providers: [], mcpServers: [], exaApiKey: '', allowSearch: false };
 
 it.skipIf(!testDatabaseUrl)('runs knowledge maintenance host end-to-end on PostgreSQL', () =>
   withLearnerDatabase(studioLearner, async db => {
     const [activity, capture, companion, content, plan] = await Promise.all(['activity', 'capture', 'companion', 'content', 'plan'].map(loadStudioTestModule));
-    const handle = createCommandHandler(db, { modules: [activity!, capture!, companion!, content!, plan!], hooks: { async onFactsChanged() {} } });
-    const send = (type: string, key: string, input: Json, actor: 'learner' | 'companion' = 'learner', purpose = 'teaching') =>
-      handle({ learner: studioLearner, actor, purpose, id: commandId(stableId('mt', key)), type, input });
+    const { sendAs: send } = studioTestCommands(db, [activity!, capture!, companion!, content!, plan!], 'mt', 'teaching');
     const carePause = openCarePause(db, companion!);
     let agentCalls = 0, gardenAttempts = 0, activeProvider = provider, nextAgentErr: Error | null = null, nextGardenErr: Error | null = null, lastFrom = '';
     let edgeSpec: { kind: 'related_to' | 'prereq_of'; swap?: boolean } = { kind: 'related_to' };
@@ -62,11 +52,9 @@ it.skipIf(!testDatabaseUrl)('runs knowledge maintenance host end-to-end on Postg
               summary: '复习单' + agentCalls, actionSteps: ['打开概念', '练一道题'] } } : {}), ...extra },
           usage: { model: 'mock-model', reportedModel: 'served-model', inputTokens: 200, outputTokens: 80, durationMs: 42 } };
       }, now: () => new Date('2026-11-24T08:00:00+08:00') });
-    const transparency = openTransparency(db), free = await port();
-    const server = serve(db, {} as never, {} as never, {} as never, { transparency, maintenance, carePause } as never, free);
-    await new Promise<void>(resolve => server.listen(free, '127.0.0.1', resolve));
+    const { origin, close } = await startStudioHttp(db, { transparency: openTransparency(db), maintenance, carePause });
     const call = async (method: string, path: string, body?: unknown) => {
-      const res = await fetch(`http://127.0.0.1:${free}${path}`, body === undefined ? { method } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const res = await fetch(origin + path, body === undefined ? { method } : { method, ...jsonBody(body) });
       return { status: res.status, body: await res.json() as Record<string, any> };
     };
     try {
@@ -215,5 +203,7 @@ it.skipIf(!testDatabaseUrl)('runs knowledge maintenance host end-to-end on Postg
       }));
       await maintenance.run({ force: true });
       expect(gqGardened()).toBe(gardened);
-    } finally { server.close(); }
+    } finally {
+      await close();
+    }
   }));

@@ -1,4 +1,3 @@
-import { createServer } from 'node:http';
 import { aroundAll, describe, expect, it } from 'vitest';
 import { createPropagationHooks } from '../../../kernel/src/derivations/propagation.ts';
 import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
@@ -10,14 +9,14 @@ import { intakeQuestionId } from '../../../modules/content/intake-question-bank.
 import { verificationSteps } from '../../../modules/content/question-effects.ts';
 import { evaluateQuestionVerification, questionVerificationKey, questionVerificationMethodVersion, questionVerificationType } from '../../../modules/content/question-state.ts';
 import { localVerificationExecution, numericQuestion } from '../../../modules/content/samples/fixtures/question.ts';
-import { handleIntakeRequest, intakeWriteTargets, openIntake, type IntakeMetadata } from '../intake.ts';
+import { intakeWriteTargets, openIntake, type IntakeMetadata } from '../intake.ts';
 import { intakeIdFor } from '../intake-lifecycle.ts';
 import { openOrganizer } from '../organizer.ts';
-import { serve } from '../http.ts';
 import { openTransparency } from '../transparency.ts';
 import { openWorkbook } from '../workbook.ts';
 import { stableId, studioLearner } from '../identity.ts';
 import { loadStudioTestModule } from './modules.ts';
+import { closeServer, listenLoopback, testIntakeServer } from './fixtures/studio-http.ts';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC', 'base64');
 const ocr = (wrong: boolean): StructuredPaperOcr => ({
@@ -35,10 +34,11 @@ describe.skipIf(!testDatabaseUrl)('intake question cards in PostgreSQL', () => {
     workbook = openWorkbook(db, activity, { capture });
     intake = openIntake(db, capture, content, hooks);
     organizer = openOrganizer(db, activity, plan, hooks);
-    const server = createServer((request, response) => void handleIntakeRequest(intake, request, response, new URL(request.url!, 'http://127.0.0.1').pathname, request.method, undefined, workbook));
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    origin = `http://127.0.0.1:${(server.address() as {port: number}).port}`;
-    try { await run(); } finally { await new Promise(resolve => server.close(resolve)); }
+    const server = testIntakeServer(() => intake, workbook);
+    origin = `http://127.0.0.1:${await listenLoopback(server)}`;
+    try { await run(); } finally {
+      await closeServer(server);
+    }
   }));
   async function finish(key: string, extraction: IntakeExtraction) {
     const form = new FormData();

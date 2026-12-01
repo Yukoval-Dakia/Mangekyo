@@ -152,7 +152,13 @@ async function openWeb() {
     research, recall, retention, retentionComparison,
     iqdb: openIqdb(db, Boolean(iqdbHost), workbook.issueBank, content, activityHooks, activity, capture, { savePaper: workbook.save, pythonHost }),
     transparency: openTransparency(db, pulseHost), carePause, declarationSurface,
-    routePacks: [w3RoutePack(db, workbook.issueBank), w4RoutePack(db, { carePause, content, learner }), w5RoutePack(db, { pythonHost, retentionComparison, assessmentSlotType: workbookAssessmentSlot, activity, hooks: activityHooks }), shadowLoop.routes, openMemorize(db, activityHooks).routes],
+    routePacks: [
+      w3RoutePack(db, workbook.issueBank),
+      w4RoutePack(db, { carePause, content, learner }),
+      w5RoutePack(db, { pythonHost, hooks: activityHooks }),
+      shadowLoop.routes,
+      openMemorize(db, activityHooks).routes,
+    ],
     onboarding: openOnboarding(db, { plan, content, companion }, { hooks: activityHooks }), maintenance, pythonHost,
   };
   return serve(db, studio, openLibrary(db, capture, content, plan, learner), openPractice(db, activity), student, port).listen(port, listenHost, () => console.log('Mangekyō http://' + listenHost + ':' + port));

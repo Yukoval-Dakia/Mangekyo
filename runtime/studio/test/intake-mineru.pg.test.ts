@@ -4,7 +4,6 @@ import { derivationId, factId } from '../../../kernel/src/declarations/ids.ts';
 import type { ManifestInput } from '../../../kernel/src/derivations/manifest.ts';
 import { intakeIdFor } from '../intake-lifecycle.ts';
 import { mkdtemp, readFile, readdir, rename, rm } from 'node:fs/promises';
-import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { aroundAll, describe, expect, it, vi } from 'vitest';
@@ -12,9 +11,10 @@ import { acknowledgeStartedWork, relayPending, runEffect, type WorkRef } from '.
 import { slotType, stableId, studioLearner } from '../identity.ts';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
 import { cloudIntakeRoute, openCloudIntakeWork, type MineruClient } from '../intake-cloud.ts';
-import { handleIntakeRequest, openIntake, type IntakeMetadata } from '../intake.ts';
+import { openIntake, type IntakeMetadata } from '../intake.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { loadStudioTestModule } from './modules.ts';
+import { closeServer, listenLoopback, testIntakeServer } from './fixtures/studio-http.ts';
 
 describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
   let db: Parameters<typeof openIntake>[0];
@@ -25,9 +25,7 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
   const pdf = Buffer.from('%PDF-1.7\n% synthetic upload');
   aroundAll(run => withLearnerDatabase(studioLearner, async database => {
     db = database;
-    const server = createServer((req, res) => {
-      void handleIntakeRequest(intake, req, res, new URL(req.url!, 'http://127.0.0.1').pathname, req.method);
-    });
+    const server = testIntakeServer(() => intake);
     try {
       directory = await mkdtemp(join(tmpdir(), 'mangekyo-intake-'));
       vi.stubEnv('MANGEKYO_INTAKE_DATA_DIR', directory);
@@ -37,13 +35,10 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
       intake = openIntake(db, capture, content, {
         async onFactsChanged() {
           if (failCapture) throw new Error('simulated save failure');},});
-      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-      const address = server.address();
-      if (!address || typeof address === 'string') throw new Error('Missing test port');
-      origin = 'http://127.0.0.1:' + address.port;
+      origin = `http://127.0.0.1:${await listenLoopback(server)}`;
       await run();
     } finally {
-      if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
+      if (server.listening) await closeServer(server);
       if (directory) await rm(directory, { recursive: true, force: true });
       vi.unstubAllEnvs();}}));
 

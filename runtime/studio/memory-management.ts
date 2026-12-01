@@ -9,17 +9,17 @@ import { listManagedMemory } from '../../modules/companion/memory-overview.ts';
 import { buildManageExtractedInput, isUndoToken, parseRevokeSourceInput } from '../../modules/companion/memory-slice.ts';
 import { hypothesisIsHead, openObjectiveCitations } from './belief-evidence.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
+import { openStudioEndpointHost } from './endpoint-kit.ts';
 import { openHypothesisObject } from './hypothesis-object.ts';
-import { purpose, stableId, studioHost, studioLearner, ulidExact } from './identity.ts';
+import { purpose, stableId, studioLearner, ulidExact } from './identity.ts';
 import { areMemoryClaimsCurrent, claimUndoToken, managedClaimEvidence, openClaimFact } from './memory-claims.ts';
-import { notionReadScope } from './notion.ts';
 import { openUnderstandingCitations } from './research-understanding.ts';
 import { clientRequest, readOwnStudyTurn, RequestError } from './sessions.ts';
 import { completeTurnStream } from './stream.ts';
 import { isMemoryConflict, memoryWriteReceipt } from './turn-memory.ts';
 
 export function openMemoryManagement(db: Db, activity: LoadedModule, companion: LoadedModule) {
-  const host = studioHost(db);
+  const host = openStudioEndpointHost(db);
   const manageAssertion = host.boundHandler([companion], createStudioCommandHooks({ async afterFactsChanged(tx, _tick, changes) {
     for (const { ref, factType } of changes) if (factType === memoryAssertionType && !await hypothesisIsHead(tx, ref.id)) throw new ClaimInputError('已有后续核验。');
   } }));
@@ -39,7 +39,7 @@ export function openMemoryManagement(db: Db, activity: LoadedModule, companion: 
   return {
     async list(before: string | null) {
       if (before !== null) { try { claimId(before); } catch { throw new RequestError(400, '记忆分页位置无效。'); } }
-      return notionReadScope(db, studioLearner, { readOnly: true }).read((tx, check) => listManagedMemory(tx, before, {
+      return host.readNotion((tx, check) => listManagedMemory(tx, before, {
         openClaim: id => openClaimFact(tx, id, 'storage'), evidenceState: claim => managedClaimEvidence(tx, claim),
         openHypothesisObject: data => openHypothesisObject(tx, data, () => true, check),
         openObjectiveCitations: refs => openObjectiveCitations(tx, refs, purpose, () => true),

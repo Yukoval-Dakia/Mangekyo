@@ -11,8 +11,8 @@ import { readRecordedCommand } from '../../kernel/src/commands/handle.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { fenceTeachingCutoverHost, readSubmittedTurnReplay } from '../../kernel/src/studio-session-host.ts';
 import { requestWork } from '../../kernel/src/work/index.ts';
-import { commandId, parseManifest, type Db, type ReadTransaction } from '../../kernel/src/host-api.ts';
-import { first45Histories, introductoryStudyCases as cases } from '../../executors/teaching/examples.ts';
+import { parseManifest, type Db, type ReadTransaction } from '../../kernel/src/host-api.ts';
+import { introductoryStudyCases as cases } from '../../executors/teaching/examples.ts';
 export { introductoryStudyCases as cases } from '../../executors/teaching/examples.ts';
 import type { WorkspaceWitness } from './workspace-agent.ts';
 import { turnTask } from '../../executors/teaching/model-routes.ts';
@@ -38,7 +38,7 @@ import { currentObjectAlias, readCurrentLearningObject } from './current-learnin
 import { studioJitCounter, type StudioJitCounter } from './first-turn-jit.ts';
 import {
   confirmedTeachingMethod, firstTurn, learningToolsMethod, methodName, modelRecipientId,
-  nextTurn, purpose, requestCommand, slotType, sourceId, stableId, studioHost, studioLearner, studioModule, textbookUndoId, ulidExact,
+  nextTurn, purpose, requestCommand, slotType, studioHost, studioLearner, studioModule, textbookUndoId, ulidExact,
 } from './identity.ts';
 import { mountPermissionFields, turnArtifacts } from './presentation-store.ts';
 import { RequestError } from '../../modules/capture/request.ts';
@@ -137,12 +137,6 @@ export async function openStudio(db: Db, activity: LoadedModule, { projectRecall
   const handle = host.boundHandler([activity, ...sources], hooks, undefined, { crossModuleWrites: { 'activity.submitTurn': { set_purpose: [materialType, intakeFactType] } } });
   await db.query('INSERT INTO learners(id) VALUES($1) ON CONFLICT DO NOTHING', [studioLearner]);
   await fenceTeachingCutoverHost(host.lockedTx, slotType, confirmAccount().message);
-  for (const studyCase of cases) {
-    for (const evidence of first45Histories[studyCase.id]) {
-      const id = sourceId(studyCase.id, evidence.id);
-      await handle({ purpose, type: 'activity.recordEvidence', id: commandId(stableId('seed-record', id)), input: { id, data: { title: evidence.title, text: evidence.body } } });
-    }
-  }
   const submissionEngine = createTurnSubmissionEngine<CaseId, Awaited<ReturnType<typeof getSession>>, Awaited<ReturnType<typeof loadSettings>>>({
     readSubmittedTurn: id => readSubmittedTurnReplay(db, studioLearner, id), purpose, ulidExact, enableJit,
     makeError: (s, m, c) => new RequestError(s, m, c), confirmAccount, parseCaseId: caseId,

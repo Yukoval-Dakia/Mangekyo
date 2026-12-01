@@ -1,12 +1,9 @@
-import { createHash } from 'node:crypto';
 import { readFactCollection } from '../../kernel/src/commands/fact-collection.ts';
 import {
-  isFactNotFound, isFactReadDenied, isFactUnavailable, readable, type Db, type FactId, type Json,
+  isFactNotFound, isFactReadDenied, isFactUnavailable, readable, readEffectReceipt, type Db, type Json,
 } from '../../kernel/src/host-api.ts';
-import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
-import { assertDeletionWatermark } from '../../kernel/src/lifecycle.ts';
 import { recordCompletedEffect } from '../../kernel/src/work/effects.ts';
-import { generateMasteryBridgeAnalogy, generateSpotTheFlawActivity, type MasteryBridgeResult, type SpotTheFlawResult } from '../../executors/teaching/adversarial-activity.ts';
+import { generateMasteryBridgeAnalogy, generateSpotTheFlawActivity } from '../../executors/teaching/adversarial-activity.ts';
 import type { BackgroundLlmTransport } from '../../executors/teaching/background-llm.ts';
 import type { ProviderSettings } from '../../executors/teaching/provider-settings.ts';
 import { parseAdversarialInput, prepareAdversarialInput } from '../../modules/activity/adversarial-inputs.ts';
@@ -17,15 +14,14 @@ import {
 import { projectBacktraceFaultDrips } from '../../modules/plan/backtrace-drip-host.ts';
 import { planRule, planRuleType, revokedDripIdsFromRules, type PlanRule } from '../../modules/plan/rules.ts';
 import {
-  confirmedEndpointCall, endpointEffectIdentity, finishEndpointResult, preConfirmNotionDispatch,
-  readJsonBody, resolveAuthorizedProvider, rethrowEndpointError, runEndpointEffect, type EndpointFailure, type RoutePack,
+  endpointDigest, endpointFactId, endpointRequestId, openStudioEndpointHost,
+  readJsonBody, requestError, resolveAuthorizedProvider, runConfirmedEndpointEffect, type RoutePack,
 } from './endpoint-kit.ts';
-import { purpose, stableId, storageRead, studioHost, studioLearner, ulidExact } from './identity.ts';
+import { purpose, stableId, storageRead } from './identity.ts';
 import { inspectQuestion, loadExposedQuestionIds, type IssueBank } from './iqdb.ts';
-import { createNotionReader, notionReadScope, notionSendBasis, verifyNotionFact } from './notion.ts';
+import { createNotionReader, verifyNotionFact } from './notion.ts';
 import { loadAuthorizedRecordFlowSnapshot } from './record-flow.ts';
 import { isPracticeWorkbook } from './sealed-practice.ts';
-import { clientRequest, RequestError } from './sessions.ts';
 
 type W3Deps = {
   readonly loadProvider?: () => Promise<ProviderSettings | null>;
@@ -34,16 +30,14 @@ type W3Deps = {
 
 /** W3 thin host routes: workbook dual backtrace, adversarial activities and 0-LLM near-miss verification. */
 export function w3RoutePack(db: Db, issueBank: IssueBank, deps: W3Deps = {}): RoutePack {
-  const host = studioHost(db), nearMissOwner = stableId('studio-near-miss-verify');
-  const ulid = (value: string, label: string) =>
-    ulidExact.test(value) ? value as FactId : (() => { throw new RequestError(400, `${label}无效。`); })();
+  const host = openStudioEndpointHost(db), nearMissOwner = stableId('studio-near-miss-verify');
   const unavailable = (error: unknown) => isFactNotFound(error) || isFactReadDenied(error) || isFactUnavailable(error);
   const readChecks = { isReadDenied: isFactReadDenied, isNotFound: isFactNotFound, isUnavailable: unavailable };
 
   return kit => {
     kit.get('/api/papers/:ulid/items/:item/backtrace', async ([rawPaper, rawItem], url) =>
-      notionReadScope(db, studioLearner, { readOnly: true }).read(async (tx, check) => {
-        const paperId = ulid(rawPaper!, '试卷标识'), excludeAttemptId = excludeAttemptIdOf(url.searchParams.get('attemptId'));
+      host.readNotion(async (tx, check) => {
+        const paperId = endpointFactId(rawPaper!, '试卷标识'), excludeAttemptId = excludeAttemptIdOf(url.searchParams.get('attemptId'));
         const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, {
           purpose: 'storage',
           include: async (_, fact) => Boolean(await readable(() => verifyNotionFact(tx, fact, 'storage', check, true))),
@@ -61,55 +55,38 @@ export function w3RoutePack(db: Db, issueBank: IssueBank, deps: W3Deps = {}): Ro
       }));
 
     kit.raw('POST', '/api/activities/adversarial', async (req, res) => {
-      const raw = await readJsonBody(req), requestId = clientRequest(raw.requestId), request = parseAdversarialInput(raw);
+      const raw = await readJsonBody(req), requestId = endpointRequestId(raw), request = parseAdversarialInput(raw);
       await kit.runAbortable(res, async signal => {
         const resolution = (await resolveAuthorizedProvider({ loadProvider: deps.loadProvider }))!;
         const prepared = await host.snapshot(async tx => {
           const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose, maySend: resolution.maySend });
           return { preparedInput: prepareAdversarialInput(snap, request), snapshots };
         });
-        const notionWitnesses = await preConfirmNotionDispatch(db, prepared.snapshots.values(), resolution.maySend, purpose)
-          .catch(rethrowEndpointError);
         const preparedInput = prepared.preparedInput;
-        const effectInput = { ...request, provider: resolution.provider.model };
-        const result = await runEndpointEffect(db, endpointEffectIdentity('adversarial', requestId, effectInput as Json),
-          async (providerEffectId, checkDispatch) => {
-            const failure: { current?: EndpointFailure } = {};
-            const generated = await confirmedEndpointCall(db, checkDispatch, prepared.snapshots.values(), resolution.maySend,
-              (): Promise<SpotTheFlawResult | MasteryBridgeResult> => {
-                const options = {
-                  provider: resolution.provider, requestId: providerEffectId,
-                  ...(deps.transport ? { transport: deps.transport } : {}), signal,
-                };
-                return preparedInput.kind === 'spot_the_flaw'
-                  ? generateSpotTheFlawActivity(preparedInput.input, options)
-                  : generateMasteryBridgeAnalogy(preparedInput.input, options);
-              }, failure, undefined, purpose, undefined, signal);
-            if (!generated) {
-              if (failure.current) return { failed: failure.current } as unknown as Json;
-              throw new RequestError(502, '模型未返回有效活动内容。');
-            }
-            return generated as unknown as Json;
-          }, { ...(notionWitnesses.length ? { authorize: async tx => { await notionSendBasis(tx, notionWitnesses, resolution.maySend, undefined, purpose); } } : {}),
-            signal });
-        return finishEndpointResult(result);
+        return runConfirmedEndpointEffect(db, {
+          scope: 'adversarial', requestId, input: { ...request, provider: resolution.provider.model } as Json,
+          facts: prepared.snapshots, maySend: resolution.maySend, purpose, signal,
+          missing: () => requestError(502, '模型未返回有效活动内容。'),
+        }, async providerEffectId => {
+          const options = { provider: resolution.provider, requestId: providerEffectId, ...deps.transport && { transport: deps.transport }, signal };
+          return preparedInput.kind === 'spot_the_flaw'
+            ? generateSpotTheFlawActivity(preparedInput.input, options)
+            : generateMasteryBridgeAnalogy(preparedInput.input, options);
+        });
       });
     });
 
     kit.offline('/api/papers/:ulid/items/:item/near-miss-verify', async (raw, watermark, [rawPaper, rawItem]) => {
-      const requestId = clientRequest(raw.requestId), paperId = ulid(rawPaper!, '试卷标识'), itemId = rawItem!;
-      const effectInput = { paperId, itemId } as Json;
-      const digest = createHash('sha256').update(canonicalJsonString(effectInput)).digest('hex');
-      return host.lockedTx(async tx => {
-        await assertDeletionWatermark(tx, watermark);
+      const requestId = endpointRequestId(raw), paperId = endpointFactId(rawPaper!, '试卷标识'), itemId = rawItem!;
+      const effectInput = { paperId, itemId };
+      const digest = endpointDigest(effectInput);
+      return host.writeAtWatermark(watermark, async tx => {
         const read = storageRead(tx), opened = await readPaperItem(read, paperId, itemId, readChecks);
-        const { rows: [saved] } = await tx.query<{ state: string; result: unknown; input_digest: string }>(
-          `SELECT state, result, input_digest FROM effects
-           WHERE learner_id=$1 AND owner_kind='session' AND owner_id=$2 AND step_key=$3 AND label='near-miss-verify'`,
-          [tx.learner, nearMissOwner, requestId]);
+        const receipt = { ownerKind: 'session', ownerId: nearMissOwner, stepKey: requestId, label: 'near-miss-verify' } as const;
+        const saved = await readEffectReceipt(tx, receipt);
         if (saved) {
           if (saved.input_digest !== digest || saved.state !== 'done')
-            throw new RequestError(409, '同一请求标识已用于不同题项。', 'duplicate_request_conflict');
+            throw requestError(409, '同一请求标识已用于不同题项。', 'duplicate_request_conflict');
           return reopenNearMissReceipt(read, saved.result, readChecks);
         }
         const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose });
@@ -124,7 +101,7 @@ export function w3RoutePack(db: Db, issueBank: IssueBank, deps: W3Deps = {}): Ro
           })).id, scanned.errorStage)
           : nearMissPoolEmpty(scanned.sourceQuestionId, scanned.errorStage);
         await tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
-          ownerKind: 'session', ownerId: nearMissOwner, stepKey: requestId, label: 'near-miss-verify',
+          ...receipt,
           input: effectInput, result: outcome as Json,
         }));
         return outcome;

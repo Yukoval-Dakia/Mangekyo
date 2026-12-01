@@ -1,8 +1,4 @@
-import { once } from 'node:events';
-import { createServer, type Server } from 'node:http';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createServer } from 'node:http';
 import { expect, it } from 'vitest';
 import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
 import { createCommandReadContext } from '../../../kernel/src/commands/reads.ts';
@@ -20,6 +16,8 @@ import { notionModelRecipient, stableId, studioLearner } from '../identity.ts';
 import { openLearningTools } from '../learning-tools.ts';
 import { confirmNotionRead, notionSendBasis, openStudioNotion } from '../notion.ts';
 import { loadStudioTestModule } from './modules.ts';
+import { openStudioTestConfig } from './fixtures/studio-config.ts';
+import { closeServer, listenLoopback } from './fixtures/studio-http.ts';
 
 const page = '00000000-0000-0000-0000-000000000001';
 const block = '00000000-0000-0000-0000-00000000000b';
@@ -34,28 +32,22 @@ async function notionFixture(state: {edited: string; text: string; status?: numb
     const reply = req.url === `/v1/pages/${page}` ? meta(state.edited)
       : req.url?.startsWith(`/v1/blocks/${page}/children`) ? list([paragraph(block, state.text)]) : {};
     res.writeHead(status, {'Content-Type': 'application/json'}).end(JSON.stringify(reply));
-  }).listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  return {server, origin: `http://127.0.0.1:${(server.address() as {port: number}).port}`};
+  });
+  return { server, origin: `http://127.0.0.1:${await listenLoopback(server)}` };
 }
 
 it.skipIf(!testDatabaseUrl)('wires notion_read through the authorized host port end to end', () =>
   withLearnerDatabase(studioLearner, async db => {
     const state = {edited: '2026-11-21T08:00:00.000Z', text: 'old text', status: undefined as number | undefined};
     const {server, origin} = await notionFixture(state);
-    const dir = mkdtempSync(join(tmpdir(), 'mangekyo-notion-read-'));
-    const prev = process.env.MANGEKYO_NOTION_TEST_ORIGIN, prevSettings = process.env.MANGEKYO_SETTINGS_FILE,
-      prevAccess = process.env.MANGEKYO_WORKSPACE_ACCESS_FILE;
+    const config = openStudioTestConfig('mangekyo-notion-read-', { MANGEKYO_NOTION_TEST_ORIGIN: origin });
     const baseUrl = 'https://model.example/v1';
-    writeFileSync(join(dir, 'provider.json'), JSON.stringify({version: 2, activeProviderId: 'alpha', allowSearch: false,
-      mcpServers: [], providers: [{id: 'alpha', label: 'alpha', baseUrl, protocol: 'openai', model: 'm-a',
-        reasoningEffort: 'high', apiKey: 'test', credentialRevision: 'cred-1'}]}));
-    writeFileSync(join(dir, 'access.json'), JSON.stringify({version: 1,
-      routes: {alpha: {enabled: true, baseUrl, protocol: 'openai', revision: 'rev-a', credentialRevision: 'cred-1'}}}));
-    process.env.MANGEKYO_NOTION_TEST_ORIGIN = origin;
-    process.env.MANGEKYO_SETTINGS_FILE = join(dir, 'provider.json');
-    process.env.MANGEKYO_WORKSPACE_ACCESS_FILE = join(dir, 'access.json');
     try {
+      config.writeSettings({version: 2, activeProviderId: 'alpha', allowSearch: false,
+        mcpServers: [], providers: [{id: 'alpha', label: 'alpha', baseUrl, protocol: 'openai', model: 'm-a',
+          reasoningEffort: 'high', apiKey: 'test', credentialRevision: 'cred-1'}]});
+      config.writeAccess({version: 1,
+        routes: {alpha: {enabled: true, baseUrl, protocol: 'openai', revision: 'rev-a', credentialRevision: 'cred-1'}}});
       const capture = await loadStudioTestModule('capture');
       const notion = openStudioNotion(db, capture);
       const modelId = notionModelRecipient('alpha', baseUrl, 'openai', 'm-a', 'rev-a');
@@ -116,10 +108,7 @@ it.skipIf(!testDatabaseUrl)('wires notion_read through the authorized host port 
       const opened = await learning.execute('open_tool_result', {handle: handle!}, 6, Promise.resolve());
       expect(JSON.parse(opened!.content)).toMatchObject({ok: false, code: 'access_revoked'});
     } finally {
-      if (prev === undefined) delete process.env.MANGEKYO_NOTION_TEST_ORIGIN; else process.env.MANGEKYO_NOTION_TEST_ORIGIN = prev;
-      if (prevSettings === undefined) delete process.env.MANGEKYO_SETTINGS_FILE; else process.env.MANGEKYO_SETTINGS_FILE = prevSettings;
-      if (prevAccess === undefined) delete process.env.MANGEKYO_WORKSPACE_ACCESS_FILE; else process.env.MANGEKYO_WORKSPACE_ACCESS_FILE = prevAccess;
-      server.close();
-      rmSync(dir, {recursive: true, force: true});
+      config.close();
+      await closeServer(server);
     }
   }));

@@ -23,12 +23,12 @@ import { createWorkspaceAccessHost } from '../../modules/companion/workspace-acc
 import { goalType } from '../../modules/plan/goal-values.ts';
 import { organizerTaskType } from '../../modules/plan/organizer-task-values.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
+import { isRequestError, requestError } from './endpoint-kit.ts';
 import { modelRecipientId, studioHost, studioLearner, syntheticStudyRecords, ulidExact } from './identity.ts';
 import { openKnowledgeEdge, openKnowledgeEdgeEvidence } from './knowledge-graph.ts';
 import { confirmNotionRead, type CheckNotionRead } from './notion.ts';
 import { materialIntakeLink } from './reading.ts';
 import { loadRecordFlowSnapshot, readWorkspaceRecordFlow } from './record-flow.ts';
-import { RequestError } from './sessions.ts';
 import { loadSettings, readWorkspaceAccess, saveSettings, writeWorkspaceAccess } from './settings.ts';
 import { resolveSource } from './source-read.ts';
 import { workspaceQuery } from './workspace-read.ts';
@@ -72,8 +72,7 @@ export function openWorkspaceAccess(
     ulidExact, providerIdentifier, syntheticStudyRecords,
     categories: categories.map(({ id, label }) => ({ id, label })),
     allowedTypes, materialType, studyRecordType, workbookPresentationType, workspaceEntryType, setWorkspaceTeachingCommand,
-    makeError: (s, m) => new RequestError(s, m),
-    isRequestError: e => e instanceof RequestError,
+    makeError: requestError, isRequestError,
     isCatalogInputError: (e): e is Error => e instanceof WorkspaceCatalogInputError,
     isWorkspaceInputError: e => e instanceof WorkspaceInputError,
     parseCatalogQuery: workspaceCatalogQuery, parseCatalogPage: workspaceCatalogPage, encodeCursor: encodeCursor as never,
@@ -84,13 +83,7 @@ export function openWorkspaceAccess(
     workspaceTeachingUse: workspaceTeachingUse as never,
     validateTeachingRequest: validateWorkspaceTeachingRequest as never,
     materialIntakeLink,
-    resolveLearnerSource: async (tx, target, check, track) => {
-      if (typeof target === 'string' && target.length === 26) {
-        const res = await resolveLearnerSources(tx, target, check, track);
-        return res;
-      }
-      return resolveLearnerSources(tx, target, check, track);
-    },
+    resolveLearnerSource: resolveLearnerSources,
     openKnowledgeEdge: (tx, ref) => openKnowledgeEdge(tx, ref as never, { recipient: 'learner' }),
     openKnowledgeEdgeEvidence: (tx, ref) => openKnowledgeEdgeEvidence(tx, ref as never, { recipient: 'learner' }),
     workspaceQuery: (tx, args) => workspaceQuery(tx, args, { recipient: 'learner' }) as never,

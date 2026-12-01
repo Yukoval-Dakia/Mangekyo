@@ -19,20 +19,21 @@ import { projectPendingCorrectionCandidates } from '../../modules/plan/today.ts'
 import { projectVocabRehearsal } from '../../modules/plan/vocab-rehearsal.ts';
 import { collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '../../modules/learner/record-flow.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
-import { parseRequest, purpose, stableId, studioHost, studioLearner, studioModule } from './identity.ts';
+import { endpointCommand, endpointRequestId, isRequestError, openStudioEndpointHost, requestError } from './endpoint-kit.ts';
+import { parseRequest, purpose, stableId, studioLearner, studioModule } from './identity.ts';
 import { loadRecordFlowSnapshot } from './record-flow.ts';
 import { clientRequest, RequestError } from './sessions.ts';
 const validate = <Input, Value>(parse: (input: Input) => Value, input: Input): Value => parseRequest(() => parse(input), '内容格式无效。');
-export const translateOrganizerError = (error: unknown): Error => translateOrganizerHostError(error, (s, m) => new RequestError(s, m), e => e instanceof RequestError);
+export const translateOrganizerError = (error: unknown): Error => translateOrganizerHostError(error, requestError, isRequestError);
 const todayFactTypes = [planRuleType, materialType, intakeFactType, studyTurnType, workbookPaperType, workbookAttemptType, workbookRubricAssessmentType, workbookCorrectionType, studyRecordType];
-const requestOf = (input: unknown) => clientRequest(input && typeof input === 'object' ? (input as Record<string, unknown>).requestId : undefined);
 export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule, hooks: CommandHooks = createStudioCommandHooks(),
   carePause?: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> }, noModel?: () => Promise<boolean>, now = () => new Date().toISOString()) {
-  const host = studioHost(db), access = { callerPurpose: storagePurpose, maySend: () => true };
+  const host = openStudioEndpointHost(db), access = { callerPurpose: storagePurpose, maySend: () => true };
   const bus = createBusScope({ db, learner: studioLearner }, { actor: 'learner', purpose: storagePurpose, maySend: access.maySend, defaultPreset: 'organizer',
     presets: new Map([['organizer', (fact: FactSnapshot) => fact]]) }, host.commandHandler([activity, plan], hooks));
   async function write(type: string, requestId: string, input: unknown, deletionWatermark?: string) {
-    const { wrote: [ref] } = await bus.mutate({ ...(deletionWatermark === undefined ? {} : { deletionWatermark }), type, id: commandId(stableId('organizer-command', type, requestId)), input: input as Json })
+    const command = endpointCommand(storagePurpose, type, stableId('organizer-command', type, requestId), input as Json, deletionWatermark);
+    const { wrote: [ref] } = await bus.mutate(command)
       .catch(error => { throw translateOrganizerError(error); });
     if (!ref) throw new RequestError(500, '这次写入没有返回记录。');
     return { id: ref.id, rev: ref.rev };
@@ -73,7 +74,7 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
     })),
     open: (params: URLSearchParams) => params.get('kind') === 'vocab'
       ? host.snapshot(tx => rehearsal(tx, params.get('id'), Number(params.get('rev')), params), { lockLearner: true })
-      : openOrganizerTargetHost(params, bus, { materialType, workbookPaperType, validate, makeError: (s, m) => new RequestError(s, m) }),
+      : openOrganizerTargetHost(params, bus, { materialType, workbookPaperType, validate, makeError: requestError }),
     ...writes,
     submit: async (input: Record<string, unknown>, deletionWatermark?: string) => {
       if (input.kind !== 'vocab') return writes.submit(input, deletionWatermark);
@@ -88,7 +89,7 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
       });
     },
     note: async (input: unknown) => {
-      const requestId = requestOf(input), command = validate(data => prepareOrganizerNote(data, factId(stableId('organizer-note', requestId))), input);
+      const requestId = endpointRequestId(input), command = validate(data => prepareOrganizerNote(data, factId(stableId('organizer-note', requestId))), input);
       return write(command.type, requestId, command.input);
     },
   };

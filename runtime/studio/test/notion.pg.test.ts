@@ -1,6 +1,3 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import type { FactChange } from '../../../kernel/src/commands/contracts.ts';
 import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
@@ -15,6 +12,7 @@ import { createStudioCommandHooks } from '../command-hooks.ts';
 import { notionModelRecipient, slotType as teachingSlotType, stableId, studioLearner } from '../identity.ts';
 import { openStudioNotion, readStudioNotionSource } from '../notion.ts';
 import { loadStudioTestModule } from './modules.ts';
+import { openStudioTestConfig } from './fixtures/studio-config.ts';
 
 it.skipIf(!testDatabaseUrl)('binds the Notion settings receipt to the command and current generation', () =>
   withLearnerDatabase(studioLearner, async db => {
@@ -32,17 +30,15 @@ it.skipIf(!testDatabaseUrl)('binds the Notion settings receipt to the command an
 
 it.skipIf(!testDatabaseUrl)('propagates afterFactsChanged, recipient-scoped selection invalidation, and source retract block retirement', () =>
   withLearnerDatabase(studioLearner, async db => {
-    const dir = mkdtempSync(join(tmpdir(), 'mangekyo-notion-pg-'));
-    const prevSettings = process.env.MANGEKYO_SETTINGS_FILE, prevAccess = process.env.MANGEKYO_WORKSPACE_ACCESS_FILE;
+    const config = openStudioTestConfig('mangekyo-notion-pg-');
     const baseUrl = 'https://model.example/v1', provider = (id: string, model: string) => ({
       id, label: id, baseUrl, protocol: 'openai' as const, model, reasoningEffort: 'high', apiKey: 'test', credentialRevision: 'cred-1',});
     const route = (revision: string) => ({ enabled: true, baseUrl, protocol: 'openai', revision, credentialRevision: 'cred-1' });
-    writeFileSync(join(dir, 'provider.json'), JSON.stringify({
-      version: 2, activeProviderId: 'alpha', allowSearch: false, mcpServers: [], providers: [provider('alpha', 'm-a'), provider('beta', 'm-b')],}));
-    writeFileSync(join(dir, 'access.json'), JSON.stringify({ version: 1, routes: { alpha: route('rev-a'), beta: route('rev-b') } }));
-    process.env.MANGEKYO_SETTINGS_FILE = join(dir, 'provider.json');
-    process.env.MANGEKYO_WORKSPACE_ACCESS_FILE = join(dir, 'access.json');
     try {
+      config.writeSettings({
+        version: 2, activeProviderId: 'alpha', allowSearch: false, mcpServers: [], providers: [provider('alpha', 'm-a'), provider('beta', 'm-b')],
+      });
+      config.writeAccess({ version: 1, routes: { alpha: route('rev-a'), beta: route('rev-b') } });
       const capture = await loadStudioTestModule('capture');
       const received: FactChange[] = [];
       const host = openStudioNotion(db, capture, async (_tx, _tick, changes) => { received.push(...changes); });
@@ -126,6 +122,6 @@ it.skipIf(!testDatabaseUrl)('propagates afterFactsChanged, recipient-scoped sele
       expect(await states()).toMatchObject({ der: { [dBlock1]: 'stale', [dDownstream]: 'stale' }, work: { [wReady]: 'cancelled', [wBlocked]: 'cancelled' } });
       await expect(canRead(src2, { id: studioLearner, purpose: 'storage' })).rejects.toThrow();
     } finally {
-      if (prevSettings === undefined) delete process.env.MANGEKYO_SETTINGS_FILE; else process.env.MANGEKYO_SETTINGS_FILE = prevSettings;
-      if (prevAccess === undefined) delete process.env.MANGEKYO_WORKSPACE_ACCESS_FILE; else process.env.MANGEKYO_WORKSPACE_ACCESS_FILE = prevAccess;
-      rmSync(dir, { recursive: true, force: true });}}));
+      config.close();
+    }
+  }));

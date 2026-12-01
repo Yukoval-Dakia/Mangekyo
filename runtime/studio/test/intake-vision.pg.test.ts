@@ -8,10 +8,11 @@ import { acknowledgeStartedWork, relayPending, type WorkRef } from '../../../ker
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { intakeIdFor } from '../intake-lifecycle.ts';
 import { openVisionIntakeWork, visionIntakeRoute } from '../intake-vision.ts';
-import { handleIntakeRequest, openIntake, type IntakeMetadata } from '../intake.ts';
+import { openIntake, type IntakeMetadata } from '../intake.ts';
 import { stableId, studioLearner } from '../identity.ts';
 import { openTransparency } from '../transparency.ts';
 import { loadStudioTestModule } from './modules.ts';
+import { closeServer, listenLoopback, testIntakeServer } from './fixtures/studio-http.ts';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC', 'base64');
 describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
@@ -31,8 +32,7 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
         response.setHeader('content-type', 'application/json'); response.end(JSON.stringify(body(JSON.parse(raw))));
       });
     });
-    const api = createServer((request, response) => void handleIntakeRequest(
-      intake, request, response, new URL(request.url!, 'http://127.0.0.1').pathname, request.method));
+    const api = testIntakeServer(() => intake);
     const ocr = {
       version: 'vision-paper-ocr-v1', paperTitle: '视觉试卷', subject: '数学', pageNote: null,
       questions: [{ index: 1, number: '1', questionType: 'calculation', stem: '计算 $\\frac{1}{2}$', options: [],
@@ -41,13 +41,12 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     const model = serve(body => (modelRequests.push(body), { model: 'vision-strong',
       choices: [{ message: { content: JSON.stringify(ocr) } }],
       usage: { prompt_tokens: 1200, completion_tokens: 340, total_tokens: 1540 } }));
-    for (const [server, name] of [[api, ''], [model, 'model']] as const) {
-      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-      const address = server.address(); if (!address || typeof address === 'string') throw new Error('missing port');
-      if (name) modelOrigin = `http://127.0.0.1:${address.port}`; else origin = `http://127.0.0.1:${address.port}`;
-    }
-    try { await run(); } finally {
-      for (const server of [api, model]) if (server.listening) await new Promise(resolve => server.close(resolve));
+    try {
+      origin = `http://127.0.0.1:${await listenLoopback(api)}`;
+      modelOrigin = `http://127.0.0.1:${await listenLoopback(model)}`;
+      await run();
+    } finally {
+      for (const server of [api, model]) if (server.listening) await closeServer(server);
       await rm(directory, { recursive: true, force: true }); vi.unstubAllEnvs();
     }
   }));

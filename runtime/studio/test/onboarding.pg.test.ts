@@ -1,4 +1,3 @@
-import { createServer } from 'node:net';
 import { expect, it } from 'vitest';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { openOnboarding } from '../onboarding.ts';
@@ -6,17 +5,9 @@ import { openTransparency } from '../transparency.ts';
 import { openWorkbook } from '../workbook.ts';
 import { openWorkspaceAccess } from '../workspace-access.ts';
 import { resolveSource } from '../source-read.ts';
-import { serve } from '../http.ts';
 import { studioLearner } from '../identity.ts';
 import { loadStudioTestModule } from './modules.ts';
-
-const port = () => new Promise<number>((resolve, reject) => {
-  const probe = createServer();
-  probe.once('error', reject).listen(0, '127.0.0.1', () => {
-    const address = probe.address();
-    probe.close(() => resolve(typeof address === 'object' && address ? address.port : 0));
-  });
-});
+import { jsonBody, startStudioHttp } from './fixtures/studio-http.ts';
 
 const proposal = {
   learnerSummary: {
@@ -65,11 +56,9 @@ it.skipIf(!testDatabaseUrl)('serves onboarding status/apply idempotently and rec
     });
     const workbook = openWorkbook(db, activity!), transparency = openTransparency(db);
     const workspace = openWorkspaceAccess(db, activity!, content!, capture!, plan!);
-    const free = await port(), server = serve(db, {} as never, {} as never, {} as never, { onboarding, workbook, transparency, workspace } as never, free);
-    await new Promise<void>(resolve => server.listen(free, '127.0.0.1', resolve));
+    const { origin, close } = await startStudioHttp(db, { onboarding, workbook, transparency, workspace });
     const call = async (path: string, body?: unknown) => {
-      const response = await fetch(`http://127.0.0.1:${free}${path}`, body === undefined ? {} : {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const response = await fetch(origin + path, body === undefined ? {} : { method: 'POST', ...jsonBody(body) });
       return { status: response.status, body: await response.json() as Record<string, any> };
     };
 
@@ -172,7 +161,7 @@ it.skipIf(!testDatabaseUrl)('serves onboarding status/apply idempotently and rec
       const revokedPaperView = await call(`/api/papers/${multiQp.body.paperId}`);
       expect(revokedPaperView.status).toBe(403);
 
-      const sseRes = await fetch(`http://127.0.0.1:${free}/api/onboarding/propose/stream`, {
+      const sseRes = await fetch(origin + '/api/onboarding/propose/stream', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ profileText: '高二物理化学', timeZone: 'Asia/Shanghai', mode: 'llm' }),
       });
@@ -184,6 +173,6 @@ it.skipIf(!testDatabaseUrl)('serves onboarding status/apply idempotently and rec
       expect(sseText).toContain('"stage":"verify","status":"done"');
       expect(sseText).toContain('event: done\n');
     } finally {
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      await close();
     }
   }));

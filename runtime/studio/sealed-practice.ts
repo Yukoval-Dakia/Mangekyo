@@ -6,12 +6,17 @@ import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { assertUnburned } from '../../kernel/src/lifecycle.ts';
 import { arithmeticQuestionId, openArithmeticPractice } from '../../modules/content/arithmetic-practice.ts';
 import { assetType } from '../../modules/content/asset.ts';
+import { parsePracticeAdmission, PracticeAdmissionError, resolvePracticeAdmission } from '../../modules/content/generated-practice.ts';
 import { saveQuestionCommand } from '../../modules/content/question-writes.ts';
 import {arithmeticPracticePaperId, openSealedPractice, practiceCustodyId, readPracticeCustody, releasePracticeFeedbackCommand, sealedPracticePurpose} from '../../modules/activity/sealed-practice.ts';
 import { saveWorkbookPaperCommand, workbookRequestId } from '../../modules/activity/workbook-values.ts';
 import { purpose, stableId, storageRead, studioHost } from './identity.ts';
 import { RequestError } from './sessions.ts';
-import { parsePracticeAdmission, resolveStudioPracticeAdmission as resolvePracticeAdmission } from './generated-practice.ts';
+
+const admissionError = (error: unknown): never => {
+  if (error instanceof PracticeAdmissionError) throw new RequestError(error.status, error.message);
+  throw error;
+};
 
 const unavailable = () => new RequestError(404, '找不到当前可用的封闭练习。');
 const readPracticeTeaching = (tx: ReadTransaction, paper: FactId) => optionalRead(async () => {
@@ -38,7 +43,7 @@ export function openPracticeAdmission(db: Db, content: LoadedModule, activity: L
       return host.lockedTx(async tx => {
         const command = commandId(stableId(sealedPracticePurpose, 'source-command', requestId));
         await assertUnburned(tx, 'command', [command]);
-        const practice = await resolvePracticeAdmission(tx, command, requested);
+        const practice = await resolvePracticeAdmission(tx, command, requested).catch(admissionError);
         const questionId = await arithmeticQuestionId(practice), id = await arithmeticPracticePaperId(questionId);
         await assertUnburned(tx, 'fact', [id, questionId, await practiceCustodyId(id)]);
         const read = storageRead(tx), prior = await readPracticeCustody(read, await practiceCustodyId(id));

@@ -1,39 +1,23 @@
 import { readFile } from 'node:fs/promises';
-import { createServer } from 'node:net';
 import { expect, it } from 'vitest';
-import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
 import { commandId, factId, type FactId } from '../../../kernel/src/declarations/ids.ts';
-import type { Json } from '../../../kernel/src/declarations/types.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { questionStateId, questionVerificationKey, questionVerificationMethodVersion, questionVerificationType } from '../../../modules/content/question-state.ts';
 import { stableId, studioLearner } from '../identity.ts';
-import { serve } from '../http.ts';
 import { openIqdb } from '../iqdb.ts';
 import { openOrganizer } from '../organizer.ts';
 import { openTransparency } from '../transparency.ts';
 import { openWorkbook } from '../workbook.ts';
 import { w3RoutePack } from '../w3-routes.ts';
 import { createStudioCommandHooks } from '../command-hooks.ts';
-import { loadStudioTestModule } from './modules.ts';
-
-const body = (input: unknown) => ({ headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) });
-
-async function freePort() {
-  return new Promise<number>((resolve, reject) => {
-    const probe = createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const addr = probe.address();
-      probe.close(() => resolve(typeof addr === 'object' && addr ? addr.port : 0));});});
-}
+import { loadStudioTestModule, studioFactEpoch, studioTestCommands } from './modules.ts';
+import { jsonBody as body, startStudioHttp } from './fixtures/studio-http.ts';
 
 it.skipIf(!testDatabaseUrl)('W3 host: today campaign/reentry, metacognition, folding, backtrace, adversarial and near-miss verification', { timeout: 60_000 }, () =>
   withLearnerDatabase(studioLearner, async db => {
     const [activity, capture, companion, content, learnerMod, plan] = await Promise.all(
       ['activity', 'capture', 'companion', 'content', 'learner', 'plan'].map(name => loadStudioTestModule(name)),);
-    const handle = createCommandHandler(db, { modules: [activity!, capture!, companion!, content!, learnerMod!, plan!], hooks: { async onFactsChanged() {} } });
-    const send = (type: string, key: string, input: Json, purpose = 'storage') =>
-      handle({ learner: studioLearner, actor: 'learner', purpose, id: commandId(stableId('w3-cmd', key)), type, input });
+    const { send } = studioTestCommands(db, [activity!, capture!, companion!, content!, learnerMod!, plan!], 'w3-cmd', 'storage');
 
     const noteId = factId(stableId('w3', 'note'));
     await send('activity.organizerCreateNote', 'note', { id: noteId, title: '基础笔记', markdown: '极限与变式', materialId: null }, 'storage');
@@ -55,7 +39,7 @@ it.skipIf(!testDatabaseUrl)('W3 host: today campaign/reentry, metacognition, fol
 
     const wq1 = factId(stableId('w3', 'wq1'));
     await send('activity.saveWorkspaceEntry', 'wq1', { id: wq1, entry: { kind: 'question', title: '极限练手题', body: '求 lim(x->0) sin(x)/x', answer: '1', tags: [], links: [] }, basis: [{ id: noteId, rev: 2, epoch: '1' }] });
-    const epochOf = async (id: string) => (await db.snapshot({ learner: studioLearner }, tx => tx.query<{ access_epoch: string }>('SELECT access_epoch::text FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, id]))).rows[0]!.access_epoch;
+    const epochOf = studioFactEpoch(db);
     const q1Use = { id: q1, rev: 1, accessEpoch: await epochOf(q1) };
     const q2Use = { id: q2, rev: 1, accessEpoch: await epochOf(q2) };
     const c1Use = { id: c1, rev: 1, accessEpoch: await epochOf(c1) };
@@ -136,10 +120,7 @@ it.skipIf(!testDatabaseUrl)('W3 host: today campaign/reentry, metacognition, fol
     const transparency = openTransparency(db);
     const iqdb = openIqdb(db, false, wb.issueBank, content!, createStudioCommandHooks(), activity!, capture!);
     const pack = w3RoutePack(db, wb.issueBank, { loadProvider: async () => (providerAvailable ? injectedProvider : null), transport });
-    const port = await freePort();
-    const server = serve(db, {} as never, {} as never, {} as never, { organizer, transparency, iqdb, routePacks: [pack] } as never, port);
-    await new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve));
-    const base = `http://127.0.0.1:${port}`;
+    const { origin: base, close } = await startStudioHttp(db, { organizer, transparency, iqdb, routePacks: [pack] });
     const get = async (path: string) => {
       const res = await fetch(`${base}${path}`);
       return { status: res.status, body: await res.json() as Record<string, unknown> };};
@@ -283,4 +264,6 @@ it.skipIf(!testDatabaseUrl)('W3 host: today campaign/reentry, metacognition, fol
       await send('activity.setWorkspaceTeaching', 'att1-teach', { id: att1, expectedRev: 1, enabled: true }, 'storage');
       expect((await post('/api/activities/adversarial', { requestId: 'w3-adv-revoked-att', kind: 'spot_the_flaw', attemptId: att1 })).status).toBe(404);
     } finally {
-      await new Promise<void>(resolve => server.close(() => resolve()));}}));
+      await close();
+    }
+  }));

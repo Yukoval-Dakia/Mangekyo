@@ -1,6 +1,5 @@
 import { spawn } from 'node:child_process';
-import { createServer } from 'node:net';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,19 +7,9 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { expect, it } from 'vitest';
 import { testDatabaseUrl } from '../../../kernel/test/learner-database.ts';
+import { freePort } from './fixtures/studio-http.ts';
 
 const studioDir = fileURLToPath(new URL('..', import.meta.url));
-
-async function freePort() {
-  return new Promise<number>((resolve, reject) => {
-    const probe = createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const addr = probe.address();
-      probe.close(() => resolve(typeof addr === 'object' && addr ? addr.port : 0));
-    });
-  });
-}
 
 it.skipIf(!testDatabaseUrl)('PRD §9.10 serves Today and grading without a model route or Temporal', { timeout: 60_000 }, async () => {
   const schema = `test_${Date.now().toString(36)}${Math.floor(Math.random() * 1e6)}`;
@@ -92,6 +81,7 @@ it.skipIf(!testDatabaseUrl)('PRD §9.10 serves Today and grading without a model
     })]);
     await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`).catch(() => {});
     await pool.end();
+    rmSync(directory, { recursive: true, force: true });
     if (code === 'timeout') throw new Error('Studio 未能在 SIGTERM 后干净退出：' + log);
   }
 });

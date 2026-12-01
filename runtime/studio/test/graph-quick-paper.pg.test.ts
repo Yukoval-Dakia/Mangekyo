@@ -1,25 +1,20 @@
-import { createServer } from 'node:net';
 import { expect, it } from 'vitest';
-import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
-import { commandId, factId, type FactId } from '../../../kernel/src/declarations/ids.ts';
+import { factId, type FactId } from '../../../kernel/src/declarations/ids.ts';
 import type { Json } from '../../../kernel/src/declarations/types.ts';
 import { intakeConceptId, intakeQuestionId } from '../../../modules/content/intake-question-bank.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { createPythonDeriverHost } from '../../../executors/python-deriver/host.ts';
 import { stableId, studioLearner } from '../identity.ts';
 import { intakeWriteTargets } from '../intake.ts';
-import { serve } from '../http.ts';
 import { openTransparency } from '../transparency.ts';
 import { openWorkbook } from '../workbook.ts';
-import { loadStudioTestModule } from './modules.ts';
+import { loadStudioTestModule, studioTestCommands } from './modules.ts';
+import { jsonBody, startStudioHttp } from './fixtures/studio-http.ts';
 
 it.skipIf(!testDatabaseUrl)('issues authorized node quick papers and filters revoked questions', () =>
   withLearnerDatabase(studioLearner, async db => {
     const [activity, capture, content] = await Promise.all(['activity', 'capture', 'content'].map(loadStudioTestModule));
-    const handle = createCommandHandler(db, { modules: [activity!, capture!, content!], hooks: { async onFactsChanged() {} }, crossModuleWrites: intakeWriteTargets });
-    const send = (type: string, key: string, input: Json, purpose = 'teaching') => handle({
-      learner: studioLearner, actor: 'learner', purpose, id: commandId(stableId('qp-cmd', key)), type, input,
-    });
+    const { send } = studioTestCommands(db, [activity!, capture!, content!], 'qp-cmd', 'teaching', { crossModuleWrites: intakeWriteTargets });
     const id = (key: string) => factId(stableId('qp', key));
     const use = (factId: FactId, rev = 1) => ({ id: factId, rev, accessEpoch: '0' });
     const noteId = id('note');
@@ -61,13 +56,9 @@ it.skipIf(!testDatabaseUrl)('issues authorized node quick papers and filters rev
     const partIds = await Promise.all(['b', 'a'].map(part => intakeQuestionId(materialId, 'suite', part)));
     const suiteNode = await intakeConceptId('组合概念');
 
-    const student = { workbook: openWorkbook(db, activity!) } as never;
-    const probe = createServer(); await new Promise<void>(resolve => probe.listen(0, '127.0.0.1', resolve));
-    const port = (probe.address() as {port: number}).port; await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()));
-    const server = serve(db, {} as never, {} as never, {} as never, student, port);
-    await new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve));
+    const { origin, close } = await startStudioHttp(db, { workbook: openWorkbook(db, activity!) });
     const call = async (node: string, requestId: string, count?: number) => {
-      const response = await fetch(`http://127.0.0.1:${(server.address() as {port: number}).port}/api/knowledge/graph/${node}/quick-paper`, {
+      const response = await fetch(`${origin}/api/knowledge/graph/${node}/quick-paper`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ requestId, ...(count === undefined ? {} : { count }) }),
       });
       return { status: response.status, body: await response.json() as Record<string, unknown> };
@@ -78,12 +69,12 @@ it.skipIf(!testDatabaseUrl)('issues authorized node quick papers and filters rev
       // 空结果白名单：绝不泄漏内部 selectionInput/questions/solutions；非法时长为 400。
       const emptyBody = (await call(id('empty'), 'empty-whitelist')).body;
       for (const key of ['selectionInput', 'questions', 'solutions']) expect(emptyBody[key]).toBeUndefined();
-      const badDuration = await fetch(`http://127.0.0.1:${(server.address() as {port: number}).port}/api/knowledge/graph/${id('empty')}/quick-paper`,
+      const badDuration = await fetch(`${origin}/api/knowledge/graph/${id('empty')}/quick-paper`,
         { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ requestId: 'bad-duration', durationMinutes: 500 }) });
       expect(badDuration.status).toBe(400);
       const combination = await call(suiteNode, 'suite-paper', 2);
       expect(combination).toMatchObject({ status: 201, body: { questionCount: 2, basis: partIds.map(questionRef => ({ questionRef })) } });
-      const printUrl = `http://127.0.0.1:${port}/api/papers/${combination.body.paperId}/print`;
+      const printUrl = `${origin}/api/papers/${combination.body.paperId}/print`;
       const print = await fetch(printUrl);
       expect(print.status).toBe(200);
       expect(await print.json()).toMatchObject({ questions: ['(1) 求速度', '(2) 求位移'].map(prompt => ({ prompt,
@@ -96,7 +87,7 @@ it.skipIf(!testDatabaseUrl)('issues authorized node quick papers and filters rev
       const first = await call(id('target'), 'prereq-request');
       expect(first).toMatchObject({ status: 201, body: { kind: 'paper', title: '目标 · 节点自测', questionCount: 1, href: `/papers/${first.body.paperId}` } });
       expect(first.body.basis).toMatchObject([{ scope: 'prerequisite', questionRef: id('pre-q') }]);
-      expect((await fetch(`http://127.0.0.1:${(server.address() as {port: number}).port}/api/papers/${first.body.paperId}`)).status).toBe(200);
+      expect((await fetch(`${origin}/api/papers/${first.body.paperId}`)).status).toBe(200);
       expect(await call(id('target'), 'prereq-request')).toMatchObject({ status: 201, body: { paperId: first.body.paperId } });
       const inherited = await call(id('variant-target'), 'variant-request', 2);
       expect(inherited.body).toMatchObject({ kind: 'paper', questionCount: 2 });
@@ -105,12 +96,14 @@ it.skipIf(!testDatabaseUrl)('issues authorized node quick papers and filters rev
       expect(await call(id('variant-target'), 'after-revoke')).toMatchObject({ status: 201, body: { kind: 'paper', questionCount: 1 } });
       const asset = await call(id('asset-node'), 'asset-request', 1);
       expect(asset).toMatchObject({ status: 201, body: { kind: 'paper', questionCount: 1, href: `/papers/${asset.body.paperId}` } });
-      expect((await fetch(`http://127.0.0.1:${(server.address() as {port: number}).port}/api/papers/${asset.body.paperId}`)).status).toBe(200);
+      expect((await fetch(`${origin}/api/papers/${asset.body.paperId}`)).status).toBe(200);
       const red = await call(id('asset-node'), 'red-request', 1);
       expect(red.body).toMatchObject({ kind: 'paper', questionCount: 1, reason: expect.stringContaining('红笔错题'), basis: [{ questionRef: redQ }] });
       expect(await call(id('variant-target'), 'empty-request', 0)).toMatchObject({ status: 400, body: { error: '抽题数量须为 1 到 5。' } });
       expect(await call(id('variant-target'), 'bad', 1).then(result => ({...result, body: {error: result.body.error}}))).toMatchObject({ status: 400, body: { error: '抽题请求标识无效。' } });
-    } finally { server.close(); }
+    } finally {
+      await close();
+    }
   }));
 
 it.skipIf(!testDatabaseUrl)('closes quick-paper attempts into live graph mastery and keeps S11 fail-closed', { timeout: 30_000 }, () =>
@@ -119,8 +112,7 @@ it.skipIf(!testDatabaseUrl)('closes quick-paper attempts into live graph mastery
     const python = createPythonDeriverHost();
     const workbook = openWorkbook(db, activity!);
     const transparency = openTransparency(db, { python, backtrace: () => async () => null });
-    const handle = createCommandHandler(db, { modules: [activity!, capture!, content!], hooks: { async onFactsChanged() {} }, crossModuleWrites: intakeWriteTargets });
-    const send = (type: string, key: string, input: Json, purpose = 'teaching') => handle({ learner: studioLearner, actor: 'learner', purpose, id: commandId(stableId('qp-mastery', key)), type, input });
+    const { send } = studioTestCommands(db, [activity!, capture!, content!], 'qp-mastery', 'teaching', { crossModuleWrites: intakeWriteTargets });
     const id = (key: string) => factId(stableId('qp-mastery', key));
     const use = (factId: FactId, rev = 1) => ({ id: factId, rev, accessEpoch: '0' });
     try {
@@ -128,12 +120,9 @@ it.skipIf(!testDatabaseUrl)('closes quick-paper attempts into live graph mastery
       await send('content.createKnowledgeEntity', 'concept', { id: id('concept'), purpose: 'teaching', entity: { kind: 'concept', canonicalName: '极限', aliases: [], merged_into: null }, resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [use(id('note'))] } });
       await send('content.saveQuestion', 'question', { id: id('question'), purpose: 'teaching', asset: { kind: 'question', title: '极限题', promptBlockId: 'p', blocks: [{ id: 'p', parentId: null, body: { kind: 'text', text: '1+1=?' } }], response_schema: [{ slotId: 'answer', schemaVersion: '1', fields: [{ kind: 'text', path: '' }] }], assessment_contract: [{ criterionId: 'result', inputs: [{ slotId: 'answer', path: '' }], maximum: 1, missingEvidence: 'insufficient-evidence', evaluator: { id: 'frozen-value-match', version: '1' }, parameters: { equivalentAnswers: [{ kind: 'text', value: '2' }] } }] } });
       await send('content.createKnowledgeEdge', 'edge', { id: id('edge'), purpose: 'teaching', edge: { kind: 'targets_concept', scope: 'qp', from: { kind: 'question', sourceUse: use(id('question')) }, to: { kind: 'concept', sourceUse: use(id('concept')) }, sourceUses: [use(id('question')), use(id('concept'))] } });
-      const probe = createServer(); await new Promise<void>(resolve => probe.listen(0, '127.0.0.1', resolve));
-      const port = (probe.address() as { port: number }).port; await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()));
-      const server = serve(db, {} as never, {} as never, {} as never, { workbook, transparency } as never, port);
-      await new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve));
+      const { origin, close } = await startStudioHttp(db, { workbook, transparency });
       const call = async (path: string, method = 'GET', input?: unknown) => {
-        const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}${path}`, { method, headers: { 'content-type': 'application/json' }, ...(input === undefined ? {} : { body: JSON.stringify(input) }) });
+        const response = await fetch(origin + path, { method, ...jsonBody(input) });
         return { status: response.status, body: await response.json() as Record<string, unknown> };
       };
       try {
@@ -175,7 +164,9 @@ it.skipIf(!testDatabaseUrl)('closes quick-paper attempts into live graph mastery
         await call(`/api/papers/${hiddenId}/attempts`, 'POST', { requestId: 'hidden-attempt', answers: { [hiddenItem]: '2' } });
         const still = await call('/api/knowledge/graph');
         expect(still.body.nodes).toMatchObject([{ id: id('concept'), mastery: { independentCount: 1 } }]);
-      } finally { server.close(); }
+      } finally {
+        await close();
+      }
       const tampered = await send('activity.saveWorkbookPaper', 'tampered', { id: id('tampered'), data: { title: '篡改', materialId: null, savedAt: '2026-11-22T00:00:00.000Z', questions: [{ id: 'q1', kind: 'exact', prompt: '改过的题干', answers: ['2'], sourceQuestionRef: { id: id('question'), rev: 1 } }] } }, 'storage').catch(error => error);
       expect(String(tampered?.message ?? tampered)).toContain('引用的来源题目与冻结题项不一致');
     } finally { await python.close(); }

@@ -1,8 +1,4 @@
 import { createHash } from 'node:crypto';
-import { createServer } from 'node:net';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { commandId, factId, type CommandReceipt } from '../../../kernel/src/index.ts';
@@ -10,42 +6,33 @@ import { eraseOriginal } from '../../../kernel/src/lifecycle.ts';
 import { runEffect } from '../../../kernel/src/work/index.ts';
 import { shadowObservationFactId, shadowObservationType } from '../../../modules/activity/shadow-observation.ts';
 import { createStudioCommandHooks } from '../command-hooks.ts';
-import { serve } from '../http.ts';
 import { purpose, slotType, stableId, studioHost, studioLearner } from '../identity.ts';
 import { openLibrary } from '../library.ts';
 import { mountArtifact, turnArtifacts } from '../presentation-store.ts';
 import { openShadowAudio } from '../presentation-store.ts';
 import { teachingErasure } from '../teaching-erasure.ts';
 import { loadStudioTestModule } from './modules.ts';
+import { jsonBody, startStudioHttp } from './fixtures/studio-http.ts';
+import { openStudioTestConfig } from './fixtures/studio-config.ts';
 
 const assetId = 'demo_river_sentence', sentence = 'The river is cold.';
-const freePort = () => new Promise<number>((resolve, reject) => {
-  const probe = createServer().once('error', reject).listen(0, '127.0.0.1', () => {
-    const addr = probe.address();
-    probe.close(() => resolve(typeof addr === 'object' && addr ? addr.port : 0));
-  });
-});
 type Api = (method: string, path: string, payload?: unknown) => Promise<{ status: number; body: any; bytes: Buffer; type: string }>;
 
 it('shadow observation: 明文不落库、授权共享闸门、失败降级与擦除零残留', async () => {
   const activity = await loadStudioTestModule('activity'), capture = await loadStudioTestModule('capture');
   const content = await loadStudioTestModule('content'), plan = await loadStudioTestModule('plan'), learner = await loadStudioTestModule('learner');
   const accountRevision = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-  const settingsDir = mkdtempSync(join(tmpdir(), 'shadow-settings-'));
-  const priorSettingsFile = process.env.MANGEKYO_SETTINGS_FILE;
-  process.env.MANGEKYO_SETTINGS_FILE = join(settingsDir, 'provider.json');
-  writeFileSync(process.env.MANGEKYO_SETTINGS_FILE, JSON.stringify({ version: 2, providers: [
+  const config = openStudioTestConfig('shadow-settings-');
+  config.writeSettings({ version: 2, providers: [
     { id: 'default', label: '测试', baseUrl: 'http://127.0.0.1:3425/v1', protocol: 'openai', model: 'm', reasoningEffort: 'low', apiKey: 'k', credentialRevision: accountRevision },
-  ], activeProviderId: 'default', mcpServers: [], allowSearch: false }));
+  ], activeProviderId: 'default', mcpServers: [], allowSearch: false });
   await withLearnerDatabase(studioLearner, async db => {
     const host = studioHost(db), hooks = createStudioCommandHooks();
-    const port = await freePort();
     const shadowLoop = openShadowAudio(db, [activity], hooks);
-    const server = serve(db, {} as never, openLibrary(db, capture, content, plan, learner), {} as never, { routePacks: [shadowLoop.routes] } as never, port);
-    await new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve));
+    const library = openLibrary(db, capture, content, plan, learner);
+    const { origin, close } = await startStudioHttp(db, { routePacks: [shadowLoop.routes] }, { library });
     const api: Api = async (method, path, payload) => {
-      const res = await fetch(`http://127.0.0.1:${port}${path}`, payload === undefined ? { method }
-        : { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+      const res = await fetch(origin + path, payload === undefined ? { method } : { method, ...jsonBody(payload) });
       const bytes = Buffer.from(await res.arrayBuffer());
       return { status: res.status, bytes, type: res.headers.get('content-type') ?? '', body: res.headers.get('content-type')?.includes('json') ? JSON.parse(bytes.toString('utf8')) : null };
     };
@@ -122,9 +109,8 @@ it('shadow observation: 明文不落库、授权共享闸门、失败降级与�
       expect((await api('GET', `/api/artifacts/assets/${assetId}?session=${session}`)).status).toBe(404);
       expect((await api('GET', `/api/activities/shadow-observations?mountId=${mountId}`)).body).toEqual([]);
       expect((await db.query<{ n: number }>('SELECT count(*)::int AS n FROM facts WHERE learner_id=$1 AND type=$2', [studioLearner, shadowObservationType])).rows[0]!.n).toBe(0);
-    } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
-  }, { postgres: Boolean(testDatabaseUrl) });
-  if (priorSettingsFile === undefined) delete process.env.MANGEKYO_SETTINGS_FILE;
-  else process.env.MANGEKYO_SETTINGS_FILE = priorSettingsFile;
-  rmSync(settingsDir, { recursive: true, force: true });
+    } finally {
+      await close();
+    }
+  }, { postgres: Boolean(testDatabaseUrl) }).finally(config.close);
 }, 60_000);

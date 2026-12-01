@@ -11,12 +11,12 @@ import { workbookTextEvaluator } from '../../../modules/activity/workbook-assess
 import { workbookDraft } from '../../../modules/activity/workbook-values.ts';
 import { stableId, studioLearner } from '../identity.ts';
 import { openIntake } from '../intake.ts';
-import { serve } from '../http.ts';
 import { openResearch } from '../research.ts';
 import { saveSettings } from '../settings.ts';
 import { openWorkbook } from '../workbook.ts';
 import { openWorkbookAssessment, prepareWorkbookRelease, workbookAssessmentSlot } from '../workbook-assessment.ts';
 import { loadStudioTestModule } from './modules.ts';
+import { closeServer, listenLoopback, startStudioHttp } from './fixtures/studio-http.ts';
 
 const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]);
 const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0]);
@@ -52,12 +52,9 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
       if (payload.source) seenResearch.push(payload.source);
       res.writeHead(200, { 'content-type': 'application/json', 'x-actual-usd-micros': '1000' });
       res.end(JSON.stringify({ model: 'test-vision', choices: [{ message: { content: JSON.stringify({ title: '单题图证复习', steps: ['对照手写过程检查关键一步。'] }) } }] }));});
-    await new Promise<void>(resolve => llm.listen(0, '127.0.0.1', resolve));
-    const llmPort = (llm.address() as { port: number }).port;
+    const llmPort = await listenLoopback(llm);
     await saveSettings({ baseUrl: `http://127.0.0.1:${llmPort}/v1`, apiKey: 'test-key', model: 'test-vision', protocol: 'openai' });
     const tariff = { route: 'vision-research', endpoint: `http://127.0.0.1:${llmPort}/v1/chat/completions`, model: 'test-vision', reserveUsdMicros: 5000, retentionDays: 0, protocol: 'openai' as const };
-    const probe = createServer(); await new Promise<void>(resolve => probe.listen(0, '127.0.0.1', resolve));
-    const port = (probe.address() as { port: number }).port; await new Promise<void>(resolve => probe.close(() => resolve()));
     const [activity, capture, content, companion] = await Promise.all(['activity', 'capture', 'content', 'companion'].map(loadStudioTestModule));
     research = openResearch(db, activity!, companion!, undefined, undefined, undefined, tariff);
     assessment = openWorkbookAssessment(db, {
@@ -73,17 +70,11 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
       } : null,});
     const intake = openIntake(db, capture!, content!);
     const workbook = openWorkbook(db, activity!, { capture: capture!, assessment, onResearchFactsChanged: research.workbookChanged });
-    const server = serve(db, {} as never, {} as never, {} as never, {
-      notion: {} as never, textbook: {} as never, relationReview: {} as never, workbook, takeaways: {} as never,
-      organizer: {} as never, memory: {} as never, memoryManagement: {} as never, intake, capturePapers: {} as never,
-      workspace: {} as never, research, recall: {} as never, retention: {} as never, retentionComparison: {} as never, iqdb: {} as never,
-      carePause: {} as never,
-    }, port);
-    await new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve));
-    origin = `http://127.0.0.1:${port}`;
+    const studio = await startStudioHttp(db, { workbook, intake, research });
+    origin = studio.origin;
     try { await run(); } finally {
-      await new Promise<void>(resolve => server.close(() => resolve()));
-      await new Promise<void>(resolve => llm.close(() => resolve()));
+      await studio.close();
+      await closeServer(llm);
       vi.unstubAllEnvs();
       await rm(directory, { recursive: true, force: true });}}));
 

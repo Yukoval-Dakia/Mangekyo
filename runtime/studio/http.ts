@@ -10,7 +10,7 @@ import { ridingReview } from '../../modules/activity/workbook-views.ts';
 import type { openCapturePapers } from './capture-papers.ts';
 import type { CarePause } from './care-pause.ts';
 import { factId as classroomFactId } from './classroom.ts';
-import { compilePattern, createStudioRouteKit, readJsonBody, runAbortable, sendJson, type RoutePack, type StudioRouteKit } from './endpoint-kit.ts';
+import { compilePattern, createStudioRouteKit, endpointRequestId, expectedStudioRequestError, readJsonBody, requestError, runAbortable, sendJson, type RoutePack } from './endpoint-kit.ts';
 import { issueGraphQuickPaperResponse } from './graph-quick-paper.ts';
 import { studioLearner, ulidExact, ulidPattern } from './identity.ts';
 import { handleIntakeRequest, readBody, type openIntake } from './intake.ts';
@@ -30,7 +30,7 @@ import type { openResearch } from './research.ts';
 import type { openRetentionComparison } from './retention-comparison.ts';
 import type { openRetention } from './retention.ts';
 import type { openPracticeAdmission } from './sealed-practice.ts';
-import { cases, caseId, clientRequest, getSession, recentConversations, RequestError, type openStudio } from './sessions.ts';
+import { cases, caseId, getSession, recentConversations, RequestError, type openStudio } from './sessions.ts';
 import { freezeProviderAccount, loadSettings, publicSettings, saveLearnerSettings } from './settings.ts';
 import { serveSessionEvents } from './stream.ts';
 import { openTakeaway } from './takeaway.ts';
@@ -73,16 +73,14 @@ export function serve(
 ) {
   const transparency = student.transparency ?? openTransparency(db);
   const kit = createStudioRouteKit([]);
-  const { routes, raw, json, get, post, put, offline, pendingStatus, getOne, putOne, postOne } = kit;
+  const { routes, raw, json, get, post, put, offline, pendingStatus, getOne, putOne, postOne, abortablePost } = kit;
   const requireAdmission = () => { if (!student.practiceAdmission) throw new RequestError(404, '这个入口不存在。'); return student.practiceAdmission; };
   const tb = (id: string) => ({ learner: studioLearner, id });
   const { notion, textbook, relationReview, workbook, takeaways, organizer, memory, memoryManagement,
     capturePapers, workspace, research, recall, retention, retentionComparison, iqdb, carePause } = student;
   if (student.declarationSurface) get('/api/kernel/surface', () => student.declarationSurface!.catalog());
   get('/api/iqdb/questions', () => iqdb.questions());
-  raw('POST', '/api/iqdb/author', async (req, res) => {
-    const input = await readJsonBody(req); await runAbortable(res, s => iqdb.author(input, s), 201);
-  });
+  abortablePost('/api/iqdb/author', (input, signal) => iqdb.author(input, signal), 201);
   putOne('/api/iqdb/questions/:ulid/teaching', (id, input) => iqdb.setTeaching(id, input));
   const ob = student.onboarding;
   if (ob) {
@@ -128,9 +126,7 @@ export function serve(
   get('/api/papers/:ulid/attempts/:ulid/research', ([paperId, attemptId]) => research.worksheet(paperId!, attemptId!));
   get('/api/papers/:ulid/attempts/:ulid/research/:ulid/source', ([paperId, attemptId, id]) => research.source(paperId!, attemptId!, id!));
   get('/api/textbooks', () => textbook.list({ learner: studioLearner }));
-  raw('POST', '/api/textbooks/generate', async (req, res) => {
-    const input = await readJsonBody(req); await runAbortable(res, s => textbook.generate({ ...input, learner: studioLearner }, s), 201);
-  });
+  abortablePost('/api/textbooks/generate', (input, signal) => textbook.generate({ ...input, learner: studioLearner }, signal), 201);
   post('/api/textbooks', ({ requestId, clientEditSeq, page }) => textbook.create({ learner: studioLearner, requestId, clientEditSeq, page }), 201);
   offline('/api/textbooks/:ulid/pulse/questions', (input, _wm, [id]) => textbook.claim(tb(id!), input));
   getOne('/api/textbooks/:ulid/proposals', id => textbook.proposals(tb(id))); get('/api/textbooks/:ulid/proposals/:ulid', ([id, proposalId]) => textbook.proposal(tb(id!), proposalId!));
@@ -181,10 +177,7 @@ export function serve(
     sendJson(res, 201, receipt);
   });
   raw('GET', '/api/papers/:ulid/reading-context', (_req, res, [id], url) => runAbortable(res, s => workbook.readingLabels(id!, url.searchParams, s)));
-  raw('POST', '/api/papers/:ulid/reading-context', async (req, res, [id]) => {
-    const input = await readJsonBody(req);
-    await runAbortable(res, s => workbook.readingContext(id!, input, s));
-  });
+  abortablePost('/api/papers/:ulid/reading-context', (input, signal, [id]) => workbook.readingContext(id!, input, signal));
   postOne('/api/papers/:ulid/presentation', (id, input) => workbook.recordPresentation(id, input));
   get('/api/review', async () => [...await workbook.review(), ...ridingReview(await practice.read())]);
   get('/api/today', (_p, url) => organizer.today(url.searchParams)); get('/api/today/open', (_p, url) => organizer.open(url.searchParams));
@@ -234,7 +227,7 @@ export function serve(
   post('/api/classrooms/:ulid/(adjust|advance|skip|finish|archive)', (input, [id, op]) =>
     studio.classrooms.mutate(classroomFactId(id!), op as ClassroomOperation, input));
   const turnTail = (i: Record<string, unknown>) =>
-    [clientRequest(i.requestId), i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding] as const;
+    [endpointRequestId(i), i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding] as const;
   post('/api/sessions', i => studio.start(caseId(i.caseId), turnTail(i)[0], i.question, i.attachment,
     i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding), 202);
   postOne('/api/sessions/:ulid/artifact-actions', (id, input) => actOnArtifact(db, id, input));
@@ -259,12 +252,10 @@ export function serve(
     spaPageRegex: appPageRegex,
     oauthCallbackPath: '/api/notion/oauth/callback',
     routes,
-    makeError: (s, m, c) => new RequestError(s, m, c),
+    makeError: requestError,
     customErrorResponse: error => error instanceof TextbookConflictError ? { status: 409, body: error.toJSON() } : undefined,
     isExpectedRequestError: error =>
-      error instanceof RequestError ? { status: error.status, message: error.message, ...(error.responseCode && { responseCode: error.responseCode }) }
-      : error instanceof RecallRequestError ? { status: error.status, message: error.message }
-      : undefined,
+      expectedStudioRequestError(error) ?? (error instanceof RecallRequestError ? { status: error.status, message: error.message } : undefined),
     async beforeRoutes(req, res, path, method) {
       return handleIntakeRequest(student.intake, req, res, path, method, student.capturePapers, student.workbook);
     },

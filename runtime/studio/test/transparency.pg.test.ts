@@ -1,52 +1,34 @@
-import { createServer } from 'node:net';
 import { expect, it } from 'vitest';
-import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
-import { commandId, factId, type Revision } from '../../../kernel/src/declarations/ids.ts';
+import { factId, type Revision } from '../../../kernel/src/declarations/ids.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import type { Json } from '../../../kernel/src/declarations/types.ts';
 import { notionSelectionWitness } from '../../../modules/capture/notion-selection.ts';
 import { prepareNotionIngest } from '../../../modules/capture/notion-source.ts';
 import { captureSourceCommand } from '../../../modules/capture/source.ts';
 import { slotType, stableId, studioLearner } from '../identity.ts';
-import { serve } from '../http.ts';
 import { openStudioNotion } from '../notion.ts';
 import { openTransparency } from '../transparency.ts';
-import { loadStudioTestModule } from './modules.ts';
-
-async function freePort() {
-  return new Promise<number>((resolve, reject) => {
-    const probe = createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const addr = probe.address();
-      probe.close(() => resolve(typeof addr === 'object' && addr ? addr.port : 0));
-    });
-  });
-}
+import { loadStudioTestModule, studioTestCommands } from './modules.ts';
+import { startStudioHttp } from './fixtures/studio-http.ts';
 
 it.skipIf(!testDatabaseUrl)('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/overview with real-time revocation and honest unknown', () =>
   withLearnerDatabase(studioLearner, async db => {
     const [activity, capture, companion, content, learnerMod] = await Promise.all(
       ['activity', 'capture', 'companion', 'content', 'learner'].map(name => loadStudioTestModule(name)),
     );
-    const handle = createCommandHandler(db, { modules: [activity!, capture!, companion!, content!, learnerMod!], hooks: { async onFactsChanged() {} } });
     const notion = openStudioNotion(db, capture!);
-    const send = (type: string, key: string, input: Json, actor: 'learner' | 'companion' = 'learner', purpose = 'teaching') =>
-      handle({ learner: studioLearner, actor, purpose, id: commandId(stableId('tr-cmd', key)), type, input });
+    const { sendAs: send } = studioTestCommands(db, [activity!, capture!, companion!, content!, learnerMod!], 'tr-cmd', 'teaching');
 
-    const port = await freePort();
-    const transparency = openTransparency(db);
-    const server = serve(db, {} as never, {} as never, {} as never, { transparency } as never, port);
-    await new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve));
+    const { origin, close } = await startStudioHttp(db, { transparency: openTransparency(db) });
     const get = async (path: string) => {
-      const res = await fetch(`http://127.0.0.1:${port}${path}`);
+      const res = await fetch(origin + path);
       return { status: res.status, body: await res.json() as Record<string, unknown> };
     };
 
     try {
       expect((await get('/api/ai/activity')).body).toMatchObject({ running: [], handoffs: [], recentTools: [], usage: { currency: 'USD_MICROS', spentMicros: 0, limitMicros: null, recentCalls: [] }, pendingProposals: [] });
       expect((await get('/api/knowledge/graph')).body).toMatchObject({ nodes: [], edges: [], pendingProposals: [] });
-      const memHead = await fetch(`http://127.0.0.1:${port}/api/memory/overview`);
+      const memHead = await fetch(origin + '/api/memory/overview');
       expect(memHead.headers.get('content-security-policy')).toContain("font-src 'self' data:");
       expect((await get('/api/memory/overview')).body).toMatchObject({ categories: { preference: [], claim: [], state: [], refusal: [] }, stickyDirectives: [], hypotheses: [], calibration: { status: 'unknown', totalReconciliations: 0, confirmed: 0, missed: 0, recent: [] } });
       expect((await get('/api/memory/overview')).body).toMatchObject({ weaknessSummary: { status: 'insufficient_evidence', sampleCount: 0, neededCount: 2 } });
@@ -142,6 +124,7 @@ it.skipIf(!testDatabaseUrl)('serves /api/ai/activity, /api/knowledge/graph, and 
 
       const turnId = factId(stableId('tr', 'turn1'));
       const turnText = '先画图再推导；最近有点累；我习惯例题先行；不要推送刷题提醒';
+      const stateValidUntil = new Date(Date.now() + 86_400_000).toISOString();
       await send('activity.submitTurn', 'turn1', { id: turnId, data: { sessionId: turnId, caseId: 'companion', parentId: null, answer: turnText, memoryVersion: 1, workspaceRevision: 'w1', allowBackgroundUnderstanding: true, model: 'deepseek-v4.1-flash', baseUrl: 'http://127.0.0.1:4000/v1' } });
       const turnUse = (excerpt: string) => ({ id: turnId, rev: 1, accessEpoch: '0', start: turnText.indexOf(excerpt), excerpt });
       await send('companion.saveBelief', 'beliefs', {
@@ -149,7 +132,7 @@ it.skipIf(!testDatabaseUrl)('serves /api/ai/activity, /api/knowledge/graph, and 
         directives: [
           { id: factId(stableId('tr', 'm-pref')), data: { version: 1, action: 'remember', category: 'preference', origin: 'turn', authority: 'directive', text: '先画图再推导', scope: { kind: 'general' }, valid_until: null, supersedes: null, evidence_refs: [turnUse('先画图再推导')] } },
           { id: factId(stableId('tr', 'm-claim')), data: { version: 1, action: 'remember', category: 'claim', origin: 'turn', authority: 'directive', text: '我习惯例题先行', scope: { kind: 'general' }, valid_until: null, supersedes: null, evidence_refs: [turnUse('我习惯例题先行')] } },
-          { id: factId(stableId('tr', 'm-state')), data: { version: 1, action: 'remember', category: 'state', origin: 'turn', authority: 'directive', text: '最近有点累', scope: { kind: 'general' }, valid_until: '2026-12-01T00:00:00.000Z', supersedes: null, evidence_refs: [turnUse('最近有点累')] } },
+          { id: factId(stableId('tr', 'm-state')), data: { version: 1, action: 'remember', category: 'state', origin: 'turn', authority: 'directive', text: '最近有点累', scope: { kind: 'general' }, valid_until: stateValidUntil, supersedes: null, evidence_refs: [turnUse('最近有点累')] } },
           { id: factId(stableId('tr', 'm-refusal')), data: { version: 1, action: 'remember', category: 'refusal', origin: 'turn', authority: 'directive', refusal: { goal: 'practice', intent_key: 'drill', reopen_condition: { kind: 'learner_request' } }, text: '不要推送刷题提醒', scope: { kind: 'general' }, valid_until: null, supersedes: null, evidence_refs: [turnUse('不要推送刷题提醒')] } },
         ],
         hypotheses: [],
@@ -290,6 +273,6 @@ it.skipIf(!testDatabaseUrl)('serves /api/ai/activity, /api/knowledge/graph, and 
       expect(aiAfter.recentTools).toEqual([]);
       expect(aiAfter.handoffs.some(h => h.channel === 'notion' || h.channel === 'night_chain')).toBe(false);
     } finally {
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      await close();
     }
   }));

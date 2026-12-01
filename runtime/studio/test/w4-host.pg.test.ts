@@ -1,33 +1,20 @@
-import { createServer } from 'node:net';
 import { expect, it } from 'vitest';
-import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
-import { commandId, factId } from '../../../kernel/src/declarations/ids.ts';
-import type { Json } from '../../../kernel/src/declarations/types.ts';
+import { factId } from '../../../kernel/src/declarations/ids.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { stableId, studioLearner } from '../identity.ts';
-import { serve } from '../http.ts';
 import { w4RoutePack } from '../w4-routes.ts';
 import { openCarePause } from '../care-pause.ts';
 import { openKnowledgeMaintenance } from '../research-maintenance.ts';
 import { runLivingMineMaintenanceAddons } from '../../../modules/companion/living-mine-host.ts';
 import { buildAuthoredTextbookCommands } from '../../../modules/content/textbook-authoring.ts';
-import { loadStudioTestModule } from './modules.ts';
-
-const body = (input: unknown) => ({ headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) });
-const freePort = () => new Promise<number>((resolve, reject) => {
-  const probe = createServer();
-  probe.once('error', reject).listen(0, '127.0.0.1', () => {
-    const addr = probe.address();
-    probe.close(() => resolve(typeof addr === 'object' && addr ? addr.port : 0));});
-});
+import { loadStudioTestModule, studioFactEpoch, studioTestCommands } from './modules.ts';
+import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 
 it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine radar, playbook effectiveness, foreground yield', { timeout: 120_000 }, () =>
   withLearnerDatabase(studioLearner, async db => {
     const names = ['activity', 'capture', 'companion', 'content', 'learner', 'plan'] as const;
     const mods = Object.fromEntries(await Promise.all(names.map(async n => [n, await loadStudioTestModule(n)])));
-    const handle = createCommandHandler(db, { modules: Object.values(mods) as never, hooks: { async onFactsChanged() {} } });
-    const send = (type: string, key: string, input: Json, actor: 'learner' | 'companion' = 'learner') =>
-      handle({ learner: studioLearner, actor, purpose: 'storage', id: commandId(stableId('w4-seed', key)), type, input });
+    const { sendAs: send } = studioTestCommands(db, Object.values(mods), 'w4-seed', 'storage');
     const carePause = openCarePause(db, mods.companion!);
     let agentCalls = 0;
     const maintenance = openKnowledgeMaintenance(db, {
@@ -35,18 +22,10 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
       agent: async () => { agentCalls += 1; return { proposal: { shouldAct: true, rationale: 't', suggestedEdges: [], suggestedSummaryUpdates: [] }, usage: { model: 'm', durationMs: 1 } }; },
       loadProvider: async () => ({ baseUrl: 'http://127.0.0.1:3425/v1', model: 'mock', protocol: 'openai', reasoningEffort: 'low', apiKey: '', activeProviderId: 'mock', providers: [], mcpServers: [], exaApiKey: '', allowSearch: false }) as never,
     });
-    const port = await freePort();
-    const server = serve(db, {} as never, {} as never, {} as never,
-      { carePause, routePacks: [w4RoutePack(db, { carePause, content: mods.content!, learner: mods.learner! })] } as never, port);
-    await new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve));
-    const api = async (method: string, path: string, payload?: unknown, extraHeaders: Record<string, string> = {}) => {
-      const res = await fetch(`http://127.0.0.1:${port}${path}`, payload === undefined
-        ? { method, headers: extraHeaders }
-        : { method, headers: { 'content-type': 'application/json', ...extraHeaders }, body: JSON.stringify(payload) });
-      return { status: res.status, watermark: res.headers.get('x-deletion-watermark'), body: await res.json().catch(() => null) as any };};
-    const epochOf = async (id: string) =>
-      (await db.snapshot({ learner: studioLearner }, tx => tx.query<{ access_epoch: string }>(
-        'SELECT access_epoch::text FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, id]))).rows[0]!.access_epoch;
+    const routePacks = [w4RoutePack(db, { carePause, content: mods.content!, learner: mods.learner! })];
+    const { origin, close } = await startStudioHttp(db, { carePause, routePacks });
+    const api = studioJsonApi<any>(origin);
+    const epochOf = studioFactEpoch(db);
     const readCurrent = async (id: string) => (await db.snapshot({ learner: studioLearner }, tx => tx.query<{ rev: number; data: any; author: string }>(
       `SELECT f.current_rev AS rev, r.data, r.author FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
        WHERE f.learner_id=$1 AND f.id=$2`, [studioLearner, id]))).rows[0];
@@ -369,8 +348,8 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
         'SELECT current_rev AS rev, access_epoch::text AS epoch FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, mergeId]))).rows[0]!;
       const eRep = factId(stableId('w4', 'eRepoint'));
       const [qRepUse, mRepUse] = [{ id: qEmpty, rev: 1, accessEpoch: await epochOf(qEmpty) }, { id: mergeId, rev: mergeHead.rev, accessEpoch: mergeHead.epoch }];
-      await handle({ learner: studioLearner, actor: 'learner', purpose: 'teaching', id: commandId(stableId('w4-seed', 'eRep')), type: 'content.createKnowledgeEdge',
-        input: { id: eRep, purpose: 'teaching', edge: { kind: 'targets_concept', scope: 't', from: { kind: 'question', sourceUse: qRepUse }, to: { kind: 'concept', sourceUse: mRepUse }, sourceUses: [qRepUse, mRepUse] } } });
+      await send('content.createKnowledgeEdge', 'eRep', { id: eRep, purpose: 'teaching',
+        edge: { kind: 'targets_concept', scope: 't', from: { kind: 'question', sourceUse: qRepUse }, to: { kind: 'concept', sourceUse: mRepUse }, sourceUses: [qRepUse, mRepUse] } }, 'learner', 'teaching');
       const repGreen = (await api('GET', '/api/kb/gardening')).body.green.find((g: any) => g.actionKind === 'repoint_redirected_reference' && g.targetId === eRep);
       expect(repGreen).toBeTruthy();
       expect((await api('POST', '/api/kb/gardening/actions', { requestId: 'w4-rep-1', action: 'apply_green', actionId: repGreen.actionId })).status).toBe(200);
@@ -381,4 +360,6 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
       expect(repEdgeRow?.purpose).toContain('teaching');
       expect((await api('POST', '/api/kb/gardening/undo', { requestId: 'w4-rep-undo-1', actionId: repGreen.actionId, undo_token: repExec.undo_token })).status).toBe(200);
     } finally {
-      await new Promise<void>(resolve => server.close(() => resolve()));}}));
+      await close();
+    }
+  }));

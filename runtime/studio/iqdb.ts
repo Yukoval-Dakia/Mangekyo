@@ -22,12 +22,10 @@ import { createIqdbStudioHost, type IssueBankCallback } from '../../modules/lear
 import { parseRequest, purpose, storageRead, studioHost } from './identity.ts';
 import { intakeIdFor } from './intake-lifecycle.ts';
 import { enqueueQuestionVerification, readCurrentQuestionVerification } from './iqdb-verification.ts';
-import { notionSendBasis } from './notion.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from './record-flow.ts';
 import { clientRequest, RequestError } from './sessions.ts';
 import {
-  confirmedEndpointCall, endpointEffectIdentity, finishEndpointResult, preConfirmNotionDispatch,
-  resolveAuthorizedProvider, rethrowEndpointError, runEndpointEffect, type EndpointFailure,
+  requestError, resolveAuthorizedProvider, rethrowEndpointError, runConfirmedEndpointEffect,
 } from './endpoint-kit.ts';
 
 export { conceptLinksFromSnap, loadExposedQuestionIds, selectionEvidenceRows };
@@ -56,7 +54,7 @@ export function openIqdb(
   return createIqdbStudioHost({
     purpose, verificationConfigured, setWorkspaceTeachingCommand, materialType, intakeFactType,
     hasTeachingModules: Boolean(exec), hasActivityAndCapture: Boolean(activity && capture),
-    makeError: (s, m, c) => new RequestError(s, m, c),
+    makeError: requestError,
     parseClientRequest: clientRequest,
     validated: parse => parseRequest(parse, '题库请求无效。'),
     parseProposal, parsePaper, selectBankQuestions, bankProposalView, recordedReferences, questionSourceMaterialIds,
@@ -96,29 +94,20 @@ export function openIqdb(
       const resolution = (await resolveAuthorizedProvider({ loadProvider: authoring?.loadProvider }))!;
       const prepared = await prepareWithMaySend(resolution.maySend);
       if (prepared.kind === 'pool') return prepared;
-      const notionWitnesses = await preConfirmNotionDispatch(db, prepared.snapshots.values(), resolution.maySend, purpose).catch(rethrowEndpointError);
       const effectInput = { mode, ...(conceptId ? { conceptId } : {}), ...(sourceQuestionId ? { sourceQuestionId } : {}),
         ...(attemptId ? { attemptId } : {}), ...(count ? { count } : {}), ...(format ? { format } : {}),
         ...(issuePaper ? { issuePaper } : {}), provider: resolution.provider.model };
-      const result = await runEndpointEffect(db, endpointEffectIdentity('iqdb-author', requestId, effectInput as Json),
-        async (providerEffectId, checkDispatch) => {
-          const failure: { current?: EndpointFailure } = {};
-          const authored = await confirmedEndpointCall(db, checkDispatch, prepared.snapshots.values(), resolution.maySend,
-            () => authorFn(prepared.context, {
-              mode, ...(count !== undefined ? { count } : {}), ...(format === undefined ? {} : { format }),
-              provider: resolution.provider, requestId: providerEffectId, verify: true,
-              ...(signal ? { signal } : {}), ...(authoring?.pythonVerifier ? { pythonVerifier: authoring.pythonVerifier } : {}),
-            }), failure, undefined, purpose, undefined, signal);
-          if (!authored) {
-            if (failure.current) return { failed: failure.current } as unknown as Json;
-            throw new Error('出题模型未给出确定回执。');
-          }
-          return authored as unknown as Json;
-        }, { ...(notionWitnesses.length ? { authorize: async tx => { await notionSendBasis(tx, notionWitnesses, resolution.maySend, undefined, purpose); } } : {}),
-          ...(signal ? { signal } : {}) });
+      const authored = await runConfirmedEndpointEffect(db, {
+        scope: 'iqdb-author', requestId, input: effectInput as Json, facts: prepared.snapshots, maySend: resolution.maySend, purpose, signal,
+        missing: () => new Error('出题模型未给出确定回执。'),
+      }, providerEffectId => authorFn(prepared.context, {
+        mode, ...(count !== undefined ? { count } : {}), ...(format === undefined ? {} : { format }),
+        provider: resolution.provider, requestId: providerEffectId, verify: true,
+        ...(signal ? { signal } : {}), ...(authoring?.pythonVerifier ? { pythonVerifier: authoring.pythonVerifier } : {}),
+      }));
       return {
         kind: 'authored' as const, context: prepared.context, witnesses: prepared.witnesses, snapshots: prepared.snapshots,
-        authored: finishEndpointResult<Awaited<ReturnType<typeof authorFn>>>(result) as never,
+        authored: authored as never,
       };
     },
     buildAuthoredCommands: input => buildAuthoredQuestionCommands({ ...input, learner: host.scope.learner }).catch(rethrowEndpointError),

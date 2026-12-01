@@ -1,6 +1,3 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
 import { createCommandReadContext } from '../../../kernel/src/commands/reads.ts';
@@ -15,30 +12,23 @@ import { stableId, studioLearner } from '../identity.ts';
 import { studyTurn } from '../../../modules/activity/values.ts';
 import { attachmentCurrent } from '../reading.ts';
 import { getSession, readOwnStudyTurn, openStudio } from '../sessions.ts';
-import { loadStudioTestModule } from './modules.ts';
+import { loadStudioTestModule, studioFactEpoch } from './modules.ts';
+import { openStudioTestConfig } from './fixtures/studio-config.ts';
+import { seedStudioReply } from './fixtures/studio-pg.ts';
 
 const baseUrl = 'http://127.0.0.1:9/v1';
 const provider = {id: 'default', label: 'default', baseUrl, protocol: 'openai', model: 'm-test',
   reasoningEffort: 'high', apiKey: 'k', credentialRevision: 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7'} as const;
 const route = {providerId: 'default', protocol: 'openai', baseUrl, model: 'm-test',
   reasoningEffort: 'high', accountRevision: 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7'} as const;
-let dir: string, prevSettings: string | undefined, prevAccess: string | undefined;
+let config: ReturnType<typeof openStudioTestConfig>;
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'mangekyo-sessions-'));
-  prevSettings = process.env.MANGEKYO_SETTINGS_FILE;
-  prevAccess = process.env.MANGEKYO_WORKSPACE_ACCESS_FILE;
-  process.env.MANGEKYO_SETTINGS_FILE = join(dir, 'provider.json');
-  process.env.MANGEKYO_WORKSPACE_ACCESS_FILE = join(dir, 'access.json');
-  writeFileSync(process.env.MANGEKYO_SETTINGS_FILE, JSON.stringify(
-    {version: 2, activeProviderId: 'default', providers: [provider], mcpServers: []}));
+  config = openStudioTestConfig('mangekyo-sessions-');
+  config.writeSettings({version: 2, activeProviderId: 'default', providers: [provider], mcpServers: []});
 });
-afterEach(() => {
-  if (prevSettings === undefined) delete process.env.MANGEKYO_SETTINGS_FILE; else process.env.MANGEKYO_SETTINGS_FILE = prevSettings;
-  if (prevAccess === undefined) delete process.env.MANGEKYO_WORKSPACE_ACCESS_FILE; else process.env.MANGEKYO_WORKSPACE_ACCESS_FILE = prevAccess;
-  rmSync(dir, {recursive: true, force: true});
-});
-const access = (enabled: boolean) => writeFileSync(process.env.MANGEKYO_WORKSPACE_ACCESS_FILE!, JSON.stringify(
-  {version: 1, routes: {default: {enabled, baseUrl, protocol: 'openai', revision: 'wrev-1', credentialRevision: 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7'}}}));
+afterEach(() => config.close());
+const access = (enabled: boolean) => config.writeAccess(
+  {version: 1, routes: {default: {enabled, baseUrl, protocol: 'openai', revision: 'wrev-1', credentialRevision: 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7'}}});
 
 async function material(db: Db, key: string, text: string, granted: boolean) {
   const activity = await loadStudioTestModule('activity');
@@ -63,6 +53,7 @@ it.skipIf(!testDatabaseUrl)('enables workspace tools for authorized attachment t
   withLearnerDatabase(studioLearner, async db => {
     const activity = await loadStudioTestModule('activity');
     const studio = await openStudio(db, activity);
+    expect((await db.query("SELECT id FROM facts WHERE learner_id=$1 AND type='activity.studyRecord'", [studioLearner])).rows).toEqual([]);
     const text = '材料正文第一段。'.repeat(10) + '（整篇结束）';
 
     // materialId-only + workspace authorized + account confirmed → full tool stack
@@ -102,25 +93,21 @@ it.skipIf(!testDatabaseUrl)('enables workspace tools for authorized attachment t
     const followHandle = createCommandHandler(db, {modules: [activity], hooks: {async onFactsChanged() {}}});
     await followHandle({learner: studioLearner, actor: 'learner', purpose: 'teaching', type: 'activity.submitTurn',
       id: commandId(stableId('follow-origin')), input: {id: followParent, data: followOrigin}});
-    const epochOf = async (id: string) => (await db.snapshot({learner: studioLearner}, async tx =>
-      (await tx.query<{epoch: string}>(`SELECT access_epoch::text AS epoch FROM facts WHERE learner_id=$1 AND id=$2`, [tx.learner, id])).rows[0]?.epoch))!;
+    const epochOf = studioFactEpoch(db);
     const fullEpoch = await epochOf(fullId), deniedEpoch = await epochOf(deniedId);
-    await db.tx({learner: studioLearner}, tx => tx.withLearnerWrite(async tick => {
-      const fbId = stableId('follow-fb');
-      const manifest = JSON.stringify({version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
-        inputs: [{kind: 'fact', id: followParent, rev: 1, accessEpoch: '0', mode: 'following'}]});
-      await tx.insert('derivations', {learner_id: studioLearner, id: fbId, slot_type: 'activity.teachingFeedback',
-        slot_key: followParent, deriver: 'activity/evidence-tutor-learning-tools-v1', scope_keys: '{}',
-        value: JSON.stringify({action: 'companion_reply', model: 'm-test', rationale: 'ok', message: '首轮回复',
-          evidenceIds: [], reads: [], trace: [],
-          workspaceBasis: [{id: fullId, rev: 1, epoch: fullEpoch, type: 'activity.textMaterial'},
-            {id: fullId, rev: 1, epoch: '999', type: 'activity.textMaterial'},
-            {id: deniedId, rev: 1, epoch: deniedEpoch, type: 'activity.textMaterial'},
-            {id: stableId('missing-basis'), rev: 1, epoch: '0', type: 'content.asset'}]}), lifecycle: 'effective', freshness: 'current',
-        gather_tick: tick, effective_tick: tick, manifest});
-      await tx.insert('slot_state', {learner_id: studioLearner, slot_type: 'activity.teachingFeedback',
-        slot_key: followParent, current_id: fbId, last_id: fbId, changed_tick: tick, scope_keys: '{}'});
-    }));
+    const saveReply = (turnId: string, feedbackKey: string, deriver: string, basis?: object[]) =>
+      db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => seedStudioReply(tx, tick, {
+        turnId, id: stableId(feedbackKey), deriver, rememberHead: true,
+        reply: { model: 'm-test', rationale: 'ok', message: '首轮回复', evidenceIds: [], reads: [], trace: [], ...(basis && { workspaceBasis: basis }) },
+        manifest: { version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
+          inputs: [{ kind: 'fact', id: turnId, rev: 1, accessEpoch: '0', mode: 'following' }] },
+      })));
+    await saveReply(followParent, 'follow-fb', 'activity/evidence-tutor-learning-tools-v1', [
+      { id: fullId, rev: 1, epoch: fullEpoch, type: 'activity.textMaterial' },
+      { id: fullId, rev: 1, epoch: '999', type: 'activity.textMaterial' },
+      { id: deniedId, rev: 1, epoch: deniedEpoch, type: 'activity.textMaterial' },
+      { id: stableId('missing-basis'), rev: 1, epoch: '0', type: 'content.asset' },
+    ]);
     const enriched = await getSession(db, followParent);
     expect(enriched.turns[0]?.workspaceBasis).toEqual([
       {id: fullId, rev: 1, epoch: fullEpoch, type: 'activity.textMaterial', title: '材料', kind: 'material'},
@@ -142,18 +129,7 @@ it.skipIf(!testDatabaseUrl)('enables workspace tools for authorized attachment t
     const legacyOrigin = {...rest, sessionId: legacyParent, agentVersion: 1};
     await followHandle({learner: studioLearner, actor: 'learner', purpose: 'teaching', type: 'activity.submitTurn',
       id: commandId(stableId('legacy-origin')), input: {id: legacyParent, data: legacyOrigin}});
-    await db.tx({learner: studioLearner}, tx => tx.withLearnerWrite(async tick => {
-      const fbId = stableId('legacy-fb');
-      const manifest = JSON.stringify({version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
-        inputs: [{kind: 'fact', id: legacyParent, rev: 1, accessEpoch: '0', mode: 'following'}]});
-      await tx.insert('derivations', {learner_id: studioLearner, id: fbId, slot_type: 'activity.teachingFeedback',
-        slot_key: legacyParent, deriver: 'activity/evidence-tutor-confirmed-v1', scope_keys: '{}',
-        value: JSON.stringify({action: 'companion_reply', model: 'm-test', rationale: 'ok', message: '首轮回复',
-          evidenceIds: [], reads: [], trace: []}), lifecycle: 'effective', freshness: 'current',
-        gather_tick: tick, effective_tick: tick, manifest});
-      await tx.insert('slot_state', {learner_id: studioLearner, slot_type: 'activity.teachingFeedback',
-        slot_key: legacyParent, current_id: fbId, last_id: fbId, changed_tick: tick, scope_keys: '{}'});
-    }));
+    await saveReply(legacyParent, 'legacy-fb', 'activity/evidence-tutor-confirmed-v1');
     const legacy = await studio.answer(legacyParent, legacyParent, '继续追问', 'req-legacy', undefined, route);
     const legacyTurn = await saved(db, legacy.currentTurnId);
     expect(legacyTurn.workspaceRevision).toBeUndefined();

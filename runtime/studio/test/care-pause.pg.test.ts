@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
-import { slotType, stableId, studioLearner } from '../identity.ts';
+import { stableId, studioLearner } from '../identity.ts';
 import { openCarePause } from '../care-pause.ts';
 import { factId, openClassrooms } from '../classroom.ts';
 import { createStudioCommandHooks } from '../command-hooks.ts';
@@ -8,6 +8,7 @@ import { recentConversations, loadHistory } from '../sessions.ts';
 import { openTransparency } from '../transparency.ts';
 import { carePauseScope, carePauseTtlMs } from '../../../modules/companion/care-pause.ts';
 import { loadStudioTestModule } from './modules.ts';
+import { seedStudioFact as seedFact, seedStudioTurn as seedTurn } from './fixtures/studio-pg.ts';
 
 it.skipIf(!testDatabaseUrl)('records a short-lived removable care pause gate and resumes', () =>
   withLearnerDatabase(studioLearner, async db => {
@@ -35,15 +36,6 @@ it.skipIf(!testDatabaseUrl)('records a short-lived removable care pause gate and
   }));
 
 const f0 = { learner_id: studioLearner, purpose: ['teaching'] };
-async function seedFact(tx: any, tick: any, id: string, type: string, data: unknown) {
-  await tx.insert('facts', { ...f0, id, type, current_rev: 1, created_tick: tick, changed_tick: tick });
-  await tx.insert('fact_revs', { ...f0, sticky: false, fact_id: id, rev: 1, kind: 'value', author: 'learner', command_id: id, tick, data: JSON.stringify(data) });
-}
-async function seedTurn(tx: any, tick: any, id: string, fb: string, turn: Record<string, unknown>, reply: Record<string, unknown>) {
-  await seedFact(tx, tick, id, 'activity.studyTurn', { caseId: 'companion', model: 'm', baseUrl: 'http://x', ...turn });
-  await tx.insert('derivations', { learner_id: studioLearner, id: fb, slot_type: slotType, slot_key: id, deriver: 'd', scope_keys: '{}', value: JSON.stringify({ action: 'companion_reply', model: 'm', ...reply }), lifecycle: 'effective', freshness: 'current', gather_tick: tick, effective_tick: tick, manifest: JSON.stringify({ version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick, inputs: [] }) });
-  await tx.insert('slot_state', { learner_id: studioLearner, slot_type: slotType, slot_key: id, current_id: fb, scope_keys: '{}' });
-}
 
 it.skipIf(!testDatabaseUrl)('isolates D10 carePause turns', () => withLearnerDatabase(studioLearner, async db => {
   const seed = (key: string, answer: string, crisis: boolean) => db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {

@@ -1,7 +1,5 @@
-import { mkdtemp, rm } from 'node:fs/promises';
-import { createServer, type Server } from 'node:http';
-import { join } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { createServer } from 'node:http';
+import { expect, it } from 'vitest';
 import { commandId, derivationId, factId, isFactUnavailable, readEffectiveDerivation, storeSettledValue, type Revision, type Tick } from '../../../kernel/src/index.ts';
 import { applyFactWrites } from '../../../kernel/src/commands/writes.ts';
 import { readConceptAttemptEvidence } from '../../../modules/activity/concept-evidence.ts';
@@ -10,33 +8,21 @@ import { readWorkbookAppealGrade } from '../../../modules/learner/workbook-appea
 import { projectBatchConceptMastery } from '../../../modules/learner/knowledge-mastery.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { workbookPaperType, workbookRubricAssessmentVersion, workbookRubricVersion } from '../../../modules/activity/workbook-values.ts';
-import { serve } from '../http.ts';
 import { stableId, studioHost, studioLearner } from '../identity.ts';
 import { loadRecordFlowSnapshot } from '../record-flow.ts';
 import { saveLearnerSettings } from '../settings.ts';
 import { w5RoutePack } from '../w5-routes.ts';
-import { workbookAssessmentSlot } from '../workbook-assessment.ts';
 import { openWorkbook } from '../workbook.ts';
 import { loadStudioTestModule } from './modules.ts';
-
-const listen = (server: Server) => new Promise<number>((resolve, reject) => {
-  server.once('error', reject).listen(0, '127.0.0.1', () => {
-    const address = server.address();
-    if (!address || typeof address === 'string') reject(new Error('Missing listening address'));
-    else resolve(address.port);});
-});
-const close = (server: Server) => new Promise<void>(resolve => server.close(() => resolve()));
+import { openStudioTestConfig } from './fixtures/studio-config.ts';
+import { closeServer, jsonBody, listenLoopback, startStudioHttp } from './fixtures/studio-http.ts';
 
 it.skipIf(!testDatabaseUrl)('persists three separate review actions through real Studio HTTP and PostgreSQL', { timeout: 30_000 }, () =>
   withLearnerDatabase(studioLearner, async db => {
     const activity = await loadStudioTestModule('activity');
     const workbook = openWorkbook(db, activity);
     const host = studioHost(db);
-    const path = await mkdtemp(join(process.cwd(), '.wave-g3-test-'));
-    vi.stubEnv('MANGEKYO_SETTINGS_FILE', join(path, 'settings.json'));
-    vi.stubEnv('MANGEKYO_WORKSPACE_ACCESS_FILE', join(path, 'access.json'));
-    vi.stubEnv('MANGEKYO_LLM_BASE_URL', '');
-    vi.stubEnv('MANGEKYO_LLM_API_KEY', '');
+    const config = openStudioTestConfig('mangekyo-appeal-', { MANGEKYO_LLM_BASE_URL: '', MANGEKYO_LLM_API_KEY: '' });
 
     const prompts: { question: string; answer: string; rubric: string; appeal: unknown }[] = [];
     const provider = createServer(async (req, res) => {
@@ -53,23 +39,15 @@ it.skipIf(!testDatabaseUrl)('persists three separate review actions through real
         quote: input.answer, earned: verdict === 'partial' ? 2 : 4, possible: 4 }] });
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.end('data: ' + JSON.stringify({ model: 'appeal-fixture', choices: [{ delta: { content }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');});
-    let studio: Server | undefined;
+    let studio: Awaited<ReturnType<typeof startStudioHttp>> | undefined;
     try {
-      const providerPort = await listen(provider);
-      const probe = createServer();
-      const port = await listen(probe);
-      await close(probe);
-      const pack = w5RoutePack(db, { assessmentSlotType: workbookAssessmentSlot, retentionComparison: { get: async () => ({ state: 'missing' }) } });
-      studio = serve(db, {} as never, {} as never, {} as never, { workbook, routePacks: [pack] } as never, port);
-      const server = studio;
-      await new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve));
+      const providerPort = await listenLoopback(provider);
+      studio = await startStudioHttp(db, { workbook, routePacks: [w5RoutePack(db)] });
       const paperId = factId(stableId('workbook-paper', 'wave-g3-paper'));
       const attemptId = factId(stableId('workbook-attempt', 'wave-g3-attempt'));
-      const base = '/api/papers/' + paperId + '/attempts/' + attemptId;
+      const base = studio.origin + '/api/papers/' + paperId + '/attempts/' + attemptId;
       const call = async (resource: string, body?: object, status = 200) => {
-        const response = await fetch('http://127.0.0.1:' + port + base + resource, body ? {
-          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-        } : {});
+        const response = await fetch(base + resource, body ? { method: 'POST', ...jsonBody(body) } : {});
         const data = await response.json();
         expect(response.status, JSON.stringify(data)).toBe(status);
         return data;};
@@ -264,7 +242,8 @@ it.skipIf(!testDatabaseUrl)('persists three separate review actions through real
       ] } } });
       expect((await host.snapshot(loadRecordFlowSnapshot)).assessmentsByKey.get(`${attemptId}:q3`)?.verdict).not.toBe('correct');
     } finally {
-      if (studio) await close(studio);
-      await close(provider);
-      vi.unstubAllEnvs();
-      await rm(path, { recursive: true, force: true });}}));
+      await studio?.close();
+      if (provider.listening) await closeServer(provider);
+      config.close();
+    }
+  }));

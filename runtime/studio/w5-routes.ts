@@ -1,64 +1,38 @@
 import { assessWithAgent } from '../../executors/teaching/assessment-agent.ts';
 import { openWorkbookAppealHost } from '../../modules/companion/workbook-appeal-host.ts';
-import { readFactCollection } from '../../kernel/src/commands/fact-collection.ts';
-import { commandId, mapKernelError, type CommandHooks, type Db, type ReadTransaction } from '../../kernel/src/host-api.ts';
-import type { LoadedModule } from '../../kernel/src/loader.ts';
-import { assertDeletionWatermark } from '../../kernel/src/lifecycle.ts';
+import type { CommandHooks, Db, DbTransaction, ReadTransaction } from '../../kernel/src/host-api.ts';
 import { gatherExamPacingSlice, verifyExamPacingSlice, type ExamPacingSliceDeps } from '../../modules/activity/exam-pacing-slice.ts';
 import { storagePurpose } from '../../modules/activity/library-values.ts';
-import { studyRecord, studyRecordType } from '../../modules/activity/values.ts';
 import {
   classifyStudyMethodHostError, loadStudyMethodLibrary, saveStudyMethodTemplate, studyMethodTemplateOwnerId,
   undoStudyMethodTemplate,
 } from '../../modules/companion/study-method-host.ts';
-import { evaluateSensoryAnchor } from '../../modules/learner/sensory-anchor-evaluators.ts';
-import { collectPersonalMistakeDrillSources } from '../../modules/learner/record-flow.ts';
-import { listSatisfiedShadowComparisonKeys, readShadowCalibrationPkFromKeys } from '../../modules/learner/shadow-pk-host.ts';
 import { runExamPacingHostReview, type ExamPacingDeriver } from '../../modules/plan/exam-pacing-host.ts';
-import { openMicroDrillHost } from '../../modules/plan/micro-drill-host.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
-import { confirmedEndpointCall, resolveAuthorizedProvider, type RoutePack } from './endpoint-kit.ts';
+import { confirmedEndpointCall, endpointFactId, endpointRequestId, openStudioEndpointHost, requestError, resolveAuthorizedProvider, type RoutePack } from './endpoint-kit.ts';
 import { sameActiveProvider } from './harness.ts';
-import { purpose, stableId, studioHost, studioLearner, studioModule, ulidExact } from './identity.ts';
-import { createNotionReader, notionReadScope, NotionReadUnconfirmed, type CheckNotionRead } from './notion.ts';
-import { loadRecordFlowSnapshot } from './record-flow.ts';
-import { retentionComparisonWork } from './retention-comparison.ts';
+import { studioLearner, studioModule } from './identity.ts';
+import { createNotionReader, NotionReadUnconfirmed, type CheckNotionRead } from './notion.ts';
 import { isPracticeWorkbook } from './sealed-practice.ts';
-import { clientRequest, RequestError } from './sessions.ts';
+import { RequestError } from './sessions.ts';
 import { readWorkbookAssessment } from './workbook-assessment.ts';
 import { runEffect } from '../../kernel/src/work/index.ts';
 export function w5RoutePack(
   db: Db,
-  deps: {
-    readonly pythonHost?: { derive: ExamPacingDeriver };
-    readonly retentionComparison: { get: (key: string) => Promise<{ state: string; value?: unknown }> };
-    readonly assessmentSlotType: string;
-    readonly activity?: LoadedModule;
-    readonly hooks?: CommandHooks;
-  },
+  deps: { readonly pythonHost?: { derive: ExamPacingDeriver }; readonly hooks?: CommandHooks } = {},
 ): RoutePack {
-  const host = studioHost(db), owner = studyMethodTemplateOwnerId;
-  const recordHandler = deps.activity ? host.boundHandler([deps.activity], deps.hooks ?? createStudioCommandHooks()) : null;
-  const translateError = (error: unknown): never => {
-    if (error instanceof NotionReadUnconfirmed) throw new RequestError(503, '暂时无法核对 Notion 来源，请稍后重试。');
-    const mapped = classifyStudyMethodHostError(error);
-    if (mapped) throw new RequestError(mapped.status, mapped.message, mapped.code);
-    throw error;
-  };
-  const readOnly = <T>(run: (tx: ReadTransaction, check: CheckNotionRead) => Promise<T>) =>
-    notionReadScope(db, studioLearner, { readOnly: true }).read(run).catch(translateError);
-  const lockedWrite = <T>(raw: Record<string, unknown>, req: { headers?: Record<string, unknown> },
-    run: (tx: never, body: Record<string, unknown>) => Promise<T>) => {
-    const { deletionWatermark, ...body } = raw;
-    if (deletionWatermark !== undefined && typeof deletionWatermark !== 'string')
-      throw new RequestError(400, '删除水位格式无效。');
-    const wm = typeof req.headers?.['x-deletion-watermark'] === 'string' ? req.headers['x-deletion-watermark']
-      : deletionWatermark;
-    return host.lockedTx(async tx => {
-      if (wm !== undefined) await assertDeletionWatermark(tx, wm);
-      return run(tx as never, body);
-    }).catch(translateError);
-  };
+  const owner = studyMethodTemplateOwnerId;
+  const host = openStudioEndpointHost(db, error => error instanceof NotionReadUnconfirmed
+    ? { status: 503, message: '暂时无法核对 Notion 来源，请稍后重试。' }
+    : classifyStudyMethodHostError(error));
+  const templateWrite = (run: (tx: DbTransaction, owner: string, body: unknown) => Promise<unknown>) =>
+    async (raw: Record<string, unknown>, _params: readonly string[], req: { headers: Record<string, unknown> }) => {
+      const { deletionWatermark, ...body } = raw;
+      if (deletionWatermark !== undefined && typeof deletionWatermark !== 'string')
+        throw requestError(400, '删除水位格式无效。');
+      const header = req.headers['x-deletion-watermark'];
+      return host.writeAtWatermark(typeof header === 'string' ? header : deletionWatermark, tx => run(tx, owner, body));
+    };
   const pacingDeps = (tx: ReadTransaction, check: CheckNotionRead): ExamPacingSliceDeps => ({
     read: createNotionReader(tx, { purpose: storagePurpose, check, remoteOnly: true }),
     isPracticeWorkbook,
@@ -66,9 +40,9 @@ export function w5RoutePack(
       readWorkbookAssessment(inner, release, ref, { ...epochs, purpose: storagePurpose }),
   });
   const reviews = openWorkbookAppealHost({
-    host, checkWatermark: assertDeletionWatermark,
+    host, checkWatermark: host.assertDeletionWatermark,
     command: async (tx, bindCommandRead, input) => host.boundHandler([await studioModule('learner')], deps.hooks ?? createStudioCommandHooks(), tx, { bindCommandRead })(input),
-    readFormal: readWorkbookAssessment, fail: (status, message) => { throw new RequestError(status, message); },
+    readFormal: readWorkbookAssessment, fail: (status, message) => { throw requestError(status, message); },
     async evaluate({ id, rev, input, openTeaching, local }) {
       const route = await resolveAuthorizedProvider({ task: 'assessment', background: true });
       if (!route) return { pending: '尚无可用且获准的评阅模型，申诉待复核。' };
@@ -94,52 +68,24 @@ export function w5RoutePack(
       return 'pending' in result ? result : { ...result, model: result.reportedModel ?? route.provider.model, verify: basis.verify, basis: basis.manifest };
     },
   });
-  const microDrills = openMicroDrillHost({
-    snapshot: host.snapshot, clientRequest, makeError: (status, message) => new RequestError(status, message),
-    read: tx => host.read(tx, purpose), studyRecordText: fact => studyRecord(fact.value).text,
-    studyRecords: tx => readFactCollection(tx, host.read(tx, purpose), [studyRecordType]),
-    personalSources: async (tx, limit) => collectPersonalMistakeDrillSources(await loadRecordFlowSnapshot(tx), limit),
-    sensory: (spec, sub, mode) => evaluateSensoryAnchor(spec, sub as never, mode),
-    record: recordHandler ? (requestId, id, data) => recordHandler({
-      purpose, type: 'activity.recordEvidence', id: commandId(stableId('micro-drill-record', requestId)), input: { id, data },
-    }).catch(error => { throw mapKernelError<Error>(error, {
-      duplicate_command: () => new RequestError(409, '同一个请求标识已经用于不同微练作答。'),
-      otherwise: () => (error instanceof Error ? error : new Error('微练记录保存失败。')),
-    }); }) : null,
-  });
   return kit => {
     const path = '/api/papers/:ulid/attempts/:ulid';
     kit.get(path + '/review-actions', ([p, a]) => reviews.get(p!, a!));
-    kit.offline(path + '/self-evaluations', (raw, wm, [p, a]) => reviews.write(p!, a!, raw, clientRequest(raw.requestId), wm, 'self'));
-    kit.offline(path + '/appeals', (raw, wm, [p, a]) => reviews.write(p!, a!, raw, clientRequest(raw.requestId), wm, 'appeal'));
+    kit.offline(path + '/self-evaluations', (raw, wm, [p, a]) => reviews.write(p!, a!, raw, endpointRequestId(raw), wm, 'self'));
+    kit.offline(path + '/appeals', (raw, wm, [p, a]) => reviews.write(p!, a!, raw, endpointRequestId(raw), wm, 'appeal'));
     kit.offline(path + '/appeals/:item/reevaluate', (_, wm, [p, a, item]) => reviews.reevaluate(p!, a!, item!, wm));
-    kit.get('/api/study-method-templates', () => readOnly(async tx =>
+    kit.get('/api/study-method-templates', () => host.readNotion(async tx =>
       ({ templates: (await loadStudyMethodLibrary(tx, owner)).templates })));
-
-    kit.post('/api/study-method-templates', (raw, _p, req) =>
-      lockedWrite(raw, req, (tx, body) => saveStudyMethodTemplate(tx, owner, body)));
-
-    kit.post('/api/study-method-templates/undo', (raw, _p, req) =>
-      lockedWrite(raw, req, (tx, body) => undoStudyMethodTemplate(tx, owner, body)));
-
-    kit.get('/api/retention/shadow-pk', async () => {
-      const keys = await host.snapshot(tx => listSatisfiedShadowComparisonKeys(tx, retentionComparisonWork));
-      return readShadowCalibrationPkFromKeys(keys, key => deps.retentionComparison.get(key));
-    });
-
+    kit.post('/api/study-method-templates', templateWrite(saveStudyMethodTemplate));
+    kit.post('/api/study-method-templates/undo', templateWrite(undoStudyMethodTemplate));
     kit.get('/api/papers/exam-pacing', (_params, url) => {
       const rawPaper = url.searchParams.get('paperId');
-      if (rawPaper !== null && rawPaper !== '' && !ulidExact.test(rawPaper))
-        throw new RequestError(400, '试卷标识无效。');
-      const paperId = rawPaper === null || rawPaper === '' ? undefined : rawPaper;
+      const paperId = rawPaper ? endpointFactId(rawPaper, '试卷标识') : undefined;
       return runExamPacingHostReview({
-        gather: () => readOnly((tx, check) => gatherExamPacingSlice(tx, pacingDeps(tx, check), paperId)),
-        verify: gathered => readOnly((tx, check) => verifyExamPacingSlice(tx, pacingDeps(tx, check), gathered)),
+        gather: () => host.readNotion((tx, check) => gatherExamPacingSlice(tx, pacingDeps(tx, check), paperId)),
+        verify: gathered => host.readNotion((tx, check) => verifyExamPacingSlice(tx, pacingDeps(tx, check), gathered)),
         ...(deps.pythonHost === undefined ? {} : { derive: deps.pythonHost.derive }),
       });
     });
-
-    kit.get('/api/activities/micro-drill/catalog', (_params, url) => microDrills.catalog(url.searchParams.get('timeZone')));
-    kit.post('/api/activities/micro-drill/evaluate', raw => microDrills.evaluate(raw));
   };
 }

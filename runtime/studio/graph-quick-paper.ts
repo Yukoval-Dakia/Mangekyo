@@ -10,10 +10,11 @@ import { buildSelectionEvidenceSlice, buildUnifiedExposureLocks, finalizeQuestio
   type QuestionSelectionPlan } from '../../modules/learner/question-selection.ts';
 import { finalizeNodePracticeSelection, selectQuestionsForConceptNode } from '../../modules/plan/node-practice.ts';
 import type { PythonDeriverHost } from '../../executors/python-deriver/host.ts';
-import { storageRead, studioLearner } from './identity.ts';
+import { openStudioEndpointHost } from './endpoint-kit.ts';
+import { storageRead } from './identity.ts';
 import { intakeIdFor } from './intake-lifecycle.ts';
 import { createKnowledgeGraphAccess } from './knowledge-graph.ts';
-import { createNotionReader, notionReadScope } from './notion.ts';
+import { createNotionReader } from './notion.ts';
 import { loadAuthorizedRecordFlowSnapshot } from './record-flow.ts';
 import { loadExposedQuestionIds, selectionEvidenceRows } from './iqdb.ts';
 import { RequestError } from './sessions.ts';
@@ -31,7 +32,7 @@ export async function issueGraphQuickPaperResponse(
   const durationMinutes = input.durationMinutes as number | undefined;
   if (durationMinutes !== undefined && (typeof durationMinutes !== 'number' || !Number.isSafeInteger(durationMinutes) ||
       durationMinutes < 1 || durationMinutes > 240)) throw new RequestError(400, '练习时长无效。');
-  const prepared = await notionReadScope(db, studioLearner, { readOnly: true }).read(async (tx, check) => {
+  const prepared = await openStudioEndpointHost(db).readNotion(async (tx, check) => {
     const read = snapshotFactReaders(tx)('storage', () => true);
     const gated = createNotionReader(tx, { purpose: 'storage', check, remoteOnly: true, base: read });
     const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, gated, 'storage', check, read.preloadFollowing));

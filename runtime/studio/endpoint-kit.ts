@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
+import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
 import {
   compileHttpPattern,
   createHttpRouteKit,
@@ -9,12 +11,14 @@ import {
   sendHttpJson,
   type CompiledHttpRoute,
   type EndpointFailureRecord,
-  type HttpRouteAction,
 } from '../../kernel/src/http-kit.ts';
+import { assertDeletionWatermark, LifecycleError } from '../../kernel/src/lifecycle.ts';
 import {
+  commandId,
   isFactUnavailable,
   type Db,
   type DbTransaction,
+  type FactId,
   type FactSnapshot,
   type Json,
   type ReadTransaction,
@@ -27,17 +31,73 @@ import { AssetBasisError } from '../../modules/content/asset.ts';
 import { QuestionAuthoringError } from '../../modules/content/question-authoring.ts';
 import { TextbookAuthoringNotFoundError, TextbookAuthoringValidationError } from '../../modules/content/textbook-authoring.ts';
 import { captureSourceType } from '../../modules/capture/source.ts';
-import { submittedWatermark } from '../../modules/capture/request.ts';
-import { modelRecipientId, stableId, studioHost, studioLearner } from './identity.ts';
-import { confirmNotionDispatch, notionRecipient, notionSendBasis, type NotionRecipient } from './notion.ts';
+import { clientRequest, RequestError, submittedWatermark } from '../../modules/capture/request.ts';
+import { modelRecipientId, stableId, studioHost, studioLearner, ulidExact } from './identity.ts';
+import {
+  confirmNotionDispatch, notionReadScope, notionRecipient, notionSendBasis, type CheckNotionRead, type NotionRecipient,
+} from './notion.ts';
 import { loadSettings, readWorkspaceAccess } from './settings.ts';
-import { RequestError } from './sessions.ts';
 
 export type Settings = Awaited<ReturnType<typeof loadSettings>>;
 export type ProviderResolution = { readonly provider: Settings; readonly workspaceRevision: string; readonly maySend: NotionRecipient };
 export type EndpointFailure = EndpointFailureRecord;
-export type RouteAction = HttpRouteAction;
-export type CompiledRoute = CompiledHttpRoute;
+type NotionEndpoint<Tx, Result> = (tx: Tx, check: CheckNotionRead) => Promise<Result>;
+type ErrorClassifier = (error: unknown) => EndpointFailure | null | undefined;
+
+export const requestError = (status: number, message: string, code?: string) => new RequestError(status, message, code);
+export const isRequestError = (error: unknown) => error instanceof RequestError;
+
+export function expectedStudioRequestError(error: unknown) {
+  if (error instanceof LifecycleError) {
+    return { status: error.status, message: error.message, ...(error.code !== undefined && { responseCode: error.code }) };
+  }
+  if (isRequestError(error)) return { status: error.status, message: error.message, ...(error.responseCode && { responseCode: error.responseCode }) };
+  return undefined;
+}
+
+export function endpointFactId(value: string, label: string): FactId {
+  if (!ulidExact.test(value)) throw requestError(400, `${label}无效。`);
+  return value as FactId;
+}
+
+export const endpointRequestId = (input: unknown) =>
+  clientRequest(input && typeof input === 'object' ? (input as Record<string, unknown>).requestId : undefined);
+
+export const endpointDigest = (input: Json) => createHash('sha256').update(canonicalJsonString(input)).digest('hex');
+export const endpointCommand = <Input>(purpose: string, type: string, id: string, input: Input, deletionWatermark?: string) =>
+  ({ purpose, type, id: commandId(id), input, ...(deletionWatermark === undefined ? {} : { deletionWatermark }) });
+
+export function openStudioEndpointHost(db: Db, classify?: ErrorClassifier) {
+  const host = studioHost(db);
+  const reject = (error: unknown): never => {
+    const failure = classify?.(error);
+    throw failure ? requestError(failure.status, failure.message, failure.code) : error;
+  };
+  const guard = <Args extends [ReadTransaction, ...unknown[]], Result>(
+    watermark: string | undefined, run: (...args: Args) => Promise<Result>,
+  ) => async (...args: Args) => {
+    if (watermark !== undefined) await assertDeletionWatermark(args[0], watermark);
+    return run(...args);
+  };
+  const readNotion = <Result>(run: NotionEndpoint<ReadTransaction, Result>) =>
+    notionReadScope(db, studioLearner, { readOnly: true }).read(run).catch(reject);
+  const offlineNotion = <Input, Result>(
+    parse: (raw: Record<string, unknown>, requestId: string) => Input,
+    probe: NotionEndpoint<ReadTransaction, void>,
+    write: (tx: DbTransaction, check: CheckNotionRead, parsed: Input) => Promise<Result>,
+  ) => async (raw: Record<string, unknown>, watermark: string) => {
+    try {
+      const input = parse(raw, endpointRequestId(raw));
+      const commit: NotionEndpoint<DbTransaction, Result> = (tx, check) => write(tx, check, input);
+      return await notionReadScope(db, studioLearner).read(guard(watermark, probe), guard(watermark, commit));
+    } catch (error) {
+      return reject(error);
+    }
+  };
+  const writeAtWatermark = <Result>(watermark: string | undefined, run: (tx: DbTransaction) => Promise<Result>) =>
+    host.lockedTx(guard(watermark, run)).catch(reject);
+  return { ...host, readNotion, offlineNotion, writeAtWatermark, assertDeletionWatermark };
+}
 
 const TRANSIENT_PROVIDER_CODES = new Set(['model_unavailable', 'provider_unavailable', 'provider_configuration', 'provider_timeout']);
 
@@ -72,7 +132,7 @@ export async function resolveAuthorizedProvider(options: {
   return { provider: settings, workspaceRevision: revision, maySend: notionRecipient(modelRecipientId(settings, revision)) };
 }
 
-export function notionWitnessesOf(facts: Iterable<FactSnapshot>) {
+function notionWitnessesOf(facts: Iterable<FactSnapshot>) {
   const witnesses = [];
   for (const fact of facts) {
     if (fact.type === captureSourceType) {
@@ -92,20 +152,7 @@ async function preConfirmNotionWitnesses(
   return witnesses;
 }
 
-export const preConfirmNotionDispatch = (
-  db: Db, facts: Iterable<FactSnapshot>, maySend: NotionRecipient, readPurpose = 'teaching', learner: typeof studioLearner = studioLearner,
-) => preConfirmNotionWitnesses(db, notionWitnessesOf(facts), maySend, readPurpose, learner);
-
-export async function confirmAuthorizedNotionDispatch(
-  db: Db, tx: ReadTransaction, facts: Iterable<FactSnapshot>, maySend: NotionRecipient, readPurpose = 'teaching', learner: typeof studioLearner = studioLearner,
-) {
-  await confirmNotionDispatch(db, await notionSendBasis(tx, notionWitnessesOf(facts), maySend, undefined, readPurpose), learner);
-}
-
-export const endpointEffectIdentity = (scope: string, requestId: string, input: Json) =>
-  ({ ownerId: stableId('studio-endpoint-effects'), stepKey: `${scope}:${requestId}`, label: scope, input });
-
-export function endpointError(error: unknown): RequestError | undefined {
+function endpointError(error: unknown): RequestError | undefined {
   if (error instanceof AuthoringError) return new RequestError(error.status, error.message, error.code);
   if (error instanceof TeachingError) return new RequestError(error.code === 'provider_unavailable' ? 503 : 502, error.message, error.code);
   if (error instanceof TextbookAuthoringNotFoundError || error instanceof TextbookAuthoringValidationError) {
@@ -122,33 +169,7 @@ export function rethrowEndpointError(error: unknown): never {
   throw endpointError(error) ?? error;
 }
 
-export function runEndpointEffect(
-  db: Db,
-  identity: { ownerId: string; stepKey: string; label: string; input: Json; learner?: typeof studioLearner },
-  invoke: (providerEffectId: string, checkDispatch: (tx: DbTransaction) => Promise<void>) => Promise<Json>,
-  options?: { authorize?: (tx: ReadTransaction) => Promise<void>; signal?: AbortSignal },
-): Promise<Json> {
-  return runDurableEndpointEffect(db, { ...identity, learner: identity.learner ?? studioLearner }, invoke, {
-    makeError: (s, m, c) => new RequestError(s, m, c),
-    mapError: endpointError,
-    isKnownRequestError: e => e instanceof RequestError,
-    ...(options?.authorize ? { authorize: options.authorize } : {}),
-    ...(options?.signal ? { signal: options.signal } : {}),
-  });
-}
-
-export function finishEndpointResult<T extends Record<string, unknown>>(result: Json): T {
-  const outcome = result as { failed?: EndpointFailure } & T;
-  if (outcome.failed) throw new RequestError(outcome.failed.status, outcome.failed.message, outcome.failed.code);
-  return outcome;
-}
-
-export const dispatchInLock = <T, R>(
-  db: Db, checkDispatch: (tx: DbTransaction) => Promise<void>, authorize: (tx: DbTransaction) => Promise<void>,
-  invoke: () => Promise<T>, settle: (started: Promise<T>) => Promise<R>, learner: typeof studioLearner = studioLearner,
-) => dispatchLockedEffect(db, learner, checkDispatch, authorize, invoke, settle);
-
-export async function invokeEndpointModel<T>(
+async function invokeEndpointModel<T>(
   invoke: () => Promise<T | undefined>, failure: { current?: EndpointFailure }, signal?: AbortSignal,
 ): Promise<T | undefined> {
   try {
@@ -170,18 +191,59 @@ export function confirmedEndpointCall<T>(
 ): Promise<T | undefined> {
   const witnesses = notionWitnessesOf(facts);
   return preConfirmNotionWitnesses(db, witnesses, maySend, readPurpose, learner)
-    .then(() => dispatchInLock(db, checkDispatch, async tx => {
+    .then(() => dispatchLockedEffect(db, learner, checkDispatch, async tx => {
       if (witnesses.length) await notionSendBasis(tx, witnesses, maySend, undefined, readPurpose);
       await authorize?.(tx);
-    }, () => invokeEndpointModel(invoke, failure, signal), async outcome => outcome, learner));
+    }, () => invokeEndpointModel(invoke, failure, signal), async outcome => outcome));
 }
 
-export const readJsonBody = (req: IncomingMessage) => readHttpJsonObject(req, (s, m) => new RequestError(s, m));
+export async function runConfirmedEndpointEffect<Result>(
+  db: Db,
+  { scope, requestId, input, facts, maySend, purpose, learner = studioLearner, signal, missing }: {
+    scope: string; requestId: string; input: Json; facts: ReadonlyMap<unknown, FactSnapshot>;
+    maySend: NotionRecipient; purpose: string; learner?: typeof studioLearner; signal?: AbortSignal | undefined;
+    missing: () => Error;
+  },
+  invoke: (providerEffectId: string) => Promise<Result | undefined>,
+): Promise<Result> {
+  const witnesses = await preConfirmNotionWitnesses(db, notionWitnessesOf(facts.values()), maySend, purpose, learner)
+    .catch(rethrowEndpointError);
+  const result = await runDurableEndpointEffect(db,
+    { ownerId: stableId('studio-endpoint-effects'), stepKey: `${scope}:${requestId}`, label: scope, input, learner },
+    async (effectId, checkDispatch) => {
+      const failure: { current?: EndpointFailure } = {};
+      const value = await confirmedEndpointCall(db, checkDispatch, facts.values(), maySend,
+        () => invoke(effectId), failure, learner, purpose, undefined, signal);
+      if (!value) {
+        if (failure.current) return { failed: failure.current } as unknown as Json;
+        throw missing();
+      }
+      return value as unknown as Json;
+    },
+    {
+      makeError: requestError, mapError: endpointError, isKnownRequestError: isRequestError,
+      ...(witnesses.length ? { authorize: async tx => { await notionSendBasis(tx, witnesses, maySend, undefined, purpose); } } : {}),
+      ...(signal ? { signal } : {}),
+    });
+  const outcome = result as Result & { failed?: EndpointFailure };
+  if (outcome.failed) throw requestError(outcome.failed.status, outcome.failed.message, outcome.failed.code);
+  return outcome;
+}
+
+export const readJsonBody = (req: IncomingMessage) => readHttpJsonObject(req, requestError);
 export const sendJson = sendHttpJson;
 export const runAbortable = runHttpAbortable;
 export const compilePattern = compileHttpPattern;
-export const createStudioRouteKit = (routes: CompiledRoute[]) =>
-  createHttpRouteKit(routes, { readJson: readJsonBody, parseWatermark: submittedWatermark });
+export function createStudioRouteKit(routes: CompiledHttpRoute[]) {
+  const kit = createHttpRouteKit(routes, { readJson: readJsonBody, parseWatermark: submittedWatermark });
+  const abortablePost = (
+    path: string, run: (input: Record<string, unknown>, signal: AbortSignal, params: readonly string[]) => Promise<unknown>,
+    status?: number,
+  ) => kit.raw('POST', path, async (req, res, params) => {
+    const input = await readJsonBody(req);
+    await runAbortable(res, signal => run(input, signal, params), status);
+  });
+  return { ...kit, abortablePost };
+}
 export type StudioRouteKit = ReturnType<typeof createStudioRouteKit>;
 export type RoutePack = (kit: StudioRouteKit) => void;
-export const mountRoutePack = (kit: StudioRouteKit, pack: RoutePack) => pack(kit);

@@ -2,7 +2,7 @@ import { openLearningTools } from '../learning-tools.ts';
 import { createLearningTurn } from '../../../executors/teaching/learning-turn.ts';
 import { studyToolDiscovery } from '../../../executors/teaching/study-tool-discovery.ts';
 import { studyToolResults } from '../../../executors/teaching/study-tool-results.ts';
-import { createServer } from 'node:net';
+import type { Db } from '../../../kernel/src/host-api.ts';
 import { expect, it } from 'vitest';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { createCommandReadContext } from '../../../kernel/src/index.ts';
@@ -18,36 +18,22 @@ import { assessmentSubmission } from '../../../modules/activity/assessment-value
 import { workbookAssessmentValue, workbookAttemptView } from '../../../modules/activity/workbook-assessment-values.ts';
 import { validateBankItem } from '../../../modules/activity/question-assessment.ts';
 import { summarizeRetentionReplay } from '../../../modules/learner/retention-replay.ts';
+import { listSatisfiedShadowComparisonKeys, readShadowCalibrationPkFromKeys } from '../../../modules/learner/shadow-pk-host.ts';
 import { workbookAttemptType, workbookGradingVersion, workbookPaperType } from '../../../modules/activity/workbook-values.ts';
 import { calcOutputDigest, freezeCalcBindingsForMount } from '../../../modules/content/calc-binding-host.ts';
-import { stableId, studioLearner } from '../identity.ts';
+import { stableId, studioHost, studioLearner } from '../identity.ts';
 import { openClassrooms } from '../classroom.ts';
 import { mountArtifact, turnArtifacts } from '../presentation-store.ts';
 import { openCarePause } from '../care-pause.ts';
 import { retentionComparisonWork } from '../retention-comparison.ts';
-import { workbookAssessmentSlot } from '../workbook-assessment.ts';
-import { serve } from '../http.ts';
 import { w5RoutePack } from '../w5-routes.ts';
 import { createStudioCommandHooks } from '../command-hooks.ts';
 import { loadStudioTestModule } from './modules.ts';
+import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
+import { seedStudioFact as seedFact, seedStudioTurn } from './fixtures/studio-pg.ts';
 
-const freePort = () => new Promise<number>((resolve, reject) => {
-  const probe = createServer();
-  probe.once('error', reject).listen(0, '127.0.0.1', () => {
-    const addr = probe.address();
-    probe.close(() => resolve(typeof addr === 'object' && addr ? addr.port : 0));});
-});
-
-const f0 = { learner_id: studioLearner, purpose: ['teaching'] };
-async function seedFact(tx: any, tick: any, id: string, type: string, data: unknown, purpose = ['teaching']) {
-  await tx.insert('facts', { learner_id: studioLearner, purpose, id, type, current_rev: 1, created_tick: tick, changed_tick: tick });
-  await tx.insert('fact_revs', { learner_id: studioLearner, purpose, sticky: false, fact_id: id, rev: 1, kind: 'value', author: 'learner', command_id: id, tick, data: JSON.stringify(data) });
-}
-async function seedTurn(tx: any, tick: any, id: string, fb: string, turn: Record<string, unknown>, reply: Record<string, unknown>) {
-  await seedFact(tx, tick, id, 'activity.studyTurn', { caseId: 'companion', model: 'm', baseUrl: 'http://x', ...turn });
-  await tx.insert('derivations', { learner_id: studioLearner, id: fb, slot_type: 'activity.teachingFeedback', slot_key: id, deriver: 'd', scope_keys: '{}', value: JSON.stringify({ action: 'companion_reply', model: 'm', ...reply }), lifecycle: 'effective', freshness: 'current', gather_tick: tick, effective_tick: tick, manifest: JSON.stringify({ version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: String(tick), inputs: [] }) });
-  await tx.insert('slot_state', { learner_id: studioLearner, slot_type: 'activity.teachingFeedback', slot_key: id, current_id: fb, scope_keys: '{}' });
-}
+const seedTurn: typeof seedStudioTurn = (tx, tick, id, feedbackId, turn, reply) =>
+  seedStudioTurn(tx, tick, id, feedbackId, turn, reply, String(tick));
 
 const step = (n: number, kind: string, blocksSpoiler = false) => ({
   stepId: `s${n}`, kind, title: `第${n}步`, promptHint: `提示${n}`, observationRequired: true, blocksSpoiler,
@@ -58,29 +44,18 @@ const templatePayload = (overrides: Record<string, unknown> = {}) => ({
   observationRequirements: ['作答结果'], author: 'learner', ...overrides,
 });
 
-type Api = (method: string, path: string, payload?: unknown, headers?: Record<string, string>) => Promise<{ status: number; body: any }>;
-async function startW5Server(db: any, deps: { retentionComparison: any; pythonHost?: any }): Promise<{ api: Api; close: () => Promise<void> }> {
+async function startW5Server(db: Db, deps?: Parameters<typeof w5RoutePack>[1]) {
   const companion = await loadStudioTestModule('companion');
   const activity = await loadStudioTestModule('activity');
   const carePause = openCarePause(db, companion);
   const classrooms = openClassrooms(db, activity, createStudioCommandHooks());
-  const pack = w5RoutePack(db, {
-    retentionComparison: deps.retentionComparison, assessmentSlotType: workbookAssessmentSlot,
-    ...(deps.pythonHost === undefined ? {} : { pythonHost: deps.pythonHost }),});
-  const port = await freePort();
-  const server = serve(db, { classrooms } as never, {} as never, {} as never, { carePause, routePacks: [pack] } as never, port);
-  await new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve));
-  const api: Api = async (method, path, payload, headers = {}) => {
-    const res = await fetch(`http://127.0.0.1:${port}${path}`, payload === undefined
-      ? { method, headers }
-      : { method, headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(payload) });
-    return { status: res.status, body: await res.json().catch(() => null) };};
-  return { api, close: () => new Promise(resolve => server.close(() => resolve())) };
+  const { origin, close } = await startStudioHttp(db, { carePause, routePacks: [w5RoutePack(db, deps)] }, { sessions: { classrooms } });
+  return { api: studioJsonApi<any>(origin), close };
 }
 
 it.skipIf(!testDatabaseUrl)('W5 host: study-method library, cross-template undo isolation, re-save after undo, post-erasure & classroom freeze', { timeout: 120_000 }, () =>
   withLearnerDatabase(studioLearner, async db => {
-    const { api, close } = await startW5Server(db, { retentionComparison: { get: async () => undefined } });
+    const { api, close } = await startW5Server(db);
     try {
       const initial = await api('GET', '/api/study-method-templates');
       expect(initial.status).toBe(200);
@@ -303,7 +278,7 @@ it.skipIf(!testDatabaseUrl)('W5 host: calc bindings enforce teaching purpose, de
       ...args, calcBindings: [binding({ outputSha256: v2Digest }), binding({ handle: '@calc_copy', outputSha256: v2Digest })],
     }, authorize)).toMatchObject({ code: 'invalid_args' });}));
 
-it.skipIf(!testDatabaseUrl)('W5 host: shadow-pk avoids pending starvation/nested tx and exam-pacing sends authorized CanonicalEvidenceSliceV1', { timeout: 120_000 }, () =>
+it.skipIf(!testDatabaseUrl)('shadow comparison avoids pending starvation and W5 exam-pacing sends authorized CanonicalEvidenceSliceV1', { timeout: 120_000 }, () =>
   withLearnerDatabase(studioLearner, async db => {
     const pEstimate = (probability: number) => ({
       kind: 'probabilistic' as const, probability, interval: [probability, probability] as const,
@@ -316,16 +291,18 @@ it.skipIf(!testDatabaseUrl)('W5 host: shadow-pk avoids pending starvation/nested
       baseline: { probability: 0.5 },}));
     const summary = summarizeRetentionReplay(replayCases);
     const key = stableId('w5shadow', 'cmp');
-    const retentionComparison = {
-      get: async (slotKey: string) => (slotKey === key ? { state: 'complete', value: summary } : undefined),};
+    const readShadowComparison = async () => readShadowCalibrationPkFromKeys(
+      await studioHost(db).snapshot(tx => listSatisfiedShadowComparisonKeys(tx, retentionComparisonWork)),
+      async slotKey => slotKey === key ? { state: 'complete', value: summary } : { state: 'missing' },
+    );
     const derivedInputs: unknown[] = [];
     const pythonHost = {
       derive: async (deriver: string, input: unknown) => {
         derivedInputs.push({ deriver, input });
         return { kind: 'ok', outcome: { kind: 'value', value: { method_version: 'plan/exam-pacing@1', attempts: [], strategy: { kind: 'unknown', reason: 'insufficient-comparable-attempts' } } } };},};
-    const { api, close } = await startW5Server(db, { retentionComparison, pythonHost });
+    const { api, close } = await startW5Server(db, { pythonHost });
     try {
-      expect((await api('GET', '/api/retention/shadow-pk')).body).toMatchObject({ verdict: 'insufficient_sample', memoryLayerBoundary: 'read_only_proposal' });
+      expect(await readShadowComparison()).toMatchObject({ verdict: 'insufficient_sample', memoryLayerBoundary: 'read_only_proposal' });
 
       // P2-2: 10 newer pending rows must not starve the older satisfied comparison.
       await db.tx({ learner: studioLearner }, (tx: any) => tx.withLearnerWrite(async (tick: any) => {
@@ -336,10 +313,9 @@ it.skipIf(!testDatabaseUrl)('W5 host: shadow-pk avoids pending starvation/nested
           const pk = stableId('w5shadow', `pend${i}`);
           await tx.insert('slot_state', { learner_id: studioLearner, slot_type: retentionComparisonWork, slot_key: pk, scope_keys: '{}', changed_tick: tick });
           await requestWork(tx, tick, { slotType: retentionComparisonWork, slotKey: pk, deriver: 'learner/retention-comparison@1' });}}));
-      const withData = await api('GET', '/api/retention/shadow-pk');
-      expect(withData.status).toBe(200);
-      expect(withData.body).toMatchObject({ memoryLayerBoundary: 'read_only_proposal', shadow: { eligible: 20 } });
-      expect(withData.body.verdict).not.toBe('insufficient_sample');
+      const withData = await readShadowComparison();
+      expect(withData).toMatchObject({ memoryLayerBoundary: 'read_only_proposal', shadow: { eligible: 20 } });
+      expect(withData.verdict).not.toBe('insufficient_sample');
 
       expect((await api('GET', '/api/papers/exam-pacing')).body).toMatchObject({ status: 'unknown', methodVersion: 'plan/exam-pacing@1' });
 

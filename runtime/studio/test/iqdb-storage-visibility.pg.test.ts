@@ -1,4 +1,3 @@
-import { createServer } from 'node:http';
 import { expect, it } from 'vitest';
 import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
 import { createCommandReadContext } from '../../../kernel/src/commands/reads.ts';
@@ -15,13 +14,11 @@ import { questionStateId, questionVerificationKey, questionVerificationMethodVer
 import { stableId, studioLearner } from '../identity.ts';
 import { intakeWriteTargets } from '../intake.ts';
 import { createKnowledgeGraphAccess } from '../knowledge-graph.ts';
-import { serve } from '../http.ts';
 import { openIqdb, selectionEvidenceRows } from '../iqdb.ts'; import { isCanonicalEvidenceSlice } from '../../../executors/python-deriver/schema.ts';
 import { openWorkbook } from '../workbook.ts';
 import { createStudioCommandHooks } from '../command-hooks.ts';
 import { loadStudioTestModule } from './modules.ts';
-
-const body = (input: unknown) => ({ headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) });
+import { jsonBody as body, startStudioHttp } from './fixtures/studio-http.ts';
 
 it.skipIf(!testDatabaseUrl)('authorizes an intake suite stem and sources with each selected child', () =>
   withLearnerDatabase(studioLearner, async store => {
@@ -114,14 +111,8 @@ it.skipIf(!testDatabaseUrl)('shows storage questions without weakening teaching 
         hints: ['看连续性', '代入 x=1', '计算得 3'], conceptIds: [], sourceIds: [],
         verification: { status: 'verified', method: 'dual_solve_and_python', pythonChecked: true, solverAnswers: ['3', '3'] } }],
       usage: { model: 'm', durationMs: 1 } }) });
-    const probe = createServer();
-    await new Promise<void>(resolve => probe.listen(0, '127.0.0.1', resolve));
-    const port = (probe.address() as { port: number }).port;
-    await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()));
-    const server = serve(db, {} as never, {} as never, {} as never, { iqdb } as never, port);
-    await new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve));
-    const base = `http://127.0.0.1:${port}`;
-      const getQuestions = async () => await (await fetch(`${base}/api/iqdb/questions`)).json() as { questions: { id: string; rev: number; teachingAuthorized: boolean }[] };
+    const { origin: base, close } = await startStudioHttp(db, { iqdb });
+    const getQuestions = async () => await (await fetch(`${base}/api/iqdb/questions`)).json() as { questions: { id: string; rev: number; teachingAuthorized: boolean }[] };
     const post = (path: string, input: unknown) => fetch(`${base}${path}`, { method: 'POST', ...body(input) });
     const putTeaching = (input: unknown) => fetch(`${base}/api/iqdb/questions/${questionId}/teaching`, { method: 'PUT', ...body(input) });
     try {
@@ -225,5 +216,7 @@ it.skipIf(!testDatabaseUrl)('shows storage questions without weakening teaching 
       const ev = (q: string) => ({ conceptId: factId(stableId('iqdb-c')), submission: { id: questionId, rev: 1, type: 'x' }, questionId: factId(stableId(q)), questionRev: 1, occurredAt: '2026-01-01T00:00:00.000Z', recordedTick: '0', outcome: 'unknown', exposure: 'unknown', helpLevel: 'unknown', basisRefs: [] }) as never; // 普通作答 helpLevel unknown 折叠为 omission。
       const rows = selectionEvidenceRows([ev('qa'), ev('qb')]); expect(rows.omissions).toEqual([{ ref: { id: questionId, rev: 1 }, reason: 'unwitnessed-independence' }]);
       expect(isCanonicalEvidenceSlice({ clock_watermark: '0', as_of_at: '2026-01-02T00:00:00.000Z', events: [], omissions: rows.omissions, constraints: { budget_min: null, locks: [], deadlines: [] }, candidate_pool: [] })).toBe(true);
-    } finally { server.close(); }
+    } finally {
+      await close();
+    }
   }));

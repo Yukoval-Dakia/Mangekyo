@@ -1,4 +1,4 @@
-import { commandId, factId, isFactReadDenied, listFactIds, mapKernelError, type CommandHooks, type Db, type Json } from '../../kernel/src/host-api.ts';
+import { factId, isFactReadDenied, listFactIds, mapKernelError, type CommandHooks, type Db, type Json } from '../../kernel/src/host-api.ts';
 import { gatherSnapshot } from '../../kernel/src/derivations/gather.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { storagePurpose } from '../../modules/activity/library-values.ts';
@@ -7,18 +7,23 @@ import { materialType, textMaterial } from '../../modules/content/text-material.
 import { goalType, setStudyGoal, studyGoal } from '../../modules/plan/goal-values.ts';
 import { openVocabCueHost } from '../../modules/learner/vocab-cue-host.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
-import { parseRequest, purpose, stableId, studioHost, studioLearner } from './identity.ts';
+import { endpointCommand, endpointRequestId, openStudioEndpointHost, requestError } from './endpoint-kit.ts';
+import { parseRequest, purpose, stableId, studioLearner } from './identity.ts';
 import { readMaterialText } from './reading.ts';
-import { clientRequest, RequestError } from './sessions.ts';
 const validate = <Value>(parse: (input: unknown) => Value, input: unknown, message: string) => parseRequest(() => parse(input), message);
 export function openLibrary(db: Db, captureModule: LoadedModule, content: LoadedModule, plan: LoadedModule, learner: LoadedModule,
   hooks: CommandHooks = createStudioCommandHooks()) {
-  const host = studioHost(db);
+  const host = openStudioEndpointHost(db);
   const exec = host.boundHandler([captureModule, content, plan], hooks, undefined, { crossModuleWrites: { [captureMaterial]: { create: [materialType] } } });
   const write = (type: string, requestId: string, input: Json, deletionWatermark?: string) =>
-    exec({ purpose: storagePurpose, type, id: commandId(stableId('library', requestId)), input, ...(deletionWatermark === undefined ? {} : { deletionWatermark }) }).catch(error => { throw mapKernelError(error, { duplicate_command: () => new RequestError(409, '同一个请求标识已经用于不同内容。') }); });
-  const reading = async (id: string) => (await host.snapshot(tx => readMaterialText(tx, id))) ?? (() => { throw new RequestError(404, '找不到这份材料。'); })();
-  const vocabCue = openVocabCueHost({ purpose, snapshot: run => host.snapshot(run), lockedTx: run => host.lockedTx(run), fail: (status, message) => new RequestError(status, message),
+    exec(endpointCommand(storagePurpose, type, stableId('library', requestId), input, deletionWatermark))
+      .catch(error => { throw mapKernelError(error, { duplicate_command: () => requestError(409, '同一个请求标识已经用于不同内容。') }); });
+  const reading = async (id: string) => {
+    const material = await host.snapshot(tx => readMaterialText(tx, id));
+    if (!material) throw requestError(404, '找不到这份材料。');
+    return material;
+  };
+  const vocabCue = openVocabCueHost({ purpose, snapshot: host.snapshot, lockedTx: host.lockedTx, fail: requestError,
     gatherIn: (tx, run) => gatherSnapshot({ ...db, snapshot: (_, read) => read(tx) }, { learner: studioLearner, purpose }, run), command: input => host.boundHandler([learner], hooks)({ purpose, ...input }) });
   return {
     vocabCue,
@@ -36,12 +41,12 @@ export function openLibrary(db: Db, captureModule: LoadedModule, content: Loaded
       return { materials, goal: goal === null ? null : studyGoal(goal.value).text };
     }),
     async capture(input: { requestId: unknown; title: unknown; text: unknown }, deletionWatermark = '0') {
-      const requestId = clientRequest(input?.requestId), id = factId(stableId('text-material', requestId));
+      const requestId = endpointRequestId(input), id = factId(stableId('text-material', requestId));
       await write(captureMaterial, requestId, { id, data: { ...validate(textMaterial, input, '请输入材料标题（最多 240 字）和正文（最多 4000 字）。'), savedAt: new Date().toISOString() } }, deletionWatermark);
       return { id };
     },
     async setGoal(input: { requestId: unknown; text: unknown }) {
-      const requestId = clientRequest(input?.requestId);
+      const requestId = endpointRequestId(input);
       return write(setStudyGoal, requestId, { id: factId(stableId('study-goal', requestId)), data: validate(studyGoal, input, '请输入最多 4000 字的目标，或留空清除。') });
     },
   };

@@ -19,11 +19,8 @@ import {
 } from '../../modules/content/textbook-view.ts';
 import { createTextbookStudioHost } from '../../modules/plan/textbook-studio-host.ts';
 import { parseRequest, purpose as teaching, studioHost, studioLearner, textbookUndoId } from './identity.ts';
-import {
-  confirmedEndpointCall, endpointEffectIdentity, finishEndpointResult, preConfirmNotionDispatch,
-  resolveAuthorizedProvider, rethrowEndpointError, runEndpointEffect, type EndpointFailure,
-} from './endpoint-kit.ts';
-import { checkStudioNotionFact, confirmNotionRead, notionSendBasis, type CheckNotionRead } from './notion.ts';
+import { isRequestError, requestError, resolveAuthorizedProvider, rethrowEndpointError, runConfirmedEndpointEffect } from './endpoint-kit.ts';
+import { checkStudioNotionFact, confirmNotionRead, type CheckNotionRead } from './notion.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from './record-flow.ts';
 import { clientRequest, RequestError } from './sessions.ts';
 import { resolveSource } from './source-read.ts';
@@ -46,8 +43,8 @@ export function openTextbook(
     createCommand: createTextbookCommand, reviseCommand: reviseTextbookCommand,
     reviseDraftCommand: reviseTextbookDraftCommand, undoCommand: undoTextbookCommand,
     canonicalJson: canonicalJsonString,
-    makeError: (s, m, c) => new RequestError(s, m, c),
-    isRequestError: e => e instanceof RequestError,
+    makeError: requestError,
+    isRequestError,
     isScopeError: (e): e is Error => e instanceof TextbookReferenceScopeError,
     classifyWriteError: classifyTextbookWriteError,
     makeConflictError: (code, current, orig, reqId, prev) => new TextbookConflictError(code, current as never, orig, reqId, prev),
@@ -101,22 +98,11 @@ export function openTextbook(
         return { context, snapshots, witnesses: authoringWitnesses(snapshots, witnessIds) };
       });
       if (!context.topic?.trim()) throw new RequestError(400, '缺少教材主题，无法生成教材。');
-      const notionWitnesses = await preConfirmNotionDispatch(db, snapshots.values(), resolution.maySend, teaching, learner).catch(rethrowEndpointError);
-      const effectInput = { mode, topic, ...(conceptId ? { conceptId } : {}), provider: resolution.provider.model };
-      const result = await runEndpointEffect(db, { ...endpointEffectIdentity('textbook-generate', requestId, effectInput as Json), learner },
-        async (providerEffectId, checkDispatch) => {
-          const failure: { current?: EndpointFailure } = {};
-          const authored = await confirmedEndpointCall(db, checkDispatch, snapshots.values(), resolution.maySend,
-            () => authorFn(context, { mode, provider: resolution.provider, requestId: providerEffectId, ...(signal ? { signal } : {}) }),
-            failure, learner, teaching, undefined, signal);
-          if (!authored) {
-            if (failure.current) return { failed: failure.current } as unknown as Json;
-            throw new Error('教材模型未给出确定回执。');
-          }
-          return authored as unknown as Json;
-        }, { ...(notionWitnesses.length ? { authorize: async tx => { await notionSendBasis(tx, notionWitnesses, resolution.maySend, undefined, teaching); } } : {}),
-          ...(signal ? { signal } : {}) });
-      const authored = finishEndpointResult<Awaited<ReturnType<typeof authorFn>>>(result);
+      const authored = await runConfirmedEndpointEffect(db, {
+        scope: 'textbook-generate', requestId, learner, signal, purpose: teaching, maySend: resolution.maySend, facts: snapshots,
+        input: { mode, topic, ...(conceptId ? { conceptId } : {}), provider: resolution.provider.model } as Json,
+        missing: () => new Error('教材模型未给出确定回执。'),
+      }, providerEffectId => authorFn(context, { mode, provider: resolution.provider, requestId: providerEffectId, ...(signal ? { signal } : {}) }));
       return { draft: authored.draft, topic: context.topic, ...(context.concept ? { conceptId: context.concept.id } : {}), witnesses };
     },
     buildGeneratedCommands: ({ requestId, draft, purpose, topic, conceptId, witnesses }) =>
