@@ -93,4 +93,3 @@ export function crystalInput(value: unknown) {
   if (input.action === 'restore') return { action: 'restore' as const, id, expectedRev: revision(input.expectedRev, '错因规律版本'), priorRev: revision(input.priorRev, '错因规律前序版本') };
   throw new Error('错因规律操作无效。');
 }
-
