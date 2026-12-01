@@ -407,9 +407,11 @@ export function TodaySurface({
         quickPaperRequestIdsRef.current.delete(intent);
         navigateTo(`/papers/${encodeURIComponent(result.paperId)}?from=/today`);
       } else {
+        quickPaperRequestIdsRef.current.delete(intent);
         setConceptIssueError({ conceptId, message: result.reason || '这个概念暂时没有可练的题目。' });
       }
     } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 409) quickPaperRequestIdsRef.current.delete(intent);
       const message = failure instanceof ApiError
         ? failure.status === 409
           ? '题目或授权刚刚发生变化，组题未完成。请重试。'

@@ -54,6 +54,9 @@
 .mark-layer [data-mark-text] { display: contents; }
 .mark-toggle { position: absolute; top: 0; right: 0; z-index: 2; min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--outline-variant); background: var(--surface); color: var(--primary); font-weight: 600; font-size: 0.85rem; cursor: pointer; }
 .mark-toggle[aria-pressed="true"] { background: var(--secondary-container); border-color: transparent; }
+@media (max-width: 480px) {
+  .mark-toggle { position: static; display: block; margin-inline-start: auto; margin-block-end: 6px; }
+}
 .mark-hint { margin: 6px 0 0; padding: 6px 12px; min-height: 32px; border-radius: 10px; background: var(--surface-container-low); color: var(--muted); font-size: 0.85rem; }
 .mark-layer[data-active="true"] [data-mark-text] { cursor: pointer; user-select: none; }
 .mark-toast { position: fixed; left: 50%; bottom: 88px; z-index: 6; transform: translateX(-50%); display: flex; gap: 10px; align-items: center; min-height: 42px; padding: 0 14px; border-radius: 999px; background: var(--surface-container-high); color: var(--on-surface); box-shadow: var(--elevation-2); font-size: 0.88rem; white-space: nowrap; }

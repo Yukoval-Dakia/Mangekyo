@@ -66,7 +66,7 @@ function readRoute() {
   return { pathname: location.pathname, search: location.search };
 }
 
-function resolveBreadcrumb(path: string, search: string): string[] {
+function resolveBreadcrumb(path: string, search: string, paperFromToday: boolean): string[] {
   if (path === '/today' || path === '/plan') return ['今天'];
   if (path === '/memorize') return ['材料', '词书与背诵'];
   if (path === '/memorize/session') return ['材料', '词书与背诵', '背诵'];
@@ -90,7 +90,7 @@ function resolveBreadcrumb(path: string, search: string): string[] {
   if (path === '/review') return ['材料', '错题回看'];
   if (path === '/notes') return ['材料', '笔记'];
   if (path === '/papers/issued') return ['材料', '已发试卷'];
-  if (path === '/papers' || path.startsWith('/papers/')) return ['材料', '试卷'];
+  if (path === '/papers' || path.startsWith('/papers/')) return [paperFromToday ? '今天' : '材料', '试卷'];
   if (path.startsWith('/practice/')) return ['材料', '练习'];
   if (path === '/classroom' || path.startsWith('/classroom/')) return ['材料', '课堂'];
   return ['今天'];
@@ -130,19 +130,20 @@ function App() {
   const printPaperMatch = /^\/papers\/([0-9A-HJKMNP-TV-Z]{26})\/print$/.exec(path);
   const builtinPack = builtinPackFromRoute(path, routeState.search);
   const routeKey = path + routeState.search;
-  const active =
+  const paperDetail = /^\/papers\/[0-9A-HJKMNP-TV-Z]{26}$/.test(path);
+  const paperFromToday = paperDetail && new URLSearchParams(routeState.search).get('from') === '/today';
+  const active = paperFromToday ? '/today' :
     ['/materials','/papers','/practice','/classroom','/intake','/notes','/review','/textbooks','/memorize'].some(group => path === group || path.startsWith(group+'/'))
       ? '/materials'
       : path;
   const section = destinations.find((x) => x.path === active)?.text ?? '今天';
-  const breadcrumb = resolveBreadcrumb(path, routeState.search);
+  const breadcrumb = resolveBreadcrumb(path, routeState.search, paperFromToday);
   const [dialog, setDialog] = useState<'settings' | 'textbook-access' | 'material' | 'goal' | null>(null);
   const [textbookVersion, setTextbookVersion] = useState(0);
   const [notice, setNotice] = useState('');
   const opener = useRef<HTMLElement | null>(null);
   const catalogOnly = path === '/materials' && new URLSearchParams(routeState.search).get('view') === 'iqdb';
   const posttest = path === '/today' ? new URLSearchParams(routeState.search).get('posttest') : null;
-  const paperDetail = /^\/papers\/[0-9A-HJKMNP-TV-Z]{26}$/.test(path);
   const [aiActivityRequest, setAiActivityRequest] = useState(0);
   const [companionCitation, setCompanionCitation] = useState<
     | { title: string; text: string; topic?: string; seq: number; currentObject?: import('./current-record').CurrentObject | undefined; focusLabel?: string | undefined }

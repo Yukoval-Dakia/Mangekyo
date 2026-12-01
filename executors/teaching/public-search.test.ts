@@ -1,25 +1,29 @@
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { runStudyAgent } from './study-agent.ts';
 import { bodyOf, chatReply, deps, toolCall, watchFetch } from './test/chat.ts';
 
-it('only dispatches agent-written public queries to Exa', async () => {
-  const queries = ['张晓雨 圆周运动', '沿弧走 圆周运动', '72分 圆周运动', '私人资料甲', '高中圆周运动受力分析'];
-  const sent: unknown[] = [];
+it('blocks private search fragments and continues the reply when the audit times out', async () => {
+  const approved = '高中圆周运动受力分析';
+  const queries = ['张三 圆周运动', '沿弧走 圆周运动', '72分 圆周运动', 'TOKEN42 friction', '私人资料甲', '物理审核超时', approved];
   let round = 0;
-  watchFetch().mockImplementation(async (url, init) => {
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => ms === 8_000 ? AbortSignal.abort() : realTimeout(ms));
+  onTestFinished(() => { timeout.mockRestore(); });
+  const send = watchFetch().mockImplementation(async (url, init) => {
+    if (url === 'https://api.exa.ai/search') return Response.json({ results: [] });
     const body = bodyOf(init);
-    if (url === 'https://api.exa.ai/search') {
-      sent.push(body.query);
-      return Response.json({ results: [{ title: '公开资料', url: 'https://example.test/physics' }] });
+    if (body.messages[0].content.startsWith('判断检索词')) {
+      const { query } = JSON.parse(body.messages[1].content);
+      if (query === '物理审核超时' && init?.signal?.aborted) throw init.signal.reason;
+      return chatReply(query === '私人资料甲' ? 'DENY' : 'ALLOW');
     }
-    if (!body.tools && body.messages[0].content.startsWith('判断检索词'))
-      return chatReply(body.messages[1].content.includes('私人资料甲') ? 'DENY' : 'ALLOW');
     const query = queries[round++];
     return chatReply(query ? [toolCall(`search-${round}`, 'exa_search', { query })] : '已查证。');
   });
-  await runStudyAgent([{ role: 'user', content: '姓名：张晓雨，原答：沿弧走，成绩：72。要如何复习？' }], {
-    ...deps, runEffect: (step, invoke) => invoke(String(step.index), send => send()),
+  const result = await runStudyAgent([{ role: 'user', content: '我是张三, 原答:(沿弧走). I tried PrivateToken42 for acceleration. 成绩：72。' }], {
+    ...deps, toolCallBudget: queries.length,
     tools: { allowSearch: true, checkPublicQuery: true, exaApiKey: 'fixture' },
   });
-  expect(sent).toEqual(['高中圆周运动受力分析']);
+  const sent = send.mock.calls.filter(([url]) => url === 'https://api.exa.ai/search').map(([, init]) => bodyOf(init).query);
+  expect([sent, result.message]).toEqual([[approved], '已查证。']);
 });

@@ -182,6 +182,8 @@ dialog.settings-dialog.settings-dialog--structured[open] {
 
 .settings-toggle input {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
   flex: none;
   width: 46px;
   height: 28px;
@@ -204,7 +206,7 @@ dialog.settings-dialog.settings-dialog--structured[open] {
 }
 
 .settings-toggle input:checked { background: var(--primary); border-color: var(--primary); }
-.settings-toggle input:checked::before { background: var(--on-primary); transform: translateX(16px); }
+.settings-toggle input:checked::before { background: var(--primary-ink); transform: translateX(16px); }
 
 .settings-disclosure {
   border-top: 1px solid var(--line);

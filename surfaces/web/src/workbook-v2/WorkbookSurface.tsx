@@ -59,6 +59,7 @@ export function WorkbookSurface({
   printHref?: string | undefined;
 }) {
   const [paper, setPaper] = useState<WorkbookV2Detail | null>(() => initialPaper ?? null);
+  const fromToday = new URLSearchParams(location.search).get('from') === '/today';
   const [loadError, setLoadError] = useState('');
   const [loadVersion, setLoadVersion] = useState(0);
   const [index, setIndex] = useState(0);
@@ -793,6 +794,11 @@ export function WorkbookSurface({
 
   return (
     <div className="wbv2">
+      {fromToday && (
+        <a className="text-button" href="/today" onClick={event => handleInternalLinkClick(event, '/today', onNavigateQuestion)}>
+          ‹ 返回今天
+        </a>
+      )}
       <header className="wbv2-paper-head">
         <div>
           <h1 className="wbv2-paper-title" ref={reviewHeading} tabIndex={-1}>{paper.title || '试卷'}</h1>
