@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, submissionId } from './api';
+import { Disclosure } from './components/Disclosure';
 import { useDraftWatermark } from './draft-watermark';
 import { Message } from './message';
 import { SelectionPlanPanel } from './SelectionPlanPanel';
@@ -179,9 +180,9 @@ export function QuestionBank() {
           <label className="field">可用时间（分钟）
             <input type="number" min={1} max={240} step={1} required value={minutes} onChange={e => setMinutes(e.target.value)}/>
           </label>
-          <details><summary>指定覆盖目标</summary>
+          <Disclosure variant="inline" summary="指定覆盖目标">
             <label className="field">每行一个目标<textarea rows={2} value={coverage} onChange={e => setCoverage(e.target.value)}/></label>
-          </details>
+          </Disclosure>
         </fieldset>
         {questions && staleSelection && <p role="status">已选题目中有版本已变化或当前不可用。
           <button type="button" disabled={locked} onClick={() => {setSelected(selected.filter(ref => catalog.has(refKey(ref)))); setProposal(undefined);}}>移除失效选择</button>
@@ -219,7 +220,7 @@ export function QuestionBank() {
           {questions.map(q => <li key={refKey(q)}>
             <h3>{q.title}</h3>
             <small>第 {q.rev} 版 · {statusLabels[q.status]}</small>
-            <details><summary>查看题面</summary><Message text={q.prompt}/></details>
+            <Disclosure variant="card" summary="查看题面"><Message text={q.prompt}/></Disclosure>
             <div className="study-actions">
               <label><input type="checkbox" disabled={locked || (selected.length >= 20 && !selection.has(refKey(q)))} checked={selection.has(refKey(q))}
                 onChange={e => selectQuestion(q, e.target.checked)}/> 用于这份试卷</label>

@@ -1,4 +1,5 @@
 import { Message } from '../message';
+import { Disclosure } from '../components/Disclosure';
 import { isUlid } from '../shared/safe-values';
 
 export function CiteIcon() {
@@ -64,11 +65,10 @@ export function ViewProvenanceLink({
 export function PromptDisclosure({ prompt }: { readonly prompt: string | null | undefined }) {
   if (!prompt) return null;
   return (
-    <details className="mv2-prompt-details">
-      <summary>查看题面</summary>
+    <Disclosure className="mv2-prompt-details" summary="查看题面">
       <div className="mv2-prompt-body">
         <Message text={prompt} />
       </div>
-    </details>
+    </Disclosure>
   );
 }

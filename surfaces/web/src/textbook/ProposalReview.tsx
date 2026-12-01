@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../api';
+import { Disclosure } from '../components/Disclosure';
 import { ReadState, useResource } from '../workspace';
 import { BodyView } from './blocks';
 import { link, type Block } from './contract';
@@ -103,10 +104,9 @@ function ProposalReview({ id, rev, proposalId, onDecision }: Props) {
 
 export function ProposalDetails({ label = '查看教材修改建议', ...props }: Props & { label?: string }) {
   const [open, toggle] = useState(false);
-  return <details className="proposal-details" onToggle={event => toggle(event.currentTarget.open)}>
-    <summary>{label}</summary>
+  return <Disclosure className="proposal-details" onOpenChange={toggle} summary={label}>
     {open && <ProposalReview {...props} />}
-  </details>;
+  </Disclosure>;
 }
 
 export function PageProposals({ id }: { id: string }) {

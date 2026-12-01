@@ -8,6 +8,7 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { api, ApiError, remember, remembered, requestId, submissionId } from '../api';
+import { Disclosure } from '../components/Disclosure';
 import {
   bindDeletionWatermark,
   latestKey,
@@ -923,11 +924,10 @@ export function IntakeSurface({
             {notice}
           </p>
         )}
-        {temporaryText !== null && <details open>
-          <summary>本次临时识别结果</summary>
+        {temporaryText !== null && <Disclosure defaultOpen summary="本次临时识别结果">
           {temporaryText ? <p style={{whiteSpace: 'pre-wrap'}}>{temporaryText}</p> : <p>本机没有识别出文字。</p>}
           <button type="button" className="tv2-btn" onClick={() => setTemporaryText(null)}>清除屏幕上的结果</button>
-        </details>}
+        </Disclosure>}
 
       </div>
 

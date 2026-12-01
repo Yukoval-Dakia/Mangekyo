@@ -1400,17 +1400,16 @@
   padding: 18px 24px;
 }
 
-.ob-details > summary {
-  cursor: pointer;
+.ob-details > .m3e-disclosure-trigger {
   font-size: 15px;
   font-weight: 650;
   color: var(--ink);
 }
 
-.ob-details[open] > summary {
+.ob-details[data-open] > .m3e-disclosure-trigger {
   margin-bottom: 14px;
 }
 
-.ob-details > section {
+.ob-details section {
   margin-bottom: 18px;
 }

@@ -31,7 +31,7 @@
 在装好依赖并构建 kernel 的工作区运行：
 
 ```sh
-pnpm --filter @mangekyo/studio exec tsx ../../modules/plan/test/today-acceptance.mjs
+pnpm --filter @mangekyo/studio exec tsx ../../scripts/acceptance/plan/today-acceptance.mjs
 ```
 
 样例固定在东京 2026-11-18 20:00。20 分钟中锁定项占 4 分钟。周四已有换算作业时选择 graph、units，各 8 分钟；撤销作业后变为 convert、graph。两次锁定对象相同。另验三周回归、单手 3 分钟、自述到期、跨日草稿、三种战役、推迟、替换、休息。PGlite 从空库加载真实模块，核验无模型包的正误反馈、学习记录保存及重复提交、本人决定目标变更、旧修订冲突、约束撤回、gather 的跟随见证。

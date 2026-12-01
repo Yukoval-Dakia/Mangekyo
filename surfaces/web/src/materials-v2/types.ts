@@ -11,7 +11,7 @@ import type { ErrorCluster } from '../recurring-error-strip';
 
 type AssertAssignable<To, From extends To> = From;
 
-export type MaterialsTabId = 'graph' | 'bank' | 'textbooks' | 'papers' | 'originals';
+export type MaterialsTabId = 'papers' | 'originals' | 'textbooks' | 'graph' | 'memorize';
 
 export interface MaterialsTabMeta {
   readonly id: MaterialsTabId;
@@ -483,6 +483,7 @@ export interface GardeningYellowProposal {
     | 'content.cleanupReference'
     | string;
   readonly targetIds?: readonly string[];
+  readonly targetRevisions?: readonly number[];
   readonly detail?: GardeningYellowProposalDetail;
 }
 
@@ -658,6 +659,7 @@ export interface MaterialsSurfaceProps {
   readonly renderTextbooks?: () => ReactNode;
   readonly renderPapers?: () => ReactNode;
   readonly renderOriginals?: () => ReactNode;
+  readonly renderMemorize?: () => ReactNode;
   readonly bankProps?: QuestionBankTabProps;
   readonly gardeningProps?: GardeningInboxPanelProps;
   readonly onCaptureMaterial?: () => void;

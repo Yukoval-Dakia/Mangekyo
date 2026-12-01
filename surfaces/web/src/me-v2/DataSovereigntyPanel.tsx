@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../api';
+import { Disclosure } from '../components/Disclosure';
 import { Icon } from '../icons';
 import { purposeChoices, purposePresets, readStoredPurpose, rememberPurpose, type IntakePurpose } from '../intake-purpose';
+import { ResearchSettings } from '../research';
 import { WorkspaceAccessPanel } from '../workspace-access';
-import { Disclosure, ResearchSettings } from '../research';
 import type { DataSovereigntyPanelProps } from './types';
 
 type CarePauseState = {
@@ -147,19 +148,23 @@ function ErasureCard({ render }: { render?: (() => React.ReactNode) | undefined 
 }
 
 export function DataSovereigntyPanel({ renderNotionSettings, renderErasure, onNavigate }: DataSovereigntyPanelProps) {
-  const [accessOpen] = useState(() => new URLSearchParams(location.search).get('section') === 'data');
+  const [accessOpen, setAccessOpen] = useState(
+    () => new URLSearchParams(location.search).get('section') === 'data',
+  );
   const [notionReturn] = useState(() => new URLSearchParams(location.search).has('notion'));
   return (
     <div className="me-v2-stack">
       <DataPurposeCard />
       <div className="me-v2-disclosures">
-        <Disclosure title="学习记录授权" description="查看同伴能用哪些记录，或撤回教学授权。" initiallyOpen={accessOpen}>
-          <WorkspaceAccessPanel onNavigate={onNavigate} />
+        <Disclosure open={accessOpen} onOpenChange={setAccessOpen}
+          summary={<><strong>学习记录授权</strong><span>查看同伴能用哪些记录，或撤回教学授权。</span></>}>
+          {accessOpen && <WorkspaceAccessPanel onNavigate={onNavigate} />}
         </Disclosure>
-        {renderNotionSettings && <Disclosure title="Notion 连接" description="选择同伴可读取的页面。" initiallyOpen={notionReturn}>
+        {renderNotionSettings && <Disclosure defaultOpen={notionReturn}
+          summary={<><strong>Notion 连接</strong><span>选择同伴可读取的页面。</span></>}>
           <div className="me-v2-disclosure-body">{renderNotionSettings()}</div>
         </Disclosure>}
-        <Disclosure title="删除进度" description="查看已发起的原件删除请求。">
+        <Disclosure summary={<><strong>删除进度</strong><span>查看已发起的原件删除请求。</span></>}>
           <ErasureCard render={renderErasure} />
         </Disclosure>
         <ResearchSettings privacy />

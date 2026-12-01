@@ -16,7 +16,7 @@ export function teachingEffectStep(step: TeachingModelStep, invoke: Invoke, basi
     async invoke(requestId: string, dispatch: TeachingDispatch) {
       try {
         // MCP may negotiate and JIT may prepare a request before the final send.
-        const reply = await (step.provider.startsWith('tool:mcp:') || step.jitContext
+        const reply = await (step.provider.startsWith('tool:mcp:') || step.provider === 'tool:exa_search' || step.jitContext
           ? invoke(requestId, dispatch)
           : dispatch(() => invoke(requestId)));
         if (!memorySend) return reply;

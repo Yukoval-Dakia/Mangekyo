@@ -34,6 +34,8 @@ import { AppShell, destinations } from './shell/AppShell';
 import { IntakeSurface, TodaySurface } from './today-v2';
 import { handleSpaNavigation } from './today-v2/shared';
 import { MaterialsPage } from './materials-page';
+import { InboxPage } from './inbox/InboxPage';
+import { useInbox } from './inbox/inbox-model';
 import { MemorizePage } from './memorize/MemorizePage';
 import type { Duration } from './today-pack';
 import { WorkbookSurface, type CompanionCitation } from './workbook-v2';
@@ -66,8 +68,9 @@ function readRoute() {
   return { pathname: location.pathname, search: location.search };
 }
 
-function resolveBreadcrumb(path: string, search: string): string[] {
+function resolveBreadcrumb(path: string, search: string, paperFromToday: boolean): string[] {
   if (path === '/today' || path === '/plan') return ['今天'];
+  if (path === '/inbox') return ['收件箱'];
   if (path === '/memorize') return ['材料', '词书与背诵'];
   if (path === '/memorize/session') return ['材料', '词书与背诵', '背诵'];
   if (path === '/onboarding') return ['快速设置'];
@@ -91,9 +94,9 @@ function resolveBreadcrumb(path: string, search: string): string[] {
   if (path === '/review') return ['材料', '错题回看'];
   if (path === '/notes') return ['材料', '笔记'];
   if (path === '/papers/issued') return ['材料', '已发试卷'];
-  if (path === '/papers' || path.startsWith('/papers/')) return ['材料', '试卷'];
+  if (path === '/papers' || path.startsWith('/papers/')) return [paperFromToday ? '今天' : '材料', '试卷'];
   if (path.startsWith('/practice/')) return ['材料', '练习'];
-  if (path === '/classroom' || path.startsWith('/classroom/')) return ['材料', '课堂'];
+  if (path === '/classroom' || path.startsWith('/classroom/')) return ['课堂'];
   return ['今天'];
 }
 
@@ -125,27 +128,40 @@ function App() {
     if (path !== routeState.pathname && !legacy) navigate(path + routeState.search + location.hash, true);
   }, [path, routeState.pathname, routeState.search, legacy, navigate]);
   useEffect(() => {
-    if (path !== '/classroom' && /^\/classroom\/[a-z][a-z0-9-]*$/.test(path)) navigate('/classroom', true);
+    if (path === '/classroom/first45') navigate('/classroom', true);
   }, [path, navigate]);
+  useEffect(() => {
+    // 旧深链兼容：材料页的「试卷与课堂」混合子页已彻底拆分，老链接统一落到独立课堂。
+    if (path === '/materials') {
+      const query = new URLSearchParams(routeState.search);
+      if (query.get('tab') !== 'classroom' && query.get('view') !== 'classroom') return;
+      query.delete('tab');
+      query.delete('view');
+      navigate(`/classroom${query.size ? '?' + query : ''}${location.hash}`, true);
+    }
+  }, [path, routeState.search, navigate]);
 
   const printPaperMatch = /^\/papers\/([0-9A-HJKMNP-TV-Z]{26})\/print$/.exec(path);
   const builtinPack = builtinPackFromRoute(path, routeState.search);
   const routeKey = path + routeState.search;
-  const active =
-    ['/materials','/papers','/practice','/classroom','/intake','/notes','/review','/textbooks','/memorize'].some(group => path === group || path.startsWith(group+'/'))
+  const paperDetail = /^\/papers\/[0-9A-HJKMNP-TV-Z]{26}$/.test(path);
+  const paperFromToday = paperDetail && new URLSearchParams(routeState.search).get('from') === '/today';
+  const memorizeFromToday = path === '/memorize/session' && new URLSearchParams(routeState.search).get('from') === '/today';
+  const active = paperFromToday || memorizeFromToday ? '/today' :
+    path === '/classroom' || path.startsWith('/classroom/') ? '/classroom' :
+    ['/materials','/papers','/practice','/intake','/notes','/review','/textbooks','/memorize'].some(group => path === group || path.startsWith(group+'/'))
       ? '/materials'
       : path === '/me/memory'
       ? '/me'
       : path;
   const section = destinations.find((x) => x.path === active)?.text ?? '今天';
-  const breadcrumb = resolveBreadcrumb(path, routeState.search);
+  const breadcrumb = resolveBreadcrumb(path, routeState.search, paperFromToday);
   const [dialog, setDialog] = useState<'settings' | 'textbook-access' | 'material' | 'goal' | null>(null);
   const [textbookVersion, setTextbookVersion] = useState(0);
   const [notice, setNotice] = useState('');
   const opener = useRef<HTMLElement | null>(null);
   const catalogOnly = path === '/materials' && new URLSearchParams(routeState.search).get('view') === 'iqdb';
   const posttest = path === '/today' ? new URLSearchParams(routeState.search).get('posttest') : null;
-  const paperDetail = /^\/papers\/[0-9A-HJKMNP-TV-Z]{26}$/.test(path);
   const [aiActivityRequest, setAiActivityRequest] = useState(0);
   const [companionCitation, setCompanionCitation] = useState<
     | { title: string; text: string; topic?: string; seq: number; currentObject?: import('./current-record').CurrentObject | undefined; focusLabel?: string | undefined }
@@ -155,6 +171,7 @@ function App() {
   const library = useResource<Workspace>(needsOverview ? '/workspace' : null);
   const chats = useResource<ChatLink[]>(needsOverview ? '/conversations' : null);
   const settings = useResource<Settings>(!printPaperMatch && !catalogOnly && posttest === null ? '/settings' : null);
+  const inbox = useInbox(routeKey);
   useEffect(() => {
     document.title = (breadcrumb[breadcrumb.length - 1] ?? section) + ' · Mangekyō';
   }, [breadcrumb, section]);
@@ -238,7 +255,7 @@ function App() {
       const mode = modeParam === 'one-hand' || modeParam === 'voice' ? modeParam : 'any';
       const durationParam = params.get('duration');
       const duration: Duration | undefined =
-        durationParam === '3min' || durationParam === '15min' || durationParam === '45min+' ? durationParam : undefined;
+        durationParam === '3min' || durationParam === '5min' || durationParam === '15min' || durationParam === '30min+' || durationParam === '45min+' ? durationParam : undefined;
       content = (
         <TodaySurface
           key={routeKey}
@@ -247,8 +264,6 @@ function App() {
           emptyLibrary={library.data !== undefined && (library.data.materials ?? []).length === 0}
           onNavigate={navigate}
           onOpenOnboarding={() => navigate('/onboarding')}
-          onOpenAiActivity={() => setAiActivityRequest(Date.now())}
-          onCiteToCompanion={citeToCompanion}
         />
       );
     }
@@ -287,6 +302,7 @@ function App() {
   else if (path === '/intake') content = (
     <IntakeSurface onNavigate={navigate} onMaterialSaved={library.reload} />
   );
+  else if (path === '/inbox') content = <InboxPage key={routeKey} inbox={inbox} />;
   else if (path === '/review') content = <Mistakes />;
   else if (path === '/papers/issued') content = <IssuedPapers />;
   else if (path === '/papers' || path.startsWith('/papers/')) {
@@ -319,14 +335,16 @@ function App() {
         onNavigate={navigate}
       />
     );
-  else if (path === '/classroom' || /^\/classroom\/[a-z][a-z0-9-]*$/.test(path)) {
+  else if (path === '/classroom') {
     // 早期工程 Demo（/classroom/first45）已下线：统一回到正式开课入口。
     content = <ClassroomStart key={routeKey} settings={settings.data} onNavigate={navigate} />;
   }
-  else if (/^\/classroom\/[0-9A-HJKMNP-TV-Z]{26}(?:\/print)?$/.test(path)) {
-    const id = path.split('/')[2]!;
+  else if (path === '/classroom/session' || /^\/classroom\/[0-9A-HJKMNP-TV-Z]{26}(?:\/print)?$/.test(path)) {
+    const id = path === '/classroom/session' ? new URLSearchParams(routeState.search).get('id') ?? '' : path.split('/')[2]!;
     const preview = path.endsWith('/print');
-    content = <>{!preview && <div className="classroom-screen"><ClassroomRoom id={id} onOpenAiActivity={() => setAiActivityRequest(Date.now())} /></div>}<ClassroomPrint id={id} preview={preview} /></>;
+    content = /^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)
+      ? <>{!preview && <div className="classroom-screen"><ClassroomRoom id={id} onOpenAiActivity={() => setAiActivityRequest(Date.now())} /></div>}<ClassroomPrint id={id} preview={preview} /></>
+      : <p role="status">请从课堂选择要继续的课程。</p>;
   }
   else if (path === '/companion') content = <Companion key={routeKey} chats={chats} settings={settings.data} />;
   else if (path === '/me' || path === '/me/memory') {
@@ -392,6 +410,8 @@ function App() {
         onNavigate={href => navigate(href)}
         onOpenSettings={() => open('settings')}
         aiActivityRequest={aiActivityRequest}
+        inboxCount={inbox.items.length}
+        running={inbox.running}
         companionCitation={companionCitation}
         onSavedMaterial={href => {
           library.reload();

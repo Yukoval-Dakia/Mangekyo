@@ -12,10 +12,14 @@ import { isSafeInternalHref } from '../shared/safe-navigation';
 
 export const destinations: { path: string; text: string; icon: IconName }[] = [
   { path: "/today", text: "今天", icon: "today" },
+  { path: "/classroom", text: "课堂", icon: "classroom" },
   { path: "/materials", text: "材料", icon: "book" },
   { path: "/companion", text: "同伴", icon: "chat" },
+  { path: "/inbox", text: "收件箱", icon: "inbox" },
   { path: "/me", text: "我", icon: "person" },
 ];
+
+export const mobileDestinations = destinations.filter((destination) => destination.path !== "/inbox");
 
 export type CompanionCitationPayload = {
   title: string;
@@ -55,6 +59,8 @@ export function AppShell({
   onSavedMaterial,
   aiActivityRequest,
   companionCitation,
+  inboxCount,
+  running,
   children,
 }: {
   route: string;
@@ -68,12 +74,13 @@ export function AppShell({
   onSavedMaterial: (href: string) => void;
   aiActivityRequest?: number | undefined;
   companionCitation?: (CompanionCitationPayload & { seq: number }) | undefined;
+  inboxCount: number;
+  running: boolean;
   children: ReactNode;
 }) {
   const [drawer, setDrawer] = useState<"none" | "ai" | "companion">("none");
   const [quickModal, setQuickModal] = useState<QuickModalMode | null>(null);
   const [help, setHelp] = useState(false);
-  const [running, setRunning] = useState(false);
   const lastAiRequest = useRef(0);
   const [eventCitation, setEventCitation] = useState<(CompanionCitationPayload & { seq: number }) | undefined>(undefined);
   const [theme, setTheme] = useState<"light" | "dark">(() => {
@@ -183,31 +190,47 @@ export function AppShell({
     navigate(href);
   }
 
-  const focusingPaper = /^\/(papers\/[0-9A-HJKMNP-TV-Z]{26}(?:\?|$)|memorize\/session)/.test(route);
+  // 专注态（做卷 / 背诵 / 上课）全隐藏导航，仅保留顶部返回条。
+  const focusingPaper = /^\/(?:papers\/[0-9A-HJKMNP-TV-Z]{26}(?:\?|\/|$)|memorize\/session(?:\?|$)|classroom\/(?:session(?:\?|\/|$)|[0-9A-HJKMNP-TV-Z]{26}(?:\?|\/|$)))/.test(route);
   const showMemoryReturn = location.pathname !== "/me/memory" &&
     new URLSearchParams(location.search).get("from") === "/me/memory";
-  const nav = (className: string) => (
+  const badgeText = inboxCount > 9 ? "9+" : String(inboxCount);
+  const nav = (className: string, items: typeof destinations) => (
     <nav className={className} aria-label="主导航">
-      {destinations.map(destination => (
+      {items.map(destination => (
         <a
           key={destination.path}
           href={destination.path}
           aria-current={active === destination.path ? "page" : undefined}
-          aria-label={destination.text}
+          aria-label={destination.path === "/inbox" && inboxCount ? `收件箱，${inboxCount} 条待你决定` : destination.text}
         >
           <span className="rail-nav-pill">
             <Icon name={destination.icon} />
+            {destination.path === "/inbox" && inboxCount > 0 && (
+              <span className="nav-badge" aria-hidden="true">{badgeText}</span>
+            )}
           </span>
           <span>{destination.text}</span>
         </a>
       ))}
     </nav>
   );
+  const inboxIconButton = (className: string) => (
+    <a
+      className={className}
+      href="/inbox"
+      aria-label={inboxCount > 0 ? `收件箱，${inboxCount} 条待你决定` : "收件箱"}
+      aria-current={active === "/inbox" ? "page" : undefined}
+    >
+      <Icon name="inbox" />
+      {inboxCount > 0 && <span className="nav-badge nav-badge--icon" aria-hidden="true">{badgeText}</span>}
+    </a>
+  );
 
   return (
-    <div className="product-shell" data-drawer={drawer} onClick={interceptLinks}>
+    <div className="product-shell" data-focus={focusingPaper || undefined} data-drawer={drawer} onClick={interceptLinks}>
       <a className="skip-content" href="#main-content">跳到正文</a>
-      <aside className="side-rail" aria-label="全局导航">
+      {!focusingPaper && <aside className="side-rail" aria-label="全局导航">
         <a className="rail-brand" href="/today" aria-label="Mangekyō 首页">
           <Mark />
         </a>
@@ -215,7 +238,7 @@ export function AppShell({
           <Icon name="plus" />
           <span>交入</span>
         </button>
-        {nav("rail-nav")}
+        {nav("rail-nav", destinations)}
         <div className="rail-utilities">
           <button type="button" onClick={() => setQuickModal("search")} aria-label="快速搜索与交入（⌘K）" title="快速搜索与交入（⌘K）">
             <Icon name="search" />
@@ -232,14 +255,14 @@ export function AppShell({
             <Icon name="help" />
           </button>
         </div>
-      </aside>
+      </aside>}
 
       <div className="shell-body">
         <header className="app-top-bar">
           <div className="top-left">
-            <a className="top-brand" href="/today" aria-label="Mangekyō 首页">
-              <Mark />
-            </a>
+            {focusingPaper && <a className="focus-back" href={active === "/materials"
+              ? route.startsWith("/memorize") ? "/memorize" : "/materials?tab=papers"
+              : active}>‹ 返回{breadcrumb[0]}</a>}
             <nav className="breadcrumb" aria-label="当前位置">
               {breadcrumb.map((item, index) => (
                 <span key={item + index}>
@@ -251,20 +274,27 @@ export function AppShell({
             </nav>
           </div>
           <div className="top-actions">
-            {focusingPaper && <button type="button" className="icon-button top-paper-capture"
-              aria-label="交入材料" onClick={() => setQuickModal("capture")}><Icon name="plus" /></button>}
-            <button
-              className="drawer-switch"
+            {!focusingPaper && inboxIconButton("icon-button top-inbox")}
+            {!focusingPaper && <button
               type="button"
-              aria-pressed={drawer === "ai"}
-              aria-label="AI 运作"
-              onClick={() => setDrawer(drawer === "ai" ? "none" : "ai")}
+              className="icon-button top-mobile-capture"
+              aria-label="交入材料"
+              onClick={() => setQuickModal("capture")}
             >
-              <Icon name="activity" />
-              <span className="drawer-switch-label">AI 运作</span>
-              <i className={running ? "breathing live" : "breathing"} aria-hidden="true" />
-              <span className="visually-hidden">{running ? "有任务运行中" : "没有任务运行中"}</span>
-            </button>
+              <Icon name="plus" />
+            </button>}
+            {running && (
+              <button
+                className="drawer-switch drawer-switch--quiet"
+                type="button"
+                aria-pressed={drawer === "ai"}
+                aria-label="有后台任务运行中，查看 AI 运作"
+                onClick={() => setDrawer(drawer === "ai" ? "none" : "ai")}
+              >
+                <i className="breathing live" aria-hidden="true" />
+                <span className="drawer-switch-label">任务进行中</span>
+              </button>
+            )}
             <button
               className="drawer-switch"
               type="button"
@@ -275,23 +305,7 @@ export function AppShell({
               <Icon name="chat" />
               <span className="drawer-switch-label">学习同伴</span>
             </button>
-            <button
-              className="icon-button top-mobile-utility"
-              type="button"
-              onClick={switchTheme}
-              aria-label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
-            >
-              <Icon name={theme === "dark" ? "sun" : "theme"} />
-            </button>
-            <button
-              className="icon-button top-mobile-utility"
-              type="button"
-              onClick={() => setHelp(true)}
-              aria-label="需要帮助"
-            >
-              <Icon name="help" />
-            </button>
-            <button className="icon-button" type="button" onClick={onOpenSettings} aria-label="学习设置">
+            <button className="icon-button top-settings-button" type="button" onClick={onOpenSettings} aria-label="学习设置">
               <Icon name="settings" />
             </button>
           </div>
@@ -309,18 +323,13 @@ export function AppShell({
         </main>
       </div>
 
-      {!focusingPaper && <button className="mobile-fab" type="button" onClick={() => setQuickModal("capture")}>
-        <Icon name="plus" />
-        <span>交入</span>
-      </button>}
-      {!focusingPaper && nav("mobile-nav")}
+      {!focusingPaper && nav("mobile-nav", mobileDestinations)}
 
       <div className="drawer-scrim" data-open={drawer !== "none"} onClick={() => setDrawer("none")} aria-hidden="true" />
       <AiActivityDrawer
         open={drawer === "ai"}
         onClose={() => setDrawer("none")}
         onNavigate={navigate}
-        onRunningChange={setRunning}
       />
       <CompanionDrawer
         open={drawer === "companion"}

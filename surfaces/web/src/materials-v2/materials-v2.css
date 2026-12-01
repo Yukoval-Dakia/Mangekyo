@@ -680,6 +680,27 @@
   min-width: 0;
 }
 
+@media (min-width: 1024px) {
+  .mv2-stack[aria-label="我的试卷"] {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 16px;
+  }
+
+  .mv2-stack[aria-label="我的试卷"] > * {
+    grid-column: 1 / -1;
+  }
+
+  .mv2-stack[aria-label="我的试卷"] > h2 {
+    grid-column: 1;
+  }
+
+  .mv2-stack[aria-label="我的试卷"] > .workbook-list-actions {
+    grid-column: 2;
+    margin: 0;
+  }
+}
+
 .mv2-cluster-list {
   display: grid;
   gap: 14px;
@@ -1164,11 +1185,10 @@
   min-width: 0;
 }
 
-.mv2-prompt-details summary {
-  cursor: pointer;
+.mv2-prompt-details .m3e-disclosure-trigger {
   font-weight: 620;
   color: var(--mv2-forest);
-  list-style-position: inside;
+  padding-inline: 0;
 }
 
 .mv2-prompt-body {
@@ -1571,20 +1591,18 @@
   min-width: 0;
 }
 
-.mv2-garden-details > summary {
-  cursor: pointer;
+.mv2-garden-details > .m3e-disclosure-trigger {
+  padding-inline: 0;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--mv2-ink);
+}
+
+.mv2-garden-details .m3e-disclosure-label {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  font-size: 13.5px;
-  font-weight: 650;
-  color: var(--mv2-ink);
-  list-style: none;
-}
-
-.mv2-garden-details > summary::-webkit-details-marker {
-  display: none;
 }
 
 .mv2-garden-red-details {
@@ -2139,4 +2157,43 @@
   .vc-bar {
     bottom: 8px;
   }
+}
+
+/* ===== Wave B：词书与记忆库面板 ===== */
+
+.mv2-memorize-panel {
+  display: grid;
+  gap: 14px;
+}
+
+.mv2-memorize-import {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px dashed var(--line-strong, var(--line));
+  background: var(--surface-container-low);
+  font-size: 13px;
+}
+
+.mv2-bank-section {
+  display: grid;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.mv2-papers-stack {
+  display: grid;
+  gap: 20px;
+}
+
+.product-shell .mv2-papers-stack .primary-button { color: var(--primary-ink); }
+
+@media (max-width: 760px) {
+  .mv2-root .mv2-tabs-track { justify-content: space-between; gap: 2px; }
+  .mv2-root .mv2-tab-capsule { padding-inline: 4px; font-size: 11.5px; }
+  .mv2-root .mv2-tab-icon { display: none; }
 }

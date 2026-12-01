@@ -1,6 +1,7 @@
 import { EraseOriginal } from './erasure';
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
 import { ApiError, api, requestId } from './api';
+import { Disclosure } from './components/Disclosure';
 import { Icon } from './icons';
 import { IntakeQuestionCards, type IntakeQuestionCard } from './IntakeQuestionCards';
 import MathText from './math-text';
@@ -601,12 +602,11 @@ function OriginalDetails({
         </p>
       ))}
       {metadata.extraction.status !== 'pending' && metadata.fullText !== null && (
-        <details className="intake-details" open={metadata.characterCount <= 4000}>
-          <summary>完整文字 · {metadata.characterCount} 字</summary>
+        <Disclosure className="intake-details" defaultOpen={metadata.characterCount <= 4000} summary={`完整文字 · ${metadata.characterCount} 字`}>
           <div className="intake-fulltext formatted-reply">
             <MathText text={metadata.fullText} />
           </div>
-        </details>
+        </Disclosure>
       )}
       {metadata.truncated && <p className="field-help">材料卡片只显示前 4000 字，完整文字和原件都在这里。</p>}
       {metadata.backgroundResearch && <div className="intake-research">

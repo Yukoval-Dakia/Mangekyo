@@ -315,12 +315,10 @@ export function AiActivityDrawer({
   open,
   onClose,
   onNavigate,
-  onRunningChange,
 }: {
   open: boolean;
   onClose: () => void;
   onNavigate: (href: string) => void;
-  onRunningChange: (running: boolean) => void;
 }) {
   const [state, setState] = useState<ActivityState>({ status: "loading" });
   const activeRequest = useRef<AbortController | null>(null);
@@ -367,13 +365,12 @@ export function AiActivityDrawer({
       const result = await readAiActivity(controller.signal, forceProbe);
       if (controller.signal.aborted) return;
       setState({ status: "ready", ...result });
-      onRunningChange(result.source === "direct" && activeRunningItems(result.activity.running).length > 0);
     } catch (error) {
       if (!controller.signal.aborted) {
         setState({ status: "error", message: error instanceof Error ? error.message : "暂时无法读取 AI 运作状态。" });
       }
     }
-  }, [onRunningChange]);
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -633,7 +630,7 @@ export function AiActivityDrawer({
             </Section>
 
                   {activity.pendingProposals.length > 0 && (
-                    <Section title="待你确认的建议" count={activity.pendingProposals.length}>
+                    <Section title="系统提议记录">
                       <ul className="drawer-card-list">
                         {activity.pendingProposals.map(item => (
                           <li key={item.id}>

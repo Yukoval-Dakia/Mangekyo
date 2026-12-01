@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
+import { Icon } from '../icons';
 export { ReadAloud as SpeechReadAloudButton } from '../classroom-voice';
 
 type Recognition = {
@@ -22,7 +23,11 @@ function audioBase64(blob: Blob): Promise<string> {
   });
 }
 
-export function SpeechDictationButton({ append }: { append(text: string): void }) {
+export function SpeechDictationButton({ append, disabled, send }: {
+  append(text: string): void;
+  disabled: boolean;
+  send: ReactNode;
+}) {
   const browser = window as Window & {
     SpeechRecognition?: new () => Recognition;
     webkitSpeechRecognition?: new () => Recognition;
@@ -34,6 +39,15 @@ export function SpeechDictationButton({ append }: { append(text: string): void }
   const [useRecording, setUseRecording] = useState(!Engine);
   const [notice, setNotice] = useState('');
   const [draft, setDraft] = useState<string>();
+  const listening = phase === 'listening';
+  const label = listening ? '结束口述' : phase === 'starting' ? '等待麦克风' : phase === 'transcribing' ? '转写中' : '口述输入';
+
+  useEffect(() => {
+    if (!disabled || !active.current) return;
+    active.current.cancel();
+    active.current = null;
+    setPhase('idle');
+  }, [disabled]);
 
   useEffect(() => {
     const cancel = () => { active.current?.cancel(); active.current = null; setPhase('idle'); };
@@ -128,22 +142,33 @@ export function SpeechDictationButton({ append }: { append(text: string): void }
     }
   }
 
-  if (draft !== undefined) return <div>
+  return <>
+    {draft !== undefined && <div>
     <label>口述转写草稿，确认或修改后填入
       <textarea rows={2} maxLength={4000} value={draft} onChange={e => setDraft(e.target.value)} />
     </label>
-    <button type="button" className="tonal-button" disabled={!draft.trim()} onClick={() => { append(draft.trim()); setDraft(undefined); }}>确认填入</button>
+    <button type="button" className="tonal-button" disabled={disabled || !draft.trim()} onClick={() => { append(draft.trim()); setDraft(undefined); }}>确认填入</button>
     <button type="button" className="text-button" onClick={() => setDraft(undefined)}>丢弃</button>
-  </div>;
-  return <div>
-    <button type="button" className="text-button" aria-pressed={phase === 'listening'} disabled={phase === 'starting' || phase === 'transcribing' || (!Engine && !canRecord)}
-      onClick={() => active.current ? active.current.stop() : void start()}>
-      {phase === 'listening' ? '结束口述' : phase === 'starting' ? '等待麦克风' : phase === 'transcribing' ? '转写中…' : '口述输入'}
-    </button>
-    {phase === 'idle' && Engine && canRecord && (notice || useRecording) && <button type="button" className="text-button"
-      onClick={() => { setUseRecording(!useRecording); setNotice(''); }}>{useRecording ? '使用浏览器听写' : '改用录音转写'}</button>}
-    <small>{useRecording && canRecord ? '录音发给本站配置的转写服务，本站不保存音频。' :
-      Engine ? '使用浏览器语音服务，可能在线转写。' : '此浏览器不支持口述，可使用系统听写。'}</small>
-    {notice && <small role="status">{notice}</small>}
-  </div>;
+    </div>}
+    {notice && <div role="status">
+      <small>{notice}</small>
+      {Engine && canRecord && !useRecording && <button type="button" className="text-button"
+        onClick={() => { setUseRecording(true); setNotice('录音会发送给转写服务，本站不保存音频。'); }}>改用录音转写</button>}
+    </div>}
+    <div className="companion-composer-bar">
+      <button
+        type="button"
+        className="companion-icon-button companion-icon-button--mic"
+        data-listening={listening || undefined}
+        aria-pressed={listening}
+        aria-label={label}
+        title={label}
+        disabled={disabled || draft !== undefined || phase === 'starting' || phase === 'transcribing' || (!Engine && !canRecord)}
+        onClick={() => active.current ? active.current.stop() : void start()}
+      >
+        {listening ? <span className="companion-recording-dot" /> : <Icon name="mic" />}
+      </button>
+      {send}
+    </div>
+  </>;
 }

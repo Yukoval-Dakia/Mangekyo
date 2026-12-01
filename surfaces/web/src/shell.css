@@ -432,6 +432,17 @@
     grid-template-columns: minmax(0, 1fr) minmax(150px, 0.37fr);
   }
 }
+@media (min-width: 761px) {
+  .chat-layout--empty {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .chat-layout--empty .personal-chat {
+    max-width: 760px;
+    margin-inline: auto;
+    width: 100%;
+  }
+}
+
 @media (max-width: 760px) {
   .lesson-cover {
     min-height: 250px;

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Disclosure } from '../components/Disclosure';
 import type { Turn } from '../api';
 
 export interface LiveToolStep {
@@ -59,14 +60,11 @@ function LiveStepList({ steps }: { steps: readonly LiveToolStep[] }) {
 
 function ThinkingPreview({ text }: { text: string }) {
   return (
-    <details className="agent-thinking">
-      <summary>
-        <span>思考过程</span>
-      </summary>
+    <Disclosure className="agent-thinking" variant="inline" summary="思考过程">
       <div className="agent-thinking-body">
         <p>{text}</p>
       </div>
-    </details>
+    </Disclosure>
   );
 }
 

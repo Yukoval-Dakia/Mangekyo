@@ -3,10 +3,11 @@ import { Message, ReadReply } from './message';
 import './companion.css';
 import { recordFromQuery, recordFromSession, recordLabel, type CurrentObject } from './current-record';
 import { builtinPackPath, findBuiltinPack } from './builtin-packs';
-import { chatRoute, taskLabels, type Route } from './model-route';
+import { chatRoute, type Route } from './model-route';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { api, remembered, remember, sessionPath, type Session, type Settings, type StudyAttachment } from './api';
-import { teachCompanionMarker, useConversation, withPublicSearch } from './conversation';
+import { teachCompanionMarker, useConversation } from './conversation';
+import { Disclosure } from './components/Disclosure';
 import { Icon, Mark } from './icons';
 import { RecoveryGuide } from './recovery';
 import { TeachingTurn } from './demo';
@@ -210,7 +211,6 @@ function ChatRoom({
   }
   const allowBackgroundUnderstanding = mode === 'companion';
   const [selectedTools, setSelectedTools] = useState<string[]>([]);
-  const [publicSearch, setPublicSearch] = useState('');
   const grants = (allSettings?.mcpServers ?? []).filter(server => server.enabled && server.allowedTools.length)
     .map(({id, url, allowedTools}) => ({id, url, allowedTools}));
   const permitted = grants.filter(server => selectedTools.includes(JSON.stringify(server)));
@@ -254,8 +254,7 @@ function ChatRoom({
   const value = teaching ? rawDraft.slice(teachCompanionMarker.length) : rawDraft;
   const maxLength = 4000 - (teaching ? teachCompanionMarker.length : 0);
   const editText = (text: string) => edit((teaching ? teachCompanionMarker : '') + text.slice(0, maxLength));
-  const searchQuery = allSettings?.allowSearch ? publicSearch.trim() : '';
-  const messageToSend = withPublicSearch(rawDraft, searchQuery);
+  const messageToSend = rawDraft;
   const messageTooLong = messageToSend.length > 4000;
   const routeUnavailable = !route || (!!(source || shared) && !route.accountRevision);
   const sendBlocked = routeUnavailable || loadingRoute || (chat.accountConflict && !reviewingRoute);
@@ -279,7 +278,7 @@ function ChatRoom({
       chat.refreshingConflict
     )
       return;
-    if (sessionId) chat.send(permitted, route, selectedRecord, (allowBackgroundUnderstanding && !teaching) || undefined, searchQuery);
+    if (sessionId) chat.send(permitted, route, selectedRecord, (allowBackgroundUnderstanding && !teaching) || undefined);
     else if (excerptValid) {
       const attachment: StudyAttachment | undefined = source
         ? { id: source.id, title: source.title, text: excerpt!.text, mode: prepare ? 'prepare' : 'ask' }
@@ -288,7 +287,6 @@ function ChatRoom({
     }
     setReviewingRoute(false);
     setSelectedTools([]);
-    setPublicSearch('');
   }
   const historyList = chats.data ?? [];
   return (
@@ -300,7 +298,7 @@ function ChatRoom({
           </a>
         </div>
       </PageTitle>
-      <div className="chat-layout">
+      <div className={historyList.length === 0 ? 'chat-layout chat-layout--empty' : 'chat-layout'}>
         <section className="personal-chat" aria-label="学习同伴">
           {shared && <a className="context-tag" href={materialPath(shared.id)}><Icon name="book" />{shared.title}</a>}
           {source && !sessionId && <div className="source-focus">
@@ -328,11 +326,10 @@ function ChatRoom({
             ) : (
               <p className="field-help">{excerpt ? '这份材料会一起带给同伴。' : '这份材料暂时没有可读正文，可以先打开原文查看。'}</p>
             )}
-            {excerpt && <details className="material-focus-preview">
-              <summary>看看将一起发送的摘录</summary>
+            {excerpt && <Disclosure className="material-focus-preview" summary="看看将一起发送的摘录">
               <p>{excerpt.text}</p>
-            </details>}
-            <p className="field-help">摘录会保存在这次对话中，原始材料不会被改写。</p>
+            </Disclosure>}
+            <p className="field-help">摘录会发送给{providerDisplayName(allSettings, route) ?? '所选模型'}并保存在这次对话中。</p>
           </div>}
           {mode === 'riding' && findBuiltinPack('riding', 'lesson') && (
             <a className="context-tag" href={builtinPackPath(findBuiltinPack('riding', 'lesson')!)}>
@@ -445,8 +442,7 @@ function ChatRoom({
               !(!route && routeUnavailable) &&
               <button type="button" className="text-button" disabled={loadingRoute} onClick={() => void reviewNewRoute()}>确认后用新模型继续</button>}
             {routeError && <p role="alert">{routeError}</p>}
-            {grants.length > 0 && <details className="companion-tools">
-              <summary>外部工具（可选）</summary>
+            {grants.length > 0 && <Disclosure className="companion-tools" summary="外部工具（可选）">
               <fieldset disabled={pending || unavailable || !!chat.retryOperation}>
                 <legend>允许同伴使用的外部服务</legend>
                 <p className="field-help">只在这次对话中生效。开启后，相关服务可能收到当前材料和对话内容。</p>
@@ -460,17 +456,8 @@ function ChatRoom({
                   </label>;
                 })}
               </fieldset>
-            </details>}
-            {allSettings?.allowSearch && <details className="companion-search-option">
-              <summary>{searchQuery ? '已添加公开搜索主题' : '搜索公开资料'}</summary>
-              <label className="field"><span>公开搜索主题（选填）</span>
-                <input value={publicSearch} maxLength={400} disabled={pending || !!chat.retryOperation}
-                  placeholder="例如：匀速运动的常见误解"
-                  onChange={event => setPublicSearch(event.target.value)} />
-              </label>
-              <p className="field-help">使用 Exa 检索时会发送此主题。请只写公开的知识问题。</p>
-            </details>}
-            {messageTooLong && <p role="alert">问题与搜索主题合计超出长度上限，请缩短后发送。</p>}
+            </Disclosure>}
+            {messageTooLong && <p role="alert">问题超出长度上限，请缩短后发送。</p>}
             <textarea
               ref={textarea}
               aria-label="给同伴的话"
@@ -485,27 +472,11 @@ function ChatRoom({
                   e.currentTarget.form?.requestSubmit();
               }}
             />
-            <div className="companion-composer-bar">
-              <div className="companion-composer-tools">
-                {route && (
-                  <span className="companion-route-pill" title="本次学习请求的发送状态">
-                    {routeUnavailable ? '等待确认模型'
-                      : source ? `${providerDisplayName(allSettings, route) ?? '已连接学习服务'} · 会收到这段摘录和你的问题`
-                        : `已连接 · ${taskLabels[task]}`}
-                  </span>
-                )}
-                {!pending && !unavailable && !chat.retryOperation && (
-                  <SpeechDictationButton key={draftKey} append={spoken => editText(value + spoken)} />
-                )}
-                {canTeach && <button type="button" className="tonal-button" aria-pressed={teaching}
-                  disabled={pending || unavailable || !!chat.retryOperation}
-                  onClick={() => edit(teaching ? value : teachCompanionMarker + value.slice(0, 4000 - teachCompanionMarker.length))}>
-                  我来教同伴
-                </button>}
-                <span className="companion-shortcut">⌘ / Ctrl + Enter</span>
-              </div>
+            <SpeechDictationButton key={draftKey} append={spoken => editText(value + spoken)}
+              disabled={pending || unavailable || !!chat.retryOperation} send={
               <button
                 className="primary-button"
+                title="发送（⌘ / Ctrl + Enter）"
                 disabled={
                   sendBlocked ||
                   (!sessionId && !excerptValid) ||
@@ -518,12 +489,12 @@ function ChatRoom({
                   chat.outdatedDraft
                 }
               >
-                {reviewingRoute ? '确认账户并作为新请求发送' : '发送'} <Icon name="send" />
+                {reviewingRoute ? '确认发送' : '发送'} <Icon name="send" />
               </button>
-            </div>
+            } />
           </form>
         </section>
-        <aside className="chat-history">
+        {(historyList.length > 0 || !chats.data) && <aside className="chat-history">
           <div className="subhead">
             <h2>最近对话</h2>
           </div>
@@ -534,8 +505,7 @@ function ChatRoom({
               <span>{c.title}</span>
             </a>
           ))}
-          {chats.data && !historyList.length && <p className="muted">开始对话后，可以从这里继续。</p>}
-        </aside>
+        </aside>}
       </div>
     </>
   );

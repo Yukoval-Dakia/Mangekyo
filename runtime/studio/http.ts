@@ -50,9 +50,9 @@ function knownMountIds(query: URLSearchParams) {
 const root = fileURLToPath(new URL('../../surfaces/web/dist/', import.meta.url));
 const pages = new Set([
   '/', '/today', '/onboarding', '/papers', '/papers/new', '/papers/issued', '/workbook', '/plan', '/notes', '/review', '/intake', '/materials',
-  '/materials/workspace', '/textbooks', '/textbooks/page', '/materials/riding', '/practice/riding', '/companion', '/me', '/classroom',
+  '/materials/workspace', '/textbooks', '/textbooks/page', '/materials/riding', '/practice/riding', '/companion', '/me', '/classroom', '/inbox',
   '/me/memory',
-  '/classroom/first45', '/memorize', '/memorize/session',
+  '/classroom/first45', '/classroom/session', '/memorize', '/memorize/session',
 ]);
 const appPageRegex = new RegExp(`^/(?:(?:classroom|papers)/${ulidPattern}(?:/print)?|materials/(?:saved|records)/${ulidPattern})$`);
 type StudioDeps = {

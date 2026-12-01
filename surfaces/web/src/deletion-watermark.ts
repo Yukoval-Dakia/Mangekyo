@@ -56,7 +56,7 @@ export function recordNewSubmission(id:string) {
 
 export function guardedPath(path:string) {
   return path === '/iqdb/proposals' || path === '/iqdb/papers' || path === '/materials' || path === '/practice/riding' || path === '/papers/sealed-practice' ||
-    path === '/activities/shadow-observations' || path === '/today/submit' ||
+    path === '/activities/shadow-observations' || path === '/today/submit' || path === '/kb/gardening/actions' ||
     path === '/memorize/marks' || path === '/memorize/marks/withdraw' || path === '/memorize/complete' ||
     /^\/materials\/[0-9A-HJKMNP-TV-Z]{26}\/vocab-cue$/.test(path) ||
     /^\/textbooks\/[0-9A-HJKMNP-TV-Z]{26}\/pulse\/questions$/.test(path) ||

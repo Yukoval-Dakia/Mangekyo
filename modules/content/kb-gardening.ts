@@ -84,6 +84,7 @@ export type GardeningYellowProposal = {
   readonly suggestedCommand:
     | 'content.evolveGraph' | 'content.createTextbookPage' | 'content.proposeTextbookRevision' | 'content.cleanupReference';
   readonly targetIds: readonly FactId[];
+  readonly targetRevisions?: readonly number[];
   readonly detail: {
     readonly keepEntityId?: FactId; readonly mergeEntityId?: FactId;
     readonly keepEntityName?: string; readonly mergeEntityName?: string;

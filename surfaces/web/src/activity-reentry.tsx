@@ -1,5 +1,6 @@
 import {useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode} from 'react';
 import {remember, remembered} from './api';
+import {Disclosure} from './components/Disclosure';
 import {bindDeletionWatermark, latestKey, subscribeDeletionWatermark, validWatermark} from './deletion-watermark';
 
 export function useCurrentDraft(requestId?: string) {
@@ -82,9 +83,10 @@ export function ActivityReentry({slot, binding, itemId, label, onContinue, onCov
 
 function focusScratch(itemId: string) {
   const target = document.getElementById('draft-' + itemId);
-  if (!(target instanceof HTMLDetailsElement)) return;
-  target.open = true;
-  target.querySelector('textarea')?.focus();
+  if (!(target instanceof HTMLElement)) return;
+  const trigger = target.querySelector<HTMLElement>('.m3e-disclosure-trigger');
+  if (trigger?.getAttribute('aria-expanded') === 'false') trigger.click();
+  requestAnimationFrame(() => target.querySelector('textarea')?.focus());
 }
 
 export function ScratchReentry({itemId, label, slot, binding, cover, scratch}: Omit<CardProps,'onContinue'|'onCover'> & {
@@ -118,9 +120,9 @@ export function ResumeScratch({itemId, value, change, disabled, children, covere
     wasCovered.current = covered;
   }, [covered, itemId]);
   return covered ? <CoveredScratch change={change} cancel={finish} disabled={disabled}/> : <>
-    <details id={'draft-' + itemId}><summary>本题草稿</summary><label className="field">演算或思路（仅本机）
+    <Disclosure id={'draft-' + itemId} variant="inline" summary="本题草稿"><label className="field">演算或思路（仅本机）
       <textarea rows={3} maxLength={4000} disabled={disabled} value={value} onChange={e => change(e.target.value)}/>
-    </label></details>
+    </label></Disclosure>
     {children}
   </>;
 }

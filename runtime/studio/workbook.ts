@@ -168,6 +168,7 @@ export function openWorkbook(db: Db, activity: LoadedModule, {
   });
   return {
     ...engine,
+    readPaperSnapshot,
     uploadAttachment: engine.uploadAttachment as (paperValue: string, input: Parameters<typeof runWorkbookAttachmentUpload<Buffer>>[0]['input']) => Promise<{ receipt: ReturnType<typeof Object>; watermark: string } & Awaited<ReturnType<typeof runWorkbookAttachmentUpload<Buffer>>>>,
     preSubmitPitfalls: (id: string, options: WorkbookPreSubmitReadOptions = {}) =>
       engine.preSubmitPitfalls(id, options as Record<string, unknown>) as ReturnType<typeof readWorkbookPreSubmitPitfalls>,

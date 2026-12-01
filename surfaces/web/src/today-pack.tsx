@@ -5,6 +5,7 @@ import { useDraftWatermark } from './draft-watermark';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError, deletedSubmission, remember, remembered, submissionId } from './api';
 import MathText from './math-text';
+import { Disclosure } from './components/Disclosure';
 import { citeToCompanionDrawer } from './shell/AppShell';
 import {
   bindDeletionWatermark,
@@ -29,7 +30,7 @@ type Activity = { kind: 'activity'; id: string; rev: number; href: string };
 
 type Result = { id: string; rev: number; result: 'correct' | 'incorrect'; explanation: string };
 
-export type Duration = '3min' | '15min' | '45min+';
+export type Duration = '3min' | '5min' | '15min' | '30min+' | '45min+';
 export function todayParams(mode: string, duration?: Duration) {
   return new URLSearchParams({mode, ...(duration && {duration})});
 }
@@ -123,6 +124,7 @@ export function TodayActivity({ refValue, mode, duration }: { refValue: Activity
         if (kind === 'activity' && value.kind === kind && value.id === id && value.rev === rev) {
           const target = new URL(value.href, location.origin);
           if (target.origin === location.origin && target.pathname !== '/today') {
+            if (/^\/papers\/[0-9A-HJKMNP-TV-Z]{26}$/.test(target.pathname)) target.searchParams.set('from', '/today');
             location.replace(target.href);
             return;
           }
@@ -476,11 +478,13 @@ export function TodayActivity({ refValue, mode, duration }: { refValue: Activity
           )}
 
           {!result && (
-            <details className="study-desk-scratch">
-              <summary>
+            <Disclosure
+              className="study-desk-scratch"
+              summary={<>
                 草稿区 / 解题思路
                 {scratch.trim() ? <span className="study-desk-scratch-badge">有草稿</span> : null}
-              </summary>
+              </>}
+            >
               <div className="study-desk-scratch-body">
                 <textarea
                   rows={5}
@@ -501,7 +505,7 @@ export function TodayActivity({ refValue, mode, duration }: { refValue: Activity
                   </button>
                 </div>
               </div>
-            </details>
+            </Disclosure>
           )}
 
           {result ? (

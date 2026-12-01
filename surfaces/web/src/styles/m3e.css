@@ -133,6 +133,81 @@ dialog.settings-dialog[open]::backdrop,
   min-height: 0;
 }
 
+/* Disclosure：可复用折叠行，替换原生 details/summary。触发器为可聚焦按钮，
+   尾部 20×20 线条 chevron 随展开平滑翻转；三种变体决定列表行 / 卡片 / 正文的密度。 */
+.m3e-disclosure-trigger {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 8px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 620;
+  text-align: start;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--duration-short) var(--m3e-spring-effects-fast);
+}
+
+.m3e-disclosure-trigger:hover {
+  background: color-mix(in srgb, currentColor 5%, transparent);
+}
+
+.m3e-disclosure-trigger:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.m3e-disclosure-label {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.m3e-disclosure-chevron {
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  margin-inline-start: auto;
+  color: var(--muted);
+  transition: transform var(--duration-spatial-fast) var(--m3e-spring-spatial-fast);
+}
+
+.m3e-disclosure[data-open] > .m3e-disclosure-trigger .m3e-disclosure-chevron {
+  transform: rotate(180deg);
+}
+
+/* list-row：设置 / 权限页整行密度（默认 ≥48px） */
+.m3e-disclosure--list-row {
+  padding: 0;
+}
+
+/* card：卡片内嵌入，16px 圆角与容器底色 */
+.m3e-disclosure--card {
+  border-radius: 16px;
+  background: var(--surface-container-low);
+}
+
+.m3e-disclosure-body {
+  padding: 0 14px 14px;
+}
+
+/* inline：正文内紧凑文字按钮，热区 ≥40px、不自撑整宽 */
+.m3e-disclosure--inline > .m3e-disclosure-trigger {
+  width: auto;
+  min-height: 40px;
+  padding: 6px 8px;
+  color: var(--primary);
+  font-weight: 650;
+  font-size: 13.5px;
+}
+
+
 /* Connected Button Group：胶囊外端 + 2px 内接缝 */
 .m3e-btn-group {
   display: inline-flex;
@@ -521,28 +596,6 @@ dialog.settings-dialog[open]::backdrop,
   font-variant-numeric: tabular-nums;
 }
 
-.agent-thinking summary {
-  list-style: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--type-meta);
-  font-weight: 620;
-  color: var(--primary);
-  cursor: pointer;
-  width: fit-content;
-}
-
-.agent-thinking summary::after {
-  content: '▸';
-  display: inline-block;
-  transition: transform var(--duration-spatial-fast) var(--m3e-spring-spatial-fast);
-}
-
-.agent-thinking[open] summary::after {
-  transform: rotate(90deg);
-}
-
 .agent-thinking-body {
   margin-top: 6px;
   padding: 8px 10px;
@@ -621,6 +674,8 @@ dialog.settings-dialog[open]::backdrop,
   .quick-capture-dialog::backdrop,
   .help-dialog::backdrop,
   .m3e-collapse,
+  .m3e-disclosure-trigger,
+  .m3e-disclosure-chevron,
   .m3e-btn-group > *,
   .m3e-split-btn > *,
   .m3e-seg-item,
@@ -628,7 +683,6 @@ dialog.settings-dialog[open]::backdrop,
   .m3e-ring-fill,
   .m3e-meter > *,
   .agent-step,
-  .agent-thinking summary::after,
   .agent-done-toggle,
   .agent-done-toggle svg {
     transition: none;

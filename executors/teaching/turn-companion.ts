@@ -11,7 +11,6 @@ import {
   assembleCompanionFeedback,
   composeCompanionMaterial,
   createOpenMemoryRegionHandler,
-  extractPublicSearchQuery,
   isMetadataOnlyLearningMemory,
   parseClassroomTurnReply,
   shouldForwardCompanionProgress,
@@ -253,8 +252,6 @@ export async function executeCompanionTurn<
     ...(params.teachingCraft?.sealedAssessment === true || hostTeachingCraft?.sealedAssessment === true
       ? { sealedAssessment: true } : {}),
   } : undefined;
-  const publicSearchQuery = extractPublicSearchQuery(answer);
-  const privateContext = Boolean(material || preference || publicHistory.length || submission.workspaceRevision);
   if (pref?.witness) inherited.set(`${pref.witness.id}:${pref.witness.rev}`, pref.witness);
   const hasTurnInput = ledger.inputs.get(slotKey)?.kind === 'fact';
   const beliefTools = learningV1 || Boolean(
@@ -327,10 +324,10 @@ export async function executeCompanionTurn<
           ? {
               tools: {
                 exaApiKey: settings.exaApiKey,
+                checkPublicQuery: true,
                 mcpServers,
                 ...(workspace ? { workspace: teachCompanion ? { ...workspace, presentationOnly: true as const } : workspace } : {}),
-                ...(publicSearchQuery ? { publicSearchQuery } : {}),
-                allowSearch: submission.allowSearch === true && settings.allowSearch && (!privateContext || Boolean(publicSearchQuery)),
+                allowSearch: submission.allowSearch === true && settings.allowSearch,
               },
             }
           : {}),

@@ -1,4 +1,4 @@
-export type IconName = "settings" | "plus" | "send" | "chevron" | "close" | "history" | "document" | "arrow" | "today" | "book" | "chat" | "person" | "practice" | "lock" | "search" | "activity" | "theme" | "sun" | "help";
+export type IconName = "settings" | "plus" | "send" | "chevron" | "chevron-down" | "close" | "history" | "document" | "arrow" | "today" | "book" | "chat" | "person" | "practice" | "lock" | "search" | "activity" | "theme" | "sun" | "help" | "mic" | "inbox" | "classroom";
 
 const paths: Record<IconName, React.ReactNode> = {
   today: <><rect x="3.5" y="5" width="17" height="16" rx="3" /><path d="M7.5 3v4m9-4v4m-13 3.5h17M8 14h4" /></>,
@@ -12,6 +12,7 @@ const paths: Record<IconName, React.ReactNode> = {
   plus: <path d="M12 5v14M5 12h14" />,
   send: <path d="m5 12 15-8-4 16-4-5-4 3v-5l12-9" />,
   chevron: <path d="m9 6 6 6-6 6" />,
+  'chevron-down': <path d="m6 9 6 6 6-6" />,
   close: <path d="m6 6 12 12M18 6 6 18" />,
   history: <><path d="M3 9a9 9 0 1 1 .8 6M3 4v5h5" /><path d="M12 7v5l3 2" /></>,
   document: <><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6" /></>,
@@ -20,6 +21,9 @@ const paths: Record<IconName, React.ReactNode> = {
   theme: <path d="M20 13.5A8.2 8.2 0 0 1 10.5 4 8.5 8.5 0 1 0 20 13.5Z" />,
   sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2.2m0 14.6v2.2M4.7 4.7l1.6 1.6m11.4 11.4 1.6 1.6M2.5 12h2.2m14.6 0h2.2M4.7 19.3l1.6-1.6m11.4-11.4 1.6-1.6" /></>,
   help: <><circle cx="12" cy="12" r="9" /><path d="M9.4 9.2a2.7 2.7 0 1 1 3.8 2.8c-.8.5-1.2 1-1.2 2M12 17h.01" /></>,
+  mic: <><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" /></>,
+  inbox: <><path d="M4 13.5 6.3 5.8A2 2 0 0 1 8.2 4.4h7.6a2 2 0 0 1 1.9 1.4L20 13.5V17a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17Z" /><path d="M4 13.5h4.2a3.8 3.8 0 0 0 7.6 0H20" /></>,
+  classroom: <><path d="M3 5.5h13v10H3z" /><path d="m16 9 5-2.5v11L16 15" /><path d="M6.5 9h6M6.5 12h4" /></>,
 };
 
 export function Icon({ name }: { name: IconName }) {

@@ -34,6 +34,13 @@ export const knowledgeEdgeKinds = [
 ] as const;
 
 export type KnowledgeEdgeKind = (typeof knowledgeEdgeKinds)[number];
+export const knowledgeEdgeLabels: Record<KnowledgeEdgeKind, string> = {
+  prereq_of: '前置概念', prerequisite: '前置概念', part_of: '组成部分', contrasts_with: '对比',
+  targets_concept: '考查概念', variant_of: '变式', derived_from: '推导自', explains: '讲解',
+  addresses_pitfall: '纠正常见错误', supersedes: '替代', successor: '后续概念', confusable: '容易混淆',
+  transfer: '迁移应用', maps_to_chapter: '对应章节', instance_of: '实例', references: '引用',
+  supports: '支持', contradicts: '矛盾', related_to: '相关',
+};
 export const prerequisiteDagEdgeKinds = ['prereq_of', 'prerequisite', 'successor', 'part_of'] as const;
 export type PrerequisiteDagEdgeKind = (typeof prerequisiteDagEdgeKinds)[number];
 const prerequisiteDagEdgeKindSet: ReadonlySet<string> = new Set(prerequisiteDagEdgeKinds);
@@ -246,6 +253,24 @@ export async function verifyKnowledgeEdge(
 
 export function knowledgeUseKey(use: KnowledgeSourceUse): string {
   return `${use.id}:${use.rev}:${use.accessEpoch}`;
+}
+
+export async function verifyKnowledgeEdgeProposal(
+  ctx: AssetReadContext,
+  edge: KnowledgeEdge,
+  purpose: 'storage' | 'teaching',
+): Promise<readonly FactSnapshot[]> {
+  const facts = await verifyKnowledgeEdge(ctx, edge);
+  for (const use of edge.sourceUses) {
+    const current = await ctx.read.fact(use.id, { mode: 'following' });
+    if (current.ref.rev !== use.rev || current.accessEpoch !== use.accessEpoch) {
+      throw new KnowledgeEdgeBasisError('提议引用的来源版本已更新。');
+    }
+    if (purpose === 'teaching' && !current.purpose.includes('teaching') && !current.purpose.includes('all')) {
+      throw new KnowledgeEdgeBasisError('提议来源的学习用途已变化。');
+    }
+  }
+  return facts;
 }
 
 export async function readKnowledgeUse(ctx: AssetReadContext, use: KnowledgeSourceUse, requirePurpose?: string): Promise<FactSnapshot> {

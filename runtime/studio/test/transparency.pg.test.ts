@@ -10,6 +10,7 @@ import { openStudioNotion } from '../notion.ts';
 import { openTransparency } from '../transparency.ts';
 import { loadStudioTestModule, studioTestCommands } from './modules.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
+import { openRelationReview } from '../workspace-relation.ts';
 
 it.skipIf(!testDatabaseUrl)('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/overview with real-time revocation and honest unknown', () =>
   withLearnerDatabase(studioLearner, async db => {
@@ -19,15 +20,22 @@ it.skipIf(!testDatabaseUrl)('serves /api/ai/activity, /api/knowledge/graph, and 
     const notion = openStudioNotion(db, capture!);
     const { sendAs: send } = studioTestCommands(db, [activity!, capture!, companion!, content!, learnerMod!], 'tr-cmd', 'teaching');
 
-    const { origin, close } = await startStudioHttp(db, { transparency: openTransparency(db) });
-    const get = async (path: string) => {
-      const res = await fetch(origin + path);
+    const { origin, close } = await startStudioHttp(db, {
+      transparency: openTransparency(db), relationReview: openRelationReview(db, content!),
+    });
+    const get = async (path: string, decision?: 'accept') => {
+      const res = await fetch(origin + path, decision ? { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision }) } : {});
       return { status: res.status, body: await res.json() as Record<string, unknown> };
     };
 
     try {
-      expect((await get('/api/ai/activity')).body).toMatchObject({ running: [], handoffs: [], recentTools: [], usage: { currency: 'USD_MICROS', spentMicros: 0, recentCalls: [] }, pendingProposals: [] });
-      expect((await get('/api/knowledge/graph')).body).toMatchObject({ nodes: [], edges: [], pendingProposals: [] });
+      const empty = { pendingProposals: [] };
+      expect((await get('/api/ai/activity')).body).toMatchObject({
+        ...empty, running: [], handoffs: [], recentTools: [], intakeDecisions: [],
+        usage: { currency: 'USD_MICROS', spentMicros: 0, recentCalls: [] },
+      });
+      expect((await get('/api/knowledge/graph')).body).toMatchObject({ ...empty, nodes: [], edges: [] });
       const memHead = await fetch(origin + '/api/memory/overview');
       expect(memHead.headers.get('content-security-policy')).toContain("font-src 'self' data:");
       expect((await get('/api/memory/overview')).body).toMatchObject({ categories: { preference: [], claim: [], state: [], refusal: [] }, stickyDirectives: [], hypotheses: [], calibration: { status: 'unknown', totalReconciliations: 0, confirmed: 0, missed: 0, recent: [] } });
@@ -82,6 +90,8 @@ it.skipIf(!testDatabaseUrl)('serves /api/ai/activity, /api/knowledge/graph, and 
 
       const edgeProp = await send('content.createKnowledgeEdge', 'p-edge', { id: factId(stableId('tr', 'e-prop')), purpose: 'teaching', edge: { kind: 'contrasts_with', scope: 'calculus', from: { kind: 'concept', sourceUse: c1Use }, to: { kind: 'concept', sourceUse: c2Use }, sourceUses: [c1Use, c2Use] } }, 'companion');
       expect(edgeProp.state).toBe('proposed');
+      const edgeReview = `/api/workspace/relations/proposals/${edgeProp.commandId}`;
+      expect(await get(edgeReview)).toMatchObject({ status: 200, body: { status: 'pending' } });
       const tbProp = await send('content.reviseTextbookPage', 'p-tb', { id: tb1, expectedRev: 1, clientEditSeq: 1, edits: [{ kind: 'rewrite', blockId: 'b1', body: { kind: 'text', text: '修订后的极限定义' } }] }, 'companion', 'storage');
       expect(tbProp.state).toBe('proposed');
 
@@ -194,13 +204,11 @@ it.skipIf(!testDatabaseUrl)('serves /api/ai/activity, /api/knowledge/graph, and 
       expect(graph.nodes.find(n => n.id === c1)).toMatchObject({ counts: { questions: 2, textbooks: 1, notes: 1, notionBlocks: 1 }, mastery: { status: 'fading', retrievability: 0.42, independentCount: 1 } });
       expect(graph.nodes.find(n => n.id === c2)?.mastery).toMatchObject({ status: 'fragile', retrievability: 0.9, independentCount: 1 });
       expect(graph.edges).toMatchObject([{ kind: 'prereq_of', verified: true }]);
-      expect(graph.pendingProposals).toMatchObject([{ commandType: 'content.createKnowledgeEdge' }]);
+      expect(graph.pendingProposals).toMatchObject([{ commandType: 'content.createKnowledgeEdge', summary: '极限 与 导数（对比）' }]);
 
       const mem = (await get('/api/memory/overview')).body as { categories: Record<string, unknown[]>; stickyDirectives: unknown[]; hypotheses: { text: string; basis: unknown[] }[]; calibration: Record<string, unknown> };
-      expect(mem.categories.preference).toHaveLength(2);
-      expect(mem.categories.claim).toHaveLength(0);
-      expect(mem.categories.state).toHaveLength(1);
-      expect(mem.categories.refusal).toHaveLength(1);
+      const { preference, claim, state, refusal } = mem.categories;
+      expect([preference?.length, claim?.length, state?.length, refusal?.length]).toEqual([2, 0, 1, 1]);
       expect(mem.stickyDirectives.length).toBeGreaterThanOrEqual(4);
       expect(mem.hypotheses).toMatchObject([{ text: '能独立完成标准极限求值' }]);
       expect(mem.hypotheses[0]!.basis.length).toBeGreaterThan(0);
@@ -231,7 +239,6 @@ it.skipIf(!testDatabaseUrl)('serves /api/ai/activity, /api/knowledge/graph, and 
         usage: Record<string, unknown> & { recentCalls: { ownerId: string; model: string | null; route: string | null; promptTokens: number | null; completionTokens: number | null; totalTokens: number | null }[] };
         pendingProposals: { kind: string }[];
       };
-      expect(ai.running).toHaveLength(1);
       expect(ai.running).toMatchObject([{ kind: 'teaching', title: '同伴对话' }]);
       expect(new Set(ai.handoffs.map(h => h.channel))).toEqual(new Set(['night_chain', 'retention', 'notion']));
       expect(ai.handoffs.find(h => h.id === turnId2)?.href).toBe(`/classroom/${classroomId}`);
@@ -241,7 +248,7 @@ it.skipIf(!testDatabaseUrl)('serves /api/ai/activity, /api/knowledge/graph, and 
       const call = ai.usage.recentCalls.find(c => c.ownerId === turnId2);
       expect(call).toMatchObject({ model: 'kimi-k3.1-pro', route: 'magpie', promptTokens: 120, completionTokens: 45, totalTokens: 165 });
       expect(ai.usage.recentCalls.find(c => c.ownerId === turnId)?.model).toBe('group/powerful');
-      expect(new Set(ai.pendingProposals.map(p => p.kind))).toEqual(new Set(['knowledge_edge', 'textbook_patch', 'question_draft', 'question_meta']));
+      expect(new Set(ai.pendingProposals.map(p => p.kind))).toEqual(new Set(['textbook_patch']));
 
       // Revoke Notion selection, revoke companion turn teaching access, and bump c1 access_epoch
       await notion.mutate('revoke', { requestId: 'notion-revoke-1', deletionWatermark: '0', selectionId: 'calc-notion', expectedEpoch: '1' });
@@ -258,12 +265,13 @@ it.skipIf(!testDatabaseUrl)('serves /api/ai/activity, /api/knowledge/graph, and 
       expect(graphAfter.nodes.find(n => n.id === c1)).toMatchObject({ counts: { questions: 0, textbooks: 0, notes: 0, notionBlocks: 0 }, mastery: { status: 'unknown', retrievability: null, independentCount: 0, basisRefs: [] } });
       expect(graphAfter.edges).toEqual([]);
       expect(graphAfter.pendingProposals).toEqual([]);
+      for (const decision of [undefined, 'accept', 'accept', undefined] as const)
+        expect(await get(edgeReview, decision)).toMatchObject({ status: 200, body: { status: 'expired' } });
+      expect((await db.query(`SELECT state FROM proposals WHERE learner_id=$1 AND command_id=$2`, [studioLearner, edgeProp.commandId])).rows)
+        .toEqual([{ state: 'rejected' }]);
 
       const memAfter = (await get('/api/memory/overview')).body as { categories: Record<string, { factType: string }[]>; hypotheses: unknown[]; calibration: Record<string, unknown> };
-      expect(memAfter.categories.preference).toMatchObject([{ factType: 'learner.preference' }]);
-      expect(memAfter.categories.state).toEqual([]);
-      expect(memAfter.categories.refusal).toEqual([]);
-      expect(memAfter.hypotheses).toEqual([]);
+      expect(memAfter).toMatchObject({ categories: { preference: [{ factType: 'learner.preference' }], state: [], refusal: [] }, hypotheses: [] });
       expect(memAfter.calibration).toMatchObject({ status: 'unknown', totalReconciliations: 0, confirmed: 0, missed: 0, recent: [] });
       const weakAfter = (memAfter as { weaknessSummary?: { status: string; sampleCount: number; neededCount: number; topErrorStages: unknown[]; priorityConcepts: unknown[] } }).weaknessSummary;
       expect(weakAfter).toMatchObject({ status: 'insufficient_evidence', sampleCount: 0, neededCount: 2, topErrorStages: [], priorityConcepts: [] });
@@ -282,6 +290,7 @@ it.skipIf(!testDatabaseUrl)('serves /api/ai/activity, /api/knowledge/graph, and 
       expect(revisions.find(result => result.status === 409)?.body.error).toContain('请刷新');
       expect((await post('POST', preferencePath, { requestId: 'pref-remove', action: 'retract', expectedRev: 2 })).status).toBe(200);
       expect((await post('POST', preferencePath, { requestId: 'pref-retracted', expectedRev: 2, text: '先写单位' })).status).toBe(409);
+      expect([aiAfter.recentTools, aiAfter.handoffs.filter(h => ['notion', 'night_chain'].includes(h.channel))]).toEqual([[], []]);
     } finally {
       await close();
     }

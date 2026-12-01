@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
+import { Disclosure } from "../components/Disclosure";
 import { Icon } from "../icons";
 import { purposeChoices, purposePresets, readStoredPurpose, type IntakePurpose } from "../intake-purpose";
 import { materialFetchHelpers } from "../quick-capture-api";
@@ -192,10 +193,9 @@ export function QuickCaptureModal({
             </select>
           </label>
           <p>{purposePresets[purpose].privacy}</p>
-          {temporaryText !== null && <details open>
-            <summary>临时原件已销毁 · 本次识别结果</summary>
+          {temporaryText !== null && <Disclosure defaultOpen summary="临时原件已销毁 · 本次识别结果">
             <p style={{whiteSpace: 'pre-wrap'}}>{temporaryText || '本机没有识别出文字。'}</p>
-          </details>}
+          </Disclosure>}
           {error && <p className="error-text" role="alert">{error}</p>}
           <div className="dialog-actions">
             <button className="text-button" type="button" disabled={busy} onClick={() => onNavigate("/intake")}>

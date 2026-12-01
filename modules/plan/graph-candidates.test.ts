@@ -45,11 +45,9 @@ describe('Track CHAIN-1 end-to-end event chain: RecordFlow -> Agent flow -> /tod
   it('propagates wrong attempt + concept edges + companion turn into Agent open_learning/read_context and /today candidates', () => {
     const snap = indexRecordFlowSnapshot(facts, derivations);
 
-    // 1. RecordFlowView chains all surfaces together.
     const view = projectRecordFlow(ID_CONCEPT, snap);
     expect(view?.mastery).toEqual({ level: 'fragile', score: 0, retrievability: 0.38, evidenceCount: 2 });
 
-    // 2. Agent `open_learning` receives compact structured `flow` block.
     const agentFlow = projectAgentRecordFlow(ID_CONCEPT, snap);
     expect(agentFlow).not.toBeNull();
     expect(agentFlow!.misconceptions[0]?.errorStage).toBe('concept');
@@ -57,12 +55,10 @@ describe('Track CHAIN-1 end-to-end event chain: RecordFlow -> Agent flow -> /tod
     expect(agentFlow!.graphNeighbors.map((n) => n.title)).toContain('磁通量变化');
     expect(agentFlow!.relatedDiscussions[0]?.href).toBe(`/companion?session=${ID_SESSION}`);
 
-    // 3. Agent `read_context` `learner_model` receives focus & fragile flow signals with real witness IDs.
     const signals = projectLearnerModelFlowSignals([], snap, 3);
     expect(signals[0]?.id).toBe(ID_CONCEPT);
     expect(signals[0]?.witnessFactIds).toEqual(expect.arrayContaining([ID_CONCEPT, ID_ASSERTION, ID_ATTEMPT, ID_TURN]));
 
-    // 4. `/today` scheduler consumes concept graph + bank questions + exam scope rules.
     const rules: PlanRule[] = [
       { kind: 'exam', date: '2026-12-01', scope: ['物理', '化学'], weights: [{ topic: '物理', weight: 60 }, { topic: '化学', weight: 40 }] },
       { kind: 'progress', topic: '电磁感应定律', stage: 'current' },
@@ -73,27 +69,22 @@ describe('Track CHAIN-1 end-to-end event chain: RecordFlow -> Agent flow -> /tod
       kind: 'review',
       open: { kind: 'activity', id: ID_CONCEPT, rev: 2 },
     });
-    expect(conceptCandidates.some((c) => c.id === `concept:${ID_NEW_CONCEPT}@1` && c.kind === 'probe')).toBe(true);
+    const unknown = conceptCandidates.find(candidate => candidate.id === `concept:${ID_NEW_CONCEPT}@1`);
+    expect(unknown).toMatchObject({ kind: 'probe', reason: expect.stringContaining('还没摸过底') });
+    expect([unknown?.retention, unknown?.information]).toEqual([undefined, undefined]);
 
-    const planned = planToday({
+    const planInput = {
       now: '2026-11-24T01:00:00Z',
       timeZone: 'Asia/Shanghai',
       constraints: { budget_min: 20, locks: [], deadlines: [] },
       rules,
-      candidates: conceptCandidates,
       includeBuiltinPacks: false,
-    });
+    };
+    const planned = planToday({ ...planInput, candidates: conceptCandidates });
     expect(planned.items[0]?.candidate.id).toBe(`concept:${ID_CONCEPT}@2`);
     expect(planned.shortlist.every((id) => !id.startsWith('pack/'))).toBe(true);
 
-    const empty = planToday({
-      now: '2026-11-24T01:00:00Z',
-      timeZone: 'Asia/Shanghai',
-      constraints: { budget_min: 20, locks: [], deadlines: [] },
-      rules: [],
-      candidates: [],
-      includeBuiltinPacks: false,
-    });
+    const empty = planToday({ ...planInput, rules: [], candidates: [] });
     expect(empty.items).toEqual([]);
     expect(empty.shortlist).toEqual([]);
   });

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import { api, isCarePauseTurn, sessionPath, type Session, type Settings, type Turn } from "../api";
 import { teachingPage, type CurrentObject } from "../current-record";
 import { useConversation } from "../conversation";
+import { Disclosure } from "../components/Disclosure";
 import { Icon } from "../icons";
 import { Message } from "../message";
 import { chatRoute } from "../model-route";
@@ -65,11 +66,7 @@ function TurnEvidence({ turn }: { turn: Turn }) {
     rationale || turn.reads.length > 0 || turn.model || turn.reportedModel,
   );
   return (
-    <details className="drawer-evidence">
-      <summary>
-        <span>本轮操作与依据</span>
-        <Icon name="chevron" />
-      </summary>
+    <Disclosure className="drawer-evidence" variant="inline" summary="本轮操作与依据">
       <div className="drawer-evidence-body">
         {rationale && <p>{rationale}</p>}
         {turn.reads.length > 0 && (
@@ -86,7 +83,7 @@ function TurnEvidence({ turn }: { turn: Turn }) {
         )}
         {!hasDetails && <p>本轮没有记录额外操作或参考依据。</p>}
       </div>
-    </details>
+    </Disclosure>
   );
 }
 

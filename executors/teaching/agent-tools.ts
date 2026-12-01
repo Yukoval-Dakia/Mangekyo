@@ -220,7 +220,8 @@ export type StudyTools = {
   names: readonly string[];
   snapshotFiles: () => Record<string, string>;
   restoreFiles: (files: Record<string, string>) => void;
-  execute: (name: string, args: unknown, inputs?: Record<string, string>, attempts?: PythonAttemptRow[]) => Promise<string | ToolError>;
+  execute: (name: string, args: unknown, inputs?: Record<string, string>, attempts?: PythonAttemptRow[],
+    dispatch?: import('./index.ts').TeachingDispatch) => Promise<string | ToolError>;
 };
 
 export type CalculationArtifact = {name: string; value: string; mediaType?: 'image/png'};
@@ -577,7 +578,7 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
     return clip(parts.join('\n'), MAX_PYTHON_RESULT_CHARS);
   }
 
-  async function search(args: unknown): Promise<string | ToolError> {
+  async function search(args: unknown, dispatch?: import('./index.ts').TeachingDispatch): Promise<string | ToolError> {
     if (!searchEnabled) return fail('tool_unavailable','在线检索当前不可用。');
     const value = record(args);
     if (!value || !validText(value.query) || !value.query.trim()) return fail('invalid_args','请输入检索主题。','query');
@@ -586,9 +587,10 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS);
+    const send = (url: string, init: RequestInit) => dispatch ? dispatch(() => fetch(url, init)) : fetch(url, init);
     try {
       if (!exaApiKey) {
-        const response = await fetch('https://mcp.exa.ai/mcp?tools=web_search_exa', {
+        const response = await send('https://mcp.exa.ai/mcp?tools=web_search_exa', {
           method: 'POST', redirect: 'error', signal: controller.signal,
           headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
           body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
@@ -610,7 +612,7 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
         return clip(result.content.filter((part: {type?: string; text?: unknown}) => part.type === 'text' && validText(part.text))
           .map((part: {text: string}) => part.text).join('\n'), MAX_SEARCH_RESULT_CHARS) || 'no results';
       }
-      const response = await fetch(EXA_ENDPOINT, {
+      const response = await send(EXA_ENDPOINT, {
         method: 'POST',
         redirect: 'error',
         headers: { 'content-type': 'application/json', 'x-api-key': exaApiKey },
@@ -640,13 +642,14 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
     }
   }
 
-  async function execute(name: string, args: unknown, inputs?: Record<string, string>, attempts?: PythonAttemptRow[]): Promise<string | ToolError> {
+  async function execute(name: string, args: unknown, inputs?: Record<string, string>, attempts?: PythonAttemptRow[],
+    dispatch?: import('./index.ts').TeachingDispatch): Promise<string | ToolError> {
     try {
       switch (name) {
         case 'python': return await runPython(args, inputs, attempts);
         case 'read_file': return await readFile(args);
         case 'write_file': return await writeFile(args);
-        case 'exa_search': return await search(args);
+        case 'exa_search': return await search(args, dispatch);
         default: return fail('tool_unavailable','请使用本轮已开放的工具。','name');
       }
     } catch {

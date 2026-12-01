@@ -1,35 +1,34 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Icon } from '../icons';
-import { GardeningInboxPanel } from './GardeningInboxPanel';
 import { QuestionBankTab } from './QuestionBankTab';
 import type { MaterialsSurfaceProps, MaterialsTabId, MaterialsTabMeta } from './types';
 import './materials-v2.css';
 
 export const MATERIALS_TABS: readonly MaterialsTabMeta[] = [
   {
-    id: 'graph',
-    label: '知识图谱',
-    description: '概念掌握态、薄弱前置关系与跨源知识连边',
-  },
-  {
-    id: 'bank',
-    label: '题库与错题',
-    description: '按母题折叠变式题簇，追踪待固题与历史错题',
-  },
-  {
-    id: 'textbooks',
-    label: '个人教材',
-    description: '活教材章节、原位微探针与蒸馏急救卡',
-  },
-  {
     id: 'papers',
-    label: '试卷与课堂',
-    description: '试卷练习、清洁打印与学习型课堂统一入口',
+    label: '试卷与错题',
+    description: '试卷练习、清洁打印、错题本与题库母题',
+  },
+  {
+    id: 'memorize',
+    label: '词书与记忆库',
+    description: '个人标词复习、内置词书背诵与词书导入管理',
   },
   {
     id: 'originals',
     label: '原件与笔记',
-    description: '原件库、拍卷切片、Notion 只读来源与个人笔记',
+    description: '原件库、拍卷切片、外部只读来源与个人笔记',
+  },
+  {
+    id: 'textbooks',
+    label: '个人活教材',
+    description: '活教材章节、原位微探针与蒸馏急救卡',
+  },
+  {
+    id: 'graph',
+    label: '知识图谱',
+    description: '概念掌握态、薄弱前置关系与跨源知识连边',
   },
 ];
 
@@ -43,8 +42,10 @@ export function readMaterialsTabFromSearch(search: string): MaterialsTabId | nul
   const params = new URLSearchParams(search);
   const tabParam = params.get('tab');
   if (isMaterialsTabId(tabParam)) return tabParam;
+  // 旧链接兼容：题库与错题已并入「试卷与错题」分区。
+  if (tabParam === 'bank') return 'papers';
   const viewParam = params.get('view');
-  if (viewParam === 'iqdb' || viewParam === 'bank') return 'bank';
+  if (viewParam === 'iqdb' || viewParam === 'bank') return 'papers';
   if (viewParam === 'graph') return 'graph';
   return null;
 }
@@ -54,7 +55,7 @@ export function writeMaterialsTabToUrl(tab: MaterialsTabId, mode: 'replace' | 'p
   const current = new URL(window.location.href);
   current.searchParams.set('tab', tab);
   const view = current.searchParams.get('view');
-  const viewTab = view === 'iqdb' || view === 'bank' ? 'bank' : view === 'graph' ? 'graph' : null;
+  const viewTab = view === 'iqdb' || view === 'bank' ? 'papers' : view === 'graph' ? 'graph' : null;
   if (viewTab !== null && viewTab !== tab) {
     current.searchParams.delete('view');
   }
@@ -76,20 +77,14 @@ function TabIcon({ tab }: { readonly tab: MaterialsTabId }) {
       </svg>
     );
   }
-  if (tab === 'bank') {
-    return (
-      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M12 3 3.5 7.5 12 12l8.5-4.5L12 3Z" />
-        <path d="m3.5 12 8.5 4.5 8.5-4.5" />
-        <path d="m3.5 16.5 8.5 4.5 8.5-4.5" />
-      </svg>
-    );
-  }
   if (tab === 'textbooks') {
     return <Icon name="book" />;
   }
   if (tab === 'papers') {
     return <Icon name="practice" />;
+  }
+  if (tab === 'memorize') {
+    return <Icon name="today" />;
   }
   return <Icon name="document" />;
 }
@@ -130,12 +125,12 @@ function DefaultGraphPlaceholder() {
 
 export function MaterialsSurface({
   activeTab: controlledTab,
-  defaultTab = 'bank',
+  defaultTab = 'papers',
   onTabChange,
   syncUrl = true,
   historyMode = 'replace',
   title = '材料',
-  subtitle = '图谱、题库错题、教材、试卷课堂与原件笔记统一收束于此',
+  subtitle,
   headerAction,
   theme,
   renderGraph,
@@ -143,8 +138,8 @@ export function MaterialsSurface({
   renderTextbooks,
   renderPapers,
   renderOriginals,
+  renderMemorize,
   bankProps,
-  gardeningProps,
   onCaptureMaterial,
   onNavigate,
 }: MaterialsSurfaceProps) {
@@ -161,11 +156,17 @@ export function MaterialsSurface({
   const currentTab: MaterialsTabId = isControlled ? controlledTab : internalTab;
 
   useEffect(() => {
+    if (isControlled) return;
+    const fromUrl = syncUrl ? readMaterialsTabFromSearch(window.location.search) : null;
+    setInternalTab(fromUrl ?? defaultTab);
+  }, [defaultTab, isControlled, syncUrl]);
+
+  useEffect(() => {
     if (!syncUrl || typeof window === 'undefined') return;
     const onPopState = () => {
       const fromUrl = readMaterialsTabFromSearch(window.location.search);
       if (!fromUrl) return;
-      if (!isControlled) setInternalTab(fromUrl);
+      setInternalTab(fromUrl);
       onTabChange?.(fromUrl);
     };
     window.addEventListener('popstate', onPopState);
@@ -183,7 +184,7 @@ export function MaterialsSurface({
         button?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
       }
     },
-    [historyMode, isControlled, onTabChange, syncUrl],
+    [historyMode, isControlled, onNavigate, onTabChange, syncUrl],
   );
 
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -215,14 +216,28 @@ export function MaterialsSurface({
         </div>
       );
     }
-    if (tab === 'bank') {
-      return renderBank ? renderBank(defaultBankNode) : defaultBankNode;
-    }
     if (tab === 'textbooks') {
       return renderTextbooks ? renderTextbooks() : null;
     }
+    if (tab === 'memorize') {
+      return (
+        <div className="mv2-slot-section">
+          <SectionIntro title="词书与记忆库" description="个人标词、内置词书与导入词表都在这里管理。" />
+          {renderMemorize?.()}
+        </div>
+      );
+    }
     if (tab === 'papers') {
-      return renderPapers ? renderPapers() : null;
+      const bankNode = renderBank ? renderBank(defaultBankNode) : defaultBankNode;
+      return (
+        <div className="mv2-papers-stack">
+          {renderPapers ? renderPapers() : null}
+          <div className="mv2-bank-section">
+            <SectionIntro title="错题与题库" description="错题回看与按母题折叠的题库，一处找齐。" />
+            {bankNode}
+          </div>
+        </div>
+      );
     }
     return renderOriginals ? renderOriginals() : null;
   };
@@ -258,11 +273,6 @@ export function MaterialsSurface({
         </div>
       </header>
 
-      <GardeningInboxPanel compactWhenEmpty {...gardeningProps} />
-      <a className="mv2-btn mv2-btn-tonal memorize-entry" href="/memorize" onClick={event => { if (!onNavigate) return; event.preventDefault(); onNavigate('/memorize'); }}>
-        <Icon name="book" /><span>词书与背诵</span><small>个人做题标词复习、内置英语词书与语文古诗文背诵</small>
-      </a>
-
       <div className="mv2-tabs-shell">
         <div className="mv2-tabs-track" role="tablist" aria-label="材料分区">
           {MATERIALS_TABS.map((tab, index) => {
@@ -295,6 +305,7 @@ export function MaterialsSurface({
 
       <section
         role="tabpanel"
+        tabIndex={0}
         id={`mv2-panel-${currentTab}`}
         aria-labelledby={`mv2-tab-${currentTab}`}
         className="mv2-tabpanel"

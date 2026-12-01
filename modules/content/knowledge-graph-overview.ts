@@ -4,7 +4,7 @@ import { evolveGraphCommand, parseGraphEvolution } from './graph-evolution.ts';
 import {
   createKnowledgeEdgeCommand, KnowledgeEdgeBasisError, knowledgeEdgeType, knowledgeEndpointKind,
   openKnowledgeWalkEdge, parseEdgeEvidence, parseEdgeWrite, readKnowledgeUse,
-  verifyKnowledgeEdge, workspaceEntryType, type KnowledgeEdgeKind, type KnowledgeEndpoint, type KnowledgeSourceUse,
+  knowledgeEdgeLabels, verifyKnowledgeEdgeProposal, workspaceEntryType, type KnowledgeEdgeKind, type KnowledgeEndpoint, type KnowledgeSourceUse,
 } from './knowledge-edge.ts';
 import { openKnowledgeEntity } from './knowledge-entity.ts';
 import { parseCreateKnowledgeEntity, parseMergeKnowledgeEntity } from './knowledge-entity-writes.ts';
@@ -441,8 +441,8 @@ export async function readAuthorizedKnowledgeGraph(
   for (const row of proposalRows.rows) {
     try {
       if (row.type === createKnowledgeEdgeCommand) {
-        const { edge } = parseEdgeWrite(row.input);
-        const opened = await verifyKnowledgeEdge(access, edge);
+        const { edge, purpose } = parseEdgeWrite(row.input);
+        const opened = await verifyKnowledgeEdgeProposal(access, edge, purpose);
         let notionOk = true;
         for (const fact of opened) {
           if (!await verifyNotion(access, fact)) { notionOk = false; break; }
@@ -461,7 +461,7 @@ export async function readAuthorizedKnowledgeGraph(
         pendingProposals.push({
           proposalId: row.id, commandType: row.type, status: 'pending', createdTick: row.createdTick,
           edgeKind: edge.kind, scope: edge.scope, fromId, fromTitle, toId, toTitle,
-          summary: `${fromTitle} --(${edge.kind})--> ${toTitle}`,
+          summary: `${fromTitle} 与 ${toTitle}（${knowledgeEdgeLabels[edge.kind]}）`,
           actions: {
             accept: { method: 'POST', path: `/api/workspace/relations/proposals/${row.id}`, body: { decision: 'accept' } },
             reject: { method: 'POST', path: `/api/workspace/relations/proposals/${row.id}`, body: { decision: 'reject' } },
@@ -474,6 +474,8 @@ export async function readAuthorizedKnowledgeGraph(
             openKnowledgeEntity(access.read, evolution.id),
             openKnowledgeEntity(access.read, evolution.into),
           ]);
+          if (from.redirects.length || to.redirects.length || from.snapshot.ref.rev !== evolution.expectedRev ||
+              to.snapshot.ref.rev !== evolution.targetRev) continue;
           pendingProposals.push({
             proposalId: row.id, commandType: row.type, status: 'pending', createdTick: row.createdTick,
             fromId: from.snapshot.ref.id, fromTitle: from.entity.canonicalName,
@@ -482,6 +484,7 @@ export async function readAuthorizedKnowledgeGraph(
           });
         } else {
           const target = await openKnowledgeEntity(access.read, evolution.id);
+          if (target.redirects.length || target.snapshot.ref.rev !== evolution.expectedRev) continue;
           for (const child of evolution.children) {
             for (const use of child.sources) await readKnowledgeUse(access, use);
           }
@@ -507,6 +510,8 @@ export async function readAuthorizedKnowledgeGraph(
           openKnowledgeEntity(access.read, parsed.id),
           openKnowledgeEntity(access.read, parsed.into),
         ]);
+        if (from.redirects.length || to.redirects.length || from.snapshot.ref.rev !== parsed.expectedRev ||
+            to.snapshot.ref.rev !== parsed.targetRev) continue;
         pendingProposals.push({
           proposalId: row.id, commandType: row.type, status: 'pending', createdTick: row.createdTick,
           fromId: from.snapshot.ref.id, fromTitle: from.entity.canonicalName,
@@ -567,7 +572,7 @@ export async function openPendingTextbookProposal(
     const edit = parseTextbookRevision(input);
     if (edit.updateSource) return undefined;
     const pageFact = await read.fact(edit.id, { mode: 'following' });
-    if (pageFact.type !== textbookPageType) return undefined;
+    if (pageFact.type !== textbookPageType || pageFact.ref.rev !== edit.expectedRev) return undefined;
     const page = textbookPageFrom(pageFact);
     if (page.archived) return undefined;
     await checkTextbookBasis(read, page.basis ?? []);

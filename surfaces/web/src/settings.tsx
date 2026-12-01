@@ -1,10 +1,10 @@
 import { taskLabels, type ModelTask } from './model-route';
 import { McpToolPicker } from './mcp-tool-picker';
+import { Disclosure } from './components/Disclosure';
 import './settings.css';
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, type Settings } from "./api";
 import { Icon } from "./icons";
-import { Disclosure } from './research';
 import {
   draftFromSettings,
   keyConfigured,
@@ -310,7 +310,7 @@ function SearchSettings({ draft, onChange }: { draft: SettingsDraft; onChange: (
         <input type="checkbox" role="switch" aria-labelledby="settings-search-label" aria-describedby="settings-search-description" checked={draft.allowSearch} disabled={draft.removeExaKey}
           onChange={event => onChange({ ...draft, allowSearch: event.target.checked })} />
       </label>
-      <Disclosure title="使用自己的 Exa 账户">
+      <Disclosure className="settings-disclosure" summary="使用自己的 Exa 账户">
         <label className="field">
           <span>Exa API 密钥</span>
           <input type="password" maxLength={8192} autoComplete="new-password" value={draft.exaKey}
@@ -395,7 +395,7 @@ function ProviderCard({ provider, active, open, canRemove, disabled, onActivate,
                   ? "已配置密钥。留空可继续使用当前密钥。"
                   : "端点需要鉴权时填写。保存后仅显示密钥配置状态。"}
           </p>
-          <Disclosure title="协议与思考强度">
+          <Disclosure className="settings-disclosure" summary="协议与思考强度">
             <div className="settings-grid">
             <label className="field">
               <span>协议</span>

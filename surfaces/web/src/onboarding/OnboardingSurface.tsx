@@ -16,6 +16,7 @@ import {
   type OnboardingUpcomingExam,
 } from '../api';
 import MathText from '../math-text';
+import { Disclosure } from '../components/Disclosure';
 import { handleSpaNavigation } from '../today-v2/shared';
 import { GeneratingWorkbench } from './GeneratingWorkbench';
 import {
@@ -588,8 +589,7 @@ function ReviewStep({
         </div>
       </section>
 
-      <details className="ob-details">
-        <summary>查看并调整细节</summary>
+      <Disclosure className="ob-details" summary="查看并调整细节">
 
       <div className="ob-summary-fields">
           <label>
@@ -962,7 +962,7 @@ function ReviewStep({
           ))}
         </ul>
       </section>
-      </details>
+      </Disclosure>
     </div>
   );
 }

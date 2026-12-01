@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Disclosure } from '../components/Disclosure';
 import MathText from '../math-text.tsx';
 import { reevaluateGradeAppeal, saveSelfEvaluation, submitGradeAppeal } from './api.ts';
 import type { AppealView, SelfEvaluationVerdict, SelfEvaluationView } from './types.ts';
@@ -71,8 +72,8 @@ export function ReviewActionsCard({ paperId, attemptId, itemId, self, appeal, su
   const savedSelf = self?.verdict !== undefined && self?.verdict !== null;
   return (
     <div className="wbv2-review-actions">
-      <details className="wbv2-review-disclosure" open={savedSelf || undefined}>
-        <summary>{savedSelf ? '已记录你的自评 · 点此修改' : '判得不对？改判本题'}</summary>
+      <Disclosure className="wbv2-review-disclosure" variant="inline" defaultOpen={savedSelf}
+        summary={savedSelf ? '已记录你的自评 · 点此修改' : '判得不对？改判本题'}>
       <section className="wbv2-review-action" aria-label="本人自评">
         <p className="wbv2-confirm-text">自评独立保存，正式判分以评阅结果为准。</p>
         <div className="wbv2-confirm-actions" role="group" aria-label="自评选项">
@@ -93,7 +94,7 @@ export function ReviewActionsCard({ paperId, attemptId, itemId, self, appeal, su
         )}
         {selfError && <p className="wbv2-error" role="alert">{selfError}</p>}
       </section>
-      </details>
+      </Disclosure>
       <section className="wbv2-review-action" aria-label="判分申诉复核">
         {appeal && (
           <>
@@ -102,19 +103,18 @@ export function ReviewActionsCard({ paperId, attemptId, itemId, self, appeal, su
               {resolution?.score && ` 得分 ${resolution.score.earned} / ${resolution.score.maximum}`}
             </p>
             {resolution ? <MathText text={resolution.rationale} /> : appeal.status === 'pending' && <p>{appeal.message}</p>}
-            <details>
-              <summary>查看原判记录</summary>
+            <Disclosure variant="inline" summary="查看原判记录">
               <GradeRecord entry={appeal} />
               <p>申诉理由</p>
               <MathText text={appeal.reason} />
               {appeal.history.map((entry, index) => index === currentHistoryIndex ? null : (
-                <details key={`${entry.submittedAt}:${index}`}>
-                  <summary>此前申诉 · 作答版本 {entry.priorAssessmentSnapshot.attemptRef.rev}</summary>
+                <Disclosure variant="inline" key={`${entry.submittedAt}:${index}`}
+                  summary={`此前申诉 · 作答版本 ${entry.priorAssessmentSnapshot.attemptRef.rev}`}>
                   <GradeRecord entry={entry} />
                   {entry.status === 'resolved' && <MathText text={outcomeLabels[entry.resolution.outcome] + ' · ' + entry.resolution.rationale} />}
-                </details>
+                </Disclosure>
               ))}
-            </details>
+            </Disclosure>
             {appeal.status === 'pending' && !appeal.stale &&
               <button type="button" className="wbv2-btn wbv2-btn--tonal" disabled={appealBusy} onClick={() => void requestReview(true)}>
                 {appealBusy ? '复核中…' : '请求复核'}
@@ -122,8 +122,7 @@ export function ReviewActionsCard({ paperId, attemptId, itemId, self, appeal, su
           </>
         )}
         {(!appeal || appeal.stale) && (
-          <details>
-            <summary>对判分有异议 · 申诉复核</summary>
+          <Disclosure variant="inline" summary="对判分有异议 · 申诉复核">
             <form className="wbv2-review-action" onSubmit={event => { event.preventDefault(); void requestReview(false); }}>
               <textarea rows={3} maxLength={2000} value={reason} aria-label="申诉理由" placeholder="哪一步应得分？请说明理由。"
                 onChange={event => setReason(event.currentTarget.value)} disabled={appealBusy} required />
@@ -132,7 +131,7 @@ export function ReviewActionsCard({ paperId, attemptId, itemId, self, appeal, su
                 {appealBusy ? '提交并复核中…' : '提交申诉'}
               </button>
             </form>
-          </details>
+          </Disclosure>
         )}
         {appealError && <p className="wbv2-error" role="alert">{appealError}</p>}
       </section>

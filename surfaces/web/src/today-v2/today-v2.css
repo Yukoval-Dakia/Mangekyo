@@ -566,13 +566,13 @@
   font-size: 12.5px;
 }
 
-/* 主推荐 Hero 卡（28px 表达性圆角、无边框柔和 Tonal 容器） */
+/* 主推荐 Hero 卡（24px 圆角、低层 Tonal 容器，全页唯一焦点） */
 .tv2-hero {
   display: grid;
   gap: 14px;
   padding: clamp(22px, 3.2vw, 32px);
-  border-radius: var(--radius-xl);
-  background: var(--tv2-hero);
+  border-radius: 24px;
+  background: var(--surface-container-low);
   border: 0;
   min-width: 0;
 }
@@ -903,7 +903,7 @@
   letter-spacing: -0.02em;
 }
 
-/* 辅助折叠区（冲突 / 目标 / 回归概况，绝不使用裸 <details>） */
+/* 辅助折叠区（冲突 / 目标 / 回归概况，统一使用 Disclosure 折叠） */
 .tv2-aux {
   display: grid;
   gap: 10px;
@@ -1810,5 +1810,429 @@
   .tv2-breadcrumb,
   .tv2-breadcrumb-dismiss {
     transition: none;
+  }
+}
+.tv2-drip-revoked { margin-top: 8px; }
+.tv2-concept-issue { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+.tv2-concept-issue span { flex: 1 1 220px; }
+
+/* ===== Wave B：节奏栏 + 溢出菜单 + Up Next 紧凑行 + 收件箱提示 ===== */
+
+.tv2-bar--rhythm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 40px;
+  flex-wrap: wrap;
+}
+
+.tv2-rhythm-date {
+  font-size: 14.5px;
+  font-weight: 640;
+  color: var(--tv2-ink);
+}
+
+.tv2-time-filter {
+  flex: none;
+}
+
+.tv2-time-option {
+  padding: 4px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--tv2-ink-2);
+  white-space: nowrap;
+  min-height: 28px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.tv2-overflow-menu {
+  position: relative;
+  flex: none;
+}
+
+.tv2-btn--overflow {
+  min-width: 40px;
+  padding-inline: 10px;
+  font-size: 18px;
+  line-height: 1;
+  letter-spacing: 1px;
+}
+
+.tv2-overflow-pop {
+  position: absolute;
+  inset-inline-end: 0;
+  top: calc(100% + 6px);
+  z-index: 30;
+  min-width: 180px;
+  padding: 6px;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  border: 1px solid var(--line);
+  display: grid;
+  gap: 2px;
+}
+
+.tv2-overflow-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--tv2-ink);
+  font-size: 13.5px;
+  font-weight: 560;
+  text-align: start;
+  cursor: pointer;
+}
+
+.tv2-overflow-item:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) var(--state-hover), transparent);
+}
+
+.tv2-overflow-item:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.tv2-upnext {
+  display: grid;
+  gap: 8px;
+}
+
+.tv2-queue-item--compact .tv2-queue-card {
+  min-height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+}
+
+.tv2-queue-item--compact .tv2-queue-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tv2-queue-item--compact .tv2-queue-copy strong {
+  font-size: 14px;
+  font-weight: 640;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tv2-queue-item--compact .tv2-queue-meta {
+  color: var(--tv2-ink-2);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tv2-queue-rowlink {
+  min-height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+}
+
+.tv2-queue-rowlink .tv2-queue-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tv2-queue-rowlink strong {
+  font-size: 14px;
+  font-weight: 640;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tv2-queue-rowlink .tv2-queue-meta {
+  color: var(--tv2-ink-2);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tv2-queue-rowcue {
+  flex: none;
+  color: var(--tv2-ink-2);
+  font-size: 18px;
+}
+
+.tv2-inbox-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: var(--tv2-notice-bg);
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--tv2-ink);
+}
+
+.tv2-inbox-hint:hover {
+  background: color-mix(in srgb, var(--secondary-container) 64%, var(--surface-container-low));
+}
+
+.tv2-inbox-hint .tv2-queue-rowcue {
+  margin-inline-start: auto;
+}
+
+@media (max-width: 760px) {
+  .tv2-bar--rhythm {
+    min-height: 36px;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+
+  .tv2-bar--rhythm .tv2-bar-title { min-width: 0; }
+  .tv2-rhythm-date { font-size: 12px; white-space: nowrap; }
+  .tv2-time-option {
+    padding: 4px 6px;
+    font-size: 12px;
+  }
+}
+
+/* ===== Wave B 终版：Tasklist + 最近动态 ===== */
+
+.tv2:has(.tv2-tasklist) {
+  max-width: 760px;
+  margin-inline: auto;
+}
+
+.tv2-tasklist {
+  min-width: 0;
+}
+
+.tv2-task-heading {
+  font-size: clamp(24px, 3vw, 34px);
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.tv2-arrangement {
+  padding: 0 12px 8px;
+}
+
+.tv2-arrangement-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 6px 0;
+}
+
+.tv2-arrangement-row span {
+  flex: 1 1 180px;
+  overflow-wrap: anywhere;
+}
+
+.tv2-arrangement-row select { max-width: 100%; }
+
+.tv2-task-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.tv2-task {
+  border-radius: 16px;
+  background: var(--surface-container-low);
+  min-width: 0;
+}
+
+.tv2-task[data-done] {
+  background: transparent;
+  border: 1px solid var(--line);
+}
+
+.tv2-task[data-done] .tv2-task-copy strong {
+  color: var(--tv2-ink-2);
+  font-weight: 560;
+}
+
+.tv2-task-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 64px;
+  padding: 8px 14px;
+  color: inherit;
+}
+
+.tv2-task-link {
+  border-radius: inherit;
+}
+
+.tv2-task-link:hover {
+  background: color-mix(in srgb, var(--ink) var(--state-hover), transparent);
+}
+
+.tv2-task-check {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--tv2-ink-2) 55%, transparent);
+  display: grid;
+  place-items: center;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--tv2-on-primary);
+  line-height: 1;
+}
+
+.tv2-task[data-done] .tv2-task-check {
+  background: var(--tv2-primary);
+  border-color: var(--tv2-primary);
+}
+
+.tv2-task-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.tv2-task-copy strong {
+  font-size: 14.5px;
+  font-weight: 640;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tv2-task-meta {
+  color: var(--tv2-ink-2);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tv2-task-action {
+  flex: none;
+}
+
+.tv2-rest-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: var(--surface-container-low);
+  flex-wrap: wrap;
+}
+
+.tv2-empty-start {
+  display: grid;
+  gap: 10px;
+  padding: 22px 18px;
+  border-radius: 20px;
+  background: var(--surface-container-low);
+}
+
+.tv2-empty-start strong {
+  font-size: 17px;
+  font-weight: 660;
+}
+
+.tv2-feed-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  margin-inline-start: 6px;
+  border-inline-start: 1px solid var(--line);
+}
+
+.tv2-feed-item {
+  position: relative;
+  margin-inline-start: 12px;
+  border-radius: 12px;
+  min-width: 0;
+}
+
+.tv2-feed-item::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: -17px;
+  top: 22px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+
+.tv2-feed-time {
+  flex: none;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.tv2-feed-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  color: inherit;
+}
+
+.tv2-feed-link:not(.tv2-feed-link--static):hover {
+  background: color-mix(in srgb, var(--ink) var(--state-hover), transparent);
+}
+
+.tv2-feed-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.tv2-feed-copy strong {
+  font-size: 13.5px;
+  font-weight: 620;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tv2-feed-copy small {
+  color: var(--tv2-ink-2);
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .tv2-task-copy strong {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
   }
 }

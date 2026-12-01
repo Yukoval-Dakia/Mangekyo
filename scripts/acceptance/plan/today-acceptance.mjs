@@ -9,8 +9,8 @@ import { studioLearner } from '../../../runtime/studio/identity.ts';
 import { loadStudioTestModule } from '../../../runtime/studio/test/modules.ts';
 import {
   applyCandidateInformation, planToday, projectFreshMaterialCandidates, projectPendingCorrectionCandidates, sessionRule,
-} from '../today.ts';
-import { checkPack } from '../offline-pack.ts';
+} from '../../../modules/plan/today.ts';
+import { checkPack } from '../../../modules/plan/offline-pack.ts';
 
 const base = {now:'2026-11-18T11:00:00Z', timeZone:'Asia/Tokyo', constraints:{budget_min:20,locks:['fixed'],deadlines:[]}};
 const noLocks = {...base.constraints, locks:[]};

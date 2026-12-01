@@ -432,7 +432,7 @@ export type GardeningExecutionPlan = {
   readonly decision: { proposalId: string; decision: 'accept' | 'dismiss' | 'apply_green' };
   readonly green?: ExecutedGreenMeta;
 };
-type ClientRequest = { proposalId?: string; actionId?: string; proposalKind?: string; targetIds?: unknown; children?: unknown };
+type ClientRequest = { proposalId?: string; actionId?: string; proposalKind?: string; targetIds?: unknown; targetRevisions?: unknown; children?: unknown };
 const asStringArray = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
 const matchTargets = (expected: readonly string[], actual: unknown): boolean => {
@@ -496,6 +496,10 @@ export async function planGardeningDecision(
       reject(409, '提案类型与实时计划不匹配，请刷新后重试。', 'proposal_mismatch');
     if (!matchTargets(proposal.targetIds, request.targetIds))
       reject(409, '提案目标与实时计划不匹配，请刷新后重试。', 'proposal_mismatch');
+    if (request.targetRevisions !== undefined && (!Array.isArray(request.targetRevisions) ||
+        request.targetRevisions.length !== proposal.targetIds.length ||
+        proposal.targetIds.some((id, index) => entriesRevision(context.entries, id) !== (request.targetRevisions as unknown[])[index])))
+      reject(409, '这两个概念已更新，请核对新版本后再决定。', 'proposal_mismatch');
     if (action === 'dismiss') return { commands: [], decision: { proposalId, decision: 'dismiss' } };
     return planAcceptCommands(plan, proposal, request, context);
   }
@@ -826,7 +830,8 @@ export function parseGardeningActionRequest(raw: Record<string, unknown>, reques
     batch,
     items: items.map(item => Object.fromEntries(Object.entries({
       action: batch ? batchAction : item.action, proposalId: item.proposalId, actionId: item.actionId,
-      proposalKind: item.proposalKind, suggestedCommand: item.suggestedCommand, targetIds: item.targetIds, children: item.children,
+      proposalKind: item.proposalKind, suggestedCommand: item.suggestedCommand, targetIds: item.targetIds,
+      targetRevisions: item.targetRevisions, children: item.children,
     }).filter(([, value]) => value !== undefined))),
   };
   return { requestId, batch, batchAction, items, effectInput };
@@ -967,7 +972,14 @@ export async function loadGardeningInbox(
   const resolved = new Set(effects.decisions.map(d => d.proposalId));
   const activePlaybooks = playbookProposals.filter(item => !resolved.has(item.proposalId));
   const entries = new Map(scanned.entries);
-  return { plan: mergeGardeningInbox(buildPlan(scanned.snapshot), effects, entries, activePlaybooks), entries, playbookProposals: activePlaybooks, stickyPlaybookIds };
+  const plan = mergeGardeningInbox(buildPlan(scanned.snapshot), effects, entries, activePlaybooks);
+  const yellow = plan.yellow.map(proposal => proposal.proposalKind === 'merge_duplicate_concepts'
+    ? { ...proposal, targetRevisions: proposal.targetIds.map(id => entriesRevision(entries, id)) } : proposal);
+  return { plan: { ...plan, yellow }, entries, playbookProposals: activePlaybooks, stickyPlaybookIds };
+}
+
+function entriesRevision(entries: ReadonlyMap<string, HostContentRow>, id: string): number {
+  return entries.get(id)?.rev ?? 0;
 }
 
 export async function executeGardeningCommands(

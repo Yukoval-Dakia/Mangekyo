@@ -73,6 +73,7 @@ export type TodayCandidate = {
   delayImpact: string;
   freshMaterial?: { savedAt: string; questionCount?: number; redPenErrorCount?: number };
   state?: 'in-progress' | 'completed';
+  linkedQuestionCount?: number;
 };
 
 export type RuleAction = 'defer' | 'replace' | 'rest' | 'lock';
@@ -191,9 +192,9 @@ export type ActiveRoom = { id: string; topic: string; activeStepTitle?: string }
 
 export const FREE_TIME_OPTIONS: readonly { value: Duration | undefined; label: string }[] = [
   { value: undefined, label: '不限' },
-  { value: '3min', label: '3分' },
+  { value: '3min', label: '5分' },
   { value: '15min', label: '15分' },
-  { value: '45min+', label: '45分+' },
+  { value: '45min+', label: '30分+' },
 ];
 
 export const ANSWER_MODE_OPTIONS: readonly { value: TodayMode; label: string }[] = [

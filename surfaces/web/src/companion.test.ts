@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 
 import { materialSections, providerDisplayName } from './companion.tsx';
+import { normalizeKnowledgeGraphResponse } from './knowledge-graph/normalize';
 import type { Route } from './model-route';
 import type { Settings } from './api';
 
@@ -24,4 +25,10 @@ it('names the receiving service without exposing the model slug', () => {
   expect(providerDisplayName(undefined, { ...route, baseUrl: 'http://127.0.0.1:11434/v1' })).toBe('本机模型');
   expect(providerDisplayName(undefined, { ...route, baseUrl: 'https://api.openai.example/v1' })).toBe('api');
   expect(providerDisplayName(undefined, undefined)).toBeNull();
+});
+
+it('keeps internal graph and question proposals out of learner review', () => {
+  const pendingProposals = ['createKnowledgeEdge', 'proposeQuestionMeta', 'mergeKnowledgeEntity']
+    .map(command => ({ proposalId: command, commandType: `content.${command}` }));
+  expect(normalizeKnowledgeGraphResponse({ pendingProposals }).pendingProposals.map(item => item.id)).toEqual(['mergeKnowledgeEntity']);
 });

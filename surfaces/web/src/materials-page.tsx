@@ -1,13 +1,14 @@
 import {Suspense, lazy, useCallback, useEffect, useState} from 'react';
 import type {Settings} from './api';
 import {MaterialsSurface} from './materials-v2/MaterialsSurface';
+import {MemorizePage} from './memorize/MemorizePage';
 import {VocabCueListHint} from './materials-v2/VocabCuePanel';
 import type {VocabCueReading} from './materials-v2/vocab-cue';
 import {RefreshIcon} from './materials-v2/ProvenanceWidgets';
 import type {CompanionCitationPayload, NormalizedMasteryState, PracticeQuestionPayload} from './materials-v2/types';
 import {KnowledgeGraphView} from './knowledge-graph/KnowledgeGraphView';
 import type {KnowledgeGraphNode} from './knowledge-graph/types';
-import IssuedPapers from './issued-papers';
+import { PaperList } from './workbook';
 import {Organizer} from './organizer';
 import {useResource, type Material, type Resource} from './workspace';
 import type {CompanionCitation} from './today-v2';
@@ -58,19 +59,13 @@ function OriginalsOverview({
   readonly onNavigate: (href: string) => void;
   readonly vocabCues: Resource<{cues: Record<string, VocabCueReading>}> | undefined;
 }) {
-  const [view, setView] = useState<'originals' | 'notes' | 'external'>('originals');
   const [refreshSignal, setRefreshSignal] = useState(0);
-
-  const showOriginals = view === 'originals';
-  const showNotes = view === 'notes';
-  const showExternal = view === 'external';
 
   return (
     <section className="mv2-originals" aria-label="原件与笔记">
       <div className="mv2-originals-top">
         <div className="mv2-originals-title">
           <h2>原件与笔记</h2>
-          <p>先看已交入原件，再切换到笔记或外部来源。</p>
         </div>
       </div>
 
@@ -109,51 +104,10 @@ function OriginalsOverview({
         )}
       </section>
 
-      <div className="mv2-originals-segments" role="group" aria-label="原件与笔记分段">
-        {[
-          {id: 'originals', label: '原件库'},
-          {id: 'notes', label: '笔记'},
-          {id: 'external', label: '外部来源'},
-        ].map(item => (
-          <button
-            key={item.id}
-            type="button"
-            aria-pressed={view === item.id}
-            className="mv2-originals-segment"
-            onClick={() => setView(item.id as typeof view)}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
-
-      <div className="mv2-originals-content">
-        {showExternal && (
-          <section className="mv2-originals-block" aria-label="外部只读来源">
-            <h3>外部只读来源</h3>
-            <p>查看已授权的 Notion 与同伴工作区来源、引用范围与同步状态。</p>
-            <a className="mv2-btn mv2-btn-ghost mv2-btn-sm" href="/materials/workspace" onClick={event => {event.preventDefault(); onNavigate('/materials/workspace');}}>
-              <span>打开外部来源</span>
-              <Icon name="chevron" />
-            </a>
-          </section>
-        )}
-        {showNotes && (
-          <section className="mv2-originals-block mv2-originals-notes" aria-label="个人笔记">
-            <Organizer section="notes" materials={materials} embedded refreshSignal={refreshSignal} />
-          </section>
-        )}
-        {showOriginals && (
-          <section className="mv2-originals-block" aria-label="原件库入口">
-            <h3>原件库与拍卷切片</h3>
-            <p>导入 PDF、纸卷照片与讲义原件，自动切分并追溯出处。</p>
-            <a className="mv2-btn mv2-btn-ghost mv2-btn-sm" href="/intake" onClick={event => {event.preventDefault(); onNavigate('/intake');}}>
-              <span>去原件库</span>
-              <Icon name="chevron" />
-            </a>
-          </section>
-        )}
-      </div>
+      <section className="mv2-originals-block mv2-originals-notes" aria-label="个人笔记">
+        <Organizer section="notes" materials={materials} embedded refreshSignal={refreshSignal} />
+      </section>
+      <a className="mv2-btn mv2-btn-ghost mv2-btn-sm" href="/materials/workspace">查看外部来源与同伴保存的记录</a>
     </section>
   );
 }
@@ -194,7 +148,7 @@ export function MaterialsPage({
   );
 
   const handleSelectQuestion = useCallback(() => {
-    onNavigate('/materials?tab=bank');
+    onNavigate('/materials?tab=papers');
   }, [onNavigate]);
 
   const [focusNodeId, setFocusNodeId] = useState<string | null>(() =>
@@ -239,25 +193,21 @@ export function MaterialsPage({
           />
         </Suspense>
       )}
-      renderPapers={() => (
-        <div className="mv2-stack">
-          <IssuedPapers embedded />
-          <div className="mv2-entry-grid">
-            <a className="mv2-entry-tile" href="/papers" onClick={event => {event.preventDefault(); onNavigate('/papers');}}>
-              <span className="mv2-entry-badge">练习卷</span>
-              <strong className="mv2-entry-title">我的试卷</strong>
-              <span className="mv2-entry-detail">继续未完成练习、查看作答记录或手动编组新卷。</span>
-            </a>
-            <a className="mv2-entry-tile" href="/classroom" onClick={event => {event.preventDefault(); onNavigate('/classroom');}}>
-              <span className="mv2-entry-badge">互动课堂</span>
-              <strong className="mv2-entry-title">学习型课堂</strong>
-              <span className="mv2-entry-detail">进入分步讲解与互动板书课堂，按节奏攻克薄弱环节。</span>
-            </a>
-          </div>
-        </div>
-      )}
+      renderPapers={() => <section className="mv2-stack" aria-label="我的试卷"><PaperList embedded /></section>}
       renderOriginals={() => (
         <OriginalsOverview materials={materials} onNavigate={onNavigate} vocabCues={vocabCues} />
+      )}
+      renderMemorize={() => (
+        <div className="mv2-memorize-panel">
+          <div className="mv2-memorize-import">
+            <span className="mv2-muted">可将文本词表先保存为原件。Anki 导入即将开放。</span>
+            <button type="button" className="mv2-btn mv2-btn-tonal mv2-btn-sm" onClick={() => onNavigate('/intake')}>
+              <Icon name="plus" />
+              <span>交入词表材料</span>
+            </button>
+          </div>
+          <MemorizePage session={false} deck={null} onNavigate={onNavigate} />
+        </div>
       )}
     />
   );

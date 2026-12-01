@@ -6,7 +6,7 @@
 }
 .page-write > :is(a, button), .proposal-review > :is(a, button) { justify-self: start; }
 .page-proposals { margin-block: 24px; }
-.proposal-details summary { cursor: pointer; color: var(--primary); padding-block: 8px; }
+.proposal-details .m3e-disclosure-trigger { color: var(--primary); padding-inline: 0; }
 .proposal-review { margin-top: 8px; }
 .proposal-item { background: var(--canvas); border-radius: 16px; padding: 12px; }
 .proposal-item label { display: flex; align-items: center; gap: 8px; min-height: 40px; }

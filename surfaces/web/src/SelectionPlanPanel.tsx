@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Disclosure } from './components/Disclosure';
 import {
   authorIqdbQuestions,
   describeAuthoringError,
@@ -330,8 +331,7 @@ export function SelectionPlanPanel({
       )}
 
       {plan.eliminated.length > 0 && (
-        <details className="spp-eliminated">
-          <summary>淘汰了哪几道（{plan.eliminated.length}）</summary>
+        <Disclosure className="spp-eliminated" summary={`淘汰了哪几道（${plan.eliminated.length}）`}>
           <ul>
             {plan.eliminated.map(item => (
               <li key={`${item.id}:${item.rev}`} className="spp-eliminated-item">
@@ -343,7 +343,7 @@ export function SelectionPlanPanel({
               </li>
             ))}
           </ul>
-        </details>
+        </Disclosure>
       )}
 
       {plan.coverageReport.length > 0 && (

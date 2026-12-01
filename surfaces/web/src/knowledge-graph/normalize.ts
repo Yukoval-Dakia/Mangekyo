@@ -71,6 +71,7 @@ function normalizeEdge(raw: unknown): KnowledgeGraphEdge | null {
 
 function normalizeProposal(raw: unknown): KnowledgeGraphPendingProposal | null {
   if (!isRecord(raw)) return null;
+  if (raw.commandType !== 'content.evolveGraph' && raw.commandType !== 'content.mergeKnowledgeEntity') return null;
   const id = asString(raw.proposalId) ?? asString(raw.id);
   if (!id) return null;
   return {
