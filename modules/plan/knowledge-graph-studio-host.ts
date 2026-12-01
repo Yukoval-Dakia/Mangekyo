@@ -493,7 +493,10 @@ export function createKnowledgeGraphStudioEngine<
         external.push(ports.sourceReference(authorized, whole));
         continue;
       }
-      const resolved = await reads.source(ports.sourceReference(snapshot, whole));
+      const sourceReader = access.recipient === 'learner' && snapshot.type === ports.assetType && conceptAsset(snapshot)
+        ? graphReads(tx, { ...access, rootType: ports.assetType })
+        : reads;
+      const resolved = await sourceReader.source(ports.sourceReference(snapshot, whole));
       opened.push(...resolved.opened);
       if (!resolved.source) throw ports.makeEdgeBasisError('来源或其依据当前不可用。');
       sources.set(ports.knowledgeUseKey(use), resolved.source);
@@ -705,6 +708,7 @@ export function createWorkspaceRelationHost<
   ) => Promise<readonly { id: CommandId; state: 'pending' | 'confirmed' | 'rejected' | 'conflict'; input: unknown }[]>;
 }) {
   const owner: SourceAccess = { recipient: 'learner' };
+  const reviewAccess: SourceAccess = { recipient: 'workspace', maySend: () => true };
   const reopen = (refs: string | string[]) => ({
     tool: 'open_learning' as const,
     args: { refs },
@@ -838,6 +842,7 @@ export function createWorkspaceRelationHost<
 
   function openRelationReviewHost(options: {
     readonly snapshot: <T>(run: (tx: ReadTransaction) => Promise<T>) => Promise<T>;
+    readonly expiredAcceptance: (tx: ReadTransaction, key: CommandId) => Promise<boolean>;
     readonly decideProposal: (
       req: { id: CommandId; type: string; purpose: string; proposalId: CommandId; selection: 'accept' | 'reject' },
       validate: (tx: ReadTransaction, input: unknown) => Promise<unknown>,
@@ -846,7 +851,20 @@ export function createWorkspaceRelationHost<
       wrote: readonly { id: FactId; rev: Revision }[];
     }>;
   }) {
-    const unavailableBasis = (error: unknown) => isFactUnavailable(error) || deps.isEdgeBasisError(error);
+    const unavailableBasis = (error: unknown) => isFactUnavailable(error) || deps.isEdgeBasisError(error) || deps.isEdgeEvidenceError(error);
+    const acceptKey = (id: string) => commandId(stableId('accept-knowledge-edge', id));
+    async function pendingDescription(tx: ReadTransaction, edge: EdgeT) {
+      const current = await listFactsStatus(tx, edge.sourceUses.map(use => use.id));
+      if (edge.sourceUses.some(use => !current.some(row => row.id === use.id && row.currentRev === use.rev &&
+        row.accessEpoch === use.accessEpoch && row.retractedRev === null))) return undefined;
+      try {
+        await deps.readKnowledgeSources(tx, edge, reviewAccess);
+        return await deps.readKnowledgeSources(tx, edge, owner);
+      } catch (error) {
+        if (unavailableBasis(error)) return undefined;
+        throw error;
+      }
+    }
     const translate = (error: unknown): never => {
       if (unavailableBasis(error)) throw deps.makeRequestError(409, '知识边依据已变化或不可读。');
       throw mapKernelError(error, {
@@ -861,7 +879,8 @@ export function createWorkspaceRelationHost<
           .snapshot(async tx => {
             const [proposal] = await deps.readCommandProposals(tx, deps.createKnowledgeEdgeCommand, {}, commandId(id));
             if (!proposal) throw deps.makeRequestError(404, '找不到知识边提议。');
-            if (proposal.state === 'rejected') return { proposalId: proposal.id, status: 'rejected' as const };
+            if (proposal.state === 'rejected') return { proposalId: proposal.id,
+              status: await options.expiredAcceptance(tx, acceptKey(id)) ? 'expired' as const : 'rejected' as const };
             const { edge, id: edgeId } = deps.parseEdgeWrite(proposal.input);
             const status = proposal.state === 'confirmed' ? (await listFactsStatus(tx, [edgeId], deps.knowledgeEdgeType))[0] : undefined;
             const result =
@@ -873,11 +892,12 @@ export function createWorkspaceRelationHost<
                   )
                 : undefined;
             const decision = { proposalId: proposal.id, status: proposal.state, ...(result ? { result } : {}) };
-            const description = await deps.readKnowledgeSources(tx, edge, owner).catch((error: unknown) => {
+            const description = proposal.state === 'pending' ? await pendingDescription(tx, edge) :
+              await deps.readKnowledgeSources(tx, edge, owner).catch((error: unknown) => {
               if (proposal.state === 'confirmed' && unavailableBasis(error)) return undefined;
               throw error;
             });
-            if (!description) return decision;
+            if (!description) return proposal.state === 'pending' ? { proposalId: proposal.id, status: 'expired' as const } : decision;
             const { from, to, sources } = description;
             return {
               ...decision,
@@ -894,19 +914,18 @@ export function createWorkspaceRelationHost<
           .catch(translate),
       async accept(id: string) {
         const proposalId = commandId(id);
-        const key = commandId(stableId('accept-knowledge-edge', id));
+        const key = acceptKey(id);
         const receipt = await options
           .decideProposal(
             { id: key, type: deps.createKnowledgeEdgeCommand, purpose: deps.purpose, proposalId, selection: 'accept' },
             async (tx, input) => {
               const { edge } = deps.parseEdgeWrite(input);
-              await deps.readKnowledgeSources(tx, edge, { recipient: 'workspace', maySend: () => true });
-              await deps.readKnowledgeSources(tx, edge, owner);
-              return input;
+              return await pendingDescription(tx, edge) ? input : null;
             },
           )
           .catch(translate);
-        const written = receipt.wrote[0]!;
+        const written = receipt.wrote[0];
+        if (!written) return { status: 'expired' as const, proposalId };
         return { status: 'saved', proposalId, commandId: key, ref: deps.buildSavedEdgeRef(written.id, written.rev), rev: written.rev, undo_token: key };
       },
       async reject(id: string) {

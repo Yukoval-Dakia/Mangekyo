@@ -69,18 +69,20 @@ function dateLabel(value: string): string {
     : new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(date);
 }
 
-function ListPage() {
+export function PaperList({ embedded = false }: { embedded?: boolean }) {
   const papers = useResource<WorkbookSummary[]>('/papers');
   return (
     <>
-      <PageTitle title="我的试卷" />
+      {embedded ? <h2>我的试卷</h2> : <PageTitle title="我的试卷" />}
       <div className="workbook-list-actions">
         <a className="primary-button" href="/papers/new">
           新建试卷
         </a>
-        <a className="tonal-button" href="/materials?view=iqdb">从题库选题</a>
-        <a className="tonal-button" href="/materials/workspace?kind=question">同伴存入的题目</a>
-        <a className="tonal-button" href="/papers/issued">纸质试卷</a>
+        {embedded ? <a className="tonal-button" href="/review">错题本</a> : <>
+          <a className="tonal-button" href="/materials?view=iqdb">从题库选题</a>
+          <a className="tonal-button" href="/materials/workspace?kind=question">同伴存入的题目</a>
+        </>}
+        <a className="tonal-button" href="/papers/issued">打印纸卷</a>
       </div>
       <ReadState resource={papers} />
       {papers.data && (
@@ -1534,7 +1536,7 @@ export function PaperDetail({ paperId, modelSettings, singleQuestionOnly = false
 }
 
 export function Workbook({ id, materials, modelSettings, onNavigate }: WorkbookProps) {
-  if (id === undefined) return <ListPage />;
+  if (id === undefined) return <PaperList />;
   if (id === 'new') return <AuthorPage materials={materials} onNavigate={onNavigate} />;
   return <PaperDetail paperId={id} modelSettings={modelSettings} />;
 }

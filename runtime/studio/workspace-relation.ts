@@ -1,6 +1,6 @@
 import { learningToolError } from '../../executors/teaching/tool-error.ts';
 import { openLearningLimit, type WorkspaceWriteReceipt } from '../../executors/teaching/workspace-tools.ts';
-import { readCommandProposals } from '../../kernel/src/commands/handle.ts';
+import { readCommandProposals, readRecordedCommand } from '../../kernel/src/commands/handle.ts';
 import type { CommandHooks, Db, ReadTransaction } from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { isSourceFactId, parseLearningReference, type SourceRefV1 } from '../../modules/activity/source-values.ts';
@@ -56,6 +56,7 @@ export function openRelationReview(db: Db, contentModule: LoadedModule, afterFac
   return relationHost.openRelationReviewHost({
     snapshot: run => host.snapshot(run),
     decideProposal: (req, validate) => handle.decideProposal({ ...host.scope, ...req }, validate as never),
+    expiredAcceptance: async (tx, id) => (await readRecordedCommand(tx, id))?.state === 'rejected',
     runCommand: req => host.runCommand(handle, req as never),
   });
 }

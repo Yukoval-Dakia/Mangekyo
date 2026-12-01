@@ -4,22 +4,21 @@ import {
   listAiActivityFeedback,
   listAiActivityEffects,
   listAiActivityProposals,
-  listAiActivityQuestions,
-  listAiActivityQuestionDrafts,
   listAiActivityWorksheets,
   listAiActivityNotionSelections,
+  listFactIds,
   FactNotFoundError,
   factId,
   type FactId,
   type ReadContext,
+  type ReadTransaction,
   type Tick,
 } from '@mangekyo/kernel';
-import { assetType } from '@mangekyo/module-content/facts/asset-contract';
 import { graphProposalCommands, type KnowledgeGraphProposal } from '@mangekyo/module-content/facts/knowledge-graph-overview';
-import type { ActivityEvidenceReadScope } from '@mangekyo/module-activity/facts/evidence-read';
 import { readAuthorizedForegroundDigests } from '@mangekyo/module-activity/facts/foreground-digest';
 import { inspectBankQuestion } from '@mangekyo/module-activity/facts/iqdb-selection';
 import { studyTurn } from '@mangekyo/module-activity/facts/values';
+import { intakeDocument, intakeFactType, materialType } from '@mangekyo/module-capture/facts/intake-document';
 
 export type AiRunningKind = 'teaching' | 'research' | 'retention' | 'intake' | 'assessment' | 'verification' | 'other';
 export type AiRunningState = 'queued' | 'running' | 'waiting' | 'blocked';
@@ -40,6 +39,7 @@ type AiSummaryItem = {
 export type AiHandoffItem = AiSummaryItem & {
   readonly channel: AiHandoffChannel; readonly status: string;
   readonly tick: Tick; readonly basisCount: number; readonly href: string | null;
+  readonly occurredAt?: string;
 };
 
 export type AiRecentToolTurn = AiTurnIdentity & {
@@ -85,7 +85,10 @@ export type AiActivityResponse = {
   readonly asOf: string; readonly running: readonly AiRunningTask[];
   readonly handoffs: readonly AiHandoffItem[]; readonly recentTools: readonly AiRecentToolTurn[];
   readonly usage: AiUsageSummary; readonly pendingProposals: readonly AiPendingProposal[];
+  readonly intakeDecisions: readonly IntakeDecision[];
 };
+
+type IntakeDecision = AiSummaryItem & { readonly revision: number; readonly href: string };
 
 export type AuthorizedTurnToolView = Omit<AiRecentToolTurn, 'tick'>;
 
@@ -110,8 +113,6 @@ export type AiActivityPorts = {
 
 const ulidPattern = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const reviseTextbookCommand = 'content.reviseTextbookPage';
-const proposeQuestionMetaCommand = 'content.proposeQuestionMeta';
-const questionMetaDraftType = 'content.questionMetaDraft';
 const researchWorksheetType = 'companion.researchWorksheet';
 const notionSelectionType = 'capture.notionSelection';
 
@@ -191,7 +192,7 @@ function effectTokens(result: Record<string, unknown> | undefined): {
 }
 
 export async function readAiActivity(
-  tx: ActivityEvidenceReadScope, asOf: string, ports: AiActivityPorts,
+  tx: ReadTransaction, asOf: string, ports: AiActivityPorts,
 ): Promise<AiActivityResponse> {
   const unavailable = (error: unknown) => error instanceof FactNotFoundError || ports.isUnavailable(error);
   const factVisible = async (read: Pick<ReadContext, 'fact'>, id: FactId) => {
@@ -208,8 +209,6 @@ export async function readAiActivity(
   const feedbackRows = await listAiActivityFeedback(tx, ports.feedbackSlotType);
   const effectRows = await listAiActivityEffects(tx);
   const proposalRows = await listAiActivityProposals(tx);
-  const questionRows = await listAiActivityQuestions(tx, assetType);
-  const metaDraftRows = await listAiActivityQuestionDrafts(tx, questionMetaDraftType);
   const worksheetRows = await listAiActivityWorksheets(tx, researchWorksheetType);
   const notionRows = await listAiActivityNotionSelections(tx, notionSelectionType);
   const digestResult = await readAuthorizedForegroundDigests(tx, ports.feedbackSlotType, '0', {
@@ -221,6 +220,26 @@ export async function readAiActivity(
   const budgetUsage = await ports.readBudgetUsage();
   const limitMicros = await ports.readBudgetLimit();
   const graphProposals = await ports.readGraphProposals();
+  const intakeDecisions: IntakeDecision[] = [];
+  const intakeIds = await listFactIds(tx, { types: [intakeFactType], order: 'changed_desc' });
+  for (const id of intakeIds) {
+    const fact = await openFact(ports.readStorage, id);
+    if (!fact) continue;
+    const document = intakeDocument(fact.value);
+    const { mediaType } = document.original;
+    if (document.purposePreset !== 'learning' || !(mediaType.startsWith('image/') || mediaType === 'application/pdf')) continue;
+    const { status, drafts, pageExtractions } = document.extraction;
+    const unclear = drafts?.questions.reduce((count, question) => count + question.unclearSegments.length, 0) ?? 0;
+    const failedPage = pageExtractions?.some(page => page.status === 'failed');
+    if (status === 'corrected' || status === 'pending' || !(status === 'failed' || failedPage || unclear)) continue;
+    const material = await openFact(ports.readStorage, document.materialId);
+    if (material?.type !== materialType) continue;
+    intakeDecisions.push({
+      id: material.ref.id, revision: fact.ref.rev, title: `核对《${document.title}》`,
+      summary: unclear ? `有 ${unclear} 处识别结果需要核对。` : '有内容未能识别，请对照原件补全。',
+      href: `/materials/saved/${material.ref.id}`,
+    });
+  }
 
   const running: AiRunningTask[] = [];
   for (const row of workRows.rows) {
@@ -288,7 +307,7 @@ export async function readAiActivity(
     return {
       id: row.id, channel: 'research', status: 'ready',
       title: opened.title, summary: opened.summary, tick: row.tick,
-      basisCount: opened.basisCount, href: opened.href,
+      basisCount: opened.basisCount, href: opened.href?.replace(/^\/api\/papers\/([^/]+)\/attempts\/([^/]+)\/research$/, '/papers/$1?attempt=$2') ?? null,
     };
   });
 
@@ -320,12 +339,31 @@ export async function readAiActivity(
     };
   });
 
+  const maintenanceHandoffs = await collectHandoffs(effectRows.rows, async row => {
+    if (row.state !== 'done' || row.fact_erased || row.fact_retracted || row.label !== 'knowledge-maintenance-v1') return;
+    const receipt = parseEffectResult(row.result);
+    const noteId = receipt?.prepNoteId;
+    if (typeof noteId !== 'string' || !ulidPattern.test(noteId)) return;
+    const note = await openFact(ports.readStorage, factId(noteId));
+    if (!note || note.type !== 'activity.workspaceEntry' || !isObject(note.value)) return;
+    const title = note.value.title;
+    if (typeof title !== 'string' || !title.trim()) return;
+    const ranAt = receipt?.ranAtMs;
+    return {
+      id: noteId, channel: 'research', status: 'ready', tick: row.ended_tick ?? row.started_tick,
+      title: `整理好了《${title}》`, summary: '可以打开这份学习笔记。', basisCount: 0,
+      href: `/materials/records/${noteId}`,
+      ...(typeof ranAt === 'number' && Math.abs(ranAt) <= 8.64e15 ? { occurredAt: new Date(ranAt).toISOString() } : {}),
+    };
+  });
+
   const handoffs = [
     ...foregroundHandoffs,
     ...researchHandoffs,
     ...retentionHandoffs,
     ...notionHandoffs,
     ...todoHandoffs,
+    ...new Map(maintenanceHandoffs.map(item => [item.id, item])).values(),
   ].sort((left, right) => compareTickDesc(left.tick, right.tick) || right.id.localeCompare(left.id)).slice(0, 24);
 
   const recentTools: AiRecentToolTurn[] = [];
@@ -378,14 +416,9 @@ export async function readAiActivity(
   const graphCommandSet = new Set<string>(graphProposalCommands);
 
   for (const entry of graphProposals) {
+    if (entry.commandType === 'content.createKnowledgeEdge' || entry.commandType === 'content.createKnowledgeEntity') continue;
     proposal(entry.proposalId, graphProposalKind(entry.commandType), entry.commandType,
-      entry.commandType === 'content.createKnowledgeEdge' ? '图谱边提议' : '知识图谱演化提议',
-      entry.summary, entry.targetId ?? entry.toId ?? null, entry.createdTick, {
-        ...(entry.actions?.accept ? { accept: entry.actions.accept } : {}),
-        ...(entry.actions?.reject ? { reject: entry.actions.reject } : {}),
-        ...(entry.commandType === 'content.createKnowledgeEdge'
-          ? { inspect: { method: 'GET' as const, path: `/api/workspace/relations/proposals/${entry.proposalId}` } } : {}),
-      });
+      '概念调整建议', entry.summary, entry.targetId ?? entry.fromId ?? null, entry.createdTick);
   }
 
   for (const row of proposalRows.rows) {
@@ -401,49 +434,26 @@ export async function readAiActivity(
         });
       continue;
     }
-    if (row.type === proposeQuestionMetaCommand) {
-      const targetRaw = isObject(row.input) ? row.input.id : undefined;
-      if (typeof targetRaw !== 'string' || !ulidPattern.test(targetRaw)) continue;
-      const target = await openFact(ports.readStorage, factId(targetRaw));
-      if (!target) continue;
-      const title = isObject(target.value) && typeof target.value.title === 'string' ? target.value.title : target.ref.id;
-      proposal(row.id, 'question_meta', row.type, `题目元数据提议 · ${title}`,
-        '待确认题目附加标签、解析或提示阶梯', target.ref.id, row.created_tick);
-      continue;
-    }
-    const rawTarget = isObject(row.input) && typeof row.input.id === 'string' && ulidPattern.test(row.input.id)
-      ? factId(row.input.id) : null;
-    if (rawTarget && !await factVisible(ports.readStorage, rawTarget) && !await factVisible(ports.readTeaching, rawTarget)) continue;
-    proposal(row.id, 'other', row.type, `待裁决提议 · ${row.type}`,
-      '等待学习者确认或拒绝', rawTarget, row.created_tick);
-  }
-
-  for (const row of questionRows.rows) {
-    const id = factId(row.id);
+    if (row.type !== 'content.correctQuestion' && row.type !== 'content.saveQuestion') continue;
+    if (!isObject(row.input) || typeof row.input.id !== 'string' || !ulidPattern.test(row.input.id)) continue;
+    const { patch, expectedRev } = row.input;
+    if (!isObject(patch) || !('response_schema' in patch || 'assessment_contract' in patch)) continue;
+    const targetId = factId(row.input.id);
     try {
-      const inspected = await inspectBankQuestion(ports.readBankQuestion, id);
-      if (!inspected) continue;
-      if (inspected.public.status !== 'draft' && inspected.public.status !== 'needs_verification') continue;
-      proposal(inspected.public.id, 'question_draft', 'content.questionDraft', `题库草稿 · ${inspected.public.title}`,
-        inspected.public.status === 'draft' ? '题目尚未补齐作答与评阅契约' : '题目待独立验收后方可入卷',
-        inspected.public.id, row.created_tick, { inspect: { method: 'GET', path: '/api/iqdb/questions' } });
+      const question = await inspectBankQuestion(ports.readBankQuestion, targetId);
+      if (question?.public.status !== 'release_ready' || question.public.rev !== expectedRev) continue;
+      proposal(row.id, 'other', row.type, `已发题目《${question.public.title}》的变更`,
+        '作答或评阅规则将发生变化，须本人确认。', targetId, row.created_tick);
     } catch (error) {
       if (!unavailable(error) && !(error instanceof Error && error.message === '题目来源未授权教学用途或依据已变化。')) throw error;
     }
   }
 
-  for (const row of metaDraftRows.rows) {
-    if (!row.question_id || !ulidPattern.test(row.question_id)) continue;
-    const draft = await openFact(ports.readStorage, factId(row.id));
-    const question = draft ? await openFact(ports.readStorage, factId(row.question_id)) : undefined;
-    if (!draft || !question) continue;
-    const title = isObject(question.value) && typeof question.value.title === 'string' ? question.value.title : question.ref.id;
-    proposal(draft.ref.id, 'question_meta', questionMetaDraftType, `题目草稿元数据 · ${title}`,
-      '待学习者确认题目元数据草稿', question.ref.id, row.created_tick);
-  }
+  // 题目草稿元数据标注、未发布题的契约补齐与待验收流转由后台流水线静默收敛；
+  // 已发活题的语义改动走明确的修订提议通道，草稿状态本身不进收件箱。
 
   pendingProposals.sort((left, right) => compareTickDesc(left.createdTick, right.createdTick) || right.id.localeCompare(left.id));
-  return { asOf, running, handoffs, recentTools, usage, pendingProposals };
+  return { asOf, running, handoffs, recentTools, usage, pendingProposals, intakeDecisions };
 }
 
 export function projectTurnToolSummary(input: AiTurnIdentity & {

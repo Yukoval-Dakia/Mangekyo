@@ -50,10 +50,7 @@ describe('vocab cue projection', () => {
 
 describe('vocab cue declarations', () => {
   it('词形与原句的校验', () => {
-    expect(normalizeWord(' River ')).toBe('river');
-    expect(normalizeWord("don't")).toBe("don't");
-    expect(() => normalizeWord('河流')).toThrow('英文');
-    expect(() => normalizeWord('a-b')).toThrow('英文');
+    expect(normalizeWord(' River ')).toBe('river'); expect(normalizeWord("don't")).toBe("don't"); expect(() => normalizeWord('河流')).toThrow('英文'); expect(() => normalizeWord('a-b')).toThrow('英文');
     expect(vocabCueDeclareInput({ word: 'heron', state: 'cleared', materialId: 'M' })).toEqual({ word: 'heron', state: 'cleared', materialId: 'M' });
     expect(() => vocabCueDeclareInput({ word: 'heron', state: 'cleared' })).toThrow('材料标识');
     expect(vocabCueDeclareInput({ word: 'heron', state: 'stuck', materialId: 'M', materialRev: 1, offset: 49 })).toEqual({ word: 'heron', state: 'stuck', materialId: 'M', materialRev: 1, offset: 49 });

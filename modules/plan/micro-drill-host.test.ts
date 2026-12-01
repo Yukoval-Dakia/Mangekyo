@@ -94,10 +94,7 @@ describe('Micro-drill host catalog & server-side zero-spoiler evaluation', () =>
     expect(summarizeMicroDrillProgress(parsed, '2026-11-29')).toEqual({
       day: '2026-11-29',
       completedTaskIds: ['drill-a2-domain', 'drill-a2-incline-friction'],
-      completedCount: 2,
-      totalTaskCount: 13,
-      passedTaskIds: ['drill-a2-domain'],
-      recentFaultStages: ['reading'],
+      completedCount: 2, totalTaskCount: 13, passedTaskIds: ['drill-a2-domain'], recentFaultStages: ['reading'],
     });
 
     // Dynamic personal mistake drills & N6.2 fault_microcard stabilization (strictly autoWritesMastery: false).

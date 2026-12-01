@@ -3,10 +3,7 @@ import { evaluatePartialSolutionRelay, type PartialSolutionRelaySpec } from './p
 
 describe('Wave D-4 A3 partial-solution relay', () => {
   const baseSpec: PartialSolutionRelaySpec = {
-    taskId: 'relay-1',
-    targetConceptId: 'c-chem-conservation',
-    targetFacet: 'charge_balance',
-    prompt: '已完成离子列举，请承接补全电荷守恒方程。',
+    taskId: 'relay-1', targetConceptId: 'c-chem-conservation', targetFacet: 'charge_balance', prompt: '已完成离子列举，请承接补全电荷守恒方程。',
     givenSteps: [
       { stepId: 'g1', label: '已给步骤 1', body: '溶液中含 Na+、H+、OH-、HCO3-、CO3^2-' },
     ],
@@ -20,11 +17,7 @@ describe('Wave D-4 A3 partial-solution relay', () => {
 
   it('never credits given steps and triggers fade_scaffold_reverify on clean target hit', () => {
     expect(evaluatePartialSolutionRelay(baseSpec, { selectedOptionId: 'ok' })).toMatchObject({
-      verdict: 'correct',
-      givenStepsCredited: false,
-      helpExposure: false,
-      evidenceEligibility: 'scaffolded_local_observed',
-      nextAction: 'fade_scaffold_reverify',
+      verdict: 'correct', givenStepsCredited: false, helpExposure: false, evidenceEligibility: 'scaffolded_local_observed', nextAction: 'fade_scaffold_reverify',
     });
     expect(evaluatePartialSolutionRelay(baseSpec, { selectedOptionId: 'bad' })).toMatchObject({
       verdict: 'incorrect',
@@ -41,11 +34,7 @@ describe('Wave D-4 A3 partial-solution relay', () => {
     expect(
       evaluatePartialSolutionRelay({ ...baseSpec, scaffoldHintsTarget: true }, { selectedOptionId: 'ok' }),
     ).toMatchObject({
-      verdict: 'correct',
-      givenStepsCredited: false,
-      helpExposure: true,
-      evidenceEligibility: 'assisted_help_exposure',
-      nextAction: 'retry_target_step',
+      verdict: 'correct', givenStepsCredited: false, helpExposure: true, evidenceEligibility: 'assisted_help_exposure', nextAction: 'retry_target_step',
     });
   });
 });

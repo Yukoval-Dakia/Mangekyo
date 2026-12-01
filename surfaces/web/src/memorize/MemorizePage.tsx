@@ -28,15 +28,16 @@ export function MemorizePage({ session, deck, onNavigate }: { readonly session: 
     };
   }, [session, deck]);
   if (session) {
+    const backHref = new URLSearchParams(location.search).get('from') === '/today' ? '/today' : '/memorize';
     const personal = deck === 'personal';
     const cards = (personal ? queue?.personal : queue?.deck?.cards) ?? [];
     if (failed) return <p role="alert">暂时读不到词书。请刷新重试。</p>;
     if (!queue) return <p role="status">正在读取词书…</p>;
-    if (!cards.length) return <section className="recite-done" role="status"><h2>{deck && !personal ? '这本词书今天已经读完了' : '暂时没有可背诵的内容'}</h2><a className="primary-button" href="/memorize">返回词书与背诵</a></section>;
+    if (!cards.length) return <section className="recite-done" role="status"><h2>{deck && !personal ? '这本词书今天已经读完了' : '暂时没有可背诵的内容'}</h2><a className="primary-button" href={backHref}>{backHref === '/today' ? '返回今天' : '返回词书与背诵'}</a></section>;
     const catalog = queue.deck?.catalog;
     return <ReciteCard cards={cards} {...(catalog ? { catalogId: catalog.id } : {})} day={queue.day}
-      label={catalog?.title.slice(0, 8) ?? '个人复习'} backHref="/memorize"
-      onExit={() => (onNavigate ?? ((href: string) => { location.href = href; }))('/memorize')} />;
+      label={catalog?.title.slice(0, 8) ?? '个人复习'} backHref={backHref}
+      onExit={() => (onNavigate ?? ((href: string) => { location.href = href; }))(backHref)} />;
   }
   const go = (href: string) => (event: React.MouseEvent) => { event.preventDefault(); (onNavigate ?? ((next: string) => { location.href = next; }))(href); };
   return <section className="memorize" aria-label="词书与背诵">

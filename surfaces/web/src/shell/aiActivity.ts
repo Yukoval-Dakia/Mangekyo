@@ -29,6 +29,7 @@ export type AiHandoffItem = {
   basisCount?: number;
   href?: string | null;
   completedAt?: string;
+  occurredAt?: string;
   targetRef?: string;
 };
 
@@ -168,7 +169,10 @@ export type AiActivity = {
     recentCalls: AiUsageCallItem[];
   };
   pendingProposals: AiPendingProposalItem[];
+  intakeDecisions?: { id: string; revision: number; title: string; summary: string; href: string }[];
 };
+
+export type InboxCategory = 'intake_ocr' | 'plan_change' | 'merge_conflict' | 'service_exception';
 
 export type ActivityFallback = {
   asOf: string;

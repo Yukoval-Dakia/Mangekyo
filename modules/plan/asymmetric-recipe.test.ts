@@ -63,11 +63,7 @@ describe('Wave C-3 asymmetric track recipe & N6.2 fault microcard dripping', () 
     );
     expect(drips).toHaveLength(1);
     expect(drips[0]).toMatchObject({
-      conceptId: 'kc-domain',
-      cardCount: 2,
-      revocable: true,
-      locksAdvancedTasks: false,
-      autoWritesMastery: false,
+      conceptId: 'kc-domain', cardCount: 2, revocable: true, locksAdvancedTasks: false, autoWritesMastery: false,
     });
     expect(drips[0]?.reentrySuggestion?.kind).toBe('reentry_isomorphic_variant');
   });

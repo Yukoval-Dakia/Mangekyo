@@ -437,6 +437,7 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
     expect(proposal).toMatchObject({ok:true,status:'proposed'});
     expect(await access.list(query)).toMatchObject({edges:[]});
     const accepted = await review.accept(proposal.proposalId);
+    if (accepted.status !== 'saved') throw new Error('Expected a saved relation');
     expect(await review.accept(proposal.proposalId)).toEqual(accepted);
     expect(relationChanges).toMatchObject([{factType:'content.knowledgeEdge',kind:'create',ref:{id:accepted.ref.fact.id,rev:1}}]);
     expect(await access.list(query)).toMatchObject({edges:[{

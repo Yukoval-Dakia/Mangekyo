@@ -89,10 +89,7 @@ describe('onboarding-agent', () => {
       expect(body).toContain('输出达到长度上限被截断');
       return { model: 'lobster/deepseek-flash', content: JSON.stringify(validDraft), usage: { prompt_tokens: 500, completion_tokens: 700 } };};
     const result = await proposeOnboardingWithAgent(sampleInput, { provider, transport });
-    expect(calls).toBe(2);
-    expect(result.usage.inputTokens).toBe(800);
-    expect(result.usage.outputTokens).toBe(1700);
-    expect(result.proposal.starterQuestions).toHaveLength(1);});
+    expect(calls).toBe(2); expect(result.usage.inputTokens).toBe(800); expect(result.usage.outputTokens).toBe(1700); expect(result.proposal.starterQuestions).toHaveLength(1);});
 
   it('streams real thinking, monotonic stages, and incremental findings during JSON generation', async () => {
     const events: OnboardingStreamEvent[] = [];
@@ -210,10 +207,7 @@ describe('onboarding-agent', () => {
         { key: 'pol-2', subject: '思想政治', title: '经济与社会', summary: '市场与宏观调控', semesterTag: '高二上', selected: true },
         { key: 'pol-3', subject: '思想政治', title: '政治与法治', summary: '制度与依法治国', semesterTag: '高二上', selected: true },],
       edges: [{ fromKey: 'pol-1', toKey: 'pol-2', kind: 'related_to', rationale: '关联' }],}));
-    expect(g2.conceptCount).toBe(9);
-    expect(g2.edgeCount).toBe(2);
-    expect(g2.subjectCounts).toEqual({ 物理: 6, 思想政治: 3 });
-    expect(g2.balanceWarnings).toBeUndefined();
+    expect(g2.conceptCount).toBe(9); expect(g2.edgeCount).toBe(2); expect(g2.subjectCounts).toEqual({ 物理: 6, 思想政治: 3 }); expect(g2.balanceWarnings).toBeUndefined();
 
     const flatRes = JSON.parse(await execute('submit_starter_questions', {
       starterQuestions: [{
@@ -221,10 +215,7 @@ describe('onboarding-agent', () => {
         subject: '物理',
         title: '匀强磁场圆周运动',
         prompt: '一个电子垂直射入匀强磁场。(1) 求半径；(2) 速度大小是否改变？',
-        answer: '略',
-        rubric: '略',
-        conceptKeys: ['phy-0'],
-        difficulty: 'core',
+        answer: '略', rubric: '略', conceptKeys: ['phy-0'], difficulty: 'core',
         selected: true,}],}));
     expect(flatRes.structureWarnings?.length).toBe(1);
 
@@ -251,8 +242,5 @@ describe('onboarding-agent', () => {
     expect(q.parts?.[0]).toMatchObject({ label: '(1)', prompt: '求半径 $r$ 与周期 $T$', answer: '$r = 2.3 \\times 10^{-5}\\text{ m}$' });
 
     const draft = JSON.parse(await execute('inspect_draft', {}));
-    expect(draft.ok).toBe(true);
-    expect(draft.missingSections).toEqual([]);
-    expect(draft.structuredMultiPartCount).toBe(1);
-    expect(draft.warnings).toEqual([]);});
+    expect(draft.ok).toBe(true); expect(draft.missingSections).toEqual([]); expect(draft.structuredMultiPartCount).toBe(1); expect(draft.warnings).toEqual([]);});
 });

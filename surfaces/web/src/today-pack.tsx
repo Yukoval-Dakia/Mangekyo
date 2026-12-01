@@ -30,7 +30,7 @@ type Activity = { kind: 'activity'; id: string; rev: number; href: string };
 
 type Result = { id: string; rev: number; result: 'correct' | 'incorrect'; explanation: string };
 
-export type Duration = '3min' | '15min' | '45min+';
+export type Duration = '3min' | '5min' | '15min' | '30min+' | '45min+';
 export function todayParams(mode: string, duration?: Duration) {
   return new URLSearchParams({mode, ...(duration && {duration})});
 }
@@ -124,6 +124,7 @@ export function TodayActivity({ refValue, mode, duration }: { refValue: Activity
         if (kind === 'activity' && value.kind === kind && value.id === id && value.rev === rev) {
           const target = new URL(value.href, location.origin);
           if (target.origin === location.origin && target.pathname !== '/today') {
+            if (/^\/papers\/[0-9A-HJKMNP-TV-Z]{26}$/.test(target.pathname)) target.searchParams.set('from', '/today');
             location.replace(target.href);
             return;
           }

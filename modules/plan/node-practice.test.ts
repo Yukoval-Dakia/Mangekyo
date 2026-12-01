@@ -2,19 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { selectQuestionsForConceptNode, type NodePracticeCandidate } from './node-practice.ts';
 
 const baseNode = {
-  id: 'concept-derivative',
-  title: '导数与单调性',
-  masteryState: 'weak' as const,
-  directPrerequisiteIds: ['concept-limit'],
+  id: 'concept-derivative', title: '导数与单调性', masteryState: 'weak' as const, directPrerequisiteIds: ['concept-limit'],
 };
 
 const q = (questionRef: string, overrides: Partial<NodePracticeCandidate> = {}): NodePracticeCandidate => ({
   questionRef,
-  archetypeId: null,
-  lastOutcome: null,
-  helpLevel: null,
-  lastAttemptedAt: null,
-  isRedPenError: false,
+  archetypeId: null, lastOutcome: null, helpLevel: null, lastAttemptedAt: null, isRedPenError: false,
   ...overrides,
 });
 

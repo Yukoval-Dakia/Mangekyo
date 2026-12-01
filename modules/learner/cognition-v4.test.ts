@@ -24,10 +24,7 @@ import {
 const DERIVER_DIR = fileURLToPath(new URL('../../executors/python-deriver', import.meta.url));
 const BASE_T = Date.parse('2026-06-01T00:00:00.000Z');
 const atDay = (day: number) => new Date(BASE_T + day * 86_400_000).toISOString();
-const fid = (s: string) => s as FactId;
-const rev = (n: number) => n as Revision;
-const tick = (s: string) => s as Tick;
-const did = (s: string) => s as DerivationId;
+const fid = (s: string) => s as FactId; const rev = (n: number) => n as Revision; const tick = (s: string) => s as Tick; const did = (s: string) => s as DerivationId;
 
 const mkCrit = (id: string, kcIds: readonly string[], opts: Partial<CriterionObservationV2> = {}): CriterionObservationV2 => ({
   criterion_id: id, input_refs: [{ slot_id: 's1', path: '/a' }], earned: 1, maximum: 1,

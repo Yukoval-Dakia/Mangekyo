@@ -132,10 +132,7 @@ it('calls the fixed Exa endpoint with bounded request fields and hides the key',
   expect(init.headers).toMatchObject({'content-type': 'application/json', 'x-api-key': 'secret-key'});
   expect(JSON.parse(String(init.body))).toEqual({query: 'sea breeze', type: 'auto', numResults: 3,
     contents: {highlights: true}});
-  expect(output).toContain('1. Sea breeze');
-  expect(output).toContain('https://example.test/sea');
-  expect(output).toContain('land warms faster');
-  expect(output).not.toContain('secret-key');
+  expect(output).toContain('1. Sea breeze'); expect(output).toContain('https://example.test/sea'); expect(output).toContain('land warms faster'); expect(output).not.toContain('secret-key');
 });
 
 it('reports Exa HTTP failures without echoing credentials', async () => {

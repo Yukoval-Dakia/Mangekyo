@@ -30,7 +30,7 @@ export function Today() {
     params.get('mode') === 'one-hand' ? 'one-hand' : params.get('mode') === 'voice' ? 'voice' : 'any';
   const requestedDuration = params.get('duration');
   const duration: Duration | undefined =
-    requestedDuration === '3min' || requestedDuration === '15min' || requestedDuration === '45min+'
+    requestedDuration === '3min' || requestedDuration === '5min' || requestedDuration === '15min' || requestedDuration === '30min+' || requestedDuration === '45min+'
       ? requestedDuration
       : undefined;
   const ref = todayActivityRef(params);

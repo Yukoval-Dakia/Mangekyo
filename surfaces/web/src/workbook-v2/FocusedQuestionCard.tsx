@@ -1,4 +1,5 @@
 import { ReviewActionsCard, type ReviewActionsProps } from './ReviewActionsCard.tsx';
+import { Disclosure } from '../components/Disclosure.tsx';
 import { useEffect, useMemo, useState } from 'react';
 import {
   validateArtifact,
@@ -737,11 +738,16 @@ export function FocusedQuestionCard({
             onOpenedChange={onOpenedHintChange ? (next) => onOpenedHintChange(question.id, next) : undefined}
           />
 
-          <details className="wbv2-scratch">
-            <summary>
-              草稿 / 解题思路
-              {scratch.trim() ? <span className="wbv2-scratch-badge">有草稿</span> : null}
-            </summary>
+          <Disclosure
+            variant="inline"
+            className="wbv2-scratch"
+            summary={
+              <>
+                草稿 / 解题思路
+                {scratch.trim() ? <span className="wbv2-scratch-badge">有草稿</span> : null}
+              </>
+            }
+          >
             <div className="wbv2-scratch-body">
               <textarea
                 rows={4}
@@ -761,7 +767,7 @@ export function FocusedQuestionCard({
                 </button>
               </div>
             </div>
-          </details>
+          </Disclosure>
         </>
       ) : (
         <>

@@ -36,12 +36,7 @@ describe('modules/plan/onboarding (Track OB-1 pure domain contract)', () => {
   it('sanitizes weights to stay inside scope, unique, integer, and sum <= 100', () => {
     const scope = ['力学', '电磁学', '实验'];
     const weights = sanitizeWeights(scope, [
-      { topic: '力学', weight: 60.4 },
-      { topic: '力学', weight: 30 },
-      { topic: '电磁学', weight: 60.4 },
-      { topic: '实验', weight: 30.2 },
-      { topic: '未知模块', weight: 50 },
-      { topic: '实验', weight: -5 },
+      { topic: '力学', weight: 60.4 }, { topic: '力学', weight: 30 }, { topic: '电磁学', weight: 60.4 }, { topic: '实验', weight: 30.2 }, { topic: '未知模块', weight: 50 }, { topic: '实验', weight: -5 },
     ]);
     expect(weights.map((w) => w.topic)).toEqual(['力学', '电磁学', '实验']);
     expect(weights.reduce((s, w) => s + w.weight, 0)).toBeLessThanOrEqual(100);

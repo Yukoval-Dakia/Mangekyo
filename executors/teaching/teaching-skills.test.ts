@@ -20,10 +20,7 @@ const template = {
   templateId: 't1', version: 1, name: '费曼法', goal: '讲透概念', disciplineTags: [], author: 'co_created' as const,
   steps: [
     { stepId: 's1', kind: 'predict' as const, title: '预测', promptHint: '先猜', observationRequired: true, blocksSpoiler: true },
-    {
-      stepId: 's2', kind: 'try_first' as const, title: '超'.repeat(80), promptHint: '注入\n换行',
-      observationRequired: false, blocksSpoiler: false,
-    },
+    {stepId: 's2', kind: 'try_first' as const, title: '超'.repeat(80), promptHint: '注入\n换行', observationRequired: false, blocksSpoiler: false, },
   ],
   observationRequirements: [],
 };

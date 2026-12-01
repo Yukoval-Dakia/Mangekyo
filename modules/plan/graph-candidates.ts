@@ -139,22 +139,15 @@ export function projectGraphAndBankCandidates(
 
     const reasonBits: string[] = [];
     if (source.errorStageCount > 0) reasonBits.push(`存在 ${source.errorStageCount} 条未闭环错因`);
-    else if (source.masteryLevel === 'fragile') reasonBits.push('当前掌握度薄弱');
-    else if (isUnknown) reasonBits.push('尚未形成独立作答掌握证据');
-    if (inExam) reasonBits.push(weight > 0 ? `位于考试范围内（权重约 ${weight}%）` : '位于考试范围内');
+    else if (source.masteryLevel === 'fragile') reasonBits.push('这部分最近容易出错');
+    else if (isUnknown) reasonBits.push('还没摸过底，先测一测更稳妥');
+    if (inExam) reasonBits.push('在考试范围内');
     if (inProgress) reasonBits.push('属于当前推进主题');
     if (source.linkedQuestionCount > 0) reasonBits.push(`题库已关联 ${source.linkedQuestionCount} 道题可直接开练`);
 
     const ref = `concept:${source.id}@${source.rev}`;
-    const retention =
-      source.retrievability !== null
-        ? source.retrievability
-        : isWeak
-          ? 0.35
-          : source.masteryLevel === 'developing'
-            ? 0.65
-            : undefined;
-    const information = isUnknown ? (source.linkedQuestionCount > 0 ? 0.82 : 0.72) : undefined;
+    // 诚实标注：没有实测可提取性时不得伪造概率；待摸底的候选不附带虚构的信息增益。
+    const retention = source.retrievability !== null ? source.retrievability : undefined;
 
     return {
       id: ref,
@@ -175,7 +168,6 @@ export function projectGraphAndBankCandidates(
         : '推迟后该概念仍缺少独立作答证据，后续计划难以精准分配复习权重。',
       ...(source.goalId ? { goalId: source.goalId } : {}),
       ...(retention !== undefined ? { retention } : {}),
-      ...(information !== undefined ? { information } : {}),
       linkedQuestionCount: Math.max(0, Math.floor(source.linkedQuestionCount)),
     };
   });

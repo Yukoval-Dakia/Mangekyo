@@ -12,19 +12,12 @@ const NOW = Date.parse('2026-11-24T12:00:00Z');
 const mkConcept = (id: string, overrides: Partial<MaintenanceConceptInput> = {}): MaintenanceConceptInput => ({
   id,
   title: `概念-${id}`,
-  summary: '已有摘要',
-  masteryLevel: 'developing',
-  attemptCount: 0,
-  errorStages: [],
+  summary: '已有摘要', masteryLevel: 'developing', attemptCount: 0, errorStages: [],
   ...overrides,
 });
 
 const baseInput = (overrides: Partial<MaintenanceBuildInput> = {}): MaintenanceBuildInput => ({
-  currentDate: '2026-11-24',
-  nowMs: NOW,
-  lastRunAtMs: NOW - 40 * 60_000,
-  lastRunTick: '10',
-  latestSignalTick: '10',
+  currentDate: '2026-11-24', nowMs: NOW, lastRunAtMs: NOW - 40 * 60_000, lastRunTick: '10', latestSignalTick: '10',
   concepts: [
     mkConcept('c-solid', { masteryLevel: 'solid', attemptCount: 3 }),
     mkConcept('c-nosum', { summary: '' }),
@@ -117,10 +110,7 @@ describe('modules/companion/maintenance-policy (Track AO-2A)', () => {
     expect(plan.shouldAct).toBe(true);
     expect(plan.edgeProposals).toHaveLength(3);
     expect(plan.edgeProposals[0]).toMatchObject({
-      commandType: 'content.createKnowledgeEdge',
-      fromId: 'c-iso',
-      toId: 'c-err',
-      kind: 'prereq_of',
+      commandType: 'content.createKnowledgeEdge', fromId: 'c-iso', toId: 'c-err', kind: 'prereq_of',
       payload: {
         purpose: 'teaching',
         edge: {

@@ -98,11 +98,11 @@ export type TodayInput = {
   /** Latest completion calendar day (YYYY-MM-DD) per track for recipe `revisitDays` cadence. */
   lastCompletedByTrack?: Readonly<Partial<Record<CurriculumTrack, string>>>;
 };
-const durationMinutes = { '3min': 3, '15min': 15, '45min+': 45 } as const;
+const durationMinutes = { '3min': 3, '5min': 5, '15min': 15, '30min+': 30, '45min+': 45 } as const;
 export type TodayDuration = keyof typeof durationMinutes;
 
 export function todayDuration(value: string | null): { duration?: TodayDuration } {
-  return value === null ? {} : {duration: oneOf(value, ['3min', '15min', '45min+'])};
+  return value === null ? {} : {duration: oneOf(value, ['3min', '5min', '15min', '30min+', '45min+'])};
 }
 
 const dayMs = 86400000;
@@ -332,7 +332,7 @@ export function planToday(input: TodayInput) {
   const activeRecipe = rules.findLast((r) => r.kind === 'recipe')?.recipe ?? null;
   const duration = input.duration ?? (input.mode === 'one-hand' ? '3min' : undefined);
   const presetMinutes = duration === undefined ? null : durationMinutes[duration];
-  const presetCap = duration === '45min+' ? null : presetMinutes;
+  const presetCap = duration?.endsWith('+') ? null : presetMinutes;
   const hasTimeRule =
     sessions.length > 0 || rules.some((r) => r.kind === 'window') || resting || activeRecipe !== null;
   const assumedMinutes = input.constraints.budget_min === null && !hasTimeRule && presetCap === null
@@ -526,7 +526,7 @@ export function planToday(input: TodayInput) {
       continue;
     if ((input.mode === 'one-hand' && c.input !== 'tap') || (input.mode === 'voice' && c.input !== 'voice'))
       continue;
-    if (duration === '45min+' && c.minutes < durationMinutes[duration]) continue;
+    if (duration?.endsWith('+') && c.minutes < durationMinutes[duration]) continue;
     if ((campaign === 'recovery') !== (c.kind === 'recovery')) continue;
     if (probing && (!isReturnProbe(c) || checkedTopics.has(c.topic))) continue;
     if (recipeScope && !recipeScope.has(c.topic)) continue;

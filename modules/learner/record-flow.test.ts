@@ -49,22 +49,12 @@ describe('modules/learner/record-flow (Track FLOW-1)', () => {
     expect(flow!.mastery).toEqual({ level: 'fragile', score: 0, retrievability: 0.42, evidenceCount: 2 });
     expect(flow!.misconceptions).toHaveLength(1);
     expect(flow!.misconceptions[0]).toMatchObject({
-      id: ID_ASSERTION,
-      errorStage: 'modeling',
-      status: 'active',
-      supportCount: 1,
-      contradictCount: 0,
+      id: ID_ASSERTION, errorStage: 'modeling', status: 'active', supportCount: 1, contradictCount: 0,
       evidenceHref: `/papers/${ID_PAPER}?attempt=${ID_ATTEMPT}#q1`,
     });
     expect(flow!.attempts).toHaveLength(1);
     expect(flow!.attempts[0]).toMatchObject({
-      paperId: ID_PAPER,
-      paperTitle: '力学摸底卷',
-      attemptId: ID_ATTEMPT,
-      itemId: 'q1',
-      verdict: 'incorrect',
-      errorStage: 'modeling',
-      scoreText: '2/10',
+      paperId: ID_PAPER, paperTitle: '力学摸底卷', attemptId: ID_ATTEMPT, itemId: 'q1', verdict: 'incorrect', errorStage: 'modeling', scoreText: '2/10',
       href: `/papers/${ID_PAPER}?attempt=${ID_ATTEMPT}#q1`,
     });
     expect(flow!.discussions).toHaveLength(1);
@@ -93,19 +83,11 @@ describe('modules/learner/record-flow (Track FLOW-1)', () => {
 
     const summaries = summarizeRecordFlowForList([ID_CONCEPT, ID_ISOLATED], snap);
     expect(summaries[ID_CONCEPT]).toEqual({
-      masteryLevel: 'fragile',
-      errorStageCount: 1,
-      attemptCount: 1,
-      discussionCount: 1,
-      neighborCount: 2,
+      masteryLevel: 'fragile', errorStageCount: 1, attemptCount: 1, discussionCount: 1, neighborCount: 2,
       conceptTags: ['受力分析', '物理'],
     });
     expect(summaries[ID_ISOLATED]).toEqual({
-      errorStageCount: 0,
-      attemptCount: 0,
-      discussionCount: 0,
-      neighborCount: 0,
-      conceptTags: ['计划'],
+      errorStageCount: 0, attemptCount: 0, discussionCount: 0, neighborCount: 0, conceptTags: ['计划'],
     });
   });
 

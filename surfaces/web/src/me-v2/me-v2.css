@@ -458,7 +458,7 @@
   color: var(--danger);
 }
 
-/* 可折叠决策因果 Trace（DecisionTraceCard）：默认折叠 <details>，纯语义变量 */
+/* 可折叠决策因果 Trace（DecisionTraceCard）：默认折叠的 Disclosure 折叠区，纯语义变量 */
 .me-v2-trace-details {
   min-width: 0;
 }

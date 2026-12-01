@@ -1,4 +1,3 @@
-import { createServer } from 'node:net';
 import { expect, it } from 'vitest';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
@@ -15,10 +14,6 @@ import { openKnowledgeMaintenance } from '../research-maintenance.ts';
 import { openCarePause } from '../care-pause.ts';
 import { loadStudioTestModule } from './modules.ts';
 
-const port = () => new Promise<number>((resolve, reject) => {
-  const probe = createServer();
-  probe.once('error', reject).listen(0, '127.0.0.1', () => { const a = probe.address(); probe.close(() => resolve(typeof a === 'object' && a ? a.port : 0)); });
-});
 const provider: ProviderSettings = { baseUrl: 'http://127.0.0.1:3425/v1', model: 'mock-model', protocol: 'openai',
   reasoningEffort: 'low', apiKey: '', activeProviderId: 'mock', providers: [], mcpServers: [], exaApiKey: '', allowSearch: false };
 
@@ -62,8 +57,11 @@ it.skipIf(!testDatabaseUrl)('runs knowledge maintenance host end-to-end on Postg
               summary: '复习单' + agentCalls, actionSteps: ['打开概念', '练一道题'] } } : {}), ...extra },
           usage: { model: 'mock-model', reportedModel: 'served-model', inputTokens: 200, outputTokens: 80, durationMs: 42 } };
       }, now: () => new Date('2026-11-24T08:00:00+08:00') });
-    const transparency = openTransparency(db), free = await port();
-    const server = serve(db, {} as never, {} as never, {} as never, { transparency, maintenance, carePause } as never, free);
+    const probe = createServer();
+    await new Promise<void>((resolve, reject) => probe.once('error', reject).listen(0, '127.0.0.1', resolve));
+    const free = (probe.address() as { port: number }).port;
+    await new Promise<void>(resolve => probe.close(() => resolve()));
+    const server = serve(db, {} as never, {} as never, {} as never, { transparency: openTransparency(db), maintenance, carePause } as never, free);
     await new Promise<void>(resolve => server.listen(free, '127.0.0.1', resolve));
     const call = async (method: string, path: string, body?: unknown) => {
       const res = await fetch(`http://127.0.0.1:${free}${path}`, body === undefined ? { method } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -89,18 +87,17 @@ it.skipIf(!testDatabaseUrl)('runs knowledge maintenance host end-to-end on Postg
           { id: 'sol', parentId: null, body: { kind: 'text', text: '答案：1\n解析：夹逼准则。' } }] } });
 
       const run = await call('POST', '/api/research/maintenance/run');
-      expect(run.status).toBe(200);
-      expect(run.body).toMatchObject({ ran: true, proposedEdges: 1, proposedTextbookUpdates: 1, authoredQuestions: 1 });
-      expect(run.body.prepNoteId).toBeTruthy();
+      expect(run).toMatchObject({ status: 200, body: { ran: true, proposedEdges: 1, proposedTextbookUpdates: 1,
+        authoredQuestions: 1, gardenedQuestionMeta: 1, prepNoteId: expect.any(String) } });
       expect(agentCalls).toBe(1);
-      expect(run.body.gardenedQuestionMeta).toBe(1);
       expect(gardenInputs[0]).toMatchObject({ explanation: '夹逼准则。', answer: '1' });
 
       const ai = await call('GET', '/api/ai/activity');
       expect(ai.status).toBe(200);
-      expect((ai.body.pendingProposals as any[]).find(p => p.commandType === 'content.createKnowledgeEdge')).toBeTruthy();
-      expect((ai.body.pendingProposals as any[]).find(p => p.commandType === 'content.reviseTextbookPage')).toBeTruthy();
-      expect((ai.body.pendingProposals as any[]).find(p => p.commandType === 'content.proposeQuestionMeta')).toBeTruthy();
+      expect(ai.body.pendingProposals.map((proposal: { commandType: string }) => proposal.commandType))
+        .toEqual(['content.reviseTextbookPage']);
+      expect((await db.snapshot({ learner: studioLearner }, tx => tx.query<{ n: string }>(
+        `SELECT count(*)::text AS n FROM commands WHERE learner_id=$1 AND type='content.createKnowledgeEdge'`, [tx.learner]))).rows[0]?.n).not.toBe('0');
       expect((ai.body.usage.recentCalls as any[]).some(c => c.label === 'knowledge-maintenance-v1')).toBe(true);
       const prepRow = await db.snapshot({ learner: studioLearner }, async tx => (await tx.query<{ type: string; basis: unknown }>(
         `SELECT f.type, r.data->'basis' AS basis FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
@@ -217,3 +214,4 @@ it.skipIf(!testDatabaseUrl)('runs knowledge maintenance host end-to-end on Postg
       expect(gqGardened()).toBe(gardened);
     } finally { server.close(); }
   }));
+import { createServer } from 'node:net';

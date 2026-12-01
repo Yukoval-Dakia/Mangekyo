@@ -32,10 +32,7 @@ it.skipIf(!testDatabaseUrl)('PRD §9.10 serves Today and grading without a model
   const studio = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
     cwd: studioDir,
     env: {
-      PATH: process.env.PATH!,
-      MANGEKYO_PORT: String(httpPort),
-      MANGEKYO_DATABASE_URL: testDatabaseUrl!,
-      MANGEKYO_DATABASE_SCHEMA: schema,
+      PATH: process.env.PATH!, MANGEKYO_PORT: String(httpPort), MANGEKYO_DATABASE_URL: testDatabaseUrl!, MANGEKYO_DATABASE_SCHEMA: schema,
       TEMPORAL_ADDRESS: `127.0.0.1:${temporalPort}`,
       MANGEKYO_SETTINGS_FILE: join(directory, 'provider.json'),
       MANGEKYO_WORKSPACE_ACCESS_FILE: join(directory, 'workspace.json'),

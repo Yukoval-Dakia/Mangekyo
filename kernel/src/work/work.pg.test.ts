@@ -211,10 +211,7 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
         .toEqual([{state:'started', result:response, actual_usd_micros:'10'}]);
       await db.query('DROP TRIGGER stop_effect_publication ON effects');
     } else expect(await first).toEqual(done);
-    expect(await usage()).toEqual(retained);
-    expect(await run()).toEqual(done);
-    expect(await run()).toEqual(done);
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(await usage()).toEqual(retained); expect(await run()).toEqual(done); expect(await run()).toEqual(done); expect(send).toHaveBeenCalledTimes(1);
     const solve = vi.fn(async () => ({answer:4}));
     const results = await Promise.all(authorPricing.workStages.followups.map(stepKey => runEffect(db, {...request,stepKey},
       solve, undefined, undefined, {...authorPricing,workStages:'claim',actualUsdMicros:() => interrupted ? null : 10})));

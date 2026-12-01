@@ -130,10 +130,7 @@ export default async function exerciseContent(fixture, decideProposal) {
 
   const disciplineId = idFor('discipline');
   const discipline_context = {
-    learningScope: '使用充足材料修复不同弦乐弓',
-    mastery: '给出能复核的材料、工序与验收条件',
-    assessment: ['比较修复前后的稳定性'],
-    boundaries: ['音色偏好不可客观评分'],
+    learningScope: '使用充足材料修复不同弦乐弓', mastery: '给出能复核的材料、工序与验收条件', assessment: ['比较修复前后的稳定性'], boundaries: ['音色偏好不可客观评分'],
   };
   await send('content.saveDisciplineContext', { id: disciplineId, title: '弦乐弓修复', discipline_context });
   const discipline = await current(disciplineId);

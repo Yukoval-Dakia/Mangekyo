@@ -213,10 +213,7 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
     const {watermark} = await state();
     const a = await (await capture('other-' + outcome,null,'text/plain',watermark)).json() as IntakeMetadata;
     const b = await (await capture('poll-' + outcome,'mineru','application/pdf',watermark)).json() as IntakeMetadata;
-    const owner = documentIdFor(b);
-    const ref = await workFor(owner);
-    const batch = 'isolated-batch-' + outcome;
-    const submit = vi.fn<MineruClient['submit']>(async () => batch);
+    const owner = documentIdFor(b); const ref = await workFor(owner); const batch = 'isolated-batch-' + outcome; const submit = vi.fn<MineruClient['submit']>(async () => batch);
     const read = vi.fn<MineruClient['read']>().mockRejectedValueOnce(new Error('disconnected')).mockImplementationOnce(async () => {
       if (outcome === 'erase') await expectRemoved(b);
       return {state:'done',text:'synthetic OCR ' + outcome,pages:1};});
