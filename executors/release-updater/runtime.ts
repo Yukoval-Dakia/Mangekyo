@@ -11,8 +11,9 @@ export type SystemReleaseRoutes = {
 };
 const STATUS: Record<string, number> = {
   update_in_progress: 409, release_unverified: 422, not_an_upgrade: 409, invalid_request: 400,
-  updater_unavailable: 503, updater_timeout: 503, daemon_running: 503,
+  release_not_registered: 404, updater_unavailable: 503, updater_timeout: 503, daemon_running: 503,
 };
+export const httpStatusFor = (code: string) => STATUS[code] ?? 500;
 
 /** Thin HTTP-facing adapter: reads files, talks to the local daemon over UDS, never touches PostgreSQL. */
 export function openSystemRelease(input: { httpError: HttpError; schemaVersion: () => Promise<number | null>; store?: string }): SystemReleaseRoutes {
@@ -21,7 +22,7 @@ export function openSystemRelease(input: { httpError: HttpError; schemaVersion: 
     const running = await resolveRunningRelease();
     return { ...running, schemaVersion: await input.schemaVersion(), managementMode: running.managementMode };
   };
-  const fail = (response: { code: string; message: string }) => { throw input.httpError(STATUS[response.code] ?? 500, response.message, response.code); };
+  const fail = (response: { code: string; message: string }) => { throw input.httpError(httpStatusFor(response.code), response.message, response.code); };
   const command = async (op: 'apply' | 'rollback', body: Record<string, unknown>) => {
     const response = await udsRequest(socket, { op, ...body }, 15_000);
     if (!response.ok) fail(response);

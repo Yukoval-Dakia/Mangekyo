@@ -10,8 +10,39 @@ export type TemporalControl = {
   pinnedCount(buildId: string): Promise<number>;
 };
 type VersionSummary = { buildId?: string; deploymentVersion?: { buildId?: string }; drainageInfo?: { status?: string } };
-type DeploymentInfo = { routingConfig?: { currentVersionBuildID?: string }; versionSummaries?: VersionSummary[] | null };
-type ExecutionInfo = { execution?: { workflowId?: string }; versioningInfo?: { behavior?: string; pinnedVersion?: string } };
+type DeploymentInfo = { routingConfig?: unknown; versionSummaries?: VersionSummary[] | null };
+type VersioningInfo = {
+  behavior?: unknown; pinnedVersion?: string; version?: string; deploymentVersion?: { buildId?: string } | null;
+  versioningOverride?: { autoUpgrade?: boolean | null; behavior?: unknown } | null;
+};
+type RoutingConfig = { currentVersion?: string; currentVersionBuildID?: string; currentDeploymentVersion?: { buildId?: string } | null };
+
+/** Temporal's protobuf enum is numeric at runtime (1 = PINNED); JSON views show the name. Accept both. */
+const PINNED_BEHAVIORS: readonly unknown[] = [1, '1', 'PINNED', 'VERSIONING_BEHAVIOR_PINNED'];
+export const isPinnedBehavior = (behavior: unknown) =>
+  PINNED_BEHAVIORS.includes(behavior) || (typeof behavior === 'string' && behavior.toUpperCase().endsWith('_PINNED'));
+const followsCurrent = (override: VersioningInfo['versioningOverride']) =>
+  override?.autoUpgrade === true || override?.behavior === 2 || String(override?.behavior ?? '').toUpperCase().includes('AUTO_UPGRADE');
+const unversioned = (build: string | undefined) => !build || build === '__unversioned__';
+
+/** The build a running execution is still bound to, or null when it follows the current version. */
+export const pinnedBuildOf = (info: unknown): string | null => {
+  const v = info as VersioningInfo | null | undefined;
+  if (!v || !isPinnedBehavior(v.behavior) || followsCurrent(v.versioningOverride)) return null;
+  const build = v.deploymentVersion?.buildId ?? v.pinnedVersion?.split('.').pop() ?? v.version?.split('.').pop();
+  return unversioned(build) ? null : build!;
+};
+
+/** `currentVersion` is `<deployment>.<buildId>` on current servers; older ones expose the bare `currentVersionBuildID`. */
+export const currentBuildOf = (routingConfig: unknown, deploymentName: string): string => {
+  const rc = routingConfig as RoutingConfig | null | undefined;
+  if (rc?.currentVersionBuildID && !unversioned(rc.currentVersionBuildID)) return rc.currentVersionBuildID;
+  if (rc?.currentDeploymentVersion?.buildId && !unversioned(rc.currentDeploymentVersion.buildId)) return rc.currentDeploymentVersion.buildId;
+  const version = rc?.currentVersion ?? '';
+  if (unversioned(version)) return '';
+  const prefix = deploymentName + '.';
+  return version.startsWith(prefix) ? version.slice(prefix.length) : '';
+};
 
 /** Talks only to the Temporal front-end; never touches PostgreSQL. */
 export async function openTemporalControl(address: string, prefix: string, namespace = 'default'): Promise<TemporalControl> {
@@ -41,7 +72,7 @@ export async function openTemporalControl(address: string, prefix: string, names
     },
     async current() {
       const result: Record<string, string> = {};
-      for (const name of deployments) result[name] = (await describe(name).catch(() => undefined))?.routingConfig?.currentVersionBuildID ?? '';
+      for (const name of deployments) result[name] = currentBuildOf((await describe(name).catch(() => undefined))?.routingConfig, name);
       return result;
     },
     async setCurrent(build, previous) {
@@ -60,14 +91,15 @@ export async function openTemporalControl(address: string, prefix: string, names
       }
     },
     async pinnedCount(buildId) {
-      // In-flight work = running executions still pinned to this build (auto-upgrade runs follow the current
-      // version and never block retirement). Drainage status is deliberately not used: the dev server may
-      // report DRAINING for a long time after the last run moved on.
+      // In-flight work = running executions still bound to this build. List items carry no versioningInfo on
+      // current servers, so each of our executions is described; auto-upgrade runs never block retirement.
       let pinned = 0;
       for await (const item of client.workflow.list({ query: 'ExecutionStatus = "Running"' })) {
-        const info = item as unknown as ExecutionInfo;
-        if (info.versioningInfo?.behavior === 'VERSIONING_BEHAVIOR_PINNED' &&
-          deployments.some(name => info.versioningInfo?.pinnedVersion === `${name}.${buildId}`)) pinned += 1;
+        if (!deployments.includes(item.taskQueue)) continue;
+        const described = await client.workflow.getHandle(item.workflowId, item.runId).describe().catch(() => null);
+        const info = (described?.raw as { workflowExecutionInfo?: { versioningInfo?: unknown }; versioningInfo?: unknown } | undefined)?.workflowExecutionInfo?.versioningInfo
+          ?? (described?.raw as { versioningInfo?: unknown } | undefined)?.versioningInfo;
+        if (pinnedBuildOf(info) === buildId) pinned += 1;
       }
       return pinned;
     },

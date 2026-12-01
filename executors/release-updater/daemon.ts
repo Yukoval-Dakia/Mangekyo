@@ -92,6 +92,7 @@ export function createDaemon(config: DaemonConfig) {
     }
     const registry = await readRegistry(store);
     await writeRegistry(store, { ...registry, slots: { ...registry.slots, [target.slot]: { ...registry.slots[target.slot], releaseId: target.releaseId, webPort: target.port, state: 'starting' } } });
+    return started;
   }
 
   async function stopSlot(slot: SlotId, roles: readonly ('web' | 'worker')[] = ['web', 'worker']) {
@@ -142,6 +143,7 @@ export function createDaemon(config: DaemonConfig) {
       const deadline = Date.now() + drainTimeoutMs;
       while (config.temporal && buildId && await config.temporal.pinnedCount(buildId) > 0 && Date.now() < deadline) await delay(2000);
       if (config.temporal && buildId && await config.temporal.pinnedCount(buildId) > 0) {
+        if (!(await stillMine())) { await writeUpdateState(store, { retirePending: null }); return; }
         const pending = await readRegistry(store);
         await writeRegistry(store, { ...pending, slots: { ...pending.slots, [slot]: { ...pending.slots[slot], state: 'retiring' } } });
         return; // retirePending stays set; the next status/check resumes this drain
@@ -158,14 +160,14 @@ export function createDaemon(config: DaemonConfig) {
     const state = await readUpdateState(store);
     if (!state.retirePending || draining) return;
     const registry = await readRegistry(store), slot = state.retirePending.slot, occupant = registry.slots[slot].releaseId;
-    if (registry.slots[slot].state !== 'retiring') { await writeUpdateState(store, { retirePending: null }); return; }
+    if (registry.slots[slot].state !== 'retiring' || !occupant || occupant === registry.activeReleaseId) { await writeUpdateState(store, { retirePending: null }); return; }
     await drainSlot(slot, occupant ? await oldBuildId(registry.releases[occupant]) : null);
   }
 
   async function pipeline(target: Target, direction: 'apply' | 'rollback') {
     const snapshot = await readRegistry(store);
     let previousTemporal: Record<string, string> = {};
-    let temporalSwitched = false, caddySwitched = false, activeVersion: Awaited<ReturnType<typeof fetchVersion>> = null;
+    let temporalSwitched = false, caddySwitched = false, activeVersion: Awaited<ReturnType<typeof fetchVersion>> = null, started: SlotProcess[] = [];
     const previousConfig = await fs.readFile(caddyfileFor(store), 'utf8').catch(() => null);
     const activeRelease = snapshot.activeReleaseId ? snapshot.releases[snapshot.activeReleaseId] : undefined;
     const activeSlot = snapshot.slots[snapshot.activeSlot];
@@ -173,7 +175,7 @@ export function createDaemon(config: DaemonConfig) {
       await writeUpdateState(store, { status: 'staging', step: 'staging', targetReleaseId: target.releaseId, currentReleaseId: snapshot.activeReleaseId, lastError: null, gates: null });
       const activeDist = activeRelease ? path.join(releaseDirFor(store, activeRelease.commitSha), 'surfaces/web/dist') : null;
       const bridge = await buildAssetsBridge({ store, targetReleaseId: target.releaseId, targetDist: target.dist, activeDist });
-      await startSlot(target);
+      started = await startSlot(target);
       await writeUpdateState(store, { status: 'verifying', step: 'verifying', gates: { bridge } });
       const version = await waitHealthy(target.port, target.manifest, healthTimeoutMs);
       activeVersion = await fetchVersion(activeSlot.webPort);
@@ -201,6 +203,8 @@ export function createDaemon(config: DaemonConfig) {
       });
       // slot details (lingering workers, labels) come from the registry as staged, not from the pre-pipeline snapshot
       const staged = await readRegistry(store);
+      const pendingRetire = (await readUpdateState(store)).retirePending;
+      if (pendingRetire?.slot === target.slot) await writeUpdateState(store, { retirePending: null });
       await writeRegistry(store, {
         ...snapshot, activeSlot: target.slot, activeReleaseId: target.releaseId, previousReleaseId: snapshot.activeReleaseId,
         slots: {
@@ -230,8 +234,14 @@ export function createDaemon(config: DaemonConfig) {
         try { await activateConfig(store, await stagePendingConfig(store, previousConfig), config.caddyAdmin, restoreTarget, config.origin, () => undefined, restoreProbe, false); }
         catch (restoreError) { recoveryError ??= restoreError; }
       }
-      // Whatever the restore did, the staged slot must be torn down and the registry must return to its snapshot.
-      try { await stopSlot(target.slot); } catch (stopError) { recoveryError ??= stopError; }
+      // Whatever the restore did, exactly the processes this pipeline staged must be torn down (never an older
+      // worker parked on the same slot for pinned work) and the registry must return to its snapshot.
+      try {
+        for (const handle of started) {
+          await config.adapter.stop(handle);
+          if (processes.get(`${handle.slot}-${handle.role}`) === handle) processes.delete(`${handle.slot}-${handle.role}`);
+        }
+      } catch (stopError) { recoveryError ??= stopError; }
       try {
         // restore the pre-pipeline registry, but keep every lingering worker recorded while the pipeline ran
         const now = await readRegistry(store);

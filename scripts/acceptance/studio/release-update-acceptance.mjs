@@ -131,6 +131,30 @@ try {
   assert.ok(paper.id);
   const identity = new (createRequire(import.meta.url)(path.join(legacyDir, 'node_modules/.pnpm/node_modules/pg')).Client)(databaseUrl); await identity.connect();
   const storeId = 'mangekyo-studio-' + (await identity.query('SELECT store_id FROM mangekyo_studio.kernel_runtime_identity')).rows[0].store_id; await identity.end();
+  const LANES = ['', 'correction-retest-v1', 'teaching-confirmed-v1', 'learning-tools-v1', 'notion-block-v1', 'vision-ocr-v1'];
+  const withTemporal = async run => {
+    const { Client, Connection } = createRequire(path.join(legacyDir, 'executors/temporal/package.json'))('@temporalio/client');
+    const c = await Connection.connect({ address: temporalAddress });
+    try { return await run(c, new Client({ connection: c })); } finally { await c.close(); }
+  };
+  const temporalCurrent = () => withTemporal(async c => Object.fromEntries(await Promise.all(LANES.map(async lane => {
+    const name = storeId + (lane ? '-' + lane : '');
+    const r = await c.workflowService.describeWorkerDeployment({ namespace: 'default', deploymentName: name });
+    const v = r.workerDeploymentInfo?.routingConfig?.currentVersion ?? '';
+    return [name, !v || v === '__unversioned__' ? '' : v.startsWith(name + '.') ? v.slice(name.length + 1) : v];
+  }))));
+  // independent of the updater: count executions on our queues still PINNED (without auto-upgrade) to a build
+  const temporalPinned = build => withTemporal(async (_c, client) => {
+    const seen = [];
+    for await (const item of client.workflow.list({ query: 'ExecutionStatus = "Running"' })) {
+      if (!LANES.some(lane => item.taskQueue === storeId + (lane ? '-' + lane : ''))) continue;
+      const d = await client.workflow.getHandle(item.workflowId, item.runId).describe().catch(() => null);
+      const info = d?.raw?.workflowExecutionInfo?.versioningInfo;
+      seen.push({ queue: item.taskQueue, behavior: info?.behavior, build: info?.deploymentVersion?.buildId, autoUpgrade: info?.versioningOverride?.autoUpgrade ?? false });
+    }
+    return { pinned: seen.filter(e => e.behavior === 1 && !e.autoUpgrade && e.build === build).length, seen };
+  });
+  const allQueues = (builds, build) => Object.keys(builds).length === 6 && Object.values(builds).every(b => b === build);
   const daemon = detach([process.execPath, 'executors/release-updater/main.ts'], repo, {
     ...baseEnv, MANGEKYO_RELEASE_STORE: store, MANGEKYO_PUBLIC_ORIGIN: origin, MANGEKYO_CADDY_ADMIN: admin, MANGEKYO_UPDATER_SLOT_ADAPTER: 'process', MANGEKYO_UPDATER_REHEARSAL: '1',
     MANGEKYO_UPDATER_RETIRE_DELAY_MS: '1500', MANGEKYO_UPDATER_DRAIN_TIMEOUT_MS: '8000', MANGEKYO_UPDATER_HEALTH_TIMEOUT_MS: '8000', MANGEKYO_TEMPORAL_DEPLOYMENT_PREFIX: storeId,
@@ -280,6 +304,13 @@ try {
   assert.ok(first.gates?.temporal && Object.keys(first.gates.temporal).length === 6, 'six production queues handed over');
   step('forwardSwitch', { concurrent: concurrent.status, idempotent: sameRequest.body.idempotent, legacyChunks: legacyChunks.map(c => c.rel), caddyDiskEqualsMemory: true, caddySelfHideOnly: drift.length,
     bridge: first.gates?.bridge, schema: first.gates?.schema, temporalPreviousBuilds: first.gates?.temporal });
+  // nothing is pinned to the legacy build (the coordinator is created by the new worker), so the legacy worker retires promptly
+  const legacySlot = adopt.activeSlot;
+  assert.equal((await temporalPinned(legacy.manifest.temporalBuildId)).pinned, 0, 'no execution is pinned to the legacy build');
+  const afterForward = await temporalCurrent();
+  assert.ok(allQueues(afterForward, next.manifest.temporalBuildId), 'forward switch current builds: ' + JSON.stringify(afterForward));
+  await pollUntil(async () => (await readRegistry(store)).slots[legacySlot].state === 'empty' ? true : null, { attempts: 240, interval: 250 });
+  step('legacyRetired', { slot: legacySlot, state: 'empty', temporalCurrent: [...new Set(Object.values(afterForward))] });
 
   // 5. R1 tab: silent in focus mode through rollback, draft intact; bar appears only after leaving focus
   const staleTab = await openTab(mobile, '/papers/' + paper.id);
@@ -291,6 +322,7 @@ try {
   const back = await until(['rolled_back', 'ready_to_reload', 'failed']);
   assert.equal(back.status, 'rolled_back', JSON.stringify(back.lastError));
   const afterRollbackRegistry = await readRegistry(store);
+  const idleSlot = afterRollbackRegistry.activeSlot === 'a' ? 'b' : 'a';
   assert.equal(await staleTab.page.locator('.update-ready-bar').count(), 0);
   if (await staleDraft.count()) assert.equal(await staleDraft.inputValue(), '回滚期间保留的草稿');
   assert.equal(await staleTab.page.evaluate(() => performance.timeOrigin), staleTab.timeOrigin);
@@ -311,13 +343,26 @@ try {
   await lazyInto(await openTab(desktop, '/today'), `/papers/${paper.id}/print`, /\/print-paper-[\w-]+\.js$/, path.join(legacyDir, 'surfaces/web/dist'));
   const retained = (await readdir(path.join(nextDir, 'surfaces/web/dist/assets'))).filter(n => n.startsWith('index-'));
   for (const name of retained) assert.equal(sha256(Buffer.from(await (await fetch(origin + '/assets/' + name)).arrayBuffer())), sha256(await readFile(path.join(nextDir, 'surfaces/web/dist/assets', name))));
-  step('rollback', { status: back.status, silentInFocus: true, draftKept: true, barAfterLeavingFocus: true, mobileOverflow: overflow, retainedNextEntry: retained });
+  const previousBuilds = back.gates?.temporal ?? {};
+  assert.ok(allQueues(previousBuilds, next.manifest.temporalBuildId), 'rollback captured the R1 builds it must restore: ' + JSON.stringify(previousBuilds));
+  const afterRollbackTemporal = await temporalCurrent();
+  assert.ok(allQueues(afterRollbackTemporal, legacy.manifest.temporalBuildId), 'product rollback restores the legacy Temporal build: ' + JSON.stringify(afterRollbackTemporal));
+  step('rollback', { status: back.status, silentInFocus: true, draftKept: true, barAfterLeavingFocus: true, mobileOverflow: overflow, retainedNextEntry: retained,
+    temporalPreviousBuilds: [...new Set(Object.values(previousBuilds))], temporalRestoredTo: [...new Set(Object.values(afterRollbackTemporal))] });
+  // the coordinator stays pinned to the previous (R1) build: that old worker must NOT be retired while it runs
+  const pinnedOnPrevious = await temporalPinned(next.manifest.temporalBuildId);
+  assert.ok(pinnedOnPrevious.pinned >= 1, 'a workflow is still pinned to the previous build: ' + JSON.stringify(pinnedOnPrevious.seen));
+  const kept = await pollUntil(async () => { const r = await readRegistry(store); return r.slots[idleSlot].state === 'retiring' ? r : null; }, { attempts: 240, interval: 250 });
+  const keptWorker = await slotPid(idleSlot, 'worker');
+  assert.ok(keptWorker > 0 && pidAlive(keptWorker), 'old worker kept while a pinned workflow still runs on its build');
+  assert.equal(await slotPid(idleSlot, 'web'), 0, 'its web is retired first so the slot port is reusable');
+  step('pinnedKept', { slot: idleSlot, pinnedWorkflows: pinnedOnPrevious.pinned, state: kept.slots[idleSlot].state, workerAlive: true });
 
   // 5b. recovery: a switch interrupted right after the Caddy reload must restore the pre-R1 K1 config
   //     (probed by index.html bytes, since K1 has no version route), keep the forward-switch rollback backup, and tear the staged slot down.
-  const faultFile = path.join(store, 'fault-after-switch'), idleSlot = afterRollbackRegistry.activeSlot === 'a' ? 'b' : 'a';
+  const faultFile = path.join(store, 'fault-after-switch');
   await awaitWebRetired(idleSlot);
-  const keptWorker = await slotPid(idleSlot, 'worker'); // non-zero when Temporal still pins work to the idle slot's previous build
+  const keptIdleWorker = await slotPid(idleSlot, 'worker'); // non-zero when Temporal still pins work to the idle slot's previous build
   await writeFile(faultFile, 'rehearsal');
   assert.equal((await api('updates/apply', { releaseId: next.manifest.releaseId, requestId: randomUUID() })).status, 202);
   const recovered = await until(['rolled_back', 'failed', 'ready_to_reload']);
@@ -331,11 +376,14 @@ try {
   assert.equal(afterRecovery.activeReleaseId, legacy.manifest.releaseId);
   assert.ok(['empty', 'retiring'].includes(afterRecovery.slots[idleSlot].state), `idle slot ${afterRecovery.slots[idleSlot].state}`);
   assert.equal(await slotPid(idleSlot, 'web'), 0, 'staged slot web torn down');
-  if (keptWorker > 0) assert.ok(afterRecovery.slots[idleSlot].lingering?.some(entry => entry.pid === keptWorker), 'lingering worker merged into the restored registry');
+  if (keptIdleWorker > 0) assert.ok(afterRecovery.slots[idleSlot].lingering?.some(entry => entry.pid === keptIdleWorker), 'lingering worker merged into the restored registry');
   assert.equal((await fetch(origin + '/api/system/version')).status, 404);
   const forwardBackup = await readFile(path.join(store, `Caddyfile.rollback-${next.manifest.releaseId}`), 'utf8');
   assert.ok(forwardBackup.includes(legacySha) && !forwardBackup.includes(sha), 'forward-switch rollback backup not overwritten by recovery');
-  step('recovery', { status: recovered.status, code: recovered.lastError?.code, restoredLegacyBytes: true, backupIntact: true, stagedSlotTornDown: true, keptWorkerTracked: keptWorker > 0 });
+  const afterRecoveryTemporal = await temporalCurrent();
+  assert.ok(allQueues(afterRecoveryTemporal, legacy.manifest.temporalBuildId), 'failed-switch rollback restores the legacy Temporal build: ' + JSON.stringify(afterRecoveryTemporal));
+  step('recovery', { status: recovered.status, code: recovered.lastError?.code, restoredLegacyBytes: true, backupIntact: true, stagedSlotTornDown: true, keptWorkerTracked: keptIdleWorker > 0,
+    temporalRestoredTo: [...new Set(Object.values(afterRecoveryTemporal))] });
 
   // 6. forward again (slot symmetry a↔b); a worker pid left on the idle slot must survive every slot-state write
   await awaitWebRetired(idleSlot);
@@ -357,7 +405,7 @@ try {
   await until(['idle', 'ready_to_reload']).catch(() => undefined);
   await delay(2500);
   const aboutDesktop = await openTab(desktop, '/me?section=about');
-  await aboutDesktop.page.getByRole('heading', { name: 'Mangekyō v0.12.0' }).waitFor({ timeout: 15_000 });
+  await aboutDesktop.page.getByRole('heading', { name: 'Mangekyō v0.12.1' }).waitFor({ timeout: 15_000 });
   await aboutDesktop.page.getByRole('button', { name: '检查更新' }).click();
   await aboutDesktop.page.getByText('已重新检查。').waitFor({ timeout: 15_000 });
   await shot(aboutDesktop.page, 'about-desktop-1440');
@@ -370,7 +418,7 @@ try {
   await shot(aboutDesktop.page, 'about-confirm-desktop-1440');
   await aboutDesktop.page.getByRole('button', { name: '取消' }).click();
   const aboutMobile = await openTab(mobile, '/me?section=about');
-  await aboutMobile.page.getByRole('heading', { name: 'Mangekyō v0.12.0' }).waitFor({ timeout: 15_000 });
+  await aboutMobile.page.getByRole('heading', { name: 'Mangekyō v0.12.1' }).waitFor({ timeout: 15_000 });
   assert.equal(await aboutMobile.page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false);
   await shot(aboutMobile.page, 'about-mobile-390');
   assert.equal(await aboutDesktop.page.locator('details').count(), 0);
@@ -419,6 +467,8 @@ try {
   const finalRegistry = await readRegistry(store);
   report.retire = Object.fromEntries(Object.entries(finalRegistry.slots).map(([slot, value]) => [slot, { state: value.state, releaseId: value.releaseId, lingeringWorkers: (value.lingering ?? []).length }]));
   step('postgres', { zeroDeleted: true, zeroRewritten: true, added, bookkeeping: report.postgres.bookkeeping });
+  assert.equal(report.retire[legacySlot].state, 'empty', 'legacy slot fully retired (no pinned work on its build)');
+  assert.equal(finalRegistry.slots[finalRegistry.activeSlot].state, 'active', 'the active slot is never marked retiring/empty by a concurrent drain');
   step('retire', report.retire);
   await browser.close();
   report.result = 'PASS';
@@ -436,6 +486,7 @@ try {
   await delay(1500);
   for (const name of containers) spawnSync('docker', ['rm', '-f', name]);
   if (!args.includes('--keep')) await cp(store + '/logs', path.join(evidence, 'logs'), { recursive: true }).catch(() => undefined);
+  for (const f of ['releases.json', 'update-state.json']) await cp(path.join(store, f), path.join(evidence, 'final-' + f)).catch(() => undefined);
   if (!args.includes('--keep')) await import('node:fs/promises').then(fs => fs.rm(work, { recursive: true, force: true }));
   console.log(JSON.stringify({ result: report.result, evidence }));
 }
