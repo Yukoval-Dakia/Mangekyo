@@ -54,45 +54,16 @@
   flex-wrap: wrap;
 }
 
-.companion-composer-bar {
+.chat-composer > .companion-composer-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.companion-composer-tools {
-  display: flex;
-  align-items: center;
+  justify-content: flex-end;
   gap: 8px;
-  flex-wrap: wrap;
-  min-width: 0;
+  flex-wrap: nowrap;
 }
 
-.companion-route-pill,
-.companion-shortcut {
-  display: inline-flex;
-  align-items: center;
-  min-height: 28px;
-  padding: 0 11px;
-  border-radius: var(--radius-pill);
-  border: 0;
-  background: var(--surface-container);
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 620;
-  line-height: 1.3;
-  transition:
-    background-color var(--duration-short) var(--m3e-spring-effects-fast),
-    color var(--duration-short) var(--m3e-spring-effects-fast),
-    transform var(--duration-spatial-fast) var(--m3e-spring-spatial-fast);
-}
-
-.companion-route-pill {
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.companion-composer-bar > button {
+  flex: none;
   white-space: nowrap;
 }
 
@@ -153,11 +124,11 @@
   background: var(--surface-container-low);
 }
 
-.material-focus-preview summary {
-  cursor: pointer;
+.material-focus-preview .m3e-disclosure-trigger {
   color: var(--muted);
   font-size: 13px;
   font-weight: 620;
+  padding-inline: 0;
 }
 
 .material-focus-preview p {
@@ -177,11 +148,11 @@
   background: var(--surface-container-low);
 }
 
-.companion-tools summary {
-  cursor: pointer;
+.companion-tools .m3e-disclosure-trigger {
   color: var(--muted);
   font-size: 13px;
   font-weight: 620;
+  padding-inline: 0;
 }
 
 .companion-tools fieldset {
@@ -193,8 +164,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
+  width: 40px;
+  height: 40px;
   border: 0;
   border-radius: var(--radius-pill);
   background: var(--surface-container);
@@ -217,20 +188,28 @@
   transform: scale(0.95);
 }
 
-.companion-icon-button[aria-pressed="true"] {
-  background: var(--primary);
-  color: var(--primary-ink);
-}
-
 .companion-icon-button:disabled {
   opacity: 0.55;
 }
 
-.companion-mic {
-  width: 15px;
-  height: 15px;
-  display: block;
+.companion-icon-button--mic[data-listening] {
+  background: var(--danger-container);
+  color: var(--danger);
 }
+
+.companion-recording-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: companion-mic-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes companion-mic-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
 
 .companion-observation-toggle {
   display: inline-flex;
@@ -280,22 +259,13 @@
 
 @media (prefers-reduced-motion: reduce) {
   .personal-chat .chat-composer,
-  .companion-route-pill,
-  .companion-shortcut,
   .companion-icon-button,
   .companion-observation-toggle {
     transition: none;
   }
-}
 
-@media (max-width: 760px) {
-  .companion-composer-bar {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .companion-composer-bar .primary-button {
-    align-self: flex-end;
+  .companion-recording-dot {
+    animation: none;
   }
 }
 
@@ -309,11 +279,4 @@
     flex: 1 1 140px;
   }
 
-  .companion-composer-tools {
-    align-items: stretch;
-  }
-
-  .companion-route-pill {
-    max-width: 100%;
-  }
 }

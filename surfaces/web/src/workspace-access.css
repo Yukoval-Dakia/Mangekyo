@@ -83,8 +83,9 @@
   background: var(--surface-container-high);
   padding-inline: 12px;
 }
-.access-recipients summary { color: var(--ink); cursor: pointer; padding-block: 12px; }
-.access-recipients summary span { margin-inline-start: 10px; color: var(--muted); font-size: 13px; }
+.access-recipients .m3e-disclosure-trigger { color: var(--ink); padding-block: 12px; padding-inline: 0; }
+.access-recipients-count { margin-inline-start: 10px; color: var(--muted); font-size: 13px; }
+.access-recipients ul { padding-bottom: 10px; }
 .access-revoke-error { margin-top: 8px; }
 
 .access-recipients li { display: flex; justify-content: space-between; gap: 12px; padding-block: 8px; }

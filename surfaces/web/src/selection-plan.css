@@ -140,8 +140,7 @@
   background: var(--surface-container-low);
 }
 
-.spp-eliminated summary {
-  cursor: pointer;
+.spp-eliminated .m3e-disclosure-trigger {
   font-size: 13px;
   font-weight: 640;
   color: var(--muted);

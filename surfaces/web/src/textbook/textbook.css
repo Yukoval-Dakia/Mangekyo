@@ -191,14 +191,21 @@
   background: var(--primary);
   color: var(--primary-ink);
 }
-.tb-workspace details {
+.tb-workspace .tb-popover {
   position: relative;
 }
-.tb-workspace .tb-menu {
+.tb-popover > .m3e-collapse {
   position: absolute;
-  top: 100%;
-  left: 0;
+  inset-block-start: 100%;
+  inset-inline-start: 0;
+  width: max-content;
+  max-width: min(260px, 76vw);
   z-index: 5;
+}
+.tb-blockhead .tb-popover > .m3e-collapse {
+  inset-inline: auto 0;
+}
+.tb-workspace .tb-menu {
   background: var(--surface);
   box-shadow: var(--shadow);
   border: 1px solid var(--line);
@@ -243,16 +250,12 @@
   font-size: 13px;
   margin-bottom: 3px;
 }
-.tb-blockhead summary {
+.tb-blockhead .m3e-disclosure-trigger {
   min-height: 32px;
   min-width: 40px;
   justify-content: center;
   background: transparent;
   font-weight: bold;
-}
-.tb-blockhead .tb-menu {
-  left: auto;
-  right: 0;
 }
 .tb-workspace .tb-text {
   white-space: pre-wrap;

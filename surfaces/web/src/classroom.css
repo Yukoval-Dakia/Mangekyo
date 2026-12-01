@@ -968,13 +968,6 @@ a.classroom-rail-item:hover {
   margin: 2px 0;
 }
 
-.classroom-more > summary {
-  cursor: pointer;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--muted);
-}
-
-.classroom-more[open] > summary {
+.classroom-more[data-open] > .m3e-disclosure-trigger {
   margin-bottom: 10px;
 }

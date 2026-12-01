@@ -13,9 +13,8 @@
 .library-actions,.material-actions { margin:9px 0 22px; }
 .source-focus,.study-cards,.review-item { background:var(--surface); color:var(--ink); border:1px solid var(--line); border-radius:20px; padding:clamp(16px,2vw,26px); margin:16px 0; overflow-wrap:anywhere; }
 .source-focus > *, .study-cards > *, .review-item > *, .memory-panel form > * { margin-block:8px; }
-.study-cards details,.review-item details { background:var(--tonal); border-radius:12px; padding:12px; }
-.study-cards summary,.review-item summary { cursor:pointer; }
-.study-cards details p,.review-item details p { margin:12px 0 0; }
+.review-item .m3e-disclosure--card { background:var(--tonal); }
+.study-cards .m3e-disclosure p,.review-item .m3e-disclosure p { margin:12px 0 0; }
 .study-cards .study-actions { margin-top:18px; }
 .review-item h2 {font-size:1.15rem;line-height:1.6}
 .memory-panel { margin-top:18px; }

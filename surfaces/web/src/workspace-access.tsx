@@ -4,6 +4,7 @@ import { api, ApiError } from './api';
 import { latestKey } from './deletion-watermark';
 import { handleInternalLinkClick } from './shared/safe-navigation';
 import { Icon } from './icons';
+import { Disclosure } from './components/Disclosure';
 import './workspace-access.css';
 
 type EntryKind = 'question' | 'page' | 'concept' | 'relation' | 'observation' | 'annotation';
@@ -251,11 +252,13 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
         <p className="field-help">撤回教学授权后，同伴后续无法再为教学读取该条记录。</p>
       </div>
       {!loadFailed && providers.length > 0 && (
-        <details className="access-recipients">
-          <summary>
+        <Disclosure
+          className="access-recipients"
+          summary={<>
             <strong>模型访问状态</strong>
-            <span>{authorized.length} / {providers.length} 个已授权</span>
-          </summary>
+            <span className="access-recipients-count">{authorized.length} / {providers.length} 个已授权</span>
+          </>}
+        >
           <ul>
             {providers.map(provider => (
               <li key={provider.id}><strong>{provider.label}</strong>
@@ -263,7 +266,7 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
               </li>
             ))}
           </ul>
-        </details>
+        </Disclosure>
       )}
       <div className="access-controls">
         <label className="access-search">

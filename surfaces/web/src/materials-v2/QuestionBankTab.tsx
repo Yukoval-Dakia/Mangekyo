@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, authorIqdbQuestions, describeAuthoringError, describeAuthoringOrigin, requestId, submissionId, type AuthoringUiError } from '../api';
+import { Disclosure } from '../components/Disclosure';
 import { AuthoringFeedback } from '../AuthoringFeedback';
 import { QuestionFormatPicker, useQuestionFormat } from '../QuestionFormatPicker';
 import { SelectionPlanPanel } from '../SelectionPlanPanel';
@@ -341,8 +342,7 @@ function MistakeCard({
       )}
 
       {(mistake.expected || mistake.explanation) && (
-        <details className="mv2-prompt-details">
-          <summary>看参考答案与解析</summary>
+        <Disclosure className="mv2-prompt-details" summary="看参考答案与解析">
           <div className="mv2-prompt-body">
             {mistake.expected && (
               <div className="mv2-expected-answer">
@@ -351,7 +351,7 @@ function MistakeCard({
             )}
             {mistake.explanation && <Message text={mistake.explanation} />}
           </div>
-        </details>
+        </Disclosure>
       )}
 
       <div className="mv2-item-actions">

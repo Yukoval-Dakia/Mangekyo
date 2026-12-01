@@ -210,7 +210,6 @@ dialog.settings-dialog.settings-dialog--structured[open] {
   border-top: 1px solid var(--line);
   padding-top: 4px;
 }
-.settings-disclosure summary { padding-block: 10px; cursor: pointer; font-weight: 620; }
 .settings-disclosure .field-help { margin-top: 7px; }
 
 .settings-dialog-actions {

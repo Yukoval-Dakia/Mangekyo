@@ -1,5 +1,6 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { api, submissionId } from './api';
+import { Disclosure } from './components/Disclosure';
 
 export function SealedPracticeAuthor() {
   const [generated, setGenerated] = useState(false);
@@ -29,8 +30,7 @@ export function SealedPracticeAuthor() {
     }
   }
   return (
-    <details className="workbook-editor-block">
-      <summary>新建整数练习</summary>
+    <Disclosure className="workbook-editor-block" summary="新建整数练习">
       <form className="workbook-editor" onSubmit={(event) => void open(event)}>
         <div className="workbook-fields">
           <label className="field"><span>出题方式</span>
@@ -51,6 +51,6 @@ export function SealedPracticeAuthor() {
         <div><button className="tonal-button" disabled={busy}>{busy ? '正在打开…' : '保存并开练'}</button></div>
         {error && <p role="alert">{error}</p>}
       </form>
-    </details>
+    </Disclosure>
   );
 }

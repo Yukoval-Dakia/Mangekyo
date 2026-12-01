@@ -1,4 +1,5 @@
 import {useState, type ReactNode} from 'react';
+import {Disclosure} from './components/Disclosure';
 import {Message} from './message';
 import {PageTitle, ReadState, useResource} from './workspace';
 import type { SourceRefV1 } from '../../../modules/activity/source-values';
@@ -72,10 +73,9 @@ function Results({conceptId, hops}: {conceptId: string; hops: number}) {
 }
 
 export function ConceptReading({conceptId}: {conceptId: string}) {
-  const [open, setOpen] = useState(false);
   const [hops, setHops] = useState(1);
-  return <details className="concept-reading" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>先修概念、相关题与变式</summary>
+  const [open, setOpen] = useState(false);
+  return <Disclosure className="concept-reading" variant="card" summary="先修概念、相关题与变式" open={open} onOpenChange={setOpen}>
     {open && <>
       <div className="filter-row" role="group" aria-label="关联范围">
         {[1, 2].map(n => <button key={n} aria-pressed={hops === n} onClick={() => setHops(n)}>
@@ -84,7 +84,7 @@ export function ConceptReading({conceptId}: {conceptId: string}) {
       </div>
       <Results key={hops} conceptId={conceptId} hops={hops} />
     </>}
-  </details>;
+  </Disclosure>;
 }
 
 export function FixedRecord({id, refValue}: {id: string; refValue: string}) {

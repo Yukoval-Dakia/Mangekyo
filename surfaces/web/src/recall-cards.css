@@ -13,8 +13,7 @@
 .rc-actions [aria-disabled=true] { cursor: default; }
 .rc-actions .primary-button[aria-disabled=true] { background: var(--tonal); color: var(--muted); }
 .rc-receipt { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; }
-.rc-receipt span, .rc-lesson summary { color: var(--muted); font-size: .87rem; }
+.rc-receipt span { color: var(--muted); font-size: .87rem; }
 .rc-reference { background: var(--tonal); border-radius: 7px 17px 17px 17px; padding: 12px 16px; }
 .rc-reference p, .rc-lesson p { margin: 5px 0 0; line-height: 1.65; }
 .rc-body [role=alert] { color: var(--danger); }
-.rc-lesson summary { cursor: pointer; width: fit-content; padding: 9px 4px; }

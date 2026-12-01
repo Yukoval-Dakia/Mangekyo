@@ -5,6 +5,7 @@ import { useDraftWatermark } from './draft-watermark';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError, deletedSubmission, remember, remembered, submissionId } from './api';
 import MathText from './math-text';
+import { Disclosure } from './components/Disclosure';
 import { citeToCompanionDrawer } from './shell/AppShell';
 import {
   bindDeletionWatermark,
@@ -476,11 +477,13 @@ export function TodayActivity({ refValue, mode, duration }: { refValue: Activity
           )}
 
           {!result && (
-            <details className="study-desk-scratch">
-              <summary>
+            <Disclosure
+              className="study-desk-scratch"
+              summary={<>
                 草稿区 / 解题思路
                 {scratch.trim() ? <span className="study-desk-scratch-badge">有草稿</span> : null}
-              </summary>
+              </>}
+            >
               <div className="study-desk-scratch-body">
                 <textarea
                   rows={5}
@@ -501,7 +504,7 @@ export function TodayActivity({ refValue, mode, duration }: { refValue: Activity
                   </button>
                 </div>
               </div>
-            </details>
+            </Disclosure>
           )}
 
           {result ? (

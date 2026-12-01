@@ -1,5 +1,5 @@
 import { factId, isFactUnavailable, readAvailable, readLearnerClock, snapshotFactReaders,
-  type Db, type FactId, type FactSnapshot } from '../../kernel/src/host-api.ts';
+  type Db, type FactId } from '../../kernel/src/host-api.ts';
 import { readConceptAttemptEvidence } from '../../modules/activity/concept-evidence.ts';
 import { buildNodePracticeInput, collectRedPenQuestionIds, mapQuickPaperDraft, type NodePracticeQuestion } from '../../modules/activity/node-practice-candidates.ts';
 import { workspaceEntry } from '../../modules/activity/workspace-values.ts';
@@ -8,9 +8,9 @@ import { readAuthorizedKnowledgeGraph } from '../../modules/content/knowledge-gr
 import { projectBatchConceptMastery } from '../../modules/learner/knowledge-mastery.ts';
 import { buildSelectionEvidenceSlice, buildUnifiedExposureLocks, finalizeQuestionSelection, recallSelectionCandidates,
   type QuestionSelectionPlan } from '../../modules/learner/question-selection.ts';
-import { finalizeNodePracticeSelection, selectQuestionsForConceptNode } from '../../modules/plan/node-practice.ts';
+import { finalizeNodePracticeSelection, nodePracticeRequest, quickPaperReceipt, readNodeQuickPaperReplay, selectQuestionsForConceptNode } from '../../modules/plan/node-practice.ts';
 import type { PythonDeriverHost } from '../../executors/python-deriver/host.ts';
-import { storageRead, studioLearner } from './identity.ts';
+import { stableId, storageRead, studioLearner } from './identity.ts';
 import { intakeIdFor } from './intake-lifecycle.ts';
 import { createKnowledgeGraphAccess } from './knowledge-graph.ts';
 import { createNotionReader, notionReadScope } from './notion.ts';
@@ -18,25 +18,24 @@ import { loadAuthorizedRecordFlowSnapshot } from './record-flow.ts';
 import { loadExposedQuestionIds, selectionEvidenceRows } from './iqdb.ts';
 import { RequestError } from './sessions.ts';
 import type { openWorkbook } from './workbook.ts';
-
 export async function issueGraphQuickPaperResponse(
   db: Db, workbook: ReturnType<typeof openWorkbook>, nodeIdValue: string, input: Record<string, unknown>, pythonHost?: PythonDeriverHost,
 ) {
   let nodeId: FactId;
   try { nodeId = factId(nodeIdValue); } catch { throw new RequestError(400, '知识点标识无效。'); }
-  if (typeof input.requestId !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/.test(input.requestId)) throw new RequestError(400, '抽题请求标识无效。');
-  const count = input.count as number | undefined;
-  if (count !== undefined && (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1 || count > 5))
-    throw new RequestError(400, '抽题数量须为 1 到 5。');
-  const durationMinutes = input.durationMinutes as number | undefined;
-  if (durationMinutes !== undefined && (typeof durationMinutes !== 'number' || !Number.isSafeInteger(durationMinutes) ||
-      durationMinutes < 1 || durationMinutes > 240)) throw new RequestError(400, '练习时长无效。');
+  const request = nodePracticeRequest(input, nodeId, stableId);
+  if ('error' in request) throw new RequestError(400, request.error);
+  const { canonicalId, paperIds, count, durationMinutes } = request;
   const prepared = await notionReadScope(db, studioLearner, { readOnly: true }).read(async (tx, check) => {
     const read = snapshotFactReaders(tx)('storage', () => true);
     const gated = createNotionReader(tx, { purpose: 'storage', check, remoteOnly: true, base: read });
     const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, gated, 'storage', check, read.preloadFollowing));
     if (!graph.nodes.some(node => node.id === nodeId)) throw new RequestError(404, '找不到这个知识点。');
     const links = graph.questionConceptLinks.filter(l => l.conceptId === nodeId || graph.edges.some(e => e.kind === 'prereq_of' && e.toId === nodeId && e.fromId === l.conceptId));
+    const replay = await readNodeQuickPaperReplay(paperIds, links, id => workbook.readPaperSnapshot(tx, factId(id))
+      .then(snapshot => snapshot.paper, error => error instanceof RequestError && error.status === 404 ? null : Promise.reject(error)));
+    if (replay?.conflict) throw new RequestError(409, '原组题依据已撤回。');
+    if (replay?.body) return { kind: 'replay' as const, body: replay.body };
     const questions: NodePracticeQuestion[] = [], materialIds = new Set<FactId>(), solutions = new Map<FactId, ReturnType<typeof questionSolutionFields>>();
     for (const link of links) {
       const opened = await readAvailable(() => gated.fact(link.questionId, { mode: 'following' }));
@@ -73,12 +72,10 @@ export async function issueGraphQuickPaperResponse(
       asOfAt: new Date().toISOString(), events: evidenceRows.events, omissions: evidenceRows.omissions, exposureLocks, candidates, snap,
       ...(durationMinutes === undefined ? {} : { budgetMin: durationMinutes }) });
     const selectionInput = { snap, candidates, exposureLocks, slice: slice.slice };
-    if (selection.kind === 'empty') return { ...selection, selectionInput };
-    const hasReadableQuestion = selection.questionRefs.some(id => questions.some(question => question.id === id));
-    return hasReadableQuestion ? { kind: 'ready' as const, selection, selectionInput, questions, solutions, legacyInput }
-      : { kind: 'empty' as const, suggestedAction: 'start_classroom' as const,
-        reason: '该知识点尚未收录可自测题，建议先开 10 分钟微课或拍入相关练习。', selectionInput };
+    return selection.kind === 'empty' ? { ...selection, selectionInput }
+      : { kind: 'ready' as const, selection, selectionInput, questions, solutions, legacyInput };
   });
+  if (prepared.kind === 'replay') return { status: 201, body: prepared.body };
   let selectionPlan: QuestionSelectionPlan | undefined;
   if (pythonHost) {
     const derived = await pythonHost.derive('plan/information-gain@2', prepared.selectionInput.slice);
@@ -101,8 +98,8 @@ export async function issueGraphQuickPaperResponse(
   const draft = rawDraft && applyAssetQuestionSolutions(rawDraft, prepared.solutions);
   if (!draft) return { status: 200, body: { kind: 'empty', suggestedAction: 'start_classroom',
     reason: selection.reason, ...(selectionPlan ? { selectionPlan } : {}) } };
-  const paper = await workbook.save({ requestId: input.requestId, ...draft, materialId: null });
-  return { status: 201, body: { kind: 'paper', paperId: paper.id, title: selection.title,
-    questionCount: draft.questions.length, reason: selection.reason, href: `/papers/${paper.id}`, basis: selection.basis,
+  const paper = await workbook.save({ requestId: canonicalId, ...draft, materialId: null });
+  return { status: 201, body: { ...quickPaperReceipt(paper.id, selection.title, draft.questions.length),
+    reason: selection.reason, basis: selection.basis,
     ...(selectionPlan ? { selectionPlan } : {}) } };
 }

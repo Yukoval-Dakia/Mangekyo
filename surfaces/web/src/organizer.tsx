@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, requestId } from './api';
+import { Disclosure } from './components/Disclosure';
 import { Icon } from './icons';
 import { Message } from './message';
 import { PageTitle, ReadState, useResource, type Resource } from './workspace';
@@ -406,12 +407,14 @@ function NoteEditor({
           </div>
         </div>
         {note && (
-          <details className="organizer-versions">
-            <summary>
+          <Disclosure
+            className="organizer-versions"
+            variant="inline"
+            summary={<>
               <Icon name="history" />
               <span>版本历史 · {note.versions.length} 版</span>
-              <Icon name="chevron" />
-            </summary>
+            </>}
+          >
             <ol className="organizer-version-list">
               {[...note.versions].reverse().map((version) => (
                 <li key={version.rev} className={version.rev === note.rev ? 'is-current' : undefined}>
@@ -435,7 +438,7 @@ function NoteEditor({
                 </li>
               ))}
             </ol>
-          </details>
+          </Disclosure>
         )}
         <div className="organizer-editor-actions">
           <button className="primary-button" disabled={busyFor || !title.trim() || !markdown.trim()}>

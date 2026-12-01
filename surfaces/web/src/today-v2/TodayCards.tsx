@@ -47,6 +47,35 @@ function stateChip(candidate: TodayCandidate, isProtected: boolean) {
   return <Chip tone="forest">已锁定</Chip>;
 }
 
+type ConceptIssueError = { conceptId: string; message: string } | null;
+
+function ConceptIssueBanner({
+  candidate,
+  error,
+  disabled,
+  onRetry,
+}: {
+  candidate: TodayCandidate;
+  error: ConceptIssueError;
+  disabled: boolean;
+  onRetry: (candidate: TodayCandidate) => void;
+}) {
+  if (!error || error.conceptId !== candidate.open?.id) return null;
+  return (
+    <p className="tv2-error tv2-concept-issue" role="alert">
+      <span>{error.message}</span>
+      <button
+        type="button"
+        className="tv2-inline-link"
+        disabled={disabled}
+        onClick={() => onRetry(candidate)}
+      >
+        重试组题
+      </button>
+    </p>
+  );
+}
+
 const builtinPracticeHref = defaultPracticePack ? builtinPackPath(defaultPracticePack) : '/materials?pack=riding&kind=practice';
 
 export function ResumeRoomStrip({
@@ -176,6 +205,7 @@ export function TodayHeroCard({
   swapTargetId,
   onSwapTargetChange,
   issuingConceptId,
+  conceptIssueError,
   authoringToday,
   authoringTodayError,
   onChangeRule,
@@ -201,6 +231,7 @@ export function TodayHeroCard({
   swapTargetId: string;
   onSwapTargetChange: (id: string) => void;
   issuingConceptId: string;
+  conceptIssueError?: ConceptIssueError;
   authoringToday: boolean;
   authoringTodayError: AuthoringUiError | null;
   onChangeRule: (data: PlanRulePayload | null, previous?: StoredRule) => void;
@@ -324,6 +355,7 @@ export function TodayHeroCard({
   const { lockRule, swapAlternatives, replacementRule } = ruleHelpersFor(plan, usableAlternatives, candidate);
   const primaryHref = candidate.open ? openLink(candidate.open, mode, duration) : null;
   const conceptPractice = isConceptCandidate(candidate);
+  const conceptIssuable = conceptPractice && (candidate.linkedQuestionCount ?? 0) > 0;
   const conceptHref = conceptPractice ? conceptRecordHref(candidate) : null;
   const conceptIssuing = conceptPractice && issuingConceptId === candidate.open!.id;
   const leadWhy =
@@ -374,7 +406,7 @@ export function TodayHeroCard({
       <div className="tv2-hero-actions">
         {conceptPractice || primaryHref ? (
           <div className="m3e-split-btn">
-            {conceptPractice ? (
+            {conceptIssuable ? (
               <button
                 type="button"
                 className="tv2-btn tv2-btn--primary"
@@ -384,6 +416,15 @@ export function TodayHeroCard({
                 <span>{conceptIssuing ? '正在组题…' : actionVerb(candidate)}</span>
                 <Icon name="arrow" />
               </button>
+            ) : conceptPractice && conceptHref ? (
+              <a
+                className="tv2-btn tv2-btn--primary"
+                href={conceptHref}
+                onClick={(event) => handleSpaNavigation(event, conceptHref, onNavigate)}
+              >
+                <span>了解概念</span>
+                <Icon name="arrow" />
+              </a>
             ) : (
               <a
                 className="tv2-btn tv2-btn--primary"
@@ -400,13 +441,13 @@ export function TodayHeroCard({
           <Chip tone="neutral">材料准备中</Chip>
         )}
 
-        {conceptHref && (
+        {conceptHref && conceptIssuable && (
           <a
             className="tv2-btn tv2-btn--tonal tv2-btn--sm"
             href={conceptHref}
             onClick={(event) => handleSpaNavigation(event, conceptHref, onNavigate)}
           >
-            看概念脉络
+            查看概念
           </a>
         )}
         <div className="tv2-hero-secondary" role="group" aria-label="今日主推荐次操作">
@@ -455,6 +496,13 @@ export function TodayHeroCard({
         </div>
       </div>
 
+      <ConceptIssueBanner
+        candidate={candidate}
+        error={conceptIssueError ?? null}
+        disabled={issuingConceptId !== ''}
+        onRetry={onStartConceptPractice}
+      />
+
       {swapTargetId === candidate.id && (
         <SwapAlternativesPicker
           day={plan.day}
@@ -479,6 +527,7 @@ export function TodayQueueCard({
   swapTargetId,
   onSwapTargetChange,
   issuingConceptId,
+  conceptIssueError,
   onChangeRule,
   onStartConceptPractice,
   onNavigate,
@@ -492,6 +541,7 @@ export function TodayQueueCard({
   swapTargetId: string;
   onSwapTargetChange: (id: string) => void;
   issuingConceptId: string;
+  conceptIssueError?: ConceptIssueError;
   onChangeRule: (data: PlanRulePayload | null, previous?: StoredRule) => void;
   onStartConceptPractice: (candidate: TodayCandidate) => void;
   onNavigate?: ((href: string) => void) | undefined;
@@ -500,6 +550,7 @@ export function TodayQueueCard({
   const { lockRule, swapAlternatives, replacementRule } = ruleHelpersFor(plan, usableAlternatives, candidate);
   const openHref = candidate.open ? openLink(candidate.open, mode, duration) : null;
   const conceptPractice = isConceptCandidate(candidate);
+  const conceptIssuable = conceptPractice && (candidate.linkedQuestionCount ?? 0) > 0;
   const conceptHref = conceptPractice ? conceptRecordHref(candidate) : null;
   const conceptIssuing = conceptPractice && issuingConceptId === candidate.open!.id;
   const showTopic = candidate.topic && candidate.topic.trim() !== candidate.title.trim();
@@ -529,7 +580,7 @@ export function TodayQueueCard({
           )}
         </div>
         <div className="tv2-queue-actions">
-          {conceptPractice ? (
+          {conceptIssuable ? (
             <button
               type="button"
               className="tv2-btn tv2-btn--tonal tv2-btn--sm"
@@ -538,6 +589,14 @@ export function TodayQueueCard({
             >
               {conceptIssuing ? '正在组题…' : actionVerb(candidate)}
             </button>
+          ) : conceptPractice && conceptHref ? (
+            <a
+              className="tv2-btn tv2-btn--tonal tv2-btn--sm"
+              href={conceptHref}
+              onClick={(event) => handleSpaNavigation(event, conceptHref, onNavigate)}
+            >
+              了解概念
+            </a>
           ) : (
             openHref && (
               <a
@@ -549,13 +608,13 @@ export function TodayQueueCard({
               </a>
             )
           )}
-          {conceptHref && (
+          {conceptHref && conceptIssuable && (
             <a
               className="tv2-btn tv2-btn--ghost tv2-btn--sm"
               href={conceptHref}
               onClick={(event) => handleSpaNavigation(event, conceptHref, onNavigate)}
             >
-              看概念脉络
+              查看概念
             </a>
           )}
           {lockRule ? (
@@ -580,6 +639,12 @@ export function TodayQueueCard({
           ) : null}
         </div>
       </div>
+      <ConceptIssueBanner
+        candidate={candidate}
+        error={conceptIssueError ?? null}
+        disabled={issuingConceptId !== ''}
+        onRetry={onStartConceptPractice}
+      />
       {swapTargetId === candidate.id && (
         <SwapAlternativesPicker
           day={plan.day}

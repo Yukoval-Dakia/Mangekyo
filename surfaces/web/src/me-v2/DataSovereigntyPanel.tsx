@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../api';
+import { Disclosure } from '../components/Disclosure';
 import { Icon } from '../icons';
 import { purposeChoices, purposePresets, readStoredPurpose, rememberPurpose, type IntakePurpose } from '../intake-purpose';
 import { WorkspaceAccessPanel } from '../workspace-access';
@@ -154,18 +155,17 @@ export function DataSovereigntyPanel({ renderNotionSettings, renderErasure, onNa
     <div className="me-v2-stack">
       <DataPurposeCard />
       <div className="me-v2-disclosures">
-        <details open={accessOpen || undefined} onToggle={event => setAccessOpen(event.currentTarget.open)}>
-          <summary><strong>学习记录授权</strong><span>查看同伴能用哪些记录，或撤回教学授权。</span></summary>
+        <Disclosure open={accessOpen} onOpenChange={setAccessOpen}
+          summary={<><strong>学习记录授权</strong><span>查看同伴能用哪些记录，或撤回教学授权。</span></>}>
           {accessOpen && <WorkspaceAccessPanel onNavigate={onNavigate} />}
-        </details>
-        {renderNotionSettings && <details open={notionReturn || undefined}>
-          <summary><strong>Notion 连接</strong><span>选择同伴可读取的页面。</span></summary>
+        </Disclosure>
+        {renderNotionSettings && <Disclosure defaultOpen={notionReturn}
+          summary={<><strong>Notion 连接</strong><span>选择同伴可读取的页面。</span></>}>
           <div className="me-v2-disclosure-body">{renderNotionSettings()}</div>
-        </details>}
-        <details>
-          <summary><strong>删除进度</strong><span>查看已发起的原件删除请求。</span></summary>
+        </Disclosure>}
+        <Disclosure summary={<><strong>删除进度</strong><span>查看已发起的原件删除请求。</span></>}>
           <ErasureCard render={renderErasure} />
-        </details>
+        </Disclosure>
       </div>
     </div>
   );

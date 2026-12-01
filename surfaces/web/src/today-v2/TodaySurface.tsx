@@ -11,6 +11,7 @@ import {
   type AuthoringUiError,
 } from '../api';
 import { navigateHref } from '../shared/safe-navigation';
+import { Disclosure } from '../components/Disclosure';
 import { isRecord, readNumber, safeParseJson } from '../shared/safe-values';
 import { todayParams } from '../today-pack';
 import { ResearchHandoffPanel, type PanelHandoff, type PanelProposal } from './ResearchHandoffPanel';
@@ -28,7 +29,6 @@ import {
   CAMPAIGN_LABELS,
   FREE_TIME_OPTIONS,
   answerModeLabel,
-  conceptRecordHref,
   formatDayLabel,
   isConceptCandidate,
   kindLabel,
@@ -130,10 +130,12 @@ export function TodaySurface({
   const [overviewOpen, toggleOverview] = useToggle();
   const [conflictsOpen, toggleConflicts] = useToggle();
   const [issuingConceptId, setIssuingConceptId] = useState('');
+  const [conceptIssueError, setConceptIssueError] = useState<{ conceptId: string; message: string } | null>(null);
   const [authoringToday, setAuthoringToday] = useState(false);
   const [authoringTodayError, setAuthoringTodayError] = useState<AuthoringUiError | null>(null);
   const busyLockRef = useRef(false);
   const issuingConceptLockRef = useRef(false);
+  const quickPaperRequestIdsRef = useRef(new Map<string, string>());
   const authoringTodayLockRef = useRef(false);
   const confirmingKeyLockRef = useRef('');
   const lastVisitRef = useRef(remembered('today-last-open'));
@@ -391,36 +393,40 @@ export function TodaySurface({
 
   const navigateTo = (target: string) => navigateHref(target, onNavigate);
 
-  async function startReentryProbe(conceptId: string) {
+  async function startReentryProbe(conceptId: string, count = 1) {
     if (!conceptId || issuingConceptId || issuingConceptLockRef.current) return;
     issuingConceptLockRef.current = true;
     setIssuingConceptId(conceptId);
-    const fallbackHref = '/materials/records/' + encodeURIComponent(conceptId);
+    setConceptIssueError(null);
+    const intent = `${conceptId}:${count}`;
+    const id = quickPaperRequestIdsRef.current.get(intent) ?? requestId();
+    quickPaperRequestIdsRef.current.set(intent, id);
     try {
-      const result = await issueGraphQuickPaper(conceptId, { count: 1 });
-      navigateTo(result.kind === 'paper' && result.href ? result.href : fallbackHref);
-    } catch {
-      navigateTo(fallbackHref);
+      const result = await issueGraphQuickPaper(conceptId, { requestId: id, count });
+      if (result.kind === 'paper' && result.paperId) {
+        quickPaperRequestIdsRef.current.delete(intent);
+        navigateTo(`/papers/${encodeURIComponent(result.paperId)}?from=/today`);
+      } else {
+        setConceptIssueError({ conceptId, message: result.reason || '这个概念暂时没有可练的题目。' });
+      }
+    } catch (failure) {
+      const message = failure instanceof ApiError
+        ? failure.status === 409
+          ? '题目或授权刚刚发生变化，组题未完成。请重试。'
+          : failure.status === 403 || failure.status === 404
+            ? '这个概念或关联题目当前无法读取。若已恢复授权，可以重试。'
+            : '暂时无法组题，请稍后重试。'
+        : '无法连接，组题未完成。请检查网络后重试。';
+      setConceptIssueError({ conceptId, message });
     } finally {
       issuingConceptLockRef.current = false;
       setIssuingConceptId('');
     }
   }
 
-  async function startConceptPractice(candidate: TodayCandidate) {
-    const open = candidate.open;
-    if (!open || issuingConceptId || issuingConceptLockRef.current) return;
-    issuingConceptLockRef.current = true;
-    setIssuingConceptId(open.id);
-    try {
-      const result = await issueGraphQuickPaper(open.id);
-      navigateTo(result.kind === 'paper' && result.href ? result.href : conceptRecordHref(candidate));
-    } catch {
-      navigateTo(conceptRecordHref(candidate));
-    } finally {
-      issuingConceptLockRef.current = false;
-      setIssuingConceptId('');
-    }
+  function startConceptPractice(candidate: TodayCandidate) {
+    const count = candidate.linkedQuestionCount ?? 0;
+    if (candidate.open && count > 0) void startReentryProbe(candidate.open.id, Math.min(count, 5));
   }
 
   async function authorTodayPaper() {
@@ -719,6 +725,28 @@ export function TodaySurface({
                       </div>
                     </div>
                     <p className="tv2-muted">{item.reasonLabel}</p>
+                    {conceptIssueError?.conceptId === item.conceptId && (
+                      <p className="tv2-error tv2-concept-issue" role="alert">
+                        <span>{conceptIssueError.message}</span>
+                        <button
+                          type="button"
+                          className="tv2-inline-link"
+                          disabled={Boolean(issuingConceptId)}
+                          onClick={() => void startReentryProbe(item.conceptId)}
+                        >
+                          重试组题
+                        </button>
+                        <a
+                          className="tv2-inline-link"
+                          href={'/materials/records/' + encodeURIComponent(item.conceptId)}
+                          onClick={(event) =>
+                            handleSpaNavigation(event, '/materials/records/' + encodeURIComponent(item.conceptId), onNavigate)
+                          }
+                        >
+                          查看概念
+                        </a>
+                      </p>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -751,6 +779,7 @@ export function TodaySurface({
         swapTargetId={swapTargetId}
         onSwapTargetChange={setSwapTargetId}
         issuingConceptId={issuingConceptId}
+        conceptIssueError={conceptIssueError}
         authoringToday={authoringToday}
         authoringTodayError={authoringTodayError}
         onChangeRule={changeRule}
@@ -792,6 +821,7 @@ export function TodaySurface({
                 swapTargetId={swapTargetId}
                 onSwapTargetChange={setSwapTargetId}
                 issuingConceptId={issuingConceptId}
+                conceptIssueError={conceptIssueError}
                 onChangeRule={changeRule}
                 onStartConceptPractice={(candidate) => void startConceptPractice(candidate)}
                 onNavigate={onNavigate}
@@ -820,6 +850,7 @@ export function TodaySurface({
                 swapTargetId={swapTargetId}
                 onSwapTargetChange={setSwapTargetId}
                 issuingConceptId={issuingConceptId}
+                conceptIssueError={conceptIssueError}
                 onChangeRule={changeRule}
                 onStartConceptPractice={(item) => void startConceptPractice(item)}
                 onNavigate={onNavigate}
@@ -889,6 +920,9 @@ export function TodaySurface({
                         <span className="wbv2-bt-chip">{drip.cardCount} 个易错点</span>
                       </div>
                       <p className="tv2-muted">{drip.caption}</p>
+                      {conceptIssueError?.conceptId === drip.conceptId && (
+                        <p className="tv2-error" role="alert">{conceptIssueError.message}</p>
+                      )}
                       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 6 }}>
                         <button
                           type="button"
@@ -896,7 +930,8 @@ export function TodaySurface({
                           disabled={locked || Boolean(issuingConceptId)}
                           onClick={() => void startReentryProbe(drip.conceptId)}
                         >
-                          {issuingConceptId === drip.conceptId ? '正在备题…' : '做 1 道同类题'}
+                          {issuingConceptId === drip.conceptId ? '正在备题…' :
+                            conceptIssueError?.conceptId === drip.conceptId ? '重试组题' : '做 1 道同类题'}
                         </button>
                         <button
                           type="button"
@@ -912,8 +947,11 @@ export function TodaySurface({
                 </ul>
               )}
               {revokedDripRules.length > 0 && (
-                <details style={{ marginTop: activeDrips.length > 0 ? 8 : 0 }}>
-                  <summary className="tv2-muted">已关掉 {revokedDripRules.length} 条提醒（点击可恢复）</summary>
+                <Disclosure
+                  variant="inline"
+                  className="tv2-drip-revoked"
+                  summary={`已关掉 ${revokedDripRules.length} 条提醒（点击可恢复）`}
+                >
                   <ul className="m3e-seg-list" style={{ marginTop: 6 }}>
                     {revokedDripRules.map((rule) => (
                       <li key={rule.id} className="wbv2-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
@@ -929,7 +967,7 @@ export function TodaySurface({
                       </li>
                     ))}
                   </ul>
-                </details>
+                </Disclosure>
               )}
             </section>
           );

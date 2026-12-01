@@ -4,6 +4,7 @@ import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import type { Block, Body, Edit, Page, Slots } from './contract.ts';
 import { link } from './contract.ts';
+import { Disclosure } from '../components/Disclosure.tsx';
 import { CalcBindingStrip, extractCalcBindingsFromUnknown } from '../presentation/CalcBindingBadge.tsx';
 
 export const blockNames = {
@@ -212,8 +213,7 @@ export function BlockTree({
           <div className="tb-blockhead">
             <span>{blockNames[block.body.kind]}</span>
             <BlockPulseMarks blockId={block.id} />
-            <details>
-              <summary aria-label={'块操作 ' + block.id}>•••</summary>
+            <Disclosure className="tb-popover" variant="inline" summary="•••" triggerLabel={'块操作 ' + block.id}>
               <div className="tb-menu">
                 <a href={link({ id: page.id, block: block.id, ...(pinned ? { rev: page.rev } : {}) })}>
                   定位此块
@@ -271,7 +271,7 @@ export function BlockTree({
                 {slots?.backlinks?.(page, block)}
                 {slots?.reportError?.(page, block)}
               </div>
-            </details>
+            </Disclosure>
           </div>
           <BodyView body={block.body} />
           {(() => {

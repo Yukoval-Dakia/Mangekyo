@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { WorkbookFeedback } from '../../../modules/activity/workbook-values.ts';
 import { api, ApiError, requestId } from './api';
+import { Disclosure } from './components/Disclosure';
 import { ExpectedView } from './expected-view';
 import { ReadState, useResource } from './workspace';
 
@@ -135,8 +136,7 @@ function ScoutGrant({ offer, current, revision, refresh }: {
     } finally { setBusy(false); }
   }
 
-  return <details className="research-sheet">
-    <summary>付费复习筛选授权</summary>
+  return <Disclosure className="research-sheet" summary="付费复习筛选授权">
     <p>接收方 {offer.route} 会收到已开放作答的标识、卷名、提交时间和首道错题序号，用于选择复习任务。
       最多留存 {offer.maxRetentionDays} 天，每次最多 {dollars(offer.maxPerCallMicros)}。</p>
     <p className="field-help">累计上限包含已支付和待核对的费用。</p>
@@ -150,7 +150,7 @@ function ScoutGrant({ offer, current, revision, refresh }: {
       {current && <button type="button" className="text-button" disabled={busy} onClick={() => void save(false)}>撤回付费授权</button>}
     </div>
     {error && <p role="alert">{error}</p>}
-  </details>;
+  </Disclosure>;
 }
 
 export function ResearchSettings() {

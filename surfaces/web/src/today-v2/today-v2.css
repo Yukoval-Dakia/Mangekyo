@@ -1812,3 +1812,6 @@
     transition: none;
   }
 }
+.tv2-drip-revoked { margin-top: 8px; }
+.tv2-concept-issue { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+.tv2-concept-issue span { flex: 1 1 220px; }

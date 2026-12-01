@@ -189,10 +189,6 @@ export function composeCompanionMaterial(params: {
   return attachment ? `《${attachment.title}》\n${attachment.text}` : undefined;
 }
 
-export function extractPublicSearchQuery(answer: string): string | undefined {
-  return /(?:^|\n)公开检索[：:]([^\n]{1,400})(?:\n|$)/u.exec(answer)?.[1]?.trim();
-}
-
 export function isMetadataOnlyLearningMemory(bundle: {
   data: Record<string, unknown>;
   omitted: readonly { reason: string }[];

@@ -54,6 +54,9 @@ export type PlanCandidate = {
   examPrep?:
     | { kind: 'archetype'; coveredQuestionCount: number }
     | { kind: 'first-aid' | 'timed' };
+  // Linked readable bank questions for a graph concept candidate; drives whether
+  // the Today surface can issue a real quick paper or should only offer reading.
+  linkedQuestionCount?: number;
 };
 
 // Call with the admitted pool from the same snapshot as these plan candidates.

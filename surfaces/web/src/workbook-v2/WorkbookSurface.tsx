@@ -25,6 +25,7 @@ import type {
   WorkbookV2Detail,
 } from './types.ts';
 import { usePaperAttachments } from './QuestionAttachmentUploader.tsx';
+import { Disclosure } from '../components/Disclosure.tsx';
 import { FocusedQuestionCard } from './FocusedQuestionCard.tsx';
 import { ExamTimeValueBar } from './ExamTimeValueBar.tsx';
 import { PreSubmitCheckCard } from './PreSubmitCheckCard.tsx';
@@ -1118,8 +1119,7 @@ export function WorkbookSurface({
             </div>
           )}
           {currentMistake && current && (
-            <details className="wbv2-review-disclosure wbv2-more-review">
-              <summary>更多复盘方式</summary>
+            <Disclosure className="wbv2-more-review" variant="card" summary="更多复盘方式">
               <div className="wbv2-variant-row">
                 <button
                   type="button"
@@ -1153,7 +1153,7 @@ export function WorkbookSurface({
                 onCite={onCiteToCompanion}
                 onNavigateQuestion={onNavigateQuestion}
               />
-            </details>
+            </Disclosure>
           )}
         </>
       )}

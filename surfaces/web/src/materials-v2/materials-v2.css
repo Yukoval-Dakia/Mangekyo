@@ -1164,11 +1164,10 @@
   min-width: 0;
 }
 
-.mv2-prompt-details summary {
-  cursor: pointer;
+.mv2-prompt-details .m3e-disclosure-trigger {
   font-weight: 620;
   color: var(--mv2-forest);
-  list-style-position: inside;
+  padding-inline: 0;
 }
 
 .mv2-prompt-body {
@@ -1571,20 +1570,18 @@
   min-width: 0;
 }
 
-.mv2-garden-details > summary {
-  cursor: pointer;
+.mv2-garden-details > .m3e-disclosure-trigger {
+  padding-inline: 0;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--mv2-ink);
+}
+
+.mv2-garden-details .m3e-disclosure-label {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  font-size: 13.5px;
-  font-weight: 650;
-  color: var(--mv2-ink);
-  list-style: none;
-}
-
-.mv2-garden-details > summary::-webkit-details-marker {
-  display: none;
 }
 
 .mv2-garden-red-details {

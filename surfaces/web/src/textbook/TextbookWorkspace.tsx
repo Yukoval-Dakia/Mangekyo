@@ -1,5 +1,6 @@
 import { outline, blockTitle } from './outline.ts';
 import { useEffect, useRef, useState } from 'react';
+import { Disclosure } from '../components/Disclosure.tsx';
 import {
   fromHash,
   link,
@@ -158,8 +159,7 @@ function Editor({ address, transport, draftScope, slots, chapters }: Props & { a
             {minefieldMode ? '退出 5 秒雷区视图' : '考前 5 秒雷区视图'}
           </button>
           {editable && (
-            <details>
-              <summary className="tb-primary">＋ 添加块</summary>
+            <Disclosure className="tb-popover" variant="inline" triggerClassName="tb-primary" summary="＋ 添加块">
               <div className="tb-menu">
                 {Object.entries(newBodies).map(([key, body]) => (
                   <button
@@ -181,10 +181,9 @@ function Editor({ address, transport, draftScope, slots, chapters }: Props & { a
                   </button>
                 ))}
               </div>
-            </details>
+            </Disclosure>
           )}
-          <details>
-            <summary>页内目录</summary>
+          <Disclosure className="tb-popover" variant="inline" summary="页内目录">
             <div className="tb-menu tb-index">
               <input
                 aria-label="查找块"
@@ -211,7 +210,7 @@ function Editor({ address, transport, draftScope, slots, chapters }: Props & { a
                 );
               })}
             </div>
-          </details>
+          </Disclosure>
           {page &&
             slots?.revisions?.(page, (a) => {
               location.hash = link(a);
@@ -328,8 +327,7 @@ function Editor({ address, transport, draftScope, slots, chapters }: Props & { a
       )}
       {page && slots?.review?.(page)}
       {lastReceipt && (
-        <details className="tb-receipt">
-          <summary>最近操作回执 · {lastReceipt.category}</summary>
+        <Disclosure className="tb-receipt" summary={`最近操作回执 · ${lastReceipt.category}`}>
           <p>
             编辑序号 {lastReceipt.seq} · 基于版本 {lastReceipt.base}
           </p>
@@ -338,7 +336,7 @@ function Editor({ address, transport, draftScope, slots, chapters }: Props & { a
               查看回执版本 {lastReceipt.rev}
             </a>
           )}
-        </details>
+        </Disclosure>
       )}
       {page && slots?.receipts?.(page)}
     </main>

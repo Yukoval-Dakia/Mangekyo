@@ -73,6 +73,7 @@ export type TodayCandidate = {
   delayImpact: string;
   freshMaterial?: { savedAt: string; questionCount?: number; redPenErrorCount?: number };
   state?: 'in-progress' | 'completed';
+  linkedQuestionCount?: number;
 };
 
 export type RuleAction = 'defer' | 'replace' | 'rest' | 'lock';

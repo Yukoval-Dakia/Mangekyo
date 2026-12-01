@@ -37,9 +37,9 @@
   background: var(--surface-container-low);
   overflow: hidden;
 }
-.me-v2-disclosures details + details { border-top: 1px solid var(--line); }
-.me-v2-disclosures summary { cursor: pointer; padding: 14px 20px; }
-.me-v2-disclosures summary span { display: block; padding-inline-start: 18px; color: var(--muted); font-size: 13px; }
+.me-v2-disclosures .m3e-disclosure + .m3e-disclosure { border-top: 1px solid var(--line); }
+.me-v2-disclosures .m3e-disclosure-trigger { padding: 14px 20px; }
+.me-v2-disclosures .m3e-disclosure-label span { display: block; padding-inline-start: 18px; color: var(--muted); font-size: 13px; }
 .me-v2-disclosure-body { padding: 0 16px 16px; }
 .me-v2-purpose-field { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .me-v2-purpose-field select {

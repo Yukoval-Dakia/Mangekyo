@@ -25,6 +25,10 @@ button, textarea, input, select { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; }
 button, a, input, textarea, select, summary { -webkit-tap-highlight-color: transparent; }
+/* 全局兜底移除原生 details 黑三角（Material 3 Disclosure 已接管；剩余弹层式 details 也不再出现三角）。 */
+summary { list-style: none; }
+summary::marker { content: ''; }
+summary::-webkit-details-marker { display: none; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 p, h1, h2, h3, ol, ul, figure { margin: 0; }
 [hidden] { display: none !important; }
@@ -193,11 +197,9 @@ p, h1, h2, h3, ol, ul, figure { margin: 0; }
 .turn-heading { display: flex; align-items: center; gap: 7px; margin-bottom: 7px; font-size: 13px; color: var(--forest); font-weight: 690; }
 .turn-heading .mark { width: 15px; height: 15px; gap: 1.5px; }
 .evidence { margin-top: 11px; border-top: 1px solid var(--line); }
-.evidence summary { display: flex; align-items: center; gap: 7px; min-height: 44px; cursor: pointer; font-size: 13px; font-weight: 650; color: var(--primary); list-style: none; }
-.evidence summary::-webkit-details-marker { display: none; }
-.evidence summary svg { width: 16px; height: 16px; }
-.evidence summary svg:last-child { margin-left: auto; transition: transform 150ms ease; }
-.evidence[open] summary svg:last-child { transform: rotate(90deg); }
+.evidence .m3e-disclosure-trigger { min-height: 44px; font-size: 13px; font-weight: 650; color: var(--primary); padding-inline: 0; }
+.evidence .m3e-disclosure-label { display: flex; align-items: center; gap: 7px; }
+.evidence .m3e-disclosure-label svg { width: 16px; height: 16px; }
 .evidence-content { padding-bottom: 12px; }
 .read-list { list-style: none; padding: 0; display: grid; gap: 6px; margin-top: 8px; }
 .read-list li { padding: 10px 12px; background: var(--surface); border-radius: 12px; }

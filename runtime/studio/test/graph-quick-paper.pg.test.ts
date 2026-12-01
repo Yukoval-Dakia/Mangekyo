@@ -98,6 +98,8 @@ it.skipIf(!testDatabaseUrl)('issues authorized node quick papers and filters rev
       expect(first.body.basis).toMatchObject([{ scope: 'prerequisite', questionRef: id('pre-q') }]);
       expect((await fetch(`http://127.0.0.1:${(server.address() as {port: number}).port}/api/papers/${first.body.paperId}`)).status).toBe(200);
       expect(await call(id('target'), 'prereq-request')).toMatchObject({ status: 201, body: { paperId: first.body.paperId } });
+      await send('content.withdrawKnowledgeEdge', 'withdraw-pre-target', { id: id('pre-target'), expectedRev: 1 });
+      expect(await call(id('target'), 'prereq-request')).toMatchObject({ status: 409, body: { error: '原组题依据已撤回。' } });
       const inherited = await call(id('variant-target'), 'variant-request', 2);
       expect(inherited.body).toMatchObject({ kind: 'paper', questionCount: 2 });
       await db.tx({ learner: studioLearner }, async tx => tx.withLearnerWrite(tick =>

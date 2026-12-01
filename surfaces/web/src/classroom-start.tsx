@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, requestId, type Settings } from './api';
+import { Disclosure } from './components/Disclosure';
 import { recordFromQuery, recordLabel } from './current-record';
 import { chatRoute } from './model-route';
 import { PageTitle } from './workspace';
@@ -116,8 +117,7 @@ export function ClassroomStart({ settings, onNavigate }: {settings?: Settings | 
         </div>
       </div>
       {currentObject && <p>随课使用的记录：{recordLabel(currentObject)}　<a href="/classroom">解除关联</a></p>}
-      <details className="classroom-more">
-        <summary>更多选项 ▾</summary>
+      <Disclosure className="classroom-more" variant="inline" summary="更多选项">
         <div className="classroom-method-card" aria-label="当前已选学法模板">
           <div className="classroom-method-head">
             <div className="classroom-method-title-wrap">
@@ -147,7 +147,7 @@ export function ClassroomStart({ settings, onNavigate }: {settings?: Settings | 
           </div>
         </div>
         {route && <p className="classroom-route">本次使用的模型 · {route.model}</p>}
-      </details>
+      </Disclosure>
       {blocked && <p role="status">还没有可用的模型，请先在学习设置里连接一个模型。</p>}
       {error && <p role="alert">{error}</p>}
       {busy && <p role="status" className="classroom-form-wait">正在为你开课；首次生成课堂通常需要一到两分钟，请勿重复提交。</p>}

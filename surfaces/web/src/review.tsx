@@ -7,6 +7,7 @@ import { observedDeletionWatermark, subscribeDeletionWatermark } from './deletio
 import { navigateSpa } from './shared/safe-navigation';
 import { useVisibleDocument } from './workbook-presentation';
 import { Message } from './message';
+import { Disclosure } from './components/Disclosure';
 import './review.css';
 
 export type ReviewEntry = {
@@ -86,7 +87,7 @@ function ReviewCard({item}: {item: ReviewEntry}) {
   return <article className="review-item">
     <small>{item.title}</small><h2>{item.prompt}</h2><p>上次回答　{item.answer}</p>
     <RecurringErrorStrip initial={item.recurringErrorCluster} reopen={reopen}/>
-    <details><summary>看参考答案</summary><p>{item.expected}</p>{item.explanation && <Message text={item.explanation} />}</details>
+    <Disclosure variant="card" summary="看参考答案"><p>{item.expected}</p>{item.explanation && <Message text={item.explanation} />}</Disclosure>
     <a className="text-button" href={paperPracticePath(item.paperId)}>回原卷重做</a>
   </article>;
 }

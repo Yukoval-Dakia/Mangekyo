@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, requestId } from './api';
+import { Disclosure } from './components/Disclosure';
 
 type Witness = { id: string; rev: number; accessEpoch: string };
 const kinds = { preference: '偏好', claim: '自述', state: '近期状态', observation: '观察', misconception: '错因', playbook: '学习方法' };
@@ -102,12 +103,12 @@ export function LearningUnderstandings() {
           <h3>{data.text}</h3>
           <p className="muted">{data.scope?.kind === 'object' ? '适用于活动 ' + data.scope.object : '通用理解'}
             {data.ttl && ' · 有效至 ' + new Date(data.ttl).toLocaleString()}</p>
-          <details><summary>查看活动依据（{data.evidence_refs.length}）</summary>
+          <Disclosure variant="card" summary={`查看活动依据（${data.evidence_refs.length}）`}>
             {data.evidence_refs.map(source => <figure key={source.id}>
               <figcaption>{directions[source.direction]} · {source.anchor}</figcaption>
               <blockquote>{source.excerpt}</blockquote>
             </figure>)}
-          </details>
+          </Disclosure>
         </> : <><h3>活动依据已不可用</h3><p>这条理解的正文与引用已隐藏。</p></>}
         {editing ? <form onSubmit={event => { event.preventDefault(); if (!busy && !changed && draft.text.trim()) void manage(entry, 'correct'); }}>
           <label className="field"><span>我的更正</span><textarea rows={3} maxLength={600} disabled={busy} value={draft.text}

@@ -141,10 +141,9 @@
 .intake-details {
   margin-top: 18px;
 }
-.intake-details summary {
-  cursor: pointer;
+.intake-details .m3e-disclosure-trigger {
   font-size: 14px;
-  font-weight: 650;
+  padding-inline: 0;
 }
 .intake-fulltext {
   margin: 12px 0 0;

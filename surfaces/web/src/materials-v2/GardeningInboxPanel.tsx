@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { requestId } from '../api';
+import { Disclosure } from '../components/Disclosure';
 import { Icon } from '../icons';
 import { readTrimmed } from '../shared/safe-values';
 import {
@@ -587,11 +588,13 @@ export function GardeningInboxPanel({
           )}
 
           {normalized.green.length > 0 && (
-            <details className="mv2-garden-details">
-              <summary>
+            <Disclosure
+              className="mv2-garden-details"
+              summary={<>
                 <span className="mv2-pill mv2-pill-steady">绿灯</span>
                 <span>绿灯已自动处理记录（{normalized.green.length}）</span>
-              </summary>
+              </>}
+            >
               <ul className="mv2-garden-log-list">
                 {normalized.green.map((action) => {
                   const undone = Boolean(undoneActions[action.actionId]);
@@ -628,18 +631,20 @@ export function GardeningInboxPanel({
                   );
                 })}
               </ul>
-            </details>
+            </Disclosure>
           )}
 
           {normalized.red.length > 0 && (
-            <details className="mv2-garden-details mv2-garden-red-details">
-              <summary>
+            <Disclosure
+              className="mv2-garden-details mv2-garden-red-details"
+              summary={<>
                 <span className="mv2-pill mv2-pill-weak">
                   <ShieldIcon />
                   <span>红灯守护</span>
                 </span>
                 <span>红灯保护已拦截记录（{normalized.red.length}）</span>
-              </summary>
+              </>}
+            >
               <ul className="mv2-garden-log-list">
                 {normalized.red.map((guard) => (
                   <li key={guard.guardId} className="mv2-garden-log-item">
@@ -661,7 +666,7 @@ export function GardeningInboxPanel({
                   </li>
                 ))}
               </ul>
-            </details>
+            </Disclosure>
           )}
 
           {normalized.excludedCount > 0 && (

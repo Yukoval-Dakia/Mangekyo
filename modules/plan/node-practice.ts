@@ -373,3 +373,41 @@ export function finalizeNodePracticeSelection(input: {
       : '该知识点下的题目均已曝光，无法独立检验，建议先补拍新题或生成安全变式。'),
     basis: basisItems };
 }
+
+export function nodePracticeRequest(input: Record<string, unknown>, nodeId: string, stableId: (...parts: string[]) => string) {
+  const { requestId, count, durationMinutes } = input;
+  if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/.test(requestId))
+    return { error: '抽题请求标识无效。' };
+  if (count !== undefined && (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1 || count > 5))
+    return { error: '抽题数量须为 1 到 5。' };
+  if (durationMinutes !== undefined && (typeof durationMinutes !== 'number' || !Number.isSafeInteger(durationMinutes) ||
+    durationMinutes < 1 || durationMinutes > 240)) return { error: '练习时长无效。' };
+  const canonicalId = stableId('graph-quick-paper', nodeId, requestId, String(count), String(durationMinutes));
+  return {
+    canonicalId, count, durationMinutes,
+    paperIds: [canonicalId, requestId].map(key => stableId('workbook-paper', key)),
+  };
+}
+
+export async function readNodeQuickPaperReplay(
+  paperIds: readonly string[],
+  links: readonly { readonly questionId: string; readonly questionRev: number }[],
+  readPaper: (id: string) => Promise<{
+    readonly title: string;
+    readonly questions: readonly { readonly sourceQuestionRef?: { readonly id: string; readonly rev: number } }[];
+  } | null>,
+) {
+  for (const id of paperIds) {
+    const paper = await readPaper(id);
+    if (!paper) continue;
+    const stillLinked = paper.questions.every(({ sourceQuestionRef }) => sourceQuestionRef &&
+      links.some(link => link.questionId === sourceQuestionRef.id && link.questionRev === sourceQuestionRef.rev));
+    if (!stillLinked) return { conflict: true as const };
+    return { body: quickPaperReceipt(id, paper.title, paper.questions.length) };
+  }
+  return null;
+}
+
+export function quickPaperReceipt(paperId: string, title: string, questionCount: number) {
+  return { kind: 'paper' as const, paperId, title, questionCount, href: `/papers/${paperId}` };
+}

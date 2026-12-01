@@ -1,4 +1,5 @@
 import { formatShortDateTime } from '../shared/format-time';
+import { Disclosure } from '../components/Disclosure';
 import type { MemoryOverviewResponse } from './types';
 
 export function CalibrationCard({ calibration }: { calibration: MemoryOverviewResponse['calibration'] }) {
@@ -9,11 +10,13 @@ export function CalibrationCard({ calibration }: { calibration: MemoryOverviewRe
   const available = calibration.status === 'available' && total > 0;
 
   return (
-    <details className="calibration-card calibration-card--details">
-      <summary>
+    <Disclosure
+      className="calibration-card calibration-card--details"
+      summary={<>
         <strong>系统记录说明</strong>
         <span>系统事后如何核对自己的判断，供你参考。</span>
-      </summary>
+      </>}
+    >
       {available ? (
         <>
           <div className="calibration-summary">
@@ -50,6 +53,6 @@ export function CalibrationCard({ calibration }: { calibration: MemoryOverviewRe
           <p>系统会持续累积事前判断与实际结果的独立对照。</p>
         </div>
       )}
-    </details>
+    </Disclosure>
   );
 }

@@ -2205,38 +2205,18 @@
   background: transparent;
 }
 
-.wbv2-review-disclosure > summary {
-  cursor: pointer;
-  list-style: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+.wbv2-review-disclosure > .m3e-disclosure-trigger {
   font-size: 13px;
   font-weight: 560;
   color: var(--wbv2-muted, var(--muted));
 }
 
-.wbv2-review-disclosure > summary::-webkit-details-marker {
-  display: none;
-}
-
-.wbv2-review-disclosure > summary::before {
-  content: '▸';
-  font-size: 11px;
-}
-
-.wbv2-review-disclosure[open] > summary {
+.wbv2-review-disclosure[data-open] > .m3e-disclosure-trigger {
   margin-bottom: 8px;
 }
 
-.wbv2-review-disclosure[open] > summary::before {
-  content: '▾';
-}
-
 .wbv2-more-review {
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--surface-container-low);
+  margin-top: 10px;
 }
 
 .wbv2-action--primary {

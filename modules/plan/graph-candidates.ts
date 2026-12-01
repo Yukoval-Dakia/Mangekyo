@@ -129,12 +129,12 @@ export function projectGraphAndBankCandidates(
         ? Math.min(12, Math.max(6, source.linkedQuestionCount * 3))
         : 6;
 
-    const title = isWeak
+    const title = source.linkedQuestionCount === 0
+      ? `了解概念：${source.title}`
+      : isWeak
       ? `巩固薄弱概念：${source.title}`
       : isUnknown
-        ? source.linkedQuestionCount > 0
-          ? `摸底自测：${source.title}（${source.linkedQuestionCount} 题）`
-          : `冷启动摸底：${source.title}`
+        ? `摸底自测：${source.title}（${Math.min(5, source.linkedQuestionCount)} 题）`
         : `进阶巩固：${source.title}`;
 
     const reasonBits: string[] = [];
@@ -165,7 +165,7 @@ export function projectGraphAndBankCandidates(
       durationBasis:
         source.linkedQuestionCount > 0
           ? `关联 ${source.linkedQuestionCount} 道题，按 ${minutes} 分钟集中摸底/巩固估算。`
-          : `按 ${minutes} 分钟单概念快速梳理与摸底估算。`,
+          : `按 ${minutes} 分钟梳理这个概念。`,
       input: 'tap',
       open: { kind: 'activity', id: source.id, rev: source.rev },
       reason: reasonBits.join('，') || '来自知识图谱与学习档案的待巩固概念。',
@@ -176,6 +176,7 @@ export function projectGraphAndBankCandidates(
       ...(source.goalId ? { goalId: source.goalId } : {}),
       ...(retention !== undefined ? { retention } : {}),
       ...(information !== undefined ? { information } : {}),
+      linkedQuestionCount: Math.max(0, Math.floor(source.linkedQuestionCount)),
     };
   });
 }

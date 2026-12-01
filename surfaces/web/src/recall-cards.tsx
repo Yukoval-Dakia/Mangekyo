@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'react';
 import { requestId } from './api';
+import { Disclosure } from './components/Disclosure';
 import { Icon } from './icons';
 import './recall-cards.css';
 
@@ -180,7 +181,7 @@ function Question({ item, position, scope, transport, onDiscuss }: Pick<RecallCa
 export function RecallCards({ items, title, label, lesson, ...host }: RecallCardsProps) {
   return <section className="rc-deck" aria-label={label ?? title ?? '回忆练习'}>
     {title && <h3>{title}</h3>}
-    {lesson && <details className="rc-lesson"><summary>本轮讲义</summary><p>{lesson}</p></details>}
+    {lesson && <Disclosure className="rc-lesson" variant="inline" summary="本轮讲义"><p>{lesson}</p></Disclosure>}
     {items.map((item, i) => <Question key={JSON.stringify([host.scope, item.turnId, item.derivationId, item.itemId, item.issuanceId, item.responseId])}
       item={item} position={i + 1} {...host} />)}
   </section>;

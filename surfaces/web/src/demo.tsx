@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { ApiError, api, isCarePauseTurn, remember, sessionPath, type Session, type Settings, type TeachingCase, type Turn } from "./api";
 import { useConversation } from "./conversation";
+import { Disclosure } from "./components/Disclosure";
 import { RelationReceipt } from "./relation-receipt";
 import { PageWriteReceipt } from "./textbook/PageWriteReceipt";
 import { Message } from "./message";
@@ -183,8 +184,7 @@ export function TeachingTurn({ turn, answer = turn?.answer, message = turn?.mess
             <TurnResearchConsent turnId={turn.turnId} grant={turn.backgroundUnderstanding} reload={reload} />}
           {turn.recall && sessionId && <StudyCards kit={turn.recall} sessionId={sessionId} materialId={materialId} discuss={discuss} />}
           {!carePause && <TurnBasisChips turn={turn} resolved={citations} onNavigate={onNavigate} />}
-          {!carePause && <details className="evidence">
-            <summary><Icon name="history" /><span>{turn.action === "companion_reply" ? "本轮信息" : "教研依据"}</span><Icon name="chevron" /></summary>
+          {!carePause && <Disclosure className="evidence" variant="inline" summary={<><Icon name="history" /><span>{turn.action === "companion_reply" ? "本轮信息" : "教研依据"}</span></>}>
             <div className="evidence-content">
               {rationale && <p>{rationale}</p>}
               {turn.reads.length > 0 && <ul className="read-list">{turn.reads.map((read) => (
@@ -199,7 +199,7 @@ export function TeachingTurn({ turn, answer = turn?.answer, message = turn?.mess
                 <small>返回模型 · {turn.reportedModel ?? "服务未报告"}</small>
               </div>}
             </div>
-          </details>}
+          </Disclosure>}
         </>}
       </article>
     </li>
