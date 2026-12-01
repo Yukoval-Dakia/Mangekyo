@@ -27,7 +27,7 @@ function anki2Db() {
   return buildSqlite(db => {
     const models = { '100': { flds: [{ name: 'Word', ord: 0 }, { name: 'Definition', ord: 1 }, { name: 'Example', ord: 2 }, { name: 'Phonetic', ord: 3 }] } };
     db.prepare('INSERT INTO col VALUES (?,?)').run(JSON.stringify(models), JSON.stringify({ '1': { name: 'Test Deck' } }));
-    insertNote(db, 1, 100, 'fruit food', `apple${sep}a fruit &amp; more[sound:evil.exe][sound:big.mp3]${sep}<div>I ate an {{c1::apple::fruit}} <b>yesterday</b>.[sound:apple.mp3]</div>${sep}[ˈæpəl]`);
+    insertNote(db, 1, 100, 'fruit food', `apple${sep}a fruit &amp; more[sound:evil.exe][sound:big.mp3][sound:huge.mp3]${sep}<div>I ate an {{c1::apple::fruit}} <b>yesterday</b>.[sound:apple.mp3]</div>${sep}[ˈæpəl]`);
     insertNote(db, 2, 100, '', `Apple${sep}a fruit${sep}${sep}`);
     insertNote(db, 3, 100, '', `banana${sep}a yellow fruit${sep}She likes bananas very much indeed${sep}`);
     insertNote(db, 4, 100, '', `${sep}no head at all${sep}${sep}`);
@@ -55,10 +55,10 @@ const mp3 = Buffer.from('fake-mp3-bytes');
 const apkg = (files: Zippable) => Buffer.from(zipSync(files));
 
 it('parses anki2 collection with media whitelist, cloze, dedup and html cleaning', () => {
-  const mediaIndex = JSON.stringify({ '0': 'apple.mp3', '1': 'evil.exe', '2': 'big.mp3' });
+  const mediaIndex = JSON.stringify({ '0': 'apple.mp3', '1': 'evil.exe', '2': 'big.mp3', '3': 'huge.mp3' });
   const zip = apkg({
     'collection.anki2': anki2Db(), media: strToU8(mediaIndex),
-    '0': mp3, '1': strToU8('exe'), '2': [new Uint8Array(2 * 1024 * 1024 + 1), { level: 9 }],
+    '0': [new Uint8Array(1.2 * 1024 * 1024), { level: 9 }], '1': strToU8('exe'), '2': [new Uint8Array(1.2 * 1024 * 1024), { level: 9 }], '3': [new Uint8Array(2 * 1024 * 1024 + 1), { level: 9 }],
   });
   const result = parseVocabImport('deck.apkg', zip);
   expect(result.deckName).toBe('Test Deck');
@@ -70,9 +70,9 @@ it('parses anki2 collection with media whitelist, cloze, dedup and html cleaning
   expect(apple.cloze).toEqual({ target: 'apple', hint: 'fruit' });
   expect(apple.phonetic).toBe('[ˈæpəl]');
   expect(apple.tags).toEqual(['fruit', 'food']);
-  expect(result.media.map(item => item.key)).toEqual(['apple.mp3']);
+  expect(result.media.map(item => item.key)).toEqual(['apple.mp3', 'big.mp3']);
+  expect([result.media.reduce((sum, item) => sum + item.size, 0) > 2 * 1024 * 1024, result.warnings.join()]).toEqual([true, expect.stringContaining('超过 2MB')]);
   expect(result.media[0]!.mediaType).toBe('audio/mpeg');
-  expect(result.warnings.join()).toMatch(/超过 2MB/);
   expect(result.warnings.join()).toMatch(/类型不支持/);
 });
 

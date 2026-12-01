@@ -248,7 +248,7 @@ function enforceZipQuotas(bytes: Buffer, entries: readonly ZipScanEntry[]) {
   if (compressed > 0 && total / compressed > bombRatio && total > bombFloor) fail(422, '压缩包内容异常，已拒绝导入。');
 }
 
-function extractZipFiles(bytes: Buffer, wanted: ReadonlySet<string>, sizeLimit: number): Map<string, Buffer> {
+function extractZipFiles(bytes: Buffer, wanted: ReadonlySet<string>, sizeLimit: number, totalLimit = sizeLimit): Map<string, Buffer> {
   const out = new Map<string, Buffer>();
   try {
     const unzipped = unzipSync(bytes, {
@@ -261,7 +261,7 @@ function extractZipFiles(bytes: Buffer, wanted: ReadonlySet<string>, sizeLimit: 
     for (const [name, data] of Object.entries(unzipped)) out.set(name, Buffer.from(data));
     let actual = 0;
     for (const data of out.values()) actual += data.length;
-    if (actual > sizeLimit) fail(413, '牌组内容超过大小上限。');
+    if (actual > totalLimit) fail(413, '牌组内容超过大小上限。');
   } catch (error) {
     if (error instanceof VocabImportError) throw error;
     fail(422, '压缩包内容解压失败。');
@@ -650,7 +650,7 @@ function collectMedia(
   if (!wanted.size) return [];
   const selected = [...wanted.entries()].sort((a, b) => a[0].localeCompare(b[0])).slice(0, vocabMediaCountLimit);
   if (wanted.size > selected.length) warnings.push(`媒体超过 ${vocabMediaCountLimit} 个上限，已保留前 ${selected.length} 个，其余安全跳过。`);
-  const files = extractZipFiles(zipBytes, new Set(selected.map(([zipName]) => zipName)), mediaFileLimit);
+  const files = extractZipFiles(zipBytes, new Set(selected.map(([zipName]) => zipName)), mediaFileLimit, mediaTotalLimit);
   const media: VocabMediaRef[] = [];
   const usedKeys = new Set<string>();
   for (const [zipName, { logical }] of selected) {

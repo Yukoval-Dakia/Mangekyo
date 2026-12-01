@@ -110,7 +110,7 @@ function ShadowTask({ card, settle, resetKey }: { readonly card: SessionCard; re
   const [played, setPlayed] = useState(false);
   const [checked, setChecked] = useState(false);
   const audioRef = useRef<HTMLAudioElement>(null);
-  useEffect(() => { setPlayed(false); }, [resetKey]);
+  useEffect(() => { setPlayed(false); setChecked(false); }, [resetKey]);
   const hasAudio = Boolean(card.audioKey && card.deckId);
   function play() {
     if (hasAudio && audioRef.current) {
