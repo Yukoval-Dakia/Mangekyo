@@ -1,4 +1,3 @@
-import { createServer } from 'node:net';
 import { expect, it } from 'vitest';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { commandId, createCommandReadContext } from '../../../kernel/src/index.ts';
@@ -12,13 +11,8 @@ import { openMemorize } from '../memorize.ts';
 import { readDeckCards } from '../../../modules/learner/memorize-read.ts';
 import { openWorkbook } from '../workbook.ts';
 import { loadStudioTestModule } from './modules.ts';
-
-const freePort = () => new Promise<number>((resolve, reject) => {
-  const probe = createServer().once('error', reject).listen(0, '127.0.0.1', () => {
-    const addr = probe.address();
-    probe.close(() => resolve(typeof addr === 'object' && addr ? addr.port : 0));
-  });
-});
+import { openIntake } from '../intake.ts';
+import { RequestError } from '../sessions.ts';
 
 it('memorize: 同词两题合一项各回原题，水位≥1 三种写全成功，撤权零泄漏', async () => {
   const activity = await loadStudioTestModule('activity'), capture = await loadStudioTestModule('capture');
@@ -32,16 +26,16 @@ it('memorize: 同词两题合一项各回原题，水位≥1 三种写全成功�
         if (path === '/api/memorize/marks/withdraw') return { status: 200, body: await memorize.unmark(q, q.deletionWatermark as string) };
         if (path === '/api/memorize/complete') return { status: 200, body: await memorize.complete(q, q.deletionWatermark as string) };
         if (path === '/api/memorize/overview') return { status: 200, body: await memorize.overview(new URLSearchParams()) };
-        if (path.startsWith('/api/memorize/card?id=')) { try { return { status: 200, body: await memorize.card(path.slice('/api/memorize/card?id='.length)) }; } catch { return { status: 404, body: null }; } }
+        if (path.startsWith('/api/memorize/card?id=')) return { status: 200, body: await memorize.card(path.slice('/api/memorize/card?id='.length)) };
         return { status: 200, body: await memorize.queue(new URLSearchParams(path.split('?')[1])) };
-      } catch (error) { return { status: 500, body: { error: String(error) } }; }
+      } catch (error) { return { status: error instanceof RequestError ? error.status : 500, body: { error: String(error) } }; }
     };
     const grant = (id: string, enabled: boolean, rev: number) => studioHost(db).boundHandler([activity, content], createStudioCommandHooks(), undefined,
       { crossModuleWrites: { 'activity.setWorkspaceTeaching': { set_purpose: ['activity.textMaterial'] } } })({ purpose: 'storage', type: 'activity.setWorkspaceTeaching', id: commandId(stableId('memorize-grant', id, String(rev), String(enabled))), input: { id, expectedRev: rev, enabled } });
     const watermark = async () => (await db.snapshot({ learner: studioLearner }, tx => tx.query<{ generation: string }>('SELECT COALESCE(max(generation),0)::text AS generation FROM erasure_requests WHERE learner_id=$1', [studioLearner]))).rows[0]!.generation;
     const mark = async (paperId: string, questionId: string, attemptId: string, head: string, start: number, end: number) =>
       api('POST', '/api/memorize/marks', { requestId: `mark-${paperId}-${questionId}-${head}`, kind: 'question', paperId, paperRev: 1, questionId, attemptId, language: 'en', region: 'stem', head, start, end, deletionWatermark: await watermark() });
-    try {
+    {
       // 真实两道题、两次提交：同一词各标一处，个人复习只合 1 项，各自回到原作答。
       const paper = await workbook.save({ requestId: 'memorize-paper-1', title: '湿地阅读', questions: [{ id: 'q1', kind: 'exact', prompt: 'mitigate the flood risk', answers: ['reduce'] }, { id: 'q2', kind: 'exact', prompt: 'mitigate drought damage', answers: ['lessen'] }] });
       const first = (await workbook.submit(paper.id, { requestId: 'memorize-attempt-1', answers: { q1: 'reduce', q2: 'worsen' } })).attempts[0]!;
@@ -63,12 +57,13 @@ it('memorize: 同词两题合一项各回原题，水位≥1 三种写全成功�
       expect(BigInt(await watermark())).toBeGreaterThanOrEqual(1n);
       expect((await mark(paper.id, 'q1', second.id, 'mitigate', 0, 8)).status).toBe(201);
       expect((await api('POST', '/api/memorize/marks/withdraw', { requestId: 'memorize-withdraw-1', id: q2.id, deletionWatermark: await watermark() })).status).toBe(200);
-      expect((await api('POST', '/api/memorize/complete', { requestId: 'personal-complete-1', kind: 'personal', id: q1.id, day: new Date().toISOString().slice(0, 10), deletionWatermark: await watermark() })).status).toBe(200);
+      const day = before.day;
+      expect((await api('POST', '/api/memorize/complete', { requestId: 'personal-complete-1', kind: 'personal', id: q1.id, day, deletionWatermark: await watermark() })).status).toBe(200);
       // 刷新不重复：当日已回看的项（同词多处合并为 1 项）从队列消失；长期标记仍在，单条仍可回看。
       expect((await api('GET', '/api/memorize/overview')).body.personal.map((entry: { key: string }) => entry.key)).not.toContain('mitigate');
       expect((await api('GET', `/api/memorize/card?id=${q1.id}`)).status).toBe(200);
       // 次日仍卡住可再安排。
-      const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+      const tomorrow = new Date(Date.parse(day) + 86_400_000).toISOString().slice(0, 10);
       const nextDay = await db.snapshot({ learner: studioLearner }, tx => readDeckCards(tx, { material: createCommandReadContext(tx, 'teaching'), question: createCommandReadContext(tx, 'storage') }, createCommandReadContext(tx, 'teaching'), async () => undefined, async () => undefined, tomorrow));
       expect(nextDay.map(card => card.key)).toContain('mitigate');
       // D06：阅读材料改为仅保存后，storage 仍可读但 teaching 被撤回；背诵列表与回看必须零原句/零标题。
@@ -84,7 +79,7 @@ it('memorize: 同词两题合一项各回原题，水位≥1 三种写全成功�
       expect((await api('GET', `/api/memorize/card?id=${readingMark.body.id}`)).status).toBe(404);
       // D06 写入侧：仅保存材料即使经 storage 用途（命令 requiredPurpose）也必须拒绝标入复习；重新授权后恢复。
       const refused = await api('POST', '/api/memorize/marks', { requestId: 'mark-reading-refused', kind: 'material', materialId: reading.id, materialRev: 2, language: 'en', region: 'passage', head: 'wade', start: 7, end: 11, deletionWatermark: await watermark() });
-      expect(refused.status).not.toBe(201);
+      expect(refused.status).toBe(403);
       expect(String(refused.body.error)).toContain('无法标记');
       expect(JSON.stringify((await api('GET', '/api/memorize/overview')).body)).not.toContain('Herons');
       await grant(reading.id, true, 3);
@@ -92,7 +87,43 @@ it('memorize: 同词两题合一项各回原题，水位≥1 三种写全成功�
       // 词书队列不需要任何历史即可打开并推进。
       const deck = (await api('GET', '/api/memorize/queue?deck=english-ngsl-12-core-100')).body.deck;
       expect(deck.cards[0].sentence).toBe('The river runs through the old town.');
-      expect((await api('POST', '/api/memorize/complete', { requestId: 'catalog-complete-1', kind: 'catalog', id: 'english-ngsl-12-core-100', entryId: 'the', day: new Date().toISOString().slice(0, 10), deletionWatermark: await watermark() })).status).toBe(200);
-    } finally { /* no server */ }
+      expect((await api('POST', '/api/memorize/complete', { requestId: 'catalog-complete-1', kind: 'catalog', id: 'english-ngsl-12-core-100', entryId: 'the', day, deletionWatermark: await watermark() })).status).toBe(200);
+      // P0-3 闭环：标词返回顶层 {id, rev}；撤回 → 原位再标 → overview 可见（retract 不再墓碑化 factId）。
+      const shallow = { kind: 'material', materialId: reading.id, materialRev: 2, language: 'en', region: 'passage', head: 'shallow', start: 19, end: 26 };
+      const topMark = await api('POST', '/api/memorize/marks', { ...shallow, requestId: 'p0-top-mark', deletionWatermark: await watermark() });
+      expect(topMark.status, JSON.stringify(topMark.body)).toBe(201);
+      expect(topMark.body).toMatchObject({ id: expect.any(String), rev: expect.any(Number) });
+      expect((await api('POST', '/api/memorize/complete', { requestId: 'p0-top-complete', kind: 'personal', id: topMark.body.id, day, deletionWatermark: await watermark() })).status).toBe(200);
+      expect((await api('POST', '/api/memorize/marks/withdraw', { requestId: 'p0-withdraw-1', id: topMark.body.id, deletionWatermark: await watermark() })).status).toBe(200);
+      const remark = await api('POST', '/api/memorize/marks', { ...shallow, requestId: 'p0-top-remark', deletionWatermark: await watermark() });
+      expect(remark.status).toBe(201);
+      expect(remark.body.id).toBe(topMark.body.id);
+      expect(JSON.stringify((await api('GET', '/api/memorize/overview')).body)).toContain('shallow');
+      // P0-1 D06：交入 learning 材料并标句后永久删除，PG facts/fact_revs/commands 零明文残留。
+      const intake = openIntake(db, capture, content), secretText = '绝密私密古文句子测试残留。';
+      const secret = await intake.capture({ requestId: 'p0-secret-material', filename: '绝密古文.txt', declaredType: 'text/plain', bytes: Buffer.from(secretText), purposePreset: 'learning', deletionWatermark: await watermark() });
+      if (!('id' in secret)) throw new Error('Expected persisted learning intake');
+      const secretMark = await api('POST', '/api/memorize/marks', { requestId: 'p0-secret-mark', kind: 'material', materialId: secret.id, materialRev: secret.revision, language: 'zh', region: 'passage', head: secretText, start: 0, end: secretText.length, deletionWatermark: await watermark() });
+      expect(secretMark.status, JSON.stringify(secretMark.body)).toBe(201);
+      const id = secretMark.body.id as string;
+      expect((await api('POST', '/api/memorize/complete', { requestId: 'p0-secret-complete', kind: 'personal', id, day, deletionWatermark: await watermark() })).status).toBe(200);
+      for (const requestId of ['p0-secret-withdraw', 'p0-secret-withdraw-repeat']) {
+        expect((await api('POST', '/api/memorize/marks/withdraw', { requestId, id, deletionWatermark: await watermark() })).status).toBe(200);
+      }
+      const commands = () => db.query<{ type: string }>(
+        `SELECT type FROM commands WHERE learner_id=$1 AND
+          (input #>> '{input,materialId}'=$2 OR input #>> '{input,id}'=$3 OR input #>> '{input,cueId}'=$3) ORDER BY type`,
+        [studioLearner, secret.id, id]);
+      expect((await commands()).rows.map(row => row.type).filter(type => type.startsWith('learner.'))).toEqual(
+        ['learner.completeStudyMark', 'learner.markStudyText', 'learner.withdrawStudyMark', 'learner.withdrawStudyMark']);
+      await intake.lifecycle.erase(secret.id, { requestId: 'p0-secret-erase', confirmation: 'permanently-delete-original', expectedRev: secret.revision });
+      expect((await commands()).rows).toEqual([]);
+      const residue = await db.query<{ n: number }>(
+        `SELECT (SELECT count(*)::int FROM facts WHERE learner_id=$1 AND id=$2)
+          + (SELECT count(*)::int FROM fact_revs WHERE learner_id=$1 AND (fact_id=$2 OR data::text LIKE $3))
+          + (SELECT count(*)::int FROM commands WHERE learner_id=$1 AND input::text LIKE $3) AS n`,
+        [studioLearner, secretMark.body.id, `%绝密私密古文句子测试残留%`]);
+      expect(residue.rows[0]!.n).toBe(0);
+    }
   }, { postgres: Boolean(testDatabaseUrl) });
 }, 60_000);

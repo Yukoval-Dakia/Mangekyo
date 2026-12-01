@@ -219,6 +219,7 @@ type SharedMaterialView = {
   readonly title?: string | undefined;
   readonly texts: readonly string[];
 };
+const noMarkedSpans: readonly MarkedSpan[] = [];
 
 function extractSharedMaterials(raw: readonly unknown[] | undefined): {
   readonly materials: readonly SharedMaterialView[];
@@ -244,9 +245,9 @@ function extractSharedMaterials(raw: readonly unknown[] | undefined): {
       texts.push(entry.text.trim());
     }
     if (!texts.length) continue;
-    for (const t of texts) {
-      totalChars += t.length;
-      totalParagraphs += t.split(/\n+/).filter((line) => line.trim().length > 0).length;
+    for (const text of texts) {
+      totalChars += text.length;
+      totalParagraphs += text.split(/\n+/).filter((line) => line.trim().length > 0).length;
     }
     materials.push({ key: readTrimmed(entry.blockId) || `material-${i}`, title, texts });
   }
@@ -441,8 +442,8 @@ export function FocusedQuestionCard({
   const shared = useMemo(() => extractSharedMaterials(question.sharedMaterials), [question.sharedMaterials]);
   // 真实做题标词：题干与共用材料各按自身文本偏移记录；作答中不绑 attempt，交卷后绑当前这次作答。
   const [stemMarks, setStemMarks] = useState<readonly MarkedSpan[]>([]);
-  const [passageMarks, setPassageMarks] = useState<readonly MarkedSpan[]>([]);
-  useEffect(() => { setStemMarks([]); setPassageMarks([]); }, [question.id, attemptId]);
+  const [passageMarks, setPassageMarks] = useState<Record<string, readonly MarkedSpan[]>>({});
+  useEffect(() => { setStemMarks([]); setPassageMarks({}); }, [question.id, attemptId, paperRev]);
   const han = (value: string) => /\p{Script=Han}/u.test(value);
   const markSource = { kind: 'question' as const, paperId, paperRev: paperRev ?? 1, questionId: question.id, ...(attemptId ? { attemptId } : {}) };
   const hasSharedMaterials = shared.materials.length > 0;
@@ -515,13 +516,16 @@ export function FocusedQuestionCard({
             {shared.materials.length > 1 && material.title && (
               <p className="wbv2-shared-subtitle">{material.title}</p>
             )}
-            {material.texts.map((text, textIndex) => (
-              <div key={textIndex} className="wbv2-shared-text">
-                <MarkLayer language={han(text) ? 'zh' : 'en'} region="passage" text={text} source={markSource} marked={passageMarks} onChange={setPassageMarks}>
+            {material.texts.map((text, index) => {
+              const key = `${material.key}:${index}`;
+              return <div key={index} className="wbv2-shared-text">
+                <MarkLayer language={han(text) ? 'zh' : 'en'} region="passage" text={text} source={markSource}
+                  marked={passageMarks[key] ?? noMarkedSpans}
+                  onChange={change => setPassageMarks(previous => ({ ...previous, [key]: typeof change === 'function' ? change(previous[key] ?? noMarkedSpans) : change }))}>
                   <MathText text={text} />
                 </MarkLayer>
-              </div>
-            ))}
+              </div>;
+            })}
           </div>
         ))}
       </div>

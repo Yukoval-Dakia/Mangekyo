@@ -50,7 +50,7 @@ export function MasteryIllusionCard({
 
       {list.length === 0 ? (
         <div className="mo-insight-empty">
-          <p>暂未发现高信心却答错的掌握幻觉点；完成带信心自评的练习后会自动检测。</p>
+          <p>暂未发现易混淆点；完成几次练习后会自动检测。</p>
         </div>
       ) : (
         <ul className="mo-illusion-list">

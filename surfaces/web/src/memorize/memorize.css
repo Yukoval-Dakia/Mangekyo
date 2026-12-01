@@ -49,12 +49,6 @@
 .backtrace-answer p { margin: 0; }
 .backtrace-missing { padding: 16px; border-radius: 16px; background: var(--surface-container-low); }
 
-@media (min-width: 1024px) {
-  .recite[data-trace="open"] { display: grid; grid-template-columns: minmax(360px, 42%) 1fr; gap: 24px; max-width: none; align-items: start; }
-  .recite[data-trace="open"] .recite-top { grid-column: 1 / -1; }
-  .recite[data-trace="open"] .backtrace { position: sticky; top: 78px; max-height: calc(100vh - 90px); overflow: auto; }
-}
-
 /* P3 做题页标词层：默认只显示一个紧凑胶囊，打开后题面可点、选项暂锁。 */
 .mark-layer { position: relative; }
 .mark-layer [data-mark-text] { display: contents; }
@@ -65,3 +59,41 @@
 .mark-toast { position: fixed; left: 50%; bottom: 88px; z-index: 6; transform: translateX(-50%); display: flex; gap: 10px; align-items: center; min-height: 42px; padding: 0 14px; border-radius: 999px; background: var(--surface-container-high); color: var(--on-surface); box-shadow: var(--elevation-2); font-size: 0.88rem; white-space: nowrap; }
 .mark-toast button { border: 0; background: transparent; color: var(--primary); font-weight: 600; cursor: pointer; }
 @media (min-width: 761px) { .mark-toast { bottom: 24px; } }
+
+/* 已标词：琥珀虚线下划线高亮，再次点按即撤销。 */
+.mark-layer [data-mark-text] mark[data-mk] {
+  background: color-mix(in srgb, var(--m3e-amber-container, #f6e6c5) 65%, transparent);
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-style: dashed;
+  text-decoration-color: var(--m3e-amber, #b8860b);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+  border-radius: 2px;
+}
+
+/* 桌面真双栏：左背诵卡主体 + 右原题回看；移动端覆盖展示。 */
+@media (min-width: 1024px) {
+  .recite[data-trace="open"] {
+    display: grid;
+    grid-template-columns: minmax(360px, 42%) 1fr;
+    gap: 24px;
+    max-width: none;
+    align-items: start;
+  }
+  .recite[data-trace="open"] .recite-top { grid-column: 1 / -1; }
+  .recite[data-trace="open"] .recite-main { grid-column: 1; }
+  .recite[data-trace="open"] .backtrace {
+    grid-column: 2;
+    min-width: 0;
+    max-width: none;
+    margin: 0;
+    position: sticky;
+    top: 78px;
+    max-height: calc(100vh - 90px);
+    overflow: auto;
+  }
+}
+@media (max-width: 1023.98px) {
+  .recite[data-trace="open"] .recite-main { display: none; }
+}

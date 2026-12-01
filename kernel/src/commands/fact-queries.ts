@@ -36,6 +36,7 @@ export type FactIdsQuery = {
   readonly purpose?: string;
   readonly includeRetracted?: boolean;
   readonly jsonField?: readonly [string, string];
+  readonly matchHistoricalRevisions?: boolean;
   readonly order?: keyof typeof factOrderSql;
   readonly limit?: number;
 };
@@ -43,20 +44,21 @@ export type FactIdsQuery = {
 /** Enumerate matching fact ids for a learner using kernel tables only. */
 export async function listFactIds(tx: ReadTransaction, q: FactIdsQuery): Promise<FactId[]> {
   const order = factOrderSql[q.order ?? 'id'];
-  const joinRev = q.jsonField ? 'JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)' : '';
+  const fieldMatch = `r.data->>$${q.purpose ? 4 : 3}=$${q.purpose ? 5 : 4}`;
   const where = [
     'f.learner_id=$1',
     'f.type=ANY($2::text[])',
     ...(q.includeRetracted ? [] : ['f.retracted_rev IS NULL']),
     ...(q.purpose ? [`f.purpose && ARRAY[$3,'all']::text[]`] : []),
-    ...(q.jsonField ? [`r.data->>$${q.purpose ? 4 : 3}=$${q.purpose ? 5 : 4}`] : []),
+    ...(q.jsonField ? [`EXISTS (SELECT 1 FROM fact_revs r WHERE (r.learner_id,r.fact_id)=(f.learner_id,f.id)
+      ${q.matchHistoricalRevisions ? '' : 'AND r.rev=f.current_rev'} AND ${fieldMatch})`] : []),
   ];
   const params: SqlValue[] = [tx.learner, q.types];
   if (q.purpose) params.push(q.purpose);
   if (q.jsonField) params.push(q.jsonField[0], q.jsonField[1]);
   const limitSql = q.limit === undefined ? '' : ` LIMIT $${params.push(q.limit)}`;
   const { rows } = await tx.query<{ id: FactId }>(
-    `SELECT f.id FROM facts f ${joinRev} WHERE ${where.join(' AND ')} ORDER BY ${order}${limitSql}`,
+    `SELECT f.id FROM facts f WHERE ${where.join(' AND ')} ORDER BY ${order}${limitSql}`,
     params,
   );
   return rows.map(row => row.id);

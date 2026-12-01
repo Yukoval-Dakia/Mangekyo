@@ -1,0 +1,77 @@
+import { type FactId, type ReadContext, type ReadTransaction } from '@mangekyo/kernel';
+import { catalogRead, prepareMemorizeCompletion, prepareStudyMark, prepareStudyWithdraw, readMemorizeOccurrence } from './memorize-read.ts';
+import type { AnswerReader } from './study-mark-read.ts';
+import { openStudyMarkForWrite, StudyMarkUnavailable, type StudyReaders, type readStudySource } from './study-mark.ts';
+
+/** 宿主的请求准备、错误/状态码映射与日期计算统一在这里，runtime 只做 HTTP 转发（PRD §5）。 */
+export type MemorizeFail = (status: number, message: string) => Error;
+export const memorizeUlid = (value: unknown, fail: MemorizeFail, message: string): string => {
+  if (typeof value !== 'string' || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(value)) throw fail(400, message);
+  return value;
+};
+function requestId(value: unknown, fail: MemorizeFail): string {
+  if (typeof value !== 'string' || !value.trim() || value.length > 64 || /[\u0000-\u001f\u007f]/.test(value)) throw fail(400, '请求编号无效。');
+  return value;
+}
+
+export function memorizeWriteError(error: unknown, fail: MemorizeFail): never {
+  if (error instanceof StudyMarkUnavailable) throw fail(error.status, error.message);
+  throw error;
+}
+
+type MemorizeQuestionText = Parameters<typeof readStudySource>[2];
+export function prepareMarkPlan(input: Record<string, unknown>, fail: MemorizeFail) {
+  const key = requestId(input.requestId, fail);
+  if ('withdrawn' in input) throw fail(400, '标词记录无效。');
+  try { return { ...prepareStudyMark(input), requestId: key }; }
+  catch (error) { throw fail(400, error instanceof Error ? error.message : '标词记录无效。'); }
+}
+export function prepareWithdrawPlan(input: Record<string, unknown>, fail: MemorizeFail) {
+  return { ...prepareStudyWithdraw(memorizeUlid(input.id, fail, '标词记录无效。')), requestId: requestId(input.requestId, fail) };
+}
+export async function prepareCompletePlan(tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, questionText: MemorizeQuestionText, answer: AnswerReader, input: Record<string, unknown>, fail: MemorizeFail) {
+  const key = requestId(input.requestId, fail);
+  const { kind, day } = input;
+  if ((kind !== 'personal' && kind !== 'catalog') || typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+      !Number.isFinite(Date.parse(day)) || new Date(day).toISOString().slice(0, 10) !== day) {
+    throw fail(400, '回看记录无效。');
+  }
+  let completion: Parameters<typeof prepareMemorizeCompletion>[5];
+  if (kind === 'catalog') {
+    try {
+      const entry = catalogRead({ catalogId: input.id, entryId: input.entryId, day });
+      completion = { kind, id: entry.catalogId, entryId: entry.entryId, day };
+    } catch { throw fail(404, '这个词条不在内置词书里。'); }
+  } else {
+    completion = { kind, id: memorizeUlid(input.id, fail, '标词记录无效。'), day };
+  }
+  const plan = await prepareMemorizeCompletion(tx, readers, progressRead, questionText, answer, completion);
+  if (plan === null) throw fail(404, '这条原句当前无法回看。');
+  return plan && { ...plan, requestId: key };
+}
+/** 标词回执：顶层 {id, rev}，前端 MarkLayer 用 saved.id 渲染「撤销」。 */
+export async function memorizeMarkReceipt(receipt: { wrote: readonly { id: FactId; rev: number }[] }, read: ReadContext, planId: FactId) {
+  const written = receipt.wrote[0];
+  if (written) return { id: written.id, rev: written.rev };
+  const { current } = await openStudyMarkForWrite(read, planId);
+  if (!current) throw new Error('找不到标词回执。');
+  return { id: current.ref.id, rev: current.ref.rev };
+}
+export async function memorizeCard(tx: ReadTransaction, readers: StudyReaders, questionText: MemorizeQuestionText, answer: AnswerReader, id: string, fail: MemorizeFail) {
+  const found = await readMemorizeOccurrence(tx, readers, questionText, answer, id);
+  if (!found) throw fail(404, '这处原句当前无法回看。');
+  return found;
+}
+/** today 日期由宿主注入（modules/activity 的 today-values 不跨模块导入）。 */
+export function memorizeDay(todaySettings: (p: URLSearchParams, now: string) => { dayOf: (now: string) => string }, params: URLSearchParams, fail: MemorizeFail): string {
+  const now = new Date().toISOString();
+  try { return todaySettings(params, now).dayOf(now); }
+  catch (error) { if (error instanceof RangeError) throw fail(400, '时区无效。'); throw error; }
+}
+
+export function memorizeLimit(value: string | null, fallback: number, fail: MemorizeFail) {
+  if (value === null) return fallback;
+  const limit = Number(value);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw fail(400, '队列数量无效。');
+  return limit;
+}

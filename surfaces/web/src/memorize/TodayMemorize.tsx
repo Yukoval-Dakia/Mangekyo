@@ -1,25 +1,24 @@
 import { useEffect, useState } from 'react';
 import { fetchMemorize, type Overview } from './api';
-import { ReciteCard } from './ReciteCard';
-import { latestKey } from '../deletion-watermark';
-import { todayParams } from '../today-pack';
+import { subscribeSourceRechecks } from './source-rechecks';
 /**
  * P1 「今天」里的背诵入口：有个人标词先给个人复习（≥2 项合成一条队列卡），
  * 再给内置英语词书与语文背诵。无历史也能 1 步开始，不要求问卷或模型。
  */
-export function TodayMemorize({ mode, duration, onNavigate }: { readonly mode: string; readonly duration: string | undefined; readonly onNavigate: (href: string) => void }) {
+export function TodayMemorize({ onNavigate }: { readonly mode: string; readonly duration: string | undefined; readonly onNavigate: (href: string) => void }) {
   const [overview, setOverview] = useState<Overview>();
-  const [queue, setQueue] = useState<readonly import('./api').DeckCard[] | null>(null);
-  const back = '/today?' + todayParams(mode, duration as never);
   useEffect(() => {
-    const controller = new AbortController();
-    const load = () => void fetchMemorize('/memorize/overview', controller.signal).then(setOverview, () => undefined);
+    let request: AbortController | undefined;
+    const load = () => {
+      request?.abort();
+      const { signal } = request = new AbortController();
+      setOverview(undefined);
+      void fetchMemorize('/memorize/overview', signal).then(value => { if (!signal.aborted) setOverview(value); }, () => undefined);
+    };
     load();
-    const refresh = () => load();
-    window.addEventListener(latestKey, refresh); window.addEventListener('focus', refresh);
-    return () => { controller.abort(); window.removeEventListener(latestKey, refresh); window.removeEventListener('focus', refresh); };
+    const unsubscribe = subscribeSourceRechecks(load);
+    return () => { request?.abort(); unsubscribe(); };
   }, []);
-  if (queue) return <ReciteCard cards={queue} label="个人复习" backHref={back} revalidateSource onExit={() => { setQueue(null); onNavigate(back); }} onProgress={() => {}} />;
   if (!overview) return null;
   const english = overview.catalogs.find(catalog => catalog.language === 'en');
   const chinese = overview.catalogs.find(catalog => catalog.language === 'zh');
@@ -32,7 +31,7 @@ export function TodayMemorize({ mode, duration, onNavigate }: { readonly mode: s
     {personal.length > 0 && <article className="tv2-hero tv2-hero--memorize">
       <div className="tv2-hero-kicker"><span className="recite-badge" data-tone="amber">个人复习</span><span className="tnum">约 {personal.length} 分钟</span></div>
       <h2>{personalTitle}</h2><p className="tv2-why">{personalWhy}</p>
-      <div className="tv2-hero-actions"><button type="button" className="tv2-btn tv2-btn--primary" onClick={() => setQueue(personal)}>{personal.length === 1 ? '开始' : '开始复习'}</button></div>
+      <div className="tv2-hero-actions"><a className="tv2-btn tv2-btn--primary" href="/memorize/session?deck=personal" onClick={event => { event.preventDefault(); onNavigate('/memorize/session?deck=personal'); }}>{personal.length === 1 ? '开始' : '开始复习'}</a></div>
     </article>}
     {[english, chinese].filter(Boolean).map(catalog => catalog && <article className="tv2-hero tv2-hero--memorize" key={catalog.id}>
       <div className="tv2-hero-kicker"><span className="recite-badge">{catalog.language === 'en' ? (catalog.progress.totalRead ? '内置词书' : '内置词书 · 无历史可背') : `内置背诵 · ${catalog.progress.total} 条`}</span></div>

@@ -30,7 +30,7 @@ export function matchLocalVoice<V extends VoiceCandidate>(
   const local = voices.filter(voice => voice.localService === true);
   const exact = local.filter(voice => normalizeLang(voice.lang) === target);
   if (exact.length) return exact.find(voice => voice.default) ?? exact[0];
-  const prefix = local.filter(voice => normalizeLang(voice.lang).startsWith(primary));
+  const prefix = local.filter(voice => { const lang = normalizeLang(voice.lang); return lang === primary || lang.startsWith(primary + '-'); });
   return prefix.find(voice => voice.default) ?? prefix[0];
 }
 
@@ -42,21 +42,18 @@ export function pickLocalVoice<V extends VoiceCandidate>(
   return matchLocalVoice(voices, wanted);
 }
 
-let stopActive: (() => void) | undefined;
+let interruptActive: (() => void) | undefined;
 
-/** 模块级单声道仲裁：新朗读启动前必须停掉旧朗读，绝不叠音。 */
 export function stopActiveSpeech() {
-  const stop = stopActive;
-  stopActive = undefined;
-  stop?.();
+  interruptActive?.();
 }
 
 /**
  * 用已选定的本机声音朗读；`utterance.voice` 必设，防止浏览器静默切到网络声音。
- * 返回停止函数；自然结束或非取消类错误都会触发 onEnded。
+ * 返回当前朗读的停止函数。自然结束和被打断分别报告，以免误启动连播的下一段。
  */
 export function speakLocal(
-  text: string, voice: VoiceCandidate, onEnded: () => void,
+  text: string, voice: VoiceCandidate, onEnded: (completed: boolean) => void,
 ): (() => void) | undefined {
   const synthesis = typeof window === 'undefined' ? undefined : window.speechSynthesis;
   if (!synthesis) return undefined;
@@ -64,27 +61,27 @@ export function speakLocal(
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = voice.lang;
   utterance.voice = voice as SpeechSynthesisVoice;
-  utterance.onend = () => {
-    if (!utterance.onend) return;
-    utterance.onend = null;
-    if (stopActive === stop) stopActive = undefined;
-    onEnded();
-  };
-  utterance.onerror = event => {
-    if (!utterance.onend && !utterance.onerror) return;
+  let active = true;
+  const release = () => {
+    if (!active) return false;
+    active = false;
     utterance.onend = null;
     utterance.onerror = null;
-    if (stopActive === stop) stopActive = undefined;
-    if (event.error !== 'canceled' && event.error !== 'interrupted') onEnded();
+    if (interruptActive === interrupt) interruptActive = undefined;
+    return true;
   };
   const stop = () => {
-    utterance.onend = null;
-    utterance.onerror = null;
-    if (stopActive === stop) stopActive = undefined;
-    synthesis.cancel();
+    if (release()) synthesis.cancel();
   };
-  stopActive = stop;
-  synthesis.speak(utterance);
+  const interrupt = () => {
+    stop();
+    onEnded(false);
+  };
+  utterance.onend = () => { if (release()) onEnded(true); };
+  utterance.onerror = () => { if (release()) onEnded(false); };
+  interruptActive = interrupt;
+  try { synthesis.speak(utterance); }
+  catch { release(); return undefined; }
   return stop;
 }
 
@@ -95,7 +92,7 @@ export function speakLocal(
 export function useLocalSpeech(text: string, lang?: string | null): {
   readonly status: LocalSpeechStatus;
   readonly voice: VoiceCandidate | null;
-  readonly speak: (onEnded: () => void) => boolean;
+  readonly speak: (onEnded: (completed: boolean) => void) => boolean;
   readonly stop: () => void;
 } {
   const [state, setState] = useState<{ status: LocalSpeechStatus; voice: VoiceCandidate | null }>({
@@ -139,7 +136,7 @@ export function useLocalSpeech(text: string, lang?: string | null): {
       stop.current = null;
     };
   }, [text, lang]);
-  const speak = useCallback((onEnded: () => void) => {
+  const speak = useCallback((onEnded: (completed: boolean) => void) => {
     if (!state.voice) return false;
     stop.current?.();
     stop.current = null;

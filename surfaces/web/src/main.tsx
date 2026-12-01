@@ -123,6 +123,9 @@ function App() {
   useEffect(() => {
     if (path !== routeState.pathname && !legacy) navigate(path + routeState.search + location.hash, true);
   }, [path, routeState.pathname, routeState.search, legacy, navigate]);
+  useEffect(() => {
+    if (path !== '/classroom' && /^\/classroom\/[a-z][a-z0-9-]*$/.test(path)) navigate('/classroom', true);
+  }, [path, navigate]);
 
   const printPaperMatch = /^\/papers\/([0-9A-HJKMNP-TV-Z]{26})\/print$/.exec(path);
   const builtinPack = builtinPackFromRoute(path, routeState.search);
@@ -315,7 +318,6 @@ function App() {
     );
   else if (path === '/classroom' || /^\/classroom\/[a-z][a-z0-9-]*$/.test(path)) {
     // 早期工程 Demo（/classroom/first45）已下线：统一回到正式开课入口。
-    if (path !== '/classroom') navigate('/classroom', true);
     content = <ClassroomStart key={routeKey} settings={settings.data} onNavigate={navigate} />;
   }
   else if (/^\/classroom\/[0-9A-HJKMNP-TV-Z]{26}(?:\/print)?$/.test(path)) {

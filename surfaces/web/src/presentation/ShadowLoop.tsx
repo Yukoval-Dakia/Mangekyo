@@ -3,7 +3,7 @@ import {
   decodeAudio, fetchShadowObservations, openRecorder, playBuffer, recordingMimeType, saveShadowObservation, stopStream,
   type ShadowObservationView,
 } from './shadow-loop';
-import { stopActiveSpeech, useLocalSpeech } from '../shared/local-speech';
+import { useLocalSpeech } from '../shared/local-speech';
 import './shadow-loop.css';
 
 /**
@@ -57,7 +57,6 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
     stopPlaying.current?.();
     stopPlaying.current = null;
     stopSpeech();
-    stopActiveSpeech();
     setPlaying(null);
   }, [stopSpeech]);
 
@@ -139,29 +138,28 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
       stopPlaying.current = playBuffer(audioContext(), demoBuffer.current, () => {
         stopPlaying.current = null;
         if (playGen !== playGeneration.current) return;
-        setPlaying(null);
+        if (mode === 'demo') setPlaying(null);
         onEnded?.();
       });
       return;
     }
-    if (speech.status === 'ready') {
-      const playGen = playGeneration.current;
-      speech.speak(() => {
-        if (playGen !== playGeneration.current) return;
-        setPlaying(null);
-        onEnded?.();
-      });
-    }
+    const playGen = playGeneration.current;
+    const started = speech.speak(completed => {
+      if (playGen !== playGeneration.current) return;
+      if (mode === 'demo' || !completed) setPlaying(null);
+      if (completed) onEnded?.();
+    });
+    if (!started) setPlaying(null);
   };
 
   const playMine = (mode: 'mine' | 'alternate', onEnded?: () => void) => {
     const buffer = mineBuffer.current;
-    if (!buffer) return;
+    if (!buffer) { setPlaying(null); return; }
     const playGen = playGeneration.current;
     stopPlaying.current = playBuffer(audioContext(), buffer, () => {
       stopPlaying.current = null;
       if (playGen !== playGeneration.current) return;
-      setPlaying(null);
+      if (mode === 'mine') setPlaying(null);
       onEnded?.();
     });
   };
@@ -184,6 +182,7 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
     }
     if (!hasTake || (demoSource !== 'artifact' && demoSource !== 'local-tts')) return;
     halt();
+    void audioContext().resume().catch(() => {});
     setPlaying('alternate');
     const baseGen = playGeneration.current;
     playDemo('alternate', () => {
@@ -191,7 +190,6 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
       const timer = window.setTimeout(() => {
         alternateGapTimer.current = null;
         if (baseGen !== playGeneration.current) return;
-        setPlaying('alternate');
         playMine('alternate', () => {
           if (baseGen === playGeneration.current) setPlaying(null);
         });
@@ -292,7 +290,7 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
 
   const statusId = `sl-status-${nodeId}`;
   const canDemo = demoSource === 'artifact' || demoSource === 'local-tts';
-  const demoButtonLabel = playing === 'demo' || (playing === 'alternate' && !demoBuffer.current)
+  const demoButtonLabel = playing === 'demo'
     ? '停止'
     : demoSource === 'loading'
       ? '加载本机声音…'

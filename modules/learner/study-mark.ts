@@ -1,10 +1,9 @@
-import { factId, readable, stableId, type FactId, type Json, type ReadContext, type Revision } from '@mangekyo/kernel';
+import { factId, isFactNotFound, isFactReadDenied, readable, stableId, type ReadContext, type Revision } from '@mangekyo/kernel';
 import { materialText, normalizeWord, textMaterialType } from './vocab-cue.ts';
 
 /**
  * 学习者在真实做题或阅读中主动标出的一处词句。每处出现各存一条事实，同词多题不覆盖旧来源。
- * 事实与命令载荷只保存来源引用与字符区间，不复制题干、原句、标题或作答；标词不是答错，
- * 判分只在读取时从绑定那次真实作答取，未知就如实未知。
+ * 来源正文与作答在读取时按授权打开，标记文本本身随原件的永久删除一并擦除。
  */
 export const studyMarkType = 'learner.studyMark';
 export const markStudyText = 'learner.markStudyText';
@@ -23,6 +22,8 @@ export type StudyMark = StudySource & {
   readonly region: StudyRegion;
   readonly start: number;
   readonly end: number;
+  /** 撤回是 correct 而非 retract（retract 会把 factId 永久墓碑化，导致同位置永远无法再标）。 */
+  readonly withdrawn?: boolean;
 };
 
 const id = (value: unknown, label: string) => {
@@ -46,9 +47,12 @@ export function studyKey(language: 'en' | 'zh', text: string) {
 
 function source(value: Record<string, unknown>): StudySource {
   if (value.kind === 'material') return { kind: 'material', materialId: String(id(value.materialId, '材料标识')), materialRev: rev(value.materialRev) };
-  const question = { kind: 'question' as const, paperId: String(id(value.paperId, '试卷标识')), paperRev: rev(value.paperRev), questionId: plain(value.questionId, '题位标识', 128) };
-  if (value.attemptId === undefined) return question;
-  return { ...question, attemptId: String(id(value.attemptId, '作答标识')) };
+  if (value.kind !== 'question') throw new Error('标词来源无效。');
+  return {
+    kind: 'question' as const, paperId: String(id(value.paperId, '试卷标识')), paperRev: rev(value.paperRev),
+    questionId: plain(value.questionId, '题位标识', 128),
+    ...(value.attemptId === undefined ? {} : { attemptId: String(id(value.attemptId, '作答标识')) }),
+  };
 }
 
 export function studyMark(input: unknown): StudyMark {
@@ -60,12 +64,27 @@ export function studyMark(input: unknown): StudyMark {
   if (typeof start !== 'number' || typeof end !== 'number' || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
       start < 0 || end <= start || end - start > 400 || end > 4000) throw new Error('标词位置无效。');
   const head = plain(value.head, '标词文本', 400);
-  return { ...source(value), language: value.language, key: studyKey(value.language, head), head, region: value.region, start, end };
+  return { ...source(value), language: value.language, key: studyKey(value.language, head), head, region: value.region, start, end,
+    ...(value.withdrawn === true ? { withdrawn: true as const } : {}) };
 }
 
 export const studyMarkId = (mark: StudyMark) => factId(stableId('study-mark', mark.kind === 'material' ? mark.materialId : mark.paperId,
   mark.kind === 'material' ? String(mark.materialRev) : `${mark.paperRev}:${mark.questionId}:${mark.attemptId ?? 'unsubmitted'}`,
   mark.region, String(mark.start), String(mark.end)));
+
+export async function openStudyMarkForWrite(read: Pick<ReadContext, 'fact'>, originalId: ReturnType<typeof factId>) {
+  let id = originalId;
+  const current = await read.fact(id, { mode: 'following' }).catch(error => {
+    if (isFactNotFound(error)) return undefined;
+    if (!isFactReadDenied(error) || error.reason !== 'retracted') throw error;
+    id = factId(stableId('study-mark-after-retraction', originalId));
+    return read.fact(id, { mode: 'following' }).catch(replacementError => {
+      if (isFactNotFound(replacementError)) return undefined;
+      throw replacementError;
+    });
+  });
+  return { id, current };
+}
 
 /** 撤回只移除这一处出现；同词别处的标记与出处不受影响。 */
 export function withdrawStudyMarkInput(input: unknown) {
@@ -74,6 +93,9 @@ export function withdrawStudyMarkInput(input: unknown) {
 }
 
 export type MarkedText = { readonly text: string; readonly title: string; readonly questionId?: string };
+export class StudyMarkUnavailable extends Error {
+  constructor(message: string, readonly status: 403 | 404 | 422) { super(message); }
+}
 
 /** 标记时绑定的那份来源正文：材料取钉住版本，题目取那次作答里冻结的题面。 */
 /** 材料走 teaching 读取器（改为仅保存立即不可读，D06）；题目/作答走 storage 读取器。 */
@@ -87,10 +109,18 @@ export async function readStudySource(readers: StudyReaders, mark: StudyMark, qu
   }
   // 题目来源只读事实、不依赖其它模块：绑定 attempt 时取那次作答冻结的题面，否则取钉住版本的试卷。
   const read = readers.question;
-  const frozen = mark.attemptId ? await readable(() => read.fact(factId(mark.attemptId!), { mode: 'following' })) : undefined;
-  const paper = frozen?.type === 'activity.workbookAttempt'
-    ? (frozen.value as { paper?: { title?: unknown; questions?: readonly { id?: string; prompt?: string }[] } }).paper
-    : (await readable(() => read.fact(factId(mark.paperId), { mode: 'pinned', rev: mark.paperRev })))?.value as { title?: unknown; questions?: readonly { id?: string; prompt?: string }[] } | undefined;
+  type Paper = { title?: unknown; questions?: readonly { id?: string; prompt?: string }[] };
+  const paperId = factId(mark.paperId);
+  const revision = await readable(() => read.fact(paperId, { mode: 'pinned', rev: mark.paperRev }));
+  if (revision?.type !== 'activity.workbookPaper') return;
+  let paper = revision.value as Paper;
+  if (mark.attemptId) {
+    const frozen = await readable(() => read.fact(factId(mark.attemptId!), { mode: 'following' }));
+    if (frozen?.type !== 'activity.workbookAttempt') return;
+    const attempt = frozen.value as { paperId?: string; paper?: Paper };
+    if (attempt.paperId !== mark.paperId || !attempt.paper) return;
+    paper = attempt.paper;
+  }
   const question = paper?.questions?.find(item => item.id === mark.questionId);
   return question?.prompt !== undefined && paper?.title !== undefined ? { title: String(paper.title), text: question.prompt } : questionText?.(mark.paperId, mark.paperRev, mark.questionId, mark.attemptId);
 }
@@ -113,6 +143,3 @@ export function studySentence(text: string, start: number, end: number) {
   const raw = text.slice(from, to), lead = raw.length - raw.trimStart().length;
   return { sentence: raw.trim().slice(0, 400), wordIndex: start - from - lead };
 }
-
-export type StudyMarkEvidence = { readonly ref: { readonly id: string; readonly rev: number }; readonly value: Json };
-export type StudyMarkRead = StudyMark & { readonly id: string; readonly rev: number };

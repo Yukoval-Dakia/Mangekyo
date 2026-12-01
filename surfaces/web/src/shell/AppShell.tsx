@@ -306,7 +306,7 @@ export function AppShell({
         <Icon name="plus" />
         <span>交入</span>
       </button>}
-      {nav("mobile-nav")}
+      {!focusingPaper && nav("mobile-nav")}
 
       <div className="drawer-scrim" data-open={drawer !== "none"} onClick={() => setDrawer("none")} aria-hidden="true" />
       <AiActivityDrawer

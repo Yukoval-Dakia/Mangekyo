@@ -39,7 +39,8 @@ export async function erasePayloads(tx: LearnerInsertScope, ids: readonly string
     WHERE r.learner_id=$1 AND r.fact_id=ANY($2)
     UNION
     SELECT id FROM commands WHERE learner_id=$1 AND type=ANY($3::text[])
-      AND (input #>> '{input,intakeId}'=ANY($2) OR input #>> '{input,materialId}'=ANY($2))
+      AND (input #>> '{input,intakeId}'=ANY($2) OR input #>> '{input,materialId}'=ANY($2)
+        OR input #>> '{input,id}'=ANY($2))
     UNION
     SELECT id FROM commands WHERE learner_id=$1 AND input #>> '{input,mountId}'=ANY($2)`,
   [learner,erased,commandTypes]);
