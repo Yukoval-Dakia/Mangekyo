@@ -95,6 +95,12 @@ it.skipIf(!testDatabaseUrl)('wires notion_read through the authorized host port 
       const query = {...alternative, requestId: 'nr-mcp-verify', expectedEpoch: '1'};
       await expect(notion.verifyPage(query)).resolves.toEqual({selectionId: 'mcp-page', epoch: '1', verified: true});
       const calls = fixture.state.calls;
+      for (const error of ['restricted_resource', 'object_not_found']) {
+        fixture.state.error = error;
+        await expect(notion.verifyPage(query)).rejects.toMatchObject({status: 403});
+        fixture.state.error = '';
+        expect(await notion.verifyPage(query)).toEqual({selectionId: 'mcp-page', epoch: '1', verified: true});
+      }
       await expect(notion.mutate('sync', { requestId: 'nr-mcp-sync', deletionWatermark: '0', selectionId: 'mcp-page', expectedEpoch: '1' }))
         .rejects.toMatchObject({status: 422});
       failWithdrawal = true;
@@ -104,7 +110,7 @@ it.skipIf(!testDatabaseUrl)('wires notion_read through the authorized host port 
       failWithdrawal = false;
       expect(await notion.disconnectOAuth()).toMatchObject({disconnected: true, remoteRevoked: true});
       await expect(notion.verifyPage(query)).rejects.toMatchObject({status: 409});
-      expect(fixture.state.calls).toBe(calls);
+      expect(fixture.state.calls).toBe(calls + 4);
       await expect(notion.disconnectOAuth()).resolves.toMatchObject({disconnected: true});
       expect((await notion.settings()).oauth.state).toBe('none');
       expect((await notion.settings()).watermark).toBe('0');

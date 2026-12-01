@@ -325,7 +325,17 @@ export function openStudioNotion(db: Db, capture: LoadedModule, afterFactsChange
       return { ...legacyNotionDisconnect(), disconnected: true, revision: crypto.randomUUID(), remoteRevoked: false };
     },
     verifyPage: (input: Record<string, unknown>) => verifyMcpPage(input, host.snapshot, live,
-      (selection, watermark) => provider(selection, watermark, notionConfirmPageAccess(selection.root, selection.root.id), selection.root.id, undefined, false),
+      async (selection, watermark) => {
+        try {
+          return await provider(selection, watermark, notionConfirmPageAccess(selection.root, selection.root.id), selection.root.id, undefined, false);
+        } catch (error) {
+          // Page verification never records a permanent denial: Notion can
+          // restore sharing and the same selection can be verified again.
+          if (error instanceof NotionSourceUnavailable && error.invalidated)
+            throw new RequestError(403, 'Notion 已撤回该来源的访问。');
+          throw error;
+        }
+      },
       RequestError),
     read: (id: string, view: string | null, send: (data: unknown) => void) =>
       openNotionRead({ snapshot: host.snapshot, locked: host.lockedTx, live, provider, stale, selectionAt, deletionWatermark, ownerAccess, learningReader, openFollowing, RequestError }, id, view, send),

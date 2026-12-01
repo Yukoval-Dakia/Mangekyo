@@ -8,7 +8,7 @@ import { completeNotionOAuthCallback, startNotionOAuth } from './notion-oauth.ts
 
 export async function mockNotion(page: (id: string) => unknown = () => null, separateIssuer = false) {
   const state = { refreshes: 0, exchanges: 0, calls: 0, reject: false, revoked: false, truncated: false,
-    legacy: false, registration: 0, omitExpiry: false, omitRefresh: false };
+    legacy: false, registration: 0, omitExpiry: false, omitRefresh: false, error: '' };
   const folder = await mkdtemp(join(tmpdir(), 'mangekyo-notion-fixture-'));
   let origin = '', authOrigin = '', issuer = '', challenge = '', redirect = '';
   const handler: RequestListener = async (req, res) => {
@@ -58,6 +58,8 @@ export async function mockNotion(page: (id: string) => unknown = () => null, sep
         if (rpc.params.name !== 'notion-fetch') return send({}, 400);
         state.calls++;
         const result = page(rpc.params.arguments.id);
+        if (state.error) return send({ jsonrpc: '2.0', id: rpc.id, result: { isError: true,
+          content: [{ type: 'text', text: JSON.stringify({ error: { code: state.error } }) }] } });
         const payload = result && typeof result === 'object' && state.truncated ? { ...result, unknown_block_ids: [rpc.params.arguments.id], truncated: true } : result;
         res.writeHead(200, { 'Content-Type': 'text/event-stream' }).end(`data: ${JSON.stringify({
           jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text: JSON.stringify(payload) }] },
