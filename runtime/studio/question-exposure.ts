@@ -7,7 +7,7 @@ import { posttestSubmissionType } from '../../modules/activity/retention-posttes
 import { workbookAttemptType } from '../../modules/activity/workbook-values.ts';
 import { independentArithmeticV1 } from '../../modules/content/arithmetic-practice.ts';
 import { learningPythonReadLabel, questionNegativeRefs } from '../../executors/teaching/question-read-receipts.ts';
-import { questionReceiptsCurrent as questionReceiptsCurrentHost } from '../../modules/companion/question-exposure-studio-host.ts';
+import { questionReceiptsCurrent as questionReceiptsCurrentHost } from '../../modules/plan/question-exposure-studio-host.ts';
 import { purpose, teachingRead } from './identity.ts';
 
 export const companionReplyStartedLabel = 'local:companion-reply-started';

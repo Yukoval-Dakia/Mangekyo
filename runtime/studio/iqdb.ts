@@ -16,7 +16,7 @@ import { materialType } from '../../modules/content/intake-question-bank.ts';
 import { buildAuthoredQuestionCommands } from '../../modules/content/question-authoring.ts';
 import { findUnexposedVariantInPool } from '../../modules/content/variant-pool.ts';
 import { resolveKnowledgeEntity, type ResolvableEntityInput } from '../../modules/content/entity-resolver.ts';
-import { foldingInputsFromSnapshots } from '../../modules/companion/archetype-folding-input.ts';
+import { foldingInputsFromSnapshots } from '../../modules/plan/archetype-folding-input.ts';
 import { conceptLinksFromSnap, loadExposedQuestionIds, selectionEvidenceRows } from '../../modules/learner/iqdb-selection-host.ts';
 import { createIqdbStudioHost, type IssueBankCallback } from '../../modules/learner/iqdb-studio-host.ts';
 import { parseRequest, purpose, storageRead, studioHost } from './identity.ts';

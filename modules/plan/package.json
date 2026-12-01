@@ -40,7 +40,8 @@
     "./facts/vocab-deck-practice": "./vocab-deck-practice.ts",
     "./facts/dual-backtrace": "./dual-backtrace.ts",
     "./facts/near-miss-pool": "./near-miss-pool.ts",
-    "./facts/metacognitive-patterns": "./metacognitive-patterns.ts"
+    "./facts/metacognitive-patterns": "./metacognitive-patterns.ts",
+    "./facts/maintenance-policy": "./maintenance-policy.ts"
   },
   "dependencies": {
     "@mangekyo/kernel": "workspace:*",

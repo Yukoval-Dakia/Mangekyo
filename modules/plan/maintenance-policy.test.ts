@@ -42,7 +42,7 @@ const baseInput = (overrides: Partial<MaintenanceBuildInput> = {}): MaintenanceB
   ...overrides,
 });
 
-describe('modules/companion/maintenance-policy (Track AO-2A)', () => {
+describe('modules/plan/maintenance-policy (Track AO-2A)', () => {
   it('gates triggers strictly on carePaused, empty concepts, cooldowns, new signals, and idle backlog', () => {
     expect(buildMaintenanceContext(baseInput({ carePaused: true }))).toBeNull();
     expect(buildMaintenanceContext(baseInput({ concepts: [] }))).toBeNull();

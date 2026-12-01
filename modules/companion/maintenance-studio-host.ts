@@ -26,7 +26,7 @@ import {
   type MaintenanceContext,
   type MaintenanceConceptUse,
   type MaintenanceProposal, type TextbookLearningGoal, type TextbookMaintenanceTarget,
-} from './maintenance-policy.ts';
+} from '@mangekyo/module-plan/facts/maintenance-policy';
 import { runLivingMineMaintenanceAddons, scanForegroundActive, scanStickyFactIds } from './living-mine-host.ts';
 import { type ResearchPace } from './research.ts';
 import type { FlowGraphSnapshot } from '@mangekyo/module-learner/facts/record-flow';

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { commandId, createAuthorizedFactReader, factId, isFactNotFound, listFactIds, stableId, type Db, type FactSnapshot, type Json, type JsonObject, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { EffectIdentityMismatch, expireResearchAnalysis, readActiveEffectStatus, recordCompletedEffect, runEffect } from '../../kernel/src/work/effects.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
-import { extractMaintenanceInputFromFlow, textbookMaintenanceTopics, type TextbookMaintenanceTarget } from '../../modules/companion/maintenance-policy.ts';
+import { extractMaintenanceInputFromFlow, textbookMaintenanceTopics, type TextbookMaintenanceTarget } from '../../modules/plan/maintenance-policy.ts';
 import { scanForegroundActive } from '../../modules/companion/living-mine-host.ts';
 import { extractAttemptItemDurations, MAINTENANCE_CALL_LABEL, runKnowledgeMaintenanceHost, shouldSkipNeedsReview, skipMaintenance } from '../../modules/companion/maintenance-studio-host.ts';
 import { buildAuthoredQuestionCommands } from '../../modules/content/question-authoring.ts';

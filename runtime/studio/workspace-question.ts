@@ -2,7 +2,7 @@ import { toolFailure } from '../../executors/teaching/learning-tools.ts';
 import { validateInteractiveArtifactV1 } from '../../executors/teaching/interactive-artifact.ts';
 import { isUneditedCompanionDraft } from '../../kernel/src/commands/writes.ts';
 import { createAuthorizedFactReader, type Db, type ReadTransaction } from '../../kernel/src/host-api.ts';
-import { openWorkspaceQuestionHost, type DraftWitness } from '../../modules/companion/workspace-question-host.ts';
+import { openWorkspaceQuestionHost, type DraftWitness } from '../../modules/plan/workspace-question-host.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { purpose, studioHost, studioLearner, studioModule } from './identity.ts';
 import { confirmNotionRead, createNotionReader } from './notion.ts';

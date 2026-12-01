@@ -20,7 +20,7 @@ export { displayOf } from '../../modules/activity/workspace-source-projection.ts
 import { setWorkspaceTeachingCommand, validateWorkspaceTeachingRequest, workspaceEntryType, WorkspaceInputError, workspaceTeachingUse } from '../../modules/activity/workspace-values.ts';
 import { intakeFactType } from '../../modules/capture/intake-values.ts';
 import { createWorkspaceAccessHost } from '../../modules/companion/workspace-access-host.ts';
-import { conceptVisualEnhancementFor } from '../../modules/companion/concept-visual.ts';
+import { conceptVisualEnhancementFor } from '../../modules/plan/concept-visual.ts';
 import { assetType, parseAsset } from '../../modules/content/asset.ts';
 import { validateArtifact } from '../../surfaces/shared/presentation/index.ts';
 import { goalType } from '../../modules/plan/goal-values.ts';
