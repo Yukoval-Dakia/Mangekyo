@@ -380,6 +380,25 @@
   line-height: 1.6;
 }
 
+details.calibration-card--details > summary {
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 15px;
+  color: var(--mo-ink);
+}
+
+details.calibration-card--details > summary span {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--mo-muted);
+}
+
+details.calibration-card--details[open] > summary {
+  padding-bottom: 4px;
+}
+
 .danger {
   color: var(--mo-danger);
 }

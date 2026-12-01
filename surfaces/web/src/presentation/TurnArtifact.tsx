@@ -62,12 +62,7 @@ export function TurnArtifact({ snapshot, apply }: { snapshot: ArtifactSnapshotV1
     retry.current = intent;
     try {
       const result = await sendIntent(snapshot, intent);
-      const node = snapshot.view.sections
-        .flatMap((section) => section.nodes)
-        .find((n) => n.id === intent.action.nodeId);
-      setReceipt(
-        node?.kind === 'action' ? '服务器已接收「' + node.label + '」操作。' : '服务器已接收本次操作。',
-      );
+      setReceipt('已保存');
       retry.current = undefined;
       apply(snapshot, result.snapshot);
     } catch (error) {
@@ -112,7 +107,7 @@ export function TurnArtifact({ snapshot, apply }: { snapshot: ArtifactSnapshotV1
       {snapshot.prediction && <p>当时的预测 · {snapshot.prediction.answer.text}</p>}
       {snapshot.commandId && (
         <p>
-          {snapshot.submitted ? '已提交' : '已记录'} · 回执 {snapshot.commandId}
+          {snapshot.submitted ? '已提交' : '已保存'}
         </p>
       )}
       {problem && retry.current && <button onClick={() => dispatch(retry.current!)}>重发原请求</button>}

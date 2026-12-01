@@ -35,8 +35,7 @@ const freePort = () => new Promise<number>((resolve, reject) => {
   const probe = createServer();
   probe.once('error', reject).listen(0, '127.0.0.1', () => {
     const addr = probe.address();
-    probe.close(() => resolve(typeof addr === 'object' && addr ? addr.port : 0));
-  });
+    probe.close(() => resolve(typeof addr === 'object' && addr ? addr.port : 0));});
 });
 
 const f0 = { learner_id: studioLearner, purpose: ['teaching'] };
@@ -67,8 +66,7 @@ async function startW5Server(db: any, deps: { retentionComparison: any; pythonHo
   const classrooms = openClassrooms(db, activity, createStudioCommandHooks());
   const pack = w5RoutePack(db, {
     retentionComparison: deps.retentionComparison, assessmentSlotType: workbookAssessmentSlot,
-    ...(deps.pythonHost === undefined ? {} : { pythonHost: deps.pythonHost }),
-  });
+    ...(deps.pythonHost === undefined ? {} : { pythonHost: deps.pythonHost }),});
   const port = await freePort();
   const server = serve(db, { classrooms } as never, {} as never, {} as never, { carePause, routePacks: [pack] } as never, port);
   await new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve));
@@ -76,8 +74,7 @@ async function startW5Server(db: any, deps: { retentionComparison: any; pythonHo
     const res = await fetch(`http://127.0.0.1:${port}${path}`, payload === undefined
       ? { method, headers }
       : { method, headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(payload) });
-    return { status: res.status, body: await res.json().catch(() => null) };
-  };
+    return { status: res.status, body: await res.json().catch(() => null) };};
   return { api, close: () => new Promise(resolve => server.close(() => resolve())) };
 }
 
@@ -96,8 +93,7 @@ it.skipIf(!testDatabaseUrl)('W5 host: study-method library, cross-template undo 
 
       // P0-2: frontend bare undoToken (`...:v1` without `:create`) + post-erasure save/undo work cleanly without Catch-22.
       await db.tx({ learner: studioLearner }, (tx: any) => tx.withLearnerWrite(async (tick: any) => {
-        await tx.insert('erasure_requests', { learner_id: studioLearner, request_id: 'er-1', root_id: stableId('er', 'r1'), expected_rev: 1, generation: tick });
-      }));
+        await tx.insert('erasure_requests', { learner_id: studioLearner, request_id: 'er-1', root_id: stableId('er', 'r1'), expected_rev: 1, generation: tick });}));
       const staleWm = await api('POST', '/api/study-method-templates', { ...templatePayload(), deletionWatermark: '0' });
       expect([staleWm.status, staleWm.body?.code]).toEqual([409, 'deletion_watermark_stale']);
 
@@ -137,8 +133,7 @@ it.skipIf(!testDatabaseUrl)('W5 host: study-method library, cross-template undo 
 
       const sessionId = stableId('w5c', 's1'), classroomId = factId(stableId('classroom', sessionId));
       const frozenPlan = instantiateStudyMethodPlan(parseStudyMethodTemplate(saved.body.template), {
-        instanceId: 'w5-plan-1', instantiatedAtIso: '2026-01-01T00:00:00.000Z',
-      });
+        instanceId: 'w5-plan-1', instantiatedAtIso: '2026-01-01T00:00:00.000Z',});
       // P2-3: parseStudyMethodPlanInstance enforces teach_companion invariant symmetrically.
       expect(() => parseStudyMethodPlanInstance({
         ...frozenPlan, steps: [{ ...step(1, 'teach_companion'), stepIndex: 0, status: 'pending' }],
@@ -147,9 +142,7 @@ it.skipIf(!testDatabaseUrl)('W5 host: study-method library, cross-template undo 
         await seedTurn(tx, tick, sessionId, stableId('w5c', 'fb1'), { sessionId, parentId: null, answer: 'x', classroom: { mode: 'start', evidence: [] } }, { classroomPlan: ['第一步：先独立预测'] });
         await seedFact(tx, tick, classroomId, 'activity.classroom', {
           topic: '函数单调性', minutes: 20, sessionId, status: 'active', steps: [], plans: [],
-          lastTurnId: sessionId, studyMethodPlan: frozenPlan, pending: { turnId: sessionId, kind: 'start' },
-        });
-      }));
+          lastTurnId: sessionId, studyMethodPlan: frozenPlan, pending: { turnId: sessionId, kind: 'start' },});}));
       expect((await api('GET', `/api/classrooms/${classroomId}`)).body.studyMethodPlan).toEqual(frozenPlan);
 
       // P1-2: undo v2 -> re-save v2 with new content -> undo v2 again -> undo v1 -> re-save v1 cleanly.
@@ -187,9 +180,7 @@ it.skipIf(!testDatabaseUrl)('W5 host: study-method library, cross-template undo 
         topic: '测试', minutes: 10, requestId: 'w5-classroom-ref-2', studyMethodTemplateId: 'w5_custom_method',
       })).status).toBe(400);
     } finally {
-      await close();
-    }
-  }));
+      await close();}}));
 
 it.skipIf(!testDatabaseUrl)('W5 host: code-test-suite@1 sandbox strips expectations, validates workbookAssessmentValue and surfaces partial sandboxResult', { timeout: 120_000 }, () =>
   withLearnerDatabase(studioLearner, async db => {
@@ -207,10 +198,8 @@ it.skipIf(!testDatabaseUrl)('W5 host: code-test-suite@1 sandbox strips expectati
         language: 'javascript', limits: { timeoutMs: 2000, memoryMb: 128, maxOutputBytes: 4096 },
         cases: [
           { caseId: 'visible', input: '2', expectedOutput: '4', weight: 1 },
-          { caseId: 'hidden', input: '3', expectedOutput: '6', weight: 1, hidden: true },
-        ],
-        qualitativeDimensions: ['code_quality'],
-      },
+          { caseId: 'hidden', input: '3', expectedOutput: '6', weight: 1, hidden: true },],
+        qualitativeDimensions: ['code_quality'],},
     } as any;
     expect(() => validateBankItem({ ...item, criteria: [criterion] }, { id: 'p', rev: 1 } as never)).not.toThrow();
 
@@ -239,8 +228,7 @@ it.skipIf(!testDatabaseUrl)('W5 host: code-test-suite@1 sandbox strips expectati
     expect(hiddenCase).toMatchObject({ passed: false, diagnostic: '隐藏用例未通过。' });
     expect(hiddenCase.stderr).toBeUndefined();
     expect((outcome as any).sandboxResult.qualitativeDimensions).toEqual([
-      expect.objectContaining({ dimension: 'code_quality', state: 'unknown', countsTowardMastery: false }),
-    ]);
+      expect.objectContaining({ dimension: 'code_quality', state: 'unknown', countsTowardMastery: false }),]);
 
     // P1-3: partial code-sandbox outcome keeps pending status AND surfaces sandboxResult on workbookAttemptView.
     const partialOutcome = await evaluateCodeSandboxCriterion({ ...item, criteria: [criterion] }, criterion, submission,
@@ -257,8 +245,7 @@ it.skipIf(!testDatabaseUrl)('W5 host: code-test-suite@1 sandbox strips expectati
         assessmentRelease: release },
     } as any, [], partialFormal.result);
     expect(view.feedback[0]).toMatchObject({ result: 'pending' });
-    expect((view.feedback[0] as any).sandboxResult).toMatchObject({ state: 'partial', passedCount: 1 });
-  }));
+    expect((view.feedback[0] as any).sandboxResult).toMatchObject({ state: 'partial', passedCount: 1 });}));
 
 it.skipIf(!testDatabaseUrl)('W5 host: calc bindings enforce teaching purpose, deduplicate shared sources, replay after revoke, and never leak narrowed hashes', { timeout: 120_000 }, () =>
   withLearnerDatabase(studioLearner, async db => {
@@ -271,17 +258,14 @@ it.skipIf(!testDatabaseUrl)('W5 host: calc bindings enforce teaching purpose, de
     const calcData = { media: 'series_json', points: [1, 2, 3] };
     const digest = await calcOutputDigest(calcData);
     await db.tx({ learner: studioLearner }, (tx: any) => tx.withLearnerWrite(async (tick: any) => {
-      await seedFact(tx, tick, sourceId, 'content.calcOutput', calcData, ['teaching', 'storage']);
-    }));
+      await seedFact(tx, tick, sourceId, 'content.calcOutput', calcData, ['teaching', 'storage']);}));
 
     const view = {
       version: 1, id: 'v1', revision: 'r1', title: '图', fallback: '图 @calc_speed 和 @calc_copy。',
-      sections: [{ id: 's1', title: '段', layout: 'stack', nodes: [{ kind: 'text', id: 'n1', text: '曲线 @calc_speed 与 @calc_copy。' }] }],
-    };
+      sections: [{ id: 's1', title: '段', layout: 'stack', nodes: [{ kind: 'text', id: 'n1', text: '曲线 @calc_speed 与 @calc_copy。' }] }],};
     const binding = (overrides: Record<string, unknown> = {}) => ({
       handle: '@calc_speed', artifactId: sourceId, artifactRev: 1, outputSha256: digest,
-      producer: 'python_calculation_sandbox', mediaKind: 'series_json', frozenAtIso: '2026-01-01T00:00:00.000Z', ...overrides,
-    });
+      producer: 'python_calculation_sandbox', mediaKind: 'series_json', frozenAtIso: '2026-01-01T00:00:00.000Z', ...overrides,});
     const dualBindings = [binding(), binding({ handle: '@calc_copy' })];
     await expect(db.snapshot({ learner: studioLearner }, (tx: any) =>
       freezeCalcBindingsForMount(createCommandReadContext(tx, 'teaching'), view as never, [binding({ seriesSummary: { pointCount: 3, answer: '42' } }), binding({ handle: '@calc_copy' })])))
@@ -289,8 +273,7 @@ it.skipIf(!testDatabaseUrl)('W5 host: calc bindings enforce teaching purpose, de
 
     const t1 = stableId('w5calc', 't1');
     await db.tx({ learner: studioLearner }, (tx: any) => tx.withLearnerWrite(async (tick: any) => {
-      await seedTurn(tx, tick, t1, stableId('w5calc', 'fb'), { sessionId: t1, parentId: null, answer: 'x' }, {});
-    }));
+      await seedTurn(tx, tick, t1, stableId('w5calc', 'fb'), { sessionId: t1, parentId: null, answer: 'x' }, {});}));
     const check = (async () => {}) as any;
     const authorize = async () => ({ version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: '1', inputs: [] }) as any;
     const args = { view, calcBindings: dualBindings };
@@ -309,8 +292,7 @@ it.skipIf(!testDatabaseUrl)('W5 host: calc bindings enforce teaching purpose, de
     const v2Digest = await calcOutputDigest(v2Data);
     await db.tx({ learner: studioLearner }, (tx: any) => tx.withLearnerWrite(async (tick: any) => {
       await tx.query(`UPDATE facts SET current_rev=2, purpose=ARRAY['storage'], changed_tick=$2 WHERE learner_id=$1 AND id=$3`, [studioLearner, tick, sourceId]);
-      await tx.insert('fact_revs', { learner_id: studioLearner, purpose: ['storage'], sticky: false, fact_id: sourceId, rev: 2, kind: 'value', author: 'learner', command_id: 'narrow', tick, data: JSON.stringify(v2Data) });
-    }));
+      await tx.insert('fact_revs', { learner_id: studioLearner, purpose: ['storage'], sticky: false, fact_id: sourceId, rev: 2, kind: 'value', author: 'learner', command_id: 'narrow', tick, data: JSON.stringify(v2Data) });}));
     const narrowedSnap = (await read()).snapshots.find((row: any) => row.mountId === mountId)!;
     expect(narrowedSnap.calcVerification).toMatchObject({ status: 'missing_keep_frozen', preservedFrozen: true });
     expect(JSON.stringify(narrowedSnap)).not.toContain(v2Digest);
@@ -319,34 +301,28 @@ it.skipIf(!testDatabaseUrl)('W5 host: calc bindings enforce teaching purpose, de
     expect(await mountArtifact(db, t1, 3, args, authorize)).toMatchObject({ state: 'done', mountId });
     expect(await mountArtifact(db, t1, 3, {
       ...args, calcBindings: [binding({ outputSha256: v2Digest }), binding({ handle: '@calc_copy', outputSha256: v2Digest })],
-    }, authorize)).toMatchObject({ code: 'invalid_args' });
-  }));
+    }, authorize)).toMatchObject({ code: 'invalid_args' });}));
 
 it.skipIf(!testDatabaseUrl)('W5 host: shadow-pk avoids pending starvation/nested tx and exam-pacing sends authorized CanonicalEvidenceSliceV1', { timeout: 120_000 }, () =>
   withLearnerDatabase(studioLearner, async db => {
     const pEstimate = (probability: number) => ({
       kind: 'probabilistic' as const, probability, interval: [probability, probability] as const,
       uncertainty: 0, effectiveEvidence: 5,
-      bucket: { kcId: 'kc1', representation: 'r', context: 'c', method: 'm' }, basis: null,
-    });
+      bucket: { kcId: 'kc1', representation: 'r', context: 'c', method: 'm' }, basis: null,});
     const replayCases = Array.from({ length: 20 }, (_, index) => ({
       forecastId: `f${index}`, exposure: 'independent' as const, observed: 'correct' as const,
       recorded: { method: { id: 'recorded-method', version: '1' }, estimate: pEstimate(0.35), status: 'matched' as const },
       shadow: { estimate: pEstimate(0.95), status: 'matched' as const },
-      baseline: { probability: 0.5 },
-    }));
+      baseline: { probability: 0.5 },}));
     const summary = summarizeRetentionReplay(replayCases);
     const key = stableId('w5shadow', 'cmp');
     const retentionComparison = {
-      get: async (slotKey: string) => (slotKey === key ? { state: 'complete', value: summary } : undefined),
-    };
+      get: async (slotKey: string) => (slotKey === key ? { state: 'complete', value: summary } : undefined),};
     const derivedInputs: unknown[] = [];
     const pythonHost = {
       derive: async (deriver: string, input: unknown) => {
         derivedInputs.push({ deriver, input });
-        return { kind: 'ok', outcome: { kind: 'value', value: { method_version: 'plan/exam-pacing@1', attempts: [], strategy: { kind: 'unknown', reason: 'insufficient-comparable-attempts' } } } };
-      },
-    };
+        return { kind: 'ok', outcome: { kind: 'value', value: { method_version: 'plan/exam-pacing@1', attempts: [], strategy: { kind: 'unknown', reason: 'insufficient-comparable-attempts' } } } };},};
     const { api, close } = await startW5Server(db, { retentionComparison, pythonHost });
     try {
       expect((await api('GET', '/api/retention/shadow-pk')).body).toMatchObject({ verdict: 'insufficient_sample', memoryLayerBoundary: 'read_only_proposal' });
@@ -359,9 +335,7 @@ it.skipIf(!testDatabaseUrl)('W5 host: shadow-pk avoids pending starvation/nested
         for (let i = 0; i < 10; i += 1) {
           const pk = stableId('w5shadow', `pend${i}`);
           await tx.insert('slot_state', { learner_id: studioLearner, slot_type: retentionComparisonWork, slot_key: pk, scope_keys: '{}', changed_tick: tick });
-          await requestWork(tx, tick, { slotType: retentionComparisonWork, slotKey: pk, deriver: 'learner/retention-comparison@1' });
-        }
-      }));
+          await requestWork(tx, tick, { slotType: retentionComparisonWork, slotKey: pk, deriver: 'learner/retention-comparison@1' });}}));
       const withData = await api('GET', '/api/retention/shadow-pk');
       expect(withData.status).toBe(200);
       expect(withData.body).toMatchObject({ memoryLayerBoundary: 'read_only_proposal', shadow: { eligible: 20 } });
@@ -374,8 +348,7 @@ it.skipIf(!testDatabaseUrl)('W5 host: shadow-pk avoids pending starvation/nested
       const revokedMat = factId(stableId('w5pace', 'revokedMat'));
       const paperDoc = {
         title: '节奏测试卷', materialId: null, savedAt: '2026-01-01T00:00:00.000Z',
-        questions: [{ id: 'q1', kind: 'numeric', prompt: '1+1=?', answer: 2, tolerance: 0, unit: null, explanation: null }],
-      };
+        questions: [{ id: 'q1', kind: 'numeric', prompt: '1+1=?', answer: 2, tolerance: 0, unit: null, explanation: null }],};
       const revokedMatPaper = { ...paperDoc, materialId: revokedMat };
       const attempt1 = factId(stableId('w5pace', 'a1')), attempt0 = factId(stableId('w5pace', 'a0'));
       const attempt2 = factId(stableId('w5pace', 'a2')), attemptRevMat = factId(stableId('w5pace', 'aMat'));
@@ -399,8 +372,7 @@ it.skipIf(!testDatabaseUrl)('W5 host: shadow-pk avoids pending starvation/nested
         await tx.query('UPDATE facts SET retracted_rev=1 WHERE learner_id=$1 AND id=$2', [studioLearner, attempt2]);
         await seedFact(tx, tick, attemptRevMat, workbookAttemptType, {
           ...baseAttempt, requestId: 'request-003', paperId: pRevokedMat, paper: revokedMatPaper, effectiveDurationMs: 7000, submittedAt: '2026-01-04T00:00:00.000Z',
-        }, ['storage', 'teaching']);
-      }));
+        }, ['storage', 'teaching']);}));
 
       expect((await api('GET', '/api/papers/exam-pacing')).status).toBe(200);
       const lastInput = derivedInputs.at(-1) as any;
@@ -409,19 +381,15 @@ it.skipIf(!testDatabaseUrl)('W5 host: shadow-pk avoids pending starvation/nested
         clock_watermark: expect.stringMatching(/^\d+$/),
         as_of_at: expect.stringMatching(/Z$/),
         constraints: { budget_min: null, locks: [], deadlines: [] },
-        candidate_pool: [],
-      });
+        candidate_pool: [],});
       const pacingEvents = lastInput.input.events.filter((e: any) => e.exam_pacing);
       expect(pacingEvents.map((e: any) => e.ref).sort()).toEqual([attempt0, attempt1].sort());
       expect(pacingEvents.find((e: any) => e.ref === attempt1)).toMatchObject({
-        effective_duration_ms: 12000, exam_pacing: { paper_key: JSON.stringify([p1, 1]) },
-      });
+        effective_duration_ms: 12000, exam_pacing: { paper_key: JSON.stringify([p1, 1]) },});
       // 0ms attempt omits effective_duration_ms so plan/exam-pacing@1 never rejects the slice!
       expect(pacingEvents.find((e: any) => e.ref === attempt0)?.effective_duration_ms).toBeUndefined();
       // Within-attempt item pacing events are emitted!
       expect(lastInput.input.events.some((e: any) => e.exam_pacing_item?.item_id === 'q1')).toBe(true);
       expect((await api('GET', '/api/papers/exam-pacing?paperId=not-a-ulid')).status).toBe(400);
     } finally {
-      await close();
-    }
-  }));
+      await close();}}));

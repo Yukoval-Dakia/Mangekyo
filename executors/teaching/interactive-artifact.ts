@@ -44,6 +44,13 @@ const sampled = objectOf({ source: identifier, values: list(coord, 128) });
 const position = union(coord, sampled);
 const point = objectOf({ x: coord, y: coord });
 const paint = choice('ink', 'muted', 'liquid', 'paper', 'none');
+const langTagRule: Rule = { ...word(16), pattern: '^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$' };
+// 文字锚定的跟读句：lang 可选，绝不携带服务端字节资产 assetId。
+const shadowNodeRule: Rule = {
+  type: 'object',
+  properties: { kind: literal('shadow'), id: identifier, label, lang: langTagRule },
+  required: ['kind', 'id', 'label'],
+};
 const shape = union(
   objectOf({ kind: literal('polygon'), id: identifier, points: list(point, 96, 3), fill: paint, stroke: paint }),
   objectOf({ kind: literal('line'), id: identifier, points: list(point, 96, 2), stroke: paint }),
@@ -102,6 +109,7 @@ const node = union(
   objectOf({ kind: literal('note'), id: identifier, label }),
   objectOf({ kind: literal('listen'), id: identifier, label, lanes: list(identifier, 4), bpm: num(40, 200) }),
   objectOf({ kind: literal('asset'), id: identifier, label, assetId: identifier, media: choice('image', 'audio') }),
+  shadowNodeRule,
   objectOf({
     kind: literal('action'),
     id: identifier,
@@ -262,6 +270,7 @@ export type InteractiveNodeV1 =
   | { readonly kind: 'note'; readonly id: string; readonly label: string }
   | { readonly kind: 'listen'; readonly id: string; readonly label: string; readonly lanes: readonly string[]; readonly bpm: number }
   | { readonly kind: 'asset'; readonly id: string; readonly label: string; readonly assetId: string; readonly media: 'image' | 'audio' }
+  | { readonly kind: 'shadow'; readonly id: string; readonly label: string; readonly lang?: string }
   | { readonly kind: 'action'; readonly id: string; readonly label: string; readonly inputs: readonly string[]; readonly intent: 'explore' | 'saveDraft' | 'submit' | 'requestHelp' | 'requestReveal' };
 export type InteractiveSectionV1 = {
   readonly id: string;

@@ -19,6 +19,14 @@ const sampled = obj({ source: id, values: list(coord, 128) });
 const position = union(coord, sampled);
 const point = obj({ x: coord, y: coord });
 const paint = choice('ink', 'muted', 'liquid', 'paper', 'none');
+const langTag = { ...word(16), pattern: '^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$' };
+/** 文字锚定的跟读句：不携带服务端字节资产，音频由挂载后的本机示范音或本机合成音提供。 */
+const shadowNode: Schema<{ kind: 'shadow'; id: string; label: string; lang?: string }> = {
+  type: 'object',
+  properties: { kind: literal('shadow'), id, label, lang: langTag },
+  required: ['kind', 'id', 'label'],
+  additionalProperties: false,
+};
 const shape = union(
   obj({ kind: literal('polygon'), id, points: list(point, 96, 3), fill: paint, stroke: paint }),
   obj({ kind: literal('line'), id, points: list(point, 96, 2), stroke: paint }),
@@ -77,6 +85,7 @@ const node = union(
   obj({ kind: literal('note'), id, label }),
   obj({ kind: literal('listen'), id, label, lanes: list(id, 4), bpm: num(40, 200) }),
   obj({ kind: literal('asset'), id, label, assetId: id, media: choice('image', 'audio') }),
+  shadowNode,
   obj({
     kind: literal('action'),
     id,
@@ -127,5 +136,5 @@ export const presentationCatalog = {
   actions:
     'Edits are local. An action node emits only its inputs (range, selection or note IDs) and their edits. Trace keeps the most recent 128 settled edits in this revision; omitted counts all earlier edits across inputs. Release or blur settles a slider gesture. The host decides whether it can accept the request.',
   assets:
-    'assetId names a host-resolved raster image or audio blob. Wire definitions cannot supply URLs or markup.',
+    'assetId names a host-resolved raster image or audio blob. Wire definitions cannot supply URLs or markup. A shadow node is a text-anchored read-aloud sentence: label is the sentence and optional lang is its BCP-47 language; it never carries assetId or audio bytes.',
 } as const;

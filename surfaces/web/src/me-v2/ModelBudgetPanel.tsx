@@ -2,7 +2,6 @@ import { Icon } from '../icons';
 import { ResearchSettings } from '../research';
 import { forTask } from '../model-route';
 import { taskLabels, type ModelTask } from '../model-route';
-import { DecisionTraceCard } from './DecisionTraceCard';
 import type { ModelBudgetPanelProps } from './types';
 
 function CompanionModelCard({ settings, onOpenSettings }: { settings: ModelBudgetPanelProps['settings']; onOpenSettings: (() => void) | undefined }) {
@@ -38,7 +37,7 @@ function CompanionModelCard({ settings, onOpenSettings }: { settings: ModelBudge
               })}
             </ul>
           )}
-          <p className="me-v2-foot">修改模型、密钥、按用途分配与 MCP 服务，请学习设置。</p>
+          <p className="me-v2-foot">模型与密钥设置请打开右上角「学习设置」。</p>
         </>
       ) : (
         <div className="me-v2-empty">
@@ -58,8 +57,6 @@ function CompanionModelCard({ settings, onOpenSettings }: { settings: ModelBudge
 export function ModelBudgetPanel({
   settings,
   onOpenSettings,
-  decisionTraces,
-  onNavigate,
 }: ModelBudgetPanelProps) {
   return (
     <div className="me-v2-stack">
@@ -68,7 +65,6 @@ export function ModelBudgetPanel({
         <div className="me-v2-card-head"><h2 id="me-v2-budget">后台教研</h2></div>
         <ResearchSettings />
       </article>
-      <DecisionTraceCard decisionTraces={decisionTraces} onNavigate={onNavigate} />
     </div>
   );
 }

@@ -2059,6 +2059,11 @@
   color: var(--muted);
 }
 
+.vc-link {
+  color: var(--primary);
+  font-weight: 600;
+}
+
 .vc-bar-word {
   font-size: 13.5px;
   color: var(--muted);

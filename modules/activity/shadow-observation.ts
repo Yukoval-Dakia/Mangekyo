@@ -82,8 +82,8 @@ export function shadowObservationInput(input: unknown): ShadowObservationInput {
   };
 }
 
-/** 在挂载的作品视图里找到某个音频块；只接受 media 为 audio 的 asset 节点。 */
-export function findAudioAsset(view: unknown, nodeId: string): { readonly assetId: string; readonly label: string } | undefined {
+/** 在挂载的作品视图里找到某个音频块；接受 media 为 audio 的 asset 节点与文字锚定的 shadow 节点。 */
+export function findAudioAsset(view: unknown, nodeId: string): { readonly assetId?: string; readonly label: string } | undefined {
   const stack: unknown[] = [view];
   while (stack.length) {
     const current = stack.pop();
@@ -93,6 +93,10 @@ export function findAudioAsset(view: unknown, nodeId: string): { readonly assetI
     if (node.kind === 'asset' && node.id === nodeId) {
       if (node.media !== 'audio' || typeof node.assetId !== 'string' || typeof node.label !== 'string') return undefined;
       return { assetId: node.assetId, label: node.label };
+    }
+    if (node.kind === 'shadow' && node.id === nodeId) {
+      if (typeof node.label !== 'string') return undefined;
+      return { label: node.label };
     }
     stack.push(...Object.values(node));
   }

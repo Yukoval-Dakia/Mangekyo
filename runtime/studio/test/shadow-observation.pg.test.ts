@@ -100,8 +100,9 @@ it('shadow observation: 明文不落库、授权共享闸门、失败降级与�
       expect((await api('GET', `/api/artifacts/assets/${invalidAsset}?session=${session}`)).status).toBe(404);
       const read = await db.snapshot({ learner: studioLearner }, tx => turnArtifacts(tx, session, session, (async () => undefined) as never));
       expect(read.snapshots.map(s => s.mountId)).toContain(mountId);
-      const invalidNode = read.snapshots.find(s => s.mountId === (secondMount as { mountId: string }).mountId)?.view.sections[0]?.nodes[0] as { kind: string; text?: string } | undefined;
-      expect(invalidNode).toMatchObject({ kind: 'text', text: expect.stringContaining('媒体尚未授权') });
+      const invalidNode = read.snapshots.find(s => s.mountId === (secondMount as { mountId: string }).mountId)?.view.sections[0]?.nodes[0] as { kind: string; id?: string; label?: string; assetId?: string } | undefined;
+      expect(invalidNode).toMatchObject({ kind: 'shadow', id: 'n-invalid', label: 'bad take' });
+      expect(invalidNode).not.toHaveProperty('assetId');
       await db.query('UPDATE facts SET purpose=$3 WHERE learner_id=$1 AND id=$2', [studioLearner, materialId, ['capture']]);
       const revoked = await db.snapshot({ learner: studioLearner }, tx => turnArtifacts(tx, session, session, (async () => undefined) as never));
       expect(revoked.snapshots.map(s => s.mountId)).not.toContain(mountId);

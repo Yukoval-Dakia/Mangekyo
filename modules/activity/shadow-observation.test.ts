@@ -11,6 +11,15 @@ describe('shadow observation references', () => {
     expect([...audioAssetIds(view)]).toEqual(['demo_river']);
   });
 
+  it('文字锚定的 shadow 节点可跟读：无 assetId，事实仍不落明文原句之外的任何资产引用', () => {
+    const shadowView = { sections: [{ nodes: [{ kind: 'shadow', id: 'n-shadow', label: 'The river is cold.', lang: 'en-US' }] }] };
+    const node = findAudioAsset(shadowView, 'n-shadow');
+    expect(node).toEqual({ label: 'The river is cold.' });
+    expect(node).not.toHaveProperty('assetId');
+    expect(JSON.stringify(node)).not.toContain('assetId');
+    expect([...audioAssetIds(shadowView)]).toEqual([]);
+  });
+
   it('省略作品版本时按当前版本固定；其他字段必填', () => {
     expect(shadowObservationInput({ mountId: 'M', nodeId: 'n-audio', note: ' 重音靠后 ' })).toEqual({ mountId: 'M', nodeId: 'n-audio', note: '重音靠后' });
     expect(shadowObservationInput({ mountId: 'M', mountRev: 3, nodeId: 'n', note: '' })).toMatchObject({ mountRev: 3, note: '' });

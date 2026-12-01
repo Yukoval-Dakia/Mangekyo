@@ -143,7 +143,7 @@ export function VocabCuePanel({ materialId, text, fallback, onNavigate }: {
         )))}
       </div>
       <div className="vc-bar" role="group" aria-label="词汇标记" data-active={selected !== null}>
-        {!canMark ? <span className="vc-bar-hint">{storageOnly ? '这份材料仅保存，获准学习后才能标记词汇。' : cue.error ? '暂时无法读取这份材料的用途，请稍后重试。' : '正在读取材料用途…'}</span>
+        {!canMark ? <span className="vc-bar-hint">{storageOnly ? <>这份材料仅保存，获准学习后才能标记词汇。 <a className="vc-link" href="/me?section=data" onClick={event => { if (!onNavigate) return; event.preventDefault(); onNavigate('/me?section=data'); }}>去授权用于学习</a></> : cue.error ? '暂时无法读取这份材料的用途，请稍后重试。' : '正在读取材料用途…'}</span>
           : selected === null ? <span className="vc-bar-hint">点按或用方向键选中正文里的词，标记「认识」或「卡住」。</span> : (
           <>
             <span className="vc-bar-word">{chosen?.state === 'known' ? '已标记认识' : chosen?.state === 'stuck' ? '已标记卡读' : '尚未标记'} · <strong>{tokens[selected]?.kind === 'word' ? tokens[selected].word : ''}</strong></span>

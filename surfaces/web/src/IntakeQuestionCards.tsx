@@ -466,7 +466,7 @@ export function IntakeQuestionCards({
           route,
         },
       });
-      rememberRoom(room.id);
+      rememberRoom(room.id, classroomTopic(bundle.title || materialTitle, chosen));
       onNavigate?.(roomPath(room.id));
     } catch (failure) {
       const fallback = kind === 'workbook'

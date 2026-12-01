@@ -78,7 +78,11 @@ export function exerciseView(full: Artifact, predictionPrompt: string | null, as
         sections: full.sections.map((section) => ({
           ...section,
           nodes: section.nodes.map((n) =>
-            n.kind === 'asset' && !assets.includes(n.assetId) ? { kind: 'text' as const, id: n.id, text: n.label + '（媒体尚未授权）' } : n,
+            n.kind === 'asset' && !assets.includes(n.assetId)
+              ? n.media === 'image'
+                ? { kind: 'text' as const, id: n.id, text: n.label + '（媒体尚未授权）' }
+                : { kind: 'shadow' as const, id: n.id, label: n.label }
+              : n,
           ),
         })),
       };

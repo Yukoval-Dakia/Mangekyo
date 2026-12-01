@@ -24,16 +24,13 @@ async function freePort() {
     probe.once('error', reject);
     probe.listen(0, '127.0.0.1', () => {
       const addr = probe.address();
-      probe.close(() => resolve(typeof addr === 'object' && addr ? addr.port : 0));
-    });
-  });
+      probe.close(() => resolve(typeof addr === 'object' && addr ? addr.port : 0));});});
 }
 
 it.skipIf(!testDatabaseUrl)('W3 host: today campaign/reentry, metacognition, folding, backtrace, adversarial and near-miss verification', { timeout: 60_000 }, () =>
   withLearnerDatabase(studioLearner, async db => {
     const [activity, capture, companion, content, learnerMod, plan] = await Promise.all(
-      ['activity', 'capture', 'companion', 'content', 'learner', 'plan'].map(name => loadStudioTestModule(name)),
-    );
+      ['activity', 'capture', 'companion', 'content', 'learner', 'plan'].map(name => loadStudioTestModule(name)),);
     const handle = createCommandHandler(db, { modules: [activity!, capture!, companion!, content!, learnerMod!, plan!], hooks: { async onFactsChanged() {} } });
     const send = (type: string, key: string, input: Json, purpose = 'storage') =>
       handle({ learner: studioLearner, actor: 'learner', purpose, id: commandId(stableId('w3-cmd', key)), type, input });
@@ -43,8 +40,7 @@ it.skipIf(!testDatabaseUrl)('W3 host: today campaign/reentry, metacognition, fol
     await send('activity.setWorkspaceTeaching', 'note-teach', { id: noteId, expectedRev: 1, enabled: true }, 'storage');
     const questionAsset = (title: string, prompt: string) => ({
       kind: 'question', title, promptBlockId: 'p',
-      blocks: [{ id: 'p', parentId: null, body: { kind: 'text', text: prompt } }],
-    });
+      blocks: [{ id: 'p', parentId: null, body: { kind: 'text', text: prompt } }],});
     const q1 = factId(stableId('w3', 'q1')), q2 = factId(stableId('w3', 'q2')), q3 = factId(stableId('w3', 'q3')), qAnchor = factId(stableId('w3', 'qAnchor'));
     await send('content.saveQuestion', 'q1', { id: q1, purpose: 'teaching', asset: questionAsset('同构原题', '求 lim(x->0) sin(x)/x') }, 'teaching');
     await send('content.saveQuestion', 'q2', { id: q2, purpose: 'teaching', asset: questionAsset('同概念独立迁移题', '求 lim(x->0) tan(x)/x') }, 'teaching');
@@ -93,8 +89,7 @@ it.skipIf(!testDatabaseUrl)('W3 host: today campaign/reentry, metacognition, fol
       await tx.query(`INSERT INTO commands(learner_id,id,type,input,state,tick) VALUES ($1,$2,'activity.recordHelpExposure','{}'::jsonb,'done',1)`, [studioLearner, cmdId2]);
       await tx.query(`INSERT INTO facts(learner_id,id,type,current_rev,access_epoch,purpose,sticky,created_tick,changed_tick) VALUES ($1,$2,'activity.helpExposure',1,0,'{storage}',false,1,1)`, [studioLearner, exposureId]);
       await tx.query(`INSERT INTO fact_revs(learner_id,fact_id,rev,data,purpose,sticky,kind,author,command_id,tick) VALUES ($1,$2,1,$3,'{storage}',false,'value','learner',$4,1)`,
-        [studioLearner, exposureId, JSON.stringify(data), cmdId2]);
-    });
+        [studioLearner, exposureId, JSON.stringify(data), cmdId2]);});
     // paper3/it2 记录完整无助呈现见证（permit -> displayed）以产生真实 independentSuccesses。
     const permit = (await wb.recordPresentation(paper3, { kind: 'question', paper: { id: paper3, rev: 1 }, items: ['it2'], phase: 'permit' })) as { permit: string };
     await wb.recordPresentation(paper3, { kind: 'question', paper: { id: paper3, rev: 1 }, items: ['it2'], phase: 'displayed', permit: permit.permit });
@@ -123,23 +118,19 @@ it.skipIf(!testDatabaseUrl)('W3 host: today campaign/reentry, metacognition, fol
 
     const injectedProvider = {
       baseUrl: 'http://127.0.0.1:3425/v1', model: 'w3-mock-model', protocol: 'openai' as const, reasoningEffort: 'low', apiKey: '',
-      activeProviderId: 'w3-mock', providers: [], mcpServers: [], exaApiKey: '', allowSearch: false,
-    };
+      activeProviderId: 'w3-mock', providers: [], mcpServers: [], exaApiKey: '', allowSearch: false,};
     const spotPayload = {
       title: '找漏洞', flawedSteps: [{ statement: '第一步代入' }, { statement: '第二步错用连续性' }],
       plausibleConclusion: '结论 1',
       checkpoint: { flawedStepNumber: 2, divergencePoint: '第二步', hiddenTrapReason: '连续性未验证', correctionDirection: '先验证连续性' },
-      sourceIds: [q1],
-    };
+      sourceIds: [q1],};
     const bridgePayload = {
       anchorId: cSolid, headline: '用除法理解极限比值', bridgeExplanation: '先看整数除法再过渡到极限比值',
       structuralMappings: [{ anchorElement: '被除数', targetElement: '分子', whyItMaps: '同作比值上项' }, { anchorElement: '除数', targetElement: '分母', whyItMaps: '同作比值下项' }],
-      analogyLimits: ['分母趋零不能直接代入'], quickCheckPrompt: 'sin(x)/x 在 x=0 处能否直接代入？',
-    };
+      analogyLimits: ['分母趋零不能直接代入'], quickCheckPrompt: 'sin(x)/x 在 x=0 处能否直接代入？',};
     let providerAvailable = true;
     const transport = async (_url: string, reqBody: string) => ({
-      content: JSON.stringify(reqBody.includes('masteredAnchors') ? bridgePayload : spotPayload),
-    });
+      content: JSON.stringify(reqBody.includes('masteredAnchors') ? bridgePayload : spotPayload),});
     let isPaused = false;
     const organizer = openOrganizer(db, activity!, plan!, createStudioCommandHooks(), { paused: async () => isPaused });
     const transparency = openTransparency(db);
@@ -151,12 +142,10 @@ it.skipIf(!testDatabaseUrl)('W3 host: today campaign/reentry, metacognition, fol
     const base = `http://127.0.0.1:${port}`;
     const get = async (path: string) => {
       const res = await fetch(`${base}${path}`);
-      return { status: res.status, body: await res.json() as Record<string, unknown> };
-    };
+      return { status: res.status, body: await res.json() as Record<string, unknown> };};
     const post = async (path: string, input: unknown) => {
       const res = await fetch(`${base}${path}`, { method: 'POST', ...body(input) });
-      return { status: res.status, body: await res.json() as Record<string, unknown>, headers: res.headers };
-    };
+      return { status: res.status, body: await res.json() as Record<string, unknown>, headers: res.headers };};
     try {
       const composer = await readFile(new URL('../../../surfaces/web/src/companion.tsx', import.meta.url), 'utf8');
       const followup = /href="([^"]+)">去「今天」选独立练习<\/a>/u.exec(composer)?.[1];
@@ -170,8 +159,7 @@ it.skipIf(!testDatabaseUrl)('W3 host: today campaign/reentry, metacognition, fol
         expect(await page.json()).toMatchObject({ error: '找不到页面，请先构建界面。' });
       } else {
         expect(page.status).toBe(200);
-        expect(await page.text()).toBe(shell);
-      }
+        expect(await page.text()).toBe(shell);}
       // W3-A1 /api/today：campaignState、reentryPlan 完整输出，reentry 恒为 null 避免压死 ResumeBreadcrumb；受保护锁项不被微过滤误杀；paused 抑制摸底。
       const today = await get('/api' + followup);
       expect(today.status).toBe(200);
@@ -222,8 +210,7 @@ it.skipIf(!testDatabaseUrl)('W3 host: today campaign/reentry, metacognition, fol
         else if (value && typeof value === 'object') for (const [key, entry] of Object.entries(value)) {
           if (key === 'answer' || key === 'solution' || key === 'rubric') leaks.push(path ? `${path}.${key}` : key);
           scan(entry, path ? `${path}.${key}` : key);
-        }
-      };
+        }};
       scan(questions.body, '');
       expect(leaks).toEqual([]);
 
@@ -296,6 +283,4 @@ it.skipIf(!testDatabaseUrl)('W3 host: today campaign/reentry, metacognition, fol
       await send('activity.setWorkspaceTeaching', 'att1-teach', { id: att1, expectedRev: 1, enabled: true }, 'storage');
       expect((await post('/api/activities/adversarial', { requestId: 'w3-adv-revoked-att', kind: 'spot_the_flaw', attemptId: att1 })).status).toBe(404);
     } finally {
-      await new Promise<void>(resolve => server.close(() => resolve()));
-    }
-  }));
+      await new Promise<void>(resolve => server.close(() => resolve()));}}));

@@ -34,6 +34,22 @@
 .sl-sentence {
   font-weight: 400;
   color: var(--muted);
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.sl-heading {
+  font-weight: 700;
+}
+
+.sl-source {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 8px;
+  line-height: 1.6;
 }
 
 .sl-lanes {
@@ -199,4 +215,18 @@
   .sl-action-save {
     align-self: flex-end;
   }
+}
+
+.sl-heading {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.sl-source {
+  font-size: 12px;
+  font-weight: 500;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--secondary-container);
+  color: var(--on-secondary-container);
 }

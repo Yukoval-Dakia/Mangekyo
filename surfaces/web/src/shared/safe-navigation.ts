@@ -24,6 +24,23 @@ export function navigateHref(href: string, onNavigate?: (target: string) => void
   else window.location.assign(href);
 }
 
+/**
+ * SPA 站内跳转：优先用路由宿主提供的 onNavigate；没有时用 pushState + popstate
+ * 驱动应用路由更新，避免 location.assign 整页刷新。不安全的站内地址一律拒绝。
+ */
+export function navigateSpa(href: string, onNavigate?: (target: string) => void): void {
+  const safe = safeInternalHref(href);
+  if (!safe) return;
+  if (onNavigate) {
+    onNavigate(safe);
+    return;
+  }
+  const target = new URL(safe, location.origin);
+  const next = target.pathname + target.search + target.hash;
+  if (next !== location.pathname + location.search + location.hash) history.pushState(null, '', next);
+  window.dispatchEvent(new PopStateEvent('popstate'));
+}
+
 export function navigateInternalHref(href: string, onNavigate?: (target: string) => void): void {
   const safe = safeInternalHref(href);
   if (!safe) return;

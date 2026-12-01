@@ -11,12 +11,11 @@ import { MasteryIllusionCard } from './MasteryIllusionCard';
 import { MemoryItemCard } from './MemoryItemCard';
 import { MetacognitiveHabitsCard } from './MetacognitiveHabitsCard';
 import { ResearchInsightsCard } from './ResearchInsightsCard';
-import { ShadowCalibrationPkCard } from './ShadowCalibrationPkCard';
 import { WeaknessSummaryCard } from './WeaknessSummaryCard';
 
 const categoryCards: { key: MemoryCategoryKey; title: string; copy: string }[] = [
   { key: 'preference', title: '学习偏好', copy: '你对讲解方式、节奏和例子偏好的长期选择' },
-  { key: 'claim', title: '长期断言', copy: '已经被持续保留的稳定理解' },
+  { key: 'claim', title: '已记住的掌握情况', copy: '已经被持续保留的稳定理解' },
   { key: 'state', title: '短期状态', copy: '当前阶段性目标、情境和临时限制' },
   { key: 'refusal', title: '明确拒绝', copy: '你明确不想继续或不想被使用的内容' },
 ];
@@ -163,7 +162,7 @@ export function MemoryOverviewPanel({
           <div className="memory-section-grid">
             <section className="memory-column" aria-labelledby="memory-directive-title">
               <div className="subhead compact">
-                <h3 id="memory-directive-title">粘性指令</h3>
+                <h3 id="memory-directive-title">长期生效的偏好</h3>
                 <span>{state.data.stickyDirectives.length} 条</span>
               </div>
               <div className="memory-stack">
@@ -203,8 +202,7 @@ export function MemoryOverviewPanel({
           </div>
 
           <CalibrationCard calibration={state.data.calibration} />
-          <ShadowCalibrationPkCard />
-          <ResearchInsightsCard onNavigate={onNavigate} />
+          <ResearchInsightsCard />
         </>
       )}
     </section>

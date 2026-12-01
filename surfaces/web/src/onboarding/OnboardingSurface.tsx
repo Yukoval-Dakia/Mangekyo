@@ -19,7 +19,6 @@ import MathText from '../math-text';
 import { handleSpaNavigation } from '../today-v2/shared';
 import { GeneratingWorkbench } from './GeneratingWorkbench';
 import {
-  applySummary,
   countSelectedEdges,
   fromDraftProposal,
   minutesToTime,
@@ -243,6 +242,7 @@ export function OnboardingSurface({ onNavigate, onOpenSettings, onApplied }: Onb
           onOffline={() => beginPropose('offline_manual')}
           onSkip={() => onNavigate?.('/today')}
           onOpenSettings={onOpenSettings}
+          onNavigate={onNavigate}
         />
       </section>
     );
@@ -358,6 +358,7 @@ function IntroStep({
   onOffline,
   onSkip,
   onOpenSettings,
+  onNavigate,
 }: {
   status: OnboardingStatus | null;
   profileText: string;
@@ -368,9 +369,20 @@ function IntroStep({
   onOffline: () => void;
   onSkip: () => void;
   onOpenSettings?: (() => void) | undefined;
+  onNavigate?: ((href: string) => void) | undefined;
 }) {
   const textLength = profileText.trim().length;
   const canSubmit = textLength >= 8;
+  const noModel = Boolean(status) && !status!.hasModel;
+  const openSettings = () => {
+    if (onOpenSettings) onOpenSettings();
+    else if (onNavigate) onNavigate('/me?section=models');
+    else window.location.assign('/me?section=models');
+  };
+  const goIntake = () => {
+    if (onNavigate) onNavigate('/intake');
+    else window.location.assign('/intake');
+  };
   return (
     <div className="ob-intro">
       <header className="ob-hero">
@@ -447,13 +459,7 @@ function IntroStep({
 
       {status && !status.hasModel && (
         <p className="ob-model-hint" role="status">
-          尚未配置模型，可以先
-          {onOpenSettings && (
-            <button type="button" className="ob-inline-button" onClick={onOpenSettings}>
-              打开模型设置
-            </button>
-          )}
-          或直接用「离线手动配置」起草一份可编辑方案。
+          连接模型后可以自动推演；也可以先直接去交入材料。
         </p>
       )}
 
@@ -464,20 +470,36 @@ function IntroStep({
       )}
 
       <div className="ob-actions">
-        <button
-          type="button"
-          className="ob-btn ob-btn--primary"
-          disabled={!canSubmit}
-          onClick={onSubmit}
-        >
-          AI 为我推演专属方案
-        </button>
-        <button type="button" className="ob-btn ob-btn--tonal" onClick={onOffline}>
-          离线手动配置
-        </button>
-        <button type="button" className="ob-btn ob-btn--ghost" onClick={onSkip}>
-          先自己逛逛
-        </button>
+        {noModel ? (
+          <>
+            <button type="button" className="ob-btn ob-btn--primary" onClick={openSettings}>
+              先连接学习模型
+            </button>
+            <button type="button" className="ob-btn ob-btn--tonal" onClick={goIntake}>
+              先跳过配置，直接去交入材料
+            </button>
+            <button type="button" className="ob-btn ob-btn--ghost" onClick={onSkip}>
+              先自己逛逛
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="ob-btn ob-btn--primary"
+              disabled={!canSubmit}
+              onClick={onSubmit}
+            >
+              AI 为我推演专属方案
+            </button>
+            <button type="button" className="ob-btn ob-btn--tonal" onClick={onOffline}>
+              离线手动配置
+            </button>
+            <button type="button" className="ob-btn ob-btn--ghost" onClick={onSkip}>
+              先自己逛逛
+            </button>
+          </>
+        )}
       </div>
     </div>
   );
@@ -546,7 +568,30 @@ function ReviewStep({
         <p className="ob-kicker">{draft.meta.source === 'llm' ? 'AI 推演草稿' : '离线手动草稿'} · {draft.meta.currentDate}</p>
         <h1>{draft.learnerSummary.headline || '你的初始学习方案'}</h1>
         <p className="ob-honesty">{draft.meta.honestyNote}</p>
-        <div className="ob-summary-fields">
+      </header>
+
+      <section className="ob-card ob-summary" aria-label="方案摘要">
+        <h2>你的学习方案</h2>
+        <dl className="ob-summary-list">
+          <div><dt>学习目标</dt><dd>{draft.studyPlan.goalText || draft.learnerSummary.headline || '待补充'}</dd></div>
+          <div><dt>学科与考试</dt><dd>{[...new Set(draft.disciplines.map(discipline => discipline.title))].join('、') || '待识别'}{draft.examStatus.upcomingExams.length ? ' · ' + draft.examStatus.upcomingExams.length + ' 场考试' : ''}{sortedUpcoming(draft.examStatus.upcomingExams)[0] ? '（最近：' + sortedUpcoming(draft.examStatus.upcomingExams)[0]!.title + ' · ' + sortedUpcoming(draft.examStatus.upcomingExams)[0]!.date + '）' : ''}</dd></div>
+          <div><dt>摸底题</dt><dd>已准备 {draft.starterQuestions.filter(question => question.selected).length} 道</dd></div>
+        </dl>
+        {applyError && <span className="ob-sticky-error" role="alert">{applyError}</span>}
+        <div className="ob-sticky-actions">
+          <button type="button" className="ob-btn ob-btn--ghost" onClick={onBack} disabled={applyBusy}>
+            返回重填
+          </button>
+          <button type="button" className="ob-btn ob-btn--primary" onClick={onApply} disabled={applyBusy}>
+            {applyBusy ? '正在配置…' : '确认并开始学习'}
+          </button>
+        </div>
+      </section>
+
+      <details className="ob-details">
+        <summary>查看并调整细节</summary>
+
+      <div className="ob-summary-fields">
           <label>
             <span>学段</span>
             <input value={draft.learnerSummary.stage} onChange={(e) => patchSummary({ stage: e.target.value })} />
@@ -565,8 +610,8 @@ function ReviewStep({
               onChange={(e) => patchSummary({ inferredPeriod: e.target.value })}
             />
           </label>
-        </div>
-      </header>
+      </div>
+
 
       <section className="ob-card" aria-label="学情与已考/待考科目">
         <h2>学情与已考 / 待考科目</h2>
@@ -895,7 +940,7 @@ function ReviewStep({
       <section className="ob-card" aria-label="初始摸底题库预览">
         <h2>初始摸底题库</h2>
         <p className="ob-card-sub">
-          已选 {draft.starterQuestions.filter(q => q.selected).length} / {draft.starterQuestions.length} 道，点开看题干与答案。
+          已选 {draft.starterQuestions.filter(q => q.selected).length} / {draft.starterQuestions.length} 道，点开看题干与标签，答案不在这里出现。
         </p>
         <ul className="ob-questions">
           {draft.starterQuestions.map(question => (
@@ -917,19 +962,7 @@ function ReviewStep({
           ))}
         </ul>
       </section>
-
-      <div className="ob-sticky" role="region" aria-label="确认应用">
-        <span className="ob-sticky-summary">{applySummary(draft)}</span>
-        <div className="ob-sticky-actions">
-          {applyError && <span className="ob-sticky-error" role="alert">{applyError}</span>}
-          <button type="button" className="ob-btn ob-btn--ghost" onClick={onBack} disabled={applyBusy}>
-            返回重填
-          </button>
-          <button type="button" className="ob-btn ob-btn--primary" onClick={onApply} disabled={applyBusy}>
-            {applyBusy ? '正在配置…' : '一键帮我配置好'}
-          </button>
-        </div>
-      </div>
+      </details>
     </div>
   );
 }
@@ -985,24 +1018,9 @@ function QuestionPreview({
               <div key={part.key} className="ob-question-block">
                 <span className="ob-question-label">小问 {part.label}</span>
                 <MathText text={part.prompt} />
-                {part.answer && <MathText text={`参考答案：${part.answer}`} />}
-                {part.rubric && <MathText text={`评分要点：${part.rubric}`} />}
               </div>
             ))
-          ) : (
-            <>
-              <div className="ob-question-block">
-                <span className="ob-question-label">参考答案</span>
-                <MathText text={question.answer} />
-              </div>
-              {question.rubric && (
-                <div className="ob-question-block">
-                  <span className="ob-question-label">评分要点</span>
-                  <MathText text={question.rubric} />
-                </div>
-              )}
-            </>
-          )}
+          ) : null}
         </div>
       )}
     </li>

@@ -33,7 +33,7 @@ export function ClassroomRoom({id, onOpenAiActivity}: {id: string; onOpenAiActiv
         setRoom(next);
         setRechecking(false);
         setReadError('');
-        rememberRoom(id);
+        rememberRoom(id, next.topic);
       } catch (error) {
         if (controller.signal.aborted || seq !== reads.current) return;
         setRoom(undefined);

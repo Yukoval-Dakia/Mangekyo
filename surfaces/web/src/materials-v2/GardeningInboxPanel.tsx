@@ -79,7 +79,7 @@ function ProposalDetailPreview({ proposal }: { readonly proposal: NormalizedGard
           <span className="mv2-garden-node mv2-garden-node-from">{fromLabel}</span>
           <span className="mv2-garden-arrow" aria-hidden="true">→</span>
           <span className="mv2-garden-node mv2-garden-node-to">{toLabel}</span>
-          <span className="mv2-pill mv2-pill-steady">301 永久重定向</span>
+          <span className="mv2-pill mv2-pill-steady">自动合并</span>
         </div>
         <div className="mv2-garden-meta-row">
           {scoreText && <span className="mv2-origin-chip">重合度 {scoreText}</span>}
@@ -95,7 +95,7 @@ function ProposalDetailPreview({ proposal }: { readonly proposal: NormalizedGard
             ))}
           </ul>
         )}
-        <p className="mv2-garden-assurance">旧引用自动 301 重定向不丢失，既有笔记、错题与母题连边将自动指向保留概念。</p>
+        <p className="mv2-garden-assurance">自动合并且保留旧引用，原有笔记与错题不会丢失。</p>
       </div>
     );
   }

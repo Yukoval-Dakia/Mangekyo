@@ -4,6 +4,7 @@ import { PageTitle, ReadState } from './workspace';
 import { paperPracticePath } from './builtin-packs';
 import { RecurringErrorStrip, type ErrorCluster } from './recurring-error-strip';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from './deletion-watermark';
+import { navigateSpa } from './shared/safe-navigation';
 import { useVisibleDocument } from './workbook-presentation';
 import { Message } from './message';
 import './review.css';
@@ -33,7 +34,7 @@ function useReviewEntries() {
   return {data, error, reload: () => setRevision(n => n + 1)};
 }
 
-export function Mistakes() {
+export function Mistakes({ onNavigate }: { onNavigate?: ((href: string) => void) | undefined }) {
   const items = useReviewEntries();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -52,7 +53,7 @@ export function Mistakes() {
     setBusy(true);
     try {
       const {id} = await api<{id:string}>('/materials',{method:'POST',body:{requestId:intent.current.id,title,text}});
-      location.assign('/companion?review=1&material='+id);
+      navigateSpa('/companion?review=1&material='+id, onNavigate);
     } catch (error) {
       if (deletedSubmission(error)) {
         intent.current = {text:'',id:''};

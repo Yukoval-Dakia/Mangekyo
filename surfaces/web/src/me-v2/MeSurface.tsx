@@ -105,7 +105,6 @@ export function MeSurface(props: MeSurfaceProps) {
             <ModelBudgetPanel
               settings={props.settings}
               onOpenSettings={props.onOpenSettings}
-              decisionTraces={props.decisionTraces}
               onNavigate={props.onNavigate}
             />
           )}

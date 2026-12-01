@@ -90,7 +90,7 @@ export function WeaknessSummaryCard({ summary, settings, onNavigate }: WeaknessS
     };
     try {
       const room = await writeRoom(operation);
-      rememberRoom(room.id);
+      rememberRoom(room.id, classroomTopic(item));
       pendingRef.current.delete(key);
       navigateHref(roomPath(room.id), onNavigate);
     } catch (failure) {

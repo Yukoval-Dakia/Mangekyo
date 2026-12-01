@@ -409,12 +409,17 @@ function Editor({
         if (n.media === 'audio' && sessionId) {
           return (
             <div className="av-audio">
-              <p className="av-audio-label">{n.label}</p>
               <ShadowLoop sessionId={sessionId} mountId={mount.mountId} nodeId={n.id} assetId={n.assetId} label={n.label} resolve={resolve} />
             </div>
           );
         }
         return <Asset id={n.assetId} label={n.label} media={n.media} resolve={resolve} />;
+      case 'shadow':
+        return (
+          <div className="av-audio">
+            <ShadowLoop sessionId={sessionId} mountId={mount.mountId} nodeId={n.id} label={n.label} lang={n.lang} />
+          </div>
+        );
       case 'action':
         return (
           <button

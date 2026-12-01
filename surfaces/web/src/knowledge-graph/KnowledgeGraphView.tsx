@@ -731,7 +731,7 @@ function DetailPanel({
     try {
       const room = await writeRoom(operation);
       lessonOperation.current = undefined;
-      rememberRoom(room.id);
+      rememberRoom(room.id, microLessonTopic(node));
       if (onNavigate) onNavigate(roomPath(room.id));
       else setLesson({state: 'idle'});
     } catch (failure) {

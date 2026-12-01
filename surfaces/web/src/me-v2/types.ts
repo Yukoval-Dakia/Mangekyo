@@ -15,25 +15,6 @@ export type CampaignRecommendation = {
   readonly manualOverride?: boolean | undefined;
 };
 
-export type DecisionTraceModelCost = {
-  readonly model?: string | undefined;
-  readonly costText?: string | undefined;
-  readonly tokenText?: string | undefined;
-  readonly tools?: readonly string[] | undefined;
-};
-
-export type DecisionTraceItem = {
-  readonly id: string;
-  readonly title?: string | undefined;
-  readonly occurredAt?: string | undefined;
-  readonly status?: string | undefined;
-  readonly sourceEvent: string;
-  readonly matchedPolicy: string;
-  readonly todoSummary: string;
-  readonly modelAndCost: DecisionTraceModelCost;
-  readonly href?: string | undefined;
-};
-
 export const ME_SECTIONS: readonly { id: MeSection; label: string; hint: string }[] = [
   { id: 'memory', label: '画像', hint: '同伴记住的内容和对你学习状态的判断。' },
   { id: 'goals', label: '目标', hint: '你想学什么，以及用什么节奏继续。' },
@@ -47,6 +28,8 @@ export function isMeSection(value: string | null | undefined): value is MeSectio
 
 export function sectionFromSearch(search: string): MeSection {
   const parsed = new URLSearchParams(search).get('section');
+  // `/me?section=data` 是材料页「去授权用于学习」的深链，落到隐私页的学习记录授权。
+  if (parsed === 'data') return 'privacy';
   return isMeSection(parsed) ? parsed : 'memory';
 }
 
@@ -63,7 +46,6 @@ export type MeSurfaceProps = {
   renderErasure?: (() => ReactNode) | undefined;
   campaignRecommendation?: CampaignRecommendation | undefined;
   onCampaignChange?: ((mode: CampaignMode) => void) | undefined;
-  decisionTraces?: readonly DecisionTraceItem[] | undefined;
 };
 
 export type GoalsPanelProps = {
@@ -76,11 +58,6 @@ export type CampaignModeCardProps = {
   onCampaignChange?: ((mode: CampaignMode) => void) | undefined;
 };
 
-export type DecisionTraceCardProps = {
-  decisionTraces?: readonly DecisionTraceItem[] | undefined;
-  onNavigate?: ((href: string) => void) | undefined;
-};
-
 export type DataSovereigntyPanelProps = {
   onNavigate?: ((href: string) => void) | undefined;
   renderNotionSettings?: (() => ReactNode) | undefined;
@@ -90,6 +67,5 @@ export type DataSovereigntyPanelProps = {
 export type ModelBudgetPanelProps = {
   settings?: Settings | undefined;
   onOpenSettings?: (() => void) | undefined;
-  decisionTraces?: readonly DecisionTraceItem[] | undefined;
   onNavigate?: ((href: string) => void) | undefined;
 };

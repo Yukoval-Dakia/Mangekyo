@@ -57,8 +57,15 @@ export function openRecorder(stream: MediaStream, mimeType: string, onStop: (blo
   const chunks: BlobPart[] = [];
   const timer = setTimeout(() => { if (recorder.state === 'recording') recorder.stop(); }, maxMs);
   recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
-  recorder.onstop = () => { clearTimeout(timer); onStop(new Blob(chunks, { type: recorder.mimeType || mimeType || 'audio/webm' }), false); };
-  recorder.onerror = () => { clearTimeout(timer); onStop(new Blob(chunks), true); };
+  let settled = false;
+  const settle = (blob: Blob, failed: boolean) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    onStop(blob, failed);
+  };
+  recorder.onstop = () => { settle(new Blob(chunks, { type: recorder.mimeType || mimeType || 'audio/webm' }), false); };
+  recorder.onerror = () => { settle(new Blob(chunks), true); };
   recorder.start();
   return { stop: () => { if (recorder.state === 'recording') recorder.stop(); } };
 }
@@ -71,10 +78,14 @@ export async function decodeAudio(context: AudioContext, blob: Blob): Promise<Au
 }
 
 export function playBuffer(context: AudioContext, buffer: AudioBuffer, onEnded: () => void): () => void {
+  let cancelled = false;
   const source = context.createBufferSource();
   source.buffer = buffer;
   source.connect(context.destination);
   source.onended = onEnded;
-  void context.resume().then(() => source.start());
-  return () => { source.onended = null; try { source.stop(); } catch { /* already ended */ } };
+  void context.resume().then(() => {
+    if (cancelled || context.state === 'closed') return;
+    try { source.start(); } catch { if (!cancelled) onEnded(); }
+  }).catch(() => { if (!cancelled) onEnded(); });
+  return () => { cancelled = true; source.onended = null; try { source.stop(); } catch { /* already ended */ } };
 }

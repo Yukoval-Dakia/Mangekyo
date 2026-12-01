@@ -146,13 +146,15 @@ function ErasureCard({ render }: { render?: (() => React.ReactNode) | undefined 
 }
 
 export function DataSovereigntyPanel({ renderNotionSettings, renderErasure, onNavigate }: DataSovereigntyPanelProps) {
-  const [accessOpen, setAccessOpen] = useState(false);
+  const [accessOpen, setAccessOpen] = useState(
+    () => new URLSearchParams(location.search).get('section') === 'data',
+  );
   const [notionReturn] = useState(() => new URLSearchParams(location.search).has('notion'));
   return (
     <div className="me-v2-stack">
       <DataPurposeCard />
       <div className="me-v2-disclosures">
-        <details onToggle={event => setAccessOpen(event.currentTarget.open)}>
+        <details open={accessOpen || undefined} onToggle={event => setAccessOpen(event.currentTarget.open)}>
           <summary><strong>学习记录授权</strong><span>查看同伴能用哪些记录，或撤回教学授权。</span></summary>
           {accessOpen && <WorkspaceAccessPanel onNavigate={onNavigate} />}
         </details>

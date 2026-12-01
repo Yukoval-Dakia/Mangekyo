@@ -3,6 +3,7 @@ import { api, ApiError, requestId, type Settings } from './api';
 import { recordFromQuery, recordLabel } from './current-record';
 import { chatRoute } from './model-route';
 import { PageTitle } from './workspace';
+import { navigateSpa } from './shared/safe-navigation';
 import { recentRooms, rejected, rememberRoom, roomPath, roomApi, writeRoom, type Classroom, type ClassroomWrite } from './classroom-contract';
 import {
   builtInStudyMethodTemplates,
@@ -14,7 +15,7 @@ import {
   type StudyMethodTemplate,
 } from './StudyMethodTemplateDrawer';
 
-export function ClassroomStart({ settings }: {settings?: Settings | undefined}) {
+export function ClassroomStart({ settings, onNavigate }: {settings?: Settings | undefined; onNavigate?: ((href: string) => void) | undefined}) {
   const query = new URLSearchParams(location.search);
   const currentObject = recordFromQuery(query);
   const [topic, setTopic] = useState('');
@@ -91,8 +92,8 @@ export function ClassroomStart({ settings }: {settings?: Settings | undefined}) 
           throw firstFailure;
         }
       }
-      rememberRoom(room.id);
-      location.assign(roomPath(room.id));
+      rememberRoom(room.id, room.topic);
+      navigateSpa(roomPath(room.id), onNavigate);
     } catch (failure) {
       if (rejected(failure)) setPending(undefined);
       setError(failure instanceof ApiError ? failure.message : '尚未收到开课回执，可重发同一请求。');
@@ -114,37 +115,40 @@ export function ClassroomStart({ settings }: {settings?: Settings | undefined}) 
           {[10,20,30].map(value => <button key={value} type="button" className="classroom-pill" data-active={minutes === String(value)} disabled={!!pending} onClick={() => setMinutes(String(value))}>{value} 分钟</button>)}
         </div>
       </div>
-      <div className="classroom-method-card" aria-label="当前已选学法模板">
-        <div className="classroom-method-head">
-          <div className="classroom-method-title-wrap">
-            <span className="classroom-method-kicker">本次课堂学法模板</span>
-            <strong className="classroom-method-name">
-              {selectedTemplate.name}
-              <span className="smt-version-pill tnum">v{selectedTemplate.version}</span>
-            </strong>
-          </div>
-          <button
-            type="button"
-            className="classroom-pill"
-            disabled={!!pending}
-            aria-haspopup="dialog"
-            aria-expanded={methodDrawerOpen}
-            onClick={() => setMethodDrawerOpen(true)}
-          >
-            选择 / 共创学法模板
-          </button>
-        </div>
-        <div className="smt-step-chain">
-          {selectedTemplate.steps.map((step, idx) => (
-            <span key={step.stepId} className="smt-chain-pill">
-              {idx + 1}. {STUDY_METHOD_STEP_META[step.kind].label}
-            </span>
-          ))}
-        </div>
-      </div>
       {currentObject && <p>随课使用的记录：{recordLabel(currentObject)}　<a href="/classroom">解除关联</a></p>}
-      {route && <p className="classroom-route">本次教学账户 · {route.model}</p>}
-      {blocked && <p role="status">请检查学习设置中的教学账户后刷新。</p>}
+      <details className="classroom-more">
+        <summary>更多选项 ▾</summary>
+        <div className="classroom-method-card" aria-label="当前已选学法模板">
+          <div className="classroom-method-head">
+            <div className="classroom-method-title-wrap">
+              <span className="classroom-method-kicker">本次课堂学法模板</span>
+              <strong className="classroom-method-name">
+                {selectedTemplate.name}
+                <span className="smt-version-pill tnum">v{selectedTemplate.version}</span>
+              </strong>
+            </div>
+            <button
+              type="button"
+              className="classroom-pill"
+              disabled={!!pending}
+              aria-haspopup="dialog"
+              aria-expanded={methodDrawerOpen}
+              onClick={() => setMethodDrawerOpen(true)}
+            >
+              选择 / 共创学法模板
+            </button>
+          </div>
+          <div className="smt-step-chain">
+            {selectedTemplate.steps.map((step, idx) => (
+              <span key={step.stepId} className="smt-chain-pill">
+                {idx + 1}. {STUDY_METHOD_STEP_META[step.kind].label}
+              </span>
+            ))}
+          </div>
+        </div>
+        {route && <p className="classroom-route">本次使用的模型 · {route.model}</p>}
+      </details>
+      {blocked && <p role="status">还没有可用的模型，请先在学习设置里连接一个模型。</p>}
       {error && <p role="alert">{error}</p>}
       {busy && <p role="status" className="classroom-form-wait">正在为你开课；首次生成课堂通常需要一到两分钟，请勿重复提交。</p>}
       <button className="primary-button" disabled={busy || !!blocked || !topic.trim()}>{busy ? '正在开课…' : pending ? '重发开课请求' : '开始上课'}</button>
@@ -160,6 +164,6 @@ export function ClassroomStart({ settings }: {settings?: Settings | undefined}) 
       onTemplatesChange={(nextTemplates) => setMethodTemplates(nextTemplates)}
       onClose={() => setMethodDrawerOpen(false)}
     />
-    {!!rooms.length && <section className="surface-section"><h2>本机打开过的课堂</h2><ul>{rooms.map(id => <li key={id}><a href={roomPath(id)}>打开课堂 · {id.slice(-8)}</a></li>)}</ul></section>}
+    {!!rooms.length && <section className="surface-section"><h2>本机打开过的课堂</h2><ul>{rooms.map(room => <li key={room.id}><a href={roomPath(room.id)}>{room.topic || '打开课堂 · ' + room.id.slice(-8)}</a></li>)}</ul></section>}
   </>;
 }

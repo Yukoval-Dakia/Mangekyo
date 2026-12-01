@@ -45,17 +45,13 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
       const work = {learner, workId:todo!.id, generation:'1'};
       expect(await bindWorkPayload(tx,work,comparison ? [source,comparison] : [source],
         {factId:factId(newUlid()), commandId:commandId(newUlid())})).toBe(true);
-      return {source, work};
-    }));
-  }
+      return {source, work};}));}
 
   const slot = (key: string) => ({ learner, type: 'test.grade', key });
   const scope = { knowledgePoint: 'K' };
   async function addSlot(key: string, eligible = false) {
     await db.tx({ learner }, tx => tx.insert('slot_state', {
-      learner_id: learner, slot_type: 'test.grade', slot_key: key, scope_keys: JSON.stringify(scope), evidence_eligible: eligible,
-    }));
-  }
+      learner_id: learner, slot_type: 'test.grade', slot_key: key, scope_keys: JSON.stringify(scope), evidence_eligible: eligible,}));}
   const request = (slotKey: string) => db.tx({ learner }, tx =>
     tx.withLearnerWrite(tick => requestWork(tx, tick, { slotType: 'test.grade', slotKey, deriver: 'derive' })));
   it('records session sources once when replaying a completed effect', async () => {
@@ -73,13 +69,11 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
     expect((await db.query('SELECT payload_sources FROM work WHERE id=$1',[ref.workId])).rows).toEqual([{payload_sources:[source]}]);
     await expect(replay()).resolves.toEqual(original);
     expect(await clock()).toBe(before + 1n);
-    expect(send).toHaveBeenCalledTimes(1);
-  });
+    expect(send).toHaveBeenCalledTimes(1);});
 
   const gatherRange = () => gatherSnapshot(db, { learner, purpose: 'study' }, async ctx => {
     const range = await ctx.read.range('test.grade', scope);
-    return { kind: 'input', data: range.members.map(member => member.outcome), effects: [] };
-  });
+    return { kind: 'input', data: range.members.map(member => member.outcome), effects: [] };});
   const register = (ref: WorkRef, snapshot: Awaited<ReturnType<typeof gatherRange>>) =>
     db.tx({ learner }, tx => registerWorkWait(tx, ref, snapshot.waits));
 
@@ -90,15 +84,11 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
         id, learner_id: learner, slot_type: 'test.grade', slot_key: key, deriver: 'derive',
         lifecycle: 'effective', freshness: 'current', gather_tick: tick, effective_tick: tick,
         manifest: JSON.stringify({ version: 1, learner, purpose: 'study', gatherTick: tick, inputs: [] }),
-        scope_keys: JSON.stringify(scope), value: JSON.stringify(outcome),
-      });
+        scope_keys: JSON.stringify(scope), value: JSON.stringify(outcome),});
       await tx.query(
         "UPDATE slot_state SET current_id = $3, last_id = $3, changed_tick = $4 WHERE learner_id = $1 AND slot_type = 'test.grade' AND slot_key = $2",
-        [learner, key, id, tick],
-      );
-      return wakeWaitingWork(tx, tick, slot(key));
-    });
-  }
+        [learner, key, id, tick],);
+      return wakeWaitingWork(tx, tick, slot(key));});}
 
   const write = <T>(run: (tx: DbTransaction, tick: Tick) => Promise<T>) =>
     db.tx({ learner }, tx => tx.withLearnerWrite(tick => run(tx, tick)));
@@ -121,8 +111,7 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
       const { rows: [row] } = await tx.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
       entered.resolve(row!.pid);
       await release.promise;
-      return result;
-    });
+      return result;});
     void held.catch(entered.reject);
     let contender: Promise<unknown> | undefined;
     try {
@@ -131,15 +120,11 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
       await vi.waitFor(async () => {
         const { rows: [row] } = await db.query<{ blocked: boolean }>(
           'SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS blocked',
-          [pid],
-        );
-        expect(row?.blocked).toBe(true);
-      });
+          [pid],);
+        expect(row?.blocked).toBe(true);});
     } finally {
       release.resolve();
-      await Promise.all([held, contender]);
-    }
-  }
+      await Promise.all([held, contender]);}}
 
   it('PRD §9.5 serializes priced effects, charges once and holds unknown amounts across changed limits', async () => {
     const request = { learner, ownerKind: 'session', ownerId: newUlid(), label: 'test-scout', input: { route: 'one' } } as const;
@@ -150,8 +135,7 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
     const reply = Promise.withResolvers<Json>();
     const invoke = vi.fn(async () => {
       sending.resolve();
-      return reply.promise;
-    });
+      return reply.promise;});
     const first = { ...request, stepKey: 'known' };
     const second = { ...request, stepKey: 'unreported' };
     const running = runEffect(db, first, invoke, undefined, undefined, pricing);
@@ -164,8 +148,7 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
       expect(invoke).toHaveBeenCalledTimes(1);
     } finally {
       reply.resolve(30);
-      await running;
-    }
+      await running;}
     expect(await usage()).toEqual({ held: 0n, settled: 30n });
     expect(await runEffect(db, first, invoke, undefined, undefined, pricing)).toEqual({ kind: 'done', result: 30 });
     await expect(runEffect(db, { ...first, input: { route: 'two' } }, invoke, undefined, undefined, pricing))
@@ -193,14 +176,12 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
     expect(attempts.filter(result => result.status === 'fulfilled')).toHaveLength(1);
     expect(attempts).toContainEqual({ status: 'rejected', reason: expect.any(EffectBudgetExceeded) });
     expect(dispatch).toHaveBeenCalledTimes(1);
-    expect(await usage()).toEqual({ held: 180n, settled: 30n });
-  });
+    expect(await usage()).toEqual({ held: 180n, settled: 30n });});
 
   it.each([false, true])('reserves all author stages before send and replays the receipt (interrupted: %s)', async interrupted => {
     const prepare = async (key: string) => {
       const {source, work} = await preparePricedTodo(key);
-      return {learner, ownerKind:'derivation', ownerId:source, label:'priced-test', stepKey:'author', input:{}, payloadWork:work} as const;
-    };
+      return {learner, ownerKind:'derivation', ownerId:source, label:'priced-test', stepKey:'author', input:{}, payloadWork:work} as const;};
     const request = await prepare('author-a'), contender = await prepare('author-b');
     const response = {title:'Test', question:'2+2?', answer:4};
     const entered = Promise.withResolvers<void>(), reply = Promise.withResolvers<typeof response>();
@@ -239,8 +220,7 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
       solve, undefined, undefined, {...authorPricing,workStages:'claim',actualUsdMicros:() => interrupted ? null : 10})));
     expect(results).toEqual([0,1].map(() => ({kind:'done',result:{answer:4}})));
     expect(solve).toHaveBeenCalledTimes(2);
-    expect(await usage()).toEqual(interrupted ? retained : {held:0n, settled:30n});
-  });
+    expect(await usage()).toEqual(interrupted ? retained : {held:0n, settled:30n});});
 
   it.each([false, true])('settles only the amount after erasure (receipt compacted: %s)', async compacted => {
     const root = factId(newUlid());
@@ -249,8 +229,7 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
     const pricing = { route: 'one', limitUsdMicros: 85, reserveUsdMicros: 60,
       actualUsdMicros: (result: Json) => typeof result === 'number' ? result : null };
     await db.tx({ learner }, tx => tx.withLearnerWrite(tick => tx.insert('facts', {
-      learner_id: learner, id: root, type: 'test.original', current_rev: 1, created_tick: tick, changed_tick: tick,
-    })));
+      learner_id: learner, id: root, type: 'test.original', current_rev: 1, created_tick: tick, changed_tick: tick,})));
     const effect = await runEffect(db, request, async () => {
       await erase(root);
       return 25;
@@ -267,8 +246,7 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
     const next = vi.fn(async () => null);
     await runEffect(db, { ...request, ownerId: newUlid() }, next, undefined, undefined, pricing);
     expect(next).toHaveBeenCalledTimes(1);
-    expect(await db.snapshot({ learner }, effectBudgetUsage)).toEqual({ held: 60n, settled: 25n });
-  });
+    expect(await db.snapshot({ learner }, effectBudgetUsage)).toEqual({ held: 60n, settled: 25n });});
 
   it.each(['erasure','failure'])('releases unsent holds and settles late cost after work %s', async terminal => {
     const root = factId(newUlid());
@@ -286,8 +264,7 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
       await recordLocalRead(db,{...cache,payloadWork:work},async () => 'mixed result',authorize);
       cached.resolve(id);
       await reply.promise;
-      return {saved:await db.tx({learner},checkDispatch).then(() => true, () => false)};
-    });
+      return {saved:await db.tx({learner},checkDispatch).then(() => true, () => false)};});
     const run = () => runEffect(db,linked,send,undefined,undefined,authorPricing);
     const running = run();
     void running.catch(cached.reject);
@@ -304,18 +281,15 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
       expect(await usage()).toEqual({held:10n,settled:0n});
     } finally {
       reply.resolve(10);
-      await running;
-    }
+      await running;}
     expect(await usage()).toEqual({held:0n,settled:10n});
     if (terminal === 'erasure') {
       expect(await running).toEqual({kind:'unknown',providerEffectId});
       expect(await run()).toEqual({kind:'unknown',providerEffectId});
     } else {
       expect(await running).toEqual({kind:'done',result:{saved:false}});
-      await expect(run()).rejects.toThrow('Work payload is no longer active');
-    }
-    expect(send).toHaveBeenCalledTimes(1);
-  });
+      await expect(run()).rejects.toThrow('Work payload is no longer active');}
+    expect(send).toHaveBeenCalledTimes(1);});
 
   it.each(['wait first', 'target first'])('resumes strict range demand with concurrent writes (%s)', async order => {
     await addSlot('grade', true);
@@ -327,13 +301,10 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
     await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
       await tx.query(
         "UPDATE derivations SET lifecycle = 'stale', invalidated_tick = $2 WHERE learner_id = $1 AND slot_key = 'grade'",
-        [learner, tick],
-      );
+        [learner, tick],);
       await tx.query(
         "UPDATE slot_state SET current_id = NULL, changed_tick = $2 WHERE learner_id = $1 AND slot_key = 'grade'",
-        [learner, tick],
-      );
-    }));
+        [learner, tick],);}));
     const ref = await request('summary');
     const snapshot = await gatherRange();
     expect(snapshot.plan.kind).toBe('waiting');
@@ -356,10 +327,8 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
     expect(await finishWork(db, restart)).toBe(true);
     expect(await register(restart, snapshot)).toEqual({ kind: 'obsolete' });
     await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
-      expect(await wakeWaitingWork(tx, tick, slot('grade'))).toEqual([]);
-    }));
-    expect(await relayPending(db, async () => {})).toBe(0);
-  });
+      expect(await wakeWaitingWork(tx, tick, slot('grade'))).toEqual([]);}));
+    expect(await relayPending(db, async () => {})).toBe(0);});
 
   it.each(['blocked', 'unavailable', 'denied', 'stale'])('reconciles %s on either side of registration', async status => {
     await addSlot('grade', true);
@@ -381,17 +350,13 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
       await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
         await tx.query(
           "UPDATE slot_state SET last_error = $2, changed_tick = $3 WHERE learner_id = $1 AND slot_type = 'test.grade' AND slot_key = 'grade'",
-          [learner, JSON.stringify({ status }), tick],
-        );
-        expect(await wakeWaitingWork(tx, tick, slot('grade'))).toEqual([expected(before)]);
-      }));
-    }
+          [learner, JSON.stringify({ status }), tick],);
+        expect(await wakeWaitingWork(tx, tick, slot('grade'))).toEqual([expected(before)]);}));}
     expect(await register(after, snapshot)).toEqual(expected(after));
     const state = status === 'stale' ? 'ready' : status;
     expect((await db.query('SELECT DISTINCT state FROM work WHERE learner_id = $1', [learner])).rows).toEqual([{ state }]);
     expect((await db.query('SELECT work_id FROM work_waits WHERE learner_id = $1', [learner])).rows).toEqual([]);
-    expect(await relayPending(db, async () => {})).toBe(status === 'stale' ? 2 : 0);
-  });
+    expect(await relayPending(db, async () => {})).toBe(status === 'stale' ? 2 : 0);});
 
   it('dispatches scheduled and enumerated completion Todos through the same deduped outbox', async () => {
     const source = newTodoSource();
@@ -420,8 +385,7 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
       expect(await completeTodo(tx, tick, { ...ref, generation: '2' }, dispatched, source.id)).toBe(false);
       expect(await completeTodo(tx, tick, { ...ref, learner: newUlid() }, dispatched, source.id)).toBe(false);
       expect(await completeTodo(tx, tick, ref, { ...dispatched, learner: newUlid() }, source.id)).toBe(false);
-      expect(await completeTodo(tx, tick, ref, dispatched, source.id)).toBe(true);
-    }));
+      expect(await completeTodo(tx, tick, ref, dispatched, source.id)).toBe(true);}));
     expect(await edit(next, { kind: 'update', patch: { expiresAtMs: 60 } })).toBe(true);
     expect(await sweep(8)).toMatchObject({ advanced: true });
     expect(await inspect(next.id)).toMatchObject({ state: 'dispatched', chainId: root.id, hopCount: 1 });
@@ -434,8 +398,7 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
     expect(await followup(tail.id, maxTodoHops + 1)).toBeNull();
     expect(await db.tx({ learner }, tx => tx.withLearnerWrite(tick =>
       updateOrCancelTodo(tx, tick, tail.id, tail.revision, { kind: 'cancel' }, 8, eligible)))).toBe(true);
-    expect((await inspect(tail.id))?.state).toBe('cancelled');
-  });
+    expect((await inspect(tail.id))?.state).toBe('cancelled');});
 
   it('isolates and defers routed Todos, fencing a previous dispatch generation', async () => {
     const source = newTodoSource();
@@ -459,16 +422,14 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
     await write(async (tx, tick) => {
       const dispatched = (await readTodo(tx, root.id))!;
       expect(await deferDispatchedTodo(tx, ref, dispatched, { ...deferred, retryAtMs: 20 }, 11)).toBe(true);
-      expect(await completeTodo(tx, tick, ref, dispatched, source.id)).toBe(false);
-    });
+      expect(await completeTodo(tx, tick, ref, dispatched, source.id)).toBe(false);});
     expect(await sweep(20)).toMatchObject({ advanced: true });
     expect((await db.query('SELECT generation::text FROM work_outbox ORDER BY generation')).rows)
       .toEqual([{ generation: '1' }, { generation: '2' }]);
     const { rows: [retry] } = await db.query<{ intent_id: string }>("SELECT intent_id FROM work_outbox WHERE generation=2");
     await erase(factId(source.id));
     expect(await db.snapshot({ learner }, tx => readTodo(tx, root.id))).toMatchObject({ state: 'cancelled' });
-    expect(await acknowledgeStartedWork(db, retry!.intent_id, route)).toBeNull();
-  });
+    expect(await acknowledgeStartedWork(db, retry!.intent_id, route)).toBeNull();});
 
   it('keeps v6 SQL on the same work row while old pinned workers drain', async () => {
     const id = newUlid();
@@ -480,20 +441,17 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
       // V6 requestWork reuses a ready generation with matching tick and worker.
       const current = (await tx.query("SELECT FROM work WHERE learner_id=$1 AND slot_key=$2 AND state='ready' AND requested_tick=$3 AND deriver=$4",
         [learner, id, tick, spec.workerProfile])).rowCount;
-      expect(current).toBe(1);
-    }));
+      expect(current).toBe(1);}));
     const [row] = (await db.query<{ intent_id: string }>('SELECT intent_id FROM work_outbox')).rows;
     const ref = await acknowledgeStartedWork(db, row!.intent_id);
     expect(ref).toBeTruthy();
     await db.tx({ learner }, tx => tx.withLearnerWrite(async () => {
       await tx.query("UPDATE work SET state='blocked' WHERE learner_id=$1 AND id=$2 AND generation=$3",
-        [learner, ref!.workId, ref!.generation]);
-    }));
+        [learner, ref!.workId, ref!.generation]);}));
     expect((await db.query("SELECT state,revision FROM working_todos WHERE todo_id=$1", [id])).rows)
       .toEqual([{ state: 'failed', revision: 3 }]);
     expect((await db.query("SELECT relkind FROM pg_class WHERE oid='working_todos'::regclass")).rows)
-      .toEqual([{ relkind: 'v' }]);
-  });
+      .toEqual([{ relkind: 'v' }]);});
 
   it('prioritizes admitted todos and fences cancellation after a durable start', async () => {
     const source = newTodoSource();
@@ -505,16 +463,14 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
     const starts: string[] = [];
     await relayPending(db, async (ref, intent) => {
       expect(await acknowledgeStartedWork(db, intent)).toEqual(ref);
-      starts.push(ref.workId);
-    });
+      starts.push(ref.workId);});
     expect(starts).toEqual([foreground.id, maintenance.id]);
     const cancel = await db.tx({ learner }, tx => tx.withLearnerWrite(tick =>
       updateOrCancelTodo(tx, tick, foreground.id, foreground.revision, { kind: 'cancel' }, 2, async () => true)));
     expect(cancel).toBe(true);
     expect(await db.tx({ learner }, tx => tx.withLearnerWrite(tick => completeTodo(tx, tick, { learner, workId: foreground.id, generation: '1' }, foreground, source.id)))).toBe(false);
     expect(await relayPending(db, async () => {})).toBe(0);
-    expect((await db.query("SELECT count(*)::int AS count FROM work_outbox")).rows).toEqual([{ count: 2 }]);
-  });
+    expect((await db.query("SELECT count(*)::int AS count FROM work_outbox")).rows).toEqual([{ count: 2 }]);});
 
   it('registers transactionally, retries the same handoff and fences late and competing completions', async () => {
     await db.tx({ learner }, tx => tx.insert('slot_state',
@@ -541,8 +497,7 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
       throw new Error('response lost after Activity');
     })).rejects.toMatchObject({ errors: [{ message: 'response lost after Activity' }] });
     expect(await relayPending(db, start)).toBe(0);
-    expect(accept).toHaveBeenCalledTimes(1);
-  });
+    expect(accept).toHaveBeenCalledTimes(1);});
 
   it('replays one authorized local snapshot and rolls back a failed read', async () => {
     const step = {learner, ownerKind:'session' as const, ownerId:'turn', stepKey:'1', label:'local:search', input:{query:'old'}};
@@ -553,33 +508,27 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
     expect(results).toEqual(['original','original']);
     expect(read).toHaveBeenCalledTimes(1);
     await expect(recordLocalRead(db,step,read,async () => {throw new Error('revoked');})).rejects.toThrow('revoked');
-    await expect(recordLocalRead(db,{...step,input:{query:'new'}},read,allow)).rejects.toThrow('does not match');
-  });
+    await expect(recordLocalRead(db,{...step,input:{query:'new'}},read,allow)).rejects.toThrow('does not match');});
   it('settles a fact-scoped reservation across another erasure and blocks revoked replay', async () => {
     const id = factId(newUlid());
     await db.tx({learner}, tx => tx.withLearnerWrite(async tick => {
       await tx.insert('facts', {learner_id:learner,id,type:'test.answer',current_rev:1,created_tick:tick,changed_tick:tick});
       await tx.insert('fact_revs', {learner_id:learner,fact_id:id,rev:1,data:'{}',kind:'value',purpose:['storage'],
-        sticky:false,author:'learner',command_id:'fixture',tick});
-    }));
+        sticky:false,author:'learner',command_id:'fixture',tick});}));
     const {manifest} = await gatherSnapshot(db, {learner,purpose:'storage'}, async ({read}) => {
       await read.fact(id, {mode:'following'});
-      return {kind:'input',data:null,effects:[]};
-    });
+      return {kind:'input',data:null,effects:[]};});
     const request = {learner,ownerKind:'session' as const,ownerId:id,stepKey:'grade',label:'model',input:{}};
     const send = vi.fn(async () => {
       await db.tx({learner}, tx => tx.withLearnerWrite(tick => tx.insert('erasure_requests', {
-        learner_id:learner,request_id:'fixture',root_id:'unrelated',expected_rev:1,generation:tick,
-      })));
-      return 'scored';
-    });
+        learner_id:learner,request_id:'fixture',root_id:'unrelated',expected_rev:1,generation:tick,})));
+      return 'scored';});
     expect(await runEffect(db,request,send,undefined,{manifest})).toEqual({kind:'done',result:'scored'});
     await db.query('UPDATE facts SET access_epoch=access_epoch+1 WHERE learner_id=$1 AND id=$2',[learner,id]);
     await expect(runEffect(db,request,send)).rejects.toThrow('Effect inputs no longer authorized');
     await expect(db.query("UPDATE effects SET result='42' WHERE learner_id=$1 AND owner_id=$2",[learner,id]))
       .rejects.toMatchObject({code:'55000'});
-    expect(send).toHaveBeenCalledTimes(1);
-  });
+    expect(send).toHaveBeenCalledTimes(1);});
   it('authorizes effect reservations and replays while reusing the durable outcome', async () => {
     const request = { learner, ownerKind: 'session', ownerId: 'session', stepKey: 'answer', label: 'model', input: {} } as const;
     const entered = Promise.withResolvers<string>();
@@ -594,8 +543,7 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
     expect(await running).toEqual({ kind: 'done', result: 'answer' });
     expect(await runEffect(db, request, invoke)).toEqual({ kind: 'done', result: 'answer' });
     await expect(runEffect(db, request, invoke, deny)).rejects.toThrow('denied');
-    expect(invoke).toHaveBeenCalledTimes(1);
-  });
+    expect(invoke).toHaveBeenCalledTimes(1);});
 });
 
 it.skipIf(!testDatabaseUrl).each(['valid', 'erased', 'revoked'])('backfills %s v13 correction Work without reissuing it', authority =>
@@ -606,8 +554,7 @@ it.skipIf(!testDatabaseUrl).each(['valid', 'erased', 'revoked'])('backfills %s v
       goal: 'Review', workerProfile: 'deterministic_compute', trigger: { kind: 'scheduled', fireAtMs: 10 },
       sourceFactRev: { id: correction, revision: 1, accessEpoch: '0' },
       refs: [original, grant, paper].map(id => ({ id, revision: 1, accessEpoch: '0' })),
-      autonomyTier: 1, budgetCap: 0, settingsRevision: 1, expiresAtMs: 50,
-    };
+      autonomyTier: 1, budgetCap: 0, settingsRevision: 1, expiresAtMs: 50,};
     // Insert the draft rows with the actual v13 constraints, before applying v14.
     const schemaTransaction: Db['schemaTransaction'] = run => db.schemaTransaction(tx => run({
       async query<Row>(...args: Parameters<Db['query']>) {
@@ -620,18 +567,15 @@ it.skipIf(!testDatabaseUrl).each(['valid', 'erased', 'revoked'])('backfills %s v
         ] as const;
         const purpose = ['storage', 'teaching', 'background-research'];
         await scope.insert('facts', seedFacts.map(([id, type]) => ({
-          learner_id: learner, id, type, current_rev: 1, created_tick: 1, changed_tick: 1, purpose,
-        })));
+          learner_id: learner, id, type, current_rev: 1, created_tick: 1, changed_tick: 1, purpose,})));
         await scope.insert('fact_revs', seedFacts.map(([id]) => ({
           learner_id: learner, fact_id: id, rev: 1, purpose, sticky: false, kind: 'value', author: 'learner', command_id: id, tick: 1,
-          data: JSON.stringify(id === original ? { basis: [{ id: source, rev: 1 }] } : id === settings ? { enabled: true } : {}),
-        })));
+          data: JSON.stringify(id === original ? { basis: [{ id: source, rev: 1 }] } : id === settings ? { enabled: true } : {}),})));
         await scope.insert('slot_state', [[settings, 'companion.researchWake'], [correction, 'working.todo'], [ordinary, 'working.todo']]
           .map(([key, type]) => ({ learner_id: learner, slot_type: type!, slot_key: key!, scope_keys: '{}' })));
         await scope.insert('work', {
           learner_id: learner, id: settings, slot_type: 'companion.researchWake', slot_key: settings,
-          deriver: 'studio/research-wake-v1', state: 'satisfied', execution_ref: null,
-        });
+          deriver: 'studio/research-wake-v1', state: 'satisfied', execution_ref: null,});
         for (const [id, state, executionRef, key] of [
           [correction, 'ready', execution, `correction-retest:${correction}:1`],
           [ordinary, 'pending', null, `review-attempt:${correction}:1:0`],
@@ -639,22 +583,16 @@ it.skipIf(!testDatabaseUrl).each(['valid', 'erased', 'revoked'])('backfills %s v
           await scope.insert('work', {
             learner_id: learner, id, slot_type: 'working.todo', slot_key: id, deriver: 'deterministic_compute',
             state, execution_ref: executionRef, family: 'todo', spec: JSON.stringify({ ...spec, dedupKey: key }),
-            chain_id: id, hop_count: 0, registered_tick: 1,
-          });
-        }
+            chain_id: id, hop_count: 0, registered_tick: 1,});}
         await scope.insert('work_outbox', {
-          learner_id: learner, intent_id: execution, work_id: correction, generation: 1, state: 'pending',
-        });
+          learner_id: learner, intent_id: execution, work_id: correction, generation: 1, state: 'pending',});
         if (authority === 'erased') await scope.insert('tombstones', { learner_id: learner, id: source, kind: 'fact', generation: 1 });
         if (authority === 'revoked') await tx.query('UPDATE facts SET access_epoch=1 WHERE learner_id=$1 AND id=$2', [learner, grant]);
-        return result;
-      },
-    }));
+        return result;},}));
     await applyKernelSchema({ ...db, schemaTransaction });
     const valid = authority === 'valid';
     expect(await db.snapshot({ learner }, tx => readTodo(tx, correction))).toMatchObject({
-      id: correction, spec, state: valid ? 'dispatched' : 'cancelled', revision: valid ? 1 : 2, route: 'studio/correction-retest-v1',
-    });
+      id: correction, spec, state: valid ? 'dispatched' : 'cancelled', revision: valid ? 1 : 2, route: 'studio/correction-retest-v1',});
     expect(await db.snapshot({ learner }, tx => readTodo(tx, ordinary))).toMatchObject({ state: 'pending', route: null });
     expect(await relayPending(db, async (_ref, id) => { expect(id).toBe(execution); })).toBe(valid ? 1 : 0);
   }, { initialize: legacyWorkSchema }));
@@ -664,14 +602,11 @@ it.skipIf(!testDatabaseUrl)('rolls back a failed migration and serializes concur
     await db.tx({ learner }, async tx => {
       await tx.insert('slot_state', [
         { learner_id: learner, slot_type: 'slot', slot_key: 'a', pending: 'running', scope_keys: '{}' },
-        { learner_id: learner, slot_type: 'slot', slot_key: 'b', pending: 'waiting', scope_keys: '{}' },
-      ]);
+        { learner_id: learner, slot_type: 'slot', slot_key: 'b', pending: 'waiting', scope_keys: '{}' },]);
       await tx.insert('work', [
         { learner_id: learner, id: 'a', slot_type: 'slot', slot_key: 'a', deriver: 'derive', state: 'running', gather: '{}', token: 'old' },
-        { learner_id: learner, id: 'b', slot_type: 'slot', slot_key: 'b', deriver: 'derive', state: 'waiting', gather: null, token: null },
-      ]);
-      await tx.insert('work_waits', { learner_id: learner, work_id: 'b', slot_type: 'slot', slot_key: 'a', observed_change_tick: 7 });
-    });
+        { learner_id: learner, id: 'b', slot_type: 'slot', slot_key: 'b', deriver: 'derive', state: 'waiting', gather: null, token: null },]);
+      await tx.insert('work_waits', { learner_id: learner, work_id: 'b', slot_type: 'slot', slot_key: 'a', observed_change_tick: 7 });});
     await db.query('CREATE TABLE work_outbox (blocker int)');
     await expect(applyKernelSchema(db)).rejects.toThrow();
     expect((await db.query('SELECT token FROM work ORDER BY id')).rows).toEqual([{ token: 'old' }, { token: null }]);
@@ -681,12 +616,10 @@ it.skipIf(!testDatabaseUrl)('rolls back a failed migration and serializes concur
     expect((await db.query('SELECT version FROM kernel_schema_migrations ORDER BY version')).rows)
       .toEqual(Array.from({ length: 19 }, (_, i) => ({ version: i + 1 })));
     expect((await db.query('SELECT id, state, gather FROM work ORDER BY id')).rows).toEqual([
-      { id: 'a', state: 'ready', gather: null }, { id: 'b', state: 'waiting', gather: null },
-    ]);
+      { id: 'a', state: 'ready', gather: null }, { id: 'b', state: 'waiting', gather: null },]);
     expect((await db.query('SELECT observed_change_tick::text FROM work_waits')).rows).toEqual([{ observed_change_tick: '7' }]);
     expect((await db.query('SELECT work_id, generation::text, state FROM work_outbox')).rows).toEqual([
-      { work_id: 'a', generation: '1', state: 'pending' },
-    ]);
+      { work_id: 'a', generation: '1', state: 'pending' },]);
     expect(await cancelWork(db, { learner, workId: 'b', generation: '1' })).toBe(true);
     expect((await db.query('SELECT work_id FROM work_waits')).rows).toEqual([]);
     expect((await db.query("SELECT pending FROM slot_state WHERE slot_key = 'b'")).rows).toEqual([{ pending: 'none' }]);

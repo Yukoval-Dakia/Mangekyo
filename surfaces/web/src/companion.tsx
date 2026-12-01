@@ -123,7 +123,7 @@ export function materialSections(raw: string): MaterialSection[] {
     .map((section, index) => ({ ...section, label: sectionLabel(section.text, index) }));
 }
 
-function LinkedChat({ id, chats, settings }: { settings: Settings | undefined; id: string; chats: Resource<ChatLink[]> }) {
+function LinkedChat({ id, chats, settings, onOpenSettings }: { settings: Settings | undefined; id: string; chats: Resource<ChatLink[]>; onOpenSettings?: (() => void) | undefined }) {
   const record = useResource<Session>(sessionPath(id));
   if (!record.data)
     return (
@@ -143,25 +143,25 @@ function LinkedChat({ id, chats, settings }: { settings: Settings | undefined; i
         <a href={'/classroom?session=' + encodeURIComponent(id)}>打开这次课堂记录</a>
       </>
     );
-  return <ChatRoom mode={record.data.caseId} initial={record.data} chats={chats} settings={settings} />;
+  return <ChatRoom mode={record.data.caseId} initial={record.data} chats={chats} settings={settings} onOpenSettings={onOpenSettings} />;
 }
 
-function MaterialChat({id, prepare, chats, settings}: {settings: Settings | undefined; id: string; prepare: boolean; chats: Resource<ChatLink[]>}) {
+function MaterialChat({id, prepare, chats, settings, onOpenSettings}: {settings: Settings | undefined; id: string; prepare: boolean; chats: Resource<ChatLink[]>; onOpenSettings?: (() => void) | undefined}) {
   const source = useResource<Material>('/materials/'+encodeURIComponent(id)+'/reading');
   if (!source.data) return <><PageTitle title="读取材料" /><ReadState resource={source} /><a href="/materials">返回材料</a></>;
-  return <ChatRoom mode="companion" chats={chats} settings={settings} source={source.data} prepare={prepare} />;
+  return <ChatRoom mode="companion" chats={chats} settings={settings} source={source.data} prepare={prepare} onOpenSettings={onOpenSettings} />;
 }
-export function Companion({ chats, settings }: { settings: Settings | undefined; chats: Resource<ChatLink[]> }) {
+export function Companion({ chats, settings, onOpenSettings }: { settings: Settings | undefined; chats: Resource<ChatLink[]>; onOpenSettings?: (() => void) | undefined }) {
   const [query] = useState(() => new URLSearchParams(location.search));
   const id = query.get('session');
-  if (id) return <LinkedChat id={id} chats={chats} settings={settings} />;
+  if (id) return <LinkedChat id={id} chats={chats} settings={settings} onOpenSettings={onOpenSettings} />;
   const materialId = query.get('material');
-  if (materialId) return <MaterialChat id={materialId} prepare={query.get('mode') === 'prepare'} chats={chats} settings={settings} />;
+  if (materialId) return <MaterialChat id={materialId} prepare={query.get('mode') === 'prepare'} chats={chats} settings={settings} onOpenSettings={onOpenSettings} />;
   const context = query.get('context');
-  if (context && findBuiltinPack(context)) return <ChatRoom mode="riding" chats={chats} settings={settings} />;
+  if (context && findBuiltinPack(context)) return <ChatRoom mode="riding" chats={chats} settings={settings} onOpenSettings={onOpenSettings} />;
   const entry = recordFromQuery(query);
   if (query.has('record') && !entry) return <><PageTitle title="同伴" /><p role="alert">记录链接缺少有效版本，请从原记录重新进入。</p><a href="/companion">开始普通对话</a></>;
-  return <ChatRoom mode="companion" entry={entry} chats={chats} settings={settings} />;
+  return <ChatRoom mode="companion" entry={entry} chats={chats} settings={settings} onOpenSettings={onOpenSettings} />;
 }
 
 function ChatRoom({
@@ -172,6 +172,7 @@ function ChatRoom({
   entry,
   settings: allSettings,
   prepare = false,
+  onOpenSettings,
 }: {
   mode: string;
   initial?: Session;
@@ -180,6 +181,7 @@ function ChatRoom({
   entry?: CurrentObject | undefined;
   settings: Settings | undefined;
   prepare?: boolean;
+  onOpenSettings?: (() => void) | undefined;
 }) {
   const chat = useConversation(mode, true, initial, false);
   const { session, sessionId, busy, streamingReply, progressLabel, reconnecting } = chat;
@@ -201,7 +203,7 @@ function ChatRoom({
       setRoute(next);
       setReviewingRoute(true);
     } catch {
-      setRouteError('无法取得当前任务的发送账户，请检查设置并重试。');
+      setRouteError('暂时读不到当前模型配置，请打开学习设置确认后再试。');
     } finally {
       setLoadingRoute(false);
     }
@@ -422,14 +424,26 @@ function ChatRoom({
                   history.replaceState(null, '', '/companion');
                 }}>解除关联</button>}
             </fieldset>}
-            {chat.accountConflict && <p role="alert">发送账户已变更，草稿已保留。
-              {sessionId && <a href={shared ? '/companion?material=' + encodeURIComponent(shared.id) + (preparing ? '&mode=prepare' : '') : '/companion'} target="_blank" rel="noreferrer">在新对话中确认发送账户</a>}
+            {chat.accountConflict && <p role="alert">模型配置刚刚改过，草稿已保留，确认后用新模型继续。
+              {sessionId && <a href={shared ? '/companion?material=' + encodeURIComponent(shared.id) + (preparing ? '&mode=prepare' : '') : '/companion'} target="_blank" rel="noreferrer">在新对话中确认</a>}
             </p>}
-            {routeUnavailable && <p role="status">等待确认任务的发送账户。</p>}
+            {routeUnavailable && (
+              <p role="status">
+                {!route ? (
+                  <>
+                    还没有连接模型，先在学习设置里选一个即可开始对话。{' '}
+                    {onOpenSettings
+                      ? <button type="button" className="text-button" onClick={onOpenSettings}>打开学习设置</button>
+                      : <a href="/me?section=models">打开学习设置</a>}
+                  </>
+                ) : '模型配置刚刚改过，确认后用新模型继续。'}
+              </p>
+            )}
             {!sessionId && !pending && !chat.retryOperation && !reviewingRoute &&
               (routeUnavailable || chat.accountConflict || chat.problem?.source === 'write' ||
                 (allSettings && JSON.stringify(route) !== JSON.stringify(chatRoute(allSettings, task)))) &&
-              <button type="button" className="text-button" disabled={loadingRoute} onClick={() => void reviewNewRoute()}>查看当前账户以发起新请求</button>}
+              !(!route && routeUnavailable) &&
+              <button type="button" className="text-button" disabled={loadingRoute} onClick={() => void reviewNewRoute()}>确认后用新模型继续</button>}
             {routeError && <p role="alert">{routeError}</p>}
             {grants.length > 0 && <details className="companion-tools">
               <summary>外部工具（可选）</summary>
@@ -475,7 +489,7 @@ function ChatRoom({
               <div className="companion-composer-tools">
                 {route && (
                   <span className="companion-route-pill" title="本次学习请求的发送状态">
-                    {routeUnavailable ? '等待发送账户'
+                    {routeUnavailable ? '等待确认模型'
                       : source ? `${providerDisplayName(allSettings, route) ?? '已连接学习服务'} · 会收到这段摘录和你的问题`
                         : `已连接 · ${taskLabels[task]}`}
                   </span>

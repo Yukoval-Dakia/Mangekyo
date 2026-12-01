@@ -248,9 +248,9 @@ export function CampaignModeCard({ recommendation, onCampaignChange }: CampaignM
     if (status === 'synced') {
       setServerActive(mode);
       await refreshManualRule();
-      setSyncNotice({ tone: 'ok', text: `已切换为「${campaignLabel(mode)}」并同步至计划引擎。` });
+      setSyncNotice({ tone: 'ok', text: `已切换为「${campaignLabel(mode)}」。` });
     } else {
-      setSyncNotice({ tone: 'local', text: '已保存本机视图偏好，待同步至计划引擎。' });
+      setSyncNotice({ tone: 'local', text: '已保存当前选择。' });
     }
     setSaving(false);
   }
@@ -273,7 +273,7 @@ export function CampaignModeCard({ recommendation, onCampaignChange }: CampaignM
         onCampaignChange?.(fallbackMode);
         setSyncNotice({ tone: 'ok', text: `已恢复自动节奏（当前建议：${campaignLabel(fallbackMode)}）。` });
       } catch {
-        setSyncNotice({ tone: 'local', text: '已清除本机覆盖偏好，待联机同步至计划引擎。' });
+        setSyncNotice({ tone: 'local', text: '已恢复自动节奏。' });
       }
     } else {
       onCampaignChange?.(fallbackMode);
@@ -292,16 +292,16 @@ export function CampaignModeCard({ recommendation, onCampaignChange }: CampaignM
       }
       return `系统建议：${label}`;
     }
-    return '尚未连线计划引擎推荐；可先显式选择本机节奏偏好。';
+    return '暂时没有推荐节奏，可先手动选择。';
   })();
 
   return (
     <section className="me-v2-card me-v2-campaign" aria-labelledby="me-v2-campaign-title">
       <div className="me-v2-card-head">
         <div>
-          <h2 id="me-v2-campaign-title">宏观战役态</h2>
+          <h2 id="me-v2-campaign-title">学习节奏</h2>
           <p className="me-v2-card-sub">
-            按考试节点自动调节「今天」的选材强度，也可随时手动覆盖为当前需要的节奏。
+            按考试日期自动调整，你也可以手动切换
           </p>
         </div>
         {hasManualOverride && (
@@ -321,7 +321,7 @@ export function CampaignModeCard({ recommendation, onCampaignChange }: CampaignM
         {hasManualOverride && <span className="me-v2-campaign-chip">已手动覆盖</span>}
       </div>
 
-      <div className="me-v2-campaign-grid" role="radiogroup" aria-label="选择宏观战役态">
+      <div className="me-v2-campaign-grid" role="radiogroup" aria-label="选择学习节奏">
         {CAMPAIGN_MODE_OPTIONS.map((option) => {
           const selected = activeMode === option.id;
           const isRecommended = recommended === option.id;

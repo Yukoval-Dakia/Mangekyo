@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { pickLocalVoice, speakLocal, stopActiveSpeech } from './shared/local-speech';
 
 type Recognition = {
   lang: string;
@@ -79,19 +80,13 @@ export function Dictation({ append }: { append(text: string): void }) {
   </div>;
 }
 
-let stopCurrentReading: (() => void) | undefined;
-
 export function ReadAloud({ text }: { text: string }) {
-  const active = useRef<SpeechSynthesisUtterance | null>(null);
   const [reading, setReading] = useState(false);
   const [notice, report] = useState('');
   const speech = window.speechSynthesis;
   function stop() {
-    if (!active.current) return;
-    active.current = null;
-    stopCurrentReading = undefined;
-    speech.cancel();
     setReading(false);
+    stopActiveSpeech();
   }
   useEffect(() => {
     function onVisibility() { if (document.hidden) stop(); }
@@ -106,28 +101,13 @@ export function ReadAloud({ text }: { text: string }) {
   if (!speech) return null;
   function toggle() {
     if (reading) { stop(); return; }
-    stopCurrentReading?.();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = 'zh-CN';
-    const voice = speech.getVoices().find(v => v.localService && v.lang.startsWith('zh'));
-    if (!voice) { report('本机暂无可用的中文朗读声音。'); return; }
-    utterance.voice = voice;
-    active.current = utterance;
-    stopCurrentReading = stop;
-    const end = () => {
-      if (active.current !== utterance) return;
-      active.current = null;
-      stopCurrentReading = undefined;
-      setReading(false);
-    };
-    utterance.onend = end;
-    utterance.onerror = event => {
-      if (active.current === utterance && !['canceled', 'interrupted'].includes(event.error)) report('朗读服务暂不可用。');
-      end();
-    };
+    const voice = pickLocalVoice(speech.getVoices(), text);
+    if (!voice) { report('本机暂无匹配的本机朗读声音。'); return; }
     report('');
     setReading(true);
-    speech.speak(utterance);
+    speakLocal(text, voice, () => {
+      setReading(false);
+    });
   }
   return <><button type="button" className="text-button" aria-pressed={reading} onClick={toggle}>
     {reading ? '停止朗读' : '朗读回复'}</button>{notice && <small role="status">{notice}</small>}</>;

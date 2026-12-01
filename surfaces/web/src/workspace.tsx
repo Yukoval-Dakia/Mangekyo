@@ -1,18 +1,14 @@
 import { Dictation } from './classroom-voice';
 import { useDraftWatermark } from './draft-watermark';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { ErasureProgress, readErasure, pendingErasures } from './erasure';
+import { ErasureProgress, readErasure } from './erasure';
 import { latestKey } from './deletion-watermark';
 import { enqueue } from './offline-queue';
 import { api, deletedSubmission, remember, remembered, requestId, submissionId, type Settings } from './api';
 import { Icon } from './icons';
-import { LearningUnderstandings } from './learning-understandings';
-import { LearningMemory } from './study-tools';
-import { NotionSettings } from './notion-settings';
 import { MaterialOriginal } from './intake';
 import { VocabCuePanel } from './materials-v2/VocabCuePanel';
 import MathText from './math-text';
-import { builtinPacks, builtinPackPath } from './builtin-packs';
 
 export type Material = { id: string; title: string; text: string; learningUse?: boolean };
 export type Workspace = { materials: Material[]; goal: string | null };
@@ -109,96 +105,6 @@ export function ListLink({
 export const materialPath = (id: string) => '/materials/saved/' + encodeURIComponent(id);
 export const chatPath = (id: string) => '/companion?session=' + encodeURIComponent(id);
 
-function Recent({ chats }: { chats: Resource<ChatLink[]> }) {
-  const last = chats.data?.[0];
-  if (last) return <ListLink href={chatPath(last.id)} title={last.title} detail="继续上次对话" icon="chat" />;
-  return (
-    <>
-      <ReadState resource={chats} />
-      {chats.data && (
-        <ListLink href="/companion" title="问学习同伴" detail="从你卡住的那一步开始" icon="chat" />
-      )}
-    </>
-  );
-}
-
-type PaperSummary = { id: string; title: string };
-type OrganizerIndex = { tasks: { id: string; title: string; date: string; done: boolean }[]; notes: { id: string; title: string }[] };
-
-export function Materials({ library, capture }: { library: Resource<Workspace>; capture: () => void }) {
-  const papers = useResource<PaperSummary[]>('/papers');
-  const organizer = useResource<OrganizerIndex>('/organizer/index');
-  const [filter, setFilter] = useState('全部');
-  const [search, setSearch] = useState('');
-  const starterItems = builtinPacks.map(pack => ({
-    title: pack.title,
-    detail: `内置内容 · ${pack.detail}`,
-    kind: pack.kind === 'practice' ? '题库' : '教材',
-    href: builtinPackPath(pack),
-    icon: pack.kind === 'practice' ? 'practice' as const : 'book' as const,
-  }));
-  const items = [
-    ...(library.data && !library.data.materials.length && papers.data && !papers.data.length ? starterItems : []),
-    ...(papers.data ?? []).map(p => ({ title:p.title, detail:'自编或从材料备课的练习', kind:'题库', href:'/papers/'+p.id, icon:'practice' as const })),
-    ...(organizer.data?.notes ?? []).map(n => ({title:n.title, detail:'个人笔记 · 可编辑', kind:'笔记', href:'/notes?id='+n.id, icon:'book' as const})),
-    ...(library.data?.materials ?? []).map((m) => ({
-      title: m.title,
-      detail: '个人材料 · 仅保存',
-      kind: '个人材料',
-      href: materialPath(m.id),
-      icon: 'document' as const,
-      text: m.text,
-    })),
-  ];
-  const visible = items.filter(
-    (x) =>
-      (filter === '全部' || x.kind === filter) &&
-      (x.title + x.detail + ('text' in x ? x.text : '')).toLowerCase().includes(search.trim().toLowerCase()),
-  );
-  return (
-    <>
-      <PageTitle title="材料"><a className="tonal-button" href="/intake"><Icon name="plus" /> 导入文件</a></PageTitle>
-      <div className="study-actions library-actions"><a href="/classroom">学习课堂</a><a href="/textbooks">个人教材</a><a href="/materials?view=iqdb">智能题库（IQDB）</a><a href="/papers">我的试卷</a><a href="/notes">学习笔记</a><a href="/materials/workspace">同伴工作区</a><button className="text-button" onClick={capture}>交入文字</button></div>
-      {pendingErasures().map(id => <a key={id} href={materialPath(id)}>查看待核对的原件删除请求 · {id.slice(-6)}</a>)}
-      <div className="library-controls">
-        <label className="search-box">
-          <Icon name="search" />
-          <input
-            aria-label="搜索材料"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索题目、教材和个人材料"
-          />
-        </label>
-        <div className="filter-row" aria-label="材料分类">
-          {['全部', '教材', '题库', '笔记', '个人材料', '课堂'].map((k) => (
-            <button key={k} type="button" aria-pressed={filter === k} onClick={() => setFilter(k)}>
-              {k}
-            </button>
-          ))}
-        </div>
-      </div>
-      <ReadState resource={papers} /><ReadState resource={organizer} />
-      <div className="library-list">
-        {visible.map((x) => (
-          <ListLink key={x.href} {...x} />
-        ))}
-        <ReadState resource={library} />
-        {!visible.length && library.data && papers.data && organizer.data && (
-          <div className="empty">
-            <h2>{search ? '没有匹配的材料' : '还没有个人材料'}</h2>
-            {!search && (
-              <button className="tonal-button" onClick={capture}>
-                交入第一份材料
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-    </>
-  );
-}
-
 export function SavedMaterial({
   library,
   id,
@@ -284,66 +190,6 @@ export function SavedMaterial({
           library.data && <h1>未找到这份材料</h1>
         )
       )}
-    </>
-  );
-}
-
-export function Me({
-  library,
-  chats,
-  editGoal,
-  settings,
-}: {
-  library: Resource<Workspace>;
-  chats: Resource<ChatLink[]>;
-  editGoal: () => void;
-  settings: Settings | undefined;
-}) {
-  const [notionOpen, setNotionOpen] = useState(false);
-  return (
-    <>
-      <PageTitle title="我"><a href="/classroom">查看本机课堂</a></PageTitle>
-      <ReadState resource={library} />
-      {library.data && (
-        <section className="goal-panel">
-          <div className="subhead">
-            <h2>当前学习目标</h2>
-            <button className="text-button" onClick={editGoal}>
-              {library.data.goal ? '修改目标' : '写下目标'}
-            </button>
-          </div>
-          <p>{library.data.goal || '你最近希望弄懂什么？'}</p>
-        </section>
-      )}
-      <details className="surface-section notion-panel" onToggle={e => setNotionOpen(e.currentTarget.open)}>
-        <summary>Notion 只读来源</summary>
-        {notionOpen && <NotionSettings/>}
-      </details>
-      <LearningUnderstandings />
-      <LearningMemory settings={settings} />
-      <section className="surface-section profile-records">
-        <div className="subhead">
-          <h2>我的学习记录</h2>
-        </div>
-        <ListLink
-          href="/papers"
-          title="我的练习与反馈"
-          detail="回看每次提交的答案"
-          icon="practice"
-        />
-        <ListLink href="/review" title="错题回看" detail="回看最近一次未答对的题" icon="history" />
-        <ListLink href="/plan" title="学习计划" detail="安排与完成记录" icon="today" />
-        <ListLink href="/notes" title="学习笔记" detail="回看原文和笔记修订" icon="book" />
-        <ListLink href="/materials" title="个人材料" detail="回到已保存的原文" icon="document" />
-        <Recent chats={chats} />
-      </section>
-      <section className="privacy-note">
-        <Icon name="lock" />
-        <div>
-          <h2>资料用途</h2>
-          <p>你可以在材料的用途设置中查看授权。同伴对你的理解来自已获准的学习活动。</p>
-        </div>
-      </section>
     </>
   );
 }

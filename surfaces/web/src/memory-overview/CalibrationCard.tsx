@@ -9,10 +9,11 @@ export function CalibrationCard({ calibration }: { calibration: MemoryOverviewRe
   const available = calibration.status === 'available' && total > 0;
 
   return (
-    <section className="calibration-card" aria-labelledby="memory-calibration-title">
-      <div className="subhead">
-        <h2 id="memory-calibration-title">系统判断校准对账</h2>
-      </div>
+    <details className="calibration-card calibration-card--details">
+      <summary>
+        <strong>系统记录说明</strong>
+        <span>系统事后如何核对自己的判断，供你参考。</span>
+      </summary>
       {available ? (
         <>
           <div className="calibration-summary">
@@ -35,7 +36,7 @@ export function CalibrationCard({ calibration }: { calibration: MemoryOverviewRe
               <li key={item.key}>
                 <div>
                   <strong>{item.status === 'confirmed' ? '命中' : item.status === 'missed' ? '落空' : '记录'}</strong>
-                  <p>{item.conceptId ? `概念 ${item.conceptId}` : '未关联概念'}</p>
+                  <p>近期复习记录</p>
                 </div>
                 <time>{formatShortDateTime(item.occurredAt, '时间未知')}</time>
               </li>
@@ -49,6 +50,6 @@ export function CalibrationCard({ calibration }: { calibration: MemoryOverviewRe
           <p>系统会持续累积事前判断与实际结果的独立对照。</p>
         </div>
       )}
-    </section>
+    </details>
   );
 }
