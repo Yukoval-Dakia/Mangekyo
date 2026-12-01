@@ -11,6 +11,7 @@ import {
 import { readActivityHelpEvents, readActivitySubmissionBirth } from './evidence-read.ts';
 import { projectHelpExposure } from './help-exposure.ts';
 import { workbookAttempt, workbookAttemptType } from './workbook-values.ts';
+import { openWorkbookStudySource } from './workbook-study-source.ts';
 import type { HelpTarget } from './help-exposure-values.ts';
 
 export type TakeawayReject = (status: number, message: string) => Error;
@@ -178,7 +179,7 @@ export async function takeawayDisplay(deps: Deps, paperId: FactId, input: unknow
 /** Post-submission feedback read: reopen the learner's takeaway + scoring basis for (attempt, item).
  * `displayed` strictly before the recorded submission tick counts as `hinted`; opened/saved/post-submit
  * echoes never back-attribute pre-submit help. Revoked or unauthorized evidence is honestly omitted. */
-export async function takeawayFeedback(deps: Deps, paperId: FactId, attemptId: FactId, itemId: string) {
+export async function takeawayFeedback(deps: Deps, paperId: FactId, attemptId: FactId, itemId: string, teaching: Pick<ReadContext, 'fact'>) {
   const submission = await deps.read.fact(attemptId, { mode: 'following' }).catch((error: unknown) => {
     if (deps.unavailable(error)) return undefined;
     throw error;
@@ -211,8 +212,10 @@ export async function takeawayFeedback(deps: Deps, paperId: FactId, attemptId: F
   });
   const text = claim === undefined ? undefined : (claim.value as { text?: string }).text;
   const conceptId = claim === undefined ? undefined : (claim.value as { scope?: { object?: string } }).scope?.object;
+  const source = text === undefined ? undefined : await openWorkbookStudySource(deps.scope, deps.read, teaching, paperId, submission, itemId);
   return {
     itemId, result: feedback.result, expected: feedback.expected, explanation: feedback.explanation,
     helpLevel, ...(text === undefined ? {} : { text, takeawayRev: claim!.ref.rev, ...(conceptId ? { conceptId } : {}) }),
+    ...(source === undefined ? {} : { source }),
   };
 }

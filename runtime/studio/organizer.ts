@@ -22,12 +22,10 @@ import { createStudioCommandHooks } from './command-hooks.ts';
 import { parseRequest, purpose, stableId, studioHost, studioLearner, studioModule } from './identity.ts';
 import { loadRecordFlowSnapshot } from './record-flow.ts';
 import { clientRequest, RequestError } from './sessions.ts';
-
 const validate = <Input, Value>(parse: (input: Input) => Value, input: Input): Value => parseRequest(() => parse(input), '内容格式无效。');
 export const translateOrganizerError = (error: unknown): Error => translateOrganizerHostError(error, (s, m) => new RequestError(s, m), e => e instanceof RequestError);
 const todayFactTypes = [planRuleType, materialType, intakeFactType, studyTurnType, workbookPaperType, workbookAttemptType, workbookRubricAssessmentType, workbookCorrectionType, studyRecordType];
 const requestOf = (input: unknown) => clientRequest(input && typeof input === 'object' ? (input as Record<string, unknown>).requestId : undefined);
-
 export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule, hooks: CommandHooks = createStudioCommandHooks(),
   carePause?: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> }, noModel?: () => Promise<boolean>, now = () => new Date().toISOString()) {
   const host = studioHost(db), access = { callerPurpose: storagePurpose, maySend: () => true };
@@ -85,7 +83,7 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
         const { cueId, cueRev, materialId, day, completed } = await rehearsal(tx, id, rev, new URLSearchParams({ timeZone }));
         if (day !== input.day) throw new RequestError(409, '日期已变化，请重新打开这条回看。');
         if (!completed) await host.boundHandler([await studioModule('learner')], hooks, tx)({ purpose, type: completeVocabRehearsal,
-          id: commandId(stableId(completeVocabRehearsal, cueId, day)), input: { cueId, cueRev, materialId, day }, ...(deletionWatermark === undefined ? {} : { deletionWatermark }) });
+          id: commandId(stableId(completeVocabRehearsal, cueId, String(cueRev), day)), input: { cueId, cueRev, materialId, day }, ...(deletionWatermark === undefined ? {} : { deletionWatermark }) });
         return { completed: true };
       });
     },

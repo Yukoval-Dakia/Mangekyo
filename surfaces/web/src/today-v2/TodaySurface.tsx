@@ -14,7 +14,6 @@ import {
 import { navigateHref } from '../shared/safe-navigation';
 import { isRecord, readNumber, safeParseJson } from '../shared/safe-values';
 import { todayParams } from '../today-pack';
-import { MicroDrillWorkbench } from '../workbook-v2';
 import { ResearchHandoffPanel, type PanelHandoff, type PanelProposal } from './ResearchHandoffPanel';
 import { ResumeBreadcrumb } from './ResumeBreadcrumb';
 import { BreathDot, Dot, cleanHumanText, handleSpaNavigation, isTechnicalIdentifier, useToggle } from './shared';
@@ -53,6 +52,7 @@ import {
   type TodaySurfaceProps,
 } from './today-types';
 import './today-v2.css';
+import { TodayMemorize } from '../memorize/TodayMemorize';
 
 export {
   kindLabel,
@@ -824,6 +824,7 @@ export function TodaySurface({
         </section>
       )}
 
+      <TodayMemorize mode={mode} duration={duration} onNavigate={navigateTo} />
       <TodayHeroCard
         plan={plan}
         heroEntry={heroEntry}
@@ -1053,14 +1054,6 @@ export function TodaySurface({
             </section>
           );
         })()}
-
-      <MicroDrillWorkbench
-        day={plan.day}
-        recipe={plan.asymmetricRecipe}
-        allocation={plan.asymmetricAllocation}
-        locked={locked}
-        onSaveRecipe={(recipe) => changeRule({ kind: 'recipe', recipe }, recipeRule)}
-      />
 
       <TodayBudgetCard
         plan={plan}

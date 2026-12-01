@@ -88,22 +88,3 @@ export function forgetPackDrafts(key: string) {
   sessionStorage.removeItem(key);
 }
 
-function savedDrafts(pack: PackRef, watermark: string): Draft[] {
-  const key = answerKey(pack);
-  const prefix = key + ':pending:';
-  const drafts: Draft[] = [];
-  for (const storageKey of Object.keys(localStorage)) {
-    if (!storageKey.startsWith(prefix)) continue;
-    const pending = readPending(pack, storageKey.slice(prefix.length));
-    if (pending) drafts.push(pending);
-  }
-  const current = currentDraft(key);
-  if (current && !drafts.some(draft => draft.requestId === current.requestId)) drafts.push(current);
-  return drafts.filter(draft => {
-    let original: string;
-    try { original = draft.deletionWatermark ?? bindDeletionWatermark(draft.requestId); }
-    catch { return false; }
-    if (BigInt(original) < BigInt(watermark)) settleDraft(key, draft.requestId, true);
-    return original === watermark;
-  });
-}

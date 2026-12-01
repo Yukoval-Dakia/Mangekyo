@@ -36,6 +36,7 @@ import {
   type UploadSummary,
 } from './QuestionAttachmentUploader.tsx';
 import { OwnWordsHint, OwnWordsTakeawayEditor, formatExpectedValue } from './OwnWordsTakeaway.tsx';
+import { MarkLayer, type MarkedSpan } from '../memorize/MarkLayer';
 import { CodeSandboxCard, detectCodeQuestion } from './CodeSandboxCard.tsx';
 import {
   AssessTrigger,
@@ -444,6 +445,12 @@ export function FocusedQuestionCard({
   const formattedExpected = showExpected(feedback?.expected) ? formatExpectedValue(feedback?.expected) : null;
 
   const shared = useMemo(() => extractSharedMaterials(question.sharedMaterials), [question.sharedMaterials]);
+  // 真实做题标词：题干与共用材料各按自身文本偏移记录；作答中不绑 attempt，交卷后绑当前这次作答。
+  const [stemMarks, setStemMarks] = useState<readonly MarkedSpan[]>([]);
+  const [passageMarks, setPassageMarks] = useState<readonly MarkedSpan[]>([]);
+  useEffect(() => { setStemMarks([]); setPassageMarks([]); }, [question.id, attemptId]);
+  const han = (value: string) => /\p{Script=Han}/u.test(value);
+  const markSource = { kind: 'question' as const, paperId, paperRev: paperRev ?? 1, questionId: question.id, ...(attemptId ? { attemptId } : {}) };
   const hasSharedMaterials = shared.materials.length > 0;
   const defaultSplitLayout = shared.totalChars >= 240 || shared.totalParagraphs >= 3;
   const splitPrefKey = `wbv2-split:${paperId}`;
@@ -516,7 +523,9 @@ export function FocusedQuestionCard({
             )}
             {material.texts.map((text, textIndex) => (
               <div key={textIndex} className="wbv2-shared-text">
-                <MathText text={text} />
+                <MarkLayer language={han(text) ? 'zh' : 'en'} region="passage" text={text} source={markSource} marked={passageMarks} onChange={setPassageMarks}>
+                  <MathText text={text} />
+                </MarkLayer>
               </div>
             ))}
           </div>
@@ -528,7 +537,9 @@ export function FocusedQuestionCard({
   const questionWorkNode = (
     <div className={splitLayout ? 'wbv2-split-work' : undefined}>
       <div className="wbv2-prompt">
-        <MathText text={question.prompt} />
+        <MarkLayer language={han(question.prompt) ? 'zh' : 'en'} region="stem" text={question.prompt} source={markSource} marked={stemMarks} onChange={setStemMarks}>
+          <MathText text={question.prompt} />
+        </MarkLayer>
       </div>
 
       {(() => {

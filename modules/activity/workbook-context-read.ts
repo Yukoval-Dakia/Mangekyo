@@ -38,7 +38,7 @@ export function withWorkbookWorkspaceBasis(read: Pick<ReadContext,'fact'>) {
 
 export type BoundWorkbookMount = {paper: HelpRef; attemptRef?: HelpRef; epoch: string; attemptEpoch?: string; issuance?: HelpRef};
 
-export async function historicalWorkbookMount(tx: ActivityEvidenceReadScope, paperId: FactId, submission: FactSnapshot, read: ReadContext, unavailable: (error: unknown) => boolean): Promise<BoundWorkbookMount | null> {
+export async function historicalWorkbookMount(tx: ActivityEvidenceReadScope, paperId: FactId, submission: FactSnapshot, read: { fact: ReadFact }, unavailable: (error: unknown) => boolean): Promise<BoundWorkbookMount | null> {
   const attempt = workbookAttempt(submission.value);
   const birth = await readActivitySubmissionBirth(tx, submission.ref, workbookAttemptType);
   if (!birth?.unchanged || attempt.paperId !== paperId) return null;

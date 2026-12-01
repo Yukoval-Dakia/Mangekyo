@@ -40,23 +40,19 @@ import { readWorkbookDisplayAccess } from './workbook-display-access.ts';
 import type { openWorkbook } from './workbook.ts';
 import type { openWorkspaceAccess } from './workspace-access.ts';
 import type { openRelationReview } from './workspace-relation.ts';
-
 export { compilePattern, readJsonBody, sendJson, ulidPattern };
-
 function knownMountIds(query: URLSearchParams) {
   const ids = query.getAll('knownMountIds');
   if (ids.length > 64 || ids.some(id => !ulidExact.test(id))) throw new RequestError(400, '作品已见标识无效或过多。');
   return new Set(ids);
 }
-
 const root = fileURLToPath(new URL('../../surfaces/web/dist/', import.meta.url));
 const pages = new Set([
   '/', '/today', '/onboarding', '/papers', '/papers/new', '/papers/issued', '/workbook', '/plan', '/notes', '/review', '/intake', '/materials',
   '/materials/workspace', '/textbooks', '/textbooks/page', '/materials/riding', '/practice/riding', '/companion', '/me', '/classroom',
-  '/classroom/first45',
+  '/classroom/first45', '/memorize', '/memorize/session',
 ]);
 const appPageRegex = new RegExp(`^/(?:(?:classroom|papers)/${ulidPattern}(?:/print)?|materials/(?:saved|records)/${ulidPattern})$`);
-
 type StudioDeps = {
   notion: ReturnType<typeof openStudioNotion>; textbook: ReturnType<typeof openTextbook>;
   relationReview: ReturnType<typeof openRelationReview>; workbook: ReturnType<typeof openWorkbook>;
@@ -71,7 +67,6 @@ type StudioDeps = {
   pythonHost?: PythonDeriverHost; declarationSurface?: DeclarationSurface;
   routePacks?: readonly RoutePack[];
 };
-
 export function serve(
   db: Db, studio: Awaited<ReturnType<typeof openStudio>>, library: ReturnType<typeof openLibrary>,
   practice: ReturnType<typeof openPractice>, student: StudioDeps, port: number,
@@ -256,7 +251,6 @@ export function serve(
   get('/api/sessions/:ulid', ([id], url) => getSession(db, id!, recall.project, knownMountIds(url.searchParams)));
   postOne('/api/sessions/:ulid/answers', (id, i) => studio.answer(id, i.parentId, i.answer, ...turnTail(i)), 202);
   for (const pack of student.routePacks ?? []) pack(kit);
-
   return createLocalSpaHttpServer({
     port,
     allowedHostsEnv: process.env.MANGEKYO_ALLOWED_HOSTS,

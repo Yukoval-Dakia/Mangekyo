@@ -10,9 +10,9 @@ export default defineCommand({
   async write(ctx, input) {
     const source = await readVocabRehearsal(ctx.read, input.cueId, input.cueRev);
     if (!source || source.materialId !== input.materialId) throw new Error('这条回看的学习依据已变化。');
-    if (await vocabRehearsed(ctx.read, input.cueId, input.day)) return [];
+    if (await vocabRehearsed(ctx.read, input.cueId, input.cueRev, input.day)) return [];
     return [{
-      kind: 'create', id: vocabRehearsalId(input.cueId, input.day), factType: vocabRehearsalType,
+      kind: 'create', id: vocabRehearsalId(input.cueId, input.cueRev, input.day), factType: vocabRehearsalType,
       data: input, purpose: [vocabCuePurpose],
     }];
   },

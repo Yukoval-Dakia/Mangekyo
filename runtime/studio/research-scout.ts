@@ -20,8 +20,7 @@ export async function sampleResearchScout(db: Db, settingsId: FactId, revision: 
   if (host.route !== budget.route || host.retentionDays > budget.maxRetentionDays ||
       host.reserveUsdMicros > budget.maxPerCallMicros) return undefined;
   const prompt = JSON.stringify(prepared.paidInput);
-  const { route, reserveUsdMicros } = host;
-  const maxOutputTokens = 256;
+  const { route, reserveUsdMicros } = host; const maxOutputTokens = 256;
   try {
     const effect = await runEffect(db, {
       ...scope, ...scoutEffectIdentity(settingsId, prepared.intent.dedupKey), input: { revision, route, reserveUsdMicros, maxOutputTokens, prompt },
@@ -29,8 +28,7 @@ export async function sampleResearchScout(db: Db, settingsId: FactId, revision: 
       let dispatched = false;
       try {
         return studioHost(db).startLockedEffect(async tx => {
-          await checkDispatch(tx);
-          await authorize(tx);
+          await checkDispatch(tx); await authorize(tx);
           if (host.retentionDays > budget.maxRetentionDays || host.route !== budget.route || reserveUsdMicros > budget.maxPerCallMicros)
             throw new ScoutAuthorizationChanged();
           signal.throwIfAborted();

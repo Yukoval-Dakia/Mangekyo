@@ -19,7 +19,7 @@ export function vocabRehearsal(input: unknown) {
   return { ...vocabRehearsalRef(value.cueId, value.cueRev), materialId: factId(materialId), day };
 }
 
-export const vocabRehearsalId = (cueId: string, day: string) => factId(stableId('vocab-rehearsal', cueId, day));
+export const vocabRehearsalId = (cueId: string, cueRev: number, day: string) => factId(stableId('vocab-rehearsal', cueId, String(cueRev), day));
 
 export async function readVocabRehearsal(read: ReadContext, cueId: ReturnType<typeof factId>, expectedRev?: Revision) {
   const cue = await readable(() => read.fact(cueId, { mode: 'following' }));
@@ -34,20 +34,20 @@ export async function readVocabRehearsal(read: ReadContext, cueId: ReturnType<ty
   return { cueId, cueRev: cue.ref.rev, word: value.word, materialId: source.ref.id, materialRev: source.ref.rev, title, ...excerpt };
 }
 
-export async function vocabRehearsed(read: ReadContext, cueId: string, day: string) {
-  const fact = await readable(() => read.fact(vocabRehearsalId(cueId, day), { mode: 'following' }));
+export async function vocabRehearsed(read: ReadContext, cueId: string, cueRev: number, day: string) {
+  const fact = await readable(() => read.fact(vocabRehearsalId(cueId, cueRev, day), { mode: 'following' }));
   return fact?.type === vocabRehearsalType;
 }
 
 export async function vocabRehearsalForDay(read: ReadContext, ref: ReturnType<typeof vocabRehearsalRef>, day: string) {
   const source = await readVocabRehearsal(read, ref.cueId, ref.cueRev);
-  return source && { ...source, day, completed: await vocabRehearsed(read, ref.cueId, day) };
+  return source && { ...source, day, completed: await vocabRehearsed(read, ref.cueId, ref.cueRev, day) };
 }
 
 export async function nextVocabRehearsal(tx: ReadTransaction, read: ReadContext, day: string) {
   const ids = await listFactIds(tx, { types: [vocabCueType], purpose: vocabCuePurpose, jsonField: ['state', 'stuck'], order: 'changed_desc' });
   for (const id of ids) {
-    if (await vocabRehearsed(read, id, day)) continue;
+    if (await vocabRehearsed(read, id, 1, day)) continue;
     const source = await readVocabRehearsal(read, id);
     if (source) return source;
   }

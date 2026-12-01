@@ -2,6 +2,17 @@ import type { LongBreakReentryPlanWire } from '@mangekyo/kernel';
 import type { ActivityRef, Duration } from '../today-pack';
 import type { ResumeBreadcrumbSnapshot } from './ResumeBreadcrumb';
 
+export type CurriculumTrackKey = 'memory' | 'fluency' | 'construction' | 'context_input';
+export type TodayAsymmetricTrackRule = { readonly track: CurriculumTrackKey; readonly maxMinutes: number; readonly minMinutes?: number; readonly revisitDays: number; readonly enabled: boolean };
+export type TodayAsymmetricRecipeSummary = {
+  readonly recipeId: string; readonly subjectLabel: string; readonly studyStage?: string; readonly targetLevel?: string;
+  readonly totalBudgetMinutes: number; readonly inScopeTopics?: readonly string[]; readonly tracks: readonly TodayAsymmetricTrackRule[];
+};
+export type TodayAsymmetricAllocationSummary = {
+  readonly recipeId: string; readonly totalMinutesUsed: number; readonly totalBudgetMinutes: number;
+  readonly minutesByTrack: Readonly<Record<CurriculumTrackKey, number>>; readonly supplyGapTracks: readonly CurriculumTrackKey[]; readonly itemCount: number;
+};
+
 export type TodayReentryBucketItem = {
   readonly conceptId: string;
   readonly title: string;

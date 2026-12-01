@@ -141,16 +141,6 @@ export function formatFeedTime(value: string | undefined): string | undefined {
     : `${parsed.getFullYear()}年${parsed.getMonth() + 1}月${parsed.getDate()}日`;
 }
 
-export function kindGlyph(mediaType: string | undefined, kind?: string): string {
-  if (kind === 'link') return '链';
-  if (kind === 'crop') return '题';
-  if (!mediaType) return kind === 'paper' ? '卷' : '文';
-  if (mediaType === 'application/pdf') return 'PDF';
-  if (mediaType === 'text/markdown') return 'Md';
-  if (mediaType.startsWith('image/')) return '图';
-  if (mediaType.startsWith('text/')) return '文';
-  return '件';
-}
 
 export function formatFileSize(bytes: number | undefined): string | undefined {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return undefined;

@@ -2,6 +2,10 @@ import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { latestKey } from '../deletion-watermark';
 import { todayParams, type Duration } from '../today-pack';
+import { submissionId } from '../api';
+import { useVisibleDocument } from '../workbook-presentation';
+import { ReciteCard } from '../memorize/ReciteCard';
+import type { Occurrence, PersonalCard } from '../memorize/api';
 
 type Rehearsal = { word: string; wordIndex: number; sentence: string; title: string; materialId: string; day: string; completed: boolean };
 
@@ -10,12 +14,15 @@ export function VocabRehearsal({ id, rev, mode, duration }: { id: string; rev: n
   const [message, setMessage] = useState('正在读取原句…');
   const [busy, setBusy] = useState(false);
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const foreground = useVisibleDocument();
   useEffect(() => {
     let request: AbortController | undefined;
     const refresh = () => {
       request?.abort();
       const { signal } = request = new AbortController();
+      // 重验前清掉旧敏感状态：撤权/删除后不把旧原句或作答留在屏上。
       setView(undefined);
+      setMessage('正在核对来源…');
       const query = new URLSearchParams({ kind: 'vocab', id, rev: String(rev), timeZone });
       void api<Rehearsal>('/today/open?' + query, { signal }).then(value => { if (!signal.aborted) setView(value); },
         () => { if (!signal.aborted) setMessage('这条原句当前无法回看。'); });
@@ -25,30 +32,32 @@ export function VocabRehearsal({ id, rev, mode, duration }: { id: string; rev: n
     window.addEventListener('focus', refresh);
     window.addEventListener(latestKey, refresh);
     window.addEventListener('storage', storage);
+    const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) refresh(); };
+    window.addEventListener('pageshow', onPageShow);
     return () => {
       request?.abort();
       window.removeEventListener('focus', refresh);
       window.removeEventListener(latestKey, refresh);
       window.removeEventListener('storage', storage);
+      window.removeEventListener('pageshow', onPageShow);
     };
-  }, [id, rev, timeZone]);
+  }, [id, rev, timeZone, foreground]);
   async function complete(day: string) {
     setBusy(true);
     try {
-      await api('/today/submit', { method: 'POST', body: { kind: 'vocab', id, rev, day, timeZone } });
+      await api('/today/submit', { method: 'POST', body: { kind: 'vocab', id, rev, day, timeZone, requestId: submissionId() } });
       setView(current => current && { ...current, completed: true });
     } catch {
       setView(undefined);
       setMessage('未能确认这次回看。请刷新后重试。');
     } finally { setBusy(false); }
   }
-  return <article className="reading-paper vocab-rehearsal">
-    <a className="back-link" href={'/today?' + todayParams(mode, duration)}>‹ 返回今天</a>
-    {view ? <><h1 lang="en">{view.word}</h1>
-      <blockquote lang="en">{view.sentence.slice(0, view.wordIndex)}<mark>{view.sentence.slice(view.wordIndex, view.wordIndex + view.word.length)}</mark>{view.sentence.slice(view.wordIndex + view.word.length)}</blockquote>
-      <a href={'/materials/saved/' + encodeURIComponent(view.materialId)}>查看来源《{view.title}》</a>
-      <div className="study-actions">{view.completed ? <p role="status">已记下今天的回看。</p>
-        : <button className="primary-button" type="button" disabled={busy} onClick={() => void complete(view.day)}>读完这句</button>}</div>
-    </> : <p role="status">{message}</p>}
-  </article>;
+  const card: PersonalCard | undefined = view ? {
+    kind: 'personal', key: view.word, language: 'en', head: view.word, title: view.title,
+    occurrences: [{ id, rev, sentence: view.sentence, wordIndex: view.wordIndex, title: view.title, text: view.sentence,
+      mark: { kind: 'material', language: 'en', key: view.word, head: view.word, region: 'passage', start: view.wordIndex, end: view.wordIndex + view.word.length, materialId: view.materialId },
+      ...(view.completed ? { answer: { state: 'unknown' as const, text: null } } : {}) }],
+  } : undefined;
+  if (card) return <ReciteCard cards={[card]} label="原句回看" backHref={'/today?' + todayParams(mode, duration)} onExit={() => { location.href = '/today?' + todayParams(mode, duration); }} onProgress={() => {}} onComplete={() => complete(view!.day)} />;
+  return <article className="reading-paper vocab-rehearsal"><a className="back-link" href={'/today?' + todayParams(mode, duration)}>‹ 返回今天</a><p role="status">{message}</p></article>;
 }

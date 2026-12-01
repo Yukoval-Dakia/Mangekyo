@@ -19,12 +19,11 @@ export { PartialSolutionRelayCard } from './PartialSolutionRelayCard.tsx';
 export { DualSourceCorroborationCard } from './DualSourceCorroborationCard.tsx';
 export { PredictAndVerifyCard } from './PredictAndVerifyCard.tsx';
 export {
-  MicroDrillWorkbench,
   type CurriculumTrackKey,
   type TodayAsymmetricAllocationSummary,
   type TodayAsymmetricRecipeSummary,
   type TodayAsymmetricTrackRule,
-} from './MicroDrillWorkbench.tsx';
+} from '../today-v2/today-types';
 export {
   CodeSandboxCard,
   detectCodeQuestion,
