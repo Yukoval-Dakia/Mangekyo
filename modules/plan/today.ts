@@ -27,7 +27,7 @@ export type PlanCandidate = {
   minutes: number;
   durationBasis: string;
   input: 'tap' | 'voice' | 'write';
-  open: { kind: 'activity' | 'pack' | 'material'; id: string; rev: number } | null;
+  open: { kind: 'activity' | 'pack' | 'material' | 'vocab'; id: string; rev: number } | null;
   reason: string;
   evidence: readonly string[];
   delayImpact: string;
@@ -553,6 +553,10 @@ export function planToday(input: TodayInput) {
       why.push('本轮摸底已独立答对「' + c.topic + '」，可把时间先给其他主题。');
     }
     if (c.open.kind === 'activity') score += 18;
+    if (c.open.kind === 'vocab') {
+      score += 36;
+      why.push('这是你亲自标为卡住的词，先回看一眼它所在的原句。');
+    }
     if (c.pendingCorrection) {
       score += 36;
       why.push('已提交的作答还有未订正的错题或部分正确，先补上再学新内容。');
@@ -632,7 +636,7 @@ export function planToday(input: TodayInput) {
     (p) => p.candidate.minutes <= remaining && freeWindows.some((w) => p.candidate.minutes <= w),
   );
   const prepared = feasible.filter(
-    (p) => p.candidate.open?.kind === 'activity' || p.candidate.open?.kind === 'material' || preferred.has(p.candidate.id),
+    (p) => p.candidate.open?.kind !== 'pack' || preferred.has(p.candidate.id),
   );
   const slots = campaign === 'recovery' ? 1 : probing ? returnProbeLimit : 3;
   const freeSlots = Math.max(0, slots - pendingProtected.length);

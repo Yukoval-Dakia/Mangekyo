@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./module.ts",
+    "./facts/memorize-catalog": "./memorize-catalog.ts",
     "./textbook-authoring": "./textbook-authoring.ts",
     "./facts/textbook-authoring": "./textbook-authoring.ts",
     "./question-authoring": "./question-authoring.ts",

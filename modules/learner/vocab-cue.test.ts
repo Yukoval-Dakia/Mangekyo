@@ -54,7 +54,8 @@ describe('vocab cue declarations', () => {
     expect(normalizeWord("don't")).toBe("don't");
     expect(() => normalizeWord('河流')).toThrow('英文');
     expect(() => normalizeWord('a-b')).toThrow('英文');
-    expect(vocabCueDeclareInput({ word: 'heron', state: 'cleared' })).toEqual({ word: 'heron', state: 'cleared' });
+    expect(vocabCueDeclareInput({ word: 'heron', state: 'cleared', materialId: 'M' })).toEqual({ word: 'heron', state: 'cleared', materialId: 'M' });
+    expect(() => vocabCueDeclareInput({ word: 'heron', state: 'cleared' })).toThrow('材料标识');
     expect(vocabCueDeclareInput({ word: 'heron', state: 'stuck', materialId: 'M', materialRev: 1, offset: 49 })).toEqual({ word: 'heron', state: 'stuck', materialId: 'M', materialRev: 1, offset: 49 });
     expect(() => vocabCueDeclareInput({ word: 'heron', state: 'stuck', materialId: 'M' })).toThrow('材料版本');
     expect(() => vocabCueDeclareInput({ word: 'heron', state: 'stuck', materialId: 'M', materialRev: 1, offset: -1 })).toThrow('位置');
@@ -73,8 +74,9 @@ describe('vocab cue declarations', () => {
   });
 
   it('同一词形的事实身份与材料版本的槽位键稳定', () => {
-    expect(vocabCueFactId('heron')).toBe(vocabCueFactId('HERON'));
-    expect(vocabCueFactId('heron')).not.toBe(vocabCueFactId('otter'));
+    expect(vocabCueFactId('M', 'heron')).toBe(vocabCueFactId('M', 'HERON'));
+    expect(vocabCueFactId('M', 'heron')).not.toBe(vocabCueFactId('M', 'otter'));
+    expect(vocabCueFactId('M', 'heron')).not.toBe(vocabCueFactId('N', 'heron'));
     expect(vocabCueSlotKey('M', 2)).toBe(JSON.stringify(['M', 2]));
   });
 });

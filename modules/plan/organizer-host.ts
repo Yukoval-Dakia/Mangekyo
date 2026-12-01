@@ -142,10 +142,12 @@ export async function runTodayHostGatherAndDerive<FreshSource>(options: {
     pendingFacts: readonly FactSnapshot[],
     paused: boolean,
     read: ReadContext,
+    day: string,
   ) => Promise<{
     graphSources: Parameters<typeof projectGraphAndBankCandidates>[0];
     pendingCorrections: ReturnType<typeof projectPendingCorrectionCandidates>;
     freshSources: readonly FreshSource[];
+    vocabRehearsal?: PlanCandidate | undefined;
     visibleIntakePapers?: ReadonlySet<string>;
     singleConceptFaults: (pendingByAttempt: ReadonlyMap<string, ReadonlySet<string>>) => readonly Omit<import("./asymmetric-recipe.ts").FaultWitnessInput, "stabilizedCardCount">[];
   }>;
@@ -212,7 +214,7 @@ export async function runTodayHostGatherAndDerive<FreshSource>(options: {
       }
     }
 
-    const loaded = await options.loadGraphAndFaults(tx, goal?.id, pendingFacts, paused, read);
+    const loaded = await options.loadGraphAndFaults(tx, goal?.id, pendingFacts, paused, read, day);
     const gatheredRules = rules.map(r => r.data);
     hostView = resolveTodayHostView(
       {
@@ -259,7 +261,7 @@ export async function runTodayHostGatherAndDerive<FreshSource>(options: {
           restSettings.now,
           loaded.freshSources,
           loaded.pendingCorrections,
-          graphAndBank,
+          loaded.vocabRehearsal ? [...graphAndBank, loaded.vocabRehearsal] : graphAndBank,
           (fact, done, date) => options.todayPaper(fact, done, date, loaded.visibleIntakePapers),
         );
     tomorrowCandidates = paused || !tomorrowTarget

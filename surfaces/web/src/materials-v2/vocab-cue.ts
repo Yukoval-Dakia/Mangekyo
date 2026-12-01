@@ -38,6 +38,3 @@ export async function markVocabCue(input: {
   });
 }
 
-export async function fetchVocabCues(materialIds: readonly string[]): Promise<{ readonly cues: Record<string, VocabCueReading> }> {
-  return api<{ cues: Record<string, VocabCueReading> }>(`/materials/vocab-cues?ids=${materialIds.map(encodeURIComponent).join(',')}`);
-}

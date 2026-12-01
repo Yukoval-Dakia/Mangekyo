@@ -66,7 +66,8 @@ export type VocabCueReadingView =
     })
   | Extract<VocabCueReading, { kind: 'insufficient' }>;
 
-export const vocabCueFactId = (word: string): FactId => factId(stableId('vocab-cue', normalizeWord(word)));
+// 事实身份含来源材料：永久删除材料 A 的擦除墓碑不会锁死学习者在材料 B 再标同一个词。
+export const vocabCueFactId = (materialId: string, word: string): FactId => factId(stableId('vocab-cue', materialId, normalizeWord(word)));
 export const vocabCueSlotKey = (materialId: string, materialRev: number): string => JSON.stringify([materialId, materialRev]);
 
 function text(input: unknown, label: string, limit: number): string {
@@ -107,16 +108,16 @@ export function vocabCue(input: unknown): VocabCue {
 }
 
 export type VocabCueDeclareInput =
-  | { readonly word: string; readonly state: 'cleared' }
+  | { readonly word: string; readonly state: 'cleared'; readonly materialId: string }
   | { readonly word: string; readonly state: 'known' | 'stuck'; readonly materialId: string; readonly materialRev: Revision; readonly offset: number };
 
-/** 撤回标记只需要词形；认识 / 卡读必须指向当前阅读的材料版本与词的位置。 */
+/** 撤回标记指向来源材料里的词；认识 / 卡读还必须指向当前阅读的材料版本与词的位置。 */
 export function vocabCueDeclareInput(input: unknown): VocabCueDeclareInput {
   const value = record(input);
   const state = value.state;
   if (state !== 'known' && state !== 'stuck' && state !== 'cleared') throw new Error('请选择认识、卡住或撤回标记。');
   const word = normalizeWord(value.word);
-  if (state === 'cleared') return { word, state };
+  if (state === 'cleared') return { word, state, materialId: text(value.materialId, '材料标识', 40) };
   const materialRev = value.materialRev;
   if (typeof materialRev !== 'number' || !Number.isSafeInteger(materialRev) || materialRev < 1) throw new Error('材料版本无效。');
   return {
@@ -162,13 +163,18 @@ export function wordAt(text: string, word: string, at: number): boolean {
 
 /** 从正文按字符偏移取所在的一句话；偏移处的词对不上时返回空串，不猜。 */
 export function sentenceAt(text: string, word: string, at: number): string {
-  if (!wordAt(text, word, at)) return '';
+  return sentenceWithWordAt(text, word, at)?.sentence.slice(0, sentenceLimit) ?? '';
+}
+
+export function sentenceWithWordAt(text: string, word: string, at: number) {
+  if (!wordAt(text, word, at)) return;
   let start = at;
   while (start > 0 && !sentenceBoundary.test(text[start - 1] ?? '')) start--;
   let end = at + word.length;
   while (end < text.length && !sentenceBoundary.test(text[end] ?? '')) end++;
   if (end < text.length && /[.!?。！？]/.test(text[end] ?? '')) end++;
-  return text.slice(start, end).trim().slice(0, sentenceLimit);
+  const raw = text.slice(start, end);
+  return { sentence: raw.trim(), wordIndex: at - start - (raw.length - raw.trimStart().length) };
 }
 
 export function isVocabCueReading(value: unknown): value is VocabCueReading {
@@ -198,7 +204,9 @@ export function projectVocabCueReading(input: {
   for (const cue of input.cues) {
     const value = vocabCue(cue.value);
     if (value.state === 'cleared' || !words.has(value.word)) continue;
-    declared.set(value.word, { word: value.word, state: value.state, materialId: value.materialId, materialRev: value.materialRev, offset: value.offset });
+    const entry = { word: value.word, state: value.state, materialId: value.materialId, materialRev: value.materialRev, offset: value.offset };
+    // 本材料的声明优先；其他材料对同一词的声明只作补充，不覆盖本材料里的状态与原句位置。
+    if (value.materialId === input.material.id || !declared.has(value.word)) declared.set(value.word, entry);
   }
   if (!declared.size) return { kind: 'insufficient', reason: '这份材料里还没有你的词汇记录。', ...material, consideredCueIds };
   const summary = { known: 0, stuck: 0, unknown: 0 };

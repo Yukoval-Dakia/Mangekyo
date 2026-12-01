@@ -15,7 +15,7 @@ import {
 } from './deletion-watermark';
 import './today-pack.css';
 
-export type ActivityRef = { kind: 'activity' | 'pack' | 'material'; id: string; rev: number };
+export type ActivityRef = { kind: 'activity' | 'pack' | 'material' | 'vocab'; id: string; rev: number };
 type Pack = {
   kind: 'pack';
   id: string;
@@ -30,7 +30,6 @@ type Activity = { kind: 'activity'; id: string; rev: number; href: string };
 type Result = { id: string; rev: number; result: 'correct' | 'incorrect'; explanation: string };
 
 export type Duration = '3min' | '15min' | '45min+';
-const durationLabels: Record<Duration, string> = {'3min': '3 分钟', '15min': '15 分钟', '45min+': '45 分钟以上'};
 export function todayParams(mode: string, duration?: Duration) {
   return new URLSearchParams({mode, ...(duration && {duration})});
 }

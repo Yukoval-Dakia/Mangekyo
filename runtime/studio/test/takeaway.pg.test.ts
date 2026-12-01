@@ -44,6 +44,7 @@ it.skipIf(!testDatabaseUrl)('records own-words takeaways with delay-safe L0 expo
     }) as { id: string; undo_token: string };
     expect(saved.id).toMatch(/^[0-9A-Z]{26}$/);
     expect(saved.undo_token).toMatch(/^[0-9A-Z]{26}$/);
+    expect(await takeaways.read(paper.id, attempt.id, 'q1')).toMatchObject({ source: { attempt: { id: attempt.id, rev: 1 }, itemId: 'q1', href: `/papers/${paper.id}?attempt=${attempt.id}&item=q1` } });
 
     // Same requestId replays idempotently.
     const replay = await takeaways.mutate(paper.id, attempt.id, 'save', {
@@ -85,6 +86,7 @@ it.skipIf(!testDatabaseUrl)('records own-words takeaways with delay-safe L0 expo
     // Undone removes the fact and the item no longer opens.
     const undone = await takeaways.mutate(paper.id, undefined, 'undo', { undo_token: saved.undo_token });
     expect(undone).toMatchObject({ status: 'withdrawn' });
+    expect(await takeaways.read(paper.id, attempt.id, 'q1')).not.toHaveProperty('source');
     expect(await db.snapshot({ learner }, async tx =>
       (await tx.query<{ lifecycle: string }>('SELECT lifecycle FROM derivations WHERE learner_id=$1 AND id=$2', [learner, dependent])).rows[0]?.lifecycle
     )).toBe('stale');

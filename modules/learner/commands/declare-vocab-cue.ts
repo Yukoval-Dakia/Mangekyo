@@ -10,7 +10,7 @@ export default defineCommand({
   requiredPurpose: vocabCuePurpose,
   schema: { parse: vocabCueDeclareInput },
   async write(ctx, input): Promise<readonly FactWrite[]> {
-    const id = vocabCueFactId(input.word);
+    const id = vocabCueFactId(input.materialId, input.word);
     const current = await ctx.read.fact(id, { mode: 'following' }).catch(error => {
       if (isFactNotFound(error)) return undefined;
       throw error;

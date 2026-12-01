@@ -25,19 +25,15 @@ import {
   RequestError, requireSessionTurn, resolveTurnAuthority, sessionMountPermissions,
   unavailableReplyMessage, unconfirmedReplyMessage,
 } from './sessions.ts';
-
 export {
   completeTurnStream, listenForSessionEvents, notifySession,
   prepareSessionEvents, publishSessionActivity, publishSessionDelta,
 };
-
 export const publishTurnProgress = (
   db: Db, ref: WorkRef, turnId: string, sessionId: string, progress: TeachingProgress,
   validate: (tx: ReadTransaction) => Promise<Manifest>,
 ) => publishTurnStreamProgress(db, studioLearner, ref, turnId, sessionId, progress, validate);
-
 type Phase = TeachingProgress['phase'];
-
 async function readSessionEvent(notion: NotionReadScope, sessionId: string) {
   return notion.read(async (tx, check) => {
     const grantCurrent = workspaceGrantChecker(tx);
@@ -74,7 +70,6 @@ async function readSessionEvent(notion: NotionReadScope, sessionId: string) {
     };
   });
 }
-
 export function serveSessionEvents(
   db: Db, sessionId: string, watchMounts: boolean, res: ServerResponse, projectRecall: RecallHttp['project'],
   knownMounts: ReadonlySet<string> = new Set(),

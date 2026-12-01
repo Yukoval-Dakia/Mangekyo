@@ -48,6 +48,5 @@ export {
   formatFeedTime,
   formatFileSize,
   isTechnicalIdentifier,
-  kindGlyph,
   type ChipTone,
 } from './shared';

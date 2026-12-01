@@ -248,9 +248,10 @@ export function WorkbookSurface({
     let active = true;
     const raw = draftRaw(paperId);
     const stored = readDraft(raw, loaded);
-    const requestedId = new URLSearchParams(location.search).get('attempt');
+    const params = new URLSearchParams(location.search), requestedId = params.get('attempt'), requestedItem = params.get('item');
     const received = paper.attempts?.find(attempt => attempt.requestId === stored?.requestId);
     const selected = paper.attempts?.find(attempt => attempt.id === requestedId);
+    if (requestedItem && !selected?.questions?.some(question => question.id === requestedItem)) { setLoadError('这道原题当前无法打开。'); return; }
     const unchanged = () => active && draftRaw(paperId) === raw;
 
     async function restore() {
@@ -289,6 +290,11 @@ export function WorkbookSurface({
         setIndex(Math.max(0, focused.findIndex(question => question.id === currentId)));
       }
       setSubmittedAttempt(selected ?? received ?? (!recoverable ? loaded.attempts?.[0] : undefined) ?? null);
+      if (requestedItem) {
+        const at = (selected?.questions ?? loaded.questions ?? []).findIndex(question => question.id === requestedItem);
+        setIndex(Math.max(0, at));
+        setFocusItemId(requestedItem);
+      }
       setCheckingDraft(false);
     }
     void restore();
@@ -515,7 +521,7 @@ export function WorkbookSurface({
     setPreSubmitAnchors({});
     attachments.resetAll();
     const url = new URL(location.href);
-    url.searchParams.delete('attempt');
+    url.searchParams.delete('attempt'); url.searchParams.delete('item');
     history.replaceState(history.state, '', url);
     reviewHeading.current?.scrollIntoView({ block: 'start' });
   }
@@ -526,7 +532,7 @@ export function WorkbookSurface({
     setConfirmingDiscard(false);
     setSubmittedAttempt(attempt);
     const url = new URL(location.href);
-    url.searchParams.set('attempt', attempt.id);
+    url.searchParams.set('attempt', attempt.id); url.searchParams.delete('item');
     history.replaceState(history.state, '', url);
     reviewHeading.current?.focus();
   }

@@ -140,6 +140,9 @@ importers:
       '@mangekyo/kernel':
         specifier: workspace:*
         version: link:../../kernel
+      '@mangekyo/module-activity':
+        specifier: workspace:*
+        version: link:../activity
       '@mangekyo/module-content':
         specifier: workspace:*
         version: link:../content
@@ -161,6 +164,9 @@ importers:
       '@mangekyo/executor-document-extraction':
         specifier: workspace:*
         version: link:../../executors/document-extraction
+      '@mangekyo/module-activity':
+        specifier: workspace:*
+        version: link:../../modules/activity
       '@temporalio/client':
         specifier: 1.26.0
         version: 1.26.0(long@5.3.2)(protobufjs@8.8.1)

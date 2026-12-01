@@ -58,8 +58,8 @@ import { openWorkbookAssessment, workbookAssessmentSlot, type WorkbookAssessment
 import { workbookBacktrace } from './workbook-backtrace.ts';
 import { openWorkbook } from './workbook.ts';
 import { openWorkspaceAccess } from './workspace-access.ts';
+import { openMemorize } from './memorize.ts';
 import { openRelationReview } from './workspace-relation.ts';
-
 const port = Number(process.env.MANGEKYO_PORT || 4317);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('MANGEKYO_PORT 无效');
 const connectionString = process.env.MANGEKYO_DATABASE_URL;
@@ -129,7 +129,6 @@ const jitCounters: readonly StudioJitCounter[] = process.env.MANGEKYO_STUDIO_JIT
   : [];
 const listenHost = process.env.MANGEKYO_HOST?.trim() || '127.0.0.1';
 if (!['127.0.0.1', '::1', '0.0.0.0'].includes(listenHost)) throw new Error('MANGEKYO_HOST 仅允许 127.0.0.1、::1 或 0.0.0.0。');
-
 async function openWeb() {
   const recall = openRecallHttp(db, activity, createStudioCommandHooks());
   const studio = await openStudio(db, activity, {
@@ -153,18 +152,16 @@ async function openWeb() {
     research, recall, retention, retentionComparison,
     iqdb: openIqdb(db, Boolean(iqdbHost), workbook.issueBank, content, activityHooks, activity, capture, { savePaper: workbook.save, pythonHost }),
     transparency: openTransparency(db, pulseHost), carePause, declarationSurface,
-    routePacks: [w3RoutePack(db, workbook.issueBank), w4RoutePack(db, { carePause, content, learner }), w5RoutePack(db, { pythonHost, retentionComparison, assessmentSlotType: workbookAssessmentSlot, activity, hooks: activityHooks }), shadowLoop.routes],
+    routePacks: [w3RoutePack(db, workbook.issueBank), w4RoutePack(db, { carePause, content, learner }), w5RoutePack(db, { pythonHost, retentionComparison, assessmentSlotType: workbookAssessmentSlot, activity, hooks: activityHooks }), shadowLoop.routes, openMemorize(db, activityHooks).routes],
     onboarding: openOnboarding(db, { plan, content, companion }, { hooks: activityHooks }), maintenance, pythonHost,
   };
   return serve(db, studio, openLibrary(db, capture, content, plan, learner), openPractice(db, activity), student, port).listen(port, listenHost, () => console.log('Mangekyō http://' + listenHost + ':' + port));
 }
-
 const server = mode === 'worker' ? undefined : await openWeb();
 const signalStop = (fn: () => void) => {
   process.once('SIGTERM', fn);
   process.once('SIGINT', fn);
 };
-
 async function runWorkerLoop(signal: AbortSignal) {
   await research.reconcile();
   const advanceWithMaintenance: Parameters<typeof runManagedTemporalWorkerLoop>[0]["advanceCoordinator"] = async (request, sig) => {
@@ -226,7 +223,6 @@ async function runWorkerLoop(signal: AbortSignal) {
     signal,
   });
 }
-
 if (mode === 'web') {
   signalStop(() => { stopEvents?.(); server?.close(() => { void db.close(); }); });
 } else {

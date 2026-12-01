@@ -35,6 +35,7 @@ import { Today, todayActivityRef } from './today';
 import { AppShell, destinations } from './shell/AppShell';
 import { IntakeSurface, TodaySurface } from './today-v2';
 import { MaterialsPage } from './materials-page';
+import { MemorizePage } from './memorize/MemorizePage';
 import type { Duration } from './today-pack';
 import { WorkbookSurface, type CompanionCitation } from './workbook-v2';
 import './styles/tokens.css';
@@ -68,6 +69,8 @@ function readRoute() {
 
 function resolveBreadcrumb(path: string, search: string): string[] {
   if (path === '/today' || path === '/plan') return ['今天'];
+  if (path === '/memorize') return ['材料', '词书与背诵'];
+  if (path === '/memorize/session') return ['材料', '词书与背诵', '背诵'];
   if (path === '/onboarding') return ['快速设置'];
   if (path === '/companion') return ['同伴'];
   if (path === '/me') return ['我'];
@@ -127,7 +130,7 @@ function App() {
   const builtinClassroom = builtinClassroomFromRoute(path, routeState.search);
   const routeKey = path + routeState.search;
   const active =
-    ['/materials','/papers','/practice','/classroom','/intake','/notes','/review','/textbooks'].some(group => path === group || path.startsWith(group+'/'))
+    ['/materials','/papers','/practice','/classroom','/intake','/notes','/review','/textbooks','/memorize'].some(group => path === group || path.startsWith(group+'/'))
       ? '/materials'
       : path;
   const section = destinations.find((x) => x.path === active)?.text ?? '今天';
@@ -268,6 +271,9 @@ function App() {
   );
   else if (path === '/materials/workspace') content = <WorkspaceLibrary key={routeKey} />;
   else if (path.startsWith('/materials/records/')) content = <WorkspaceRecord id={path.split('/')[3]!} />;
+  else if (path === '/memorize' || path === '/memorize/session') content = (
+    <MemorizePage key={routeKey} session={path === '/memorize/session'} deck={new URLSearchParams(routeState.search).get('deck')} onNavigate={navigate} />
+  );
   else if (path === '/textbooks' || path === '/textbooks/page') content = (
     <Suspense fallback={<p role="status">正在打开教材…</p>}>
       <StudioTextbooks key={textbookVersion} openAccess={() => open('textbook-access')} editor={path.endsWith('/page')} />

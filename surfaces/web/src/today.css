@@ -52,3 +52,18 @@
 }
 .day-item .study-actions { margin-top: .75rem; flex-wrap: wrap; }
 .today-links { flex-wrap: wrap; margin-top: 20px; }
+.vocab-rehearsal blockquote {
+  margin: 1rem 0;
+  padding: 0.75rem 1rem;
+  border-inline-start: 3px solid var(--primary);
+  background: var(--surface-container-low);
+  font-size: 1.2rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.vocab-rehearsal mark {
+  background: transparent;
+  color: var(--primary);
+  font-weight: 700;
+}

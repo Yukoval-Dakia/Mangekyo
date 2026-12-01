@@ -28,7 +28,6 @@ import { purpose, slotType, stableId, studioHost, studioLearner, studioModule, u
 import { clientRequest, readTeachingTurn, RequestError } from './sessions.ts';
 import { notifySession } from './stream.ts';
 export { mountPermissionFields } from '../../modules/activity/artifact-action.ts';
-
 function makePresentationEngine(db: Db, readWitness?: ReadArtifactAssessmentWitness) {
   const host = studioHost(db);
   const freezeBindings = async (tx: ReadTransaction, view: unknown, raw: unknown, check?: CheckNotionRead) => {
@@ -74,7 +73,6 @@ function makePresentationEngine(db: Db, readWitness?: ReadArtifactAssessmentWitn
     notifySession,
   });
 }
-
 const dummyDb = {} as Db;
 export const mountArtifact = (db: Db, turnId: string, step: number, args: Record<string, unknown>, authorize: (tx: ReadTransaction) => Promise<Manifest>, readWitness?: ReadArtifactAssessmentWitness) => makePresentationEngine(db, readWitness).mountArtifact(turnId, step, args, authorize);
 export const turnArtifacts = (tx: ReadTransaction, session: string, turn: string, check: CheckNotionRead) => makePresentationEngine(dummyDb).turnArtifacts(tx, session, turn, check);

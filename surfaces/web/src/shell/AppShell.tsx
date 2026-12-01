@@ -183,7 +183,7 @@ export function AppShell({
     navigate(href);
   }
 
-  const focusingPaper = /^\/papers\/[0-9A-HJKMNP-TV-Z]{26}(?:\?|$)/.test(route);
+  const focusingPaper = /^\/(papers\/[0-9A-HJKMNP-TV-Z]{26}(?:\?|$)|memorize\/session)/.test(route);
   const nav = (className: string) => (
     <nav className={className} aria-label="主导航">
       {destinations.map(destination => (

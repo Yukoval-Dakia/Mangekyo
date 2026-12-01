@@ -259,6 +259,9 @@ export function MaterialsSurface({
       </header>
 
       <GardeningInboxPanel compactWhenEmpty {...gardeningProps} />
+      <a className="mv2-btn mv2-btn-tonal memorize-entry" href="/memorize" onClick={event => { if (!onNavigate) return; event.preventDefault(); onNavigate('/memorize'); }}>
+        <Icon name="book" /><span>词书与背诵</span><small>个人做题标词复习、内置英语词书与语文古诗文背诵</small>
+      </a>
 
       <div className="mv2-tabs-shell">
         <div className="mv2-tabs-track" role="tablist" aria-label="材料分区">

@@ -1,6 +1,7 @@
 import { PageTitle } from './workspace';
 import { RetentionPosttests } from './retention-posttests';
 import { TodayActivity, type ActivityRef, type Duration } from './today-pack';
+import { VocabRehearsal } from './today-v2/VocabRehearsal';
 import './today.css';
 
 type Mode = 'any' | 'one-hand' | 'voice';
@@ -9,7 +10,7 @@ export function todayActivityRef(params: URLSearchParams): ActivityRef | null {
   const kind = params.get('kind');
   const id = params.get('id');
   const rev = Number(params.get('rev'));
-  return (kind === 'pack' || kind === 'activity') && id && Number.isSafeInteger(rev) && rev > 0
+  return (kind === 'pack' || kind === 'activity' || kind === 'vocab') && id && Number.isSafeInteger(rev) && rev > 0
     ? { kind, id, rev }
     : null;
 }
@@ -33,6 +34,7 @@ export function Today() {
       ? requestedDuration
       : undefined;
   const ref = todayActivityRef(params);
+  if (ref?.kind === 'vocab') return <VocabRehearsal {...ref} mode={mode} duration={duration} />;
   if (ref) return <TodayActivity refValue={ref} mode={mode} duration={duration} />;
   return (
     <>

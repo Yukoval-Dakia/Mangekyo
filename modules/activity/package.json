@@ -12,6 +12,7 @@
   },
   "exports": {
     ".": "./module.ts",
+    "./facts/workbook-study-source": "./workbook-study-source.ts",
     "./facts/current-object": "./current-object-basis.ts",
     "./facts/concept-evidence": "./concept-evidence.ts",
     "./facts/evidence-read": "./evidence-read.ts",
