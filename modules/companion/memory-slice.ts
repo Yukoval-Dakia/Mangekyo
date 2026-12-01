@@ -137,10 +137,10 @@ export function matchesMemoryAssertionScope(
   return conditions.every(condition => condition === context || activeConditions?.includes(condition));
 }
 
-export function buildManageExtractedInput(id: string, input: Record<string, unknown>, isBelief: boolean) {
+export function buildManageExtractedInput(id: string, input: Record<string, unknown>) {
   if (input.action !== 'correct' && input.action !== 'forget') throw new ClaimInputError('记忆操作无效。');
   const { rev, accessEpoch } = claimRef({ id, rev: input.rev, accessEpoch: input.accessEpoch });
-  const action = input.action === 'forget' ? (isBelief ? 'forget-hypothesis' : 'forget-extracted') : 'correct-extracted';
+  const action = input.action === 'forget' ? 'hide-for-undo' : 'correct-extracted';
   return {
     status: input.action === 'forget' ? 'withdrawn' as const : 'corrected' as const,
     commandInput: input.action === 'forget'

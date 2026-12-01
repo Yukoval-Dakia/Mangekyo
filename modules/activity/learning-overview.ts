@@ -82,7 +82,7 @@ export async function readActivityLearningOverview(
 ): Promise<LearningOverview> {
   const current = await readGoalOverview(tx, access, read, open);
   const goalView: LearningOverview['goal'] = current.state === 'set'
-    ? { state: current.state, text: current.text, witness: current.witness }
+    ? { state: current.state, text: current.text, status: current.status, witness: current.witness }
     : current;
   const tasks = await readTasksOverview(tx, access, read, open);
   return { goal: goalView, tasks, witnesses: [...(goalView.state === 'set' ? [goalView.witness] : []), ...tasks.witnesses] };

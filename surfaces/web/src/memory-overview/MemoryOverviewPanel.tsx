@@ -1,61 +1,66 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
-  MemoryCategoryKey,
-  MemoryItem,
+  MemoryActionSpec,
   MemoryOverviewPanelProps,
   MemoryOverviewState,
 } from './types';
-import { memoryOverviewDefaults } from './memory-overview-data';
-import { CalibrationCard } from './CalibrationCard';
-import { MasteryIllusionCard } from './MasteryIllusionCard';
-import { MemoryItemCard } from './MemoryItemCard';
-import { MetacognitiveHabitsCard } from './MetacognitiveHabitsCard';
-import { ResearchInsightsCard } from './ResearchInsightsCard';
-import { WeaknessSummaryCard } from './WeaknessSummaryCard';
+import { memoryOverviewDefaults, postMemoryHold, runActionSpec } from './memory-overview-data';
+import { KeypointsPreviewCard } from './KeypointsPreviewCard';
+import { memoryReturnHref, ThreadCardsSection } from './ThreadCardsSection';
+import { GoalsPrefsSection } from './GoalsPrefsSection';
+import { StatusDrawer, UnknownsSection } from './MemoryNetworkExtras';
+import { latestKey, synchronizeDeletion } from '../deletion-watermark';
+import { requestId } from '../api';
+import { pendingErasures, readErasure } from '../erasure';
 
-const categoryCards: { key: MemoryCategoryKey; title: string; copy: string }[] = [
-  { key: 'preference', title: '学习偏好', copy: '你对讲解方式、节奏和例子偏好的长期选择' },
-  { key: 'claim', title: '已记住的掌握情况', copy: '已经被持续保留的稳定理解' },
-  { key: 'state', title: '短期状态', copy: '当前阶段性目标、情境和临时限制' },
-  { key: 'refusal', title: '明确拒绝', copy: '你明确不想继续或不想被使用的内容' },
-];
-
-const categoryKeys = new Set<MemoryCategoryKey>(categoryCards.map((card) => card.key));
-
-function hypothesisCategory(kind: string): MemoryCategoryKey {
-  return categoryKeys.has(kind as MemoryCategoryKey) ? (kind as MemoryCategoryKey) : 'claim';
-}
-
-function itemCategory(item: MemoryItem): MemoryCategoryKey {
-  if (item.section === 'directive') return item.category;
-  return hypothesisCategory(item.kind);
-}
+type ForgetUndo = { undo?: MemoryActionSpec };
+const memoryChangeKey = 'mangekyo:memory-change';
 
 export function MemoryOverviewPanel({
   fetchJson = memoryOverviewDefaults.fetchOverview,
-  onRunAction = memoryOverviewDefaults.runAction,
   initialOverview,
   hideHeading = false,
   renderHeaderExtra,
   settings,
   onNavigate,
-  onPracticeCounterexample,
 }: MemoryOverviewPanelProps) {
   const [state, setState] = useState<MemoryOverviewState>(
     initialOverview ? { status: 'ready', data: initialOverview } : { status: 'loading' },
   );
-  const [category, setCategory] = useState<MemoryCategoryKey>('preference');
   const [reloadKey, setReloadKey] = useState(0);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [previewExpanded, setPreviewExpanded] = useState(false);
+  const [snack, setSnack] = useState<ForgetUndo | null>(null);
+  const snackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [heldIds, setHeldIds] = useState<ReadonlySet<string>>(new Set());
+  const [error, setError] = useState('');
+
+  const reload = useCallback(() => setReloadKey(key => key + 1), []);
+  const changed = useCallback(() => {
+    try { localStorage.setItem(memoryChangeKey, crypto.randomUUID()); } catch {}
+    reload();
+  }, [reload]);
+
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key === memoryChangeKey || event.key === latestKey) reload();
+    };
+    window.addEventListener('storage', sync);
+    window.addEventListener(latestKey, reload);
+    void synchronizeDeletion().catch(() => {});
+    return () => {
+      window.removeEventListener('storage', sync);
+      window.removeEventListener(latestKey, reload);
+    };
+  }, [reload]);
 
   useEffect(() => {
     if (initialOverview) return;
     let cancelled = false;
     setState({ status: 'loading' });
     fetchJson('/memory/overview')
-      .then((data) => {
-        if (!cancelled) setState({ status: 'ready', data });
-      })
-      .catch((error) => {
+      .then(data => { if (!cancelled) setState({ status: 'ready', data }); })
+      .catch(error => {
         if (cancelled) return;
         const status = (error as Error & { status?: number }).status;
         setState({
@@ -64,146 +69,168 @@ export function MemoryOverviewPanel({
           message: status === 404 ? '记忆总览服务尚未就绪。' : '暂时无法读取记忆总览。',
         });
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
   }, [fetchJson, initialOverview, reloadKey]);
 
-  const items = useMemo(() => {
-    if (state.status !== 'ready') return [] as MemoryItem[];
-    const directives: MemoryItem[] = state.data.stickyDirectives.map((item) => ({
-      ...item, section: 'directive' as const,
-    }));
-    const hypotheses: MemoryItem[] = state.data.hypotheses.map((item) => ({
-      ...item, section: 'hypothesis' as const,
-    }));
-    return [...directives, ...hypotheses];
+  const network = state.status === 'ready' ? state.data.memoryNetwork : undefined;
+
+  useEffect(() => {
+    if (!network) return;
+    setHeldIds(new Set(network.directives.items.filter(item => item.held).map(item => item.id)));
+  }, [network]);
+
+  useEffect(() => () => {
+    if (snackTimer.current) clearTimeout(snackTimer.current);
+  }, []);
+
+  const runSpec = useCallback(async (spec: MemoryActionSpec, text?: string) => {
+    await runActionSpec({ ...spec, body: { ...spec.body, ...(text ? { text } : {}), requestId: requestId() } });
+    changed();
+  }, [changed]);
+
+  const forgetWithUndo = useCallback(async (spec: MemoryActionSpec, _id: string) => {
+    const receipt = await runActionSpec({ ...spec, body: { ...spec.body, requestId: requestId() } }) as {
+      id?: string;
+      memory?: { undo_token?: string };
+    } | null;
+    const token = receipt?.memory?.undo_token;
+    if (snackTimer.current) clearTimeout(snackTimer.current);
+    setSnack(token && receipt?.id ? {
+      undo: { method: 'POST', path: `/api/memory/claims/${encodeURIComponent(receipt.id)}/undo`, body: { undo_token: token } },
+    } : {});
+    snackTimer.current = setTimeout(() => setSnack(null), 4000);
+    void synchronizeDeletion().catch(() => {});
+    changed();
+  }, [changed]);
+
+  const undoForget = useCallback(async () => {
+    if (!snack?.undo) return;
+    if (snackTimer.current) clearTimeout(snackTimer.current);
+    setSnack(null);
+    try {
+      await runActionSpec(snack.undo);
+      changed();
+    } catch {
+      setError('撤销未完成，请刷新后查看当前状态。');
+    }
+  }, [snack, changed]);
+
+  const toggleHold = useCallback(async (id: string, held: boolean) => {
+    await postMemoryHold(id, held);
+    setHeldIds(prev => {
+      const next = new Set(prev);
+      if (held) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+    changed();
+  }, [changed]);
+
+  const hypothesisActions = useMemo(() => {
+    if (state.status !== 'ready') return new Map<string, import('./types').MemoryItemActions>();
+    const networkView = state.data.memoryNetwork;
+    if (networkView) return new Map(networkView.manageActions.map(item => [item.id, item.actions]));
+    return new Map(state.data.hypotheses.map(item => [item.id, item.actions]));
   }, [state]);
 
-  const directiveItems = items.filter((item) => item.section === 'directive');
-  const hypothesisItems = items.filter((item) => item.section === 'hypothesis');
-  const visibleDirectives = directiveItems.filter((item) => itemCategory(item) === category);
-  const visibleHypotheses = hypothesisItems.filter((item) => itemCategory(item) === category);
-
-  async function runActionAndRefresh(request: Parameters<NonNullable<typeof onRunAction>>[0]) {
-    if (!onRunAction) return;
-    await onRunAction(request);
-    setReloadKey((key) => key + 1);
+  const hasActivity = network ? network.recentActivity.corrections + network.recentActivity.forgotten > 0 : false;
+  const erasures = pendingErasures().map(id => ({ id, blocked: readErasure(id)?.receipt?.blocked === true }));
+  const sourceLinks = new Map<string, { href: string; label: string }>();
+  if (network?.directives.goal) sourceLinks.set(network.directives.goal.witnessId, { href: '#mn-node-' + network.directives.goal.witnessId, label: '当前目标' });
+  for (const item of network?.directives.items ?? [])
+    sourceLinks.set(item.id, { href: '#mn-node-' + item.id, label: item.kind === 'refusal' ? '明确拒绝' : '学习偏好' });
+  for (const thread of network?.threads ?? []) {
+    if (thread.status === 'unknown') continue;
+    const node = { href: '#mn-node-' + thread.conceptId, label: thread.title };
+    sourceLinks.set(thread.conceptId, node);
+    for (const item of thread.misconceptions) sourceLinks.set(item.id, node);
+    for (const attempt of thread.attempts) {
+      if (!attempt.href) continue;
+      const id = new URL(attempt.href, location.origin).searchParams.get('attempt');
+      if (id) sourceLinks.set(id, { href: memoryReturnHref(attempt.href), label: '原题作答' });
+    }
   }
 
   return (
-    <section className="memory-overview" aria-labelledby={hideHeading ? undefined : 'memory-overview-title'}>
+    <section className="memory-network mn" aria-labelledby={hideHeading ? undefined : 'memory-network-title'}>
       {!hideHeading && (
-        <div className="subhead">
+        <header className="mn-head">
           <div>
-            <h2 id="memory-overview-title">我的记忆与画像</h2>
-            <p>看见系统如何记住你，也保留随时修改与撤回的权利。</p>
+            <h1 id="memory-network-title">记忆网络</h1>
+            <p className="mn-sub">同伴记住了什么、为什么，以及你可以怎样改写它。</p>
           </div>
-        </div>
+          {(hasActivity || erasures.length > 0) && network && (
+            <button type="button" className="mn-status-pill" onClick={() => setDrawerOpen(true)}>
+              {hasActivity ? `近 7 天 ${network.recentActivity.corrections + network.recentActivity.forgotten} 条记忆已更新` : '查看原件删除进度'}
+            </button>
+          )}
+        </header>
       )}
 
       {renderHeaderExtra?.()}
+      {error && <p role="alert">{error}</p>}
 
-      {state.status === 'loading' && <p className="memory-panel-notice">正在读取你的记忆画像…</p>}
+      {state.status === 'loading' && <p className="mn-notice">正在读取你的记忆网络…</p>}
 
       {state.status === 'error' && (
-        <div className="memory-panel-notice is-error" role="alert">
+        <div className="mn-notice is-error" role="alert">
           <p>{state.message}</p>
-          <p className="memory-muted">如果是首次启用或网络暂不可达，请稍后重试。</p>
-          <button type="button" className="tonal-button" onClick={() => setReloadKey(k => k + 1)}>
-            重新加载
-          </button>
+          <button type="button" className="tonal-button" onClick={reload}>重新加载</button>
         </div>
       )}
 
-      {state.status === 'ready' && (
+      {state.status === 'ready' && network && (
         <>
-          {state.data.weaknessSummary && (
-            <WeaknessSummaryCard
-              summary={state.data.weaknessSummary}
-              settings={settings}
-              onNavigate={onNavigate}
-            />
-          )}
-
-          <div className="mo-insights-grid">
-            <MasteryIllusionCard
-              alerts={state.data.masteryIllusionAlerts}
-              onNavigate={onNavigate}
-              onPracticeCounterexample={onPracticeCounterexample}
-            />
-            <MetacognitiveHabitsCard
-              habits={state.data.metacognitiveHabits}
-              onNavigate={onNavigate}
-            />
-          </div>
-
-          <div className="memory-category-grid" role="tablist" aria-label="记忆类别">
-            {categoryCards.map((card) => {
-              const active = category === card.key;
-              const count = state.data.categories[card.key].length;
-              return (
-                <button
-                  key={card.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  className={`memory-category-card ${active ? 'is-active' : ''}`}
-                  onClick={() => setCategory(card.key)}
-                >
-                  <span className="memory-count">{count}</span>
-                  <strong>{card.title}</strong>
-                  <small>{card.copy}</small>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="memory-section-grid">
-            <section className="memory-column" aria-labelledby="memory-directive-title">
-              <div className="subhead compact">
-                <h3 id="memory-directive-title">长期生效的偏好</h3>
-                <span>{state.data.stickyDirectives.length} 条</span>
-              </div>
-              <div className="memory-stack">
-                {visibleDirectives.length ? (
-                  visibleDirectives.map((item) => (
-                    <MemoryItemCard
-                      key={`${item.id}:${item.rev}`}
-                      item={item}
-                      onRunAction={runActionAndRefresh}
-                    />
-                  ))
-                ) : (
-                  <p className="memory-empty">当前类别下没有始终生效的记忆指令。</p>
-                )}
-              </div>
-            </section>
-
-            <section className="memory-column" aria-labelledby="memory-hypothesis-title">
-              <div className="subhead compact">
-                <h3 id="memory-hypothesis-title">学习理解</h3>
-                <span>{state.data.hypotheses.length} 条</span>
-              </div>
-              <div className="memory-stack">
-                {visibleHypotheses.length ? (
-                  visibleHypotheses.map((item) => (
-                    <MemoryItemCard
-                      key={`${item.id}:${item.rev}`}
-                      item={item}
-                      onRunAction={runActionAndRefresh}
-                    />
-                  ))
-                ) : (
-                  <p className="memory-empty">当前类别下没有学习理解记录。</p>
-                )}
-              </div>
-            </section>
-          </div>
-
-          <CalibrationCard calibration={state.data.calibration} />
-          <ResearchInsightsCard />
+          <KeypointsPreviewCard
+            keypoints={network.keypoints}
+            expanded={previewExpanded}
+            onExpand={() => setPreviewExpanded(value => !value)}
+            heldIds={heldIds}
+            sourceLinks={sourceLinks}
+            hypothesisActions={hypothesisActions}
+            onToggleHold={toggleHold}
+            onCorrect={runSpec}
+            onForget={forgetWithUndo}
+          />
+          <ThreadCardsSection
+            threads={network.threads}
+            hypothesisActions={hypothesisActions}
+            settings={settings}
+            onNavigate={onNavigate}
+            onToggleHold={toggleHold}
+            onCorrect={runSpec}
+            onForget={forgetWithUndo}
+            heldIds={heldIds}
+          />
+          <GoalsPrefsSection
+            directives={network.directives}
+            onCorrect={runSpec}
+            onForget={forgetWithUndo}
+            onChanged={changed}
+            onToggleHold={toggleHold}
+          />
+          <UnknownsSection unknowns={network.unknowns} onNavigate={onNavigate} />
+          <StatusDrawer
+            open={drawerOpen}
+            onClose={() => setDrawerOpen(false)}
+            activity={network.recentActivity}
+            omissions={network.keypointOmissions}
+            graph={network.graph}
+            calibration={state.data.calibration}
+            erasures={erasures}
+          />
         </>
+      )}
+
+      {state.status === 'ready' && !network && (
+        <p className="mn-notice">记忆网络视图暂未就绪，稍后可重试。</p>
+      )}
+
+      {snack && (
+        <div className="mn-snackbar" role="status">
+          <span>这条记忆已隐藏。</span>
+          {snack.undo && <button type="button" className="mn-snackbar-undo" onClick={() => void undoForget()}>撤销</button>}
+        </div>
       )}
     </section>
   );

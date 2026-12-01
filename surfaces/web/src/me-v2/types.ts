@@ -16,7 +16,7 @@ export type CampaignRecommendation = {
 };
 
 export const ME_SECTIONS: readonly { id: MeSection; label: string; hint: string }[] = [
-  { id: 'memory', label: '画像', hint: '同伴记住的内容和对你学习状态的判断。' },
+  { id: 'memory', label: '记忆网络', hint: '同伴记住的内容、来源和你可以改写的判断。' },
   { id: 'goals', label: '目标', hint: '你想学什么，以及用什么节奏继续。' },
   { id: 'privacy', label: '连接与隐私', hint: '决定材料如何使用，查看授权和删除进度。' },
   { id: 'models', label: '模型与能力', hint: '选择同伴模型，管理自动整理与备课。' },

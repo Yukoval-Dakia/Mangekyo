@@ -117,6 +117,8 @@ export {
   listResearchForeground,
   listResearchReviewAttempts,
   listScopedMemoryIds,
+  listPausedMemoryTargets,
+  readMemoryChangeCounts,
   listScopedUnderstandingIds,
   readGrantedCorrectionBirth,
   readResearchWatermark,

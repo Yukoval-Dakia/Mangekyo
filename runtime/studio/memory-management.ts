@@ -4,8 +4,9 @@ import { studyTurn, turnResearchAccess, turnResearchPurpose } from '../../module
 import { setWorkspaceTeachingCommand } from '../../modules/activity/workspace-values.ts';
 import { saveBeliefCommand, undoHypothesisCommand } from '../../modules/companion/belief.ts';
 import { applyClaimCommand, claimId, ClaimInputError, claimRef, claimType, manageClaimCommand, structuredClaim, undoClaimCommand } from '../../modules/companion/claim.ts';
-import { manageMemoryAssertionCommand, memoryAssertionType } from '../../modules/companion/memory-assertion.ts';
-import { listManagedMemory } from '../../modules/companion/memory-overview.ts';
+import { hiddenMemoryPurpose, manageMemoryAssertionCommand, memoryAssertionType } from '../../modules/companion/memory-assertion.ts';
+import { setMemoryHoldCommand } from '../../modules/companion/memory-keypoints.ts';
+import { listManagedMemory, readHiddenAssertionUndo } from '../../modules/companion/memory-overview.ts';
 import { buildManageExtractedInput, isUndoToken, parseRevokeSourceInput } from '../../modules/companion/memory-slice.ts';
 import { hypothesisIsHead, openObjectiveCitations } from './belief-evidence.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
@@ -48,16 +49,21 @@ export function openMemoryManagement(db: Db, activity: LoadedModule, companion: 
     },
     async manage(id: string, input: Record<string, unknown>) {
       const request = clientRequest(input.requestId);
+      if (input.action === 'hold' || input.action === 'unhold') {
+        const held = input.action === 'hold';
+        const receipt = await translate(() => manageAssertion({ purpose: 'storage', type: setMemoryHoldCommand,
+          id: commandId(stableId('memory-hold-command', id, request)), input: { target: id, held } }));
+        return { status: held ? 'held' : 'unheld', ref: receipt.wrote[0] };
+      }
       let entry;
       try {
-        const { rows: [extracted] } = await db.query<{ belief: boolean }>(`SELECT b.data ? 'belief' AS belief FROM facts f JOIN fact_revs b
-          ON (b.learner_id,b.fact_id,b.rev)=(f.learner_id,f.id,1) WHERE f.learner_id=$1 AND f.id=$2 AND f.type=$3 AND b.data->>'version'='2'`,
+        const { rows: [assertion] } = await db.query('SELECT 1 FROM facts WHERE learner_id=$1 AND id=$2 AND type=$3',
           [studioLearner, claimId(id), memoryAssertionType]);
-        if (extracted) {
-          const { status, commandInput } = buildManageExtractedInput(id, input, extracted.belief);
+        if (assertion) {
+          const { status, commandInput } = buildManageExtractedInput(id, input);
           const receipt = await translate(() => manageAssertion({ purpose: 'storage', type: manageMemoryAssertionCommand,
             id: commandId(stableId('learner-understanding-command', id, request)), input: commandInput }));
-          return { status, ref: receipt.wrote[0] };
+          return status === 'withdrawn' ? memoryWriteReceipt({ id, data: { action: 'forget' } }, receipt.wrote[0]!.rev, receipt.commandId) : { status, ref: receipt.wrote[0] };
         }
         if (input.action !== 'correct' && input.action !== 'forget') throw new ClaimInputError('记忆操作无效。');
         entry = { id: factId(stableId('learner-memory-entry', id, request)), data: structuredClaim({
@@ -73,6 +79,8 @@ export function openMemoryManagement(db: Db, activity: LoadedModule, companion: 
     async undo(id: string, input: Record<string, unknown>) {
       if (!isUndoToken(input.undo_token)) throw new RequestError(400, '撤回凭据无效。');
       const token = input.undo_token, undoCmdId = commandId(stableId('undo-memory-command', token));
+      const hidden = await host.snapshot(tx => readHiddenAssertionUndo(tx, id, key => claimUndoToken(key, id) === token));
+      if (hidden) return translate(() => manageAssertion({ purpose: hiddenMemoryPurpose, type: manageMemoryAssertionCommand, id: undoCmdId, input: hidden }));
       const { rows: [extracted] } = await db.query<{ belief: boolean }>(
         `SELECT data ? 'belief' AS belief FROM fact_revs
          WHERE learner_id=$1 AND fact_id=$2 AND rev=1 AND data->>'version'='2' AND data->>'undo_token'=$3`,

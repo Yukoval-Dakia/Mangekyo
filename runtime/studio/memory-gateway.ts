@@ -13,7 +13,7 @@ import {
   type RegionPage,
 } from '../../modules/companion/memory-gateway-host.ts';
 import { learnerPreferenceType } from '../../modules/learner/preference-values.ts';
-import { projectLearnerModelFlowSignals } from '../../modules/learner/record-flow.ts';
+import { memoryGraphNeighbors, projectLearnerModelFlowSignals } from '../../modules/learner/record-flow.ts';
 import { openObjectiveCitations } from './belief-evidence.ts';
 import { openHypothesisObject } from './hypothesis-object.ts';
 import { purpose, purposeReader, slotType, studioHost, studioLearner, toWitness } from './identity.ts';
@@ -21,7 +21,7 @@ import { currentMemoryClaims, openClaimEvidence, readClaimValue } from './memory
 import { textSlice } from './reading.ts';
 import { loadAuthorizedRecordFlowSnapshot } from './record-flow.ts';
 import { openUnderstandingCitations } from './research-understanding.ts';
-import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
+import { graphStudioEngine, resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
 
 export type MemoryScope = StudioMemoryScope;
 export { memoryScopeForObject } from '../../modules/activity/current-object-basis.ts';
@@ -34,10 +34,10 @@ export async function readMemoryGateway(options: {
   const { db, owner, scope, intent, maxBytes, expand, maySend, authorize, ownTurn, query } = options;
   const host = studioHost(db), regions = recallRegions(intent, maxBytes, expand);
   const queryOpts = { ...(options.beliefTools ? { beliefTools: true } : {}), ...(ownTurn ? { ownTurn } : {}), ...(query ? { query } : {}) };
-  const collect = async (tx: ReadTransaction) => recallPacket(
-    intent,
-    regions,
-    await collectMemoryGatewayRecall(tx, scope, new Date().toISOString(), regions, { management: intent === 'management', ...queryOpts }, {
+  const automatic = !expand && intent === 'tutoring';
+  const access = { recipient: 'workspace' as const, maySend };
+  const collect = async (tx: ReadTransaction) => {
+    const collected = await collectMemoryGatewayRecall(tx, scope, new Date().toISOString(), regions, { management: intent === 'management', ...queryOpts }, {
       purpose, slotType, learnerPreferenceType, workbookAttemptType, isSourceFactId,
       parseWorkbookAttempt: workbookAttempt,
       answerSlotRef: (fact, itemId) => sourceReference(fact, { kind: 'answer-slot', itemId, slotId: 'answer' }),
@@ -48,8 +48,9 @@ export async function readMemoryGateway(options: {
       readOverview: inner => readLearningOverview(inner, { callerPurpose: purpose, maySend: (_p, fact) => maySend(fact) }) as never,
       readLearnerSignals: async (inner, focusIds) => {
         const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(inner, { purpose, maySend });
-        return { snapshots, signals: projectLearnerModelFlowSignals(focusIds, snap) };
+        return { snapshots, neighbors: id => memoryGraphNeighbors(snap, id), signals: automatic ? [] : projectLearnerModelFlowSignals(focusIds, snap) };
       },
+      openGraphEdge: async (inner, id) => (await graphStudioEngine.openKnowledgeEdge(inner, id, access))?.opened.map(([fact, mode]) => toWitness(fact, mode)),
       currentClaims: currentMemoryClaims,
       readClaimValue,
       openClaimEvidence,
@@ -58,22 +59,21 @@ export async function readMemoryGateway(options: {
       openUnderstandingCitations: (inner, refs) => openUnderstandingCitations(inner, refs, purpose, maySend),
       resolveSource: (inner, ref, mode, track) =>
         resolveSource(inner, ref, { recipient: 'workspace', maySend, ...(track ? { track } : {}) }, mode),
-    }),
-    maxBytes,
-    text => createHash('sha256').update(text).digest('hex'),
-    expand,
-  );
+    });
+    return recallPacket(intent, regions, collected.results, maxBytes,
+      text => createHash('sha256').update(text).digest('hex'), expand, collected.omissions, automatic);
+  };
   let recall: Awaited<ReturnType<typeof collect>> | undefined;
   const receipt = await recordLocalRead(db, {
     learner: studioLearner, ownerKind: owner.kind, ownerId: owner.id, stepKey: owner.step, label: 'local:learning-memory',
     input: { purpose, intent, maxBytes, scope, ...queryOpts, ...(expand ? { expand } : {}) },
   }, async tx => {
     recall = await collect(tx);
-    return JSON.stringify(recall.receipt);
+    return JSON.stringify(recall.audit);
   }, authorize);
   recall ??= await host.snapshot(async tx => {
     await authorize(tx);
     return collect(tx);
   });
-  return JSON.stringify(recall.receipt) === receipt ? recall : undefined;
+  return JSON.stringify(recall.audit) === receipt ? recall : undefined;
 }

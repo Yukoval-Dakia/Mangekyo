@@ -10,6 +10,7 @@ import { saveBeliefCommand, type memoryReceipt } from '../../modules/companion/b
 import { claimType, matchesClaimEvidence, type ClaimRef } from '../../modules/companion/claim.ts';
 import { memoryAssertionType } from '../../modules/companion/memory-assertion.ts';
 import { activeClaimSuccessorSql, checkMemoryClaimsCurrent, parseStoredClaim, queryCurrentMemoryClaims } from '../../modules/companion/memory-overview.ts';
+import { listMemoryHolds } from '../../modules/companion/memory-keypoints.ts';
 import { buildTurnMemoryLookupKeys, groupRecoveredTurnReceipts } from '../../modules/companion/memory-slice.ts';
 import { extractedUnderstanding } from '../../modules/companion/understanding.ts';
 import { openHypothesisObject } from './hypothesis-object.ts';
@@ -25,10 +26,13 @@ export const currentMemoryClaims = queryCurrentMemoryClaims, areMemoryClaimsCurr
 export async function teachingMemoryBasis(tx: ReadTransaction, manifest: Manifest, turn: string, maySend: WorkspaceSourceRecipient = () => true) {
   if ((await revalidateManifest(tx, manifest)).kind !== 'valid') return;
   const turns = new Set([turn]), facts = await manifestFactInputs(tx, manifest.inputs, (type, key) => { if (type === slotType) turns.add(key); });
+  const auto = await readLocalReceiptBases<readonly { id: string }[]>(tx, [...turns], 'local:learning-memory', 'refs');
+  const held = auto.some(Array.isArray) && await listMemoryHolds(tx);
+  if (held && auto.flatMap(refs => refs ?? []).some(({ id }) => held.has(id))) return;
   type TodoBasis = NonNullable<Awaited<ReturnType<typeof readRadarTodo>>>['basis'];
   const receipts = await readLocalReceiptBases<TodoBasis>(tx, [...turns], 'local:read_learner_radar', 'todoBasis');
   for (const basis of receipts) if (!basis?.id || !isDeepStrictEqual(basis, (await readRadarTodo(tx, maySend, basis.id))?.basis)) return;
-  const { rows } = await tx.query<{ id: string; superseded: boolean; hypothesis: unknown }>(`SELECT f.id, EXISTS (${activeClaimSuccessorSql()}) AS superseded,
+  const { rows } = await tx.query<{ id: string; superseded: boolean; hypothesis: unknown }>(`SELECT f.id, EXISTS (${activeClaimSuccessorSql('NULL', true)}) AS superseded,
     CASE WHEN r.data ? 'belief' AND r.data#>>'{scope,kind}'='object' THEN r.data END AS hypothesis
     FROM (SELECT DISTINCT * FROM unnest($4::text[], $5::int[]) AS input(id,rev)) input
     JOIN facts f ON f.learner_id=$1 AND f.id=input.id AND f.type=ANY($2::text[]) JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,input.rev)`,

@@ -17,7 +17,7 @@ const sectionIcons: Record<MeSection, IconName> = {
 };
 
 function sectionHref(section: MeSection) {
-  return section === 'memory' ? '/me' : `/me?section=${section}`;
+  return section === 'memory' ? '/me/memory' : `/me?section=${section}`;
 }
 
 function useSectionState(props: MeSurfaceProps) {
@@ -32,23 +32,9 @@ function useSectionState(props: MeSurfaceProps) {
 
 function MemoryPanel({ render }: { render?: (() => React.ReactNode) | undefined }) {
   return (
-    <section className="me-v2-card" aria-labelledby="me-v2-memory">
-      <div className="me-v2-card-head">
-        <div>
-          <h2 id="me-v2-memory">学习画像</h2>
-          <p className="me-v2-card-sub">
-            查看同伴记住的内容，回到来源，或更正它对你的理解。
-          </p>
-        </div>
-      </div>
-      {render ? (
-        <div className="me-v2-slot">{render()}</div>
-      ) : (
-        <p className="me-v2-empty-inline">
-          暂时无法打开学习画像。
-        </p>
-      )}
-    </section>
+    <>
+      {render ? render() : <p className="me-v2-empty-inline">暂时无法打开记忆网络。</p>}
+    </>
   );
 }
 
@@ -58,9 +44,9 @@ export function MeSurface(props: MeSurfaceProps) {
 
   return (
     <div className="me-v2">
-      <header className="me-v2-head">
+      {section !== 'memory' && <header className="me-v2-head">
         <h1>我</h1>
-      </header>
+      </header>}
       <div className="me-v2-layout">
         <nav className="me-v2-tabs" aria-label="个人空间">
           {ME_SECTIONS.map(item => (
@@ -73,7 +59,7 @@ export function MeSurface(props: MeSurfaceProps) {
           ))}
         </nav>
         <div className="me-v2-content">
-          <p className="me-v2-hint">{active.hint}</p>
+          {section !== 'memory' && <p className="me-v2-hint">{active.hint}</p>}
           {section === 'memory' && <MemoryPanel render={props.renderMemoryOverview} />}
           {section === 'goals' && (
             <div className="me-v2-stack">

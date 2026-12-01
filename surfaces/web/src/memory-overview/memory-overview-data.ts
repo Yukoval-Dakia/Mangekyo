@@ -1,39 +1,28 @@
 import {
-  isSafeInternalHref,
-  safeInternalHref,
-} from '../shared/safe-navigation';
-import {
   isRecord,
-  pickString,
   readArray,
   readBoolean,
   readNonEmptyString,
   readSafeInt,
-  readStringList,
-  readTrimmed,
 } from '../shared/safe-values';
+import { requestId } from '../api';
+import { safeInternalHref } from '../shared/safe-navigation';
 import type {
   CalibrationRecord,
   CalibrationSummary,
-  MasteryIllusionAlert,
-  MemoryActionRequest,
   MemoryActionSpec,
   MemoryBasisEntry,
-  MemoryCategoryKey,
   MemoryHypothesisItem,
   MemoryItemActions,
+  MemoryNetworkView,
   MemoryOverviewItem,
   MemoryOverviewResponse,
-  MemoryRevokeSourceAction,
-  MetacognitiveHabit,
-  MetacognitiveHabitEvidence,
-  WeaknessAndErrorSummaryView,
+  NetworkDirective,
+  NetworkKeypoint,
+  NetworkThread,
 } from './types';
 
-export { isSafeInternalHref };
-
 const memoryOverviewPath = '/memory/overview';
-const CATEGORY_KEYS: readonly MemoryCategoryKey[] = ['preference', 'claim', 'state', 'refusal'];
 
 export async function fetchMemoryOverview(path = memoryOverviewPath): Promise<MemoryOverviewResponse> {
   const response = await fetch(`/api${path}`, { cache: 'no-store' });
@@ -45,10 +34,6 @@ export async function fetchMemoryOverview(path = memoryOverviewPath): Promise<Me
   return normalizeOverview(await response.json());
 }
 
-function isCategoryKey(value: unknown): value is MemoryCategoryKey {
-  return typeof value === 'string' && (CATEGORY_KEYS as readonly string[]).includes(value);
-}
-
 function normalizeBasisEntry(value: unknown): MemoryBasisEntry | undefined {
   if (!isRecord(value)) return undefined;
   const kind = readNonEmptyString(value.kind);
@@ -58,36 +43,12 @@ function normalizeBasisEntry(value: unknown): MemoryBasisEntry | undefined {
   if (!id) return undefined;
   switch (kind) {
     case 'turn-quote':
-      return {
-        kind,
-        id,
-        rev,
-        accessEpoch,
-        excerpt: readNonEmptyString(value.excerpt),
-        start: readSafeInt(value.start) ?? 0,
-      };
+      return { kind, id, rev, accessEpoch, excerpt: readNonEmptyString(value.excerpt), start: readSafeInt(value.start) ?? 0 };
     case 'scope-object':
-      return {
-        kind,
-        id,
-        rev,
-        accessEpoch,
-        ...(typeof value.type === 'string' ? { type: value.type } : {}),
-      };
+      return { kind, id, rev, accessEpoch, ...(typeof value.type === 'string' ? { type: value.type } : {}) };
     case 'activity-citation': {
-      const direction =
-        value.direction === 'support' || value.direction === 'contradict' || value.direction === 'unresolved'
-          ? value.direction
-          : 'unresolved';
-      return {
-        kind,
-        id,
-        rev,
-        accessEpoch,
-        anchor: readNonEmptyString(value.anchor),
-        direction,
-        excerpt: readNonEmptyString(value.excerpt),
-      };
+      const direction = value.direction === 'support' || value.direction === 'contradict' ? value.direction : 'unresolved';
+      return { kind, id, rev, accessEpoch, anchor: readNonEmptyString(value.anchor), direction, excerpt: readNonEmptyString(value.excerpt) };
     }
     case 'learner-declaration':
       return { kind, id, rev, accessEpoch };
@@ -97,13 +58,8 @@ function normalizeBasisEntry(value: unknown): MemoryBasisEntry | undefined {
 }
 
 function isActionSpec(value: unknown): value is MemoryActionSpec {
-  return (
-    isRecord(value) &&
-    value.method === 'POST' &&
-    typeof value.path === 'string' &&
-    value.path.length > 0 &&
-    isRecord(value.body)
-  );
+  return isRecord(value) && value.method === 'POST' && typeof value.path === 'string' &&
+    /^\/api\/memory\/claims\/[0-9A-HJKMNP-TV-Z]{26}(?:\/undo)?$/.test(value.path) && isRecord(value.body);
 }
 
 function normalizeActions(value: unknown): MemoryItemActions {
@@ -112,36 +68,21 @@ function normalizeActions(value: unknown): MemoryItemActions {
   if (isActionSpec(value.correct)) actions.correct = value.correct;
   if (isActionSpec(value.forget)) actions.forget = value.forget;
   if (isActionSpec(value.undo)) actions.undo = value.undo;
-  const revokeSources = readArray(value.revokeSources, (entry) =>
-    isActionSpec(entry) && typeof (entry as { sourceId?: unknown }).sourceId === 'string'
-      ? (entry as MemoryRevokeSourceAction)
-      : undefined,
-  );
-  if (revokeSources.length) actions.revokeSources = revokeSources;
   return actions;
 }
 
-function normalizeOverviewItem(
-  value: unknown,
-  fallbackCategory: MemoryCategoryKey,
-): MemoryOverviewItem | undefined {
+function normalizeOverviewItem(value: unknown): MemoryOverviewItem | undefined {
   if (!isRecord(value)) return undefined;
   const id = readNonEmptyString(value.id);
   if (!id) return undefined;
+  const category = value.category === 'preference' || value.category === 'state' || value.category === 'refusal' ? value.category : 'claim';
   return {
     id,
     rev: readSafeInt(value.rev) ?? 0,
     accessEpoch: readNonEmptyString(value.accessEpoch),
     factType: readNonEmptyString(value.factType),
-    category: isCategoryKey(value.category) ? value.category : fallbackCategory,
+    category,
     text: readNonEmptyString(value.text, '未提供文字说明。'),
-    origin: value.origin === 'learner' ? 'learner' : 'turn',
-    authority: value.authority === 'directive' ? 'directive' : null,
-    sticky: readBoolean(value.sticky),
-    scope: value.scope ?? null,
-    validUntil: typeof value.validUntil === 'string' && value.validUntil ? value.validUntil : null,
-    expired: readBoolean(value.expired),
-    refusal: value.refusal ?? null,
     recordedTick: readNonEmptyString(value.recordedTick),
     basis: readArray(value.basis, normalizeBasisEntry),
     actions: normalizeActions(value.actions),
@@ -152,10 +93,7 @@ function normalizeHypothesis(value: unknown): MemoryHypothesisItem | undefined {
   if (!isRecord(value)) return undefined;
   const id = readNonEmptyString(value.id);
   if (!id) return undefined;
-  const review =
-    value.review === 'supported' || value.review === 'contradicted' || value.review === 'unresolved'
-      ? value.review
-      : 'unknown';
+  const review = value.review === 'supported' || value.review === 'contradicted' || value.review === 'unresolved' ? value.review : 'unknown';
   return {
     id,
     rev: readSafeInt(value.rev) ?? 0,
@@ -163,10 +101,7 @@ function normalizeHypothesis(value: unknown): MemoryHypothesisItem | undefined {
     factType: readNonEmptyString(value.factType),
     kind: readNonEmptyString(value.kind, 'learning'),
     status: readNonEmptyString(value.status, 'unknown'),
-    text: readNonEmptyString(value.text, readNonEmptyString(value.summary, '未提供文字说明。')),
-    scope: value.scope ?? null,
-    sticky: readBoolean(value.sticky),
-    ttl: typeof value.ttl === 'string' && value.ttl ? value.ttl : null,
+    text: readNonEmptyString(value.text, '未提供文字说明。'),
     review,
     basis: readArray(value.basis, normalizeBasisEntry),
     actions: normalizeActions(value.actions),
@@ -174,9 +109,7 @@ function normalizeHypothesis(value: unknown): MemoryHypothesisItem | undefined {
 }
 
 function normalizeCalibration(value: unknown): CalibrationSummary {
-  if (!isRecord(value)) {
-    return { status: 'unknown', totalReconciliations: 0, confirmed: 0, missed: 0, recent: [] };
-  }
+  if (!isRecord(value)) return { status: 'unknown', totalReconciliations: 0, confirmed: 0, missed: 0, recent: [] };
   const recent = readArray<CalibrationRecord>(value.recent, (entry, index) => {
     if (!isRecord(entry)) return undefined;
     return {
@@ -187,209 +120,180 @@ function normalizeCalibration(value: unknown): CalibrationSummary {
     };
   });
   const totalReconciliations = readSafeInt(value.totalReconciliations) ?? recent.length;
-  const confirmed =
-    readSafeInt(value.confirmed) ?? recent.filter((item) => item.status === 'confirmed').length;
-  const missed = readSafeInt(value.missed) ?? Math.max(0, totalReconciliations - confirmed);
+  const confirmed = readSafeInt(value.confirmed) ?? recent.filter(item => item.status === 'confirmed').length;
   return {
     status: value.status === 'available' ? 'available' : 'unknown',
     totalReconciliations,
     confirmed,
-    missed,
+    missed: readSafeInt(value.missed) ?? Math.max(0, totalReconciliations - confirmed),
     recent,
   };
 }
 
-function isWeaknessSummary(value: unknown): value is WeaknessAndErrorSummaryView {
-  if (!isRecord(value)) return false;
-  if (!Number.isSafeInteger(value.sampleCount)) return false;
-  if (!Array.isArray(value.topErrorStages) || !Array.isArray(value.priorityConcepts)) return false;
-  if (value.status === 'insufficient_evidence') return Number.isSafeInteger(value.neededCount);
-  return value.status === 'ready';
-}
-
-function optionalUniqueList(value: unknown): readonly string[] | undefined {
-  const list = readStringList(value, true);
-  return list.length > 0 ? list : undefined;
-}
-
-function normalizeMasteryIllusionAlert(value: unknown, index: number): MasteryIllusionAlert | undefined {
+function normalizeKeypoint(value: unknown): NetworkKeypoint | undefined {
   if (!isRecord(value)) return undefined;
-  const errorStageLabel = pickString(value, 'errorStageLabel', 'error_stage_label');
-  const targetPrompt = pickString(value, 'targetPrompt', 'target_prompt', 'promptExcerpt', 'prompt_excerpt');
-  const discriminatorHint = pickString(
-    value,
-    'discriminatorHint',
-    'discriminator_hint',
-    'counterexampleTarget',
-    'counterexample_target',
-    'hint',
-  );
-  const conceptTitle =
-    pickString(value, 'conceptTitle', 'concept_title', 'title') ??
-    errorStageLabel ??
-    targetPrompt ??
-    discriminatorHint;
-  const evidenceIds = optionalUniqueList(value.evidenceIds ?? value.evidence_ids);
-  const count =
-    readSafeInt(
-      value.highConfidenceWrongCount ??
-        value.high_confidence_wrong_count ??
-        value.wrongCount ??
-        value.count,
-      1,
-    ) ??
-    (evidenceIds?.length ? evidenceIds.length : value.confidenceLevel === 'high' ? 1 : undefined);
-  if (!conceptTitle || count === undefined) return undefined;
-
-  const conceptId = pickString(value, 'conceptId', 'concept_id');
-  const paperId = pickString(value, 'paperId', 'paper_id');
-  const evidenceHref =
-    safeInternalHref(value.evidenceHref) ??
-    safeInternalHref(value.evidence_href) ??
-    (paperId ? `/papers/${encodeURIComponent(paperId)}` : undefined);
-  const practiceHref = safeInternalHref(value.practiceHref) ?? safeInternalHref(value.practice_href);
-  const subject = readTrimmed(value.subject);
-  const latestWrongSummary = pickString(value, 'latestWrongSummary', 'latest_wrong_summary', 'summary');
-  const recommendedAction = pickString(value, 'recommendedAction', 'recommended_action');
-
+  const text = readNonEmptyString(value.text);
+  if (!text || (value.lane !== 'hard' && value.lane !== 'soft')) return undefined;
   return {
-    id: readTrimmed(value.id) ?? conceptId ?? `illusion-${index}`,
-    conceptTitle,
-    highConfidenceWrongCount: count,
-    ...(conceptId ? { conceptId } : {}),
-    ...(subject ? { subject } : {}),
-    ...(errorStageLabel ? { errorStageLabel } : {}),
-    ...(latestWrongSummary ? { latestWrongSummary } : {}),
-    ...(discriminatorHint ? { discriminatorHint } : {}),
-    ...(targetPrompt && targetPrompt !== conceptTitle ? { targetPrompt } : {}),
-    ...(recommendedAction ? { recommendedAction } : {}),
-    ...(evidenceIds ? { evidenceIds } : {}),
-    ...(evidenceHref ? { evidenceHref } : {}),
-    ...(practiceHref ? { practiceHref } : {}),
+    lane: value.lane,
+    topic: typeof value.topic === 'string' ? value.topic as NetworkKeypoint['topic'] : 'context',
+    text,
+    state: readNonEmptyString(value.state, 'unknown'),
+    why: readNonEmptyString(value.why),
+    ...(Array.isArray(value.path) ? { path: value.path.filter((part): part is string => typeof part === 'string') } : {}),
+    sourceRefs: readArray(value.sourceRefs, entry => {
+      if (!isRecord(entry) || typeof entry.id !== 'string') return undefined;
+      return { id: entry.id, rev: readSafeInt(entry.rev) ?? 1 };
+    }),
+    ...(isRecord(value.factRef) && typeof value.factRef.id === 'string'
+      ? { factRef: { id: value.factRef.id, rev: readSafeInt(value.factRef.rev) ?? 1 } }
+      : {}),
+    truncated: readBoolean(value.truncated),
   };
 }
 
-function normalizeHabitEvidence(value: unknown): MetacognitiveHabitEvidence | undefined {
+function normalizeThread(value: unknown): NetworkThread | undefined {
   if (!isRecord(value)) return undefined;
-  const excerpt = pickString(value, 'excerpt', 'quote', 'text');
-  if (!excerpt) return undefined;
-  const id = readTrimmed(value.id);
-  const label = pickString(value, 'label', 'anchor', 'source');
-  const href = safeInternalHref(value.href);
+  const conceptId = readNonEmptyString(value.conceptId);
+  const title = readNonEmptyString(value.title);
+  if (!conceptId || !title) return undefined;
+  const status = value.status === 'fragile' || value.status === 'shaky' || value.status === 'steady' ? value.status : 'unknown';
   return {
-    excerpt,
-    ...(id ? { id } : {}),
-    ...(label ? { label } : {}),
-    ...(href ? { href } : {}),
+    conceptId,
+    title,
+    status,
+    statusText: readNonEmptyString(value.statusText),
+    ...(Array.isArray(value.history) ? { history: value.history.filter((text): text is string => typeof text === 'string') } : {}),
+    studyMarks: readArray(value.studyMarks, entry => {
+      if (!isRecord(entry) || typeof entry.text !== 'string') return undefined;
+      const href = safeInternalHref(entry.href);
+      return href ? { text: entry.text, href } : undefined;
+    }),
+    ...(safeInternalHref(value.companionHref) ? { companionHref: safeInternalHref(value.companionHref)! } : {}),
+    attempts: readArray(value.attempts, (entry, index) => {
+      if (!isRecord(entry)) return undefined;
+      const verdict = entry.verdict === 'correct' || entry.verdict === 'incorrect' || entry.verdict === 'partial' ? entry.verdict : 'unknown';
+      return {
+        ordinal: readSafeInt(entry.ordinal) ?? index + 1,
+        verdict,
+        occurredAt: typeof entry.occurredAt === 'string' ? entry.occurredAt : null,
+        ...(typeof entry.errorStage === 'string' ? { errorStage: entry.errorStage } : {}),
+        ...(safeInternalHref(entry.href) ? { href: safeInternalHref(entry.href)! } : {}),
+      };
+    }),
+    misconceptions: readArray(value.misconceptions, entry => {
+      if (!isRecord(entry) || typeof entry.id !== 'string') return undefined;
+      return {
+        id: entry.id,
+        summary: readNonEmptyString(entry.summary),
+        status: readNonEmptyString(entry.status, 'unknown'),
+        supportCount: readSafeInt(entry.supportCount) ?? 0,
+        contradictCount: readSafeInt(entry.contradictCount) ?? 0,
+        ...(safeInternalHref(entry.href) ? { href: safeInternalHref(entry.href)! } : {}),
+      };
+    }),
+    neighbors: readArray(value.neighbors, entry => {
+      if (!isRecord(entry) || typeof entry.id !== 'string') return undefined;
+      return {
+        id: entry.id,
+        title: readNonEmptyString(entry.title),
+        relation: readNonEmptyString(entry.relation),
+        direction: entry.direction === 'in' ? 'in' as const : 'out' as const,
+        ...(safeInternalHref(entry.href) ? { href: safeInternalHref(entry.href)! } : {}),
+      };
+    }),
+    evidenceHrefs: Array.isArray(value.evidenceHrefs) ? value.evidenceHrefs.filter((href): href is string => typeof href === 'string') : [],
   };
 }
 
-function normalizeMetacognitiveHabit(value: unknown, index: number): MetacognitiveHabit | undefined {
+function normalizeDirective(value: unknown): NetworkDirective | undefined {
   if (!isRecord(value)) return undefined;
-  const title = pickString(value, 'title', 'label', 'name');
-  const preStartHint = pickString(value, 'preStartHint', 'pre_start_hint');
-  const confidenceNote = pickString(value, 'confidenceNote', 'confidence_note');
-  const errorStageLabel = pickString(value, 'errorStageLabel', 'error_stage_label');
-  const summary = pickString(value, 'summary', 'text') ?? preStartHint ?? confidenceNote ?? title;
-  if (!title && !summary) return undefined;
-
-  const subjects = optionalUniqueList(value.subjects);
-  const sessionCount = readSafeInt(value.sessionCount ?? value.session_count, 1);
-  const evidenceIds = optionalUniqueList(value.evidenceIds ?? value.evidence_ids);
-  const rawEvidences = Array.isArray(value.evidences)
-    ? value.evidences
-    : Array.isArray(value.evidenceRefs)
-      ? value.evidenceRefs
-      : Array.isArray(value.evidence_refs)
-        ? value.evidence_refs
-        : undefined;
-  const evidences = rawEvidences ? readArray(rawEvidences, normalizeHabitEvidence) : undefined;
-  const evidenceCount =
-    readSafeInt(value.evidenceCount ?? value.evidence_count, 1) ??
-    (evidences?.length ? evidences.length : evidenceIds?.length ? evidenceIds.length : undefined);
-  const status = readTrimmed(value.status);
-
+  const id = readNonEmptyString(value.id);
+  if (!id || (value.kind !== 'goal' && value.kind !== 'preference' && value.kind !== 'refusal')) return undefined;
   return {
-    id: readTrimmed(value.id) ?? `habit-${index}`,
-    title: title ?? summary!,
-    summary: summary ?? title!,
-    ...(errorStageLabel ? { errorStageLabel } : {}),
-    ...(preStartHint ? { preStartHint } : {}),
-    ...(confidenceNote ? { confidenceNote } : {}),
-    ...(subjects ? { subjects } : {}),
-    ...(sessionCount !== undefined ? { sessionCount } : {}),
-    ...(evidenceCount !== undefined ? { evidenceCount } : {}),
-    ...(evidenceIds ? { evidenceIds } : {}),
-    ...(status ? { status } : {}),
-    ...(evidences?.length ? { evidences } : {}),
+    id,
+    rev: readSafeInt(value.rev) ?? 0,
+    accessEpoch: readNonEmptyString(value.accessEpoch),
+    kind: value.kind,
+    text: readNonEmptyString(value.text),
+    held: readBoolean(value.held),
+    ...(isActionSpec(value.correct) ? { correct: value.correct } : {}),
+    ...(isActionSpec(value.forget) ? { forget: value.forget } : {}),
   };
 }
 
-const EXCLUDED_HABIT_STATUSES = new Set(['rejected', 'retracted', 'forgotten']);
-
-function habitsFromHypotheses(
-  hypotheses: readonly MemoryHypothesisItem[],
-): readonly MetacognitiveHabit[] | undefined {
-  const matched = hypotheses.filter(
-    (item) => item.kind === 'metacognitive_habit' && !EXCLUDED_HABIT_STATUSES.has(item.status),
-  );
-  if (matched.length === 0) return undefined;
-  return matched.map((item) => {
-    const evidences: MetacognitiveHabitEvidence[] = [];
-    for (const basis of item.basis) {
-      if ((basis.kind === 'activity-citation' || basis.kind === 'turn-quote') && basis.excerpt.trim()) {
-        const label = basis.kind === 'turn-quote' ? '对话原话' : readTrimmed(basis.anchor);
-        evidences.push({
-          id: `${basis.id}:${basis.rev}`,
-          ...(label ? { label } : {}),
-          excerpt: basis.excerpt.trim(),
-        });
-      }
-    }
-    const subjects = isRecord(item.scope) ? optionalUniqueList(item.scope.subjects) : undefined;
-    return {
-      id: item.id,
-      title: item.text,
-      summary: item.text,
-      ...(subjects ? { subjects } : {}),
-      ...(evidences.length > 0 ? { evidenceCount: evidences.length, evidences } : {}),
-      ...(item.status && item.status !== 'unknown' ? { status: item.status } : {}),
-    };
-  });
+function normalizeNetwork(value: unknown): MemoryNetworkView | undefined {
+  if (!isRecord(value)) return undefined;
+  const unknowns = isRecord(value.unknowns) ? value.unknowns : {};
+  const directives = isRecord(value.directives) ? value.directives : {};
+  const activity = isRecord(value.recentActivity) ? value.recentActivity : {};
+  const graph = isRecord(value.graph) ? value.graph : {};
+  return {
+    keypoints: readArray(value.keypoints, normalizeKeypoint),
+    keypointOmissions: readArray(value.keypointOmissions, entry => {
+      if (!isRecord(entry) || typeof entry.cause !== 'string') return undefined;
+      return { cause: entry.cause, count: readSafeInt(entry.count) ?? 0 };
+    }),
+    graph: {
+      nodeCount: readSafeInt(graph.nodeCount) ?? 0,
+      edgeCount: readSafeInt(graph.edgeCount) ?? 0,
+      capped: readBoolean(graph.capped),
+    },
+    manageActions: readArray(value.manageActions, entry => {
+      if (!isRecord(entry) || typeof entry.id !== 'string') return undefined;
+      return {
+        id: entry.id,
+        rev: readSafeInt(entry.rev) ?? 0,
+        accessEpoch: readNonEmptyString(entry.accessEpoch),
+        factType: readNonEmptyString(entry.factType),
+        ...(typeof entry.kind === 'string' ? { kind: entry.kind } : {}),
+        ...(typeof entry.category === 'string' ? { category: entry.category } : {}),
+        text: readNonEmptyString(entry.text),
+        recordedTick: readNonEmptyString(entry.recordedTick),
+        actions: normalizeActions(entry.actions),
+      };
+    }),
+    threads: readArray(value.threads, normalizeThread),
+    directives: {
+      goal: isRecord(directives.goal) && typeof directives.goal.text === 'string'
+        ? { text: directives.goal.text, witnessId: readNonEmptyString(directives.goal.witnessId) }
+        : null,
+      items: readArray(directives.items, normalizeDirective),
+    },
+    unknowns: {
+      count: readSafeInt(unknowns.count) ?? 0,
+      items: readArray(unknowns.items, entry => {
+        if (!isRecord(entry) || typeof entry.conceptId !== 'string') return undefined;
+        return { conceptId: entry.conceptId, title: readNonEmptyString(entry.title), reason: readNonEmptyString(entry.reason) };
+      }),
+    },
+    recentActivity: {
+      corrections: readSafeInt(activity.corrections) ?? 0,
+      forgotten: readSafeInt(activity.forgotten) ?? 0,
+    },
+  };
 }
 
 export function normalizeOverview(value: unknown): MemoryOverviewResponse {
   if (!isRecord(value)) throw new Error('记忆总览格式无效。');
   const categories = isRecord(value.categories) ? value.categories : {};
-  const stickyDirectives = readArray(value.stickyDirectives, (entry) => normalizeOverviewItem(entry, 'claim'));
-  const hypotheses = readArray(value.hypotheses, normalizeHypothesis);
-  const rawIllusions = value.masteryIllusionAlerts ?? value.mastery_illusion_alerts;
-  const masteryIllusionAlerts = Array.isArray(rawIllusions)
-    ? readArray(rawIllusions, normalizeMasteryIllusionAlert)
-    : undefined;
-  const rawHabits = value.metacognitiveHabits ?? value.metacognitive_habits;
-  const metacognitiveHabits = Array.isArray(rawHabits)
-    ? readArray(rawHabits, normalizeMetacognitiveHabit)
-    : habitsFromHypotheses(hypotheses);
-
   return {
     asOf: readNonEmptyString(value.asOf, new Date().toISOString()),
     categories: {
-      preference: readArray(categories.preference, (entry) => normalizeOverviewItem(entry, 'preference')),
-      claim: readArray(categories.claim, (entry) => normalizeOverviewItem(entry, 'claim')),
-      state: readArray(categories.state, (entry) => normalizeOverviewItem(entry, 'state')),
-      refusal: readArray(categories.refusal, (entry) => normalizeOverviewItem(entry, 'refusal')),
+      preference: readArray(categories.preference, normalizeOverviewItem),
+      claim: readArray(categories.claim, normalizeOverviewItem),
+      state: readArray(categories.state, normalizeOverviewItem),
+      refusal: readArray(categories.refusal, normalizeOverviewItem),
     },
-    stickyDirectives,
-    hypotheses,
+    stickyDirectives: readArray(value.stickyDirectives, normalizeOverviewItem),
+    hypotheses: readArray(value.hypotheses, normalizeHypothesis),
     calibration: normalizeCalibration(value.calibration),
-    ...(isWeaknessSummary(value.weaknessSummary) ? { weaknessSummary: value.weaknessSummary } : {}),
-    ...(masteryIllusionAlerts !== undefined ? { masteryIllusionAlerts } : {}),
-    ...(metacognitiveHabits !== undefined ? { metacognitiveHabits } : {}),
+    ...(isRecord(value.weaknessSummary) ? { weaknessSummary: value.weaknessSummary as MemoryOverviewResponse['weaknessSummary'] } : {}),
+    ...(normalizeNetwork(value.memoryNetwork) ? { memoryNetwork: normalizeNetwork(value.memoryNetwork) } : {}),
   };
 }
 
-async function runActionSpec(spec: MemoryActionSpec): Promise<void> {
+export async function runActionSpec(spec: MemoryActionSpec): Promise<unknown> {
   const response = await fetch(spec.path, {
     method: spec.method,
     headers: { 'Content-Type': 'application/json' },
@@ -397,22 +301,30 @@ async function runActionSpec(spec: MemoryActionSpec): Promise<void> {
   });
   if (!response.ok) {
     const failure = (await response.json().catch(() => null)) as { error?: string } | null;
-    const message = failure?.error ?? (response.status === 404 ? '该记忆已不存在。' : '操作未完成。');
-    const error = new Error(message);
+    const error = new Error(failure?.error ?? (response.status === 404 ? '该记忆已不存在。' : '操作未完成。'));
     (error as Error & { status?: number }).status = response.status;
     throw error;
   }
+  return response.json().catch(() => null);
 }
 
-async function defaultRunAction(request: MemoryActionRequest): Promise<void> {
-  const spec = { ...request.spec };
-  if (request.kind === 'correct' && request.text) {
-    spec.body = { ...spec.body, text: request.text };
-  }
-  await runActionSpec(spec);
+/** Toggle the 暂不带入 marker for a memory fact without touching underlying evidence. */
+export async function postMemoryHold(id: string, held: boolean): Promise<void> {
+  await runActionSpec({
+    method: 'POST',
+    path: `/api/memory/claims/${encodeURIComponent(id)}`,
+    body: { action: held ? 'hold' : 'unhold', requestId: requestId() },
+  });
+}
+
+export async function postMemoryPreference(body: Record<string, unknown>, id?: string): Promise<void> {
+  await runActionSpec({
+    method: 'POST',
+    path: id ? `/api/memory/preferences/${encodeURIComponent(id)}` : '/api/memory/preferences',
+    body,
+  });
 }
 
 export const memoryOverviewDefaults = {
   fetchOverview: fetchMemoryOverview,
-  runAction: defaultRunAction,
 };

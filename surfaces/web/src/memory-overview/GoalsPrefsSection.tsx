@@ -1,0 +1,155 @@
+import { useState } from 'react';
+import type { MemoryActionSpec, MemoryNetworkView, NetworkDirective } from './types';
+import { postMemoryPreference } from './memory-overview-data';
+
+function DirectiveRow({
+  directive,
+  onCorrect,
+  onForget,
+  onChanged,
+  onToggleHold,
+}: {
+  directive: NetworkDirective;
+  onCorrect: (spec: MemoryActionSpec, text?: string) => Promise<void>;
+  onForget: (spec: MemoryActionSpec, id: string) => Promise<void>;
+  onChanged: () => void;
+  onToggleHold: (id: string, held: boolean) => Promise<void>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(directive.text);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function run(task: () => Promise<void>) {
+    setBusy(true);
+    setError('');
+    try {
+      await task();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : '操作未完成。');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function save() {
+    if (!text.trim()) return;
+    void run(async () => {
+      if (directive.correct) {
+        await onCorrect(directive.correct, text);
+      } else {
+        await postMemoryPreference({ requestId: crypto.randomUUID(), text, expectedRev: directive.rev }, directive.id);
+        onChanged();
+      }
+      setEditing(false);
+    });
+  }
+
+  return (
+    <li className="mn-directive" id={`mn-node-${directive.id}`}>
+      {editing ? (
+        <form className="mn-inline-edit" onSubmit={event => { event.preventDefault(); void save(); }}>
+          <input value={text} onChange={event => setText(event.target.value)} maxLength={120} />
+          <button type="submit" className="primary-button" disabled={busy}>保存</button>
+          <button type="button" className="text-button" onClick={() => setEditing(false)}>取消</button>
+        </form>
+      ) : (
+        <span>{directive.text}</span>
+      )}
+      <div className="mn-keypoint-actions">
+        <button type="button" className="text-button" disabled={busy} aria-pressed={directive.held}
+          onClick={() => void run(() => onToggleHold(directive.id, !directive.held))}>
+          {directive.held ? '恢复带入' : '暂不带入'}
+        </button>
+        <button type="button" className="text-button" disabled={busy} onClick={() => setEditing(true)}>更正</button>
+        <button type="button" className="text-button danger" disabled={busy}
+          onClick={() => void run(async () => {
+            if (directive.forget) await onForget(directive.forget, directive.id);
+            else {
+              await postMemoryPreference({ requestId: crypto.randomUUID(), action: 'retract', expectedRev: directive.rev }, directive.id);
+              onChanged();
+            }
+          })}>
+          移除
+        </button>
+      </div>
+      {error && <p role="alert">{error}</p>}
+    </li>
+  );
+}
+
+export function GoalsPrefsSection({
+  directives,
+  onCorrect,
+  onForget,
+  onChanged,
+  onToggleHold,
+}: {
+  directives: MemoryNetworkView['directives'];
+  onCorrect: (spec: MemoryActionSpec, text?: string) => Promise<void>;
+  onForget: (spec: MemoryActionSpec, id: string) => Promise<void>;
+  onChanged: () => void;
+  onToggleHold: (id: string, held: boolean) => Promise<void>;
+}) {
+  const [adding, setAdding] = useState(false);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const preferences = directives.items.filter(item => item.kind === 'preference');
+  const refusals = directives.items.filter(item => item.kind === 'refusal');
+
+  return (
+    <section className="mn-goals" aria-labelledby="mn-goals-title">
+      <div className="mn-section-head">
+        <h2 id="mn-goals-title">我的目标与偏好</h2>
+      </div>
+      <div className="mn-goals-grid">
+        <div className="mn-goal-cell" id={directives.goal ? `mn-node-${directives.goal.witnessId}` : undefined}>
+          <h3>当前目标</h3>
+          <p>{directives.goal?.text ?? '还没有设定目标，可以在「目标」页写下。'}</p>
+          <a className="text-button" href="/me?section=goals">管理目标</a>
+        </div>
+        <div className="mn-goal-cell">
+          <h3>我的学习偏好</h3>
+          <ul>
+            {preferences.map(item => (
+              <DirectiveRow key={`${item.id}:${item.rev}`} directive={item} {...{ onCorrect, onForget, onChanged, onToggleHold }} />
+            ))}
+            {!preferences.length && <li className="mn-empty">还没有保存偏好。</li>}
+          </ul>
+          {adding ? (
+            <form className="mn-inline-edit" onSubmit={event => {
+              event.preventDefault();
+              if (!text.trim()) return;
+              void (async () => {
+                setBusy(true);
+                try {
+                  await postMemoryPreference({ requestId: crypto.randomUUID(), text });
+                  setText('');
+                  setAdding(false);
+                  onChanged();
+                } finally {
+                  setBusy(false);
+                }
+              })();
+            }}>
+              <input value={text} onChange={event => setText(event.target.value)} maxLength={120} placeholder="例如：先给提示，不要直接给答案" />
+              <button type="submit" className="primary-button" disabled={busy}>保存</button>
+              <button type="button" className="text-button" onClick={() => setAdding(false)}>取消</button>
+            </form>
+          ) : (
+            <button type="button" className="tonal-button" onClick={() => setAdding(true)}>+ 告诉同伴一条偏好</button>
+          )}
+        </div>
+        <div className="mn-goal-cell">
+          <h3>我明确不想用的</h3>
+          <ul>
+            {refusals.map(item => (
+              <DirectiveRow key={`${item.id}:${item.rev}`} directive={item} {...{ onCorrect, onForget, onChanged, onToggleHold }} />
+            ))}
+            {!refusals.length && <li className="mn-empty">没有拒绝边界。</li>}
+          </ul>
+        </div>
+      </div>
+    </section>
+  );
+}

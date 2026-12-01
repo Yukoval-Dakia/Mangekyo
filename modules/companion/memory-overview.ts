@@ -8,7 +8,7 @@ import {
   applyClaimCommand, claimType, claimValue, ClaimInputError, manageClaimCommand,
   matchesClaimEvidence, type ClaimRef,
 } from './claim.ts';
-import { memoryAssertion, memoryAssertionType } from './memory-assertion.ts';
+import { hiddenMemoryPurpose, manageMemoryAssertionCommand, memoryAssertion, memoryAssertionType } from './memory-assertion.ts';
 import { researchSettings } from './research.ts';
 import {
   citationExcerpt, extractedUnderstanding, isExtractedUnderstanding, reviewUnderstanding,
@@ -85,6 +85,7 @@ export type MemoryOverviewItem = {
   readonly scope: unknown;
   readonly validUntil: string | null;
   readonly expired: boolean;
+  readonly mayTeach: boolean;
   readonly refusal: RefusalBoundary | null;
   readonly recordedTick: Tick;
   readonly basis: readonly MemoryBasisEntry[];
@@ -99,6 +100,8 @@ export type MemoryHypothesisItem = {
   readonly kind: string;
   readonly status: string;
   readonly text: string;
+  readonly recordedTick: Tick;
+  readonly history?: readonly string[];
   readonly scope: unknown;
   readonly sticky: boolean;
   readonly ttl: string | null;
@@ -122,11 +125,26 @@ export type MemoryOverviewResponse = {
 
 const learnerPreferenceType = 'learner.preference';
 
-export const activeClaimSuccessorSql = (ignoreEntry = 'NULL') => `SELECT 1 FROM facts sf JOIN fact_revs sr
+export async function readHiddenAssertionUndo(tx: CompanionReadScope, id: string, accepts: (commandId: string) => boolean) {
+  const { rows: [hidden] } = await tx.query<{ rev: number; epoch: string; commandId: string; purposes: string[] }>(`
+    SELECT f.current_rev AS rev, f.access_epoch::text AS epoch, r.command_id AS "commandId", p.purpose AS purposes
+    FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+    JOIN fact_revs p ON (p.learner_id,p.fact_id,p.rev)=(f.learner_id,f.id,f.current_rev-1)
+    JOIN commands c ON (c.learner_id,c.id)=(f.learner_id,r.command_id)
+    WHERE f.learner_id=$1 AND f.id=$2 AND f.type=$3 AND f.purpose=ARRAY[$4]::text[] AND f.retracted_rev IS NULL
+      AND c.type=$5 AND c.input#>>'{input,action}'='hide-for-undo' AND c.state='done'
+      AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)`,
+    [tx.learner, id, memoryAssertionType, hiddenMemoryPurpose, manageMemoryAssertionCommand]);
+  if (!hidden || !accepts(hidden.commandId)) return;
+  return { action: 'restore-hidden', id, rev: hidden.rev, accessEpoch: hidden.epoch, purposes: hidden.purposes };
+}
+
+export const activeClaimSuccessorSql = (ignoreEntry = 'NULL', allowCorrectionBasis = false) => `SELECT 1 FROM facts sf JOIN fact_revs sr
   ON (sr.learner_id,sr.fact_id,sr.rev)=(sf.learner_id,sf.id,sf.current_rev)
   WHERE sf.learner_id=f.learner_id AND sf.type=f.type AND sf.retracted_rev IS NULL
     AND COALESCE(sr.data#>>'{supersedes,id}', sr.data#>>'{belief,supersedes,id}')=f.id
     AND (sr.data->>'version'='1' OR sr.data ? 'belief') AND sf.id IS DISTINCT FROM ${ignoreEntry}
+    ${allowCorrectionBasis ? "AND NOT (sf.id=ANY($4::text[]) AND sr.data->>'action'='correct' AND sr.data->>'origin'='learner')" : ''}
     AND ($3::text IS NULL OR COALESCE(sr.data#>>'{belief,turn}', sr.data#>>'{evidence_refs,0,id}') IS DISTINCT FROM $3)`;
 
 export async function queryCurrentMemoryClaims(tx: CompanionReadScope, options: {
@@ -164,6 +182,25 @@ export function parseStoredClaim(value: unknown) {
     if (!(error instanceof ClaimInputError)) throw error;
     return undefined;
   }
+}
+
+export async function readMemoryClaimOrigin(
+  claim: NonNullable<ReturnType<typeof parseStoredClaim>>,
+  open: (id: FactId) => Promise<FactSnapshot | undefined>,
+) {
+  const basis: FactSnapshot[] = [];
+  let origin = claim;
+  while (origin.version === 1 && origin.origin === 'learner' && origin.supersedes) {
+    const expected = origin.supersedes;
+    if (basis.length === 12 || basis.some(fact => fact.ref.id === expected.id)) return;
+    const previous = await open(expected.id);
+    if (!previous || previous.ref.rev !== expected.rev || previous.accessEpoch !== expected.accessEpoch || previous.type !== claimType) return;
+    const parsed = parseStoredClaim(previous.value);
+    if (!parsed) return;
+    basis.push(previous);
+    origin = parsed;
+  }
+  return { origin, basis };
 }
 
 type OpenedSource = Parameters<typeof reviewUnderstanding>[2][number];
@@ -207,8 +244,8 @@ export async function readMemoryOverview(
       WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL
         AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)
       ORDER BY f.created_tick DESC, f.id LIMIT 50`, [tx.learner, learnerPreferenceType]);
-  const assertionRows = await tx.query<{ id: string }>(`
-      SELECT f.id FROM facts f JOIN fact_revs r
+  const assertionRows = await tx.query<{ id: string; tick: Tick }>(`
+      SELECT f.id, f.changed_tick::text AS tick FROM facts f JOIN fact_revs r
         ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
       WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL
         AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)
@@ -242,6 +279,9 @@ export async function readMemoryOverview(
     const basis: MemoryBasisEntry[] = [];
     const revokeSources: MemoryRevokeSourceAction[] = [];
     let valid = true;
+    const provenance = await readMemoryClaimOrigin(parsed, sourceId => openFact(ports.readStorage, sourceId));
+    if (!provenance) continue;
+    const { origin } = provenance;
 
     if (parsed.version === 0) {
       if (!parsed.source) continue;
@@ -267,8 +307,11 @@ export async function readMemoryOverview(
         }
       }
       if (!valid) continue;
-      for (const ref of parsed.evidence_refs) {
-        const src = await openEvidence(ref, ref.excerpt, ref.start);
+      const sourceRefs = origin.version === 0
+        ? origin.source ? [{ ...origin.source, excerpt: origin.quote, start: 0 }] : []
+        : origin.evidence_refs;
+      for (const ref of sourceRefs) {
+        const src = await openEvidence(ref, ref.excerpt, ref.start, origin.version === 0);
         if (!src) { valid = false; break; }
         basis.push({ kind: 'turn-quote', id: ref.id, rev: ref.rev, accessEpoch: ref.accessEpoch, excerpt: ref.excerpt, start: ref.start });
         if (ports.isRevocableCompanionTurn(src)) {
@@ -303,6 +346,9 @@ export async function readMemoryOverview(
         ? { kind: 'object', object: parsed.scope.object } : parsed.scope,
       validUntil,
       expired,
+      mayTeach: !expired && (fact.purpose.includes('teaching') || fact.purpose.includes('all')) &&
+        (parsed.version === 0 || (parsed.scope.kind === 'general' &&
+          (parsed.refusal?.reopen_condition.kind !== 'at' || parsed.refusal.reopen_condition.at > asOf))),
       refusal: parsed.version === 1 && parsed.refusal ? parsed.refusal : null,
       recordedTick: tick,
       basis,
@@ -336,6 +382,8 @@ export async function readMemoryOverview(
       scope: projected.scope,
       validUntil: null,
       expired: false,
+      mayTeach: (fact.purpose.includes('teaching') || fact.purpose.includes('all')) &&
+        !Object.keys(projected.scope ?? {}).length,
       refusal: null,
       recordedTick: row.tick,
       basis: [{ kind: 'learner-declaration', id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch }],
@@ -370,6 +418,21 @@ export async function readMemoryOverview(
       if (managed.evidenceState !== 'current' || managed.understanding.text === null) continue;
       const reviewResult = reviewUnderstanding(fact.ref.id, data, sources);
       const reviewOutcome = reviewResult.kind === 'value' ? reviewResult.value.outcome.kind : 'unknown';
+      const history: string[] = [];
+      for (let rev = fact.ref.rev - 1; rev > 0 && rev >= fact.ref.rev - 3 && data.sticky; rev--) {
+        try {
+          const previous = await ports.readStorage.fact(id, { mode: 'pinned', rev: rev as Revision });
+          const historical = extractedUnderstanding(previous.value);
+          if (historical.text === data.text || historical.belief?.forgotten || history.includes(historical.text)) continue;
+          const evidence = historical.belief ? await ports.openObjectiveCitations(historical.evidence_refs)
+            : await ports.openUnderstandingCitations(historical.evidence_refs);
+          if (evidence.length !== historical.evidence_refs.length) continue;
+          if (historical.belief && !await ports.openHypothesisObject(historical)) continue;
+          history.push(historical.text);
+        } catch (error) {
+          if (!unavailable(error) && !(error instanceof ClaimInputError)) throw error;
+        }
+      }
       const basis: MemoryBasisEntry[] = [
         ...data.evidence_refs.map((ref, index) => ({
           kind: 'activity-citation' as const,
@@ -390,6 +453,8 @@ export async function readMemoryOverview(
         kind: understandingPresentation(data, sources),
         status: data.belief ? hypothesisStatus(data) : data.sticky ? 'learner-corrected' : 'tentative',
         text: managed.understanding.text,
+        recordedTick: row.tick,
+        ...(history.length ? { history } : {}),
         scope: data.scope,
         sticky: data.sticky,
         ttl: data.ttl,
@@ -423,12 +488,16 @@ export async function readMemoryOverview(
         kind: 'observation',
         status: 'learner-corrected',
         text: legacy.text,
+        recordedTick: row.tick,
         scope: legacy.scope,
         sticky: true,
         ttl: legacy.scope.validUntil ?? null,
         review: 'unknown',
         basis,
-        actions: {},
+        actions: {
+          correct: { method: 'POST', path: `/api/memory/claims/${id}`, body: { action: 'correct', rev: fact.ref.rev, accessEpoch: fact.accessEpoch } },
+          forget: { method: 'POST', path: `/api/memory/claims/${id}`, body: { action: 'forget', rev: fact.ref.rev, accessEpoch: fact.accessEpoch } },
+        },
       });
     }
   }

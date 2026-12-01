@@ -18,6 +18,7 @@ import type { openIqdb } from './iqdb.ts';
 import type { openLibrary } from './library.ts';
 import type { openMemory } from './memory.ts';
 import type { openMemoryManagement } from './memory-management.ts';
+import { openMemoryNetwork } from './memory-network.ts';
 import type { openStudioNotion } from './notion.ts';
 import type { openOnboarding } from './onboarding.ts';
 import type { openOrganizer } from './organizer.ts';
@@ -50,6 +51,7 @@ const root = fileURLToPath(new URL('../../surfaces/web/dist/', import.meta.url))
 const pages = new Set([
   '/', '/today', '/onboarding', '/papers', '/papers/new', '/papers/issued', '/workbook', '/plan', '/notes', '/review', '/intake', '/materials',
   '/materials/workspace', '/textbooks', '/textbooks/page', '/materials/riding', '/practice/riding', '/companion', '/me', '/classroom',
+  '/me/memory',
   '/classroom/first45', '/memorize', '/memorize/session',
 ]);
 const appPageRegex = new RegExp(`^/(?:(?:classroom|papers)/${ulidPattern}(?:/print)?|materials/(?:saved|records)/${ulidPattern})$`);
@@ -197,6 +199,10 @@ export function serve(
   postOne('/api/memory/claims/sources/:ulid/revoke', (id, input) => memoryManagement.revokeSource(id, input));
   postOne('/api/memory/claims/:ulid', (id, input) => memoryManagement.manage(id, input));
   postOne('/api/memory/claims/:ulid/undo', (id, input) => memoryManagement.undo(id, input));
+  const memoryNetwork = openMemoryNetwork(db);
+  post('/api/memory/preferences', input => memoryNetwork.mutatePreference('declare', input));
+  postOne('/api/memory/preferences/:ulid', (id, input) => memoryNetwork.mutatePreference(
+    input.action === 'retract' ? 'retract' : 'revise', { ...input, id }));
   get('/api/memory', () => memory.read());
   post('/api/memory', input => memory.save(input));
   get('/api/cases', () => ({ cases }));

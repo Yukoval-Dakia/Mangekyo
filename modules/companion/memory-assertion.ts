@@ -3,6 +3,7 @@ import { memoryReviewRequest, type MemoryReviewDirection } from './memory-review
 
 export const memoryAssertionType = 'companion.memoryAssertion';
 export const manageMemoryAssertionCommand = 'companion.manageMemoryAssertion';
+export const hiddenMemoryPurpose = 'memory-undo';
 export const memoryLinkKinds = ['source', 'concept', 'family'] as const;
 export type MemoryLink = { kind: typeof memoryLinkKinds[number]; id: FactId };
 

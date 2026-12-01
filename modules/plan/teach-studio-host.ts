@@ -570,7 +570,10 @@ export async function executeStudioTeachHost<
         if (!ports.sameRoute(submission, await ports.loadSettingsForTask(task))) stale();
         if (submission.workspaceRevision) await checkWorkspaceRoute();
       };
+      let expandedMemoryRegion = false;
       const memoryGateway = async (overrides: Record<string, unknown>, required = true) => {
+        if (overrides.expand && expandedMemoryRegion) return undefined;
+        if (overrides.expand) expandedMemoryRegion = true;
         const packet = await ports.readMemoryGateway({
           scope: ports.memoryScopeForObject(currentObject),
           intent: 'tutoring',

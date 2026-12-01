@@ -2,7 +2,7 @@ import type { Json } from '@mangekyo/kernel';
 
 export type MemoryIntent = 'tutoring' | 'planning' | 'execution' | 'history' | 'management';
 const regionsByIntent = {
-  tutoring: ['current_answer', 'preferences', 'claims', 'memory', 'course_knowledge', 'learner_model', 'verified_playbooks'],
+  tutoring: ['keypoints', 'learner_model', 'experience', 'current_answer', 'preferences', 'claims', 'memory', 'course_knowledge', 'verified_playbooks'],
   planning: ['goal', 'scheduled_tasks', 'preferences', 'claims', 'learner_model', 'todo', 'inventory'],
   execution: ['current_answer', 'todo', 'chronicle', 'verified_playbooks', 'experience'],
   management: ['claims'],
@@ -10,7 +10,7 @@ const regionsByIntent = {
 } as const;
 export type MemoryRegion = typeof regionsByIntent[MemoryIntent][number];
 export type RegionPage = { region: MemoryRegion; start: number; basisDigest: string };
-type Omission = { region: MemoryRegion; reason: 'unknown' | 'basis_stale' } |
+type Omission = { region: MemoryRegion; reason: 'unknown' | 'basis_stale'; cause?: string; count?: number } |
   { region: MemoryRegion; reason: 'budget'; expand: RegionPage };
 export type ContextBundle = { intent: MemoryIntent; data: Partial<Record<MemoryRegion, Json[]>>; omitted: Omission[] };
 type RecallWitness = {id: string; rev: number};
@@ -26,7 +26,8 @@ function regionPage<W extends RecallWitness>(region: MemoryRegion, start: number
   return { region, start, basisDigest };
 }
 
-function packBundle<W extends RecallWitness>(intent: MemoryIntent, regions: readonly MemoryRegion[], results: RecallRegions<W>, maxBytes: number, digest: Digest, page?: RegionPage) {
+function packBundle<W extends RecallWitness>(intent: MemoryIntent, regions: readonly MemoryRegion[], results: RecallRegions<W>, maxBytes: number, digest: Digest, page?: RegionPage,
+  withheld?: readonly MemoryRegion[]) {
   const bundle: ContextBundle = { intent, data: {}, omitted: [] };
   const selected: RecallItem<W>[] = [];
   if (page && regionPage(page.region, page.start, results.get(page.region) ?? [], digest).basisDigest !== page.basisDigest) {
@@ -40,6 +41,8 @@ function packBundle<W extends RecallWitness>(intent: MemoryIntent, regions: read
     else bundle.omitted.push({ region, reason: 'budget', expand: regionPage(region, start, candidates, digest) });
   }
   for (const region of regions) {
+    // Withheld regions keep their on-demand expand position but no automatic content.
+    if (withheld?.includes(region)) continue;
     const candidates = results.get(region) ?? [];
     const items: Json[] = [];
     for (let index = page?.start ?? 0; index < candidates.length; index++) {
@@ -67,8 +70,13 @@ export function recallRegions(intent: MemoryIntent, maxBytes: number, expand?: R
 }
 
 export function recallPacket<W extends RecallWitness>(intent: MemoryIntent, regions: readonly MemoryRegion[],
-  results: RecallRegions<W>, maxBytes: number, digest: Digest, page?: RegionPage) {
-  const { bundle, selected } = packBundle(intent, regions, results, maxBytes, digest, page);
+  results: RecallRegions<W>, maxBytes: number, digest: Digest, page?: RegionPage,
+  extraOmissions?: readonly { cause: string; count: number }[], automatic = false) {
+  const { bundle, selected } = packBundle(intent, regions, results, maxBytes, digest, page,
+    automatic ? regions.filter(region => region !== 'keypoints') : undefined);
+  for (const entry of extraOmissions ?? []) {
+    bundle.omitted.push({ region: 'keypoints', reason: 'unknown', cause: entry.cause, count: entry.count });
+  }
   const context = JSON.stringify(bundle);
   const sent = selected.flatMap(item => item.sent);
   const witnesses = (items: readonly RecallItem<W>[]) => [...new Map(items.flatMap(item =>
@@ -76,5 +84,12 @@ export function recallPacket<W extends RecallWitness>(intent: MemoryIntent, regi
   const opened = witnesses([...results.values()].flat());
   const basis = witnesses(selected);
   const expiresAt = selected.flatMap(item => item.expiresAt ? [item.expiresAt] : []).sort()[0] ?? null;
-  return { bundle, context, receipt: { digest: digest(context), opened, basis, sent, expiresAt } };
+  const keypointItems = bundle.data.keypoints;
+  const bulletCount = Array.isArray(keypointItems) ? keypointItems.reduce((sum: number, group) => {
+    const entries = (group as { keypoints?: readonly unknown[] } | undefined)?.keypoints;
+    return sum + (Array.isArray(entries) ? entries.length : 0);
+  }, 0) : 0;
+  const receipt = { digest: digest(context), opened, basis, sent, expiresAt, bytes: Buffer.byteLength(context), bulletCount };
+  const audit = automatic ? { digest: receipt.digest, refs: basis, omitted: bundle.omitted, bytes: receipt.bytes, bulletCount } : receipt;
+  return { bundle, context, receipt, audit };
 }

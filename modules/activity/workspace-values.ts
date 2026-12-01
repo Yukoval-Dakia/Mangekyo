@@ -300,7 +300,7 @@ export type LearningOverviewTask = ReturnType<typeof organizerTask.schema.parse>
 export type LearningOverviewGoal =
   | { readonly state: 'empty' }
   | { readonly state: 'unavailable' }
-  | { readonly state: 'set'; readonly text: string | null; readonly witness: LearningOverviewWitness };
+  | { readonly state: 'set'; readonly text: string | null; readonly status?: 'active' | 'paused' | 'completed' | 'exited'; readonly witness: LearningOverviewWitness };
 
 export type LearningOverviewTasks =
   | { readonly state: 'empty' | 'unavailable'; readonly witnesses: readonly [] }

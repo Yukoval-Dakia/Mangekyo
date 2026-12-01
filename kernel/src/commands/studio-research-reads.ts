@@ -130,13 +130,13 @@ export function listAiActivityNotionSelections(tx: ActivityReadScope, factType: 
   );
 }
 
-export function listScopedUnderstandingIds(tx: ReadTransaction, factType: string, context: string | null) {
+export function listScopedUnderstandingIds(tx: ReadTransaction, factType: string, context: string | null, linked: readonly string[] = []) {
   return tx.query<{ id: string }>(
     `SELECT f.id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
        WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL AND f.purpose && ARRAY['teaching','all']
-         AND r.data->>'version'='2' AND NOT (r.data ? 'belief') AND (r.data->'scope'->>'kind'='general' OR r.data->'scope'->>'object'=$3)
+         AND r.data->>'version'='2' AND NOT (r.data ? 'belief') AND (r.data->'scope'->>'kind'='general' OR r.data->'scope'->>'object'=ANY($3::text[]))
        ORDER BY f.changed_tick DESC,f.id LIMIT 24`,
-    [tx.learner, factType, context],
+    [tx.learner, factType, context ? [context, ...linked] : linked],
   );
 }
 
@@ -146,17 +146,39 @@ export function listScopedMemoryIds(
   memoryType: string | null,
   scopeJson: string,
   linksJson: string,
+  includeUnavailable = false,
 ) {
   return tx.query<{ id: string; type: string }>(
     `SELECT id,type FROM (SELECT f.id,f.type,f.changed_tick,
        row_number() OVER (PARTITION BY f.type ORDER BY f.changed_tick DESC,f.id) AS position
      FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-     WHERE f.learner_id=$1 AND f.retracted_rev IS NULL AND 'teaching'=ANY(f.purpose) AND 'teaching'=ANY(r.purpose)
+     WHERE f.learner_id=$1 AND ($6::boolean OR (f.retracted_rev IS NULL AND 'teaching'=ANY(f.purpose) AND 'teaching'=ANY(r.purpose)))
        AND ((f.type=$2 AND $4::jsonb @> (r.data->'scope')) OR (f.type=$3 AND r.data->'scope'->>'subject'=$4::jsonb->>'subject'
          AND (r.data->'scope'->>'activity' IS NULL OR r.data->'scope'->>'activity'=$4::jsonb->>'activity')
          AND EXISTS (SELECT 1 FROM jsonb_array_elements($5::jsonb) AS matched(link) WHERE r.data->'links' @> jsonb_build_array(matched.link))))
      ) eligible WHERE position<=24 ORDER BY changed_tick DESC,id`,
-    [tx.learner, preferenceType, memoryType, scopeJson, linksJson],
+    [tx.learner, preferenceType, memoryType, scopeJson, linksJson, includeUnavailable],
+  );
+}
+
+export function listPausedMemoryTargets(tx: ReadTransaction, factType: string) {
+  return tx.query<{ target: string }>(
+    `SELECT r.data->>'target' AS target FROM facts f JOIN fact_revs r
+       ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+     WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL AND r.data->>'held'='true'
+       AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)`,
+    [tx.learner, factType],
+  );
+}
+
+export function readMemoryChangeCounts(tx: ReadTransaction, factType: string, since: string) {
+  return tx.query<{ corrections: number; forgotten: number }>(
+    `SELECT count(*) FILTER (WHERE r.data->>'action'='correct')::int AS corrections,
+       count(*) FILTER (WHERE r.data->>'action'='forget')::int AS forgotten
+     FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+     WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL AND r.data->>'managed_at' >= $3
+       AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)`,
+    [tx.learner, factType, since],
   );
 }
 

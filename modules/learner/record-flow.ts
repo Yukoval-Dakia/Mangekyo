@@ -35,6 +35,7 @@ export type RecordFlowAttempt = {
   readonly paperId: string;
   readonly paperTitle: string;
   readonly attemptId: string;
+  readonly attemptRev?: number;
   readonly itemId: string;
   readonly verdict: string;
   readonly errorStage?: string;
@@ -124,6 +125,44 @@ export type LearnerModelFlowSignal = {
   readonly witnessFactIds: readonly string[];
 };
 
+export function memoryGraphNeighbors(snapshot: FlowGraphSnapshot, id: string) {
+  const fact = snapshot.factsById.get(id);
+  const frozenQuestions = fact?.type === 'activity.workbookAttempt'
+    ? arr(rec(rec(fact.data).paper).questions).flatMap(question => {
+      const targetId = str(rec(rec(question).sourceQuestionRef).id);
+      return targetId ? [{ targetId, relation: 'contains_question', direction: 'out' as const }] : [];
+    }) : [];
+  const neighbors: IndexedNeighbor[] = [...frozenQuestions, ...(snapshot.neighborsById.get(id) ?? [])];
+  const marks = [...snapshot.factsById.values()].filter(fact => {
+    if (fact.type !== 'learner.studyMark') return false;
+    const value = rec(fact.data);
+    return !value.withdrawn && id === (value.attemptId ?? value.materialId ?? value.paperId);
+  }).slice(0, 8).map(mark => ({ targetId: mark.id, relation: 'study_mark', direction: 'out' as const, sourceId: mark.id }));
+  return [...neighbors.map(neighbor => ({
+    ...neighbor,
+    sourceId: neighbor.edgeFactId ?? (neighbor.relation === 'attempt_of'
+      ? (neighbor.direction === 'out' ? id : neighbor.targetId)
+      : neighbor.relation === 'contains_question' ? (neighbor.direction === 'out' ? id : neighbor.targetId) : null),
+  })), ...marks];
+}
+
+export function recordFlowStudyMarks(snapshot: FlowGraphSnapshot, conceptId: string) {
+  const flow = projectRecordFlow(conceptId, snapshot);
+  const marks = new Map<string, { text: string; href: string }>();
+  for (const attempt of flow?.attempts.slice(0, 4) ?? []) {
+    for (const edge of memoryGraphNeighbors(snapshot, attempt.attemptId)) {
+      if (edge.relation !== 'study_mark') continue;
+      const mark = rec(snapshot.factsById.get(edge.targetId)?.data);
+      if (mark.paperId !== attempt.paperId || mark.questionId !== attempt.itemId ||
+          snapshot.factsById.get(attempt.paperId)?.rev !== mark.paperRev) continue;
+      const text = str(mark.head);
+      if (text && [...text].length <= 40) marks.set(edge.targetId, { text, href: attempt.href });
+      if (marks.size === 4) return [...marks.values()];
+    }
+  }
+  return [...marks.values()];
+}
+
 export type GraphConceptFlowSource = {
   readonly id: string;
   readonly rev: number;
@@ -176,6 +215,7 @@ export const FLOW_FACT_TYPES = [
   'activity.organizerNote',
   'activity.studyRecord',
   'activity.studyGoal',
+  'learner.studyMark',
   'plan.organizerTask',
   'companion.memoryAssertion',
   'capture.source',
@@ -1806,7 +1846,10 @@ export function projectLearnerModelFlowSignals(
       flow.provenance.length > 0;
     if (!hasSignal) continue;
     const misconceptions = flow.misconceptions.slice(0, 2);
-    const recentAttempts = flow.attempts.slice(0, 2);
+    const recentAttempts = flow.attempts.slice(0, 4).map(attempt => {
+      const fact = snap.factsById.get(attempt.attemptId);
+      return fact ? { ...attempt, attemptRev: fact.rev } : attempt;
+    });
     const graphNeighbors = flow.graphNeighbors.slice(0, 4);
     const relatedDiscussions = flow.discussions.slice(0, 2);
     const provenance = flow.provenance.slice(0, 3);

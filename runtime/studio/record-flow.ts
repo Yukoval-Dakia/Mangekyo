@@ -28,7 +28,8 @@ export async function loadAuthorizedRecordFlowSnapshot(
       `SELECT f.id, f.type, f.current_rev AS rev, born.author, f.created_tick::text AS "createdTick", f.purpose, f.access_epoch::text AS "accessEpoch", r.data FROM facts f
        JOIN fact_revs r ON r.learner_id=f.learner_id AND r.fact_id=f.id AND r.rev=f.current_rev
        JOIN fact_revs born ON born.learner_id=f.learner_id AND born.fact_id=f.id AND born.rev=1
-       WHERE f.learner_id=$1 AND f.retracted_rev IS NULL AND f.type = ANY($2::text[]) AND f.purpose && ARRAY[$3::text, 'all']`,
+       WHERE f.learner_id=$1 AND f.retracted_rev IS NULL AND f.type = ANY($2::text[]) AND f.purpose && ARRAY[$3::text, 'all']
+       AND r.purpose && ARRAY[$3::text, 'all'] AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)`,
       [tx.learner, [...FLOW_FACT_TYPES], use]),
     tx.query<RawFlowDerivation>(
       `SELECT d.id, s.slot_type AS "slotType", s.slot_key AS "slotKey", d.value, d.manifest, d.effective_tick::text AS "effectiveTick" FROM slot_state s

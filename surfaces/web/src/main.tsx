@@ -73,6 +73,7 @@ function resolveBreadcrumb(path: string, search: string): string[] {
   if (path === '/onboarding') return ['快速设置'];
   if (path === '/companion') return ['同伴'];
   if (path === '/me') return ['我'];
+  if (path === '/me/memory') return ['我', '记忆网络'];
   if (path === '/materials') {
     const params = new URLSearchParams(search);
     if (params.get('pack')) {
@@ -133,6 +134,8 @@ function App() {
   const active =
     ['/materials','/papers','/practice','/classroom','/intake','/notes','/review','/textbooks','/memorize'].some(group => path === group || path.startsWith(group+'/'))
       ? '/materials'
+      : path === '/me/memory'
+      ? '/me'
       : path;
   const section = destinations.find((x) => x.path === active)?.text ?? '今天';
   const breadcrumb = resolveBreadcrumb(path, routeState.search);
@@ -326,7 +329,7 @@ function App() {
     content = <>{!preview && <div className="classroom-screen"><ClassroomRoom id={id} onOpenAiActivity={() => setAiActivityRequest(Date.now())} /></div>}<ClassroomPrint id={id} preview={preview} /></>;
   }
   else if (path === '/companion') content = <Companion key={routeKey} chats={chats} settings={settings.data} />;
-  else if (path === '/me') {
+  else if (path === '/me' || path === '/me/memory') {
     const erasureIds = pendingErasures();
     content = (
       <MeSurface
@@ -338,7 +341,6 @@ function App() {
         onOpenSettings={() => open('settings')}
         renderMemoryOverview={() => (
           <MemoryOverviewPanel
-            hideHeading
             settings={settings.data}
             onNavigate={navigate}
           />

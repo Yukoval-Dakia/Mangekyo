@@ -11,11 +11,14 @@ export default defineCommand({
     return {id: claimId(id), data: {...value, supersedes: value.supersedes}};
   }},
   async write(ctx, {id, data}) {
-    const previous = claimValue((await readClaimPredecessor(ctx, data.supersedes)).value);
+    const target = await readClaimPredecessor(ctx, data.supersedes);
+    const previous = claimValue(target.value);
     const replacement = previous.version === 1 && previous.authority === 'directive'
       ? structuredClaim({...data, authority: previous.authority, category: previous.category,
           scope: previous.scope, valid_until: previous.valid_until, refusal: previous.refusal})
       : data;
-    return [{kind: 'create', id, factType: claimType, data: replacement, purpose: ['storage']}];
+    const teaching = data.action === 'correct' && (target.purpose.includes('teaching') || target.purpose.includes('all'));
+    return [{kind: 'create', id, factType: claimType, data: { ...replacement, managed_at: new Date().toISOString() },
+      purpose: teaching ? ['storage', 'teaching'] : ['storage']}];
   },
 });

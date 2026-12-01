@@ -9,8 +9,11 @@ import {
 export default defineCommand({
   type: declarePreferenceCommand,
   destructive: true,
-  schema: { parse: preferenceDeclareInput },
-  write: (_ctx, { id, data }): readonly FactWrite[] => [
-    { kind: 'create', id, factType: learnerPreferenceType, data, purpose: [storagePurpose] },
+  schema: { parse(value: unknown) {
+    const input = preferenceDeclareInput(value);
+    return { ...input, teach: (value as { teach?: unknown }).teach === true };
+  } },
+  write: (_ctx, { id, data, teach }): readonly FactWrite[] => [
+    { kind: 'create', id, factType: learnerPreferenceType, data, purpose: teach ? [storagePurpose, 'teaching'] : [storagePurpose] },
   ],
 });

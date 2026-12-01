@@ -90,8 +90,10 @@ export function structuredClaim(input: unknown) {
   if ((category === 'refusal' && !directive) || (category !== 'refusal' && value.refusal !== undefined))
     throw new ClaimInputError('拒绝须作为主权规则保存。');
   const refusal = category === 'refusal' ? refusalBoundary(value.refusal) : undefined;
+  const managedAt = origin === 'learner' && action !== 'remember' ? claimExpiry(value.managed_at) : null;
   const common = {...(directive && {authority: 'directive' as const}), ...(refusal && {refusal}), version: 1 as const, category, origin, scope: claimScope(value.scope),
-    evidence_refs: value.evidence_refs.map(claimEvidence), supersedes, sticky: origin === 'learner' || action !== 'remember'};
+    evidence_refs: value.evidence_refs.map(claimEvidence), supersedes, sticky: origin === 'learner' || action !== 'remember',
+    ...(managedAt ? { managed_at: managedAt } : {})};
   if (action === 'forget') return {...common, action, text: null, valid_until: null} as const;
   const valid_until = claimExpiry(value.valid_until);
   if (category === 'state' && !valid_until) throw new ClaimInputError('短期状态必须提供明确有效期。');

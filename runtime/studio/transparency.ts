@@ -29,6 +29,7 @@ import { createNotionReader, hasRemoteNotion, notionReadScope, savedNotionWitnes
 import { loadAuthorizedRecordFlowSnapshot } from './record-flow.ts';
 import { readWorksheetById, researchReader } from './research-sources.ts';
 import { openUnderstandingCitations } from './research-understanding.ts';
+import { openMemoryNetwork } from './memory-network.ts';
 import { RequestError } from './sessions.ts';
 import type { TextbookPulseHost } from './textbook-pulse.ts';
 import { readWorkbookAssessment } from './workbook-assessment.ts';
@@ -37,6 +38,7 @@ const gatedReader = (tx: ReadTransaction, readers: ReturnType<typeof snapshotFac
   createNotionReader(tx, { purpose: use, check, remoteOnly: true, base: readers(use, () => true) });
 
 export function openTransparency(db: Db, pulseHost?: TextbookPulseHost, learner: LearnerId = studioLearner) {
+  const networkHost = openMemoryNetwork(db);
   const settingsId = factId(stableId('research-settings', learner));
   const readScope = <T>(run: (tx: ReadTransaction, check: CheckNotionRead) => Promise<T>) => notionReadScope(db, learner, { readOnly: true }).read(run);
   const notionCheck = (tx: ReadTransaction, use: string, check: CheckNotionRead) => async (fact: FactSnapshot) =>
@@ -107,8 +109,10 @@ export function openTransparency(db: Db, pulseHost?: TextbookPulseHost, learner:
       });
       const { snap } = await loadAuthorizedRecordFlowSnapshot(tx,
         { purpose: 'storage', include: async (_, fact) => notionCheck(tx, 'storage', check)(fact) });
-      const { metacognitiveHabits, masteryIllusionAlerts, suppressedSingletonsCount } = projectMetacognitivePatterns({ snap, asOfAt: asOf });
-      return { ...overview, weaknessSummary, metacognitiveHabits, masteryIllusionAlerts, suppressedSingletonsCount };
+      const memoryNetwork = await networkHost.readNetwork({ tx, snap, mastery,
+        weaknessConceptIds: weaknessSummary.priorityConcepts.map(item => item.conceptId),
+        overview, mayReadForTeaching: async id => Boolean(await readable(() => readers(teachingPurpose, () => true).fact(factId(id), { mode: 'following' }))) });
+      return { ...overview, weaknessSummary, ...projectMetacognitivePatterns({ snap, asOfAt: asOf }), memoryNetwork };
     }),
     aiActivity: () => readScope(async (tx, check) => {
       const asOf = new Date().toISOString(), readers = snapshotFactReaders(tx), readResearch = researchReader(tx);
