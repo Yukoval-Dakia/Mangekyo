@@ -35,8 +35,6 @@
     "./facts/shadow-calibration-pk": "./shadow-calibration-pk.ts",
     "./evidence-slice-v2": "./evidence-slice-v2.ts",
     "./facts/evidence-slice-v2": "./evidence-slice-v2.ts",
-    "./exam-minefield-view": "./exam-minefield-view.ts",
-    "./facts/exam-minefield-view": "./exam-minefield-view.ts",
     "./sensory-anchor-evaluators": "./sensory-anchor-evaluators.ts",
     "./facts/sensory-anchor-evaluators": "./sensory-anchor-evaluators.ts",
     "./facts/workbook-grade-appeal": "./facts/workbook-grade-appeal.ts",

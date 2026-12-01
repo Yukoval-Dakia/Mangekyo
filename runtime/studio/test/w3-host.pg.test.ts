@@ -1,8 +1,6 @@
 import { readFile } from 'node:fs/promises';
-import { expect, it } from 'vitest';
-import { commandId, factId, type FactId } from '../../../kernel/src/declarations/ids.ts';
-import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
-import { questionStateId, questionVerificationKey, questionVerificationMethodVersion, questionVerificationType } from '../../../modules/content/question-state.ts';
+import { expect } from 'vitest';
+import { commandId, factId, type FactId, type Revision, type Tick } from '../../../kernel/src/declarations/ids.ts';
 import { stableId, studioLearner } from '../identity.ts';
 import { openIqdb } from '../iqdb.ts';
 import { openOrganizer } from '../organizer.ts';
@@ -10,28 +8,23 @@ import { openTransparency } from '../transparency.ts';
 import { openWorkbook } from '../workbook.ts';
 import { w3RoutePack } from '../w3-routes.ts';
 import { createStudioCommandHooks } from '../command-hooks.ts';
-import { loadStudioTestModule, studioFactEpoch, studioTestCommands } from './modules.ts';
-import { jsonBody as body, startStudioHttp } from './fixtures/studio-http.ts';
+import { loadStudioTestModules, studioFactEpoch, studioTestCommands } from './modules.ts';
+import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
+import { seedStudioFact, simpleQuestionAsset as questionAsset, questionAssessmentContract, studioPgTest } from './fixtures/studio-pg.ts';
+import { readVerificationContext, readyVerification, seedVerification } from './fixtures/question-verification.ts';
 
-it.skipIf(!testDatabaseUrl)('W3 host: today campaign/reentry, metacognition, folding, backtrace, adversarial and near-miss verification', { timeout: 60_000 }, () =>
-  withLearnerDatabase(studioLearner, async db => {
-    const [activity, capture, companion, content, learnerMod, plan] = await Promise.all(
-      ['activity', 'capture', 'companion', 'content', 'learner', 'plan'].map(name => loadStudioTestModule(name)),);
+studioPgTest('W3 host: today campaign/reentry, metacognition, folding, backtrace, adversarial and near-miss verification', async db => {
+    const [activity, capture, companion, content, learnerMod, plan] = await loadStudioTestModules('activity', 'capture', 'companion', 'content', 'learner', 'plan');
     const { send } = studioTestCommands(db, [activity!, capture!, companion!, content!, learnerMod!, plan!], 'w3-cmd', 'storage');
 
     const noteId = factId(stableId('w3', 'note'));
     await send('activity.organizerCreateNote', 'note', { id: noteId, title: '基础笔记', markdown: '极限与变式', materialId: null }, 'storage');
     await send('activity.setWorkspaceTeaching', 'note-teach', { id: noteId, expectedRev: 1, enabled: true }, 'storage');
-    const questionAsset = (title: string, prompt: string) => ({
-      kind: 'question', title, promptBlockId: 'p',
-      blocks: [{ id: 'p', parentId: null, body: { kind: 'text', text: prompt } }],});
     const q1 = factId(stableId('w3', 'q1')), q2 = factId(stableId('w3', 'q2')), q3 = factId(stableId('w3', 'q3')), qAnchor = factId(stableId('w3', 'qAnchor'));
     await send('content.saveQuestion', 'q1', { id: q1, purpose: 'teaching', asset: questionAsset('同构原题', '求 lim(x->0) sin(x)/x') }, 'teaching');
     await send('content.saveQuestion', 'q2', { id: q2, purpose: 'teaching', asset: questionAsset('同概念独立迁移题', '求 lim(x->0) tan(x)/x') }, 'teaching');
     await send('content.saveQuestion', 'qAnchor', { id: qAnchor, purpose: 'teaching', asset: questionAsset('旧稳锚点题', '计算 6/2') }, 'teaching');
-    const contractAsset = { ...questionAsset('未曝光同壳变式', '求 lim(x->0) sin(2x)/2x'),
-      response_schema: [{ slotId: 'answer', schemaVersion: '1', fields: [{ kind: 'text', path: '' }] }],
-      assessment_contract: [{ criterionId: 'result', inputs: [{ slotId: 'answer', path: '' }], maximum: 1, missingEvidence: 'insufficient-evidence', evaluator: { id: 'frozen-value-match', version: '1' }, parameters: { value: '1' } }] };
+    const contractAsset = { ...questionAsset('未曝光同壳变式', '求 lim(x->0) sin(2x)/2x'), ...questionAssessmentContract('1') };
     await send('content.saveQuestion', 'q3', { id: q3, purpose: 'teaching', asset: contractAsset }, 'teaching');
     const c1 = factId(stableId('w3', 'c1')), cSolid = factId(stableId('w3', 'cSolid'));
     await send('content.createKnowledgeEntity', 'c1', { id: c1, purpose: 'teaching', entity: { kind: 'concept', canonicalName: '极限', aliases: [], merged_into: null }, resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [{ id: noteId, rev: 2, accessEpoch: '1' }] } }, 'teaching');
@@ -40,11 +33,8 @@ it.skipIf(!testDatabaseUrl)('W3 host: today campaign/reentry, metacognition, fol
     const wq1 = factId(stableId('w3', 'wq1'));
     await send('activity.saveWorkspaceEntry', 'wq1', { id: wq1, entry: { kind: 'question', title: '极限练手题', body: '求 lim(x->0) sin(x)/x', answer: '1', tags: [], links: [] }, basis: [{ id: noteId, rev: 2, epoch: '1' }] });
     const epochOf = studioFactEpoch(db);
-    const q1Use = { id: q1, rev: 1, accessEpoch: await epochOf(q1) };
-    const q2Use = { id: q2, rev: 1, accessEpoch: await epochOf(q2) };
-    const c1Use = { id: c1, rev: 1, accessEpoch: await epochOf(c1) };
-    const qAnchorUse = { id: qAnchor, rev: 1, accessEpoch: await epochOf(qAnchor) };
-    const cSolidUse = { id: cSolid, rev: 1, accessEpoch: await epochOf(cSolid) };
+    const use = async (id: FactId) => ({ id, rev: 1, accessEpoch: await epochOf(id) });
+    const [q1Use, q2Use, c1Use, qAnchorUse, cSolidUse] = await Promise.all([q1, q2, c1, qAnchor, cSolid].map(use));
     await send('content.createKnowledgeEdge', 'e-q1', { id: factId(stableId('w3', 'e-q1')), purpose: 'teaching', edge: { kind: 'targets_concept', scope: 'calculus', from: { kind: 'question', sourceUse: q1Use }, to: { kind: 'concept', sourceUse: c1Use }, sourceUses: [q1Use, c1Use] } }, 'teaching');
     await send('content.createKnowledgeEdge', 'e-q2', { id: factId(stableId('w3', 'e-q2')), purpose: 'teaching', edge: { kind: 'targets_concept', scope: 'calculus', from: { kind: 'question', sourceUse: q2Use }, to: { kind: 'concept', sourceUse: c1Use }, sourceUses: [q2Use, c1Use] } }, 'teaching');
     await send('content.createKnowledgeEdge', 'e-anchor', { id: factId(stableId('w3', 'e-anchor')), purpose: 'teaching', edge: { kind: 'targets_concept', scope: 'arith', from: { kind: 'question', sourceUse: qAnchorUse }, to: { kind: 'concept', sourceUse: cSolidUse }, sourceUses: [qAnchorUse, cSolidUse] } }, 'teaching');
@@ -71,9 +61,8 @@ it.skipIf(!testDatabaseUrl)('W3 host: today campaign/reentry, metacognition, fol
       const data = { kind: 'displayed', mount: { activityId: paper1, issuance: { id: paper1, rev: 1 }, item: { itemId: 'it1' } },
         alsoAppliesTo: [], content: { id: paper1, rev: 1 }, step: { kind: 'solution', order: 1 } };
       await tx.query(`INSERT INTO commands(learner_id,id,type,input,state,tick) VALUES ($1,$2,'activity.recordHelpExposure','{}'::jsonb,'done',1)`, [studioLearner, cmdId2]);
-      await tx.query(`INSERT INTO facts(learner_id,id,type,current_rev,access_epoch,purpose,sticky,created_tick,changed_tick) VALUES ($1,$2,'activity.helpExposure',1,0,'{storage}',false,1,1)`, [studioLearner, exposureId]);
-      await tx.query(`INSERT INTO fact_revs(learner_id,fact_id,rev,data,purpose,sticky,kind,author,command_id,tick) VALUES ($1,$2,1,$3,'{storage}',false,'value','learner',$4,1)`,
-        [studioLearner, exposureId, JSON.stringify(data), cmdId2]);});
+      await seedStudioFact(tx, '1' as Tick, exposureId, 'activity.helpExposure', data, ['storage'], { commandId: cmdId2 });
+    });
     // paper3/it2 记录完整无助呈现见证（permit -> displayed）以产生真实 independentSuccesses。
     const permit = (await wb.recordPresentation(paper3, { kind: 'question', paper: { id: paper3, rev: 1 }, items: ['it2'], phase: 'permit' })) as { permit: string };
     await wb.recordPresentation(paper3, { kind: 'question', paper: { id: paper3, rev: 1 }, items: ['it2'], phase: 'displayed', permit: permit.permit });
@@ -92,13 +81,9 @@ it.skipIf(!testDatabaseUrl)('W3 host: today campaign/reentry, metacognition, fol
     await send('activity.setWorkspaceTeaching', 'attAnchor2-teach', { id: attAnchor2, expectedRev: 1, enabled: true }, 'storage');
 
     // q3 的 release_ready 验收结果（复用 iqdb-storage-visibility 的 SQL 播种路径）。
-    const q3Tick = (await db.snapshot({ learner: studioLearner }, tx => tx.query<{ clock: string }>('SELECT clock::text FROM learners WHERE id=$1', [studioLearner]))).rows[0]!.clock;
-    const q3StateId = await questionStateId(q3);
-    const q3Recheck = (await db.snapshot({ learner: studioLearner }, tx => tx.query<{ data: { recheck: number } }>('SELECT r.data FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev) WHERE f.learner_id=$1 AND f.id=$2', [studioLearner, q3StateId]))).rows[0]!.data.recheck;
-    const executions = [1, 2, 3, 4].map(n => ({ kind: 'local_wasm', moduleDigest: String(n).repeat(64), executableDigest: String(n).repeat(64), feeMicroUsd: 0 }));
-    await db.tx({ learner: studioLearner }, tx => tx.query(`INSERT INTO derivations(learner_id,id,slot_type,slot_key,deriver,scope_keys,value,lifecycle,freshness,gather_tick,effective_tick,manifest)
-      VALUES ($1,$2,$3,$4,'content/question-verification','{}',$5,'effective','current',$7,$7,$6)`, [studioLearner, q3, questionVerificationType, questionVerificationKey({ id: q3, rev: 1, recheck: q3Recheck }), JSON.stringify({ kind: 'value', value: { status: 'ready', basis: { id: q3, rev: 1, accessEpoch: q3Epoch, recheck: q3Recheck, methodVersion: questionVerificationMethodVersion }, invocations: ['i1', 'i2', 'i3', 'i4'], executions, solutions: ['1'] } }), JSON.stringify({ version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: q3Tick, inputs: [{ kind: 'fact', id: q3, rev: 1, accessEpoch: q3Epoch, mode: 'following' }] }), q3Tick]));
-    await db.tx({ learner: studioLearner }, tx => tx.query(`INSERT INTO slot_state(learner_id,slot_type,slot_key,current_id,scope_keys) VALUES ($1,$2,$3,$4,'{}') ON CONFLICT (learner_id,slot_type,slot_key) DO UPDATE SET current_id=EXCLUDED.current_id,pending='none',last_error=NULL`, [studioLearner, questionVerificationType, questionVerificationKey({ id: q3, rev: 1, recheck: q3Recheck }), q3]));
+    const { tick, recheck } = await readVerificationContext(db, studioLearner, q3);
+    const q3Ref = { id: q3, rev: 1 as Revision, accessEpoch: q3Epoch, recheck };
+    await seedVerification(db, studioLearner, q3Ref, tick, 'content/question-verification', readyVerification(q3Ref, '1'), true);
 
     const injectedProvider = {
       baseUrl: 'http://127.0.0.1:3425/v1', model: 'w3-mock-model', protocol: 'openai' as const, reasoningEffort: 'low', apiKey: '',
@@ -121,12 +106,9 @@ it.skipIf(!testDatabaseUrl)('W3 host: today campaign/reentry, metacognition, fol
     const iqdb = openIqdb(db, false, wb.issueBank, content!, createStudioCommandHooks(), activity!, capture!);
     const pack = w3RoutePack(db, wb.issueBank, { loadProvider: async () => (providerAvailable ? injectedProvider : null), transport });
     const { origin: base, close } = await startStudioHttp(db, { organizer, transparency, iqdb, routePacks: [pack] });
-    const get = async (path: string) => {
-      const res = await fetch(`${base}${path}`);
-      return { status: res.status, body: await res.json() as Record<string, unknown> };};
-    const post = async (path: string, input: unknown) => {
-      const res = await fetch(`${base}${path}`, { method: 'POST', ...body(input) });
-      return { status: res.status, body: await res.json() as Record<string, unknown>, headers: res.headers };};
+    const api = studioJsonApi<Record<string, unknown>>(base, { strict: true });
+    const get = (path: string) => api('GET', path);
+    const post = (path: string, input: unknown) => api('POST', path, input);
     try {
       const composer = await readFile(new URL('../../../surfaces/web/src/companion.tsx', import.meta.url), 'utf8');
       const followup = /href="([^"]+)">去「今天」选独立练习<\/a>/u.exec(composer)?.[1];
@@ -243,7 +225,7 @@ it.skipIf(!testDatabaseUrl)('W3 host: today campaign/reentry, metacognition, fol
       const hit = await post(`/api/papers/${paper1}/items/it1/near-miss-verify`, { requestId: 'w3-nm-hit-001' });
       expect(hit.status).toBe(201);
       expect(hit.body).toMatchObject({ source: 'variant_pool', questionId: q3, paperHref: expect.stringMatching(/^\/papers\//) });
-      expect(hit.headers.get('x-deletion-watermark')).toBe('0');
+      expect(hit.watermark).toBe('0');
       const issuedPaperId = (hit.body as { paperId: string }).paperId;
       const replayHit = await post(`/api/papers/${paper1}/items/it1/near-miss-verify`, { requestId: 'w3-nm-hit-001' });
       expect(replayHit.status).toBe(201);
@@ -266,4 +248,4 @@ it.skipIf(!testDatabaseUrl)('W3 host: today campaign/reentry, metacognition, fol
     } finally {
       await close();
     }
-  }));
+}, { timeout: 60_000 });

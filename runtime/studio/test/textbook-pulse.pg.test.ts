@@ -11,7 +11,8 @@ import { createKnowledgeEdgeCommand } from '../../../modules/content/knowledge-e
 import { seedCorrectionMicroVariant, correctionMicroVariantFixture as fixture } from './fixtures/correction-micro-variant.ts';
 import { localVerificationExecution } from '../../../modules/content/samples/fixtures/question.ts';
 import { verificationSteps } from '../../../modules/content/question-effects.ts';
-import { evaluateQuestionVerification, questionVerificationKey, questionVerificationMethodVersion, questionVerificationType } from '../../../modules/content/question-state.ts';
+import { evaluateQuestionVerification, questionVerificationMethodVersion } from '../../../modules/content/question-state.ts';
+import { seedVerification } from './fixtures/question-verification.ts';
 import { stableId } from '../identity.ts';
 import { readCurrentQuestionVerification } from '../iqdb-verification.ts';
 import { openTextbook } from '../textbook.ts';
@@ -88,14 +89,9 @@ it.skipIf(!testDatabaseUrl)('keeps ordinary attempts without exposure coverage h
     const checks = verificationSteps.map(({ stepKey }, index) => ({ invocationId: `${source.id}:${stepKey}`,
       execution: localVerificationExecution((index + 1).toString(16)),
       result: { answerKey: '45', conditionKey: 'average-speed', reasoning: 'PRIVATE VERIFICATION REASONING', eligible: true } }));
-    await db.query(`INSERT INTO derivations(learner_id,id,slot_type,slot_key,deriver,scope_keys,value,lifecycle,freshness,gather_tick,effective_tick,manifest)
-      VALUES ($1,$2,$3,$4,$5,'{}',$6,'effective','current',4,4,$7)`, [learner, source.id, questionVerificationType,
-      questionVerificationKey(source), fixture.deriver, JSON.stringify({ kind: 'value', value: evaluateQuestionVerification(
-        { ...source, accessEpoch: fixture.input.source.accessEpoch, recheck: 0, methodVersion: questionVerificationMethodVersion }, checks) }),
-      JSON.stringify({ version: 1, learner, purpose: 'teaching', gatherTick: '4',
-        inputs: [{ kind: 'fact', mode: 'following', ...source, accessEpoch: fixture.input.source.accessEpoch }] })]);
-    await db.query(`INSERT INTO slot_state(learner_id,slot_type,slot_key,current_id,scope_keys) VALUES ($1,$2,$3,$4,'{}')`,
-      [learner, questionVerificationType, questionVerificationKey(source), source.id]);
+    const ref = { ...source, accessEpoch: fixture.input.source.accessEpoch, recheck: 0 };
+    const value = evaluateQuestionVerification({ ...ref, methodVersion: questionVerificationMethodVersion }, checks);
+    await seedVerification(db, learner, ref, '4', fixture.deriver, value);
     const seedPaper = (await db.tx({ learner }, tx => issueBank(tx, { requestId: 'pulse-seed-paper', questionRefs: [source], deletionWatermark: '0' }))).id;
     const attemptId = factId(stableId('pulse-seed-attempt'));
     await run(submitWorkbookAttemptCommand, 'pulse-seed-attempt', { id: attemptId, data: { paperId: seedPaper, requestId: 'pulse-seed-attempt',

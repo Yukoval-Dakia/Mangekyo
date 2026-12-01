@@ -11,11 +11,11 @@ import { intakeDocument, intakeFactType, intakePurpose, materialType, type Intak
 import { captureSourceType } from '../../modules/capture/source.ts';
 import { planIntakeBankErasure } from '../../modules/content/intake-answer-reference.ts';
 import { memorizeErasurePlan } from '../../modules/learner/memorize-erasure.ts';
-import { stableId, studioHost, studioLearner } from './identity.ts';
-import { RequestError } from './sessions.ts';
+import { intakeIdFor, stableId, studioHost, studioLearner } from './identity.ts';
+import { RequestError } from '../../modules/capture/request.ts';
 import { teachingErasure } from './teaching-erasure.ts';
 export const intakeCaptureId = (requestId: string) => commandId(stableId('intake-capture', requestId));
-export const intakeIdFor = (materialId: FactId) => factId(stableId('intake-document', materialId));
+export { intakeIdFor };
 type IntakeWorkPair = { readonly document: FactSnapshot; readonly material: FactSnapshot };
 export class StoppedIntakeWork extends Error {}
 export async function enqueueIntakeWork(tx: DbTransaction, tick: Tick, slotType: string, deriver: string, intakeId: string) {

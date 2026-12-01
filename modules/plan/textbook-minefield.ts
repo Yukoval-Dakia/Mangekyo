@@ -57,7 +57,7 @@ export type TextbookMinefieldProjectInput = {
 };
 
 /**
- * Pure authorized projection for explicit-L0 Textbook Minefield (`GET /api/textbooks/:ulid/minefield`).
+ * Authorized projection for the explicitly opened textbook minefield.
  * Strictly read-only, capped to 6 pitfalls + 6 thought pins, never writes `observed` mastery.
  */
 export async function projectTextbookMinefield(

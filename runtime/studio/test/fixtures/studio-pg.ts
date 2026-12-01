@@ -1,14 +1,21 @@
-import type { DbTransaction, Tick } from '../../../../kernel/src/host-api.ts';
-import { slotType } from '../../identity.ts';
+import { it, type TestOptions } from 'vitest';
+import type { Db, DbTransaction, Tick } from '../../../../kernel/src/host-api.ts';
+import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
+import { slotType, studioLearner } from '../../identity.ts';
 
-export async function seedStudioFact(tx: DbTransaction, tick: Tick, id: string, type: string, data: unknown, purpose = ['teaching']) {
-  const scope = { learner_id: tx.learner, purpose };
-  await tx.insert('facts', { ...scope, id, type, current_rev: 1, created_tick: tick, changed_tick: tick });
-  await tx.insert('fact_revs', {
-    ...scope, sticky: false, fact_id: id, rev: 1, kind: 'value', author: 'learner', command_id: id, tick, data: JSON.stringify(data),
-  });
+export function studioPgTest(name: string, run: (db: Db) => Promise<void>, options: TestOptions = {}) {
+  return it.skipIf(!testDatabaseUrl)(name, options, () => withLearnerDatabase(studioLearner, run));
 }
 
+export async function seedStudioFact(tx: DbTransaction, tick: Tick, id: string, type: string, data: unknown, purpose = ['teaching'], {
+  sticky = false, author = 'learner', commandId = id,
+} = {}) {
+  const scope = { learner_id: tx.learner, purpose, sticky };
+  await tx.insert('facts', { ...scope, id, type, current_rev: 1, created_tick: tick, changed_tick: tick });
+  await tx.insert('fact_revs', {
+    ...scope, fact_id: id, rev: 1, kind: 'value', author, command_id: commandId, tick, data: JSON.stringify(data),
+  });
+}
 export async function seedStudioReply(tx: DbTransaction, tick: Tick, {
   id, turnId, deriver = 'd', reply, manifest, rememberHead = false,
 }: { id: string; turnId: string; deriver?: string; reply: object; manifest: object; rememberHead?: boolean }) {
@@ -28,4 +35,18 @@ export async function seedStudioTurn(
     id: feedbackId, turnId: id, reply,
     manifest: { version: 1, learner: tx.learner, purpose: 'teaching', gatherTick, inputs: [] },
   });
+}
+
+export function simpleQuestionAsset(title: string, prompt = title) {
+  return {
+    kind: 'question', title, promptBlockId: 'p',
+    blocks: [{ id: 'p', parentId: null, body: { kind: 'text', text: prompt } }],
+  };
+}
+export function questionAssessmentContract(answer: unknown) {
+  return {
+    response_schema: [{ slotId: 'answer', schemaVersion: '1', fields: [{ kind: 'text', path: '' }] }],
+    assessment_contract: [{ criterionId: 'result', inputs: [{ slotId: 'answer', path: '' }], maximum: 1,
+      missingEvidence: 'insufficient-evidence', evaluator: { id: 'frozen-value-match', version: '1' }, parameters: { value: answer } }],
+  };
 }

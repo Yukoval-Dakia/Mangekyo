@@ -111,19 +111,7 @@ export type AgentRecordFlow = {
   readonly witnessFactIds: readonly string[];
 };
 
-export type LearnerModelFlowSignal = {
-  readonly id: string;
-  readonly kind: string;
-  readonly title: string;
-  readonly subject?: string;
-  readonly mastery: RecordFlowMastery;
-  readonly misconceptions: readonly RecordFlowMisconception[];
-  readonly recentAttempts: readonly RecordFlowAttempt[];
-  readonly graphNeighbors: readonly RecordFlowNeighbor[];
-  readonly relatedDiscussions: readonly RecordFlowDiscussion[];
-  readonly provenance: readonly RecordFlowProvenance[];
-  readonly witnessFactIds: readonly string[];
-};
+export type LearnerModelFlowSignal = AgentRecordFlow & Pick<RecordFlowIdentity, 'id' | 'kind' | 'title' | 'subject'>;
 
 export function memoryGraphNeighbors(snapshot: FlowGraphSnapshot, id: string) {
   const fact = snapshot.factsById.get(id);

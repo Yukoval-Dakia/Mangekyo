@@ -1,5 +1,4 @@
-import { expect, it } from 'vitest';
-import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
+import { expect } from 'vitest';
 import { factId } from '../../../kernel/src/declarations/ids.ts';
 import { AuthoringError } from '../../../executors/teaching/background-llm.ts';
 import { TeachingError } from '../../../executors/teaching/provider.ts';
@@ -11,14 +10,14 @@ import { openKnowledgeMaintenance } from '../research-maintenance.ts';
 import { openCarePause } from '../care-pause.ts';
 import { createStudioCommandHooks } from '../command-hooks.ts';
 import { openTextbook } from '../textbook.ts';
-import { loadStudioTestModule, studioTestCommands } from './modules.ts';
-import { jsonBody, startStudioHttp } from './fixtures/studio-http.ts';
+import { loadStudioTestModules, studioTestCommands } from './modules.ts';
+import { studioPgTest } from './fixtures/studio-pg.ts';
+import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 const provider: ProviderSettings = { baseUrl: 'http://127.0.0.1:3425/v1', model: 'mock-model', protocol: 'openai',
   reasoningEffort: 'low', apiKey: '', activeProviderId: 'mock', providers: [], mcpServers: [], exaApiKey: '', allowSearch: false };
 
-it.skipIf(!testDatabaseUrl)('runs knowledge maintenance host end-to-end on PostgreSQL', () =>
-  withLearnerDatabase(studioLearner, async db => {
-    const [activity, capture, companion, content, plan] = await Promise.all(['activity', 'capture', 'companion', 'content', 'plan'].map(loadStudioTestModule));
+studioPgTest('runs knowledge maintenance host end-to-end on PostgreSQL', async db => {
+    const [activity, capture, companion, content, plan] = await loadStudioTestModules('activity', 'capture', 'companion', 'content', 'plan');
     const { sendAs: send } = studioTestCommands(db, [activity!, capture!, companion!, content!, plan!], 'mt', 'teaching');
     const carePause = openCarePause(db, companion!);
     let agentCalls = 0, gardenAttempts = 0, activeProvider = provider, nextAgentErr: Error | null = null, nextGardenErr: Error | null = null, lastFrom = '';
@@ -55,10 +54,7 @@ it.skipIf(!testDatabaseUrl)('runs knowledge maintenance host end-to-end on Postg
           usage: { model: 'mock-model', reportedModel: 'served-model', inputTokens: 200, outputTokens: 80, durationMs: 42 } };
       }, now: () => new Date('2026-11-24T08:00:00+08:00') });
     const { origin, close } = await startStudioHttp(db, { transparency: openTransparency(db), maintenance, carePause });
-    const call = async (method: string, path: string, body?: unknown) => {
-      const res = await fetch(origin + path, body === undefined ? { method } : { method, ...jsonBody(body) });
-      return { status: res.status, body: await res.json() as Record<string, any> };
-    };
+    const call = studioJsonApi<Record<string, any>>(origin, { strict: true });
     try {
       const c1 = factId(stableId('mt', 'c1')), c2 = factId(stableId('mt', 'c2')), tb1 = factId(stableId('mt', 'tb1'));
       await send('activity.saveWorkspaceEntry', 'c1', { id: c1, entry: { kind: 'concept', title: '极限', body: 'lim 定义与几何意义', tags: [], links: [] }, basis: [] });
@@ -160,11 +156,10 @@ it.skipIf(!testDatabaseUrl)('runs knowledge maintenance host end-to-end on Postg
     } finally {
       await close();
     }
-  }));
+});
 
-it.skipIf(!testDatabaseUrl)('publishes one grounded live chapter from a storage-scoped goal and fails closed after withdrawal', () =>
-  withLearnerDatabase(studioLearner, async db => {
-    const [activity, companion, content, plan, capture] = await Promise.all(['activity', 'companion', 'content', 'plan', 'capture'].map(loadStudioTestModule));
+studioPgTest('publishes one grounded live chapter from a storage-scoped goal and fails closed after withdrawal', async db => {
+    const [activity, companion, content, plan, capture] = await loadStudioTestModules('activity', 'companion', 'content', 'plan', 'capture');
     const { sendAs: send } = studioTestCommands(db, [activity!, content!, plan!, capture!], 'mt-bootstrap', 'teaching',
       { crossModuleWrites: {
         'activity.captureTextMaterial': { create: ['activity.textMaterial'] },
@@ -236,4 +231,4 @@ it.skipIf(!testDatabaseUrl)('publishes one grounded live chapter from a storage-
     expect((await shelf()).pages).toEqual([]);
     await send('activity.setWorkspaceTeaching', 'withdraw-concept', { id: first, expectedRev: 1, enabled: false }, 'learner', 'storage');
     expect((await maintenance.run({ now: () => new Date(Date.now() + 40 * 60_000) })).authoredTextbookPages).toBe(0);
-  }));
+});

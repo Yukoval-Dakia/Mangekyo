@@ -11,16 +11,16 @@ import { openLibrary } from '../library.ts';
 import { mountArtifact, turnArtifacts } from '../presentation-store.ts';
 import { openShadowAudio } from '../presentation-store.ts';
 import { teachingErasure } from '../teaching-erasure.ts';
-import { loadStudioTestModule } from './modules.ts';
+import { loadStudioTestModules } from './modules.ts';
 import { jsonBody, startStudioHttp } from './fixtures/studio-http.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
+import { seedStudioFact } from './fixtures/studio-pg.ts';
 
 const assetId = 'demo_river_sentence', sentence = 'The river is cold.';
 type Api = (method: string, path: string, payload?: unknown) => Promise<{ status: number; body: any; bytes: Buffer; type: string }>;
 
 it('shadow observation: 明文不落库、授权共享闸门、失败降级与擦除零残留', async () => {
-  const activity = await loadStudioTestModule('activity'), capture = await loadStudioTestModule('capture');
-  const content = await loadStudioTestModule('content'), plan = await loadStudioTestModule('plan'), learner = await loadStudioTestModule('learner');
+  const [activity, capture, content, plan, learner] = await loadStudioTestModules('activity', 'capture', 'content', 'plan', 'learner');
   const accountRevision = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
   const config = openStudioTestConfig('shadow-settings-');
   config.writeSettings({ version: 2, providers: [
@@ -44,11 +44,9 @@ it('shadow observation: 明文不落库、授权共享闸门、失败降级与�
       const attachmentBasis = createHash('sha256').update(JSON.stringify([{ ref: { id: materialId, rev: material.rev }, accessEpoch: material.epoch }])).digest('hex');
       const manifest = { version: 1, learner: studioLearner, purpose, gatherTick: '1', inputs: [] };
       await db.tx({ learner: studioLearner }, (tx: any) => tx.withLearnerWrite(async (tick: any) => {
-        await tx.insert('facts', { learner_id: studioLearner, purpose: ['teaching'], id: session, type: 'activity.studyTurn', current_rev: 1, created_tick: tick, changed_tick: tick });
-        await tx.insert('fact_revs', { learner_id: studioLearner, purpose: ['teaching'], sticky: false, fact_id: session, rev: 1, kind: 'value', author: 'learner', command_id: session, tick,
-          data: JSON.stringify({ caseId: 'companion', model: 'm', baseUrl: 'http://127.0.0.1:3425/v1', sessionId: session, parentId: null, answer: 'x',
-            providerId: 'default', accountRevision, accountConfirmation: 1,
-            attachment: { id: materialId, title: '河边短文', text: sentence, mode: 'prepare' }, attachmentBasis }) });
+        await seedStudioFact(tx, tick, session, 'activity.studyTurn', { caseId: 'companion', model: 'm', baseUrl: 'http://127.0.0.1:3425/v1', sessionId: session, parentId: null, answer: 'x',
+          providerId: 'default', accountRevision, accountConfirmation: 1,
+          attachment: { id: materialId, title: '河边短文', text: sentence, mode: 'prepare' }, attachmentBasis });
         await tx.query(`INSERT INTO slot_state(learner_id,slot_type,slot_key,scope_keys) VALUES ($1,$2,$3,'{}')`, [studioLearner, slotType, session]);
       }));
       const view = { version: 1, id: 'shadow-view', revision: 'r1', title: '跟读', fallback: sentence,

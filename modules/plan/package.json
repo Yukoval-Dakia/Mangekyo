@@ -34,6 +34,8 @@
     "./predict-and-verify-contract": "./predict-and-verify-contract.ts",
     "./facts/predict-and-verify-contract": "./predict-and-verify-contract.ts",
     "./facts/unified-activity": "./unified-activity.ts",
+    "./facts/exam-minefield-view": "./exam-minefield-view.ts",
+    "./facts/textbook-minefield": "./textbook-minefield.ts",
     "./micro-drill-host": "./micro-drill-host.ts"
   },
   "dependencies": {

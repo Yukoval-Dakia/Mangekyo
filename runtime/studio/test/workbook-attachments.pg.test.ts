@@ -1,8 +1,5 @@
-import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { aroundAll, describe, expect, it, vi } from 'vitest';
+import { aroundAll, describe, expect, it } from 'vitest';
 import { acknowledgeStartedWork, finishWork, readWork, relayPending, type WorkRef } from '../../../kernel/src/work/index.ts';
 import { factId, type Revision } from '../../../kernel/src/declarations/ids.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
@@ -15,15 +12,16 @@ import { openResearch } from '../research.ts';
 import { saveLearnerSettings } from '../settings.ts';
 import { openWorkbook } from '../workbook.ts';
 import { openWorkbookAssessment, prepareWorkbookRelease, workbookAssessmentSlot } from '../workbook-assessment.ts';
-import { loadStudioTestModule } from './modules.ts';
+import { loadStudioTestModules } from './modules.ts';
 import { closeServer, listenLoopback, startStudioHttp } from './fixtures/studio-http.ts';
+import { openStudioTestConfig } from './fixtures/studio-config.ts';
 
 const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]);
 const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0]);
 const webpBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x10, 0, 0, 0, 0x57, 0x45, 0x50, 0x50, 0x56, 0x50, 0x38, 0x20]);
 
 describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Studio HTTP)', () => {
-  let db: Parameters<typeof openWorkbook>[0], origin: string, directory: string;
+  let db: Parameters<typeof openWorkbook>[0], origin: string, config: ReturnType<typeof openStudioTestConfig>;
   let research: ReturnType<typeof openResearch>, assessment: ReturnType<typeof openWorkbookAssessment>;
   const seenResearch: { attachments?: WorkbookAttachmentEvidence[] }[] = [];
   const seenGrading: (readonly WorkbookAttachmentEvidence[] | undefined)[] = [];
@@ -42,10 +40,7 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
 
   aroundAll(run => withLearnerDatabase(studioLearner, async database => {
     db = database;
-    directory = await mkdtemp(join(tmpdir(), 'mangekyo-wb-attach-'));
-    vi.stubEnv('MANGEKYO_INTAKE_DATA_DIR', directory);
-    vi.stubEnv('MANGEKYO_SETTINGS_FILE', join(directory, 'provider.json'));
-    vi.stubEnv('MANGEKYO_WORKSPACE_ACCESS_FILE', join(directory, 'workspace-access.json'));
+    config = openStudioTestConfig('mangekyo-wb-attach-', {}, { intake: true });
     const llm = createServer(async (req, res) => {
       if (req.method !== 'POST') { res.writeHead(200).end(); return; }
       const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(chunk as Buffer);
@@ -56,7 +51,7 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
       res.end(JSON.stringify({ model: 'test-vision', choices: [{ message: { content: JSON.stringify({ title: '单题图证复习', steps: ['对照手写过程检查关键一步。'] }) } }] }));});
     const llmPort = await listenLoopback(llm);
     await saveLearnerSettings(db, { baseUrl: `http://127.0.0.1:${llmPort}/v1`, apiKey: 'test-key', model: 'test-vision', protocol: 'openai' });
-    const [activity, capture, content, companion] = await Promise.all(['activity', 'capture', 'content', 'companion'].map(loadStudioTestModule));
+    const [activity, capture, content, companion] = await loadStudioTestModules('activity', 'capture', 'content', 'companion');
     research = openResearch(db, activity!, companion!);
     assessment = openWorkbookAssessment(db, {
       readVerifiedEvidence: target => target.releaseRef.id === releaseRef.id && target.itemId === 'q2' ? {
@@ -76,8 +71,9 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
     try { await run(); } finally {
       await studio.close();
       await closeServer(llm);
-      vi.unstubAllEnvs();
-      await rm(directory, { recursive: true, force: true });}}));
+      config.close();
+    }
+  }));
 
   async function api(path: string, method = 'GET', data?: unknown) {
     const res = await fetch(origin + path, { method, headers: data === undefined ? {} : { 'Content-Type': 'application/json' }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });

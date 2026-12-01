@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { FactId, Revision, Tick } from '@mangekyo/kernel';
 import { evaluateClozeAnchorRecall, projectExamMinefieldCard } from './exam-minefield-view.ts';
-import { projectTextbookMinefield } from './textbook-minefield-host.ts';
+import { projectTextbookMinefield } from './textbook-minefield.ts';
 
 describe('Wave D-1 exam minefield compressed view & cloze anchor recall', () => {
   it('filters revoked/unauthorized mistakes and thought-pins while staying strictly read-only', () => {

@@ -1,6 +1,5 @@
-import { expect, it } from 'vitest';
+import { expect } from 'vitest';
 import { factId } from '../../../kernel/src/declarations/ids.ts';
-import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { stableId, studioLearner } from '../identity.ts';
 import { w4RoutePack } from '../w4-routes.ts';
 import { openCarePause } from '../care-pause.ts';
@@ -9,9 +8,9 @@ import { runLivingMineMaintenanceAddons } from '../../../modules/companion/livin
 import { buildAuthoredTextbookCommands } from '../../../modules/content/textbook-authoring.ts';
 import { loadStudioTestModule, studioFactEpoch, studioTestCommands } from './modules.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
+import { seedStudioFact, simpleQuestionAsset, studioPgTest } from './fixtures/studio-pg.ts';
 
-it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine radar, playbook effectiveness, foreground yield', { timeout: 120_000 }, () =>
-  withLearnerDatabase(studioLearner, async db => {
+studioPgTest('W4 host: gardening inbox/actions/undo, living-mine radar, playbook effectiveness, foreground yield', async db => {
     const names = ['activity', 'capture', 'companion', 'content', 'learner', 'plan'] as const;
     const mods = Object.fromEntries(await Promise.all(names.map(async n => [n, await loadStudioTestModule(n)])));
     const { sendAs: send } = studioTestCommands(db, Object.values(mods), 'w4-seed', 'storage');
@@ -46,30 +45,26 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
       const cP = factId(stableId('w4', 'cPeer')), cGone = factId(stableId('w4', 'cGone')), c5 = factId(stableId('w4', 'c5'));
       const cD1 = factId(stableId('w4', 'cD1')), cD2 = factId(stableId('w4', 'cD2'));
       // Duplicate concepts cannot be created through commands (name index rejects them): seed them directly.
+      const conceptData = (title: string) => ({ kind: 'concept', title, aliases: [], merged_into: null, blocks: [], basis: [] });
+      const tick = '1' as import('../../../kernel/src/host-api.ts').Tick;
       await db.tx({ learner: studioLearner }, async tx => {
         for (const [id, title, sticky] of [[c1, '极限', false], [c2, '极限', false], [cS, '无穷小', true], [cP, '无穷小', false], [cD1, '导数', false], [cD2, '导数', false]] as const) {
-          await tx.query(`INSERT INTO facts (learner_id, id, type, current_rev, access_epoch, purpose, sticky, created_tick, changed_tick)
-            VALUES ($1,$2,'content.asset',1,0,'{storage}',$3,1,1)`, [studioLearner, id, sticky]);
-          await tx.query(`INSERT INTO fact_revs (learner_id, fact_id, rev, data, purpose, sticky, kind, author, command_id, tick)
-            VALUES ($1,$2,1,$3,'{storage}',$4,'value','learner','seed',1)`,
-            [studioLearner, id, JSON.stringify({ kind: 'concept', title, aliases: [], merged_into: null, blocks: [], basis: [] }), sticky]);}});
+          await seedStudioFact(tx, tick, id, 'content.asset', conceptData(title), ['storage'], { sticky, commandId: 'seed' });
+        }
+      });
       await concept('cGone', '临时概念'); await concept('c5', '压缩目标概念');
-      const questionAsset = (title: string) => ({ kind: 'question', title, promptBlockId: 'p',
-        blocks: [{ id: 'p', parentId: null, body: { kind: 'text', text: title } }] });
       const qS = factId(stableId('w4', 'qStale')), qEmpty = factId(stableId('w4', 'qEmpty')), tbStale = factId(stableId('w4', 'tbStale'));
       const qUsed = factId(stableId('w4', 'qUsed')), usedPaper = factId(stableId('w4', 'usedPaper'));
-      await send('content.saveQuestion', 'qStale', { id: qS, asset: questionAsset('闲置草稿题') });
-      await send('content.saveQuestion', 'qUsed', { id: qUsed, asset: questionAsset('已出卷作答草稿题') });
-      await send('content.saveQuestion', 'qEmpty', { id: qEmpty, asset: questionAsset('悬空引用载题') });
+      await send('content.saveQuestion', 'qStale', { id: qS, asset: simpleQuestionAsset('闲置草稿题') });
+      await send('content.saveQuestion', 'qUsed', { id: qUsed, asset: simpleQuestionAsset('已出卷作答草稿题') });
+      await send('content.saveQuestion', 'qEmpty', { id: qEmpty, asset: simpleQuestionAsset('悬空引用载题') });
       await send('content.createTextbookPage', 'tbStale', { id: tbStale, clientEditSeq: 1, purpose: ['storage'],
         page: { title: '闲置伴生草稿页', updatedAt: new Date(0).toISOString(), blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '草稿' } }], tags: ['studio:companion-generated'] } }, 'companion');
       // 过期草稿以写入时钟回拨表达；qUsed 被真实试卷引用，绝不可进入 staleUnusedDrafts（P0-1）。
       await db.tx({ learner: studioLearner }, async tx => {
-        await tx.query(`INSERT INTO facts (learner_id, id, type, current_rev, access_epoch, purpose, sticky, created_tick, changed_tick)
-          VALUES ($1,$2,'activity.workbookPaper',1,0,'{storage}',false,1,1)`, [studioLearner, usedPaper]);
-        await tx.query(`INSERT INTO fact_revs (learner_id, fact_id, rev, data, purpose, sticky, kind, author, command_id, tick)
-          VALUES ($1,$2,1,$3,'{storage}',false,'value','learner','seed',1)`,
-          [studioLearner, usedPaper, JSON.stringify({ title: '测试卷', questions: [{ id: 'it1', sourceQuestionRef: { id: qUsed, rev: 1 } }] })]);
+        await seedStudioFact(tx, tick, usedPaper, 'activity.workbookPaper', {
+          title: '测试卷', questions: [{ id: 'it1', sourceQuestionRef: { id: qUsed, rev: 1 } }],
+        }, ['storage'], { commandId: 'seed' });
         await tx.query('UPDATE learners SET clock = clock + $2 WHERE id = $1', [studioLearner, 24 * 90 + 10]);
         await tx.query('UPDATE facts SET changed_tick = 1, created_tick = 1 WHERE learner_id=$1 AND id=ANY($2::text[])', [studioLearner, [qS, qUsed, tbStale]]);});
       const qUse = async (id: string) => ({ id, rev: 1, accessEpoch: await epochOf(id) });
@@ -244,10 +239,8 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
       await db.tx({ learner: studioLearner }, async tx => {
         for (const [pb, strategy, verdict, eligible] of [
           [pbPos, '正向策略', 'positive', 8], [pbNeg, '负向策略', 'negative', 8], [pbSticky, '置顶负向', 'negative', 8]] as const) {
-          await tx.query(`INSERT INTO facts (learner_id, id, type, current_rev, access_epoch, purpose, sticky, created_tick, changed_tick)
-            VALUES ($1,$2,'learner.playbook',1,0,'{storage,background-research,teaching}',$3,1,1)`, [studioLearner, pb, pb === pbSticky]);
-          await tx.query(`INSERT INTO fact_revs (learner_id, fact_id, rev, data, purpose, sticky, kind, author, command_id, tick)
-            VALUES ($1,$2,1,$3,'{storage,background-research,teaching}',$4,'value','companion','seed',1)`, [studioLearner, pb, JSON.stringify(playbookData(strategy)), pb === pbSticky]);
+          await seedStudioFact(tx, tick, pb, 'learner.playbook', playbookData(strategy),
+            ['storage', 'background-research', 'teaching'], { author: 'companion', commandId: 'seed', sticky: pb === pbSticky });
           const liftId = stableId('w4', 'lift', strategy);
           const liftValue = { kind: 'value', value: { playbookId: pb, version: 1, strategyId: strategy, verdict,
             pairedMean: verdict === 'positive' ? 0.4 : -0.4, interval: [0.1, 0.7], eligible, unresolved: 0, pending: 0,
@@ -257,7 +250,9 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
             [studioLearner, liftId, JSON.stringify([pb, 1]), JSON.stringify(liftValue)]);
           await tx.query(`INSERT INTO slot_state (learner_id, slot_type, slot_key, current_id, scope_keys) VALUES ($1,'learner.interventionLift',$2,$3,'{}')
             ON CONFLICT (learner_id, slot_type, slot_key) DO UPDATE SET current_id=$3`,
-            [studioLearner, JSON.stringify([pb, 1]), liftId]);}});
+            [studioLearner, JSON.stringify([pb, 1]), liftId]);
+        }
+      });
       const eff = await api('GET', '/api/research/playbooks/effectiveness');
       expect(eff.status).toBe(200);
       expect(eff.body.carePaused).toBe(false);
@@ -318,18 +313,12 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
       // P1-4 + P2-2: body.allOf ({ field, id }) 触发粗粒度概念拆分提案，缺 children 必须 400 且不落 accept 决策。
       const cCoarse = factId(stableId('w4', 'cCoarse'));
       await db.tx({ learner: studioLearner }, async tx => {
-        await tx.query(`INSERT INTO facts (learner_id, id, type, current_rev, access_epoch, purpose, sticky, created_tick, changed_tick)
-          VALUES ($1,$2,'content.asset',1,0,'{storage}',false,1,1)`, [studioLearner, cCoarse]);
-        await tx.query(`INSERT INTO fact_revs (learner_id, fact_id, rev, data, purpose, sticky, kind, author, command_id, tick)
-          VALUES ($1,$2,1,$3,'{storage}',false,'value','learner','seed',1)`,
-          [studioLearner, cCoarse, JSON.stringify({ kind: 'concept', title: '超粗概念', aliases: [], merged_into: null, blocks: [], basis: [] })]);
+        await seedStudioFact(tx, tick, cCoarse, 'content.asset', conceptData('超粗概念'), ['storage'], { commandId: 'seed' });
         for (let i = 0; i < 25; i += 1) {
           const qid = factId(stableId('w4', 'cCoarseQ', String(i)));
-          await tx.query(`INSERT INTO facts (learner_id, id, type, current_rev, access_epoch, purpose, sticky, created_tick, changed_tick)
-            VALUES ($1,$2,'content.asset',1,0,'{storage}',false,1,1)`, [studioLearner, qid]);
-          await tx.query(`INSERT INTO fact_revs (learner_id, fact_id, rev, data, purpose, sticky, kind, author, command_id, tick)
-            VALUES ($1,$2,1,$3,'{storage}',false,'value','learner','seed',1)`,
-            [studioLearner, qid, JSON.stringify({ kind: 'question', title: `粗题${i}`, blocks: [{ id: 'r', parentId: null, body: { kind: 'related', allOf: [{ field: 'concept', id: cCoarse }] } }] })]);
+          await seedStudioFact(tx, tick, qid, 'content.asset', { kind: 'question', title: `粗题${i}`,
+            blocks: [{ id: 'r', parentId: null, body: { kind: 'related', allOf: [{ field: 'concept', id: cCoarse }] } }],
+          }, ['storage'], { commandId: 'seed' });
         }});
       const splitProp = (await api('GET', '/api/kb/gardening')).body.yellow.find(
         (y: any) => y.proposalKind === 'propose_split_coarse_concept' && y.targetIds.includes(cCoarse));
@@ -362,4 +351,4 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
     } finally {
       await close();
     }
-  }));
+}, { timeout: 120_000 });

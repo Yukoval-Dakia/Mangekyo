@@ -7,7 +7,7 @@ import { completeVisionExtraction, completeVisionIntakeCommand, failedVisionExtr
 import type { StructuredPaperOcr } from '../../../modules/capture/vision-paper-ocr.ts';
 import { intakeQuestionId } from '../../../modules/content/intake-question-bank.ts';
 import { verificationSteps } from '../../../modules/content/question-effects.ts';
-import { evaluateQuestionVerification, questionVerificationKey, questionVerificationMethodVersion, questionVerificationType } from '../../../modules/content/question-state.ts';
+import { evaluateQuestionVerification, questionVerificationMethodVersion } from '../../../modules/content/question-state.ts';
 import { localVerificationExecution, numericQuestion } from '../../../modules/content/samples/fixtures/question.ts';
 import { intakeWriteTargets, openIntake, type IntakeMetadata } from '../intake.ts';
 import { intakeIdFor } from '../intake-lifecycle.ts';
@@ -16,9 +16,9 @@ import { openTransparency } from '../transparency.ts';
 import { openWorkbook } from '../workbook.ts';
 import { stableId, studioLearner } from '../identity.ts';
 import { loadStudioTestModule } from './modules.ts';
-import { closeServer, listenLoopback, testIntakeServer } from './fixtures/studio-http.ts';
+import { closeServer, intakePng, listenLoopback, testIntakeServer, uploadForm } from './fixtures/studio-http.ts';
+import { seedVerification } from './fixtures/question-verification.ts';
 
-const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC', 'base64');
 const ocr = (wrong: boolean): StructuredPaperOcr => ({
   version: 'vision-paper-ocr-v1', paperTitle: '视觉试卷', subject: '数学', pageNote: null,
   questions: [{ index: 1, number: '1', questionType: 'calculation', stem: '计算 1+1', options: [], studentAnswer: { status: 'present', text: '3' }, redInk: { verdict: wrong ? 'wrong' : 'correct', marks: [], correction: wrong ? '2' : null, score: wrong ? '0' : '1' }, unclearSegments: [] }], freeformText: null, warnings: [],
@@ -41,9 +41,8 @@ describe.skipIf(!testDatabaseUrl)('intake question cards in PostgreSQL', () => {
     }
   }));
   async function finish(key: string, extraction: IntakeExtraction) {
-    const form = new FormData();
-    form.set('requestId', 'request-' + key); form.set('deletionWatermark', (await intake.lifecycle.state()).watermark);
-    form.set('file', new Blob([png], { type: 'image/png' }), key + '.png'); form.set('purposePreset', 'learning');
+    const form = uploadForm({ requestId: 'request-' + key, deletionWatermark: (await intake.lifecycle.state()).watermark, purposePreset: 'learning' },
+      [{ filename: key + '.png', content: intakePng, mediaType: 'image/png' }]);
     const receipt = await (await fetch(origin + '/api/intake', { method: 'POST', body: form })).json() as IntakeMetadata;
     const material = factId(receipt.id);
     await createCommandHandler(db, { modules: await Promise.all([loadStudioTestModule('capture'), loadStudioTestModule('content')]), hooks: { onFactsChanged: async () => {} }, crossModuleWrites: intakeWriteTargets })({ learner: studioLearner, actor: 'learner', purpose: 'storage', type: completeVisionIntakeCommand,
@@ -130,15 +129,12 @@ describe.skipIf(!testDatabaseUrl)('intake question cards in PostgreSQL', () => {
       id: commandId(stableId('paper-verification-fixture', questionId)), input: { id: questionId, purpose: 'teaching', asset: { ...numericQuestion('加法', '计算 1+1', 'sum', 2, []), basis: [{ id: material.id, rev: 2, epoch: accessEpoch, type: materialType }] } } });
     const link = await post(material.id, { requestId: 'paper-frozen-link', mode: 'bank', expectedMaterialRev: 2, confirmedByLearner: true, purpose: 'teaching', linkConcepts: true, items: [{ draftId, title: '加法', stem: first.stem, conceptTags: ['冻结标准回退验收'] }] });
     expect(link.response.status).toBe(201);
-    const key = questionVerificationKey({ id: questionId, rev, recheck });
+    const ref = { id: questionId, rev, accessEpoch, recheck };
     const checks = verificationSteps.map(({ stepKey }, index) => ({ invocationId: stepKey, execution: localVerificationExecution(String(index + 1)), result: { answerKey: '2', conditionKey: 'single-sum', reasoning: '1+1=2', eligible: true } }));
     await db.tx({ learner: studioLearner }, async tx => {
       const { rows: [clock] } = await tx.query<{ tick: string }>('SELECT clock::text AS tick FROM learners WHERE id=$1', [studioLearner]);
-      const manifest = { version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: clock!.tick, inputs: [{ kind: 'fact', mode: 'following', id: questionId, rev, accessEpoch }] };
-      await tx.query(`INSERT INTO derivations(learner_id,id,slot_type,slot_key,deriver,scope_keys,value,lifecycle,freshness,gather_tick,effective_tick,manifest)
-        VALUES ($1,$2,$3,$4,'content/question-verification','{}',$5,'effective','current',$6,$6,$7)`,
-        [studioLearner, questionId, questionVerificationType, key, JSON.stringify({ kind: 'value', value: evaluateQuestionVerification({ id: questionId, rev, accessEpoch, recheck, methodVersion: questionVerificationMethodVersion }, checks) }), clock!.tick, JSON.stringify(manifest)]);
-      await tx.query("INSERT INTO slot_state(learner_id,slot_type,slot_key,current_id,scope_keys) VALUES ($1,$2,$3,$4,'{}')", [studioLearner, questionVerificationType, key, questionId]);
+      const value = evaluateQuestionVerification({ ...ref, methodVersion: questionVerificationMethodVersion }, checks);
+      await seedVerification(tx, studioLearner, ref, clock!.tick, 'content/question-verification', value);
     });
     expect((await intake.questionCards(material.id)).questionCards[0]).toMatchObject({ historicalGrade: { verdict: 'incorrect', basis: 'verified-question' } });
     const findCaptured = async (min: number, reason: string) => {

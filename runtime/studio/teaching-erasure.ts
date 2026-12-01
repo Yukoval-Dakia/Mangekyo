@@ -1,8 +1,8 @@
 import { learningPythonReadLabel } from '../../executors/teaching/question-read-receipts.ts';
 import { learnerId } from '../../kernel/src/index.ts';
 import type { SessionErasure } from '../../kernel/src/work/session-erasure.ts';
+import { completeTurnStreamState as completeTurnStream } from '../../kernel/src/stream-kit.ts';
 import { slotType } from './identity.ts';
-import { completeTurnStream } from './stream.ts';
 export const teachingErasure: SessionErasure = {
   slotType,
   readLabels: ['local:open_learning', 'local:read_workspace', 'local:search_workspace', 'local:read_learner_radar',

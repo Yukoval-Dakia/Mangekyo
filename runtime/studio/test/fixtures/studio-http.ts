@@ -43,8 +43,7 @@ export async function startStudioHttp(db: StudioArgs[0], student: Partial<Studio
 }
 
 export const jsonBody = (input: unknown) => ({ headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) });
-
-export function studioJsonApi<Body>(origin: string) {
+export function studioJsonApi<Body>(origin: string, { strict = false } = {}) {
   return async (method: string, path: string, payload?: unknown, headers: Record<string, string> = {}) => {
     const request = payload === undefined ? { method, headers } :
       { method, headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(payload) };
@@ -52,7 +51,20 @@ export function studioJsonApi<Body>(origin: string) {
     return {
       status: response.status,
       watermark: response.headers.get('x-deletion-watermark'),
-      body: await response.json().catch(() => null) as Body,
+      body: await (strict ? response.json() : response.json().catch(() => null)) as Body,
     };
   };
+}
+
+export const intakePng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC', 'base64');
+
+export function uploadForm(fields: Record<string, string | null | undefined>, files: readonly {
+  field?: string; filename: string; content: string | Uint8Array<ArrayBuffer>; mediaType: string;
+}[]) {
+  const form = new FormData();
+  for (const [field, value] of Object.entries(fields)) if (value != null) form.set(field, value);
+  for (const { field = 'file', filename, content, mediaType } of files) {
+    form.append(field, new Blob([content], { type: mediaType }), filename);
+  }
+  return form;
 }

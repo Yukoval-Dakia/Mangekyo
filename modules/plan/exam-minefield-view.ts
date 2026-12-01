@@ -1,5 +1,5 @@
 /**
- * A1 / N7.1: Read-only 5-second Pre-Exam Personal Minefield Compressed View & In-Place Anchor Cloze.
+ * Read-only pre-exam minefield projection and in-place anchor cloze.
  *
  * Iron laws:
  * - Strictly read-only projection (`readOnly: true`, `writesObserved: false`): viewing or toggling

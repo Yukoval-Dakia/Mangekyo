@@ -1,19 +1,15 @@
-import { expect, it } from 'vitest';
+import { expect } from 'vitest';
 import { factId } from '../../../kernel/src/declarations/ids.ts';
-import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { captureMaterial } from '../../../modules/capture/intake-values.ts';
 import { materialType } from '../../../modules/content/text-material.ts';
 import { openCarePause } from '../care-pause.ts';
-import { stableId, studioLearner } from '../identity.ts';
+import { stableId } from '../identity.ts';
 import { openOrganizer } from '../organizer.ts';
-import { loadStudioTestModule, studioTestCommands } from './modules.ts';
+import { loadStudioTestModules, studioTestCommands } from './modules.ts';
+import { studioPgTest } from './fixtures/studio-pg.ts';
 
-it.skipIf(!testDatabaseUrl)('新材料按真实保存时间进入今天并在衍生后退场', () =>
-  withLearnerDatabase(studioLearner, async db => {
-    const [activity, plan, companion, capture, content] = await Promise.all([
-      loadStudioTestModule('activity'), loadStudioTestModule('plan'), loadStudioTestModule('companion'),
-      loadStudioTestModule('capture'), loadStudioTestModule('content'),
-    ]);
+studioPgTest('新材料按真实保存时间进入今天并在衍生后退场', async db => {
+    const [activity, plan, companion, capture, content] = await loadStudioTestModules('activity', 'plan', 'companion', 'capture', 'content');
     const hooks = { onFactsChanged: async () => {} };
     const gate = openCarePause(db, companion);
     const organizer = openOrganizer(db, activity, plan, hooks, gate);
@@ -49,4 +45,4 @@ it.skipIf(!testDatabaseUrl)('新材料按真实保存时间进入今天并在衍
       allowBackgroundUnderstanding: true, model: 'test', baseUrl: 'http://127.0.0.1:9/v1' } });
     expect((await organizer.today(todayParams())).items.every(({candidate}) =>
       candidate.id !== 'material:' + materialId + '@1')).toBe(true);
-  }));
+});

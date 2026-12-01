@@ -1,4 +1,3 @@
-import { createServer } from 'node:net';
 import { expect, it } from 'vitest';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { commandId, factId, revalidateManifest, parseManifest, type CommandReceipt } from '../../../kernel/src/index.ts';
@@ -6,44 +5,32 @@ import { vocabCueFactId, vocabCueSlotType, vocabCueType } from '../../../modules
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
 import { openVocabCueHost } from '../../../modules/learner/vocab-cue-host.ts';
 import { createStudioCommandHooks } from '../command-hooks.ts';
-import { serve } from '../http.ts';
 import { purpose, stableId, studioHost, studioLearner } from '../identity.ts';
 import { openLibrary } from '../library.ts';
-import { loadStudioTestModule } from './modules.ts';
+import { loadStudioTestModules } from './modules.ts';
 import { openIntake } from '../intake.ts';
 import { intakeIdFor } from '../intake-lifecycle.ts';
 import { openOrganizer } from '../organizer.ts';
 import { RequestError } from '../sessions.ts';
+import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 
 const text = 'The river carries cold water past the old mill. Heron waits.'; const known = ['the', 'river', 'cold', 'water', 'old', 'mill'];
 const offsetIn = (source: string, word: string) => source.toLowerCase().search(new RegExp(`\\b${word}\\b`, 'i'));
-const freePort = () => new Promise<number>((resolve, reject) => {
-  const probe = createServer().once('error', reject).listen(0, '127.0.0.1', () => {
-    const addr = probe.address();
-    probe.close(() => resolve(typeof addr === 'object' && addr ? addr.port : 0));
-  });
-});
-type Api = (method: string, path: string, payload?: unknown) => Promise<{ status: number; body: any }>;
 it('vocab cue: 版本生效、未知字段拒绝、跨材料缓存失效、永久删除零残留', async () => {
-    const activity = await loadStudioTestModule('activity'), capture = await loadStudioTestModule('capture');
-    const content = await loadStudioTestModule('content'), plan = await loadStudioTestModule('plan'), learner = await loadStudioTestModule('learner');
+  const [activity, capture, content, plan, learner] = await loadStudioTestModules('activity', 'capture', 'content', 'plan', 'learner');
   await withLearnerDatabase(studioLearner, async db => {
     const host = studioHost(db), library = openLibrary(db, capture, content, plan, learner), intake = openIntake(db, capture, content, createStudioCommandHooks());
     let now = '2026-12-01T12:00:00Z';
     const organizer = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => now);
-    const port = await freePort(), server = serve(db, {} as never, library, {} as never, { intake, organizer } as never, port);
-    await new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve));
-    const api: Api = async (method, path, payload) => {
-      const res = await fetch(`http://127.0.0.1:${port}${path}`, payload === undefined ? { method } : { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
-      return { status: res.status, body: await res.json().catch(() => null) };
-    };
+    const { origin, close } = await startStudioHttp(db, { intake, organizer }, { library });
+    const api = studioJsonApi<any>(origin);
     const teaching = (id: string, enabled: boolean, rev: number) => { if (id === undefined || enabled === undefined || rev === undefined) throw new Error('TEACHING UNDEF ' + JSON.stringify({ id, enabled, rev })); return host.boundHandler([activity, content], createStudioCommandHooks(), undefined,
       { crossModuleWrites: { 'activity.setWorkspaceTeaching': { set_purpose: ['activity.textMaterial'] } } })({
       purpose: 'storage', type: 'activity.setWorkspaceTeaching', id: commandId(stableId('vocab', id, String(rev), String(enabled))), input: { id, expectedRev: rev, enabled },
     }) as Promise<CommandReceipt>; };
     const effective = () => db.query<{ manifest: unknown }>(`SELECT manifest FROM derivations WHERE learner_id=$1 AND slot_type=$2 AND lifecycle='effective'`, [studioLearner, vocabCueSlotType]);
     const cueCount = () => db.query<{ count: number }>('SELECT count(*)::int AS count FROM facts WHERE learner_id=$1 AND type=$2', [studioLearner, vocabCueType]);
-    const watermark = async () => String((await (await fetch(`http://127.0.0.1:${port}/api/lifecycle`)).json() as { watermark: string | number }).watermark);
+    const watermark = async () => String((await (await fetch(`${origin}/api/lifecycle`)).json() as { watermark: string | number }).watermark);
     const mark = async (id: string, rev: number, requestId: string, word: string, state: string, source = text) => api('POST', `/api/materials/${id}/vocab-cue`, { requestId, deletionWatermark: await watermark(), word, state, materialRev: rev, ...(state === 'cleared' ? {} : { offset: offsetIn(source, word) }) });
     const today = async () => (await api('GET', '/api/today?timeZone=UTC&duration=3min')).body.items.map((item: any) => item.candidate.open).find((ref: any) => ref?.kind === 'vocab');
     const open = (ref: Record<string, string>) => api('GET', '/api/today/open?' + new URLSearchParams({ ...ref, timeZone: 'UTC' }));
@@ -103,7 +90,7 @@ it('vocab cue: 版本生效、未知字段拒绝、跨材料缓存失效、永�
       // D06 永久删除：词汇事实、命令、推导值零原句残留。
       const form = new FormData(); form.set('requestId', 'vocab-erasure-intake'); form.set('deletionWatermark', '0');
       form.set('file', new Blob([text], { type: 'text/plain' }), 'river.txt'); form.set('purposePreset', 'learning');
-      const erased = (await (await fetch(`http://127.0.0.1:${port}/api/intake`, { method: 'POST', body: form })).json() as { id: string }).id;
+      const erased = (await (await fetch(`${origin}/api/intake`, { method: 'POST', body: form })).json() as { id: string }).id;
       const erasedRev = (await api('GET', `/api/materials/${erased}/vocab-cue`)).body.materialRev as number;
       expect((await mark(erased, erasedRev, 'vocab-stuck-erased', 'heron', 'stuck')).status).toBe(201);
       const erasedReview = await today();
@@ -136,6 +123,6 @@ it('vocab cue: 版本生效、未知字段拒绝、跨材料缓存失效、永�
       const revoked = await gated.read(a);
       expect(revoked.kind).toBe('insufficient');
       expect(JSON.stringify(revoked)).not.toContain('Heron waits.');
-    } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+    } finally { await close(); }
   }, { postgres: Boolean(testDatabaseUrl) });
 }, 60_000);

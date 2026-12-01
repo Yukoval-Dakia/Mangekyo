@@ -10,13 +10,12 @@ import { eraseOriginal } from '../../../kernel/src/lifecycle.ts';
 import { openMemorize } from '../memorize.ts';
 import { readDeckCards } from '../../../modules/learner/memorize-read.ts';
 import { openWorkbook } from '../workbook.ts';
-import { loadStudioTestModule } from './modules.ts';
+import { loadStudioTestModules } from './modules.ts';
 import { openIntake } from '../intake.ts';
 import { RequestError } from '../sessions.ts';
 
 it('memorize: 同词两题合一项各回原题，水位≥1 三种写全成功，撤权零泄漏', async () => {
-  const activity = await loadStudioTestModule('activity'), capture = await loadStudioTestModule('capture');
-  const content = await loadStudioTestModule('content'), plan = await loadStudioTestModule('plan'), learner = await loadStudioTestModule('learner');
+  const [activity, capture, content, plan, learner] = await loadStudioTestModules('activity', 'capture', 'content', 'plan', 'learner');
   await withLearnerDatabase(studioLearner, async db => {
     const memorize = openMemorize(db), workbook = openWorkbook(db, activity, { onResearchFactsChanged: async () => {} }), library = openLibrary(db, capture, content, plan, learner);
     const api = async (method: string, path: string, payload?: unknown): Promise<{ status: number; body: any }> => {

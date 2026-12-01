@@ -1,8 +1,5 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { aroundAll, describe, expect, it, vi } from 'vitest';
+import { aroundAll, describe, expect, it } from 'vitest';
 import { factId } from '../../../kernel/src/declarations/ids.ts';
 import { acknowledgeStartedWork, relayPending, type WorkRef } from '../../../kernel/src/work/index.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
@@ -12,19 +9,21 @@ import { openIntake, type IntakeMetadata } from '../intake.ts';
 import { stableId, studioLearner } from '../identity.ts';
 import { openTransparency } from '../transparency.ts';
 import { loadStudioTestModule } from './modules.ts';
-import { closeServer, listenLoopback, testIntakeServer } from './fixtures/studio-http.ts';
+import { closeServer, intakePng, listenLoopback, testIntakeServer, uploadForm } from './fixtures/studio-http.ts';
+import { openStudioTestConfig } from './fixtures/studio-config.ts';
 
-const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC', 'base64');
+const png = intakePng;
 describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
-  let db: Parameters<typeof openIntake>[0], intake: ReturnType<typeof openIntake>, origin = '', modelOrigin = '', directory = '', settingsFile = '';
+  let db: Parameters<typeof openIntake>[0], intake: ReturnType<typeof openIntake>, origin = '', modelOrigin = '';
+  let config: ReturnType<typeof openStudioTestConfig>;
+  const setModel = (model: string) => config.writeSettings({
+    version: 2, activeProviderId: 'studio', mcpServers: [], allowSearch: false,
+    providers: [{ id: 'studio', label: 'Studio', baseUrl: modelOrigin, protocol: 'openai', model, reasoningEffort: 'default', apiKey: 'test-key' }],
+  });
   const modelRequests: unknown[] = [];
   aroundAll(run => withLearnerDatabase(studioLearner, async database => {
     db = database;
-    directory = await mkdtemp(join(tmpdir(), 'mangekyo-intake-vision-'));
-    settingsFile = join(directory, 'provider.json');
-    vi.stubEnv('MANGEKYO_INTAKE_DATA_DIR', directory);
-    vi.stubEnv('MANGEKYO_VISION_OCR_BASE_URL', '');
-    vi.stubEnv('MANGEKYO_SETTINGS_FILE', settingsFile);
+    config = openStudioTestConfig('mangekyo-intake-vision-', { MANGEKYO_VISION_OCR_BASE_URL: '' }, { intake: true });
     intake = openIntake(db, await loadStudioTestModule('capture'), await loadStudioTestModule('content'));
     const serve = (body: (request: unknown) => unknown) => createServer((request, response) => {
       let raw = ''; request.on('data', chunk => raw += chunk); request.on('end', () => {
@@ -47,25 +46,24 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
       await run();
     } finally {
       for (const server of [api, model]) if (server.listening) await closeServer(server);
-      await rm(directory, { recursive: true, force: true }); vi.unstubAllEnvs();
+      config.close();
     }
   }));
   async function capture(requestId: string) {
-    const form = new FormData(); form.set('requestId', requestId); form.set('deletionWatermark', '0'); form.set('purposePreset', 'learning');
-    form.set('file', new Blob([png], { type: 'image/png' }), 'paper.png');
+    const form = uploadForm({ requestId, deletionWatermark: '0', purposePreset: 'learning' },
+      [{ filename: 'paper.png', content: png, mediaType: 'image/png' }]);
     const started = Date.now(), response = await fetch(origin + '/api/intake', { method: 'POST', body: form });
     return { response, elapsed: Date.now() - started, receipt: await response.json() as IntakeMetadata };
   }
   async function capturePages(requestId: string, pages: readonly Buffer[], extraction?: string) {
-    const form = new FormData(); form.set('requestId', requestId); form.set('deletionWatermark', '0'); form.set('purposePreset', 'learning');
-    if (extraction) form.set('extraction',extraction);
-    for (const [index, bytes] of pages.entries()) form.append('files', new Blob([new Uint8Array(bytes)], { type: 'image/png' }), `p${index + 1}.png`);
+    const form = uploadForm({ requestId, deletionWatermark: '0', purposePreset: 'learning', extraction },
+      pages.map((content, index) => ({ field: 'files', filename: `p${index + 1}.png`, mediaType: 'image/png', content: new Uint8Array(content) })));
     const response = await fetch(origin + '/api/intake', { method: 'POST', body: form });
     return { response, receipt: await response.json() as IntakeMetadata };
   }
   async function appendPages(materialId: string, requestId: string, expectedRev: number, page: Buffer) {
-    const form = new FormData(); form.set('requestId', requestId); form.set('expectedRev', String(expectedRev));
-    form.append('files', new Blob([new Uint8Array(page)], { type: 'image/png' }), 'p3.png');
+    const form = uploadForm({ requestId, expectedRev: String(expectedRev) },
+      [{ field: 'files', filename: 'p3.png', content: new Uint8Array(page), mediaType: 'image/png' }]);
     const response = await fetch(`${origin}/api/materials/${materialId}/pages`, { method: 'POST', body: form });
     return { response, receipt: await response.json() as IntakeMetadata };
   }
@@ -83,7 +81,7 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     expect(receipt).toMatchObject({ requestedExtraction: 'vision_llm', intakeStatus: 'queued', extraction: { status: 'pending' } });
     expect((await db.query("SELECT o.state FROM work w JOIN work_outbox o ON o.work_id=w.id WHERE w.slot_type='activity.intakeVisionExtraction' AND w.slot_key=$1", [intakeIdFor(factId(receipt.id))])).rows[0]).toEqual({ state: 'routed_pending' });
     expect(await (await fetch(origin + '/api/intake/options')).json()).toMatchObject({visionOcr: false});
-    await writeFile(settingsFile, JSON.stringify({version: 2, providers: [{id: 'studio', label: 'Studio', baseUrl: modelOrigin, protocol: 'openai', model: 'group/powerful', reasoningEffort: 'default', apiKey: 'test-key'}], activeProviderId: 'studio', mcpServers: [], allowSearch: false}));
+    setModel('group/powerful');
     expect(await (await fetch(origin + '/api/intake/options')).json()).toMatchObject({visionOcr: true});
     await openVisionIntakeWork(db, intake).execute(await workFor(receipt));
     expect(modelRequests[0]).toMatchObject({model: 'group/powerful', messages: expect.any(Array)});
@@ -93,7 +91,7 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     expect(await calls()).toContainEqual(expect.objectContaining({ ownerId: receipt.id, model: 'vision-strong',
       promptTokens: 1200, completionTokens: 340, totalTokens: 1540 }));
     const { receipt: fallback } = await capture('vision-fallback'); const ref = await workFor(fallback);
-    await writeFile(settingsFile, JSON.stringify({version: 2, providers: [{id: 'studio', label: 'Studio', baseUrl: modelOrigin, protocol: 'openai', model: 'group/flash', reasoningEffort: 'default', apiKey: 'test-key'}], activeProviderId: 'studio', mcpServers: [], allowSearch: false}));
+    setModel('group/flash');
     await openVisionIntakeWork(db, intake, {fallbackExtractLocal: async () => ({
       status: 'ok', method: 'vision', text: '本地识别', error: null, warnings: [], pages: 1, truncated: false, characterCount: 4 }) }).execute(ref);
     expect(await intake.metadata(fallback.id)).toMatchObject({ fullText: '本地识别', intakeStatus: 'fallback', extraction: { method: 'vision_fallback', status: 'ok' } });
@@ -105,12 +103,8 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     expect((await db.query("SELECT count(*)::int AS count FROM facts WHERE type ILIKE '%question%'")).rows[0]).toEqual({ count: 0 });
   });
   it('runs explicit PDF vision intake through the same page OCR and draft contracts', async () => {
-    const form = new FormData();
-    form.set('requestId', 'vision-pdf');
-    form.set('deletionWatermark', '0');
-    form.set('purposePreset', 'learning');
-    form.set('extraction', 'vision_llm');
-    form.set('file', new Blob(['%PDF-1.7 fixture'], { type: 'application/pdf' }), 'paper.pdf');
+    const form = uploadForm({ requestId: 'vision-pdf', deletionWatermark: '0', purposePreset: 'learning', extraction: 'vision_llm' },
+      [{ filename: 'paper.pdf', content: '%PDF-1.7 fixture', mediaType: 'application/pdf' }]);
     const response = await fetch(origin + '/api/intake', { method: 'POST', body: form });
     expect(response.status).toBe(202);
     const receipt = await response.json() as IntakeMetadata;
@@ -139,7 +133,7 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     expect(response.status).toBe(202);
     expect(receipt).toMatchObject({ requestedExtraction: 'vision_llm', intakeStatus: 'queued', pageCount: 2 });
     expect(receipt.originals).toHaveLength(2);
-    await writeFile(settingsFile, JSON.stringify({version: 2, providers: [{id: 'studio', label: 'Studio', baseUrl: modelOrigin, protocol: 'openai', model: 'group/powerful', reasoningEffort: 'default', apiKey: 'test-key'}], activeProviderId: 'studio', mcpServers: [], allowSearch: false}));
+    setModel('group/powerful');
     await openVisionIntakeWork(db, intake).execute(await workFor(receipt));
     const merged = await intake.metadata(receipt.id);
     expect(merged).toMatchObject({ intakeStatus: 'ready', pageCount: 2 });

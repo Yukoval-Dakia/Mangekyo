@@ -1,14 +1,12 @@
-import { expect, it } from 'vitest';
+import { expect } from 'vitest';
 import { createCommandReadContext } from '../../../kernel/src/commands/reads.ts';
-import { commandId, factId, type FactId } from '../../../kernel/src/declarations/ids.ts';
-import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
+import { commandId, factId, type FactId, type Revision } from '../../../kernel/src/declarations/ids.ts';
 import { intakeConceptId, intakeQuestionId } from '../../../modules/content/intake-question-bank.ts';
 import { buildNodePracticeInput } from '../../../modules/activity/node-practice-candidates.ts';
 import { checkQuestionTeachingSources, questionAsset, questionPrompt } from '../../../modules/content/asset.ts';
 import { readAuthorizedKnowledgeGraph } from '../../../modules/content/knowledge-graph-overview.ts';
 import { selectQuestionsForConceptNode } from '../../../modules/plan/node-practice.ts';
 import { projectQuestionPrompt } from '../../../modules/content/question-verification.ts';
-import { questionStateId, questionVerificationKey, questionVerificationMethodVersion, questionVerificationType } from '../../../modules/content/question-state.ts';
 import { stableId, studioLearner } from '../identity.ts';
 import { intakeWriteTargets } from '../intake.ts';
 import { createKnowledgeGraphAccess } from '../knowledge-graph.ts';
@@ -16,12 +14,13 @@ import { isCanonicalEvidenceSlice } from '../../../executors/python-deriver/sche
 import { openIqdb, selectionEvidenceRows } from '../iqdb.ts';
 import { openWorkbook } from '../workbook.ts';
 import { createStudioCommandHooks } from '../command-hooks.ts';
-import { loadStudioTestModule, studioTestCommands } from './modules.ts';
-import { jsonBody as body, startStudioHttp } from './fixtures/studio-http.ts';
+import { loadStudioTestModules, studioTestCommands } from './modules.ts';
+import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
+import { readVerificationContext, readyVerification, seedVerification } from './fixtures/question-verification.ts';
+import { questionAssessmentContract, simpleQuestionAsset, studioPgTest } from './fixtures/studio-pg.ts';
 
-it.skipIf(!testDatabaseUrl)('authorizes an intake suite stem and sources with each selected child', () =>
-  withLearnerDatabase(studioLearner, async store => {
-    const [activity, capture, content] = await Promise.all(['activity', 'capture', 'content'].map(loadStudioTestModule));
+studioPgTest('authorizes an intake suite stem and sources with each selected child', async store => {
+    const [activity, capture, content] = await loadStudioTestModules('activity', 'capture', 'content');
     const hooks = createStudioCommandHooks();
     const { send } = studioTestCommands(store, [activity!, capture!, content!], stableId, 'storage', { hooks, crossModuleWrites: intakeWriteTargets });
     const materialId = factId(stableId('suite-material')), intakeId = factId(stableId('intake-document', materialId));
@@ -83,11 +82,10 @@ it.skipIf(!testDatabaseUrl)('authorizes an intake suite stem and sources with ea
       expect(graph.questionConceptLinks.map(link => link.questionId)).not.toContain(editedChild);
       expect(graph.edges.map(edge => edge.fromId)).not.toContain(editedChild);
     });
-  }));
+});
 
-it.skipIf(!testDatabaseUrl)('shows storage questions without weakening teaching admission', () =>
-  withLearnerDatabase(studioLearner, async db => {
-    const [activity, capture, content] = await Promise.all(['activity', 'capture', 'content'].map(loadStudioTestModule));
+studioPgTest('shows storage questions without weakening teaching admission', async db => {
+    const [activity, capture, content] = await loadStudioTestModules('activity', 'capture', 'content');
     const { handle, send } = studioTestCommands(db, [activity!, capture!, content!], 'iqdb-visibility', 'storage', {
       crossModuleWrites: { ...intakeWriteTargets, 'activity.setWorkspaceTeaching': { set_purpose: ['activity.textMaterial', 'activity.intakeDocument'] } },
     });
@@ -107,17 +105,18 @@ it.skipIf(!testDatabaseUrl)('shows storage questions without weakening teaching 
       usage: { model: 'm', durationMs: 1 } }) });
     const { origin: base, close } = await startStudioHttp(db, { iqdb });
     const getQuestions = async () => await (await fetch(`${base}/api/iqdb/questions`)).json() as { questions: { id: string; rev: number; teachingAuthorized: boolean }[] };
-    const post = (path: string, input: unknown) => fetch(`${base}${path}`, { method: 'POST', ...body(input) });
-    const putTeaching = (input: unknown) => fetch(`${base}/api/iqdb/questions/${questionId}/teaching`, { method: 'PUT', ...body(input) });
+    const api = studioJsonApi<Record<string, unknown>>(base, { strict: true });
+    const post = (path: string, input: unknown) => api('POST', path, input);
+    const putTeaching = (input: unknown) => api('PUT', `/api/iqdb/questions/${questionId}/teaching`, input);
     try {
       let listed = await getQuestions();
       expect(listed.questions).toContainEqual(expect.objectContaining({ id: questionId, rev: 1, teachingAuthorized: false }));
       const auto = await post('/api/iqdb/proposals', { requestId: 'auto-refs-0001', need: 'storage', durationMinutes: 10, coverage: [] });
       expect(auto.status).toBe(201);
-      expect(await auto.json()).toMatchObject({ questionRefs: [], gaps: expect.arrayContaining(['no_matching_question']) });
+      expect(auto.body).toMatchObject({ questionRefs: [], gaps: expect.arrayContaining(['no_matching_question']) });
       const explicit = await post('/api/iqdb/proposals', { requestId: 'explicit-refs01', need: 'storage', durationMinutes: 10, coverage: [], questionRefs: [{ id: questionId, rev: 1 }] });
       expect(explicit.status).toBe(201);
-      expect(await explicit.json()).toMatchObject({ questionRefs: [], gaps: expect.arrayContaining(['question_unavailable']) });
+      expect(explicit.body).toMatchObject({ questionRefs: [], gaps: expect.arrayContaining(['question_unavailable']) });
       expect(await post('/api/iqdb/papers', { requestId: 'paper-source-001', sourceRef: { id: questionId, rev: 1 } })).toHaveProperty('status', 409);
       const denied = await putTeaching({ requestId: 'grant-00001', expectedRev: 1, allowed: true });
       expect(denied.status).toBe(409);
@@ -125,28 +124,26 @@ it.skipIf(!testDatabaseUrl)('shows storage questions without weakening teaching 
       expect(await db.snapshot({ learner: studioLearner }, tx => tx.query<{ purpose: string[] }>('SELECT purpose FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, materialId]))).toMatchObject({ rows: [{ purpose: ['storage'] }] });
       const linked = await putTeaching({ requestId: 'source-grant', expectedRev: 1, allowed: true, includeSourceMaterial: true });
       expect(linked.status).toBe(200);
-      expect(await linked.json()).toMatchObject({ teachingAuthorized: true, changed: true, sourceMaterialAuthorized: true });
+      expect(linked.body).toMatchObject({ teachingAuthorized: true, changed: true, sourceMaterialAuthorized: true });
       const granted = await db.snapshot({ learner: studioLearner }, tx => tx.query<{ id: FactId; purpose: string[] }>('SELECT id, purpose FROM facts WHERE learner_id=$1 AND id=ANY($2)', [studioLearner, [materialId, intakeId]]));
       expect(granted.rows.map(row => row.purpose.includes('teaching'))).toEqual([true, true]);
       listed = await getQuestions();
       expect(listed.questions).toContainEqual(expect.objectContaining({ id: questionId, rev: 2, teachingAuthorized: true }));
       const taughtMaterial = await db.snapshot({ learner: studioLearner }, tx => tx.query<{ rev: number }>('SELECT current_rev AS rev FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, materialId])).then(({ rows }) => rows[0]!.rev);
-      await send('content.saveQuestion', 'taught-question', { id: factId(stableId('iqdb-taught')), purpose: 'storage', asset: { kind: 'question', title: '授权题', promptBlockId: 'p', basis: [{ id: materialId, rev: taughtMaterial, epoch: '1', type: 'activity.textMaterial' }], blocks: [{ id: 'p', parentId: null, body: { kind: 'text', text: '可授权题干' } }] } });
+      await send('content.saveQuestion', 'taught-question', { id: factId(stableId('iqdb-taught')), purpose: 'storage', asset: {
+        ...simpleQuestionAsset('授权题', '可授权题干'), basis: [{ id: materialId, rev: taughtMaterial, epoch: '1', type: 'activity.textMaterial' }] } });
       const taughtId = factId(stableId('iqdb-taught'));
-      const grant = await fetch(`${base}/api/iqdb/questions/${taughtId}/teaching`, { method: 'PUT', ...body({ requestId: 'grant-00002', expectedRev: 1, allowed: true }) });
+      const grant = await api('PUT', `/api/iqdb/questions/${taughtId}/teaching`, { requestId: 'grant-00002', expectedRev: 1, allowed: true });
       expect(grant.status).toBe(200);
-      expect(await grant.json()).toMatchObject({ id: taughtId, rev: 2, teachingAuthorized: true, changed: true });
+      expect(grant.body).toMatchObject({ id: taughtId, rev: 2, teachingAuthorized: true, changed: true });
       listed = await getQuestions();
       expect(listed.questions).toContainEqual(expect.objectContaining({ id: taughtId, rev: 2, teachingAuthorized: true }));
       const q2 = factId(stableId('iqdb-src2'));
-      await send('content.saveQuestion', 'src2-q', { id: q2, purpose: 'teaching', asset: { kind: 'question', title: '原题二',
-        promptBlockId: 'p',
-        blocks: [{ id: 'p', parentId: null, body: { kind: 'text', text: '若 f(x)=2x，求 x->1 极限。' } }], response_schema: [{ slotId: 'answer', schemaVersion: '1', fields: [{ kind: 'text', path: '' }] }],
-        assessment_contract: [{ criterionId: 'result', inputs: [{ slotId: 'answer', path: '' }], maximum: 1, missingEvidence: 'insufficient-evidence', evaluator: { id: 'frozen-value-match', version: '1' }, parameters: { value: '2' } }] } }, 'teaching');
+      await send('content.saveQuestion', 'src2-q', { id: q2, purpose: 'teaching', asset: {
+        ...simpleQuestionAsset('原题二', '若 f(x)=2x，求 x->1 极限。'), ...questionAssessmentContract('2') } }, 'teaching');
       const q2Epoch = (await db.snapshot({ learner: studioLearner }, tx => tx.query<{ access_epoch: string }>('SELECT access_epoch::text FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, q2]))).rows[0]!.access_epoch;
-      const q2Tick = (await db.snapshot({ learner: studioLearner }, tx => tx.query<{ clock: string }>('SELECT clock::text FROM learners WHERE id=$1', [studioLearner]))).rows[0]!.clock;
-      const q2StateId = await questionStateId(q2);
-      const q2Recheck = (await db.snapshot({ learner: studioLearner }, tx => tx.query<{ data: { recheck: number } }>('SELECT r.data FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev) WHERE f.learner_id=$1 AND f.id=$2', [studioLearner, q2StateId]))).rows[0]!.data.recheck;
+      const { tick, recheck } = await readVerificationContext(db, studioLearner, q2);
+      const q2Ref = { id: q2, rev: 1 as Revision, accessEpoch: q2Epoch, recheck };
       await send('content.createKnowledgeEdge', 'vp-edge', { id: factId(stableId('vp-edge')), purpose: 'teaching', edge: { kind: 'variant_of',
         from: { kind: 'question', sourceUse: { id: taughtId, rev: 2, accessEpoch: '1' } },
         to: { kind: 'question', sourceUse: { id: q2, rev: 1, accessEpoch: q2Epoch } },
@@ -154,26 +151,23 @@ it.skipIf(!testDatabaseUrl)('shows storage questions without weakening teaching 
         variant: { familyId: q2, relation: 'single_condition', preserved: ['p'], changed: ['c'], spoilsNext: 'none' } } }, 'teaching');
       const draftPoolRes = await post('/api/iqdb/author', {
         requestId: 'auth-pool-0001', mode: 'mistake_variant', sourceQuestionId: taughtId, issuePaper: true });
-      expect(await draftPoolRes.json()).toMatchObject({
+      expect(draftPoolRes.body).toMatchObject({
         source: 'ai_authored', questions: [{ verification: { status: 'verified' } }], paperId: expect.any(String) });
-      const executions = [1, 2, 3, 4].map(n => ({ kind: 'local_wasm', moduleDigest: String(n).repeat(64), executableDigest: String(n).repeat(64), feeMicroUsd: 0 }));
-      await db.tx({ learner: studioLearner }, tx => tx.query(`INSERT INTO derivations(learner_id,id,slot_type,slot_key,deriver,scope_keys,value,lifecycle,freshness,gather_tick,effective_tick,manifest)
-        VALUES ($1,$2,$3,$4,'content/question-verification','{}',$5,'effective','current',$7,$7,$6)`, [studioLearner, q2, questionVerificationType, questionVerificationKey({ id: q2, rev: 1, recheck: q2Recheck }), JSON.stringify({ kind: 'value', value: { status: 'ready', basis: { id: q2, rev: 1, accessEpoch: q2Epoch, recheck: q2Recheck, methodVersion: questionVerificationMethodVersion }, invocations: ['i1', 'i2', 'i3', 'i4'], executions, solutions: ['2'] } }), JSON.stringify({ version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: q2Tick, inputs: [{ kind: 'fact', id: q2, rev: 1, accessEpoch: q2Epoch, mode: 'following' }] }), q2Tick]));
-      await db.tx({ learner: studioLearner }, tx => tx.query(`INSERT INTO slot_state(learner_id,slot_type,slot_key,current_id,scope_keys) VALUES ($1,$2,$3,$4,'{}') ON CONFLICT (learner_id,slot_type,slot_key) DO UPDATE SET current_id=EXCLUDED.current_id,pending='none',last_error=NULL`, [studioLearner, questionVerificationType, questionVerificationKey({ id: q2, rev: 1, recheck: q2Recheck }), q2]));
+      await seedVerification(db, studioLearner, q2Ref, tick, 'content/question-verification', readyVerification(q2Ref, '2'), true);
       // 无概念映射的题库题按关键词兼容召回；同请求标识重放原子一致；发卷后进入未交卷曝光锁不再重复召回。
       const unmapped = await post('/api/iqdb/proposals', { requestId: 'unmapped-kw-01', need: '极限', durationMinutes: 10, coverage: [] });
-      expect(await unmapped.json()).toMatchObject({ questionRefs: expect.arrayContaining([expect.objectContaining({ id: q2 })]) });
+      expect(unmapped.body).toMatchObject({ questionRefs: expect.arrayContaining([expect.objectContaining({ id: q2 })]) });
       expect(await post('/api/iqdb/proposals', { requestId: 'unmapped-kw-01', need: '极限', durationMinutes: 10, coverage: [] })
-        .then(result => result.json())).toMatchObject({ questionRefs: expect.arrayContaining([expect.objectContaining({ id: q2 })]) });
+        .then(result => result.body)).toMatchObject({ questionRefs: expect.arrayContaining([expect.objectContaining({ id: q2 })]) });
       const readyPoolRes = await post('/api/iqdb/author', {
         requestId: 'auth-pool-ready', mode: 'mistake_variant', sourceQuestionId: taughtId, issuePaper: true });
-      expect(await readyPoolRes.json()).toMatchObject({
+      expect(readyPoolRes.body).toMatchObject({
         source: 'variant_pool', questions: [{ id: q2 }], paperId: expect.any(String), paperHref: expect.stringMatching(/^\/papers\//) });
       const afterPaper = await post('/api/iqdb/proposals', { requestId: 'unmapped-kw-02', need: '极限', durationMinutes: 10, coverage: [] });
-      expect((await afterPaper.json() as { questionRefs: { id: string }[] }).questionRefs.map(r => r.id)).not.toContain(q2);
+      expect((afterPaper.body as { questionRefs: { id: string }[] }).questionRefs.map(r => r.id)).not.toContain(q2);
       const aiRes = await post('/api/iqdb/author', {
         requestId: 'auth-ai-00001', mode: 'mistake_variant', sourceQuestionId: q2, forceGenerate: true, issuePaper: true });
-      const aiBody = await aiRes.json() as { questions: { id: string }[] };
+      const aiBody = aiRes.body as { questions: { id: string }[] };
       expect(aiBody).toMatchObject({
         source: 'ai_authored', questions: [{ verification: { status: 'verified', pythonChecked: true } }], paperId: expect.any(String) });
       // AI 自主命题的 sticky 元信息只能以伴学身份挂起，绝不绕过学习者审阅直写。
@@ -199,10 +193,10 @@ it.skipIf(!testDatabaseUrl)('shows storage questions without weakening teaching 
       expect(listed.questions).toContainEqual(expect.objectContaining({ id: taughtId, rev: 2, teachingAuthorized: false }));
       const revokedSource = await post('/api/iqdb/proposals', { requestId: 'source-revoked', need: '可授权', durationMinutes: 10, coverage: [], questionRefs: [{ id: taughtId, rev: 2 }] });
       expect(revokedSource.status).toBe(201);
-      expect(await revokedSource.json()).toMatchObject({ questionRefs: [], gaps: expect.arrayContaining(['question_unavailable']) });
-      const revoke = await fetch(`${base}/api/iqdb/questions/${taughtId}/teaching`, { method: 'PUT', ...body({ requestId: 'revoke-0001', expectedRev: 2, allowed: false }) });
+      expect(revokedSource.body).toMatchObject({ questionRefs: [], gaps: expect.arrayContaining(['question_unavailable']) });
+      const revoke = await api('PUT', `/api/iqdb/questions/${taughtId}/teaching`, { requestId: 'revoke-0001', expectedRev: 2, allowed: false });
       expect(revoke.status).toBe(200);
-      expect(await revoke.json()).toMatchObject({ id: taughtId, rev: 3, teachingAuthorized: false, changed: true });
+      expect(revoke.body).toMatchObject({ id: taughtId, rev: 3, teachingAuthorized: false, changed: true });
       const materialRev = await db.snapshot({ learner: studioLearner }, tx => tx.query<{ rev: number }>('SELECT current_rev AS rev FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, materialId])).then(({ rows }) => rows[0]!.rev);
       await send('activity.setWorkspaceTeaching', 'material-unlearn', { id: materialId, expectedRev: materialRev, enabled: false });
       listed = await getQuestions();
@@ -213,4 +207,4 @@ it.skipIf(!testDatabaseUrl)('shows storage questions without weakening teaching 
     } finally {
       await close();
     }
-  }));
+});

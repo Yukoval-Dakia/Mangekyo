@@ -8,6 +8,12 @@ export function loadStudioTestModule(name: string) {
   return loadModuleDirectory(fileURLToPath(new URL('../../../modules/' + name, import.meta.url)));
 }
 
+export async function loadStudioTestModules<Names extends string[]>(...names: Names) {
+  const loaded: LoadedModule[] = [];
+  for (const name of names) loaded.push(await loadStudioTestModule(name));
+  return loaded as { [Index in keyof Names]: LoadedModule };
+}
+
 export function studioTestCommands(
   db: Db, modules: readonly LoadedModule[], namespace: string | ((key: string) => string), defaultPurpose: string,
   options: Partial<Pick<Parameters<typeof createCommandHandler>[1], 'hooks' | 'crossModuleWrites'>> = {},

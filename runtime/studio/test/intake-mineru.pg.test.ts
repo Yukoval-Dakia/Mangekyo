@@ -3,8 +3,7 @@ import { workerStorage } from '../../../kernel/src/schema.ts';
 import { derivationId, factId } from '../../../kernel/src/declarations/ids.ts';
 import type { ManifestInput } from '../../../kernel/src/derivations/manifest.ts';
 import { intakeIdFor } from '../intake-lifecycle.ts';
-import { mkdtemp, readFile, readdir, rename, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, readdir, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { aroundAll, describe, expect, it, vi } from 'vitest';
 import { acknowledgeStartedWork, relayPending, runEffect, type WorkRef } from '../../../kernel/src/work/index.ts';
@@ -14,7 +13,8 @@ import { cloudIntakeRoute, openCloudIntakeWork, type MineruClient } from '../int
 import { openIntake, type IntakeMetadata } from '../intake.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { loadStudioTestModule } from './modules.ts';
-import { closeServer, listenLoopback, testIntakeServer } from './fixtures/studio-http.ts';
+import { closeServer, listenLoopback, testIntakeServer, uploadForm } from './fixtures/studio-http.ts';
+import { openStudioTestConfig } from './fixtures/studio-config.ts';
 
 describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
   let db: Parameters<typeof openIntake>[0];
@@ -26,10 +26,9 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
   aroundAll(run => withLearnerDatabase(studioLearner, async database => {
     db = database;
     const server = testIntakeServer(() => intake);
+    const config = openStudioTestConfig('mangekyo-intake-', { MANGEKYO_MINERU_TOKEN: 'test-token' }, { intake: true });
+    directory = config.directory;
     try {
-      directory = await mkdtemp(join(tmpdir(), 'mangekyo-intake-'));
-      vi.stubEnv('MANGEKYO_INTAKE_DATA_DIR', directory);
-      vi.stubEnv('MANGEKYO_MINERU_TOKEN', 'test-token');
       const capture = await loadStudioTestModule('capture');
       const content = await loadStudioTestModule('content');
       intake = openIntake(db, capture, content, {
@@ -39,17 +38,14 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
       await run();
     } finally {
       if (server.listening) await closeServer(server);
-      if (directory) await rm(directory, { recursive: true, force: true });
-      vi.unstubAllEnvs();}}));
+      config.close();
+    }
+  }));
 
   function capture(requestId: string, extraction: string | null = 'mineru', mediaType = 'application/pdf', watermark = '0', preset: string | null = 'learning') {
-    const form = new FormData();
-    form.set('requestId', requestId);
-    form.set('deletionWatermark', watermark);
-    if (extraction !== null) form.set('extraction', extraction);
-    if (preset) form.set('purposePreset', preset);
-    form.set('file', new Blob([mediaType === 'text/plain' ? '本地文本' : pdf], { type: mediaType }),
-      mediaType === 'text/plain' ? 'note.txt' : 'exam.pdf');
+    const plain = mediaType === 'text/plain';
+    const form = uploadForm({ requestId, deletionWatermark: watermark, extraction, purposePreset: preset || null },
+      [{ filename: plain ? 'note.txt' : 'exam.pdf', content: plain ? '本地文本' : pdf, mediaType }]);
     return fetch(origin + '/api/intake', { method: 'POST', body: form });}
   async function workFor(owner: string) {
     const {rows: [work]} = await db.query<{execution_ref: string}>(

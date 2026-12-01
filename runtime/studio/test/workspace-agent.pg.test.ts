@@ -1,4 +1,4 @@
-import {expect,it} from 'vitest';
+import {expect} from 'vitest';
 import type {CommandHooks, FactChange} from '../../../kernel/src/commands/contracts.ts';
 import type {CanonicalEvidenceSliceV1} from '../../../kernel/src/pipeline-contracts.ts';
 import {commandId, factId, learnerId} from '../../../kernel/src/declarations/ids.ts';
@@ -23,11 +23,10 @@ import {openResearch} from '../research.ts';
 import {openRelationReview} from '../workspace-relation.ts';
 import {factWriter} from '../../../kernel/test/fact-writer.ts';
 import {retentionPaperType,retentionTeachingPurpose} from '../../../modules/activity/retention-posttest.ts';
-import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
-import { loadStudioTestModule } from './modules.ts';
+import { loadStudioTestModule, loadStudioTestModules } from './modules.ts';
+import { studioPgTest } from './fixtures/studio-pg.ts';
 
-it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches directed knowledge links in PostgreSQL', () =>
-  withLearnerDatabase(studioLearner, async db => {
+studioPgTest('reopens authorized workspace versions and searches directed knowledge links in PostgreSQL', async db => {
     const body = '画出已知两段🧭：计时，再计时';
     const makeHost = (turn:string, options:Partial<Parameters<typeof openWorkspaceTools>[0]> = {}) =>
       openWorkspaceTools({db,turn,prior:[],authorize:async()=>{},track(){},maySend:()=>true,...options});
@@ -64,11 +63,7 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
     expect(hidden).toMatchObject({ok:false, code:'not_found'});
     expect(hidden.content).toBeUndefined();
 
-    const activity = await loadStudioTestModule('activity');
-    const capture = await loadStudioTestModule('capture');
-    const content = await loadStudioTestModule('content');
-    const plan = await loadStudioTestModule('plan');
-    const learner = await loadStudioTestModule('learner');
+    const [activity, capture, content, plan, learner] = await loadStudioTestModules('activity', 'capture', 'content', 'plan', 'learner');
     const access = openWorkspaceAccess(db, activity, content, capture, plan); expect(access.categories).toEqual(expect.arrayContaining([{id: 'goal', label: '目标'}, {id: 'task', label: '任务'}]));
     const textbook = openTextbook(db, content, {async onFactsChanged() {}});
     const turnId = stableId('textbook source turn');
@@ -550,4 +545,5 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
     expect(await sdk.preparePython!(processReads,2)).toMatchObject({ok:false,code:'access_revoked'});
     const fresh = await sdk.preparePython!(processReads,3);
     if (!fresh.ok) throw new Error(JSON.stringify(fresh));
-    expect((fresh.values[0] as CanonicalEvidenceSliceV1).events.every(event => !event.exam_pacing_item)).toBe(true);}));
+    expect((fresh.values[0] as CanonicalEvidenceSliceV1).events.every(event => !event.exam_pacing_item)).toBe(true);
+});

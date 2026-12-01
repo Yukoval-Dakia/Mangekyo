@@ -5,9 +5,10 @@ import { loadStudioTestModule } from '../modules.ts';
 import { helpExposureRequest, type HelpTarget } from '../../../../modules/activity/help-exposure-values.ts';
 import { createKnowledgeEdgeCommand } from '../../../../modules/content/knowledge-edge.ts';
 import { verificationSteps } from '../../../../modules/content/question-effects.ts';
-import { evaluateQuestionVerification, questionVerificationKey, questionVerificationMethodVersion, questionVerificationType } from '../../../../modules/content/question-state.ts';
+import { evaluateQuestionVerification, questionVerificationMethodVersion } from '../../../../modules/content/question-state.ts';
 import { saveQuestionCommand } from '../../../../modules/content/question-writes.ts';
 import { localVerificationExecution, numericQuestion } from '../../../../modules/content/samples/fixtures/question.ts';
+import { seedVerification } from './question-verification.ts';
 
 const id = (suffix: string) => factId(suffix.padStart(26, '0'));
 const learner = learnerId(id('100'));
@@ -75,7 +76,6 @@ export async function seedCorrectionMicroVariant(db: Db) {
     await edge(input.variantEdgeIds[index - 1]!, 'variant_of', from, questionNode(source), {
       familyId: 'average-speed', relation: 'numbers_only', preserved: ['两段速度'], changed: ['第二段时长'], spoilsNext: 'none',
     });
-    const key = questionVerificationKey(candidate);
     const basis = {
       ...use(candidate), recheck: 0, methodVersion: questionVerificationMethodVersion,
     };
@@ -86,14 +86,7 @@ export async function seedCorrectionMicroVariant(db: Db) {
         reasoning: 'PRIVATE VERIFICATION REASONING', eligible: true,
       },
     }));
-    const value = { kind: 'value', value: evaluateQuestionVerification(basis, checks) };
-    const manifest = { version: 1, learner, purpose: 'teaching', gatherTick: '4',
-      inputs: [{ kind: 'fact', mode: 'following', ...use(candidate) }] };
-    await db.query(`INSERT INTO derivations(learner_id,id,slot_type,slot_key,deriver,scope_keys,value,lifecycle,freshness,gather_tick,effective_tick,manifest)
-      VALUES ($1,$2,$3,$4,$5,'{}',$6,'effective','current',4,4,$7)`,
-    [learner, candidate.id, questionVerificationType, key, deriver, JSON.stringify(value), JSON.stringify(manifest)]);
-    await db.query(`INSERT INTO slot_state(learner_id,slot_type,slot_key,current_id,scope_keys) VALUES ($1,$2,$3,$4,'{}')`,
-      [learner, questionVerificationType, key, candidate.id]);
+    await seedVerification(db, learner, { ...candidate, accessEpoch }, '4', deriver, evaluateQuestionVerification(basis, checks));
   }
   await handle({ learner, actor: 'learner', ...helpExposureRequest(display.id, {
     kind: 'displayed', mount: target(first), alsoAppliesTo: [], content: first, step: { kind: 'solution', order: 1 },

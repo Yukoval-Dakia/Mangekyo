@@ -8,11 +8,10 @@ import { isSourceFactId, sourceReference, type SourceAnchorV1 } from '../../modu
 import { studyTurn, studyTurnForRouting } from '../../modules/activity/values.ts';
 import { intakeTextOf, materialTextOf } from '../../modules/activity/workspace-source-projection.ts';
 import { intakeDocument, intakeFactType } from '../../modules/capture/intake-values.ts';
-import { purpose, storageRead } from './identity.ts';
-import { intakeIdFor } from './intake-lifecycle.ts';
+import { intakeIdFor, purpose, storageRead } from './identity.ts';
 import { createTurnAttachmentReader } from '../../modules/companion/turn-attachment-host.ts';
 export { intakeTextOf, materialTextOf, textSlice } from '../../modules/activity/workspace-source-projection.ts';
-export { intakeIdFor as relatedIntakeId } from './intake-lifecycle.ts';
+export { intakeIdFor as relatedIntakeId } from './identity.ts';
 
 async function readStudyTurn(tx: ReadTransaction, id: string, use: string, options: FactReadOptions) {
   const fact = await createCommandReadContext(tx, use).fact(factId(id), options);

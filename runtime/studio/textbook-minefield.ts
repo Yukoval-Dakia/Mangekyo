@@ -6,7 +6,7 @@ import { readTextbookBlockConcepts } from '../../modules/content/textbook-master
 import { readThoughtPinsByConcept, thoughtPinPurpose } from '../../modules/content/thought-pin.ts';
 import {
   deterministicMinefieldCreatedAt, pickMinefieldText, projectTextbookMinefield, type TextbookMinefieldPayload,
-} from '../../modules/learner/textbook-minefield-host.ts';
+} from '../../modules/plan/textbook-minefield.ts';
 import { checkStudioNotionFact, type CheckNotionRead } from './notion.ts';
 
 export type { TextbookMinefieldPayload };
