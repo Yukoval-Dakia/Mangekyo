@@ -4,7 +4,8 @@ import type {
   MemoryOverviewPanelProps,
   MemoryOverviewState,
 } from './types';
-import { memoryOverviewDefaults, postMemoryHold, runActionSpec } from './memory-overview-data';
+import { memoryOverviewDefaults, postGardeningUndo, postMemoryHold, runActionSpec } from './memory-overview-data';
+import { GardeningHealthBar } from './GardeningHealthBar';
 import { KeypointsPreviewCard } from './KeypointsPreviewCard';
 import { memoryReturnHref, ThreadCardsSection } from './ThreadCardsSection';
 import { GoalsPrefsSection } from './GoalsPrefsSection';
@@ -116,6 +117,18 @@ export function MemoryOverviewPanel({
     changed();
   }, [changed]);
 
+  const undoGardening = useCallback(async (item: import('./types').GardeningRecentItem) => {
+    try {
+      await postGardeningUndo(item.actionId, item.undoToken);
+      setSnack({});
+      if (snackTimer.current) clearTimeout(snackTimer.current);
+      snackTimer.current = setTimeout(() => setSnack(null), 4000);
+      changed();
+    } catch {
+      setError('这次整理已无法撤销，请刷新后查看当前状态。');
+    }
+  }, [changed]);
+
   const hypothesisActions = useMemo(() => {
     if (state.status !== 'ready') return new Map<string, import('./types').MemoryItemActions>();
     const networkView = state.data.memoryNetwork;
@@ -123,7 +136,8 @@ export function MemoryOverviewPanel({
     return new Map(state.data.hypotheses.map(item => [item.id, item.actions]));
   }, [state]);
 
-  const hasActivity = network ? network.recentActivity.corrections + network.recentActivity.forgotten > 0 : false;
+  const gardening = state.status === 'ready' ? state.data.gardening : undefined;
+  const hasActivity = network ? network.recentActivity.corrections + network.recentActivity.forgotten > 0 || Boolean(gardening?.recent.length) : false;
   const erasures = pendingErasures().map(id => ({ id, blocked: readErasure(id)?.receipt?.blocked === true }));
   const sourceLinks = new Map<string, { href: string; label: string }>();
   if (network?.directives.goal) sourceLinks.set(network.directives.goal.witnessId, { href: '#mn-node-' + network.directives.goal.witnessId, label: '当前目标' });
@@ -171,6 +185,7 @@ export function MemoryOverviewPanel({
 
       {state.status === 'ready' && network && (
         <>
+          <GardeningHealthBar health={gardening} onOpenLog={() => setDrawerOpen(true)} />
           <KeypointsPreviewCard
             keypoints={network.keypoints}
             expanded={previewExpanded}
@@ -207,6 +222,8 @@ export function MemoryOverviewPanel({
             graph={network.graph}
             calibration={state.data.calibration}
             erasures={erasures}
+            gardening={gardening}
+            onUndoGardening={item => void undoGardening(item)}
           />
         </>
       )}
@@ -217,7 +234,7 @@ export function MemoryOverviewPanel({
 
       {snack && (
         <div className="mn-snackbar" role="status">
-          <span>这条记忆已隐藏。</span>
+          <span>{snack.undo ? '这条记忆已隐藏。' : '已撤销这次自动整理。'}</span>
           {snack.undo && <button type="button" className="mn-snackbar-undo" onClick={() => void undoForget()}>撤销</button>}
         </div>
       )}

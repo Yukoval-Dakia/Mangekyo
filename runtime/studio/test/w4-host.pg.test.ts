@@ -44,12 +44,16 @@ studioPgTest('W4 host: gardening inbox/actions/undo, living-mine radar, playbook
       const c1 = factId(stableId('w4', 'c1')), c2 = factId(stableId('w4', 'c2')), cS = factId(stableId('w4', 'cSticky'));
       const cP = factId(stableId('w4', 'cPeer')), cGone = factId(stableId('w4', 'cGone')), c5 = factId(stableId('w4', 'c5'));
       const cD1 = factId(stableId('w4', 'cD1')), cD2 = factId(stableId('w4', 'cD2'));
+      const cE1 = factId(stableId('w4', 'cE1')), cE2 = factId(stableId('w4', 'cE2'));
       // Duplicate concepts cannot be created through commands (name index rejects them): seed them directly.
-      const conceptData = (title: string) => ({ kind: 'concept', title, aliases: [], merged_into: null, blocks: [], basis: [] });
+      // c1/c2 carry their own definitions (a definition conflict stays in /inbox as a yellow merge);
+      // cD1/cD2 are definition-free exact duplicates, which D2-b now normalizes silently as a green alias.
+      const conceptData = (title: string, defined = false) => ({ kind: 'concept', title, aliases: [], merged_into: null, basis: [],
+        blocks: defined ? [{ id: 'def', parentId: null, body: { kind: 'text', text: `${title}的独立定义` } }] : [] });
       const tick = '1' as import('../../../kernel/src/host-api.ts').Tick;
       await db.tx({ learner: studioLearner }, async tx => {
-        for (const [id, title, sticky] of [[c1, '极限', false], [c2, '极限', false], [cS, '无穷小', true], [cP, '无穷小', false], [cD1, '导数', false], [cD2, '导数', false]] as const) {
-          await seedStudioFact(tx, tick, id, 'content.asset', conceptData(title), ['storage'], { sticky, commandId: 'seed' });
+        for (const [id, title, sticky, defined] of [[c1, '极限', false, true], [c2, '极限', false, true], [cS, '无穷小', true, false], [cP, '无穷小', false, false], [cD1, '导数', false, false], [cD2, '导数', false, false], [cE1, '连续', false, true], [cE2, '连续', false, true]] as const) {
+          await seedStudioFact(tx, tick, id, 'content.asset', conceptData(title, defined), ['storage'], { sticky, commandId: 'seed' });
         }
       });
       await concept('cGone', '临时概念'); await concept('c5', '压缩目标概念');
@@ -105,6 +109,9 @@ studioPgTest('W4 host: gardening inbox/actions/undo, living-mine radar, playbook
       const dupPair = plan0.yellow.filter((y: any) => y.proposalKind === 'merge_duplicate_concepts')
         .find((y: any) => y.targetIds.includes(c1) && y.targetIds.includes(c2));
       expect(dupPair).toBeTruthy();
+      // D2-b: definition-free exact duplicates are silently normalized (green alias), never queued as a yellow merge.
+      expect(plan0.green.some((g: any) => g.actionKind === 'normalize_equivalent_alias' && g.targetId === cD1 && g.preview.keepId === cD2)).toBe(true);
+      expect(plan0.yellow.some((y: any) => y.proposalKind === 'merge_duplicate_concepts' && (y.targetIds.includes(cD1) || y.targetIds.includes(cD2)))).toBe(false);
       expect(plan0.yellow.some((y: any) => y.proposalKind === 'propose_emergency_card')).toBe(true);
       const emergencyYellow = plan0.yellow.find((y: any) => y.proposalKind === 'propose_emergency_card');
       expect(plan0.yellow.some((y: any) => y.proposalKind === 'merge_duplicate_concepts' && (y.targetIds.includes(cS) || y.targetIds.includes(cP)))).toBe(false);

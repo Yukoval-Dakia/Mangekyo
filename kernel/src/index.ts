@@ -12,6 +12,7 @@ export { createAuthorizedFactReader, snapshotFactReaders } from './commands/read
 export { readable } from './commands/fact-collection.ts';
 export { LifecycleError } from './lifecycle.ts';
 export type { DbTransaction, ReadTransaction } from './db/types.ts';
+export { expireGardeningJournal, readRetrievalTierCounts, reclassifyRetrievalTiers, type RetrievalTierSummary } from './retrieval-tiers.ts';
 export { lockLearner, withinLearnerTransaction, withLearnerLock } from './db/learner.ts';
 export { parseManifest, type Manifest, type ManifestInput } from './derivations/manifest.ts';
 export { createPropagationHooks } from './derivations/propagation.ts';

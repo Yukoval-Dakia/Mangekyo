@@ -22,7 +22,8 @@ import { RequestError } from './sessions.ts';
 import type { TextbookPulseHost } from './textbook-pulse.ts';
 import { readWorkbookAssessment } from './workbook-assessment.ts';
 
-export function openTransparency(db: Db, pulseHost?: TextbookPulseHost, learner: LearnerId = studioLearner) {
+export function openTransparency(db: Db, pulseHost?: TextbookPulseHost, learner: LearnerId = studioLearner,
+  extras?: { readonly gardening?: (tx: ReadTransaction, check: CheckNotionRead) => Promise<unknown> }) {
   const networkHost = openMemoryNetwork(db);
   const settingsId = factId(stableId('research-settings', learner));
   const readScope = <T>(run: (tx: ReadTransaction, check: CheckNotionRead) => Promise<T>) => notionReadScope(db, learner, { readOnly: true }).read(run);
@@ -40,11 +41,12 @@ export function openTransparency(db: Db, pulseHost?: TextbookPulseHost, learner:
     projectGraphMastery: projectGraphMastery as never, withCapturedPaperReview: withCapturedPaperReview as never,
     readActiveNotionSelectionSummary: readActiveNotionSelectionSummary as never,
   }, {
-    settingsId, pulseHost, readScope,
+    settingsId, pulseHost, readScope, gardening: extras?.gardening,
     examScope: notionReadScope(db, learner).read as never,
     readNetwork: input => networkHost.readNetwork(input as never),
   });
   return {
+    masterySnapshot: host.masterySnapshot,
     examForecast: host.examForecast,
     knowledgeGraph: (query?: URLSearchParams) => host.knowledgeGraph(query, invalidPurpose),
     memoryOverview: host.memoryOverview,

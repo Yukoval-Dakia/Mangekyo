@@ -2,16 +2,20 @@ import type {
   FactId, KbDanglingReferenceWire, KbEntropyRadarWire, KbGardeningDuplicateTargetIdsWire,
   KbGardeningPlanWire, KbStaleUnusedDraftWire, Revision,
 } from '@mangekyo/kernel';
+import { factId, stableId } from '@mangekyo/kernel';
+import { normalizeKnowledgeName } from '@mangekyo/module-content/facts/knowledge-entity';
 import {
   addSetValue, compareText, entityRedirectTarget, indexLatestById, parseIsoMs, parseOptionalIsoMs, purposeAllowed,
-} from './content-guard.ts';
+} from '@mangekyo/module-content/facts/content-guard';
 import {
   findDuplicateEntityCandidates, followEntityRedirect,
   type DuplicateEntityCandidate, type ResolvableEntityInput,
-} from './entity-resolver.ts';
-import { evolveGraphCommand } from './graph-evolution.ts';
+} from '@mangekyo/module-content/facts/entity-resolver';
+import { evolveGraphCommand } from '@mangekyo/module-content/facts/graph-evolution';
 
-export type KbEntityAssetInput = ResolvableEntityInput & { readonly sticky?: boolean; readonly updatedAt?: string };
+export type KbEntityAssetInput = ResolvableEntityInput & {
+  readonly sticky?: boolean; readonly updatedAt?: string; readonly learnerAuthored?: boolean; readonly hasDefinition?: boolean;
+};
 export type KbTextbookPageInput = {
   readonly id: FactId; readonly title: string; readonly rev?: Revision; readonly updatedAt?: string;
   readonly purpose?: readonly string[]; readonly sticky?: boolean; readonly userAuthoredBlockIds?: readonly string[];
@@ -27,6 +31,17 @@ export type KbQuestionInput = {
 export type KbEdgeInput = {
   readonly id: FactId; readonly kind: string; readonly fromId: FactId; readonly toId: FactId;
   readonly sticky?: boolean; readonly purpose?: readonly string[];
+  readonly verified?: boolean;
+};
+export type KbMistakeSignal = {
+  readonly id: FactId; readonly rev: number; readonly epoch: string; readonly text: string; readonly conceptIds: readonly FactId[];
+  readonly evidence: readonly { id: FactId; rev: number; epoch: string; itemId: string; direction: string }[];
+  readonly forgotten?: boolean; readonly superseded?: boolean; readonly purpose?: readonly string[];
+};
+export type KbAttemptOutcome = { readonly id: FactId; readonly rev: number; readonly epoch: string; readonly incorrectItems: readonly string[] };
+export type KbCrystalInput = {
+  readonly id: FactId; readonly rev: number; readonly conceptId: FactId; readonly patternKey: string; readonly rule: string;
+  readonly sourceRefs: readonly { id: FactId; rev: number; epoch: string }[]; readonly withdrawn?: 'learner' | 'revoked';
 };
 export type KbMistakeNoteInput = {
   readonly id: FactId; readonly targetId: FactId; readonly targetKind: 'chapter' | 'concept';
@@ -36,12 +51,15 @@ export type KbMistakeNoteInput = {
 export type KbGardeningThresholds = {
   readonly duplicateMinScore?: number; readonly staleDraftDays?: number;
   readonly compressionMinNotes?: number; readonly coarseConceptMinQuestions?: number;
+  readonly crystalMinAttempts?: number;
 };
 export type KbGardeningSnapshot = {
   readonly nowIso: string; readonly requiredPurpose?: string; readonly revokedIds?: ReadonlySet<FactId>;
   readonly entities?: readonly KbEntityAssetInput[]; readonly textbookPages?: readonly KbTextbookPageInput[];
   readonly questions?: readonly KbQuestionInput[]; readonly edges?: readonly KbEdgeInput[];
   readonly knownLiveIds?: ReadonlySet<FactId>; readonly mistakeNotes?: readonly KbMistakeNoteInput[];
+  readonly mistakeSignals?: readonly KbMistakeSignal[]; readonly attemptOutcomes?: readonly KbAttemptOutcome[];
+  readonly crystals?: readonly KbCrystalInput[];
   readonly thresholds?: KbGardeningThresholds;
 };
 export type KbDanglingReferenceReason = KbDanglingReferenceWire['reason'];
@@ -65,16 +83,22 @@ export type KbEntropyRadarReport = Omit<KbEntropyRadarWire, 'duplicateConcepts' 
   readonly danglingReferences: readonly KbDanglingReference[]; readonly staleUnusedDrafts: readonly KbStaleUnusedDraft[];
   readonly compressionCandidates: readonly KbCompressionCandidate[]; readonly coarseConcepts: readonly KbCoarseConceptCandidate[];
 };
-export type GardeningGreenActionKind = 'repoint_redirected_reference' | 'archive_stale_unused_draft';
+export type GardeningGreenActionKind =
+  | 'repoint_redirected_reference' | 'archive_stale_unused_draft'
+  | 'normalize_equivalent_alias' | 'retire_invalid_edge' | 'publish_mistake_crystal' | 'retire_mistake_crystal';
 export type GardeningGreenAction = {
   readonly actionId: string; readonly tier: 'green'; readonly actionKind: GardeningGreenActionKind;
-  readonly targetKind: 'edge' | 'textbook_page' | 'question'; readonly targetId: FactId;
+  readonly targetKind: 'edge' | 'textbook_page' | 'question' | 'entity' | 'crystal'; readonly targetId: FactId;
   readonly title: string; readonly reason: string; readonly reversible: true; readonly undo_token: string;
   readonly preview: {
     readonly fromTargetId?: FactId; readonly toTargetId?: FactId; readonly redirectChain?: readonly FactId[];
     readonly previousStatus?: 'draft'; readonly nextStatus?: 'archived';
+    readonly keepId?: FactId; readonly alias?: string; readonly addAlias?: boolean;
+    readonly supersededBy?: FactId; readonly goneTargetId?: FactId; readonly reasonCode?: 'revoked' | 'superseded';
+    readonly crystalId?: FactId; readonly conceptId?: FactId; readonly patternKey?: string; readonly rule?: string;
+    readonly sourceRefs?: readonly { id: FactId; rev: number; epoch: string; itemId: string }[]; readonly expectedRev?: number;
   };
-  readonly suggestedCommand: string;
+    readonly suggestedCommand: string;
 };
 export type GardeningYellowProposalKind =
   | 'merge_duplicate_concepts' | 'propose_emergency_card' | 'cleanup_dangling_reference' | 'propose_split_coarse_concept';
@@ -112,6 +136,24 @@ export type GardeningInboxPlan = Omit<KbGardeningPlanWire, 'radar' | 'green' | '
 type NoteGroup = { readonly targetKind: 'chapter' | 'concept'; readonly targetId: FactId; readonly notes: KbMistakeNoteInput[] };
 const MS_PER_DAY = 86_400_000;
 const DEFAULTS = { duplicateMinScore: 0.72, staleDraftDays: 30, compressionMinNotes: 3, coarseConceptMinQuestions: 25 } as const;
+const entityNames = (entity: KbEntityAssetInput | undefined) =>
+  entity ? [entity.canonicalName, ...(entity.aliases ?? [])].map(normalizeKnowledgeName).filter(Boolean) : [];
+/** Normalization-equivalent (case / width / punctuation), same kind, neither side defines its own body. */
+const exactlyEquivalent = (left: KbEntityAssetInput | undefined, right: KbEntityAssetInput | undefined) => Boolean(
+  left && right && left.kind === right.kind && entityRedirectTarget(left) === null && entityRedirectTarget(right) === null &&
+  !(left.hasDefinition && right.hasDefinition) && entityNames(left).some(name => entityNames(right).includes(name)));
+const edgeKey = (edge: KbEdgeInput) => JSON.stringify([edge.kind, edge.fromId, edge.toId]);
+const patternKeyOf = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '').slice(0, 120);
+/** Whole clauses only: a crystal never ends mid-sentence. */
+function crystalRule(conceptTitle: string, count: number, text: string) {
+  const head = `${conceptTitle}常见错因（${count}次）：`;
+  let rule = head;
+  for (const clause of text.trim().split(/(?<=[。！？；;，,])/u)) {
+    if ([...rule].length + [...clause].length > 90) break;
+    rule += clause;
+  }
+  return rule === head ? '' : rule;
+}
 
 /** 0-token pure domain entropy radar over knowledge entities, textbook pages, questions, edges, and mistake notes. */
 export function scanKbEntropyRadar(snapshot: KbGardeningSnapshot): KbEntropyRadarReport {
@@ -206,10 +248,13 @@ export function scanKbEntropyRadar(snapshot: KbGardeningSnapshot): KbEntropyRada
     }
   };
   for (const edge of edgeById.values()) {
-    if (isRevoked(edge.id) || !purposeAllowed(edge.purpose, requiredPurpose)) { excludedCount += 1; continue; }
+    if (!purposeAllowed(edge.purpose, requiredPurpose)) { excludedCount += 1; continue; }
     const title = `${edge.kind} (${edge.id})`;
+    // Inspect endpoints before the fail-closed exclusion: an edge whose target was revoked is itself
+    // unreadable (so isRevoked), yet it is exactly the zombie edge that must be retired, not skipped.
     inspectReference('edge', edge.id, title, 'fromId', edge.fromId, edge.sticky === true);
     inspectReference('edge', edge.id, title, 'toId', edge.toId, edge.sticky === true);
+    if (isRevoked(edge.id)) { excludedCount += 1; continue; }
     if (edge.kind === 'targets_concept' && !isRevoked(edge.fromId)) {
       const fromQuestion = questionById.get(edge.fromId);
       if (fromQuestion === undefined || purposeAllowed(fromQuestion.purpose, requiredPurpose)) {
@@ -316,6 +361,16 @@ export function scanKbEntropyRadar(snapshot: KbGardeningSnapshot): KbEntropyRada
 export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningInboxPlan {
   const radar = scanKbEntropyRadar(snapshot);
   const entityById = indexLatestById(snapshot.entities);
+  const edgeById = indexLatestById(snapshot.edges);
+  const isRevoked = (id: FactId): boolean => snapshot.revokedIds?.has(id) === true || entityById.get(id)?.revoked === true;
+  const resolveAuthorizedRedirect = (startId: FactId) => {
+    const resolved = followEntityRedirect(startId, entityById);
+    const chainIds = [...resolved.redirectChain, ...(resolved.finalId !== null ? [resolved.finalId] : [])];
+    const anyRevoked = chainIds.some(isRevoked) || (resolved.missingTargetId !== undefined && isRevoked(resolved.missingTargetId));
+    const allAuthorized = resolved.finalId !== null && resolved.finalEntity !== null && !anyRevoked &&
+      chainIds.every(id => purposeAllowed(entityById.get(id)?.purpose, snapshot.requiredPurpose));
+    return { resolved, anyRevoked, allAuthorized };
+  };
   const green: GardeningGreenAction[] = [];
   const yellow: GardeningYellowProposal[] = [];
   const red: GardeningRedGuard[] = [];
@@ -349,6 +404,16 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
         'merge_duplicate_concepts', `重复概念候选「${mergeName}」已设置 sticky 保护，严禁自动或批量合出`);
       continue;
     }
+    const keepEntity = entityById.get(dup.recommendedKeepId);
+    if (exactlyEquivalent(entityById.get(dup.recommendedMergeId), keepEntity)) {
+      const addAlias = keepEntity?.sticky !== true && keepEntity?.learnerAuthored === false;
+      addGreen(`green:alias:${dup.pairKey}`, 'normalize_equivalent_alias', 'entity', dup.recommendedMergeId,
+        addAlias ? '归并等价名称并补入别名' : '归并等价名称',
+        '两个概念的名称规范化后完全等价，已静默归并为同一概念（可 7 天内撤销）',
+        `undo:kb-garden:normalize_equivalent_alias:${dup.pairKey}`,
+        { keepId: dup.recommendedKeepId, alias: mergeName, addAlias }, evolveGraphCommand);
+      continue;
+    }
     const keepNote = entityById.get(dup.recommendedKeepId)?.sticky === true ? '（保留侧已置顶保护）' : '';
     const targetIds: KbGardeningDuplicateTargetIds = [dup.recommendedMergeId, dup.recommendedKeepId];
     addYellow(`yellow:merge:${dup.pairKey}`, 'merge_duplicate_concepts', `合并重复概念：「${mergeName}」→「${keepName}」`,
@@ -373,6 +438,12 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
     }
     if (f.sticky || f.hasUserAuthoredContent === true) continue;
     const refPath = `${f.holderKind} ${f.holderId}.${f.field}`;
+    if (f.holderKind === 'edge' && f.reason === 'revoked') {
+      addGreen(`green:retire_edge:${f.id}`, 'retire_invalid_edge', 'edge', f.holderId, '退休一条目标已失效的知识边',
+        '这条知识关系指向的目标已撤权或删除，已标为失效并保留历史（可 7 天内撤销）',
+        `undo:kb-garden:retire_invalid_edge:${f.id}`, { goneTargetId: f.targetId, reasonCode: 'revoked' }, 'content.withdrawKnowledgeEdge');
+      continue;
+    }
     if (f.reason === 'redirected_entity' && f.resolvedTargetId !== undefined) {
       const tokenKey = `${f.holderKind}:${f.holderId}:${f.field}:${f.targetId}->${f.resolvedTargetId}`;
       const preview = {
@@ -387,6 +458,62 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
     addYellow(`yellow:dangling:${f.id}`, 'cleanup_dangling_reference', `清理悬空引用：${title}`,
       `${refPath} 指向${f.reason === 'revoked' ? '已撤权' : '不存在的'}目标 ${f.targetId}，待人工确认清理`,
       'content.cleanupReference', [f.holderId, f.targetId], { danglingReferenceId: f.id, danglingReason: f.reason });
+  }
+
+  // A verified edge supersedes an unverified edge between the same endpoints; learner-created (sticky) edges are never retired.
+  for (const edge of edgeById.values()) {
+    if (edge.verified || edge.sticky || isRevoked(edge.id)) continue;
+    const stronger = [...edgeById.values()].find(candidate => candidate.verified && !isRevoked(candidate.id) && edgeKey(candidate) === edgeKey(edge));
+    if (!stronger) continue;
+    addGreen(`green:supersede_edge:${edge.id}`, 'retire_invalid_edge', 'edge', edge.id, '用更新的实证关系替代旧关系',
+      '同一对概念之间已有更强的实证边，旧边已标为被替代并保留历史（可 7 天内撤销）',
+      `undo:kb-garden:retire_invalid_edge:${edge.id}`, { supersededBy: stronger.id, reasonCode: 'superseded' }, 'content.withdrawKnowledgeEdge');
+  }
+
+  // Mistake crystals: one rebuildable rule per concept + error pattern, grounded in at least three graded attempts.
+  const minAttempts = Math.max(3, Math.floor(snapshot.thresholds?.crystalMinAttempts ?? 3));
+  const outcomes = new Map((snapshot.attemptOutcomes ?? []).map(outcome => [outcome.id, outcome] as const));
+  const groups = new Map<string, { conceptId: FactId; patternKey: string; text: string; attempts: Map<string, { id: FactId; rev: number; epoch: string; itemId: string }> }>();
+  for (const signal of snapshot.mistakeSignals ?? []) {
+    if (signal.forgotten || signal.superseded || !purposeAllowed(signal.purpose, 'teaching') || !signal.text.trim()) continue;
+    const patternKey = patternKeyOf(signal.text);
+    for (const rawConcept of signal.conceptIds) {
+      const { resolved, allAuthorized } = resolveAuthorizedRedirect(rawConcept);
+      if (!patternKey || !allAuthorized || resolved.finalId === null) continue;
+      const key = `${resolved.finalId}|${patternKey}`;
+      const group = groups.get(key) ?? { conceptId: resolved.finalId, patternKey, text: signal.text, attempts: new Map() };
+      groups.set(key, group);
+      for (const ref of signal.evidence) {
+        const outcome = outcomes.get(ref.id);
+        if (ref.direction === 'support' && outcome && outcome.rev === ref.rev && outcome.epoch === ref.epoch && outcome.incorrectItems.includes(ref.itemId))
+          group.attempts.set(ref.id, { id: ref.id, rev: ref.rev, epoch: ref.epoch, itemId: ref.itemId });
+      }
+    }
+  }
+  const crystals = indexLatestById(snapshot.crystals ?? []);
+  for (const group of groups.values()) {
+    if (group.attempts.size < minAttempts) continue;
+    const rule = crystalRule(entityById.get(group.conceptId)?.canonicalName ?? '这个概念', group.attempts.size, group.text);
+    if (!rule) continue;
+    const crystalId = factId(stableId('mistake-crystal', group.conceptId, group.patternKey));
+    const existing = crystals.get(crystalId);
+    const sourceRefs = [...group.attempts.values()].sort((l, r) => compareText(l.id, r.id)).slice(0, 8);
+    const sameSet = Boolean(existing && existing.sourceRefs.length === sourceRefs.length &&
+      sourceRefs.every(ref => existing.sourceRefs.some(saved => saved.id === ref.id && saved.rev === ref.rev && saved.epoch === ref.epoch)));
+    if ((existing?.withdrawn === 'learner' && sameSet) || (existing && !existing.withdrawn && sameSet && existing.rule === rule)) continue;
+    addGreen(`green:crystal:${crystalId}`, 'publish_mistake_crystal', 'crystal', crystalId, existing ? '更新一条错因规律' : '整理出一条错因规律',
+      `同一概念下已有 ${group.attempts.size} 次同模式失分作答，已凝练成可重建的错因规律（可 7 天内撤销）`,
+      `undo:kb-garden:publish_mistake_crystal:${crystalId}`,
+      { crystalId, conceptId: group.conceptId, patternKey: group.patternKey, rule, sourceRefs, ...(existing ? { expectedRev: existing.rev } : {}) },
+      'companion.publishMistakeCrystal');
+  }
+  for (const crystal of crystals.values()) {
+    if (crystal.withdrawn) continue;
+    const group = groups.get(`${crystal.conceptId}|${crystal.patternKey}`);
+    if (group && group.attempts.size >= minAttempts) continue;
+    addGreen(`green:retire_crystal:${crystal.id}`, 'retire_mistake_crystal', 'crystal', crystal.id, '退库一条失去足够依据的错因规律',
+      '支撑这条规律的原始作答已不足三次，已退出使用并保留溯源（来源撤权导致的退库不可撤销）',
+      `undo:kb-garden:retire_mistake_crystal:${crystal.id}`, { crystalId: crystal.id, expectedRev: crystal.rev }, 'companion.publishMistakeCrystal');
   }
 
   for (const draft of radar.staleUnusedDrafts) {

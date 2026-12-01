@@ -8,6 +8,7 @@ import { organizerNote, organizerNoteType, projectLegacyTextbookNote as legacyVi
 import { sourceReference } from '../../modules/activity/source-values.ts';
 import { parseTextbookPulseClaim, textbookPulseClaimMatches } from '../../modules/activity/textbook-pulse-evidence.ts';
 import { buildConceptAuthoringContext } from '../../modules/learner/authoring-context.ts';
+import { readMistakeCrystals, withMistakeCrystals } from '../../modules/companion/mistake-crystal-read.ts';
 import { textbookShelfMetadata } from '../../modules/learner/record-flow.ts';
 import { editSequence, key, pageId, revision } from '../../modules/content/parse.ts';
 import { buildAuthoredTextbookCommands } from '../../modules/content/textbook-authoring.ts';
@@ -97,7 +98,7 @@ export function openTextbook(
       const resolution = (await resolveAuthorizedProvider({ loadProvider: authoring?.loadProvider }))!;
       const { context, witnesses, snapshots } = await hostFor(learner).snapshot(async tx => {
         const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: teaching, maySend: resolution.maySend });
-        const context = buildConceptAuthoringContext({ ...(topic ? { topic } : {}), ...(conceptId ? { conceptId } : {}), mode }, snap);
+        const context = withMistakeCrystals((await readMistakeCrystals(tx, resolution.maySend)).crystals, buildConceptAuthoringContext({ ...(topic ? { topic } : {}), ...(conceptId ? { conceptId } : {}), mode }, snap));
         if (!context.hasSufficientBasis) throw new RequestError(404, '当前还没有足够的学习资料或练习记录作为教材依据。', 'no_sufficient_basis');
         const witnessIds = [...context.witnessFactIds, ...(context.concept ? [context.concept.id] : []), ...context.sourceSnippets.map(s => s.id)];
         return { context, snapshots, witnesses: authoringWitnesses(snapshots, witnessIds) };

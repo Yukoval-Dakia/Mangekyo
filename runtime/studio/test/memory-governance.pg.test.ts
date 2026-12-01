@@ -1,0 +1,128 @@
+import { expect, it } from 'vitest';
+import { factId, type FactId } from '../../../kernel/src/declarations/ids.ts';
+import type { Db } from '../../../kernel/src/db/types.ts';
+import { expireGardeningJournal } from '../../../kernel/src/retrieval-tiers.ts';
+import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
+import { mistakeCrystalType } from '../../../modules/companion/mistake-crystal-def.ts';
+import { GARDENING_GREEN_LABEL, gardeningOwnerId, readGardeningEffects } from '../../../modules/companion/kb-gardening-host.ts';
+import { diagnosisCrystals, readMistakeCrystals } from '../../../modules/companion/mistake-crystal-read.ts';
+import { mentionsKeypoint } from '../../../executors/memory-engine/utilization.ts';
+import { openCarePause } from '../care-pause.ts';
+import { stableId, studioLearner } from '../identity.ts';
+import { openSilentGardening, w4RoutePack } from '../w4-routes.ts';
+import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
+import { loadStudioTestModule, studioTestCommands } from './modules.ts';
+
+const id = (key: string) => factId(stableId('d2b', key));
+const row = async (db: Db, sql: string, params: readonly unknown[] = []) => (await db.query<Record<string, unknown>>(sql, params as never)).rows[0];
+const value = (db: Db, fact: FactId) => row(db, `SELECT r.data FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+  WHERE f.learner_id=$1 AND f.id=$2`, [studioLearner, fact]).then(found => found?.data as Record<string, unknown> | undefined);
+const tier = (db: Db, fact: FactId) => row(db, 'SELECT tier FROM retrieval_index WHERE learner_id=$1 AND fact_id=$2', [studioLearner, fact]).then(found => found?.tier);
+const gone = (db: Db, fact: FactId) => row(db, 'SELECT retracted_rev IS NOT NULL AS gone FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, fact]).then(found => found?.gone);
+
+it.skipIf(!testDatabaseUrl)('silent gardening: alias merge, edge retirement, crystals, tiers, drafts, D06 cascade and the 7-day undo window', () =>
+  withLearnerDatabase(studioLearner, async db => {
+    const mods = await Promise.all(['activity', 'companion', 'content', 'learner', 'plan', 'capture'].map(loadStudioTestModule));
+    const companion = mods[1]!, content = mods[2]!, learner = mods[3]!;
+    const { sendAs: send } = studioTestCommands(db, mods, 'd2b', 'teaching');
+    const note = id('note'), a = id('a'), b = id('b'), c = id('c'), d = id('d'), question = id('q');
+    await send('activity.organizerCreateNote', 'note', { id: note, title: '微积分', markdown: '求导', materialId: null }, 'learner', 'storage');
+    await send('activity.setWorkspaceTeaching', 'note-use', { id: note, expectedRev: 1, enabled: true }, 'learner', 'storage');
+    const use = { id: note, rev: 2, accessEpoch: '1' };
+    for (const [key, cid, name] of [['c', c, 'ProductRule'], ['d', d, 'QuotientRule']] as const)
+      await send('content.createKnowledgeEntity', key, { id: cid, purpose: 'teaching', entity: { kind: 'concept', canonicalName: name, aliases: [], merged_into: null },
+        resolution: { decision: 'no-match', reason: 'fixture', candidates: [], sourceUses: [use] } });
+    // Legacy exact duplicates that predate the unique name claim: keep is companion-born (so the merge may add an alias),
+    // and the merge side matches through an alias rather than its canonical name.
+    const cRow = await row(db, 'SELECT purpose FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, c]);
+    await db.tx({ learner: studioLearner }, async tx => {
+      for (const [cid, data] of [[a, { kind: 'concept', title: 'ChainRule', blocks: [], aliases: [], merged_into: null }],
+        [b, { kind: 'concept', title: '链式法则', blocks: [], aliases: ['ChainRule'], merged_into: null }]] as const) {
+        await tx.query(`INSERT INTO facts(learner_id,id,type,current_rev,purpose,created_tick,changed_tick) VALUES ($1,$2,'content.asset',1,$3,1,1)`, [studioLearner, cid, cRow!.purpose]);
+        await tx.query(`INSERT INTO fact_revs(learner_id,fact_id,rev,data,purpose,sticky,kind,author,command_id,tick) VALUES ($1,$2,1,$3,$4,false,'value','companion',$2,1)`,
+          [studioLearner, cid, JSON.stringify(data) as never, cRow!.purpose]);
+      }
+    });
+    const aUse = { id: a, rev: 1, accessEpoch: '0' }, cUse = { id: c, rev: 1, accessEpoch: '0' }, dUse = { id: d, rev: 1, accessEpoch: '0' };
+    const claim = { kind: 'prereq_of', scope: 'calculus', from: { kind: 'concept', sourceUse: cUse }, to: { kind: 'concept', sourceUse: aUse }, sourceUses: [cUse, aUse] };
+    await send('content.createKnowledgeEdge', 'weak-edge', { id: id('weak'), purpose: 'teaching', edge: claim });
+    await send('content.recordKnowledgeEdgeEvidence', 'proof', { id: id('proof'), purpose: 'teaching', method: 'trusted_source', edge: claim });
+    await send('content.createVerifiedKnowledgeEdge', 'strong-edge', { id: id('strong'), purpose: 'teaching', edge: claim, verification: { id: id('proof'), rev: 1, accessEpoch: '0' } });
+    await send('content.createKnowledgeEdge', 'dangling-edge', { id: id('dangling'), purpose: 'teaching', edge: { ...claim, from: { kind: 'concept', sourceUse: aUse }, to: { kind: 'concept', sourceUse: dUse }, sourceUses: [aUse, dUse] } });
+    await db.query(`UPDATE facts SET purpose=ARRAY['teaching'],access_epoch=access_epoch+1 WHERE learner_id=$1 AND id=$2`, [studioLearner, d]);
+    const paper = id('paper'), attempts = [id('att1'), id('att2'), id('att3')];
+    await send('activity.saveWorkbookPaper', 'paper', { id: paper, data: { title: '小测', materialId: null, savedAt: '2026-12-01T09:00:00.000Z',
+      questions: [{ id: 'item1', kind: 'numeric', prompt: '求 x² 在 x=1 的导数', answer: 2, tolerance: 0, unit: null, explanation: null }] } }, 'learner', 'storage');
+    await send('activity.setWorkspaceTeaching', 'paper-use', { id: paper, expectedRev: 1, enabled: true }, 'learner', 'storage');
+    for (const [index, attempt] of attempts.entries()) {
+      await send('activity.submitWorkbookAttempt', `att-${index}`, { id: attempt, data: { paperId: paper, requestId: `att-req-00${index + 1}`, submittedAt: '2026-12-01T09:05:00.000Z', answers: { item1: '0' } } }, 'learner', 'storage');
+      await send('activity.setWorkspaceTeaching', `att-use-${index}`, { id: attempt, expectedRev: 1, enabled: true }, 'learner', 'storage');
+    }
+    for (const [index, attempt] of attempts.entries()) {
+      await send('companion.manageMemoryAssertion', `hypothesis-${index}`, { id: id(`hypothesis-${index}`), action: 'save',
+        data: { text: '把切线斜率和函数值混在一起', scope: { subject: '微积分' }, links: [{ kind: 'concept', id: a }],
+          evidence: [{ id: attempt, rev: 2, itemId: 'item1', direction: 'support' }] } });
+      await send('companion.manageMemoryAssertion', `hypothesis-teach-${index}`, { id: id(`hypothesis-${index}`), action: 'teaching', expectedRev: 1, enabled: true }, 'learner', 'storage');
+    }
+    await send('content.saveQuestion', 'question', { id: question, purpose: 'teaching', asset: { kind: 'question', title: '求导', promptBlockId: 'p', blocks: [{ id: 'p', parentId: null, body: { kind: 'text', text: '求 x² 在 x=1 的导数' } }] } });
+    const questionSourceRef = JSON.stringify({ v: 1, fact: { id: question, rev: 1, type: 'content.asset' }, anchor: { kind: 'block', blockId: 'p' } });
+    const questionBasis = { id: question, rev: 1, epoch: '0', type: 'content.asset' };
+    for (let version = 1; version <= 5; version++) {
+      await send('content.proposeQuestionMeta', `propose-${version}`, { id: question, expectedRev: version, append_metadata: { tags: [{ kind: 'target_skill', term: 'ChainRule', scope: 'calculus', source_ref: questionSourceRef }], solutions: [] }, basis: [questionBasis] }); // learner = accepted proposal; companion+destructive would only stage a proposal
+      if (version < 5) await send('content.correctQuestion', `edit-${version}`, { id: question, expectedRev: version, patch: { title: `求导 v${version + 1}` }, basis: [] });
+    }
+    const pending = async () => (await row(db, `SELECT count(*)::int AS n FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+      WHERE f.learner_id=$1 AND f.type='content.questionMetaDraft' AND f.retracted_rev IS NULL AND r.data->'append_metadata'<>'null'::jsonb`, [studioLearner]))!.n;
+    expect(await pending()).toBe(1);
+
+    const silent = openSilentGardening(db, { carePause: openCarePause(db, companion), content, learner, companion,
+      masterySnapshot: async () => ({ mastery: new Map([[c, { status: 'steady', independentCount: 2 }]]), attempts: [] }) });
+    const first = await silent() as { applied: string[]; skipped: unknown[] };
+    expect(first.skipped).toEqual([]);
+    expect(first.applied.map(action => action.split(':')[1])).toEqual(expect.arrayContaining(['alias', 'supersede_edge', 'retire_edge', 'crystal']));
+    expect((await value(db, b))!.merged_into).toBe(a);
+    expect((await value(db, a))!.aliases).toEqual(['链式法则']); // the merge-side canonical name becomes a real alias
+    expect(await gone(db, id('strong'))).toBe(false);
+    for (const edge of [id('weak'), id('dangling')]) expect(await gone(db, edge)).toBe(true);
+    const crystalId = (await row(db, 'SELECT id FROM facts WHERE learner_id=$1 AND type=$2', [studioLearner, mistakeCrystalType]))!.id as FactId;
+    const crystal = (await value(db, crystalId))!;
+    expect(crystal.sourceRefs).toHaveLength(3);
+    expect([...String(crystal.rule)].length).toBeLessThanOrEqual(90);
+    expect([await tier(db, crystalId), await tier(db, c), await tier(db, id('hypothesis-0'))]).toEqual(['warm', 'cold', 'hot']);
+    expect(await tier(db, a)).toBeTruthy();
+    const opened = await db.snapshot({ learner: studioLearner }, tx => readMistakeCrystals(tx, () => true));
+    expect(opened.crystals).toHaveLength(1);
+    expect(diagnosisCrystals({ concept_history: { state: 'observed', concepts: [{ conceptId: a }] } }, opened.crystals)[0]?.rule).toBe(crystal.rule);
+    expect(mentionsKeypoint('你把切线斜率和函数值混在一起了', 'ChainRule常见错因（3次）：把切线斜率和函数值混在一起')).toBe(true);
+    const effects = await db.snapshot({ learner: studioLearner }, async tx => (await readGardeningEffects(tx)).green.map(item => ({ actionId: item.actionId, token: item.undoToken, at: item.recordedAt })));
+    expect(effects.every(item => Boolean(item.at))).toBe(true);
+
+    const server = await startStudioHttp(db, { routePacks: [w4RoutePack(db, { carePause: openCarePause(db, companion), content, learner, companion })] });
+    const post = studioJsonApi<{ error?: string }>(server.origin);
+    try {
+      const alias = effects.find(item => item.actionId.startsWith('green:alias:'))!, retired = effects.find(item => item.actionId.startsWith('green:retire_edge:'))!;
+      expect((await post('POST', '/api/kb/gardening/undo', { actionId: alias.actionId, undo_token: alias.token, requestId: 'undo-alias' })).status).toBe(200);
+      expect((await value(db, b))!.merged_into).toBeNull();
+      expect((await value(db, a))!.aliases).toEqual([]);
+      await db.query(`UPDATE effects SET result=jsonb_set(result,'{recordedAt}','"2020-01-01T00:00:00.000Z"') WHERE learner_id=$1 AND owner_id=$2 AND label=$3 AND result->>'actionId'=$4`,
+        [studioLearner, gardeningOwnerId, GARDENING_GREEN_LABEL, retired.actionId]);
+      const expired = await post('POST', '/api/kb/gardening/undo', { actionId: retired.actionId, undo_token: retired.token, requestId: 'undo-late' });
+      expect(expired.status).toBe(409);
+      expect(expired.body?.error).toContain('7 天');
+      await db.tx({ learner: studioLearner }, async tx => {
+        expect(await expireGardeningJournal(tx, new Date())).toBeGreaterThan(0);
+        const saved = (await readGardeningEffects(tx)).green.find(item => item.actionId === retired.actionId);
+        expect((saved!.result.action as Record<string, unknown>).title).toBeUndefined();
+      });
+    } finally { await server.close(); }
+
+    await db.tx({ learner: studioLearner }, async tx => {
+      await tx.query(`UPDATE facts SET purpose=ARRAY['storage'],access_epoch=access_epoch+1 WHERE learner_id=$1 AND id=$2`, [studioLearner, attempts[0]!]);
+      expect((await tx.query('SELECT 1 FROM retrieval_index WHERE learner_id=$1 AND fact_id=$2', [studioLearner, crystalId])).rowCount).toBe(0);
+    });
+    expect((await db.snapshot({ learner: studioLearner }, tx => readMistakeCrystals(tx, () => true))).crystals).toEqual([]);
+    const second = await silent() as { applied: string[]; skipped: unknown[]; scanned: number };
+    expect(second.applied.map(action => action.split(':')[1])).toContain('retire_crystal');
+    expect(await value(db, crystalId)).toMatchObject({ withdrawn: 'revoked', rule: '', sourceRefs: [] });
+    expect((await value(db, b))!.merged_into).toBeNull();
+  }));

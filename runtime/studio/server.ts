@@ -53,7 +53,7 @@ import { recordTerminalFailure, teach } from './teach.ts';
 import { openTextbook } from './textbook.ts';
 import { openTransparency } from './transparency.ts';
 import { w3RoutePack } from './w3-routes.ts';
-import { w4RoutePack } from './w4-routes.ts';
+import { openSilentGardening, w4RoutePack } from './w4-routes.ts';
 import { w5RoutePack } from './w5-routes.ts';
 import { openWorkbookAssessment, workbookAssessmentSlot, type WorkbookAssessmentHost } from './workbook-assessment.ts';
 import { workbookBacktrace } from './workbook-backtrace.ts';
@@ -99,9 +99,10 @@ const [activity, capture, content, companion, learner, plan] = await Promise.all
 const declarationSurface = deriveDeclarationSurface([activity, capture, content, companion, learner, plan]);
 const understandingTransport = (await loadHostModule<UnderstandingTransport>('MANGEKYO_UNDERSTANDING_MODULE', 'understandingTransport', '宿主模块须导出 understandingTransport')) ?? createSettingsUnderstandingTransport(() => loadSettings(), { maySend: backgroundExtractionRecipient });
 const carePause = openCarePause(db, companion);
+const silentGardening = openSilentGardening(db, { carePause, content, learner, companion, masterySnapshot: openTransparency(db).masterySnapshot });
 const research = openResearch(db, activity, companion, understandingTransport, undefined, carePause);
 const maintenance = openKnowledgeMaintenance(db, {
-  content, activity, carePause, afterFactsChanged: research.activityChanged,
+  content, activity, carePause, afterFactsChanged: research.activityChanged, silentGardening,
 });
 const captureHooks = createStudioCommandHooks({ afterFactsChanged: research.activityChanged });
 const intake = openIntake(db, capture, content, captureHooks);
@@ -148,10 +149,10 @@ async function openWeb() {
     capturePapers: openCapturePapers(db, capture, activity, captureHooks), workspace: openWorkspaceAccess(db, activity, content, capture, plan, research.activityChanged),
     research, recall, retention, retentionComparison,
     iqdb: openIqdb(db, Boolean(iqdbHost), workbook.issueBank, content, activityHooks, activity, capture, { savePaper: workbook.save, pythonHost }),
-    transparency: openTransparency(db, pulseHost), carePause, declarationSurface,
+    transparency: openTransparency(db, pulseHost, undefined, { gardening: silentGardening.health }), carePause, declarationSurface,
     routePacks: [
       w3RoutePack(db, workbook.issueBank),
-      w4RoutePack(db, { carePause, content, learner }),
+      w4RoutePack(db, { carePause, content, learner, companion }),
       w5RoutePack(db, { pythonHost, hooks: activityHooks }),
       shadowLoop.routes,
       openMemorize(db, activityHooks).routes,

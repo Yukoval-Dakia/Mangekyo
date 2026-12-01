@@ -1,7 +1,7 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
 import { assetType, checkQuestionTeachingSources, questionAsset, refreshPurposeOnlyTeachingSources } from '../asset.ts';
 import { fields, pageId, record, revision } from '../parse.ts';
-import { parseQuestionMetaDraft, questionMetaDraftId, questionMetaDraftType, readQuestionState } from '../question-state.ts';
+import { parseQuestionMetaDraft, questionMetaDraftId, questionMetaDraftType, readQuestionState, supersedePendingMetaDraft } from '../question-state.ts';
 
 export default defineCommand({
   type: 'content.setQuestionTeaching',
@@ -35,7 +35,10 @@ export default defineCommand({
     return [
       { kind: 'set_purpose', id, expectedRev, purpose },
       { kind: 'set_purpose', id: state.ref.id, expectedRev: state.ref.rev, purpose },
-      { kind: 'set_purpose', id: metadata.ref.id, expectedRev: metadata.ref.rev, purpose: ['storage'] },
+      ...await (async () => {
+        const superseded = await supersedePendingMetaDraft(ctx.read, question.ref);
+        return superseded.length ? superseded : [{ kind: 'set_purpose' as const, id: metadata.ref.id, expectedRev: metadata.ref.rev, purpose: ['storage'] }];
+      })(),
       { kind: 'create', id: await questionMetaDraftId({ ...question.ref, rev: nextRev }),
         factType: questionMetaDraftType, purpose, data: { ...draft, expectedRev: nextRev, basis: refreshedDraftBasis },
       },

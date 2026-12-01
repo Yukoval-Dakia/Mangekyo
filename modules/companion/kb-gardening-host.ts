@@ -1,4 +1,5 @@
 import {
+  expireGardeningJournal, reclassifyRetrievalTiers,
   listGardeningContent,
   listGardeningDependencies,
   derivationId,
@@ -15,7 +16,9 @@ import {
   type SlotRef,
 } from '@mangekyo/kernel';
 import { addSetValue, purposeAllowed } from '@mangekyo/module-content/facts/content-guard';
-import type { GardeningGreenAction, GardeningInboxPlan, GardeningYellowProposal, KbGardeningSnapshot } from '@mangekyo/module-content/facts/kb-gardening';
+import { normalizeKnowledgeName } from '@mangekyo/module-content/facts/knowledge-entity';
+import { stableMasteryConcepts } from './retrieval-tiers.ts';
+import type { GardeningGreenAction, GardeningInboxPlan, GardeningYellowProposal, KbGardeningSnapshot } from './kb-gardening.ts';
 import { questionStateId } from '@mangekyo/module-content/facts/question-state';
 
 /** Studio host assembly for the knowledge-gardening inbox (pure domain snapshot + effect planning). */
@@ -28,6 +31,23 @@ export const GARDENING_DECISION_LABEL = 'kb-gardening-decision';
 export const GARDENING_GREEN_LABEL = 'kb-gardening-green';
 export const GARDENING_UNDO_LABEL = 'kb-gardening-undo';
 export const COMPANION_GENERATED_TAG = 'studio:companion-generated';
+export const GARDENING_UNDO_WINDOW_MS = 7 * 86_400_000;
+const addKnowledgeAliasCommand = 'content.addKnowledgeAlias';
+const removeKnowledgeAliasCommand = 'content.removeKnowledgeAlias';
+const restoreKnowledgeEntityCommand = 'content.restoreKnowledgeEntity';
+const publishMistakeCrystalCommand = 'companion.publishMistakeCrystal';
+const attemptType = 'activity.workbookAttempt';
+
+type AuxRow = { id: FactId; type: string; rev: Revision; accessEpoch: string; purpose: string[]; retracted: boolean; data: Record<string, unknown> };
+const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+const incorrectItems = (data: Record<string, unknown>) => Array.isArray(data.feedback)
+  ? data.feedback.map(item => record(item)).filter(item => item.result === 'incorrect' || item.result === 'partial').map(item => String(item.questionId)) : [];
+const refOf = (value: unknown) => {
+  const ref = record(value);
+  return typeof ref.id === 'string' && typeof ref.rev === 'number'
+    ? { id: factId(ref.id), rev: ref.rev, epoch: String(ref.accessEpoch ?? ''), itemId: String(ref.itemId ?? ref.anchor ?? ''), direction: String(ref.direction ?? '') }
+    : undefined;
+};
 
 const bumpCount = (map: Map<FactId, number>, id: FactId) => map.set(id, (map.get(id) ?? 0) + 1);
 const edgeEndpointId = (raw: unknown): FactId | undefined =>
@@ -157,7 +177,13 @@ export async function scanKbHostContent(
   const attemptCounts = new Map<FactId, number>();
   const externalRefCounts = new Map<FactId, number>();
   const stoppedQuestionIds = new Set<FactId>();
-  for (const aux of auxRows as { id: FactId; type: string; rev: number; accessEpoch: string; purpose: string[]; retracted: boolean; data: Record<string, unknown> }[]) {
+  const attemptOutcomes: NonNullable<KbGardeningSnapshot['attemptOutcomes']>[number][] = [];
+  const mistakeSignals: NonNullable<KbGardeningSnapshot['mistakeSignals']>[number][] = [];
+  const crystals: NonNullable<KbGardeningSnapshot['crystals']>[number][] = [];
+  const auxTyped = auxRows as AuxRow[];
+  const supersededAssertions = new Set(auxTyped.filter(aux => aux.type === 'companion.memoryAssertion')
+    .map(aux => record(record(aux.data.belief).supersedes).id).filter((id): id is string => typeof id === 'string'));
+  for (const aux of auxTyped) {
     if (aux.type === 'capture.source') {
       const ok = !aux.retracted && purposeAllowed(aux.purpose, 'storage') &&
         await verifyContent({ id: aux.id, rev: aux.rev, accessEpoch: aux.accessEpoch }, aux.type);
@@ -175,6 +201,26 @@ export async function scanKbHostContent(
         if (aux.type === 'activity.workbookAttempt') bumpCount(attemptCounts, qId);
         bumpCount(externalRefCounts, qId);
       }
+    }
+    if (aux.type === attemptType) {
+      attemptOutcomes.push({ id: aux.id, rev: aux.rev, epoch: aux.accessEpoch, incorrectItems: [...new Set(incorrectItems(aux.data ?? {}))] });
+    } else if (aux.type === 'companion.memoryAssertion') {
+      const data = aux.data ?? {}, scope = record(data.scope), links = Array.isArray(data.links) ? data.links.map(record) : [];
+      const evidence = (Array.isArray(data.evidence_refs) ? data.evidence_refs : Array.isArray(data.evidence) ? data.evidence : []).map(refOf).filter((ref): ref is NonNullable<ReturnType<typeof refOf>> => Boolean(ref));
+      mistakeSignals.push({
+        id: aux.id, rev: aux.rev, epoch: aux.accessEpoch, text: String(data.text ?? ''), purpose: aux.purpose,
+        conceptIds: [...new Set([...links.filter(link => link.kind === 'concept' && typeof link.id === 'string').map(link => link.id as FactId),
+          ...(scope.kind === 'object' && typeof scope.object === 'string' ? [scope.object as FactId] : [])])],
+        evidence, forgotten: record(data.belief).forgotten === true, superseded: supersededAssertions.has(aux.id),
+      });
+    } else if (aux.type === 'companion.mistakeCrystal') {
+      const data = aux.data ?? {};
+      crystals.push({ id: aux.id, rev: aux.rev, conceptId: String(data.conceptId) as FactId, patternKey: String(data.patternKey ?? ''), rule: String(data.rule ?? ''),
+        sourceRefs: (Array.isArray(data.sourceRefs) ? data.sourceRefs.map(refOf).filter((ref): ref is NonNullable<ReturnType<typeof refOf>> => Boolean(ref)) : [])
+          .map(ref => ({ id: ref.id, rev: ref.rev, epoch: ref.epoch })),
+        ...(data.withdrawn === 'learner' || data.withdrawn === 'revoked' ? { withdrawn: data.withdrawn } : {}) });
+      entries.set(aux.id, { id: aux.id, type: aux.type, rev: aux.rev, accessEpoch: aux.accessEpoch, purpose: aux.purpose, sticky: false,
+        retracted: aux.retracted, anyLearnerRev: false, data, revoked: aux.retracted });
     }
   }
 
@@ -213,6 +259,7 @@ export async function scanKbHostContent(
         const mergedInto = typeof row.data.merged_into === 'string' ? row.data.merged_into as FactId : null;
         entities.push({
           id: row.id, kind, canonicalName: title, ...(row.revoked ? { revoked: true } : {}),
+          learnerAuthored: row.anyLearnerRev === true, hasDefinition: Array.isArray(row.data.blocks) && row.data.blocks.length > 0,
           ...(Array.isArray(row.data.aliases) && !row.revoked
             ? { aliases: row.data.aliases.filter((a): a is string => typeof a === 'string') } : {}),
           ...(mergedInto ? { merged_into: mergedInto } : {}),
@@ -245,7 +292,8 @@ export async function scanKbHostContent(
       const fromId = edgeEndpointId(row.data.from);
       const toId = edgeEndpointId(row.data.to);
       if (!fromId || !toId) continue;
-      edges.push({ id: row.id, kind: String(row.data.kind ?? ''), fromId, toId, sticky: row.sticky, purpose: row.purpose });
+      edges.push({ id: row.id, kind: String(row.data.kind ?? ''), fromId, toId, sticky: row.sticky, purpose: row.purpose,
+        ...(row.data.verification != null ? { verified: true } : {}) });
       bumpCount(referenceCounts, fromId);
       bumpCount(referenceCounts, toId);
       continue;
@@ -272,6 +320,7 @@ export async function scanKbHostContent(
     snapshot: {
       nowIso: new Date(nowMs).toISOString(), requiredPurpose: 'storage',
       revokedIds, knownLiveIds, entities, textbookPages, questions, edges, mistakeNotes,
+      mistakeSignals, attemptOutcomes, crystals,
     },
   };
 }
@@ -281,7 +330,7 @@ export type GardeningDecisionRow = {
 };
 export type GardeningGreenRow = {
   readonly stepKey: string; readonly actionId: string; readonly undoToken: string;
-  readonly result: Record<string, unknown>; readonly undone: boolean;
+  readonly result: Record<string, unknown>; readonly undone: boolean; readonly recordedAt: string | null;
 };
 
 const decodeRow = (row: Record<string, unknown>): { stepKey: string; result: Record<string, unknown> } | null => {
@@ -322,7 +371,8 @@ export async function readGardeningEffects(tx: ReadTransaction) {
     const undoToken = typeof result.undoToken === 'string' ? result.undoToken
       : typeof actionObj?.undo_token === 'string' ? actionObj.undo_token : '';
     if (actionId && result.status === 'executed' && undoToken) {
-      green.push({ stepKey, actionId, undoToken, result, undone: undoneTokens.has(undoToken) || undoneLegacyActionIds.has(actionId) });
+      green.push({ stepKey, actionId, undoToken, result, undone: undoneTokens.has(undoToken) || undoneLegacyActionIds.has(actionId),
+        recordedAt: typeof result.recordedAt === 'string' ? result.recordedAt : null });
     }
   }
   return { decisions, green, undoneTokens };
@@ -352,6 +402,9 @@ function isGreenExecutionAuthorized(row: GardeningGreenRow, entries: ReadonlyMap
       (!preview?.toTargetId || isLiveEntry(entries, preview.toTargetId)) &&
       !(preview?.fromTargetId && entries.get(String(preview.fromTargetId))?.revoked);
   }
+  if (undo.kind === 'undo_alias') return isLiveEntry(entries, undo.entityId);
+  if (undo.kind === 'restore_retired_edge') return entries.get(String(undo.withdrawnEdgeId))?.retracted === true;
+  if (undo.kind === 'undo_crystal' || undo.kind === 'retired_crystal') return isLiveEntry(entries, undo.crystalId);
   return false;
 }
 
@@ -641,7 +694,14 @@ async function planGreenCommands(
   context: { entries: Map<string, HostContentRow>; questionStateRev?: (questionId: string) => Promise<number | undefined>; nowIso: string },
 ): Promise<GardeningExecutionPlan> {
   const { entries } = context;
-  const target = requireRow(liveEntry(entries, green.targetId), 409, '绿灯目标已不可用，请刷新后重试。', 'action_stale');
+  // A zombie edge is fail-closed (revoked) precisely because its target is gone; it must still be retrievable for retirement.
+  const retireableEdge = (id: string) => { const found = entries.get(id); return found && !found.retracted && found.type === 'content.knowledgeEdge' ? found : undefined; };
+  // A brand-new crystal has no row yet; its publish command creates it (the branch below re-resolves `existing` itself).
+  const newCrystal = green.actionKind === 'publish_mistake_crystal' && !entries.has(green.targetId)
+    ? { id: green.targetId, type: 'companion.mistakeCrystal', rev: 0 as Revision, accessEpoch: '0', purpose: [], sticky: false, retracted: false, anyLearnerRev: false, data: {}, revoked: false }
+    : undefined;
+  const target = newCrystal ?? requireRow(green.actionKind === 'retire_invalid_edge' ? retireableEdge(green.targetId) : liveEntry(entries, green.targetId),
+    409, '绿灯目标已不可用，请刷新后重试。', 'action_stale');
   if (target.sticky) reject(403, '目标已设置 sticky 保护。', 'red_guardrail');
   const decision = { proposalId: green.actionId, decision: 'apply_green' as const };
   const base = {
@@ -678,6 +738,62 @@ async function planGreenCommands(
       };
     }
     return reject(409, '该绿灯目标类型不支持归档。', 'action_stale');
+  }
+
+  if (green.actionKind === 'normalize_equivalent_alias') {
+    if (green.targetKind !== 'entity') reject(409, '仅支持归并概念实体。', 'action_stale');
+    const { keepId, alias, addAlias } = green.preview;
+    const keep = requireRow(typeof keepId === 'string' ? liveEntry(entries, keepId) : undefined, 409, '保留侧实体已不可用，请刷新后重试。', 'action_stale');
+    if (typeof alias !== 'string' || typeof keep.data.merged_into === 'string') reject(409, '保留侧实体已成为重定向实体。', 'action_stale');
+    const commands: GardeningCommandSpec[] = [{
+      type: evolveGraphCommand, actor: 'learner', commandKey: `alias-merge:${green.actionId}`,
+      input: { action: 'merge', id: target.id, expectedRev: target.rev, into: keep.id, targetRev: keep.rev },
+    }];
+    const keepNames = [keep.data.title, ...(Array.isArray(keep.data.aliases) ? keep.data.aliases : [])]
+      .filter((name): name is string => typeof name === 'string').map(normalizeKnowledgeName);
+    // Record only an alias this run actually adds, so undo never strips a pre-existing one.
+    const added = addAlias === true && typeof alias === 'string' && !keepNames.includes(normalizeKnowledgeName(alias));
+    if (added)
+      commands.push({ type: addKnowledgeAliasCommand, actor: 'companion', commandKey: `alias-add:${green.actionId}`,
+        input: { id: keep.id, expectedRev: keep.rev, alias } });
+    return { decision, commands, green: { ...base, undo: { kind: 'undo_alias', entityId: target.id, keepId: keep.id, alias, addAlias: added } } };
+  }
+
+  if (green.actionKind === 'retire_invalid_edge') {
+    if (green.targetKind !== 'edge') reject(409, '仅支持退休知识边。', 'action_stale');
+    const { goneTargetId, supersededBy } = green.preview;
+    if (typeof goneTargetId === 'string') {
+      const gone = entries.get(goneTargetId);
+      if (!gone || !(gone.revoked || gone.retracted)) reject(409, '失效目标当前仍可读，未退休这条边。', 'action_stale');
+    }
+    if (typeof supersededBy === 'string') {
+      const stronger = entries.get(supersededBy);
+      if (!stronger || stronger.retracted || stronger.revoked || stronger.data.verification == null) reject(409, '更强的实证边已不可用。', 'action_stale');
+    }
+    return { decision, commands: [{ type: 'content.withdrawKnowledgeEdge', actor: 'learner', commandKey: `retire:${green.actionId}`, input: { id: target.id, expectedRev: target.rev } }],
+      green: { ...base, undo: { kind: 'restore_retired_edge', withdrawnEdgeId: target.id, originalEdge: stripEdgeVerification(target.data),
+        originalPurpose: purposeAllowed(target.purpose, 'teaching') ? 'teaching' : 'storage', ...(typeof goneTargetId === 'string' ? { goneTargetId } : {}) } } };
+  }
+
+  if (green.actionKind === 'publish_mistake_crystal' || green.actionKind === 'retire_mistake_crystal') {
+    const { crystalId, expectedRev } = green.preview;
+    const crystal = requireRow(typeof crystalId === 'string' ? crystalId : undefined, 409, '错因规律标识缺失。', 'action_stale');
+    const existing = entries.get(crystal);
+    if (existing?.revoked || existing?.retracted || (expectedRev !== undefined && (!existing || existing.rev !== expectedRev)))
+      reject(409, '错因规律已变化，请刷新后重试。', 'action_stale');
+    if (green.actionKind === 'retire_mistake_crystal') {
+      return { decision, commands: [{ type: publishMistakeCrystalCommand, actor: 'learner', purpose: 'storage', commandKey: `crystal-retire:${green.actionId}`,
+        input: { action: 'withdraw', id: crystal, expectedRev, by: 'revoked' } }],
+        green: { ...base, undo: { kind: 'retired_crystal', crystalId: crystal } } };
+    }
+    const { conceptId, patternKey, rule, sourceRefs } = green.preview;
+    const refs = Array.isArray(sourceRefs) ? sourceRefs : [];
+    if (typeof conceptId !== 'string' || typeof patternKey !== 'string' || typeof rule !== 'string' || refs.length < 3)
+      reject(409, '错因规律缺少完整依据。', 'action_stale');
+    return { decision, commands: [{ type: publishMistakeCrystalCommand, actor: 'companion', purpose: 'storage', commandKey: `crystal:${green.actionId}`,
+      input: { action: 'publish', id: crystal, ...(existing ? { expectedRev: existing.rev } : {}),
+        data: { conceptId, patternKey, rule, sourceRefs: refs.map(ref => ({ ...ref, accessEpoch: ref.epoch, direction: 'support' })) } } }],
+      green: { ...base, undo: { kind: 'undo_crystal', crystalId: crystal, priorRev: existing?.rev ?? null } } };
   }
 
   if (green.actionKind === 'repoint_redirected_reference') {
@@ -802,6 +918,41 @@ export async function planGardeningUndo(
     });
     return { commands };
   }
+  if (undo.kind === 'undo_alias') {
+    const merged = requireAuthorized(String(undo.entityId));
+    if (typeof merged.data.merged_into !== 'string') reject(409, '该实体已不再重定向，无需恢复。', 'undo_conflict');
+    const commands: GardeningCommandSpec[] = [];
+    if (undo.addAlias === true) {
+      const keep = requireAuthorized(String(undo.keepId));
+      commands.push({ type: removeKnowledgeAliasCommand, actor: 'companion', commandKey: `undo-alias:${record.undoToken}`,
+        input: { id: keep.id, expectedRev: keep.rev, alias: String(undo.alias) } });
+    }
+    commands.push({ type: restoreKnowledgeEntityCommand, actor: 'learner', commandKey: `undo-merge:${record.undoToken}`, input: { id: merged.id, expectedRev: merged.rev } });
+    return { commands };
+  }
+  if (undo.kind === 'restore_retired_edge') {
+    if (typeof undo.goneTargetId === 'string') {
+      const gone = entries.get(undo.goneTargetId);
+      if (!gone || gone.revoked || gone.retracted) reject(409, '原目标仍不可用，无法重建这条边。', 'undo_conflict');
+    }
+    const original = requireRow(undo.originalEdge as Record<string, unknown> | undefined, 409, '原始边快照缺失。', 'undo_unavailable');
+    for (const use of collectSourceUses(original)) {
+      const peer = entries.get(use.id);
+      if (peer?.revoked || peer?.retracted || (context.verifyContent && !(await context.verifyContent(use, 'content.knowledgeEdge'))))
+        reject(403, '原始边依据已撤权或不可用，拒绝重建。', 'target_revoked');
+    }
+    const purpose: 'storage' | 'teaching' = undo.originalPurpose === 'teaching' ? 'teaching' : 'storage';
+    return { commands: [{ type: 'content.createKnowledgeEdge', actor: 'learner', commandKey: `undo-retire:${record.undoToken}`, purpose,
+      input: { id: factId(stableId('kb-gardening-restored-edge', record.undoToken)), purpose, edge: stripEdgeVerification(original) } }] };
+  }
+  if (undo.kind === 'undo_crystal') {
+    const crystal = requireAuthorized(String(undo.crystalId));
+    const priorRev = typeof undo.priorRev === 'number' ? undo.priorRev : null;
+    return { commands: [{ type: publishMistakeCrystalCommand, actor: 'learner', purpose: 'storage', commandKey: `undo-crystal:${record.undoToken}`,
+      input: priorRev === null ? { action: 'withdraw', id: crystal.id, expectedRev: crystal.rev, by: 'learner' }
+        : { action: 'restore', id: crystal.id, expectedRev: crystal.rev, priorRev } }] };
+  }
+  if (undo.kind === 'retired_crystal') reject(409, '这条错因规律因来源撤权而退库，无法恢复。', 'undo_unavailable');
   return reject(409, '未知的撤回凭据类型。', 'undo_unavailable');
 }
 
@@ -883,7 +1034,7 @@ export async function runGardeningActions(
       const written = receipts.flatMap(receipt => receipt.wrote ?? []);
       const targetWrite = written.find(write => write.id === meta.targetId) ?? written[written.length - 1];
       await deps.recordEffect(executionStepKey, GARDENING_GREEN_LABEL, { requestId, actionId: meta.actionId }, {
-        status: 'executed', actionId: meta.actionId, undoToken: undo_token, executionStepKey,
+        status: 'executed', actionId: meta.actionId, undoToken: undo_token, executionStepKey, recordedAt: nowIso,
         action: {
           actionId: meta.actionId, tier: 'green', actionKind: meta.actionKind, targetKind: meta.targetKind,
           targetId: meta.targetId, title: meta.title, reason: meta.reason, reversible: true, undo_token,
@@ -922,6 +1073,9 @@ export async function runGardeningUndo(
   const greenRecord = requireRow(effects.green.find(row => row.actionId === actionId && row.undoToken === undoToken),
     404, '未找到该执行记录或撤回凭据不匹配。', 'undo_not_found');
   if (greenRecord.undone) reject(409, '该动作已被撤回。', 'already_undone');
+  const recordedAt = greenRecord.recordedAt === null ? NaN : Date.parse(greenRecord.recordedAt);
+  if (!Number.isFinite(recordedAt) || Date.now() - recordedAt > GARDENING_UNDO_WINDOW_MS)
+    reject(409, '这条整理记录已超过 7 天撤回期。', 'undo_expired');
   const entries = await scanEntries(tx);
   const plan = await planGardeningUndo({ actionId, undoToken, result: greenRecord.result }, {
     entries, ...(deps.verifyContent ? { verifyContent: deps.verifyContent } : {}),
@@ -931,6 +1085,67 @@ export async function runGardeningUndo(
   const result = { status: 'undone', actionId, ref: plan.commands[plan.commands.length - 1]?.input.id as string | undefined };
   await deps.recordEffect(stepKey, GARDENING_UNDO_LABEL, request.effectInput, { ...result, undoToken, executionStepKey: greenRecord.stepKey });
   return result;
+}
+
+/** Green kinds safe to apply without a human: every one is reversible within the undo window and red rails are re-checked per action. */
+export const SILENT_GREEN_KINDS: readonly string[] = [
+  'normalize_equivalent_alias', 'retire_invalid_edge', 'publish_mistake_crystal', 'retire_mistake_crystal', 'repoint_redirected_reference',
+];
+
+/** Learner-facing health for /me/memory: counts plus the last five journal rows inside the undo window; never source text for new kinds. */
+export async function gardeningHealth(
+  tx: ReadTransaction, inbox: Promise<InboxContext>, tiers: Promise<{ readonly hot: number; readonly warm: number; readonly cold: number }>, now = new Date(),
+) {
+  const [effects, { plan }, counts] = await Promise.all([readGardeningEffects(tx), inbox, tiers]);
+  const since = now.getTime() - GARDENING_UNDO_WINDOW_MS;
+  const recent = effects.green.filter(row => row.recordedAt && Date.parse(row.recordedAt) >= since).slice(-5).reverse()
+    .map(row => ({ actionId: row.actionId, undoToken: row.undoToken, title: String((row.result.action as Record<string, unknown> | undefined)?.title ?? '自动整理'),
+      recordedAt: row.recordedAt!, undone: row.undone, canUndo: !row.undone && (row.result.undo as Record<string, unknown> | undefined)?.kind !== 'retired_crystal' }));
+  return { hotCount: counts.hot, warmCount: counts.warm, coldCount: counts.cold, weeklyCount: recent.filter(item => !item.undone).length,
+    pendingConflicts: plan.yellow.length, recent };
+}
+
+/** `open` supplies one learner-locked, Notion-fenced transaction per action together with the gardening deps bound to that transaction. */
+export async function runSilentGardening(
+  open: <T>(run: (tx: ReadTransaction, deps: GardeningRunDeps) => Promise<T>) => Promise<T>,
+  at = new Date(), limit = 12,
+) {
+  const candidates = await open(async (tx, deps) => ((await deps.loadInbox!(tx)).plan.green as (GardeningGreenAction & { executed?: boolean })[])
+    .filter(action => SILENT_GREEN_KINDS.includes(action.actionKind) && action.executed !== true).map(action => action.actionId));
+  const applied: string[] = [], skipped: { actionId: string; reason: string }[] = [];
+  for (const actionId of candidates.slice(0, limit)) {
+    const requestId = `silent:${stableId('kb-gardening-silent', actionId, at.toISOString())}`;
+    try {
+      await open((tx, deps) => runGardeningActions(tx, deps, { requestId, batch: false, batchAction: 'apply_green', items: [{ actionId, action: 'apply_green' }],
+        effectDigest: `silent:${actionId}`, effectInput: { silent: true, actionId } }));
+      applied.push(actionId);
+    } catch (error) {
+      skipped.push({ actionId, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return { applied, skipped, scanned: candidates.length };
+}
+
+export type SilentPorts<C> = {
+  readonly open: <T>(run: (tx: ReadTransaction, check: C) => Promise<T>) => Promise<T>;
+  readonly carePaused: (tx: ReadTransaction, check: C, at: Date) => Promise<boolean>;
+  readonly masterySnapshot: (tx: ReadTransaction, check: C, asOf: string) => Promise<{
+    readonly mastery: ReadonlyMap<string, { readonly status: string; readonly independentCount: number }>;
+    readonly attempts: readonly { readonly conceptId: string; readonly occurredAt: string }[];
+  }>;
+  readonly gardeningDeps: (tx: ReadTransaction, check: C) => GardeningRunDeps;
+};
+
+/** One maintenance pass: respect care pause, re-tier the retrieval pools, expire the undo journal, then apply reversible green actions. */
+export async function runSilentGardeningPass<C>(ports: SilentPorts<C>, at = new Date()) {
+  if (await ports.open((tx, check) => ports.carePaused(tx, check, at))) return { skipped: 'care_paused' as const };
+  const tiers = await ports.open(async (tx, check) => {
+    const snapshot = await ports.masterySnapshot(tx, check, at.toISOString());
+    return reclassifyRetrievalTiers(tx, at, stableMasteryConcepts(snapshot.mastery, snapshot.attempts, at));
+  });
+  const expired = await ports.open(tx => expireGardeningJournal(tx, new Date(at.getTime() - GARDENING_UNDO_WINDOW_MS)));
+  const gardening = await runSilentGardening(run => ports.open((tx, check) => run(tx, ports.gardeningDeps(tx, check))), at);
+  return { tiers, expired, ...gardening };
 }
 
 export type VerifyPrimitives = {

@@ -170,6 +170,14 @@ export type MemoryOverviewResponse = {
   calibration: CalibrationSummary;
   weaknessSummary?: WeaknessAndErrorSummaryView | undefined;
   memoryNetwork?: MemoryNetworkView | undefined;
+  gardening?: GardeningHealth | undefined;
+};
+
+export type GardeningRecentItem = {
+  actionId: string; undoToken: string; title: string; recordedAt: string; undone: boolean; canUndo: boolean;
+};
+export type GardeningHealth = {
+  hotCount: number; weeklyCount: number; pendingConflicts: number; recent: readonly GardeningRecentItem[];
 };
 
 export type MemoryActionKind = 'correct' | 'forget' | 'undo' | 'hold' | 'unhold';

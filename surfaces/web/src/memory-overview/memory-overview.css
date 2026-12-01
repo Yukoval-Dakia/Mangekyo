@@ -38,6 +38,58 @@
   white-space: nowrap;
 }
 
+.mn-health-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin: 0 0 14px;
+  padding: 10px 16px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--soft-green) 55%, transparent);
+  color: var(--forest);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.mn-health-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.mn-health-actions .text-button {
+  color: var(--forest);
+  font-size: 13px;
+}
+
+.mn-gardening-log {
+  grid-column: 1 / -1;
+}
+
+.mn-gardening-log ul {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.mn-gardening-log li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--surface-variant, rgba(0, 0, 0, 0.04));
+}
+
+.mn-gardening-log li .text-button {
+  flex: none;
+}
+
 .mn-notice {
   padding: 12px 0;
   color: var(--muted);

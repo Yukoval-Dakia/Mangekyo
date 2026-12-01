@@ -51,6 +51,7 @@ export type TransparencyHostWiring = {
   readonly readScope: <T>(run: (tx: ReadTransaction, check: Check) => Promise<T>) => Promise<T>;
   readonly examScope: <T>(run: (tx: ReadTransaction, check: Check) => Promise<T>) => Promise<T>;
   readonly readNetwork: (input: Record<string, unknown>) => Promise<MemoryNetworkView>;
+  readonly gardening?: ((tx: ReadTransaction, check: Check) => Promise<unknown>) | undefined;
 };
 
 export function createTransparencyHost(ports: TransparencyHostPorts, wiring: TransparencyHostWiring) {
@@ -100,6 +101,7 @@ export function createTransparencyHost(ports: TransparencyHostPorts, wiring: Tra
   }
 
   return {
+    masterySnapshot: (tx: ReadTransaction, check: Check, asOf: string) => readMasterySnapshot(tx, 'storage', check, asOf, 'storage'),
     examForecast: () => ports.readAndFreezeExamScoreForecast(wiring.examScope,
       (tx: ReadTransaction, check: Check, asOf: string) => readMasterySnapshot(tx, 'storage', check, asOf, 'storage')),
     knowledgeGraph(query: {get(name: string): string | null} | undefined, invalidPurpose: (requested: string) => never) {
@@ -128,7 +130,8 @@ export function createTransparencyHost(ports: TransparencyHostPorts, wiring: Tra
       const memoryNetwork = await readNetwork({ tx, snap, mastery,
         weaknessConceptIds: weaknessSummary.priorityConcepts.map(item => item.conceptId),
         overview, mayReadForTeaching: async (id: string) => Boolean(await readable(() => readers(ports.teachingPurpose, () => true).fact(factId(id), { mode: 'following' }))) });
-      return { ...overview, weaknessSummary, ...projectMetacognitivePatterns({ snap, asOfAt: asOf }), memoryNetwork };
+      return { ...overview, weaknessSummary, ...projectMetacognitivePatterns({ snap, asOfAt: asOf }), memoryNetwork,
+        ...(wiring.gardening ? { gardening: await wiring.gardening(tx, check) } : {}) };
     }),
     aiActivity: () => readScope(async (tx, check) => {
       const asOf = new Date().toISOString(), readers = ports.snapshotFactReaders(tx), readResearch = ports.researchReader(tx);

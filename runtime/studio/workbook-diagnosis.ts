@@ -14,6 +14,7 @@ import { readAuthorizedRetention } from './learner-radar.ts';
 import { resolveSource } from './source-read.ts';
 import { readSavedWorkbookAssessment } from './workbook-assessment.ts';
 import { readWorkspaceAttemptAssessments } from './workspace-read.ts';
+import { diagnosisCrystals, readMistakeCrystals } from '../../modules/companion/mistake-crystal-read.ts';
 
 let cachedDeps: StudioDiagnosisDeps | undefined;
 function getDeps(): StudioDiagnosisDeps {
@@ -45,4 +46,7 @@ export type { Access as WorkbookDiagnosisAccess };
 export function openWorkbookDiagnosisSource(tx: ReadTransaction, reference: string | SourceRefV1, access: Access) { return openSource(getDeps(), tx, reference, access); }
 export function openWorkbookQuestionSources(tx: ReadTransaction, submission: FactSnapshot, access: Access, itemId?: string) { return openQuestions(getDeps(), tx, submission, access, itemId); }
 export function readReleasedAssessment(tx: ReadTransaction, attempt: WorkbookAttempt, submission: FactSnapshot, access: Access, cutoff?: Tick) { return readReleased(getDeps(), tx, attempt, submission, access, cutoff); }
-export function readWorkbookDiagnosis(tx: ReadTransaction, reference: string | SourceRefV1, access: Access) { return readDiagnosis(getDeps(), tx, reference, access); }
+export async function readWorkbookDiagnosis(tx: ReadTransaction, reference: string | SourceRefV1, access: Access) {
+  const diagnosis = await readDiagnosis(getDeps(), tx, reference, access);
+  return diagnosis && { ...diagnosis, mistake_crystals: diagnosisCrystals(diagnosis, (await readMistakeCrystals(tx, access.maySend)).crystals) };
+}

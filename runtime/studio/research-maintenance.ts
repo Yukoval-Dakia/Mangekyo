@@ -36,7 +36,7 @@ type Deps = {
   loadProvider?: () => Promise<ProviderSettings>; agent?: typeof proposeKnowledgeMaintenanceWithAgent;
   verifyQuestion?: typeof verifyAuthoredQuestionDraft; gardenMeta?: typeof gardenQuestionMetadataWithModel;
   compressEmergencyCard?: typeof compressChapterEmergencyCard; reinterpretAttempts?: typeof runRetroactiveReinterpretation;
-  authorTextbook?: typeof authorTextbookWithModel;
+  authorTextbook?: typeof authorTextbookWithModel; silentGardening?: (at: Date) => Promise<unknown>;
   now?: () => Date; afterFactsChanged?: import('../../kernel/src/commands/contracts.ts').CommandHooks['onFactsChanged'] | undefined;
 };
 
@@ -81,6 +81,7 @@ export function openKnowledgeMaintenance(db: Db, deps: Deps) {
   const run = async (options: { force?: boolean; now?: () => Date } = {}) => {
     const clock = options.now ?? now;
     await host.tx(async tx => expireResearchAnalysis(tx, clock().getTime(), (await currentResearchSettings(tx))?.retentionDays ?? initialResearchSettings().retentionDays));
+    await deps.silentGardening?.(clock());
     return runKnowledgeMaintenanceHost({
       learner: host.learner, snapshot: host.snapshot, handle,
       makeRunKey: (d, ms) => `${d}:${ms}:${randomUUID()}`,

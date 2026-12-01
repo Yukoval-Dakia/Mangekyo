@@ -30,7 +30,7 @@ export function listGardeningDependencies(tx: ReadTransaction) {
          (f.retracted_rev IS NOT NULL OR EXISTS(SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)) AS retracted,
          (SELECT data FROM fact_revs r WHERE r.learner_id=f.learner_id AND r.fact_id=f.id AND r.rev=f.current_rev) AS data
        FROM facts f WHERE f.learner_id=$1
-         AND f.type IN ('activity.workbookAttempt', 'activity.workbookPaper', 'content.questionState', 'capture.source', 'activity.workspaceEntry')`,
+         AND f.type IN ('activity.workbookAttempt', 'activity.workbookPaper', 'content.questionState', 'capture.source', 'activity.workspaceEntry', 'companion.memoryAssertion', 'companion.mistakeCrystal')`,
     [tx.learner],
   );
 }

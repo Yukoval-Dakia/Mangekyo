@@ -292,7 +292,27 @@ export function normalizeOverview(value: unknown): MemoryOverviewResponse {
     calibration: normalizeCalibration(value.calibration),
     ...(isRecord(value.weaknessSummary) ? { weaknessSummary: value.weaknessSummary as MemoryOverviewResponse['weaknessSummary'] } : {}),
     ...(normalizeNetwork(value.memoryNetwork) ? { memoryNetwork: normalizeNetwork(value.memoryNetwork) } : {}),
+    ...(normalizeGardening(value.gardening) ? { gardening: normalizeGardening(value.gardening) } : {}),
   };
+}
+
+function normalizeGardening(value: unknown): MemoryOverviewResponse['gardening'] {
+  if (!isRecord(value)) return undefined;
+  return {
+    hotCount: readSafeInt(value.hotCount) ?? 0, weeklyCount: readSafeInt(value.weeklyCount) ?? 0, pendingConflicts: readSafeInt(value.pendingConflicts) ?? 0,
+    recent: readArray(value.recent, entry => {
+      if (!isRecord(entry)) return undefined;
+      const actionId = readNonEmptyString(entry.actionId, ''), undoToken = readNonEmptyString(entry.undoToken, '');
+      return actionId && undoToken ? {
+        actionId, undoToken, title: readNonEmptyString(entry.title, '自动整理'), recordedAt: readNonEmptyString(entry.recordedAt, ''),
+        undone: readBoolean(entry.undone), canUndo: readBoolean(entry.canUndo) && readBoolean(entry.undone) === false,
+      } : undefined;
+    }),
+  };
+}
+
+export async function postGardeningUndo(actionId: string, undoToken: string): Promise<void> {
+  await runActionSpec({ method: 'POST', path: '/api/kb/gardening/undo', body: { actionId, undo_token: undoToken, requestId: requestId() } });
 }
 
 export async function runActionSpec(spec: MemoryActionSpec): Promise<unknown> {

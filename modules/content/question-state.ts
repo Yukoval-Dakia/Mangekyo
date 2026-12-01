@@ -1,4 +1,4 @@
-import { classifyKernelError, type FactId, type FactSnapshot, type Json, type ReadContext, type Revision } from '@mangekyo/kernel';
+import { classifyKernelError, isFactNotFound, type FactId, type FactSnapshot, type Json, type ReadContext, type Revision } from '@mangekyo/kernel';
 import { assetType, checkQuestionTeachingSources, checkTextbookBasis, freezeQuestionAssessment, parseTextbookBasis, questionAsset, type AssetReadContext } from './asset.ts';
 import { contentStableId, normalizeKnowledgeName } from './knowledge-entity.ts';
 import { fields, list, pageId, record, revision, text } from './parse.ts';
@@ -195,6 +195,14 @@ export async function openQuestionForRelease(
 
 export function questionMetaDraftId(question: FactSnapshot['ref']) {
   return contentStableId(questionMetaDraftType, question.id, String(question.rev));
+}
+
+/** A newer question revision supersedes the previous revision's pending metadata proposal; exactly one stays active. */
+export async function supersedePendingMetaDraft(read: AssetReadContext['read'], question: FactSnapshot['ref']) {
+  const priorId = await questionMetaDraftId(question);
+  const prior = await read.fact(priorId, { mode: 'following' }).catch(error => { if (isFactNotFound(error)) return undefined; throw error; });
+  return prior && parseQuestionMetaDraft(prior.value).append_metadata !== null
+    ? [{ kind: 'retract' as const, id: priorId, expectedRev: prior.ref.rev }] : [];
 }
 
 /** The update command validates the resulting hint anchor before retaining or replacing the ladder. */

@@ -1,7 +1,7 @@
 import type { DbQuery } from './db/types.ts';
 import { migrateRetrievalUtilization } from './retrieval-utilization.ts';
 
-const indexedTypes = "('content.asset','content.knowledgeName','activity.workspaceEntry','companion.memoryAssertion','learner.studyMark','activity.workbookAttempt')";
+const indexedTypes = "('content.asset','content.knowledgeName','activity.workspaceEntry','companion.memoryAssertion','companion.mistakeCrystal','learner.studyMark','activity.workbookAttempt')";
 
 export async function migrateRetrievalIndex(tx: DbQuery) {
   await tx.query(`CREATE TABLE retrieval_index (
@@ -67,6 +67,8 @@ export async function migrateRetrievalIndex(tx: DbQuery) {
       UNION ALL SELECT ref FROM jsonb_path_query(data,'$.evidence_refs[*].question_evidence.question') ref
       UNION ALL SELECT data#>'{belief,supersedes}'
       UNION ALL SELECT jsonb_build_object('id',data#>'{belief,turn}') WHERE kind='companion.memoryAssertion'
+      UNION ALL SELECT ref FROM jsonb_path_query(data,'$.sourceRefs[*]') ref
+      UNION ALL SELECT jsonb_build_object('id',data->>'conceptId') WHERE kind='companion.mistakeCrystal'
       UNION ALL SELECT data->'verification'
       UNION ALL SELECT data->'source' WHERE kind='activity.organizerNote'
       UNION ALL SELECT data#>'{sourceRef,fact}'
@@ -105,6 +107,10 @@ export async function migrateRetrievalIndex(tx: DbQuery) {
       ELSIF subject.type='content.knowledgeName' THEN
         terms := left(subject.data->>'normalized',240);
         concepts := ARRAY[subject.data->>'entityId'];
+      ELSIF subject.type='companion.mistakeCrystal' THEN
+        IF subject.data->>'withdrawn' IS NOT NULL OR COALESCE(subject.data->>'rule','')='' THEN RETURN; END IF;
+        terms := left(subject.data->>'rule',90);
+        concepts := ARRAY[subject.data->>'conceptId'];
       ELSIF subject.type='learner.studyMark' THEN
         IF subject.data->>'withdrawn'='true' THEN RETURN; END IF;
         terms := left(subject.data->>'head',60);
@@ -154,6 +160,7 @@ export async function migrateRetrievalIndex(tx: DbQuery) {
       LEFT JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev);
       IF NOT available OR cardinality(dependencies)>64 THEN RETURN; END IF;
       IF subject.type='companion.memoryAssertion' AND cardinality(dependencies)=0 THEN RETURN; END IF;
+      IF subject.type='companion.mistakeCrystal' AND cardinality(dependencies)<3 THEN RETURN; END IF;
       IF subject.type IN ('content.knowledgeName','learner.studyMark','activity.workbookAttempt')
         AND cardinality(dependencies)=0 THEN RETURN; END IF;
 
@@ -164,7 +171,7 @@ export async function migrateRetrievalIndex(tx: DbQuery) {
       INSERT INTO retrieval_index(learner_id,fact_id,rev,fact_type,tier,valid_at,occurred_at,recorded_tick,
         valid_until,invalid_at,search_tsv,alias_text,concept_ids,basis_ids,tag_terms)
       VALUES(who,target,subject.current_rev,subject.type,
-        CASE WHEN subject.type IN ('content.asset','content.knowledgeName','activity.workspaceEntry') THEN 'warm'
+        CASE WHEN subject.type IN ('content.asset','content.knowledgeName','activity.workspaceEntry','companion.mistakeCrystal') THEN 'warm'
           WHEN occurred >= base_time - interval '14 days' THEN 'hot' ELSE 'warm' END, begins,occurred,subject.changed_tick,
         expires,expires,retrieval_terms(terms),terms,array_remove(COALESCE(concepts,'{}'),NULL),dependencies,labels)
       ON CONFLICT (learner_id,fact_id) DO NOTHING;
@@ -179,32 +186,44 @@ export async function migrateRetrievalIndex(tx: DbQuery) {
       END IF;
     END $project$`);
   await tx.query(`CREATE FUNCTION clear_retrieval_fact() RETURNS trigger LANGUAGE plpgsql AS $clear$
-    DECLARE who text; target text;
+    DECLARE who text; target text; queue text;
     BEGIN
       IF TG_TABLE_NAME='tombstones' THEN
         IF NEW.kind <> 'fact' THEN RETURN NULL; END IF;
         who := NEW.learner_id; target := NEW.id;
+        DELETE FROM memory_utilization u WHERE (u.learner_id,u.fact_id)=(who,target) AND u.feedback='forget';
       ELSE
         who := OLD.learner_id; target := OLD.id;
-      END IF;
-      IF TG_TABLE_NAME='facts' AND TG_OP='UPDATE' THEN
-        IF NEW.type='companion.memoryAssertion' AND 'memory-undo'=ANY(NEW.purpose) AND NOT 'memory-undo'=ANY(OLD.purpose) THEN
-          INSERT INTO memory_utilization(learner_id,fact_id,rev,event_id,scene,feedback,basis_ids)
-          SELECT i.learner_id,i.fact_id,i.rev,'forget:'||NEW.current_rev,'companion_turn','forget',i.basis_ids
-          FROM retrieval_index i WHERE (i.learner_id,i.fact_id)=(who,target)
-          ON CONFLICT DO NOTHING;
+        IF TG_TABLE_NAME='facts' AND TG_OP='UPDATE' THEN
+          IF NEW.type='companion.memoryAssertion' AND 'memory-undo'=ANY(NEW.purpose) AND NOT 'memory-undo'=ANY(OLD.purpose) THEN
+            INSERT INTO memory_utilization(learner_id,fact_id,rev,event_id,scene,feedback,basis_ids)
+            SELECT i.learner_id,i.fact_id,i.rev,'forget:'||NEW.current_rev,'companion_turn','forget',i.basis_ids
+            FROM retrieval_index i WHERE (i.learner_id,i.fact_id)=(who,target)
+            ON CONFLICT DO NOTHING;
+          ELSE
+            DELETE FROM memory_utilization u WHERE (u.learner_id,u.fact_id)=(who,target) AND u.feedback='forget';
+          END IF;
+          -- A still-live source that changed revision or purpose re-opens its dependents for rebuild.
+          -- NEW/OLD are facts rows only inside this branch; never reference facts-only columns elsewhere
+          -- because this function also fires for tombstones (which has no such fields).
+          IF NEW.retracted_rev IS NULL THEN
+            SELECT string_agg(fact_id, ',') INTO queue FROM retrieval_index
+            WHERE learner_id=who AND fact_id<>target AND basis_ids @> ARRAY[target];
+            IF queue IS NOT NULL THEN
+              PERFORM set_config('mangekyo.rebuild_queue', left(COALESCE(NULLIF(current_setting('mangekyo.rebuild_queue', true), ''), '')
+                || CASE WHEN COALESCE(NULLIF(current_setting('mangekyo.rebuild_queue', true), ''), '')='' THEN '' ELSE ',' END || queue, 4096), true);
+            END IF;
+          END IF;
         ELSE
           DELETE FROM memory_utilization u WHERE (u.learner_id,u.fact_id)=(who,target) AND u.feedback='forget';
         END IF;
-      ELSE
-        DELETE FROM memory_utilization u WHERE (u.learner_id,u.fact_id)=(who,target) AND u.feedback='forget';
       END IF;
       DELETE FROM retrieval_index i WHERE i.learner_id=who AND (i.fact_id=target OR i.basis_ids @> ARRAY[target]);
       PERFORM clear_retrieval_use(who,target);
       RETURN NULL;
     END $clear$`);
   await tx.query(`CREATE FUNCTION refresh_retrieval_fact() RETURNS trigger LANGUAGE plpgsql AS $refresh$
-    DECLARE replaced text; kind text;
+    DECLARE replaced text; kind text; queue text;
     BEGIN
       IF NEW.kind='value' THEN
         SELECT f.type INTO kind FROM facts f WHERE (f.learner_id,f.id)=(NEW.learner_id,NEW.fact_id);
@@ -221,6 +240,13 @@ export async function migrateRetrievalIndex(tx: DbQuery) {
         ELSIF kind='activity.retentionPosttestSubmission' THEN
           PERFORM record_retrieval_posttest(NEW.learner_id,NEW.fact_id,NEW.data);
         END IF;
+      END IF;
+      queue := COALESCE(NULLIF(current_setting('mangekyo.rebuild_queue', true), ''), '');
+      IF queue <> '' THEN
+        PERFORM set_config('mangekyo.rebuild_queue', '', true);
+        FOR queue IN SELECT unnest(string_to_array(queue, ',')) LOOP
+          PERFORM rebuild_retrieval_fact(NEW.learner_id, queue);
+        END LOOP;
       END IF;
       RETURN NULL;
     END $refresh$`);

@@ -2,7 +2,7 @@ import { defineCommand, type FactWrite } from '@mangekyo/kernel';
 import { assetType, checkQuestionTeachingSources, requireTextbookBodyBasis } from '../asset.ts';
 import { refreshIntakeQuestionSources, refreshIntakeQuestionSourcesCommand } from '../intake-question-bank.ts';
 import { fields, pageId, record, revision } from '../parse.ts';
-import { parseQuestionMetaDraft, questionMetaDraftId, questionMetaDraftType } from '../question-state.ts';
+import { parseQuestionMetaDraft, questionMetaDraftId, questionMetaDraftType, supersedePendingMetaDraft } from '../question-state.ts';
 
 export default defineCommand({
   type: refreshIntakeQuestionSourcesCommand,
@@ -26,6 +26,7 @@ export default defineCommand({
     const nextRev = revision(expectedRev + 1);
     return [
       { kind: 'correct', id, expectedRev, data: asset },
+      ...await supersedePendingMetaDraft(ctx.read, question.ref),
       { kind: 'create', id: await questionMetaDraftId({ ...question.ref, rev: nextRev }), factType: questionMetaDraftType,
         purpose: metadata.purpose, data: { ...draft, expectedRev: nextRev } },
     ];

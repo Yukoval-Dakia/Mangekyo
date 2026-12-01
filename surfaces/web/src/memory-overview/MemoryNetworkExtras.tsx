@@ -3,7 +3,7 @@ import { api, requestId } from '../api';
 import { navigateHref } from '../shared/safe-navigation';
 import { parseQuickPaperResponse } from '../shared/safe-values';
 import { Icon } from '../icons';
-import type { CalibrationSummary, MemoryNetworkView } from './types';
+import type { CalibrationSummary, GardeningHealth, MemoryNetworkView } from './types';
 
 export function UnknownsSection({
   unknowns,
@@ -68,6 +68,8 @@ export function StatusDrawer({
   graph,
   calibration,
   erasures,
+  gardening,
+  onUndoGardening,
 }: {
   open: boolean;
   onClose: () => void;
@@ -76,6 +78,8 @@ export function StatusDrawer({
   graph: MemoryNetworkView['graph'];
   calibration: CalibrationSummary;
   erasures: readonly { id: string; blocked: boolean }[];
+  gardening: GardeningHealth | undefined;
+  onUndoGardening: (item: GardeningHealth['recent'][number]) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -102,6 +106,24 @@ export function StatusDrawer({
               ? `共 ${calibration.totalReconciliations} 次核对，命中 ${calibration.confirmed} 次，落空 ${calibration.missed} 次。`
               : '还没有可以核对的预测记录。'}
           </dd></div>
+          {gardening && gardening.recent.length > 0 && (
+            <div className="mn-gardening-log">
+              <dt>最近自动整理</dt>
+              <dd>
+                <ul>
+                  {gardening.recent.map(item => (
+                    <li key={item.actionId}>
+                      <span>{item.title}{item.undone ? '（已撤销）' : ''}</span>
+                      {item.canUndo && (
+                        <button type="button" className="text-button" onClick={() => onUndoGardening(item)}>撤销</button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+                <p className="mn-muted">每条整理 7 天内可撤销；因来源撤权而退库的记录无法恢复。</p>
+              </dd>
+            </div>
+          )}
         </dl>
       </dialog>
   );

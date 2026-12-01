@@ -5,7 +5,7 @@ import {
 } from './asset.ts';
 import { fields, pageId, record, revision, text } from './parse.ts';
 import { parseSaveQuestion } from './question-authoring.ts';
-import { questionMetaDraftId, questionMetaDraftType, questionStateId, questionStateType, readQuestionState } from './question-state.ts';
+import { questionMetaDraftId, questionMetaDraftType, questionStateId, questionStateType, readQuestionState, supersedePendingMetaDraft } from './question-state.ts';
 import { arithmeticPractice, arithmeticQuestion, arithmeticQuestionId, openArithmeticPractice } from './arithmetic-practice.ts';
 
 export const saveQuestionCommand = 'content.saveQuestion';
@@ -99,7 +99,7 @@ export async function writeQuestion(ctx: CommandContext, input: ReturnType<typeo
     await verifyQuestion(ctx, id, revision(input.expectedRev + 1), next);
     if (current.purpose.includes('teaching') || current.purpose.includes('all')) await checkQuestionTeachingSources(ctx.read, next);
     const meta = await newQuestionMeta(ctx, id, revision(input.expectedRev + 1), current.purpose);
-    return [{ kind, id, expectedRev: input.expectedRev, data: next }, meta];
+    return [{ kind, id, expectedRev: input.expectedRev, data: next }, meta, ...await supersedePendingMetaDraft(ctx.read, current.ref)];
   }
   if (kind === 'correct') throw new Error('本人更正需要固定基版本。');
   const practice = 'arithmeticPractice' in input ? input.arithmeticPractice : undefined;
