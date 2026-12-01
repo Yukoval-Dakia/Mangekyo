@@ -25,7 +25,10 @@ async function readAssessmentSlotManifest(tx: ReadTransaction, slot: AssessmentS
   return current;
 }
 
-const host = createWorkspaceReadHost({
+// Built lazily: knowledge-graph/source-read form an import cycle with this module, so
+// the port bindings must be resolved on first use rather than during module evaluation.
+let host: ReturnType<typeof createWorkspaceReadHost> | undefined;
+const readHost = () => host ??= createWorkspaceReadHost({
   purpose, syntheticStudyRecords, learningToolError: learningToolError as never, readAssessmentSlotManifest,
   createNotionReader: createNotionReader as never, workbookWitnessesBy: workbookWitnessesBy as never,
   readLearningOverview: readLearningOverview as never, workspaceReadRecord: workspaceReadRecord as never,
@@ -37,22 +40,22 @@ const host = createWorkspaceReadHost({
 });
 
 export function workspaceAssessmentBasis(tx: ReadTransaction, slot: AssessmentSlot, maySend: WorkspaceSourceRecipient) {
-  return host.workspaceAssessmentBasis(tx, slot, maySend);
+  return readHost().workspaceAssessmentBasis(tx, slot, maySend);
 }
 export function readWorkspaceAppealGrades(tx: ReadTransaction, attempt: FactSnapshot, maySend: WorkspaceSourceRecipient, track: SourceTrack, cutoff?: import('../../kernel/src/index.ts').Tick) {
-  return host.readWorkspaceAppealGrades(tx, attempt, maySend, track, cutoff);
+  return readHost().readWorkspaceAppealGrades(tx, attempt, maySend, track, cutoff);
 }
 export function readWorkspaceAttemptAssessments(tx: ReadTransaction, attempt: FactSnapshot, maySend: WorkspaceSourceRecipient,
   track: (basis: WorkspaceAssessmentBasis) => void, trackFact: SourceTrack) {
-  return host.readWorkspaceAttemptAssessments(tx, attempt, maySend, track, trackFact);
+  return readHost().readWorkspaceAttemptAssessments(tx, attempt, maySend, track, trackFact);
 }
 export function workspaceQuery(tx: ReadTransaction, args: Record<string, unknown>, access: Parameters<typeof resolveSource>[2], semantic?: import('./workspace-search.ts').WorkspaceCandidateChannel) {
-  return host.workspaceQuery(tx, args, access, semantic) as Promise<Awaited<ReturnType<typeof searchWorkspaceRecords>> | { error: string; code?: string; field?: string } | undefined>;
+  return readHost().workspaceQuery(tx, args, access, semantic) as Promise<Awaited<ReturnType<typeof searchWorkspaceRecords>> | { error: string; code?: string; field?: string } | undefined>;
 }
 export function workspaceSearch(tx: ReadTransaction, args: Record<string, unknown>, track: SourceTrack, maySend: WorkspaceSourceRecipient): Promise<string> {
-  return host.workspaceSearch(tx, args, track, maySend);
+  return readHost().workspaceSearch(tx, args, track, maySend);
 }
 export function workspaceRead(tx: ReadTransaction, args: Record<string, unknown>, track: SourceTrack, maySend: WorkspaceSourceRecipient,
   trackAssessment?: (basis: WorkspaceAssessmentBasis) => void): Promise<string> {
-  return host.workspaceRead(tx, args, track, maySend, trackAssessment);
+  return readHost().workspaceRead(tx, args, track, maySend, trackAssessment);
 }
