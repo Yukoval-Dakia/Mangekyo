@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { Icon } from '../icons';
 import type {
-  MemoryActionSpec,
-  MemoryItemActions,
   NetworkThread,
 } from './types';
 import { ThreadPracticeActions } from './ThreadPracticeActions';
 import type { KeypointHandlers } from './KeypointsPreviewCard';
+
+type ThreadHandlers = Omit<KeypointHandlers, 'heldIds' | 'sourceLinks'>;
 
 const statusLabel: Record<NetworkThread['status'], string> = {
   fragile: '需巩固',
@@ -65,7 +65,7 @@ function ThreadCard({
   handlers,
 }: {
   thread: NetworkThread;
-  handlers: KeypointHandlers;
+  handlers: ThreadHandlers;
 }) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [managing, setManaging] = useState(false);
@@ -74,7 +74,7 @@ function ThreadCard({
   const [text, setText] = useState('');
   const primary = thread.misconceptions[0];
   const actions = primary ? handlers.hypothesisActions.get(primary.id) : undefined;
-  const held = primary ? handlers.heldIds.has(primary.id) : false;
+  const held = primary?.held ?? false;
 
   async function run(task: () => Promise<void>) {
     setBusy(true);
@@ -175,12 +175,7 @@ export function ThreadCardsSection({
   threads: readonly NetworkThread[];
   settings?: import('../api').Settings | undefined;
   onNavigate?: ((href: string) => void) | undefined;
-  heldIds: ReadonlySet<string>;
-  hypothesisActions: ReadonlyMap<string, MemoryItemActions>;
-  onToggleHold: (id: string, held: boolean) => Promise<void>;
-  onCorrect: (spec: MemoryActionSpec, text?: string) => Promise<void>;
-  onForget: (spec: MemoryActionSpec, id: string) => Promise<void>;
-}) {
+} & ThreadHandlers) {
   const [mode, setMode] = useState<'threads' | 'list'>('threads');
   const visible = threads.filter(thread => thread.status !== 'unknown');
   return (

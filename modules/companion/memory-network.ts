@@ -32,7 +32,7 @@ export type MemoryNetworkThread = {
   readonly history?: readonly string[];
   readonly studyMarks?: readonly { text: string; href: string }[];
   readonly misconceptions: readonly {
-    id: string; summary: string; status: string; supportCount: number; contradictCount: number;
+    id: string; summary: string; status: string; supportCount: number; contradictCount: number; held: boolean;
     href?: string;
   }[];
   readonly neighbors: readonly MemoryNetworkNeighbor[];
@@ -59,6 +59,7 @@ export type MemoryNetworkUnknown = {
 };
 
 export type MemoryNetworkView = {
+  readonly heldIds: readonly string[];
   readonly keypoints: readonly MemoryKeypoint[];
   readonly keypointOmissions: KeypointBrief['omissions'];
   readonly graph: KeypointBrief['graph'];
@@ -100,7 +101,7 @@ export type ThreadSignal = Omit<NetworkSignal, 'recentAttempts' | 'graphNeighbor
 };
 
 /** Merge learner-model signals into honest thread cards; no percentages, no fabricated confidence. */
-export function projectThreads(signals: readonly ThreadSignal[]): readonly MemoryNetworkThread[] {
+export function projectThreads(signals: readonly ThreadSignal[], held: ReadonlySet<string>): readonly MemoryNetworkThread[] {
   return signals.map((signal): MemoryNetworkThread => {
     const contradictory = signal.misconceptions.some(item => item.contradictCount > 0);
     const status = threadStatus(signal.mastery.level, contradictory);
@@ -124,6 +125,7 @@ export function projectThreads(signals: readonly ThreadSignal[]): readonly Memor
       misconceptions: signal.misconceptions.map(item => ({
         id: item.id, summary: item.summary, status: item.status,
         supportCount: item.supportCount, contradictCount: item.contradictCount,
+        held: held.has(item.id),
         ...(item.evidenceHref ? { href: item.evidenceHref } : {}),
       })),
       neighbors: signal.graphNeighbors.slice(0, 4).map(item => ({
@@ -138,6 +140,7 @@ export function projectThreads(signals: readonly ThreadSignal[]): readonly Memor
 /** Compose the learner-facing memory-network view; keypoints reuse the exact injection brief. */
 export function projectMemoryNetwork(input: {
   readonly brief: KeypointBrief;
+  readonly heldIds: readonly string[];
   readonly threads: readonly MemoryNetworkThread[];
   readonly directives: {
     readonly goal: { text: string; witnessId: string } | null;
@@ -147,6 +150,7 @@ export function projectMemoryNetwork(input: {
   readonly activity: { corrections: number; forgotten: number };
 }): MemoryNetworkView {
   return {
+    heldIds: input.heldIds,
     keypoints: input.brief.keypoints,
     keypointOmissions: input.brief.omissions,
     graph: input.brief.graph,
@@ -193,12 +197,6 @@ export function composeMemoryNetworkView(input: {
   readonly revisionFor: (id: string) => number | undefined;
   readonly marksFor: (id: string) => readonly { text: string; href: string }[];
 }): MemoryNetworkView {
-  const masteryById = new Map(input.masteryEntries);
-  const threads = projectThreads(input.signals.map(signal => {
-    const status = masteryById.get(signal.id)?.status;
-    const level = status === 'steady' ? 'solid' : status === 'fading' || status === 'fragile' ? 'fragile' : 'unknown';
-    return { ...signal, mastery: { ...signal.mastery, level } };
-  }));
   const directiveById = new Map(input.directives.map(item => [item.id, item]));
   const histories = new Map(input.hypotheses?.map(item => [item.id, item.history]));
   const hypothesisDirectives = (input.hypotheses ?? []).flatMap(item =>
@@ -208,6 +206,13 @@ export function composeMemoryNetworkView(input: {
       kind: item.kind === 'misconception' ? 'misconception' as const : 'hypothesis' as const,
     }]);
   const allManageable = [...input.directives, ...hypothesisDirectives];
+  const heldIds = allManageable.filter(item => input.held.has(item.id)).map(item => item.id);
+  const masteryById = new Map(input.masteryEntries);
+  const threads = projectThreads(input.signals.map(signal => {
+    const status = masteryById.get(signal.id)?.status;
+    const level = status === 'steady' ? 'solid' : status === 'fading' || status === 'fragile' ? 'fragile' : 'unknown';
+    return { ...signal, mastery: { ...signal.mastery, level } };
+  }), new Set(heldIds));
   const goalInputs = input.goal.state === 'set' && input.goal.status === 'active' && input.goal.text != null && input.goal.witness
     ? [{ source: 'goal' as const, id: input.goal.witness.id, rev: input.goal.witness.rev, text: input.goal.text }]
     : [];
@@ -243,6 +248,7 @@ export function composeMemoryNetworkView(input: {
   }] : []);
   const view = projectMemoryNetwork({
     brief,
+    heldIds,
     threads: threads.map(thread => {
       const history = thread.misconceptions.flatMap(item => histories.get(item.id) ?? []);
       return { ...thread, ...(history.length ? { history } : {}), studyMarks: input.marksFor(thread.conceptId) };

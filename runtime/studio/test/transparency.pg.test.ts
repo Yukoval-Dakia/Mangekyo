@@ -9,7 +9,7 @@ import { slotType, stableId, studioLearner } from '../identity.ts';
 import { openStudioNotion } from '../notion.ts';
 import { openTransparency } from '../transparency.ts';
 import { loadStudioTestModule, studioTestCommands } from './modules.ts';
-import { startStudioHttp } from './fixtures/studio-http.ts';
+import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 
 it.skipIf(!testDatabaseUrl)('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/overview with real-time revocation and honest unknown', () =>
   withLearnerDatabase(studioLearner, async db => {
@@ -272,6 +272,16 @@ it.skipIf(!testDatabaseUrl)('serves /api/ai/activity, /api/knowledge/graph, and 
       const aiAfter = (await get('/api/ai/activity')).body as { handoffs: { channel: string }[]; recentTools: unknown[] };
       expect(aiAfter.recentTools).toEqual([]);
       expect(aiAfter.handoffs.some(h => h.channel === 'notion' || h.channel === 'night_chain')).toBe(false);
+
+      const post = studioJsonApi<{ error?: string }>(origin);
+      const preferencePath = `/api/memory/preferences/${prefFactId}`;
+      expect(await post('POST', '/api/memory/preferences', { requestId: 'pref-empty', text: ' ' })).toMatchObject({ status: 400, body: { error: '请输入有效的学习偏好。' } });
+      expect(await post('POST', preferencePath, { requestId: 'pref-bad-rev', text: '先练再看答案', expectedRev: 2_147_483_648 })).toMatchObject({ status: 400, body: { error: expect.stringContaining('版本无效') } });
+      const revisions = await Promise.all(['先写思路', '先写公式'].map((text, index) => post('POST', preferencePath, { requestId: `pref-race-${index}`, expectedRev: 1, text })));
+      expect(revisions.map(result => result.status).sort()).toEqual([200, 409]);
+      expect(revisions.find(result => result.status === 409)?.body.error).toContain('请刷新');
+      expect((await post('POST', preferencePath, { requestId: 'pref-remove', action: 'retract', expectedRev: 2 })).status).toBe(200);
+      expect((await post('POST', preferencePath, { requestId: 'pref-retracted', expectedRev: 2, text: '先写单位' })).status).toBe(409);
     } finally {
       await close();
     }

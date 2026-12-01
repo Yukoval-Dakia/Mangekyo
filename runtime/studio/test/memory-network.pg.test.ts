@@ -39,9 +39,12 @@ it.skipIf(!testDatabaseUrl)('memory network keypoints: compressed brief, zero ra
       await send('learner.declarePreference', 'private', { id: factId(stableId('mn', 'private')), data: { text: '只保存的私人偏好', tags: [], scope: {} } }, 'learner', 'storage');
 
       const paperId = factId(stableId('mn', 'paper'));
+      const sourceQuestion = { id: factId(stableId('mn', 'source-question')), rev: 1, accessEpoch: '0' };
+      await send('content.saveQuestion', 'source-question', { id: sourceQuestion.id, purpose: 'teaching', asset: { kind: 'question', title: '极限题', promptBlockId: 'p', blocks: [{ id: 'p', parentId: null, body: { kind: 'text', text: '写出求极限的方法' } }] } });
+      await send('content.createKnowledgeEdge', 'question-concept', { id: factId(stableId('mn', 'question-concept')), purpose: 'teaching', edge: { kind: 'targets_concept', scope: 'calculus', from: { kind: 'question', sourceUse: sourceQuestion }, to, sourceUses: [sourceQuestion, c2Use] } });
       const question = { kind: 'numeric', prompt: '求极限', answer: 1, tolerance: 0, unit: null, explanation: null };
       await send('activity.saveWorkbookPaper', 'paper', { id: paperId, data: { title: '小测', materialId: null, savedAt: '2026-11-21T09:00:00.000Z',
-        questions: [{ id: 'item1', ...question }, { id: 'item2', kind: 'exact', prompt: '写出求极限的方法', answers: ['代入法'], explanation: null }] } }, 'learner', 'storage');
+        questions: [{ id: 'item1', ...question }, { id: 'item2', kind: 'exact', prompt: '写出求极限的方法', answers: ['代入法'], explanation: null, sourceQuestionRef: { id: sourceQuestion.id, rev: 1 } }] } }, 'learner', 'storage');
       await send('activity.setWorkspaceTeaching', 'paper-use', { id: paperId, expectedRev: 1, enabled: true }, 'learner', 'storage');
       const attemptId = factId(stableId('mn', 'att'));
       await send('activity.submitWorkbookAttempt', 'att', { id: attemptId, data: { paperId, requestId: 'att-req-0001', submittedAt: '2026-11-21T09:05:00.000Z', answers: { item1: '1', item2: '私密作答'.repeat(180) } } }, 'learner', 'storage');
@@ -97,6 +100,13 @@ it.skipIf(!testDatabaseUrl)('memory network keypoints: compressed brief, zero ra
       expect((await overview()).hypotheses).toHaveLength(0);
       await manage.undo(hypothesis.id, { undo_token: 'memory' in hidden ? hidden.memory.undo_token : null });
       expect((await overview()).hypotheses.map(item => item.id)).toEqual([hypothesis.id]);
+      await manage.manage(hypothesis.id, { action: 'hold', requestId: 'hold-hypothesis' });
+      const hypothesisState = async () => (await overview()).memoryNetwork;
+      const heldHypothesis = await hypothesisState();
+      expect(heldHypothesis.heldIds).toContain(hypothesis.id);
+      expect(heldHypothesis.threads.flatMap(thread => thread.misconceptions)).toContainEqual(expect.objectContaining({ id: hypothesis.id, held: true }));
+      await manage.manage(hypothesis.id, { action: 'unhold', requestId: 'unhold-hypothesis' });
+      expect((await hypothesisState()).threads.flatMap(thread => thread.misconceptions)).toContainEqual(expect.objectContaining({ id: hypothesis.id, held: false }));
       await manage.manage(refusalId, { action: 'hold', requestId: 'hold-req-1' });
       const heldPacket = await gateway('mn-session-hold');
       expect(heldPacket!.context).not.toContain('不要推送刷题提醒');

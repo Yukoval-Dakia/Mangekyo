@@ -107,7 +107,7 @@ export type NetworkThread = {
     href?: string;
   }[];
   misconceptions: readonly {
-    id: string; summary: string; status: string; supportCount: number; contradictCount: number; href?: string;
+    id: string; summary: string; status: string; supportCount: number; contradictCount: number; held: boolean; href?: string;
   }[];
   neighbors: readonly { id: string; title: string; relation: string; direction: 'in' | 'out'; href?: string }[];
   evidenceHrefs: readonly string[];
@@ -132,6 +132,7 @@ export type NetworkUnknown = {
 };
 
 export type MemoryNetworkView = {
+  heldIds: readonly string[];
   keypoints: readonly NetworkKeypoint[];
   keypointOmissions: readonly { cause: string; count: number }[];
   graph: { nodeCount: number; edgeCount: number; capped: boolean };

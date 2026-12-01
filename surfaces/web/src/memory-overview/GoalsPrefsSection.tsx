@@ -94,6 +94,7 @@ export function GoalsPrefsSection({
   const [adding, setAdding] = useState(false);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
+  const [addError, setAddError] = useState('');
   const preferences = directives.items.filter(item => item.kind === 'preference');
   const refusals = directives.items.filter(item => item.kind === 'refusal');
 
@@ -119,14 +120,21 @@ export function GoalsPrefsSection({
           {adding ? (
             <form className="mn-inline-edit" onSubmit={event => {
               event.preventDefault();
-              if (!text.trim()) return;
+              if (busy) return;
+              if (!text.trim()) {
+                setAddError('请先写下一条学习偏好。');
+                return;
+              }
               void (async () => {
                 setBusy(true);
+                setAddError('');
                 try {
                   await postMemoryPreference({ requestId: crypto.randomUUID(), text });
                   setText('');
                   setAdding(false);
                   onChanged();
+                } catch (failure) {
+                  setAddError(failure instanceof Error ? failure.message : '暂时无法保存偏好，请稍后再试。');
                 } finally {
                   setBusy(false);
                 }
@@ -134,7 +142,8 @@ export function GoalsPrefsSection({
             }}>
               <input value={text} onChange={event => setText(event.target.value)} maxLength={120} placeholder="例如：先给提示，不要直接给答案" />
               <button type="submit" className="primary-button" disabled={busy}>保存</button>
-              <button type="button" className="text-button" onClick={() => setAdding(false)}>取消</button>
+              <button type="button" className="text-button" disabled={busy} onClick={() => { setAdding(false); setAddError(''); }}>取消</button>
+              {addError && <p role="alert">{addError}</p>}
             </form>
           ) : (
             <button type="button" className="tonal-button" onClick={() => setAdding(true)}>+ 告诉同伴一条偏好</button>

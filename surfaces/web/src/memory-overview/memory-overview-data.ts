@@ -189,6 +189,7 @@ function normalizeThread(value: unknown): NetworkThread | undefined {
         status: readNonEmptyString(entry.status, 'unknown'),
         supportCount: readSafeInt(entry.supportCount) ?? 0,
         contradictCount: readSafeInt(entry.contradictCount) ?? 0,
+        held: readBoolean(entry.held),
         ...(safeInternalHref(entry.href) ? { href: safeInternalHref(entry.href)! } : {}),
       };
     }),
@@ -229,6 +230,7 @@ function normalizeNetwork(value: unknown): MemoryNetworkView | undefined {
   const activity = isRecord(value.recentActivity) ? value.recentActivity : {};
   const graph = isRecord(value.graph) ? value.graph : {};
   return {
+    heldIds: readArray(value.heldIds, id => typeof id === 'string' ? id : undefined),
     keypoints: readArray(value.keypoints, normalizeKeypoint),
     keypointOmissions: readArray(value.keypointOmissions, entry => {
       if (!isRecord(entry) || typeof entry.cause !== 'string') return undefined;

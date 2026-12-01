@@ -184,6 +184,8 @@ export function AppShell({
   }
 
   const focusingPaper = /^\/(papers\/[0-9A-HJKMNP-TV-Z]{26}(?:\?|$)|memorize\/session)/.test(route);
+  const showMemoryReturn = location.pathname !== "/me/memory" &&
+    new URLSearchParams(location.search).get("from") === "/me/memory";
   const nav = (className: string) => (
     <nav className={className} aria-label="主导航">
       {destinations.map(destination => (
@@ -296,6 +298,11 @@ export function AppShell({
         </header>
         <main id="main-content" className="page-body">
           <OfflineStatus />
+          {showMemoryReturn && (
+            <nav aria-label="返回记忆网络">
+              <a className="text-button" href="/me/memory">‹ 返回记忆网络</a>
+            </nav>
+          )}
           <div key={active} className="page-stage">
             {children}
           </div>

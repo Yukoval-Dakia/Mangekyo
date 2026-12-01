@@ -3,6 +3,7 @@ import { readGoal } from '../../modules/activity/learning-overview.ts';
 import { declarePreferenceCommand, retractPreferenceCommand, revisePreferenceCommand } from '../../modules/learner/preference-values.ts';
 import { readMemoryNetworkView } from '../../modules/companion/memory-network.ts';
 import type { MemoryOverviewResponse } from '../../modules/companion/memory-overview.ts';
+import { memoryPreferenceWriteError, validateMemoryPreference } from '../../modules/companion/memory-preference-write.ts';
 import { describeBasisFact, projectLearnerModelFlowSignals, recordFlowStudyMarks, type FlowGraphSnapshot } from '../../modules/learner/record-flow.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { openStudioEndpointHost } from './endpoint-kit.ts';
@@ -43,8 +44,9 @@ export function openMemoryNetwork(db: Db) {
       });
     },
     async mutatePreference(action: 'declare' | 'revise' | 'retract', input: Record<string, unknown>) {
-      if (typeof input.text === 'string' && input.text.length > 600) throw new RequestError(400, '偏好文字超出长度限制。');
-      return preferenceWrite(action, input);
+      const fail = (status: number, message: string) => new RequestError(status, message);
+      validateMemoryPreference(action, input, fail);
+      return preferenceWrite(action, input).catch(error => { throw memoryPreferenceWriteError(error, fail); });
     },
   };
 }

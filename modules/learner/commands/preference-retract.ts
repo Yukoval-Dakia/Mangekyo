@@ -1,4 +1,4 @@
-import { defineCommand, type FactWrite } from '@mangekyo/kernel';
+import { defineCommand, FactReadDeniedError, type FactWrite } from '@mangekyo/kernel';
 import {
   learnerPreferenceType,
   preferenceRetractInput,
@@ -11,7 +11,7 @@ export default defineCommand({
   schema: { parse: preferenceRetractInput },
   write: async (ctx, input): Promise<readonly FactWrite[]> => {
     const current = await ctx.read.fact(input.id, { mode: 'following' });
-    if (current.type !== learnerPreferenceType) throw new Error('目标不是学习偏好。');
+    if (current.type !== learnerPreferenceType) throw new FactReadDeniedError('changed', '目标不是学习偏好。');
     return [
       {
         kind: 'retract',

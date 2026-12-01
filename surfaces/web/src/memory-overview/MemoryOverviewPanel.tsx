@@ -32,7 +32,6 @@ export function MemoryOverviewPanel({
   const [previewExpanded, setPreviewExpanded] = useState(false);
   const [snack, setSnack] = useState<ForgetUndo | null>(null);
   const snackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [heldIds, setHeldIds] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState('');
 
   const reload = useCallback(() => setReloadKey(key => key + 1), []);
@@ -74,10 +73,7 @@ export function MemoryOverviewPanel({
 
   const network = state.status === 'ready' ? state.data.memoryNetwork : undefined;
 
-  useEffect(() => {
-    if (!network) return;
-    setHeldIds(new Set(network.directives.items.filter(item => item.held).map(item => item.id)));
-  }, [network]);
+  const heldIds = new Set(network?.heldIds);
 
   useEffect(() => () => {
     if (snackTimer.current) clearTimeout(snackTimer.current);
@@ -117,12 +113,6 @@ export function MemoryOverviewPanel({
 
   const toggleHold = useCallback(async (id: string, held: boolean) => {
     await postMemoryHold(id, held);
-    setHeldIds(prev => {
-      const next = new Set(prev);
-      if (held) next.add(id);
-      else next.delete(id);
-      return next;
-    });
     changed();
   }, [changed]);
 
@@ -200,7 +190,6 @@ export function MemoryOverviewPanel({
             onToggleHold={toggleHold}
             onCorrect={runSpec}
             onForget={forgetWithUndo}
-            heldIds={heldIds}
           />
           <GoalsPrefsSection
             directives={network.directives}
