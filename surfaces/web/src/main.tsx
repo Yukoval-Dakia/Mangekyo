@@ -1,8 +1,6 @@
-import { forTask } from './model-route';
 import { createRoot } from 'react-dom/client';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { api, type Session, type Settings } from './api';
-import { DemoClassroom } from './demo';
 import { ClassroomPrint } from './classroom-print';
 import { ClassroomStart } from './classroom-start';
 import { ClassroomRoom } from './classroom';
@@ -10,7 +8,7 @@ import { Companion } from './companion';
 import { SettingsDialog } from './settings';
 import { TextbookAccessDialog } from './workspace-access';
 import { StarterLesson, StarterPractice } from './starter';
-import { builtinClassroomFromRoute, builtinPackFromRoute } from './builtin-packs';
+import { builtinPackFromRoute } from './builtin-packs';
 import {WorkspaceLibrary, WorkspaceRecord} from './workspace-records';
 import { Workbook } from './workbook';
 import IssuedPapers from './issued-papers';
@@ -34,6 +32,7 @@ import { pendingErasures } from './erasure';
 import { Today, todayActivityRef } from './today';
 import { AppShell, destinations } from './shell/AppShell';
 import { IntakeSurface, TodaySurface } from './today-v2';
+import { handleSpaNavigation } from './today-v2/shared';
 import { MaterialsPage } from './materials-page';
 import { MemorizePage } from './memorize/MemorizePage';
 import type { Duration } from './today-pack';
@@ -127,7 +126,6 @@ function App() {
 
   const printPaperMatch = /^\/papers\/([0-9A-HJKMNP-TV-Z]{26})\/print$/.exec(path);
   const builtinPack = builtinPackFromRoute(path, routeState.search);
-  const builtinClassroom = builtinClassroomFromRoute(path, routeState.search);
   const routeKey = path + routeState.search;
   const active =
     ['/materials','/papers','/practice','/classroom','/intake','/notes','/review','/textbooks','/memorize'].some(group => path === group || path.startsWith(group+'/'))
@@ -264,7 +262,8 @@ function App() {
       key={routeKey}
       materials={library.data?.materials ?? []}
       onNavigate={navigate}
-      onCaptureMaterial={() => open('material')}
+      onCaptureMaterial={() => navigate('/intake')}
+      onOpenTextbookAccess={() => open('textbook-access')}
       onCiteToCompanion={citeToCompanion}
       settings={settings.data}
     />
@@ -314,19 +313,11 @@ function App() {
         onNavigate={navigate}
       />
     );
-  else if (builtinClassroom)
-    content = (
-      <DemoClassroom
-        key={routeKey}
-        settings={settings.data && forTask(settings.data, 'diagnostic')}
-        needsSetup={settings.error}
-        openSettings={() => open('settings')}
-        title={builtinClassroom.title}
-        description={builtinClassroom.description}
-      />
-    );
-  else if (path === '/classroom' || /^\/classroom\/[a-z][a-z0-9-]*$/.test(path))
-    content = <ClassroomStart key={routeKey} settings={settings.data} />;
+  else if (path === '/classroom' || /^\/classroom\/[a-z][a-z0-9-]*$/.test(path)) {
+    // 早期工程 Demo（/classroom/first45）已下线：统一回到正式开课入口。
+    if (path !== '/classroom') navigate('/classroom', true);
+    content = <ClassroomStart key={routeKey} settings={settings.data} onNavigate={navigate} />;
+  }
   else if (/^\/classroom\/[0-9A-HJKMNP-TV-Z]{26}(?:\/print)?$/.test(path)) {
     const id = path.split('/')[2]!;
     const preview = path.endsWith('/print');
@@ -374,7 +365,17 @@ function App() {
       />
     );
   }
-  else content = <Today key={routeKey} />;
+  else content = (
+    <section className="tv2" aria-label="页面不存在">
+      <header className="tv2-bar">
+        <div className="tv2-bar-title">
+          <h1>这个页面不存在</h1>
+          <span className="tv2-muted">地址可能已经变化。</span>
+        </div>
+      </header>
+      <a className="tv2-btn tv2-btn--primary" href="/today" onClick={event => handleSpaNavigation(event, '/today', navigate)}>返回今天</a>
+    </section>
+  );
   return (
     <>
       <AppShell

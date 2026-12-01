@@ -27,7 +27,6 @@ function GradeRecord({ entry }: { entry: AppealView['history'][number] }) {
     <div className="wbv2-feedback-value">
       <p>原判 {verdictLabels[prior.verdict] ?? prior.verdict}{score && ` · ${score.earned} / ${score.maximum}`} · 作答版本 {prior.attemptRef.rev}</p>
       {prior.feedback && <MathText text={prior.feedback} />}
-      {prior.assessmentId && <p className="wbv2-confirm-text">原判编号 {prior.assessmentId}</p>}
     </div>
   );
 }
@@ -69,10 +68,12 @@ export function ReviewActionsCard({ paperId, attemptId, itemId, self, appeal, su
     entry.priorAssessmentSnapshot.attemptRef.rev === appeal.priorAssessmentSnapshot.attemptRef.rev &&
     entry.submittedAt === appeal.submittedAt && entry.reason === appeal.reason && entry.status === appeal.status &&
     (entry.status === 'pending' || entry.resolution.resolvedAt === resolution?.resolvedAt)) ?? -1;
+  const savedSelf = self?.verdict !== undefined && self?.verdict !== null;
   return (
     <div className="wbv2-review-actions">
+      <details className="wbv2-review-disclosure" open={savedSelf || undefined}>
+        <summary>{savedSelf ? '已记录你的自评 · 点此修改' : '判得不对？改判本题'}</summary>
       <section className="wbv2-review-action" aria-label="本人自评">
-        <strong>本人自评</strong>
         <p className="wbv2-confirm-text">自评独立保存，正式判分以评阅结果为准。</p>
         <div className="wbv2-confirm-actions" role="group" aria-label="自评选项">
           {(Object.entries(selfLabels) as [SelfEvaluationVerdict, string][]).map(([id, label]) => (
@@ -92,6 +93,7 @@ export function ReviewActionsCard({ paperId, attemptId, itemId, self, appeal, su
         )}
         {selfError && <p className="wbv2-error" role="alert">{selfError}</p>}
       </section>
+      </details>
       <section className="wbv2-review-action" aria-label="判分申诉复核">
         {appeal && (
           <>

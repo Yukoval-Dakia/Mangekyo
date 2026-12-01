@@ -30,13 +30,11 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
   const releaseRef = { id: factId(stableId('workbook-paper', 'paper-attach-001')), rev: 1 as Revision };
   const paperDraft = {
     requestId: 'paper-attach-001', title: '单题拍照综合卷',
-    questions: [{ kind: 'numeric' as const, prompt: '求 6 × 7', answer: 42, tolerance: 0 }, { kind: 'rubric' as const, prompt: '写推导', rubric: '写出关键步' }],
-  };
+    questions: [{ kind: 'numeric' as const, prompt: '求 6 × 7', answer: 42, tolerance: 0 }, { kind: 'rubric' as const, prompt: '写推导', rubric: '写出关键步' }],};
   const rawRelease = {
     items: [{ itemId: 'q2', promptRef: releaseRef, slots: [{ slotId: 'main', schemaVersion: '1', fields: [{ path: '', kind: 'attachment' as const }] }],
       criteria: [{ criterionId: 'steps', inputs: [{ slotId: 'main', path: '' }], evaluator: workbookTextEvaluator, maximum: 5,
-        source: { kind: 'product-rubric' as const, ref: releaseRef, path: '/questions/1/rubric' }, missingEvidence: 'insufficient-evidence' as const, parameters: { routeId: 'vision-route-v1' } }] }],
-  };
+        source: { kind: 'product-rubric' as const, ref: releaseRef, path: '/questions/1/rubric' }, missingEvidence: 'insufficient-evidence' as const, parameters: { routeId: 'vision-route-v1' } }] }],};
   const frozenItem = prepareWorkbookRelease(rawRelease, releaseRef.id, workbookDraft(paperDraft)).items[0]!;
   const sampleRef = { id: factId('01ARZ3NDEKTSV4RRFFQ69G5F20'), rev: 1 as Revision }, submissionRef = { id: factId('01ARZ3NDEKTSV4RRFFQ69G5F21'), rev: 1 as Revision };
   const witnessRef = { id: factId('01ARZ3NDEKTSV4RRFFQ69G5F22'), rev: 1 as Revision }, receiptRef = { id: factId('01ARZ3NDEKTSV4RRFFQ69G5F23'), rev: 1 as Revision };
@@ -53,8 +51,7 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
       const payload = JSON.parse(body.messages[1]!.content) as { source?: { attachments?: WorkbookAttachmentEvidence[] } };
       if (payload.source) seenResearch.push(payload.source);
       res.writeHead(200, { 'content-type': 'application/json', 'x-actual-usd-micros': '1000' });
-      res.end(JSON.stringify({ model: 'test-vision', choices: [{ message: { content: JSON.stringify({ title: '单题图证复习', steps: ['对照手写过程检查关键一步。'] }) } }] }));
-    });
+      res.end(JSON.stringify({ model: 'test-vision', choices: [{ message: { content: JSON.stringify({ title: '单题图证复习', steps: ['对照手写过程检查关键一步。'] }) } }] }));});
     await new Promise<void>(resolve => llm.listen(0, '127.0.0.1', resolve));
     const llmPort = (llm.address() as { port: number }).port;
     await saveSettings({ baseUrl: `http://127.0.0.1:${llmPort}/v1`, apiKey: 'test-key', model: 'test-vision', protocol: 'openai' });
@@ -73,8 +70,7 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
       resolveAssessmentRoute: async routeId => routeId === 'vision-route-v1' ? {
         id: routeId, reserve: async () => true,
         score: async input => { seenGrading.push(input.attachments); return { state: 'scored', earned: 5, feedback: '手写推导完整。', quote: '关键步骤正确', reportedModel: 'vision-v1' }; },
-      } : null,
-    });
+      } : null,});
     const intake = openIntake(db, capture!, content!);
     const workbook = openWorkbook(db, activity!, { capture: capture!, assessment, onResearchFactsChanged: research.workbookChanged });
     const server = serve(db, {} as never, {} as never, {} as never, {
@@ -89,21 +85,17 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
       await new Promise<void>(resolve => server.close(() => resolve()));
       await new Promise<void>(resolve => llm.close(() => resolve()));
       vi.unstubAllEnvs();
-      await rm(directory, { recursive: true, force: true });
-    }
-  }));
+      await rm(directory, { recursive: true, force: true });}}));
 
   async function api(path: string, method = 'GET', data?: unknown) {
     const res = await fetch(origin + path, { method, headers: data === undefined ? {} : { 'Content-Type': 'application/json' }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
     const text = await res.text();
-    return { status: res.status, json: text ? JSON.parse(text) as Record<string, unknown> : {} };
-  }
+    return { status: res.status, json: text ? JSON.parse(text) as Record<string, unknown> : {} };}
   async function upload(paperId: string, bytes: Uint8Array, filename: string, type: string, fields: Record<string, string> = {}) {
     const form = new FormData(); form.append('file', new Blob([bytes.slice()], { type }), filename);
     for (const [key, value] of Object.entries(fields)) form.append(key, value);
     const res = await fetch(`${origin}/api/papers/${paperId}/attachments`, { method: 'POST', body: form });
-    return { status: res.status, json: await res.json() as Record<string, unknown> };
-  }
+    return { status: res.status, json: await res.json() as Record<string, unknown> };}
   async function drainWork() {
     for (let round = 0; round < 8; round += 1) {
       const ready: WorkRef[] = [];
@@ -116,10 +108,7 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
           await finishWork(db, ref);
           const { rows: [row] } = await db.query<{ ref: string }>(`SELECT r.data->>'coordinatorRef' AS ref FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev) WHERE f.learner_id=$1 AND f.type='companion.researchSettings' AND f.retracted_rev IS NULL`, [studioLearner]);
           if (row?.ref) for (let step = 0; step < 6; step += 1) if ((await research.advance({ coordinatorRef: row.ref }, new AbortController().signal)).status !== 'advanced') break;
-        } else await research.execute(ref);
-      }
-    }
-  }
+        } else await research.execute(ref);}}}
 
   it('enforces upload magic, scope once vs inherit, grading/research binding, revocation, erasure, and legacy compatibility', async () => {
     const saved = await api('/api/papers', 'POST', { ...paperDraft, assessmentRelease: rawRelease });
@@ -148,14 +137,12 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
 
     const submitted = await api(`/api/papers/${paperId}/attempts`, 'POST', {
       requestId: 'attempt-photo-01', answers: { q1: '41', q2: null }, assessmentConsent: 'send-question-answer-rubric',
-      questionAttachments: { q1: [{ originalId: png.originalId, rev: 1 }, { originalId: jpeg.originalId, rev: 1 }], q2: [{ originalId: webp.originalId, rev: 1 }] },
-    });
+      questionAttachments: { q1: [{ originalId: png.originalId, rev: 1 }, { originalId: jpeg.originalId, rev: 1 }], q2: [{ originalId: webp.originalId, rev: 1 }] },});
     expect(submitted.status).toBe(200);
     const attempt = (submitted.json.attempts as { id: string; requestId: string; questionAttachments?: Record<string, unknown[]> }[]).find(item => item.requestId === 'attempt-photo-01')!;
     expect(attempt.questionAttachments).toEqual({
       q1: [{ originalId: png.originalId, rev: 1, url: png.url, available: true }, { originalId: jpeg.originalId, rev: 1, url: jpeg.url, available: true }],
-      q2: [{ originalId: webp.originalId, rev: 1, url: webp.url, available: true }],
-    });
+      q2: [{ originalId: webp.originalId, rev: 1, url: webp.url, available: true }],});
     expect((await api(`/api/papers/${paperId}/attempts`, 'POST', { requestId: 'attempt-reuse-01', answers: { q1: '42' }, questionAttachments: { q1: [{ originalId: jpeg.originalId, rev: 1 }] } })).status).toBe(409);
 
     await drainWork();

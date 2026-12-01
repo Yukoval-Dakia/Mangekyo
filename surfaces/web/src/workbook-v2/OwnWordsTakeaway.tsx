@@ -262,6 +262,7 @@ export function OwnWordsTakeawayEditor({
   const [statusNotice, setStatusNotice] = useState('');
   const [unsupported, setUnsupported] = useState(false);
   const [review, setReview] = useState<TakeawayReview | null>(null);
+  const [editorOpen, setEditorOpen] = useState(false);
   const activeKeyRef = useRef(`${paperId}:${attemptId}:${itemId}`);
   activeKeyRef.current = `${paperId}:${attemptId}:${itemId}`;
 
@@ -405,7 +406,12 @@ export function OwnWordsTakeawayEditor({
           </section>
         </div>
       )}
-      {attemptRev !== undefined && (
+      {attemptRev !== undefined && !saved && !editorOpen && !hasPriorTakeaway && (
+        <button type="button" className="wbv2-l0-btn wbv2-takeaway-open" onClick={() => setEditorOpen(true)}>
+          + 给下次留一句提醒
+        </button>
+      )}
+      {attemptRev !== undefined && (saved || editorOpen || hasPriorTakeaway) && (
         <>
           <h4>给自己留句口诀（选填，≤{MAX_TAKEAWAY} 字）</h4>
           {unsupported ? (

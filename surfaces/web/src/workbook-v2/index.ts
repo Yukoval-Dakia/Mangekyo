@@ -5,7 +5,6 @@ export { WorkbookSurface } from './WorkbookSurface.tsx';
 export { FocusedQuestionCard } from './FocusedQuestionCard.tsx';
 export { ExamTimeValueBar } from './ExamTimeValueBar.tsx';
 export { PreSubmitCheckCard } from './PreSubmitCheckCard.tsx';
-export { ConfidenceSelector } from './ConfidenceSelector.tsx';
 export {
   QuestionAttachmentUploader,
   ReviewAttachmentWall,

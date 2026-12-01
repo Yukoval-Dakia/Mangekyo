@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api, ApiError, requestId, runResearchMaintenance } from '../api';
+import { api, ApiError, requestId } from '../api';
 import { Icon } from '../icons';
 import { safeInternalHref } from '../shared/safe-navigation';
 import { BreathDot, Chip, Dot, cleanHumanText, handleSpaNavigation } from './shared';
@@ -26,13 +26,6 @@ export type PanelHandoff = {
   href?: string | null;
 };
 
-export type MaintenanceRunResult =
-  | { state: 'idle' }
-  | { state: 'running' }
-  | { state: 'success'; message: string; prepNoteId?: string | null }
-  | { state: 'unavailable'; message: string }
-  | { state: 'error'; message: string };
-
 function stripApiPrefix(path: string): string {
   return path.startsWith('/api/') ? path.slice(4) : path;
 }
@@ -56,55 +49,10 @@ function cleanText(value: unknown): string {
   return cleanHumanText(value) ?? '';
 }
 
-function maintenanceMessage(result: {
-  ran: boolean;
-  reason: string;
-  rationale?: string;
-  proposedEdges: number;
-  prepNoteId?: string | null;
-}): string {
-  if (!result.ran) {
-    switch (result.reason) {
-      case 'care_paused':
-        return '当前处于关怀暂停期间，后台知识库巡检已暂停。';
-      case 'research_disabled':
-        return '后台教研尚未开启，暂未执行巡检。';
-      case 'paid_budget_required':
-        return '尚未授权后台付费预算，暂未执行巡检；可在设置中查看或开启后重试。';
-      case 'model_unavailable':
-        return '尚未配置可用 AI 模型，暂无法执行巡检，请先前往学习设置配置模型。';
-      case 'already_running':
-      case 'in_progress':
-        return '后台知识库巡检正在进行中，请稍候查看结果。';
-      case 'no_maintenance_needed':
-        return '当前知识库状态良好，暂无需新增维护。';
-      default: {
-        const readable = cleanText(result.rationale) || cleanText(result.reason);
-        return readable
-          ? `本次未执行后台知识库巡检（${readable}）。`
-          : '本次未执行后台知识库巡检，请稍后重试。';
-      }
-    }
-  }
-  const parts: string[] = [];
-  if (result.proposedEdges > 0) {
-    parts.push(`已提出 ${result.proposedEdges} 条知识关联边待确认`);
-  }
-  if (result.prepNoteId) {
-    parts.push('并备好 1 份复习观察');
-  }
-  if (parts.length === 0) {
-    const reason = cleanText(result.rationale) || cleanText(result.reason);
-    return reason ? `当前知识库状态良好，暂无需新增维护（${reason}）。` : '当前知识库状态良好，暂无需新增维护。';
-  }
-  return parts.join('，') + '。';
-}
-
 export function ResearchHandoffPanel({
   pendingProposals,
   handoffs,
   runningCount,
-  canRunMaintenance,
   onOpenAiActivity,
   onNavigate,
   onRefresh,
@@ -112,7 +60,6 @@ export function ResearchHandoffPanel({
   pendingProposals: readonly PanelProposal[];
   handoffs: readonly PanelHandoff[];
   runningCount: number;
-  canRunMaintenance: boolean;
   onOpenAiActivity?: (() => void) | undefined;
   onNavigate?: ((href: string) => void) | undefined;
   onRefresh: () => void;
@@ -121,7 +68,6 @@ export function ResearchHandoffPanel({
   const [busyProposalId, setBusyProposalId] = useState('');
   const [proposalError, setProposalError] = useState('');
   const [proposalNote, setProposalNote] = useState('');
-  const [maintenance, setMaintenance] = useState<MaintenanceRunResult>({ state: 'idle' });
 
   const visibleProposals = pendingProposals
     .filter((item) => item && item.status === 'pending')
@@ -133,17 +79,10 @@ export function ResearchHandoffPanel({
 
   const displayed = expanded ? visibleProposals : visibleProposals.slice(0, 3);
   const extraCount = Math.max(0, visibleProposals.length - 3);
-  const busyMaintenance = maintenance.state === 'running';
-  const busy = busyProposalId !== '' || busyMaintenance;
+  const busy = busyProposalId !== '';
 
-  const hasBody =
-    visibleProposals.length > 0 ||
-    visibleHandoffs.length > 0 ||
-    runningCount > 0 ||
-    maintenance.state !== 'idle' ||
-    canRunMaintenance;
-
-  if (!hasBody) return null;
+  // 空态彻底不渲染：只有真实的待确认提案、新交班或进行中任务才占首页栏位。
+  if (visibleProposals.length === 0 && visibleHandoffs.length === 0 && runningCount === 0) return null;
 
   async function invokeProposal(proposal: PanelProposal, action: 'accept' | 'reject') {
     if (busyProposalId) return;
@@ -169,37 +108,6 @@ export function ResearchHandoffPanel({
     }
   }
 
-  async function triggerMaintenance() {
-    if (busy) return;
-    setMaintenance({ state: 'running' });
-    setProposalError('');
-    setProposalNote('');
-    try {
-      const result = await runResearchMaintenance();
-      setMaintenance({
-        state: 'success',
-        message: maintenanceMessage(result),
-        ...(result.prepNoteId ? { prepNoteId: result.prepNoteId } : {}),
-      });
-      onRefresh();
-    } catch (failure) {
-      if (failure instanceof ApiError && failure.status === 404) {
-        setMaintenance({
-          state: 'unavailable',
-          message: '后台知识库自主巡检服务尚未启用，稍后即可使用。',
-        });
-      } else {
-        setMaintenance({
-          state: 'error',
-          message:
-            failure instanceof ApiError && failure.message
-              ? failure.message
-              : '巡检未能完成，请稍后再试。',
-        });
-      }
-    }
-  }
-
   const headMeta: string[] = [];
   if (visibleProposals.length > 0) headMeta.push(`${visibleProposals.length} 条待确认`);
   if (visibleHandoffs.length > 0) headMeta.push(`${visibleHandoffs.length} 份新成果`);
@@ -216,16 +124,6 @@ export function ResearchHandoffPanel({
           </div>
         </div>
         <div className="tv2-research-tools">
-          {canRunMaintenance && (
-            <button
-              type="button"
-              className="tv2-btn tv2-btn--tonal tv2-btn--sm"
-              disabled={busy}
-              onClick={() => void triggerMaintenance()}
-            >
-              {busyMaintenance ? '正在巡检…' : '立即巡检知识库'}
-            </button>
-          )}
           {onOpenAiActivity && (
             <button
               type="button"
@@ -238,44 +136,6 @@ export function ResearchHandoffPanel({
         </div>
       </div>
 
-      {busyMaintenance && (
-        <div className="tv2-research-status" role="status">
-          <BreathDot />
-          <span>教研团正在巡检知识图谱与近期学习记录…</span>
-        </div>
-      )}
-
-      {(maintenance.state === 'success' ||
-        maintenance.state === 'unavailable' ||
-        maintenance.state === 'error') && (
-        <div
-          className={
-            'tv2-research-status' +
-            (maintenance.state === 'error' ? ' tv2-research-status--problem' : '')
-          }
-          role={maintenance.state === 'error' ? 'alert' : 'status'}
-        >
-          <Dot tone={maintenance.state === 'error' ? 'amber' : 'forest'} />
-          <span className="tv2-research-status-copy">
-            <span>{maintenance.message}</span>
-            {maintenance.state === 'success' && maintenance.prepNoteId && (
-              <a
-                className="tv2-research-link"
-                href={`/materials/records/${encodeURIComponent(maintenance.prepNoteId)}`}
-                onClick={(event) =>
-                  handleSpaNavigation(
-                    event,
-                    `/materials/records/${encodeURIComponent(maintenance.prepNoteId!)}`,
-                    onNavigate,
-                  )
-                }
-              >
-                查看备课观察 →
-              </a>
-            )}
-          </span>
-        </div>
-      )}
 
       {proposalNote && (
         <div className="tv2-research-status" role="status">

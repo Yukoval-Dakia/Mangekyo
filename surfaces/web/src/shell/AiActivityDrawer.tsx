@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { ApiError, runResearchMaintenance } from "../api";
 import { Icon } from "../icons";
 import { formatUsdMicros } from "../shared/format-time";
 import { isSafeInternalHref } from "../shared/safe-navigation";
@@ -326,6 +327,39 @@ export function AiActivityDrawer({
 }) {
   const [state, setState] = useState<ActivityState>({ status: "loading" });
   const activeRequest = useRef<AbortController | null>(null);
+  const [maintenanceBusy, setMaintenanceBusy] = useState(false);
+  const [maintenanceNote, setMaintenanceNote] = useState("");
+
+  async function runMaintenance() {
+    if (maintenanceBusy) return;
+    setMaintenanceBusy(true);
+    setMaintenanceNote("");
+    try {
+      const result = await runResearchMaintenance();
+      setMaintenanceNote(
+        result.ran
+          ? result.proposedEdges > 0
+            ? `巡检完成：已提出 ${result.proposedEdges} 条知识关联待确认。`
+            : "巡检完成：当前知识库状态良好，暂无需新增维护。"
+          : result.reason === "model_unavailable"
+            ? "尚未配置可用 AI 模型，暂无法巡检；请先在学习设置里连接模型。"
+            : result.reason === "research_disabled"
+              ? "后台教研尚未开启，暂未执行巡检。"
+              : result.reason === "already_running" || result.reason === "in_progress"
+                ? "后台巡检正在进行中，稍候会在这里显示结果。"
+                : "本次未执行巡检，稍后可重试。",
+      );
+      void load(true);
+    } catch (error) {
+      setMaintenanceNote(
+        error instanceof ApiError && error.status === 404
+          ? "后台知识库巡检服务尚未启用。"
+          : "巡检未能完成，请稍后再试。",
+      );
+    } finally {
+      setMaintenanceBusy(false);
+    }
+  }
 
   const load = useCallback(async (forceProbe = false) => {
     activeRequest.current?.abort();
@@ -364,6 +398,15 @@ export function AiActivityDrawer({
           <p className="drawer-subtitle">教研团状态、后台整理与依据透明视图</p>
         </div>
         <div className="drawer-header-actions">
+          <button
+            className="text-button"
+            type="button"
+            onClick={() => void runMaintenance()}
+            disabled={!open || maintenanceBusy}
+            aria-label="立即巡检知识库"
+          >
+            {maintenanceBusy ? "正在巡检…" : "立即巡检知识库"}
+          </button>
           <button className="icon-button" type="button" onClick={() => void load(true)} disabled={!open} aria-label="刷新 AI 运作状态">
             <Icon name="history" />
           </button>
@@ -373,6 +416,11 @@ export function AiActivityDrawer({
         </div>
       </header>
       <div className="drawer-body">
+        {maintenanceNote && (
+          <div className="drawer-note" role="status">
+            <p>{maintenanceNote}</p>
+          </div>
+        )}
         {state.status === "loading" && <p className="drawer-empty" role="status">正在读取真实状态…</p>}
         {state.status === "error" && (
           <div className="drawer-note problem" role="alert">

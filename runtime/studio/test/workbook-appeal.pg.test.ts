@@ -23,8 +23,7 @@ const listen = (server: Server) => new Promise<number>((resolve, reject) => {
   server.once('error', reject).listen(0, '127.0.0.1', () => {
     const address = server.address();
     if (!address || typeof address === 'string') reject(new Error('Missing listening address'));
-    else resolve(address.port);
-  });
+    else resolve(address.port);});
 });
 const close = (server: Server) => new Promise<void>(resolve => server.close(() => resolve()));
 
@@ -43,8 +42,7 @@ it.skipIf(!testDatabaseUrl)('persists three separate review actions through real
     const provider = createServer(async (req, res) => {
       if (req.method === 'HEAD') {
         res.writeHead(404).end();
-        return;
-      }
+        return;}
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -54,8 +52,7 @@ it.skipIf(!testDatabaseUrl)('persists three separate review actions through real
       const content = JSON.stringify({ verdict, checks: [{ criterion: '原卷要求', status: verdict, reference: '核过实际步骤',
         quote: input.answer, earned: verdict === 'partial' ? 2 : 4, possible: 4 }] });
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.end('data: ' + JSON.stringify({ model: 'appeal-fixture', choices: [{ delta: { content }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
-    });
+      res.end('data: ' + JSON.stringify({ model: 'appeal-fixture', choices: [{ delta: { content }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');});
     let studio: Server | undefined;
     try {
       const providerPort = await listen(provider);
@@ -75,8 +72,7 @@ it.skipIf(!testDatabaseUrl)('persists three separate review actions through real
         } : {});
         const data = await response.json();
         expect(response.status, JSON.stringify(data)).toBe(status);
-        return data;
-      };
+        return data;};
 
       const handle = host.boundHandler([activity, await loadStudioTestModule('content')], { onFactsChanged: async () => {} });
       const grant = (id: ReturnType<typeof factId>, rev: number, teaching: boolean) => host.lockedTx(tx =>
@@ -121,8 +117,7 @@ it.skipIf(!testDatabaseUrl)('persists three separate review actions through real
         { id: 'q2', kind: 'rubric', prompt: '分步推导', rubricVersion: workbookRubricVersion, rubric, sharedMaterials, explanation: null },
         { id: 'q3', kind: 'rubric', prompt: '证明结论', rubricVersion: workbookRubricVersion, rubric, explanation: null, sourceQuestionRef: { id: questionId, rev: 1 } },
         ...['q4', 'q5', 'q6', 'q7'].map(id => ({ id, kind: 'rubric', prompt: '权限回归', rubricVersion: workbookRubricVersion,
-          rubric, explanation: null, ...(id === 'q4' ? { sharedMaterials } : {}) })),
-      ];
+          rubric, explanation: null, ...(id === 'q4' ? { sharedMaterials } : {}) })),];
       await handle({ type: 'activity.saveWorkbookPaper', purpose: 'storage', requestId: 'wave-g3-paper',
         input: { id: paperId, data: { title: '复核卷', materialId: null, savedAt: now, questions } } });
       await grant(paperId, 1, true);
@@ -146,9 +141,7 @@ it.skipIf(!testDatabaseUrl)('persists three separate review actions through real
             manifest: { version: 1, learner: studioLearner, purpose: 'storage', gatherTick: tick,
               inputs: [paperId, attemptId, ...(questionId === 'q5' ? [originalGradeBasis] : [])]
                 .map(id => ({ kind: 'fact', id, rev: 2, mode: 'following', accessEpoch: '1' as Tick })) },
-          }, { onSlotChanged: async () => {} });
-        }
-      }));
+          }, { onSlotChanged: async () => {} });}}));
       const staleId = derivationId(stableId('wave-g3-old-mastery'));
       await host.lockedTx(tx => tx.withLearnerWrite(tick => storeSettledValue(tx, tick, {
         kind: 'publish', previous: null, id: staleId, slotType: 'learner.masteryFixture', key: staleId,
@@ -166,8 +159,7 @@ it.skipIf(!testDatabaseUrl)('persists three separate review actions through real
         const weakness = await gatherWeaknessOverview(tx, { asOf: now, read: host.read(tx, 'storage'), attemptEvidence: [...attempts, background],
           nodes: [{ id: conceptId, title: '证明技巧', counts: { questions: 1 } }] as never, links,
           mastery, isUnavailable: isFactUnavailable, formalFor: async () => undefined });
-        return { attempts, mastery: mastery.get(conceptId)!, weakness };
-      });
+        return { attempts, mastery: mastery.get(conceptId)!, weakness };});
       const originalJudgment = await judge();
       expect((await workbook.review()).some(row => row.questionId === 'q3')).toBe(true);
       expect(originalJudgment.attempts).toMatchObject([{ itemId: 'q3', outcome: 'incorrect', exposure: 'independent' }]);
@@ -201,8 +193,7 @@ it.skipIf(!testDatabaseUrl)('persists three separate review actions through real
         expect(item === 'q2' ? await call('/appeals/q2/reevaluate', { requestId: 'recheck-q2' }) : result).toMatchObject({ status: 'resolved',
           priorAssessmentSnapshot: { verdict: 'incorrect', score: { earned: 0, maximum: 4 }, feedback: '原判零分' },
           resolution: { outcome, score: { earned, maximum: 4 }, model: 'appeal-fixture' } });
-        await call('/appeals', appeal(item));
-      }
+        await call('/appeals', appeal(item));}
       const amended = await judge();
       expect((await workbook.review()).some(row => row.questionId === 'q3')).toBe(false);
       expect(amended.attempts).toMatchObject([{ itemId: 'q3', outcome: 'correct', exposure: 'independent', scoreNorm: 1 }]);
@@ -235,14 +226,12 @@ it.skipIf(!testDatabaseUrl)('persists three separate review actions through real
       expect(beforeRenewal).toMatchObject({ verdict: 'partial' });
       await grant(sourceId, 2, false);
       expect(await call('/appeals/q2/reevaluate', { requestId: 'recheck-q2-revoked' })).toMatchObject({
-        status: 'pending', message: expect.stringContaining('教学用途'), history: [{ status: 'resolved' }],
-      });
+        status: 'pending', message: expect.stringContaining('教学用途'), history: [{ status: 'resolved' }],});
       expect(await currentQ2()).toBeUndefined();
       expect(prompts).toHaveLength(2);
       await grant(sourceId, 3, true);
       expect(await call('/appeals/q2/reevaluate', { requestId: 'recheck-q2-restored' })).toMatchObject({
-        status: 'resolved', stale: false, attemptRef: q2Target, history: [{ status: 'resolved' }, { status: 'resolved' }],
-      });
+        status: 'resolved', stale: false, attemptRef: q2Target, history: [{ status: 'resolved' }, { status: 'resolved' }],});
       expect(await currentQ2()).toMatchObject({ ref: { id: beforeRenewal!.ref.id, rev: 2 },
         basis: { inputs: expect.arrayContaining([expect.objectContaining({ id: sourceId, rev: 4, accessEpoch: '3' })]) } });
 
@@ -253,8 +242,7 @@ it.skipIf(!testDatabaseUrl)('persists three separate review actions through real
       expect(await call('/appeals', renewed)).toMatchObject({ status: 'pending', stale: false, reason: renewed.reason });
       expect(await call('/appeals/q2/reevaluate', { requestId: 'recheck-q2-resubmitted' })).toMatchObject({
         status: 'resolved', stale: false, attemptRef: q2Target,
-        history: [{ reason: appeal('q2').reason }, { reason: appeal('q2').reason }, { reason: renewed.reason }],
-      });
+        history: [{ reason: appeal('q2').reason }, { reason: appeal('q2').reason }, { reason: renewed.reason }],});
       expect(await currentQ2()).toMatchObject({ ref: { id: beforeRenewal!.ref.id, rev: 3 }, verdict: 'partial' });
       expect(prompts).toHaveLength(4);
 
@@ -270,8 +258,7 @@ it.skipIf(!testDatabaseUrl)('persists three separate review actions through real
         expect(result).not.toHaveProperty('resolution');
         expect(prompts).toHaveLength(4);
         expect(await call('/review-actions')).toMatchObject({ appeals: { [itemId]: { status: 'pending' } } });
-        if (basisId === paperId) await grant(paperId, 3, true);
-      }
+        if (basisId === paperId) await grant(paperId, 3, true);}
       expect(await call('/review-actions')).toMatchObject({ appeals: { q3: { stale: true, history: [
         { priorAssessmentSnapshot: { verdict: 'incorrect' }, resolution: { verdict: 'correct' } },
       ] } } });
@@ -280,6 +267,4 @@ it.skipIf(!testDatabaseUrl)('persists three separate review actions through real
       if (studio) await close(studio);
       await close(provider);
       vi.unstubAllEnvs();
-      await rm(path, { recursive: true, force: true });
-    }
-  }));
+      await rm(path, { recursive: true, force: true });}}));

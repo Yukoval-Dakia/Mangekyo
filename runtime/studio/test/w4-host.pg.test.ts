@@ -18,8 +18,7 @@ const freePort = () => new Promise<number>((resolve, reject) => {
   const probe = createServer();
   probe.once('error', reject).listen(0, '127.0.0.1', () => {
     const addr = probe.address();
-    probe.close(() => resolve(typeof addr === 'object' && addr ? addr.port : 0));
-  });
+    probe.close(() => resolve(typeof addr === 'object' && addr ? addr.port : 0));});
 });
 
 it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine radar, playbook effectiveness, foreground yield', { timeout: 120_000 }, () =>
@@ -44,8 +43,7 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
       const res = await fetch(`http://127.0.0.1:${port}${path}`, payload === undefined
         ? { method, headers: extraHeaders }
         : { method, headers: { 'content-type': 'application/json', ...extraHeaders }, body: JSON.stringify(payload) });
-      return { status: res.status, watermark: res.headers.get('x-deletion-watermark'), body: await res.json().catch(() => null) as any };
-    };
+      return { status: res.status, watermark: res.headers.get('x-deletion-watermark'), body: await res.json().catch(() => null) as any };};
     const epochOf = async (id: string) =>
       (await db.snapshot({ learner: studioLearner }, tx => tx.query<{ access_epoch: string }>(
         'SELECT access_epoch::text FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, id]))).rows[0]!.access_epoch;
@@ -64,8 +62,7 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
       const concept = (key: string, name: string) => send('content.createKnowledgeEntity', key, {
         id: factId(stableId('w4', key)), purpose: 'storage',
         entity: { kind: 'concept', canonicalName: name, aliases: [], merged_into: null },
-        resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [witnessUse] },
-      });
+        resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [witnessUse] },});
       const c1 = factId(stableId('w4', 'c1')), c2 = factId(stableId('w4', 'c2')), cS = factId(stableId('w4', 'cSticky'));
       const cP = factId(stableId('w4', 'cPeer')), cGone = factId(stableId('w4', 'cGone')), c5 = factId(stableId('w4', 'c5'));
       const cD1 = factId(stableId('w4', 'cD1')), cD2 = factId(stableId('w4', 'cD2'));
@@ -76,9 +73,7 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
             VALUES ($1,$2,'content.asset',1,0,'{storage}',$3,1,1)`, [studioLearner, id, sticky]);
           await tx.query(`INSERT INTO fact_revs (learner_id, fact_id, rev, data, purpose, sticky, kind, author, command_id, tick)
             VALUES ($1,$2,1,$3,'{storage}',$4,'value','learner','seed',1)`,
-            [studioLearner, id, JSON.stringify({ kind: 'concept', title, aliases: [], merged_into: null, blocks: [], basis: [] }), sticky]);
-        }
-      });
+            [studioLearner, id, JSON.stringify({ kind: 'concept', title, aliases: [], merged_into: null, blocks: [], basis: [] }), sticky]);}});
       await concept('cGone', '临时概念'); await concept('c5', '压缩目标概念');
       const questionAsset = (title: string) => ({ kind: 'question', title, promptBlockId: 'p',
         blocks: [{ id: 'p', parentId: null, body: { kind: 'text', text: title } }] });
@@ -97,8 +92,7 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
           VALUES ($1,$2,1,$3,'{storage}',false,'value','learner','seed',1)`,
           [studioLearner, usedPaper, JSON.stringify({ title: '测试卷', questions: [{ id: 'it1', sourceQuestionRef: { id: qUsed, rev: 1 } }] })]);
         await tx.query('UPDATE learners SET clock = clock + $2 WHERE id = $1', [studioLearner, 24 * 90 + 10]);
-        await tx.query('UPDATE facts SET changed_tick = 1, created_tick = 1 WHERE learner_id=$1 AND id=ANY($2::text[])', [studioLearner, [qS, qUsed, tbStale]]);
-      });
+        await tx.query('UPDATE facts SET changed_tick = 1, created_tick = 1 WHERE learner_id=$1 AND id=ANY($2::text[])', [studioLearner, [qS, qUsed, tbStale]]);});
       const qUse = async (id: string) => ({ id, rev: 1, accessEpoch: await epochOf(id) });
       const eMiss = factId(stableId('w4', 'eMiss'));
       const [emptyUse, goneUse] = await Promise.all([qUse(qEmpty), qUse(cGone)]);
@@ -115,8 +109,7 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
       await db.tx({ learner: studioLearner }, async tx => {
         for (const key of ['n1', 'n2', 'n3']) await tx.query(
           `UPDATE fact_revs SET data = jsonb_set(data, '{source}', $3::jsonb) WHERE learner_id=$1 AND fact_id=$2 AND rev=1`,
-          [studioLearner, factId(stableId('w4', key)), JSON.stringify({ id: c5, title: '压缩目标概念' })]);
-      });
+          [studioLearner, factId(stableId('w4', key)), JSON.stringify({ id: c5, title: '压缩目标概念' })]);});
 
       // GET: plan shape with yellow duplicates/emergency/dangling, green archive, red sticky/user guards, no leaked secret.
       const inbox0 = await api('GET', '/api/kb/gardening');
@@ -285,9 +278,7 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
             [studioLearner, liftId, JSON.stringify([pb, 1]), JSON.stringify(liftValue)]);
           await tx.query(`INSERT INTO slot_state (learner_id, slot_type, slot_key, current_id, scope_keys) VALUES ($1,'learner.interventionLift',$2,$3,'{}')
             ON CONFLICT (learner_id, slot_type, slot_key) DO UPDATE SET current_id=$3`,
-            [studioLearner, JSON.stringify([pb, 1]), liftId]);
-        }
-      });
+            [studioLearner, JSON.stringify([pb, 1]), liftId]);}});
       const eff = await api('GET', '/api/research/playbooks/effectiveness');
       expect(eff.status).toBe(200);
       expect(eff.body.carePaused).toBe(false);
@@ -317,8 +308,7 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
         [cS, { ref: { id: cS, rev: 1 }, type: 'content.asset', purpose: ['storage'], value: { kind: 'concept', title: '置顶概念' } }],
         [c5, { ref: { id: c5, rev: 1 }, type: 'content.asset', purpose: ['storage'], value: { kind: 'concept', title: '可压缩概念' } }],
         ...['n1', 'n2', 'n3'].map(k => [factId(stableId('w4', k)), { ref: { id: factId(stableId('w4', k)), rev: 1 }, type: 'activity.organizerNote', purpose: ['storage'], value: { title: k, markdown: k, source: { id: cS } } }] as const),
-        ...['a1', 'a2', 'a3'].map(k => [factId(stableId('w4', k)), { ref: { id: factId(stableId('w4', k)), rev: 1 }, type: 'activity.workbookAttempt', purpose: ['storage'], value: { feedback: [{ result: 'incorrect', errorStage: 'concept' }] } }] as const),
-      ]);
+        ...['a1', 'a2', 'a3'].map(k => [factId(stableId('w4', k)), { ref: { id: factId(stableId('w4', k)), rev: 1 }, type: 'activity.workbookAttempt', purpose: ['storage'], value: { feedback: [{ result: 'incorrect', errorStage: 'concept' }] } }] as const),]);
       const stickyAll = new Set([cS, factId(stableId('w4', 'a1')), factId(stableId('w4', 'a2')), factId(stableId('w4', 'a3'))]);
       let compressCalled = 0, reinterpretCalled = 0;
       const mockCard = { draft: { mode: 'cheatsheet', title: '考前急救卡', summary: '核心避坑摘要', sections: [{ heading: '错因坑', kind: 'pitfall', body: '注意极限前提条件。' }, { heading: '速查单', kind: 'checklist', body: '三步核查极限存在性。' }] } };
@@ -329,8 +319,7 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
         executeCommand: async () => ({ state: 'done' }), compressionPurpose: 'storage',
         compress: async () => { compressCalled += 1; return mockCard; },
         reinterpret: async () => { reinterpretCalled += 1; return { proposals: [] }; },
-        buildCommands: options => buildAuthoredTextbookCommands(options as never) as never,
-      });
+        buildCommands: options => buildAuthoredTextbookCommands(options as never) as never,});
       expect([compressCalled, reinterpretCalled]).toEqual([0, 0]);
       const okAddon = await runLivingMineMaintenanceAddons({
         snapshots: addonsSnaps, stickyIds: new Set(), purpose: 'storage', teachingIds: new Set(), nowMs: 2,
@@ -338,8 +327,7 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
         pricedCall: async (_s, _i, fn) => ({ outcome: 'ok', value: await fn('pe2') }),
         executeCommand: async () => ({ state: 'done' }), compressionPurpose: 'storage',
         compress: async () => mockCard,
-        buildCommands: options => buildAuthoredTextbookCommands(options as never) as never,
-      });
+        buildCommands: options => buildAuthoredTextbookCommands(options as never) as never,});
       expect(okAddon.compressedEmergencyCards).toBe(1);
       // P1-1: 撤回 playbook & concept 底层见证 nid 后，effectiveness 排除策略且 radar 排除受影响概念 c5。
       expect(JSON.stringify((await api('GET', '/api/research/radar')).body).includes(c5)).toBe(true);
@@ -363,8 +351,7 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
           await tx.query(`INSERT INTO fact_revs (learner_id, fact_id, rev, data, purpose, sticky, kind, author, command_id, tick)
             VALUES ($1,$2,1,$3,'{storage}',false,'value','learner','seed',1)`,
             [studioLearner, qid, JSON.stringify({ kind: 'question', title: `粗题${i}`, blocks: [{ id: 'r', parentId: null, body: { kind: 'related', allOf: [{ field: 'concept', id: cCoarse }] } }] })]);
-        }
-      });
+        }});
       const splitProp = (await api('GET', '/api/kb/gardening')).body.yellow.find(
         (y: any) => y.proposalKind === 'propose_split_coarse_concept' && y.targetIds.includes(cCoarse));
       expect(splitProp).toBeTruthy();
@@ -394,6 +381,4 @@ it.skipIf(!testDatabaseUrl)('W4 host: gardening inbox/actions/undo, living-mine 
       expect(repEdgeRow?.purpose).toContain('teaching');
       expect((await api('POST', '/api/kb/gardening/undo', { requestId: 'w4-rep-undo-1', actionId: repGreen.actionId, undo_token: repExec.undo_token })).status).toBe(200);
     } finally {
-      await new Promise<void>(resolve => server.close(() => resolve()));
-    }
-  }));
+      await new Promise<void>(resolve => server.close(() => resolve()));}}));

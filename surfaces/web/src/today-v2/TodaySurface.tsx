@@ -5,7 +5,6 @@ import {
   authorIqdbQuestions,
   describeAuthoringError,
   issueGraphQuickPaper,
-  onboardingStatus,
   remember,
   remembered,
   requestId,
@@ -113,8 +112,6 @@ export function TodaySurface({
   confirmables,
   emptyLibrary,
 }: TodaySurfaceProps) {
-  const [onboardingNudge, setOnboardingNudge] = useState<'hidden' | 'checking' | 'show'>('checking');
-  const [onboardingCompleted, setOnboardingCompleted] = useState(false);
   const [plan, setPlan] = useState<TodayPlanV2 | null>(null);
   const [aiActivity, setAiActivity] = useState<AiActivitySnapshot | null>(null);
   const [error, setError] = useState('');
@@ -133,13 +130,10 @@ export function TodaySurface({
   const [overviewOpen, toggleOverview] = useToggle();
   const [conflictsOpen, toggleConflicts] = useToggle();
   const [issuingConceptId, setIssuingConceptId] = useState('');
-  const [activeDripId, setActiveDripId] = useState('');
-  const [digestingDripId, setDigestingDripId] = useState('');
   const [authoringToday, setAuthoringToday] = useState(false);
   const [authoringTodayError, setAuthoringTodayError] = useState<AuthoringUiError | null>(null);
   const busyLockRef = useRef(false);
   const issuingConceptLockRef = useRef(false);
-  const digestingDripLockRef = useRef(false);
   const authoringTodayLockRef = useRef(false);
   const confirmingKeyLockRef = useRef('');
   const lastVisitRef = useRef(remembered('today-last-open'));
@@ -155,24 +149,6 @@ export function TodaySurface({
       window.removeEventListener('online', refreshOnResume);
       document.removeEventListener('visibilitychange', refreshOnResume);
     };
-  }, []);
-
-  useEffect(() => {
-    if (!navigator.onLine || sessionStorage.getItem('mangekyo:onboarding-dismissed') === '1') {
-      setOnboardingNudge('hidden');
-      return;
-    }
-    const controller = new AbortController();
-    onboardingStatus()
-      .then((value) => {
-        if (controller.signal.aborted) return;
-        setOnboardingCompleted(value.completed === true);
-        setOnboardingNudge(value.completed ? 'hidden' : 'show');
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setOnboardingNudge('hidden');
-      });
-    return () => controller.abort();
   }, []);
 
   useEffect(() => {
@@ -332,15 +308,11 @@ export function TodaySurface({
   const pendingProposals = Array.isArray(aiActivity?.pendingProposals) ? aiActivity.pendingProposals : [];
   const activityHandoffs = Array.isArray(aiActivity?.handoffs) ? aiActivity.handoffs : [];
   const activityRunning = Array.isArray(aiActivity?.running) ? aiActivity.running : [];
-  const hasPanelContent =
+  // 首页只承载真实交班：有待确认提案、新交班或进行中任务才渲染，完成引导后的空态绝不常驻。
+  const showResearchPanel =
     pendingProposals.some((item) => item && item.status === 'pending') ||
     activityHandoffs.length > 0 ||
-    activityRunning.length > 0 ||
-    activeHandoff !== null;
-  const canRunMaintenance = Boolean(
-    onboardingCompleted && plan && !plan.resting && !plan.paused && !offline && navigator.onLine,
-  );
-  const showResearchPanel = hasPanelContent || (onboardingCompleted && !offline);
+    activityRunning.length > 0;
 
   if (loading && !plan) {
     return (
@@ -361,7 +333,6 @@ export function TodaySurface({
             pendingProposals={pendingProposals}
             handoffs={activityHandoffs}
             runningCount={activityRunning.length}
-            canRunMaintenance={false}
             onOpenAiActivity={onOpenAiActivity}
             onNavigate={onNavigate}
             onRefresh={() => setReloadTick((count) => count + 1)}
@@ -419,36 +390,6 @@ export function TodaySurface({
   }
 
   const navigateTo = (target: string) => navigateHref(target, onNavigate);
-
-  async function submitDripDigest(
-    drip: { readonly dripId: string; readonly conceptId: string; readonly errorStage: string },
-    selfCheck: 'recalled' | 'hesitated',
-  ) {
-    if (digestingDripId || digestingDripLockRef.current) return;
-    digestingDripLockRef.current = true;
-    setDigestingDripId(drip.dripId);
-    setMutationError('');
-    try {
-      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
-      await api('/activities/micro-drill/evaluate', {
-        method: 'POST',
-        body: {
-          kind: 'fault_microcard',
-          taskId: drip.dripId,
-          requestId: requestId(),
-          timeZone: tz,
-          payload: { conceptId: drip.conceptId, errorStage: drip.errorStage, selfCheck },
-        },
-      });
-      setActiveDripId('');
-      setReloadTick((count) => count + 1);
-    } catch (failure) {
-      setMutationError(failure instanceof ApiError && failure.message ? failure.message : '微卡回忆记录失败，请稍后重试。');
-    } finally {
-      digestingDripLockRef.current = false;
-      setDigestingDripId('');
-    }
-  }
 
   async function startReentryProbe(conceptId: string) {
     if (!conceptId || issuingConceptId || issuingConceptLockRef.current) return;
@@ -548,47 +489,13 @@ export function TodaySurface({
   const dismissConfirmKey = (key: string) =>
     setDismissedConfirmKeys((previous) => (previous.includes(key) ? previous : [...previous, key]));
 
+  const paceCustomized = mode !== 'any' || duration !== undefined;
+  const paceLabel = paceCustomized
+    ? `${duration ? FREE_TIME_OPTIONS.find((option) => option.value === duration)?.label ?? '' : '不限'} · ${answerModeLabel(mode)}`
+    : '按默认节奏';
+
   return (
     <section className="tv2" aria-busy={loading} aria-label="今天">
-      {showResearchPanel && (
-        <ResearchHandoffPanel
-          pendingProposals={pendingProposals}
-          handoffs={activityHandoffs}
-          runningCount={activityRunning.length}
-          canRunMaintenance={canRunMaintenance}
-          onOpenAiActivity={onOpenAiActivity}
-          onNavigate={onNavigate}
-          onRefresh={() => setReloadTick((count) => count + 1)}
-        />
-      )}
-
-      {onboardingNudge === 'show' && (
-        <div className="tv2-onboard" role="status">
-          <span className="tv2-onboard-copy">
-            <strong>告诉同伴你想学什么</strong>
-            <span className="tv2-onboard-sep" aria-hidden="true">·</span>
-            <span>可以从一个目标或一份手头的材料开始。</span>
-          </span>
-          <span className="tv2-onboard-actions">
-            <button type="button" className="tv2-btn tv2-btn--primary tv2-btn--sm" onClick={onOpenOnboarding}>
-              开始配置
-            </button>
-            <button
-              type="button"
-              className="tv2-btn tv2-btn--ghost tv2-btn--sm"
-              onClick={() => {
-                try {
-                  sessionStorage.setItem('mangekyo:onboarding-dismissed', '1');
-                } catch {}
-                setOnboardingNudge('hidden');
-              }}
-            >
-              跳过
-            </button>
-          </span>
-        </div>
-      )}
-
       <header className="tv2-bar">
         <div className="tv2-bar-title">
           <h1>今天</h1>
@@ -599,74 +506,77 @@ export function TodaySurface({
             {mode === 'voice' && ' · 语音模式'}
           </span>
         </div>
-        {activeRoom && !plan.paused && (
-          <div className="tv2-bar-actions">
-            <span className="tv2-muted" role="status">有进行中的课堂</span>
+        <div className="tv2-bar-actions">
+          <div className="tv2-mode-menu tv2-pace-menu">
+            <button
+              type="button"
+              className="tv2-btn tv2-btn--ghost tv2-btn--sm"
+              aria-haspopup="dialog"
+              aria-expanded={modeMenuOpen}
+              aria-label="调整今天的节奏与作答方式"
+              onClick={() => setModeMenuOpen((current) => !current)}
+            >
+              {paceLabel} ▾
+            </button>
+            {modeMenuOpen && (
+              <div className="tv2-mode-menu-pop tv2-pace-pop" role="dialog" aria-label="今天的节奏与作答方式">
+                <p className="tv2-pace-group">可用时间</p>
+                {FREE_TIME_OPTIONS.map((option) => {
+                  const href = '/today?' + todayParams(mode, option.value);
+                  return (
+                    <a
+                      key={option.value ?? 'any'}
+                      role="option"
+                      aria-selected={duration === option.value}
+                      href={href}
+                      onClick={(event) => {
+                        setModeMenuOpen(false);
+                        handleSpaNavigation(event, href, onNavigate);
+                      }}
+                    >
+                      {option.label}
+                    </a>
+                  );
+                })}
+                <p className="tv2-pace-group">作答方式</p>
+                {ANSWER_MODE_OPTIONS.map((option) => {
+                  const href = '/today?' + todayParams(option.value, duration);
+                  return (
+                    <a
+                      key={option.value}
+                      role="option"
+                      aria-selected={mode === option.value}
+                      href={href}
+                      onClick={(event) => {
+                        setModeMenuOpen(false);
+                        handleSpaNavigation(event, href, onNavigate);
+                      }}
+                    >
+                      {option.label}
+                    </a>
+                  );
+                })}
+                {paceCustomized && (
+                  <a
+                    className="tv2-pace-reset"
+                    role="option"
+                    aria-selected={false}
+                    href={'/today?' + todayParams('any', undefined)}
+                    onClick={(event) => {
+                      setModeMenuOpen(false);
+                      handleSpaNavigation(event, '/today?' + todayParams('any', undefined), onNavigate);
+                    }}
+                  >
+                    恢复默认节奏
+                  </a>
+                )}
+              </div>
+            )}
           </div>
-        )}
+        </div>
       </header>
 
       {activeRoom && !plan.paused && <ResumeRoomStrip room={activeRoom} onNavigate={onNavigate} />}
-
-      {plan.continuity && (
-        <div className="tv2-confirm" role="status">
-          <Dot tone="forest" />
-          <span>
-            昨天完成了「{plan.continuity.completedTitle}」，今天接着做「{plan.continuity.nextTitle}」。
-          </span>
-        </div>
-      )}
-
-      <div className="tv2-filterline">
-        <span className="tv2-filterline-label">现在有空：</span>
-        <nav className="tv2-seg tv2-seg--compact" aria-label="可用时间">
-          {FREE_TIME_OPTIONS.map((option) => {
-            const href = '/today?' + todayParams(mode, option.value);
-            return (
-              <a
-                key={option.value ?? 'any'}
-                href={href}
-                aria-current={duration === option.value ? 'page' : undefined}
-                onClick={(event) => handleSpaNavigation(event, href, onNavigate)}
-              >
-                {option.label}
-              </a>
-            );
-          })}
-        </nav>
-        <div className="tv2-mode-menu">
-          <button
-            type="button"
-            className="tv2-btn tv2-btn--ghost tv2-btn--sm"
-            aria-haspopup="listbox"
-            aria-expanded={modeMenuOpen}
-            onClick={() => setModeMenuOpen((current) => !current)}
-          >
-            作答方式：{answerModeLabel(mode)} ▾
-          </button>
-          {modeMenuOpen && (
-            <div className="tv2-mode-menu-pop" role="listbox" aria-label="作答方式">
-              {ANSWER_MODE_OPTIONS.map((option) => {
-                const href = '/today?' + todayParams(option.value, duration);
-                return (
-                  <a
-                    key={option.value}
-                    role="option"
-                    aria-selected={mode === option.value}
-                    href={href}
-                    onClick={(event) => {
-                      setModeMenuOpen(false);
-                      handleSpaNavigation(event, href, onNavigate);
-                    }}
-                  >
-                    {option.label}
-                  </a>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
 
       {mutationError && <p className="tv2-error" role="alert">{mutationError}</p>}
       {pendingOperation && !offline && (
@@ -852,6 +762,17 @@ export function TodaySurface({
         onCiteToCompanion={onCiteToCompanion}
       />
 
+      {showResearchPanel && (
+        <ResearchHandoffPanel
+          pendingProposals={pendingProposals}
+          handoffs={activityHandoffs}
+          runningCount={activityRunning.length}
+          onOpenAiActivity={onOpenAiActivity}
+          onNavigate={onNavigate}
+          onRefresh={() => setReloadTick((count) => count + 1)}
+        />
+      )}
+
       {backupEntries.length > 0 && (
         <section className="tv2-section" aria-label="备选队列">
           <div className="tv2-section-head">
@@ -950,101 +871,60 @@ export function TodaySurface({
           plan.rules.some((rule) => rule.data.kind === 'drip_revoke')) && (() => {
           const activeDrips = plan.faultMicrocardDrips ?? [];
           const revokedDripRules = plan.rules.filter((rule) => rule.data.kind === 'drip_revoke');
+          const conceptTitle = (conceptId: string | undefined) =>
+            (conceptId ? titleByActivityId.get('concept:' + conceptId) : undefined) ??
+            revokedDripRules.find((rule) => rule.data.conceptId === conceptId)?.data.dripId;
           return (
-            <section className="tv2-section" aria-label="错因微卡析出">
+            <section className="tv2-section" aria-label="易错点提醒">
               <div className="tv2-section-head">
-                <h3>错因微卡析出</h3>
-                <span className="tv2-muted">可随时撤销 · 不锁定高阶任务</span>
+                <h3>易错点提醒</h3>
+                <span className="tv2-muted">针对最近错题里反复出现的坑 · 可随时关掉</span>
               </div>
               {activeDrips.length > 0 && (
                 <ul className="m3e-seg-list">
-                  {activeDrips.map((drip) => {
-                    const checking = activeDripId === drip.dripId;
-                    const digesting = digestingDripId === drip.dripId;
-                    return (
-                      <li key={drip.dripId} className="wbv2-card">
-                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                          <strong>{drip.conceptTitle}</strong>
-                          <div style={{ display: 'flex', gap: 6 }}>
-                            {drip.reentrySuggestion && <span className="wbv2-bt-chip wbv2-bt-chip--ok">微卡已稳固</span>}
-                            <span className="wbv2-bt-chip">{drip.cardCount} 张微卡</span>
-                          </div>
-                        </div>
-                        <p className="tv2-muted">{drip.caption}</p>
-                        {drip.reentrySuggestion && <p className="tv2-muted">{drip.reentrySuggestion.reason}</p>}
-                        {checking && (
-                          <div style={{ margin: '8px 0', padding: '8px 10px', borderRadius: 8, background: 'var(--surface-2, rgba(0,0,0,0.03))' }}>
-                            <p className="tv2-muted" style={{ marginBottom: 6 }}>
-                              不看原题，尝试用一句话复述「{drip.conceptTitle}」的易错边界与防坑条件：
-                            </p>
-                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                              <button
-                                type="button"
-                                className="wbv2-action"
-                                disabled={locked || Boolean(digestingDripId)}
-                                onClick={() => void submitDripDigest(drip, 'recalled')}
-                              >
-                                {digesting ? '记录中…' : '已讲清错因边界'}
-                              </button>
-                              <button
-                                type="button"
-                                className="wbv2-bt-link"
-                                disabled={locked || Boolean(digestingDripId)}
-                                onClick={() => void submitDripDigest(drip, 'hesitated')}
-                              >
-                                还模糊，稍后再看
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
-                          {drip.reentrySuggestion ? (
-                            <button
-                              type="button"
-                              className="wbv2-action"
-                              disabled={locked || Boolean(issuingConceptId)}
-                              onClick={() => void startReentryProbe(drip.conceptId)}
-                            >
-                              {issuingConceptId === drip.conceptId ? '正在备题…' : '顺势回攻 1 道同构变式'}
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              className="wbv2-action"
-                              disabled={locked || Boolean(digestingDripId)}
-                              onClick={() => setActiveDripId(checking ? '' : drip.dripId)}
-                            >
-                              {checking ? '收起回忆卡' : '碎片回忆 1 次'}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="wbv2-bt-link"
-                            disabled={locked}
-                            onClick={() => changeRule({ kind: 'drip_revoke', dripId: drip.dripId, conceptId: drip.conceptId })}
-                          >
-                            撤销
-                          </button>
-                        </div>
-                      </li>
-                    );
-                  })}
+                  {activeDrips.map((drip) => (
+                    <li key={drip.dripId} className="wbv2-card">
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <strong>{drip.conceptTitle}</strong>
+                        <span className="wbv2-bt-chip">{drip.cardCount} 个易错点</span>
+                      </div>
+                      <p className="tv2-muted">{drip.caption}</p>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 6 }}>
+                        <button
+                          type="button"
+                          className="wbv2-action"
+                          disabled={locked || Boolean(issuingConceptId)}
+                          onClick={() => void startReentryProbe(drip.conceptId)}
+                        >
+                          {issuingConceptId === drip.conceptId ? '正在备题…' : '做 1 道同类题'}
+                        </button>
+                        <button
+                          type="button"
+                          className="wbv2-bt-link"
+                          disabled={locked}
+                          onClick={() => changeRule({ kind: 'drip_revoke', dripId: drip.dripId, conceptId: drip.conceptId })}
+                        >
+                          今天不看
+                        </button>
+                      </div>
+                    </li>
+                  ))}
                 </ul>
               )}
               {revokedDripRules.length > 0 && (
                 <details style={{ marginTop: activeDrips.length > 0 ? 8 : 0 }}>
-                  <summary className="tv2-muted">已撤销 {revokedDripRules.length} 条微卡析出（点击可恢复）</summary>
+                  <summary className="tv2-muted">已关掉 {revokedDripRules.length} 条提醒（点击可恢复）</summary>
                   <ul className="m3e-seg-list" style={{ marginTop: 6 }}>
                     {revokedDripRules.map((rule) => (
                       <li key={rule.id} className="wbv2-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                        <span className="tv2-muted">已撤销微卡析出（{rule.data.dripId ?? rule.id}）</span>
+                        <span className="tv2-muted">{conceptTitle(rule.data.conceptId) ?? '一条易错点提醒'}</span>
                         <button
                           type="button"
                           className="wbv2-bt-link"
                           disabled={locked}
                           onClick={() => changeRule(null, rule)}
                         >
-                          恢复此析出
+                          恢复提醒
                         </button>
                       </li>
                     ))}

@@ -2196,3 +2196,58 @@
 @media (max-width: 760px) {
   .wbv2-submitbar--sticky { bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
 }
+
+/* 复盘默认减噪：改判/口诀/更多复盘方式都收进折叠，首屏只留一个主动作 */
+.wbv2-review-disclosure {
+  margin: 10px 0 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.wbv2-review-disclosure > summary {
+  cursor: pointer;
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--wbv2-muted, var(--muted));
+}
+
+.wbv2-review-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.wbv2-review-disclosure > summary::before {
+  content: '▸';
+  font-size: 11px;
+}
+
+.wbv2-review-disclosure[open] > summary {
+  margin-bottom: 8px;
+}
+
+.wbv2-review-disclosure[open] > summary::before {
+  content: '▾';
+}
+
+.wbv2-more-review {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-container-low);
+}
+
+.wbv2-action--primary {
+  background: var(--primary);
+  color: var(--primary-ink);
+  border-color: transparent;
+  font-weight: 640;
+}
+
+.wbv2-takeaway-open {
+  margin-top: 8px;
+  background: transparent;
+  border-style: dashed;
+}

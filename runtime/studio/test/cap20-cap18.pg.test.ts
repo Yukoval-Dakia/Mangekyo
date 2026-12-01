@@ -41,9 +41,7 @@ async function writeFacts(db: Db, writes: Parameters<typeof applyFactWrites>[2],
     return tx.withLearnerWrite(async tick => {
       const receipt = await applyFactWrites(tx, tick, writes, { actor: 'learner', purpose, commandId: commandId(stableId('seed', key)) },
         type => ({ type, schema: { parse: (value: Json) => value } }));
-      return { tick, receipt };
-    });
-  });
+      return { tick, receipt };});});
 }
 
 const setPurpose = (id: FactId, expectedRev: number, purpose: string[]) =>
@@ -54,8 +52,7 @@ async function displayQuestion(workbook: ReturnType<typeof openWorkbook>, paperI
     kind: 'question', paper: { id: paperId, rev: paperRev }, items, phase: 'permit',
   })) as { permit: string };
   await workbook.recordPresentation(paperId, {
-    kind: 'question', paper: { id: paperId, rev: paperRev }, items, phase: 'displayed', permit: permit.permit,
-  });
+    kind: 'question', paper: { id: paperId, rev: paperRev }, items, phase: 'displayed', permit: permit.permit,});
 }
 
 it.skipIf(!testDatabaseUrl)('verifies Capability 20 preSubmitRevised producer, counterexamples, rule.basis and review readback on PostgreSQL', { timeout: 30_000 }, () =>
@@ -105,22 +102,18 @@ it.skipIf(!testDatabaseUrl)('verifies Capability 20 preSubmitRevised producer, c
         event: { ref: item.submission.id, rev: 1 as Revision, occurred_at: at(10), concept_ids: [conceptId], item_novelty: 'same' as const,
           help_level: 'independent' as const, outcome: 'incorrect' as const, claim_ids: [claimId], error_stage: 'reading' as const },
         basis: [w(claimId, 'companion.claim')],
-        evaluation: { ref: w(row.evalId, 'learner.evaluation'), concept: w(conceptId, 'activity.workspaceEntry'), basis: [] } };
-    };
+        evaluation: { ref: w(row.evalId, 'learner.evaluation'), concept: w(conceptId, 'activity.workspaceEntry'), basis: [] } };};
     const workbook = openWorkbook(db, activity, {
       onResearchFactsChanged: async () => {},
-      preSubmit: { loadRules: async () => ruleCandidates, loadHistory: async () => history, openItem },
-    });
+      preSubmit: { loadRules: async () => ruleCandidates, loadHistory: async () => history, openItem },});
 
     const sourceQuestions = [
       { kind: 'numeric', prompt: '已知总路程60总时间5，求速度', answer: 12, tolerance: 0, sourceQuestionRef: { id: q1Source, rev: 1 } },
-      { kind: 'numeric', prompt: '已知时间2速度5，求路程', answer: 10, tolerance: 0, sourceQuestionRef: { id: q2Source, rev: 1 } },
-    ];
+      { kind: 'numeric', prompt: '已知时间2速度5，求路程', answer: 10, tolerance: 0, sourceQuestionRef: { id: q2Source, rev: 1 } },];
     const makePaper = async (reqId: string, extraQuestions: Record<string, unknown>[] = []) => {
       const saved = await workbook.save({ requestId: reqId, title: '自检测试卷', questions: [...sourceQuestions, ...extraQuestions] });
       await writeFacts(db, [setPurpose(factId(saved.id), 1, allUse)], 'grant-' + reqId);
-      return workbook.get(saved.id);
-    };
+      return workbook.get(saved.id);};
     const submitRevised = (paperId: string, paperRev: number, requestId: string, answers: Record<string, string>, original = '10') =>
       workbook.submit(paperId, { requestId, paperRev, answers,
         preSubmitRevisions: [{ draftRequestId: requestId, paperRev, itemId: 'q1', originalAnswer: original }] });
@@ -152,16 +145,14 @@ it.skipIf(!testDatabaseUrl)('verifies Capability 20 preSubmitRevised producer, c
       ['cross-item-edit', { ...answers('10', '99'), ...rev2('cross-item-edit', 'q1', '10') }],
       ['blank-original', { ...answers('12'), ...rev2('blank-original', 'q1', '   ') }],
       ['unauthorized-anchor', { ...answers('12'), ...rev2('unauthorized-anchor', 'q2', '8') }],
-      ['wrong-draft', { ...answers('12'), ...rev2('wrong-draft', 'q1', '10', 'other-draft-id') }],
-    ];
+      ['wrong-draft', { ...answers('12'), ...rev2('wrong-draft', 'q1', '10', 'other-draft-id') }],];
     let negativeAttemptId!: FactId;
     for (const [label, body] of counterexamples) {
       const fresh = await makePaper('c20-p-' + label);
       await displayQuestion(workbook, fresh.id, fresh.revision!, ['q1', 'q2']);
       const res = await workbook.submit(fresh.id, { requestId: 'c20-' + label, paperRev: fresh.revision, ...body });
       expect(res.attempts[0]!.preSubmitRevised, label).toBeUndefined();
-      if (label === 'ordinary-no-anchor') negativeAttemptId = factId(res.attempts[0]!.id);
-    }
+      if (label === 'ordinary-no-anchor') negativeAttemptId = factId(res.attempts[0]!.id);}
 
     const helpedPaper = await makePaper('c20-paper-helped');
     await displayQuestion(workbook, helpedPaper.id, helpedPaper.revision!, ['q1', 'q2']);
@@ -221,8 +212,7 @@ it.skipIf(!testDatabaseUrl)('verifies Capability 20 preSubmitRevised producer, c
       const sealed = await sealCandidate(db, work, policy, snap);
       if (sealed.kind !== 'sealed') throw new Error('not sealed');
       await submitCandidate(db, work, policy, sealed.id, submit(sealed), createPropagationHooks([]));
-      return sealed;
-    };
+      return sealed;};
     const seedLiftAndStatus = async (pbId: FactId, pbData: typeof pbPos) => {
       const liftPolicy = { slot: { type: liftDeriver.slot, key: () => interventionLiftKey(pbId, 1) },
         deriver: liftDeriver.name + '@' + liftDeriver.version, purpose: 'background-research' };
@@ -236,8 +226,7 @@ it.skipIf(!testDatabaseUrl)('verifies Capability 20 preSubmitRevised producer, c
       let stValue!: ReturnType<typeof statusDeriver.derive>;
       await runSlot(statusPolicy, pbId, ctx => statusDeriver.gather(ctx, { playbookId: pbId, at: at(200) }),
         sealed => (stValue = statusDeriver.derive(sealed.plan.data as Parameters<typeof statusDeriver.derive>[0])));
-      return stValue;
-    };
+      return stValue;};
     const posStatus = await seedLiftAndStatus(pbPosId, pbPos);
     const negStatus = await seedLiftAndStatus(pbNegId, pbNeg);
     expect(posStatus).toMatchObject({ kind: 'value', value: { status: 'verified', process: { preSubmitRevised: [posWitness] } } });
@@ -254,8 +243,7 @@ it.skipIf(!testDatabaseUrl)('verifies Capability 20 preSubmitRevised producer, c
       async ({ read }) => ({ kind: 'input' as const, effects: [], data: await readVerifiedPlaybook(read, pbPosRef, at(200)) })))
       .rejects.toThrowError(FactReadDeniedError);
     await writeFacts(db, [setPurpose(positiveAttemptId, posSnap.ref.rev + 1, [storagePurpose])], 'revoke-pos-research');
-    await expect(gatherSnapshot(db, { learner, purpose: 'background-research' }, ctx => statusDeriver.gather(ctx, { playbookId: pbPosId, at: at(200) }))).rejects.toThrow();
-  }));
+    await expect(gatherSnapshot(db, { learner, purpose: 'background-research' }, ctx => statusDeriver.gather(ctx, { playbookId: pbPosId, at: at(200) }))).rejects.toThrow();}));
 
 it.skipIf(!testDatabaseUrl)('verifies Capability 18 examTimeValue authorized read bundle, revocation and mismatch fallbacks on PostgreSQL', { timeout: 30_000 }, () =>
   withLearnerDatabase(learner, async db => {
@@ -282,32 +270,26 @@ it.skipIf(!testDatabaseUrl)('verifies Capability 18 examTimeValue authorized rea
           const answers = text === null ? [] : [{ itemId: item.itemId, slotId: 'answer', path: '', schemaVersion: 'text-v1', value: { kind: 'text' as const, value: text } }];
           return { sample: { sampleRef: sRef, submission: { releaseRef, submissionRef: subRef, answers }, expected: result },
             run: { state: 'completed' as const, witnessRef: sampleRef(item.itemId + 'w'), sampleRef: sRef, receiptRef: sampleRef(item.itemId + tag + 'r'),
-              actual: result, evaluators: [{ criterionId: 'score', evaluator: workbookTextEvaluator }] } };
-        };
+              actual: result, evaluators: [{ criterionId: 'score', evaluator: workbookTextEvaluator }] } };};
         const samples = [
           mk('normal', '完整正确解答', { state: 'scored', earned: 2, evidence: [{ slotId: 'answer', path: '' }] }),
           mk('partial', '部分正确解答', { state: 'scored', earned: 1, evidence: [{ slotId: 'answer', path: '' }] }),
-          mk('negative', null, { state: 'insufficient-evidence', reason: '无作答' }),
-        ];
+          mk('negative', null, { state: 'insufficient-evidence', reason: '无作答' }),];
         return {
           witness: { ref: sampleRef(item.itemId + 'w'), origin: 'trusted-gold' as const, releaseRef, frozenItem: item,
             requiredSampleRefs: samples.map(s => s.sample.sampleRef),
             requiredCoverage: samples.map((s, index) => ({ kind: (['normal', 'partial', 'negative'] as const)[index]!, criterionId: 'score', sampleRef: s.sample.sampleRef })) },
-          samples,
-        };
-      };
+          samples,};};
       const scores = new Map<string, number>([['中点平均正确', 2], ['调和平均部分对', 1], ['审题快错', 0], ['超估时错', 0]]);
       const assessment = openWorkbookAssessment(db, {
         readVerifiedEvidence: ({ itemId }) => makeEvidence(frozenItems.find(entry => entry.itemId === itemId)!),
         resolveAssessmentRoute: async id => id !== routeId ? null : ({ id: routeId, reserve: async () => true,
-          score: async ({ answer }) => ({ state: 'scored', earned: scores.get(answer) ?? 0, feedback: '已评阅', quote: answer, reportedModel: 'fixture-v1' }) }),
-      });
+          score: async ({ answer }) => ({ state: 'scored', earned: scores.get(answer) ?? 0, feedback: '已评阅', quote: answer, reportedModel: 'fixture-v1' }) }),});
       const workbook = openWorkbook(db, activity, { assessment, pythonHost, onResearchFactsChanged: async () => {} });
       const saved = await workbook.save({
         requestId: paperReq, title: '整卷节奏卷', questions: [q1, q2],
         assessmentRelease: { items: frozenItems.map(({ itemId, promptRef, slots, criteria }) => ({ itemId, promptRef, slots,
-          criteria: criteria.map(({ parameters: _, ...criterion }) => ({ ...criterion, parameters: { routeId } })) })) },
-      });
+          criteria: criteria.map(({ parameters: _, ...criterion }) => ({ ...criterion, parameters: { routeId } })) })) },});
       const sub = await workbook.submit(saved.id, {
         requestId: 'c18-att-1', paperRev: saved.revision,
         answers: { q1: '中点平均正确', q2: '调和平均部分对' },
@@ -316,8 +298,7 @@ it.skipIf(!testDatabaseUrl)('verifies Capability 18 examTimeValue authorized rea
           { questionId: 'q1', effectiveDurationMs: 2000, skipped: false, returned: false },
           { questionId: 'q2', effectiveDurationMs: 3500, skipped: true, returned: true },
         ] },
-        assessmentConsent: workbookAssessmentConsent,
-      });
+        assessmentConsent: workbookAssessmentConsent,});
       const attemptId = factId(sub.attempts[0]!.id);
       // Before the formal assessment settles the detail stays honestly unknown.
       expect(sub.attempts[0]!.examTimeValue).toEqual({
@@ -327,9 +308,7 @@ it.skipIf(!testDatabaseUrl)('verifies Capability 18 examTimeValue authorized rea
         const { rows } = await db.query<{ intent_id: string }>("SELECT intent_id FROM work_outbox WHERE learner_id=$1 AND state='pending'", [learner]);
         for (const row of rows) {
           const ref = await acknowledgeStartedWork(db, row.intent_id);
-          if (ref) await assessment.execute(ref);
-        }
-      };
+          if (ref) await assessment.execute(ref);}};
       await runQueuedAssessments();
       const detail = await workbook.get(saved.id);
       expect(detail.attempts[0]!.formalAssessment).toMatchObject({ state: 'complete', score: { earned: 3, maximum: 4 } });
@@ -347,8 +326,7 @@ it.skipIf(!testDatabaseUrl)('verifies Capability 18 examTimeValue authorized rea
           { questionId: 'q1', effectiveDurationMs: 1000, skipped: false, returned: false },
           { questionId: 'q2', effectiveDurationMs: 4000, skipped: false, returned: false },
         ] },
-        assessmentConsent: workbookAssessmentConsent,
-      });
+        assessmentConsent: workbookAssessmentConsent,});
       const attempt2Id = factId(sub2.attempts[0]!.id);
       await runQueuedAssessments();
       const quadrants = await workbook.examTimeValue(saved.id, attempt2Id, {
@@ -385,6 +363,4 @@ it.skipIf(!testDatabaseUrl)('verifies Capability 18 examTimeValue authorized rea
         attempt: parsed, rawResult: quadrants.kind === 'observed' ? { ...quadrants, items: [...quadrants.items].reverse() } : quadrants,
       }).kind).toBe('unknown');
     } finally {
-      await pythonHost.close();
-    }
-  }));
+      await pythonHost.close();}}));

@@ -36,9 +36,7 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
       const content = await loadStudioTestModule('content');
       intake = openIntake(db, capture, content, {
         async onFactsChanged() {
-          if (failCapture) throw new Error('simulated save failure');
-        },
-      });
+          if (failCapture) throw new Error('simulated save failure');},});
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Missing test port');
@@ -47,9 +45,7 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
     } finally {
       if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
       if (directory) await rm(directory, { recursive: true, force: true });
-      vi.unstubAllEnvs();
-    }
-  }));
+      vi.unstubAllEnvs();}}));
 
   function capture(requestId: string, extraction: string | null = 'mineru', mediaType = 'application/pdf', watermark = '0', preset: string | null = 'learning') {
     const form = new FormData();
@@ -59,8 +55,7 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
     if (preset) form.set('purposePreset', preset);
     form.set('file', new Blob([mediaType === 'text/plain' ? '本地文本' : pdf], { type: mediaType }),
       mediaType === 'text/plain' ? 'note.txt' : 'exam.pdf');
-    return fetch(origin + '/api/intake', { method: 'POST', body: form });
-  }
+    return fetch(origin + '/api/intake', { method: 'POST', body: form });}
   async function workFor(owner: string) {
     const {rows: [work]} = await db.query<{execution_ref: string}>(
       'SELECT execution_ref FROM work WHERE learner_id=$1 AND slot_key=$2', [studioLearner, owner]);
@@ -70,25 +65,20 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
       if (intent === work?.execution_ref && ref) selected = ref;
     }, cloudIntakeRoute);
     if (!selected) throw new Error('No durable intake work for ' + owner);
-    return selected;
-  }
+    return selected;}
 
   const documentIdFor = (file: IntakeMetadata) => intakeIdFor(factId(file.id));
   const state = async () => (await fetch(origin + '/api/lifecycle')).json() as Promise<{watermark: string}>;
   function erase(file: IntakeMetadata, confirmation = 'permanently-delete-original') {
     return fetch(origin + '/api/materials/' + file.id + '/erasure', {
       method: 'POST', headers: {'content-type': 'application/json'},
-      body: JSON.stringify({requestId: 'erase-' + file.id, expectedRev: file.revision, confirmation}),
-    });
-  }
+      body: JSON.stringify({requestId: 'erase-' + file.id, expectedRev: file.revision, confirmation}),});}
   async function expectRemoved(file: IntakeMetadata) {
-    expect(await (await erase(file)).json()).toMatchObject({original: 'removed'});
-  }
+    expect(await (await erase(file)).json()).toMatchObject({original: 'removed'});}
 
   it('returns a saved receipt first and resumes polling without reuploading', async () => {
     expect(await (await capture('local-intake', null, 'text/plain')).json()).toMatchObject({
-      fullText: '本地文本', extraction: { method: 'utf8', status: 'ok' },
-    });
+      fullText: '本地文本', extraction: { method: 'utf8', status: 'ok' },});
     const receipt = await (await capture('mineru-success')).json() as IntakeMetadata;
     expect(receipt.extraction.status).toBe('pending');
     expect((await intake.original(receipt.id)).stored.sha256).toBe(receipt.original.sha256);
@@ -109,16 +99,13 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
     expect(submit.mock.calls[0]?.[0].bytes).toEqual(pdf);
     expect(await (await fetch(origin + '/api/materials/' + receipt.id)).json()).toMatchObject({
       fullText: '完整正文\n$\\frac{1}{2}$',
-      extraction: { method: 'mineru', status: 'ok', pages: 2 },
-    });
-  });
+      extraction: { method: 'mineru', status: 'ok', pages: 2 },});});
 
   it('keeps original bytes on failure and does not replace a manual correction', async () => {
     const failed = await (await capture('mineru-failed')).json() as IntakeMetadata;
     const client: MineruClient = {
       submit: async () => { throw new Error('lost acknowledgment'); },
-      read: async () => { throw new Error('unexpected poll'); },
-    };
+      read: async () => { throw new Error('unexpected poll'); },};
     await openCloudIntakeWork(db, intake, client).execute(await workFor(documentIdFor(failed)));
     expect(await intake.metadata(failed.id)).toMatchObject({ fullText: null, extraction: { status: 'failed' } });
     expect((await intake.original(failed.id)).stored.size).toBe(pdf.length);
@@ -127,11 +114,9 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
     const ref = await workFor(documentIdFor(pending));
     const read = async () => {
       await intake.correct({ materialId: pending.id, expectedRev: pending.revision, text: '人工更正', requestId: 'manual-correction' });
-      return { state: 'done', text: '过期识别', pages: 1 } as const;
-    };
+      return { state: 'done', text: '过期识别', pages: 1 } as const;};
     await openCloudIntakeWork(db, intake, { submit: async () => 'batch-test', read }).execute(ref);
-    expect(await intake.metadata(pending.id)).toMatchObject({ fullText: '人工更正', extraction: { status: 'corrected' } });
-  });
+    expect(await intake.metadata(pending.id)).toMatchObject({ fullText: '人工更正', extraction: { status: 'corrected' } });});
 
   it('rejects ambiguous or invalid intake and leaves a failed save retryable', async () => {
     const originals = () => readdir(join(directory, 'intake'));
@@ -146,8 +131,7 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
     try { expect((await capture('mineru-retry-save')).status).toBe(500); }
     finally { failCapture = false; }
     expect(await originals()).toEqual(before);
-    expect((await capture('mineru-retry-save')).status).toBe(201);
-  });
+    expect((await capture('mineru-retry-save')).status).toBe(201);});
 
   it('isolates same-request originals and rollback across stores sharing the object root', async () => {
     const key = 'two-stores-one-request';
@@ -155,8 +139,7 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
     await withLearnerDatabase(studioLearner, async other => {
       let fail = true;
       const b = openIntake(other,await loadStudioTestModule('capture'),await loadStudioTestModule('content'),{
-        async onFactsChanged() { if (fail) throw new Error('rollback second store'); },
-      });
+        async onFactsChanged() { if (fail) throw new Error('rollback second store'); },});
       const input = {requestId:key,filename:'b.txt',bytes:Buffer.from('second store')};
       await expect(b.capture(input)).rejects.toThrow('rollback second store');
       expect((await intake.original(a.id)).bytes.toString()).toBe('本地文本');
@@ -168,9 +151,7 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
       expect((await b.original(first.id)).bytes.toString()).toBe('second store');
       expect(await b.lifecycle.erase(first.id,{requestId:'erase-second-store',expectedRev:1,confirmation:'permanently-delete-original'}))
         .toMatchObject({original:'removed'});
-      expect((await intake.original(a.id)).bytes.toString()).toBe('本地文本');
-    });
-  });
+      expect((await intake.original(a.id)).bytes.toString()).toBe('本地文本');});});
 
   it('burns intake identities before replay and rejects a result returned after confirmation', async () => {
     expect((await state()).watermark).toBe('0');
@@ -227,8 +208,7 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
     const ids = [prior.id,documentId];
     expect((await db.query('SELECT data FROM fact_revs WHERE learner_id=$1 AND fact_id=ANY($2)',[studioLearner,ids])).rows).toEqual([]);
     expect((await db.query('SELECT result FROM effects WHERE learner_id=$1 AND owner_id=ANY($2)',[studioLearner,ids])).rows).toEqual([]);
-    expect((await db.query("SELECT input FROM commands WHERE learner_id=$1 AND input #>> '{input,materialId}'=$2",[studioLearner,prior.id])).rows).toEqual([]);
-  });
+    expect((await db.query("SELECT input FROM commands WHERE learner_id=$1 AND input #>> '{input,materialId}'=$2",[studioLearner,prior.id])).rows).toEqual([]);});
   it.each(['finish','erase'])('resumes the same batch after an unrelated erasure (%s)', async outcome => {
     const {watermark} = await state();
     const a = await (await capture('other-' + outcome,null,'text/plain',watermark)).json() as IntakeMetadata;
@@ -239,8 +219,7 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
     const submit = vi.fn<MineruClient['submit']>(async () => batch);
     const read = vi.fn<MineruClient['read']>().mockRejectedValueOnce(new Error('disconnected')).mockImplementationOnce(async () => {
       if (outcome === 'erase') await expectRemoved(b);
-      return {state:'done',text:'synthetic OCR ' + outcome,pages:1};
-    });
+      return {state:'done',text:'synthetic OCR ' + outcome,pages:1};});
     const retry = () => openCloudIntakeWork(db,intake,{submit,read}).execute(ref);
     await expect(retry()).rejects.toThrow('disconnected');
     const {rows:[saved]} = await db.query<{provider_effect_id:string;result:string}>('SELECT provider_effect_id,result FROM effects WHERE owner_id=$1',[owner]);
@@ -257,9 +236,7 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
         .toEqual([{provider_effect_id:saved!.provider_effect_id,settlement:'done'}]);
       await retry();
       expect(read).toHaveBeenCalledTimes(2);
-      expect(submit).toHaveBeenCalledTimes(1);
-    }
-  });
+      expect(submit).toHaveBeenCalledTimes(1);}});
   it('keeps a legacy batch receipt without adopting new evidence after an erasure', async () => {
     const {watermark} = await state();
     const other = await (await capture('old-batch-other',null,'text/plain',watermark)).json() as IntakeMetadata;
@@ -278,8 +255,7 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
     expect(submit).not.toHaveBeenCalled();
     expect((await intake.metadata(b.id)).extraction.error).toContain('已停止轮询和重传');
     expect((await db.query('SELECT input_basis,result FROM effects WHERE owner_id=$1',[owner])).rows)
-      .toEqual([{input_basis:null,result:'original-legacy-batch'}]);
-  });
+      .toEqual([{input_basis:null,result:'original-legacy-batch'}]);});
   it('keeps a legacy original with no store marker pending after logical erasure', async () => {
     const {watermark} = await state();
     const file = await (await capture('unmarked-original',null,'text/plain',watermark)).json() as IntakeMetadata;
@@ -290,8 +266,7 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
     expect((await intake.original(file.id)).bytes.toString()).toBe('本地文本');
     expect(await (await erase(file)).json()).toMatchObject({original:'pending'});
     expect((await fetch(origin + '/api/materials/' + file.id + '/original')).status).toBe(404);
-    expect(await readFile(join(legacy,'original'),'utf8')).toBe('本地文本');
-  });
+    expect(await readFile(join(legacy,'original'),'utf8')).toBe('本地文本');});
   it('erases an unbound teaching read and dependent reply while retaining its effect identity', async () => {
     const {watermark} = await state();
     const material = await (await capture('teaching-erasure',null,'text/plain',watermark)).json() as IntakeMetadata;
@@ -306,9 +281,7 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
           scope_keys:'{}',value:JSON.stringify({message:turn}),lifecycle:'effective',freshness:'current',
           gather_tick:tick,effective_tick:tick,manifest:JSON.stringify({version:1,learner:studioLearner,purpose:'teaching',gatherTick:tick,inputs})});
         await tx.insert('slot_state',{learner_id:studioLearner,slot_type:slotType,slot_key:turn,scope_keys:'{}',
-          current_id:reply(turn),last_id:reply(turn)});
-      }
-    }));
+          current_id:reply(turn),last_id:reply(turn)});}}));
     const key = { ...scope, ownerKind:'session', ownerId:reader, stepKey:'1', input:{} } as const;
     await recordLocalRead(db,{...key,label:'local:open_learning'},
       async () => JSON.stringify({text:'本地文本',witnesses:[{id:material.id}]}),async () => {});
@@ -323,8 +296,7 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
     expect((await db.query('SELECT value FROM derivations WHERE id=ANY($1) ORDER BY value NULLS FIRST',
       [[reply(reader),reply(dependent),reply(control)]])).rows).toEqual([{value:null},{value:null},{value:{message:control}}]);
     await expect(runEffect(db,sample,send)).resolves.toEqual({kind:'unknown',providerEffectId:effect?.provider_effect_id});
-    expect(send).toHaveBeenCalledTimes(1);
-  });
+    expect(send).toHaveBeenCalledTimes(1);});
 
   it.each([null, 'turn_only'])('keeps restricted intake (%s) outside teaching and research reads', async preset => {
     const response = await capture('private-' + preset, null, 'text/plain', (await state()).watermark, preset);
@@ -333,7 +305,5 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
     expect(receipt.purposePreset).toBe(preset ?? 'save_only');
     await db.snapshot({learner:studioLearner}, async tx => {
       for (const purpose of ['teaching', 'background-research'])
-        await expect(createCommandReadContext(tx, purpose).fact(intakeIdFor(factId(receipt.id)), {mode:'following'})).rejects.toThrow();
-    });
-  });
+        await expect(createCommandReadContext(tx, purpose).fact(intakeIdFor(factId(receipt.id)), {mode:'following'})).rejects.toThrow();});});
 });

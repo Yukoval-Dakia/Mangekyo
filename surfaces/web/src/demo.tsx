@@ -1,11 +1,11 @@
-import { selectedRoute } from './model-route';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
-import { ApiError, api, isCarePauseTurn, remember, remembered, sessionPath, type Session, type Settings, type TeachingCase, type Turn } from "./api";
+import { ApiError, api, isCarePauseTurn, remember, sessionPath, type Session, type Settings, type TeachingCase, type Turn } from "./api";
 import { useConversation } from "./conversation";
 import { RelationReceipt } from "./relation-receipt";
 import { PageWriteReceipt } from "./textbook/PageWriteReceipt";
 import { Message } from "./message";
 import { StudyCards } from "./study-tools";
+import { selectedRoute } from './model-route';
 import { Icon, Mark } from "./icons";
 
 import { TurnArtifacts, type ApplySnapshot } from "./presentation/TurnArtifact";
@@ -319,84 +319,4 @@ function Conversation({ teachingCase, active, settings, needsSetup, openSettings
       </section>
     </div>
   );
-}
-
-export function DemoClassroom({ settings, needsSetup, openSettings, title, description }: {
-  settings: Settings | undefined;
-  needsSetup: boolean;
-  openSettings: (event: MouseEvent<HTMLButtonElement>) => void;
-  title?: string | undefined;
-  description?: string | undefined;
-}) {
-  const [linkedId, setLinkedId] = useState(() => new URLSearchParams(location.search).get("session"));
-  const [linkedSession, setLinkedSession] = useState<Session>();
-  const [linkProblem, setLinkProblem] = useState(false);
-  const [cases, setCases] = useState<TeachingCase[]>([]);
-  const [selectedId, setSelectedId] = useState(() => remembered("case"));
-  const [caseLoadProblem, setCaseLoadProblem] = useState(false);
-  const [reload, setReload] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController();
-    api<{ cases: TeachingCase[] }>("/cases", { signal: controller.signal }).then((result) => {
-      setCases(result.cases);
-    }).catch(() => {
-      if (!controller.signal.aborted) setCaseLoadProblem(true);
-    });
-    return () => controller.abort();
-  }, [reload]);
-
-  useEffect(() => {
-    if (!linkedId) return;
-    const controller = new AbortController();
-    api<Session>(sessionPath(linkedId), { signal: controller.signal }).then((result) => {
-      if (controller.signal.aborted) return;
-      if (result.id !== linkedId) { setLinkProblem(true); return; }
-      remember(`session:${result.caseId}`, result.id);
-      selectCase(result.caseId);
-      setLinkedSession(result);
-    }).catch(() => {
-      if (!controller.signal.aborted) setLinkProblem(true);
-    });
-    return () => controller.abort();
-  }, [linkedId]);
-
-  const selected = cases.find((teachingCase) => teachingCase.id === selectedId) ?? cases[0];
-
-  function selectCase(id: string) {
-    remember("case", id);
-    setSelectedId(id);
-  }
-
-  return <div className="demo-classroom">
-    <div className="section-heading"><div><a className="back-link" href="/materials">材料 / 内置课堂</a><h1>{title ?? '同一个 45，两份学习史'}</h1>{description && <p>{description}</p>}</div></div>
-        {linkedId && (!linkedSession || (!selected && cases.length === 0) || (cases.length > 0 && !cases.some((item) => item.id === linkedSession.caseId))) ? (
-          <div className="case-loading" role="status">
-            {linkProblem || caseLoadProblem || (linkedSession && cases.length > 0)
-              ? <>无法打开这次对话。<button type="button" className="text-button" onClick={() => { setLinkedId(null); setLinkProblem(false); }}>返回教研室</button></>
-              : "正在打开对话…"}
-          </div>
-        ) : selected ? (
-          <>
-            <fieldset className="history">
-              <legend>学习历史</legend>
-              <div className="history-options">
-                {cases.map((teachingCase) => (
-                  <label className="history-option" key={teachingCase.id}>
-                    <input type="radio" name="teaching-history" checked={selected.id === teachingCase.id} onChange={() => selectCase(teachingCase.id)} />
-                    <span className="history-radio" aria-hidden="true" />
-                    <span className="history-copy"><strong>{teachingCase.title}</strong><span>{teachingCase.description}</span></span>
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-            {cases.map((teachingCase) => <Conversation key={teachingCase.id} teachingCase={teachingCase} active={teachingCase.id === selected.id} initialSession={linkedSession?.caseId === teachingCase.id ? linkedSession : undefined} settings={settings} needsSetup={needsSetup} openSettings={openSettings} />)}
-          </>
-        ) : (
-          <div className="case-loading" role={caseLoadProblem ? "alert" : "status"}>
-            {caseLoadProblem
-              ? <>无法读取学习历史。<button type="button" className="text-button" onClick={() => { setCaseLoadProblem(false); setReload((attempt) => attempt + 1); }}>重试</button></>
-              : "正在读取学习历史…"}
-          </div>
-        )}
-  </div>;
 }

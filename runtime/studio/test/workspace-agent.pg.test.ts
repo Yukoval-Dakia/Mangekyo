@@ -33,14 +33,12 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
       openWorkspaceTools({db,turn,prior:[],authorize:async()=>{},track(){},maySend:()=>true,...options});
     function turn(name:string) {
       const host = makeHost(stableId(name));
-      return async (tool:string, args:Record<string,unknown>, step:number) => JSON.parse(await host.execute(tool,args,step));
-    }
+      return async (tool:string, args:Record<string,unknown>, step:number) => JSON.parse(await host.execute(tool,args,step));}
     async function author() {
       const run = turn('author');
       const source = await run('save_workspace',{kind:'concept',title:'时间线',body:'标出两段边界'},2);
       const page = await run('save_workspace',{kind:'page',title:'分段计时',body,tags:['方法'],links:[source.id]},3);
-      return {source,page};
-    }
+      return {source,page};}
     const first = await author();
     expect(await author()).toEqual(first);
     const edit = turn('editor');
@@ -58,8 +56,7 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
     await db.snapshot({learner:studioLearner}, async tx => {
       const followed = await resolveSource(tx,ref,{recipient:'learner'},'following');
       expect(followed).toMatchObject({sourceRef:{fact:{rev:2}}, content:'读表'});
-      expect(await resolveSource(tx,followed?.sourceRef,{recipient:'learner'})).toEqual(followed);
-    });
+      expect(await resolveSource(tx,followed?.sourceRef,{recipient:'learner'})).toEqual(followed);});
     await db.snapshot({learner:learnerId(stableId('other learner'))}, async tx =>
       expect(await resolveSource(tx,ref,{recipient:'learner'})).toBeUndefined());
     const privateHost = makeHost(stableId('another provider'),{maySend:fact => fact.ref.id !== first.source.id});
@@ -90,20 +87,17 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
     const teachingPage = await textbook.create({learner:studioLearner, requestId:'textbook-teaching', clientEditSeq:0,
       page:{title:'我的教材', blocks:[{id:'intro', parentId:null, body:{kind:'text',text:'比对分段计时'}}]}});
     expect(await access.list(new URLSearchParams({category:'textbook'}))).toMatchObject({items:[{
-      id:teachingPage.id, title:'我的教材', teaching:false, purposes:['storage'], excerpt:'比对分段计时',
-    }]});
+      id:teachingPage.id, title:'我的教材', teaching:false, purposes:['storage'], excerpt:'比对分段计时',}]});
     const pageInput = {learner:studioLearner, id:teachingPage.id, purpose:'teaching'};
     await expect(textbook.get(pageInput)).rejects.toMatchObject({status:403});
     expect(await access.setTeaching(teachingPage.id,{enabled:true,expectedRev:1})).toMatchObject({rev:2,teaching:true});
     expect(await textbook.get(pageInput)).toMatchObject({rev:2,accessEpoch:'1'});
     const textbookTool = turn('native textbook block');
     expect(await textbookTool('open_learning',{refs:teachingPage.id},1)).toMatchObject({ok:true,items:[{
-      blocks:[{id:'intro',parentId:null,kind:'text'}],
-    }]});
+      blocks:[{id:'intro',parentId:null,kind:'text'}],}]});
     const openedBlock = await textbookTool('open_learning',{refs:teachingPage.id,part:'block:intro'},2);
     expect(openedBlock).toMatchObject({ok:true,items:[{content:'比对分段计时',sourceRef:{
-      fact:{id:teachingPage.id,rev:2},anchor:{kind:'block',blockId:'intro'},
-    }}]});
+      fact:{id:teachingPage.id,rev:2},anchor:{kind:'block',blockId:'intro'},}}]});
     const blockRef = {refs:JSON.stringify(openedBlock.items[0].sourceRef)};
     expect(await textbookTool('open_learning',blockRef,3)).toMatchObject({ok:true,items:[{content:'比对分段计时'}]});
     await expect(textbook.get({...pageInput,rev:1})).rejects.toMatchObject({status:403});
@@ -153,9 +147,7 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
       hooks,
       crossModuleWrites: {
         ...intakeWriteTargets,
-        'activity.setWorkspaceTeaching': {set_purpose: ['activity.textMaterial']},
-      },
-    });
+        'activity.setWorkspaceTeaching': {set_purpose: ['activity.textMaterial']},},});
     const captureRequest = {learner:studioLearner, actor:'learner', purpose:'storage', type:'activity.captureIntake',
       id:commandId(stableId('paired capture')), input:{materialId, intakeId, title:'长材料',
         original:{name:'study.txt', mediaType:'text/plain', size:1, sha256:'0'.repeat(64)},
@@ -163,8 +155,7 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
           truncated:false, characterCount:capturedText.length}}} as const;
     const correctOnly = createCommandHandler(db, {
       modules: [capture, content], hooks,
-      crossModuleWrites: {'activity.captureIntake': {correct: ['activity.textMaterial']}},
-    });
+      crossModuleWrites: {'activity.captureIntake': {correct: ['activity.textMaterial']}},});
     await expect(correctOnly(captureRequest)).rejects.toThrow('Create write must target a registry-owned fact type');
     await command(captureRequest);
     // Legacy workspaces granted the material and left the paired text storage-only.
@@ -193,8 +184,7 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
 
     const workbook = openWorkbook(db, activity);
     const paper = await workbook.save({requestId:'source-paper',title:'海风',questions:[
-      {kind:'exact',prompt:'记录一次风向。',answers:['参考答案独有字样']},
-    ]});
+      {kind:'exact',prompt:'记录一次风向。',answers:['参考答案独有字样']},]});
     const question = paper.questions[0]!;
     const submitted = await workbook.submit(paper.id,{requestId:'source-attempt',answers:{[question.id]:'实测东北风'}});
     const attempt = submitted.attempts[0]!;
@@ -229,8 +219,7 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
         independence:'unknown',help_exposure:{state:'unknown'}}],
       image_crop:{state:'unavailable',reason:'no-source-image'},effective_duration_ms:{state:'unavailable'},
       concept_history:{state:'unknown',reason:'no-linked-concepts'},mastery:{state:'unknown',reason:'no-linked-concepts'},
-      retention:{state:'unknown',reason:'no-linked-concepts'},
-    }]});
+      retention:{state:'unknown',reason:'no-linked-concepts'},}]});
     expect(JSON.stringify(openedDiagnosis)).not.toContain('参考答案独有字样');
 
     const questionAuthor = turn('diagnosis question author');
@@ -281,8 +270,7 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
         deriver:'learner/retention-forecast@1',scope_keys:'{}',value:JSON.stringify(value),lifecycle:'effective',
         freshness:'current',gather_tick:tick,effective_tick:tick,manifest:JSON.stringify(manifest)});
       await tx.insert('slot_state',{learner_id:studioLearner,slot_type:'predict.forecast',slot_key:id,
-        current_id:id,last_id:id,pending:'none',changed_tick:tick,scope_keys:'{}'});
-    }));
+        current_id:id,last_id:id,pending:'none',changed_tick:tick,scope_keys:'{}'});}));
     const positive = await diagnose('open_learning',{refs:linkedSubmission.id,lens:'diagnose'},10);
     expect(positive).toMatchObject({
       ok: true,
@@ -290,9 +278,7 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
         image_crop: { state: 'available', mediaType: 'image/png' },
         concept_history: { state: 'observed', concepts: [{ conceptId: diagnosisConcept.id, recentAttempts: [{ outcome: 'incorrect' }] }] },
         mastery: { state: 'observed', concepts: [{ conceptId: diagnosisConcept.id, status: expect.any(String) }] },
-        retention: { state: 'observed', concepts: [{ conceptId: diagnosisConcept.id, probability: .91 }] },
-      }],
-    });
+        retention: { state: 'observed', concepts: [{ conceptId: diagnosisConcept.id, probability: .91 }] },}],});
     expect(JSON.stringify(positive)).not.toContain('内部答案正向');
     const conceptRevocation = await access.setTeaching(diagnosisConcept.id,{enabled:false,expectedRev:conceptGrant.rev});
     expect(await diagnose('open_learning',{refs:linkedSubmission.id,lens:'diagnose'},11)).toMatchObject({ok:false,code:'basis_stale'});
@@ -315,8 +301,7 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
     await expect(workbook.submit(paper.id,{...timedInput,effectiveDurationMs:-1})).rejects.toMatchObject({status:400});
     const timedGrant = await access.setTeaching(timed.id,{enabled:true,expectedRev:1});
     expect(await diagnose('open_learning',{...diagnosis,refs:timed.id},9)).toMatchObject({ok:true,items:[{
-      effective_duration_ms:{state:'observed',value:3200,source:'browser-focus-v1'},
-    }]});
+      effective_duration_ms:{state:'observed',value:3200,source:'browser-focus-v1'},}]});
     await access.setTeaching(timed.id,{enabled:false,expectedRev:timedGrant.rev});
     await access.setTeaching(paper.id,{enabled:false,expectedRev:paperGrant.rev});
     expect(await diagnose('open_learning',diagnosis,3)).toMatchObject({ok:false,code:'basis_stale'});
@@ -329,20 +314,17 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
 
     const privatePaper = await workbook.save({requestId:'search-preview',title:'检索速度卷',questions:[
       {kind:'exact',prompt:'写出速度单位。',answers:['内部答案标记']},
-      {kind:'rubric',prompt:'解释全程速度。',rubric:'内部评分规则标记'},
-    ]});
+      {kind:'rubric',prompt:'解释全程速度。',rubric:'内部评分规则标记'},]});
     const paced = {
       requestId: 'paced-attempt', paperRev: privatePaper.revision, answers: {q1:'米每秒',q2:null},
       effectiveDurationMs: 0,
-      pacing: {version:1,items:[{questionId:'q1',effectiveDurationMs:0,skipped:true,returned:true}]},
-    };
+      pacing: {version:1,items:[{questionId:'q1',effectiveDurationMs:0,skipped:true,returned:true}]},};
     const legacyPaced = {...timedInput,requestId:paced.requestId};
     const legacyReceipt = await workbook.submit(paper.id,legacyPaced);
     const handIn = (input = paced) => workbook.submit(privatePaper.id,input);
     const [firstPaced, concurrentPaced] = await Promise.all([handIn(),handIn()]);
     expect(firstPaced.attempts).toMatchObject([{
-      paperRev: paced.paperRev, answers: paced.answers, pacing: paced.pacing, effectiveDurationMs:0,
-    }]);
+      paperRev: paced.paperRev, answers: paced.answers, pacing: paced.pacing, effectiveDurationMs:0,}]);
     expect(concurrentPaced.attempts).toEqual(firstPaced.attempts);
     expect((await workbook.submit(paper.id,legacyPaced)).attempts).toEqual(legacyReceipt.attempts);
     await expect(workbook.submit(paper.id,{...paced,paperRev:paper.revision})).rejects.toMatchObject({status:409});
@@ -367,8 +349,7 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
     const use = (id: string) => ({id, rev:1, accessEpoch:'0'});
     const claim = (kind: string, from: {id:string}, to: {id:string}, targetKind = 'question') => ({
       kind, scope:'运动学', from:{kind:kind === 'prereq_of' ? 'concept' : 'question', sourceUse:use(from.id)}, to:{kind:targetKind, sourceUse:use(to.id)},
-      sourceUses:[use(from.id), use(to.id)],
-    });
+      sourceUses:[use(from.id), use(to.id)],});
     const handle = createCommandHandler(db, {modules:[content], hooks:{async onFactsChanged() {}}});
     const write = (type:string, key:string, actor:'learner'|'companion', edge:ReturnType<typeof claim>, proof = {}) =>
       handle({learner:studioLearner, id:commandId(stableId(key)), actor, purpose:'teaching', type:'content.'+type,
@@ -395,9 +376,7 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
       const sourceRef = {...chain.results[1].sourceRef, anchor};
       const params = new URLSearchParams({ref:JSON.stringify(sourceRef), view:'preview'});
       expect(await access.record(variant.id, params)).toEqual({
-        id:variant.id, rev:1, title:'往返变式', sourceRef, content:'请计算这两段路程的往返平均速度并说明分母。',
-      });
-    }
+        id:variant.id, rev:1, title:'往返变式', sourceRef, content:'请计算这两段路程的往返平均速度并说明分母。',});}
     expect(await graph('read_workspace',{id:JSON.stringify(chain.edges[1].sourceRef)},7)).toMatchObject({from:{fact:{id:variant.id,rev:1}},to:{fact:{id:originalQuestion.id,rev:1}}});
     const lookup = new URLSearchParams({conceptId:concept.id,hops:'2',kinds:'question'});
     expect(await access.list(lookup)).toMatchObject({items:[{id:originalQuestion.id},{id:variant.id}]});
@@ -416,8 +395,7 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
     },20));
     expect(batch).toMatchObject({ok:false,code:'partial_success',items:[
       {id:first.page.id,rev:1,content:'计时'}, {id:originalQuestion.id,content:'骑行全程的平均速度是多少？'},
-      {kind:'variant_of'}, {ok:false,code:'not_found',next:{tool:'search_workspace'}},
-    ]});
+      {kind:'variant_of'}, {ok:false,code:'not_found',next:{tool:'search_workspace'}},]});
     expect(JSON.stringify(batch)).not.toContain('答案检索隔离词');
     const part = JSON.parse(await batchHost.execute('open_learning',{refs:privatePaper.id,part:'question:2'},21)).items[0];
     expect(part).toMatchObject({content:'解释全程速度。',sourceRef:{anchor:{kind:'question'}}});
@@ -433,8 +411,7 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
         {...indexed,id:originalQuestion.id,accessEpoch:'1'}, {...indexed,learner:stableId('other learner')}, indexed,indexed,
       ]})).toMatchObject({results:[{id:variant.id,matched:['semantic']}]});
       expect(await workspaceQuery(tx,filters,{recipient:'workspace',maySend:fact => fact.ref.id !== originalQuestion.id}))
-        .toMatchObject({results:[],edges:[]});
-    });
+        .toMatchObject({results:[],edges:[]});});
     await access.setTeaching(originalQuestion.id,{enabled:false,expectedRev:1});
     expect(await graph('search_workspace',{...filters,hops:2},6)).toMatchObject({ok:false, code:'basis_stale'});
     expect(await graph('search_workspace',{...filters,hops:2},13)).toMatchObject({results:[],edges:[]});
@@ -446,8 +423,7 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
     const relationChanges: FactChange[] = [];
     const onRelationChange: CommandHooks['onFactsChanged'] = async (tx, tick, changes) => {
       relationChanges.push(...changes);
-      await research.activityChanged(tx, tick, changes);
-    };
+      await research.activityChanged(tx, tick, changes);};
     const review = openRelationReview(db,content,onRelationChange);
     const draft = {kind:'contrasts_with',from:concept.id,to:compound.id,scope:'适用条件'};
     const query = new URLSearchParams({conceptId:concept.id,direction:'outbound',edgeKinds:draft.kind});
@@ -464,8 +440,7 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
     expect(await review.accept(proposal.proposalId)).toEqual(accepted);
     expect(relationChanges).toMatchObject([{factType:'content.knowledgeEdge',kind:'create',ref:{id:accepted.ref.fact.id,rev:1}}]);
     expect(await access.list(query)).toMatchObject({edges:[{
-      id:accepted.ref.fact.id,kind:draft.kind,from,to:endpoints.items[1].sourceRef,
-    }]});
+      id:accepted.ref.fact.id,kind:draft.kind,from,to:endpoints.items[1].sourceRef,}]});
     await review.undo(accepted.ref.fact.id,{undo_token:accepted.undo_token});
     expect(relationChanges.at(-1)).toMatchObject({factType:'content.knowledgeEdge',kind:'retract',ref:{id:accepted.ref.fact.id,rev:2}});
     await access.setTeaching(compound.id,{enabled:false,expectedRev:1});
@@ -511,8 +486,7 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
     const gradedQuestion = privatePaper.questions[1]!;
     const gradedAnswer = '路程除以时间';
     const {attempts:[gradedAttempt]} = await workbook.submit(privatePaper.id, {
-      requestId:'bus-rubric', answers:{[gradedQuestion.id]:gradedAnswer},
-    });
+      requestId:'bus-rubric', answers:{[gradedQuestion.id]:gradedAnswer},});
     if (!gradedAttempt) throw new Error('Missing rubric attempt');
     const gradedAttemptId = gradedAttempt.id;
     await access.setTeaching(gradedAttempt.id,{enabled:true,expectedRev:1});
@@ -528,13 +502,11 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
           assessedAt:new Date().toISOString(),assessmentVersion:workbookRubricAssessmentVersion,rubricVersion:workbookRubricVersion,
           rubric:'内部评分规则标记',providerBaseUrl:'fixture',verdict:'correct',feedback:'正确',evidence:[gradedAnswer],trace:[]})});
       await tx.insert('slot_state',{learner_id:tx.learner,slot_type:workbookRubricAssessmentType,slot_key:gradeId,
-        current_id:gradeId,last_id:gradeId,scope_keys:scope,changed_tick:tick});
-    }));
+        current_id:gradeId,last_id:gradeId,scope_keys:scope,changed_tick:tick});}));
     async function openGradedAttempt(name:string, denyPaper:boolean) {
       const bases: unknown[] = [];
       const tools = makeHost(stableId(name),{trackAssessment:basis => bases.push(basis),maySend:fact => !denyPaper || fact.ref.id !== privatePaper.id});
-      return {result:JSON.parse(await tools.execute('read_workspace',{id:gradedAttemptId},1)),bases};
-    }
+      return {result:JSON.parse(await tools.execute('read_workspace',{id:gradedAttemptId},1)),bases};}
     const grade = await openGradedAttempt('bus-allowed',false);
     expect(grade.result.assessments).toMatchObject([{verdict:'correct',evidence:[gradedAnswer]}]);
     expect(grade.bases).toMatchObject([{facts:[{id:gradedAttempt.id,mode:'following'},{id:privatePaper.id,mode:'pinned'}]}]);
@@ -555,8 +527,7 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
     const packet = await sdk.preparePython!(reads!,1);
     expect(packet).toMatchObject({ok:true,values:[{events:[{
       ref:gradedAttempt.id,rev:2,occurred_at:gradedAttempt.submittedAt,help_level:'unknown',
-      exam_pacing:{paper_key:JSON.stringify([privatePaper.id,privatePaperGrant.rev])},
-    }]}]});
+      exam_pacing:{paper_key:JSON.stringify([privatePaper.id,privatePaperGrant.rev])},}]}]});
     if (!packet.ok) throw new Error('Missing whole-exam evidence');
     expect(packet.values[0]).not.toHaveProperty('events.0.exam_pacing.score');
     expect(JSON.stringify(packet)).not.toMatch(/内部评分规则标记|路程除以时间/u);
@@ -579,5 +550,4 @@ it.skipIf(!testDatabaseUrl)('reopens authorized workspace versions and searches 
     expect(await sdk.preparePython!(processReads,2)).toMatchObject({ok:false,code:'access_revoked'});
     const fresh = await sdk.preparePython!(processReads,3);
     if (!fresh.ok) throw new Error(JSON.stringify(fresh));
-    expect((fresh.values[0] as CanonicalEvidenceSliceV1).events.every(event => !event.exam_pacing_item)).toBe(true);
-  }));
+    expect((fresh.values[0] as CanonicalEvidenceSliceV1).events.every(event => !event.exam_pacing_item)).toBe(true);}));

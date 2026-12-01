@@ -32,7 +32,6 @@ import { DualBacktraceDrawer } from './DualBacktraceDrawer.tsx';
 import { AdversarialPracticeCard } from '../adversarial-practice.tsx';
 import { authorIqdbQuestions, describeAuthoringError, describeAuthoringOrigin } from './api.ts';
 import { AuthoringFeedback } from '../AuthoringFeedback.tsx';
-import { QuestionFormatPicker, useQuestionFormat } from '../QuestionFormatPicker.tsx';
 
 type PreSubmitAnchorState = {
   readonly paperRev: number;
@@ -116,7 +115,6 @@ export function WorkbookSurface({
   const [variantOrigin, setVariantOrigin] = useState<string | null>(null);
   const [variantResult, setVariantResult] = useState<{ href: string; prompt?: string | undefined; hasPaper: boolean } | null>(null);
   const [variantInteractive, setVariantInteractive] = useState(false);
-  const [variantFormat, setVariantFormat] = useQuestionFormat();
   const [backtraceOpen, setBacktraceOpen] = useState(false);
   const activePaperIdRef = useRef(paperId);
   activePaperIdRef.current = paperId;
@@ -663,7 +661,7 @@ export function WorkbookSurface({
         attemptId: submittedAttempt.id,
         count: 1,
         issuePaper: true,
-        format: variantFormat,
+        format: 'auto',
         ...(forceGenerate ? { forceGenerate: true } : {}),
       });
       setVariantOrigin(describeAuthoringOrigin(result));
@@ -683,7 +681,7 @@ export function WorkbookSurface({
     } finally {
       setVariantBusy(null);
     }
-  }, [current, submittedAttempt, variantBusy, variantFormat]);
+  }, [current, submittedAttempt, variantBusy]);
 
   useEffect(() => {
     if (!confirmingBlanks) return;
@@ -972,8 +970,6 @@ export function WorkbookSurface({
                 question={current}
                 answer={currentItem.answer}
                 onAnswer={(itemId, nextAnswer) => patchItem(itemId, { answer: nextAnswer })}
-                confidence={currentItem.confidence}
-                onConfidence={(itemId, nextConfidence) => patchItem(itemId, { confidence: nextConfidence })}
                 attachmentController={attachments}
                 l0Source={l0Sources?.[current.id]}
                 openedHint={openedHints[current.id]}
@@ -1012,8 +1008,6 @@ export function WorkbookSurface({
                 question={current}
                 answer=""
                 onAnswer={() => {}}
-                confidence={null}
-                onConfidence={() => {}}
                 attachmentController={attachments}
                 reviewAttachments={reviewAttachments}
                 feedback={reviewFeedback}
@@ -1069,12 +1063,64 @@ export function WorkbookSurface({
               <div className="wbv2-variant-row">
                 <button
                   type="button"
-                  className="wbv2-action"
+                  className="wbv2-action wbv2-action--primary"
                   disabled={variantBusy !== null}
                   onClick={() => void handleMistakeVariant(false)}
                 >
-                  {variantBusy === 'default' ? '正在准备同构变式…' : '练一道同构变式'}
+                  {variantBusy === 'default' ? '正在准备同类题…' : '练一道同类题'}
                 </button>
+                {onCiteToCompanion && current && (
+                  <button
+                    type="button"
+                    className="wbv2-action"
+                    onClick={() => onCiteToCompanion({
+                      kind: 'question', paperId, itemId: current.id, title: `第 ${index + 1} 题`,
+                      excerpt: current.prompt.slice(0, 400),
+                      ...(submittedAttempt ? { currentObject: { kind: 'attempt', id: submittedAttempt.id, rev: submittedAttempt.rev ?? 1 } } : {}),
+                    })}
+                  >
+                    带这题问同伴
+                  </button>
+                )}
+              </div>
+              {variantBusy !== null && (
+                <span className="wbv2-attach-note info" role="status">
+                  {variantBusy === 'force'
+                    ? '正在换一道新题，请稍候。'
+                    : '正在依据这道错题准备同类练习，请稍候。'}
+                </span>
+              )}
+              {(variantOrigin || variantResult) && (
+                <div className="wbv2-variant-status" role="status">
+                  <span>
+                    {variantOrigin ?? '已备好同类题'}
+                    {variantInteractive ? ' · 含交互画板题' : ''}
+                    {variantResult?.prompt
+                      ? ` · ${variantResult.prompt.replace(/\s+/g, ' ').slice(0, 80)}${variantResult.prompt.length > 80 ? '…' : ''}`
+                      : ''}
+                  </span>
+                  {variantResult?.href && (
+                    <a className="wbv2-jump" href={variantResult.href} onClick={event => handleInternalLinkClick(event, variantResult.href, onNavigateQuestion)}>
+                      {variantResult.hasPaper ? '打开练习' : '查看题目'}
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    className="wbv2-bt-link"
+                    disabled={variantBusy !== null}
+                    onClick={() => void handleMistakeVariant(true)}
+                  >
+                    {variantBusy === 'force' ? '正在换一题…' : '换一题'}
+                  </button>
+                </div>
+              )}
+              {variantError && <AuthoringFeedback error={variantError} className="wbv2-variant-error" linkClassName="wbv2-jump" />}
+            </div>
+          )}
+          {currentMistake && current && (
+            <details className="wbv2-review-disclosure wbv2-more-review">
+              <summary>更多复盘方式</summary>
+              <div className="wbv2-variant-row">
                 <button
                   type="button"
                   className="wbv2-action wbv2-action--backtrace"
@@ -1087,44 +1133,7 @@ export function WorkbookSurface({
                     <span className="wbv2-bt-trigger-badge">{currentBacktraceHits}</span>
                   )}
                 </button>
-                <QuestionFormatPicker value={variantFormat} onChange={setVariantFormat} disabled={variantBusy !== null} compact />
               </div>
-              <button
-                type="button"
-                className="wbv2-action"
-                disabled={variantBusy !== null}
-                onClick={() => void handleMistakeVariant(true)}
-              >
-                {variantBusy === 'force' ? '正在重出新题…' : '重出新题'}
-              </button>
-              {variantBusy !== null && (
-                <span className="wbv2-attach-note info" role="status">
-                  {variantBusy === 'force'
-                    ? '正在依据这道错题重新生成新练习，请稍候。'
-                    : '正在依据这道错题准备同构练习，请稍候。'}
-                </span>
-              )}
-              {(variantOrigin || variantResult) && (
-                <div className="wbv2-variant-status" role="status">
-                  <span>
-                    {variantOrigin ?? '已备好同构变式'}
-                    {variantInteractive ? ' · 含交互画板题' : ''}
-                    {variantResult?.prompt
-                      ? ` · ${variantResult.prompt.replace(/\s+/g, ' ').slice(0, 80)}${variantResult.prompt.length > 80 ? '…' : ''}`
-                      : ''}
-                  </span>
-                  {variantResult?.href && (
-                    <a className="wbv2-jump" href={variantResult.href} onClick={event => handleInternalLinkClick(event, variantResult.href, onNavigateQuestion)}>
-                      {variantResult.hasPaper ? '打开练习' : '查看题目'}
-                    </a>
-                  )}
-                </div>
-              )}
-              {variantError && <AuthoringFeedback error={variantError} className="wbv2-variant-error" linkClassName="wbv2-jump" />}
-            </div>
-          )}
-          {currentMistake && current && (
-            <>
               <AdversarialPracticeCard
                 key={`adv:${submittedAttempt.id}:${current.id}`}
                 paperId={paperId}
@@ -1144,7 +1153,7 @@ export function WorkbookSurface({
                 onCite={onCiteToCompanion}
                 onNavigateQuestion={onNavigateQuestion}
               />
-            </>
+            </details>
           )}
         </>
       )}

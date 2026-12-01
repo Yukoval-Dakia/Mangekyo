@@ -1,4 +1,5 @@
 import { requestId, type AuthoringUiError } from '../api';
+import { builtinPackPath, defaultPracticePack } from '../builtin-packs';
 import { AuthoringFeedback } from '../AuthoringFeedback';
 import { roomPath } from '../classroom-contract';
 import { Icon } from '../icons';
@@ -45,6 +46,8 @@ function stateChip(candidate: TodayCandidate, isProtected: boolean) {
   if (candidate.state === 'in-progress') return <Chip tone="forest">进行中</Chip>;
   return <Chip tone="forest">已锁定</Chip>;
 }
+
+const builtinPracticeHref = defaultPracticePack ? builtinPackPath(defaultPracticePack) : '/materials?pack=riding&kind=practice';
 
 export function ResumeRoomStrip({
   room,
@@ -255,30 +258,38 @@ export function TodayHeroCard({
       ) : null;
 
     if (emptyLibrary === true && scheduledCount === 0) {
+      // 空库首屏只保留这一张引导卡（原顶部横幅已合并到这里），主行动是交入材料。
       return (
-        <article className="tv2-hero tv2-hero--onboard" aria-label="30 秒配置学习画像">
+        <article className="tv2-hero tv2-hero--onboard" aria-label="从这里开始">
           <div className="tv2-hero-kicker">
-            <Chip tone="forest">30 秒起步</Chip>
+            <Chip tone="forest">从这里开始</Chip>
           </div>
-          <h2 className="m3e-display">告诉 Mangekyō 你在学什么</h2>
+          <h2 className="m3e-display">交入一份材料，今天就能开始</h2>
           <p className="tv2-why">
-            写下近期目标，或者先交入一份试卷或笔记。
+            一份讲义、错题卷或笔记就够；还没有材料也可以先做一次 3 分钟体验。
           </p>
           <div className="tv2-hero-actions">
-            <button type="button" className="tv2-btn tv2-btn--primary" onClick={onOpenOnboarding}>
-              <span>30 秒配置学习画像与考试日程</span>
-              <Icon name="arrow" />
-            </button>
             <a
-              className="tv2-btn tv2-btn--tonal"
+              className="tv2-btn tv2-btn--primary"
               href="/intake"
               onClick={(event) => handleSpaNavigation(event, '/intake', onNavigate)}
             >
-              随手交入一份试卷或笔记
+              <span>交入一份材料</span>
+              <Icon name="arrow" />
             </a>
-            {aiPracticeButton}
+            <a
+              className="tv2-btn tv2-btn--tonal"
+              href={builtinPracticeHref}
+              onClick={(event) => handleSpaNavigation(event, builtinPracticeHref, onNavigate)}
+            >
+              3 分钟体验骑行小卷
+            </a>
+            {onOpenOnboarding && (
+              <button type="button" className="tv2-btn tv2-btn--ghost" onClick={onOpenOnboarding}>
+                填一下近期目标
+              </button>
+            )}
           </div>
-          {aiPracticeFeedback}
         </article>
       );
     }

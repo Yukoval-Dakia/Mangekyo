@@ -8,14 +8,14 @@ import type {
 
 const categoryLabel: Record<string, string> = {
   preference: '学习偏好',
-  claim: '长期断言',
+  claim: '已记住的掌握情况',
   state: '短期状态',
   refusal: '明确拒绝',
 };
 
 const kindLabel: Record<string, string> = {
   preference: '学习偏好',
-  claim: '长期断言',
+  claim: '已记住的掌握情况',
   state: '短期状态',
   refusal: '明确拒绝',
   directive: '始终生效',

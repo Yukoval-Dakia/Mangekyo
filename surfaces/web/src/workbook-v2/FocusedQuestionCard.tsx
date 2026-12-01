@@ -18,7 +18,6 @@ import {
 } from '../shared/safe-values.ts';
 import type {
   CompanionCitation,
-  Confidence,
   FocusedQuestion,
   L0Source,
   OpenedHintState,
@@ -28,7 +27,6 @@ import type {
   WorkbookV2Assessment,
   WorkbookV2Feedback,
 } from './types.ts';
-import { ConfidenceSelector } from './ConfidenceSelector.tsx';
 import {
   type PaperAttachmentController,
   QuestionAttachmentUploader,
@@ -312,8 +310,6 @@ export function FocusedQuestionCard({
   question,
   answer,
   onAnswer,
-  confidence,
-  onConfidence,
   attachmentController,
   onAttachments,
   registerAttachments,
@@ -349,8 +345,6 @@ export function FocusedQuestionCard({
   question: FocusedQuestion;
   answer: string;
   onAnswer: (itemId: string, value: string) => void;
-  confidence: Confidence | null;
-  onConfidence: (itemId: string, value: Confidence | null) => void;
   attachmentController?: PaperAttachmentController | undefined;
   onAttachments?: ((itemId: string, attachments: readonly PendingAttachment[], summary: UploadSummary) => void) | undefined;
   registerAttachments?: ((itemId: string, restore: readonly PendingAttachment[] | null) => readonly PendingAttachment[]) | undefined;
@@ -614,10 +608,6 @@ export function FocusedQuestionCard({
                   const storedUnit = row?.value.kind === 'numeric' ? (readTrimmed(row.value.unit) ?? '') : '';
                   const unitText = Object.hasOwn(slotDrafts, unitKey) ? slotDrafts[unitKey]! : storedUnit;
                   const label = field.path ? `${slot.slotId}${field.path}` : slot.slotId;
-                  const invalidStructured =
-                    field.kind === 'structured' &&
-                    draftText.trim().length > 0 &&
-                    row?.value.kind !== 'structured';
                   return (
                     <div key={fieldKey} className="wbv2-bank-slot">
                       <label className="wbv2-bank-slot-label">
@@ -675,21 +665,19 @@ export function FocusedQuestionCard({
                               rows={3}
                               value={draftText}
                               disabled={disabled}
-                              placeholder={`以 JSON 对象或数组填写 ${label}`}
+                              placeholder={`用自然语言写下 ${label} 的作答`}
                               onChange={(event) => {
                                 const nextRaw = event.currentTarget.value;
                                 setSlotDrafts((prev) => ({ ...prev, [fieldKey]: nextRaw }));
                                 onAnswer(
                                   question.id,
-                                  updateStructuredSlotAnswer(answer, slot.slotId, field.path, 'structured', nextRaw, ''),
+                                  updateStructuredSlotAnswer(answer, slot.slotId, field.path, 'text', nextRaw, ''),
                                 );
                               }}
                             />
-                            {invalidStructured && (
-                              <p className="wbv2-board-note" role="status">
-                                请输入合法的 JSON 对象或数组后才会记录该结构化作答位。
-                              </p>
-                            )}
+                            <p className="wbv2-board-note" role="status">
+                              该互动题型暂不支持纯文本输入；可以先用文字写下思路，或点「带此题问同伴」。
+                            </p>
                           </>
                         ) : (
                           <p className="wbv2-board-note" role="status">
@@ -725,8 +713,6 @@ export function FocusedQuestionCard({
               {question.kind === 'numeric' && question.unit && <p className="wbv2-unit">单位：{question.unit}</p>}
             </div>
           ) : null}
-
-          <ConfidenceSelector value={confidence} onChange={(nextValue) => onConfidence(question.id, nextValue)} disabled={disabled} />
 
           <QuestionAttachmentUploader
             paperId={paperId}

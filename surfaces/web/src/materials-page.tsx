@@ -162,6 +162,7 @@ export function MaterialsPage({
   materials,
   onNavigate,
   onCaptureMaterial,
+  onOpenTextbookAccess,
   onCiteToCompanion,
   onPracticeQuestion,
   settings,
@@ -169,6 +170,8 @@ export function MaterialsPage({
   materials: readonly Material[];
   onNavigate: (href: string) => void;
   onCaptureMaterial: () => void;
+  /** 打开教材授权弹窗；缺省时退回到教材页（兼容旧调用方）。 */
+  onOpenTextbookAccess?: (() => void) | undefined;
   onCiteToCompanion?: CiteToCompanion;
   onPracticeQuestion?: (payload: PracticeQuestionPayload) => void | Promise<void>;
   settings?: Settings | undefined;
@@ -229,7 +232,11 @@ export function MaterialsPage({
       )}
       renderTextbooks={() => (
         <Suspense fallback={<p role="status">正在打开教材…</p>}>
-          <StudioTextbooks editor={false} openAccess={() => onNavigate('/textbooks/page')} embedded />
+          <StudioTextbooks
+            editor={false}
+            openAccess={() => (onOpenTextbookAccess ? onOpenTextbookAccess() : onNavigate('/textbooks/page'))}
+            embedded
+          />
         </Suspense>
       )}
       renderPapers={() => (

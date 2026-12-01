@@ -189,12 +189,12 @@ export function AdversarialPracticeCard({ paperId, itemId, questionId, attemptId
       <div className="study-actions">
         {canSpot && (
           <button type="button" className="tonal-button" disabled={busy} onClick={() => void loadSpot()}>
-            {busy ? '准备中…' : '伪解答挑隐藏漏洞'}
+            {busy ? '准备中…' : '看一份错解来挑错'}
           </button>
         )}
         {canBridge && (
           <button type="button" className="tonal-button" disabled={busy} onClick={() => void loadBridge()}>
-            {busy ? '准备中…' : '用已掌握概念桥接'}
+            {busy ? '准备中…' : '用学过的概念类比'}
           </button>
         )}
       </div>
