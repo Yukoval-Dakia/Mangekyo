@@ -134,6 +134,7 @@ export async function runTodayHostGatherAndDerive<FreshSource>(options: {
   readonly todayCompletion: (fact: FactSnapshot, day: string, dayOf: (iso: string) => string) => string | null;
   readonly factSubmittedAt: (value: unknown) => string | undefined;
   readonly noModel?: (() => Promise<boolean>) | undefined;
+  readonly rankCandidates?: (tx: ReadTransaction, candidates: readonly PlanCandidate[], now: string, read: ReadContext) => Promise<readonly string[]>;
   readonly todayPaper: (fact: FactSnapshot, completed: ReadonlySet<string | null>, day: string,
     visibleIntakePapers?: ReadonlySet<string>) => PlanCandidate | null | undefined;
   readonly loadGraphAndFaults: (
@@ -280,6 +281,7 @@ export async function runTodayHostGatherAndDerive<FreshSource>(options: {
       ? mergePackCandidatesWithCompletion(completed, day)
       : [];
     const candidates = applyMicroFilter([...todayCandidates, ...builtinCandidates], hostView, gatheredRules);
+    const contentOrder = !paused && options.rankCandidates ? await options.rankCandidates(tx, candidates, restSettings.now, read) : undefined;
     return {
       ...restSettings,
       observedThrough: snapshotTick,
@@ -287,6 +289,7 @@ export async function runTodayHostGatherAndDerive<FreshSource>(options: {
       ...(goal ? { goal } : {}),
       rules: gatheredRules,
       candidates,
+      ...(contentOrder?.length ? { contentOrder } : {}),
       includeBuiltinPacks: noModel && todayCandidates.length === 0,
       lastCompletedByTrack,
       constraints: { budget_min: null, locks: [], deadlines: [] },

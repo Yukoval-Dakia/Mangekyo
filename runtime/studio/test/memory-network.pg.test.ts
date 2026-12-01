@@ -92,12 +92,14 @@ it.skipIf(!testDatabaseUrl)('memory network keypoints: compressed brief, zero ra
       expect(keypoints.some(point => point.text.includes('不要推送刷题提醒'))).toBe(true);
       expect(packet!.receipt.bulletCount).toBe(keypoints.length);
       expect(packet!.receipt.bytes).toBe(Buffer.byteLength(context));
+      expect(packet!.receipt.bytes).toBeLessThanOrEqual(3200);
 
       // 暂不带入：暂停注入但保留记录；可在记忆网络页恢复。
       const manage = openMemoryManagement(db, activity!, companion!);
       const hypothesis = (await overview()).hypotheses[0]!;
       const hidden = await manage.manage(hypothesis.id, { action: 'forget', rev: hypothesis.rev, accessEpoch: hypothesis.accessEpoch, requestId: 'hide-hypothesis' });
       expect((await overview()).hypotheses).toHaveLength(0);
+      expect((await db.query('SELECT feedback FROM memory_utilization WHERE learner_id=$1 AND fact_id=$2', [studioLearner, hypothesis.id])).rows).toEqual([{ feedback: 'forget' }]);
       await manage.undo(hypothesis.id, { undo_token: 'memory' in hidden ? hidden.memory.undo_token : null });
       expect((await overview()).hypotheses.map(item => item.id)).toEqual([hypothesis.id]);
       await manage.manage(hypothesis.id, { action: 'hold', requestId: 'hold-hypothesis' });

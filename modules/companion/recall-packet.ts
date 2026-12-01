@@ -72,10 +72,16 @@ export function recallRegions(intent: MemoryIntent, maxBytes: number, expand?: R
 export function recallPacket<W extends RecallWitness>(intent: MemoryIntent, regions: readonly MemoryRegion[],
   results: RecallRegions<W>, maxBytes: number, digest: Digest, page?: RegionPage,
   extraOmissions?: readonly { cause: string; count: number }[], automatic = false) {
-  const { bundle, selected } = packBundle(intent, regions, results, maxBytes, digest, page,
+  const metadata = (extraOmissions ?? []).map(({ cause, count }): Omission => ({ region: 'keypoints', reason: 'unknown', cause, count }));
+  const allowance = automatic && metadata.length ? Buffer.byteLength(JSON.stringify(metadata)) : 0;
+  const { bundle, selected } = packBundle(intent, regions, results, maxBytes - allowance, digest, page,
     automatic ? regions.filter(region => region !== 'keypoints') : undefined);
-  for (const entry of extraOmissions ?? []) {
-    bundle.omitted.push({ region: 'keypoints', reason: 'unknown', cause: entry.cause, count: entry.count });
+  for (const entry of metadata) {
+    if (!automatic || Buffer.byteLength(JSON.stringify({ ...bundle, omitted: [...bundle.omitted, entry] })) <= maxBytes)
+      bundle.omitted.push(entry);
+  }
+  if (automatic) {
+    while (Buffer.byteLength(JSON.stringify(bundle)) > maxBytes && bundle.omitted.length) bundle.omitted.pop();
   }
   const context = JSON.stringify(bundle);
   const sent = selected.flatMap(item => item.sent);

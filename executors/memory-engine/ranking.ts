@@ -1,0 +1,105 @@
+import type { RetrievalChannel } from './types.ts';
+
+export type Tier = 'hot' | 'warm' | 'cold';
+export type RankingCandidate = {
+  readonly id: string;
+  readonly summary: string;
+  readonly concepts: readonly string[];
+  readonly cluster?: string;
+  readonly tier: Tier;
+  readonly occurredAt: number;
+  readonly importanceFloor: number;
+  readonly pedagogicalValue: number;
+  readonly hits: number;
+  readonly misses: number;
+  readonly missStreak: number;
+};
+
+export function ngrams(text: string) {
+  const grams = new Set<string>();
+  for (const word of text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []) {
+    const points = [...word];
+    if (points.length === 1) grams.add(word);
+    for (let index = 1; index < points.length; index++) grams.add(points[index - 1]! + points[index]!);
+  }
+  return grams;
+}
+
+export function dice(left: ReadonlySet<string>, right: ReadonlySet<string>) {
+  if (!left.size || !right.size) return 0;
+  return 2 * [...left].filter(gram => right.has(gram)).length / (left.size + right.size);
+}
+
+export const lexicalNgramDice = (left: string, right: string) => dice(ngrams(left), ngrams(right));
+
+export function cosineSimilarity(left: readonly number[], right: readonly number[]) {
+  if (!left.length || left.length !== right.length) return 0;
+  let dot = 0, normLeft = 0, normRight = 0;
+  for (const [index, value] of left.entries()) {
+    const other = right[index]!;
+    dot += value * other;
+    normLeft += value * value;
+    normRight += other * other;
+  }
+  const score = dot / (Math.sqrt(normLeft) * Math.sqrt(normRight));
+  return Number.isFinite(score) ? Math.max(-1, Math.min(1, score)) : 0;
+}
+
+export function utilizationPrior(hits: number, misses: number, missStreak: number) {
+  return ((hits + 1) / (hits + misses + 2)) * (missStreak >= 5 ? 0.5 : 1);
+}
+
+const day = 86_400_000;
+const tierBoost: Readonly<Record<Tier, number>> = { hot: 1, warm: 0.55, cold: 0 };
+const channels = ['R1', 'R2', 'R3', 'R4'] as const;
+
+export function rankRetrieval<Candidate extends RankingCandidate>(
+  lanes: Readonly<Record<RetrievalChannel, readonly Candidate[]>>, anchored: boolean, now: number, limit = 6,
+) {
+  const weights = anchored ? { R1: 1.3, R2: 1, R3: 1, R4: 1 } : { R1: 1, R2: 1.3, R3: 1.2, R4: 1 };
+  const joined = new Map<string, { candidate: Candidate; rrf: number; hits: { channel: RetrievalChannel; contribution: number }[] }>();
+  for (const channel of channels) {
+    const seen = new Set<string>();
+    for (const [index, candidate] of lanes[channel].entries()) {
+      if (seen.has(candidate.id)) continue;
+      seen.add(candidate.id);
+      const entry = joined.get(candidate.id) ?? { candidate, rrf: 0, hits: [] };
+      const contribution = weights[channel] / (61 + index);
+      entry.rrf += contribution;
+      entry.hits.push({ channel, contribution });
+      joined.set(candidate.id, entry);
+    }
+  }
+  const fused = [...joined.values()].sort((left, right) => right.rrf - left.rrf || left.candidate.id.localeCompare(right.candidate.id)).slice(0, 32);
+  const maximum = Object.values(weights).reduce((sum, weight) => sum + weight / 61, 0);
+  const available = fused.map(({ candidate, rrf, hits }) => {
+    const recency = Math.max(candidate.importanceFloor, 2 ** (-Math.max(0, now - candidate.occurredAt) / (14 * day)));
+    const score = 0.45 * rrf / maximum + 0.20 * candidate.pedagogicalValue + 0.15 * recency +
+      0.10 * utilizationPrior(candidate.hits, candidate.misses, candidate.missStreak) + 0.10 * tierBoost[candidate.tier];
+    return { candidate, rrf, score, grams: ngrams(candidate.summary),
+      channels: hits.sort((left, right) => right.contribution - left.contribution).map(hit => hit.channel) };
+  });
+  const picked: typeof available = [];
+  const counts = new Map<string, number>();
+  while (picked.length < Math.min(6, limit) && available.length) {
+    let index = -1, best = -Infinity;
+    for (const [at, entry] of available.entries()) {
+      if (entry.candidate.concepts.some(id => (counts.get(id) ?? 0) >= 2)) continue;
+      const similarity = Math.max(0, ...picked.map(previous => Math.max(
+        entry.candidate.concepts.some(id => previous.candidate.concepts.includes(id)) ? 0.9 : 0,
+        entry.candidate.cluster && entry.candidate.cluster === previous.candidate.cluster ? 0.85 : 0,
+        dice(entry.grams, previous.grams),
+      )));
+      const mmr = 0.72 * entry.score - 0.28 * similarity;
+      if (mmr > best) {
+        best = mmr;
+        index = at;
+      }
+    }
+    if (index < 0) break;
+    const [selected] = available.splice(index, 1);
+    for (const id of new Set(selected!.candidate.concepts)) counts.set(id, (counts.get(id) ?? 0) + 1);
+    picked.push(selected!);
+  }
+  return picked.map(({ grams: _grams, ...entry }) => entry);
+}

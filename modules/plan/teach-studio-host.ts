@@ -54,7 +54,7 @@ export type TeachStudioPorts<
     allowBackgroundUnderstanding?: boolean;
     currentObject?: { id: string; rev: number; kind: string; basisDigest?: string };
     attachment?: { id: FactId };
-    classroom?: { evidence: readonly unknown[]; evidenceTurn?: FactId };
+    classroom?: { mode?: string; evidence: readonly unknown[]; evidenceTurn?: FactId };
   },
   SettingsT extends { baseUrl: string; activeProviderId: string; protocol: string },
   WitnessT extends { id: string; rev: number; type: string; epoch: string },
@@ -250,6 +250,7 @@ export type TeachStudioPorts<
     maySend: ((fact: FactSnapshot) => boolean) & { notionRecipientId?: string },
   ) => Promise<CurrentObjT | undefined>;
   readonly readMemoryGateway: (args: Record<string, unknown>) => Promise<MemoryPacketT | undefined>;
+  readonly recordTeachingMemoryUse?: (tx: DbTransaction, scene: 'companion_turn' | 'classroom_prep', turn: string, packet: MemoryPacketT, feedback: TeachStudioFeedback) => Promise<void>;
   readonly memoryScopeForObject: (current: CurrentObjT | undefined) => unknown;
   readonly loadTeachingCraft: (tx: ReadTransaction, context: Record<string, unknown>) => Promise<unknown>;
   readonly readClassroomMountEvidence: (
@@ -306,7 +307,7 @@ export async function executeStudioTeachHost<
     allowBackgroundUnderstanding?: boolean;
     currentObject?: { id: string; rev: number; kind: string; basisDigest?: string };
     attachment?: { id: FactId };
-    classroom?: { evidence: readonly unknown[]; evidenceTurn?: FactId };
+    classroom?: { mode?: string; evidence: readonly unknown[]; evidenceTurn?: FactId };
   },
   SettingsT extends { baseUrl: string; activeProviderId: string; protocol: string },
   WitnessT extends { id: string; rev: number; type: string; epoch: string },
@@ -359,6 +360,7 @@ export async function executeStudioTeachHost<
   let jit: JitT | undefined;
   let liveMemoryRevision: number | undefined;
   let learningMemory: MemoryPacketT | undefined;
+  let memoryScene: 'companion_turn' | 'classroom_prep' = 'companion_turn';
   let memoryTurn: string | undefined;
   let checkTurnAccount: (() => Promise<boolean>) | undefined;
   let attachmentOrigin: SubmissionT | undefined;
@@ -479,6 +481,7 @@ export async function executeStudioTeachHost<
         },
       );
       await ports.completeTurnStream(tx, job.slotKey);
+      if (learningMemory) await ports.recordTeachingMemoryUse?.(tx, memoryScene, job.slotKey, learningMemory, feedback);
       if (optedIn) await ports.onTurnCompleted?.(tx, tick, job.slotKey);
     });
 
@@ -681,8 +684,12 @@ export async function executeStudioTeachHost<
           loadLearningMemory: async () => {
             const labels = await ports.snapshot(tx => listEffectLabels(tx, 'session', job.slotKey));
             if (labels.has('teaching-model') && !labels.has('local:learning-memory')) return undefined;
+            memoryScene = submission.classroom?.mode === 'start' ? 'classroom_prep' : 'companion_turn';
             learningMemory = await memoryGateway({
               maxBytes: 8192,
+              scene: memoryScene,
+              retrievalQuery: submission.answer ?? '',
+              retrievalAnchors: currentObject?.basis.filter(ref => ref.type === 'content.asset').map(ref => ref.id) ?? [],
               owner: { kind: 'session', id: job.slotKey, step: 'memory' },
             });
             return learningMemory;

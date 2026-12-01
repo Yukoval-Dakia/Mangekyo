@@ -4,6 +4,7 @@ import { TeachingError } from '../../executors/teaching/index.ts';
 import { turnTask } from '../../executors/teaching/model-routes.ts';
 import { executeCompanionTurn } from '../../executors/teaching/turn-companion.ts';
 import { companionForegroundSummary, createTurnProgressHandler, prepareTeachingTurn, runIntroTeachingTurn } from '../../executors/teaching/turn-context.ts';
+import { recordTeachingMemoryUse } from '../../executors/memory-engine/utilization.ts';
 import { createTeachingModelEffect } from '../../executors/teaching/turn-effect.ts';
 import { ChangedEvidence, classifyTeachingFailure, terminalRecoveryFailure } from '../../executors/teaching/turn-errors.ts';
 import { createTurnWitnessLedger } from '../../executors/teaching/turn-witness.ts';
@@ -116,6 +117,7 @@ export async function teach(
       prepareFirstTurnJit(db, learner, slotKey, submission, settings, counter as StudioJitCounter, access),
     readCurrentLearningObject,
     readMemoryGateway: args => readMemoryGateway({ db, ...(args as Omit<Parameters<typeof readMemoryGateway>[0], 'db'>) }),
+    recordTeachingMemoryUse,
     memoryScopeForObject, loadTeachingCraft: (tx, ctx) => loadTeachingCraft(tx, ctx as never),
     readClassroomMountEvidence: (tx, s, t, r, check) => readClassroomMountEvidence(tx, s, t, r as never, check) as never,
     isWorkspaceAssessmentSlot, isRadarRetentionSlot, workspaceProofKey,

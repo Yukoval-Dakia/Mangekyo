@@ -60,7 +60,7 @@ export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHoo
       if (!routeMatchesInput(route, settings) || (route?.accountRevision !== undefined && route.accountRevision !== account?.accountRevision)) {
         throw new RequestError(409, '模型配置已变更，请重新确认。');
       }
-      const workspaceRevision = start.currentObject ? await workspaceRouteRevision(settings) : undefined;
+      const workspaceRevision = start.currentObject || (account && route?.accountRevision === account.accountRevision) ? await workspaceRouteRevision(settings) : undefined;
       const recipient = workspaceRevision ? modelRecipientId(settings, workspaceRevision) : undefined;
       if (start.currentObject && (!recipient || !account || route?.accountRevision !== account.accountRevision)) {
         throw new RequestError(403, '请确认模型账户与工作区教学授权。');

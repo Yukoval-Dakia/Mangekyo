@@ -26,8 +26,10 @@ import {
   compressKeypointText, listMemoryHolds,
   type KeypointCandidate, type OmissionCause,
 } from './memory-keypoints.ts';
-import { buildKeypointBrief, type HardMemoryInput } from './memory-network.ts';
+import { buildKeypointBrief, hardKeypointCandidates, type HardMemoryInput } from './memory-network.ts';
 import { walkMemoryGraph, type RecallGraphEdge } from './memory-keypoints.ts';
+import type { RetrievalInput, RetrieveStudyContextPorts } from './study-context.ts';
+import type { retrieveStudioContext } from './studio-retrieval.ts';
 
 export type GatewayWitness = {
   readonly id: string;
@@ -51,6 +53,8 @@ export type CollectRecallPorts = {
   readonly makeReader: (tx: ReadTransaction) => { fact(id: FactId, options: FactReadOptions): Promise<FactSnapshot> };
   readonly toWitness: (fact: FactSnapshot) => GatewayWitness;
   readonly maySend: (fact: FactSnapshot) => boolean;
+  readonly retrieve?: (tx: ReadTransaction, input: RetrievalInput, hard: RetrieveStudyContextPorts['hard'], now: Date, held: ReadonlySet<string>) =>
+    ReturnType<typeof retrieveStudioContext>;
   readonly readOverview: (tx: ReadTransaction) => Promise<{
     witnesses: readonly { id: string; rev: number; accessEpoch: string; type: string }[];
     goal: { state: string; status?: string; witness?: { id: string }; text?: string | null };
@@ -82,7 +86,7 @@ export async function collectMemoryGatewayRecall(
   scope: StudioMemoryScope,
   at: string,
   requested: readonly MemoryRegion[],
-  options: { ownTurn?: string; management?: boolean; query?: string; beliefTools?: boolean },
+  options: { ownTurn?: string; management?: boolean; query?: string; beliefTools?: boolean; retrieval?: RetrievalInput['scene']; retrievalQuery?: string; retrievalAnchors?: readonly string[] },
   ports: CollectRecallPorts,
 ) {
   const results: RecallRegions<GatewayWitness> = new Map();
@@ -133,7 +137,8 @@ export async function collectMemoryGatewayRecall(
   }
 
   let graph: Awaited<ReturnType<typeof walkMemoryGraph<GatewayWitness>>> | undefined;
-  if (requested.includes('learner_model') || wantsKeypoints) {
+  const hybrid = wantsKeypoints && options.retrieval && ports.retrieve;
+  if (!hybrid && (requested.includes('learner_model') || wantsKeypoints)) {
     const focusIds = [
       scope.attempt?.id,
       ...scope.links.map(l => l.id),
@@ -206,6 +211,24 @@ export async function collectMemoryGatewayRecall(
   async function addKeypointsRegion() {
     const held = await listMemoryHolds(tx);
     const linkIds = scope.links.map(link => String(link.id));
+    if (hybrid && options.retrieval) {
+      const hard = hardKeypointCandidates(hardInputs).flatMap(point => {
+        const ref = point.factRef!, witness = keypointWitnesses.get(`${ref.id}:${ref.rev}`);
+        const expiresAt = expirations.get(ref.id);
+        return witness ? [{ point, witnesses: [witness, ...(supportingWitnesses.get(ref.id) ?? [])], ...(expiresAt ? { expiresAt } : {}) }] : [];
+      });
+      for (const entry of hard) if (entry.witnesses.some(ref => held.has(ref.id))) drop('held');
+      const retrieved = await hybrid(tx, { scene: options.retrieval, query: options.retrievalQuery ?? options.query ?? '',
+        anchors: [...new Set([...(scope.attempt ? [scope.attempt.id] : []), ...linkIds,
+          ...(scope.preference.context ? [scope.preference.context] : []), ...(options.retrievalAnchors ?? [])])], maxBytes: 2130 }, hard, new Date(at), held);
+      const { keypoints, graph, witnesses, bytes, expiresAt, skipped } = retrieved;
+      if (skipped) drop('budget', skipped);
+      briefOmissions = [...dropped].map(([cause, count]) => ({ cause, count }));
+      const hardCount = keypoints.filter(point => point.lane === 'hard').length;
+      add('keypoints', { value: { keypoints, graph, stats: { hardCount, softCount: keypoints.length - hardCount, bytes } },
+        sent: [...witnesses], ...(expiresAt ? { expiresAt } : {}) });
+      return;
+    }
     const brief = buildKeypointBrief({
       hard: hardInputs,
       extraSoft: softExtraCandidates,

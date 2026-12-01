@@ -1,5 +1,6 @@
 import { readFactCollection, readValueRevisions } from '../../kernel/src/commands/fact-collection.ts';
 import { gatherSnapshot } from '../../kernel/src/derivations/gather.ts';
+import { recallStudyCandidates } from '../../executors/memory-engine/retrieve.ts';
 import { commandId, createBusScope, factId, type CommandHooks, type Db, type FactSnapshot, type Json, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { allAssessments } from '../../modules/activity/learning-attempt-read.ts';
@@ -11,6 +12,7 @@ import { studyRecordType, studyTurnType, submitOfflinePack } from '../../modules
 import { workbookCorrectionType } from '../../modules/activity/workbook-correction.ts';
 import { workbookAttemptType, workbookPaperType, workbookRubricAssessmentType } from '../../modules/activity/workbook-values.ts';
 import { intakeFactType } from '../../modules/capture/intake-values.ts';
+import { retrievalContentOrder, retrieveStudioContext } from '../../modules/companion/studio-retrieval.ts';
 import { completeVocabRehearsal, nextVocabRehearsal, vocabRehearsalForDay, vocabRehearsalRef } from '../../modules/learner/vocab-rehearsal.ts';
 import todayDeriver from '../../modules/plan/derivers/today.ts';
 import { openOrganizerTargetHost, organizerPlanWrites, runTodayHostGatherAndDerive, translateOrganizerHostError } from '../../modules/plan/organizer-host.ts';
@@ -24,6 +26,7 @@ import { createStudioCommandHooks } from './command-hooks.ts';
 import { conceptVisualEnhancementFor } from '../../modules/plan/concept-visual.ts';
 import { endpointCommand, endpointRequestId, isRequestError, openStudioEndpointHost, requestError } from './endpoint-kit.ts';
 import { parseRequest, purpose, stableId, studioLearner, studioModule } from './identity.ts';
+import { studioRetrieval } from './memory-gateway.ts';
 import { loadRecordFlowSnapshot } from './record-flow.ts';
 import { clientRequest, RequestError } from './sessions.ts';
 const validate = <Input, Value>(parse: (input: Input) => Value, input: Input): Value => parseRequest(() => parse(input), '内容格式无效。');
@@ -64,6 +67,9 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
     today: (params: URLSearchParams) => host.snapshot(async tx => runTodayHostGatherAndDerive({
         tx, paused: (await carePause?.paused(tx)) === true, durationParam: params.get('duration'), settings: calendar(params), noModel,
         workbookPaperType, workbookAttemptType, studyRecordType, validate, todayCompletion, factSubmittedAt, todayPaper,
+        rankCandidates: async (inner, candidates, at) => retrievalContentOrder(candidates, await retrieveStudioContext(inner, {
+          scene: 'today_plan', query: '', anchors: candidates.map(candidate => candidate.open?.id ?? candidate.id), maxHard: 0,
+        }, studioRetrieval(inner, 'learner'), recallStudyCandidates, undefined, new Date(at))),
         gatherWith: work => gatherSnapshot({ ...db, snapshot: (_, fn) => fn(tx) }, { learner: studioLearner, purpose: storagePurpose },
           ctx => todayDeriver.gather(ctx, work)),
         iterateFacts: (inner, read) => readFactCollection(inner, read, todayFactTypes, { pinTypes: [workbookPaperType] }),

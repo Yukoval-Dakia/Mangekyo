@@ -206,7 +206,7 @@ export async function executeCompanionTurn<
   const preference = pref?.text;
   let learningMemory: CompanionMemoryPacket<TWitness, TExpand> | undefined;
   let expandedMemory: CompanionMemoryPacket<TWitness, TExpand> | undefined;
-  if (submission.caseId === 'companion' && !classroom && submission.workspaceRevision && !grants.length && !jit) {
+  if (submission.caseId === 'companion' && (!classroom || classroom.mode === 'start') && submission.workspaceRevision && !grants.length && !jit) {
     learningMemory = await ports.loadLearningMemory();
   }
   const learningMemoryDigest = learningMemory?.context ? learningMemory.receipt.digest : undefined;
