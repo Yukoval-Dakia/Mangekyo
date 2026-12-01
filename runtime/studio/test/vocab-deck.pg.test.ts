@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { workerStorage } from '../../../kernel/src/schema.ts';
@@ -14,7 +14,7 @@ it('vocab-deck: 导入→概览含 rev→会话→encounter 升降→停用→�
     const memorize = openMemorize(db);
     const watermark = async () => (await db.snapshot({ learner: studioLearner }, tx => tx.query<{ generation: string }>('SELECT COALESCE(max(generation),0)::text AS generation FROM erasure_requests WHERE learner_id=$1', [studioLearner]))).rows[0]!.generation;
     // 预览链路：executor 解析 + 暂存（multipart 边界解析由子任务 A 单测覆盖）。
-    const parsed = parseVocabImport('sample.apkg', readFileSync('/tmp/wave-e/sample.apkg'));
+    const parsed = parseVocabImport('sample.apkg', readFileSync(new URL('./fixtures/vocab-deck.apkg', import.meta.url)));
     expect(parsed.entries.length).toBeGreaterThanOrEqual(3);
     expect(parsed.media.length).toBeGreaterThanOrEqual(1);
     const owner = `studio:${await workerStorage(db)}`;
@@ -22,6 +22,7 @@ it('vocab-deck: 导入→概览含 rev→会话→encounter 升降→停用→�
     // commit：媒体入 store + 事实同事务。
     const commit = await memorize.commitImport({ requestId: 'wavee-import-1', previewToken, deletionWatermark: await watermark() }, await watermark());
     expect([commit.entryCount, commit.mediaCount, commit.deckId.length]).toEqual([parsed.entries.length, parsed.media.length, 26]);
+    expect(existsSync(resolveIntakeDataDir() + `/vocab-staging/vocabstage-${previewToken}`)).toBe(false);
     const head = parsed.entries[0]!.head, lang = parsed.entries[0]!.lang;
     const audioKey = parsed.media.find(media => media.kind === 'audio')!.key;
     // overview.decks 含 rev/learned。
@@ -61,13 +62,23 @@ it('vocab-deck: 导入→概览含 rev→会话→encounter 升降→停用→�
     expect((await memorize.overview(new URLSearchParams())).decks[0]).toMatchObject({ rev: 2, enabled: false });
     // 幂等重放 commit：同 requestId → 同 deckId、内容一致不写新事实。
     const replay = await memorize.commitImport({ requestId: 'wavee-import-1', previewToken, deletionWatermark: await watermark() }, await watermark());
-    expect([replay.deckId, replay.entryCount]).toEqual([commit.deckId, commit.entryCount]);
-    expect((await memorize.overview(new URLSearchParams())).decks).toHaveLength(1);
-    // DELETE 级联：deck/chunk/encounter/schedule 擦除，media 404，未撤回标词引用保护不误伤其他对象。
+    expect(existsSync(resolveIntakeDataDir() + `/vocab-staging/vocabstage-${previewToken}`)).toBe(false);
+    expect([replay.deckId, replay.entryCount, (await memorize.overview(new URLSearchParams())).decks.length]).toEqual([commit.deckId, commit.entryCount, 1]);
+    // 停用不是放弃：第二本停用词书里的共享词排程仍须保留。
+    const sharedParsed = parseVocabImport('shared.tsv', Buffer.from(`${head}\tshared gloss\n`));
+    const sharedToken = await stageVocabStaging(resolveIntakeDataDir() + '/vocab-staging', sharedParsed, owner);
+    const shared = await memorize.commitImport({ requestId: 'wavee-shared-paused-import', previewToken: sharedToken, enabled: false }, await watermark());
+    await memorize.encounter({ requestId: 'wavee-shared-reactivate', key: head, lang, day, signal: { outcome: 'correct', hintUsed: false, latencyMs: 900, taskMode: 'recognize', sourceOrigin: 'imported' }, deletionWatermark: await watermark() }, await watermark());
+    const keptWhilePaused = await db.query<{ n: number }>('SELECT count(*)::int AS n FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, vocabScheduleId(key)]);
+    expect(keptWhilePaused.rows[0]!.n).toBe(1);
     await memorize.eraseDeck(commit.deckId, { requestId: 'wavee-erase-1', expectedRev: patched.rev, confirmed: true });
-    const gone = await db.query<{ n: number }>(`SELECT (SELECT count(*)::int FROM facts WHERE learner_id=$1 AND id=$2)
-      + (SELECT count(*)::int FROM facts WHERE learner_id=$1 AND id=$3) AS n`, [studioLearner, commit.deckId, vocabScheduleId(key)]);
-    expect(gone.rows[0]!.n).toBe(0);
+    const keptByShared = await db.query<{ n: number }>('SELECT count(*)::int AS n FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, vocabScheduleId(key)]);
+    expect(keptByShared.rows[0]!.n).toBe(1);
+    await memorize.eraseDeck(shared.deckId, { requestId: 'wavee-shared-erase', expectedRev: 1, confirmed: true });
+    const remaining = await db.query<{ a: number; b: number; c: number }>(`SELECT (SELECT count(*)::int FROM facts WHERE learner_id=$1 AND id=$2) AS a,
+      (SELECT count(*)::int FROM facts WHERE learner_id=$1 AND id=$3) AS b, (SELECT count(*)::int FROM facts WHERE learner_id=$1 AND id=$4) AS c`,
+      [studioLearner, commit.deckId, shared.deckId, vocabScheduleId(key)]);
+    expect(remaining.rows[0]).toMatchObject({ a: 0, b: 0, c: 0 });
     const res2 = { writeHead() { return this; }, end() { return this; } };
     await expect(memorize.readMedia(commit.deckId, audioKey, res2 as never)).rejects.toMatchObject({ status: 404 });
     expect((await memorize.overview(new URLSearchParams())).decks).toHaveLength(0);

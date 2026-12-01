@@ -85,3 +85,9 @@ export function clozeMatches(card: SessionCard, input: string): boolean {
   const target = normalizeAnswer(card.cloze?.target ?? card.head);
   return normalizeAnswer(input) === target;
 }
+
+/** 辨认态只在答完后展示词头；例句挖空同词，不能提前泄露答案。 */
+export function maskedRecognitionExample(card: SessionCard): readonly { readonly blank: boolean; readonly text: string }[] {
+  const { cloze: _cloze, ...rest } = card;
+  return clozeSegments(rest);
+}

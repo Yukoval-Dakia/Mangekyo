@@ -50,6 +50,7 @@ const bombFloor = 10 * 1024 * 1024;
 const mediaFileLimit = 2 * 1024 * 1024;
 const mediaTotalLimit = 100 * 1024 * 1024;
 const entriesCap = 5000;
+export const vocabMediaCountLimit = 512;
 const mediaKeyLimit = 96;
 const stagingTtlMs = 15 * 60 * 1000;
 
@@ -188,7 +189,7 @@ function parseMediaIndex(input: Buffer, metaHint: Buffer | undefined): Map<strin
   }
   if (zstdMagic || metaZstd) {
     try {
-      bytes = Buffer.from(zstdDecompressSync(bytes));
+      bytes = Buffer.from(zstdDecompressSync(bytes, { maxOutputLength: unzipTotalLimit }));
     } catch {
       if (zstdMagic) fail(422, '牌组媒体索引解压失败。');
     }
@@ -258,6 +259,9 @@ function extractZipFiles(bytes: Buffer, wanted: ReadonlySet<string>, sizeLimit: 
       },
     });
     for (const [name, data] of Object.entries(unzipped)) out.set(name, Buffer.from(data));
+    let actual = 0;
+    for (const data of out.values()) actual += data.length;
+    if (actual > sizeLimit) fail(413, '牌组内容超过大小上限。');
   } catch (error) {
     if (error instanceof VocabImportError) throw error;
     fail(422, '压缩包内容解压失败。');
@@ -644,10 +648,13 @@ function collectMedia(
     return [];
   }
   if (!wanted.size) return [];
-  const files = extractZipFiles(zipBytes, new Set(wanted.keys()), mediaFileLimit);
+  const selected = [...wanted.entries()].sort((a, b) => a[0].localeCompare(b[0])).slice(0, vocabMediaCountLimit);
+  if (wanted.size > selected.length) warnings.push(`媒体超过 ${vocabMediaCountLimit} 个上限，已保留前 ${selected.length} 个，其余安全跳过。`);
+  const files = extractZipFiles(zipBytes, new Set(selected.map(([zipName]) => zipName)), mediaFileLimit);
   const media: VocabMediaRef[] = [];
   const usedKeys = new Set<string>();
-  for (const [zipName, { logical }] of [...wanted.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+  for (const [zipName, { logical }] of selected) {
+    if (media.length >= vocabMediaCountLimit) break;
     const bytes = files.get(zipName);
     if (!bytes || !bytes.length) continue;
     let key = sanitizeMediaKey(logical);
@@ -682,7 +689,7 @@ function parseApkg(filename: string, bytes: Buffer): AnkiParseResult {
   if (!sqlite) fail(422, '牌组集合数据库读取失败。');
   if (collectionName === 'collection.anki21b') {
     try {
-      sqlite = Buffer.from(zstdDecompressSync(sqlite));
+      sqlite = Buffer.from(zstdDecompressSync(sqlite, { maxOutputLength: unzipTotalLimit }));
     } catch {
       fail(422, '牌组集合数据库解压失败。');
     }
@@ -766,6 +773,37 @@ export function parseVocabImport(filename: string, bytes: Buffer): AnkiParseResu
   fail(422, '仅支持 .apkg / .tsv / .csv / .txt 词书文件。');
 }
 
+/** 宿主只组装命令，不再重复解析响应与媒体页号。 */
+export function vocabImportPreview(result: AnkiParseResult, previewToken: string) {
+  return { previewToken, deckName: result.deckName, lang: result.lang, warnings: result.warnings, mapping: result.mapping ?? {},
+    counts: { total: result.stats.total, merged: result.stats.merged, skipped: result.stats.skipped, kept: result.entries.length },
+    sample: result.entries.slice(0, 3).map(entry => ({ head: entry.head, gloss: entry.gloss,
+      ...(entry.example === undefined ? {} : { example: entry.example }),
+      hasAudio: entry.mediaKeys.some(key => result.media.some(media => media.key === key && media.kind === 'audio')),
+      ...(entry.phonetic === undefined ? {} : { phonetic: entry.phonetic }) })) };
+}
+export function vocabImportMedia(input: VocabStagedImport['media']) {
+  const sorted = [...input].sort((a, b) => a.key.localeCompare(b.key));
+  return { sorted, manifest: sorted.map((item, index) => ({ key: item.key, kind: item.kind, sha256: item.sha256, size: item.size, mediaType: item.mediaType, page: index + 1 })) };
+}
+export function vocabMediaMetadata(value: unknown) {
+  const meta = value as { name?: unknown; mediaType?: unknown; size?: unknown; sha256?: unknown };
+  if (typeof meta?.name !== 'string' || typeof meta.mediaType !== 'string' || typeof meta.size !== 'number' || typeof meta.sha256 !== 'string') throw new VocabStagingError('conflict', '原件的存储归属或内容不匹配。');
+  return { name: meta.name, mediaType: meta.mediaType, size: meta.size, sha256: meta.sha256 };
+}
+export function vocabImportFailure(error: unknown): { status: number; message: string } | undefined {
+  const typed = error as { status?: number; code?: string; message?: string };
+  if (typed?.status === 400 || typed?.status === 413 || typed?.status === 422) return { status: typed.status, message: typed.message ?? '导入文件无效。' };
+  if (typed?.code === 'missing' || typed?.code === 'conflict' || typed?.code === 'expired')
+    return { status: typed.code === 'conflict' ? 409 : typed.code === 'expired' ? 410 : 404, message: typed.message ?? '导入暂存无效。' };
+  return undefined;
+}
+
+export function safeVocabMediaKey(value: string): string | undefined {
+  try { return decodeURIComponent(value); }
+  catch { return undefined; }
+}
+
 /* ---- multipart 边界解析（runtime 薄宿主用） ---- */
 
 export function parseMultipartFile(bytes: Buffer, contentType: string): { readonly filename: string; readonly bytes: Buffer } {
@@ -811,7 +849,7 @@ export type VocabStagedImport = {
 };
 
 const stagingTokenPattern = /^[0-9a-f]{32}$/;
-const stagingKeyPattern = /^[\w. -]{1,96}$/u;
+const stagingDigestPattern = /^[0-9a-f]{64}$/;
 
 function assertStagingName(token: string) {
   if (!stagingTokenPattern.test(token)) throw new VocabImportError(400, '暂存标识无效。');
@@ -834,8 +872,8 @@ export async function stageVocabStaging(root: string, result: AnkiParseResult, o
     const { media, ...rest } = result;
     await writeFile(join(directory, 'meta.json'), JSON.stringify({ expiresAt: Date.now() + stagingTtlMs, result: rest }), { mode: 0o600 });
     for (const item of media) {
-      if (!stagingKeyPattern.test(item.key) || item.key.includes('..')) throw new VocabImportError(422, '媒体文件名无效。');
-      await writeFile(join(directory, `media-${item.key}`), item.bytes, { mode: 0o600 });
+      if (!stagingDigestPattern.test(item.sha256)) throw new VocabImportError(422, '媒体摘要无效。');
+      await writeFile(join(directory, `media-${item.sha256}`), item.bytes, { mode: 0o600 });
     }
     await writeFile(join(directory, 'media.json'), JSON.stringify(media.map(({ bytes: _bytes, ...meta }) => meta)), { mode: 0o600 });
     return token;
@@ -870,11 +908,17 @@ export async function readVocabStaging(root: string, token: string, owner: strin
   const mediaMeta = JSON.parse(await readFile(join(directory, 'media.json'), 'utf8').catch(() => '[]')) as Omit<VocabMediaRef, 'bytes'>[];
   const media: VocabMediaRef[] = [];
   for (const item of mediaMeta) {
-    if (!stagingKeyPattern.test(item.key) || item.key.includes('..')) continue;
-    const bytes = await readFile(join(directory, `media-${item.key}`)).catch(() => undefined);
+    if (!stagingDigestPattern.test(item.sha256)) continue;
+    const bytes = await readFile(join(directory, `media-${item.sha256}`)).catch(() => undefined);
     if (bytes && bytes.length === item.size) media.push({ ...item, bytes });
   }
   return { token, result, media };
+}
+
+/** 首次导入的事实与媒体均已提交后立即清理；任何回滚路径不会调用这里。 */
+export async function discardVocabStaging(root: string, token: string): Promise<void> {
+  assertStagingName(token);
+  await rm(join(root, `vocabstage-${token}`), { recursive: true, force: true });
 }
 
 const stagingSweeps = new Set<string>();

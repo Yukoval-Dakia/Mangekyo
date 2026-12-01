@@ -96,9 +96,11 @@ it('decodes gb18030 tsv, csv with header and quoted cells, and dash txt', () => 
   expect(txt.entries[0]).toMatchObject({ head: 'ephemeral', gloss: 'lasting a short time' });
 });
 
-it('rejects zip bombs, corrupt archives and unsupported files with status codes', () => {
+it('rejects zip/zstd bombs, corrupt archives and unsupported files with status codes', () => {
   const bomb = apkg({ big: [new Uint8Array(11 * 1024 * 1024), { level: 9 }] });
   try { parseVocabImport('bomb.apkg', bomb); expect.unreachable(); } catch (error) { expect((error as VocabImportError).status).toBe(422); }
+  const zstdBomb = apkg({ 'collection.anki21b': zstdCompressSync(new Uint8Array(151 * 1024 * 1024)) });
+  try { parseVocabImport('bomb.apkg', zstdBomb); expect.unreachable(); } catch (error) { expect((error as VocabImportError).status).toBe(422); }
   try { parseVocabImport('x.apkg', Buffer.from('not a zip')); expect.unreachable(); } catch (error) { expect((error as VocabImportError).status).toBe(400); }
   try { parseVocabImport('x.bin', Buffer.from('xx')); expect.unreachable(); } catch (error) { expect((error as VocabImportError).status).toBe(422); }
 });
@@ -117,5 +119,21 @@ it('stages, reads back and sweeps plaintext vocab staging with owner marker', as
   writeFileSync(metaPath, JSON.stringify(meta));
   await sweepVocabStaging(root);
   await expect(readVocabStaging(root, token, owner)).rejects.toThrow('不存在');
+  rmSync(root, { recursive: true, force: true });
+});
+
+it('stages real Anki media names by digest and caps imported media', async () => {
+  const db = buildSqlite(database => {
+    database.prepare('INSERT INTO col VALUES (?,?)').run(JSON.stringify({ '100': { flds: [{ name: 'Word' }, { name: 'Definition' }] } }), JSON.stringify({ '1': { name: 'Names' } }));
+    insertNote(database, 1, 100, '', `apple[sound:apple.mp3]${sep}fruit`);
+    insertNote(database, 2, 100, '', `dont[sound:don't.mp3]${sep}contraction`);
+    insertNote(database, 3, 100, '', `成语[sound:成语.mp3]${sep}idiom`);
+  });
+  const files: Zippable = { 'collection.anki2': db, media: strToU8(JSON.stringify({ '0': 'apple.mp3', '3': "don't.mp3", '4': '成语.mp3' })), '0': mp3, '3': mp3, '4': mp3 };
+  const result = parseVocabImport('names.apkg', apkg(files));
+  const root = mkdtempSync(join(tmpdir(), 'vocabstage-names-'));
+  const token = await stageVocabStaging(root, result, 'owner');
+  expect((await readVocabStaging(root, token, 'owner')).media.map(item => item.key).sort()).toEqual(['apple.mp3', "don't.mp3", '成语.mp3'].sort());
+  expect(readFileSync(join(root, `vocabstage-${token}`, `media-${result.media[0]!.sha256}`)).equals(mp3)).toBe(true);
   rmSync(root, { recursive: true, force: true });
 });

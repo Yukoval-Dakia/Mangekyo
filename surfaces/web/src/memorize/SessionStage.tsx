@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { MemorizeOutcome, SessionCard } from './api';
 import type { useMemorizeSession } from './useMemorizeSession';
-import { clozeChunks, clozeMatches, clozeSegments, effectiveMode } from './session-model';
+import { clozeChunks, clozeMatches, clozeSegments, effectiveMode, maskedRecognitionExample } from './session-model';
 import { Backtrace } from './Backtrace';
 import './memorize.css';
 
@@ -46,6 +46,7 @@ function RecognizeChoices({ card, settle, resetKey }: { readonly card: SessionCa
   }
   const answered = picked !== null;
   return <div className="recite-choices" role="group" aria-label="选出正确的词">
+    {answered && <h3 lang={card.lang}>{card.head}{card.phonetic && <small className="recite-phonetic"> {card.phonetic}</small>}</h3>}
     {options.map(option => {
       const state = !answered ? 'idle' : option === card.head ? 'correct' : option === picked ? 'wrong' : 'idle';
       return <button key={option} type="button" className="recite-choice" data-state={state} disabled={answered}
@@ -107,6 +108,7 @@ function ClozeTask({ card, settle, resetKey }: { readonly card: SessionCard; rea
 function ShadowTask({ card, settle, resetKey }: { readonly card: SessionCard; readonly settle: (outcome: MemorizeOutcome) => void; readonly resetKey: string }) {
   const speak = useTts();
   const [played, setPlayed] = useState(false);
+  const [checked, setChecked] = useState(false);
   const audioRef = useRef<HTMLAudioElement>(null);
   useEffect(() => { setPlayed(false); }, [resetKey]);
   const hasAudio = Boolean(card.audioKey && card.deckId);
@@ -124,11 +126,12 @@ function ShadowTask({ card, settle, resetKey }: { readonly card: SessionCard; re
         <span>{played ? '再听一遍' : '播放原声'}</span>
       </button>
       {!hasAudio && <p className="recite-source">没有原声音频，已用本机语音合成示范。</p>}
-      <p className="recite-source">跟读方法：先听一遍 → 看着词跟读两遍 → 不看词复述一遍。读完做下面的小检查。</p>
+      <p className="recite-source">跟读方法：先听一遍 → 看着词跟读两遍 → 不看词复述一遍。</p>
     </div>
-    {card.distractors && card.distractors.length >= 3
-      ? <RecognizeChoices card={card} settle={settle} resetKey={resetKey} />
-      : <ClozeTask card={card} settle={settle} resetKey={resetKey} />}
+    {!checked ? <button type="button" className="tonal-button" disabled={!played} onClick={() => setChecked(true)}>听完跟读了，做小检查</button>
+      : card.distractors && card.distractors.length >= 3
+        ? <RecognizeChoices card={card} settle={settle} resetKey={resetKey} />
+        : <ClozeTask card={card} settle={settle} resetKey={resetKey} />}
   </>;
 }
 
@@ -166,12 +169,16 @@ export function SessionStage({ session, onExit, fromHref }: {
     <div className="recite-main">
       <div className="recite-head">
         <span className="recite-badge" data-tone={card.origin === 'personal' ? 'amber' : 'neutral'}>{originLabel[card.origin]} · {modeLabel[mode]}</span>
-        {mode !== 'cloze' && mode !== 'transfer' && <h1 lang={card.lang}>{card.head}{card.phonetic && <small className="recite-phonetic"> {card.phonetic}</small>}</h1>}
+        {mode !== 'cloze' && mode !== 'transfer' && mode !== 'recognize' && <h1 lang={card.lang}>{card.head}{card.phonetic && <small className="recite-phonetic"> {card.phonetic}</small>}</h1>}
         {mode === 'recognize' && <p className="recite-definition">{card.gloss}</p>}
         <h2 className="recite-task">{headline}</h2>
       </div>
       {mode === 'recognize' && <>
-        {card.example && <blockquote className="recite-sentence" lang={card.lang}>{card.example}</blockquote>}
+        {card.example && <blockquote className="recite-sentence" lang={card.lang}>
+          {maskedRecognitionExample(card).map((segment, at) => segment.blank
+            ? <mark key={at} className="recite-blank">{'＿'.repeat(Math.max(2, Math.min(8, segment.text.length)))}</mark>
+            : <span key={at}>{segment.text}</span>)}
+        </blockquote>}
         <RecognizeChoices card={card} settle={settle} resetKey={resetKey} />
       </>}
       {mode === 'cloze' && <ClozeTask card={card} settle={settle} resetKey={resetKey} />}

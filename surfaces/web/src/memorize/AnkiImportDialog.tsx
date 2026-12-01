@@ -166,7 +166,7 @@ export function AnkiImportDialog({ onClose, onNavigate, onImported, initialFile 
           <span><strong>加入今日任务编排</strong><small>开启后每天自动排入到期的词；关闭则只在词书页手动开始</small></span>
           <input type="checkbox" role="switch" checked={enabled} onChange={event => setEnabled(event.target.checked)} />
         </label>
-        {step.preview.mapping && <Disclosure title="调整字段映射" description={`当前：词头=${step.preview.mapping.head}，释义=${step.preview.mapping.gloss}`}>
+        {step.preview.mapping && <Disclosure title="查看字段识别结果" description={`当前：词头=${step.preview.mapping.head}，释义=${step.preview.mapping.gloss}`}>
           <p className="vocab-fineprint">字段映射在识别阶段由牌组模板自动判定：{step.preview.mapping.head} → 词头，{step.preview.mapping.gloss} → 释义{step.preview.mapping.example ? `，${step.preview.mapping.example} → 例句` : ''}{step.preview.mapping.phonetic ? `，${step.preview.mapping.phonetic} → 音标` : ''}。若映射不对，请在 Anki 里调整牌组模板字段名后重新导出导入。</p>
         </Disclosure>}
         {error && <p role="alert" className="recite-error">{error}</p>}

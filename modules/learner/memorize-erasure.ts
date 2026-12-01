@@ -74,7 +74,7 @@ export async function eraseVocabDeckPlan(tx: ReadTransaction, deckId: string) {
   const own = await entriesOf(deckId, entryCount);
   const ids = new Set<FactId>([deckId as FactId, ...own.chunkIds]);
   for (const id of await listFactIds(tx, { types: [vocabEncounterType], jsonField: ['deckId', deckId], ...every })) ids.add(id);
-  // 只擦除此包词条；仍被未撤回标词、内置词书或其他启用词书引用的 key 的排程保留。
+  // 停用只是退出今日编排，不是放弃这本词书；其共享词排程仍须保留。
   const kept = new Set<string>();
   for (const row of await readCurrentFactValues(tx, await listFactIds(tx, { types: [studyMarkType] }))) {
     const value = row.value as { key?: string; withdrawn?: boolean };
@@ -85,7 +85,7 @@ export async function eraseVocabDeckPlan(tx: ReadTransaction, deckId: string) {
   }
   for (const row of await readCurrentFactValues(tx, await listFactIds(tx, { types: [vocabDeckType] }))) {
     const value = row.value as { entryCount?: number; enabled?: boolean };
-    if (String(row.id) === deckId || value.enabled !== true || typeof value.entryCount !== 'number') continue;
+    if (String(row.id) === deckId || typeof value.entryCount !== 'number') continue;
     for (const key of (await entriesOf(String(row.id), value.entryCount)).keys) kept.add(key);
   }
   for (const key of own.keys) if (!kept.has(key)) ids.add(vocabScheduleId(key));

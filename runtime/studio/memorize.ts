@@ -1,5 +1,5 @@
-import { parseMultipartFile, parseVocabImport, readVocabStaging, scheduleVocabStagingSweep, stageVocabStaging, type AnkiParseResult } from '@mangekyo/executor-document-extraction/anki';
-import { commandId, factId, isFactNotFound, type CommandHooks, type Db, type DbTransaction, type Json, type ReadTransaction } from '../../kernel/src/host-api.ts';
+import { discardVocabStaging, parseMultipartFile, parseVocabImport, readVocabStaging, safeVocabMediaKey, scheduleVocabStagingSweep, stageVocabStaging, vocabImportFailure, vocabImportMedia, vocabImportPreview, vocabMediaMetadata } from '@mangekyo/executor-document-extraction/anki';
+import { commandId, factId, isFactNotFound, type CommandHooks, type Db, type DbTransaction, type Json, type ReadContext, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { eraseOriginal } from '../../kernel/src/lifecycle.ts';
 import { workerStorage } from '../../kernel/src/schema.ts';
 import { readFrozenQuestionText, readSubmittedFeedback } from '@mangekyo/module-activity/facts/workbook-study-source';
@@ -22,29 +22,23 @@ import { teachingErasure } from './teaching-erasure.ts';
 import { RequestError } from './sessions.ts';
 const fail = (status: number, message: string) => new RequestError(status, message);
 const missing = (error: unknown) => { if (isFactNotFound(error)) return undefined; throw error; };
-const asImportError = (error: unknown): never => {
-  const typed = error as { status?: number; code?: string; message?: string };
-  if (typed?.status === 400 || typed?.status === 413 || typed?.status === 422) throw fail(typed.status, typed.message ?? '导入文件无效。');
-  if (typed?.code === 'missing' || typed?.code === 'conflict' || typed?.code === 'expired')
-    throw fail(typed.code === 'conflict' ? 409 : typed.code === 'expired' ? 410 : 404, typed.message ?? '导入暂存无效。');
-  throw error;
-};
-const mediaMeta = (value: unknown) => {
-  const meta = value as { name?: unknown; mediaType?: unknown; size?: unknown; sha256?: unknown };
-  if (typeof meta?.name !== 'string' || typeof meta.mediaType !== 'string' || typeof meta.size !== 'number' || typeof meta.sha256 !== 'string') throw fail(409, '原件的存储归属或内容不匹配。');
-  return { name: meta.name, mediaType: meta.mediaType, size: meta.size, sha256: meta.sha256 };
-};
+const asImportError = (error: unknown): never => { const failure = vocabImportFailure(error); throw failure ? fail(failure.status, failure.message) : error; };
 export function openMemorize(db: Db, hooks: CommandHooks = createStudioCommandHooks()) {
   const host = studioHost(db), modules = async () => [await studioModule('learner'), await studioModule('content')];
   const stagingRoot = resolveIntakeDataDir() + '/vocab-staging';
   scheduleVocabStagingSweep(stagingRoot);
   const owner = async () => `studio:${await workerStorage(db)}`;
-  const vocabObjects = openIntakeObjects(db, { maximumPages: 512, decode: mediaMeta });
+  const vocabObjects = openIntakeObjects(db, { maximumPages: 512, decode: vocabMediaMetadata });
   const answerOf = (tx: ReadTransaction) => (attemptId: string, questionId: string) => readSubmittedFeedback(host.read(tx, 'storage'), attemptId, questionId);
   const questionSource = (tx: ReadTransaction) => readFrozenQuestionText.bind(undefined, tx, host.read(tx, 'storage'), host.read(tx, purpose));
   const readers = (tx: ReadTransaction): StudyReaders => ({ material: host.read(tx, purpose), question: { fact: host.read(tx, 'storage').fact, questionSource: questionSource(tx) } });
-  const run = async (tx: DbTransaction, plan: { type: string; id: string; input: unknown }, requestId: string, watermark?: string) =>
-    host.boundHandler(await modules(), hooks, tx, { bindCommandRead: (inner, _request, base) => ({ ...base, questionSource: questionSource(inner) }) })({ purpose: plan.type === markStudyText || plan.type === withdrawStudyMark || plan.type.startsWith('content.') ? 'storage' : purpose, type: plan.type, id: commandId(stableId(plan.type, plan.id, requestId)), input: plan.input as Json, ...(watermark === undefined ? {} : { deletionWatermark: watermark }) }).catch(error => memorizeWriteError(error, fail));
+  const run = async (tx: DbTransaction, plan: { type: string; id: string; input: unknown }, requestId: string, watermark?: string) => {
+    const options = { bindCommandRead: (inner: DbTransaction, _request: unknown, base: ReadContext) => ({ ...base, questionSource: questionSource(inner) }) };
+    const handler = host.boundHandler(await modules(), hooks, tx, options);
+    const command = { purpose: plan.type === markStudyText || plan.type === withdrawStudyMark || plan.type.startsWith('content.') ? 'storage' : purpose,
+      type: plan.type, id: commandId(stableId(plan.type, plan.id, requestId)), input: plan.input as Json, ...(watermark === undefined ? {} : { deletionWatermark: watermark }) };
+    return handler(command).catch(error => memorizeWriteError(error, fail));
+  };
   const mark = (input: Record<string, unknown>, watermark?: string) => host.lockedTx(async tx => {
     const plan = prepareMarkPlan(input, fail);
     return memorizeMarkReceipt(await run(tx, plan, plan.requestId, watermark), host.read(tx, 'storage'), plan.id);
@@ -73,30 +67,29 @@ export function openMemorize(db: Db, hooks: CommandHooks = createStudioCommandHo
   });
   const previewImport = async (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => {
     const file = parseMultipartFile(await readBody(req, 50 * 1024 * 1024 + 256 * 1024), String(req.headers['content-type'] ?? ''));
-    let parsed: AnkiParseResult;
+    let parsed;
     try { parsed = parseVocabImport(file.filename, file.bytes); } catch (error) { asImportError(error); throw error; }
-    sendJson(res, 200, {
-      previewToken: await stageVocabStaging(stagingRoot, parsed, await owner()), deckName: parsed.deckName, lang: parsed.lang, warnings: parsed.warnings, mapping: parsed.mapping ?? {},
-      counts: { total: parsed.stats.total, merged: parsed.stats.merged, skipped: parsed.stats.skipped, kept: parsed.entries.length },
-      sample: parsed.entries.slice(0, 3).map(entry => ({ head: entry.head, gloss: entry.gloss, ...(entry.example === undefined ? {} : { example: entry.example }),
-        hasAudio: entry.mediaKeys.some(key => parsed.media.some(media => media.key === key && media.kind === 'audio')), ...(entry.phonetic === undefined ? {} : { phonetic: entry.phonetic }) })),
-    });
+    sendJson(res, 200, vocabImportPreview(parsed, await stageVocabStaging(stagingRoot, parsed, await owner())));
   };
   const commitImport = (input: Record<string, unknown>, watermark?: string) => host.lockedTx(async tx => {
     const requestKey = clientRequest(input.requestId);
     if (typeof input.previewToken !== 'string') throw fail(400, '导入令牌无效。');
-    const staged = await readVocabStaging(stagingRoot, input.previewToken, await owner()).catch(error => asImportError(error));
     const deckId = stableId('vocab-deck', requestKey);
-    const sorted = [...staged.media].sort((a, b) => a.key.localeCompare(b.key));
-    const media = sorted.map((item, index) => ({ key: item.key, kind: item.kind, sha256: item.sha256, size: item.size, mediaType: item.mediaType, page: index + 1 }));
-    const commandInput = { deckId, lang: staged.result.lang, entries: staged.result.entries, media, enabled: input.enabled !== false,
+    const existing = await host.read(tx, 'storage').fact(factId(deckId), { mode: 'following' }).catch(missing);
+    if (existing) {
+      const deck = vocabDeck(existing.value);
+      return { deckId, title: deck.title, entryCount: deck.entryCount, mediaCount: deck.mediaCount, merged: 0, skipped: 0 };
+    }
+    const staged = await readVocabStaging(stagingRoot, input.previewToken, await owner()).catch(error => asImportError(error));
+    const { sorted, manifest } = vocabImportMedia(staged.media);
+    const commandInput = { deckId, lang: staged.result.lang, entries: staged.result.entries, media: manifest, enabled: input.enabled !== false,
       title: typeof input.title === 'string' && input.title.trim() ? input.title.trim() : staged.result.deckName };
     const writeFacts = async () => {
-      if (await host.read(tx, 'storage').fact(factId(deckId), { mode: 'following' }).catch(missing)) return;
       await run(tx, { type: importVocabDeckCommand, id: deckId, input: commandInput }, requestKey, watermark);
     };
     if (!sorted.length) await writeFacts();
     else await vocabObjects.withOriginals(deckId, sorted.map(item => ({ bytes: item.bytes, original: { name: item.key, mediaType: item.mediaType, size: item.size, sha256: item.sha256 } })), async (_paths, install) => { await writeFacts(); await install(); });
+    await discardVocabStaging(stagingRoot, input.previewToken);
     return { deckId, title: commandInput.title, entryCount: staged.result.entries.length, mediaCount: sorted.length, merged: staged.result.stats.merged, skipped: staged.result.stats.skipped };
   });
   const updateDeck = (deckId: string, input: Record<string, unknown>, watermark?: string) => host.lockedTx(async tx => {
@@ -136,6 +129,10 @@ export function openMemorize(db: Db, hooks: CommandHooks = createStudioCommandHo
       sendJson(res, 200, await updateDeck(id!, body, typeof body.deletionWatermark === 'string' ? body.deletionWatermark : undefined));
     });
     kit.raw('DELETE', '/api/memorize/decks/:ulid', async (req, res, [id]) => sendJson(res, 200, { erased: true, ...(await eraseDeck(id!, await readJsonBody(req))) }));
-    kit.raw('GET', '/api/memorize/decks/:ulid/media/:seg', (_req, res, [id, key]) => readMedia(id!, decodeURIComponent(key!), res));
+    kit.raw('GET', '/api/memorize/decks/:ulid/media/:seg', (_req, res, [id, key]) => {
+      const decoded = safeVocabMediaKey(key!);
+      if (decoded === undefined) throw fail(400, '媒体标识无效。');
+      return readMedia(id!, decoded, res);
+    });
   } };
 }
