@@ -83,41 +83,6 @@ export type PythonRetentionMethod = {
   deriver: string;
 };
 
-export const lastIndependentResult: RetentionMethod = {
-  id: 'last-independent-result',
-  version: '1',
-  predict(input) {
-    const latest = input.observations.findLast(observation =>
-      observation.exposure.kind === 'independent' && observation.result !== 'unknown',
-    );
-    if (latest?.result === 'correct' || latest?.result === 'incorrect') {
-      return { kind: 'categorical', expected: latest.result, basis: latest.submission };
-    }
-    return { kind: 'unknown', reason: 'missing-independent-scored-evidence' };
-  },
-};
-
-const elapsedIndependentEvidence: RetentionMethod = {
-  id: 'elapsed-independent-evidence',
-  version: '1',
-  predict(input) {
-    const evidence = input.observations.filter(item => item.exposure.kind === 'independent' && item.result !== 'unknown');
-    if (!evidence.length) return { kind: 'unknown', reason: 'missing-independent-scored-evidence' };
-    const target = Date.parse(input.window.scheduledAt ?? input.window.through);
-    // Compare a fixed prototype with the baseline before fitting any parameters.
-    // A seven-day half-life shrinks the signed evidence as the target time moves away.
-    const balance = evidence.reduce((total, item) => {
-      const elapsedDays = Math.max(0, (target - Date.parse(item.submittedAt)) / 86_400_000);
-      const weight = 2 ** (-elapsedDays / 7);
-      return total + (item.result === 'correct' ? weight : -weight);
-    }, 0);
-    if (Math.abs(balance) < 0.25) return { kind: 'unknown', reason: 'insufficient-retained-evidence' };
-    const expected = balance > 0 ? 'correct' : 'incorrect';
-    return { kind: 'categorical', expected, basis: evidence.findLast(item => item.result === expected)!.submission };
-  },
-};
-
-const retentionMethods = [lastIndependentResult, elapsedIndependentEvidence];
 const pythonRetentionMethods: PythonRetentionMethod[] = [
   { id: 'cognition', version: '4', engine: 'python', deriver: 'learner/cognition@4' },
   { id: 'cognition', version: '3', engine: 'python', deriver: 'learner/cognition@3' },
@@ -127,16 +92,12 @@ const pythonRetentionMethods: PythonRetentionMethod[] = [
 ];
 export const defaultRetentionMethod = 'cognition@4';
 
-export function readRetentionMethod(ref: string) {
-  return retentionMethods.find(method => method.id + '@' + method.version === ref);
-}
-
 export function readPythonRetentionMethod(ref: string) {
   return pythonRetentionMethods.find(method => method.id + '@' + method.version === ref);
 }
 
 export function readAnyRetentionMethod(ref: string): RetentionMethod | PythonRetentionMethod | undefined {
-  return readRetentionMethod(ref) ?? readPythonRetentionMethod(ref);
+  return readPythonRetentionMethod(ref);
 }
 
 export function evaluateRetention(method: RetentionMethod | PythonRetentionMethod, input: RetentionInput,

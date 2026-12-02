@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { withLearnerDatabase } from '../test/learner-database.ts';
-import { projectUnifiedActivity } from '../../modules/plan/unified-activity.ts';
-import { buildMicroDrillStudyRecord } from '../../modules/plan/micro-drill-host.ts';
 import {
   commandId, createBusScope, createCommandHandler, createPropagationHooks, defineCommand, defineFact,
   defineModule, deriveDeclarationSurface, factId, learnerId, rrfFuse, stableId,
@@ -62,7 +60,6 @@ describe('Wave G1 unified kernel bus and declaration surface', () => {
       const surface = deriveDeclarationSurface([busMod]);
       expect(surface.catalog().commands.map(c => c.type)).toContain(saveItem.type);
       expect(surface.toToolCatalog().some(t => t.commandType === saveItem.type)).toBe(true);
-      expect(projectUnifiedActivity({ ref: { learner, id: idA, rev: rev1 }, type: 'activity.workbookPaper', accessEpoch: '1' as FactSnapshot['accessEpoch'], purpose: ['teaching'], value: { title: '随堂小测', questions: [{ id: 'q1', kind: 'exact' }] } })).toMatchObject({ modality: 'workbook', items: [{ id: 'q1', kind: 'exact' }] });
     }, { postgres: false });
   });
 
@@ -99,14 +96,7 @@ describe('Wave G1 unified kernel bus and declaration surface', () => {
     }, { postgres: false });
   });
 
-  it('projects activity facts and finds text matches after the first 400 readable facts', async () => {
-    const project = (type: string, value: JsonObject) => projectUnifiedActivity({ ref: { learner, id: idA, rev: rev1 }, type, value, accessEpoch: '1' as FactSnapshot['accessEpoch'], purpose: ['teaching'] });
-    expect(project('activity.retentionPosttest', { itemId: 'frozen-item', paper: { id: idB, rev: 1 } })).toMatchObject({ modality: 'posttest', ref: { id: idA, rev: rev1 }, accessEpoch: '1', items: [{ id: 'frozen-item' }] });
-    expect(project('activity.recallIssuance', { items: [{ itemId: idB, prompt: '回忆定义', answer: '答案' }] })).toMatchObject({ modality: 'recall', items: [{ id: idB, prompt: '回忆定义', kind: 'recall_card' }] });
-    const record = buildMicroDrillStudyRecord({ kind: 'fault_microcard', taskId: 'drip:att1:kc-dom' }, { verdict: 'correct' }, '2026-11-29')!;
-    expect(project('activity.studyRecord', { title: record.title, text: record.text })).toMatchObject({ modality: 'micro_drill', items: [{ id: record.record.taskId, kind: 'fault_microcard' }] });
-    expect(project('activity.studyRecord', { title: '课堂随记', text: '普通学习记录' })).toBeUndefined();
-
+  it('finds text matches after the first 400 readable facts', async () => {
     await withLearnerDatabase(learner, async db => {
       const items = Array.from({ length: 406 }, (_, i) => ({ id: factId(String(i + 1).padStart(26, '0')), title: i === 404 ? 'quartz' : 'ordinary' }));
       const seedItems = defineCommand({ type: 'bus.seedItems', requiredPurpose: 'teaching', destructive: false, schema: { parse: () => ({}) }, write: () => items.map(({ id, title }) => ({ kind: 'create' as const, id, factType: itemFact.type, purpose: ['teaching'], data: { title } })) });

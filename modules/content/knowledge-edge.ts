@@ -1,4 +1,4 @@
-import { FactNotFoundError, factId, type Edge, type FactId, type FactSnapshot, type Revision, type Tick } from '@mangekyo/kernel';
+import { FactNotFoundError, factId, type FactId, type FactSnapshot, type Revision, type Tick } from '@mangekyo/kernel';
 import { assetType, checkTextbookBasis, isPurposeWidenedContinuation, openAssetReference, parseAsset, type AssetReadContext } from './asset.ts';
 import { pushMapValue } from './content-guard.ts';
 import { openKnowledgeEntity } from './knowledge-entity.ts';
@@ -550,16 +550,6 @@ export async function walkKnowledgeEdges(ctx: AssetReadContext, input: {
     }
   }
   return { root: projectedRoot, paths };
-}
-
-/** Adapt the existing row to the unified bus shape without persisting a second edge. */
-export async function openBusKnowledgeEdge(
-  ctx: AssetReadContext, edge: KnowledgeEdge,
-  revision: Pick<Edge<KnowledgeEndpoint, KnowledgeEdgeKind>, 'author' | 'sticky'>,
-): Promise<Edge<KnowledgeEndpoint, KnowledgeEdgeKind>> {
-  const facts = await verifiedEdgeBasis(ctx, edge);
-  const basis = facts.map(({ ref, type, accessEpoch }) => ({ ...ref, type, accessEpoch, mode: 'pinned' as const }));
-  return { ...revision, from_ref: edge.from, to_ref: edge.to, kind: edge.kind, basis, confidence: edge.confidence ?? null };
 }
 
 /** Following projects canonical endpoints. The snapshot and evidence keep their recorded identities. */

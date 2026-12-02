@@ -171,42 +171,6 @@ export async function readQuestionNotionLinks(
   }
 }
 
-/** The host determines weakness and unexposed inventory against the actual recipient's
- * authorized learner model and release/exposure witnesses. Undefined denotes incomplete evidence.
- */
-export async function readRemediationContent(
-  access: KnowledgeReadAccess,
-  input: { readonly concept: KnowledgeSourceUse; readonly prerequisites: CandidateSet },
-  isWeakPrerequisite: (concept: KnowledgeSourceUse) => Promise<boolean | undefined>,
-  readUnexposedQuestionCount: (concept: KnowledgeSourceUse) => Promise<number | undefined>,
-) {
-  if (!bound(access) || !input.prerequisites.complete || input.prerequisites.edgeIds.length > 128) return;
-  try {
-    const { paths, root } = await walkKnowledgeEdges(access, {
-      root: { kind: 'concept', sourceUse: input.concept }, edgeIds: input.prerequisites.edgeIds,
-      direction: 'inbound', mode: 'following', hops: 2,
-      acceptEdge: edge => edge.kind === 'prereq_of' && edge.from.kind === 'concept' && edge.to.kind === 'concept' && whole(edge),
-    });
-    const weakPrerequisites = [];
-    for (const { endpoint, hop, trail } of paths) {
-      const weak = await isWeakPrerequisite(endpoint.sourceUse);
-      if (weak === undefined) return;
-      if (!weak) continue;
-      const { value } = await readKnowledgeUse(access, endpoint.sourceUse);
-      const { title } = record(value);
-      if (typeof title !== 'string' || !title.trim()) return;
-      weakPrerequisites.push({ concept: endpoint.sourceUse, title, hop, trail });
-    }
-    const count = await readUnexposedQuestionCount(root.sourceUse);
-    return { weakPrerequisites,
-      ...(count !== undefined && Number.isSafeInteger(count) && count >= 0 ? { unexposedQuestionCount: count } : {}),
-    };
-  } catch (error) {
-    if (!unavailable(access, error)) throw error;
-    return undefined;
-  }
-}
-
 /** Only pass the reader authorized to supply frozen rubric data to the actual grader.
  * The host opens the published release by its exact revision and reauthorizes its full
  * rubric provenance. Submission authorization and original answers belong to Activity.

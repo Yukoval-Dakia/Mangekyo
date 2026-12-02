@@ -619,13 +619,3 @@ export function paperReturnCoverage(pages: readonly PrintPage[], returned: reado
     itemId, status: pages.every(page => present.has(page)) ? 'pages-received' as const : 'unsubmitted' as const,
   }));
 }
-
-export function matchPaperReturn(
-  marker: { readonly issuanceId: string; readonly page: number } | null,
-  candidates: readonly { readonly issuanceId: string; readonly pageCount: number }[],
-) {
-  const match = marker && candidates.find(candidate => candidate.issuanceId === marker.issuanceId && Number.isSafeInteger(marker.page) &&
-    marker.page >= 1 && marker.page <= candidate.pageCount);
-  return marker && match ? { kind: 'matched' as const, ...marker }
-    : { kind: 'confirm' as const, candidates: candidates.map(candidate => candidate.issuanceId) };
-}

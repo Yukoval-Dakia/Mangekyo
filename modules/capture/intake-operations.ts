@@ -546,8 +546,6 @@ export function isExpectedCloudCompletion(
   );
 }
 
-export const isExpectedVisionCompletion = isExpectedCloudCompletion;
-
 export function prepareIntakeCorrection(input: IntakeCorrectInput, intakeIdFor: (id: FactId) => FactId) {
   const materialId = factId(input.materialId as string);
   const requestId = clientRequest(input.requestId);

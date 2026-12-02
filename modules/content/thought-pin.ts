@@ -27,37 +27,6 @@ import type { KnowledgeReadAccess } from './knowledge-reads.ts';
 export const thoughtPinPurpose = 'storage' as const;
 export const thoughtPinTextLimit = 60;
 
-export type ThoughtPinAnchor = {
-  readonly concept: KnowledgeSourceUse;
-  readonly source?: KnowledgeSourceUse | null;
-  readonly edgeIds: readonly FactId[];
-};
-
-export type ThoughtPinWriteInput = {
-  readonly text: string;
-  readonly anchor: ThoughtPinAnchor;
-  readonly purpose?: typeof thoughtPinPurpose;
-};
-
-export type ThoughtPinReceipt = {
-  readonly note: FactRef;
-  readonly edge: FactRef;
-  readonly undo_token: string;
-};
-
-/** The host owns the Activity short note and its undo semantics. `save` must persist the
- * learner-authored note and its complete concept/source Edge atomically, force storage purpose
- * and sticky=true, and reject a changed or already withdrawn undo token on replay. */
-export type ThoughtPinWritePort = {
-  readonly save: (input: {
-    readonly text: string;
-    readonly anchor: ThoughtPinAnchor;
-    readonly purpose: typeof thoughtPinPurpose;
-    readonly sticky: true;
-  }) => Promise<ThoughtPinReceipt>;
-  readonly withdraw: (input: { readonly undo_token: string }) => Promise<void>;
-};
-
 export type ThoughtPinRetention = {
   readonly createdAt: string;
   readonly source?: KnowledgeSourceUse;
@@ -144,65 +113,6 @@ function validFactId(input: unknown): input is FactId {
   } catch {
     return false;
   }
-}
-
-function anchor(input: ThoughtPinAnchor): ThoughtPinAnchor {
-  if (!input || typeof input !== 'object' || !Array.isArray(input.edgeIds) ||
-      input.edgeIds.length === 0 || input.edgeIds.length > 128) {
-    throw new Error('口诀必须绑定已授权的概念 Edge。');
-  }
-  let concept: KnowledgeSourceUse;
-  try {
-    concept = sourceUse(input.concept);
-  } catch {
-    throw new Error('口诀必须绑定已授权的概念 Edge。');
-  }
-  if (!input.edgeIds.every(validFactId)) throw new Error('口诀的 Edge 依据无效。');
-  if (new Set(input.edgeIds).size !== input.edgeIds.length) {
-    throw new Error('口诀的 Edge 依据不能重复。');
-  }
-  let source: KnowledgeSourceUse | undefined;
-  if (input.source !== undefined && input.source !== null) {
-    try {
-      source = sourceUse(input.source);
-    } catch {
-      throw new Error('口诀题源无效。');
-    }
-  }
-  return { concept, ...(source === undefined ? {} : { source }), edgeIds: [...input.edgeIds] };
-}
-
-function undoToken(input: unknown): string {
-  if (typeof input !== 'string' || !input.isWellFormed() || !input.trim() || input.length > 200) {
-    throw new Error('撤回凭据无效。');
-  }
-  return input;
-}
-
-/** Validate the learner's own words, then delegate the formal Activity carrier to the host. */
-export async function writeThoughtPin(
-  port: ThoughtPinWritePort,
-  input: ThoughtPinWriteInput,
-): Promise<ThoughtPinReceipt> {
-  if (!input || typeof input !== 'object') {
-    throw new Error('口诀参数无效。');
-  }
-  if (input.purpose !== undefined && input.purpose !== thoughtPinPurpose) {
-    throw new Error('口诀只能保存为 storage。');
-  }
-  return port.save({
-    text: parseThoughtPinText(input.text),
-    anchor: anchor(input.anchor),
-    purpose: thoughtPinPurpose,
-    sticky: true,
-  });
-}
-
-export async function withdrawThoughtPin(
-  port: ThoughtPinWritePort,
-  token: string,
-): Promise<void> {
-  await port.withdraw({ undo_token: undoToken(token) });
 }
 
 function unavailable(access: ThoughtPinReadAccess, error: unknown) {

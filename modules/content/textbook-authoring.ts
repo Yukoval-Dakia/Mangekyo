@@ -92,10 +92,6 @@ export function authoringWitness(input: AuthoringWitnessInput): NormalizedWitnes
   return type === undefined ? undefined : normalizeAuthoringWitness({ ...input, type });
 }
 
-export function authoringWitnessWithType(input: AuthoringWitnessInput & { readonly type: string }): NormalizedWitness | undefined {
-  return normalizeAuthoringWitness(input);
-}
-
 function collectWitnesses(context: TextbookAuthoringContextInput, extra: readonly AuthoringWitnessInput[] = []) {
   const values = new Map<string, NormalizedWitness>();
   const firstKeyById = new Map<string, string>();
