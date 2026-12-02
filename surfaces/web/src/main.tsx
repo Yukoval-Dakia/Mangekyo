@@ -1,3 +1,4 @@
+import './styles/index.css';
 import { createRoot } from 'react-dom/client';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { api, type Session, type Settings } from './api';
@@ -18,12 +19,6 @@ import { handleSpaNavigation } from './today-v2/shared';
 import { useInbox } from './inbox/inbox-model';
 import type { Duration } from './today-pack';
 import type { CompanionCitation } from './workbook-v2';
-import './styles/tokens.css';
-import './styles/m3e.css';
-import './styles.css';
-import './shell.css';
-import './learning.css';
-import './styles/shell.css';
 
 (() => {
   try {
@@ -32,7 +27,7 @@ import './styles/shell.css';
     const theme = dark ? 'dark' : 'light';
     document.documentElement.dataset.theme = theme;
     const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-    if (meta) meta.content = dark ? '#1D201E' : '#ECEEE9';
+    if (meta) meta.content = dark ? '#111412' : '#F8F9F5';
   } catch {
     document.documentElement.dataset.theme = 'light';
   }
@@ -116,12 +111,13 @@ function App() {
   const navigate = useCallback((href: string, replace = false) => {
     const target = new URL(href, location.origin);
     const nextUrl = target.pathname + target.search + target.hash;
+    const samePath = target.pathname === location.pathname;
     if (replace) history.replaceState(null, '', nextUrl);
-    else if (target.pathname !== location.pathname || target.search !== location.search || target.hash !== location.hash) {
+    else if (!samePath || target.search !== location.search || target.hash !== location.hash) {
       history.pushState(null, '', nextUrl);
     }
     setRouteState({ pathname: target.pathname, search: target.search });
-    if (!target.hash) window.scrollTo(0, 0);
+    if (!target.hash && !samePath) window.scrollTo(0, 0);
   }, []);
 
   useEffect(() => {
@@ -161,13 +157,14 @@ function App() {
   const paperDetail = /^\/papers\/[0-9A-HJKMNP-TV-Z]{26}$/.test(path);
   const paperFromToday = paperDetail && new URLSearchParams(routeState.search).get('from') === '/today';
   const memorizeFromToday = path === '/memorize/session' && new URLSearchParams(routeState.search).get('from') === '/today';
-  const active = paperFromToday || memorizeFromToday ? '/today' :
-    path === '/classroom' || path.startsWith('/classroom/') ? '/classroom' :
+  const active = paperFromToday || memorizeFromToday || path === '/inbox' ? '/today' :
+    path === '/companion' || path === '/classroom' || path.startsWith('/classroom/') ? '/companion' :
     ['/materials','/papers','/practice','/intake','/notes','/review','/textbooks','/memorize'].some(group => path === group || path.startsWith(group+'/'))
       ? '/materials'
-      : path === '/me/memory'
+      : path === '/me' || path === '/me/memory' || path === '/onboarding'
       ? '/me'
-      : path;
+      : '/today';
+  const surfaceKey = active.slice(1);
   const section = destinations.find((x) => x.path === active)?.text ?? '今天';
   const breadcrumb = resolveBreadcrumb(path, routeState.search, paperFromToday);
   const [dialog, setDialog] = useState<'settings' | 'textbook-access' | 'material' | 'goal' | null>(null);
@@ -185,7 +182,7 @@ function App() {
   const library = useResource<Workspace>(needsOverview ? '/workspace' : null);
   const chats = useResource<ChatLink[]>(needsOverview ? '/conversations' : null);
   const settings = useResource<Settings>(!printPaperMatch && !catalogOnly && posttest === null ? '/settings' : null);
-  const inbox = useInbox(routeKey);
+  const inbox = useInbox(path);
   useEffect(() => {
     document.title = (breadcrumb[breadcrumb.length - 1] ?? section) + ' · Mangekyō';
   }, [breadcrumb, section]);
@@ -272,7 +269,7 @@ function App() {
         durationParam === '3min' || durationParam === '5min' || durationParam === '15min' || durationParam === '30min+' || durationParam === '45min+' ? durationParam : undefined;
       content = (
         <TodaySurface
-          key={routeKey}
+          key={surfaceKey}
           mode={mode}
           {...(duration ? { duration } : {})}
           emptyLibrary={library.data !== undefined && (library.data.materials ?? []).length === 0}
@@ -284,7 +281,7 @@ function App() {
   }
   else if (path === '/onboarding') content = (
     <OnboardingSurface
-      key={routeKey}
+      key="onboarding"
       onNavigate={navigate}
       onOpenSettings={() => open('settings')}
       onApplied={() => library.reload()}
@@ -294,7 +291,7 @@ function App() {
   else if (builtinPack) content = builtinPack.kind === 'practice' ? <StarterPractice pack={builtinPack} /> : <StarterLesson pack={builtinPack} />;
   else if (path === '/materials') content = (
     <MaterialsPage
-      key={routeKey}
+      key={surfaceKey}
       materials={library.data?.materials ?? []}
       onNavigate={navigate}
       onCaptureMaterial={() => navigate('/intake')}
@@ -303,7 +300,7 @@ function App() {
       settings={settings.data}
     />
   );
-  else if (path === '/materials/workspace') content = <WorkspaceLibrary key={routeKey} />;
+  else if (path === '/materials/workspace') content = <WorkspaceLibrary key={path} />;
   else if (path.startsWith('/materials/records/')) content = <WorkspaceRecord id={path.split('/')[3]!} />;
   else if (path === '/memorize') content = <p role="status">正在打开词书…</p>;
   else if (path === '/memorize/session') content = (
@@ -317,7 +314,7 @@ function App() {
   else if (path === '/intake') content = (
     <IntakeSurface onNavigate={navigate} onMaterialSaved={library.reload} />
   );
-  else if (path === '/inbox') content = <InboxPage key={routeKey} inbox={inbox} />;
+  else if (path === '/inbox') content = <InboxPage key="inbox" inbox={inbox} />;
   else if (path === '/review') content = <Mistakes />;
   else if (path === '/papers/issued') content = <IssuedPapers />;
   else if (path === '/papers' || path.startsWith('/papers/')) {
@@ -325,7 +322,7 @@ function App() {
     if (id && id !== 'new' && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) {
       content = (
         <WorkbookSurface
-          key={routeKey}
+          key={id}
           paperId={id}
           printHref={'/papers/' + id + '/print'}
           onCiteToCompanion={citeWorkbookToCompanion}
@@ -336,11 +333,11 @@ function App() {
     } else {
       content = id === 'new' && !library.data ? <ReadState resource={library} /> : <>
         {id && id !== 'new' && <a className="text-button" href={'/papers/'+id+'/print'}>打开打印版</a>}
-        <Workbook key={routeKey} modelSettings={settings} onNavigate={navigate} {...(id ? {id} : {})} materials={library.data?.materials ?? []} />
+        <Workbook key={path} modelSettings={settings} onNavigate={navigate} {...(id ? {id} : {})} materials={library.data?.materials ?? []} />
       </>;
     }
   }
-  else if (path === '/notes') content = <Organizer key={routeKey} section="notes" materials={library.data?.materials ?? []} />;
+  else if (path === '/notes') content = <Organizer key={path} section="notes" materials={library.data?.materials ?? []} />;
   else if (path.startsWith('/materials/saved/'))
     content = (
       <SavedMaterial
@@ -352,7 +349,7 @@ function App() {
     );
   else if (path === '/classroom') {
     // 早期工程 Demo（/classroom/first45）已下线：统一回到正式开课入口。
-    content = <ClassroomStart key={routeKey} settings={settings.data} onNavigate={navigate} />;
+    content = <ClassroomStart key="classroom" settings={settings.data} onNavigate={navigate} />;
   }
   else if (path === '/classroom/session' || /^\/classroom\/[0-9A-HJKMNP-TV-Z]{26}(?:\/print)?$/.test(path)) {
     const id = path === '/classroom/session' ? new URLSearchParams(routeState.search).get('id') ?? '' : path.split('/')[2]!;
@@ -361,12 +358,12 @@ function App() {
       ? <>{!preview && <div className="classroom-screen"><ClassroomRoom id={id} onOpenAiActivity={() => setAiActivityRequest(Date.now())} /></div>}<ClassroomPrint id={id} preview={preview} /></>
       : <p role="status">请从课堂选择要继续的课程。</p>;
   }
-  else if (path === '/companion') content = <Companion key={routeKey} chats={chats} settings={settings.data} />;
+  else if (path === '/companion') content = <Companion key={surfaceKey} chats={chats} settings={settings.data} />;
   else if (path === '/me' || path === '/me/memory') {
     const erasureIds = pendingErasures();
     content = (
       <MeSurface
-        key={routeKey}
+        key={surfaceKey}
         library={library}
         settings={settings.data}
         onNavigate={navigate}

@@ -327,9 +327,7 @@ p, h1, h2, h3, ol, ul, figure { margin: 0; }
   .leg-speed { font-size: 24px; }
   .composer-actions > span { font-size: 11px; }
 }
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
-}
+/* reduced-motion now governed centrally by styles/motion.css */
 
 .initial-answer { display:flex; align-items:baseline; flex-wrap:wrap; gap:.5rem 1rem; margin:1.25rem 0 0; }
 .initial-answer span { font-size:.8rem; }

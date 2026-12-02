@@ -26,17 +26,7 @@ export {
   type IntakeSurfaceProps,
 } from './IntakeSurface';
 
-export {
-  RESUME_THRESHOLD_MS,
-  ResumeBreadcrumb,
-  clearResumeSnapshot,
-  formatResumeLine,
-  isResumeDue,
-  readLocalResumeSnapshot,
-  type ResumeActiveRoom,
-  type ResumeBreadcrumbProps,
-  type ResumeBreadcrumbSnapshot,
-} from './ResumeBreadcrumb';
+export { type ResumeBreadcrumbSnapshot } from './today-types';
 
 export {
   BreathDot,
