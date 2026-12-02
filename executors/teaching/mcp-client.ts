@@ -160,6 +160,7 @@ async function readSseResponse(
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let bytes = 0;
   let line = '';
+  let lineBytes = 0;
   let data: string[] = [];
   let eventBytes = 0;
   let pendingCarriageReturn = false;
@@ -193,6 +194,7 @@ async function readSseResponse(
       }
     }
     line = '';
+    lineBytes = 0;
   };
 
   const consume = (text: string) => {
@@ -207,8 +209,9 @@ async function readSseResponse(
       } else if (character === '\n') {
         processLine();
       } else {
+        lineBytes += Buffer.byteLength(character);
+        if (lineBytes > maximumEventBytes) throw new Error('MCP event exceeds the byte limit');
         line += character;
-        if (Buffer.byteLength(line) > maximumEventBytes) throw new Error('MCP event exceeds the byte limit');
       }
     }
   };

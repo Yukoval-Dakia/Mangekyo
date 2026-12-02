@@ -45,7 +45,8 @@ COPY --from=docker:27.5.1-cli /usr/local/bin/docker /usr/local/bin/docker
 RUN python3 --version && docker --version
 COPY --from=build /app .
 # 数据目录：原件/配置/会话文件，compose 中挂载为持久卷。
-RUN mkdir -p /data/intake /data/config && chmod 700 /data /data/intake /data/config
+RUN mkdir -p /data/intake /data/config && chmod 700 /data /data/intake /data/config && chown -R node:node /data /app
 VOLUME ["/data"]
 EXPOSE 4317
+USER node
 CMD ["pnpm", "--filter", "@mangekyo/studio", "exec", "tsx", "server.ts"]

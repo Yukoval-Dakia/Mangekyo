@@ -80,7 +80,9 @@ const envOr = (name: string, fallback: string, valid: (v: string) => boolean, me
 };
 const schema = envOr('MANGEKYO_DATABASE_SCHEMA', 'mangekyo_studio', v => /^[a-z][a-z0-9_]{0,62}$/.test(v), '数据库 schema 名称无效');
 const mode = envOr('MANGEKYO_PROCESS', 'studio', v => ['studio', 'web', 'worker'].includes(v), 'MANGEKYO_PROCESS 必须是 studio、web 或 worker');
-const pool = new pg.Pool(dbConfig), db = createPgDb(pool, { schema });
+const pool = new pg.Pool({ ...dbConfig, connectionTimeoutMillis: 10_000, idleTimeoutMillis: 30_000, options: `-c search_path=${schema},public` });
+pool.on('error', error => console.error('[studio-pg] pool error', error.name));
+const db = createPgDb(pool, { schema });
 if (mode !== 'worker') {
   await pool.query('CREATE SCHEMA IF NOT EXISTS ' + schema);
   await applyKernelSchema(db);
@@ -109,7 +111,11 @@ const intake = openIntake(db, capture, content, captureHooks);
 const cloudIntake = openCloudIntakeWork(db, intake, { submit: submitMineru, read: readMineru });
 const visionIntake = openVisionIntakeWork(db, intake);
 const assessmentHost = await loadHostModule<WorkbookAssessmentHost>('MANGEKYO_WORKBOOK_ASSESSMENT_MODULE', 'workbookAssessmentHost', '自动评估宿主模块须导出 workbookAssessmentHost');
-const workbookAssessment = openWorkbookAssessment(db, { runCodeSandbox: runCodeSandbox as NonNullable<WorkbookAssessmentHost['runCodeSandbox']>, ...(assessmentHost ?? {}) });
+const sandboxImage = process.env.MANGEKYO_CODE_SANDBOX_IMAGE?.trim();
+const codeSandbox: WorkbookAssessmentHost['runCodeSandbox'] = sandboxImage
+  ? req => runCodeSandbox({ ...(req as Parameters<typeof runCodeSandbox>[0]), mode: 'container', containerImage: sandboxImage })
+  : process.env.MANGEKYO_ALLOW_UNSAFE_PROCESS_SANDBOX === '1' ? (runCodeSandbox as NonNullable<WorkbookAssessmentHost['runCodeSandbox']>) : undefined;
+const workbookAssessment = openWorkbookAssessment(db, { ...(codeSandbox ? { runCodeSandbox: codeSandbox } : {}), ...(assessmentHost ?? {}) });
 const pythonHost = createPythonDeriverHost();
 const retentionComparison = openRetentionComparison(db, pythonHost);
 const configuredRetentionMethod = process.env.MANGEKYO_RETENTION_METHOD || defaultRetentionMethod;
@@ -126,6 +132,8 @@ const jitCounters: readonly StudioJitCounter[] = process.env.MANGEKYO_STUDIO_JIT
   : [];
 const listenHost = process.env.MANGEKYO_HOST?.trim() || '127.0.0.1';
 if (!['127.0.0.1', '::1', '0.0.0.0'].includes(listenHost)) throw new Error('MANGEKYO_HOST 仅允许 127.0.0.1、::1 或 0.0.0.0。');
+const nonLocalHost = (process.env.MANGEKYO_ALLOWED_HOSTS ?? '').split(',').map(h => h.trim().toLowerCase()).filter(Boolean).some(h => !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(h));
+if (((listenHost === '0.0.0.0' && process.env.MANGEKYO_LOOPBACK_ONLY_PROXY !== '1') || nonLocalHost) && !process.env.MANGEKYO_ACCESS_TOKEN?.trim()) throw new Error('非本机监听或放行外部 Host 时必须设置 MANGEKYO_ACCESS_TOKEN。');
 async function openWeb() {
   const recall = openRecallHttp(db, activity, createStudioCommandHooks());
   const studio = await openStudio(db, activity, {
@@ -144,7 +152,11 @@ async function openWeb() {
     notion: openStudioNotion(db, capture, research.activityChanged), textbook,
     relationReview: openRelationReview(db, content, research.activityChanged), workbook,
     takeaways: openTakeaway(db, activity, activityHooks), practiceAdmission: openPracticeAdmission(db, content, activity, createStudioCommandHooks()),
-    organizer: openOrganizer(db, activity, plan, activityHooks, carePause, async () => { const settings = await loadSettings().catch(() => null); return !settings?.providers.length || (!settings.apiKey && !isLocalZeroCostProvider(settings)); }), memory: openMemory(db, companion),
+    organizer: openOrganizer(db, activity, plan, activityHooks, carePause, async () => {
+      const settings = await loadSettings().catch(() => null);
+      if (!settings?.providers.length || (!settings.apiKey && !isLocalZeroCostProvider(settings))) return true;
+      return settings.apiKey ? false : fetch(settings.baseUrl, { method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(300) }).then(() => false, () => true);
+    }), memory: openMemory(db, companion),
     memoryManagement: openMemoryManagement(db, activity, companion), intake,
     capturePapers: openCapturePapers(db, capture, activity, captureHooks), workspace: openWorkspaceAccess(db, activity, content, capture, plan, research.activityChanged),
     research, recall, retention, retentionComparison,

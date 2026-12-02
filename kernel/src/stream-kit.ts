@@ -32,13 +32,15 @@ export async function prepareTurnStreamTable(db: Db): Promise<void> {
   });
 }
 
-export const notifyTurnStreamSession = (tx: DbQuery, sessionId: string) => tx.query(notifySql, [sessionId]);
+export const notifyTurnStreamSession = (tx: DbQuery, sessionId: string, learnerId?: LearnerId) =>
+  tx.query(notifySql, [learnerId ? JSON.stringify({ session: sessionId, learner: learnerId }) : sessionId]);
 
-export type StreamDeltaChunk = { session: string; turnId: string; seq: number; delta: string };
+export type StreamDeltaChunk = { session: string; turnId: string; seq: number; delta: string; learner?: string };
 export type StreamActivityChunk<ActivityT = Record<string, unknown>> = {
   session: string;
   turnId: string;
   activity: ActivityT;
+  learner?: string;
 };
 
 function utf8Chunks(text: string): string[] {
@@ -61,10 +63,11 @@ export async function publishTurnStreamDelta(
   turnId: string,
   seq: number,
   delta: string,
+  learnerId?: LearnerId,
 ): Promise<number> {
   if (!delta || !Number.isSafeInteger(seq) || seq < 0) return seq;
   for (const part of utf8Chunks(delta)) {
-    await db.query(notifySql, [JSON.stringify({ session, turnId, seq: seq++, delta: part })]);
+    await db.query(notifySql, [JSON.stringify({ session, turnId, seq: seq++, delta: part, ...(learnerId ? { learner: learnerId } : {}) })]);
   }
   return seq;
 }
@@ -74,12 +77,13 @@ export async function publishTurnStreamActivity<ActivityT extends { kind: string
   session: string,
   turnId: string,
   activity: ActivityT,
+  learnerId?: LearnerId,
 ): Promise<void> {
   const items = activity.kind === 'thinking' && typeof activity.delta === 'string'
     ? utf8Chunks(activity.delta).map(delta => ({ kind: 'thinking' as const, delta }))
     : [activity];
   for (const item of items) {
-    await db.query(notifySql, [JSON.stringify({ session, turnId, activity: item })]);
+    await db.query(notifySql, [JSON.stringify({ session, turnId, activity: item, ...(learnerId ? { learner: learnerId } : {}) })]);
   }
 }
 
@@ -103,7 +107,7 @@ export async function publishTurnStreamProgress(
       [tx.learner, turnId, progress.phase, message, serialized],
     ), 'studio_turn_stream', { learner_id: tx.learner, turn_id: turnId, phase: progress.phase, message, manifest: serialized },
     ['learner_id', 'turn_id']);
-    if (written.rowCount) await notifyTurnStreamSession(tx, sessionId);
+    if (written.rowCount) await notifyTurnStreamSession(tx, sessionId, tx.learner);
   });
 }
 
@@ -115,11 +119,12 @@ export async function completeTurnStreamState(tx: ReadTransaction, turnId: strin
      WHERE f.learner_id=$1 AND f.id=$2 AND f.type='activity.studyTurn'`,
     [tx.learner, turnId],
   );
-  if (row?.sessionId) await notifyTurnStreamSession(tx, row.sessionId);
+  if (row?.sessionId) await notifyTurnStreamSession(tx, row.sessionId, tx.learner);
 }
 
 type Subscriber = {
   sessionId: string;
+  learnerId?: LearnerId;
   refresh: () => void;
   delta: (chunk: StreamDeltaChunk) => void;
   activity: (item: StreamActivityChunk) => void;
@@ -147,9 +152,10 @@ export async function listenForTurnStreamEvents(db: Db, createListener: () => Cl
         value = undefined;
       }
       const chunk = value as (StreamDeltaChunk & Partial<StreamActivityChunk>) | undefined;
-      const notify = (session: string, fn: (s: Subscriber) => void) =>
+      const learner = chunk && typeof chunk.learner === 'string' ? chunk.learner : undefined;
+      const notify = (session: string, targetLearner: string | undefined, fn: (s: Subscriber) => void) =>
         subscribers.forEach(s => {
-          if (s.sessionId === session) fn(s);
+          if (s.sessionId === session && (s.learnerId === undefined || s.learnerId === targetLearner)) fn(s);
         });
       if (
         chunk &&
@@ -158,11 +164,13 @@ export async function listenForTurnStreamEvents(db: Db, createListener: () => Cl
         typeof chunk.seq === 'number' &&
         typeof chunk.delta === 'string'
       ) {
-        notify(chunk.session, s => s.delta(chunk));
+        notify(chunk.session, learner, s => s.delta(chunk));
       } else if (chunk && typeof chunk.session === 'string' && typeof chunk.turnId === 'string' && chunk.activity) {
-        notify(chunk.session, s => s.activity(chunk as StreamActivityChunk));
+        notify(chunk.session, learner, s => s.activity(chunk as StreamActivityChunk));
+      } else if (chunk && typeof chunk.session === 'string') {
+        notify(chunk.session, learner, s => s.refresh());
       } else if (payload) {
-        notify(payload, s => s.refresh());
+        notify(payload, undefined, s => s.refresh());
       }
     },
   });
@@ -176,6 +184,7 @@ export type StreamDeliveryOutcome =
 export async function serveTurnSseStream(options: {
   readonly db: Db;
   readonly sessionId: string;
+  readonly learnerId?: LearnerId;
   readonly watchMounts: boolean;
   readonly res: ServerResponse;
   readonly knownMounts: ReadonlySet<string>;
@@ -185,10 +194,11 @@ export async function serveTurnSseStream(options: {
     readonly isDirty: () => boolean;
     readonly isClosed: () => boolean;
     readonly markAuthorized: () => void;
+    readonly setAuthorized: (allowed: boolean) => void;
   }) => Promise<StreamDeliveryOutcome>;
   readonly clientErrorStatus: (error: unknown) => number | undefined;
 }) {
-  const { db, sessionId, watchMounts, res } = options;
+  const { db, sessionId, learnerId, watchMounts, res } = options;
   const subscribers = subscriptions.get(db);
   if (res.destroyed) return;
   if (!subscribers) {
@@ -222,6 +232,7 @@ export async function serveTurnSseStream(options: {
         });
   const subscriber: Subscriber = {
     sessionId,
+    ...(learnerId === undefined ? {} : { learnerId }),
     refresh() {
       notifiedSinceHeartbeat = true;
       scheduleRead();
@@ -259,10 +270,14 @@ export async function serveTurnSseStream(options: {
           markAuthorized: () => {
             authorized = true;
           },
+          setAuthorized: (allowed: boolean) => {
+            authorized = allowed;
+          },
         });
         if (closed) return;
         if (dirty && step.kind !== 'frame') continue;
         if (step.kind === 'complete') {
+          cleanup();
           res.end(step.frame);
           return;
         }
@@ -277,6 +292,7 @@ export async function serveTurnSseStream(options: {
       if (closed) return;
       const status = options.clientErrorStatus(error);
       if (status !== undefined) {
+        cleanup();
         res.end(
           watchMounts
             ? formatSseEvent('mount-permissions', undefined, { sessionId, authorizedMountIds: [] })
