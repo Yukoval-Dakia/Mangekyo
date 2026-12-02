@@ -361,6 +361,7 @@ export function createDaemon(config: DaemonConfig) {
     const targetSlot = otherSlot(registry.activeSlot);
     const served = await servedVersion().catch(() => null);
     if (targetId && served?.releaseId === targetId) {
+      let shouldRetireOld = false;
       if (registry.activeReleaseId !== targetId && registry.releases[targetId]) {
         await writeRegistry(store, {
           ...registry,
@@ -373,13 +374,14 @@ export function createDaemon(config: DaemonConfig) {
             [registry.activeSlot]: { ...registry.slots[registry.activeSlot], state: 'retiring' },
           },
         });
-        void retireOld(registry.activeSlot, await oldBuildId(active)).catch(() => undefined);
+        shouldRetireOld = true;
       }
       await writeUpdateState(store, {
         status: 'ready_to_reload', step: null, currentReleaseId: targetId, targetReleaseId: null,
         caddySwitched: true, available: null, rejected: null,
         lastError: state.lastError ?? { code: 'interrupted', message: '更新协调器在切换完成前重启；已核对当前入口为新版并补齐登记。' },
       });
+      if (shouldRetireOld) void retireOld(registry.activeSlot, await oldBuildId(active)).catch(() => undefined);
       return;
     }
     if (active && served?.releaseId === active.releaseId) {

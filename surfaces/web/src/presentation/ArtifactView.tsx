@@ -318,6 +318,25 @@ function Editor({
       }
       case 'curve':
         return <CurveFigure node={n} reading={read(n.source)} />;
+      case 'compare': {
+        const { index, range } = read(n.source);
+        const locked = locks.has(n.id);
+        const lv = n.learnerCurve.values[index];
+        const vv = n.verifiedCurve.values[index];
+        return (
+          <div className="av-compare" data-locked={locked ? 'true' : 'false'}>
+            <div className="av-compare-head">{range.label}: {range.values[index]} {range.unit}</div>
+            {locked ? (
+              <p className="av-compare-lock">先完成预测，再查看「{n.learnerCurve.label}」与「{n.verifiedCurve.label}」是否分叉。</p>
+            ) : (
+              <dl className="av-compare-grid">
+                <div><dt>{n.learnerCurve.label}</dt><dd>{lv} {n.unit}</dd></div>
+                <div><dt>{n.verifiedCurve.label}</dt><dd>{vv} {n.unit}</dd></div>
+              </dl>
+            )}
+          </div>
+        );
+      }
       case 'range': {
         const { index } = read(n.id);
         return (
