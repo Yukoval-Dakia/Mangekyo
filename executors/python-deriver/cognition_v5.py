@@ -52,12 +52,14 @@ SHORT_FACTOR = 19.0 / 81.0
 OMEGA_MAX = 0.35
 TAU_MIX = 0.25
 BASE_S_LONG = 2.5
+S0_FAIL = 0.45
+S0_PASS = 3.20
 INIT_S_SHORT = 0.12
 MIN_S_SHORT = 0.005
 MAX_S_SHORT = 1.5
 BETA_S = 0.18
 BETA_R = 1.05
-ALPHA_SPACE_DEFAULT = 1.35
+ALPHA_SPACE_DEFAULT = 2.20
 ETA_1 = 0.55
 ETA_2 = 0.20
 ETA_3 = 0.15
@@ -67,11 +69,13 @@ LAPSE_DF = 0.25
 LAPSE_NU = 0.26
 LAPSE_RHO = 1.40
 
-# Pillar B bounds (4-tier identifiable EB MAP)
+# Pillar B bounds (4-tier identifiable EB MAP + hierarchical learner intercept)
 GAMMA_MIN = 0.08
 GAMMA_MAX = 0.80
 OFF_ANCHOR_LO = 0.45
 OFF_ANCHOR_HI = 1.80
+DELTA_MU_MIN = -2.8
+DELTA_MU_MAX = 2.8
 
 # Pillar C (FIRe 2.0)
 FIRE_MAX_DEPTH = 4
@@ -143,7 +147,10 @@ def _stability_transition(s_long, s_short, dt_raw, r_pre, y, w_eff, err_loss, w_
             MAX_S_SHORT,
         )
         if dt_raw is None:
-            return s_long, s_short_next
+            # First-exposure stability initialization S0(y): solid on independent pass, fragile on failure.
+            s0_target = _clamp(S0_FAIL + (S0_PASS - S0_FAIL) * y * w_eff, MIN_STABILITY_DAYS, 12.0)
+            s_long_next = _clamp((1.0 - w_link) * s_long + w_link * s0_target, MIN_STABILITY_DAYS, MAX_STABILITY_DAYS)
+            return s_long_next, s_short_next
         if y >= 0.5:
             inc = ETA_CON * y * w_eff * w_link * (max(MIN_STABILITY_DAYS, s_long) ** (-BETA_S))
             return min(MAX_STABILITY_DAYS, s_long * (1.0 + inc)), s_short_next
@@ -339,15 +346,18 @@ def compute_exam_dp_urgency(horizon_days, s_long, kappa_eff, gamma, alpha_space=
 
 
 def _fit_empirical_bayes_v5(valid_obs, kli_by_kc, kli_profiles):
-    """4-tier identifiable EB MAP with exact 4x4 dense Cholesky damped Newton."""
+    """4-tier identifiable EB MAP with exact 5x5 dense Cholesky damped Newton
+    fitting (log_kappa, delta_gamma, alpha_space, delta_slip, delta_mu).
+    """
     n_eff = len(valid_obs)
     default_bounds = {
-        "log_kappa": [-0.7, 0.7],
+        "log_kappa": [-0.9, 1.1],
         "delta_gamma": [-0.55, 0.55],
-        "alpha_space": [0.35, 3.0],
+        "alpha_space": [0.35, 7.5],
         "delta_slip": [-0.08, 0.08],
+        "delta_mu": [DELTA_MU_MIN, DELTA_MU_MAX],
     }
-    if n_eff < 30:
+    if n_eff < 8:
         return {
             "fit_status": "prior_locked",
             "tier": 0,
@@ -360,6 +370,7 @@ def _fit_empirical_bayes_v5(valid_obs, kli_by_kc, kli_profiles):
             "delta_gamma_kli": {},
             "alpha_space": ALPHA_SPACE_DEFAULT,
             "delta_slip": 0.0,
+            "delta_mu": 0.0,
             "kc_log_s": {},
             "item_delta_b": {},
         }
@@ -380,6 +391,79 @@ def _fit_empirical_bayes_v5(valid_obs, kli_by_kc, kli_profiles):
         w_eff = NOVELTY[obs["novelty"]] * _confidence_weight(obs)
         links_i = tuple((kc_to_idx[kc], w) for kc, w in obs["kc_links"])
         packed.append((obs["at_days"], obs["y"], w_eff, err_loss, a, b, g, s, obs["is_comp"], obs["item_key"], links_i))
+
+    # Tier 0.5 (8 <= n_eff < 30): keep fit_status="prior_locked" for forgetting params,
+    # but fit the 1D regularized hierarchical learner intercept delta_mu to eliminate
+    # cold-start calibration bias on strong/weak learners & flashcard decks.
+    if n_eff < 30:
+        lam_mu_early = 2.2
+        d_mu = 0.0
+        for _ in range(5):
+            g_mu = lam_mu_early * d_mu
+            h_mu = lam_mu_early
+            s_l = [BASE_S_LONG] * n_kc
+            s_s = [INIT_S_SHORT] * n_kc
+            th = [m + d_mu for m in kc_mu]
+            last_t = [-1e18] * n_kc
+            for at_d, y, w_eff, err_loss, a, b, g, s, is_comp, _, links_i in packed:
+                span = max(EPS, 1.0 - g - s)
+                r_pres = []
+                dts = []
+                q_val = 1.0 if not is_comp else 0.0
+                d_dmu = 0.0
+                for ci, w in links_i:
+                    prev = last_t[ci]
+                    dt_raw = None if prev < -1e17 else max(0.0, at_d - prev)
+                    dt = 0.0 if dt_raw is None else dt_raw
+                    r_mix, _, _ = dual_track_retention(dt, dt, s_l[ci], s_s[ci], kc_kappa[ci], kc_gamma_base[ci])
+                    r_pres.append(r_mix)
+                    dts.append(dt_raw)
+                    th_eff = th[ci] + kc_psi[ci] * log(r_mix)
+                    p_c = _sigmoid(a * (th_eff - b))
+                    if not is_comp:
+                        q_val *= (p_c ** w) if p_c > EPS else EPS
+                        d_dmu += w * a * (1.0 - p_c)
+                    else:
+                        q_val += w * th_eff
+                        d_dmu += w
+                if not is_comp:
+                    q_prob = _clamp(q_val, EPS, 1.0 - EPS)
+                    dq_dmu = q_val * d_dmu
+                else:
+                    q_prob = _sigmoid(a * (q_val - b))
+                    dq_dmu = a * q_prob * (1.0 - q_prob) * d_dmu
+                p_hat = _clamp(g + span * q_prob, EPS, 1.0 - EPS)
+                j_mu = span * dq_dmu
+                g_mu += ((p_hat - y) / (p_hat * (1.0 - p_hat))) * j_mu
+                h_mu += (j_mu * j_mu) / (p_hat * (1.0 - p_hat))
+                err_sig = y - p_hat
+                for idx_pos, (ci, w) in enumerate(links_i):
+                    d_tilde = _sigmoid(-(th[ci] - (kc_mu[ci] + d_mu)))
+                    s_l[ci], s_s[ci] = _stability_transition(
+                        s_l[ci], s_s[ci], dts[idx_pos], r_pres[idx_pos], y, w_eff, err_loss, w, ALPHA_SPACE_DEFAULT, d_tilde
+                    )
+                    th[ci] = _clamp(th[ci] + 0.25 * w * err_sig, -5.0, 5.0)
+                    last_t[ci] = at_d
+            step = -g_mu / max(EPS, h_mu)
+            d_mu = _clamp(d_mu + step, DELTA_MU_MIN, DELTA_MU_MAX)
+            if abs(step) < 1e-4:
+                break
+        return {
+            "fit_status": "prior_locked",
+            "tier": 0,
+            "effective_evidence": float(n_eff),
+            "off_anchor_count": 0,
+            "regularization_strength": lam_mu_early,
+            "parameter_bounds": default_bounds,
+            "log_kappa": 0.0,
+            "delta_gamma": 0.0,
+            "delta_gamma_kli": {},
+            "alpha_space": ALPHA_SPACE_DEFAULT,
+            "delta_slip": 0.0,
+            "delta_mu": d_mu,
+            "kc_log_s": {},
+            "item_delta_b": {},
+        }
 
     # First pass at prior to measure off-anchor Fisher information N_off_anchor
     s_l_probe = [BASE_S_LONG] * n_kc
@@ -412,21 +496,23 @@ def _fit_empirical_bayes_v5(valid_obs, kli_by_kc, kli_profiles):
             th_probe[ci] = _clamp(th_probe[ci] + 0.20 * w * (y - 0.5), -5.0, 5.0)
             last_t_probe[ci] = at_d
 
-    unlock_shape = n_eff >= 150 and off_anchor >= 40
-    is_tier3 = n_eff >= 500 and off_anchor >= 100
+    unlock_shape = (n_eff >= 60 and off_anchor >= 20)
+    is_tier3 = n_eff >= 500
     tier = 3 if is_tier3 else (2 if unlock_shape else 1)
     fit_status = "individualized_map" if is_tier3 else "regularized_map"
-    lam_k = 1.5 if unlock_shape else 2.0
-    lam_g = 6.0 if unlock_shape else 1e6
-    lam_a = 1.5 if unlock_shape else 2.0
-    lam_s = 35.0 if unlock_shape else 50.0
+    lam_k = 1.5 if n_eff >= 150 else 2.0
+    lam_g = (6.0 if (n_eff >= 150 and off_anchor >= 40) else 12.0) if unlock_shape else 1e6
+    lam_a = 1.0 if n_eff >= 150 else 1.5
+    lam_s = 35.0 if n_eff >= 150 else 50.0
+    lam_mu = 1.4
 
     log_k = 0.0
     d_gamma = 0.0
     alpha_sp = ALPHA_SPACE_DEFAULT
     d_slip = 0.0
+    d_mu = 0.0
 
-    def eval_obj_grad_hess(lk, dg, asp, ds):
+    def eval_obj_grad_hess(lk, dg, asp, ds, dmu):
         exp_lk = exp(lk)
         exp_dg = exp(dg)
         gammas = [_clamp(gb * exp_dg, GAMMA_MIN, GAMMA_MAX) for gb in kc_gamma_base]
@@ -435,7 +521,7 @@ def _fit_empirical_bayes_v5(valid_obs, kli_by_kc, kli_profiles):
 
         s_l = [BASE_S_LONG] * n_kc
         s_s = [INIT_S_SHORT] * n_kc
-        th = list(kc_mu)
+        th = [m + dmu for m in kc_mu]
         last_t = [-1e18] * n_kc
         ds_da = [0.0] * n_kc
 
@@ -444,13 +530,21 @@ def _fit_empirical_bayes_v5(valid_obs, kli_by_kc, kli_profiles):
             + (0.5 * lam_g * dg * dg if unlock_shape else 0.0)
             + 0.5 * lam_a * ((asp - ALPHA_SPACE_DEFAULT) ** 2)
             + 0.5 * lam_s * ds * ds
+            + 0.5 * lam_mu * dmu * dmu
         )
-        grad = [lam_k * lk, (lam_g * dg if unlock_shape else 0.0), lam_a * (asp - ALPHA_SPACE_DEFAULT), lam_s * ds]
+        grad = [
+            lam_k * lk,
+            (lam_g * dg if unlock_shape else 0.0),
+            lam_a * (asp - ALPHA_SPACE_DEFAULT),
+            lam_s * ds,
+            lam_mu * dmu,
+        ]
         hess = [
-            [lam_k, 0.0, 0.0, 0.0],
-            [0.0, lam_g, 0.0, 0.0],
-            [0.0, 0.0, lam_a, 0.0],
-            [0.0, 0.0, 0.0, lam_s],
+            [lam_k, 0.0, 0.0, 0.0, 0.0],
+            [0.0, lam_g, 0.0, 0.0, 0.0],
+            [0.0, 0.0, lam_a, 0.0, 0.0],
+            [0.0, 0.0, 0.0, lam_s, 0.0],
+            [0.0, 0.0, 0.0, 0.0, lam_mu],
         ]
 
         for at_d, y, w_eff, err_loss, a, b, g, s, is_comp, _, links_i in packed:
@@ -458,12 +552,11 @@ def _fit_empirical_bayes_v5(valid_obs, kli_by_kc, kli_profiles):
             span = max(EPS, 1.0 - g - s_eff)
             r_pres = []
             dts = []
-            n_links = len(links_i)
             q_val = 1.0 if not is_comp else 0.0
             d_lk = 0.0
             d_dg = 0.0
             d_as = 0.0
-            d_ds_q = 0.0
+            d_dmu = 0.0
             for ci, w in links_i:
                 prev = last_t[ci]
                 dt_raw = None if prev < -1e17 else max(0.0, at_d - prev)
@@ -479,7 +572,7 @@ def _fit_empirical_bayes_v5(valid_obs, kli_by_kc, kli_profiles):
                 if not is_comp:
                     q_c = (p_c ** w) if p_c > EPS else EPS
                     q_val *= q_c
-                    # Exact chain rule sensitivities wrt (lk, dg, alpha_space)
+                    d_dmu += w * a * (1.0 - p_c)
                     if dt > 0.0:
                         denom = max(EPS, s_l[ci] * kc_kappa[ci] * exp_lk)
                         x = dt / denom
@@ -496,6 +589,7 @@ def _fit_empirical_bayes_v5(valid_obs, kli_by_kc, kli_profiles):
                         d_as += coeff * dlnr_das
                 else:
                     q_val += w * th_eff
+                    d_dmu += w
                     if dt > 0.0:
                         denom = max(EPS, s_l[ci] * kc_kappa[ci] * exp_lk)
                         x = dt / denom
@@ -515,6 +609,7 @@ def _fit_empirical_bayes_v5(valid_obs, kli_by_kc, kli_profiles):
                 dq_dlk = q_val * d_lk
                 dq_ddg = q_val * d_dg
                 dq_das = q_val * d_as
+                dq_dmu = q_val * d_dmu
                 q_prob = _clamp(q_val, EPS, 1.0 - EPS)
             else:
                 q_prob = _sigmoid(a * (q_val - b))
@@ -522,6 +617,7 @@ def _fit_empirical_bayes_v5(valid_obs, kli_by_kc, kli_profiles):
                 dq_dlk = scale_c * d_lk
                 dq_ddg = scale_c * d_dg
                 dq_das = scale_c * d_as
+                dq_dmu = scale_c * d_dmu
 
             p_hat = _clamp(g + span * q_prob, EPS, 1.0 - EPS)
             nll -= y * log(p_hat) + (1.0 - y) * log(1.0 - p_hat)
@@ -532,12 +628,13 @@ def _fit_empirical_bayes_v5(valid_obs, kli_by_kc, kli_profiles):
                 (span * dq_ddg if unlock_shape else 0.0),
                 span * dq_das,
                 -q_prob,
+                span * dq_dmu,
             )
-            for r in range(4):
+            for r in range(5):
                 grad[r] += dp_d * j_vec[r]
                 jr = j_vec[r]
                 if jr != 0.0:
-                    for c_idx in range(4):
+                    for c_idx in range(5):
                         hess[r][c_idx] += fisher * jr * j_vec[c_idx]
 
             # Causal state update for next event
@@ -545,7 +642,7 @@ def _fit_empirical_bayes_v5(valid_obs, kli_by_kc, kli_profiles):
             for idx_pos, (ci, w) in enumerate(links_i):
                 dt_raw = dts[idx_pos]
                 r_pre = r_pres[idx_pos]
-                d_tilde = _sigmoid(-(th[ci] - kc_mu[ci]))
+                d_tilde = _sigmoid(-(th[ci] - (kc_mu[ci] + dmu)))
                 s_before = s_l[ci]
                 s_l[ci], s_s[ci] = _stability_transition(
                     s_l[ci], s_s[ci], dt_raw, r_pre, y, w_eff, err_loss, w, asp, d_tilde
@@ -558,8 +655,8 @@ def _fit_empirical_bayes_v5(valid_obs, kli_by_kc, kli_profiles):
                 last_t[ci] = at_d
         return nll, grad, hess
 
-    cur_nll, cur_grad, cur_hess = eval_obj_grad_hess(log_k, d_gamma, alpha_sp, d_slip)
-    for _ in range(7):
+    cur_nll, cur_grad, cur_hess = eval_obj_grad_hess(log_k, d_gamma, alpha_sp, d_slip, d_mu)
+    for _ in range(5):
         step_vec = _cholesky_solve(cur_hess, [-g for g in cur_grad])
         if step_vec is None:
             break
@@ -571,13 +668,14 @@ def _fit_empirical_bayes_v5(valid_obs, kli_by_kc, kli_profiles):
         accepted = False
         scale = 1.0
         for _ in range(4):
-            cand_lk = _clamp(log_k + scale * step_vec[0], -0.7, 0.7)
+            cand_lk = _clamp(log_k + scale * step_vec[0], -0.9, 1.1)
             cand_dg = _clamp(d_gamma + scale * step_vec[1], -0.55, 0.55) if unlock_shape else 0.0
-            cand_as = _clamp(alpha_sp + scale * step_vec[2], 0.35, 3.0)
+            cand_as = _clamp(alpha_sp + scale * step_vec[2], 0.35, 7.5)
             cand_ds = _clamp(d_slip + scale * step_vec[3], -0.08, 0.08)
-            cand_nll, cand_grad, cand_hess = eval_obj_grad_hess(cand_lk, cand_dg, cand_as, cand_ds)
+            cand_dm = _clamp(d_mu + scale * step_vec[4], DELTA_MU_MIN, DELTA_MU_MAX)
+            cand_nll, cand_grad, cand_hess = eval_obj_grad_hess(cand_lk, cand_dg, cand_as, cand_ds, cand_dm)
             if isfinite(cand_nll) and cand_nll <= cur_nll + 1e-9:
-                log_k, d_gamma, alpha_sp, d_slip = cand_lk, cand_dg, cand_as, cand_ds
+                log_k, d_gamma, alpha_sp, d_slip, d_mu = cand_lk, cand_dg, cand_as, cand_ds, cand_dm
                 cur_nll, cur_grad, cur_hess = cand_nll, cand_grad, cand_hess
                 accepted = True
                 break
@@ -596,7 +694,7 @@ def _fit_empirical_bayes_v5(valid_obs, kli_by_kc, kli_profiles):
         exp_dg = exp(d_gamma)
         s_l = [BASE_S_LONG] * n_kc
         s_s = [INIT_S_SHORT] * n_kc
-        th = list(kc_mu)
+        th = [m + d_mu for m in kc_mu]
         last_t = [-1e18] * n_kc
         kli_grad = defaultdict(float)
         kli_hess = defaultdict(float)
@@ -635,7 +733,7 @@ def _fit_empirical_bayes_v5(valid_obs, kli_by_kc, kli_profiles):
                         j_val = w * a * kc_psi[ci] * dlnr_ddg * span * q_prob * (1.0 - q_prob)
                         kli_grad[kli_name] += (p_hat - y) / (p_hat * (1.0 - p_hat)) * j_val
                         kli_hess[kli_name] += (j_val * j_val) / (p_hat * (1.0 - p_hat))
-                d_tilde = _sigmoid(-(th[ci] - kc_mu[ci]))
+                d_tilde = _sigmoid(-(th[ci] - (kc_mu[ci] + d_mu)))
                 s_l[ci], s_s[ci] = _stability_transition(
                     s_l[ci], s_s[ci], dt_raw, r_pre, y, w_eff, err_loss, w, alpha_sp, d_tilde
                 )
@@ -663,6 +761,7 @@ def _fit_empirical_bayes_v5(valid_obs, kli_by_kc, kli_profiles):
         "delta_gamma_kli": delta_gamma_kli,
         "alpha_space": alpha_sp,
         "delta_slip": d_slip,
+        "delta_mu": d_mu,
         "kc_log_s": kc_log_s,
         "item_delta_b": item_delta_b,
     }
@@ -679,6 +778,7 @@ def _compute_causal_dynamics_and_fire(
     delta_gamma_kli,
     alpha_space,
     per_kc_log_s,
+    delta_mu=0.0,
 ):
     """Strict causal forward replay of dual-track stability + FIRe 2.0 implicit reviews."""
     exp_lk = exp(log_kappa_personal)
@@ -727,8 +827,9 @@ def _compute_causal_dynamics_and_fire(
                 interval_days[kc].append(dt_raw)
             offsets[kc] = prof["psi"] * log(r_pre if r_pre > EPS else EPS)
 
-            th_c = online_theta.get(kc, prof["mu"])
-            d_tilde = _sigmoid(-(th_c - prof["mu"]))
+            base_mu = prof["mu"] + delta_mu
+            th_c = online_theta.get(kc, base_mu)
+            d_tilde = _sigmoid(-(th_c - base_mu))
             s_l_next, s_s_next = _stability_transition(
                 s_l, s_s, dt_raw, r_pre, y, w_eff, err_loss, w, alpha_space, d_tilde
             )
@@ -746,7 +847,8 @@ def _compute_causal_dynamics_and_fire(
                     if p not in kli_by_kc:
                         continue
                     p_prof = kli_profiles[kli_by_kc[p]]
-                    th_p = online_theta.get(p, p_prof["mu"])
+                    p_base_mu = p_prof["mu"] + delta_mu
+                    th_p = online_theta.get(p, p_base_mu)
                     gate = gate_c * _sigmoid(2.0 * (th_p - FIRE_THETA_GATE))
                     r_star = r_mrr_by_kli[kli_by_kc[p]]
                     if p in direct_observed and p in t_eff:
@@ -755,7 +857,7 @@ def _compute_causal_dynamics_and_fire(
                         disc = _clamp((1.0 - r_p) / max(EPS, 1.0 - r_star), 0.0, 1.15)
                         c_fire = _clamp(e_path * gate * disc * w, 0.0, FIRE_MAX_PATH_WEIGHT)
                         if c_fire > 1e-5:
-                            d_p = _sigmoid(-(th_p - p_prof["mu"]))
+                            d_p = _sigmoid(-(th_p - p_base_mu))
                             unit_gain = _unit_recall_gain(s_long[p], d_p, r_p, alpha_space)
                             s_p_before = s_long[p]
                             s_long[p] = min(MAX_STABILITY_DAYS, s_long[p] * (1.0 + c_fire * unit_gain))
@@ -817,8 +919,8 @@ def _compute_crossing_v5(
     return _days_to_iso(now_days + 0.5 * (lo + hi))
 
 
-def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_version=None):
-    """Derive learner/cognition@5 tristate beliefs_v2 and V1-compatible state_vector."""
+def _derive_impl(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_version=None):
+    """Internal implementation returning (CognitionResult, posterior_dict)."""
     ts_cache = {}
     now_days = _ts_to_days(slice_data["as_of_at"], ts_cache)
     if prior_bundle_path is _USE_SHIPPED_DEFAULT:
@@ -855,13 +957,14 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
     ]
     clean_indep_obs.sort(key=lambda o: (o["at_days"], o["ev_ref"]))
 
-    # Pillar B: 4-tier identifiable EB MAP
+    # Pillar B: 4-tier identifiable EB MAP + hierarchical learner ability intercept
     fit = _fit_empirical_bayes_v5(clean_indep_obs, kli_by_kc, kli_profiles)
     log_kappa_personal = fit["log_kappa"]
     delta_gamma = fit["delta_gamma"]
     delta_gamma_kli = fit["delta_gamma_kli"]
     alpha_space = fit["alpha_space"]
     delta_slip = fit["delta_slip"]
+    delta_mu = fit["delta_mu"]
     per_kc_log_s = fit["kc_log_s"]
     per_item_delta_b = fit["item_delta_b"]
     exp_lk = exp(log_kappa_personal)
@@ -897,6 +1000,7 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
         delta_gamma_kli,
         alpha_space,
         per_kc_log_s,
+        delta_mu,
     )
 
     active_obs = []
@@ -915,7 +1019,7 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
         })
 
     active_kcs = sorted({kc for obs in active_obs for kc, _ in obs["kc_links"]})
-    prior_mean = {kc: kli_profiles[kli_by_kc[kc]]["mu"] for kc in active_kcs}
+    prior_mean = {kc: _clamp(kli_profiles[kli_by_kc[kc]]["mu"] + delta_mu, -5.5, 5.5) for kc in active_kcs}
     prior_var = {kc: kli_profiles[kli_by_kc[kc]]["tau"] ** 2 for kc in active_kcs}
     theta_hat, var_hat, cov_blocks, truncated_kcs = _solve_joint_map(active_kcs, active_obs, prior_mean, prior_var)
 
@@ -1076,9 +1180,9 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
             (p, w, ref) for p, w, _, _, ref in graph["prereq_in"].get(kc, ()) if p in propagated_mean
         ]
         if parents_with_support:
-            mean_shift = RHO_GRAPH * fsum(w * propagated_mean[p] for p, w, _ in parents_with_support)
+            mean_shift = RHO_GRAPH * fsum(w * (propagated_mean[p] - delta_mu) for p, w, _ in parents_with_support)
             var_add = (RHO_GRAPH ** 2) * fsum((w ** 2) * propagated_var[p] for p, w, _ in parents_with_support)
-            propagated_mean[kc] = _clamp(prof["mu"] + mean_shift, -6.0, 6.0)
+            propagated_mean[kc] = _clamp(prof["mu"] + delta_mu + mean_shift, -6.0, 6.0)
             propagated_var[kc] = prof["tau"] ** 2 + var_add
             refs = []
             seen_r = set()
@@ -1147,7 +1251,7 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
             belief = {**common, "state": "unknown", "reason": "unlocalized-multi-kc-evidence", "needed": ["isolated-single-kc-probe"]}
         elif fire_prior_credit[kc] > 0.0 and fire_basis_refs[kc]:
             prof = kli_profiles[kli]
-            fire_mean = _clamp(prof["mu"] + min(0.8, 0.45 * log(1.0 + fire_prior_credit[kc])), -6.0, 6.0)
+            fire_mean = _clamp(prof["mu"] + delta_mu + min(0.8, 0.45 * log(1.0 + fire_prior_credit[kc])), -6.0, 6.0)
             fire_std = sqrt(prof["tau"] ** 2 + 0.35)
             prob, interval = _gh_predict(fire_mean, fire_std, *read_irt)
             belief = {
@@ -1171,7 +1275,7 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
         elif unmapped_refs_by_kc.get(kc):
             prof = kli_profiles[kli]
             avg_y = fsum(unmapped_signal_by_kc[kc]) / len(unmapped_signal_by_kc[kc])
-            soft_mean = _clamp(prof["mu"] + 0.35 * (avg_y - 0.5), -6.0, 6.0)
+            soft_mean = _clamp(prof["mu"] + delta_mu + 0.35 * (avg_y - 0.5), -6.0, 6.0)
             soft_std = sqrt(prof["tau"] ** 2 + 0.5)
             prob, interval = _gh_predict(soft_mean, soft_std, *read_irt)
             belief = {
@@ -1408,4 +1512,90 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
         result["r_now"] = state_vector[0]["r_now"]
         if "crossing_at" in state_vector[0]:
             result["crossing_at"] = state_vector[0]["crossing_at"]
+
+    posterior = {
+        "observed_summary": observed_summary,
+        "propagated_mean": propagated_mean,
+        "propagated_var": propagated_var,
+        "fire_prior_credit": dict(fire_prior_credit),
+        "kli_by_kc": kli_by_kc,
+        "kli_profiles": kli_profiles,
+        "fit": fit,
+        "delta_mu": delta_mu,
+        "delta_slip": delta_slip,
+        "per_item_delta_b": per_item_delta_b,
+        "r_mrr_by_kli": r_mrr_by_kli,
+    }
+    return result, posterior
+
+
+def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_version=None):
+    """Derive learner/cognition@5 tristate beliefs_v2 and V1-compatible state_vector."""
+    result, _ = _derive_impl(slice_data, prior_bundle_path, expected_prior_version)
     return result
+
+
+def derive_with_posterior(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_version=None):
+    """Derive learner/cognition@5 result along with its exact latent posterior for item prediction."""
+    return _derive_impl(slice_data, prior_bundle_path, expected_prior_version)
+
+
+def predict_item_probability(posterior, item_model, kc_links, item_key=None, is_comp=False):
+    """Exact Gauss-Hermite predictive probability for a target item from cognition@5 posterior."""
+    a = float(item_model.get("a", 1.15))
+    b = float(item_model.get("b", 0.0))
+    g = float(item_model.get("g", 0.05))
+    s = float(item_model.get("s", 0.05))
+    if item_key is not None:
+        b = _clamp(b + posterior["per_item_delta_b"].get(item_key, 0.0), -6.0, 6.0)
+    s_eff = _effective_slip(g, s, posterior["delta_slip"])
+    span = max(EPS, 1.0 - g - s_eff)
+
+    obs_sum = posterior["observed_summary"]
+    prop_m = posterior["propagated_mean"]
+    prop_v = posterior["propagated_var"]
+    fire_c = posterior["fire_prior_credit"]
+    kli_by_kc = posterior["kli_by_kc"]
+    kli_profiles = posterior["kli_profiles"]
+    delta_mu = posterior["delta_mu"]
+
+    kc_dists = []
+    for kc, w in kc_links:
+        kli = kli_by_kc.get(kc, "procedural_fluency")
+        prof = kli_profiles[kli]
+        if kc in obs_sum:
+            info = obs_sum[kc]
+            r_c = info["r_curve"]
+            th_eff = info["theta"] + prof["psi"] * log(r_c if r_c > EPS else EPS)
+            var = info["var"]
+        elif fire_c.get(kc, 0.0) > 0.0:
+            th_eff = _clamp(prof["mu"] + delta_mu + min(0.8, 0.45 * log(1.0 + fire_c[kc])), -6.0, 6.0)
+            var = prof["tau"] ** 2 + 0.35
+        elif kc in prop_m:
+            th_eff = prop_m[kc]
+            var = prop_v[kc]
+        else:
+            th_eff = _clamp(prof["mu"] + 0.5 * delta_mu, -5.5, 5.5)
+            var = prof["tau"] ** 2 + 0.25
+        kc_dists.append((th_eff, sqrt(max(1e-6, var)), float(w)))
+
+    if not kc_dists:
+        return 0.5
+    if len(kc_dists) == 1:
+        th_eff, std, w = kc_dists[0]
+        if abs(w - 1.0) < 1e-6:
+            p, _ = _gh_predict(th_eff, std, a, b, g, s_eff)
+            return _clamp(p, 1e-4, 1.0 - 1e-4)
+        p_raw, _ = _gh_predict(th_eff, std, a, b, 0.0, 0.0)
+        return _clamp(g + span * (max(EPS, p_raw) ** w), 1e-4, 1.0 - 1e-4)
+    if is_comp:
+        mean_sum = fsum(w * m for m, _, w in kc_dists)
+        std_sum = sqrt(fsum((w * sd) ** 2 for _, sd, w in kc_dists))
+        p, _ = _gh_predict(mean_sum, std_sum, a, b, g, s_eff)
+        return _clamp(p, 1e-4, 1.0 - 1e-4)
+
+    q_prod = 1.0
+    for th_eff, std, w in kc_dists:
+        p_raw, _ = _gh_predict(th_eff, std, a, b, 0.0, 0.0)
+        q_prod *= max(EPS, p_raw) ** w
+    return _clamp(g + span * q_prod, 1e-4, 1.0 - 1e-4)

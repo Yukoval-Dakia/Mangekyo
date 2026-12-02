@@ -130,3 +130,31 @@ it.for([{ reason: 'timed out', script: 'import sys\nfor _ in sys.stdin: pass' },
     expect(await h.derive(cognition, sample)).toMatchObject({ kind: 'ok', outcome: { kind: 'value' } });
     expect(starts).toBe(2);
   });
+
+it('derives learner/cognition@5 through TS host IPC with S0(y), FIRe decoupling, and zero assisted contamination', async () => {
+  const mkEv = (ref: string, kc: string, occurred_at: string, outcome: 'correct' | 'incorrect', help_level = 'independent') => ({
+    ...sample.events[0]!, ref, rev: 1, concept_ids: [kc], occurred_at, outcome, help_level,
+  });
+  const graph = {
+    nodes: [{ kc_id: 'A', kli_profile: 'procedural_fluency' }, { kc_id: 'B', kli_profile: 'procedural_fluency' }, { kc_id: 'C', kli_profile: 'procedural_fluency' }],
+    edges: [
+      { from_kc_id: 'B', to_kc_id: 'A', kind: 'encompasses', weight: 0.7, verified: true, ref: { id: 'e1', rev: 1 } },
+      { from_kc_id: 'C', to_kc_id: 'B', kind: 'prereq_of', weight: 0.8, verified: true, ref: { id: 'e2', rev: 1 } },
+    ],
+  };
+  const base = { ...sample, as_of_at: '2026-11-28T00:00:00Z', concept_graph: graph, events: [
+    mkEv('e-a', 'A', '2026-11-20T00:00:00Z', 'correct'), mkEv('e-c', 'C', '2026-11-20T00:00:00Z', 'incorrect'),
+    mkEv('e-b', 'B', '2026-11-26T00:00:00Z', 'correct'),
+  ] };
+  const r1 = await host.derive('learner/cognition@5', base);
+  const r2 = await host.derive('learner/cognition@5', { ...base, events: [...base.events, mkEv('e-h', 'C', '2026-11-27T00:00:00Z', 'correct', 'solution_seen')] });
+  if (r1.kind !== 'ok' || r1.outcome.kind !== 'value' || !isCognitionResult(r1.outcome.value)) throw new Error('cognition@5 failed: ' + JSON.stringify(r1));
+  if (r2.kind !== 'ok' || r2.outcome.kind !== 'value' || !isCognitionResult(r2.outcome.value)) throw new Error('cognition@5 assisted failed');
+  const bMap = new Map(r1.outcome.value.beliefs_v2!.map(b => [b.kc_id, b]));
+  expect(r1.outcome.value.method_version).toBe('cognition@5');
+  expect(bMap.get('A')?.stability_days).toBeGreaterThan(2.5);
+  expect(bMap.get('C')?.stability_days).toBeLessThan(1.0);
+  expect(JSON.stringify(bMap.get('A')?.joint_diagnostics ?? [])).toContain('implicit_fire_v5:B');
+  expect(JSON.stringify(bMap.get('C')?.joint_diagnostics ?? [])).not.toContain('implicit_fire_v5');
+  expect(r2.outcome.value.beliefs_v2?.find(b => b.kc_id === 'C')?.probability).toBe(bMap.get('C')?.probability);
+});

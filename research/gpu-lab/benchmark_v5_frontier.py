@@ -37,6 +37,7 @@ for p in (str(SCRIPT_DIR), str(DERIVER_DIR)):
 import cognition as cognition_v3  # noqa: E402
 import cognition_v4  # noqa: E402
 import cognition_v5  # noqa: E402
+from calibrate_v5_priors import calibrate_kli_priors_torch, export_verified_prior_bundle  # noqa: E402
 from baselines_torch import (  # noqa: E402
     TORCH_AVAILABLE,
     _prepare_fsrs5_kc_sequences,
@@ -466,6 +467,8 @@ def evaluate_mangekyo_deriver(
     test_rows: list[dict[str, Any]],
     graph: dict[str, Any],
     max_students: int = 24,
+    prior_bundle_path: Path | None = None,
+    use_exact_gh: bool = False,
 ) -> dict[str, Any]:
     """Run real production cognition_v3 / v4 / v5 sequentially (strict prequential 1-step ahead)."""
     by_student: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -488,11 +491,8 @@ def evaluate_mangekyo_deriver(
         seq = sorted(by_student[sid], key=lambda r: (r["timestamp_s"], r["sequence_order"], r["event_id"]))
         history_events: list[dict[str, Any]] = []
         indep_seen = 0
-        last_result: dict[str, Any] | None = None
-        last_as_of_day = 0.0
 
         for idx, row in enumerate(seq):
-            cur_day = row["timestamp_s"] / 86400.0
             # Re-derive at current timestamp before seeing outcome (strict causal prequential!)
             if row["help_level"] == "independent" and history_events:
                 sl = {
@@ -507,12 +507,17 @@ def evaluate_mangekyo_deriver(
                     "candidate_pool": [],
                 }
                 t0 = time.perf_counter()
-                res = deriver_mod.derive(sl, prior_bundle_path=None) if name != "cognition@3" else deriver_mod.derive(sl)
+                if name == "cognition@3":
+                    res = deriver_mod.derive(sl)
+                    post = None
+                elif use_exact_gh and hasattr(deriver_mod, "derive_with_posterior"):
+                    res, post = deriver_mod.derive_with_posterior(sl, prior_bundle_path=prior_bundle_path)
+                else:
+                    res = deriver_mod.derive(sl, prior_bundle_path=prior_bundle_path)
+                    post = None
                 latencies_ms.append((time.perf_counter() - t0) * 1000.0)
-                last_result = res
-                last_as_of_day = cur_day
 
-                # Predict item probability from belief_v2 (or state_vector for v3) using item IRT
+                # Predict item probability from belief_v2 (or exact posterior for v5 exact-GH)
                 if name == "cognition@3":
                     sv_map = {r["concept_id"]: r["r_now"] for r in res.get("state_vector", []) if r.get("state") == "known"}
                     ps = [sv_map.get(kc, 0.5) for kc in row["kc_ids"]]
@@ -520,21 +525,29 @@ def evaluate_mangekyo_deriver(
                     for p_c, w in zip(ps, row["kc_weights"]):
                         pred *= max(1e-4, min(1.0 - 1e-4, p_c)) ** w
                 else:
-                    b_map = {b["kc_id"]: b for b in res.get("beliefs_v2", [])}
                     # Safety gate check: no observed belief without independent evidence
                     for b in res.get("beliefs_v2", []):
                         if b["state"] == "observed" and not b.get("evidence_refs"):
                             hard_gates["missing_witness"] += 1
-                    im = row["item_model"]
-                    q_prod = 1.0
-                    for kc, w in zip(row["kc_ids"], row["kc_weights"]):
-                        b = b_map.get(kc)
-                        p_kc = b["probability"] if (b and b["state"] in ("observed", "prior_belief")) else 0.5
-                        # Convert belief prob at default item back to effective logit then apply item (a,b)
-                        p_cl = max(0.03, min(0.97, p_kc))
-                        th_est = math.log(p_cl / (1.0 - p_cl)) / 1.15
-                        q_prod *= (_sigmoid(im["a"] * (th_est - im["b"])) ** w)
-                    pred = max(1e-4, min(1.0 - 1e-4, im["g"] + (1.0 - im["g"] - im["s"]) * q_prod))
+                    if post is not None:
+                        pred = deriver_mod.predict_item_probability(
+                            post,
+                            row["item_model"],
+                            list(zip(row["kc_ids"], row["kc_weights"])),
+                            item_key=row["item_id"],
+                        )
+                    else:
+                        b_map = {b["kc_id"]: b for b in res.get("beliefs_v2", [])}
+                        im = row["item_model"]
+                        q_prod = 1.0
+                        for kc, w in zip(row["kc_ids"], row["kc_weights"]):
+                            b = b_map.get(kc)
+                            p_kc = b["probability"] if (b and b["state"] in ("observed", "prior_belief")) else 0.5
+                            # Invert default read_irt (g=0.05, s=0.05, a=1.15) cleanly without double-counting g/s
+                            q_def = max(0.01, min(0.99, (p_kc - 0.05) / 0.90))
+                            th_est = math.log(q_def / (1.0 - q_def)) / 1.15
+                            q_prod *= (_sigmoid(im["a"] * (th_est - im["b"])) ** w)
+                        pred = max(1e-4, min(1.0 - 1e-4, im["g"] + (1.0 - im["g"] - im["s"]) * q_prod))
 
                 y_val = float(row["score"])
                 y_true.append(y_val)
@@ -576,8 +589,8 @@ def evaluate_mangekyo_deriver(
             "authorization": {"purpose": "teaching", "mode": "pinned", "verified": True},
             "concept_graph": graph, "omissions": [], "constraints": {}, "candidate_pool": [],
         }
-        r_a = deriver_mod.derive({**base_sl, "events": indep_only}, prior_bundle_path=None)
-        r_b = deriver_mod.derive({**base_sl, "events": with_assisted}, prior_bundle_path=None)
+        r_a = deriver_mod.derive({**base_sl, "events": indep_only}, prior_bundle_path=prior_bundle_path)
+        r_b = deriver_mod.derive({**base_sl, "events": with_assisted}, prior_bundle_path=prior_bundle_path)
         p_a = {b["kc_id"]: b.get("probability") for b in r_a["beliefs_v2"] if b["state"] == "observed"}
         p_b = {b["kc_id"]: b.get("probability") for b in r_b["beliefs_v2"] if b["state"] == "observed"}
         if p_a != p_b:
@@ -805,13 +818,37 @@ def run_regime(label: str, rows: list[dict[str, Any]], graph: dict[str, Any], ep
     split = build_forward_splits(rows, seed=42)
     assert_no_temporal_or_student_leakage(split)
     test_rows = split["test"]
-    out = {
+    out: dict[str, Any] = {
         "regime": label,
         "counts": {k: len(split[k]) for k in ("train", "valid", "test")},
         "models": [],
     }
-    for name, mod in [("cognition@5", cognition_v5), ("cognition@4", cognition_v4), ("cognition@3", cognition_v3)]:
-        out["models"].append(evaluate_mangekyo_deriver(name, mod, test_rows, graph))
+    # Offline Route-1 ML prior calibration strictly on train/valid (zero test leakage!)
+    cal_path: Path | None = None
+    if TORCH_AVAILABLE:
+        slug = "comprehensive" if "Comprehensive" in label else "flashcard"
+        cal_kli = calibrate_kli_priors_torch(split["train"], split["valid"], epochs=25, lr=0.08, seed=42)
+        cal_path = export_verified_prior_bundle(
+            cal_kli,
+            Path(f"/tmp/mangekyo-calibrated-prior-{slug}.json"),
+            version=f"kli-population-v2-{slug}",
+        )
+        out["calibrated_priors"] = cal_kli
+        out["models"].append(
+            evaluate_mangekyo_deriver(
+                "cognition@5 (ML-cal)",
+                cognition_v5,
+                test_rows,
+                graph,
+                prior_bundle_path=cal_path,
+                use_exact_gh=True,
+            )
+        )
+    out["models"].append(
+        evaluate_mangekyo_deriver("cognition@5 (0-shot)", cognition_v5, test_rows, graph, use_exact_gh=True)
+    )
+    out["models"].append(evaluate_mangekyo_deriver("cognition@4 (repaired)", cognition_v4, test_rows, graph))
+    out["models"].append(evaluate_mangekyo_deriver("cognition@3", cognition_v3, test_rows, graph))
     out["models"].extend(evaluate_torch_frontiers(split, epochs=epochs))
     return out
 
