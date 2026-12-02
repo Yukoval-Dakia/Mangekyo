@@ -21,9 +21,9 @@ export function buildContainerRunArgs(options: {
   must(nameValid, '容器名称必须是合法的 Docker 标识符。');
   intInRange(options.memoryMb, 32, 512, '容器内存');
   return [
-    'run', '--rm', '-i', '--name', options.containerName,
-    '--network=none', '--read-only', '--cap-drop=ALL', '--pids-limit=32',
-    '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m', '--security-opt=no-new-privileges',
+    'run', '--rm', '-i', '--pull=never', '--name', options.containerName,
+    '--network=none', '--read-only', '--cap-drop=ALL', '--pids-limit=32', '--ulimit', 'nofile=64:64',
+    '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m', '--security-opt=no-new-privileges',
     `--memory=${options.memoryMb}m`, `--memory-swap=${options.memoryMb}m`, '--cpus=0.5', '--user=65534:65534', image,
   ];
 }

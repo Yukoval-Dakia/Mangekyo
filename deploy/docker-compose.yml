@@ -114,11 +114,12 @@ services:
       # 单机私有 Compose 自动激活全部 7 条 PINNED Worker Deployment（worker.ts 仅放行 loopback 与本 compose 服务 temporal）；
       # MANGEKYO_BUILD_ID 保持缺省，由 sourceBuildId() 自动计算镜像源码指纹防跨版本碰撞（仍可在 .env 显式覆盖）。
       MANGEKYO_ACTIVATE_LOCAL_BUILD: "1"
-      # Python 计算沙箱由宿主机 Docker 提供；挂载 socket 后容器内 docker CLI 可用。
-      DOCKER_HOST: unix:///var/run/docker.sock
+      # 端口仅绑定 127.0.0.1；若向外部开放请在 .env 配置 MANGEKYO_ACCESS_TOKEN 并移除此声明。
+      MANGEKYO_LOOPBACK_ONLY_PROXY: "1"
+      MANGEKYO_ACCESS_TOKEN: ${MANGEKYO_ACCESS_TOKEN:-}
+      # 严禁将宿主机原始 /var/run/docker.sock 直接挂载进 Studio 容器；如需沙箱容器请另配最小权限 Docker Socket Proxy 并指定 DOCKER_HOST / MANGEKYO_CODE_SANDBOX_IMAGE。
     volumes:
       - intakedata:/data
-      - /var/run/docker.sock:/var/run/docker.sock
     ports:
       - "127.0.0.1:${STUDIO_PORT:-4317}:4317"
     healthcheck:

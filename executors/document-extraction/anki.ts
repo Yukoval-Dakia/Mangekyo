@@ -1,11 +1,10 @@
-import { unzipSync } from 'fflate';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { mkdir, open, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { zstdDecompressSync } from 'node:zlib';
+import { inflateRawSync, zstdDecompressSync } from 'node:zlib';
 
 export type VocabMediaRef = {
   readonly key: string;
@@ -102,8 +101,24 @@ type CleanedField = {
   readonly cloze?: { readonly target: string; readonly hint?: string };
 };
 
+function stripTagBlock(input: string, tag: string): string {
+  const lower = input.toLowerCase();
+  const open = `<${tag}`, close = `</${tag}`;
+  let out = '', cursor = 0;
+  for (;;) {
+    const start = lower.indexOf(open, cursor);
+    if (start < 0) return cursor === 0 ? input : out + input.slice(cursor);
+    const endTag = lower.indexOf(close, start + open.length);
+    if (endTag < 0) return out + input.slice(cursor);
+    const gt = lower.indexOf('>', endTag + close.length);
+    if (gt < 0) return out + input.slice(cursor);
+    out += input.slice(cursor, start);
+    cursor = gt + 1;
+  }
+}
+
 function cleanHtml(raw: string): CleanedField {
-  let source = raw.replace(/<script[\s\S]*?<\/script\s*>/gi, '').replace(/<style[\s\S]*?<\/style\s*>/gi, '');
+  let source = stripTagBlock(stripTagBlock(raw, 'script'), 'style');
   const mediaRefs: string[] = [];
   source = source.replace(/\[sound:([^\]]+)\]/g, (_whole, name: string) => {
     const key = sanitizeMediaKey(decodeEntities(name.trim()));
@@ -189,8 +204,13 @@ function parseMediaIndex(input: Buffer, metaHint: Buffer | undefined): Map<strin
   }
   if (zstdMagic || metaZstd) {
     try {
-      bytes = Buffer.from(zstdDecompressSync(bytes, { maxOutputLength: unzipTotalLimit }));
-    } catch {
+      const decompressed = Buffer.from(zstdDecompressSync(bytes, { maxOutputLength: 16 * 1024 * 1024 }));
+      if (bytes.length > 0 && decompressed.length > bombFloor && decompressed.length / bytes.length > bombRatio) {
+        fail(422, '压缩包内容异常，已拒绝导入。');
+      }
+      bytes = decompressed;
+    } catch (error) {
+      if (error instanceof VocabImportError) throw error;
       if (zstdMagic) fail(422, '牌组媒体索引解压失败。');
     }
   }
@@ -221,21 +241,56 @@ function parseMediaIndex(input: Buffer, metaHint: Buffer | undefined): Map<strin
   return mapping;
 }
 
-/* ---- zip：先扫中央目录 enforcing 配额，再按需懒解压 ---- */
+/* ---- zip：先扫中央目录 enforcing 配额，再按需用 zlib 硬上限懒解压 ---- */
 
-type ZipScanEntry = { readonly name: string; readonly compressed: number; readonly size: number };
+type ZipScanEntry = {
+  readonly name: string;
+  readonly compression: number;
+  readonly compressed: number;
+  readonly size: number;
+  readonly localHeaderOffset: number;
+};
+const maxZipEntries = 20_000;
 
 function scanZip(bytes: Buffer): ZipScanEntry[] {
+  if (bytes.length < 22) fail(400, '压缩包无法读取，文件可能已损坏。');
+  let eocd = -1;
+  const minOffset = Math.max(0, bytes.length - 65557);
+  for (let i = bytes.length - 22; i >= minOffset; i -= 1) {
+    if (bytes.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) fail(400, '压缩包无法读取，文件可能已损坏。');
+  let entryCount = bytes.readUInt16LE(eocd + 10);
+  let cdOffset = bytes.readUInt32LE(eocd + 16);
+  if (eocd >= 20 && bytes.readUInt32LE(eocd - 20) === 0x07064b50) {
+    const z64Off = Number(bytes.readBigUInt64LE(eocd - 12));
+    if (Number.isSafeInteger(z64Off) && z64Off >= 0 && z64Off + 56 <= bytes.length && bytes.readUInt32LE(z64Off) === 0x06064b50) {
+      entryCount = Number(bytes.readBigUInt64LE(z64Off + 32));
+      cdOffset = Number(bytes.readBigUInt64LE(z64Off + 48));
+    }
+  }
+  if (!Number.isSafeInteger(entryCount) || entryCount < 0 || entryCount > maxZipEntries || cdOffset > bytes.length) {
+    fail(422, '压缩包内容异常，已拒绝导入。');
+  }
   const entries: ZipScanEntry[] = [];
-  try {
-    unzipSync(bytes, {
-      filter: file => {
-        entries.push({ name: file.name, compressed: file.size, size: file.originalSize });
-        return false;
-      },
-    });
-  } catch {
-    fail(400, '压缩包无法读取，文件可能已损坏。');
+  const seen = new Set<string>();
+  let pos = cdOffset;
+  for (let i = 0; i < entryCount; i += 1) {
+    if (pos + 46 > bytes.length || bytes.readUInt32LE(pos) !== 0x02014b50) fail(400, '压缩包无法读取，文件可能已损坏。');
+    const compression = bytes.readUInt16LE(pos + 10);
+    const compressed = bytes.readUInt32LE(pos + 20);
+    const size = bytes.readUInt32LE(pos + 24);
+    const nameLen = bytes.readUInt16LE(pos + 28);
+    const extraLen = bytes.readUInt16LE(pos + 30);
+    const commentLen = bytes.readUInt16LE(pos + 32);
+    const localHeaderOffset = bytes.readUInt32LE(pos + 42);
+    const nextPos = pos + 46 + nameLen + extraLen + commentLen;
+    if (nextPos > bytes.length) fail(400, '压缩包无法读取，文件可能已损坏。');
+    const name = bytes.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
+    if (seen.has(name)) fail(422, '压缩包包含重复条目，已拒绝导入。');
+    seen.add(name);
+    entries.push({ name, compression, compressed, size, localHeaderOffset });
+    pos = nextPos;
   }
   return entries;
 }
@@ -248,23 +303,41 @@ function enforceZipQuotas(bytes: Buffer, entries: readonly ZipScanEntry[]) {
   if (compressed > 0 && total / compressed > bombRatio && total > bombFloor) fail(422, '压缩包内容异常，已拒绝导入。');
 }
 
-function extractZipFiles(bytes: Buffer, wanted: ReadonlySet<string>, sizeLimit: number, totalLimit = sizeLimit): Map<string, Buffer> {
+function extractZipFiles(bytes: Buffer, scan: readonly ZipScanEntry[], wanted: ReadonlySet<string>, sizeLimit: number, totalLimit = sizeLimit): Map<string, Buffer> {
   const out = new Map<string, Buffer>();
-  try {
-    const unzipped = unzipSync(bytes, {
-      filter: file => {
-        if (!wanted.has(file.name)) return false;
-        if (file.originalSize > sizeLimit) fail(413, '牌组内容超过大小上限。');
-        return true;
-      },
-    });
-    for (const [name, data] of Object.entries(unzipped)) out.set(name, Buffer.from(data));
-    let actual = 0;
-    for (const data of out.values()) actual += data.length;
+  let actual = 0;
+  for (const entry of scan) {
+    if (!wanted.has(entry.name)) continue;
+    if (entry.size > sizeLimit) fail(413, '牌组内容超过大小上限。');
+    const off = entry.localHeaderOffset;
+    if (off + 30 > bytes.length || bytes.readUInt32LE(off) !== 0x04034b50) fail(422, '压缩包内容解压失败。');
+    const dataStart = off + 30 + bytes.readUInt16LE(off + 26) + bytes.readUInt16LE(off + 28);
+    const dataEnd = dataStart + entry.compressed;
+    if (dataEnd > bytes.length) fail(422, '压缩包内容解压失败。');
+    const remaining = totalLimit - actual;
+    const entryLimit = Math.min(sizeLimit, remaining);
+    if (entryLimit < 0) fail(413, '牌组内容超过大小上限。');
+    const slice = bytes.subarray(dataStart, dataEnd);
+    let data: Buffer;
+    if (entry.compression === 0) {
+      if (slice.length > entryLimit) fail(413, '牌组内容超过大小上限。');
+      data = Buffer.from(slice);
+    } else if (entry.compression === 8) {
+      try {
+        data = inflateRawSync(slice, { maxOutputLength: entryLimit });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ERR_BUFFER_TOO_LARGE') fail(413, '牌组内容超过大小上限。');
+        fail(422, '压缩包内容解压失败。');
+      }
+    } else {
+      fail(422, '压缩包内容解压失败。');
+    }
+    if (entry.compressed > 0 && data.length > bombFloor && data.length / entry.compressed > bombRatio) {
+      fail(422, '压缩包内容异常，已拒绝导入。');
+    }
+    actual += data.length;
     if (actual > totalLimit) fail(413, '牌组内容超过大小上限。');
-  } catch (error) {
-    if (error instanceof VocabImportError) throw error;
-    fail(422, '压缩包内容解压失败。');
+    out.set(entry.name, data);
   }
   return out;
 }
@@ -284,7 +357,7 @@ type CollectionData = {
 };
 
 function tableExists(db: DatabaseSync, name: string) {
-  const row = db.prepare(`SELECT count(*) AS n FROM sqlite_master WHERE type IN ('table','view') AND name = ?`).get(name) as { n: number };
+  const row = db.prepare(`SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name) as { n: number };
   return Number(row.n) > 0;
 }
 
@@ -321,13 +394,19 @@ function readCollection(sqlite: Buffer): CollectionData {
   try {
     writeFileSync(path, sqlite, { mode: 0o600 });
     db = new DatabaseSync(path, { readOnly: true });
-    const colRow = db.prepare('SELECT models, decks FROM col').get() as { models?: unknown; decks?: unknown } | undefined;
+    for (const obj of db.prepare(`SELECT type, sql FROM sqlite_master`).all() as { type: unknown; sql: unknown }[]) {
+      if (obj.type === 'view' || obj.type === 'trigger') fail(422, '牌组数据库包含不受支持的视图或触发器。');
+      if (typeof obj.sql === 'string' && /^\s*create\s+virtual\s+table\b/i.test(obj.sql)) {
+        fail(422, '牌组数据库包含不受支持的虚拟表。');
+      }
+    }
+    const colRow = db.prepare('SELECT models, decks FROM col LIMIT 1').get() as { models?: unknown; decks?: unknown } | undefined;
     const colModels = jsonObject(colRow?.models);
     const colDecks = jsonObject(colRow?.decks);
     const models = new Map<string, readonly string[]>();
     if (tableExists(db, 'notetypes')) {
       try {
-        for (const row of db.prepare('SELECT id, config FROM notetypes').all() as { id: unknown; config: unknown }[]) {
+        for (const row of db.prepare('SELECT id, config FROM notetypes LIMIT 1000').all() as { id: unknown; config: unknown }[]) {
           const names = fieldNamesFromModel(jsonObject(row.config));
           if (names.length) models.set(sqlKey(row.id), names);
         }
@@ -342,7 +421,7 @@ function readCollection(sqlite: Buffer): CollectionData {
     const deckNames = new Map<string, string>();
     if (tableExists(db, 'decks')) {
       try {
-        for (const row of db.prepare('SELECT id, name FROM decks').all() as { id: unknown; name: unknown }[]) {
+        for (const row of db.prepare('SELECT id, name FROM decks LIMIT 1000').all() as { id: unknown; name: unknown }[]) {
           if (typeof row.name === 'string' && row.name) deckNames.set(sqlKey(row.id), row.name);
         }
       } catch { /* 老库无独立 decks 表时走 col.decks */ }
@@ -355,7 +434,7 @@ function readCollection(sqlite: Buffer): CollectionData {
     }
     const noteDeck = new Map<string, string>();
     if (tableExists(db, 'cards')) {
-      for (const row of db.prepare('SELECT nid, did FROM cards').all() as { nid: unknown; did: unknown }[]) {
+      for (const row of db.prepare('SELECT nid, did FROM cards LIMIT 100000').all() as { nid: unknown; did: unknown }[]) {
         const nid = sqlKey(row.nid);
         if (!noteDeck.has(nid)) {
           const name = deckNames.get(sqlKey(row.did));
@@ -364,7 +443,7 @@ function readCollection(sqlite: Buffer): CollectionData {
       }
     }
     const notes: RawNote[] = [];
-    for (const row of db.prepare('SELECT id, mid, tags, flds FROM notes').all() as { id: unknown; mid: unknown; tags: unknown; flds: unknown }[]) {
+    for (const row of db.prepare('SELECT id, mid, tags, flds FROM notes LIMIT 20001').all() as { id: unknown; mid: unknown; tags: unknown; flds: unknown }[]) {
       const nid = sqlKey(row.id);
       const fields = typeof row.flds === 'string' ? row.flds.split('\x1f') : [];
       const tags = typeof row.tags === 'string' ? row.tags.split(/\s+/).filter(Boolean) : [];
@@ -650,7 +729,7 @@ function collectMedia(
   if (!wanted.size) return [];
   const selected = [...wanted.entries()].sort((a, b) => a[0].localeCompare(b[0])).slice(0, vocabMediaCountLimit);
   if (wanted.size > selected.length) warnings.push(`媒体超过 ${vocabMediaCountLimit} 个上限，已保留前 ${selected.length} 个，其余安全跳过。`);
-  const files = extractZipFiles(zipBytes, new Set(selected.map(([zipName]) => zipName)), mediaFileLimit, mediaTotalLimit);
+  const files = extractZipFiles(zipBytes, scan, new Set(selected.map(([zipName]) => zipName)), mediaFileLimit, mediaTotalLimit);
   const media: VocabMediaRef[] = [];
   const usedKeys = new Set<string>();
   for (const [zipName, { logical }] of selected) {
@@ -684,25 +763,34 @@ function parseApkg(filename: string, bytes: Buffer): AnkiParseResult {
     : names.has('collection.anki21') ? 'collection.anki21'
     : names.has('collection.anki2') ? 'collection.anki2' : undefined;
   if (!collectionName) fail(422, '这不是一个可识别的 Anki 牌组（缺少集合数据库）。');
-  const collectionFiles = extractZipFiles(bytes, new Set([collectionName]), unzipTotalLimit);
+  const collectionFiles = extractZipFiles(bytes, scan, new Set([collectionName]), unzipTotalLimit);
   let sqlite = collectionFiles.get(collectionName);
   if (!sqlite) fail(422, '牌组集合数据库读取失败。');
   if (collectionName === 'collection.anki21b') {
+    const compressedLen = sqlite.length;
     try {
       sqlite = Buffer.from(zstdDecompressSync(sqlite, { maxOutputLength: unzipTotalLimit }));
     } catch {
       fail(422, '牌组集合数据库解压失败。');
     }
+    if (compressedLen > 0 && sqlite.length > bombFloor && sqlite.length / compressedLen > bombRatio) {
+      fail(422, '压缩包内容异常，已拒绝导入。');
+    }
   }
   const data = readCollection(sqlite);
   if (!data.notes.length) fail(422, '牌组里没有任何词条。');
   const indexNames = ['media', 'meta'].filter(name => names.has(name));
-  const indexFiles = indexNames.length ? extractZipFiles(bytes, new Set(indexNames), unzipTotalLimit) : new Map<string, Buffer>();
+  const indexFiles = indexNames.length ? extractZipFiles(bytes, scan, new Set(indexNames), unzipTotalLimit) : new Map<string, Buffer>();
   const mediaIndex = indexFiles.has('media') ? parseMediaIndex(indexFiles.get('media')!, indexFiles.get('meta')) : new Map<string, string>();
-  const rows = data.notes.map(note => note.fields);
+  const rowsByMid = new Map<string, string[][]>();
+  for (const note of data.notes) {
+    let bucket = rowsByMid.get(note.mid);
+    if (!bucket) { bucket = []; rowsByMid.set(note.mid, bucket); }
+    if (bucket.length < 200) bucket.push(note.fields as string[]);
+  }
   const rolesFor = (mid: string, width: number): RoleMap => {
     const names = data.models.get(mid) ?? [];
-    return inferRolesByName(names, width) ?? inferRolesByContent(rows.filter((_, index) => data.notes[index]!.mid === mid));
+    return inferRolesByName(names, width) ?? inferRolesByContent(rowsByMid.get(mid) ?? []);
   };
   const rolesCache = new Map<string, RoleMap>();
   const entries: ParsedVocabEntry[] = [];
@@ -823,13 +911,15 @@ export function parseMultipartFile(bytes: Buffer, contentType: string): { readon
   for (const part of parts) {
     const headerEnd = part.indexOf('\r\n\r\n');
     if (headerEnd < 0) continue;
-    const header = part.subarray(0, headerEnd).toString('latin1');
+    const header = part.subarray(0, headerEnd).toString('utf8');
     if (!/content-disposition:[^\n]*\bname="file"/i.test(header)) continue;
-    const filenameMatch = /filename="([^"]*)"/i.exec(header);
+    const extMatch = /\bfilename\*\s*=\s*utf-8''([^;\r\n]+)/i.exec(header);
+    const filenameMatch = /\bfilename="([^"]*)"/i.exec(header);
+    const rawName = (extMatch?.[1] ? safeVocabMediaKey(extMatch[1].trim()) : undefined) ?? filenameMatch?.[1] ?? 'import.bin';
     let body = part.subarray(headerEnd + 4);
     if (body.length >= 2 && body[body.length - 2] === 0x0d && body[body.length - 1] === 0x0a) body = body.subarray(0, body.length - 2);
     if (!body.length) fail(400, '上传的文件内容为空。');
-    return { filename: sanitizeMediaKey(filenameMatch?.[1] ?? 'import.bin') || 'import.bin', bytes: Buffer.from(body) };
+    return { filename: sanitizeMediaKey(rawName) || 'import.bin', bytes: Buffer.from(body) };
   }
   fail(400, 'multipart 请求里没有 file 字段。');
 }

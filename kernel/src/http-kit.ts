@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
@@ -223,9 +224,17 @@ const defaultCsp =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
   "font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'";
 
+function tokenMatches(actual: string | undefined, expected: string): boolean {
+  if (!actual) return false;
+  const a = Buffer.from(actual, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 export function createLocalSpaHttpServer(options: {
   readonly port: number;
   readonly allowedHostsEnv?: string | undefined;
+  readonly accessToken?: string | undefined;
   readonly webDistRoot: string;
   readonly spaPages: ReadonlySet<string>;
   readonly spaPageRegex: RegExp;
@@ -242,6 +251,7 @@ export function createLocalSpaHttpServer(options: {
       .map(h => h.trim().toLowerCase())
       .filter(Boolean),
   );
+  const accessToken = (options.accessToken ?? process.env.MANGEKYO_ACCESS_TOKEN)?.trim() ?? '';
   const hosts = new Set([...['localhost', '127.0.0.1', '[::1]'].map(host => `${host}:${options.port}`), ...extraHosts]);
   const resolvedRoot = resolve(options.webDistRoot);
   const server = createServer(async (req, res) => {
@@ -253,7 +263,7 @@ export function createLocalSpaHttpServer(options: {
       const host = req.headers.host?.toLowerCase();
       const origin = req.headers.origin?.toLowerCase();
       if (!host || !hosts.has(host)) {
-        console.warn('[studio-http] 403 host', { method: req.method, url: req.url, host });
+        console.warn('[studio-http] 403 host', { method: req.method, path: (req.url ?? '/').split('?', 1)[0], host });
         throw options.makeError(403, '此入口仅供本机页面使用。');
       }
       const url = new URL(req.url ?? '/', 'http://' + host);
@@ -272,12 +282,24 @@ export function createLocalSpaHttpServer(options: {
         console.warn('[studio-http] 403 origin', { method, path, host, origin });
         throw options.makeError(403, '此入口仅供本机页面使用。');
       }
+      const secSite = req.headers['sec-fetch-site'];
       const secMode = req.headers['sec-fetch-mode'];
       const secDest = req.headers['sec-fetch-dest'];
       const crossSiteNav = isPageGet && (secMode === 'navigate' || (!secMode && !secDest));
-      if (req.headers['sec-fetch-site'] === 'cross-site' && !crossSiteNav) {
-        console.warn('[studio-http] 403 cross-site', { method, path, secMode, secDest });
+      if (secSite && secSite !== 'same-origin' && secSite !== 'none' && !crossSiteNav) {
+        console.warn('[studio-http] 403 fetch-site', { method, path, secSite, secMode, secDest });
         throw options.makeError(403, '此入口仅供本机页面使用。');
+      }
+      if (
+        accessToken &&
+        (path === '/api' || path.startsWith('/api/')) &&
+        (options.oauthCallbackPath === undefined || path !== options.oauthCallbackPath)
+      ) {
+        const bearer = /^\s*Bearer\s+(\S+)\s*$/i.exec(req.headers.authorization ?? '')?.[1];
+        const cookieToken = /(?:^|;\s*)mangekyo_token=([^;\s]+)/.exec(req.headers.cookie ?? '')?.[1];
+        if (!tokenMatches(bearer ?? cookieToken, accessToken)) {
+          throw options.makeError(401, '需要有效访问令牌。');
+        }
       }
       if (options.beforeRoutes && (await options.beforeRoutes(req, res, path, method))) return;
       for (const entry of options.routes) {

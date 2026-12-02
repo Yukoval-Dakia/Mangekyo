@@ -51,6 +51,7 @@ export function dockerEnv(): NodeJS.ProcessEnv {
   return {
     PATH: basePathParts().join(':'), HOME: process.env.HOME ?? tmpdir(),
     LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8',
+    ...(process.env.DOCKER_HOST ? { DOCKER_HOST: process.env.DOCKER_HOST } : {}),
   };
 }
 

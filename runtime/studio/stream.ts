@@ -5,10 +5,10 @@ import {
   completeTurnStreamState as completeTurnStream,
   formatSseEvent,
   listenForTurnStreamEvents as listenForSessionEvents,
-  notifyTurnStreamSession as notifySession,
+  notifyTurnStreamSession,
   prepareTurnStreamTable as prepareSessionEvents,
-  publishTurnStreamActivity as publishSessionActivity,
-  publishTurnStreamDelta as publishSessionDelta,
+  publishTurnStreamActivity,
+  publishTurnStreamDelta,
   publishTurnStreamProgress,
   serveTurnSseStream,
 } from '../../kernel/src/stream-kit.ts';
@@ -25,10 +25,13 @@ import {
   RequestError, requireSessionTurn, resolveTurnAuthority, sessionMountPermissions,
   unavailableReplyMessage, unconfirmedReplyMessage,
 } from './sessions.ts';
-export {
-  completeTurnStream, listenForSessionEvents, notifySession,
-  prepareSessionEvents, publishSessionActivity, publishSessionDelta,
-};
+export { completeTurnStream, listenForSessionEvents, prepareSessionEvents };
+export const notifySession = (tx: Parameters<typeof notifyTurnStreamSession>[0], sessionId: string) =>
+  notifyTurnStreamSession(tx, sessionId, studioLearner);
+export const publishSessionDelta = (db: Db, session: string, turnId: string, seq: number, delta: string) =>
+  publishTurnStreamDelta(db, session, turnId, seq, delta, studioLearner);
+export const publishSessionActivity = <A extends { kind: string; delta?: string }>(db: Db, session: string, turnId: string, activity: A) =>
+  publishTurnStreamActivity(db, session, turnId, activity, studioLearner);
 export const publishTurnProgress = (
   db: Db, ref: WorkRef, turnId: string, sessionId: string, progress: TeachingProgress,
   validate: (tx: ReadTransaction) => Promise<Manifest>,
@@ -64,7 +67,7 @@ async function readSessionEvent(notion: NotionReadScope, sessionId: string) {
     };
     const mounts = status === 'pending' ? await turnArtifacts(tx, sessionId, row.id, check) : { snapshots: [], unconfirmed: [] };
     return {
-      session, mounts,
+      session, mounts, authority,
       row: { ...row, message, hasStudyKit, studyKit: value?.studyKit, phase: stream?.phase ?? null,
         revision: stream?.revision ?? null, draft: authority === 'authorized' ? (stream?.draft ?? null) : null },
     };
@@ -75,14 +78,13 @@ export function serveSessionEvents(
   knownMounts: ReadonlySet<string> = new Set(),
 ) {
   return serveTurnSseStream({
-    db, sessionId, watchMounts, res, knownMounts,
+    db, sessionId, learnerId: studioLearner, watchMounts, res, knownMounts,
     clientErrorStatus: error =>
       (error instanceof RequestError || error instanceof RecallRequestError) && [403, 404, 409].includes(error.status)
         ? error.status : undefined,
-    async deliverStep({ seen, lastEventId, isDirty, isClosed, markAuthorized }) {
+    async deliverStep({ seen, lastEventId, isDirty, isClosed, setAuthorized }) {
       if (watchMounts) {
         const { authorizedMountIds, unconfirmed } = await sessionMountPermissions(db, sessionId);
-        markAuthorized();
         if (isClosed() || isDirty()) return { kind: 'noop' };
         const permission = { sessionId, authorizedMountIds, ...mountPermissionFields(unconfirmed, seen) };
         const key = JSON.stringify(permission);
@@ -90,8 +92,8 @@ export function serveSessionEvents(
         return { kind: 'frame', eventId: key, seenIds: authorizedMountIds, frame: formatSseEvent('mount-permissions', undefined, permission) };
       }
       const notion = notionReadScope(db, studioLearner);
-      const { session, row, mounts: { snapshots: artifacts, unconfirmed } } = await readSessionEvent(notion, sessionId);
-      markAuthorized();
+      const { session, row, authority, mounts: { snapshots: artifacts, unconfirmed } } = await readSessionEvent(notion, sessionId);
+      setAuthorized(authority === 'authorized');
       if (isClosed() || isDirty()) return { kind: 'noop' };
       const { currentTurnId, status } = session;
       if (status !== 'pending') {
