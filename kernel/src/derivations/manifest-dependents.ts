@@ -48,7 +48,7 @@ const factDependents = (scoped: boolean) => `
     CASE WHEN fact_access.changed THEN 'fact-access-changed' ELSE 'fact-revision-changed' END AS reason
   FROM changed_fact AS fact
   JOIN dependents AS dependent
-    ON dependent.manifest @> jsonb_build_object('inputs', jsonb_build_array(fact.ref))
+    ON (dependent.manifest->'inputs') @> jsonb_build_array(fact.ref)
   CROSS JOIN LATERAL jsonb_array_elements(dependent.manifest->'inputs') AS entry(input)
   CROSS JOIN LATERAL (VALUES (
     fact.retracted_rev IS NOT NULL OR entry.input->>'accessEpoch' <> fact.access_epoch::text
@@ -82,7 +82,7 @@ const derivationDependents = `
     ('derivation-invalidated', 'stale', 'range-member-invalidated', source.range_input)
   ) AS hit(change_kind, effect, reason, input)
   JOIN dependents AS dependent
-    ON dependent.manifest @> jsonb_build_object('inputs', jsonb_build_array(hit.input))
+    ON (dependent.manifest->'inputs') @> jsonb_build_array(hit.input)
   WHERE hit.change_kind = $3
   ORDER BY dependent.id, hit.reason
 `;
@@ -105,7 +105,7 @@ const rangeSubscribers = `
   SELECT DISTINCT dependent.id AS "derivationId", 'behind' AS effect, 'range-member-added' AS reason
   FROM published
   JOIN dependents AS dependent
-    ON dependent.manifest @> jsonb_build_object('inputs', jsonb_build_array(published.ref))
+    ON (dependent.manifest->'inputs') @> jsonb_build_array(published.ref)
   CROSS JOIN LATERAL jsonb_array_elements(dependent.manifest->'inputs') AS entry(input)
   WHERE entry.input @> published.ref
     AND published.scope_keys @> (entry.input->'scope')

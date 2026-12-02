@@ -162,7 +162,6 @@ export async function defineRetrievalFunctions(tx: DbQuery) {
         count(*)<=64 AND COALESCE(bool_and(f.id IS NOT NULL AND r.rev IS NOT NULL AND f.retracted_rev IS NULL AND f.purpose&&ARRAY['teaching','all']
           AND r.purpose&&ARRAY['teaching','all'] AND (up.rev IS NULL OR f.current_rev::text=up.rev)
           AND (up.epoch IS NULL OR f.access_epoch::text=up.epoch)
-          AND NOT (f.type='capture.source' AND COALESCE(r.data->>'kind','')='notion')
           AND NOT (up.id=ANY(up.path)) AND cardinality(up.path)<9
           AND NOT EXISTS(SELECT 1 FROM tombstones t WHERE t.learner_id=who AND t.kind='fact' AND t.id=up.id)),true),
         max(CASE WHEN pg_input_is_valid(r.data->>'submittedAt','timestamptz') THEN (r.data->>'submittedAt')::timestamptz END)
@@ -186,7 +185,8 @@ export async function defineRetrievalFunctions(tx: DbQuery) {
           WHEN occurred >= base_time - interval '14 days' THEN 'hot' ELSE 'warm' END, begins,occurred,subject.changed_tick,
         expires,expires,retrieval_terms(terms),terms,array_remove(COALESCE(concepts,'{}'),NULL),dependencies,labels)
       ON CONFLICT (learner_id,fact_id) DO NOTHING;
-      IF subject.type='content.asset' AND jsonb_typeof(subject.data#>'{embedding,vector}')='array'
+      IF subject.type IN ('content.asset','companion.memoryAssertion','companion.mistakeCrystal','learner.studyMark')
+        AND jsonb_typeof(subject.data#>'{embedding,vector}')='array'
         AND jsonb_array_length(subject.data#>'{embedding,vector}') BETWEEN 1 AND 4096
         AND subject.data#>>'{embedding,model}' IS NOT NULL THEN
         INSERT INTO retrieval_embeddings

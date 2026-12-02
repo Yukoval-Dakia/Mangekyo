@@ -80,10 +80,11 @@ export async function invalidateDerivationTree(
 export async function invalidateFactViewDependents(
   tx: DbTransaction, tick: Tick, fact: { id: FactId; rev: Revision }, preserveSlots: readonly string[], prior?: DerivationId,
 ) {
+  const inputWitness = JSON.stringify([{ kind: 'fact', ...fact }]);
   const witness = JSON.stringify({ inputs: [{ kind: 'fact', ...fact }] });
   const { rows } = await tx.query<{ id: DerivationId }>(
-    `SELECT d.id FROM derivations d WHERE d.learner_id=$1 AND d.manifest @> $2::jsonb
-      AND d.slot_type<>ALL($3::text[]) AND d.lifecycle<>'superseded' AND ${liveDerivation}`, [tx.learner, witness, preserveSlots],
+    `SELECT d.id FROM derivations d WHERE d.learner_id=$1 AND (d.manifest->'inputs') @> $2::jsonb
+      AND d.slot_type<>ALL($3::text[]) AND d.lifecycle<>'superseded' AND ${liveDerivation}`, [tx.learner, inputWitness, preserveSlots],
   );
   const dependents = prior ? await findManifestDependents(tx, { kind: 'derivation-invalidated', derivationId: prior }) : [];
   await invalidateDerivationTree(tx, tick, [...rows.map(row => row.id), ...dependents.map(row => row.derivationId)], 'fact-view-changed');

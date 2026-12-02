@@ -430,6 +430,19 @@ export async function consumePricedEffect(tx: DbTransaction,
   return true;
 }
 
+const localReadQueue = new Map<string, Promise<unknown>>();
+
+function serializeLocalRead<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const prev = localReadQueue.get(key) ?? Promise.resolve();
+  const next = prev.catch(() => {}).then(run);
+  const tail = next.then(() => {}, () => {});
+  localReadQueue.set(key, tail);
+  void tail.finally(() => {
+    if (localReadQueue.get(key) === tail) localReadQueue.delete(key);
+  });
+  return next;
+}
+
 /** A local read and its replay receipt commit together. A database failure leaves no claim. */
 export async function recordLocalRead(
   db: Db,
@@ -440,38 +453,65 @@ export async function recordLocalRead(
   const learner = learnerId(request.learner);
   const identity = [learner, request.ownerKind, request.ownerId, request.stepKey, request.label] as const;
   const digest = createHash('sha256').update(canonicalJsonString(request.input)).digest('hex');
+  const checkSaved = (saved: Pick<EffectRow, 'state' | 'result' | 'input_digest'>) => {
+    if (saved.input_digest !== digest || saved.state !== 'done' || typeof saved.result !== 'string') {
+      throw new Error('Workspace read receipt does not match the request');
+    }
+    return saved.result;
+  };
+  const findSaved = (tx: ReadTransaction) => tx.query<Pick<EffectRow, 'state' | 'result' | 'input_digest'>>(
+    `SELECT state, result, input_digest FROM effects
+     WHERE learner_id=$1 AND owner_kind=$2 AND owner_id=$3 AND step_key=$4 AND label=$5`,
+    identity,
+  );
+  const persist = (tx: DbTransaction, result: string) => tx.withLearnerWrite(async tick => {
+    await tx.insert('effects', {
+      learner_id: learner,
+      owner_kind: request.ownerKind,
+      owner_id: request.ownerId,
+      step_key: request.stepKey,
+      label: request.label,
+      input_digest: digest,
+      ...(request.payloadWork && { payload_work_id: request.payloadWork.workId }),
+      state: 'done',
+      result: JSON.stringify(result),
+      started_tick: tick,
+      ended_tick: tick,
+    });
+    return result;
+  });
+  if (request.label.startsWith('local:')) {
+    return serializeLocalRead(identity.join('\0'), async () => {
+      const staged = await db.snapshot({ learner }, async tx => {
+        await assertUnburned(tx, 'fact', [request.ownerId]);
+        if (request.payloadWork) await assertPayloadWork(tx, request.payloadWork);
+        await authorize(tx as DbTransaction);
+        const { rows: [saved] } = await findSaved(tx);
+        if (saved) return { cached: true as const, value: checkSaved(saved) };
+        const { rows: [clockRow] } = await tx.query<{ clock: string }>('SELECT clock::text FROM learners WHERE id=$1', [learner]);
+        return { cached: false as const, clock: clockRow?.clock ?? '0', value: await read(tx) };
+      });
+      if (staged.cached) return staged.value;
+      return db.tx({ learner }, async tx => {
+        await lockLearner(tx, learner);
+        await assertUnburned(tx, 'fact', [request.ownerId]);
+        if (request.payloadWork) await assertPayloadWork(tx, request.payloadWork);
+        await authorize(tx);
+        const { rows: [saved] } = await findSaved(tx);
+        if (saved) return checkSaved(saved);
+        const { rows: [clockRow] } = await tx.query<{ clock: string }>('SELECT clock::text FROM learners WHERE id=$1', [learner]);
+        const value = clockRow?.clock === staged.clock ? staged.value : await read(tx);
+        return persist(tx, value);
+      });
+    });
+  }
   return db.tx({ learner }, async tx => {
     await lockLearner(tx, learner);
     await assertUnburned(tx, 'fact', [request.ownerId]);
     if (request.payloadWork) await assertPayloadWork(tx, request.payloadWork);
     await authorize(tx);
-    const { rows: [saved] } = await tx.query<Pick<EffectRow, 'state' | 'result' | 'input_digest'>>(
-      `SELECT state, result, input_digest FROM effects
-       WHERE learner_id=$1 AND owner_kind=$2 AND owner_id=$3 AND step_key=$4 AND label=$5`,
-      identity,
-    );
-    if (saved) {
-      if (saved.input_digest !== digest || saved.state !== 'done' || typeof saved.result !== 'string') {
-        throw new Error('Workspace read receipt does not match the request');
-      }
-      return saved.result;
-    }
-    const result = await read(tx);
-    return tx.withLearnerWrite(async tick => {
-      await tx.insert('effects', {
-        learner_id: learner,
-        owner_kind: request.ownerKind,
-        owner_id: request.ownerId,
-        step_key: request.stepKey,
-        label: request.label,
-        input_digest: digest,
-        ...(request.payloadWork && {payload_work_id:request.payloadWork.workId}),
-        state: 'done',
-        result: JSON.stringify(result),
-        started_tick: tick,
-        ended_tick: tick,
-      });
-      return result;
-    });
+    const { rows: [saved] } = await findSaved(tx);
+    if (saved) return checkSaved(saved);
+    return persist(tx, await read(tx));
   });
 }
