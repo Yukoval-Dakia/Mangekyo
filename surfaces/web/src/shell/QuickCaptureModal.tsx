@@ -9,9 +9,13 @@ export type QuickModalMode = "capture" | "search";
 
 const staticTargets = [
   { label: "今天", detail: "今日安排与节奏", href: "/today" },
+  { label: "课堂", detail: "正式开课与近期课堂", href: "/classroom" },
   { label: "材料", detail: "来源、试卷、错题与教材", href: "/materials" },
+  { label: "词书与背诵", detail: "词书库、个人复习与背诵", href: "/materials?tab=memorize" },
   { label: "同伴", detail: "学习同伴完整对话页", href: "/companion" },
+  { label: "收件箱", detail: "待确认事项与系统提议", href: "/inbox" },
   { label: "我", detail: "学习目标、记忆与设置", href: "/me" },
+  { label: "记忆网络", detail: "同伴记住了什么与改写记忆", href: "/me/memory" },
   { label: "完整交入页", detail: "批量导入文件或拍照", href: "/intake" },
   { label: "教材", detail: "自建与阅读教材", href: "/textbooks" },
   { label: "错题回看", detail: "历史错题复盘", href: "/review" },
@@ -59,24 +63,19 @@ export function QuickCaptureModal({
   }, []);
 
   const searchItems = useMemo(() => {
-    const dynamicItems = [
-      ...materials.slice(0, 12).map(item => ({
-        label: item.title,
-        detail: "材料",
-        href: materialPath(item.id),
-      })),
-      ...chats.slice(0, 8).map(item => ({
-        label: item.title,
-        detail: "对话",
-        href: chatPath(item.id),
-      })),
-    ];
-    const all = [...staticTargets, ...dynamicItems];
     const needle = query.trim().toLowerCase();
-    if (!needle) return all.slice(0, 10);
-    return all.filter(item =>
-      item.label.toLowerCase().includes(needle) || item.detail.toLowerCase().includes(needle),
-    ).slice(0, 12);
+    const toMaterial = (item: Material) => ({ label: item.title, detail: "材料", href: materialPath(item.id) });
+    const toChat = (item: ChatLink) => ({ label: item.title, detail: "对话", href: chatPath(item.id) });
+    if (!needle) {
+      return [...staticTargets.slice(0, 8), ...materials.slice(0, 4).map(toMaterial), ...chats.slice(0, 2).map(toChat)].slice(0, 12);
+    }
+    const match = (item: { label: string; detail: string }) =>
+      item.label.toLowerCase().includes(needle) || item.detail.toLowerCase().includes(needle);
+    return [
+      ...staticTargets.filter(match),
+      ...materials.filter(item => item.title.toLowerCase().includes(needle) || "材料".includes(needle)).map(toMaterial),
+      ...chats.filter(item => item.title.toLowerCase().includes(needle) || "对话".includes(needle)).map(toChat),
+    ].slice(0, 12);
   }, [materials, chats, query]);
 
   useEffect(() => {

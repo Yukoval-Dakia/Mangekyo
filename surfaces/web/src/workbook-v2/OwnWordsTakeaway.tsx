@@ -113,7 +113,7 @@ export function OwnWordsHint({
   }, [paperId, itemId, initialOpened]);
 
   const open = useCallback(() => {
-    if (!source || paperRev === undefined || submittedRef.current || state.phase !== 'idle') return;
+    if (!source || paperRev === undefined || submittedRef.current || (state.phase !== 'idle' && state.phase !== 'error')) return;
     const requestKey = `${paperId}:${itemId}`;
     setState({ phase: 'opening' });
     const payload = {
@@ -217,7 +217,7 @@ export function OwnWordsHint({
         {state.phase === 'error' && (
           <>
             <p>{state.message}</p>
-            <button type="button" className="wbv2-l0-btn" onClick={() => setState({ phase: 'idle' })}>
+            <button type="button" className="wbv2-l0-btn" onClick={open}>
               重试
             </button>
           </>

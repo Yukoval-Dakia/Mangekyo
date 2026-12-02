@@ -140,6 +140,14 @@ function DrawerThread({
   const sessionStatus = chat.session?.status;
   const sessionDown = sessionStatus === "failed" || sessionStatus === "unknown" || chat.invalidated;
 
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const pinnedToBottom = useRef(true);
+
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (open && el && pinnedToBottom.current) el.scrollTop = el.scrollHeight;
+  }, [open, turns.length, pending, chat.streamingReply, chat.progressLabel]);
+
   useEffect(() => {
     if (chat.sessionId && !initial) onReloadChats();
   }, [chat.sessionId, initial, onReloadChats]);
@@ -160,6 +168,7 @@ function DrawerThread({
     if (!modelReady || pending) return;
     const composed = [quote, value.trim()].filter(Boolean).join("\n\n");
     if (!composed) return;
+    pinnedToBottom.current = true;
     const currentObject = activeFocus?.currentObject;
     if (chat.sessionId) {
       chat.send([], activeRoute, currentObject, true);
@@ -173,7 +182,10 @@ function DrawerThread({
 
   return (
     <>
-      <div className="drawer-body">
+      <div ref={bodyRef} className="drawer-body" onScroll={e => {
+        const el = e.currentTarget;
+        pinnedToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
+      }}>
         {contextSection}
 
         <section className="drawer-section" aria-label="对话记录">
@@ -477,7 +489,7 @@ export function CompanionDrawer({
   );
 
   return (
-    <aside className="app-drawer" data-open={open} data-drawer="companion" aria-label="学习同伴" aria-hidden={!open}>
+    <aside className="app-drawer" role="dialog" aria-modal={open} inert={!open} data-open={open} data-drawer="companion" aria-label="学习同伴" aria-hidden={!open}>
       <header className="drawer-header">
         <div>
           <h2>学习同伴</h2>

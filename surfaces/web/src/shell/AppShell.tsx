@@ -91,7 +91,9 @@ export function AppShell({
   const [quickModal, setQuickModal] = useState<QuickModalMode | null>(null);
   const [help, setHelp] = useState(false);
   const lastAiRequest = useRef(0);
-  const [eventCitation, setEventCitation] = useState<(CompanionCitationPayload & { seq: number }) | undefined>(undefined);
+  const citationSeq = useRef(0);
+  const lastPropCitationSeq = useRef(0);
+  const [activeCitation, setActiveCitation] = useState<(CompanionCitationPayload & { seq: number }) | undefined>(undefined);
   const [theme, setTheme] = useState<"light" | "dark">(() => {
     const saved = remembered("theme");
     if (saved === "light" || saved === "dark") return saved;
@@ -105,14 +107,17 @@ export function AppShell({
   }, [aiActivityRequest]);
 
   useEffect(() => {
-    if (companionCitation) setDrawer("companion");
+    if (!companionCitation || companionCitation.seq === lastPropCitationSeq.current) return;
+    lastPropCitationSeq.current = companionCitation.seq;
+    setActiveCitation({ ...companionCitation, seq: ++citationSeq.current });
+    setDrawer("companion");
   }, [companionCitation]);
 
   useEffect(() => {
     function onCite(event: Event) {
       const detail = (event as CustomEvent<CompanionCitationPayload>).detail;
       if (!detail || typeof detail.title !== "string" || typeof detail.text !== "string") return;
-      setEventCitation((previous) => ({ ...detail, seq: (previous?.seq ?? 0) + 1 }));
+      setActiveCitation({ ...detail, seq: ++citationSeq.current });
       setDrawer("companion");
     }
     window.addEventListener(CITE_TO_COMPANION_EVENT, onCite);
@@ -126,8 +131,6 @@ export function AppShell({
     window.addEventListener(OPEN_HELP_SHEET_EVENT, onOpenHelp);
     return () => window.removeEventListener(OPEN_HELP_SHEET_EVENT, onOpenHelp);
   }, []);
-
-  const effectiveCitation = eventCitation ?? companionCitation;
 
   useEffect(() => {
     applyThemeToDocument(theme);
@@ -297,6 +300,15 @@ export function AppShell({
             >
               <Icon name="plus" />
             </button>}
+            {!focusingPaper && <button
+              type="button"
+              className="icon-button top-mobile-theme"
+              onClick={switchTheme}
+              aria-label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
+              title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
+            >
+              <Icon name={theme === "dark" ? "sun" : "theme"} />
+            </button>}
             {running && (
               <button
                 className="drawer-switch drawer-switch--quiet"
@@ -359,7 +371,7 @@ export function AppShell({
           setDrawer("none");
           onOpenSettings();
         }}
-        pendingCitation={effectiveCitation}
+        pendingCitation={activeCitation}
       />
       {quickModal && (
         <QuickCaptureModal

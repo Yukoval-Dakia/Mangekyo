@@ -180,7 +180,8 @@ function GrantForm({settings, remote, submit}: {settings: Settings; remote: 'res
   const recipients = preset === 'learning'
     ? [...(reader ? [reader] : []), ...models.filter(r => checked.includes(r.id))] : [];
   const mcp = remote === 'mcp';
-  const id = (mcp ? undefined : /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.exec(link.trim())?.[0]) || notionLinkPage(link);
+  const trimmedLink = link.trim();
+  const id = (mcp ? undefined : /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.exec(trimmedLink)?.[0]) || notionLinkPage(trimmedLink);
   const root = id ? { kind, id } : undefined;
   const allowed = (mcp ? settings.oauth?.connected : settings.configured) && option?.available && !!root &&
     (preset === 'storage' || preset === 'learning' && recipients.length > 0);
@@ -198,6 +199,11 @@ function GrantForm({settings, remote, submit}: {settings: Settings; remote: 'res
     </select></label>}
     <label className="field">{mcp ? 'Notion 页面链接' : 'Notion 页面链接或来源 ID'}<input type={mcp ? 'url' : 'text'}
       value={link} onChange={event => { setLink(event.target.value); setChecked([]); }} /></label>
+    {trimmedLink && !root && <p className="notion-copy" role="status">
+      {mcp
+        ? '请粘贴以 https://www.notion.so/ 或 https://*.notion.site/ 开头、末尾含 32 位页面 ID 的链接。'
+        : '请粘贴有效的 Notion 页面链接（https://www.notion.so/...），或 32 位来源 ID。'}
+    </p>}
     {root && !mcp && <fieldset className="notion-presets"><legend>授权用途</legend>{settings.presets.map(item => {
       const usable = item.available && (item.id === 'storage' || item.id === 'learning' &&
         item.allowedRecipients.some(r => r.purpose === 'teaching' || (r.id === 'studio:learning-reader' && r.purpose === 'learning')));
@@ -273,6 +279,7 @@ export function NotionSettings() {
   const [remote, setRemote] = useState<'rest' | 'mcp'>('rest');
   const lock = useRef(false);
   function refresh() { setSettings(undefined); setError(false); setVersion(v => v + 1); }
+  function silentRefresh() { setError(false); setVersion(v => v + 1); }
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const state = params.get('notion');
@@ -339,21 +346,30 @@ export function NotionSettings() {
         setSettings(state);
         setPending(previous => previous && commandBasis(state, previous.cmd) === previous.basis ? previous : undefined);
       }
-    }).catch(() => { if (!controller.signal.aborted) setError(true); });
+    }).catch(() => {
+      if (!controller.signal.aborted) {
+        setSettings(previous => {
+          if (!previous) setError(true);
+          return previous;
+        });
+      }
+    });
     return () => controller.abort();
   }, [version]);
   useEffect(() => {
     const invalidate = () => { setSuccess(undefined); refresh(); };
     const stored = (e: StorageEvent) => { if (e.key === latestKey) invalidate(); };
-    const events = ['online', 'offline', 'focus', latestKey];
+    const events = ['online', 'offline', latestKey];
     const disconnectRest = subscribeNotionConnection('rest', invalidate);
     const disconnectMcp = subscribeNotionConnection('mcp', invalidate);
     events.forEach(name => window.addEventListener(name, invalidate));
+    window.addEventListener('focus', silentRefresh);
     window.addEventListener('storage', stored);
     return () => {
       disconnectRest();
       disconnectMcp();
       events.forEach(name => window.removeEventListener(name, invalidate));
+      window.removeEventListener('focus', silentRefresh);
       window.removeEventListener('storage', stored);
     };
   }, []);

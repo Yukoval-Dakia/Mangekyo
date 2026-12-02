@@ -1,5 +1,5 @@
-import type { MouseEvent } from 'react';
-import Markdown, { defaultUrlTransform } from 'react-markdown';
+import { memo, useMemo, type AnchorHTMLAttributes, type MouseEvent } from 'react';
+import Markdown, { defaultUrlTransform, type Components, type Options } from 'react-markdown';
 import math from 'remark-math';
 import renderMath from 'rehype-katex';
 import 'katex/dist/katex.min.css';
@@ -7,18 +7,18 @@ import { transformCitationsToMarkdown, type IndexedCitation } from './shell/inli
 import { handleSpaNavigation } from './today-v2/shared';
 
 const MK_CITE_PREFIX = '#mk-cite-';
+const REMARK_PLUGINS: NonNullable<Options['remarkPlugins']> = [math];
+const REHYPE_PLUGINS: NonNullable<Options['rehypePlugins']> = [[renderMath, { trust: false }]];
+const RICH_TEXT_RE = /[$\\`*_~[\]<>#|\n]|^\s*(?:[-+•]|\d+\.)\s|https?:\/\//;
 
-export default function MathText({
-  text,
-  citations,
-  onNavigate,
-}: {
-  text: string;
-  citations?: ReadonlyMap<string, IndexedCitation> | undefined;
-  onNavigate?: ((href: string) => void) | undefined;
-}) {
+function urlTransform(url: string): string {
+  if (url.startsWith(MK_CITE_PREFIX)) return url;
+  return defaultUrlTransform(url);
+}
+
+function preprocessMathText(text: string, citations?: ReadonlyMap<string, IndexedCitation>): string {
   // Chat providers use both TeX and Markdown math delimiters. Leave code examples alone.
-  const source = transformCitationsToMarkdown(text, citations)
+  return transformCitationsToMarkdown(text, citations)
     .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g)
     .map((part, i) =>
       i % 2
@@ -28,51 +28,70 @@ export default function MathText({
             .replace(/\\\(([^\n]*?)\\\)/g, (_, value: string) => '$' + value + '$'),
     )
     .join('');
+}
 
-  function urlTransform(url: string): string {
-    if (url.startsWith(MK_CITE_PREFIX)) return url;
-    return defaultUrlTransform(url);
-  }
+const MathText = memo(function MathText({
+  text,
+  citations,
+  onNavigate,
+}: {
+  text: string;
+  citations?: ReadonlyMap<string, IndexedCitation> | undefined;
+  onNavigate?: ((href: string) => void) | undefined;
+}) {
+  const plainFastPath = (!citations || citations.size === 0) && !RICH_TEXT_RE.test(text);
+  const source = useMemo(
+    () => (plainFastPath ? '' : preprocessMathText(text, citations)),
+    [plainFastPath, text, citations],
+  );
+  const components = useMemo<Components | undefined>(() => {
+    if (!citations?.size) return undefined;
+    return {
+      a(props: AnchorHTMLAttributes<HTMLAnchorElement>) {
+        const href = typeof props.href === 'string' ? props.href : '';
+        if (href.startsWith(MK_CITE_PREFIX)) {
+          const id = href.slice(MK_CITE_PREFIX.length);
+          const entry = citations.get(id);
+          if (!entry) return null;
+          const title = `${entry.badge} · ${entry.label}`;
+          const ariaLabel = `参考来源 ${entry.index}：${title}`;
+          if (entry.href) {
+            return (
+              <a
+                className="mk-cite-badge"
+                href={entry.href}
+                title={title}
+                aria-label={ariaLabel}
+                onClick={(event: MouseEvent<HTMLAnchorElement>) => handleSpaNavigation(event, entry.href!, onNavigate)}
+              >
+                {entry.index}
+              </a>
+            );
+          }
+          return (
+            <span className="mk-cite-badge mk-cite-badge--static" title={title} aria-label={ariaLabel}>
+              {entry.index}
+            </span>
+          );
+        }
+        return <a {...props} />;
+      },
+    };
+  }, [citations, onNavigate]);
 
-  function renderAnchor(props: React.AnchorHTMLAttributes<HTMLAnchorElement>) {
-    const href = typeof props.href === 'string' ? props.href : '';
-    if (href.startsWith(MK_CITE_PREFIX)) {
-      const id = href.slice(MK_CITE_PREFIX.length);
-      const entry = citations?.get(id);
-      if (!entry) return null;
-      const title = `${entry.badge} · ${entry.label}`;
-      const ariaLabel = `参考来源 ${entry.index}：${title}`;
-      if (entry.href) {
-        return (
-          <a
-            className="mk-cite-badge"
-            href={entry.href}
-            title={title}
-            aria-label={ariaLabel}
-            onClick={(event: MouseEvent<HTMLAnchorElement>) => handleSpaNavigation(event, entry.href!, onNavigate)}
-          >
-            {entry.index}
-          </a>
-        );
-      }
-      return (
-        <span className="mk-cite-badge mk-cite-badge--static" title={title} aria-label={ariaLabel}>
-          {entry.index}
-        </span>
-      );
-    }
-    return <a {...props} />;
-  }
+  if (plainFastPath) return text ? <p>{text}</p> : null;
 
   return (
     <Markdown
       skipHtml
-      remarkPlugins={[math]}
-      rehypePlugins={[[renderMath, { trust: false }]]}
+      remarkPlugins={REMARK_PLUGINS}
+      rehypePlugins={REHYPE_PLUGINS}
       urlTransform={urlTransform}
-      components={{ a: renderAnchor }}
+      {...(components ? { components } : {})}
     >
       {source}
     </Markdown>
   );
-}
+});
+
+export default MathText;

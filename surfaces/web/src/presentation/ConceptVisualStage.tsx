@@ -1,6 +1,7 @@
 import { useId, useMemo, useState } from 'react';
 import { validateArtifact, type Artifact, type ViewNode } from '../../../shared/presentation/index.ts';
 import { isRecord } from '../../../shared/presentation/schema.ts';
+import { Disclosure } from '../components/Disclosure';
 import MathText from '../math-text';
 import { ArtifactView } from './ArtifactView';
 import './concept-visual-stage.css';
@@ -115,11 +116,11 @@ function Stage({ data, mountId }: { data: Enhancement; mountId: string }) {
   const titleId = useId();
   const [selection, setSelection] = useState<Record<string, number>>({});
   const result = useMemo(() => validateArtifact(data.artifact), [data.artifact]);
-  const base = result.ok && !result.view.interaction && result.view.sections.every(section =>
+  const base = useMemo(() => (result.ok && !result.view.interaction && result.view.sections.every(section =>
     section.nodes.every(node => ['range', 'curve', 'scene', 'text'].includes(node.kind) &&
       (node.kind !== 'scene' || node.objects.every(object => object.kind !== 'stepTarget')))
-  ) ? result.view : undefined;
-  const response = base && projectResponse(base, data.response, selection);
+  ) ? result.view : undefined), [result]);
+  const response = useMemo(() => (base ? projectResponse(base, data.response, selection) : undefined), [base, data.response, selection]);
   const view = data.response === undefined ? base : response?.view;
   return (
     <>
@@ -138,7 +139,11 @@ function Stage({ data, mountId }: { data: Enhancement; mountId: string }) {
             onRangeChange={(id, index) => setSelection(previous => ({ ...previous, [id]: index }))}
             onAction={() => undefined} />
         ) : <p role="status">互动图解暂不可用。</p>}
-        {base && <p className="concept-stage-conclusion">{base.fallback}</p>}
+        {base && (
+          <Disclosure className="concept-stage-conclusion" variant="inline" summary="查看图解结论">
+            <p>{base.fallback}</p>
+          </Disclosure>
+        )}
       </section>
 
       {data.comparison && <article className="concept-comparison-card" aria-label="易错对比">

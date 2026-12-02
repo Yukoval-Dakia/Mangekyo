@@ -59,12 +59,13 @@ export function WorkbookSurface({
   printHref?: string | undefined;
 }) {
   const [paper, setPaper] = useState<WorkbookV2Detail | null>(() => initialPaper ?? null);
-  const fromToday = new URLSearchParams(location.search).get('from') === '/today';
   const [loadError, setLoadError] = useState('');
   const [loadVersion, setLoadVersion] = useState(0);
   const [index, setIndex] = useState(0);
   const [sitting, setSitting] = useState<SittingDraft | null>(null);
   const savedRaw = useRef<string | null>(null);
+  const pendingDraftRef = useRef<{ paperId: string; draft: SittingDraft } | null>(null);
+  const draftTimerRef = useRef<number | null>(null);
   const [draftError, setDraftError] = useState('');
   const [checkingDraft, setCheckingDraft] = useState(true);
   const [attachmentWarning, setAttachmentWarning] = useState(false);
@@ -301,8 +302,37 @@ export function WorkbookSurface({
     return () => { active = false; };
   }, [paper, paperId, checkingDraft, watermark.ready, deletionGeneration]);
 
+  const clearPendingDraft = useCallback(() => {
+    if (draftTimerRef.current !== null) { window.clearTimeout(draftTimerRef.current); draftTimerRef.current = null; }
+    pendingDraftRef.current = null;
+  }, []);
+
+  const commitDraft = useCallback((targetPaperId: string, draft: SittingDraft) => {
+    try {
+      savedRaw.current = writeDraft(targetPaperId, savedRaw.current, draft);
+      setDraftError('');
+      return true;
+    } catch (failure) {
+      setDraftError(failure instanceof Error ? failure.message : '暂时无法保存本机草稿。');
+      return false;
+    }
+  }, []);
+
+  const flushDraft = useCallback(() => {
+    const pending = pendingDraftRef.current;
+    clearPendingDraft();
+    return pending ? commitDraft(pending.paperId, pending.draft) : true;
+  }, [clearPendingDraft, commitDraft]);
+
+  useEffect(() => {
+    const onPageHide = () => { flushDraft(); };
+    window.addEventListener('pagehide', onPageHide);
+    return () => { window.removeEventListener('pagehide', onPageHide); flushDraft(); };
+  }, [flushDraft, paperId]);
+
   useEffect(() => {
     if (!sitting || sameGeneration(sitting.requestId)) return;
+    clearPendingDraft();
     if (savedRaw.current) retireDraft(paperId, savedRaw.current, sitting.requestId);
     savedRaw.current = draftRaw(paperId);
     setSitting(null);
@@ -314,29 +344,32 @@ export function WorkbookSurface({
     setPreSubmitCardOpen(false);
     attachments.resetAll();
     setDraftError('删除状态已变化，原草稿已清除。');
-  }, [deletionGeneration, paperId, sitting, attachments.resetAll]);
+  }, [deletionGeneration, paperId, sitting, attachments.resetAll, clearPendingDraft]);
 
   useEffect(() => {
     function changed(event: StorageEvent) {
       if (event.key === draftStorageKey(paperId) && event.newValue !== savedRaw.current) {
+        clearPendingDraft();
         setDraftError('另一窗口已更新草稿。请重新打开试卷继续。');
       }
     }
     window.addEventListener('storage', changed);
     return () => window.removeEventListener('storage', changed);
-  }, [paperId]);
+  }, [paperId, clearPendingDraft]);
 
-  const saveSitting = useCallback((next: SittingDraft) => {
-    try {
-      savedRaw.current = writeDraft(paperId, savedRaw.current, next);
+  const saveSitting = useCallback((next: SittingDraft, immediate = false) => {
+    if (immediate) {
+      clearPendingDraft();
+      if (!commitDraft(paperId, next)) return false;
       setSitting(next);
-      setDraftError('');
       return true;
-    } catch (failure) {
-      setDraftError(failure instanceof Error ? failure.message : '暂时无法保存本机草稿。');
-      return false;
     }
-  }, [paperId]);
+    setSitting(next);
+    pendingDraftRef.current = { paperId, draft: next };
+    if (draftTimerRef.current !== null) window.clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = window.setTimeout(() => { flushDraft(); }, 250);
+    return true;
+  }, [paperId, clearPendingDraft, commitDraft, flushDraft]);
 
   const newSitting = useCallback((focusIds: string[] = []): SittingDraft | null => {
     if (!watermark.ready || !paper) return null;
@@ -408,12 +441,26 @@ export function WorkbookSurface({
     }
   }, [questions, submittedAttempt, sitting, saveSitting]);
 
+  useEffect(() => {
+    if (total <= 1) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented || event.isComposing) return;
+      const t = event.target instanceof HTMLElement ? event.target : null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      if (event.key === 'ArrowLeft' && index > 0) { event.preventDefault(); go(index - 1, true); }
+      else if (event.key === 'ArrowRight' && index < total - 1) { event.preventDefault(); go(index + 1, true); }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [go, index, total]);
+
   const submit = useCallback(async () => {
     if (!paper || !watermark.ready || attachments.lock.locked || submitLock.current || submittedAttempt || attachmentWarning) return;
     if (!sitting?.frozen && !answered.size) return;
+    if (!flushDraft()) return;
     const active = sitting ?? newSitting();
     if (!active || draftRaw(paperId) !== savedRaw.current || !sameGeneration(active.requestId)) return;
-    if (!active.frozen && !saveSitting({ ...active, frozen: true })) return;
+    if (!active.frozen && !saveSitting({ ...active, frozen: true }, true)) return;
     const frozenRaw = savedRaw.current;
     submitLock.current = true;
     setBusy(true);
@@ -493,7 +540,7 @@ export function WorkbookSurface({
       submitLock.current = false;
       setBusy(false);
     }
-  }, [paper, watermark.ready, attachments, submittedAttempt, attachmentWarning, sitting, newSitting, saveSitting, questions, items, paperId, preSubmitAnchors, answered.size]);
+  }, [paper, watermark.ready, attachments, submittedAttempt, attachmentWarning, sitting, newSitting, saveSitting, flushDraft, questions, items, paperId, preSubmitAnchors, answered.size]);
 
   function beginSubmit() {
     if (sitting?.frozen) { void submit(); return; }
@@ -510,7 +557,7 @@ export function WorkbookSurface({
 
   function startRedo(focusIds: string[]) {
     const next = newSitting(focusIds);
-    if (!next || !saveSitting(next)) return;
+    if (!next || !saveSitting(next, true)) return;
     setIndex(0);
     setError('');
     setActionError('');
@@ -538,7 +585,9 @@ export function WorkbookSurface({
   }
 
   function discardSitting() {
-    if (!sitting || sitting.frozen || !savedRaw.current) return;
+    if (!sitting || sitting.frozen) return;
+    flushDraft();
+    if (!savedRaw.current) return;
     if (draftRaw(paperId) !== savedRaw.current) {
       setDraftError('另一窗口已更新草稿。请重新打开试卷继续。');
       return;
@@ -794,11 +843,6 @@ export function WorkbookSurface({
 
   return (
     <div className="wbv2">
-      {fromToday && (
-        <a className="text-button" href="/today" onClick={event => handleInternalLinkClick(event, '/today', onNavigateQuestion)}>
-          ‹ 返回今天
-        </a>
-      )}
       <header className="wbv2-paper-head">
         <div>
           <h1 className="wbv2-paper-title" ref={reviewHeading} tabIndex={-1}>{paper.title || '试卷'}</h1>
