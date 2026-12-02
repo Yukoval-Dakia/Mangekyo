@@ -898,3 +898,62 @@ export function issueGraphQuickPaper(
     },
   );
 }
+
+export type GoalLifecycleStatus = 'active' | 'paused' | 'completed' | 'exited';
+export interface TodayGoalSnapshot { id: string; rev: number; text: string | null; status: GoalLifecycleStatus; }
+export function updateTodayGoalStatus(input: { id: string; expectedRev: number; status: GoalLifecycleStatus; requestId?: string }) {
+  return api<{ id: string; rev: number }>('/today/goal', {
+    method: 'POST',
+    body: { id: input.id, expectedRev: input.expectedRev, status: input.status, requestId: input.requestId ?? requestId() },
+  });
+}
+
+export async function downloadLearnerArchive(): Promise<{ filename: string; factCount: number; derivationCount: number; deletionWatermark: string }> {
+  const response = await fetch('/api/data/export', { cache: 'no-store' });
+  if (!response.ok) {
+    const failure = await response.json().catch(() => null);
+    throw new ApiError(response.status, typeof failure?.error === 'string' ? failure.error : '导出失败，请稍后重试。');
+  }
+  const text = await response.text();
+  const parsed = JSON.parse(text) as { exportedAt?: string; deletionWatermark?: string; summary?: { factCount?: number; derivationCount?: number } };
+  const day = typeof parsed.exportedAt === 'string' ? parsed.exportedAt.slice(0, 10) : new Date().toISOString().slice(0, 10);
+  const filename = `mangekyo-export-${day}.json`;
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url; link.download = filename;
+  document.body.appendChild(link); link.click(); link.remove();
+  URL.revokeObjectURL(url);
+  return { filename, factCount: parsed.summary?.factCount ?? 0, derivationCount: parsed.summary?.derivationCount ?? 0, deletionWatermark: parsed.deletionWatermark ?? '0' };
+}
+
+export interface ShadowModelScoreSummary {
+  eligible: number; scored: number; probabilityCoverage: number | null;
+  brier: number | null; calibrationError: number | null; classificationError: number | null;
+}
+export interface ShadowCalibrationComparisonReport {
+  verdict: 'insufficient_sample' | 'shadow_wins_ready' | 'keep_active' | 'tied_keep_active';
+  verdictReason: string; shadowMethod: string | null; recordedMethod: string | null;
+  brierDelta: number | null; eceDelta: number | null; nextEvidenceNeeded: number;
+  contaminatedCount: number; missingIndependentCount: number; hardGatePassed: boolean;
+  recorded: ShadowModelScoreSummary; shadow: ShadowModelScoreSummary; baseline: ShadowModelScoreSummary;
+}
+export function fetchShadowCalibrationComparisons(signal?: AbortSignal) {
+  return api<ShadowCalibrationComparisonReport>('/retention/comparisons', { cache: 'no-store', ...(signal ? { signal } : {}) });
+}
+
+export interface PlaybookEffectivenessItemSummary {
+  playbookId: string; version: number; strategyId: string; title: string;
+  bucket: 'verified' | 'demoted' | 'inconclusive';
+  posttestCompletedCount: number; deliveredCount: number; openedCount: number;
+  stickyProtected: boolean; reasonLabel: string;
+}
+export interface PlaybookEffectivenessResponse {
+  carePaused: boolean; honestyNote?: string;
+  verifiedPlaybooks: PlaybookEffectivenessItemSummary[];
+  demotedStrategies: PlaybookEffectivenessItemSummary[];
+  inconclusive: PlaybookEffectivenessItemSummary[];
+  summary: { totalCount: number; verifiedCount: number; demotedCount: number; inconclusiveCount: number };
+}
+export function fetchPlaybookEffectiveness(signal?: AbortSignal) {
+  return api<PlaybookEffectivenessResponse>('/research/playbooks/effectiveness', { cache: 'no-store', ...(signal ? { signal } : {}) });
+}

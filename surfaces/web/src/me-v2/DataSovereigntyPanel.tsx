@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, ApiError } from '../api';
+import { api, ApiError, downloadLearnerArchive } from '../api';
 import { Disclosure } from '../components/Disclosure';
 import { Icon } from '../icons';
 import { purposeChoices, purposePresets, readStoredPurpose, rememberPurpose, type IntakePurpose } from '../intake-purpose';
@@ -147,6 +147,38 @@ function ErasureCard({ render }: { render?: (() => React.ReactNode) | undefined 
   );
 }
 
+function DataExportCard() {
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+  const [error, setError] = useState('');
+  async function handleExport() {
+    if (busy) return;
+    setBusy(true); setStatus(''); setError('');
+    try {
+      const res = await downloadLearnerArchive();
+      setStatus(`已下载 ${res.filename}（${res.factCount} 条记录，${res.derivationCount} 条派生判断，水位 ${res.deletionWatermark}）。`);
+    } catch (failure) {
+      setError(failure instanceof ApiError ? failure.message : '导出失败，请检查本机服务后重试。');
+    } finally { setBusy(false); }
+  }
+  return (
+    <article className="me-v2-card" aria-labelledby="me-v2-export">
+      <div className="me-v2-card-head">
+        <div>
+          <h2 id="me-v2-export">导出我的全部学习数据</h2>
+          <p className="me-v2-card-sub">包含全部有效学习记录、修订历史、有效与历史派生判断（含来源/方法/用途）及删除水位标记。</p>
+        </div>
+        <button type="button" className="me-v2-pill-button" disabled={busy} onClick={() => void handleExport()}>
+          {busy ? '正在导出…' : '下载 JSON 归档'}
+        </button>
+      </div>
+      <p className="me-v2-foot">不含已永久删除的内容与 24 小时临时不留存（ephemeral_24h）载荷。</p>
+      {status && <p role="status" className="me-v2-campaign-notice is-ok">{status}</p>}
+      {error && <p role="alert" className="me-v2-alert">{error}</p>}
+    </article>
+  );
+}
+
 export function DataSovereigntyPanel({ renderNotionSettings, renderErasure, onNavigate }: DataSovereigntyPanelProps) {
   const [accessOpen, setAccessOpen] = useState(
     () => new URLSearchParams(location.search).get('section') === 'data',
@@ -155,6 +187,7 @@ export function DataSovereigntyPanel({ renderNotionSettings, renderErasure, onNa
   return (
     <div className="me-v2-stack">
       <DataPurposeCard />
+      <DataExportCard />
       <div className="me-v2-disclosures">
         <Disclosure open={accessOpen} onOpenChange={setAccessOpen}
           summary={<><strong>学习记录授权</strong><span>查看同伴能用哪些记录，或撤回教学授权。</span></>}>
