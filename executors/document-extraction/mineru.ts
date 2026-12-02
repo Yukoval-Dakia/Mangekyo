@@ -7,9 +7,11 @@ export function mineruSupports(mediaType: string): mediaType is MineruMediaType 
   return mediaType === 'application/pdf' || mediaType === 'image/png' || mediaType === 'image/jpeg';
 }
 
+export type MineruZipImage = { readonly name: string; readonly mediaType: string; readonly bytes: Uint8Array };
+
 export type MineruReadResult =
   | { readonly state: 'pending'; readonly pages: number | null }
-  | { readonly state: 'done'; readonly text: string; readonly pages: number | null }
+  | { readonly state: 'done'; readonly text: string; readonly pages: number | null; readonly layout?: unknown; readonly images?: readonly MineruZipImage[] }
   | { readonly state: 'failed'; readonly message: string };
 
 type SubmitInput = {
@@ -34,7 +36,7 @@ type ReadInput = {
 type ApiPayload = Record<string, unknown>;
 type JsonRecord = Record<string, unknown>;
 
-const apiOrigin = 'https://mineru.net';
+const defaultApiOrigin = 'https://mineru.net';
 const uploadHost = 'mineru.oss-cn-shanghai.aliyuncs.com';
 const cdnHost = 'cdn-mineru.openxlab.org.cn';
 const dataIdPattern = /^[A-Za-z0-9_.-]{1,128}$/;
@@ -42,7 +44,23 @@ const batchPattern = /^[A-Za-z0-9-]{1,128}$/;
 const sourceLimit = 200 * 1024 * 1024;
 const zipLimit = 100 * 1024 * 1024;
 const markdownLimit = 20 * 1024 * 1024;
+const layoutLimit = 10 * 1024 * 1024;
+const zipImagesLimit = 10 * 1024 * 1024;
+const maxZipImages = 32;
+const zipImagePattern = /^images\/([A-Za-z0-9._-]+)\.(png|jpe?g|webp)$/i;
 const processingStates = new Set(['waiting-file', 'pending', 'running', 'converting']);
+
+function mineruApiOrigin(): string {
+  const custom = process.env.MANGEKYO_MINERU_BASE_URL?.trim();
+  if (!custom) return defaultApiOrigin;
+  try {
+    const parsed = new URL(custom);
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || hasUserInfo(parsed)) throw new Error();
+    return parsed.origin;
+  } catch {
+    throw new MineruError('MinerU 服务地址无效。');
+  }
+}
 
 class MineruError extends Error {}
 
@@ -125,7 +143,7 @@ async function apiRequest(
 ): Promise<JsonRecord> {
   let response: Response;
   try {
-    response = await fetcher(new URL(path, apiOrigin), {
+    response = await fetcher(new URL(path, mineruApiOrigin()), {
       ...init,
       redirect: 'error',
       ...(signal ? { signal } : {}),
@@ -186,10 +204,13 @@ async function downloadZip(
     throw new MineruError('MinerU 结果过大。');
 
   const reader = response.body.getReader();
+  const onAbort = () => void reader.cancel().catch(() => undefined);
+  signal?.addEventListener('abort', onAbort, { once: true });
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
     for (;;) {
+      if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
       const { done, value } = await reader.read();
       if (done) break;
       if (!value) continue;
@@ -201,9 +222,13 @@ async function downloadZip(
       chunks.push(value);
     }
   } catch (error) {
+    await reader.cancel().catch(() => undefined);
     if (signal?.aborted) throw error;
     if (error instanceof MineruError) throw error;
     throw new MineruError('无法下载 MinerU 结果。');
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    reader.releaseLock();
   }
   const zip = new Uint8Array(total);
   let offset = 0;
@@ -214,23 +239,34 @@ async function downloadZip(
   return zip;
 }
 
-function readMarkdown(zip: Uint8Array): string {
+function readBundle(zip: Uint8Array): { readonly text: string; readonly layout?: unknown; readonly images?: readonly MineruZipImage[] } {
   let selected = false;
+  let layoutName: string | null = null;
+  let imageBytes = 0;
+  let imageCount = 0;
   let files: Record<string, Uint8Array>;
   try {
     files = unzipSync(zip, {
       filter(file) {
-        if (file.name !== 'full.md') return false;
-        if (
-          selected ||
-          (file.compression !== 0 && file.compression !== 8) ||
-          file.size > zipLimit ||
-          file.originalSize === 0 ||
-          file.originalSize > markdownLimit
-        )
-          throw new MineruError('MinerU 结果包无效。');
-        selected = true;
-        return true;
+        const validCompression = file.compression === 0 || file.compression === 8;
+        if (file.name === 'full.md') {
+          if (selected || !validCompression || file.size > zipLimit || file.originalSize === 0 || file.originalSize > markdownLimit)
+            throw new MineruError('MinerU 结果包无效。');
+          selected = true;
+          return true;
+        }
+        if ((file.name === 'content_list.json' || file.name === 'middle.json') && !layoutName && validCompression &&
+            file.size <= zipLimit && file.originalSize > 0 && file.originalSize <= layoutLimit) {
+          layoutName = file.name;
+          return true;
+        }
+        if (zipImagePattern.test(file.name) && validCompression && imageCount < maxZipImages &&
+            file.originalSize > 0 && imageBytes + file.originalSize <= zipImagesLimit) {
+          imageCount += 1;
+          imageBytes += file.originalSize;
+          return true;
+        }
+        return false;
       },
     });
   } catch (error) {
@@ -239,11 +275,24 @@ function readMarkdown(zip: Uint8Array): string {
   }
   const markdown = files['full.md'];
   if (!markdown) throw new MineruError('MinerU 结果缺少 full.md。');
+  let text: string;
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(markdown);
+    text = new TextDecoder('utf-8', { fatal: true }).decode(markdown);
   } catch {
     throw new MineruError('MinerU 结果不是有效的 UTF-8。');
   }
+  let layout: unknown;
+  if (layoutName && files[layoutName]) {
+    try { layout = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(files[layoutName]!)); } catch { /* 忽略损坏布局文件 */ }
+  }
+  const images: MineruZipImage[] = [];
+  for (const [name, bytes] of Object.entries(files)) {
+    const match = zipImagePattern.exec(name);
+    if (!match) continue;
+    const ext = match[2]!.toLowerCase();
+    images.push({ name, mediaType: ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg', bytes });
+  }
+  return { text, ...(layout !== undefined ? { layout } : {}), ...(images.length > 0 ? { images } : {}) };
 }
 
 export async function submitMineru(input: SubmitInput): Promise<string> {
@@ -313,9 +362,9 @@ export async function readMineru(input: ReadInput): Promise<MineruReadResult> {
   await input.beforeDownload?.();
   const zip = await downloadZip(fetcher, zipUrl, signal);
   if (zip.byteLength === 0 || zip.byteLength > zipLimit) throw new MineruError('MinerU 结果过大。');
-  const text = readMarkdown(zip);
-  if (text.length > markdownLimit) throw new MineruError('MinerU 结果过大。');
-  return { state: 'done', text, pages };
+  const bundle = readBundle(zip);
+  if (bundle.text.length > markdownLimit) throw new MineruError('MinerU 结果过大。');
+  return { state: 'done', ...bundle, pages };
 }
 
 export { MineruError };

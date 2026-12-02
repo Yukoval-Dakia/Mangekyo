@@ -323,9 +323,11 @@ export function createIntakeHost<Bytes extends Uint8Array>(ports: IntakeHostPort
       let installed = false;
       try {
         const current = await factsFor(materialId);
+        const appendId = commandId(stableId('intake-append-pages', requestId));
         const startPage = intakeDocumentPages(intakeDocument(current.document.value)).length + 1;
         if (current.document.ref.rev !== data.expectedRev) {
-          throw ports.makeError(409, '原文版本已经变更，请刷新后再续拍加页。');
+          await ports.exec({ purpose: intakePurpose, type: appendIntakePagesCommand, id: appendId, input: data });
+          return { ...(await metadataFor(materialId)), created: false };
         }
         await ports.objects.appendOriginals(
           materialId,
@@ -339,7 +341,7 @@ export function createIntakeHost<Bytes extends Uint8Array>(ports: IntakeHostPort
             })({
               purpose: intakePurpose,
               type: appendIntakePagesCommand,
-              id: commandId(stableId('intake-append-pages', requestId)),
+              id: appendId,
               input: data,
             }),
           {

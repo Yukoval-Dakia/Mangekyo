@@ -61,21 +61,27 @@ export function openVisionIntakeWork(db: Db, intake: {
   return {
     execute: (ref: WorkRef, terminalFailure = false, signal?: AbortSignal) =>
       runPendingIntakeWork(db, ref, tx => visionInput(tx, ref), error => error instanceof RequestError, async ({ frozen, host, finish }) => {
-        const unchanged = async (tx: ReadTransaction) => { if (!sameIntakeWorkSnapshot(await visionInput(tx, ref), frozen)) throw new StoppedIntakeWork(); };
+        const unchanged = async (tx: ReadTransaction) => { if (!sameIntakeWorkSnapshot(await visionInput(tx, ref), frozen, true)) throw new StoppedIntakeWork(); };
         const publish = async (extraction: IntakeExtraction, telemetry?: readonly VisionOcrCallTelemetry[]) => {
           await intake.completeVision(ref, frozen, extraction, telemetry);
           await finish();
         };
-        if (terminalFailure) return publish(failedVisionExtraction('视觉识别未能在规定时间内完成。'));
         const pdf = frozen.value.original.mediaType === 'application/pdf';
         const plan = planMultiPageVisionWork(frozen.value);
+        const failPending = (reason: string) => pdf || !plan.preservedPages.length
+          ? failedVisionExtraction(reason, 'vision_llm', plan.totalPages > 1 ? plan.totalPages : undefined)
+          : completeMultiPageVisionExtraction([...plan.preservedPages, ...plan.pagesToRun.map(({ page }) => ({
+              page, kind: 'vision_fallback' as const, fallbackReason: reason,
+              local: { status: 'failed' as const, text: '', error: reason, warnings: [], pages: 1, truncated: false },
+            }))], { titleHint: frozen.value.title });
+        if (terminalFailure) return publish(failPending('视觉识别未能在规定时间内完成。'));
         if (!plan.pagesToRun.length) return publish(completeMultiPageVisionExtraction(plan.preservedPages, { titleHint: frozen.value.title }));
         const allPages = intakeDocumentPages(frozen.value), pageInputs: { page: number; bytes: Buffer; name: string }[] = [];
         for (const { page } of plan.pagesToRun) {
           const entry = allPages.find(item => item.page === page);
-          if (!entry) return publish(failedVisionExtraction(`第 ${page} 页原件缺少元数据。`, 'vision_llm', plan.totalPages));
+          if (!entry) return publish(failPending(`第 ${page} 页原件缺少元数据。`));
           const result = await intake.originalPage(frozen.material.ref.id, page).catch(() => null);
-          if (!result || result.bytes === null) return publish(failedVisionExtraction(`第 ${page} 页原件无法读取。`, 'vision_llm', plan.totalPages));
+          if (!result || result.bytes === null) return publish(failPending(`第 ${page} 页原件无法读取。`));
           if (pdf) {
             const prepared = await prepareVisionPdfPages(result.bytes, entry.name, maxIntakePhotoPages, intakeTextLimit, signal, deps);
             if (prepared.kind === 'fallback') return publish(fallbackVisionExtraction(prepared.local, prepared.reason));

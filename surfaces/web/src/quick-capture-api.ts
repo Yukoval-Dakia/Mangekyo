@@ -1,16 +1,19 @@
 import type { IntakeMetadata } from './intake';
 import type { IntakePurpose, TemporaryIntakeReceipt } from './intake-purpose';
-import { requestId } from "./api";
+import { requestId, submissionId } from "./api";
 import { bindDeletionWatermark, synchronizeDeletion, verifyGenerationReceipt } from "./deletion-watermark";
+
+const structuredIntakePattern = /\.(?:pdf|png|jpe?g|webp|heic|heif|avif|tiff?)$/i;
 
 export const materialFetchHelpers = {
   requestId,
   async submitIntake(file: File, title: string, purpose: IntakePurpose, signal: AbortSignal) {
-    const id = requestId();
-    const watermark = bindDeletionWatermark(id);
     await synchronizeDeletion();
+    const id = submissionId();
+    const watermark = bindDeletionWatermark(id);
+    const structured = file.type.startsWith("image/") || file.type === "application/pdf" || structuredIntakePattern.test(file.name);
     const form = new FormData();
-    form.set("extraction", "local");
+    form.set("extraction", purpose === "learning" && structured ? "vision_llm" : "local");
     form.set("purposePreset", purpose);
     form.set("requestId", id);
     form.set("title", title);

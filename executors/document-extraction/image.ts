@@ -51,10 +51,10 @@ export type NormalizedVisionImage = {
   readonly originalBytes: number;
 };
 
-const visionMaxEdgeDefault = 1600;
+const visionMaxEdgeDefault = 2400;
 const visionMaxEdgeMin = 512;
-const visionMaxEdgeMax = 2400;
-const visionQualityDefault = 85;
+const visionMaxEdgeMax = 3200;
+const visionQualityDefault = 90;
 const visionQualityMin = 50;
 const visionQualityMax = 95;
 const visionQualityRetry = 72;
