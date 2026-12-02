@@ -43,6 +43,13 @@ export function checkBudget(input: unknown): string | undefined {
         const error = charge('points', v.values.length);
         if (error) return error;
       }
+      if (v.kind === 'compare') {
+        const count =
+          (isRecord(v.learnerCurve) && Array.isArray(v.learnerCurve.values) ? v.learnerCurve.values.length : 0) +
+          (isRecord(v.verifiedCurve) && Array.isArray(v.verifiedCurve.values) ? v.verifiedCurve.values.length : 0);
+        const error = count > 0 ? charge('points', count) : undefined;
+        if (error) return error;
+      }
       for (const field in v) {
         if (!Object.hasOwn(v, field)) continue;
         const error = charge('textUnits', field.length) || visit(v[field], field, depth + 1);

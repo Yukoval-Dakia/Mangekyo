@@ -2,8 +2,8 @@
 // the wire type, so validation, authoring types and discovery share one source.
 export interface Schema<T = unknown> {
   readonly _type?: T;
-  type?: 'object' | 'array' | 'string' | 'number';
-  const?: string | number;
+  type?: 'object' | 'array' | 'string' | 'number' | 'boolean';
+  const?: string | number | boolean;
   enum?: readonly string[];
   pattern?: string;
   minLength?: number;
@@ -31,7 +31,8 @@ export const num = (minimum: number, maximum: number): Schema<number> => ({
   minimum,
   maximum,
 });
-export const literal = <const T extends number | string>(value: T): Schema<T> => ({ const: value });
+export const bool: Schema<boolean> = { type: 'boolean' };
+export const literal = <const T extends number | string | boolean>(value: T): Schema<T> => ({ const: value });
 export const choice = <const T extends readonly string[]>(...values: T): Schema<T[number]> => ({
   enum: values,
 });
@@ -94,6 +95,8 @@ export function checkShape(schema: Schema, value: unknown, path: string): string
       value > schema.maximum!
     )
       return invalid('number outside permitted range');
+  } else if (schema.type === 'boolean') {
+    if (typeof value !== 'boolean') return invalid('expected boolean');
   } else if (schema.type === 'string') {
     if (
       typeof value !== 'string' ||

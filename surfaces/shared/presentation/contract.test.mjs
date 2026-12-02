@@ -48,3 +48,23 @@ test('malformed and oversized drawings are rejected before rendering', () => {
   })));
   assert.match(validateArtifact(oversized).error, /objects budget/);
 });
+
+test('compare node enforces shared range, prediction gate and points budget', () => {
+  const cmp = structuredClone(artifact);
+  cmp.sections[0].nodes.push({
+    kind: 'compare', id: 'counter', label: '均速反例', source: 'volume', unit: 'km/h',
+    learnerCurve: { label: '直接平均', values: [45, 45, 45] },
+    verifiedCurve: { label: '时间加权', values: [45, 50, 52] }, lockPrediction: true,
+  });
+  assert.equal(validateArtifact(cmp).ok, false);
+  cmp.interaction.operations.push({ target: 'counter', input: 'phase', equals: 'experiment', unavailable: '先锁预测。' });
+  assert.equal(validateArtifact(cmp).ok, true);
+  const mount = { mountId: 'm1', stateRev: 1 };
+  const state = { version: 1, ...mount, artifactId: cmp.id, revision: cmp.revision, logic: cmp.interaction.logic, inputs: { phase: 'experiment' } };
+  assert.equal(operationLocks(cmp, mount).has('counter'), true);
+  assert.equal(operationLocks(cmp, mount, state).has('counter'), false);
+  const same = structuredClone(cmp); same.sections[0].nodes.at(-1).verifiedCurve.values = [45, 45, 45];
+  assert.equal(validateArtifact(same).ok, false);
+  const huge = structuredClone(cmp); huge.sections[0].nodes.at(-1).learnerCurve.values = Array(4097).fill(1);
+  assert.match(validateArtifact(huge).error, /points budget/);
+});
