@@ -1,13 +1,17 @@
 import { discardVocabStaging, parseMultipartFile, parseVocabImport, readVocabStaging, safeVocabMediaKey, scheduleVocabStagingSweep, stageVocabStaging, vocabImportFailure, vocabImportMedia, vocabImportPreview, vocabMediaMetadata } from '@mangekyo/executor-document-extraction/anki';
+import { readFactCollection } from '../../kernel/src/commands/fact-collection.ts';
 import { commandId, factId, isFactNotFound, type CommandHooks, type Db, type DbTransaction, type Json, type ReadContext, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { eraseOriginal } from '../../kernel/src/lifecycle.ts';
 import { workerStorage } from '../../kernel/src/schema.ts';
 import { readFrozenQuestionText, readSubmittedFeedback } from '@mangekyo/module-activity/facts/workbook-study-source';
 import { importVocabDeckCommand, updateVocabDeckCommand, vocabDeck, vocabDeckType } from '@mangekyo/module-content/facts/vocab-deck';
-import { memorizeCard, memorizeDay, memorizeLimit, memorizeMarkReceipt, memorizeUlid, memorizeWriteError, prepareCompletePlan, prepareMarkPlan, prepareVocabEncounterPlan, prepareWithdrawPlan } from '../../modules/learner/memorize-host-prepare.ts';
-import { readMemorizeOverview, readMemorizeQueue, readMemorizeSessionRows } from '../../modules/learner/memorize-read.ts';
+import { readMistakeCrystals } from '../../modules/companion/mistake-crystal-read.ts';
+import { extractMemorizeFlowContext, memorizeCard, memorizeDay, memorizeLimit, memorizeMarkReceipt, memorizeUlid, memorizeWriteError, prepareCompletePlan, prepareMarkPlan, prepareVocabEncounterPlan, prepareWithdrawPlan } from '../../modules/learner/memorize-host-prepare.ts';
+import { mergeMistakeMicrocardRows, readMemorizeConfusableMap, readMemorizeOverview, readMemorizeQueue, readMemorizeSessionRows } from '../../modules/learner/memorize-read.ts';
 import { eraseVocabDeckPlan } from '../../modules/learner/memorize-erasure.ts';
 import { vocabScheduleId } from '../../modules/learner/memorize-schedule.ts';
+import { projectFaultMicrocardDrips } from '../../modules/plan/asymmetric-recipe.ts';
+import { planRule, planRuleType, revokedDripIdsFromRules, type PlanRule } from '../../modules/plan/rules.ts';
 import { composeMemorizeSession } from '../../modules/plan/vocab-deck-practice.ts';
 import { markStudyText, withdrawStudyMark, type StudyReaders } from '../../modules/learner/study-mark.ts';
 import { todaySettings } from '../../modules/activity/today-values.ts';
@@ -18,6 +22,7 @@ import { purpose, stableId, studioHost, studioModule } from './identity.ts';
 import { readBody } from './intake.ts';
 import { resolveIntakeDataDir } from '@mangekyo/executor-document-extraction/original';
 import { openIntakeObjects } from './intake-objects.ts';
+import { loadAuthorizedRecordFlowSnapshot } from './record-flow.ts';
 import { teachingErasure } from './teaching-erasure.ts';
 import { RequestError } from './sessions.ts';
 const fail = (status: number, message: string) => new RequestError(status, message);
@@ -54,16 +59,35 @@ export function openMemorize(db: Db, hooks: CommandHooks = createStudioCommandHo
   const overview = (params: URLSearchParams) => host.snapshot(tx => readMemorizeOverview(tx, readers(tx), host.read(tx, purpose), answerOf(tx), dayOf(params), memorizeLimit(params.get('limit'), 8, fail), host.read(tx, 'storage')));
   const queue = (params: URLSearchParams) => host.snapshot(tx => readMemorizeQueue(tx, readers(tx), host.read(tx, purpose), answerOf(tx), dayOf(params), params.get('deck'), memorizeLimit(params.get('size'), 20, fail)));
   const session = (params: URLSearchParams) => host.snapshot(async tx => {
-    const day = dayOf(params);
-    const found = await readMemorizeSessionRows(tx, readers(tx), host.read(tx, 'storage'), answerOf(tx), { deckId: params.get('deck') });
+    const day = dayOf(params), deckId = params.get('deck'), teach = host.read(tx, purpose);
+    const found = await readMemorizeSessionRows(tx, readers(tx), host.read(tx, 'storage'), answerOf(tx), { deckId });
     if (!found) throw fail(404, '这本词书不存在或已删除。');
-    return { cards: composeMemorizeSession(found.rows, found.schedules, day, memorizeLimit(params.get('size'), 8, fail)), day, source: found.source };
+    const confusableMap = await readMemorizeConfusableMap(tx, teach);
+    let rows = found.rows;
+    if (!deckId || deckId === 'personal') {
+      const planRules: PlanRule[] = [];
+      for await (const fact of readFactCollection(tx, host.read(tx, 'storage'), [planRuleType])) {
+        try { planRules.push(planRule(fact.value)); } catch { /* ignore invalid rule */ }
+      }
+      const revokedIds = revokedDripIdsFromRules(planRules);
+      const [{ snap }, { crystals }] = await Promise.all([
+        loadAuthorizedRecordFlowSnapshot(tx, { purpose }),
+        readMistakeCrystals(tx, () => true),
+      ]);
+      const { faultWitnesses, conceptTitles, attemptPaperIds } = extractMemorizeFlowContext(snap);
+      const drips = projectFaultMicrocardDrips(faultWitnesses, { maxDrips: 4, revokedIds });
+      rows = mergeMistakeMicrocardRows(rows, {
+        drips, revokedIds, confusableMap, conceptTitles, attemptPaperIds,
+        crystals: crystals.map(({ fact, value }) => ({ id: fact.ref.id, conceptId: value.conceptId, patternKey: value.patternKey, rule: value.rule, sourceIds: value.sourceRefs.map(r => r.id) })),
+      });
+    }
+    return { cards: composeMemorizeSession(rows, found.schedules, day, memorizeLimit(params.get('size'), 8, fail), { confusableMap }), day, source: found.source };
   });
   const encounter = (input: Record<string, unknown>, watermark?: string) => host.lockedTx(async tx => {
     const plan = prepareVocabEncounterPlan(input, fail);
     if (!(await host.read(tx, purpose).fact(plan.id, { mode: 'following' }).catch(missing))) await run(tx, plan, plan.requestId, watermark);
-    const value = (await host.read(tx, purpose).fact(vocabScheduleId(plan.input.key), { mode: 'following' }).catch(missing))?.value as { level?: number; dueDay?: string } | undefined;
-    return { key: plan.input.key, level: value?.level ?? 0, dueDay: value?.dueDay ?? plan.input.day };
+    const value = (await host.read(tx, purpose).fact(vocabScheduleId(plan.input.key), { mode: 'following' }).catch(missing))?.value as { level?: number; dueDay?: string; lapseStreak?: number } | undefined;
+    return { key: plan.input.key, level: value?.level ?? 0, dueDay: value?.dueDay ?? plan.input.day, ...(typeof value?.lapseStreak === 'number' ? { lapseStreak: value.lapseStreak } : {}) };
   });
   const previewImport = async (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => {
     const file = parseMultipartFile(await readBody(req, 50 * 1024 * 1024 + 256 * 1024), String(req.headers['content-type'] ?? ''));
