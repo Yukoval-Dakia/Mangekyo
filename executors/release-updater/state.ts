@@ -11,6 +11,8 @@ export type SlotState = {
 };
 export type RegisteredRelease = {
   releaseId: string; commitSha: string; version: string; channel: string; builtAt: string; title: string; temporalBuildId?: string | undefined;
+  /** Highest kernel schema the build can start on; absent on releases registered before this field existed. */
+  maxSchemaVersion?: number | null | undefined;
   managementMode: 'managed' | 'readonly'; manifestPath: string | null;
   verification: { status: string; verifiedAt: string | null; gates?: unknown };
 };
@@ -45,8 +47,8 @@ export const socketPath = (store: string) => path.join(store, 'updater.sock');
 export const caddyfileFor = (store: string) => path.join(store, 'Caddyfile');
 export const publicRegistry = (registry: Registry) => ({
   activeSlot: registry.activeSlot, activeReleaseId: registry.activeReleaseId, previousReleaseId: registry.previousReleaseId,
-  releases: Object.values(registry.releases).sort((x, y) => y.builtAt.localeCompare(x.builtAt)).map(({ releaseId, version, commitSha, builtAt, managementMode, title, temporalBuildId }) =>
-    ({ releaseId, version, commitSha, builtAt, managementMode, title, temporalBuildId: temporalBuildId ?? null })),
+  releases: Object.values(registry.releases).sort((x, y) => y.builtAt.localeCompare(x.builtAt)).map(({ releaseId, version, commitSha, builtAt, managementMode, title, temporalBuildId, maxSchemaVersion }) =>
+    ({ releaseId, version, commitSha, builtAt, managementMode, title, temporalBuildId: temporalBuildId ?? null, maxSchemaVersion: maxSchemaVersion ?? null })),
 });
 
 export async function readRegistry(store: string): Promise<Registry> {

@@ -39,7 +39,7 @@ async function adoption(commitSha, version, verificationFile, active) {
   const check = await verifyRelease(releaseDir);
   return {
     releaseId: manifest.releaseId, commitSha, version: manifest.version, channel: manifest.channel, builtAt: manifest.builtAt, title: manifest.title,
-    managementMode: 'readonly', manifestPath: path.relative(store, path.join(releaseDir, 'release-manifest.json')),
+    managementMode: 'readonly', manifestPath: path.relative(store, path.join(releaseDir, 'release-manifest.json')), maxSchemaVersion: manifest.maxSchemaVersion ?? null,
     verification: manifest.verification, temporalBuildId: manifest.temporalBuildId, verifiedNow: check.ok, releaseDir, active,
   };
 }
@@ -55,8 +55,8 @@ const current = await adoption(sha, flag('--version', '0.11.0'), existsSync(veri
 const bridge = await buildAssetsBridge({ store, targetReleaseId: current.releaseId, targetDist: path.join(current.releaseDir, 'surfaces/web/dist'), activeDist: null });
 const previousExists = previousSha !== 'none' && existsSync(path.join(store, 'releases', previousSha, 'surfaces/web/dist/index.html'));
 const previous = previousExists ? await adoption(previousSha, flag('--previous-version', '0.10.0'), null, false) : null;
-const entry = ({ releaseId, commitSha, version, channel, builtAt, title, managementMode, manifestPath, verification, temporalBuildId }) =>
-  ({ releaseId, commitSha, version, channel, builtAt, title, managementMode, manifestPath, verification, temporalBuildId });
+const entry = ({ releaseId, commitSha, version, channel, builtAt, title, managementMode, manifestPath, verification, temporalBuildId, maxSchemaVersion }) =>
+  ({ releaseId, commitSha, version, channel, builtAt, title, managementMode, manifestPath, verification, temporalBuildId, maxSchemaVersion });
 const other = slot === 'a' ? 'b' : 'a';
 await writeRegistry(store, {
   schemaVersion: 1, activeSlot: slot, activeReleaseId: current.releaseId, previousReleaseId: previous?.releaseId ?? null,

@@ -222,7 +222,7 @@ export function MaterialsSurface({
     if (tab === 'memorize') {
       return (
         <div className="mv2-slot-section">
-          <SectionIntro title="词书与记忆库" description="个人标词、内置词书与导入词表都在这里管理。" />
+          {/* VocabLibraryPanel carries the section heading and its import action itself; a second heading here only duplicated it. */}
           {renderMemorize?.()}
         </div>
       );

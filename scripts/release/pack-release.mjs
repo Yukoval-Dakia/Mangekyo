@@ -3,7 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { atomicWriteJson, assetsManifest, isCommitSha, parseReleaseMeta, readJson, sha256File, shortSha } from '../../executors/release-updater/manifest.ts';
+import { atomicWriteJson, assetsManifest, isCommitSha, kernelSchemaVersion, parseReleaseMeta, readJson, sha256File, shortSha } from '../../executors/release-updater/manifest.ts';
 import { readRegistry, writeRegistry } from '../../executors/release-updater/state.ts';
 
 const args = process.argv.slice(2);
@@ -24,9 +24,13 @@ export async function packRelease({ releaseDir, commitSha, verification = null, 
   const meta = parseReleaseMeta(await readJson(path.join(releaseDir, 'release-meta.json')));
   const dist = path.join(releaseDir, 'surfaces/web/dist');
   const assets = await assetsManifest(dist);
+  // The build itself is the authority on which kernel schema it can start on; release-meta may only pin it explicitly.
+  const maxSchemaVersion = meta.maxSchemaVersion ?? await kernelSchemaVersion(releaseDir);
+  if (!maxSchemaVersion) throw new Error('无法确定本构建可冷启的 maxSchemaVersion（kernel 探测失败），拒绝打包。');
   const manifest = {
     schemaVersion: 1, releaseId: `${meta.version}+${shortSha(commitSha)}`, commitSha, version: meta.version, channel: meta.channel,
     codename: meta.codename, temporalBuildId: await resolveBuildId(releaseDir, explicitBuild), builtAt: new Date().toISOString(), minSchemaVersion: meta.minSchemaVersion,
+    maxSchemaVersion,
     title: meta.title, highlights: meta.highlights, fixes: meta.fixes,
     artifacts: {
       webDist: 'surfaces/web/dist', assetCount: assets.entries.length, indexHtmlSha256: await sha256File(path.join(dist, 'index.html')),
@@ -59,10 +63,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     const registry = await readRegistry(store);
     registry.releases[manifest.releaseId] = {
       releaseId: manifest.releaseId, commitSha, version: manifest.version, channel: manifest.channel, builtAt: manifest.builtAt, title: manifest.title,
-      managementMode: 'managed', manifestPath: path.relative(store, path.join(releaseDir, 'release-manifest.json')),
+      managementMode: 'managed', manifestPath: path.relative(store, path.join(releaseDir, 'release-manifest.json')), maxSchemaVersion: manifest.maxSchemaVersion,
       verification: manifest.verification, temporalBuildId: manifest.temporalBuildId,
     };
     await writeRegistry(store, registry);
   }
-  console.log(JSON.stringify({ releaseId: manifest.releaseId, commitSha, temporalBuildId: manifest.temporalBuildId, assets: manifest.artifacts.assetCount, verification: manifest.verification.status, store }));
+  console.log(JSON.stringify({ releaseId: manifest.releaseId, commitSha, temporalBuildId: manifest.temporalBuildId, maxSchemaVersion: manifest.maxSchemaVersion, assets: manifest.artifacts.assetCount, verification: manifest.verification.status, store }));
 }

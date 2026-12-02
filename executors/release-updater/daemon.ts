@@ -3,13 +3,13 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { buildAssetsBridge } from './assets-bridge.ts';
 import { activateConfig, renderCaddyfile, stagePendingConfig } from './caddy.ts';
-import { compareVersions, fetchVersion, isCommitSha, isReleaseId, ReleaseError, verifyRelease, type ReleaseManifest } from './manifest.ts';
+import { compareVersions, fetchVersion, isCommitSha, isReleaseId, ReleaseError, rollbackCompatibility, verifyRelease, type ReleaseManifest } from './manifest.ts';
 import { pidAlive, readSlotPid, slotEnv, terminatePid, waitHealthy, type SlotAdapter, type SlotProcess } from './slot-manager.ts';
 import {
   acquireLock, caddyfileFor, LockBusy, otherSlot, publicRegistry, readRegistry, readUpdateState, releaseDirFor,
   socketPath, withLock, writeRegistry, writeUpdateState, type Registry, type Rejection, type SlotId, type UpdateState,
 } from './state.ts';
-import type { TemporalControl } from './temporal.ts';
+import type { TemporalControl, TemporalHandoff } from './temporal.ts';
 import { listenUds, type UdsHandler } from './uds-server.ts';
 
 export type DaemonConfig = {
@@ -18,8 +18,9 @@ export type DaemonConfig = {
   /** Rehearsal only: when this file exists, the switch is interrupted right after the Caddy reload (before the probe). */
   faultFile?: string | undefined;
 };
-export type Target = { releaseId: string; commitSha: string; releaseDir: string; manifest: ReleaseManifest; dist: string; slot: SlotId; port: number };
+export type Target = { releaseId: string; commitSha: string; releaseDir: string; manifest: ReleaseManifest; dist: string; slot: SlotId; port: number; maxSchemaVersion: number | null };
 type Available = NonNullable<UpdateState['available']>;
+export type RollbackInfo = { targetReleaseId: string | null; version: string | null; maxSchemaVersion: number | null; source: 'registry' | 'manifest' | 'kernel' | null };
 const RESTING: readonly string[] = ['idle', 'ready_to_reload', 'rolled_back', 'failed'];
 const caddyTarget = (target: Target) => ({ commitSha: target.commitSha, releaseId: target.releaseId, releaseDir: target.releaseDir, port: target.port, indexHtmlSha256: target.manifest.artifacts.indexHtmlSha256 });
 const publicTarget = (manifest: ReleaseManifest): Available => ({ releaseId: manifest.releaseId, version: manifest.version, title: manifest.title, highlights: manifest.highlights });
@@ -35,7 +36,8 @@ export async function resolveRegisteredTarget(store: string, registry: Registry,
   if (verification.manifest.releaseId !== registered.releaseId || verification.manifest.commitSha !== registered.commitSha)
     throw new ReleaseError('release_unverified', `发行包与登记信息不一致：${releaseId}`);
   const slot = otherSlot(registry.activeSlot);
-  return { releaseId: verification.manifest.releaseId, commitSha: verification.manifest.commitSha, releaseDir, manifest: verification.manifest, dist: verification.dist, slot, port: registry.slots[slot].webPort };
+  return { releaseId: verification.manifest.releaseId, commitSha: verification.manifest.commitSha, releaseDir, manifest: verification.manifest, dist: verification.dist, slot, port: registry.slots[slot].webPort,
+    maxSchemaVersion: verification.maxSchemaVersion };
 }
 
 export function createDaemon(config: DaemonConfig) {
@@ -44,6 +46,24 @@ export function createDaemon(config: DaemonConfig) {
   const retireDelayMs = config.retireDelayMs ?? 10_000, drainTimeoutMs = config.drainTimeoutMs ?? 120_000, healthTimeoutMs = config.healthTimeoutMs ?? 60_000;
   const hosts = new URL(config.origin).host;
   const resolveTarget = (registry: Registry, releaseId: string) => resolveRegisteredTarget(store, registry, releaseId);
+  /** The rollback target never changes underneath a release, so its schema bound is resolved once per release. */
+  const rollbackBounds = new Map<string, RollbackInfo>();
+  async function rollbackInfo(registry: Registry): Promise<RollbackInfo> {
+    const none: RollbackInfo = { targetReleaseId: null, version: null, maxSchemaVersion: null, source: null };
+    const previous = registry.previousReleaseId ? registry.releases[registry.previousReleaseId] : undefined;
+    if (!previous) return none;
+    const cached = rollbackBounds.get(previous.releaseId);
+    if (cached) return cached;
+    let info: RollbackInfo = none;
+    if (typeof previous.maxSchemaVersion === 'number') info = { targetReleaseId: previous.releaseId, version: previous.version, maxSchemaVersion: previous.maxSchemaVersion, source: 'registry' };
+    else {
+      const verification = await verifyRelease(releaseDirFor(store, previous.commitSha));
+      if (verification.ok) info = { targetReleaseId: previous.releaseId, version: previous.version, maxSchemaVersion: verification.maxSchemaVersion,
+        source: verification.maxSchemaVersion === null ? null : verification.manifest.maxSchemaVersion !== undefined ? 'manifest' : 'kernel' };
+    }
+    rollbackBounds.set(previous.releaseId, info);
+    return info;
+  }
 
   function newestVerified(registry: Registry) {
     const active = registry.activeReleaseId ? registry.releases[registry.activeReleaseId] : undefined;
@@ -182,16 +202,19 @@ export function createDaemon(config: DaemonConfig) {
       const schema = activeVersion?.schemaVersion ?? version.schemaVersion;
       if (schema === null || schema < target.manifest.minSchemaVersion)
         throw new ReleaseError('schema_incompatible', `数据库 schema ${schema ?? '未知'} 低于新版要求 ${target.manifest.minSchemaVersion}。`);
+      let handoff: TemporalHandoff = [];
       if (config.temporal) {
         const registered = await config.temporal.registered(target.manifest.temporalBuildId);
         if (!registered.ok) throw new ReleaseError('temporal_not_registered', `新版 Worker 尚未注册队列：${registered.missing.join(', ')}`);
+        // Only a forward switch may move a pinned coordinator onto the target build, and only after its own bundle replayed the live history.
+        if (direction === 'apply') handoff = await config.temporal.handOff(path.join(target.releaseDir, 'executors/temporal/src/workflows.ts'));
         previousTemporal = await config.temporal.current();
       }
       const pending = await stagePendingConfig(store, await renderCaddyfile({
         store, origin: config.origin, admin: config.caddyAdmin, target,
         active: activeRelease ? { commitSha: activeRelease.commitSha, releaseId: activeRelease.releaseId, port: activeSlot.webPort } : null,
       }));
-      await writeUpdateState(store, { status: 'switching', step: 'switching', gates: { bridge, schema, temporal: previousTemporal } });
+      await writeUpdateState(store, { status: 'switching', step: 'switching', gates: { bridge, schema, temporal: previousTemporal, handoff } });
       if (config.temporal) {
         await config.temporal.setCurrent(target.manifest.temporalBuildId, previousTemporal);
         temporalSwitched = true;
@@ -215,7 +238,7 @@ export function createDaemon(config: DaemonConfig) {
       });
       await writeUpdateState(store, {
         status: direction === 'rollback' ? 'rolled_back' : 'ready_to_reload', step: null, currentReleaseId: target.releaseId, targetReleaseId: null,
-        caddySwitched: true, available: null, rejected: null, gates: { bridge, schema, temporal: previousTemporal, probe: { commitSha: target.commitSha, releaseId: target.releaseId } },
+        caddySwitched: true, available: null, rejected: null, gates: { bridge, schema, temporal: previousTemporal, handoff, probe: { commitSha: target.commitSha, releaseId: target.releaseId } },
       });
       void retireOld(snapshot.activeSlot, await oldBuildId(activeRelease)).catch(() => undefined);
       return target;
@@ -286,6 +309,12 @@ export function createDaemon(config: DaemonConfig) {
       const activeRelease = registry.activeReleaseId ? registry.releases[registry.activeReleaseId] : undefined;
       if (op === 'apply' && activeRelease && compareVersions(target.manifest.version, activeRelease.version) <= 0)
         throw new ReleaseError('not_an_upgrade', `${target.releaseId} 不比当前版本新。`);
+      if (op === 'rollback') {
+        // Refused before any slot starts: a build that cannot read the current schema would only crash-loop on launch.
+        const currentSchema = (await fetchVersion(registry.slots[registry.activeSlot].webPort))?.schemaVersion ?? null;
+        const guard = rollbackCompatibility({ releaseId: target.releaseId, version: target.manifest.version, maxSchemaVersion: target.maxSchemaVersion }, currentSchema);
+        if (!guard.compatible) throw new ReleaseError(guard.code, guard.message);
+      }
       void pipeline(target, op).catch(() => undefined).finally(() => release());
       return { ok: true, accepted: true, state: await readUpdateState(store) };
     } catch (error) {
@@ -302,8 +331,15 @@ export function createDaemon(config: DaemonConfig) {
     .then(r => r.json() as Promise<{ releaseId?: string }>);
   const handler: UdsHandler = async request => {
     switch (request.op) {
-      case 'status': void resumeDrain().catch(() => undefined); return { ok: true, state: await readUpdateState(store), registry: publicRegistry(await readRegistry(store)) };
-      case 'check': void resumeDrain().catch(() => undefined); return withLock(store, async () => ({ ok: true, ...(await check()), registry: publicRegistry(await readRegistry(store)) }));
+      case 'status': {
+        void resumeDrain().catch(() => undefined);
+        const registry = await readRegistry(store);
+        return { ok: true, state: await readUpdateState(store), registry: publicRegistry(registry), rollback: await rollbackInfo(registry) };
+      }
+      case 'check': void resumeDrain().catch(() => undefined); return withLock(store, async () => {
+        const registry = await readRegistry(store);
+        return { ok: true, ...(await check()), registry: publicRegistry(registry), rollback: await rollbackInfo(registry) };
+      });
       case 'apply': return begin('apply', request);
       case 'rollback': return begin('rollback', request);
       default: throw new ReleaseError('invalid_request', '未知操作。');

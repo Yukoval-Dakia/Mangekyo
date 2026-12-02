@@ -713,6 +713,9 @@
 }
 
 /* 关于与更新（R1）— 版本卡、进度、历史、回退确认 */
+/* a plain block: the cards keep their own `.me-v2-card + .me-v2-card` rhythm */
+.about-updates { display: block; min-width: 0; }
+.about-updates .me-v2-tonal:disabled { opacity: 0.55; cursor: not-allowed; }
 .about-updates-card code, .about-updates-history code {
   font-size: 12px;
   color: var(--muted);
@@ -770,5 +773,7 @@
 @media (max-width: 480px) {
   .me-v2-tabs a { font-size: 12px; }
   .about-updates-card { padding: 16px; }
+  /* the fixed mobile nav covers the last 68px of the viewport; the panel keeps its own clear space below the final card */
+  .about-updates { padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }
   .update-ready-bar { padding: 8px 12px; font-size: 13.5px; }
 }

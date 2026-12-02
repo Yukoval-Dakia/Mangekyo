@@ -30,7 +30,7 @@ async function pollUntil(read, { attempts = 80, interval = 250 } = {}) {
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 const args = process.argv.slice(2);
 const flag = (name, fallback) => { const index = args.indexOf(name); return index < 0 ? fallback : args[index + 1]; };
-const legacySha = flag('--legacy-sha', '584c0dc3c6b554e8d1888b7e2afbf88e2b8a3202');
+const legacySha = flag('--legacy-sha', '5eadbd9a0e0eeb7388676297ccbc35c78a77ebe8');
 const sha = flag('--sha', spawnSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).stdout.trim());
 const playwrightPath = process.env.PLAYWRIGHT_PATH || '/Users/yuqi/.npm/_npx/9833c18b2d85bc59/node_modules/playwright/index.mjs';
 const providedDatabase = process.env.MANGEKYO_TEST_DATABASE_URL;
@@ -120,11 +120,13 @@ try {
   }
   await waitFor(`http://127.0.0.1:${slotB}/api/today`, r => r.ok, 60_000);
   await waitFor(origin + '/today', r => r.ok && r.headers.get('x-mangekyo-web-commit') === legacySha, 30_000);
-  // control plane: the R1 build answers the four system routes on its own port (legacy K1 has no such route)
+  // control plane: this build answers the four system routes on its own port, whatever the legacy predates
   detach([process.execPath, '--import', 'tsx', 'server.ts'], path.join(repo, 'runtime/studio'), slotEnv(nextDir, 'web', control, next.manifest.temporalBuildId), path.join(store, 'logs', 'control.log'));
   const controlOrigin = `http://127.0.0.1:${control}`;
   await waitFor(controlOrigin + '/api/system/version', r => r.ok, 60_000);
-  assert.equal((await fetch(origin + '/api/system/version')).status, 404);
+  // a pre-R1 legacy (K1) has no version route: the R1 builds probe it by index.html bytes instead
+  const legacyVersionRoute = await fetch(`http://127.0.0.1:${slotB}/api/system/version`).then(r => r.ok, () => false);
+  assert.equal((await fetch(origin + '/api/system/version')).status, legacyVersionRoute ? 200 : 404);
   // a real paper for the focus-mode draft test, created before the fingerprint baseline
   const paper = await fetch(`http://127.0.0.1:${slotB}/api/papers`, { method: 'POST', headers: jsonHeaders, body: JSON.stringify({ requestId: randomUUID(), title: 'R1 演练试卷', materialId: null,
     questions: [{ kind: 'rubric', prompt: '说明矩形面积公式的来源。', rubric: '能说明长乘宽的含义即可。' }] }) }).then(r => r.json());
@@ -150,17 +152,22 @@ try {
       if (!LANES.some(lane => item.taskQueue === storeId + (lane ? '-' + lane : ''))) continue;
       const d = await client.workflow.getHandle(item.workflowId, item.runId).describe().catch(() => null);
       const info = d?.raw?.workflowExecutionInfo?.versioningInfo;
-      seen.push({ queue: item.taskQueue, behavior: info?.behavior, build: info?.deploymentVersion?.buildId, autoUpgrade: info?.versioningOverride?.autoUpgrade ?? false });
+      seen.push({ id: item.workflowId, run: item.runId, type: item.type, queue: item.taskQueue, behavior: info?.behavior, build: info?.deploymentVersion?.buildId, autoUpgrade: info?.versioningOverride?.autoUpgrade ?? false });
     }
     return { pinned: seen.filter(e => e.behavior === 1 && !e.autoUpgrade && e.build === build).length, seen };
   });
   const allQueues = (builds, build) => Object.keys(builds).length === 6 && Object.values(builds).every(b => b === build);
-  const daemon = detach([process.execPath, 'executors/release-updater/main.ts'], repo, {
-    ...baseEnv, MANGEKYO_RELEASE_STORE: store, MANGEKYO_PUBLIC_ORIGIN: origin, MANGEKYO_CADDY_ADMIN: admin, MANGEKYO_UPDATER_SLOT_ADAPTER: 'process', MANGEKYO_UPDATER_REHEARSAL: '1',
-    MANGEKYO_UPDATER_RETIRE_DELAY_MS: '1500', MANGEKYO_UPDATER_DRAIN_TIMEOUT_MS: '8000', MANGEKYO_UPDATER_HEALTH_TIMEOUT_MS: '8000', MANGEKYO_TEMPORAL_DEPLOYMENT_PREFIX: storeId,
-  }, path.join(store, 'logs', 'daemon.log'));
   const socket = path.join(store, 'updater.sock');
-  await pollUntil(async () => (await udsRequest(socket, { op: 'status' }, 2000)).ok, { attempts: 60, interval: 250 });
+  const startDaemon = async () => {
+    const child = detach([process.execPath, 'executors/release-updater/main.ts'], repo, {
+      ...baseEnv, MANGEKYO_RELEASE_STORE: store, MANGEKYO_PUBLIC_ORIGIN: origin, MANGEKYO_CADDY_ADMIN: admin, MANGEKYO_UPDATER_SLOT_ADAPTER: 'process', MANGEKYO_UPDATER_REHEARSAL: '1',
+      MANGEKYO_UPDATER_RETIRE_DELAY_MS: '1500', MANGEKYO_UPDATER_DRAIN_TIMEOUT_MS: '8000', MANGEKYO_UPDATER_HEALTH_TIMEOUT_MS: '8000', MANGEKYO_TEMPORAL_DEPLOYMENT_PREFIX: storeId,
+    }, path.join(store, 'logs', 'daemon.log'));
+    await pollUntil(async () => (await udsRequest(socket, { op: 'status' }, 2000)).ok, { attempts: 60, interval: 250 });
+    return child;
+  };
+  let daemon = await startDaemon();
+  const restartDaemon = async () => { await stop(daemon); await delay(500); daemon = await startDaemon(); };
   const daemonState = async () => (await udsRequest(socket, { op: 'status' })).state;
   const until = async (statuses, timeout = 90_000) => pollUntil(async () => { const s = await daemonState(); return statuses.includes(s.status) ? s : null; }, { attempts: timeout / 500, interval: 500 });
   // a pipeline that ends where the previous one already rested must be observed leaving that state first
@@ -303,20 +310,55 @@ try {
   for (const at of drift) assert.ok(at.endsWith('.hide.0'));
   assert.ok(first.gates?.temporal && Object.keys(first.gates.temporal).length === 6, 'six production queues handed over');
   step('forwardSwitch', { concurrent: concurrent.status, idempotent: sameRequest.body.idempotent, legacyChunks: legacyChunks.map(c => c.rel), caddyDiskEqualsMemory: true, caddySelfHideOnly: drift.length,
-    bridge: first.gates?.bridge, schema: first.gates?.schema, temporalPreviousBuilds: first.gates?.temporal });
-  // nothing is pinned to the legacy build (the coordinator is created by the new worker), so the legacy worker retires promptly
+    bridge: first.gates?.bridge, schema: first.gates?.schema, temporalPreviousBuilds: first.gates?.temporal, temporalHandoff: first.gates?.handoff });
+  // R1.2: the coordinator the legacy worker started was pinned to that build; the switch replayed it against the target bundle first and only then let it follow current
+  assert.ok((first.gates?.handoff ?? []).length >= 1, 'the pinned coordinator was replayed and handed off: ' + JSON.stringify(first.gates?.handoff));
+  assert.ok(first.gates.handoff.every(run => run.events > 0), 'each handed-off run was replayed from its live history');
+  const handedOff = (await temporalPinned(next.manifest.temporalBuildId)).seen.find(e => e.type === 'mangekyoCoordinator');
+  assert.ok(handedOff && handedOff.autoUpgrade, 'the coordinator now follows the current version: ' + JSON.stringify(handedOff));
   const legacySlot = adopt.activeSlot;
   assert.equal((await temporalPinned(legacy.manifest.temporalBuildId)).pinned, 0, 'no execution is pinned to the legacy build');
   const afterForward = await temporalCurrent();
   assert.ok(allQueues(afterForward, next.manifest.temporalBuildId), 'forward switch current builds: ' + JSON.stringify(afterForward));
   await pollUntil(async () => (await readRegistry(store)).slots[legacySlot].state === 'empty' ? true : null, { attempts: 240, interval: 250 });
   step('legacyRetired', { slot: legacySlot, state: 'empty', temporalCurrent: [...new Set(Object.values(afterForward))] });
+  // Continue-As-New re-pins a coordinator to the build that ran it (the auto-upgrade override is not inherited), which is what production showed after K3.
+  // Reproduce that state explicitly so the rollback below still exercises a run pinned to the build about to be retired.
+  const coordinator = (await temporalPinned(next.manifest.temporalBuildId)).seen.find(e => e.type === 'mangekyoCoordinator');
+  assert.ok(coordinator?.id && coordinator.run, 'coordinator run is visible');
+  await withTemporal(c => c.workflowService.updateWorkflowExecutionOptions({
+    namespace: 'default', workflowExecution: { workflowId: coordinator.id, runId: coordinator.run },
+    workflowExecutionOptions: { versioningOverride: { pinned: { deploymentName: storeId, buildId: next.manifest.temporalBuildId } } }, updateMask: { paths: ['versioning_override'] },
+  }));
+  const repinned = await pollUntil(async () => { const p = await temporalPinned(next.manifest.temporalBuildId); return p.pinned >= 1 ? p : null; }, { attempts: 40, interval: 250 });
+  step('continueAsNewRepinned', { workflowId: coordinator.id, pinnedTo: next.manifest.temporalBuildId, pinned: repinned.pinned });
 
   // 5. R1 tab: silent in focus mode through rollback, draft intact; bar appears only after leaving focus
   const staleTab = await openTab(mobile, '/papers/' + paper.id);
   const staleDesktop = await openTab(desktop, '/me');
   const staleDraft = staleTab.page.locator('textarea').first();
   if (await staleDraft.count()) await staleDraft.fill('回滚期间保留的草稿');
+  // R1.2 schema guard, both directions verified on the real daemon with a fresh cache per scenario
+  const legacyManifestPath = path.join(legacyDir, 'release-manifest.json'), legacyManifestText = await readFile(legacyManifestPath, 'utf8');
+  const legacyManifest = JSON.parse(legacyManifestText), liveSchema = first.gates.schema;
+  assert.equal(legacyManifest.maxSchemaVersion, liveSchema, 'pack-release recorded the kernel schema the legacy build can start on');
+  const { maxSchemaVersion: _bound, ...legacyWithoutBound } = legacyManifest;
+  await writeFile(legacyManifestPath, JSON.stringify(legacyWithoutBound)); await restartDaemon();
+  const inferred = await api('updates');
+  assert.equal(inferred.body.rollback.compatible, true); assert.equal(inferred.body.rollback.source, 'kernel'); assert.equal(inferred.body.rollback.maxSchemaVersion, liveSchema);
+  const idleAfterForward = (await readRegistry(store)).activeSlot === 'a' ? 'b' : 'a';
+  await writeFile(legacyManifestPath, JSON.stringify({ ...legacyManifest, maxSchemaVersion: liveSchema - 1 })); await restartDaemon();
+  const incompatible = await api('updates');
+  assert.equal(incompatible.body.rollback.compatible, false); assert.equal(incompatible.body.rollback.code, 'rollback_schema_incompatible');
+  assert.ok(incompatible.body.rollback.message.includes('备份恢复流程'), 'the verdict explains the backup-restore path: ' + incompatible.body.rollback.message);
+  const refusedRollback = await api('updates/rollback', { targetReleaseId: legacy.manifest.releaseId, requestId: randomUUID() });
+  assert.equal(refusedRollback.status, 409); assert.equal(refusedRollback.body.code, 'rollback_schema_incompatible');
+  assert.equal(await slotPid(idleAfterForward, 'web'), 0, 'no web slot was started for the refused rollback'); assert.equal(await slotPid(idleAfterForward, 'worker'), 0, 'no worker slot was started for the refused rollback');
+  const refusedState = await until(['failed']);
+  assert.equal(refusedState.lastError?.code, 'rollback_schema_incompatible');
+  await writeFile(legacyManifestPath, legacyManifestText); await restartDaemon();
+  assert.equal((await api('updates')).body.rollback.compatible, true, 'restoring the true bound re-enables the rollback');
+  step('schemaGuard', { currentSchema: liveSchema, inferredFromKernel: inferred.body.rollback, refused: { status: refusedRollback.status, code: refusedRollback.body.code, message: incompatible.body.rollback.message, slotsStarted: 0 } });
   const rolled = await api('updates/rollback', { targetReleaseId: legacy.manifest.releaseId, requestId: randomUUID() });
   assert.equal(rolled.status, 202);
   const back = await until(['rolled_back', 'ready_to_reload', 'failed']);
@@ -326,7 +368,7 @@ try {
   assert.equal(await staleTab.page.locator('.update-ready-bar').count(), 0);
   if (await staleDraft.count()) assert.equal(await staleDraft.inputValue(), '回滚期间保留的草稿');
   assert.equal(await staleTab.page.evaluate(() => performance.timeOrigin), staleTab.timeOrigin);
-  assert.equal((await fetch(origin + '/api/system/version')).status, 404);
+  assert.equal((await fetch(origin + '/api/system/version')).status, legacyVersionRoute ? 200 : 404);
   await staleTab.page.evaluate(() => { history.pushState({}, '', '/me'); dispatchEvent(new PopStateEvent('popstate')); });
   await staleTab.page.locator('.update-ready-bar').waitFor({ timeout: 15_000 });
   const overflow = await staleTab.page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
@@ -358,8 +400,8 @@ try {
   assert.equal(await slotPid(idleSlot, 'web'), 0, 'its web is retired first so the slot port is reusable');
   step('pinnedKept', { slot: idleSlot, pinnedWorkflows: pinnedOnPrevious.pinned, state: kept.slots[idleSlot].state, workerAlive: true });
 
-  // 5b. recovery: a switch interrupted right after the Caddy reload must restore the pre-R1 K1 config
-  //     (probed by index.html bytes, since K1 has no version route), keep the forward-switch rollback backup, and tear the staged slot down.
+  // 5b. recovery: a switch interrupted right after the Caddy reload must restore the legacy config
+  //     (by its version route, or by index.html bytes for a pre-R1 legacy), keep the forward-switch rollback backup, and tear the staged slot down.
   const faultFile = path.join(store, 'fault-after-switch');
   await awaitWebRetired(idleSlot);
   const keptIdleWorker = await slotPid(idleSlot, 'worker'); // non-zero when Temporal still pins work to the idle slot's previous build
@@ -377,7 +419,7 @@ try {
   assert.ok(['empty', 'retiring'].includes(afterRecovery.slots[idleSlot].state), `idle slot ${afterRecovery.slots[idleSlot].state}`);
   assert.equal(await slotPid(idleSlot, 'web'), 0, 'staged slot web torn down');
   if (keptIdleWorker > 0) assert.ok(afterRecovery.slots[idleSlot].lingering?.some(entry => entry.pid === keptIdleWorker), 'lingering worker merged into the restored registry');
-  assert.equal((await fetch(origin + '/api/system/version')).status, 404);
+  assert.equal((await fetch(origin + '/api/system/version')).status, legacyVersionRoute ? 200 : 404);
   const forwardBackup = await readFile(path.join(store, `Caddyfile.rollback-${next.manifest.releaseId}`), 'utf8');
   assert.ok(forwardBackup.includes(legacySha) && !forwardBackup.includes(sha), 'forward-switch rollback backup not overwritten by recovery');
   const afterRecoveryTemporal = await temporalCurrent();
@@ -405,20 +447,20 @@ try {
   await until(['idle', 'ready_to_reload']).catch(() => undefined);
   await delay(2500);
   const aboutDesktop = await openTab(desktop, '/me?section=about');
-  await aboutDesktop.page.getByRole('heading', { name: 'Mangekyō v0.12.1' }).waitFor({ timeout: 15_000 });
+  await aboutDesktop.page.getByRole('heading', { name: 'Mangekyō v' + next.manifest.version }).waitFor({ timeout: 15_000 });
   await aboutDesktop.page.getByRole('button', { name: '检查更新' }).click();
   await aboutDesktop.page.getByText('已重新检查。').waitFor({ timeout: 15_000 });
   await shot(aboutDesktop.page, 'about-desktop-1440');
   await aboutDesktop.page.getByRole('button', { name: /版本历史与安全回退/ }).click();
   await aboutDesktop.page.locator('.about-updates-history').waitFor({ timeout: 5000 });
-  assert.ok((await aboutDesktop.page.locator('.about-updates-history').innerText()).includes('v0.11.0'));
+  assert.ok((await aboutDesktop.page.locator('.about-updates-history').innerText()).includes('v' + legacy.manifest.version));
   await shot(aboutDesktop.page, 'about-history-desktop-1440');
   await aboutDesktop.page.getByRole('button', { name: /回退到上一版本/ }).click();
   await aboutDesktop.page.locator('dialog.about-updates-confirm[open]').waitFor({ timeout: 5000 });
   await shot(aboutDesktop.page, 'about-confirm-desktop-1440');
   await aboutDesktop.page.getByRole('button', { name: '取消' }).click();
   const aboutMobile = await openTab(mobile, '/me?section=about');
-  await aboutMobile.page.getByRole('heading', { name: 'Mangekyō v0.12.1' }).waitFor({ timeout: 15_000 });
+  await aboutMobile.page.getByRole('heading', { name: 'Mangekyō v' + next.manifest.version }).waitFor({ timeout: 15_000 });
   assert.equal(await aboutMobile.page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false);
   await shot(aboutMobile.page, 'about-mobile-390');
   assert.equal(await aboutDesktop.page.locator('details').count(), 0);

@@ -19,6 +19,7 @@ export async function fakeRelease(meta: Record<string, unknown> = {}) {
   const manifest = {
     schemaVersion: 1, releaseId: `${releaseMeta.version}+584c0dc`, commitSha: K1_SHA, version: releaseMeta.version, channel: 'stable',
     codename: 'R1', temporalBuildId: 'dev-test', builtAt: new Date().toISOString(), minSchemaVersion: releaseMeta.minSchemaVersion, title: 't', highlights: [], fixes: [],
+    ...(meta.maxSchemaVersion === undefined ? {} : { maxSchemaVersion: meta.maxSchemaVersion as number }),
     artifacts: { webDist: 'surfaces/web/dist', assetCount: assets.entries.length, indexHtmlSha256: await sha256File(path.join(dist, 'index.html')),
       offlineShellSha256: await sha256File(path.join(dist, 'offline-shell.js')), assetsManifestSha256: assets.digest },
     verification: { status: 'verified', verifiedAt: new Date().toISOString(), gates: { unit: 'pass' } },

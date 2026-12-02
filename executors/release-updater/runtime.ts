@@ -1,4 +1,4 @@
-import { defaultReleaseStore, resolveRunningRelease, type ReleaseView } from './manifest.ts';
+import { defaultReleaseStore, resolveRunningRelease, rollbackCompatibility, type ReleaseView } from './manifest.ts';
 import { socketPath } from './state.ts';
 import { udsRequest } from './uds-client.ts';
 
@@ -12,6 +12,7 @@ export type SystemReleaseRoutes = {
 const STATUS: Record<string, number> = {
   update_in_progress: 409, release_unverified: 422, not_an_upgrade: 409, invalid_request: 400,
   release_not_registered: 404, updater_unavailable: 503, updater_timeout: 503, daemon_running: 503,
+  rollback_schema_incompatible: 409, rollback_schema_unknown: 409, schema_unknown: 409, temporal_replay_failed: 409, temporal_handoff_failed: 409,
 };
 export const httpStatusFor = (code: string) => STATUS[code] ?? 500;
 
@@ -36,8 +37,14 @@ export function openSystemRelease(input: { httpError: HttpError; schemaVersion: 
       if (!daemon.ok) return { ...base, state: null, available: null, rejected: null, history: [], daemonCode: daemon.code };
       const registry = (daemon.registry ?? {}) as { releases?: unknown[]; previousReleaseId?: string | null; activeReleaseId?: string | null };
       const state = (daemon.state ?? null) as { available?: unknown; rejected?: unknown } | null;
+      // The daemon never reads PostgreSQL; the running build reports the live schema, so compatibility is decided here.
+      const target = (daemon.rollback ?? null) as { targetReleaseId: string | null; version: string | null; maxSchemaVersion: number | null; source: string | null } | null;
+      const rollback = target?.targetReleaseId
+        ? { targetReleaseId: target.targetReleaseId, version: target.version, maxSchemaVersion: target.maxSchemaVersion, source: target.source, currentSchemaVersion: current.schemaVersion,
+          ...rollbackCompatibility({ releaseId: target.targetReleaseId, version: target.version ?? '?', maxSchemaVersion: target.maxSchemaVersion }, current.schemaVersion) }
+        : { targetReleaseId: null, version: null, maxSchemaVersion: null, source: null, currentSchemaVersion: current.schemaVersion, compatible: false, code: null, message: null };
       return { ...base, state, available: daemon.available ?? state?.available ?? null, rejected: daemon.rejected ?? state?.rejected ?? null,
-        history: registry.releases ?? [], previousReleaseId: registry.previousReleaseId ?? null, activeReleaseId: registry.activeReleaseId ?? null };
+        history: registry.releases ?? [], previousReleaseId: registry.previousReleaseId ?? null, activeReleaseId: registry.activeReleaseId ?? null, rollback };
     },
     apply: body => command('apply', body),
     rollback: body => command('rollback', body),

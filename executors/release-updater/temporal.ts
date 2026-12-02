@@ -1,13 +1,25 @@
+import { createRequire } from 'node:module';
+import path from 'node:path';
 import { ReleaseError } from './manifest.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export const PRODUCTION_LANES = ['correction-retest-v1', 'teaching-confirmed-v1', 'learning-tools-v1', 'notion-block-v1', 'vision-ocr-v1'] as const;
+/** The one long-lived execution a store owns; everything else on these queues drains within a slot's lifetime. */
+export const COORDINATOR_TYPE = 'mangekyoCoordinator';
+export type TemporalHandoff = { workflowId: string; runId: string; events: number }[];
 export type TemporalControl = {
   readonly deployments: readonly string[];
   registered(buildId: string, timeoutMs?: number): Promise<{ ok: boolean; missing: string[] }>;
   current(): Promise<Record<string, string>>;
   setCurrent(buildId: string | Record<string, string>, previous: Record<string, string>): Promise<void>;
   pinnedCount(buildId: string): Promise<number>;
+  /**
+    * Forward hand-off, before the queue's current version moves: replay every running coordinator still pinned to
+    * another build against the target bundle, and only when every replay passes let it follow the current version.
+    * Pinned overrides are inherited by Continue-As-New while auto-upgrade is not, so this is what keeps a
+    * long-lived coordinator from being left behind on the retiring build after every release.
+    */
+  handOff(workflowsPath: string): Promise<TemporalHandoff>;
 };
 type VersionSummary = { buildId?: string; deploymentVersion?: { buildId?: string }; drainageInfo?: { status?: string } };
 type DeploymentInfo = { routingConfig?: unknown; versionSummaries?: VersionSummary[] | null };
@@ -24,6 +36,10 @@ export const isPinnedBehavior = (behavior: unknown) =>
 const followsCurrent = (override: VersioningInfo['versioningOverride']) =>
   override?.autoUpgrade === true || override?.behavior === 2 || String(override?.behavior ?? '').toUpperCase().includes('AUTO_UPGRADE');
 const unversioned = (build: string | undefined) => !build || build === '__unversioned__';
+/** describe() raw payloads: current servers nest it under workflowExecutionInfo, older ones inline it. */
+const versioningInfoOf = (described: unknown): unknown =>
+  (described as { raw?: { workflowExecutionInfo?: { versioningInfo?: unknown } } } | null)?.raw?.workflowExecutionInfo?.versioningInfo
+  ?? (described as { raw?: { versioningInfo?: unknown } } | null)?.raw?.versioningInfo;
 
 /** The build a running execution is still bound to, or null when it follows the current version. */
 export const pinnedBuildOf = (info: unknown): string | null => {
@@ -32,6 +48,8 @@ export const pinnedBuildOf = (info: unknown): string | null => {
   const build = v.deploymentVersion?.buildId ?? v.pinnedVersion?.split('.').pop() ?? v.version?.split('.').pop();
   return unversioned(build) ? null : build!;
 };
+/** A running execution needs the forward hand-off exactly when it is still bound to a build instead of following current. */
+export const needsHandOff = (described: unknown): boolean => pinnedBuildOf(versioningInfoOf(described)) !== null;
 
 /** `currentVersion` is `<deployment>.<buildId>` on current servers; older ones expose the bare `currentVersionBuildID`. */
 export const currentBuildOf = (routingConfig: unknown, deploymentName: string): string => {
@@ -53,6 +71,15 @@ export async function openTemporalControl(address: string, prefix: string, names
   const describe = async (deploymentName: string) =>
     (await connection.workflowService.describeWorkerDeployment({ namespace, deploymentName })).workerDeploymentInfo as DeploymentInfo | undefined;
   const buildOf = (summary: VersionSummary) => summary.deploymentVersion?.buildId ?? summary.buildId ?? '';
+  const runningCoordinators = async () => {
+    const found: { workflowId: string; runId: string }[] = [];
+    for await (const item of client.workflow.list({ query: 'ExecutionStatus = "Running"' })) {
+      if (item.type !== COORDINATOR_TYPE || !deployments.includes(item.taskQueue)) continue;
+      const described = await client.workflow.getHandle(item.workflowId, item.runId).describe().catch(() => null);
+      if (needsHandOff(described)) found.push({ workflowId: item.workflowId, runId: item.runId });
+    }
+    return found;
+  };
   return {
     deployments,
     /** Workers register within seconds of starting; poll briefly instead of racing the worker's first poll. */
@@ -97,11 +124,36 @@ export async function openTemporalControl(address: string, prefix: string, names
       for await (const item of client.workflow.list({ query: 'ExecutionStatus = "Running"' })) {
         if (!deployments.includes(item.taskQueue)) continue;
         const described = await client.workflow.getHandle(item.workflowId, item.runId).describe().catch(() => null);
-        const info = (described?.raw as { workflowExecutionInfo?: { versioningInfo?: unknown }; versioningInfo?: unknown } | undefined)?.workflowExecutionInfo?.versioningInfo
-          ?? (described?.raw as { versioningInfo?: unknown } | undefined)?.versioningInfo;
-        if (pinnedBuildOf(info) === buildId) pinned += 1;
+        if (pinnedBuildOf(versioningInfoOf(described)) === buildId) pinned += 1;
       }
       return pinned;
+    },
+    async handOff(workflowsPath) {
+      const pinned = await runningCoordinators();
+      if (!pinned.length) return [];
+      // The target release's own worker SDK replays its own bundle; the running build is never asked to vouch for it.
+      const { Worker } = createRequire(path.join(path.dirname(workflowsPath), '..', 'package.json'))('@temporalio/worker') as {
+        Worker: { runReplayHistory(options: { workflowsPath: string }, history: unknown, workflowId: string): Promise<void> };
+      };
+      const replayed: TemporalHandoff = [];
+      for (const run of pinned) {
+        const history = await client.workflow.getHandle(run.workflowId, run.runId).fetchHistory();
+        try { await Worker.runReplayHistory({ workflowsPath }, history, run.workflowId); }
+        catch (error) {
+          throw new ReleaseError('temporal_replay_failed', `新版无法接续正在运行的协调器（${run.workflowId}）：${String(error).slice(0, 200)}；已保留当前版本。`);
+        }
+        replayed.push({ ...run, events: history.events?.length ?? 0 });
+      }
+      // Every replay passed before the first override is written, so a failure above leaves nothing half-moved.
+      for (const run of replayed) {
+        await connection.workflowService.updateWorkflowExecutionOptions({
+          namespace, workflowExecution: { workflowId: run.workflowId, runId: run.runId },
+          workflowExecutionOptions: { versioningOverride: { autoUpgrade: true } }, updateMask: { paths: ['versioning_override'] },
+        });
+        const described = await client.workflow.getHandle(run.workflowId, run.runId).describe().catch(() => null);
+        if (needsHandOff(described)) throw new ReleaseError('temporal_handoff_failed', `协调器（${run.workflowId}）未能改为跟随当前版本；已保留当前版本。`);
+      }
+      return replayed;
     },
   };
 }

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { httpStatusFor } from './runtime.ts';
-import { currentBuildOf, isPinnedBehavior, pinnedBuildOf } from './temporal.ts';
+import { currentBuildOf, isPinnedBehavior, needsHandOff, pinnedBuildOf } from './temporal.ts';
 
 // Shapes captured from the live SDK (Temporal 1.26): describe().raw.workflowExecutionInfo.versioningInfo
 // carries a numeric protobuf enum (1 = PINNED) plus deploymentVersion; routingConfig only has currentVersion.
@@ -30,9 +30,20 @@ it('currentBuildOf extracts the bare build id from currentVersion and tolerates 
   expect(currentBuildOf(undefined, DEP)).toBe('');
 });
 
+it('needsHandOff reads describe() raw shapes and skips runs that already follow the current version', () => {
+  expect(needsHandOff({ raw: { workflowExecutionInfo: { versioningInfo: live } } })).toBe(true);
+  expect(needsHandOff({ raw: { versioningInfo: live } })).toBe(true);
+  // a Continue-As-New re-pins to the build that ran it, but the auto-upgrade override (once set) is what we look for
+  expect(needsHandOff({ raw: { workflowExecutionInfo: { versioningInfo: { ...live, versioningOverride: { autoUpgrade: true } } } } })).toBe(false);
+  expect(needsHandOff({ raw: { workflowExecutionInfo: { versioningInfo: { ...live, behavior: 2 } } } })).toBe(false);
+  expect(needsHandOff(null)).toBe(false);
+});
+
 it('unregistered releases answer 404 while unverified packages stay 422', () => {
   expect(httpStatusFor('release_not_registered')).toBe(404);
   expect(httpStatusFor('release_unverified')).toBe(422);
   expect(httpStatusFor('update_in_progress')).toBe(409);
+  expect(httpStatusFor('rollback_schema_incompatible')).toBe(409);
+  expect(httpStatusFor('rollback_schema_unknown')).toBe(409);
   expect(httpStatusFor('unknown_code')).toBe(500);
 });

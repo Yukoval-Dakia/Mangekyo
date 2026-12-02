@@ -3,6 +3,12 @@ import { api, ApiError } from '../api';
 import { Disclosure } from '../research';
 import { activateUpdate, applyUpdate, busy, notifyUpdates, releaseDate, rollbackUpdate, stepLabel, useUpdates, type UpdatesResponse } from '../shell/update-signal';
 
+/** `/api/system/updates` also says whether the previous release may start on the database's current schema. */
+type RollbackInfo = { targetReleaseId: string | null; version: string | null; maxSchemaVersion: number | null; currentSchemaVersion: number | null;
+  compatible: boolean; code: string | null; message: string | null };
+type Feed = UpdatesResponse & { rollback?: RollbackInfo | undefined };
+const ROLLBACK_REASON = 'about-updates-rollback-reason';
+
 function List({ items }: { items?: string[] | undefined }) {
   return items?.length ? <ul className="about-updates-list">{items.map(item => <li key={item}>{item}</li>)}</ul> : null;
 }
@@ -54,8 +60,9 @@ function UpdateCard({ feed, stale, onApply }: { feed: UpdatesResponse; stale: bo
   </section>;
 }
 
-function History({ feed, onRollback }: { feed: UpdatesResponse; onRollback: (releaseId: string) => void }) {
+function History({ feed, onRollback }: { feed: Feed; onRollback: (releaseId: string) => void }) {
   const previous = feed.history.find(item => item.releaseId === feed.previousReleaseId);
+  const rollback = feed.rollback, blocked = !!previous && rollback?.compatible === false;
   return <Disclosure title="版本历史与安全回退" description={`最近 ${Math.min(5, feed.history.length)} 个版本；回退只切换程序，不改动学习记录。`}>
     <ol className="about-updates-history">
       {feed.history.slice(0, 5).map(item => <li key={item.releaseId} data-active={item.releaseId === feed.activeReleaseId}>
@@ -64,13 +71,17 @@ function History({ feed, onRollback }: { feed: UpdatesResponse; onRollback: (rel
         {item.releaseId === feed.activeReleaseId && <em>当前</em>}
       </li>)}
     </ol>
-    {previous && previous.releaseId !== feed.activeReleaseId && feed.managementMode === 'managed' &&
-      <button type="button" className="me-v2-tonal" onClick={() => onRollback(previous.releaseId)}>回退到上一版本 v{previous.version}</button>}
+    {previous && previous.releaseId !== feed.activeReleaseId && feed.managementMode === 'managed' && <>
+      <button type="button" className="me-v2-tonal" disabled={blocked} aria-describedby={blocked ? ROLLBACK_REASON : undefined}
+        onClick={() => onRollback(previous.releaseId)}>回退到上一版本 v{previous.version}</button>
+      {blocked && <p id={ROLLBACK_REASON} className="me-v2-foot" role="note">{rollback?.message}</p>}
+    </>}
   </Disclosure>;
 }
 
 export function AboutUpdatesPanel() {
-  const { data, error, refresh, served, boot } = useUpdates(60_000);
+  const { data: raw, error, refresh, served, boot } = useUpdates(60_000);
+  const data = raw as Feed | undefined;
   const inProgress = busy(data?.state?.status), stale = !!boot && !!served && boot !== served;
   useEffect(() => {
     if (!inProgress) return;
@@ -91,16 +102,18 @@ export function AboutUpdatesPanel() {
   }), '已重新检查。');
   if (!data) return <section className="me-v2-card about-updates-card"><p className="me-v2-empty-inline" role="status">{error || '正在读取版本信息…'}</p></section>;
   return <>
-    <VersionCard feed={data} onCheck={check} />
-    {notice && <p className="me-v2-foot" role="status">{notice}</p>}
-    <UpdateCard feed={data} stale={stale} onApply={() => { if (targetId) void run(() => applyUpdate(targetId), '已开始更新，可以继续使用其他页面。'); }} />
-    <History feed={data} onRollback={setConfirm} />
-    <dialog ref={dialog} className="about-updates-confirm" onClose={() => { if (dialog.current?.returnValue === 'ok' && confirm) void run(() => rollbackUpdate(confirm), '正在回退，完成后刷新即可。'); setConfirm(null); }}>
-      <form method="dialog" aria-label="确认回退">
-        <h2>回退到上一版本？</h2>
-        <p>只会切换程序版本，学习记录与材料保持不变；当前页面里未提交的草稿请先保存。</p>
-        <menu><button value="cancel" className="text-button">取消</button><button value="ok" className="primary-button">确认回退</button></menu>
-      </form>
-    </dialog>
+    <div className="about-updates">
+      <VersionCard feed={data} onCheck={check} />
+      {notice && <p className="me-v2-foot" role="status">{notice}</p>}
+      <UpdateCard feed={data} stale={stale} onApply={() => { if (targetId) void run(() => applyUpdate(targetId), '已开始更新，可以继续使用其他页面。'); }} />
+      <History feed={data} onRollback={setConfirm} />
+      <dialog ref={dialog} className="about-updates-confirm" onClose={() => { if (dialog.current?.returnValue === 'ok' && confirm) void run(() => rollbackUpdate(confirm), '正在回退，完成后刷新即可。'); setConfirm(null); }}>
+        <form method="dialog" aria-label="确认回退">
+          <h2>回退到上一版本？</h2>
+          <p>只会切换程序版本，学习记录与材料保持不变；当前页面里未提交的草稿请先保存。</p>
+          <menu><button value="cancel" className="text-button">取消</button><button value="ok" className="primary-button">确认回退</button></menu>
+        </form>
+      </dialog>
+    </div>
   </>;
 }
