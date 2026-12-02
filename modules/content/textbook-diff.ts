@@ -94,16 +94,21 @@ export async function previewTextbookDiffItem(ctx: TextbookReadContext, input: u
   return (await openDiffItem(ctx, readTextbookDiffItem(input).revision)).preview;
 }
 
-function checkTargets(
+export function checkTargets(
   base: ReturnType<typeof textbookPageFrom>, current: ReturnType<typeof textbookPageFrom>,
   edits: TextbookRevision['edits'],
 ) {
+  if (current.archived) throw new Error('教材已归档。');
   const inserted = new Set<string>();
   for (const edit of edits) {
     const before = base.blocks.find(block => block.id === edit.blockId);
     const after = current.blocks.find(block => block.id === edit.blockId);
     if (JSON.stringify(before) !== JSON.stringify(after) ||
         (edit.kind === 'move' && !sameTextbookBlockPosition(base, current, edit.blockId))) {
+      throw new Error(`教材差异的目标已变更：${edit.blockId}`);
+    }
+    if ((edit.kind === 'insert' || edit.kind === 'insert_after') &&
+        (current.retiredBlockIds?.includes(edit.blockId) || current.movedBlocks?.some(move => move.blockId === edit.blockId))) {
       throw new Error(`教材差异的目标已变更：${edit.blockId}`);
     }
     for (const id of textbookPositionAnchors(edit)) {
@@ -116,6 +121,42 @@ function checkTargets(
     }
     if (edit.kind === 'insert' || edit.kind === 'insert_after') inserted.add(edit.blockId);
   }
+}
+
+export function rebaseTextbookProposal(
+  base: ReturnType<typeof textbookPageFrom>,
+  current: ReturnType<typeof textbookPageFrom>,
+  currentRev: TextbookRevision['expectedRev'],
+  revision: TextbookRevision,
+): TextbookRevision {
+  if (currentRev === revision.expectedRev) return revision;
+  checkTargets(base, current, revision.edits);
+  return { ...revision, expectedRev: currentRev };
+}
+
+export function filterRebasedPreviewItems(
+  base: ReturnType<typeof textbookPageFrom>,
+  current: ReturnType<typeof textbookPageFrom>,
+  items: Awaited<ReturnType<typeof previewTextbookRevision>>['items'],
+) {
+  const byId = new Map(items.map(item => [item.edit.blockId, item]));
+  const updated = new Map(byId);
+  for (const group of groupTextbookEdits(items.map(item => item.edit))) {
+    const checked: TextbookRevision['edits'][number][] = [];
+    for (const edit of group) {
+      const item = byId.get(edit.blockId)!;
+      if (item.state !== 'ready') continue;
+      try {
+        checkTargets(base, current, [...checked, edit]);
+        checked.push(edit);
+      } catch (error) {
+        updated.set(edit.blockId, { edit, before: item.before, state: 'invalid',
+          reason: error instanceof Error ? error.message : '教材已更新。' });
+      }
+    }
+  }
+  const next = items.map(item => updated.get(item.edit.blockId)!);
+  return { items: next, rebaseable: next.some(item => item.state === 'ready') };
 }
 
 export function textbookDiffReview<Tx>(ports: TextbookDiffPorts<Tx>) {

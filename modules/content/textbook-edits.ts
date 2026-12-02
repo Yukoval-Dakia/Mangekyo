@@ -271,22 +271,26 @@ type EditReview = {
 export async function previewTextbookRevision(ctx: TextbookReadContext, input: unknown, orderedGroup = false) {
   const revision = parseTextbookRevision(input);
   const snapshot = await ctx.read.fact(revision.id, { mode: 'pinned', rev: revision.expectedRev });
-  let page = textbookPageFrom(snapshot);
-  const basis = revision.basis && mergeTextbookBasis(page.basis, revision.basis);
-  const items: EditReview[] = [];
-  for (const edit of revision.edits) {
-    const before = locateTextbookBlock(page.blocks, edit.blockId);
-    try {
-      const next = applyTextbookEdit(page, edit);
-      if (basis && 'body' in edit) requireTextbookBodyBasis(edit.body, basis);
-      const source = 'body' in edit ? await verifyTextbookBodyReference(ctx, edit.body) : null;
-      items.push({ edit, before, state: 'ready', after: locateTextbookBlock(next.blocks, edit.blockId), source });
-      if (orderedGroup) page = next;
-    } catch (error) {
-      if (!(error instanceof Error)) throw error;
-      items.push({ edit, before, state: 'invalid', reason: error.message });
+  const basePage = textbookPageFrom(snapshot);
+  const basis = revision.basis && mergeTextbookBasis(basePage.basis, revision.basis);
+  const results = new Map<string, EditReview>();
+  for (const group of orderedGroup ? [revision.edits] : groupTextbookEdits(revision.edits)) {
+    let page = basePage;
+    for (const edit of group) {
+      const before = locateTextbookBlock(page.blocks, edit.blockId);
+      try {
+        const next = applyTextbookEdit(page, edit);
+        if (basis && 'body' in edit) requireTextbookBodyBasis(edit.body, basis);
+        const source = 'body' in edit ? await verifyTextbookBodyReference(ctx, edit.body) : null;
+        results.set(edit.blockId, { edit, before, state: 'ready', after: locateTextbookBlock(next.blocks, edit.blockId), source });
+        page = next;
+      } catch (error) {
+        if (!(error instanceof Error)) throw error;
+        results.set(edit.blockId, { edit, before, state: 'invalid', reason: error.message });
+      }
     }
   }
+  const items = revision.edits.map(edit => results.get(edit.blockId)!);
   return { base: snapshot.ref, accessEpoch: snapshot.accessEpoch, clientEditSeq: revision.clientEditSeq, items,
     ...(revision.basis ? {basis: revision.basis} : {}) };
 }
@@ -299,6 +303,12 @@ export function selectTextbookEdits(
   const items = preview.items.filter(item => selected.has(item.edit.blockId));
   if (!items.length || items.length !== blockIds.length || items.some(item => item.state !== 'ready')) {
     throw new Error('请选择有效且不重复的教材块差异。');
+  }
+  const created = new Set(preview.items.filter(item => item.before === null).map(item => item.edit.blockId));
+  for (const item of items) {
+    if (textbookPositionAnchors(item.edit).some(anchor => created.has(anchor) && !selected.has(anchor))) {
+      throw new Error('请一并选择所依赖的新增父块或前置块。');
+    }
   }
   return {
     id: preview.base.id,
