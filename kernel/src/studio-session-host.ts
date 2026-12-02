@@ -10,10 +10,11 @@ export async function fenceTeachingCutoverHost(
   confirmMessage: string,
 ) {
   await lockedTx(async tx => {
+    await tx.query('SELECT pg_advisory_xact_lock(7264042, hashtext(current_schema()::text))');
     const gate = await tx.query(`SELECT 1 FROM pg_trigger WHERE tgrelid='fact_revs'::regclass AND tgname='studio_confirmed_teaching'`);
     if (!gate.rowCount) {
       await tx.query(`
-      CREATE FUNCTION studio_confirmed_teaching() RETURNS trigger LANGUAGE plpgsql AS $$
+      CREATE OR REPLACE FUNCTION studio_confirmed_teaching() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN
         IF NEW.rev=1 AND (NEW.data->>'accountConfirmation' IS DISTINCT FROM '1' OR NEW.data->>'accountRevision' IS NULL)
           AND EXISTS (SELECT 1 FROM facts f WHERE (f.learner_id,f.id)=(NEW.learner_id,NEW.fact_id) AND f.type='activity.studyTurn')

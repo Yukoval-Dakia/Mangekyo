@@ -310,6 +310,32 @@ export async function workerStorage(db: DbQuery): Promise<string> {
   return row.store_id;
 }
 
+const performanceIndexStatements = [
+  'CREATE INDEX IF NOT EXISTS facts_type_changed_idx ON facts(learner_id, type, changed_tick DESC, id) WHERE retracted_rev IS NULL',
+  'CREATE INDEX IF NOT EXISTS facts_type_created_idx ON facts(learner_id, type, created_tick DESC, id) WHERE retracted_rev IS NULL',
+  'CREATE INDEX IF NOT EXISTS facts_changed_tick_idx ON facts(learner_id, changed_tick DESC)',
+  'CREATE INDEX IF NOT EXISTS facts_active_created_idx ON facts(learner_id, created_tick DESC, id) WHERE retracted_rev IS NULL',
+  'CREATE INDEX IF NOT EXISTS fact_revs_command_idx ON fact_revs(learner_id, command_id)',
+  'CREATE INDEX IF NOT EXISTS fact_revs_tick_idx ON fact_revs(learner_id, tick, fact_id, rev)',
+  "CREATE INDEX IF NOT EXISTS work_open_state_idx ON work(learner_id, state, requested_tick DESC, id) WHERE state IN ('pending', 'ready', 'waiting', 'blocked')",
+  "CREATE INDEX IF NOT EXISTS work_routed_settings_idx ON work(learner_id, settings_fact_id) WHERE family = 'routed_todo' AND state IN ('pending', 'ready', 'waiting')",
+  "CREATE INDEX IF NOT EXISTS work_routed_erasure_idx ON work USING gin (erasure_basis) WHERE family = 'routed_todo' AND state IN ('pending', 'ready', 'waiting')",
+  'CREATE INDEX IF NOT EXISTS work_slot_key_idx ON work(learner_id, slot_key)',
+  'CREATE INDEX IF NOT EXISTS work_waits_slot_idx ON work_waits(learner_id, slot_type, slot_key)',
+  'CREATE INDEX IF NOT EXISTS effects_provider_idx ON effects(learner_id, provider_effect_id) WHERE provider_effect_id IS NOT NULL',
+  'CREATE INDEX IF NOT EXISTS effects_label_state_idx ON effects(learner_id, label, state, ended_tick DESC)',
+  'CREATE INDEX IF NOT EXISTS effects_owner_idx ON effects(learner_id, owner_id)',
+  "CREATE INDEX IF NOT EXISTS effects_activity_started_idx ON effects(learner_id, started_tick DESC, owner_id, step_key) WHERE label NOT LIKE 'local:%'",
+  "CREATE INDEX IF NOT EXISTS commands_textbook_edit_idx ON commands(learner_id, type, (input->'input'->>'id'), (input->'input'->>'clientEditSeq')) WHERE state = 'done'",
+  "CREATE INDEX IF NOT EXISTS commands_mount_idx ON commands(learner_id, (input#>>'{input,mountId}')) WHERE input#>>'{input,mountId}' IS NOT NULL",
+  "CREATE INDEX IF NOT EXISTS proposals_pending_idx ON proposals(learner_id, created_tick DESC, command_id) WHERE state = 'pending'",
+  'CREATE INDEX IF NOT EXISTS derivations_slot_key_idx ON derivations(learner_id, slot_key)',
+  'CREATE INDEX IF NOT EXISTS slot_state_eligible_idx ON slot_state(learner_id, slot_type) WHERE evidence_eligible',
+  'CREATE INDEX IF NOT EXISTS slot_state_scope_gin_idx ON slot_state USING gin (scope_keys jsonb_path_ops) WHERE evidence_eligible',
+  'CREATE INDEX IF NOT EXISTS slot_state_slot_key_idx ON slot_state(learner_id, slot_key)',
+  'CREATE INDEX IF NOT EXISTS erasure_requests_gen_idx ON erasure_requests(learner_id, generation DESC)',
+] as const;
+
 export async function applyKernelSchema(db: Db): Promise<void> {
   await db.schemaTransaction(async tx => {
     await tx.query('SELECT pg_advisory_xact_lock(7264040, hashtext(current_schema()::text))');
@@ -326,5 +352,6 @@ export async function applyKernelSchema(db: Db): Promise<void> {
       await migrate(tx);
       await tx.query('INSERT INTO kernel_schema_migrations (version) VALUES ($1)', [index + 1]);
     }
+    for (const statement of performanceIndexStatements) await tx.query(statement);
   });
 }

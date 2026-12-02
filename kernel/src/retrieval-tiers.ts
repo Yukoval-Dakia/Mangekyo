@@ -5,7 +5,7 @@ import { upgradeRetrievalFunctions } from './retrieval-index.ts';
 export async function migrateRetrievalTiers(tx: DbQuery) {
   // v21 also carries the D2-b trigger bodies: a database already at v20 must not keep the old functions.
   await upgradeRetrievalFunctions(tx);
-  await tx.query(`CREATE FUNCTION reclassify_retrieval_tiers(who text, at timestamptz, stable_ids text[]) RETURNS jsonb LANGUAGE plpgsql AS $tiers$
+  await tx.query(`CREATE OR REPLACE FUNCTION reclassify_retrieval_tiers(who text, at timestamptz, stable_ids text[]) RETURNS jsonb LANGUAGE plpgsql AS $tiers$
     DECLARE result jsonb;
     BEGIN
       WITH exam_terms AS MATERIALIZED (
@@ -21,11 +21,15 @@ export async function migrateRetrievalTiers(tx: DbQuery) {
           i.fact_type IN ('companion.memoryAssertion','learner.studyMark','activity.workbookAttempt') AS signal,
           EXISTS (SELECT 1 FROM exam_terms e WHERE position(e.term IN lower(i.alias_text))>0) AS in_exam
         FROM retrieval_index i WHERE i.learner_id=who AND (i.invalid_at IS NULL OR i.invalid_at > at)
+      ), recent_concepts AS MATERIALIZED (
+        SELECT COALESCE(array_agg(DISTINCT cid), '{}'::text[]) AS ids
+        FROM pool p, unnest(p.concept_ids) AS cid
+        WHERE p.signal AND p.occurred_at >= at - interval '30 days'
       ), wanted AS MATERIALIZED (
         SELECT pool.*,
           CASE
             WHEN NOT signal AND fact_type<>'companion.mistakeCrystal' AND concept_ids && stable_ids
-              AND NOT EXISTS (SELECT 1 FROM pool p WHERE p.signal AND p.occurred_at >= at - interval '30 days' AND p.concept_ids && pool.concept_ids) THEN 'cold'
+              AND NOT (pool.concept_ids && (SELECT ids FROM recent_concepts)) THEN 'cold'
             WHEN signal AND occurred_at < at - interval '30 days' AND (last_used_at IS NULL OR last_used_at < at - interval '30 days') THEN 'cold'
             WHEN in_exam OR (signal AND occurred_at >= at - interval '14 days') THEN 'hot'
             ELSE 'warm' END AS wanted
