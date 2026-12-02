@@ -145,6 +145,42 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     let didHydrate = Boolean(baseline);
     let readNumber = 0;
     let reading = false;
+    let deltaFrame: number | null = null;
+    let queuedReply: string | undefined;
+    let thinkingFrame: number | null = null;
+    let queuedThinking = "";
+
+    function cancelStreamFrames() {
+      if (deltaFrame !== null) { cancelAnimationFrame(deltaFrame); deltaFrame = null; }
+      if (thinkingFrame !== null) { cancelAnimationFrame(thinkingFrame); thinkingFrame = null; }
+      queuedThinking = "";
+    }
+
+    function scheduleDeltaFlush(text: string | undefined) {
+      queuedReply = text;
+      if (deltaFrame !== null) return;
+      deltaFrame = requestAnimationFrame(() => {
+        deltaFrame = null;
+        if (terminal || controller.signal.aborted) return;
+        setProgressLabel(prev => (prev === progressLabels.replying ? prev : progressLabels.replying));
+        setStreamingReply(queuedReply);
+      });
+    }
+
+    function scheduleThinkingFlush(delta: string) {
+      queuedThinking += delta;
+      if (thinkingFrame !== null) return;
+      thinkingFrame = requestAnimationFrame(() => {
+        thinkingFrame = null;
+        const buffered = queuedThinking;
+        queuedThinking = "";
+        if (!buffered || terminal || controller.signal.aborted) return;
+        setThinkingText(current => {
+          const base = current ?? "";
+          return base.length >= 32_000 ? base : (base + buffered).slice(0, 32_000);
+        });
+      });
+    }
 
     function clearReadProblem() {
       setRefreshingConflict(false);
@@ -153,6 +189,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     }
 
     function invalidate(status: number) {
+      cancelStreamFrames();
       if ([401, 403, 404].includes(status)) {
         if (remembered(sessionKey) === sessionId) remember(sessionKey, null);
         setSessionId(null);
@@ -250,8 +287,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       const next = applyDeltaChunk(deltaState, chunk, previous.currentTurnId);
       if (next === deltaState) return;
       deltaState = next;
-      setProgressLabel(progressLabels.replying);
-      setStreamingReply(next?.text);
+      scheduleDeltaFlush(next?.text);
       if (!didHydrate) {
         didHydrate = true;
         void hydrate('stream');
@@ -267,10 +303,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
           previous.status !== "pending" || previous.currentTurnId !== item.turnId ||
           previous.turns.some(turn => turn.turnId === item.turnId)) return;
       if (item.kind === "thinking") {
-        setThinkingText(current => {
-          const base = current ?? "";
-          return base.length >= 32_000 ? base : (base + item.delta).slice(0, 32_000);
-        });
+        scheduleThinkingFlush(item.delta);
       } else {
         setLiveToolSteps(current => upsertToolStep(current, item.step));
       }
@@ -289,6 +322,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       if ((previous?.currentTurnId === update.session.currentTurnId && previous?.status !== "pending") ||
           previous?.turns.some(t => t.turnId === update.session.currentTurnId)) return;
       if (previous?.currentTurnId && previous.currentTurnId !== turn) {
+        cancelStreamFrames();
         retiredTurns.add(previous.currentTurnId);
         setThinkingText(undefined);
         setLiveToolSteps([]);
@@ -339,6 +373,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       const update = receive(event);
       if (!update || retiredTurns.has(update.session.currentTurnId!)) return;
       terminal = true;
+      cancelStreamFrames();
       source.close();
       if (!refresh && !sessionRef.current?.mounts.length && baseline?.currentTurnId === update.session.currentTurnId && baseline?.status === update.session.status) {
         deltaState = undefined;
@@ -388,6 +423,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     }, 12_000);
 
     return () => {
+      cancelStreamFrames();
       source.close();
       controller.abort();
       clearTimeout(reconnectTimer);
@@ -492,10 +528,11 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     void perform({ kind: "create", allowBackgroundUnderstanding, currentObject, route, mcpGrants, requestId: id, ...(text ? { question: text } : {}), ...(attachment ? { attachment } : {}) });
   }
 
-  function send(mcpGrants?: McpGrant[], route?: Route, currentObject?: CurrentObject, allowBackgroundUnderstanding?: boolean) {
-    const answer = draft?.text.trim();
+  function send(mcpGrants?: McpGrant[], route?: Route, currentObject?: CurrentObject, allowBackgroundUnderstanding?: boolean, overrideAnswer?: string) {
+    const hasOverride = typeof overrideAnswer === "string";
+    const answer = (hasOverride ? overrideAnswer : draft?.text)?.trim();
     const parentId = session?.currentTurnId;
-    if (!session || session.status !== "ready" || !answer || !parentId || draft?.parentId !== parentId || retryOperation || accountConflict) return;
+    if (!session || session.status !== "ready" || !answer || !parentId || (!hasOverride && draft?.parentId !== parentId) || retryOperation || accountConflict) return;
     void perform({ kind: "answer", allowBackgroundUnderstanding, currentObject, route, mcpGrants, requestId: requestId(), sessionId: session.id, parentId, answer });
   }
 
