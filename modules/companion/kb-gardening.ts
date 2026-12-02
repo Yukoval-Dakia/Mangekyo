@@ -37,6 +37,7 @@ export type KbMistakeSignal = {
   readonly id: FactId; readonly rev: number; readonly epoch: string; readonly text: string; readonly conceptIds: readonly FactId[];
   readonly evidence: readonly { id: FactId; rev: number; epoch: string; itemId: string; direction: string }[];
   readonly forgotten?: boolean; readonly superseded?: boolean; readonly purpose?: readonly string[];
+  readonly errorStage?: string;
 };
 export type KbAttemptOutcome = { readonly id: FactId; readonly rev: number; readonly epoch: string; readonly incorrectItems: readonly string[]; readonly purpose: readonly string[] };
 export type KbCrystalInput = {
@@ -144,15 +145,34 @@ const exactlyEquivalent = (left: KbEntityAssetInput | undefined, right: KbEntity
   !(left.hasDefinition && right.hasDefinition) && entityNames(left).some(name => entityNames(right).includes(name)));
 const edgeKey = (edge: KbEdgeInput) => JSON.stringify([edge.kind, edge.fromId, edge.toId]);
 const patternKeyOf = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '').slice(0, 120);
-/** Whole clauses only: a crystal never ends mid-sentence. */
+function charBigrams(text: string): ReadonlySet<string> {
+  const chars = [...text];
+  const grams = new Set<string>();
+  if (chars.length === 1) grams.add(chars[0]!);
+  for (let i = 1; i < chars.length; i++) grams.add(chars[i - 1]! + chars[i]!);
+  return grams;
+}
+function bigramDice(left: ReadonlySet<string>, right: ReadonlySet<string>): number {
+  if (!left.size || !right.size) return 0;
+  let shared = 0;
+  for (const gram of left) if (right.has(gram)) shared += 1;
+  return (2 * shared) / (left.size + right.size);
+}
+/** Whole clauses when they fit; safely truncates long unpunctuated text with `…` instead of dropping. */
 function crystalRule(conceptTitle: string, count: number, text: string) {
-  const head = `${conceptTitle}常见错因（${count}次）：`;
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  const suffix = `常见错因（${count}次）：`;
+  let head = `${conceptTitle}${suffix}`;
+  if ([...head].length > 88) head = `${[...conceptTitle].slice(0, Math.max(1, 87 - [...suffix].length)).join('')}…${suffix}`;
   let rule = head;
-  for (const clause of text.trim().split(/(?<=[。！？；;，,])/u)) {
+  for (const clause of trimmed.split(/(?<=[。！？；;，,])/u)) {
     if ([...rule].length + [...clause].length > 90) break;
     rule += clause;
   }
-  return rule === head ? '' : rule;
+  if (rule !== head) return rule;
+  const budget = 90 - [...head].length;
+  return budget >= 2 ? `${head}${[...trimmed].slice(0, budget - 1).join('')}…` : '';
 }
 
 /** 0-token pure domain entropy radar over knowledge entities, textbook pages, questions, edges, and mistake notes. */
@@ -472,32 +492,93 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
       `undo:kb-garden:retire_invalid_edge:${edge.id}`, { supersededBy: stronger.id, reasonCode: 'superseded' }, 'content.withdrawKnowledgeEdge');
   }
 
-  // Mistake crystals: one rebuildable rule per concept + error pattern, grounded in at least three graded attempts.
+  // Mistake crystals: one rebuildable rule per concept + fuzzy error cluster, grounded in at least three graded attempts.
   const minAttempts = Math.max(3, Math.floor(snapshot.thresholds?.crystalMinAttempts ?? 3));
   const outcomes = new Map((snapshot.attemptOutcomes ?? []).map(outcome => [outcome.id, outcome] as const));
-  const groups = new Map<string, { conceptId: FactId; patternKey: string; text: string; attempts: Map<string, { id: FactId; rev: number; epoch: string; itemId: string }> }>();
-  for (const signal of snapshot.mistakeSignals ?? []) {
+  const crystals = indexLatestById(snapshot.crystals ?? []);
+  type CrystalGroup = {
+    readonly conceptId: FactId; readonly patternKey: string; readonly grams: ReadonlySet<string>;
+    text: string; readonly stages: Set<string>; readonly anchored: boolean;
+    readonly attempts: Map<string, { id: FactId; rev: number; epoch: string; itemId: string }>;
+  };
+  const groups = new Map<string, CrystalGroup>();
+  const clustersByConcept = new Map<FactId, CrystalGroup[]>();
+  const registerGroup = (group: CrystalGroup) => {
+    groups.set(`${group.conceptId}|${group.patternKey}`, group);
+    const list = clustersByConcept.get(group.conceptId);
+    if (list) list.push(group);
+    else clustersByConcept.set(group.conceptId, [group]);
+    return group;
+  };
+  // Anchor existing crystal patternKeys first so fuzzy clustering stays stable without key jitter.
+  for (const crystal of [...crystals.values()].sort((l, r) => compareText(l.patternKey, r.patternKey) || compareText(l.id, r.id))) {
+    if (crystal.withdrawn === 'revoked' || !crystal.patternKey) continue;
+    const key = `${crystal.conceptId}|${crystal.patternKey}`;
+    if (!groups.has(key)) registerGroup({
+      conceptId: crystal.conceptId, patternKey: crystal.patternKey, grams: charBigrams(crystal.patternKey),
+      text: '', stages: new Set(), anchored: true, attempts: new Map(),
+    });
+  }
+  type CandidateSignal = {
+    readonly conceptId: FactId; readonly patternKey: string; readonly grams: ReadonlySet<string>;
+    readonly text: string; readonly stage?: string;
+    readonly validRefs: readonly { id: FactId; rev: number; epoch: string; itemId: string }[];
+  };
+  const pendingSignals: CandidateSignal[] = [];
+  for (const signal of [...(snapshot.mistakeSignals ?? [])].sort((l, r) => compareText(l.id, r.id))) {
     if (signal.forgotten || signal.superseded || !purposeAllowed(signal.purpose, 'teaching') || !signal.text.trim()) continue;
+    let supportCount = 0;
+    let contradictCount = 0;
+    const validRefs: { id: FactId; rev: number; epoch: string; itemId: string }[] = [];
+    for (const ref of signal.evidence) {
+      if (ref.direction === 'contradict') { contradictCount += 1; continue; }
+      if (ref.direction !== 'support') continue;
+      supportCount += 1;
+      const outcome = outcomes.get(ref.id);
+      if (outcome && purposeAllowed(outcome.purpose, 'teaching') && outcome.rev >= ref.rev && outcome.incorrectItems.includes(ref.itemId))
+        validRefs.push({ id: ref.id, rev: outcome.rev, epoch: outcome.epoch, itemId: ref.itemId });
+    }
+    if (contradictCount >= supportCount || !validRefs.length) continue;
     const patternKey = patternKeyOf(signal.text);
+    if (!patternKey) continue;
+    const grams = charBigrams(patternKey);
+    const stage = signal.errorStage?.trim() || undefined;
     for (const rawConcept of signal.conceptIds) {
       const { resolved, allAuthorized } = resolveAuthorizedRedirect(rawConcept);
-      if (!patternKey || !allAuthorized || resolved.finalId === null) continue;
-      const key = `${resolved.finalId}|${patternKey}`;
-      const group = groups.get(key) ?? { conceptId: resolved.finalId, patternKey, text: signal.text, attempts: new Map() };
-      groups.set(key, group);
-      for (const ref of signal.evidence) {
-        const outcome = outcomes.get(ref.id);
-        // The attempt outcome is the live, D06-checked projection (current rev + access epoch + graded items). A witness
-        // whose pinned rev/epoch went stale because its source was revoked and re-authorized (which bumps both) is still
-        // the same graded mistake, so it is re-pinned to the current outcome here; publishMistakeCrystal re-verifies every
-        // ref (purpose, epoch, graded feedback) before anything is written, and a save_only outcome never enters at all.
-        if (ref.direction === 'support' && outcome && purposeAllowed(outcome.purpose, 'teaching') && outcome.rev >= ref.rev && outcome.incorrectItems.includes(ref.itemId))
-          group.attempts.set(ref.id, { id: ref.id, rev: outcome.rev, epoch: outcome.epoch, itemId: ref.itemId });
-      }
+      if (!allAuthorized || resolved.finalId === null) continue;
+      pendingSignals.push({ conceptId: resolved.finalId, patternKey, grams, text: signal.text, ...(stage ? { stage } : {}), validRefs });
     }
   }
-  const crystals = indexLatestById(snapshot.crystals ?? []);
-  for (const group of groups.values()) {    if (group.attempts.size < minAttempts) continue;
+  const attachToGroup = (group: CrystalGroup, item: CandidateSignal) => {
+    if (!group.text) group.text = item.text;
+    if (item.stage) group.stages.add(item.stage);
+    for (const ref of item.validRefs) group.attempts.set(ref.id, ref);
+  };
+  const fuzzyQueue: CandidateSignal[] = [];
+  for (const item of pendingSignals) {
+    const exact = groups.get(`${item.conceptId}|${item.patternKey}`);
+    if (exact) attachToGroup(exact, item);
+    else fuzzyQueue.push(item);
+  }
+  for (const item of fuzzyQueue) {
+    let best: CrystalGroup | undefined;
+    let bestScore = -1;
+    for (const cluster of clustersByConcept.get(item.conceptId) ?? []) {
+      const score = bigramDice(item.grams, cluster.grams);
+      const sameStage = Boolean(item.stage && cluster.stages.has(item.stage));
+      if (score < 0.55 && !(sameStage && score >= 0.35)) continue;
+      const better = score > bestScore + 1e-9 || (Math.abs(score - bestScore) <= 1e-9 && best !== undefined &&
+        ((cluster.anchored && !best.anchored) || (cluster.anchored === best.anchored && compareText(cluster.patternKey, best.patternKey) < 0)));
+      if (better) { best = cluster; bestScore = score; }
+    }
+    const target = best ?? registerGroup({
+      conceptId: item.conceptId, patternKey: item.patternKey, grams: item.grams,
+      text: item.text, stages: new Set(item.stage ? [item.stage] : []), anchored: false, attempts: new Map(),
+    });
+    attachToGroup(target, item);
+  }
+  for (const group of groups.values()) {
+    if (group.attempts.size < minAttempts) continue;
     const rule = crystalRule(entityById.get(group.conceptId)?.canonicalName ?? '这个概念', group.attempts.size, group.text);
     if (!rule) continue;
     const crystalId = factId(stableId('mistake-crystal', group.conceptId, group.patternKey));

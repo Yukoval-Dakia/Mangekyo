@@ -4,6 +4,7 @@ import { compressKeypointText, listMemoryHolds, type KeypointCandidate } from '.
 import { isExtractedUnderstanding, extractedUnderstanding, type ActivityCitation } from './understanding.ts';
 import { memoryAssertion, memoryAssertionType } from './memory-assertion.ts';
 import { matchesMemoryAssertionScope } from './memory-slice.ts';
+import { CRYSTAL_MIN_SOURCES, CRYSTAL_RULE_CHARS, mistakeCrystal, mistakeCrystalType } from './mistake-crystal-def.ts';
 import { retrieveStudyContext, type RankedPoint, type RetrievalInput, type RetrieveStudyContextPorts } from './study-context.ts';
 
 export type StudioRetrievalPorts = {
@@ -137,6 +138,27 @@ export async function retrieveStudioContext(tx: ReadTransaction, input: Retrieva
       why = '有授权作答作为依据，仍待复核。';
       pedagogy = topic === 'misconception' ? 1 : 0.7;
       cluster = row.concepts[0];
+    } else if (fact.type === mistakeCrystalType) {
+      let crystal: ReturnType<typeof mistakeCrystal>;
+      try { crystal = mistakeCrystal(fact.value); } catch { return; }
+      if (crystal.withdrawn || held.has(crystal.conceptId) || crystal.sourceRefs.length < CRYSTAL_MIN_SOURCES) return;
+      let valid = 0;
+      for (const ref of crystal.sourceRefs) {
+        const source = await open(ref.id);
+        if (!source || source.ref.rev !== ref.rev || source.accessEpoch !== ref.accessEpoch) return;
+        const fb = record(source).feedback;
+        if (!Array.isArray(fb) || !fb.some(item => item && typeof item === 'object' &&
+            item.questionId === ref.itemId && ['incorrect', 'partial'].includes(String(item.result)))) return;
+        basis.push(witness(source));
+        valid += 1;
+      }
+      if (valid < CRYSTAL_MIN_SOURCES) return;
+      text = short(crystal.rule, CRYSTAL_RULE_CHARS);
+      why = '由至少三次已授权失分作答凝练出的稳定错因规律。';
+      pedagogy = 0.98;
+      topic = 'misconception';
+      state = 'observed';
+      cluster = crystal.conceptId;
     } else if (fact.type === 'activity.workbookAttempt') {
       if (typeof data.paperId !== 'string' || !await ports.openSource(data.paperId, value => basis.push(witness(value)))) return;
       if (!Array.isArray(data.feedback) || !data.feedback.some(row => row && typeof row === 'object' && ['incorrect', 'partial'].includes(row.result))) return;

@@ -93,41 +93,115 @@ export async function readLearningSdkHost(ports: LearningSdkHostPorts, tx: ReadT
   }
   if (declared && (!declared.ok || declared.issues.length)) return absent('evidence_slice','部分作答来源无法确认，不能当作空证据切片。');
   if (wholePaper) return {value:{...ports.activityEvidenceSlice(watermark,asOf,undefined,[]),events}};
-  const observations: ActivityEvidenceObservation[] = [];
+  type RawItemObservation = {
+    readonly submission: { id: unknown; rev: unknown }; readonly itemId: string; readonly paperId: string;
+    readonly sourceQuestionId?: string; readonly occurredAt: string; readonly concepts: readonly string[];
+    readonly helpLevel: ActivityEvidenceObservation['helpLevel']; readonly result: ActivityEvidenceObservation['result'];
+    readonly score?: number; readonly errorStage?: ActivityEvidenceObservation['errorStage']; readonly duration?: number;
+  };
+  const rawItems: RawItemObservation[] = [];
   const omissions: NonNullable<CanonicalEvidenceSliceV1['omissions']>[number][] = [];
   const evidence = ports.studioWorkbookEvidence(ports.purpose,access.maySend);
   for (const row of rows) {
     const fact = await tracked.fact(factId(row.id),{mode:'following'});
     const ref = {id:fact.ref.id,rev:fact.ref.rev};
     const attempt = workbookAttempt(fact.value);
-    const item = attempt.paper.questions.length === 1 ? attempt.paper.questions[0] : undefined;
+    if (!attempt.paper.questions.length) {
+      omissions.push({ref,reason:'unresolved-item-identity'});
+      continue;
+    }
+    const birth = await ports.readActivitySubmissionBirth(tx,fact.ref,fact.type === posttestSubmissionType ? posttestSubmissionType : workbookAttemptType);
+    if (!birth) {
+      omissions.push({ref,reason:'unwitnessed-submission'});
+      continue;
+    }
+    let controlled: { issued?: { issuance?: { itemId?: string } }; source: { ref: { id: ReturnType<typeof factId> } } } | undefined;
     try {
-      if (!item) {
+      controlled = fact.type === posttestSubmissionType
+        ? await evidence.openControlledSubmission(tx,tracked,attempt,birth.tick) : undefined;
+    } catch (error) {
+      if (!(isFactUnavailable(error) || error instanceof ports.RequestError)) throw error;
+      omissions.push({ref,reason:'unavailable-process-witness'});
+      continue;
+    }
+    const paperId = controlled?.source.ref.id ?? factId(attempt.paperId);
+    const issuedItemId = controlled?.issued?.issuance?.itemId;
+    const items = issuedItemId
+      ? attempt.paper.questions.filter(question => question.id === issuedItemId)
+      : attempt.paper.questions;
+    if (!items.length) {
+      omissions.push({ref,reason:'unresolved-item-identity'});
+      continue;
+    }
+    for (const item of items) {
+      if (!item.id) {
         omissions.push({ref,reason:'unresolved-item-identity'});
         continue;
       }
-      const birth = await ports.readActivitySubmissionBirth(tx,fact.ref,fact.type === posttestSubmissionType ? posttestSubmissionType : workbookAttemptType);
-      if (!birth) {
-        omissions.push({ref,reason:'unwitnessed-submission'});
-        continue;
+      try {
+        const opened = await evidence.openRetentionTarget(tx,tracked,paperId,item.id);
+        const {observation,process,recordedAt,duration} = await evidence.readWorkbookEvidence(tx,tracked,opened,fact.ref.id,undefined,watermark);
+        if (BigInt(recordedAt as string) > BigInt(watermark) || observation.submittedAt > asOf) {
+          omissions.push({ref,item_id:item.id,reason:'outside-evidence-window'} as NonNullable<CanonicalEvidenceSliceV1['omissions']>[number]);
+          continue;
+        }
+        const concepts = await evidence.readItemDimensions(tx,tracked,item.sourceQuestionRef,birth.tick);
+        const pacingDuration = attempt.pacing?.items.find(entry => entry.questionId === item.id)?.effectiveDurationMs;
+        const itemDuration = pacingDuration ?? (attempt.paper.questions.length === 1 ? duration : undefined);
+        rawItems.push({
+          submission: ref, itemId: item.id, paperId: String(paperId),
+          ...(item.sourceQuestionRef?.id ? {sourceQuestionId: item.sourceQuestionRef.id} : {}),
+          occurredAt: observation.submittedAt, concepts, helpLevel: process.helpLevel, result: observation.result,
+          ...(observation.scoreNorm === undefined ? {} : {score: observation.scoreNorm}),
+          ...(observation.errorStage === undefined ? {} : {errorStage: observation.errorStage}),
+          ...(itemDuration === undefined ? {} : {duration: itemDuration}),
+        });
+      } catch (error) {
+        if (!(isFactUnavailable(error) || error instanceof ports.RequestError)) throw error;
+        omissions.push({ref,item_id:item.id,reason:'unavailable-process-witness'} as NonNullable<CanonicalEvidenceSliceV1['omissions']>[number]);
       }
-      const controlled = fact.type === posttestSubmissionType
-        ? await evidence.openControlledSubmission(tx,tracked,attempt,birth.tick) : undefined;
-      const opened = await evidence.openRetentionTarget(tx,tracked,controlled?.source.ref.id ?? factId(attempt.paperId),item.id);
-      const {observation,process,recordedAt,duration} = await evidence.readWorkbookEvidence(tx,tracked,opened,fact.ref.id,undefined,watermark);
-      if (BigInt(recordedAt as string) > BigInt(watermark) || observation.submittedAt > asOf) {
-        omissions.push({ref,reason:'outside-evidence-window'});
-        continue;
-      }
-      // Each observation is anchored to the identical frozen item it was graded on.
-      // A prediction's relative transfer condition is not this item's identity.
-      const concepts = await evidence.readItemDimensions(tx,tracked,item.sourceQuestionRef,birth.tick);
-      observations.push({submission:ref,occurredAt:observation.submittedAt,concepts,novelty:'same',
-        helpLevel:process.helpLevel,result:observation.result,...(observation.scoreNorm === undefined ? {} : {score:observation.scoreNorm}),...(observation.errorStage === undefined ? {} : {errorStage:observation.errorStage}),...(duration === undefined ? {} : {duration})} as ActivityEvidenceObservation);
-    } catch (error) {
-    if (!(isFactUnavailable(error) || error instanceof ports.RequestError)) throw error;
-      omissions.push({ref,reason:'unavailable-process-witness'});
     }
+  }
+  rawItems.sort((left, right) => {
+    const lt = Date.parse(left.occurredAt);
+    const rt = Date.parse(right.occurredAt);
+    const byTime = Number.isFinite(lt) && Number.isFinite(rt) ? lt - rt : left.occurredAt.localeCompare(right.occurredAt);
+    return byTime || String(left.submission.id).localeCompare(String(right.submission.id)) || left.itemId.localeCompare(right.itemId);
+  });
+  const seenQuestions = new Set<string>();
+  const seenConceptKeys = new Set<string>();
+  const seenConceptPapers = new Map<string, Set<string>>();
+  const observations: ActivityEvidenceObservation[] = [];
+  for (const entry of rawItems) {
+    const questionKey = entry.sourceQuestionId ? `src:${entry.sourceQuestionId}` : `paper:${entry.paperId}#${entry.itemId}`;
+    const conceptKey = entry.concepts.length ? [...entry.concepts].sort().join('|') : '';
+    let novelty: EvidenceEventV1['item_novelty'];
+    if (seenQuestions.has(questionKey)) {
+      novelty = 'same';
+    } else if (entry.sourceQuestionId) {
+      const seenOnOtherPaper = entry.concepts.some(c => {
+        const papers = seenConceptPapers.get(c);
+        return papers ? [...papers].some(id => id !== entry.paperId) : false;
+      });
+      const isNewMultiConcept = entry.concepts.length > 1 && entry.concepts.some(c => seenConceptPapers.has(c)) && !seenConceptKeys.has(conceptKey);
+      novelty = seenOnOtherPaper || isNewMultiConcept ? 'transfer' : 'isomorphic';
+    } else {
+      novelty = entry.concepts.some(c => seenConceptPapers.has(c)) ? 'isomorphic' : 'same';
+    }
+    seenQuestions.add(questionKey);
+    if (conceptKey) seenConceptKeys.add(conceptKey);
+    for (const c of entry.concepts) {
+      let papers = seenConceptPapers.get(c);
+      if (!papers) seenConceptPapers.set(c, papers = new Set());
+      papers.add(entry.paperId);
+    }
+    observations.push({
+      submission: entry.submission, itemId: entry.itemId, occurredAt: entry.occurredAt, concepts: entry.concepts,
+      novelty, helpLevel: entry.helpLevel, result: entry.result,
+      ...(entry.score === undefined ? {} : {score: entry.score}),
+      ...(entry.errorStage === undefined ? {} : {errorStage: entry.errorStage}),
+      ...(entry.duration === undefined ? {} : {duration: entry.duration}),
+    });
   }
   const slice = ports.activityEvidenceSlice(watermark,asOf,undefined,observations);
   return {value:{...slice,omissions:[...(slice.omissions ?? []),...omissions]}};

@@ -109,7 +109,7 @@
       "properties": {
         "from_kc_id": { "$ref": "#/$defs/text" },
         "to_kc_id": { "$ref": "#/$defs/text" },
-        "kind": { "enum": ["prereq_of", "confuses_with", "subskill_of"] },
+        "kind": { "enum": ["prereq_of", "confuses_with", "contrasts_with", "subskill_of"] },
         "weight": { "$ref": "#/$defs/probability" },
         "verified": { "type": "boolean" },
         "ref": { "$ref": "#/$defs/factRefV2" }
