@@ -1,0 +1,103 @@
+/**
+ * Fail-closed, loopback-only local embedding client for executors/memory-engine.
+ *
+ * Bridges Mangekyo's retrieval_embeddings & entity-resolver vector hooks to a
+ * local fine-tuned STEM embedding server (e.g. mangekyo-stem-embed-v1 served via
+ * research/gpu-lab/stem-embedding/serve_embed.py or any loopback OpenAI-compatible
+ * /v1/embeddings endpoint). Returns undefined immediately with zero overhead when
+ * MANGEKYO_EMBEDDING_URL is unset, non-loopback, or unreachable.
+ */
+import type { RetrievalPorts } from './retrieve.ts';
+
+export type EmbeddingVector = { readonly model: string; readonly vector: readonly number[] };
+export type EmbedTextFn = (text: string) => Promise<EmbeddingVector | undefined>;
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]', 'host.docker.internal']);
+
+export function resolveLocalEmbeddingConfig(env: NodeJS.ProcessEnv = process.env): {
+  readonly endpoint: string;
+  readonly model: string;
+  readonly dimensions?: number;
+  readonly timeoutMs: number;
+} | undefined {
+  const raw = env.MANGEKYO_EMBEDDING_URL?.trim();
+  if (!raw) return undefined;
+  let parsed: URL;
+  try { parsed = new URL(raw); } catch { return undefined; }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+  if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) return undefined;
+  const endpoint = parsed.pathname.endsWith('/embeddings')
+    ? parsed.toString()
+    : new URL('/v1/embeddings', parsed.origin).toString();
+  const model = env.MANGEKYO_EMBEDDING_MODEL?.trim() || 'mangekyo-stem-embed-v1';
+  const dimNum = env.MANGEKYO_EMBEDDING_DIM ? Number(env.MANGEKYO_EMBEDDING_DIM) : NaN;
+  const dimensions = Number.isInteger(dimNum) && dimNum >= 32 && dimNum <= 4096 ? dimNum : undefined;
+  const timeoutRaw = env.MANGEKYO_EMBEDDING_TIMEOUT_MS ? Number(env.MANGEKYO_EMBEDDING_TIMEOUT_MS) : 1500;
+  const timeoutMs = Number.isFinite(timeoutRaw) ? Math.max(100, Math.min(10_000, Math.round(timeoutRaw))) : 1500;
+  return { endpoint, model, ...(dimensions ? { dimensions } : {}), timeoutMs };
+}
+
+export function normalizeVector(raw: unknown): number[] | undefined {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 4096) return undefined;
+  const vec = new Array<number>(raw.length);
+  let sumSq = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const v = raw[i];
+    if (typeof v !== 'number' || !Number.isFinite(v)) return undefined;
+    vec[i] = v;
+    sumSq += v * v;
+  }
+  if (sumSq <= 0) return undefined;
+  const norm = Math.sqrt(sumSq);
+  for (let i = 0; i < vec.length; i += 1) vec[i] = vec[i]! / norm;
+  return vec;
+}
+
+export async function embedTextLocal(
+  text: string,
+  options?: { readonly env?: NodeJS.ProcessEnv; readonly fetchImpl?: typeof fetch },
+): Promise<EmbeddingVector | undefined> {
+  const trimmed = text.trim();
+  if (!trimmed) return undefined;
+  const cfg = resolveLocalEmbeddingConfig(options?.env);
+  if (!cfg) return undefined;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
+  try {
+    const res = await (options?.fetchImpl ?? fetch)(cfg.endpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: cfg.model,
+        input: trimmed.slice(0, 2048),
+        ...(cfg.dimensions ? { dimensions: cfg.dimensions } : {}),
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) return undefined;
+    const body = await res.json() as { model?: unknown; data?: Array<{ embedding?: unknown }> };
+    const vector = normalizeVector(body?.data?.[0]?.embedding);
+    if (!vector) return undefined;
+    const model = typeof body?.model === 'string' && body.model.trim() ? body.model.trim() : cfg.model;
+    return { model, vector };
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function withOptionalQueryEmbedding<
+  TTx,
+  TReq extends { readonly query: string },
+  TPorts extends { readonly embedding?: RetrievalPorts['embedding'] },
+  TRes,
+>(
+  driver: (tx: TTx, req: TReq, ports: TPorts) => Promise<TRes>,
+  embedFn: EmbedTextFn = embedTextLocal,
+): (tx: TTx, req: TReq, ports: Omit<TPorts, 'embedding'> & { readonly embedding?: RetrievalPorts['embedding'] }) => Promise<TRes> {
+  return async (tx, req, ports) => {
+    const embedding = ports.embedding ?? (req.query.trim() ? await embedFn(req.query) : undefined);
+    return driver(tx, req, (embedding ? { ...ports, embedding } : ports) as TPorts);
+  };
+}

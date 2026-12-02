@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Db, FactSnapshot, ReadTransaction } from '../../kernel/src/host-api.ts';
 import { recordLocalRead } from '../../kernel/src/work/effects.ts';
 import { recallStudyCandidates } from '../../executors/memory-engine/retrieve.ts';
+import { withOptionalQueryEmbedding } from '../../executors/memory-engine/embedding-client.ts';
 import { type StudioMemoryScope } from '../../modules/activity/current-object-basis.ts';
 import { readLearningOverview } from '../../modules/activity/learning-overview.ts';
 import { isSourceFactId, sourceReference } from '../../modules/activity/source-values.ts';
@@ -50,7 +51,7 @@ export async function readMemoryGateway(options: {
     const collected = await collectMemoryGatewayRecall(tx, scope, new Date().toISOString(), regions, { management: intent === 'management', ...queryOpts,
       ...(automatic ? { retrieval: options.scene ?? 'companion_turn', retrievalQuery: options.retrievalQuery ?? '', retrievalAnchors: options.retrievalAnchors ?? [] } : {}) }, {
       purpose, slotType, learnerPreferenceType, workbookAttemptType, isSourceFactId,
-      retrieve: (inner, input, hard, now, held) => retrieveStudioContext(inner, input, studioRetrieval(inner, maySend), recallStudyCandidates, hard, now, held),
+      retrieve: (inner, input, hard, now, held) => retrieveStudioContext(inner, input, studioRetrieval(inner, maySend), withOptionalQueryEmbedding(recallStudyCandidates), hard, now, held),
       parseWorkbookAttempt: workbookAttempt,
       answerSlotRef: (fact, itemId) => sourceReference(fact, { kind: 'answer-slot', itemId, slotId: 'answer' }),
       textSlice,
