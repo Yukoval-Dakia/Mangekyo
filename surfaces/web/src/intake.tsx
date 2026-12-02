@@ -1,12 +1,13 @@
 import { EraseOriginal } from './erasure';
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
 import { ApiError, api, requestId } from './api';
-import { Disclosure } from './components/Disclosure';
+import { Disclosure } from './ui';
 import { Icon } from './icons';
 import { IntakeQuestionCards, type IntakeQuestionCard } from './IntakeQuestionCards';
 import MathText from './math-text';
 import type { Settings } from './api';
 import { normalizeConceptTags } from './shared/safe-values';
+import { formatFileSize } from './today-v2/shared';
 import './intake.css';
 
 export type IntakeMetadata = {
@@ -480,13 +481,16 @@ function OriginalDetails({
   );
 
   return (
-    <section className={`intake-original${questionCardsFirst ? ' intake-original-cards-first' : ''}`} aria-label="原件与完整抽取">
+    <section
+      className={`intake-original${questionCardsFirst ? ' intake-original-cards-first' : ''}${isPhotoMaterial && pageCount !== null && pageCount >= 1 ? ' has-photo-pages' : ''}`}
+      aria-label="原件与完整抽取"
+    >
       {questionCardsFirst ? questionCards : null}
       <header className="intake-original-head">
         <div>
           <h2>原件与完整抽取</h2>
           <p>
-            {metadata.original.name} · {typeLabel(metadata.original.mediaType)} · {metadata.original.size} 字节
+            {metadata.original.name} · {typeLabel(metadata.original.mediaType)} · {formatFileSize(metadata.original.size) ?? `${metadata.original.size} B`}
           </p>
         </div>
         <a className="tonal-button" href={`/api/materials/${encodeURIComponent(metadata.id)}/original`} download={metadata.original.name}>
