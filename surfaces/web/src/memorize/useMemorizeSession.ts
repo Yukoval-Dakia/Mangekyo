@@ -26,12 +26,22 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
   dayRef.current = day;
   const shownAt = useRef(0);
   const chain = useRef<Promise<unknown>>(Promise.resolve());
+  const failedReports = useRef<Parameters<typeof postVocabEncounter>[0][]>([]);
+
+  const enqueueEncounter = useCallback((payload: Parameters<typeof postVocabEncounter>[0]) => {
+    chain.current = chain.current.then(() => postVocabEncounter(payload)).catch(() => {
+      failedReports.current.push(payload);
+      setReportError('这次作答没能记录。网络恢复后可点击重试保存，或重新打开本组继续。');
+    });
+    void chain.current.catch(() => {});
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
     setLoad({ state: 'loading' });
     setInternal({ cards: [], progress: new Map(), index: 0, done: false });
     setReportError('');
+    failedReports.current = [];
     void fetchMemorizeSession({ ...(plan ? { plan } : {}), ...(deck ? { deck } : {}) }, controller.signal).then(value => {
       if (controller.signal.aborted) return;
       setInternal({ cards: value.cards, progress: new Map(), index: 0, done: value.cards.length === 0 });
@@ -51,13 +61,10 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
     const latency = performance.now() - shownAt.current;
     const hintUsed = entry?.hintUsed ?? false;
     const day = dayRef.current;
-    chain.current = chain.current.then(() =>
-      postVocabEncounter({
-        key: current.key, lang: current.lang, day, ...(current.deckId ? { deckId: current.deckId } : {}),
-        signal: { outcome, hintUsed, latencyMs: Math.min(30000, Math.round(latency)), taskMode: current.mode, sourceOrigin: current.origin },
-      })
-    ).catch(() => { setReportError('这次作答没能记录。网络恢复后重新打开本组会按最新状态继续。'); });
-    void chain.current.catch(() => {});
+    enqueueEncounter({
+      key: current.key, lang: current.lang, day, ...(current.deckId ? { deckId: current.deckId } : {}),
+      signal: { outcome, hintUsed, latencyMs: Math.min(30000, Math.round(latency)), taskMode: current.mode, sourceOrigin: current.origin },
+    });
     const advanced = advanceQueue(state.cards, state.progress, state.index, outcome);
     const merged = new Map(advanced.progress);
     const prior = merged.get(current.key);
@@ -69,7 +76,7 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
       index: advanced.next ?? state.index,
       done: advanced.next === null,
     });
-  }, []);
+  }, [enqueueEncounter]);
 
   const useHint = useCallback(() => {
     const state = stateRef.current;
@@ -78,7 +85,11 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
     setInternal({ ...state, progress: markHint(state.progress, current) });
   }, []);
 
-  const retryReports = useCallback(() => setReportError(''), []);
+  const retryReports = useCallback(() => {
+    const queued = failedReports.current.splice(0);
+    setReportError('');
+    for (const payload of queued) enqueueEncounter(payload);
+  }, [enqueueEncounter]);
   const reload = useCallback(() => setReloadTick(tick => tick + 1), []);
 
   const card = internal.cards[internal.index];

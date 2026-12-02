@@ -3,7 +3,7 @@
 .memorize-block h2 { font-size: 1rem; margin: 0 0 6px; }
 .memorize-block p { margin: 4px 0 8px; color: var(--muted); font-size: 0.9rem; }
 .memorize-list { list-style: none; padding: 0; margin: 8px 0; }
-.memorize-list li { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--outline-variant); }
+.memorize-list li { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .memorize-list em { font-style: normal; color: var(--muted); font-size: 0.85rem; }
 .memorize-empty { padding: 12px 14px; border-radius: 14px; background: var(--surface-container-low); }
 .memorize-catalog { padding: 14px 16px; margin: 10px 0; border-radius: 16px; background: var(--surface); }
@@ -12,7 +12,7 @@
 .recite-badge[data-tone="amber"] { background: var(--m3e-amber-container); color: var(--m3e-on-amber-container); }
 
 /* P4 / P5 专注态：无底栏、无 FAB，唯一主 CTA 吸底并预留安全区。 */
-.recite-top, .backtrace-top { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; justify-content: space-between; min-height: 54px; padding: 0 4px; background: var(--paper); border-bottom: 1px solid var(--outline-variant); }
+.recite-top, .backtrace-top { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; justify-content: space-between; min-height: 54px; padding: 0 4px; background: var(--paper); border-bottom: 1px solid var(--line); }
 .recite-back, .backtrace-back { min-height: 36px; padding: 0 12px; border-radius: 999px; background: var(--surface-container-low); color: var(--primary); font-weight: 600; text-decoration: none; border: 0; cursor: pointer; }
 .recite-progress { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 0.9rem; }
 .recite-bar { position: absolute; left: 0; bottom: -1px; height: 3px; background: var(--primary); transition: width 0.25s ease; }
@@ -31,14 +31,14 @@
 .recite-pill { font-style: normal; padding: 2px 8px; border-radius: 999px; font-size: 0.78rem; background: var(--surface-container); color: var(--muted); }
 .recite-pill[data-tone="ok"] { background: var(--secondary-container); color: var(--on-secondary-container); }
 .recite-pill[data-tone="warn"] { background: var(--m3e-amber-container); color: var(--m3e-on-amber-container); }
-.recite-error { color: var(--error); }
+.recite-error { color: var(--danger); }
 .recite-foot, .backtrace-foot { position: sticky; bottom: 0; z-index: 3; padding: 12px 0 max(12px, env(safe-area-inset-bottom)); background: var(--paper); }
 .recite-foot .primary-button, .backtrace-return { display: block; width: 100%; max-width: 360px; margin: 0 auto; min-height: 48px; border-radius: 999px; }
 .backtrace-return { background: var(--secondary-container); color: var(--on-secondary-container); border: 0; font-weight: 600; cursor: pointer; }
 .recite-done { max-width: 680px; margin: 15vh auto; padding: 20px; text-align: center; }
 .recite-done h2 { color: var(--primary); }
 .backtrace-switch { display: flex; gap: 8px; overflow-x: auto; padding: 8px 0; }
-.backtrace-switch button { flex: 0 0 auto; min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--outline-variant); background: var(--surface); white-space: nowrap; cursor: pointer; }
+.backtrace-switch button { flex: 0 0 auto; min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); white-space: nowrap; cursor: pointer; }
 .backtrace-switch button[aria-current="true"] { background: var(--secondary-container); border-color: transparent; }
 .backtrace-meta { color: var(--muted); font-size: 0.9rem; margin: 8px 0; }
 .backtrace-snapshot { position: relative; margin: 12px 0; padding: 16px 16px 14px; border-radius: 16px; background: var(--surface-container-low); font-size: 17px; line-height: 1.7; overflow-wrap: anywhere; }
@@ -52,16 +52,16 @@
 /* P3 做题页标词层：默认只显示一个紧凑胶囊，打开后题面可点、选项暂锁。 */
 .mark-layer { position: relative; }
 .mark-layer [data-mark-text] { display: contents; }
-.mark-toggle { position: absolute; top: 0; right: 0; z-index: 2; min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--outline-variant); background: var(--surface); color: var(--primary); font-weight: 600; font-size: 0.85rem; cursor: pointer; }
+.mark-toggle { position: absolute; top: 0; right: 0; z-index: 2; min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--primary); font-weight: 600; font-size: 0.85rem; cursor: pointer; }
 .mark-toggle[aria-pressed="true"] { background: var(--secondary-container); border-color: transparent; }
 @media (max-width: 480px) {
   .mark-toggle { position: static; display: block; margin-inline-start: auto; margin-block-end: 6px; }
 }
 .mark-hint { margin: 6px 0 0; padding: 6px 12px; min-height: 32px; border-radius: 10px; background: var(--surface-container-low); color: var(--muted); font-size: 0.85rem; }
 .mark-layer[data-active="true"] [data-mark-text] { cursor: pointer; user-select: none; }
-.mark-toast { position: fixed; left: 50%; bottom: 88px; z-index: 6; transform: translateX(-50%); display: flex; gap: 10px; align-items: center; min-height: 42px; padding: 0 14px; border-radius: 999px; background: var(--surface-container-high); color: var(--on-surface); box-shadow: var(--elevation-2); font-size: 0.88rem; white-space: nowrap; }
+.mark-toast { position: fixed; left: 50%; bottom: calc(84px + env(safe-area-inset-bottom, 0px)); z-index: 45; transform: translateX(-50%); display: flex; gap: 10px; align-items: center; min-height: 42px; padding: 0 14px; border-radius: 999px; background: var(--surface-container-high); color: var(--ink); box-shadow: var(--shadow-sm); font-size: 0.88rem; white-space: nowrap; }
 .mark-toast button { border: 0; background: transparent; color: var(--primary); font-weight: 600; cursor: pointer; }
-@media (min-width: 761px) { .mark-toast { bottom: 24px; } }
+@media (min-width: 1024px) { .mark-toast { bottom: 24px; } }
 
 /* 已标词：琥珀虚线下划线高亮，再次点按即撤销。 */
 .mark-layer [data-mark-text] mark[data-mk] {
@@ -106,7 +106,7 @@
 .recite-phonetic { font-size: 0.55em; color: var(--muted); font-weight: 400; margin-inline-start: 8px; }
 .recite-task { font-size: 1rem; font-weight: 500; color: var(--muted); margin: 10px 0 4px; }
 .recite-choices { display: grid; gap: 10px; margin: 14px 0; }
-.recite-choice { min-height: 48px; padding: 10px 16px; border-radius: 16px; border: 1px solid var(--outline-variant, var(--line)); background: var(--surface); font-size: 1.02rem; text-align: start; cursor: pointer; overflow-wrap: anywhere; }
+.recite-choice { min-height: 48px; padding: 10px 16px; border-radius: 16px; border: 1px solid var(--line); background: var(--surface); font-size: 1.02rem; text-align: start; cursor: pointer; overflow-wrap: anywhere; }
 .recite-choice:hover:not(:disabled) { background: var(--surface-container-low); }
 .recite-choice[data-state="correct"] { background: var(--secondary-container); border-color: transparent; color: var(--on-secondary-container); font-weight: 600; }
 .recite-choice[data-state="wrong"] { background: var(--danger-container); border-color: transparent; color: var(--on-danger-container); }
@@ -116,7 +116,7 @@
 .recite-reveal .primary-button { min-height: 44px; padding: 0 20px; border-radius: 999px; }
 .recite-blank { background: var(--m3e-amber-container); color: var(--m3e-on-amber-container); border-radius: 6px; padding: 0 6px; font-weight: 700; }
 .recite-chunks { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0; }
-.recite-chunk { min-height: 48px; min-width: 56px; padding: 8px 18px; border-radius: 14px; border: 1px solid var(--outline-variant, var(--line)); background: var(--surface); font-size: 1.05rem; cursor: pointer; }
+.recite-chunk { min-height: 48px; min-width: 56px; padding: 8px 18px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface); font-size: 1.05rem; cursor: pointer; }
 .recite-chunk:hover { background: var(--surface-container-low); }
 .recite-typed { display: flex; gap: 10px; margin: 14px 0; }
 .recite-typed input { flex: 1; min-width: 0; min-height: 48px; padding: 0 14px; border-radius: 14px; border: 1px solid var(--line-strong, var(--line)); font-size: 1.05rem; background: var(--surface); color: var(--ink); }
@@ -191,9 +191,9 @@
 .vocab-chip { padding: 4px 12px; border-radius: 999px; background: var(--surface-container); color: var(--muted); font-size: 0.85rem; }
 .vocab-chip[data-tone="ok"] { background: var(--secondary-container); color: var(--on-secondary-container); font-weight: 600; }
 .vocab-chip[data-tone="warn"] { background: var(--m3e-amber-container); color: var(--m3e-on-amber-container); }
-.vocab-snackbar { position: fixed; left: 50%; bottom: 88px; z-index: 40; transform: translateX(-50%); padding: 10px 18px; border-radius: 999px; background: var(--surface-container-high); color: var(--on-surface, var(--ink)); box-shadow: var(--shadow); font-size: 0.9rem; white-space: nowrap; }
+.vocab-snackbar { position: fixed; left: 50%; bottom: calc(84px + env(safe-area-inset-bottom, 0px)); z-index: 45; transform: translateX(-50%); padding: 10px 18px; border-radius: 999px; background: var(--surface-container-high); color: var(--ink); box-shadow: var(--shadow); font-size: 0.9rem; white-space: nowrap; }
 @media (max-width: 640px) {
   .vocab-dialog-scrim { padding: 0; align-items: end; place-items: end stretch; }
   .vocab-dialog { max-width: none; max-height: 88vh; border-radius: 24px 24px 0 0; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
 }
-@media (min-width: 761px) { .vocab-snackbar { bottom: 24px; } }
+@media (min-width: 1024px) { .vocab-snackbar { bottom: 24px; } }

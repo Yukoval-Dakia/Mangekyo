@@ -2167,8 +2167,9 @@
 .wbv2-num[aria-current="step"] { scroll-margin-inline: 16px; }
 [data-wbv2-question-id] { scroll-margin-block-start: 72px; }
 
-@media (max-width: 760px) {
-  .wbv2-submitbar--sticky { bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
+/* 专注态 .mobile-nav 已隐藏，交卷条贴底并保留安全区内边距 */
+@media (max-width: 1023px) {
+  .wbv2-submitbar--sticky { bottom: 0; padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px)); }
 }
 
 /* 复盘默认减噪：改判/口诀/更多复盘方式都收进折叠，首屏只留一个主动作 */

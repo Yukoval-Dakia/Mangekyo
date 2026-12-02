@@ -81,18 +81,29 @@ export function SceneFigure({
           </text>
         );
       }
-      case 'stepTarget':
+      case 'stepTarget': {
+        const locked = locks.has(o.source);
         return (
           <g
             className="av-hotspot"
-            aria-disabled={locks.has(o.source)}
-            onClick={locks.has(o.source) ? undefined : () => advance(o.source, o.id)}
+            role="button"
+            tabIndex={locked ? -1 : 0}
+            aria-label={o.label}
+            aria-disabled={locked}
+            onClick={locked ? undefined : () => advance(o.source, o.id)}
+            onKeyDown={locked ? undefined : (event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                advance(o.source, o.id);
+              }
+            }}
           >
             <title>{o.label}</title>
             <circle cx={o.x} cy={o.y} r="11" />
-            <path d={`M ${o.x - 5} ${o.y} h 10 M ${o.x} ${o.y - 5} v 10`} stroke="white" />
+            <path d={`M ${o.x - 5} ${o.y} h 10 M ${o.x} ${o.y - 5} v 10`} stroke="var(--primary-ink)" />
           </g>
         );
+      }
     }
   }
   return (
@@ -131,12 +142,13 @@ export function CurveFigure({ node, reading }: { node: Curve; reading: Reading }
     max = Math.max(...node.values);
   const xs = range.values,
     first = xs[0]!,
-    last = xs.at(-1)!;
+    last = xs.at(-1)!,
+    span = last - first;
   const data = node.values.map((v, i) => ({
-    x: 36 + (202 * (xs[i]! - first)) / (last - first),
+    x: span === 0 ? 137 : 36 + (202 * (xs[i]! - first)) / span,
     y: 132 - (104 * (v - min)) / (max - min || 1),
   }));
-  const active = data[index]!;
+  const active = data[index] ?? data[0]!;
   const caption = `${xs[index]} ${range.unit} · ${node.unit} ${node.values[index]}`;
   return (
     <figure className="av-figure">
@@ -157,7 +169,7 @@ export function CurveFigure({ node, reading }: { node: Curve; reading: Reading }
           {node.unit}
         </text>
         <polyline points={points(data)} fill="none" stroke="var(--primary)" strokeWidth="2" />
-        <circle cx={active.x} cy={active.y} r="5" fill="var(--primary)" stroke="white" />
+        <circle cx={active.x} cy={active.y} r="5" fill="var(--primary)" stroke="var(--surface)" />
         <text x="36" y="152">
           {first}
         </text>

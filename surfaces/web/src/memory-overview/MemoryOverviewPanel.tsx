@@ -91,20 +91,27 @@ export function MemoryOverviewPanel({
     changed();
   }, [changed]);
 
+  const scheduleSnackDismiss = useCallback(() => {
+    if (snackTimer.current) clearTimeout(snackTimer.current);
+    snackTimer.current = setTimeout(() => setSnack(null), 6000);
+  }, []);
+  const pauseSnackDismiss = useCallback(() => {
+    if (snackTimer.current) { clearTimeout(snackTimer.current); snackTimer.current = null; }
+  }, []);
+
   const forgetWithUndo = useCallback(async (spec: MemoryActionSpec, _id: string) => {
     const receipt = await runActionSpec({ ...spec, body: { ...spec.body, requestId: requestId() } }) as {
       id?: string;
       memory?: { undo_token?: string };
     } | null;
     const token = receipt?.memory?.undo_token;
-    if (snackTimer.current) clearTimeout(snackTimer.current);
     setSnack(token && receipt?.id ? {
       undo: { method: 'POST', path: `/api/memory/claims/${encodeURIComponent(receipt.id)}/undo`, body: { undo_token: token } },
     } : {});
-    snackTimer.current = setTimeout(() => setSnack(null), 4000);
+    scheduleSnackDismiss();
     void synchronizeDeletion().catch(() => {});
     changed();
-  }, [changed]);
+  }, [changed, scheduleSnackDismiss]);
 
   const undoForget = useCallback(async () => {
     if (!snack?.undo) return;
@@ -247,8 +254,15 @@ export function MemoryOverviewPanel({
       )}
 
       {snack && (
-        <div className="mn-snackbar" role="status">
-          <span>{snack.undo ? '这条记忆已隐藏。' : '已撤销这次自动整理。'}</span>
+        <div
+          className="mn-snackbar"
+          role="status"
+          onMouseEnter={pauseSnackDismiss}
+          onMouseLeave={scheduleSnackDismiss}
+          onFocus={pauseSnackDismiss}
+          onBlur={scheduleSnackDismiss}
+        >
+          <span>这条记忆已隐藏。</span>
           {snack.undo && <button type="button" className="mn-snackbar-undo" onClick={() => void undoForget()}>撤销</button>}
         </div>
       )}

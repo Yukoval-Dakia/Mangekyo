@@ -586,11 +586,15 @@
   cursor: pointer;
 }
 
-@media (max-width: 760px) {
-  .mn {
-    max-width: 390px;
+@media (max-width: 1023px) {
+  .mn-snackbar {
+    bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+    width: max-content;
+    max-width: calc(100vw - 24px);
   }
+}
 
+@media (max-width: 760px) {
   .mn-thread-grid,
   .mn-goals-grid {
     grid-template-columns: 1fr;
@@ -621,11 +625,5 @@
     max-height: 85dvh;
     overflow-y: auto;
     border-radius: 20px 20px 0 0;
-  }
-
-  .mn-snackbar {
-    bottom: 84px;
-    width: max-content;
-    max-width: calc(100vw - 24px);
   }
 }

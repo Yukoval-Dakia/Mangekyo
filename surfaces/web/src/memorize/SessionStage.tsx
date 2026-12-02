@@ -8,6 +8,21 @@ import './memorize.css';
 const originLabel: Record<SessionCard['origin'], string> = { personal: '个人复习', imported: '导入词书', catalog: '内置词书' };
 const modeLabel: Record<string, string> = { recognize: '认一认', cloze: '填一填', shadow: '读一读', transfer: '回到原题' };
 
+function usePlainKey(handler: (event: KeyboardEvent) => void) {
+  const ref = useRef(handler);
+  ref.current = handler;
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+      const t = event.target instanceof HTMLElement ? event.target : null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      ref.current(event);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+}
+
 function useTts() {
   return useMemo(() => (text: string, lang: 'en' | 'zh') => {
     if (typeof speechSynthesis === 'undefined') return false;
@@ -44,6 +59,14 @@ function RecognizeChoices({ card, settle, resetKey }: { readonly card: SessionCa
     setPicked(option);
     if (option !== card.head) setRevealed(true);
   }
+  usePlainKey(event => {
+    if (!picked && event.key >= '1' && event.key <= '4') {
+      const option = options[Number(event.key) - 1];
+      if (option) { event.preventDefault(); choose(option); }
+    } else if (revealed && picked !== card.head && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault(); settle('incorrect');
+    }
+  });
   const answered = picked !== null;
   return <div className="recite-choices" role="group" aria-label="选出正确的词">
     {answered && <h3 lang={card.lang}>{card.head}{card.phonetic && <small className="recite-phonetic"> {card.phonetic}</small>}</h3>}
@@ -82,6 +105,14 @@ function ClozeTask({ card, settle, resetKey }: { readonly card: SessionCard; rea
     event.preventDefault();
     if (typed.trim()) answer(typed);
   }
+  usePlainKey(event => {
+    if (!keyboard && !given && !wrong && event.key >= '1' && event.key <= '4') {
+      const chunk = chunks[Number(event.key) - 1];
+      if (chunk) { event.preventDefault(); answer(chunk); }
+    } else if (wrong && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault(); settle('incorrect');
+    }
+  });
   return <>
     <blockquote className="recite-sentence" lang={card.lang}>
       {segments.map((segment, at) => segment.blank
@@ -118,6 +149,9 @@ function ShadowTask({ card, settle, resetKey }: { readonly card: SessionCard; re
       setPlayed(true);
     } else if (speak(card.head + (card.example ? '. ' + card.example : ''), card.lang)) setPlayed(true);
   }
+  usePlainKey(event => {
+    if (event.key.toLowerCase() === 'r') { event.preventDefault(); play(); }
+  });
   return <>
     <div className="recite-shadow">
       {hasAudio && <audio ref={audioRef} src={mediaUrl(card)} preload="auto" />}
@@ -146,17 +180,23 @@ export function SessionStage({ session, onExit, fromHref }: {
   const [hintOpen, setHintOpen] = useState(false);
   const resetKey = card ? `${card.key}@${index}` : 'empty';
   useEffect(() => { setTrace(null); setHintOpen(false); }, [resetKey]);
+  const entry = card ? progress.get(card.key) : undefined;
+  const hintUsed = entry?.hintUsed ?? false;
+  usePlainKey(event => {
+    if (card?.gloss && !done && !hintOpen && !hintUsed && event.key.toLowerCase() === 'h') {
+      event.preventDefault(); session.useHint(); setHintOpen(true);
+    }
+  });
   if (load.state === 'loading') return <p role="status" className="recite-status">正在准备今天的词…</p>;
   if (load.state === 'error') return <p role="alert" className="recite-error">暂时读不到背诵队列。请刷新重试。</p>;
   if (!cards.length || done) return <section className="recite-done" role="status">
     <h2>{done ? '这一组完成了' : '暂时没有可背诵的内容'}</h2>
     {done && reportError === '' && <p>今天的记录已保存，明天会按节奏再见到该见的词。</p>}
+    {done && reportError && <p role="alert" className="recite-error">{reportError} <button type="button" className="text-button" onClick={session.retryReports}>重试保存</button></p>}
     <a className="primary-button" href={fromHref} onClick={event => { event.preventDefault(); onExit(); }}>{fromHref.includes('today') ? '返回今天' : '返回词书'}</a>
   </section>;
   if (!card) return null;
   const mode = effectiveMode(card);
-  const entry = progress.get(card.key);
-  const hintUsed = entry?.hintUsed ?? false;
   const headline = mode === 'cloze' || mode === 'transfer' ? '在句子里填出这个词' : mode === 'shadow' ? '听一听，跟读这个词' : `选出与释义相符的${card.lang === 'zh' ? '词句' : '单词'}`;
   const progressText = `${index + 1} / ${cards.length}`;
   const hintText = mode === 'recognize' ? (card.lang === 'zh' ? `第一个字是「${card.head[0] ?? ''}」` : `首字母 ${card.head[0] ?? ''} · 共 ${card.head.length} 个字母`) : card.gloss;
@@ -192,7 +232,7 @@ export function SessionStage({ session, onExit, fromHref }: {
       </>}
       {card.gloss && !hintOpen && !hintUsed && <button type="button" className="text-button recite-hint" onClick={() => { session.useHint(); setHintOpen(true); }}>看提示</button>}
       {(hintOpen || hintUsed) && hintText && <p className="recite-hint-text" role="note">提示：{hintText}</p>}
-      {reportError && <p role="alert" className="recite-error">{reportError} <button type="button" className="text-button" onClick={session.retryReports}>知道了</button></p>}
+      {reportError && <p role="alert" className="recite-error">{reportError} <button type="button" className="text-button" onClick={session.retryReports}>重试保存</button></p>}
     </div>
   </section>;
 }

@@ -325,6 +325,13 @@ export function AiActivityDrawer({
   const activeRequest = useRef<AbortController | null>(null);
   const [maintenanceBusy, setMaintenanceBusy] = useState(false);
   const [maintenanceNote, setMaintenanceNote] = useState("");
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const pinnedToBottom = useRef(false);
+
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (open && el && pinnedToBottom.current) el.scrollTop = el.scrollHeight;
+  }, [open, state, maintenanceNote]);
 
   async function runMaintenance() {
     if (maintenanceBusy) return;
@@ -391,7 +398,7 @@ export function AiActivityDrawer({
   }, [open, state, load]);
 
   return (
-    <aside className="app-drawer" data-open={open} data-drawer="ai" aria-label="AI 运作" aria-hidden={!open}>
+    <aside className="app-drawer" role="dialog" aria-modal={open} inert={!open} data-open={open} data-drawer="ai" aria-label="AI 运作" aria-hidden={!open}>
       <header className="drawer-header">
         <div>
           <h2>AI 运作</h2>
@@ -415,7 +422,10 @@ export function AiActivityDrawer({
           </button>
         </div>
       </header>
-      <div className="drawer-body">
+      <div ref={bodyRef} className="drawer-body" onScroll={e => {
+        const el = e.currentTarget;
+        pinnedToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
+      }}>
         {maintenanceNote && (
           <div className="drawer-note" role="status">
             <p>{maintenanceNote}</p>

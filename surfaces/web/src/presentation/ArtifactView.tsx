@@ -402,6 +402,12 @@ function Editor({
                     .map((it) => it.label)
                     .join('、') || '休止')}
             </output>
+            {ids.length > 0 && !locks.has(n.id) && (
+              <button type="button" className="text-button" onClick={() => {
+                for (const id of ids) record({ kind: 'toggle', nodeId: n.id, objectId: id, selected: false });
+                update(n.id, { kind: 'selection', ids: [] });
+              }}>清空重选</button>
+            )}
           </fieldset>
         );
       }

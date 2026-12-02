@@ -1,20 +1,7 @@
 import { createRoot } from 'react-dom/client';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { api, type Session, type Settings } from './api';
-import { ClassroomPrint } from './classroom-print';
-import { ClassroomStart } from './classroom-start';
-import { ClassroomRoom } from './classroom';
-import { Companion } from './companion';
-import { SettingsDialog } from './settings';
-import { TextbookAccessDialog } from './workspace-access';
-import { StarterLesson, StarterPractice } from './starter';
 import { builtinPackFromRoute } from './builtin-packs';
-import {WorkspaceLibrary, WorkspaceRecord} from './workspace-records';
-import { Workbook } from './workbook';
-import IssuedPapers from './issued-papers';
-import { Organizer } from './organizer';
-import { Mistakes } from './review';
-import { QuestionBank } from './iqdb';
 import {
   ReadState,
   SavedMaterial,
@@ -24,21 +11,13 @@ import {
   type Workspace,
   type ChatLink,
 } from './workspace';
-import { MeSurface } from './me-v2';
-import { MemoryOverviewPanel } from './memory-overview';
-import { NotionSettings } from './notion-settings';
-import { OnboardingSurface } from './onboarding';
 import { pendingErasures } from './erasure';
-import { Today, todayActivityRef } from './today';
 import { AppShell, destinations } from './shell/AppShell';
-import { IntakeSurface, TodaySurface } from './today-v2';
+import { TodaySurface } from './today-v2/TodaySurface';
 import { handleSpaNavigation } from './today-v2/shared';
-import { MaterialsPage } from './materials-page';
-import { InboxPage } from './inbox/InboxPage';
 import { useInbox } from './inbox/inbox-model';
-import { MemorizePage } from './memorize/MemorizePage';
 import type { Duration } from './today-pack';
-import { WorkbookSurface, type CompanionCitation } from './workbook-v2';
+import type { CompanionCitation } from './workbook-v2';
 import './styles/tokens.css';
 import './styles/m3e.css';
 import './styles.css';
@@ -61,6 +40,37 @@ import './styles/shell.css';
 
 const PrintPaper = lazy(() => import('./print-paper'));
 const StudioTextbooks = lazy(() => import('./textbook/StudioTextbooks'));
+const IssuedPapers = lazy(() => import('./issued-papers'));
+const WorkbookSurface = lazy(() => import('./workbook-v2').then(m => ({ default: m.WorkbookSurface })));
+const Workbook = lazy(() => import('./workbook').then(m => ({ default: m.Workbook })));
+const MaterialsPage = lazy(() => import('./materials-page').then(m => ({ default: m.MaterialsPage })));
+const OnboardingSurface = lazy(() => import('./onboarding').then(m => ({ default: m.OnboardingSurface })));
+const IntakeSurface = lazy(() => import('./today-v2/IntakeSurface').then(m => ({ default: m.IntakeSurface })));
+const MeSurface = lazy(() => import('./me-v2').then(m => ({ default: m.MeSurface })));
+const MemoryOverviewPanel = lazy(() => import('./memory-overview').then(m => ({ default: m.MemoryOverviewPanel })));
+const MemorizePage = lazy(() => import('./memorize/MemorizePage').then(m => ({ default: m.MemorizePage })));
+const Companion = lazy(() => import('./companion').then(m => ({ default: m.Companion })));
+const ClassroomStart = lazy(() => import('./classroom-start').then(m => ({ default: m.ClassroomStart })));
+const ClassroomRoom = lazy(() => import('./classroom').then(m => ({ default: m.ClassroomRoom })));
+const ClassroomPrint = lazy(() => import('./classroom-print').then(m => ({ default: m.ClassroomPrint })));
+const SettingsDialog = lazy(() => import('./settings').then(m => ({ default: m.SettingsDialog })));
+const NotionSettings = lazy(() => import('./notion-settings').then(m => ({ default: m.NotionSettings })));
+const TextbookAccessDialog = lazy(() => import('./workspace-access').then(m => ({ default: m.TextbookAccessDialog })));
+const StarterLesson = lazy(() => import('./starter').then(m => ({ default: m.StarterLesson })));
+const StarterPractice = lazy(() => import('./starter').then(m => ({ default: m.StarterPractice })));
+const WorkspaceLibrary = lazy(() => import('./workspace-records').then(m => ({ default: m.WorkspaceLibrary })));
+const WorkspaceRecord = lazy(() => import('./workspace-records').then(m => ({ default: m.WorkspaceRecord })));
+const Organizer = lazy(() => import('./organizer').then(m => ({ default: m.Organizer })));
+const Mistakes = lazy(() => import('./review').then(m => ({ default: m.Mistakes })));
+const QuestionBank = lazy(() => import('./iqdb').then(m => ({ default: m.QuestionBank })));
+const Today = lazy(() => import('./today').then(m => ({ default: m.Today })));
+const InboxPage = lazy(() => import('./inbox/InboxPage').then(m => ({ default: m.InboxPage })));
+
+function hasTodayActivity(params: URLSearchParams): boolean {
+  const kind = params.get('kind');
+  const rev = Number(params.get('rev'));
+  return (kind === 'pack' || kind === 'activity' || kind === 'vocab') && Boolean(params.get('id')) && Number.isSafeInteger(rev) && rev > 0;
+}
 
 const routeAliases: Record<string, string> = { '/': '/today', '/plan': '/today', '/workbook': '/papers' };
 
@@ -253,7 +263,7 @@ function App() {
     );
   else if (path === '/today') {
     const params = new URLSearchParams(routeState.search);
-    if (posttest !== null || todayActivityRef(params)) content = <Today key={routeKey} />;
+    if (posttest !== null || hasTodayActivity(params)) content = <Today key={routeKey} />;
     else {
       const modeParam = params.get('mode');
       const mode = modeParam === 'one-hand' || modeParam === 'voice' ? modeParam : 'any';
@@ -363,12 +373,18 @@ function App() {
         onOpenGoalEditor={() => open('goal')}
         onOpenSettings={() => open('settings')}
         renderMemoryOverview={() => (
-          <MemoryOverviewPanel
-            settings={settings.data}
-            onNavigate={navigate}
-          />
+          <Suspense fallback={<p role="status">正在加载记忆网络…</p>}>
+            <MemoryOverviewPanel
+              settings={settings.data}
+              onNavigate={navigate}
+            />
+          </Suspense>
         )}
-        renderNotionSettings={() => <NotionSettings />}
+        renderNotionSettings={() => (
+          <Suspense fallback={<p role="status">正在加载 Notion 设置…</p>}>
+            <NotionSettings />
+          </Suspense>
+        )}
         renderErasure={() => (
           <div className="me-v2-stack">
             {erasureIds.length ? (
@@ -423,25 +439,29 @@ function App() {
           navigate(href);
         }}
       >
-        {content}
+        <Suspense fallback={<p role="status">正在加载页面…</p>}>
+          {content}
+        </Suspense>
         <p className="visually-hidden" role="status">
           {notice}
         </p>
       </AppShell>
-      {dialog === 'textbook-access' && <TextbookAccessDialog onClose={close} onNavigate={navigate} />}
-      {dialog === 'settings' && (
-        <SettingsDialog
-          onOpenResearch={() => {
-            close();
-            navigate('/me?section=models');
-          }}
-          onClose={close}
-          onSave={value => {
-            settings.replace(value);
-            setNotice('设置已保存。');
-          }}
-        />
-      )}
+      <Suspense fallback={null}>
+        {dialog === 'textbook-access' && <TextbookAccessDialog onClose={close} onNavigate={navigate} />}
+        {dialog === 'settings' && (
+          <SettingsDialog
+            onOpenResearch={() => {
+              close();
+              navigate('/me?section=models');
+            }}
+            onClose={close}
+            onSave={value => {
+              settings.replace(value);
+              setNotice('设置已保存。');
+            }}
+          />
+        )}
+      </Suspense>
       {(dialog === 'material' || dialog === 'goal') && (
         <EditDialog
           kind={dialog}

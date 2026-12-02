@@ -40,6 +40,12 @@ export function OfflineStatus() {
       window.removeEventListener(queueChanged,refresh);
     };
   },[reconcile]);
+  const transientReceipt = online && !count && Boolean(sync?.sent || sync?.removed);
+  useEffect(() => {
+    if (!transientReceipt) return;
+    const timer = window.setTimeout(() => setSync(undefined), 5000);
+    return () => window.clearTimeout(timer);
+  }, [transientReceipt, sync]);
   if (online && !count && !sync?.sent && !sync?.removed) return null;
   return <div className="offline-status" role="status">
     {!online && '当前离线。'}
@@ -55,5 +61,6 @@ export function OfflineStatus() {
     {!!sync?.sent && <> 已收到 {sync.sent} 项服务端回执。</>}
     {!!sync?.removed && <> 删除状态已变化，已清除 {sync.removed} 项旧提交。需要时请重新明确交入。</>}
     {!online && !count && '可读内置讲义或交入材料。'}
+    {transientReceipt && <button type="button" className="text-button" onClick={() => setSync(undefined)} aria-label="关闭同步提示">关闭</button>}
   </div>;
 }

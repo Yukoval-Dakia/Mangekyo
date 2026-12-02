@@ -1997,17 +1997,19 @@
 
 @media (max-width: 760px) {
   .tv2-bar--rhythm {
-    min-height: 36px;
+    min-height: 40px;
     flex-direction: row;
-    flex-wrap: nowrap;
-    gap: 4px;
+    flex-wrap: wrap;
+    gap: 6px 8px;
   }
 
   .tv2-bar--rhythm .tv2-bar-title { min-width: 0; }
-  .tv2-rhythm-date { font-size: 12px; white-space: nowrap; }
+  .tv2-rhythm-date { font-size: 13px; white-space: nowrap; }
+  .tv2-time-filter { flex-wrap: wrap; }
   .tv2-time-option {
-    padding: 4px 6px;
-    font-size: 12px;
+    min-height: 36px;
+    padding: 6px 10px;
+    font-size: 13px;
   }
 }
 
@@ -2167,14 +2169,14 @@
   border-inline-start: 1px solid var(--line);
 }
 
-.tv2-feed-item {
+.tv2-feed-list > .tv2-feed-item {
   position: relative;
   margin-inline-start: 12px;
   border-radius: 12px;
   min-width: 0;
 }
 
-.tv2-feed-item::before {
+.tv2-feed-list > .tv2-feed-item::before {
   content: '';
   position: absolute;
   inset-inline-start: -17px;
