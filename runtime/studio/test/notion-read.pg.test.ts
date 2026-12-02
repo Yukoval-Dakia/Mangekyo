@@ -80,7 +80,7 @@ it.skipIf(!testDatabaseUrl)('wires notion_read through the authorized host port 
       const body = JSON.parse(read!.content);
       expect(body).toMatchObject({ok: true, data: {sourceId: ingest.id, status: 'refreshed',
         title: '微积分', blocks: [{id: block, text: 'old text'}]}});
-      state.text = 'new text ' + 'x'.repeat(3000); state.edited = '2026-11-21T09:00:00.000Z';
+      state.text = 'new text ' + 'x'.repeat(9000); state.edited = '2026-11-21T09:00:00.000Z';
       const fresh = await learning.execute('notion_read', {source_id: ingest.id, refresh: true}, 2, Promise.resolve());
       const freshBody = JSON.parse(fresh!.content);
       expect(freshBody).toMatchObject({ok: true, archived: true});
