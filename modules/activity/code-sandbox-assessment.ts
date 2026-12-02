@@ -19,6 +19,7 @@ export type CodeSandboxRunnerInput = {
   readonly cases: readonly { readonly caseId: string; readonly input: string }[];
   readonly entrypoint?: string;
   readonly mode?: 'process' | 'container';
+  readonly containerImage?: string;
   readonly totalTimeoutMs?: number;
   readonly signal?: AbortSignal;
 };

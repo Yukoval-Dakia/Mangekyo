@@ -73,7 +73,7 @@ export type ClassroomStudioPorts<
   readonly isCrisisTopic: (topic: string) => boolean;
   readonly teachingRead: (tx: ReadTransaction) => Pick<ReadContext, 'fact'>;
   readonly grantChecker: (tx: ReadTransaction) => (turn: TurnData) => Promise<boolean>;
-  readonly checkTurnAuthority: (tx: ReadTransaction, turnId: FactId, turn: TurnData, manifest: unknown, check: CheckT) => Promise<'authorized' | 'unconfirmed' | 'withdrawn'>;
+  readonly checkTurnAuthority: (tx: ReadTransaction, turnId: FactId, turn: TurnData, manifest: unknown, check: CheckT, archived?: boolean) => Promise<'authorized' | 'unconfirmed' | 'withdrawn'>;
   readonly extractPlanSteps: (value: unknown) => unknown;
   readonly verifyOriginObject: (tx: ReadTransaction, origin: TurnData, check: CheckT) => Promise<boolean>;
   readonly readClassroomSession: (tx: ReadTransaction, session: FactId, check: CheckT) => Promise<unknown>;
@@ -112,7 +112,7 @@ export async function assertClassroomActionHost<
   if (fact.type !== deps.classroomType) throw deps.makeError(404, '这次课堂不可读。');
   const state = deps.parseClassroomFact(fact.value);
   const active = deps.activeStep(state)?.turnId ?? (state.pending?.kind === 'start' ? state.pending.turnId : undefined);
-  if (state.status !== 'active' || active !== turn) {
+  if (state.status !== 'active' || state.pending?.kind === 'adjust' || active !== turn) {
     throw deps.makeError(409, '此课堂步骤已停止接收新操作。');
   }
 }
@@ -149,7 +149,7 @@ export function createClassroomStudioHost<
   const readTurn = async (tx: ReadTransaction, id: FactId) =>
     ports.parseTurn((await ports.teachingRead(tx).fact(id, { mode: 'following' })).value);
 
-  async function authorizedReply(tx: ReadTransaction, id: FactId, check: CheckT, pinned?: DerivationId) {
+  async function authorizedReply(tx: ReadTransaction, id: FactId, check: CheckT, pinned?: DerivationId, archived = false) {
     const [state, row] = await Promise.all([
       readSlotStatus(tx, ports.slotType, id),
       readEffectiveDerivation(tx, { slotType: ports.slotType, slotKey: id, ...(pinned ? { id: pinned } : { requireCurrent: true }) }),
@@ -157,7 +157,7 @@ export function createClassroomStudioHost<
     if (!row?.value) {
       return { status: state && (state.lastError || state.lastId) ? ('failed' as const) : ('pending' as const) };
     }
-    const authority = await ports.checkTurnAuthority(tx, id, await readTurn(tx, id), row.manifest, check);
+    const authority = await ports.checkTurnAuthority(tx, id, await readTurn(tx, id), row.manifest, check, archived);
     if (authority === 'unconfirmed') throw ports.makeError(503, '暂时无法核对课堂依据。');
     if (authority !== 'authorized') throw unavailable();
     return {
@@ -183,16 +183,17 @@ export function createClassroomStudioHost<
     if (!(await readTurn(tx, factId(session))).classroom) return;
     const { value: state } = await rawClassroom(tx, classroomId(session));
     const active = ports.activeStep(state)?.turnId ?? (state.pending?.kind === 'start' ? state.pending.turnId : undefined);
-    if (state.status !== 'active' || active !== turn) throw conflict('此课堂步骤已停止接收新操作。');
+    if (state.status !== 'active' || state.pending?.kind === 'adjust' || active !== turn) throw conflict('此课堂步骤已停止接收新操作。');
   }
 
   async function readClassroom(tx: ReadTransaction, id: FactId, check: CheckT) {
     const fact = await rawClassroom(tx, id);
     let state = fact.value;
+    const archived = state.status === 'archived';
     const origin = await readTurn(tx, state.sessionId);
-    if (!origin.classroom || !(await ports.grantChecker(tx)(origin))) throw unavailable();
+    if (!origin.classroom || (!archived && !(await ports.grantChecker(tx)(origin)))) throw unavailable();
     for (const plan of state.plans) {
-      if ((await authorizedReply(tx, plan.turnId, check, plan.derivationId)).status !== 'ready') throw unavailable();
+      if ((await authorizedReply(tx, plan.turnId, check, plan.derivationId, archived)).status !== 'ready') throw unavailable();
     }
     if (!state.plans.length && origin.currentObject && origin.workspaceRevision && origin.providerId && origin.protocol) {
       try {
