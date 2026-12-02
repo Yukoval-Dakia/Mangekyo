@@ -57,4 +57,26 @@ it('Wave E: encounter/import-commit 纳入删除水位守卫；会话队列 inco
   const stage = (await import('./SessionStage.tsx?raw')).default as string;
   for (const banned of ['Again', 'Hard', 'Good', 'Easy', '认识', '模糊', '不认识']) expect(stage).not.toContain(banned);
   expect(stage).not.toMatch(/<details|<summary/);
+  expect(stage).toContain('FormulaText');
+  expect(stage).toContain('用反例讲清它 · 问同伴');
+});
+
+it('背诵主干融合 C: 卡片类型默认回退、安全出处链接、LaTeX 判定与顽固卡/答错唤同伴反例', async () => {
+  const { buildCompanionCounterexampleCitation, cardKindMeta, safeSourceContextHref, shouldOfferCompanionCounterexample } = await import('./session-model');
+  const { hasFormulaMarkup } = await import('./FormulaText');
+  expect(cardKindMeta(undefined)).toEqual({ text: '词汇', tone: 'neutral' });
+  expect(cardKindMeta('formula')).toEqual({ text: '公式', tone: 'accent' });
+  expect(cardKindMeta('concept_pair').text).toBe('易混对');
+  expect(cardKindMeta('fact').text).toBe('要点');
+  expect(safeSourceContextHref({ label: '牛顿第二定律', href: '/papers/01ARZ3NDEKTSV4RRFFQ69G5FAV' })).toBe('/papers/01ARZ3NDEKTSV4RRFFQ69G5FAV');
+  expect(safeSourceContextHref({ label: '坏链接', href: 'https://evil.example' })).toBeNull();
+  expect(hasFormulaMarkup('$F = ma$')).toBe(true);
+  expect(hasFormulaMarkup('mitigate')).toBe(false);
+  expect(shouldOfferCompanionCounterexample({})).toBe(false);
+  expect(shouldOfferCompanionCounterexample({ lapseStreak: 2 })).toBe(true);
+  expect(shouldOfferCompanionCounterexample({}, { wrong: true })).toBe(true);
+  expect(shouldOfferCompanionCounterexample({}, { revealed: true })).toBe(true);
+  const citation = buildCompanionCounterexampleCitation({ head: '$F = ma$', gloss: '合外力等于质量乘加速度', kind: 'formula', sourceContext: { label: '物理模拟卷 · 第3题' }, lapseStreak: 3 });
+  expect(citation).toMatchObject({ title: '公式 · $F = ma$', focusLabel: '物理模拟卷 · 第3题' });
+  expect(citation.text).toContain('最小反例');
 });

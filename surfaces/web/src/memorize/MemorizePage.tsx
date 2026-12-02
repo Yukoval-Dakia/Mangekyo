@@ -13,5 +13,5 @@ export function MemorizePage({ search, onNavigate }: { readonly search: string; 
   const from = safeInternalHref(params.get('from')) ?? '/materials?tab=memorize';
   const session = useMemorizeSession(plan, deck);
   const exit = () => (onNavigate ?? ((href: string) => { location.href = href; }))(from);
-  return <SessionStage session={session} fromHref={from} onExit={exit} />;
+  return <SessionStage session={session} fromHref={from} onExit={exit} onNavigate={onNavigate} />;
 }

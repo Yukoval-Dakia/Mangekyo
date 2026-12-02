@@ -2,6 +2,12 @@ import { useLayoutEffect, useState } from 'react';
 import { completeMemorize, fetchMemorizeCard, type DeckCard, type Occurrence } from './api';
 import { answerLabel, sourceLabel } from './answer-label';
 import { Backtrace } from './Backtrace';
+import { FormulaText, hasFormulaMarkup } from './FormulaText';
+import {
+  buildCompanionCounterexampleCitation, cardKindMeta, occurrenceSourceHref,
+  safeSourceContextHref, shouldOfferCompanionCounterexample,
+} from './session-model';
+import { citeToCompanionDrawer } from '../shell/AppShell';
 import { useVisibleDocument } from '../workbook-presentation';
 import { subscribeSourceRechecks } from './source-rechecks';
 type Props = { readonly cards: readonly DeckCard[]; readonly label: string; readonly backHref: string; readonly onExit: () => void; readonly onComplete?: (card: DeckCard) => Promise<void>; readonly catalogId?: string; readonly day: string };
@@ -70,18 +76,37 @@ export function ReciteCard({ cards, label, backHref, onExit, onComplete, catalog
     } finally { setBusy(false); }
   }
   const cta = total === 1 ? '读完这句' : index + 1 >= total ? '读完这句，完成本次' : `读完这句，下一项 (${index + 1}/${total})`;
+  const kindMeta = cardKindMeta(card.cardKind);
+  const contextLabel = card.sourceContext?.label ?? (primary ? sourceLabel(primary) : undefined);
+  const contextHref = safeSourceContextHref(card.sourceContext) ?? occurrenceSourceHref(primary);
+  const showCompanion = shouldOfferCompanionCounterexample(card, { wrong: primary?.answer?.state === 'incorrect' });
   const body = <>
     <div className="recite-head">
-      <h1 lang={card.language}>{head}</h1>
-      {card.definition && <p className="recite-definition">{card.definition}</p>}
-      <span className="recite-badge" data-tone={occurrences.length ? 'amber' : 'neutral'}>{badge}</span>
+      <div className="recite-meta-row">
+        <span className="recite-badge recite-kind" data-tone={kindMeta.tone}>{kindMeta.text}</span>
+        <span className="recite-badge" data-tone={occurrences.length ? 'amber' : 'neutral'}>{badge}</span>
+        {contextLabel && (contextHref
+          ? <a className="recite-context-link" href={contextHref}>出处：{contextLabel} ↗</a>
+          : <span className="recite-context-chip">出处：{contextLabel}</span>)}
+      </div>
+      <h1 lang={card.language}>{head ? <FormulaText text={head} /> : null}</h1>
+      {card.definition && <div className="recite-definition"><FormulaText text={card.definition} /></div>}
     </div>
     <blockquote className="recite-sentence" lang={card.language}>
-      {card.kind === 'catalog' && card.language === 'zh' && card.miss?.length
-        ? [...sentence].map((char, index) => card.miss!.includes(index) ? <mark key={index}>{char}</mark> : <span key={index}>{char}</span>)
-        : <>{sentence.slice(0, at)}<mark>{sentence.slice(at, at + span)}</mark>{sentence.slice(at + span)}</>}
+      {hasFormulaMarkup(sentence)
+        ? <FormulaText text={sentence} />
+        : card.kind === 'catalog' && card.language === 'zh' && card.miss?.length
+          ? [...sentence].map((char, index) => card.miss!.includes(index) ? <mark key={index}>{char}</mark> : <span key={index}>{char}</span>)
+          : <>{sentence.slice(0, at)}<mark>{sentence.slice(at, at + span)}</mark>{sentence.slice(at + span)}</>}
     </blockquote>
     <p className="recite-source">{sourceNote}</p>
+    {showCompanion && head && <div className="recite-companion-row">
+      <button type="button" className="recite-ask-companion" onClick={() => citeToCompanionDrawer(buildCompanionCounterexampleCitation({
+        head, gloss: card.definition, example: sentence, kind: card.cardKind,
+        sourceContext: contextLabel ? { label: contextLabel, ...(contextHref ? { href: contextHref } : {}) } : undefined,
+        lapseStreak: card.lapseStreak,
+      }))}>用反例讲清它 · 问同伴</button>
+    </div>}
     {revalidateSource && occurrences.length > 0 && <div className="recite-sources">
       <h2>{card.language === 'zh' ? '标句出处（点开回看原题）' : '标词出处（点开回看原题）'}</h2>
       <ul>{occurrences.slice(0, 3).map(item => <li key={item.id}><button type="button" className="recite-source" onClick={() => setTrace(item.id)}>
