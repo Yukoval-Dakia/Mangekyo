@@ -110,11 +110,15 @@ export function createLearningTurn(host: LearningTools, results: ReturnType<type
   runEffect: TeachingDependencies['runEffect'], model: string) {
   // Core definitions are stable for a turn. Only authorized owner bindings enter discovery.
   const definitions = {...host.definitions, save_belief: saveBeliefDefinition};
+  const residentWrites = definitions.mount_artifact
+    ? hostedWrites.filter(name => name !== 'manage_activity')
+    : hostedWrites;
   const resident = [...hostedReads.map(name => definitions[name]), findTools,
-    ...hostedWrites.map(name => definitions[name]),
+    ...residentWrites.map(name => definitions[name]),
     ...(definitions.mount_artifact ? [definitions.mount_artifact] : []),
     runCalculationDefinition, openToolResult];
-  const onDemand = onDemandTools.flatMap(name => definitions[name] ?? []);
+  const onDemand = [...onDemandTools, ...(definitions.mount_artifact ? ['manage_activity' as const] : [])]
+    .flatMap(name => definitions[name] ?? []);
   const hostedNames = new Set<string>([...hostedReads, ...hostedWrites,
     ...(definitions.mount_artifact ? ['mount_artifact'] : []),
     ...onDemand.map(tool => tool.function.name)]);

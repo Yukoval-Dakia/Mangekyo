@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
 import { factId, readAvailable, type Db, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { recordLocalRead } from '../../kernel/src/work/effects.ts';
-import { firstTurnJitMessages, type FirstTurnJitRoute, type FirstTurnJitSlots, type FirstTurnJitTokenizer } from '../../executors/teaching/first-turn-jit.ts';
+import { firstTurnJitMessages, type FirstTurnJitRoute, type FirstTurnJitSlots, type FirstTurnJitTokenizer, type JitEvidence } from '../../executors/teaching/first-turn-jit.ts';
 import { providerEndpoint, type TeachingProvider } from '../../executors/teaching/provider.ts';
 import type { studyTurn } from '../../modules/activity/values.ts';
 import { workbookAttemptType } from '../../modules/activity/workbook-values.ts';
@@ -20,9 +20,12 @@ type RouteSettings = TeachingProvider & { activeProviderId: string; protocol: Fi
 type Turn = ReturnType<typeof studyTurn>;
 type Access = { maySend: WorkspaceSourceRecipient; authorize(tx: ReadTransaction): Promise<void> };
 
+const boundTokens = (t: string) => Math.max(1, Math.ceil([...t].reduce((n, c) => n + (c.charCodeAt(0) > 0x7f ? 1.5 : 0.35), 0)));
+const defaultTokenizer: FirstTurnJitTokenizer = { countTextTokens: t => boundTokens(t) + 4, countInputTokens: f => f.reduce((s, m) => s + boundTokens(m.content) + 12, 8) };
 export function studioJitCounter(counters: readonly StudioJitCounter[], settings: RouteSettings) {
-  return counters.find(counter => counter.providerId === settings.activeProviderId && counter.model === settings.model &&
-    counter.protocol === settings.protocol && counter.endpoint === providerEndpoint(settings));
+  const endpoint = providerEndpoint(settings);
+  return counters.length ? counters.find(c => c.providerId === settings.activeProviderId && c.model === settings.model && c.protocol === settings.protocol && c.endpoint === endpoint)
+    : { id: 'default-char-bound-v1', providerId: settings.activeProviderId, model: settings.model, protocol: settings.protocol, endpoint, tokenizer: defaultTokenizer };
 }
 const witness = (fact: Parameters<WorkspaceSourceRecipient>[0], mode: WorkspaceWitness['mode'] = 'following'): WorkspaceWitness =>
   toWitness(fact, mode);
@@ -68,13 +71,28 @@ export async function prepareFirstTurnJit(db: Db, learner: ReadTransaction['lear
     const selection = submission.currentObject, current = selection && await readCurrentLearningObject(tx, selection, access.maySend);
     if (selection && (!current || current.basisDigest !== selection.basisDigest)) return;
     const older = current && selection?.kind === 'attempt' ? await oldMistake(tx, turn, current.root, access.maySend) : undefined;
+    const read = purposeReader(tx, access.maySend), extraBasis: WorkspaceWitness[] = [];
+    const { rows } = await tx.query<{ id: string }>(`SELECT f.id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev) JOIN facts t ON t.learner_id=f.learner_id AND t.id=$2 WHERE f.learner_id=$1 AND f.retracted_rev IS NULL AND r.tick<t.created_tick AND f.purpose && ARRAY['teaching','all'] AND r.purpose && ARRAY['teaching','all'] AND f.type = ANY($3::text[]) ORDER BY r.tick DESC, f.id LIMIT 12`, [tx.learner, turn, ['companion.mistakeCrystal', 'learner.playbook', 'companion.claim', 'learner.preference']]);
+    let misconception: JitEvidence | undefined, refusal: JitEvidence | undefined, rule: JitEvidence | undefined;
+    const playbooks: JitEvidence[] = [];
+    for (const row of rows) {
+      const fact = await readAvailable(() => read.fact(factId(row.id), { mode: 'following' }));
+      if (!fact) continue;
+      const d = (fact.value ?? {}) as Record<string, unknown>;
+      const ev = (t: string, len = 32): JitEvidence => ({ ref: fact.ref.id, rev: fact.ref.rev, text: textSlice(t, 0, len).content });
+      if (!misconception && fact.type === 'companion.mistakeCrystal' && !d.withdrawn && typeof d.rule === 'string' && d.rule.trim()) { misconception = ev(d.rule, 36); extraBasis.push(witness(fact)); }
+      else if (playbooks.length < 1 && fact.type === 'learner.playbook' && Array.isArray(d.strategy_steps) && typeof d.strategy_steps[0] === 'string') {
+        playbooks.push(ev((typeof d.strategyId === 'string' && d.strategyId ? d.strategyId + '：' : '') + d.strategy_steps.slice(0, 2).join('；'), 28)); extraBasis.push(witness(fact));
+      } else if (fact.type === 'companion.claim' && d.action !== 'forget' && d.authority === 'directive' && d.valid_until == null && typeof d.text === 'string' && d.text.trim()) {
+        if (!refusal && d.category === 'refusal') { refusal = ev(d.text, 24); extraBasis.push(witness(fact)); } else if (!rule && d.category !== 'refusal') { rule = ev(d.text, 28); extraBasis.push(witness(fact)); }
+      } else if (!rule && fact.type === 'learner.preference' && typeof d.text === 'string' && d.text.trim()) { rule = ev(d.text, 28); extraBasis.push(witness(fact)); }
+    }
     const slots: FirstTurnJitSlots = {
-      ...(current && { anchor: { version: { ref: current.root.id, rev: current.root.rev,
-        text: current.view.alias + ' · ' + textSlice(current.view.title, 0, 40).content } } }),
-      ...(older && { bridge: { oldMistake: older.evidence } }),
+      ...(current && { anchor: { version: { ref: current.root.id, rev: current.root.rev, text: current.view.alias + ' · ' + textSlice(current.view.title, 0, 40).content } } }),
+      ...(misconception && { misconception }), ...(older && { bridge: { oldMistake: older.evidence } }),
+      ...((playbooks.length || refusal) && { pedagogy: { ...(playbooks.length && { playbooks }), ...(refusal && { refusal }) } }), ...(rule && { rules: { rule } }),
     };
-    const basis = [...new Map([...(current?.basis ?? []), ...(older?.basis ?? [])]
-      .map(item => [canonicalJsonString(workspaceInput(item)), item])).values()];
+    const basis = [...new Map([...(current?.basis ?? []), ...(older?.basis ?? []), ...extraBasis].map(item => [canonicalJsonString(workspaceInput(item)), item])).values()];
     const frame = firstTurnJitMessages({ version: 1 as const, slots, tokenizer: counter.tokenizer }, settings);
     const digest = createHash('sha256').update(canonicalJsonString(frame)).digest('hex');
     return { context: { version: 1 as const, slots, tokenizer: counter.tokenizer }, receipt: JSON.stringify({ digest, basis }), basis, current };

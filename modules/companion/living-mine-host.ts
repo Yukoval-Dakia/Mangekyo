@@ -483,7 +483,7 @@ export async function runLivingMineMaintenanceAddons(input: {
   if (input.compress) {
     for (const candidate of candidates) {
       try {
-        const key = stableId('knowledge-maintenance-compress', candidate.candidateKey, String(input.nowMs));
+        const key = stableId('knowledge-maintenance-compress', candidate.candidateKey, ...candidate.noteIds);
         const effect = await input.modelCall(`compress:${key}`, { candidate: candidate.candidateKey },
           providerEffectId => input.compress!(candidate, { requestId: providerEffectId }) as Promise<Json>);
         if (effect?.outcome !== 'ok') continue;
@@ -508,7 +508,7 @@ export async function runLivingMineMaintenanceAddons(input: {
   const evidence = gatherReinterpretationEvidence(input.snapshots, input.purpose, input.stickyIds);
   if (evidence && input.reinterpret) {
     try {
-      const key = stableId('knowledge-maintenance-reinterpret', evidence.pattern.id, String(input.nowMs));
+      const key = stableId('knowledge-maintenance-reinterpret', evidence.pattern.id, ...evidence.attempts.map(a => a.attemptId).sort());
       const effect = await input.modelCall(`reinterpret:${key}`, { pattern: evidence.pattern.id },
         providerEffectId => input.reinterpret!(evidence, { requestId: providerEffectId }) as Promise<Json>);
       if (effect?.outcome === 'ok') {

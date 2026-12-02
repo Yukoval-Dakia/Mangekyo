@@ -6,6 +6,9 @@ import {
 
 export const DEFAULT_MAINTENANCE_MIN_INTERVAL_MS = 5 * 60_000;
 export const DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS = 30 * 60_000;
+export const DEFAULT_MAINTENANCE_IDLE_MAX_COOLDOWN_MS = 24 * 60 * 60_000;
+export const DEFAULT_MAINTENANCE_MAX_IDLE_RUNS_PER_DAY = 4;
+export const DEFAULT_MAINTENANCE_MAX_CONSECUTIVE_IDLE_RUNS = 2;
 export const DEFAULT_MAINTENANCE_MAX_CONCEPTS = 16;
 export const DEFAULT_MAINTENANCE_MAX_SIGNALS = 10;
 export const MAX_MAINTENANCE_EDGE_PROPOSALS = 3;
@@ -76,6 +79,9 @@ export type MaintenanceBuildInput = {
   readonly lastRunAtMs?: number | null;
   readonly lastRunTick?: string | bigint | null;
   readonly latestSignalTick?: string | bigint | null;
+  readonly lastTrigger?: MaintenanceTrigger | null;
+  readonly consecutiveIdleRuns?: number;
+  readonly idleRunsToday?: number;
   readonly concepts: readonly MaintenanceConceptInput[];
   readonly edges: readonly MaintenanceEdgeInput[];
   readonly recentSignals: readonly MaintenanceSignalInput[];
@@ -85,6 +91,9 @@ export type MaintenanceBuildInput = {
 export type MaintenanceContextOptions = {
   readonly minIntervalMs?: number;
   readonly idleCooldownMs?: number;
+  readonly idleMaxCooldownMs?: number;
+  readonly maxIdleRunsPerDay?: number;
+  readonly maxConsecutiveIdleRuns?: number;
   readonly maxConcepts?: number;
   readonly maxSignals?: number;
   readonly force?: boolean;
@@ -629,7 +638,18 @@ export function buildMaintenanceContext(
     updatedTick: page.updatedTick,
   })).filter(page => page.id && page.title && page.conceptIds.length > 0);
   const minIntervalMs = cap(options.minIntervalMs, DEFAULT_MAINTENANCE_MIN_INTERVAL_MS);
-  const idleCooldownMs = Math.max(minIntervalMs, cap(options.idleCooldownMs, DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS));
+  const rawIdleCooldownMs = cap(options.idleCooldownMs, DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS);
+  const baseIdleCooldownMs = options.force
+    ? Math.max(minIntervalMs, rawIdleCooldownMs)
+    : Math.max(DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS, minIntervalMs, rawIdleCooldownMs);
+  const idleMaxCooldownMs = Math.max(baseIdleCooldownMs, cap(options.idleMaxCooldownMs, DEFAULT_MAINTENANCE_IDLE_MAX_COOLDOWN_MS));
+  const consecutiveIdle = Math.max(0, Math.floor(
+    Number.isFinite(input.consecutiveIdleRuns) ? input.consecutiveIdleRuns! : (input.lastTrigger === 'idle_cruise' ? 1 : 0),
+  ));
+  const idleRunsToday = Math.max(0, Math.floor(Number.isFinite(input.idleRunsToday) ? input.idleRunsToday! : 0));
+  const maxIdleRunsPerDay = Math.max(1, Math.floor(cap(options.maxIdleRunsPerDay, DEFAULT_MAINTENANCE_MAX_IDLE_RUNS_PER_DAY)));
+  const maxConsecutiveIdle = Math.max(1, Math.floor(cap(options.maxConsecutiveIdleRuns, DEFAULT_MAINTENANCE_MAX_CONSECUTIVE_IDLE_RUNS)));
+  const idleCooldownMs = Math.min(idleMaxCooldownMs, baseIdleCooldownMs * (2 ** Math.min(consecutiveIdle, 6)));
   const elapsedMs =
     input.lastRunAtMs === undefined || input.lastRunAtMs === null
       ? Number.POSITIVE_INFINITY
@@ -649,13 +669,14 @@ export function buildMaintenanceContext(
       weakOrErrorCount > 0);
   // Linked pages alone are never a backlog: a stable graph must not burn tokens every idle cooldown.
   const hasMaintenanceBacklog = isolatedCount >= 2 || weakOrErrorCount >= 1 || missingQuestionCount > 0;
+  const idleAllowed = idleRunsToday < maxIdleRunsPerDay && consecutiveIdle < maxConsecutiveIdle;
 
   let trigger: MaintenanceTrigger | null = null;
   if (input.textbookTarget?.reason === 'goal' && elapsedMs >= minIntervalMs) {
     trigger = 'empty_textbook_bootstrap';
   } else if ((hasNewHighSignal || input.textbookTarget) && elapsedMs >= minIntervalMs) {
     trigger = 'new_signal';
-  } else if (elapsedMs >= idleCooldownMs && hasMaintenanceBacklog) {
+  } else if (elapsedMs >= idleCooldownMs && hasMaintenanceBacklog && idleAllowed) {
     trigger = 'idle_cruise';
   }
   // Operator-forced runs bypass the backlog gate only; the idle cruise above stays conservative.
