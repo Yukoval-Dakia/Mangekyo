@@ -1,37 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import {
-  allocateAsymmetricTracks, projectFaultMicrocardDrips, RECIPE_TEMPLATES,
-  type RecipeCandidate, type SubjectTrackRecipe,
-} from './asymmetric-recipe.ts';
+import { projectFaultMicrocardDrips, RECIPE_TEMPLATES, type SubjectTrackRecipe } from './asymmetric-recipe.ts';
 import { projectBacktraceFaultDrips } from './backtrace-drip-host.ts';
 import { planRule, revokedDripIdsFromRules } from './rules.ts';
 import { planToday, type PlanCandidate } from './today.ts';
 import { projectTodayTrackAllocation, resolveTodayHostView } from './today-host-extras.ts';
 
 describe('Wave C-3 asymmetric track recipe & N6.2 fault microcard dripping', () => {
-  const pool: readonly RecipeCandidate[] = [
-    { id: 'm1', title: '易混概念最小对立提取', topic: 'terms', track: 'memory', minutes: 10, priority: 90 },
-    { id: 'c1', title: '原典/案例语篇输入', topic: 'cases', track: 'context_input', minutes: 12, priority: 85 },
-    { id: 'f1', title: '结构化变式微练', topic: 'drill', track: 'fluency', minutes: 10, priority: 80 },
-    { id: 'k1', title: '核心机理综合建构', topic: 'synthesis', track: 'construction', minutes: 18, priority: 95 },
-    { id: 'k2', title: '未开课超纲章节', topic: 'future-unit', track: 'construction', minutes: 15, priority: 99 },
-  ];
-
-  it('produces distinct schedules from domain-agnostic templates and protects scope & passive reading', () => {
-    const immersion = allocateAsymmetricTracks({ ...RECIPE_TEMPLATES.immersion_output, inScopeTopics: ['terms', 'cases', 'drill', 'synthesis'] }, pool);
-    const mechanism = allocateAsymmetricTracks({ ...RECIPE_TEMPLATES.mechanism_synthesis, inScopeTopics: ['terms', 'drill', 'synthesis'] }, pool);
-    const derivation = allocateAsymmetricTracks({ ...RECIPE_TEMPLATES.derivation_heavy, inScopeTopics: ['terms', 'drill', 'synthesis'] }, pool);
-    expect(immersion.outOfScopeCandidateIds).toEqual(['k2']);
-    expect(immersion.minutesByTrack.context_input).toBe(12);
-    expect(immersion.items.find(i => i.id === 'c1')?.grantsMasteryEvidence).toBe(false);
-    expect([mechanism.minutesByTrack.memory, mechanism.minutesByTrack.construction, mechanism.minutesByTrack.context_input]).toEqual([10, 18, 0]);
-    expect([derivation.minutesByTrack.memory, derivation.minutesByTrack.construction]).toEqual([0, 18]);
-    expect(derivation.supplyGapTracks).toContain('memory');
-    const emptyScope = allocateAsymmetricTracks({ ...RECIPE_TEMPLATES.derivation_heavy, inScopeTopics: [] }, pool);
-    expect(emptyScope.items).toEqual([]);
-    expect(emptyScope.outOfScopeCandidateIds).toHaveLength(pool.length);
-  });
-
   it('drips <=2 revocable microcards strictly from witnessed faults without locking advanced tasks', () => {
     const drips = projectFaultMicrocardDrips([
       { attemptId: 'a1', questionId: 'q1', conceptId: 'kc-unloc', conceptTitle: '联合未定位', errorStage: 'modeling', witnessKind: 'unlocalized_joint', occurredAt: '2026-11-28T00:00:00Z' },

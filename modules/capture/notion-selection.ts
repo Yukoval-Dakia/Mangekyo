@@ -1,6 +1,6 @@
 import { factId, FactNotFoundError, type CommandContext, type FactId, type FactSnapshot, type LearnerId, type ReadContext } from '@mangekyo/kernel';
 import type { NotionRoot, NotionSelectionWitness } from './notion-api.ts';
-import { advanceNotionCursor, type NotionCursor, notionHash, notionId, notionRecord, notionSelectionId } from './notion-values.ts';
+import { notionHash, notionId, notionRecord, notionSelectionId } from './notion-values.ts';
 
 export const notionSelectionType = 'capture.notionSelection';
 export const grantNotionSelectionCommand = 'capture.grantNotionSelection';
@@ -363,37 +363,10 @@ export function buildNotionInvalidationTarget<Row extends {
   };
 }
 
-export type NotionSelectionCursor = NotionSelectionWitness & { readonly position: NotionCursor };
-
 /** Copy this scope before dispatch, and keep it with pages, cursors and bounded handles. */
 export function notionSelectionWitness(selection: NotionSelection): NotionSelectionWitness {
   if (!selection.active) throw new Error('Notion 选源不可用。');
   return { learner: selection.learner, selectionId: selection.id, selectionEpoch: selection.selectionEpoch };
-}
-
-function cursorScope(selection: NotionSelection) {
-  if (!selection.active || selection.root.kind !== 'data-source' ||
-      (selection.preset !== 'learning' && selection.preset !== 'storage')) throw new Error('当前选源不可增量同步。');
-  return notionSelectionWitness(selection);
-}
-
-function cursorMatches(scope: NotionSelectionWitness, other: NotionSelectionWitness) {
-  return scope.learner === other.learner && scope.selectionId === other.selectionId && scope.selectionEpoch === other.selectionEpoch;
-}
-
-/** A new or replaced grant starts the data-source query from the beginning. */
-export function resumeNotionSelectionCursor(selection: NotionSelection, saved: NotionSelectionCursor | null) {
-  const current = cursorScope(selection);
-  return saved && cursorMatches(current, saved) ? saved.position : undefined;
-}
-
-/** Commit this checkpoint under the same learner lock, after all row writes and a fresh selection read. */
-export function commitNotionSelectionCursor(current: NotionSelection, dispatch: NotionSelectionWitness,
-  previous: NotionSelectionCursor | null, committed: readonly NotionCursor[]): NotionSelectionCursor | null {
-  const scope = cursorScope(current);
-  if (!cursorMatches(scope, dispatch)) throw new Error('Notion 同步选源代次已变更。');
-  const position = advanceNotionCursor(resumeNotionSelectionCursor(current, previous), committed);
-  return position ? { ...scope, position } : null;
 }
 
 export const notionLearningReader = { id: 'studio:learning-reader', purpose: 'learning', label: '本机学习阅读器' } as const;

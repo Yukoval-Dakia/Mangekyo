@@ -33,8 +33,6 @@
     "./facts/shadow-calibration-pk": "./shadow-calibration-pk.ts",
     "./evidence-slice-v2": "./evidence-slice-v2.ts",
     "./facts/evidence-slice-v2": "./evidence-slice-v2.ts",
-    "./sensory-anchor-evaluators": "./sensory-anchor-evaluators.ts",
-    "./facts/sensory-anchor-evaluators": "./sensory-anchor-evaluators.ts",
     "./facts/workbook-grade-appeal": "./facts/workbook-grade-appeal.ts",
     "./facts/workbook-self-evaluation": "./facts/workbook-self-evaluation.ts",
     "./facts/workbook-review-values": "./workbook-review-values.ts",

@@ -637,21 +637,3 @@ export function buildVisionPaperOcrPrompt(options?: VisionPaperOcrPromptOptions)
     : `请按双栏顺序完整识别这张试卷照片，直接输出JSON。\n${instruction}`;
   return { systemPrompt, userPrompt };
 }
-
-export function buildVisionPaperChatMessages(
-  imageDataUrl: string,
-  options?: VisionPaperOcrPromptOptions,
-): readonly { readonly role: string; readonly content: unknown }[] {
-  text(imageDataUrl, '图片数据', 40 * 1024 * 1024);
-  const { systemPrompt, userPrompt } = buildVisionPaperOcrPrompt(options);
-  return [
-    { role: 'system', content: systemPrompt },
-    {
-      role: 'user',
-      content: [
-        { type: 'text', text: userPrompt },
-        { type: 'image_url', image_url: { url: imageDataUrl, detail: 'high' } },
-      ],
-    },
-  ];
-}

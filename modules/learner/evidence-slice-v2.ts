@@ -9,7 +9,6 @@ import type {
   CriterionKcLinkV2, CriterionObservationV2, EvidenceCandidateV2, EvidenceEventV1, EvidenceEventV2,
   EvidenceFactRefV2,
 } from '@mangekyo/kernel';
-import type { AssessmentCriterion } from '@mangekyo/module-content/facts/assessment';
 import { eventAttributedKcIds, eventSourceKey, parseEventRefKey, type SliceOmission } from './evidence-refs.ts';
 
 export { eventAttributedKcIds, eventKcOutcome, eventKcPartialScore, type SliceOmission } from './evidence-refs.ts';
@@ -131,34 +130,6 @@ export function formalItemCriteriaV2(
     ? [...stages][0]
     : undefined;
   return { criteria, outcome, scoreNorm, ...(errorStage ? { errorStage } : {}) };
-}
-
-/** Map an assessment rubric criterion plus its settled item observation onto the V2 wire. */
-export function criterionObservationV2(
-  criterion: AssessmentCriterion,
-  observation: {
-    readonly outcome: CriterionObservationV2['outcome'];
-    readonly earned?: number | null;
-    readonly scoreNorm?: number;
-    readonly errorStage?: CriterionObservationV2['error_stage'];
-  },
-): CriterionObservationV2 {
-  const kcLinks: CriterionKcLinkV2[] = (criterion.kcLinks ?? [])
-    .filter(link => link.kcId && Number.isFinite(link.weight))
-    .map(link => ({ kc_id: link.kcId, weight: link.weight, role: link.role, source: link.source }))
-    .sort((left, right) => compareText(left.kc_id, right.kc_id));
-  return {
-    criterion_id: criterion.criterionId,
-    input_refs: criterion.inputs.map(input => ({ slot_id: input.slotId, path: input.path })),
-    earned: observation.earned ?? null,
-    maximum: criterion.maximum,
-    outcome: observation.outcome,
-    ...(observation.scoreNorm !== undefined ? { score_norm: observation.scoreNorm } : {}),
-    ...(criterion.interaction ? { interaction: criterion.interaction } : {}),
-    kc_links: kcLinks,
-    evaluator: criterion.evaluator,
-    ...(observation.errorStage ? { error_stage: observation.errorStage } : {}),
-  };
 }
 
 /** The fact reference an event observes: explicit V2 coordinates or the parsed composite key. */

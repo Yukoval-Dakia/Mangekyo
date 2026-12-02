@@ -29,8 +29,6 @@ export function livingAssetExpanderTask(task: LivingAssetExpanderTask): { readon
   };
 }
 
-export class ResearchDispatchDenied extends Error {}
-
 type Call = (stage: string, instructions: string, input: string) => Promise<string>;
 const prose = (value: unknown, limit = 950) => {
   if (typeof value !== 'string' || !value.trim() || value.length > limit) throw new Error('教研输出字段无效。');

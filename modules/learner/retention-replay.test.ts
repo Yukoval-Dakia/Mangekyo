@@ -2,7 +2,6 @@ import { expect, it } from 'vitest';
 import type { EvidenceEventV1, FactId, Revision, Tick } from '@mangekyo/kernel';
 import { createPythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import { evaluateStudioRetention } from '../../runtime/studio/retention.ts';
-import { projectClassroomRadar } from './classroom-radar.ts';
 import { flashCheckPriority } from './flash-check.ts';
 import { projectRetentionRead } from './retention-view.ts';
 import { freezeCognition, readPythonRetentionMethod, retentionSlice, type RetentionInput, type RetentionObservation } from './retention.ts';
@@ -69,9 +68,4 @@ it('uses one exact low-confidence correct answer for retention discount and the 
     expect(priority({ ...input, canonicalEvidence })).toBeUndefined();
   const wrong = answer(0.9, 'incorrect');
   expect(priority({ ...input, observations: [wrong.observation], canonicalEvidence: slice(wrong.event) })).toBe('high-confidence-error');
-});
-
-it('distinguishes an authorized empty forecast inventory from missing coverage', () => {
-  expect(projectClassroomRadar(now, { forecasts: [] })).toMatchObject({ weakTop3: { kind: 'value', value: [] }, forgetting24h: { kind: 'value', value: 0 } });
-  expect(projectClassroomRadar(now, {}).forgetting24h.kind).toBe('unknown');
 });

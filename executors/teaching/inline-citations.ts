@@ -1,5 +1,3 @@
-export const inlineCitationUlidPattern = '[0-9A-HJKMNP-TV-Z]{26}';
-
 const exactUlidRegex = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const ulidTokenRegex = /(?<![0-9A-Za-z])[0-9A-HJKMNP-TV-Z]{26}(?![0-9A-Za-z])/g;
 const citeTagRegex = /\[\[\s*cite\s*:([^\]]*)\]\]/gi;

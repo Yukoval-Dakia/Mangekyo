@@ -21,19 +21,6 @@ export function notionTimestamp(input: unknown): string {
   return exact;
 }
 
-export function compareNotionCursors(first: NotionCursor, second: NotionCursor): number {
-  const left = notionTimestamp(first.lastEditedTime) + notionId(first.pageId);
-  const right = notionTimestamp(second.lastEditedTime) + notionId(second.pageId);
-  return left < right ? -1 : left > right ? 1 : 0;
-}
-
-// Advance after every row in the provider batch has been committed, including
-// no-op refreshes. The next query replays the complete boundary timestamp.
-export function advanceNotionCursor(previous: NotionCursor | undefined, committed: readonly NotionCursor[]): NotionCursor | undefined {
-  return committed.reduce<NotionCursor | undefined>((latest, cursor) =>
-    latest === undefined || compareNotionCursors(cursor, latest) > 0 ? cursor : latest, previous);
-}
-
 export function notionSelectionId(input: unknown): string {
   if (typeof input !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(input)) {
     throw new Error('Notion 授权来源无效。');
