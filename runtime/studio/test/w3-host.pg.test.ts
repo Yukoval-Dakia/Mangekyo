@@ -49,10 +49,11 @@ studioPgTest('W3 host: today campaign/reentry, metacognition, folding, backtrace
   const numQ = (qid: string, prompt: string, answer: number, source: FactId) =>
     ({ id: qid, kind: 'numeric', prompt, answer, tolerance: 0, unit: null, explanation: null, sourceQuestionRef: { id: source, rev: 1 } });
   const item = numQ('it1', '求 lim(x->0) sin(x)/x', 1, q1);
+  const dayAt = (daysBack: number, h: number, m = 0) => new Date(Date.now() - daysBack * 86400000 - (23 - h) * 3600000 + m * 60000).toISOString();
   for (const [key, pid, title, savedAt, questions] of [
-    ['paper1', paper1, '小测一', '2026-11-25T09:00:00.000Z', [item]],
-    ['paper2', paper2, '小测二', '2026-11-26T09:00:00.000Z', [{ ...item }]],
-    ['paper3', paper3, '独立验证卷', '2026-11-26T09:30:00.000Z', [numQ('it2', '求 lim(x->0) tan(x)/x', 1, q2), numQ('itA', '计算 6/2', 3, qAnchor)]],
+    ['paper1', paper1, '小测一', dayAt(2, 9), [item]],
+    ['paper2', paper2, '小测二', dayAt(1, 9), [{ ...item }]],
+    ['paper3', paper3, '独立验证卷', dayAt(1, 9, 30), [numQ('it2', '求 lim(x->0) tan(x)/x', 1, q2), numQ('itA', '计算 6/2', 3, qAnchor)]],
   ] as const) await send('activity.saveWorkbookPaper', key, { id: pid, data: { title, materialId: null, savedAt, questions } }, 'storage');
 
   await db.tx({ learner: studioLearner }, async tx => {
@@ -64,13 +65,13 @@ studioPgTest('W3 host: today campaign/reentry, metacognition, folding, backtrace
   await displayPaperItems(wb, paper3, 1, ['it2']);
   const att1 = id('att1'), att2 = id('att2'), attE = id('attE'), attT = id('attT'), attTeachOnly = id('attTeachOnly'), attIndep = id('attIndep'), attAnchor2 = id('attAnchor2');
   for (const [key, aid, paperId, submittedAt, answers] of [
-    ['att1', att1, paper1, '2026-11-25T10:00:00.000Z', { it1: '0' }],
-    ['att2', att2, paper2, '2026-11-26T10:00:00.000Z', { it1: '0' }],
-    ['attE', attE, paper1, '2026-11-26T11:00:00.000Z', { it1: '1' }],
-    ['attIndep', attIndep, paper3, '2026-11-26T11:30:00.000Z', { it2: '1', itA: '3' }],
-    ['attAnchor2', attAnchor2, paper3, '2026-11-26T11:45:00.000Z', { itA: '3' }],
-    ['attT', attT, paper2, '2026-11-26T12:00:00.000Z', { it1: '0' }],
-    ['attTeachOnly', attTeachOnly, paper2, '2026-11-26T12:30:00.000Z', { it1: '0' }],
+    ['att1', att1, paper1, dayAt(2, 10), { it1: '0' }],
+    ['att2', att2, paper2, dayAt(1, 10), { it1: '0' }],
+    ['attE', attE, paper1, dayAt(1, 11), { it1: '1' }],
+    ['attIndep', attIndep, paper3, dayAt(1, 11, 30), { it2: '1', itA: '3' }],
+    ['attAnchor2', attAnchor2, paper3, dayAt(1, 11, 45), { itA: '3' }],
+    ['attT', attT, paper2, dayAt(1, 12), { it1: '0' }],
+    ['attTeachOnly', attTeachOnly, paper2, dayAt(1, 12, 30), { it1: '0' }],
   ] as const) await send('activity.submitWorkbookAttempt', key, { id: aid, data: { paperId, requestId: 'w3-req-' + key, submittedAt, answers } }, 'storage');
   await mutateFactAccess(db, attTeachOnly, { purpose: ['teaching'] });
   for (const [key, fid] of [['p3-teach', paper3], ['attIndep-teach', attIndep], ['attAnchor2-teach', attAnchor2]] as const)
