@@ -6,6 +6,7 @@ import ts from 'typescript';
 
 const MAX_SOURCE_LINES = 15_000;
 const MAX_RUNTIME_LINES = 8_000;
+const MAX_SHARED_LINES = 2_000;
 const MAX_WEB_LINES = 48_000;
 const MAX_WEB_FILE_LINES = 1_650;
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs']);
@@ -13,7 +14,10 @@ const WEB_SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx']);
 const WEB_GENERATED_PATTERN = /(?:^|\/)(?:dist|build|out|coverage|node_modules)(?:\/|$)|\.min\.[cm]?[jt]sx?$/i;
 const TEST_FILE_PATTERN = /(?:^|[./_-])(?:test|spec|tests|specs)(?:[./_-]|$)|\.d\.ts$/i;
 const TEST_DIR_PATTERN = /(?:^|[./_-])(?:test|tests|spec|specs|__tests__|fixtures)(?:[./_-]|$)/i;
-const GENERATED_DIR_PATTERN = /(?:^|[./_-])(?:dist|build|out|coverage|node_modules)(?:[./_-]|$)|\.min\.[cm]?[jt]sx?$/i;
+const GENERATED_DIR_PATTERN = /(?:^|\/)(?:dist|build|out|coverage|node_modules)(?:\/|$)|\.min\.[cm]?[jt]sx?$/i;
+const LEGACY_SHARED_IMPORTS = new Set([
+  'surfaces/shared/presentation/host-authority.ts|../../../modules/activity/assessment-values.ts',
+]);
 const KERNEL_PACKAGE = '@mangekyo/kernel';
 const LEGACY_PACKED_COUNTS = new Map([
   ['modules/activity/workbook-capsules.ts', 1], ['modules/content/archetype-folding.ts', 1],
@@ -316,12 +320,16 @@ function webBoundaryViolations(filePath, source, rootDir) {
 export async function checkStructure(root) {
   const rootDir = path.resolve(root);
   const violations = [];
-  const stats = { kernelFiles: 0, moduleFiles: 0, executorFiles: 0, runtimeFiles: 0, runtimeLines: 0, webFiles: 0, webLines: 0 };
+  const stats = {
+    kernelFiles: 0, moduleFiles: 0, executorFiles: 0,
+    runtimeFiles: 0, runtimeLines: 0, sharedFiles: 0, sharedLines: 0, webFiles: 0, webLines: 0,
+  };
 
   const kernelDir = path.join(rootDir, 'kernel');
   const modulesDir = path.join(rootDir, 'modules');
   const executorsDir = path.join(rootDir, 'executors');
   const runtimeDir = path.join(rootDir, 'runtime');
+  const sharedDir = path.join(rootDir, 'surfaces', 'shared');
   const [runtimeNames, surfaceNames] = await Promise.all([
     workspacePackageNames(runtimeDir),
     workspacePackageNames(path.join(rootDir, 'surfaces')),
@@ -375,6 +383,7 @@ export async function checkStructure(root) {
   for (const { dir, name } of executorDirs) groups.push({ dir, kind: 'executor', label: `executors/${name}/`, packageName: executorPackages.get(name) });
 
   groups.push({ dir: runtimeDir, kind: 'runtime', label: 'runtime/' });
+  groups.push({ dir: sharedDir, kind: 'shared', label: 'surfaces/shared/' });
 
   for (const group of groups) {
     const files = await listSourceFiles(group.dir);
@@ -395,7 +404,7 @@ export async function checkStructure(root) {
       if (group.kind === 'module') {
         for (const v of findForbiddenRuntimeAccess(relToRoot, source)) violations.push(v);
       }
-      if (['kernel', 'module', 'executor', 'runtime'].includes(group.kind)) {
+      if (['kernel', 'module', 'executor', 'runtime', 'shared'].includes(group.kind)) {
         for (const v of findPackedExecutableStatements(relToRoot, source)) violations.push(v);
       }
       for (const spec of specifiers) {
@@ -416,7 +425,8 @@ export async function checkStructure(root) {
       }
     }
     if (group.kind === 'runtime') stats.runtimeLines = totalLines;
-    const limit = group.kind === 'runtime' ? MAX_RUNTIME_LINES : MAX_SOURCE_LINES;
+    if (group.kind === 'shared') stats.sharedLines = totalLines;
+    const limit = group.kind === 'runtime' ? MAX_RUNTIME_LINES : group.kind === 'shared' ? MAX_SHARED_LINES : MAX_SOURCE_LINES;
     if (totalLines > limit) {
       violations.push(`${group.label}total ${totalLines} lines exceeds ${limit} line limit`);
     }
@@ -485,16 +495,36 @@ function checkImport({ kind, specifier, fromFile, rootDir, groupDir, groupPackag
       }
       return `executor relative import must stay inside its own package; got "${specifier}"`;
     }
+    if (kind === 'shared') {
+      const relFrom = path.relative(rootDir, fromFile).split(path.sep).join('/');
+      if ((relParts[0] === 'surfaces' && relParts[1] === 'shared') || relParts[0] === 'kernel') return null;
+      if (relParts[0] === 'modules' && LEGACY_SHARED_IMPORTS.has(`${relFrom}|${specifier}`)) return null;
+      if (relParts[0] === 'surfaces') return `shared must not depend on other surfaces; got "${specifier}"`;
+      if (['modules', 'executors', 'scripts', 'docs'].includes(relParts[0])) {
+        return `shared must not depend on "${relParts[0]}"; got "${specifier}"`;
+      }
+      return `shared relative import must stay inside surfaces/shared or kernel; got "${specifier}"`;
+    }
     return null;
   }
 
   const packageName = packageNameOf(specifier);
   const subpath = subpathOf(specifier, packageName);
-  if (kind !== 'runtime' && runtimeNames.has(packageName)) {
+  if (kind !== 'runtime' && (runtimeNames.has(packageName) || packageName.startsWith('@mangekyo/runtime-'))) {
     return `${kind} must not depend on runtime; got "${specifier}"`;
   }
   if (kind === 'runtime' && surfaceNames.has(packageName)) {
     return `runtime must not depend on a surface package; got "${specifier}"`;
+  }
+  if (kind === 'shared') {
+    if (surfaceNames.has(packageName) || packageName === '@mangekyo/web') {
+      return `shared must not depend on a surface package; got "${specifier}"`;
+    }
+    if (modulePackageNames.has(packageName) || executorPackageNames.has(packageName) ||
+        packageName.startsWith('@mangekyo/module-') || packageName.startsWith('@mangekyo/executor-')) {
+      return `shared must not depend on modules or executors; got "${specifier}"`;
+    }
+    return null;
   }
   if (kind === 'module') {
     if (kernelNames.has(packageName)) {
@@ -535,6 +565,7 @@ async function main() {
   if (result.ok) {
     console.log(`check-structure: OK (${result.stats.kernelFiles} kernel files, ${result.stats.moduleFiles} module files, ` +
       `${result.stats.executorFiles} executor files, ${result.stats.runtimeFiles} runtime files / ${result.stats.runtimeLines} lines, ` +
+      `${result.stats.sharedFiles} shared files / ${result.stats.sharedLines} lines, ` +
       `${result.stats.webFiles} web files / ${result.stats.webLines} lines)`);
     process.exit(0);
   }
