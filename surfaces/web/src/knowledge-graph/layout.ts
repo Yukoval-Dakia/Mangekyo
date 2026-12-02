@@ -6,6 +6,8 @@ import type {
   MasteryStatus,
 } from './types.ts';
 
+const ZH_COLLATOR = new Intl.Collator('zh-Hans-CN');
+
 export const masteryOrder: Record<MasteryStatus, number> = {
   fragile: 0,
   fading: 1,
@@ -185,7 +187,7 @@ export function buildGraphLayout(
   const sortNodes = (list: KnowledgeGraphNode[]) =>
     [...list].sort((a, b) =>
       masteryOrder[a.mastery.status] - masteryOrder[b.mastery.status] ||
-      a.title.localeCompare(b.title, 'zh-Hans-CN'),
+      ZH_COLLATOR.compare(a.title, b.title),
     );
 
   const positionOf = new Map<string, {x: number; y: number; layer: number}>();
@@ -336,7 +338,7 @@ const MAX_TREE_DEPTH = 8;
 function sortByMasteryThenTitle(list: readonly KnowledgeGraphNode[]): KnowledgeGraphNode[] {
   return [...list].sort((a, b) =>
     masteryOrder[a.mastery.status] - masteryOrder[b.mastery.status] ||
-    a.title.localeCompare(b.title, 'zh-Hans-CN'),
+    ZH_COLLATOR.compare(a.title, b.title),
   );
 }
 

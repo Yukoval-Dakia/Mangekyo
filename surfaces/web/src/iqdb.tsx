@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, submissionId } from './api';
-import { Disclosure } from './components/Disclosure';
+import { Disclosure } from './ui';
 import { useDraftWatermark } from './draft-watermark';
 import { Message } from './message';
 import { SelectionPlanPanel } from './SelectionPlanPanel';
@@ -192,7 +192,7 @@ export function QuestionBank() {
       {questions && proposal && <div className="iqdb-proposal">
         <h3>建议试卷</h3>
         <p>计划用时 {minutes} 分钟 · {proposal.questionRefs.length} 题</p>
-        <ol>{proposal.questionRefs.map(ref => <li key={refKey(ref)}>{catalog.get(refKey(ref))?.title ?? '当前清单无法核对的题目'} · 第 {ref.rev} 版</li>)}</ol>
+        <ol>{proposal.questionRefs.map(ref => <li key={refKey(ref)}>{catalog.get(refKey(ref))?.title ?? '当前清单无法核对的题目'}</li>)}</ol>
         <ProposalDetails proposal={proposal}/>
         <button type="button" className="primary-button" disabled={locked || proposal.next !== 'issue' || !proposal.questionRefs.length ||
           !proposal.questionRefs.every(ref => catalog.get(refKey(ref))?.status === 'release_ready')}
@@ -219,8 +219,8 @@ export function QuestionBank() {
         !questions.length ? <p>暂时没有获准用于学习的题目。</p> : <ul className="read-list">
           {questions.map(q => <li key={refKey(q)}>
             <h3>{q.title}</h3>
-            <small>第 {q.rev} 版 · {statusLabels[q.status]}</small>
-            <Disclosure variant="card" summary="查看题面"><Message text={q.prompt}/></Disclosure>
+            <small>{statusLabels[q.status]}</small>
+            <Disclosure variant="card" lazy summary="查看题面"><Message text={q.prompt}/></Disclosure>
             <div className="study-actions">
               <label><input type="checkbox" disabled={locked || (selected.length >= 20 && !selection.has(refKey(q)))} checked={selection.has(refKey(q))}
                 onChange={e => selectQuestion(q, e.target.checked)}/> 用于这份试卷</label>

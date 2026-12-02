@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../api';
-import { Disclosure } from '../components/Disclosure';
+import { Disclosure } from '../ui';
 import { ReadState, useResource } from '../workspace';
 import { BodyView } from './blocks';
 import { link, type Block } from './contract';
@@ -24,7 +24,7 @@ function Version({ title, position }: { title: string; position: Position | null
   return <div className="proposal-version"><small>{title}</small>
     {position ? <>
       <BodyView body={position.block.body} />
-      {source && <small>{source.fact.id} · 第 {source.fact.rev} 版 · {
+      {source && <small>来源内容 · {
         source.anchor.kind === 'block' ? source.anchor.blockId : source.anchor.kind === 'path' ? source.anchor.path.join(' / ') : '全文'}</small>}
       <small>{position.block.parentId ? '父块 ' + position.block.parentId : '页内顶层'} · 第 {position.siblingIndex + 1} 项</small>
     </> : <p>无此块</p>}
@@ -80,7 +80,7 @@ function ProposalReview({ id, rev, proposalId, onDecision }: Props) {
     {error && <p role="alert">{error} <button className="text-button" onClick={() => refresh(v => v + 1)}>重新读取</button></p>}
     {!data && !error && <p role="status">正在读取建议…</p>}
     {data && <>
-      <div role="status"><strong>{states[data.status]}</strong> · 基于第 {rev} 版</div>
+      <div role="status"><strong>{states[data.status]}</strong></div>
       {data.status === 'conflict' && <p>教材已有更新，请对照<a href={'/textbooks/page' + link({ id })}>当前版</a>查看原建议。</p>}
       {data.items.map(item => {
         const key = item.edit.blockId;
@@ -97,7 +97,7 @@ function ProposalReview({ id, rev, proposalId, onDecision }: Props) {
       {data.status === 'proposed' && <button className="primary-button" disabled={busy} onClick={decide}>
         {busy ? '正在提交…' : selected.length ? '接受选中的 ' + selected.length + ' 项' : '拒绝全部建议'}</button>}
       {data.status === 'applied' && data.result && <a className="tonal-button" href={'/textbooks/page' + link(data.result)}>
-        打开已更新的第 {data.result.rev} 版</a>}
+        打开更新后的教材</a>}
     </>}
   </section>;
 }
@@ -115,6 +115,6 @@ export function PageProposals({ id }: { id: string }) {
   if (!list.data.proposals.length) return null;
   return <section className="page-proposals"><h2>同伴修改建议</h2>
     {list.data.proposals.map(p => <ProposalDetails key={p.proposalId} id={id} rev={p.base.rev} proposalId={p.proposalId}
-      label={states[p.status] + ' · 基于第 ' + p.base.rev + ' 版'} onDecision={list.reload} />)}
+      label={states[p.status] + ' · 修改建议'} onDecision={list.reload} />)}
   </section>;
 }

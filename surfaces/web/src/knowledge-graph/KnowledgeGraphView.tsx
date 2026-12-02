@@ -1,35 +1,30 @@
-import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {api, ApiError, authorIqdbQuestions, describeAuthoringError, describeAuthoringOrigin, generatePersonalTextbook, requestId, workspaceRecordFlow, type AuthoringUiError, type RecordFlowView, type Settings} from '../api.ts';
-import {AuthoringFeedback} from '../AuthoringFeedback.tsx';
-import {QuestionFormatPicker, useQuestionFormat} from '../QuestionFormatPicker.tsx';
-import {SelectionPlanPanel} from '../SelectionPlanPanel.tsx';
-import {rememberRoom, rejected, roomPath, writeRoom, type ClassroomWrite} from '../classroom-contract.ts';
-import {chatRoute} from '../model-route.ts';
-import {attemptVerdictLabel, errorStageLabel, recordKindLabel, relationLabel} from '../learning-labels.ts';
-import {Icon} from '../icons.tsx';
-import {navigateHref} from '../shared/safe-navigation.ts';
-import {isRecord, isUlid, parseQuickPaperResponse} from '../shared/safe-values.ts';
-import {normalizeKnowledgeGraphResponse} from './normalize.ts';
-import {subscribeNotionConnection} from '../notion-connection-events.ts';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { api, ApiError, authorIqdbQuestions, describeAuthoringError, describeAuthoringOrigin, generatePersonalTextbook, requestId, workspaceRecordFlow, type AuthoringUiError, type RecordFlowView, type Settings } from '../api.ts';
+import { AuthoringFeedback } from '../AuthoringFeedback.tsx';
+import { QuestionFormatPicker, useQuestionFormat } from '../QuestionFormatPicker.tsx';
+import { SelectionPlanPanel } from '../SelectionPlanPanel.tsx';
+import { rememberRoom, rejected, roomPath, writeRoom, type ClassroomWrite } from '../classroom-contract.ts';
+import { chatRoute } from '../model-route.ts';
+import { attemptVerdictLabel, errorStageLabel, recordKindLabel, relationLabel } from '../learning-labels.ts';
+import { Icon } from '../icons.tsx';
+import { navigateHref } from '../shared/safe-navigation.ts';
+import { isRecord, isUlid, parseQuickPaperResponse } from '../shared/safe-values.ts';
+import { subscribeNotionConnection } from '../notion-connection-events.ts';
+import { Banner, Button, Chip, ConnectedGroup, Disclosure, EmptyState, LoadingIndicator, SideSheet, SurfaceCard, type ChipTone } from '../ui';
+import { normalizeKnowledgeGraphResponse } from './normalize.ts';
 import {
   basisDescription,
-  buildGraphLayout,
   buildTreeForest,
   edgeKindLabel,
   matchesFilter,
   masteryHint,
   masteryLabel,
   masterySummary,
-  NODE_HEIGHT,
-  NODE_WIDTH,
-  nodeIdOfEdgeEndpoint,
   relatedEdges,
-  type LayoutEdge,
-  type LayoutNode,
+  type RelatedRef,
   type TreeEntry,
 } from './layout.ts';
 import type {
-  GraphViewMode,
   KnowledgeGraphNode,
   KnowledgeGraphResponse,
   KnowledgeGraphViewProps,
@@ -38,29 +33,16 @@ import type {
 } from './types.ts';
 import './knowledge-graph.css';
 
-const FILTERS: {id: MasteryFilter; label: string}[] = [
-  {id: 'all', label: '全部'},
-  {id: 'steady', label: '已稳'},
-  {id: 'needs-work', label: '待固与薄弱'},
-  {id: 'unknown', label: '尚待核对'},
-];
-
-const STATUS_CLASS: Record<MasteryStatus, string> = {
-  steady: 'kg-steady',
-  fading: 'kg-fading',
-  fragile: 'kg-fragile',
-  unknown: 'kg-unknown',
+const MASTERY_TONE: Readonly<Record<MasteryStatus, ChipTone>> = {
+  steady: 'sage',
+  fading: 'amber',
+  fragile: 'danger',
+  unknown: 'neutral',
 };
 
-function basisRefParts(value: unknown): { id: string; type?: string } | null {
-  if (!isRecord(value)) return null;
-  const id = typeof value.id === 'string' ? value.id : '';
-  if (!id) return null;
-  const type = typeof value.type === 'string' ? value.type : typeof value.kind === 'string' ? value.kind : undefined;
-  return { id, ...(type !== undefined ? { type } : {}) };
-}
+const CONFUSABLE_KINDS = new Set(['contrasts_with', 'confusable', 'contradicts']);
 
-const KG_BASIS_TYPE_LABELS: Record<string, string> = {
+const KG_BASIS_TYPE_LABELS: Readonly<Record<string, string>> = {
   'content.asset': '知识资产',
   'content.textbookPage': '教材页',
   'content.knowledgeEdge': '概念关系',
@@ -77,18 +59,91 @@ const KG_BASIS_TYPE_LABELS: Record<string, string> = {
   'plan.goal': '学习目标',
 };
 
+function useIsDesktop(): boolean {
+  const [desktop, setDesktop] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 840px)').matches
+      : true,
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 840px)');
+    const onChange = () => setDesktop(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  return desktop;
+}
+
+function basisRefParts(value: unknown): { id: string; type?: string } | null {
+  if (!isRecord(value)) return null;
+  const id = typeof value.id === 'string' ? value.id : '';
+  if (!id) return null;
+  const type = typeof value.type === 'string' ? value.type : typeof value.kind === 'string' ? value.kind : undefined;
+  return { id, ...(type !== undefined ? { type } : {}) };
+}
+
 function basisTypeLabel(type: string | undefined): string {
   if (!type) return '学习记录';
   return KG_BASIS_TYPE_LABELS[type] ?? recordKindLabel(type.split('.').at(-1)) ?? '学习记录';
 }
 
-function relationMeta(relation: string): React.ReactNode {
-  const label = relationLabel(relation);
-  return label ? <span className="kg-prov-meta">{label}</span> : null;
+function microLessonTopic(node: KnowledgeGraphNode): string {
+  const parts = [`围绕知识点「${node.title}」上一节 10 分钟微课`];
+  const hint =
+    node.mastery.status === 'fragile'
+      ? '该点尚薄弱，请先巩固再推进'
+      : node.mastery.status === 'fading'
+        ? '已学内容待巩固，请安排复习'
+        : node.mastery.status === 'unknown'
+          ? '掌握情况尚待核对，请先梳理要点'
+          : '';
+  if (hint) parts.push(hint);
+  const details: string[] = [];
+  if (node.counts.questions > 0) details.push(`${node.counts.questions} 道关联题`);
+  if (node.counts.textbooks > 0) details.push(`${node.counts.textbooks} 个教材块`);
+  if (details.length > 0) parts.push(`结合${details.join('、')}展开`);
+  return parts.join('，').slice(0, 280);
 }
 
-function basisHref(id: string): string | null {
-  return isUlid(id) ? `/materials/records/${encodeURIComponent(id)}` : null;
+function useGraphData(props: KnowledgeGraphViewProps, revision: number) {
+  const [remote, setRemote] = useState<{
+    data: KnowledgeGraphResponse | null;
+    loading: boolean;
+    error: string | null;
+    notFound: boolean;
+  }>({ data: null, loading: false, error: null, notFound: false });
+
+  const fetchOnMount = props.fetchOnMount === true || (props.fetchOnMount !== false && props.data === undefined);
+
+  useEffect(() => {
+    if (!fetchOnMount) return;
+    let cancelled = false;
+    setRemote(prev => ({ ...prev, loading: prev.data === null }));
+    api<unknown>('/knowledge/graph')
+      .then(result => {
+        if (!cancelled) setRemote({ data: normalizeKnowledgeGraphResponse(result), loading: false, error: null, notFound: false });
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        if (error instanceof ApiError && error.status === 404) {
+          setRemote({ data: null, loading: false, error: null, notFound: true });
+        } else {
+          setRemote(prev => ({ ...prev, loading: false, error: error instanceof Error ? error.message : '加载失败' }));
+        }
+      });
+    return () => { cancelled = true; };
+  }, [fetchOnMount, revision]);
+
+  const normalizedPropData = useMemo(
+    () => (props.data === undefined || props.data === null ? null : normalizeKnowledgeGraphResponse(props.data)),
+    [props.data],
+  );
+
+  if (props.data !== undefined) {
+    return { data: normalizedPropData, loading: props.loading === true, error: props.error ?? null, notFound: false };
+  }
+  return remote;
 }
 
 function BasisList({
@@ -102,33 +157,25 @@ function BasisList({
 }) {
   const evidence: { key: string; badge: string; label: string; href: string | null }[] = [];
   const seen = new Set<string>();
-  const push = (key: string, badge: string, label: string, href: string | null) => {
-    if (seen.has(key)) return;
-    seen.add(key);
-    evidence.push({ key, badge, label, href });
-  };
-
   for (const [index, raw] of basisRefs.entries()) {
     const parsed = basisRefParts(raw);
+    const key = parsed ? `basis:${parsed.id}` : `basis-${index}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
     if (!parsed) {
-      push(`basis-${index}`, '依据', '一条学习依据记录', null);
+      evidence.push({ key, badge: '依据', label: '一条学习依据记录', href: null });
       continue;
     }
     const label = basisTypeLabel(parsed.type);
-    const flowMatch = flow?.provenance?.find(p => p.id === parsed.id)
-      ?? flow?.derived?.find(p => p.id === parsed.id);
-    push(
-      `basis:${parsed.id}`,
-      flowMatch?.originBadge?.trim() || label,
-      flowMatch?.title ?? label,
-      basisHref(parsed.id),
-    );
+    const match = flow?.provenance?.find(p => p.id === parsed.id) ?? flow?.derived?.find(p => p.id === parsed.id);
+    evidence.push({
+      key,
+      badge: match?.originBadge?.trim() || label,
+      label: match?.title ?? label,
+      href: isUlid(parsed.id) ? `/materials/records/${encodeURIComponent(parsed.id)}` : null,
+    });
   }
-
-  if (evidence.length === 0) {
-    return <p className="kg-detail-empty">尚无依据记录。</p>;
-  }
-
+  if (!evidence.length) return <p className="kg-detail-empty">尚无依据记录。</p>;
   return (
     <ul className="kg-basis-list">
       {evidence.map(item => (
@@ -155,386 +202,54 @@ function BasisList({
   );
 }
 
-function useGraphData(props: KnowledgeGraphViewProps) {
-  const [remote, setRemote] = useState<KnowledgeGraphResponse | null>(null);
-  const [remoteLoading, setRemoteLoading] = useState(false);
-  const [remoteError, setRemoteError] = useState<string | null>(null);
-  const [notFound, setNotFound] = useState(false);
-
-  const fetchOnMount = props.fetchOnMount === true || (props.fetchOnMount !== false && props.data === undefined);
-
-  useEffect(() => {
-    if (!fetchOnMount) return;
-    let cancelled = false;
-    setRemoteLoading(true);
-    api<unknown>('/knowledge/graph')
-      .then(result => {
-        if (cancelled) return;
-        setRemote(normalizeKnowledgeGraphResponse(result));
-        setRemoteError(null);
-        setNotFound(false);
-      })
-      .catch((error: unknown) => {
-        if (cancelled) return;
-        if (error instanceof ApiError && error.status === 404) {
-          setRemote(null);
-          setNotFound(true);
-          setRemoteError(null);
-        } else {
-          setRemoteError(error instanceof Error ? error.message : '加载失败');
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setRemoteLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [fetchOnMount]);
-
-  if (props.data !== undefined) {
-    return {
-      data: props.data === null ? null : normalizeKnowledgeGraphResponse(props.data),
-      loading: props.loading === true,
-      error: props.error ?? null,
-      notFound: false,
-    };
-  }
-  return {data: remote, loading: remoteLoading, error: remoteError, notFound};
-}
-
-function nodeToneClass(status: MasteryStatus): string {
-  return STATUS_CLASS[status];
-}
-
-function masteryTopicHint(status: MasteryStatus): string {
-  switch (status) {
-    case 'fragile': return '该点尚薄弱，请先巩固再推进';
-    case 'fading': return '已学内容待巩固，请安排复习';
-    case 'unknown': return '掌握情况尚待核对，请先梳理要点';
-    default: return '';
-  }
-}
-
-function microLessonTopic(node: KnowledgeGraphNode): string {
-  const parts = [`围绕知识点「${node.title}」上一节 10 分钟微课`];
-  const hint = masteryTopicHint(node.mastery.status);
-  if (hint) parts.push(hint);
-  const details: string[] = [];
-  if (node.counts.questions > 0) details.push(`${node.counts.questions} 道关联题`);
-  if (node.counts.textbooks > 0) details.push(`${node.counts.textbooks} 个教材块`);
-  if (details.length > 0) parts.push(`结合${details.join('、')}展开`);
-  return parts.join('，').slice(0, 280);
-}
-
-function EdgePath({
-  edge,
-  nodes,
-  active,
-  fontScale,
-  edgeIndex,
-  showLabel,
-}: {
-  edge: LayoutEdge;
-  nodes: Map<string, LayoutNode>;
-  active: boolean;
-  fontScale: number;
-  edgeIndex: number;
-  showLabel: boolean;
-}) {
-  const from = nodes.get(edge.fromId);
-  const to = nodes.get(edge.toId);
-  if (!from || !to) return null;
-  const deltaX = to.x - from.x;
-  const deltaY = to.y - from.y;
-  const distance = Math.hypot(deltaX, deltaY) || 1;
-  const unitX = deltaX / distance;
-  const unitY = deltaY / distance;
-  const fromScale = Math.min(NODE_WIDTH / 2 / Math.abs(unitX || Infinity), NODE_HEIGHT / 2 / Math.abs(unitY || Infinity));
-  const toScale = Math.min(
-    (NODE_WIDTH / 2 + 10) / Math.abs(unitX || Infinity),
-    (NODE_HEIGHT / 2 + 10) / Math.abs(unitY || Infinity),
-  );
-  const startX = from.x + unitX * (fromScale + 3);
-  const startY = from.y + unitY * (fromScale + 3);
-  const endX = to.x - unitX * toScale;
-  const endY = to.y - unitY * toScale;
-  const curvature = Math.max(22, Math.min(56, distance * 0.1));
-  const normalX = -unitY * curvature;
-  const normalY = unitX * curvature;
-  const control1X = startX + deltaX * 0.24 + normalX;
-  const control1Y = startY + deltaY * 0.24 + normalY;
-  const control2X = endX - deltaX * 0.24 + normalX;
-  const control2Y = endY - deltaY * 0.24 + normalY;
-  const d = `M ${startX} ${startY} C ${control1X} ${control1Y}, ${control2X} ${control2Y}, ${endX} ${endY}`;
-  const labelT = 0.35 + (edgeIndex % 3) * 0.15;
-  const inverseLabelT = 1 - labelT;
-  const labelX =
-    inverseLabelT ** 3 * startX +
-    3 * inverseLabelT ** 2 * labelT * control1X +
-    3 * inverseLabelT * labelT ** 2 * control2X +
-    labelT ** 3 * endX;
-  const labelY =
-    inverseLabelT ** 3 * startY +
-    3 * inverseLabelT ** 2 * labelT * control1Y +
-    3 * inverseLabelT * labelT ** 2 * control2Y +
-    labelT ** 3 * endY;
-  const label = edge.pending ? `待核对 · ${edgeKindLabel(edge.kind)}` : edgeKindLabel(edge.kind);
-  const labelFontSize = Math.round(15 * fontScale);
-  const labelHeight = labelFontSize > 14 ? 28 : 24;
-  const labelWidth = label.length * labelFontSize + 20;
-  return (
-    <g className={`${edge.pending ? 'kg-edge-pending' : 'kg-edge'}${active ? ' kg-edge-active' : ' kg-edge-dim'}`}>
-      <path
-        d={d}
-        markerEnd={`url(#${edge.pending ? 'kg-arrow-pending' : 'kg-arrow'})`}
-      >
-        <title>{edge.pending && edge.summary ? `${edge.summary}（待核对）` : label}</title>
-      </path>
-      {showLabel ? (
-        <g className="kg-edge-label" pointerEvents="none">
-          <rect x={labelX - labelWidth / 2} y={labelY - labelHeight / 2} width={labelWidth} height={labelHeight} rx={labelHeight / 2} />
-          <text x={labelX} y={labelY} textAnchor="middle" style={{fontSize: `${labelFontSize}px`}}>{label}</text>
-        </g>
-      ) : null}
-    </g>
-  );
-}
-
-function GraphCanvas({
-  layout,
-  selectedId,
+function NeighborColumn({
+  title,
+  emptyLabel,
+  items,
+  nodeById,
   onSelect,
-  focusNodeId,
 }: {
-  layout: ReturnType<typeof buildGraphLayout>;
-  selectedId: string | null;
+  title: string;
+  emptyLabel: string;
+  items: readonly RelatedRef[];
+  nodeById: ReadonlyMap<string, KnowledgeGraphNode>;
   onSelect: (id: string) => void;
-  focusNodeId?: string | null | undefined;
 }) {
-  const [view, setView] = useState({x: 0, y: 0, scale: 1});
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [canvasWidth, setCanvasWidth] = useState(960);
-  const svgRef = useRef<SVGSVGElement>(null);
-  const drag = useRef<{startX: number; startY: number; baseX: number; baseY: number} | null>(null);
-  const nodeMap = useMemo(() => new Map(layout.nodes.map(item => [item.node.id, item])), [layout]);
-  const [focusIndex, setFocusIndex] = useState(-1);
-
-  const ordered = useMemo(() => [...layout.nodes].sort((a, b) => a.y - b.y || a.x - b.x), [layout]);
-  const fontScale = Math.max(1, Math.min(1.5, layout.width / Math.max(canvasWidth, 1)));
-  const titleFontSize = Math.round(14 * fontScale);
-  const metaFontSize = Math.round(12 * fontScale);
-  const dense = layout.edges.length > 10;
-  const interactiveIds = useMemo(() => {
-    const ids = new Set<string>();
-    if (hoveredId) ids.add(hoveredId);
-    if (selectedId) ids.add(selectedId);
-    return ids;
-  }, [hoveredId, selectedId]);
-  const activeNodeIds = useMemo(() => {
-    const active = new Set<string>();
-    for (const id of interactiveIds) {
-      active.add(id);
-      for (const edge of layout.edges) {
-        if (edge.fromId === id) active.add(edge.toId);
-        if (edge.toId === id) active.add(edge.fromId);
-      }
-    }
-    return active;
-  }, [interactiveIds, layout.edges]);
-
-  useEffect(() => {
-    setView({x: 0, y: 0, scale: 1});
-  }, [layout.width, layout.height]);
-
-  useEffect(() => {
-    const svg = svgRef.current;
-    if (!svg || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(entries => {
-      const width = entries[0]?.contentRect.width;
-      if (width) setCanvasWidth(width);
-    });
-    observer.observe(svg);
-    return () => observer.disconnect();
-  }, []);
-
-  const focusRequest = useRef<string | null>(null);
-  useEffect(() => {
-    if (!focusNodeId) return;
-    const target = nodeMap.get(focusNodeId);
-    if (!target) return;
-    if (focusRequest.current === `${focusNodeId}:${layout.width}:${layout.height}`) return;
-    focusRequest.current = `${focusNodeId}:${layout.width}:${layout.height}`;
-    const scale = Math.min(1.4, Math.max(0.8, canvasWidth / Math.max(layout.width, 1)));
-    setView({
-      x: layout.width / 2 - target.x * scale,
-      y: layout.height / 2 - target.y * scale,
-      scale,
-    });
-  }, [focusNodeId, nodeMap, layout.width, layout.height, canvasWidth]);
-
-  const zoom = useCallback((delta: number) => {
-    setView(current => ({...current, scale: Math.min(2.4, Math.max(0.4, current.scale + delta))}));
-  }, []);
-
-  const reset = useCallback(() => {
-    setView({x: 0, y: 0, scale: 1});
-    setFocusIndex(-1);
-  }, []);
-
-  const onPointerDown = (event: React.PointerEvent<SVGSVGElement>) => {
-    if ((event.target as Element).closest('.kg-node')) return;
-    (event.currentTarget as SVGSVGElement).setPointerCapture(event.pointerId);
-    drag.current = {startX: event.clientX, startY: event.clientY, baseX: view.x, baseY: view.y};
-  };
-  const onPointerMove = (event: React.PointerEvent<SVGSVGElement>) => {
-    if (!drag.current) return;
-    setView(current => ({
-      ...current,
-      x: drag.current!.baseX + (event.clientX - drag.current!.startX) / current.scale,
-      y: drag.current!.baseY + (event.clientY - drag.current!.startY) / current.scale,
-    }));
-  };
-  const onPointerUp = () => {
-    drag.current = null;
-  };
-
-  const onKeyDown = (event: React.KeyboardEvent<SVGSVGElement>) => {
-    if (ordered.length === 0) return;
-    if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
-      event.preventDefault();
-      const next = Math.min(ordered.length - 1, focusIndex + 1);
-      setFocusIndex(next);
-      onSelect(ordered[next]!.node.id);
-    } else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
-      event.preventDefault();
-      const next = Math.max(0, focusIndex - 1);
-      setFocusIndex(next);
-      onSelect(ordered[next]!.node.id);
-    } else if (event.key === 'Enter' && focusIndex >= 0 && focusIndex < ordered.length) {
-      onSelect(ordered[focusIndex]!.node.id);
-    }
-  };
-
   return (
-    <div className="kg-canvas-wrap">
-      <div className="kg-canvas-tools">
-        <button type="button" className="kg-tool" onClick={() => zoom(0.2)} aria-label="放大">+</button>
-        <button type="button" className="kg-tool" onClick={() => zoom(-0.2)} aria-label="缩小">−</button>
-        <button type="button" className="kg-tool" onClick={reset} aria-label="重置视图">
-          <Icon name="arrow" />
-        </button>
-      </div>
-      <svg
-        ref={svgRef}
-        className="kg-canvas"
-        viewBox={`0 0 ${layout.width} ${layout.height}`}
-        preserveAspectRatio="xMidYMid meet"
-        role="list"
-        aria-label="知识图谱"
-        tabIndex={0}
-        onKeyDown={onKeyDown}
-        onBlur={event => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-            setFocusIndex(-1);
-          }
-        }}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerLeave={onPointerUp}
-      >
-        <defs>
-          <marker id="kg-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-            <path d="M 0 1 L 9 5 L 0 9" fill="none" stroke="var(--kg-edge)" strokeWidth="1.6" strokeLinecap="round" />
-          </marker>
-          <marker id="kg-arrow-pending" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-            <path d="M 0 1 L 9 5 L 0 9" fill="none" stroke="var(--kg-edge-pending)" strokeWidth="1.6" strokeLinecap="round" />
-          </marker>
-        </defs>
-        <g transform={`translate(${view.x},${view.y}) scale(${view.scale})`}>
-          {layout.edges.map((edge, edgeIndex) => (
-            <EdgePath
-              key={edge.id}
-              edge={edge}
-              nodes={nodeMap}
-              active={interactiveIds.has(edge.fromId) || interactiveIds.has(edge.toId)}
-              fontScale={fontScale}
-              edgeIndex={edgeIndex}
-              showLabel={!dense || interactiveIds.has(edge.fromId) || interactiveIds.has(edge.toId)}
-            />
-          ))}
-          {layout.nodes.map(item => {
-            const {node} = item;
-            const selected = node.id === selectedId;
-            const focused = ordered[focusIndex]?.node.id === node.id;
-            const focusedTarget = focusNodeId === node.id;
-            const related = activeNodeIds.size === 0 || activeNodeIds.has(node.id);
-            const dimmed = !selected && !focused && !related;
+    <div className="kg-hop-col">
+      <p className="kg-hop-heading">{title}</p>
+      {items.length === 0 ? (
+        <p className="kg-hop-empty">{emptyLabel}</p>
+      ) : (
+        <ul className="kg-hop-list">
+          {items.map(ref => {
+            const target = nodeById.get(ref.id);
+            const isConfusable = CONFUSABLE_KINDS.has(ref.kind);
             return (
-              <g
-                key={node.id}
-                id={`kg-node-${node.id}`}
-                className={`kg-node ${nodeToneClass(node.mastery.status)}${selected ? ' kg-node-selected' : ''}${focused ? ' kg-node-focused' : ''}${focusedTarget ? ' kg-node--focused' : ''}${dimmed ? ' kg-node-dim' : ''}`}
-                transform={`translate(${item.x},${item.y})`}
-                role="listitem"
-                aria-current={selected ? 'true' : undefined}
-                aria-label={`${node.title}，${masterySummary(node)}`}
-                onClick={() => {
-                  setFocusIndex(-1);
-                  onSelect(node.id);
-                }}
-                onFocus={() => setFocusIndex(ordered.indexOf(item))}
-                onMouseEnter={() => setHoveredId(node.id)}
-                onMouseLeave={() => setHoveredId(current => current === node.id ? null : current)}
-                onKeyDown={event => {
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault();
-                    onSelect(node.id);
-                  }
-                }}
-                tabIndex={-1}
-              >
-                <title>{node.title}</title>
-                <rect
-                  className="kg-node-focus-ring"
-                  x={-NODE_WIDTH / 2 - 8}
-                  y={-NODE_HEIGHT / 2 - 8}
-                  width={NODE_WIDTH + 16}
-                  height={NODE_HEIGHT + 16}
-                  rx={28}
-                  pointerEvents="none"
-                />
-                <rect className="kg-node-card" x={-NODE_WIDTH / 2} y={-NODE_HEIGHT / 2} width={NODE_WIDTH} height={NODE_HEIGHT} rx={22} />
-                <circle className="kg-node-dot" cx={-NODE_WIDTH / 2 + 22} cy={-14} r={6} />
-                <text
-                  className="kg-node-title"
-                  x={-NODE_WIDTH / 2 + 38}
-                  y={-10}
-                  textAnchor="start"
-                  style={{fontSize: `${titleFontSize}px`}}
+              <li key={`${ref.id}:${ref.kind}`}>
+                <button
+                  type="button"
+                  className="kg-hop-node"
+                  data-confusable={isConfusable || undefined}
+                  disabled={!target}
+                  onClick={() => target && onSelect(target.id)}
                 >
-                  {node.title.length > Math.max(7, Math.floor((NODE_WIDTH - 58) / titleFontSize))
-                    ? `${node.title.slice(0, Math.max(7, Math.floor((NODE_WIDTH - 58) / titleFontSize)))}…`
-                    : node.title}
-                </text>
-                <text className="kg-node-meta" x={-NODE_WIDTH / 2 + 38} y={16} textAnchor="start" style={{fontSize: `${metaFontSize}px`}}>
-                  {masteryLabel(node.mastery.status)}
-                </text>
-                <text className="kg-node-count" x={NODE_WIDTH / 2 - 18} y={16} textAnchor="end">
-                  {node.counts.questions > 0 ? `${node.counts.questions} 题` : ''}
-                </text>
-              </g>
+                  <span className="kg-hop-node-title">{ref.title}</span>
+                  <span className="kg-hop-node-meta">
+                    {ref.pending ? '待核对 · ' : ''}{edgeKindLabel(ref.kind)}
+                    {target ? ` · ${masteryLabel(target.mastery.status)}` : ''}
+                  </span>
+                </button>
+              </li>
             );
           })}
-        </g>
-      </svg>
-      <p className="kg-canvas-hint">拖动平移 · 方向键遍历 · 点击节点看详情</p>
+        </ul>
+      )}
     </div>
   );
 }
 
-function TreeView({
+function TreeList({
   nodes,
   edges,
   pending,
@@ -550,12 +265,11 @@ function TreeView({
   focusNodeId?: string | null | undefined;
 }) {
   const forest = useMemo(() => buildTreeForest(nodes, edges, pending), [nodes, edges, pending]);
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!focusNodeId) return;
-    // 展开目标节点的祖先分组，确保目标行可见。
     const ancestors = new Set<string>();
     const walk = (entries: readonly TreeEntry[], trail: readonly string[]): boolean => {
       for (const entry of entries) {
@@ -581,7 +295,7 @@ function TreeView({
       const row = rootRef.current?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(focusNodeId)}"]`);
       if (!row) return;
       const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-      row.scrollIntoView({block: 'center', inline: 'nearest', behavior: reduce ? 'auto' : 'smooth'});
+      row.scrollIntoView({ block: 'center', inline: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
     });
   }, [focusNodeId, forest]);
 
@@ -594,72 +308,73 @@ function TreeView({
     });
   };
 
-  const renderRow = (entry: TreeEntry, depth: number): React.ReactNode => {
-    const {node} = entry;
+  const renderRow = (entry: TreeEntry, depth: number): ReactNode => {
+    const { node } = entry;
     const selected = node.id === selectedId;
     const isCollapsed = collapsed.has(node.id);
     const hasChildren = entry.children.length > 0;
-    const focusedTarget = focusNodeId === node.id;
+    const indentPx = 10 + Math.min(depth, 4) * 16;
+
     const row = (
-      <button
+      <div
         key={node.id}
-        type="button"
-        className={`kg-tree-row${selected ? ' kg-tree-row-selected' : ''}${focusedTarget ? ' kg-node--focused' : ''}${entry.pending ? ' kg-tree-row-pending' : ''}`}
+        className={`kg-tree-row${selected ? ' kg-tree-row-selected' : ''}`}
         data-node-id={node.id}
-        style={{paddingLeft: 14 + depth * 22}}
-        onClick={() => onSelect(node.id)}
+        style={{ paddingInlineStart: indentPx }}
+        role="treeitem"
+        aria-expanded={hasChildren ? !isCollapsed : undefined}
+        aria-selected={selected}
       >
         {hasChildren ? (
-          <span
+          <button
+            type="button"
             className="kg-tree-caret"
-            role="button"
             aria-expanded={!isCollapsed}
-            aria-label={isCollapsed ? '展开' : '折叠'}
-            onClick={event => {
-              event.stopPropagation();
-              toggle(node.id);
-            }}
+            aria-label={isCollapsed ? `展开 ${node.title}` : `折叠 ${node.title}`}
+            onClick={() => toggle(node.id)}
           >
             <Icon name="chevron" />
-          </span>
+          </button>
         ) : (
-          <span className="kg-tree-caret kg-tree-caret-empty" />
+          <span className="kg-tree-caret kg-tree-caret-empty" aria-hidden="true" />
         )}
-        <span className={`kg-pill ${nodeToneClass(node.mastery.status)}`}>{masteryLabel(node.mastery.status)}</span>
-        <span className="kg-tree-title">{node.title}</span>
-        {entry.edgeKind ? (
-          <span className="kg-tree-rel">{entry.pending ? '待核对 · ' : ''}{edgeKindLabel(entry.edgeKind)}</span>
-        ) : null}
-        <span className="kg-tree-counts">
-          {node.counts.questions > 0 ? `${node.counts.questions} 题` : ''}
-          {node.counts.textbooks > 0 ? ` ${node.counts.textbooks} 教材` : ''}
-          {node.counts.notes > 0 ? ` ${node.counts.notes} 笔记` : ''}
-          {node.counts.notionBlocks > 0 ? ` ${node.counts.notionBlocks} Notion` : ''}
-        </span>
-      </button>
+        <button type="button" className="kg-tree-select" onClick={() => onSelect(node.id)}>
+          <span className="kg-tree-title">{node.title}</span>
+          <span className="kg-tree-right">
+            {node.counts.questions > 0 && <span className="kg-tree-count tnum">{node.counts.questions} 题</span>}
+            <Chip tone={MASTERY_TONE[node.mastery.status]}>{masteryLabel(node.mastery.status)}</Chip>
+          </span>
+        </button>
+      </div>
     );
+
     if (!hasChildren) return row;
     return (
       <div key={node.id} className="kg-tree-group">
-        <div className="kg-tree-root">{row}</div>
-        {!isCollapsed ? entry.children.map(child => renderRow(child, depth + 1)) : null}
+        {row}
+        {!isCollapsed && entry.children.map(child => renderRow(child, depth + 1))}
       </div>
     );
   };
 
+  if (forest.length === 0) {
+    return <EmptyState compact title="当前筛选下没有匹配的概念" description="试试切换掌握状态或清空搜索词。" />;
+  }
+
   return (
-    <div className="kg-tree" role="list" ref={rootRef}>
+    <div className="kg-tree" role="tree" aria-label="概念层级列表" ref={rootRef}>
       {forest.map(entry => renderRow(entry, 0))}
     </div>
   );
 }
 
-function DetailPanel({
+function ConceptDetailBody({
   node,
   nodes,
   edges,
   pending,
-  onClose,
+  showNeighborhood,
+  onSelectNode,
   settings,
   onNavigate,
   onCaptureMaterial,
@@ -670,74 +385,83 @@ function DetailPanel({
   nodes: readonly KnowledgeGraphNode[];
   edges: KnowledgeGraphResponse['edges'];
   pending: KnowledgeGraphResponse['pendingProposals'];
-  onClose: () => void;
+  showNeighborhood: boolean;
+  onSelectNode: (id: string) => void;
   settings?: Settings | null | undefined;
   onNavigate?: ((href: string) => void) | undefined;
   onCaptureMaterial?: (() => void) | undefined;
-  onSelectQuestion?: (questionId: string) => void;
-  onCiteToCompanion?: (node: KnowledgeGraphNode) => void;
+  onSelectQuestion?: ((questionId: string) => void) | undefined;
+  onCiteToCompanion?: ((node: KnowledgeGraphNode) => void) | undefined;
 }) {
+  const nodeById = useMemo(() => new Map(nodes.map(n => [n.id, n])), [nodes]);
   const relations = useMemo(() => relatedEdges(node.id, nodes, edges, pending), [node.id, nodes, edges, pending]);
-  const [basisOpen, setBasisOpen] = useState(false);
-  const paperReview = node.mastery.recentPaperReview;
-  const basisRefs = node.mastery.basisRefs;
-  const [lesson, setLesson] = useState<{state: 'idle'} | {state: 'starting'} | {state: 'no-route'} | {state: 'error'; message: string}>({state: 'idle'});
-  const [paper, setPaper] = useState<{state: 'idle'} | {state: 'drawing'} | {state: 'empty'; message?: string | undefined} | {state: 'error'; message: string}>({state: 'idle'});
-  const [textbook, setTextbook] = useState<{state: 'idle'} | {state: 'generating'; mode: 'full' | 'cheatsheet'}>({state: 'idle'});
-  const [textbookError, setTextbookError] = useState<AuthoringUiError | null>(null);
-  const [authoring, setAuthoring] = useState(false);
-  const [authoringError, setAuthoringError] = useState<AuthoringUiError | null>(null);
-  const [authoredHref, setAuthoredHref] = useState('');
-  const [authoredOrigin, setAuthoredOrigin] = useState<string | null>(null);
-  const [authoredFromPool, setAuthoredFromPool] = useState(false);
-  const [authoredInteractive, setAuthoredInteractive] = useState(false);
-  const [authoredSelectionPlan, setAuthoredSelectionPlan] = useState<unknown>(null);
+  const [lesson, setLesson] = useState<{ state: 'idle' } | { state: 'starting' } | { state: 'no-route' } | { state: 'error'; message: string }>({ state: 'idle' });
+  const [paper, setPaper] = useState<{ state: 'idle' } | { state: 'drawing' } | { state: 'empty'; message?: string | undefined } | { state: 'error'; message: string }>({ state: 'idle' });
+  const [textbook, setTextbook] = useState<{ busy: 'full' | 'cheatsheet' | null; error: AuthoringUiError | null }>({ busy: null, error: null });
+  const [authoring, setAuthoring] = useState<{
+    busy: boolean;
+    error: AuthoringUiError | null;
+    href: string;
+    origin: string | null;
+    fromPool: boolean;
+    interactive: boolean;
+    selectionPlan: unknown;
+  }>({ busy: false, error: null, href: '', origin: null, fromPool: false, interactive: false, selectionPlan: null });
   const [authorFormat, setAuthorFormat] = useQuestionFormat();
+  const [flow, setFlow] = useState<RecordFlowView | null>(null);
   const lessonBusy = useRef(false);
   const paperBusy = useRef(false);
-  const lessonOperation = useRef<ClassroomWrite | undefined>(undefined);
-  const [flow, setFlow] = useState<RecordFlowView | null>(null);
-  const [flowLoaded, setFlowLoaded] = useState(false);
+  const lessonOp = useRef<ClassroomWrite | undefined>(undefined);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
     const controller = new AbortController();
     workspaceRecordFlow(node.id, controller.signal)
-      .then(result => {
-        if (controller.signal.aborted) return;
-        setFlow(result);
-        setFlowLoaded(true);
-      })
-      .catch(() => {
-        if (controller.signal.aborted) return;
-        setFlow(null);
-        setFlowLoaded(true);
-      });
-    return () => controller.abort();
+      .then(result => { if (!controller.signal.aborted) setFlow(result); })
+      .catch(() => { if (!controller.signal.aborted) setFlow(null); });
+    return () => {
+      mountedRef.current = false;
+      controller.abort();
+    };
   }, [node.id]);
+
+  // 1-hop 上游先修 + 易混邻居（及后继）
+  const upstreamPrereqs = useMemo(
+    () => relations.upstream.filter(r => !CONFUSABLE_KINDS.has(r.kind)),
+    [relations.upstream],
+  );
+  const confusableAndNext = useMemo(() => {
+    const confusableUp = relations.upstream.filter(r => CONFUSABLE_KINDS.has(r.kind));
+    const confusableDown = relations.downstream.filter(r => CONFUSABLE_KINDS.has(r.kind));
+    const otherDown = relations.downstream.filter(r => !CONFUSABLE_KINDS.has(r.kind));
+    const seen = new Set<string>();
+    return [...confusableUp, ...confusableDown, ...otherDown].filter(item => {
+      const k = `${item.id}:${item.kind}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  }, [relations.downstream, relations.upstream]);
 
   const startMicroLesson = async () => {
     if (lessonBusy.current || lesson.state === 'starting') return;
     const route = settings && chatRoute(settings, 'companion');
-    if (!route) {
-      setLesson({state: 'no-route'});
-      return;
-    }
+    if (!route) { setLesson({ state: 'no-route' }); return; }
     lessonBusy.current = true;
-    const operation = lessonOperation.current ?? {
-      path: '/classrooms',
-      body: {requestId: requestId(), topic: microLessonTopic(node), minutes: 10, route},
-    };
-    lessonOperation.current = operation;
-    setLesson({state: 'starting'});
+    const op = lessonOp.current ?? { path: '/classrooms', body: { requestId: requestId(), topic: microLessonTopic(node), minutes: 10, route } };
+    lessonOp.current = op;
+    setLesson({ state: 'starting' });
     try {
-      const room = await writeRoom(operation);
-      lessonOperation.current = undefined;
+      const room = await writeRoom(op);
+      lessonOp.current = undefined;
       rememberRoom(room.id, microLessonTopic(node));
+      if (!mountedRef.current) return;
       if (onNavigate) onNavigate(roomPath(room.id));
-      else setLesson({state: 'idle'});
+      else setLesson({ state: 'idle' });
     } catch (failure) {
-      if (rejected(failure)) lessonOperation.current = undefined;
-      setLesson({state: 'error', message: failure instanceof ApiError ? failure.message : '尚未收到开课回执，可重试。'});
+      if (rejected(failure)) lessonOp.current = undefined;
+      if (mountedRef.current) setLesson({ state: 'error', message: failure instanceof ApiError ? failure.message : '尚未收到开课回执，可重试。' });
     } finally {
       lessonBusy.current = false;
     }
@@ -746,493 +470,426 @@ function DetailPanel({
   const drawQuickPaper = async () => {
     if (paperBusy.current || paper.state === 'drawing') return;
     paperBusy.current = true;
-    setPaper({state: 'drawing'});
+    setPaper({ state: 'drawing' });
     try {
       const result = await api<unknown>(`/knowledge/graph/${encodeURIComponent(node.id)}/quick-paper`, {
         method: 'POST',
-        body: {requestId: requestId()},
+        body: { requestId: requestId() },
       });
+      if (!mountedRef.current) return;
       const parsed = parseQuickPaperResponse(result, '');
       if (parsed.kind === 'paper') {
         if (onNavigate) onNavigate(`/papers/${encodeURIComponent(parsed.paperId)}`);
-        else setPaper({state: 'idle'});
+        else setPaper({ state: 'idle' });
       } else {
-        setPaper({state: 'empty', message: parsed.message || undefined});
+        setPaper({ state: 'empty', message: parsed.message || undefined });
       }
     } catch (failure) {
-      if (failure instanceof ApiError && failure.status === 404) {
-        setPaper({state: 'empty'});
-      } else {
-        setPaper({state: 'error', message: failure instanceof Error ? failure.message : '抽题暂时失败，请稍后重试。'});
-      }
+      if (!mountedRef.current) return;
+      if (failure instanceof ApiError && failure.status === 404) setPaper({ state: 'empty' });
+      else setPaper({ state: 'error', message: failure instanceof Error ? failure.message : '抽题暂时失败，请稍后重试。' });
     } finally {
       paperBusy.current = false;
     }
   };
 
   const generateTextbook = async (mode: 'full' | 'cheatsheet') => {
-    if (textbook.state === 'generating') return;
-    setTextbook({state: 'generating', mode});
-    setTextbookError(null);
+    if (textbook.busy) return;
+    setTextbook({ busy: mode, error: null });
     try {
-      const result = await generatePersonalTextbook({requestId: requestId(), conceptId: node.id, topic: node.title, mode});
+      const result = await generatePersonalTextbook({ requestId: requestId(), conceptId: node.id, topic: node.title, mode });
       if (!result.href) throw new Error('教材生成回执未包含可打开的地址。');
-      navigateHref(result.href, onNavigate);
+      if (mountedRef.current) navigateHref(result.href, onNavigate);
     } catch (failure) {
-      setTextbookError(describeAuthoringError(failure));
-      setTextbook({state: 'idle'});
+      if (mountedRef.current) setTextbook({ busy: null, error: describeAuthoringError(failure) });
     }
   };
 
   const authorGapPaper = async () => {
-    if (authoring) return;
-    setAuthoring(true);
-    setAuthoringError(null);
-    setAuthoredHref('');
-    setAuthoredOrigin(null);
-    setAuthoredFromPool(false);
-    setAuthoredInteractive(false);
-    setAuthoredSelectionPlan(null);
+    if (authoring.busy) return;
+    setAuthoring({ busy: true, error: null, href: '', origin: null, fromPool: false, interactive: false, selectionPlan: null });
     try {
-      const result = await authorIqdbQuestions({requestId: requestId(), mode: 'concept_gap', conceptId: node.id, count: 2, issuePaper: true, format: authorFormat});
-      setAuthoredOrigin(describeAuthoringOrigin(result));
-      setAuthoredFromPool(result.source === 'variant_pool');
-      setAuthoredInteractive(result.questions.some(question => question.format === 'interactive'));
-      if (result.selectionPlan) setAuthoredSelectionPlan(result.selectionPlan);
+      const result = await authorIqdbQuestions({ requestId: requestId(), mode: 'concept_gap', conceptId: node.id, count: 2, issuePaper: true, format: authorFormat });
+      if (!mountedRef.current) return;
       const paperHref = result.paperHref || (result.paperId ? `/papers/${encodeURIComponent(result.paperId)}` : '');
-      const questionHref = result.questions[0]?.href;
-      if (result.selectionPlan) {
-        // 返回可解释选题方案时先展示方案与一键补缺，学习者自行决定是否开练。
-        const href = paperHref || questionHref;
-        if (href) setAuthoredHref(href);
+      const questionHref = result.questions[0]?.href ?? '';
+      const nextHref = paperHref || questionHref;
+      if (!result.selectionPlan && paperHref) {
+        navigateHref(paperHref, onNavigate);
         return;
       }
-      if (paperHref) {
-        if (onNavigate) onNavigate(paperHref);
-        else window.location.assign(paperHref);
-        return;
-      }
-      if (!questionHref) throw new Error('出题回执未包含可打开的题目或试卷。');
-      setAuthoredHref(questionHref);
+      if (!nextHref) throw new Error('出题回执未包含可打开的题目或试卷。');
+      setAuthoring({
+        busy: false,
+        error: null,
+        href: nextHref,
+        origin: describeAuthoringOrigin(result),
+        fromPool: result.source === 'variant_pool',
+        interactive: result.questions.some(q => q.format === 'interactive'),
+        selectionPlan: result.selectionPlan ?? null,
+      });
     } catch (failure) {
-      setAuthoringError(describeAuthoringError(failure));
-    } finally {
-      setAuthoring(false);
+      if (mountedRef.current) {
+        setAuthoring(prev => ({ ...prev, busy: false, error: describeAuthoringError(failure) }));
+      }
     }
   };
 
+  const statsLine = [
+    node.counts.questions > 0 ? `${node.counts.questions} 道关联题` : null,
+    node.counts.textbooks > 0 ? `${node.counts.textbooks} 个教材块` : null,
+    node.counts.notes > 0 ? `${node.counts.notes} 条笔记` : null,
+    node.counts.notionBlocks > 0 ? `${node.counts.notionBlocks} 处 Notion` : null,
+  ].filter(Boolean).join(' · ') || '暂无关联材料';
+
+  const paperReview = node.mastery.recentPaperReview;
+  const hasFlowEvidence = Boolean(
+    flow && (flow.provenance?.length || flow.derived?.length || flow.attempts.length || flow.misconceptions.length || flow.discussions.length),
+  );
+
   return (
-    <aside className="kg-detail" aria-label="节点详情">
-      <div className="kg-detail-head">
-        <div>
-          <p className={`kg-pill ${nodeToneClass(node.mastery.status)}`}>{masterySummary(node)}</p>
-          <h3 className="kg-detail-title">{node.title}</h3>
+    <div className="kg-detail-body">
+      {/* 焦点概念摘要 + 1-hop 上游先修与易混邻居轻量视图 */}
+      {showNeighborhood ? (
+        <SurfaceCard tone="low" pad="comfortable" className="kg-hop-stage" aria-label="1 跳概念邻域">
+          <NeighborColumn
+            title="上游先修（1-hop）"
+            emptyLabel="当前概念为基础起点，暂无上游先修"
+            items={upstreamPrereqs}
+            nodeById={nodeById}
+            onSelect={onSelectNode}
+          />
+          <SurfaceCard tone="lowest" pad="comfortable" className="kg-hop-center">
+            <Chip tone={MASTERY_TONE[node.mastery.status]}>{masterySummary(node)}</Chip>
+            <h3 className="kg-detail-title">{node.title}</h3>
+            <p className="kg-detail-hint">{masteryHint(node.mastery.status)}</p>
+            <p className="kg-detail-stats-line tnum">{statsLine}</p>
+          </SurfaceCard>
+          <NeighborColumn
+            title="易混邻居与后继"
+            emptyLabel="暂无易混或下游概念"
+            items={confusableAndNext}
+            nodeById={nodeById}
+            onSelect={onSelectNode}
+          />
+        </SurfaceCard>
+      ) : (
+        <div className="kg-mobile-focus">
+          <Chip tone={MASTERY_TONE[node.mastery.status]}>{masterySummary(node)}</Chip>
           <p className="kg-detail-hint">{masteryHint(node.mastery.status)}</p>
+          <p className="kg-detail-stats-line tnum">{statsLine}</p>
+          {(upstreamPrereqs.length > 0 || confusableAndNext.length > 0) && (
+            <div className="kg-mobile-neighbors">
+              {upstreamPrereqs.length > 0 && (
+                <NeighborColumn title="上游先修" emptyLabel="" items={upstreamPrereqs} nodeById={nodeById} onSelect={onSelectNode} />
+              )}
+              {confusableAndNext.length > 0 && (
+                <NeighborColumn title="易混邻居与后继" emptyLabel="" items={confusableAndNext} nodeById={nodeById} onSelect={onSelectNode} />
+              )}
+            </div>
+          )}
         </div>
-        <button type="button" className="kg-detail-close" onClick={onClose} aria-label="关闭详情">
-          <Icon name="close" />
-        </button>
-      </div>
-
-      <dl className="kg-detail-stats">
-        {node.counts.questions > 0 ? <div><dt>关联题</dt><dd>{node.counts.questions}</dd></div> : null}
-        {node.counts.textbooks > 0 ? <div><dt>教材块</dt><dd>{node.counts.textbooks}</dd></div> : null}
-        {node.counts.notes > 0 ? <div><dt>笔记</dt><dd>{node.counts.notes}</dd></div> : null}
-        {node.counts.notionBlocks > 0 ? <div><dt>Notion 块</dt><dd>{node.counts.notionBlocks}</dd></div> : null}
-        {Object.values(node.counts).every(value => value === 0) ? <p className="kg-detail-empty">暂无关联材料。</p> : null}
-      </dl>
-
-      <section className="kg-detail-section" aria-label="独立作答掌握度依据">
-        <button type="button" className="kg-detail-basis" onClick={() => setBasisOpen(open => !open)} aria-expanded={basisOpen}>
-          独立作答掌握度依据 · {basisDescription(basisRefs)}
-          <Icon name="chevron" />
-        </button>
-        {basisOpen ? (
-          <BasisList basisRefs={basisRefs} flow={flow} onNavigate={onNavigate} />
-        ) : null}
-      </section>
-      {paperReview && (
-        <section className="kg-detail-section" aria-label="历史纸卷核对记录（独立性未知）">
-          <h4 className="kg-detail-label">历史纸卷核对记录（独立性未知）</h4>
-          <p className="kg-detail-hint">{paperReview.correct} 对 · {paperReview.incorrect} 错</p>
-          <BasisList basisRefs={paperReview.basisRefs} flow={flow} onNavigate={onNavigate} />
-        </section>
       )}
 
-      {(flow && (flow.provenance?.length || flow.derived?.length)) ? (
-        <div className="kg-detail-section">
-          <p className="kg-detail-label">来源溯源</p>
-          {flow.provenance && flow.provenance.length > 0 ? (
-            <ul className="kg-prov-list">
-              {flow.provenance.map(entry => (
-                <li key={entry.id} className="kg-prov-item">
-                  {entry.href ? (
-                    <a className="kg-prov-link" href={entry.href}>
-                      <span className="kg-prov-badge">{entry.originBadge?.trim() || '来源'}</span>
-                      <span className="kg-prov-title">{entry.title}</span>
-                      {relationMeta(entry.relation)}
-                    </a>
-                  ) : (
-                    <span className="kg-prov-link kg-prov-link--static">
-                      <span className="kg-prov-badge">{entry.originBadge?.trim() || '来源'}</span>
-                      <span className="kg-prov-title">{entry.title}</span>
-                      {relationMeta(entry.relation)}
-                    </span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          {flow.derived && flow.derived.length > 0 ? (
-            <>
-              <p className="kg-detail-label kg-detail-label--sub">下游派生</p>
+      {/* 唯一主 CTA + 克制次级行动 */}
+      <div className="kg-detail-actions">
+        <Button variant="filled" loading={lesson.state === 'starting'} onClick={() => void startMicroLesson()}>
+          {lesson.state === 'starting' ? '正在开课…' : '开 10 分钟微课'}
+        </Button>
+        <Button variant="tonal" loading={paper.state === 'drawing'} onClick={() => void drawQuickPaper()}>
+          {paper.state === 'drawing' ? '正在抽题…' : '抽题自测'}
+        </Button>
+        <Button variant="outlined" size="sm" loading={textbook.busy === 'full'} disabled={textbook.busy !== null} onClick={() => void generateTextbook('full')}>
+          生成活教材
+        </Button>
+        <Button variant="outlined" size="sm" loading={textbook.busy === 'cheatsheet'} disabled={textbook.busy !== null} onClick={() => void generateTextbook('cheatsheet')}>
+          速查页
+        </Button>
+        {onSelectQuestion && node.counts.questions > 0 && (
+          <Button variant="text" size="sm" onClick={() => onSelectQuestion(node.id)}>查看关联题</Button>
+        )}
+        {onCiteToCompanion && (
+          <Button variant="text" size="sm" onClick={() => onCiteToCompanion(node)}>引用到同伴</Button>
+        )}
+        {onNavigate && (
+          <Button variant="text" size="sm" onClick={() => onNavigate(`/materials/records/${encodeURIComponent(node.id)}`)}>
+            完整脉络
+          </Button>
+        )}
+      </div>
+
+      {lesson.state === 'no-route' && (
+        <Banner tone="amber" action={onNavigate ? <Button variant="text" size="sm" onClick={() => onNavigate('/me?section=models')}>去设置</Button> : undefined}>
+          尚未配置教学模型，先去设置后即可开课。
+        </Banner>
+      )}
+      {lesson.state === 'starting' && <Banner tone="info">正在为你开课；首次生成课堂通常需要一到两分钟，请勿重复点击。</Banner>}
+      {lesson.state === 'error' && <Banner tone="danger">开课未完成：{lesson.message}，可直接重试。</Banner>}
+      {paper.state === 'error' && <Banner tone="danger">{paper.message}，可直接重试。</Banner>}
+      {textbook.busy && <Banner tone="info">正在生成个人活教材，请稍候。</Banner>}
+      {textbook.error && <AuthoringFeedback error={textbook.error} className="m3-banner" linkClassName="kg-detail-link" onNavigate={onNavigate} />}
+
+      {paper.state === 'empty' && (
+        <SurfaceCard tone="low" pad="compact" className="kg-detail-card">
+          <p className="kg-detail-card-title">该知识点暂无题库题</p>
+          {paper.message && <p className="kg-detail-card-sub">{paper.message}</p>}
+          <QuestionFormatPicker value={authorFormat} onChange={setAuthorFormat} disabled={authoring.busy} compact />
+          <div className="kg-detail-card-actions">
+            <Button variant="filled" size="sm" loading={authoring.busy} onClick={() => void authorGapPaper()}>
+              {authoring.busy ? '正在补题组卷…' : '按该概念 AI 补题并组卷'}
+            </Button>
+            {onCaptureMaterial && (
+              <Button variant="text" size="sm" onClick={onCaptureMaterial}>+ 交入练习</Button>
+            )}
+          </div>
+          {authoring.error && <AuthoringFeedback error={authoring.error} className="m3-banner" linkClassName="kg-detail-link" onNavigate={onNavigate} />}
+          {authoring.href && (
+            <Banner tone="sage" action={<Button variant="tonal" size="sm" href={authoring.href} onNavigate={onNavigate}>{authoring.selectionPlan ? '打开练习' : '打开首题'}</Button>}>
+              {authoring.origin ? `${authoring.origin} · ` : ''}
+              {authoring.fromPool ? '已备好新题。' : '已生成新题。'}{authoring.interactive ? '（含交互画板题）' : ''}
+            </Banner>
+          )}
+          {authoring.selectionPlan ? <SelectionPlanPanel source={authoring.selectionPlan} onNavigate={onNavigate} /> : null}
+        </SurfaceCard>
+      )}
+
+      {/* 依据与溯源默认折叠懒渲染，避免 1200px 瀑布 */}
+      <Disclosure variant="card" lazy summary={`独立作答掌握度依据 · ${basisDescription(node.mastery.basisRefs)}`}>
+        <BasisList basisRefs={node.mastery.basisRefs} flow={flow} onNavigate={onNavigate} />
+      </Disclosure>
+
+      {paperReview && (
+        <Disclosure variant="card" lazy summary={`历史纸卷核对（独立性未知 · ${paperReview.correct} 对 / ${paperReview.incorrect} 错）`}>
+          <BasisList basisRefs={paperReview.basisRefs} flow={flow} onNavigate={onNavigate} />
+        </Disclosure>
+      )}
+
+      {hasFlowEvidence && flow && (
+        <Disclosure variant="card" lazy summary="来源溯源与证据记录">
+          <div className="kg-prov-stack">
+            {flow.provenance && flow.provenance.length > 0 && (
               <ul className="kg-prov-list">
-                {flow.derived.map(entry => (
-                  <li key={entry.id} className="kg-prov-item">
-                    {entry.href ? (
-                      <a className="kg-prov-link" href={entry.href}>
-                        <span className="kg-prov-badge">{entry.originBadge?.trim() || '派生'}</span>
-                        <span className="kg-prov-title">{entry.title}</span>
-                        {relationMeta(entry.relation)}
-                      </a>
-                    ) : (
-                      <span className="kg-prov-link kg-prov-link--static">
-                        <span className="kg-prov-badge">{entry.originBadge?.trim() || '派生'}</span>
-                        <span className="kg-prov-title">{entry.title}</span>
-                        {relationMeta(entry.relation)}
-                      </span>
-                    )}
+                {flow.provenance.map(entry => (
+                  <li key={entry.id}>
+                    <a className="kg-prov-link" href={entry.href || undefined}>
+                      <span className="kg-basis-badge">{entry.originBadge?.trim() || '来源'}</span>
+                      <span className="kg-prov-title">{entry.title}</span>
+                      {relationLabel(entry.relation) && <span className="kg-prov-meta">{relationLabel(entry.relation)}</span>}
+                    </a>
                   </li>
                 ))}
               </ul>
-            </>
-          ) : null}
-        </div>
-      ) : null}
-
-      {(flow && (flow.attempts.length > 0 || flow.misconceptions.length > 0 || flow.discussions.length > 0)) ? (
-        <div className="kg-detail-section">
-          <p className="kg-detail-label">证据记录</p>
-          {flow.attempts.length > 0 ? (
-            <ul className="kg-prov-list">
-              {flow.attempts.slice(0, 4).map(attempt => (
-                <li key={attempt.attemptId + ':' + attempt.itemId} className="kg-prov-item">
-                  <a className="kg-prov-link" href={attempt.href}>
-                    <span className={`kg-prov-badge ${attempt.verdict === 'correct' ? 'kg-prov-badge--correct' : attempt.verdict === 'incorrect' ? 'kg-prov-badge--incorrect' : ''}`}>
-                      {attemptVerdictLabel(attempt.verdict)}
-                    </span>
-                    <span className="kg-prov-title">{attempt.paperTitle}</span>
-                    {attempt.errorStage ? <span className="kg-prov-meta">{errorStageLabel(attempt.errorStage)}</span> : null}
-                  </a>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          {flow.misconceptions.length > 0 ? (
-            <ul className="kg-prov-list">
-              {flow.misconceptions.slice(0, 3).map(item => (
-                <li key={item.id} className="kg-prov-item">
-                  {item.evidenceHref ? (
-                    <a className="kg-prov-link" href={item.evidenceHref}>
-                      <span className="kg-prov-badge kg-prov-badge--incorrect">错因</span>
-                      <span className="kg-prov-title">{item.summary}</span>
-                      {item.errorStage ? <span className="kg-prov-meta">{errorStageLabel(item.errorStage)}</span> : null}
+            )}
+            {flow.attempts.length > 0 && (
+              <ul className="kg-prov-list">
+                {flow.attempts.slice(0, 4).map(a => (
+                  <li key={`${a.attemptId}:${a.itemId}`}>
+                    <a className="kg-prov-link" href={a.href}>
+                      <Chip tone={a.verdict === 'correct' ? 'sage' : a.verdict === 'incorrect' ? 'amber' : 'neutral'}>{attemptVerdictLabel(a.verdict)}</Chip>
+                      <span className="kg-prov-title">{a.paperTitle}</span>
+                      {a.errorStage && <span className="kg-prov-meta">{errorStageLabel(a.errorStage)}</span>}
                     </a>
-                  ) : (
-                    <span className="kg-prov-link kg-prov-link--static">
-                      <span className="kg-prov-badge kg-prov-badge--incorrect">错因</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {flow.misconceptions.length > 0 && (
+              <ul className="kg-prov-list">
+                {flow.misconceptions.slice(0, 3).map(item => (
+                  <li key={item.id}>
+                    <a className="kg-prov-link" href={item.evidenceHref || undefined}>
+                      <Chip tone="amber">错因</Chip>
                       <span className="kg-prov-title">{item.summary}</span>
-                      {item.errorStage ? <span className="kg-prov-meta">{errorStageLabel(item.errorStage)}</span> : null}
-                    </span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          {flow.discussions.length > 0 ? (
-            <ul className="kg-prov-list">
-              {flow.discussions.slice(0, 3).map(item => (
-                <li key={item.sessionId + ':' + item.turnId} className="kg-prov-item">
-                  <a className="kg-prov-link" href={item.href}>
-                    <span className="kg-prov-badge">对话</span>
-                    <span className="kg-prov-title">{item.title}</span>
-                  </a>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
-      ) : null}
-
-      <div className="kg-detail-section">
-        <button
-          type="button"
-          className="kg-detail-full-flow"
-          onClick={() => {
-            if (onNavigate) onNavigate(`/materials/records/${encodeURIComponent(node.id)}`);
-          }}
-          disabled={!onNavigate}
-        >
-          查看完整数据脉络
-          <Icon name="arrow" />
-        </button>
-      </div>
-
-      {relations.upstream.length > 0 ? (
-        <div className="kg-detail-section">
-          <p className="kg-detail-label">先修与来源</p>
-          <ul className="kg-rel-list">
-            {relations.upstream.map(ref => (
-              <li key={`${ref.id}-up`}>
-                <span className="kg-rel-kind">{edgeKindLabel(ref.kind)}</span>
-                <span className="kg-rel-title">{ref.title}</span>
-                {ref.pending ? <span className="kg-rel-pending">待核对</span> : null}
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-
-      {relations.downstream.length > 0 ? (
-        <div className="kg-detail-section">
-          <p className="kg-detail-label">后继与去向</p>
-          <ul className="kg-rel-list">
-            {relations.downstream.map(ref => (
-              <li key={`${ref.id}-down`}>
-                <span className="kg-rel-kind">{edgeKindLabel(ref.kind)}</span>
-                <span className="kg-rel-title">{ref.title}</span>
-                {ref.pending ? <span className="kg-rel-pending">待核对</span> : null}
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-
-      <div className="kg-detail-actions">
-        <button type="button" className="primary-button" disabled={lesson.state === 'starting'} onClick={() => void startMicroLesson()}>
-          {lesson.state === 'starting' ? '正在开课…' : '开 10 分钟微课'}
-        </button>
-        <button type="button" className="tonal-button" disabled={paper.state === 'drawing'} onClick={() => void drawQuickPaper()}>
-          {paper.state === 'drawing' ? '正在抽题…' : '抽题自测'}
-        </button>
-        <div className="m3e-btn-group kg-textbook-actions" role="group" aria-label="生成概念教材">
-          <button type="button" className="tonal-button" disabled={textbook.state === 'generating'} onClick={() => void generateTextbook('full')}>
-            {textbook.state === 'generating' && textbook.mode === 'full' ? '正在生成…' : '生成活教材'}
-          </button>
-          <button type="button" className="tonal-button" disabled={textbook.state === 'generating'} onClick={() => void generateTextbook('cheatsheet')}>
-            {textbook.state === 'generating' && textbook.mode === 'cheatsheet' ? '正在生成…' : '生成速查页'}
-          </button>
-        </div>
-        {onSelectQuestion && node.counts.questions > 0 ? (
-          <button type="button" className="tonal-button" onClick={() => onSelectQuestion(node.id)}>
-            查看关联题
-          </button>
-        ) : null}
-        {onCiteToCompanion ? (
-          <button type="button" className="text-button" onClick={() => onCiteToCompanion(node)}>
-            引用到学习同伴
-          </button>
-        ) : null}
-      </div>
-
-      {lesson.state === 'no-route' ? (
-        <p className="kg-detail-notice" role="status">
-          尚未配置教学模型，先去设置后即可开课
-          {onNavigate ? (
-            <button type="button" className="kg-detail-link" onClick={() => onNavigate('/me?section=models')}>
-              去设置
-            </button>
-          ) : null}
-        </p>
-      ) : null}
-      {lesson.state === 'starting' ? (
-        <p className="kg-detail-notice" role="status">
-          正在为你开课；首次生成课堂通常需要一到两分钟，请勿重复点击。
-        </p>
-      ) : null}
-      {lesson.state === 'error' ? (
-        <p className="kg-detail-notice kg-detail-notice-error" role="alert">
-          开课未完成：{lesson.message}，可直接重试。
-        </p>
-      ) : null}
-      {paper.state === 'error' ? (
-        <p className="kg-detail-notice kg-detail-notice-error" role="alert">
-          {paper.message}，可直接重试。
-        </p>
-      ) : null}
-      {paper.state === 'empty' ? (
-        <div className="kg-detail-card">
-          <p className="kg-detail-card-title">该知识点暂无题库题</p>
-          {paper.message ? <p className="kg-detail-card-sub">{paper.message}</p> : null}
-          <div className="kg-detail-format">
-            <QuestionFormatPicker value={authorFormat} onChange={setAuthorFormat} disabled={authoring} compact />
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {flow.discussions.length > 0 && (
+              <ul className="kg-prov-list">
+                {flow.discussions.slice(0, 3).map(item => (
+                  <li key={`${item.sessionId}:${item.turnId}`}>
+                    <a className="kg-prov-link" href={item.href}>
+                      <span className="kg-basis-badge">对话</span>
+                      <span className="kg-prov-title">{item.title}</span>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
-          <div className="kg-detail-card-actions">
-            <button type="button" className="primary-button" disabled={authoring} onClick={() => void authorGapPaper()}>
-              {authoring ? '正在补题组卷…' : '按该概念 AI 补题并组卷'}
-            </button>
-            <button type="button" className="tonal-button" onClick={() => void startMicroLesson()}>
-              开 10 分钟微课
-            </button>
-            {onCaptureMaterial ? (
-              <button type="button" className="text-button" onClick={onCaptureMaterial}>
-                + 交入练习
-              </button>
-            ) : null}
-          </div>
-          {authoring && <p className="kg-detail-card-sub" role="status">正在生成 2 道概念题并组卷，请稍候。</p>}
-          {authoringError && <AuthoringFeedback error={authoringError} className="kg-detail-notice kg-detail-notice-error" linkClassName="kg-detail-link" onNavigate={onNavigate} />}
-          {authoredOrigin && !authoredHref && (
-            <p className="kg-detail-card-sub" role="status">{authoredOrigin}</p>
-          )}
-          {authoredHref && (
-            <p className="kg-detail-card-sub" role="status">
-              {authoredOrigin ? `${authoredOrigin} · ` : ''}
-              {authoredFromPool ? '已备好新题。' : '已生成新题。'}{authoredInteractive ? '（含交互画板题）' : ''}
-              {onNavigate ? <button type="button" className="kg-detail-link" onClick={() => onNavigate(authoredHref)}>{authoredSelectionPlan ? '打开练习' : '打开首题'}</button> : <a className="kg-detail-link" href={authoredHref}>{authoredSelectionPlan ? '打开练习' : '打开首题'}</a>}
-            </p>
-          )}
-          {authoredSelectionPlan ? <SelectionPlanPanel source={authoredSelectionPlan} onNavigate={onNavigate} /> : null}
-        </div>
-      ) : null}
-      {textbook.state === 'generating' && <p className="kg-detail-notice" role="status">正在生成个人活教材，请稍候，勿重复点击。</p>}
-      {textbookError && <AuthoringFeedback error={textbookError} className="kg-detail-notice kg-detail-notice-error" linkClassName="kg-detail-link" onNavigate={onNavigate} />}
-    </aside>
+        </Disclosure>
+      )}
+    </div>
   );
 }
 
-function KnowledgeGraphContent(props: KnowledgeGraphViewProps) {
-  const {data, loading, error, notFound} = useGraphData(props);
-  const [mode, setMode] = useState<GraphViewMode>('graph');
+export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
+  const [revision, setRevision] = useState(0);
+  useEffect(() => subscribeNotionConnection('rest', () => setRevision(v => v + 1)), []);
+
+  const { data, loading, error, notFound } = useGraphData(props, revision);
+  const isDesktop = useIsDesktop();
   const [filter, setFilter] = useState<MasteryFilter>('all');
+  const [searchText, setSearchText] = useState('');
+  const deferredQuery = useDeferredValue(searchText.trim().toLowerCase());
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const appliedFocusRef = useRef<string | null>(null);
   const focusNodeId = props.focusNodeId ?? null;
 
   const nodes = useMemo(() => data?.nodes ?? [], [data]);
   const edges = useMemo(() => data?.edges ?? [], [data]);
   const pending = useMemo(() => data?.pendingProposals ?? [], [data]);
 
-  const visibleNodes = useMemo(() => nodes.filter(node => matchesFilter(node, filter)), [nodes, filter]);
+  const counts = useMemo(() => {
+    let steady = 0;
+    let needsWork = 0;
+    let unknown = 0;
+    for (const node of nodes) {
+      if (node.mastery.status === 'steady') steady += 1;
+      else if (node.mastery.status === 'fading' || node.mastery.status === 'fragile') needsWork += 1;
+      else unknown += 1;
+    }
+    return { all: nodes.length, steady, needsWork, unknown };
+  }, [nodes]);
+
+  const visibleNodes = useMemo(
+    () =>
+      nodes.filter(
+        node => matchesFilter(node, filter) && (!deferredQuery || node.title.toLowerCase().includes(deferredQuery)),
+      ),
+    [deferredQuery, filter, nodes],
+  );
 
   const focusedInGraph = focusNodeId ? nodes.find(node => node.id === focusNodeId) ?? null : null;
   useEffect(() => {
-    if (!focusedInGraph) return;
+    if (!focusNodeId || !focusedInGraph) return;
+    if (appliedFocusRef.current === focusNodeId) return;
+    appliedFocusRef.current = focusNodeId;
     if (!matchesFilter(focusedInGraph, filter)) setFilter('all');
     setSelectedId(focusedInGraph.id);
-  }, [focusedInGraph, filter]);
+  }, [focusNodeId, focusedInGraph, filter]);
 
-  const layout = useMemo(
-    () => buildGraphLayout(visibleNodes, edges, pending),
-    [visibleNodes, edges, pending],
-  );
+  // 桌面端自动选中首个可见节点（优先薄弱/待固），右侧 1-hop 邻域即刻可用
+  const activeSelectedId = useMemo(() => {
+    if (selectedId && nodes.some(n => n.id === selectedId)) return selectedId;
+    if (!isDesktop) return null;
+    const priority = visibleNodes.find(n => n.mastery.status === 'fragile' || n.mastery.status === 'fading');
+    return (priority ?? visibleNodes[0])?.id ?? null;
+  }, [isDesktop, nodes, selectedId, visibleNodes]);
 
-  const selected = selectedId ? nodes.find(node => node.id === selectedId) ?? null : null;
-
-  const selectNode = useCallback((id: string) => {
-    setSelectedId(id);
-  }, []);
-
-  const clearSelection = useCallback(() => {
-    setSelectedId(null);
-  }, []);
+  const selected = activeSelectedId ? nodes.find(n => n.id === activeSelectedId) ?? null : null;
+  const selectNode = useCallback((id: string) => setSelectedId(id), []);
+  const clearSelection = useCallback(() => setSelectedId(null), []);
 
   if (loading) {
     return (
-      <section className="kg-shell" aria-busy="true">
-        <div className="kg-empty">
-          <p>正在整理知识图谱…</p>
-        </div>
-      </section>
+      <SurfaceCard tone="low" pad="comfortable" aria-busy="true">
+        <LoadingIndicator label="正在整理知识图谱…" />
+      </SurfaceCard>
     );
   }
-
   if (error) {
-    return (
-      <section className="kg-shell">
-        <div className="kg-empty">
-          <p>知识图谱暂时不可用：{error}</p>
-          <p className="kg-empty-sub">稍后再试，或先从教材与题目积累学习记录。</p>
-        </div>
-      </section>
-    );
+    return <EmptyState title={`知识图谱暂时不可用：${error}`} description="稍后再试，或先从教材与题目积累学习记录。" />;
   }
-
   if (notFound || nodes.length === 0) {
-    return (
-      <section className="kg-shell">
-        <div className="kg-empty">
-          <p>知识图谱还在生长中。</p>
-          <p className="kg-empty-sub">先从教材、题目或笔记开始学习，系统会逐步整理出概念之间的关系。</p>
-        </div>
-      </section>
-    );
+    return <EmptyState title="知识图谱还在生长中" description="先从教材、题目或笔记开始学习，系统会逐步整理出概念之间的关系。" />;
   }
 
   return (
-    <section className="kg-shell">
+    <section className="kg-shell" aria-label="知识图谱">
       <header className="kg-toolbar">
-        <div className="kg-segment" role="tablist" aria-label="视图切换">
-          {(['tree', 'graph'] as const).map(item => (
-            <button
-              key={item}
-              type="button"
-              role="tab"
-              aria-selected={mode === item}
-              className={`kg-segment-btn${mode === item ? ' kg-segment-active' : ''}`}
-              onClick={() => setMode(item)}
-            >
-              {item === 'tree' ? '树状视图' : '图谱视图'}
+        <ConnectedGroup
+          size="sm"
+          ariaLabel="掌握状态筛选"
+          value={filter}
+          onChange={setFilter}
+          options={[
+            { value: 'all', label: '全部', badge: counts.all },
+            { value: 'needs-work', label: '待固与薄弱', badge: counts.needsWork || undefined },
+            { value: 'steady', label: '已稳', badge: counts.steady || undefined },
+            { value: 'unknown', label: '尚待核对', badge: counts.unknown || undefined },
+          ]}
+        />
+        <label className="kg-search">
+          <Icon name="search" />
+          <input
+            type="search"
+            aria-label="搜索概念"
+            value={searchText}
+            onChange={e => setSearchText(e.target.value)}
+            placeholder="搜索概念…"
+          />
+          {searchText && (
+            <button type="button" className="kg-search-clear" aria-label="清除搜索" onClick={() => setSearchText('')}>
+              <Icon name="close" />
             </button>
-          ))}
-        </div>
-        <div className="kg-filters" role="group" aria-label="掌握状态筛选">
-          {FILTERS.map(item => (
-            <button
-              key={item.id}
-              type="button"
-              className={`kg-filter${filter === item.id ? ' kg-filter-active' : ''}`}
-              onClick={() => setFilter(item.id)}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
+          )}
+        </label>
       </header>
 
-      <div className="kg-body">
-        <div className="kg-main">
-          {mode === 'graph' ? (
-            <GraphCanvas layout={layout} selectedId={selectedId} onSelect={selectNode} focusNodeId={focusedInGraph?.id ?? null} />
-          ) : (
-            <TreeView nodes={visibleNodes} edges={edges} pending={pending} selectedId={selectedId} onSelect={selectNode} focusNodeId={focusedInGraph?.id ?? null} />
-          )}
-        </div>
-        {selected ? (
-          <DetailPanel
-            key={selected.id}
-            node={selected}
-            nodes={nodes}
+      <div className="kg-layout">
+        <div className="kg-list-pane">
+          <TreeList
+            nodes={visibleNodes}
             edges={edges}
             pending={pending}
-            onClose={clearSelection}
-            settings={props.settings}
-            onNavigate={props.onNavigate}
-            onCaptureMaterial={props.onCaptureMaterial}
-            {...(props.onSelectQuestion ? {onSelectQuestion: props.onSelectQuestion} : {})}
-            {...(props.onCiteToCompanion ? {onCiteToCompanion: props.onCiteToCompanion} : {})}
+            selectedId={activeSelectedId}
+            onSelect={selectNode}
+            focusNodeId={focusedInGraph?.id ?? null}
           />
-        ) : null}
+        </div>
+
+        {isDesktop && selected && (
+          <aside className="kg-detail-pane" aria-label="概念邻域与详情">
+            <ConceptDetailBody
+              key={selected.id}
+              node={selected}
+              nodes={nodes}
+              edges={edges}
+              pending={pending}
+              showNeighborhood
+              onSelectNode={selectNode}
+              settings={props.settings}
+              onNavigate={props.onNavigate}
+              onCaptureMaterial={props.onCaptureMaterial}
+              onSelectQuestion={props.onSelectQuestion}
+              onCiteToCompanion={props.onCiteToCompanion}
+            />
+          </aside>
+        )}
       </div>
+
+      {!isDesktop && (
+        <SideSheet
+          open={Boolean(selected)}
+          onClose={clearSelection}
+          title={selected?.title ?? ''}
+          subtitle={selected ? masterySummary(selected) : undefined}
+          mobileMode="bottom-sheet"
+        >
+          {selected && (
+            <ConceptDetailBody
+              key={selected.id}
+              node={selected}
+              nodes={nodes}
+              edges={edges}
+              pending={pending}
+              showNeighborhood={false}
+              onSelectNode={selectNode}
+              settings={props.settings}
+              onNavigate={props.onNavigate}
+              onCaptureMaterial={props.onCaptureMaterial}
+              onSelectQuestion={props.onSelectQuestion}
+              onCiteToCompanion={props.onCiteToCompanion}
+            />
+          )}
+        </SideSheet>
+      )}
     </section>
   );
 }
 
 export function KnowledgeGraphPanel(props: KnowledgeGraphViewProps) {
   return <KnowledgeGraphView {...props} />;
-}
-
-export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
-  const [revision, setRevision] = useState(0);
-  useEffect(() => subscribeNotionConnection('rest', () => setRevision(value => value + 1)), []);
-  return <KnowledgeGraphContent key={revision} {...props} />;
 }

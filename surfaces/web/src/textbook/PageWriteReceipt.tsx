@@ -28,12 +28,12 @@ export function PageWriteReceipt({ id, rev, title, page }: Props) {
     }
   }
   return <li className="page-write">
-    <div><strong>{title}</strong> · 第 {rev} 版</div>
+    <div><strong>{title}</strong></div>
     {page.status === 'proposed'
       ? <ProposalDetails id={id} rev={rev} proposalId={page.proposalId} />
       : <span role="status">{{ saved: '已保存到个人教材', withdrawn: '新建教材页已撤回', reverted: '修改已撤回，已恢复先前内容',
           changed: '教材已变更，无法撤回原版本。', proposed: '' }[status]}</span>}
-    {status !== 'withdrawn' && <a href={'/textbooks/page' + link({ id, rev })}>打开教材第 {rev} 版</a>}
+    {status !== 'withdrawn' && <a href={'/textbooks/page' + link({ id, rev })}>打开教材</a>}
     {status === 'saved' && <button className="tonal-button" disabled={busy} onClick={undo}>{busy ? '正在撤回…' : '撤回教材写入'}</button>}
     {error && <span role="alert">{error}</span>}
   </li>;

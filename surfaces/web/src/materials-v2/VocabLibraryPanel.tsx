@@ -66,7 +66,7 @@ function DeckMenu({ deck, onChanged, onError }: { readonly deck: MemorizeDeckSum
       <button type="button" role="option" aria-selected={deck.enabled} disabled={busy} onClick={() => void toggleEnabled()}>
         {deck.enabled ? '暂停今日任务编排' : '加入今日任务编排'}
       </button>
-      <p className="vocab-menu-note">用途说明：这本词书只用于你这台设备上的背诵编排与作答记录；整包删除后词条、媒体与学习进度一并清除，不可恢复（数据主权 D06）。</p>
+      <p className="vocab-menu-note">用途说明：这本词书只用于你这台设备上的背诵编排与作答记录；整包删除后词条、媒体与学习进度一并清除，不可恢复。</p>
       <button type="button" className="vocab-danger" disabled={busy} onClick={() => void erase()}>
         {confirming ? '再点一次确认整包删除' : '整包删除这本词书'}
       </button>

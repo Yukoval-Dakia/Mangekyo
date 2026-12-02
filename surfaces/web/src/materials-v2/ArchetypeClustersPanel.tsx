@@ -1,5 +1,6 @@
-import { useId, useMemo, useState } from 'react';
+import { memo, useId, useMemo, useState } from 'react';
 import { Icon } from '../icons';
+import { Banner, Button, Chip, EmptyState, SurfaceCard, type ChipTone } from '../ui';
 import { formatMasterySummary, MASTERY_META, normalizeArchetypeFolding } from './archetype-adapter';
 import { CiteIcon, PromptDisclosure, ViewProvenanceLink } from './ProvenanceWidgets';
 import type {
@@ -7,6 +8,7 @@ import type {
   CompanionCitationPayload,
   NormalizedArchetypeCluster,
   NormalizedArchetypeConflict,
+  NormalizedMasteryState,
   PracticeQuestionPayload,
   RepresentativeStatus,
 } from './types';
@@ -17,15 +19,12 @@ const REPRESENTATIVE_DISABLED_NOTE: Readonly<Record<Exclude<RepresentativeStatus
   no_handle: '暂无可开练的未稳代表题',
 };
 
-function ConflictIcon() {
-  return (
-    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 3.5 2.8 19.5h18.4L12 3.5Z" />
-      <path d="M12 10v4.2" />
-      <path d="M12 17.2h.01" />
-    </svg>
-  );
-}
+const MASTERY_CHIP_TONE: Readonly<Record<NormalizedMasteryState, ChipTone>> = {
+  steady: 'sage',
+  due: 'amber',
+  weak: 'danger',
+  unknown: 'neutral',
+};
 
 function MasteryBar({ cluster }: { readonly cluster: NormalizedArchetypeCluster }) {
   const total = Math.max(cluster.coveredQuestionCount, 1);
@@ -45,18 +44,7 @@ function MasteryBar({ cluster }: { readonly cluster: NormalizedArchetypeCluster 
   );
 }
 
-function formatCoverageHeadline(cluster: NormalizedArchetypeCluster): string {
-  const dimensionSuffix =
-    cluster.variationDimensionCounts.length > 0
-      ? ` · ${cluster.variationDimensionCounts.length} 个变形维度`
-      : '';
-  if (cluster.originalCount > 0) {
-    return `学透此母题覆盖 ${cluster.originalCount} 道原卷题${dimensionSuffix}`;
-  }
-  return `学透此母题覆盖 ${cluster.coveredQuestionCount} 道题${dimensionSuffix}`;
-}
-
-function ArchetypeClusterCoverageCard({
+const ArchetypeClusterCoverageCard = memo(function ArchetypeClusterCoverageCard({
   cluster,
   mistakesOnly,
   busyActionKey,
@@ -79,10 +67,8 @@ function ArchetypeClusterCoverageCard({
   const summary = formatMasterySummary(cluster);
   const actionableRep = cluster.actionableRepresentative;
   const displayRep = actionableRep ?? cluster.representativeMember ?? cluster.members[0];
-  const repMasteryMeta = displayRep ? MASTERY_META[displayRep.mastery] : null;
   const repActionKey = `rep:${cluster.key}`;
   const clusterCiteKey = `cite-cluster:${cluster.key}`;
-  const coverageHeadline = formatCoverageHeadline(cluster);
 
   const filteredMembers = useMemo(() => {
     if (!mistakesOnly || showAllInMistakes) return cluster.members;
@@ -95,92 +81,59 @@ function ArchetypeClusterCoverageCard({
   const representativeHint = actionableRep
     ? [actionableRep.sourceLabel, actionableRep.positionLabel].filter(Boolean).join(' · ')
     : null;
+  const coveredCount = cluster.originalCount > 0 ? cluster.originalCount : cluster.coveredQuestionCount;
+
+  // 折叠态最多 2 枚胶囊：错题优先 + 掌握态摘要
+  const statusChip =
+    cluster.counts.weak > 0
+      ? { tone: 'danger' as ChipTone, label: `未稳 ${cluster.counts.weak}` }
+      : cluster.counts.due > 0
+        ? { tone: 'amber' as ChipTone, label: `待固 ${cluster.counts.due}` }
+        : cluster.counts.steady === cluster.coveredQuestionCount && cluster.coveredQuestionCount > 0
+          ? { tone: 'sage' as ChipTone, label: '已稳' }
+          : { tone: 'neutral' as ChipTone, label: '待核对' };
 
   return (
-    <article className="mv2-cluster-card" data-expanded={expanded ? 'true' : 'false'}>
+    <SurfaceCard as="article" tone="low" pad="none" className="mv2-cluster-card" data-expanded={expanded ? 'true' : 'false'}>
       <div className="mv2-cluster-top">
-        <button
-          type="button"
-          className="mv2-cluster-toggle"
-          aria-expanded={expanded}
-          aria-controls={panelId}
-          onClick={() => setExpanded(previous => !previous)}
-        >
-          <div className="mv2-cluster-heading">
-            <div className="mv2-cluster-kicker">
-              <span className="mv2-kicker-tag">母题聚簇</span>
-              <span className="mv2-coverage-banner">{coverageHeadline}</span>
-              {repMasteryMeta && (
-                <span className={`mv2-pill mv2-pill-${repMasteryMeta.tone}`}>
-                  代表题 · {repMasteryMeta.label}
-                </span>
-              )}
-              {cluster.hasMistake && <span className="mv2-pill mv2-pill-weak">含错题</span>}
-            </div>
-
-            <h3 className="mv2-cluster-title">{cluster.title}</h3>
-
-            <div className="mv2-count-row">
-              <span className="mv2-count-primary">{summary.primary}</span>
-              <span className="mv2-origin-chip">原卷题 {cluster.originalCount}</span>
-              <span className="mv2-origin-chip">非卷题 {cluster.nonPaperCount}</span>
-              {summary.unknownNote && (
-                <span className="mv2-pill mv2-pill-unknown">{summary.unknownNote}</span>
-              )}
-            </div>
-
-            {cluster.variationDimensionCounts.length > 0 && (
-              <div className="mv2-dimension-row" aria-label="变形维度">
-                {cluster.variationDimensionCounts.map(({ dimension, evidenceCount }) => (
-                  <span key={dimension} className="mv2-dimension-chip">
-                    <span>{dimension}</span>
-                    {evidenceCount > 0 && (
-                      <span className="mv2-dimension-count" aria-label={`${evidenceCount} 条变式依据`}>
-                        ×{evidenceCount}
-                      </span>
-                    )}
-                  </span>
-                ))}
-              </div>
-            )}
-
-            <MasteryBar cluster={cluster} />
-          </div>
-
-          <span className="mv2-expand-indicator" aria-hidden="true">
-            <span>{expanded ? '收起成员题' : `展开 ${cluster.coveredQuestionCount} 道题`}</span>
-            <span className="mv2-chevron">
-              <Icon name="chevron" />
-            </span>
-          </span>
-        </button>
-
-        {cluster.variants.length > 0 && (
-          <div className="mv2-variant-edges" aria-label="变式连边">
-            <span className="mv2-variant-edges-label">变式连边</span>
-            <ul className="mv2-variant-edge-list">
-              {cluster.variants.slice(0, expanded ? cluster.variants.length : 2).map(edge => (
-                <li key={edge.key} className="mv2-variant-edge-item">
-                  <span className="mv2-variant-edge-path">
-                    {edge.fromLabel} → {edge.toLabel}
-                  </span>
-                  <span className="mv2-variant-edge-changes">
-                    {edge.changed.map(change => (
-                      <span key={change} className="mv2-dimension-chip">{change}</span>
-                    ))}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-
-        <div className="mv2-cluster-actions">
-          <div className="mv2-practice-slot">
+        {/* Layer 1: 标题 + ≤2 枚胶囊 + 展开控制 */}
+        <div className="mv2-cluster-head">
+          <h3 className="mv2-cluster-title">{cluster.title}</h3>
+          <div className="mv2-cluster-signals">
+            {cluster.hasMistake && <Chip tone="danger">含错题</Chip>}
+            <Chip tone={statusChip.tone}>{statusChip.label}</Chip>
             <button
               type="button"
-              className="mv2-btn mv2-btn-primary"
-              disabled={!actionableRep || busyActionKey !== null || !onPractice}
+              className="mv2-expand-indicator"
+              aria-expanded={expanded}
+              aria-controls={panelId}
+              onClick={() => setExpanded(previous => !previous)}
+            >
+              <span>{expanded ? '收起' : `${cluster.coveredQuestionCount} 题`}</span>
+              <span className="mv2-chevron" aria-hidden="true">
+                <Icon name="chevron" />
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* Layer 2: 紧凑进度条 + 一行覆盖数字 */}
+        <div className="mv2-cluster-progress">
+          <MasteryBar cluster={cluster} />
+          <span className="mv2-count-inline tnum">
+            覆盖 {coveredCount} 题 · 已稳 {cluster.counts.steady} / 待固 {cluster.counts.unsteady}
+            {cluster.variationDimensionCounts.length > 0 ? ` · ${cluster.variationDimensionCounts.length} 项变形` : ''}
+          </span>
+        </div>
+
+        {/* Layer 3: 主 CTA + 轻量次级动作 */}
+        <div className="mv2-cluster-actions">
+          <div className="mv2-practice-slot">
+            <Button
+              variant="filled"
+              size="sm"
+              loading={busyActionKey === repActionKey}
+              disabled={!actionableRep || (busyActionKey !== null && busyActionKey !== repActionKey) || !onPractice}
               onClick={() => {
                 if (!actionableRep || !onPractice) return;
                 onPractice(repActionKey, {
@@ -196,74 +149,89 @@ function ArchetypeClusterCoverageCard({
               }}
             >
               {busyActionKey === repActionKey ? '正在开练…' : '练代表题'}
-            </button>
-            {actionableRep && representativeHint ? (
-              <span className="mv2-action-hint">代表题：{representativeHint}</span>
-            ) : cluster.representativeStatus !== 'actionable' ? (
-              <span className="mv2-action-hint">{REPRESENTATIVE_DISABLED_NOTE[cluster.representativeStatus]}</span>
-            ) : null}
+            </Button>
+            <span className="mv2-action-hint">
+              {actionableRep && representativeHint
+                ? representativeHint
+                : cluster.representativeStatus !== 'actionable'
+                  ? REPRESENTATIVE_DISABLED_NOTE[cluster.representativeStatus]
+                  : null}
+            </span>
           </div>
 
           <div className="mv2-cluster-secondary-actions">
             {onCite && (
-              <button
-                type="button"
-                className="mv2-btn mv2-btn-ghost"
+              <Button
+                variant="text"
+                size="sm"
+                icon={<CiteIcon />}
                 onClick={() =>
                   onCite(clusterCiteKey, {
                     kind: 'archetype',
                     title: cluster.title,
                     archetypeTitle: cluster.title,
-                    sourceLabel: `${coverageHeadline} · ${summary.primary}${summary.unknownNote ? ` · ${summary.unknownNote}` : ''}`,
+                    sourceLabel: `${summary.primary}${summary.unknownNote ? ` · ${summary.unknownNote}` : ''}`,
                     ...(displayRep?.prompt ? { prompt: displayRep.prompt } : {}),
                     ...(displayRep?.mastery ? { mastery: displayRep.mastery } : {}),
                     ...(displayRep?.questionRef ? { questionRef: displayRep.questionRef } : {}),
                   })
                 }
               >
-                <CiteIcon />
-                <span>{citedKey === clusterCiteKey ? '已引用到同伴' : '引用到同伴'}</span>
-              </button>
+                {citedKey === clusterCiteKey ? '已引用' : '引用到同伴'}
+              </Button>
             )}
-            {displayRep?.questionRef && (
-              <ViewProvenanceLink id={displayRep.questionRef.id} onNavigate={onNavigate} />
-            )}
+            {displayRep?.questionRef && <ViewProvenanceLink id={displayRep.questionRef.id} onNavigate={onNavigate} />}
           </div>
         </div>
       </div>
 
       {expanded && (
         <div id={panelId} className="mv2-cluster-panel">
+          {(cluster.variationDimensionCounts.length > 0 || cluster.variants.length > 0) && (
+            <div className="mv2-variant-edges" aria-label="变形维度与连边">
+              {cluster.variationDimensionCounts.length > 0 && (
+                <div className="mv2-dimension-row">
+                  {cluster.variationDimensionCounts.map(({ dimension, evidenceCount }) => (
+                    <span key={dimension} className="mv2-dimension-chip">
+                      {dimension}
+                      {evidenceCount > 0 ? <strong className="tnum"> ×{evidenceCount}</strong> : null}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {cluster.variants.length > 0 && (
+                <ul className="mv2-variant-edge-list">
+                  {cluster.variants.map(edge => (
+                    <li key={edge.key} className="mv2-variant-edge-item">
+                      <span className="mv2-variant-edge-path">{edge.fromLabel} → {edge.toLabel}</span>
+                      <span className="mv2-muted">{edge.changed.join(' · ')}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
           <div className="mv2-panel-header">
             <span>
               {mistakesOnly && !showAllInMistakes && filteredMembers.length < cluster.members.length
-                ? `已筛选待固与错题（${filteredMembers.length} / ${cluster.members.length} 题）`
-                : `簇内已获准题目（原卷 ${cluster.originalCount} · 非卷 ${cluster.nonPaperCount}）`}
+                ? `待固与错题（${filteredMembers.length} / ${cluster.members.length} 题）`
+                : `簇内题目（原卷 ${cluster.originalCount} · 非卷 ${cluster.nonPaperCount}）`}
             </span>
             {mistakesOnly && filteredMembers.length < cluster.members.length && (
-              <button
-                type="button"
-                className="mv2-inline-link"
-                onClick={() => setShowAllInMistakes(true)}
-              >
-                查看本簇全部 {cluster.members.length} 题
-              </button>
+              <Button variant="text" size="sm" onClick={() => setShowAllInMistakes(true)}>
+                查看全部 {cluster.members.length} 题
+              </Button>
             )}
             {mistakesOnly && showAllInMistakes && (
-              <button
-                type="button"
-                className="mv2-inline-link"
-                onClick={() => setShowAllInMistakes(false)}
-              >
+              <Button variant="text" size="sm" onClick={() => setShowAllInMistakes(false)}>
                 仅看待固与错题
-              </button>
+              </Button>
             )}
           </div>
 
           <ul className="mv2-member-list">
             {filteredMembers.map(member => {
-              const isActionableRep = actionableRep?.key === member.key;
-              const isDesignatedRep = !isActionableRep && displayRep?.key === member.key;
               const memberPracticeKey = `member:${cluster.key}:${member.key}`;
               const memberCiteKey = `cite-member:${cluster.key}:${member.key}`;
               const masteryMeta = MASTERY_META[member.mastery];
@@ -273,33 +241,21 @@ function ArchetypeClusterCoverageCard({
               return (
                 <li key={member.key} className="mv2-member-item">
                   <div className="mv2-member-meta">
-                    <time className="mv2-anchor-date" dateTime={member.dateLabel ?? undefined}>
-                      {member.dateLabel ?? '日期未记'}
-                    </time>
-                    <span className="mv2-anchor-source">{anchorParts}</span>
-                    <span className="mv2-origin-chip">
-                      {member.origin === 'original' ? '原卷题' : '非卷题'}
+                    <span className="mv2-anchor-source">
+                      {member.dateLabel ? `${member.dateLabel} · ` : ''}{anchorParts}
                     </span>
-                    <span className={`mv2-pill mv2-pill-${masteryMeta.tone}`}>
-                      {masteryMeta.label}
-                    </span>
-                    {isActionableRep && <span className="mv2-pill mv2-pill-rep">未稳代表题</span>}
-                    {isDesignatedRep && <span className="mv2-pill mv2-pill-rep">代表题</span>}
-                    {member.isMistake && <span className="mv2-pill mv2-pill-weak">错题记录</span>}
+                    <Chip tone={MASTERY_CHIP_TONE[member.mastery]}>{masteryMeta.label}</Chip>
+                    {member.isMistake && <Chip tone="danger">错题</Chip>}
                   </div>
-
-                  {member.title !== anchorParts && (
-                    <p className="mv2-member-title">{member.title}</p>
-                  )}
-
+                  {member.title !== anchorParts && <p className="mv2-member-title">{member.title}</p>}
                   <PromptDisclosure prompt={member.prompt} />
-
                   <div className="mv2-item-actions">
                     {canPracticeMember && onPractice && (
-                      <button
-                        type="button"
-                        className="mv2-btn mv2-btn-tonal mv2-btn-sm"
-                        disabled={busyActionKey !== null}
+                      <Button
+                        variant="tonal"
+                        size="sm"
+                        loading={busyActionKey === memberPracticeKey}
+                        disabled={busyActionKey !== null && busyActionKey !== memberPracticeKey}
                         onClick={() =>
                           onPractice(memberPracticeKey, {
                             kind: 'cluster-member',
@@ -314,12 +270,13 @@ function ArchetypeClusterCoverageCard({
                         }
                       >
                         {busyActionKey === memberPracticeKey ? '正在开练…' : '练这道题'}
-                      </button>
+                      </Button>
                     )}
                     {onCite && (
-                      <button
-                        type="button"
-                        className="mv2-btn mv2-btn-ghost mv2-btn-sm"
+                      <Button
+                        variant="text"
+                        size="sm"
+                        icon={<CiteIcon />}
                         onClick={() =>
                           onCite(memberCiteKey, {
                             kind: member.isMistake ? 'mistake' : 'question',
@@ -339,9 +296,8 @@ function ArchetypeClusterCoverageCard({
                           })
                         }
                       >
-                        <CiteIcon />
-                        <span>{citedKey === memberCiteKey ? '已引用' : '引用到同伴'}</span>
-                      </button>
+                        {citedKey === memberCiteKey ? '已引用' : '引用到同伴'}
+                      </Button>
                     )}
                     <ViewProvenanceLink id={member.questionRef?.id} onNavigate={onNavigate} />
                   </div>
@@ -351,39 +307,17 @@ function ArchetypeClusterCoverageCard({
           </ul>
         </div>
       )}
-    </article>
+    </SurfaceCard>
   );
-}
+});
 
 function ArchetypeConflictsAlert({ conflicts }: { readonly conflicts: readonly NormalizedArchetypeConflict[] }) {
   if (conflicts.length === 0) return null;
   return (
-    <aside className="mv2-conflict-banner" role="alert" aria-label="多母题归属冲突提示">
-      <div className="mv2-conflict-head">
-        <span className="mv2-conflict-icon">
-          <ConflictIcon />
-        </span>
-        <div>
-          <h3>发现 {conflicts.length} 道题目存在多母题归属冲突</h3>
-          <p>
-            系统未静默丢弃这些题目，已暂停自动折叠归并，等待确认主归属母题。
-          </p>
-        </div>
-      </div>
-      <ul className="mv2-conflict-list">
-        {conflicts.map(conflict => (
-          <li key={conflict.key} className="mv2-conflict-item">
-            <span className="mv2-conflict-question">{conflict.questionLabel}</span>
-            <div className="mv2-conflict-groups">
-              {conflict.groupLabels.map(groupLabel => (
-                <span key={groupLabel} className="mv2-pill mv2-pill-due">{groupLabel}</span>
-              ))}
-              <span className="mv2-origin-chip">{conflict.membershipCount} 条归属记录</span>
-            </div>
-          </li>
-        ))}
-      </ul>
-    </aside>
+    <Banner tone="amber">
+      <strong>发现 {conflicts.length} 道题目存在多母题归属冲突</strong>，已暂停自动折叠归并：
+      {conflicts.map(c => c.questionLabel).join('、')}
+    </Banner>
   );
 }
 
@@ -402,57 +336,39 @@ export function ArchetypeClustersPanel({
   showSummaryHeader = true,
   emptyMode = 'hidden',
   emptyTitle = '还没有母题归簇',
-  emptyDescription = '导入更多练习卷后，同源变式会自动收束到母题覆盖卡中。',
+  emptyDescription = '导入更多练习卷后，同源变式会自动收束到母题卡片中。',
 }: ArchetypeClustersPanelProps) {
   const normalizedProjection = useMemo(
     () => (projection ? normalizeArchetypeFolding(projection, catalogQuestions, mistakes) : null),
     [catalogQuestions, mistakes, projection],
   );
-
   const clusters = providedClusters ?? normalizedProjection?.clusters ?? [];
   const conflicts = providedConflicts ?? normalizedProjection?.conflicts ?? [];
 
   const totals = useMemo(() => {
     let original = 0;
     let nonPaper = 0;
-    const dimensions = new Set<string>();
     for (const cluster of clusters) {
       original += cluster.originalCount;
       nonPaper += cluster.nonPaperCount;
-      for (const dim of cluster.variationDimensions) dimensions.add(dim);
     }
-    return { original, nonPaper, dimensionCount: dimensions.size };
+    return { original, nonPaper };
   }, [clusters]);
 
   if (clusters.length === 0 && conflicts.length === 0) {
     if (emptyMode === 'hidden') return null;
-    return (
-      <div className="mv2-empty-card">
-        <h3>{emptyTitle}</h3>
-        <p className="mv2-muted">{emptyDescription}</p>
-      </div>
-    );
+    return <EmptyState title={emptyTitle} description={emptyDescription} />;
   }
 
   return (
     <div className="mv2-archetype-panel">
       {showSummaryHeader && clusters.length > 0 && (
-        <div className="mv2-coverage-ribbon" role="status">
-          <div className="mv2-coverage-ribbon-main">
-            <span className="mv2-kicker-tag">母题聚簇覆盖</span>
-            <strong>
-              {clusters.length} 个母题簇 · 覆盖 {totals.original} 道原卷题
-              {totals.nonPaper > 0 ? ` + ${totals.nonPaper} 道非卷题` : ''}
-            </strong>
-          </div>
-          {totals.dimensionCount > 0 && (
-            <span className="mv2-origin-chip">提炼 {totals.dimensionCount} 种变形维度</span>
-          )}
-        </div>
+        <p className="mv2-coverage-line tnum" role="status">
+          共 {clusters.length} 个母题簇 · 覆盖 {totals.original} 道原卷题
+          {totals.nonPaper > 0 ? ` + ${totals.nonPaper} 道非卷题` : ''}
+        </p>
       )}
-
       <ArchetypeConflictsAlert conflicts={conflicts} />
-
       {clusters.length > 0 ? (
         <div className="mv2-cluster-list">
           {clusters.map(cluster => (
@@ -469,10 +385,7 @@ export function ArchetypeClustersPanel({
           ))}
         </div>
       ) : emptyMode === 'card' ? (
-        <div className="mv2-empty-card">
-          <h3>{emptyTitle}</h3>
-          <p className="mv2-muted">{emptyDescription}</p>
-        </div>
+        <EmptyState title={emptyTitle} description={emptyDescription} />
       ) : null}
     </div>
   );
