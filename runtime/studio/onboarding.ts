@@ -8,6 +8,7 @@ import { applyOnboardingProposalHost, buildOnboardingStatusView, readOnboardingS
 import { buildSubQuestionAsset } from '../../modules/content/asset.ts';
 import { openKnowledgeName } from '../../modules/content/knowledge-entity.ts';
 import { configureResearch, researchPurpose } from '../../modules/companion/research.ts';
+import { isLocalZeroCostProvider } from '../../executors/teaching/background-llm.ts';
 import { OnboardingAgentError, proposeOnboardingWithAgent, runOnboardingSseStream, type OnboardingAgentResult } from '../../executors/teaching/onboarding-agent.ts';
 import { parseRequest, purpose, studioHost, studioLearner } from './identity.ts';
 import { memoryId } from './memory.ts';
@@ -26,6 +27,9 @@ const day = (now: Date, timeZone: string) => new Intl.DateTimeFormat('en-CA', { 
 const parseInput = (raw: unknown, date: string, zoneName: string) =>
   parseRequest(() => parseOnboardingInput(raw, date, zoneName), '冷启动配置无效。');
 const parseProposal = (raw: unknown) => parseRequest(() => parseOnboardingProposal(raw), '冷启动配置无效。');
+const hasConfiguredModel = (p: ProviderSettings | undefined) => Boolean(p && p.baseUrl && (p.apiKey.trim()
+  || (isLocalZeroCostProvider(p) && !(p.activeProviderId === 'default' && p.baseUrl === 'http://127.0.0.1:3425/v1'
+    && !process.env.MANGEKYO_LLM_BASE_URL && p.providers.some(item => item.id === 'default' && !item.credentialRevision)))));
 
 export function openOnboarding(db: Db, modules: Modules, options: Options = {}) {
   const host = studioHost(db), hooks = options.hooks ?? createStudioCommandHooks();
@@ -34,7 +38,7 @@ export function openOnboarding(db: Db, modules: Modules, options: Options = {}) 
   const agent = options.agent ?? proposeOnboardingWithAgent, now = options.now ?? (() => new Date());
   const authorizeModel = options.authorizeModel ?? (async () => {
     const full = await loadProvider().catch(() => undefined);
-    if (full?.baseUrl) await syncWorkspaceRouteAuthorization(full);
+    if (hasConfiguredModel(full)) await syncWorkspaceRouteAuthorization(full!);
   });
   const recordSetup = (requestId: string, input: { currentDate: string; timeZone: string }, { usage }: OnboardingAgentResult) =>
     host.tx(tx => tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
@@ -52,9 +56,9 @@ export function openOnboarding(db: Db, modules: Modules, options: Options = {}) 
     const at = now(), timeZone = zone(), input = parseInput(rawBody, day(at, timeZone), timeZone);
     if (input.mode === 'offline_manual') return { manual: true as const, input, timeZone };
     const provider = await loadProvider().catch(() => undefined);
-    if (!provider?.baseUrl) missingModel();
+    if (!hasConfiguredModel(provider)) missingModel();
     const requestId = rawBody.requestId === undefined ? `onboard-${randomUUID()}` : clientRequest(rawBody.requestId);
-    return { manual: false as const, input, provider, requestId };
+    return { manual: false as const, input, provider: provider!, requestId };
   }
   const allowSearchFor = (provider: ProviderSettings) =>
     provider.allowSearch && !provider.mcpServers.some(s => s.id === 'exa-search' && !s.enabled);
@@ -66,7 +70,7 @@ export function openOnboarding(db: Db, modules: Modules, options: Options = {}) 
         loadProvider().catch(() => undefined),
       ]);
       const timeZone = zone();
-      return buildOnboardingStatusView(counts, { hasModel: Boolean(provider?.baseUrl), currentDate: day(now(), timeZone), timeZone });
+      return buildOnboardingStatusView(counts, { hasModel: hasConfiguredModel(provider), currentDate: day(now(), timeZone), timeZone });
     },
     propose: async (rawBody: Record<string, unknown>) => {
       const prep = await prepareProposal(rawBody, () => {

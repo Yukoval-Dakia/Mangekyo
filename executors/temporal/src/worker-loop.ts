@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client, Connection } from '@temporalio/client';
 import { capabilityTaskQueue, startWork } from './index.ts';
-import { activateLocalDeployment, createWorkWorker, type AdvanceCoordinator, type WorkFailureCause } from './worker.ts';
+import { activateLocalDeployment, createWorkWorker, resolveWorkflowBuildId, type AdvanceCoordinator, type WorkFailureCause } from './worker.ts';
 
 export type ManagedWorkerLane<RefT, RouteT> = {
   readonly queue: string;
@@ -42,7 +42,7 @@ async function closeRound(round: WorkerRound | undefined): Promise<void> {
 }
 
 export async function runManagedTemporalWorkerLoop<RefT, RouteT>(options: {
-  readonly workerConfig: { readonly address: string; readonly namespace: string; readonly buildId: string };
+  readonly workerConfig: { readonly address: string; readonly namespace: string; readonly buildId?: string };
   readonly activateLocalBuild: boolean;
   readonly lanes: readonly ManagedWorkerLane<RefT, RouteT>[];
   readonly advanceCoordinator: AdvanceCoordinator;
@@ -55,7 +55,12 @@ export async function runManagedTemporalWorkerLoop<RefT, RouteT>(options: {
   readonly onStop: () => Promise<void>;
   readonly signal: AbortSignal;
 }): Promise<void> {
-  const { workerConfig, lanes, signal } = options;
+  const { lanes, signal } = options;
+  const workerConfig = {
+    address: options.workerConfig.address,
+    namespace: options.workerConfig.namespace,
+    buildId: await resolveWorkflowBuildId(options.workerConfig.buildId),
+  };
   let offlineLogged = false;
   let attempt = 0;
   const reconnectBackoff = (error: unknown, message: string) => {

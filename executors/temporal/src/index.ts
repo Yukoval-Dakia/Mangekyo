@@ -5,6 +5,7 @@ import { coordinatorWakeSignal, coordinatorWorkflowId, coordinatorWorkflowType, 
 import type { mangekyoCoordinator } from './coordinator-workflow.ts';
 import { isOpaqueUlid, validateExecutionRef } from './ref.ts';
 
+export { resolveWorkflowBuildId, workflowBuildId } from './build-id.ts';
 export type { CoordinatorDecision, CoordinatorRequest } from './coordinator.ts';
 
 export interface WorkConfig {
