@@ -25,7 +25,10 @@ export type ProviderHooks = {
 
 const maximumFrame = 512_000;
 const maximumContent = 64_000;
-const maximumStream = 2 * 1024 * 1024;
+// High-reasoning streaming turns emit ~300 bytes of JSON SSE framing per token
+// (e.g. 8k–16k tokens ≈ 2.5–5 MB on the wire); 16 MB allows long reasoning +
+// tool-call turns while still bounding runaway streams.
+export const maximumStream = 16 * 1024 * 1024;
 
 /**
  * Read the data payload of each server-sent event. Empty comment and non-data

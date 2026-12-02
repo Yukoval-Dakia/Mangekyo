@@ -3,7 +3,7 @@
 # 说明：docs/deploy/self-hosted.md
 
 FROM node:26.10.0-bookworm-slim AS base
-RUN corepack enable && corepack prepare pnpm@10.33.0 --activate
+RUN npm install -g pnpm@10.33.0
 WORKDIR /app
 
 # ---- 依赖层：只复制清单，利用构建缓存 ----

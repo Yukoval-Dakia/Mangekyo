@@ -811,8 +811,10 @@ export async function proposeOnboardingWithAgent(
         midFlowRetries < 2 &&
         !options.signal?.aborted &&
         error instanceof OnboardingAgentError &&
-        error.code === 'model_unavailable' &&
-        !/HTTP 40[013]\b/.test(error.message)
+        (
+          error.code === 'model_failed' ||
+          (error.code === 'model_unavailable' && !/HTTP 40[0134]\b|无效|未配置/.test(error.message))
+        )
       ) {
         midFlowRetries += 1;
         const missing = missingOnboardingSections(toolState);
@@ -853,7 +855,9 @@ export async function proposeOnboardingWithAgent(
         if (turn.content.trim()) messages.push({ role: 'assistant', content: turn.content.slice(0, 4_000) });
         messages.push({
           role: 'user',
-          content: `尚未完成全部冷启动分步提交，还缺少：${missing.join(', ')}。请立即继续调用这些工具补齐，最后调用 finalize_onboarding_plan。`,
+          content: turn.truncated
+            ? `上一轮输出达到长度上限被截断，已提交的内容已安全保留。还缺少：${missing.join(', ')}。请简短思考并用 mode="merge" 分小批（例如每次 3–4 题）补齐剩余部分，最后调用 finalize_onboarding_plan。`
+            : `尚未完成全部冷启动分步提交，还缺少：${missing.join(', ')}。请立即继续调用这些工具补齐，最后调用 finalize_onboarding_plan。`,
         });
         continue;
       }

@@ -2,6 +2,7 @@ import {readBoundedText} from './bounded-response.ts';
 import { TeachingError } from './provider.ts';
 import {
   type CompletionUsage,
+  maximumStream,
   readSseData,
   type Completion,
   type FunctionCall,
@@ -297,7 +298,7 @@ function blockIndex(value: unknown): number {
 
 export async function readAnthropicCompletion(response: Response, hooks: ProviderHooks): Promise<Completion> {
   if (response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'text/event-stream') {
-    const text = await readBoundedText(response, 2 * 1024 * 1024);
+    const text = await readBoundedText(response, maximumStream);
     let value: unknown;
     try {
       value = JSON.parse(text);
@@ -330,7 +331,7 @@ export async function readAnthropicCompletion(response: Response, hooks: Provide
   let received = 0;
   await readSseData(response, async (payload) => {
     received += payload.length;
-    if (received > 2 * 1024 * 1024) throw new Error('Completion stream too large');
+    if (received > maximumStream) throw new Error('Completion stream too large');
     if (payload === '[DONE]') {
       finished = true;
       return true;

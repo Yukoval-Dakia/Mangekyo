@@ -26,7 +26,7 @@ _ITEM_MODEL_SOURCE = frozenset(("calibrated", "population_prior"))
 _KLI_PROFILES = frozenset(("memory_discrimination", "procedural_fluency", "principle_intuition", "open_construction"))
 _STUDY_STAGE = frozenset(("learned", "current", "not_started", "excluded"))
 _TARGET_LEVEL = frozenset(("school", "exam", "selective", "olympiad"))
-_EDGE_KIND = frozenset(("prereq_of", "confuses_with", "contrasts_with", "subskill_of"))
+_EDGE_KIND = frozenset(("prereq_of", "confuses_with", "contrasts_with", "subskill_of", "encompasses"))
 _AUTH_MODE = frozenset(("pinned", "following", "asof"))
 
 _SLICE_KEYS = frozenset(("schema_version", "clock_watermark", "as_of_at", "authorization", "concept_graph", "events", "omissions", "constraints", "candidate_pool"))
@@ -540,7 +540,7 @@ def _valid_cognition_v4_semantics(value):
     return True
 
 
-_METHOD_VERSIONS = frozenset(("cognition@1", "cognition@2", "cognition@3", "cognition@4", "dimensioned-retention@1"))
+_METHOD_VERSIONS = frozenset(("cognition@1", "cognition@2", "cognition@3", "cognition@4", "cognition@5", "dimensioned-retention@1"))
 _OUTPUT_KEYS = frozenset(("method_version", "state", "state_vector", "r_now", "crossing_at", "uncertainty", "ranked_candidates", "anomalies", "artifacts", "beliefs_v2", "prior_bundle"))
 _KNOWN_DIM_KEYS = frozenset(("concept_id", "representation", "context", "method", "item_novelty", "state", "uncertainty", "evidence_refs", "mastery_prob", "r_now", "stability_days", "difficulty", "effective_evidence", "interval_days", "last_at", "crossing_at"))
 _UNKNOWN_DIM_KEYS = frozenset(("concept_id", "representation", "context", "method", "item_novelty", "state", "uncertainty", "evidence_refs"))
@@ -766,6 +766,6 @@ def is_cognition_result(value):
                     return False
             else:
                 return False
-    if mv == "cognition@4":
+    if mv in ("cognition@4", "cognition@5"):
         return _valid_cognition_v4_semantics(value)
     return True

@@ -159,8 +159,8 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
     const methodVersion = getMethodVersion(deriver);
     if (!methodVersion) return { kind: 'failed', reason: 'unregistered python deriver' };
     if (options?.priorBundle !== undefined &&
-      ((options.priorBundle !== 'shipped' && options.priorBundle !== 'builtin') || methodVersion !== 'cognition@4'))
-      return { kind: 'failed', reason: 'priorBundle option is only supported for cognition@4' };
+      ((options.priorBundle !== 'shipped' && options.priorBundle !== 'builtin') || (methodVersion !== 'cognition@4' && methodVersion !== 'cognition@5')))
+      return { kind: 'failed', reason: 'priorBundle option is only supported for cognition@4 and cognition@5' };
     let payload: string;
     let frozenInput: unknown;
     const id = `req-${++nextId}`;

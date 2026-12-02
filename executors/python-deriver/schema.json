@@ -5,6 +5,7 @@
     "learner/intervention-lift@1": "intervention-lift@1",
     "plan/exam-pacing@1": "plan/exam-pacing@1",
     "plan/exam-pacing@2": "plan/exam-pacing@2",
+    "learner/cognition@5": "cognition@5",
     "learner/cognition@4": "cognition@4",
     "learner/cognition@3": "cognition@3",
     "plan/information-gain@2": "plan/information-gain@2",
@@ -23,7 +24,7 @@
     "novelty": { "enum": ["same", "isomorphic", "transfer"] },
     "errorStage": { "enum": ["reading", "modeling", "strategy", "execution", "expression"] },
     "state": { "enum": ["known", "unknown"] },
-    "methodVersion": { "enum": ["cognition@1", "cognition@2", "cognition@3", "cognition@4", "dimensioned-retention@1"] },
+    "methodVersion": { "enum": ["cognition@1", "cognition@2", "cognition@3", "cognition@4", "cognition@5", "dimensioned-retention@1"] },
     "dimension": { "anyOf": [{ "$ref": "#/$defs/text" }, { "type": "null" }] },
     "evidenceRef": {
       "type": "object", "additionalProperties": false, "required": ["ref", "rev"],
@@ -109,7 +110,7 @@
       "properties": {
         "from_kc_id": { "$ref": "#/$defs/text" },
         "to_kc_id": { "$ref": "#/$defs/text" },
-        "kind": { "enum": ["prereq_of", "confuses_with", "contrasts_with", "subskill_of"] },
+        "kind": { "enum": ["prereq_of", "confuses_with", "contrasts_with", "subskill_of", "encompasses"] },
         "weight": { "$ref": "#/$defs/probability" },
         "verified": { "type": "boolean" },
         "ref": { "$ref": "#/$defs/factRefV2" }

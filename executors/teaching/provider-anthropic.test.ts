@@ -73,7 +73,7 @@ it('journals real model usage on study-agent effects and enforces protocol bound
     [new Response('{bad', { headers: { 'content-type': 'application/json' } }), 'Invalid completion'],
     [Response.json({ error: { message: 'boom' } }), 'Invalid completion'],
     [Response.json({ model: 'm', choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'a'.repeat(64_001) } }] }), 'Completion content too large'],
-    [sseResponse(`data: ${JSON.stringify({ model: 'm', choices: [{ delta: { reasoning_content: 'r'.repeat(400_000) } }] })}\n\n`.repeat(6)), 'Completion stream too large'],
+    [sseResponse(`data: ${JSON.stringify({ model: 'm', choices: [{ delta: { reasoning_content: 'r'.repeat(400_000) } }] })}\n\n`.repeat(44)), 'Completion stream too large'],
   ] as const) await expect(readProviderCompletion(resp, {})).rejects.toThrow(msg);
   await expect(generateResearchDraft('heavy_tutor_prep', '{}', async () => 'null')).rejects.toThrow();
   const call = vi.fn(async () => JSON.stringify({ title: '', question: '1+1=?', answer: 2 }));
@@ -92,4 +92,40 @@ it('journals real model usage on study-agent effects and enforces protocol bound
   const calls = Array.from({ length: 8 }, (_, i) => ({ id: `c${i}`, type: 'function', function: { name: `mcp_my-tool_${i}`, arguments: '{}' } }));
   expect(await readProviderCompletion(Response.json({ model: 'm', choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', tool_calls: calls } }] }), { allowTools: true })).toMatchObject({ toolCalls: expect.arrayContaining([expect.objectContaining({ id: 'c7' })]) });
   await expect(runStudyAgent([{ role: 'user', content: 'hi' }], { ...deps, turnTimeoutMs: -1 })).rejects.toThrow('本轮教学用时已达上限');
+});
+
+it('accepts >2MB SSE streams from high-reasoning tool turns while still rejecting runaway streams', async () => {
+  const reasoningFrame = `data: ${JSON.stringify({
+    choices: [{ delta: { reasoning_content: '推演' }, finish_reason: null, index: 0, logprobs: null }],
+    created: 1796222067,
+    id: '2a49cb72d5eea8dda30b7dfab8004ad0',
+    model: 'group/auto-deepseek-v4-1-flash',
+    object: 'chat.completion.chunk',
+    usage: null,
+  })}\n\n`;
+  const toolFrame = responseFrame(
+    { tool_calls: [{ index: 0, id: 'call_starter_1', type: 'function', function: { name: 'submit_starter_questions', arguments: '{"mode":"merge","starterQuestions":[]}' } }] },
+    undefined,
+    'tool_calls',
+  );
+  // ~8,500 frames * ~255 chars ≈ 2.17 MB of SSE wire text (typical of high-reasoning ~7,000-token turns)
+  const openaiPayload = reasoningFrame.repeat(8_500) + toolFrame + 'data: [DONE]\n\n';
+  expect(openaiPayload.length).toBeGreaterThan(2 * 1024 * 1024);
+  const openaiLarge = sseResponse(openaiPayload);
+  const openaiResult = await readProviderCompletion(openaiLarge, { allowTools: true });
+  expect(openaiResult).toMatchObject({
+    toolCalls: [{ id: 'call_starter_1', function: { name: 'submit_starter_questions' } }],
+  });
+
+  const thinkingDelta = sseEvent('content_block_delta', { index: 0, delta: { type: 'thinking_delta', thinking: '推演'.repeat(120) } });
+  const anthropicLarge = sseResponse(anthropicStream([
+    sseEvent('content_block_start', { index: 0, content_block: { type: 'thinking', thinking: '' } }),
+    thinkingDelta.repeat(7_500),
+    sseEvent('content_block_stop', { index: 0 }),
+    ...anthropicBlock(1, { type: 'tool_use', id: 'toolu_starter_1', name: 'submit_starter_questions', input: {} }, { type: 'input_json_delta', partial_json: '{"mode":"merge","starterQuestions":[]}' }),
+  ], 'tool_use'));
+  const anthropicResult = await readAnthropicCompletion(anthropicLarge, { allowTools: true });
+  expect(anthropicResult).toMatchObject({
+    toolCalls: [{ id: 'toolu_starter_1', function: { name: 'submit_starter_questions' } }],
+  });
 });

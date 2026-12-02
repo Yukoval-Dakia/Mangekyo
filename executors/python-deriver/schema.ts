@@ -43,7 +43,7 @@ const ITEM_MODEL_SOURCE = new Set(['calibrated', 'population_prior']);
 const KLI_PROFILES = new Set(['memory_discrimination', 'procedural_fluency', 'principle_intuition', 'open_construction']);
 const STUDY_STAGE = new Set(['learned', 'current', 'not_started', 'excluded']);
 const TARGET_LEVEL = new Set(['school', 'exam', 'selective', 'olympiad']);
-const EDGE_KIND = new Set(['prereq_of', 'confuses_with', 'contrasts_with', 'subskill_of']);
+const EDGE_KIND = new Set(['prereq_of', 'confuses_with', 'contrasts_with', 'subskill_of', 'encompasses']);
 const AUTH_MODE = new Set(['pinned', 'following', 'asof']);
 
 const SLICE_KEYS = new Set(['schema_version', 'clock_watermark', 'as_of_at', 'authorization', 'concept_graph', 'events', 'omissions', 'constraints', 'candidate_pool']);
@@ -404,8 +404,8 @@ function isValidSliceBase(value: unknown, requireV2: boolean): boolean {
   return true;
 }
 
-export type CognitionMethod = 'cognition@4' | 'cognition@3' | 'cognition@2' | 'cognition@1' | 'dimensioned-retention@1';
-export type CognitionDeriver = 'learner/cognition@4' | 'learner/cognition@3' | 'learner/cognition@2' | 'learner/cognition@1' | 'learner/retention-forecast@1';
+export type CognitionMethod = 'cognition@5' | 'cognition@4' | 'cognition@3' | 'cognition@2' | 'cognition@1' | 'dimensioned-retention@1';
+export type CognitionDeriver = 'learner/cognition@5' | 'learner/cognition@4' | 'learner/cognition@3' | 'learner/cognition@2' | 'learner/cognition@1' | 'learner/retention-forecast@1';
 export type PriorBundleMeta = {
   readonly version: string;
   readonly status: 'verified_file' | 'builtin_safe' | 'fallback_builtin_safe';
@@ -568,5 +568,5 @@ function isValidCognitionV4Semantics(result: CognitionResult): boolean {
 export function isCognitionResult(value: unknown): value is CognitionResult {
   if (!matches(wireSchema.$defs.output, value)) return false;
   const result = value as CognitionResult;
-  return result.method_version === 'cognition@4' ? isValidCognitionV4Semantics(result) : true;
+  return result.method_version === 'cognition@4' || result.method_version === 'cognition@5' ? isValidCognitionV4Semantics(result) : true;
 }

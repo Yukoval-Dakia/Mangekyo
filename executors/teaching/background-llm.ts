@@ -172,7 +172,7 @@ export type KnowledgeMaintenanceResult = {
 
 const defaultTimeoutMs = 60_000;
 const defaultMaxTokens = 4_096;
-const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]', '::1', 'host.docker.internal']);
 
 export function isLocalZeroCostProvider(provider: Pick<TeachingProvider, 'baseUrl' | 'apiKey'>): boolean {
   if (provider.apiKey?.trim()) return false;

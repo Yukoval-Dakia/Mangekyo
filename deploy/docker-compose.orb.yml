@@ -1,0 +1,112 @@
+# Mangekyō v0.14.2 — OrbStack 私有容器栈（使用本地官方镜像，零外部 registry 阻塞）
+# 启动：cd deploy && docker compose -f docker-compose.orb.yml --env-file .env up -d
+name: mangekyo-v0142
+
+services:
+  postgres:
+    image: postgres:18.7-alpine3.24
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-mangekyo}
+      POSTGRES_USER: ${POSTGRES_USER:-mangekyo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mangekyo-orb-local}
+      PGDATA: /var/lib/postgresql/18/docker
+    volumes:
+      - pgdata:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-55433}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+
+  temporal:
+    image: temporalio/temporal:latest
+    user: "0:0"
+    restart: unless-stopped
+    command:
+      - server
+      - start-dev
+      - --ip
+      - "0.0.0.0"
+      - --ui-port
+      - "8080"
+      - --db-filename
+      - /var/lib/temporal/temporal.db
+      - --dynamic-config-value
+      - frontend.workerVersioningWorkflowAPIs=true
+      - --dynamic-config-value
+      - frontend.workerVersioningRuleAPIs=true
+      - --dynamic-config-value
+      - system.enableDeployments=true
+      - --dynamic-config-value
+      - system.enableDeploymentVersions=true
+    volumes:
+      - temporaldata:/var/lib/temporal
+    ports:
+      - "127.0.0.1:${TEMPORAL_PORT:-7424}:7233"
+      - "127.0.0.1:${TEMPORAL_UI_PORT:-8424}:8080"
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "127.0.0.1:7233"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    security_opt:
+      - no-new-privileges:true
+
+  studio:
+    image: mangekyo-studio:0.14.2
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.studio
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      temporal:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: ${POSTGRES_USER:-mangekyo}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-mangekyo-orb-local}
+      PGDATABASE: ${POSTGRES_DB:-mangekyo}
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
+      MANGEKYO_PORT: "4317"
+      MANGEKYO_HOST: "0.0.0.0"
+      MANGEKYO_ALLOWED_HOSTS: "127.0.0.1:${STUDIO_PORT:-4338},localhost:${STUDIO_PORT:-4338},[::1]:${STUDIO_PORT:-4338},${MANGEKYO_ALLOWED_HOSTS:-}"
+      MANGEKYO_PROCESS: studio
+      MANGEKYO_INTAKE_DATA_DIR: /data/intake
+      MANGEKYO_SETTINGS_FILE: /data/config/provider.json
+      MANGEKYO_WORKSPACE_ACCESS_FILE: /data/config/workspace-access.json
+      MANGEKYO_TASK_QUEUE: ${MANGEKYO_TASK_QUEUE:-mangekyo-studio}
+      MANGEKYO_ACTIVATE_LOCAL_BUILD: "1"
+      MANGEKYO_LOOPBACK_ONLY_PROXY: "1"
+      MANGEKYO_LLM_BASE_URL: ${MANGEKYO_LLM_BASE_URL:-http://host.docker.internal:3425/v1}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - intakedata:/data
+    ports:
+      - "127.0.0.1:${STUDIO_PORT:-4338}:4317"
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:4317/api/system/version').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  pgdata:
+  temporaldata:
+  intakedata:

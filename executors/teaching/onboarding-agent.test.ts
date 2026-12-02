@@ -3,7 +3,7 @@ import {
   extractJsonObject, OnboardingAgentError, proposeOnboardingWithAgent,
   type OnboardingAgentInput, type OnboardingStreamEvent, type OnboardingTransport,
 } from './onboarding-agent.ts';
-import type { TeachingProvider } from './provider.ts';
+import { TeachingError, type TeachingProvider } from './provider.ts';
 import { createOnboardingToolExecutor, createOnboardingToolState } from './onboarding-tools.ts';
 
 const provider: TeachingProvider = { baseUrl: 'http://127.0.0.1:3425/v1', apiKey: 'test-key', protocol: 'openai', model: 'auto/deepseek-v4.1-flash' };
@@ -173,5 +173,42 @@ describe('onboarding-agent', () => {
     expect(q.parts).toHaveLength(2);
     expect(q.parts?.[0]).toMatchObject({ label: '(1)', prompt: '求半径 $r$ 与周期 $T$', answer: '$r = 2.3 \\times 10^{-5}\\text{ m}$' });
     expect(JSON.parse(await execute('inspect_draft', {}))).toMatchObject({ ok: true, missingSections: [], structuredMultiPartCount: 1, warnings: [] });
+  });
+
+  it('retries mid-flow after provider_response stream failure without losing already-staged sections', async () => {
+    const sentBodies: string[] = [];
+    let attempt = 0;
+    const result = await proposeOnboardingWithAgent(sampleInput, {
+      provider,
+      transport: async (_ep, body) => {
+        sentBodies.push(body);
+        attempt += 1;
+        if (attempt === 1) {
+          return {
+            model: 'deepseek-v4.1-flash',
+            toolCalls: [
+              tc('c1', 'submit_profile_and_exams', { learnerSummary: validDraft.learnerSummary, examStatus: validDraft.examStatus }),
+              tc('c2', 'submit_disciplines_and_plan', { disciplines: validDraft.disciplines, studyPlan: validDraft.studyPlan }),
+              tc('c3', 'submit_knowledge_graph', validDraft.knowledgeGraph),
+            ],
+          };
+        }
+        if (attempt === 2) {
+          throw new TeachingError('provider_response', '教学模型的响应未完整收到或格式无效。');
+        }
+        return {
+          model: 'deepseek-v4.1-flash',
+          toolCalls: [
+            tc('c4', 'submit_starter_questions', { starterQuestions: validDraft.starterQuestions }),
+            tc('c5', 'finalize_onboarding_plan', { honestyNote: '重试后成功补齐摸底题。' }),
+          ],
+        };
+      },
+    });
+    expect(attempt).toBe(3);
+    expect(sentBodies[2]).toContain('submit_starter_questions');
+    expect(result.proposal.knowledgeGraph.concepts).toHaveLength(1);
+    expect(result.proposal.starterQuestions).toHaveLength(1);
+    expect(result.proposal.meta.honestyNote).toContain('重试后成功补齐摸底题');
   });
 });
