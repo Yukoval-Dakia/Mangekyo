@@ -188,7 +188,7 @@ export type FreshMaterialSource = {
 
 export function collectFreshMaterialSources(facts: readonly FactSnapshot[], confirmedCorrectDrafts?: ReadonlyMap<string, ReadonlySet<string>>): FreshMaterialSource[] {
   const sources = new Map<string, Omit<FreshMaterialSource, 'hasDerivedActivity'>>();
-  const derived = new Set<string>();
+  const derived = new Set<string>(), blocked = new Set<string>();
   const intakes = new Map<string, ReturnType<typeof extractIntakeFreshMaterialHints>>();
   for (const fact of facts) {
     if (fact.type === materialType) {
@@ -197,6 +197,7 @@ export function collectFreshMaterialSources(facts: readonly FactSnapshot[], conf
         sources.set(fact.ref.id, { id: fact.ref.id, rev: fact.ref.rev, title: material.title, savedAt: material.savedAt });
     } else if (fact.type === intakeFactType) {
       const document = intakeDocument(fact.value);
+      if (!fact.purpose.includes('teaching') && !fact.purpose.includes('all')) blocked.add(document.materialId);
       intakes.set(document.materialId, extractIntakeFreshMaterialHints(document, confirmedCorrectDrafts?.get(document.materialId)));
     } else if (fact.type === workbookPaperType) {
       const paper = workbookPaper(fact.value);
@@ -209,7 +210,7 @@ export function collectFreshMaterialSources(facts: readonly FactSnapshot[], conf
       if (turn.currentObject !== undefined) derived.add(turn.currentObject.id);
     }
   }
-  return [...sources].map(([id, source]) => ({ ...source, ...intakes.get(id), hasDerivedActivity: derived.has(id) }));
+  return [...sources].filter(([id]) => !blocked.has(id)).map(([id, source]) => ({ ...source, ...intakes.get(id), hasDerivedActivity: derived.has(id) }));
 }
 
 export async function capturedPaperPlanning(facts: readonly FactSnapshot[], read: ReadContext) {
@@ -218,7 +219,7 @@ export async function capturedPaperPlanning(facts: readonly FactSnapshot[], read
   const pending: ReturnType<typeof capturedReviewCandidate>[] = [];
   const pendingMaterials = new Set<string>();
   for (const fact of facts) {
-    if (fact.type !== intakeFactType) continue;
+    if (fact.type !== intakeFactType || (!fact.purpose.includes('teaching') && !fact.purpose.includes('all'))) continue;
     const source = intakeDocument(fact.value);
     const material = materials.get(source.materialId);
     if (!material || !source.extraction.drafts?.questions.length) continue;

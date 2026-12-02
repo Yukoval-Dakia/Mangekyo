@@ -82,7 +82,7 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
           if (!paused) {
             let texts = '', stems = '';
             for (const fact of pendingFacts) {
-              if (fact.type === materialType && texts.length < 2000) { try { texts += '\n' + textMaterial(fact.value).text.slice(0, 2000); } catch { /* 跳过无法解析的材料 */ } }
+              if (fact.type === materialType && (fact.purpose.includes('teaching') || fact.purpose.includes('all')) && texts.length < 2000) { try { texts += '\n' + textMaterial(fact.value).text.slice(0, 2000); } catch { /* 跳过无法解析的材料 */ } }
               if (fact.type === workbookPaperType && stems.length < 2000) {
                 for (const q of (fact.value as { questions?: readonly { prompt?: unknown }[] }).questions ?? []) {
                   if (typeof q.prompt === 'string' && stems.length < 2000) stems += '\n' + q.prompt.slice(0, 400);

@@ -1,10 +1,10 @@
-import { listFactIds, readCurrentFactValues, type FactId, type ReadTransaction } from '@mangekyo/kernel';
+import { createCommandReadContext, factId, isFactNotFound, LifecycleError, listFactIds, readCurrentFactValues, type FactId, type ReadTransaction } from '@mangekyo/kernel';
 import { frozenBankQuestionBasis } from '@mangekyo/module-content/facts/asset-contract';
 import { eraseVocabDeckCommand, importVocabDeckCommand, updateVocabDeckCommand, vocabDeckChunkCount, vocabDeckChunkId, vocabDeckType } from '@mangekyo/module-content/facts/vocab-deck';
 import { declareVocabCueCommand, vocabCueType } from './vocab-cue.ts';
 import { memorizeCatalogs } from '@mangekyo/module-content/facts/memorize-catalog';
 import { vocabEncounterType } from './vocab-encounter.ts';
-import { vocabScheduleId } from './memorize-schedule.ts';
+import { vocabScheduleId, vocabScheduleType } from './memorize-schedule.ts';
 import { completeVocabRehearsal, vocabRehearsalType } from './vocab-rehearsal.ts';
 import { markStudyText, studyMarkType, withdrawStudyMark } from './study-mark.ts';
 
@@ -56,7 +56,7 @@ export async function memorizeErasurePlan(tx: ReadTransaction, materialId: strin
 }
 
 /** D06：整包删除一本导入词书。绝不触碰 learner.studyMark / vocabCue / vocabRehearsal——试卷与阅读原件的标词独立存续。 */
-export async function eraseVocabDeckPlan(tx: ReadTransaction, deckId: string) {
+export async function eraseVocabDeckPlan(tx: ReadTransaction, deckId: string, expectedRev?: number) {
   const keyOf = (lang: 'en' | 'zh', head: string) => (lang === 'en' ? head.toLowerCase() : head).replace(/[\s\p{P}\p{S}]/gu, '');
   const entriesOf = async (root: string, entryCount: number) => {
     const chunkIds: FactId[] = [];
@@ -69,16 +69,21 @@ export async function eraseVocabDeckPlan(tx: ReadTransaction, deckId: string) {
     }
     return { chunkIds, keys };
   };
-  const deckRows = await readCurrentFactValues(tx, [deckId as FactId]);
-  const entryCount = (deckRows[0]?.value as { entryCount?: number } | undefined)?.entryCount ?? 0;
+  const deck = await createCommandReadContext(tx, 'storage').fact(factId(deckId), { mode: 'following' }).catch(error => {
+    if (isFactNotFound(error)) return undefined;
+    throw error;
+  });
+  if (!deck || deck.type !== vocabDeckType) throw new LifecycleError(404, '这本词书不存在或已删除。');
+  if (expectedRev !== undefined && deck.ref.rev !== expectedRev) throw new LifecycleError(409, '这本词书已在别处更新，请刷新后再试。');
+  const { entryCount = 0, mediaCount = 0 } = deck.value as { entryCount?: number; mediaCount?: number };
   const own = await entriesOf(deckId, entryCount);
   const ids = new Set<FactId>([deckId as FactId, ...own.chunkIds]);
   for (const id of await listFactIds(tx, { types: [vocabEncounterType], jsonField: ['deckId', deckId], ...every })) ids.add(id);
   // 停用只是退出今日编排，不是放弃这本词书；其共享词排程仍须保留。
   const kept = new Set<string>();
   for (const row of await readCurrentFactValues(tx, await listFactIds(tx, { types: [studyMarkType] }))) {
-    const value = row.value as { key?: string; withdrawn?: boolean };
-    if (typeof value.key === 'string' && value.withdrawn !== true) kept.add(value.key);
+    const value = row.value as { key?: string; language?: 'en' | 'zh'; withdrawn?: boolean };
+    if (typeof value.key === 'string' && value.withdrawn !== true) kept.add(keyOf(value.language ?? 'en', value.key));
   }
   for (const catalog of memorizeCatalogs) {
     for (const entry of catalog.entries) kept.add(entry.language === 'en' ? keyOf('en', entry.word) : entry.id);
@@ -88,9 +93,14 @@ export async function eraseVocabDeckPlan(tx: ReadTransaction, deckId: string) {
     if (String(row.id) === deckId || typeof value.entryCount !== 'number') continue;
     for (const key of (await entriesOf(String(row.id), value.entryCount)).keys) kept.add(key);
   }
-  for (const key of own.keys) if (!kept.has(key)) ids.add(vocabScheduleId(key));
+  const liveSchedules = new Set(await listFactIds(tx, { types: [vocabScheduleType] }));
+  for (const key of own.keys) {
+    const scheduleId = vocabScheduleId(key);
+    if (!kept.has(key) && liveSchedules.has(scheduleId)) ids.add(scheduleId);
+  }
   return {
     ids: [...ids],
+    hasMedia: mediaCount > 0,
     commandTypes: [importVocabDeckCommand, updateVocabDeckCommand, eraseVocabDeckCommand, 'learner.recordVocabEncounter'] as const,
   };
 }

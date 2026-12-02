@@ -25,7 +25,10 @@ export const teachingErasure: SessionErasure = {
   async dependents(tx, learner, _roots, erased, owners) {
     const {rows} = await tx.query<{id:string}>(`WITH RECURSIVE mounts(id) AS (SELECT r.fact_id FROM fact_revs r JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id) WHERE r.learner_id=$1 AND r.rev=1 AND f.type='content.mountedArtifact'
         AND (r.data->>'turnId'=ANY($2::text[]) OR EXISTS (SELECT FROM jsonb_array_elements(COALESCE(r.data#>'{manifest,inputs}','[]'::jsonb)) i WHERE i->>'kind'='fact' AND i->>'id'=ANY($3::text[])))
-      UNION SELECT r.fact_id FROM fact_revs r JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id) JOIN mounts m ON r.data->>'mountId'=m.id WHERE r.learner_id=$1 AND f.type='activity.shadowObservation' AND r.rev=1) SELECT id FROM mounts`,
+      UNION SELECT r.fact_id FROM fact_revs r JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id) JOIN mounts m ON r.data->>'mountId'=m.id WHERE r.learner_id=$1 AND f.type='activity.shadowObservation' AND r.rev=1)
+      SELECT id FROM mounts
+      UNION SELECT f.id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+        WHERE f.learner_id=$1 AND f.type='activity.studyTurn' AND r.data#>>'{attachment,id}'=ANY($3::text[])`,
       [learner, [...new Set([...erased, ...owners])], erased]);
     return rows.map(row => row.id);
   },
