@@ -391,7 +391,19 @@ export async function checkStructure(root) {
   for (const { dir, name } of moduleDirs) groups.push({ dir, kind: 'module', label: `modules/${name}/`, packageName: modulePackages.get(name) });
   for (const { dir, name } of executorDirs) groups.push({ dir, kind: 'executor', label: `executors/${name}/`, packageName: executorPackages.get(name) });
 
-  groups.push({ dir: runtimeDir, kind: 'runtime', label: 'runtime/' });
+  const runtimeDirs = [];
+  try {
+    for (const entry of await fs.readdir(runtimeDir, { withFileTypes: true })) {
+      if (entry.isDirectory()) runtimeDirs.push({ dir: path.join(runtimeDir, entry.name), name: entry.name });
+    }
+  } catch (error) {
+    if (!error || error.code !== 'ENOENT') throw error;
+  }
+  if (runtimeDirs.length > 0) {
+    for (const { dir, name } of runtimeDirs) groups.push({ dir, kind: 'runtime', label: `runtime/${name}/` });
+  } else {
+    groups.push({ dir: runtimeDir, kind: 'runtime', label: 'runtime/' });
+  }
   groups.push({ dir: sharedDir, kind: 'shared', label: 'surfaces/shared/' });
 
   for (const group of groups) {
@@ -433,7 +445,7 @@ export async function checkStructure(root) {
         if (error) violations.push(`${relToRoot}: ${error}`);
       }
     }
-    if (group.kind === 'runtime') stats.runtimeLines = totalLines;
+    if (group.kind === 'runtime') stats.runtimeLines += totalLines;
     if (group.kind === 'shared') stats.sharedLines = totalLines;
     const limit = group.kind === 'runtime' ? MAX_RUNTIME_LINES : group.kind === 'shared' ? MAX_SHARED_LINES : MAX_SOURCE_LINES;
     if (totalLines > limit) {
@@ -480,7 +492,7 @@ function checkImport({ kind, specifier, fromFile, rootDir, groupDir, groupPackag
         return `module must import kernel via package specifier "${KERNEL_PACKAGE}"; got relative "${specifier}"`;
       }
       if (relParts[0] === 'modules' && relParts.length >= 3) {
-        return `module must not use relative imports across module boundaries; use the target module's package "./facts/*" or "./slots/*" export instead: "${specifier}"`;
+        return `module must not use relative imports across module boundaries; use the target module's package "./facts/*", "./slots/*", or "./views/*" export instead: "${specifier}"`;
       }
       if (relParts[0] === 'modules') {
         return `module relative import must stay inside its own package or target another module's package exports: "${specifier}"`;
@@ -544,12 +556,12 @@ function checkImport({ kind, specifier, fromFile, rootDir, groupDir, groupPackag
     }
     const targetDir = modulePackageNames.get(packageName);
     if (targetDir !== undefined) {
-      if (subpath === '' || (!subpath.startsWith('facts/') && !subpath.startsWith('slots/'))) {
-        return `module may only import other modules' "./facts/*" or "./slots/*" exports; got "${specifier}"`;
+      if (subpath === '' || (!subpath.startsWith('facts/') && !subpath.startsWith('slots/') && !subpath.startsWith('views/'))) {
+        return `module may only import other modules' "./facts/*", "./slots/*", or "./views/*" exports; got "${specifier}"`;
       }
       return null;
     }
-    return `module may only depend on "${KERNEL_PACKAGE}" and other modules' facts/slots exports; got "${specifier}"`;
+    return `module may only depend on "${KERNEL_PACKAGE}" and other modules' facts/slots/views exports; got "${specifier}"`;
   }
   if (kind === 'kernel') {
     if (modulePackageNames.has(packageName) || executorPackageNames.has(packageName) || packageName.startsWith('@mangekyo/module-') || packageName.startsWith('@mangekyo/executor-')) {

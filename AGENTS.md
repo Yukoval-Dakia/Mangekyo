@@ -10,13 +10,13 @@
 
 ## 权威层级（发生冲突时自上而下裁决）
 1. **产品宪法**：`docs/PRD.md`（愿景、承诺、排除范围、§11 推翻条件）+ `docs/product-spec.md`（D01–D10）+ `docs/feature-disposition.md`（F01–F73）。
-2. **不可逆架构裁决**：`docs/adr/0001–0012`（后号覆盖前号：`0007` Temporal 唯一耐久执行取代 `0004`；`0008` 永久删除存储例外；`0009` 仓库内可编辑 Agent 循环为现行实现，`0010` Pi SDK 暂缓至满足触发条件；`0011` 认知 v4 三态信念 `observed | prior_belief | unknown` 与纯 stdlib 在线引擎；`0012` Studio 宿主边界冻结与 v1.1 迁出路线）。
+2. **不可逆架构裁决**：`docs/adr/0001–0013`（后号覆盖前号：`0007` Temporal 唯一耐久执行取代 `0004`；`0008` 永久删除存储例外；`0009` 仓库内可编辑 Agent 循环为现行实现，`0010` Pi SDK 暂缓至满足触发条件；`0011` 认知 v4 三态信念 `observed | prior_belief | unknown` 与纯 stdlib 在线引擎；`0012` Studio 宿主边界冻结与迁出路线；`0013` 模块正式演进为五构件含只读视图 `views/` 与 `runtime/*` 按域分治装配）。
 3. **统一实现规格**：内核语义以 `docs/kernel-design.md` 为准；底层统一总线、6 逻辑记忆权威、前哨单轮无工具协议（8 项雷达指标）、10 常驻窄工具与 7 码 `ToolError`（≤60 字）以 `docs/spec/08-UNIFIED-PIPELINE-REFACTOR.md` 为准（认知输出服从 `ADR-0011` 三态）；各域行为细则与 E2E-1..8 验收见 `docs/spec/01–07`。
 4. **边界与执行**：工程红线见 `docs/implementation-contract.md`；当前交付顺序见 `docs/BACKLOG.md`（以 Wave 1–5 为准，单元 0–40 仅作历史索引）；唯一术语表见 `GLOSSARY.md`（语义变更就地更新）。
 5. **非权威参考**：`docs/design/*` 为专题设计输入；`docs/prior-design/*` 与 `docs/development-plan.md` 仅作历史背景。
 
 ## 硬约束
-- **模块四构件与零泄漏**：`modules/*` 仅写事实类型、命令、推导器（含槽位）、块；不建表、不写迁移、不直连 DB/网络/模型 SDK/环境变量；跨模块仅经真实 `./facts/*` 或 `./slots/*` 公开契约导入（按 `ADR-0012` 禁止新增 `*-studio-host.ts` 进 `modules/*`/`kernel/src/` 或以 `./facts/*` 包装非 `facts/` 文件）。遇到四构件无法表达的需求，立即停下按 `docs/PRD.md §11` 报告。
+- **模块五构件与零泄漏**：`modules/*` 仅写事实类型、命令、推导器（含槽位）、只读视图（View）、块；不建表、不写迁移、不直连 DB/网络/模型 SDK/环境变量；跨模块仅经真实 `./facts/*`、`./slots/*` 或 `./views/*` 公开契约导入（按 `ADR-0012 / 0013` 禁止新增 `*-studio-host.ts` 进 `modules/*`/`kernel/src/`，多步外部副作用编排归属 `runtime/*` 按域薄装配包）。遇到五构件无法表达的需求，立即停下按 `docs/PRD.md §11` 报告。
 - **单一写入与自治**：命令是事实唯一写入口；Temporal 是唯一耐久恢复权威；默认用途为 `{storage}`；自治分三色——绿灯（Tier 1–2 直落带 `undo_token`）、黄灯（粘性/园艺非打扰待审提议）、红灯（目标/锁定/覆写原创/永久删除/超预算须显式确认）。
 - **代码纪律**：旧项目 `the-learning-project` 代码不复制进本仓库；与 owner 交流用中文；重大架构变更记入新 ADR。
 
