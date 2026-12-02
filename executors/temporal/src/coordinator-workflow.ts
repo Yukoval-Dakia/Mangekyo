@@ -1,6 +1,6 @@
 import {
   allHandlersFinished, ApplicationFailure, condition, continueAsNew, defineSignal, isCancellation,
-  proxyActivities, setHandler, workflowInfo,
+  makeContinueAsNewFunc, proxyActivities, setHandler, workflowInfo,
 } from '@temporalio/workflow';
 import {
   coordinatorRequest, coordinatorWakeSignal, coordinatorWorkflowId, isCoordinatorRequest,
@@ -10,6 +10,9 @@ import { isOpaqueUlid } from './ref.ts';
 
 const wakeCoordinator = defineSignal<[wakeRef: string]>(coordinatorWakeSignal);
 const minimumRecheckDelayMs = 5_000;
+const upgradeContinueAsNew = makeContinueAsNewFunc<typeof mangekyoCoordinator>({
+  initialVersioningBehavior: 'AUTO_UPGRADE',
+});
 const { advanceCoordinator } = proxyActivities<{
   advanceCoordinator(request: CoordinatorRequest): Promise<CoordinatorDecision>;
 }>({
@@ -17,6 +20,18 @@ const { advanceCoordinator } = proxyActivities<{
   heartbeatTimeout: '10 seconds',
   retry: { initialInterval: '1 second', maximumAttempts: 3 },
 });
+
+function shouldContinueCoordinator(): boolean {
+  const info = workflowInfo();
+  return info.continueAsNewSuggested || info.targetWorkerDeploymentVersionChanged;
+}
+
+async function continueCoordinator(coordinatorRef: string, wakeRef: string | undefined): Promise<never> {
+  await condition(allHandlersFinished);
+  const next = coordinatorRequest(coordinatorRef, wakeRef);
+  if (workflowInfo().targetWorkerDeploymentVersionChanged) return upgradeContinueAsNew(next);
+  return continueAsNew<typeof mangekyoCoordinator>(next);
+}
 
 export async function mangekyoCoordinator(input: CoordinatorRequest): Promise<void> {
   if (!isCoordinatorRequest(input) || workflowInfo().workflowId !== coordinatorWorkflowId(input.coordinatorRef)) {
@@ -37,17 +52,15 @@ export async function mangekyoCoordinator(input: CoordinatorRequest): Promise<vo
       decision = await advanceCoordinator(request);
     } catch (error) {
       if (isCancellation(error) || !hasWake()) throw error;
-      if (workflowInfo().continueAsNewSuggested) {
-        await condition(allHandlersFinished);
-        return continueAsNew<typeof mangekyoCoordinator>(coordinatorRequest(coordinatorRef, pendingWakeRef));
+      if (shouldContinueCoordinator()) {
+        return continueCoordinator(coordinatorRef, pendingWakeRef);
       }
       continue;
     }
     if (decision.status === 'disabled' && !hasWake()) return;
 
-    if (workflowInfo().continueAsNewSuggested) {
-      await condition(allHandlersFinished);
-      return continueAsNew<typeof mangekyoCoordinator>(coordinatorRequest(coordinatorRef, pendingWakeRef));
+    if (shouldContinueCoordinator()) {
+      return continueCoordinator(coordinatorRef, pendingWakeRef);
     }
 
     if (decision.status !== 'waiting' || hasWake()) continue;

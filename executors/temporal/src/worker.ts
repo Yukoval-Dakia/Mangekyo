@@ -3,12 +3,15 @@ import type { Client } from '@temporalio/client';
 import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Context, heartbeat } from '@temporalio/activity';
-import { ApplicationFailure, CancelledFailure } from '@temporalio/common';
+import { ApplicationFailure, CancelledFailure, type VersioningBehavior } from '@temporalio/common';
 import { NativeConnection, Worker, type WorkerOptions } from '@temporalio/worker';
+import { resolveWorkflowBuildId, workflowBuildId } from './build-id.ts';
 import { createCoordinatorActivity, type AdvanceCoordinator } from './coordinator-activity.ts';
 import { validateExecutionRef } from './ref.ts';
+import { verifyWorkflowReplay } from './replay.ts';
 import { classifiedWorkFailureTypes, type WorkFailureCause } from './work-failure.ts';
 
+export { resolveWorkflowBuildId, verifyWorkflowReplay, workflowBuildId };
 export type { AdvanceCoordinator } from './coordinator-activity.ts';
 export type { WorkFailureCause } from './work-failure.ts';
 
@@ -18,9 +21,31 @@ export interface WorkWorkerConfig {
   taskQueue: string;
   deploymentName: string;
   buildId: string;
+  versioningBehavior?: VersioningBehavior;
   onTerminalFailure: (executionRef: string, cause?: WorkFailureCause) => Promise<unknown>;
   isRemoteUnavailable?: (error: unknown) => boolean;
   advanceCoordinator?: AdvanceCoordinator;
+}
+
+/**
+ * Unset legacy permanent PinnedVersioningOverride (which otherwise survives
+ * ContinueAsNew and blocks InitialVersioningBehavior.AUTO_UPGRADE).
+ */
+export async function clearPinnedVersioningOverride(
+  client: Client,
+  namespace: string,
+  workflowId: string,
+  runId?: string,
+): Promise<boolean> {
+  const described = await client.workflow.getHandle(workflowId, runId).describe();
+  if (!described.raw.workflowExecutionInfo?.versioningInfo?.versioningOverride?.pinned) return false;
+  await client.workflowService.updateWorkflowExecutionOptions({
+    namespace,
+    workflowExecution: { workflowId, ...(runId ? { runId } : {}) },
+    workflowExecutionOptions: { versioningOverride: null },
+    updateMask: { paths: ['versioning_override'] },
+  });
+  return true;
 }
 
 export async function activateLocalDeployment(client: Client, config: Pick<WorkWorkerConfig, 'address' | 'namespace' | 'buildId'>, deploymentName: string) {
@@ -95,7 +120,9 @@ export async function createWorkWorker(
           deploymentName: config.deploymentName,
           buildId: config.buildId,
         },
-        defaultVersioningBehavior: 'PINNED',
+        defaultVersioningBehavior: config.versioningBehavior ?? (
+          process.env.MANGEKYO_TEMPORAL_VERSIONING_BEHAVIOR === 'AUTO_UPGRADE' ? 'AUTO_UPGRADE' : 'PINNED'
+        ),
       },
       activities: {
         executeWork: async (executionRef: string): Promise<void> => {

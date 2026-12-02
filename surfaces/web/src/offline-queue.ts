@@ -88,9 +88,19 @@ export async function discardQueued(position:number) {
 }
 
 export type SyncResult = {sent:number;removed:number;reason?:string;blocked?:number;legacy?:boolean};
+let fallbackReplayLock: Promise<unknown> = Promise.resolve();
+function withReplayLock<T>(run: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function') {
+    return navigator.locks.request('mangekyo-offline-replay', run);
+  }
+  const next = fallbackReplayLock.then(run, run);
+  fallbackReplayLock = next.catch(() => {});
+  return next;
+}
 export async function synchronizeQueue(allowLegacyPosition?:number):Promise<SyncResult> {
-  // The server deduplicates after a crash. The device lock also orders two open tabs.
-  return navigator.locks.request('mangekyo-offline-replay',async () => {
+  // The server deduplicates after a crash. Use Web Locks when available (HTTPS/localhost),
+  // and degrade to an in-tab FIFO mutex on non-secure LAN HTTP origins.
+  return withReplayLock(async () => {
     const result:SyncResult = {sent:0,removed:0};
     let current = await synchronizeDeletion();
     while (navigator.onLine) {
