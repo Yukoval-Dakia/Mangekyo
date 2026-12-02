@@ -1,48 +1,36 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Icon } from '../icons';
+import { Button, ConnectedGroup, EmptyState, type ConnectedOption } from '../ui';
 import { QuestionBankTab } from './QuestionBankTab';
 import type { MaterialsSurfaceProps, MaterialsTabId, MaterialsTabMeta } from './types';
 import './materials-v2.css';
 
+type CanonicalTabId = 'papers' | 'textbooks' | 'memorize' | 'graph';
+
 export const MATERIALS_TABS: readonly MaterialsTabMeta[] = [
-  {
-    id: 'papers',
-    label: '试卷与错题',
-    description: '试卷练习、清洁打印、错题本与题库母题',
-  },
-  {
-    id: 'memorize',
-    label: '词书与记忆库',
-    description: '个人标词复习、内置词书背诵与词书导入管理',
-  },
-  {
-    id: 'originals',
-    label: '原件与笔记',
-    description: '原件库、拍卷切片、外部只读来源与个人笔记',
-  },
-  {
-    id: 'textbooks',
-    label: '个人活教材',
-    description: '活教材章节、原位微探针与蒸馏急救卡',
-  },
-  {
-    id: 'graph',
-    label: '知识图谱',
-    description: '概念掌握态、薄弱前置关系与跨源知识连边',
-  },
+  { id: 'papers', label: '题与卷', description: '试卷练习、错题本与按母题折叠的题库' },
+  { id: 'textbooks', label: '教材与笔记', description: '个人活教材、已交入原件与学习笔记' },
+  { id: 'memorize', label: '词与背诵', description: '个人标词复习、内置词书与词书导入' },
+  { id: 'graph', label: '知识图谱', description: '概念掌握态、先修关系与易混邻居' },
 ];
 
-const TAB_ID_SET = new Set<string>(MATERIALS_TABS.map(tab => tab.id));
+const CANONICAL_IDS = new Set<string>(MATERIALS_TABS.map(tab => tab.id));
+
+function toCanonicalTab(tab: MaterialsTabId | null | undefined): CanonicalTabId {
+  if (tab === 'textbooks' || tab === 'memorize' || tab === 'graph' || tab === 'papers') return tab;
+  if (tab === 'originals') return 'textbooks';
+  return 'papers';
+}
 
 export function isMaterialsTabId(value: string | null | undefined): value is MaterialsTabId {
-  return typeof value === 'string' && TAB_ID_SET.has(value);
+  return typeof value === 'string' && (CANONICAL_IDS.has(value) || value === 'originals');
 }
 
 export function readMaterialsTabFromSearch(search: string): MaterialsTabId | null {
   const params = new URLSearchParams(search);
   const tabParam = params.get('tab');
+  if (tabParam === 'originals') return 'textbooks';
   if (isMaterialsTabId(tabParam)) return tabParam;
-  // 旧链接兼容：题库与错题已并入「试卷与错题」分区。
   if (tabParam === 'bank') return 'papers';
   const viewParam = params.get('view');
   if (viewParam === 'iqdb' || viewParam === 'bank') return 'papers';
@@ -52,13 +40,12 @@ export function readMaterialsTabFromSearch(search: string): MaterialsTabId | nul
 
 export function writeMaterialsTabToUrl(tab: MaterialsTabId, mode: 'replace' | 'push' = 'replace'): void {
   if (typeof window === 'undefined' || !window.history) return;
+  const canonical = toCanonicalTab(tab);
   const current = new URL(window.location.href);
-  current.searchParams.set('tab', tab);
+  current.searchParams.set('tab', canonical);
   const view = current.searchParams.get('view');
   const viewTab = view === 'iqdb' || view === 'bank' ? 'papers' : view === 'graph' ? 'graph' : null;
-  if (viewTab !== null && viewTab !== tab) {
-    current.searchParams.delete('view');
-  }
+  if (viewTab !== null && viewTab !== canonical) current.searchParams.delete('view');
   const nextUrl = `${current.pathname}${current.search}${current.hash}`;
   const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
   if (nextUrl === currentUrl) return;
@@ -66,7 +53,7 @@ export function writeMaterialsTabToUrl(tab: MaterialsTabId, mode: 'replace' | 'p
   else window.history.replaceState(window.history.state, '', nextUrl);
 }
 
-function TabIcon({ tab }: { readonly tab: MaterialsTabId }) {
+function TabIcon({ tab }: { readonly tab: CanonicalTabId }) {
   if (tab === 'graph') {
     return (
       <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
@@ -77,51 +64,16 @@ function TabIcon({ tab }: { readonly tab: MaterialsTabId }) {
       </svg>
     );
   }
-  if (tab === 'textbooks') {
-    return <Icon name="book" />;
-  }
-  if (tab === 'papers') {
-    return <Icon name="practice" />;
-  }
-  if (tab === 'memorize') {
-    return <Icon name="today" />;
-  }
-  return <Icon name="document" />;
+  if (tab === 'textbooks') return <Icon name="book" />;
+  if (tab === 'papers') return <Icon name="practice" />;
+  return <Icon name="today" />;
 }
 
-function SectionIntro({
-  title,
-  description,
-  action,
-}: {
-  readonly title: string;
-  readonly description: string;
-  readonly action?: ReactNode;
-}) {
-  return (
-    <div className="mv2-slot-header">
-      <div className="mv2-slot-copy">
-        <h2>{title}</h2>
-        <p>{description}</p>
-      </div>
-      {action && <div className="mv2-slot-action">{action}</div>}
-    </div>
-  );
-}
-
-function DefaultGraphPlaceholder() {
-  return (
-    <div className="mv2-placeholder-card">
-      <div className="mv2-placeholder-icon" aria-hidden="true">
-        <TabIcon tab="graph" />
-      </div>
-      <h3>知识图谱视图待挂载</h3>
-      <p>
-        此处将呈现按学科概念聚合的掌握度图谱、薄弱前置提醒以及题目与笔记之间的跨源连边。
-      </p>
-    </div>
-  );
-}
+const TAB_OPTIONS: readonly ConnectedOption<CanonicalTabId>[] = MATERIALS_TABS.map(tab => ({
+  value: tab.id as CanonicalTabId,
+  label: tab.label,
+  icon: <TabIcon tab={tab.id as CanonicalTabId} />,
+}));
 
 export function MaterialsSurface({
   activeTab: controlledTab,
@@ -144,21 +96,25 @@ export function MaterialsSurface({
   onNavigate,
 }: MaterialsSurfaceProps) {
   const isControlled = controlledTab !== undefined;
-  const [internalTab, setInternalTab] = useState<MaterialsTabId>(() => {
-    if (controlledTab) return controlledTab;
+  const [internalTab, setInternalTab] = useState<CanonicalTabId>(() => {
+    if (controlledTab) return toCanonicalTab(controlledTab);
     if (syncUrl && typeof window !== 'undefined') {
       const fromUrl = readMaterialsTabFromSearch(window.location.search);
-      if (fromUrl) return fromUrl;
+      if (fromUrl) return toCanonicalTab(fromUrl);
     }
-    return defaultTab;
+    return toCanonicalTab(defaultTab);
   });
-  const tabRefs = useRef<Partial<Record<MaterialsTabId, HTMLButtonElement | null>>>({});
-  const currentTab: MaterialsTabId = isControlled ? controlledTab : internalTab;
+  const currentTab: CanonicalTabId = isControlled ? toCanonicalTab(controlledTab) : internalTab;
+  const [visited, setVisited] = useState<ReadonlySet<CanonicalTabId>>(() => new Set([currentTab]));
+
+  useEffect(() => {
+    setVisited(prev => (prev.has(currentTab) ? prev : new Set([...prev, currentTab])));
+  }, [currentTab]);
 
   useEffect(() => {
     if (isControlled) return;
     const fromUrl = syncUrl ? readMaterialsTabFromSearch(window.location.search) : null;
-    setInternalTab(fromUrl ?? defaultTab);
+    setInternalTab(toCanonicalTab(fromUrl ?? defaultTab));
   }, [defaultTab, isControlled, syncUrl]);
 
   useEffect(() => {
@@ -166,80 +122,63 @@ export function MaterialsSurface({
     const onPopState = () => {
       const fromUrl = readMaterialsTabFromSearch(window.location.search);
       if (!fromUrl) return;
-      setInternalTab(fromUrl);
-      onTabChange?.(fromUrl);
+      const next = toCanonicalTab(fromUrl);
+      setInternalTab(next);
+      onTabChange?.(next);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [isControlled, onTabChange, syncUrl]);
+  }, [onTabChange, syncUrl]);
 
   const selectTab = useCallback(
-    (nextTab: MaterialsTabId, shouldFocus = false) => {
+    (nextTab: CanonicalTabId) => {
       if (!isControlled) setInternalTab(nextTab);
       if (syncUrl) writeMaterialsTabToUrl(nextTab, historyMode);
       onTabChange?.(nextTab);
-      if (shouldFocus) {
-        const button = tabRefs.current[nextTab];
-        button?.focus();
-        button?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
-      }
     },
-    [historyMode, isControlled, onNavigate, onTabChange, syncUrl],
+    [historyMode, isControlled, onTabChange, syncUrl],
   );
 
-  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    let nextIndex: number | null = null;
-    if (event.key === 'ArrowRight') nextIndex = (index + 1) % MATERIALS_TABS.length;
-    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + MATERIALS_TABS.length) % MATERIALS_TABS.length;
-    else if (event.key === 'Home') nextIndex = 0;
-    else if (event.key === 'End') nextIndex = MATERIALS_TABS.length - 1;
-    if (nextIndex === null) return;
-    event.preventDefault();
-    const target = MATERIALS_TABS[nextIndex];
-    if (target) selectTab(target.id, true);
-  };
-
-  const mergedBankProps = {
-    ...(onNavigate ? { onNavigate } : {}),
-    ...bankProps,
-  };
-  const defaultBankNode = <QuestionBankTab {...mergedBankProps} />;
-
-  const renderPanelContent = (tab: MaterialsTabId): ReactNode => {
+  const renderPanelContent = (tab: CanonicalTabId): ReactNode => {
     if (tab === 'graph') {
       return renderGraph ? (
         renderGraph()
       ) : (
-        <div className="mv2-slot-section">
-          <SectionIntro title="知识图谱" description="从概念网络出发，一眼看清掌握态分布与待补前置。" />
-          <DefaultGraphPlaceholder />
-        </div>
+        <EmptyState
+          icon={<TabIcon tab="graph" />}
+          title="知识图谱视图待挂载"
+          description="按掌握状态查看概念与先修、易混关系。"
+        />
       );
     }
     if (tab === 'textbooks') {
-      return renderTextbooks ? renderTextbooks() : null;
+      return (
+        <div className="mv2-stack">
+          {renderTextbooks ? renderTextbooks() : null}
+          {renderOriginals ? renderOriginals() : null}
+        </div>
+      );
     }
     if (tab === 'memorize') {
-      return (
-        <div className="mv2-slot-section">
-          {/* VocabLibraryPanel carries the section heading and its import action itself; a second heading here only duplicated it. */}
-          {renderMemorize?.()}
-        </div>
-      );
+      return <div className="mv2-slot-section">{renderMemorize?.()}</div>;
     }
-    if (tab === 'papers') {
-      const bankNode = renderBank ? renderBank(defaultBankNode) : defaultBankNode;
-      return (
-        <div className="mv2-papers-stack">
-          {renderPapers ? renderPapers() : null}
-          <div className="mv2-bank-section">
-            <SectionIntro title="错题与题库" description="错题回看与按母题折叠的题库，一处找齐。" />
-            {bankNode}
+    const mergedBankProps = { ...(onNavigate ? { onNavigate } : {}), ...bankProps };
+    const defaultBankNode = <QuestionBankTab {...mergedBankProps} />;
+    const bankNode = renderBank ? renderBank(defaultBankNode) : defaultBankNode;
+    return (
+      <div className="mv2-papers-stack">
+        {renderPapers ? renderPapers() : null}
+        <div className="mv2-bank-section">
+          <div className="mv2-slot-header">
+            <div className="mv2-slot-copy">
+              <h2>错题与题库</h2>
+              <p>错题回看与按母题折叠的题库，一处找齐。</p>
+            </div>
           </div>
+          {bankNode}
         </div>
-      );
-    }
-    return renderOriginals ? renderOriginals() : null;
+      </div>
+    );
   };
 
   return (
@@ -252,66 +191,45 @@ export function MaterialsSurface({
         <div className="mv2-hero-action">
           {headerAction ??
             (onCaptureMaterial ? (
-              <button type="button" className="mv2-btn mv2-btn-tonal" onClick={onCaptureMaterial}>
-                <Icon name="plus" />
-                <span>交入材料</span>
-              </button>
+              <Button variant="tonal" icon={<Icon name="plus" />} onClick={onCaptureMaterial}>
+                交入材料
+              </Button>
             ) : (
-              <a
-                className="mv2-btn mv2-btn-tonal"
-                href="/intake"
-                onClick={event => {
-                  if (!onNavigate) return;
-                  event.preventDefault();
-                  onNavigate('/intake');
-                }}
-              >
-                <Icon name="plus" />
-                <span>导入文件</span>
-              </a>
+              <Button variant="tonal" icon={<Icon name="plus" />} href="/intake" onNavigate={onNavigate}>
+                导入文件
+              </Button>
             ))}
         </div>
       </header>
 
       <div className="mv2-tabs-shell">
-        <div className="mv2-tabs-track" role="tablist" aria-label="材料分区">
-          {MATERIALS_TABS.map((tab, index) => {
-            const selected = currentTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                ref={node => {
-                  tabRefs.current[tab.id] = node;
-                }}
-                type="button"
-                role="tab"
-                id={`mv2-tab-${tab.id}`}
-                className="mv2-tab-capsule"
-                aria-selected={selected}
-                aria-controls={`mv2-panel-${tab.id}`}
-                tabIndex={selected ? 0 : -1}
-                onClick={() => selectTab(tab.id)}
-                onKeyDown={event => handleTabKeyDown(event, index)}
-              >
-                <span className="mv2-tab-icon">
-                  <TabIcon tab={tab.id} />
-                </span>
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
+        <ConnectedGroup
+          options={TAB_OPTIONS}
+          value={currentTab}
+          onChange={selectTab}
+          role="tablist"
+          ariaLabel="材料分区"
+          className="mv2-tabs-group"
+        />
       </div>
 
-      <section
-        role="tabpanel"
-        tabIndex={0}
-        id={`mv2-panel-${currentTab}`}
-        aria-labelledby={`mv2-tab-${currentTab}`}
-        className="mv2-tabpanel"
-      >
-        {renderPanelContent(currentTab)}
-      </section>
+      {MATERIALS_TABS.map(tab => {
+        const id = tab.id as CanonicalTabId;
+        if (!visited.has(id)) return null;
+        const active = currentTab === id;
+        return (
+          <section
+            key={id}
+            role="tabpanel"
+            id={`mv2-panel-${id}`}
+            aria-label={tab.label}
+            className="mv2-tabpanel"
+            hidden={!active}
+          >
+            {renderPanelContent(id)}
+          </section>
+        );
+      })}
     </div>
   );
 }

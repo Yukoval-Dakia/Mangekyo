@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, authorIqdbQuestions, describeAuthoringError, describeAuthoringOrigin, requestId, submissionId, type AuthoringUiError } from '../api';
-import { Disclosure } from '../components/Disclosure';
 import { AuthoringFeedback } from '../AuthoringFeedback';
 import { QuestionFormatPicker, useQuestionFormat } from '../QuestionFormatPicker';
 import { SelectionPlanPanel } from '../SelectionPlanPanel';
@@ -10,6 +9,7 @@ import { useDraftWatermark } from '../draft-watermark';
 import { Icon } from '../icons';
 import { Message } from '../message';
 import { navigateHref } from '../shared/safe-navigation';
+import { Banner, Button, Chip, ConnectedGroup, Disclosure, EmptyState, LoadingIndicator, SideSheet, SurfaceCard, type ChipTone } from '../ui';
 import { ArchetypeClustersPanel } from './ArchetypeClustersPanel';
 import { CiteIcon, PromptDisclosure, ViewProvenanceLink } from './ProvenanceWidgets';
 import {
@@ -24,6 +24,7 @@ import type {
   CompanionCitationPayload,
   NormalizedArchetypeMember,
   NormalizedBankQuestion,
+  NormalizedMasteryState,
   NormalizedMistakeItem,
   PracticeQuestionPayload,
   QuestionBankTabProps,
@@ -34,26 +35,6 @@ import type {
 } from './types';
 import './materials-v2.css';
 
-function FoldIcon() {
-  return (
-    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 3 3 8l9 5 9-5-9-5Z" />
-      <path d="m3 13 9 5 9-5" />
-      <path d="m3 18 9 5 9-5" />
-    </svg>
-  );
-}
-
-function MistakeIcon() {
-  return (
-    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="12" cy="12" r="9" />
-      <path d="M12 8v5" />
-      <path d="M12 16.5h.01" />
-    </svg>
-  );
-}
-
 interface TeachingNotice {
   readonly key: string;
   readonly tone: 'success' | 'error';
@@ -63,7 +44,14 @@ interface TeachingNotice {
   readonly sourceConfirm?: { readonly busy: boolean };
 }
 
-const SOURCE_TEACHING_DENIED = '题目来源未授权教学用途';
+interface AuthoredResult {
+  readonly count: number;
+  readonly href: string;
+  readonly origin: string | null;
+  readonly fromPool: boolean;
+  readonly interactive: boolean;
+  readonly selectionPlan?: unknown;
+}
 
 interface TeachingAuthorizationResult {
   readonly id: string;
@@ -73,54 +61,64 @@ interface TeachingAuthorizationResult {
   readonly sourceMaterialAuthorized: boolean;
 }
 
+const SOURCE_TEACHING_DENIED = '题目来源未授权教学用途';
+const REVALIDATE_COOLDOWN_MS = 30_000;
+
+const MASTERY_TONE: Readonly<Record<NormalizedMasteryState, ChipTone>> = {
+  steady: 'sage',
+  due: 'amber',
+  weak: 'danger',
+  unknown: 'neutral',
+};
+
 function readTeachingServerMessage(failure: unknown): string | undefined {
   return failure instanceof ApiError && failure.message && failure.message !== `HTTP ${failure.status}`
     ? failure.message
     : undefined;
 }
 
-function matchesSearch(query: string, fields: readonly (string | null | undefined)[]): boolean {
-  if (!query) return true;
-  const haystack = fields.filter((field): field is string => Boolean(field)).join(' ').toLowerCase();
-  return haystack.includes(query);
+function makeHaystack(fields: readonly (string | null | undefined)[]): string {
+  return fields.filter((field): field is string => Boolean(field)).join(' ').toLowerCase();
 }
 
-function StandaloneMemberCard({
+const StandaloneMemberCard = memo(function StandaloneMemberCard({
   member,
-  busyActionKey,
-  citedKey,
+  isBusy,
+  isAnyBusy,
+  isCited,
   onPractice,
   onCite,
   onNavigate,
 }: {
   readonly member: NormalizedArchetypeMember;
-  readonly busyActionKey: string | null;
-  readonly citedKey: string | null;
+  readonly isBusy: boolean;
+  readonly isAnyBusy: boolean;
+  readonly isCited: boolean;
   readonly onPractice: (actionKey: string, payload: PracticeQuestionPayload) => void;
   readonly onCite: (citeKey: string, payload: CompanionCitationPayload) => void;
   readonly onNavigate?: ((href: string) => void) | undefined;
 }) {
   const masteryMeta = MASTERY_META[member.mastery];
-  const anchorParts = [member.sourceLabel, member.positionLabel].filter(Boolean).join(' · ');
+  const anchorParts = [member.dateLabel, member.sourceLabel, member.positionLabel].filter(Boolean).join(' · ');
   const actionKey = `standalone:${member.key}`;
   const citeKey = `cite-standalone:${member.key}`;
   const canPractice = member.practiceEligible && Boolean(member.practice || member.questionRef);
 
   return (
-    <article className="mv2-item-card">
+    <SurfaceCard as="article" tone="low" pad="compact" className="mv2-item-card">
       <div className="mv2-card-meta">
-        {member.dateLabel && <time className="mv2-anchor-date" dateTime={member.dateLabel}>{member.dateLabel}</time>}
         <span className="mv2-anchor-source">{anchorParts}</span>
-        <span className={`mv2-pill mv2-pill-${masteryMeta.tone}`}>{masteryMeta.label}</span>
+        <Chip tone={MASTERY_TONE[member.mastery]}>{masteryMeta.label}</Chip>
       </div>
       <h3 className="mv2-item-title">{member.title}</h3>
       <PromptDisclosure prompt={member.prompt} />
       <div className="mv2-item-actions">
         {canPractice && (
-          <button
-            type="button"
-            className="mv2-btn mv2-btn-tonal mv2-btn-sm"
-            disabled={busyActionKey !== null}
+          <Button
+            variant="tonal"
+            size="sm"
+            loading={isBusy}
+            disabled={isAnyBusy && !isBusy}
             onClick={() =>
               onPractice(actionKey, {
                 kind: 'bank-question',
@@ -133,12 +131,13 @@ function StandaloneMemberCard({
               })
             }
           >
-            {busyActionKey === actionKey ? '正在开练…' : '单题开练'}
-          </button>
+            {isBusy ? '正在开练…' : '单题开练'}
+          </Button>
         )}
-        <button
-          type="button"
-          className="mv2-btn mv2-btn-ghost mv2-btn-sm"
+        <Button
+          variant="text"
+          size="sm"
+          icon={<CiteIcon />}
           onClick={() =>
             onCite(citeKey, {
               kind: 'question',
@@ -150,21 +149,21 @@ function StandaloneMemberCard({
             })
           }
         >
-          <CiteIcon />
-          <span>{citedKey === citeKey ? '已引用' : '引用到学习同伴'}</span>
-        </button>
+          {isCited ? '已引用' : '引用到同伴'}
+        </Button>
         <ViewProvenanceLink id={member.questionRef?.id} onNavigate={onNavigate} />
       </div>
-    </article>
+    </SurfaceCard>
   );
-}
+});
 
-function FlatQuestionCard({
+const FlatQuestionCard = memo(function FlatQuestionCard({
   question,
-  busyActionKey,
-  citedKey,
-  teachingBusyKey,
-  teachingNotice,
+  isBusy,
+  isAnyBusy,
+  isCited,
+  teachingBusy,
+  notice,
   onPractice,
   onCite,
   onAuthorizeTeaching,
@@ -172,10 +171,11 @@ function FlatQuestionCard({
   onNavigate,
 }: {
   readonly question: NormalizedBankQuestion;
-  readonly busyActionKey: string | null;
-  readonly citedKey: string | null;
-  readonly teachingBusyKey: string | null;
-  readonly teachingNotice: TeachingNotice | null;
+  readonly isBusy: boolean;
+  readonly isAnyBusy: boolean;
+  readonly isCited: boolean;
+  readonly teachingBusy: boolean;
+  readonly notice: TeachingNotice | null;
   readonly onPractice: (actionKey: string, payload: PracticeQuestionPayload) => void;
   readonly onCite: (citeKey: string, payload: CompanionCitationPayload) => void;
   readonly onAuthorizeTeaching: (question: NormalizedBankQuestion) => void;
@@ -184,27 +184,21 @@ function FlatQuestionCard({
 }) {
   const actionKey = `bank:${question.key}`;
   const citeKey = `cite-bank:${question.key}`;
-  const teachingKey = `teaching:${question.sourceRef.id}`;
   const masteryMeta = question.mastery ? MASTERY_META[question.mastery] : null;
-  const notice = teachingNotice && teachingNotice.key === teachingKey ? teachingNotice : null;
-  const confirmId = `${teachingKey}:source-confirm`;
-  const confirmNoteId = `${confirmId}-note`;
-  const authorizing = teachingBusyKey === teachingKey && notice === null;
-  const confirming = teachingBusyKey === teachingKey && notice?.sourceConfirm?.busy === true;
+  const authorizing = teachingBusy && notice === null;
+  const confirming = teachingBusy && notice?.sourceConfirm?.busy === true;
+  const metaLabel = [question.dateLabel, question.sourceLabel].filter(Boolean).join(' · ');
 
   return (
-    <article className="mv2-item-card">
+    <SurfaceCard as="article" tone="low" pad="compact" className="mv2-item-card">
       <div className="mv2-card-meta">
-        {question.dateLabel && (
-          <time className="mv2-anchor-date" dateTime={question.dateLabel}>{question.dateLabel}</time>
-        )}
-        {question.sourceLabel && <span className="mv2-anchor-source">{question.sourceLabel}</span>}
-        <span className={`mv2-pill ${question.canPractice ? 'mv2-pill-steady' : 'mv2-pill-unknown'}`}>
-          {question.statusLabel}
-        </span>
-        {!question.teachingAuthorized && <span className="mv2-pill mv2-pill-storage">仅保存</span>}
-        {masteryMeta && (
-          <span className={`mv2-pill mv2-pill-${masteryMeta.tone}`}>{masteryMeta.label}</span>
+        {metaLabel && <span className="mv2-anchor-source">{metaLabel}</span>}
+        {!question.teachingAuthorized ? (
+          <Chip tone="neutral">仅保存</Chip>
+        ) : masteryMeta ? (
+          <Chip tone={MASTERY_TONE[question.mastery!]}>{masteryMeta.label}</Chip>
+        ) : (
+          <Chip tone={question.canPractice ? 'sage' : 'neutral'}>{question.statusLabel}</Chip>
         )}
       </div>
       <h3 className="mv2-item-title">{question.title}</h3>
@@ -212,37 +206,39 @@ function FlatQuestionCard({
       <div className="mv2-item-actions">
         {question.teachingAuthorized ? (
           question.canPractice && (
-          <button
-            type="button"
-            className="mv2-btn mv2-btn-tonal mv2-btn-sm"
-            disabled={busyActionKey !== null}
-            onClick={() =>
-              onPractice(actionKey, {
-                kind: 'bank-question',
-                title: question.title,
-                prompt: question.prompt,
-                sourceRef: question.sourceRef,
-                ...(question.mastery ? { mastery: question.mastery } : {}),
-                ...(question.sourceLabel ? { anchorLabel: question.sourceLabel } : {}),
-              })
-            }
-          >
-            {busyActionKey === actionKey ? '正在开练…' : '单题开练'}
-          </button>
+            <Button
+              variant="tonal"
+              size="sm"
+              loading={isBusy}
+              disabled={isAnyBusy && !isBusy}
+              onClick={() =>
+                onPractice(actionKey, {
+                  kind: 'bank-question',
+                  title: question.title,
+                  prompt: question.prompt,
+                  sourceRef: question.sourceRef,
+                  ...(question.mastery ? { mastery: question.mastery } : {}),
+                  ...(question.sourceLabel ? { anchorLabel: question.sourceLabel } : {}),
+                })
+              }
+            >
+              {isBusy ? '正在开练…' : '单题开练'}
+            </Button>
           )
         ) : (
-          <button
-            type="button"
-            className="mv2-btn mv2-btn-tonal mv2-btn-sm"
-            disabled={authorizing || confirming}
+          <Button
+            variant="tonal"
+            size="sm"
+            loading={authorizing || confirming}
             onClick={() => onAuthorizeTeaching(question)}
           >
             {authorizing ? '正在授权…' : '允许用于出题与练习'}
-          </button>
+          </Button>
         )}
-        <button
-          type="button"
-          className="mv2-btn mv2-btn-ghost mv2-btn-sm"
+        <Button
+          variant="text"
+          size="sm"
+          icon={<CiteIcon />}
           onClick={() =>
             onCite(citeKey, {
               kind: 'question',
@@ -254,19 +250,13 @@ function FlatQuestionCard({
             })
           }
         >
-          <CiteIcon />
-          <span>{citedKey === citeKey ? '已引用' : '引用到学习同伴'}</span>
-        </button>
+          {isCited ? '已引用' : '引用到同伴'}
+        </Button>
         <ViewProvenanceLink id={question.sourceRef.id} onNavigate={onNavigate} />
       </div>
       {notice && (
-        <div
-          className={`mv2-inline-notice ${notice.tone === 'success' ? 'mv2-inline-notice-soft' : 'mv2-inline-notice-error'}`}
-        >
-          <p
-            className="mv2-inline-notice-text"
-            role={notice.tone === 'error' ? 'alert' : 'status'}
-          >
+        <Banner tone={notice.tone === 'success' ? 'sage' : 'danger'}>
+          <p className="mv2-inline-notice-text">
             {notice.text}
             {notice.linkHref && (
               <>
@@ -276,56 +266,53 @@ function FlatQuestionCard({
             )}
           </p>
           {notice.sourceConfirm && !question.teachingAuthorized && (
-            <div className="mv2-source-confirm" id={confirmId}>
-              <p className="mv2-source-confirm-note" id={confirmNoteId}>
-                确认后会同时开放对应来源原件的教学授权，原件会与本题一起用于出题与练习；也可以先去原件页单独处理。
+            <div className="mv2-source-confirm">
+              <p className="mv2-source-confirm-note">
+                确认后会同时开放对应来源原件的教学授权，原件会与本题一起用于出题与练习。
               </p>
-              <button
-                type="button"
-                className="mv2-btn mv2-btn-tonal mv2-btn-sm"
-                disabled={notice.sourceConfirm.busy}
-                aria-describedby={confirmNoteId}
+              <Button
+                variant="tonal"
+                size="sm"
+                loading={notice.sourceConfirm.busy}
                 onClick={() => onConfirmSourceTeaching(question)}
               >
-                {notice.sourceConfirm.busy ? '正在同时开放…' : '确认同时开放来源原件与本题的教学授权'}
-              </button>
+                {notice.sourceConfirm.busy ? '正在同时开放…' : '确认同时开放来源原件与本题'}
+              </Button>
             </div>
           )}
-        </div>
+        </Banner>
       )}
-    </article>
+    </SurfaceCard>
   );
-}
+});
 
-function MistakeCard({
+const MistakeCard = memo(function MistakeCard({
   mistake,
-  busyActionKey,
-  citedKey,
+  isBusy,
+  isAnyBusy,
+  isCited,
   onPractice,
   onCite,
   onNavigate,
 }: {
   readonly mistake: NormalizedMistakeItem;
-  readonly busyActionKey: string | null;
-  readonly citedKey: string | null;
+  readonly isBusy: boolean;
+  readonly isAnyBusy: boolean;
+  readonly isCited: boolean;
   readonly onPractice: (actionKey: string, payload: PracticeQuestionPayload) => void;
   readonly onCite: (citeKey: string, payload: CompanionCitationPayload) => void;
   readonly onNavigate?: ((href: string) => void) | undefined;
 }) {
   const actionKey = `mistake:${mistake.key}`;
   const citeKey = `cite-mistake:${mistake.key}`;
+  const metaLabel = [mistake.occurredAt, mistake.title].filter(Boolean).join(' · ');
 
   return (
-    <article className="mv2-item-card mv2-mistake-card">
+    <SurfaceCard as="article" tone="low" pad="compact" className="mv2-item-card mv2-mistake-card">
       <div className="mv2-card-meta">
-        {mistake.occurredAt && (
-          <time className="mv2-anchor-date" dateTime={mistake.occurredAt}>{mistake.occurredAt}</time>
-        )}
-        <span className="mv2-anchor-source">{mistake.title}</span>
-        <span className="mv2-pill mv2-pill-weak">待回看错题</span>
-        {mistake.recurringCount !== null && (
-          <span className="mv2-pill mv2-pill-due">同类栽跟头 ×{mistake.recurringCount}</span>
-        )}
+        <span className="mv2-anchor-source">{metaLabel}</span>
+        <Chip tone="danger">错题</Chip>
+        {mistake.recurringCount !== null && <Chip tone="amber">同类 ×{mistake.recurringCount}</Chip>}
       </div>
 
       <div className="mv2-mistake-prompt">
@@ -342,7 +329,7 @@ function MistakeCard({
       )}
 
       {(mistake.expected || mistake.explanation) && (
-        <Disclosure className="mv2-prompt-details" summary="看参考答案与解析">
+        <Disclosure variant="card" lazy className="mv2-prompt-details" summary="看参考答案与解析">
           <div className="mv2-prompt-body">
             {mistake.expected && (
               <div className="mv2-expected-answer">
@@ -355,10 +342,11 @@ function MistakeCard({
       )}
 
       <div className="mv2-item-actions">
-        <button
-          type="button"
-          className="mv2-btn mv2-btn-tonal mv2-btn-sm"
-          disabled={busyActionKey !== null}
+        <Button
+          variant="tonal"
+          size="sm"
+          loading={isBusy}
+          disabled={isAnyBusy && !isBusy}
           onClick={() =>
             onPractice(actionKey, {
               kind: 'mistake-retry',
@@ -371,11 +359,12 @@ function MistakeCard({
             })
           }
         >
-          {busyActionKey === actionKey ? '正在打开…' : '回原卷重做'}
-        </button>
-        <button
-          type="button"
-          className="mv2-btn mv2-btn-ghost mv2-btn-sm"
+          {isBusy ? '正在打开…' : '回原卷重做'}
+        </Button>
+        <Button
+          variant="text"
+          size="sm"
+          icon={<CiteIcon />}
           onClick={() =>
             onCite(citeKey, {
               kind: 'mistake',
@@ -389,14 +378,13 @@ function MistakeCard({
             })
           }
         >
-          <CiteIcon />
-          <span>{citedKey === citeKey ? '已引用' : '引用到学习同伴'}</span>
-        </button>
+          {isCited ? '已引用' : '引用到同伴'}
+        </Button>
         <ViewProvenanceLink id={mistake.sourceRef?.id} onNavigate={onNavigate} />
       </div>
-    </article>
+    </SurfaceCard>
   );
-}
+});
 
 export function QuestionBankTab({
   questions: providedQuestions,
@@ -416,22 +404,30 @@ export function QuestionBankTab({
   const [foldByArchetype, setFoldByArchetype] = useState(defaultFoldByArchetype);
   const [mistakesOnly, setMistakesOnly] = useState(defaultMistakesOnly);
   const [searchText, setSearchText] = useState('');
-  const [fetchedCatalog, setFetchedCatalog] = useState<RawQuestionCatalogResponse | undefined>();
-  const [fetchedFolding, setFetchedFolding] = useState<RawArchetypeFoldingPayload | undefined>();
-  const [fetchedMistakes, setFetchedMistakes] = useState<readonly RawMistakeEntry[] | undefined>();
-  const [internalLoading, setInternalLoading] = useState(false);
-  const [internalError, setInternalError] = useState<string | null>(null);
+  const deferredSearch = useDeferredValue(searchText);
+  const [catalogState, setCatalogState] = useState<{
+    catalog?: RawQuestionCatalogResponse;
+    folding?: RawArchetypeFoldingPayload;
+    mistakes?: readonly RawMistakeEntry[];
+    loading: boolean;
+    error: string | null;
+  }>({ loading: false, error: null });
   const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
   const [citedKey, setCitedKey] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [teachingBusyKey, setTeachingBusyKey] = useState<string | null>(null);
   const [teachingNotice, setTeachingNotice] = useState<TeachingNotice | null>(null);
-  const [authoringBusy, setAuthoringBusy] = useState(false);
-  const [authoringError, setAuthoringError] = useState<AuthoringUiError | null>(null);
-  const [authoredResult, setAuthoredResult] = useState<{ count: number; href: string; origin: string | null; fromPool: boolean; interactive: boolean; selectionPlan?: unknown } | null>(null);
+  const [authorSheetOpen, setAuthorSheetOpen] = useState(false);
+  const [authoring, setAuthoring] = useState<{ busy: boolean; error: AuthoringUiError | null; result: AuthoredResult | null }>({
+    busy: false,
+    error: null,
+    result: null,
+  });
   const [authorFormat, setAuthorFormat] = useQuestionFormat();
+
   const citeTimerRef = useRef<number | null>(null);
   const requestRef = useRef<AbortController | null>(null);
+  const lastLoadedRef = useRef(0);
   const authoringBusyRef = useRef(false);
   const practiceBusyRef = useRef(false);
   const teachingBusyRef = useRef(false);
@@ -440,77 +436,72 @@ export function QuestionBankTab({
   const shouldFetchMistakes = providedMistakes === undefined;
   const shouldFetchFoldingEndpoint = providedFolding === undefined && Boolean(foldingEndpoint);
 
-  const reload = useCallback(async () => {
-    if (!shouldFetchQuestions && !shouldFetchMistakes && !shouldFetchFoldingEndpoint) return;
-    requestRef.current?.abort();
-    const controller = new AbortController();
-    requestRef.current = controller;
-    setInternalLoading(true);
-    setInternalError(null);
+  const reload = useCallback(
+    async (silent = false) => {
+      if (!shouldFetchQuestions && !shouldFetchMistakes && !shouldFetchFoldingEndpoint) return;
+      requestRef.current?.abort();
+      const controller = new AbortController();
+      requestRef.current = controller;
+      if (!silent) setCatalogState(prev => ({ ...prev, loading: true, error: null }));
 
-    try {
-      const tasks: Promise<void>[] = [];
+      let nextCatalog: RawQuestionCatalogResponse | undefined;
+      let nextMistakes: readonly RawMistakeEntry[] | undefined;
+      let nextFolding: RawArchetypeFoldingPayload | undefined;
       let failedPrimary = false;
 
-      if (shouldFetchQuestions) {
-        tasks.push(
-          api<RawQuestionCatalogResponse>('/iqdb/questions', { signal: controller.signal })
-            .then(result => {
-              if (!controller.signal.aborted) setFetchedCatalog(result);
-            })
-            .catch(() => {
-              if (!controller.signal.aborted) failedPrimary = true;
-            }),
-        );
+      try {
+        const tasks: Promise<void>[] = [];
+        if (shouldFetchQuestions) {
+          tasks.push(
+            api<RawQuestionCatalogResponse>('/iqdb/questions', { signal: controller.signal })
+              .then(result => { nextCatalog = result; })
+              .catch(() => { if (!controller.signal.aborted) failedPrimary = true; }),
+          );
+        }
+        if (shouldFetchMistakes) {
+          tasks.push(
+            api<RawMistakeEntry[]>('/review', { signal: controller.signal, cache: 'no-store' })
+              .then(result => { nextMistakes = result; })
+              .catch(() => { nextMistakes = []; }),
+          );
+        }
+        if (shouldFetchFoldingEndpoint && foldingEndpoint) {
+          tasks.push(
+            api<RawArchetypeFoldingPayload>(foldingEndpoint, { signal: controller.signal })
+              .then(result => { nextFolding = result; })
+              .catch(() => { nextFolding = undefined; }),
+          );
+        }
+        await Promise.all(tasks);
+        if (!controller.signal.aborted) {
+          lastLoadedRef.current = Date.now();
+          setCatalogState(prev => ({
+            ...(nextCatalog !== undefined ? { catalog: nextCatalog } : prev.catalog ? { catalog: prev.catalog } : {}),
+            ...(nextMistakes !== undefined ? { mistakes: nextMistakes } : prev.mistakes ? { mistakes: prev.mistakes } : {}),
+            ...(shouldFetchFoldingEndpoint ? (nextFolding ? { folding: nextFolding } : {}) : prev.folding ? { folding: prev.folding } : {}),
+            loading: false,
+            error: failedPrimary ? '暂时无法读取题库内容，请稍后重试。' : null,
+          }));
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          setCatalogState(prev => ({ ...prev, loading: false, error: '暂时无法读取题库内容，请稍后重试。' }));
+        }
       }
-
-      if (shouldFetchMistakes) {
-        tasks.push(
-          api<RawMistakeEntry[]>('/review', { signal: controller.signal, cache: 'no-store' })
-            .then(result => {
-              if (!controller.signal.aborted) setFetchedMistakes(result);
-            })
-            .catch(() => {
-              if (!controller.signal.aborted) setFetchedMistakes([]);
-            }),
-        );
-      }
-
-      if (shouldFetchFoldingEndpoint && foldingEndpoint) {
-        tasks.push(
-          api<RawArchetypeFoldingPayload>(foldingEndpoint, { signal: controller.signal })
-            .then(result => {
-              if (!controller.signal.aborted) setFetchedFolding(result);
-            })
-            .catch(() => {
-              if (!controller.signal.aborted) setFetchedFolding(undefined);
-            }),
-        );
-      }
-
-      await Promise.all(tasks);
-      if (!controller.signal.aborted && failedPrimary) {
-        setInternalError('暂时无法读取题库内容，请稍后重试。');
-      }
-    } finally {
-      if (!controller.signal.aborted) setInternalLoading(false);
-    }
-  }, [foldingEndpoint, shouldFetchFoldingEndpoint, shouldFetchMistakes, shouldFetchQuestions]);
+    },
+    [foldingEndpoint, shouldFetchFoldingEndpoint, shouldFetchMistakes, shouldFetchQuestions],
+  );
 
   useEffect(() => {
-    void reload();
+    void reload(false);
     const onVisible = () => {
-      if (document.visibilityState === 'visible') void reload();
+      if (document.visibilityState === 'visible' && Date.now() - lastLoadedRef.current > REVALIDATE_COOLDOWN_MS) {
+        void reload(true);
+      }
     };
-    const onPageShow = (event: PageTransitionEvent) => {
-      if (event.persisted) void reload();
-    };
-    const onDeletion = () => {
-      void reload();
-    };
-    const onStorage = (event: StorageEvent) => {
-      if (event.key === latestKey) void reload();
-    };
+    const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) void reload(true); };
+    const onDeletion = () => { void reload(true); };
+    const onStorage = (event: StorageEvent) => { if (event.key === latestKey) void reload(true); };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('pageshow', onPageShow);
     window.addEventListener(latestKey, onDeletion);
@@ -528,102 +519,108 @@ export function QuestionBankTab({
     if (citeTimerRef.current !== null) window.clearTimeout(citeTimerRef.current);
   }, []);
 
-  const rawQuestions: readonly RawBankQuestion[] = providedQuestions ?? fetchedCatalog?.questions ?? [];
-  const rawMistakes: readonly RawMistakeEntry[] = providedMistakes ?? fetchedMistakes ?? [];
+  const rawQuestions: readonly RawBankQuestion[] = providedQuestions ?? catalogState.catalog?.questions ?? [];
+  const rawMistakes: readonly RawMistakeEntry[] = providedMistakes ?? catalogState.mistakes ?? [];
   const rawFolding: RawArchetypeFoldingPayload | null | undefined =
-    providedFolding !== undefined
-      ? providedFolding
-      : (fetchedFolding ?? extractFoldingPayload(fetchedCatalog));
+    providedFolding !== undefined ? providedFolding : (catalogState.folding ?? extractFoldingPayload(catalogState.catalog));
 
   const questions = useMemo(() => normalizeBankQuestions(rawQuestions), [rawQuestions]);
   const mistakes = useMemo(() => normalizeMistakeItems(rawMistakes), [rawMistakes]);
-  const foldingResult = useMemo(
-    () => normalizeArchetypeFolding(rawFolding, questions, mistakes),
-    [rawFolding, questions, mistakes],
+  const foldingResult = useMemo(() => normalizeArchetypeFolding(rawFolding, questions, mistakes), [rawFolding, questions, mistakes]);
+
+  const query = deferredSearch.trim().toLowerCase();
+
+  const indexedClusters = useMemo(
+    () =>
+      foldingResult.clusters.map(cluster => ({
+        cluster,
+        haystack: makeHaystack([
+          cluster.title,
+          ...cluster.variationDimensions,
+          ...cluster.members.flatMap(m => [m.title, m.sourceLabel, m.dateLabel, m.prompt]),
+        ]),
+      })),
+    [foldingResult.clusters],
   );
-
-  const query = searchText.trim().toLowerCase();
-
-  async function authorGapQuestions() {
-    if (authoringBusy || authoringBusyRef.current) return;
-    authoringBusyRef.current = true;
-    setAuthoringBusy(true);
-    setAuthoringError(null);
-    setAuthoredResult(null);
-    try {
-      const result = await authorIqdbQuestions({requestId: requestId(), mode: 'concept_gap', count: 2, issuePaper: false, format: authorFormat});
-      if (!result.questions.length) throw new Error('出题回执没有返回新题，请稍后重试。');
-      setAuthoredResult({
-        count: result.questions.length,
-        href: result.questions[0]!.href,
-        origin: describeAuthoringOrigin(result),
-        fromPool: result.source === 'variant_pool',
-        interactive: result.questions.some(question => question.format === 'interactive'),
-        ...(result.selectionPlan ? { selectionPlan: result.selectionPlan } : {}),
-      });
-      void reload();
-    } catch (failure) {
-      setAuthoringError(describeAuthoringError(failure));
-    } finally {
-      authoringBusyRef.current = false;
-      setAuthoringBusy(false);
-    }
-  }
+  const indexedStandalone = useMemo(
+    () => foldingResult.standaloneQuestions.map(m => ({ m, haystack: makeHaystack([m.title, m.sourceLabel, m.dateLabel, m.prompt]) })),
+    [foldingResult.standaloneQuestions],
+  );
+  const indexedQuestions = useMemo(
+    () => questions.map(q => ({ q, haystack: makeHaystack([q.title, q.prompt, q.sourceLabel, q.dateLabel]) })),
+    [questions],
+  );
+  const indexedMistakes = useMemo(
+    () => mistakes.map(m => ({ m, haystack: makeHaystack([m.title, m.prompt, m.answer, m.expected, m.explanation]) })),
+    [mistakes],
+  );
 
   const visibleClusters = useMemo(() => {
     const base = mistakesOnly ? filterClustersForMistakes(foldingResult.clusters) : foldingResult.clusters;
     if (!query) return base;
-    return base.filter(cluster =>
-      matchesSearch(query, [
-        cluster.title,
-        ...cluster.variationDimensions,
-        ...cluster.members.flatMap(member => [member.title, member.sourceLabel, member.dateLabel, member.prompt]),
-      ]),
-    );
-  }, [foldingResult.clusters, mistakesOnly, query]);
+    const allowed = new Set(base.map(c => c.key));
+    return indexedClusters.filter(({ cluster, haystack }) => allowed.has(cluster.key) && haystack.includes(query)).map(x => x.cluster);
+  }, [foldingResult.clusters, indexedClusters, mistakesOnly, query]);
 
   const visibleStandalone = useMemo(() => {
-    const base = mistakesOnly
-      ? foldingResult.standaloneQuestions.filter(
-          member => member.isMistake || member.mastery === 'weak' || member.mastery === 'due',
-        )
-      : foldingResult.standaloneQuestions;
-    if (!query) return base;
-    return base.filter(member =>
-      matchesSearch(query, [member.title, member.sourceLabel, member.dateLabel, member.prompt]),
-    );
-  }, [foldingResult.standaloneQuestions, mistakesOnly, query]);
+    return indexedStandalone
+      .filter(({ m, haystack }) => (!mistakesOnly || m.isMistake || m.mastery === 'weak' || m.mastery === 'due') && (!query || haystack.includes(query)))
+      .map(x => x.m);
+  }, [indexedStandalone, mistakesOnly, query]);
 
-  const visibleQuestions = useMemo(() => {
-    if (!query) return questions;
-    return questions.filter(question =>
-      matchesSearch(query, [question.title, question.prompt, question.sourceLabel, question.dateLabel]),
-    );
-  }, [questions, query]);
+  const visibleQuestions = useMemo(
+    () => (query ? indexedQuestions.filter(x => x.haystack.includes(query)).map(x => x.q) : questions),
+    [indexedQuestions, query, questions],
+  );
 
-  const visibleMistakes = useMemo(() => {
-    if (!query) return mistakes;
-    return mistakes.filter(mistake =>
-      matchesSearch(query, [mistake.title, mistake.prompt, mistake.answer, mistake.expected, mistake.explanation]),
-    );
-  }, [mistakes, query]);
+  const visibleMistakes = useMemo(
+    () => (query ? indexedMistakes.filter(x => x.haystack.includes(query)).map(x => x.m) : mistakes),
+    [indexedMistakes, mistakes, query],
+  );
 
   const unclusteredMistakes = useMemo(() => {
     if (!foldByArchetype || !mistakesOnly || foldingResult.status !== 'ready') return [];
-    const coveredMistakeKeys = new Set<string>();
+    const covered = new Set<string>();
     for (const cluster of foldingResult.clusters) {
       for (const member of cluster.members) {
-        if (member.mistakeEntry) coveredMistakeKeys.add(member.mistakeEntry.key);
+        if (member.mistakeEntry) covered.add(member.mistakeEntry.key);
       }
     }
-    return visibleMistakes.filter(mistake => !coveredMistakeKeys.has(mistake.key));
+    return visibleMistakes.filter(m => !covered.has(m.key));
   }, [foldByArchetype, foldingResult.clusters, foldingResult.status, mistakesOnly, visibleMistakes]);
 
   const navigateTo = useCallback((href: string) => navigateHref(href, onNavigate), [onNavigate]);
 
+  const authorGapQuestions = async () => {
+    if (authoring.busy || authoringBusyRef.current) return;
+    authoringBusyRef.current = true;
+    setAuthoring({ busy: true, error: null, result: null });
+    try {
+      const result = await authorIqdbQuestions({ requestId: requestId(), mode: 'concept_gap', count: 2, issuePaper: false, format: authorFormat });
+      if (!result.questions.length) throw new Error('出题回执没有返回新题，请稍后重试。');
+      setAuthoring({
+        busy: false,
+        error: null,
+        result: {
+          count: result.questions.length,
+          href: result.questions[0]!.href,
+          origin: describeAuthoringOrigin(result),
+          fromPool: result.source === 'variant_pool',
+          interactive: result.questions.some(q => q.format === 'interactive'),
+          ...(result.selectionPlan ? { selectionPlan: result.selectionPlan } : {}),
+        },
+      });
+      void reload(true);
+    } catch (failure) {
+      setAuthoring({ busy: false, error: describeAuthoringError(failure), result: null });
+    } finally {
+      authoringBusyRef.current = false;
+    }
+  };
+
   const handlePractice = useCallback(
     async (actionKey: string, payload: PracticeQuestionPayload) => {
-      if (busyActionKey !== null || practiceBusyRef.current) return;
+      if (practiceBusyRef.current) return;
       setActionNotice(null);
       if (onPracticeQuestion) {
         practiceBusyRef.current = true;
@@ -638,14 +635,10 @@ export function QuestionBankTab({
         }
         return;
       }
-
       if (payload.kind === 'mistake-retry' && payload.paperId) {
-        navigateTo(
-          paperPracticePath(payload.paperId),
-        );
+        navigateTo(paperPracticePath(payload.paperId));
         return;
       }
-
       if (!payload.sourceRef) {
         setActionNotice('当前题目暂未绑定可直接开练的试卷入口。');
         return;
@@ -654,7 +647,6 @@ export function QuestionBankTab({
         setActionNotice('正在同步当前学习状态，请稍后再试。');
         return;
       }
-
       practiceBusyRef.current = true;
       setBusyActionKey(actionKey);
       try {
@@ -670,7 +662,7 @@ export function QuestionBankTab({
         setBusyActionKey(null);
       }
     },
-    [busyActionKey, navigateTo, onPracticeQuestion, watermark.ready],
+    [navigateTo, onPracticeQuestion, watermark.ready],
   );
 
   const handleCite = useCallback(
@@ -703,24 +695,19 @@ export function QuestionBankTab({
       try {
         const result = await api<TeachingAuthorizationResult>(
           `/iqdb/questions/${encodeURIComponent(question.sourceRef.id)}/teaching`,
-          {
-            method: 'PUT',
-            body: { requestId: requestId(), expectedRev: question.sourceRef.rev, allowed: true },
-          },
+          { method: 'PUT', body: { requestId: requestId(), expectedRev: question.sourceRef.rev, allowed: true } },
         );
         setTeachingNotice({
           key: teachingKey,
           tone: 'success',
           text: result.changed ? '已允许用于出题与练习' : '该题已处于已授权状态',
         });
-        void reload();
+        void reload(true);
       } catch (failure) {
         const serverMessage = readTeachingServerMessage(failure);
         const text =
           serverMessage ??
-          (failure instanceof ApiError && failure.status === 409
-            ? '记录版本已更新，正在刷新最新状态…'
-            : '暂时未能更新教学授权，请稍后重试。');
+          (failure instanceof ApiError && failure.status === 409 ? '记录状态已更新，正在刷新…' : '暂时未能更新教学授权，请稍后重试。');
         let link: { linkHref: string; linkLabel: string } | undefined;
         const sourceDenied =
           failure instanceof ApiError && failure.status === 409 && serverMessage?.includes(SOURCE_TEACHING_DENIED);
@@ -747,9 +734,7 @@ export function QuestionBankTab({
           ...(link ?? {}),
           ...(sourceDenied ? { sourceConfirm: { busy: false } } : {}),
         });
-        if (failure instanceof ApiError && failure.status === 409) {
-          void reload();
-        }
+        if (failure instanceof ApiError && failure.status === 409) void reload(true);
       } finally {
         teachingBusyRef.current = false;
         setTeachingBusyKey(null);
@@ -764,67 +749,38 @@ export function QuestionBankTab({
       const teachingKey = `teaching:${question.sourceRef.id}`;
       teachingBusyRef.current = true;
       setTeachingBusyKey(teachingKey);
-      setTeachingNotice(previous =>
-        previous && previous.key === teachingKey
-          ? { ...previous, sourceConfirm: { busy: true } }
-          : previous,
-      );
+      setTeachingNotice(prev => (prev && prev.key === teachingKey ? { ...prev, sourceConfirm: { busy: true } } : prev));
       try {
         const catalog = await api<RawQuestionCatalogResponse>('/iqdb/questions', { cache: 'no-store' });
-        const latest = normalizeBankQuestions(catalog.questions).find(
-          item => item.sourceRef.id === question.sourceRef.id,
-        );
+        const latest = normalizeBankQuestions(catalog.questions).find(item => item.sourceRef.id === question.sourceRef.id);
         if (!latest) {
-          setTeachingNotice({
-            key: teachingKey,
-            tone: 'error',
-            text: '暂时找不到这道题的最新记录，请刷新后再试。',
-          });
-          void reload();
+          setTeachingNotice({ key: teachingKey, tone: 'error', text: '暂时找不到这道题的最新记录，请刷新后再试。' });
+          void reload(true);
           return;
         }
         const result = await api<TeachingAuthorizationResult>(
           `/iqdb/questions/${encodeURIComponent(latest.sourceRef.id)}/teaching`,
-          {
-            method: 'PUT',
-            body: {
-              requestId: requestId(),
-              expectedRev: latest.sourceRef.rev,
-              allowed: true,
-              includeSourceMaterial: true,
-            },
-          },
+          { method: 'PUT', body: { requestId: requestId(), expectedRev: latest.sourceRef.rev, allowed: true, includeSourceMaterial: true } },
         );
         setTeachingNotice({
           key: teachingKey,
           tone: 'success',
-          text: result.sourceMaterialAuthorized === true
-            ? '已同时开放来源原件与本题，可用于出题与练习'
-            : '已允许用于出题与练习',
+          text: result.sourceMaterialAuthorized === true ? '已同时开放来源原件与本题，可用于出题与练习' : '已允许用于出题与练习',
         });
-        void reload();
+        void reload(true);
       } catch (failure) {
         const serverMessage = readTeachingServerMessage(failure);
         const text =
           serverMessage ??
-          (failure instanceof ApiError && failure.status === 409
-            ? '记录版本已更新，正在刷新最新状态…'
-            : '暂时未能同时开放来源原件与本题，请稍后重试。');
+          (failure instanceof ApiError && failure.status === 409 ? '记录状态已更新，正在刷新…' : '暂时未能同时开放来源原件与本题，请稍后重试。');
         const canRetry =
           failure instanceof ApiError &&
           failure.status === 409 &&
           serverMessage !== undefined &&
           !serverMessage.includes('版本') &&
           !serverMessage.includes('请求标识');
-        setTeachingNotice({
-          key: teachingKey,
-          tone: 'error',
-          text,
-          ...(canRetry ? { sourceConfirm: { busy: false } } : {}),
-        });
-        if (failure instanceof ApiError && failure.status === 409) {
-          void reload();
-        }
+        setTeachingNotice({ key: teachingKey, tone: 'error', text, ...(canRetry ? { sourceConfirm: { busy: false } } : {}) });
+        if (failure instanceof ApiError && failure.status === 409) void reload(true);
       } finally {
         teachingBusyRef.current = false;
         setTeachingBusyKey(null);
@@ -833,38 +789,35 @@ export function QuestionBankTab({
     [reload],
   );
 
-  const isLoading = externalLoading ?? internalLoading;
-  const activeError = externalError ?? internalError;
-  const showFoldedView = foldByArchetype && foldingResult.status === 'ready';
+  const isLoading = externalLoading ?? catalogState.loading;
+  const activeError = externalError ?? catalogState.error;
   const showFoldingToggle = foldingResult.status === 'ready';
+  const showFoldedView = foldByArchetype && showFoldingToggle;
+  const viewValue = showFoldedView ? 'clusters' : 'flat';
 
   return (
     <section className="mv2-bank" aria-label="题库与错题">
       <div className="mv2-bank-toolbar">
-        <div className="mv2-toggle-group" role="group" aria-label="题库视图切换">
-          {showFoldingToggle && (
-            <button
-              type="button"
-              className="mv2-toggle-pill"
-              aria-pressed={foldByArchetype}
-              onClick={() => setFoldByArchetype(previous => !previous)}
-            >
-              <FoldIcon />
-              <span>按母题折叠</span>
-            </button>
-          )}
+        {showFoldingToggle && (
+          <ConnectedGroup
+            size="sm"
+            ariaLabel="题库视图切换"
+            value={viewValue}
+            onChange={next => setFoldByArchetype(next === 'clusters')}
+            options={[
+              { value: 'clusters', label: '按母题' },
+              { value: 'flat', label: '全部题' },
+            ]}
+          />
+        )}
 
-          <button
-            type="button"
-            className="mv2-toggle-pill"
-            aria-pressed={mistakesOnly}
-            onClick={() => setMistakesOnly(previous => !previous)}
-          >
-            <MistakeIcon />
-            <span>只看错题</span>
-            {mistakes.length > 0 && <span className="mv2-toggle-badge">{mistakes.length}</span>}
-          </button>
-        </div>
+        <Chip
+          selected={mistakesOnly}
+          tone={mistakesOnly ? 'danger' : 'neutral'}
+          onClick={() => setMistakesOnly(prev => !prev)}
+        >
+          只看错题{mistakes.length > 0 ? ` (${mistakes.length})` : ''}
+        </Chip>
 
         <label className="mv2-search">
           <Icon name="search" />
@@ -873,209 +826,228 @@ export function QuestionBankTab({
             aria-label="搜索题库与错题"
             value={searchText}
             onChange={event => setSearchText(event.target.value)}
-            placeholder="搜索母题、题目或原卷来源…"
+            placeholder="搜索母题、题目或来源…"
           />
           {searchText && (
-            <button
-              type="button"
-              className="mv2-search-clear"
-              aria-label="清除搜索词"
-              onClick={() => setSearchText('')}
-            >
+            <button type="button" className="mv2-search-clear" aria-label="清除搜索词" onClick={() => setSearchText('')}>
               <Icon name="close" />
             </button>
           )}
         </label>
 
         {headerAction && <div className="mv2-toolbar-extra">{headerAction}</div>}
-        <div className="mv2-author-cluster">
-          <QuestionFormatPicker value={authorFormat} onChange={setAuthorFormat} disabled={authoringBusy} compact />
-          <button type="button" className="mv2-btn mv2-btn-tonal mv2-btn-sm mv2-author-trigger" disabled={authoringBusy} onClick={() => void authorGapQuestions()}>
-            <Icon name="plus" />
-            <span>{authoringBusy ? '正在生成…' : 'AI 生成概念补缺题'}</span>
-          </button>
-        </div>
+
+        <Button
+          variant="tonal"
+          size="sm"
+          icon={<Icon name="plus" />}
+          onClick={() => setAuthorSheetOpen(true)}
+        >
+          AI 补题
+        </Button>
       </div>
 
-      {authoringError && <AuthoringFeedback error={authoringError} className="mv2-notice mv2-notice-error" linkClassName="mv2-inline-link" onNavigate={onNavigate} />}
-      {authoredResult && (
-        <div className="mv2-notice mv2-notice-soft mv2-author-notice" role="status">
-          <span>
-            {authoredResult.origin ? `${authoredResult.origin} · ` : ''}
-            {authoredResult.fromPool
-              ? `已为你调出 ${authoredResult.count} 道概念补缺题，题库已刷新。`
-              : `已生成 ${authoredResult.count} 道概念补缺题，题库已刷新。`}
-            {authoredResult.interactive ? '（含交互画板题）' : ''}
-          </span>
-          <div className="mv2-item-actions">
-            {onNavigate ? (
-              <button type="button" className="mv2-btn mv2-btn-ghost mv2-btn-sm" onClick={() => onNavigate(authoredResult.href)}>打开首题溯源</button>
-            ) : (
-              <a className="mv2-btn mv2-btn-ghost mv2-btn-sm" href={authoredResult.href}>打开首题溯源</a>
-            )}
-            <button type="button" className="mv2-inline-link" onClick={() => void reload()}>再次刷新题库</button>
-          </div>
-        </div>
-      )}
-      {authoredResult?.selectionPlan ? <SelectionPlanPanel source={authoredResult.selectionPlan} onNavigate={onNavigate} /> : null}
-
       {actionNotice && (
-        <div className="mv2-notice mv2-notice-soft" role="status" aria-live="polite">
-          <span>{actionNotice}</span>
-        </div>
+        <Banner tone="sage" onDismiss={() => setActionNotice(null)}>
+          {actionNotice}
+        </Banner>
       )}
 
       {activeError && (
-        <div className="mv2-notice mv2-notice-error" role="alert">
-          <span>{activeError}</span>
-          {shouldFetchQuestions && (
-            <button type="button" className="mv2-inline-link" onClick={() => void reload()}>
-              重试
-            </button>
-          )}
-        </div>
+        <Banner
+          tone="danger"
+          action={
+            shouldFetchQuestions ? (
+              <Button variant="text" size="sm" onClick={() => void reload(false)}>
+                重试
+              </Button>
+            ) : undefined
+          }
+        >
+          {activeError}
+        </Banner>
       )}
 
       {!showFoldedView && foldingResult.conflicts.length > 0 && (
-        <ArchetypeClustersPanel
-          clusters={[]}
-          conflicts={foldingResult.conflicts}
-          showSummaryHeader={false}
-          emptyMode="hidden"
-        />
+        <ArchetypeClustersPanel clusters={[]} conflicts={foldingResult.conflicts} showSummaryHeader={false} emptyMode="hidden" />
       )}
 
       {isLoading && !questions.length && !mistakes.length && foldingResult.clusters.length === 0 ? (
-        <div className="mv2-empty-card" role="status">
-          <p className="mv2-muted">正在整理题库与错题…</p>
-        </div>
-      ) : (
-        <>
-          {showFoldedView ? (
-            <div className="mv2-stack">
-              <ArchetypeClustersPanel
-                clusters={visibleClusters}
-                conflicts={foldingResult.conflicts}
-                mistakesOnly={mistakesOnly}
-                busyActionKey={busyActionKey}
-                citedKey={citedKey}
-                onPractice={handlePractice}
-                onCite={handleCite}
-                onNavigate={onNavigate}
-                emptyMode="card"
-                emptyTitle={query ? '没有匹配的母题簇' : mistakesOnly ? '当前母题簇中没有待固或错题' : '还没有母题归簇'}
-                emptyDescription={
-                  query
-                    ? '试试换一个关键词，或清空搜索查看全部母题。'
-                    : mistakesOnly
-                      ? '已稳母题已收起；你可以关闭「只看错题」浏览全部归簇。'
-                      : '导入更多练习卷后，同源变式会自动收束到母题卡片中。'
-                }
-              />
+        <SurfaceCard tone="low" pad="comfortable">
+          <LoadingIndicator label="正在整理题库与错题…" />
+        </SurfaceCard>
+      ) : showFoldedView ? (
+        <div className="mv2-stack">
+          <ArchetypeClustersPanel
+            clusters={visibleClusters}
+            conflicts={foldingResult.conflicts}
+            mistakesOnly={mistakesOnly}
+            busyActionKey={busyActionKey}
+            citedKey={citedKey}
+            onPractice={handlePractice}
+            onCite={handleCite}
+            onNavigate={onNavigate}
+            emptyMode="card"
+            emptyTitle={query ? '没有匹配的母题簇' : mistakesOnly ? '当前母题簇中没有待固或错题' : '还没有母题归簇'}
+            emptyDescription={
+              query
+                ? '试试换一个关键词，或清空搜索查看全部母题。'
+                : mistakesOnly
+                  ? '已稳母题已收起；你可以关闭「只看错题」浏览全部归簇。'
+                  : '导入更多练习卷后，同源变式会自动收束到母题卡片中。'
+            }
+          />
 
-              {visibleStandalone.length > 0 && (
-                <section className="mv2-subsection" aria-label="未归入母题的单题">
-                  <h3 className="mv2-subsection-title">未归入母题的单题（{visibleStandalone.length}）</h3>
-                  <div className="mv2-card-grid">
-                    {visibleStandalone.map(member => (
-                      <StandaloneMemberCard
-                        key={member.key}
-                        member={member}
-                        busyActionKey={busyActionKey}
-                        citedKey={citedKey}
-                        onPractice={handlePractice}
-                        onCite={handleCite}
-                        onNavigate={onNavigate}
-                      />
-                    ))}
-                  </div>
-                </section>
-              )}
-
-              {unclusteredMistakes.length > 0 && (
-                <section className="mv2-subsection" aria-label="其他待回看错题">
-                  <h3 className="mv2-subsection-title">其他待回看错题（{unclusteredMistakes.length}）</h3>
-                  <div className="mv2-card-grid">
-                    {unclusteredMistakes.map(mistake => (
-                      <MistakeCard
-                        key={mistake.key}
-                        mistake={mistake}
-                        busyActionKey={busyActionKey}
-                        citedKey={citedKey}
-                        onPractice={handlePractice}
-                        onCite={handleCite}
-                        onNavigate={onNavigate}
-                      />
-                    ))}
-                  </div>
-                </section>
-              )}
-            </div>
-          ) : mistakesOnly ? (
-            visibleMistakes.length > 0 ? (
+          {visibleStandalone.length > 0 && (
+            <section className="mv2-subsection" aria-label="未归入母题的单题">
+              <h3 className="mv2-subsection-title">未归入母题的单题（{visibleStandalone.length}）</h3>
               <div className="mv2-card-grid">
-                {visibleMistakes.map(mistake => (
-                  <MistakeCard
-                    key={mistake.key}
-                    mistake={mistake}
-                    busyActionKey={busyActionKey}
-                    citedKey={citedKey}
+                {visibleStandalone.map(member => (
+                  <StandaloneMemberCard
+                    key={member.key}
+                    member={member}
+                    isBusy={busyActionKey === `standalone:${member.key}`}
+                    isAnyBusy={busyActionKey !== null}
+                    isCited={citedKey === `cite-standalone:${member.key}`}
                     onPractice={handlePractice}
                     onCite={handleCite}
                     onNavigate={onNavigate}
                   />
                 ))}
               </div>
-            ) : (
-              <div className="mv2-empty-card">
-                <h3>{query ? '没有匹配的错题' : '还没有待回看的错题'}</h3>
-                <p className="mv2-muted">
-                  {query
-                    ? '可以调整搜索词，或关闭「只看错题」查看全部题库。'
-                    : '练习中答错的题目会自动收在这里，随时可回原卷重做或引用给同伴一起分析。'}
-                </p>
-              </div>
-            )
-          ) : visibleQuestions.length > 0 ? (
-            <div className="mv2-card-grid">
-              {visibleQuestions.map(question => (
-                <FlatQuestionCard
-                  key={question.key}
-                  question={question}
-                  busyActionKey={busyActionKey}
-                  citedKey={citedKey}
-                  teachingBusyKey={teachingBusyKey}
-                  teachingNotice={teachingNotice}
-                  onPractice={handlePractice}
-                  onCite={handleCite}
-                  onAuthorizeTeaching={handleAuthorizeTeaching}
-                  onConfirmSourceTeaching={handleConfirmSourceTeaching}
-                  onNavigate={onNavigate}
-                />
-              ))}
-            </div>
-          ) : (
-            <div className="mv2-empty-card">
-              <h3>{query ? '没有匹配的题目' : '暂时没有获准用于学习的题目'}</h3>
-              <p className="mv2-muted">
-                {query
-                  ? '试试清空搜索框，或切换到「只看错题」查看历史错题。'
-                  : '导入试卷或交入学习材料后，题目会出现在这里。'}
-              </p>
-              {!query && (
-                <button
-                  type="button"
-                  className="mv2-btn mv2-btn-tonal mv2-btn-sm"
-                  onClick={() => navigateTo('/intake')}
-                >
-                  <Icon name="plus" />
-                  <span>交入材料</span>
-                </button>
-              )}
-            </div>
+            </section>
           )}
-        </>
+
+          {unclusteredMistakes.length > 0 && (
+            <section className="mv2-subsection" aria-label="其他待回看错题">
+              <h3 className="mv2-subsection-title">其他待回看错题（{unclusteredMistakes.length}）</h3>
+              <div className="mv2-card-grid">
+                {unclusteredMistakes.map(mistake => (
+                  <MistakeCard
+                    key={mistake.key}
+                    mistake={mistake}
+                    isBusy={busyActionKey === `mistake:${mistake.key}`}
+                    isAnyBusy={busyActionKey !== null}
+                    isCited={citedKey === `cite-mistake:${mistake.key}`}
+                    onPractice={handlePractice}
+                    onCite={handleCite}
+                    onNavigate={onNavigate}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      ) : mistakesOnly ? (
+        visibleMistakes.length > 0 ? (
+          <div className="mv2-card-grid">
+            {visibleMistakes.map(mistake => (
+              <MistakeCard
+                key={mistake.key}
+                mistake={mistake}
+                isBusy={busyActionKey === `mistake:${mistake.key}`}
+                isAnyBusy={busyActionKey !== null}
+                isCited={citedKey === `cite-mistake:${mistake.key}`}
+                onPractice={handlePractice}
+                onCite={handleCite}
+                onNavigate={onNavigate}
+              />
+            ))}
+          </div>
+        ) : (
+          <EmptyState
+            title={query ? '没有匹配的错题' : '还没有待回看的错题'}
+            description={
+              query
+                ? '可以调整搜索词，或关闭「只看错题」查看全部题库。'
+                : '练习中答错的题目会自动收在这里，随时可回原卷重做或引用给同伴一起分析。'
+            }
+          />
+        )
+      ) : visibleQuestions.length > 0 ? (
+        <div className="mv2-card-grid">
+          {visibleQuestions.map(question => {
+            const tKey = `teaching:${question.sourceRef.id}`;
+            return (
+              <FlatQuestionCard
+                key={question.key}
+                question={question}
+                isBusy={busyActionKey === `bank:${question.key}`}
+                isAnyBusy={busyActionKey !== null}
+                isCited={citedKey === `cite-bank:${question.key}`}
+                teachingBusy={teachingBusyKey === tKey}
+                notice={teachingNotice && teachingNotice.key === tKey ? teachingNotice : null}
+                onPractice={handlePractice}
+                onCite={handleCite}
+                onAuthorizeTeaching={handleAuthorizeTeaching}
+                onConfirmSourceTeaching={handleConfirmSourceTeaching}
+                onNavigate={onNavigate}
+              />
+            );
+          })}
+        </div>
+      ) : (
+        <EmptyState
+          title={query ? '没有匹配的题目' : '暂时没有获准用于学习的题目'}
+          description={
+            query
+              ? '试试清空搜索框，或切换到「只看错题」查看历史错题。'
+              : '导入试卷或交入学习材料后，题目会出现在这里。'
+          }
+          action={
+            !query ? (
+              <Button variant="tonal" size="sm" icon={<Icon name="plus" />} onClick={() => navigateTo('/intake')}>
+                交入材料
+              </Button>
+            ) : undefined
+          }
+        />
       )}
+
+      <SideSheet
+        open={authorSheetOpen}
+        onClose={() => setAuthorSheetOpen(false)}
+        title="AI 生成概念补缺题"
+        subtitle="针对薄弱概念自动补出 2 道针对性练习题并并入题库"
+        mobileMode="bottom-sheet"
+      >
+        <div className="mv2-author-sheet">
+          <div className="mv2-author-field">
+            <span className="mv2-author-label">出题作答形态</span>
+            <QuestionFormatPicker value={authorFormat} onChange={setAuthorFormat} disabled={authoring.busy} />
+          </div>
+          <Button
+            variant="filled"
+            loading={authoring.busy}
+            icon={<Icon name="plus" />}
+            onClick={() => void authorGapQuestions()}
+          >
+            {authoring.busy ? '正在生成 2 道补缺题…' : '立即生成概念补缺题'}
+          </Button>
+          {authoring.error && (
+            <AuthoringFeedback error={authoring.error} className="m3-banner" linkClassName="mv2-inline-notice-link" onNavigate={onNavigate} />
+          )}
+          {authoring.result && (
+            <Banner
+              tone="sage"
+              action={
+                <Button variant="tonal" size="sm" href={authoring.result.href} onNavigate={onNavigate}>
+                  打开首题溯源
+                </Button>
+              }
+            >
+              {authoring.result.origin ? `${authoring.result.origin} · ` : ''}
+              {authoring.result.fromPool
+                ? `已调出 ${authoring.result.count} 道概念补缺题并刷新题库。`
+                : `已生成 ${authoring.result.count} 道概念补缺题并刷新题库。`}
+              {authoring.result.interactive ? '（含交互画板题）' : ''}
+            </Banner>
+          )}
+          {authoring.result?.selectionPlan ? (
+            <SelectionPlanPanel source={authoring.result.selectionPlan} onNavigate={onNavigate} />
+          ) : null}
+        </div>
+      </SideSheet>
     </section>
   );
 }

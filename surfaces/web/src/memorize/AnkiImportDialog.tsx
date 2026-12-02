@@ -138,7 +138,7 @@ export function AnkiImportDialog({ onClose, onNavigate, onImported, initialFile 
         </div>
         {busy && <p role="status" className="vocab-stage-line">{STAGE_LINES[stage]}</p>}
         {error && <p role="alert" className="recite-error">{error}</p>}
-        <p className="vocab-fineprint">导入后词只在你这台设备的学习记录里使用；随时可以整包删除，删除后媒体和进度一并清除（数据主权 D06）。</p>
+        <p className="vocab-fineprint">导入后词只在你这台设备的学习记录里使用；随时可以整包删除，删除后媒体和进度一并清除。</p>
       </>}
 
       {step.kind === 'preview' && <>

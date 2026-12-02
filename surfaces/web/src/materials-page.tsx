@@ -1,19 +1,20 @@
-import {Suspense, lazy, useCallback, useEffect, useState} from 'react';
-import type {Settings} from './api';
-import {MaterialsSurface} from './materials-v2/MaterialsSurface';
-import {VocabLibraryPanel} from './materials-v2/VocabLibraryPanel';
-import {VocabCueListHint} from './materials-v2/VocabCuePanel';
-import type {VocabCueReading} from './materials-v2/vocab-cue';
-import {RefreshIcon} from './materials-v2/ProvenanceWidgets';
-import type {CompanionCitationPayload, NormalizedMasteryState, PracticeQuestionPayload} from './materials-v2/types';
-import {KnowledgeGraphView} from './knowledge-graph/KnowledgeGraphView';
-import type {KnowledgeGraphNode} from './knowledge-graph/types';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import type { Settings } from './api';
+import { MaterialsSurface } from './materials-v2/MaterialsSurface';
+import { VocabLibraryPanel } from './materials-v2/VocabLibraryPanel';
+import { VocabCueListHint } from './materials-v2/VocabCuePanel';
+import type { VocabCueReading } from './materials-v2/vocab-cue';
+import { RefreshIcon } from './materials-v2/ProvenanceWidgets';
+import type { CompanionCitationPayload, NormalizedMasteryState, PracticeQuestionPayload } from './materials-v2/types';
+import { KnowledgeGraphView } from './knowledge-graph/KnowledgeGraphView';
+import type { KnowledgeGraphNode } from './knowledge-graph/types';
 import { PaperList } from './workbook';
-import {Organizer} from './organizer';
-import {useResource, type Material, type Resource} from './workspace';
-import type {CompanionCitation} from './today-v2';
-import {Icon} from './icons';
-import {latestKey} from './deletion-watermark';
+import { Organizer } from './organizer';
+import { useResource, type Material, type Resource } from './workspace';
+import type { CompanionCitation } from './today-v2';
+import { Icon } from './icons';
+import { Button, ConnectedGroup, EmptyState, LoadingIndicator, SegmentedItem, SegmentedList, SurfaceCard } from './ui';
+import { latestKey } from './deletion-watermark';
 
 const StudioTextbooks = lazy(() => import('./textbook/StudioTextbooks'));
 
@@ -57,58 +58,115 @@ function OriginalsOverview({
 }: {
   readonly materials: readonly Material[];
   readonly onNavigate: (href: string) => void;
-  readonly vocabCues: Resource<{cues: Record<string, VocabCueReading>}> | undefined;
+  readonly vocabCues: Resource<{ cues: Record<string, VocabCueReading> }> | undefined;
 }) {
   const [refreshSignal, setRefreshSignal] = useState(0);
 
   return (
     <section className="mv2-originals" aria-label="原件与笔记">
-      <div className="mv2-originals-top">
-        <div className="mv2-originals-title">
-          <h2>原件与笔记</h2>
-        </div>
-      </div>
-
-      <section className="mv2-originals-list" aria-label="已交入原件">
+      <SurfaceCard as="section" tone="low" pad="comfortable" className="mv2-originals-list" aria-label="已交入原件">
         <div className="mv2-originals-list-head">
           <h3>已交入原件</h3>
-          <button type="button" className="mv2-refresh" onClick={() => {
-            window.dispatchEvent(new Event(latestKey));
-            setRefreshSignal(value => value + 1);
-          }}>
-            <RefreshIcon />
-            <span>刷新</span>
-          </button>
+          <Button
+            variant="text"
+            size="sm"
+            icon={<RefreshIcon />}
+            onClick={() => {
+              window.dispatchEvent(new Event(latestKey));
+              setRefreshSignal(value => value + 1);
+            }}
+          >
+            刷新
+          </Button>
         </div>
         {materials.length ? (
-          <ul>
+          <SegmentedList ariaLabel="已交入原件列表">
             {materials.map(material => (
-              <li key={material.id}>
-                <a href={`/materials/saved/${encodeURIComponent(material.id)}`} onClick={event => {event.preventDefault(); onNavigate(`/materials/saved/${encodeURIComponent(material.id)}`);}}>
+              <SegmentedItem key={material.id} className="mv2-original-row">
+                <a
+                  href={`/materials/saved/${encodeURIComponent(material.id)}`}
+                  onClick={event => {
+                    event.preventDefault();
+                    onNavigate(`/materials/saved/${encodeURIComponent(material.id)}`);
+                  }}
+                >
                   <strong>{material.title || '未命名原件'}</strong>
                   <span>{material.text ? material.text.slice(0, 80) : '打开查看原件内容与出处。'}</span>
                   <VocabCueListHint reading={vocabCues?.data?.cues[material.id]} />
                 </a>
-              </li>
+              </SegmentedItem>
             ))}
-          </ul>
+          </SegmentedList>
         ) : (
-          <div className="mv2-empty-card mv2-originals-empty">
-            <h3>还没有交入原件</h3>
-            <p className="mv2-muted">导入 PDF、纸卷照片或一段文字后，这里会直接列出可打开的原件。</p>
-            <button type="button" className="mv2-btn mv2-btn-tonal mv2-btn-sm" onClick={() => onNavigate('/intake')}>
-              <Icon name="plus" />
-              <span>交入材料</span>
-            </button>
-          </div>
+          <EmptyState
+            compact
+            title="还没有交入原件"
+            description="导入 PDF、纸卷照片或一段文字后，这里会直接列出可打开的原件。"
+            action={
+              <Button variant="tonal" size="sm" icon={<Icon name="plus" />} onClick={() => onNavigate('/intake')}>
+                交入材料
+              </Button>
+            }
+          />
         )}
-      </section>
+      </SurfaceCard>
 
-      <section className="mv2-originals-block mv2-originals-notes" aria-label="个人笔记">
+      <section className="mv2-originals-notes" aria-label="个人笔记">
         <Organizer section="notes" materials={materials} embedded refreshSignal={refreshSignal} />
       </section>
-      <a className="mv2-btn mv2-btn-ghost mv2-btn-sm" href="/materials/workspace">查看外部来源与同伴保存的记录</a>
+      <div className="mv2-item-actions">
+        <Button variant="outlined" size="sm" href="/materials/workspace" onNavigate={onNavigate}>
+          查看外部来源与同伴保存的记录
+        </Button>
+      </div>
     </section>
+  );
+}
+
+function TextbooksAndNotesPanel({
+  materials,
+  onNavigate,
+  onOpenTextbookAccess,
+  initialSub,
+}: {
+  readonly materials: readonly Material[];
+  readonly onNavigate: (href: string) => void;
+  readonly onOpenTextbookAccess?: (() => void) | undefined;
+  readonly initialSub: 'textbooks' | 'originals';
+}) {
+  const [sub, setSub] = useState<'textbooks' | 'originals'>(initialSub);
+  useEffect(() => { setSub(initialSub); }, [initialSub]);
+  const vocabCues = useResource<{ cues: Record<string, VocabCueReading> }>(
+    sub === 'originals' && materials.length
+      ? `/materials/vocab-cues?ids=${materials.map(material => encodeURIComponent(material.id)).join(',')}`
+      : null,
+  );
+
+  return (
+    <div className="mv2-stack">
+      <ConnectedGroup
+        size="sm"
+        ariaLabel="教材与笔记子视图"
+        value={sub}
+        onChange={setSub}
+        options={[
+          { value: 'textbooks', label: '个人活教材' },
+          { value: 'originals', label: '原件与笔记', badge: materials.length || undefined },
+        ]}
+      />
+      <div hidden={sub !== 'textbooks'}>
+        <Suspense fallback={<LoadingIndicator label="正在打开教材…" />}>
+          <StudioTextbooks
+            editor={false}
+            openAccess={() => (onOpenTextbookAccess ? onOpenTextbookAccess() : onNavigate('/textbooks/page'))}
+            embedded
+          />
+        </Suspense>
+      </div>
+      {sub === 'originals' && (
+        <OriginalsOverview materials={materials} onNavigate={onNavigate} vocabCues={vocabCues} />
+      )}
+    </div>
   );
 }
 
@@ -124,7 +182,6 @@ export function MaterialsPage({
   materials: readonly Material[];
   onNavigate: (href: string) => void;
   onCaptureMaterial: () => void;
-  /** 打开教材授权弹窗；缺省时退回到教材页（兼容旧调用方）。 */
   onOpenTextbookAccess?: (() => void) | undefined;
   onCiteToCompanion?: CiteToCompanion;
   onPracticeQuestion?: (payload: PracticeQuestionPayload) => void | Promise<void>;
@@ -134,33 +191,33 @@ export function MaterialsPage({
     (citation: CompanionCitation) => onCiteToCompanion?.(citation),
     [onCiteToCompanion],
   );
-
   const handleGraphCite = useCallback(
     (node: KnowledgeGraphNode) => citeToCompanion(formatGraphCitation(node)),
     [citeToCompanion],
   );
-
   const handleBankCite = useCallback(
-    async (payload: CompanionCitationPayload) => {
-      citeToCompanion(formatBankCitation(payload));
-    },
+    async (payload: CompanionCitationPayload) => { citeToCompanion(formatBankCitation(payload)); },
     [citeToCompanion],
   );
-
-  const handleSelectQuestion = useCallback(() => {
-    onNavigate('/materials?tab=papers');
-  }, [onNavigate]);
+  const handleSelectQuestion = useCallback(() => { onNavigate('/materials?tab=papers'); }, [onNavigate]);
 
   const [focusNodeId, setFocusNodeId] = useState<string | null>(() =>
     typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('focus'),
   );
-  const vocabCues = useResource<{cues: Record<string, VocabCueReading>}>(materials.length
-    ? `/materials/vocab-cues?ids=${materials.map(material => encodeURIComponent(material.id)).join(',')}` : null);
+  const [textbookSub, setTextbookSub] = useState<'textbooks' | 'originals'>(() =>
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === 'originals'
+      ? 'originals'
+      : 'textbooks',
+  );
 
   useEffect(() => {
-    const syncFocus = () => setFocusNodeId(new URLSearchParams(window.location.search).get('focus'));
-    window.addEventListener('popstate', syncFocus);
-    return () => window.removeEventListener('popstate', syncFocus);
+    const syncSearch = () => {
+      const params = new URLSearchParams(window.location.search);
+      setFocusNodeId(params.get('focus'));
+      if (params.get('tab') === 'originals') setTextbookSub('originals');
+    };
+    window.addEventListener('popstate', syncSearch);
+    return () => window.removeEventListener('popstate', syncSearch);
   }, []);
 
   return (
@@ -171,7 +228,7 @@ export function MaterialsPage({
       onCaptureMaterial={onCaptureMaterial}
       bankProps={{
         onCiteToCompanion: handleBankCite,
-        ...(onPracticeQuestion ? {onPracticeQuestion} : {}),
+        ...(onPracticeQuestion ? { onPracticeQuestion } : {}),
         onNavigate,
       }}
       renderGraph={() => (
@@ -185,21 +242,19 @@ export function MaterialsPage({
         />
       )}
       renderTextbooks={() => (
-        <Suspense fallback={<p role="status">正在打开教材…</p>}>
-          <StudioTextbooks
-            editor={false}
-            openAccess={() => (onOpenTextbookAccess ? onOpenTextbookAccess() : onNavigate('/textbooks/page'))}
-            embedded
-          />
-        </Suspense>
+        <TextbooksAndNotesPanel
+          materials={materials}
+          onNavigate={onNavigate}
+          onOpenTextbookAccess={onOpenTextbookAccess}
+          initialSub={textbookSub}
+        />
       )}
-      renderPapers={() => <section className="mv2-stack" aria-label="我的试卷"><PaperList embedded /></section>}
-      renderOriginals={() => (
-        <OriginalsOverview materials={materials} onNavigate={onNavigate} vocabCues={vocabCues} />
+      renderPapers={() => (
+        <section className="mv2-stack" aria-label="我的试卷">
+          <PaperList embedded />
+        </section>
       )}
-      renderMemorize={() => (
-        <VocabLibraryPanel onNavigate={onNavigate} />
-      )}
+      renderMemorize={() => <VocabLibraryPanel onNavigate={onNavigate} />}
     />
   );
 }

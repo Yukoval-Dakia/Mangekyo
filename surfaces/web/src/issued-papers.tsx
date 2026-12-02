@@ -109,7 +109,7 @@ export default function IssuedPapers({embedded = false}: {embedded?: boolean}) {
         {data.sources.length ? <div className="issued-actions">
           <label className="field issued-field">卷面来源<select value={sourceKey} onChange={e => setSourceKey(e.target.value)}>
             <option value="">选择可发行来源</option>
-            {data.sources.map(item => <option key={candidateKey(item)} value={candidateKey(item)}>{item.title} · 第 {item.source.rev} 版</option>)}
+            {data.sources.map(item => <option key={candidateKey(item)} value={candidateKey(item)}>{item.title}</option>)}
           </select></label>
           <button className="primary-button" disabled={!candidate || busy} onClick={() => void execute(issue)}>发行纸卷</button>
         </div> : <p className="issued-empty">当前没有获准发行的来源。</p>}
@@ -157,7 +157,7 @@ export default function IssuedPapers({embedded = false}: {embedded?: boolean}) {
             {originals.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
           </select></label>
           <button className="tonal-button" disabled={!selected || !page || busy} onClick={() => void execute(collect)}>确认并回收本页</button>
-          {receipt && <p role="status">已回收第 {receipt.page} 页 · 作答 {receipt.runId} · 第 {receipt.rev} 版。独立性未知。</p>}
+          {receipt && <p role="status">已回收第 {receipt.page} 页（核对记录 · 独立性未知）。</p>}
         </> : <p className="issued-empty">当前没有获准回收的答卷原图。</p>}
       </section>}
     </div>
