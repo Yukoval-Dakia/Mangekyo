@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import type { Settings } from '../api';
 import type { Resource, Workspace } from '../workspace';
 
-export type MeSection = 'memory' | 'goals' | 'privacy' | 'models' | 'about';
+export type MeSection = 'memory' | 'goals' | 'privacy';
 
 /** 宏观战役态 3 态枚举，精确对齐域 3 `modules/plan/campaign-and-micro.ts`。 */
 export type CampaignMode = 'steady' | 'sprint' | 'decompress';
@@ -16,11 +16,9 @@ export type CampaignRecommendation = {
 };
 
 export const ME_SECTIONS: readonly { id: MeSection; label: string; hint: string }[] = [
-  { id: 'memory', label: '记忆网络', hint: '同伴记住的内容、来源和你可以改写的判断。' },
-  { id: 'goals', label: '目标', hint: '你想学什么，以及用什么节奏继续。' },
-  { id: 'privacy', label: '连接与隐私', hint: '决定材料如何使用，查看授权和删除进度。' },
-  { id: 'models', label: '模型与能力', hint: '选择同伴模型，管理自动整理与备课。' },
-  { id: 'about', label: '关于与更新', hint: '当前版本、更新进度与安全回退。' },
+  { id: 'memory', label: '学情与对账', hint: '同伴记住的要点、薄弱脉络、判断校准与有效教法。' },
+  { id: 'goals', label: '目标与节奏', hint: '当前学习目标、备考节奏与学习背景。' },
+  { id: 'privacy', label: '控制与隐私', hint: '安心暂停、数据用途、模型配置、Notion 与版本更新。' },
 ];
 
 export function isMeSection(value: string | null | undefined): value is MeSection {
@@ -28,9 +26,9 @@ export function isMeSection(value: string | null | undefined): value is MeSectio
 }
 
 export function sectionFromSearch(search: string): MeSection {
-  const parsed = new URLSearchParams(search).get('section');
-  // `/me?section=data` 是材料页「去授权用于学习」的深链，落到隐私页的学习记录授权。
-  if (parsed === 'data') return 'privacy';
+  const params = new URLSearchParams(search);
+  const parsed = params.get('section');
+  if (params.has('notion') || parsed === 'data' || parsed === 'models' || parsed === 'about') return 'privacy';
   return isMeSection(parsed) ? parsed : 'memory';
 }
 
@@ -60,6 +58,8 @@ export type CampaignModeCardProps = {
 };
 
 export type DataSovereigntyPanelProps = {
+  settings?: Settings | undefined;
+  onOpenSettings?: (() => void) | undefined;
   onNavigate?: ((href: string) => void) | undefined;
   renderNotionSettings?: (() => ReactNode) | undefined;
   renderErasure?: (() => ReactNode) | undefined;

@@ -1,27 +1,20 @@
 import { useState } from 'react';
 import { Icon } from '../icons';
-import type {
-  MemoryActionSpec,
-  MemoryItemActions,
-  NetworkKeypoint,
-} from './types';
+import { handleInternalLinkClick } from '../shared/safe-navigation';
+import { Button, SurfaceCard } from '../ui';
+import type { MemoryActionSpec, MemoryItemActions, NetworkKeypoint } from './types';
 
 export type KeypointHandlers = {
   heldIds: ReadonlySet<string>;
   sourceLinks?: ReadonlyMap<string, { href: string; label: string }> | undefined;
   hypothesisActions: ReadonlyMap<string, MemoryItemActions>;
+  onNavigate?: ((href: string) => void) | undefined;
   onToggleHold: (id: string, held: boolean) => Promise<void>;
   onCorrect: (spec: MemoryActionSpec, text?: string) => Promise<void>;
   onForget: (spec: MemoryActionSpec, id: string) => Promise<void>;
 };
 
-export function KeypointRow({
-  point,
-  handlers,
-}: {
-  point: NetworkKeypoint;
-  handlers: KeypointHandlers;
-}) {
+export function KeypointRow({ point, handlers }: { point: NetworkKeypoint; handlers: KeypointHandlers }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(point.text);
   const [busy, setBusy] = useState(false);
@@ -53,8 +46,8 @@ export function KeypointRow({
             }}
           >
             <input aria-label="更正记忆" value={text} onChange={event => setText(event.target.value)} maxLength={120} />
-            <button type="submit" className="primary-button" disabled={busy}>保存</button>
-            <button type="button" className="text-button" onClick={() => setEditing(false)}>取消</button>
+            <Button type="submit" variant="filled" size="sm" disabled={busy}>保存</Button>
+            <Button type="button" variant="text" size="sm" onClick={() => setEditing(false)}>取消</Button>
           </form>
         ) : (
           <span className="mn-keypoint-text">{point.text}</span>
@@ -67,38 +60,57 @@ export function KeypointRow({
             const source = handlers.sourceLinks?.get(ref.id);
             return source ? [{ ...source, id: ref.id }] : [];
           }).slice(0, 2).map(source => (
-            <a key={source.id} className="mn-source-chip" href={source.href}>{source.label}</a>
+            <a
+              key={source.id}
+              className="mn-source-chip"
+              href={source.href}
+              onClick={e => {
+                if (!source.href.startsWith('#') && handlers.onNavigate) {
+                  handleInternalLinkClick(e, source.href, handlers.onNavigate, false);
+                }
+              }}
+            >
+              {source.label}
+            </a>
           ))}
           {point.why}
         </span>
       </div>
       {fact && actions && (
         <div className="mn-keypoint-actions">
-          <button
-            type="button"
-            className="text-button"
+          <Button
+            variant="text"
+            size="sm"
             disabled={busy}
             aria-pressed={held}
             onClick={() => void run(() => handlers.onToggleHold(fact.id, !held))}
           >
             {held ? '恢复带入' : '暂不带入'}
-          </button>
+          </Button>
           {actions?.correct && (
-            <button type="button" className="text-button" disabled={busy} onClick={() => setEditing(true)}>更正</button>
+            <Button
+              variant="text"
+              size="sm"
+              disabled={busy}
+              onClick={() => { setText(point.text); setError(''); setEditing(true); }}
+            >
+              更正
+            </Button>
           )}
           {actions?.forget && (
-            <button
-              type="button"
-              className="text-button danger"
+            <Button
+              variant="text"
+              size="sm"
+              className="mn-danger-link"
               disabled={busy}
               onClick={() => void run(() => handlers.onForget(actions.forget!, fact.id))}
             >
               遗忘
-            </button>
+            </Button>
           )}
         </div>
       )}
-      {error && <p role="alert">{error}</p>}
+      {error && <p className="mn-error-line" role="alert">{error}</p>}
     </li>
   );
 }
@@ -116,34 +128,42 @@ export function KeypointsPreviewCard({
   const hard = keypoints.filter(point => point.lane === 'hard');
   const soft = keypoints.filter(point => point.lane === 'soft');
   const visible = [...hard, ...soft].slice(0, 2);
-  const lane = (title: string, points: readonly NetworkKeypoint[], empty: string) => (
-    <div className="mn-lane">
-      <h3>{title}</h3>
-      <ul className="mn-keypoint-list">
-        {points.filter(point => visible.includes(point)).map(point => (
-          <KeypointRow key={`${point.factRef?.id ?? point.text}:${point.topic}`} point={point} handlers={handlers} />
-        ))}
-        {!points.length && <li className="mn-empty">{empty}</li>}
-      </ul>
-      <div className="m3e-collapse mn-preview-more" data-open={expanded}>
-        <div className="m3e-collapse-inner">
-          <ul className="mn-keypoint-list">
-            {points.filter(point => !visible.includes(point)).map(point => (
-              <KeypointRow key={`${point.factRef?.id ?? point.text}:${point.topic}`} point={point} handlers={handlers} />
-            ))}
-          </ul>
-        </div>
+
+  const lane = (title: string, points: readonly NetworkKeypoint[], empty: string) => {
+    const lead = points.filter(point => visible.includes(point));
+    const rest = points.filter(point => !visible.includes(point));
+    if (!expanded && points.length > 0 && lead.length === 0) return null;
+    return (
+      <div className="mn-lane">
+        <h3>{title}</h3>
+        <ul className="mn-keypoint-list">
+          {lead.map(point => (
+            <KeypointRow key={`${point.factRef?.id ?? point.text}:${point.topic}`} point={point} handlers={handlers} />
+          ))}
+          {!points.length && <li className="mn-empty">{empty}</li>}
+        </ul>
+        {rest.length > 0 && (
+          <div className="m3e-collapse mn-preview-more" data-open={expanded}>
+            <div className="m3e-collapse-inner">
+              <ul className="mn-keypoint-list">
+                {rest.map(point => (
+                  <KeypointRow key={`${point.factRef?.id ?? point.text}:${point.topic}`} point={point} handlers={handlers} />
+                ))}
+              </ul>
+            </div>
+          </div>
+        )}
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
-    <section className="mn-preview" aria-labelledby="mn-preview-title">
+    <SurfaceCard as="section" className="mn-preview" aria-labelledby="mn-preview-title">
       <div className="mn-preview-head">
-        <h2 id="mn-preview-title">同伴现在记住的要点</h2>
+        <h2 id="mn-preview-title">同伴记住的要点</h2>
       </div>
-      {lane('硬约束', hard, '还没有硬约束要点。')}
-      {lane('按主题召回', soft, '还没有可召回的线索。')}
+      {lane('必守规则', hard, '还没有设定固定规则。')}
+      {lane('按主题参考', soft, '还没有可参考的线索。')}
       {keypoints.length > 2 && (
         <button
           type="button"
@@ -155,6 +175,6 @@ export function KeypointsPreviewCard({
           <span className={`mn-chevron ${expanded ? 'is-open' : ''}`}><Icon name="chevron" /></span>
         </button>
       )}
-    </section>
+    </SurfaceCard>
   );
 }

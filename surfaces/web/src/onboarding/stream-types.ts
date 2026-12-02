@@ -13,7 +13,6 @@ export interface OnboardingStageState {
   startedAt?: number | undefined;
   finishedAt?: number | undefined;
   findings: OnboardingFindingItem[];
-  thinking: string;
 }
 
 export interface OnboardingFindingItem {
@@ -46,32 +45,23 @@ export const ONBOARDING_STAGE_ORDER: readonly OnboardingStreamStageId[] = [
   'verify',
 ];
 
-export const ONBOARDING_STAGE_LABELS: Record<OnboardingStreamStageId, string> = {
-  connect: '连接模型与解析背景',
-  profile_exams: '推演学制与考试节点',
-  disciplines_plan: '规划学科与每日节奏',
-  knowledge_graph: '编织初始知识图谱',
-  starter_questions: '命制诊断摸底题',
-  verify: '结构校验与装订方案',
-};
-
 export const ONBOARDING_FINDING_KIND_LABELS: Record<OnboardingStreamFindingKind, string> = {
   subject: '学科',
   exam: '考试',
   discipline: '选科',
-  concept: '概念',
-  edge: '关系',
+  concept: '知识点',
+  edge: '关联',
   question: '摸底题',
   goal: '目标',
-  search: '联网查证',
-  verify: '验算核对',
-  repair: '自检修复',
+  search: '公开查证',
+  verify: '核对',
+  repair: '修正',
 };
 
 export function initialWorkbenchState(): OnboardingWorkbenchState {
   return {
     meta: {},
-    stages: ONBOARDING_STAGE_ORDER.map(id => ({ id, status: 'pending', findings: [], thinking: '' })),
+    stages: ONBOARDING_STAGE_ORDER.map(id => ({ id, status: 'pending', findings: [] })),
     activeStage: null,
     findingSeq: 0,
   };
@@ -89,15 +79,9 @@ function activateStage(state: OnboardingWorkbenchState, id: OnboardingStreamStag
   const now = Date.now();
   const index = ONBOARDING_STAGE_ORDER.indexOf(id);
   return state.stages.map((stage, position) => {
-    if (stage.id === id) {
-      return { ...stage, status: 'active', startedAt: stage.startedAt ?? now };
-    }
-    if (stage.status === 'active') {
-      return { ...stage, status: 'done', finishedAt: stage.finishedAt ?? now };
-    }
-    if (position < index && stage.status === 'pending') {
-      return { ...stage, status: 'done', finishedAt: stage.finishedAt ?? now };
-    }
+    if (stage.id === id) return { ...stage, status: 'active', startedAt: stage.startedAt ?? now };
+    if (stage.status === 'active') return { ...stage, status: 'done', finishedAt: stage.finishedAt ?? now };
+    if (position < index && stage.status === 'pending') return { ...stage, status: 'done', finishedAt: stage.finishedAt ?? now };
     return stage;
   });
 }
@@ -142,16 +126,6 @@ export function reduceStreamEvent(
         }),
       };
     }
-    case 'thinking': {
-      const { stage: id, delta } = event.data;
-      if (!ONBOARDING_STAGE_ORDER.includes(id) || typeof delta !== 'string' || !delta) return state;
-      const target = state.stages.find(stage => stage.id === id);
-      if (!target) return state;
-      return {
-        ...state,
-        stages: patchStage(state.stages, id, { thinking: target.thinking + delta }),
-      };
-    }
     case 'finding': {
       const { stage: id, kind, label, detail } = event.data;
       if (!ONBOARDING_STAGE_ORDER.includes(id) || typeof label !== 'string' || !label) return state;
@@ -175,7 +149,6 @@ export function reduceStreamEvent(
   }
 }
 
-/** 错误事件定位节点：优先错误自带 stage，其次当前活跃节点。 */
 export function markStageError(
   state: OnboardingWorkbenchState,
   stageId: OnboardingStreamStageId | undefined,
@@ -211,19 +184,13 @@ export function countFindings(stages: readonly OnboardingStageState[]): Onboardi
   return totals;
 }
 
-export function stageDurationSeconds(stage: OnboardingStageState, now: number): number | null {
-  if (stage.startedAt == null) return null;
-  const end = stage.finishedAt ?? now;
-  return Math.max(0, (end - stage.startedAt) / 1000);
-}
-
 export function mapErrorNext(next: string | undefined): string | null {
   if (!next) return null;
   switch (next) {
     case 'settings':
-      return '请前往模型设置核对端点、密钥与模型名称。';
+      return '请打开模型设置，核对接口地址、API 密钥与模型名称。';
     case 'offline_manual':
-      return '你可以先改用离线手动配置，或稍后重试 AI 推演。';
+      return '你可以先改用离线基础方案继续，或稍后重试 AI 推演。';
     default:
       return next;
   }
