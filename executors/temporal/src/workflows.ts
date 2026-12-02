@@ -21,7 +21,7 @@ const { recordWorkFailure } = proxyActivities<{
   recordWorkFailure(executionRef: string, cause?: WorkFailureCause): Promise<void>;
 }>({
   startToCloseTimeout: '30 seconds',
-  retry: { initialInterval: '1 second', maximumInterval: '1 minute' },
+  retry: { initialInterval: '1 second', maximumInterval: '1 minute', maximumAttempts: 10 },
 });
 
 export async function mangekyoWork(executionRef: string): Promise<void> {

@@ -86,7 +86,8 @@ it('translates tool history and completes multiple native Messages rounds', asyn
   expect(String(initial?.[0])).toBe('https://api.anthropic.test/v1/messages');
   expect([outboundHeaders.get('x-api-key'), outboundHeaders.get('anthropic-version'), outboundHeaders.get('authorization')]).toEqual(['secret', '2023-06-01', null]);
   const outbound = bodyOf(initial?.[1]);
-  expect(outbound).toMatchObject({model: 'claude-sonnet-5', max_tokens: 2048, stream: true, system: '系统',
+  expect(outbound).toMatchObject({model: 'claude-sonnet-5', max_tokens: 2048, stream: true,
+    system: [{type: 'text', text: '系统', cache_control: {type: 'ephemeral'}}],
     tools: [{name: 'python', input_schema: {type: 'object'}}]});
   expect(outbound).not.toHaveProperty('output_config');
   expect(bodyOf(continuation?.[1]).messages).toEqual([
@@ -128,4 +129,16 @@ it('enforces protocol bounds on Anthropic/OpenAI completions and research worker
   const call = vi.fn(async () => JSON.stringify({ title: '', question: '1+1=?', answer: 2 }));
   await expect(generateResearchDraft('question_author', '{}', call)).rejects.toThrow();
   expect(call).toHaveBeenCalledTimes(1);
+});
+
+it('supports Anthropic caching blocks, split signatures, cache usage, 8 hyphenated OpenAI tools, and turn budget', async () => {
+  expect(anthropicRequestBody({ model: 'claude-sonnet-5', max_tokens: 100, messages: [{ role: 'system', content: 's' }, { role: 'system', content: 'd', cache: 'dynamic' }, { role: 'user', content: 'hi' }] }).system)
+    .toEqual([{ type: 'text', text: 's', cache_control: { type: 'ephemeral' } }, { type: 'text', text: 'd' }]);
+  const parsed = await readAnthropicCompletion(sseResponse([sseEvent('message_start', { message: { id: 'm1', type: 'message', model: 'claude-sonnet-5', content: [], usage: { input_tokens: 10, cache_creation_input_tokens: 4, cache_read_input_tokens: 6 } } }),
+    ...block(0, { type: 'thinking', thinking: '' }, { type: 'signature_delta', signature: 'sig-' }, { type: 'signature_delta', signature: 'p2' }), ...block(1, { type: 'text', text: '' }, { type: 'text_delta', text: 'ok' }),
+    sseEvent('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 3 } }), sseEvent('message_stop', {})].join('')), {});
+  expect(parsed).toMatchObject({ usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13, cache_creation_input_tokens: 4, cache_read_input_tokens: 6 }, providerTurn: { content: [{ signature: 'sig-p2' }, { text: 'ok' }] } });
+  const calls = Array.from({ length: 8 }, (_, i) => ({ id: `c${i}`, type: 'function', function: { name: `mcp_my-tool_${i}`, arguments: '{}' } }));
+  expect(await readProviderCompletion(Response.json({ model: 'm', choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', tool_calls: calls } }] }), { allowTools: true })).toMatchObject({ toolCalls: expect.arrayContaining([expect.objectContaining({ id: 'c7' })]) });
+  await expect(runStudyAgent([{ role: 'user', content: 'hi' }], { ...deps, turnTimeoutMs: -1 })).rejects.toThrow('本轮教学用时已达上限');
 });

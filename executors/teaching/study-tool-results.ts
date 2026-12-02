@@ -13,6 +13,7 @@ const error = (code: ToolErrorCode, field: string, message: string) => JSON.stri
 const missingHandle = () => error('not_found', 'handle', '请使用本轮工具结果中提供的句柄。');
 
 function splitsCharacter(text: string, offset: number) {
+  if (offset <= 0 || offset >= text.length) return false;
   const left = text.charCodeAt(offset - 1);
   const right = text.charCodeAt(offset);
   return left >= 0xd800 && left <= 0xdbff && right >= 0xdc00 && right <= 0xdfff;
@@ -52,7 +53,8 @@ export function studyToolResults() {
         name, handle: store('calc', step, value, mediaType), ...(mediaType && {mediaType}),
       }));
       const metadata = artifacts.length ? {artifacts} : {};
-      if (Buffer.byteLength(output) <= 2048) {
+      const bytes = Buffer.byteLength(output);
+      if (bytes <= 8192) {
         const references = retainHandle ? {...metadata, handle:store('res', step, output)} : metadata;
         return {content: Object.keys(references).length ? withReferences(output, references) : output,
           ...(tool === 'read_context' && {delivery:{step, output, start:0, end:output.length}})};
@@ -66,9 +68,15 @@ export function studyToolResults() {
         ? data as Record<string, unknown> : {};
       const header = {status, ref, rev, undo_token, proposal_id, cursor};
       const head = JSON.stringify(header).length <= 200 ? {head:header} : {};
-      const preview = JSON.stringify({ok:true, archived:true, tool, handle, bytes:Buffer.byteLength(output),
-        ...head, ...(Array.isArray(warnings) && warnings.length && {warning_count:warnings.length}), ...metadata});
-      return {content:preview, preview};
+      let headEnd = Math.min(600, output.length);
+      if (splitsCharacter(output, headEnd)) headEnd--;
+      let tailStart = Math.max(headEnd, output.length - 300);
+      if (splitsCharacter(output, tailStart)) tailStart++;
+      const next = {tool: openToolResult.function.name, args: {handle, start: headEnd}};
+      const summary = {ok:true, archived:true, tool, handle, bytes,
+        ...head, ...(Array.isArray(warnings) && warnings.length && {warning_count:warnings.length}), ...metadata, next};
+      const content = JSON.stringify({...summary, preview: {head: output.slice(0, headEnd), tail: output.slice(tailStart)}});
+      return {content, preview: JSON.stringify(summary)};
     },
     handle(handle: string) {
       return values.get(handle);

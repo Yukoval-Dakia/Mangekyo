@@ -47,6 +47,13 @@ async function runOpaqueActivity(execute: ExecuteWork, executionRef: string, typ
 ): Promise<void> {
   try {
     validateExecutionRef(executionRef);
+  } catch {
+    console.error('[temporal] activity rejected:', 'InvalidExecutionRef');
+    const failure = ApplicationFailure.nonRetryable('Invalid Temporal execution reference', 'InvalidExecutionRef');
+    delete failure.stack;
+    throw failure;
+  }
+  try {
     await execute(executionRef);
   } catch (error) {
     if (Context.current().cancellationSignal.aborted) {
@@ -56,6 +63,9 @@ async function runOpaqueActivity(execute: ExecuteWork, executionRef: string, typ
     }
     const failureType = isRemoteUnavailable
       ? classifiedWorkFailureTypes[isRemoteUnavailable(error) ? 'remote-unavailable' : 'execution'] : type;
+    const rawCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : undefined;
+    const errorCode = rawCode && /^[A-Za-z0-9_.:-]{1,64}$/.test(rawCode) ? rawCode : error instanceof Error ? error.name : 'unknown';
+    console.error('[temporal] activity failed:', failureType, errorCode);
     const failure = ApplicationFailure.create({ message: 'Work activity failed', type: failureType });
     delete failure.stack;
     throw failure;

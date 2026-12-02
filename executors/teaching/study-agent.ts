@@ -64,10 +64,11 @@ export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
   openMemoryRegion?: (input: Record<string, unknown>, step: number) => Promise<string>;
   maxCompletionTokens?: 4096 | 8192;
   toolCallBudget?: number;
+  turnTimeoutMs?: number;
   tools?: { allowSearch?: boolean; exaApiKey?: string; publicSearchQuery?: string; checkPublicQuery?: boolean; pythonOnly?: boolean; mcpServers?: McpServer[]; workspace?: StudyWorkspaceTools };
 };
 type StudyRunOptions = StudyAgentOptions & { discoverTools?: boolean; metadataOnlyMessage?: Message };
-type Message = { role: 'system' | 'user' | 'assistant'; content: string };
+type Message = { role: 'system'; content: string; cache?: 'static' | 'dynamic' } | { role: 'user' | 'assistant'; content: string };
 type ToolMessage = { role: 'assistant'; tool_calls: FunctionCall[]; providerTurn?: ProviderTurn; content: null } | ToolResultMessage;
 
 const descriptions: Record<string, [string, Record<string, string>]> = {
@@ -114,6 +115,7 @@ function definition(name: string, pythonAttempts: boolean) {
 }
 
 const defaultToolBudget = 6;
+const defaultTurnTimeoutMs = 15 * 60_000;
 const maxReply = 12_000;
 const possibleTagSuffix = /<\/?[a-z/]{0,16}$/i;
 const memoryRegionTool = { type: 'function', function: { name: 'open_memory_region',
@@ -183,6 +185,7 @@ async function runStudyRounds(initial: Message[], options: StudyRunOptions, stre
   const learning = options.learningTools && createLearningTurn(options.learningTools, results, options.runEffect, model);
   const recovery = learning && learningRecovery();
   const maxToolCalls = options.toolCallBudget ?? (workspace || learning ? 12 : defaultToolBudget);
+  const turnDeadline = Date.now() + (options.turnTimeoutMs ?? defaultTurnTimeoutMs);
   const stride = workspace || learning ? 16 : 8;
   const anthropic = providerProtocol(options.provider) === 'anthropic';
   const allowParallelCalls = learning || (workspace?.executeRead && !anthropic);
@@ -239,9 +242,12 @@ async function runStudyRounds(initial: Message[], options: StudyRunOptions, stre
     definitions.length ? projectWorkspaceContext(messages, previews) : messages;
 
   async function streamModel(round: number, { definitions, available }: PreparedRound, context: ReturnType<typeof transformContext>) {
+    const wireMessages = anthropic
+      ? context
+      : projectChatImages(context).map(msg => msg.role === 'system' && 'cache' in msg ? { role: msg.role, content: msg.content } : msg);
     const body = JSON.stringify({ model, ...(reasoningEffort === 'default' ? {} : {reasoning_effort: reasoningEffort}), stream: true,
       ...(!anthropic ? { stream_options: { include_usage: true } } : {}), max_completion_tokens: options.maxCompletionTokens ?? 4096,
-      messages: anthropic ? context : projectChatImages(context),
+      messages: wireMessages,
       ...(available ? { tools: definitions, ...(allowParallelCalls ? {} : { parallel_tool_calls: false }) } : {}) });
     const index = round * stride;
     const raw = await options.runEffect({ index, provider: endpoint, model, requestDigest: hash(JSON.stringify({endpoint, body})),
@@ -267,54 +273,58 @@ async function runStudyRounds(initial: Message[], options: StudyRunOptions, stre
         lastThinkingPush = Date.now();
         await options.onActivity({ kind: 'thinking', delta: chunk });
       };
-      const send = () => requestCompletion(endpoint, body, options.provider.apiKey, requestId, {
-        allowTools: available,
-        model(value) { reportedModel = verifyTeachingModel(value, options.provider.apiKey, model); },
-        async thinking(delta) {
-          if (!delta || !streamReply || !reportedModel || !options.onActivity || emittedThinking >= maxThinking) return;
-          if (!roundThinking && emittedThinking > 0) thinkingBuf += '\n\n';
-          roundThinking = true;
-          thinkingBuf += delta;
-          if (thinkingBuf.length >= 48 || Date.now() - lastThinkingPush >= 80) await flushThinking();
-        },
-        async toolCallsStart(info) {
-          await flushThinking();
-          if (!sawToolCalls) {
-            sawToolCalls = true;
-            lastText = '';
-            emittedDeltaText = '';
-            const phase = info?.name ? toolProgressPhase([{ id: info.id, type: 'function', function: { name: info.name, arguments: '' } }]) : 'reading';
-            await options.onProgress?.({ phase });
-          }
-          if (info?.id && info?.name && reportedModel) {
-            const stepId = `${round}:${info.id}`;
-            if (!toolStartTimes.has(stepId)) {
-              toolStartTimes.set(stepId, Date.now());
-              await emitActivity({ kind: 'tool', step: { id: stepId, name: info.name, label: toolDisplayLabel(info.name), status: 'running' } });
+      const send = () => {
+        const remaining = turnDeadline - Date.now();
+        if (remaining <= 0) throw new TeachingError('provider_timeout', '本轮教学用时已达上限。');
+        return requestCompletion(endpoint, body, options.provider.apiKey, requestId, {
+          allowTools: available,
+          model(value) { reportedModel = verifyTeachingModel(value, options.provider.apiKey, model); },
+          async thinking(delta) {
+            if (!delta || !streamReply || !reportedModel || !options.onActivity || emittedThinking >= maxThinking) return;
+            if (!roundThinking && emittedThinking > 0) thinkingBuf += '\n\n';
+            roundThinking = true;
+            thinkingBuf += delta;
+            if (thinkingBuf.length >= 48 || Date.now() - lastThinkingPush >= 80) await flushThinking();
+          },
+          async toolCallsStart(info) {
+            await flushThinking();
+            if (!sawToolCalls) {
+              sawToolCalls = true;
+              lastText = '';
+              emittedDeltaText = '';
+              const phase = info?.name ? toolProgressPhase([{ id: info.id, type: 'function', function: { name: info.name, arguments: '' } }]) : 'reading';
+              await options.onProgress?.({ phase });
             }
-          }
-        },
-        async content(text) {
-          if (sawToolCalls || !streamReply || !reportedModel) return;
-          await flushThinking();
-          if (!options.onProgress && !options.onTextDelta) return;
-          if (options.onProgress && Date.now() - lastPush >= 80) {
-            const message = sanitizeInlineCitations(stripIncompleteCiteSuffix(publicAssistantContent(text).trimStart()), allowedCitationIds);
-            if (message !== lastText && message.trim() && message.length <= maxReply) {
-              lastText = message;
-              lastPush = Date.now();
-              await options.onProgress({ phase: 'replying', message });
+            if (info?.id && info?.name && reportedModel) {
+              const stepId = `${round}:${info.id}`;
+              if (!toolStartTimes.has(stepId)) {
+                toolStartTimes.set(stepId, Date.now());
+                await emitActivity({ kind: 'tool', step: { id: stepId, name: info.name, label: toolDisplayLabel(info.name), status: 'running' } });
+              }
             }
-          }
-          if (!options.onTextDelta) return;
-          const visible = streamableAssistantText(text, allowedCitationIds);
-          if (visible.length > maxReply || visible.length <= emittedDeltaText.length ||
-              !visible.startsWith(emittedDeltaText)) return;
-          const delta = visible.slice(emittedDeltaText.length);
-          emittedDeltaText = visible;
-          await options.onTextDelta(delta);
-        },
-      }, options.provider);
+          },
+          async content(text) {
+            if (sawToolCalls || !streamReply || !reportedModel) return;
+            await flushThinking();
+            if (!options.onProgress && !options.onTextDelta) return;
+            if (options.onProgress && Date.now() - lastPush >= 80) {
+              const message = sanitizeInlineCitations(stripIncompleteCiteSuffix(publicAssistantContent(text).trimStart()), allowedCitationIds);
+              if (message !== lastText && message.trim() && message.length <= maxReply) {
+                lastText = message;
+                lastPush = Date.now();
+                await options.onProgress({ phase: 'replying', message });
+              }
+            }
+            if (!options.onTextDelta) return;
+            const visible = streamableAssistantText(text, allowedCitationIds);
+            if (visible.length > maxReply || visible.length <= emittedDeltaText.length ||
+                !visible.startsWith(emittedDeltaText)) return;
+            const delta = visible.slice(emittedDeltaText.length);
+            emittedDeltaText = visible;
+            await options.onTextDelta(delta);
+          },
+        }, options.provider, AbortSignal.timeout(remaining));
+      };
 
       const emitFinalTextDelta = async (message: string, toolCalls?: FunctionCall[]) => {
         if (!streamReply || !options.onTextDelta || toolCalls || message.length <= emittedDeltaText.length ||

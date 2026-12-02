@@ -8,7 +8,7 @@ const maximumMatches = 3;
 
 export const findTools = {type: 'function', function: {
   name: 'find_tools',
-  description: '按任务关键词或准确名称查找本轮已授权的按需工具。匹配工具的参数定义只在紧接的一次请求中可用，请在下一步调用。',
+  description: '按任务关键词或准确名称查找本轮已授权的按需工具。匹配工具的参数定义将加入本轮后续请求并保持可用。',
   parameters: {type: 'object', properties: {query: {type: 'string', minLength: 1, maxLength: maximumQuery}},
     required: ['query'], additionalProperties: false},
 }};
@@ -47,7 +47,7 @@ export function studyToolDiscovery(remotes: ReadonlyMap<string, RemoteTool>, loc
       descriptionWords: words(description), descriptionText: normalize(description),
     });
   }
-  const pending = new Map<string, ToolDefinition>();
+  const discovered = new Map<string, ToolDefinition>();
   return {
     find(query: unknown) {
       if (typeof query !== 'string' || query.length > maximumQuery || !query.trim()) {
@@ -71,18 +71,16 @@ export function studyToolDiscovery(remotes: ReadonlyMap<string, RemoteTool>, loc
         .slice(0, maximumMatches);
       const items = matches.map(({entry, exact, name, description}) => {
         const {descriptor, definition} = entry;
-        pending.set(descriptor.schemaRef, definition);
+        discovered.set(descriptor.schemaRef, definition);
         return {...descriptor, match: exact ? {by: 'name'} : {by: 'keywords', name: name.slice(0, 4), description: description.slice(0, 4)}};
       });
       return {content: JSON.stringify({items, message: items.length
-        ? '匹配工具将在下一步可用。请按返回的 name 和下一步的参数定义调用。'
+        ? '匹配工具已加入本轮可用工具列表，请按返回的 name 和参数定义调用。'
         : '本轮没有匹配的已授权工具。可换用更具体的任务词或准确工具名，也可用当前工具继续。'}),
         summary: '查找工具 · ' + (items.length ? items.length + ' 项匹配' : '无匹配')};
     },
     takeDefinitions() {
-      const definitions = [...pending].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, definition]) => definition);
-      pending.clear();
-      return definitions;
+      return [...discovered].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, definition]) => definition);
     },
   };
 }

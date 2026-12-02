@@ -294,10 +294,16 @@ export function createDaemon(config: DaemonConfig) {
     if (typeof requestId !== 'string' || !/^[A-Za-z0-9-]{8,80}$/.test(requestId)) throw new ReleaseError('invalid_request', 'requestId 无效。');
     if (releaseId !== undefined && !isReleaseId(releaseId)) throw new ReleaseError('invalid_request', '版本标识无效。');
     const state = await readUpdateState(store);
-    if (state.lastRequest?.id === requestId) return { ok: true, accepted: true, idempotent: true, state };
-    if (!RESTING.includes(state.status)) throw new LockBusy();
     const registry = await readRegistry(store);
     const wanted = releaseId ?? (op === 'rollback' ? registry.previousReleaseId : state.available?.releaseId);
+    if (state.lastRequest?.id === requestId) {
+      const sameTarget = wanted ? state.lastRequest.releaseId === wanted : releaseId === undefined;
+      if (state.lastRequest.op !== op || !sameTarget) {
+        throw new ReleaseError('invalid_request', 'requestId 与既有请求的操作或目标版本不一致。');
+      }
+      return { ok: true, accepted: true, idempotent: true, state };
+    }
+    if (!RESTING.includes(state.status)) throw new LockBusy();
     if (!wanted) throw new ReleaseError('invalid_request', op === 'rollback' ? '没有可回退的上一版本。' : '没有可用的更新。');
     const release = await acquireLock(store);
     try {
@@ -351,11 +357,70 @@ export function createDaemon(config: DaemonConfig) {
     if (RESTING.includes(state.status)) { void resumeDrain().catch(() => undefined); return; }
     const registry = await readRegistry(store);
     const active = registry.activeReleaseId ? registry.releases[registry.activeReleaseId] : undefined;
+    const targetId = state.targetReleaseId;
+    const targetSlot = otherSlot(registry.activeSlot);
     const served = await servedVersion().catch(() => null);
-    const switched = Boolean(active && served?.releaseId === active.releaseId);
+    if (targetId && served?.releaseId === targetId) {
+      if (registry.activeReleaseId !== targetId && registry.releases[targetId]) {
+        await writeRegistry(store, {
+          ...registry,
+          activeSlot: targetSlot,
+          activeReleaseId: targetId,
+          previousReleaseId: registry.activeReleaseId,
+          slots: {
+            ...registry.slots,
+            [targetSlot]: { ...registry.slots[targetSlot], releaseId: targetId, state: 'active' },
+            [registry.activeSlot]: { ...registry.slots[registry.activeSlot], state: 'retiring' },
+          },
+        });
+        void retireOld(registry.activeSlot, await oldBuildId(active)).catch(() => undefined);
+      }
+      await writeUpdateState(store, {
+        status: 'ready_to_reload', step: null, currentReleaseId: targetId, targetReleaseId: null,
+        caddySwitched: true, available: null, rejected: null,
+        lastError: state.lastError ?? { code: 'interrupted', message: '更新协调器在切换完成前重启；已核对当前入口为新版并补齐登记。' },
+      });
+      return;
+    }
+    if (active && served?.releaseId === active.releaseId) {
+      let rollbackErr: unknown = null;
+      if (state.temporalSwitched && config.temporal) {
+        const prev = state.gates?.temporal;
+        const restore = prev && typeof prev === 'object' && !Array.isArray(prev)
+          ? prev as Record<string, string> : await oldBuildId(active);
+        if (restore) {
+          try { await config.temporal.setCurrent(restore, typeof restore === 'string' ? {} : restore); }
+          catch (err) { rollbackErr = err; }
+        }
+      }
+      if (registry.slots[targetSlot].releaseId === targetId || registry.slots[targetSlot].state === 'starting') {
+        try {
+          await stopSlot(targetSlot);
+          const latest = await readRegistry(store);
+          await writeRegistry(store, {
+            ...latest,
+            slots: { ...latest.slots, [targetSlot]: { ...latest.slots[targetSlot], releaseId: null, state: 'empty' } },
+          });
+        } catch (err) { rollbackErr ??= err; }
+      }
+      await writeUpdateState(store, {
+        status: rollbackErr ? 'failed' : 'rolled_back', step: null, targetReleaseId: null,
+        caddySwitched: false, temporalSwitched: false,
+        lastError: state.lastError ?? {
+          code: 'interrupted',
+          message: rollbackErr
+            ? `更新协调器重启后回退失败：${String(rollbackErr)}`
+            : '更新协调器在切换完成前重启；已核对入口仍为旧版并清理孤儿槽位。',
+        },
+      });
+      return;
+    }
     await writeUpdateState(store, {
-      status: switched ? 'ready_to_reload' : 'rolled_back', step: null, targetReleaseId: null, caddySwitched: switched,
-      lastError: state.lastError ?? { code: 'interrupted', message: '更新协调器在切换完成前重启；已核对当前入口并保留可用版本。' },
+      status: 'failed', step: null, targetReleaseId: null, caddySwitched: false,
+      lastError: state.lastError ?? {
+        code: 'interrupted',
+        message: `更新协调器重启后无法确认线上版本（当前：${served?.releaseId ?? '不可达'}）。`,
+      },
     });
   };
   return { handler, recover, listen: () => listenUds(socketPath(store), handler) };

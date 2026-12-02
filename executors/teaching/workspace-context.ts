@@ -2,7 +2,8 @@ import type {FunctionCall, ProviderTurn} from './provider-stream.ts';
 import type {StudyImage} from './workspace-tools.ts';
 
 export type StudyMessage =
-  | {role: 'system' | 'user' | 'assistant'; content: string}
+  | {role: 'system'; content: string; cache?: 'static' | 'dynamic'}
+  | {role: 'user' | 'assistant'; content: string}
   | {role: 'assistant'; tool_calls: FunctionCall[]; providerTurn?: ProviderTurn; content: null}
   | ToolResultMessage;
 

@@ -115,7 +115,41 @@ export function createLearningToolsHost(ports: LearningToolsHostPorts, options: 
       }
       return ports.toolFailure('not_found', '本轮没有此按需工具。', ports.learningToolFallback(name));
     },
-    writeKeys: (name: string) => name === 'notion_read' ? ports.notionReadWriteKeys() : [],
+    writeKeys(name: string, args: Record<string, unknown> = {}): readonly string[] {
+      const canonical = (value: unknown): string | undefined => {
+        if (typeof value !== 'string') return undefined;
+        const trimmed = value.trim();
+        if (!trimmed || trimmed === 'current_page' || trimmed === 'current_attempt') return undefined;
+        if (trimmed.startsWith('{')) {
+          try {
+            const parsed = JSON.parse(trimmed) as { fact?: { id?: unknown }; id?: unknown };
+            const id = parsed?.fact?.id ?? parsed?.id;
+            return typeof id === 'string' && id.trim() ? id.trim() : undefined;
+          } catch { return undefined; }
+        }
+        return trimmed.replace(/@\d+$/, '') || undefined;
+      };
+      if (name === 'notion_read') return ports.notionReadWriteKeys() as readonly string[];
+      if (name === 'save_page') {
+        const target = canonical(args.ref ?? args.id);
+        return target ? [target] : [];
+      }
+      if (name === 'save_edge') {
+        const from = canonical(args.from), to = canonical(args.to);
+        return from && to ? [...new Set([from, to])] : [];
+      }
+      if (name === 'save_belief') {
+        const target = canonical(args.supersedes);
+        if (target) return [`belief:${target}`];
+        const intent = typeof args.intent_key === 'string' ? args.intent_key.trim() : '';
+        return intent ? [`belief:intent:${intent}`] : [];
+      }
+      if (name === 'save_method_template') {
+        const templateId = typeof args.templateId === 'string' ? args.templateId.trim() : '';
+        return templateId ? [`method:${templateId}`] : [];
+      }
+      return [];
+    },
     async preparePython(reads: {method: string; args?: any}[], step: number) {
       if (!reads.length) return { ok: true, values: [] };
       // Question reads cannot replay across receipt formats. Other SDK effects keep their identity.

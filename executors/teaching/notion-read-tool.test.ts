@@ -55,7 +55,7 @@ it('materializes a long read then rejects its handle after revocation', async ()
   const host: LearningTools = {
     definitions: learningHostDefinitions(false, ['tutoring'], undefined, notionReadDefinition),
     execute: async (name, args) => name === 'notion_read' ? {ok:true, data:{...refreshed,
-      blocks:[{id:'long',parentId:null,text:`${args.block_ids}${'x'.repeat(3000)}`}]}}
+      blocks:[{id:'long',parentId:null,text:`${args.block_ids}${'x'.repeat(8500)}`}]}}
       : toolFailure('invalid_args','unused',learningToolFallback(name)),
     writeKeys: notionReadWriteKeys,
     preparePython: async reads => ({ok:true, values:[]}),

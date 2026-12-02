@@ -14,6 +14,8 @@ it('pinnedBuildOf reads the live SDK shape and never blocks on runs that follow 
   expect(isPinnedBehavior(2)).toBe(false);
   expect(pinnedBuildOf(live)).toBe('dev-old');
   expect(pinnedBuildOf({ ...live, behavior: 'VERSIONING_BEHAVIOR_PINNED', pinnedVersion: `${DEP}.dev-old`, deploymentVersion: undefined })).toBe('dev-old');
+  expect(pinnedBuildOf({ behavior: 1, pinnedVersion: `${DEP}.0.14.2-abc` })).toBe('0.14.2-abc');
+  expect(pinnedBuildOf({ behavior: 1, version: `${DEP}.0.14.2-abc` }, DEP)).toBe('0.14.2-abc');
   expect(pinnedBuildOf({ ...live, versioningOverride: { autoUpgrade: true, behavior: 'VERSIONING_BEHAVIOR_AUTO_UPGRADE' } })).toBeNull();
   expect(pinnedBuildOf({ ...live, versioningOverride: { autoUpgrade: false, behavior: 2 } })).toBeNull();
   expect(pinnedBuildOf({ ...live, behavior: 2 })).toBeNull();

@@ -21,7 +21,7 @@ export function learningArguments(raw: string): ToolArgs | undefined {
 }
 
 const schemaLookup = (name: string) => ({tool: 'find_tools', args: {query: name}});
-const readNames = new Set<string>([...hostedReads, 'find_tools']);
+const readNames = new Set<string>([...hostedReads, 'find_tools', 'open_tool_result']);
 const writeNames = new Set<string>([...hostedWrites, ...onDemandTools, 'mount_artifact']);
 const checkingNames = new Set<string>([
   'python', 'run_calculation', 'save_memory', 'save_workspace', 'save_relation', 'record_observation', ...writeNames,
@@ -113,7 +113,7 @@ export function createLearningTurn(host: LearningTools, results: ReturnType<type
   const resident = [...hostedReads.map(name => definitions[name]), findTools,
     ...hostedWrites.map(name => definitions[name]),
     ...(definitions.mount_artifact ? [definitions.mount_artifact] : []),
-    runCalculationDefinition];
+    runCalculationDefinition, openToolResult];
   const onDemand = onDemandTools.flatMap(name => definitions[name] ?? []);
   const hostedNames = new Set<string>([...hostedReads, ...hostedWrites,
     ...(definitions.mount_artifact ? ['mount_artifact'] : []),
@@ -171,7 +171,7 @@ export function createLearningTurn(host: LearningTools, results: ReturnType<type
     if (!result.ok) {
       const code = result.code === 'budget_or_limit' ? 'limit_exceeded'
         : result.code === 'tool_unavailable' ? 'not_found' : 'invalid_args';
-      return failure(toolFailure(code, result.message, schemaLookup(name), result.field));
+      return failure(toolFailure(code, result.message, {tool: name, args: {}}, result.field));
     }
     return results.publishLearning(name, step,
       formatLearningResult({ok:true, data:{text:result.text}, ...(selection.warnings && {warnings:selection.warnings})}),
@@ -214,7 +214,7 @@ export function createLearningTurn(host: LearningTools, results: ReturnType<type
     return {...results.publishLearning(name, step, output, [], radar), ...(image && {image})};
   }
 
-  return {resident, discoverable: [...onDemand, openToolResult], execute, badArgs};
+  return {resident, discoverable: onDemand, execute, badArgs};
 }
 
 /** A batch preserves read/write order across groups. Only disjoint canonical writes
@@ -227,26 +227,64 @@ export async function runLearningBatch<T>(host: LearningTools, calls: readonly F
     readLimit: 4, execute, append,
     access(call) {
       const name = call.function.name;
-      if (readNames.has(name)) return 'read';
       const args = learningArguments(call.function.arguments);
+      if (readNames.has(name) || (name === 'notion_read' && args?.refresh !== true)) return 'read';
       return args && available.has(name) && writeNames.has(name)
         ? host.writeKeys(name as Parameters<LearningTools['writeKeys']>[0], args) : 'serial';
     },
   });
 }
 
+function canonicalRecoveryRef(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as {fact?: {id?: unknown}; id?: unknown};
+      const id = parsed?.fact?.id ?? parsed?.id;
+      if (typeof id === 'string' && id.trim()) return id.trim();
+    } catch { /* fall through */ }
+  }
+  return trimmed.replace(/@\d+$/, '');
+}
+
+function recoveryTargetRef(tool: string, args: unknown): string {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return '';
+  const obj = args as Record<string, unknown>;
+  switch (tool) {
+    case 'open_learning': {
+      const refs = typeof obj.refs === 'string' ? [obj.refs] : Array.isArray(obj.refs) ? obj.refs : [];
+      return [...new Set(refs.map(canonicalRecoveryRef).filter(Boolean))].sort().join(',');
+    }
+    case 'save_page': return canonicalRecoveryRef(obj.ref ?? obj.id ?? obj.title);
+    case 'save_edge':
+    case 'save_relation': return [obj.from, obj.to].map(canonicalRecoveryRef).filter(Boolean).join('->');
+    case 'save_belief': return canonicalRecoveryRef(obj.supersedes ?? obj.intent_key ?? obj.category);
+    case 'save_question': return canonicalRecoveryRef(obj.title);
+    case 'read_context': return canonicalRecoveryRef(obj.intent);
+    case 'notion_read': return canonicalRecoveryRef(obj.source_id);
+    case 'open_tool_result': return canonicalRecoveryRef(obj.handle);
+    case 'search_learning':
+    case 'search_workspace':
+    case 'find_tools': return canonicalRecoveryRef(obj.query ?? obj.conceptId ?? obj.kind);
+    case 'run_calculation': return '';
+    default: return canonicalRecoveryRef(obj.ref ?? obj.id ?? obj.target ?? obj.name);
+  }
+}
+
 export function learningRecovery() {
   const offered = new Map<string, string>();
   const state = new Map<string, 'offered' | 'recovering' | 'retry' | 'finished'>();
-  function key(tool: string, args: unknown): string {
-    return JSON.stringify([tool, args], (_, value) => value && typeof value === 'object' && !Array.isArray(value)
-      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
-  }
+  const key = (tool: string, args: unknown) => `${tool}:${recoveryTargetRef(tool, args)}`;
   return {
     async run<T extends {content: string; summary: string}>(call: FunctionCall, invoke: () => Promise<T>) {
       const name = call.function.name;
-      const id = key(name, learningArguments(call.function.arguments) ?? call.function.arguments);
-      const chain = offered.get(id);
+      const parsedArgs = learningArguments(call.function.arguments);
+      const id = key(name, parsedArgs);
+      const anyTarget = `${name}:`;
+      const offeredKey = offered.has(id) ? id : id !== anyTarget && offered.has(anyTarget) ? anyTarget : id;
+      const chain = offered.get(offeredKey);
       const current = state.get(id);
       const recovery = chain && state.get(chain) === 'offered';
       const retry = !recovery && current === 'retry';
@@ -266,10 +304,10 @@ export function learningRecovery() {
         state.set(root, recovery || retry ? 'finished' : 'offered');
       } else if (recovery && chain !== id) {
         // A successful prerequisite (for example open_learning) allows retrying the original write.
-        offered.delete(id);
+        offered.delete(offeredKey);
         state.set(chain, 'retry');
       } else if (recovery || retry) {
-        offered.delete(id);
+        offered.delete(offeredKey);
         state.delete(id);
       }
       return result;
