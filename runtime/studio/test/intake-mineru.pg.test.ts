@@ -12,9 +12,10 @@ import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
 import { cloudIntakeRoute, openCloudIntakeWork, type MineruClient } from '../intake-cloud.ts';
 import { openIntake, type IntakeMetadata } from '../intake.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
-import { loadStudioTestModule } from './modules.ts';
+import { loadStudioTestModules } from './modules.ts';
 import { closeServer, listenLoopback, testIntakeServer, uploadForm } from './fixtures/studio-http.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
+import { seedDerivationSlot } from './fixtures/studio-pg.ts';
 
 describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
   let db: Parameters<typeof openIntake>[0];
@@ -29,8 +30,7 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
     const config = openStudioTestConfig('mangekyo-intake-', { MANGEKYO_MINERU_TOKEN: 'test-token' }, { intake: true });
     directory = config.directory;
     try {
-      const capture = await loadStudioTestModule('capture');
-      const content = await loadStudioTestModule('content');
+      const [capture, content] = await loadStudioTestModules('capture', 'content');
       intake = openIntake(db, capture, content, {
         async onFactsChanged() {
           if (failCapture) throw new Error('simulated save failure');},});
@@ -129,7 +129,8 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
     const a = await (await capture(key,'local','text/plain')).json() as IntakeMetadata;
     await withLearnerDatabase(studioLearner, async other => {
       let fail = true;
-      const b = openIntake(other,await loadStudioTestModule('capture'),await loadStudioTestModule('content'),{
+      const [capture, content] = await loadStudioTestModules('capture', 'content');
+      const b = openIntake(other, capture, content, {
         async onFactsChanged() { if (fail) throw new Error('rollback second store'); },});
       const input = {requestId:key,filename:'b.txt',bytes:Buffer.from('second store')};
       await expect(b.capture(input)).rejects.toThrow('rollback second store');
@@ -266,13 +267,10 @@ describe.skipIf(!testDatabaseUrl)('MinerU intake in PostgreSQL', () => {
     const scope = {learner:studioLearner};
     await db.tx(scope, tx => tx.withLearnerWrite(async tick => {
       for (const turn of [reader,dependent,control]) {
-        const inputs: ManifestInput[] = turn === dependent ? [{kind:'slot',mode:'following',slotType,slotKey:reader,
-          derivationId:reply(reader)}] : [];
-        await tx.insert('derivations',{learner_id:studioLearner,id:reply(turn),slot_type:slotType,slot_key:turn,deriver:'test',
-          scope_keys:'{}',value:JSON.stringify({message:turn}),lifecycle:'effective',freshness:'current',
-          gather_tick:tick,effective_tick:tick,manifest:JSON.stringify({version:1,learner:studioLearner,purpose:'teaching',gatherTick:tick,inputs})});
-        await tx.insert('slot_state',{learner_id:studioLearner,slot_type:slotType,slot_key:turn,scope_keys:'{}',
-          current_id:reply(turn),last_id:reply(turn)});}}));
+        const inputs: ManifestInput[] = turn === dependent ? [{kind:'slot',mode:'following',slotType,slotKey:reader,derivationId:reply(reader)}] : [];
+        await seedDerivationSlot(tx, tick, { id: reply(turn), slotType, slotKey: turn, deriver: 'test', value: { message: turn },
+          manifest: { version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick, inputs } });
+      }}));
     const key = { ...scope, ownerKind:'session', ownerId:reader, stepKey:'1', input:{} } as const;
     await recordLocalRead(db,{...key,label:'local:open_learning'},
       async () => JSON.stringify({text:'本地文本',witnesses:[{id:material.id}]}),async () => {});

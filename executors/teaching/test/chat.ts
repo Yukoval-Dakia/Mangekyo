@@ -56,3 +56,21 @@ export const bodyOf = (init: RequestInit | undefined) => JSON.parse(String(init?
 export function sseResponse(body: string | ReadableStream<Uint8Array>) {
   return new Response(body, { headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
 }
+
+export const mockSettings = (o: Record<string, unknown> = {}) => ({
+  baseUrl: 'http://127.0.0.1:3425/v1', model, protocol: 'openai' as const, reasoningEffort: 'high',
+  apiKey: '', activeProviderId: 'test', providers: [], mcpServers: [], exaApiKey: '', allowSearch: false, ...o,
+});
+
+export const stubCompanionPorts = (o: Record<string, unknown> = {}) => ({
+  loadClassroomAdjust: async () => [], getJitCounter: () => undefined, prepareJit: async () => undefined,
+  loadCurrentObject: async () => undefined, loadPreference: async () => undefined,
+  loadLearningMemory: async () => undefined, expandLearningMemory: async () => undefined,
+  withHistoryRead: async () => ({ messages: [], historyNotice: '', retain: [], priorBasis: [] }) as never,
+  isAssessmentSlot: () => false, isRetentionSlot: () => false, proofKey: (w: { id: string }) => w.id,
+  readToolContract: async () => 'none' as const,
+  openWorkspace: () => ({ writes: () => [], execute: async () => '{}', basis: () => [], reads: () => [], publishedFormalArtifact: () => true }) as never,
+  openTurnMemory: () => { throw Error('unused'); }, recordLearningTracking: async () => {},
+  openLearningTools: () => { throw Error('unused'); },
+  parseClassroomReply: (raw: string) => JSON.parse(raw), isMemoryConflict: () => false, ...o,
+});

@@ -1,6 +1,16 @@
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { serve } from '../../http.ts';
 import { handleIntakeRequest } from '../../intake.ts';
+
+export async function startMockServer(handler: (req: IncomingMessage, res: ServerResponse, body: string) => void | Promise<void>) {
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    await handler(req, res, Buffer.concat(chunks).toString('utf8'));
+  });
+  const port = await listenLoopback(server);
+  return { port, origin: `http://127.0.0.1:${port}`, server, close: () => closeServer(server) };
+}
 
 export function listenLoopback(server: Server, port = 0): Promise<number> {
   return new Promise((resolve, reject) => {

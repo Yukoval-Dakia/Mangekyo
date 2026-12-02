@@ -4,8 +4,10 @@ import {
   readAssessmentScore,
 } from './assessment-values.ts';
 import { evaluateBankCriterion, validateBankItem } from './question-assessment.ts';
+import { evaluateCodeSandboxCriterion } from './code-sandbox-assessment.ts';
+import { runCodeSandbox } from '../../executors/code-sandbox/index.ts';
 import { numericEquivalenceEvaluator, rangeConstraintEvaluator } from '../content/question-evaluators.ts';
-import { boundedWorkbookReply, workbookEvaluation } from './workbook-assessment-values.ts';
+import { boundedWorkbookReply, workbookAssessmentValue, workbookAttemptView, workbookEvaluation } from './workbook-assessment-values.ts';
 import { workbookAssessmentResult } from './workbook-values.ts';
 
 const ref = (suffix: number, rev = 1) => ({ id: `01ARZ3NDEKTSV4RRFFQ69G5F${suffix}`, rev });
@@ -114,5 +116,33 @@ describe('frozen assessment values', () => {
     const ranged = { ...item, criteria: [{ ...item.criteria[0]!, evaluator: rangeConstraintEvaluator, parameters: { target: 10, tolerance: 2, partialMargin: 4 } }] };
     expect(evaluateBankCriterion(ranged as never, ranged.criteria[0] as never,
       assessmentSubmission({ releaseRef, submissionRef, answers: [{ itemId: 'bank', ...input, schemaVersion: 'v1', value: { kind: 'text', value: '15' } }] }, { releaseRef: releaseRef as never, items: [item] as never }))).toMatchObject({ state: 'scored', earned: 0.5 });
+  });
+
+  it('code-test-suite@1 strips expectations, validates sandboxResult and surfaces partial view', async () => {
+    const criterion = { criterionId: 'c1', inputs: [{ slotId: 'answer', path: '' }], maximum: 2, evaluator: { id: 'code-test-suite', version: '1' },
+      parameters: { language: 'javascript', limits: { timeoutMs: 2000, memoryMb: 128, maxOutputBytes: 4096 },
+        cases: [{ caseId: 'visible', input: '2', expectedOutput: '4', weight: 1 }, { caseId: 'hidden', input: '3', expectedOutput: '6', weight: 1, hidden: true }],
+        qualitativeDimensions: ['code_quality'] } } as any;
+    const item = { itemId: 'q1', promptRef: releaseRef, slots: [{ slotId: 'answer', schemaVersion: 'v1', fields: [{ path: '', kind: 'text' }] }], criteria: [criterion] } as any;
+    expect(() => validateBankItem(item, { id: 'p', rev: 1 } as never)).not.toThrow();
+    const release = { releaseRef, items: [item] } as any;
+    const submission = assessmentSubmission({ releaseRef, submissionRef, answers: [{ itemId: 'q1', slotId: 'answer', path: '', schemaVersion: 'v1',
+      value: { kind: 'text', value: `let s='';for await(const c of process.stdin)s+=c;const v=parseInt(s.trim(),10);console.log(v===2?'4':v);` } }] }, release);
+    expect(await evaluateCodeSandboxCriterion(item, criterion, submission)).toMatchObject({ state: 'ungradable' });
+    let captured: any;
+    const outcome = await evaluateCodeSandboxCriterion(item, criterion, submission, async input => { captured = input; return runCodeSandbox(input as never); });
+    expect(captured.cases).toEqual([{ caseId: 'visible', input: '2' }, { caseId: 'hidden', input: '3' }]);
+    expect(outcome).toMatchObject({ state: 'scored', earned: 1 });
+    expect((workbookAssessmentValue(release, submission, [{ outcome }]).result.outcomes[0] as any).sandboxResult).toBeTruthy();
+    const hidden = (outcome as any).sandboxResult.caseOutcomes.find((row: any) => row.caseId === 'hidden');
+    expect(hidden).toMatchObject({ passed: false, diagnostic: '隐藏用例未通过。' });
+    expect(hidden.stderr).toBeUndefined();
+    expect((outcome as any).sandboxResult.qualitativeDimensions).toEqual([expect.objectContaining({ dimension: 'code_quality', state: 'unknown', countsTowardMastery: false })]);
+    const partial = await evaluateCodeSandboxCriterion(item, criterion, submission, async () => ({ executorKind: 'isolated-code-sandbox', language: 'javascript', runId: 'r-partial', results: [{ caseId: 'visible', status: 'passed', actualOutput: '4' }] }));
+    expect(partial.state).toBe('partial');
+    const view = workbookAttemptView(submissionRef.id as never, { requestId: 'r1', paperId: releaseRef.id, paperRev: 1, submittedAt: '2026-01-01T00:00:00.000Z', gradingVersion: 'v1',
+      answers: { q1: 'code' }, feedback: [{ questionId: 'q1', result: 'pending', expected: null, explanation: null }],
+      paper: { title: 'Code Paper', materialId: null, savedAt: '2026-01-01T00:00:00.000Z', questions: [{ id: 'q1', kind: 'bank', prompt: 'p', sourceQuestionRef: ref(19) }], assessmentRelease: release } } as any, [], workbookAssessmentValue(release, submission, [{ outcome: partial }]).result);
+    expect(view.feedback[0]).toMatchObject({ result: 'pending', sandboxResult: { state: 'partial', passedCount: 1 } });
   });
 });

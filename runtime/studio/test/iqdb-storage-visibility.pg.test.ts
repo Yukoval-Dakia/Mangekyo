@@ -14,8 +14,9 @@ import { isCanonicalEvidenceSlice } from '../../../executors/python-deriver/sche
 import { openIqdb, selectionEvidenceRows } from '../iqdb.ts';
 import { openWorkbook } from '../workbook.ts';
 import { createStudioCommandHooks } from '../command-hooks.ts';
-import { loadStudioTestModules, studioTestCommands } from './modules.ts';
+import { loadStudioTestModules, studioFactEpoch, studioTestCommands } from './modules.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
+import { mockProviderSettings } from './fixtures/studio-config.ts';
 import { readVerificationContext, readyVerification, seedVerification } from './fixtures/question-verification.ts';
 import { questionAssessmentContract, simpleQuestionAsset, studioPgTest } from './fixtures/studio-pg.ts';
 
@@ -96,8 +97,7 @@ studioPgTest('shows storage questions without weakening teaching admission', asy
     const questionId: FactId = await intakeQuestionId(materialId, 'd1');
     const wb = openWorkbook(db, activity!); let llmCalls = 0;
     const iqdb = openIqdb(db, false, wb.issueBank, content!, createStudioCommandHooks(), activity!, capture!, { savePaper: wb.save,
-      loadProvider: async () => ({ baseUrl: 'http://127.0.0.1:3425/v1', model: 'm', protocol: 'openai', reasoningEffort: 'low', apiKey: '',
-        activeProviderId: 'm', providers: [], mcpServers: [], exaApiKey: '', allowSearch: false }),
+      loadProvider: async () => ({ ...mockProviderSettings({ id: 'm', baseUrl: 'http://127.0.0.1:3425/v1', model: 'm', reasoningEffort: 'low', apiKey: '' }), allowSearch: false }),
       authorQuestions: async () => (llmCalls += 1, { questions: [{ mode: 'mistake_variant', title: '变式',
         prompt: `若 f(x)=${llmCalls + 2}x，求 x->1 极限。`, answer: String(llmCalls + 2), explanation: '代入连续函数。', rubric: ['代入'], difficulty: 'standard',
         hints: ['看连续性', '代入 x=1', '计算得 3'], conceptIds: [], sourceIds: [],
@@ -141,7 +141,7 @@ studioPgTest('shows storage questions without weakening teaching admission', asy
       const q2 = factId(stableId('iqdb-src2'));
       await send('content.saveQuestion', 'src2-q', { id: q2, purpose: 'teaching', asset: {
         ...simpleQuestionAsset('原题二', '若 f(x)=2x，求 x->1 极限。'), ...questionAssessmentContract('2') } }, 'teaching');
-      const q2Epoch = (await db.snapshot({ learner: studioLearner }, tx => tx.query<{ access_epoch: string }>('SELECT access_epoch::text FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, q2]))).rows[0]!.access_epoch;
+      const q2Epoch = await studioFactEpoch(db)(q2);
       const { tick, recheck } = await readVerificationContext(db, studioLearner, q2);
       const q2Ref = { id: q2, rev: 1 as Revision, accessEpoch: q2Epoch, recheck };
       await send('content.createKnowledgeEdge', 'vp-edge', { id: factId(stableId('vp-edge')), purpose: 'teaching', edge: { kind: 'variant_of',

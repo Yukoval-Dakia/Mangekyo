@@ -1,30 +1,30 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { expect, it, vi } from 'vitest';
-import { createCommandReadContext, factId, parseManifest, revalidateManifest, turnOnlyPurpose, type Tick } from '../../kernel/src/index.ts';
-import { acknowledgeStartedWork, relayPending } from '../../kernel/src/work/index.ts';
-import { testDatabaseUrl, withLearnerDatabase } from '../../kernel/test/learner-database.ts';
-import { confirmedTeachingMethod, studioLearner, studioModule } from '../../runtime/studio/identity.ts';
-import { intakeIdFor } from '../../runtime/studio/intake-lifecycle.ts';
-import { openIntake } from '../../runtime/studio/intake.ts';
-import { readResearchForeground } from '../../runtime/studio/research-foreground.ts';
-import { getSession, openStudio, recentConversations } from '../../runtime/studio/sessions.ts';
-import { resolveSource } from '../../runtime/studio/source-read.ts';
-import { prepareSessionEvents } from '../../runtime/studio/stream.ts';
-import { teach } from '../../runtime/studio/teach.ts';
-import { parseWorkspaceSearch, searchWorkspaceRecords } from '../../runtime/studio/workspace-search.ts';
-import { extractLocalDocument } from '../document-extraction/local.ts';
-import { responseFrame, sseResponse } from './test/chat.ts';
+import { createCommandReadContext, factId, parseManifest, revalidateManifest, turnOnlyPurpose, type Tick } from '../../../kernel/src/index.ts';
+import { acknowledgeStartedWork, relayPending } from '../../../kernel/src/work/index.ts';
+import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
+import { extractLocalDocument } from '@mangekyo/executor-document-extraction/local';
+import { responseFrame, sseResponse } from '../../../executors/teaching/test/chat.ts';
+import { confirmedTeachingMethod, studioLearner } from '../identity.ts';
+import { intakeIdFor } from '../intake-lifecycle.ts';
+import { openIntake } from '../intake.ts';
+import { readResearchForeground } from '../research-foreground.ts';
+import { getSession, openStudio, recentConversations } from '../sessions.ts';
+import { resolveSource } from '../source-read.ts';
+import { prepareSessionEvents } from '../stream.ts';
+import { teach } from '../teach.ts';
+import { parseWorkspaceSearch, searchWorkspaceRecords } from '../workspace-search.ts';
+import { loadStudioTestModules } from './modules.ts';
+import { openStudioTestConfig } from './fixtures/studio-config.ts';
 
-vi.mock(import('../document-extraction/local.ts'), async importOriginal => {
+vi.mock(import('@mangekyo/executor-document-extraction/local'), async importOriginal => {
   const local = await importOriginal();
   return { ...local, extractLocalDocument: vi.fn(local.extractLocalDocument) };
 });
 
 it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)('binds a private %s attachment once and excludes it from the next model send and retrieval', fixture =>
   withLearnerDatabase(studioLearner, async db => {
-    const directory = await mkdtemp(join(tmpdir(), 'turn-only-'));
+    const config = openStudioTestConfig('turn-only-', {}, { intake: true });
     const secret = 'G5BoundSource3176', privateReply = 'G5PrivateReply9861', privateQuestion = 'G5PrivateQuestion8241';
     const pageTexts = fixture === 'photos' ? [secret, 'G5BoundSecondPage5201'] : [secret];
     const baseUrl = 'http://127.0.0.1:9/v1', model = 'm-turn-only';
@@ -36,21 +36,15 @@ it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)('binds a private %
       return sseResponse(responseFrame({ content: payloads.length === 1 ? privateReply : '独立的后续答复。' }, model, 'stop') + 'data: [DONE]\n\n');
     });
     try {
-      vi.stubEnv('MANGEKYO_SETTINGS_FILE', join(directory, 'provider.json'));
-      vi.stubEnv('MANGEKYO_WORKSPACE_ACCESS_FILE', join(directory, 'access.json'));
-      vi.stubEnv('MANGEKYO_INTAKE_DATA_DIR', directory);
-      await writeFile(join(directory, 'provider.json'), JSON.stringify({version: 2, activeProviderId: 'default',
-        providers: [{...route, id: 'default', label: '私密回合测试', apiKey: 'test-key', credentialRevision: route.accountRevision}], mcpServers: []}));
-      const [activity, capture, content] = await Promise.all(['activity', 'capture', 'content'].map(studioModule));
+      config.writeSettings({ version: 2, activeProviderId: 'default',
+        providers: [{ ...route, id: 'default', label: '私密回合测试', apiKey: 'test-key', credentialRevision: route.accountRevision }], mcpServers: [] });
+      const [activity, capture, content] = await loadStudioTestModules('activity', 'capture', 'content');
       await prepareSessionEvents(db);
-      const studio = await openStudio(db, activity!);
-      const intakeHost = openIntake(db, capture!, content!);
+      const studio = await openStudio(db, activity), intakeHost = openIntake(db, capture, content);
       const input = { requestId: 'scoped-original', purposePreset: 'turn_only', deletionWatermark: '0' };
       let intake;
       if (fixture === 'photos') {
-        const pages = pageTexts.map((_, index) => ({
-          filename: `page-${index + 1}.jpg`, bytes: Buffer.from([0xff, 0xd8, 0xff, index]),
-        }));
+        const pages = pageTexts.map((_, index) => ({ filename: `page-${index + 1}.jpg`, bytes: Buffer.from([0xff, 0xd8, 0xff, index]) }));
         const extractLocal = vi.mocked(extractLocalDocument);
         for (const [index, text] of pageTexts.entries()) extractLocal.mockImplementationOnce(async (kind, staged, bytes) => {
           expect(kind).toBe('image');
@@ -60,8 +54,7 @@ it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)('binds a private %
         });
         intake = await intakeHost.capturePages({ ...input, pages, extraction: 'vision_llm' });
         expect(extractLocal).toHaveBeenCalledTimes(2);
-        const unavailable = { status: 'failed' as const, method: 'vision' as const, text: '', error: '本地识别不可用。',
-          warnings: [], pages: null, truncated: false, characterCount: 0 };
+        const unavailable = { status: 'failed' as const, method: 'vision' as const, text: '', error: '本地识别不可用。', warnings: [], pages: null, truncated: false, characterCount: 0 };
         extractLocal.mockResolvedValueOnce(unavailable).mockResolvedValueOnce(unavailable);
         const retained = await intakeHost.capturePages({ ...input, requestId: 'unreadable-photos', pages, extraction: 'mineru' });
         if (!('id' in retained)) throw new Error('Expected retained original');
@@ -76,20 +69,18 @@ it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)('binds a private %
       expect(intake.fullText).toBe(pageTexts.join('\n\n'));
       expect(intake.requestedExtraction).toBeUndefined();
       expect((await db.query('SELECT id FROM work WHERE slot_key=$1', [intakeIdFor(factId(intake.id))])).rows).toEqual([]);
-      const attachment = {id: intake.id, mode: 'ask'};
+      const attachment = { id: intake.id, mode: 'ask' };
       const start = (request: string) => studio.start('companion', request, privateQuestion, attachment, undefined, route);
-      await expect(studio.start('companion', 'private-background', privateQuestion, attachment, undefined, route, undefined, true))
-        .rejects.toMatchObject({status: 400});
+      await expect(studio.start('companion', 'private-background', privateQuestion, attachment, undefined, route, undefined, true)).rejects.toMatchObject({ status: 400 });
       const contenders = await Promise.allSettled([start('private-aaa'), start('private-bbb')]);
       const accepted = contenders.find(result => result.status === 'fulfilled');
       if (!accepted || accepted.status !== 'fulfilled') throw new Error(JSON.stringify(contenders));
       expect(contenders.filter(result => result.status === 'fulfilled')).toHaveLength(1);
       const first = accepted.value;
-      const acceptedRequest = contenders[0]?.status === 'fulfilled' ? 'private-aaa' : 'private-bbb';
-      expect((await start(acceptedRequest)).id).toBe(first.id);
+      expect((await start(contenders[0]?.status === 'fulfilled' ? 'private-aaa' : 'private-bbb')).id).toBe(first.id);
       const completed = vi.fn(async () => {});
       const execute = async () => {
-        const lane = {deriver: confirmedTeachingMethod};
+        const lane = { deriver: confirmedTeachingMethod };
         let dispatched = 0;
         await relayPending(db, async (_, intent) => {
           const ref = await acknowledgeStartedWork(db, intent, lane);
@@ -100,8 +91,7 @@ it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)('binds a private %
         expect(dispatched).toBe(1);
       };
       await execute();
-      const firstView = await getSession(db, first.id);
-      expect(JSON.stringify(firstView.turns)).toContain(privateReply);
+      expect(JSON.stringify((await getSession(db, first.id)).turns)).toContain(privateReply);
       const next = await studio.answer(first.id, first.currentTurnId, '下一轮的问题', 'next-question', undefined, route);
       expect(next.currentTurnId).not.toBe(first.id);
       await execute();
@@ -109,32 +99,30 @@ it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)('binds a private %
       for (const text of pageTexts) expect(payloads[0]).toContain(text);
       expect(JSON.parse(payloads[0]!).tools).toBeUndefined();
       expect(payloads[1]).toContain('下一轮的问题');
-      for (const content of [...pageTexts, privateReply, privateQuestion]) expect(payloads[1]).not.toContain(content);
+      for (const text of [...pageTexts, privateReply, privateQuestion]) expect(payloads[1]).not.toContain(text);
       expect(JSON.stringify(await getSession(db, first.id))).toContain(privateReply);
       expect(JSON.stringify(await recentConversations(db))).not.toContain(privateQuestion);
       expect(completed).not.toHaveBeenCalled();
-      await db.snapshot({learner: studioLearner}, async tx => {
-        const following = {mode: 'following'} as const;
+      await db.snapshot({ learner: studioLearner }, async tx => {
+        const following = { mode: 'following' } as const;
         const original = intakeIdFor(factId(intake.id));
         expect((await createCommandReadContext(tx, turnOnlyPurpose(first.id)).fact(original, following)).ref.id).toBe(original);
         for (const purpose of ['teaching', 'background-research', turnOnlyPurpose(next.currentTurnId)]) {
           const read = createCommandReadContext(tx, purpose);
-          await expect(read.fact(original, following)).rejects.toMatchObject({reason:'purpose'});
-          await expect(read.fact(first.id, following)).rejects.toMatchObject({reason:'purpose'});
+          await expect(read.fact(original, following)).rejects.toMatchObject({ reason: 'purpose' });
+          await expect(read.fact(first.id, following)).rejects.toMatchObject({ reason: 'purpose' });
         }
-        const {rows:[row]} = await tx.query<{manifest:unknown; value:unknown}>('SELECT manifest,value FROM derivations WHERE slot_key=$1', [first.id]);
+        const { rows: [row] } = await tx.query<{ manifest: unknown; value: unknown }>('SELECT manifest,value FROM derivations WHERE slot_key=$1', [first.id]);
         expect(row?.value).not.toHaveProperty('foregroundDigest');
         expect((await revalidateManifest(tx, parseManifest(row?.manifest), 'teaching')).kind).toBe('invalid');
         expect((await readResearchForeground(tx, '0' as Tick)).events).toEqual([]);
-        const workspace = {recipient:'workspace' as const, maySend:() => true};
+        const workspace = { recipient: 'workspace' as const, maySend: () => true };
         expect(await resolveSource(tx, intake.id, workspace)).toBeUndefined();
-        const search = await searchWorkspaceRecords(tx, parseWorkspaceSearch({query:secret}), workspace);
-        expect(search?.results).toEqual([]);
+        expect((await searchWorkspaceRecords(tx, parseWorkspaceSearch({ query: secret }), workspace))?.results).toEqual([]);
       });
     } finally {
       fetch.mockRestore();
       vi.mocked(extractLocalDocument).mockReset();
-      vi.unstubAllEnvs();
-      await rm(directory, {recursive:true, force:true});
+      config.close();
     }
   }));

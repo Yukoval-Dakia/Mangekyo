@@ -1,4 +1,3 @@
-import { createServer } from 'node:http';
 import { aroundAll, describe, expect, it } from 'vitest';
 import { factId } from '../../../kernel/src/declarations/ids.ts';
 import { acknowledgeStartedWork, relayPending, type WorkRef } from '../../../kernel/src/work/index.ts';
@@ -6,13 +5,12 @@ import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learn
 import { intakeIdFor } from '../intake-lifecycle.ts';
 import { openVisionIntakeWork, visionIntakeRoute } from '../intake-vision.ts';
 import { openIntake, type IntakeMetadata } from '../intake.ts';
-import { stableId, studioLearner } from '../identity.ts';
+import { studioLearner } from '../identity.ts';
 import { openTransparency } from '../transparency.ts';
-import { loadStudioTestModule } from './modules.ts';
-import { closeServer, intakePng, listenLoopback, testIntakeServer, uploadForm } from './fixtures/studio-http.ts';
+import { loadStudioTestModules } from './modules.ts';
+import { closeServer, intakePng as png, listenLoopback, startMockServer, testIntakeServer, uploadForm } from './fixtures/studio-http.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 
-const png = intakePng;
 describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
   let db: Parameters<typeof openIntake>[0], intake: ReturnType<typeof openIntake>, origin = '', modelOrigin = '';
   let config: ReturnType<typeof openStudioTestConfig>;
@@ -21,138 +19,129 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     providers: [{ id: 'studio', label: 'Studio', baseUrl: modelOrigin, protocol: 'openai', model, reasoningEffort: 'default', apiKey: 'test-key' }],
   });
   const modelRequests: unknown[] = [];
+  const ocr = {
+    version: 'vision-paper-ocr-v1', paperTitle: '视觉试卷', subject: '数学', pageNote: null,
+    questions: [{ index: 1, number: '1', questionType: 'calculation', stem: '计算 $\\frac{1}{2}$', options: [],
+      studentAnswer: { status: 'present', text: '$\\frac{1}{2}$' }, redInk: { verdict: 'correct', marks: [], correction: null, score: '1' }, unclearSegments: [] }],
+    freeformText: null, warnings: [],
+  };
   aroundAll(run => withLearnerDatabase(studioLearner, async database => {
     db = database;
     config = openStudioTestConfig('mangekyo-intake-vision-', { MANGEKYO_VISION_OCR_BASE_URL: '' }, { intake: true });
-    intake = openIntake(db, await loadStudioTestModule('capture'), await loadStudioTestModule('content'));
-    const serve = (body: (request: unknown) => unknown) => createServer((request, response) => {
-      let raw = ''; request.on('data', chunk => raw += chunk); request.on('end', () => {
-        if (!raw) { response.writeHead(400).end(); return; }
-        response.setHeader('content-type', 'application/json'); response.end(JSON.stringify(body(JSON.parse(raw))));
-      });
-    });
+    const [capture, content] = await loadStudioTestModules('capture', 'content');
+    intake = openIntake(db, capture, content);
     const api = testIntakeServer(() => intake);
-    const ocr = {
-      version: 'vision-paper-ocr-v1', paperTitle: '视觉试卷', subject: '数学', pageNote: null,
-      questions: [{ index: 1, number: '1', questionType: 'calculation', stem: '计算 $\\frac{1}{2}$', options: [],
-        studentAnswer: { status: 'present', text: '$\\frac{1}{2}$' }, redInk: { verdict: 'correct', marks: [], correction: null, score: '1' }, unclearSegments: [] }],
-      freeformText: null, warnings: [] };
-    const model = serve(body => (modelRequests.push(body), { model: 'vision-strong',
-      choices: [{ message: { content: JSON.stringify(ocr) } }],
-      usage: { prompt_tokens: 1200, completion_tokens: 340, total_tokens: 1540 } }));
+    const model = await startMockServer((_req, res, raw) => {
+      if (!raw) { res.writeHead(400).end(); return; }
+      modelRequests.push(JSON.parse(raw));
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ model: 'vision-strong', choices: [{ message: { content: JSON.stringify(ocr) } }],
+        usage: { prompt_tokens: 1200, completion_tokens: 340, total_tokens: 1540 } }));
+    });
     try {
       origin = `http://127.0.0.1:${await listenLoopback(api)}`;
-      modelOrigin = `http://127.0.0.1:${await listenLoopback(model)}`;
+      modelOrigin = model.origin;
       await run();
     } finally {
-      for (const server of [api, model]) if (server.listening) await closeServer(server);
+      if (api.listening) await closeServer(api);
+      await model.close();
       config.close();
     }
   }));
-  async function capture(requestId: string) {
-    const form = uploadForm({ requestId, deletionWatermark: '0', purposePreset: 'learning' },
-      [{ filename: 'paper.png', content: png, mediaType: 'image/png' }]);
-    const started = Date.now(), response = await fetch(origin + '/api/intake', { method: 'POST', body: form });
+
+  const postForm = async (path: string, form: FormData) => {
+    const started = Date.now(), response = await fetch(origin + path, { method: 'POST', body: form });
     return { response, elapsed: Date.now() - started, receipt: await response.json() as IntakeMetadata };
-  }
-  async function capturePages(requestId: string, pages: readonly Buffer[], extraction?: string) {
-    const form = uploadForm({ requestId, deletionWatermark: '0', purposePreset: 'learning', extraction },
-      pages.map((content, index) => ({ field: 'files', filename: `p${index + 1}.png`, mediaType: 'image/png', content: new Uint8Array(content) })));
-    const response = await fetch(origin + '/api/intake', { method: 'POST', body: form });
-    return { response, receipt: await response.json() as IntakeMetadata };
-  }
-  async function appendPages(materialId: string, requestId: string, expectedRev: number, page: Buffer) {
-    const form = uploadForm({ requestId, expectedRev: String(expectedRev) },
-      [{ field: 'files', filename: 'p3.png', content: new Uint8Array(page), mediaType: 'image/png' }]);
-    const response = await fetch(`${origin}/api/materials/${materialId}/pages`, { method: 'POST', body: form });
-    return { response, receipt: await response.json() as IntakeMetadata };
-  }
-  async function workFor(receipt: IntakeMetadata) {
-    const owner = intakeIdFor(factId(receipt.id)); let selected: WorkRef | undefined;
+  };
+  const capture = (requestId: string) => postForm('/api/intake',
+    uploadForm({ requestId, deletionWatermark: '0', purposePreset: 'learning' }, [{ filename: 'paper.png', content: png, mediaType: 'image/png' }]));
+  const capturePages = (requestId: string, pages: readonly Buffer[], extraction?: string) => postForm('/api/intake',
+    uploadForm({ requestId, deletionWatermark: '0', purposePreset: 'learning', extraction },
+      pages.map((content, i) => ({ field: 'files', filename: `p${i + 1}.png`, mediaType: 'image/png', content: new Uint8Array(content) }))));
+  const localOk = async () => ({ status: 'ok' as const, method: 'vision' as const, text: '本地识别', error: null, warnings: [], pages: 1, truncated: false, characterCount: 4 });
+  async function workFor() {
+    let selected: WorkRef | undefined;
     await relayPending(db, async (_, intent) => {
       const ref = await acknowledgeStartedWork(db, intent, visionIntakeRoute);
       if (ref && (await db.query('SELECT 1 FROM work WHERE id=$1 AND execution_ref=$2', [ref.workId, intent])).rowCount) selected = ref;
     }, visionIntakeRoute);
-    if (!selected) throw new Error('missing vision work'); return selected;
+    if (!selected) throw new Error('missing vision work');
+    return selected;
   }
+
   it('reads strong settings, rejects weak settings, and respects manual corrections', async () => {
-    const first = await capture('vision-success'); const receipt = first.receipt;
-    expect(first.response.status).toBe(202); expect(first.elapsed).toBeLessThan(2000);
+    const first = await capture('vision-success'), receipt = first.receipt;
+    expect(first.response.status).toBe(202);
+    expect(first.elapsed).toBeLessThan(2000);
     expect(receipt).toMatchObject({ requestedExtraction: 'vision_llm', intakeStatus: 'queued', extraction: { status: 'pending' } });
     expect((await db.query("SELECT o.state FROM work w JOIN work_outbox o ON o.work_id=w.id WHERE w.slot_type='activity.intakeVisionExtraction' AND w.slot_key=$1", [intakeIdFor(factId(receipt.id))])).rows[0]).toEqual({ state: 'routed_pending' });
-    expect(await (await fetch(origin + '/api/intake/options')).json()).toMatchObject({visionOcr: false});
+    expect(await (await fetch(origin + '/api/intake/options')).json()).toMatchObject({ visionOcr: false });
     setModel('group/powerful');
-    expect(await (await fetch(origin + '/api/intake/options')).json()).toMatchObject({visionOcr: true});
-    await openVisionIntakeWork(db, intake).execute(await workFor(receipt));
-    expect(modelRequests[0]).toMatchObject({model: 'group/powerful', messages: expect.any(Array)});
+    expect(await (await fetch(origin + '/api/intake/options')).json()).toMatchObject({ visionOcr: true });
+    await openVisionIntakeWork(db, intake).execute(await workFor());
+    expect(modelRequests[0]).toMatchObject({ model: 'group/powerful', messages: expect.any(Array) });
     expect(await intake.metadata(receipt.id)).toMatchObject({ fullText: expect.stringContaining('计算 $\\frac{1}{2}$'), intakeStatus: 'ready',
       extraction: { method: 'vision_llm', status: 'ok', drafts: { pendingConfirmationCount: 1 } } });
     const calls = async () => (await openTransparency(db).aiActivity()).usage.recentCalls.filter(c => c.label === 'vision-ocr');
-    expect(await calls()).toContainEqual(expect.objectContaining({ ownerId: receipt.id, model: 'vision-strong',
-      promptTokens: 1200, completionTokens: 340, totalTokens: 1540 }));
-    const { receipt: fallback } = await capture('vision-fallback'); const ref = await workFor(fallback);
+    expect(await calls()).toContainEqual(expect.objectContaining({ ownerId: receipt.id, model: 'vision-strong', promptTokens: 1200, completionTokens: 340, totalTokens: 1540 }));
+
+    const { receipt: fallback } = await capture('vision-fallback'), ref = await workFor();
     setModel('group/flash');
-    await openVisionIntakeWork(db, intake, {fallbackExtractLocal: async () => ({
-      status: 'ok', method: 'vision', text: '本地识别', error: null, warnings: [], pages: 1, truncated: false, characterCount: 4 }) }).execute(ref);
+    await openVisionIntakeWork(db, intake, { fallbackExtractLocal: localOk }).execute(ref);
     expect(await intake.metadata(fallback.id)).toMatchObject({ fullText: '本地识别', intakeStatus: 'fallback', extraction: { method: 'vision_fallback', status: 'ok' } });
     expect((await calls()).every(c => c.ownerId !== fallback.id)).toBe(true);
-    const { receipt: corrected } = await capture('vision-corrected'); const stale = await workFor(corrected);
+
+    const { receipt: corrected } = await capture('vision-corrected'), stale = await workFor();
     await intake.correct({ materialId: corrected.id, expectedRev: corrected.revision, text: '人工更正', requestId: 'manual-vision' });
     await openVisionIntakeWork(db, intake).execute(stale);
     expect(await intake.metadata(corrected.id)).toMatchObject({ fullText: '人工更正', extraction: { status: 'corrected', method: 'learner' } });
     expect((await db.query("SELECT count(*)::int AS count FROM facts WHERE type ILIKE '%question%'")).rows[0]).toEqual({ count: 0 });
   });
+
   it('runs explicit PDF vision intake through the same page OCR and draft contracts', async () => {
-    const form = uploadForm({ requestId: 'vision-pdf', deletionWatermark: '0', purposePreset: 'learning', extraction: 'vision_llm' },
-      [{ filename: 'paper.pdf', content: '%PDF-1.7 fixture', mediaType: 'application/pdf' }]);
-    const response = await fetch(origin + '/api/intake', { method: 'POST', body: form });
+    const { response, receipt } = await postForm('/api/intake', uploadForm(
+      { requestId: 'vision-pdf', deletionWatermark: '0', purposePreset: 'learning', extraction: 'vision_llm' },
+      [{ filename: 'paper.pdf', content: '%PDF-1.7 fixture', mediaType: 'application/pdf' }]));
     expect(response.status).toBe(202);
-    const receipt = await response.json() as IntakeMetadata;
-    await openVisionIntakeWork(db, intake, {
-      resolveVisionConfig: () => ({ baseUrl: modelOrigin, model: 'vision-strong' }),
-      rasterizePdf: async () => [png, png],
-    }).execute(await workFor(receipt));
-    expect(await intake.metadata(receipt.id)).toMatchObject({ pageCount: 2, extraction: { method: 'vision_llm',
-      status: 'ok', drafts: { questions: [{ pageNumber: 1 }, { pageNumber: 2 }] } } });
+    await openVisionIntakeWork(db, intake, { resolveVisionConfig: () => ({ baseUrl: modelOrigin, model: 'vision-strong' }), rasterizePdf: async () => [png, png] }).execute(await workFor());
+    expect(await intake.metadata(receipt.id)).toMatchObject({ pageCount: 2, extraction: { method: 'vision_llm', status: 'ok', drafts: { questions: [{ pageNumber: 1 }, { pageNumber: 2 }] } } });
   });
+
   it('accepts four ordered pages with explicit local extraction and replays the receipt', async () => {
-    const before = modelRequests.length;
-    const pages = [png, png, png, png];
+    const before = modelRequests.length, pages = [png, png, png, png];
     const { response, receipt } = await capturePages('mp-local', pages, 'local');
     expect(response.status).toBe(201);
     expect(receipt.pageCount).toBe(4);
     expect(receipt.requestedExtraction).toBeUndefined();
     expect(receipt.extraction.status).not.toBe('pending');
     expect((await capturePages('mp-local', pages, 'local')).receipt.id).toBe(receipt.id);
-    const fourth = await fetch(origin + '/api/materials/' + receipt.id + '/pages/4/original');
-    expect(Buffer.from(await fourth.arrayBuffer())).toEqual(png);
+    expect(Buffer.from(await (await fetch(`${origin}/api/materials/${receipt.id}/pages/4/original`)).arrayBuffer())).toEqual(png);
     expect(modelRequests).toHaveLength(before);
   });
+
   it('merges multi-page photo capture with per-page retry and erasure', async () => {
     const { response, receipt } = await capturePages('mp-capture', [png, png]);
     expect(response.status).toBe(202);
     expect(receipt).toMatchObject({ requestedExtraction: 'vision_llm', intakeStatus: 'queued', pageCount: 2 });
     expect(receipt.originals).toHaveLength(2);
     setModel('group/powerful');
-    await openVisionIntakeWork(db, intake).execute(await workFor(receipt));
+    await openVisionIntakeWork(db, intake).execute(await workFor());
     const merged = await intake.metadata(receipt.id);
     expect(merged).toMatchObject({ intakeStatus: 'ready', pageCount: 2 });
     expect(merged.extraction.pageExtractions).toHaveLength(2);
-    const pageTwo = await fetch(`${origin}/api/materials/${receipt.id}/pages/2/original`);
-    expect(pageTwo.status).toBe(200);
-    const appended = await appendPages(receipt.id, 'mp-append', merged.revision, png);
+    expect((await fetch(`${origin}/api/materials/${receipt.id}/pages/2/original`)).status).toBe(200);
+    const appended = await postForm(`/api/materials/${receipt.id}/pages`, uploadForm({ requestId: 'mp-append', expectedRev: String(merged.revision) },
+      [{ field: 'files', filename: 'p3.png', content: new Uint8Array(png), mediaType: 'image/png' }]));
     expect(appended.response.status).toBe(202);
     expect(appended.receipt.pageCount).toBe(3);
     expect(appended.receipt.originals).toHaveLength(3);
-    await openVisionIntakeWork(db, intake, {resolveVisionConfig: () => null, fallbackExtractLocal: async () => ({
-      status: 'ok', method: 'vision', text: '本地识别', error: null, warnings: [], pages: 1, truncated: false, characterCount: 4 }) }).execute(await workFor(appended.receipt));
+    await openVisionIntakeWork(db, intake, { resolveVisionConfig: () => null, fallbackExtractLocal: localOk }).execute(await workFor());
     const afterAppend = await intake.metadata(receipt.id);
     expect(afterAppend.extraction.pageExtractions).toHaveLength(3);
     expect(afterAppend.retryableVisionPages.length).toBeGreaterThan(0);
     const question = afterAppend.drafts!.questions[0]!;
-    const post = (path: string, body: object) => fetch(origin + '/api/materials/' + receipt.id + '/' + path, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-    });
+    const post = (path: string, body: object) => fetch(`${origin}/api/materials/${receipt.id}/${path}`,
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     const correction = { requestId: 'mp-correct-q', expectedRev: afterAppend.revision, draftId: question.draftId, text: '3' };
     const changed = await post('correction', correction);
     expect(changed.status).toBe(200);
@@ -164,18 +153,12 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     expect((await post('correction', correction)).status).toBe(200);
     expect((await post('correction', { ...correction, requestId: 'mp-stale' })).status).toBe(409);
     expect((await post('retry-vision', { requestId: 'mp-overwrite', expectedRev: corrected.revision, pages: [1] })).status).toBe(409);
-    const retry = await post('retry-vision', { requestId: 'mp-retry', expectedRev: corrected.revision, pages: [2] });
-    expect(retry.status).toBe(202);
-    const retryWork = await workFor(appended.receipt);
-    await openVisionIntakeWork(db, intake).execute(retryWork);
+    expect((await post('retry-vision', { requestId: 'mp-retry', expectedRev: corrected.revision, pages: [2] })).status).toBe(202);
+    await openVisionIntakeWork(db, intake).execute(await workFor());
     const retried = await intake.metadata(receipt.id);
     expect(retried.extraction.pageExtractions?.find(p => p.page === 2)?.status).toBe('ready');
-    expect(retried.drafts?.questions.find(item => item.draftId === question.draftId)?.studentAnswer)
-      .toEqual({ status: 'present', text: '3', learnerCorrected: true });
-    const erase = await fetch(`${origin}/api/materials/${receipt.id}/erasure`, { method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ requestId: 'mp-erase', expectedRev: retried.revision, confirmation: 'permanently-delete-original' }) });
-    expect(erase.status).toBe(200);
+    expect(retried.drafts?.questions.find(item => item.draftId === question.draftId)?.studentAnswer).toEqual({ status: 'present', text: '3', learnerCorrected: true });
+    expect((await post('erasure', { requestId: 'mp-erase', expectedRev: retried.revision, confirmation: 'permanently-delete-original' })).status).toBe(200);
     expect((await fetch(`${origin}/api/materials/${receipt.id}`)).status).toBe(404);
     expect((await openTransparency(db).aiActivity()).usage.recentCalls.every(c => !(c.label === 'vision-ocr' && c.ownerId === receipt.id))).toBe(true);
   });

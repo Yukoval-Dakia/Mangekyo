@@ -10,242 +10,188 @@ import { w3RoutePack } from '../w3-routes.ts';
 import { createStudioCommandHooks } from '../command-hooks.ts';
 import { loadStudioTestModules, studioFactEpoch, studioTestCommands } from './modules.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
-import { seedStudioFact, simpleQuestionAsset as questionAsset, questionAssessmentContract, studioPgTest } from './fixtures/studio-pg.ts';
+import { mockProviderSettings } from './fixtures/studio-config.ts';
+import { displayPaperItems, mutateFactAccess, questionAssessmentContract, seedStudioFact, simpleQuestionAsset as questionAsset, studioPgTest } from './fixtures/studio-pg.ts';
 import { readVerificationContext, readyVerification, seedVerification } from './fixtures/question-verification.ts';
 
 studioPgTest('W3 host: today campaign/reentry, metacognition, folding, backtrace, adversarial and near-miss verification', async db => {
-    const [activity, capture, companion, content, learnerMod, plan] = await loadStudioTestModules('activity', 'capture', 'companion', 'content', 'learner', 'plan');
-    const { send } = studioTestCommands(db, [activity!, capture!, companion!, content!, learnerMod!, plan!], 'w3-cmd', 'storage');
+  const [activity, capture, companion, content, learnerMod, plan] = await loadStudioTestModules('activity', 'capture', 'companion', 'content', 'learner', 'plan');
+  const { send } = studioTestCommands(db, [activity, capture, companion, content, learnerMod, plan], 'w3-cmd', 'storage');
+  const id = (key: string) => factId(stableId('w3', key));
+  const noteId = id('note');
+  await send('activity.organizerCreateNote', 'note', { id: noteId, title: '基础笔记', markdown: '极限与变式', materialId: null }, 'storage');
+  await send('activity.setWorkspaceTeaching', 'note-teach', { id: noteId, expectedRev: 1, enabled: true }, 'storage');
+  const q1 = id('q1'), q2 = id('q2'), q3 = id('q3'), qAnchor = id('qAnchor'), c1 = id('c1'), cSolid = id('cSolid');
+  for (const [key, qid, asset] of [
+    ['q1', q1, questionAsset('同构原题', '求 lim(x->0) sin(x)/x')],
+    ['q2', q2, questionAsset('同概念独立迁移题', '求 lim(x->0) tan(x)/x')],
+    ['qAnchor', qAnchor, questionAsset('旧稳锚点题', '计算 6/2')],
+    ['q3', q3, { ...questionAsset('未曝光同壳变式', '求 lim(x->0) sin(2x)/2x'), ...questionAssessmentContract('1') }],
+  ] as const) await send('content.saveQuestion', key, { id: qid, purpose: 'teaching', asset }, 'teaching');
+  for (const [key, cid, name, reason] of [['c1', c1, '极限', '新概念'], ['cSolid', cSolid, '整数除法', '旧稳概念']] as const) {
+    await send('content.createKnowledgeEntity', key, { id: cid, purpose: 'teaching', entity: { kind: 'concept', canonicalName: name, aliases: [], merged_into: null },
+      resolution: { decision: 'no-match', reason, candidates: [], sourceUses: [{ id: noteId, rev: 2, accessEpoch: '1' }] } }, 'teaching');
+  }
+  await send('activity.saveWorkspaceEntry', 'wq1', { id: id('wq1'), entry: { kind: 'question', title: '极限练手题', body: '求 lim(x->0) sin(x)/x', answer: '1', tags: [], links: [] }, basis: [{ id: noteId, rev: 2, epoch: '1' }] });
+  const epochOf = studioFactEpoch(db);
+  const use = async (fid: FactId) => ({ id: fid, rev: 1, accessEpoch: await epochOf(fid) });
+  const [q1Use, q2Use, q3Use, c1Use, qAnchorUse, cSolidUse] = await Promise.all([q1, q2, q3, c1, qAnchor, cSolid].map(use));
+  for (const [key, scope, fromUse, toUse] of [['e-q1', 'calculus', q1Use, c1Use], ['e-q2', 'calculus', q2Use, c1Use], ['e-anchor', 'arith', qAnchorUse, cSolidUse]] as const) {
+    await send('content.createKnowledgeEdge', key, { id: id(key), purpose: 'teaching',
+      edge: { kind: 'targets_concept', scope, from: { kind: 'question', sourceUse: fromUse }, to: { kind: 'concept', sourceUse: toUse }, sourceUses: [fromUse, toUse] } }, 'teaching');
+  }
+  await send('content.createKnowledgeEdge', 'e-v', { id: id('e-v'), purpose: 'teaching', edge: { kind: 'variant_of', scope: '同条件',
+    from: { kind: 'question', sourceUse: q1Use }, to: { kind: 'question', sourceUse: q3Use }, sourceUses: [q1Use, q3Use],
+    variant: { familyId: q1, relation: 'single_condition', preserved: ['p'], changed: ['c'], spoilsNext: 'none' } } }, 'teaching');
 
-    const noteId = factId(stableId('w3', 'note'));
-    await send('activity.organizerCreateNote', 'note', { id: noteId, title: '基础笔记', markdown: '极限与变式', materialId: null }, 'storage');
-    await send('activity.setWorkspaceTeaching', 'note-teach', { id: noteId, expectedRev: 1, enabled: true }, 'storage');
-    const q1 = factId(stableId('w3', 'q1')), q2 = factId(stableId('w3', 'q2')), q3 = factId(stableId('w3', 'q3')), qAnchor = factId(stableId('w3', 'qAnchor'));
-    await send('content.saveQuestion', 'q1', { id: q1, purpose: 'teaching', asset: questionAsset('同构原题', '求 lim(x->0) sin(x)/x') }, 'teaching');
-    await send('content.saveQuestion', 'q2', { id: q2, purpose: 'teaching', asset: questionAsset('同概念独立迁移题', '求 lim(x->0) tan(x)/x') }, 'teaching');
-    await send('content.saveQuestion', 'qAnchor', { id: qAnchor, purpose: 'teaching', asset: questionAsset('旧稳锚点题', '计算 6/2') }, 'teaching');
-    const contractAsset = { ...questionAsset('未曝光同壳变式', '求 lim(x->0) sin(2x)/2x'), ...questionAssessmentContract('1') };
-    await send('content.saveQuestion', 'q3', { id: q3, purpose: 'teaching', asset: contractAsset }, 'teaching');
-    const c1 = factId(stableId('w3', 'c1')), cSolid = factId(stableId('w3', 'cSolid'));
-    await send('content.createKnowledgeEntity', 'c1', { id: c1, purpose: 'teaching', entity: { kind: 'concept', canonicalName: '极限', aliases: [], merged_into: null }, resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [{ id: noteId, rev: 2, accessEpoch: '1' }] } }, 'teaching');
-    await send('content.createKnowledgeEntity', 'cSolid', { id: cSolid, purpose: 'teaching', entity: { kind: 'concept', canonicalName: '整数除法', aliases: [], merged_into: null }, resolution: { decision: 'no-match', reason: '旧稳概念', candidates: [], sourceUses: [{ id: noteId, rev: 2, accessEpoch: '1' }] } }, 'teaching');
+  const wb = openWorkbook(db, activity);
+  const paper1 = id('paper1'), paper2 = id('paper2'), paper3 = id('paper3');
+  const numQ = (qid: string, prompt: string, answer: number, source: FactId) =>
+    ({ id: qid, kind: 'numeric', prompt, answer, tolerance: 0, unit: null, explanation: null, sourceQuestionRef: { id: source, rev: 1 } });
+  const item = numQ('it1', '求 lim(x->0) sin(x)/x', 1, q1);
+  for (const [key, pid, title, savedAt, questions] of [
+    ['paper1', paper1, '小测一', '2026-11-25T09:00:00.000Z', [item]],
+    ['paper2', paper2, '小测二', '2026-11-26T09:00:00.000Z', [{ ...item }]],
+    ['paper3', paper3, '独立验证卷', '2026-11-26T09:30:00.000Z', [numQ('it2', '求 lim(x->0) tan(x)/x', 1, q2), numQ('itA', '计算 6/2', 3, qAnchor)]],
+  ] as const) await send('activity.saveWorkbookPaper', key, { id: pid, data: { title, materialId: null, savedAt, questions } }, 'storage');
 
-    const wq1 = factId(stableId('w3', 'wq1'));
-    await send('activity.saveWorkspaceEntry', 'wq1', { id: wq1, entry: { kind: 'question', title: '极限练手题', body: '求 lim(x->0) sin(x)/x', answer: '1', tags: [], links: [] }, basis: [{ id: noteId, rev: 2, epoch: '1' }] });
-    const epochOf = studioFactEpoch(db);
-    const use = async (id: FactId) => ({ id, rev: 1, accessEpoch: await epochOf(id) });
-    const [q1Use, q2Use, c1Use, qAnchorUse, cSolidUse] = await Promise.all([q1, q2, c1, qAnchor, cSolid].map(use));
-    await send('content.createKnowledgeEdge', 'e-q1', { id: factId(stableId('w3', 'e-q1')), purpose: 'teaching', edge: { kind: 'targets_concept', scope: 'calculus', from: { kind: 'question', sourceUse: q1Use }, to: { kind: 'concept', sourceUse: c1Use }, sourceUses: [q1Use, c1Use] } }, 'teaching');
-    await send('content.createKnowledgeEdge', 'e-q2', { id: factId(stableId('w3', 'e-q2')), purpose: 'teaching', edge: { kind: 'targets_concept', scope: 'calculus', from: { kind: 'question', sourceUse: q2Use }, to: { kind: 'concept', sourceUse: c1Use }, sourceUses: [q2Use, c1Use] } }, 'teaching');
-    await send('content.createKnowledgeEdge', 'e-anchor', { id: factId(stableId('w3', 'e-anchor')), purpose: 'teaching', edge: { kind: 'targets_concept', scope: 'arith', from: { kind: 'question', sourceUse: qAnchorUse }, to: { kind: 'concept', sourceUse: cSolidUse }, sourceUses: [qAnchorUse, cSolidUse] } }, 'teaching');
-    const q3Epoch = await epochOf(q3);
-    await send('content.createKnowledgeEdge', 'e-v', { id: factId(stableId('w3', 'e-v')), purpose: 'teaching', edge: { kind: 'variant_of', scope: '同条件',
-      from: { kind: 'question', sourceUse: q1Use }, to: { kind: 'question', sourceUse: { id: q3, rev: 1, accessEpoch: q3Epoch } },
-      sourceUses: [q1Use, { id: q3, rev: 1, accessEpoch: q3Epoch }],
-      variant: { familyId: q1, relation: 'single_condition', preserved: ['p'], changed: ['c'], spoilsNext: 'none' } } }, 'teaching');
+  await db.tx({ learner: studioLearner }, async tx => {
+    const cmdId2 = commandId(stableId('w3', 'exposure-cmd'));
+    await tx.query(`INSERT INTO commands(learner_id,id,type,input,state,tick) VALUES ($1,$2,'activity.recordHelpExposure','{}'::jsonb,'done',1)`, [studioLearner, cmdId2]);
+    await seedStudioFact(tx, '1' as Tick, id('exposure'), 'activity.helpExposure', { kind: 'displayed',
+      mount: { activityId: paper1, issuance: { id: paper1, rev: 1 }, item: { itemId: 'it1' } }, alsoAppliesTo: [], content: { id: paper1, rev: 1 }, step: { kind: 'solution', order: 1 } }, ['storage'], { commandId: cmdId2 });
+  });
+  await displayPaperItems(wb, paper3, 1, ['it2']);
+  const att1 = id('att1'), att2 = id('att2'), attE = id('attE'), attT = id('attT'), attTeachOnly = id('attTeachOnly'), attIndep = id('attIndep'), attAnchor2 = id('attAnchor2');
+  for (const [key, aid, paperId, submittedAt, answers] of [
+    ['att1', att1, paper1, '2026-11-25T10:00:00.000Z', { it1: '0' }],
+    ['att2', att2, paper2, '2026-11-26T10:00:00.000Z', { it1: '0' }],
+    ['attE', attE, paper1, '2026-11-26T11:00:00.000Z', { it1: '1' }],
+    ['attIndep', attIndep, paper3, '2026-11-26T11:30:00.000Z', { it2: '1', itA: '3' }],
+    ['attAnchor2', attAnchor2, paper3, '2026-11-26T11:45:00.000Z', { itA: '3' }],
+    ['attT', attT, paper2, '2026-11-26T12:00:00.000Z', { it1: '0' }],
+    ['attTeachOnly', attTeachOnly, paper2, '2026-11-26T12:30:00.000Z', { it1: '0' }],
+  ] as const) await send('activity.submitWorkbookAttempt', key, { id: aid, data: { paperId, requestId: 'w3-req-' + key, submittedAt, answers } }, 'storage');
+  await mutateFactAccess(db, attTeachOnly, { purpose: ['teaching'] });
+  for (const [key, fid] of [['p3-teach', paper3], ['attIndep-teach', attIndep], ['attAnchor2-teach', attAnchor2]] as const)
+    await send('activity.setWorkspaceTeaching', key, { id: fid, expectedRev: 1, enabled: true }, 'storage');
 
-    const wb = openWorkbook(db, activity!);
-    const paper1 = factId(stableId('w3', 'paper1')), paper2 = factId(stableId('w3', 'paper2')), paper3 = factId(stableId('w3', 'paper3'));
-    const item = { id: 'it1', kind: 'numeric', prompt: '求 lim(x->0) sin(x)/x', answer: 1, tolerance: 0, unit: null, explanation: null, sourceQuestionRef: { id: q1, rev: 1 } };
-    const item2 = { id: 'it2', kind: 'numeric', prompt: '求 lim(x->0) tan(x)/x', answer: 1, tolerance: 0, unit: null, explanation: null, sourceQuestionRef: { id: q2, rev: 1 } };
-    const anchorItem = { id: 'itA', kind: 'numeric', prompt: '计算 6/2', answer: 3, tolerance: 0, unit: null, explanation: null, sourceQuestionRef: { id: qAnchor, rev: 1 } };
-    await send('activity.saveWorkbookPaper', 'paper1', { id: paper1, data: { title: '小测一', materialId: null, savedAt: '2026-11-25T09:00:00.000Z', questions: [item] } }, 'storage');
-    await send('activity.saveWorkbookPaper', 'paper2', { id: paper2, data: { title: '小测二', materialId: null, savedAt: '2026-11-26T09:00:00.000Z', questions: [{ ...item }] } }, 'storage');
-    await send('activity.saveWorkbookPaper', 'paper3', { id: paper3, data: { title: '独立验证卷', materialId: null, savedAt: '2026-11-26T09:30:00.000Z', questions: [item2, anchorItem] } }, 'storage');
-    const att1 = factId(stableId('w3', 'att1')), att2 = factId(stableId('w3', 'att2')), attE = factId(stableId('w3', 'attE'));
-    const attT = factId(stableId('w3', 'attT')), attTeachOnly = factId(stableId('w3', 'attTeachOnly')), attIndep = factId(stableId('w3', 'attIndep')), attAnchor2 = factId(stableId('w3', 'attAnchor2'));
-    // 播种正曝光见证：paper1/it1 在 att1 提交前看过解析（solution 步）。
-    await db.tx({ learner: studioLearner }, async tx => {
-      const exposureId = factId(stableId('w3', 'exposure'));
-      const cmdId2 = commandId(stableId('w3', 'exposure-cmd'));
-      const data = { kind: 'displayed', mount: { activityId: paper1, issuance: { id: paper1, rev: 1 }, item: { itemId: 'it1' } },
-        alsoAppliesTo: [], content: { id: paper1, rev: 1 }, step: { kind: 'solution', order: 1 } };
-      await tx.query(`INSERT INTO commands(learner_id,id,type,input,state,tick) VALUES ($1,$2,'activity.recordHelpExposure','{}'::jsonb,'done',1)`, [studioLearner, cmdId2]);
-      await seedStudioFact(tx, '1' as Tick, exposureId, 'activity.helpExposure', data, ['storage'], { commandId: cmdId2 });
-    });
-    // paper3/it2 记录完整无助呈现见证（permit -> displayed）以产生真实 independentSuccesses。
-    const permit = (await wb.recordPresentation(paper3, { kind: 'question', paper: { id: paper3, rev: 1 }, items: ['it2'], phase: 'permit' })) as { permit: string };
-    await wb.recordPresentation(paper3, { kind: 'question', paper: { id: paper3, rev: 1 }, items: ['it2'], phase: 'displayed', permit: permit.permit });
-    await send('activity.submitWorkbookAttempt', 'att1', { id: att1, data: { paperId: paper1, requestId: 'w3-req-att1', submittedAt: '2026-11-25T10:00:00.000Z', answers: { it1: '0' } } }, 'storage');
-    await send('activity.submitWorkbookAttempt', 'att2', { id: att2, data: { paperId: paper2, requestId: 'w3-req-att2', submittedAt: '2026-11-26T10:00:00.000Z', answers: { it1: '0' } } }, 'storage');
-    await send('activity.submitWorkbookAttempt', 'attE', { id: attE, data: { paperId: paper1, requestId: 'w3-req-attE', submittedAt: '2026-11-26T11:00:00.000Z', answers: { it1: '1' } } }, 'storage');
-    await send('activity.submitWorkbookAttempt', 'attIndep', { id: attIndep, data: { paperId: paper3, requestId: 'w3-req-attIndep', submittedAt: '2026-11-26T11:30:00.000Z', answers: { it2: '1', itA: '3' } } }, 'storage');
-    await send('activity.submitWorkbookAttempt', 'attAnchor2', { id: attAnchor2, data: { paperId: paper3, requestId: 'w3-req-attAnchor2', submittedAt: '2026-11-26T11:45:00.000Z', answers: { itA: '3' } } }, 'storage');
-    await send('activity.submitWorkbookAttempt', 'attT', { id: attT, data: { paperId: paper2, requestId: 'w3-req-attT', submittedAt: '2026-11-26T12:00:00.000Z', answers: { it1: '0' } } }, 'storage');
-    await send('activity.submitWorkbookAttempt', 'attTeachOnly', { id: attTeachOnly, data: { paperId: paper2, requestId: 'w3-req-attTeachOnly', submittedAt: '2026-11-26T12:30:00.000Z', answers: { it1: '0' } } }, 'storage');
-    // 将 attTeachOnly 显式收窄为仅 teaching 用途（不含 storage），验证 storage 回溯隔离。
-    await db.tx({ learner: studioLearner }, tx => tx.query(`UPDATE facts SET purpose='{teaching}' WHERE learner_id=$1 AND id=$2`, [studioLearner, attTeachOnly]));
-    // 授予 paper3 与两次正确作答 teaching 用途，使 cSolid 在 mastery_bridge 中达成 solid (score>=0.85, >=2 次) 锚点。
-    await send('activity.setWorkspaceTeaching', 'p3-teach', { id: paper3, expectedRev: 1, enabled: true }, 'storage');
-    await send('activity.setWorkspaceTeaching', 'attIndep-teach', { id: attIndep, expectedRev: 1, enabled: true }, 'storage');
-    await send('activity.setWorkspaceTeaching', 'attAnchor2-teach', { id: attAnchor2, expectedRev: 1, enabled: true }, 'storage');
+  const { tick, recheck } = await readVerificationContext(db, studioLearner, q3);
+  const q3Ref = { id: q3, rev: 1 as Revision, accessEpoch: q3Use!.accessEpoch, recheck };
+  await seedVerification(db, studioLearner, q3Ref, tick, 'content/question-verification', readyVerification(q3Ref, '1'), true);
 
-    // q3 的 release_ready 验收结果（复用 iqdb-storage-visibility 的 SQL 播种路径）。
-    const { tick, recheck } = await readVerificationContext(db, studioLearner, q3);
-    const q3Ref = { id: q3, rev: 1 as Revision, accessEpoch: q3Epoch, recheck };
-    await seedVerification(db, studioLearner, q3Ref, tick, 'content/question-verification', readyVerification(q3Ref, '1'), true);
+  const injectedProvider = { ...mockProviderSettings({ id: 'w3-mock', baseUrl: 'http://127.0.0.1:3425/v1', model: 'w3-mock-model', reasoningEffort: 'low', apiKey: '' }), allowSearch: false };
+  const spotPayload = { title: '找漏洞', flawedSteps: [{ statement: '第一步代入' }, { statement: '第二步错用连续性' }], plausibleConclusion: '结论 1',
+    checkpoint: { flawedStepNumber: 2, divergencePoint: '第二步', hiddenTrapReason: '连续性未验证', correctionDirection: '先验证连续性' }, sourceIds: [q1] };
+  const bridgePayload = { anchorId: cSolid, headline: '用除法理解极限比值', bridgeExplanation: '先看整数除法再过渡到极限比值',
+    structuralMappings: [{ anchorElement: '被除数', targetElement: '分子', whyItMaps: '同作比值上项' }, { anchorElement: '除数', targetElement: '分母', whyItMaps: '同作比值下项' }],
+    analogyLimits: ['分母趋零不能直接代入'], quickCheckPrompt: 'sin(x)/x 在 x=0 处能否直接代入？' };
+  let providerAvailable = true, isPaused = false;
+  const organizer = openOrganizer(db, activity, plan, createStudioCommandHooks(), { paused: async () => isPaused });
+  const transparency = openTransparency(db);
+  const iqdb = openIqdb(db, false, wb.issueBank, content, createStudioCommandHooks(), activity, capture);
+  const pack = w3RoutePack(db, wb.issueBank, {
+    loadProvider: async () => (providerAvailable ? injectedProvider : null),
+    transport: async (_url, reqBody) => ({ content: JSON.stringify(reqBody.includes('masteredAnchors') ? bridgePayload : spotPayload) }),
+  });
+  const { origin: base, close } = await startStudioHttp(db, { organizer, transparency, iqdb, routePacks: [pack] });
+  const api = studioJsonApi<Record<string, unknown>>(base, { strict: true });
+  const get = (path: string) => api('GET', path), post = (path: string, input: unknown) => api('POST', path, input);
+  try {
+    const composer = await readFile(new URL('../../../surfaces/web/src/companion.tsx', import.meta.url), 'utf8');
+    const followup = /href="([^"]+)">去「今天」选独立练习<\/a>/u.exec(composer)?.[1];
+    expect(followup).toBe('/today?duration=3min');
+    const page = await fetch(base + followup);
+    const shell = await readFile(new URL('../../../surfaces/web/dist/index.html', import.meta.url), 'utf8').catch(e => { if (e.code !== 'ENOENT') throw e; return undefined; });
+    if (shell === undefined) { expect(page.status).toBe(404); expect(await page.json()).toMatchObject({ error: '找不到页面，请先构建界面。' }); }
+    else { expect(page.status).toBe(200); expect(await page.text()).toBe(shell); }
 
-    const injectedProvider = {
-      baseUrl: 'http://127.0.0.1:3425/v1', model: 'w3-mock-model', protocol: 'openai' as const, reasoningEffort: 'low', apiKey: '',
-      activeProviderId: 'w3-mock', providers: [], mcpServers: [], exaApiKey: '', allowSearch: false,};
-    const spotPayload = {
-      title: '找漏洞', flawedSteps: [{ statement: '第一步代入' }, { statement: '第二步错用连续性' }],
-      plausibleConclusion: '结论 1',
-      checkpoint: { flawedStepNumber: 2, divergencePoint: '第二步', hiddenTrapReason: '连续性未验证', correctionDirection: '先验证连续性' },
-      sourceIds: [q1],};
-    const bridgePayload = {
-      anchorId: cSolid, headline: '用除法理解极限比值', bridgeExplanation: '先看整数除法再过渡到极限比值',
-      structuralMappings: [{ anchorElement: '被除数', targetElement: '分子', whyItMaps: '同作比值上项' }, { anchorElement: '除数', targetElement: '分母', whyItMaps: '同作比值下项' }],
-      analogyLimits: ['分母趋零不能直接代入'], quickCheckPrompt: 'sin(x)/x 在 x=0 处能否直接代入？',};
-    let providerAvailable = true;
-    const transport = async (_url: string, reqBody: string) => ({
-      content: JSON.stringify(reqBody.includes('masteredAnchors') ? bridgePayload : spotPayload),});
-    let isPaused = false;
-    const organizer = openOrganizer(db, activity!, plan!, createStudioCommandHooks(), { paused: async () => isPaused });
-    const transparency = openTransparency(db);
-    const iqdb = openIqdb(db, false, wb.issueBank, content!, createStudioCommandHooks(), activity!, capture!);
-    const pack = w3RoutePack(db, wb.issueBank, { loadProvider: async () => (providerAvailable ? injectedProvider : null), transport });
-    const { origin: base, close } = await startStudioHttp(db, { organizer, transparency, iqdb, routePacks: [pack] });
-    const api = studioJsonApi<Record<string, unknown>>(base, { strict: true });
-    const get = (path: string) => api('GET', path);
-    const post = (path: string, input: unknown) => api('POST', path, input);
-    try {
-      const composer = await readFile(new URL('../../../surfaces/web/src/companion.tsx', import.meta.url), 'utf8');
-      const followup = /href="([^"]+)">去「今天」选独立练习<\/a>/u.exec(composer)?.[1];
-      expect(followup).toBe('/today?duration=3min');
-      const page = await fetch(base + followup);
-      const shell = await readFile(new URL('../../../surfaces/web/dist/index.html', import.meta.url), 'utf8')
-        .catch(error => { if (error.code !== 'ENOENT') throw error; return undefined; });
-      if (shell === undefined) {
-        // CI runs this suite before building the SPA. Only registered pages reach the index-file read.
-        expect(page.status).toBe(404);
-        expect(await page.json()).toMatchObject({ error: '找不到页面，请先构建界面。' });
-      } else {
-        expect(page.status).toBe(200);
-        expect(await page.text()).toBe(shell);}
-      // W3-A1 /api/today：campaignState、reentryPlan 完整输出，reentry 恒为 null 避免压死 ResumeBreadcrumb；受保护锁项不被微过滤误杀；paused 抑制摸底。
-      const today = await get('/api' + followup);
-      expect(today.status).toBe(200);
-      expect(today.body.campaignState).toMatchObject({ phase: expect.any(String) });
-      expect(Object.hasOwn(today.body, 'reentry')).toBe(true);
-      expect(today.body.reentry).toBeNull();
-      expect(today.body.reentryPlan).toMatchObject({ triggered: false });
-      const tenDaysAgo = new Date(Date.now() - 10 * 86400000).toISOString();
-      const resumed = await get(`/api/today?lastOpenedAt=${encodeURIComponent(tenDaysAgo)}`);
-      expect(resumed.status).toBe(200);
-      expect(resumed.body.reentryPlan).toMatchObject({ triggered: true, inactiveDays: 10 });
-      expect(resumed.body.reentry).toBeNull();
-      // 推迟 concept:<c1>@1 后，reentryPlan 必须尊重该拒绝/推迟规则并计入 filteredRefusedCount，绝不继续推送 c1 摸底。
-      const nextWeek = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
-      await send('plan.saveRule', 'defer-c1', { id: factId(stableId('w3', 'defer-c1')), expectedRev: null, data: { kind: 'defer', activityId: `concept:${c1}@1`, until: nextWeek } }, 'storage');
-      const deferredReentry = await get(`/api/today?lastOpenedAt=${encodeURIComponent(tenDaysAgo)}`);
-      expect((deferredReentry.body.reentryPlan as { filteredRefusedCount: number }).filteredRefusedCount).toBeGreaterThanOrEqual(1);
-      expect(((deferredReentry.body.reentryPlan as { probeItems: { conceptId: string }[] }).probeItems).map(p => p.conceptId)).not.toContain(c1);
-      // 锁定一份 12 分钟手写自编卷后使用 duration=3min，该锁定卷必须保留在 protectedItems 中且不产生伪冲突。
-      const paperLock = factId(stableId('w3', 'paperLock'));
-      const plainQ = (idx: number) => ({ id: `lq${idx}`, kind: 'numeric', prompt: `算 ${idx}+1`, answer: idx + 1, tolerance: 0, unit: null, explanation: null });
-      await send('activity.saveWorkbookPaper', 'paperLock', { id: paperLock, data: { title: '锁定手写卷', materialId: null, savedAt: '2026-11-26T08:00:00.000Z', questions: [1, 2, 3, 4].map(plainQ) } }, 'storage');
-      await send('plan.saveRule', 'lock-p1', { id: factId(stableId('w3', 'lock-p1')), expectedRev: null, data: { kind: 'lock', date: today.body.day as string, activityId: `${paperLock}@1` } }, 'storage');
-      const micro = await get('/api/today?duration=3min');
-      expect(micro.status).toBe(200);
-      expect((micro.body.protectedItems as { id: string }[]).map(x => x.id)).toContain(`${paperLock}@1`);
-      expect((micro.body.conflicts as { constraints: string[] }[]).some(c => c.constraints.includes('锁定材料当前不可打开'))).toBe(false);
-      isPaused = true;
-      const pausedRes = await get(`/api/today?lastOpenedAt=${encodeURIComponent(tenDaysAgo)}`);
-      expect(pausedRes.status).toBe(200);
-      expect(pausedRes.body.paused).toBe(true);
-      expect(pausedRes.body.reentryPlan).toMatchObject({ triggered: false, probeItems: [] });
-      isPaused = false;
+    const today = await get('/api' + followup);
+    expect(today).toMatchObject({ status: 200, body: { campaignState: { phase: expect.any(String) }, reentry: null, reentryPlan: { triggered: false } } });
+    expect(Object.hasOwn(today.body, 'reentry')).toBe(true);
+    const tenDaysAgo = new Date(Date.now() - 10 * 86400000).toISOString();
+    expect(await get(`/api/today?lastOpenedAt=${encodeURIComponent(tenDaysAgo)}`)).toMatchObject({ status: 200, body: { reentry: null, reentryPlan: { triggered: true, inactiveDays: 10 } } });
+    await send('plan.saveRule', 'defer-c1', { id: id('defer-c1'), expectedRev: null, data: { kind: 'defer', activityId: `concept:${c1}@1`, until: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10) } }, 'storage');
+    const deferredReentry = await get(`/api/today?lastOpenedAt=${encodeURIComponent(tenDaysAgo)}`);
+    expect((deferredReentry.body.reentryPlan as { filteredRefusedCount: number }).filteredRefusedCount).toBeGreaterThanOrEqual(1);
+    expect(((deferredReentry.body.reentryPlan as { probeItems: { conceptId: string }[] }).probeItems).map(p => p.conceptId)).not.toContain(c1);
+    const paperLock = id('paperLock');
+    await send('activity.saveWorkbookPaper', 'paperLock', { id: paperLock, data: { title: '锁定手写卷', materialId: null, savedAt: '2026-11-26T08:00:00.000Z',
+      questions: [1, 2, 3, 4].map(i => ({ id: `lq${i}`, kind: 'numeric', prompt: `算 ${i}+1`, answer: i + 1, tolerance: 0, unit: null, explanation: null })) } }, 'storage');
+    await send('plan.saveRule', 'lock-p1', { id: id('lock-p1'), expectedRev: null, data: { kind: 'lock', date: today.body.day as string, activityId: `${paperLock}@1` } }, 'storage');
+    const micro = await get('/api/today?duration=3min');
+    expect(micro.status).toBe(200);
+    expect((micro.body.protectedItems as { id: string }[]).map(x => x.id)).toContain(`${paperLock}@1`);
+    expect((micro.body.conflicts as { constraints: string[] }[]).some(c => c.constraints.includes('锁定材料当前不可打开'))).toBe(false);
+    isPaused = true;
+    expect(await get(`/api/today?lastOpenedAt=${encodeURIComponent(tenDaysAgo)}`)).toMatchObject({ status: 200, body: { paused: true, reentryPlan: { triggered: false, probeItems: [] } } });
+    isPaused = false;
 
-      // W3-A2 /api/memory/overview：元认知三字段齐备。
-      const memory = await get('/api/memory/overview');
-      expect(memory.status).toBe(200);
-      expect(memory.body).toMatchObject({ metacognitiveHabits: expect.any(Array), masteryIllusionAlerts: expect.any(Array), suppressedSingletonsCount: expect.any(Number) });
+    expect(await get('/api/memory/overview')).toMatchObject({ status: 200, body: { metacognitiveHabits: expect.any(Array), masteryIllusionAlerts: expect.any(Array), suppressedSingletonsCount: expect.any(Number) } });
+    const questions = await get('/api/iqdb/questions');
+    expect(questions).toMatchObject({ status: 200, body: { archetypeFolding: { cards: expect.any(Array), standaloneQuestionIds: expect.any(Array) } } });
+    const leaks: string[] = [];
+    const scan = (v: unknown, p: string) => {
+      if (Array.isArray(v)) v.forEach((e, i) => scan(e, `${p}[${i}]`));
+      else if (v && typeof v === 'object') for (const [k, e] of Object.entries(v)) {
+        if (k === 'answer' || k === 'solution' || k === 'rubric') leaks.push(p ? `${p}.${k}` : k);
+        scan(e, p ? `${p}.${k}` : k);
+      }
+    };
+    scan(questions.body, '');
+    expect(leaks).toEqual([]);
 
-      // W3-B1 /api/iqdb/questions：archetypeFolding 键存在，全响应绝不泄漏 answer/solution/rubric。
-      const questions = await get('/api/iqdb/questions');
-      expect(questions.status).toBe(200);
-      expect(Object.hasOwn(questions.body, 'archetypeFolding')).toBe(true);
-      expect(questions.body.archetypeFolding).toMatchObject({ cards: expect.any(Array), standaloneQuestionIds: expect.any(Array) });
-      const leaks: string[] = [];
-      const scan = (value: unknown, path: string) => {
-        if (Array.isArray(value)) value.forEach((entry, index) => scan(entry, `${path}[${index}]`));
-        else if (value && typeof value === 'object') for (const [key, entry] of Object.entries(value)) {
-          if (key === 'answer' || key === 'solution' || key === 'rubric') leaks.push(path ? `${path}.${key}` : key);
-          scan(entry, path ? `${path}.${key}` : key);
-        }};
-      scan(questions.body, '');
-      expect(leaks).toEqual([]);
+    const backtrace = await get(`/api/papers/${paper1}/items/it1/backtrace`);
+    expect(backtrace).toMatchObject({ status: 200, body: { target: { questionId: q1 } } });
+    const mistakes = backtrace.body.similarMistakes as { evidence: { attemptId: string; helpExposure: string }; inference: { matchBasis: string[] } }[];
+    const successes = backtrace.body.independentSuccesses as { evidence: { attemptId: string; helpExposure: string } }[];
+    expect(mistakes.map(r => r.evidence.attemptId).sort()).toEqual([att1, att2, attT].sort());
+    expect(mistakes.find(r => r.evidence.attemptId === att1)?.evidence.helpExposure).toBe('solution_seen');
+    expect(mistakes.find(r => r.evidence.attemptId === att2)?.evidence.helpExposure).toBe('unknown');
+    expect(mistakes[0]?.inference.matchBasis).toContain('same_question');
+    expect(successes.map(r => r.evidence.attemptId)).toEqual([attIndep]);
+    expect(successes[0]?.evidence.helpExposure).toBe('none');
+    expect(JSON.stringify(backtrace.body)).not.toContain(attE);
+    expect(JSON.stringify(backtrace.body)).not.toContain(attTeachOnly);
+    expect(((await get(`/api/papers/${paper1}/items/it1/backtrace?attemptId=${att1}`)).body.similarMistakes as { evidence: { attemptId: string } }[]).map(r => r.evidence.attemptId).sort()).toEqual([att2, attT].sort());
+    await mutateFactAccess(db, attT, { retract: true });
+    expect(((await get(`/api/papers/${paper1}/items/it1/backtrace`)).body.similarMistakes as { evidence: { attemptId: string } }[]).map(r => r.evidence.attemptId).sort()).toEqual([att1, att2].sort());
+    expect((await get(`/api/papers/${paper1}/items/backtrace-missing/backtrace`)).status).toBe(404);
+    expect((await get('/api/papers/0000000000000000000000000Z/items/it1/backtrace')).status).toBe(404);
 
-      // W3-B2 双通道回溯：same_question 匹配；真实无助作答 attIndep 进入 independentSuccesses；看解析的 attE 绝不混入；teaching-only attTeachOnly 被隔离；撤回隔离。
-      const backtrace = await get(`/api/papers/${paper1}/items/it1/backtrace`);
-      expect(backtrace.status).toBe(200);
-      expect(backtrace.body.target).toMatchObject({ questionId: q1 });
-      const mistakes = backtrace.body.similarMistakes as { evidence: { attemptId: string; helpExposure: string }; inference: { matchBasis: string[] } }[];
-      const successes = backtrace.body.independentSuccesses as { evidence: { attemptId: string; helpExposure: string } }[];
-      expect(mistakes.map(row => row.evidence.attemptId).sort()).toEqual([att1, att2, attT].sort());
-      expect(mistakes.find(row => row.evidence.attemptId === att1)?.evidence.helpExposure).toBe('solution_seen');
-      expect(mistakes.find(row => row.evidence.attemptId === att2)?.evidence.helpExposure).toBe('unknown');
-      expect(mistakes[0]?.inference.matchBasis).toContain('same_question');
-      expect(successes.map(row => row.evidence.attemptId)).toEqual([attIndep]);
-      expect(successes[0]?.evidence.helpExposure).toBe('none');
-      expect(JSON.stringify(backtrace.body)).not.toContain(attE);
-      expect(JSON.stringify(backtrace.body)).not.toContain(attTeachOnly);
-      const excluded = await get(`/api/papers/${paper1}/items/it1/backtrace?attemptId=${att1}`);
-      expect((excluded.body.similarMistakes as { evidence: { attemptId: string } }[]).map(row => row.evidence.attemptId).sort()).toEqual([att2, attT].sort());
-      await db.tx({ learner: studioLearner }, tx => tx.query('UPDATE facts SET retracted_rev=current_rev WHERE learner_id=$1 AND id=$2', [studioLearner, attT]));
-      const afterRevoke = await get(`/api/papers/${paper1}/items/it1/backtrace`);
-      expect((afterRevoke.body.similarMistakes as { evidence: { attemptId: string } }[]).map(row => row.evidence.attemptId).sort()).toEqual([att1, att2].sort());
-      expect((await get(`/api/papers/${paper1}/items/backtrace-missing/backtrace`)).status).toBe(404);
-      expect((await get('/api/papers/0000000000000000000000000Z/items/it1/backtrace')).status).toBe(404);
+    const adv = (body: unknown) => post('/api/activities/adversarial', body);
+    expect((await adv({ kind: 'spot_the_flaw' })).status).toBe(400);
+    expect((await adv({ requestId: 'w3-adv-bad-kind', kind: 'bogus' })).status).toBe(400);
+    providerAvailable = false;
+    expect((await adv({ requestId: 'w3-adv-noprov', kind: 'spot_the_flaw', questionId: q1 })).status).toBe(503);
+    providerAvailable = true;
+    expect(await adv({ requestId: 'w3-adv-bridge-ok', kind: 'mastery_bridge', targetConceptId: c1, learnerStickingPoint: '不懂极限比值' })).toMatchObject({ status: 200, body: { analogy: { kind: 'mastery_bridge', anchorId: cSolid } } });
+    expect((await adv({ requestId: 'w3-adv-bridge-ok', kind: 'mastery_bridge', targetConceptId: c1, learnerStickingPoint: '改了卡点' })).status).toBe(409);
+    expect((await adv({ requestId: 'w3-adv-bridge-none', kind: 'mastery_bridge', targetConceptId: cSolid })).status).toBe(400);
+    expect(await adv({ requestId: 'w3-adv-spot-1', kind: 'spot_the_flaw', questionId: q1 })).toMatchObject({ status: 200, body: { activity: { kind: 'spot_the_flaw', title: '找漏洞', checkpoint: { flawedStepNumber: 2 } } } });
+    expect((await adv({ requestId: 'w3-adv-spot-1', kind: 'spot_the_flaw', questionId: q1 })).status).toBe(200);
+    expect((await adv({ requestId: 'w3-adv-spot-1', kind: 'mastery_bridge', targetConceptId: c1 })).status).toBe(409);
+    expect((await adv({ requestId: 'w3-adv-spot-1', kind: 'spot_the_flaw', questionId: q3 })).status).toBe(409);
+    expect([400, 404]).toContain((await adv({ requestId: 'w3-adv-missing', kind: 'spot_the_flaw', questionId: '0000000000000000000000000Z' })).status);
 
-      // W3-C2 对抗活动：无模型 503、锚点 >= 0.8 正向成功、无锚点 400、同 requestId 跨 kind 与跨 stickingPoint 冲突 409。
-      expect((await post('/api/activities/adversarial', { kind: 'spot_the_flaw' })).status).toBe(400);
-      expect((await post('/api/activities/adversarial', { requestId: 'w3-adv-bad-kind', kind: 'bogus' })).status).toBe(400);
-      providerAvailable = false;
-      expect((await post('/api/activities/adversarial', { requestId: 'w3-adv-noprov', kind: 'spot_the_flaw', questionId: q1 })).status).toBe(503);
-      providerAvailable = true;
-      const bridgeOk = await post('/api/activities/adversarial', { requestId: 'w3-adv-bridge-ok', kind: 'mastery_bridge', targetConceptId: c1, learnerStickingPoint: '不懂极限比值' });
-      expect(bridgeOk.status).toBe(200);
-      expect(bridgeOk.body).toMatchObject({ analogy: { kind: 'mastery_bridge', anchorId: cSolid } });
-      expect((await post('/api/activities/adversarial', { requestId: 'w3-adv-bridge-ok', kind: 'mastery_bridge', targetConceptId: c1, learnerStickingPoint: '改了卡点' })).status).toBe(409);
-      // 目标为自身 cSolid 时无其他 >=0.8 锚点，fail-closed 400。
-      expect((await post('/api/activities/adversarial', { requestId: 'w3-adv-bridge-none', kind: 'mastery_bridge', targetConceptId: cSolid })).status).toBe(400);
-      const spot = await post('/api/activities/adversarial', { requestId: 'w3-adv-spot-1', kind: 'spot_the_flaw', questionId: q1 });
-      expect(spot.status).toBe(200);
-      expect(spot.body).toMatchObject({ activity: { kind: 'spot_the_flaw', title: '找漏洞', checkpoint: { flawedStepNumber: 2 } } });
-      const replay = await post('/api/activities/adversarial', { requestId: 'w3-adv-spot-1', kind: 'spot_the_flaw', questionId: q1 });
-      expect(replay.status).toBe(200);
-      expect((await post('/api/activities/adversarial', { requestId: 'w3-adv-spot-1', kind: 'mastery_bridge', targetConceptId: c1 })).status).toBe(409);
-      expect((await post('/api/activities/adversarial', { requestId: 'w3-adv-spot-1', kind: 'spot_the_flaw', questionId: q3 })).status).toBe(409);
-      expect([400, 404]).toContain((await post('/api/activities/adversarial', { requestId: 'w3-adv-missing', kind: 'spot_the_flaw', questionId: '0000000000000000000000000Z' })).status);
-
-      // 小能力 8 同壳换数验证：单锁发卷、同 requestId 重放、跨 (paperId,itemId) 409、缺失卷 404、水位冲突 409、曝光锁与撤回源题重放 403。
-      expect((await post(`/api/papers/${paper1}/items/it1/near-miss-verify`, { kind: 'x' })).status).toBe(400);
-      const hit = await post(`/api/papers/${paper1}/items/it1/near-miss-verify`, { requestId: 'w3-nm-hit-001' });
-      expect(hit.status).toBe(201);
-      expect(hit.body).toMatchObject({ source: 'variant_pool', questionId: q3, paperHref: expect.stringMatching(/^\/papers\//) });
-      expect(hit.watermark).toBe('0');
-      const issuedPaperId = (hit.body as { paperId: string }).paperId;
-      const replayHit = await post(`/api/papers/${paper1}/items/it1/near-miss-verify`, { requestId: 'w3-nm-hit-001' });
-      expect(replayHit.status).toBe(201);
-      expect((replayHit.body as { paperId: string }).paperId).toBe(issuedPaperId);
-      expect((await post(`/api/papers/${paper2}/items/it1/near-miss-verify`, { requestId: 'w3-nm-hit-001' })).status).toBe(409);
-      expect((await post('/api/papers/0000000000000000000000000Z/items/it1/near-miss-verify', { requestId: 'w3-nm-hit-001' })).status).toBe(404);
-      expect((await post(`/api/papers/${paper1}/items/it1/near-miss-verify`, { requestId: 'w3-nm-hit-001', deletionWatermark: '999' })).status).toBe(409);
-      const locked = await post(`/api/papers/${paper1}/items/it1/near-miss-verify`, { requestId: 'w3-nm-locked01' });
-      expect(locked.status).toBe(200);
-      expect(locked.body).toMatchObject({ source: 'pool_empty', fallback: { action: 'author_mistake_variant', scheduledFollowupHours: 24 } });
-      expect((await post(`/api/papers/${paper1}/items/it1/near-miss-verify`, { requestId: 'w3-nm-locked01', deletionWatermark: '999' })).status).toBe(409);
-      // 撤回 q3 后，旧发出的题库卷重放与回溯均须 fail-closed 返回 403。
-      await db.tx({ learner: studioLearner }, tx => tx.query('UPDATE facts SET retracted_rev=current_rev WHERE learner_id=$1 AND id=$2', [studioLearner, q3]));
-      expect((await post(`/api/papers/${paper1}/items/it1/near-miss-verify`, { requestId: 'w3-nm-hit-001' })).status).toBe(403);
-      expect((await get(`/api/papers/${issuedPaperId}/items/q1/backtrace`)).status).toBe(403);
-      // 撤回 q1 后，attemptId 不得借内嵌副本外发已撤回题干。
-      await db.tx({ learner: studioLearner }, tx => tx.query('UPDATE facts SET retracted_rev=current_rev WHERE learner_id=$1 AND id=$2', [studioLearner, q1]));
-      await send('activity.setWorkspaceTeaching', 'att1-teach', { id: att1, expectedRev: 1, enabled: true }, 'storage');
-      expect((await post('/api/activities/adversarial', { requestId: 'w3-adv-revoked-att', kind: 'spot_the_flaw', attemptId: att1 })).status).toBe(404);
-    } finally {
-      await close();
-    }
+    const nm = (p: string, body: unknown) => post(`/api/papers/${p}/items/it1/near-miss-verify`, body);
+    expect((await nm(paper1, { kind: 'x' })).status).toBe(400);
+    const hit = await nm(paper1, { requestId: 'w3-nm-hit-001' });
+    expect(hit).toMatchObject({ status: 201, watermark: '0', body: { source: 'variant_pool', questionId: q3, paperHref: expect.stringMatching(/^\/papers\//) } });
+    const issuedPaperId = (hit.body as { paperId: string }).paperId;
+    expect(await nm(paper1, { requestId: 'w3-nm-hit-001' })).toMatchObject({ status: 201, body: { paperId: issuedPaperId } });
+    expect((await nm(paper2, { requestId: 'w3-nm-hit-001' })).status).toBe(409);
+    expect((await nm('0000000000000000000000000Z', { requestId: 'w3-nm-hit-001' })).status).toBe(404);
+    expect((await nm(paper1, { requestId: 'w3-nm-hit-001', deletionWatermark: '999' })).status).toBe(409);
+    expect(await nm(paper1, { requestId: 'w3-nm-locked01' })).toMatchObject({ status: 200, body: { source: 'pool_empty', fallback: { action: 'author_mistake_variant', scheduledFollowupHours: 24 } } });
+    expect((await nm(paper1, { requestId: 'w3-nm-locked01', deletionWatermark: '999' })).status).toBe(409);
+    await mutateFactAccess(db, q3, { retract: true });
+    expect((await nm(paper1, { requestId: 'w3-nm-hit-001' })).status).toBe(403);
+    expect((await get(`/api/papers/${issuedPaperId}/items/q1/backtrace`)).status).toBe(403);
+    await mutateFactAccess(db, q1, { retract: true });
+    await send('activity.setWorkspaceTeaching', 'att1-teach', { id: att1, expectedRev: 1, enabled: true }, 'storage');
+    expect((await adv({ requestId: 'w3-adv-revoked-att', kind: 'spot_the_flaw', attemptId: att1 })).status).toBe(404);
+  } finally {
+    await close();
+  }
 }, { timeout: 60_000 });

@@ -23,8 +23,8 @@ import {openResearch} from '../research.ts';
 import {openRelationReview} from '../workspace-relation.ts';
 import {factWriter} from '../../../kernel/test/fact-writer.ts';
 import {retentionPaperType,retentionTeachingPurpose} from '../../../modules/activity/retention-posttest.ts';
-import { loadStudioTestModule, loadStudioTestModules } from './modules.ts';
-import { studioPgTest } from './fixtures/studio-pg.ts';
+import { loadStudioTestModule, loadStudioTestModules, studioFactEpoch } from './modules.ts';
+import { seedDerivationSlot, seedRubricAssessment, studioPgTest } from './fixtures/studio-pg.ts';
 
 studioPgTest('reopens authorized workspace versions and searches directed knowledge links in PostgreSQL', async db => {
     const body = '画出已知两段🧭：计时，再计时';
@@ -251,21 +251,19 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
       input:{id:stableId('diagnosis history attempt'),condition:'studio-closed-workbook-v1',data:{paperId:historyIssue,requestId:'diagnosis-history',
       submittedAt:new Date().toISOString(),answers:{[linkedQuestion.id]:'北风'}}}});
     const now = new Date().toISOString();
-    await db.tx({learner:studioLearner},tx => tx.withLearnerWrite(async tick => {
-      const id = stableId('diagnosis forecast'), value = {kind:'value',value:{method:{id:'cognition',version:'3'},
+    await db.tx({learner:studioLearner},tx => tx.withLearnerWrite(tick => seedDerivationSlot(tx, tick, {
+      id: stableId('diagnosis forecast'), slotType: 'predict.forecast', slotKey: stableId('diagnosis forecast'),
+      deriver: 'learner/retention-forecast@1', pending: 'none',
+      value: {kind:'value',value:{method:{id:'cognition',version:'3'},
         estimate:{kind:'probabilistic',probability:.91,interval:[.8,.96],uncertainty:.1,effectiveEvidence:1,
           bucket:{kcId:diagnosisConcept.id,representation:'symbolic',context:'practice',method:'direct'},basis:null},
         input:{target:{activity:'frozen-workbook-item',paper:{id:linkedPaper.id,rev:linkedPaperGrant.rev},
           itemId:linkedQuestion.id,condition:'same-item',gradingVersion:'workbook-v1'},
           window:{requestedAt:now,through:new Date(Date.now()+86_400_000).toISOString()},
-          observedThrough:tick,observations:[]}}};
-      const manifest = {version:1,learner:studioLearner,purpose:'teaching',gatherTick:tick,
-        inputs:[{kind:'fact',id:linkedPaper.id,rev:linkedPaperGrant.rev,accessEpoch:'1',mode:'following'}]};
-      await tx.insert('derivations',{learner_id:studioLearner,id,slot_type:'predict.forecast',slot_key:id,
-        deriver:'learner/retention-forecast@1',scope_keys:'{}',value:JSON.stringify(value),lifecycle:'effective',
-        freshness:'current',gather_tick:tick,effective_tick:tick,manifest:JSON.stringify(manifest)});
-      await tx.insert('slot_state',{learner_id:studioLearner,slot_type:'predict.forecast',slot_key:id,
-        current_id:id,last_id:id,pending:'none',changed_tick:tick,scope_keys:'{}'});}));
+          observedThrough:tick,observations:[]}}},
+      manifest: {version:1,learner:studioLearner,purpose:'teaching',gatherTick:tick,
+        inputs:[{kind:'fact',id:linkedPaper.id,rev:linkedPaperGrant.rev,accessEpoch:'1',mode:'following'}]},
+    })));
     const positive = await diagnose('open_learning',{refs:linkedSubmission.id,lens:'diagnose'},10);
     expect(positive).toMatchObject({
       ok: true,
@@ -458,9 +456,8 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
     expect(created).toMatchObject({ok:true,data:{status:'draft',rev:1}});
     const rejected = await qu({ref:created.data.ref,expected_rev:1,patch:{title:'x'}},2);
     expect(rejected).toMatchObject({ok:false,code:'evidence_not_opened'});
-    const pinQuestion = async (rev:number) => draftWitnesses.push({id:created.data.ref,rev,
-      epoch:await db.snapshot({learner:studioLearner},tx=>tx.query<{epoch:string}>(
-        'SELECT access_epoch::text AS epoch FROM facts WHERE learner_id=$1 AND id=$2',[studioLearner,created.data.ref])).then(r=>r.rows[0]!.epoch as Tick)});
+    const epochOf = studioFactEpoch(db);
+    const pinQuestion = async (rev:number) => draftWitnesses.push({id:created.data.ref,rev,epoch:await epochOf(created.data.ref) as Tick});
     await pinQuestion(1);
     const metaRef = (rev:number) => JSON.stringify({v:1,fact:{id:created.data.ref,rev,type:'content.asset'},anchor:{kind:'block',blockId:'prompt'}});
     const revised = await qu({ref:created.data.ref,expected_rev:1,patch:{title:'往返题·改'},append_metadata:{tags:[{kind:'target_skill',term:'平均速度',scope:'往返',source_ref:metaRef(2)}]}},3);
@@ -486,19 +483,11 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
     if (!gradedAttempt) throw new Error('Missing rubric attempt');
     const gradedAttemptId = gradedAttempt.id;
     await access.setTeaching(gradedAttempt.id,{enabled:true,expectedRev:1});
-    const gradeId = stableId('bus-rubric-result');
-    await db.tx({learner:studioLearner}, tx => tx.withLearnerWrite(async tick => {
-      const scope = JSON.stringify({paperId:privatePaper.id,attemptId:gradedAttempt.id});
-      const inputs = [gradedAttempt.id, privatePaper.id].map(id =>
-        ({kind:'fact',id,rev:2,accessEpoch:'1',mode:'pinned'}));
-      await tx.insert('derivations', {learner_id:tx.learner,id:gradeId,slot_type:workbookRubricAssessmentType,slot_key:gradeId,
-        deriver:workbookRubricAssessmentVersion,scope_keys:scope,lifecycle:'effective',freshness:'current',
-        gather_tick:tick,effective_tick:tick,manifest:JSON.stringify({version:1,learner:tx.learner,purpose:'storage',gatherTick:tick,inputs}),
-        value:JSON.stringify({paperId:privatePaper.id,attemptId:gradedAttempt.id,questionId:gradedQuestion.id,requestId:'bus-rubric',
-          assessedAt:new Date().toISOString(),assessmentVersion:workbookRubricAssessmentVersion,rubricVersion:workbookRubricVersion,
-          rubric:'内部评分规则标记',providerBaseUrl:'fixture',verdict:'correct',feedback:'正确',evidence:[gradedAnswer],trace:[]})});
-      await tx.insert('slot_state',{learner_id:tx.learner,slot_type:workbookRubricAssessmentType,slot_key:gradeId,
-        current_id:gradeId,last_id:gradeId,scope_keys:scope,changed_tick:tick});}));
+    await seedRubricAssessment(db, {
+      id: stableId('bus-rubric-result'), paperId: factId(privatePaper.id), paperRev: 2, attemptId: factId(gradedAttempt.id), attemptRev: 2,
+      questionId: gradedQuestion.id, requestId: 'bus-rubric', rubric: '内部评分规则标记', verdict: 'correct', feedback: '正确',
+      evidence: [gradedAnswer], accessEpoch: '1', mode: 'pinned',
+    });
     async function openGradedAttempt(name:string, denyPaper:boolean) {
       const bases: unknown[] = [];
       const tools = makeHost(stableId(name),{trackAssessment:basis => bases.push(basis),maySend:fact => !denyPaper || fact.ref.id !== privatePaper.id});
