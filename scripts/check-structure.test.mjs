@@ -20,4 +20,16 @@ it('enforces executable packing, web boundaries, and file size', async () => {
   expect((await check({ 'surfaces/shared/a.ts': "import { x } from '../../modules/plan/a.ts';" })).ok).toBe(false);
   expect((await check({ 'surfaces/shared/a.ts': Array(2001).fill('x').join('\n') })).ok).toBe(false);
   expect((await check({ 'surfaces/shared/a.ts': "import { b } from './b.ts';\nexport { b };", 'surfaces/shared/b.ts': 'export const b = 1;' })).stats).toMatchObject({ sharedFiles: 2, sharedLines: 3 });
+  expect((await check({
+    'modules/plan/package.json': '{"name":"@mangekyo/module-plan"}',
+    'modules/plan/views/today-summary.ts': 'export const ok = 1;',
+    'modules/companion/package.json': '{"name":"@mangekyo/module-companion"}',
+    'modules/companion/a.ts': "import { ok } from '@mangekyo/module-plan/views/today-summary';\nexport { ok };",
+  })).ok).toBe(true);
+  expect((await check({ 'modules/x/foo-host.ts': 'export const x = 1;' })).ok).toBe(false);
+  expect((await check({ 'kernel/src/foo-studio-host.ts': 'export const x = 1;' })).ok).toBe(false);
+  const splitRuntime = await check({ 'runtime/alpha/a.ts': Array(5000).fill('export const a = 1;').join('\n'), 'runtime/beta/b.ts': Array(5000).fill('export const b = 1;').join('\n') });
+  expect(splitRuntime.ok).toBe(true);
+  expect(splitRuntime.stats.runtimeLines).toBe(10000);
+  expect((await check({ 'runtime/alpha/a.ts': Array(8001).fill('export const a = 1;').join('\n') })).ok).toBe(false);
 });

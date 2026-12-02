@@ -1,6 +1,6 @@
 # Studio 宿主边界冻结与装配层收口路线
 
-2026-12-02｜已采用（Wave B 即刻冻结穿洞，v1.1 分波物理迁出）。
+2026-12-02｜已采用（Wave B 即刻冻结穿洞，v1.1 分波物理迁出；详见延伸决议 [ADR-0013](./0013-module-five-primitives-and-host-assembly.md)）。
 
 ## 背景
 
@@ -31,6 +31,13 @@
 
 - **短期（Wave B）**：保持各领域 P0 止血与 UI/UX 重设计零阻塞、低合并冲突，同时止住边界继续恶化，使 `modules/*` 借助死代码清零回归安全行数水位。
 - **中期（v1.1）**：完成物理迁出后，6 个领域模块回归 6,000–10,000 行纯领域构件区间，`kernel/` 回归纯领域无关内核，真正兑现 `docs/PRD.md §5` 与 `§8` 的可并行开发与便宜模型填充保证。
+
+## 与 ADR-0013 的衔接
+
+本决议确立的冻结红线已落地为 `scripts/check-structure.mjs` 的自动化硬门禁（登记存量 `modules/*/*-host.ts` 与 `kernel/src/studio-session-host.ts` 清单，阻断任何新增 `*-host.ts` / `*-studio-host.ts`）。其结构性治本方案由 [ADR-0013](./0013-module-five-primitives-and-host-assembly.md) 正式延伸并落位：
+
+- **只读聚合归位 `views/`**：模块新增第 5 种轻构件「只读视图（View）」，通过 `./views/*` 暴露纯函数只读投影（零 DB、零网络、零副作用，示范见 `modules/plan/views/today-summary.ts`），供 Web 界面与 AI 同伴共用；
+- **多步外部编排归位 `runtime/<domain>/`**：`runtime/*` 按域分治且各子包独立适用 `MAX_RUNTIME_LINES = 8,000` 上限，彻底消除把宿主逻辑倒灌进 `modules/*` 的激励。
 
 ## 推翻条件
 

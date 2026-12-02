@@ -15,6 +15,60 @@ const WEB_GENERATED_PATTERN = /(?:^|\/)(?:dist|build|out|coverage|node_modules)(
 const TEST_FILE_PATTERN = /(?:^|[./_-])(?:test|spec|tests|specs)(?:[./_-]|$)|\.d\.ts$/i;
 const TEST_DIR_PATTERN = /(?:^|[./_-])(?:test|tests|spec|specs|__tests__|fixtures)(?:[./_-]|$)/i;
 const GENERATED_DIR_PATTERN = /(?:^|\/)(?:dist|build|out|coverage|node_modules)(?:\/|$)|\.min\.[cm]?[jt]sx?$/i;
+const HOST_FILE_PATTERN = /(?:^|\/)[^/]+-host\.[cm]?[jt]sx?$/i;
+const LEGACY_HOST_FILES = new Set([
+  'kernel/src/studio-session-host.ts',
+  'modules/activity/shadow-observation-host.ts',
+  'modules/activity/studio-backtrace-host.ts',
+  'modules/activity/studio-diagnosis-host.ts',
+  'modules/activity/studio-python-questions-host.ts',
+  'modules/activity/studio-workbook-assessment-host.ts',
+  'modules/activity/studio-workbook-context-host.ts',
+  'modules/activity/takeaway-host.ts',
+  'modules/capture/intake-studio-host.ts',
+  'modules/capture/notion-studio-host.ts',
+  'modules/capture/paper-studio-host.ts',
+  'modules/companion/belief-studio-host.ts',
+  'modules/companion/kb-gardening-host.ts',
+  'modules/companion/learning-sdk-studio-host.ts',
+  'modules/companion/learning-tools-studio-host.ts',
+  'modules/companion/living-mine-host.ts',
+  'modules/companion/maintenance-studio-host.ts',
+  'modules/companion/memory-gateway-host.ts',
+  'modules/companion/memory-studio-host.ts',
+  'modules/companion/research-studio-host.ts',
+  'modules/companion/sessions-studio-host.ts',
+  'modules/companion/studio-retention-host.ts',
+  'modules/companion/study-method-host.ts',
+  'modules/companion/teaching-craft-host.ts',
+  'modules/companion/transparency-studio-host.ts',
+  'modules/companion/turn-attachment-host.ts',
+  'modules/companion/workbook-appeal-host.ts',
+  'modules/companion/workspace-access-host.ts',
+  'modules/companion/workspace-agent-host.ts',
+  'modules/companion/workspace-read-studio-host.ts',
+  'modules/content/calc-binding-host.ts',
+  'modules/learner/iqdb-selection-host.ts',
+  'modules/learner/iqdb-studio-host.ts',
+  'modules/learner/shadow-pk-host.ts',
+  'modules/learner/vocab-cue-host.ts',
+  'modules/plan/backtrace-drip-host.ts',
+  'modules/plan/classroom-studio-host.ts',
+  'modules/plan/exam-pacing-host.ts',
+  'modules/plan/exam-score-forecast-host.ts',
+  'modules/plan/knowledge-graph-studio-host.ts',
+  'modules/plan/micro-drill-host.ts',
+  'modules/plan/onboarding-host.ts',
+  'modules/plan/organizer-host.ts',
+  'modules/plan/presentation-studio-host.ts',
+  'modules/plan/question-exposure-studio-host.ts',
+  'modules/plan/recall-studio-host.ts',
+  'modules/plan/retention-studio-host.ts',
+  'modules/plan/teach-studio-host.ts',
+  'modules/plan/textbook-studio-host.ts',
+  'modules/plan/workbook-studio-host.ts',
+  'modules/plan/workspace-question-host.ts',
+]);
 const LEGACY_SHARED_IMPORTS = new Set([
   'surfaces/shared/presentation/host-authority.ts|../../../modules/activity/assessment-values.ts',
 ]);
@@ -417,6 +471,13 @@ export async function checkStructure(root) {
       stats[`${group.kind}Files`] += 1;
       if (lines > MAX_SOURCE_LINES) {
         violations.push(`${relToRoot}: ${lines} lines exceeds ${MAX_SOURCE_LINES} line limit`);
+      }
+      if (
+        (group.kind === 'module' || (group.kind === 'kernel' && relToRoot.startsWith('kernel/src/'))) &&
+        HOST_FILE_PATTERN.test(relToRoot) &&
+        !LEGACY_HOST_FILES.has(relToRoot)
+      ) {
+        violations.push(`${relToRoot}: new *-host file forbidden in ${group.kind} per ADR-0012/0013; place orchestration in runtime/<domain>/ or pure projection in modules/<mod>/views/`);
       }
       const { specifiers, dynamicUnknown } = scanSpecifiers(file, source);
       if (group.kind === 'module' && dynamicUnknown > 0) {
