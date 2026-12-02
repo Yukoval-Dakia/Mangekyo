@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { eraseVocabDeck, fetchMemorize, patchVocabDeck, type MemorizeDeckSummary, type Overview } from '../memorize/api';
 import { AnkiImportDialog } from '../memorize/AnkiImportDialog';
+import { FormulaText } from '../memorize/FormulaText';
+import { cardKindMeta } from '../memorize/session-model';
 import '../memorize/memorize.css';
 
-/* 词书 tab：①个人生词本 ②我的导入词书（空态虚线拖放卡）③内置起步词书。
-   三点菜单：加入/暂停今日任务、用途说明（D06 静态文案）、整包删除（二次确认）。 */
+/* 记忆微卡与词书 tab：①来自错题与教材的记忆微卡 ②我的导入词书与卡片包 ③内置起步记忆包。
+   三点菜单：加入/暂停今日任务、用途说明（静态文案）、整包删除（二次确认）。 */
 
 function startSession(onNavigate: ((href: string) => void) | undefined, href: string) {
   return (event: React.MouseEvent) => {
@@ -16,13 +18,23 @@ function startSession(onNavigate: ((href: string) => void) | undefined, href: st
 
 function PersonalBlock({ overview, onNavigate }: { readonly overview: Overview; readonly onNavigate?: ((href: string) => void) | undefined }) {
   const personal = overview.personal;
-  return <section className="vocab-block" aria-label="个人生词本">
-    <h3>个人生词本{personal.length ? ` · ${personal.length} 项` : ''}</h3>
-    <p className="vocab-block-note">自动汇总做题与阅读中标出的词句，同词多处只算 1 项。</p>
+  const personalHref = '/memorize/session?deck=personal&from=/materials?tab=memorize';
+  return <section className="vocab-block" aria-label="来自错题与教材的记忆微卡">
+    <h3>来自错题与教材的记忆微卡{personal.length ? ` · ${personal.length} 项` : ''}</h3>
+    <p className="vocab-block-note">自动汇集做题错题、活教材要点与阅读标词，词汇、公式和易混对会保留原出处，按掌握节奏自然融入今日复习。</p>
     {personal.length ? <>
-      <a className="primary-button vocab-start" href="/memorize/session?deck=personal&from=/materials?tab=memorize" onClick={startSession(onNavigate, '/memorize/session?deck=personal&from=/materials?tab=memorize')}>开始今日一组</a>
-      <ul className="memorize-list">{personal.slice(0, 6).map(card => <li key={card.key}><span lang={card.language}>{card.head}</span><em>{card.occurrences.length > 1 ? `${card.occurrences.length} 处出处` : card.occurrences[0]?.mark.kind === 'question' ? '1 道题' : '阅读'}</em></li>)}</ul>
-    </> : <p className="memorize-empty">还没有个人词条。做题或阅读时点「标词 / 标句」，会自动收到这里。</p>}
+      <a className="primary-button vocab-start" href={personalHref} onClick={startSession(onNavigate, personalHref)}>开始今日一组</a>
+      <ul className="memorize-list">{personal.slice(0, 6).map(card => {
+        const meta = cardKindMeta(card.cardKind);
+        return <li key={card.key}>
+          <span lang={card.language}><span className="recite-badge" data-tone={meta.tone}>{meta.text}</span> <FormulaText text={card.head} /></span>
+          <em>{card.sourceContext?.label ?? (card.occurrences.length > 1 ? `${card.occurrences.length} 处出处` : card.occurrences[0]?.mark.kind === 'question' ? '来自错题 / 试卷' : '来自阅读')}</em>
+        </li>;
+      })}</ul>
+    </> : <div className="memorize-empty">
+      <p className="vocab-block-note">做题时的错题要点、教材里的公式概念，以及阅读时点「标词 / 标句」留下的词条，都会自动汇入这里并附带原出处。</p>
+      <a className="tonal-button vocab-start" href={personalHref} onClick={startSession(onNavigate, personalHref)}>打开记忆微卡复习</a>
+    </div>}
   </section>;
 }
 
@@ -126,18 +138,18 @@ export function VocabLibraryPanel({ onNavigate }: { readonly onNavigate?: ((href
   return <div className="vocab-library">
     <div className="vocab-library-head">
       <div>
-        <h2>词书与记忆库</h2>
-        <p className="vocab-block-note">个人标词、导入词书与内置起步词书统一在这里编排。</p>
+        <h2>记忆微卡与词书</h2>
+        <p className="vocab-block-note">来自错题与教材的记忆微卡、导入词书和内置起步包在这里统一管理，实战做对后也会自动减少重复复习。</p>
       </div>
       <button type="button" className="primary-button" onClick={() => setImporting(true)}>+ 导入词书</button>
     </div>
-    <p className="vocab-block-note">支持 .apkg / .tsv / .csv / .txt</p>
+    <p className="vocab-block-note">支持导入 .apkg / .tsv / .csv / .txt 词书与卡片包</p>
 
-    {failed ? <p role="alert">暂时读不到词书。请刷新重试。</p> : !overview ? <p role="status">正在读取…</p> : <>
+    {failed ? <p role="alert">暂时读不到记忆库。请刷新重试。</p> : !overview ? <p role="status">正在读取…</p> : <>
       <PersonalBlock overview={overview} onNavigate={onNavigate} />
 
-      <section className="vocab-block" aria-label="我的导入词书">
-        <h3>我的导入词书{decks.length ? ` · ${decks.length} 本` : ''}</h3>
+      <section className="vocab-block" aria-label="我的导入词书与卡片包">
+        <h3>我的导入词书与卡片包{decks.length ? ` · ${decks.length} 本` : ''}</h3>
         {decks.length === 0 && <div className="vocab-drop vocab-drop--library" data-dragging={dragging}
           onDragOver={event => { event.preventDefault(); setDragging(true); }}
           onDragLeave={() => setDragging(false)}
@@ -145,7 +157,7 @@ export function VocabLibraryPanel({ onNavigate }: { readonly onNavigate?: ((href
           role="button" tabIndex={0}
           onClick={() => setImporting(true)}
           onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setImporting(true); } }}>
-          <strong>还没有导入的词书</strong>
+          <strong>还没有导入的词书或卡片包</strong>
           <span>把 .apkg / .tsv / .csv / .txt 拖到这里，或点击开始导入</span>
         </div>}
         {decks.length > 0 && <div className="vocab-deck-grid">
@@ -154,13 +166,13 @@ export function VocabLibraryPanel({ onNavigate }: { readonly onNavigate?: ((href
         {notice && <p role="alert" className="recite-error">{notice}</p>}
       </section>
 
-      <section className="vocab-block" aria-label="内置起步词书">
-        <h3>内置起步词书</h3>
+      <section className="vocab-block" aria-label="内置起步记忆包">
+        <h3>内置起步记忆包</h3>
         {overview.catalogs.map(catalog => <article className="memorize-catalog" key={catalog.id}>
-          <span className="recite-badge" data-tone="neutral">{catalog.language === 'en' ? '内置词书' : '内置背诵'}</span>
+          <span className="recite-badge" data-tone="neutral">{catalog.language === 'en' ? '内置英语' : '内置古诗文'}</span>
           <h4>{catalog.title}</h4>
           <p className="vocab-deck-meta">已读 {catalog.progress.totalRead} / {catalog.progress.total}{catalog.language === 'en' ? ' · 含例句高频词' : ' · 公版名句与易错字'}</p>
-          <a className="tonal-button vocab-start" href={`/memorize/session?deck=${encodeURIComponent(catalog.id)}&from=/materials?tab=memorize`} onClick={startSession(onNavigate, `/memorize/session?deck=${encodeURIComponent(catalog.id)}&from=/materials?tab=memorize`)}>{catalog.progress.totalRead ? '继续背诵' : '开始背诵'}</a>
+          <a className="tonal-button vocab-start" href={`/memorize/session?deck=${encodeURIComponent(catalog.id)}&from=/materials?tab=memorize`} onClick={startSession(onNavigate, `/memorize/session?deck=${encodeURIComponent(catalog.id)}&from=/materials?tab=memorize`)}>{catalog.progress.totalRead ? '继续复习' : '开始复习'}</a>
         </article>)}
       </section>
     </>}

@@ -1,4 +1,4 @@
-import type { MemorizeOutcome, SessionCard } from './api';
+import type { MemorizeCardKind, MemorizeOutcome, MemorizeSourceContext, Occurrence, SessionCard } from './api';
 
 /* Wave E 会话纯函数（零依赖，可单测）：
    - 交互态派发：服务端 mode 为主，缺要素时降级（shadow 无音频→cloze/recognize；cloze 无例句→recognize）。
@@ -91,4 +91,61 @@ export function clozeMatches(card: SessionCard, input: string): boolean {
 export function maskedRecognitionExample(card: SessionCard): readonly { readonly blank: boolean; readonly text: string }[] {
   const { cloze: _cloze, ...rest } = card;
   return clozeSegments(rest);
+}
+
+export const CARD_KIND_LABEL: Record<MemorizeCardKind, { readonly text: string; readonly tone: 'neutral' | 'amber' | 'accent' }> = {
+  vocab: { text: '词汇', tone: 'neutral' },
+  formula: { text: '公式', tone: 'accent' },
+  concept_pair: { text: '易混对', tone: 'amber' },
+  fact: { text: '要点', tone: 'neutral' },
+};
+
+export function cardKindMeta(kind?: MemorizeCardKind) {
+  return CARD_KIND_LABEL[kind ?? 'vocab'] ?? CARD_KIND_LABEL.vocab;
+}
+
+export function safeSourceContextHref(context?: MemorizeSourceContext): string | null {
+  const href = context?.href?.trim();
+  if (!href || !href.startsWith('/') || href.startsWith('//') || href.includes('\n') || href.includes('\r')) return null;
+  return href;
+}
+
+export function occurrenceSourceHref(occurrence?: Occurrence): string | null {
+  const mark = occurrence?.mark;
+  if (!mark) return null;
+  if (mark.paperId) return `/papers/${encodeURIComponent(mark.paperId)}`;
+  if (mark.materialId) return `/materials/saved/${encodeURIComponent(mark.materialId)}`;
+  return null;
+}
+
+export function shouldOfferCompanionCounterexample(
+  card: { readonly lapseStreak?: number | undefined },
+  state: { readonly wrong?: boolean | undefined; readonly revealed?: boolean | undefined } = {},
+): boolean {
+  return (card.lapseStreak ?? 0) >= 2 || Boolean(state.wrong) || Boolean(state.revealed);
+}
+
+export function buildCompanionCounterexampleCitation(card: {
+  readonly head: string;
+  readonly gloss?: string | undefined;
+  readonly example?: string | undefined;
+  readonly kind?: MemorizeCardKind | undefined;
+  readonly sourceContext?: MemorizeSourceContext | undefined;
+  readonly lapseStreak?: number | undefined;
+}): { readonly title: string; readonly text: string; readonly topic: string; readonly focusLabel: string } {
+  const kindText = cardKindMeta(card.kind).text;
+  const lines = [
+    `记忆卡（${kindText}）：${card.head}`,
+    ...(card.gloss ? [`说明：${card.gloss}`] : []),
+    ...(card.example ? [`语境：${card.example}`] : []),
+    ...(card.sourceContext?.label ? [`出处：${card.sourceContext.label}`] : []),
+    ...((card.lapseStreak ?? 0) >= 2 ? [`说明：这张卡已经连续易忘 ${card.lapseStreak} 次。`] : []),
+    `请用最小反例和易混对比帮我把「${card.head}」彻底讲清，并指出最容易混淆的地方。`,
+  ];
+  return {
+    title: `${kindText} · ${card.head}`,
+    text: lines.join('\n'),
+    topic: 'memorize-counterexample',
+    focusLabel: card.sourceContext?.label ?? card.head,
+  };
 }

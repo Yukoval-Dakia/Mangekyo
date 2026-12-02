@@ -11,6 +11,29 @@
   .memorize-catalog h3, .memorize-catalog h4 { margin: 6px 0 2px; font-size: var(--type-title-md); }
   .recite-badge { display: inline-block; padding: 2px 10px; border-radius: var(--shape-full); font-size: var(--type-meta); background: var(--surface-container); color: var(--on-surface-variant); }
   .recite-badge[data-tone="amber"] { background: var(--tertiary-container); color: var(--on-tertiary-container); }
+  .recite-badge[data-tone="accent"] { background: var(--primary-container); color: var(--on-primary-container); font-weight: 600; }
+  .recite-meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+  .recite-context-link, .recite-context-chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    min-height: 28px; padding: 2px 10px; border-radius: var(--shape-full);
+    font-size: var(--type-meta); line-height: 1.3;
+    background: var(--surface-container-low); border: 1px solid var(--outline-variant);
+    color: var(--on-surface-variant); text-decoration: none;
+  }
+  .recite-context-link { color: var(--primary); font-weight: 500; }
+  .recite-context-link:hover { background: var(--surface-container); }
+  .recite-math { display: inline; }
+  .recite-math p { display: inline; margin: 0; }
+  .recite-companion-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 14px 0 4px; }
+  .recite-ask-companion {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    min-height: 44px; padding: 0 18px; border-radius: var(--shape-full);
+    border: 1px solid var(--outline-variant); background: var(--secondary-container);
+    color: var(--on-secondary-container); font-size: var(--type-body-sm); font-weight: 600; cursor: pointer;
+    transition: background-color var(--dur-effects-fast) var(--motion-effects-fast), transform var(--dur-expressive-spatial-fast) var(--motion-expressive-spatial-fast);
+  }
+  .recite-ask-companion:hover { background: var(--secondary-container-hover); }
+  .recite-ask-companion:active { transform: scale(0.985); }
 
   /* 专注态：单手大拇指友好热区（≥48px）与安全区吸底 */
   .recite-top, .backtrace-top {
@@ -63,7 +86,7 @@
   .backtrace-switch { display: flex; gap: 8px; overflow-x: auto; padding: 8px 0; }
   .backtrace-switch button { flex: 0 0 auto; min-height: 44px; padding: 0 14px; border-radius: var(--shape-full); border: 1px solid var(--outline-variant); background: var(--surface-container-lowest); white-space: nowrap; cursor: pointer; }
   .backtrace-switch button[aria-current="true"] { background: var(--secondary-container); color: var(--on-secondary-container); border-color: transparent; }
-  .backtrace-meta { color: var(--on-surface-variant); font-size: var(--type-body-sm); margin: 8px 0; }
+  .backtrace-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; color: var(--on-surface-variant); font-size: var(--type-body-sm); margin: 8px 0; }
   .backtrace-snapshot { position: relative; margin: 12px 0; padding: 16px; border-radius: var(--shape-lg); background: var(--surface-container-low); font-size: 17px; line-height: 1.7; overflow-wrap: anywhere; }
   .backtrace-snapshot mark { background: var(--tertiary-container); color: var(--on-tertiary-container); font-weight: 700; text-decoration: underline; text-decoration-color: var(--tertiary); text-decoration-thickness: 2px; text-underline-offset: 3px; }
   .backtrace-tag { position: absolute; top: -10px; left: 14px; padding: 1px 8px; border-radius: var(--shape-full); background: var(--tertiary-container); color: var(--on-tertiary-container); font-size: var(--type-meta); }
@@ -209,7 +232,7 @@
 
   @media (max-width: 599px) {
     .mark-toggle { position: static; display: block; margin-inline-start: auto; margin-block-end: 6px; }
-    .recite-reveal .primary-button, .recite-play { width: 100%; justify-content: center; }
+    .recite-reveal .primary-button, .recite-play, .recite-ask-companion { width: 100%; justify-content: center; }
     .vocab-dialog-scrim { padding: 0; align-items: end; place-items: end stretch; }
     .vocab-dialog { max-width: none; max-height: 88dvh; border-radius: var(--shape-xl) var(--shape-xl) 0 0; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
   }

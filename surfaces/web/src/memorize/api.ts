@@ -4,6 +4,8 @@ import { synchronizeDeletion } from '../deletion-watermark';
 export type MemorizeTaskMode = 'recognize' | 'cloze' | 'shadow' | 'transfer';
 export type MemorizeOutcome = 'correct' | 'incorrect' | 'revealed';
 export type MemorizeOrigin = 'personal' | 'imported' | 'catalog';
+export type MemorizeCardKind = 'vocab' | 'formula' | 'concept_pair' | 'fact';
+export type MemorizeSourceContext = { readonly label: string; readonly href?: string };
 export type SessionCard = {
   readonly key: string; readonly head: string; readonly lang: 'en' | 'zh';
   readonly gloss: string; readonly phonetic?: string; readonly example?: string;
@@ -11,6 +13,11 @@ export type SessionCard = {
   readonly audioKey?: string; readonly deckId?: string; readonly origin: MemorizeOrigin;
   readonly mode: MemorizeTaskMode; readonly distractors?: readonly string[];
   readonly backtrace?: readonly string[];
+  readonly kind?: MemorizeCardKind;
+  readonly conceptId?: string;
+  readonly sourceContext?: MemorizeSourceContext;
+  readonly lapseStreak?: number;
+  readonly implicitFireCount?: number;
 };
 export type MemorizeDeckSummary = {
   readonly id: string; readonly title: string; readonly lang: 'en' | 'zh';
@@ -38,8 +45,17 @@ export type Occurrence = {
     readonly materialId?: string; readonly paperId?: string; readonly paperRev?: number; readonly attemptId?: string };
   readonly answer?: { readonly state: 'correct' | 'incorrect' | 'partial' | 'pending' | 'unknown' | 'unsubmitted'; readonly text: string | null };
 };
-export type PersonalCard = { readonly kind: 'personal'; readonly key: string; readonly language: 'en' | 'zh'; readonly head: string; readonly title: string; readonly definition?: string; readonly catalogBadge?: string; readonly occurrences: readonly Occurrence[] };
-export type CatalogCard = { readonly kind: 'catalog'; readonly key: string; readonly language: 'en' | 'zh'; readonly head: string; readonly title: string; readonly definition?: string; readonly sentence: string; readonly wordIndex: number; readonly occurrences: readonly Occurrence[]; readonly entryId: string; readonly completed: boolean; readonly work?: string; readonly author?: string; readonly miss?: readonly number[] };
+export type PersonalCard = {
+  readonly kind: 'personal'; readonly key: string; readonly language: 'en' | 'zh'; readonly head: string; readonly title: string;
+  readonly definition?: string; readonly catalogBadge?: string; readonly occurrences: readonly Occurrence[];
+  readonly cardKind?: MemorizeCardKind; readonly sourceContext?: MemorizeSourceContext; readonly lapseStreak?: number;
+};
+export type CatalogCard = {
+  readonly kind: 'catalog'; readonly key: string; readonly language: 'en' | 'zh'; readonly head: string; readonly title: string;
+  readonly definition?: string; readonly sentence: string; readonly wordIndex: number; readonly occurrences: readonly Occurrence[];
+  readonly entryId: string; readonly completed: boolean; readonly work?: string; readonly author?: string; readonly miss?: readonly number[];
+  readonly cardKind?: MemorizeCardKind; readonly sourceContext?: MemorizeSourceContext; readonly lapseStreak?: number;
+};
 export type DeckCard = PersonalCard | CatalogCard;
 export type Overview = {
   readonly day: string; readonly personal: readonly PersonalCard[];
