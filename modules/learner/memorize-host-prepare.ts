@@ -1,5 +1,6 @@
 import { type FactId, type ReadContext, type ReadTransaction } from '@mangekyo/kernel';
 import { catalogRead, prepareMemorizeCompletion, prepareStudyMark, prepareStudyWithdraw, readMemorizeOccurrence } from './memorize-read.ts';
+import { collectSingleConceptFaultWitnesses, type FlowGraphSnapshot, type SingleConceptFaultWitness } from './record-flow.ts';
 import type { AnswerReader } from './study-mark-read.ts';
 import { openStudyMarkForWrite, StudyMarkUnavailable, type StudyReaders, type readStudySource } from './study-mark.ts';
 import { recordVocabEncounterCommand, vocabEncounterId, vocabEncounterInput } from './vocab-encounter.ts';
@@ -85,4 +86,48 @@ export function prepareVocabEncounterPlan(input: Record<string, unknown>, fail: 
   } catch (error) {
     throw fail(400, error instanceof Error ? error.message : '记忆记录无效。');
   }
+}
+
+/** 从已授权的 record-flow 快照提取近期未纠正单概念错题见证、概念标题表与作答→试卷映射，供背诵会话滴灌。 */
+export function extractMemorizeFlowContext(snap: FlowGraphSnapshot): {
+  readonly faultWitnesses: readonly SingleConceptFaultWitness[];
+  readonly conceptTitles: ReadonlyMap<string, string>;
+  readonly attemptPaperIds: ReadonlyMap<string, string>;
+} {
+  const conceptTitles = new Map<string, string>();
+  const attemptPaperIds = new Map<string, string>();
+  const latestByPaperItem = new Map<string, { attemptId: string; itemId: string; submittedAt: string; pending: boolean }>();
+  for (const [id, fact] of snap.factsById) {
+    const data = fact.data && typeof fact.data === 'object' ? fact.data as Record<string, unknown> : undefined;
+    if (!data) continue;
+    const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim()
+      : typeof data.name === 'string' && data.name.trim() ? data.name.trim() : undefined;
+    if (title) conceptTitles.set(id, title);
+    if (fact.type !== 'activity.workbookAttempt') continue;
+    const paperId = typeof data.paperId === 'string' && data.paperId.trim() ? data.paperId : undefined;
+    if (paperId) attemptPaperIds.set(id, paperId);
+    const submittedAt = typeof data.submittedAt === 'string' ? data.submittedAt : '';
+    const feedback = Array.isArray(data.feedback) ? data.feedback : [];
+    for (const raw of feedback) {
+      const fb = raw && typeof raw === 'object' ? raw as Record<string, unknown> : undefined;
+      const itemId = typeof fb?.questionId === 'string' ? fb.questionId : undefined;
+      const result = typeof fb?.result === 'string' ? fb.result : undefined;
+      if (!itemId || !result) continue;
+      const slotKey = `${paperId ?? id}:${itemId}`;
+      const prev = latestByPaperItem.get(slotKey);
+      if (!prev || submittedAt >= prev.submittedAt) {
+        latestByPaperItem.set(slotKey, { attemptId: id, itemId, submittedAt, pending: result === 'incorrect' || result === 'partial' });
+      }
+    }
+  }
+  const pendingByAttempt = new Map<string, Set<string>>();
+  for (const entry of latestByPaperItem.values()) {
+    if (!entry.pending) continue;
+    const set = pendingByAttempt.get(entry.attemptId) ?? new Set<string>();
+    set.add(entry.itemId);
+    pendingByAttempt.set(entry.attemptId, set);
+  }
+  const faultWitnesses = [...collectSingleConceptFaultWitnesses(snap, pendingByAttempt)]
+    .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+  return { faultWitnesses, conceptTitles, attemptPaperIds };
 }

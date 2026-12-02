@@ -44,28 +44,97 @@ export function projectVocabDeckPractice(input: {
   };
 }
 
-export type SessionSchedule = { readonly level: number; readonly dueDay: string };
+export type SessionSchedule = { readonly level: number; readonly dueDay: string; readonly lapseStreak?: number };
+export type MemorizeCardKind = 'vocab' | 'formula' | 'concept_pair' | 'fact';
+export type MemorizeSourceContext = { readonly label: string; readonly href?: string };
+export type EnrichedSessionRow = SessionRow & {
+  readonly kind?: MemorizeCardKind;
+  readonly conceptId?: string;
+  readonly topic?: string;
+  readonly sourceContext?: MemorizeSourceContext;
+  readonly lapseStreak?: number;
+};
+export type EnrichedSessionCard = SessionCard & {
+  readonly kind?: MemorizeCardKind;
+  readonly conceptId?: string;
+  readonly topic?: string;
+  readonly sourceContext?: MemorizeSourceContext;
+  readonly lapseStreak?: number;
+};
+export type MemorizeSessionOptions = {
+  /** 知识图谱 `confuses_with / contrasts_with` 易混邻居映射（按词键/词头/conceptId 索引）。 */
+  readonly confusableMap?: ReadonlyMap<string, readonly string[]>;
+};
 const memorizeMode = (level: number, has: { cloze: boolean; audio: boolean; backtrace: boolean }): MemorizeTaskMode =>
   level >= 4 && has.backtrace ? 'transfer' : level >= 3 && has.audio ? 'shadow' : level >= 2 && has.cloze ? 'cloze' : 'recognize';
-/** recognize 干扰项：同语言其余候选按稳定散列取 3 个，服务端派发，前端不自评。 */
-const memorizeDistractors = (pool: readonly SessionRow[], key: string, lang: 'en' | 'zh'): readonly string[] => {
-  const others = [...new Set(pool.filter(item => item.key !== key && item.lang === lang).map(item => item.head))], picked: string[] = [];
-  for (let index = 0; others.length && picked.length < 3 && index < others.length + 3; index += 1) {
-    const head = others[Number.parseInt(stableId('vocab-distractor', key, String(index)).slice(0, 8), 16) % others.length]!;
-    if (!picked.includes(head)) picked.push(head);
+const normHead = (head: string, lang: 'en' | 'zh') => (lang === 'en' ? head.trim().toLowerCase() : head.trim());
+const pickHashed = (candidates: readonly string[], key: string, lang: 'en' | 'zh', seen: Set<string>, picked: string[]) => {
+  const fresh = candidates.filter(head => { const norm = normHead(head, lang); return Boolean(norm) && !seen.has(norm); });
+  for (let index = 0; fresh.length && picked.length < 3 && index < fresh.length + 3; index += 1) {
+    const head = fresh[Number.parseInt(stableId('vocab-distractor', key, String(index)).slice(0, 8), 16) % fresh.length]!;
+    const norm = normHead(head, lang);
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    picked.push(head);
+  }
+  for (const head of fresh) {
+    if (picked.length >= 3) break;
+    const norm = normHead(head, lang);
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    picked.push(head);
+  }
+};
+/** recognize 干扰项：优先取知识图谱易混邻居，不足 3 个再按同主题、同语种邻近项稳定散列补齐。 */
+export function memorizeDistractors(
+  pool: readonly EnrichedSessionRow[],
+  key: string,
+  lang: 'en' | 'zh',
+  confusableMap?: ReadonlyMap<string, readonly string[]>,
+  target?: Pick<EnrichedSessionRow, 'head' | 'conceptId' | 'topic'>,
+): readonly string[] {
+  const self = target ?? pool.find(item => item.key === key);
+  const seen = new Set<string>(self?.head ? [normHead(self.head, lang)] : []);
+  const picked: string[] = [];
+  if (confusableMap?.size) {
+    const lookupKeys = [key, self?.conceptId, self?.head, self?.head?.toLowerCase()].filter((v): v is string => Boolean(v));
+    for (const lookup of lookupKeys) {
+      for (const raw of confusableMap.get(lookup) ?? []) {
+        const candidate = raw.trim();
+        const norm = normHead(candidate, lang);
+        if (!norm || seen.has(norm)) continue;
+        seen.add(norm);
+        picked.push(candidate);
+        if (picked.length >= 3) return picked;
+      }
+    }
+  }
+  if (self?.topic) {
+    const sameTopic = [...new Set(pool.filter(item => item.key !== key && item.lang === lang && item.topic === self.topic).map(item => item.head))];
+    pickHashed(sameTopic, `${key}:topic`, lang, seen, picked);
+  }
+  if (picked.length < 3) {
+    const others = [...new Set(pool.filter(item => item.key !== key && item.lang === lang).map(item => item.head))];
+    pickHashed(others, key, lang, seen, picked);
   }
   return picked;
-};
+}
 /** 会话选卡纯逻辑：mode 按等级派发（逐级回落），60% 到期 + 40% 新词补足到 size。 */
 export function composeMemorizeSession(
-  rows: readonly SessionRow[], schedules: ReadonlyMap<string, SessionSchedule>, day: string, size: number,
-): readonly SessionCard[] {
+  rows: readonly EnrichedSessionRow[],
+  schedules: ReadonlyMap<string, SessionSchedule>,
+  day: string,
+  size: number,
+  options?: MemorizeSessionOptions,
+): readonly EnrichedSessionCard[] {
   const ranked = rows.map(row => {
     const schedule = schedules.get(row.key), level = schedule?.level ?? 0;
+    const lapseStreak = schedule?.lapseStreak ?? row.lapseStreak;
     const mode = memorizeMode(level, { cloze: row.example !== undefined || row.cloze !== undefined, audio: row.audioKey !== undefined, backtrace: row.backtrace !== undefined });
     return {
       ...row, mode,
-      ...(mode === 'recognize' && row.gloss ? { distractors: memorizeDistractors(rows, row.key, row.lang) } : {}),
+      ...(mode === 'recognize' && row.gloss ? { distractors: memorizeDistractors(rows, row.key, row.lang, options?.confusableMap, row) } : {}),
+      ...(lapseStreak !== undefined && lapseStreak > 0 ? { lapseStreak } : {}),
       dueLevel: schedule && schedule.dueDay <= day ? level : undefined, isNew: schedule === undefined,
     };
   });

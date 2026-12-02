@@ -1,8 +1,9 @@
-import { createCommandReadContext, factId, listFactIds, readable, readCurrentFactValues, stableId, type ReadContext, type ReadTransaction, type Revision } from '@mangekyo/kernel';
+import { createCommandReadContext, factId, listFactIds, readable, readCurrentFactValues, stableId, type ConceptGraphNodeV2, type EvidenceEventV2, type ReadContext, type ReadTransaction, type Revision } from '@mangekyo/kernel';
+import { knowledgeEdgeType } from '@mangekyo/module-content/facts/knowledge-edge';
 import { catalogById, catalogHead, memorizeCatalogs, type Catalog, type CatalogEntry } from '@mangekyo/module-content/facts/memorize-catalog';
 import { vocabDeck, vocabDeckChunkId, vocabDeckType, type VocabDeck, type VocabDeckEntry } from '@mangekyo/module-content/facts/vocab-deck';
 import { vocabScheduleType, type MemorizeTaskMode, type SessionRow, type VocabScheduleState } from './memorize-schedule.ts';
-import { vocabStudyKey } from './vocab-encounter.ts';
+import { vocabEncounterType, vocabStudyKey, type VocabEncounter } from './vocab-encounter.ts';
 import { readStudyEntries, readStudyOccurrence, type AnswerReader, type StudyEntry } from './study-mark-read.ts';
 import type { StudyReaders } from './study-mark.ts';
 import { markStudyText, studyKey, studyMark, studyMarkId, studyMarkType, withdrawStudyMark } from './study-mark.ts';
@@ -150,12 +151,62 @@ export async function readVocabDeckBlocks(tx: ReadTransaction, read: ReadContext
   }
   return blocks;
 }
+export type MemorizeCardKind = 'vocab' | 'formula' | 'concept_pair' | 'fact';
+export type MemorizeSourceContext = { readonly label: string; readonly href?: string };
+export type MemorizeSessionRow = SessionRow & {
+  readonly kind?: MemorizeCardKind;
+  readonly conceptId?: string;
+  readonly topic?: string;
+  readonly sourceContext?: MemorizeSourceContext;
+  readonly lapseStreak?: number;
+};
+export type MemorizeScheduleWithLapse = VocabScheduleState & { readonly lapseStreak?: number };
+
+/** 从背诵 encounter 序列推导每个词条末尾连续遗忘/揭晓次数，兼容未持久化 lapseStreak 的旧排程。 */
+export function deriveLapseStreaks(
+  encounters: readonly Pick<VocabEncounter, 'key' | 'createdAt' | 'signal'>[],
+): ReadonlyMap<string, number> {
+  const byKey = new Map<string, Pick<VocabEncounter, 'key' | 'createdAt' | 'signal'>[]>();
+  for (const enc of encounters) {
+    const list = byKey.get(enc.key) ?? [];
+    list.push(enc);
+    byKey.set(enc.key, list);
+  }
+  const streaks = new Map<string, number>();
+  for (const [key, list] of byKey) {
+    list.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    let streak = 0;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (list[i]!.signal.outcome === 'correct') break;
+      streak += 1;
+    }
+    if (streak > 0) streaks.set(key, streak);
+  }
+  return streaks;
+}
+
 async function scheduleMap(tx: ReadTransaction, read: ReadContext) {
   const values = await readCurrentFactValues(tx, await listFactIds(tx, { types: [vocabScheduleType], purpose: 'teaching' }));
-  const map = new Map<string, VocabScheduleState>();
+  const map = new Map<string, MemorizeScheduleWithLapse>();
+  let needsDerivedLapse = false;
   for (const row of values) {
-    const value = row.value as VocabScheduleState;
-    if (value && typeof value.key === 'string') map.set(value.key, value);
+    const value = row.value as MemorizeScheduleWithLapse;
+    if (value && typeof value.key === 'string') {
+      map.set(value.key, value);
+      if (value.lastOutcome !== 'correct' && typeof value.lapseStreak !== 'number') needsDerivedLapse = true;
+    }
+  }
+  if (needsDerivedLapse) {
+    const encRows = await readCurrentFactValues(tx, await listFactIds(tx, { types: [vocabEncounterType], purpose: 'teaching' }));
+    const encounters = encRows
+      .map(row => row.value as VocabEncounter)
+      .filter((v): v is VocabEncounter => Boolean(v && typeof v.key === 'string' && v.signal && typeof v.createdAt === 'string'));
+    const streaks = deriveLapseStreaks(encounters);
+    for (const [key, state] of map) {
+      if (state.lastOutcome !== 'correct' && typeof state.lapseStreak !== 'number') {
+        map.set(key, { ...state, lapseStreak: Math.max(1, streaks.get(key) ?? 1) });
+      }
+    }
   }
   return map;
 }
@@ -199,11 +250,11 @@ export async function readVocabPracticeWords(tx: ReadTransaction, read: ReadCont
 export async function readMemorizeSessionRows(
   tx: ReadTransaction, readers: StudyReaders, read: ReadContext, answer: AnswerReader,
   options: { readonly deckId?: string | null },
-): Promise<{ rows: readonly SessionRow[]; schedules: ReadonlyMap<string, VocabScheduleState>; source: { kind: string; label: string } } | undefined> {
+): Promise<{ rows: readonly MemorizeSessionRow[]; schedules: ReadonlyMap<string, MemorizeScheduleWithLapse>; source: { kind: string; label: string } } | undefined> {
   const catalog = catalogById(options.deckId ?? null);
   const blocks = catalog || options.deckId === 'personal' ? [] : (await readVocabDeckBlocks(tx, read)).filter(block => options.deckId ? block.id === options.deckId : block.deck.enabled);
   if (options.deckId && !catalog && options.deckId !== 'personal' && !blocks.length) return undefined;
-  const rows = new Map<string, SessionRow>();
+  const rows = new Map<string, MemorizeSessionRow>();
   const backtraces = new Map<string, readonly string[]>();
   const includePersonal = !options.deckId || options.deckId === 'personal';
   const english = memorizeCatalogs[0]!;
@@ -213,7 +264,10 @@ export async function readMemorizeSessionRows(
     if (trace.length) backtraces.set(key, trace);
     if (includePersonal) rows.set(key, { key, head: entry.head, lang: entry.language, origin: 'personal',
       gloss: entry.language === 'en' ? ((catalogHead(english, entry.key) as { definition?: string } | undefined)?.definition ?? '') : '',
-      ...(first ? { example: first.sentence, backtrace: trace } : {}) });
+      ...(first ? { example: first.sentence, backtrace: trace, sourceContext: {
+        label: first.title || (first.mark.kind === 'question' ? '原题出处' : '学习材料'),
+        href: first.mark.kind === 'question' ? `/papers/${first.mark.paperId}` : `/materials/records/${first.mark.materialId}`,
+      } } : {}) });
   }
   for (const block of blocks) {
     const audio = new Set(block.deck.mediaManifest.filter(media => media.kind === 'audio').map(media => media.key));
@@ -227,6 +281,7 @@ export async function readMemorizeSessionRows(
         ...(entry.cloze !== undefined ? { cloze: entry.cloze } : {}),
         ...(audioKey !== undefined ? { audioKey } : existing?.audioKey !== undefined ? { audioKey: existing.audioKey } : {}),
         ...(backtrace !== undefined ? { backtrace } : {}),
+        ...(existing?.sourceContext !== undefined ? { sourceContext: existing.sourceContext } : {}),
       });
     }
   }
@@ -242,4 +297,208 @@ export async function readMemorizeSessionRows(
   }
   const label = catalog ? catalog.title : options.deckId === 'personal' ? '个人生词本' : blocks[0]?.deck.title ?? '今日一组';
   return { rows: [...rows.values()], schedules: await scheduleMap(tx, read), source: { kind: options.deckId ? 'deck' : 'today', label } };
+}
+
+export type MemorizeCognitionEncounter = {
+  readonly ref: { readonly id: string; readonly rev: number };
+  readonly value: VocabEncounter;
+  readonly conceptId?: string;
+};
+export type MemorizeCognitionProjection = {
+  readonly events: readonly EvidenceEventV2[];
+  readonly nodes: readonly ConceptGraphNodeV2[];
+};
+
+/** 将背诵 encounter 规范投影为 cognition@4/5 `memory_discrimination` 证据；受助/揭晓严格标 hinted/solution_seen 零污染。 */
+export function projectMemorizeEvidenceForCognition(
+  encounters: readonly MemorizeCognitionEncounter[],
+): MemorizeCognitionProjection {
+  const seenRefs = new Set<string>();
+  const events: EvidenceEventV2[] = [];
+  const kcIds = new Set<string>();
+  for (const { ref, value, conceptId } of encounters) {
+    const dedup = `${ref.id}@${ref.rev}`;
+    if (seenRefs.has(dedup)) continue;
+    seenRefs.add(dedup);
+    const kcId = conceptId?.trim() || `vocab:${value.lang}:${value.key}`;
+    kcIds.add(kcId);
+    const { outcome: rawOutcome, hintUsed, latencyMs, taskMode } = value.signal;
+    const helpLevel: EvidenceEventV2['help_level'] =
+      rawOutcome === 'revealed' ? 'solution_seen' : hintUsed ? 'hinted' : 'independent';
+    const outcome: EvidenceEventV2['outcome'] = rawOutcome === 'correct' ? 'correct' : 'incorrect';
+    const novelty: EvidenceEventV2['item_novelty'] =
+      taskMode === 'transfer' ? 'transfer' : taskMode === 'cloze' || taskMode === 'shadow' ? 'isomorphic' : 'same';
+    events.push({
+      ref: ref.id,
+      rev: ref.rev,
+      fact_ref: { id: ref.id, rev: ref.rev },
+      occurred_at: value.createdAt,
+      concept_ids: [kcId],
+      item_novelty: novelty,
+      help_level: helpLevel,
+      outcome,
+      claim_ids: [],
+      effective_duration_ms: latencyMs,
+      representation: taskMode,
+      context: 'memory_discrimination',
+      attribution_status: 'single_kc_fallback',
+    });
+  }
+  events.sort((a, b) => {
+    const ta = Date.parse(a.occurred_at), tb = Date.parse(b.occurred_at);
+    return (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb ? ta - tb : a.occurred_at.localeCompare(b.occurred_at))
+      || a.ref.localeCompare(b.ref)
+      || a.rev - b.rev;
+  });
+  const nodes: ConceptGraphNodeV2[] = [...kcIds].sort().map(kc_id => ({ kc_id, kli_profile: 'memory_discrimination' }));
+  return { events, nodes };
+}
+
+const CONFUSABLE_EDGE_KINDS = new Set(['contrasts_with', 'confuses_with', 'confusable']);
+const endpointLabels = (raw: unknown): { readonly title: string; readonly aliases: readonly string[] } | undefined => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const v = raw as Record<string, unknown>;
+  const title = (typeof v.title === 'string' && v.title.trim()) || (typeof v.name === 'string' && v.name.trim()) || (typeof v.head === 'string' && v.head.trim()) || '';
+  if (!title) return undefined;
+  const aliases = Array.isArray(v.aliases) ? v.aliases.filter((a): a is string => typeof a === 'string' && Boolean(a.trim())).map(a => a.trim()) : [];
+  return { title, aliases };
+};
+
+/** 从知识图谱读取教学授权的 `confuses_with / contrasts_with / confusable` 易混邻居映射（D06 fail-closed）。 */
+export async function readMemorizeConfusableMap(
+  tx: ReadTransaction,
+  teachRead: ReadContext,
+): Promise<ReadonlyMap<string, readonly string[]>> {
+  const edgeIds = await listFactIds(tx, { types: [knowledgeEdgeType], purpose: 'teaching' });
+  const cache = new Map<string, { readonly title: string; readonly aliases: readonly string[] } | null>();
+  const readEndpoint = async (id: string) => {
+    if (cache.has(id)) return cache.get(id) ?? undefined;
+    const snap = await readable(() => teachRead.fact(factId(id), { mode: 'following', requirePurpose: 'teaching' }));
+    const labels = snap ? endpointLabels(snap.value) : undefined;
+    cache.set(id, labels ?? null);
+    return labels;
+  };
+  const neighbors = new Map<string, Set<string>>();
+  const link = (sourceId: string, source: { readonly title: string; readonly aliases: readonly string[] }, targetTitle: string) => {
+    const keys = [sourceId, source.title, source.title.toLowerCase(), vocabStudyKey('en', source.title), vocabStudyKey('zh', source.title), ...source.aliases];
+    for (const k of keys) {
+      if (!k) continue;
+      const set = neighbors.get(k) ?? new Set<string>();
+      set.add(targetTitle);
+      neighbors.set(k, set);
+    }
+  };
+  for (const edgeId of edgeIds) {
+    const edge = await readable(() => teachRead.fact(edgeId, { mode: 'following', requirePurpose: 'teaching' }));
+    if (!edge || edge.type !== knowledgeEdgeType || !edge.value || typeof edge.value !== 'object') continue;
+    const raw = edge.value as { kind?: string; from?: { sourceUse?: { id?: string } }; to?: { sourceUse?: { id?: string } } };
+    if (!raw.kind || !CONFUSABLE_EDGE_KINDS.has(raw.kind)) continue;
+    const fromId = raw.from?.sourceUse?.id, toId = raw.to?.sourceUse?.id;
+    if (!fromId || !toId || fromId === toId) continue;
+    const [fromLabels, toLabels] = await Promise.all([readEndpoint(fromId), readEndpoint(toId)]);
+    if (!fromLabels || !toLabels) continue;
+    link(fromId, fromLabels, toLabels.title);
+    link(toId, toLabels, fromLabels.title);
+  }
+  const result = new Map<string, readonly string[]>();
+  for (const [k, set] of neighbors) result.set(k, [...set].sort());
+  return result;
+}
+
+export type MistakeDripInput = {
+  readonly dripId: string;
+  readonly attemptId: string;
+  readonly questionId: string;
+  readonly conceptId: string;
+  readonly conceptTitle: string;
+  readonly errorStage: string;
+};
+export type MistakeCrystalInput = {
+  readonly id: string;
+  readonly conceptId: string;
+  readonly patternKey: string;
+  readonly rule: string;
+  readonly sourceIds: readonly string[];
+};
+const STAGE_LABELS: Record<string, string> = { reading: '审题漏条件', modeling: '建模错位', execution: '计算/推理失误', strategy: '策略偏差', expression: '表达疏漏' };
+const FORMULA_HINT = /[$=^√∫∑±×÷≤≥≠≈]/;
+const inferCardLang = (text: string): 'en' | 'zh' => (/^[\x20-\x7E]+$/.test(text) && /[A-Za-z]/.test(text) ? 'en' : 'zh');
+const inferCardKind = (head: string, gloss: string, conceptId: string, confusableMap?: ReadonlyMap<string, readonly string[]>): MemorizeCardKind =>
+  FORMULA_HINT.test(head) || FORMULA_HINT.test(gloss) ? 'formula'
+    : (confusableMap?.has(conceptId) || confusableMap?.has(head) || confusableMap?.has(head.toLowerCase())) ? 'concept_pair'
+      : 'fact';
+
+/** 将未撤回的错题微卡滴灌与错因规律合并进背诵会话行（带 backtrace 与 sourceContext）。 */
+export function mergeMistakeMicrocardRows(
+  baseRows: readonly MemorizeSessionRow[],
+  input: {
+    readonly drips?: readonly MistakeDripInput[];
+    readonly crystals?: readonly MistakeCrystalInput[];
+    readonly revokedIds?: ReadonlySet<string>;
+    readonly confusableMap?: ReadonlyMap<string, readonly string[]>;
+    readonly conceptTitles?: ReadonlyMap<string, string>;
+    readonly attemptPaperIds?: ReadonlyMap<string, string>;
+  },
+): readonly MemorizeSessionRow[] {
+  const revoked = input.revokedIds;
+  const byConcept = new Map<string, { head: string; gloss: string; example?: string; backtrace: string[]; sourceContext: MemorizeSourceContext }>();
+  const hrefFor = (attemptId?: string) => {
+    if (!attemptId) return '/review';
+    const paperId = input.attemptPaperIds?.get(attemptId);
+    return paperId ? `/papers/${paperId}` : `/materials/records/${attemptId}`;
+  };
+  for (const drip of input.drips ?? []) {
+    if (revoked && (revoked.has(drip.dripId) || revoked.has(drip.conceptId) || revoked.has(drip.attemptId) || revoked.has(drip.questionId))) continue;
+    const stage = STAGE_LABELS[drip.errorStage] ?? '易错点';
+    const head = input.conceptTitles?.get(drip.conceptId) ?? drip.conceptTitle.trim();
+    if (!head) continue;
+    byConcept.set(drip.conceptId, {
+      head,
+      gloss: `近期错题易错点（${stage}）：先核对适用条件再作答。`,
+      backtrace: [drip.attemptId],
+      sourceContext: { label: `来自近期错题 · ${stage}`, href: hrefFor(drip.attemptId) },
+    });
+  }
+  for (const crystal of input.crystals ?? []) {
+    if (revoked && (revoked.has(crystal.id) || revoked.has(crystal.conceptId))) continue;
+    const head = input.conceptTitles?.get(crystal.conceptId) ?? crystal.patternKey.trim();
+    if (!head || !crystal.rule.trim()) continue;
+    const existing = byConcept.get(crystal.conceptId);
+    const trace = [...new Set([...(existing?.backtrace ?? []), ...crystal.sourceIds])].slice(0, 4);
+    byConcept.set(crystal.conceptId, {
+      head: existing?.head ?? head,
+      gloss: crystal.rule.trim(),
+      example: crystal.rule.trim(),
+      backtrace: trace,
+      sourceContext: existing?.sourceContext ?? { label: `错因微卡 · ${Math.max(1, crystal.sourceIds.length)} 次错题归纳`, href: hrefFor(crystal.sourceIds[0]) },
+    });
+  }
+  if (!byConcept.size) return baseRows;
+  const existingByKey = new Map(baseRows.map((row, idx) => [row.key, idx]));
+  const updatedBase = [...baseRows];
+  const prepended: MemorizeSessionRow[] = [];
+  for (const [conceptId, card] of byConcept) {
+    const lang = inferCardLang(card.head);
+    const key = vocabStudyKey(lang, card.head) || `concept:${conceptId}`;
+    const kind = inferCardKind(card.head, card.gloss, conceptId, input.confusableMap);
+    const foundIdx = existingByKey.get(key);
+    if (foundIdx !== undefined) {
+      const prev = updatedBase[foundIdx]!;
+      updatedBase[foundIdx] = {
+        ...prev,
+        kind: prev.kind ?? kind,
+        conceptId: prev.conceptId ?? conceptId,
+        backtrace: prev.backtrace?.length ? prev.backtrace : card.backtrace,
+        sourceContext: prev.sourceContext ?? card.sourceContext,
+      };
+    } else {
+      prepended.push({
+        key, head: card.head, lang, gloss: card.gloss, origin: 'personal', kind, conceptId,
+        ...(card.example ? { example: card.example } : {}),
+        ...(card.backtrace.length ? { backtrace: card.backtrace } : {}),
+        sourceContext: card.sourceContext,
+      });
+    }
+  }
+  return [...prepended, ...updatedBase];
 }
