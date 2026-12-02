@@ -1,0 +1,23 @@
+/* ==========================================================================
+ * Mangekyō M3E v2 — Single Global Style Entry & Five-Layer Cascade Firewall
+ * Imported as the FIRST line of main.tsx to guarantee deterministic precedence.
+ * ========================================================================== */
+
+@layer reset, tokens, primitives, shell, surfaces, overrides;
+
+@import "./reset.css" layer(reset);
+@import "./tokens.css" layer(tokens);
+@import "./motion.css" layer(tokens);
+@import "../styles.css" layer(primitives);
+@import "./m3e.css" layer(primitives);
+@import "./primitives.css" layer(primitives);
+@import "../shell.css" layer(shell);
+@import "./shell.css" layer(shell);
+@import "../learning.css" layer(surfaces);
+
+@layer overrides {
+  @media print {
+    .side-rail, .app-top-bar, .app-drawer, .drawer-scrim, .mobile-nav, .mobile-fab, .skip-content { display: none !important; }
+    .product-shell, .shell-body, .page-body { display: block !important; padding: 0 !important; margin: 0 !important; width: 100% !important; max-width: none !important; }
+  }
+}

@@ -1,0 +1,115 @@
+/* ==========================================================================
+ * Mangekyō M3E Motion Primitives & Single Reduced-Motion Authority
+ * GPU compositor-only animations (transform / opacity).
+ * ========================================================================== */
+
+@keyframes m3-stage-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes m3-pulse-ring {
+  0% {
+    opacity: 0.65;
+    transform: scale(1);
+  }
+  70% {
+    opacity: 0;
+    transform: scale(2.4);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.4);
+  }
+}
+
+@keyframes m3-loader-morph {
+  0% {
+    transform: rotate(0deg) scale(0.92);
+    border-radius: 50%;
+  }
+  33% {
+    transform: rotate(120deg) scale(1);
+    border-radius: 32% 68% 42% 58% / 58% 36% 64% 42%;
+  }
+  66% {
+    transform: rotate(240deg) scale(0.96);
+    border-radius: 26%;
+  }
+  100% {
+    transform: rotate(360deg) scale(0.92);
+    border-radius: 50%;
+  }
+}
+
+.m3-enter {
+  animation: m3-stage-enter var(--dur-standard-spatial-default) var(--motion-standard-spatial-default);
+}
+
+.m3-breathe {
+  position: relative;
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--pulse);
+  flex: none;
+}
+
+.m3-breathe::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--pulse);
+  animation: m3-pulse-ring 2.2s var(--motion-effects-default) infinite;
+}
+
+/* Single global prefers-reduced-motion authority:
+ * Eliminate spatial bounce/translation while preserving gentle 120ms opacity fades. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-expressive-spatial-fast: 0ms;
+    --dur-expressive-spatial-default: 0ms;
+    --dur-expressive-spatial-slow: 0ms;
+    --dur-standard-spatial-fast: 0ms;
+    --dur-standard-spatial-default: 0ms;
+    --dur-effects-fast: 120ms;
+    --dur-effects-default: 120ms;
+    --dur-effects-slow: 120ms;
+    --motion-expressive-spatial-fast: linear;
+    --motion-expressive-spatial-default: linear;
+    --motion-expressive-spatial-slow: linear;
+    --motion-standard-spatial-fast: linear;
+    --motion-standard-spatial-default: linear;
+    --duration-spatial-fast: 0ms;
+    --duration-spatial: 0ms;
+    --duration-spatial-slow: 0ms;
+    --duration-short: 120ms;
+    --duration-medium: 120ms;
+    --m3e-spring-spatial-fast: linear;
+    --m3e-spring-spatial-default: linear;
+    --m3e-spring-spatial-slow: linear;
+    --m3e-spring-effects-fast: ease;
+    --m3e-spring-effects-default: ease;
+    --m3e-spring: linear;
+    --ease-standard: ease;
+  }
+
+  .m3-enter,
+  .m3-breathe::after,
+  .m3-loader-shape {
+    animation: none !important;
+  }
+
+  .m3-btn:active,
+  .m3-connected-item:active {
+    transform: none !important;
+  }
+}

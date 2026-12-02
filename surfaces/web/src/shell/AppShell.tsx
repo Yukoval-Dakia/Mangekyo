@@ -8,20 +8,19 @@ import { AiActivityDrawer } from "./AiActivityDrawer";
 import { CompanionDrawer } from "./CompanionDrawer";
 import { HelpSheet } from "./HelpSheet";
 import { QuickCaptureModal, type QuickModalMode } from "./QuickCaptureModal";
-import { isSafeInternalHref } from '../shared/safe-navigation';
-import { busy, useUpdates } from './update-signal';
-import { UpdateReadyBar } from './UpdateReadyBar';
+import { isSafeInternalHref } from "../shared/safe-navigation";
+import { busy, useUpdates } from "./update-signal";
+import { UpdateReadyBar } from "./UpdateReadyBar";
 
+// PRD §1 唯一权威四处表面（桌面与移动端 100% 同构）+ 全局随处交入 FAB
 export const destinations: { path: string; text: string; icon: IconName }[] = [
   { path: "/today", text: "今天", icon: "today" },
-  { path: "/classroom", text: "课堂", icon: "classroom" },
-  { path: "/materials", text: "材料", icon: "book" },
   { path: "/companion", text: "同伴", icon: "chat" },
-  { path: "/inbox", text: "收件箱", icon: "inbox" },
+  { path: "/materials", text: "材料", icon: "book" },
   { path: "/me", text: "我", icon: "person" },
 ];
 
-export const mobileDestinations = destinations.filter((destination) => destination.path !== "/inbox");
+export const mobileDestinations = destinations;
 
 export type CompanionCitationPayload = {
   title: string;
@@ -46,7 +45,7 @@ export function openHelpSheet() {
 function applyThemeToDocument(theme: "light" | "dark") {
   document.documentElement.dataset.theme = theme;
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (meta) meta.content = theme === "dark" ? "#1D201E" : "#ECEEE9";
+  if (meta) meta.content = theme === "dark" ? "#111412" : "#F8F9F5";
 }
 
 export function AppShell({
@@ -202,84 +201,91 @@ export function AppShell({
     navigate(href);
   }
 
-  // 专注态（做卷 / 背诵 / 上课）全隐藏导航，仅保留顶部返回条。
-  const focusingPaper = /^\/(?:papers\/[0-9A-HJKMNP-TV-Z]{26}(?:\?|\/|$)|memorize\/session(?:\?|$)|classroom\/(?:session(?:\?|\/|$)|[0-9A-HJKMNP-TV-Z]{26}(?:\?|\/|$)))/.test(route);
-  // 专注态（试卷、背诵、进行中的课堂）绝对静默：不显示更新提示，也从不强制刷新。
+  // 专注态（做卷 / 背诵 / 原句回看 / 短练 / 进行中课堂）：全端隐藏主导航，保留唯一返回 + 同伴协同入口。
+  const focusingPaper =
+    /^\/(?:papers\/[0-9A-HJKMNP-TV-Z]{26}(?:\?|\/|$)|memorize\/session(?:\?|$)|classroom\/(?:session(?:\?|\/|$)|[0-9A-HJKMNP-TV-Z]{26}(?:\?|\/|$)))/.test(route) ||
+    (route.startsWith("/today?") && /[?&]kind=(?:vocab|pack)(?:&|$)/.test(route));
   const updateQuiet = focusingPaper || /^\/classroom(?:\/|$)/.test(route);
   const updateBadge = !updateQuiet && !!updates.data?.available;
   const stale = !!updates.boot && !!updates.served && updates.boot !== updates.served;
   const showMemoryReturn = location.pathname !== "/me/memory" &&
     new URLSearchParams(location.search).get("from") === "/me/memory";
   const badgeText = inboxCount > 9 ? "9+" : String(inboxCount);
-  const nav = (className: string, items: typeof destinations) => (
+  const onCompanionPage = route === "/companion" || route.startsWith("/companion?");
+  const focusBackHref = route.startsWith("/today?")
+    ? "/today"
+    : active === "/materials"
+      ? route.startsWith("/memorize") ? "/materials?tab=memorize" : "/materials?tab=papers"
+      : active;
+
+  const nav = (className: string) => (
     <nav className={className} aria-label="主导航">
-      {items.map(destination => (
+      {destinations.map(destination => (
         <a
           key={destination.path}
           href={destination.path}
           aria-current={active === destination.path ? "page" : undefined}
-          aria-label={destination.path === "/inbox" && inboxCount ? `收件箱，${inboxCount} 条待你决定` : destination.path === "/me" && updateBadge ? "我，有新版本可用" : destination.text}
+          aria-label={
+            destination.path === "/today" && inboxCount > 0
+              ? `今天，有 ${inboxCount} 条待你决定`
+              : destination.path === "/me" && updateBadge
+                ? "我，有新版本可用"
+                : destination.text
+          }
         >
           <span className="rail-nav-pill">
             <Icon name={destination.icon} />
-            {destination.path === "/inbox" && inboxCount > 0 && (
+            {destination.path === "/today" && inboxCount > 0 && (
               <span className="nav-badge" aria-hidden="true">{badgeText}</span>
             )}
             {destination.path === "/me" && updateBadge && <i className="update-dot" aria-hidden="true" />}
           </span>
-          <span>{destination.text}</span>
+          <span className="rail-nav-label">{destination.text}</span>
         </a>
       ))}
     </nav>
-  );
-  const inboxIconButton = (className: string) => (
-    <a
-      className={className}
-      href="/inbox"
-      aria-label={inboxCount > 0 ? `收件箱，${inboxCount} 条待你决定` : "收件箱"}
-      aria-current={active === "/inbox" ? "page" : undefined}
-    >
-      <Icon name="inbox" />
-      {inboxCount > 0 && <span className="nav-badge nav-badge--icon" aria-hidden="true">{badgeText}</span>}
-    </a>
   );
 
   return (
     <div className="product-shell" data-focus={focusingPaper || undefined} data-drawer={drawer} onClick={interceptLinks}>
       <a className="skip-content" href="#main-content">跳到正文</a>
-      {!focusingPaper && <aside className="side-rail" aria-label="全局导航">
-        <a className="rail-brand" href="/today" aria-label="Mangekyō 首页">
-          <Mark />
-        </a>
-        <button className="rail-fab" type="button" onClick={() => setQuickModal("capture")} aria-label="交入材料">
-          <Icon name="plus" />
-          <span>交入</span>
-        </button>
-        {nav("rail-nav", destinations)}
-        <div className="rail-utilities">
-          <button type="button" onClick={() => setQuickModal("search")} aria-label="快速搜索与交入（⌘K）" title="快速搜索与交入（⌘K）">
-            <Icon name="search" />
+      {!focusingPaper && (
+        <aside className="side-rail" aria-label="全局导航">
+          <a className="rail-brand" href="/today" aria-label="Mangekyō 首页">
+            <Mark />
+            <span className="rail-brand-name">Mangekyō</span>
+          </a>
+          <button className="rail-fab" type="button" onClick={() => setQuickModal("capture")} aria-label="交入材料">
+            <Icon name="plus" />
+            <span>交入</span>
           </button>
-          <button
-            type="button"
-            onClick={switchTheme}
-            aria-label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
-            title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
-          >
-            <Icon name={theme === "dark" ? "sun" : "theme"} />
-          </button>
-          <button type="button" onClick={() => setHelp(true)} aria-label="需要帮助" title="需要帮助">
-            <Icon name="help" />
-          </button>
-        </div>
-      </aside>}
+          {nav("rail-nav")}
+          <div className="rail-utilities">
+            <button type="button" onClick={() => setQuickModal("search")} aria-label="快速搜索与交入（⌘K）" title="快速搜索与交入（⌘K）">
+              <Icon name="search" />
+              <span className="rail-util-label">搜索</span>
+            </button>
+            <button
+              type="button"
+              onClick={switchTheme}
+              aria-label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
+              title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
+            >
+              <Icon name={theme === "dark" ? "sun" : "theme"} />
+              <span className="rail-util-label">{theme === "dark" ? "浅色" : "深色"}</span>
+            </button>
+            <button type="button" onClick={() => setHelp(true)} aria-label="需要帮助" title="需要帮助">
+              <Icon name="help" />
+              <span className="rail-util-label">帮助</span>
+            </button>
+          </div>
+        </aside>
+      )}
 
       <div className="shell-body">
         <header className="app-top-bar">
           <div className="top-left">
-            {focusingPaper && <a className="focus-back" href={active === "/materials"
-              ? route.startsWith("/memorize") ? "/memorize" : "/materials?tab=papers"
-              : active}>‹ 返回{breadcrumb[0]}</a>}
+            {focusingPaper && <a className="focus-back" href={focusBackHref}>‹ 返回{breadcrumb[0]}</a>}
             <nav className="breadcrumb" aria-label="当前位置">
               {breadcrumb.map((item, index) => (
                 <span key={item + index}>
@@ -291,50 +297,69 @@ export function AppShell({
             </nav>
           </div>
           <div className="top-actions">
-            {!focusingPaper && inboxIconButton("icon-button top-inbox")}
-            {!focusingPaper && <button
-              type="button"
-              className="icon-button top-mobile-capture"
-              aria-label="交入材料"
-              onClick={() => setQuickModal("capture")}
-            >
-              <Icon name="plus" />
-            </button>}
-            {!focusingPaper && <button
-              type="button"
-              className="icon-button top-mobile-theme"
-              onClick={switchTheme}
-              aria-label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
-              title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
-            >
-              <Icon name={theme === "dark" ? "sun" : "theme"} />
-            </button>}
-            {running && (
-              <button
-                className="drawer-switch drawer-switch--quiet"
-                type="button"
-                aria-pressed={drawer === "ai"}
-                aria-label="有后台任务运行中，查看 AI 运作"
-                onClick={() => setDrawer(drawer === "ai" ? "none" : "ai")}
+            {!focusingPaper && inboxCount > 0 && (
+              <a
+                className="icon-button top-inbox-pill"
+                href="/inbox"
+                aria-label={`有 ${inboxCount} 条待你决定`}
+                title={`有 ${inboxCount} 条待你决定`}
               >
-                <i className="breathing live" aria-hidden="true" />
-                <span className="drawer-switch-label">任务进行中</span>
+                <Icon name="inbox" />
+                <span className="nav-badge nav-badge--icon" aria-hidden="true">{badgeText}</span>
+              </a>
+            )}
+            {!focusingPaper && (
+              <button
+                type="button"
+                className="icon-button top-mobile-capture"
+                aria-label="交入材料"
+                title="交入材料"
+                onClick={() => setQuickModal("capture")}
+              >
+                <Icon name="plus" />
               </button>
             )}
-            <button
-              className="drawer-switch"
-              type="button"
-              aria-pressed={drawer === "companion"}
-              aria-label="学习同伴"
-              onClick={() => setDrawer(drawer === "companion" ? "none" : "companion")}
-            >
-              <Icon name="chat" />
-              <span className="drawer-switch-label">学习同伴</span>
-            </button>
-            <button className="icon-button top-settings-button" type="button" onClick={onOpenSettings} aria-label={updateBadge ? "学习设置，有新版本可用" : "学习设置"}>
-              <Icon name="settings" />
-              {updateBadge && <i className="update-dot" aria-hidden="true" />}
-            </button>
+            {!focusingPaper && (
+              <button
+                type="button"
+                className="icon-button top-mobile-theme"
+                onClick={switchTheme}
+                aria-label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
+                title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
+              >
+                <Icon name={theme === "dark" ? "sun" : "theme"} />
+              </button>
+            )}
+            {!focusingPaper && running && (
+              <button
+                className="icon-button top-ai-dot"
+                type="button"
+                aria-pressed={drawer === "ai"}
+                aria-label="后台整理进行中，点击查看状态"
+                title="后台整理进行中"
+                onClick={() => setDrawer(drawer === "ai" ? "none" : "ai")}
+              >
+                <i className="m3-breathe" aria-hidden="true" />
+              </button>
+            )}
+            {!onCompanionPage && (
+              <button
+                className="drawer-switch"
+                type="button"
+                aria-pressed={drawer === "companion"}
+                aria-label="学习同伴"
+                onClick={() => setDrawer(drawer === "companion" ? "none" : "companion")}
+              >
+                <Icon name="chat" />
+                <span className="drawer-switch-label">同伴</span>
+              </button>
+            )}
+            {!focusingPaper && (
+              <button className="icon-button top-settings-button" type="button" onClick={onOpenSettings} aria-label={updateBadge ? "学习设置，有新版本可用" : "学习设置"}>
+                <Icon name="settings" />
+                {updateBadge && <i className="update-dot" aria-hidden="true" />}
+              </button>
+            )}
           </div>
         </header>
         <main id="main-content" className="page-body">
@@ -351,7 +376,7 @@ export function AppShell({
         </main>
       </div>
 
-      {!focusingPaper && nav("mobile-nav", mobileDestinations)}
+      {!focusingPaper && nav("mobile-nav")}
 
       <div className="drawer-scrim" data-open={drawer !== "none"} onClick={() => setDrawer("none")} aria-hidden="true" />
       <AiActivityDrawer
