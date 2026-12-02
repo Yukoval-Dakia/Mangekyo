@@ -38,7 +38,7 @@ export type KbMistakeSignal = {
   readonly evidence: readonly { id: FactId; rev: number; epoch: string; itemId: string; direction: string }[];
   readonly forgotten?: boolean; readonly superseded?: boolean; readonly purpose?: readonly string[];
 };
-export type KbAttemptOutcome = { readonly id: FactId; readonly rev: number; readonly epoch: string; readonly incorrectItems: readonly string[] };
+export type KbAttemptOutcome = { readonly id: FactId; readonly rev: number; readonly epoch: string; readonly incorrectItems: readonly string[]; readonly purpose: readonly string[] };
 export type KbCrystalInput = {
   readonly id: FactId; readonly rev: number; readonly conceptId: FactId; readonly patternKey: string; readonly rule: string;
   readonly sourceRefs: readonly { id: FactId; rev: number; epoch: string }[]; readonly withdrawn?: 'learner' | 'revoked';
@@ -487,14 +487,17 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
       groups.set(key, group);
       for (const ref of signal.evidence) {
         const outcome = outcomes.get(ref.id);
-        if (ref.direction === 'support' && outcome && outcome.rev === ref.rev && outcome.epoch === ref.epoch && outcome.incorrectItems.includes(ref.itemId))
-          group.attempts.set(ref.id, { id: ref.id, rev: ref.rev, epoch: ref.epoch, itemId: ref.itemId });
+        // The attempt outcome is the live, D06-checked projection (current rev + access epoch + graded items). A witness
+        // whose pinned rev/epoch went stale because its source was revoked and re-authorized (which bumps both) is still
+        // the same graded mistake, so it is re-pinned to the current outcome here; publishMistakeCrystal re-verifies every
+        // ref (purpose, epoch, graded feedback) before anything is written, and a save_only outcome never enters at all.
+        if (ref.direction === 'support' && outcome && purposeAllowed(outcome.purpose, 'teaching') && outcome.rev >= ref.rev && outcome.incorrectItems.includes(ref.itemId))
+          group.attempts.set(ref.id, { id: ref.id, rev: outcome.rev, epoch: outcome.epoch, itemId: ref.itemId });
       }
     }
   }
   const crystals = indexLatestById(snapshot.crystals ?? []);
-  for (const group of groups.values()) {
-    if (group.attempts.size < minAttempts) continue;
+  for (const group of groups.values()) {    if (group.attempts.size < minAttempts) continue;
     const rule = crystalRule(entityById.get(group.conceptId)?.canonicalName ?? '这个概念', group.attempts.size, group.text);
     if (!rule) continue;
     const crystalId = factId(stableId('mistake-crystal', group.conceptId, group.patternKey));

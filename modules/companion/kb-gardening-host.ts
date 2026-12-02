@@ -205,8 +205,7 @@ export async function scanKbHostContent(
       }
     }
     if (aux.type === attemptType) {
-      attemptOutcomes.push({ id: aux.id, rev: aux.rev, epoch: aux.accessEpoch, incorrectItems: [...new Set(incorrectItems(aux.data ?? {}))] });
-    } else if (aux.type === 'companion.memoryAssertion') {
+      attemptOutcomes.push({ id: aux.id, rev: aux.rev, epoch: aux.accessEpoch, purpose: aux.purpose, incorrectItems: [...new Set(incorrectItems(aux.data ?? {}))] });    } else if (aux.type === 'companion.memoryAssertion') {
       const data = aux.data ?? {}, scope = record(data.scope), links = Array.isArray(data.links) ? data.links.map(record) : [];
       const evidence = (Array.isArray(data.evidence_refs) ? data.evidence_refs : Array.isArray(data.evidence) ? data.evidence : []).map(refOf).filter((ref): ref is NonNullable<ReturnType<typeof refOf>> => Boolean(ref));
       mistakeSignals.push({

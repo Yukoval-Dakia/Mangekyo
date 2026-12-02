@@ -34,6 +34,10 @@ export function MemoryOverviewPanel({
   const [snack, setSnack] = useState<ForgetUndo | null>(null);
   const snackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [error, setError] = useState('');
+  // Owned by the panel: a reload swaps the drawer subtree (status -> loading), so the undo outcome must outlive it.
+  const [undoNotice, setUndoNotice] = useState<{ ok: boolean; title: string } | null>(null);
+  const undoNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (undoNoticeTimer.current) clearTimeout(undoNoticeTimer.current); }, []);
 
   const reload = useCallback(() => setReloadKey(key => key + 1), []);
   const changed = useCallback(() => {
@@ -57,7 +61,9 @@ export function MemoryOverviewPanel({
   useEffect(() => {
     if (initialOverview) return;
     let cancelled = false;
-    setState({ status: 'loading' });
+    // Keep the previous snapshot on screen while refreshing: an undo reload must not tear down the open
+    // drawer (and its top-layer feedback) just to show a loading line for a few hundred milliseconds.
+    setState(previous => previous.status === 'ready' ? previous : { status: 'loading' });
     fetchJson('/memory/overview')
       .then(data => { if (!cancelled) setState({ status: 'ready', data }); })
       .catch(error => {
@@ -117,17 +123,24 @@ export function MemoryOverviewPanel({
     changed();
   }, [changed]);
 
-  const undoGardening = useCallback(async (item: import('./types').GardeningRecentItem) => {
+  // The outcome is reported inside the drawer (top layer); an outside snackbar would sit under the dialog backdrop.
+  const undoGardening = useCallback(async (item: import('./types').GardeningRecentItem): Promise<boolean> => {
+    setUndoNotice(null);
     try {
       await postGardeningUndo(item.actionId, item.undoToken);
-      setSnack({});
-      if (snackTimer.current) clearTimeout(snackTimer.current);
-      snackTimer.current = setTimeout(() => setSnack(null), 4000);
+      setUndoNotice({ ok: true, title: item.title });
       changed();
+      return true;
     } catch {
-      setError('这次整理已无法撤销，请刷新后查看当前状态。');
+      setUndoNotice({ ok: false, title: item.title });
+      return false;
     }
   }, [changed]);
+  useEffect(() => {
+    if (!undoNotice) return;
+    if (undoNoticeTimer.current) clearTimeout(undoNoticeTimer.current);
+    undoNoticeTimer.current = setTimeout(() => setUndoNotice(null), 4000);
+  }, [undoNotice]);
 
   const hypothesisActions = useMemo(() => {
     if (state.status !== 'ready') return new Map<string, import('./types').MemoryItemActions>();
@@ -223,7 +236,8 @@ export function MemoryOverviewPanel({
             calibration={state.data.calibration}
             erasures={erasures}
             gardening={gardening}
-            onUndoGardening={item => void undoGardening(item)}
+            undoNotice={undoNotice}
+            onUndoGardening={undoGardening}
           />
         </>
       )}
