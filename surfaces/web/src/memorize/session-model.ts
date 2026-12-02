@@ -35,7 +35,8 @@ export function advanceQueue(
   const nextProgress = new Map(progress);
   nextProgress.set(card.key, requeue ? { ...entry, requeued: true } : entry);
   const nextCards = requeue ? [...cards.slice(0, index), ...cards.slice(index + 1), card] : cards;
-  return { cards: nextCards, progress: nextProgress, next: index < nextCards.length ? index : null };
+  const nextIndex = requeue ? index : index + 1;
+  return { cards: nextCards, progress: nextProgress, next: nextIndex < nextCards.length ? nextIndex : null };
 }
 
 export function markHint(progress: ReadonlyMap<string, CardProgress>, card: SessionCard): ReadonlyMap<string, CardProgress> {

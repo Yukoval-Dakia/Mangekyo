@@ -71,27 +71,28 @@ export function openMemorize(db: Db, hooks: CommandHooks = createStudioCommandHo
     try { parsed = parseVocabImport(file.filename, file.bytes); } catch (error) { asImportError(error); throw error; }
     sendJson(res, 200, vocabImportPreview(parsed, await stageVocabStaging(stagingRoot, parsed, await owner())));
   };
-  const commitImport = (input: Record<string, unknown>, watermark?: string) => host.lockedTx(async tx => {
+  const commitImport = async (input: Record<string, unknown>, watermark?: string) => {
     const requestKey = clientRequest(input.requestId);
     if (typeof input.previewToken !== 'string') throw fail(400, '导入令牌无效。');
     const deckId = stableId('vocab-deck', requestKey);
-    const existing = await host.read(tx, 'storage').fact(factId(deckId), { mode: 'following' }).catch(missing);
-    if (existing) {
-      const deck = vocabDeck(existing.value);
+    const prior = await host.snapshot(tx => host.read(tx, 'storage').fact(factId(deckId), { mode: 'following' }).catch(missing));
+    if (prior) {
+      const deck = vocabDeck(prior.value);
       return { deckId, title: deck.title, entryCount: deck.entryCount, mediaCount: deck.mediaCount, merged: 0, skipped: 0 };
     }
     const staged = await readVocabStaging(stagingRoot, input.previewToken, await owner()).catch(error => asImportError(error));
     const { sorted, manifest } = vocabImportMedia(staged.media);
     const commandInput = { deckId, lang: staged.result.lang, entries: staged.result.entries, media: manifest, enabled: input.enabled !== false,
       title: typeof input.title === 'string' && input.title.trim() ? input.title.trim() : staged.result.deckName };
-    const writeFacts = async () => {
-      await run(tx, { type: importVocabDeckCommand, id: deckId, input: commandInput }, requestKey, watermark);
-    };
+    const writeFacts = (install?: () => Promise<void>) => host.lockedTx(async tx => {
+      if (!(await host.read(tx, 'storage').fact(factId(deckId), { mode: 'following' }).catch(missing))) await run(tx, { type: importVocabDeckCommand, id: deckId, input: commandInput }, requestKey, watermark);
+      if (install) await install();
+    });
     if (!sorted.length) await writeFacts();
-    else await vocabObjects.withOriginals(deckId, sorted.map(item => ({ bytes: item.bytes, original: { name: item.key, mediaType: item.mediaType, size: item.size, sha256: item.sha256 } })), async (_paths, install) => { await writeFacts(); await install(); });
+    else await vocabObjects.withOriginals(deckId, sorted.map(item => ({ bytes: item.bytes, original: { name: item.key, mediaType: item.mediaType, size: item.size, sha256: item.sha256 } })), (_paths, install) => writeFacts(install));
     await discardVocabStaging(stagingRoot, input.previewToken);
     return { deckId, title: commandInput.title, entryCount: staged.result.entries.length, mediaCount: sorted.length, merged: staged.result.stats.merged, skipped: staged.result.stats.skipped };
-  });
+  };
   const updateDeck = (deckId: string, input: Record<string, unknown>, watermark?: string) => host.lockedTx(async tx => {
     const receipt = await run(tx, { type: updateVocabDeckCommand, id: deckId, input: { deckId, expectedRev: input.expectedRev, ...(input.enabled === undefined ? {} : { enabled: input.enabled }), ...(input.title === undefined ? {} : { title: input.title }) } }, clientRequest(input.requestId), watermark);
     const ref = receipt.wrote[0];
@@ -101,8 +102,10 @@ export function openMemorize(db: Db, hooks: CommandHooks = createStudioCommandHo
   const eraseDeck = (deckId: string, input: Record<string, unknown>) => {
     const rev = input.expectedRev;
     if (typeof rev !== 'number' || !Number.isSafeInteger(rev) || rev < 1 || input.confirmed !== true) throw fail(400, '删除确认无效。');
+    let hasMedia = true;
+    const resolvePlan = (tx: ReadTransaction) => eraseVocabDeckPlan(tx, deckId, rev).then(plan => { hasMedia = plan.hasMedia; return plan; });
     return eraseOriginal(db, host.scope, { actor: 'learner', confirmed: true, requestId: commandId(stableId('erase-vocab-deck', clientRequest(input.requestId))), root: factId(deckId), expectedRev: rev },
-      tx => eraseVocabDeckPlan(tx, deckId), () => vocabObjects.erase(deckId), teachingErasure);
+      resolvePlan, async () => { if (hasMedia) await vocabObjects.erase(deckId); }, teachingErasure);
   };
   const readMedia = async (deckId: string, mediaKey: string, res: import('node:http').ServerResponse) => {
     const manifest = await host.snapshot(async tx => {

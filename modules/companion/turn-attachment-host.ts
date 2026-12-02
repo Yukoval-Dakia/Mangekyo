@@ -19,7 +19,7 @@ export function createTurnAttachmentReader(readSource: (tx: ReadTransaction, id:
       .map(({id, rev}) => storage.fact(factId(id), {mode: 'pinned', rev: rev as Revision})));
     const document = textFact && facts[1];
     const preset = document && intakeDocument(document.value).purposePreset;
-    if (preset === 'save_only' && !document?.purpose.includes('teaching')) return;
+    if ((preset === 'save_only' || preset === 'learning') && facts.some(row => !row.purpose.includes('teaching') && !row.purpose.includes('all'))) return;
     const restricted = preset === 'turn_only' || facts.some(row => row.purpose.includes('turn-only'));
     if (restricted) {
       if (!binding || preset !== 'turn_only') return;

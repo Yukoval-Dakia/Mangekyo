@@ -1,4 +1,4 @@
-import { factId, listFactIds, readable, readCurrentFactValues, stableId, type ReadContext, type ReadTransaction } from '@mangekyo/kernel';
+import { createCommandReadContext, factId, listFactIds, readable, readCurrentFactValues, stableId, type ReadContext, type ReadTransaction, type Revision } from '@mangekyo/kernel';
 import { catalogById, catalogHead, memorizeCatalogs, type Catalog, type CatalogEntry } from '@mangekyo/module-content/facts/memorize-catalog';
 import { vocabDeck, vocabDeckChunkId, vocabDeckType, type VocabDeck, type VocabDeckEntry } from '@mangekyo/module-content/facts/vocab-deck';
 import { vocabScheduleType, type MemorizeTaskMode, type SessionRow, type VocabScheduleState } from './memorize-schedule.ts';
@@ -168,16 +168,23 @@ export async function readVocabDecks(tx: ReadTransaction, read: ReadContext) {
     hasAudio: deck.mediaManifest.some(media => media.kind === 'audio'), hasExamples: entries.some(entry => entry.example !== undefined),
   }));
 }
-/** 今日词书编排词池：启用词书词条 + 未撤回个人标词的 key/词头/到期等级（dueDay ≤ day 才算到期）。 */
+/** 今日词书编排词池：启用词书词条 + 仍具教学授权的未撤回个人标词（dueDay ≤ day 才算到期）。 */
 export async function readVocabPracticeWords(tx: ReadTransaction, read: ReadContext, day: string) {
   const schedules = await scheduleMap(tx, read);
+  const teach = createCommandReadContext(tx, 'teaching');
   const words: { key: string; head: string; lang: 'en' | 'zh'; origin: 'imported' | 'personal'; dueLevel?: number }[] = [];
-  for (const row of await readCurrentFactValues(tx, await listFactIds(tx, { types: [studyMarkType] }))) {
-    const value = row.value as { key?: string; head?: string; language?: 'en' | 'zh'; withdrawn?: boolean };
-    if (typeof value.key === 'string' && typeof value.head === 'string' && value.language && value.withdrawn !== true) {
-      const schedule = schedules.get(vocabStudyKey(value.language, value.key));
-      words.push({ key: vocabStudyKey(value.language, value.key), head: value.head, lang: value.language, origin: 'personal', ...(schedule && schedule.dueDay <= day ? { dueLevel: schedule.level } : {}) });
+  for (const row of await readCurrentFactValues(tx, await listFactIds(tx, { types: [studyMarkType], purpose: 'teaching' }))) {
+    const value = row.value as { kind?: string; materialId?: string; materialRev?: number; paperId?: string; paperRev?: number; key?: string; head?: string; language?: 'en' | 'zh'; withdrawn?: boolean };
+    if (typeof value.key !== 'string' || typeof value.head !== 'string' || !value.language || value.withdrawn === true) continue;
+    if (value.kind === 'material') {
+      if (!value.materialId || !value.materialRev || !await readable(() => teach.fact(factId(value.materialId!), { mode: 'pinned', rev: value.materialRev as Revision, requirePurpose: 'teaching' }))) continue;
+    } else if (value.kind === 'question') {
+      const paper = value.paperId && value.paperRev ? await readable(() => read.fact(factId(value.paperId!), { mode: 'pinned', rev: value.paperRev as Revision })) : undefined;
+      const sourceId = (paper?.value as { materialId?: string | null } | undefined)?.materialId;
+      if (!paper || (sourceId && !await readable(() => teach.fact(factId(sourceId), { mode: 'following', requirePurpose: 'teaching' })))) continue;
     }
+    const key = vocabStudyKey(value.language, value.key), schedule = schedules.get(key);
+    words.push({ key, head: value.head, lang: value.language, origin: 'personal', ...(schedule && schedule.dueDay <= day ? { dueLevel: schedule.level } : {}) });
   }
   for (const { deck, entries } of await readVocabDeckBlocks(tx, read)) {
     if (!deck.enabled) continue;
@@ -197,36 +204,40 @@ export async function readMemorizeSessionRows(
   const blocks = catalog || options.deckId === 'personal' ? [] : (await readVocabDeckBlocks(tx, read)).filter(block => options.deckId ? block.id === options.deckId : block.deck.enabled);
   if (options.deckId && !catalog && options.deckId !== 'personal' && !blocks.length) return undefined;
   const rows = new Map<string, SessionRow>();
+  const backtraces = new Map<string, readonly string[]>();
+  const includePersonal = !options.deckId || options.deckId === 'personal';
   const english = memorizeCatalogs[0]!;
-  if (!catalog) for (const entry of await readStudyEntries(tx, readers, answer)) {
+  for (const entry of await readStudyEntries(tx, readers, answer)) {
     const first = entry.occurrences[0], key = vocabStudyKey(entry.language, entry.key);
-    rows.set(key, { key, head: entry.head, lang: entry.language, origin: 'personal',
+    const trace = entry.occurrences.slice(0, 4).map(occurrence => occurrence.id);
+    if (trace.length) backtraces.set(key, trace);
+    if (includePersonal) rows.set(key, { key, head: entry.head, lang: entry.language, origin: 'personal',
       gloss: entry.language === 'en' ? ((catalogHead(english, entry.key) as { definition?: string } | undefined)?.definition ?? '') : '',
-      ...(first ? { example: first.sentence, backtrace: entry.occurrences.slice(0, 4).map(occurrence => occurrence.id) } : {}) });
+      ...(first ? { example: first.sentence, backtrace: trace } : {}) });
   }
   for (const block of blocks) {
     const audio = new Set(block.deck.mediaManifest.filter(media => media.kind === 'audio').map(media => media.key));
     for (const entry of block.entries) {
       const key = vocabStudyKey(entry.lang, entry.head), existing = rows.get(key), audioKey = entry.mediaKeys.find(k => audio.has(k));
+      const backtrace = existing?.backtrace ?? backtraces.get(key);
       rows.set(key, {
         key, head: existing?.head ?? entry.head, lang: entry.lang, gloss: entry.gloss || existing?.gloss || '', origin: 'imported', deckId: block.id,
         ...(entry.phonetic !== undefined ? { phonetic: entry.phonetic } : existing?.phonetic !== undefined ? { phonetic: existing.phonetic } : {}),
         ...(entry.example !== undefined ? { example: entry.example } : existing?.example !== undefined ? { example: existing.example } : {}),
         ...(entry.cloze !== undefined ? { cloze: entry.cloze } : {}),
         ...(audioKey !== undefined ? { audioKey } : existing?.audioKey !== undefined ? { audioKey: existing.audioKey } : {}),
-        ...(existing?.backtrace !== undefined ? { backtrace: existing.backtrace } : {}),
+        ...(backtrace !== undefined ? { backtrace } : {}),
       });
     }
   }
   if (catalog) for (const entry of catalog.entries) {
     const isEn = entry.language === 'en';
     const key = isEn ? vocabStudyKey('en', entry.word) : entry.id;
-    const existing = rows.get(key);
+    const backtrace = backtraces.get(key);
     rows.set(key, {
       key, head: isEn ? entry.word : entry.miss.map(at => entry.sentence[at]).join(''), lang: entry.language, origin: 'catalog',
       gloss: isEn ? entry.definition : entry.hint, example: isEn ? entry.example : entry.sentence,
-      ...(existing?.backtrace !== undefined ? { backtrace: existing.backtrace } : {}),
-      ...(existing?.deckId !== undefined ? { deckId: existing.deckId } : {}),
+      ...(backtrace !== undefined ? { backtrace } : {}),
     });
   }
   const label = catalog ? catalog.title : options.deckId === 'personal' ? '个人生词本' : blocks[0]?.deck.title ?? '今日一组';
