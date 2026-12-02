@@ -1,19 +1,34 @@
 import { useEffect, useState } from 'react';
 import {
-  fetchPlaybookEffectiveness, fetchShadowCalibrationComparisons,
-  type PlaybookEffectivenessItemSummary, type PlaybookEffectivenessResponse, type ShadowCalibrationComparisonReport,
+  fetchPlaybookEffectiveness,
+  fetchShadowCalibrationComparisons,
+  type PlaybookEffectivenessItemSummary,
+  type PlaybookEffectivenessResponse,
+  type ShadowCalibrationComparisonReport,
 } from '../api';
-import { Disclosure } from '../components/Disclosure';
+import { Banner, Chip, Disclosure, LoadingIndicator, type ChipTone } from '../ui';
 
 const VERDICT_LABEL: Record<ShadowCalibrationComparisonReport['verdict'], string> = {
-  insufficient_sample: '证据积累中，尚不足以比较', shadow_wins_ready: 'Shadow 占优（可提议切换）',
-  keep_active: '保持当前线上模型', tied_keep_active: '接近持平，保持当前线上模型',
+  insufficient_sample: '样本积累中',
+  shadow_wins_ready: '新对照方案更准（可切换）',
+  keep_active: '当前判断方案更稳',
+  tied_keep_active: '两套方案接近，保持当前',
 };
+
 const BUCKET_LABEL: Record<PlaybookEffectivenessItemSummary['bucket'], string> = {
-  verified: '已验证有效', inconclusive: '待观察', demoted: '已降权',
+  verified: '已验证有效',
+  inconclusive: '待观察',
+  demoted: '效果不佳已降权',
 };
-const fmtNum = (v: number | null | undefined, pct = false) =>
-  typeof v === 'number' && Number.isFinite(v) ? (pct ? `${(v * 100).toFixed(1)}%` : v.toFixed(3)) : '—';
+
+const BUCKET_TONE: Record<PlaybookEffectivenessItemSummary['bucket'], ChipTone> = {
+  verified: 'sage',
+  inconclusive: 'amber',
+  demoted: 'danger',
+};
+
+const fmtPct = (v: number | null | undefined) =>
+  typeof v === 'number' && Number.isFinite(v) ? `${(v * 100).toFixed(1)}%` : '—';
 
 export function CalibrationAndPlaybooksCard() {
   const [open, setOpen] = useState(false);
@@ -21,58 +36,93 @@ export function CalibrationAndPlaybooksCard() {
   const [shadow, setShadow] = useState<ShadowCalibrationComparisonReport | null>(null);
   const [playbooks, setPlaybooks] = useState<PlaybookEffectivenessResponse | null>(null);
   const [error, setError] = useState('');
+
   useEffect(() => {
     if (!open || shadow || playbooks) return;
     const c = new AbortController();
-    setLoading(true); setError('');
+    setLoading(true);
+    setError('');
     void Promise.allSettled([fetchShadowCalibrationComparisons(c.signal), fetchPlaybookEffectiveness(c.signal)])
       .then(([s, p]) => {
         if (c.signal.aborted) return;
         if (s.status === 'fulfilled') setShadow(s.value);
         if (p.status === 'fulfilled') setPlaybooks(p.value);
-        if (s.status === 'rejected' && p.status === 'rejected') setError('暂时无法读取校准与教法实证数据。');
-      }).finally(() => { if (!c.signal.aborted) setLoading(false); });
+        if (s.status === 'rejected' && p.status === 'rejected') setError('暂时无法读取判断校准与教法记录。');
+      })
+      .finally(() => { if (!c.signal.aborted) setLoading(false); });
     return () => c.abort();
   }, [open, shadow, playbooks]);
-  const items = playbooks ? [...playbooks.verifiedPlaybooks, ...playbooks.inconclusive, ...playbooks.demotedStrategies] : [];
+
+  const items = playbooks
+    ? [...playbooks.verifiedPlaybooks, ...playbooks.inconclusive, ...playbooks.demotedStrategies]
+    : [];
   const insufficient = !shadow || shadow.verdict === 'insufficient_sample' || shadow.recorded.brier === null;
+
   return (
-    <Disclosure variant="card" className="me-v2-card me-v2-calib" open={open} onOpenChange={setOpen}
-      summary={<><strong>判断校准与有效教法</strong><span>查看系统预测准确度、Shadow 对照与实证教法效果。</span></>}>
-      {loading && <p role="status" className="me-v2-empty-inline">正在读取实证记录…</p>}
-      {error && <p role="alert" className="me-v2-alert">{error}</p>}
+    <Disclosure
+      variant="card"
+      className="me-v2-calib"
+      open={open}
+      onOpenChange={setOpen}
+      summary={<><strong>判断校准与有效教法</strong><span>看看系统的把握度准不准，以及哪些讲解方法对你真正有效。</span></>}
+    >
+      {loading && <LoadingIndicator inline label="正在读取校准与教法记录…" />}
+      {error && <Banner tone="danger">{error}</Banner>}
       {!loading && !error && (
         <div className="me-v2-calib-grid">
-          <section className="me-v2-calib-block" aria-label="系统预测校准与 Shadow 对照">
+          <section className="me-v2-calib-block" aria-label="判断校准对账">
             <div className="me-v2-calib-head">
-              <h3>系统预测校准与 Shadow 对照</h3>
-              <span className="me-v2-calib-chip">{shadow ? VERDICT_LABEL[shadow.verdict] : '证据积累中，尚不足以比较'}</span>
+              <h3>系统判断准不准</h3>
+              <Chip>{shadow ? VERDICT_LABEL[shadow.verdict] : '样本积累中'}</Chip>
             </div>
             {insufficient ? (
-              <p className="me-v2-empty-inline">证据积累中，尚不足以比较（当前独立样本 {shadow?.recorded.eligible ?? 0} 条{shadow?.nextEvidenceNeeded ? `，还需 ${shadow.nextEvidenceNeeded} 条` : ''}）。</p>
+              <p className="me-v2-empty-inline">
+                独立作答样本还在积累中（当前 {shadow?.recorded.eligible ?? 0} 次
+                {shadow?.nextEvidenceNeeded ? `，再完成 ${shadow.nextEvidenceNeeded} 次独立作答即可对账` : ''}）。
+              </p>
             ) : (
-              <dl className="me-v2-budget-detail">
-                <div><dt>独立对账样本</dt><dd>{shadow.recorded.eligible} 条（{shadow.recordedMethod ?? '线上'} vs {shadow.shadowMethod ?? 'Shadow'}）</dd></div>
-                <div><dt>Brier 评分（越低越准）</dt><dd>线上 {fmtNum(shadow.recorded.brier)} · Shadow {fmtNum(shadow.shadow.brier)}</dd></div>
-                <div><dt>校准误差 / 分类准确度</dt><dd>误差 {fmtNum(shadow.recorded.calibrationError, true)} / {fmtNum(shadow.shadow.calibrationError, true)} · 准确度 {fmtNum(shadow.recorded.classificationError === null ? null : 1 - shadow.recorded.classificationError, true)}</dd></div>
+              <dl className="me-v2-kv-list">
+                <div><dt>已对账独立作答</dt><dd>{shadow.recorded.eligible} 次</dd></div>
+                <div>
+                  <dt>把握度平均偏差（越低越准）</dt>
+                  <dd>当前 {fmtPct(shadow.recorded.calibrationError)} · 对照 {fmtPct(shadow.shadow.calibrationError)}</dd>
+                </div>
+                <div>
+                  <dt>对错判断命中率</dt>
+                  <dd>{fmtPct(shadow.recorded.classificationError === null ? null : 1 - shadow.recorded.classificationError)}</dd>
+                </div>
               </dl>
             )}
             {shadow?.verdictReason && <p className="me-v2-foot">{shadow.verdictReason}</p>}
           </section>
-          <section className="me-v2-calib-block" aria-label="实证教学方法效果">
+
+          <section className="me-v2-calib-block" aria-label="有效教学方法">
             <div className="me-v2-calib-head">
-              <h3>实证教学方法效果</h3>
-              {playbooks && <span className="me-v2-calib-chip">有效 {playbooks.summary.verifiedCount} · 待观察 {playbooks.summary.inconclusiveCount} · 降权 {playbooks.summary.demotedCount}</span>}
+              <h3>对你有效的教学方法</h3>
+              {playbooks && (
+                <Chip tone="sage">
+                  有效 {playbooks.summary.verifiedCount} · 待观察 {playbooks.summary.inconclusiveCount}
+                </Chip>
+              )}
             </div>
-            {playbooks?.carePaused ? <p className="me-v2-empty-inline">{playbooks.honestyNote || '关怀熔断期间不产出教法推荐或退场建议。'}</p>
-              : items.length === 0 ? <p className="me-v2-empty-inline">暂无已记录的教法实证样本；在独立后测充足前不宣称因果提分。</p>
-              : <ul className="me-v2-calib-list">{items.map(item => (
+            {playbooks?.carePaused ? (
+              <p className="me-v2-empty-inline">{playbooks.honestyNote || '安心暂停期间不调整教法推荐。'}</p>
+            ) : items.length === 0 ? (
+              <p className="me-v2-empty-inline">还没有足够的独立后测样本，证据充分前不武断推荐教法。</p>
+            ) : (
+              <ul className="me-v2-calib-list">
+                {items.map(item => (
                   <li key={`${item.playbookId}:${item.version}`}>
-                    <div className="me-v2-calib-head"><strong>{item.title}</strong><span className={`me-v2-goal-badge me-v2-goal-badge--${item.bucket}`}>{BUCKET_LABEL[item.bucket]}</span></div>
-                    <p className="me-v2-empty-inline">独立后测 {item.posttestCompletedCount} 次 · {item.reasonLabel}</p>
+                    <div className="me-v2-calib-head">
+                      <strong>{item.title}</strong>
+                      <Chip tone={BUCKET_TONE[item.bucket]}>{BUCKET_LABEL[item.bucket]}</Chip>
+                    </div>
+                    <p className="me-v2-empty-inline">独立复测 {item.posttestCompletedCount} 次 · {item.reasonLabel}</p>
                   </li>
-                ))}</ul>}
-            <p className="me-v2-foot">仅依据独立后测样本评估；证据不足时诚实标为「待观察」，不宣称因果提分。</p>
+                ))}
+              </ul>
+            )}
+            <p className="me-v2-foot">仅依据你的独立复测结果评估；证据不足时如实标为「待观察」。</p>
           </section>
         </div>
       )}

@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
-import { api, ApiError, downloadLearnerArchive } from '../api';
-import { Disclosure } from '../components/Disclosure';
+import { api, ApiError, downloadLearnerArchive, requestId } from '../api';
 import { Icon } from '../icons';
-import { purposeChoices, purposePresets, readStoredPurpose, rememberPurpose, type IntakePurpose } from '../intake-purpose';
+import { purposePresets, readStoredPurpose, rememberPurpose, type IntakePurpose } from '../intake-purpose';
 import { ResearchSettings } from '../research';
+import { Banner, Button, Chip, ConnectedGroup, Disclosure, SurfaceCard } from '../ui';
 import { WorkspaceAccessPanel } from '../workspace-access';
+import { AboutUpdatesPanel } from './AboutUpdatesPanel';
+import { ModelBudgetPanel } from './ModelBudgetPanel';
 import type { DataSovereigntyPanelProps } from './types';
 
 type CarePauseState = {
@@ -20,10 +22,6 @@ type CrisisSupportCard = {
   safetyQuestion?: string;
   trustedContact?: string;
   localEmergencyGuidance?: string;
-  regionQuestion?: string;
-  noAutomaticThirdPartyContact?: boolean;
-  noPermanentProfile?: boolean;
-  noHarmContent?: boolean;
 };
 
 type CareSupport = {
@@ -56,94 +54,136 @@ function useCareSupport() {
     return () => controller.abort();
   }, []);
 
-  async function resume() {
+  async function togglePause(active: boolean) {
     if (busy) return;
     setBusy(true);
     setError('');
     try {
-      await api('/care/pause/resume', { method: 'POST', body: {} });
+      await api(active ? '/care/pause/resume' : '/care/pause', {
+        method: 'POST',
+        body: { requestId: requestId() },
+      });
       await load();
     } catch {
-      setError('恢复尚未被确认，请稍后再试。');
+      setError(active ? '恢复尚未确认，请稍后再试。' : '开启安心暂停未成功，请稍后再试。');
     } finally {
       setBusy(false);
     }
   }
 
-  return { state, support, busy, error, resume };
+  return { state, support, busy, error, togglePause };
 }
 
-function DataPurposeCard() {
-  const [purpose, setPurpose] = useState(readStoredPurpose);
-  const [message, setMessage] = useState('');
+function CareSafetyCard() {
+  const { state, support, busy, error, togglePause } = useCareSupport();
+  if (state === 'unsupported') return null;
+  const active = Boolean(support?.pause?.active);
+  const card = support?.card;
+
   return (
-    <article className="me-v2-card" aria-labelledby="me-v2-purpose">
+    <SurfaceCard as="section" className="me-v2-card me-v2-care-top" aria-labelledby="me-v2-care-title">
       <div className="me-v2-card-head">
         <div>
-          <h2 id="me-v2-purpose">交入材料的默认用途</h2>
-          <p className="me-v2-card-sub">用于此浏览器的新交入。交入时可以为这一次另选用途。</p>
+          <div className="me-v2-goal-title-row">
+            <h2 id="me-v2-care-title">安心暂停与支持</h2>
+            {active && <Chip tone="amber">已暂停 24 小时</Chip>}
+          </div>
+          <p className="me-v2-card-sub">
+            觉得疲惫或压力大时，可随时一键暂停后台整理与学习提醒，学习记录保持不变。
+          </p>
         </div>
+        {state === 'ready' && (
+          <Button
+            variant={active ? 'filled' : 'tonal'}
+            loading={busy}
+            onClick={() => void togglePause(active)}
+          >
+            {active ? '恢复学习节奏' : '安心暂停 24 小时'}
+          </Button>
+        )}
       </div>
-      <label className="me-v2-purpose-field">
-        <span id="me-purpose-label">默认用途</span>
-        <select value={purpose} aria-labelledby="me-purpose-label" aria-describedby="me-purpose-description" onChange={event => {
-          const next = event.target.value as IntakePurpose;
-          rememberPurpose(next);
-          const saved = readStoredPurpose();
-          setPurpose(saved);
-          setMessage(saved === next ? '默认用途已保存。' : '这个浏览器无法保存默认用途。');
-        }}>
-          {purposeChoices.map(choice => <option key={choice} value={choice}>{purposePresets[choice].label}</option>)}
-        </select>
-      </label>
-      <p className="me-v2-foot" id="me-purpose-description">{purposePresets[purpose].privacy}</p>
-      <p role="status" className="me-v2-foot me-v2-purpose-status">{message}</p>
-    </article>
+
+      {active && (
+        <Banner tone="amber">
+          <Icon name="lock" /> 当前处于「安心暂停」状态，后台整理与催练已停止
+          {support?.pause?.expiresAt ? `（预计至 ${new Date(support.pause.expiresAt).toLocaleString()}）` : ''}。
+        </Banner>
+      )}
+
+      {card && (
+        <div className="me-v2-care-card">
+          <p><strong>{card.title ?? '需要支持时'}</strong></p>
+          {card.safetyQuestion && <p className="me-v2-copy">{card.safetyQuestion}</p>}
+          {card.trustedContact && <p className="me-v2-copy">{card.trustedContact}</p>}
+          {card.localEmergencyGuidance && <p className="me-v2-copy">{card.localEmergencyGuidance}</p>}
+        </div>
+      )}
+
+      {error && <Banner tone="danger">{error}</Banner>}
+    </SurfaceCard>
   );
 }
 
-function ErasureCard({ render }: { render?: (() => React.ReactNode) | undefined }) {
-  const { state, support, busy, error, resume } = useCareSupport();
+const PRIMARY_PURPOSES: readonly IntakePurpose[] = ['learning', 'save_only'];
+const ENHANCED_PURPOSES: readonly IntakePurpose[] = ['turn_only', 'ephemeral_24h'];
+
+function DataPurposeCard() {
+  const [purpose, setPurpose] = useState<IntakePurpose>(readStoredPurpose);
+  const [message, setMessage] = useState('');
+  const isEnhanced = ENHANCED_PURPOSES.includes(purpose);
+
+  function selectPurpose(next: IntakePurpose) {
+    rememberPurpose(next);
+    const saved = readStoredPurpose();
+    setPurpose(saved);
+    setMessage(saved === next ? `默认用途已切换为「${purposePresets[saved].label}」。` : '当前浏览器无法保存默认用途。');
+  }
+
   return (
-    <article className="me-v2-card" aria-labelledby="me-v2-erasure">
+    <SurfaceCard as="article" className="me-v2-card" aria-labelledby="me-v2-purpose">
       <div className="me-v2-card-head">
         <div>
-          <h3 id="me-v2-erasure">原件删除</h3>
-          <p className="me-v2-card-sub">查看已提交的删除请求与清除进度。</p>
+          <h2 id="me-v2-purpose">新交入材料的默认用途</h2>
+          <p className="me-v2-card-sub">用于本设备之后的新交入，每次交入时仍可临时单独调整。</p>
         </div>
       </div>
-      {state === 'ready' && support?.pause?.active && support.card && (
-        <div className="me-v2-care-card">
-          <p>
-            <Icon name="lock" /> <strong>{support.card.title ?? '需要帮助'}</strong>
-          </p>
-          {support.card.safetyQuestion && <p className="me-v2-copy">{support.card.safetyQuestion}</p>}
-          {support.card.trustedContact && <p className="me-v2-copy">{support.card.trustedContact}</p>}
-          {support.card.localEmergencyGuidance && (
-            <p className="me-v2-copy">{support.card.localEmergencyGuidance}</p>
-          )}
+
+      <ConnectedGroup
+        role="radiogroup"
+        ariaLabel="默认材料用途"
+        value={PRIMARY_PURPOSES.includes(purpose) ? purpose : ('' as IntakePurpose)}
+        onChange={selectPurpose}
+        options={PRIMARY_PURPOSES.map(choice => ({
+          value: choice,
+          label: purposePresets[choice].label,
+        }))}
+      />
+
+      <p className="me-v2-foot" id="me-purpose-description">{purposePresets[purpose].privacy}</p>
+
+      <Disclosure
+        variant="inline"
+        defaultOpen={isEnhanced}
+        summary={isEnhanced ? `隐私增强（当前：${purposePresets[purpose].label}）` : '隐私增强选项（仅本轮 / 24h 临时）'}
+      >
+        <div className="me-v2-enhanced-purpose">
+          <ConnectedGroup
+            role="radiogroup"
+            size="sm"
+            ariaLabel="隐私增强用途"
+            value={isEnhanced ? purpose : ('' as IntakePurpose)}
+            onChange={selectPurpose}
+            options={ENHANCED_PURPOSES.map(choice => ({
+              value: choice,
+              label: purposePresets[choice].label,
+            }))}
+          />
+          <p className="me-v2-foot">仅本轮：仅在你主动附给同伴的那一轮可见；临时 24h：处理完或 24 小时后自动清除原件。</p>
         </div>
-      )}
-      {state === 'ready' && support?.pause?.active && (
-        <div className="me-v2-pause" role="status">
-          <p>
-            <Icon name="lock" /> 当前处于「安心暂停」状态，后台教研与催练已停止。
-            {support.pause.expiresAt && ` 预计至 ${new Date(support.pause.expiresAt).toLocaleString()}。`}
-          </p>
-          <button type="button" className="me-v2-tonal" disabled={busy} onClick={() => void resume()}>
-            {busy ? '正在恢复…' : '恢复后台教研与催练'}
-          </button>
-          {error && <p role="alert" className="me-v2-alert">{error}</p>}
-        </div>
-      )}
-      {render ? (
-        <div className="me-v2-slot">{render()}</div>
-      ) : (
-        <p className="me-v2-empty-inline">
-          暂时无法查看原件删除请求。
-        </p>
-      )}
-    </article>
+      </Disclosure>
+
+      {message && <Banner tone="sage">{message}</Banner>}
+    </SurfaceCard>
   );
 }
 
@@ -151,56 +191,124 @@ function DataExportCard() {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
+
   async function handleExport() {
     if (busy) return;
-    setBusy(true); setStatus(''); setError('');
+    setBusy(true);
+    setStatus('');
+    setError('');
     try {
       const res = await downloadLearnerArchive();
-      setStatus(`已下载 ${res.filename}（${res.factCount} 条记录，${res.derivationCount} 条派生判断，水位 ${res.deletionWatermark}）。`);
+      setStatus(`已下载 ${res.filename}（含 ${res.factCount} 条学习记录、${res.derivationCount} 条分析结论）。`);
     } catch (failure) {
       setError(failure instanceof ApiError ? failure.message : '导出失败，请检查本机服务后重试。');
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+    }
   }
+
   return (
-    <article className="me-v2-card" aria-labelledby="me-v2-export">
+    <SurfaceCard as="article" className="me-v2-card" aria-labelledby="me-v2-export">
       <div className="me-v2-card-head">
         <div>
           <h2 id="me-v2-export">导出我的全部学习数据</h2>
-          <p className="me-v2-card-sub">包含全部有效学习记录、修订历史、有效与历史派生判断（含来源/方法/用途）及删除水位标记。</p>
+          <p className="me-v2-card-sub">包含全部有效学习记录、修改历史与分析结论（含来源与用途说明）。</p>
         </div>
-        <button type="button" className="me-v2-pill-button" disabled={busy} onClick={() => void handleExport()}>
-          {busy ? '正在导出…' : '下载 JSON 归档'}
-        </button>
+        <Button variant="tonal" loading={busy} onClick={() => void handleExport()}>
+          下载个人归档
+        </Button>
       </div>
-      <p className="me-v2-foot">不含已永久删除的内容与 24 小时临时不留存（ephemeral_24h）载荷。</p>
-      {status && <p role="status" className="me-v2-campaign-notice is-ok">{status}</p>}
-      {error && <p role="alert" className="me-v2-alert">{error}</p>}
-    </article>
+      <p className="me-v2-foot">不含已永久删除的内容，也不含 24 小时临时不留存的原件。</p>
+      {status && <Banner tone="sage">{status}</Banner>}
+      {error && <Banner tone="danger">{error}</Banner>}
+    </SurfaceCard>
   );
 }
 
-export function DataSovereigntyPanel({ renderNotionSettings, renderErasure, onNavigate }: DataSovereigntyPanelProps) {
-  const [accessOpen, setAccessOpen] = useState(
-    () => new URLSearchParams(location.search).get('section') === 'data',
-  );
-  const [notionReturn] = useState(() => new URLSearchParams(location.search).has('notion'));
+export function DataSovereigntyPanel({
+  settings,
+  onOpenSettings,
+  renderNotionSettings,
+  renderErasure,
+  onNavigate,
+}: DataSovereigntyPanelProps) {
+  const params = new URLSearchParams(location.search);
+  const initialSection = params.get('section');
+  const [accessOpen, setAccessOpen] = useState(() => initialSection === 'data');
+  const [modelsOpen, setModelsOpen] = useState(() => initialSection === 'models');
+  const [aboutOpen, setAboutOpen] = useState(() => initialSection === 'about');
+  const [notionReturn] = useState(() => params.has('notion'));
+
+  useEffect(() => {
+    const sync = () => {
+      const next = new URLSearchParams(location.search).get('section');
+      if (next === 'data') setAccessOpen(true);
+      if (next === 'models') setModelsOpen(true);
+      if (next === 'about') setAboutOpen(true);
+    };
+    window.addEventListener('popstate', sync);
+    return () => window.removeEventListener('popstate', sync);
+  }, []);
+
   return (
     <div className="me-v2-stack">
+      <CareSafetyCard />
       <DataPurposeCard />
       <DataExportCard />
+
       <div className="me-v2-disclosures">
-        <Disclosure open={accessOpen} onOpenChange={setAccessOpen}
-          summary={<><strong>学习记录授权</strong><span>查看同伴能用哪些记录，或撤回教学授权。</span></>}>
-          {accessOpen && <WorkspaceAccessPanel onNavigate={onNavigate} />}
+        <Disclosure
+          open={modelsOpen}
+          onOpenChange={setModelsOpen}
+          summary={<><strong>模型与后台整理</strong><span>配置同伴模型、任务分流与自动备课开关。</span></>}
+        >
+          <div className="me-v2-disclosure-body">
+            <ModelBudgetPanel settings={settings} onOpenSettings={onOpenSettings} onNavigate={onNavigate} />
+          </div>
         </Disclosure>
-        {renderNotionSettings && <Disclosure defaultOpen={notionReturn}
-          summary={<><strong>Notion 连接</strong><span>选择同伴可读取的页面。</span></>}>
-          <div className="me-v2-disclosure-body">{renderNotionSettings()}</div>
-        </Disclosure>}
-        <Disclosure summary={<><strong>删除进度</strong><span>查看已发起的原件删除请求。</span></>}>
-          <ErasureCard render={renderErasure} />
+
+        <Disclosure
+          open={accessOpen}
+          onOpenChange={setAccessOpen}
+          summary={<><strong>学习记录授权</strong><span>查看同伴能用哪些记录，或随时撤回教学授权。</span></>}
+        >
+          <div className="me-v2-disclosure-body">
+            <WorkspaceAccessPanel onNavigate={onNavigate} />
+          </div>
         </Disclosure>
-        <ResearchSettings privacy />
+
+        {renderNotionSettings && (
+          <Disclosure
+            defaultOpen={notionReturn}
+            summary={<><strong>Notion 连接</strong><span>授权同伴只读你指定的 Notion 笔记。</span></>}
+          >
+            <div className="me-v2-disclosure-body">{renderNotionSettings()}</div>
+          </Disclosure>
+        )}
+
+        <Disclosure summary={<><strong>原件删除进度</strong><span>查看已发起的永久删除请求与清理状态。</span></>}>
+          <div className="me-v2-disclosure-body">
+            {renderErasure
+              ? <div className="me-v2-slot">{renderErasure()}</div>
+              : <p className="me-v2-empty-inline">暂时无法查看原件删除请求。</p>}
+          </div>
+        </Disclosure>
+
+        <Disclosure summary={<><strong>后台资料保留期</strong><span>设置空闲分析资料的保留天数。</span></>}>
+          <div className="me-v2-disclosure-body">
+            <ResearchSettings privacy />
+          </div>
+        </Disclosure>
+
+        <Disclosure
+          open={aboutOpen}
+          onOpenChange={setAboutOpen}
+          summary={<><strong>版本与安全更新</strong><span>查看当前版本、检查更新与安全回退。</span></>}
+        >
+          <div className="me-v2-disclosure-body">
+            <AboutUpdatesPanel />
+          </div>
+        </Disclosure>
       </div>
     </div>
   );

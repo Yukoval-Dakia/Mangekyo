@@ -85,11 +85,11 @@ export function ErasureProgress({id,initial,start,onReset}:{id:string;initial:In
     <h1>原件删除进度</h1>
     <ol aria-label="永久删除三个阶段" aria-live="polite">
       <li aria-current={receipt && !onlinePurged ? 'step' : undefined}>
-        {receipt ? `在线访问已立即阻断并写入防复活墓碑（代次 #${receipt.generation}）` : '等待确认在线访问阻断'}
+        {receipt ? '在线访问已立即停止并锁定删除状态' : '等待确认停止在线访问'}
       </li>
-      <li>{onlinePurged ? '在线数据库载荷、效果记录与本机原件已清除' : receipt ? '在线数据库载荷与效果记录已清除，本机原件待重试' : '等待在线清除回执'}</li>
+      <li>{onlinePurged ? '在线学习记录与本机原件均已清除' : receipt ? '在线记录已清除，本机原件待重试清理' : '等待在线清除确认'}</li>
       <li aria-current={onlinePurged ? 'step' : undefined}>
-        离线备份、其他未同步设备与外部副本无法远端核实。设备重连时同步删除水位，拦截旧请求。
+        离线备份、其他未同步设备与外部副本无法远端核实；设备重连时会自动同步删除记录，拦截旧数据回流。
       </li>
     </ol>
     {error && <p role="alert">{error}</p>}

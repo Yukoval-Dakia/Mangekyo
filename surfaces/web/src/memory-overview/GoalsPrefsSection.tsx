@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import type { MemoryActionSpec, MemoryNetworkView, NetworkDirective } from './types';
+import { Button, SurfaceCard } from '../ui';
 import { postMemoryPreference } from './memory-overview-data';
+import type { MemoryActionSpec, MemoryNetworkView, NetworkDirective } from './types';
 
 function DirectiveRow({
   directive,
@@ -23,13 +24,9 @@ function DirectiveRow({
   async function run(task: () => Promise<void>) {
     setBusy(true);
     setError('');
-    try {
-      await task();
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : '操作未完成。');
-    } finally {
-      setBusy(false);
-    }
+    try { await task(); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : '操作未完成。'); }
+    finally { setBusy(false); }
   }
 
   function save() {
@@ -48,32 +45,49 @@ function DirectiveRow({
   return (
     <li className="mn-directive" id={`mn-node-${directive.id}`}>
       {editing ? (
-        <form className="mn-inline-edit" onSubmit={event => { event.preventDefault(); void save(); }}>
+        <form className="mn-inline-edit" onSubmit={event => { event.preventDefault(); save(); }}>
           <input value={text} onChange={event => setText(event.target.value)} maxLength={120} />
-          <button type="submit" className="primary-button" disabled={busy}>保存</button>
-          <button type="button" className="text-button" onClick={() => setEditing(false)}>取消</button>
+          <Button type="submit" variant="filled" size="sm" disabled={busy}>保存</Button>
+          <Button type="button" variant="text" size="sm" onClick={() => setEditing(false)}>取消</Button>
         </form>
       ) : (
         <span>{directive.text}</span>
       )}
       <div className="mn-keypoint-actions">
-        <button type="button" className="text-button" disabled={busy} aria-pressed={directive.held}
-          onClick={() => void run(() => onToggleHold(directive.id, !directive.held))}>
+        <Button
+          variant="text"
+          size="sm"
+          disabled={busy}
+          aria-pressed={directive.held}
+          onClick={() => void run(() => onToggleHold(directive.id, !directive.held))}
+        >
           {directive.held ? '恢复带入' : '暂不带入'}
-        </button>
-        <button type="button" className="text-button" disabled={busy} onClick={() => setEditing(true)}>更正</button>
-        <button type="button" className="text-button danger" disabled={busy}
+        </Button>
+        <Button
+          variant="text"
+          size="sm"
+          disabled={busy}
+          onClick={() => { setText(directive.text); setError(''); setEditing(true); }}
+        >
+          更正
+        </Button>
+        <Button
+          variant="text"
+          size="sm"
+          className="mn-danger-link"
+          disabled={busy}
           onClick={() => void run(async () => {
             if (directive.forget) await onForget(directive.forget, directive.id);
             else {
               await postMemoryPreference({ requestId: crypto.randomUUID(), action: 'retract', expectedRev: directive.rev }, directive.id);
               onChanged();
             }
-          })}>
+          })}
+        >
           移除
-        </button>
+        </Button>
       </div>
-      {error && <p role="alert">{error}</p>}
+      {error && <p className="mn-error-line" role="alert">{error}</p>}
     </li>
   );
 }
@@ -84,12 +98,14 @@ export function GoalsPrefsSection({
   onForget,
   onChanged,
   onToggleHold,
+  onNavigate,
 }: {
   directives: MemoryNetworkView['directives'];
   onCorrect: (spec: MemoryActionSpec, text?: string) => Promise<void>;
   onForget: (spec: MemoryActionSpec, id: string) => Promise<void>;
   onChanged: () => void;
   onToggleHold: (id: string, held: boolean) => Promise<void>;
+  onNavigate?: ((href: string) => void) | undefined;
 }) {
   const [adding, setAdding] = useState(false);
   const [text, setText] = useState('');
@@ -104,12 +120,14 @@ export function GoalsPrefsSection({
         <h2 id="mn-goals-title">我的目标与偏好</h2>
       </div>
       <div className="mn-goals-grid">
-        <div className="mn-goal-cell" id={directives.goal ? `mn-node-${directives.goal.witnessId}` : undefined}>
+        <SurfaceCard className="mn-goal-cell" id={directives.goal ? `mn-node-${directives.goal.witnessId}` : undefined}>
           <h3>当前目标</h3>
-          <p>{directives.goal?.text ?? '还没有设定目标，可以在「目标」页写下。'}</p>
-          <a className="text-button" href="/me?section=goals">管理目标</a>
-        </div>
-        <div className="mn-goal-cell">
+          <p>{directives.goal?.text ?? '还没有设定目标，可以在「目标与节奏」页写下。'}</p>
+          <Button variant="text" size="sm" href="/me?section=goals" onNavigate={onNavigate}>
+            管理目标
+          </Button>
+        </SurfaceCard>
+        <SurfaceCard className="mn-goal-cell">
           <h3>我的学习偏好</h3>
           <ul>
             {preferences.map(item => (
@@ -118,38 +136,38 @@ export function GoalsPrefsSection({
             {!preferences.length && <li className="mn-empty">还没有保存偏好。</li>}
           </ul>
           {adding ? (
-            <form className="mn-inline-edit" onSubmit={event => {
-              event.preventDefault();
-              if (busy) return;
-              if (!text.trim()) {
-                setAddError('请先写下一条学习偏好。');
-                return;
-              }
-              void (async () => {
-                setBusy(true);
-                setAddError('');
-                try {
-                  await postMemoryPreference({ requestId: crypto.randomUUID(), text });
-                  setText('');
-                  setAdding(false);
-                  onChanged();
-                } catch (failure) {
-                  setAddError(failure instanceof Error ? failure.message : '暂时无法保存偏好，请稍后再试。');
-                } finally {
-                  setBusy(false);
-                }
-              })();
-            }}>
+            <form
+              className="mn-inline-edit"
+              onSubmit={event => {
+                event.preventDefault();
+                if (busy) return;
+                if (!text.trim()) { setAddError('请先写下一条学习偏好。'); return; }
+                void (async () => {
+                  setBusy(true);
+                  setAddError('');
+                  try {
+                    await postMemoryPreference({ requestId: crypto.randomUUID(), text });
+                    setText('');
+                    setAdding(false);
+                    onChanged();
+                  } catch (failure) {
+                    setAddError(failure instanceof Error ? failure.message : '暂时无法保存偏好，请稍后再试。');
+                  } finally {
+                    setBusy(false);
+                  }
+                })();
+              }}
+            >
               <input value={text} onChange={event => setText(event.target.value)} maxLength={120} placeholder="例如：先给提示，不要直接给答案" />
-              <button type="submit" className="primary-button" disabled={busy}>保存</button>
-              <button type="button" className="text-button" disabled={busy} onClick={() => { setAdding(false); setAddError(''); }}>取消</button>
-              {addError && <p role="alert">{addError}</p>}
+              <Button type="submit" variant="filled" size="sm" disabled={busy}>保存</Button>
+              <Button type="button" variant="text" size="sm" disabled={busy} onClick={() => { setAdding(false); setAddError(''); }}>取消</Button>
+              {addError && <p className="mn-error-line" role="alert">{addError}</p>}
             </form>
           ) : (
-            <button type="button" className="tonal-button" onClick={() => setAdding(true)}>+ 告诉同伴一条偏好</button>
+            <Button variant="tonal" size="sm" onClick={() => setAdding(true)}>+ 告诉同伴一条偏好</Button>
           )}
-        </div>
-        <div className="mn-goal-cell">
+        </SurfaceCard>
+        <SurfaceCard className="mn-goal-cell">
           <h3>我明确不想用的</h3>
           <ul>
             {refusals.map(item => (
@@ -157,7 +175,7 @@ export function GoalsPrefsSection({
             ))}
             {!refusals.length && <li className="mn-empty">没有拒绝边界。</li>}
           </ul>
-        </div>
+        </SurfaceCard>
       </div>
     </section>
   );

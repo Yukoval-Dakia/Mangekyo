@@ -1,20 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type {
-  MemoryActionSpec,
-  MemoryOverviewPanelProps,
-  MemoryOverviewState,
-} from './types';
-import { memoryOverviewDefaults, postGardeningUndo, postMemoryHold, runActionSpec } from './memory-overview-data';
-import { GardeningHealthBar } from './GardeningHealthBar';
-import { KeypointsPreviewCard } from './KeypointsPreviewCard';
-import { memoryReturnHref, ThreadCardsSection } from './ThreadCardsSection';
-import { GoalsPrefsSection } from './GoalsPrefsSection';
-import { StatusDrawer, UnknownsSection } from './MemoryNetworkExtras';
-import { latestKey, synchronizeDeletion } from '../deletion-watermark';
 import { requestId } from '../api';
+import { latestKey, synchronizeDeletion } from '../deletion-watermark';
 import { pendingErasures, readErasure } from '../erasure';
+import { Banner, Button, LoadingIndicator } from '../ui';
+import { GardeningHealthBar } from './GardeningHealthBar';
+import { GoalsPrefsSection } from './GoalsPrefsSection';
+import { KeypointsPreviewCard } from './KeypointsPreviewCard';
+import { memoryOverviewDefaults, postGardeningUndo, postMemoryHold, runActionSpec } from './memory-overview-data';
+import { StatusDrawer, UnknownsSection } from './MemoryNetworkExtras';
+import { memoryReturnHref, ThreadCardsSection } from './ThreadCardsSection';
+import type { MemoryActionSpec, MemoryOverviewPanelProps, MemoryOverviewState } from './types';
 
-type ForgetUndo = { undo?: MemoryActionSpec };
+type ForgetSnack = { message: string; undo?: MemoryActionSpec };
 const memoryChangeKey = 'mangekyo:memory-change';
 
 export function MemoryOverviewPanel({
@@ -31,13 +28,16 @@ export function MemoryOverviewPanel({
   const [reloadKey, setReloadKey] = useState(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [previewExpanded, setPreviewExpanded] = useState(false);
-  const [snack, setSnack] = useState<ForgetUndo | null>(null);
+  const [snack, setSnack] = useState<ForgetSnack | null>(null);
   const snackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [error, setError] = useState('');
-  // Owned by the panel: a reload swaps the drawer subtree (status -> loading), so the undo outcome must outlive it.
   const [undoNotice, setUndoNotice] = useState<{ ok: boolean; title: string } | null>(null);
   const undoNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => { if (undoNoticeTimer.current) clearTimeout(undoNoticeTimer.current); }, []);
+
+  useEffect(() => () => {
+    if (undoNoticeTimer.current) clearTimeout(undoNoticeTimer.current);
+    if (snackTimer.current) clearTimeout(snackTimer.current);
+  }, []);
 
   const reload = useCallback(() => setReloadKey(key => key + 1), []);
   const changed = useCallback(() => {
@@ -61,30 +61,23 @@ export function MemoryOverviewPanel({
   useEffect(() => {
     if (initialOverview) return;
     let cancelled = false;
-    // Keep the previous snapshot on screen while refreshing: an undo reload must not tear down the open
-    // drawer (and its top-layer feedback) just to show a loading line for a few hundred milliseconds.
-    setState(previous => previous.status === 'ready' ? previous : { status: 'loading' });
+    setState(previous => (previous.status === 'ready' ? previous : { status: 'loading' }));
     fetchJson('/memory/overview')
       .then(data => { if (!cancelled) setState({ status: 'ready', data }); })
-      .catch(error => {
+      .catch(err => {
         if (cancelled) return;
-        const status = (error as Error & { status?: number }).status;
+        const status = (err as Error & { status?: number }).status;
         setState({
           status: 'error',
           code: status === 404 ? 'not-found' : status === 0 ? 'parse' : 'network',
-          message: status === 404 ? '记忆总览服务尚未就绪。' : '暂时无法读取记忆总览。',
+          message: status === 404 ? '学情与记忆服务尚未就绪。' : '暂时无法读取学情与记忆概览。',
         });
       });
     return () => { cancelled = true; };
   }, [fetchJson, initialOverview, reloadKey]);
 
   const network = state.status === 'ready' ? state.data.memoryNetwork : undefined;
-
-  const heldIds = new Set(network?.heldIds);
-
-  useEffect(() => () => {
-    if (snackTimer.current) clearTimeout(snackTimer.current);
-  }, []);
+  const heldIds = useMemo(() => new Set(network?.heldIds), [network?.heldIds]);
 
   const runSpec = useCallback(async (spec: MemoryActionSpec, text?: string) => {
     await runActionSpec({ ...spec, body: { ...spec.body, ...(text ? { text } : {}), requestId: requestId() } });
@@ -93,8 +86,9 @@ export function MemoryOverviewPanel({
 
   const scheduleSnackDismiss = useCallback(() => {
     if (snackTimer.current) clearTimeout(snackTimer.current);
-    snackTimer.current = setTimeout(() => setSnack(null), 6000);
+    snackTimer.current = setTimeout(() => setSnack(null), 5000);
   }, []);
+
   const pauseSnackDismiss = useCallback(() => {
     if (snackTimer.current) { clearTimeout(snackTimer.current); snackTimer.current = null; }
   }, []);
@@ -105,9 +99,12 @@ export function MemoryOverviewPanel({
       memory?: { undo_token?: string };
     } | null;
     const token = receipt?.memory?.undo_token;
-    setSnack(token && receipt?.id ? {
-      undo: { method: 'POST', path: `/api/memory/claims/${encodeURIComponent(receipt.id)}/undo`, body: { undo_token: token } },
-    } : {});
+    setSnack(token && receipt?.id
+      ? {
+          message: '这条记忆已移出同伴参考，5 秒内可撤销。',
+          undo: { method: 'POST', path: `/api/memory/claims/${encodeURIComponent(receipt.id)}/undo`, body: { undo_token: token } },
+        }
+      : { message: '这条记忆已移出同伴参考。' });
     scheduleSnackDismiss();
     void synchronizeDeletion().catch(() => {});
     changed();
@@ -130,7 +127,6 @@ export function MemoryOverviewPanel({
     changed();
   }, [changed]);
 
-  // The outcome is reported inside the drawer (top layer); an outside snackbar would sit under the dialog backdrop.
   const undoGardening = useCallback(async (item: import('./types').GardeningRecentItem): Promise<boolean> => {
     setUndoNotice(null);
     try {
@@ -143,6 +139,7 @@ export function MemoryOverviewPanel({
       return false;
     }
   }, [changed]);
+
   useEffect(() => {
     if (!undoNotice) return;
     if (undoNoticeTimer.current) clearTimeout(undoNoticeTimer.current);
@@ -157,55 +154,65 @@ export function MemoryOverviewPanel({
   }, [state]);
 
   const gardening = state.status === 'ready' ? state.data.gardening : undefined;
-  const hasActivity = network ? network.recentActivity.corrections + network.recentActivity.forgotten > 0 || Boolean(gardening?.recent.length) : false;
-  const erasures = pendingErasures().map(id => ({ id, blocked: readErasure(id)?.receipt?.blocked === true }));
-  const sourceLinks = new Map<string, { href: string; label: string }>();
-  if (network?.directives.goal) sourceLinks.set(network.directives.goal.witnessId, { href: '#mn-node-' + network.directives.goal.witnessId, label: '当前目标' });
-  for (const item of network?.directives.items ?? [])
-    sourceLinks.set(item.id, { href: '#mn-node-' + item.id, label: item.kind === 'refusal' ? '明确拒绝' : '学习偏好' });
-  for (const thread of network?.threads ?? []) {
-    if (thread.status === 'unknown') continue;
-    const node = { href: '#mn-node-' + thread.conceptId, label: thread.title };
-    sourceLinks.set(thread.conceptId, node);
-    for (const item of thread.misconceptions) sourceLinks.set(item.id, node);
-    for (const attempt of thread.attempts) {
-      if (!attempt.href) continue;
-      const id = new URL(attempt.href, location.origin).searchParams.get('attempt');
-      if (id) sourceLinks.set(id, { href: memoryReturnHref(attempt.href), label: '原题作答' });
+  const hasActivity = network
+    ? network.recentActivity.corrections + network.recentActivity.forgotten > 0 || Boolean(gardening?.recent.length)
+    : false;
+  const erasures = useMemo(
+    () => pendingErasures().map(id => ({ id, blocked: readErasure(id)?.receipt?.blocked === true })),
+    [reloadKey],
+  );
+
+  const sourceLinks = useMemo(() => {
+    const map = new Map<string, { href: string; label: string }>();
+    if (network?.directives.goal) {
+      map.set(network.directives.goal.witnessId, { href: '#mn-node-' + network.directives.goal.witnessId, label: '当前目标' });
     }
-  }
+    for (const item of network?.directives.items ?? []) {
+      map.set(item.id, { href: '#mn-node-' + item.id, label: item.kind === 'refusal' ? '明确拒绝' : '学习偏好' });
+    }
+    for (const thread of network?.threads ?? []) {
+      if (thread.status === 'unknown') continue;
+      const node = { href: '#mn-node-' + thread.conceptId, label: thread.title };
+      map.set(thread.conceptId, node);
+      for (const item of thread.misconceptions) map.set(item.id, node);
+      for (const attempt of thread.attempts) {
+        if (!attempt.href) continue;
+        const id = new URL(attempt.href, location.origin).searchParams.get('attempt');
+        if (id) map.set(id, { href: memoryReturnHref(attempt.href), label: '原题作答' });
+      }
+    }
+    return map;
+  }, [network]);
 
   return (
     <section className="memory-network mn" aria-labelledby={hideHeading ? undefined : 'memory-network-title'}>
       {!hideHeading && (
         <header className="mn-head">
           <div>
-            <h1 id="memory-network-title">记忆网络</h1>
-            <p className="mn-sub">同伴记住了什么、为什么，以及你可以怎样改写它。</p>
+            <h2 id="memory-network-title">记忆网络</h2>
+            <p className="mn-sub">同伴记住了什么、为什么这样判断，以及你可以随时改写或遗忘。</p>
           </div>
           {(hasActivity || erasures.length > 0) && network && (
-            <button type="button" className="mn-status-pill" onClick={() => setDrawerOpen(true)}>
-              {hasActivity ? `近 7 天 ${network.recentActivity.corrections + network.recentActivity.forgotten} 条记忆已更新` : '查看原件删除进度'}
-            </button>
+            <Button variant="tonal" size="sm" onClick={() => setDrawerOpen(true)}>
+              {hasActivity ? `近 7 天 ${network.recentActivity.corrections + network.recentActivity.forgotten} 条更新` : '查看状态记录'}
+            </Button>
           )}
         </header>
       )}
 
       {renderHeaderExtra?.()}
-      {error && <p role="alert">{error}</p>}
-
-      {state.status === 'loading' && <p className="mn-notice">正在读取你的记忆网络…</p>}
+      {error && <Banner tone="danger">{error}</Banner>}
+      {state.status === 'loading' && <LoadingIndicator inline label="正在读取学情与记忆…" />}
 
       {state.status === 'error' && (
-        <div className="mn-notice is-error" role="alert">
-          <p>{state.message}</p>
-          <button type="button" className="tonal-button" onClick={reload}>重新加载</button>
-        </div>
+        <Banner tone="danger" action={<Button variant="tonal" size="sm" onClick={reload}>重新加载</Button>}>
+          {state.message}
+        </Banner>
       )}
 
       {state.status === 'ready' && network && (
         <>
-          <GardeningHealthBar health={gardening} onOpenLog={() => setDrawerOpen(true)} />
+          <GardeningHealthBar health={gardening} onOpenLog={() => setDrawerOpen(true)} onNavigate={onNavigate} />
           <KeypointsPreviewCard
             keypoints={network.keypoints}
             expanded={previewExpanded}
@@ -213,6 +220,7 @@ export function MemoryOverviewPanel({
             heldIds={heldIds}
             sourceLinks={sourceLinks}
             hypothesisActions={hypothesisActions}
+            onNavigate={onNavigate}
             onToggleHold={toggleHold}
             onCorrect={runSpec}
             onForget={forgetWithUndo}
@@ -232,6 +240,7 @@ export function MemoryOverviewPanel({
             onForget={forgetWithUndo}
             onChanged={changed}
             onToggleHold={toggleHold}
+            onNavigate={onNavigate}
           />
           <UnknownsSection unknowns={network.unknowns} onNavigate={onNavigate} />
           <StatusDrawer
@@ -245,12 +254,13 @@ export function MemoryOverviewPanel({
             gardening={gardening}
             undoNotice={undoNotice}
             onUndoGardening={undoGardening}
+            onNavigate={onNavigate}
           />
         </>
       )}
 
       {state.status === 'ready' && !network && (
-        <p className="mn-notice">记忆网络视图暂未就绪，稍后可重试。</p>
+        <p className="mn-muted">学情与记忆视图暂未就绪，稍后可重试。</p>
       )}
 
       {snack && (
@@ -262,8 +272,10 @@ export function MemoryOverviewPanel({
           onFocus={pauseSnackDismiss}
           onBlur={scheduleSnackDismiss}
         >
-          <span>这条记忆已隐藏。</span>
-          {snack.undo && <button type="button" className="mn-snackbar-undo" onClick={() => void undoForget()}>撤销</button>}
+          <span>{snack.message}</span>
+          {snack.undo && (
+            <button type="button" className="mn-snackbar-undo" onClick={() => void undoForget()}>撤销</button>
+          )}
         </div>
       )}
     </section>

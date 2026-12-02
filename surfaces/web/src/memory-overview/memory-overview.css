@@ -1,629 +1,403 @@
-/* 「我 → 记忆网络」 M3E 布局：顶部透明预览 + 三组主体区 + 状态抽屉。 */
-.mn {
-  display: grid;
-  gap: 20px;
-  max-width: 960px;
-  margin: 0 auto;
-  color: var(--ink);
-}
-
-.mn-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.mn-head h1 {
-  font-size: 24px;
-  font-weight: 680;
-  margin: 0 0 4px;
-}
-
-.mn-sub,
-.mn-muted,
-.mn-empty {
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.mn-status-pill {
-  border: none;
-  border-radius: 999px;
-  background: var(--soft-green);
-  color: var(--forest);
-  font-size: 12.5px;
-  padding: 6px 12px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.mn-health-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 16px;
-  margin: 0 0 14px;
-  padding: 10px 16px;
-  border-radius: 16px;
-  background: color-mix(in srgb, var(--soft-green) 55%, transparent);
-  color: var(--forest);
-  font-size: 13px;
-  line-height: 1.5;
-}
-
-.mn-health-actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-}
-
-.mn-health-actions .text-button {
-  color: var(--forest);
-  font-size: 13px;
-}
-
-.mn-gardening-log {
-  grid-column: 1 / -1;
-}
-
-.mn-gardening-log ul {
-  list-style: none;
-  margin: 6px 0 0;
-  padding: 0;
-  display: grid;
-  gap: 6px;
-}
-
-.mn-gardening-log li {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 12px;
-  border-radius: 12px;
-  background: var(--surface-variant, rgba(0, 0, 0, 0.04));
-}
-
-.mn-gardening-log li .text-button {
-  flex: none;
-}
-
-/* Lives inside the drawer (top layer), so the undo feedback is never hidden by the dialog backdrop. */
-.mn-undo-notice {
-  margin: 6px 0 0;
-  padding: 10px 12px;
-  border-radius: 12px;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--ink);
-  background: var(--soft-green, rgba(52 168 116 / 0.16));
-  overflow-wrap: anywhere;
-}
-
-.mn-undo-notice.is-error {
-  background: rgba(196 78 64 / 0.14);
-}
-
-.mn-notice {
-  padding: 12px 0;
-  color: var(--muted);
-}
-
-.mn-notice.is-error {
-  color: var(--danger);
-}
-
-/* 顶部透明预览卡 */
-.mn-preview {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 20px;
-  padding: 18px 20px;
-  display: grid;
-  gap: 14px;
-}
-
-.mn-preview-head h2,
-.mn-section-head h2 {
-  font-size: 17px;
-  font-weight: 640;
-  margin: 0;
-}
-
-.mn-lane h3 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 14px;
-  font-weight: 600;
-  margin: 0 0 8px;
-}
-
-.mn-keypoint-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 8px;
-}
-
-.mn-keypoint {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-  background: var(--surface-container-low);
-  border-radius: 14px;
-  padding: 10px 12px;
-}
-
-.mn-keypoint.is-held {
-  opacity: 0.6;
-}
-
-.mn-keypoint-main {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-}
-
-.mn-keypoint-text {
-  font-size: 14px;
-  line-height: 1.65;
-  overflow-wrap: anywhere;
-}
-
-.mn-preview-more .mn-keypoint-list:not(:empty) {
-  padding-top: 8px;
-}
-
-.mn-preview-toggle {
-  display: none !important;
-}
-
-@media (min-width: 761px) {
-  .mn .mn-preview-more {
-    grid-template-rows: 1fr;
-    opacity: 1;
-  }
-}
-
-.mn-keypoint-path {
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.mn-keypoint-why {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.mn-source-chip {
-  background: var(--soft-green);
-  color: var(--forest);
-  border-radius: 999px;
-  font-size: 11px;
-  padding: 1px 8px;
-  text-decoration: none;
-}
-
-.mn-keypoint-actions {
-  display: flex;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.mn-keypoint-actions .text-button {
-  font-size: 12px;
-  padding: 0 8px;
-}
-
-.mn-inline-edit {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-
-.mn-inline-edit input {
-  flex: 1;
-  min-width: 140px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
-  color: var(--ink);
-  padding: 6px 10px;
-  font-size: 13px;
-}
-
-.mn-collapse-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: none;
-  background: none;
-  color: var(--muted);
-  font-size: 13px;
-  cursor: pointer;
-  padding: 4px 0;
-}
-
-.mn-chevron {
-  display: inline-flex;
-  margin-left: auto;
-  transform: rotate(90deg);
-  transition: transform 180ms ease;
-}
-
-.mn-chevron.is-open {
-  transform: rotate(-90deg);
-}
-
-/* 脉络卡组 */
-.mn-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 10px;
-}
-
-.mn-segmented {
-  display: inline-flex;
-  background: var(--surface-container);
-  border-radius: 999px;
-  padding: 3px;
-}
-
-.mn-segmented button {
-  border: none;
-  background: none;
-  border-radius: 999px;
-  font-size: 12.5px;
-  padding: 5px 12px;
-  cursor: pointer;
-  color: var(--muted);
-}
-
-.mn-segmented button[aria-selected="true"] {
-  background: var(--surface);
-  color: var(--ink);
-}
-
-.mn-thread-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-}
-
-.mn-thread {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 20px;
-  padding: 16px;
-  display: grid;
-  gap: 10px;
-}
-
-.mn-thread-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.mn-thread-head h3 {
-  font-size: 15px;
-  margin: 0;
-}
-
-.mn-status-chip {
-  border-radius: 999px;
-  font-size: 11.5px;
-  padding: 2px 10px;
-}
-
-.mn-status-chip.is-fragile {
-  background: var(--danger-container, #fbe4df);
-  color: var(--danger);
-}
-
-.mn-status-chip.is-shaky {
-  background: var(--surface-container);
-  color: var(--muted);
-}
-
-.mn-status-chip.is-steady {
-  background: var(--soft-green);
-  color: var(--forest);
-}
-
-.mn-thread-status {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--muted);
-}
-
-.mn-timeline {
-  list-style: none;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin: 0;
-  padding: 0;
-  font-size: 12.5px;
-}
-
-.mn-attempt {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.mn-attempt.is-incorrect {
-  color: var(--danger);
-}
-
-.mn-attempt.is-correct {
-  color: var(--forest);
-}
-
-.mn-misconception {
-  display: flex;
-  gap: 8px;
-  font-size: 13px;
-  margin: 0;
-}
-
-.mn-tag {
-  background: var(--surface-container);
-  border-radius: 6px;
-  font-size: 11px;
-  padding: 1px 6px;
-  color: var(--muted);
-  flex-shrink: 0;
-}
-
-.mn-neighbors {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.mn-neighbor-chip {
-  background: var(--surface-container-low);
-  border-radius: 999px;
-  font-size: 11.5px;
-  padding: 3px 10px;
-  text-decoration: none;
-  color: var(--ink);
-}
-
-.mn-thread-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  align-items: center;
-}
-
-.mn-manage {
-  display: grid;
-  gap: 8px;
-  border-top: 1px solid var(--line);
-  padding-top: 10px;
-}
-
-.mn-flat-list {
-  list-style: none;
-  display: grid;
-  gap: 10px;
-  margin: 0;
-  padding: 0;
-}
-
-.mn-flat-list h3 {
-  font-size: 14px;
-  margin: 0 0 6px;
-}
-
-/* 目标与偏好 */
-.mn-goals-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-}
-
-.mn-goal-cell:first-child {
-  grid-row: span 2;
-}
-
-.mn-goal-cell {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 20px;
-  padding: 16px;
-  display: grid;
-  gap: 10px;
-  align-content: start;
-}
-
-.mn-goal-cell h3 {
-  font-size: 14px;
-  margin: 0;
-}
-
-.mn-goal-cell p {
-  margin: 0;
-  font-size: 13.5px;
-  line-height: 1.7;
-}
-
-.mn-goal-cell ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 8px;
-}
-
-.mn-directive {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 13px;
-  overflow-wrap: anywhere;
-  flex-wrap: wrap;
-}
-
-/* 待摸底折叠区 */
-.mn-unknowns {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 20px;
-  padding: 14px 16px;
-}
-
-.mn-unknowns > .mn-collapse-toggle {
-  width: 100%;
-  text-align: left;
-}
-
-.mn-unknown-list {
-  list-style: none;
-  display: grid;
-  gap: 12px;
-  margin: 12px 0 0;
-  padding: 0;
-}
-
-.mn-unknown-list li {
-  display: grid;
-  gap: 6px;
-}
-
-/* 状态抽屉 */
-.mn-drawer::backdrop {
-  background: rgb(0 0 0 / 32%);
-}
-
-.mn-drawer {
-  position: fixed;
-  inset: 0 0 0 auto;
-  margin: 0;
-  border: 0;
-  width: min(380px, 92vw);
-  height: 100dvh;
-  max-height: 100dvh;
-  max-width: 100vw;
-  background: var(--surface);
-  color: var(--ink);
-  border-radius: 20px 0 0 20px;
-  padding: 20px;
-}
-
-.mn-drawer[open] {
-  display: grid;
-  gap: 16px;
-  align-content: start;
-}
-
-.mn-drawer header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.mn-drawer h2 {
-  font-size: 17px;
-  margin: 0;
-}
-
-.mn-drawer dl {
-  display: grid;
-  gap: 12px;
-  margin: 0;
-}
-
-.mn-drawer dt {
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.mn-drawer dd {
-  margin: 2px 0 0;
-  font-size: 13.5px;
-}
-
-/* Snackbar */
-.mn-snackbar {
-  position: fixed;
-  left: 50%;
-  bottom: 24px;
-  transform: translateX(-50%);
-  background: var(--ink);
-  color: var(--paper);
-  border-radius: 12px;
-  padding: 12px 16px;
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  z-index: 70;
-  font-size: 13.5px;
-}
-
-.mn-snackbar-undo {
-  border: none;
-  background: none;
-  color: var(--soft-green);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-@media (max-width: 1023px) {
-  .mn-snackbar {
-    bottom: calc(84px + env(safe-area-inset-bottom, 0px));
-    width: max-content;
-    max-width: calc(100vw - 24px);
-  }
-}
-
-@media (max-width: 760px) {
-  .mn-thread-grid,
-  .mn-goals-grid {
-    grid-template-columns: 1fr;
+@layer surfaces {
+  .mn {
+    display: grid;
+    gap: 18px;
+    width: 100%;
+    min-width: 0;
+    color: var(--on-surface);
   }
 
-  .mn-head {
-    flex-direction: column;
+  .mn-head,
+  .mn-section-head,
+  .mn-thread-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+
+  .mn-head h2,
+  .mn-preview-head h2,
+  .mn-section-head h2 {
+    font-size: var(--type-title-lg);
+    font-weight: 680;
+    margin: 0;
+  }
+
+  .mn-sub,
+  .mn-muted,
+  .mn-empty,
+  .mn-thread-status,
+  .mn-keypoint-path {
+    color: var(--on-surface-variant);
+    font-size: var(--type-body-sm);
+    margin: 0;
+  }
+
+  .mn-error-line {
+    color: var(--error);
+    font-size: var(--type-body-sm);
+    margin: 0;
+  }
+
+  .mn-danger-link {
+    color: var(--error);
+  }
+
+  .mn-health-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 14px;
+    padding: 10px 16px;
+    border-radius: var(--shape-lg);
+    background: var(--secondary-container);
+    color: var(--on-secondary-container);
+    font-size: var(--type-body-sm);
+  }
+
+  .mn-health-bar.is-attention {
+    background: var(--tertiary-container);
+    color: var(--on-tertiary-container);
+  }
+
+  .mn-health-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+  }
+
+  .mn-preview,
+  .mn-thread,
+  .mn-goal-cell,
+  .mn-unknowns {
+    display: grid;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .mn-lane h3,
+  .mn-goal-cell h3,
+  .mn-flat-list h3,
+  .mn-thread-head h3 {
+    font-size: var(--type-title-md);
+    font-weight: 640;
+    margin: 0 0 6px;
+  }
+
+  .mn-thread-head h3 {
+    margin: 0;
+  }
+
+  .mn-thread-head a {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .mn-thread-head a:hover {
+    color: var(--primary);
+    text-decoration: underline;
+  }
+
+  .mn-keypoint-list,
+  .mn-flat-list,
+  .mn-goal-cell ul,
+  .mn-unknown-list,
+  .mn-extra-misconceptions,
+  .mn-gardening-log ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 8px;
   }
 
   .mn-keypoint {
-    flex-direction: column;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    background: var(--surface-container-lowest);
+    border-radius: var(--shape-md);
+    padding: 10px 12px;
   }
 
-  .mn .mn-preview-toggle {
-    display: inline-flex !important;
+  .mn-keypoint.is-held {
+    opacity: 0.6;
   }
 
-  .mn-preview-more[data-open="false"] {
-    visibility: hidden;
+  .mn-keypoint-main {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
   }
 
-  .mn-drawer {
-    top: auto;
-    right: 0;
-    bottom: 0;
+  .mn-keypoint-text {
+    font-size: var(--type-body);
+    line-height: var(--type-body-leading);
+    overflow-wrap: anywhere;
+  }
+
+  .mn-keypoint-why {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: var(--type-meta);
+    color: var(--on-surface-variant);
+  }
+
+  .mn-source-chip {
+    background: var(--secondary-container);
+    color: var(--on-secondary-container);
+    border-radius: var(--shape-full);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 2px 9px;
+    text-decoration: none;
+  }
+
+  .mn-keypoint-actions,
+  .mn-thread-actions,
+  .mn-manage-row,
+  .mn-neighbors,
+  .mn-inline-edit {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .mn-inline-edit input {
+    flex: 1 1 160px;
+    min-height: 40px;
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--shape-sm);
+    background: var(--surface-container-lowest);
+    color: var(--on-surface);
+    padding: 6px 10px;
+    font-size: 16px;
+  }
+
+  .mn-collapse-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 40px;
+    border: 0;
+    background: transparent;
+    color: var(--on-surface-variant);
+    font-size: var(--type-body-sm);
+    font-weight: 600;
+    cursor: pointer;
+    padding: 4px 0;
+  }
+
+  .mn-unknowns > .mn-collapse-toggle {
     width: 100%;
-    height: auto;
-    max-height: 85dvh;
-    overflow-y: auto;
-    border-radius: 20px 20px 0 0;
+    text-align: start;
+  }
+
+  .mn-chevron {
+    display: inline-flex;
+    margin-inline-start: auto;
+    transform: rotate(90deg);
+    transition: transform var(--dur-standard-spatial-fast) var(--motion-standard-spatial-fast);
+  }
+
+  .mn-chevron.is-open {
+    transform: rotate(-90deg);
+  }
+
+  .mn-preview-toggle {
+    display: none;
+  }
+
+  .mn-preview-more .mn-keypoint-list:not(:empty) {
+    padding-top: 8px;
+  }
+
+  @media (min-width: 840px) {
+    .mn .mn-preview-more {
+      grid-template-rows: 1fr;
+      opacity: 1;
+    }
+  }
+
+  .mn-thread-grid,
+  .mn-goals-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+
+  .mn-goal-cell:first-child {
+    grid-row: span 2;
+  }
+
+  .mn-timeline {
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    font-size: var(--type-meta);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .mn-attempt {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: var(--shape-full);
+    background: var(--surface-container-lowest);
+  }
+
+  .mn-attempt.is-incorrect {
+    color: var(--error);
+  }
+
+  .mn-attempt.is-correct {
+    color: var(--primary);
+  }
+
+  .mn-misconception-wrap {
+    display: grid;
+    gap: 6px;
+  }
+
+  .mn-misconception {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    font-size: var(--type-body-sm);
+    margin: 0;
+  }
+
+  .mn-extra-misconceptions li {
+    font-size: var(--type-body-sm);
+    color: var(--on-surface-variant);
+    padding-inline-start: 12px;
+    border-inline-start: 2px solid var(--outline-variant);
+  }
+
+  .mn-tag {
+    background: var(--surface-container-high);
+    border-radius: var(--shape-xs);
+    font-size: 11px;
+    padding: 1px 6px;
+    color: var(--on-surface-variant);
+    flex-shrink: 0;
+  }
+
+  .mn-neighbor-chip {
+    background: var(--surface-container-lowest);
+    border-radius: var(--shape-full);
+    font-size: 12px;
+    padding: 4px 10px;
+    text-decoration: none;
+    color: var(--on-surface);
+  }
+
+  .mn-manage {
+    display: grid;
+    gap: 8px;
+    border-top: 1px solid var(--outline-variant);
+    padding-top: 10px;
+  }
+
+  .mn-directive {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: var(--type-body-sm);
+    overflow-wrap: anywhere;
+    flex-wrap: wrap;
+  }
+
+  .mn-unknown-list li {
+    display: grid;
+    gap: 6px;
+    justify-items: start;
+  }
+
+  .mn-status-dl {
+    display: grid;
+    gap: 12px;
+    margin: 0;
+  }
+
+  .mn-status-dl dt {
+    font-size: var(--type-meta);
+    color: var(--on-surface-variant);
+  }
+
+  .mn-status-dl dd {
+    margin: 2px 0 0;
+    font-size: var(--type-body-sm);
+  }
+
+  .mn-gardening-log li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 12px;
+    border-radius: var(--shape-md);
+    background: var(--surface-container-low);
+  }
+
+  .mn-snackbar {
+    position: fixed;
+    left: 50%;
+    bottom: calc(20px + var(--shell-bottom-nav-h, 0px) + env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%);
+    background: var(--inverse-surface);
+    color: var(--inverse-on-surface);
+    border-radius: var(--shape-md);
+    padding: 12px 16px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    max-width: calc(100vw - 24px);
+    z-index: 70;
+    font-size: var(--type-body-sm);
+    box-shadow: var(--elevation-3);
+  }
+
+  .mn-snackbar-undo {
+    border: 0;
+    background: transparent;
+    color: var(--inverse-primary);
+    font-weight: 660;
+    cursor: pointer;
+    min-height: 36px;
+    padding: 0 6px;
+  }
+
+  @media (max-width: 840px) {
+    .mn-thread-grid,
+    .mn-goals-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .mn-goal-cell:first-child {
+      grid-row: auto;
+    }
+
+    .mn .mn-preview-toggle {
+      display: inline-flex;
+    }
+  }
+
+  @media (max-width: 600px) {
+    .mn-keypoint {
+      flex-direction: column;
+    }
   }
 }

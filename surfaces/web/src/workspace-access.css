@@ -1,97 +1,97 @@
-.access-panel {
-  display: grid;
-  gap: 12px;
-  min-width: 0;
-  padding: 16px;
-}
+@layer surfaces {
+  .access-panel {
+    display: grid;
+    gap: 12px;
+    min-width: 0;
+    padding: 4px 0;
+  }
 
-.access-records-head p { margin: 0; }
+  .access-records-head p { margin: 0; }
 
-.access-controls,
-.access-pagination {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
+  .access-controls,
+  .access-pagination {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
 
-.access-search {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 1 1 160px;
-  padding-inline: 12px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-}
+  .access-search {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1 1 160px;
+    padding-inline: 12px;
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--shape-md);
+    background: var(--surface-container-lowest);
+  }
 
-.access-search svg { flex: none; color: var(--muted); }
-.access-search input {
-  width: 100%;
-  min-height: 44px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--ink);
-}
-.access-search:focus-within { outline: 2px solid var(--focus); }
-.access-search input:focus-visible { outline: none; }
+  .access-search svg { flex: none; color: var(--on-surface-variant); }
+  .access-search input {
+    width: 100%;
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--on-surface);
+    font-size: 16px;
+  }
 
-.access-filter { display: flex; align-items: center; gap: 10px; color: var(--muted); }
-.access-filter select {
-  min-height: 44px;
-  max-width: 100%;
-  padding-inline: 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--ink);
-}
+  .access-filter { display: flex; align-items: center; gap: 10px; color: var(--on-surface-variant); }
+  .access-filter select {
+    min-height: 44px;
+    max-width: 100%;
+    padding-inline: 10px 32px;
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--shape-md);
+    background: var(--surface-container-lowest);
+    color: var(--on-surface);
+    font-size: 16px;
+  }
 
-.access-panel ul { list-style: none; padding: 0; margin: 0; }
-.access-record { padding: 14px; }
-.access-record-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
-.access-record-copy { min-width: 0; overflow-wrap: anywhere; }
-.access-record-labels { display: flex; gap: 8px; color: var(--muted); font-size: 12px; }
-.access-record-title-row { margin-block: 5px; }
-.access-record-copy p {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  margin-block: 5px;
-  color: var(--muted);
-}
-.access-state { color: var(--muted); }
-.access-state.open { color: var(--primary); font-weight: 640; }
-.access-record-actions { display: flex; flex: none; flex-wrap: wrap; gap: 4px; }
-.access-detail { padding-top: 12px; }
-.access-record-text {
-  max-height: 18rem;
-  overflow: auto;
-  padding: 12px;
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.access-pagination { justify-content: space-between; color: var(--muted); font-size: 13px; }
-.access-notice { color: var(--primary); }
-.access-recipients {
-  border-radius: var(--radius-md);
-  background: var(--surface-container-high);
-  padding-inline: 12px;
-}
-.access-recipients .m3e-disclosure-trigger { color: var(--ink); padding-block: 12px; padding-inline: 0; }
-.access-recipients-count { margin-inline-start: 10px; color: var(--muted); font-size: 13px; }
-.access-recipients ul { padding-bottom: 10px; }
-.access-revoke-error { margin-top: 8px; }
+  .access-panel ul { list-style: none; padding: 0; margin: 0; }
+  .access-record { padding: 14px; }
+  .access-record-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+  .access-record-copy { min-width: 0; overflow-wrap: anywhere; }
+  .access-record-labels { display: flex; gap: 8px; color: var(--on-surface-variant); font-size: var(--type-meta); }
+  .access-record-title-row { margin-block: 5px; }
+  .access-record-copy p {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    margin-block: 5px;
+    color: var(--on-surface-variant);
+  }
+  .access-state { color: var(--on-surface-variant); }
+  .access-state.open { color: var(--primary); font-weight: 640; }
+  .access-record-actions { display: flex; flex: none; flex-wrap: wrap; gap: 4px; }
+  .access-detail { padding-top: 12px; }
+  .access-record-text {
+    max-height: 18rem;
+    overflow: auto;
+    padding: 12px;
+    border-radius: var(--shape-md);
+    background: var(--surface-container-lowest);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .access-pagination { justify-content: space-between; color: var(--on-surface-variant); font-size: var(--type-body-sm); }
+  .access-notice { color: var(--primary); }
+  .access-recipients {
+    border-radius: var(--shape-md);
+    background: var(--surface-container-high);
+    padding-inline: 12px;
+  }
+  .access-recipients-count { margin-inline-start: 10px; color: var(--on-surface-variant); font-size: var(--type-body-sm); }
+  .access-recipients ul { padding-bottom: 10px; }
+  .access-revoke-error { margin-top: 8px; }
+  .access-recipients li { display: flex; justify-content: space-between; gap: 12px; padding-block: 8px; }
+  .access-recipients strong { overflow-wrap: anywhere; }
+  .access-recipients span { flex: none; color: var(--on-surface-variant); }
 
-.access-recipients li { display: flex; justify-content: space-between; gap: 12px; padding-block: 8px; }
-.access-recipients strong { overflow-wrap: anywhere; }
-.access-recipients span { flex: none; color: var(--muted); }
-
-@media (max-width: 680px) {
-  .access-record-head { flex-direction: column; gap: 5px; }
+  @media (max-width: 600px) {
+    .access-record-head { flex-direction: column; gap: 6px; }
+  }
 }
