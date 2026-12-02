@@ -6,11 +6,6 @@
   color: var(--ink);
 }
 
-.product-shell a {
-  color: inherit;
-  text-decoration: none;
-}
-
 .skip-content {
   position: fixed;
   left: 12px;
