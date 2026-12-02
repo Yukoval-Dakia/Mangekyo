@@ -69,6 +69,7 @@ export function StatusDrawer({
   calibration,
   erasures,
   gardening,
+  undoNotice,
   onUndoGardening,
 }: {
   open: boolean;
@@ -79,7 +80,10 @@ export function StatusDrawer({
   calibration: CalibrationSummary;
   erasures: readonly { id: string; blocked: boolean }[];
   gardening: GardeningHealth | undefined;
-  onUndoGardening: (item: GardeningHealth['recent'][number]) => void;
+  /** Owned by the panel so it survives the reload that follows an undo. */
+  undoNotice: { ok: boolean; title: string } | null;
+  /** Resolves true when the undo landed; the drawer reports both outcomes inside the top-layer dialog. */
+  onUndoGardening: (item: GardeningHealth['recent'][number]) => Promise<boolean>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -110,12 +114,17 @@ export function StatusDrawer({
             <div className="mn-gardening-log">
               <dt>最近自动整理</dt>
               <dd>
+                {undoNotice && (
+                  <p className={undoNotice.ok ? 'mn-undo-notice' : 'mn-undo-notice is-error'} role="status">
+                    {undoNotice.ok ? `已撤销「${undoNotice.title}」。` : `「${undoNotice.title}」这次没能撤销，请刷新后查看当前状态。`}
+                  </p>
+                )}
                 <ul>
                   {gardening.recent.map(item => (
                     <li key={item.actionId}>
                       <span>{item.title}{item.undone ? '（已撤销）' : ''}</span>
                       {item.canUndo && (
-                        <button type="button" className="text-button" onClick={() => onUndoGardening(item)}>撤销</button>
+                        <button type="button" className="text-button" onClick={() => void onUndoGardening(item)}>撤销</button>
                       )}
                     </li>
                   ))}

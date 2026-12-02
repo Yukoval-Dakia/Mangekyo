@@ -196,6 +196,34 @@ export async function defineRetrievalFunctions(tx: DbQuery) {
         ON CONFLICT DO NOTHING;
       END IF;
     END $project$`);
+  await tx.query(`CREATE OR REPLACE FUNCTION rebuild_retrieval_dependents(who text, source_id text) RETURNS void LANGUAGE plpgsql AS $dependents$
+    DECLARE dep record;
+    BEGIN
+      -- Re-authorizing a source (e.g. save_only -> teaching) re-indexes the facts that cite it. The index rows
+      -- of those dependents were already removed fail-closed, so the dependency is followed backwards from the
+      -- fact revisions themselves; rebuild_retrieval_fact then re-verifies EVERY (transitive) dependency and
+      -- only re-admits a fact when all of them are live, teaching-visible and free of tombstones.
+      FOR dep IN (
+        WITH RECURSIVE upstream(id, path) AS (
+          SELECT DISTINCT f.id, ARRAY[f.id] FROM facts f
+          JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+          WHERE f.learner_id=who AND f.id<>source_id AND f.retracted_rev IS NULL
+            AND EXISTS (SELECT 1 FROM retrieval_source_refs(f.type, r.data) ref WHERE ref.id=source_id)
+          UNION
+          SELECT DISTINCT f.id, up.path||f.id FROM upstream up
+          JOIN facts f ON f.learner_id=who AND f.id=up.id
+          JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+          WHERE f.retracted_rev IS NULL AND NOT f.id=ANY(up.path) AND cardinality(up.path)<9
+            AND EXISTS (SELECT 1 FROM facts c JOIN fact_revs cr ON (cr.learner_id,cr.fact_id,cr.rev)=(c.learner_id,c.id,c.current_rev)
+              WHERE c.learner_id=who AND c.id=ANY(up.path)
+                AND EXISTS (SELECT 1 FROM retrieval_source_refs(c.type, cr.data) ref WHERE ref.id=f.id))
+        ), ranked AS (SELECT up.id, f.changed_tick FROM upstream up JOIN facts f ON f.learner_id=who AND f.id=up.id
+          WHERE f.type IN ${indexedTypes} AND f.retracted_rev IS NULL ORDER BY f.changed_tick, f.id LIMIT 64)
+        SELECT id FROM ranked
+      ) LOOP
+        PERFORM rebuild_retrieval_fact(who, dep.id);
+      END LOOP;
+    END $dependents$`);
   await tx.query(`CREATE OR REPLACE FUNCTION clear_retrieval_fact() RETURNS trigger LANGUAGE plpgsql AS $clear$
     DECLARE who text; target text; queue text;
     BEGIN
@@ -223,6 +251,11 @@ export async function defineRetrievalFunctions(tx: DbQuery) {
             IF queue IS NOT NULL THEN
               PERFORM set_config('mangekyo.rebuild_queue', left(COALESCE(NULLIF(current_setting('mangekyo.rebuild_queue', true), ''), '')
                 || CASE WHEN COALESCE(NULLIF(current_setting('mangekyo.rebuild_queue', true), ''), '')='' THEN '' ELSE ',' END || queue, 4096), true);
+            END IF;
+            -- The index no longer lists dependents that were dropped while this source was save_only, so the
+            -- dependency is walked backwards from the fact revisions; this is a no-op unless teaching is re-granted.
+            IF NEW.purpose&&ARRAY['teaching','all'] AND NOT OLD.purpose&&ARRAY['teaching','all'] THEN
+              PERFORM rebuild_retrieval_dependents(who, target);
             END IF;
           END IF;
         ELSE

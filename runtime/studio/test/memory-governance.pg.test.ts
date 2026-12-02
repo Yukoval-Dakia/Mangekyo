@@ -144,4 +144,53 @@ it.skipIf(!testDatabaseUrl)('silent gardening: alias merge, edge retirement, cry
     } finally { await server.close(); }
 
     expect((await value(db, b))!.merged_into).toBeNull();
+
+    // Re-authorization (save_only -> teaching) re-indexes the dependents that were dropped while the source was save_only.
+    // A second crystal with three fresh witnesses: the first two attempts toggle, the third stays live.
+    const rePaper = id('rePaper'), reAttempts = [id('re1'), id('re2'), id('re3')];
+    await send('activity.saveWorkbookPaper', 'rePaper', { id: rePaper, data: { title: '再测', materialId: null, savedAt: '2026-12-01T09:00:00.000Z',
+      questions: [{ id: 'item1', kind: 'numeric', prompt: '求 x² 在 x=1 的导数', answer: 2, tolerance: 0, unit: null, explanation: null }] } }, 'learner', 'storage');
+    await send('activity.setWorkspaceTeaching', 'rePaper-use', { id: rePaper, expectedRev: 1, enabled: true }, 'learner', 'storage');
+    for (const [index, attempt] of reAttempts.entries()) {
+      await send('activity.submitWorkbookAttempt', `re-${index}`, { id: attempt, data: { paperId: rePaper, requestId: `re-req-00${index + 1}`, submittedAt: '2026-12-01T09:05:00.000Z', answers: { item1: '0' } } }, 'learner', 'storage');
+      await send('activity.setWorkspaceTeaching', `re-use-${index}`, { id: attempt, expectedRev: 1, enabled: true }, 'learner', 'storage');
+      await send('companion.manageMemoryAssertion', `re-hypothesis-${index}`, { id: id(`re-hypothesis-${index}`), action: 'save',
+        data: { text: '忘记先对内层函数求导', scope: { subject: '微积分' }, links: [{ kind: 'concept', id: a }], evidence: [{ id: attempt, rev: 2, itemId: 'item1', direction: 'support' }] } });
+      await send('companion.manageMemoryAssertion', `re-hypothesis-teach-${index}`, { id: id(`re-hypothesis-${index}`), action: 'teaching', expectedRev: 1, enabled: true }, 'learner', 'storage');
+    }
+    const reRun = await silent() as { applied: string[]; skipped: unknown[] };
+    expect(reRun.skipped).toEqual([]);
+    expect(reRun.applied.map(action => action.split(':')[1])).toContain('crystal');
+    const reCrystalId = reRun.applied.find(action => action.startsWith('green:crystal:'))!.split(':')[2]! as FactId;
+    expect(await tier(db, reCrystalId)).toBe('warm');
+    const reRev = async (attempt: FactId) => (await row(db, 'SELECT current_rev FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, attempt]))!.current_rev as number;
+    const revoke = async (attempt: FactId) =>
+      send('activity.setWorkspaceTeaching', `re-off-${attempt}-${await reRev(attempt)}`, { id: attempt, expectedRev: await reRev(attempt), enabled: false }, 'learner', 'storage');
+    // One of three witnesses drops to save_only: the index row for the crystal disappears immediately (fail-closed).
+    await revoke(reAttempts[0]!);
+    expect(await tier(db, reCrystalId)).toBeUndefined();
+    // Re-granting teaching alone must NOT revive the old crystal: its pinned witness epoch is stale after the
+    // revoke/re-authorize round trip, and the trigger-side rebuild re-verifies every dependency (epoch included).
+    await send('activity.setWorkspaceTeaching', `re-on-${reAttempts[0]}`, { id: reAttempts[0]!, expectedRev: await reRev(reAttempts[0]!), enabled: true }, 'learner', 'storage');
+    expect(await tier(db, reCrystalId)).toBeUndefined();
+    // The maintenance pass re-distils the same graded mistakes with the CURRENT witness epochs and publishes a new,
+    // individually undoable crystal revision (D06 re-verified by publishMistakeCrystal), which re-enters the index.
+    const reOnRun = await silent() as { applied: string[]; skipped: unknown[] };
+    expect(reOnRun.skipped).toEqual([]);
+    expect(reOnRun.applied.map(action => action.split(':')[1])).toContain('crystal');
+    expect(await tier(db, reCrystalId)).toBe('warm');
+    expect(await row(db, 'SELECT current_rev, sticky FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, reCrystalId])).toMatchObject({ current_rev: 2, sticky: false });
+    // Fail-closed: with two witnesses save_only, re-granting only one of them and re-running maintenance must not re-admit the crystal.
+    await revoke(reAttempts[1]!);
+    await revoke(reAttempts[0]!);
+    expect(await tier(db, reCrystalId)).toBeUndefined();
+    await send('activity.setWorkspaceTeaching', `re-on-partial-${reAttempts[0]}`, { id: reAttempts[0]!, expectedRev: await reRev(reAttempts[0]!), enabled: true }, 'learner', 'storage');
+    const partial = await silent() as { applied: string[]; skipped: unknown[] };
+    expect(partial.applied.map(action => action.split(':')[1])).not.toContain('crystal');
+    expect(await tier(db, reCrystalId)).toBeUndefined();
+    // Once the last witness is teaching-visible again, the next pass re-publishes with all current epochs.
+    await send('activity.setWorkspaceTeaching', `re-on-final-${reAttempts[1]}`, { id: reAttempts[1]!, expectedRev: await reRev(reAttempts[1]!), enabled: true }, 'learner', 'storage');
+    const finalRun = await silent() as { applied: string[]; skipped: unknown[] };
+    expect(finalRun.applied.map(action => action.split(':')[1])).toContain('crystal');
+    expect(await tier(db, reCrystalId)).toBe('warm');
   }));
