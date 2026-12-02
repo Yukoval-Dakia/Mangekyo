@@ -5,7 +5,7 @@ import {deps, mockChat, model, toolCall, type ChatRequest} from './test/chat.ts'
 import {hasDockerImage} from './test/docker.ts';
 
 const names = ['search_learning','open_learning','read_context','find_tools','save_page',
-  'save_question','save_belief','save_edge','manage_activity','run_calculation'];
+  'save_question','save_belief','save_edge','manage_activity','run_calculation','open_tool_result'];
 const evidence = {id:'01M7WXCJFCDRQA3J4WW4HKBB2W', rev:1, accessEpoch:'0', anchor:'q1', excerpt:'2/5', direction:'support'};
 const hypothesis = {category:'hypothesis', action:'remember', scope:'general', text:'可能把分母相加', evidence_refs:[evidence]};
 
@@ -142,11 +142,12 @@ it.each([discoverable.slice(0, 4), discoverable.slice(4)].map(batch => ({ batch 
         return batch.map(name => ['find_tools', {query:name}]);
       }
       if (round === 1) {
-        expect(offered.slice(0, 10)).toEqual(names);
-        expect(offered.slice(10).sort()).toEqual([...batch].sort());
+        expect(offered.slice(0, 11)).toEqual(names);
+        expect(offered.slice(11).sort()).toEqual([...batch].sort());
         return batch.map(name => [name, {}]);
       }
-      expect(offered).toEqual(names);
+      expect(offered.slice(0, 11)).toEqual(names);
+      expect(offered.slice(11).sort()).toEqual([...batch].sort());
       return undefined;
     });
     await turn(host);
@@ -266,4 +267,16 @@ it('keeps the old provider catalog until the persisted belief flag switches', as
     if (beliefTools) expect(memoryTools).toHaveBeenCalledWith('save_belief',hypothesis,1);
     else expect(memoryTools).not.toHaveBeenCalled();
   }
+});
+
+it('recovers equivalent targetRef args and keeps long run_calculation errors actionable', async () => {
+  const seen: string[] = [];
+  const host = binding(async (name, args) => (seen.push(name), name === 'open_learning' ? {ok:true,data:{opened:args}}
+    : seen.filter(x => x === 'save_page').length === 1 ? toolFailure('evidence_not_opened','先打开。',{tool:'open_learning',args:{refs:['source']}}) : {ok:true,data:{saved:true}}));
+  provider((body, r) => r === 0 ? [['save_page',{ref:'page@1'}]] : r === 1 ? [['open_learning',{refs:'source',lens:'diagnose'}]]
+    : r === 2 ? [['save_page',{ref:'page@2',title:'改'}]] : r === 3 ? [['run_calculation',{code:'1/0'}]]
+    : (expect(JSON.parse(body.messages.at(-1)!.content)).toMatchObject({ok:false,code:'invalid_args',next:{tool:'run_calculation',args:{}},message:expect.stringContaining('ZeroDivisionError')}), undefined));
+  await runCompanionTurn('测试恢复。',[],undefined,{...deps,learningTools:host, runEffect: (step, invoke) => step.provider === 'tool:run_calculation'
+    ? Promise.resolve(JSON.stringify({ok:false,code:'execution_failed',field:'code',message:'Traceback (most recent call last):\n  File "<study>", line 1\nZeroDivisionError: division by zero'})) : deps.runEffect(step,invoke)});
+  expect(seen).toEqual(['save_page','open_learning','save_page']);
 });

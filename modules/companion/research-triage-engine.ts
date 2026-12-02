@@ -153,7 +153,6 @@ async function readTriageReviewAttempts<TodoSpecT extends { dedupKey: string; so
     const retention = fact.type === retentionReviewPermissionType;
     if (retention && !(await ports.activeRetentionReview(tx, fact))) continue;
     const attempt = retention ? undefined : workbookAttempt(fact.value);
-    if (attempt?.paper.questions.some(question => question.sourceQuestionRef)) continue;
     const anchor = retention ? ports.retentionReviewAnchor : attempt?.feedback.find(item => item.result === 'incorrect')?.questionId;
     if (discovery && !intent && anchor) {
       const eligibleLane = !attempt || (await ports.reviewMaterialAvailable(tx, attempt.paper));

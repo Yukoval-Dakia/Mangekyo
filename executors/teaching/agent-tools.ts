@@ -446,7 +446,8 @@ async function executePython(payload: string, image: string): Promise<PythonEnve
   if (!envelope) return fail('tool_unavailable',dockerFailure(outcome.stderr.toString('utf8'), outcome.code, image));
   if (envelope.status === 'fatal') return fail('execution_failed','Python 沙箱未能准备输入。请缩小输入或改用其他工具。','inputs');
   if (envelope.status === 'error') {
-    const detail = envelope.stderr.trim().split('\n').at(-1);
+    const lines = envelope.stderr.trim().split('\n').filter(Boolean);
+    const detail = lines.slice(-4).join('\n').slice(-320);
     return fail('execution_failed',detail || 'Python 程序退出。请检查代码。','code');
   }
   return envelope;

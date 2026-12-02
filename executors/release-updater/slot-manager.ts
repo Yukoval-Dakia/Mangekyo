@@ -64,14 +64,16 @@ const launchctl = (args: string[]) => {
   const result = spawnSync('launchctl', args, { encoding: 'utf8' });
   if (result.status !== 0) throw new ReleaseError('launchctl_failed', `launchctl ${args[0]} 失败：${(result.stderr || result.stdout).trim().slice(0, 200)}`);
 };
+const xmlEscape = (value: string) =>
+  value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 const plist = (label: string, args: string[], env: Record<string, string>, log: string) => `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>Label</key><string>${label}</string>
-  <key>ProgramArguments</key><array>${args.map(arg => `<string>${arg}</string>`).join('')}</array>
-  <key>EnvironmentVariables</key><dict>${Object.entries(env).map(([k, v]) => `<key>${k}</key><string>${v}</string>`).join('')}</dict>
+  <key>Label</key><string>${xmlEscape(label)}</string>
+  <key>ProgramArguments</key><array>${args.map(arg => `<string>${xmlEscape(arg)}</string>`).join('')}</array>
+  <key>EnvironmentVariables</key><dict>${Object.entries(env).map(([k, v]) => `<key>${xmlEscape(k)}</key><string>${xmlEscape(v)}</string>`).join('')}</dict>
   <key>KeepAlive</key><true/><key>RunAtLoad</key><true/><key>ThrottleInterval</key><integer>3</integer>
-  <key>StandardOutPath</key><string>${log}</string><key>StandardErrorPath</key><string>${log}</string>
+  <key>StandardOutPath</key><string>${xmlEscape(log)}</string><key>StandardErrorPath</key><string>${xmlEscape(log)}</string>
 </dict></plist>
 `;
 

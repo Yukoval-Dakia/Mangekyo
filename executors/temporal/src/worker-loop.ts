@@ -73,7 +73,7 @@ export async function runManagedTemporalWorkerLoop<RefT, RouteT>(options: {
     let failed = false;
     let workers;
     try {
-      workers = await Promise.all(
+      const settled = await Promise.allSettled(
         lanes.map(lane => {
           async function run(id: string, terminal = false, cause?: WorkFailureCause) {
             const ref = await options.acknowledgeStartedWork(id, lane.route);
@@ -89,6 +89,14 @@ export async function runManagedTemporalWorkerLoop<RefT, RouteT>(options: {
           });
         }),
       );
+      const rejected = settled.find((item): item is PromiseRejectedResult => item.status === 'rejected');
+      if (rejected) {
+        await Promise.allSettled(
+          settled.flatMap(item => item.status === 'fulfilled' ? [item.value.connection.close()] : []),
+        );
+        throw rejected.reason;
+      }
+      workers = settled.map(item => (item as PromiseFulfilledResult<Awaited<ReturnType<typeof createWorkWorker>>>).value);
     } catch (error) {
       await connection.close().catch(() => {});
       throw error;

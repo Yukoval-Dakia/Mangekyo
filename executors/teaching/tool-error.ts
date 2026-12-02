@@ -5,7 +5,7 @@ export type ToolErrorCode = 'invalid_args' | 'not_found' | 'ambiguous_ref' | 'ac
 export type ToolNext = { tool: string; args: Record<string, unknown>; why: string };
 
 export function learningToolError(code: ToolErrorCode, field: string | undefined, message: string, next?: ToolNext) {
-  return {ok:false as const, code, ...(field && {field}), message: message.slice(0,80).toWellFormed(), ...(next && {next})};
+  return {ok:false as const, code, ...(field && {field}), message: message.slice(0,320).toWellFormed(), ...(next && {next})};
 }
 
 export type ToolError = ReturnType<typeof learningToolError>;

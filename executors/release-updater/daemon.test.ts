@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { buildAssetsBridge } from './assets-bridge.ts';
 import { createDaemon, resolveRegisteredTarget } from './daemon.ts';
 import { fakeRelease, K1_SHA } from './fixtures/release.ts';
-import { emptyRegistry, readUpdateState, writeRegistry, type Registry } from './state.ts';
+import { emptyRegistry, readRegistry, readUpdateState, writeRegistry, writeUpdateState, type Registry } from './state.ts';
 import type { SlotAdapter } from './slot-manager.ts';
 import { udsRequest } from './uds-client.ts';
 import { listenUds } from './uds-server.ts';
@@ -95,4 +95,27 @@ it('rollback is refused before any slot starts when the database schema outruns 
     }
     await served.close();
   }
+});
+
+it('recover handles target-live, active-live rollback, and mismatch; begin checks idempotent op/target', async () => {
+  const { release, store, registry } = await registered(), targetId = '0.13.0+4053813';
+  Object.assign(registry, { activeSlot: 'a', slots: { a: { releaseId: release.manifest.releaseId, webPort: 4336, state: 'active' }, b: { releaseId: targetId, webPort: 4337, state: 'starting' } } });
+  registry.releases[targetId] = { ...registry.releases[release.manifest.releaseId]!, releaseId: targetId, version: '0.13.0', commitSha: '405381389b7a55539eb282c4436c04ec92450e59' };
+  await writeRegistry(store, registry);
+  let liveId = release.manifest.releaseId;
+  const srv = createServer((_, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ releaseId: liveId })); });
+  await new Promise<void>(r => srv.listen(0, '127.0.0.1', r));
+  const stopped: string[] = [], restored: unknown[] = [];
+  const daemon = createDaemon({ store, origin: `http://127.0.0.1:${(srv.address() as { port: number }).port}`, caddyAdmin: '127.0.0.1:4332',
+    adapter: { start: async () => { throw new Error('no'); }, stop: async p => { stopped.push(`${p.slot}/${p.role}`); } },
+    temporal: { deployments: [], registered: async () => ({ ok: true, missing: [] }), current: async () => ({}), setCurrent: async b => { restored.push(b); }, pinnedCount: async () => 0, handOff: async () => [] } });
+  try {
+    await writeUpdateState(store, { status: 'switching', targetReleaseId: targetId, temporalSwitched: true, gates: { temporal: { q: 'old' } }, lastRequest: { id: 'req-12345678', op: 'apply', releaseId: targetId, at: new Date().toISOString() } });
+    await expect(daemon.handler({ op: 'rollback', targetReleaseId: targetId, requestId: 'req-12345678' })).rejects.toMatchObject({ code: 'invalid_request' });
+    await daemon.recover(); expect([(await readUpdateState(store)).status, stopped, restored]).toEqual(['rolled_back', ['b/web', 'b/worker'], [{ q: 'old' }]]);
+    liveId = targetId; await writeUpdateState(store, { status: 'switching', targetReleaseId: targetId }); await daemon.recover();
+    expect([(await readUpdateState(store)).status, (await readRegistry(store)).activeReleaseId]).toEqual(['ready_to_reload', targetId]);
+    liveId = '0.99.0+aaaaaaa'; await writeUpdateState(store, { status: 'switching', targetReleaseId: targetId }); await daemon.recover();
+    expect((await readUpdateState(store)).status).toBe('failed');
+  } finally { await new Promise<void>(r => srv.close(() => r())); }
 });

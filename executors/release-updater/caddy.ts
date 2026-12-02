@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { existsSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { caddyfileFor } from './state.ts';
 import { assertReleaseId, ReleaseError, sha256 } from './manifest.ts';
@@ -122,7 +122,7 @@ export async function activateConfig(store: string, pending: string, admin: stri
   const active = caddyfileFor(store);
   if (backup) {
     assertReleaseId(target.releaseId);
-    await fs.copyFile(active, path.join(store, `Caddyfile.rollback-${target.releaseId}`));
+    if (existsSync(active)) await fs.copyFile(active, path.join(store, `Caddyfile.rollback-${target.releaseId}`));
   }
   run(['reload', '--address', admin, '--config', pending, '--adapter', 'caddyfile']);
   await fs.rename(pending, active);
@@ -140,7 +140,12 @@ export async function activateConfig(store: string, pending: string, admin: stri
   const byRoute = version.status === 200 && (version.body as { commitSha?: string })?.commitSha === probe.commitSha &&
     (probe.releaseId === null || (version.body as { releaseId?: string })?.releaseId === probe.releaseId);
   const byBytes = target.indexHtmlSha256 !== undefined && sha256(page.bytes) === target.indexHtmlSha256;
-  if (page.status !== 200 || page.commit !== probe.commitSha || !(byRoute || byBytes))
-    throw new ReleaseError('switch_probe_failed', `切换后探针不符：${JSON.stringify({ page, version })}`);
+  if (page.status !== 200 || page.commit !== probe.commitSha || !(byRoute || byBytes)) {
+    const summary = {
+      page: { status: page.status, commit: page.commit, bytes: page.bytes.length, sha256: sha256(page.bytes).slice(0, 12) },
+      version: { status: version.status, commit: version.commit, body: version.body },
+    };
+    throw new ReleaseError('switch_probe_failed', `切换后探针不符：${JSON.stringify(summary)}`);
+  }
   return { page, version: { status: version.status, commit: version.commit } };
 }

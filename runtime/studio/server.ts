@@ -169,9 +169,28 @@ const signalStop = (fn: () => void) => {
 };
 async function runWorkerLoop(signal: AbortSignal) {
   await research.reconcile();
+  let maintenanceInFlight = false;
+  let maintenanceFailures = 0;
+  let maintenanceNextAllowedAt = 0;
+  const triggerMaintenance = () => {
+    if (signal.aborted || maintenanceInFlight || Date.now() < maintenanceNextAllowedAt) return;
+    maintenanceInFlight = true;
+    void maintenance.run({ force: false }).then(result => {
+      const failed = result && typeof result === 'object' && 'ran' in result && result.ran === false &&
+        'reason' in result && ['model_unavailable', 'model_failed', 'provider_unavailable', 'effect_outcome_unknown'].includes(String(result.reason));
+      if (failed) {
+        maintenanceNextAllowedAt = Date.now() + Math.min(30 * 60_000, 60_000 * 2 ** maintenanceFailures++);
+      } else {
+        maintenanceFailures = 0;
+        maintenanceNextAllowedAt = 0;
+      }
+    }).catch(() => {
+      maintenanceNextAllowedAt = Date.now() + Math.min(30 * 60_000, 60_000 * 2 ** maintenanceFailures++);
+    }).finally(() => { maintenanceInFlight = false; });
+  };
   const advanceWithMaintenance: Parameters<typeof runManagedTemporalWorkerLoop>[0]["advanceCoordinator"] = async (request, sig) => {
     const decision = await research.advance(request, sig);
-    if (decision.status === 'waiting') await maintenance.run({ force: false }).catch(() => {});
+    if (decision.status === 'waiting') triggerMaintenance();
     return decision;
   };
   const queue = (process.env.MANGEKYO_TASK_QUEUE || 'mangekyo-studio') + '-' + storeId;

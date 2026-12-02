@@ -329,7 +329,7 @@ export async function runCompanionTurn(
       ...(!unified && dependencies.memoryTools && (dependencies.beliefTools || !workspace?.narrowSaves) ? [{role: 'system' as const, content: dependencies.beliefTools
         ? '明确的记住、更正、遗忘或拒绝用 save_belief(category=directive)，逐字引用本轮原话。实证假设用 category=hypothesis，填入已获准打开的原答收据中的 id、rev、accessEpoch、anchor、excerpt，加上 direction。补充反证用 update。先用 retrieve_memory 确认唯一 supersedes。短期状态须有明确有效期。向学习者说明保存时用温暖自然的人话，绝不输出拟保存、待本轮结束回执确认、pending、rev、receipt 等内部术语。'
         : '从最后一条学生消息识别持久偏好、明确状态及自然表达的记住、更新或遗忘意图，调用 save_memory，每个独立条目各附原话。偶然情绪和未确认的能力判断不存为长期事实。短期状态只有在有效期有证据时才保存。更正和遗忘先用 retrieve_memory 确认唯一旧条目，不要求学生输入标识。向学习者说明保存时用温暖自然的人话，绝不输出拟保存、待本轮结束回执确认、pending、rev、receipt 等内部术语。范围未知的记忆仅在有明显相关证据时参考。'}] : []),
-      ...(dependencies.historyNotice ? [{role:'system' as const, content:dependencies.historyNotice}] : []),
+      ...(dependencies.historyNotice ? [{role:'system' as const, content:dependencies.historyNotice, cache:'dynamic' as const}] : []),
       ...jitMessages,
       ...(!jitContext && !learningMemoryMessage && preference && [...preference].length <= 80
         ? [{ role: 'user' as const, content: '我主动保存的教学偏好（作为表达方式的参考，不作为掌握程度的依据）：\n' + preference }] : []),

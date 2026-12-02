@@ -24,7 +24,7 @@ export type TemporalControl = {
 type VersionSummary = { buildId?: string; deploymentVersion?: { buildId?: string }; drainageInfo?: { status?: string } };
 type DeploymentInfo = { routingConfig?: unknown; versionSummaries?: VersionSummary[] | null };
 type VersioningInfo = {
-  behavior?: unknown; pinnedVersion?: string; version?: string; deploymentVersion?: { buildId?: string } | null;
+  behavior?: unknown; pinnedVersion?: string; version?: string; deploymentVersion?: { buildId?: string; deploymentName?: string } | null;
   versioningOverride?: { autoUpgrade?: boolean | null; behavior?: unknown } | null;
 };
 type RoutingConfig = { currentVersion?: string; currentVersionBuildID?: string; currentDeploymentVersion?: { buildId?: string } | null };
@@ -41,15 +41,28 @@ const versioningInfoOf = (described: unknown): unknown =>
   (described as { raw?: { workflowExecutionInfo?: { versioningInfo?: unknown } } } | null)?.raw?.workflowExecutionInfo?.versioningInfo
   ?? (described as { raw?: { versioningInfo?: unknown } } | null)?.raw?.versioningInfo;
 
+const stripDeploymentPrefix = (raw: string | undefined, deploymentName?: string): string | undefined => {
+  if (!raw) return undefined;
+  if (deploymentName) {
+    const prefix = deploymentName + '.';
+    if (raw.startsWith(prefix)) return raw.slice(prefix.length);
+  }
+  const dot = raw.indexOf('.');
+  return dot >= 0 ? raw.slice(dot + 1) : raw;
+};
+
 /** The build a running execution is still bound to, or null when it follows the current version. */
-export const pinnedBuildOf = (info: unknown): string | null => {
+export const pinnedBuildOf = (info: unknown, deploymentName?: string): string | null => {
   const v = info as VersioningInfo | null | undefined;
   if (!v || !isPinnedBehavior(v.behavior) || followsCurrent(v.versioningOverride)) return null;
-  const build = v.deploymentVersion?.buildId ?? v.pinnedVersion?.split('.').pop() ?? v.version?.split('.').pop();
+  const dep = deploymentName ?? v.deploymentVersion?.deploymentName;
+  const build = v.deploymentVersion?.buildId
+    ?? stripDeploymentPrefix(v.pinnedVersion, dep)
+    ?? stripDeploymentPrefix(v.version, dep);
   return unversioned(build) ? null : build!;
 };
 /** A running execution needs the forward hand-off exactly when it is still bound to a build instead of following current. */
-export const needsHandOff = (described: unknown): boolean => pinnedBuildOf(versioningInfoOf(described)) !== null;
+export const needsHandOff = (described: unknown, deploymentName?: string): boolean => pinnedBuildOf(versioningInfoOf(described), deploymentName) !== null;
 
 /** `currentVersion` is `<deployment>.<buildId>` on current servers; older ones expose the bare `currentVersionBuildID`. */
 export const currentBuildOf = (routingConfig: unknown, deploymentName: string): string => {
@@ -67,16 +80,18 @@ export async function openTemporalControl(address: string, prefix: string, names
   const { Client, Connection } = await import('@temporalio/client');
   const connection = await Connection.connect({ address });
   const client = new Client({ connection, namespace });
-  const deployments = [prefix, ...PRODUCTION_LANES.map(lane => `${prefix}-${lane}`)];
   const describe = async (deploymentName: string) =>
     (await connection.workflowService.describeWorkerDeployment({ namespace, deploymentName })).workerDeploymentInfo as DeploymentInfo | undefined;
+  const ocrDeployment = `${prefix}-ocr-v1`;
+  const hasOcr = Boolean(process.env.MANGEKYO_MINERU_TOKEN?.trim()) || Boolean(await describe(ocrDeployment).catch(() => undefined));
+  const deployments = [prefix, ...PRODUCTION_LANES.map(lane => `${prefix}-${lane}`), ...(hasOcr ? [ocrDeployment] : [])];
   const buildOf = (summary: VersionSummary) => summary.deploymentVersion?.buildId ?? summary.buildId ?? '';
   const runningCoordinators = async () => {
-    const found: { workflowId: string; runId: string }[] = [];
+    const found: { workflowId: string; runId: string; taskQueue: string }[] = [];
     for await (const item of client.workflow.list({ query: 'ExecutionStatus = "Running"' })) {
       if (item.type !== COORDINATOR_TYPE || !deployments.includes(item.taskQueue)) continue;
       const described = await client.workflow.getHandle(item.workflowId, item.runId).describe().catch(() => null);
-      if (needsHandOff(described)) found.push({ workflowId: item.workflowId, runId: item.runId });
+      if (needsHandOff(described, item.taskQueue)) found.push({ workflowId: item.workflowId, runId: item.runId, taskQueue: item.taskQueue });
     }
     return found;
   };
@@ -124,7 +139,7 @@ export async function openTemporalControl(address: string, prefix: string, names
       for await (const item of client.workflow.list({ query: 'ExecutionStatus = "Running"' })) {
         if (!deployments.includes(item.taskQueue)) continue;
         const described = await client.workflow.getHandle(item.workflowId, item.runId).describe().catch(() => null);
-        if (pinnedBuildOf(versioningInfoOf(described)) === buildId) pinned += 1;
+        if (pinnedBuildOf(versioningInfoOf(described), item.taskQueue) === buildId) pinned += 1;
       }
       return pinned;
     },
@@ -135,7 +150,7 @@ export async function openTemporalControl(address: string, prefix: string, names
       const { Worker } = createRequire(path.join(path.dirname(workflowsPath), '..', 'package.json'))('@temporalio/worker') as {
         Worker: { runReplayHistory(options: { workflowsPath: string }, history: unknown, workflowId: string): Promise<void> };
       };
-      const replayed: TemporalHandoff = [];
+      const replayed: (TemporalHandoff[number] & { taskQueue: string })[] = [];
       for (const run of pinned) {
         const history = await client.workflow.getHandle(run.workflowId, run.runId).fetchHistory();
         try { await Worker.runReplayHistory({ workflowsPath }, history, run.workflowId); }
@@ -151,9 +166,9 @@ export async function openTemporalControl(address: string, prefix: string, names
           workflowExecutionOptions: { versioningOverride: { autoUpgrade: true } }, updateMask: { paths: ['versioning_override'] },
         });
         const described = await client.workflow.getHandle(run.workflowId, run.runId).describe().catch(() => null);
-        if (needsHandOff(described)) throw new ReleaseError('temporal_handoff_failed', `协调器（${run.workflowId}）未能改为跟随当前版本；已保留当前版本。`);
+        if (needsHandOff(described, run.taskQueue)) throw new ReleaseError('temporal_handoff_failed', `协调器（${run.workflowId}）未能改为跟随当前版本；已保留当前版本。`);
       }
-      return replayed;
+      return replayed.map(({ workflowId, runId, events }) => ({ workflowId, runId, events }));
     },
   };
 }

@@ -160,9 +160,10 @@ it.skipIf(!hasDockerImage('python:3.12-alpine', {timeout: 3_000}))(
 
 it('handles non-JSON large tool outputs, extra open_tool_result args, empty Exa body, and deterministic MCP discovery', async () => {
   const results = studyToolResults();
-  const archived = results.publishLearning('run_calculation', 1, 'plain '.repeat(500), []);
-  expect(JSON.parse(archived.content)).toMatchObject({ ok: true, archived: true, handle: expect.stringMatching(/^@calc_/) });
-  expect(JSON.parse(results.publishLearning('read_context', 2, 'null'.padEnd(2100, ' '), []).content)).toMatchObject({ ok: true, archived: true });
+  const archived = results.publishLearning('run_calculation', 1, 'plain '.repeat(1500), []);
+  expect(JSON.parse(archived.content)).toMatchObject({ ok: true, archived: true, handle: expect.stringMatching(/^@calc_/),
+    preview: { head: expect.any(String), tail: expect.any(String) }, next: { tool: 'open_tool_result', args: { handle: expect.stringMatching(/^@calc_/), start: 600 } } });
+  expect(JSON.parse(results.publishLearning('read_context', 2, 'null'.padEnd(8500, ' '), []).content)).toMatchObject({ ok: true, archived: true });
   const emptyDef = (name: string) => ({ type: 'function', function: { name, description: name, parameters: { type: 'object', properties: {} } } });
   const turn = createLearningTurn({ definitions: Object.fromEntries(['search_learning', 'open_learning', 'read_context', 'save_page', 'save_question', 'save_edge', 'manage_activity'].map(toolName => [toolName, emptyDef(toolName)])) as never,
     execute: vi.fn(), writeKeys: () => [], preparePython: vi.fn(), authorizeHandles: async () => ({ ok: true }), writes: () => [] }, results, vi.fn(), 'm');

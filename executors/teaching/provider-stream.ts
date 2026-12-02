@@ -4,6 +4,8 @@ export type CompletionUsage = {
   prompt_tokens?: number;
   completion_tokens?: number;
   total_tokens?: number;
+  cache_creation_input_tokens?: number;
+  cache_read_input_tokens?: number;
 };
 /**
  * A raw assistant turn that must be replayed on the next native-protocol call.
@@ -89,11 +91,13 @@ export async function readSseData(
   }
 }
 
+const maximumToolCalls = 8;
+
 function collectCalls(calls: FunctionCall[], chunks: unknown, streamed: boolean) {
-  if (!Array.isArray(chunks) || chunks.length > 4) throw new Error('Invalid tool calls');
+  if (!Array.isArray(chunks) || chunks.length > maximumToolCalls) throw new Error('Invalid tool calls');
   chunks.forEach((chunk, position) => {
     const index = streamed ? chunk?.index : position;
-    if (!Number.isInteger(index) || index < 0 || index > 3 || (chunk.type && chunk.type !== 'function'))
+    if (!Number.isInteger(index) || index < 0 || index >= maximumToolCalls || (chunk.type && chunk.type !== 'function'))
       throw new Error('Invalid tool call');
     const call = calls[index] ??= { id: '', type: 'function', function: { name: '', arguments: '' } };
     for (const part of [chunk.id, chunk.function?.name, chunk.function?.arguments])
@@ -110,7 +114,7 @@ function completedCalls(calls: FunctionCall[]): FunctionCall[] {
   if (!calls.length || new Set(calls.map(call => call?.id)).size !== calls.length)
     throw new Error('Incomplete tool calls');
   for (const call of calls)
-    if (!call || !/^[\w.:/-]+$/.test(call.id) || !/^\w+$/.test(call.function.name)) throw new Error('Incomplete tool call');
+    if (!call || !/^[\w.:/-]+$/.test(call.id) || !/^[A-Za-z0-9_-]{1,80}$/.test(call.function.name)) throw new Error('Incomplete tool call');
   return calls;
 }
 
@@ -126,7 +130,7 @@ type ProviderChunk = {
   }[];
 };
 
-const usageFields = ['prompt_tokens', 'completion_tokens', 'total_tokens'] as const;
+const usageFields = ['prompt_tokens', 'completion_tokens', 'total_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'] as const;
 
 export function completionUsage(value: unknown): CompletionUsage | undefined {
   if (value === undefined || value === null) return undefined;

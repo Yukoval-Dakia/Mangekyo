@@ -25,7 +25,7 @@ export type DeliveredToolRange = {step: number; output: string; start: number; e
 export type ResultHandle = {step: number; value: string; mediaType?: 'image/png'};
 
 function toolMessage(message: string) {
-  return [...message.toWellFormed()].slice(0, 60).join('');
+  return [...message.toWellFormed()].slice(0, 320).join('');
 }
 
 export function toolFailure(code: ToolErrorCode, message: string, next: {tool: string; args: JsonObject}, field?: string): LearningError {

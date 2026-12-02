@@ -75,7 +75,8 @@ export function anthropicRequestBody(value: unknown): Record<string, unknown> {
     throw new TeachingError('provider_configuration', '教学模型请求缺少消息。');
   }
 
-  const system: string[] = [];
+  const staticSystem: string[] = [];
+  const dynamicSystem: string[] = [];
   const messages: MessageBlock[] = [];
   const push = (role: MessageBlock['role'], blocks: AnthropicBlock[]) => {
     if (!blocks.length) throw new TeachingError('provider_configuration', '教学模型消息内容为空。');
@@ -91,7 +92,8 @@ export function anthropicRequestBody(value: unknown): Record<string, unknown> {
       if (typeof message.content !== 'string') {
         throw new TeachingError('provider_configuration', '教学模型系统消息格式无效。');
       }
-      system.push(message.content);
+      if (message.cache === 'dynamic') dynamicSystem.push(message.content);
+      else staticSystem.push(message.content);
       continue;
     }
     if (message.role === 'user') {
@@ -166,7 +168,13 @@ export function anthropicRequestBody(value: unknown): Record<string, unknown> {
     messages,
     stream: body.stream === false ? false : true,
   };
-  if (system.length) request.system = system.join('\n\n');
+  const staticText = staticSystem.filter(Boolean).join('\n\n');
+  const dynamicText = dynamicSystem.filter(Boolean).join('\n\n');
+  const systemBlocks: AnthropicBlock[] = [
+    ...(staticText ? [{ type: 'text', text: staticText, cache_control: { type: 'ephemeral' } }] : []),
+    ...(dynamicText ? [{ type: 'text', text: dynamicText }] : []),
+  ];
+  if (systemBlocks.length) request.system = systemBlocks;
   if (Array.isArray(body.tools) && body.tools.length) {
     request.tools = body.tools.map((item) => {
       const tool = record(item);
@@ -202,7 +210,8 @@ function readAnthropicMessage(value: unknown, hooks: ProviderHooks): Completion 
   if (model !== undefined && model !== null) hooks.model?.(model);
   if (!Array.isArray(message.content) || message.content.length > maximumBlocks) throw new Error('Invalid completion');
   const rawUsage = record(message.usage);
-  const usage = anthropicUsage(rawUsage?.input_tokens, rawUsage?.output_tokens);
+  const usage = anthropicUsage(rawUsage?.input_tokens, rawUsage?.output_tokens,
+    rawUsage?.cache_creation_input_tokens, rawUsage?.cache_read_input_tokens);
   const stop = message.stop_reason;
   if (stop === 'max_tokens') return { id: message.id, model, truncated: true, ...(usage ? { usage } : {}) };
 
@@ -261,14 +270,19 @@ function tokenCount(value: unknown): number | undefined {
   return value;
 }
 
-function anthropicUsage(input: unknown, output: unknown): CompletionUsage | undefined {
+function anthropicUsage(input: unknown, output: unknown, cacheCreation?: unknown, cacheRead?: unknown): CompletionUsage | undefined {
   const prompt_tokens = tokenCount(input);
   const completion_tokens = tokenCount(output);
-  if (prompt_tokens === undefined && completion_tokens === undefined) return undefined;
+  const cache_creation_input_tokens = tokenCount(cacheCreation);
+  const cache_read_input_tokens = tokenCount(cacheRead);
+  if (prompt_tokens === undefined && completion_tokens === undefined &&
+      cache_creation_input_tokens === undefined && cache_read_input_tokens === undefined) return undefined;
   return {
     ...(prompt_tokens === undefined ? {} : { prompt_tokens }),
     ...(completion_tokens === undefined ? {} : { completion_tokens }),
     ...(prompt_tokens === undefined || completion_tokens === undefined ? {} : { total_tokens: prompt_tokens + completion_tokens }),
+    ...(cache_creation_input_tokens === undefined ? {} : { cache_creation_input_tokens }),
+    ...(cache_read_input_tokens === undefined ? {} : { cache_read_input_tokens }),
   };
 }
 
@@ -331,7 +345,8 @@ export async function readAnthropicCompletion(response: Response, hooks: Provide
         }
         id ??= message.id;
         const rawUsage = record(message.usage);
-        usage = anthropicUsage(rawUsage?.input_tokens, undefined) ?? usage;
+        usage = anthropicUsage(rawUsage?.input_tokens, undefined,
+          rawUsage?.cache_creation_input_tokens, rawUsage?.cache_read_input_tokens) ?? usage;
         return false;
       }
       case 'content_block_start': {
@@ -359,7 +374,8 @@ export async function readAnthropicCompletion(response: Response, hooks: Provide
           await hooks.toolCallsStart?.({ id: callId, name });
         } else if (block.type === 'thinking') {
           const thinking = typeof block.thinking === 'string' ? block.thinking : '';
-          blocks[index] = { type: 'thinking', thinking, signature: '' };
+          const signature = typeof block.signature === 'string' ? block.signature : '';
+          blocks[index] = { type: 'thinking', thinking, signature };
           rawContent[index] = { ...block, thinking };
           if (thinking) await hooks.thinking?.(thinking);
         } else if (block.type === 'redacted_thinking') {
@@ -394,7 +410,7 @@ export async function readAnthropicCompletion(response: Response, hooks: Provide
           if (delta.thinking) await hooks.thinking?.(delta.thinking);
         } else if (delta.type === 'signature_delta') {
           if (block.type !== 'thinking' || typeof delta.signature !== 'string') throw new Error('Invalid completion event');
-          block.signature = delta.signature;
+          block.signature += delta.signature;
           rawContent[event.index as number] = {
             ...rawContent[event.index as number]!, signature: block.signature,
           };
@@ -427,7 +443,12 @@ export async function readAnthropicCompletion(response: Response, hooks: Provide
         const rawUsage = record(event.usage);
         const previous = usage ?? {};
         const output = tokenCount(rawUsage?.output_tokens);
-        usage = anthropicUsage(previous.prompt_tokens, output);
+        usage = anthropicUsage(
+          rawUsage?.input_tokens ?? previous.prompt_tokens,
+          output ?? previous.completion_tokens,
+          rawUsage?.cache_creation_input_tokens ?? previous.cache_creation_input_tokens,
+          rawUsage?.cache_read_input_tokens ?? previous.cache_read_input_tokens,
+        );
         if (stopReason === 'max_tokens') truncated = true;
         return false;
       }
