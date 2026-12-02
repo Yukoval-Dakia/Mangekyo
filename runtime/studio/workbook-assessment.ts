@@ -46,9 +46,12 @@ export function prepareWorkbookRelease(value: unknown, paperId: FactId, draft: W
   return prepareReleaseHost(text => sha256DigestText(createHash as never, text), value, paperId, draft);
 }
 export function openWorkbookAssessment(db: Db, host: WorkbookAssessmentHost = {}) {
-  const afterFactsChanged: CommandHooks['onFactsChanged'] = (tx, tick, changes) => afterWorkbookAssessmentFactsChanged(deps, host, tx, tick, changes as never);
+  const image = process.env.MANGEKYO_CODE_SANDBOX_IMAGE?.trim();
+  const safeHost: WorkbookAssessmentHost = !host.runCodeSandbox ? host : { ...host, runCodeSandbox: input => process.env.NODE_ENV === 'production' && !image
+    ? Promise.reject(new Error('生产环境代码沙箱必须配置隔离容器镜像。')) : host.runCodeSandbox!(image ? { ...input, mode: 'container', containerImage: image } : input) };
+  const afterFactsChanged: CommandHooks['onFactsChanged'] = (tx, tick, changes) => afterWorkbookAssessmentFactsChanged(deps, safeHost, tx, tick, changes as never);
   const execute = (ref: WorkRef, terminalFailure = false) => executeWorkbookAssessment(deps,
-    bindAssessmentExecution<AssessmentScope>(db, ref, propagation, slot), host, maxOutputTokens, effectLabel, terminalFailure);
+    bindAssessmentExecution<AssessmentScope>(db, ref, propagation, slot), safeHost, maxOutputTokens, effectLabel, terminalFailure);
   return { afterFactsChanged, execute };
 }
 export function readSavedWorkbookAssessment(tx: ReadTransaction, releaseRef: AssessmentRevisionRef, submission: FactSnapshot, paper: FactSnapshot,

@@ -39,7 +39,11 @@ export const MASTERY_META: Readonly<
 export const BANK_STATUS_LABELS: Readonly<Record<BankQuestionStatus, string>> = {
   draft: '草稿',
   needs_verification: '待核验',
+  waiting: '等待核验',
+  answer_conflict: '答案冲突待处理',
   restricted: '已限制发放',
+  stopped: '已暂停使用',
+  withdrawn: '已撤回',
   release_ready: '可开练',
 };
 
@@ -131,7 +135,11 @@ function isRevokedRecord(record: {
 const VALID_BANK_STATUSES = new Set<BankQuestionStatus>([
   'draft',
   'needs_verification',
+  'waiting',
+  'answer_conflict',
   'restricted',
+  'stopped',
+  'withdrawn',
   'release_ready',
 ]);
 
@@ -150,7 +158,6 @@ export function normalizeBankQuestions(
     const id = readTrimmed(item?.id);
     if (!id || isRevokedRecord(item)) continue;
     const status = normalizeStatus(item.status);
-    if (status === 'restricted') continue;
     const rev = readSafeInt(item.rev, 1) ?? 1;
     const dateLabel = formatDateAnchor(null, item.date);
     const sourceLabel = cleanHumanText(item.sourceLabel);

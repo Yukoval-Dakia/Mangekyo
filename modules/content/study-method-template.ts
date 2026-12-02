@@ -94,7 +94,7 @@ export function parseStudyMethodTemplate(input: unknown): StudyMethodTemplate {
     throw new Error('学法模板撤销令牌与版本链不匹配。');
   }
   const rawSteps = list(row.steps);
-  if (rawSteps.length < 1 || rawSteps.length > 12) throw new Error('学法模板步骤数量须在 1..12 之间。');
+  if (rawSteps.length < 2 || rawSteps.length > 8) throw new Error('学法模板步骤数量须在 2..8 之间。');
   const seenIds = new Set<string>(), steps = Object.freeze(rawSteps.map(entry => parseStep(entry, seenIds)));
   assertTeachCompanionInvariant(steps);
   return Object.freeze(compact({
@@ -146,7 +146,7 @@ export function parseStudyMethodPlanInstance(input: unknown): StudyMethodPlanIns
   if (!instanceIdPattern.test(instanceId)) throw new Error('执行实例标识格式无效。');
   const version = positiveInt(row.templateVersion, '模板版本');
   const rawSteps = list(row.steps);
-  if (rawSteps.length < 1 || rawSteps.length > 12) throw new Error('学法执行实例步骤数量须在 1..12 之间。');
+  if (rawSteps.length < 2 || rawSteps.length > 8) throw new Error('学法执行实例步骤数量须在 2..8 之间。');
   const seenIds = new Set<string>();
   const steps = Object.freeze(rawSteps.map((entry, stepIndex) => {
     const step = parseStep(entry, seenIds, ['stepIndex', 'status']);

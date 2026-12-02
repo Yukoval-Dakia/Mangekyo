@@ -21,7 +21,9 @@ export interface MaterialsTabMeta {
 
 export type NormalizedMasteryState = 'steady' | 'due' | 'weak' | 'unknown';
 
-export type BankQuestionStatus = 'draft' | 'needs_verification' | 'restricted' | 'release_ready';
+export type BankQuestionStatus =
+  | 'draft' | 'needs_verification' | 'waiting' | 'answer_conflict'
+  | 'restricted' | 'stopped' | 'withdrawn' | 'release_ready';
 
 export interface QuestionVersionRef {
   readonly id: string;

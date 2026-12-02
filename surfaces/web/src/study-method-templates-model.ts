@@ -54,7 +54,7 @@ export type StudyMethodValidationResult = {
   readonly errors: readonly string[];
 };
 
-export const MAX_STUDY_METHOD_STEPS = 12;
+export const MAX_STUDY_METHOD_STEPS = 8;
 export const MAX_STUDY_METHOD_STEP_MINUTES = 120;
 export const DEFAULT_TEMPLATES_ENDPOINT = '/api/study-method-templates';
 
@@ -166,10 +166,10 @@ export function validateStudyMethodTemplate(template: StudyMethodTemplate): Stud
   const errors: string[] = [];
   if (!template.name.trim()) errors.push('请填写学法模板名称。');
   if (!template.goal.trim()) errors.push('请填写该模板的教学目标。');
-  if (template.steps.length === 0) {
-    errors.push('至少需要编排 1 个教学步骤。');
+  if (template.steps.length < 2) {
+    errors.push('至少需要编排 2 个教学步骤。');
   } else if (template.steps.length > MAX_STUDY_METHOD_STEPS) {
-    errors.push(`学法模板步骤数量须在 1..${MAX_STUDY_METHOD_STEPS} 之间。`);
+    errors.push(`学法模板步骤数量须在 2..${MAX_STUDY_METHOD_STEPS} 之间。`);
   }
 
   let teachCompanionViolation = false;
@@ -236,11 +236,11 @@ function isMethodTemplateUndoToken(value: unknown): value is NonNullable<StudyMe
 export function sanitizeStudyMethodTemplate(raw: unknown): StudyMethodTemplate | null {
   if (!isRecord(raw)) return null;
   const templateId = readTrimmed(raw.templateId);
-  if (!templateId || !Array.isArray(raw.steps) || raw.steps.length === 0 || raw.steps.length > MAX_STUDY_METHOD_STEPS) {
+  if (!templateId || !Array.isArray(raw.steps) || raw.steps.length < 2 || raw.steps.length > MAX_STUDY_METHOD_STEPS) {
     return null;
   }
   const steps = readArray(raw.steps, (entry, idx) => sanitizeStep(entry, `${templateId}-s${idx + 1}`));
-  if (steps.length === 0 || steps.length > MAX_STUDY_METHOD_STEPS) return null;
+  if (steps.length < 2 || steps.length > MAX_STUDY_METHOD_STEPS) return null;
 
   const author: StudyMethodAuthor =
     raw.author === 'learner' || raw.author === 'companion' || raw.author === 'co_created'

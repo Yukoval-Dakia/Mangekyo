@@ -1,20 +1,18 @@
-import {
-  activeClassroomStep, ClassroomConflict, classroomCommand, classroomFact, classroomMutation,
-  classroomPlan, classroomPrompt, classroomRoute, classroomStart, classroomType, recoverClassroomAdjustment,
-  seedClassroom, transitionClassroom, type Classroom, type ClassroomOperation,
-} from '../../modules/activity/classroom.ts';
+import { activeClassroomStep, ClassroomConflict, classroomCommand, classroomFact, classroomMutation, classroomPlan, classroomPrompt, classroomRoute, classroomStart, classroomType, recoverClassroomAdjustment, seedClassroom, transitionClassroom, type Classroom, type ClassroomOperation } from '../../modules/activity/classroom.ts';
 import { bindClassroomPreparation } from '../../modules/activity/classroom-command-read.ts';
 import { studyTurn } from '../../modules/activity/values.ts';
 import { instantiateStudyMethodForClassroom, studyMethodTemplateOwnerId } from '../../modules/companion/study-method-host.ts';
 import { assertClassroomActionHost, createClassroomStudioHost } from '../../modules/plan/classroom-studio-host.ts';
-import { factId, type CommandHooks, type CommandRuntimeOptions, type Db, type ReadTransaction } from '../../kernel/src/host-api.ts';
+import { factId, parseManifest, type CommandHooks, type CommandRuntimeOptions, type Db, type ReadTransaction } from '../../kernel/src/host-api.ts';
+import { revalidateManifest } from '../../kernel/src/index.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { evaluateCrisisSupport } from '../../executors/teaching/crisis-support.ts';
 import { routeMatchesInput, sameRoute, workspaceGrantChecker, workspaceRouteRevision } from './harness.ts';
 import { modelRecipientId, parseRequest, purpose, slotType, studioHost, studioLearner, teachingRead } from './identity.ts';
-import { NotionReadUnconfirmed, notionReadScope, notionRecipient, notionSendBasis, teachingResultAuthority, type CheckNotionRead } from './notion.ts';
+import { NotionReadUnconfirmed, notionReadScope, notionRecipient, notionSendBasis, savedNotionWitnesses, teachingResultAuthority, type CheckNotionRead } from './notion.ts';
 import { classroomMountEvidence } from './presentation-store.ts';
 import { readCurrentLearningObject } from './current-learning-object.ts';
+import { teachingTurnAllowed } from './reading.ts';
 import { clientRequest, readClassroomSession, RequestError, type DisplayTurn } from './sessions.ts';
 import { freezeProviderAccount, loadSettings, providerAccount } from './settings.ts';
 
@@ -40,8 +38,15 @@ export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHoo
     transitionClassroom, classroomPrompt,
     isCrisisTopic: topic => evaluateCrisisSupport(topic) !== undefined,
     teachingRead, grantChecker: workspaceGrantChecker,
-    checkTurnAuthority: async (tx, turnId, turn, manifest, check) =>
-      (await teachingResultAuthority(tx, turnId, turn, manifest, workspaceGrantChecker(tx), check)).state,
+    checkTurnAuthority: async (tx, turnId, turn, manifest, check, archived) => {
+      if (!archived) return (await teachingResultAuthority(tx, turnId, turn, manifest, workspaceGrantChecker(tx), check)).state;
+      try {
+        const parsed = parseManifest(manifest);
+        if (parsed.purpose !== purpose || (await revalidateManifest(tx, parsed)).kind !== 'valid' || !(await teachingTurnAllowed(tx, turn, async () => true))) return 'withdrawn';
+        await notionSendBasis(tx, await savedNotionWitnesses(tx, parsed.inputs), notionRecipient(turn.providerId && turn.protocol && turn.workspaceRevision ? modelRecipientId(turn, turn.workspaceRevision) : undefined), check);
+        return 'authorized';
+      } catch (error) { return error instanceof NotionReadUnconfirmed ? 'unconfirmed' : 'withdrawn'; }
+    },
     extractPlanSteps: val => (val as DisplayTurn).classroomPlan,
     verifyOriginObject: async (tx, origin, check) => {
       const recipient = notionRecipient(modelRecipientId(origin as never, origin.workspaceRevision!));

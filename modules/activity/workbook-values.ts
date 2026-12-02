@@ -146,7 +146,7 @@ export type WorkbookQuestionView =
       sourceQuestionRef: WorkbookSourceQuestionRef
       responseSchema: AssessmentRelease['items'][number]['slots']
       sharedMaterials: readonly JsonObject[]
-      interaction?: JsonObject };
+      interaction?: JsonObject; codeSandbox?: true; codeLanguage?: string };
 export type WorkbookSourceView = {
   id: string; title: string | null; available: boolean;
 };
@@ -505,7 +505,8 @@ export function normalizeWorkbookAnswer(
   const plainText = slot?.fields.length === 1 && slot.fields[0]?.kind === 'text' && slot.fields[0].path === '';
   const raw = item && !plainText && Array.isArray(supplied) && isJson(supplied) ? JSON.stringify(supplied) : supplied;
   if (raw !== null && typeof raw !== 'string') throw new Error(`第 ${index + 1} 题作答格式无效。`);
-  const trimmed = raw === null ? null : raw.trim() || null;
+  const isCode = item?.criteria.some(c => c.evaluator.id === 'code-test-suite') ?? false;
+  const trimmed = raw === null ? null : raw.trim() ? (isCode ? raw : raw.trim()) : null;
   if (question.kind === 'numeric') {
     if (trimmed === null) return null;
     const parsed = Number(trimmed.normalize('NFKC'));
@@ -714,8 +715,10 @@ export function workbookQuestionView(question: WorkbookQuestion, release?: Asses
   if (question.kind === 'bank') {
     const item = release?.items.find(({ itemId }) => itemId === question.id);
     if (!item) throw new Error('题库题项缺少作答位。');
+    const code = item.criteria.find(c => c.evaluator.id === 'code-test-suite')?.parameters as { language?: string } | undefined;
     return { ...base, kind: 'bank', selfCheck: false, sourceQuestionRef: question.sourceQuestionRef,
       responseSchema: item.slots, sharedMaterials: question.sharedMaterials,
+      ...(code ? { codeSandbox: true as const, ...(typeof code.language === 'string' ? { codeLanguage: code.language } : {}) } : {}),
       ...(question.interaction === undefined ? {} : { interaction: question.interaction }) };
   }
   return { ...base, kind: 'rubric', rubricVersion: question.rubricVersion, ...shared, ...ref };
