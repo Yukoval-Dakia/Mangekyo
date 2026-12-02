@@ -151,10 +151,12 @@ it('derives learner/cognition@5 through TS host IPC with S0(y), FIRe decoupling,
   if (r1.kind !== 'ok' || r1.outcome.kind !== 'value' || !isCognitionResult(r1.outcome.value)) throw new Error('cognition@5 failed: ' + JSON.stringify(r1));
   if (r2.kind !== 'ok' || r2.outcome.kind !== 'value' || !isCognitionResult(r2.outcome.value)) throw new Error('cognition@5 assisted failed');
   const bMap = new Map(r1.outcome.value.beliefs_v2!.map(b => [b.kc_id, b]));
+  const [bA, bC, bC2] = [bMap.get('A'), bMap.get('C'), r2.outcome.value.beliefs_v2?.find(b => b.kc_id === 'C')];
+  if (bA?.state !== 'observed' || bC?.state !== 'observed' || bC2?.state !== 'observed') throw new Error('expected observed beliefs');
   expect(r1.outcome.value.method_version).toBe('cognition@5');
-  expect(bMap.get('A')?.stability_days).toBeGreaterThan(2.5);
-  expect(bMap.get('C')?.stability_days).toBeLessThan(1.0);
-  expect(JSON.stringify(bMap.get('A')?.joint_diagnostics ?? [])).toContain('implicit_fire_v5:B');
-  expect(JSON.stringify(bMap.get('C')?.joint_diagnostics ?? [])).not.toContain('implicit_fire_v5');
-  expect(r2.outcome.value.beliefs_v2?.find(b => b.kc_id === 'C')?.probability).toBe(bMap.get('C')?.probability);
+  expect(bA.stability_days).toBeGreaterThan(2.5);
+  expect(bC.stability_days).toBeLessThan(1.0);
+  expect(JSON.stringify(bA.joint_diagnostics ?? [])).toContain('implicit_fire_v5:B');
+  expect(JSON.stringify(bC.joint_diagnostics ?? [])).not.toContain('implicit_fire_v5');
+  expect(bC2.probability).toBe(bC.probability);
 });
