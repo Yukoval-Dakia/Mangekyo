@@ -2,10 +2,11 @@ import {useVisibleDocument} from './workbook-presentation';
 import {ActivityReentry, useCurrentDraft} from './activity-reentry';
 import { answerKey, forgetPackDrafts, recoverDraft, selectDraft, pendingDraft, settleDraft, type Draft } from './today-draft';
 import { useDraftWatermark } from './draft-watermark';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError, deletedSubmission, remember, remembered, submissionId } from './api';
-import MathText from './math-text';
 import { Disclosure } from './components/Disclosure';
+
+const MathText = lazy(() => import('./math-text'));
 import { citeToCompanionDrawer } from './shell/AppShell';
 import {
   bindDeletionWatermark,
@@ -419,7 +420,7 @@ export function TodayActivity({ refValue, mode, duration }: { refValue: Activity
           )}
 
           <section className="study-desk-prompt" aria-label="题干">
-            <MathText text={pack.prompt} />
+            <Suspense fallback={<p>{pack.prompt}</p>}><MathText text={pack.prompt} /></Suspense>
           </section>
 
           <div
@@ -455,7 +456,7 @@ export function TodayActivity({ refValue, mode, duration }: { refValue: Activity
                   onClick={() => (covering ? setRedo({ requestId: draft!.requestId, choice: index }) : choose(index))}
                 >
                   <span className="study-desk-choice-letter" aria-hidden="true">{letter}</span>
-                  <span className="study-desk-choice-text"><MathText text={label} /></span>
+                  <span className="study-desk-choice-text"><Suspense fallback={<span>{label}</span>}><MathText text={label} /></Suspense></span>
                   <span className="study-desk-choice-key" aria-hidden="true">{index + 1}</span>
                 </button>
               );
@@ -516,7 +517,7 @@ export function TodayActivity({ refValue, mode, duration }: { refValue: Activity
                   {result.result === 'correct' ? '答对了' : '再核对一下'}
                 </p>
                 <div className="study-desk-result-explanation">
-                  <MathText text={result.explanation} />
+                  <Suspense fallback={<p>{result.explanation}</p>}><MathText text={result.explanation} /></Suspense>
                 </div>
                 <div className="study-desk-result-actions">
                   <button type="button" className="primary-button" onClick={citeResult}>

@@ -9,26 +9,7 @@ export default defineConfig({
         codeSplitting: {
           groups: [
             { name: 'react', test: /[\\/]node_modules[\\/](?:\.pnpm[\\/])?(?:react|react-dom|scheduler)(?:@[^/]+)?[\\/]/, priority: 100 },
-            { name: 'math-markdown', test: /[\\/](?:katex|react-markdown|remark-[^/]+|rehype-[^/]+|unified|micromark[^/]*|mdast-[^/]+|hast-[^/]+|vfile[^/]*|property-information|decode-named-character-reference|estree-util-is-identifier-name)[\\/]/, priority: 90 },
-            { name: 'kernel', test: /[\\/]kernel[\\/]dist[\\/]/, priority: 80 },
-            { name: 'math', test: /[\\/]src[\\/]math-text\.tsx$/, priority: 70 },
-            { name: 'message', test: /[\\/]src[\\/]message\.tsx$/, priority: 70 },
-            { name: 'study-tools', test: /[\\/]src[\\/]study-tools\.tsx$/, priority: 70 },
-            { name: 'classroom-session', test: /[\\/]src[\\/]demo\.tsx$/, priority: 70 },
-            { name: 'classroom-print', test: /[\\/]src[\\/]classroom-print\.tsx$/, priority: 70 },
-            { name: 'classroom-turns', test: /[\\/]src[\\/]classroom-turns\.tsx$/, priority: 70 },
-            { name: 'classroom-start', test: /[\\/]src[\\/]classroom-start\.tsx$/, priority: 70 },
-            { name: 'today', test: /[\\/]src[\\/]today-v2[\\/]/, priority: 60 },
-            { name: 'workbook', test: /[\\/]src[\\/]workbook-v2[\\/]/, priority: 60 },
-            { name: 'materials', test: /[\\/]src[\\/](?:materials-v2[\\/]|materials-page\.tsx$)/, priority: 60 },
-            { name: 'learner', test: /[\\/]src[\\/](?:me-v2[\\/]|memory-overview[\\/])/, priority: 60 },
-            { name: 'textbook', test: /[\\/]src[\\/]textbook[\\/]/, priority: 60 },
-            { name: 'onboarding', test: /[\\/]src[\\/]onboarding[\\/]/, priority: 60 },
-            { name: 'presentation', test: /[\\/]src[\\/]presentation[\\/]/, priority: 60 },
-            { name: 'classroom-core', test: /[\\/]src[\\/]classroom/, priority: 60 },
-            { name: 'companion', test: /[\\/]src[\\/]companion/, priority: 60 },
-            { name: 'settings', test: /[\\/]src[\\/](?:settings|notion-settings)/, priority: 60 },
-            { name: 'workspace', test: /[\\/]src[\\/](?:intake|today-pack\.tsx)/, priority: 60 },
+            { name: 'math-markdown', test: /[\\/]node_modules[\\/](?:\.pnpm[\\/])?(?:katex|react-markdown|remark-[^/]+|rehype-[^/]+|unified|micromark[^/]*|mdast-[^/]+|hast-[^/]+|vfile[^/]*|property-information|decode-named-character-reference|estree-util-is-identifier-name)(?:@[^/]+)?[\\/]/, priority: 90 },
             { name: 'vendor', test: /[\\/]node_modules[\\/]/, priority: 1 },
           ],
         },
@@ -36,15 +17,47 @@ export default defineConfig({
     },
   },
   plugins: [{
+    name: 'enforce-web-boundary',
+    buildEnd() {
+      for (const id of this.getModuleIds()) {
+        const normalized = id.replaceAll('\\', '/');
+        if (
+          normalized.includes('__vite-browser-external') ||
+          normalized.startsWith('node:') ||
+          /\/kernel\/(?:dist|src)\//.test(normalized)
+        ) {
+          const info = this.getModuleInfo(id);
+          const importers = [...(info?.importers ?? []), ...(info?.dynamicImporters ?? [])].join(', ');
+          this.error(`Web bundle boundary violation: "${id}" must not enter client bundle (imported by: ${importers || 'unknown'})`);
+        }
+      }
+    },
+  }, {
     name: 'offline-shell',
     enforce: 'post',
     generateBundle(_options, bundle) {
-      const assets = Object.keys(bundle).filter(path => path === 'index.html' || /\.(?:js|css)$/.test(path)).map(path => '/'+path);
-      const version = createHash('sha256').update(assets.join('|')).digest('hex').slice(0,16);
+      const assets = Object.keys(bundle).filter(path => path === 'index.html' || /\.(?:js|css)$/.test(path)).map(path => '/' + path);
+      const precacheSet = new Set<string>(['/index.html']);
+      const visited = new Set<string>();
+      const visitChunk = (fileName: string) => {
+        if (visited.has(fileName)) return;
+        visited.add(fileName);
+        const item = bundle[fileName];
+        if (!item || item.type !== 'chunk') return;
+        precacheSet.add('/' + item.fileName);
+        for (const css of item.viteMetadata?.importedCss ?? []) precacheSet.add('/' + css);
+        for (const dep of item.imports) visitChunk(dep);
+      };
+      for (const item of Object.values(bundle)) {
+        if (item.type === 'chunk' && item.isEntry) visitChunk(item.fileName);
+      }
+      const precacheAssets = [...precacheSet].sort();
+      const version = createHash('sha256').update(assets.join('|')).digest('hex').slice(0, 16);
       this.emitFile({type:'asset',fileName:'offline-shell.js',source:`
 const name = 'mangekyo-shell-${version}';
+const precacheAssets = ${JSON.stringify(precacheAssets)};
 const assets = ${JSON.stringify(assets)};
-self.addEventListener('install', event => event.waitUntil(caches.open(name).then(cache => cache.addAll(assets))));
+self.addEventListener('install', event => event.waitUntil(caches.open(name).then(cache => cache.addAll(precacheAssets))));
 self.addEventListener('activate', event => event.waitUntil((async () => {
   const keys = await caches.keys();
   await Promise.all(keys.filter(key => key.startsWith('mangekyo-shell-') && key !== name).map(key => caches.delete(key)));
@@ -56,7 +69,13 @@ self.addEventListener('fetch', event => {
   if (event.request.mode === 'navigate') {
     event.respondWith(fetch(event.request).catch(async () => (await caches.open(name)).match('/index.html')));
   } else if (assets.includes(url.pathname)) {
-    event.respondWith(caches.open(name).then(async cache => (await cache.match(url.pathname)) || fetch(event.request)));
+    event.respondWith(caches.open(name).then(async cache => {
+      const cached = await cache.match(url.pathname);
+      if (cached) return cached;
+      const response = await fetch(event.request);
+      if (response.ok) void cache.put(url.pathname, response.clone());
+      return response;
+    }));
   }
 });
 `});

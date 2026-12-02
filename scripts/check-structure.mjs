@@ -236,17 +236,18 @@ function findPackedExecutableStatements(filePath, source) {
   return packed.length > allowed ? packed.slice(allowed) : [];
 }
 
-function legacyWebImportAllowed(relToRoot, specifier) {
-  const allowed = new Set([
+function legacyWebImportAllowed(relToRoot, specifier, typeOnly) {
+  const key = `${relToRoot}|${specifier}`;
+  if (key === 'surfaces/web/src/starter.tsx|../../../modules/activity/starter.ts') return true;
+  if (!typeOnly) return false;
+  const typeOnlyAllowed = new Set([
     'surfaces/web/src/expected-view.tsx|../../../modules/activity/workbook-values.ts',
     'surfaces/web/src/memory-overview/types.ts|../../../../modules/learner/weakness-error-summary',
     'surfaces/web/src/workbook.tsx|../../../modules/activity/workbook-values.ts',
-    'surfaces/web/src/starter.tsx|../../../modules/activity/starter.ts',
     'surfaces/web/src/starter.tsx|../../../modules/activity/practice-values.ts',
     'surfaces/web/src/bank-question.tsx|../../../modules/activity/assessment-values',
     'surfaces/web/src/bank-question.tsx|../../../modules/activity/workbook-values',
     'surfaces/web/src/concept-reading.tsx|../../../modules/activity/source-values',
-    'surfaces/web/src/textbook/pulse-projection.ts|../../../../modules/activity/source-values',
     'surfaces/web/src/retention-posttests.tsx|../../../modules/activity/workbook-values',
     'surfaces/web/src/retention-posttests.tsx|../../../modules/learner/retention',
     'surfaces/web/src/reading-drawer.tsx|../../../modules/activity/workbook-values',
@@ -254,7 +255,7 @@ function legacyWebImportAllowed(relToRoot, specifier) {
     'surfaces/web/src/textbook/contract.ts|../../../../modules/content/textbook-page.ts',
     'surfaces/web/src/textbook/contract.ts|../../../../modules/content/textbook-edits.ts',
   ]);
-  return allowed.has(`${relToRoot}|${specifier}`);
+  return typeOnlyAllowed.has(key);
 }
 
 function webBoundaryViolations(filePath, source, rootDir) {
@@ -275,11 +276,11 @@ function webBoundaryViolations(filePath, source, rootDir) {
       report(node, `web must not depend directly on "${specifier}"`);
     }
   };
-  const relativeViolation = (node, specifier) => {
+  const relativeViolation = (node, specifier, typeOnly) => {
     if (!specifier.startsWith('.')) return;
     const resolved = path.resolve(path.dirname(filePath), specifier);
     const relParts = path.relative(rootDir, resolved).split(path.sep).join('/').split('/');
-    if (['modules', 'executors', 'runtime'].includes(relParts[0]) && !legacyWebImportAllowed(relToRoot, specifier)) {
+    if (['modules', 'executors', 'runtime'].includes(relParts[0]) && !legacyWebImportAllowed(relToRoot, specifier, typeOnly)) {
       report(node, `web must not depend directly on "${specifier}"`);
     }
   };
@@ -297,18 +298,26 @@ function webBoundaryViolations(filePath, source, rootDir) {
   const visit = node => {
     if (ts.isImportDeclaration(node)) {
       const specifier = literalText(node.moduleSpecifier);
-      if (specifier !== null) { packageViolation(node, specifier, pureImport(node)); relativeViolation(node, specifier); }
+      if (specifier !== null) {
+        const typeOnly = pureImport(node);
+        packageViolation(node, specifier, typeOnly);
+        relativeViolation(node, specifier, typeOnly);
+      }
     } else if (ts.isExportDeclaration(node)) {
       const specifier = node.moduleSpecifier ? literalText(node.moduleSpecifier) : null;
-      if (specifier !== null) { packageViolation(node, specifier, pureExport(node)); relativeViolation(node, specifier); }
+      if (specifier !== null) {
+        const typeOnly = pureExport(node);
+        packageViolation(node, specifier, typeOnly);
+        relativeViolation(node, specifier, typeOnly);
+      }
     } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
       const specifier = literalText(node.moduleReference.expression);
-      if (specifier !== null) { packageViolation(node, specifier, false); relativeViolation(node, specifier); }
+      if (specifier !== null) { packageViolation(node, specifier, false); relativeViolation(node, specifier, false); }
     } else if (ts.isCallExpression(node)) {
       const callee = node.expression;
       if (callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && callee.text === 'require')) {
         const specifier = node.arguments[0] ? literalText(node.arguments[0]) : null;
-        if (specifier !== null) { packageViolation(node, specifier, false); relativeViolation(node, specifier); }
+        if (specifier !== null) { packageViolation(node, specifier, false); relativeViolation(node, specifier, false); }
       }
     }
     ts.forEachChild(node, visit);

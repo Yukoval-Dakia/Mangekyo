@@ -1,4 +1,4 @@
-import { sourceRefV1 } from '../../../../modules/activity/source-values';
+import { sourceRefV1 } from '../../../shared/source-ref.ts';
 import { api } from '../api';
 import type { Page } from './contract';
 

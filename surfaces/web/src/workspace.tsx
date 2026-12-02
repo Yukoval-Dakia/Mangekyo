@@ -1,14 +1,15 @@
 import { Dictation } from './classroom-voice';
 import { useDraftWatermark } from './draft-watermark';
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ErasureProgress, readErasure } from './erasure';
 import { latestKey } from './deletion-watermark';
 import { enqueue } from './offline-queue';
 import { api, deletedSubmission, remember, remembered, requestId, submissionId, type Settings } from './api';
 import { Icon } from './icons';
-import { MaterialOriginal } from './intake';
-import { VocabCuePanel } from './materials-v2/VocabCuePanel';
-import MathText from './math-text';
+
+const MaterialOriginal = lazy(() => import('./intake').then((m) => ({ default: m.MaterialOriginal })));
+const VocabCuePanel = lazy(() => import('./materials-v2/VocabCuePanel').then((m) => ({ default: m.VocabCuePanel })));
+const MathText = lazy(() => import('./math-text'));
 
 export type Material = { id: string; title: string; text: string; learningUse?: boolean };
 export type Workspace = { materials: Material[]; goal: string | null };
@@ -167,20 +168,24 @@ export function SavedMaterial({
             <a href={'/notes?material='+m.id}>写笔记</a>
             <a href={'/papers/new?material='+m.id}>自己编卷</a>
           </div>
-          <MaterialOriginal
-            id={m.id}
-            previewText={m.text}
-            changed={library.reload}
-            erase={() => {setStart(true);setErasure(readErasure(id));}}
-            settings={settings}
-            onNavigate={onNavigate}
-            questionCardsFirst
-            onPlainTextChange={setPlainTextMaterial}
-            onQuestionCardCountChange={(materialId, count) => setQuestionCardReading({id: materialId, count})}
-          />
+          <Suspense fallback={<p role="status" className="muted">正在读取…</p>}>
+            <MaterialOriginal
+              id={m.id}
+              previewText={m.text}
+              changed={library.reload}
+              erase={() => {setStart(true);setErasure(readErasure(id));}}
+              settings={settings}
+              onNavigate={onNavigate}
+              questionCardsFirst
+              onPlainTextChange={setPlainTextMaterial}
+              onQuestionCardCountChange={(materialId, count) => setQuestionCardReading({id: materialId, count})}
+            />
+          </Suspense>
           {plainTextMaterial && (
-            <VocabCuePanel materialId={m.id} text={m.text} onNavigate={onNavigate}
-              fallback={<section className="reading-plain-text formatted-reply" aria-label="材料正文"><MathText text={m.text} /></section>} />
+            <Suspense fallback={<section className="reading-plain-text formatted-reply" aria-label="材料正文"><p>{m.text}</p></section>}>
+              <VocabCuePanel materialId={m.id} text={m.text} onNavigate={onNavigate}
+                fallback={<section className="reading-plain-text formatted-reply" aria-label="材料正文"><Suspense fallback={<p>{m.text}</p>}><MathText text={m.text} /></Suspense></section>} />
+            </Suspense>
           )}
         </article>
       ) : (
