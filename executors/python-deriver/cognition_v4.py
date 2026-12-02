@@ -30,7 +30,9 @@ from cognition import (
     parse_ref_key,
     unknown,
 )
-from priors_v4 import KLI_PROFILES, load_prior_bundle, prior_bundle_summary
+from priors_v4 import KLI_PROFILES, load_prior_bundle, load_shipped_prior_bundle, prior_bundle_summary
+
+_USE_SHIPPED_DEFAULT = object()
 
 DEFAULT_KLI = "procedural_fluency"
 RHO_GRAPH = 0.55
@@ -291,7 +293,7 @@ def _parse_graph(slice_data):
             ref = edge["ref"]
             all_dag_nodes.add(u)
             all_dag_nodes.add(v)
-            if kind == "confuses_with":
+            if kind in ("confuses_with", "contrasts_with"):
                 if u != v and weight > 0.0:
                     eff_w = weight if verified else 0.5 * weight
                     confusion_neighbors[u].append((v, eff_w))
@@ -534,6 +536,7 @@ def _extract_observations(slice_data, now_days, default_irt, ts_cache):
                     "fact_ref": fact_ref,
                     "ev_ref": ev_ref,
                     "help_level": help_level,
+                    "confidence": confidence,
                     "attribution_mode": "criterion",
                 }
                 if is_independent:
@@ -589,6 +592,7 @@ def _extract_observations(slice_data, now_days, default_irt, ts_cache):
                 "fact_ref": fact_ref,
                 "ev_ref": ev_ref,
                 "help_level": help_level,
+                "confidence": confidence,
                 "attribution_mode": "single_kc_fallback",
             }
             if is_independent:
@@ -620,6 +624,28 @@ def _extract_observations(slice_data, now_days, default_irt, ts_cache):
         "axis_events_seen": axis_events_seen,
         "all_event_kcs": all_event_kcs,
     }
+
+
+def _confidence_weight(obs):
+    conf = obs.get("confidence")
+    if conf is not None and conf <= 0.35 and obs["y"] >= 0.5:
+        return 0.35
+    return 1.0
+
+
+def _stability_step(s_cur, dt, r_pre, y, w_eff, err_loss, w_link, alpha_space):
+    if y >= 0.5:
+        if dt is None or dt <= 0.0:
+            return s_cur, 0.0
+        damp = (s_cur / BASE_STABILITY_DAYS) ** (-0.20)
+        if dt >= 0.25:
+            inc = (1.0 - r_pre) * damp * w_eff * y * w_link
+            mult = 1.0 + alpha_space * inc
+            return min(MAX_STABILITY_DAYS, s_cur * mult), inc / mult
+        # FSRS-6 smooth short-term consolidation for same-day reviews (0 < dt < 0.25d)
+        short_mult = exp(0.08 * ((dt / 0.25) ** 0.5) * damp * w_eff * y * w_link)
+        return min(MAX_STABILITY_DAYS, s_cur * short_mult), 0.0
+    return max(MIN_STABILITY_DAYS, s_cur * (1.0 - 0.30 * (1.0 - y) * err_loss * w_link)), 0.0
 
 
 def _fit_empirical_bayes_params(valid_obs, kli_by_kc, kli_profiles):
@@ -677,7 +703,7 @@ def _fit_empirical_bayes_params(valid_obs, kli_by_kc, kli_profiles):
         a, b, g, s = obs["item_model"]
         links_i = tuple((kc_to_idx[kc], w) for kc, w in obs["kc_links"])
         packed.append((
-            obs["at_days"], obs["y"], NOVELTY[obs["novelty"]], a, b, g, s, obs["is_comp"], obs["item_key"], links_i
+            obs["at_days"], obs["y"], NOVELTY[obs["novelty"]] * _confidence_weight(obs), a, b, g, s, obs["is_comp"], obs["item_key"], links_i
         ))
 
     log_k = 0.0
@@ -716,18 +742,21 @@ def _fit_empirical_bayes_params(valid_obs, kli_by_kc, kli_profiles):
             sum_dq_lk = 0.0
             sum_dq_al = 0.0
             r_pres = []
+            dts = []
             single_link = len(links_i) == 1
             for ci, w in links_i:
                 prev = last_t[ci]
                 sc = stab[ci]
                 if prev < -1e17:
                     dt = 0.0
+                    dt_raw = None
                     r_pre = 1.0
                     u_ratio = 0.0
                 else:
                     dt = at_d - prev
                     if dt < 0.0:
                         dt = 0.0
+                    dt_raw = dt
                     denom = sc * kc_kappa[ci] * exp_lk
                     if denom < EPS:
                         denom = EPS
@@ -735,6 +764,7 @@ def _fit_empirical_bayes_params(valid_obs, kli_by_kc, kli_profiles):
                     r_pre = (1.0 + u) ** (-kc_gamma[ci])
                     u_ratio = u / (1.0 + u)
                 r_pres.append(r_pre)
+                dts.append(dt_raw)
                 th_c = theta[ci]
                 th_eff = th_c + kc_psi[ci] * log(r_pre if r_pre > EPS else EPS)
                 if collect and single_link:
@@ -777,14 +807,10 @@ def _fit_empirical_bayes_params(valid_obs, kli_by_kc, kli_profiles):
             hs += inv_var * dp_sl * dp_sl
 
             for idx_pos, (ci, w) in enumerate(links_i):
-                r_pre = r_pres[idx_pos]
-                if y >= 0.5:
-                    inc = (1.0 - r_pre) * w_nov * y * w
-                    mult = 1.0 + alpha_s * inc
-                    stab[ci] = min(MAX_STABILITY_DAYS, stab[ci] * mult)
-                    ds_dalpha[ci] = min(8.0, ds_dalpha[ci] + inc / mult)
-                else:
-                    stab[ci] = max(MIN_STABILITY_DAYS, stab[ci] * (1.0 - 0.30 * (1.0 - y) * w))
+                s_next, ds_da = _stability_step(stab[ci], dts[idx_pos], r_pres[idx_pos], y, w_nov, 1.0, w, alpha_s)
+                stab[ci] = s_next
+                if ds_da > 0.0:
+                    ds_dalpha[ci] = min(8.0, ds_dalpha[ci] + ds_da)
                 last_t[ci] = at_d
                 counts[ci] += w * w_nov
                 lr = 0.45 / (1.0 + 0.25 * counts[ci])
@@ -816,12 +842,15 @@ def _fit_empirical_bayes_params(valid_obs, kli_by_kc, kli_profiles):
                 log_q = 0.0
                 z_comp = 0.0
                 r_pres = []
+                dts = []
                 for ci, w in links_i:
                     prev = last_t[ci]
                     sc = stab[ci]
-                    dt = 0.0 if prev < -1e17 else (0.0 if at_d < prev else at_d - prev)
+                    dt_raw = None if prev < -1e17 else (0.0 if at_d < prev else at_d - prev)
+                    dt = 0.0 if dt_raw is None else dt_raw
                     r_pre = 1.0 if dt <= 0.0 else _base_retention(dt, sc, kc_kappa[ci] * exp_lk, kc_gamma[ci])
                     r_pres.append(r_pre)
+                    dts.append(dt_raw)
                     th_c = theta[ci]
                     th_eff = th_c + kc_psi[ci] * log(r_pre if r_pre > EPS else EPS)
                     if is_comp:
@@ -835,11 +864,7 @@ def _fit_empirical_bayes_params(valid_obs, kli_by_kc, kli_profiles):
                 q = _sigmoid(z_comp) if is_comp else exp(log_q)
                 p = _clamp(g + one_m_gs * q, EPS, 1.0 - EPS)
                 for idx_pos, (ci, w) in enumerate(links_i):
-                    r_pre = r_pres[idx_pos]
-                    if y >= 0.5:
-                        stab[ci] = min(MAX_STABILITY_DAYS, stab[ci] * (1.0 + alpha_s * (1.0 - r_pre) * w_nov * y * w))
-                    else:
-                        stab[ci] = max(MIN_STABILITY_DAYS, stab[ci] * (1.0 - 0.30 * (1.0 - y) * w))
+                    stab[ci], _ = _stability_step(stab[ci], dts[idx_pos], r_pres[idx_pos], y, w_nov, 1.0, w, alpha_s)
                     last_t[ci] = at_d
                     counts[ci] += w * w_nov
                     theta[ci] = _clamp(theta[ci] + (0.45 / (1.0 + 0.25 * counts[ci])) * w * (y - p), -6.0, 6.0)
@@ -940,7 +965,7 @@ def _compute_stability_dynamics(valid_obs, kli_by_kc, kli_profiles,
     for obs in valid_obs:
         offsets = {}
         at_days = obs["at_days"]
-        w_novelty = NOVELTY[obs["novelty"]]
+        w_novelty = NOVELTY[obs["novelty"]] * _confidence_weight(obs)
         err_loss = ERROR_LOSS.get(obs["error_stage"], 1.0)
         y = obs["y"]
         raw_sn = obs.get("score_norm")
@@ -956,6 +981,7 @@ def _compute_stability_dynamics(valid_obs, kli_by_kc, kli_profiles,
             s_cur = stability.get(kc, BASE_STABILITY_DAYS * exp(per_kc_log_s.get(kc, 0.0)))
             prev = last_indep_days.get(kc)
             if prev is None:
+                dt = None
                 r_pre = 1.0
             else:
                 dt = at_days - prev
@@ -965,10 +991,7 @@ def _compute_stability_dynamics(valid_obs, kli_by_kc, kli_profiles,
                 interval_days[kc].append(dt)
             offsets[kc] = prof["psi"] * log(r_pre if r_pre > EPS else EPS)
             s_before = s_cur
-            if y >= 0.5:
-                s_next = min(MAX_STABILITY_DAYS, s_cur * (1.0 + alpha_space * (1.0 - r_pre) * w_novelty * y * w))
-            else:
-                s_next = max(MIN_STABILITY_DAYS, s_cur * (1.0 - 0.30 * (1.0 - y) * err_loss * w))
+            s_next, _ = _stability_step(s_cur, dt, r_pre, y, w_novelty, err_loss, w, alpha_space)
             stability[kc] = s_next
             last_indep_days[kc] = at_days
             delta_s = s_next - s_before
@@ -1268,11 +1291,14 @@ def _compute_crossing_at(now_days, elapsed_days, theta_mean, theta_std, stabilit
     return _days_to_iso(now_days + 0.5 * (lo + hi))
 
 
-def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
+def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_version=None):
     """Derive learner/cognition@4 tristate beliefs_v2 and V1-compatible state_vector."""
     ts_cache = {}
     now_days = _ts_to_days(slice_data["as_of_at"], ts_cache)
-    loaded_prior = load_prior_bundle(prior_bundle_path, expected_prior_version)
+    if prior_bundle_path is _USE_SHIPPED_DEFAULT:
+        loaded_prior = load_shipped_prior_bundle()
+    else:
+        loaded_prior = load_prior_bundle(prior_bundle_path, expected_prior_version)
     kli_profiles = loaded_prior["kli_profiles"]
     irt_prior = loaded_prior["irt_prior"]
     default_irt = (
@@ -1342,7 +1368,7 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
     for obs, offsets in zip(clean_indep_obs, obs_offsets):
         links = obs["kc_links"]
         err_loss = ERROR_LOSS.get(obs["error_stage"], 1.0) if obs["y"] < 0.5 else 1.0
-        phi = NOVELTY[obs["novelty"]] * err_loss
+        phi = NOVELTY[obs["novelty"]] * err_loss * _confidence_weight(obs)
         a, b, g, s = obs["item_model"]
         b_eff = _clamp(b + per_item_delta_b.get(obs["item_key"], 0.0), -6.0, 6.0)
         s_eff = _effective_slip(g, s, delta_slip)
@@ -1384,7 +1410,7 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
         th_vec = [theta_hat[kc] for kc, _ in links]
         links_idx = tuple((i, w, offsets.get(kc, 0.0)) for i, (kc, w) in enumerate(links))
         _, dq_list, _ = _eval_criterion_idx(th_vec, links_idx, a, b, g, s, obs["is_comp"])
-        raw_sens = {links[i][0]: links[i][1] * abs(dq_list[i]) for i in range(len(links))}
+        raw_sens = {links[i][0]: abs(dq_list[i]) for i in range(len(links))}
         sens_total = fsum(raw_sens.values())
         resps = {kc: (raw_sens[kc] / sens_total if sens_total > EPS else w) for kc, w in links}
         kc_ids_sorted = sorted(kc for kc, _ in links)
@@ -1405,9 +1431,10 @@ def derive(slice_data, prior_bundle_path=None, expected_prior_version=None):
                 if pairs:
                     cov_ref = f"cov:{obs['criterion_id']}:min={min(pairs):.4f}"
 
+        isolated_max_resp = max((resps[kc] for kc in kc_ids_sorted if kc in isolated_kcs), default=0.0)
         is_unlocalized = (
             len(unisolated_members) >= 2
-            and max_resp < 0.55
+            and isolated_max_resp < 0.55
             and obs["y"] < 0.5
         )
         diag_status = "unlocalized" if is_unlocalized else ("truncated" if is_truncated else "localized")

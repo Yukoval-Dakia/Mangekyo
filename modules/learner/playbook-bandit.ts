@@ -45,6 +45,12 @@ const PRIOR_BETA = 2.0;
 const PRIOR_ONLY_THRESHOLD = 10;
 const UCB_Z = 1.28;
 const CI90_Z = 1.645;
+const ORDER_DISCOUNT_GAMMA = 0.92;
+const TIME_DECAY_HALF_LIFE_DAYS = 45;
+const MS_PER_DAY = 86_400_000;
+const EXPLORE_UCB_MARGIN = 0.05;
+
+type WeightedSample = { readonly reward: number; readonly occurredAtMs: number | null };
 
 function clamp01(value: number): number {
   return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
@@ -54,19 +60,30 @@ function round3(value: number): number {
   return Math.round(value * 1000) / 1000;
 }
 
+/** Hake / Marx-Cummings normalized change in [-1, 1] mapped to [0, 1] reward to remove ceiling bias. */
+function hakeNormalizedReward(baseScore: number, postScore: number): number {
+  const b = clamp01(baseScore);
+  const p = clamp01(postScore);
+  let gain = 0;
+  if (p > b) gain = Math.min(1, (p - b) / Math.max(0.05, 1 - b));
+  else if (p < b) gain = Math.max(-1, (p - b) / Math.max(0.05, b));
+  return clamp01((gain + 1) / 2);
+}
+
 function extractIndependentRewards(
   entry: PlaybookEffectivenessEntryInput,
   item: PlaybookEffectivenessItem,
   distrusted: boolean,
 ): {
-  readonly rewards: readonly number[];
+  readonly samples: readonly WeightedSample[];
   readonly excludedAssistedCount: number;
 } {
-  if (distrusted) return { rewards: [], excludedAssistedCount: 0 };
-  const rewards: number[] = [];
+  if (distrusted) return { samples: [], excludedAssistedCount: 0 };
+  const samples: WeightedSample[] = [];
   let excludedAssistedCount = 0;
 
   if (entry.liftInput && Array.isArray(entry.liftInput.interventions)) {
+    const asOfMs = Date.parse(entry.liftInput.asOf);
     const seenInterventions = new Set<string>();
     const seenSubmissions = new Set<string>();
     for (const pair of entry.liftInput.interventions) {
@@ -92,11 +109,17 @@ function extractIndependentRewards(
         continue;
       }
       if (post.novelty !== 'isomorphic' && post.novelty !== 'transfer') continue;
-      if (pair.deliveredAt && post.occurredAt && post.occurredAt <= pair.deliveredAt) continue;
+      if (!base.item || !post.item || base.item === post.item) continue;
+      if (pair.comparisonKey && (base.comparisonKey !== pair.comparisonKey || post.comparisonKey !== pair.comparisonKey)) continue;
+      const deliveredMs = Date.parse(pair.deliveredAt);
+      const baseMs = Date.parse(base.occurredAt);
+      const postMs = Date.parse(post.occurredAt);
+      if (!Number.isFinite(deliveredMs) || !Number.isFinite(baseMs) || !Number.isFinite(postMs)) continue;
+      if (baseMs >= deliveredMs || postMs <= deliveredMs) continue;
+      if (Number.isFinite(asOfMs) && deliveredMs > asOfMs) continue;
       if (typeof base.score !== 'number' || typeof post.score !== 'number') continue;
       if (!Number.isFinite(base.score) || !Number.isFinite(post.score)) continue;
-      const gain = Math.max(-1, Math.min(1, post.score - base.score));
-      rewards.push(clamp01((gain + 1) / 2));
+      samples.push({ reward: hakeNormalizedReward(base.score, post.score), occurredAtMs: postMs });
     }
   } else if (
     item.lift.kind === 'value' &&
@@ -109,11 +132,11 @@ function extractIndependentRewards(
     if (!quickOnly) {
       const n = Math.min(item.lift.value.eligible, item.posttestCompletedCount);
       const meanReward = clamp01((Math.max(-1, Math.min(1, item.lift.value.pairedMean)) + 1) / 2);
-      for (let i = 0; i < n; i++) rewards.push(meanReward);
+      for (let i = 0; i < n; i++) samples.push({ reward: meanReward, occurredAtMs: null });
     }
   }
 
-  return { rewards, excludedAssistedCount };
+  return { samples, excludedAssistedCount };
 }
 
 export function buildCarePausedBanditPolicy(): PlaybookBanditPolicy {
@@ -150,41 +173,64 @@ export function buildPlaybookBanditPolicy(
   const rawRows: {
     readonly entry: PlaybookEffectivenessEntryInput;
     readonly item: PlaybookEffectivenessItem;
-    readonly rewards: readonly number[];
+    readonly samples: readonly WeightedSample[];
     readonly excludedAssistedCount: number;
   }[] = [];
 
   let totalIndependentSamples = 0;
   let totalExcludedAssistedCount = 0;
-  let globalRewardSum = 0;
+  let refMs: number | null = null;
 
   for (const entry of entries) {
     const key = `${entry.playbookId}:${entry.version}:${entry.strategyId}`;
     const item = itemByKey.get(key);
     if (!item) continue;
-    const { rewards, excludedAssistedCount } = extractIndependentRewards(entry, item, distrustedKeys.has(key));
-    totalIndependentSamples += rewards.length;
+    const { samples, excludedAssistedCount } = extractIndependentRewards(entry, item, distrustedKeys.has(key));
+    totalIndependentSamples += samples.length;
     totalExcludedAssistedCount += excludedAssistedCount;
-    for (const r of rewards) globalRewardSum += r;
-    rawRows.push({ entry, item, rewards, excludedAssistedCount });
+    for (const s of samples) {
+      if (s.occurredAtMs !== null && (refMs === null || s.occurredAtMs > refMs)) refMs = s.occurredAtMs;
+    }
+    rawRows.push({ entry, item, samples, excludedAssistedCount });
   }
+
+  // Non-stationary discounting: event-order exponential gamma=0.92 multiplied by 45-day half-life time decay.
+  let globalWeightSum = 0;
+  let globalWeightedRewardSum = 0;
+  const discountedRows = rawRows.map(row => {
+    const ordered = [...row.samples].sort((a, b) => (a.occurredAtMs ?? -Infinity) - (b.occurredAtMs ?? -Infinity));
+    let effectiveN = 0;
+    let effectiveSuccesses = 0;
+    for (let k = 0; k < ordered.length; k++) {
+      const sample = ordered[k]!;
+      const orderWeight = ORDER_DISCOUNT_GAMMA ** (ordered.length - 1 - k);
+      const timeWeight = refMs !== null && sample.occurredAtMs !== null
+        ? 2 ** (-Math.max(0, refMs - sample.occurredAtMs) / (TIME_DECAY_HALF_LIFE_DAYS * MS_PER_DAY))
+        : 1;
+      const weight = orderWeight * timeWeight;
+      effectiveN += weight;
+      effectiveSuccesses += weight * sample.reward;
+    }
+    globalWeightSum += effectiveN;
+    globalWeightedRewardSum += effectiveSuccesses;
+    return { ...row, effectiveN, effectiveSuccesses };
+  });
 
   // Empirical hierarchical global prior centered at learner's own independent baseline (shrunk to 0.5 when sparse).
   const priorStrength = PRIOR_ALPHA + PRIOR_BETA;
   const globalMean =
-    totalIndependentSamples >= PRIOR_ONLY_THRESHOLD
-      ? (PRIOR_ALPHA + globalRewardSum) / (priorStrength + totalIndependentSamples)
+    totalIndependentSamples >= PRIOR_ONLY_THRESHOLD && globalWeightSum > 0
+      ? (PRIOR_ALPHA + globalWeightedRewardSum) / (priorStrength + globalWeightSum)
       : 0.5;
   const pooledAlpha0 = Math.max(1.0, priorStrength * globalMean);
   const pooledBeta0 = Math.max(1.0, priorStrength * (1 - globalMean));
 
-  const arms: PlaybookBanditArm[] = rawRows.map(({ item, rewards, excludedAssistedCount }) => {
-    const n = rewards.length;
-    const successes = rewards.reduce((sum, r) => sum + r, 0);
+  const arms: PlaybookBanditArm[] = discountedRows.map(({ item, samples, effectiveN, effectiveSuccesses, excludedAssistedCount }) => {
+    const n = samples.length;
     // When global sample < PRIOR_ONLY_THRESHOLD (N=10), shrink arm update gently toward safe global prior.
     const shrinkage = totalIndependentSamples < PRIOR_ONLY_THRESHOLD ? 0.5 : 1.0;
-    const alpha = pooledAlpha0 + successes * shrinkage;
-    const beta = pooledBeta0 + (n - successes) * shrinkage;
+    const alpha = pooledAlpha0 + effectiveSuccesses * shrinkage;
+    const beta = pooledBeta0 + Math.max(0, effectiveN - effectiveSuccesses) * shrinkage;
     const denom = alpha + beta;
     const mean = alpha / denom;
     const std = Math.sqrt((alpha * beta) / (denom * denom * (denom + 1)));
@@ -245,6 +291,24 @@ export function buildPlaybookBanditPolicy(
 
   if (verifiedArms.length > 0) {
     const best = verifiedArms[0]!;
+    const challenger = explorativeArms.find(
+      arm => arm !== best && arm.ucbScore > best.posteriorMean + EXPLORE_UCB_MARGIN,
+    );
+    if (challenger) {
+      return {
+        status: 'explore_with_guard',
+        policyMethod: 'hierarchical-beta-ucb@1',
+        memoryLayerBoundary: 'read_only_proposal',
+        promotesVerifiedPlaybook: false,
+        totalIndependentSamples,
+        totalExcludedAssistedCount,
+        priorOnlyThreshold: PRIOR_ONLY_THRESHOLD,
+        recommendedArm: challenger,
+        arms: [challenger, ...arms.filter(a => a !== challenger)],
+        headline: `已有实证教法「${best.title}」（后验 ${Math.round(best.posteriorMean * 100)}%），但候选教法「${challenger.title}」探索上界更高（UCB ${Math.round(challenger.ucbScore * 100)}%），建议受控试探。`,
+        guardNote: '只读探索提案，不自动写入 verified playbook；正式晋升仍由 intervention-lift@1 严格门禁把关。',
+      };
+    }
     return {
       status: 'exploit_verified',
       policyMethod: 'hierarchical-beta-ucb@1',

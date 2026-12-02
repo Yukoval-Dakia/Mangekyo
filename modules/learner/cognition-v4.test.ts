@@ -50,8 +50,8 @@ const mkSlice = (overrides: Partial<WireSlice> = {}): WireSlice => ({
   ...overrides,
 });
 
-async function deriveV4(host: PythonDeriverHost, slice: WireSlice): Promise<CognitionV4Result> {
-  const res = await host.derive(cognitionV4Method, slice);
+async function deriveV4(host: PythonDeriverHost, slice: WireSlice, options?: { priorBundle?: 'shipped' | 'builtin' }): Promise<CognitionV4Result> {
+  const res = await host.derive(cognitionV4Method, slice, options);
   expect(res.kind).toBe('ok');
   if (res.kind !== 'ok' || res.outcome.kind !== 'value') throw new Error('expected ok value');
   const value = res.outcome.value as CognitionV4Result;
@@ -89,7 +89,7 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
           criteria: [mkCrit('cj', ['C1', 'C2', 'C3', 'C4'], { earned: 0, maximum: 1, outcome: 'incorrect' })],
         }),
       ],
-    }));
+    }), { priorBundle: 'builtin' });
     const [b1, b3] = [beliefOf(s1, 'C1'), beliefOf(s1, 'C3')];
     if (b1.state === 'observed' && b3.state === 'observed') {
       expect(b3.attribution.find(a => a.criterion_id === 'cj')!.responsibility)
@@ -250,7 +250,7 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
       deriveV4(host, mkSlice({ as_of_at: atDay(14), concept_graph: { nodes: [{ kc_id: 'MEM', kli_profile: 'memory_discrimination' }, { kc_id: 'PRI', kli_profile: 'principle_intuition' }], edges: [] }, events: [mkEv('em', ['MEM']), mkEv('ep', ['PRI'])] })),
       deriveV4(host, mkSlice({ as_of_at: atDay(10), events: [mkEv('a1', ['SP']), mkEv('a2', ['SP'])] })),
       deriveV4(host, mkSlice({ as_of_at: atDay(10), events: [mkEv('b1', ['SP']), mkEv('b2', ['SP'], { occurred_at: atDay(7) })] })),
-      deriveV4(host, mkSlice({ as_of_at: atDay(5), events: [mkEv('x1', ['CR']), mkEv('x2', ['CR']), mkEv('x3', ['CR'])] })),
+      deriveV4(host, mkSlice({ as_of_at: atDay(5), events: [mkEv('x1', ['CR']), mkEv('x2', ['CR']), mkEv('x3', ['CR'])] }), { priorBundle: 'builtin' }),
       deriveV4(host, mkSlice({ as_of_at: atDay(2), events: [mkEv('i1', ['K'], { outcome: 'incorrect' })] })),
       deriveV4(host, mkSlice({ as_of_at: atDay(2), events: [mkEv('i1', ['K'], { outcome: 'incorrect' }), mkEv('h1', ['K'], { occurred_at: atDay(1), help_level: 'hinted' }), mkEv('s1', ['K'], { occurred_at: atDay(2), help_level: 'solution_seen' })] })),
       deriveV4(host, mkSlice({ events: [mkEv('ao', ['AO'], { help_level: 'hinted' })] })),
@@ -297,9 +297,21 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
     const [rBase, rCand] = await Promise.all([deriveV4(host, baseSlice), deriveV4(host, withCand)]);
     expect(rCand.beliefs_v2).toEqual(rBase.beliefs_v2);
     expect(rCand.state_vector).toEqual(rBase.state_vector);
-    const shippedOut = await host.derive('learner/cognition@4', baseSlice, { priorBundle: 'shipped' });
-    expect(shippedOut.kind === 'ok' && shippedOut.outcome.kind === 'value' ? (shippedOut.outcome.value as CognitionV4Result).prior_bundle : null)
-      .toMatchObject({ version: 'kli-population-v1', status: 'verified_file' });
+    expect(rBase.prior_bundle).toMatchObject({ version: 'kli-population-v1', status: 'verified_file' });
+    const builtinOut = await deriveV4(host, baseSlice, { priorBundle: 'builtin' });
+    expect(builtinOut.prior_bundle).toMatchObject({ version: 'kli-population-v1-builtin', status: 'builtin_safe' });
+    const [unlocW, contrastR, shortInt, lowConf, hiConf] = await Promise.all([
+      deriveV4(host, mkSlice({ events: [mkEv('uw', ['W1', 'W2'], { outcome: 'incorrect', criteria: [mkCrit('cuw', ['W1', 'W2'], { earned: 0, maximum: 1, outcome: 'incorrect', kc_links: [{ kc_id: 'W1', weight: 0.54, role: 'target', source: 'authored' }, { kc_id: 'W2', weight: 0.46, role: 'target', source: 'authored' }] })] })] })),
+      deriveV4(host, mkSlice({ as_of_at: atDay(7), concept_graph: { nodes: [{ kc_id: 'M1', kli_profile: 'memory_discrimination' }, { kc_id: 'M2', kli_profile: 'memory_discrimination' }], edges: [{ from_kc_id: 'M1', to_kc_id: 'M2', kind: 'contrasts_with' as never, weight: 0.9, verified: true, ref: { id: 'ec2', rev: 1 } }] }, events: [mkEv('m1', ['M1'])] })),
+      deriveV4(host, mkSlice({ as_of_at: atDay(1), events: [mkEv('sd1', ['SD']), mkEv('sd2', ['SD'], { occurred_at: atDay(0.05) })] })),
+      deriveV4(host, mkSlice({ as_of_at: atDay(1), events: [mkEv('lc1', ['LC'], { confidence: 0.25 })] })),
+      deriveV4(host, mkSlice({ as_of_at: atDay(1), events: [mkEv('hc1', ['LC'], { confidence: 0.9 })] })),
+    ]);
+    const [bc, bs, lc0, hc0] = [beliefOf(contrastR, 'M1'), beliefOf(shortInt, 'SD'), lowConf.state_vector[0], hiConf.state_vector[0]];
+    expect([beliefOf(unlocW, 'W1').state, beliefOf(unlocW, 'W2').state]).toEqual(['unknown', 'unknown']);
+    expect(bc.state === 'observed' ? bc.r_now : 1).toBeLessThan(0.8);
+    expect(bs.state === 'observed' ? bs.stability_days : 0).toBeGreaterThan(2.5);
+    expect(lc0?.state === 'known' && hc0?.state === 'known' ? (lc0.effective_evidence ?? 0) / (hc0.effective_evidence ?? 1) : 0).toBeCloseTo(0.35, 4);
 
     const tmp = mkdtempSync(path.join(tmpdir(), 'prior-v4-'));
     const pyScript = [

@@ -128,7 +128,7 @@ it('transitions multi-novelty (same->isomorphic) to solid and stays conservative
         slice: { clock_watermark: s.clockWatermark, as_of_at: s.asOf, events,
           constraints: { budget_min: null, locks: [], deadlines: [] }, candidate_pool: [] } }),
       derive: async (_s, method, slice) => {
-        const out = await python.derive(method.deriver, slice);
+        const out = await python.derive(method.deriver, slice, method.deriver === 'learner/cognition@4' ? { priorBundle: 'builtin' } : undefined);
         return out.kind === 'ok' && out.outcome.kind === 'value' ? out.outcome.value as CognitionOutput : null;
       },
       reopen: async (_s, refs) => refs,
@@ -167,7 +167,7 @@ it('transitions multi-novelty (same->isomorphic) to solid and stays conservative
         slice: { clock_watermark: s.clockWatermark, as_of_at: s.asOf, events: multiEvents,
           constraints: { budget_min: null, locks: [], deadlines: [] }, candidate_pool: [] } }),
       derive: async (_s, method, slice) => {
-        const out = await python.derive(method.deriver, slice);
+        const out = await python.derive(method.deriver, slice, method.deriver === 'learner/cognition@4' ? { priorBundle: 'builtin' } : undefined);
         return out.kind === 'ok' && out.outcome.kind === 'value' ? out.outcome.value as CognitionOutput : null;
       },
       reopen: async (_s, refs) => refs,

@@ -6,8 +6,10 @@ export type RankingCandidate = {
   readonly summary: string;
   readonly concepts: readonly string[];
   readonly cluster?: string;
+  readonly memoryType?: string;
   readonly tier: Tier;
   readonly occurredAt: number;
+  readonly lastUsedAt?: number | null;
   readonly importanceFloor: number;
   readonly pedagogicalValue: number;
   readonly hits: number;
@@ -50,11 +52,35 @@ export function utilizationPrior(hits: number, misses: number, missStreak: numbe
 }
 
 const day = 86_400_000;
+const RRF_K = 12;
 const tierBoost: Readonly<Record<Tier, number>> = { hot: 1, warm: 0.55, cold: 0 };
 const channels = ['R1', 'R2', 'R3', 'R4'] as const;
 
+export function halfLifeDays(memoryType?: string): number {
+  switch (memoryType) {
+    case 'companion.mistakeCrystal':
+    case 'mistakeCrystal':
+    case 'misconception':
+      return 45;
+    case 'content.asset':
+    case 'content.knowledgeName':
+    case 'knowledgeName':
+    case 'activity.workspaceEntry':
+      return 60;
+    case 'learner.studyMark':
+    case 'studyMark':
+      return 21;
+    case 'activity.workbookAttempt':
+    case 'workbookAttempt':
+      return 10;
+    default:
+      return 14;
+  }
+}
+
 export function rankRetrieval<Candidate extends RankingCandidate>(
   lanes: Readonly<Record<RetrievalChannel, readonly Candidate[]>>, anchored: boolean, now: number, limit = 6,
+  options?: { readonly singleConceptFocus?: boolean },
 ) {
   const weights = anchored ? { R1: 1.3, R2: 1, R3: 1, R4: 1 } : { R1: 1, R2: 1.3, R3: 1.2, R4: 1 };
   const joined = new Map<string, { candidate: Candidate; rrf: number; hits: { channel: RetrievalChannel; contribution: number }[] }>();
@@ -64,30 +90,38 @@ export function rankRetrieval<Candidate extends RankingCandidate>(
       if (seen.has(candidate.id)) continue;
       seen.add(candidate.id);
       const entry = joined.get(candidate.id) ?? { candidate, rrf: 0, hits: [] };
-      const contribution = weights[channel] / (61 + index);
+      const contribution = weights[channel] / (RRF_K + index);
       entry.rrf += contribution;
       entry.hits.push({ channel, contribution });
       joined.set(candidate.id, entry);
     }
   }
   const fused = [...joined.values()].sort((left, right) => right.rrf - left.rrf || left.candidate.id.localeCompare(right.candidate.id)).slice(0, 32);
-  const maximum = Object.values(weights).reduce((sum, weight) => sum + weight / 61, 0);
+  const maximum = Object.values(weights).reduce((sum, weight) => sum + weight / RRF_K, 0);
   const available = fused.map(({ candidate, rrf, hits }) => {
-    const recency = Math.max(candidate.importanceFloor, 2 ** (-Math.max(0, now - candidate.occurredAt) / (14 * day)));
+    const baseDecay = 2 ** (-Math.max(0, now - candidate.occurredAt) / (halfLifeDays(candidate.memoryType) * day));
+    const actr = candidate.lastUsedAt != null && Number.isFinite(candidate.lastUsedAt)
+      ? Math.min(1, ((1 + Math.max(0, now - candidate.lastUsedAt) / day) ** -0.5) * (0.5 + 0.25 * Math.log1p(Math.max(0, candidate.hits))))
+      : 0;
+    const recency = Math.max(candidate.importanceFloor, 1 - (1 - baseDecay) * (1 - 0.65 * actr));
     const score = 0.45 * rrf / maximum + 0.20 * candidate.pedagogicalValue + 0.15 * recency +
       0.10 * utilizationPrior(candidate.hits, candidate.misses, candidate.missStreak) + 0.10 * tierBoost[candidate.tier];
     return { candidate, rrf, score, grams: ngrams(candidate.summary),
       channels: hits.sort((left, right) => right.contribution - left.contribution).map(hit => hit.channel) };
   });
+  const singleFocus = options?.singleConceptFocus === true;
+  const conceptCap = singleFocus ? 4 : 2;
+  const sameConceptPenalty = singleFocus ? 0.35 : 0.9;
+  const sameClusterPenalty = singleFocus ? 0.35 : 0.85;
   const picked: typeof available = [];
   const counts = new Map<string, number>();
   while (picked.length < Math.min(6, limit) && available.length) {
     let index = -1, best = -Infinity;
     for (const [at, entry] of available.entries()) {
-      if (entry.candidate.concepts.some(id => (counts.get(id) ?? 0) >= 2)) continue;
+      if (entry.candidate.concepts.some(id => (counts.get(id) ?? 0) >= conceptCap)) continue;
       const similarity = Math.max(0, ...picked.map(previous => Math.max(
-        entry.candidate.concepts.some(id => previous.candidate.concepts.includes(id)) ? 0.9 : 0,
-        entry.candidate.cluster && entry.candidate.cluster === previous.candidate.cluster ? 0.85 : 0,
+        entry.candidate.concepts.some(id => previous.candidate.concepts.includes(id)) ? sameConceptPenalty : 0,
+        entry.candidate.cluster && entry.candidate.cluster === previous.candidate.cluster ? sameClusterPenalty : 0,
         dice(entry.grams, previous.grams),
       )));
       const mmr = 0.72 * entry.score - 0.28 * similarity;

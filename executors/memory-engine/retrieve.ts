@@ -4,7 +4,7 @@ import type { Point, RetrievalChannel, RetrievalTransaction, Witness } from './t
 
 type IndexCandidate = {
   id: string; rev: number; epoch: string; type: string; tier: Tier;
-  concepts: string[]; terms: string; tags: string[]; occurredAt: Date | string; validUntil: Date | string | null;
+  concepts: string[]; terms: string; tags: string[]; occurredAt: Date | string; lastUsedAt?: Date | string | null; validUntil: Date | string | null;
   floor: number; hits: number; misses: number; streak: number; basis: string[];
   lexical: number; recentRank: number | null; examId: string | null; vec?: number[] | null;
 };
@@ -83,7 +83,7 @@ async function candidatePool(tx: RetrievalTransaction, query: string, now: Date,
           SELECT e.id FROM exam_scope e WHERE position(e.topic IN lower(i.alias_text))>0 LIMIT 1
         ) exams ON true
         WHERE exams.id IS NOT NULL OR (i.occurred_at >= $3::timestamptz - interval '14 days'
-          AND i.fact_type IN ('companion.memoryAssertion','learner.studyMark','activity.workbookAttempt'))
+          AND i.fact_type IN ('companion.memoryAssertion','companion.mistakeCrystal','learner.studyMark','activity.workbookAttempt'))
         ORDER BY rank LIMIT 24
       ), lexical_hits AS (
         SELECT i.fact_id, (CASE WHEN i.search_tsv@@q.terms THEN ts_rank_cd(i.search_tsv,q.terms,1) ELSE 0 END +
@@ -99,7 +99,7 @@ async function candidatePool(tx: RetrievalTransaction, query: string, now: Date,
       )
       SELECT i.fact_id AS id,i.rev,i.fact_type AS type,i.access_epoch::text AS epoch,i.concept_ids AS concepts,
         CASE WHEN i.tier='hot' AND i.occurred_at<$3::timestamptz-interval '14 days' THEN 'warm' ELSE i.tier END AS tier,
-        i.alias_text AS terms,i.tag_terms AS tags,i.basis_ids AS basis,i.occurred_at AS "occurredAt",i.valid_until AS "validUntil",
+        i.alias_text AS terms,i.tag_terms AS tags,i.basis_ids AS basis,i.occurred_at AS "occurredAt",i.last_used_at AS "lastUsedAt",i.valid_until AS "validUntil",
         i.importance_floor AS floor,i.utilization_hits AS hits,i.utilization_misses AS misses,i.miss_streak AS streak,
         COALESCE(l.score,0) AS lexical,r.rank AS "recentRank",r.exam_id AS "examId",e.vec
       FROM eligible i LEFT JOIN recent r USING (fact_id) LEFT JOIN lexical l USING (fact_id)
@@ -113,7 +113,7 @@ async function candidatePool(tx: RetrievalTransaction, query: string, now: Date,
 
 function graphCandidate(clue: Awaited<ReturnType<typeof recallGraph>>['clues'][number], now: number): Candidate {
   return { id: clue.id, summary: clue.point.text, concepts: clue.concepts, tier: 'hot', occurredAt: now, importanceFloor: 0.35,
-    hits: 0, misses: 0, missStreak: 0, pedagogicalValue: 0.95, point: clue.point, witnesses: clue.witnesses };
+    hits: 0, misses: 0, missStreak: 0, pedagogicalValue: 0.72, point: clue.point, witnesses: clue.witnesses };
 }
 
 export async function recallStudyCandidates(tx: RetrievalTransaction, input: { query: string; anchors: readonly string[]; maxSoft?: number }, ports: RetrievalPorts) {
@@ -124,9 +124,12 @@ export async function recallStudyCandidates(tx: RetrievalTransaction, input: { q
     const cached = opened.get(row.id);
     if (cached !== undefined) return cached ?? undefined;
     const view = await ports.openCandidate(row);
+    const memoryType = row.type === 'companion.memoryAssertion' && view?.point.topic === 'misconception' ? 'misconception' : row.type;
     const candidate: Candidate | undefined = view && !view.witnesses.some(ref => ports.held.has(ref.id)) ? {
-      id: candidateId(row), summary: view.point.text, concepts: row.concepts, tier: row.tier, point: view.point, witnesses: view.witnesses,
-      occurredAt: new Date(row.occurredAt).getTime(), importanceFloor: row.floor, pedagogicalValue: Math.min(1, view.pedagogy + (row.examId ? 0.15 : 0)),
+      id: candidateId(row), summary: view.point.text, concepts: row.concepts, memoryType, tier: row.tier, point: view.point, witnesses: view.witnesses,
+      occurredAt: new Date(row.occurredAt).getTime(),
+      ...(row.lastUsedAt ? { lastUsedAt: new Date(row.lastUsedAt).getTime() } : {}),
+      importanceFloor: row.floor, pedagogicalValue: Math.min(1, view.pedagogy + (row.examId ? 0.15 : 0)),
       hits: row.hits, misses: row.misses, missStreak: row.streak,
       ...(view.cluster ? { cluster: view.cluster } : {}),
       ...(row.validUntil ? { expiresAt: new Date(row.validUntil).toISOString() } : {}),
@@ -169,7 +172,9 @@ export async function recallStudyCandidates(tx: RetrievalTransaction, input: { q
   const lanes: Record<RetrievalChannel, Candidate[]> = { R1: r1, R2: r2, R3: r3, R4: r4 };
   return {
     graph: graph.graph,
-    items: rankRetrieval(lanes, !!input.anchors.length, now.getTime(), input.maxSoft).map(({ candidate, channels }) => ({
+    items: rankRetrieval(lanes, !!input.anchors.length, now.getTime(), input.maxSoft, {
+      singleConceptFocus: new Set(input.anchors).size === 1,
+    }).map(({ candidate, channels }) => ({
       point: candidate.point, witnesses: candidate.witnesses, concepts: candidate.concepts, channels,
       ...(candidate.expiresAt ? { expiresAt: candidate.expiresAt } : {}),
     })),

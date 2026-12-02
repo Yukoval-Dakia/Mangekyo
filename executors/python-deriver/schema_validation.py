@@ -26,7 +26,7 @@ _ITEM_MODEL_SOURCE = frozenset(("calibrated", "population_prior"))
 _KLI_PROFILES = frozenset(("memory_discrimination", "procedural_fluency", "principle_intuition", "open_construction"))
 _STUDY_STAGE = frozenset(("learned", "current", "not_started", "excluded"))
 _TARGET_LEVEL = frozenset(("school", "exam", "selective", "olympiad"))
-_EDGE_KIND = frozenset(("prereq_of", "confuses_with", "subskill_of"))
+_EDGE_KIND = frozenset(("prereq_of", "confuses_with", "contrasts_with", "subskill_of"))
 _AUTH_MODE = frozenset(("pinned", "following", "asof"))
 
 _SLICE_KEYS = frozenset(("schema_version", "clock_watermark", "as_of_at", "authorization", "concept_graph", "events", "omissions", "constraints", "candidate_pool"))

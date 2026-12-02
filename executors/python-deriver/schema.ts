@@ -43,7 +43,7 @@ const ITEM_MODEL_SOURCE = new Set(['calibrated', 'population_prior']);
 const KLI_PROFILES = new Set(['memory_discrimination', 'procedural_fluency', 'principle_intuition', 'open_construction']);
 const STUDY_STAGE = new Set(['learned', 'current', 'not_started', 'excluded']);
 const TARGET_LEVEL = new Set(['school', 'exam', 'selective', 'olympiad']);
-const EDGE_KIND = new Set(['prereq_of', 'confuses_with', 'subskill_of']);
+const EDGE_KIND = new Set(['prereq_of', 'confuses_with', 'contrasts_with', 'subskill_of']);
 const AUTH_MODE = new Set(['pinned', 'following', 'asof']);
 
 const SLICE_KEYS = new Set(['schema_version', 'clock_watermark', 'as_of_at', 'authorization', 'concept_graph', 'events', 'omissions', 'constraints', 'candidate_pool']);

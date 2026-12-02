@@ -40,7 +40,7 @@ const REQUEST_TIMEOUT_MS = 30_000;
 const RESTART_DELAY_MS = 250;
 
 export type PythonDeriveOptions = {
-  readonly priorBundle?: 'shipped';
+  readonly priorBundle?: 'shipped' | 'builtin';
 };
 
 export type PythonDeriverHost = {
@@ -158,7 +158,8 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
     if (closed) return { kind: 'failed', reason: 'python deriver host is closed' };
     const methodVersion = getMethodVersion(deriver);
     if (!methodVersion) return { kind: 'failed', reason: 'unregistered python deriver' };
-    if (options?.priorBundle !== undefined && (options.priorBundle !== 'shipped' || methodVersion !== 'cognition@4'))
+    if (options?.priorBundle !== undefined &&
+      ((options.priorBundle !== 'shipped' && options.priorBundle !== 'builtin') || methodVersion !== 'cognition@4'))
       return { kind: 'failed', reason: 'priorBundle option is only supported for cognition@4' };
     let payload: string;
     let frozenInput: unknown;
@@ -172,7 +173,7 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
         if (!isExamTimeValueInput(input)) return { kind: 'failed', reason: 'invalid exam time-value input' };
       } else if (!isCanonicalEvidenceSlice(input)) return { kind: 'failed', reason: 'invalid CanonicalEvidenceSlice@v1' };
       payload = JSON.stringify(
-        options?.priorBundle === 'shipped' ? { id, deriver, input, priorBundle: 'shipped' } : { id, deriver, input },
+        options?.priorBundle !== undefined ? { id, deriver, input, priorBundle: options.priorBundle } : { id, deriver, input },
       );
       if (Buffer.byteLength(payload) > maxInputBytes)
         return { kind: 'failed', reason: 'deriver input exceeds the protocol limit' };
