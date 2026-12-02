@@ -64,24 +64,25 @@ function checkBindings(view: Artifact): string | undefined {
     if (seen.has(id)) return 'duplicate ID ' + id;
     seen.add(id);
   }
+  const domains = new Map<string, Set<string>>();
+  const gated = new Map<string, string>();
   if (view.interaction) {
     const { inputs, operations } = view.interaction;
-    const domains = new Map(inputs.map((input) => [input.id, new Set(input.values)]));
+    for (const input of inputs) domains.set(input.id, new Set(input.values));
     if (
       domains.size !== inputs.length ||
       inputs.some((input) => domains.get(input.id)!.size !== input.values.length)
     )
       return 'duplicate host input or state value';
-    const targets = new Set<string>();
     for (const op of operations) {
       const kind = byId.get(op.target)?.kind;
       if (
-        (kind !== 'range' && kind !== 'action') ||
-        targets.has(op.target) ||
+        (kind !== 'range' && kind !== 'action' && kind !== 'compare') ||
+        gated.has(op.target) ||
         !domains.get(op.input)?.has(op.equals)
       )
         return 'invalid gated operation ' + op.target;
-      targets.add(op.target);
+      gated.set(op.target, op.input);
     }
   }
   function range(source: string, length?: number) {
@@ -106,6 +107,15 @@ function checkBindings(view: Artifact): string | undefined {
           );
         });
     if (n.kind === 'curve') valid = range(n.source, n.values.length);
+    if (n.kind === 'compare') {
+      const gate = gated.get(n.id);
+      valid =
+        range(n.source, n.learnerCurve.values.length) &&
+        n.verifiedCurve.values.length === n.learnerCurve.values.length &&
+        n.learnerCurve.values.some((v, i) => v !== n.verifiedCurve.values[i]) &&
+        gate !== undefined &&
+        (domains.get(gate)?.size ?? 0) >= 2;
+    }
     if (n.kind === 'selection')
       valid =
         new Set(n.selected).size === n.selected.length &&

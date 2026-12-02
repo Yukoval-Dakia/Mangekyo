@@ -20,6 +20,8 @@ const position = union(coord, sampled);
 const point = obj({ x: coord, y: coord });
 const paint = choice('ink', 'muted', 'liquid', 'paper', 'none');
 const langTag = { ...word(16), pattern: '^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$' };
+const curveValues = list(num(-1e6, 1e6), 128, 2);
+const curveSeries = obj({ label, values: curveValues });
 /** 文字锚定的跟读句：不携带服务端字节资产，音频由挂载后的本机示范音或本机合成音提供。 */
 const shadowNode: Schema<{ kind: 'shadow'; id: string; label: string; lang?: string }> = {
   type: 'object',
@@ -70,7 +72,18 @@ const node = union(
     label,
     source: id,
     unit: label,
-    values: list(num(-1e6, 1e6), 128, 2),
+    values: curveValues,
+  }),
+  /** 最小反例双屏实验块：共享 range 滑块，对比学习者序列与核验序列，须由宿主预测门控先锁后解。 */
+  obj({
+    kind: literal('compare'),
+    id,
+    label,
+    source: id,
+    unit: label,
+    learnerCurve: curveSeries,
+    verifiedCurve: curveSeries,
+    lockPrediction: literal(true),
   }),
   obj({
     kind: literal('selection'),
@@ -120,17 +133,18 @@ export const artifactSchema: Schema<Artifact> = {
   properties: { ...base.properties, interaction, drawingId: id },
 };
 export type ViewNode = Wire<typeof node>;
+export type CompareNode = Extract<ViewNode, { kind: 'compare' }>;
 export type Drawing = Wire<typeof shape>;
 export const presentationCatalog = {
   version: 1,
   schema: artifactSchema,
   limits: artifactLimits,
   hostInteraction:
-    'Optional interaction v1 refers to immutable host logic by id and revision. Each input declares allowed state values. Each operation enables a range or action when its host input equals the declared value. Range, drawing hotspot and its labeled native button share the same permission. Missing or mismatched state disables guarded operations. Ship only phase-approved content.',
+    'Optional interaction v1 refers to immutable host logic by id and revision. Each input declares allowed state values. Each operation enables a range, action or compare node when its host input equals the declared value. Range, drawing hotspot and its labeled native button share the same permission. Every compare node must declare lockPrediction=true and be gated by a multi-state host input so verifiedCurve unlocks only after prediction. Missing or mismatched state disables guarded operations. Ship only phase-approved content.',
   composition:
     'Sections preserve reading order. Every section, node, drawing object and option has a unique stable ID within the revision. New definitions use a new revision.',
   bindings:
-    'range.initial is an index. Range values strictly increase. source binds by range node ID. Sample arrays match its length. stepTarget advances one sample. listen.lanes names distinct equal-length beats selections; bpm denotes quarter notes, two cells per beat. To draw progressively, call mount_artifact once per stroke. Reuse view.drawingId, revision, title and canvas size within the turn. Each such view contains just one scene with one visible line. Describe this stroke in scene.description.',
+    'range.initial is an index. Range values strictly increase. source binds by range node ID. Sample arrays match its length. compare binds learnerCurve and verifiedCurve to the same range with at least one diverging sample. stepTarget advances one sample. listen.lanes names distinct equal-length beats selections; bpm denotes quarter notes, two cells per beat. To draw progressively, call mount_artifact once per stroke. Reuse view.drawingId, revision, title and canvas size within the turn. Each such view contains just one scene with one visible line. Describe this stroke in scene.description.',
   equivalents:
     'stepControl.target names a stepTarget drawing object. Its native button and the figure operate the same range and report the same object ID. A figure supplies its own equivalent when none is placed explicitly.',
   actions:
