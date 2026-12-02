@@ -303,10 +303,10 @@ function NoteEditor({
       if (note) {
         setExpectedRev(savedNote.rev);
         setEditing(false);
-        setMessage(`已保存，当前是第 ${savedNote.rev} 版。`);
+        setMessage('已保存修改。');
         onReload();
       } else {
-        setMessage(`已创建，当前是第 ${savedNote.rev} 版。`);
+        setMessage('已创建笔记。');
         onCreated(savedNote.id);
       }
     } catch (requestError) {
@@ -336,7 +336,7 @@ function NoteEditor({
       setTitle(version.title);
       setMarkdown(version.markdown);
       setSourceId(version.source?.id ?? '');
-      setMessage(`已恢复第 ${version.rev} 版，并保存为第 ${restored.rev} 版。`);
+      setMessage('已恢复选中的历史记录。');
       onReload();
     } catch (requestError) {
       if (requestError instanceof ApiError && requestError.status === 409) onReload();
@@ -347,16 +347,16 @@ function NoteEditor({
   }
 
   const history = note && (
-    <Disclosure title="来源、修订与用途">
-      <p className="muted">第 {note.rev} 版{note.source ? ` · ${note.source.title}` : ' · 独立笔记'}</p>
+    <Disclosure title="来源与历史记录">
+      <p className="muted">{note.source ? `关联材料：${note.source.title}` : '独立笔记'}</p>
       <ol className="organizer-version-list">
         {[...note.versions].reverse().map(version => (
           <li key={version.rev} className={version.rev === note.rev ? 'is-current' : undefined}>
-            <span>第 {version.rev} 版</span>
+            <span>{version.rev === note.rev ? '当前' : `历史 #${version.rev}`}</span>
             <small>{version.title || '未命名笔记'}</small>
             {version.source && <a className="organizer-source-link" href={`/materials/saved/${encodeURIComponent(version.source.id)}`}>查看材料</a>}
             {version.rev < note.rev && <button className="text-button" type="button" disabled={busyFor}
-              onClick={() => void restore(version)}>恢复此版本</button>}
+              onClick={() => void restore(version)}>恢复这份内容</button>}
           </li>
         ))}
       </ol>
@@ -396,8 +396,8 @@ function NoteEditor({
         )}
       </div>
       {note && note.rev !== expectedRev && <aside className="organizer-notice">
-        <p>原笔记已更新。你的草稿仍在下面，请在版本历史里核对新内容。</p>
-        <button className="text-button" onClick={() => setExpectedRev(note.rev)}>已核对，以第 {note.rev} 版为基础继续修改</button>
+        <p>原笔记已有更新。你的草稿仍在下面，请在历史记录里核对新内容。</p>
+        <button className="text-button" onClick={() => setExpectedRev(note.rev)}>已核对，以最新内容继续修改</button>
       </aside>}
       <form className="organizer-editor-form"  onSubmit={(event) => void submit(event)}>
         <label className="field">
@@ -573,8 +573,7 @@ export function Organizer({
                   >
                     <strong>{note.title || '未命名笔记'}</strong>
                     <small>
-                      第 {note.rev} 版
-                      {note.source ? ` · ${note.source.title}` : ''}
+                      {note.source ? note.source.title : '独立笔记'}
                     </small>
                   </a>
                 </li>

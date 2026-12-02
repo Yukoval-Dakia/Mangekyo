@@ -284,7 +284,7 @@ export function TodayActivity({ refValue, mode, duration }: { refValue: Activity
         const current = BigInt(await synchronizeDeletion());
         const original = BigInt(deletionWatermark);
         if (current < original) {
-          setError('本次未发送。服务端水位低于原请求，选择已保留。');
+          setError('本次未发送。最新删除状态尚未同步，选择已保留。');
           return;
         }
         if (current > original) {
@@ -292,7 +292,7 @@ export function TodayActivity({ refValue, mode, duration }: { refValue: Activity
           return;
         }
       } catch {
-        setError('本次未发送。服务端的删除水位暂时无法核对，选择已保留。');
+        setError('本次未发送。最新删除状态暂时无法核对，选择已保留。');
         return;
       }
       if (selectedId.current !== draft.requestId) return;
@@ -368,7 +368,6 @@ export function TodayActivity({ refValue, mode, duration }: { refValue: Activity
         {pack && (
           <span className="study-desk-meta">
             <span className="study-desk-chip">{pack.source}</span>
-            <span className="study-desk-chip study-desk-chip--rev">第 {rev} 版</span>
           </span>
         )}
         {pack && !result && (
