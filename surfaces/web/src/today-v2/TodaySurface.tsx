@@ -12,6 +12,7 @@ import {
 } from '../api';
 import { navigateHref, safeInternalHref } from '../shared/safe-navigation';
 import { isRecord, readNumber, safeParseJson } from '../shared/safe-values';
+import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark';
 import { todayParams, type Duration } from '../today-pack';
 import { fetchMemorize, type Overview } from '../memorize/api';
 import { subscribeSourceRechecks } from '../memorize/source-rechecks';
@@ -72,6 +73,21 @@ export {
 };
 
 type PaperProgress = { id: string; title: string; lastAttemptAt: string | null };
+type CachedTodayPlan = { plan: TodayPlanV2; savedAt: string; deletionWatermark: string };
+const TODAY_CACHE_KEY = 'today-plan-cache';
+
+function isValidTodayPlan(value: unknown): value is TodayPlanV2 {
+  return isRecord(value) && Array.isArray(value.items) && Array.isArray(value.protectedItems) &&
+    Array.isArray(value.rules) && Array.isArray(value.alternatives) && Number.isFinite(value.totalMinutes);
+}
+function readCachedTodayPlan(): CachedTodayPlan | null {
+  const saved = safeParseJson<unknown>(remembered(TODAY_CACHE_KEY));
+  if (!isRecord(saved) || typeof saved.savedAt !== 'string' || typeof saved.deletionWatermark !== 'string' || !isValidTodayPlan(saved.plan)) return null;
+  if (saved.deletionWatermark !== observedDeletionWatermark()) { remember(TODAY_CACHE_KEY, null); return null; }
+  return saved as CachedTodayPlan;
+}
+const saveCachedTodayPlan = (plan: TodayPlanV2) =>
+  remember(TODAY_CACHE_KEY, JSON.stringify({ plan, savedAt: new Date().toISOString(), deletionWatermark: observedDeletionWatermark() }));
 
 function readPendingOperation(): PendingOperation | null {
   const saved = safeParseJson<unknown>(remembered('today-pending-rule'));
@@ -133,6 +149,7 @@ export function TodaySurface({
   const papers = useResource<PaperProgress[]>('/papers');
   const [error, setError] = useState('');
   const [offline, setOffline] = useState(false);
+  const [cachedSavedAt, setCachedSavedAt] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [reloadTick, setReloadTick] = useState(0);
@@ -155,9 +172,19 @@ export function TodaySurface({
     };
     window.addEventListener('online', refreshOnResume);
     document.addEventListener('visibilitychange', refreshOnResume);
+    const unsubscribeWatermark = subscribeDeletionWatermark(() => {
+      if (!readCachedTodayPlan()) {
+        setCachedSavedAt((prev) => {
+          if (prev) setPlan(null);
+          return null;
+        });
+      }
+      setReloadTick((count) => count + 1);
+    });
     return () => {
       window.removeEventListener('online', refreshOnResume);
       document.removeEventListener('visibilitychange', refreshOnResume);
+      unsubscribeWatermark();
     };
   }, []);
 
@@ -198,8 +225,11 @@ export function TodaySurface({
     params.set('timeZone', Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
     if (lastVisitRef.current) params.set('lastOpenedAt', lastVisitRef.current);
     if (!navigator.onLine) {
-      setPlan(null);
+      const cached = readCachedTodayPlan();
+      setPlan(cached?.plan ?? null);
+      setCachedSavedAt(cached?.savedAt ?? null);
       setOffline(true);
+      setError('');
       setLoading(false);
       return;
     }
@@ -208,17 +238,10 @@ export function TodaySurface({
     void api<TodayPlanV2>('/today?' + params, { signal: controller.signal })
       .then((value) => {
         if (controller.signal.aborted) return;
-        if (
-          !Array.isArray(value?.items) ||
-          !Array.isArray(value.protectedItems) ||
-          !Array.isArray(value.rules) ||
-          !Array.isArray(value.alternatives) ||
-          !Number.isFinite(value.totalMinutes)
-        ) {
+        if (!isValidTodayPlan(value)) {
           throw new Error('今日安排回执不完整。');
         }
-        setOffline(false);
-        setPlan({
+        const normalized: TodayPlanV2 = {
           ...value,
           campaign: typeof value.campaign === 'string' ? value.campaign : '',
           conflicts: Array.isArray(value.conflicts) ? value.conflicts : [],
@@ -226,13 +249,27 @@ export function TodaySurface({
           schoolMinutes: readNumber(value.schoolMinutes) ?? 0,
           budgetMinutes: readNumber(value.budgetMinutes) ?? 0,
           budgetBasis: typeof value.budgetBasis === 'string' ? value.budgetBasis : '',
-        });
+        };
+        setOffline(false);
+        setCachedSavedAt(null);
+        setPlan(normalized);
+        saveCachedTodayPlan(normalized);
         if (typeof value.openedAt === 'string') remember('today-last-open', value.openedAt);
       })
       .catch((failure) => {
         if (controller.signal.aborted) return;
+        const isNetworkError = !navigator.onLine || !(failure instanceof ApiError);
+        const cached = isNetworkError ? readCachedTodayPlan() : null;
+        if (cached) {
+          setPlan(cached.plan);
+          setCachedSavedAt(cached.savedAt);
+          setOffline(true);
+          setError('');
+          return;
+        }
         setPlan(null);
-        setOffline(failure instanceof TypeError);
+        setCachedSavedAt(null);
+        setOffline(failure instanceof TypeError || !navigator.onLine);
         setError(
           failure instanceof ApiError && failure.status !== 404
             ? failure.message
@@ -313,7 +350,7 @@ export function TodaySurface({
     );
   }
 
-  const locked = busy || loading || !!pendingOperation;
+  const locked = busy || loading || offline || !!pendingOperation;
   const restRule = plan.rules.find((rule) => rule.data.kind === 'rest' && rule.data.date === plan.day);
   const applyRule = (data: PlanRulePayload | null, rule?: StoredRule) => void commitOperation({
     path: '/today/rules', requestId: requestId(),
@@ -450,6 +487,36 @@ export function TodaySurface({
           })}
         </div>
       </header>
+
+      {offline && cachedSavedAt && (
+        <div className="tv2-notice" role="status">离线模式 · 展示上次同步的安排（仍可进入已缓存练习并离线排队提交）</div>
+      )}
+      {plan.reentryPlan?.triggered && !plan.paused && !plan.resting && (() => {
+        const reentry = plan.reentryPlan, probes = reentry.probeItems.slice(0, 3);
+        const probeError = probes.some(item => item.conceptId === conceptIssueError?.conceptId) ? conceptIssueError : null;
+        return (
+          <section className="tv2-hero tv2-hero--calm" aria-label="久别回归轻摸底">
+            <div className="tv2-hero-kicker">
+              <span className="tv2-chip">久别回归 · {reentry.inactiveDays} 天未练</span>
+              {reentry.suppressedOverdueCount > 0 && <span className="tv2-chip">已免除 {reentry.suppressedOverdueCount} 项逾期堆积</span>}
+            </div>
+            <h2>{reentry.headline || '欢迎回来，先做一轮轻摸底'}</h2>
+            <p className="tv2-why">{reentry.reassuranceMessage || '先用几道轻摸底确认还稳与待回温的知识点，不堆逾期欠账墙。'}</p>
+            <p className="tv2-muted">可能还稳 {reentry.buckets.likelyStillSolid.length} · 待摸底 {reentry.buckets.uncertainNeedsProbe.length} · 建议回温 {reentry.buckets.likelyFaded.length}</p>
+            {probes.length > 0 && (
+              <div className="tv2-hero-actions">
+                {probes.map((probe, idx) => (
+                  <button key={probe.conceptId} type="button" className={idx === 0 ? 'tv2-btn tv2-btn--primary' : 'tv2-btn tv2-btn--tonal tv2-btn--sm'}
+                    disabled={offline || Boolean(issuingConceptId)} onClick={() => void startReentryProbe(probe.conceptId, 1)}>
+                    {issuingConceptId === probe.conceptId ? '正在组题…' : idx === 0 ? `开始摸底：${probe.title}` : `摸底：${probe.title}`}
+                  </button>
+                ))}
+              </div>
+            )}
+            {probeError && <p className="tv2-error" role="alert">{probeError.message}</p>}
+          </section>
+        );
+      })()}
 
       {mutationError && <p className="tv2-error" role="alert">{mutationError}</p>}
       {pendingOperation && !offline && (

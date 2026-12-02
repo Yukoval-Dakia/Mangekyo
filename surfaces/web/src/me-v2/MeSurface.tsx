@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Icon, type IconName } from '../icons';
 import { handleSpaNavigation } from '../today-v2/shared';
 import { CampaignModeCard } from './CampaignModeCard';
+import { CalibrationAndPlaybooksCard } from './CalibrationAndPlaybooksCard';
 import { GoalsPanel } from './GoalsPanel';
 import { DataSovereigntyPanel } from './DataSovereigntyPanel';
 import { ModelBudgetPanel } from './ModelBudgetPanel';
@@ -61,7 +62,12 @@ export function MeSurface(props: MeSurfaceProps) {
         </nav>
         <div className="me-v2-content">
           {section !== 'memory' && <p className="me-v2-hint">{active.hint}</p>}
-          {section === 'memory' && <MemoryPanel render={props.renderMemoryOverview} />}
+          {section === 'memory' && (
+            <div className="me-v2-stack">
+              <MemoryPanel render={props.renderMemoryOverview} />
+              <CalibrationAndPlaybooksCard />
+            </div>
+          )}
           {section === 'goals' && (
             <div className="me-v2-stack">
               <GoalsPanel library={props.library} onOpenGoalEditor={props.onOpenGoalEditor} />

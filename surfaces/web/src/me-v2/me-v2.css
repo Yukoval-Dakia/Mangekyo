@@ -777,3 +777,25 @@
   .about-updates { padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }
   .update-ready-bar { padding: 8px 12px; font-size: 13.5px; }
 }
+
+/* 目标状态徽章、生命周期操作与判断校准/教法实证卡片 */
+.me-v2-goal-title-row, .me-v2-calib-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 10px; }
+.me-v2-goal-title-row { justify-content: flex-start; }
+.me-v2-goal-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.me-v2-goal-badge, .me-v2-calib-chip {
+  display: inline-flex; align-items: center; min-height: 24px; padding: 0 10px;
+  border-radius: var(--radius-pill, 999px); font-size: 12px; font-weight: 650; white-space: nowrap;
+  background: var(--surface-container-high); color: var(--muted);
+}
+.me-v2-goal-badge--active, .me-v2-goal-badge--verified { background: var(--soft-green); color: var(--on-soft-green); }
+.me-v2-goal-badge--paused, .me-v2-goal-badge--inconclusive { background: var(--m3e-amber-container); color: var(--m3e-on-amber-container); }
+.me-v2-goal-badge--completed { background: var(--secondary-container); color: var(--on-secondary-container); }
+.me-v2-goal-badge--demoted, .me-v2-goal-badge--exited { background: var(--danger-container); color: var(--danger); }
+.me-v2-calib { padding: 14px 20px; }
+.me-v2-calib .m3e-disclosure-label span { display: block; color: var(--muted); font-size: 13px; margin-top: 2px; }
+.me-v2-calib-grid { display: grid; gap: 16px; margin-top: 12px; }
+.me-v2-calib-block { display: grid; gap: 8px; padding: 14px; border-radius: var(--radius-md); background: var(--surface); min-width: 0; }
+.me-v2-calib-block h3 { font-size: 15px; font-weight: 680; }
+.me-v2-calib-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.me-v2-calib-list li { display: grid; gap: 4px; padding-top: 8px; border-top: 1px solid var(--me-line); }
+.me-v2-calib-list li:first-child { padding-top: 0; border-top: 0; }

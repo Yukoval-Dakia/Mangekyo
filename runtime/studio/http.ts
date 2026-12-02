@@ -2,11 +2,13 @@ import { fileURLToPath } from 'node:url';
 import type { PythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import { offlineCrisisSupportCard } from '../../executors/teaching/crisis-support.ts';
 import { browseMcpTools } from '../../executors/teaching/mcp-client.ts';
+import { exportLearnerArchive } from '../../kernel/src/export-archive.ts';
 import { createLocalSpaHttpServer } from '../../kernel/src/http-kit.ts';
 import type { Db, DeclarationSurface } from '../../kernel/src/host-api.ts';
 import type { ClassroomOperation } from '../../modules/activity/classroom.ts';
 import { parseWorkbookAttachmentMultipart, workbookAttachmentErrorStatus, workbookAttachmentFileLimit } from '../../modules/activity/workbook-attachments.ts';
 import { ridingReview } from '../../modules/activity/workbook-views.ts';
+import { listSatisfiedShadowComparisonKeys, readShadowCalibrationPkFromKeys } from '../../modules/learner/shadow-pk-host.ts';
 import type { openCapturePapers } from './capture-papers.ts';
 import type { CarePause } from './care-pause.ts';
 import { factId as classroomFactId } from './classroom.ts';
@@ -28,7 +30,7 @@ import { recallDisplayToken, type RecallHttp } from './recall-http.ts';
 import { RecallRequestError } from './recall.ts';
 import type { openKnowledgeMaintenance } from './research-maintenance.ts';
 import type { openResearch } from './research.ts';
-import type { openRetentionComparison } from './retention-comparison.ts';
+import { retentionComparisonWork, type openRetentionComparison } from './retention-comparison.ts';
 import type { openRetention } from './retention.ts';
 import type { openPracticeAdmission } from './sealed-practice.ts';
 import { cases, caseId, getSession, recentConversations, RequestError, type openStudio } from './sessions.ts';
@@ -181,6 +183,16 @@ export function serve(
   postOne('/api/papers/:ulid/retention', (id, input) => retention.freeze(id, input), pendingStatus);
   getOne('/api/retention/:ulid/research', id => research.retentionReview(id));
   putOne('/api/retention/:ulid/research', (id, input) => research.allowRetentionReview(id, input));
+  raw('GET', '/api/data/export', async (_req, res) => {
+    const archive = await db.snapshot({ learner: studioLearner }, tx => exportLearnerArchive(tx, { learnerId: studioLearner }));
+    res.setHeader('Content-Disposition', `attachment; filename="mangekyo-export-${archive.exportedAt.slice(0, 10)}.json"`);
+    res.setHeader('X-Deletion-Watermark', archive.deletionWatermark);
+    sendJson(res, 200, archive);
+  });
+  get('/api/retention/comparisons', async () => {
+    const keys = await db.snapshot({ learner: studioLearner }, tx => listSatisfiedShadowComparisonKeys(tx, retentionComparisonWork));
+    return readShadowCalibrationPkFromKeys(keys, key => retentionComparison.get(key));
+  });
   post('/api/retention/comparisons', input => retentionComparison.start(input), pendingStatus);
   getOne('/api/retention/comparisons/:ulid', id => retentionComparison.get(id)); getOne('/api/retention/:ulid', id => retention.get(id));
   post('/api/retention/:ulid/(reconcile|followup)', (input, [id, action]) =>
