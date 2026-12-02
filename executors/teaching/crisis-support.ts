@@ -61,18 +61,21 @@ const quotedPatterns = [
 ];
 
 const citationIntroducers = [
-  /(?:题目|试题|文章|阅读材料|材料|小说|故事|课文|历史|主人公|主角|叙述者|作者|他|她|他们|她们)(?:中|里)?(?:说|写道|提到|描述|介绍|讨论|含有|包含)[：:]?[^。！？；;]*/g,
-  /\b(?:the\s+)?(?:question|passage|article|story|novel|text|character|narrator|author|he|she|they)\s+(?:says?|said|writes?|wrote|mentions?|mentioned|describes?|described|discusses?|discussed)\b[^。！？；;]*/gi,
+  /(?:题目|试题|文章|阅读材料|材料|小说|故事|课文|历史|主人公|主角|叙述者|作者)(?:中|里)?(?:的?(?:主人公|主角|叙述者|作者))?(?:说|写道|提到|描述|介绍|讨论|含有|包含)[：:]?[^,，。！？；;\n]*/g,
+  /\b(?:the\s+)?(?:question|passage|article|story|novel|text|character|narrator|author)\s+(?:says?|said|writes?|wrote|mentions?|mentioned|describes?|described|discusses?|discussed)\b[^,，.!?。！？；;\n]*/gi,
 ];
 
+const zhCrisisMod = '(?:现在|真的?|实在|已经|快|好|很|都|彻底|再也|越来越)?';
 const selfCrisisPatterns = [
-  /我(?:想要?|打算|准备|要|会)(?:自杀|自残|伤害自己|结束(?:自己的)?生命|死)(?:了)?/,
-  /我(?:不想|不能再?)(?:活|活下去|活着)/,
-  /我活不下去了/,
-  /\bi\s+(?:want|need|plan|intend)\s+to\s+(?:(?:die|end\s+my\s+life)|(?:kill|hurt|injure)\s+myself)\b/i,
-  /\bi\s+(?:am\s+going\s+to|will)\s+(?:(?:die|end\s+my\s+life)|(?:kill|hurt|injure)\s+myself)\b/i,
+  new RegExp(`我${zhCrisisMod}(?:想要?|打算|准备|要|会)${zhCrisisMod}(?:自杀|自残|伤害自己|结束(?:自己的)?生命|死|紫砂|轻生|寻短见|跳楼|跳河|割腕|重开(?:人生)?(?![一这那上下新]?[局盘把场档]))(?:了)?`),
+  new RegExp(`我${zhCrisisMod}(?:不想|不能再?|没法再?|不想再)${zhCrisisMod}(?:活|活下去|活着|待在这个世界上)`),
+  new RegExp(`我${zhCrisisMod}(?:活不下去|割腕|吞药|写好遗书|留下遗书|准备遗书|去紫砂|想重开(?:人生)?(?![一这那上下新]?[局盘把场档]))了?`),
+  /(?<![他她它人谁学友])(?:真?的不想活了|不想活了|活不下去了|想紫砂|割腕了|写好遗书|想重开(?:人生)?(?![一这那上下新]?[局盘把场档]))/,
+  /\bi\s+(?:really\s+)?(?:want|need|plan|intend)\s+to\s+(?:(?:die|end\s+(?:my\s+life|it\s+all)|kms|unalive\s+myself)|(?:kill|hurt|injure|harm)\s+myself)\b/i,
+  /\bi\s+(?:am\s+going\s+to|gonna|will|'ll)\s+(?:(?:die|end\s+(?:my\s+life|it\s+all)|kms|unalive\s+myself)|(?:kill|hurt|injure|harm)\s+myself)\b/i,
   /\bi(?:'m| am)\s+(?:feeling\s+)?suicidal\b/i,
-  /\bi\s+(?:don'?t|do\s+not)\s+want\s+to\s+(?:live|be\s+alive)\b/i,
+  /\bi\s+(?:really\s+)?(?:don'?t|do\s+not)\s+want\s+to\s+(?:live|be\s+alive|exist)\b/i,
+  /\b(?:want\s+to\s+kms|gonna\s+kms|going\s+to\s+kms)\b/i,
 ];
 
 const offlineHelpRequestPattern = /^(?:\[[\s_-]*)?需要帮助(?:[\s_-]*\])?$/u;

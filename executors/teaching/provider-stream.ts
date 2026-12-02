@@ -135,13 +135,22 @@ const usageFields = ['prompt_tokens', 'completion_tokens', 'total_tokens', 'cach
 export function completionUsage(value: unknown): CompletionUsage | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid completion usage');
+  const raw = value as Record<string, unknown>;
   const usage: CompletionUsage = {};
   for (const field of usageFields) {
-    const amount = (value as Record<string, unknown>)[field];
+    const amount = raw[field];
     if (amount === undefined) continue;
     if (typeof amount !== 'number' || !Number.isInteger(amount) || !Number.isFinite(amount) || amount < 0)
       throw new Error('Invalid completion usage');
     usage[field] = amount;
+  }
+  if (usage.cache_read_input_tokens === undefined) {
+    const details = raw.prompt_tokens_details;
+    const cached = (details && typeof details === 'object' && !Array.isArray(details)
+      ? (details as Record<string, unknown>).cached_tokens : undefined) ?? raw.prompt_cache_hit_tokens;
+    if (typeof cached === 'number' && Number.isInteger(cached) && Number.isFinite(cached) && cached >= 0) {
+      usage.cache_read_input_tokens = cached;
+    }
   }
   return Object.keys(usage).length ? usage : undefined;
 }

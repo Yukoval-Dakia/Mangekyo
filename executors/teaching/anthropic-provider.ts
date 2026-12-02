@@ -176,7 +176,8 @@ export function anthropicRequestBody(value: unknown): Record<string, unknown> {
   ];
   if (systemBlocks.length) request.system = systemBlocks;
   if (Array.isArray(body.tools) && body.tools.length) {
-    request.tools = body.tools.map((item) => {
+    const lastToolIdx = body.tools.length - 1;
+    request.tools = body.tools.map((item, idx) => {
       const tool = record(item);
       const fn = record(tool?.function);
       const name = fn?.name;
@@ -187,6 +188,7 @@ export function anthropicRequestBody(value: unknown): Record<string, unknown> {
         name,
         ...(typeof fn.description === 'string' && fn.description ? { description: fn.description } : {}),
         input_schema: record(fn.parameters) ?? { type: 'object', properties: {} },
+        ...(idx === lastToolIdx ? { cache_control: { type: 'ephemeral' } } : {}),
       };
     });
   }

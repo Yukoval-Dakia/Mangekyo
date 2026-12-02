@@ -1,12 +1,14 @@
 import type { Json } from '@mangekyo/kernel';
 
-export type MemoryIntent = 'tutoring' | 'planning' | 'execution' | 'history' | 'management';
+export type MemoryIntent = 'tutoring' | 'planning' | 'execution' | 'history' | 'management' | 'conversation' | 'reflection';
 const regionsByIntent = {
   tutoring: ['keypoints', 'learner_model', 'experience', 'current_answer', 'preferences', 'claims', 'memory', 'course_knowledge', 'verified_playbooks'],
   planning: ['goal', 'scheduled_tasks', 'preferences', 'claims', 'learner_model', 'todo', 'inventory'],
   execution: ['current_answer', 'todo', 'chronicle', 'verified_playbooks', 'experience'],
   management: ['claims'],
   history: ['current_answer', 'claims', 'memory', 'chronicle'],
+  conversation: ['preferences', 'claims', 'memory', 'keypoints', 'experience'],
+  reflection: ['learner_model', 'experience', 'chronicle', 'verified_playbooks', 'claims', 'keypoints'],
 } as const;
 export type MemoryRegion = typeof regionsByIntent[MemoryIntent][number];
 export type RegionPage = { region: MemoryRegion; start: number; basisDigest: string };
