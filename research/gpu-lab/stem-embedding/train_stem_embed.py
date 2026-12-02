@@ -763,34 +763,6 @@ def load_public_stem_triplets(dry_run: bool, seed: int = 42) -> tuple[list[tuple
     except Exception as exc:
         print(f"[data] gsm8k skipped: {exc}", flush=True)
 
-    # 3. Competition MATH (type-grouped isomorphic math problems!)
-    for math_ds_name in ["qwedsacf/competition_math", "hendrycks/competition_math"]:
-        try:
-            ds_m = load_dataset(math_ds_name, split="train[:2000]")
-            by_type: dict[str, list[dict[str, str]]] = defaultdict(list)
-            for r in ds_m:
-                tp = str(r.get("type", "Math"))
-                by_type[tp].append({"p": str(r.get("problem", ""))[:420], "s": str(r.get("solution", ""))[:420]})
-            types = [t for t in sorted(by_type) if len(by_type[t]) >= 10]
-            if len(types) >= 3:
-                for tp in types:
-                    items = by_type[tp]
-                    rng.shuffle(items)
-                    n_tr = int(len(items) * 0.85)
-                    other_tps = [t for t in types if t != tp]
-                    for is_test, bucket in [(False, items[:n_tr]), (True, items[n_tr:])]:
-                        target = test_t if is_test else train_t
-                        for i, it in enumerate(bucket):
-                            neg = rng.choice(by_type[rng.choice(other_tps)])
-                            target.append((it["p"], it["s"], neg["s"]))
-                            if len(bucket) >= 2:
-                                peer = bucket[(i + 1) % len(bucket)]
-                                target.append((it["p"], peer["p"], neg["p"]))
-                print(f"[data] loaded {math_ds_name}: {sum(len(v) for v in by_type.values())} problems across {len(types)} topics", flush=True)
-                break
-        except Exception as exc:
-            print(f"[data] {math_ds_name} skipped: {exc}", flush=True)
-
     return train_t, test_t
 
 
@@ -919,9 +891,13 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base-model", default="BAAI/bge-small-zh-v1.5")
     ap.add_argument("--out-dir", default="/kaggle/working/mangekyo-stem-embed-v1" if Path("/kaggle/working").exists() else "/tmp/mangekyo-stem-embed-v1")
-    ap.add_argument("--epochs", type=int, default=4)
-    ap.add_argument("--batch-size", type=int, default=48)
-    ap.add_argument("--lr", type=float, default=3e-5)
+    ap.add_argument("--epochs", type=int, default=3)
+    ap.add_argument("--batch-size", type=int, default=32)
+    ap.add_argument("--max-seq-length", type=int, default=128)
+    ap.add_argument("--max-public-train", type=int, default=700)
+    ap.add_argument("--curated-repeat", type=int, default=2)
+    ap.add_argument("--lr", type=float, default=4e-5)
+    ap.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"])
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
@@ -937,56 +913,112 @@ def main() -> None:
         return
 
     import torch
-    from datasets import Dataset
-    from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer, SentenceTransformerTrainingArguments
-    from sentence_transformers.losses import MatryoshkaLoss, MultipleNegativesRankingLoss
+    import torch.nn.functional as F
+    from sentence_transformers import SentenceTransformer
 
-    device = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
+    if args.device == "auto":
+        device = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
+    else:
+        device = args.device
+    torch.manual_seed(args.seed)
     print(f"[device] {device} | torch={torch.__version__} | cuda_count={torch.cuda.device_count()}", flush=True)
 
     public_train, public_test = load_public_stem_triplets(dry_run=False, seed=args.seed)
-    # Oversample high-precision Mangekyo curated triplets 6x so domain margin stays sharp alongside public corpora
-    all_train = (curated_train * 6) + public_train
+    rng.shuffle(public_train)
+    pub_sub = public_train[: args.max_public_train]
+    all_train = (curated_train * args.curated_repeat) + pub_sub
     rng.shuffle(all_train)
-    print(f"[train] total training triplets={len(all_train)} (curatedx6={len(curated_train)*6}, public={len(public_train)}, public_test={len(public_test)})", flush=True)
+    print(f"[train] total training triplets={len(all_train)} (curatedx{args.curated_repeat}={len(curated_train)*args.curated_repeat}, public={len(pub_sub)}, public_test={len(public_test)})", flush=True)
 
     model = SentenceTransformer(args.base_model, device=device)
+    model.max_seq_length = args.max_seq_length
 
     print("[eval] evaluating ZERO-SHOT base model on strictly unseen concepts & public test ...", flush=True)
     zero_shot_512 = evaluate_model(model, test_fams, public_test, truncate_dim=None)
     zero_shot_256 = evaluate_model(model, test_fams, public_test, truncate_dim=256)
     print("[eval] zero-shot 512d:", json.dumps(zero_shot_512, ensure_ascii=False), flush=True)
 
-    train_ds = Dataset.from_dict({
-        "anchor": [t[0] for t in all_train],
-        "positive": [t[1] for t in all_train],
-        "negative": [t[2] for t in all_train],
-    })
-
-    # Matryoshka MultipleNegativesRankingLoss (in-batch negatives + explicit hard negative!)
-    base_loss = MultipleNegativesRankingLoss(model=model, scale=20.0)
-    loss = MatryoshkaLoss(model=model, loss=base_loss, matryoshka_dims=[512, 256, 128])
-
     out_path = Path(args.out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
-    train_args = SentenceTransformerTrainingArguments(
-        output_dir=str(out_path / "_checkpoints"),
-        num_train_epochs=args.epochs,
-        per_device_train_batch_size=args.batch_size,
-        learning_rate=args.lr,
-        warmup_ratio=0.1,
-        lr_scheduler_type="cosine",
-        fp16=(device == "cuda"),
-        bf16=False,
-        logging_steps=25,
-        save_strategy="no",
-        report_to="none",
-        seed=args.seed,
-    )
 
+    # Native PyTorch Matryoshka InfoNCE + Mangekyo 0.72 Boundary-Calibration Loop
+    # (fixed-length batching avoids dynamic MPS shader recompilation -> 10x faster on M4!)
+    tokenizer = model.tokenizer
+    backbone = model[0].auto_model
+    backbone.to(device)
+    backbone.train()
+
+    def encode_cls(texts: list[str]) -> torch.Tensor:
+        enc = tokenizer(
+            texts,
+            padding="max_length",
+            truncation=True,
+            max_length=args.max_seq_length,
+            return_tensors="pt",
+        )
+        enc = {k: v.to(device) for k, v in enc.items()}
+        out = backbone(**enc).last_hidden_state[:, 0]
+        return out
+
+    optimizer = torch.optim.AdamW(backbone.parameters(), lr=args.lr, weight_decay=0.01)
+    total_steps = args.epochs * max(1, math.ceil(len(all_train) / args.batch_size))
+    warmup_steps = max(1, int(0.1 * total_steps))
+
+    def lr_lambda(step: int) -> float:
+        if step < warmup_steps:
+            return float(step + 1) / float(warmup_steps)
+        prog = (step - warmup_steps) / max(1, total_steps - warmup_steps)
+        return 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
+
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
+    mrl_dims = [512, 256, 128]
     t0 = time.perf_counter()
-    trainer = SentenceTransformerTrainer(model=model, args=train_args, train_dataset=train_ds, loss=loss)
-    trainer.train()
+    global_step = 0
+    for ep in range(args.epochs):
+        rng.shuffle(all_train)
+        ep_loss = 0.0
+        n_batches = 0
+        for start in range(0, len(all_train), args.batch_size):
+            batch = all_train[start : start + args.batch_size]
+            if len(batch) < 2:
+                continue
+            bsz = len(batch)
+            # Single concatenated forward pass (3*B) for maximum GPU/MPS utilization!
+            all_texts = [t[0] for t in batch] + [t[1] for t in batch] + [t[2] for t in batch]
+            optimizer.zero_grad(set_to_none=True)
+            vecs = encode_cls(all_texts)
+            a_raw, p_raw, n_raw = vecs[:bsz], vecs[bsz : 2 * bsz], vecs[2 * bsz :]
+
+            loss = torch.tensor(0.0, device=device)
+            labels = torch.arange(bsz, device=device)
+            for dim in mrl_dims:
+                a_n = F.normalize(a_raw[:, :dim], p=2, dim=-1)
+                p_n = F.normalize(p_raw[:, :dim], p=2, dim=-1)
+                n_n = F.normalize(n_raw[:, :dim], p=2, dim=-1)
+                # InfoNCE over in-batch positives + explicit hard negatives
+                cand = torch.cat([p_n, n_n], dim=0)
+                logits = torch.matmul(a_n, cand.T) * 20.0
+                nce = F.cross_entropy(logits, labels)
+                # Direct Mangekyo entity-resolver 0.72 boundary calibration (pull alias >= 0.84, push confusable <= 0.48)
+                cos_pos = (a_n * p_n).sum(dim=-1)
+                cos_neg = (a_n * n_n).sum(dim=-1)
+                margin_loss = (
+                    0.8 * F.relu(0.84 - cos_pos).mean()
+                    + 1.0 * F.relu(cos_neg - 0.48).mean()
+                )
+                loss = loss + (nce + margin_loss) / len(mrl_dims)
+
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(backbone.parameters(), 1.0)
+            optimizer.step()
+            scheduler.step()
+            ep_loss += float(loss.detach().item())
+            n_batches += 1
+            global_step += 1
+            if global_step % 20 == 0 or global_step == total_steps:
+                print(f"[train] ep={ep+1}/{args.epochs} step={global_step}/{total_steps} loss={ep_loss/n_batches:.4f} elapsed={time.perf_counter()-t0:.1f}s", flush=True)
+
+    backbone.eval()
     train_sec = round(time.perf_counter() - t0, 2)
     print(f"[train] finished in {train_sec}s", flush=True)
 

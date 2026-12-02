@@ -7,3 +7,7 @@ dist/
 # Historical machine-local verification logs
 /docs/evidence/fleet-checks.jsonl
 /docs/evidence/test-budget-checks.jsonl
+
+# Local GPU training artifacts & Python bytecode
+__pycache__/
+research/gpu-lab/stem-embedding/artifacts/
