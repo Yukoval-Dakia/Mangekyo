@@ -183,6 +183,7 @@ export async function requestCompletion(
       throw new TeachingError('provider_timeout', externalSignal?.aborted ? '教学模型请求已取消。' : '等待教学模型超时。');
     }
     if (error instanceof TeachingError) throw error;
+    console.error('[teaching-provider] invalid response:', error instanceof Error ? error.message : String(error));
     throw new TeachingError('provider_response', '教学模型的响应未完整收到或格式无效。');
   }
 }

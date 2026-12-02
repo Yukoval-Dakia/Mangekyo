@@ -12,9 +12,9 @@ import {
 const anthropicVersion = '2023-06-01';
 const providerTimeoutMs = 180_000;
 const maximumContent = 64_000;
-const maximumArguments = 16_000;
-const maximumToolCalls = 8;
-const maximumBlocks = 24;
+const maximumArguments = 64_000;
+const maximumToolCalls = 16;
+const maximumBlocks = 32;
 const effortLevels = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const replayableBlocks = new Set(['text', 'thinking', 'redacted_thinking', 'tool_use']);
 
@@ -549,6 +549,7 @@ export async function requestAnthropicCompletion(
       throw new TeachingError('provider_timeout', externalSignal?.aborted ? '教学模型请求已取消。' : '等待教学模型超时。');
     }
     if (error instanceof TeachingError) throw error;
+    console.error('[teaching-provider] invalid anthropic response:', error instanceof Error ? error.message : String(error));
     throw new TeachingError('provider_response', '教学模型的响应未完整收到或格式无效。');
   }
 }

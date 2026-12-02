@@ -91,7 +91,8 @@ export async function readSseData(
   }
 }
 
-const maximumToolCalls = 8;
+const maximumToolCalls = 16;
+const maximumToolArguments = 64_000;
 
 function collectCalls(calls: FunctionCall[], chunks: unknown, streamed: boolean) {
   if (!Array.isArray(chunks) || chunks.length > maximumToolCalls) throw new Error('Invalid tool calls');
@@ -105,7 +106,7 @@ function collectCalls(calls: FunctionCall[], chunks: unknown, streamed: boolean)
     call.id += chunk.id ?? '';
     call.function.name += chunk.function?.name ?? '';
     call.function.arguments += chunk.function?.arguments ?? '';
-    if (call.id.length > 200 || call.function.name.length > 80 || call.function.arguments.length > 16_000)
+    if (call.id.length > 200 || call.function.name.length > 80 || call.function.arguments.length > maximumToolArguments)
       throw new Error('Tool call too large');
   });
 }

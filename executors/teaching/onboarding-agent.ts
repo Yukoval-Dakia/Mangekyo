@@ -792,6 +792,7 @@ export async function proposeOnboardingWithAgent(
   let nudges = 0;
 
   let toolsEnabled = toolDefs.length > 0;
+  let midFlowRetries = 0;
   for (let round = 0; round < maxToolRounds; round++) {
     let turn: Awaited<ReturnType<typeof invoke>>;
     try {
@@ -805,6 +806,21 @@ export async function proposeOnboardingWithAgent(
           content: `${systemPrompt}\n\n当前模型端点不支持工具调用，请直接输出一个合法 JSON 对象，顶层键严格为 learnerSummary / examStatus / studyPlan / disciplines / knowledgeGraph / starterQuestions / meta，禁止输出 JSON 外的任何文本。`,
         };
         turn = await invoke(messages, 'init-notools', true, false);
+      } else if (
+        usedTools &&
+        midFlowRetries < 2 &&
+        !options.signal?.aborted &&
+        error instanceof OnboardingAgentError &&
+        error.code === 'model_unavailable' &&
+        !/HTTP 40[013]\b/.test(error.message)
+      ) {
+        midFlowRetries += 1;
+        const missing = missingOnboardingSections(toolState);
+        messages.push({
+          role: 'user',
+          content: `上一轮响应未能完整传回。已提交的内容已安全保留，请继续补齐剩余部分（${missing.length ? missing.join(', ') : 'finalize_onboarding_plan'}）；若题目较多请用 mode="merge" 分 2 批提交（每批 3–4 题），确保单次工具参数精简完整。`,
+        });
+        continue;
       } else {
         throw error;
       }
