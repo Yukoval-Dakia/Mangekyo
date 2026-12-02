@@ -68,15 +68,29 @@ export type TextbookStudioPorts<
   readonly checkTextbookBasis: (read: Pick<ReadContext, 'fact'>, basis: readonly unknown[]) => Promise<void>;
   readonly previewRevision: (ctx: { learner: LearnerId; read: Pick<ReadContext, 'fact'> }, edit: EditRevision) => Promise<{ base: { id: FactId }; items: unknown }>;
   readonly selectEdits: (preview: { base: { id: FactId }; items: unknown }, selected: readonly string[]) => Json;
-  readonly projectProposalView: (proposal: { id: CommandId; input: unknown }, base: { id: FactId }, items: unknown, currentRev: Revision, decisionReceipt: CommandReceipt | undefined, decId: CommandId) => { proposalId: string; status: string; base: unknown; items?: unknown; blockIds?: unknown; result?: unknown };
+  readonly filterRebasedPreview?: (base: FactSnapshot, current: FactSnapshot, items: unknown) => { items: unknown; rebaseable: boolean };
+  readonly rebaseProposal?: (base: FactSnapshot, current: FactSnapshot, selected: Json) => Json;
+  readonly projectProposalView: (proposal: { id: CommandId; input: unknown; state?: string }, base: { id: FactId }, items: unknown, currentRev: Revision, decisionReceipt: CommandReceipt | undefined, decId: CommandId, rebaseable?: boolean) => { proposalId: string; status: string; base: unknown; items?: unknown; blockIds?: unknown; result?: unknown };
   readonly openBlock: (read: ReadContext, ref: FactSnapshot['ref'], blockId: string, mode: 'pinned' | 'following') => Promise<{ ref: FactSnapshot['ref']; block: { id: string; body: unknown } }>;
   readonly checkBodyRef: (read: ReadContext, learner: LearnerId, blockId: string, body: unknown) => Promise<unknown>;
   readonly writeReceipt: (receipt: CommandReceipt, requestId: string, meta: { id: FactId; clientEditSeq: number; expectedRev: Revision | null }) => WriteReceipt;
   readonly textbookUndoId: (token: CommandId) => CommandId;
+  readonly undoReceipt?: (
+    scope: {
+      read: Pick<ReadContext, 'fact'>;
+      recorded: (id: CommandId) => Promise<{ type: string; state: CommandReceipt['state']; input: unknown; receipt: unknown } | undefined>;
+      send: (req: { learner: LearnerId; id: CommandId; purpose: 'storage'; type: string; actor: 'learner' | 'companion'; input: Json }) => Promise<CommandReceipt>;
+    },
+    args: {
+      learner: LearnerId; page: FactId; token: CommandId;
+      decisionId: (learner: LearnerId, page: FactId, proposalId: CommandId) => Promise<CommandId>;
+      storageProposalId: (learner: LearnerId, page: FactId, confirmationId: CommandId) => Promise<CommandId>;
+    },
+  ) => Promise<{ status: 'withdrawn' | 'reverted'; ref: { id: FactId; rev: Revision } }>;
   readonly checkFactSources: (tx: ReadTransaction, check: CheckT, fact: FactSnapshot) => Promise<void>;
   readonly confirmRead: <T>(learner: LearnerId, fn: (tx: ReadTransaction, check: CheckT) => Promise<T>, publish?: (tx: DbTransaction, check: CheckT) => Promise<T>) => Promise<T>;
-  readonly readProposals: (tx: ReadTransaction, type: string, filter: { id: FactId }, id?: CommandId) => Promise<readonly { id: CommandId; input: unknown }[]>;
-  readonly readRecordedCommand: (tx: ReadTransaction, id: CommandId) => Promise<{ receipt?: unknown } | null | undefined>;
+  readonly readProposals: (tx: ReadTransaction, type: string, filter: { id: FactId }, id?: CommandId) => Promise<readonly { id: CommandId; input: unknown; state?: string }[]>;
+  readonly readRecordedCommand: (tx: ReadTransaction, id: CommandId) => Promise<{ type: string; state: CommandReceipt['state']; input: unknown; receipt: unknown } | null | undefined>;
   readonly decideProposal: (
     learner: LearnerId,
     tx: DbTransaction,
@@ -179,11 +193,18 @@ export function createTextbookStudioHost<
     return ports.previewRevision({ learner: tx.learner, read }, edit);
   }
 
-  async function proposalView(tx: ReadTransaction, check: CheckT, proposal: { id: CommandId; input: unknown }) {
-    const { base, items } = await previewProposal(tx, check, proposal.input);
+  async function proposalView(tx: ReadTransaction, check: CheckT, proposal: { id: CommandId; input: unknown; state?: string }) {
+    const edit = ports.parseTextbookRevision(proposal.input);
+    const { base, items: rawItems } = await previewProposal(tx, check, proposal.input);
     const current = await readFact(tx, check, STORAGE, base.id);
+    let items = rawItems;
+    let rebaseable = false;
+    if (proposal.state === 'pending' && current.ref.rev !== edit.expectedRev && ports.filterRebasedPreview) {
+      const baseFact = await readFact(tx, check, ports.teachingPurpose, edit.id, edit.expectedRev);
+      ({ items, rebaseable } = ports.filterRebasedPreview(baseFact, current, rawItems));
+    }
     const decision = await ports.readRecordedCommand(tx, decisionId(proposal.id));
-    return ports.projectProposalView(proposal, base, items, current.ref.rev, decision?.receipt as CommandReceipt | undefined, decisionId(proposal.id));
+    return ports.projectProposalView(proposal, base, items, current.ref.rev, decision?.receipt as CommandReceipt | undefined, decisionId(proposal.id), rebaseable);
   }
 
   async function get(input: { learner: unknown; id: unknown; rev?: unknown; purpose?: unknown }): Promise<PageView | LegacyView> {
@@ -292,10 +313,17 @@ export function createTextbookStudioHost<
             const edit = ports.parseTextbookRevision(proposedInput);
             if (edit.id !== id) throw ports.makeError(404, '找不到教材提议。');
             const preview = await previewProposal(inner, check, proposedInput);
-            if ((await readFact(inner, check, STORAGE, id)).ref.rev !== edit.expectedRev) {
-              throw ports.makeError(409, '教材已更新。');
-            }
-            return ports.parseInput(() => ports.selectEdits(preview, selected));
+            const current = await readFact(inner, check, STORAGE, id);
+            const chosen = ports.parseInput(() => ports.selectEdits(preview, selected));
+            if (current.ref.rev === edit.expectedRev) return chosen;
+            if (!ports.rebaseProposal) throw ports.makeError(409, '教材已更新。');
+            const baseFact = await readFact(inner, check, ports.teachingPurpose, id, edit.expectedRev);
+            const storageRead = {
+              fact: (...[fid, opts]: Parameters<ReadContext['fact']>) =>
+                readFact(inner, check, STORAGE, fid, opts.mode === 'pinned' ? opts.rev : undefined) as never,
+            };
+            await ports.checkTextbookBasis(storageRead, [...(ports.textbookPageFrom(current).basis ?? []), ...(edit.basis ?? [])]);
+            return ports.rebaseProposal(baseFact, current, chosen);
           },
         );
         return read(tx, check);
@@ -305,6 +333,29 @@ export function createTextbookStudioHost<
       const learner = scopedLearner(input.learner);
       const id = ports.parseInput(() => ports.parsePageId(input.id));
       const undoToken = ports.parseInput(() => commandId(ports.parseKey(token)));
+      if (ports.undoReceipt) {
+        return ports
+          .lockedTx(learner, tx =>
+            ports.undoReceipt!(
+              {
+                read: createCommandReadContext(tx, STORAGE),
+                recorded: async cmdId => (await ports.readRecordedCommand(tx, cmdId)) ?? undefined,
+                send: req => ports.runCmdInTx(learner, tx, req as never),
+              },
+              {
+                learner,
+                page: id,
+                token: undoToken,
+                decisionId: async (_l, _p, proposalId) => decisionId(proposalId),
+                storageProposalId: async (_l, _p, confirmationId) => commandId(stableId('textbook-storage-proposal', confirmationId)),
+              },
+            ),
+          )
+          .catch(error => {
+            if (isFactReadDenied(error) && error.reason === 'retracted') throw ports.makeError(409, '教材已撤回。');
+            return translateWrite(error);
+          });
+      }
       const born = await ports.snapshot(learner, tx => readFactCommandBirth(tx, id, {
         commandId: undoToken,
         factType: ports.textbookPageType,
@@ -488,7 +539,7 @@ export function createTextbookStudioHost<
       }
       return {
         ...built.summary,
-        href: `/textbooks/page?id=${encodeURIComponent(built.summary.id)}`,
+        href: `/textbooks/page#textbook=${encodeURIComponent(built.summary.id)}`,
         undo_token: commandId(stableId('textbook-generate', requestId, 'page')),
       };
     },

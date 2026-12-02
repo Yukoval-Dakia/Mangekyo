@@ -56,21 +56,30 @@ export async function undoTextbookReceipt(scope: TextbookUndoScope, {
   if (original.type === 'content.reviseTextbookPage' && envelope?.actor === 'learner' &&
       envelope.purpose === 'storage' && typeof change.proposalId === 'string') {
     const proposalId = commandId(change.proposalId);
-    const selection = object(change.selection);
-    if (selection?.page !== page || selection.action !== 'accept' || token !== await decisionId(learner, page, proposalId)) {
-      throw new Error('教材采纳记录无效。');
-    }
     const proposal = await recorded(proposalId);
     const source = object(proposal?.input);
-    if (proposal?.type !== original.type || proposal.state !== 'proposed' || source?.actor !== 'companion') {
+    if (proposal?.type !== original.type || proposal.state !== 'proposed' || source?.actor !== 'companion' ||
+        token !== await decisionId(learner, page, proposalId)) {
       throw new Error('教材采纳记录无效。');
     }
-    revision = parseTextbookRevision(source.input);
-    confirmedGroup = typeof selection.confirmationId === 'string' && source.purpose === 'storage' &&
-      proposalId === await storageProposalId(learner, page, commandId(selection.confirmationId));
-    if (revision.id !== page || (confirmedGroup ? revision.edits.length < 2 :
-      source.purpose !== 'teaching' || groupTextbookEdits(revision.edits).length !== 1)) {
-      throw new Error('教材采纳记录无效。');
+    const proposed = parseTextbookRevision(source.input);
+    if (Array.isArray(change.selection) && change.selection.length > 0 && change.selection.every(v => typeof v === 'string')) {
+      const selected = new Set(change.selection);
+      const edits = proposed.edits.filter(edit => selected.has(edit.blockId));
+      if (proposed.id !== page || source.purpose !== 'teaching' || edits.length !== change.selection.length) {
+        throw new Error('教材采纳记录无效。');
+      }
+      revision = { ...proposed, edits };
+    } else {
+      const selection = object(change.selection);
+      if (selection?.page !== page || selection.action !== 'accept') throw new Error('教材采纳记录无效。');
+      confirmedGroup = typeof selection.confirmationId === 'string' && source.purpose === 'storage' &&
+        proposalId === await storageProposalId(learner, page, commandId(selection.confirmationId));
+      if (proposed.id !== page || (confirmedGroup ? proposed.edits.length < 2 :
+        source.purpose !== 'teaching' || groupTextbookEdits(proposed.edits).length !== 1)) {
+        throw new Error('教材采纳记录无效。');
+      }
+      revision = proposed;
     }
   } else if (envelope?.actor !== 'companion' || change.id !== page ||
       !((original.type === 'content.createTextbookPage' && applied.rev === 1) ||
@@ -94,16 +103,18 @@ export async function undoTextbookReceipt(scope: TextbookUndoScope, {
     if (head.ref.rev > applied.rev) {
       const { edits } = revision;
       const blockIds = edits.map(edit => edit.blockId);
-      const pruneGroupBasis = confirmedGroup || (edits.length > 1 && !!revision.basis?.length);
+      const before = textbookPageFrom(await read.fact(page, { mode: 'pinned', rev: priorRev }));
+      const saved = textbookPageFrom(await read.fact(page, { mode: 'pinned', rev: applied.rev }));
+      const basisChanged = JSON.stringify(before.basis) !== JSON.stringify(saved.basis);
+      const pruneGroupBasis = basisChanged && Boolean(scope.revisionCommands) &&
+        (confirmedGroup || (edits.length > 1 && !!revision.basis?.length));
       if (pruneGroupBasis) {
         bindRead = bindGroupUndoJournal({
           learner, id: page, expectedRev: head.ref.rev, appliedRev: applied.rev, blockIds,
           ...(confirmedGroup ? {} : { revision }),
         }, scope);
-      } else {
-        const before = textbookPageFrom(await read.fact(page, { mode: 'pinned', rev: priorRev }));
-        const saved = textbookPageFrom(await read.fact(page, { mode: 'pinned', rev: applied.rev }));
-        if (JSON.stringify(before.basis) !== JSON.stringify(saved.basis)) throw new Error('教材差异的依据已合入后续版本。');
+      } else if (basisChanged) {
+        throw new Error('教材差异的依据已合入后续版本。');
       }
       input = { id: page, expectedRev: head.ref.rev, priorRev, appliedRev: applied.rev,
         blockIds, ...(pruneGroupBasis ? { pruneGroupBasis: true } : {}),

@@ -12,8 +12,10 @@ import { readMistakeCrystals, withMistakeCrystals } from '../../modules/companio
 import { textbookShelfMetadata } from '../../modules/learner/record-flow.ts';
 import { editSequence, key, pageId, revision } from '../../modules/content/parse.ts';
 import { buildAuthoredTextbookCommands } from '../../modules/content/textbook-authoring.ts';
+import { filterRebasedPreviewItems, rebaseTextbookProposal } from '../../modules/content/textbook-diff.ts';
 import { parseTextbookRevision, previewTextbookRevision, selectTextbookEdits, type TextbookRevision } from '../../modules/content/textbook-edits.ts';
 import { checkTextbookBasis, openTextbookBlock, parseTextbookPage, textbookPageFrom, textbookPageType } from '../../modules/content/textbook-page.ts';
+import { undoTextbookReceipt } from '../../modules/content/textbook-undo-receipt.ts';
 import {
   accessPurpose, checkBodyReference, classifyTextbookWriteError, creationPurposes, pageView, parseProposalBlockSelection,
   projectTextbookProposalView, TextbookConflictError, TextbookReferenceScopeError, textbookShelfPage, textbookWriteReceipt as writeReceipt,
@@ -65,10 +67,12 @@ export function openTextbook(
     legacyView, pageView, checkTextbookBasis: (r, b) => checkTextbookBasis(r as never, b as never),
     previewRevision: (ctx, edit) => previewTextbookRevision(ctx as never, edit),
     selectEdits: (prev, sel) => selectTextbookEdits(prev as never, sel) as Json,
-    projectProposalView: (prop, base, items, curRev, decRec, decId) =>
-      projectTextbookProposalView(prop as never, base as never, items as never, curRev, decRec, decId) as never,
+    filterRebasedPreview: (base, cur, items) => filterRebasedPreviewItems(textbookPageFrom(base), textbookPageFrom(cur), items as never),
+    rebaseProposal: (base, cur, sel) => rebaseTextbookProposal(textbookPageFrom(base), textbookPageFrom(cur), cur.ref.rev, sel as never) as unknown as Json,
+    projectProposalView: (prop, base, items, curRev, decRec, decId, reb) =>
+      projectTextbookProposalView(prop as never, base as never, items as never, curRev, decRec, decId, reb) as never,
     openBlock: openTextbookBlock, checkBodyRef: (r, l, bId, body) => checkBodyReference(r, l, bId, body as never),
-    writeReceipt, textbookUndoId,
+    writeReceipt, textbookUndoId, undoReceipt: (scope, args) => undoTextbookReceipt(scope as never, args),
     checkFactSources: async (tx, check, fact) => {
       await checkStudioNotionFact(tx, fact, 'storage', 'learner');
       const sources: FactSnapshot[] = [fact];

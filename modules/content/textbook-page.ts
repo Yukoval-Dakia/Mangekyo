@@ -1,6 +1,6 @@
 export {
   assetBodyReference as textbookBodyReference,
-  checkTextbookBasis, checkTextbookTree, locateTextbookBlock, mergeTextbookBasis, openTextbookBlock,
+  checkTextbookBasis, checkTextbookTree, isPurposeWidenedContinuation, locateTextbookBlock, mergeTextbookBasis, openTextbookBlock,
   openAssetReference as openTextbookReference,
   parseTextbookBasis, parseTextbookBlockBody, parseTextbookPage, parseTextbookReference, requireTextbookBodyBasis,
   textbookPageFrom, textbookPageType,
