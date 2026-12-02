@@ -1,6 +1,7 @@
 import { ReviewActionsCard, type ReviewActionsProps } from './ReviewActionsCard.tsx';
 import { Disclosure } from '../components/Disclosure.tsx';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ClipboardEvent } from 'react';
+import { Chip } from '../ui';
 import {
   validateArtifact,
   type Answer,
@@ -45,6 +46,29 @@ import {
 } from './RubricAssessmentCard.tsx';
 
 const RUBRIC_PLACEHOLDER = '请独立完成并结合题目思路核对。';
+
+const SCAFFOLD_TIERS = [
+  {
+    id: 'socratic_nudge',
+    label: '只要这一步提示',
+    focusLabel: '只要这一步提示',
+    instruction: '【微支架·只给一步提示】我卡在当前这一步，请只给这一步的最小方向提示，不要给出完整解法或答案。',
+  },
+  {
+    id: 'faded_step_relay',
+    label: '帮我写一半我接力',
+    focusLabel: '帮我写一半我接力',
+    instruction: '【微支架·半成品接力】请帮我写出前半段起手步骤并留出下一步让我接力完成，不要直接写完。',
+  },
+  {
+    id: 'full_reveal_deferred',
+    label: '直接看解析并约明日复测',
+    focusLabel: '直接看解析并约明日复测',
+    instruction: '【微支架·直接看解析并约明日复测】请直接讲清本题完整解析要点，并记下明天换参复测一道同类题。',
+  },
+] as const;
+
+type ScaffoldTierId = (typeof SCAFFOLD_TIERS)[number]['id'];
 
 function excerptOf(prompt: string, max = 60): string {
   const flat = prompt.replace(/\s+/g, ' ').trim();
@@ -380,9 +404,14 @@ export function FocusedQuestionCard({
       itemId: question.id,
       title: `第 ${index + 1} 题`,
       excerpt: excerptOf(question.prompt),
+      ...(submitted && attemptId && typeof attemptRev === 'number' && attemptRev > 0
+        ? { currentObject: { kind: 'attempt' as const, id: attemptId, rev: attemptRev } }
+        : {}),
     }),
-    [paperId, question.id, question.prompt, index],
+    [paperId, question.id, question.prompt, index, submitted, attemptId, attemptRev],
   );
+  const [activeScaffold, setActiveScaffold] = useState<ScaffoldTierId | null>(null);
+  useEffect(() => { setActiveScaffold(null); }, [question.id]);
 
   // 交互画板题：interaction 校验为合法 Artifact v1 时在作答区直接渲染。
   const artifact = useMemo(() => {
@@ -443,7 +472,11 @@ export function FocusedQuestionCard({
   const [stemMarks, setStemMarks] = useState<readonly MarkedSpan[]>([]);
   useEffect(() => { setStemMarks([]); }, [question.id, attemptId, paperRev]);
   const han = (value: string) => /\p{Script=Han}/u.test(value);
-  const markSource = { kind: 'question' as const, paperId, paperRev: paperRev ?? 1, questionId: question.id, ...(attemptId ? { attemptId } : {}) };
+  const markSource = useMemo(
+    () => ({ kind: 'question' as const, paperId, paperRev: paperRev ?? 1, questionId: question.id, ...(attemptId ? { attemptId } : {}) }),
+    [paperId, paperRev, question.id, attemptId],
+  );
+  const questionCalc = useMemo(() => extractCalcBindingsFromUnknown(question), [question]);
   const hasSharedMaterials = shared.materials.length > 0;
   const defaultSplitLayout = shared.totalChars >= 240 || shared.totalParagraphs >= 3;
   const splitPrefKey = `wbv2-split:${paperId}`;
@@ -531,16 +564,44 @@ export function FocusedQuestionCard({
         </MarkLayer>
       </div>
 
-      {(() => {
-        const questionCalc = extractCalcBindingsFromUnknown(question);
-        return (
-          <QuestionCalcBindings
-            itemId={question.id}
-            bindings={questionCalc?.bindings}
-            verification={questionCalc?.verification}
-          />
-        );
-      })()}
+      <QuestionCalcBindings
+        itemId={question.id}
+        bindings={questionCalc?.bindings}
+        verification={questionCalc?.verification}
+      />
+
+      {!submitted && onCite && (
+        <div className="wbv2-scaffold" role="group" aria-label="卡步微支架">
+          <span className="wbv2-scaffold-label">卡住了？</span>
+          {SCAFFOLD_TIERS.map((tier) => (
+            <Chip
+              key={tier.id}
+              tone={activeScaffold === tier.id ? 'sage' : 'neutral'}
+              selected={activeScaffold === tier.id}
+              onClick={() => {
+                setActiveScaffold(tier.id);
+                const draftNote = (answer.trim() || scratch.trim()).slice(0, 160);
+                onCite({
+                  kind: 'question',
+                  paperId,
+                  itemId: question.id,
+                  title: `第 ${index + 1} 题 · ${tier.label}`,
+                  focusLabel: tier.focusLabel,
+                  excerpt: [
+                    tier.instruction,
+                    `题干：${question.prompt.replace(/\s+/g, ' ').trim().slice(0, 220)}`,
+                    draftNote ? `我目前的思路/作答：${draftNote}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join('\n'),
+                });
+              }}
+            >
+              {tier.label}
+            </Chip>
+          ))}
+        </div>
+      )}
 
       {artifact && (
         <div className="wbv2-artifact">
@@ -690,6 +751,7 @@ export function FocusedQuestionCard({
               {question.kind === 'numeric' || question.kind === 'exact' ? (
                 <input
                   type="text"
+                  inputMode={question.kind === 'numeric' ? 'decimal' : undefined}
                   value={answer}
                   disabled={disabled}
                   placeholder="写下你的答案"
@@ -698,6 +760,7 @@ export function FocusedQuestionCard({
                 />
               ) : (
                 <textarea
+                  rows={4}
                   value={answer}
                   disabled={disabled}
                   placeholder="写下你的解答过程与答案"
@@ -833,21 +896,43 @@ export function FocusedQuestionCard({
     </div>
   );
 
+  const handlePaste = (event: ClipboardEvent<HTMLElement>) => {
+    if (submitted || disabled || !attachmentController) return;
+    const files = Array.from(event.clipboardData?.files ?? []).filter((f) =>
+      f.type === 'image/png' || f.type === 'image/jpeg' || f.type === 'image/webp',
+    );
+    if (files.length > 0) {
+      event.preventDefault();
+      attachmentController.addFiles(question.id, files);
+    }
+  };
+  const quietCite = !submitted && !answer.trim() && !scratch.trim();
+
   return (
     <article
       className={splitLayout ? 'wbv2-card is-split' : 'wbv2-card'}
       tabIndex={-1}
       data-wbv2-question-id={question.id}
       aria-label={`第 ${index + 1} 题，共 ${total} 题`}
+      onPaste={handlePaste}
     >
       <header className="wbv2-qhead">
         <span className="wbv2-qnum">
-          <span className="wbv2-pill">第 {index + 1} / {total} 题</span>
-          {submitted && verdict && <span className={`wbv2-verdict is-${verdict.tone}`}>{verdict.label}</span>}
+          <Chip tone="sage">第 {index + 1} / {total} 题</Chip>
+          {submitted && verdict && (
+            <Chip tone={verdict.tone === 'ok' ? 'sage' : verdict.tone === 'warn' ? 'danger' : 'info'}>
+              {verdict.label}
+            </Chip>
+          )}
         </span>
         {onCite && (
-          <button type="button" className="wbv2-cite" onClick={() => onCite(cite)} title="引用此题到右侧同伴">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden>
+          <button
+            type="button"
+            className={`wbv2-cite${quietCite ? ' is-quiet' : ''}`}
+            onClick={() => onCite(cite)}
+            title="引用此题到同伴"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
               <path d="M8 11h8M8 15h5M21 12a9 9 0 1 1-4.4-7.7" strokeLinecap="round" />
               <path d="M21 4v5h-5" strokeLinecap="round" strokeLinejoin="round" />
             </svg>

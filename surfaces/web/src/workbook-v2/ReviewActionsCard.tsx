@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Disclosure } from '../components/Disclosure';
 import MathText from '../math-text.tsx';
+import { Button, Chip } from '../ui';
 import { reevaluateGradeAppeal, saveSelfEvaluation, submitGradeAppeal } from './api.ts';
 import type { AppealView, SelfEvaluationVerdict, SelfEvaluationView } from './types.ts';
 
@@ -26,7 +27,7 @@ function GradeRecord({ entry }: { entry: AppealView['history'][number] }) {
   const score = prior.score;
   return (
     <div className="wbv2-feedback-value">
-      <p>原判 {verdictLabels[prior.verdict] ?? prior.verdict}{score && ` · ${score.earned} / ${score.maximum}`} · 作答版本 {prior.attemptRef.rev}</p>
+      <p>原判 {verdictLabels[prior.verdict] ?? prior.verdict}{score && ` · ${score.earned} / ${score.maximum}`}</p>
       {prior.feedback && <MathText text={prior.feedback} />}
     </div>
   );
@@ -70,55 +71,56 @@ export function ReviewActionsCard({ paperId, attemptId, itemId, self, appeal, su
     entry.submittedAt === appeal.submittedAt && entry.reason === appeal.reason && entry.status === appeal.status &&
     (entry.status === 'pending' || entry.resolution.resolvedAt === resolution?.resolvedAt)) ?? -1;
   const savedSelf = self?.verdict !== undefined && self?.verdict !== null;
+
   return (
     <div className="wbv2-review-actions">
       <Disclosure className="wbv2-review-disclosure" variant="inline" defaultOpen={savedSelf}
-        summary={savedSelf ? '已记录你的自评 · 点此修改' : '判得不对？改判本题'}>
-      <section className="wbv2-review-action" aria-label="本人自评">
-        <p className="wbv2-confirm-text">自评独立保存，正式判分以评阅结果为准。</p>
-        <div className="wbv2-confirm-actions" role="group" aria-label="自评选项">
-          {(Object.entries(selfLabels) as [SelfEvaluationVerdict, string][]).map(([id, label]) => (
-            <button type="button" key={id} className="wbv2-btn wbv2-btn--tonal wbv2-review-chip"
-              aria-pressed={verdict === id} disabled={selfBusy} onClick={() => setVerdict(id)}>{label}</button>
-          ))}
-        </div>
-        {suggestPartial && !verdict && <p className="wbv2-confirm-text">这题有部分得分，可以从「半懂待固」开始自评。</p>}
-        {verdict && (
-          <form className="wbv2-review-form" onSubmit={event => { event.preventDefault(); void save(); }}>
-            <input type="text" maxLength={1000} value={note} aria-label="自评备注（选填）" placeholder="自评备注（选填）"
-              onChange={event => setNote(event.currentTarget.value)} disabled={selfBusy} />
-            <button type="submit" className="wbv2-btn wbv2-btn--tonal" disabled={selfBusy || !changed}>
-              {selfBusy ? '正在保存…' : self && !changed ? '已保存' : '保存自评'}
-            </button>
-          </form>
-        )}
-        {selfError && <p className="wbv2-error" role="alert">{selfError}</p>}
-      </section>
+        summary={savedSelf ? '已记录你的自评 · 点此修改' : '判得不对？记录自评'}>
+        <section className="wbv2-review-action" aria-label="本人自评">
+          <p className="wbv2-confirm-text">自评独立保存，正式判分以评阅结果为准。</p>
+          <div className="wbv2-confirm-actions" role="group" aria-label="自评选项">
+            {(Object.entries(selfLabels) as [SelfEvaluationVerdict, string][]).map(([id, label]) => (
+              <Chip key={id} selected={verdict === id} onClick={() => !selfBusy && setVerdict(id)}>{label}</Chip>
+            ))}
+          </div>
+          {suggestPartial && !verdict && <p className="wbv2-confirm-text">这题有部分得分，可以从「半懂待固」开始自评。</p>}
+          {verdict && (
+            <form className="wbv2-review-form" onSubmit={event => { event.preventDefault(); void save(); }}>
+              <input type="text" maxLength={1000} value={note} aria-label="自评备注（选填）" placeholder="自评备注（选填）"
+                onChange={event => setNote(event.currentTarget.value)} disabled={selfBusy} />
+              <Button type="submit" variant="tonal" size="sm" disabled={selfBusy || !changed}>
+                {selfBusy ? '正在保存…' : self && !changed ? '已保存' : '保存自评'}
+              </Button>
+            </form>
+          )}
+          {selfError && <p className="wbv2-error" role="alert">{selfError}</p>}
+        </section>
       </Disclosure>
       <section className="wbv2-review-action" aria-label="判分申诉复核">
         {appeal && (
           <>
-            <p role="status">
-              <span className="wbv2-verdict is-info">{appeal.stale ? '此前作答版本' : resolution ? outcomeLabels[resolution.outcome] : '待复核'}</span>
+            <p role="status" className="wbv2-appeal-status">
+              <Chip tone="info">{appeal.stale ? '此前作答记录' : resolution ? outcomeLabels[resolution.outcome] : '待复核'}</Chip>
               {resolution?.score && ` 得分 ${resolution.score.earned} / ${resolution.score.maximum}`}
             </p>
             {resolution ? <MathText text={resolution.rationale} /> : appeal.status === 'pending' && <p>{appeal.message}</p>}
             <Disclosure variant="inline" summary="查看原判记录">
               <GradeRecord entry={appeal} />
-              <p>申诉理由</p>
+              <p className="wbv2-feedback-label">申诉理由</p>
               <MathText text={appeal.reason} />
               {appeal.history.map((entry, index) => index === currentHistoryIndex ? null : (
                 <Disclosure variant="inline" key={`${entry.submittedAt}:${index}`}
-                  summary={`此前申诉 · 作答版本 ${entry.priorAssessmentSnapshot.attemptRef.rev}`}>
+                  summary={`此前申诉记录 #${index + 1}`}>
                   <GradeRecord entry={entry} />
                   {entry.status === 'resolved' && <MathText text={outcomeLabels[entry.resolution.outcome] + ' · ' + entry.resolution.rationale} />}
                 </Disclosure>
               ))}
             </Disclosure>
-            {appeal.status === 'pending' && !appeal.stale &&
-              <button type="button" className="wbv2-btn wbv2-btn--tonal" disabled={appealBusy} onClick={() => void requestReview(true)}>
+            {appeal.status === 'pending' && !appeal.stale && (
+              <Button variant="tonal" size="sm" loading={appealBusy} disabled={appealBusy} onClick={() => void requestReview(true)}>
                 {appealBusy ? '复核中…' : '请求复核'}
-              </button>}
+              </Button>
+            )}
           </>
         )}
         {(!appeal || appeal.stale) && (
@@ -127,9 +129,9 @@ export function ReviewActionsCard({ paperId, attemptId, itemId, self, appeal, su
               <textarea rows={3} maxLength={2000} value={reason} aria-label="申诉理由" placeholder="哪一步应得分？请说明理由。"
                 onChange={event => setReason(event.currentTarget.value)} disabled={appealBusy} required />
               <p className="wbv2-confirm-text">模型复核会核对原卷、作答、原判和你的申诉理由。</p>
-              <button type="submit" className="wbv2-btn wbv2-btn--tonal" disabled={appealBusy || !reason.trim()}>
+              <Button type="submit" variant="tonal" size="sm" loading={appealBusy} disabled={appealBusy || !reason.trim()}>
                 {appealBusy ? '提交并复核中…' : '提交申诉'}
-              </button>
+              </Button>
             </form>
           </Disclosure>
         )}

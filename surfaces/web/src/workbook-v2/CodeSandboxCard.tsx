@@ -569,10 +569,8 @@ export function CodeSandboxCard({
       {submitted && normalizedResult === null && (
         <div className="wbv2-code-eval">
           <div className="wbv2-code-pending" role="status">
-            <strong>等待隔离沙箱评估结果</strong>
-            <p>
-              代码已按作答契约保存；当前尚未收到 <code>isolated-code-sandbox</code> 执行回执，或本环境暂未接线隔离沙箱。
-            </p>
+            <strong>等待运行环境评测结果</strong>
+            <p>代码已保存；当前尚未收到独立运行环境的评测回执。</p>
           </div>
         </div>
       )}
@@ -583,13 +581,9 @@ export function CodeSandboxCard({
             <div className="wbv2-code-zone-head">
               <h4>客观测试用例结果</h4>
               {normalizedResult.verifiedIsolatedExecutor ? (
-                <span className="wbv2-code-exec-badge is-verified">
-                  隔离沙箱执行 · <code>isolated-code-sandbox</code>
-                </span>
+                <span className="wbv2-code-exec-badge is-verified">独立运行环境已验证</span>
               ) : (
-                <span className="wbv2-code-exec-badge is-unverified">
-                  未确认隔离沙箱执行（<code>{normalizedResult.executorKind}</code>）
-                </span>
+                <span className="wbv2-code-exec-badge is-unverified">暂未验证独立运行环境</span>
               )}
             </div>
 
@@ -682,8 +676,8 @@ export function CodeSandboxCard({
                     <div className="wbv2-code-qual-row">
                       <strong>{dim.dimension}</strong>
                       <span className="wbv2-code-qual-tags">
-                        <span className="wbv2-code-unknown-tag">unknown</span>
-                        <span className="wbv2-code-nocount-tag">不计入掌握度</span>
+                        <span className="wbv2-code-unknown-tag">暂不判定</span>
+                        <span className="wbv2-code-nocount-tag">仅作参考</span>
                       </span>
                     </div>
                     <p className="wbv2-code-qual-reason">{dim.reason}</p>
@@ -692,7 +686,7 @@ export function CodeSandboxCard({
               </ul>
             ) : (
               <p className="wbv2-code-empty">
-                当前未附带主观代码风格维度；若后续由同伴点评代码风格，也将固定标记为 <code>unknown</code> 且绝不计入掌握度。
+                当前未附带主观代码风格点评；风格维度仅作参考，不计入掌握度。
               </p>
             )}
           </section>

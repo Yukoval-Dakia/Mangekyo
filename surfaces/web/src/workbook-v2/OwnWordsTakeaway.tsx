@@ -203,32 +203,32 @@ export function OwnWordsHint({
 
   return (
     <div className="wbv2-ownwords">
-      <div className="wbv2-l0">
+      <div className={`wbv2-l0${state.phase === 'idle' ? ' is-idle' : ''}`}>
         {state.phase === 'idle' && (
-          <>
-            <p>这道题的「自己留的口诀」默认不展示，避免提前剧透。</p>
-            <button type="button" className="wbv2-l0-btn" onClick={open}>
-              给点方向
+          <div className="wbv2-quiet-row">
+            <span className="wbv2-quiet-label">上次作答留有自用方向（默认隐藏）</span>
+            <button type="button" className="m3-btn m3-btn--text m3-btn--sm" onClick={open}>
+              查看方向
             </button>
-          </>
+          </div>
         )}
-        {state.phase === 'opening' && <p>正在读取你之前留的口诀…</p>}
-        {state.phase === 'unsupported' && <p>当前后端还不支持这项提示功能，不影响作答。</p>}
+        {state.phase === 'opening' && <p className="wbv2-quiet-label">正在读取自留方向…</p>}
+        {state.phase === 'unsupported' && <p className="wbv2-quiet-label">当前暂未启用这项提示，不影响作答。</p>}
         {state.phase === 'error' && (
-          <>
-            <p>{state.message}</p>
-            <button type="button" className="wbv2-l0-btn" onClick={open}>
+          <div className="wbv2-quiet-row">
+            <span className="wbv2-quiet-label">{state.message}</span>
+            <button type="button" className="m3-btn m3-btn--text m3-btn--sm" onClick={open}>
               重试
             </button>
-          </>
+          </div>
         )}
         {state.phase === 'shown' && (
           <>
-            <p>你之前给自己留的方向：</p>
+            <p className="wbv2-l0-kicker">你之前留下的方向</p>
             <div className="hint-text" ref={textRef}>
               <MathText text={state.text} />
             </div>
-            <p className="src">来自你上一次作答的自留口诀</p>
+            <p className="src">来自上次作答的自留口诀</p>
           </>
         )}
       </div>

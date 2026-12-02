@@ -1,15 +1,19 @@
-.error-comparison { margin-block: .4rem; }
-.error-comparison > button {
-  border: 1px solid currentColor;
-  border-radius: 1rem;
-  padding: .2rem .65rem;
-  color: inherit;
-  background: transparent;
-  font: inherit;
-  cursor: pointer;
+@layer surfaces {
+  .error-comparison { margin-block: 6px; }
+  .error-comparison > button {
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--shape-full);
+    min-height: 34px;
+    padding: 0 12px;
+    color: inherit;
+    background: transparent;
+    font: inherit;
+    font-size: var(--type-meta);
+    cursor: pointer;
+  }
+  .error-comparison ul { margin: 8px 0; padding-inline-start: 1.4rem; }
+  .error-comparison li + li { margin-top: 8px; }
+  .error-comparison time { margin-inline-end: 8px; color: var(--on-surface-variant); }
+  .error-comparison p { margin: 2px 0; }
+  .error-comparison [elementtiming] { display: inline-block; }
 }
-.error-comparison ul { margin: .5rem 0; padding-inline-start: 1.4rem; }
-.error-comparison li + li { margin-top: .5rem; }
-.error-comparison time { margin-inline-end: .6rem; }
-.error-comparison p { margin: .15rem 0; }
-.error-comparison [elementtiming] { display: inline-block; }
