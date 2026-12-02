@@ -57,9 +57,11 @@ export class VisionOcrError extends Error {
   }
 }
 
+const strongCompactVisionModelPattern = /(^|[/:_.-])(gemini-?(?:2\.[5-9]|[3-9])(?:[.-]\d+)?-?flash|deepseek-?(?:4|v[3-9])[\w.-]*flash|gpt-(?:4\.1|5)[\w.-]*mini|qwen(?:2\.5|3)-?vl|paddleocr-?vl|glm-?ocr|mineru)/i;
 const weakVisionModelPattern = /(^|[/:_.-])(flash|mini|nano|lite|haiku|small|tiny|fast|quick|cheap|turbo|instant)(?=$|[/:_.-])/i;
 
 export function isWeakVisionModel(model: string): boolean {
+  if (strongCompactVisionModelPattern.test(model)) return false;
   return weakVisionModelPattern.test(model);
 }
 

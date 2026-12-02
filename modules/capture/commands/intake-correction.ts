@@ -12,9 +12,13 @@ function correctAnswer(extraction: IntakeExtraction, input: Extract<CorrectIntak
   const answer: StructuredPaperStudentAnswer = input.text === null
     ? { status: 'absent', text: null, learnerCorrected: true }
     : { status: 'present', text: input.text, learnerCorrected: true };
+  const parts = input.partId === undefined
+    ? question.parts
+    : question.parts!.map(part => part.partId === input.partId ? { ...part, studentAnswer: answer } : part);
+  const remainingUnclearPart = parts?.some(part => part.studentAnswer?.status === 'unclear') ?? false;
   const corrected = input.partId === undefined
-    ? { ...question, studentAnswer: answer, needsClarification: false }
-    : { ...question, parts: question.parts!.map(part => part.partId === input.partId ? { ...part, studentAnswer: answer } : part), needsClarification: false };
+    ? { ...question, studentAnswer: answer, unclearSegments: [], needsClarification: false }
+    : { ...question, parts: parts!, ...(remainingUnclearPart ? {} : { unclearSegments: [] }), needsClarification: false };
   return {
     ...extraction,
     drafts: validateStructuredPaperDrafts({ ...drafts, questions: drafts.questions.map(item => item === question ? corrected : item) }),

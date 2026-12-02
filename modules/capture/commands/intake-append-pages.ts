@@ -108,6 +108,13 @@ export default defineCommand({
     }
 
     const priorPages = intakeDocumentPages(archived);
+    const seenBatchHashes = new Set<string>();
+    const existingKeys = new Set(priorPages.map(page => `${page.sha256}:${page.name}`));
+    for (const page of input.pages) {
+      if (seenBatchHashes.has(page.sha256) || existingKeys.has(`${page.sha256}:${page.name}`))
+        throw new IntakeAppendPagesConflict('续拍包含重复照片，请去重后再追加。');
+      seenBatchHashes.add(page.sha256);
+    }
     if (priorPages.length + input.pages.length > maxIntakePhotoPages) {
       throw new IntakeAppendPagesConflict(`同一份拍卷最多合并 ${maxIntakePhotoPages} 页照片。`);
     }

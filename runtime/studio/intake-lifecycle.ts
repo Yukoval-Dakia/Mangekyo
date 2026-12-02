@@ -27,13 +27,14 @@ export async function readPendingIntakeWork(tx: ReadTransaction, ref: WorkRef, s
   requested: IntakeRequestedExtraction, acceptMedia?: (mediaType: string) => boolean) {
   const work = await readReadyWork(tx, ref);
   if (!work || work.slotType !== slotType || work.deriver !== deriver) return null;
+  const allowsLearning = (p: readonly string[]) => p.includes('teaching') || p.includes('all');
   const read = createCommandReadContext(tx, intakePurpose), document = await read.fact(factId(work.slotKey), { mode: 'following' });
-  if (document.type !== intakeFactType) return null;
+  if (document.type !== intakeFactType || !allowsLearning(document.purpose)) return null;
   const value = intakeDocument(document.value);
   if (intakeIdFor(value.materialId) !== document.ref.id || value.requestedExtraction !== requested ||
       value.extraction.status !== 'pending' || (acceptMedia && !acceptMedia(value.original.mediaType))) return null;
   const material = await read.fact(value.materialId, { mode: 'following' });
-  return material.type === materialType ? { document, material, value } : null;
+  return material.type === materialType && allowsLearning(material.purpose) ? { document, material, value } : null;
 }
 export const sameIntakeWorkSnapshot = (now: IntakeWorkPair | null, frozen: IntakeWorkPair, checkEpoch = false): boolean => Boolean(now && now.document.ref.id === frozen.document.ref.id && now.material.ref.id === frozen.material.ref.id &&
   now.document.ref.rev === frozen.document.ref.rev && now.material.ref.rev === frozen.material.ref.rev &&
