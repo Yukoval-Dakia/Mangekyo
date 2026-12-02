@@ -361,7 +361,7 @@ export function WorkspaceLibrary() {
       <button className="text-button">查找</button>
     </form><ReadState resource={resource} />
     <ul className="read-list">{resource.data?.items.map(item => <li key={item.id}>
-      <small>{names[item.kind ?? ''] ?? '记录'} · 第 {item.rev} 版</small>
+      <small>{names[item.kind ?? ''] ?? '记录'}</small>
       <div><a href={'/materials/records/'+item.id}>{item.title}</a></div><p>{item.excerpt}</p>
     </li>)}</ul>
     {resource.data?.items.length === 0 && <p>没有找到对应的学习条目。</p>}
@@ -413,7 +413,7 @@ function CurrentRecord({id}:{id:string}) {
         {offset > 0 && <button className="text-button" onClick={() => setOffset(0)}>回到开头</button>}
         {item?.nextOffset != null && <button className="text-button" onClick={() => setOffset(item.nextOffset!)}>继续阅读</button>}
         <Disclosure title="来源、修订与用途">
-          <p className="muted">第 {item.rev} 版 · {item.author === 'companion' ? '同伴创建' : '本人保存'}{item.teaching ? ' · 可用于教学' : ''}</p>
+          <p className="muted">{item.author === 'companion' ? '同伴创建' : '本人保存'}{item.teaching ? ' · 可用于教学' : ''}</p>
           {exactFlow && <FlowPanel flow={exactFlow} />}
         </Disclosure>
     </div>}
