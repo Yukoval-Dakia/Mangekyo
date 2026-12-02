@@ -24,6 +24,7 @@
     "modules/**/*.ts",
     "executors/**/*.ts",
     "runtime/**/*.ts",
+    "surfaces/shared/**/*.ts",
     "vitest*.ts"
   ],
   "exclude": [
