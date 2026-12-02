@@ -45,9 +45,10 @@ it('Wave E: encounter/import-commit 纳入删除水位守卫；会话队列 inco
   expect(first.next).toBe(0);
   const second = advanceQueue(first.cards, first.progress, 1, 'incorrect');
   expect(second.cards.map(item => item.key)).toEqual(['berry', 'apple']);
-  expect(second.next).toBe(1);
+  expect(second.next).toBeNull();
   const correct = advanceQueue(queue, new Map(), 0, 'correct');
   expect(correct.cards).toHaveLength(2);
+  expect(correct.next).toBe(1);
   expect(markHint(new Map(), card('apple')).get('apple')?.hintUsed).toBe(true);
   expect(clozeMatches(card('apple', 'cloze'), ' Apple ')).toBe(true);
   expect(effectiveMode(card('fig', 'shadow'))).toBe('cloze');
