@@ -80,4 +80,65 @@ export async function erasePayloads(tx: LearnerInsertScope, ids: readonly string
   )
   UPDATE slot_state s SET pending='none',last_error=NULL,changed_tick=GREATEST(s.changed_tick,$3) FROM cancelled c
   WHERE s.learner_id=$1 AND (s.slot_type,s.slot_key)=(c.slot_type,c.slot_key)`, [learner,works,tick]);
+  const sessionSlot = sessionErasure?.slotType ?? null;
+  const { rows: affectedDerivations } = await tx.query<{ id: string; slot_type: string; slot_key: string }>(`WITH RECURSIVE
+    root_inputs(input) AS (
+      SELECT jsonb_build_array(jsonb_build_object('kind','fact','id',root.id)) FROM unnest($2::text[]) root(id)
+    ),
+    affected(id, slot_type, slot_key) AS (
+      (SELECT d.id, d.slot_type, d.slot_key FROM root_inputs r
+         JOIN derivations d ON d.learner_id=$1 AND d.manifest->'inputs' @> r.input
+       UNION SELECT d.id, d.slot_type, d.slot_key FROM derivations d
+         WHERE d.learner_id=$1 AND d.slot_key=ANY($2::text[]))
+      UNION
+      SELECT d.id, d.slot_type, d.slot_key FROM affected a
+      JOIN derivations d ON d.learner_id=$1 AND (
+        d.manifest->'inputs' @> jsonb_build_array(jsonb_build_object('kind','slot','derivationId',a.id))
+        OR d.manifest->'inputs' @> jsonb_build_array(jsonb_build_object('kind','range',
+          'members',jsonb_build_array(jsonb_build_object('derivationId',a.id))))
+      )
+    )
+    SELECT id, slot_type, slot_key FROM affected WHERE $3::text IS NULL OR slot_type<>$3`,
+  [learner, erased, sessionSlot]);
+  const derivationIds = affectedDerivations.map(row => row.id);
+  const slotTypes = affectedDerivations.map(row => row.slot_type);
+  const slotKeys = affectedDerivations.map(row => row.slot_key);
+  if (derivationIds.length) {
+    await tx.query(`UPDATE derivations SET value=NULL,error=NULL,lifecycle='stale',invalidated_tick=COALESCE(invalidated_tick,$3)
+      WHERE learner_id=$1 AND id=ANY($2::text[])`, [learner, derivationIds, tick]);
+  }
+  await tx.query(`WITH targets(slot_type, slot_key) AS (
+      SELECT DISTINCT slot_type, slot_key FROM unnest($3::text[], $4::text[]) AS t(slot_type, slot_key)
+      UNION
+      SELECT slot_type, slot_key FROM slot_state
+      WHERE learner_id=$1 AND slot_key=ANY($2::text[]) AND ($7::text IS NULL OR slot_type<>$7)
+      UNION
+      SELECT w.slot_type, w.slot_key FROM work w
+      WHERE w.learner_id=$1 AND w.family='derivation' AND w.state IN ('pending','ready','waiting')
+        AND ($7::text IS NULL OR w.slot_type<>$7) AND w.gather_manifest IS NOT NULL AND (
+          EXISTS (SELECT 1 FROM unnest($2::text[]) r(id) WHERE w.gather_manifest->'inputs' @> jsonb_build_array(jsonb_build_object('kind','fact','id',r.id)))
+          OR EXISTS (SELECT 1 FROM unnest($5::text[]) a(id) WHERE w.gather_manifest->'inputs' @> jsonb_build_array(jsonb_build_object('kind','slot','derivationId',a.id))
+            OR w.gather_manifest->'inputs' @> jsonb_build_array(jsonb_build_object('kind','range','members',jsonb_build_array(jsonb_build_object('derivationId',a.id)))))
+        )
+    ), cancelled AS (
+      UPDATE work w SET state='cancelled',revision=revision+1,generation=generation+1,
+        execution_ref=NULL,gather=NULL,gather_manifest=NULL
+      FROM targets t
+      WHERE w.learner_id=$1 AND w.family='derivation' AND (w.slot_type,w.slot_key)=(t.slot_type,t.slot_key)
+        AND w.state IN ('pending','ready','waiting')
+      RETURNING w.id, w.slot_type, w.slot_key
+    ), cleared AS (
+      DELETE FROM work_waits WHERE learner_id=$1 AND work_id IN (SELECT id FROM cancelled)
+    )
+    UPDATE slot_state s SET
+      current_id=CASE WHEN s.current_id=ANY($5::text[]) OR s.slot_key=ANY($2::text[]) THEN NULL ELSE s.current_id END,
+      pending=CASE WHEN EXISTS (SELECT 1 FROM cancelled c WHERE (c.slot_type,c.slot_key)=(s.slot_type,s.slot_key))
+        OR s.slot_key=ANY($2::text[]) THEN 'none' ELSE s.pending END,
+      last_error=CASE WHEN EXISTS (SELECT 1 FROM cancelled c WHERE (c.slot_type,c.slot_key)=(s.slot_type,s.slot_key))
+        OR s.slot_key=ANY($2::text[]) THEN NULL ELSE s.last_error END,
+      changed_tick=GREATEST(s.changed_tick,$6::bigint)
+    WHERE s.learner_id=$1 AND ($7::text IS NULL OR s.slot_type<>$7)
+      AND (s.current_id=ANY($5::text[]) OR s.slot_key=ANY($2::text[])
+        OR EXISTS (SELECT 1 FROM cancelled c WHERE (c.slot_type,c.slot_key)=(s.slot_type,s.slot_key)))`,
+  [learner, erased, slotTypes, slotKeys, derivationIds, tick, sessionSlot]);
 }

@@ -96,7 +96,7 @@ export function openSilentGardening(db: Db, deps: GardeningDeps & {
   readonly companion: LoadedModule; readonly masterySnapshot: SilentPorts<CheckNotionRead>['masterySnapshot'];
 }) {
   const { loadInboxResolved, executeCommands } = openGardeningHost(db, deps);
-  const open = <T>(run: (tx: ReadTransaction, check: CheckNotionRead) => Promise<T>) => notionReadScope(db, studioLearner).read(async () => {}, run);
+  const open = <T>(run: (tx: DbTransaction, check: CheckNotionRead) => Promise<T>) => notionReadScope(db, studioLearner).read(async () => {}, run);
   const run = (at = new Date()) => runSilentGardeningPass({ open, masterySnapshot: deps.masterySnapshot, carePaused: (tx, _check, at) => deps.carePause.paused(tx, at.getTime()),
     gardeningDeps: (tx, check) => ({ loadInbox: inner => loadInboxResolved(inner, check), executeCommands,
       recordEffect: bindStudioSessionEffectWriter(tx as never, gardeningOwnerId), questionStateRev: readQuestionStateRev }) }, at);

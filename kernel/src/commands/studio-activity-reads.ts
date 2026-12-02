@@ -53,7 +53,8 @@ export function listPinnedTeachingMetadata(tx: ReadTransaction, ids: readonly st
     `SELECT f.id, f.type, f.purpose, f.access_epoch::text AS epoch, r.rev, r.data
        FROM unnest($2::text[], $3::int[]) AS req(id, rev) JOIN facts f ON f.learner_id=$1 AND f.id=req.id
        JOIN fact_revs r ON (r.learner_id, r.fact_id, r.rev)=(f.learner_id, f.id, req.rev)
-       WHERE f.retracted_rev IS NULL AND r.kind='value' AND ('teaching'=ANY(f.purpose) OR 'all'=ANY(f.purpose))`,
+       WHERE f.retracted_rev IS NULL AND r.kind='value' AND ('teaching'=ANY(f.purpose) OR 'all'=ANY(f.purpose))
+         AND ('teaching'=ANY(r.purpose) OR 'all'=ANY(r.purpose))`,
     [tx.learner, ids, revisions],
   );
 }

@@ -1,4 +1,4 @@
-import type { DbQuery, ReadTransaction } from './db/types.ts';
+import type { DbQuery, DbTransaction, ReadTransaction } from './db/types.ts';
 import { upgradeRetrievalFunctions } from './retrieval-index.ts';
 
 /** Hot / warm / cold pool reclassification over the rebuildable retrieval index (never a second truth store). */
@@ -20,7 +20,7 @@ export async function migrateRetrievalTiers(tx: DbQuery) {
         SELECT i.fact_id, i.fact_type, i.concept_ids, i.alias_text, i.occurred_at, i.last_used_at,
           i.fact_type IN ('companion.memoryAssertion','learner.studyMark','activity.workbookAttempt') AS signal,
           EXISTS (SELECT 1 FROM exam_terms e WHERE position(e.term IN lower(i.alias_text))>0) AS in_exam
-        FROM retrieval_index i WHERE i.learner_id=who AND i.invalid_at IS NULL
+        FROM retrieval_index i WHERE i.learner_id=who AND (i.invalid_at IS NULL OR i.invalid_at > at)
       ), wanted AS MATERIALIZED (
         SELECT pool.*,
           CASE
@@ -40,7 +40,7 @@ export async function migrateRetrievalTiers(tx: DbQuery) {
       )
       UPDATE retrieval_index i SET tier=m.new_tier FROM merged m WHERE i.learner_id=who AND i.fact_id=m.fact_id AND i.tier<>m.new_tier;
       SELECT jsonb_build_object('hot', count(*) FILTER (WHERE tier='hot'), 'warm', count(*) FILTER (WHERE tier='warm'),
-        'cold', count(*) FILTER (WHERE tier='cold')) INTO result FROM retrieval_index WHERE learner_id=who AND invalid_at IS NULL;
+        'cold', count(*) FILTER (WHERE tier='cold')) INTO result FROM retrieval_index WHERE learner_id=who AND (invalid_at IS NULL OR invalid_at > at);
       RETURN result;
     END $tiers$`);
 }
@@ -49,11 +49,11 @@ export type RetrievalTierSummary = { readonly hot: number; readonly warm: number
 
 export async function readRetrievalTierCounts(tx: ReadTransaction): Promise<RetrievalTierSummary> {
   const { rows } = await tx.query<{ tier: 'hot' | 'warm' | 'cold'; count: number }>(
-    "SELECT tier, count(*)::int AS count FROM retrieval_index WHERE learner_id=$1 AND invalid_at IS NULL GROUP BY tier", [tx.learner]);
+    "SELECT tier, count(*)::int AS count FROM retrieval_index WHERE learner_id=$1 AND (invalid_at IS NULL OR invalid_at > now()) GROUP BY tier", [tx.learner]);
   return { hot: 0, warm: 0, cold: 0, ...Object.fromEntries(rows.map(row => [row.tier, Number(row.count)])) } as RetrievalTierSummary;
 }
 
-export async function reclassifyRetrievalTiers(tx: ReadTransaction, at: Date, stableConceptIds: readonly string[]): Promise<RetrievalTierSummary> {
+export async function reclassifyRetrievalTiers(tx: DbTransaction, at: Date, stableConceptIds: readonly string[]): Promise<RetrievalTierSummary> {
   const { rows: [row] } = await tx.query<{ summary: RetrievalTierSummary }>(
     'SELECT reclassify_retrieval_tiers($1,$2,$3) AS summary', [tx.learner, at, stableConceptIds]);
   return row!.summary;
@@ -73,6 +73,6 @@ export async function migrateGardeningJournal(tx: DbQuery) {
     END $expire$`);
 }
 
-export async function expireGardeningJournal(tx: ReadTransaction, before: Date) {
+export async function expireGardeningJournal(tx: DbTransaction, before: Date) {
   return (await tx.query<{ expired: number }>('SELECT expire_gardening_journal($1,$2) AS expired', [tx.learner, before])).rows[0]!.expired;
 }

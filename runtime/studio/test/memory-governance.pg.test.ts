@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { factId, type FactId } from '../../../kernel/src/declarations/ids.ts';
 import type { Db } from '../../../kernel/src/db/types.ts';
-import { expireGardeningJournal } from '../../../kernel/src/retrieval-tiers.ts';
+import { expireGardeningJournal, readRetrievalTierCounts, reclassifyRetrievalTiers } from '../../../kernel/src/retrieval-tiers.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { mistakeCrystalType } from '../../../modules/companion/mistake-crystal-def.ts';
 import { GARDENING_GREEN_LABEL, gardeningOwnerId, readGardeningEffects } from '../../../modules/companion/kb-gardening-host.ts';
@@ -193,4 +193,22 @@ it.skipIf(!testDatabaseUrl)('silent gardening: alias merge, edge retirement, cry
     const finalRun = await silent() as { applied: string[]; skipped: unknown[] };
     expect(finalRun.applied.map(action => action.split(':')[1])).toContain('crystal');
     expect(await tier(db, reCrystalId)).toBe('warm');
+
+    const hopSrc = id('hop-src'), hopMid = id('hop-mid'), hopLeaf = id('hop-leaf');
+    await send('activity.organizerCreateNote', 'hop-src', { id: hopSrc, title: '源笔记', markdown: '导数', materialId: null }, 'learner', 'storage');
+    await send('activity.setWorkspaceTeaching', 'hop-src-on1', { id: hopSrc, expectedRev: 1, enabled: true }, 'learner', 'storage');
+    await db.tx({ learner: studioLearner }, async tx => {
+      for (const [fid, ftype, data] of [[hopMid, 'content.asset', { kind: 'concept', title: 'HopConcept', aliases: [], merged_into: null, basis: [{ id: hopSrc }] }], [hopLeaf, 'content.knowledgeName', { normalized: 'hopconcept', entityId: hopMid, scope: { validUntil: new Date(Date.now() + 86_400_000).toISOString() } }]] as const) {
+        await tx.query(`INSERT INTO facts(learner_id,id,type,current_rev,purpose,created_tick,changed_tick) VALUES ($1,$2,$3,1,ARRAY['storage','teaching'],1,1)`, [studioLearner, fid, ftype]);
+        await tx.query(`INSERT INTO fact_revs(learner_id,fact_id,rev,data,purpose,sticky,kind,author,command_id,tick) VALUES ($1,$2,1,$3,ARRAY['storage','teaching'],false,'value','companion',$2,1)`, [studioLearner, fid, JSON.stringify(data) as never]);
+      }
+      await tx.query(`UPDATE effects SET result=jsonb_set(result,'{recordedAt}','"2020-01-01T00:00:00.000Z"') WHERE learner_id=$1 AND owner_id=$2 AND label=$3 AND result ? 'undo'`, [studioLearner, gardeningOwnerId, GARDENING_GREEN_LABEL]);
+      await tx.withLearnerWrite(tick => tx.insert('erasure_requests', { learner_id: studioLearner, request_id: 'er-p05', root_id: 'er-root', expected_rev: 1, generation: tick }));
+      expect(await expireGardeningJournal(tx, new Date())).toBeGreaterThan(0);
+    });
+    await send('activity.setWorkspaceTeaching', 'hop-src-off', { id: hopSrc, expectedRev: 2, enabled: false }, 'learner', 'storage');
+    expect([await tier(db, hopMid), await tier(db, hopLeaf)]).toEqual([undefined, undefined]);
+    await send('activity.setWorkspaceTeaching', 'hop-src-on2', { id: hopSrc, expectedRev: 3, enabled: true }, 'learner', 'storage');
+    expect([await tier(db, hopMid), await tier(db, hopLeaf)]).toEqual(['warm', 'warm']);
+    await db.tx({ learner: studioLearner }, async tx => { const reclassified = await reclassifyRetrievalTiers(tx, new Date(), []), before = await readRetrievalTierCounts(tx); await tx.query('DELETE FROM retrieval_index WHERE learner_id=$1 AND fact_id=$2', [studioLearner, hopLeaf]); expect([reclassified.warm, (await readRetrievalTierCounts(tx)).warm]).toEqual([before.warm, before.warm - 1]); });
   }));

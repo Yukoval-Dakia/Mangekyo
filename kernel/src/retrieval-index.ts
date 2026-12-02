@@ -200,24 +200,22 @@ export async function defineRetrievalFunctions(tx: DbQuery) {
     DECLARE dep record;
     BEGIN
       -- Re-authorizing a source (e.g. save_only -> teaching) re-indexes the facts that cite it. The index rows
-      -- of those dependents were already removed fail-closed, so the dependency is followed backwards from the
+      -- of those dependents were already removed fail-closed, so dependents are walked forward from the
       -- fact revisions themselves; rebuild_retrieval_fact then re-verifies EVERY (transitive) dependency and
       -- only re-admits a fact when all of them are live, teaching-visible and free of tombstones.
       FOR dep IN (
-        WITH RECURSIVE upstream(id, path) AS (
-          SELECT DISTINCT f.id, ARRAY[f.id] FROM facts f
+        WITH RECURSIVE downstream(id, path) AS (
+          SELECT DISTINCT f.id, ARRAY[source_id, f.id] FROM facts f
           JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
           WHERE f.learner_id=who AND f.id<>source_id AND f.retracted_rev IS NULL
             AND EXISTS (SELECT 1 FROM retrieval_source_refs(f.type, r.data) ref WHERE ref.id=source_id)
           UNION
-          SELECT DISTINCT f.id, up.path||f.id FROM upstream up
-          JOIN facts f ON f.learner_id=who AND f.id=up.id
-          JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-          WHERE f.retracted_rev IS NULL AND NOT f.id=ANY(up.path) AND cardinality(up.path)<9
-            AND EXISTS (SELECT 1 FROM facts c JOIN fact_revs cr ON (cr.learner_id,cr.fact_id,cr.rev)=(c.learner_id,c.id,c.current_rev)
-              WHERE c.learner_id=who AND c.id=ANY(up.path)
-                AND EXISTS (SELECT 1 FROM retrieval_source_refs(c.type, cr.data) ref WHERE ref.id=f.id))
-        ), ranked AS (SELECT up.id, f.changed_tick FROM upstream up JOIN facts f ON f.learner_id=who AND f.id=up.id
+          SELECT DISTINCT nxt.id, up.path||nxt.id FROM downstream up
+          JOIN facts nxt ON nxt.learner_id=who AND nxt.retracted_rev IS NULL
+          JOIN fact_revs nr ON (nr.learner_id,nr.fact_id,nr.rev)=(nxt.learner_id,nxt.id,nxt.current_rev)
+          WHERE NOT nxt.id=ANY(up.path) AND cardinality(up.path)<9
+            AND EXISTS (SELECT 1 FROM retrieval_source_refs(nxt.type, nr.data) ref WHERE ref.id=up.id)
+        ), ranked AS (SELECT DISTINCT f.id, f.changed_tick FROM downstream up JOIN facts f ON f.learner_id=who AND f.id=up.id
           WHERE f.type IN ${indexedTypes} AND f.retracted_rev IS NULL ORDER BY f.changed_tick, f.id LIMIT 64)
         SELECT id FROM ranked
       ) LOOP
@@ -225,7 +223,8 @@ export async function defineRetrievalFunctions(tx: DbQuery) {
       END LOOP;
     END $dependents$`);
   await tx.query(`CREATE OR REPLACE FUNCTION clear_retrieval_fact() RETURNS trigger LANGUAGE plpgsql AS $clear$
-    DECLARE who text; target text; queue text;
+    DECLARE who text; target text; queue text; item text; regranted boolean := false;
+      same_rev boolean := false; self_rebuild boolean := false;
     BEGIN
       IF TG_TABLE_NAME='tombstones' THEN
         IF NEW.kind <> 'fact' THEN RETURN NULL; END IF;
@@ -248,14 +247,19 @@ export async function defineRetrievalFunctions(tx: DbQuery) {
           IF NEW.retracted_rev IS NULL THEN
             SELECT string_agg(fact_id, ',') INTO queue FROM retrieval_index
             WHERE learner_id=who AND fact_id<>target AND basis_ids @> ARRAY[target];
-            IF queue IS NOT NULL THEN
-              PERFORM set_config('mangekyo.rebuild_queue', left(COALESCE(NULLIF(current_setting('mangekyo.rebuild_queue', true), ''), '')
-                || CASE WHEN COALESCE(NULLIF(current_setting('mangekyo.rebuild_queue', true), ''), '')='' THEN '' ELSE ',' END || queue, 4096), true);
-            END IF;
-            -- The index no longer lists dependents that were dropped while this source was save_only, so the
-            -- dependency is walked backwards from the fact revisions; this is a no-op unless teaching is re-granted.
-            IF NEW.purpose&&ARRAY['teaching','all'] AND NOT OLD.purpose&&ARRAY['teaching','all'] THEN
-              PERFORM rebuild_retrieval_dependents(who, target);
+            regranted := NEW.purpose&&ARRAY['teaching','all'] AND NOT OLD.purpose&&ARRAY['teaching','all'];
+            IF NEW.current_rev = OLD.current_rev THEN
+              same_rev := true;
+              self_rebuild := NEW.type IN ${indexedTypes} AND NEW.purpose&&ARRAY['teaching','all'];
+            ELSE
+              IF queue IS NOT NULL THEN
+                PERFORM set_config('mangekyo.rebuild_queue',
+                  concat_ws(',', NULLIF(current_setting('mangekyo.rebuild_queue', true), ''), queue), true);
+              END IF;
+              IF regranted THEN
+                PERFORM set_config('mangekyo.regrant_queue',
+                  concat_ws(',', NULLIF(current_setting('mangekyo.regrant_queue', true), ''), target), true);
+              END IF;
             END IF;
           END IF;
         ELSE
@@ -264,13 +268,27 @@ export async function defineRetrievalFunctions(tx: DbQuery) {
       END IF;
       DELETE FROM retrieval_index i WHERE i.learner_id=who AND (i.fact_id=target OR i.basis_ids @> ARRAY[target]);
       PERFORM clear_retrieval_use(who,target);
+      IF same_rev THEN
+        IF self_rebuild THEN
+          PERFORM rebuild_retrieval_fact(who, target);
+        END IF;
+        IF queue IS NOT NULL THEN
+          FOR item IN SELECT DISTINCT unnest(string_to_array(queue, ',')) LOOP
+            PERFORM rebuild_retrieval_fact(who, item);
+          END LOOP;
+        END IF;
+        IF regranted THEN
+          PERFORM rebuild_retrieval_dependents(who, target);
+        END IF;
+      END IF;
       RETURN NULL;
     END $clear$`);
   await tx.query(`CREATE OR REPLACE FUNCTION refresh_retrieval_fact() RETURNS trigger LANGUAGE plpgsql AS $refresh$
-    DECLARE replaced text; kind text; queue text;
+    DECLARE replaced text; kind text; queue text; regrants text; item text; can_teach boolean := false;
     BEGIN
       IF NEW.kind='value' THEN
-        SELECT f.type INTO kind FROM facts f WHERE (f.learner_id,f.id)=(NEW.learner_id,NEW.fact_id);
+        SELECT f.type, f.retracted_rev IS NULL AND f.purpose&&ARRAY['teaching','all'] INTO kind, can_teach
+        FROM facts f WHERE (f.learner_id,f.id)=(NEW.learner_id,NEW.fact_id);
         IF kind='companion.memoryAssertion' THEN
           replaced := NEW.data#>>'{belief,supersedes,id}';
           IF replaced IS NOT NULL THEN
@@ -285,11 +303,25 @@ export async function defineRetrievalFunctions(tx: DbQuery) {
           PERFORM record_retrieval_posttest(NEW.learner_id,NEW.fact_id,NEW.data);
         END IF;
       END IF;
+      regrants := COALESCE(NULLIF(current_setting('mangekyo.regrant_queue', true), ''), '');
+      IF regrants <> '' THEN
+        PERFORM set_config('mangekyo.regrant_queue', '', true);
+      END IF;
+      IF NEW.kind='value' AND can_teach AND NEW.purpose&&ARRAY['teaching','all'] AND NEW.rev>1
+        AND EXISTS (SELECT 1 FROM fact_revs prev WHERE (prev.learner_id,prev.fact_id,prev.rev)=(NEW.learner_id,NEW.fact_id,NEW.rev-1)
+          AND NOT prev.purpose&&ARRAY['teaching','all']) THEN
+        regrants := concat_ws(',', NULLIF(regrants, ''), NEW.fact_id);
+      END IF;
+      IF regrants <> '' THEN
+        FOR item IN SELECT DISTINCT unnest(string_to_array(regrants, ',')) LOOP
+          PERFORM rebuild_retrieval_dependents(NEW.learner_id, item);
+        END LOOP;
+      END IF;
       queue := COALESCE(NULLIF(current_setting('mangekyo.rebuild_queue', true), ''), '');
       IF queue <> '' THEN
         PERFORM set_config('mangekyo.rebuild_queue', '', true);
-        FOR queue IN SELECT unnest(string_to_array(queue, ',')) LOOP
-          PERFORM rebuild_retrieval_fact(NEW.learner_id, queue);
+        FOR item IN SELECT DISTINCT unnest(string_to_array(queue, ',')) LOOP
+          PERFORM rebuild_retrieval_fact(NEW.learner_id, item);
         END LOOP;
       END IF;
       RETURN NULL;

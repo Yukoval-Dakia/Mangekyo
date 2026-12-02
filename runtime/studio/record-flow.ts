@@ -1,5 +1,5 @@
 import { readWorkbookAppealGrade, workbookAppealGrade, workbookAppealGradeType } from '../../modules/learner/workbook-appeal-grade.ts';
-import { createAuthorizedFactReader, factId, FactReadDeniedError, type FactSnapshot, type ReadTransaction, type Revision, type Tick } from '../../kernel/src/index.ts';
+import { createAuthorizedFactReader, factId, FactReadDeniedError, manifestFactInputs, revalidateManifest, type FactSnapshot, type ReadTransaction, type Revision, type Tick } from '../../kernel/src/index.ts';
 import { parseManifest } from '../../kernel/src/derivations/manifest.ts';
 import type { AuthoringWitnessInput } from '../../modules/content/textbook-authoring.ts';
 import { checkQuestionTeachingSources, checkSharedMaterialProvenance, textbookPageFrom, textbookPageType } from '../../modules/content/asset.ts';
@@ -64,13 +64,16 @@ export async function loadAuthorizedRecordFlowSnapshot(
     }
     snapshots.set(row.id, snapshot); allowed.push(row);
   }
-  const derivations = derivRes.rows.filter(derivation => {
-    if (!options.include) return true;
+  const derivations: RawFlowDerivation[] = [];
+  for (const derivation of derivRes.rows) {
     try {
       const manifest = parseManifest(derivation.manifest);
-      return manifest.inputs.every(input => input.kind !== 'fact' || snapshots.has(input.id));
-    } catch { return false; }
-  });
+      if ((await revalidateManifest(tx, manifest, use)).kind !== 'valid') continue;
+      if (use !== manifest.purpose && (await revalidateManifest(tx, manifest)).kind !== 'valid') continue;
+      if (!(await manifestFactInputs(tx, manifest.inputs)).every(input => snapshots.has(input.id))) continue;
+      derivations.push(derivation);
+    } catch { continue; }
+  }
   return { snap: indexRecordFlowSnapshot(allowed, derivations), snapshots };
 }
 export async function loadRecordFlowSnapshot(tx: ReadTransaction, excludedIds: ReadonlySet<string> = new Set()) { return (await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage', excludedIds })).snap; }

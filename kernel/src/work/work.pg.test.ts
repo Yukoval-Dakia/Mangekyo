@@ -1,7 +1,7 @@
 import { migrationInsertScope } from '../db/insert.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../test/learner-database.ts';
 import { aroundEach, describe, expect, it, vi } from 'vitest';
-import { effectBudgetUsage, EffectBudgetExceeded, EffectIdentityMismatch, recordLocalRead } from './effects.ts';
+import { effectBudgetUsage, EffectBudgetExceeded, EffectIdentityMismatch, expireResearchAnalysis, recordLocalRead } from './effects.ts';
 import type { Db, DbTransaction } from '../db/types.ts';
 import { commandId, factId, learnerId, type FactId, type Tick } from '../declarations/ids.ts';
 import type { Json, Outcome } from '../declarations/types.ts';
@@ -544,6 +544,25 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
     expect(await runEffect(db, request, invoke)).toEqual({ kind: 'done', result: 'answer' });
     await expect(runEffect(db, request, invoke, deny)).rejects.toThrow('denied');
     expect(invoke).toHaveBeenCalledTimes(1);});
+
+  it('erases transitive non-session derivations, shadows, slots and waits, and fixes effect dispatch/expiry', async () => {
+    const root = factId(newUlid()), root2 = factId(newUlid()), [d1, d2, d3] = [newUlid(), newUlid(), newUlid()];
+    await addSlot('s1'); await addSlot('s2');
+    await write(async (tx, tick) => {
+      const drv = (id: string, slot_key: string, inputs: unknown[], is_shadow = false) => ({ id, learner_id: learner, slot_type: 'test.grade', slot_key, deriver: 'derive', lifecycle: 'effective', freshness: 'current', gather_tick: tick, effective_tick: tick, scope_keys: '{}', value: '{"s":1}', is_shadow, manifest: JSON.stringify({ version: 1, learner, purpose: 'study', gatherTick: tick, inputs }) });
+      await tx.insert('facts', [root, root2].map(id => ({ learner_id: learner, id, type: 'test.original', current_rev: 1, created_tick: tick, changed_tick: tick })));
+      await tx.insert('derivations', [drv(d1!, 's1', [{ kind: 'fact', id: root, rev: 1, accessEpoch: '0', mode: 'following' }]), drv(d2!, 's2', [{ kind: 'slot', slotType: 'test.grade', slotKey: 's1', derivationId: d1, mode: 'following' }]), drv(d3!, 's2', [{ kind: 'range', slotType: 'test.grade', scope: {}, watermark: tick, members: [{ slotKey: 's2', derivationId: d2 }] }], true)]);
+      await tx.query("UPDATE slot_state SET current_id=CASE slot_key WHEN 's1' THEN $2 ELSE $3 END WHERE learner_id=$1 AND slot_key IN ('s1','s2')", [learner, d1, d2]);
+    });
+    const wRef = await request('s2'), maint = { learner, ownerKind: 'session' as const, ownerId: newUlid(), stepKey: 'm1', label: 'knowledge-maintenance-v1', input: {} };
+    await db.tx({ learner }, tx => registerWorkWait(tx, wRef, [{ ref: slot('s1'), changedTick: '1' as Tick }]));
+    await runEffect(db, maint, async () => ({ rationale: 'private', keep: 1 })); await erase(root);
+    expect([(await db.query("SELECT value,error,lifecycle,invalidated_tick IS NOT NULL AS inv FROM derivations WHERE learner_id=$1", [learner])).rows, (await db.query("SELECT current_id FROM slot_state WHERE learner_id=$1 AND slot_key IN ('s1','s2')", [learner])).rows, (await db.query('SELECT state FROM work WHERE id=$1', [wRef.workId])).rows[0], (await db.query('SELECT 1 FROM work_waits WHERE work_id=$1', [wRef.workId])).rowCount]).toEqual([Array(3).fill({ value: null, error: null, lifecycle: 'stale', inv: true }), [{ current_id: null }, { current_id: null }], { state: 'cancelled' }, 0]);
+    await db.tx({ learner }, tx => expireResearchAnalysis(tx, Date.now(), 0));
+    expect((await db.query("SELECT result FROM effects WHERE owner_id=$1 AND label='knowledge-maintenance-v1'", [maint.ownerId])).rows).toEqual([{ result: { keep: 1 } }]);
+    const pricing = { route: 'one', limitUsdMicros: 100, reserveUsdMicros: 40, actualUsdMicros: () => { throw new Error('parse'); } };
+    await expect(runEffect(db, { learner, ownerKind: 'session', ownerId: newUlid(), stepKey: 'pre', label: 'priced', input: {} }, async (_id, check) => { await erase(root2); await db.tx({ learner }, check); return 1; }, undefined, undefined, pricing)).rejects.toMatchObject({ status: 409 });
+    expect([await db.snapshot({ learner }, effectBudgetUsage), await runEffect(db, { learner, ownerKind: 'session', ownerId: newUlid(), stepKey: 'ok', label: 'priced', input: {} }, async () => ({ ok: true }), undefined, undefined, pricing), await db.snapshot({ learner }, effectBudgetUsage)]).toEqual([{ held: 0n, settled: 0n }, { kind: 'done', result: { ok: true } }, { held: 40n, settled: 0n }]);});
 });
 
 it.skipIf(!testDatabaseUrl).each(['valid', 'erased', 'revoked'])('backfills %s v13 correction Work without reissuing it', authority =>

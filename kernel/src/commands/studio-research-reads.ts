@@ -133,7 +133,9 @@ export function listAiActivityNotionSelections(tx: ActivityReadScope, factType: 
 export function listScopedUnderstandingIds(tx: ReadTransaction, factType: string, context: string | null, linked: readonly string[] = []) {
   return tx.query<{ id: string }>(
     `SELECT f.id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-       WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL AND f.purpose && ARRAY['teaching','all']
+       WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL AND r.kind='value'
+         AND f.purpose && ARRAY['teaching','all'] AND r.purpose && ARRAY['teaching','all']
+         AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)
          AND r.data->>'version'='2' AND NOT (r.data ? 'belief') AND (r.data->'scope'->>'kind'='general' OR r.data->'scope'->>'object'=ANY($3::text[]))
        ORDER BY f.changed_tick DESC,f.id LIMIT 24`,
     [tx.learner, factType, context ? [context, ...linked] : linked],
@@ -152,7 +154,9 @@ export function listScopedMemoryIds(
     `SELECT id,type FROM (SELECT f.id,f.type,f.changed_tick,
        row_number() OVER (PARTITION BY f.type ORDER BY f.changed_tick DESC,f.id) AS position
      FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-     WHERE f.learner_id=$1 AND ($6::boolean OR (f.retracted_rev IS NULL AND 'teaching'=ANY(f.purpose) AND 'teaching'=ANY(r.purpose)))
+     WHERE f.learner_id=$1 AND ($6::boolean OR (f.retracted_rev IS NULL AND r.kind='value'
+         AND f.purpose && ARRAY['teaching','all'] AND r.purpose && ARRAY['teaching','all']
+         AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)))
        AND ((f.type=$2 AND $4::jsonb @> (r.data->'scope')) OR (f.type=$3 AND r.data->'scope'->>'subject'=$4::jsonb->>'subject'
          AND (r.data->'scope'->>'activity' IS NULL OR r.data->'scope'->>'activity'=$4::jsonb->>'activity')
          AND EXISTS (SELECT 1 FROM jsonb_array_elements($5::jsonb) AS matched(link) WHERE r.data->'links' @> jsonb_build_array(matched.link))))
@@ -185,10 +189,14 @@ export function readMemoryChangeCounts(tx: ReadTransaction, factType: string, si
 const acceptedForeground = `FROM slot_state s JOIN derivations d
     ON (d.learner_id,d.slot_type,d.slot_key,d.id)=(s.learner_id,s.slot_type,s.slot_key,s.current_id)
   JOIN facts t ON (t.learner_id,t.id)=(s.learner_id,s.slot_key)
+  JOIN fact_revs tr ON (tr.learner_id,tr.fact_id,tr.rev)=(t.learner_id,t.id,t.current_rev)
   WHERE s.learner_id=$1 AND s.slot_type=$2 AND d.deriver=$3 AND d.lifecycle='effective'
     AND NOT d.is_shadow AND d.invalidated_tick IS NULL AND d.selection_ended_tick IS NULL
     AND d.effective_tick >= d.gather_tick AND d.value ? 'foregroundDigest'
-    AND t.type='activity.studyTurn' AND $4=ANY(t.purpose) AND t.retracted_rev IS NULL AND NOT (d.value ? 'carePause')`;
+    AND t.type='activity.studyTurn' AND t.retracted_rev IS NULL AND tr.kind='value'
+    AND t.purpose && ARRAY[$4::text,'all'] AND tr.purpose && ARRAY[$4::text,'all']
+    AND NOT EXISTS (SELECT 1 FROM tombstones tb WHERE tb.learner_id=t.learner_id AND tb.kind='fact' AND tb.id=t.id)
+    AND NOT (d.value ? 'carePause')`;
 
 export const completedCompanionTurns = `SELECT s.slot_key AS id, d.effective_tick
   FROM slot_state s JOIN derivations d
@@ -202,7 +210,9 @@ export function readResearchWatermark(tx: ReadTransaction, slotType: string, tea
          COALESCE((SELECT max(changed_tick) FROM facts WHERE learner_id=$1),0),
          COALESCE((SELECT max(done.effective_tick) FROM (${completedCompanionTurns}) done
            JOIN facts f ON (f.learner_id,f.id)=($1,done.id)
-           WHERE f.type='activity.studyTurn' AND f.retracted_rev IS NULL AND $4=ANY(f.purpose)),0)
+           JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+           WHERE f.type='activity.studyTurn' AND f.retracted_rev IS NULL AND r.kind='value'
+             AND f.purpose && ARRAY[$4::text,'all'] AND r.purpose && ARRAY[$4::text,'all']),0)
        )::text AS observed,
        COALESCE((SELECT fact_tick FROM working_todo_watermarks WHERE learner_id=$1),0)::text AS reviewed`,
     [tx.learner, slotType, teachingMethods, purpose],
@@ -238,9 +248,13 @@ export function listResearchDeltas(
 ) {
   return tx.query<{ id: string; type: string; rank: number }>(
     `SELECT id, type, rank::int FROM (
-       SELECT id, type, changed_tick, row_number() OVER (PARTITION BY type ORDER BY changed_tick DESC, id) AS rank
-       FROM facts WHERE learner_id=$1 AND type IN ($3, $4, $5, $6, $7, $10)
-        AND (CASE WHEN type=$5 THEN created_tick ELSE changed_tick END) > $2::bigint AND $8=ANY(purpose) AND retracted_rev IS NULL
+       SELECT f.id, f.type, f.changed_tick, row_number() OVER (PARTITION BY f.type ORDER BY f.changed_tick DESC, f.id) AS rank
+       FROM facts f JOIN fact_revs r ON (r.learner_id, r.fact_id, r.rev) = (f.learner_id, f.id, f.current_rev)
+       WHERE f.learner_id=$1 AND f.type IN ($3, $4, $5, $6, $7, $10)
+        AND (CASE WHEN f.type=$5 THEN f.created_tick ELSE f.changed_tick END) > $2::bigint
+        AND f.retracted_rev IS NULL AND r.kind='value'
+        AND f.purpose && ARRAY[$8::text,'all'] AND r.purpose && ARRAY[$8::text,'all']
+        AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)
      ) changed WHERE rank <= $9 ORDER BY changed_tick, id`,
     [tx.learner, reviewed, settingsType, attemptType, worksheetType, goalType, taskType, purpose, limit, retentionPermissionType],
   );
@@ -258,7 +272,9 @@ export function listResearchReviewAttempts(
     `WITH attempts AS (
        SELECT f.id, f.type, f.created_tick, r.data, row_number() OVER (ORDER BY f.created_tick DESC, f.id) <= $4 AS recent
        FROM facts f JOIN fact_revs r ON (r.learner_id, r.fact_id, r.rev) = (f.learner_id, f.id, f.current_rev)
-       WHERE f.learner_id=$1 AND f.type IN ($2, $6) AND $3=ANY(f.purpose) AND $3=ANY(r.purpose) AND f.retracted_rev IS NULL
+       WHERE f.learner_id=$1 AND f.type IN ($2, $6) AND f.retracted_rev IS NULL AND r.kind='value'
+         AND f.purpose && ARRAY[$3::text,'all'] AND r.purpose && ARRAY[$3::text,'all']
+         AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)
      ) SELECT id, recent FROM attempts
      WHERE (type=$2 AND (recent OR ($5 AND data @> '{"feedback":[{"result":"incorrect"}]}')))
         OR (type=$6 AND $5 AND data @> '{"allowed":true}') ORDER BY created_tick DESC, id`,

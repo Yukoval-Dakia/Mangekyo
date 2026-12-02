@@ -10,6 +10,7 @@ import {
   readEffectiveDerivation,
   readLearnerClock,
   stableId,
+  type DbTransaction,
   type FactId,
   type ReadTransaction,
   type Revision,
@@ -1136,7 +1137,7 @@ export async function runSilentGardening(
 }
 
 export type SilentPorts<C> = {
-  readonly open: <T>(run: (tx: ReadTransaction, check: C) => Promise<T>) => Promise<T>;
+  readonly open: <T>(run: (tx: DbTransaction, check: C) => Promise<T>) => Promise<T>;
   readonly carePaused: (tx: ReadTransaction, check: C, at: Date) => Promise<boolean>;
   readonly masterySnapshot: (tx: ReadTransaction, check: C, asOf: string) => Promise<{
     readonly mastery: ReadonlyMap<string, { readonly status: string; readonly independentCount: number }>;

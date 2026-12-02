@@ -285,7 +285,7 @@ export function snapshotFactReaders(tx: ReadTransaction) {
   const reads = new Map<string,Promise<FactSnapshot>>();
   const rowsByPurpose = new Map<string, Map<FactId, FactRow | undefined>>();
   const load: typeof readFact = (_tx,purpose,id,options) => {
-    const key = JSON.stringify([purpose,id,options.mode,options.mode==='pinned' ? [options.rev, options.requirePurpose] : null]);
+    const key = JSON.stringify([purpose, id, options.mode, options.mode === 'pinned' ? options.rev : null, options.requirePurpose ?? null]);
     const existing = reads.get(key);
     if (existing) return existing;
     const preloaded = options.mode === 'following' ? rowsByPurpose.get(purpose) : undefined;

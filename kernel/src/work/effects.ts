@@ -292,49 +292,69 @@ export async function runEffect(
 
   // Call under the learner lock immediately before the transport starts. A
   // durable claim can survive a transaction that changes the deletion fence.
+  let dispatchError: { value: unknown } | undefined;
   const checkDispatch = async (tx: DbTransaction) => {
-    if (tx.learner !== learner) throw new Error('Effect dispatch learner mismatch');
-    await lockLearner(tx, learner);
-    await assertUnburned(tx, 'fact', [request.ownerId]);
-    if (request.payloadWork) await assertPayloadWork(tx, request.payloadWork);
-    if (!basis) await assertDeletionWatermark(tx, reservation.deletionWatermark);
-    const { rows: [active] } = await tx.query(`
-      SELECT 1 FROM effects WHERE learner_id=$1 AND owner_kind=$2 AND owner_id=$3
-        AND step_key=$4 AND label=$5 AND state='started' AND started_tick=$6
-        AND provider_effect_id=$7 AND effect_may_settle(learner_id, owner_id, started_tick, input_basis)`,
-    [...identity, reservation.tick, reservation.providerEffectId]);
-    if (!active)
-      throw new LifecycleError(409, '原发送凭据已失效。', 'effect_dispatch_stale');
+    try {
+      if (tx.learner !== learner) throw new Error('Effect dispatch learner mismatch');
+      await lockLearner(tx, learner);
+      await assertUnburned(tx, 'fact', [request.ownerId]);
+      if (request.payloadWork) await assertPayloadWork(tx, request.payloadWork);
+      if (!basis) await assertDeletionWatermark(tx, reservation.deletionWatermark);
+      const { rows: [active] } = await tx.query(`
+        SELECT 1 FROM effects WHERE learner_id=$1 AND owner_kind=$2 AND owner_id=$3
+          AND step_key=$4 AND label=$5 AND state='started' AND started_tick=$6
+          AND provider_effect_id=$7 AND effect_may_settle(learner_id, owner_id, started_tick, input_basis)`,
+      [...identity, reservation.tick, reservation.providerEffectId]);
+      if (!active)
+        throw new LifecycleError(409, '原发送凭据已失效。', 'effect_dispatch_stale');
+    } catch (error) {
+      dispatchError = { value: error };
+      throw error;
+    }
+  };
+
+  const settleActualAmount = async (tx: DbTransaction, amount: number) => {
+    const keys = [learner, reservation.providerEffectId, reservation.tick, amount] as const;
+    const live = await tx.query(`UPDATE effects SET actual_usd_micros=$4
+      WHERE learner_id=$1 AND provider_effect_id=$2 AND started_tick=$3
+        AND reserved_usd_micros IS NOT NULL AND actual_usd_micros IS NULL`, keys);
+    if (!live.rowCount) await tx.query(`UPDATE erased_effect_receipts SET actual_usd_micros=$4
+      WHERE learner_id=$1 AND provider_effect_id=$2 AND started_tick=$3
+        AND reserved_usd_micros IS NOT NULL AND actual_usd_micros IS NULL`, keys);
   };
 
   let outcome: EffectResult;
   let encoded: string | null = null;
   let actual: number | null = null;
+  let invoked: { value: Json } | undefined;
   try {
-    const result = canonicalizeJson(await invoke(reservation.providerEffectId, checkDispatch));
+    invoked = { value: canonicalizeJson(await invoke(reservation.providerEffectId, checkDispatch)) };
+  } catch (error) {
+    if (dispatchError && error === dispatchError.value) {
+      if (budget) await db.tx({ learner }, tx => tx.withLearnerWrite(() => settleActualAmount(tx, 0))).catch(() => {});
+      throw error;
+    }
+    outcome = { kind: 'unknown', providerEffectId: reservation.providerEffectId };
+  }
+  if (invoked) {
+    const result = invoked.value;
     if (budget) {
-      const reported = budget.actualUsdMicros(result);
-      if (reported !== null && Number.isSafeInteger(reported) && reported >= 0) actual = reported;
+      try {
+        const reported = budget.actualUsdMicros(result);
+        if (reported !== null && Number.isSafeInteger(reported) && reported >= 0) actual = reported;
+      } catch {
+        actual = null;
+      }
     }
     encoded = JSON.stringify(result);
     outcome = { kind: 'done', result };
-  } catch {
-    outcome = { kind: 'unknown', providerEffectId: reservation.providerEffectId };
   }
 
   if (budget && encoded !== null) {
     // Persist the validated decision and known amount together before publishing the receipt.
     // The accounting-only path is allowed even when the decision can no longer be stored.
     const saved = await db.tx({ learner }, tx => tx.withLearnerWrite(async () => {
-      if (actual !== null) {
-        const keys = [learner, reservation.providerEffectId, reservation.tick, actual] as const;
-        const live = await tx.query(`UPDATE effects SET actual_usd_micros=$4
-          WHERE learner_id=$1 AND provider_effect_id=$2 AND started_tick=$3
-            AND reserved_usd_micros IS NOT NULL AND actual_usd_micros IS NULL`, keys);
-        if (!live.rowCount) await tx.query(`UPDATE erased_effect_receipts SET actual_usd_micros=$4
-          WHERE learner_id=$1 AND provider_effect_id=$2 AND started_tick=$3
-            AND reserved_usd_micros IS NOT NULL AND actual_usd_micros IS NULL`, keys);
-      }
+      if (actual !== null) await settleActualAmount(tx, actual);
       const receipt = await tx.query(`UPDATE effects SET result=$6
         WHERE learner_id=$1 AND owner_kind=$2 AND owner_id=$3 AND step_key=$4 AND label=$5
           AND state='started' AND started_tick=$7 AND result IS NULL

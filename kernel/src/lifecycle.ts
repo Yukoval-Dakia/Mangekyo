@@ -85,6 +85,17 @@ export async function installErasureFence(tx: DbQuery, priced: boolean, comparis
             IS DISTINCT FROM (OLD.actual_usd_micros,OLD.reserved_usd_micros,OLD.budget_route) THEN
           RAISE EXCEPTION 'Effect pricing is immutable' USING ERRCODE='55000';
         END IF;` : ''}
+        IF TG_OP='UPDATE' AND OLD.state='done' AND OLD.result IS NOT NULL
+            AND (to_jsonb(NEW)-'result') = (to_jsonb(OLD)-'result')
+            AND (NEW.result IS NULL OR (jsonb_typeof(OLD.result)='object'
+              AND jsonb_typeof(NEW.result)='object' AND OLD.result @> NEW.result)) THEN
+          RETURN NEW;
+        END IF;
+        IF TG_OP='UPDATE' AND OLD.input ? 'status'
+            AND (to_jsonb(NEW)-'input') = (to_jsonb(OLD)-'input')
+            AND NEW.input = OLD.input - 'status' THEN
+          RETURN NEW;
+        END IF;
         IF TG_OP='UPDATE' AND (NEW.input_basis,NEW.started_tick,NEW.provider_effect_id,NEW.learner_id,NEW.owner_id)
             IS DISTINCT FROM (OLD.input_basis,OLD.started_tick,OLD.provider_effect_id,OLD.learner_id,OLD.owner_id) THEN
           RAISE EXCEPTION 'Effect input basis is immutable' USING ERRCODE='55000';
@@ -166,12 +177,6 @@ export async function eraseOriginal(db: Db, scope: LearnerScope, request: Erasur
       await tx.insert('erasure_requests', {learner_id:tx.learner, request_id:request.requestId, root_id:request.root,
         expected_rev:request.expectedRev, generation:tick});
       await erasePayloads(tx, ids, tick, commandTypes, sessionErasure);
-      await tx.query(`UPDATE work SET state='cancelled',generation=generation+1,execution_ref=NULL,gather=NULL,gather_manifest=NULL
-        WHERE learner_id=$1 AND slot_key=ANY($2) AND family='derivation'`, [tx.learner,ids]);
-      await tx.query(`UPDATE derivations SET value=NULL,error=NULL,lifecycle='stale',invalidated_tick=COALESCE(invalidated_tick,$3)
-        WHERE learner_id=$1 AND slot_key=ANY($2)`, [tx.learner,ids,tick]);
-      await tx.query("UPDATE slot_state SET current_id=NULL,pending='none',last_error=NULL,changed_tick=$3 WHERE learner_id=$1 AND slot_key=ANY($2)",
-        [tx.learner,ids,tick]);
       return {generation:tick, object_removed:false};
     });
   });

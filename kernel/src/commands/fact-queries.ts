@@ -17,10 +17,13 @@ export type ActiveFactsQuery = {
 /** Page through non-retracted facts the given purpose may read, ordered by id. */
 export const listActiveFactsByTypes = (tx: ReadTransaction, q: ActiveFactsQuery) =>
   tx.query<{ id: FactId }>(
-    `SELECT id FROM facts
-     WHERE learner_id=$1 AND type=ANY($2::text[]) AND retracted_rev IS NULL
-       AND purpose && ARRAY[$3,'all']::text[] AND ($4::text IS NULL OR id>$4)
-     ORDER BY id LIMIT $5`,
+    `SELECT f.id FROM facts f
+     JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+     WHERE f.learner_id=$1 AND f.type=ANY($2::text[]) AND f.retracted_rev IS NULL
+       AND r.kind='value' AND f.purpose && ARRAY[$3,'all']::text[] AND r.purpose && ARRAY[$3,'all']::text[]
+       AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)
+       AND ($4::text IS NULL OR f.id>$4)
+     ORDER BY f.id LIMIT $5`,
     [tx.learner, q.types, q.purpose, q.afterId ?? null, q.limit ?? 100],
   );
 
@@ -60,9 +63,13 @@ export async function listFactIds(tx: ReadTransaction, q: FactIdsQuery): Promise
     'f.learner_id=$1',
     'f.type=ANY($2::text[])',
     ...(q.includeRetracted ? [] : ['f.retracted_rev IS NULL']),
-    ...(q.purpose ? [`f.purpose && ARRAY[$3,'all']::text[]`] : []),
+    ...(q.purpose ? [
+      `f.purpose && ARRAY[$3,'all']::text[]`,
+      `EXISTS (SELECT 1 FROM fact_revs r WHERE (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev) ${q.includeRetracted ? '' : "AND r.kind='value' "}AND r.purpose && ARRAY[$3,'all']::text[])`,
+      `NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)`,
+    ] : []),
     ...(q.jsonField ? [`EXISTS (SELECT 1 FROM fact_revs r WHERE (r.learner_id,r.fact_id)=(f.learner_id,f.id)
-      ${q.matchHistoricalRevisions ? '' : 'AND r.rev=f.current_rev'} AND ${fieldMatch})`] : []),
+      ${q.matchHistoricalRevisions ? '' : 'AND r.rev=f.current_rev'} ${q.purpose ? `AND r.purpose && ARRAY[$3,'all']::text[] ` : ''}AND ${fieldMatch})`] : []),
   ];
   const params: SqlValue[] = [tx.learner, q.types];
   if (q.purpose) params.push(q.purpose);
