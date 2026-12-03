@@ -59,9 +59,20 @@ export interface McpServerSummary {
   hasToken: boolean;
 }
 
+export type ModelTaskKey =
+  | 'companion'
+  | 'preparation'
+  | 'diagnostic'
+  | 'assessment'
+  | 'vision'
+  | 'authoring'
+  | 'onboarding'
+  | 'background';
+
 export interface Settings {
   accountRevision?: string;
-  routes?: Partial<Record<"companion"|"preparation"|"diagnostic"|"assessment", string>>;
+  routes?: Partial<Record<ModelTaskKey, string>>;
+  routeEfforts?: Partial<Record<ModelTaskKey, string>>;
   baseUrl: string;
   model: string;
   protocol: ProviderProtocol;
@@ -99,6 +110,7 @@ export interface McpServerInput {
 
 export interface SettingsUpdate {
   routes?: Settings["routes"];
+  routeEfforts?: Settings["routeEfforts"];
   activeProviderId?: string;
   providers?: ProviderProfileInput[];
   mcpServers?: McpServerInput[];

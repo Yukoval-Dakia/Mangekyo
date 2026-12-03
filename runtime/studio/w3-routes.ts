@@ -57,7 +57,7 @@ export function w3RoutePack(db: Db, issueBank: IssueBank, deps: W3Deps = {}): Ro
     kit.raw('POST', '/api/activities/adversarial', async (req, res) => {
       const raw = await readJsonBody(req), requestId = endpointRequestId(raw), request = parseAdversarialInput(raw);
       await kit.runAbortable(res, async signal => {
-        const resolution = (await resolveAuthorizedProvider({ loadProvider: deps.loadProvider }))!;
+        const resolution = (await resolveAuthorizedProvider({ task: 'authoring', loadProvider: deps.loadProvider }))!;
         const prepared = await host.snapshot(async tx => {
           const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose, maySend: resolution.maySend });
           return { preparedInput: prepareAdversarialInput(snap, request), snapshots };

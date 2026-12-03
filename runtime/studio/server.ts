@@ -100,7 +100,7 @@ const loadHostModule = async <T>(envName: string, exportName: string, errorMessa
 };
 const [activity, capture, content, companion, learner, plan] = await Promise.all([studioModule('activity'), studioModule('capture'), studioModule('content'), studioModule('companion'), studioModule('learner'), studioModule('plan')]);
 const declarationSurface = deriveDeclarationSurface([activity, capture, content, companion, learner, plan]);
-const understandingTransport = (await loadHostModule<UnderstandingTransport>('MANGEKYO_UNDERSTANDING_MODULE', 'understandingTransport', '宿主模块须导出 understandingTransport')) ?? createSettingsUnderstandingTransport(() => loadSettings(), { maySend: backgroundExtractionRecipient });
+const understandingTransport = (await loadHostModule<UnderstandingTransport>('MANGEKYO_UNDERSTANDING_MODULE', 'understandingTransport', '宿主模块须导出 understandingTransport')) ?? createSettingsUnderstandingTransport(() => loadSettings('background'), { maySend: backgroundExtractionRecipient });
 const carePause = openCarePause(db, companion);
 const silentGardening = openSilentGardening(db, { carePause, content, learner, companion, masterySnapshot: openTransparency(db).masterySnapshot });
 const research = openResearch(db, activity, companion, understandingTransport, undefined, carePause);

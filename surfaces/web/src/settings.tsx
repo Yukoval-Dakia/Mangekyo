@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, type DiscoveredModel, type DiscoverModelsResponse, type ModelCapabilities, type Settings } from './api';
 import { Icon } from './icons';
 import { McpToolPicker } from './mcp-tool-picker';
-import { taskLabels, type ModelTask } from './model-route';
+import { taskDescriptions, taskLabels, type ModelTask } from './model-route';
 import {
   allEnabledModels,
   draftFromSettings,
@@ -25,6 +25,8 @@ import './settings.css';
 
 export const SETTINGS_SAVED_EVENT = 'mangekyo:settings-saved';
 
+const NotionSettings = lazy(() => import('./notion-settings').then(m => ({ default: m.NotionSettings })));
+
 const VENDOR_PRESETS: readonly {
   id: string;
   name: string;
@@ -40,13 +42,34 @@ const VENDOR_PRESETS: readonly {
 
 const effortLabels: Record<string, string> = {
   default: '跟随服务默认值',
-  low: '低',
-  medium: '中',
-  high: '高',
-  xhigh: '很高',
-  max: '最高',
-  ultra: '极限',
+  low: 'low · 低',
+  medium: 'medium · 中',
+  high: 'high · 高',
+  xhigh: 'xhigh · 很高',
+  max: 'max · 最高',
+  ultra: 'ultra · 极限',
 };
+
+function formatEffortOption(effort: string): string {
+  return effortLabels[effort] ?? effort;
+}
+
+function remoteReasoningLevelsFor(model: VendorModelDraft | undefined): {
+  supported: boolean;
+  levels: string[];
+  fromEndpoint: boolean;
+} {
+  const caps = model?.capabilities;
+  if (!caps) return { supported: true, levels: ['low', 'medium', 'high'], fromEndpoint: false };
+  if (caps.supportsReasoning === false) return { supported: false, levels: [], fromEndpoint: caps.source === 'endpoint' };
+  if (caps.reasoningLevels && caps.reasoningLevels.length > 0) {
+    return { supported: true, levels: [...caps.reasoningLevels], fromEndpoint: caps.source === 'endpoint' };
+  }
+  if (caps.source === 'endpoint') {
+    return { supported: false, levels: [], fromEndpoint: true };
+  }
+  return { supported: true, levels: ['low', 'medium', 'high'], fromEndpoint: false };
+}
 
 function formatTokenCount(tokens: number | undefined): string {
   if (!tokens || !Number.isFinite(tokens)) return '未知';
@@ -62,7 +85,7 @@ const sections = [
   { id: 'models', label: '模型配置', icon: 'activity' },
   { id: 'vendors', label: '供应商', icon: 'chat' },
   { id: 'search', label: '联网搜索', icon: 'search' },
-  { id: 'tools', label: '扩展工具', icon: 'settings' },
+  { id: 'tools', label: '连接器', icon: 'settings' },
 ] as const;
 type SettingsSection = typeof sections[number]['id'];
 
@@ -243,7 +266,7 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
       if (!server.url.trim() || !validAddress(server.url)) {
         changeSection('tools');
         setEditingTool(server.id);
-        setError('请填写有效的扩展工具连接地址。');
+        setError('请填写有效的连接器地址。');
         return;
       }
     }
@@ -366,63 +389,116 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
                                 {activeModel.capabilities.supportsVision && <Chip>视觉</Chip>}
                                 {activeModel.capabilities.supportsReasoning && <Chip>深度思考</Chip>}
                                 {activeModel.capabilities.supportsTools && <Chip>工具</Chip>}
+                                {activeModel.capabilities.reasoningLevels && activeModel.capabilities.reasoningLevels.length > 0 && (
+                                  <span className="settings-cap-source">
+                                    {activeModel.capabilities.source === 'endpoint' ? '远程档位' : '支持档位'}：{activeModel.capabilities.reasoningLevels.join(' / ')}
+                                  </span>
+                                )}
                                 <span className="settings-cap-source">
                                   来自 {activeModel.vendorName}
                                 </span>
                               </div>
                             )}
 
-                            {activeModel && (
-                              <label className="field">
-                                <span>默认模型思考深度</span>
-                                <select
-                                  value={activeModel.reasoningEffort}
-                                  disabled={saving || activeModel.capabilities?.supportsReasoning === false}
-                                  onChange={event => updateModelById(activeModel.id, { reasoningEffort: event.target.value })}
-                                >
-                                  {effortChoicesFor(activeModel).map(effort => (
-                                    <option key={effort} value={effort}>{effortLabels[effort] ?? effort}</option>
-                                  ))}
-                                </select>
-                              </label>
-                            )}
+                            {activeModel && (() => {
+                              const info = remoteReasoningLevelsFor(activeModel);
+                              return (
+                                <label className="field">
+                                  <span>默认模型思考等级{info.fromEndpoint && info.supported ? '（来自远程目录）' : ''}</span>
+                                  <select
+                                    value={info.supported ? activeModel.reasoningEffort : 'default'}
+                                    disabled={saving || !info.supported}
+                                    onChange={event => updateModelById(activeModel.id, { reasoningEffort: event.target.value })}
+                                  >
+                                    {!info.supported ? (
+                                      <option value="default">该模型无可选思考档位</option>
+                                    ) : (
+                                      effortChoicesFor(activeModel).map(effort => (
+                                        <option key={effort} value={effort}>{formatEffortOption(effort)}</option>
+                                      ))
+                                    )}
+                                  </select>
+                                </label>
+                              );
+                            })()}
                           </div>
                         </div>
 
                         <div className="settings-subsection">
-                          <h4>按任务分配模型</h4>
+                          <h4>按场景分配模型与思考等级</h4>
                           <p className="field-help">
-                            {enabledModels.length <= 1
-                              ? '当前仅筛选了 1 个模型，所有任务均跟随默认模型。可在「供应商」中勾选更多模型进行分流。'
-                              : '不同学习场景可分别选用更合适的模型，未指定时自动跟随默认模型。'}
+                            覆盖全部 8 类 AI 场景，可为每个场景单独指定模型与思考等级；思考档位直接按所选模型的远程能力动态提供。
                           </p>
                           <div className="settings-list">
-                            {Object.entries(taskLabels).map(([task, label]) => (
-                              <label className="settings-route field" key={task}>
-                                <span id={`settings-route-label-${task}`}>{label}</span>
-                                <select
-                                  aria-labelledby={`settings-route-label-${task}`}
-                                  value={draft.routes?.[task as ModelTask] ?? ''}
-                                  onChange={event => {
-                                    const routes = { ...draft.routes };
-                                    if (event.target.value) routes[task as ModelTask] = event.target.value;
-                                    else delete routes[task as ModelTask];
-                                    setDraft({ ...draft, routes });
-                                  }}
-                                >
-                                  <option value="">跟随默认 · {activeModel ? `${activeModel.vendorName} / ${activeModel.model}` : ''}</option>
-                                  {draft.vendors.filter(v => v.models.length > 0).map(vendor => (
-                                    <optgroup key={vendor.id} label={vendor.name || '自定义供应商'}>
-                                      {vendor.models.map(item => (
-                                        <option key={item.id} value={item.id}>
-                                          {item.model}{item.capabilities ? `（${formatTokenCount(item.capabilities.contextWindow)}）` : ''}
-                                        </option>
+                            {(Object.keys(taskLabels) as ModelTask[]).map(task => {
+                              const assignedId = draft.routes?.[task] ?? '';
+                              const effectiveModel = (assignedId ? enabledModels.find(m => m.id === assignedId) : activeModel) ?? activeModel;
+                              const effortInfo = remoteReasoningLevelsFor(effectiveModel);
+                              const taskEffort = draft.routeEfforts?.[task] ?? '';
+                              const effectiveDefaultLabel = effectiveModel ? formatEffortOption(effectiveModel.reasoningEffort) : '默认';
+                              return (
+                                <div className="settings-route-card" key={task}>
+                                  <div className="settings-route-meta">
+                                    <strong id={`settings-route-label-${task}`}>{taskLabels[task]}</strong>
+                                    <small>{taskDescriptions[task]}</small>
+                                  </div>
+                                  <div className="settings-route-controls">
+                                    <select
+                                      aria-labelledby={`settings-route-label-${task}`}
+                                      value={assignedId}
+                                      onChange={event => {
+                                        const nextId = event.target.value;
+                                        const routes = { ...draft.routes };
+                                        if (nextId) routes[task] = nextId;
+                                        else delete routes[task];
+                                        const nextModel = (nextId ? enabledModels.find(m => m.id === nextId) : activeModel) ?? activeModel;
+                                        const nextInfo = remoteReasoningLevelsFor(nextModel);
+                                        const routeEfforts = { ...draft.routeEfforts };
+                                        const curEffort = routeEfforts[task];
+                                        if (curEffort && (!nextInfo.supported || (curEffort !== 'default' && !nextInfo.levels.includes(curEffort)))) {
+                                          delete routeEfforts[task];
+                                        }
+                                        setDraft({ ...draft, routes, routeEfforts });
+                                      }}
+                                    >
+                                      <option value="">跟随默认 · {activeModel ? `${activeModel.vendorName} / ${activeModel.model}` : ''}</option>
+                                      {draft.vendors.filter(v => v.models.length > 0).map(vendor => (
+                                        <optgroup key={vendor.id} label={vendor.name || '自定义供应商'}>
+                                          {vendor.models.map(item => (
+                                            <option key={item.id} value={item.id}>
+                                              {item.model}{item.capabilities ? `（${formatTokenCount(item.capabilities.contextWindow)}）` : ''}
+                                            </option>
+                                          ))}
+                                        </optgroup>
                                       ))}
-                                    </optgroup>
-                                  ))}
-                                </select>
-                              </label>
-                            ))}
+                                    </select>
+                                    <select
+                                      className="settings-route-effort"
+                                      aria-label={`${taskLabels[task]}思考等级`}
+                                      value={effortInfo.supported ? taskEffort : ''}
+                                      disabled={saving || !effortInfo.supported}
+                                      onChange={event => {
+                                        const routeEfforts = { ...draft.routeEfforts };
+                                        if (event.target.value) routeEfforts[task] = event.target.value;
+                                        else delete routeEfforts[task];
+                                        setDraft({ ...draft, routeEfforts });
+                                      }}
+                                    >
+                                      {!effortInfo.supported ? (
+                                        <option value="">无思考档位</option>
+                                      ) : (
+                                        <>
+                                          <option value="">跟随模型默认（{effectiveDefaultLabel}）</option>
+                                          {effortChoicesFor(effectiveModel, taskEffort).map(effort => (
+                                            <option key={effort} value={effort}>{formatEffortOption(effort)}</option>
+                                          ))}
+                                        </>
+                                      )}
+                                    </select>
+                                  </div>
+                                </div>
+                              );
+                            })}
                           </div>
                         </div>
                       </>
@@ -465,14 +541,14 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
                   <section className="settings-section" aria-labelledby="mcp-title">
                     <div className="settings-section-heading">
                       <div>
-                        <h3 id="mcp-title">扩展工具</h3>
-                        <p className="field-help">连接外部工具服务，并勾选允许同伴调用的工具。</p>
+                        <h3 id="mcp-title">连接器</h3>
+                        <p className="field-help">统一管理 MCP 工具连接与外部知识库（如 Notion），勾选允许同伴调用的能力。</p>
                       </div>
                       <Button variant="tonal" size="sm" icon={<Icon name="plus" />} disabled={draft.mcpServers.length >= 100} onClick={addMcp}>
-                        添加连接
+                        添加 MCP 连接
                       </Button>
                     </div>
-                    {!draft.mcpServers.length && <p className="settings-empty">还没有扩展工具连接。</p>}
+                    {!draft.mcpServers.length && <p className="settings-empty">还没有 MCP 工具连接。</p>}
                     <div className="settings-list">
                       {draft.mcpServers.map(server => (
                         <McpCard
@@ -490,6 +566,18 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
                 )}
               </fieldset>
             </form>
+          )}
+
+          {draft && section === 'tools' && (
+            <section className="settings-section settings-connector-notion" aria-label="Notion 连接器">
+              <div className="settings-subsection">
+                <h4>Notion 知识库连接器</h4>
+                <p className="field-help">连接你的 Notion 页面或数据库作为只读参考来源，变更会即时保存。</p>
+              </div>
+              <Suspense fallback={<p className="field-help" role="status">正在加载 Notion 连接器…</p>}>
+                <NotionSettings />
+              </Suspense>
+            </section>
           )}
         </div>
       </div>
@@ -530,12 +618,14 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
   );
 }
 
-function effortChoicesFor(model: VendorModelDraft): string[] {
-  const allowed = model.capabilities?.reasoningLevels?.length
-    ? ['default', ...model.capabilities.reasoningLevels]
-    : Object.keys(effortLabels);
-  const set = new Set(allowed);
-  if (model.reasoningEffort) set.add(model.reasoningEffort);
+function effortChoicesFor(model: VendorModelDraft | undefined, extraEffort?: string): string[] {
+  const info = remoteReasoningLevelsFor(model);
+  if (!info.supported) return ['default'];
+  const set = new Set<string>(['default', ...info.levels]);
+  if (model?.reasoningEffort && (model.reasoningEffort === 'default' || info.levels.includes(model.reasoningEffort))) {
+    set.add(model.reasoningEffort);
+  }
+  if (extraEffort) set.add(extraEffort);
   return [...set];
 }
 
@@ -930,6 +1020,11 @@ function VendorCard({ vendor, open, canRemove, totalModelsCount, disabled, onTog
                               <Chip>{formatTokenCount(caps.maxOutputTokens)} 输出</Chip>
                               {caps.supportsVision && <Chip>视觉</Chip>}
                               {caps.supportsReasoning && <Chip>思考</Chip>}
+                              {caps.reasoningLevels && caps.reasoningLevels.length > 0 && (
+                                <span className="settings-cap-source">
+                                  档位：{caps.reasoningLevels.join('/')}
+                                </span>
+                              )}
                               {caps.source && (
                                 <span className="settings-cap-source">
                                   {caps.source === 'endpoint' ? '自动同步' : caps.source === 'manual' ? '已微调' : '标准目录'}
@@ -953,15 +1048,19 @@ function VendorCard({ vendor, open, canRemove, totalModelsCount, disabled, onTog
                       {paramsOpen && (
                         <div className="settings-grid settings-selected-model-params">
                           <label className="field">
-                            <span>思考深度</span>
+                            <span>思考等级</span>
                             <select
-                              value={item.reasoningEffort}
-                              disabled={disabled || caps?.supportsReasoning === false}
+                              value={remoteReasoningLevelsFor(item).supported ? item.reasoningEffort : 'default'}
+                              disabled={disabled || !remoteReasoningLevelsFor(item).supported}
                               onChange={event => updateModel(item.id, { reasoningEffort: event.target.value })}
                             >
-                              {effortChoicesFor(item).map(effort => (
-                                <option key={effort} value={effort}>{effortLabels[effort] ?? effort}</option>
-                              ))}
+                              {!remoteReasoningLevelsFor(item).supported ? (
+                                <option value="default">该模型无可选思考档位</option>
+                              ) : (
+                                effortChoicesFor(item).map(effort => (
+                                  <option key={effort} value={effort}>{formatEffortOption(effort)}</option>
+                                ))
+                              )}
                             </select>
                           </label>
                           <label className="field">

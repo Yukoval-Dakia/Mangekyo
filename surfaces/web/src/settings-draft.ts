@@ -38,6 +38,7 @@ export type McpDraft = McpServerSummary & {
 
 export type SettingsDraft = {
   routes?: Settings["routes"];
+  routeEfforts?: Settings["routeEfforts"];
   activeProviderId: string;
   vendors: VendorDraft[];
   mcpServers: McpDraft[];
@@ -140,6 +141,7 @@ export function draftFromSettings(settings: Settings): SettingsDraft {
 
   return {
     routes: settings.routes,
+    routeEfforts: settings.routeEfforts,
     activeProviderId: settings.activeProviderId,
     vendors,
     mcpServers: settings.mcpServers.map((server) => ({
@@ -232,6 +234,9 @@ export function settingsPayload(draft: SettingsDraft): SettingsUpdate {
   return {
     routes: Object.fromEntries(
       Object.entries(draft.routes ?? {}).filter(([, id]) => providers.some((profile) => profile.id === id)),
+    ),
+    routeEfforts: Object.fromEntries(
+      Object.entries(draft.routeEfforts ?? {}).filter(([, effort]) => typeof effort === "string" && effort.trim().length > 0),
     ),
     activeProviderId,
     providers,

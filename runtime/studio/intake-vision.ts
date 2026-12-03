@@ -24,9 +24,9 @@ export { visionIntakeRoute, visionIntakeSlot, type VisionOcrCallTelemetry };
 export async function resolveVisionIntakeTarget(): Promise<{ config: VisionLlmConfig; route: string } | null> {
   const fromEnv = readVisionLlmConfigFromEnv();
   if (fromEnv) return { config: fromEnv, route: 'env' };
-  for (const task of ['preparation', 'companion'] as const) {
+  for (const task of ['vision', 'preparation', 'companion'] as const) {
     const s = await loadSettings(task).catch(() => null);
-    if (s?.baseUrl && s.model && s.protocol !== 'anthropic' && !isWeakVisionModel(s.model))
+    if (s?.baseUrl && s.model && s.protocol !== 'anthropic' && (s.capabilities?.supportsVision === true || !isWeakVisionModel(s.model)))
       return { config: { baseUrl: s.baseUrl, ...(s.apiKey && { apiKey: s.apiKey }), model: s.model }, route: task };
   }
   return null;

@@ -91,7 +91,7 @@ export function openIqdb(
     issueBank,
     ...(authoring?.savePaper ? { savePaper: authoring.savePaper } : {}),
     runAuthorModelCall: async ({ requestId, mode, conceptId, sourceQuestionId, attemptId, count, format, issuePaper, signal, prepareWithMaySend }) => {
-      const resolution = (await resolveAuthorizedProvider({ loadProvider: authoring?.loadProvider }))!;
+      const resolution = (await resolveAuthorizedProvider({ task: 'authoring', loadProvider: authoring?.loadProvider }))!;
       const prepared = await prepareWithMaySend(resolution.maySend);
       if (prepared.kind === 'pool') return prepared;
       const effectInput = { mode, ...(conceptId ? { conceptId } : {}), ...(sourceQuestionId ? { sourceQuestionId } : {}),

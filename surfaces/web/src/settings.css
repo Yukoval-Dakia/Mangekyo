@@ -394,6 +394,50 @@
     padding-top: 10px;
   }
 
+  .settings-route-card {
+    display: grid;
+    gap: 8px;
+    padding: 12px 14px;
+    border-radius: var(--shape-lg);
+    background: var(--surface-container-low);
+  }
+
+  .settings-route-meta strong {
+    display: block;
+    font-size: var(--type-body-md);
+  }
+
+  .settings-route-meta small {
+    display: block;
+    margin-top: 2px;
+    color: var(--on-surface-variant);
+    font-size: var(--type-body-sm);
+  }
+
+  .settings-route-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .settings-route-controls select {
+    min-width: 0;
+    width: 100%;
+    min-height: 42px;
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--shape-md);
+    padding-inline: 10px;
+    background: var(--surface-container-lowest);
+    color: var(--on-surface);
+    font-size: 14px;
+  }
+
+  .settings-connector-notion {
+    margin-top: 18px;
+    padding-top: 16px;
+    border-top: 1px solid var(--outline-variant);
+  }
+
   .settings-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -573,6 +617,7 @@
     .settings-dialog-body { padding-inline: 16px; }
     .settings-dialog-body { padding-top: 14px; }
     .settings-grid,
+    .settings-route-controls,
     .settings-dialog--structured .settings-route { grid-template-columns: minmax(0, 1fr); gap: 8px; }
     .settings-card { padding-inline: 12px; }
   }

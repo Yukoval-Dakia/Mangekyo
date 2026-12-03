@@ -66,11 +66,15 @@ describe('model-discovery & frontier context management', () => {
           reasoningEffort: 'high',
         },
       ],
+      routes: { diagnostic: 'model-2', vision: 'default', background: 'default' },
+      routeEfforts: { diagnostic: 'ultra', background: 'low' },
     });
     const flat = flatten(merged);
     expect(flat.capabilities?.contextWindow).toBe(128_000);
     expect(profileFor(flat).reasoningEffort).toBe('default');
     expect(merged.providers[1]?.apiKey).toBe('sk-vendor-secret');
+    expect(flatten(merged, 'diagnostic')).toMatchObject({ model: 'group/powerful', reasoningEffort: 'ultra' });
+    expect(flatten(merged, 'background')).toMatchObject({ model: 'gpt-4o', reasoningEffort: 'low' });
   });
 
   it('scales pure token budgets by model window and runs Stage-1 tool pruning + Stage-2 auto-compaction', () => {

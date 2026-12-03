@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { teachingProfile } from './provider.ts';
-import { readModelRoutes, type ModelRoutes, type ModelTask } from './model-routes.ts';
+import { readModelRouteEfforts, readModelRoutes, type ModelRouteEfforts, type ModelRoutes, type ModelTask } from './model-routes.ts';
 import { inferModelCapabilities, type CapabilitySource, type ModelCapabilities } from './model-discovery.ts';
 export type { CapabilitySource, ModelCapabilities } from './model-discovery.ts';
 
@@ -32,6 +32,7 @@ export type McpServer = {
 
 export type StoredSettings = {
   routes?: ModelRoutes;
+  routeEfforts?: ModelRouteEfforts;
   providers: ProviderProfile[];
   activeProviderId: string;
   mcpServers: McpServer[];
@@ -41,6 +42,7 @@ export type StoredSettings = {
 
 export type ProviderSettings = {
   routes?: ModelRoutes;
+  routeEfforts?: ModelRouteEfforts;
   baseUrl: string;
   model: string;
   protocol: ProviderProtocol;
@@ -287,6 +289,7 @@ export function normalizeSaved(savedValue: unknown): StoredSettings {
       providers,
       activeProviderId,
       ...(saved.routes === undefined ? {} : {routes: readModelRoutes(saved.routes, providers)}),
+      ...(saved.routeEfforts === undefined ? {} : {routeEfforts: readModelRouteEfforts(saved.routeEfforts)}),
       mcpServers,
       ...(exaApiKey === undefined ? {} : { exaApiKey }),
       allowSearch,
@@ -316,12 +319,14 @@ export function flatten(stored: StoredSettings, task?: ModelTask, fallbackExaKey
   const active =
     stored.providers.find((provider) => provider.id === profileId) ?? stored.providers[0]!;
   const resolveCaps = (p: ProviderProfile): ModelCapabilities => p.capabilities ?? inferModelCapabilities(p.model, p.protocol);
+  const taskEffort = task ? stored.routeEfforts?.[task] : undefined;
   return {
     ...(stored.routes ? {routes: stored.routes} : {}),
+    ...(stored.routeEfforts ? {routeEfforts: stored.routeEfforts} : {}),
     baseUrl: active.baseUrl,
     model: active.model,
     protocol: active.protocol,
-    reasoningEffort: active.reasoningEffort,
+    reasoningEffort: taskEffort ?? active.reasoningEffort,
     apiKey: active.apiKey,
     capabilities: resolveCaps(active),
     activeProviderId: active.id,
@@ -335,6 +340,7 @@ export function flatten(stored: StoredSettings, task?: ModelTask, fallbackExaKey
 export function publicSettings(settings: ProviderSettings) {
   return {
     ...(settings.routes ? {routes: settings.routes} : {}),
+    ...(settings.routeEfforts ? {routeEfforts: settings.routeEfforts} : {}),
     baseUrl: settings.baseUrl,
     model: settings.model,
     protocol: settings.protocol,
@@ -491,8 +497,10 @@ export function mergeSettings(prior: StoredSettings, input: Record<string, unkno
   const routes = readModelRoutes(input.routes ?? Object.fromEntries(
     Object.entries(prior.routes ?? {}).filter(([, id]) => providers.some(provider => provider.id === id))
   ), providers);
+  const routeEfforts = readModelRouteEfforts(input.routeEfforts ?? prior.routeEfforts);
   return {
     ...(Object.keys(routes).length ? {routes} : {}),
+    ...(Object.keys(routeEfforts).length ? {routeEfforts} : {}),
     providers: providers.map(provider => provider.credentialRevision ? provider : {...provider, credentialRevision: randomUUID()}),
     activeProviderId,
     mcpServers,

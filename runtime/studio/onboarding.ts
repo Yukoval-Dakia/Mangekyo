@@ -34,7 +34,7 @@ const hasConfiguredModel = (p: ProviderSettings | undefined) => Boolean(p && p.b
 export function openOnboarding(db: Db, modules: Modules, options: Options = {}) {
   const host = studioHost(db), hooks = options.hooks ?? createStudioCommandHooks();
   const send = host.boundHandler([modules.plan, modules.content, modules.companion], hooks);
-  const loadProvider = options.loadProvider ?? (() => loadSettings());
+  const loadProvider = options.loadProvider ?? (() => loadSettings('onboarding'));
   const agent = options.agent ?? proposeOnboardingWithAgent, now = options.now ?? (() => new Date());
   const authorizeModel = options.authorizeModel ?? (async () => {
     const full = await loadProvider().catch(() => undefined);

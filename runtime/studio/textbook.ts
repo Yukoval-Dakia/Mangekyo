@@ -99,7 +99,7 @@ export function openTextbook(
     pulseClaimMatches: (out, sel) => textbookPulseClaimMatches(out as never, sel as never),
     ...(issueBank ? { issueBank } : {}),
     runGenerateModel: async ({ learner, requestId, mode, topic, conceptId, signal }) => {
-      const resolution = (await resolveAuthorizedProvider({ loadProvider: authoring?.loadProvider }))!;
+      const resolution = (await resolveAuthorizedProvider({ task: 'authoring', loadProvider: authoring?.loadProvider }))!;
       const { context, witnesses, snapshots } = await hostFor(learner).snapshot(async tx => {
         const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: teaching, maySend: resolution.maySend });
         const context = withMistakeCrystals((await readMistakeCrystals(tx, resolution.maySend)).crystals, buildConceptAuthoringContext({ ...(topic ? { topic } : {}), ...(conceptId ? { conceptId } : {}), mode }, snap));

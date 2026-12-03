@@ -49,7 +49,7 @@ export function openKnowledgeMaintenance(db: Db, deps: Deps) {
   const modules = [deps.content, deps.activity], hooks = createStudioCommandHooks(deps.afterFactsChanged ? { afterFactsChanged: deps.afterFactsChanged } : {});
   const handle = host.boundHandler(modules, hooks);
   let inFlight = false, preparing: TextbookMaintenanceTarget | undefined, providerStamp: string | undefined;
-  const resolve = (force: boolean) => resolveAuthorizedProvider({ background: !force, loadProvider: deps.loadProvider });
+  const resolve = (force: boolean) => resolveAuthorizedProvider({ task: 'background', background: !force, loadProvider: deps.loadProvider });
   const stamp = (resolution: Awaited<ReturnType<typeof resolve>>) => resolution && JSON.stringify([
     resolution.workspaceRevision, resolution.provider.activeProviderId, resolution.provider.baseUrl, resolution.provider.model,
   ]);
