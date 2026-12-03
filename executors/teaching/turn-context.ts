@@ -15,7 +15,7 @@ import { evaluateCrisisSupport } from './crisis-support.ts';
 import { providerEndpoint, TeachingError } from './provider.ts';
 import { mcpRevision, resolveMcpGrants, sameRoute } from './provider-consent.ts';
 import type { ProviderSettings } from './provider-settings.ts';
-import { computeContextBudget } from './context-manager.ts';
+import { computeContextBudget, estimateTokens } from './context-manager.ts';
 import type { TeachingFeedback } from './session-feedback.ts';
 import { learningToolError } from './tool-error.ts';
 import { ChangedEvidence } from './turn-errors.ts';
@@ -459,11 +459,12 @@ export async function walkCompanionHistory<
   const messages: CompanionMessage[] = [];
   const coveredReplies = new Set<string>();
   let previousId = submission.parentId;
-  let historyBytes = 0;
+  let historyTokens = 0;
   const ctxBudget = computeContextBudget(settings.capabilities);
-  const historyLimit = submission.workspaceRevision ? ctxBudget.historyMaxTurns : 3;
+  const seenTurns = new Set<string>();
 
-  for (let count = 0; previousId && count < historyLimit; count++) {
+  for (let count = 0; previousId && !seenTurns.has(previousId); count++) {
+    seenTurns.add(previousId);
     const prior = await ports.readPriorTurn(previousId);
     if (!prior) {
       historyNotice = '旧回复的依据已变更，本轮从当前消息继续。';
@@ -513,9 +514,9 @@ export async function walkCompanionHistory<
       previousId = previous.parentId;
       continue;
     }
-    historyBytes += Buffer.byteLength(previous.answer) + Buffer.byteLength(response.message);
-    if (submission.workspaceRevision && count > 0 && historyBytes > ctxBudget.historyMaxBytes) {
-      if (!historyNotice) historyNotice = '较早的对话已超出当前窗口预算，可按需重新检索历史记录。';
+    historyTokens += estimateTokens(previous.answer) + estimateTokens(response.message) + 12;
+    if (count > 0 && historyTokens > ctxBudget.historyTokenBudget) {
+      if (!historyNotice) historyNotice = '较早的对话已超出当前模型上下文预算，可按需重新检索历史记录。';
       break;
     }
     const priorMemory = response.reads.find(item => item.id === memoryId);
@@ -538,11 +539,6 @@ export async function walkCompanionHistory<
         break;
       }
       const witnesses: TWitness[] = [...(response.workspaceBasis ?? []), ...notion];
-      const revisions = new Set([...priorBasis.values(), ...witnesses].map(witness => `${witness.id}:${witness.rev}`));
-      if (revisions.size > ctxBudget.historyMaxRevisions) {
-        historyNotice = '较早的学习记录可按需重新检索，本轮从最近的对话继续。';
-        break;
-      }
       for (const slot of assessmentSlots) {
         const basis = await ports.readAssessmentBasis(slot);
         if (!basis) throw new ChangedEvidence();

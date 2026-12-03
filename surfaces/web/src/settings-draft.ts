@@ -1,17 +1,32 @@
 import type {
   McpServerInput,
   McpServerSummary,
+  ModelCapabilities,
   ProviderProfileInput,
   ProviderProfileSummary,
   Settings,
   SettingsUpdate,
 } from "./api";
 
-export type ProviderDraft = ProviderProfileSummary & {
+export type VendorModelDraft = {
+  id: string;
+  model: string;
+  label: string;
+  reasoningEffort: string;
+  capabilities?: ModelCapabilities | undefined;
+};
+
+export type VendorDraft = {
+  id: string;
+  name: string;
+  baseUrl: string;
+  protocol: ProviderProfileSummary["protocol"];
+  hasKey: boolean;
   apiKey: string;
   removeKey: boolean;
   savedBaseUrl: string;
   savedProtocol: ProviderProfileSummary["protocol"];
+  models: VendorModelDraft[];
 };
 
 export type McpDraft = McpServerSummary & {
@@ -24,7 +39,7 @@ export type McpDraft = McpServerSummary & {
 export type SettingsDraft = {
   routes?: Settings["routes"];
   activeProviderId: string;
-  providers: ProviderDraft[];
+  vendors: VendorDraft[];
   mcpServers: McpDraft[];
   exaKey: string;
   hasExaKey: boolean;
@@ -42,23 +57,34 @@ export function newLocalId(prefix: string) {
   return `${prefix}-${random}`;
 }
 
-export function newProvider(
-  model: string,
-  reasoningEffort: string,
-  id = newLocalId("provider"),
-): ProviderDraft {
+function inferVendorName(baseUrl: string, fallbackLabel: string): string {
+  const lower = baseUrl.toLowerCase();
+  if (lower.includes("api.deepseek.com")) return "DeepSeek";
+  if (lower.includes("api.openai.com")) return "OpenAI";
+  if (lower.includes("api.anthropic.com")) return "Claude";
+  if (lower.includes("openrouter.ai")) return "OpenRouter";
+  if (lower.includes(":11434")) return "本地 Ollama";
+  if (lower.includes(":3425")) return "本地代理";
+  if (fallbackLabel && fallbackLabel !== "默认模型" && fallbackLabel !== "新模型") return fallbackLabel;
+  try {
+    return new URL(baseUrl).hostname || "自定义供应商";
+  } catch {
+    return "自定义供应商";
+  }
+}
+
+export function newVendor(id = newLocalId("vendor")): VendorDraft {
   return {
     id,
-    label: "新模型",
+    name: "新供应商",
     baseUrl: "",
     protocol: "openai",
-    model,
-    reasoningEffort,
     hasKey: false,
     apiKey: "",
     removeKey: false,
     savedBaseUrl: "",
     savedProtocol: "openai",
+    models: [],
   };
 }
 
@@ -78,16 +104,44 @@ export function newMcpServer(): McpDraft {
 }
 
 export function draftFromSettings(settings: Settings): SettingsDraft {
+  const vendors: VendorDraft[] = [];
+  const byKey = new Map<string, VendorDraft>();
+
+  for (const provider of settings.providers) {
+    const normalizedUrl = provider.baseUrl.trim().replace(/\/+$/, "");
+    const groupKey = provider.vendorId || `${provider.protocol}|${normalizedUrl}`;
+    let vendor = byKey.get(groupKey);
+    if (!vendor) {
+      vendor = {
+        id: provider.vendorId || `vendor-${vendors.length + 1}`,
+        name: provider.vendorName || inferVendorName(provider.baseUrl, provider.label),
+        baseUrl: provider.baseUrl,
+        protocol: provider.protocol,
+        hasKey: provider.hasKey,
+        apiKey: "",
+        removeKey: false,
+        savedBaseUrl: provider.baseUrl,
+        savedProtocol: provider.protocol,
+        models: [],
+      };
+      byKey.set(groupKey, vendor);
+      vendors.push(vendor);
+    } else if (provider.hasKey) {
+      vendor.hasKey = true;
+    }
+    vendor.models.push({
+      id: provider.id,
+      model: provider.model,
+      label: provider.label,
+      reasoningEffort: provider.reasoningEffort,
+      capabilities: provider.capabilities,
+    });
+  }
+
   return {
     routes: settings.routes,
     activeProviderId: settings.activeProviderId,
-    providers: settings.providers.map((provider) => ({
-      ...provider,
-      apiKey: "",
-      removeKey: false,
-      savedBaseUrl: provider.baseUrl,
-      savedProtocol: provider.protocol,
-    })),
+    vendors,
     mcpServers: settings.mcpServers.map((server) => ({
       ...server,
       token: "",
@@ -102,12 +156,29 @@ export function draftFromSettings(settings: Settings): SettingsDraft {
   };
 }
 
+export function allEnabledModels(draft: SettingsDraft) {
+  return draft.vendors.flatMap((vendor) =>
+    vendor.models.map((item) => ({
+      ...item,
+      vendorId: vendor.id,
+      vendorName: vendor.name,
+      baseUrl: vendor.baseUrl,
+      protocol: vendor.protocol,
+    })),
+  );
+}
+
 export function sameEndpoint(left: string, right: string) {
   return left.trim().replace(/\/+$/, "") === right.trim().replace(/\/+$/, "");
 }
 
-export function keyConfigured(provider: ProviderDraft) {
-  return provider.hasKey && provider.protocol === provider.savedProtocol && sameEndpoint(provider.baseUrl, provider.savedBaseUrl) && !provider.removeKey;
+export function vendorKeyConfigured(vendor: VendorDraft) {
+  return (
+    vendor.hasKey &&
+    vendor.protocol === vendor.savedProtocol &&
+    sameEndpoint(vendor.baseUrl, vendor.savedBaseUrl) &&
+    !vendor.removeKey
+  );
 }
 
 export function tokenConfigured(server: McpDraft) {
@@ -116,21 +187,6 @@ export function tokenConfigured(server: McpDraft) {
 
 export function parseAllowedTools(value: string) {
   return [...new Set(value.split(/[,\n]/).map((tool) => tool.trim()).filter(Boolean))];
-}
-
-function providerPayload(provider: ProviderDraft): ProviderProfileInput {
-  const key = provider.removeKey ? "" : provider.apiKey.trim();
-  const label = provider.label.trim();
-  return {
-    id: provider.id,
-    ...(label ? { label } : {}),
-    baseUrl: provider.baseUrl.trim(),
-    protocol: provider.protocol,
-    model: provider.model.trim(),
-    reasoningEffort: provider.reasoningEffort.trim(),
-    ...(provider.removeKey || key ? { apiKey: key } : {}),
-    ...(provider.capabilities ? { capabilities: provider.capabilities } : {}),
-  };
 }
 
 function mcpPayload(server: McpDraft): McpServerInput {
@@ -148,10 +204,37 @@ function mcpPayload(server: McpDraft): McpServerInput {
 
 export function settingsPayload(draft: SettingsDraft): SettingsUpdate {
   const exaKey = draft.removeExaKey ? "" : draft.exaKey.trim();
+  const providers: ProviderProfileInput[] = [];
+  for (const vendor of draft.vendors) {
+    const key = vendor.removeKey ? "" : vendor.apiKey.trim();
+    const vendorName = vendor.name.trim() || "自定义供应商";
+    for (const item of vendor.models) {
+      const model = item.model.trim();
+      if (!model) continue;
+      const label = item.label.trim() && item.label.trim() !== "默认模型" ? item.label.trim() : `${vendorName} · ${model}`;
+      providers.push({
+        id: item.id,
+        vendorId: vendor.id,
+        vendorName,
+        label,
+        baseUrl: vendor.baseUrl.trim(),
+        protocol: vendor.protocol,
+        model,
+        reasoningEffort: item.reasoningEffort.trim() || "default",
+        ...(vendor.removeKey || key ? { apiKey: key } : {}),
+        ...(item.capabilities ? { capabilities: item.capabilities } : {}),
+      });
+    }
+  }
+  const activeProviderId = providers.some((p) => p.id === draft.activeProviderId)
+    ? draft.activeProviderId
+    : (providers[0]?.id ?? draft.activeProviderId);
   return {
-    routes: Object.fromEntries(Object.entries(draft.routes ?? {}).filter(([, id]) => draft.providers.some(profile => profile.id === id))),
-    activeProviderId: draft.activeProviderId,
-    providers: draft.providers.map(providerPayload),
+    routes: Object.fromEntries(
+      Object.entries(draft.routes ?? {}).filter(([, id]) => providers.some((profile) => profile.id === id)),
+    ),
+    activeProviderId,
+    providers,
     mcpServers: draft.mcpServers.map(mcpPayload),
     allowSearch: draft.removeExaKey ? false : draft.allowSearch,
     ...(draft.removeExaKey || exaKey ? { exaApiKey: exaKey } : {}),

@@ -241,7 +241,9 @@ async function runStudyRounds(initial: Message[], options: StudyRunOptions, stre
   type PreparedRound = ReturnType<typeof prepareRound>;
   const ctxBudget = computeContextBudget(options.provider.capabilities);
   const transformContext = ({ definitions }: PreparedRound) => {
-    const projected = definitions.length ? projectWorkspaceContext(messages, previews) : messages;
+    const projected = definitions.length
+      ? projectWorkspaceContext(messages, previews, ctxBudget.pruneTriggerTokens * 3)
+      : messages;
     return manageAgentContextWindow(projected, options.provider.capabilities).messages;
   };
 

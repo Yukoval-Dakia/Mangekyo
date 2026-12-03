@@ -255,9 +255,14 @@ export function serve(
     const baseUrl = input.baseUrl.trim();
     const protocol = input.protocol === 'anthropic' ? 'anthropic' : 'openai';
     const rawKey = typeof input.apiKey === 'string' && input.apiKey.trim() ? input.apiKey.trim() : undefined;
-    const saved = !rawKey && typeof input.id === 'string'
+    const saved = !rawKey
       ? (await loadSettings().catch(() => undefined))?.providers.find(
-        p => p.id === input.id && p.protocol === protocol && p.baseUrl.replace(/\/+$/, '') === baseUrl.replace(/\/+$/, ''),
+        p => p.protocol === protocol && p.baseUrl.replace(/\/+$/, '') === baseUrl.replace(/\/+$/, '') &&
+          (
+            (typeof input.vendorId === 'string' && p.vendorId === input.vendorId) ||
+            (typeof input.id === 'string' && p.id === input.id) ||
+            Boolean(p.apiKey)
+          ),
       )
       : undefined;
     const apiKey = rawKey ?? saved?.apiKey;

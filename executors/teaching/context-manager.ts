@@ -1,14 +1,19 @@
 /**
- * Frontier context window management aligned with OpenCode & OpenAI Codex:
+ * Pure token-window context management aligned with OpenCode v2 & OpenAI Codex:
  *
- * 1. Per-model usable budget: `usable = contextWindow - reservedOutputBuffer`, with
- *    proportional thresholds (avoiding static-threshold premature pruning on 200K–1M models).
- * 2. Stage 1 — Proportional Tool-Output Pruning (OpenCode): clears stale older `role: 'tool'`
- *    bodies outside a proportional protected recent tail while keeping `tool_call_id` intact.
- * 3. Stage 2 — Auto-Compaction Overflow Guard (Codex): when total tokens exceed
- *    `autoCompactTokenLimit` (default 85% of usable), folds oldest history turns into a
- *    deterministic, zero-hallucination structured digest so long sessions never hit
- *    `context_window_exceeded` and remain 100% replay-deterministic for Mangekyo's effect ledger.
+ * Zero arbitrary turn-count caps, fixed 12 KB byte limits, or revision-count ceilings.
+ * Every threshold is derived strictly from the active model's `contextWindow`,
+ * `maxOutputTokens`, and optional `autoCompactTokenLimit`:
+ *
+ * 1. `usableInputTokens = contextWindow - reservedOutputTokens`
+ * 2. `autoCompactTokenLimit = configured ?? floor(usableInputTokens * 0.85)`
+ * 3. `keepRecentTokens` (OpenCode v2 `compaction.keep.tokens`): proportional recent tail
+ *    preserved verbatim during both tool pruning and compaction.
+ * 4. Stage 1 — Proportional Tool-Output Pruning: clears stale older `role: 'tool'` bodies
+ *    outside the active turn + `keepRecentTokens` tail while preserving `tool_call_id`.
+ * 5. Stage 2 — Overflow Auto-Compaction: folds oldest non-system history turns into a
+ *    deterministic, zero-hallucination structured digest while keeping system instructions
+ *    and the `keepRecentTokens` tail verbatim.
  */
 import type { ModelCapabilities } from './model-discovery.ts';
 
@@ -17,27 +22,22 @@ export type ContextBudget = {
   readonly maxOutputTokens: number;
   readonly reservedOutputTokens: number;
   readonly usableInputTokens: number;
-  readonly pruneTriggerTokens: number;
-  readonly pruneProtectTailTokens: number;
   readonly autoCompactTokenLimit: number;
-  readonly historyMaxBytes: number;
-  readonly historyMaxTurns: number;
-  readonly historyMaxRevisions: number;
-  readonly toolResultScale: number;
-  readonly memoryRecallMaxBytes: number;
+  readonly historyTokenBudget: number;
+  readonly pruneTriggerTokens: number;
+  readonly keepRecentTokens: number;
 };
 
 /**
  * Deterministic token estimator calibrated for mixed CJK + English + JSON/LaTeX.
- * Slightly conservative (overestimates by ~5–10%) to guarantee overflow safety without
- * requiring heavyweight per-vendor tokenizer binaries.
+ * Slightly conservative (+5–10%) to guarantee overflow safety without vendor binaries.
  */
 export function estimateTokens(text: string): number {
   if (!text) return 0;
   let cjk = 0;
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i);
-    if (code >= 0x2e80 && code <= 0x9fff || code >= 0xf900 && code <= 0xfaff || code >= 0xff00 && code <= 0xffef) {
+    if ((code >= 0x2e80 && code <= 0x9fff) || (code >= 0xf900 && code <= 0xfaff) || (code >= 0xff00 && code <= 0xffef)) {
       cjk += 1;
     }
   }
@@ -46,76 +46,30 @@ export function estimateTokens(text: string): number {
 }
 
 export function computeContextBudget(capabilities?: Partial<ModelCapabilities>): ContextBudget {
-  // When capabilities are omitted (legacy callers / unit tests), preserve conservative defaults.
-  if (!capabilities || !capabilities.contextWindow) {
-    return {
-      contextWindow: 32_768,
-      maxOutputTokens: 8_192,
-      reservedOutputTokens: 4_096,
-      usableInputTokens: 28_672,
-      pruneTriggerTokens: 18_600,
-      pruneProtectTailTokens: 6_000,
-      autoCompactTokenLimit: 24_370,
-      historyMaxBytes: 12 * 1024,
-      historyMaxTurns: 32,
-      historyMaxRevisions: 48,
-      toolResultScale: 1,
-      memoryRecallMaxBytes: 3_200,
-    };
-  }
-
-  const contextWindow = Math.max(4_096, Math.floor(capabilities.contextWindow));
-  const maxOutputTokens = Math.max(512, Math.floor(capabilities.maxOutputTokens ?? 8_192));
+  const contextWindow = Math.max(4_096, Math.floor(capabilities?.contextWindow ?? 128_000));
+  const maxOutputTokens = Math.max(512, Math.floor(capabilities?.maxOutputTokens ?? 8_192));
   const reservedOutputTokens = Math.min(
     maxOutputTokens,
-    Math.max(4_096, Math.min(32_768, Math.floor(contextWindow * 0.12))),
+    Math.max(2_048, Math.min(32_768, Math.floor(contextWindow * 0.12))),
   );
   const usableInputTokens = Math.max(2_048, contextWindow - reservedOutputTokens);
-  const defaultCompact = Math.floor(usableInputTokens * 0.85);
-  const autoCompactTokenLimit = capabilities.autoCompactTokenLimit
+  const autoCompactTokenLimit = capabilities?.autoCompactTokenLimit
     ? Math.max(2_048, Math.min(usableInputTokens - 512, Math.floor(capabilities.autoCompactTokenLimit)))
-    : defaultCompact;
+    : Math.floor(usableInputTokens * 0.85);
+  const historyTokenBudget = Math.floor(autoCompactTokenLimit * 0.72);
   const pruneTriggerTokens = Math.floor(autoCompactTokenLimit * 0.76);
-  const pruneProtectTailTokens = Math.max(512, Math.min(64_000, Math.floor(usableInputTokens * 0.22)));
-
-  // Adaptive history budget scales smoothly with model context window instead of fixed 12 KB.
-  const historyMaxBytes = contextWindow <= 32_768
-    ? 12 * 1024
-    : contextWindow <= 131_072
-      ? 40 * 1024
-      : contextWindow <= 262_144
-        ? 72 * 1024
-        : 128 * 1024;
-  const historyMaxTurns = contextWindow <= 32_768
-    ? 24
-    : contextWindow <= 131_072
-      ? 40
-      : contextWindow <= 262_144
-        ? 56
-        : 80;
-  const historyMaxRevisions = contextWindow <= 32_768
-    ? 48
-    : contextWindow <= 131_072
-      ? 72
-      : contextWindow <= 262_144
-        ? 96
-        : 144;
-  const toolResultScale = contextWindow <= 32_768 ? 1 : contextWindow <= 131_072 ? 1.5 : 2.5;
-  const memoryRecallMaxBytes = contextWindow <= 32_768 ? 3_200 : contextWindow <= 131_072 ? 4_800 : 6_400;
+  // OpenCode v2 `compaction.keep.tokens`: scales smoothly with model window (min 512, max 48K).
+  const keepRecentTokens = Math.max(512, Math.min(48_000, Math.floor(usableInputTokens * 0.20)));
 
   return {
     contextWindow,
     maxOutputTokens,
     reservedOutputTokens,
     usableInputTokens,
-    pruneTriggerTokens,
-    pruneProtectTailTokens,
     autoCompactTokenLimit,
-    historyMaxBytes,
-    historyMaxTurns,
-    historyMaxRevisions,
-    toolResultScale,
-    memoryRecallMaxBytes,
+    historyTokenBudget,
+    pruneTriggerTokens,
+    keepRecentTokens,
   };
 }
 
@@ -140,33 +94,6 @@ function oneLineExcerpt(text: string, maxChars: number): string {
   return clean.length <= maxChars ? clean : clean.slice(0, maxChars - 1) + '…';
 }
 
-/**
- * Deterministic, zero-hallucination structured digest for older conversation turns
- * that exceed the active model's history budget. Preserves exact learner questions &
- * brief assistant takeaways without inventing facts or adding LLM latency.
- */
-export function buildStructuredHistoryDigest(
-  olderPairs: readonly { readonly user: string; readonly assistant: string }[],
-  maxChars = 1600,
-): string {
-  if (!olderPairs.length) return '';
-  const header = `较早 ${olderPairs.length} 轮对话已自动压缩为结构化摘要（完整依据可按需重新检索）：`;
-  const lines: string[] = [header];
-  let used = header.length;
-  const perSide = olderPairs.length > 8 ? 55 : 90;
-  for (let i = 0; i < olderPairs.length; i += 1) {
-    const pair = olderPairs[i]!;
-    const line = `- 第${i + 1}轮 问：${oneLineExcerpt(pair.user, perSide)}｜答：${oneLineExcerpt(pair.assistant, perSide)}`;
-    if (used + line.length + 1 > maxChars) {
-      lines.push(`- （其余 ${olderPairs.length - i} 轮已折叠）`);
-      break;
-    }
-    lines.push(line);
-    used += line.length + 1;
-  }
-  return lines.join('\n');
-}
-
 export type ManagedContextResult<T extends ContextMessageLike> = {
   readonly messages: T[];
   readonly prunedToolMessages: number;
@@ -175,11 +102,13 @@ export type ManagedContextResult<T extends ContextMessageLike> = {
 };
 
 /**
- * Two-stage OpenCode + Codex context window guard for active agent rounds:
+ * Two-stage OpenCode v2 + Codex context window guard for active agent rounds:
  * - Fast path: if under `pruneTriggerTokens`, returns input array unchanged (prompt-cache safe).
- * - Stage 1 (OpenCode): prunes stale `role: 'tool'` outputs outside the proportional protected tail.
- * - Stage 2 (Codex): if still above `autoCompactTokenLimit`, folds oldest non-system dialogue turns
- *   into a single structured digest while keeping system instructions + recent tail intact.
+ * - Stage 1 (Tool-Output Pruning): clears stale older `role: 'tool'` outputs outside the
+ *   current active turn + `keepRecentTokens` protected tail.
+ * - Stage 2 (Auto-Compaction): if still above `autoCompactTokenLimit`, preserves system prompts
+ *   and the `keepRecentTokens` recent tail verbatim while folding older turns into a concise,
+ *   deterministic structured digest (supporting incremental re-compaction).
  */
 export function manageAgentContextWindow<T extends ContextMessageLike>(
   messages: readonly T[],
@@ -193,9 +122,6 @@ export function manageAgentContextWindow<T extends ContextMessageLike>(
   }
 
   // Stage 1: Proportional Tool-Output Pruning
-  // Always protect the current active turn (from the latest user message onward), plus
-  // recent earlier messages fitting within `pruneProtectTailTokens` without letting a
-  // single oversized stale tool output protect itself.
   const working: T[] = [...messages];
   let lastUserIdx = working.length;
   for (let i = working.length - 1; i >= 0; i -= 1) {
@@ -206,8 +132,8 @@ export function manageAgentContextWindow<T extends ContextMessageLike>(
   for (let i = lastUserIdx - 1; i >= 0; i -= 1) {
     const msg = working[i]!;
     const t = messageTokens(msg);
-    if (msg.role === 'tool' && t > budget.pruneProtectTailTokens) break;
-    if (tailTokens + t > budget.pruneProtectTailTokens) break;
+    if (msg.role === 'tool' && t > budget.keepRecentTokens) break;
+    if (tailTokens + t > budget.keepRecentTokens) break;
     tailTokens += t;
     protectFrom = i;
   }
@@ -229,12 +155,21 @@ export function manageAgentContextWindow<T extends ContextMessageLike>(
     return { messages: working, prunedToolMessages, compactedMessages: 0, estimatedTokens: total };
   }
 
-  // Stage 2: Codex-style Auto-Compaction of oldest non-system conversational messages
+  // Stage 2: OpenCode v2 `keep.tokens` + Codex Auto-Compaction
   let firstNonSystem = 0;
   while (firstNonSystem < working.length && working[firstNonSystem]!.role === 'system') firstNonSystem += 1;
 
-  // Keep at least the latest 4 non-system messages verbatim (or all if <= 4) to avoid breaking active tool pairs.
-  let keepFrom = Math.max(firstNonSystem, working.length - 4);
+  // Preserve the recent tail fitting within `keepRecentTokens` (always keeping the latest turn intact).
+  let keptTokens = 0;
+  let keepFrom = Math.max(firstNonSystem, lastUserIdx);
+  for (let i = working.length - 1; i >= keepFrom; i -= 1) keptTokens += messageTokens(working[i]!);
+  for (let i = keepFrom - 1; i >= firstNonSystem; i -= 1) {
+    const t = messageTokens(working[i]!);
+    if (keptTokens + t > budget.keepRecentTokens) break;
+    keptTokens += t;
+    keepFrom = i;
+  }
+  // Never split an assistant tool_calls / tool result pair at the compaction boundary.
   while (keepFrom > firstNonSystem && (working[keepFrom]!.role === 'tool' || (working[keepFrom]!.role === 'assistant' && Array.isArray(working[keepFrom]!.tool_calls)))) {
     keepFrom -= 1;
   }
@@ -243,14 +178,14 @@ export function manageAgentContextWindow<T extends ContextMessageLike>(
   }
 
   const compactSlice = working.slice(firstNonSystem, keepFrom);
-  const digestLines: string[] = ['[上下文自动压缩摘要 · 较早回合已折叠，关键脉络如下]'];
+  const digestLines: string[] = ['[上下文自动压缩摘要 · 较早回合已折叠，保留近期对话原文]'];
   for (const m of compactSlice) {
     if (m.role === 'user' && typeof m.content === 'string' && m.content.trim()) {
       digestLines.push(`- 问：${oneLineExcerpt(m.content, 90)}`);
     } else if (m.role === 'assistant' && typeof m.content === 'string' && m.content.trim()) {
       digestLines.push(`- 答：${oneLineExcerpt(m.content, 90)}`);
     }
-    if (digestLines.length >= 16) break;
+    if (digestLines.length >= 20) break;
   }
   const digestMsg = { role: 'user', content: digestLines.join('\n') } as unknown as T;
   const compacted = [...working.slice(0, firstNonSystem), digestMsg, ...working.slice(keepFrom)];

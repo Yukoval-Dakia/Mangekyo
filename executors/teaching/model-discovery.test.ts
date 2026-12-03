@@ -44,21 +44,40 @@ describe('model-discovery & frontier context management', () => {
     expect(seen[0]).toMatchObject({ url: 'https://api.anthropic.com/v1/models', headers: { 'x-api-key': 'sk-ant-test', 'anthropic-version': '2023-06-01' } });
     expect(discovered.models[0]?.capabilities).toMatchObject({ contextWindow: 200_000, maxOutputTokens: 64_000, supportsVision: true, source: 'endpoint' });
 
-    const merged = mergeSettings(defaultStored('http://host.docker.internal:3425/v1'), {
-      model: 'gpt-4o',
-      reasoningEffort: 'high',
-      capabilities: { contextWindow: 128_000, maxOutputTokens: 16_384, supportsVision: true, supportsReasoning: false, supportsTools: true, source: 'endpoint' },
+    const merged = mergeSettings(defaultStored('http://host.docker.internal:3425/v1', 'sk-vendor-secret'), {
+      providers: [
+        {
+          id: 'default',
+          vendorId: 'vendor-magpie',
+          vendorName: 'Magpie',
+          baseUrl: 'http://host.docker.internal:3425/v1',
+          protocol: 'openai',
+          model: 'gpt-4o',
+          reasoningEffort: 'high',
+          capabilities: { contextWindow: 128_000, maxOutputTokens: 16_384, supportsVision: true, supportsReasoning: false, supportsTools: true, source: 'endpoint' },
+        },
+        {
+          id: 'model-2',
+          vendorId: 'vendor-magpie',
+          vendorName: 'Magpie',
+          baseUrl: 'http://host.docker.internal:3425/v1',
+          protocol: 'openai',
+          model: 'group/powerful',
+          reasoningEffort: 'high',
+        },
+      ],
     });
     const flat = flatten(merged);
     expect(flat.capabilities?.contextWindow).toBe(128_000);
     expect(profileFor(flat).reasoningEffort).toBe('default');
+    expect(merged.providers[1]?.apiKey).toBe('sk-vendor-secret');
   });
 
-  it('scales context budgets by model window and runs Stage-1 tool pruning + Stage-2 auto-compaction', () => {
+  it('scales pure token budgets by model window and runs Stage-1 tool pruning + Stage-2 auto-compaction', () => {
     const small = computeContextBudget({ contextWindow: 16_384, maxOutputTokens: 4_096, supportsVision: false, supportsReasoning: false, supportsTools: true });
     const huge = computeContextBudget({ contextWindow: 1_048_000, maxOutputTokens: 128_000, supportsVision: true, supportsReasoning: true, supportsTools: true });
-    expect(huge.historyMaxBytes).toBeGreaterThan(small.historyMaxBytes * 8);
-    expect(huge.pruneProtectTailTokens).toBeGreaterThan(small.pruneProtectTailTokens);
+    expect(huge.historyTokenBudget).toBeGreaterThan(small.historyTokenBudget * 40);
+    expect(huge.keepRecentTokens).toBeGreaterThan(small.keepRecentTokens * 10);
 
     const tinyCaps = { contextWindow: 4_096, maxOutputTokens: 1_024, autoCompactTokenLimit: 2_600, supportsVision: false, supportsReasoning: false, supportsTools: true };
     const toolHeavy: ContextMessageLike[] = [

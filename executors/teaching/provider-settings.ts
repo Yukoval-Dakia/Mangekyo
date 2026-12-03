@@ -8,6 +8,8 @@ export type ProviderProtocol = 'openai' | 'anthropic';
 
 export type ProviderProfile = {
   id: string;
+  vendorId?: string;
+  vendorName?: string;
   label: string;
   baseUrl: string;
   protocol: ProviderProtocol;
@@ -220,8 +222,12 @@ export function defaultStored(baseUrl?: string, apiKey?: string): StoredSettings
 function readProvider(value: unknown, index: number): ProviderProfile {
   const saved = object(value);
   const model = saved.model === undefined ? teachingProfile.model : modelOf(saved.model);
+  const vendorId = saved.vendorId === undefined ? undefined : identifierOf(saved.vendorId);
+  const vendorName = optionalLabel(saved.vendorName);
   return {
     id: saved.id === undefined ? 'provider-' + index : identifierOf(saved.id),
+    ...(vendorId === undefined ? {} : { vendorId }),
+    ...(vendorName === undefined ? {} : { vendorName }),
     label: saved.label === undefined ? '默认模型' : text(saved.label, '名称'),
     baseUrl: endpoint(saved.baseUrl),
     protocol: saved.protocol === undefined ? 'openai' : protocolOf(saved.protocol),
@@ -338,6 +344,8 @@ export function publicSettings(settings: ProviderSettings) {
     accountRevision: providerAccount(settings)?.accountRevision,
     providers: settings.providers.map((provider) => ({
       id: provider.id,
+      ...(provider.vendorId === undefined ? {} : { vendorId: provider.vendorId }),
+      ...(provider.vendorName === undefined ? {} : { vendorName: provider.vendorName }),
       label: provider.label,
       baseUrl: provider.baseUrl,
       protocol: provider.protocol,
@@ -361,16 +369,23 @@ export function publicSettings(settings: ProviderSettings) {
   };
 }
 
-function mergeProvider(existing: ProviderProfile | undefined, value: unknown): ProviderProfile {
+function mergeProvider(
+  existing: ProviderProfile | undefined,
+  value: unknown,
+  vendorFallback?: ProviderProfile,
+): ProviderProfile {
   const input = object(value, '模型配置格式无效。');
-  if (existing === undefined && input.baseUrl === undefined) throw new Error('请填写模型服务地址。');
-  const baseUrl = input.baseUrl === undefined ? existing!.baseUrl : endpoint(input.baseUrl);
-  const protocol = input.protocol === undefined ? (existing?.protocol ?? 'openai') : protocolOf(input.protocol);
+  const source = existing ?? vendorFallback;
+  if (source === undefined && input.baseUrl === undefined) throw new Error('请填写模型服务地址。');
+  const baseUrl = input.baseUrl === undefined ? source!.baseUrl : endpoint(input.baseUrl);
+  const protocol = input.protocol === undefined ? (source?.protocol ?? 'openai') : protocolOf(input.protocol);
   const model = input.model === undefined ? (existing?.model ?? teachingProfile.model) : modelOf(input.model);
   const defaultEffort = model === teachingProfile.model ? teachingProfile.reasoningEffort : 'default';
-  const destinationChanged = existing !== undefined && (existing.baseUrl !== baseUrl || existing.protocol !== protocol);
-  const apiKey = input.apiKey === undefined ? (destinationChanged ? '' : existing?.apiKey ?? '') : secret(input.apiKey, '模型密钥');
+  const destinationChanged = source !== undefined && (source.baseUrl !== baseUrl || source.protocol !== protocol);
+  const apiKey = input.apiKey === undefined ? (destinationChanged ? '' : source?.apiKey ?? '') : secret(input.apiKey, '模型密钥');
   const label = optionalLabel(input.label);
+  const vendorId = input.vendorId === undefined ? existing?.vendorId ?? vendorFallback?.vendorId : identifierOf(input.vendorId);
+  const vendorName = input.vendorName === undefined ? existing?.vendorName ?? vendorFallback?.vendorName : optionalLabel(input.vendorName);
   const capabilities = input.capabilities !== undefined
     ? readCapabilities(input.capabilities)
     : existing?.model === model && existing?.protocol === protocol
@@ -378,6 +393,8 @@ function mergeProvider(existing: ProviderProfile | undefined, value: unknown): P
       : inferModelCapabilities(model, protocol);
   return {
     id: existing?.id ?? (input.id === undefined ? randomUUID() : identifierOf(input.id)),
+    ...(vendorId === undefined ? {} : { vendorId }),
+    ...(vendorName === undefined ? {} : { vendorName }),
     label: label ?? existing?.label ?? '默认模型',
     baseUrl,
     protocol,
@@ -399,7 +416,15 @@ function mergeProviderList(prior: ProviderProfile[], value: unknown): ProviderPr
   const providers = value.map((entry) => {
     const input = object(entry, '模型配置格式无效。');
     const id = input.id === undefined ? randomUUID() : identifierOf(input.id);
-    return mergeProvider(prior.find((provider) => provider.id === id), { ...input, id });
+    const existing = prior.find((provider) => provider.id === id);
+    const inputBase = typeof input.baseUrl === 'string' ? input.baseUrl.trim().replace(/\/+$/, '') : undefined;
+    const vendorFallback = existing
+      ? undefined
+      : (typeof input.vendorId === 'string' && prior.find((p) => p.vendorId === input.vendorId && p.apiKey)) ||
+        (inputBase
+          ? prior.find((p) => p.baseUrl === inputBase && p.protocol === (input.protocol ?? 'openai') && p.apiKey)
+          : undefined);
+    return mergeProvider(existing, { ...input, id }, vendorFallback);
   });
   return uniqueIds(providers);
 }

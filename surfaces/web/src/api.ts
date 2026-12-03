@@ -39,6 +39,8 @@ export interface DiscoverModelsResponse {
 export interface ProviderProfileSummary {
   accountRevision?: string;
   id: string;
+  vendorId?: string | undefined;
+  vendorName?: string | undefined;
   label: string;
   baseUrl: string;
   protocol: ProviderProtocol;
@@ -75,6 +77,8 @@ export interface Settings {
 
 export interface ProviderProfileInput {
   id?: string;
+  vendorId?: string | undefined;
+  vendorName?: string | undefined;
   label?: string;
   baseUrl?: string;
   protocol?: ProviderProtocol;

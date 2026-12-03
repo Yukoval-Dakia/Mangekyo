@@ -90,28 +90,34 @@ export function autoAuthorizeActiveRoute(
   stored: StoredAccess,
   revision: string,
 ): { readonly stored: StoredAccess; readonly changed: boolean } {
-  const active = settings.providers.find(provider => provider.id === settings.activeProviderId);
-  if (!active || !active.baseUrl || !active.credentialRevision) return { stored, changed: false };
-  if (workspaceGrantRevision(stored.routes, active)) return { stored, changed: false };
-  const existing = stored.routes[active.id];
-  if (
-    existing &&
-    !existing.enabled &&
-    existing.baseUrl === active.baseUrl &&
-    existing.protocol === active.protocol &&
-    existing.credentialRevision === active.credentialRevision
-  ) {
-    return { stored, changed: false };
+  const targetIds = new Set<string>([
+    settings.activeProviderId,
+    ...Object.values(settings.routes ?? {}).filter((id): id is string => typeof id === 'string' && id.length > 0),
+  ]);
+  const nextRoutes = { ...stored.routes };
+  let changed = false;
+  for (const id of targetIds) {
+    const target = settings.providers.find(provider => provider.id === id);
+    if (!target || !target.baseUrl || !target.credentialRevision) continue;
+    if (workspaceGrantRevision(nextRoutes, target)) continue;
+    const existing = nextRoutes[target.id];
+    if (
+      existing &&
+      !existing.enabled &&
+      existing.baseUrl === target.baseUrl &&
+      existing.protocol === target.protocol &&
+      existing.credentialRevision === target.credentialRevision
+    ) {
+      continue;
+    }
+    nextRoutes[target.id] = {
+      enabled: true,
+      baseUrl: target.baseUrl,
+      protocol: target.protocol,
+      revision,
+      credentialRevision: target.credentialRevision,
+    };
+    changed = true;
   }
-  const nextRoute: StoredRoute = {
-    enabled: true,
-    baseUrl: active.baseUrl,
-    protocol: active.protocol,
-    revision,
-    credentialRevision: active.credentialRevision,
-  };
-  return {
-    stored: { version: 1, routes: { ...stored.routes, [active.id]: nextRoute } },
-    changed: true,
-  };
+  return changed ? { stored: { version: 1, routes: nextRoutes }, changed: true } : { stored, changed: false };
 }

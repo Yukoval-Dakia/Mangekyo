@@ -9,17 +9,21 @@ export type StudyMessage =
 
 export type ToolResultMessage = {role: 'tool'; tool_call_id: string; content: string; image?: StudyImage};
 
-const budget = 48 * 1024;
+const defaultBudget = 48 * 1024;
 
 // Keep provider call/result pairs intact, including signed assistant turns.
 // Project only tool payloads, oldest first, without changing the original journal.
-export function projectWorkspaceContext(messages: readonly StudyMessage[], previews: WeakMap<ToolResultMessage, string>): readonly StudyMessage[] {
+export function projectWorkspaceContext(
+  messages: readonly StudyMessage[],
+  previews: WeakMap<ToolResultMessage, string>,
+  budgetBytes = defaultBudget,
+): readonly StudyMessage[] {
   const textBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value, (key, part) => key === 'image' ? undefined : part));
   let bytes = textBytes(messages);
-  if (bytes <= budget) return messages;
+  if (bytes <= budgetBytes) return messages;
   const output = [...messages];
   for (const [index, message] of messages.entries()) {
-    if (bytes <= budget) break;
+    if (bytes <= budgetBytes) break;
     if (message.role !== 'tool') continue;
     const content = previews.get(message);
     if (!content || content === message.content) continue;
