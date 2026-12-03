@@ -148,7 +148,10 @@ export function serve(
   postOne('/api/workspace/relations/:ulid/undo', (id, input) => relationReview.undo(id, input));
   putOne('/api/workspace/access/providers/:slug', (id, input) => workspace.setProvider(id, input));
   get('/api/research/settings', () => research.read()); put('/api/research/settings', input => research.configure(input));
-  if (student.maintenance) json('POST', '/api/research/maintenance/run', (_p, url) => student.maintenance!.run({ force: !url.searchParams.has('automatic') }));
+  if (student.maintenance) json('POST', '/api/research/maintenance/run', (_p, url) => {
+    const force = !url.searchParams.has('automatic');
+    return student.jobs ? student.jobs.runAndWait('research_maintenance', { force }) : student.maintenance!.run({ force });
+  });
   get('/api/papers/:ulid/attempts/:ulid/research-permission', ([paperId, attemptId]) => research.permission(paperId!, attemptId!));
   put('/api/papers/:ulid/attempts/:ulid/research-permission', (input, [paperId, attemptId]) => research.allow(paperId!, attemptId!, input));
   get('/api/papers/:ulid/attempts/:ulid/research', ([paperId, attemptId]) => research.worksheet(paperId!, attemptId!));

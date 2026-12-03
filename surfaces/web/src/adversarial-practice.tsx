@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, requestId } from './api';
+import { api, requestId, runAdversarialActivity } from './api';
 
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const validUlid = (value: string | undefined): string | undefined =>
@@ -44,15 +44,12 @@ export function requestSpotTheFlaw(input: {
   readonly conceptId?: string;
   readonly requestId?: string;
 }) {
-  return api<SpotTheFlawResponse>('/activities/adversarial', {
-    method: 'POST',
-    body: {
-      requestId: input.requestId ?? requestId(),
-      kind: 'spot_the_flaw',
-      ...(input.questionId ? { questionId: input.questionId } : {}),
-      ...(input.attemptId ? { attemptId: input.attemptId } : {}),
-      ...(input.conceptId ? { conceptId: input.conceptId } : {}),
-    },
+  return runAdversarialActivity<SpotTheFlawResponse>({
+    requestId: input.requestId ?? requestId(),
+    kind: 'spot_the_flaw',
+    ...(input.questionId ? { questionId: input.questionId } : {}),
+    ...(input.attemptId ? { attemptId: input.attemptId } : {}),
+    ...(input.conceptId ? { conceptId: input.conceptId } : {}),
   });
 }
 
@@ -61,14 +58,11 @@ export function requestMasteryBridge(input: {
   readonly learnerStickingPoint?: string;
   readonly requestId?: string;
 }) {
-  return api<MasteryBridgeResponse>('/activities/adversarial', {
-    method: 'POST',
-    body: {
-      requestId: input.requestId ?? requestId(),
-      kind: 'mastery_bridge',
-      targetConceptId: input.targetConceptId,
-      ...(input.learnerStickingPoint ? { learnerStickingPoint: input.learnerStickingPoint } : {}),
-    },
+  return runAdversarialActivity<MasteryBridgeResponse>({
+    requestId: input.requestId ?? requestId(),
+    kind: 'mastery_bridge',
+    targetConceptId: input.targetConceptId,
+    ...(input.learnerStickingPoint ? { learnerStickingPoint: input.learnerStickingPoint } : {}),
   });
 }
 

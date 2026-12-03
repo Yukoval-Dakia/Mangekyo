@@ -54,7 +54,7 @@ import { openTakeaway } from './takeaway.ts';
 import { recordTerminalFailure, teach } from './teach.ts';
 import { openTextbook } from './textbook.ts';
 import { openTransparency } from './transparency.ts';
-import { w3RoutePack } from './w3-routes.ts';
+import { createAdversarialActivity, w3RoutePack } from './w3-routes.ts';
 import { openSilentGardening, w4RoutePack } from './w4-routes.ts';
 import { w5RoutePack } from './w5-routes.ts';
 import { openWorkbookAssessment, workbookAssessmentSlot, type WorkbookAssessmentHost } from './workbook-assessment.ts';
@@ -167,6 +167,8 @@ async function openWeb() {
       onboarding: onboarding.durableHandler(),
       textbook_generate: { run: ctx => textbook.generate({ ...ctx.input, requestId: ctx.requestId, learner: studioLearner }, ctx.signal) },
       iqdb_author: { run: ctx => iqdb.author({ ...ctx.input, requestId: ctx.requestId }, ctx.signal) },
+      adversarial_activity: createAdversarialActivity(db).durableHandler(),
+      research_maintenance: { run: ctx => maintenance.run({ force: ctx.input.force !== false }) },
     },
   });
   void durableJobs.resumeInterrupted().then(n => { if (n > 0) console.log('[durable-jobs] resumed', n, 'interrupted job(s)'); }).catch(() => undefined);
@@ -185,7 +187,7 @@ async function openWeb() {
     research, recall, retention, retentionComparison, iqdb,
     transparency: openTransparency(db, pulseHost, undefined, { gardening: silentGardening.health }), carePause, declarationSurface,
     routePacks: [
-      w3RoutePack(db, workbook.issueBank),
+      w3RoutePack(db, workbook.issueBank, { jobs: durableJobs }),
       w4RoutePack(db, { carePause, content, learner, companion }),
       w5RoutePack(db, { pythonHost, hooks: activityHooks }),
       shadowLoop.routes,

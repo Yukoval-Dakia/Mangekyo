@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import type { TeachingActivity, TeachingDependencies, TeachingDispatch } from './index.ts';
 import { McpTurnConnections, type McpServer } from './mcp-client.ts';
 import { loadMcpTools, invokeMcpTool, remoteToolDefinition } from './mcp-tools.ts';
-import { findTools, studyToolDiscovery } from './study-tool-discovery.ts';
+import { findTools, studyToolDiscovery, type EmbedToolTexts } from './study-tool-discovery.ts';
 import type {DeliveredToolRange} from './learning-tools.ts';
 import {projectChatImages, projectWorkspaceContext, type ToolResultMessage} from './workspace-context.ts';
 import {openToolResult, studyToolResults} from './study-tool-results.ts';
@@ -66,6 +66,7 @@ export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
   maxCompletionTokens?: 4096 | 8192;
   toolCallBudget?: number;
   turnTimeoutMs?: number;
+  embedTexts?: EmbedToolTexts;
   tools?: { allowSearch?: boolean; exaApiKey?: string; publicSearchQuery?: string; checkPublicQuery?: boolean; pythonOnly?: boolean; mcpServers?: McpServer[]; workspace?: StudyWorkspaceTools };
 };
 type StudyRunOptions = StudyAgentOptions & { discoverTools?: boolean; metadataOnlyMessage?: Message };
@@ -198,9 +199,10 @@ async function runStudyRounds(initial: Message[], options: StudyRunOptions, stre
     if (name === 'exa_search' && pinnedQuery) tool.function.description += ' 本轮只会检索学生指定的公开主题：' + pinnedQuery;
     return tool;
   }) ?? [];
+  const discoveryOpts = options.embedTexts ? { embedTexts: options.embedTexts } : undefined;
   const discovery = learning
-    ? studyToolDiscovery(remotes, [...learning.discoverable, ...builtins.filter(tool => tool.function.name === 'exa_search')])
-    : tools && options.discoverTools ? studyToolDiscovery(remotes) : undefined;
+    ? studyToolDiscovery(remotes, [...learning.discoverable, ...builtins.filter(tool => tool.function.name === 'exa_search')], discoveryOpts)
+    : tools && options.discoverTools ? studyToolDiscovery(remotes, [], discoveryOpts) : undefined;
   const narrowSaves = workspace?.narrowSaves;
   const nativeTools = workspace
     ? [...(workspace.presentationOnly ? [] : narrowSaves ? narrowWorkspaceDefinitions : workspaceDefinitions),
@@ -451,14 +453,17 @@ async function runStudyRounds(initial: Message[], options: StudyRunOptions, stre
           if (Object.keys(args).length !== 1 || typeof args.query !== 'string' || !args.query.trim() || args.query.length > 500)
             return {...learning.badArgs(name, '查询需填写工具名或任务关键词，最多 500 字。'), summary:'查找工具 · 参数错误'};
           const query = args.query.trim();
-          const resident = learning.resident.find(tool => tool.function.name === query) ??
-            residentLearningMatch(learning.resident, query);
-          if (resident) return {content:JSON.stringify({ok:true, data:{tool:resident.function.name, available:true}}), summary:'查找工具'};
-          const result = discovery!.find(query);
+          const exactResident = learning.resident.find(tool => tool.function.name === query);
+          if (exactResident) return {content:JSON.stringify({ok:true, data:{tool:exactResident.function.name, available:true}}), summary:'查找工具'};
+          const looseResident = residentLearningMatch(learning.resident, query);
+          if (looseResident && !remotes.size) return {content:JSON.stringify({ok:true, data:{tool:looseResident.function.name, available:true}}), summary:'查找工具'};
+          const result = await discovery!.findAsync(query);
           try {
             const items = JSON.parse(result.content)?.items;
-            if (Array.isArray(items) && items.length === 0) emptyFindTools++;
-            else emptyFindTools = 0;
+            if (Array.isArray(items) && items.length === 0) {
+              if (looseResident) return {content:JSON.stringify({ok:true, data:{tool:looseResident.function.name, available:true}}), summary:'查找工具'};
+              emptyFindTools++;
+            } else emptyFindTools = 0;
           } catch { emptyFindTools = 0; }
           if (emptyFindTools >= 2) return {content: JSON.stringify(toolFailure('limit_exceeded',
             '本轮工具查找已两次无匹配，请直接使用已开放的常驻工具答复。', learningToolFallback(name))),
@@ -490,7 +495,7 @@ async function runStudyRounds(initial: Message[], options: StudyRunOptions, stre
         const resident = narrowSaves && coreDefinitions.find(tool => tool.function.name === args.query);
         if (resident) return {content:JSON.stringify({ok:true,data:{tool:resident.function.name,available:true,
           parameters:resident.function.parameters}}),summary:'查找工具'};
-        return discovery.find(args.query);
+        return await discovery.findAsync(args.query);
       }
       if (name === openToolResult.function.name) return {...results.open(args), summary: '读取工具结果'};
       if (name === 'exa_search' && pinnedQuery) args.query = pinnedQuery;

@@ -171,7 +171,8 @@ function App() {
   const paperFromToday = paperDetail && new URLSearchParams(routeState.search).get('from') === '/today';
   const memorizeFromToday = path === '/memorize/session' && new URLSearchParams(routeState.search).get('from') === '/today';
   const active = paperFromToday || memorizeFromToday || path === '/inbox' ? '/today' :
-    path === '/companion' || path === '/classroom' || path.startsWith('/classroom/') ? '/companion' :
+    path === '/classroom' || path.startsWith('/classroom/') ? '/classroom' :
+    path === '/companion' ? '/companion' :
     ['/materials','/papers','/practice','/intake','/notes','/review','/textbooks','/memorize'].some(group => path === group || path.startsWith(group+'/'))
       ? '/materials'
       : path === '/me' || path === '/me/memory' || path === '/onboarding'

@@ -1,33 +1,18 @@
 import { teachCompanionMarker } from './prompt.ts';
 import { classroomModelPrompt } from './classroom-evidence.ts';
-import {
-  runCompanionTurn,
-  type TeachingDependencies,
-} from './index.ts';
+import { runCompanionTurn, type TeachingDependencies } from './index.ts';
 import { TeachingError } from './provider.ts';
 import type { ProviderSettings } from './provider-settings.ts';
 import { ChangedEvidence } from './turn-errors.ts';
 import {
-  assembleCompanionFeedback,
-  composeCompanionMaterial,
-  createOpenMemoryRegionHandler,
-  isMetadataOnlyLearningMemory,
-  parseClassroomTurnReply,
-  shouldForwardCompanionProgress,
-  validateFirstTurnJitConfig,
-  walkCompanionHistory,
-  type GuardableTurn,
-  type HistoryReply,
+  assembleCompanionFeedback, composeCompanionMaterial, createOpenMemoryRegionHandler,
+  isMetadataOnlyLearningMemory, parseClassroomTurnReply, shouldForwardCompanionProgress,
+  validateFirstTurnJitConfig, walkCompanionHistory, type GuardableTurn, type HistoryReply,
 } from './turn-context.ts';
 import { evaluateCrisisSupport } from './crisis-support.ts';
 import type {
-  ObservedClassroomItem,
-  TurnSlotBasis,
-  TurnSlotInput,
-  TurnMemoryPacket,
-  TurnWitnessLedger,
-  TurnWorkspaceWitness,
-  TurnFactWitness,
+  ObservedClassroomItem, TurnSlotBasis, TurnSlotInput, TurnMemoryPacket,
+  TurnWitnessLedger, TurnWorkspaceWitness, TurnFactWitness,
 } from './turn-witness.ts';
 import type { TeachingCraftSignals } from './teaching-skills.ts';
 
@@ -92,6 +77,7 @@ export async function executeCompanionTurn<
     onProgress: NonNullable<TeachingDependencies['onProgress']>;
     onTextDelta?: TeachingDependencies['onTextDelta'];
     onActivity?: TeachingDependencies['onActivity'];
+    embedTexts?: CompanionOptions['embedTexts'];
     runEffect: TeachingDependencies['runEffect'];
     ledger: TurnWitnessLedger<TWitness, TAssessment, TRetention, TMemoryPacket>;
   },
@@ -311,6 +297,7 @@ export async function executeCompanionTurn<
       },
       ...(onTextDelta && !suppressTextDelta ? {onTextDelta} : {}),
       ...(onActivity && !suppressTextDelta ? {onActivity} : {}),
+      ...(params.embedTexts ? { embedTexts: params.embedTexts } : {}),
       ...(historyNotice ? { historyNotice } : {}),
       ...(teachingCraft ? { teachingCraft } : {}),
       ...(evidenceMessage ? { classroomEvidence: evidenceMessage } : {}),

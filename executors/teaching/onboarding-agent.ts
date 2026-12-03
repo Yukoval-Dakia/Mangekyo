@@ -1,37 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import {
-  checkProviderOutcome,
-  profileFor,
-  providerEndpoint,
-  providerIdentifier,
-  providerProtocol,
-  requestCompletion,
-  TeachingError,
-  type TeachingProvider,
+  checkProviderOutcome, profileFor, providerEndpoint, providerIdentifier,
+  providerProtocol, requestCompletion, TeachingError, type TeachingProvider,
 } from './provider.ts';
 import type { Completion, FunctionCall, ProviderHooks, ProviderTurn } from './provider-stream.ts';
 import type { ProviderSettings } from './provider-settings.ts';
+import { createStreamWatchdog, DEFAULT_IDLE_MS, DEFAULT_TTFT_MS, normalizeWatchdogMs, runWithWatchdog } from './stream-watchdog.ts';
 import {
-  createStreamWatchdog,
-  DEFAULT_IDLE_MS,
-  DEFAULT_TTFT_MS,
-  normalizeWatchdogMs,
-  runWithWatchdog,
-} from './stream-watchdog.ts';
-import {
-  assembleToolProposal,
-  buildOnboardingToolDefinitions,
-  createOnboardingToolExecutor,
-  createOnboardingToolState,
-  missingOnboardingSections,
-  type OnboardingToolState,
+  assembleToolProposal, buildOnboardingToolDefinitions, createOnboardingToolExecutor,
+  createOnboardingToolState, missingOnboardingSections, type OnboardingToolState,
 } from './onboarding-tools.ts';
 
 export type OnboardingAgentErrorCode = 'model_unavailable' | 'timeout' | 'model_failed';
-
 export class OnboardingAgentError extends Error {
   readonly code: OnboardingAgentErrorCode;
-
   constructor(code: OnboardingAgentErrorCode, message: string) {
     super(message);
     this.name = 'OnboardingAgentError';
@@ -39,103 +21,29 @@ export class OnboardingAgentError extends Error {
   }
 }
 
-export type OnboardingQuickPrefs = {
-  readonly stage?: string;
-  readonly dailyMinutes?: number;
-  readonly campaign?: 'steady' | 'sprint' | 'recovery';
-  readonly teachingStyle?: string;
-};
-
-export type OnboardingAgentInput = {
-  readonly profileText: string;
-  readonly currentDate: string;
-  readonly timeZone: string;
-  readonly quickPrefs?: OnboardingQuickPrefs;
-  readonly mode?: 'llm' | 'offline_manual';
-};
-
-export type OnboardingExamRecord = {
-  subject: string;
-  examName: string;
-  status: 'completed' | 'upcoming' | 'exempt';
-  confidence: 'high' | 'needs_confirm';
-  reason: string;
-};
-
-export type OnboardingUpcomingExam = {
-  id: string;
-  title: string;
-  date: string;
-  dateCertainty: 'exact' | 'estimated';
-  scope: string[];
-  weights: { topic: string; weight: number }[];
-  note: string;
-};
+export type OnboardingQuickPrefs = { readonly stage?: string; readonly dailyMinutes?: number; readonly campaign?: 'steady' | 'sprint' | 'recovery'; readonly teachingStyle?: string };
+export type OnboardingAgentInput = { readonly profileText: string; readonly currentDate: string; readonly timeZone: string; readonly quickPrefs?: OnboardingQuickPrefs; readonly mode?: 'llm' | 'offline_manual' };
+export type OnboardingExamRecord = { subject: string; examName: string; status: 'completed' | 'upcoming' | 'exempt'; confidence: 'high' | 'needs_confirm'; reason: string };
+export type OnboardingUpcomingExam = { id: string; title: string; date: string; dateCertainty: 'exact' | 'estimated'; scope: string[]; weights: { topic: string; weight: number }[]; note: string };
 
 export type OnboardingProposalDraft = {
-  learnerSummary: {
-    headline: string;
-    stage: string;
-    regionOrSchool: string;
-    selectedSubjects: string[];
-    inferredPeriod: string;
-    dailyMinutes: number;
-    teachingStyle: string;
-  };
-  examStatus: {
-    completedExams: OnboardingExamRecord[];
-    upcomingExams: OnboardingUpcomingExam[];
-  };
+  learnerSummary: { headline: string; stage: string; regionOrSchool: string; selectedSubjects: string[]; inferredPeriod: string; dailyMinutes: number; teachingStyle: string };
+  examStatus: { completedExams: OnboardingExamRecord[]; upcomingExams: OnboardingUpcomingExam[] };
   studyPlan: {
-    goalText: string;
-    campaign: 'steady' | 'sprint' | 'recovery';
+    goalText: string; campaign: 'steady' | 'sprint' | 'recovery';
     dailyWindow: { weekday: number | null; start: number; end: number; label: string };
     progressTopics: { topic: string; stage: 'current' | 'preview' }[];
-    companionMemo: string;
-    preferenceNotes: string[];
+    companionMemo: string; preferenceNotes: string[];
   };
-  disciplines: {
-    key: string;
-    title: string;
-    learningScope: string;
-    mastery: string;
-    assessment: string[];
-    boundaries: string[];
-  }[];
+  disciplines: { key: string; title: string; learningScope: string; mastery: string; assessment: string[]; boundaries: string[] }[];
   knowledgeGraph: {
-    concepts: {
-      key: string;
-      subject: string;
-      title: string;
-      summary: string;
-      semesterTag: string;
-      selected: boolean;
-    }[];
-    edges: {
-      fromKey: string;
-      toKey: string;
-      kind: 'prereq_of' | 'related_to';
-      rationale: string;
-    }[];
+    concepts: { key: string; subject: string; title: string; summary: string; semesterTag: string; selected: boolean }[];
+    edges: { fromKey: string; toKey: string; kind: 'prereq_of' | 'related_to'; rationale: string }[];
   };
   starterQuestions: {
-    key: string;
-    subject: string;
-    title: string;
-    prompt: string;
-    answer: string;
-    rubric: string;
-    conceptKeys: string[];
-    difficulty: 'foundation' | 'core' | 'stretch';
-    selected: boolean;
-    parts?: {
-      key: string;
-      label: string;
-      prompt: string;
-      answer: string;
-      rubric: string;
-      conceptKeys: string[];
-    }[];
+    key: string; subject: string; title: string; prompt: string; answer: string; rubric: string;
+    conceptKeys: string[]; difficulty: 'foundation' | 'core' | 'stretch'; selected: boolean;
+    parts?: { key: string; label: string; prompt: string; answer: string; rubric: string; conceptKeys: string[] }[];
   }[];
   meta: {
     generatedAt: string;

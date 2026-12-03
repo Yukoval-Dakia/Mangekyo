@@ -4,6 +4,7 @@ import { TeachingError } from '../../executors/teaching/index.ts';
 import { turnTask } from '../../executors/teaching/model-routes.ts';
 import { executeCompanionTurn } from '../../executors/teaching/turn-companion.ts';
 import { companionForegroundSummary, createTurnProgressHandler, prepareTeachingTurn, runIntroTeachingTurn } from '../../executors/teaching/turn-context.ts';
+import { embedTextsLocal } from '../../executors/memory-engine/embedding-client.ts';
 import { recordTeachingMemoryUse } from '../../executors/memory-engine/utilization.ts';
 import { createTeachingModelEffect } from '../../executors/teaching/turn-effect.ts';
 import { ChangedEvidence, classifyTeachingFailure, terminalRecoveryFailure } from '../../executors/teaching/turn-errors.ts';
@@ -126,7 +127,11 @@ export async function teach(
     turnClaimWitness,
     openLearningTools: args => openLearningTools({ db, ...(args as Omit<Parameters<typeof openLearningTools>[0], 'db'>) }),
     parseClassroomReply: classroomReply, isMemoryConflict,
-    executeCompanionTurn: (turnArgs, driver) => executeCompanionTurn(turnArgs as never, driver as never) as never,
+    executeCompanionTurn: (turnArgs, driver) => executeCompanionTurn({
+      ...(turnArgs as Record<string, unknown>),
+      embedTexts: async (texts: readonly string[], inputType: 'query' | 'document') =>
+        (await embedTextsLocal(texts, { inputType }))?.vectors ?? null,
+    } as never, driver as never) as never,
     caseIdOf: caseId, sourceIdForCase: sourceId, parseStudyRecord: studyRecord,
     runIntroTeachingTurn: (args, driver) => runIntroTeachingTurn(args as never, driver as never) as never,
     ridingLesson, averageSpeed,

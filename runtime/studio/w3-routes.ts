@@ -1,6 +1,6 @@
 import { readFactCollection } from '../../kernel/src/commands/fact-collection.ts';
 import {
-  isFactNotFound, isFactReadDenied, isFactUnavailable, readable, readEffectReceipt, type Db, type Json,
+  isFactNotFound, isFactReadDenied, isFactUnavailable, readable, readEffectReceipt, type Db, type DurableJobManager, type Json,
 } from '../../kernel/src/host-api.ts';
 import { recordCompletedEffect } from '../../kernel/src/work/effects.ts';
 import { generateMasteryBridgeAnalogy, generateSpotTheFlawActivity } from '../../executors/teaching/adversarial-activity.ts';
@@ -15,7 +15,7 @@ import { projectBacktraceFaultDrips } from '../../modules/plan/backtrace-drip-ho
 import { planRule, planRuleType, revokedDripIdsFromRules, type PlanRule } from '../../modules/plan/rules.ts';
 import {
   endpointDigest, endpointFactId, endpointRequestId, openStudioEndpointHost,
-  readJsonBody, requestError, resolveAuthorizedProvider, runConfirmedEndpointEffect, type RoutePack,
+  requestError, resolveAuthorizedProvider, runConfirmedEndpointEffect, type RoutePack,
 } from './endpoint-kit.ts';
 import { purpose, stableId, storageRead } from './identity.ts';
 import { inspectQuestion, loadExposedQuestionIds, type IssueBank } from './iqdb.ts';
@@ -26,11 +26,47 @@ import { isPracticeWorkbook } from './sealed-practice.ts';
 type W3Deps = {
   readonly loadProvider?: () => Promise<ProviderSettings | null>;
   readonly transport?: BackgroundLlmTransport;
+  readonly jobs?: DurableJobManager;
 };
+
+export function createAdversarialActivity(db: Db, deps: Omit<W3Deps, 'jobs'> = {}) {
+  const host = openStudioEndpointHost(db);
+  const run = async (raw: Record<string, unknown>, signal?: AbortSignal) => {
+    const requestId = endpointRequestId(raw), request = parseAdversarialInput(raw);
+    const resolution = (await resolveAuthorizedProvider({ task: 'authoring', loadProvider: deps.loadProvider }))!;
+    const prepared = await host.snapshot(async tx => {
+      const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose, maySend: resolution.maySend });
+      return { preparedInput: prepareAdversarialInput(snap, request), snapshots };
+    });
+    const preparedInput = prepared.preparedInput;
+    return runConfirmedEndpointEffect(db, {
+      scope: 'adversarial', requestId, input: { ...request, provider: resolution.provider.model } as Json,
+      facts: prepared.snapshots, maySend: resolution.maySend, purpose, ...(signal ? { signal } : {}),
+      missing: () => requestError(502, '模型未返回有效活动内容。'),
+    }, async providerEffectId => {
+      const options = { provider: resolution.provider, requestId: providerEffectId, ...deps.transport && { transport: deps.transport }, ...(signal ? { signal } : {}) };
+      return preparedInput.kind === 'spot_the_flaw'
+        ? generateSpotTheFlawActivity(preparedInput.input, options)
+        : generateMasteryBridgeAnalogy(preparedInput.input, options);
+    });
+  };
+  return {
+    run,
+    durableHandler: () => ({
+      prepare: async (raw: Record<string, unknown>) => {
+        const requestId = endpointRequestId(raw);
+        parseAdversarialInput(raw);
+        return { requestId, input: raw };
+      },
+      run: (ctx: { input: Record<string, unknown>; signal: AbortSignal }) => run(ctx.input, ctx.signal),
+    }),
+  };
+}
 
 /** W3 thin host routes: workbook dual backtrace, adversarial activities and 0-LLM near-miss verification. */
 export function w3RoutePack(db: Db, issueBank: IssueBank, deps: W3Deps = {}): RoutePack {
   const host = openStudioEndpointHost(db), nearMissOwner = stableId('studio-near-miss-verify');
+  const adversarial = createAdversarialActivity(db, deps);
   const unavailable = (error: unknown) => isFactNotFound(error) || isFactReadDenied(error) || isFactUnavailable(error);
   const readChecks = { isReadDenied: isFactReadDenied, isNotFound: isFactNotFound, isUnavailable: unavailable };
 
@@ -54,27 +90,8 @@ export function w3RoutePack(db: Db, issueBank: IssueBank, deps: W3Deps = {}): Ro
         return faultMicrocardDrips.length ? { ...result, faultMicrocardDrips } : result;
       }));
 
-    kit.raw('POST', '/api/activities/adversarial', async (req, res) => {
-      const raw = await readJsonBody(req), requestId = endpointRequestId(raw), request = parseAdversarialInput(raw);
-      await kit.runAbortable(res, async signal => {
-        const resolution = (await resolveAuthorizedProvider({ task: 'authoring', loadProvider: deps.loadProvider }))!;
-        const prepared = await host.snapshot(async tx => {
-          const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose, maySend: resolution.maySend });
-          return { preparedInput: prepareAdversarialInput(snap, request), snapshots };
-        });
-        const preparedInput = prepared.preparedInput;
-        return runConfirmedEndpointEffect(db, {
-          scope: 'adversarial', requestId, input: { ...request, provider: resolution.provider.model } as Json,
-          facts: prepared.snapshots, maySend: resolution.maySend, purpose, signal,
-          missing: () => requestError(502, '模型未返回有效活动内容。'),
-        }, async providerEffectId => {
-          const options = { provider: resolution.provider, requestId: providerEffectId, ...deps.transport && { transport: deps.transport }, signal };
-          return preparedInput.kind === 'spot_the_flaw'
-            ? generateSpotTheFlawActivity(preparedInput.input, options)
-            : generateMasteryBridgeAnalogy(preparedInput.input, options);
-        });
-      });
-    });
+    kit.post('/api/activities/adversarial', raw =>
+      deps.jobs ? deps.jobs.runAndWait('adversarial_activity', raw) : adversarial.run(raw));
 
     kit.offline('/api/papers/:ulid/items/:item/near-miss-verify', async (raw, watermark, [rawPaper, rawItem]) => {
       const requestId = endpointRequestId(raw), paperId = endpointFactId(rawPaper!, '试卷标识'), itemId = rawItem!;

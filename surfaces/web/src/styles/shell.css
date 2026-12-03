@@ -1529,13 +1529,14 @@ a.mk-cite-badge:hover {
     inset: auto 0 0;
     z-index: 25;
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     min-height: calc(var(--mobile-bar-height) + env(safe-area-inset-bottom));
-    padding: 6px 8px max(8px, env(safe-area-inset-bottom));
+    padding: 6px 4px max(8px, env(safe-area-inset-bottom));
     background: var(--surface-container);
     border-top: 1px solid var(--outline-variant);
   }
   .mobile-nav a {
+    min-width: 0;
     min-height: 48px;
     display: flex;
     flex-direction: column;
@@ -1546,7 +1547,7 @@ a.mk-cite-badge:hover {
     font-size: 12px;
     font-weight: 560;
   }
-  .mobile-nav a .rail-nav-pill { width: 56px; height: 30px; }
+  .mobile-nav a .rail-nav-pill { width: min(52px, 100%); height: 30px; }
 }
 
 @media (min-width: 840px) {

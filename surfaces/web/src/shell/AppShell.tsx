@@ -12,9 +12,10 @@ import { isSafeInternalHref } from "../shared/safe-navigation";
 import { busy, useUpdates } from "./update-signal";
 import { UpdateReadyBar } from "./UpdateReadyBar";
 
-// PRD §1 唯一权威四处表面（桌面与移动端 100% 同构）+ 全局随处交入 FAB
+// 主导航五处表面（桌面与移动端 100% 同构）+ 全局随处交入 FAB
 export const destinations: { path: string; text: string; icon: IconName }[] = [
   { path: "/today", text: "今天", icon: "today" },
+  { path: "/classroom", text: "课堂", icon: "classroom" },
   { path: "/companion", text: "同伴", icon: "chat" },
   { path: "/materials", text: "材料", icon: "book" },
   { path: "/me", text: "我", icon: "person" },

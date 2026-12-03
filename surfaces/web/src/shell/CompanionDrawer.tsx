@@ -77,6 +77,10 @@ function DrawerThread({
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedToBottom = useRef(true);
   const activeRoute = settings ? chatRoute(settings, "companion") : undefined;
+  const permitted = useMemo(
+    () => (settings?.mcpServers ?? []).filter(s => s.enabled && s.allowedTools.length).map(({ id, url, allowedTools }) => ({ id, url, allowedTools })),
+    [settings?.mcpServers],
+  );
   const modelReady = Boolean(activeRoute);
   const turns = chat.session?.turns ?? [];
   const pending = chat.busy || chat.session?.status === "pending";
@@ -111,8 +115,8 @@ function DrawerThread({
     if (!composed) return;
     pinnedToBottom.current = true;
     const obj = activeFocus?.currentObject;
-    if (chat.sessionId) chat.send([], activeRoute, obj, true, composed);
-    else chat.start(composed, undefined, [], activeRoute, obj, true);
+    if (chat.sessionId) chat.send(permitted, activeRoute, obj, true, composed);
+    else chat.start(composed, undefined, permitted, activeRoute, obj, true);
     setInput("");
     if (quote) onClearQuote();
   }

@@ -1,99 +1,45 @@
 import {
-  invokeBackgroundCompletion,
-  mapTeachingErrorToAuthoringError,
-  resolveBackgroundProvider,
-  AuthoringError,
-  type BackgroundLlmProvider,
-  type BackgroundLlmTransport,
+  invokeBackgroundCompletion, mapTeachingErrorToAuthoringError, resolveBackgroundProvider,
+  AuthoringError, type BackgroundLlmProvider, type BackgroundLlmTransport,
 } from './background-llm.ts';
 import { extractJsonObject } from './onboarding-agent.ts';
 
 export type SpotTheFlawInput = {
-  readonly questionId?: string;
-  readonly title?: string;
-  readonly prompt: string;
-  readonly correctAnswer?: string | null;
-  readonly correctSolution?: string | null;
-  readonly conceptId?: string;
-  readonly conceptTitle?: string;
-  readonly errorStage?: string | null;
-  readonly errorStageLabel?: string | null;
-  readonly misconceptionSummary?: string | null;
-  readonly learnerAnswer?: string | null;
+  readonly questionId?: string; readonly title?: string; readonly prompt: string;
+  readonly correctAnswer?: string | null; readonly correctSolution?: string | null;
+  readonly conceptId?: string; readonly conceptTitle?: string;
+  readonly errorStage?: string | null; readonly errorStageLabel?: string | null;
+  readonly misconceptionSummary?: string | null; readonly learnerAnswer?: string | null;
   readonly sourceIds?: readonly string[];
 };
-
 export type MasteryBridgeAnchor = {
-  readonly id: string;
-  readonly kind?: 'concept' | 'question' | 'method' | 'note';
-  readonly title: string;
-  readonly summary?: string | null;
-  readonly mastery: number;
-  readonly subject?: string | null;
+  readonly id: string; readonly kind?: 'concept' | 'question' | 'method' | 'note';
+  readonly title: string; readonly summary?: string | null; readonly mastery: number; readonly subject?: string | null;
 };
-
 export type MasteryBridgeInput = {
-  readonly targetConceptId?: string;
-  readonly targetConceptTitle: string;
-  readonly targetConceptSummary?: string | null;
-  readonly targetSubject?: string | null;
-  readonly learnerStickingPoint?: string | null;
-  readonly masteredAnchors: readonly MasteryBridgeAnchor[];
+  readonly targetConceptId?: string; readonly targetConceptTitle: string;
+  readonly targetConceptSummary?: string | null; readonly targetSubject?: string | null;
+  readonly learnerStickingPoint?: string | null; readonly masteredAnchors: readonly MasteryBridgeAnchor[];
 };
-
 export type AdversarialActivityOptions = {
-  readonly provider?: BackgroundLlmProvider | null;
-  readonly requestId?: string;
-  readonly maxTokens?: number;
-  readonly timeoutMs?: number;
-  readonly now?: () => Date;
-  readonly transport?: BackgroundLlmTransport;
-  readonly signal?: AbortSignal;
+  readonly provider?: BackgroundLlmProvider | null; readonly requestId?: string;
+  readonly maxTokens?: number; readonly timeoutMs?: number;
+  readonly now?: () => Date; readonly transport?: BackgroundLlmTransport; readonly signal?: AbortSignal;
 };
-
-export type SpotTheFlawStep = {
-  readonly stepNumber: number;
-  readonly statement: string;
-};
-
-export type SpotTheFlawCheckpoint = {
-  readonly flawedStepNumber: number;
-  readonly divergencePoint: string;
-  readonly hiddenTrapReason: string;
-  readonly correctionDirection: string;
-};
-
+export type SpotTheFlawStep = { readonly stepNumber: number; readonly statement: string };
+export type SpotTheFlawCheckpoint = { readonly flawedStepNumber: number; readonly divergencePoint: string; readonly hiddenTrapReason: string; readonly correctionDirection: string };
 export type SpotTheFlawActivity = {
-  readonly kind: 'spot_the_flaw';
-  readonly title: string;
-  readonly prompt: string;
-  readonly flawedSteps: readonly SpotTheFlawStep[];
-  readonly plausibleConclusion: string;
-  readonly checkpoint: SpotTheFlawCheckpoint;
-  readonly targetErrorStage?: string;
-  readonly conceptId?: string;
-  readonly questionId?: string;
-  readonly sourceIds: readonly string[];
+  readonly kind: 'spot_the_flaw'; readonly title: string; readonly prompt: string;
+  readonly flawedSteps: readonly SpotTheFlawStep[]; readonly plausibleConclusion: string;
+  readonly checkpoint: SpotTheFlawCheckpoint; readonly targetErrorStage?: string;
+  readonly conceptId?: string; readonly questionId?: string; readonly sourceIds: readonly string[];
 };
-
-export type MasteryBridgeMapping = {
-  readonly anchorElement: string;
-  readonly targetElement: string;
-  readonly whyItMaps: string;
-};
-
+export type MasteryBridgeMapping = { readonly anchorElement: string; readonly targetElement: string; readonly whyItMaps: string };
 export type MasteryBridgeAnalogy = {
-  readonly kind: 'mastery_bridge';
-  readonly targetConceptTitle: string;
-  readonly targetConceptId?: string;
-  readonly anchorId: string;
-  readonly anchorTitle: string;
-  readonly headline: string;
-  readonly bridgeExplanation: string;
-  readonly structuralMappings: readonly MasteryBridgeMapping[];
-  readonly analogyLimits: readonly string[];
-  readonly quickCheckPrompt: string;
-  readonly sourceIds: readonly string[];
+  readonly kind: 'mastery_bridge'; readonly targetConceptTitle: string; readonly targetConceptId?: string;
+  readonly anchorId: string; readonly anchorTitle: string; readonly headline: string;
+  readonly bridgeExplanation: string; readonly structuralMappings: readonly MasteryBridgeMapping[];
+  readonly analogyLimits: readonly string[]; readonly quickCheckPrompt: string; readonly sourceIds: readonly string[];
 };
 
 export type AdversarialUsage = {

@@ -1089,12 +1089,34 @@ export interface ResearchMaintenanceRunResponse {
   prepNoteId?: string | null;
 }
 
-export function runResearchMaintenance(signal?: AbortSignal) {
-  return api<ResearchMaintenanceRunResponse>('/research/maintenance/run', {
-    method: 'POST',
-    body: { requestId: requestId() },
-    ...(signal ? { signal } : {}),
-  });
+export async function runAdversarialActivity<TResult>(
+  body: Record<string, unknown> & { requestId: string },
+  signal?: AbortSignal,
+): Promise<TResult> {
+  try {
+    return await runDurableJob<TResult>('adversarial_activity', body.requestId, body, { ...(signal ? { signal } : {}) });
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
+      return api<TResult>('/activities/adversarial', { method: 'POST', body, ...(signal ? { signal } : {}) });
+    }
+    throw error;
+  }
+}
+
+export async function runResearchMaintenance(signal?: AbortSignal) {
+  const reqId = requestId();
+  try {
+    return await runDurableJob<ResearchMaintenanceRunResponse>('research_maintenance', reqId, { force: true }, { ...(signal ? { signal } : {}) });
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
+      return api<ResearchMaintenanceRunResponse>('/research/maintenance/run', {
+        method: 'POST',
+        body: { requestId: reqId },
+        ...(signal ? { signal } : {}),
+      });
+    }
+    throw error;
+  }
 }
 
 export type RecordFlowMasteryLevel = 'unknown' | 'fragile' | 'developing' | 'solid';

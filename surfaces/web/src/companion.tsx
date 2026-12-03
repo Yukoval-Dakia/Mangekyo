@@ -317,12 +317,10 @@ function ChatRoom({
   }
 
   const allowBackgroundUnderstanding = mode === 'companion';
-  const [selectedToolIds, setSelectedToolIds] = useState<string[]>([]);
-  const grants = useMemo(
+  const permitted = useMemo(
     () => (allSettings?.mcpServers ?? []).filter(s => s.enabled && s.allowedTools.length).map(({ id, url, allowedTools }) => ({ id, url, allowedTools })),
     [allSettings?.mcpServers],
   );
-  const permitted = useMemo(() => grants.filter(s => selectedToolIds.includes(s.id)), [grants, selectedToolIds]);
   const [openingRecord, setOpeningRecord] = useState(entry);
   const [keepForTurn, setKeepForTurn] = useState<string>();
   const lastRecord = recordFromSession(session?.currentObject);
@@ -415,7 +413,6 @@ function ChatRoom({
       chat.start(rawDraft, att, permitted, route, selectedRecord, bg);
     }
     setReviewingRoute(false);
-    setSelectedToolIds([]);
   }
 
   const historyList = chats.data ?? [];
@@ -536,19 +533,6 @@ function ChatRoom({
               <Button variant="text" size="sm" disabled={loadingRoute} onClick={() => void reviewNewRoute()}>确认后用新模型继续</Button>
             )}
             {routeError && <Banner tone="danger">{routeError}</Banner>}
-            {grants.length > 0 && (
-              <Disclosure className="companion-tools" variant="inline" summary={selectedToolIds.length ? `外部工具（已选 ${selectedToolIds.length}）` : '外部工具（可选）'}>
-                <fieldset disabled={inputLocked}>
-                  <p className="field-help">仅在本次对话生效，开启后所选服务会收到当前对话内容。</p>
-                  {grants.map(server => (
-                    <label key={server.id} className="workbook-check">
-                      <input type="checkbox" checked={selectedToolIds.includes(server.id)} onChange={e => setSelectedToolIds(curr => e.target.checked ? [...curr, server.id] : curr.filter(id => id !== server.id))} />
-                      <span>{allSettings?.mcpServers.find(c => c.id === server.id)?.label || '外部学习工具'}<br /><small>仅在本次对话中使用</small></span>
-                    </label>
-                  ))}
-                </fieldset>
-              </Disclosure>
-            )}
             {messageTooLong && <Banner tone="danger">问题超出长度上限，请缩短后发送。</Banner>}
             <textarea
               ref={textarea}

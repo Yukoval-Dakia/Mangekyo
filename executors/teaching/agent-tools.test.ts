@@ -102,10 +102,34 @@ it('calls Exa with bounded fields, hides credentials on success/401, and handles
   watchFetch().mockResolvedValueOnce(new Response('data: {"id":1,"result":{"content":[{"type":"text","text":"hit"}]}}\ndata: [DONE]\n', { headers: { 'content-type': 'text/event-stream' } }));
   expect(await createStudyTools({ allowSearch: true }).execute('exa_search', { query: 'test' })).toBe('hit');
   expect(readPythonEnvelope(`\n__MANGEKYO_RESULT__${JSON.stringify({ status: 'ok', stdout: 'seen __MANGEKYO_RESULT__ inside output', stderr: '', files: {}, images: {} })}\n`)).toMatchObject({ status: 'ok', stdout: 'seen __MANGEKYO_RESULT__ inside output' });
-  const remote = (name: string) => ({ server: { id: 's', url: 'https://s.test/mcp', allowedTools: [name] }, tool: { name, description: 'desc ' + name, inputSchema: { type: 'object' } }, stateful: false });
+  const remote = (name: string, description = 'desc ' + name, props: Record<string, unknown> = {}) => ({
+    server: { id: 's', url: 'https://s.test/mcp', allowedTools: [name] },
+    tool: { name, description, inputSchema: { type: 'object', properties: props } },
+    stateful: false,
+  });
   const discovery = studyToolDiscovery(new Map([['mcp_z_000000000001', remote('zeta')], ['mcp_a_000000000002', remote('alpha')]]));
   discovery.find('zeta'); discovery.find('alpha');
   expect(discovery.takeDefinitions().map(d => d.function.name)).toEqual(['mcp_a_000000000002', 'mcp_z_000000000001']);
+
+  const hybridRemotes = new Map([
+    ['mcp_n_000000000003', remote('notion_query_db', 'Query pages in a Notion workspace', { database_id: { type: 'string' } })],
+    ['mcp_p_000000000004', remote('plot_canvas', 'Render interactive 2D curves on SVG canvas', { expression: { type: 'string' } })],
+  ]);
+  const synDiscovery = studyToolDiscovery(hybridRemotes);
+  expect(JSON.parse(synDiscovery.find('查一下我的笔记').content).items[0]).toMatchObject({ name: 'mcp_n_000000000003', match: { by: 'keywords' } });
+
+  const embedSpy = vi.fn(async (texts: readonly string[], inputType: 'query' | 'document') =>
+    inputType === 'document'
+      ? texts.map(t => (t.includes('plot_canvas') ? [1, 0] : [0, 1]))
+      : texts.map(t => (t.includes('画函数图像') ? [0.99, 0.05] : [0, 0])));
+  const vecDiscovery = studyToolDiscovery(hybridRemotes, [], { embedTexts: embedSpy });
+  const semHit = JSON.parse((await vecDiscovery.findAsync('帮我画函数图像')).content);
+  expect(semHit.items[0]).toMatchObject({ name: 'mcp_p_000000000004', match: { by: 'semantic' } });
+  await vecDiscovery.findAsync('再画函数图像');
+  expect(embedSpy.mock.calls.filter(c => c[1] === 'document')).toHaveLength(1);
+
+  const failingDiscovery = studyToolDiscovery(hybridRemotes, [], { embedTexts: async () => { throw new Error('embed offline'); } });
+  expect(JSON.parse((await failingDiscovery.findAsync('找我的笔记')).content).items[0]).toMatchObject({ name: 'mcp_n_000000000003' });
 });
 
 it.skipIf(!hasDockerImage('python:3.12-alpine', { timeout: 3_000 }))(
