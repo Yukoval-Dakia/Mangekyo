@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { teachingProfile } from './provider.ts';
 import { readModelRoutes, type ModelRoutes, type ModelTask } from './model-routes.ts';
+import { inferModelCapabilities, type CapabilitySource, type ModelCapabilities } from './model-discovery.ts';
+export type { CapabilitySource, ModelCapabilities } from './model-discovery.ts';
 
 export type ProviderProtocol = 'openai' | 'anthropic';
 
@@ -13,6 +15,7 @@ export type ProviderProfile = {
   reasoningEffort: string;
   apiKey: string;
   credentialRevision?: string;
+  capabilities?: ModelCapabilities;
 };
 
 export type McpServer = {
@@ -41,6 +44,7 @@ export type ProviderSettings = {
   protocol: ProviderProtocol;
   reasoningEffort: string;
   apiKey: string;
+  capabilities?: ModelCapabilities;
   activeProviderId: string;
   providers: ProviderProfile[];
   mcpServers: McpServer[];
@@ -127,6 +131,51 @@ function booleanOf(value: unknown, label: string) {
   return value;
 }
 
+function intRange(value: unknown, label: string, min: number, max: number) {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error(`${label}须在 ${min} 到 ${max} 之间。`);
+  }
+  return value;
+}
+
+function readCapabilities(value: unknown): ModelCapabilities | undefined {
+  if (value === undefined || value === null) return undefined;
+  const raw = object(value, '模型能力参数格式无效。');
+  const contextWindow = intRange(raw.contextWindow, '上下文窗口', 1024, 10_000_000);
+  const maxOutputTokens = intRange(raw.maxOutputTokens, '最大输出', 128, 2_000_000);
+  const autoCompactTokenLimit = raw.autoCompactTokenLimit === undefined || raw.autoCompactTokenLimit === null
+    ? undefined
+    : intRange(raw.autoCompactTokenLimit, '自动压缩阈值', 1024, contextWindow);
+  const supportsVision = raw.supportsVision === undefined ? false : booleanOf(raw.supportsVision, '视觉能力开关');
+  const supportsReasoning = raw.supportsReasoning === undefined ? false : booleanOf(raw.supportsReasoning, '推理能力开关');
+  const supportsTools = raw.supportsTools === undefined ? true : booleanOf(raw.supportsTools, '工具能力开关');
+  const supportsPromptCaching = raw.supportsPromptCaching === undefined ? undefined : booleanOf(raw.supportsPromptCaching, '缓存能力开关');
+  let reasoningLevels: string[] | undefined;
+  if (raw.reasoningLevels !== undefined) {
+    if (!Array.isArray(raw.reasoningLevels) || raw.reasoningLevels.length > 16) throw new Error('思考深度列表无效。');
+    reasoningLevels = [...new Set(raw.reasoningLevels.map(lvl => effortOf(lvl)))];
+  }
+  let inputModalities: string[] | undefined;
+  if (raw.inputModalities !== undefined) {
+    if (!Array.isArray(raw.inputModalities) || raw.inputModalities.length > 16) throw new Error('输入模态列表无效。');
+    inputModalities = [...new Set(raw.inputModalities.map(m => text(m, '输入模态', 32).toLowerCase()))];
+  }
+  const source: CapabilitySource | undefined =
+    raw.source === 'endpoint' || raw.source === 'catalog' || raw.source === 'manual' ? raw.source : undefined;
+  return {
+    contextWindow,
+    maxOutputTokens,
+    ...(autoCompactTokenLimit === undefined ? {} : { autoCompactTokenLimit }),
+    supportsVision,
+    supportsReasoning,
+    ...(reasoningLevels?.length ? { reasoningLevels } : {}),
+    supportsTools,
+    ...(supportsPromptCaching === undefined ? {} : { supportsPromptCaching }),
+    ...(inputModalities?.length ? { inputModalities } : {}),
+    ...(source === undefined ? {} : { source }),
+  };
+}
+
 function toolsOf(value: unknown) {
   if (!Array.isArray(value) || value.length > maximumItems) throw new Error('MCP 工具清单格式无效。');
   const tools: string[] = [];
@@ -183,6 +232,10 @@ function readProvider(value: unknown, index: number): ProviderProfile {
         : effortOf(saved.reasoningEffort),
     apiKey: saved.apiKey === undefined ? '' : secret(saved.apiKey, '模型密钥'),
     ...(saved.credentialRevision === undefined ? {} : {credentialRevision: identifierOf(saved.credentialRevision)}),
+    ...(saved.capabilities === undefined ? {} : (() => {
+      const caps = readCapabilities(saved.capabilities);
+      return caps ? { capabilities: caps } : {};
+    })()),
   };
 }
 
@@ -256,6 +309,7 @@ export function flatten(stored: StoredSettings, task?: ModelTask, fallbackExaKey
   const profileId = (task && stored.routes?.[task]) || stored.activeProviderId;
   const active =
     stored.providers.find((provider) => provider.id === profileId) ?? stored.providers[0]!;
+  const resolveCaps = (p: ProviderProfile): ModelCapabilities => p.capabilities ?? inferModelCapabilities(p.model, p.protocol);
   return {
     ...(stored.routes ? {routes: stored.routes} : {}),
     baseUrl: active.baseUrl,
@@ -263,8 +317,9 @@ export function flatten(stored: StoredSettings, task?: ModelTask, fallbackExaKey
     protocol: active.protocol,
     reasoningEffort: active.reasoningEffort,
     apiKey: active.apiKey,
+    capabilities: resolveCaps(active),
     activeProviderId: active.id,
-    providers: stored.providers.map((provider) => ({ ...provider })),
+    providers: stored.providers.map((provider) => ({ ...provider, capabilities: resolveCaps(provider) })),
     mcpServers: stored.mcpServers.map((server) => ({ ...server, allowedTools: [...server.allowedTools] })),
     exaApiKey: stored.exaApiKey === undefined ? fallbackExaKey : stored.exaApiKey,
     allowSearch: stored.allowSearch,
@@ -278,6 +333,7 @@ export function publicSettings(settings: ProviderSettings) {
     model: settings.model,
     protocol: settings.protocol,
     reasoningEffort: settings.reasoningEffort,
+    ...(settings.capabilities ? { capabilities: settings.capabilities } : {}),
     activeProviderId: settings.activeProviderId,
     accountRevision: providerAccount(settings)?.accountRevision,
     providers: settings.providers.map((provider) => ({
@@ -287,6 +343,7 @@ export function publicSettings(settings: ProviderSettings) {
       protocol: provider.protocol,
       model: provider.model,
       reasoningEffort: provider.reasoningEffort,
+      ...(provider.capabilities ? { capabilities: provider.capabilities } : {}),
       accountRevision: provider.credentialRevision,
       hasKey: Boolean(provider.apiKey),
     })),
@@ -314,6 +371,11 @@ function mergeProvider(existing: ProviderProfile | undefined, value: unknown): P
   const destinationChanged = existing !== undefined && (existing.baseUrl !== baseUrl || existing.protocol !== protocol);
   const apiKey = input.apiKey === undefined ? (destinationChanged ? '' : existing?.apiKey ?? '') : secret(input.apiKey, '模型密钥');
   const label = optionalLabel(input.label);
+  const capabilities = input.capabilities !== undefined
+    ? readCapabilities(input.capabilities)
+    : existing?.model === model && existing?.protocol === protocol
+      ? existing.capabilities
+      : inferModelCapabilities(model, protocol);
   return {
     id: existing?.id ?? (input.id === undefined ? randomUUID() : identifierOf(input.id)),
     label: label ?? existing?.label ?? '默认模型',
@@ -327,6 +389,7 @@ function mergeProvider(existing: ProviderProfile | undefined, value: unknown): P
     apiKey,
     credentialRevision: existing?.credentialRevision && !destinationChanged && apiKey === existing.apiKey
       ? existing.credentialRevision : randomUUID(),
+    ...(capabilities ? { capabilities } : {}),
   };
 }
 
@@ -379,7 +442,7 @@ export function mergeSettings(prior: StoredSettings, input: Record<string, unkno
   if (input.providers !== undefined) {
     providers = mergeProviderList(prior.providers, input.providers);
   } else if (
-    ['baseUrl', 'apiKey', 'model', 'reasoningEffort', 'reasoning_effort', 'protocol'].some(
+    ['baseUrl', 'apiKey', 'model', 'reasoningEffort', 'reasoning_effort', 'protocol', 'capabilities'].some(
       (field) => input[field] !== undefined,
     )
   ) {

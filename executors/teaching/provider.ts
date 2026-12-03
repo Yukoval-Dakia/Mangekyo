@@ -1,5 +1,6 @@
 import { readProviderCompletion } from './provider-stream.ts';
 import { requestAnthropicCompletion } from './anthropic-provider.ts';
+import type { ModelCapabilities } from './model-discovery.ts';
 
 const providerTimeoutMs = 180_000;
 
@@ -18,6 +19,8 @@ export type TeachingProvider = {
   model?: string;
   /** Reasoning level passed through to the selected route; 'default' omits it. */
   reasoningEffort?: string;
+  /** Model capabilities (context window, max output, vision/reasoning/tools) from discovery or catalog. */
+  capabilities?: ModelCapabilities;
 };
 
 export type TeachingProfile = { model: string; reasoningEffort: string };
@@ -66,8 +69,9 @@ export function profileFor(provider: TeachingProvider): TeachingProfile {
   if (!providerIdentifier(model, provider.apiKey)) {
     throw new TeachingError('provider_configuration', '教学模型名称无效。');
   }
-  const reasoningEffort = provider.reasoningEffort ??
+  const rawEffort = provider.reasoningEffort ??
     (model === teachingProfile.model ? teachingProfile.reasoningEffort : 'default');
+  const reasoningEffort = provider.capabilities?.supportsReasoning === false ? 'default' : rawEffort;
   if (!reasoningEffortPattern.test(reasoningEffort)) {
     throw new TeachingError('provider_configuration', '教学模型思考强度无效。');
   }

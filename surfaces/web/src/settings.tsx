@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { api, ApiError, type Settings } from './api';
+import { api, ApiError, type DiscoveredModel, type DiscoverModelsResponse, type ModelCapabilities, type Settings } from './api';
 import { Icon } from './icons';
 import { McpToolPicker } from './mcp-tool-picker';
 import { taskLabels, type ModelTask } from './model-route';
@@ -42,7 +42,22 @@ const effortLabels: Record<string, string> = {
   high: '高',
   xhigh: '很高',
   max: '最高',
+  ultra: '极限',
 };
+
+function formatTokenCount(tokens: number | undefined): string {
+  if (!tokens || !Number.isFinite(tokens)) return '未知';
+  if (tokens >= 1_000_000) {
+    const m = tokens / 1_000_000;
+    return `${Number.isInteger(m) ? m : m.toFixed(m >= 10 ? 0 : 1)}M`;
+  }
+  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}K`;
+  return String(tokens);
+}
+
+function sameCapabilities(a?: ModelCapabilities, b?: ModelCapabilities): boolean {
+  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
 
 const sections = [
   { id: 'models', label: '模型', icon: 'chat' },
@@ -74,7 +89,7 @@ function isDraftDirty(draft: SettingsDraft | undefined, original: SettingsDraft 
     if (
       a.id !== b.id || a.label !== b.label || a.baseUrl !== b.baseUrl ||
       a.protocol !== b.protocol || a.model !== b.model || a.reasoningEffort !== b.reasoningEffort ||
-      a.apiKey !== b.apiKey || a.removeKey !== b.removeKey
+      a.apiKey !== b.apiKey || a.removeKey !== b.removeKey || !sameCapabilities(a.capabilities, b.capabilities)
     ) return true;
   }
   for (let i = 0; i < draft.mcpServers.length; i++) {
@@ -491,11 +506,83 @@ function ProviderCard({ provider, active, open, canRemove, disabled, onActivate,
   onChange: (update: Partial<ProviderDraft>) => void;
 }) {
   const [showKey, setShowKey] = useState(false);
+  const [discovering, setDiscovering] = useState(false);
+  const [discoverError, setDiscoverError] = useState('');
+  const [discovered, setDiscovered] = useState<DiscoveredModel[] | null>(null);
+  const [modelFilter, setModelFilter] = useState('');
   const destinationChanged = provider.hasKey && (provider.protocol !== provider.savedProtocol || !sameEndpoint(provider.baseUrl, provider.savedBaseUrl));
   const configured = keyConfigured(provider);
   const trimmedUrl = provider.baseUrl.trim();
   const missingV1 = /^https?:\/\/(?:api\.deepseek\.com|api\.openai\.com|127\.0\.0\.1:11434|localhost:11434)\/?$/i.test(trimmedUrl);
   const looksAnthropicKey = provider.apiKey.trim().startsWith('sk-ant-') && provider.protocol !== 'anthropic';
+  const caps = provider.capabilities;
+
+  function applyDiscoveredModel(item: DiscoveredModel) {
+    const levels = item.capabilities.reasoningLevels;
+    let nextEffort = provider.reasoningEffort;
+    if (!item.capabilities.supportsReasoning) {
+      nextEffort = 'default';
+    } else if (levels?.length && nextEffort !== 'default' && !levels.includes(nextEffort)) {
+      nextEffort = levels.includes('high') ? 'high' : levels[0]!;
+    }
+    onChange({
+      model: item.id,
+      capabilities: item.capabilities,
+      reasoningEffort: nextEffort,
+    });
+  }
+
+  async function fetchModels() {
+    if (!trimmedUrl || discovering) return;
+    setDiscovering(true);
+    setDiscoverError('');
+    try {
+      const result = await api<DiscoverModelsResponse>('/settings/models', {
+        method: 'POST',
+        body: {
+          id: provider.id,
+          baseUrl: trimmedUrl,
+          protocol: provider.protocol,
+          ...(provider.apiKey.trim() ? { apiKey: provider.apiKey.trim() } : {}),
+        },
+      });
+      setDiscovered(result.models);
+      setModelFilter('');
+      const exact = result.models.find(m => m.id === provider.model.trim());
+      if (exact) applyDiscoveredModel(exact);
+      if (result.models.length === 0) setDiscoverError('服务端返回了空的模型列表。');
+    } catch (failure) {
+      setDiscoverError(failure instanceof ApiError ? failure.message : '无法拉取模型列表，请检查地址与密钥。');
+    } finally {
+      setDiscovering(false);
+    }
+  }
+
+  function updateCaps(patch: Partial<ModelCapabilities>) {
+    const base: ModelCapabilities = caps ?? {
+      contextWindow: 128_000,
+      maxOutputTokens: 8_192,
+      supportsVision: false,
+      supportsReasoning: false,
+      supportsTools: true,
+    };
+    onChange({ capabilities: { ...base, ...patch, source: 'manual' } });
+  }
+
+  const visibleModels = useMemo(() => {
+    if (!discovered) return [];
+    const q = modelFilter.trim().toLowerCase();
+    return q
+      ? discovered.filter(m => m.id.toLowerCase().includes(q) || m.displayName.toLowerCase().includes(q))
+      : discovered;
+  }, [discovered, modelFilter]);
+
+  const effortChoices = useMemo(() => {
+    const allowed = caps?.reasoningLevels?.length ? ['default', ...caps.reasoningLevels] : Object.keys(effortLabels);
+    const set = new Set(allowed);
+    if (provider.reasoningEffort) set.add(provider.reasoningEffort);
+    return [...set];
+  }, [caps?.reasoningLevels, provider.reasoningEffort]);
 
   return (
     <div className={`settings-card${active ? ' active' : ''}`}>
@@ -565,16 +652,84 @@ function ProviderCard({ provider, active, open, canRemove, disabled, onActivate,
 
             <label className="field">
               <span>模型名称</span>
-              <input
-                type="text"
-                required
-                maxLength={200}
-                value={provider.model}
-                placeholder="例如 deepseek-chat / gpt-4o"
-                disabled={disabled}
-                onChange={event => onChange({ model: event.target.value })}
-              />
+              <div className="settings-secret-row">
+                <input
+                  type="text"
+                  required
+                  maxLength={200}
+                  value={provider.model}
+                  placeholder="例如 deepseek-chat / gpt-4o"
+                  disabled={disabled}
+                  onChange={event => onChange({ model: event.target.value, capabilities: undefined })}
+                />
+                <Button
+                  variant="tonal"
+                  size="sm"
+                  loading={discovering}
+                  disabled={disabled || !trimmedUrl || discovering}
+                  onClick={() => void fetchModels()}
+                >
+                  {discovering ? '获取中…' : '自动获取模型'}
+                </Button>
+              </div>
             </label>
+
+            {caps && (
+              <div className="settings-cap-badges" aria-label="模型自动配置属性">
+                <Chip tone="sage">{formatTokenCount(caps.contextWindow)} 上下文</Chip>
+                <Chip>{formatTokenCount(caps.maxOutputTokens)} 输出</Chip>
+                {caps.supportsVision && <Chip>视觉</Chip>}
+                {caps.supportsReasoning && <Chip>深度思考</Chip>}
+                {caps.supportsTools && <Chip>工具</Chip>}
+                {caps.source && (
+                  <span className="settings-cap-source">
+                    {caps.source === 'endpoint' ? '服务端自动配置' : caps.source === 'manual' ? '已手动微调' : '标准目录推断'}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {discoverError && <p className="error-text" role="alert">{discoverError}</p>}
+
+            {discovered && discovered.length > 0 && (
+              <div className="settings-model-picker" aria-label="可用模型列表">
+                <div className="settings-model-picker-head">
+                  <input
+                    type="search"
+                    value={modelFilter}
+                    placeholder={`筛选 ${discovered.length} 个可用模型…`}
+                    onChange={event => setModelFilter(event.target.value)}
+                  />
+                  <Button variant="text" size="sm" onClick={() => setDiscovered(null)}>收起</Button>
+                </div>
+                <div className="settings-model-list" role="listbox" aria-label="选择模型">
+                  {visibleModels.slice(0, 60).map(item => {
+                    const selected = item.id === provider.model.trim();
+                    return (
+                      <button
+                        type="button"
+                        key={item.id}
+                        role="option"
+                        aria-selected={selected}
+                        className={`settings-model-option${selected ? ' selected' : ''}`}
+                        onClick={() => { applyDiscoveredModel(item); setDiscovered(null); }}
+                      >
+                        <span className="settings-model-title">
+                          <strong>{item.displayName}</strong>
+                          {item.displayName !== item.id && <code>{item.id}</code>}
+                        </span>
+                        <span className="settings-model-meta">
+                          {formatTokenCount(item.capabilities.contextWindow)} · 输出 {formatTokenCount(item.capabilities.maxOutputTokens)}
+                          {item.capabilities.supportsVision ? ' · 视觉' : ''}
+                          {item.capabilities.supportsReasoning ? ' · 推理' : ''}
+                        </span>
+                      </button>
+                    );
+                  })}
+                  {visibleModels.length === 0 && <p className="field-help">没有匹配的模型。</p>}
+                </div>
+              </div>
+            )}
 
             <label className="field">
               <span>API 密钥</span>
@@ -622,7 +777,7 @@ function ProviderCard({ provider, active, open, canRemove, disabled, onActivate,
                     : '需要身份验证时填写，保存后不再明文显示。'}
             </p>
 
-            <Disclosure className="settings-disclosure" summary="高级连接与思考深度">
+            <Disclosure className="settings-disclosure" summary="高级连接、上下文窗口与思考深度">
               <div className="settings-grid">
                 <label className="field">
                   <span>接口格式</span>
@@ -639,17 +794,74 @@ function ProviderCard({ provider, active, open, canRemove, disabled, onActivate,
                   <span>思考深度</span>
                   <select
                     value={provider.reasoningEffort}
-                    disabled={disabled}
+                    disabled={disabled || caps?.supportsReasoning === false}
                     onChange={event => onChange({ reasoningEffort: event.target.value })}
                   >
-                    {!Object.hasOwn(effortLabels, provider.reasoningEffort) && provider.reasoningEffort && (
-                      <option value={provider.reasoningEffort}>{provider.reasoningEffort}</option>
-                    )}
-                    {Object.entries(effortLabels).map(([effort, label]) => (
-                      <option key={effort} value={effort}>{label}</option>
+                    {effortChoices.map(effort => (
+                      <option key={effort} value={effort}>{effortLabels[effort] ?? effort}</option>
                     ))}
                   </select>
                 </label>
+                <label className="field">
+                  <span>上下文窗口（tokens）</span>
+                  <input
+                    type="number"
+                    min={1024}
+                    max={10000000}
+                    step={1024}
+                    disabled={disabled}
+                    value={caps?.contextWindow ?? 128000}
+                    onChange={event => {
+                      const n = Math.floor(Number(event.target.value));
+                      if (Number.isFinite(n) && n >= 1024) updateCaps({ contextWindow: Math.min(10_000_000, n) });
+                    }}
+                  />
+                </label>
+                <label className="field">
+                  <span>最大输出（tokens）</span>
+                  <input
+                    type="number"
+                    min={128}
+                    max={2000000}
+                    step={256}
+                    disabled={disabled}
+                    value={caps?.maxOutputTokens ?? 8192}
+                    onChange={event => {
+                      const n = Math.floor(Number(event.target.value));
+                      if (Number.isFinite(n) && n >= 128) updateCaps({ maxOutputTokens: Math.min(2_000_000, n) });
+                    }}
+                  />
+                </label>
+                <label className="field">
+                  <span>自动压缩阈值（tokens，可选）</span>
+                  <input
+                    type="number"
+                    min={1024}
+                    max={caps?.contextWindow ?? 10000000}
+                    step={1024}
+                    disabled={disabled}
+                    placeholder="默认按可用窗口 85%"
+                    value={caps?.autoCompactTokenLimit ?? ''}
+                    onChange={event => {
+                      if (!event.target.value.trim()) {
+                        const rest = { ...(caps ?? { contextWindow: 128_000, maxOutputTokens: 8_192, supportsVision: false, supportsReasoning: false, supportsTools: true }) };
+                        delete rest.autoCompactTokenLimit;
+                        onChange({ capabilities: { ...rest, source: 'manual' } });
+                        return;
+                      }
+                      const n = Math.floor(Number(event.target.value));
+                      if (Number.isFinite(n) && n >= 1024) updateCaps({ autoCompactTokenLimit: n });
+                    }}
+                  />
+                </label>
+                <div className="field">
+                  <span>模型能力开关</span>
+                  <div className="settings-cap-toggles">
+                    <label><input type="checkbox" checked={Boolean(caps?.supportsVision)} disabled={disabled} onChange={e => updateCaps({ supportsVision: e.target.checked })} /> 视觉</label>
+                    <label><input type="checkbox" checked={Boolean(caps?.supportsReasoning)} disabled={disabled} onChange={e => updateCaps({ supportsReasoning: e.target.checked })} /> 深度思考</label>
+                    <label><input type="checkbox" checked={caps?.supportsTools ?? true} disabled={disabled} onChange={e => updateCaps({ supportsTools: e.target.checked })} /> 工具调用</label>
+                  </div>
+                </div>
               </div>
             </Disclosure>
 

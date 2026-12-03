@@ -129,6 +129,7 @@ function providerPayload(provider: ProviderDraft): ProviderProfileInput {
     model: provider.model.trim(),
     reasoningEffort: provider.reasoningEffort.trim(),
     ...(provider.removeKey || key ? { apiKey: key } : {}),
+    ...(provider.capabilities ? { capabilities: provider.capabilities } : {}),
   };
 }
 

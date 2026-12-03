@@ -193,6 +193,117 @@
     gap: 6px;
   }
 
+  .settings-cap-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .settings-cap-source {
+    font-size: var(--type-label-sm);
+    color: var(--on-surface-variant);
+    margin-left: 2px;
+  }
+
+  .settings-cap-toggles {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    min-height: 44px;
+    font-size: var(--type-body-sm);
+  }
+
+  .settings-cap-toggles label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+  }
+
+  .settings-cap-toggles input {
+    width: 16px;
+    height: 16px;
+    min-height: 0;
+    accent-color: var(--primary);
+  }
+
+  .settings-model-picker {
+    display: grid;
+    gap: 8px;
+    padding: 10px;
+    border-radius: var(--shape-md);
+    border: 1px solid var(--outline-variant);
+    background: var(--surface-container-lowest);
+  }
+
+  .settings-model-picker-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .settings-model-picker-head input {
+    flex: 1;
+    min-height: 36px;
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--shape-sm);
+    padding-inline: 10px;
+    background: var(--surface-container-low);
+    color: var(--on-surface);
+    font-size: var(--type-body-sm);
+  }
+
+  .settings-model-list {
+    display: grid;
+    gap: 4px;
+    max-height: 220px;
+    overflow-y: auto;
+  }
+
+  .settings-model-option {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid transparent;
+    border-radius: var(--shape-sm);
+    background: transparent;
+    color: var(--on-surface);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .settings-model-option:hover {
+    background: var(--surface-container-low);
+  }
+
+  .settings-model-option.selected {
+    background: var(--primary-container);
+    border-color: var(--primary);
+  }
+
+  .settings-model-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+    font-size: var(--type-body-sm);
+  }
+
+  .settings-model-title code {
+    font-size: 12px;
+    color: var(--on-surface-variant);
+  }
+
+  .settings-model-meta {
+    font-size: 12px;
+    color: var(--on-surface-variant);
+  }
+
   .settings-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));

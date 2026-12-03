@@ -20,6 +20,7 @@ import {createLearningTurn, learningArguments, learningRecovery, runLearningBatc
 import {adaptWorkspaceResult, learningToolFallback, narrowWorkspaceDefinitions, saveBeliefDefinition, toolFailure,
   type LearningTools} from './learning-tools.ts';
 import {collectAllowedCitationIds, sanitizeInlineCitations, stripIncompleteCiteSuffix} from './inline-citations.ts';
+import {computeContextBudget, manageAgentContextWindow} from './context-manager.ts';
 import {companionInlineCitationGuidance} from './prompt.ts';
 const identityOrScore = /[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:\+?\d[\s()-]*){8,}|\b(?:my|our|student['’]s)\b|(?:姓名|学号|身份证|手机号|我叫|我的|学生姓名|(?:考了|得分|成绩|分数)\s*[:：]?\s*\d+|\d+\s*分|(?:得分|分数)\s*\d+)/iu;
 const namePattern = /(?:我是|我叫|我叫作|姓名[为是：:]?|学生叫|学生姓名[为是：:]?)([A-Za-z][a-z]{1,24}|[\p{Script=Han}]{2,4})/u;
@@ -238,15 +239,22 @@ async function runStudyRounds(initial: Message[], options: StudyRunOptions, stre
   }
 
   type PreparedRound = ReturnType<typeof prepareRound>;
-  const transformContext = ({ definitions }: PreparedRound) =>
-    definitions.length ? projectWorkspaceContext(messages, previews) : messages;
+  const ctxBudget = computeContextBudget(options.provider.capabilities);
+  const transformContext = ({ definitions }: PreparedRound) => {
+    const projected = definitions.length ? projectWorkspaceContext(messages, previews) : messages;
+    return manageAgentContextWindow(projected, options.provider.capabilities).messages;
+  };
 
   async function streamModel(round: number, { definitions, available }: PreparedRound, context: ReturnType<typeof transformContext>) {
     const wireMessages = anthropic
       ? context
       : projectChatImages(context).map(msg => msg.role === 'system' && 'cache' in msg ? { role: msg.role, content: msg.content } : msg);
+    const requestedMaxOut = options.maxCompletionTokens ?? 4096;
+    const effectiveMaxOut = options.provider.capabilities?.maxOutputTokens
+      ? Math.min(requestedMaxOut, ctxBudget.maxOutputTokens)
+      : requestedMaxOut;
     const body = JSON.stringify({ model, ...(reasoningEffort === 'default' ? {} : {reasoning_effort: reasoningEffort}), stream: true,
-      ...(!anthropic ? { stream_options: { include_usage: true } } : {}), max_completion_tokens: options.maxCompletionTokens ?? 4096,
+      ...(!anthropic ? { stream_options: { include_usage: true } } : {}), max_completion_tokens: effectiveMaxOut,
       messages: wireMessages,
       ...(available ? { tools: definitions, ...(allowParallelCalls ? {} : { parallel_tool_calls: false }) } : {}) });
     const index = round * stride;

@@ -10,6 +10,32 @@ export interface TeachingCase {
 
 export type ProviderProtocol = "openai" | "anthropic";
 
+export interface ModelCapabilities {
+  contextWindow: number;
+  maxOutputTokens: number;
+  autoCompactTokenLimit?: number;
+  supportsVision: boolean;
+  supportsReasoning: boolean;
+  reasoningLevels?: string[];
+  supportsTools: boolean;
+  supportsPromptCaching?: boolean;
+  inputModalities?: string[];
+  source?: 'endpoint' | 'catalog' | 'manual';
+}
+
+export interface DiscoveredModel {
+  id: string;
+  displayName: string;
+  ownedBy?: string;
+  capabilities: ModelCapabilities;
+}
+
+export interface DiscoverModelsResponse {
+  models: DiscoveredModel[];
+  sourceUrl: string;
+  protocol: ProviderProtocol;
+}
+
 export interface ProviderProfileSummary {
   accountRevision?: string;
   id: string;
@@ -18,6 +44,7 @@ export interface ProviderProfileSummary {
   protocol: ProviderProtocol;
   model: string;
   reasoningEffort: string;
+  capabilities?: ModelCapabilities | undefined;
   hasKey: boolean;
 }
 
@@ -37,6 +64,7 @@ export interface Settings {
   model: string;
   protocol: ProviderProtocol;
   reasoningEffort: string;
+  capabilities?: ModelCapabilities | undefined;
   activeProviderId: string;
   providers: ProviderProfileSummary[];
   mcpServers: McpServerSummary[];
@@ -53,6 +81,7 @@ export interface ProviderProfileInput {
   model?: string;
   reasoningEffort?: string;
   apiKey?: string;
+  capabilities?: ModelCapabilities | undefined;
 }
 
 export interface McpServerInput {

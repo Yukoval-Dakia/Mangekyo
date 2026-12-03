@@ -15,6 +15,7 @@ import { evaluateCrisisSupport } from './crisis-support.ts';
 import { providerEndpoint, TeachingError } from './provider.ts';
 import { mcpRevision, resolveMcpGrants, sameRoute } from './provider-consent.ts';
 import type { ProviderSettings } from './provider-settings.ts';
+import { computeContextBudget } from './context-manager.ts';
 import type { TeachingFeedback } from './session-feedback.ts';
 import { learningToolError } from './tool-error.ts';
 import { ChangedEvidence } from './turn-errors.ts';
@@ -459,7 +460,8 @@ export async function walkCompanionHistory<
   const coveredReplies = new Set<string>();
   let previousId = submission.parentId;
   let historyBytes = 0;
-  const historyLimit = submission.workspaceRevision ? 32 : 3;
+  const ctxBudget = computeContextBudget(settings.capabilities);
+  const historyLimit = submission.workspaceRevision ? ctxBudget.historyMaxTurns : 3;
 
   for (let count = 0; previousId && count < historyLimit; count++) {
     const prior = await ports.readPriorTurn(previousId);
@@ -512,7 +514,10 @@ export async function walkCompanionHistory<
       continue;
     }
     historyBytes += Buffer.byteLength(previous.answer) + Buffer.byteLength(response.message);
-    if (submission.workspaceRevision && count > 0 && historyBytes > 12 * 1024) break;
+    if (submission.workspaceRevision && count > 0 && historyBytes > ctxBudget.historyMaxBytes) {
+      if (!historyNotice) historyNotice = '较早的对话已超出当前窗口预算，可按需重新检索历史记录。';
+      break;
+    }
     const priorMemory = response.reads.find(item => item.id === memoryId);
     if (priorMemory && priorMemory.text !== preference) break;
     if (response.learningMemoryDigest && response.learningMemoryDigest !== learningMemoryDigest) {
@@ -534,7 +539,7 @@ export async function walkCompanionHistory<
       }
       const witnesses: TWitness[] = [...(response.workspaceBasis ?? []), ...notion];
       const revisions = new Set([...priorBasis.values(), ...witnesses].map(witness => `${witness.id}:${witness.rev}`));
-      if (revisions.size > 48) {
+      if (revisions.size > ctxBudget.historyMaxRevisions) {
         historyNotice = '较早的学习记录可按需重新检索，本轮从最近的对话继续。';
         break;
       }

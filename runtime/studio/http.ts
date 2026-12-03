@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url';
 import type { PythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import { offlineCrisisSupportCard } from '../../executors/teaching/crisis-support.ts';
 import { browseMcpTools } from '../../executors/teaching/mcp-client.ts';
+import { discoverProviderModels } from '../../executors/teaching/model-discovery.ts';
 import { exportLearnerArchive } from '../../kernel/src/export-archive.ts';
 import { createLocalSpaHttpServer } from '../../kernel/src/http-kit.ts';
 import type { Db, DeclarationSurface } from '../../kernel/src/host-api.ts';
@@ -249,6 +250,23 @@ export function serve(
   get('/api/practice/riding', () => practice.read());
   offline('/api/practice/riding', input => practice.submit(input));
   get('/api/settings', async () => publicSettings((await db.tx({ learner: studioLearner }, tx => freezeProviderAccount(tx))).settings));
+  post('/api/settings/models', async input => {
+    if (typeof input.baseUrl !== 'string' || !input.baseUrl.trim()) throw new RequestError(400, '请先填写模型接口地址。');
+    const baseUrl = input.baseUrl.trim();
+    const protocol = input.protocol === 'anthropic' ? 'anthropic' : 'openai';
+    const rawKey = typeof input.apiKey === 'string' && input.apiKey.trim() ? input.apiKey.trim() : undefined;
+    const saved = !rawKey && typeof input.id === 'string'
+      ? (await loadSettings().catch(() => undefined))?.providers.find(
+        p => p.id === input.id && p.protocol === protocol && p.baseUrl.replace(/\/+$/, '') === baseUrl.replace(/\/+$/, ''),
+      )
+      : undefined;
+    const apiKey = rawKey ?? saved?.apiKey;
+    try {
+      return await discoverProviderModels({ baseUrl, protocol, ...(apiKey ? { apiKey } : {}) });
+    } catch (error) {
+      throw new RequestError(422, error instanceof Error ? error.message : '无法读取模型列表。');
+    }
+  });
   post('/api/settings/mcp-tools', async input => {
     if (typeof input.id !== 'string' || typeof input.url !== 'string' || (input.token !== undefined && typeof input.token !== 'string'))
       throw new RequestError(400, 'MCP 地址或凭据无效。');
