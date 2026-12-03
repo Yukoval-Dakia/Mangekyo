@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { learnerId } from '../../../kernel/src/declarations/ids.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { utilizationPrior } from '../ranking.ts';
+import { readEmbeddingCoverage, syncRetrievalEmbeddings } from '../embedding-backfill.ts';
 import { recallStudyCandidates } from '../retrieve.ts';
 
 const learner = learnerId('00000000000000000000000021');
@@ -62,4 +63,29 @@ it.skipIf(!testDatabaseUrl)('clears direct and transitive retrieval rows in the 
         expect(result.items).toEqual([]);
       }));
     }
+  }));
+
+it.skipIf(!testDatabaseUrl)('backfills missing retrieval_embeddings and supports dual-model coexistence on model switch', () =>
+  withLearnerDatabase(learner, async db => {
+    await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+      for (const [id, type, data] of [
+        ['src-bf', 'activity.organizerNote', { markdown: '导数笔记' }],
+        ['c-bf', 'content.asset', { kind: 'concept', title: '洛必达法则', blocks: [], basis: [{ id: 'src-bf', rev: 1, epoch: '0', type: 'activity.organizerNote' }] }],
+      ] as const) {
+        await tx.insert('facts', { learner_id: learner, id, type, current_rev: 1, purpose: ['teaching', 'storage'], created_tick: tick, changed_tick: tick });
+        await tx.insert('fact_revs', { learner_id: learner, fact_id: id, rev: 1, data: JSON.stringify(data), purpose: ['teaching', 'storage'],
+          sticky: false, kind: 'value', author: 'learner', command_id: id, tick });
+      }
+    }));
+    const mockFetch = (model: string, vec: number[]): typeof fetch => (async () =>
+      new Response(JSON.stringify({ model, data: [{ index: 0, embedding: vec }] }), { status: 200 })) as typeof fetch;
+    const envA = { MANGEKYO_EMBEDDING_URL: 'http://127.0.0.1:4391', MANGEKYO_EMBEDDING_MODEL: 'embed-a', MANGEKYO_EMBEDDING_DIM: '32' };
+    const envB = { MANGEKYO_EMBEDDING_URL: 'http://127.0.0.1:4391', MANGEKYO_EMBEDDING_MODEL: 'embed-b', MANGEKYO_EMBEDDING_DIM: '64' };
+    const vec32 = Array.from({ length: 32 }, (_, i) => (i === 0 ? 1 : 0));
+    const vec64 = Array.from({ length: 64 }, (_, i) => (i === 1 ? 1 : 0));
+    expect(await syncRetrievalEmbeddings(db, learner, { env: envA, fetchImpl: mockFetch('embed-a', vec32) })).toMatchObject({ ok: true, model: 'embed-a', dim: 32, indexed: 1, remaining: 0 });
+    expect(await syncRetrievalEmbeddings(db, learner, { env: envB, fetchImpl: mockFetch('embed-b', vec64) })).toMatchObject({ ok: true, model: 'embed-b', dim: 64, indexed: 1, remaining: 0 });
+    const cov = await readEmbeddingCoverage(db, learner, envB);
+    expect(cov).toMatchObject({ configured: true, model: 'embed-b', dim: 64, totalIndexed: 1, activeEmbedded: 1, missingForActive: 0 });
+    expect(cov.modelsInStore).toEqual([{ model: 'embed-a', dim: 32, count: 1 }, { model: 'embed-b', dim: 64, count: 1 }]);
   }));

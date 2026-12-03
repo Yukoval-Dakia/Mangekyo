@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { embedTextLocal, normalizeVector, resolveLocalEmbeddingConfig, withOptionalQueryEmbedding } from './embedding-client.ts';
+import { embedTextLocal, embedTextsLocal, normalizeVector, resolveLocalEmbeddingConfig, withOptionalQueryEmbedding } from './embedding-client.ts';
 
 describe('memory-engine local STEM embedding client', () => {
   it('enforces loopback-only URLs and fails closed when unset or remote', () => {
@@ -20,9 +20,24 @@ describe('memory-engine local STEM embedding client', () => {
     expect(normalizeVector([0, 0])).toBeUndefined();
     const res = await embedTextLocal('等价无穷小替换', {
       env: { MANGEKYO_EMBEDDING_URL: 'http://127.0.0.1:4391' },
-      fetchImpl: (async () => new Response(JSON.stringify({ model: 'mangekyo-stem-embed-v1', data: [{ embedding: [3, 4] }] }), { status: 200 })) as typeof fetch,
+      fetchImpl: (async (_url, init) => {
+        const body = JSON.parse(String(init?.body));
+        expect(body.input_type).toBe('query');
+        return new Response(JSON.stringify({ model: 'mangekyo-stem-embed-v1', data: [{ index: 0, embedding: [3, 4] }] }), { status: 200 });
+      }) as typeof fetch,
     });
     expect(res).toEqual({ model: 'mangekyo-stem-embed-v1', vector: [0.6, 0.8] });
+
+    const batch = await embedTextsLocal(['链式法则', '   ', '洛必达法则'], {
+      env: { MANGEKYO_EMBEDDING_URL: 'http://127.0.0.1:4391', MANGEKYO_EMBEDDING_MODEL: 'mangekyo-stem-embed-qwen3-06b' },
+      inputType: 'document',
+      fetchImpl: (async (_url, init) => {
+        const body = JSON.parse(String(init?.body));
+        expect(body).toMatchObject({ input: ['链式法则', '洛必达法则'], input_type: 'document' });
+        return new Response(JSON.stringify({ model: 'mangekyo-stem-embed-qwen3-06b', data: [{ index: 0, embedding: [1, 0] }, { index: 1, embedding: [0, 2] }] }), { status: 200 });
+      }) as typeof fetch,
+    });
+    expect(batch).toEqual({ model: 'mangekyo-stem-embed-qwen3-06b', vectors: [[1, 0], undefined, [0, 1]] });
 
     let captured: unknown;
     const wrapped = withOptionalQueryEmbedding(async (_tx: null, _req: { query: string }, ports: { embedding?: { model: string; vector: readonly number[] } }) => {

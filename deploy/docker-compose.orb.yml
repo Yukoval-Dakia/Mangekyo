@@ -90,10 +90,11 @@ services:
       MANGEKYO_TASK_QUEUE: ${MANGEKYO_TASK_QUEUE:-mangekyo-studio}
       MANGEKYO_ACTIVATE_LOCAL_BUILD: "1"
       MANGEKYO_LOOPBACK_ONLY_PROXY: "1"
+      TZ: ${TZ:-Asia/Shanghai}
       MANGEKYO_LLM_BASE_URL: ${MANGEKYO_LLM_BASE_URL:-http://host.docker.internal:3425/v1}
-      MANGEKYO_EMBEDDING_URL: ${MANGEKYO_EMBEDDING_URL:-}
-      MANGEKYO_EMBEDDING_MODEL: ${MANGEKYO_EMBEDDING_MODEL:-mangekyo-stem-embed-v1}
-      MANGEKYO_EMBEDDING_DIM: ${MANGEKYO_EMBEDDING_DIM:-256}
+      MANGEKYO_EMBEDDING_URL: ${MANGEKYO_EMBEDDING_URL:-http://host.docker.internal:4391/v1/embeddings}
+      MANGEKYO_EMBEDDING_MODEL: ${MANGEKYO_EMBEDDING_MODEL:-mangekyo-stem-embed-qwen3-06b}
+      MANGEKYO_EMBEDDING_DIM: ${MANGEKYO_EMBEDDING_DIM:-512}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

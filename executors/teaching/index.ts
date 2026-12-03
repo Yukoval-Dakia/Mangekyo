@@ -8,7 +8,7 @@ import { companionCrisisGuidance, evaluateCrisisSupport, type CarePauseSignal } 
 import { firstTurnJitMessages } from './first-turn-jit.ts';
 import { learningMemoryReference } from './turn-context.ts';
 export type { FirstTurnJitContext, FirstTurnJitRoute, FirstTurnJitSlots, FirstTurnJitTokenizer, JitEvidence } from './first-turn-jit.ts';
-import { companionGenerativeUiGuidance, companionToolDiscipline, teachCompanionPrompt, teachingPrompt } from './prompt.ts';
+import { companionGenerativeUiGuidance, companionToolDiscipline, formatCurrentDatePrompt, teachCompanionPrompt, teachingPrompt } from './prompt.ts';
 import { composeCompanionSystemPrompt, inferTeachingCraftSignals, type TeachingCraftSignals } from './teaching-skills.ts';
 export {
   composeCompanionSystemPrompt, inferTeachingCraftSignals, renderStudyMethodSkill, resolveProactivityMode,
@@ -303,7 +303,7 @@ export async function runCompanionTurn(
       toolsOpen,
     }, companionCrisisGuidance);
   const result = await runStudyAgent([
-      { role: 'system', content: companionLayerZero + (prepare ? '\n\n' + companionCrisisGuidance : '') },
+      { role: 'system', content: companionLayerZero + (prepare ? '\n\n' + companionCrisisGuidance : '') + '\n\n' + formatCurrentDatePrompt() },
       ...(dependencies.teachCompanion && !prepare ? [{ role: 'system' as const, content: teachCompanionPrompt }] : []),
       ...(dependencies.learningTools?.definitions.save_method_template ? [{role:'system' as const, content:
         '共同拟定具名学法时先与学习者核对名称与步骤。请对方用单独一行「请保存学法〈名称〉」或「请修订学法〈名称〉」确认后，用 find_tools 查找 save_method_template。'}] : []),
@@ -420,7 +420,7 @@ export async function runTeachingTurn(input: TeachingInput, dependencies: Teachi
       model,
       ...(reasoningEffort === 'default' ? {} : { reasoning_effort: reasoningEffort }),
       messages: [
-        { role: 'system', content: teachingPrompt },
+        { role: 'system', content: teachingPrompt + '\n\n' + formatCurrentDatePrompt() },
         { role: 'user', content: JSON.stringify({
           question: input.question,
           answer: input.answer,

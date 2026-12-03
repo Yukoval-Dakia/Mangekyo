@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { runCompanionTurn, runTeachingTurn, type TeachingProgress } from './index.ts';
+import { formatCurrentDatePrompt } from './prompt.ts';
 import { bodyOf, deps, model, providerModel, responseFrame, sseResponse, watchFetch } from './test/chat.ts';
 
 it('requests DeepSeek Flash at high effort for reading, repair, pre-read, and evidence limits', async () => {
@@ -8,6 +9,8 @@ it('requests DeepSeek Flash at high effort for reading, repair, pre-read, and ev
   const send = watchFetch().mockImplementation(async (_url, init) => {
     const body = bodyOf(init);
     expect(body).toMatchObject({ model, reasoning_effort: 'high', stream: true, stream_options: { include_usage: true } });
+    expect(body.messages[0].content).toContain('当前日期：');
+    expect(formatCurrentDatePrompt(new Date('2026-12-03T10:00:00Z'), 'Asia/Shanghai')).toContain('2026-12-03（星期四）');
     return Response.json({ model: providerModel, usage, choices: [{ message: { content: JSON.stringify(decisions.shift()) } }] });
   });
   const readEvidence = vi.fn(async () => '独立列式');

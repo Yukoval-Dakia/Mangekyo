@@ -53,38 +53,72 @@ export function normalizeVector(raw: unknown): number[] | undefined {
   return vec;
 }
 
-export async function embedTextLocal(
-  text: string,
-  options?: { readonly env?: NodeJS.ProcessEnv; readonly fetchImpl?: typeof fetch },
-): Promise<EmbeddingVector | undefined> {
-  const trimmed = text.trim();
-  if (!trimmed) return undefined;
+export async function embedTextsLocal(
+  texts: readonly string[],
+  options?: {
+    readonly env?: NodeJS.ProcessEnv;
+    readonly fetchImpl?: typeof fetch;
+    readonly inputType?: 'query' | 'document';
+    readonly timeoutMs?: number;
+  },
+): Promise<{ readonly model: string; readonly vectors: readonly (readonly number[] | undefined)[] } | undefined> {
+  if (!texts.length) return undefined;
   const cfg = resolveLocalEmbeddingConfig(options?.env);
   if (!cfg) return undefined;
+  const indexed: Array<{ pos: number; text: string }> = [];
+  for (let i = 0; i < texts.length; i += 1) {
+    const trimmed = texts[i]!.trim();
+    if (trimmed) indexed.push({ pos: i, text: trimmed.slice(0, 2048) });
+  }
+  if (!indexed.length) return undefined;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
+  const timeoutMs = options?.timeoutMs ?? (indexed.length > 1 ? Math.max(cfg.timeoutMs * 4, 10_000) : cfg.timeoutMs);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await (options?.fetchImpl ?? fetch)(cfg.endpoint, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         model: cfg.model,
-        input: trimmed.slice(0, 2048),
+        input: indexed.length === 1 ? indexed[0]!.text : indexed.map(item => item.text),
+        ...(options?.inputType ? { input_type: options.inputType } : {}),
         ...(cfg.dimensions ? { dimensions: cfg.dimensions } : {}),
       }),
       signal: controller.signal,
     });
     if (!res.ok) return undefined;
-    const body = await res.json() as { model?: unknown; data?: Array<{ embedding?: unknown }> };
-    const vector = normalizeVector(body?.data?.[0]?.embedding);
-    if (!vector) return undefined;
+    const body = await res.json() as { model?: unknown; data?: Array<{ index?: unknown; embedding?: unknown }> };
+    if (!Array.isArray(body?.data) || !body.data.length) return undefined;
+    const vectors = new Array<readonly number[] | undefined>(texts.length).fill(undefined);
+    let validCount = 0;
+    for (let i = 0; i < body.data.length; i += 1) {
+      const entry = body.data[i];
+      const slot = typeof entry?.index === 'number' && Number.isInteger(entry.index) ? entry.index : i;
+      const mapped = indexed[slot];
+      if (!mapped) continue;
+      const vec = normalizeVector(entry?.embedding);
+      if (vec) {
+        vectors[mapped.pos] = vec;
+        validCount += 1;
+      }
+    }
+    if (!validCount) return undefined;
     const model = typeof body?.model === 'string' && body.model.trim() ? body.model.trim() : cfg.model;
-    return { model, vector };
+    return { model, vectors };
   } catch {
     return undefined;
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function embedTextLocal(
+  text: string,
+  options?: { readonly env?: NodeJS.ProcessEnv; readonly fetchImpl?: typeof fetch; readonly inputType?: 'query' | 'document' },
+): Promise<EmbeddingVector | undefined> {
+  const result = await embedTextsLocal([text], { ...options, inputType: options?.inputType ?? 'query' });
+  const vector = result?.vectors[0];
+  return result && vector ? { model: result.model, vector } : undefined;
 }
 
 export function withOptionalQueryEmbedding<

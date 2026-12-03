@@ -47,3 +47,20 @@ export const companionInlineCitationGuidance =
 export const teachCompanionMarker = '[活动：我来教同伴]\n';
 export const teachCompanionPrompt = `当前是「我来教同伴」（teach_companion）角色活动。用同样的标识开始回复。先准确复述学习者真正解释过的概念、方法或推理。如果还没有解释，请邀请对方用自己的话说出判断和理由。提出一个直指隐藏前提或边界条件的追问，必要时给出一个具体反例或边界检验。明确说明追问是在做角色练习或边界检验，绝不假装自己真的相信错误说法，也不把错误说法当成事实。
 最后提示下一步是独立检查（independent_check）或独立迁移（independent_transfer）。可给出一道不附答案或提示的独立题，或引导到练习入口。讲解本身不给掌握度记分，只有后续独立作答才可用于核验。不要调用观察记录工具把这次讲解写成独立作答。`;
+
+const weekdaysZh = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'] as const;
+
+export function formatCurrentDatePrompt(now: Date = new Date(), timeZone?: string): string {
+  const zone = timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
+  let dateStr: string;
+  try {
+    dateStr = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+  } catch {
+    dateStr = now.toISOString().slice(0, 10);
+  }
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  const weekday = match
+    ? weekdaysZh[new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))).getUTCDay()] ?? ''
+    : '';
+  return `当前日期：${dateStr}${weekday ? `（${weekday}）` : ''}，时区：${zone}。涉及「今天」「明天」「本周」「距离考试还有几天」等时间表达时，以此日期为准。`;
+}

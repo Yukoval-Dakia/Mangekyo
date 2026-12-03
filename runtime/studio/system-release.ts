@@ -1,8 +1,10 @@
 import type { Db } from '../../kernel/src/host-api.ts';
+import { readEmbeddingCoverage, syncRetrievalEmbeddings } from '../../executors/memory-engine/embedding-backfill.ts';
 import { openSystemRelease } from '../../executors/release-updater/runtime.ts';
 import { requestError, type RoutePack } from './endpoint-kit.ts';
+import { studioLearner } from './identity.ts';
 
-/** 极薄壳：四个接口只读版本文件并经 UDS 交给独立更新协调器；不触碰 modules/kernel。 */
+/** 极薄壳：版本/更新接口与向量索引覆盖率/回填接口；不触碰 modules/kernel。 */
 export function systemReleaseRoutePack(db: Db): RoutePack {
   let schema: Promise<number | null> | undefined;
   const release = openSystemRelease({
@@ -15,5 +17,10 @@ export function systemReleaseRoutePack(db: Db): RoutePack {
     kit.get('/api/system/updates', (_params, url) => release.updates(url.searchParams.get('refresh') === '1'));
     kit.post('/api/system/updates/apply', input => release.apply(input), 202);
     kit.post('/api/system/updates/rollback', input => release.rollback(input), 202);
+    kit.get('/api/system/embeddings', () => readEmbeddingCoverage(db, studioLearner));
+    kit.post('/api/system/embeddings/backfill', async () => {
+      const result = await syncRetrievalEmbeddings(db, studioLearner);
+      return { result, coverage: await readEmbeddingCoverage(db, studioLearner) };
+    });
   };
 }

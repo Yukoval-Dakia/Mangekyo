@@ -2,6 +2,7 @@ import pg from 'pg';
 import { pathToFileURL } from 'node:url';
 import { runCodeSandbox } from '@mangekyo/executor-code-sandbox';
 import { readMineru, submitMineru } from '@mangekyo/executor-document-extraction/mineru';
+import { createEmbeddingSyncScheduler } from '../../executors/memory-engine/embedding-backfill.ts';
 import { createPythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import { createSettingsUnderstandingTransport, isLocalZeroCostProvider } from '../../executors/teaching/background-llm.ts';
 import { capabilityTaskQueue } from '../../executors/temporal/src/index.ts';
@@ -20,7 +21,7 @@ import { openCarePause } from './care-pause.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import type { StudioJitCounter } from './first-turn-jit.ts';
 import { serve } from './http.ts';
-import { confirmedTeachingMethod, learningToolsMethod, studioHost, studioModule } from './identity.ts';
+import { confirmedTeachingMethod, learningToolsMethod, studioHost, studioLearner, studioModule } from './identity.ts';
 import { cloudIntakeRoute, cloudIntakeSlot, mineruToken, openCloudIntakeWork } from './intake-cloud.ts';
 import { openVisionIntakeWork, visionIntakeRoute, visionIntakeSlot } from './intake-vision.ts';
 import { openIntake } from './intake.ts';
@@ -103,10 +104,17 @@ const understandingTransport = (await loadHostModule<UnderstandingTransport>('MA
 const carePause = openCarePause(db, companion);
 const silentGardening = openSilentGardening(db, { carePause, content, learner, companion, masterySnapshot: openTransparency(db).masterySnapshot });
 const research = openResearch(db, activity, companion, understandingTransport, undefined, carePause);
-const maintenance = openKnowledgeMaintenance(db, {
-  content, activity, carePause, afterFactsChanged: research.activityChanged, silentGardening,
+const embeddingSync = createEmbeddingSyncScheduler(db, studioLearner, {
+  onSynced: result => console.log(`[embeddings] synced ${result.indexed} facts for ${result.model} (${result.dim}d, remaining=${result.remaining})`),
 });
-const captureHooks = createStudioCommandHooks({ afterFactsChanged: research.activityChanged });
+const onStudioFactsChanged: typeof research.activityChanged = async (tx, tick, changes) => {
+  await research.activityChanged(tx, tick, changes);
+  embeddingSync.trigger();
+};
+const maintenance = openKnowledgeMaintenance(db, {
+  content, activity, carePause, afterFactsChanged: onStudioFactsChanged, silentGardening,
+});
+const captureHooks = createStudioCommandHooks({ afterFactsChanged: onStudioFactsChanged });
 const intake = openIntake(db, capture, content, captureHooks);
 const cloudIntake = openCloudIntakeWork(db, intake, { submit: submitMineru, read: readMineru });
 const visionIntake = openVisionIntakeWork(db, intake);
@@ -142,15 +150,15 @@ async function openWeb() {
   });
   const workbook = openWorkbook(db, activity, {
     capture, assessment: workbookAssessment, context: { backtrace: workbookBacktrace, activePosttest: retention.activePosttest },
-    onResearchFactsChanged: research.workbookChanged, pythonHost,
+    onResearchFactsChanged: async (tx, tick, changes) => { await research.workbookChanged(tx, tick, changes); embeddingSync.trigger(); }, pythonHost,
   });
-  const activityHooks = createStudioCommandHooks({ afterFactsChanged: research.activityChanged });
+  const activityHooks = createStudioCommandHooks({ afterFactsChanged: onStudioFactsChanged });
   const shadowLoop = openShadowAudio(db, [activity], activityHooks);
   const pulseHost = { python: pythonHost, backtrace: (tx: unknown, read: unknown, facts: unknown) => workbookBacktrace(tx as never, read as never, facts as never) as never };
   const textbook = openTextbook(db, content, activityHooks, pulseHost, workbook.issueBank);
   const student = {
-    notion: openStudioNotion(db, capture, research.activityChanged), textbook,
-    relationReview: openRelationReview(db, content, research.activityChanged), workbook,
+    notion: openStudioNotion(db, capture, onStudioFactsChanged), textbook,
+    relationReview: openRelationReview(db, content, onStudioFactsChanged), workbook,
     takeaways: openTakeaway(db, activity, activityHooks), practiceAdmission: openPracticeAdmission(db, content, activity, createStudioCommandHooks()),
     organizer: openOrganizer(db, activity, plan, activityHooks, carePause, async () => {
       const settings = await loadSettings().catch(() => null);
@@ -158,7 +166,7 @@ async function openWeb() {
       return settings.apiKey ? false : fetch(settings.baseUrl, { method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(300) }).then(() => false, () => true);
     }), memory: openMemory(db, companion),
     memoryManagement: openMemoryManagement(db, activity, companion), intake,
-    capturePapers: openCapturePapers(db, capture, activity, captureHooks), workspace: openWorkspaceAccess(db, activity, content, capture, plan, research.activityChanged),
+    capturePapers: openCapturePapers(db, capture, activity, captureHooks), workspace: openWorkspaceAccess(db, activity, content, capture, plan, onStudioFactsChanged),
     research, recall, retention, retentionComparison,
     iqdb: openIqdb(db, Boolean(iqdbHost), workbook.issueBank, content, activityHooks, activity, capture, { savePaper: workbook.save, pythonHost }),
     transparency: openTransparency(db, pulseHost, undefined, { gardening: silentGardening.health }), carePause, declarationSurface,
@@ -175,6 +183,7 @@ async function openWeb() {
   return serve(db, studio, openLibrary(db, capture, content, plan, learner), openPractice(db, activity), student, port).listen(port, listenHost, () => console.log('Mangekyō http://' + listenHost + ':' + port));
 }
 const server = mode === 'worker' ? undefined : await openWeb();
+embeddingSync.trigger(true);
 const signalStop = (fn: () => void) => {
   process.once('SIGTERM', fn);
   process.once('SIGINT', fn);
@@ -255,12 +264,12 @@ async function runWorkerLoop(signal: AbortSignal) {
     acknowledgeStartedWork: (id, route) => acknowledgeStartedWork(db, id, route),
     relayPending: async (dispatch, route) => { await relayPending(db, dispatch, route); },
     relayWake: (client, ref, id) => research.relayWake(client, queue, ref, id),
-    onStop: async () => { stopEvents?.(); server?.close(); await pythonHost.close(); await db.close(); },
+    onStop: async () => { embeddingSync.stop(); stopEvents?.(); server?.close(); await pythonHost.close(); await db.close(); },
     signal,
   });
 }
 if (mode === 'web') {
-  signalStop(() => { stopEvents?.(); server?.close(() => { void db.close(); }); });
+  signalStop(() => { embeddingSync.stop(); stopEvents?.(); server?.close(() => { void db.close(); }); });
 } else {
   const controller = new AbortController(), worker = runWorkerLoop(controller.signal);
   signalStop(() => { controller.abort(); void worker; });
