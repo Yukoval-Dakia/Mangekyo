@@ -5,6 +5,7 @@ import { authorQuestionsWithModel } from './question-author.ts';
 import { gardenQuestionMetadataWithModel } from './question-meta-gardener.ts';
 import { answersEquivalent, runIsolatedPythonCheck, verifyAuthoredQuestionDraft } from './question-verifier.ts';
 import { TeachingError } from './provider.ts';
+import { defaultStored as defaultProviderStored } from './provider-settings.ts';
 
 const sampleContext: KnowledgeMaintenanceContext = {
   currentDate: '2026-11-24',
@@ -19,6 +20,8 @@ const localProvider = { baseUrl: 'http://127.0.0.1:3425/v1', model: 'proxy/m1' }
 
 describe('createSettingsUnderstandingTransport & proposeKnowledgeMaintenanceWithAgent', () => {
   it('enforces zero-cost loopback routes, caps reasoning_effort, and times out', async () => {
+    expect(defaultProviderStored('http://host.docker.internal:3425/v1').providers[0]?.baseUrl).toBe('http://host.docker.internal:3425/v1');
+    expect(() => defaultProviderStored('http://example.com/v1')).toThrow(/HTTPS/);
     const maySend = () => true;
     for (const provider of [{ baseUrl: '   ', apiKey: '' }, { baseUrl: 'https://api.anthropic.com', protocol: 'anthropic' as const, model: 'claude-haiku-4-5', apiKey: 'sk-test' }, { baseUrl: 'https://api.openai.com/v1', model: 'proxy/model-a' }, { baseUrl: 'http://127.0.0.1:3425/v1', apiKey: 'sk-local-paid' }]) {
       const t = createSettingsUnderstandingTransport(() => provider, { maySend });

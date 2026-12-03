@@ -68,7 +68,7 @@ function endpoint(value: unknown) {
   } catch {
     throw new Error('请输入有效的服务地址。');
   }
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  const local = ['localhost', '127.0.0.1', '[::1]', 'host.docker.internal'].includes(url.hostname);
   if (
     url.username ||
     url.password ||

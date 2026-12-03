@@ -1,5 +1,4 @@
 import { AuthoringFeedback } from '../AuthoringFeedback';
-import { builtinPackPath, defaultPracticePack } from '../builtin-packs';
 import { Icon } from '../icons';
 import { openLink, type ActivityRef, type Duration } from '../today-pack';
 import { Button, Chip, EmptyState, SegmentedItem, SurfaceCard } from '../ui';
@@ -9,8 +8,6 @@ import {
   type ActiveRoom, type ResumeBreadcrumbSnapshot, type ScheduledEntry, type TodayCandidate, type TodayMode,
 } from './today-types';
 import type { AuthoringUiError } from '../api';
-
-const builtinPracticeHref = defaultPracticePack ? builtinPackPath(defaultPracticePack) : '/materials?pack=riding&kind=practice';
 
 const vocabSessionHref = (ref: ActivityRef, mode: string, duration: Duration | undefined) =>
   ref.kind === 'vocab' && ref.id === 'session' ? '/memorize/session?plan=today&from=/today' : openLink(ref, mode, duration);
@@ -196,16 +193,17 @@ export function TodayEmptyStart({ emptyLibrary, authoringToday, authoringTodayEr
   return (
     <>
       <EmptyState
-        title={emptyLibrary ? '放进一份材料，今天就能开始' : '今天暂时没有待办任务'}
-        description="拍一张卷子、传一份讲义，或先做一次 3 分钟热身小练。"
+        title={emptyLibrary ? '先设置你的学习目标，或交入一份材料' : '今天暂时没有待办任务'}
+        description="告诉我你在学什么，或拍一张卷子、传一份讲义，今天就能直接开始。"
         action={
           <div className="tv2-focus-actions">
-            <Button variant="filled" trailingIcon={<Icon name="arrow" />} href="/intake" onNavigate={onNavigate}>交入一份材料</Button>
-            <Button variant="tonal" href={builtinPracticeHref} onNavigate={onNavigate}>体验 3 分钟小练</Button>
+            {onOpenOnboarding && (
+              <Button variant="filled" trailingIcon={<Icon name="arrow" />} onClick={onOpenOnboarding}>开始快速设置</Button>
+            )}
+            <Button variant={onOpenOnboarding ? 'tonal' : 'filled'} trailingIcon={onOpenOnboarding ? undefined : <Icon name="arrow" />} href="/intake" onNavigate={onNavigate}>交入一份材料</Button>
             {!emptyLibrary && (
               <Button variant="tonal" loading={authoringToday} onClick={onAuthorTodayPaper}>{authoringToday ? '正在组卷…' : '生成一份练习'}</Button>
             )}
-            {onOpenOnboarding && <Button variant="text" onClick={onOpenOnboarding}>填写学习目标</Button>}
           </div>
         }
       />

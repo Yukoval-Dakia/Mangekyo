@@ -410,6 +410,7 @@ export function deletedSubmission(error:unknown) {
 }
 
 export interface OnboardingStatus {
+  needsOnboarding?: boolean;
   completed: boolean;
   hasGoal: boolean;
   hasDisciplines: boolean;

@@ -134,6 +134,7 @@ export async function runTodayHostGatherAndDerive<FreshSource>(options: {
   readonly todayCompletion: (fact: FactSnapshot, day: string, dayOf: (iso: string) => string) => string | null;
   readonly factSubmittedAt: (value: unknown) => string | undefined;
   readonly noModel?: (() => Promise<boolean>) | undefined;
+  readonly debugOfflinePack?: boolean | undefined;
   readonly rankCandidates?: (tx: ReadTransaction, candidates: readonly PlanCandidate[], now: string, read: ReadContext) => Promise<readonly string[]>;
   readonly todayPaper: (fact: FactSnapshot, completed: ReadonlySet<string | null>, day: string,
     visibleIntakePapers?: ReadonlySet<string>) => PlanCandidate | null | undefined;
@@ -160,7 +161,7 @@ export async function runTodayHostGatherAndDerive<FreshSource>(options: {
   let hostView: TodayHostView | undefined;
   let tomorrowCandidates: Parameters<typeof todayDeriver.derive>[0]['candidates'] = [];
   let faultMicrocardDrips: readonly FaultMicrocardDripProposal[] = [];
-  const noModel = await options.noModel?.() ?? false;
+  const debugOfflinePack = options.debugOfflinePack === true;
   const previousCompletions: { submittedAt: string; title: string }[] = [];
   const tomorrowTarget = (() => {
     try {
@@ -277,7 +278,8 @@ export async function runTodayHostGatherAndDerive<FreshSource>(options: {
           graphAndBank,
           (fact, done, date) => options.todayPaper(fact, done, date, loaded.visibleIntakePapers),
         );
-    const builtinCandidates = noModel && todayCandidates.length === 0
+    const includeBuiltinPacks = debugOfflinePack && todayCandidates.length === 0;
+    const builtinCandidates = includeBuiltinPacks
       ? mergePackCandidatesWithCompletion(completed, day)
       : [];
     const candidates = applyMicroFilter([...todayCandidates, ...builtinCandidates], hostView, gatheredRules);
@@ -290,7 +292,7 @@ export async function runTodayHostGatherAndDerive<FreshSource>(options: {
       rules: gatheredRules,
       candidates,
       ...(contentOrder?.length ? { contentOrder } : {}),
-      includeBuiltinPacks: noModel && todayCandidates.length === 0,
+      includeBuiltinPacks,
       lastCompletedByTrack,
       constraints: { budget_min: null, locks: [], deadlines: [] },
     };

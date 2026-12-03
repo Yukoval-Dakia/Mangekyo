@@ -42,6 +42,7 @@ export type OnboardingSurfaceProps = {
   onNavigate?: (href: string) => void;
   onOpenSettings?: (() => void) | undefined;
   onApplied?: (() => void) | undefined;
+  onSkip?: (() => void) | undefined;
 };
 
 type Step = 'intro' | 'generating' | 'review' | 'done';
@@ -114,7 +115,7 @@ function readStoredDraft(): DraftProposal | null {
   }
 }
 
-export function OnboardingSurface({ onNavigate, onOpenSettings, onApplied }: OnboardingSurfaceProps) {
+export function OnboardingSurface({ onNavigate, onOpenSettings, onApplied, onSkip }: OnboardingSurfaceProps) {
   const savedIntro = useMemo(readStoredIntro, []);
   const [step, setStep] = useState<Step>('intro');
   const [status, setStatus] = useState<OnboardingStatus | null>(null);
@@ -298,7 +299,7 @@ export function OnboardingSurface({ onNavigate, onOpenSettings, onApplied }: Onb
           setQuickPrefs={setQuickPrefs}
           onSubmit={() => beginPropose('llm')}
           onOffline={() => beginPropose('offline_manual')}
-          onSkip={() => onNavigate?.('/today')}
+          onSkip={() => (onSkip ? onSkip() : onNavigate?.('/today'))}
           onOpenSettings={onOpenSettings}
           onNavigate={onNavigate}
         />

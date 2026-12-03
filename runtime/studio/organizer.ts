@@ -66,6 +66,7 @@ export function openOrganizer(db: Db, activity: LoadedModule, plan: LoadedModule
     }),
     today: (params: URLSearchParams) => host.snapshot(async tx => runTodayHostGatherAndDerive({
         tx, paused: (await carePause?.paused(tx)) === true, durationParam: params.get('duration'), settings: calendar(params), noModel,
+        debugOfflinePack: params.get('debugPack') === '1' || process.env.MANGEKYO_DEBUG_OFFLINE_PACK === '1',
         workbookPaperType, workbookAttemptType, studyRecordType, validate, todayCompletion, factSubmittedAt, todayPaper,
         rankCandidates: async (inner, candidates, at) => retrievalContentOrder(candidates, await retrieveStudioContext(inner, {
           scene: 'today_plan', query: '', anchors: candidates.map(candidate => candidate.open?.id ?? candidate.id), maxHard: 0,

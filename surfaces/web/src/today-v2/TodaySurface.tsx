@@ -133,6 +133,7 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
     const params = todayParams(mode, duration);
     params.set('timeZone', Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
     if (lastVisitRef.current) params.set('lastOpenedAt', lastVisitRef.current);
+    if (new URLSearchParams(location.search).get('debugPack') === '1') params.set('debugPack', '1');
     if (!navigator.onLine) {
       const cached = readCachedTodayPlan();
       setPlan(cached?.plan ?? null); setCachedSavedAt(cached?.savedAt ?? null);

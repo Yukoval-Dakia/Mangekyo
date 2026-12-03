@@ -55,18 +55,28 @@ studioPgTest('已提交试卷的未订正错题流向今天、订正后退场、
   expect((await today()).items.every(item => !item.candidate.id.startsWith('correction:'))).toBe(true);
 });
 
-studioPgTest('empty no-model today starts a builtin pack and yesterday completion resumes', async db => {
+studioPgTest('empty no-model today omits builtin pack by default, enables it with debugPack=1, and yesterday completion resumes', async db => {
   const [activity, plan] = await loadStudioTestModules('activity', 'plan');
   const organizer = openOrganizer(db, activity, plan, hooks, undefined, async () => true);
-  const today = (lastOpenedAt?: string) => organizer.today(new URLSearchParams({ timeZone: 'UTC', ...(lastOpenedAt ? { lastOpenedAt } : {}) }));
+  const today = (opts?: { lastOpenedAt?: string; debugPack?: boolean }) =>
+    organizer.today(new URLSearchParams({
+      timeZone: 'UTC',
+      ...(opts?.lastOpenedAt ? { lastOpenedAt: opts.lastOpenedAt } : {}),
+      ...(opts?.debugPack ? { debugPack: '1' } : {}),
+    }));
 
-  const packCandidate = (await today()).items[0]?.candidate;
+  const defaultEmpty = await today();
+  expect(defaultEmpty.items).toEqual([]);
+  expect(defaultEmpty.protectedItems).toEqual([]);
+
+  const packCandidate = (await today({ debugPack: true })).items[0]?.candidate;
   expect(packCandidate?.open).toMatchObject({ kind: 'pack', rev: 1 });
   expect(packCandidate?.id.startsWith('pack/')).toBe(true);
   await organizer.submit({ id: packCandidate!.open!.id, rev: packCandidate!.open!.rev, requestId: 'continuity-pack-attempt', choice: 0, consent: 'teaching' });
-  const afterPack = await today();
+  const afterPack = await today({ debugPack: true });
   expect(afterPack.protectedItems[0]?.state).toBe('completed');
   expect(afterPack.protectedItems.some(item => item.id === packCandidate!.id && item.state === 'completed')).toBe(true);
+  expect((await today()).protectedItems.some(item => item.id.startsWith('pack/'))).toBe(false);
 
   const { send } = studioTestCommands(db, [activity, plan], 'today-continuity', 'storage', { hooks });
   const paperId = factId(stableId('today-continuity', 'paper'));
@@ -74,7 +84,7 @@ studioPgTest('empty no-model today starts a builtin pack and yesterday completio
   await send('activity.submitWorkbookAttempt', 'attempt', { id: factId(stableId('today-continuity', 'attempt')),
     data: { paperId, requestId: 'continuity-attempt', submittedAt: yesterday(), answers: { q1: '2' } } });
 
-  const resumed = await today(yesterday());
+  const resumed = await today({ lastOpenedAt: yesterday() });
   expect(resumed.continuity).toMatchObject({ completedTitle: '昨天的复习卷', nextTitle: resumed.items[0]?.candidate.title });
 });
 
