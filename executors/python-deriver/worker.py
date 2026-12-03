@@ -19,7 +19,7 @@ def handle(request):
     prior_bundle_mode = request.get("priorBundle") if "priorBundle" in extra_keys else None
     if version is None or not {"id", "deriver", "input"}.issubset(request.keys()) or (extra_keys and extra_keys != {"priorBundle"}):
         return {"id": request_id, "error": "invalid request"}
-    if prior_bundle_mode is not None and (prior_bundle_mode not in ("shipped", "builtin") or version not in ("cognition@4", "cognition@5")):
+    if prior_bundle_mode is not None and (prior_bundle_mode not in ("shipped", "builtin") or version not in ("cognition@4", "cognition@5", "cognition@6")):
         return {"id": request_id, "error": "invalid request"}
 
     evidence = request["input"]
@@ -49,8 +49,9 @@ def handle(request):
             if not is_information_gain_result(result) or result["method_version"] != version:
                 return {"id": request_id, "error": "invalid information gain output"}
             return {"id": request_id, "value": {"kind": "value", "value": result}}
-        if version in ("cognition@4", "cognition@5"):
-            mod = __import__("cognition_v5" if version == "cognition@5" else "cognition_v4")
+        if version in ("cognition@4", "cognition@5", "cognition@6"):
+            mod_name = "cognition_v6" if version == "cognition@6" else ("cognition_v5" if version == "cognition@5" else "cognition_v4")
+            mod = __import__(mod_name)
 
             if prior_bundle_mode == "builtin":
                 result = mod.derive(evidence, prior_bundle_path=None)

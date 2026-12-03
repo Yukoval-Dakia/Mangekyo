@@ -160,3 +160,33 @@ it('derives learner/cognition@5 through TS host IPC with S0(y), FIRe decoupling,
   expect(JSON.stringify(bC.joint_diagnostics ?? [])).not.toContain('implicit_fire_v5');
   expect(bC2.probability).toBe(bC.probability);
 });
+
+it('derives learner/cognition@6 through TS host IPC tracking dynamic skill acquisition and zero assisted contamination', async () => {
+  const mkEv = (ref: string, occurred_at: string, outcome: 'correct' | 'incorrect', help_level = 'independent') => ({
+    ...sample.events[0]!, ref, rev: 1, concept_ids: ['K_DYN'], occurred_at, outcome, help_level,
+  });
+  // Realistic learning trajectory: 3 beginner failures followed by 4 independent passes
+  const base = {
+    ...sample, as_of_at: '2026-11-28T00:00:00Z',
+    concept_graph: { nodes: [{ kc_id: 'K_DYN', kli_profile: 'procedural_fluency' }], edges: [] },
+    events: [
+      mkEv('d1', '2026-11-18T00:00:00Z', 'incorrect'), mkEv('d2', '2026-11-19T00:00:00Z', 'incorrect'),
+      mkEv('d3', '2026-11-20T00:00:00Z', 'incorrect'), mkEv('d4', '2026-11-24T00:00:00Z', 'correct'),
+      mkEv('d5', '2026-11-25T00:00:00Z', 'correct'), mkEv('d6', '2026-11-26T00:00:00Z', 'correct'),
+      mkEv('d7', '2026-11-27T12:00:00Z', 'correct'),
+    ],
+  };
+  const r5 = await host.derive('learner/cognition@5', base);
+  const r6 = await host.derive('learner/cognition@6', base);
+  const r6Assist = await host.derive('learner/cognition@6', { ...base, events: [...base.events, mkEv('d8-h', '2026-11-27T18:00:00Z', 'incorrect', 'hinted')] });
+  if (r5.kind !== 'ok' || r5.outcome.kind !== 'value' || !isCognitionResult(r5.outcome.value)) throw new Error('v5 failed');
+  if (r6.kind !== 'ok' || r6.outcome.kind !== 'value' || !isCognitionResult(r6.outcome.value)) throw new Error('v6 failed: ' + JSON.stringify(r6));
+  if (r6Assist.kind !== 'ok' || r6Assist.outcome.kind !== 'value' || !isCognitionResult(r6Assist.outcome.value)) throw new Error('v6 assist failed');
+  const b5 = r5.outcome.value.beliefs_v2?.find(b => b.kc_id === 'K_DYN');
+  const b6 = r6.outcome.value.beliefs_v2?.find(b => b.kc_id === 'K_DYN');
+  const b6a = r6Assist.outcome.value.beliefs_v2?.find(b => b.kc_id === 'K_DYN');
+  if (b5?.state !== 'observed' || b6?.state !== 'observed' || b6a?.state !== 'observed') throw new Error('expected observed');
+  expect(r6.outcome.value.method_version).toBe('cognition@6');
+  expect(b6.probability).toBeGreaterThan(b5.probability); // Dynamic EKF tracks mastery growth instead of averaging old failures!
+  expect(b6a.probability).toBe(b6.probability); // Zero assisted contamination!
+});

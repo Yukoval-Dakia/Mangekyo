@@ -404,8 +404,8 @@ function isValidSliceBase(value: unknown, requireV2: boolean): boolean {
   return true;
 }
 
-export type CognitionMethod = 'cognition@5' | 'cognition@4' | 'cognition@3' | 'cognition@2' | 'cognition@1' | 'dimensioned-retention@1';
-export type CognitionDeriver = 'learner/cognition@5' | 'learner/cognition@4' | 'learner/cognition@3' | 'learner/cognition@2' | 'learner/cognition@1' | 'learner/retention-forecast@1';
+export type CognitionMethod = 'cognition@6' | 'cognition@5' | 'cognition@4' | 'cognition@3' | 'cognition@2' | 'cognition@1' | 'dimensioned-retention@1';
+export type CognitionDeriver = 'learner/cognition@6' | 'learner/cognition@5' | 'learner/cognition@4' | 'learner/cognition@3' | 'learner/cognition@2' | 'learner/cognition@1' | 'learner/retention-forecast@1';
 export type PriorBundleMeta = {
   readonly version: string;
   readonly status: 'verified_file' | 'builtin_safe' | 'fallback_builtin_safe';
@@ -568,5 +568,5 @@ function isValidCognitionV4Semantics(result: CognitionResult): boolean {
 export function isCognitionResult(value: unknown): value is CognitionResult {
   if (!matches(wireSchema.$defs.output, value)) return false;
   const result = value as CognitionResult;
-  return result.method_version === 'cognition@4' || result.method_version === 'cognition@5' ? isValidCognitionV4Semantics(result) : true;
+  return result.method_version === 'cognition@4' || result.method_version === 'cognition@5' || result.method_version === 'cognition@6' ? isValidCognitionV4Semantics(result) : true;
 }
