@@ -64,6 +64,36 @@ function activeFilterKey(mode: TodayMode, duration: Duration | undefined): Filte
   return 'all';
 }
 
+function formatMinuteOfDay(totalMinutes: number): string {
+  const clamped = Math.max(0, Math.min(1440, Math.round(totalMinutes)));
+  return `${String(Math.floor(clamped / 60)).padStart(2, '0')}:${String(clamped % 60).padStart(2, '0')}`;
+}
+
+function formatExpiredWindowLabel(plan: TodayPlanV2): string | undefined {
+  if (plan.resting || plan.paused || plan.budgetMinutes !== 0 || !plan.goal) return undefined;
+  const parsedDay = /^\d{4}-\d{2}-\d{2}$/.test(plan.day) ? new Date(plan.day) : null;
+  const weekday = parsedDay && Number.isFinite(parsedDay.getTime()) ? parsedDay.getUTCDay() : new Date().getDay();
+  const matching = plan.rules
+    .map((rule) => rule.data)
+    .filter(
+      (data): data is PlanRulePayload & { start: number; end: number } =>
+        data.kind === 'window' &&
+        (data.weekday === null || data.weekday === undefined || data.weekday === weekday) &&
+        typeof data.start === 'number' &&
+        typeof data.end === 'number' &&
+        data.end > data.start,
+    )
+    .sort((a, b) => a.start - b.start);
+  if (matching.length === 0) return undefined;
+  const merged: { start: number; end: number }[] = [];
+  for (const w of matching) {
+    const prev = merged.at(-1);
+    if (prev && w.start <= prev.end) prev.end = Math.max(prev.end, w.end);
+    else merged.push({ start: w.start, end: w.end });
+  }
+  return merged.map((w) => `${formatMinuteOfDay(w.start)}–${formatMinuteOfDay(w.end)}`).join('、');
+}
+
 function useMemorizeOverview(enabled: boolean): Overview | undefined {
   const [overview, setOverview] = useState<Overview | undefined>(undefined);
   useEffect(() => {
@@ -372,7 +402,17 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
           )}
 
           {focusKind === 'none' && doneEntries.length === 0 && !plan.paused && (
-            <TodayEmptyStart emptyLibrary={emptyLibrary} authoringToday={authoringToday} authoringTodayError={authoringTodayError} onAuthorTodayPaper={() => void authorTodayPaper()} onOpenOnboarding={onOpenOnboarding} onNavigate={onNavigate} navigateTo={navigateTo} />
+            <TodayEmptyStart
+              emptyLibrary={emptyLibrary}
+              hasGoal={Boolean(plan.goal)}
+              expiredWindowLabel={formatExpiredWindowLabel(plan)}
+              authoringToday={authoringToday}
+              authoringTodayError={authoringTodayError}
+              onAuthorTodayPaper={() => void authorTodayPaper()}
+              onOpenOnboarding={onOpenOnboarding}
+              onNavigate={onNavigate}
+              navigateTo={navigateTo}
+            />
           )}
         </>
       )}

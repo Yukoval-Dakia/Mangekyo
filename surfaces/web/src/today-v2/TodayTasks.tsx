@@ -1,6 +1,6 @@
 import { AuthoringFeedback } from '../AuthoringFeedback';
 import { Icon } from '../icons';
-import { openLink, type ActivityRef, type Duration } from '../today-pack';
+import { openLink, todayParams, type ActivityRef, type Duration } from '../today-pack';
 import { Button, Chip, EmptyState, SegmentedItem, SurfaceCard } from '../ui';
 import { cleanHumanText } from './shared';
 import {
@@ -185,15 +185,58 @@ export function ReadyMemorizeItem({ count, minutes, featured = false, onNavigate
   );
 }
 
-export function TodayEmptyStart({ emptyLibrary, authoringToday, authoringTodayError, onAuthorTodayPaper, onOpenOnboarding, onNavigate, navigateTo }: {
-  emptyLibrary?: boolean | undefined; authoringToday: boolean; authoringTodayError: AuthoringUiError | null;
+export function TodayEmptyStart({ emptyLibrary, hasGoal, expiredWindowLabel, authoringToday, authoringTodayError, onAuthorTodayPaper, onOpenOnboarding, onNavigate, navigateTo }: {
+  emptyLibrary?: boolean | undefined; hasGoal?: boolean | undefined; expiredWindowLabel?: string | undefined;
+  authoringToday: boolean; authoringTodayError: AuthoringUiError | null;
   onAuthorTodayPaper: () => void; onOpenOnboarding?: (() => void) | undefined;
   onNavigate?: ((href: string) => void) | undefined; navigateTo: (href: string) => void;
 }) {
+  if (expiredWindowLabel) {
+    return (
+      <EmptyState
+        title={`今天的固定学习时段（${expiredWindowLabel}）已过`}
+        description="你的学习目标、学科和摸底题都已就绪。想早点休息可以明天继续；如果现在有空，随时可以临时加练。"
+        action={
+          <div className="tv2-focus-actions">
+            <Button variant="filled" trailingIcon={<Icon name="arrow" />} href={'/today?' + todayParams('any', '15min')} onNavigate={onNavigate}>
+              现在临时练 15 分钟
+            </Button>
+            <Button variant="tonal" href={'/today?' + todayParams('one-hand', '3min')} onNavigate={onNavigate}>
+              3 分钟速练
+            </Button>
+            <Button variant="text" href="/intake" onNavigate={onNavigate}>
+              交入一份材料
+            </Button>
+          </div>
+        }
+      />
+    );
+  }
+  if (hasGoal || !emptyLibrary) {
+    return (
+      <>
+        <EmptyState
+          title="今天暂时没有待办任务"
+          description="你的学习空间已就绪，可以直接生成一份针对性练习，或交入新的试卷与讲义。"
+          action={
+            <div className="tv2-focus-actions">
+              <Button variant="filled" trailingIcon={<Icon name="arrow" />} loading={authoringToday} onClick={onAuthorTodayPaper}>
+                {authoringToday ? '正在组卷…' : '生成一份练习'}
+              </Button>
+              <Button variant="tonal" href="/intake" onNavigate={onNavigate}>
+                交入一份材料
+              </Button>
+            </div>
+          }
+        />
+        {authoringTodayError && <AuthoringFeedback error={authoringTodayError} className="tv2-error" linkClassName="tv2-inline-link" onNavigate={navigateTo} />}
+      </>
+    );
+  }
   return (
     <>
       <EmptyState
-        title={emptyLibrary ? '先设置你的学习目标，或交入一份材料' : '今天暂时没有待办任务'}
+        title="先设置你的学习目标，或交入一份材料"
         description="告诉我你在学什么，或拍一张卷子、传一份讲义，今天就能直接开始。"
         action={
           <div className="tv2-focus-actions">
@@ -201,9 +244,6 @@ export function TodayEmptyStart({ emptyLibrary, authoringToday, authoringTodayEr
               <Button variant="filled" trailingIcon={<Icon name="arrow" />} onClick={onOpenOnboarding}>开始快速设置</Button>
             )}
             <Button variant={onOpenOnboarding ? 'tonal' : 'filled'} trailingIcon={onOpenOnboarding ? undefined : <Icon name="arrow" />} href="/intake" onNavigate={onNavigate}>交入一份材料</Button>
-            {!emptyLibrary && (
-              <Button variant="tonal" loading={authoringToday} onClick={onAuthorTodayPaper}>{authoringToday ? '正在组卷…' : '生成一份练习'}</Button>
-            )}
           </div>
         }
       />

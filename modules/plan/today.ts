@@ -333,6 +333,12 @@ export function planToday(input: TodayInput) {
   const duration = input.duration ?? (input.mode === 'one-hand' ? '3min' : undefined);
   const presetMinutes = duration === undefined ? null : durationMinutes[duration];
   const presetCap = duration?.endsWith('+') ? null : presetMinutes;
+  const weekday = new Date(day).getUTCDay();
+  const hasExpiredTodayWindow =
+    windows.length === 0 &&
+    rules.some((r) => r.kind === 'window' && (r.weekday === null || r.weekday === weekday) && r.end <= minute);
+  const effectiveWindows =
+    !resting && presetMinutes !== null && hasExpiredTodayWindow ? [presetMinutes] : windows;
   const hasTimeRule =
     sessions.length > 0 || rules.some((r) => r.kind === 'window') || resting || activeRecipe !== null;
   const assumedMinutes = input.constraints.budget_min === null && !hasTimeRule && presetCap === null
@@ -346,7 +352,7 @@ export function planToday(input: TodayInput) {
   const budgetMinutes = Math.min(
     integer(input.constraints.budget_min ?? assumedMinutes ?? 1440, 0, 1440),
     ...sessions.map((s) => s.minutes),
-    windows.reduce((a, b) => a + b, 0),
+    effectiveWindows.reduce((a, b) => a + b, 0),
     presetCap ?? 1440,
     activeRecipe ? activeRecipe.totalBudgetMinutes : 1440,
     resting ? 0 : 1440,
@@ -412,7 +418,7 @@ export function planToday(input: TodayInput) {
     .reduce((sum, c) => sum + c.minutes, 0);
   // Locked work and unfinished drafts need real time blocks too. Reserve the smallest
   // fitting window before admitting suggestions, keeping long windows available.
-  const freeWindows = [...windows];
+  const freeWindows = [...effectiveWindows];
   const pendingProtected = protectedItems
     .filter((c) => c.state !== 'completed')
     .sort((a, b) => b.minutes - a.minutes);

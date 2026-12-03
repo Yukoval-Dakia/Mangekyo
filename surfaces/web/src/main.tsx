@@ -313,7 +313,7 @@ function App() {
           key={surfaceKey}
           mode={mode}
           {...(duration ? { duration } : {})}
-          emptyLibrary={library.data !== undefined && (library.data.materials ?? []).length === 0}
+          emptyLibrary={Boolean(library.data !== undefined && (library.data.materials ?? []).length === 0 && !(onboarding.data?.completed) && onboarding.data?.needsOnboarding !== false)}
           onNavigate={navigate}
           onOpenOnboarding={() => navigate('/onboarding')}
         />

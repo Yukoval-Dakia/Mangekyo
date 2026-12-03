@@ -94,6 +94,9 @@ export type RuleAction = 'defer' | 'replace' | 'rest' | 'lock';
 export type PlanRulePayload = {
   kind: string;
   date?: string;
+  weekday?: number | null;
+  start?: number;
+  end?: number;
   activityId?: string;
   replacementId?: string;
   until?: string;
