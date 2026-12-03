@@ -18,7 +18,7 @@ const maximumBlocks = 32;
 const effortLevels = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const replayableBlocks = new Set(['text', 'thinking', 'redacted_thinking', 'tool_use']);
 
-type AnthropicResult = Completion | { rejectedHttpStatus: number };
+type AnthropicResult = Completion | { rejectedHttpStatus: number; rejectedReason?: string };
 type AnthropicBlock = Record<string, unknown>;
 type MessageBlock = { role: 'user' | 'assistant'; content: AnthropicBlock[] };
 type StreamBlock =

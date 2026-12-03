@@ -30,7 +30,7 @@ export type BackgroundLlmTransport = (
   hooks: ProviderHooks,
   provider: TeachingProvider,
   signal?: AbortSignal,
-) => Promise<Completion | { rejectedHttpStatus: number }>;
+) => Promise<Completion | { rejectedHttpStatus: number; rejectedReason?: string }>;
 
 export type AuthoringErrorCode = 'model_unavailable' | 'model_failed' | 'invalid_input';
 
@@ -259,23 +259,13 @@ export async function invokeBackgroundCompletion(
     messages,
   });
 
-  const watchdog = createStreamWatchdog({ ttftMs, idleMs, signal: options.signal });
-  const hooks: ProviderHooks = {
-    ttftMs,
-    idleMs,
-    onActivity() { watchdog.touch(); },
-    model() { watchdog.touch(); },
-    thinking() { watchdog.touch(); },
-    async content() { watchdog.touch(); },
-  };
-  const result = await runWithWatchdog(
-    options.transport
-      ? options.transport(endpoint, body, provider.apiKey, clientRequestId, hooks, provider, watchdog.signal)
-      : requestCompletion(endpoint, body, provider.apiKey, clientRequestId, hooks, provider, watchdog.signal),
-    watchdog,
-    (_, message) => new TeachingError('provider_timeout', message),
-    '后台模型',
-  );
+  const result = options.transport
+    ? await (() => {
+      const watchdog = createStreamWatchdog({ ttftMs, idleMs, signal: options.signal });
+      const hooks: ProviderHooks = { ttftMs, idleMs, onActivity: () => watchdog.touch(), model: () => watchdog.touch(), thinking: () => watchdog.touch(), content: async () => watchdog.touch() };
+      return runWithWatchdog(options.transport!(endpoint, body, provider.apiKey, clientRequestId, hooks, provider, watchdog.signal), watchdog, (_, msg) => new TeachingError('provider_timeout', msg), '后台模型');
+    })()
+    : await requestCompletion(endpoint, body, provider.apiKey, clientRequestId, { ttftMs, idleMs }, provider, options.signal);
   checkProviderOutcome(result);
   const completion = result as Completion;
   const content = 'content' in completion && typeof completion.content === 'string' ? completion.content.trim() : '';

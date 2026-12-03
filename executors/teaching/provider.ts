@@ -1,7 +1,16 @@
+import { readBoundedText } from './bounded-response.ts';
 import { readProviderCompletion } from './provider-stream.ts';
 import { requestAnthropicCompletion } from './anthropic-provider.ts';
 import type { ModelCapabilities } from './model-discovery.ts';
-import { createStreamWatchdog, runWithWatchdog } from './stream-watchdog.ts';
+import {
+  classifyFatalProviderError,
+  createStreamWatchdog,
+  DEFAULT_MAX_RETRIES,
+  DEFAULT_RETRY_BASE_MS,
+  retryBackoffMs,
+  runWithWatchdog,
+  sleepWithAbort,
+} from './stream-watchdog.ts';
 
 export const teachingProfile = { model: 'auto/deepseek-v4.1-flash', reasoningEffort: 'high' } as const;
 // These members of the Magpie route report provider-specific deployment names.
@@ -79,7 +88,10 @@ export function profileFor(provider: TeachingProvider): TeachingProfile {
 
 export function checkProviderOutcome(result: object): void {
   if ('rejectedHttpStatus' in result && typeof result.rejectedHttpStatus === 'number') {
-    throw new TeachingError('provider_unavailable', `模型服务拒绝请求（HTTP ${result.rejectedHttpStatus}），请检查端点、模型或额度。`);
+    const reason = 'rejectedReason' in result && typeof result.rejectedReason === 'string' && result.rejectedReason.trim()
+      ? result.rejectedReason.trim()
+      : `模型服务拒绝请求（HTTP ${result.rejectedHttpStatus}），请检查端点、模型或额度。`;
+    throw new TeachingError('provider_unavailable', reason);
   }
   if ('truncated' in result && result.truncated === true) {
     throw new TeachingError('provider_incomplete', '模型达到生成上限，本轮回复未完成。');
@@ -139,7 +151,8 @@ export function verifyTeachingModel(model: unknown, apiKey: string | undefined, 
   return reported;
 }
 
-const rejectedStatuses = new Set([400, 401, 403, 404, 405, 413, 415, 422, 429]);
+const nonRetryableClientStatuses = new Set([400, 404, 405, 413, 415, 422]);
+const nonRetryableProtocolError = /Unexpected completion channel|Completion (content|event|line|stream) too large|Tool call too large|Invalid (completion usage|tool call|tool argument|tool input|content block)|Tool call after completion|Content after completion|Unusable completion/i;
 
 export async function postWatchedCompletion<T>(
   endpoint: string,
@@ -149,35 +162,77 @@ export async function postWatchedCompletion<T>(
   externalSignal: AbortSignal | undefined,
   read: (response: Response, trackedHooks: Parameters<typeof readProviderCompletion>[1]) => Promise<T>,
   logTag = 'invalid response',
-): Promise<T | { rejectedHttpStatus: number }> {
-  const watchdog = createStreamWatchdog({ ttftMs: hooks.ttftMs, idleMs: hooks.idleMs, signal: externalSignal });
-  const trackedHooks = { ...hooks, onActivity() { watchdog.touch(); hooks.onActivity?.(); } };
-  try {
-    let response: Response;
+): Promise<T | { rejectedHttpStatus: number; rejectedReason?: string }> {
+  const maxRetries = typeof hooks.maxRetries === 'number' && Number.isFinite(hooks.maxRetries)
+    ? Math.max(0, Math.min(10, Math.trunc(hooks.maxRetries))) : DEFAULT_MAX_RETRIES;
+  const baseDelay = typeof hooks.retryBaseDelayMs === 'number' && Number.isFinite(hooks.retryBaseDelayMs)
+    ? Math.max(0, Math.min(30_000, Math.trunc(hooks.retryBaseDelayMs))) : DEFAULT_RETRY_BASE_MS;
+
+  for (let attempt = 0; ; attempt++) {
+    const watchdog = createStreamWatchdog({ ttftMs: hooks.ttftMs, idleMs: hooks.idleMs, signal: externalSignal });
+    const trackedHooks = { ...hooks, onActivity() { watchdog.touch(); hooks.onActivity?.(); } };
+    let retryReason: string | undefined;
+    let retryAfter: string | null = null;
+    let finalOutcome: { kind: 'throw'; error: TeachingError } | { kind: 'reject'; status: number } | undefined;
+
     try {
-      response = await fetch(endpoint, { method: 'POST', headers, body, signal: watchdog.signal, redirect: 'error' });
-    } catch {
-      if (watchdog.signal.aborted) throw new TeachingError('provider_timeout', watchdog.message('教学模型'));
-      throw new TeachingError('provider_unavailable', '暂时无法连接教学模型。');
+      let response: Response | undefined;
+      try {
+        response = await fetch(endpoint, { method: 'POST', headers, body, signal: watchdog.signal, redirect: 'error' });
+      } catch {
+        if (externalSignal?.aborted) throw new TeachingError('provider_timeout', watchdog.message('教学模型'));
+        const err = watchdog.signal.aborted
+          ? new TeachingError('provider_timeout', watchdog.message('教学模型'))
+          : new TeachingError('provider_unavailable', '暂时无法连接教学模型。');
+        retryReason = err.message;
+        finalOutcome = { kind: 'throw', error: err };
+      }
+
+      if (response && !response.ok) {
+        const snippet = await readBoundedText(response, 4096).catch(() => '');
+        const fatal = classifyFatalProviderError(response.status, snippet);
+        if (fatal) return { rejectedHttpStatus: response.status, rejectedReason: fatal };
+        if (nonRetryableClientStatuses.has(response.status)) return { rejectedHttpStatus: response.status };
+        retryAfter = response.headers.get('retry-after');
+        retryReason = `HTTP ${response.status}`;
+        finalOutcome = response.status === 429
+          ? { kind: 'reject', status: 429 }
+          : { kind: 'throw', error: new TeachingError('provider_unavailable', `教学模型服务返回 HTTP ${response.status}。`) };
+      } else if (response) {
+        try {
+          const readPromise = read(response, trackedHooks);
+          return externalSignal?.aborted
+            ? await readPromise
+            : await runWithWatchdog(readPromise, watchdog, (_, msg) => new TeachingError('provider_timeout', msg), '教学模型');
+        } catch (error) {
+          if (externalSignal?.aborted) throw new TeachingError('provider_timeout', watchdog.message('教学模型'));
+          if (error instanceof TeachingError && error.code !== 'provider_timeout' && error.code !== 'provider_unavailable') throw error;
+          const rawMsg = error instanceof Error ? error.message : String(error);
+          const fatal = classifyFatalProviderError(undefined, rawMsg);
+          if (fatal) throw new TeachingError('provider_unavailable', fatal);
+          if (nonRetryableProtocolError.test(rawMsg)) {
+            console.error(`[teaching-provider] ${logTag}:`, rawMsg);
+            throw new TeachingError('provider_response', '教学模型的响应未完整收到或格式无效。');
+          }
+          const err = error instanceof TeachingError ? error
+            : watchdog.signal.aborted ? new TeachingError('provider_timeout', watchdog.message('教学模型'))
+            : (console.error(`[teaching-provider] ${logTag}:`, rawMsg), new TeachingError('provider_response', '教学模型的响应未完整收到或格式无效。'));
+          retryReason = err.message;
+          finalOutcome = { kind: 'throw', error: err };
+        }
+      }
+    } finally {
+      watchdog.dispose();
     }
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
-      if (rejectedStatuses.has(response.status)) return { rejectedHttpStatus: response.status };
-      throw new TeachingError('provider_unavailable', `教学模型服务返回 HTTP ${response.status}。`);
+
+    if (attempt < maxRetries && !externalSignal?.aborted) {
+      const delayMs = retryBackoffMs(attempt + 1, baseDelay, retryAfter);
+      await hooks.onRetry?.({ attempt: attempt + 1, maxRetries, delayMs, reason: retryReason ?? '连接中断' });
+      try { await sleepWithAbort(delayMs, externalSignal); } catch { throw new TeachingError('provider_timeout', '教学模型请求已取消。'); }
+      continue;
     }
-    try {
-      const readPromise = read(response, trackedHooks);
-      return externalSignal?.aborted
-        ? await readPromise
-        : await runWithWatchdog(readPromise, watchdog, (_, msg) => new TeachingError('provider_timeout', msg), '教学模型');
-    } catch (error) {
-      if (error instanceof TeachingError) throw error;
-      if (watchdog.signal.aborted) throw new TeachingError('provider_timeout', watchdog.message('教学模型'));
-      console.error(`[teaching-provider] ${logTag}:`, error instanceof Error ? error.message : String(error));
-      throw new TeachingError('provider_response', '教学模型的响应未完整收到或格式无效。');
-    }
-  } finally {
-    watchdog.dispose();
+    if (finalOutcome?.kind === 'reject') return { rejectedHttpStatus: finalOutcome.status };
+    throw finalOutcome?.error ?? new TeachingError('provider_unavailable', '暂时无法连接教学模型。');
   }
 }
 

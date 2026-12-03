@@ -167,7 +167,7 @@ export type OnboardingTransport = (
   hooks: ProviderHooks,
   provider: TeachingProvider,
   signal?: AbortSignal,
-) => Promise<Completion | { rejectedHttpStatus: number }>;
+) => Promise<Completion | { rejectedHttpStatus: number; rejectedReason?: string }>;
 
 export type OnboardingStageId =
   | 'connect'
@@ -676,7 +676,6 @@ export async function proposeOnboardingWithAgent(
     : undefined;
   const ttftMs = normalizeWatchdogMs(options.ttftMs ?? fallbackMs, DEFAULT_TTFT_MS);
   const idleMs = normalizeWatchdogMs(options.idleMs ?? fallbackMs, DEFAULT_IDLE_MS);
-  const transport = options.transport ?? requestCompletion;
   const baseRequestId = options.requestId?.replace(/[^!-~]/g, '').slice(0, 480) || `onboarding-${randomUUID()}`;
   const now = options.now ?? (() => new Date());
   const startedAt = now().getTime();
@@ -731,45 +730,47 @@ export async function proposeOnboardingWithAgent(
       lastThinkingPush = Date.now();
       await emit({ event: 'thinking', data: { stage: scanner.currentStage(), delta } });
     };
-    let result: Completion | { rejectedHttpStatus: number };
-    const watchdog = createStreamWatchdog({ ttftMs, idleMs, signal: options.signal });
+    let result: Completion | { rejectedHttpStatus: number; rejectedReason?: string };
+    const baseHooks: ProviderHooks = {
+      allowTools: includeTools,
+      ttftMs,
+      idleMs,
+      onRetry({ attempt, maxRetries, reason }) {
+        void scanner.finding(scanner.currentStage(), 'repair', `波动重试 (${attempt}/${maxRetries})`, reason);
+      },
+      model(value) {
+        const id = providerIdentifier(value, provider.apiKey);
+        if (id && id !== reportedModel) {
+          reportedModel = id;
+          void emit({ event: 'meta', data: { model: id, currentDate: input.currentDate, timeZone: input.timeZone } });
+        }
+      },
+      async thinking(delta) {
+        if (!delta || !options.onEvent || options.signal?.aborted) return;
+        thinkingBuf += delta;
+        if (thinkingBuf.length >= 24 || Date.now() - lastThinkingPush >= 60) await flushThinking();
+      },
+      async content(text) {
+        if (!options.onEvent || options.signal?.aborted) return;
+        await flushThinking();
+        if (scanContent) await scanner.scan(text);
+      },
+    };
     try {
-      result = await runWithWatchdog(
-        transport(endpoint, body, provider.apiKey, `${baseRequestId}-${suffix}`, {
-          allowTools: includeTools,
-          ttftMs,
-          idleMs,
-          onActivity() {
-            watchdog.touch();
-          },
-          model(value) {
-            watchdog.touch();
-            const id = providerIdentifier(value, provider.apiKey);
-            if (id && id !== reportedModel) {
-              reportedModel = id;
-              void emit({ event: 'meta', data: { model: id, currentDate: input.currentDate, timeZone: input.timeZone } });
-            }
-          },
-          async thinking(delta) {
-            watchdog.touch();
-            if (!delta || !options.onEvent || options.signal?.aborted) return;
-            thinkingBuf += delta;
-            if (thinkingBuf.length >= 24 || Date.now() - lastThinkingPush >= 60) await flushThinking();
-          },
-          toolCallsStart() {
-            watchdog.touch();
-          },
-          async content(text) {
-            watchdog.touch();
-            if (!options.onEvent || options.signal?.aborted) return;
-            await flushThinking();
-            if (scanContent) await scanner.scan(text);
-          },
-        }, provider, watchdog.signal),
-        watchdog,
-        (_, message) => new OnboardingAgentError('timeout', message),
-        '冷启动推演',
-      );
+      if (options.transport) {
+        const watchdog = createStreamWatchdog({ ttftMs, idleMs, signal: options.signal });
+        const customHooks: ProviderHooks = {
+          ...baseHooks, onActivity() { watchdog.touch(); }, model(v) { watchdog.touch(); baseHooks.model?.(v); },
+          async thinking(d) { watchdog.touch(); await baseHooks.thinking?.(d); }, toolCallsStart() { watchdog.touch(); },
+          async content(t) { watchdog.touch(); await baseHooks.content?.(t); },
+        };
+        result = await runWithWatchdog(
+          options.transport(endpoint, body, provider.apiKey, `${baseRequestId}-${suffix}`, customHooks, provider, watchdog.signal),
+          watchdog, (_, message) => new OnboardingAgentError('timeout', message), '冷启动推演',
+        );
+      } else {
+        result = await requestCompletion(endpoint, body, provider.apiKey, `${baseRequestId}-${suffix}`, baseHooks, provider, options.signal);
+      }
     } catch (error) {
       throw mapProviderError(error);
     }
@@ -822,12 +823,13 @@ export async function proposeOnboardingWithAgent(
         turn = await invoke(messages, 'init-notools', true, false);
       } else if (
         usedTools &&
-        midFlowRetries < 2 &&
+        midFlowRetries < 5 &&
         !options.signal?.aborted &&
         error instanceof OnboardingAgentError &&
         (
           error.code === 'model_failed' ||
-          (error.code === 'model_unavailable' && !/HTTP 40[0134]\b|无效|未配置/.test(error.message))
+          error.code === 'timeout' ||
+          (error.code === 'model_unavailable' && !/HTTP 40[01234]\b|余额|额度|权限|鉴权|密钥|无效|未配置/.test(error.message))
         )
       ) {
         midFlowRetries += 1;

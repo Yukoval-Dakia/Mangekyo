@@ -27,6 +27,12 @@ export type ProviderHooks = {
   ttftMs?: number;
   /** Optional mid-stream inactivity watchdog override (ms). Defaults to DEFAULT_IDLE_MS. */
   idleMs?: number;
+  /** Max automatic retries on transient interruptions (default 5). */
+  maxRetries?: number;
+  /** Base backoff delay in ms for retries (default 1000). */
+  retryBaseDelayMs?: number;
+  /** Called right before sleeping for an automatic retry. */
+  onRetry?: (info: { attempt: number; maxRetries: number; delayMs: number; reason: string }) => void | Promise<void>;
 };
 
 const maximumFrame = 512_000;
