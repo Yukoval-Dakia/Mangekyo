@@ -60,7 +60,7 @@ services:
       - no-new-privileges:true
 
   studio:
-    image: mangekyo-studio:0.14.2
+    image: ${STUDIO_IMAGE:-mangekyo-studio:0.14.2}
     build:
       context: ..
       dockerfile: deploy/Dockerfile.studio
@@ -82,7 +82,7 @@ services:
       TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
       MANGEKYO_PORT: "4317"
       MANGEKYO_HOST: "0.0.0.0"
-      MANGEKYO_ALLOWED_HOSTS: "127.0.0.1:${STUDIO_PORT:-4338},localhost:${STUDIO_PORT:-4338},[::1]:${STUDIO_PORT:-4338},${MANGEKYO_ALLOWED_HOSTS:-}"
+      MANGEKYO_ALLOWED_HOSTS: "127.0.0.1:${STUDIO_PORT:-4317},localhost:${STUDIO_PORT:-4317},[::1]:${STUDIO_PORT:-4317},${MANGEKYO_ALLOWED_HOSTS:-}"
       MANGEKYO_PROCESS: studio
       MANGEKYO_INTAKE_DATA_DIR: /data/intake
       MANGEKYO_SETTINGS_FILE: /data/config/provider.json
@@ -91,12 +91,15 @@ services:
       MANGEKYO_ACTIVATE_LOCAL_BUILD: "1"
       MANGEKYO_LOOPBACK_ONLY_PROXY: "1"
       MANGEKYO_LLM_BASE_URL: ${MANGEKYO_LLM_BASE_URL:-http://host.docker.internal:3425/v1}
+      MANGEKYO_EMBEDDING_URL: ${MANGEKYO_EMBEDDING_URL:-}
+      MANGEKYO_EMBEDDING_MODEL: ${MANGEKYO_EMBEDDING_MODEL:-mangekyo-stem-embed-v1}
+      MANGEKYO_EMBEDDING_DIM: ${MANGEKYO_EMBEDDING_DIM:-256}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - intakedata:/data
     ports:
-      - "127.0.0.1:${STUDIO_PORT:-4338}:4317"
+      - "127.0.0.1:${STUDIO_PORT:-4317}:4317"
     healthcheck:
       test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:4317/api/system/version').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
       interval: 5s
