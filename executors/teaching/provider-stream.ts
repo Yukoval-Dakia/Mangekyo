@@ -21,6 +21,12 @@ export type ProviderHooks = {
   content?: (text: string) => Promise<void>;
   thinking?: (delta: string) => void | Promise<void>;
   toolCallsStart?: (call?: { id: string; name: string }) => void | Promise<void>;
+  /** Fired on every incoming response chunk / stream activity to reset the idle watchdog. */
+  onActivity?: () => void;
+  /** Optional single-round TTFT override (ms). Defaults to DEFAULT_TTFT_MS. */
+  ttftMs?: number;
+  /** Optional mid-stream inactivity watchdog override (ms). Defaults to DEFAULT_IDLE_MS. */
+  idleMs?: number;
 };
 
 const maximumFrame = 512_000;
@@ -38,6 +44,7 @@ export async function readSseData(
   response: Response,
   onData: (payload: string) => boolean | void | Promise<boolean | void>,
   maximum = maximumFrame,
+  onActivity?: () => void,
 ): Promise<void> {
   if (!response.body) throw new Error('Missing completion stream');
   const reader = response.body.getReader();
@@ -68,6 +75,7 @@ export async function readSseData(
   try {
     while (!finished) {
       const { done, value } = await reader.read();
+      if (value && value.byteLength > 0) onActivity?.();
       const decoded = decoder.decode(value, { stream: !done });
       received += decoded.length;
       if (received > maximumStream) throw new Error('Completion stream too large');
@@ -162,6 +170,7 @@ export function completionUsage(value: unknown): CompletionUsage | undefined {
 export async function readProviderCompletion(response: Response, hooks: ProviderHooks): Promise<Completion> {
   if (response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'text/event-stream') {
     const raw = await readBoundedText(response, maximumStream);
+    hooks.onActivity?.();
     let value: unknown;
     try {
       value = JSON.parse(raw);
@@ -296,6 +305,7 @@ export async function readProviderCompletion(response: Response, hooks: Provider
   try {
     while (!finished) {
       const { done, value } = await reader.read();
+      if (value && value.byteLength > 0) hooks.onActivity?.();
       const decoded = decoder.decode(value, { stream: !done });
       received += decoded.length;
       if (received > maximumStream) throw new Error('Completion stream too large');

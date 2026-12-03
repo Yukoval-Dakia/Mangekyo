@@ -12,6 +12,13 @@ import {
 import type { Completion, FunctionCall, ProviderHooks, ProviderTurn } from './provider-stream.ts';
 import type { ProviderSettings } from './provider-settings.ts';
 import {
+  createStreamWatchdog,
+  DEFAULT_IDLE_MS,
+  DEFAULT_TTFT_MS,
+  normalizeWatchdogMs,
+  runWithWatchdog,
+} from './stream-watchdog.ts';
+import {
   assembleToolProposal,
   buildOnboardingToolDefinitions,
   createOnboardingToolExecutor,
@@ -159,6 +166,7 @@ export type OnboardingTransport = (
   clientRequestId: string,
   hooks: ProviderHooks,
   provider: TeachingProvider,
+  signal?: AbortSignal,
 ) => Promise<Completion | { rejectedHttpStatus: number }>;
 
 export type OnboardingStageId =
@@ -199,8 +207,8 @@ export const onboardingSseHeaders = {
 } as const;
 
 export async function runOnboardingSseStream<TProposal>(
-  res: { writeHead: (status: number, headers: Record<string, string>) => unknown; flushHeaders?: () => void; write: (chunk: string) => unknown; end: () => unknown; readonly writableEnded: boolean; readonly destroyed: boolean; once: (event: 'close', cb: () => void) => unknown; off: (event: 'close', cb: () => void) => unknown },
-  req: { once: (event: 'close', cb: () => void) => unknown; off: (event: 'close', cb: () => void) => unknown },
+  res: { writeHead: (status: number, headers: Record<string, string>) => unknown; flushHeaders?: () => void; setTimeout?: (ms: number) => unknown; write: (chunk: string) => unknown; end: () => unknown; readonly writableEnded: boolean; readonly destroyed: boolean; once: (event: 'close', cb: () => void) => unknown; off: (event: 'close', cb: () => void) => unknown },
+  req: { setTimeout?: (ms: number) => unknown; once: (event: 'close', cb: () => void) => unknown; off: (event: 'close', cb: () => void) => unknown },
   run: (ctx: {
     signal: AbortSignal;
     emit: (event: string, data: unknown) => void;
@@ -208,12 +216,18 @@ export async function runOnboardingSseStream<TProposal>(
   }) => Promise<{ proposal: TProposal; mode: 'llm' | 'offline_manual' } | null>,
   classifyError: (error: unknown) => { code: 'model_unavailable' | 'timeout' | 'model_failed' | 'invalid_input'; message: string },
 ): Promise<void> {
+  req.setTimeout?.(0);
+  res.setTimeout?.(0);
   res.writeHead(200, onboardingSseHeaders);
   res.flushHeaders?.();
   const controller = new AbortController();
   const abort = () => controller.abort();
   req.once('close', abort);
   res.once('close', abort);
+  const keepalive = setInterval(() => {
+    if (!controller.signal.aborted && !res.writableEnded && !res.destroyed) res.write(': keepalive\n\n');
+  }, 15_000);
+  keepalive.unref?.();
   const emit = (event: string, data: unknown) => {
     if (!controller.signal.aborted && !res.writableEnded && !res.destroyed) res.write(formatOnboardingSse(event, data));
   };
@@ -231,6 +245,7 @@ export async function runOnboardingSseStream<TProposal>(
       emit('error', { message, code, stage, ...(code === 'model_unavailable' ? { next: 'settings' as const } : {}) });
     }
   } finally {
+    clearInterval(keepalive);
     req.off('close', abort);
     res.off('close', abort);
     if (!res.writableEnded && !res.destroyed) res.end();
@@ -242,6 +257,8 @@ export type OnboardingAgentOptions = {
   readonly requestId?: string;
   readonly maxTokens?: number;
   readonly timeoutMs?: number;
+  readonly ttftMs?: number;
+  readonly idleMs?: number;
   readonly now?: () => Date;
   readonly transport?: OnboardingTransport;
   readonly onEvent?: (event: OnboardingStreamEvent) => void | Promise<void>;
@@ -253,7 +270,6 @@ export type OnboardingAgentOptions = {
   readonly pythonTool?: (code: string) => Promise<string>;
 };
 
-const defaultTimeoutMs = 150_000;
 const defaultMaxTokens = 8_192;
 const maxToolRounds = 20;
 const weekdaysZh = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'] as const;
@@ -459,25 +475,6 @@ function mapProviderError(error: unknown): OnboardingAgentError {
   return new OnboardingAgentError('model_failed', error instanceof Error ? error.message : '冷启动推演调用失败。');
 }
 
-function withAttemptTimeout<T>(work: Promise<T>, timeoutMs: number, signal?: AbortSignal): Promise<T> {
-  if (signal?.aborted) return Promise.reject(new OnboardingAgentError('timeout', '冷启动推演已取消。'));
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new OnboardingAgentError('timeout', '冷启动推演已取消。'));
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      reject(new OnboardingAgentError('timeout', `冷启动推演超时（超过 ${Math.round(timeoutMs / 1000)} 秒），请重试或切换更快的模型。`));
-    }, timeoutMs);
-    signal?.addEventListener('abort', onAbort, { once: true });
-    work.then(
-      value => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); resolve(value); },
-      error => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); reject(error); },
-    );
-  });
-}
-
 const stageOrder: readonly OnboardingStageId[] = [
   'connect', 'profile_exams', 'disciplines_plan', 'knowledge_graph', 'starter_questions', 'verify',
 ];
@@ -674,7 +671,11 @@ export async function proposeOnboardingWithAgent(
   }
 
   const maxTokens = Math.max(2048, Math.min(16_384, Math.trunc(options.maxTokens ?? defaultMaxTokens)));
-  const timeoutMs = Math.max(50, Math.min(180_000, Math.trunc(options.timeoutMs ?? defaultTimeoutMs)));
+  const fallbackMs = typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+    ? options.timeoutMs
+    : undefined;
+  const ttftMs = normalizeWatchdogMs(options.ttftMs ?? fallbackMs, DEFAULT_TTFT_MS);
+  const idleMs = normalizeWatchdogMs(options.idleMs ?? fallbackMs, DEFAULT_IDLE_MS);
   const transport = options.transport ?? requestCompletion;
   const baseRequestId = options.requestId?.replace(/[^!-~]/g, '').slice(0, 480) || `onboarding-${randomUUID()}`;
   const now = options.now ?? (() => new Date());
@@ -731,11 +732,18 @@ export async function proposeOnboardingWithAgent(
       await emit({ event: 'thinking', data: { stage: scanner.currentStage(), delta } });
     };
     let result: Completion | { rejectedHttpStatus: number };
+    const watchdog = createStreamWatchdog({ ttftMs, idleMs, signal: options.signal });
     try {
-      result = await withAttemptTimeout(
+      result = await runWithWatchdog(
         transport(endpoint, body, provider.apiKey, `${baseRequestId}-${suffix}`, {
           allowTools: includeTools,
+          ttftMs,
+          idleMs,
+          onActivity() {
+            watchdog.touch();
+          },
           model(value) {
+            watchdog.touch();
             const id = providerIdentifier(value, provider.apiKey);
             if (id && id !== reportedModel) {
               reportedModel = id;
@@ -743,18 +751,24 @@ export async function proposeOnboardingWithAgent(
             }
           },
           async thinking(delta) {
+            watchdog.touch();
             if (!delta || !options.onEvent || options.signal?.aborted) return;
             thinkingBuf += delta;
             if (thinkingBuf.length >= 24 || Date.now() - lastThinkingPush >= 60) await flushThinking();
           },
+          toolCallsStart() {
+            watchdog.touch();
+          },
           async content(text) {
+            watchdog.touch();
             if (!options.onEvent || options.signal?.aborted) return;
             await flushThinking();
             if (scanContent) await scanner.scan(text);
           },
-        }, provider),
-        timeoutMs,
-        options.signal,
+        }, provider, watchdog.signal),
+        watchdog,
+        (_, message) => new OnboardingAgentError('timeout', message),
+        '冷启动推演',
       );
     } catch (error) {
       throw mapProviderError(error);

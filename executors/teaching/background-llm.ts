@@ -12,6 +12,13 @@ import {
 import type { Completion, ProviderHooks } from './provider-stream.ts';
 import type { ProviderSettings } from './provider-settings.ts';
 import { extractJsonObject } from './onboarding-agent.ts';
+import {
+  createStreamWatchdog,
+  DEFAULT_IDLE_MS,
+  DEFAULT_TTFT_MS,
+  normalizeWatchdogMs,
+  runWithWatchdog,
+} from './stream-watchdog.ts';
 
 export type BackgroundLlmProvider = TeachingProvider | ProviderSettings;
 
@@ -22,6 +29,7 @@ export type BackgroundLlmTransport = (
   clientRequestId: string,
   hooks: ProviderHooks,
   provider: TeachingProvider,
+  signal?: AbortSignal,
 ) => Promise<Completion | { rejectedHttpStatus: number }>;
 
 export type AuthoringErrorCode = 'model_unavailable' | 'model_failed' | 'invalid_input';
@@ -170,7 +178,6 @@ export type KnowledgeMaintenanceResult = {
   };
 };
 
-const defaultTimeoutMs = 60_000;
 const defaultMaxTokens = 4_096;
 const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]', '::1', 'host.docker.internal']);
 
@@ -218,33 +225,6 @@ export function resolveBackgroundProvider(raw: BackgroundLlmProvider | null | un
   return { provider, endpoint, profile, reasoningEffort };
 }
 
-async function withAttemptTimeout<T>(promise: Promise<T>, timeoutMs: number, signal?: AbortSignal, onExpire?: () => void): Promise<T> {
-  if (signal?.aborted) {
-    throw new TeachingError('provider_timeout', '后台模型请求已取消。');
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let onAbort: (() => void) | undefined;
-  const guard = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      onExpire?.();
-      reject(new TeachingError('provider_timeout', `后台模型响应超时（${Math.round(timeoutMs / 1000)} 秒）。`));
-    }, timeoutMs);
-    if (signal) {
-      onAbort = () => {
-        onExpire?.();
-        reject(new TeachingError('provider_timeout', '后台模型请求已取消。'));
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-  });
-  try {
-    return await Promise.race([promise, guard]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
-  }
-}
-
 export async function invokeBackgroundCompletion(
   rawProvider: BackgroundLlmProvider | null | undefined,
   messages: readonly { readonly role: 'system' | 'user'; readonly content: string }[],
@@ -253,6 +233,8 @@ export async function invokeBackgroundCompletion(
     readonly requestPrefix: string;
     readonly maxTokens?: number;
     readonly timeoutMs?: number;
+    readonly ttftMs?: number;
+    readonly idleMs?: number;
     readonly transport?: BackgroundLlmTransport;
     readonly signal?: AbortSignal;
   },
@@ -261,9 +243,11 @@ export async function invokeBackgroundCompletion(
   const configuredMaxTokens = options.maxTokens === undefined ? Number.NaN : Math.trunc(options.maxTokens);
   const maxTokens = Number.isSafeInteger(configuredMaxTokens) && configuredMaxTokens > 0
     ? Math.min(8_192, configuredMaxTokens) : defaultMaxTokens;
-  const timeoutMs = typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs)
-    ? Math.max(50, Math.min(180_000, Math.trunc(options.timeoutMs)))
-    : defaultTimeoutMs;
+  const fallbackMs = typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+    ? options.timeoutMs
+    : undefined;
+  const ttftMs = normalizeWatchdogMs(options.ttftMs ?? fallbackMs, DEFAULT_TTFT_MS);
+  const idleMs = normalizeWatchdogMs(options.idleMs ?? fallbackMs, DEFAULT_IDLE_MS);
   const clientRequestId = sanitizeRequestId(options.requestId, options.requestPrefix);
 
   const body = JSON.stringify({
@@ -275,17 +259,22 @@ export async function invokeBackgroundCompletion(
     messages,
   });
 
-  const wireController = new AbortController();
-  const wireSignal = options.signal
-    ? AbortSignal.any([options.signal, wireController.signal])
-    : wireController.signal;
-  const result = await withAttemptTimeout(
+  const watchdog = createStreamWatchdog({ ttftMs, idleMs, signal: options.signal });
+  const hooks: ProviderHooks = {
+    ttftMs,
+    idleMs,
+    onActivity() { watchdog.touch(); },
+    model() { watchdog.touch(); },
+    thinking() { watchdog.touch(); },
+    async content() { watchdog.touch(); },
+  };
+  const result = await runWithWatchdog(
     options.transport
-      ? options.transport(endpoint, body, provider.apiKey, clientRequestId, {}, provider)
-      : requestCompletion(endpoint, body, provider.apiKey, clientRequestId, {}, provider, wireSignal),
-    timeoutMs,
-    options.signal,
-    () => wireController.abort(),
+      ? options.transport(endpoint, body, provider.apiKey, clientRequestId, hooks, provider, watchdog.signal)
+      : requestCompletion(endpoint, body, provider.apiKey, clientRequestId, hooks, provider, watchdog.signal),
+    watchdog,
+    (_, message) => new TeachingError('provider_timeout', message),
+    '后台模型',
   );
   checkProviderOutcome(result);
   const completion = result as Completion;

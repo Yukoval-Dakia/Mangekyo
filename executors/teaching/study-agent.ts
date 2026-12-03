@@ -116,7 +116,6 @@ function definition(name: string, pythonAttempts: boolean) {
 }
 
 const defaultToolBudget = 6;
-const defaultTurnTimeoutMs = 15 * 60_000;
 const maxReply = 12_000;
 const possibleTagSuffix = /<\/?[a-z/]{0,16}$/i;
 const memoryRegionTool = { type: 'function', function: { name: 'open_memory_region',
@@ -186,7 +185,9 @@ async function runStudyRounds(initial: Message[], options: StudyRunOptions, stre
   const learning = options.learningTools && createLearningTurn(options.learningTools, results, options.runEffect, model);
   const recovery = learning && learningRecovery();
   const maxToolCalls = options.toolCallBudget ?? (workspace || learning ? 12 : defaultToolBudget);
-  const turnDeadline = Date.now() + (options.turnTimeoutMs ?? defaultTurnTimeoutMs);
+  // By default each LLM round is governed by per-round TTFT + stream-idle watchdog inside
+  // requestCompletion rather than a fixed total wall-clock cap; still honor explicit caller caps.
+  const turnDeadline = options.turnTimeoutMs !== undefined ? Date.now() + options.turnTimeoutMs : undefined;
   const stride = workspace || learning ? 16 : 8;
   const anthropic = providerProtocol(options.provider) === 'anthropic';
   const allowParallelCalls = learning || (workspace?.executeRead && !anthropic);
@@ -284,8 +285,12 @@ async function runStudyRounds(initial: Message[], options: StudyRunOptions, stre
         await options.onActivity({ kind: 'thinking', delta: chunk });
       };
       const send = () => {
-        const remaining = turnDeadline - Date.now();
-        if (remaining <= 0) throw new TeachingError('provider_timeout', '本轮教学用时已达上限。');
+        let turnSignal: AbortSignal | undefined;
+        if (turnDeadline !== undefined) {
+          const remaining = turnDeadline - Date.now();
+          if (remaining <= 0) throw new TeachingError('provider_timeout', '本轮教学用时已达上限。');
+          turnSignal = AbortSignal.timeout(remaining);
+        }
         return requestCompletion(endpoint, body, options.provider.apiKey, requestId, {
           allowTools: available,
           model(value) { reportedModel = verifyTeachingModel(value, options.provider.apiKey, model); },
@@ -333,7 +338,7 @@ async function runStudyRounds(initial: Message[], options: StudyRunOptions, stre
             emittedDeltaText = visible;
             await options.onTextDelta(delta);
           },
-        }, options.provider, AbortSignal.timeout(remaining));
+        }, options.provider, turnSignal);
       };
 
       const emitFinalTextDelta = async (message: string, toolCalls?: FunctionCall[]) => {

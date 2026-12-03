@@ -1,5 +1,5 @@
 import {readBoundedText} from './bounded-response.ts';
-import { TeachingError } from './provider.ts';
+import { postWatchedCompletion, TeachingError } from './provider.ts';
 import {
   type CompletionUsage,
   maximumStream,
@@ -11,7 +11,6 @@ import {
 } from './provider-stream.ts';
 
 const anthropicVersion = '2023-06-01';
-const providerTimeoutMs = 180_000;
 const maximumContent = 64_000;
 const maximumArguments = 64_000;
 const maximumToolCalls = 16;
@@ -299,6 +298,7 @@ function blockIndex(value: unknown): number {
 export async function readAnthropicCompletion(response: Response, hooks: ProviderHooks): Promise<Completion> {
   if (response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'text/event-stream') {
     const text = await readBoundedText(response, maximumStream);
+    hooks.onActivity?.();
     let value: unknown;
     try {
       value = JSON.parse(text);
@@ -466,7 +466,7 @@ export async function readAnthropicCompletion(response: Response, hooks: Provide
         // ping and event types newer than this client carry no decision data.
         return false;
     }
-  });
+  }, undefined, hooks.onActivity);
 
   if (!finished) throw new Error('Incomplete completion stream');
   if (truncated) return { id, model, truncated: true, ...(usage ? { usage } : {}) };
@@ -519,38 +519,13 @@ export async function requestAnthropicCompletion(
     'x-client-request-id': clientRequestId,
   });
   if (apiKey) headers.set('x-api-key', apiKey);
-  const timeoutSignal = AbortSignal.timeout(providerTimeoutMs);
-  const signal = externalSignal ? AbortSignal.any([timeoutSignal, externalSignal]) : timeoutSignal;
-  let response: Response;
-  try {
-    response = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(requestBody),
-      signal,
-      redirect: 'error',
-    });
-  } catch {
-    if (signal.aborted) {
-      throw new TeachingError('provider_timeout', externalSignal?.aborted ? '教学模型请求已取消。' : '等待教学模型超时。');
-    }
-    throw new TeachingError('provider_unavailable', '暂时无法连接教学模型。');
-  }
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined);
-    if ([400, 401, 403, 404, 405, 413, 415, 422, 429].includes(response.status)) {
-      return { rejectedHttpStatus: response.status };
-    }
-    throw new TeachingError('provider_unavailable', `教学模型服务返回 HTTP ${response.status}。`);
-  }
-  try {
-    return await readAnthropicCompletion(response, hooks);
-  } catch (error) {
-    if (signal.aborted) {
-      throw new TeachingError('provider_timeout', externalSignal?.aborted ? '教学模型请求已取消。' : '等待教学模型超时。');
-    }
-    if (error instanceof TeachingError) throw error;
-    console.error('[teaching-provider] invalid anthropic response:', error instanceof Error ? error.message : String(error));
-    throw new TeachingError('provider_response', '教学模型的响应未完整收到或格式无效。');
-  }
+  return postWatchedCompletion(
+    endpoint,
+    headers,
+    JSON.stringify(requestBody),
+    hooks,
+    externalSignal,
+    readAnthropicCompletion,
+    'invalid anthropic response',
+  );
 }
