@@ -211,4 +211,37 @@ describe('onboarding-agent', () => {
     expect(result.proposal.starterQuestions).toHaveLength(1);
     expect(result.proposal.meta.honestyNote).toContain('重试后成功补齐摸底题');
   });
+
+  it('invokes onCheckpoint after tool rounds and resumes from initialState without repeating saved sections', async () => {
+    const checkpoints: unknown[] = [];
+    const seenBodies: string[] = [];
+    const result = await proposeOnboardingWithAgent(sampleInput, {
+      provider,
+      initialState: {
+        learnerSummary: validDraft.learnerSummary,
+        examStatus: validDraft.examStatus,
+        disciplines: validDraft.disciplines,
+        studyPlan: validDraft.studyPlan,
+        knowledgeGraph: validDraft.knowledgeGraph,
+      },
+      onCheckpoint: state => { checkpoints.push(structuredClone(state)); },
+      transport: async (_ep, body) => {
+        seenBodies.push(body);
+        return {
+          model: 'deepseek-v4.1-flash',
+          toolCalls: [
+            tc('c-q', 'submit_starter_questions', { starterQuestions: validDraft.starterQuestions }),
+            tc('c-f', 'finalize_onboarding_plan', { honestyNote: '从检查点续跑完成。' }),
+          ],
+        };
+      },
+    });
+    expect(seenBodies).toHaveLength(1);
+    expect(seenBodies[0]).toContain('检测到上次推演在部分完成后中断');
+    expect(seenBodies[0]).toContain('submit_starter_questions');
+    expect(checkpoints).toHaveLength(1);
+    expect(result.proposal.knowledgeGraph.concepts).toHaveLength(1);
+    expect(result.proposal.starterQuestions).toHaveLength(1);
+    expect(result.proposal.meta.honestyNote).toContain('从检查点续跑完成');
+  });
 });

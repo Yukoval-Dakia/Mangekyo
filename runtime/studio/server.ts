@@ -9,6 +9,7 @@ import { capabilityTaskQueue } from '../../executors/temporal/src/index.ts';
 import { runManagedTemporalWorkerLoop, type ManagedWorkerLane } from '../../executors/temporal/src/worker-loop.ts';
 import { workCancellationSignal, type WorkFailureCause } from '../../executors/temporal/src/worker.ts';
 import { createPgDb } from '../../kernel/src/db/pg.ts';
+import { openDurableJobs, type DurableJobManager } from '../../kernel/src/host-api.ts';
 import { deriveDeclarationSurface } from '../../kernel/src/index.ts';
 import { applyKernelSchema, workerStorage } from '../../kernel/src/schema.ts';
 import { acknowledgeStartedWork, readWork, relayPending, type WorkRef } from '../../kernel/src/work/index.ts';
@@ -142,6 +143,7 @@ const listenHost = process.env.MANGEKYO_HOST?.trim() || '127.0.0.1';
 if (!['127.0.0.1', '::1', '0.0.0.0'].includes(listenHost)) throw new Error('MANGEKYO_HOST 仅允许 127.0.0.1、::1 或 0.0.0.0。');
 const nonLocalHost = (process.env.MANGEKYO_ALLOWED_HOSTS ?? '').split(',').map(h => h.trim().toLowerCase()).filter(Boolean).some(h => !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(h));
 if (((listenHost === '0.0.0.0' && process.env.MANGEKYO_LOOPBACK_ONLY_PROXY !== '1') || nonLocalHost) && !process.env.MANGEKYO_ACCESS_TOKEN?.trim()) throw new Error('非本机监听或放行外部 Host 时必须设置 MANGEKYO_ACCESS_TOKEN。');
+let activeDurableJobs: DurableJobManager | undefined;
 async function openWeb() {
   const recall = openRecallHttp(db, activity, createStudioCommandHooks());
   const studio = await openStudio(db, activity, {
@@ -156,6 +158,19 @@ async function openWeb() {
   const shadowLoop = openShadowAudio(db, [activity], activityHooks);
   const pulseHost = { python: pythonHost, backtrace: (tx: unknown, read: unknown, facts: unknown) => workbookBacktrace(tx as never, read as never, facts as never) as never };
   const textbook = openTextbook(db, content, activityHooks, pulseHost, workbook.issueBank);
+  const iqdb = openIqdb(db, Boolean(iqdbHost), workbook.issueBank, content, activityHooks, activity, capture, { savePaper: workbook.save, pythonHost });
+  let durableJobs: DurableJobManager | undefined;
+  const onboarding = openOnboarding(db, { plan, content, companion }, { hooks: activityHooks, getJobs: () => durableJobs });
+  durableJobs = openDurableJobs(db, {
+    learner: studioLearner,
+    handlers: {
+      onboarding: onboarding.durableHandler(),
+      textbook_generate: { run: ctx => textbook.generate({ ...ctx.input, requestId: ctx.requestId, learner: studioLearner }, ctx.signal) },
+      iqdb_author: { run: ctx => iqdb.author({ ...ctx.input, requestId: ctx.requestId }, ctx.signal) },
+    },
+  });
+  void durableJobs.resumeInterrupted().then(n => { if (n > 0) console.log('[durable-jobs] resumed', n, 'interrupted job(s)'); }).catch(() => undefined);
+  activeDurableJobs = durableJobs;
   const student = {
     notion: openStudioNotion(db, capture, onStudioFactsChanged), textbook,
     relationReview: openRelationReview(db, content, onStudioFactsChanged), workbook,
@@ -167,8 +182,7 @@ async function openWeb() {
     }), memory: openMemory(db, companion),
     memoryManagement: openMemoryManagement(db, activity, companion), intake,
     capturePapers: openCapturePapers(db, capture, activity, captureHooks), workspace: openWorkspaceAccess(db, activity, content, capture, plan, onStudioFactsChanged),
-    research, recall, retention, retentionComparison,
-    iqdb: openIqdb(db, Boolean(iqdbHost), workbook.issueBank, content, activityHooks, activity, capture, { savePaper: workbook.save, pythonHost }),
+    research, recall, retention, retentionComparison, iqdb,
     transparency: openTransparency(db, pulseHost, undefined, { gardening: silentGardening.health }), carePause, declarationSurface,
     routePacks: [
       w3RoutePack(db, workbook.issueBank),
@@ -178,7 +192,7 @@ async function openWeb() {
       openMemorize(db, activityHooks).routes,
       systemReleaseRoutePack(db),
     ],
-    onboarding: openOnboarding(db, { plan, content, companion }, { hooks: activityHooks }), maintenance, pythonHost,
+    onboarding, maintenance, pythonHost, jobs: durableJobs,
   };
   return serve(db, studio, openLibrary(db, capture, content, plan, learner), openPractice(db, activity), student, port).listen(port, listenHost, () => console.log('Mangekyō http://' + listenHost + ':' + port));
 }
@@ -264,12 +278,24 @@ async function runWorkerLoop(signal: AbortSignal) {
     acknowledgeStartedWork: (id, route) => acknowledgeStartedWork(db, id, route),
     relayPending: async (dispatch, route) => { await relayPending(db, dispatch, route); },
     relayWake: (client, ref, id) => research.relayWake(client, queue, ref, id),
-    onStop: async () => { embeddingSync.stop(); stopEvents?.(); server?.close(); await pythonHost.close(); await db.close(); },
+    onStop: async () => {
+      activeDurableJobs?.stop();
+      embeddingSync.stop();
+      stopEvents?.();
+      server?.close();
+      await pythonHost.close();
+      await db.close();
+    },
     signal,
   });
 }
 if (mode === 'web') {
-  signalStop(() => { embeddingSync.stop(); stopEvents?.(); server?.close(() => { void db.close(); }); });
+  signalStop(() => {
+    activeDurableJobs?.stop();
+    embeddingSync.stop();
+    stopEvents?.();
+    server?.close(() => { void db.close(); });
+  });
 } else {
   const controller = new AbortController(), worker = runWorkerLoop(controller.signal);
   signalStop(() => { controller.abort(); void worker; });

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { CommandHooks, Db } from '../../kernel/src/host-api.ts';
+import type { CommandHooks, Db, DurableJobHandler, DurableJobManager } from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { recordCompletedEffect } from '../../kernel/src/work/index.ts';
 import { buildManualOnboardingProposal, parseOnboardingInput, parseOnboardingProposal } from '../../modules/plan/onboarding.ts';
@@ -20,6 +20,7 @@ import { loadSettings, syncWorkspaceRouteAuthorization, type ProviderSettings } 
 type Options = {
   hooks?: CommandHooks; loadProvider?: () => Promise<ProviderSettings>;
   agent?: typeof proposeOnboardingWithAgent; now?: () => Date; authorizeModel?: () => Promise<void>;
+  getJobs?: () => DurableJobManager | undefined;
 };
 type Modules = { plan: LoadedModule; content: LoadedModule; companion: LoadedModule };
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
@@ -88,8 +89,48 @@ export function openOnboarding(db: Db, modules: Modules, options: Options = {}) 
       await recordSetup(prep.requestId, prep.input, result);
       return { proposal };
     },
-    proposeStream: (rawBody: Record<string, unknown>, req: IncomingMessage, res: ServerResponse) =>
-      runOnboardingSseStream(res, req, async ({ signal, emit, trackStage }) => {
+    durableHandler: (): DurableJobHandler => ({
+      prepare: async rawBody => {
+        const prep = await prepareProposal(rawBody, () => {
+          throw new RequestError(503, '尚未配置可用的 AI 模型，请先前往设置配置模型或使用离线手动配置。', 'model_unavailable');
+        });
+        if (prep.manual) {
+          const requestId = typeof rawBody.requestId === 'string' && rawBody.requestId.trim() ? clientRequest(rawBody.requestId) : `onboard-manual-${randomUUID()}`;
+          return { requestId, input: rawBody, immediateResult: { proposal: buildManualOnboardingProposal(prep.input), mode: 'offline_manual' } };
+        }
+        return { requestId: prep.requestId, input: { ...rawBody, requestId: prep.requestId } };
+      },
+      run: async ctx => {
+        const prep = await prepareProposal(ctx.input, () => {
+          throw new OnboardingAgentError('model_unavailable', '尚未配置可用的 AI 模型，请先前往设置配置模型或使用离线手动配置。');
+        });
+        if (prep.manual) return { proposal: buildManualOnboardingProposal(prep.input), mode: 'offline_manual' };
+        const result = await agent(prep.input, {
+          provider: prep.provider, requestId: prep.requestId, signal: ctx.signal, allowSearch: allowSearchFor(prep.provider),
+          ...(prep.provider.exaApiKey ? { exaApiKey: prep.provider.exaApiKey } : {}),
+          ...(ctx.checkpoint && typeof ctx.checkpoint === 'object' ? { initialState: ctx.checkpoint as never } : {}),
+          onCheckpoint: state => ctx.saveCheckpoint(state),
+          onEvent: ev => ctx.emit(ev.event, ev.data, { transient: ev.event === 'thinking' }),
+        });
+        const proposal = parseProposal(result.proposal);
+        if (!ctx.signal.aborted) await recordSetup(prep.requestId, prep.input, result);
+        await ctx.emit('stage', { stage: 'verify', status: 'done' });
+        return { proposal, mode: 'llm' };
+      },
+      classifyError: (error, stage) => {
+        const code = error instanceof OnboardingAgentError ? error.code : error instanceof RequestError && error.status === 400 ? 'invalid_input' : 'model_failed';
+        const status = code === 'model_unavailable' ? 503 : code === 'timeout' ? 504 : code === 'invalid_input' ? 400 : 502;
+        return { code, status, message: error instanceof Error ? error.message : '冷启动推演失败。', ...(stage ? { stage } : {}), ...(code === 'model_unavailable' ? { next: 'settings' } : {}) };
+      },
+    }),
+    proposeStream: async (rawBody: Record<string, unknown>, req: IncomingMessage, res: ServerResponse) => {
+      const jobs = options.getJobs?.();
+      if (jobs) {
+        const job = await jobs.start('onboarding', rawBody);
+        await jobs.streamEvents(job.id, req, res, 0);
+        return;
+      }
+      await runOnboardingSseStream(res, req, async ({ signal, emit, trackStage }) => {
         const prep = await prepareProposal(rawBody, () => {
           throw new OnboardingAgentError('model_unavailable', '尚未配置可用的 AI 模型，请先前往设置配置模型或使用离线手动配置。');
         });
@@ -100,10 +141,7 @@ export function openOnboarding(db: Db, modules: Modules, options: Options = {}) 
         const result = await agent(prep.input, {
           provider: prep.provider, requestId: prep.requestId, signal, allowSearch: allowSearchFor(prep.provider),
           ...(prep.provider.exaApiKey ? { exaApiKey: prep.provider.exaApiKey } : {}),
-          onEvent: ev => {
-            if (ev.event === 'stage') trackStage(ev.data.stage);
-            emit(ev.event, ev.data);
-          },
+          onEvent: ev => { if (ev.event === 'stage') trackStage(ev.data.stage); emit(ev.event, ev.data); },
         });
         const proposal = parseProposal(result.proposal);
         if (!signal.aborted) await recordSetup(prep.requestId, prep.input, result);
@@ -111,7 +149,8 @@ export function openOnboarding(db: Db, modules: Modules, options: Options = {}) 
       }, error => ({
         code: error instanceof OnboardingAgentError ? error.code : error instanceof RequestError && error.status === 400 ? 'invalid_input' : 'model_failed',
         message: error instanceof Error ? error.message : '冷启动推演失败。',
-      })),
+      }));
+    },
     apply: (rawBody: Record<string, unknown>) => applyOnboardingProposalHost({
       requestId: clientRequest(rawBody.requestId),
       proposal: parseProposal(rawBody.proposal),

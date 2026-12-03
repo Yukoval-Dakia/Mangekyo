@@ -5,7 +5,8 @@ import { browseMcpTools } from '../../executors/teaching/mcp-client.ts';
 import { discoverProviderModels } from '../../executors/teaching/model-discovery.ts';
 import { exportLearnerArchive } from '../../kernel/src/export-archive.ts';
 import { createLocalSpaHttpServer } from '../../kernel/src/http-kit.ts';
-import type { Db, DeclarationSurface } from '../../kernel/src/host-api.ts';
+import type { Db, DeclarationSurface, DurableJobManager } from '../../kernel/src/host-api.ts';
+import { mountDurableJobRoutes } from '../../kernel/src/host-api.ts';
 import type { ClassroomOperation } from '../../modules/activity/classroom.ts';
 import { parseWorkbookAttachmentMultipart, workbookAttachmentErrorStatus, workbookAttachmentFileLimit } from '../../modules/activity/workbook-attachments.ts';
 import { ridingReview } from '../../modules/activity/workbook-views.ts';
@@ -70,7 +71,7 @@ type StudioDeps = {
   transparency?: ReturnType<typeof openTransparency>; carePause: CarePause;
   onboarding?: ReturnType<typeof openOnboarding>; maintenance?: ReturnType<typeof openKnowledgeMaintenance>;
   pythonHost?: PythonDeriverHost; declarationSurface?: DeclarationSurface;
-  routePacks?: readonly RoutePack[];
+  routePacks?: readonly RoutePack[]; jobs?: DurableJobManager;
 };
 export function serve(
   db: Db, studio: Awaited<ReturnType<typeof openStudio>>, library: ReturnType<typeof openLibrary>,
@@ -84,13 +85,14 @@ export function serve(
   const { notion, textbook, relationReview, workbook, takeaways, organizer, memory, memoryManagement,
     capturePapers, workspace, research, recall, retention, retentionComparison, iqdb, carePause } = student;
   if (student.declarationSurface) get('/api/kernel/surface', () => student.declarationSurface!.catalog());
+  if (student.jobs) mountDurableJobRoutes(kit, student.jobs);
   get('/api/iqdb/questions', () => iqdb.questions());
-  abortablePost('/api/iqdb/author', (input, signal) => iqdb.author(input, signal), 201);
+  post('/api/iqdb/author', input => student.jobs ? student.jobs.runAndWait('iqdb_author', input) : iqdb.author(input), 201);
   putOne('/api/iqdb/questions/:ulid/teaching', (id, input) => iqdb.setTeaching(id, input));
   const ob = student.onboarding;
   if (ob) {
     get('/api/onboarding/status', () => ob.status());
-    post('/api/onboarding/propose', input => ob.propose(input));
+    post('/api/onboarding/propose', input => student.jobs ? student.jobs.runAndWait('onboarding', input) : ob.propose(input));
     raw('POST', '/api/onboarding/propose/stream', async (req, res) => ob.proposeStream(await readJsonBody(req), req, res));
     post('/api/onboarding/apply', input => ob.apply(input));
   }
@@ -155,7 +157,7 @@ export function serve(
     const detailed = url.searchParams.has('shelf'), shelf = await textbook.list({ learner: studioLearner, shelf: detailed });
     return detailed ? { ...shelf, ...await student.maintenance?.shelf(shelf.pages.length === 0) } : shelf;
   });
-  abortablePost('/api/textbooks/generate', (input, signal) => textbook.generate({ ...input, learner: studioLearner }, signal), 201);
+  post('/api/textbooks/generate', input => student.jobs ? student.jobs.runAndWait('textbook_generate', input) : textbook.generate({ ...input, learner: studioLearner }), 201);
   post('/api/textbooks', ({ requestId, clientEditSeq, page }) => textbook.create({ learner: studioLearner, requestId, clientEditSeq, page }), 201);
   offline('/api/textbooks/:ulid/pulse/questions', (input, _wm, [id]) => textbook.claim(tb(id!), input));
   getOne('/api/textbooks/:ulid/proposals', id => textbook.proposals(tb(id))); get('/api/textbooks/:ulid/proposals/:ulid', ([id, proposalId]) => textbook.proposal(tb(id!), proposalId!));

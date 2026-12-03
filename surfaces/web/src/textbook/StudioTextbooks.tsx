@@ -1,6 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { RecordQuestionLink } from '../current-record';
-import { api, describeAuthoringError, generatePersonalTextbook, requestId, type AuthoringUiError } from '../api';
+import {
+  api,
+  describeAuthoringError,
+  generatePersonalTextbook,
+  listDurableJobs,
+  requestId,
+  subscribeDurableJobEvents,
+  type AuthoringUiError,
+  type DurableJobRecord,
+  type GenerateTextbookResponse,
+} from '../api';
 import { AuthoringFeedback } from '../AuthoringFeedback';
 import { Icon } from '../icons';
 import { ReadState, useResource } from '../workspace';
@@ -75,6 +85,7 @@ export default function StudioTextbooks({ editor, openGoal }: { editor: boolean;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<AuthoringUiError | null>(null);
   const [filter, setFilter] = useState('');
+  const [bgJob, setBgJob] = useState<DurableJobRecord<GenerateTextbookResponse> | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const intent = useRef<{ key: string; id: string } | null>(null);
   const kicked = useRef(false);
@@ -94,6 +105,28 @@ export default function StudioTextbooks({ editor, openGoal }: { editor: boolean;
     return () => window.clearInterval(timer);
   }, [poll, Boolean(shelf?.preparing), Boolean(shelf?.pages.length)]);
   useEffect(() => { if (sheet) dialog.current?.showModal(); }, [sheet]);
+  useEffect(() => {
+    if (editor) return;
+    const controller = new AbortController();
+    listDurableJobs<GenerateTextbookResponse>('textbook_generate', 'running', 1, controller.signal)
+      .then(jobs => {
+        if (controller.signal.aborted) return;
+        const active = jobs[0];
+        if (!active) return;
+        setBgJob(active);
+        return subscribeDurableJobEvents<GenerateTextbookResponse>(active.id, undefined, controller.signal, 0)
+          .then(() => {
+            if (controller.signal.aborted) return;
+            setBgJob(null);
+            index.reload();
+          })
+          .catch(() => {
+            if (!controller.signal.aborted) setBgJob(null);
+          });
+      })
+      .catch(() => {});
+    return () => { controller.abort(); };
+  }, [editor]);
 
   async function submit(kind: 'generate' | 'note', topic: string, conceptId?: string) {
     if (busy || (!topic.trim() && !conceptId)) return;
@@ -136,6 +169,11 @@ export default function StudioTextbooks({ editor, openGoal }: { editor: boolean;
       <button type="button" className="tonal-button" onClick={() => { setError(null); setSheet(true); }}><Icon name="plus" />新建或指定主题</button>
     </header>
     <ReadState resource={index} />
+    {bgJob && !busy && (
+      <p role="status" className="field-help">
+        后台正在生成教材{typeof bgJob.input?.topic === 'string' && bgJob.input.topic.trim() ? `「${bgJob.input.topic.trim()}」` : ''}，完成后会自动刷新书架…
+      </p>
+    )}
     {shelf && shelf.pages.length > 6 && <div className="tb-shelf-chips" role="group" aria-label="筛选教材">
       {['', ...filters].map(item => <button key={item} type="button" className="tonal-button" aria-pressed={filter === item} onClick={() => setFilter(item ?? '')}>{item || '全部'}</button>)}
     </div>}

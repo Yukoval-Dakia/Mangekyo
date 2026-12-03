@@ -6,6 +6,7 @@ import type { Db, DbTransaction, LearnerId, ReadTransaction } from './db/types.t
 import type { Json } from './declarations/types.ts';
 import { createLearnerHost } from './host.ts';
 import { LifecycleError } from './lifecycle.ts';
+import { DurableJobFailure } from './durable-jobs.ts';
 import { EffectIdentityMismatch, runEffect } from './work/effects.ts';
 
 export type HttpStatusErrorFactory = (status: number, message: string, code?: string) => Error;
@@ -328,6 +329,15 @@ export function createLocalSpaHttpServer(options: {
       }
       if (error instanceof LifecycleError) {
         sendHttpJson(res, error.status, { error: error.message, code: error.code });
+        return;
+      }
+      if (error instanceof DurableJobFailure) {
+        sendHttpJson(res, error.status, {
+          error: error.message,
+          code: error.code,
+          ...(error.next ? { next: error.next } : {}),
+          ...(error.stage ? { stage: error.stage } : {}),
+        });
         return;
       }
       const expected = options.isExpectedRequestError(error);

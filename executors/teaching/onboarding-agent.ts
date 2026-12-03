@@ -24,6 +24,7 @@ import {
   createOnboardingToolExecutor,
   createOnboardingToolState,
   missingOnboardingSections,
+  type OnboardingToolState,
 } from './onboarding-tools.ts';
 
 export type OnboardingAgentErrorCode = 'model_unavailable' | 'timeout' | 'model_failed';
@@ -268,6 +269,8 @@ export type OnboardingAgentOptions = {
   readonly exaApiKey?: string;
   readonly searchTool?: (query: string) => Promise<string>;
   readonly pythonTool?: (code: string) => Promise<string>;
+  readonly initialState?: Partial<OnboardingToolState>;
+  readonly onCheckpoint?: (state: OnboardingToolState) => void | Promise<void>;
 };
 
 const defaultMaxTokens = 8_192;
@@ -695,6 +698,7 @@ export async function proposeOnboardingWithAgent(
   const allowPythonVerify = options.allowPythonVerify !== false;
   const toolDefs = buildOnboardingToolDefinitions({ allowSearch, allowPythonVerify });
   const toolState = createOnboardingToolState();
+  if (options.initialState && isRecord(options.initialState)) Object.assign(toolState, options.initialState);
   const exaApiKey = options.exaApiKey ?? ('exaApiKey' in rawProvider && typeof rawProvider.exaApiKey === 'string' ? rawProvider.exaApiKey : undefined);
   const toolExecutor = createOnboardingToolExecutor({
     state: toolState,
@@ -803,7 +807,18 @@ export async function proposeOnboardingWithAgent(
 
   let lastText = '';
   let lastTruncated = false;
-  let usedTools = false;
+  const resumedMissing = missingOnboardingSections(toolState);
+  let usedTools = resumedMissing.length < 4 || Boolean(toolState.researchSources.length);
+  if (usedTools) {
+    messages.push({
+      role: 'user',
+      content: `检测到上次推演在部分完成后中断，已保存的阶段快照无需重复生成：${JSON.stringify({
+        hasProfile: Boolean(toolState.learnerSummary), hasExams: Boolean(toolState.examStatus),
+        hasPlan: Boolean(toolState.studyPlan), disciplineCount: toolState.disciplines?.length ?? 0,
+        hasGraph: Boolean(toolState.knowledgeGraph), starterQuestionCount: toolState.starterQuestions?.length ?? 0,
+      })}。当前仍缺少：${resumedMissing.length ? resumedMissing.join(', ') : 'finalize_onboarding_plan'}。请直接补齐剩余部分并调用 finalize_onboarding_plan。`,
+    });
+  }
   let nudges = 0;
 
   let toolsEnabled = toolDefs.length > 0;
@@ -859,6 +874,7 @@ export async function proposeOnboardingWithAgent(
         const output = await toolExecutor.execute(call.function.name, parsedArgs);
         messages.push({ role: 'tool', tool_call_id: call.id, content: output });
       }
+      await options.onCheckpoint?.(toolState);
       if (toolState.finalized) break;
       continue;
     }

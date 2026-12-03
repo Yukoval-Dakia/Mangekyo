@@ -2,15 +2,20 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiError,
   applyOnboarding,
+  cancelDurableJob,
+  listDurableJobs,
   onboardingStatus,
   proposeOnboarding,
   proposeOnboardingStream,
   requestId,
+  subscribeDurableJobEvents,
+  type DurableJobRecord,
   type OnboardingApplyResponse,
   type OnboardingProposal,
   type OnboardingProposeInput,
   type OnboardingStatus,
   type OnboardingStreamEvent,
+  type OnboardingStreamResult,
   type OnboardingStreamStageId,
 } from '../api';
 import MathText from '../math-text';
@@ -49,6 +54,28 @@ type Step = 'intro' | 'generating' | 'review' | 'done';
 
 const INTRO_STORAGE_KEY = 'mangekyo:ob-intro:v1';
 const DRAFT_STORAGE_KEY = 'mangekyo:ob-draft:v1';
+const HANDLED_JOBS_KEY = 'mangekyo:ob-handled-jobs:v1';
+
+function readHandledJobs(): string[] {
+  try {
+    const raw = localStorage.getItem(HANDLED_JOBS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function isJobHandled(jobId: string): boolean {
+  return readHandledJobs().includes(jobId);
+}
+
+function markJobHandled(jobId: string): void {
+  try {
+    const prev = readHandledJobs().filter(id => id !== jobId);
+    localStorage.setItem(HANDLED_JOBS_KEY, JSON.stringify([...prev.slice(-19), jobId]));
+  } catch {}
+}
 
 const EXAMPLES = [
   {
@@ -132,10 +159,61 @@ export function OnboardingSurface({ onNavigate, onOpenSettings, onApplied, onSki
   const [applyError, setApplyError] = useState('');
   const [applyResult, setApplyResult] = useState<OnboardingApplyResponse | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const activeJobIdRef = useRef<string | null>(null);
   const lastInputRef = useRef<OnboardingProposeInput | null>(null);
   const generationRef = useRef(0);
   const applyRequestIdRef = useRef<string | null>(null);
   const prevHasModelRef = useRef<boolean | null>(null);
+
+  const attachRunningJob = useCallback((job: DurableJobRecord<OnboardingStreamResult>) => {
+    activeJobIdRef.current = job.id;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const generation = generationRef.current + 1;
+    generationRef.current = generation;
+    setGenerateError(null);
+    setWorkbench(initialWorkbenchState());
+    const createdMs = Date.parse(job.createdAt);
+    setRunStartedAt(Number.isFinite(createdMs) ? createdMs : Date.now());
+    setStep('generating');
+    setStreamRunning(true);
+
+    const forwarded = new Set(['meta', 'stage', 'finding', 'done', 'error']);
+    subscribeDurableJobEvents<OnboardingStreamResult>(
+      job.id,
+      ev => {
+        if (!forwarded.has(ev.event)) return;
+        if (controller.signal.aborted || generationRef.current !== generation) return;
+        setWorkbench(current => reduceStreamEvent(current, { event: ev.event, data: ev.data } as OnboardingStreamEvent));
+      },
+      controller.signal,
+      0,
+    )
+      .then(result => {
+        if (controller.signal.aborted || generationRef.current !== generation) return;
+        setStreamRunning(false);
+        if (result?.proposal) {
+          applyRequestIdRef.current = null;
+          setDraft(toDraftProposal(result.proposal, localId));
+          setStep('review');
+        }
+      })
+      .catch((failure: unknown) => {
+        if (controller.signal.aborted || isAbort(failure) || generationRef.current !== generation) return;
+        setStreamRunning(false);
+        const stageId =
+          failure instanceof ApiError
+            ? (failure as ApiError & { stage?: OnboardingStreamStageId }).stage
+            : undefined;
+        setWorkbench(current => markStageError(current, stageId));
+        setGenerateError(
+          failure instanceof ApiError || failure instanceof TypeError
+            ? failure
+            : new ApiError(0, '推演暂时失败，请重试。'),
+        );
+      });
+  }, []);
 
   // 自动监听模型保存事件，彻底打破「配完模型回到引导页仍显示未配置」死循环
   useEffect(() => {
@@ -158,6 +236,34 @@ export function OnboardingSurface({ onNavigate, onOpenSettings, onApplied, onSki
       controller.abort();
       window.removeEventListener(SETTINGS_SAVED_EVENT, load);
     };
+  }, []);
+
+  // 挂载时自动恢复后台正在运行或已完成但尚未应用的冷启动任务（切后台、刷新、重启容器均无缝接续）
+  useEffect(() => {
+    const controller = new AbortController();
+    listDurableJobs<OnboardingStreamResult>('onboarding', undefined, 1, controller.signal)
+      .then(jobs => {
+        if (controller.signal.aborted || generationRef.current > 0) return;
+        const latest = jobs[0];
+        if (!latest) return;
+        if (latest.status === 'running') {
+          attachRunningJob(latest);
+        } else if (latest.status === 'done' && latest.result?.proposal && !isJobHandled(latest.id)) {
+          activeJobIdRef.current = latest.id;
+          applyRequestIdRef.current = null;
+          setDraft(toDraftProposal(latest.result.proposal, localId));
+          setStep('review');
+        }
+      })
+      .catch(() => {});
+    return () => {
+      controller.abort();
+    };
+  }, [attachRunningJob]);
+
+  // 离开页面仅断开本地 SSE，不取消服务端正在进行的持久任务
+  useEffect(() => () => {
+    abortRef.current?.abort();
   }, []);
 
   useEffect(() => {
@@ -186,6 +292,10 @@ export function OnboardingSurface({ onNavigate, onOpenSettings, onApplied, onSki
         ...(toQuickPrefs(quickPrefs) ? { quickPrefs: toQuickPrefs(quickPrefs) } : {}),
         mode,
       };
+      if (activeJobIdRef.current) {
+        markJobHandled(activeJobIdRef.current);
+        activeJobIdRef.current = null;
+      }
       lastInputRef.current = input;
       abortRef.current?.abort();
       const controller = new AbortController();
@@ -229,7 +339,11 @@ export function OnboardingSurface({ onNavigate, onOpenSettings, onApplied, onSki
         return;
       }
 
-      proposeOnboardingStream(input, onEvent, controller.signal)
+      proposeOnboardingStream(input, onEvent, controller.signal, {
+        onJob: job => {
+          if (generationRef.current === generation) activeJobIdRef.current = job.id;
+        },
+      })
         .then(result => settle(result.proposal))
         .catch((failure: unknown) => {
           const stageId =
@@ -244,6 +358,12 @@ export function OnboardingSurface({ onNavigate, onOpenSettings, onApplied, onSki
 
   function cancelGenerating() {
     generationRef.current += 1;
+    const jobId = activeJobIdRef.current;
+    activeJobIdRef.current = null;
+    if (jobId) {
+      markJobHandled(jobId);
+      void cancelDurableJob(jobId).catch(() => {});
+    }
     abortRef.current?.abort();
     setStreamRunning(false);
     setGenerateError(null);
@@ -271,6 +391,10 @@ export function OnboardingSurface({ onNavigate, onOpenSettings, onApplied, onSki
         sessionStorage.removeItem(INTRO_STORAGE_KEY);
         sessionStorage.removeItem(DRAFT_STORAGE_KEY);
       } catch {}
+      if (activeJobIdRef.current) {
+        markJobHandled(activeJobIdRef.current);
+        activeJobIdRef.current = null;
+      }
       setApplyResult(result);
       setStep('done');
       onApplied?.();
@@ -347,7 +471,13 @@ export function OnboardingSurface({ onNavigate, onOpenSettings, onApplied, onSki
         <ReviewStep
           draft={draft}
           updateDraft={updateDraft}
-          onBack={() => setStep('intro')}
+          onBack={() => {
+            if (activeJobIdRef.current) {
+              markJobHandled(activeJobIdRef.current);
+              activeJobIdRef.current = null;
+            }
+            setStep('intro');
+          }}
           onApply={confirmApply}
           applyBusy={applyBusy}
           applyError={applyError}

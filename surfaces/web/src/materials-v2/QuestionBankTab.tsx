@@ -1,5 +1,18 @@
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import { api, ApiError, authorIqdbQuestions, describeAuthoringError, describeAuthoringOrigin, requestId, submissionId, type AuthoringUiError } from '../api';
+import {
+  api,
+  ApiError,
+  authorIqdbQuestions,
+  describeAuthoringError,
+  describeAuthoringOrigin,
+  listDurableJobs,
+  requestId,
+  submissionId,
+  subscribeDurableJobEvents,
+  type AuthoringUiError,
+  type AuthorQuestionsResponse,
+  type DurableJobRecord,
+} from '../api';
 import { AuthoringFeedback } from '../AuthoringFeedback';
 import { QuestionFormatPicker, useQuestionFormat } from '../QuestionFormatPicker';
 import { SelectionPlanPanel } from '../SelectionPlanPanel';
@@ -424,6 +437,7 @@ export function QuestionBankTab({
     result: null,
   });
   const [authorFormat, setAuthorFormat] = useQuestionFormat();
+  const [bgAuthorJob, setBgAuthorJob] = useState<DurableJobRecord<AuthorQuestionsResponse> | null>(null);
 
   const citeTimerRef = useRef<number | null>(null);
   const requestRef = useRef<AbortController | null>(null);
@@ -518,6 +532,30 @@ export function QuestionBankTab({
   useEffect(() => () => {
     if (citeTimerRef.current !== null) window.clearTimeout(citeTimerRef.current);
   }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    listDurableJobs<AuthorQuestionsResponse>('iqdb_author', 'running', 1, controller.signal)
+      .then(jobs => {
+        if (controller.signal.aborted) return;
+        const active = jobs[0];
+        if (!active) return;
+        setBgAuthorJob(active);
+        return subscribeDurableJobEvents<AuthorQuestionsResponse>(active.id, undefined, controller.signal, 0)
+          .then(result => {
+            if (controller.signal.aborted) return;
+            setBgAuthorJob(null);
+            const count = result?.questions?.length ?? 0;
+            setActionNotice(count > 0 ? `后台出题已完成，已补充 ${count} 道题目并刷新题库。` : '后台出题已完成，已刷新题库。');
+            void reload(true);
+          })
+          .catch(() => {
+            if (!controller.signal.aborted) setBgAuthorJob(null);
+          });
+      })
+      .catch(() => {});
+    return () => { controller.abort(); };
+  }, [reload]);
 
   const rawQuestions: readonly RawBankQuestion[] = providedQuestions ?? catalogState.catalog?.questions ?? [];
   const rawMistakes: readonly RawMistakeEntry[] = providedMistakes ?? catalogState.mistakes ?? [];
@@ -846,6 +884,12 @@ export function QuestionBankTab({
           AI 补题
         </Button>
       </div>
+
+      {bgAuthorJob && !authoring.busy && (
+        <Banner tone="info">
+          后台正在生成概念补缺题，完成后会自动刷新题库…
+        </Banner>
+      )}
 
       {actionNotice && (
         <Banner tone="sage" onDismiss={() => setActionNotice(null)}>

@@ -217,6 +217,294 @@ export class ApiError extends Error {
   }
 }
 
+export type DurableJobStatus = 'running' | 'done' | 'failed' | 'cancelled';
+
+export interface DurableJobError {
+  code: string;
+  message: string;
+  status: number;
+  next?: string;
+  stage?: string;
+}
+
+export interface DurableJobRecord<TResult = unknown> {
+  id: string;
+  kind: string;
+  requestId: string;
+  status: DurableJobStatus;
+  stage: string | null;
+  input: Record<string, unknown>;
+  checkpoint: unknown;
+  result: TResult | null;
+  error: DurableJobError | null;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt: string | null;
+  lastSeq: number;
+}
+
+export interface DurableJobStreamEvent {
+  seq: number;
+  event: string;
+  data: unknown;
+}
+
+function durableJobApiError(err: { status?: unknown; message?: unknown; code?: unknown; next?: unknown; stage?: unknown } | null | undefined, fallbackMessage = '后台任务执行失败，请重试。'): ApiError & { stage?: string } {
+  const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 502;
+  const message = typeof err?.message === 'string' && err.message ? err.message : fallbackMessage;
+  const code = typeof err?.code === 'string' && err.code ? err.code : undefined;
+  const next = typeof err?.next === 'string' && err.next ? err.next : undefined;
+  const stage = typeof err?.stage === 'string' && err.stage ? err.stage : undefined;
+  const error = new ApiError(status, message, code, next) as ApiError & { stage?: string };
+  if (stage) error.stage = stage;
+  return error;
+}
+
+function abortError(): DOMException {
+  return new DOMException('Aborted', 'AbortError');
+}
+
+function isAbortLike(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError';
+}
+
+function waitForReconnect(delayMs: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortError());
+  return new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
+      if (typeof window !== 'undefined') window.removeEventListener('online', onOnline);
+    };
+    const finish = () => { cleanup(); resolve(); };
+    const onAbort = () => { cleanup(); reject(abortError()); };
+    const onVisible = () => { if (document.visibilityState === 'visible') finish(); };
+    const onOnline = () => { finish(); };
+    const timer = window.setTimeout(finish, delayMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
+    if (typeof window !== 'undefined') window.addEventListener('online', onOnline);
+  });
+}
+
+export async function listDurableJobs<TResult = unknown>(
+  kind?: string,
+  status?: DurableJobStatus,
+  limit?: number,
+  signal?: AbortSignal,
+): Promise<DurableJobRecord<TResult>[]> {
+  const params = new URLSearchParams();
+  if (kind) params.set('kind', kind);
+  if (status) params.set('status', status);
+  if (limit !== undefined) params.set('limit', String(limit));
+  const query = params.toString();
+  const res = await api<{ jobs: DurableJobRecord<TResult>[] }>(`/jobs${query ? `?${query}` : ''}`, {
+    cache: 'no-store',
+    ...(signal ? { signal } : {}),
+  });
+  return res.jobs;
+}
+
+export async function startDurableJob<TResult = unknown>(
+  kind: string,
+  requestIdValue: string,
+  input: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<DurableJobRecord<TResult>> {
+  const res = await api<{ job: DurableJobRecord<TResult> }>('/jobs', {
+    method: 'POST',
+    body: { kind, requestId: requestIdValue, input },
+    ...(signal ? { signal } : {}),
+  });
+  return res.job;
+}
+
+export async function getDurableJob<TResult = unknown>(
+  id: string,
+  signal?: AbortSignal,
+): Promise<DurableJobRecord<TResult>> {
+  const res = await api<{ job: DurableJobRecord<TResult> }>(`/jobs/${encodeURIComponent(id)}`, {
+    cache: 'no-store',
+    ...(signal ? { signal } : {}),
+  });
+  return res.job;
+}
+
+export async function cancelDurableJob<TResult = unknown>(
+  id: string,
+): Promise<DurableJobRecord<TResult>> {
+  const res = await api<{ job: DurableJobRecord<TResult> }>(`/jobs/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST',
+    body: {},
+  });
+  return res.job;
+}
+
+export async function subscribeDurableJobEvents<TResult = unknown>(
+  jobId: string,
+  onEvent?: (event: DurableJobStreamEvent) => void,
+  signal?: AbortSignal,
+  afterSeq = 0,
+): Promise<TResult> {
+  const MAX_RETRIES = 15;
+  let lastSeq = Math.max(0, Math.trunc(afterSeq));
+  let attempt = 0;
+
+  for (;;) {
+    if (signal?.aborted) throw abortError();
+    const state: {
+      terminalError: (ApiError & { stage?: string }) | null;
+      finished: { value: TResult } | null;
+      receivedFrame: boolean;
+    } = { terminalError: null, finished: null, receivedFrame: false };
+
+    try {
+      const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/events?after=${lastSeq}`, {
+        headers: { Accept: 'text/event-stream' },
+        cache: 'no-store',
+        ...(signal ? { signal } : {}),
+      });
+
+      if (response.status === 400 || response.status === 401 || response.status === 403 || response.status === 404) {
+        const failure = await response.json().catch(() => null);
+        throw new ApiError(
+          response.status,
+          typeof failure?.error === 'string' ? failure.error : `任务流不可用（HTTP ${response.status}）。`,
+          typeof failure?.code === 'string' ? failure.code : undefined,
+          typeof failure?.next === 'string' ? failure.next : undefined,
+        );
+      }
+
+      if (response.ok && response.body) {
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        const dispatchFrame = (frame: string) => {
+          let eventName = 'message';
+          let frameSeq = 0;
+          const dataLines: string[] = [];
+          for (const rawLine of frame.split('\n')) {
+            const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+            if (!line || line.startsWith(':')) continue;
+            if (line.startsWith('id:')) {
+              const parsed = Number(line.slice(3).trim());
+              if (Number.isFinite(parsed) && parsed > 0) frameSeq = Math.trunc(parsed);
+            } else if (line.startsWith('event:')) {
+              eventName = line.slice(6).trim();
+            } else if (line.startsWith('data:')) {
+              dataLines.push(line.slice(5).replace(/^ /, ''));
+            }
+          }
+          if (dataLines.length === 0) return;
+          let payload: unknown;
+          try {
+            payload = JSON.parse(dataLines.join('\n'));
+          } catch {
+            return;
+          }
+          state.receivedFrame = true;
+          if (frameSeq > 0) {
+            if (frameSeq <= lastSeq) return;
+            lastSeq = frameSeq;
+          }
+          onEvent?.({ seq: frameSeq, event: eventName, data: payload });
+          if (eventName === 'done') {
+            state.finished = { value: payload as TResult };
+          } else if (eventName === 'error') {
+            state.terminalError = durableJobApiError(
+              payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null,
+              '后台任务执行失败，请重试。',
+            );
+          }
+        };
+
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            state.receivedFrame = true;
+            buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+            let boundary = buffer.indexOf('\n\n');
+            while (boundary >= 0) {
+              const frame = buffer.slice(0, boundary);
+              buffer = buffer.slice(boundary + 2);
+              if (frame.trim()) dispatchFrame(frame);
+              if (state.finished || state.terminalError) break;
+              boundary = buffer.indexOf('\n\n');
+            }
+            if (state.finished || state.terminalError) break;
+          }
+          if (!state.finished && !state.terminalError) {
+            buffer += decoder.decode();
+            if (buffer.trim()) dispatchFrame(buffer);
+          }
+        } finally {
+          reader.cancel().catch(() => {});
+        }
+      }
+    } catch (error) {
+      if (signal?.aborted || isAbortLike(error)) throw abortError();
+      if (error instanceof ApiError && [400, 401, 403, 404].includes(error.status)) throw error;
+    }
+
+    if (state.terminalError) throw state.terminalError;
+    if (state.finished) return state.finished.value;
+    if (signal?.aborted) throw abortError();
+
+    // 流意外断开（切后台、休眠、网络波动或容器重启）：先查一次权威状态，已完成就直接返回
+    try {
+      const latest = await getDurableJob<TResult>(jobId, signal);
+      if (latest.status === 'done') {
+        onEvent?.({ seq: latest.lastSeq, event: 'done', data: latest.result });
+        return latest.result as TResult;
+      }
+      if (latest.status === 'failed' || latest.status === 'cancelled') {
+        const err = durableJobApiError(latest.error, latest.status === 'cancelled' ? '任务已取消。' : '后台任务执行失败，请重试。');
+        onEvent?.({
+          seq: latest.lastSeq,
+          event: 'error',
+          data: { message: err.message, code: err.code, status: err.status, ...(err.stage ? { stage: err.stage } : {}), ...(err.next ? { next: err.next } : {}) },
+        });
+        throw err;
+      }
+    } catch (pollError) {
+      if (signal?.aborted || isAbortLike(pollError)) throw abortError();
+      if (pollError instanceof ApiError && pollError.status !== 502 && pollError.status !== 503 && pollError.status !== 504) {
+        throw pollError;
+      }
+    }
+
+    if (state.receivedFrame) attempt = 0;
+    attempt += 1;
+    if (attempt > MAX_RETRIES) {
+      throw new ApiError(0, '连接多次中断，任务仍在后台运行，请稍后刷新查看进度。', 'stream_reconnect_exhausted');
+    }
+    const delayMs = Math.min(8_000, Math.round(500 * Math.pow(1.5, attempt - 1)));
+    await waitForReconnect(delayMs, signal);
+  }
+}
+
+export async function runDurableJob<TResult = unknown>(
+  kind: string,
+  requestIdValue: string,
+  input: Record<string, unknown>,
+  options: {
+    signal?: AbortSignal;
+    onJob?: (job: DurableJobRecord<TResult>) => void;
+    onEvent?: (event: DurableJobStreamEvent) => void;
+  } = {},
+): Promise<TResult> {
+  const job = await startDurableJob<TResult>(kind, requestIdValue, input, options.signal);
+  options.onJob?.(job);
+  if (job.status === 'done') return job.result as TResult;
+  if (job.status === 'failed' || job.status === 'cancelled') {
+    throw durableJobApiError(job.error, job.status === 'cancelled' ? '任务已取消。' : '后台任务执行失败，请重试。');
+  }
+  return subscribeDurableJobEvents<TResult>(job.id, options.onEvent, options.signal, 0);
+}
+
 export interface GenerateTextbookInput {
   requestId: string;
   topic?: string;
@@ -233,8 +521,27 @@ export interface GenerateTextbookResponse {
   basisCount: number;
 }
 
-export function generatePersonalTextbook(input: GenerateTextbookInput) {
-  return api<GenerateTextbookResponse>('/textbooks/generate', {method: 'POST', body: input});
+export async function generatePersonalTextbook(
+  input: GenerateTextbookInput,
+  options?: { signal?: AbortSignal; onJob?: (job: DurableJobRecord<GenerateTextbookResponse>) => void },
+): Promise<GenerateTextbookResponse> {
+  try {
+    return await runDurableJob<GenerateTextbookResponse>(
+      'textbook_generate',
+      input.requestId,
+      input as unknown as Record<string, unknown>,
+      options,
+    );
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
+      return api<GenerateTextbookResponse>('/textbooks/generate', {
+        method: 'POST',
+        body: input,
+        ...(options?.signal ? { signal: options.signal } : {}),
+      });
+    }
+    throw error;
+  }
 }
 
 export interface AuthorQuestionsInput {
@@ -349,8 +656,27 @@ export function describeAuthoringOrigin(response: AuthorQuestionsResponse): stri
   return null;
 }
 
-export function authorIqdbQuestions(input: AuthorQuestionsInput) {
-  return api<AuthorQuestionsResponse>('/iqdb/author', {method: 'POST', body: input});
+export async function authorIqdbQuestions(
+  input: AuthorQuestionsInput,
+  options?: { signal?: AbortSignal; onJob?: (job: DurableJobRecord<AuthorQuestionsResponse>) => void },
+): Promise<AuthorQuestionsResponse> {
+  try {
+    return await runDurableJob<AuthorQuestionsResponse>(
+      'iqdb_author',
+      input.requestId,
+      input as unknown as Record<string, unknown>,
+      options,
+    );
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
+      return api<AuthorQuestionsResponse>('/iqdb/author', {
+        method: 'POST',
+        body: input,
+        ...(options?.signal ? { signal: options.signal } : {}),
+      });
+    }
+    throw error;
+  }
 }
 
 export interface AuthoringUiError {
@@ -628,126 +954,87 @@ function onboardingStreamFailure(
 }
 
 /**
- * POST /api/onboarding/propose/stream 的健壮 SSE 消费。
- * 服务端尚未部署流式端点（404/405）时优雅回退到同步 proposeOnboarding；
- * 回退路径只透传真实 connect 阶段与 done，绝不伪造思考文本。
+ * 通过持久后台任务 `/api/jobs` (kind: 'onboarding') 启动冷启动推演并订阅自动重连 SSE。
+ * 切后台、断网、刷新或服务端重启均不会中断后台推演；服务端未部署 `/api/jobs`（404/405）时回退同步端点。
  */
 export async function proposeOnboardingStream(
   input: OnboardingProposeInput,
   onEvent: (event: OnboardingStreamEvent) => void,
   signal?: AbortSignal,
+  options?: { requestId?: string; onJob?: (job: DurableJobRecord<OnboardingStreamResult>) => void },
 ): Promise<OnboardingStreamResult> {
-  const response = await fetch('/api/onboarding/propose/stream', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-    body: JSON.stringify(input),
-    ...(signal ? { signal } : {}),
-  });
+  let job: DurableJobRecord<OnboardingStreamResult>;
+  try {
+    job = await startDurableJob<OnboardingStreamResult>(
+      'onboarding',
+      options?.requestId ?? requestId(),
+      input as unknown as Record<string, unknown>,
+      signal,
+    );
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
+      onEvent({ event: 'stage', data: { stage: 'connect', status: 'active', detail: '正在请求方案生成…' } });
+      const fallback = await proposeOnboarding(input, signal);
+      const result: OnboardingStreamResult = {
+        proposal: fallback.proposal,
+        mode: fallback.proposal.meta?.source === 'offline_manual' ? 'offline_manual' : 'llm',
+      };
+      onEvent({ event: 'done', data: { proposal: result.proposal, ...(result.mode ? { mode: result.mode } : {}) } });
+      return result;
+    }
+    if (error instanceof ApiError) {
+      const stage = (error as ApiError & { stage?: OnboardingStreamStageId }).stage;
+      onEvent({
+        event: 'error',
+        data: {
+          message: error.message,
+          ...(error.code ? { code: error.code } : {}),
+          ...(stage ? { stage } : {}),
+          ...(error.next ? { next: error.next } : {}),
+        },
+      });
+    }
+    throw error;
+  }
 
-  if (response.status === 404 || response.status === 405) {
-    onEvent({ event: 'stage', data: { stage: 'connect', status: 'active', detail: '正在请求方案生成…' } });
-    const fallback = await proposeOnboarding(input, signal);
+  options?.onJob?.(job);
+  if (job.status === 'done' && job.result?.proposal) {
     const result: OnboardingStreamResult = {
-      proposal: fallback.proposal,
-      mode: fallback.proposal.meta?.source === 'offline_manual' ? 'offline_manual' : 'llm',
+      proposal: job.result.proposal,
+      ...(job.result.mode ? { mode: job.result.mode } : {}),
     };
     onEvent({ event: 'done', data: { proposal: result.proposal, ...(result.mode ? { mode: result.mode } : {}) } });
     return result;
   }
-
-  const contentType = response.headers.get('Content-Type') ?? '';
-  if (!response.ok) {
-    const failure = await response.json().catch(() => null);
-    const stage = typeof failure?.stage === 'string' ? (failure.stage as OnboardingStreamStageId) : undefined;
-    const message = typeof failure?.error === 'string' && failure.error
-      ? failure.error
-      : `推演请求失败（HTTP ${response.status}）。`;
-    const code = typeof failure?.code === 'string' ? failure.code : undefined;
-    const next = typeof failure?.next === 'string' ? failure.next : undefined;
-    onEvent({ event: 'error', data: { message, ...(code ? { code } : {}), ...(stage ? { stage } : {}), ...(next ? { next } : {}) } });
-    const error = new ApiError(response.status, message, code, next) as ApiError & { stage?: OnboardingStreamStageId };
-    if (stage) error.stage = stage;
-    throw error;
+  if (job.status === 'failed' || job.status === 'cancelled') {
+    const err = durableJobApiError(job.error, '推演暂时失败，请重试。') as ApiError & { stage?: OnboardingStreamStageId };
+    onEvent({
+      event: 'error',
+      data: {
+        message: err.message,
+        ...(err.code ? { code: err.code } : {}),
+        ...(err.stage ? { stage: err.stage } : {}),
+        ...(err.next ? { next: err.next } : {}),
+      },
+    });
+    throw err;
   }
 
-  if (!response.body) {
-    throw onboardingStreamFailure('推演流不可用，请重试。');
-  }
-  if (!contentType.includes('text/event-stream')) {
-    // 兼容服务端以 JSON 直出 { proposal } 的降级响应。
-    const fallback = await response.json().catch(() => null);
-    const proposal = (fallback as OnboardingProposeResponse | null)?.proposal;
-    if (proposal) {
-      const mode = proposal.meta?.source === 'offline_manual' ? 'offline_manual' : 'llm';
-      onEvent({ event: 'done', data: { proposal, mode } });
-      return { proposal, mode };
-    }
-    throw onboardingStreamFailure('推演响应格式无法识别，请重试。');
-  }
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let finished: OnboardingStreamResult | null = null;
-
-  const dispatchFrame = (frame: string) => {
-    let eventName = 'message';
-    const dataLines: string[] = [];
-    for (const rawLine of frame.split('\n')) {
-      const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-      if (!line || line.startsWith(':')) continue;
-      if (line.startsWith('event:')) {
-        eventName = line.slice(6).trim();
-      } else if (line.startsWith('data:')) {
-        dataLines.push(line.slice(5).replace(/^ /, ''));
+  const forwardedEvents = new Set(['meta', 'stage', 'thinking', 'finding', 'done', 'error']);
+  const result = await subscribeDurableJobEvents<OnboardingStreamResult>(
+    job.id,
+    ev => {
+      if (forwardedEvents.has(ev.event)) {
+        onEvent({ event: ev.event, data: ev.data } as OnboardingStreamEvent);
       }
-    }
-    if (dataLines.length === 0) return;
-    let payload: unknown;
-    try {
-      payload = JSON.parse(dataLines.join('\n'));
-    } catch {
-      return; // 心跳或非 JSON 帧安全跳过
-    }
-    const streamEvent = { event: eventName, data: payload } as OnboardingStreamEvent;
-    onEvent(streamEvent);
-    if (streamEvent.event === 'done') {
-      finished = { proposal: streamEvent.data.proposal, mode: streamEvent.data.mode };
-    } else if (streamEvent.event === 'error') {
-      const data = streamEvent.data;
-      throw onboardingStreamFailure(
-        typeof data?.message === 'string' && data.message ? data.message : '推演暂时失败，请重试。',
-        data?.code,
-        data?.next,
-        data?.stage,
-      );
-    }
-  };
-
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      buffer = buffer.replace(/\r\n/g, '\n');
-      let boundary = buffer.indexOf('\n\n');
-      while (boundary >= 0) {
-        const frame = buffer.slice(0, boundary);
-        buffer = buffer.slice(boundary + 2);
-        if (frame.trim()) dispatchFrame(frame);
-        boundary = buffer.indexOf('\n\n');
-      }
-    }
-    buffer += decoder.decode();
-    if (buffer.trim()) dispatchFrame(buffer);
-  } finally {
-    reader.cancel().catch(() => {});
+    },
+    signal,
+    0,
+  );
+  if (!result?.proposal) {
+    throw onboardingStreamFailure('推演已完成但未返回方案，请重试。');
   }
-
-  if (!finished) {
-    throw onboardingStreamFailure('推演流意外中断，未收到完成事件，请重试。');
-  }
-  return finished;
+  return result;
 }
 
 export interface OnboardingApplyInput {
