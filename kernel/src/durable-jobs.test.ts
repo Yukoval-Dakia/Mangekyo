@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { createPgliteDb } from './db/pglite.ts';
 import type { LearnerId } from './db/types.ts';
 import { openDurableJobs } from './durable-jobs.ts';
+import { parseSseText } from './sse-parser.ts';
 
 const learner = 'learner-durable-test' as LearnerId;
 
@@ -23,26 +24,15 @@ function mockSsePair() {
     end(chunk?: string) {
       if (chunk) chunks.push(chunk);
       ended = true;
+      resEmitter.emit('close');
       return res;
     },
   }) as unknown as ServerResponse;
   return { req, res, chunks, isEnded: () => ended };
 }
 
-function parseSseFrames(raw: string) {
-  return raw.split('\n\n').filter(f => f.trim() && !f.trim().startsWith(':')).map(frame => {
-    let seq = 0, event = 'message', data = '';
-    for (const line of frame.split('\n')) {
-      if (line.startsWith('id:')) seq = Number(line.slice(3).trim());
-      else if (line.startsWith('event:')) event = line.slice(6).trim();
-      else if (line.startsWith('data:')) data += line.slice(5).trim();
-    }
-    return { seq, event, data: data ? JSON.parse(data) : null };
-  });
-}
-
 describe('durable-jobs', () => {
-  it('enforces requestId idempotency, survives SSE disconnect, and supports explicit cancel', async () => {
+  it('never launches in-process, enforces requestId idempotency, survives SSE disconnect, and supports cancel', async () => {
     const db = createPgliteDb(new PGlite());
     let runs = 0;
     let releaseRun!: () => void;
@@ -53,6 +43,7 @@ describe('durable-jobs', () => {
       learner,
       handlers: {
         work: {
+          lane: 'user-async',
           run: async ctx => {
             runs += 1;
             await ctx.emit('stage', { stage: 'step1', status: 'active' });
@@ -62,6 +53,7 @@ describe('durable-jobs', () => {
           },
         },
         cancellable: {
+          lane: 'bg-staff-speculative',
           run: ctx => new Promise((_resolve, reject) => {
             ctx.signal.addEventListener('abort', () => {
               cancelledAborted = true;
@@ -76,6 +68,20 @@ describe('durable-jobs', () => {
       const a = await jobs.start('work', { requestId: 'req-idem-1', topic: 'math' });
       const b = await jobs.start('work', { requestId: 'req-idem-1', topic: 'math' });
       expect(a.id).toBe(b.id);
+      expect(a.lane).toBe('user-async');
+      expect(a.dispatchState).toBe('pending');
+      expect(a.executionRef).toMatch(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
+      expect(runs).toBe(0);
+
+      // Relay dispatches explicitly to an external worker (Temporal activity in production)
+      const relayed: string[] = [];
+      await jobs.relayPendingJobs(async job => {
+        relayed.push(job.executionRef!);
+      }, 'user-async');
+      expect(relayed).toEqual([a.executionRef]);
+      expect((await jobs.get(a.id))?.dispatchState).toBe('dispatched');
+
+      const workerExec = jobs.executeByExecutionRef(a.executionRef!);
 
       // Connect SSE client and immediately disconnect mid-flight — job must NOT cancel
       const disconnected = mockSsePair();
@@ -85,14 +91,18 @@ describe('durable-jobs', () => {
       await streamPromise;
 
       releaseRun();
+      await workerExec;
       const settled = await jobs.waitForCompletion(a.id);
       expect(settled.status).toBe('done');
       expect(settled.result).toEqual({ ok: true, count: 1 });
       expect(runs).toBe(1);
 
-      // Explicit cancel aborts signal and transitions job to cancelled
+      // Explicit cancel via notification bus aborts worker signal and transitions job to cancelled
       const c = await jobs.start('cancellable', { requestId: 'req-cancel-1' });
+      const cancelExec = jobs.executeJob(c.id);
+      await new Promise(r => setTimeout(r, 15));
       const cancelled = await jobs.cancel(c.id);
+      await cancelExec;
       expect(cancelled?.status).toBe('cancelled');
       expect(cancelledAborted).toBe(true);
     } finally {
@@ -101,15 +111,16 @@ describe('durable-jobs', () => {
     }
   });
 
-  it('persists checkpoint across stop() restart, resumes interrupted jobs, and deduplicates SSE replay/live frames', async () => {
+  it('resumes from persisted checkpoint across worker crash, handles large spill events, and deduplicates lastSeq SSE frames', async () => {
     const db = createPgliteDb(new PGlite());
     let checkpointSaved!: () => void;
     const checkpointReady = new Promise<void>(r => { checkpointSaved = r; });
     let seenResumeCheckpoint: unknown = null;
     let releaseResumed!: () => void;
     const resumedGate = new Promise<void>(r => { releaseResumed = r; });
+    const largeText = 'L'.repeat(7200);
 
-    const firstInstance = openDurableJobs(db, {
+    const worker1 = openDurableJobs(db, {
       learner,
       handlers: {
         pipeline: {
@@ -119,7 +130,7 @@ describe('durable-jobs', () => {
             await ctx.emit('finding', { label: 'alpha' });
             checkpointSaved();
             await new Promise((_r, reject) => {
-              ctx.signal.addEventListener('abort', () => reject(new Error('shutdown')), { once: true });
+              ctx.signal.addEventListener('abort', () => reject(new Error('worker_shutdown')), { once: true });
             });
             return { never: true };
           },
@@ -127,20 +138,23 @@ describe('durable-jobs', () => {
       },
     });
 
-    const started = await firstInstance.start('pipeline', { requestId: 'req-restart-1' });
+    const started = await worker1.start('pipeline', { requestId: 'req-restart-1' });
+    const worker1Abort = new AbortController();
+    const run1 = worker1.executeJob(started.id, { signal: worker1Abort.signal });
     await checkpointReady;
-    // Simulate container shutdown: stop() aborts in-flight call WITHOUT marking failed
-    firstInstance.stop();
-    await new Promise(r => setTimeout(r, 15));
+    // Simulate Temporal worker shutdown/preemption: aborts without marking durable_jobs failed
+    worker1Abort.abort(new Error('worker_shutdown'));
+    await expect(run1).rejects.toThrow('worker_shutdown');
+    worker1.stop();
 
-    const secondInstance = openDurableJobs(db, {
+    const worker2 = openDurableJobs(db, {
       learner,
       handlers: {
         pipeline: {
           run: async ctx => {
             seenResumeCheckpoint = ctx.checkpoint;
             await resumedGate;
-            await ctx.emit('finding', { label: 'beta' });
+            await ctx.emit('finding', { label: 'beta', blob: largeText });
             return { restored: ctx.checkpoint, done: true };
           },
         },
@@ -148,29 +162,79 @@ describe('durable-jobs', () => {
     });
 
     try {
-      const beforeResume = await secondInstance.get(started.id);
+      const beforeResume = await worker2.get(started.id);
       expect(beforeResume?.status).toBe('running');
       expect(beforeResume?.checkpoint).toEqual({ step: 1, partial: ['alpha'] });
 
-      const resumedCount = await secondInstance.resumeInterrupted();
-      expect(resumedCount).toBe(1);
-
-      // Attach SSE afterSeq=1 (skip seq 1, replay seq 2, then receive live seq 3 + done seq 4)
       const live = mockSsePair();
-      const liveStream = secondInstance.streamEvents(started.id, live.req, live.res, 1);
+      const liveStream = worker2.streamEvents(started.id, live.req, live.res, 1);
+      const run2 = worker2.executeJob(started.id);
       await new Promise(r => setTimeout(r, 20));
       releaseResumed();
-      await liveStream;
+      await Promise.all([run2, liveStream]);
 
-      const frames = parseSseFrames(live.chunks.join('')).filter(f => f.event !== 'job');
-      const seqs = frames.map(f => f.seq);
-      expect(seqs).toEqual([2, 3, 4]);
+      const frames = parseSseText(live.chunks.join(''))
+        .filter(f => f.event !== 'job')
+        .map(f => ({ seq: Number(f.id ?? 0), event: f.event, data: JSON.parse(f.data) }));
+      expect(frames.map(f => f.seq)).toEqual([2, 3, 4]);
       expect(frames.map(f => f.event)).toEqual(['finding', 'finding', 'done']);
+      expect(frames[1]?.data).toEqual({ label: 'beta', blob: largeText });
       expect(seenResumeCheckpoint).toEqual({ step: 1, partial: ['alpha'] });
       expect(frames[2]?.data).toEqual({ restored: { step: 1, partial: ['alpha'] }, done: true });
     } finally {
-      secondInstance.stop();
+      worker2.stop();
       await db.close();
+    }
+  });
+
+  it('preserves monotonic order on delayed >6500B spill fetch and marks retry-exhausted jobs failed via failByExecutionRef', async () => {
+    const rawDb = createPgliteDb(new PGlite());
+    const delayedDb: typeof rawDb = {
+      ...rawDb,
+      async query(sql, params) {
+        if (sql.includes('FROM durable_job_events WHERE job_id = $1 AND seq = $2')) {
+          await new Promise(r => setTimeout(r, 40));
+        }
+        return rawDb.query(sql, params);
+      },
+    };
+    const bigPayload = 'X'.repeat(7200);
+    const jobs = openDurableJobs(delayedDb, {
+      learner,
+      handlers: {
+        spill: {
+          run: async ctx => {
+            await ctx.emit('big_chunk', { blob: bigPayload });
+            await ctx.emit('small_step', { step: 2 });
+            return { ok: true };
+          },
+        },
+        exhausted: { run: async () => new Promise(() => {}) },
+      },
+    });
+    try {
+      const job = await jobs.start('spill', { requestId: 'req-spill-race-1' });
+      const sse = mockSsePair();
+      const streaming = jobs.streamEvents(job.id, sse.req, sse.res, 0);
+      await new Promise(r => setTimeout(r, 15));
+      await jobs.executeJob(job.id);
+      await streaming;
+      const frames = parseSseText(sse.chunks.join('')).filter(f => f.event !== 'job');
+      expect(frames.map(f => Number(f.id))).toEqual([1, 2, 3]);
+      expect(frames.map(f => f.event)).toEqual(['big_chunk', 'small_step', 'done']);
+      expect(JSON.parse(frames[0]!.data)).toEqual({ blob: bigPayload });
+
+      // Temporal terminal === true failure transitions still-running job to failed
+      const stuck = await jobs.start('exhausted', { requestId: 'req-exhausted-1' });
+      const failed = await jobs.failByExecutionRef(stuck.executionRef!, {
+        code: 'job_retries_exhausted', message: '后台任务多次重试后仍未完成，请重试。', status: 503,
+      });
+      expect(failed?.status).toBe('failed');
+      expect(failed?.error?.code).toBe('job_retries_exhausted');
+      await expect(jobs.waitForCompletion(stuck.id)).rejects.toMatchObject({ code: 'job_retries_exhausted', status: 503 });
+    } finally {
+      jobs.stop();
+      await rawDb.close();
     }
   });
 });

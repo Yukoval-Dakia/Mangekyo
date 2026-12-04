@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ApiError, submissionId } from '../api';
+import { enqueue, synchronizeQueue, type VocabEncounterPayload } from '../offline/offline-outbox';
 import { fetchMemorizeSession, postVocabEncounter, type MemorizeOutcome, type SessionCard } from './api';
 import { advanceQueue, markHint, type CardProgress } from './session-model';
 
@@ -12,7 +14,7 @@ type Internal = {
 };
 
 /* 会话状态机：拉队列 → 逐题推进 → 客观作答即上报 encounter（performance.now 实测 latency）；
-   incorrect/revealed 队尾复检一次；上报串行链避免乱序，失败聚合提示。内部状态走 ref，回调引用稳定。 */
+   incorrect/revealed 队尾复检一次；离线或网络/5xx 失败写入单一 IndexedDB offline-outbox，刷新不丢记录。 */
 export function useMemorizeSession(plan: string | undefined, deck: string | undefined) {
   const [internal, setInternal] = useState<Internal>({ cards: [], progress: new Map(), index: 0, done: false });
   const [day, setDay] = useState('');
@@ -26,22 +28,39 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
   dayRef.current = day;
   const shownAt = useRef(0);
   const chain = useRef<Promise<unknown>>(Promise.resolve());
-  const failedReports = useRef<Parameters<typeof postVocabEncounter>[0][]>([]);
 
-  const enqueueEncounter = useCallback((payload: Parameters<typeof postVocabEncounter>[0]) => {
-    chain.current = chain.current.then(() => postVocabEncounter(payload)).catch(() => {
-      failedReports.current.push(payload);
-      setReportError('这次作答没能记录。网络恢复后可点击重试保存，或重新打开本组继续。');
+  const enqueueEncounter = useCallback((payload: VocabEncounterPayload) => {
+    const id = submissionId();
+    chain.current = chain.current.then(async () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        await enqueue({ kind: 'memorize-encounter', id, payload });
+        setReportError('当前离线，本次作答已暂存本机待发队列，刷新不会丢失；连网后会自动同步。');
+        return;
+      }
+      try {
+        await postVocabEncounter(payload, id);
+      } catch (failure) {
+        if (failure instanceof ApiError && failure.status >= 400 && failure.status < 500) {
+          setReportError(failure.message || '这次作答未能记入，请核对最新记录。');
+          return;
+        }
+        await enqueue({ kind: 'memorize-encounter', id, payload });
+        setReportError('这次作答已存入本机待发队列，刷新不会丢失；连网后会自动同步，也可点击重试保存。');
+      }
+    }).catch(() => {
+      setReportError('这次作答未能暂存，请检查浏览器存储权限后重试。');
     });
     void chain.current.catch(() => {});
   }, []);
 
   useEffect(() => {
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      void synchronizeQueue().catch(() => {});
+    }
     const controller = new AbortController();
     setLoad({ state: 'loading' });
     setInternal({ cards: [], progress: new Map(), index: 0, done: false });
     setReportError('');
-    failedReports.current = [];
     void fetchMemorizeSession({ ...(plan ? { plan } : {}), ...(deck ? { deck } : {}) }, controller.signal).then(value => {
       if (controller.signal.aborted) return;
       setInternal({ cards: value.cards, progress: new Map(), index: 0, done: value.cards.length === 0 });
@@ -60,9 +79,9 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
     const entry = state.progress.get(current.key);
     const latency = performance.now() - shownAt.current;
     const hintUsed = entry?.hintUsed ?? false;
-    const day = dayRef.current;
+    const currentDay = dayRef.current;
     enqueueEncounter({
-      key: current.key, lang: current.lang, day, ...(current.deckId ? { deckId: current.deckId } : {}),
+      key: current.key, lang: current.lang, day: currentDay, ...(current.deckId ? { deckId: current.deckId } : {}),
       signal: { outcome, hintUsed, latencyMs: Math.min(30000, Math.round(latency)), taskMode: current.mode, sourceOrigin: current.origin },
     });
     const advanced = advanceQueue(state.cards, state.progress, state.index, outcome);
@@ -86,10 +105,13 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
   }, []);
 
   const retryReports = useCallback(() => {
-    const queued = failedReports.current.splice(0);
     setReportError('');
-    for (const payload of queued) enqueueEncounter(payload);
-  }, [enqueueEncounter]);
+    void synchronizeQueue().then(result => {
+      if (result.reason) setReportError(result.reason);
+    }, () => {
+      setReportError('暂时无法同步，作答仍保留在本机待发队列中。');
+    });
+  }, []);
   const reload = useCallback(() => setReloadTick(tick => tick + 1), []);
 
   const card = internal.cards[internal.index];

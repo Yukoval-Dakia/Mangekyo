@@ -1,11 +1,17 @@
-import { updateOrInsert } from '../../kernel/src/db/insert.ts';
 import type { ServerResponse } from 'node:http';
 import type { Client } from 'pg';
-import { listenForNotifications } from '../../kernel/src/db/notifications.ts';
+import { updateOrInsert } from '../../kernel/src/db/insert.ts';
 import type { Db, DbQuery, LearnerId, ReadTransaction } from '../../kernel/src/db/types.ts';
 import type { Manifest } from '../../kernel/src/derivations/manifest.ts';
+import {
+  attachPgNotificationListener,
+  createSseWriter,
+  formatSseFrame,
+  getDbNotificationBus,
+  hasPgNotificationListener,
+  TURN_STREAM_CHANNEL,
+} from '../../kernel/src/host-api.ts';
 import { createLearnerHost } from '../../kernel/src/host.ts';
-import { workerStorage } from '../../kernel/src/schema.ts';
 import { readReadyWork, type WorkRef } from '../../kernel/src/work/index.ts';
 
 const notifySql =
@@ -18,7 +24,7 @@ const eventHeaders = {
 };
 
 export function formatSseEvent(name: string, id: string | undefined, payload: object): string {
-  return (id ? 'id: ' + id + '\n' : '') + 'event: ' + name + '\ndata: ' + JSON.stringify(payload) + '\n\n';
+  return formatSseFrame({ event: name, ...(id !== undefined ? { id } : {}), data: payload });
 }
 
 export async function prepareTurnStreamTable(db: Db): Promise<void> {
@@ -133,18 +139,19 @@ type Subscriber = {
 
 const subscriptions = new WeakMap<Db, Set<Subscriber>>();
 
-export async function listenForTurnStreamEvents(db: Db, createListener: () => Client): Promise<() => void> {
-  const channel = 'studio_teaching_' + (await workerStorage(db)).toLowerCase();
+export async function listenForTurnStreamEvents(db: Db, createListener?: () => Client): Promise<() => void> {
+  let detachPg: (() => void) | undefined;
+  if (!hasPgNotificationListener(db) && createListener) {
+    detachPg = await attachPgNotificationListener(db, createListener);
+  }
+  const bus = getDbNotificationBus(db);
+  const channel = bus.channelName(TURN_STREAM_CHANNEL);
   const subscribers = new Set<Subscriber>();
-  return listenForNotifications(createListener, channel, {
-    connected() {
-      subscriptions.set(db, subscribers);
-    },
-    disconnected() {
-      subscriptions.delete(db);
-      subscribers.forEach(s => s.disconnect());
-    },
-    message(payload) {
+  if (bus.isConnected) subscriptions.set(db, subscribers);
+
+  const unsubscribe = bus.subscribe(
+    channel,
+    payload => {
       let value: unknown;
       try {
         value = JSON.parse(payload ?? '');
@@ -173,19 +180,36 @@ export async function listenForTurnStreamEvents(db: Db, createListener: () => Cl
         notify(payload, undefined, s => s.refresh());
       }
     },
-  });
+    {
+      onConnected: () => {
+        subscriptions.set(db, subscribers);
+      },
+      onDisconnected: () => {
+        subscriptions.delete(db);
+        subscribers.forEach(s => s.disconnect());
+      },
+    },
+  );
+
+  return () => {
+    unsubscribe();
+    subscriptions.delete(db);
+    subscribers.forEach(s => s.disconnect());
+    detachPg?.();
+  };
 }
 
 export type StreamDeliveryOutcome =
   | { readonly kind: 'noop' }
-  | { readonly kind: 'frame'; readonly frame: string; readonly eventId?: string; readonly seenIds?: readonly string[] }
-  | { readonly kind: 'complete'; readonly frame: string };
+  | { readonly kind: 'frame'; readonly frame: string; readonly eventId?: string; readonly seenIds?: readonly string[]; readonly onDelivered?: () => void }
+  | { readonly kind: 'complete'; readonly frame: string; readonly eventId?: string; readonly seenIds?: readonly string[]; readonly onDelivered?: () => void };
 
 export async function serveTurnSseStream(options: {
   readonly db: Db;
   readonly sessionId: string;
   readonly learnerId?: LearnerId;
   readonly watchMounts: boolean;
+  readonly includeMounts?: boolean;
   readonly res: ServerResponse;
   readonly knownMounts: ReadonlySet<string>;
   readonly deliverStep: (state: {
@@ -198,38 +222,34 @@ export async function serveTurnSseStream(options: {
   }) => Promise<StreamDeliveryOutcome>;
   readonly clientErrorStatus: (error: unknown) => number | undefined;
 }) {
-  const { db, sessionId, learnerId, watchMounts, res } = options;
+  const { db, sessionId, learnerId, watchMounts, includeMounts = false, res } = options;
   const subscribers = subscriptions.get(db);
   if (res.destroyed) return;
   if (!subscribers) {
     res.writeHead(200, eventHeaders).end('retry: 1500\n\n');
     return;
   }
-  let closed = false;
   let writing = false;
   let dirty = false;
   let notifiedSinceHeartbeat = false;
   let authorized = false;
   let lastEventId: string | undefined;
   const seen = new Set(options.knownMounts);
-  const cleanup = () => {
-    if (!closed) {
-      closed = true;
-      clearInterval(heartbeat);
+
+  const writer = createSseWriter(undefined, res, {
+    headers: { 'Cache-Control': 'no-store, no-transform' },
+    retryMs: 1500,
+    keepaliveMs: 15_000,
+    keepaliveComment: 'keep-alive',
+    onKeepalive: () => {
+      if (!writing && (watchMounts || includeMounts || !notifiedSinceHeartbeat)) scheduleRead();
+      notifiedSinceHeartbeat = false;
+    },
+    onClose: () => {
       subscribers.delete(subscriber);
-    }
-  };
-  const writeFrame = (frame: string) =>
-    res.write(frame)
-      ? Promise.resolve()
-      : new Promise<void>(resolve => {
-          const ready = () => {
-            res.off('drain', ready);
-            res.off('close', ready);
-            resolve();
-          };
-          res.once('drain', ready).once('close', ready);
-        });
+    },
+  });
+
   const subscriber: Subscriber = {
     sessionId,
     ...(learnerId === undefined ? {} : { learnerId }),
@@ -238,18 +258,17 @@ export async function serveTurnSseStream(options: {
       scheduleRead();
     },
     delta(chunk) {
-      if (authorized && !closed) {
-        void writeFrame(formatSseEvent('delta', undefined, { turnId: chunk.turnId, seq: chunk.seq, delta: chunk.delta })).catch(() => {});
+      if (authorized && !writer.isClosed()) {
+        void writer.writeFrame({ event: 'delta', data: { turnId: chunk.turnId, seq: chunk.seq, delta: chunk.delta } }).catch(() => {});
       }
     },
     activity(item) {
-      if (authorized && !closed) {
-        void writeFrame(formatSseEvent('activity', undefined, { turnId: item.turnId, ...item.activity })).catch(() => {});
+      if (authorized && !writer.isClosed()) {
+        void writer.writeFrame({ event: 'activity', data: { turnId: item.turnId, ...item.activity } }).catch(() => {});
       }
     },
     disconnect() {
-      cleanup();
-      res.destroy();
+      writer.destroy();
     },
   };
   const scheduleRead = () => {
@@ -260,13 +279,13 @@ export async function serveTurnSseStream(options: {
   async function deliver() {
     writing = true;
     try {
-      while (dirty && !closed) {
+      while (dirty && !writer.isClosed()) {
         dirty = false;
         const step = await options.deliverStep({
           seen,
           lastEventId,
           isDirty: () => dirty,
-          isClosed: () => closed,
+          isClosed: () => writer.isClosed(),
           markAuthorized: () => {
             authorized = true;
           },
@@ -274,29 +293,36 @@ export async function serveTurnSseStream(options: {
             authorized = allowed;
           },
         });
-        if (closed) return;
+        if (writer.isClosed()) return;
         if (dirty && step.kind !== 'frame') continue;
         if (step.kind === 'complete') {
-          cleanup();
-          res.end(step.frame);
-          return;
-        }
-        if (step.kind === 'frame') {
           if (step.eventId !== undefined) lastEventId = step.eventId;
           step.seenIds?.forEach(id => seen.add(id));
-          await writeFrame(step.frame);
+          if (includeMounts) {
+            if (await writer.write(step.frame)) step.onDelivered?.();
+          } else {
+            step.onDelivered?.();
+            writer.end(step.frame);
+            return;
+          }
+        } else if (step.kind === 'frame') {
+          if (step.eventId !== undefined) lastEventId = step.eventId;
+          step.seenIds?.forEach(id => seen.add(id));
+          if (await writer.write(step.frame)) step.onDelivered?.();
           if (watchMounts) return;
         }
       }
     } catch (error) {
-      if (closed) return;
+      if (writer.isClosed()) return;
       const status = options.clientErrorStatus(error);
       if (status !== undefined) {
-        cleanup();
-        res.end(
+        writer.end(
           watchMounts
             ? formatSseEvent('mount-permissions', undefined, { sessionId, authorizedMountIds: [] })
-            : formatSseEvent('session-error', undefined, { status }),
+            : includeMounts
+              ? formatSseEvent('mount-permissions', undefined, { sessionId, authorizedMountIds: [] })
+                + formatSseEvent('session-error', undefined, { status })
+              : formatSseEvent('session-error', undefined, { status }),
         );
       } else {
         subscriber.disconnect();
@@ -306,16 +332,6 @@ export async function serveTurnSseStream(options: {
     }
   }
 
-  res.writeHead(200, eventHeaders);
-  res.flushHeaders();
-  res.write('retry: 1500\n\n');
-  res.once('close', cleanup);
-  const heartbeat = setInterval(() => {
-    if (!res.writableNeedDrain) res.write(': keep-alive\n\n');
-    if (!writing && (watchMounts || !notifiedSinceHeartbeat)) scheduleRead();
-    notifiedSinceHeartbeat = false;
-  }, 15_000);
-  heartbeat.unref();
   subscribers.add(subscriber);
   scheduleRead();
 }

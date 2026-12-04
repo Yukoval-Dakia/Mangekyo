@@ -1,6 +1,6 @@
 import type { DurableJobManager } from '../../kernel/src/host-api.ts';
 import type { RoutePack } from '../host-core/context.ts';
-import { RequestError, requestError, sendJson } from '../host-core/endpoint-kit.ts';
+import { RequestError, requestError, sendJson, submittedWatermark } from '../host-core/endpoint-kit.ts';
 import { studioLearner } from '../host-core/identity.ts';
 import type { openIqdb } from './iqdb.ts';
 import type { openStudioNotion } from './notion.ts';
@@ -97,7 +97,12 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
 
     get('/api/today', (_p, url) => organizer.today(url.searchParams));
     get('/api/today/open', (_p, url) => organizer.open(url.searchParams));
-    post('/api/today/(rules|goal)', (input, [k]) => organizer[k === 'rules' ? 'rule' : 'goal'](input));
+    post('/api/today/(rules|goal)', async (input, [k], _req, res) => {
+      const wm = input.deletionWatermark !== undefined ? submittedWatermark(input) : undefined;
+      const result = await organizer[k === 'rules' ? 'rule' : 'goal'](input, wm);
+      if (wm !== undefined) res.setHeader('X-Deletion-Watermark', wm);
+      return result;
+    });
     offline('/api/today/submit', (input, wm) => organizer.submit(input, wm));
     get('/api/organizer/index', async () => {
       const { tasks, notes } = await organizer.snapshot(false);

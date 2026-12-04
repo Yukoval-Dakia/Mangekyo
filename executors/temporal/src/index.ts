@@ -1,12 +1,27 @@
 import { createHash } from 'node:crypto';
-import { WorkflowExecutionAlreadyStartedError, type Client } from '@temporalio/client';
+import { WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError, type Client } from '@temporalio/client';
 import { WorkflowIdConflictPolicy, WorkflowIdReusePolicy } from '@temporalio/common';
 import { coordinatorWakeSignal, coordinatorWorkflowId, coordinatorWorkflowType, isCoordinatorRef } from './coordinator.ts';
 import type { mangekyoCoordinator } from './coordinator-workflow.ts';
+import { isTemporalLane, type TemporalLane } from './lanes.ts';
 import { isOpaqueUlid, validateExecutionRef } from './ref.ts';
 
 export { resolveWorkflowBuildId, workflowBuildId } from './build-id.ts';
 export type { CoordinatorDecision, CoordinatorRequest } from './coordinator.ts';
+export {
+  createLanePreemptionController,
+  isTemporalLane,
+  lanePolicy,
+  laneTaskQueue,
+  PREEMPTED_REASON,
+  routeSlotToLane,
+  TEMPORAL_LANE_POLICIES,
+  TEMPORAL_LANES,
+  type LanePreemptionController,
+  type TemporalLane,
+  type TemporalLaneName,
+  type TemporalLanePolicy,
+} from './lanes.ts';
 
 export interface WorkConfig {
   taskQueue: string;
@@ -68,6 +83,42 @@ export async function startWork(
     }
   }
   return executionRef;
+}
+
+export async function startLaneWork(
+  client: Client,
+  executionRef: string,
+  lane: TemporalLane,
+  config: WorkConfig,
+): Promise<string> {
+  validateExecutionRef(executionRef);
+  if (!isTemporalLane(lane)) throw new TypeError('Invalid Temporal lane');
+  validateTaskQueue(config.taskQueue);
+  try {
+    await client.workflow.start('mangekyoLaneWork', {
+      args: [executionRef, lane],
+      taskQueue: config.taskQueue,
+      workflowId: executionRef,
+      workflowIdConflictPolicy: WorkflowIdConflictPolicy.FAIL,
+      workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
+    });
+  } catch (error) {
+    if (!(error instanceof WorkflowExecutionAlreadyStartedError)) {
+      throw error;
+    }
+  }
+  return executionRef;
+}
+
+export async function cancelWorkflow(client: Client, executionRef: string): Promise<void> {
+  validateExecutionRef(executionRef);
+  try {
+    await client.workflow.getHandle(executionRef).cancel();
+  } catch (error) {
+    if (!(error instanceof WorkflowNotFoundError)) {
+      throw error;
+    }
+  }
 }
 
 export async function describeWork(client: Client, executionRef: string) {

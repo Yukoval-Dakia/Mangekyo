@@ -368,13 +368,18 @@ export function openOrganizer(
       throw requestError(404, '这份活动的冻结版本当前不可打开。');
     },
 
-    rule: async (input: Record<string, unknown>) => {
+    rule: async (input: Record<string, unknown>, deletionWatermark?: string) => {
       const requestId = clientRequest(input.requestId);
-      return write(saveRule.type, requestId, validate(saveRule.schema.parse, { ...input, id: input.id ?? stableId('plan-rule', requestId) }));
+      return write(
+        saveRule.type,
+        requestId,
+        validate(saveRule.schema.parse, { ...input, id: input.id ?? stableId('plan-rule', requestId) }),
+        deletionWatermark,
+      );
     },
 
-    goal: async (input: Record<string, unknown>) =>
-      write(setGoalStatus.type, clientRequest(input.requestId), validate(setGoalStatus.schema.parse, input)),
+    goal: async (input: Record<string, unknown>, deletionWatermark?: string) =>
+      write(setGoalStatus.type, clientRequest(input.requestId), validate(setGoalStatus.schema.parse, input), deletionWatermark),
 
     task: async (input: unknown) => {
       const requestId = clientRequest(input && typeof input === 'object' ? (input as Record<string, unknown>).requestId : undefined);

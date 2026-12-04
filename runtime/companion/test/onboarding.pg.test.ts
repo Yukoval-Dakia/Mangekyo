@@ -42,7 +42,17 @@ studioPgTest('runs onboarding durable job silently, supports 10s idempotent undo
     now: () => new Date(nowMs),
     authorizeModel: async () => { authorizedCalls += 1; },
   });
-  const jobs = openDurableJobs(db, { learner: studioLearner, handlers: { onboarding: onboarding.durableHandler() } });
+  let jobs!: ReturnType<typeof openDurableJobs>;
+  jobs = openDurableJobs(db, {
+    learner: studioLearner,
+    handlers: { onboarding: onboarding.durableHandler() },
+    dispatcher: {
+      dispatch: job => {
+        void jobs.executeJob(job.id);
+        return Promise.resolve();
+      },
+    },
+  });
   const { origin, close } = await startStudioHttp(db, {
     onboarding, jobs, workbook: openWorkbook(db, activity), transparency: openTransparency(db),
     workspace: openWorkspaceAccess(db, activity, content, capture, plan),

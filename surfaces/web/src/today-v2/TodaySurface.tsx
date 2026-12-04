@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, ApiError, authorIqdbQuestions, describeAuthoringError, issueGraphQuickPaper, remember, remembered, requestId, type AuthoringUiError } from '../api';
+import { api, ApiError, authorIqdbQuestions, describeAuthoringError, issueGraphQuickPaper, remember, remembered, requestId, submissionId, type AuthoringUiError } from '../api';
 import { navigateHref } from '../shared/safe-navigation';
-import { isRecord, readNumber, safeParseJson } from '../shared/safe-values';
-import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark';
+import { isRecord, readNumber } from '../shared/safe-values';
+import { bindDeletionWatermark, observedDeletionWatermark, subscribeDeletionWatermark, synchronizeDeletion } from '../deletion-watermark';
+import { clearTodayPlanCache, readGuardedValue, TODAY_PLAN_CACHE_KEY, writeGuardedValue } from '../offline/client-store';
+import { enqueue } from '../offline/offline-outbox';
 import { fetchMemorize, type Overview } from '../memorize/api';
 import { subscribeSourceRechecks } from '../memorize/source-rechecks';
 import { nextIsoDay } from '../shared/format-time';
@@ -24,26 +26,33 @@ export {
 };
 
 type CachedTodayPlan = { plan: TodayPlanV2; savedAt: string; deletionWatermark: string };
-const TODAY_CACHE_KEY = 'today-plan-cache';
 
 const isValidTodayPlan = (value: unknown): value is TodayPlanV2 =>
   isRecord(value) && Array.isArray(value.items) && Array.isArray(value.protectedItems) &&
   Array.isArray(value.rules) && Array.isArray(value.alternatives) && Number.isFinite(value.totalMinutes);
 
-function readCachedTodayPlan(): CachedTodayPlan | null {
-  const saved = safeParseJson<unknown>(remembered(TODAY_CACHE_KEY));
-  if (!isRecord(saved) || typeof saved.savedAt !== 'string' || typeof saved.deletionWatermark !== 'string' || !isValidTodayPlan(saved.plan)) return null;
-  if (saved.deletionWatermark !== observedDeletionWatermark()) { remember(TODAY_CACHE_KEY, null); return null; }
-  return saved as CachedTodayPlan;
+async function readCachedTodayPlan(): Promise<CachedTodayPlan | null> {
+  try {
+    const saved = await readGuardedValue<unknown>(TODAY_PLAN_CACHE_KEY, observedDeletionWatermark());
+    if (!isRecord(saved) || typeof saved.savedAt !== 'string' || typeof saved.deletionWatermark !== 'string' || !isValidTodayPlan(saved.plan)) {
+      return null;
+    }
+    return saved as CachedTodayPlan;
+  } catch {
+    return null;
+  }
 }
-const saveCachedTodayPlan = (plan: TodayPlanV2) =>
-  remember(TODAY_CACHE_KEY, JSON.stringify({ plan, savedAt: new Date().toISOString(), deletionWatermark: observedDeletionWatermark() }));
 
-function readPendingOperation(): PendingOperation | null {
-  const saved = safeParseJson<unknown>(remembered('today-pending-rule'));
-  return isRecord(saved) && (saved.path === '/today/rules' || saved.path === '/today/goal') && typeof saved.requestId === 'string' && isRecord(saved.payload)
-    ? (saved as PendingOperation) : null;
+async function saveCachedTodayPlan(plan: TodayPlanV2): Promise<void> {
+  const watermark = observedDeletionWatermark();
+  await writeGuardedValue<CachedTodayPlan>(
+    TODAY_PLAN_CACHE_KEY,
+    { plan, savedAt: new Date().toISOString(), deletionWatermark: watermark },
+    watermark,
+  );
 }
+
+export { clearTodayPlanCache };
 
 type FilterKey = 'all' | '3min' | '15min' | '30min+';
 const FILTER_OPTIONS: readonly ConnectedOption<FilterKey>[] = [
@@ -116,6 +125,7 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
   const [loading, setLoading] = useState(true);
   const [reloadTick, setReloadTick] = useState(0);
   const [mutationError, setMutationError] = useState('');
+  const [queuedNotice, setQueuedNotice] = useState('');
   const [activeRoom, setActiveRoom] = useState<ActiveRoom | null>(null);
   const [issuingConceptId, setIssuingConceptId] = useState('');
   const [conceptIssueError, setConceptIssueError] = useState<{ conceptId: string; message: string } | null>(null);
@@ -126,14 +136,15 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
   const quickPaperRequestIdsRef = useRef(new Map<string, string>());
   const authoringTodayLockRef = useRef(false);
   const lastVisitRef = useRef(remembered('today-last-open'));
-  const [pendingOperation, setPendingOperation] = useState<PendingOperation | null>(readPendingOperation);
 
   useEffect(() => {
     const refreshOnResume = () => { if (!document.hidden) setReloadTick((c) => c + 1); };
     window.addEventListener('online', refreshOnResume);
     document.addEventListener('visibilitychange', refreshOnResume);
     const unsub = subscribeDeletionWatermark(() => {
-      if (!readCachedTodayPlan()) setCachedSavedAt((prev) => { if (prev) setPlan(null); return null; });
+      void readCachedTodayPlan().then((cached) => {
+        if (!cached) setCachedSavedAt((prev) => { if (prev) setPlan(null); return null; });
+      });
       setReloadTick((c) => c + 1);
     });
     return () => { window.removeEventListener('online', refreshOnResume); document.removeEventListener('visibilitychange', refreshOnResume); unsub(); };
@@ -159,10 +170,12 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
     if (lastVisitRef.current) params.set('lastOpenedAt', lastVisitRef.current);
     if (new URLSearchParams(location.search).get('debugPack') === '1') params.set('debugPack', '1');
     if (!navigator.onLine) {
-      const cached = readCachedTodayPlan();
-      setPlan(cached?.plan ?? null); setCachedSavedAt(cached?.savedAt ?? null);
-      setOffline(true); setError(''); setLoading(false);
-      return;
+      void readCachedTodayPlan().then((cached) => {
+        if (controller.signal.aborted) return;
+        setPlan(cached?.plan ?? null); setCachedSavedAt(cached?.savedAt ?? null);
+        setOffline(true); setError(''); setLoading(false);
+      });
+      return () => controller.abort();
     }
     setLoading(true); setError('');
     void api<TodayPlanV2>('/today?' + params, { signal: controller.signal })
@@ -178,12 +191,13 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
           budgetMinutes: readNumber(value.budgetMinutes) ?? 0,
           budgetBasis: typeof value.budgetBasis === 'string' ? value.budgetBasis : '',
         };
-        setOffline(false); setCachedSavedAt(null); setPlan(normalized); saveCachedTodayPlan(normalized);
+        setOffline(false); setCachedSavedAt(null); setPlan(normalized); void saveCachedTodayPlan(normalized).catch(() => {});
         if (typeof value.openedAt === 'string') remember('today-last-open', value.openedAt);
       })
-      .catch((failure) => {
+      .catch(async (failure) => {
         if (controller.signal.aborted) return;
-        const cached = !navigator.onLine || !(failure instanceof ApiError) ? readCachedTodayPlan() : null;
+        const cached = !navigator.onLine || !(failure instanceof ApiError) ? await readCachedTodayPlan() : null;
+        if (controller.signal.aborted) return;
         if (cached) { setPlan(cached.plan); setCachedSavedAt(cached.savedAt); setOffline(true); setError(''); return; }
         setPlan(null); setCachedSavedAt(null); setOffline(failure instanceof TypeError || !navigator.onLine);
         setError(failure instanceof ApiError && failure.status !== 404 ? failure.message : '暂时读不到今天的安排。');
@@ -194,16 +208,34 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
 
   async function commitOperation(operation: PendingOperation) {
     if (busy || busyLockRef.current) return;
-    busyLockRef.current = true; setBusy(true); setMutationError('');
-    setPendingOperation(operation); remember('today-pending-rule', JSON.stringify(operation));
-    const clearPending = () => { setPendingOperation(null); remember('today-pending-rule', null); };
+    busyLockRef.current = true; setBusy(true); setMutationError(''); setQueuedNotice('');
+    const id = operation.requestId;
+    const payload = operation.payload as Record<string, unknown>;
     try {
-      await api(operation.path, { method: 'POST', body: { ...operation.payload, requestId: operation.requestId } });
-      clearPending(); setReloadTick((c) => c + 1);
+      if (!navigator.onLine) {
+        await enqueue({ kind: 'today-rule', id, path: operation.path, payload });
+        setQueuedNotice('已存入本机待发，连网后自动同步。');
+        return;
+      }
+      const deletionWatermark = bindDeletionWatermark(id);
+      await api(operation.path, { method: 'POST', body: { ...payload, requestId: id, deletionWatermark } });
+      setReloadTick((c) => c + 1);
     } catch (failure) {
-      if (failure instanceof ApiError && failure.status >= 400 && failure.status < 500) {
-        clearPending(); setReloadTick((c) => c + 1); setMutationError(failure.message + ' 请核对最新安排。');
-      } else setMutationError('结果尚未确认，可用原请求继续核对。');
+      if (failure instanceof ApiError && failure.status === 409 && failure.code === 'deletion_watermark_stale') {
+        void synchronizeDeletion().catch(() => {});
+        setReloadTick((c) => c + 1);
+        setMutationError('删除状态已变化，已丢弃过期调整并刷新最新安排。');
+      } else if (failure instanceof ApiError && failure.status >= 400 && failure.status < 500) {
+        setReloadTick((c) => c + 1);
+        setMutationError(failure.message + ' 请核对最新安排。');
+      } else {
+        try {
+          await enqueue({ kind: 'today-rule', id, path: operation.path, payload });
+          setQueuedNotice('已存入本机待发，连网后自动同步。');
+        } catch {
+          setMutationError('结果尚未确认，且暂时无法写入本机待发队列。');
+        }
+      }
     } finally { busyLockRef.current = false; setBusy(false); }
   }
 
@@ -223,10 +255,10 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
     );
   }
 
-  const locked = busy || loading || offline || !!pendingOperation;
+  const locked = busy || loading;
   const restRule = plan.rules.find((r) => r.data.kind === 'rest' && r.data.date === plan.day);
   const applyRule = (data: PlanRulePayload | null, rule?: StoredRule) =>
-    void commitOperation({ path: '/today/rules', requestId: requestId(), payload: { ...(rule && { id: rule.id }), expectedRev: rule?.rev ?? null, data } });
+    void commitOperation({ path: '/today/rules', requestId: submissionId(), payload: { ...(rule && { id: rule.id }), expectedRev: rule?.rev ?? null, data } });
   const navigateTo = (target: string) => navigateHref(target, onNavigate);
 
   async function startReentryProbe(conceptId: string, count = 1) {
@@ -311,12 +343,8 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
       </header>
 
       {offline && cachedSavedAt && <Banner tone="info">离线模式 · 展示上次同步的安排（仍可进入已缓存练习并离线排队提交）</Banner>}
+      {queuedNotice && <Banner tone="info">{queuedNotice}</Banner>}
       {mutationError && <Banner tone="danger">{mutationError}</Banner>}
-      {pendingOperation && !offline && (
-        <Banner tone="amber" action={<Button variant="tonal" size="sm" disabled={busy} onClick={() => void commitOperation(pendingOperation)}>核对安排</Button>}>
-          上一次安排调整尚未确认，可以用原请求继续核对。
-        </Banner>
-      )}
 
       {plan.resting ? (
         <SurfaceCard as="section" tone="low" className="tv2-focus" aria-label="今天休息">

@@ -1,6 +1,7 @@
 import { useEffect,useEffectEvent,useRef,useState } from 'react';
 import { api,ApiError,requestId } from './api';
-import { synchronizeDeletion } from './deletion-watermark';
+import { bindDeletionWatermark, synchronizeDeletion, validWatermark } from './deletion-watermark';
+import { pruneStaleClientStore } from './offline/client-store';
 
 type Receipt = {id:string; generation:string; blocked:true; original:'removed'|'pending';
   copies:'unverified'; backups:'unverified'; devices:'unverified';
@@ -69,6 +70,9 @@ export function ErasureProgress({id,initial,start,onReset}:{id:string;initial:In
       const saved = {...intent,receipt:result};
       localStorage.setItem(key(id),JSON.stringify(saved));
       setIntent(saved);
+      if (validWatermark(result.generation)) {
+        void pruneStaleClientStore(result.generation, bindDeletionWatermark).catch(() => {});
+      }
       void synchronizeDeletion().catch(() => {});
     } catch (failure) {
       setRejected(failure instanceof ApiError && (failure.status === 409 || failure.status === 403));

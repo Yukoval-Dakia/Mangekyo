@@ -109,6 +109,11 @@ export async function enqueueGeneration(tx: DbTransaction, slot: Pick<WorkReques
     generation,
     state: pendingState,
   });
+  await tx.query(
+    `SELECT pg_notify('work_outbox_ready_' || lower(store_id), $1)
+     FROM kernel_runtime_identity WHERE singleton`,
+    [JSON.stringify({ kind: 'work', state: pendingState, executionRef })],
+  );
   return ref;
 }
 

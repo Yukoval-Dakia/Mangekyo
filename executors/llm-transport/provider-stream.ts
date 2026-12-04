@@ -1,4 +1,7 @@
+import { readSseFrames, SseParseError } from '@mangekyo/kernel';
 import { readBoundedText } from './bounded-response.ts';
+
+export { readSseFrames, SseParseError };
 
 export type FunctionCall = { id: string; type: 'function'; function: { name: string; arguments: string } };
 export type CompletionUsage = {
@@ -53,59 +56,23 @@ export async function readSseData(
   maximum = maximumFrame,
   onActivity?: () => void,
 ): Promise<void> {
-  if (!response.body) throw new Error('Missing completion stream');
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let pending = '';
-  let data: string[] = [];
-  let dataLength = 0;
-  let received = 0;
-  let finished = false;
-
-  async function readLine(line: string) {
-    if (line !== '') {
-      if (line.startsWith('data:')) {
-        const value = line.slice(5).replace(/^ /, '');
-        dataLength += value.length;
-        if (dataLength > maximum) throw new Error('Completion event too large');
-        data.push(value);
-      }
-      return;
-    }
-    if (data.length === 0) return;
-    const payload = data.join('\n');
-    data = [];
-    dataLength = 0;
-    if ((await onData(payload)) === true) finished = true;
-  }
-
   try {
-    while (!finished) {
-      const { done, value } = await reader.read();
-      if (value && value.byteLength > 0) onActivity?.();
-      const decoded = decoder.decode(value, { stream: !done });
-      received += decoded.length;
-      if (received > maximumStream) throw new Error('Completion stream too large');
-      pending += decoded;
-      let start = 0;
-      for (let index = 0; index < pending.length && !finished; index++) {
-        const character = pending[index];
-        if (character !== '\r' && character !== '\n') continue;
-        if (character === '\r' && index === pending.length - 1 && !done) break;
-        await readLine(pending.slice(start, index));
-        if (character === '\r' && pending[index + 1] === '\n') index++;
-        start = index + 1;
-      }
-      pending = pending.slice(start);
-      if (pending.length > maximum) throw new Error('Completion line too large');
-      if (done) {
-        if (pending.trim() || data.length) throw new Error('Incomplete completion event');
-        break;
-      }
+    await readSseFrames(response, frame => onData(frame.data), {
+      maxFrameBytes: maximum,
+      maxLineBytes: maximum,
+      maxStreamBytes: maximumStream,
+      strictEof: true,
+      ...(onActivity ? { onActivity } : {}),
+    });
+  } catch (error) {
+    if (error instanceof SseParseError) {
+      if (error.code === 'missing_body') throw new Error('Missing completion stream');
+      if (error.code === 'stream_too_large') throw new Error('Completion stream too large');
+      if (error.code === 'frame_too_large') throw new Error('Completion event too large');
+      if (error.code === 'line_too_large') throw new Error('Completion line too large');
+      if (error.code === 'incomplete_event') throw new Error('Incomplete completion event');
     }
-  } finally {
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
+    throw error;
   }
 }
 
@@ -233,17 +200,9 @@ export async function readProviderCompletion(response: Response, hooks: Provider
     return { id: completion.id, model, ...(usage ? { usage } : {}), ...(typeof text === 'string' ? { content: text } : {}) };
   }
 
-  if (!response.body) throw new Error('Missing completion stream');
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let pending = '';
-  let data: string[] = [];
-  let dataLength = 0;
-  let received = 0;
   let output = '';
   let model: unknown;
   let id: unknown;
-  let finished = false;
   let stopped = false;
   let truncated = false;
   let usage: CompletionUsage | undefined;
@@ -252,23 +211,8 @@ export async function readProviderCompletion(response: Response, hooks: Provider
   let notifiedToolCalls = false;
   const notifiedCalls = new Set<number>();
 
-  async function readLine(line: string) {
-    if (line !== '') {
-      if (line.startsWith('data:')) {
-        dataLength += line.length;
-        if (dataLength > maximumFrame) throw new Error('Completion event too large');
-        data.push(line.slice(5).replace(/^ /, ''));
-      }
-      return;
-    }
-    if (data.length === 0) return;
-    const payload = data.join('\n');
-    data = [];
-    dataLength = 0;
-    if (payload === '[DONE]') {
-      finished = true;
-      return;
-    }
+  await readSseData(response, async (payload): Promise<boolean | void> => {
+    if (payload === '[DONE]') return true;
     const chunk: ProviderChunk | null = JSON.parse(payload);
     if (!chunk || typeof chunk !== 'object' || chunk.error) throw new Error('Invalid completion event');
     if (chunk.model !== undefined && chunk.model !== null) {
@@ -327,41 +271,13 @@ export async function readProviderCompletion(response: Response, hooks: Provider
     if (toolEnd) endedWithTools = true;
     if (toolEnd || choice.finish_reason === 'stop') stopped = true;
     if (!calls.length && typeof delta?.content === 'string') await hooks.content?.(output);
-  }
+  }, maximumFrame, hooks.onActivity);
 
-  try {
-    while (!finished) {
-      const { done, value } = await reader.read();
-      if (value && value.byteLength > 0) hooks.onActivity?.();
-      const decoded = decoder.decode(value, { stream: !done });
-      received += decoded.length;
-      if (received > maximumStream) throw new Error('Completion stream too large');
-      pending += decoded;
-      let start = 0;
-      for (let index = 0; index < pending.length && !finished; index++) {
-        const character = pending[index];
-        if (character !== '\r' && character !== '\n') continue;
-        if (character === '\r' && index === pending.length - 1 && !done) break;
-        await readLine(pending.slice(start, index));
-        if (character === '\r' && pending[index + 1] === '\n') index++;
-        start = index + 1;
-      }
-      pending = pending.slice(start);
-      if (pending.length > maximumFrame) throw new Error('Completion line too large');
-      if (done) {
-        if (pending.trim() || data.length) throw new Error('Incomplete completion event');
-        break;
-      }
-    }
-    if (truncated) return { id, model, truncated: true, ...(output ? { content: output } : {}), ...(usage ? { usage } : {}) };
-    if (!stopped) throw new Error('Incomplete completion stream');
-    if (endedWithTools) return { id, model, toolCalls: completedCalls(calls), ...(usage ? { usage } : {}) };
-    if (calls.length) throw new Error('Incomplete tool call');
-    return { id, model, ...(usage ? { usage } : {}), content: output };
-  } finally {
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
-  }
+  if (truncated) return { id, model, truncated: true, ...(output ? { content: output } : {}), ...(usage ? { usage } : {}) };
+  if (!stopped) throw new Error('Incomplete completion stream');
+  if (endedWithTools) return { id, model, toolCalls: completedCalls(calls), ...(usage ? { usage } : {}) };
+  if (calls.length) throw new Error('Incomplete tool call');
+  return { id, model, ...(usage ? { usage } : {}), content: output };
 }
 
 const privateTags = new Set(['think', 'analysis', 'reasoning', 'tool_call', 'tool_calls', 'function_call']);

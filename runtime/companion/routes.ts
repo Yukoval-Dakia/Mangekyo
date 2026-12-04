@@ -60,7 +60,10 @@ export function createCompanionRoutePack(deps: CompanionRouteDeps): RoutePack {
       i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding,
     ), 202);
     raw('GET', '/api/sessions/:ulid/events', (_req, res, [id], url) =>
-      serveSessionEvents(db, id!, url.searchParams.get('watchMounts') === '1', res, recall.project, knownMountIds(url.searchParams)));
+      serveSessionEvents(
+        db, id!, url.searchParams.get('watchMounts') === '1', res, recall.project, knownMountIds(url.searchParams),
+        { includeMounts: url.searchParams.get('includeMounts') === '1' },
+      ));
     get('/api/sessions/:ulid/recall/state', ([id], url) => recall.readState(id!, url.searchParams));
     post('/api/sessions/:ulid/recall/reveal', async (input, [id], _req, res) => {
       const { data, token } = await recall.reveal(id!, input);

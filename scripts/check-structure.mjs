@@ -260,10 +260,12 @@ function webBoundaryViolations(filePath, source, rootDir) {
     const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
     violations.push(`${relToRoot}:${line + 1}: ${message}`);
   };
+  const webSafeKernelSubpaths = new Set(['presentation-contract', 'sse-parser']);
   const packageViolation = (node, specifier, typeOnly) => {
     const packageName = packageNameOf(specifier);
-    if (packageName === KERNEL_PACKAGE && (!typeOnly || subpathOf(specifier, KERNEL_PACKAGE) !== '')) {
-      report(node, `web may only use a pure type import/export from "${KERNEL_PACKAGE}"`);
+    const subpath = subpathOf(specifier, KERNEL_PACKAGE);
+    if (packageName === KERNEL_PACKAGE && !webSafeKernelSubpaths.has(subpath) && (!typeOnly || subpath !== '')) {
+      report(node, `web may only use a pure type import/export from "${KERNEL_PACKAGE}" (or value imports from web-safe subpaths)`);
     }
     if (packageName.startsWith('@mangekyo/module-') || packageName.startsWith('@mangekyo/executor-') ||
         packageName.startsWith('@mangekyo/runtime-')) {

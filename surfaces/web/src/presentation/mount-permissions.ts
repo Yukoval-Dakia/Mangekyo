@@ -1,9 +1,8 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
-import { sessionPath } from '../api';
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
+import { sessionEvents } from '../api';
+import { mountBatches, unresolved, type PartialMountPermissions } from './mount-coverage.ts';
 
-import { mountBatches, mountQuery, unresolved, type PartialMountPermissions } from './mount-coverage.ts';
-
-type Permissions = { sessionId: string; ids: ReadonlySet<string>; connection: symbol };
+export type MountPermissions = { sessionId: string; ids: ReadonlySet<string>; connection: symbol };
 
 function readIds(data: string, sessionId: string): (PartialMountPermissions & { authorizedMountIds: string[] }) | undefined {
   try {
@@ -15,62 +14,114 @@ function readIds(data: string, sessionId: string): (PartialMountPermissions & { 
   return undefined;
 }
 
-export function useMountPermissions(sessionId: string | null, active: boolean, known: (id: string) => string[], onFrame: (sessionId: string, removed: string[], unknown: string[], ids: ReadonlySet<string>) => void) {
-  const [confirmed, setConfirmed] = useState<Permissions>();
+export function useMountPermissionsTracker(
+  sessionId: string | null,
+  active: boolean,
+  known: (id: string) => string[],
+  onFrame: (sessionId: string, removed: string[], unknown: string[], ids: ReadonlySet<string>) => void,
+) {
+  const [confirmed, setConfirmed] = useState<MountPermissions>();
   const frame = useEffectEvent(onFrame);
   const getKnown = useEffectEvent(known);
-  const history = useRef<{sessionId: string; previous: Set<string>; withdrawn: Set<string>}>(undefined);
+  const history = useRef<{ sessionId: string; previous: Set<string>; withdrawn: Set<string> }>(undefined);
+
+  const ensureHistory = useCallback((watchedSession: string) => {
+    if (history.current?.sessionId !== watchedSession) {
+      history.current = { sessionId: watchedSession, previous: new Set(), withdrawn: new Set() };
+    }
+    return history.current;
+  }, []);
+
+  const seedHints = useCallback((watchedSession: string) => {
+    const grants = ensureHistory(watchedSession);
+    const knownIds = new Set([...grants.previous, ...getKnown(watchedSession)]);
+    const hints = mountBatches(knownIds)[0] ?? [];
+    const covered = new Set(hints);
+    return { knownIds, hints, covered };
+  }, [ensureHistory]);
+
+  const bind = useCallback((
+    stream: EventSource,
+    watchedSession: string,
+    covered: Set<string>,
+    knownIds: Set<string>,
+  ) => {
+    const grants = ensureHistory(watchedSession);
+    let detached = false;
+    let connection = Symbol();
+
+    const unconfirmed = () => {
+      if (detached) return;
+      connection = Symbol();
+      setConfirmed(undefined);
+    };
+
+    const onMountPermissions = (event: MessageEvent<string>) => {
+      if (detached || stream.readyState !== EventSource.OPEN) return;
+      const message = readIds(event.data, watchedSession);
+      if (!message) return unconfirmed();
+      const ids = new Set(message.authorizedMountIds);
+      for (const id of grants.withdrawn) ids.delete(id);
+      const missing = [...knownIds].filter(id => !ids.has(id) && !grants.withdrawn.has(id));
+      const removed = missing.filter(id => !unresolved(message, id, covered));
+      const unknown = missing.filter(id => unresolved(message, id, covered));
+      for (const id of removed) grants.withdrawn.add(id);
+      for (const id of removed) knownIds.delete(id);
+      for (const id of ids) { knownIds.add(id); covered.add(id); }
+      frame(watchedSession, removed, unknown, ids);
+      grants.previous = knownIds;
+      setConfirmed({ sessionId: watchedSession, ids, connection });
+    };
+
+    stream.addEventListener('mount-permissions', onMountPermissions as EventListener);
+    stream.addEventListener('session-error', unconfirmed);
+    return () => {
+      detached = true;
+      stream.removeEventListener('mount-permissions', onMountPermissions as EventListener);
+      stream.removeEventListener('session-error', unconfirmed);
+      setConfirmed(undefined);
+    };
+  }, [ensureHistory]);
+
+  const clear = useCallback(() => setConfirmed(undefined), []);
 
   useEffect(() => {
+    if (!active || !sessionId) setConfirmed(undefined);
+  }, [active, sessionId]);
+
+  const permissions = active && confirmed?.sessionId === sessionId ? confirmed : undefined;
+  return { permissions, seedHints, bind, clear };
+}
+
+// Standalone fallback for callers that do not already hold a unified session EventSource.
+export function useMountPermissions(
+  sessionId: string | null,
+  active: boolean,
+  known: (id: string) => string[],
+  onFrame: (sessionId: string, removed: string[], unknown: string[], ids: ReadonlySet<string>) => void,
+) {
+  const { permissions, seedHints, bind } = useMountPermissionsTracker(sessionId, active, known, onFrame);
+  useEffect(() => {
     if (!sessionId || !active) return;
-    const watchedSession = sessionId;
-    const endpoint = `/api${sessionPath(watchedSession)}/events?watchMounts=1`;
     let source: EventSource | undefined;
+    let unbind: (() => void) | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
-    if (history.current?.sessionId !== watchedSession)
-      history.current = { sessionId: watchedSession, previous: new Set(), withdrawn: new Set() };
-    const grants = history.current;
 
     function close() {
       clearTimeout(retry);
+      unbind?.();
+      unbind = undefined;
       source?.close();
       source = undefined;
-      setConfirmed(undefined);
     }
 
     function connect() {
       close();
       if (document.visibilityState !== 'visible') return;
-      const knownIds = new Set([...grants.previous, ...getKnown(watchedSession)]);
-      const hints = mountBatches(knownIds)[0] ?? [];
-      const covered = new Set(hints);
-      const stream = new EventSource(mountQuery(endpoint, hints));
+      const { knownIds, hints, covered } = seedHints(sessionId!);
+      const stream = sessionEvents(sessionId!, hints, { watchMounts: true });
       source = stream;
-      let connection = Symbol();
-      function unconfirmed() {
-        if (source !== stream) return;
-        connection = Symbol();
-        setConfirmed(undefined);
-      }
-      stream.addEventListener('mount-permissions', (event: MessageEvent<string>) => {
-        if (source !== stream || stream.readyState !== EventSource.OPEN) return;
-        const message = readIds(event.data, watchedSession);
-        if (!message) return unconfirmed();
-        const ids = new Set(message.authorizedMountIds);
-        // The two streams run independently. A permission can be withdrawn
-        // before the body arrives, or while the conversation is off screen.
-        for (const id of grants.withdrawn) ids.delete(id);
-        const missing = [...knownIds].filter(id => !ids.has(id) && !grants.withdrawn.has(id));
-        const removed = missing.filter(id => !unresolved(message, id, covered));
-        const unknown = missing.filter(id => unresolved(message, id, covered));
-        for (const id of removed) grants.withdrawn.add(id);
-        for (const id of removed) knownIds.delete(id);
-        for (const id of ids) { knownIds.add(id); covered.add(id); }
-        frame(watchedSession, removed, unknown, ids);
-        grants.previous = knownIds;
-        setConfirmed({sessionId: watchedSession, ids, connection});
-      });
-      stream.addEventListener('session-error', unconfirmed);
+      unbind = bind(stream, sessionId!, covered, knownIds);
       stream.onerror = () => {
         if (source !== stream) return;
         close();
@@ -88,7 +139,7 @@ export function useMountPermissions(sessionId: string | null, active: boolean, k
       window.removeEventListener('pageshow', connect);
       close();
     };
-  }, [sessionId, active]);
+  }, [sessionId, active, seedHints, bind]);
 
-  return active && confirmed?.sessionId === sessionId ? confirmed : undefined;
+  return permissions;
 }

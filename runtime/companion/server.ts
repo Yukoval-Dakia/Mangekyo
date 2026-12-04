@@ -6,11 +6,16 @@ import { readMineru, submitMineru } from '@mangekyo/executor-document-extraction
 import { createEmbeddingSyncScheduler } from '../../executors/memory-engine/embedding-backfill.ts';
 import { createPythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import { createSettingsUnderstandingTransport, isLocalZeroCostProvider } from '../../executors/teaching/authoring-shared.ts';
-import { capabilityTaskQueue } from '../../executors/temporal/src/index.ts';
+import { capabilityTaskQueue, createLanePreemptionController, laneTaskQueue } from '../../executors/temporal/src/index.ts';
 import { runManagedTemporalWorkerLoop, type ManagedWorkerLane } from '../../executors/temporal/src/worker-loop.ts';
 import { workCancellationSignal, type WorkFailureCause } from '../../executors/temporal/src/worker.ts';
 import { createPgDb } from '../../kernel/src/db/pg.ts';
-import { openDurableJobs, type DurableJobManager } from '../../kernel/src/host-api.ts';
+import {
+  attachPgNotificationListener,
+  getDbNotificationBus,
+  openDurableJobs,
+  WORK_OUTBOX_CHANNEL,
+} from '../../kernel/src/host-api.ts';
 import { deriveDeclarationSurface } from '../../kernel/src/index.ts';
 import { applyKernelSchema, workerStorage } from '../../kernel/src/schema.ts';
 import { acknowledgeStartedWork, readWork, relayPending, type WorkRef } from '../../kernel/src/work/index.ts';
@@ -96,7 +101,8 @@ if (mode !== 'worker') {
   await prepareSessionEvents(db);
 }
 const storeId = await workerStorage(db);
-const stopEvents = mode !== 'worker' ? await listenForSessionEvents(db, () => new pg.Client(dbConfig)) : undefined;
+const stopNotifications = await attachPgNotificationListener(db, () => new pg.Client(dbConfig), storeId);
+const stopEvents = mode !== 'worker' ? await listenForSessionEvents(db) : undefined;
 
 const loadHostModule = async <T>(
   envName: string,
@@ -213,7 +219,39 @@ if (((listenHost === '0.0.0.0' && process.env.MANGEKYO_LOOPBACK_ONLY_PROXY !== '
   throw new Error('非本机监听或放行外部 Host 时必须设置 MANGEKYO_ACCESS_TOKEN。');
 }
 
-let activeDurableJobs: DurableJobManager | undefined;
+const activityHooks = createStudioCommandHooks({ afterFactsChanged: onStudioFactsChanged });
+const workbook = openWorkbook(db, activity, {
+  capture,
+  assessment: workbookAssessment,
+  context: { backtrace: workbookBacktrace, activePosttest: retention.activePosttest },
+  onResearchFactsChanged: async (tx, tick, changes) => {
+    await research.workbookChanged(tx, tick, changes);
+    embeddingSync.trigger();
+  },
+  pythonHost,
+});
+const pulseHost: TextbookPulseHost = {
+  python: pythonHost,
+  backtrace: (tx, read, facts) =>
+    workbookBacktrace(tx, read as unknown as Parameters<typeof workbookBacktrace>[1], facts) as unknown as ReturnType<TextbookPulseHost['backtrace']>,
+};
+const textbook = openTextbook(db, content, activityHooks, pulseHost, workbook.issueBank);
+const iqdb = openIqdb(db, Boolean(iqdbHost), workbook.issueBank, content, activityHooks, activity, capture, {
+  savePaper: workbook.save,
+  pythonHost,
+});
+const onboarding = openOnboarding(db, { plan, content, companion }, { hooks: activityHooks });
+const durableJobs = openDurableJobs(db, {
+  learner: studioLearner,
+  handlers: {
+    onboarding: { ...onboarding.durableHandler(), lane: 'user-async' },
+    textbook_generate: { lane: 'user-async', run: ctx => textbook.generate({ ...ctx.input, requestId: ctx.requestId, learner: studioLearner }, ctx.signal) },
+    iqdb_author: { lane: 'user-async', run: ctx => iqdb.author({ ...ctx.input, requestId: ctx.requestId }, ctx.signal) },
+    adversarial_activity: { ...createAdversarialActivity(db).durableHandler(), lane: 'interactive-fast' },
+    research_maintenance: { lane: 'bg-staff-speculative', run: ctx => maintenance.run({ force: ctx.input.force !== false }) },
+  },
+});
+
 async function openWeb() {
   const recall = openRecallHttp(db, activity, createStudioCommandHooks());
   const studio = await openStudio(db, activity, {
@@ -222,46 +260,7 @@ async function openWeb() {
     enableJit: () => studioHost(db).snapshot(async tx =>
       !(await carePause.paused(tx)) && ((await currentResearchSettings(tx))?.jitPrep ?? initialResearchSettings().jitPrep)),
   });
-  const workbook = openWorkbook(db, activity, {
-    capture,
-    assessment: workbookAssessment,
-    context: { backtrace: workbookBacktrace, activePosttest: retention.activePosttest },
-    onResearchFactsChanged: async (tx, tick, changes) => {
-      await research.workbookChanged(tx, tick, changes);
-      embeddingSync.trigger();
-    },
-    pythonHost,
-  });
-  const activityHooks = createStudioCommandHooks({ afterFactsChanged: onStudioFactsChanged });
   const shadowLoop = openShadowAudio(db, [activity], activityHooks);
-  const pulseHost: TextbookPulseHost = {
-    python: pythonHost,
-    backtrace: (tx, read, facts) =>
-      workbookBacktrace(tx, read as unknown as Parameters<typeof workbookBacktrace>[1], facts) as unknown as ReturnType<TextbookPulseHost['backtrace']>,
-  };
-  const textbook = openTextbook(db, content, activityHooks, pulseHost, workbook.issueBank);
-  const iqdb = openIqdb(db, Boolean(iqdbHost), workbook.issueBank, content, activityHooks, activity, capture, {
-    savePaper: workbook.save,
-    pythonHost,
-  });
-  const onboarding = openOnboarding(db, { plan, content, companion }, { hooks: activityHooks });
-  const durableJobs = openDurableJobs(db, {
-    learner: studioLearner,
-    handlers: {
-      onboarding: onboarding.durableHandler(),
-      textbook_generate: { run: ctx => textbook.generate({ ...ctx.input, requestId: ctx.requestId, learner: studioLearner }, ctx.signal) },
-      iqdb_author: { run: ctx => iqdb.author({ ...ctx.input, requestId: ctx.requestId }, ctx.signal) },
-      adversarial_activity: createAdversarialActivity(db).durableHandler(),
-      research_maintenance: { run: ctx => maintenance.run({ force: ctx.input.force !== false }) },
-    },
-  });
-  void durableJobs
-    .resumeInterrupted()
-    .then(n => {
-      if (n > 0) console.log('[durable-jobs] resumed', n, 'interrupted job(s)');
-    })
-    .catch(() => undefined);
-  activeDurableJobs = durableJobs;
 
   const student = {
     notion: openStudioNotion(db, capture, onStudioFactsChanged),
@@ -317,41 +316,27 @@ const signalStop = (fn: () => void) => {
 
 async function runWorkerLoop(signal: AbortSignal) {
   await research.reconcile();
-  let maintenanceInFlight = false;
-  let maintenanceFailures = 0;
-  let maintenanceNextAllowedAt = 0;
-  const triggerMaintenance = () => {
-    if (signal.aborted || maintenanceInFlight || Date.now() < maintenanceNextAllowedAt) return;
-    maintenanceInFlight = true;
-    void maintenance
-      .run({ force: false })
-      .then(result => {
-        const failed = result && typeof result === 'object' && 'ran' in result && result.ran === false &&
-          'reason' in result &&
-          ['model_unavailable', 'model_failed', 'provider_unavailable', 'effect_outcome_unknown'].includes(String(result.reason));
-        if (failed) {
-          maintenanceNextAllowedAt = Date.now() + Math.min(30 * 60_000, 60_000 * 2 ** maintenanceFailures++);
-        } else {
-          maintenanceFailures = 0;
-          maintenanceNextAllowedAt = 0;
-        }
-      })
-      .catch(() => {
-        maintenanceNextAllowedAt = Date.now() + Math.min(30 * 60_000, 60_000 * 2 ** maintenanceFailures++);
-      })
-      .finally(() => {
-        maintenanceInFlight = false;
-      });
+  const preemption = createLanePreemptionController();
+  const withInteractive = async <T>(fn: () => Promise<T>): Promise<T> => {
+    const release = preemption.beginInteractive();
+    try { return await fn(); } finally { release(); }
+  };
+  const withPreemptible = async <T>(fn: (sig: AbortSignal) => Promise<T>): Promise<T> => {
+    const reg = preemption.registerPreemptible(workCancellationSignal());
+    try { return await fn(reg.signal); } finally { reg.dispose(); }
   };
   const advanceWithMaintenance: Parameters<typeof runManagedTemporalWorkerLoop>[0]['advanceCoordinator'] = async (request, sig) => {
     const decision = await research.advance(request, sig);
-    if (decision.status === 'waiting') triggerMaintenance();
+    if (decision.status === 'waiting' && !signal.aborted && !preemption.isInteractiveActive()) {
+      const bucket = Math.floor(Date.now() / (15 * 60_000));
+      void durableJobs.start('research_maintenance', { requestId: `auto-maint-${bucket}`, force: false }).catch(() => undefined);
+    }
     return decision;
   };
   const queue = (process.env.MANGEKYO_TASK_QUEUE || 'mangekyo-studio') + '-' + storeId;
-  const executeResearch = (ref: WorkRef, terminal: boolean) => research.execute(ref, terminal, workCancellationSignal());
+  const executeResearch = (ref: WorkRef, terminal: boolean) => withPreemptible(sig => research.execute(ref, terminal, sig));
   const notion = openStudioNotion(db, capture, research.activityChanged);
-  const teachWork = (ref: WorkRef) => teach(db, ref, artifactWitness, jitCounters, research.turnCompleted, carePause, notion);
+  const teachWork = (ref: WorkRef) => withInteractive(() => teach(db, ref, artifactWitness, jitCounters, research.turnCompleted, carePause, notion));
 
   async function executeDefault(ref: WorkRef, terminal: boolean) {
     if (await executeResearch(ref, terminal)) return;
@@ -368,9 +353,9 @@ async function runWorkerLoop(signal: AbortSignal) {
             : work.slotType === artifactAssessmentSlot
               ? () => executeArtifactAssessment(db, ref, terminal)
               : work.slotType === retentionComparisonWork
-                ? () => retentionComparison.execute(ref, work.slotKey, terminal)
+                ? () => withPreemptible(() => retentionComparison.execute(ref, work.slotKey, terminal))
                 : isRetentionSlot(work.slotType)
-                  ? () => retention.execute(ref, terminal)
+                  ? () => withPreemptible(() => retention.execute(ref, terminal))
                   : terminal
                     ? () => recordTerminalFailure(db, ref)
                     : () => teachWork(ref);
@@ -381,11 +366,48 @@ async function runWorkerLoop(signal: AbortSignal) {
     [confirmedTeachingMethod, 'teaching-confirmed-v1'],
     [learningToolsMethod, 'learning-tools-v1'],
   ] as const;
+  const failDurableJob = (execRef: string, cause?: WorkFailureCause) =>
+    durableJobs.failByExecutionRef(execRef, {
+      code: cause === 'remote-unavailable' ? 'worker_unavailable' : 'job_retries_exhausted',
+      message: '后台任务多次重试后仍未完成，请重试。',
+      status: 503,
+    }).then(() => undefined);
   const lanes: ManagedWorkerLane<WorkRef, { deriver: string }>[] = [
     { queue, route: undefined, run: executeDefault },
     {
+      queue: laneTaskQueue(queue, 'interactive-fast'),
+      route: undefined,
+      lane: 'interactive-fast',
+      skipWorkRelay: true,
+      run: async () => {},
+      runDurableJob: (execRef, sig) => withInteractive(() => durableJobs.executeByExecutionRef(execRef, { signal: sig }).then(() => undefined)),
+      failDurableJob,
+    },
+    {
+      queue: laneTaskQueue(queue, 'user-async'),
+      route: undefined,
+      lane: 'user-async',
+      skipWorkRelay: true,
+      run: async () => {},
+      runDurableJob: (execRef, sig) => durableJobs.executeByExecutionRef(execRef, { signal: sig }).then(() => undefined),
+      failDurableJob,
+    },
+    {
+      queue: laneTaskQueue(queue, 'bg-staff-speculative'),
+      route: undefined,
+      lane: 'bg-staff-speculative',
+      skipWorkRelay: true,
+      run: async () => {},
+      runDurableJob: (execRef, sig) => {
+        const reg = preemption.registerPreemptible(sig);
+        return durableJobs.executeByExecutionRef(execRef, { signal: reg.signal }).then(() => undefined).finally(() => reg.dispose());
+      },
+      failDurableJob,
+    },
+    {
       queue: capabilityTaskQueue(queue, 'correction-retest-v1'),
       route: { deriver: correctionRetestDeriver },
+      lane: 'bg-staff-speculative',
       async run(ref, terminal) {
         await executeResearch(ref, terminal);
       },
@@ -393,6 +415,7 @@ async function runWorkerLoop(signal: AbortSignal) {
     ...protectedLanes.map(([deriver, lane]) => ({
       queue: capabilityTaskQueue(queue, lane),
       route: { deriver },
+      lane: 'interactive-fast' as const,
       async run(ref: WorkRef, terminal: boolean) {
         if ((await readWork(db, ref))?.deriver !== deriver) return;
         await (terminal ? recordTerminalFailure(db, ref) : teachWork(ref));
@@ -401,16 +424,19 @@ async function runWorkerLoop(signal: AbortSignal) {
     {
       queue: capabilityTaskQueue(queue, 'notion-block-v1'),
       route: { deriver: notionBlockDeriver },
+      lane: 'user-async',
       isRemoteUnavailable: e => e instanceof NotionReadTemporaryFailure,
       run: (ref: WorkRef, terminal: boolean, cause?: WorkFailureCause) => executeNotionBlockWork(db, ref, terminal, cause),
     },
-    ...(mineruToken() ? [{ queue: capabilityTaskQueue(queue, 'ocr-v1'), route: cloudIntakeRoute, run: cloudIntake.execute }] : []),
+    ...(mineruToken() ? [{ queue: capabilityTaskQueue(queue, 'ocr-v1'), route: cloudIntakeRoute, lane: 'user-async' as const, run: cloudIntake.execute }] : []),
     {
       queue: capabilityTaskQueue(queue, 'vision-ocr-v1'),
       route: visionIntakeRoute,
+      lane: 'user-async',
       run: (ref: WorkRef, terminal: boolean) => visionIntake.execute(ref, terminal, workCancellationSignal()),
     },
   ];
+  const bus = getDbNotificationBus(db);
   await runManagedTemporalWorkerLoop({
     workerConfig: {
       address: process.env.TEMPORAL_ADDRESS || '127.0.0.1:7423',
@@ -424,11 +450,16 @@ async function runWorkerLoop(signal: AbortSignal) {
     relayPending: async (dispatch, route) => {
       await relayPending(db, dispatch, route);
     },
+    relayDurableJobs: async (dispatch, lane) => {
+      await durableJobs.relayPendingJobs(job => dispatch(job.executionRef!, job.lane), lane);
+    },
+    subscribeWake: onWake => bus.subscribe(bus.channelName(WORK_OUTBOX_CHANNEL), () => onWake(), { onConnected: onWake }),
     relayWake: (client, ref, id) => research.relayWake(client, queue, ref, id),
     onStop: async () => {
-      activeDurableJobs?.stop();
+      durableJobs.stop();
       embeddingSync.stop();
       stopEvents?.();
+      stopNotifications();
       server?.close();
       await pythonHost.close();
       await db.close();
@@ -439,9 +470,10 @@ async function runWorkerLoop(signal: AbortSignal) {
 
 if (mode === 'web') {
   signalStop(() => {
-    activeDurableJobs?.stop();
+    durableJobs.stop();
     embeddingSync.stop();
     stopEvents?.();
+    stopNotifications();
     server?.close(() => {
       void db.close();
     });

@@ -1,3 +1,4 @@
+import { readSseFrames, SseParseError, type SseFrame } from '@mangekyo/kernel/sse-parser';
 import { mountQuery, type PartialMountPermissions } from './presentation/mount-coverage.ts';
 import { bindDeletionWatermark, guardedPath, recordNewSubmission, synchronizeDeletion, verifyGenerationReceipt } from './deletion-watermark';
 export interface TeachingCase {
@@ -202,8 +203,16 @@ export type SessionEvent = PartialMountPermissions & {
   message?: string;
 };
 
-export function sessionEvents(id: string, known: string[]) {
-  return new EventSource(mountQuery(`/api${sessionPath(id)}/events`, known));
+export type SessionEventsOptions = {
+  readonly includeMounts?: boolean;
+  readonly watchMounts?: boolean;
+};
+
+export function sessionEvents(id: string, known: string[], options?: SessionEventsOptions) {
+  const base = `/api${sessionPath(id)}/events${
+    options?.watchMounts ? '?watchMounts=1' : options?.includeMounts ? '?includeMounts=1' : ''
+  }`;
+  return new EventSource(mountQuery(base, known));
 }
 
 export class ApiError extends Error {
@@ -265,14 +274,15 @@ function abortError(): DOMException {
 }
 
 function isAbortLike(error: unknown): boolean {
-  return error instanceof DOMException && error.name === 'AbortError';
+  return (error instanceof DOMException && error.name === 'AbortError') ||
+    (error instanceof SseParseError && error.code === 'aborted');
 }
 
 function waitForReconnect(delayMs: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(abortError());
   return new Promise<void>((resolve, reject) => {
     const cleanup = () => {
-      window.clearTimeout(timer);
+      globalThis.clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
       if (typeof window !== 'undefined') window.removeEventListener('online', onOnline);
@@ -281,7 +291,7 @@ function waitForReconnect(delayMs: number, signal?: AbortSignal): Promise<void> 
     const onAbort = () => { cleanup(); reject(abortError()); };
     const onVisible = () => { if (document.visibilityState === 'visible') finish(); };
     const onOnline = () => { finish(); };
-    const timer = window.setTimeout(finish, delayMs);
+    const timer = globalThis.setTimeout(finish, delayMs);
     signal?.addEventListener('abort', onAbort, { once: true });
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
     if (typeof window !== 'undefined') window.addEventListener('online', onOnline);
@@ -361,7 +371,10 @@ export async function subscribeDurableJobEvents<TResult = unknown>(
 
     try {
       const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/events?after=${lastSeq}`, {
-        headers: { Accept: 'text/event-stream' },
+        headers: {
+          Accept: 'text/event-stream',
+          ...(lastSeq > 0 ? { 'Last-Event-ID': String(lastSeq) } : {}),
+        },
         cache: 'no-store',
         ...(signal ? { signal } : {}),
       });
@@ -377,72 +390,44 @@ export async function subscribeDurableJobEvents<TResult = unknown>(
       }
 
       if (response.ok && response.body) {
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-
-        const dispatchFrame = (frame: string) => {
-          let eventName = 'message';
-          let frameSeq = 0;
-          const dataLines: string[] = [];
-          for (const rawLine of frame.split('\n')) {
-            const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-            if (!line || line.startsWith(':')) continue;
-            if (line.startsWith('id:')) {
-              const parsed = Number(line.slice(3).trim());
+        await readSseFrames(
+          response,
+          (frame: SseFrame) => {
+            let frameSeq = 0;
+            if (frame.id) {
+              const parsed = Number(frame.id.trim());
               if (Number.isFinite(parsed) && parsed > 0) frameSeq = Math.trunc(parsed);
-            } else if (line.startsWith('event:')) {
-              eventName = line.slice(6).trim();
-            } else if (line.startsWith('data:')) {
-              dataLines.push(line.slice(5).replace(/^ /, ''));
             }
-          }
-          if (dataLines.length === 0) return;
-          let payload: unknown;
-          try {
-            payload = JSON.parse(dataLines.join('\n'));
-          } catch {
-            return;
-          }
-          state.receivedFrame = true;
-          if (frameSeq > 0) {
-            if (frameSeq <= lastSeq) return;
-            lastSeq = frameSeq;
-          }
-          onEvent?.({ seq: frameSeq, event: eventName, data: payload });
-          if (eventName === 'done') {
-            state.finished = { value: payload as TResult };
-          } else if (eventName === 'error') {
-            state.terminalError = durableJobApiError(
-              payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null,
-              '后台任务执行失败，请重试。',
-            );
-          }
-        };
-
-        try {
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
+            let payload: unknown;
+            try {
+              payload = JSON.parse(frame.data);
+            } catch {
+              return;
+            }
             state.receivedFrame = true;
-            buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
-            let boundary = buffer.indexOf('\n\n');
-            while (boundary >= 0) {
-              const frame = buffer.slice(0, boundary);
-              buffer = buffer.slice(boundary + 2);
-              if (frame.trim()) dispatchFrame(frame);
-              if (state.finished || state.terminalError) break;
-              boundary = buffer.indexOf('\n\n');
+            if (frameSeq > 0) {
+              if (frameSeq <= lastSeq) return;
+              lastSeq = frameSeq;
             }
-            if (state.finished || state.terminalError) break;
-          }
-          if (!state.finished && !state.terminalError) {
-            buffer += decoder.decode();
-            if (buffer.trim()) dispatchFrame(buffer);
-          }
-        } finally {
-          reader.cancel().catch(() => {});
-        }
+            onEvent?.({ seq: frameSeq, event: frame.event, data: payload });
+            if (frame.event === 'done') {
+              state.finished = { value: payload as TResult };
+              return true;
+            }
+            if (frame.event === 'error') {
+              state.terminalError = durableJobApiError(
+                payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null,
+                '后台任务执行失败，请重试。',
+              );
+              return true;
+            }
+            return;
+          },
+          {
+            ...(signal ? { signal } : {}),
+            onActivity: () => { state.receivedFrame = true; },
+          },
+        );
       }
     } catch (error) {
       if (signal?.aborted || isAbortLike(error)) throw abortError();

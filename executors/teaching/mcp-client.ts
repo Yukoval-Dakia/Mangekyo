@@ -1,3 +1,4 @@
+import { readSseFrames, SseParseError } from '@mangekyo/kernel';
 import {learningToolError} from './tool-error.ts';
 import { cancelBody, responseTooLarge, readBoundedText } from '@mangekyo/executor-llm-transport';
 import type {TeachingDispatch} from './index.ts';
@@ -156,95 +157,35 @@ async function readSseResponse(
   }
   if (!response.body) throw new Error('MCP response has no body');
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let bytes = 0;
-  let line = '';
-  let lineBytes = 0;
-  let data: string[] = [];
-  let eventBytes = 0;
-  let pendingCarriageReturn = false;
   let found: JsonObject | undefined;
-  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
-
-  const dispatch = () => {
-    if (found || data.length === 0) {
-      data = [];
-      eventBytes = 0;
-      return;
-    }
-    const payload = data.join('\n');
-    data = [];
-    eventBytes = 0;
-    if (payload.trim()) found = parseResponsePayload(payload, id);
-  };
-
-  const processLine = () => {
-    if (line === '') {
-      dispatch();
-    } else if (!line.startsWith(':')) {
-      const colon = line.indexOf(':');
-      const field = colon === -1 ? line : line.slice(0, colon);
-      if (field === 'data') {
-        let value = colon === -1 ? '' : line.slice(colon + 1);
-        if (value.startsWith(' ')) value = value.slice(1);
-        eventBytes += Buffer.byteLength(value);
-        if (eventBytes > maximumEventBytes) throw new Error('MCP event exceeds the byte limit');
-        data.push(value);
-      }
-    }
-    line = '';
-    lineBytes = 0;
-  };
-
-  const consume = (text: string) => {
-    for (const character of text) {
-      if (pendingCarriageReturn) {
-        pendingCarriageReturn = false;
-        processLine();
-        if (character === '\n') continue;
-      }
-      if (character === '\r') {
-        pendingCarriageReturn = true;
-      } else if (character === '\n') {
-        processLine();
-      } else {
-        lineBytes += Buffer.byteLength(character);
-        if (lineBytes > maximumEventBytes) throw new Error('MCP event exceeds the byte limit');
-        line += character;
-      }
-    }
-  };
-
   try {
-    if (!deadline.signal.aborted) {
-      deadlineTimer = setTimeout(() => reader.cancel().catch(() => undefined), deadline.remaining());
-      deadlineTimer.unref();
-    }
-    while (!found) {
-      if (deadline.signal.aborted) throw new Error('MCP operation timed out');
-      const { done, value } = await reader.read();
-      bytes += value?.byteLength ?? 0;
-      if (bytes > maximumResponseBytes) throw new Error('MCP response exceeds the byte limit');
-      if (value) consume(decoder.decode(value, { stream: !done }));
-      if (done) break;
-    }
-    if (!found) {
-      consume(decoder.decode());
-      if (pendingCarriageReturn) {
-        pendingCarriageReturn = false;
-        processLine();
+    await readSseFrames(
+      response,
+      frame => {
+        if (!frame.data.trim()) return;
+        found = parseResponsePayload(frame.data, id);
+        return found !== undefined;
+      },
+      {
+        maxStreamBytes: maximumResponseBytes,
+        maxFrameBytes: maximumEventBytes,
+        maxLineBytes: maximumEventBytes,
+        signal: deadline.signal,
+      },
+    );
+  } catch (error) {
+    if (error instanceof SseParseError) {
+      if (error.code === 'aborted') throw new Error('MCP operation timed out');
+      if (error.code === 'stream_too_large') throw new Error('MCP response exceeds the byte limit');
+      if (error.code === 'frame_too_large' || error.code === 'line_too_large') {
+        throw new Error('MCP event exceeds the byte limit');
       }
-      if (line !== '') processLine();
-      dispatch();
+      if (error.code === 'missing_body') throw new Error('MCP response has no body');
     }
-    if (!found) throw new Error('MCP stream ended without a response');
-    return found;
-  } finally {
-    clearTimeout(deadlineTimer);
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
+    throw error;
   }
+  if (!found) throw new Error('MCP stream ended without a response');
+  return found;
 }
 
 async function readRpcResponse(response: Response, id: number, deadline: Deadline): Promise<JsonObject> {

@@ -31,7 +31,7 @@ import {
 import { modelRecipientId, stableId, studioHost, studioLearner, ulidExact } from './identity.ts';
 import { loadSettings, readWorkspaceAccess } from './settings.ts';
 
-export { clientRequest, RequestError };
+export { clientRequest, RequestError, submittedWatermark };
 export type { RoutePack, StudioRouteKit };
 export type Settings = Awaited<ReturnType<typeof loadSettings>>;
 export type ProviderResolution = {

@@ -7,6 +7,7 @@ import { ApplicationFailure, CancelledFailure, type VersioningBehavior } from '@
 import { NativeConnection, Worker, type WorkerOptions } from '@temporalio/worker';
 import { resolveWorkflowBuildId, workflowBuildId } from './build-id.ts';
 import { createCoordinatorActivity, type AdvanceCoordinator } from './coordinator-activity.ts';
+import { lanePolicy, type TemporalLane } from './lanes.ts';
 import { validateExecutionRef } from './ref.ts';
 import { verifyWorkflowReplay } from './replay.ts';
 import { classifiedWorkFailureTypes, type WorkFailureCause } from './work-failure.ts';
@@ -22,6 +23,9 @@ export interface WorkWorkerConfig {
   deploymentName: string;
   buildId: string;
   versioningBehavior?: VersioningBehavior;
+  lane?: TemporalLane;
+  heartbeatIntervalMs?: number;
+  maxConcurrentActivityTaskExecutions?: number;
   onTerminalFailure: (executionRef: string, cause?: WorkFailureCause) => Promise<unknown>;
   isRemoteUnavailable?: (error: unknown) => boolean;
   advanceCoordinator?: AdvanceCoordinator;
@@ -106,6 +110,18 @@ export async function createWorkWorker(
       throw new TypeError('Invalid Temporal worker configuration');
     }
   }
+  const policy = config.lane ? lanePolicy(config.lane) : undefined;
+  const heartbeatIntervalMs = config.heartbeatIntervalMs ?? policy?.heartbeatIntervalMs ?? 3_000;
+  const maxConcurrent = config.maxConcurrentActivityTaskExecutions ?? policy?.maxConcurrentActivities;
+  const runHeartbeated = async (executionRef: string): Promise<void> => {
+    const timer = setInterval(() => heartbeat(), heartbeatIntervalMs);
+    timer.unref();
+    try {
+      await runOpaqueActivity(executeWork, executionRef, 'WorkExecutionFailed', config.isRemoteUnavailable);
+    } finally {
+      clearInterval(timer);
+    }
+  };
   const connection = await NativeConnection.connect({ address: config.address });
   try {
     const options: WorkerOptions = {
@@ -114,6 +130,7 @@ export async function createWorkWorker(
       taskQueue: config.taskQueue,
       identity: `${config.deploymentName}.${config.buildId}:${process.pid}@${hostname()}`,
       workflowsPath: fileURLToPath(new URL('./workflows.ts', import.meta.url)),
+      ...(maxConcurrent !== undefined ? { maxConcurrentActivityTaskExecutions: maxConcurrent } : {}),
       workerDeploymentOptions: {
         useWorkerVersioning: true,
         version: {
@@ -125,15 +142,10 @@ export async function createWorkWorker(
         ),
       },
       activities: {
-        executeWork: async (executionRef: string): Promise<void> => {
-          const timer = setInterval(() => heartbeat(), 3000);
-          timer.unref();
-          try {
-            await runOpaqueActivity(executeWork, executionRef, 'WorkExecutionFailed', config.isRemoteUnavailable);
-          } finally {
-            clearInterval(timer);
-          }
-        },
+        executeWork: runHeartbeated,
+        executeInteractiveFast: runHeartbeated,
+        executeUserAsync: runHeartbeated,
+        executeBgSpeculative: runHeartbeated,
         recordWorkFailure: (executionRef: string, cause?: WorkFailureCause) =>
           runOpaqueActivity(id => config.onTerminalFailure(id,cause), executionRef, 'WorkFailureRecordingFailed'),
         ...(config.advanceCoordinator === undefined

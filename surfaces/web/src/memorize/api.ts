@@ -70,9 +70,9 @@ export const fetchMemorize = (path: string, signal?: AbortSignal) => {
   return api<Queue>(`${path}${separator}timeZone=${encodeURIComponent(timeZone)}`, signal === undefined ? {} : { signal });
 };
 export const fetchMemorizeCard = (id: string, signal?: AbortSignal) => api<Occurrence>(`/memorize/card?id=${encodeURIComponent(id)}`, signal === undefined ? {} : { signal });
-async function submitMemorize<Result>(path: string, input: object) {
+async function submitMemorize<Result>(path: string, input: object, existingRequestId?: string) {
   await synchronizeDeletion();
-  return api<Result>(path, { method: 'POST', body: { ...input, requestId: submissionId() } });
+  return api<Result>(path, { method: 'POST', body: { ...input, requestId: existingRequestId ?? submissionId() } });
 }
 export function markStudyText(input: Record<string, unknown>) {
   return submitMemorize<{ readonly id: string; readonly rev: number }>('/memorize/marks', input);
@@ -97,8 +97,8 @@ export function fetchMemorizeSession(input: { readonly plan?: string; readonly d
 export function postVocabEncounter(input: {
   readonly key: string; readonly lang: 'en' | 'zh'; readonly deckId?: string; readonly day: string;
   readonly signal: { readonly outcome: MemorizeOutcome; readonly hintUsed: boolean; readonly latencyMs: number; readonly taskMode: MemorizeTaskMode; readonly sourceOrigin: MemorizeOrigin };
-}) {
-  return submitMemorize<{ readonly key: string; readonly level: number; readonly dueDay: string }>('/memorize/encounter', input);
+}, existingRequestId?: string) {
+  return submitMemorize<{ readonly key: string; readonly level: number; readonly dueDay: string }>('/memorize/encounter', input, existingRequestId);
 }
 export function previewVocabImport(file: File): Promise<ImportPreview> {
   // multipart 上传不走统一 api() 的 JSON 通道；preview 不写事实、无删除水位绑定。

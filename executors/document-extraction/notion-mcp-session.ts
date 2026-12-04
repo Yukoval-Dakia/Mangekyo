@@ -1,3 +1,5 @@
+import { readSseFrames, SseParseError } from '@mangekyo/executor-llm-transport';
+
 type JsonObject = Record<string, unknown>;
 
 async function cancelBody(response: Response): Promise<void> {
@@ -106,83 +108,35 @@ async function readSseResponse(response: Response, id: number, deadline: Deadlin
     throw new NotionMcpTransportFailure('MCP response exceeds the byte limit');
   }
   if (!response.body) throw new NotionMcpTransportFailure('MCP response has no body');
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let bytes = 0;
-  let line = '';
-  let data: string[] = [];
-  let eventBytes = 0;
-  let pendingCarriageReturn = false;
   let found: JsonObject | undefined;
-
-  const dispatch = () => {
-    if (found || data.length === 0) {
-      data = [];
-      eventBytes = 0;
-      return;
-    }
-    const payload = data.join('\n');
-    data = [];
-    eventBytes = 0;
-    if (payload.trim()) found = parseResponsePayload(payload, id);
-  };
-
-  const processLine = () => {
-    if (line === '') {
-      dispatch();
-    } else if (!line.startsWith(':')) {
-      const colon = line.indexOf(':');
-      const field = colon === -1 ? line : line.slice(0, colon);
-      if (field === 'data') {
-        let value = colon === -1 ? '' : line.slice(colon + 1);
-        if (value.startsWith(' ')) value = value.slice(1);
-        eventBytes += Buffer.byteLength(value);
-        if (eventBytes > maximumEventBytes) throw new NotionMcpTransportFailure('MCP event exceeds the byte limit');
-        data.push(value);
-      }
-    }
-    line = '';
-  };
-
-  const consume = (text: string) => {
-    for (const character of text) {
-      if (pendingCarriageReturn) {
-        pendingCarriageReturn = false;
-        processLine();
-        if (character === '\n') continue;
-      }
-      if (character === '\r') {
-        pendingCarriageReturn = true;
-      } else if (character === '\n') {
-        processLine();
-      } else {
-        line += character;
-        if (line.length > maximumEventBytes) throw new NotionMcpTransportFailure('MCP event exceeds the byte limit');
-      }
-    }
-  };
-
   try {
-    while (!found) {
-      if (deadline.signal.aborted) throw new NotionMcpTransportFailure('MCP operation timed out');
-      const { done, value } = await reader.read();
-      bytes += value?.byteLength ?? 0;
-      if (bytes > maximumResponseBytes) throw new NotionMcpTransportFailure('MCP response exceeds the byte limit');
-      if (value) consume(decoder.decode(value, { stream: !done }));
-      if (done) break;
+    await readSseFrames(
+      response,
+      frame => {
+        if (!frame.data.trim()) return;
+        found = parseResponsePayload(frame.data, id);
+        return found !== undefined;
+      },
+      {
+        maxStreamBytes: maximumResponseBytes,
+        maxFrameBytes: maximumEventBytes,
+        maxLineBytes: maximumEventBytes,
+        signal: deadline.signal,
+      },
+    );
+  } catch (error) {
+    if (error instanceof SseParseError) {
+      if (error.code === 'aborted') throw new NotionMcpTransportFailure('MCP operation timed out');
+      if (error.code === 'stream_too_large') throw new NotionMcpTransportFailure('MCP response exceeds the byte limit');
+      if (error.code === 'frame_too_large' || error.code === 'line_too_large') {
+        throw new NotionMcpTransportFailure('MCP event exceeds the byte limit');
+      }
+      if (error.code === 'missing_body') throw new NotionMcpTransportFailure('MCP response has no body');
     }
-    if (!found) {
-      consume(decoder.decode());
-      if (pendingCarriageReturn) processLine();
-      if (line !== '') processLine();
-      dispatch();
-    }
-    if (!found) throw new NotionMcpTransportFailure('MCP stream ended without a response');
-    return found;
-  } finally {
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
+    throw error;
   }
+  if (!found) throw new NotionMcpTransportFailure('MCP stream ended without a response');
+  return found;
 }
 
 async function readRpcResponse(response: Response, id: number, deadline: Deadline): Promise<JsonObject> {

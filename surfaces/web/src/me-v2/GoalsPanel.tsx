@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { ApiError, remember, updateTodayGoalStatus, type GoalLifecycleStatus, type TodayGoalSnapshot } from '../api';
+import { ApiError, updateTodayGoalStatus, type GoalLifecycleStatus, type TodayGoalSnapshot } from '../api';
+import { clearTodayPlanCache } from '../offline/client-store';
 import { Icon } from '../icons';
 import { Banner, Button, Chip, EmptyState, SurfaceCard, type ChipTone } from '../ui';
 import { ReadState, useResource } from '../workspace';
@@ -60,7 +61,7 @@ export function GoalsPanel({ library, onOpenGoalEditor }: GoalsPanelProps) {
     setStatusNotice('');
     try {
       await updateTodayGoalStatus({ id: goalRecord.id, expectedRev: goalRecord.rev, status: next });
-      remember('today-plan-cache', null);
+      void clearTodayPlanCache();
       setStatusNotice(`目标已更新为「${STATUS_LABEL[next]}」，今日安排将同步刷新。`);
       todayGoal.reload();
       library.reload();

@@ -22,6 +22,7 @@ export function OfflineStatus() {
       void pendingCount().then(n => {if (active && expected === revision) setCount(n);}).catch(() => {});
     }
     function reconnect() { refresh(); void reconcile(); }
+    function onVisibility() { if (document.visibilityState === 'visible') reconnect(); }
     const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(queueChanged);
     channel?.addEventListener('message', refresh);
     reconnect();
@@ -30,6 +31,7 @@ export function OfflineStatus() {
     window.addEventListener('focus',reconnect);
     window.addEventListener('offline',refresh);
     window.addEventListener(queueChanged,refresh);
+    document.addEventListener('visibilitychange',onVisibility);
     return () => {
       active = false;
       channel?.close();
@@ -38,6 +40,7 @@ export function OfflineStatus() {
       window.removeEventListener('offline',refresh);
       window.removeEventListener('focus',reconnect);
       window.removeEventListener(queueChanged,refresh);
+      document.removeEventListener('visibilitychange',onVisibility);
     };
   },[reconcile]);
   const transientReceipt = online && !count && Boolean(sync?.sent || sync?.removed);

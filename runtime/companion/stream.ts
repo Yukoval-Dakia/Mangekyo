@@ -104,9 +104,13 @@ async function readSessionEvent(notion: NotionReadScope, sessionId: string) {
 export function serveSessionEvents(
   db: Db, sessionId: string, watchMounts: boolean, res: ServerResponse, projectRecall: RecallHttp['project'],
   knownMounts: ReadonlySet<string> = new Set(),
+  options: { readonly includeMounts?: boolean } = {},
 ) {
+  const includeMounts = Boolean(options.includeMounts) && !watchMounts;
+  let lastMountKey: string | undefined;
+  let lastCompleteKey: string | undefined;
   return serveTurnSseStream({
-    db, sessionId, learnerId: studioLearner, watchMounts, res, knownMounts,
+    db, sessionId, learnerId: studioLearner, watchMounts, includeMounts, res, knownMounts,
     clientErrorStatus: error =>
       (error instanceof RequestError || error instanceof RecallRequestError) && [403, 404, 409].includes(error.status)
         ? error.status : undefined,
@@ -124,12 +128,36 @@ export function serveSessionEvents(
           frame: formatSseEvent('mount-permissions', undefined, permission),
         };
       }
+      let mountFrame = '';
+      let mountSeenIds: string[] = [];
+      let pendingMountKey: string | undefined;
+      if (includeMounts) {
+        const { authorizedMountIds, unconfirmed } = await sessionMountPermissions(db, sessionId);
+        if (isClosed() || isDirty()) return { kind: 'noop' };
+        const permission = { sessionId, authorizedMountIds, ...mountPermissionFields(unconfirmed, seen) };
+        const key = JSON.stringify(permission);
+        if (key !== lastMountKey) {
+          pendingMountKey = key;
+          mountSeenIds = authorizedMountIds;
+          mountFrame = formatSseEvent('mount-permissions', undefined, permission);
+        }
+      }
+      const commitMountKey = () => {
+        if (pendingMountKey !== undefined) lastMountKey = pendingMountKey;
+      };
       const notion = notionReadScope(db, studioLearner);
       const { session, row, authority, mounts: { snapshots: artifacts, unconfirmed } } = await readSessionEvent(notion, sessionId);
       setAuthorized(authority === 'authorized');
       if (isClosed() || isDirty()) return { kind: 'noop' };
       const { currentTurnId, status } = session;
       if (status !== 'pending') {
+        const completeKey = `${currentTurnId}:${status}`;
+        if (includeMounts && completeKey === lastCompleteKey) {
+          if (mountFrame) {
+            return { kind: 'frame', seenIds: mountSeenIds, frame: mountFrame, onDelivered: commitMountKey };
+          }
+          return { kind: 'noop' };
+        }
         const recall = status === 'ready' && row.derivationId && row.hasStudyKit
           ? await projectRecall(sessionId, currentTurnId, row.derivationId, row.studyKit, notion)
           : undefined;
@@ -137,11 +165,17 @@ export function serveSessionEvents(
         const message = status === 'ready' ? recall?.lesson ?? row.message : undefined;
         return {
           kind: 'complete',
-          frame: formatSseEvent('complete', `${currentTurnId}:${status}`, {
+          eventId: completeKey,
+          seenIds: mountSeenIds,
+          frame: mountFrame + formatSseEvent('complete', completeKey, {
             session,
             ...(message && { message }),
             ...(recall && { recall }),
           }),
+          onDelivered: () => {
+            commitMountKey();
+            lastCompleteKey = completeKey;
+          },
         };
       }
       const partial = mountPermissionFields(unconfirmed, seen);
@@ -150,7 +184,10 @@ export function serveSessionEvents(
         ...artifacts.map(a => `${a.mountId}-${a.viewSeq}`),
         ...(partial.mountPermissionsPartial ? ['partial', ...partial.unconfirmedMountIds] : []),
       ].join(':');
-      if (eventId === lastEventId) return { kind: 'noop' };
+      if (eventId === lastEventId) {
+        if (mountFrame) return { kind: 'frame', seenIds: mountSeenIds, frame: mountFrame, onDelivered: commitMountKey };
+        return { kind: 'noop' };
+      }
       const authorizedMountIds = artifacts.map(artifact => artifact.mountId);
       const data = {
         session,
@@ -162,9 +199,11 @@ export function serveSessionEvents(
       return {
         kind: 'frame',
         eventId,
-        seenIds: authorizedMountIds,
-        frame: formatSseEvent('progress', eventId, data)
+        seenIds: [...mountSeenIds, ...authorizedMountIds],
+        frame: mountFrame
+          + formatSseEvent('progress', eventId, data)
           + artifacts.map(artifact => formatSseEvent('artifact-snapshot', eventId, artifact)).join(''),
+        onDelivered: commitMountKey,
       };
     },
   });

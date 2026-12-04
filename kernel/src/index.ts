@@ -1,6 +1,16 @@
 export { revisionsOnlyChangeGrants } from './commands/fact-collection.ts';
 export { canonicalizeJson, canonicalJsonString, type CanonicalJsonOptions } from './commands/canonical.ts';
 export * from './presentation-contract.ts';
+export * from './sse-parser.ts';
+export {
+  captureSpeculativeManifest,
+  computeBasisDigest,
+  revalidateSpeculativeManifest,
+  type SpeculativeManifestRecord,
+  type SpeculativeRevalidationFailureReason,
+  type SpeculativeRevalidationResult,
+  type SpeculativeWitness,
+} from './speculative-manifest.ts';
 export * from './declarations/index.ts';
 export { createHmac, randomInt, stableId, timingSafeEqual } from './declarations/random.ts';
 export { FactNotFoundError } from './declarations/read-errors.ts';

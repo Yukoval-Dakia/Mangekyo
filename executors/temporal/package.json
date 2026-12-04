@@ -4,7 +4,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./worker": "./src/worker.ts"
+    "./lanes": "./src/lanes.ts",
+    "./worker": "./src/worker.ts",
+    "./worker-loop": "./src/worker-loop.ts"
   },
   "scripts": {
     "worker": "node src/run-worker.ts",

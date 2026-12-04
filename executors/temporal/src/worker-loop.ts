@@ -1,14 +1,75 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client, Connection } from '@temporalio/client';
-import { capabilityTaskQueue, startWork } from './index.ts';
-import { activateLocalDeployment, createWorkWorker, resolveWorkflowBuildId, type AdvanceCoordinator, type WorkFailureCause } from './worker.ts';
+import { capabilityTaskQueue, startLaneWork, startWork } from './index.ts';
+import type { TemporalLane } from './lanes.ts';
+import {
+  activateLocalDeployment,
+  createWorkWorker,
+  resolveWorkflowBuildId,
+  workCancellationSignal,
+  type AdvanceCoordinator,
+  type WorkFailureCause,
+} from './worker.ts';
+
+export const DEFAULT_SAFETY_SWEEP_MS = 30_000;
 
 export type ManagedWorkerLane<RefT, RouteT> = {
   readonly queue: string;
   readonly route: RouteT | undefined;
+  readonly lane?: TemporalLane;
+  readonly maxConcurrentActivities?: number;
+  readonly skipWorkRelay?: boolean;
   readonly isRemoteUnavailable?: (error: unknown) => boolean;
   readonly run: (ref: RefT, terminal: boolean, cause?: WorkFailureCause) => Promise<void>;
+  readonly runDurableJob?: (executionRef: string, signal: AbortSignal) => Promise<void>;
+  readonly failDurableJob?: (executionRef: string, cause?: WorkFailureCause) => Promise<void>;
 };
+
+export interface WakeSignal {
+  notify(): void;
+  wait(timeoutMs: number, signal: AbortSignal): Promise<'woken' | 'timeout' | 'aborted'>;
+}
+
+/** Coalescing event-driven wake primitive replacing fixed 500ms relay polling. */
+export function createWakeSignal(): WakeSignal {
+  let pending = false;
+  const waiters = new Set<() => void>();
+
+  return {
+    notify() {
+      if (waiters.size > 0) {
+        for (const resolve of [...waiters]) resolve();
+        waiters.clear();
+      } else {
+        pending = true;
+      }
+    },
+    wait(timeoutMs: number, signal: AbortSignal): Promise<'woken' | 'timeout' | 'aborted'> {
+      if (signal.aborted) return Promise.resolve('aborted');
+      if (pending) {
+        pending = false;
+        return Promise.resolve('woken');
+      }
+      return new Promise<'woken' | 'timeout' | 'aborted'>(resolve => {
+        let settled = false;
+        const finish = (outcome: 'woken' | 'timeout' | 'aborted') => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          waiters.delete(onWake);
+          signal.removeEventListener('abort', onAbort);
+          resolve(outcome);
+        };
+        const onWake = () => finish('woken');
+        const onAbort = () => finish('aborted');
+        const timer = setTimeout(() => finish('timeout'), timeoutMs);
+        timer.unref?.();
+        waiters.add(onWake);
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+    },
+  };
+}
 
 type WorkerRound = {
   readonly connection: Connection;
@@ -51,11 +112,18 @@ export async function runManagedTemporalWorkerLoop<RefT, RouteT>(options: {
     dispatch: (ref: RefT, id: string) => Promise<void>,
     route: RouteT | undefined,
   ) => Promise<void>;
+  readonly relayDurableJobs?: (
+    dispatch: (executionRef: string, lane: TemporalLane) => Promise<void>,
+    lane: TemporalLane,
+  ) => Promise<void>;
+  readonly subscribeWake?: (onWake: () => void) => () => void;
+  readonly safetySweepMs?: number;
   readonly relayWake?: (client: Client, ref: RefT, id: string) => Promise<boolean>;
   readonly onStop: () => Promise<void>;
   readonly signal: AbortSignal;
 }): Promise<void> {
   const { lanes, signal } = options;
+  const safetySweepMs = Math.max(1_000, options.safetySweepMs ?? DEFAULT_SAFETY_SWEEP_MS);
   const workerConfig = {
     address: options.workerConfig.address,
     namespace: options.workerConfig.namespace,
@@ -63,6 +131,12 @@ export async function runManagedTemporalWorkerLoop<RefT, RouteT>(options: {
   };
   let offlineLogged = false;
   let attempt = 0;
+  const laneWakes = new Map<ManagedWorkerLane<RefT, RouteT>, WakeSignal>(lanes.map(lane => [lane, createWakeSignal()]));
+  const notifyAllLanes = () => {
+    for (const wake of laneWakes.values()) wake.notify();
+  };
+  const unsubscribeWake = options.subscribeWake?.(notifyAllLanes);
+
   const reconnectBackoff = (error: unknown, message: string) => {
     if (!offlineLogged) {
       if (error !== undefined) console.error(message, error instanceof Error ? error.name : 'error');
@@ -81,14 +155,28 @@ export async function runManagedTemporalWorkerLoop<RefT, RouteT>(options: {
       const settled = await Promise.allSettled(
         lanes.map(lane => {
           async function run(id: string, terminal = false, cause?: WorkFailureCause) {
-            const ref = await options.acknowledgeStartedWork(id, lane.route);
-            if (ref) await lane.run(ref, terminal, cause);
+            const ref = lane.skipWorkRelay ? null : await options.acknowledgeStartedWork(id, lane.route);
+            if (ref) {
+              await lane.run(ref, terminal, cause);
+              return;
+            }
+            if (terminal) {
+              if (lane.failDurableJob) await lane.failDurableJob(id, cause);
+              return;
+            }
+            if (lane.runDurableJob) {
+              await lane.runDurableJob(id, workCancellationSignal());
+            }
           }
           return createWorkWorker(run, {
             ...workerConfig,
             taskQueue: lane.queue,
             deploymentName: lane.queue,
-            ...(lane.route ? {} : { advanceCoordinator: options.advanceCoordinator }),
+            ...(lane.lane ? { lane: lane.lane } : {}),
+            ...(lane.maxConcurrentActivities !== undefined
+              ? { maxConcurrentActivityTaskExecutions: lane.maxConcurrentActivities }
+              : {}),
+            ...(!lane.route && !lane.skipWorkRelay ? { advanceCoordinator: options.advanceCoordinator } : {}),
             onTerminalFailure: (id, cause) => run(id, true, cause),
             ...(lane.isRemoteUnavailable ? { isRemoteUnavailable: lane.isRemoteUnavailable } : {}),
           });
@@ -110,6 +198,7 @@ export async function runManagedTemporalWorkerLoop<RefT, RouteT>(options: {
     void Promise.all(runs).catch(error => {
       if (!signal.aborted) {
         failed = true;
+        notifyAllLanes();
         console.error('Temporal Worker 中断，准备重连。', error instanceof Error ? error.name : 'error');
       }
     });
@@ -122,22 +211,33 @@ export async function runManagedTemporalWorkerLoop<RefT, RouteT>(options: {
       }
     }
     async function relay(lane: ManagedWorkerLane<RefT, RouteT>) {
+      const wake = laneWakes.get(lane)!;
       let warned = false;
       while (!signal.aborted && !failed) {
         try {
-          await options.relayPending(async (ref, id) => {
-            if (!lane.route && options.relayWake && (await options.relayWake(client, ref, id))) return;
-            await startWork(client, id, { taskQueue: lane.queue });
-          }, lane.route);
+          if (!lane.skipWorkRelay) {
+            await options.relayPending(async (ref, id) => {
+              if (!lane.route && options.relayWake && (await options.relayWake(client, ref, id))) return;
+              if (lane.lane) await startLaneWork(client, id, lane.lane, { taskQueue: lane.queue });
+              else await startWork(client, id, { taskQueue: lane.queue });
+            }, lane.route);
+          }
+          if (lane.lane && lane.runDurableJob && options.relayDurableJobs) {
+            await options.relayDurableJobs(async (executionRef, jobLane) => {
+              await startLaneWork(client, executionRef, jobLane, { taskQueue: lane.queue });
+            }, lane.lane);
+          }
           warned = false;
         } catch {
           if (signal.aborted || failed) break;
           if (!warned) console.error('执行交接暂时不可用，待办已保留。');
           warned = true;
         }
-        if (!(await interruptibleDelay(warned ? 2500 : 500, signal))) break;
+        const outcome = await wake.wait(warned ? 2_500 : safetySweepMs, signal);
+        if (outcome === 'aborted') break;
       }
     }
+    notifyAllLanes();
     return {
       connection,
       client,
@@ -188,6 +288,7 @@ export async function runManagedTemporalWorkerLoop<RefT, RouteT>(options: {
       }
     }
   } finally {
+    unsubscribeWake?.();
     await closeRound(round);
     await options.onStop();
   }
