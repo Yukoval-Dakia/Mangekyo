@@ -16,7 +16,7 @@ import { intakeIdFor } from '../host-core/intake-lifecycle.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../host-core/record-flow.ts';
 import { loadExposedQuestionIds, selectionEvidenceRows } from '../knowledge/iqdb.ts';
 import { createKnowledgeGraphAccess } from '../knowledge/knowledge-graph.ts';
-import { createNotionReader } from '../knowledge/notion.ts';
+import { createExternalSourceReader } from '../host-core/external-source-host.ts';
 import type { openWorkbook } from './workbook.ts';
 
 export async function issueGraphQuickPaperResponse(
@@ -27,9 +27,9 @@ export async function issueGraphQuickPaperResponse(
   const request = nodePracticeRequest(input, nodeId, stableId);
   if ('error' in request) throw new RequestError(400, request.error);
   const { canonicalId, paperIds, count, durationMinutes } = request;
-  const prepared = await openStudioEndpointHost(db).readNotion(async (tx, check) => {
+  const prepared = await openStudioEndpointHost(db).readGuarded(async (tx, check) => {
     const read = snapshotFactReaders(tx)('storage', () => true);
-    const gated = createNotionReader(tx, { purpose: 'storage', check, remoteOnly: true, base: read });
+    const gated = createExternalSourceReader(tx, { purpose: 'storage', check, remoteOnly: true, base: read });
     const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, gated, 'storage', check, read.preloadFollowing));
     if (!graph.nodes.some(node => node.id === nodeId)) throw new RequestError(404, '找不到这个知识点。');
     const links = graph.questionConceptLinks.filter(l => l.conceptId === nodeId || graph.edges.some(e => e.kind === 'prereq_of' && e.toId === nodeId && e.fromId === l.conceptId));

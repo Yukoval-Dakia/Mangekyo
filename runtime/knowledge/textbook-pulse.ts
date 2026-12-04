@@ -7,7 +7,8 @@ import { workspaceEntryType } from '../../modules/content/knowledge-edge.ts';
 import { projectTextbookMastery, type TextbookMasteryScope } from '../../modules/learner/textbook-mastery.ts';
 import { requireService, type StudioCrossDomainServices } from '../host-core/context.ts';
 import { readCurrentQuestionVerification } from './iqdb-verification.ts';
-import { checkStudioNotionFact, type CheckNotionRead } from './notion.ts';
+import type { ExternalSourceCheck } from '../../kernel/src/host-api.ts';
+import { checkStudioExternalFact } from '../host-core/external-source-host.ts';
 import { resolveSource } from './source-read.ts';
 
 type SnapshotReader = ReturnType<ReturnType<typeof snapshotFactReaders>>;
@@ -19,12 +20,12 @@ export type TextbookPulseHost = {
 
 const teaching = 'teaching';
 
-export async function textbookMasteryPulse(tx: ReadTransaction, check: CheckNotionRead, page: {
+export async function textbookMasteryPulse(tx: ReadTransaction, check: ExternalSourceCheck, page: {
   id: string; rev: number; accessEpoch: string; purpose: readonly string[]; blocks: readonly { id: string }[]; archived?: boolean;
 }, host: TextbookPulseHost) {
   const snapshot = snapshotFactReaders(tx);
   const own = (fact: { ref: { learner: string } }) => fact.ref.learner === tx.learner;
-  const read = bindPulseReader(snapshot(teaching, own), async fact => { await checkStudioNotionFact(tx, fact, teaching, 'learner'); }) as SnapshotReader;
+  const read = bindPulseReader(snapshot(teaching, own), async fact => { await checkStudioExternalFact(tx, fact, teaching, 'learner'); }) as SnapshotReader;
   const access = {
     learner: tx.learner, purpose: teaching, recipient: tx.learner, read,
     isUnavailable: isTextbookPulseUnavailable,
@@ -33,7 +34,7 @@ export async function textbookMasteryPulse(tx: ReadTransaction, check: CheckNoti
   const reopen = (_scope: TextbookMasteryScope, refs: readonly BusWitness[]) => reopenPulseWitnesses(refs, async ref => {
     const fact = await read.reopen(ref);
     if (fact.type !== ref.type || fact.ref.rev !== ref.rev || fact.accessEpoch !== ref.accessEpoch) return;
-    await checkStudioNotionFact(tx, fact, teaching, 'learner', async source => { await check(source); return fact; });
+    await checkStudioExternalFact(tx, fact, teaching, 'learner', async source => { await check(source); return fact; });
     return ref;
   });
   const studioWorkbookEvidence = requireService(host.services, 'studioWorkbookEvidence');

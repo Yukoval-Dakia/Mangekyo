@@ -105,7 +105,7 @@ export function listAiActivityWorksheets(tx: ActivityReadScope, factType: string
   );
 }
 
-export function listAiActivityNotionSelections(tx: ActivityReadScope, factType: string) {
+export function listAiActivityExternalSelections(tx: ActivityReadScope, factType: string) {
   return tx.query<{ id: string; selection_id: string | null; tick: Tick }>(
     `${liveFactsSql("f.id, r.data->>'id' AS selection_id, f.changed_tick::text AS tick")}
      ORDER BY f.changed_tick DESC, f.id LIMIT 16`,

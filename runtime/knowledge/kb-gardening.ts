@@ -46,7 +46,8 @@ import type { RoutePack } from '../host-core/context.ts';
 import { endpointDigest, openStudioEndpointHost, requestError } from '../host-core/endpoint-kit.ts';
 import { studioLearner } from '../host-core/identity.ts';
 import { bindStudioSessionEffectWriter } from '../host-core/session-effects.ts';
-import { createNotionReader, notionReadScope, NotionReadUnconfirmed, type CheckNotionRead } from './notion.ts';
+import { isExternalSourceUnconfirmed, type ExternalSourceCheck } from '../../kernel/src/host-api.ts';
+import { createExternalSourceReader, externalSourceReadScope } from '../host-core/external-source-host.ts';
 
 export {
   classifyGardeningError,
@@ -1022,7 +1023,7 @@ export async function gardeningHealth(
     pendingConflicts: plan.yellow.length, recent };
 }
 
-/** `open` supplies one learner-locked, Notion-fenced transaction per action together with the gardening deps bound to that transaction. */
+/** `open` supplies one learner-locked, external-source-fenced transaction per action together with the gardening deps bound to that transaction. */
 export async function runSilentGardening(
   open: <T>(run: (tx: ReadTransaction, deps: GardeningRunDeps) => Promise<T>) => Promise<T>,
   at = new Date(), limit = 12,
@@ -1076,11 +1077,11 @@ export async function runSilentGardeningPass<C>(ports: SilentPorts<C>, at = new 
 export type VerifyPrimitives = {
   readonly reopenCapture: (use: HostSourceUse) => Promise<unknown>;
   readonly isUnavailable: (error: unknown) => boolean;
-  readonly isNotionUnconfirmed: (error: unknown) => boolean;
+  readonly isExternalUnconfirmed: (error: unknown) => boolean;
   readonly captureSourceType: string;
 };
 
-/** Memoized per-transaction capture verifier; transient Notion unconfirmed errors propagate (HTTP 503). */
+/** Memoized per-transaction capture verifier; transient external-source unconfirmed errors propagate (HTTP 503). */
 export function makeContentVerifier(tx: ReadTransaction, primitives: VerifyPrimitives): VerifyContentUse {
   const memo = new Map<string, Promise<boolean>>();
   return (use) => {
@@ -1093,7 +1094,7 @@ export function makeContentVerifier(tx: ReadTransaction, primitives: VerifyPrimi
           await primitives.reopenCapture(use);
           return true;
         } catch (error) {
-          if (primitives.isNotionUnconfirmed(error) || !primitives.isUnavailable(error)) throw error;
+          if (primitives.isExternalUnconfirmed(error) || !primitives.isUnavailable(error)) throw error;
           return false;
         }
       })());
@@ -1164,11 +1165,11 @@ export type GardeningHostDeps = {
 };
 
 export function openGardeningHost(db: Db, deps: GardeningHostDeps) {
-  const errChecks = { isUnavailable: isFactUnavailable, isNotionUnconfirmed: (e: unknown) => e instanceof NotionReadUnconfirmed };
+  const errChecks = { isUnavailable: isFactUnavailable, isExternalUnconfirmed: isExternalSourceUnconfirmed };
   const host = openStudioEndpointHost(db, error => classifyGardeningError(error, errChecks));
 
-  const verifierFor = (tx: ReadTransaction, check: CheckNotionRead): VerifyContentUse => {
-    const reader = createNotionReader(tx, { purpose: 'storage', check, remoteOnly: true });
+  const verifierFor = (tx: ReadTransaction, check: ExternalSourceCheck): VerifyContentUse => {
+    const reader = createExternalSourceReader(tx, { purpose: 'storage', check, remoteOnly: true });
     return makeContentVerifier(tx, {
       captureSourceType,
       ...errChecks,
@@ -1178,7 +1179,7 @@ export function openGardeningHost(db: Db, deps: GardeningHostDeps) {
     });
   };
 
-  const loadInboxResolved = async (tx: ReadTransaction, check: CheckNotionRead) =>
+  const loadInboxResolved = async (tx: ReadTransaction, check: ExternalSourceCheck) =>
     loadGardeningInbox(tx, verifierFor(tx, check), [], new Set(), buildKbGardeningPlan);
 
   const executeCommands = (tx: ReadTransaction, requestKey: string, specs: readonly GardeningCommandSpec[]) => {
@@ -1197,7 +1198,7 @@ export function openGardeningHost(db: Db, deps: GardeningHostDeps) {
   };
 
   const routes: RoutePack = kit => {
-    kit.offline('/api/kb/gardening/undo', host.offlineNotion(
+    kit.offline('/api/kb/gardening/undo', host.offlineGuarded(
       parseGardeningUndoRequest,
       async (tx, check) => { await scanKbHostContent(tx, verifierFor(tx, check)); },
       (tx, check, parsed) => runGardeningUndo(
@@ -1219,17 +1220,17 @@ export function openGardeningHost(db: Db, deps: GardeningHostDeps) {
 
 export const gardeningRoutePack = (db: Db, deps: GardeningHostDeps): RoutePack => openGardeningHost(db, deps).routes;
 
-/** Zero-token always-on gardening; each step runs in its own learner-locked, Notion-fenced transaction. */
+/** Zero-token always-on gardening; each step runs in its own learner-locked, external-source-fenced transaction. */
 export function openSilentGardening(
   db: Db,
   deps: GardeningHostDeps & {
     readonly companion: LoadedModule;
-    readonly masterySnapshot: SilentPorts<CheckNotionRead>['masterySnapshot'];
+    readonly masterySnapshot: SilentPorts<ExternalSourceCheck>['masterySnapshot'];
   },
 ) {
   const { loadInboxResolved, executeCommands } = openGardeningHost(db, deps);
-  const open = <T>(run: (tx: DbTransaction, check: CheckNotionRead) => Promise<T>) =>
-    notionReadScope(db, studioLearner).read(async () => {}, run);
+  const open = <T>(run: (tx: DbTransaction, check: ExternalSourceCheck) => Promise<T>) =>
+    externalSourceReadScope(db, studioLearner).read(async () => {}, run);
   const run = (at = new Date()) => runSilentGardeningPass({
     open,
     masterySnapshot: deps.masterySnapshot,
@@ -1242,7 +1243,7 @@ export function openSilentGardening(
     }),
   }, at);
   return Object.assign(run, {
-    health: (tx: ReadTransaction, check: CheckNotionRead) =>
+    health: (tx: ReadTransaction, check: ExternalSourceCheck) =>
       gardeningHealth(tx, loadInboxResolved(tx, check), readRetrievalTierCounts(tx)),
   });
 }

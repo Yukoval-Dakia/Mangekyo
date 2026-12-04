@@ -37,7 +37,7 @@ import { purpose, stableId, storageRead } from '../host-core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../host-core/record-flow.ts';
 import { inspectQuestion, loadExposedQuestionIds, type IssueBank } from '../knowledge/iqdb.ts';
 import { scopedKnowledgeEdges } from '../knowledge/knowledge-graph.ts';
-import { createNotionReader, verifyNotionFact } from '../knowledge/notion.ts';
+import { createExternalSourceReader, verifyExternalSourceFact } from '../host-core/external-source-host.ts';
 import { readPosttestIssuance } from '../research/retention-posttest.ts';
 import { openRetentionTarget, readItemConceptLinks, retentionPurpose, studioWorkbookEvidence } from '../research/retention-workbook.ts';
 import { retentionHistoryValid } from '../research/retention.ts';
@@ -101,7 +101,7 @@ function workbookBacktraceReads(tx: ReadTransaction, reader: Reader, facts: Para
     recipient: 'workspace',
     purpose: retentionPurpose,
     maySend: () => true,
-    readNotionWitness: (fact: FactSnapshot) => reader.fact(fact.ref.id, { mode: 'pinned', rev: fact.ref.rev }),
+    readExternalWitness: (fact: FactSnapshot) => reader.fact(fact.ref.id, { mode: 'pinned', rev: fact.ref.rev }),
   }, facts);
   const birth = memoWorkbookRead((id: FactId) => readPosttestIssuanceBirth(tx, id));
   const readIssuance: typeof readPosttestIssuanceSupport = (_innerTx, read, id) =>
@@ -249,14 +249,14 @@ export function w3RoutePack(db: Db, issueBank: IssueBank, deps: W3Deps = {}): Ro
 
   return kit => {
     kit.get('/api/papers/:ulid/items/:item/backtrace', async ([rawPaper, rawItem], url) =>
-      host.readNotion(async (tx, check) => {
+      host.readGuarded(async (tx, check) => {
         const paperId = endpointFactId(rawPaper!, '试卷标识'), excludeAttemptId = excludeAttemptIdOf(url.searchParams.get('attemptId'));
         const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, {
           purpose: 'storage',
-          include: async (_, fact) => Boolean(await readable(() => verifyNotionFact(tx, fact, 'storage', check, true))),
+          include: async (_, fact) => Boolean(await readable(() => verifyExternalSourceFact(tx, fact, 'storage', check, true))),
         });
         const result = (await loadPaperItemBacktrace({
-          tx, read: createNotionReader(tx, { purpose: 'storage', check, remoteOnly: true }), paperId, itemId: rawItem!, snap, snapshots, unavailable, readChecks,
+          tx, read: createExternalSourceReader(tx, { purpose: 'storage', check, remoteOnly: true }), paperId, itemId: rawItem!, snap, snapshots, unavailable, readChecks,
           ...(excludeAttemptId !== undefined ? { excludeAttemptId } : {}), practice: await isPracticeWorkbook(tx, paperId),
         })).result;
         const planRules: PlanRule[] = [];

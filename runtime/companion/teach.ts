@@ -42,10 +42,12 @@ import {
 import { attachmentCurrent } from '../host-core/reading.ts';
 import { failTeachingWorkHost } from '../host-core/session-effects.ts';
 import { checkProviderAccount, loadSettings } from '../host-core/settings.ts';
+import { recipientId as makeRecipientId, type ExternalSourceCheck, type ExternalSourceRecipient } from '../../kernel/src/host-api.ts';
 import {
-  confirmNotionDispatch, confirmNotionRead, notionSendBasis, savedNotionWitnesses,
-  teachingResultAuthority, type CheckNotionRead, type openStudioNotion,
-} from '../knowledge/notion.ts';
+  confirmExternalSourceDispatch, confirmExternalSourceRead, externalSourceSendBasis, savedExternalSourceWitnesses,
+  type ExternalSourceHost,
+} from '../host-core/external-source-host.ts';
+import { teachingResultAuthority } from '../knowledge/source-read.ts';
 import {
   companionReplyStartedLabel, companionReplyTrackingLabel, questionReceiptsCurrent,
 } from '../knowledge/question-exposure.ts';
@@ -357,7 +359,7 @@ export async function teach(
   jitCounters: readonly StudioJitCounter[] = [],
   onTurnCompleted?: (tx: DbTransaction, tick: Tick, id: string) => Promise<void>,
   carePause?: { pause: (key: string) => Promise<unknown>; paused?: (tx: ReadTransaction) => Promise<boolean> },
-  notion?: Pick<ReturnType<typeof openStudioNotion>, 'readTool'>,
+  externalSources?: Pick<ExternalSourceHost, 'readTool'>,
 ) {
   if (ref.learner !== studioLearner) throw new Error('Unknown teaching scope');
   const job = await readWork(db, ref);
@@ -390,11 +392,11 @@ export async function teach(
     canonicalKey: canonicalJsonString,
   });
   const {
-    inputs, assessments, retention, notionWitnesses, learningReadBasis,
-    trackNotion, trackRetention, trackFact, trackFeedback, trackWorkspace, trackMemory, keepLearningBasis,
+    inputs, assessments, retention, externalWitnesses, learningReadBasis,
+    trackExternal, trackRetention, trackFact, trackFeedback, trackWorkspace, trackMemory, keepLearningBasis,
   } = ledger;
 
-  const maySend: ((fact: FactSnapshot) => boolean) & { notionRecipientId?: string } = (fact: FactSnapshot) =>
+  const maySend: ExternalSourceRecipient = (fact: FactSnapshot) =>
     fact.type !== 'companion.memory' || fact.ref.rev === liveMemoryRevision;
 
   const localRead = (
@@ -420,7 +422,7 @@ export async function teach(
       return { data: studyTurnForRouting(studyTurn(fact.value)), teaching };
     });
 
-  async function readFeedback(tx: ReadTransaction, id: string, check: CheckNotionRead, prior?: Submission): Promise<HistoryReply<WorkspaceWitness> | undefined> {
+  async function readFeedback(tx: ReadTransaction, id: string, check: ExternalSourceCheck, prior?: Submission): Promise<HistoryReply<WorkspaceWitness> | undefined> {
     const { rows: [row] } = await readCurrentTeachingFeedback<TeachFeedback>(tx, slotType, id);
     if (!row) return;
     const manifest = parseManifest(row.manifest);
@@ -445,7 +447,7 @@ export async function teach(
     if ((checkTurnAccount && !(await checkTurnAccount())) || (attachmentOrigin && !(await attachmentCurrent(tx, attachmentOrigin)))) {
       stale();
     }
-    const pages = await notionSendBasis(tx, notionWitnesses.values(), maySend).catch(stale);
+    const resources = await externalSourceSendBasis(tx, externalWitnesses.values(), maySend).catch(stale);
     if (liveMemoryRevision !== undefined && (await currentMemory(tx)).revision !== liveMemoryRevision) stale();
     if (ledger.hasExpiredMemory(new Date().toISOString())) stale();
     if (jit) {
@@ -468,7 +470,7 @@ export async function teach(
     });
     const evidence = await teachingMemoryBasis(tx, manifest, slotKey, maySend);
     if (!evidence || !(await questionReceiptsCurrent(tx, slotKey, use))) stale();
-    return { manifest, pages, usesRadarTodo: evidence!.usesRadarTodo };
+    return { manifest, resources, usesRadarTodo: evidence!.usesRadarTodo };
   }
 
   const validInputs = async (tx: ReadTransaction) => (await revalidateInputs(tx)).manifest;
@@ -546,7 +548,7 @@ export async function teach(
     attachmentOrigin = prepared.attachmentOrigin;
     checkTurnAccount = prepared.checkTurnAccount;
     authorizeWorkspaceRecipient = authorizeWorkspace;
-    if (submission.workspaceRevision) maySend.notionRecipientId = modelRecipientId(settings, submission.workspaceRevision);
+    if (submission.workspaceRevision) maySend.recipientId = makeRecipientId(modelRecipientId(settings, submission.workspaceRevision));
 
     const onProgress = createTurnProgressHandler({
       learningV1,
@@ -571,12 +573,12 @@ export async function teach(
       submission,
       grants,
       ledger,
-      notionRecipientId: () => maySend.notionRecipientId,
+      recipientId: () => maySend.recipientId,
       getJit: () => jit,
       getLearningMemoryContext: () => learningMemory?.context,
-      loadSelected: () => host.snapshot(tx => notionSendBasis(tx, notionWitnesses.values(), maySend)),
-      confirmPages: async pages => {
-        await confirmNotionDispatch(db, pages as Parameters<typeof confirmNotionDispatch>[1]).catch(stale);
+      loadSelected: () => host.snapshot(tx => externalSourceSendBasis(tx, externalWitnesses.values(), maySend)),
+      confirmResources: async resources => {
+        await confirmExternalSourceDispatch(db, resources as Parameters<typeof confirmExternalSourceDispatch>[1]).catch(stale);
       },
       validWorkInputs,
       loadSettings: () => loadSettings(task),
@@ -663,7 +665,7 @@ export async function teach(
         {
           loadClassroomAdjust: async () => {
             const classroom = submission.classroom!;
-            const observed = await confirmNotionRead(db, learner, (tx, check) =>
+            const observed = await confirmExternalSourceRead(db, learner, (tx, check) =>
               Promise.all(
                 classroom.evidence.map(
                   async itemRef =>
@@ -675,7 +677,7 @@ export async function teach(
               Promise.all(
                 observed.map(async item => {
                   const basis = parseManifest(item.manifest).inputs;
-                  const witnesses = await savedNotionWitnesses(tx, basis);
+                  const witnesses = await savedExternalSourceWitnesses(tx, basis);
                   let assessmentSlot: { slot_type: string; slot_key: string; derivationId: string } | undefined;
                   if (item.assessment && 'derivationId' in item.assessment && typeof item.assessment.derivationId === 'string') {
                     const slot = (await readDerivationSlot(tx, item.assessment.derivationId)) ?? stale();
@@ -685,7 +687,7 @@ export async function teach(
                       derivationId: item.assessment.derivationId,
                     };
                   }
-                  return { ...item, basis, notionWitnesses: witnesses, ...(assessmentSlot ? { assessmentSlot } : {}) };
+                  return { ...item, basis, externalWitnesses: witnesses, ...(assessmentSlot ? { assessmentSlot } : {}) };
                 }),
               ),
             );
@@ -702,7 +704,7 @@ export async function teach(
           loadCurrentObject: async () => {
             await authorizeWorkspace();
             currentObject = await host.snapshot(tx => readCurrentLearningObject(tx, submission.currentObject!, maySend));
-            currentObject?.basis.forEach(trackNotion);
+            currentObject?.basis.forEach(trackExternal);
             return currentObject;
           },
           loadPreference: () =>
@@ -771,7 +773,7 @@ export async function teach(
               false,
             ),
           withHistoryRead: fn =>
-            confirmNotionRead(db, learner, (tx, check) =>
+            confirmExternalSourceRead(db, learner, (tx, check) =>
               fn({
                 readPriorTurn: async id => {
                   const prior = await readTeachingTurn(tx, id)
@@ -779,11 +781,11 @@ export async function teach(
                   return prior && { ref: prior.ref, accessEpoch: prior.accessEpoch, data: studyTurn(prior.value) };
                 },
                 readReply: (id, previous) => readFeedback(tx, id, check, previous),
-                savedNotionWitnesses: reply => savedNotionWitnesses(tx, [...reply.manifest.inputs] as Manifest['inputs']),
+                savedExternalWitnesses: reply => savedExternalSourceWitnesses(tx, [...reply.manifest.inputs] as Manifest['inputs']),
                 readAssessmentBasis: slot => workspaceAssessmentBasis(tx, slot, maySend),
                 readRetentionBasis: slot => readRetentionBasis(tx, slot, { callerPurpose: purpose, maySend }),
-                confirmNotionSend: async witnesses => {
-                  await notionSendBasis(tx, witnesses, maySend, check);
+                confirmExternalSend: async witnesses => {
+                  await externalSourceSendBasis(tx, witnesses, maySend, check);
                 },
               }),
             ),
@@ -858,15 +860,15 @@ export async function teach(
               methodTemplates,
               authorize: authorizeLearning,
               trackRetention,
-              ...(notion ? { notion } : {}),
+              ...(externalSources ? { externalSources } : {}),
               track: w => {
                 keepLearningBasis(w);
                 trackWorkspace(w, true);
               },
               authorizeRemote: () =>
-                confirmNotionRead(db, learner, async (tx, check) => {
+                confirmExternalSourceRead(db, learner, async (tx, check) => {
                   await authorizeLearning(tx);
-                  await notionSendBasis(tx, notionWitnesses.values(), maySend, check);
+                  await externalSourceSendBasis(tx, externalWitnesses.values(), maySend, check);
                   return true;
                 }).catch(e =>
                   e instanceof ChangedEvidence || e instanceof TeachingError || isFactUnavailable(e) || e instanceof LifecycleError
@@ -905,11 +907,11 @@ export async function teach(
         {
           loadParentReply: async parent => {
             const prior =
-              (await confirmNotionRead(db, learner, async (tx, check) => {
+              (await confirmExternalSourceRead(db, learner, async (tx, check) => {
                 const reply = await readFeedback(tx, parent, check);
-                return reply && { reply, witnesses: await savedNotionWitnesses(tx, [...reply.manifest.inputs] as Manifest['inputs']) };
+                return reply && { reply, witnesses: await savedExternalSourceWitnesses(tx, [...reply.manifest.inputs] as Manifest['inputs']) };
               })) ?? stale();
-            prior.witnesses.forEach(trackNotion);
+            prior.witnesses.forEach(trackExternal);
             trackFeedback(parent, prior.reply);
             return prior.reply.value as unknown as Parameters<typeof runIntroTeachingTurn>[1] extends { loadParentReply: (p: string) => Promise<infer R> } ? R : never;
           },

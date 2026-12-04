@@ -23,10 +23,10 @@ import { modelRecipientId, parseRequest, purpose, slotType, studioHost, studioLe
 import { teachingTurnAllowed } from '../host-core/reading.ts';
 import { freezeProviderAccount, loadSettings, providerAccount } from '../host-core/settings.ts';
 import { instantiateStudyMethodForClassroom, studyMethodTemplateOwnerId } from '../host-core/study-method.ts';
-import {
-  NotionReadUnconfirmed, notionReadScope, notionRecipient, notionSendBasis,
-  savedNotionWitnesses, teachingResultAuthority, type CheckNotionRead,
-} from '../knowledge/notion.ts';
+import { isExternalSourceUnconfirmed, type ExternalSourceCheck } from '../../kernel/src/host-api.ts';
+import { externalSourceRecipient } from '../host-core/endpoint-kit.ts';
+import { externalSourceReadScope, externalSourceSendBasis, savedExternalSourceWitnesses } from '../host-core/external-source-host.ts';
+import { teachingResultAuthority } from '../knowledge/source-read.ts';
 import { classroomMountEvidence } from './presentation-store.ts';
 
 export { factId };
@@ -57,16 +57,16 @@ export async function assertClassroomAction(tx: ReadTransaction, session: string
 
 export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHooks) {
   const host = studioHost(db);
-  const readScope = <T>(readOnly: boolean, fn: (tx: ReadTransaction, check: CheckNotionRead) => Promise<T>) =>
-    notionReadScope(db, studioLearner, { readOnly }).read(fn);
-  const checkForTx = (tx: ReadTransaction) => notionReadScope(db, studioLearner).check(tx);
+  const readScope = <T>(readOnly: boolean, fn: (tx: ReadTransaction, check: ExternalSourceCheck) => Promise<T>) =>
+    externalSourceReadScope(db, studioLearner, { readOnly }).read(fn);
+  const checkForTx = (tx: ReadTransaction) => externalSourceReadScope(db, studioLearner).check(tx);
 
   async function checkTurnAuthority(
     tx: ReadTransaction,
     turnId: FactId,
     turn: ReturnType<typeof studyTurn>,
     manifest: unknown,
-    check: CheckNotionRead,
+    check: ExternalSourceCheck,
     archived = false,
   ): Promise<'authorized' | 'unconfirmed' | 'withdrawn'> {
     if (!archived) return (await teachingResultAuthority(tx, turnId, turn, manifest, workspaceGrantChecker(tx), check)).state;
@@ -75,19 +75,19 @@ export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHoo
       if (parsed.purpose !== purpose || (await revalidateManifest(tx, parsed)).kind !== 'valid' || !(await teachingTurnAllowed(tx, turn, async () => true))) {
         return 'withdrawn';
       }
-      await notionSendBasis(
+      await externalSourceSendBasis(
         tx,
-        await savedNotionWitnesses(tx, parsed.inputs),
-        notionRecipient(turn.providerId && turn.protocol && turn.workspaceRevision ? modelRecipientId(turn, turn.workspaceRevision) : undefined),
+        await savedExternalSourceWitnesses(tx, parsed.inputs),
+        externalSourceRecipient(turn.providerId && turn.protocol && turn.workspaceRevision ? modelRecipientId(turn, turn.workspaceRevision) : undefined),
         check,
       );
       return 'authorized';
     } catch (error) {
-      return error instanceof NotionReadUnconfirmed ? 'unconfirmed' : 'withdrawn';
+      return isExternalSourceUnconfirmed(error) ? 'unconfirmed' : 'withdrawn';
     }
   }
 
-  async function authorizedReply(tx: ReadTransaction, id: FactId, check: CheckNotionRead, pinned?: DerivationId, archived = false) {
+  async function authorizedReply(tx: ReadTransaction, id: FactId, check: ExternalSourceCheck, pinned?: DerivationId, archived = false) {
     const [state, row] = await Promise.all([
       readSlotStatus(tx, slotType, id),
       readEffectiveDerivation(tx, { slotType, slotKey: id, ...(pinned ? { id: pinned } : { requireCurrent: true }) }),
@@ -112,11 +112,11 @@ export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHoo
     return { any: Boolean(row?.any), start: Boolean(row?.start) };
   }
 
-  async function readCurrentLearningObj(tx: ReadTransaction, target: { readonly id: string; readonly rev: number; readonly kind: string; readonly basisDigest?: string }, recipient: ReturnType<typeof notionRecipient>) {
+  async function readCurrentLearningObj(tx: ReadTransaction, target: { readonly id: string; readonly rev: number; readonly kind: string; readonly basisDigest?: string }, recipient: ReturnType<typeof externalSourceRecipient>) {
     return (await requireService(undefined, 'readCurrentLearningObject')(tx, target, recipient)) as OpenedCurrentLearningObject | undefined;
   }
 
-  async function readClassroom(tx: ReadTransaction, id: FactId, check: CheckNotionRead) {
+  async function readClassroom(tx: ReadTransaction, id: FactId, check: ExternalSourceCheck) {
     const fact = await rawClassroom(tx, id);
     let state: Classroom = fact.value;
     const archived = state.status === 'archived';
@@ -127,12 +127,12 @@ export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHoo
     }
     if (!state.plans.length && origin.currentObject && origin.workspaceRevision && origin.providerId && origin.protocol) {
       try {
-        const recipient = notionRecipient(modelRecipientId(origin, origin.workspaceRevision));
+        const recipient = externalSourceRecipient(modelRecipientId(origin, origin.workspaceRevision));
         const opened = await readCurrentLearningObj(tx, origin.currentObject, recipient);
         if (!opened || opened.basisDigest !== origin.currentObject.basisDigest) throw unavailable();
-        await notionSendBasis(tx, opened.basis, recipient, check);
+        await externalSourceSendBasis(tx, opened.basis, recipient, check);
       } catch (error) {
-        if (error instanceof NotionReadUnconfirmed) throw new RequestError(503, '暂时无法核对课堂依据。');
+        if (isExternalSourceUnconfirmed(error)) throw new RequestError(503, '暂时无法核对课堂依据。');
         if (isFactUnavailable(error)) throw unavailable();
         throw error;
       }
@@ -185,7 +185,7 @@ export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHoo
       }),
     );
 
-  const view = async (tx: ReadTransaction, id: FactId, check: CheckNotionRead) => {
+  const view = async (tx: ReadTransaction, id: FactId, check: ExternalSourceCheck) => {
     const { fact, state, generation, adjustmentFailed, carePause } = await readClassroom(tx, id, check);
     const { topic, minutes, sessionId, status, steps } = state;
     return {
@@ -226,7 +226,7 @@ export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHoo
       throw new RequestError(403, '请确认模型账户与工作区教学授权。');
     }
     const source = start.currentObject && recipient
-      ? await readCurrentLearningObj(tx, start.currentObject, notionRecipient(recipient))
+      ? await readCurrentLearningObj(tx, start.currentObject, externalSourceRecipient(recipient))
       : undefined;
     if (start.currentObject && !source) throw unavailable();
     return studyTurn({
@@ -300,7 +300,7 @@ export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHoo
       const requestId = clientRequest(raw.requestId);
       const mutation = parseRequest(() => classroomMutation(raw, op), '课堂输入无效。');
       const turnId = factId(stableId('classroom-turn', id, requestId));
-      const prepare = async (tx: ReadTransaction, check: CheckNotionRead) => {
+      const prepare = async (tx: ReadTransaction, check: ExternalSourceCheck) => {
         const { fact, state, origin, generation } = await readClassroom(tx, id, check);
         if (fact.ref.rev !== mutation.expectedRev) throw conflict('课堂已更新，请刷新。');
         if (generation === 'pending') throw conflict('请先等当前课堂回合完成。');

@@ -7,14 +7,15 @@ import { readThoughtPinsByConcept, thoughtPinPurpose } from '../../modules/conte
 import {
   deterministicMinefieldCreatedAt, pickMinefieldText, projectTextbookMinefield, type TextbookMinefieldPayload,
 } from '../../modules/plan/textbook-minefield.ts';
-import { checkStudioNotionFact, type CheckNotionRead } from './notion.ts';
+import type { ExternalSourceCheck } from '../../kernel/src/host-api.ts';
+import { checkStudioExternalFact } from '../host-core/external-source-host.ts';
 
 export type { TextbookMinefieldPayload };
 
 /** Thin authorized runtime adapter invoked only on explicit L0 `GET /api/textbooks/:ulid/minefield`. */
 export async function readTextbookMinefield(
   tx: ReadTransaction,
-  check: CheckNotionRead,
+  check: ExternalSourceCheck,
   page: {
     readonly id: string; readonly rev: number; readonly accessEpoch: string;
     readonly purpose: readonly string[]; readonly blocks: readonly { readonly id: string }[];
@@ -28,7 +29,7 @@ export async function readTextbookMinefield(
   const snapshot = snapshotFactReaders(tx);
   const own = (fact: { ref: { learner: string } }) => fact.ref.learner === tx.learner;
   const read = bindPulseReader(snapshot(thoughtPinPurpose, own), async fact => {
-    await checkStudioNotionFact(tx, fact, thoughtPinPurpose, 'learner', async source => { await check(source); return fact; });
+    await checkStudioExternalFact(tx, fact, thoughtPinPurpose, 'learner', async source => { await check(source); return fact; });
   });
   const baseAccess = {
     learner: tx.learner, purpose: thoughtPinPurpose, recipient: tx.learner, read,

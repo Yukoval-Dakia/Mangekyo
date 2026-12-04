@@ -9,9 +9,10 @@ import type { TurnWitnessLedger } from './turn-witness.ts';
 
 type McpGrant = { readonly id: string; readonly url: string; readonly allowedTools: string[] };
 
-export type SelectedNotionPage = {
-  selection: { id: string; selectionEpoch: string };
-  pageId: string;
+export type SelectedExternalResource = {
+  selectionId: string;
+  selectionEpoch: string;
+  resourceId: string;
   watermark: string;
 };
 
@@ -23,14 +24,14 @@ export function createTeachingModelEffect<TReadTx, TWriteTx extends TReadTx = TR
   grants: readonly McpGrant[];
   ledger: Pick<
     TurnWitnessLedger,
-    'notionWitnesses' | 'retention' | 'buildMemorySend' | 'buildStepBasis' | 'needsFreshEvidence'
+    'externalWitnesses' | 'retention' | 'buildMemorySend' | 'buildStepBasis' | 'needsFreshEvidence'
   >;
-  notionRecipientId: () => string | undefined;
+  recipientId: () => string | undefined;
   getJit: () => { receipt: Json } | undefined;
   getLearningMemoryContext: () => string | undefined;
-  loadSelected: () => Promise<readonly SelectedNotionPage[]>;
-  confirmPages: (pages: readonly SelectedNotionPage[]) => Promise<void>;
-  validWorkInputs: (tx: TReadTx, use?: 'publish' | 'dispatch') => Promise<{ manifest: { inputs: readonly unknown[] }; pages: readonly SelectedNotionPage[]; usesRadarTodo?: boolean }>;
+  loadSelected: () => Promise<readonly SelectedExternalResource[]>;
+  confirmResources: (resources: readonly SelectedExternalResource[]) => Promise<void>;
+  validWorkInputs: (tx: TReadTx, use?: 'publish' | 'dispatch') => Promise<{ manifest: { inputs: readonly unknown[] }; resources: readonly SelectedExternalResource[]; usesRadarTodo?: boolean }>;
   bindSources: (tx: TWriteTx, manifest: { inputs: readonly unknown[] }) => Promise<void>;
   loadSettings: () => Promise<ProviderSettings>;
   jitCounterFor: (current: ProviderSettings) => { id: string; endpoint: string; model: string } | undefined;
@@ -47,14 +48,14 @@ export function createTeachingModelEffect<TReadTx, TWriteTx extends TReadTx = TR
 }): TeachingDependencies['runEffect'] {
   return async (step, invoke) => {
     const { ledger } = params;
-    const selected = ledger.notionWitnesses.size ? await params.loadSelected() : [];
-    const selectionReceipt = selected.map(({ selection, pageId, watermark }) => ({
-      selectionId: selection.id,
-      generation: selection.selectionEpoch,
-      pageId,
+    const selected = ledger.externalWitnesses.size ? await params.loadSelected() : [];
+    const selectionReceipt = selected.map(({ selectionId, selectionEpoch, resourceId, watermark }) => ({
+      selectionId,
+      generation: selectionEpoch,
+      resourceId,
       watermark,
       purpose: params.purpose,
-      recipient: params.notionRecipientId()!,
+      recipient: params.recipientId()!,
     }));
     const memorySend = ledger.buildMemorySend({
       step,
@@ -65,7 +66,7 @@ export function createTeachingModelEffect<TReadTx, TWriteTx extends TReadTx = TR
       workspaceRevision: params.submission.workspaceRevision,
     });
     const authorize = async (tx: TReadTx, current?: ProviderSettings, use: 'publish' | 'dispatch' = 'publish') => {
-      const { manifest, pages, usesRadarTodo } = await params.validWorkInputs(tx, use);
+      const { manifest, resources, usesRadarTodo } = await params.validWorkInputs(tx, use);
       current ??= await params.loadSettings();
       const jit = params.getJit();
       validateStepDispatchRules({
@@ -73,7 +74,7 @@ export function createTeachingModelEffect<TReadTx, TWriteTx extends TReadTx = TR
         learningV1: params.learningV1,
         hasRetention: ledger.retention.size > 0,
         hasSelected: selected.length > 0 || usesRadarTodo === true,
-        selectedUnchanged: JSON.stringify(selected) === JSON.stringify(pages),
+        selectedUnchanged: JSON.stringify(selected) === JSON.stringify(resources),
         settings: params.settings,
         current,
         submission: params.submission,
@@ -104,7 +105,7 @@ export function createTeachingModelEffect<TReadTx, TWriteTx extends TReadTx = TR
         async (requestId, checkDispatch) => {
           const dispatch: TeachingDispatch = async send => {
             try {
-              if (selected.length) await params.confirmPages(selected);
+              if (selected.length) await params.confirmResources(selected);
               const { response } = await params.runDispatchTx(async tx => {
                 await checkDispatch(tx);
                 const current = params.submission.accountRevision ? await params.checkProviderAccount(tx) : undefined;
@@ -134,7 +135,7 @@ export function createTeachingModelEffect<TReadTx, TWriteTx extends TReadTx = TR
         throw error;
       });
     if (dispatchDenied) throw params.isLifecycleError(dispatchDenied) ? new ChangedEvidence() : dispatchDenied;
-    if (selected.length) await params.confirmPages(selected);
+    if (selected.length) await params.confirmResources(selected);
     if (needsFreshEvidence) await params.checkFreshEvidence();
     if (effect.kind === 'unknown') throw new UncertainEffect(effect.providerEffectId);
     return recorded.reply(effect.result);

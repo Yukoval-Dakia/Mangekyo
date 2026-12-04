@@ -9,7 +9,6 @@
     "./iqdb-verification": "./iqdb-verification.ts",
     "./kb-gardening": "./kb-gardening.ts",
     "./knowledge-graph": "./knowledge-graph.ts",
-    "./notion": "./notion.ts",
     "./organizer": "./organizer.ts",
     "./public-link-route": "./public-link-route.ts",
     "./question-exposure": "./question-exposure.ts",
@@ -23,6 +22,7 @@
     "./workspace-textbook": "./workspace-textbook.ts"
   },
   "dependencies": {
+    "@mangekyo/executor-connectors": "workspace:*",
     "@mangekyo/executor-document-extraction": "workspace:*",
     "@mangekyo/executor-llm-transport": "workspace:*",
     "@mangekyo/kernel": "workspace:*",

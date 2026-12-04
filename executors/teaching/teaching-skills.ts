@@ -68,7 +68,7 @@ export function inferTeachingCraftSignals(input: TeachingCraftInferenceInput): T
     !slots?.anchor && !slots?.bridge && !slots?.misconception;
   const inferred: TeachingCraftSignals = {
     hasActiveRefusal: slots?.pedagogy?.refusal ? true : undefined,
-    hasBridgeEvidence: bridge ? Boolean(bridge.notion ?? bridge.masteredProblem ?? bridge.oldMistake) : undefined,
+    hasBridgeEvidence: bridge ? Boolean(bridge.note ?? bridge.masteredProblem ?? bridge.oldMistake) : undefined,
     hasOldMistake: bridge?.oldMistake ? true : undefined,
     hasMasteredAnchor: bridge?.masteredProblem ? true : undefined,
     hasMisconception: slots?.misconception ? true : undefined,

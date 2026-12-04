@@ -1,11 +1,11 @@
 import { expect } from 'vitest';
 import { factId } from '../../../kernel/src/declarations/ids.ts';
 import type { Json } from '../../../kernel/src/declarations/types.ts';
-import { notionSelectionWitness } from '../../../modules/capture/notion-selection.ts';
-import { prepareNotionIngest } from '../../../modules/capture/notion-source.ts';
+import { externalSelectionWitness } from '../../../modules/capture/external-selection.ts';
+import { prepareExternalIngest } from '../../../modules/capture/external-source.ts';
 import { captureSourceCommand } from '../../../modules/capture/source.ts';
 import { slotType, stableId, studioLearner } from '../../host-core/identity.ts';
-import { openStudioNotion } from '../../knowledge/notion.ts';
+import { openStudioExternalSourceHost } from '../../host-core/external-source-host.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
@@ -13,7 +13,7 @@ import { mutateFactAccess, seedDerivationSlot, studioPgTest } from './fixtures/s
 import { openRelationReview } from '../../knowledge/workspace-relation.ts';
 
 studioPgTest('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/overview with real-time revocation and honest unknown', async db => {
-    const mods = await loadStudioTestModules('activity', 'capture', 'companion', 'content', 'learner'), [, capture, , content] = mods, notion = openStudioNotion(db, capture);
+    const mods = await loadStudioTestModules('activity', 'capture', 'companion', 'content', 'learner'), [, capture, , content] = mods, externalHost = openStudioExternalSourceHost(db, capture), connectorId = externalHost.registry.list().find(c => c.descriptor.kind === 'source')!.descriptor.id;
     const { sendAs: send } = studioTestCommands(db, mods, 'tr-cmd', 'teaching');
     const { origin, close } = await startStudioHttp(db, { transparency: openTransparency(db), relationReview: openRelationReview(db, content) });
     const api = studioJsonApi<Record<string, unknown>>(origin), get = (path: string, decision?: 'accept') => decision ? api('POST', path, { decision }) : api('GET', path);
@@ -49,13 +49,13 @@ studioPgTest('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/ove
         ['e-note', 'related_to', { kind: 'note', sourceUse: noteUse }, { kind: 'concept', sourceUse: c1Use }, [noteUse, c1Use]],
       ] as const) await send('content.createKnowledgeEdge', key, { id: factId(stableId('tr', key)), purpose: 'teaching', edge: { kind, scope: 'calculus', from, to, sourceUses } });
 
-      const notionPageId = '00000000-0000-0000-0000-000000000001', notionBlockId = '00000000-0000-0000-0000-000000000002';
-      await notion.mutate('grant', { requestId: 'notion-grant-1', deletionWatermark: '0', selectionId: 'calc-notion', expectedEpoch: '0', root: { kind: 'page', id: notionPageId }, preset: 'storage', recipients: [] });
-      const notionSel = { learner: studioLearner, id: 'calc-notion', selectionEpoch: '1', active: true, root: { kind: 'page' as const, id: notionPageId }, preset: 'storage' as const, recipients: [], continuity: [] };
-      const notionIngest = await prepareNotionIngest(notionSel, { root: notionSel.root, dispatch: notionSelectionWitness(notionSel), pageId: notionPageId, title: 'Notion微积分', lastEditedTime: '2026-11-21T08:00:00.000Z', blocks: [{ id: notionBlockId, parentId: null, text: '极限要点', body: { type: 'paragraph', data: {} } }] }, '2026-11-21T08:00:00.000Z');
-      await send(captureSourceCommand, 'notion-ingest', notionIngest as unknown as Json, 'learner', 'storage');
-      const nUse = { id: notionIngest.id, rev: 1, accessEpoch: '0' };
-      await send('content.createKnowledgeEdge', 'e-notion', { id: factId(stableId('tr', 'e-notion')), purpose: 'storage', edge: { kind: 'related_to', scope: 'calculus', from: { kind: 'note', sourceUse: nUse }, to: { kind: 'concept', sourceUse: c1Use }, sourceUses: [nUse, c1Use] } }, 'learner', 'storage');
+      const extPageId = '00000000-0000-0000-0000-000000000001', extBlockId = '00000000-0000-0000-0000-000000000002';
+      await externalHost.mutate!(connectorId, 'grant', { requestId: 'ext-grant-1', deletionWatermark: '0', selectionId: 'calc-ext', expectedEpoch: '0', root: { kind: 'page', id: extPageId }, preset: 'storage', recipients: [] });
+      const extSel = { learner: studioLearner, id: 'calc-ext', connectorId, selectionEpoch: '1', active: true, root: { kind: 'page' as const, id: extPageId }, preset: 'storage' as const, recipients: [], continuity: [] };
+      const extIngest = await prepareExternalIngest(extSel, { root: extSel.root, dispatch: externalSelectionWitness(extSel), resourceId: extPageId, title: '外部微积分笔记', lastEditedTime: '2026-11-21T08:00:00.000Z', blocks: [{ id: extBlockId, parentId: null, text: '极限要点', body: { type: 'paragraph', data: {} } }] }, '2026-11-21T08:00:00.000Z', connectorId);
+      await send(captureSourceCommand, 'ext-ingest', extIngest as unknown as Json, 'learner', 'storage');
+      const nUse = { id: extIngest.id, rev: 1, accessEpoch: '0' };
+      await send('content.createKnowledgeEdge', 'e-ext', { id: factId(stableId('tr', 'e-ext')), purpose: 'storage', edge: { kind: 'related_to', scope: 'calculus', from: { kind: 'note', sourceUse: nUse }, to: { kind: 'concept', sourceUse: c1Use }, sourceUses: [nUse, c1Use] } }, 'learner', 'storage');
 
       const edgeProp = await send('content.createKnowledgeEdge', 'p-edge', { id: factId(stableId('tr', 'e-prop')), purpose: 'teaching', edge: { kind: 'contrasts_with', scope: 'calculus', from: { kind: 'concept', sourceUse: c1Use }, to: { kind: 'concept', sourceUse: c2Use }, sourceUses: [c1Use, c2Use] } }, 'companion');
       expect(edgeProp.state).toBe('proposed');
@@ -119,7 +119,7 @@ studioPgTest('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/ove
       }));
 
       const graph = (await get('/api/knowledge/graph')).body as any;
-      expect(graph.nodes.find((n: any) => n.id === c1)).toMatchObject({ counts: { questions: 2, textbooks: 1, notes: 1, notionBlocks: 1 }, mastery: { status: 'fading', retrievability: 0.42, independentCount: 1 } });
+      expect(graph.nodes.find((n: any) => n.id === c1)).toMatchObject({ counts: { questions: 2, textbooks: 1, notes: 1, externalBlocks: 1 }, mastery: { status: 'fading', retrievability: 0.42, independentCount: 1 } });
       expect(graph.nodes.find((n: any) => n.id === c2)?.mastery).toMatchObject({ status: 'fragile', retrievability: 0.9, independentCount: 1 });
       expect(graph.edges).toMatchObject([{ kind: 'prereq_of', verified: true }]);
       expect(graph.pendingProposals).toMatchObject([{ commandType: 'content.createKnowledgeEdge', summary: '极限 与 导数（对比）' }]);
@@ -146,7 +146,7 @@ studioPgTest('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/ove
 
       const ai = (await get('/api/ai/activity')).body as any;
       expect(ai.running).toMatchObject([{ kind: 'teaching', title: '同伴对话' }]);
-      expect(new Set(ai.handoffs.map((h: any) => h.channel))).toEqual(new Set(['night_chain', 'retention', 'notion']));
+      expect(new Set(ai.handoffs.map((h: any) => h.channel))).toEqual(new Set(['night_chain', 'retention', 'external_source']));
       expect(ai.handoffs.find((h: any) => h.id === turnId2)?.href).toBe(`/classroom/${classroomId}`);
       expect(ai.handoffs.find((h: any) => h.id === turnId)?.href).toBe('/companion');
       expect(ai.recentTools).toMatchObject([{ toolCount: 0, basisCount: 1 }, { toolCount: 2, basisCount: 1 }]);
@@ -155,14 +155,14 @@ studioPgTest('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/ove
       expect(ai.usage.recentCalls.find((c: any) => c.ownerId === turnId)?.model).toBe('group/powerful');
       expect(new Set(ai.pendingProposals.map((p: any) => p.kind))).toEqual(new Set(['textbook_patch']));
 
-      await notion.mutate('revoke', { requestId: 'notion-revoke-1', deletionWatermark: '0', selectionId: 'calc-notion', expectedEpoch: '1' });
+      await externalHost.mutate!(connectorId, 'revoke', { requestId: 'ext-revoke-1', deletionWatermark: '0', selectionId: 'calc-ext', expectedEpoch: '1' });
       for (const [key, id, expectedRev] of [['revoke-turn', turnId, 1], ['revoke-turn2', turnId2, 1], ['revoke-ord', ordinaryAttemptId, 2]] as const)
         await send('activity.setWorkspaceTeaching', key, { id, expectedRev, enabled: false }, 'learner', 'storage');
       await mutateFactAccess(db, c1, { bumpEpoch: true });
       await mutateFactAccess(db, [postSubId, postSub2Id], { retract: true });
 
       const graphAfter = (await get('/api/knowledge/graph')).body as any;
-      expect(graphAfter.nodes.find((n: any) => n.id === c1)).toMatchObject({ counts: { questions: 0, textbooks: 0, notes: 0, notionBlocks: 0 }, mastery: { status: 'unknown', retrievability: null, independentCount: 0, basisRefs: [] } });
+      expect(graphAfter.nodes.find((n: any) => n.id === c1)).toMatchObject({ counts: { questions: 0, textbooks: 0, notes: 0, externalBlocks: 0 }, mastery: { status: 'unknown', retrievability: null, independentCount: 0, basisRefs: [] } });
       expect([graphAfter.edges, graphAfter.pendingProposals]).toEqual([[], []]);
       for (const decision of [undefined, 'accept', 'accept', undefined] as const) expect(await get(edgeReview, decision)).toMatchObject({ status: 200, body: { status: 'expired' } });
       expect((await db.query('SELECT state FROM proposals WHERE learner_id=$1 AND command_id=$2', [studioLearner, edgeProp.commandId])).rows).toEqual([{ state: 'rejected' }]);
@@ -170,7 +170,7 @@ studioPgTest('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/ove
       const memAfter = (await get('/api/memory/overview')).body as any;
       expect(memAfter).toMatchObject({ categories: { preference: [{ factType: 'learner.preference' }], state: [], refusal: [] }, hypotheses: [], calibration: { status: 'unknown', totalReconciliations: 0, confirmed: 0, missed: 0, recent: [] }, weaknessSummary: { status: 'insufficient_evidence', sampleCount: 0, neededCount: 2, topErrorStages: [], priorityConcepts: [] } });
       const aiAfter = (await get('/api/ai/activity')).body as any;
-      expect([aiAfter.recentTools, aiAfter.handoffs.filter((h: any) => ['notion', 'night_chain'].includes(h.channel))]).toEqual([[], []]);
+      expect([aiAfter.recentTools, aiAfter.handoffs.filter((h: any) => ['external_source', 'night_chain'].includes(h.channel))]).toEqual([[], []]);
 
       const preferencePath = `/api/memory/preferences/${prefFactId}`;
       expect(await api('POST', '/api/memory/preferences', { requestId: 'pref-empty', text: ' ' })).toMatchObject({ status: 400, body: { error: '请输入有效的学习偏好。' } });

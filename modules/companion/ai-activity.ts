@@ -5,7 +5,7 @@ import {
   listAiActivityEffects,
   listAiActivityProposals,
   listAiActivityWorksheets,
-  listAiActivityNotionSelections,
+  listAiActivityExternalSelections,
   listFactIds,
   FactNotFoundError,
   factId,
@@ -30,7 +30,7 @@ export type AiRunningTask = {
   readonly chainId: string | null; readonly hopCount: number | null;
 };
 
-export type AiHandoffChannel = 'night_chain' | 'research' | 'retention' | 'notion';
+export type AiHandoffChannel = 'night_chain' | 'research' | 'retention' | 'external_source';
 
 type AiSummaryItem = {
   readonly id: string; readonly title: string; readonly summary: string;
@@ -101,7 +101,7 @@ export type AiActivityPorts = {
   readonly openResearchWorksheet: (id: FactId) => Promise<
     { readonly title: string; readonly summary: string; readonly basisCount: number; readonly href: string | null } | undefined>;
   readonly readRetentionHandoffs: () => Promise<readonly AiHandoffItem[]>;
-  readonly openNotionSelection: (selectionId: string) => Promise<
+  readonly openExternalSelection: (selectionId: string) => Promise<
     { readonly title: string; readonly summary: string; readonly sourceCount: number } | undefined>;
   readonly readBudgetUsage: () => Promise<{ readonly settled: bigint; readonly held: bigint }>;
   readonly readGraphProposals: () => Promise<readonly KnowledgeGraphProposal[]>;
@@ -112,7 +112,7 @@ export type AiActivityPorts = {
 const ulidPattern = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const reviseTextbookCommand = 'content.reviseTextbookPage';
 const researchWorksheetType = 'companion.researchWorksheet';
-const notionSelectionType = 'capture.notionSelection';
+const externalSelectionType = 'capture.externalSelection';
 
 /** Live, unerased current-revision rows of one fact type, newest first. */
 
@@ -208,7 +208,7 @@ export async function readAiActivity(
   const effectRows = await listAiActivityEffects(tx);
   const proposalRows = await listAiActivityProposals(tx);
   const worksheetRows = await listAiActivityWorksheets(tx, researchWorksheetType);
-  const notionRows = await listAiActivityNotionSelections(tx, notionSelectionType);
+  const externalRows = await listAiActivityExternalSelections(tx, externalSelectionType);
   const digestResult = await readAuthorizedForegroundDigests(tx, ports.feedbackSlotType, '0', {
     read: ports.readTeaching, maySend: () => true, authorize: async () => {},
     isManifestValid: async raw => Boolean(await ports.validateTurnManifest(raw)),
@@ -308,12 +308,12 @@ export async function readAiActivity(
     };
   });
 
-  const notionHandoffs = await collectHandoffs(notionRows.rows, async row => {
+  const externalHandoffs = await collectHandoffs(externalRows.rows, async row => {
     if (!row.selection_id) return;
-    const opened = await ports.openNotionSelection(row.selection_id);
+    const opened = await ports.openExternalSelection(row.selection_id);
     if (!opened) return;
     return {
-      id: row.id, channel: 'notion', status: 'synced',
+      id: row.id, channel: 'external_source', status: 'synced',
       title: opened.title, summary: opened.summary, tick: row.tick,
       basisCount: opened.sourceCount, href: '/materials',
     };
@@ -358,7 +358,7 @@ export async function readAiActivity(
     ...foregroundHandoffs,
     ...researchHandoffs,
     ...retentionHandoffs,
-    ...notionHandoffs,
+    ...externalHandoffs,
     ...todoHandoffs,
     ...new Map(maintenanceHandoffs.map(item => [item.id, item])).values(),
   ].sort((left, right) => compareTickDesc(left.tick, right.tick) || right.id.localeCompare(left.id)).slice(0, 24);

@@ -56,14 +56,14 @@ export function parseRequest<T>(parse: () => T, fallback = '请求格式无效�
   catch (error) { throw new RequestError(400, error instanceof Error ? error.message : fallback); }
 }
 
-export function notionModelRecipient(id: string, endpoint: string, protocol: string, model: string, revision: string) {
+export function modelRecipientKey(id: string, endpoint: string, protocol: string, model: string, revision: string) {
   return 'studio:model:' + stableId(id, endpoint, protocol, model, revision);
 }
 export function modelRecipientId(
   route: { providerId?: string | undefined; activeProviderId?: string | undefined; baseUrl: string; protocol?: string | undefined; model: string },
   revision: string,
 ) {
-  return notionModelRecipient(route.providerId ?? route.activeProviderId ?? 'default', route.baseUrl, route.protocol ?? '', route.model, revision);
+  return modelRecipientKey(route.providerId ?? route.activeProviderId ?? 'default', route.baseUrl, route.protocol ?? '', route.model, revision);
 }
 const loadedModules = new Map<string, Promise<LoadedModule>>();
 export function studioModule(name: string): Promise<LoadedModule> {

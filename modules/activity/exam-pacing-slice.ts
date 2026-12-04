@@ -1,6 +1,6 @@
 import { readWorkbookAppealGrades } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
 import {
-  factId, isFactUnavailable, type CanonicalEvidenceSliceV1, type EvidenceEventV1, type FactId,
+  factId, isExternalSourceTransientError, isFactUnavailable, type CanonicalEvidenceSliceV1, type EvidenceEventV1, type FactId,
   type FactSnapshot, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import type { AssessmentRelease, AssessmentRevisionRef, FormalAssessmentValue } from './assessment-values.ts';
@@ -10,7 +10,7 @@ import { workbookAttempt, workbookAttemptType, workbookPaperType, WorkbookSource
 
 /**
  * Authorized CanonicalEvidenceSliceV1 builder for `GET /api/papers/exam-pacing`.
- * Opens attempts and pinned papers through the caller's authorized Notion-aware reader, skips sealed
+ * Opens attempts and pinned papers through the caller's authorized external-source-aware reader, skips sealed
  * practice and revoked bank sources, reads settled formal scores through `readWorkbookAssessment`,
  * preserves per-paper `paper_key` (preventing cross-paper comparisons), omits 0ms whole-paper durations
  * so `plan/exam-pacing@1` never fails on valid 0ms attempts, and emits per-item `pacing` events.
@@ -42,11 +42,9 @@ export type GatheredExamPacingSlice = {
 };
 
 const ulidPattern = /^[0-9A-HJKMNP-TV-Z]{26}$/;
-const notionTransientErrorNames = new Set(['NotionReadUnconfirmed', 'NotionReadUnchecked', 'NotionReadTemporaryFailure']);
 const unavailableErrorNames = new Set(['FactNotFoundError', 'FactReadDeniedError', 'FactRevisionNotFoundError', 'WorkbookSourceMismatch']);
 const isUnavailableError = (error: unknown): boolean => {
-  if (error instanceof Error &&
-      (notionTransientErrorNames.has(error.name) || notionTransientErrorNames.has(error.constructor?.name ?? ''))) {
+  if (isExternalSourceTransientError(error)) {
     return false;
   }
   return error instanceof WorkbookSourceMismatch || isFactUnavailable(error) || (error instanceof Error &&

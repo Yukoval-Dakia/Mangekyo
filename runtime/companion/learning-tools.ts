@@ -2,7 +2,7 @@ import {
   adaptWorkspaceResult, learningHostDefinitions, learningToolFallback, toolFailure,
   workspaceToolAliases, type LearningTools,
 } from '../../executors/teaching/learning-tools.ts';
-import { executeNotionRead, notionReadDefinition, notionReadWriteKeys } from '../../executors/teaching/notion-read-tool.ts';
+import { executeExternalSourceRead, externalSourceReadDefinition, externalSourceReadToolName, externalSourceReadWriteKeys } from '../../executors/teaching/external-source-read-tool.ts';
 import { learningPythonReadLabel, questionExposureReceiptVersion } from '../../executors/teaching/question-read-receipts.ts';
 import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
 import { parseManifest } from '../../kernel/src/derivations/manifest.ts';
@@ -18,7 +18,7 @@ import type { WorkspaceWitness } from '../host-core/context.ts';
 import { purpose, studioHost, studioLearner, toWitness } from '../host-core/identity.ts';
 import { readTeachingTurn } from '../host-core/reading.ts';
 import { executeStudyMethodTool } from '../host-core/study-method.ts';
-import { confirmNotionRead, createNotionReader, type openStudioNotion } from '../knowledge/notion.ts';
+import { confirmExternalSourceRead, createExternalSourceReader, type ExternalSourceHost } from '../host-core/external-source-host.ts';
 import { questionReceiptsCurrent } from '../knowledge/question-exposure.ts';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { verifyRetentionBases, type RetentionBasis } from '../research/learner-radar.ts';
@@ -42,19 +42,19 @@ export function openLearningTools(options: {
   readContext(intent: MemoryIntent, step: number, expand?: RegionPage, query?: string): Promise<ContextBundle | undefined>;
   onDelivered: NonNullable<LearningTools['onDelivered']>;
   saveBelief(args: Record<string, unknown>, step: number): Promise<string>;
-  notion?: Pick<ReturnType<typeof openStudioNotion>, 'readTool'>;
+  externalSources?: Pick<ExternalSourceHost, 'readTool'>;
 }): LearningTools {
   const { db, turn, workspace, maySend, authorize } = options;
   const allowedIntents: readonly MemoryIntent[] = options.manageBeliefs ? [...intents, 'management'] : intents;
   const artifact = workspace.presentationTool;
   const pages = new Map<string, RegionPage>();
-  const notionReadHost = options.notion && {
-    read: (input: Parameters<NonNullable<typeof options.notion>['readTool']>[0], { step }: { step: number }) =>
-      options.notion!.readTool(input, step, { purpose, recipientId: maySend.notionRecipientId ?? '', maySend }, authorize),
+  const externalReadHost = options.externalSources?.readTool && {
+    read: (input: Parameters<NonNullable<ExternalSourceHost['readTool']>>[0], { step }: { step: number }) =>
+      options.externalSources!.readTool!(input, step, { purpose, recipientId: maySend.recipientId ?? '', maySend }, authorize),
   };
 
   const validateReadBasis = async (facts: readonly WorkspaceWitness[], retention: readonly RetentionBasis[]) =>
-    confirmNotionRead(db, studioLearner, async (tx, check) => {
+    confirmExternalSourceRead(db, studioLearner, async (tx, check) => {
       await authorize(tx);
       const manifest = parseManifest({
         version: 1,
@@ -64,14 +64,14 @@ export function openLearningTools(options: {
         inputs: facts.map(workspaceInput),
       });
       if ((await revalidateManifest(tx, manifest)).kind !== 'valid' || !await questionReceiptsCurrent(tx, turn, 'dispatch')) return false;
-      const read = createNotionReader(tx, { purpose, recipient: maySend, check });
+      const read = createExternalSourceReader(tx, { purpose, recipient: maySend, check });
       for (const witness of facts) await read.reopen({ ...workspaceInput(witness), type: witness.type });
       return verifyRetentionBases(tx, retention, maySend);
     });
 
   return {
     onDelivered: options.onDelivered,
-    definitions: learningHostDefinitions(options.manageBeliefs, allowedIntents, artifact, notionReadHost && notionReadDefinition, options.methodTemplates),
+    definitions: learningHostDefinitions(options.manageBeliefs, allowedIntents, artifact, externalReadHost && externalSourceReadDefinition, options.methodTemplates),
     async execute(name, args, { step, handles, receiveImage, priorRead }) {
       const adapt = (result: string) => adaptWorkspaceResult(result, name);
       if (name === 'search_learning' || name === 'open_learning') {
@@ -86,10 +86,10 @@ export function openLearningTools(options: {
           readTurn: (tx: ReadTransaction) => readTeachingTurn(tx, turn),
         });
       }
-      if (name === 'notion_read') {
-        if (!notionReadHost) return toolFailure('not_found', '本轮没有此按需工具。', learningToolFallback(name));
+      if (name === externalSourceReadToolName) {
+        if (!externalReadHost) return toolFailure('not_found', '本轮没有此按需工具。', learningToolFallback(name));
         await priorRead;
-        const result = await executeNotionRead(args, notionReadHost, { step });
+        const result = await executeExternalSourceRead(args, externalReadHost, { step });
         if (result.ok) {
           const read = result.data as { sourceId: string; rev: number; accessEpoch: string };
           options.track({ id: read.sourceId, rev: read.rev, type: captureSourceType, epoch: read.accessEpoch, mode: 'pinned' });
@@ -168,7 +168,7 @@ export function openLearningTools(options: {
         }
         return trimmed.replace(/@\d+$/, '') || undefined;
       };
-      if (name === 'notion_read') return notionReadWriteKeys();
+      if (name === externalSourceReadToolName) return externalSourceReadWriteKeys();
       if (name === 'save_page') {
         const target = canonical(args.ref ?? args.id);
         return target ? [target] : [];

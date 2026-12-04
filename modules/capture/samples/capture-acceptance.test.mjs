@@ -10,7 +10,6 @@ import {
 } from '../extraction.ts';
 import { sourceBlocks } from '../source.ts';
 import exerciseLayeredPaper from './layered-paper-assessment.test.mjs';
-import exerciseNotion from './notion-acceptance.test.mjs';
 import exerciseTextbook from '../../content/samples/textbook-acceptance.test.mjs';
 import { numericQuestion } from '../../content/samples/fixtures/question.ts';
 
@@ -110,7 +109,6 @@ await withLearnerDatabase(learner, async db => {
     content: modules.find(module => module.definition.name === 'content') };
   await run(fixture);
   await exerciseLayeredPaper(fixture);
-  await exerciseNotion(fixture);
   await exerciseTextbook(fixture, handle.decideProposal);
 }, { postgres: Boolean(connectionString), connectionString });
 

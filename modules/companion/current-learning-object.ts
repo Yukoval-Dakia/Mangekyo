@@ -18,7 +18,7 @@ type CurrentObjectPorts = {
 };
 
 export function currentObjectAlias(kind: StudyCurrentObjectSelection['kind']) { return kind === 'attempt' ? 'current_attempt' : 'current_page'; }
-export function projectCurrentLearningObject(ports: CurrentObjectPorts, tx: ReadTransaction, selection: StudyCurrentObjectSelection, maySend: StudioDiagnosisAccess['maySend'], ownerNotionRead?: true) {
+export function projectCurrentLearningObject(ports: CurrentObjectPorts, tx: ReadTransaction, selection: StudyCurrentObjectSelection, maySend: StudioDiagnosisAccess['maySend'], ownerExternalRead?: true) {
   return readable(async () => {
     const { kind, id, rev } = selection;
     const fact = await createAuthorizedFactReader(tx, ports.purpose, maySend).fact(factId(id), { mode: 'pinned', rev: rev as Revision });
@@ -29,7 +29,7 @@ export function projectCurrentLearningObject(ports: CurrentObjectPorts, tx: Read
         witnesses.set(key, { id: source.ref.id, rev: source.ref.rev, type: source.type, epoch: source.accessEpoch, mode });
       }
     };
-    const access = { maySend, track, ...(ownerNotionRead && { ownerNotionRead }) };
+    const access = { maySend, track, ...(ownerExternalRead && { ownerExternalRead }) };
     let title: string, original: string, hasAnswer = false, answerSlot: string | undefined;
     if (kind === 'attempt') {
       if (fact.type !== workbookAttemptType) return;

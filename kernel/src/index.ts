@@ -2,6 +2,7 @@ export { revisionsOnlyChangeGrants } from './commands/fact-collection.ts';
 export { canonicalizeJson, canonicalJsonString, type CanonicalJsonOptions } from './commands/canonical.ts';
 export * from './presentation-contract.ts';
 export * from './sse-parser.ts';
+export * from './external-source-guard.ts';
 export {
   captureSpeculativeManifest,
   computeBasisDigest,
@@ -20,7 +21,7 @@ export type { FactChange } from './commands/contracts.ts';
 export { createCommandHandler } from './commands/handle.ts';
 export type { CommandHandler, CommandHooks, CommandRequest, CommandRuntimeOptions } from './commands/contracts.ts';
 export { createCommandReadContext, FactReadDeniedError } from './commands/reads.ts';
-export { createAuthorizedFactReader, snapshotFactReaders } from './commands/reads.ts';
+export { createAuthorizedFactReader, snapshotFactReaders, type AuthorizedFactReaderOptions } from './commands/reads.ts';
 export { readable } from './commands/fact-collection.ts';
 export { LifecycleError } from './lifecycle.ts';
 export type { DbTransaction, ReadTransaction } from './db/types.ts';
@@ -105,7 +106,7 @@ export {
   listAiActivityCompletedTodos,
   listAiActivityEffects,
   listAiActivityFeedback,
-  listAiActivityNotionSelections,
+  listAiActivityExternalSelections,
   listAiActivityProposals,
   listAiActivityWork,
   listAiActivityWorksheets,

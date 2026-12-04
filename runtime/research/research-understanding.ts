@@ -25,7 +25,7 @@ import type { ActivityCitation } from '../../modules/companion/understanding.ts'
 import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
 import { requireService, type StudioCrossDomainServices } from '../host-core/context.ts';
 import { workspaceGrantChecker } from '../host-core/harness.ts';
-import { claimUndoToken, notionModelRecipient, purpose, slotType, studioHost, studioLearner } from '../host-core/identity.ts';
+import { claimUndoToken, modelRecipientKey, purpose, slotType, studioHost, studioLearner } from '../host-core/identity.ts';
 import { textSlice } from '../host-core/reading.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { undoTextbookCommand } from '../knowledge/workspace-textbook.ts';
@@ -74,7 +74,7 @@ function createUnderstandingHostDeps(services?: StudioCrossDomainServices): Rese
     researchReader,
     currentResearchSettings,
     workspaceGrantChecker,
-    notionModelRecipient,
+    modelRecipientKey,
     teachingPurpose: purpose,
     teachingSlotType: slotType,
     companionTeachingMethods,

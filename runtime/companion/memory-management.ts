@@ -44,7 +44,7 @@ export function openMemoryManagement(db: Db, activity: LoadedModule, companion: 
   return {
     async list(before: string | null) {
       if (before !== null) { try { claimId(before); } catch { throw new RequestError(400, '记忆分页位置无效。'); } }
-      return host.readNotion((tx, check) => listManagedMemory(tx, before, {
+      return host.readGuarded((tx, check) => listManagedMemory(tx, before, {
         openClaim: id => openClaimFact(tx, id, 'storage'),
         evidenceState: claim => managedClaimEvidence(tx, claim),
         openHypothesisObject: data => openHypothesisObject(tx, data, () => true, check),

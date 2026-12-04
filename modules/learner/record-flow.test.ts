@@ -64,7 +64,7 @@ describe('modules/learner/record-flow (Track FLOW-1)', () => {
   });
 
   it('traces 1-2 hop upstream provenance, downstream derived assets, onboarding honesty, originLabel & witnessFactIds', () => {
-    const [ID_MATERIAL, ID_DISCIPLINE, ID_ONBOARD_CONCEPT, ID_PAPER2, ID_ATTEMPT2, ID_NOTION, ID_NOTE] =
+    const [ID_MATERIAL, ID_DISCIPLINE, ID_ONBOARD_CONCEPT, ID_PAPER2, ID_ATTEMPT2, ID_EXTERNAL, ID_NOTE] =
       ['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7'].map(u) as [string, string, string, string, string, string, string];
     const snap = indexRecordFlowSnapshot([
       flowFact(ID_MATERIAL, 'activity.textMaterial', '1', { title: '高二物理月考原件' }, 'learner'),
@@ -72,8 +72,8 @@ describe('modules/learner/record-flow (Track FLOW-1)', () => {
       flowFact(ID_ONBOARD_CONCEPT, 'content.asset', '3', { kind: 'concept', title: '动量守恒', basis: [{ id: ID_DISCIPLINE, rev: 1, type: 'content.asset' }] }, 'companion'),
       flowFact(ID_PAPER2, 'activity.workbookPaper', '4', { title: '月考真题卷', materialId: ID_MATERIAL, questions: [{ id: 'q1', prompt: '求速度' }] }, 'learner'),
       flowFact(ID_ATTEMPT2, 'activity.workbookAttempt', '5', { paperId: ID_PAPER2, submittedAt: '2026-11-24T01:00:00Z', feedback: [{ questionId: 'q1', result: 'correct' }] }, 'learner'),
-      flowFact(ID_NOTION, 'capture.source', '6', { kind: 'notion', title: 'Notion 错题本' }, 'learner'),
-      flowFact(ID_NOTE, 'activity.organizerNote', '7', { title: 'Notion 摘录笔记', basis: [{ id: ID_NOTION, rev: 1, type: 'capture.source' }] }, 'learner'),
+      flowFact(ID_EXTERNAL, 'capture.source', '6', { kind: 'external', connectorId: 'ext-notes', title: '外部错题本' }, 'learner'),
+      flowFact(ID_NOTE, 'activity.organizerNote', '7', { title: '外部摘录笔记', basis: [{ id: ID_EXTERNAL, rev: 1, type: 'capture.source' }] }, 'learner'),
     ], []);
     expect(projectRecordFlow(ID_ATTEMPT2, snap)!.provenance.map(p => [p.id, p.relation, p.originBadge, p.href])).toEqual([
       [ID_PAPER2, '对应试卷', '试卷', `/papers/${ID_PAPER2}`], [ID_MATERIAL, '来自原件', '原件', `/materials/saved/${ID_MATERIAL}`],
@@ -85,7 +85,7 @@ describe('modules/learner/record-flow (Track FLOW-1)', () => {
     expect(onboardAgent.witnessFactIds).not.toContain('onboarding');
     const summaries = summarizeRecordFlowForList([ID_PAPER2, ID_ONBOARD_CONCEPT, ID_NOTE], snap);
     expect([summaries[ID_PAPER2]?.originLabel, summaries[ID_ONBOARD_CONCEPT]?.originLabel, summaries[ID_NOTE]?.originLabel])
-      .toEqual(['来自原件：高二物理月考原件', '所属学科：高中物理', '来自 Notion：Notion 错题本']);
+      .toEqual(['来自原件：高二物理月考原件', '所属学科：高中物理', '来自外部来源：外部错题本']);
   });
 
   it('describes workspaceBasis fact titles (clipped <= 48 chars) and semantic kinds', () => {

@@ -159,7 +159,7 @@ const USER_ASYNC_SLOTS = new Set([
 const USER_ASYNC_DERIVERS = new Set([
   'ocr-v1',
   'vision-ocr-v1',
-  'notion-block-v1',
+  'external-block-v1',
 ]);
 
 export function routeSlotToLane(slotType: string, deriver?: string): TemporalLane {

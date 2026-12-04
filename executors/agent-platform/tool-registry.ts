@@ -242,7 +242,7 @@ const wireName = /^mcp_[a-z0-9_-]*_[a-f0-9]{12}$/;
 
 const SYNONYM_GROUPS: readonly (readonly string[])[] = [
   ['搜索', '检索', '联网', '网页', '查找', 'search', 'web', 'exa', 'internet', 'lookup'],
-  ['笔记', '文档', '页面', 'notion', 'page', 'doc', 'docs', 'note', 'notes'],
+  ['笔记', '文档', '页面', 'external', 'page', 'doc', 'docs', 'note', 'notes'],
   ['计算', '验算', '代码', '程序', 'python', 'calc', 'calculation', 'math', 'code', 'compute'],
   ['记忆', '偏好', '记住', 'memory', 'belief', 'preference', 'remember'],
   ['教材', '讲义', '课本', 'textbook', 'page', 'lesson'],

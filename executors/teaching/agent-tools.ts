@@ -1,3 +1,4 @@
+import { callStatelessMcpTool, McpTransportError } from '@mangekyo/executor-connectors';
 import { learningToolError, type ToolError, type ToolErrorCode } from './tool-error.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -510,27 +511,27 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
     const send = (url: string, init: RequestInit) => dispatch ? dispatch(() => fetch(url, init)) : fetch(url, init);
     try {
       if (!exaApiKey) {
-        const response = await send('https://mcp.exa.ai/mcp?tools=web_search_exa', {
-          method: 'POST', redirect: 'error', signal: controller.signal,
-          headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
-          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
-            params: {name: 'web_search_exa', arguments: {query, numResults: 2}} }),
-        });
-        if (!response.ok) { await response.body?.cancel(); return fail(response.status === 429 ? 'budget_or_limit' : 'execution_failed','检索服务返回 HTTP ' + response.status + '。'); }
-        const raw = await readBounded(response, MAX_SEARCH_RESPONSE_BYTES);
-        if (raw === undefined) return fail('budget_or_limit','结果超过限制，请缩小检索范围。','query');
-        const packets = response.headers.get('content-type')?.includes('text/event-stream')
-          ? raw.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).filter(packet => packet && packet !== '[DONE]')
-          : [raw];
-        let result: {isError?: boolean; content?: unknown} | undefined;
-        for (const packet of packets) {
-          let parsed: {id?: unknown; result?: {isError?: boolean; content?: unknown}} | undefined;
-          try { parsed = JSON.parse(packet); } catch { continue; }
-          if (parsed?.id === 1) { result = parsed.result; break; }
+        let result: { isError?: boolean; content?: unknown } | undefined;
+        try {
+          const raw = await callStatelessMcpTool('https://mcp.exa.ai/mcp?tools=web_search_exa', 'web_search_exa', { query, numResults: 2 }, {
+            timeoutMs: SEARCH_TIMEOUT_MS,
+            maxResponseBytes: MAX_SEARCH_RESPONSE_BYTES,
+            signal: controller.signal,
+            ...(dispatch ? { dispatch } : {}),
+          });
+          result = raw && typeof raw === 'object' ? raw as { isError?: boolean; content?: unknown } : undefined;
+        } catch (error) {
+          if (error instanceof McpTransportError && error.code === 'http_error') {
+            return fail(error.status === 429 ? 'budget_or_limit' : 'execution_failed', `检索服务返回 HTTP ${error.status}。`);
+          }
+          if (error instanceof McpTransportError && error.message.includes('byte limit')) {
+            return fail('budget_or_limit', '结果超过限制，请缩小检索范围。', 'query');
+          }
+          throw error;
         }
-        if (!result || result.isError || !Array.isArray(result.content)) return fail('execution_failed','检索服务未能完成查询。');
-        return clip(result.content.filter((part: {type?: string; text?: unknown}) => part.type === 'text' && validText(part.text))
-          .map((part: {text: string}) => part.text).join('\n'), MAX_SEARCH_RESULT_CHARS) || 'no results';
+        if (!result || result.isError || !Array.isArray(result.content)) return fail('execution_failed', '检索服务未能完成查询。');
+        return clip(result.content.filter((part: { type?: string; text?: unknown }) => part.type === 'text' && validText(part.text))
+          .map((part: { text: string }) => part.text).join('\n'), MAX_SEARCH_RESULT_CHARS) || 'no results';
       }
       const response = await send(EXA_ENDPOINT, {
         method: 'POST', redirect: 'error',

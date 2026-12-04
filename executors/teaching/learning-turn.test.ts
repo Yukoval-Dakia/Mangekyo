@@ -7,7 +7,7 @@ import { hasDockerImage } from './test/docker.ts';
 const names = ['search_learning', 'open_learning', 'read_context', 'find_tools', 'save_page', 'save_question', 'save_belief', 'save_edge', 'manage_activity', 'run_calculation', 'open_tool_result'];
 const evidence = { id: '01M7WXCJFCDRQA3J4WW4HKBB2W', rev: 1, accessEpoch: '0', anchor: 'q1', excerpt: '2/5', direction: 'support' };
 const hypothesis = { category: 'hypothesis', action: 'remember', scope: 'general', text: '可能把分母相加', evidence_refs: [evidence] };
-const discoverable = ['schedule_followup', 'evolve_graph', 'refresh_living_slots', 'notion_read', 'save_method_template'];
+const discoverable = ['schedule_followup', 'evolve_graph', 'refresh_living_slots', 'external_source_read', 'save_method_template'];
 
 const binding = (execute: LearningTools['execute']): LearningTools => ({
   definitions: {

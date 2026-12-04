@@ -17,10 +17,10 @@ export {
 } from './crisis-support.ts';
 export { first45Answer, first45Diagnostic, first45Histories, first45Question } from './examples.ts';
 export {
-  executeNotionRead, notionReadDefinition, notionReadWriteKeys, parseNotionReadArgs,
-  type NotionReadBlock, type NotionReadDiff, type NotionReadHostOutcome, type NotionReadHostPort,
-  type NotionReadInput, type NotionReadOutput, type UnchangedNotionReadSnapshot,
-} from './notion-read-tool.ts';
+  executeExternalSourceRead, externalSourceReadDefinition, externalSourceReadToolName, externalSourceReadWriteKeys, parseExternalSourceReadArgs,
+  type ExternalSourceReadBlock, type ExternalSourceReadDiff, type ExternalSourceReadHostOutcome, type ExternalSourceReadHostPort,
+  type ExternalSourceReadInput, type ExternalSourceReadOutput, type UnchangedExternalSourceReadSnapshot,
+} from './external-source-read-tool.ts';
 export {
   runCompanionTurn, runCompanionAgent, type CompanionMessage, type CompanionTurnOptions, type StudyAgentOptions,
 } from './skills/companion-skill.ts';

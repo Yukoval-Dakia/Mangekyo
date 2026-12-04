@@ -373,7 +373,13 @@ function factKindFrom(type: string, data: Record<string, unknown>): string {
     case 'plan.organizerTask': return 'task';
     case 'activity.studyTurn': return 'discussion';
     case 'companion.memoryAssertion': return 'misconception';
-    case 'capture.source': return str(data.kind) === 'notion' ? 'notion' : 'material';
+    case 'capture.source': {
+      const k = str(data.kind);
+      return (k === 'external' || typeof data.sourceSelectionId === 'string' || typeof data.connectorId === 'string' ||
+        (k !== '' && !['photo', 'pdf', 'text', 'document', 'url', 'voice', 'anki', 'paper-return'].includes(k)))
+        ? 'external'
+        : 'material';
+    }
     default: return 'record';
   }
 }
@@ -1378,7 +1384,7 @@ const ORIGIN_BADGE_BY_KIND: Readonly<Record<string, string>> = {
   paper: '试卷',
   attempt: '作答',
   discussion: '对话',
-  notion: 'Notion',
+  external: '外部来源',
   discipline: '学科',
   concept: '概念',
   method: '概念',
@@ -1393,7 +1399,7 @@ function originBadgeOf(kind: string): string {
 }
 
 function defaultUpstreamRelation(fact: RawFlowFact, kind: string): string {
-  if (kind === 'notion') return '来自 Notion';
+  if (kind === 'external') return '来自外部来源';
   if (fact.type === 'capture.source') return '来自交入原件';
   switch (kind) {
     case 'material': return '来自原件';
@@ -1427,7 +1433,7 @@ function defaultDerivedRelation(kind: string): string {
 
 function provenanceHref(fact: RawFlowFact, factsById: ReadonlyMap<string, RawFlowFact>): string | null {
   const kind = factKind(fact);
-  if (kind === 'notion') return null;
+  if (kind === 'external') return null;
   return recordHref(fact, factsById);
 }
 
@@ -1437,7 +1443,7 @@ function factExcerpt(fact: RawFlowFact): string | undefined {
   return raw ? clip(raw, 120) : undefined;
 }
 
-const UPLOADED_ORIGIN_KINDS = new Set(['material', 'notion', 'textbook', 'discussion']);
+const UPLOADED_ORIGIN_KINDS = new Set(['material', 'external', 'textbook', 'discussion']);
 
 const ONBOARDING_PROVENANCE_ENTRY: RecordFlowProvenance = {
   id: 'onboarding',

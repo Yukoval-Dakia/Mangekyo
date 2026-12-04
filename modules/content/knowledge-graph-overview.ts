@@ -22,14 +22,14 @@ export type ContentReadScope = {
 export type KnowledgeGraphOverviewAccess = KnowledgeReadAccess & {
   readonly preloadFollowing?: (ids: readonly FactId[]) => Promise<void>;
   readonly verifyLegacyBasis?: (id: FactId, fact: FactSnapshot) => Promise<boolean>;
-  readonly openNotionSource?: (fact: FactSnapshot) => Promise<FactSnapshot | undefined>;
+  readonly openExternalSource?: (fact: FactSnapshot) => Promise<FactSnapshot | undefined>;
 };
 
 export type KnowledgeGraphNodeCounts = {
   readonly questions: number;
   readonly textbooks: number;
   readonly notes: number;
-  readonly notionBlocks: number;
+  readonly externalBlocks: number;
 };
 
 export type KnowledgeGraphMastery = {
@@ -143,15 +143,18 @@ function factTitle(fact: FactSnapshot): string {
   return fact.ref.id;
 }
 
-function isNotionFact(fact: FactSnapshot): boolean {
+function isExternalSourceFact(fact: FactSnapshot): boolean {
   if (fact.type !== 'capture.source') return false;
-  try { return record(fact.value).kind === 'notion'; } catch { return false; }
+  try {
+    const rec = record(fact.value);
+    return rec.kind === 'external' || typeof rec.sourceSelectionId === 'string' || typeof rec.connectorId === 'string';
+  } catch { return false; }
 }
 
-async function verifyNotion(access: KnowledgeGraphOverviewAccess, fact: FactSnapshot) {
-  if (!isNotionFact(fact)) return fact;
-  if (!access.openNotionSource) return undefined;
-  return access.openNotionSource(fact);
+async function verifyExternalSource(access: KnowledgeGraphOverviewAccess, fact: FactSnapshot) {
+  if (!isExternalSourceFact(fact)) return fact;
+  if (!access.openExternalSource) return undefined;
+  return access.openExternalSource(fact);
 }
 
 export async function readAuthorizedKnowledgeGraph(
@@ -201,12 +204,12 @@ export async function readAuthorizedKnowledgeGraph(
   const nodeMap = new Map<FactId, Omit<KnowledgeGraphNodeDraft, 'counts'>>();
   const aliasToCanonical = new Map<FactId, FactId>();
   const countsByConcept = new Map<FactId, {
-    questions: Set<string>; textbooks: Set<string>; notes: Set<string>; notionBlocks: Set<string>;
+    questions: Set<string>; textbooks: Set<string>; notes: Set<string>; externalBlocks: Set<string>;
   }>();
   const ensureCounts = (id: FactId) => {
     let bucket = countsByConcept.get(id);
     if (!bucket) {
-      bucket = { questions: new Set(), textbooks: new Set(), notes: new Set(), notionBlocks: new Set() };
+      bucket = { questions: new Set(), textbooks: new Set(), notes: new Set(), externalBlocks: new Set() };
       countsByConcept.set(id, bucket);
     }
     return bucket;
@@ -277,10 +280,10 @@ export async function readAuthorizedKnowledgeGraph(
       return;
     }
     const fact = await readKnowledgeUse(access, use);
-    const checkedNotion = await verifyNotion(access, fact);
-    if (!checkedNotion) return;
-    if (isNotionFact(fact)) {
-      bucket.notionBlocks.add(`${fact.ref.id}#${resource.blockId ?? ''}`);
+    const checkedExternal = await verifyExternalSource(access, fact);
+    if (!checkedExternal) return;
+    if (isExternalSourceFact(fact)) {
+      bucket.externalBlocks.add(`${fact.ref.id}#${resource.blockId ?? ''}`);
       return;
     }
     if (resource.kind === 'chapter') {
@@ -308,12 +311,12 @@ export async function readAuthorizedKnowledgeGraph(
         const opened = await openKnowledgeWalkEdge(access, id, { mode: 'following', classifyMalformed: true });
         if (!opened) continue;
         const { fact, original, projected } = opened;
-        let notionOk = true;
+        let externalOk = true;
         for (const use of original.sourceUses) {
           const src = await readKnowledgeUse(access, use);
-          if (!await verifyNotion(access, src)) { notionOk = false; break; }
+          if (!await verifyExternalSource(access, src)) { externalOk = false; break; }
         }
-        if (!notionOk) continue;
+        if (!externalOk) continue;
         let verificationMethod: string | null = null;
         if (original.verification) {
           const proof = await readKnowledgeUse(access, original.verification);
@@ -443,11 +446,11 @@ export async function readAuthorizedKnowledgeGraph(
       if (row.type === createKnowledgeEdgeCommand) {
         const { edge, purpose } = parseEdgeWrite(row.input);
         const opened = await verifyKnowledgeEdgeProposal(access, edge, purpose);
-        let notionOk = true;
+        let externalOk = true;
         for (const fact of opened) {
-          if (!await verifyNotion(access, fact)) { notionOk = false; break; }
+          if (!await verifyExternalSource(access, fact)) { externalOk = false; break; }
         }
-        if (!notionOk) continue;
+        if (!externalOk) continue;
         const lookup = (use: KnowledgeSourceUse) =>
           opened.find(fact => fact.ref.id === use.id && fact.ref.rev === use.rev) ??
           opened.find(fact => fact.ref.id === use.id && fact.ref.rev > use.rev);
@@ -498,7 +501,7 @@ export async function readAuthorizedKnowledgeGraph(
         const parsed = parseCreateKnowledgeEntity(row.input);
         for (const use of parsed.sources) {
           const src = await readKnowledgeUse(access, use);
-          if (!await verifyNotion(access, src)) throw new KnowledgeEdgeBasisError('Notion 依据不可用。');
+          if (!await verifyExternalSource(access, src)) throw new KnowledgeEdgeBasisError('外部来源依据不可用。');
         }
         pendingProposals.push({
           proposalId: row.id, commandType: row.type, status: 'pending', createdTick: row.createdTick,
@@ -537,7 +540,7 @@ export async function readAuthorizedKnowledgeGraph(
           questions: bucket.questions.size,
           textbooks: bucket.textbooks.size,
           notes: bucket.notes.size,
-          notionBlocks: bucket.notionBlocks.size,
+          externalBlocks: bucket.externalBlocks.size,
         },
       };
     });

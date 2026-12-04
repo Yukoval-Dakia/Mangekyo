@@ -28,7 +28,7 @@ const STATE_LABELS: Readonly<Record<string, string>> = {
   running: "进行中", queued: "排队中", waiting: "等待中", blocked: "已暂停",
 };
 const HANDOFF_CHANNELS: Readonly<Record<string, string>> = {
-  night_chain: "后台学习整理", research: "后台学习整理", retention: "记忆保持", notion: "Notion 同步",
+  night_chain: "后台学习整理", research: "后台学习整理", retention: "记忆保持", external_source: "外部来源同步", notion: "外部来源同步",
 };
 const HANDOFF_STATUS: Readonly<Record<string, string>> = {
   completed: "已完成", ready: "已就绪", synced: "已同步", observed: "已核对", confirmed: "已确认", missed: "未命中", failed: "未完成",
@@ -40,7 +40,7 @@ const USAGE_CALL_LABELS: Readonly<Record<string, string>> = {
   "vision-ocr": "试卷视觉识题", "workbook-rubric": "作业评阅", "teaching-model": "同伴对话",
   "intake-mineru": "云端文档提取", "research-worker-v1": "后台教研执行", "background-research-scout-v1": "后台教研探查",
   "question-independent-solve": "题库独立解答", "question-contract-validation": "题库格式校验", "question-meta-gardening": "题库信息整理",
-  "notion-access-denial": "Notion 访问拦截", "notion-request": "Notion 同步", "onboarding-setup": "学习画像初始化", "knowledge-maintenance-v1": "知识库巡检维护",
+  "external-source-denial": "外部来源访问拦截", "external-source-request": "外部来源同步", "notion-access-denial": "外部来源访问拦截", "notion-request": "外部来源同步", "onboarding-setup": "学习画像初始化", "knowledge-maintenance-v1": "知识库巡检维护",
 };
 
 const isSpaHref = (href: string | null | undefined): href is string => typeof href === "string" && isSafeInternalHref(href);

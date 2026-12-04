@@ -34,7 +34,8 @@ import {
 } from '../host-core/endpoint-kit.ts';
 import { parseRequest, purpose as teaching, studioHost, studioLearner } from '../host-core/identity.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../host-core/record-flow.ts';
-import { checkStudioNotionFact, confirmNotionRead, type CheckNotionRead } from './notion.ts';
+import type { ExternalSourceCheck } from '../../kernel/src/host-api.ts';
+import { checkStudioExternalFact, confirmExternalSourceRead } from '../host-core/external-source-host.ts';
 import { resolveSource } from './source-read.ts';
 import { readTextbookMinefield } from './textbook-minefield.ts';
 import { textbookMasteryPulse, type TextbookPulseHost } from './textbook-pulse.ts';
@@ -82,8 +83,8 @@ export function openTextbook(
   const translateRead = translateError('read');
   const translateWrite = translateError('write');
 
-  async function checkFactSources(tx: ReadTransaction, check: CheckNotionRead, fact: FactSnapshot) {
-    await checkStudioNotionFact(tx, fact, 'storage', 'learner');
+  async function checkFactSources(tx: ReadTransaction, check: ExternalSourceCheck, fact: FactSnapshot) {
+    await checkStudioExternalFact(tx, fact, 'storage', 'learner');
     const sources: FactSnapshot[] = [fact];
     if (fact.type === textbookPageType) {
       const page = textbookPageFrom(fact);
@@ -95,7 +96,7 @@ export function openTextbook(
     for (const source of sources) await check(source);
   }
 
-  async function readFact(tx: ReadTransaction, check: CheckNotionRead, use: string, id: string, rev?: unknown) {
+  async function readFact(tx: ReadTransaction, check: ExternalSourceCheck, use: string, id: string, rev?: unknown) {
     const fact = await createCommandReadContext(tx, use).fact(
       pageId(id),
       rev === undefined ? { mode: 'following' } : { mode: 'pinned', rev: revision(rev) },
@@ -106,17 +107,17 @@ export function openTextbook(
 
   const runRead = <T>(
     learner: LearnerId,
-    fn: (tx: ReadTransaction, check: CheckNotionRead) => Promise<T>,
+    fn: (tx: ReadTransaction, check: ExternalSourceCheck) => Promise<T>,
     onError = translateRead,
-    publish?: (tx: DbTransaction, check: CheckNotionRead) => Promise<T>,
-  ) => confirmNotionRead(db, learner, fn, publish).catch(onError);
+    publish?: (tx: DbTransaction, check: ExternalSourceCheck) => Promise<T>,
+  ) => confirmExternalSourceRead(db, learner, fn, publish).catch(onError);
 
-  const checkedFactReader = (tx: ReadTransaction, check: CheckNotionRead, use: string): Pick<ReadContext, 'fact'> => ({
+  const checkedFactReader = (tx: ReadTransaction, check: ExternalSourceCheck, use: string): Pick<ReadContext, 'fact'> => ({
     fact: (async <Value = Json>(id: FactId, options: Parameters<ReadContext['fact']>[1]) =>
       readFact(tx, check, use, id, options.mode === 'pinned' ? options.rev : undefined)) as ReadContext['fact'],
   });
 
-  async function previewProposal(tx: ReadTransaction, check: CheckNotionRead, input: unknown) {
+  async function previewProposal(tx: ReadTransaction, check: ExternalSourceCheck, input: unknown) {
     const edit = parseTextbookRevision(input);
     const read = checkedFactReader(tx, check, teaching);
     const pinned = await readFact(tx, check, teaching, edit.id, edit.expectedRev);
@@ -124,7 +125,7 @@ export function openTextbook(
     return previewTextbookRevision({ learner: tx.learner, read }, edit);
   }
 
-  async function proposalView(tx: ReadTransaction, check: CheckNotionRead, proposal: { id: CommandId; input: unknown; state: 'pending' | 'confirmed' | 'rejected' | 'conflict' }) {
+  async function proposalView(tx: ReadTransaction, check: ExternalSourceCheck, proposal: { id: CommandId; input: unknown; state: 'pending' | 'confirmed' | 'rejected' | 'conflict' }) {
     const edit = parseTextbookRevision(proposal.input);
     const { base, items: rawItems } = await previewProposal(tx, check, proposal.input);
     const current = await readFact(tx, check, STORAGE, base.id);
@@ -199,7 +200,7 @@ export function openTextbook(
       const learner = scopedLearner(input.learner);
       const id = parseInput(() => pageId(input.id));
       const proposalKey = commandId(proposalId);
-      const read = async (tx: ReadTransaction, check: CheckNotionRead) => {
+      const read = async (tx: ReadTransaction, check: ExternalSourceCheck) => {
         const [proposal] = await readCommandProposals(tx, reviseTextbookCommand, { id }, proposalKey);
         if (!proposal) throw requestError(404, '找不到教材提议。');
         return proposalView(tx, check, proposal);

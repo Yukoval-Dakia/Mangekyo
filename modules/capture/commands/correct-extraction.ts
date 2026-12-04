@@ -1,7 +1,7 @@
 import { defineCommand } from '@mangekyo/kernel';
 import { extractionAnchor, extractionTarget } from '../extraction.ts';
 import { captureText } from '../parse.ts';
-import { captureSourceType, sourceEnvelope, type Block } from '../source.ts';
+import { captureSourceType, isExternalSourceData, sourceEnvelope, type Block } from '../source.ts';
 
 export default defineCommand({
   type: 'capture.correctExtraction',
@@ -15,7 +15,7 @@ export default defineCommand({
     if (fact.type !== captureSourceType || fact.ref.rev !== rev) throw new Error('原件版本已变更。');
     const source = sourceEnvelope(fact.value);
     const block = extractionAnchor(source, blockId, anchor);
-    if (!block || source.kind === 'notion') throw new Error('找不到可以更正的块。');
+    if (!block || isExternalSourceData(source)) throw new Error('找不到可以更正的块。');
     const { kind, layer, itemId, slotId, crop_ref } = block.body;
     const correction: Block = { ...block, body: {
       kind, layer, ...(itemId ? { itemId } : {}), ...(slotId ? { slotId } : {}), ...(crop_ref ? { crop_ref } : {}),

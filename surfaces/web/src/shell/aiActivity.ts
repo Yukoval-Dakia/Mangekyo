@@ -20,7 +20,7 @@ export type AiRunningItem = {
 
 export type AiHandoffItem = {
   id: string;
-  channel?: "night_chain" | "research" | "retention" | "notion" | string;
+  channel?: "night_chain" | "research" | "retention" | "external_source" | "notion" | string;
   kind?: string;
   status: string;
   title?: string;

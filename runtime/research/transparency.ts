@@ -10,7 +10,8 @@ import { effectBudgetUsage } from '../../kernel/src/work/effects.ts';
 import { mapConceptForecastInputs, readConceptAttemptEvidence } from '../../modules/activity/concept-evidence.ts';
 import { projectGraphMastery, withCapturedPaperReview } from '../../modules/activity/graph-mastery-evidence.ts';
 import { studyTurn } from '../../modules/activity/values.ts';
-import { readActiveNotionSelectionSummary } from '../../modules/capture/notion-source.ts';
+import type { ExternalSourceCheck } from '../../kernel/src/host-api.ts';
+import { readActiveExternalSelectionSummary } from '../../modules/capture/external-source.ts';
 import { projectRetentionHandoff, readAiActivity } from '../../modules/companion/ai-activity.ts';
 import { openObjectiveCitations } from '../host-core/studio-reads.ts';
 import type { MemoryNetworkView } from '../../modules/companion/memory-network.ts';
@@ -32,8 +33,8 @@ import { loadAuthorizedRecordFlowSnapshot } from '../host-core/record-flow.ts';
 import { readCurrentQuestionVerification } from '../knowledge/iqdb-verification.ts';
 import { createKnowledgeGraphAccess } from '../knowledge/knowledge-graph.ts';
 import {
-  createNotionReader, hasRemoteNotion, notionReadScope, savedNotionWitnesses, verifyNotionFact, type CheckNotionRead,
-} from '../knowledge/notion.ts';
+  createExternalSourceReader, externalSourceReadScope, hasRemoteExternalSource, savedExternalSourceWitnesses, verifyExternalSourceFact,
+} from '../host-core/external-source-host.ts';
 import type { TextbookPulseHost } from '../knowledge/textbook-pulse.ts';
 import { readAuthorizedRetention } from './learner-radar.ts';
 import { readWorksheetById, researchReader } from './research-sources.ts';
@@ -256,23 +257,23 @@ export function openTransparency(
   pulseHost?: TextbookPulseHost,
   learner: LearnerId = studioLearner,
   extras?: {
-    readonly gardening?: (tx: ReadTransaction, check: CheckNotionRead) => Promise<unknown>;
+    readonly gardening?: (tx: ReadTransaction, check: ExternalSourceCheck) => Promise<unknown>;
     readonly services?: StudioCrossDomainServices;
   },
 ) {
   const settingsId = factId(stableId('research-settings', learner));
-  const readScope = <T>(run: (tx: ReadTransaction, check: CheckNotionRead) => Promise<T>) =>
-    notionReadScope(db, learner, { readOnly: true }).read(run);
+  const readScope = <T>(run: (tx: ReadTransaction, check: ExternalSourceCheck) => Promise<T>) =>
+    externalSourceReadScope(db, learner, { readOnly: true }).read(run);
   const readFactsClock = async (tx: ReadTransaction) =>
     ((await tx.query<{ clock: string | null }>('SELECT max(changed_tick)::text AS clock FROM facts WHERE learner_id=$1', [tx.learner])).rows[0]?.clock ?? '0') as Tick;
-  const gatedReader = (tx: ReadTransaction, readers: ReturnType<typeof snapshotFactReaders>, use: string, check: CheckNotionRead) =>
-    createNotionReader(tx, { purpose: use, check, remoteOnly: true, base: readers(use, () => true) });
-  const notionCheck = (tx: ReadTransaction, use: string, check: CheckNotionRead) => async (fact: FactSnapshot) =>
-    Boolean(await readable(() => verifyNotionFact(tx, fact, use, check, true)));
-  const hypothesisCheck = (check: CheckNotionRead): CheckNotionRead => async fact => {
-    if (hasRemoteNotion()) await check(fact);
+  const gatedReader = (tx: ReadTransaction, readers: ReturnType<typeof snapshotFactReaders>, use: string, check: ExternalSourceCheck) =>
+    createExternalSourceReader(tx, { purpose: use, check, remoteOnly: true, base: readers(use, () => true) });
+  const externalCheck = (tx: ReadTransaction, use: string, check: ExternalSourceCheck) => async (fact: FactSnapshot) =>
+    Boolean(await readable(() => verifyExternalSourceFact(tx, fact, use, check, true)));
+  const hypothesisCheck = (check: ExternalSourceCheck): ExternalSourceCheck => async fact => {
+    if (hasRemoteExternalSource()) await check(fact);
   };
-  const hypothesisReaders = (tx: ReadTransaction, check: CheckNotionRead) => ({
+  const hypothesisReaders = (tx: ReadTransaction, check: ExternalSourceCheck) => ({
     openHypothesisObject: (data: unknown) =>
       requireService(extras?.services, 'openHypothesisObject')(tx, data, () => true, hypothesisCheck(check)) as Promise<
         Awaited<ReturnType<Parameters<typeof readMemoryOverview>[2]['openHypothesisObject']>>
@@ -280,12 +281,12 @@ export function openTransparency(
     openObjectiveCitations: (refs: Parameters<typeof openObjectiveCitations>[1]) =>
       openObjectiveCitations(tx, refs, teachingPurpose, () => true),
   });
-  const graphAccess = (tx: ReadTransaction, read: ReturnType<typeof gatedReader>, use: string, check: CheckNotionRead) =>
+  const graphAccess = (tx: ReadTransaction, read: ReturnType<typeof gatedReader>, use: string, check: ExternalSourceCheck) =>
     createKnowledgeGraphAccess(tx, read, use, check, read.preloadFollowing);
-  const readRetention = (tx: ReadTransaction, check: CheckNotionRead, callerPurpose = teachingPurpose) =>
-    readAuthorizedRetention(tx, { callerPurpose, maySend: () => true }, notionCheck(tx, callerPurpose, check));
+  const readRetention = (tx: ReadTransaction, check: ExternalSourceCheck, callerPurpose = teachingPurpose) =>
+    readAuthorizedRetention(tx, { callerPurpose, maySend: () => true }, externalCheck(tx, callerPurpose, check));
 
-  async function readMasterySnapshot(tx: ReadTransaction, use: string, check: CheckNotionRead, asOf: string, retentionUse = teachingPurpose) {
+  async function readMasterySnapshot(tx: ReadTransaction, use: string, check: ExternalSourceCheck, asOf: string, retentionUse = teachingPurpose) {
     const readers = snapshotFactReaders(tx);
     const read = gatedReader(tx, readers, use, check);
     const readCtx = { ...createCommandReadContext(tx, use), fact: read.fact };
@@ -355,18 +356,18 @@ export function openTransparency(
   }
 
   return {
-    masterySnapshot: (tx: ReadTransaction, check: CheckNotionRead, asOf: string) =>
+    masterySnapshot: (tx: ReadTransaction, check: ExternalSourceCheck, asOf: string) =>
       readMasterySnapshot(tx, 'storage', check, asOf, 'storage'),
 
     examForecast: () => {
       const asOf = new Date().toISOString();
       const day = microDrillDayFor(asOf);
-      const gather = async (tx: ReadTransaction, check: CheckNotionRead) =>
+      const gather = async (tx: ReadTransaction, check: ExternalSourceCheck) =>
         gatherExamScoreForecast(tx, asOf, await readExamForecastTarget(tx, day), async () => {
           const snap = await readMasterySnapshot(tx, 'storage', check, asOf, 'storage');
           return snap as unknown as ExamEvidence;
         });
-      return notionReadScope(db, learner).read(
+      return externalSourceReadScope(db, learner).read(
         gather,
         async (tx, check) => freezeExamScoreForecast(tx, asOf, await gather(tx, check)),
       );
@@ -410,7 +411,7 @@ export function openTransparency(
         undoTokenFor: claimUndoToken,
         ...hypothesisReaders(tx, check),
         openUnderstandingCitations: refs => openUnderstandingCitations(tx, refs, 'storage'),
-        checkObjectScopeFact: notionCheck(tx, 'storage', check),
+        checkObjectScopeFact: externalCheck(tx, 'storage', check),
         isRevocableCompanionTurn: fact =>
           fact.type === 'activity.studyTurn' && !fact.purpose.includes('all') && studyTurn(fact.value).caseId === 'companion',
         readCalibration: async () =>
@@ -418,7 +419,7 @@ export function openTransparency(
       });
       const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, {
         purpose: 'storage',
-        include: async (_tx: ReadTransaction, fact: FactSnapshot) => notionCheck(tx, 'storage', check)(fact),
+        include: async (_tx: ReadTransaction, fact: FactSnapshot) => externalCheck(tx, 'storage', check)(fact),
       });
       const networkHost = requireService(extras?.services, 'openMemoryNetwork')(db) as {
         readNetwork: (input: Record<string, unknown>) => Promise<MemoryNetworkView>;
@@ -457,13 +458,13 @@ export function openTransparency(
           settingsId,
           readResearch,
           isUnavailable: isFactUnavailable,
-          verifyFact: notionCheck(tx, researchPurpose, check),
+          verifyFact: externalCheck(tx, researchPurpose, check),
         }),
         projectTrace: projectArtifactMountTrace,
         async validateTurnManifest(rawManifest: unknown) {
           const manifest = await readable(async () => parseManifest(rawManifest)).catch(() => undefined);
           if (!manifest || (await revalidateManifest(tx, manifest, teachingPurpose)).kind !== 'valid') return undefined;
-          for (const w of await savedNotionWitnesses(tx, manifest.inputs)) {
+          for (const w of await savedExternalSourceWitnesses(tx, manifest.inputs)) {
             const f = await readable(() => readTeaching.fact(factId(w.id), { mode: 'pinned', rev: w.rev as Revision }));
             if (!f || f.accessEpoch !== w.epoch) return undefined;
           }
@@ -484,8 +485,8 @@ export function openTransparency(
           const { forecasts, reconciliations } = await readRetention(tx, check);
           return [...forecasts, ...reconciliations].map(({ view }) => projectRetentionHandoff(view));
         },
-        openNotionSelection: (selectionId: string) =>
-          readActiveNotionSelectionSummary(
+        openExternalSelection: (selectionId: string) =>
+          readActiveExternalSelectionSummary(
             tx,
             createCommandReadContext(tx, 'storage'),
             id => readable(() => readStorage.fact(id, { mode: 'following' })),

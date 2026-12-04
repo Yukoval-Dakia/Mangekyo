@@ -1,43 +1,43 @@
-import { createCommandReadContext, FactReadDeniedError, isFactUnavailable, type ReadTransaction } from '../../kernel/src/index.ts';
+import { createCommandReadContext, FactReadDeniedError, isFactUnavailable, type ExternalSourceCheck, type ReadTransaction } from '../../kernel/src/index.ts';
 import { reopenControlledHelpBasis } from '../../modules/activity/help-exposure-values.ts';
 import { retentionTeachingPurpose } from '../../modules/activity/retention-posttest.ts';
 import type { SourceRefV1 } from '../../modules/activity/source-values.ts';
 import { workbookEvidenceReader } from '../../modules/activity/workbook-evidence-reader.ts';
-import type { SelectedNotionAccess } from '../../modules/capture/notion-source.ts';
-import { captureSourceType, sourceEnvelope } from '../../modules/capture/source.ts';
+import { ExternalSelectionUnavailable, type SelectedExternalAccess } from '../../modules/capture/external-source.ts';
+import { captureSourceType, isExternalSourceData, sourceEnvelope } from '../../modules/capture/source.ts';
 import { assetType } from '../../modules/content/asset.ts';
 import { knowledgeEdgeType, workspaceEntryType } from '../../modules/content/knowledge-edge.ts';
 import { registerStudioService, requireService, type StudioCrossDomainServices } from '../host-core/context.ts';
 import { RequestError } from '../host-core/endpoint-kit.ts';
 import { openKnowledgeEdge } from '../knowledge/knowledge-graph.ts';
-import { readStudioNotionSource, type CheckNotionRead } from '../knowledge/notion.ts';
+import { readStudioExternalSource } from '../host-core/external-source-host.ts';
 import { resolveSource, type SourceTrack, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { readPosttestIssuance, type PosttestFactReader } from './retention-posttest.ts';
 
 export const retentionPurpose = retentionTeachingPurpose;
 export { retentionExposure } from '../../modules/activity/evidence-slice.ts';
 
-export const workbookNotionAccess = (tx: ReadTransaction, purpose: string) =>
+export const workbookExternalAccess = (tx: ReadTransaction, purpose: string) =>
   purpose === retentionPurpose ? { purpose: 'learning', recipientId: 'studio:learning-reader' } : { purpose, recipientId: tx.learner };
 
-export const isWorkbookNotionSource = (fact: { type: string; value: unknown }) =>
-  fact.type === captureSourceType && sourceEnvelope(fact.value).kind === 'notion';
+export const isWorkbookExternalSource = (fact: { type: string; value: unknown }) =>
+  fact.type === captureSourceType && isExternalSourceData(sourceEnvelope(fact.value));
 
 export function selectedWorkbookRead(
-  tx: ReadTransaction, purpose: string, sourceRead: SelectedNotionAccess['sourceRead'], check?: CheckNotionRead,
+  tx: ReadTransaction, purpose: string, sourceRead: SelectedExternalAccess['sourceRead'], check?: ExternalSourceCheck,
 ) {
-  const access = { ...workbookNotionAccess(tx, purpose), maySend: (fact: { ref: { learner: string } }) => fact.ref.learner === tx.learner };
+  const access = { ...workbookExternalAccess(tx, purpose), maySend: (fact: { ref: { learner: string } }) => fact.ref.learner === tx.learner };
   return {
     async fact(...args: Parameters<typeof sourceRead.fact>) {
       const fact = await sourceRead.fact(...args);
-      if (!isWorkbookNotionSource(fact)) return fact;
+      if (!isWorkbookExternalSource(fact)) return fact;
       try {
-        const authorized = await readStudioNotionSource(tx, ...args, access);
+        const authorized = await readStudioExternalSource(tx, ...args, access);
         await check?.(authorized);
         return authorized;
       } catch (error) {
-        if ((error instanceof RequestError && error.status === 403) || (error instanceof Error && error.message === 'Notion 选源不可用。')) {
-          throw new FactReadDeniedError('recipient', '本卷未获准读取此 Notion 页。');
+        if ((error instanceof RequestError && error.status === 403) || error instanceof ExternalSelectionUnavailable) {
+          throw new FactReadDeniedError('recipient', '本卷未获准读取此外部来源。');
         }
         throw error;
       }

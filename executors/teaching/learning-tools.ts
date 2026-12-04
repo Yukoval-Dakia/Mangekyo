@@ -12,7 +12,7 @@ import type { PythonRead, PythonReadValue } from './python-sdk.ts';
 
 export const hostedReads = ['search_learning', 'open_learning', 'read_context'] as const;
 export const hostedWrites = ['save_page', 'save_question', 'save_belief', 'save_edge', 'manage_activity'] as const;
-export const onDemandTools = ['schedule_followup', 'evolve_graph', 'refresh_living_slots', 'notion_read', 'save_method_template'] as const;
+export const onDemandTools = ['schedule_followup', 'evolve_graph', 'refresh_living_slots', 'external_source_read', 'save_method_template'] as const;
 
 export type HostedRead = typeof hostedReads[number];
 export type HostedWrite = typeof hostedWrites[number];
@@ -182,7 +182,7 @@ const saveMethodTemplateDefinition = tool('save_method_template',
   }, ['confirmedExcerpt','templateId','version','name','goal','disciplineTags','steps','observationRequirements']);
 
 export function learningHostDefinitions(manageBeliefs: boolean, allowedIntents: readonly string[],
-  artifact?: ToolDefinition, notionRead?: ToolDefinition, methodTemplates?: boolean): LearningTools['definitions'] {
+  artifact?: ToolDefinition, externalSourceRead?: ToolDefinition, methodTemplates?: boolean): LearningTools['definitions'] {
   return {
     search_learning:renamed('search_learning'),open_learning:renamed('open_learning'),
     read_context:tool('read_context','读取已授权学习上下文，intent 支持 radar、tutoring、conversation、planning、execution、history。从返回的 omitted.expand 可打开更多本轮已授权内容。当前只读当前视点。' +
@@ -200,7 +200,7 @@ export function learningHostDefinitions(manageBeliefs: boolean, allowedIntents: 
       action:{const:'mount_artifact'},...((artifact?.function.parameters.properties ?? {}) as object),
     },['action','view']),
     ...(artifact ? {mount_artifact:{...artifact,function:{...artifact.function,name:'mount_artifact' as const}}} : {}),
-    ...(notionRead ? {notion_read:{...notionRead,function:{...notionRead.function,name:'notion_read' as const}}} : {}),
+    ...(externalSourceRead ? {external_source_read:{...externalSourceRead,function:{...externalSourceRead.function,name:'external_source_read' as const}}} : {}),
   };
 }
 
@@ -226,7 +226,7 @@ const toolLabels: Record<string, string> = {
   save_memory: '记录学习记忆', save_question: '生成练习题草稿', save_edge: '关联知识图谱',
   save_relation: '关联知识图谱', record_observation: '记录学情观察', save_workspace: '保存学习记录',
   python: '运行 Python 验算', run_calculation: '运行 Python 验算', exa_search: '搜索公开参考资料',
-  notion_read: '读取 Notion 笔记', find_tools: '查找可用工具', open_tool_result: '展开工具结果',
+  external_source_read: '读取外部笔记', find_tools: '查找可用工具', open_tool_result: '展开工具结果',
   read_file: '读取工作区文件', write_file: '写入工作区文件', schedule_followup: '安排后续跟进',
   evolve_graph: '更新知识图谱', refresh_living_slots: '刷新活资产内容',
 };
@@ -263,7 +263,7 @@ const learningTarget = (tool: string, args: Record<string, unknown>): string => 
   if (tool === 'save_belief') return canonicalRef(args.supersedes ?? args.intent_key ?? args.category);
   if (tool === 'save_question') return canonicalRef(args.title);
   if (tool === 'read_context') return canonicalRef(args.intent);
-  if (tool === 'notion_read') return canonicalRef(args.source_id);
+  if (tool === 'external_source_read') return canonicalRef(args.source_id);
   if (tool === 'open_tool_result') return canonicalRef(args.handle);
   if (tool === 'run_calculation') return '';
   return canonicalRef(args.query ?? args.conceptId ?? args.kind ?? args.ref ?? args.id);
@@ -329,7 +329,7 @@ export function buildLearningToolSpecs(
   const wrapHosted = (def: ToolDefinition, discoverable: boolean): ToolSpec => {
     const name = def.function.name as HostedTool;
     const isRead = (hostedReads as readonly string[]).includes(name);
-    const access: ToolSpec['access'] = isRead ? 'read' : name === 'notion_read' ? a => a.refresh === true ? 'serial' : 'read' : a => host.writeKeys(name as HostedWrite, a) as ToolAccess;
+    const access: ToolSpec['access'] = isRead ? 'read' : name === 'external_source_read' ? a => a.refresh === true ? 'serial' : 'read' : a => host.writeKeys(name as HostedWrite, a) as ToolAccess;
     return {
       name, description: def.function.description, parameters: def.function.parameters, access, discoverable, journaled: false,
       label: toolDisplayLabel(name), summarizeArgs: a => toolCallSummary(name, a), recoveryTarget: a => learningTarget(name, a),

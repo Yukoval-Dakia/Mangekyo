@@ -17,7 +17,7 @@ import { assetType } from '../../modules/content/asset.ts';
 import { knowledgeEdgeType } from '../../modules/content/knowledge-edge.ts';
 import { purpose } from '../host-core/identity.ts';
 import { openKnowledgeEdge } from '../knowledge/knowledge-graph.ts';
-import { checkStudioNotionFact } from '../knowledge/notion.ts';
+import { checkStudioExternalFact } from '../host-core/external-source-host.ts';
 import { questionNegativeCurrent } from '../knowledge/question-exposure.ts';
 import { resolveSource, type SourceTrack, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 
@@ -86,7 +86,7 @@ async function confirmedAnswerDisplay(
         recipient: 'workspace', maySend, exactReadModes: true, track: (...w) => sources.push(w),
       })) continue;
       for (const fact of evidence) {
-        await checkStudioNotionFact(tx, fact, purpose, maySend);
+        await checkStudioExternalFact(tx, fact, purpose, maySend);
         sources.push([fact, 'following']);
       }
       for (const witness of sources) track(...witness);

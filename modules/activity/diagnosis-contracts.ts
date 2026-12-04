@@ -6,7 +6,7 @@ import type { WorkbookDiagnosisContext } from './workbook-views.ts';
 export type DiagnosisTrack = (fact: FactSnapshot, mode?: 'pinned' | 'following') => void;
 export type DiagnosisMaySend = (fact: FactSnapshot) => boolean;
 export type StudioDiagnosisAccess = {
-  purpose?: string; ownerNotionRead?: true; maySend: DiagnosisMaySend; track: DiagnosisTrack;
+  purpose?: string; ownerExternalRead?: true; maySend: DiagnosisMaySend; track: DiagnosisTrack;
   trackAssessment?: (basis: any) => void;
 };
 export type StudioDiagnosisDeps = FactReadChecks & {

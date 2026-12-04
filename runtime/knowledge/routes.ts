@@ -1,16 +1,14 @@
 import type { DurableJobManager } from '../../kernel/src/host-api.ts';
 import type { RoutePack } from '../host-core/context.ts';
-import { RequestError, requestError, sendJson, submittedWatermark } from '../host-core/endpoint-kit.ts';
+import { RequestError, submittedWatermark } from '../host-core/endpoint-kit.ts';
 import { studioLearner } from '../host-core/identity.ts';
 import type { openIqdb } from './iqdb.ts';
-import type { openStudioNotion } from './notion.ts';
 import type { openOrganizer } from './organizer.ts';
 import type { openTextbook } from './textbook.ts';
 import type { openRelationReview } from './workspace-relation.ts';
 
 export interface KnowledgeRouteDeps {
   readonly iqdb: ReturnType<typeof openIqdb>;
-  readonly notion: ReturnType<typeof openStudioNotion>;
   readonly textbook: ReturnType<typeof openTextbook>;
   readonly relationReview: ReturnType<typeof openRelationReview>;
   readonly organizer: ReturnType<typeof openOrganizer>;
@@ -19,10 +17,8 @@ export interface KnowledgeRouteDeps {
 }
 
 export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
-  const { iqdb, notion, textbook, relationReview, organizer, jobs, maintenanceShelf } = deps;
+  const { iqdb, textbook, relationReview, organizer, jobs, maintenanceShelf } = deps;
   const tb = (id: string) => ({ learner: studioLearner, id });
-  const notionCookie = (value: string, age: number, secure: boolean) =>
-    `notion_oauth=${value}; Path=/api/notion/oauth/callback; HttpOnly; SameSite=Lax; Max-Age=${age}${secure ? '; Secure' : ''}`;
   const parseRev = (url: URL) => {
     const rev = url.searchParams.has('rev') ? Number(url.searchParams.get('rev')) : undefined;
     if (rev !== undefined && (!Number.isInteger(rev) || rev < 1 || rev > 2147483647)) throw new RequestError(400, '教材版本无效。');
@@ -30,45 +26,12 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
   };
 
   return kit => {
-    const { raw, get, post, offline, getOne, putOne, postOne } = kit;
+    const { get, post, offline, getOne, putOne, postOne } = kit;
     get('/api/iqdb/questions', () => iqdb.questions());
     post('/api/iqdb/author', input => (jobs ? jobs.runAndWait('iqdb_author', input) : iqdb.author(input)), 201);
     putOne('/api/iqdb/questions/:ulid/teaching', (id, input) => iqdb.setTeaching(id, input));
     offline('/api/iqdb/proposals', (input, wm) => iqdb.proposals(input, wm), 201);
     offline('/api/iqdb/papers', (input, wm) => iqdb.papers(input, wm), 201);
-
-    get('/api/notion/settings', (_p, url) => notion.settings(url.host));
-    post('/api/notion/oauth/config', async (input, _p, req) => notion.saveRestConfig(input, req.headers.host));
-    post('/api/notion/oauth/start', async (input, _p, req, res) => {
-      if (input.connection === undefined || input.connection === 'rest') return notion.startOAuth(req.headers.host);
-      if (input.connection !== 'mcp') throw requestError(400, '请选择 Notion 连接方式。');
-      const binder = crypto.randomUUID();
-      const started = await notion.startOAuth(req.headers.host, binder);
-      res.setHeader('Set-Cookie', notionCookie(binder, 600, started.redirectUri.startsWith('https:')));
-      return { authorizeUrl: started.authorizeUrl };
-    });
-    post('/api/notion/oauth/disconnect', async input => {
-      if (input.confirmed !== true) throw requestError(400, '请确认断开 Notion 连接。');
-      if (input.connection === 'rest') return notion.disconnectRest();
-      if (input.connection === 'mcp') return notion.disconnectOAuth();
-      throw requestError(400, '请选择 Notion 连接方式。');
-    });
-    raw('GET', '/api/notion/oauth/callback', async (req, res, _p, url) => {
-      const binder = /(?:^|;\s*)notion_oauth=([a-f0-9-]+)(?:;|$)/.exec(req.headers.cookie ?? '')?.[1] ?? '';
-      const out = await notion.completeOAuth(url.searchParams, binder, req.headers.host)
-        .catch(() => ({ ok: false as const, reason: '未能完成 Notion 授权，请重试。' }));
-      const loc = out.ok
-        ? `/me?section=privacy&notion=${url.searchParams.get('state')?.startsWith('mcp-') ? 'connected' : 'rest-connected'}`
-        : `/me?section=privacy&notion=error&reason=${encodeURIComponent(out.reason)}`;
-      res.writeHead(302, {
-        Location: loc, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
-        'Set-Cookie': notionCookie('', 0, !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(url.host)),
-      }).end();
-    });
-    offline('/api/notion/selections/(grant|revoke|sync)', (input, _wm, [action]) => notion.mutate(action!, input));
-    offline('/api/notion/sources/:ulid/(purpose|retract)', (input, _wm, [id, action]) => notion.mutate(action!, input, id!));
-    raw('GET', '/api/notion/sources/:ulid', (_req, res, [id], url) => notion.read(id!, url.searchParams.get('view'), d => sendJson(res, 200, d)));
-    offline('/api/notion/mcp/verify', input => notion.verifyPage(input));
 
     getOne('/api/workspace/relations/proposals/:ulid', id => relationReview.proposal(id));
     postOne('/api/workspace/relations/proposals/:ulid', (id, { decision }) => {

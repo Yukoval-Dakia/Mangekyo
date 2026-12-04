@@ -46,7 +46,8 @@ import { loadRecordFlowSnapshot, readWorkspaceRecordFlow } from '../host-core/re
 import { loadSettings, readWorkspaceAccess, saveSettings, writeWorkspaceAccess } from '../host-core/settings.ts';
 import { bindWorkspaceAccessCatalog } from '../host-core/studio-reads.ts';
 import { openKnowledgeEdge, openKnowledgeEdgeEvidence } from '../knowledge/knowledge-graph.ts';
-import { confirmNotionRead, type CheckNotionRead } from '../knowledge/notion.ts';
+import type { ExternalSourceCheck } from '../../kernel/src/host-api.ts';
+import { confirmExternalSourceRead } from '../host-core/external-source-host.ts';
 import { resolveSource } from '../knowledge/source-read.ts';
 import { workspaceQuery } from '../research/workspace-read.ts';
 import { lexicalWorkspaceSql, trigramFunction } from '../research/workspace-search.ts';
@@ -61,7 +62,7 @@ export async function loadWorkspaceAccessRoutes(): Promise<Readonly<Record<strin
   return (await readWorkspaceAccess()).routes;
 }
 
-export async function notionTeachingRecipients() {
+export async function externalTeachingRecipients() {
   const [settings, stored] = await Promise.all([loadSettings(), readWorkspaceAccess()]);
   return providerViews(settings, stored).filter(view => view.authorized).map(p => ({
     id: modelRecipientId({ providerId: p.id, baseUrl: p.baseUrl, protocol: p.protocol, model: p.model }, stored.routes[p.id]!.revision),
@@ -70,7 +71,7 @@ export async function notionTeachingRecipients() {
   }));
 }
 
-async function resolveLearnerSources(tx: ReadTransaction, target: unknown, check: CheckNotionRead, track?: (fact: FactSnapshot) => void) {
+async function resolveLearnerSources(tx: ReadTransaction, target: unknown, check: ExternalSourceCheck, track?: (fact: FactSnapshot) => void) {
   const sources: FactSnapshot[] = [];
   const res = await resolveSource(tx, target, {
     recipient: 'learner',
@@ -131,7 +132,7 @@ export function openWorkspaceAccess(
     }
   };
 
-  async function readDisplay(tx: ReadTransaction, row: WorkspaceAccessRow, check: CheckNotionRead) {
+  async function readDisplay(tx: ReadTransaction, row: WorkspaceAccessRow, check: ExternalSourceCheck) {
     const purposes = purposesOf(row.purpose);
     const purpose = purposes[0];
     if (!purpose) return null;
@@ -216,7 +217,7 @@ export function openWorkspaceAccess(
       }
       const { limit, cursor, kind, query, types } = catalogInput(workspaceCatalogQuery, params);
       const [result, providers] = await Promise.all([
-        confirmNotionRead(db, studioLearner, async (tx, check) => {
+        confirmExternalSourceRead(db, studioLearner, async (tx, check) => {
           const trigram = query ? await trigramFunction(tx) : undefined;
           const rows = await listCatalogRows(tx, {
             types, kind, query, cursor, limit, assetType, studyRecordType,
@@ -263,7 +264,7 @@ export function openWorkspaceAccess(
         catch { throw requestError(400, '工作区版本引用无效。'); }
         const ref = sourceRefV1(input);
         if (ref?.fact.id !== itemId) throw requestError(400, '工作区版本引用无效。');
-        const record = await confirmNotionRead(db, studioLearner, async (tx, check) => {
+        const record = await confirmExternalSourceRead(db, studioLearner, async (tx, check) => {
           if (ref.fact.type === knowledgeEdgeType) return (await openKnowledgeEdge(tx, ref, { recipient: 'learner' }))?.value;
           if (ref.fact.type === knowledgeEdgeEvidenceType) return openKnowledgeEdgeEvidence(tx, ref, { recipient: 'learner' });
           let root: FactSnapshot | undefined;
@@ -282,7 +283,7 @@ export function openWorkspaceAccess(
         return record;
       }
       const { offset, limit } = catalogInput(workspaceCatalogPage, params);
-      return confirmNotionRead(db, studioLearner, async (tx, check) => {
+      return confirmExternalSourceRead(db, studioLearner, async (tx, check) => {
         const row = await currentRow(tx, itemId);
         if (!row || !allowedTypes.has(row.type) || (row.type === studyRecordType && syntheticStudyRecords.has(row.id))) {
           throw requestError(404, '找不到这条学习记录。');

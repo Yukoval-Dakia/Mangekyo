@@ -240,6 +240,8 @@ export function createLocalSpaHttpServer(options: {
   readonly spaPages: ReadonlySet<string>;
   readonly spaPageRegex: RegExp;
   readonly oauthCallbackPath?: string;
+  readonly oauthCallbackPaths?: readonly string[];
+  readonly oauthCallbackPattern?: RegExp;
   readonly routes: readonly CompiledHttpRoute[];
   readonly beforeRoutes?: (req: IncomingMessage, res: ServerResponse, path: string, method: string | undefined) => Promise<boolean>;
   readonly makeError: HttpStatusErrorFactory;
@@ -270,10 +272,13 @@ export function createLocalSpaHttpServer(options: {
       const url = new URL(req.url ?? '/', 'http://' + host);
       const path = url.pathname;
       const method = req.method;
+      const isOAuthCallback =
+        (options.oauthCallbackPath !== undefined && path === options.oauthCallbackPath) ||
+        (options.oauthCallbackPaths !== undefined && options.oauthCallbackPaths.includes(path)) ||
+        (options.oauthCallbackPattern !== undefined && options.oauthCallbackPattern.test(path));
       const isPageGet =
         method === 'GET' &&
-        ((path !== '/api' && !path.startsWith('/api/')) ||
-          (options.oauthCallbackPath !== undefined && path === options.oauthCallbackPath));
+        ((path !== '/api' && !path.startsWith('/api/')) || isOAuthCallback);
       const allowedOrigin =
         !origin ||
         origin === 'http://' + host ||
@@ -294,7 +299,7 @@ export function createLocalSpaHttpServer(options: {
       if (
         accessToken &&
         (path === '/api' || path.startsWith('/api/')) &&
-        (options.oauthCallbackPath === undefined || path !== options.oauthCallbackPath)
+        !isOAuthCallback
       ) {
         const bearer = /^\s*Bearer\s+(\S+)\s*$/i.exec(req.headers.authorization ?? '')?.[1];
         const cookieToken = /(?:^|;\s*)mangekyo_token=([^;\s]+)/.exec(req.headers.cookie ?? '')?.[1];

@@ -2,7 +2,6 @@ export * from './iqdb.ts';
 export * from './iqdb-verification.ts';
 export * from './kb-gardening.ts';
 export * from './knowledge-graph.ts';
-export * from './notion.ts';
 export * from './organizer.ts';
 export * from './public-link-route.ts';
 export * from './question-exposure.ts';

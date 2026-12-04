@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
+import { connectorOAuthCallbackPaths, createDefaultConnectorRegistry } from './connectors.ts';
 import {
   compilePattern, createStudioRouteKit, isRequestError, readJsonBody, requestError, sendJson,
   type RoutePack,
@@ -29,6 +30,7 @@ export type HostCoreHttpOptions = {
   readonly spaPages?: ReadonlySet<string>;
   readonly spaPageRegex?: RegExp;
   readonly oauthCallbackPath?: string;
+  readonly oauthCallbackPaths?: readonly string[];
   readonly customErrorResponse?: (error: unknown) => { readonly status: number; readonly body: unknown } | undefined;
   readonly isExpectedRequestError?: (error: unknown) =>
     | { readonly status: number; readonly message: string; readonly responseCode?: string }
@@ -47,7 +49,9 @@ export function createHostCoreHttp(options: HostCoreHttpOptions) {
     webDistRoot: options.webDistRoot ?? studioWebDistRoot,
     spaPages: options.spaPages ?? studioSpaPages,
     spaPageRegex: options.spaPageRegex ?? studioSpaPageRegex,
-    oauthCallbackPath: options.oauthCallbackPath ?? '/api/notion/oauth/callback',
+    ...(options.oauthCallbackPath ? { oauthCallbackPath: options.oauthCallbackPath } : {}),
+    oauthCallbackPaths: options.oauthCallbackPaths ?? connectorOAuthCallbackPaths(createDefaultConnectorRegistry()),
+    oauthCallbackPattern: /^\/api\/connectors\/[a-z0-9_-]+\/oauth\/callback$/,
     routes: kit.routes,
     makeError: requestError,
     ...(options.customErrorResponse ? { customErrorResponse: options.customErrorResponse } : {}),

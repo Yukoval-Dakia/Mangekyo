@@ -3,8 +3,8 @@ import type { IncomingMessage } from 'node:http';
 import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
 import { assertDeletionWatermark } from '../../kernel/src/lifecycle.ts';
 import {
-  commandId, isFactUnavailable,
-  type Db, type DbTransaction, type FactId, type FactSnapshot, type Json, type ReadTransaction,
+  commandId, isFactUnavailable, recipientId as makeRecipientId,
+  type Db, type DbTransaction, type ExternalSourceCheck, type FactId, type FactSnapshot, type Json, type ReadTransaction,
 } from '../../kernel/src/host-api.ts';
 import { AuthoringError } from '../../executors/teaching/authoring-shared.ts';
 import type { ModelTask } from '@mangekyo/executor-llm-transport/routes';
@@ -13,7 +13,6 @@ import { workspaceGrantRevision } from '../../executors/teaching/workspace-provi
 import { AssetBasisError } from '../../modules/content/asset.ts';
 import { QuestionAuthoringError } from '../../modules/content/question-authoring.ts';
 import { TextbookAuthoringNotFoundError, TextbookAuthoringValidationError } from '../../modules/content/textbook-authoring.ts';
-import type { CheckNotionRead } from '../../modules/capture/notion-read-plan.ts';
 import { captureSourceType } from '../../modules/capture/source.ts';
 import { clientRequest, RequestError, submittedWatermark } from '../../modules/capture/request.ts';
 import {
@@ -40,13 +39,13 @@ export type ProviderResolution = {
   readonly maySend: ExternalSourceRecipient;
 };
 export type EndpointFailure = EndpointFailureRecord;
-type NotionEndpoint<Tx, Result> = (tx: Tx, check: CheckNotionRead) => Promise<Result>;
+type GuardedEndpoint<Tx, Result> = (tx: Tx, check: ExternalSourceCheck) => Promise<Result>;
 type ErrorClassifier = (error: unknown) => EndpointFailure | null | undefined;
 
 export const externalSourceRecipient = (
-  recipientId?: string,
+  id?: string,
   maySend: (fact: FactSnapshot) => boolean = () => true,
-): ExternalSourceRecipient => (recipientId ? Object.assign(maySend, { notionRecipientId: recipientId }) : maySend);
+): ExternalSourceRecipient => (id ? Object.assign(maySend, { recipientId: makeRecipientId(id) }) : maySend);
 
 export const requestError = (status: number, message: string, code?: string) => new RequestError(status, message, code);
 export const isRequestError = (error: unknown) => error instanceof RequestError;
@@ -76,16 +75,16 @@ export function openStudioEndpointHost(db: Db, classify?: ErrorClassifier, sourc
     if (watermark !== undefined) await assertDeletionWatermark(args[0], watermark);
     return run(...args);
   };
-  const readNotion = <Result>(run: NotionEndpoint<ReadTransaction, Result>) =>
+  const readGuarded = <Result>(run: GuardedEndpoint<ReadTransaction, Result>) =>
     guardPort().readScope(studioLearner, { readOnly: true }).read(run).catch(reject);
-  const offlineNotion = <Input, Result>(
+  const offlineGuarded = <Input, Result>(
     parse: (raw: Record<string, unknown>, requestId: string) => Input,
-    probe: NotionEndpoint<ReadTransaction, void>,
-    write: (tx: DbTransaction, check: CheckNotionRead, parsed: Input) => Promise<Result>,
+    probe: GuardedEndpoint<ReadTransaction, void>,
+    write: (tx: DbTransaction, check: ExternalSourceCheck, parsed: Input) => Promise<Result>,
   ) => async (raw: Record<string, unknown>, watermark: string) => {
     try {
       const input = parse(raw, endpointRequestId(raw));
-      const commit: NotionEndpoint<DbTransaction, Result> = (tx, check) => write(tx, check, input);
+      const commit: GuardedEndpoint<DbTransaction, Result> = (tx, check) => write(tx, check, input);
       return await guardPort().readScope(studioLearner).read(guard(watermark, probe), guard(watermark, commit));
     } catch (error) {
       return reject(error);
@@ -93,7 +92,7 @@ export function openStudioEndpointHost(db: Db, classify?: ErrorClassifier, sourc
   };
   const writeAtWatermark = <Result>(watermark: string | undefined, run: (tx: DbTransaction) => Promise<Result>) =>
     host.lockedTx(guard(watermark, run)).catch(reject);
-  return { ...host, readNotion, offlineNotion, writeAtWatermark, assertDeletionWatermark };
+  return { ...host, readGuarded, offlineGuarded, writeAtWatermark, assertDeletionWatermark };
 }
 
 const TRANSIENT_PROVIDER_CODES = new Set(['model_unavailable', 'provider_unavailable', 'provider_configuration', 'provider_timeout']);
@@ -129,7 +128,7 @@ export async function resolveAuthorizedProvider(options: {
   return { provider: settings, workspaceRevision: revision, maySend: externalSourceRecipient(modelRecipientId(settings, revision)) };
 }
 
-function notionWitnessesOf(facts: Iterable<FactSnapshot>) {
+function externalSourceWitnessesOf(facts: Iterable<FactSnapshot>) {
   const witnesses = [];
   for (const fact of facts) {
     if (fact.type === captureSourceType) {
@@ -139,14 +138,14 @@ function notionWitnessesOf(facts: Iterable<FactSnapshot>) {
   return witnesses;
 }
 
-async function preConfirmNotionWitnesses(
-  db: Db, witnesses: ReturnType<typeof notionWitnessesOf>, maySend: ExternalSourceRecipient, readPurpose = 'teaching',
+async function preConfirmExternalWitnesses(
+  db: Db, witnesses: ReturnType<typeof externalSourceWitnessesOf>, maySend: ExternalSourceRecipient, readPurpose = 'teaching',
   learner: typeof studioLearner = studioLearner, sourceGuard?: ExternalSourceGuardPort,
 ) {
   if (!witnesses.length) return witnesses;
   const guard = sourceGuard ?? createExternalSourceGuard(db);
-  const pages = await studioHost(db, { learner }).snapshot(tx => guard.sendBasis(tx, witnesses, maySend, undefined, readPurpose));
-  await guard.confirmDispatch(pages, learner);
+  const resources = await studioHost(db, { learner }).snapshot(tx => guard.sendBasis(tx, witnesses, maySend, undefined, readPurpose));
+  await guard.confirmDispatch(resources, learner);
   return witnesses;
 }
 
@@ -188,8 +187,8 @@ export function confirmedEndpointCall<T>(
   readPurpose = 'teaching', authorize?: (tx: DbTransaction) => Promise<void>, signal?: AbortSignal,
   sourceGuard?: ExternalSourceGuardPort,
 ): Promise<T | undefined> {
-  const witnesses = notionWitnessesOf(facts);
-  return preConfirmNotionWitnesses(db, witnesses, maySend, readPurpose, learner, sourceGuard)
+  const witnesses = externalSourceWitnessesOf(facts);
+  return preConfirmExternalWitnesses(db, witnesses, maySend, readPurpose, learner, sourceGuard)
     .then(() => dispatchLockedEffect(db, learner, checkDispatch, async tx => {
       if (witnesses.length) {
         const guard = sourceGuard ?? createExternalSourceGuard(db);
@@ -208,7 +207,7 @@ export async function runConfirmedEndpointEffect<Result>(
   },
   invoke: (providerEffectId: string) => Promise<Result | undefined>,
 ): Promise<Result> {
-  const witnesses = await preConfirmNotionWitnesses(db, notionWitnessesOf(facts.values()), maySend, purpose, learner, sourceGuard)
+  const witnesses = await preConfirmExternalWitnesses(db, externalSourceWitnessesOf(facts.values()), maySend, purpose, learner, sourceGuard)
     .catch(rethrowEndpointError);
   const result = await runDurableEndpointEffect(db,
     { ownerId: stableId('studio-endpoint-effects'), stepKey: `${scope}:${requestId}`, label: scope, input, learner },

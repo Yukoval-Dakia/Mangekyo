@@ -1,5 +1,5 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
-import { cancelBody, readBoundedText } from '@mangekyo/executor-llm-transport';
+import { assertPublicUrl as assertSafePublicUrl, cancelBody, HttpValidationError, isPrivateIp, readBoundedText } from '@mangekyo/executor-connectors';
 import { sealCandidate, submitCandidate, type CandidateHooks } from '../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot } from '../../kernel/src/derivations/gather.ts';
 import { readCurrentSlotOutcome } from '../../kernel/src/derivations/revalidate.ts';
@@ -22,22 +22,14 @@ export type PublicLinkRouteDeps = {
   readonly hooks?: CandidateHooks;
 };
 
-export function isPrivateIp(raw: string): boolean {
-  const ip = raw.toLowerCase().replace(/^\[|\]$/g, '').split('%')[0]!;
-  const m = ip.startsWith('::ffff:') ? ip.slice(7) : '';
-  if (m) return /^[0-9a-f]{1,4}:[0-9a-f]{1,4}$/.test(m) ? isPrivateIp(m.split(':').flatMap(x => [parseInt(x, 16) >> 8, parseInt(x, 16) & 255]).join('.')) : m.includes(':') || isPrivateIp(m);
-  if (ip.includes(':')) return ip === '::' || ip === '::1' || /^(?:0*:){5,7}0*[01]?$/.test(ip) || /^(?:fc|fd|fe[89ab]|ff|64:ff9b:|100:|2001:db8:)/.test(ip);
-  const p = ip.split('.').map(Number);
-  const [a, b] = p;
-  return p.length !== 4 || p.some(n => !Number.isInteger(n) || n < 0 || n > 255) || a === 0 || a === 10 || a === 127 || a! >= 224 || (a === 169 && b === 254) || (a === 172 && b! >= 16 && b! <= 31) || (a === 192 && b === 168) || (a === 100 && b! >= 64 && b! <= 127) || (a === 198 && (b === 18 || b === 19));
-}
+export { isPrivateIp };
 
 async function assertPublicUrl(rawUrl: string, resolve: NonNullable<PublicLinkRouteDeps['lookup']>) {
-  const u = (() => { try { return new URL(rawUrl); } catch { throw requestError(400, '链接格式无效。'); } })();
-  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password || !host || host === 'localhost' || /\.(?:localhost|local|internal)$/.test(host)) throw requestError(403, '拒绝访问内网或受限地址。');
-  const addrs = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host) || host.includes(':') ? [{ address: host }] : await resolve(host).catch(() => []);
-  if (!addrs.length || addrs.some(a => isPrivateIp(a.address))) throw requestError(403, '拒绝访问内网或受限地址。');
+  try { await assertSafePublicUrl(rawUrl, resolve); }
+  catch (error) {
+    if (error instanceof HttpValidationError) throw requestError(error.status, error.message);
+    throw error;
+  }
 }
 
 const defaultTransport: PublicLinkTransport = {

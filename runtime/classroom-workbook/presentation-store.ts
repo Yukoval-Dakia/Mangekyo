@@ -35,10 +35,9 @@ import { workspaceGrantChecker } from '../host-core/harness.ts';
 import { purpose, slotType, studioHost, studioLearner, studioModule, ulidExact } from '../host-core/identity.ts';
 import { readTeachingTurn } from '../host-core/reading.ts';
 import { notifyTurnStreamSession } from '../host-core/stream-kit.ts';
-import {
-  createNotionReader, NotionReadUnconfirmed, notionReadScope, teachingResultAuthority,
-  type CheckNotionRead,
-} from '../knowledge/notion.ts';
+import { isExternalSourceTransientError, isExternalSourceUnconfirmed, type ExternalSourceCheck } from '../../kernel/src/host-api.ts';
+import { createExternalSourceReader, externalSourceReadScope } from '../host-core/external-source-host.ts';
+import { teachingResultAuthority } from '../knowledge/source-read.ts';
 import {
   artifactAssessmentPolicy, qualifyArtifactAssessment, readArtifactAssessment,
   type ReadArtifactAssessmentWitness,
@@ -55,11 +54,10 @@ export class CalcBindingUnavailableError extends Error {
 }
 
 const calcUlidPattern = /^[0-9A-HJKMNP-TV-Z]{26}$/;
-const notionTransientErrorNames = new Set(['NotionReadUnconfirmed', 'NotionReadUnchecked', 'NotionReadTemporaryFailure']);
 const unavailableErrorNames = new Set(['FactNotFoundError', 'FactReadDeniedError', 'FactRevisionNotFoundError']);
 
 const isCalcUnavailableError = (error: unknown): boolean => {
-  if (error instanceof Error && (notionTransientErrorNames.has(error.name) || notionTransientErrorNames.has(error.constructor?.name ?? ''))) {
+  if (isExternalSourceTransientError(error)) {
     return false;
   }
   return isFactUnavailable(error) || (error instanceof Error && (unavailableErrorNames.has(error.name) || unavailableErrorNames.has(error.constructor?.name ?? '')));
@@ -196,7 +194,7 @@ export async function verifyStoredCalcBindings(
 const conflict = (msg: string) => new RequestError(409, msg);
 const unavailableMount = (error: unknown) => error instanceof MountUnavailable || isFactUnavailable(error);
 const isUnconfirmed = (error: unknown) =>
-  error instanceof NotionReadUnconfirmed || (error instanceof Error && error.message === '__NOTION_UNCONFIRMED__');
+  isExternalSourceUnconfirmed(error) || (error instanceof Error && error.message === '__EXTERNAL_UNCONFIRMED__');
 
 async function grantedAssets(tx: ReadTransaction, sessionId: string, view: Artifact): Promise<readonly string[]> {
   const entries = await Promise.all([...audioAssetIds(view)].map(async assetId => {
@@ -206,7 +204,7 @@ async function grantedAssets(tx: ReadTransaction, sessionId: string, view: Artif
   return entries.filter((id): id is string => id !== null);
 }
 
-async function checkMountBasis(tx: ReadTransaction, data: ReturnType<typeof artifactMount>, check: CheckNotionRead) {
+async function checkMountBasis(tx: ReadTransaction, data: ReturnType<typeof artifactMount>, check: ExternalSourceCheck) {
   const turn = await readTeachingTurn(tx, data.turnId);
   const submission = studyTurn(turn.value);
   if (submission.sessionId !== data.sessionId) throw new MountUnavailable('作品不属于本次对话。');
@@ -215,12 +213,12 @@ async function checkMountBasis(tx: ReadTransaction, data: ReturnType<typeof arti
   const result = validateArtifact(data.view);
   if (!result.ok) throw new MountUnavailable('无法读取这个作品版本。');
   const authority = (await teachingResultAuthority(tx, data.turnId, submission, data.manifest, workspaceGrantChecker(tx), check)).state;
-  if (authority === 'unconfirmed') throw new Error('__NOTION_UNCONFIRMED__');
+  if (authority === 'unconfirmed') throw new Error('__EXTERNAL_UNCONFIRMED__');
   if (authority === 'withdrawn') throw new MountUnavailable('作品的依据已变更。');
   return { result, submission };
 }
 
-async function mountBasis(tx: ReadTransaction, mountId: string, check: CheckNotionRead) {
+async function mountBasis(tx: ReadTransaction, mountId: string, check: ExternalSourceCheck) {
   const reader = createCommandReadContext(tx, purpose);
   const source = await reader.fact(factId(mountId), { mode: 'following' });
   if (source.type !== 'content.mountedArtifact' || source.ref.rev !== 1) throw new MountUnavailable('作品不可用。');
@@ -229,7 +227,7 @@ async function mountBasis(tx: ReadTransaction, mountId: string, check: CheckNoti
   return { view: result.view, turnId: data.turnId, sessionId: data.sessionId, assets: await grantedAssets(tx, data.sessionId, result.view) };
 }
 
-async function projectMount(tx: ReadTransaction, sessionId: string, mountId: string, check: CheckNotionRead, through?: number) {
+async function projectMount(tx: ReadTransaction, sessionId: string, mountId: string, check: ExternalSourceCheck, through?: number) {
   const reader = createCommandReadContext(tx, purpose);
   const source = await reader.fact(factId(mountId), { mode: 'following' });
   if (source.type !== 'content.mountedArtifact' || source.ref.rev !== 1) throw new MountUnavailable('作品不可用。');
@@ -257,7 +255,7 @@ async function projectMount(tx: ReadTransaction, sessionId: string, mountId: str
   const release = data.assessment ? assessmentRelease(data.assessment.release) : undefined;
   if (!projected.ok) throw new MountUnavailable(projected.code);
   const calc = data.calcBindings !== undefined
-    ? await verifyStoredCalcBindings(createNotionReader(tx, { purpose, check, remoteOnly: true }), data.calcBindings)
+    ? await verifyStoredCalcBindings(createExternalSourceReader(tx, { purpose, check, remoteOnly: true }), data.calcBindings)
     : undefined;
   const latest = history.at(-1);
   const snapshot = {
@@ -278,7 +276,7 @@ async function projectMount(tx: ReadTransaction, sessionId: string, mountId: str
   return { mount, grant, history, snapshot, release, source, manifest: data.manifest };
 }
 
-async function readMount(tx: ReadTransaction, sessionId: string, mountId: string, check: CheckNotionRead, through?: number) {
+async function readMount(tx: ReadTransaction, sessionId: string, mountId: string, check: ExternalSourceCheck, through?: number) {
   try {
     return await projectMount(tx, sessionId, mountId, check, through);
   } catch (error) {
@@ -288,7 +286,7 @@ async function readMount(tx: ReadTransaction, sessionId: string, mountId: string
   }
 }
 
-export async function turnArtifacts(tx: ReadTransaction, session: string, turn: string, check: CheckNotionRead) {
+export async function turnArtifacts(tx: ReadTransaction, session: string, turn: string, check: ExternalSourceCheck) {
   const { rows } = await listTurnArtifactIds(tx, session, turn);
   const snapshots: Awaited<ReturnType<typeof projectMount>>['snapshot'][] = [];
   const unconfirmed: string[] = [];
@@ -303,7 +301,7 @@ export async function turnArtifacts(tx: ReadTransaction, session: string, turn: 
   return { snapshots, unconfirmed };
 }
 
-export async function classroomMountEvidence(tx: ReadTransaction, session: string, turn: string, check: CheckNotionRead) {
+export async function classroomMountEvidence(tx: ReadTransaction, session: string, turn: string, check: ExternalSourceCheck) {
   const { snapshots, unconfirmed } = await turnArtifacts(tx, session, turn, check);
   if (unconfirmed.length) throw new RequestError(503, '暂时无法核对课堂作品依据。');
   return snapshots
@@ -318,7 +316,7 @@ export async function classroomMountEvidence(tx: ReadTransaction, session: strin
 }
 
 export async function readClassroomMountEvidence(
-  tx: ReadTransaction, session: string, turn: string, evidence: ClassroomEvidence, check: CheckNotionRead,
+  tx: ReadTransaction, session: string, turn: string, evidence: ClassroomEvidence, check: ExternalSourceCheck,
 ) {
   const result = await readMount(tx, session, evidence.mountId, check, evidence.stateRev);
   if (result.mount.turnId !== turn || result.snapshot.stateRev !== evidence.stateRev) return undefined;
@@ -332,11 +330,11 @@ export async function readClassroomMountEvidence(
   return { ...result, assessment: evidence.assessmentId === null ? undefined : assessment };
 }
 
-async function freezeBindings(tx: ReadTransaction, view: Artifact, raw: unknown, check?: CheckNotionRead) {
+async function freezeBindings(tx: ReadTransaction, view: Artifact, raw: unknown, check?: ExternalSourceCheck) {
   try {
-    return await freezeCalcBindingsForMount(createNotionReader(tx, { purpose, ...(check ? { check } : {}), remoteOnly: true }), view as unknown as JsonObject, raw);
+    return await freezeCalcBindingsForMount(createExternalSourceReader(tx, { purpose, ...(check ? { check } : {}), remoteOnly: true }), view as unknown as JsonObject, raw);
   } catch (error) {
-    if (error instanceof CalcArtifactSpoilerError || error instanceof CalcBindingUnavailableError || error instanceof NotionReadUnconfirmed) throw error;
+    if (error instanceof CalcArtifactSpoilerError || error instanceof CalcBindingUnavailableError || isExternalSourceUnconfirmed(error)) throw error;
     throw new CalcBindingUnavailableError(error instanceof Error ? error.message : '验算工件绑定校验失败。');
   }
 }
@@ -364,7 +362,7 @@ export async function mountArtifact(
     }
   }
   try {
-    const data = await notionReadScope(db, studioLearner, { readOnly: true }).read(async (tx, check) => {
+    const data = await externalSourceReadScope(db, studioLearner, { readOnly: true }).read(async (tx, check) => {
       const manifest = await authorize(tx);
       const turn = studyTurn((await readTeachingTurn(tx, turnId)).value);
       const existing = await readRevisionManifestTick(tx, factId(id));
@@ -399,7 +397,7 @@ export async function mountArtifact(
       return learningToolError('invalid_args', 'calcBindings', error.message);
     }
     if (isUnconfirmed(error)) {
-      return learningToolError('invalid_args', 'calcBindings', '暂时无法核对验算工件的 Notion 来源，请稍后重试。');
+      return learningToolError('invalid_args', 'calcBindings', '暂时无法核对验算工件的外部来源，请稍后重试。');
     }
     throw error;
   }
@@ -410,7 +408,7 @@ export async function actOnArtifact(db: Db, session: string, raw: Record<string,
   const requestId = clientRequest(raw.requestId);
   if (typeof raw.mountId !== 'string' || !ulidExact.test(raw.mountId)) throw new RequestError(400, '作品标识无效。');
   const mountId = raw.mountId;
-  const read = () => notionReadScope(db, studioLearner, { readOnly: false }).read((tx, check) => readMount(tx, session, mountId, check));
+  const read = () => externalSourceReadScope(db, studioLearner, { readOnly: false }).read((tx, check) => readMount(tx, session, mountId, check));
   const { mount, grant, history, snapshot, release } = await read();
   const key = artifactIntentCommandId(requestId);
   const confirmed = (state: typeof snapshot, receipt: CommandReceipt | null | undefined) => {
@@ -449,7 +447,7 @@ export async function actOnArtifact(db: Db, session: string, raw: Record<string,
         createStudioCommandHooks({
           afterFactsChanged: async (tx, tick) => {
             await assertClassroomAction(tx, session, mount.turnId);
-            const current = await readMount(tx, session, mountId, notionReadScope(db, studioLearner).check(tx));
+            const current = await readMount(tx, session, mountId, externalSourceReadScope(db, studioLearner).check(tx));
             if (current.release && action.intent === 'submit') {
               const submittedFact = await createCommandReadContext(tx, purpose).fact(factId(id), { mode: 'following' });
               await registerFormalAssessment(tx, tick, artifactAssessmentPolicy, current.source, submittedFact);
@@ -476,9 +474,9 @@ export function openShadowAudio(db: Db, activity: readonly LoadedModule[], activ
   const host = studioHost(db);
   const invalid = (status: number, message: string): never => { throw new RequestError(status, message); };
   const gate = (tx: ReadTransaction, mountId: string) =>
-    mountBasis(tx, mountId, notionReadScope(db, studioLearner).check(tx)).then(basis => basis ?? null, (error: unknown) => {
+    mountBasis(tx, mountId, externalSourceReadScope(db, studioLearner).check(tx)).then(basis => basis ?? null, (error: unknown) => {
       if (error instanceof MountUnavailable || isFactUnavailable(error)) return null;
-      if (error instanceof Error && error.message === '__NOTION_UNCONFIRMED__') throw new RequestError(503, '暂时无法核对作品来源，请重试。');
+      if (error instanceof Error && error.message === '__EXTERNAL_UNCONFIRMED__') throw new RequestError(503, '暂时无法核对作品来源，请重试。');
       throw error;
     });
 

@@ -16,7 +16,8 @@ type CreateAuthorizedFactReader = (tx: ReadTransaction, purpose: string, maySend
 };
 
 export const claimWitness = (fact: FactSnapshot) => ({id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch});
-export type WorkspaceSourceRecipient = ((fact: FactSnapshot) => boolean) & {notionRecipientId?: string};
+import type { ExternalSourceRecipient } from '@mangekyo/kernel';
+export type WorkspaceSourceRecipient = ExternalSourceRecipient;
 export type SourceTrack = (fact: FactSnapshot, mode?: 'pinned' | 'following') => void;
 export type WorkspaceWitness = {id: string; rev: number; epoch: string; type: string; mode: 'pinned' | 'following'};
 export type ResearchHostDeps = {
@@ -37,7 +38,7 @@ export type ResearchHostDeps = {
   readonly researchReader: (tx: ReadTransaction) => {fact(id: string, options: {mode: 'following'}): Promise<FactSnapshot>};
   readonly currentResearchSettings: (tx: ReadTransaction) => Promise<any>;
   readonly workspaceGrantChecker: () => (turn: any) => Promise<boolean>;
-  readonly notionModelRecipient: (providerId: string, baseUrl: string, protocol: string, model: string, workspaceRevision: string) => string;
+  readonly modelRecipientKey: (providerId: string, baseUrl: string, protocol: string, model: string, workspaceRevision: string) => string;
   readonly teachingPurpose: string;
   readonly teachingSlotType: string;
   readonly companionTeachingMethods: string;
@@ -48,7 +49,7 @@ export async function openUnderstandingActivity(deps: ResearchHostDeps, tx: Read
   recipient?: WorkspaceSourceRecipient, item?: string) {
   const maySend = recipient ?? deps.mayResearch;
   const allows = Object.assign((fact: Parameters<WorkspaceSourceRecipient>[0]) => deps.mayResearch(fact) && maySend(fact),
-    {notionRecipientId: maySend.notionRecipientId ?? ''});
+    {...(maySend.recipientId ? {recipientId: maySend.recipientId} : {})});
   const reader = deps.createAuthorizedFactReader(tx, purpose, allows);
   const fact = await deps.whenAvailable(() => reader.fact(factId(id), {mode: 'following'}));
   if (!fact) return null;
@@ -80,7 +81,7 @@ export async function openUnderstandingActivity(deps: ResearchHostDeps, tx: Read
   if (fact.type === textbookPageType && !await deps.resolveSource(tx, id, {recipient:'workspace', ...access}, 'following')) return null;
   // Research defines the stable citation basis. Every subsequent caller also opens the chain for its own purpose.
   const explicit = Object.assign((dependency: typeof fact) => dependency.purpose.includes(researchPurpose) && maySend(dependency),
-    {notionRecipientId: maySend.notionRecipientId ?? ''});
+    {...(maySend.recipientId ? {recipientId: maySend.recipientId} : {})});
   const opened = item && recipient && fact.purpose.includes(researchPurpose) && fact.purpose.includes(purpose) && hasLinkedAttempt(fact)
     ? await deps.openWorkbookQuestionSources(tx, fact, {purpose: researchPurpose, maySend: explicit, track}, item!) : undefined;
   if (item && !opened) return null;
@@ -168,7 +169,7 @@ export async function eligibleExtraction(deps: ResearchHostDeps, tx: ReadTransac
 }
 
 export async function readRadarTodo(deps: ResearchHostDeps, tx: ReadTransaction, maySend: WorkspaceSourceRecipient, id?: string) {
-  const recipient = maySend.notionRecipientId;
+  const recipient = maySend.recipientId;
   if (!recipient) return;
   const settings = await deps.currentResearchSettings(tx);
   if (!settings?.enabled) return;
@@ -177,7 +178,7 @@ export async function readRadarTodo(deps: ResearchHostDeps, tx: ReadTransaction,
     if (fact.type !== turnEvidenceType || !fact.purpose.includes(deps.teachingPurpose) || !maySend(fact)) return false;
     const turn = deps.studyTurn(fact.value);
     return Boolean(turn.accountRevision && turn.providerId && turn.protocol && turn.workspaceRevision &&
-      deps.notionModelRecipient(turn.providerId, turn.baseUrl, turn.protocol, turn.model, turn.workspaceRevision) === recipient);
+      deps.modelRecipientKey(turn.providerId, turn.baseUrl, turn.protocol, turn.model, turn.workspaceRevision) === recipient);
   };
   for await (const {spec, ...work} of deps.readActiveTodos(tx, extractorProfile, id)) {
     const source = spec.sourceFactRev;

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { createCredentialVault } from '@mangekyo/executor-connectors';
 import { lockLearner, type Db, type DbTransaction } from '../../kernel/src/host-api.ts';
 import type { ModelTask } from '@mangekyo/executor-llm-transport/routes';
 import { readJsonConfig, writeJsonConfig } from '@mangekyo/executor-llm-transport/local-config';
@@ -24,11 +25,45 @@ function settingsFile() {
   return process.env.MANGEKYO_SETTINGS_FILE || join(homedir(), '.config', 'mangekyo', 'provider.json');
 }
 
+const SETTINGS_VAULT_NS = 'llm-providers';
+const WORKSPACE_ACCESS_VAULT_NS = 'workspace-access';
+
+type StoredProviderSecrets = {
+  readonly providerKeys?: Record<string, string>;
+  readonly exaApiKey?: string;
+  readonly mcpTokens?: Record<string, string>;
+};
+
+const settingsVault = () => {
+  const dir = process.env.MANGEKYO_VAULT_DIR?.trim()
+    || (process.env.MANGEKYO_SETTINGS_FILE?.trim() ? join(dirname(process.env.MANGEKYO_SETTINGS_FILE.trim()), 'vault') : undefined);
+  return createCredentialVault(dir ? { dir } : {});
+};
+
+const accessVault = () => {
+  const dir = process.env.MANGEKYO_VAULT_DIR?.trim()
+    || (process.env.MANGEKYO_WORKSPACE_ACCESS_FILE?.trim() ? join(dirname(process.env.MANGEKYO_WORKSPACE_ACCESS_FILE.trim()), 'vault') : undefined);
+  return createCredentialVault(dir ? { dir } : {});
+};
+
 function environmentExaApiKey() {
-  return process.env.MANGEKYO_EXA_API_KEY || process.env.EXA_API_KEY || '';
+  return settingsVault().resolveSecretSync('connector:exa', 'apiKey', ['MANGEKYO_EXA_API_KEY', 'EXA_API_KEY']) || '';
 }
 
-const readStored = () => readJsonConfig(settingsFile(), defaultStored, normalizeSaved);
+async function readStored() {
+  const stored = await readJsonConfig(settingsFile(), defaultStored, normalizeSaved);
+  const secrets = settingsVault().getSync<StoredProviderSecrets>(SETTINGS_VAULT_NS);
+  if (!secrets) return stored;
+  return {
+    ...stored,
+    exaApiKey: secrets.exaApiKey ?? stored.exaApiKey ?? '',
+    providers: stored.providers.map(p => ({ ...p, apiKey: secrets.providerKeys?.[p.id] ?? p.apiKey })),
+    mcpServers: stored.mcpServers.map(m => {
+      const token = secrets.mcpTokens?.[m.id] ?? m.token;
+      return token !== undefined ? { ...m, token } : m;
+    }),
+  };
+}
 
 export async function loadSettings(task?: ModelTask): Promise<ProviderSettings> {
   return flatten(await readStored(), task, environmentExaApiKey());
@@ -42,7 +77,21 @@ export function saveSettings(input: Record<string, unknown>) {
       return defaultStored();
     });
     const next = mergeSettings(prior, input);
-    await writeJsonConfig(settingsFile(), { version: 2, ...next });
+    const providerKeys = Object.fromEntries(next.providers.filter(p => p.apiKey).map(p => [p.id, p.apiKey]));
+    const mcpTokens = Object.fromEntries(next.mcpServers.filter(m => m.token).map(m => [m.id, m.token!]));
+    settingsVault().setSync(SETTINGS_VAULT_NS, {
+      providerKeys,
+      ...(next.exaApiKey ? { exaApiKey: next.exaApiKey } : {}),
+      mcpTokens,
+    });
+    const sanitized = {
+      version: 2,
+      ...next,
+      exaApiKey: '',
+      providers: next.providers.map(p => ({ ...p, apiKey: '' })),
+      mcpServers: next.mcpServers.map(({ token: _token, ...rest }) => rest),
+    };
+    await writeJsonConfig(settingsFile(), sanitized);
     return publicSettings(flatten(next, undefined, environmentExaApiKey()));
   });
   updating = update.catch(() => {});
@@ -50,14 +99,20 @@ export function saveSettings(input: Record<string, unknown>) {
 }
 
 const accessFile = () => process.env.MANGEKYO_WORKSPACE_ACCESS_FILE || join(homedir(), '.config', 'mangekyo', 'workspace-access.json');
-export const readWorkspaceAccess = () => readJsonConfig(accessFile(), defaultWorkspaceAccess, normalizeWorkspaceAccess);
-export const writeWorkspaceAccess = (access: Awaited<ReturnType<typeof readWorkspaceAccess>>) => writeJsonConfig(accessFile(), access);
+export async function readWorkspaceAccess() {
+  const sealed = accessVault().getSync<Record<string, unknown>>(WORKSPACE_ACCESS_VAULT_NS);
+  if (sealed) return normalizeWorkspaceAccess(sealed);
+  return readJsonConfig(accessFile(), defaultWorkspaceAccess, normalizeWorkspaceAccess);
+}
+export async function writeWorkspaceAccess(access: Awaited<ReturnType<typeof readWorkspaceAccess>>) {
+  accessVault().setSync(WORKSPACE_ACCESS_VAULT_NS, access as unknown as Record<string, unknown>);
+}
 
 export async function loadWorkspaceAccessRoutes(): Promise<Readonly<Record<string, StoredRoute>>> {
   return (await readWorkspaceAccess()).routes;
 }
 
-export async function notionTeachingRecipients() {
+export async function externalTeachingRecipients() {
   const [settings, stored] = await Promise.all([loadSettings(), readWorkspaceAccess()]);
   return providerViews(settings, stored).filter(view => view.authorized).map(p => ({
     id: modelRecipientId({ providerId: p.id, baseUrl: p.baseUrl, protocol: p.protocol, model: p.model }, stored.routes[p.id]!.revision),

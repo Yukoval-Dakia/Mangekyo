@@ -12,6 +12,7 @@ import type {
   SlotRef,
 } from '../declarations/types.ts';
 import type { ReadTransaction } from '../db/types.ts';
+import type { ExternalSourceCheck, ExternalSourceGuard, ExternalSourceRecipient } from '../external-source-guard.ts';
 import { followingRevisionFloor } from './purpose-witness.ts';
 
 const factIdPattern = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -43,54 +44,30 @@ export class FactReadDeniedError extends Error {
 type ParsedFactOptions =
   | { readonly mode: 'following'; readonly requirePurpose?: string }
   | { readonly mode: 'pinned'; readonly rev: number };
-
 type FactRow = {
-  readonly type: string;
-  readonly current_rev: number;
-  readonly access_epoch: string | bigint | number;
-  readonly purpose: unknown;
-  readonly retracted_rev: number | null;
-  readonly rev: number | null;
-  readonly data: unknown;
-  readonly revision_purpose: unknown;
-  readonly kind: string;
-  readonly equivalent_rev: number;
+  readonly type: string; readonly current_rev: number; readonly access_epoch: string | bigint | number;
+  readonly purpose: unknown; readonly retracted_rev: number | null; readonly rev: number | null;
+  readonly data: unknown; readonly revision_purpose: unknown; readonly kind: string; readonly equivalent_rev: number;
 };
 
 function requirePurpose(purpose: string): string {
-  if (typeof purpose !== 'string' || purpose.length === 0) {
-    throw new InvalidReadRequestError('Read purpose must be a non-empty string');
-  }
+  if (typeof purpose !== 'string' || purpose.length === 0) throw new InvalidReadRequestError('Read purpose must be a non-empty string');
   return purpose;
 }
-
 function requireFactId(id: FactId): FactId {
-  if (typeof id !== 'string' || !factIdPattern.test(id)) {
-    throw new InvalidReadRequestError('Fact id must be a ULID');
-  }
+  if (typeof id !== 'string' || !factIdPattern.test(id)) throw new InvalidReadRequestError('Fact id must be a ULID');
   return id;
 }
-
 function requireRevision(rev: Revision): number {
-  if (typeof rev !== 'number' || !Number.isSafeInteger(rev) || rev < 1) {
-    throw new InvalidReadRequestError('Fact revision must be a positive integer');
-  }
+  if (typeof rev !== 'number' || !Number.isSafeInteger(rev) || rev < 1) throw new InvalidReadRequestError('Fact revision must be a positive integer');
   return rev;
 }
-
 function parseFactOptions(options: FactReadOptions): ParsedFactOptions {
-  if (options === null || typeof options !== 'object') {
-    throw new InvalidReadRequestError('Fact read options must be an object');
-  }
-  if (options.mode === 'following') {
-    return { mode: 'following', ...(options.requirePurpose === undefined ? {} : { requirePurpose: options.requirePurpose }) };
-  }
-  if (options.mode === 'pinned') {
-    return { mode: 'pinned', rev: requireRevision(options.rev) };
-  }
+  if (options === null || typeof options !== 'object') throw new InvalidReadRequestError('Fact read options must be an object');
+  if (options.mode === 'following') return { mode: 'following', ...(options.requirePurpose === undefined ? {} : { requirePurpose: options.requirePurpose }) };
+  if (options.mode === 'pinned') return { mode: 'pinned', rev: requireRevision(options.rev) };
   throw new InvalidReadRequestError('Fact read mode must be pinned or following');
 }
-
 function toTick(value: string | bigint | number): Tick {
   if (typeof value === 'bigint') {
     if (value < 0n) throw new Error('Stored access epoch is negative');
@@ -100,25 +77,16 @@ function toTick(value: string | bigint | number): Tick {
     if (!Number.isSafeInteger(value) || value < 0) throw new Error('Stored access epoch is invalid');
     return String(value) as Tick;
   }
-  if (typeof value === 'string' && tickPattern.test(value)) {
-    return value as Tick;
-  }
+  if (typeof value === 'string' && tickPattern.test(value)) return value as Tick;
   throw new Error('Stored access epoch is invalid');
 }
-
 function toPurposeList(value: unknown, column: string): string[] {
-  if (
-    !Array.isArray(value)
-    || !value.every((item) => typeof item === 'string' && item.length > 0)
-  ) {
+  if (!Array.isArray(value) || !value.every((item) => typeof item === 'string' && item.length > 0)) {
     throw new Error(`Stored ${column} is not a valid purpose list`);
   }
   return value as string[];
 }
-
-function purposeAllows(purposes: readonly string[], purpose: string): boolean {
-  return purposes.includes(purposeAll) || purposes.includes(purpose);
-}
+const purposeAllows = (purposes: readonly string[], purpose: string): boolean => purposes.includes(purposeAll) || purposes.includes(purpose);
 
 const factColumns = `f.type, f.current_rev, f.access_epoch, f.purpose, f.retracted_rev,
   r.rev, r.kind, r.purpose AS revision_purpose, r.data`;
@@ -239,45 +207,47 @@ export type FactAccessRef = {
   | {readonly mode: 'pinned'; readonly rev: number; readonly requirePurpose?: string}
 );
 
-/** The host binds the learner transaction, purpose and recipient before accepting a reference. */
-export function guardAccess(tx: ReadTransaction, ref: FactAccessRef, actor: FactAccessActor) {
-  return guardFactAccess(tx,ref,actor,readFact);
+export interface AuthorizedFactReaderOptions {
+  readonly guard?: ExternalSourceGuard; readonly check?: ExternalSourceCheck;
+  readonly remoteOnly?: boolean; readonly recipientOverride?: 'learner';
+  readonly onRead?: (fact: FactSnapshot, mode: 'following' | 'pinned') => void;
 }
-
-async function guardFactAccess(tx: ReadTransaction, ref: FactAccessRef, actor: FactAccessActor, load: typeof readFact) {
+/** The host binds the learner transaction, purpose and recipient before accepting a reference. */
+export function guardAccess(tx: ReadTransaction, ref: FactAccessRef, actor: FactAccessActor, options?: AuthorizedFactReaderOptions) {
+  return guardFactAccess(tx,ref,actor,readFact,options);
+}
+async function guardFactAccess(tx: ReadTransaction, ref: FactAccessRef, actor: FactAccessActor, load: typeof readFact, readerOptions?: AuthorizedFactReaderOptions) {
   if (!ref || typeof ref !== 'object') throw new InvalidReadRequestError('Expected a fact reference');
-  if (ref.learner !== undefined && ref.learner !== tx.learner) {
-    throw new FactReadDeniedError('recipient', 'Fact is unavailable to the recipient');
-  }
+  if (ref.learner !== undefined && ref.learner !== tx.learner) throw new FactReadDeniedError('recipient', 'Fact is unavailable to the recipient');
   const options = ref.mode === 'pinned' ? {...ref, rev: ref.rev as Revision} : {mode: ref.mode, ...(ref.requirePurpose === undefined ? {} : {requirePurpose: ref.requirePurpose})};
   const snapshot = await load(tx, requirePurpose(actor.purpose), ref.id, options);
-  if (actor.maySend(snapshot) !== true) {
-    throw new FactReadDeniedError('recipient', 'Fact is unavailable to the recipient');
-  }
+  if (actor.maySend(snapshot) !== true) throw new FactReadDeniedError('recipient', 'Fact is unavailable to the recipient');
   if ((ref.accessEpoch !== undefined && snapshot.accessEpoch !== ref.accessEpoch) ||
-      (ref.rev !== undefined && snapshot.ref.rev !== ref.rev) ||
-      (ref.type !== undefined && snapshot.type !== ref.type)) {
+      (ref.rev !== undefined && snapshot.ref.rev !== ref.rev) || (ref.type !== undefined && snapshot.type !== ref.type)) {
     throw new FactReadDeniedError('changed', 'Fact witness no longer matches');
   }
-  return snapshot;
+  const verified = readerOptions?.guard?.isExternalSource(snapshot)
+    ? await readerOptions.guard.verifyFact(tx, snapshot, {
+      purpose: actor.purpose, recipient: readerOptions.recipientOverride ?? (actor.maySend as ExternalSourceRecipient), mode: ref.mode,
+      ...(readerOptions.check ? { check: readerOptions.check } : {}), ...(readerOptions.remoteOnly !== undefined ? { remoteOnly: readerOptions.remoteOnly } : {}),
+    })
+    : snapshot;
+  readerOptions?.onRead?.(verified, ref.mode);
+  return verified;
 }
-
-function authorizedFactReader(tx: ReadTransaction, purpose: string, maySend: (fact: FactSnapshot) => boolean, load: typeof readFact) {
+function authorizedFactReader(tx: ReadTransaction, purpose: string, maySend: ExternalSourceRecipient, load: typeof readFact, options?: AuthorizedFactReaderOptions) {
   const actor = {purpose: requirePurpose(purpose), maySend};
   return {
-    fact: (id: FactId, options: FactReadOptions) => guardFactAccess(tx,{...options,id},actor,load),
+    fact: (id: FactId, readOptions: FactReadOptions) => guardFactAccess(tx,{...readOptions,id},actor,load,options),
     async reopen(witness: FactWitness) {
-      if (witness.rev === undefined || witness.accessEpoch === undefined) {
-        throw new InvalidReadRequestError('Reopening a witness requires revision and access epoch');
-      }
-      return guardFactAccess(tx,witness,actor,load);
+      if (witness.rev === undefined || witness.accessEpoch === undefined) throw new InvalidReadRequestError('Reopening a witness requires revision and access epoch');
+      return guardFactAccess(tx,witness,actor,load,options);
     },
   };
 }
-
 /** Execution-layer reader for a single snapshot or locked transaction. */
-export function createAuthorizedFactReader(tx: ReadTransaction, purpose: string, maySend: (fact: FactSnapshot) => boolean) {
-  return authorizedFactReader(tx,purpose,maySend,readFact);
+export function createAuthorizedFactReader(tx: ReadTransaction, purpose: string, maySend: ExternalSourceRecipient, options?: AuthorizedFactReaderOptions) {
+  return authorizedFactReader(tx,purpose,maySend,readFact,options);
 }
 
 /** Use only during one read-only snapshot or the read portion of a locked transaction. */
@@ -295,8 +265,8 @@ export function snapshotFactReaders(tx: ReadTransaction) {
     reads.set(key,result);
     return result;
   };
-  return (purpose: string, maySend: (fact: FactSnapshot) => boolean) => ({
-    ...authorizedFactReader(tx,purpose,maySend,load),
+  return (purpose: string, maySend: ExternalSourceRecipient, options?: AuthorizedFactReaderOptions) => ({
+    ...authorizedFactReader(tx,purpose,maySend,load,options),
     /** Warms the following-row cache. Each subsequent read still checks purpose and recipient. */
     async preloadFollowing(ids: readonly FactId[]) {
       let cache = rowsByPurpose.get(purpose);

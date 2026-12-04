@@ -56,7 +56,7 @@ function measureJit() {
     slots: {
       anchor: { version: evidence, draftDiff: evidence, uiState: evidence, shownHints: evidence },
       misconception: evidence,
-      bridge: { notion: evidence, oldMistake: evidence, masteredProblem: evidence },
+      bridge: { note: evidence, oldMistake: evidence, masteredProblem: evidence },
       pedagogy: { playbooks: [evidence, evidence], refusal: evidence },
       rules: { rule: evidence, unpresentedSteps: evidence },
     },

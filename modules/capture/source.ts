@@ -1,16 +1,27 @@
 import { factId, isJson, type Asset as KernelAsset, type FactId, type FactSnapshot, type JsonObject } from '@mangekyo/kernel';
 import { parseAssetBlocks, type Block as AssetBlock, type ContentUnit } from '@mangekyo/module-content/facts/asset-contract';
 import { captureObject as object, captureText as text, sha256 } from './parse.ts';
-
-import { notionEpoch, notionRoot } from './notion-selection.ts';
-import type { NotionRoot } from './notion-api.ts';
+import { externalEpoch, externalRoot } from './external-selection.ts';
+import type { ExternalRoot } from './external-values.ts';
 import { paperAssignment } from './paper-anchor.ts';
 
 export const captureSourceType = 'capture.source';
 export const captureSourceCommand = 'capture.ingest';
 export const confirmSourceCommand = 'capture.confirmSource';
-export const sourceKinds = ['photo', 'pdf', 'text', 'document', 'url', 'voice', 'notion', 'paper-return'] as const;
+export const sourceKinds = ['photo', 'pdf', 'text', 'document', 'url', 'voice', 'anki', 'external', 'paper-return'] as const;
 export const blockLayers = ['source', 'material', 'prompt', 'handwriting', 'correction', 'annotation', 'reference-answer', 'rubric'] as const;
+
+const localSourceKinds = new Set<string>(['photo', 'pdf', 'text', 'document', 'url', 'voice', 'anki', 'paper-return']);
+
+export function isExternalSourceKind(kind: unknown): boolean {
+  return kind === 'external' || (typeof kind === 'string' && kind.length > 0 && !localSourceKinds.has(kind));
+}
+
+export function isExternalSourceData(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const rec = value as Record<string, unknown>;
+  return isExternalSourceKind(rec.kind) || typeof rec.sourceSelectionId === 'string' || typeof rec.connectorId === 'string';
+}
 
 type SourceKind = (typeof sourceKinds)[number];
 type Layer = (typeof blockLayers)[number];
@@ -35,7 +46,7 @@ type Location = {
   readonly crop_ref?: Crop;
 };
 export type CaptureBlockBody = Location & (
-  | { readonly status: 'known'; readonly text: string; readonly author?: 'learner'; readonly sticky?: true; readonly notionBody?: JsonObject }
+  | { readonly status: 'known'; readonly text: string; readonly author?: 'learner'; readonly sticky?: true; readonly externalBody?: JsonObject }
   | { readonly status: 'unknown'; readonly crop_ref: Crop; readonly candidates: readonly string[]; readonly clarification: 'pending' | 'asked' }
 );
 export type Block = AssetBlock<CaptureBlockBody>;
@@ -47,11 +58,12 @@ export type WorkbookAttachmentSource = {
 };
 export type SourceEnvelope = {
   readonly kind: SourceKind;
+  readonly connectorId?: string;
   readonly externalId?: string;
   readonly sourceSelectionId?: string;
   readonly sourceSelectionEpoch?: string;
-  readonly sourceRoot?: NotionRoot;
-  readonly notionBlockRevisions?: Readonly<Record<string, number>>;
+  readonly sourceRoot?: ExternalRoot;
+  readonly externalBlockRevisions?: Readonly<Record<string, number>>;
   readonly occurredAt: string | null;
   readonly recordedAt: string | null;
   readonly retentionPolicy: 'retained';
@@ -116,6 +128,22 @@ function cropRef(input: unknown): Crop {
   return { original, page, bbox: [left, top, right, bottom] };
 }
 
+function legacyBlockBody(row: Record<string, unknown>): unknown {
+  if (row.externalBody !== undefined) return row.externalBody;
+  for (const [key, value] of Object.entries(row)) {
+    if (key !== 'body' && key.endsWith('Body') && value !== undefined) return value;
+  }
+  return undefined;
+}
+
+function legacyBlockRevisions(row: Record<string, unknown>): unknown {
+  if (row.externalBlockRevisions !== undefined) return row.externalBlockRevisions;
+  for (const [key, value] of Object.entries(row)) {
+    if (key.endsWith('BlockRevisions') && value !== undefined) return value;
+  }
+  return undefined;
+}
+
 function captureBlockBody(input: unknown): CaptureBlockBody {
   const row = object(input);
   const layer = row.layer as Layer;
@@ -129,24 +157,29 @@ function captureBlockBody(input: unknown): CaptureBlockBody {
     ...(row.crop_ref === undefined ? {} : { crop_ref: cropRef(row.crop_ref) }),
   };
   if (location.slotId && !location.itemId) throw new Error('作答位必须关联题目。');
+  const rawExternalBody = legacyBlockBody(row);
   if (row.status === 'unknown') {
-    if (!location.crop_ref || row.text !== undefined || row.sticky !== undefined || row.author !== undefined || row.notionBody !== undefined)
+    if (!location.crop_ref || row.text !== undefined || row.sticky !== undefined || row.author !== undefined || rawExternalBody !== undefined)
       throw new Error('未知内容必须保留局部原图，不得附确定文字。');
     const candidates = row.candidates === undefined ? [] : row.candidates;
     if (!Array.isArray(candidates) || candidates.length > 8) throw new Error('澄清候选无效。');
     if (row.clarification !== undefined && row.clarification !== 'pending' && row.clarification !== 'asked')
       throw new Error('澄清状态无效。');
-    return { ...location, status: 'unknown', crop_ref: location.crop_ref,
-      candidates: candidates.map(item => text(item, '澄清候选', 500)), clarification: row.clarification ?? 'pending' };
+    return {
+      ...location, status: 'unknown', crop_ref: location.crop_ref,
+      candidates: candidates.map(item => text(item, '澄清候选', 500)), clarification: row.clarification ?? 'pending',
+    };
   }
   if (row.status !== 'known' || (row.sticky !== undefined && (row.sticky !== true || row.author !== 'learner')) ||
       (row.author !== undefined && (row.author !== 'learner' || row.sticky !== true)))
     throw new Error('内容块状态或作者无效。');
-  const notionBody = row.notionBody === undefined ? undefined : object(row.notionBody);
-  if (notionBody !== undefined && !isJson(notionBody)) throw new Error('外部原块语义无效。');
-  return { ...location, status: 'known', text: text(row.text, '块正文', 2_000_000, true),
+  const externalBody = rawExternalBody === undefined ? undefined : object(rawExternalBody);
+  if (externalBody !== undefined && !isJson(externalBody)) throw new Error('外部原块语义无效。');
+  return {
+    ...location, status: 'known', text: text(row.text, '块正文', 2_000_000, true),
     ...(row.sticky === true ? { sticky: true, author: 'learner' } : {}),
-    ...(notionBody === undefined ? {} : { notionBody }) };
+    ...(externalBody === undefined ? {} : { externalBody }),
+  };
 }
 
 export function sourceBlocks(input: unknown, kind: SourceKind, originals: readonly Original[]): readonly Block[] {
@@ -158,27 +191,33 @@ export function sourceBlocks(input: unknown, kind: SourceKind, originals: readon
     if (body.crop_ref && !originals[body.crop_ref.original]) throw new Error('内容块缺少原图。');
     if ((kind === 'photo' || kind === 'pdf' || kind === 'paper-return') && !body.crop_ref)
       throw new Error('卷面内容块缺少坐标。');
-    if (kind === 'notion' && (body.layer !== 'source' || !body.contentHash || body.status !== 'known' || body.sticky || !body.notionBody))
-      throw new Error('外部快照块缺少原块语义、内容哈希或层无效。');
-    if (kind !== 'notion' && body.status === 'known' && body.notionBody !== undefined)
-      throw new Error('此原件不支持 Notion 原块。');
+    if (kind === 'external' && (body.layer !== 'source' || body.status !== 'known' || !body.contentHash || !body.externalBody || body.sticky))
+      throw new Error('外部原件块须保留源码语义与内容哈希。');
+    if (kind !== 'external' && body.status === 'known' && body.externalBody !== undefined)
+      throw new Error('只有外部原件能附带外部语义块。');
   }
   return blocks;
 }
 
-export function validSourceCropPage(crop: Crop, originals: readonly Original[]) {
-  const mediaType = originals[crop.original]?.mediaType.split(';', 1)[0]?.trim().toLowerCase();
-  // Image frames are not document pages. TIFF may carry a multi-page scan.
-  return mediaType !== undefined && (crop.page === 1 || !mediaType.startsWith('image/') || mediaType === 'image/tiff');
+export function validSourceCropPage(crop: Crop | undefined, originals: readonly Original[]): boolean {
+  if (!crop) return true;
+  const mediaType = originals[crop.original]?.mediaType ?? '';
+  return mediaType === 'application/pdf' || crop.page === 1;
 }
 
-export function requireSourceCropPage(crop: Crop | undefined, originals: readonly Original[]) {
-  if (crop && !validSourceCropPage(crop, originals)) throw new Error('单幅图片只支持原图第 1 页。');
+export function requireSourceCropPage(crop: Crop | undefined, originals: readonly Original[]): void {
+  if (!validSourceCropPage(crop, originals)) throw new Error('单幅图片只支持原图第 1 页。');
 }
 
 export function sourceEnvelope(input: unknown): SourceEnvelope {
   const row = object(input);
-  const kind = row.kind as SourceKind;
+  const rawKind = row.kind;
+  const legacyExternal = typeof rawKind === 'string' && !sourceKinds.includes(rawKind as SourceKind) &&
+    (typeof row.sourceSelectionId === 'string' || typeof row.connectorId === 'string');
+  const kind = (legacyExternal ? 'external' : rawKind) as SourceKind;
+  const connectorId = typeof row.connectorId === 'string' && row.connectorId.trim()
+    ? text(row.connectorId, '连接器标识', 64)
+    : legacyExternal ? text(rawKind, '连接器标识', 64) : undefined;
   if (!sourceKinds.includes(kind) || row.retentionPolicy !== 'retained' || !Array.isArray(row.originals))
     throw new Error('原件类型或留存策略无效。');
   const originals = row.originals.map(intakeBlob);
@@ -192,17 +231,18 @@ export function sourceEnvelope(input: unknown): SourceEnvelope {
     ? undefined : parseWorkbookAttachment(row.workbookAttachment, kind, originals);
   const externalId = row.externalId === undefined ? undefined : text(row.externalId, '外部来源标识', 200);
   const sourceSelectionId = row.sourceSelectionId === undefined ? undefined : text(row.sourceSelectionId, '选源标识', 200);
-  const sourceSelectionEpoch = row.sourceSelectionEpoch === undefined ? undefined : notionEpoch(row.sourceSelectionEpoch);
-  const sourceRoot = row.sourceRoot === undefined ? undefined : notionRoot(row.sourceRoot);
+  const sourceSelectionEpoch = row.sourceSelectionEpoch === undefined ? undefined : externalEpoch(row.sourceSelectionEpoch);
+  const sourceRoot = row.sourceRoot === undefined ? undefined : externalRoot(row.sourceRoot);
   if ((sourceSelectionEpoch === undefined) !== (sourceRoot === undefined) ||
-      (sourceRoot && kind !== 'notion')) throw new Error('原件选源见证无效。');
-  if (kind === 'notion' && (!externalId || !sourceSelectionId)) throw new Error('外部快照缺少获准来源标识。');
-  const notionBlockRevisions = row.notionBlockRevisions === undefined ? undefined : object(row.notionBlockRevisions);
-  if (notionBlockRevisions && (kind !== 'notion' || Object.keys(notionBlockRevisions).length !== unit.blocks.length ||
+      (sourceRoot && kind !== 'external')) throw new Error('原件选源见证无效。');
+  if (kind === 'external' && (!externalId || !sourceSelectionId)) throw new Error('外部快照缺少获准来源标识。');
+  const rawBlockRevs = legacyBlockRevisions(row);
+  const externalBlockRevisions = rawBlockRevs === undefined ? undefined : object(rawBlockRevs);
+  if (externalBlockRevisions && (kind !== 'external' || Object.keys(externalBlockRevisions).length !== unit.blocks.length ||
       unit.blocks.some(({ id }) => {
-        const rev = notionBlockRevisions[id];
+        const rev = externalBlockRevisions[id];
         return typeof rev !== 'number' || !Number.isSafeInteger(rev) || rev < 1;
-      }))) throw new Error('Notion 块版本见证无效。');
+      }))) throw new Error('外部块版本见证无效。');
   if (['photo', 'pdf', 'document', 'paper-return'].includes(kind) && originals.length === 0) throw new Error('没有保存原件。');
   if (kind === 'voice') {
     if (row.transcriptConfirmed !== true || !unit.blocks.some(({ body: block }) => block.status === 'known' && block.layer === 'source' && block.text.trim()))
@@ -218,12 +258,13 @@ export function sourceEnvelope(input: unknown): SourceEnvelope {
   }
   return {
     kind, retentionPolicy: 'retained', originals, unit,
-    occurredAt: row.occurredAt === null && kind !== 'notion' ? null : timestamp(row.occurredAt),
-    recordedAt: row.recordedAt === null && kind !== 'notion' ? null : timestamp(row.recordedAt),
+    occurredAt: row.occurredAt === null && kind !== 'external' ? null : timestamp(row.occurredAt),
+    recordedAt: row.recordedAt === null && kind !== 'external' ? null : timestamp(row.recordedAt),
+    ...(connectorId === undefined ? {} : { connectorId }),
     ...(externalId === undefined ? {} : { externalId }),
     ...(sourceRoot && sourceSelectionEpoch ? { sourceRoot, sourceSelectionEpoch } : {}),
     ...(sourceSelectionId === undefined ? {} : { sourceSelectionId }),
-    ...(notionBlockRevisions === undefined ? {} : { notionBlockRevisions: notionBlockRevisions as Record<string, number> }),
+    ...(externalBlockRevisions === undefined ? {} : { externalBlockRevisions: externalBlockRevisions as Record<string, number> }),
     ...(url === undefined ? {} : { url }),
     ...(paperReturn === undefined ? {} : { paperReturn }),
     ...(paperAnswerEdits === undefined ? {} : { paperAnswerEdits }),
@@ -251,7 +292,7 @@ export function createSourceWrite(id: string, envelope: unknown, purpose: readon
   const data = sourceEnvelope(envelope);
   if (data.paperAnswerEdits !== undefined) throw new Error('初次交入不能指定作答更正。');
   for (const { body } of data.unit.blocks) requireSourceCropPage(body.crop_ref, data.originals);
-  if (data.notionBlockRevisions !== undefined) throw new Error('初次交入不能指定 Notion 块版本。');
+  if (data.externalBlockRevisions !== undefined) throw new Error('初次交入不能指定外部块版本。');
   if (!purpose.includes('storage') || purpose.includes('all')) throw new Error('原件用途须显式指定。');
   if (data.kind === 'url' && data.urlReadConfirmed && !purpose.includes('learning') && !purpose.includes('teaching'))
     throw new Error('仅保存的链接不能抓取正文。');
@@ -281,7 +322,7 @@ export function reviseSourceWrite(current: FactSnapshot, expectedRev: number, en
   if (current.type !== captureSourceType || current.ref.rev !== expectedRev) throw new Error('原件版本已变更。');
   const prior = sourceEnvelope(current.value);
   const data = sourceEnvelope(envelope);
-  if (prior.kind !== 'notion' || data.kind !== prior.kind || data.externalId !== prior.externalId ||
+  if (!isExternalSourceData(prior) || data.kind !== prior.kind || data.externalId !== prior.externalId ||
       data.sourceSelectionEpoch !== prior.sourceSelectionEpoch || data.sourceRoot?.kind !== prior.sourceRoot?.kind ||
       data.sourceRoot?.id !== prior.sourceRoot?.id || data.sourceSelectionId !== prior.sourceSelectionId || !prior.occurredAt || !data.occurredAt ||
       data.occurredAt < prior.occurredAt || !prior.recordedAt || !data.recordedAt || data.recordedAt < prior.recordedAt) {

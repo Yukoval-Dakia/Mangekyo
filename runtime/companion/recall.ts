@@ -26,7 +26,9 @@ import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
 import { workspaceGrantChecker } from '../host-core/harness.ts';
 import { purpose, slotType, studioHost, studioLearner } from '../host-core/identity.ts';
 import { attachmentSources, teachingOrigin } from '../host-core/reading.ts';
-import { notionReadScope, teachingResultAuthority, type CheckNotionRead, type NotionReadScope } from '../knowledge/notion.ts';
+import type { ExternalSourceCheck, ExternalSourceReadScope } from '../../kernel/src/host-api.ts';
+import { externalSourceReadScope } from '../host-core/external-source-host.ts';
+import { teachingResultAuthority } from '../knowledge/source-read.ts';
 
 export { RecallRequestError, recallDisplayToken } from '../../modules/activity/recall-http-support.ts';
 
@@ -80,7 +82,7 @@ export function openRecall(db: Db, activity: LoadedModule, options: {
   const optionalPinned = async (tx: ReadTransaction, ref: { id: FactId; rev: Revision }) =>
     (await readAvailable(() => createCommandReadContext(tx, storagePurpose).fact(ref.id, { mode: 'pinned', rev: ref.rev }))) ?? null;
 
-  async function readSource(tx: ReadTransaction, mount: RecallMount, requireCurrent: boolean, check: CheckNotionRead) {
+  async function readSource(tx: ReadTransaction, mount: RecallMount, requireCurrent: boolean, check: ExternalSourceCheck) {
     const row = await readEffectiveDerivation(tx, {
       slotType,
       slotKey: mount.turnId,
@@ -106,7 +108,7 @@ export function openRecall(db: Db, activity: LoadedModule, options: {
     return { turn, feedback: row.value, attachment: origin.attachment, materials: materials ? materials.witnesses : null };
   }
 
-  async function readIssuance(tx: ReadTransaction, mount: RecallMount, ref: { id: FactId; rev: Revision }, value: unknown, check: CheckNotionRead) {
+  async function readIssuance(tx: ReadTransaction, mount: RecallMount, ref: { id: FactId; rev: Revision }, value: unknown, check: ExternalSourceCheck) {
     const issuance = recallIssuance(value);
     const item = itemFor(issuance, mount);
     const { turn } = await readSource(tx, mount, false, check);
@@ -120,7 +122,7 @@ export function openRecall(db: Db, activity: LoadedModule, options: {
     return { ref, item };
   }
 
-  async function mounted(tx: ReadTransaction, mount: RecallMount, check: CheckNotionRead) {
+  async function mounted(tx: ReadTransaction, mount: RecallMount, check: ExternalSourceCheck) {
     const ref = issuanceRef(mount);
     const fact = await optionalPinned(tx, ref);
     if (fact?.type !== recallIssuanceType) throw new RecallRequestError(404, '这道回忆题尚未发放。');
@@ -135,11 +137,11 @@ export function openRecall(db: Db, activity: LoadedModule, options: {
 
   function write<T>(
     mount: RecallMount,
-    run: (tx: DbTransaction, handle: ReturnType<typeof host.boundHandler>, check: CheckNotionRead) => Promise<T>,
-    notion = notionReadScope(db, studioLearner),
+    run: (tx: DbTransaction, handle: ReturnType<typeof host.boundHandler>, check: ExternalSourceCheck) => Promise<T>,
+    scope = externalSourceReadScope(db, studioLearner),
   ): Promise<T> {
     return authorized(() =>
-      notion.read(
+      scope.read(
         (tx, check) => readSource(tx, mount, false, check),
         (tx, check) =>
           run(tx, host.boundHandler([activity], hooks, tx), check).catch(error => {
@@ -153,11 +155,11 @@ export function openRecall(db: Db, activity: LoadedModule, options: {
 
   const writeMounted = <T>(
     mount: RecallMount,
-    run: (tx: DbTransaction, handle: ReturnType<typeof host.boundHandler>, check: CheckNotionRead, opened: { ref: { id: FactId; rev: Revision }; item: Item }) => Promise<T>,
+    run: (tx: DbTransaction, handle: ReturnType<typeof host.boundHandler>, check: ExternalSourceCheck, opened: { ref: { id: FactId; rev: Revision }; item: Item }) => Promise<T>,
   ) => write(mount, async (tx, handle, check) => run(tx, handle, check, await mounted(tx, mount, check)));
 
   return {
-    async mount(locator: unknown, notion = notionReadScope(db, studioLearner)) {
+    async mount(locator: unknown, scope = externalSourceReadScope(db, studioLearner)) {
       const mount = input(() => parseRecallMount(locator));
       return write(
         mount,
@@ -182,13 +184,13 @@ export function openRecall(db: Db, activity: LoadedModule, options: {
           writtenRef(await handle({ purpose, type: issueRecallCommand, id: commandId(ref.id), input: { id: ref.id, data } as unknown as Json }));
           return recallItemView(mount, ref, item);
         },
-        notion,
+        scope,
       );
     },
-    async get(locator: unknown, notion = notionReadScope(db, studioLearner)) {
+    async get(locator: unknown, scope = externalSourceReadScope(db, studioLearner)) {
       const mount = input(() => parseRecallMount(locator));
       return authorized(() =>
-        notion.read(async (tx, check) => {
+        scope.read(async (tx, check) => {
           const { ref, item } = await mounted(tx, mount, check);
           return recallItemView(mount, ref, item);
         }),
@@ -197,7 +199,7 @@ export function openRecall(db: Db, activity: LoadedModule, options: {
     async readState(locator: unknown) {
       const mount = input(() => parseRecallMount(locator));
       return authorized(() =>
-        notionReadScope(db, studioLearner).read(async (tx, check) => {
+        externalSourceReadScope(db, studioLearner).read(async (tx, check) => {
           const { ref, item } = await mounted(tx, mount, check);
           const { rows: [latest] } = await findLatestRecallSubmission(tx, recallSubmissionType, JSON.stringify(ref), item.itemId, recallResponseId, submitRecallCommand);
           if (!latest) return null;
@@ -291,7 +293,7 @@ export function openRecallHttp(db: Db, activity: LoadedModule, hooks?: CommandHo
   }
 
   return {
-    async project(sessionId: string, turnId: string, derivationId: string, rawKit: unknown, notion: NotionReadScope) {
+    async project(sessionId: string, turnId: string, derivationId: string, rawKit: unknown, scope: ExternalSourceReadScope) {
       if (rawKit === undefined) return undefined;
       const kit = studyKit(rawKit);
       if (!kit) throw new RecallRequestError(409, '此会话的回忆题格式无效。');
@@ -300,10 +302,10 @@ export function openRecallHttp(db: Db, activity: LoadedModule, hooks?: CommandHo
       for (const index of kit.questions.keys()) {
         const mount = { turnId, derivationId, itemId: recallItemId(turnId, derivationId, index) };
         try {
-          items.push(await service.get(mount, notion));
+          items.push(await service.get(mount, scope));
         } catch (error) {
           if (index !== 0 || !(error instanceof RecallRequestError && error.status === 404)) throw error;
-          items.push(await service.mount(mount, notion));
+          items.push(await service.mount(mount, scope));
         }
       }
       return { title: kit.title, lesson: kit.lesson, items };

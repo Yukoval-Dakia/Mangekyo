@@ -3,7 +3,8 @@ import { gatherExamPacingSlice, verifyExamPacingSlice, type ExamPacingSliceDeps 
 import { storagePurpose } from '../../modules/activity/library-values.ts';
 import { projectExamPacingReview, type ExamPacingResultLike, type ExamPacingReview } from '../../modules/plan/exam-pacing-and-reentry.ts';
 import { endpointFactId, openStudioEndpointHost, type RoutePack } from '../host-core/endpoint-kit.ts';
-import { createNotionReader, NotionReadUnconfirmed, type CheckNotionRead } from '../knowledge/notion.ts';
+import { isExternalSourceUnconfirmed, type ExternalSourceCheck } from '../../kernel/src/host-api.ts';
+import { createExternalSourceReader } from '../host-core/external-source-host.ts';
 import { isPracticeWorkbook } from './sealed-practice.ts';
 import { readWorkbookAssessment } from './workbook-assessment.ts';
 
@@ -43,11 +44,11 @@ export async function runExamPacingHostReview<T extends { readonly slice: Canoni
 }
 
 export function examPacingRoutePack(db: Db, deps: { readonly pythonHost?: { derive: ExamPacingDeriver } } = {}): RoutePack {
-  const host = openStudioEndpointHost(db, error => (error instanceof NotionReadUnconfirmed
-    ? { status: 503, message: '暂时无法核对 Notion 来源，请稍后重试。' }
+  const host = openStudioEndpointHost(db, error => (isExternalSourceUnconfirmed(error)
+    ? { status: 503, message: '暂时无法核对外部来源，请稍后重试。' }
     : undefined));
-  const pacingDeps = (tx: ReadTransaction, check: CheckNotionRead): ExamPacingSliceDeps => ({
-    read: createNotionReader(tx, { purpose: storagePurpose, check, remoteOnly: true }),
+  const pacingDeps = (tx: ReadTransaction, check: ExternalSourceCheck): ExamPacingSliceDeps => ({
+    read: createExternalSourceReader(tx, { purpose: storagePurpose, check, remoteOnly: true }),
     isPracticeWorkbook,
     readFormal: (inner, release, ref, epochs) =>
       readWorkbookAssessment(inner, release, ref, { ...epochs, purpose: storagePurpose }),
@@ -57,8 +58,8 @@ export function examPacingRoutePack(db: Db, deps: { readonly pythonHost?: { deri
       const rawPaper = url.searchParams.get('paperId');
       const paperId = rawPaper ? endpointFactId(rawPaper, '试卷标识') : undefined;
       return runExamPacingHostReview({
-        gather: () => host.readNotion((tx, check) => gatherExamPacingSlice(tx, pacingDeps(tx, check), paperId)),
-        verify: gathered => host.readNotion((tx, check) => verifyExamPacingSlice(tx, pacingDeps(tx, check), gathered)),
+        gather: () => host.readGuarded((tx, check) => gatherExamPacingSlice(tx, pacingDeps(tx, check), paperId)),
+        verify: gathered => host.readGuarded((tx, check) => verifyExamPacingSlice(tx, pacingDeps(tx, check), gathered)),
         ...(deps.pythonHost === undefined ? {} : { derive: deps.pythonHost.derive }),
       });
     });

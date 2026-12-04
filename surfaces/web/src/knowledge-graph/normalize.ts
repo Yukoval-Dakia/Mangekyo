@@ -47,7 +47,7 @@ function normalizeNode(raw: unknown): KnowledgeGraphNode | null {
       questions: readNumber(counts.questions) ?? 0,
       textbooks: readNumber(counts.textbooks) ?? 0,
       notes: readNumber(counts.notes) ?? 0,
-      notionBlocks: readNumber(counts.notionBlocks) ?? 0,
+      notionBlocks: readNumber(counts.externalBlocks) ?? readNumber(counts.notionBlocks) ?? 0,
     },
   };
 }

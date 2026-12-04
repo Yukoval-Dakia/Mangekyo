@@ -80,7 +80,10 @@ export function knowledgeEndpointKind(fact: FactSnapshot): KnowledgeEndpointKind
     }
     return undefined;
   }
-  if (fact.type === 'capture.source' && record(fact.value).kind === 'notion') return 'note';
+  if (fact.type === 'capture.source') {
+    const rec = record(fact.value);
+    if (rec.kind === 'external' || typeof rec.sourceSelectionId === 'string' || typeof rec.connectorId === 'string') return 'note';
+  }
   return Object.hasOwn(endpointKindsByFactType, fact.type) ? endpointKindsByFactType[fact.type] : undefined;
 }
 

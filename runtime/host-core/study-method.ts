@@ -440,7 +440,7 @@ export function studyMethodRoutePack(db: Db, sourceGuard?: ExternalSourceGuardPo
   const owner = studyMethodTemplateOwnerId;
   const host = openStudioEndpointHost(db, error => {
     if (sourceGuard?.isUnconfirmedError(error)) {
-      return { status: 503, message: '暂时无法核对 Notion 来源，请稍后重试。' };
+      return { status: 503, message: '暂时无法核对外部来源，请稍后重试。' };
     }
     return classifyStudyMethodHostError(error);
   }, sourceGuard);
@@ -453,7 +453,7 @@ export function studyMethodRoutePack(db: Db, sourceGuard?: ExternalSourceGuardPo
       return host.writeAtWatermark(typeof header === 'string' ? header : deletionWatermark, tx => run(tx, owner, body));
     };
   return kit => {
-    kit.get('/api/study-method-templates', () => host.readNotion(async tx =>
+    kit.get('/api/study-method-templates', () => host.readGuarded(async tx =>
       ({ templates: (await loadStudyMethodLibrary(tx, owner)).templates })));
     kit.post('/api/study-method-templates', templateWrite(saveStudyMethodTemplate));
     kit.post('/api/study-method-templates/undo', templateWrite(undoStudyMethodTemplate));

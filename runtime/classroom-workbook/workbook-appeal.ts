@@ -41,7 +41,7 @@ import {
 } from '../host-core/endpoint-kit.ts';
 import { sameActiveProvider } from '../host-core/harness.ts';
 import { studioLearner, studioModule } from '../host-core/identity.ts';
-import { NotionReadUnconfirmed } from '../knowledge/notion.ts';
+import { isExternalSourceUnconfirmed } from '../../kernel/src/host-api.ts';
 import { readWorkbookAssessment } from './workbook-assessment.ts';
 
 const storage = 'storage';
@@ -109,8 +109,8 @@ function appealView(fact: FactSnapshot, appeal: Appeal, attemptRev: number, mess
 }
 
 export function openWorkbookAppealHost(db: Db, hooks: CommandHooks = createStudioCommandHooks()) {
-  const host = openStudioEndpointHost(db, error => (error instanceof NotionReadUnconfirmed
-    ? { status: 503, message: '暂时无法核对 Notion 来源，请稍后重试。' }
+  const host = openStudioEndpointHost(db, error => (isExternalSourceUnconfirmed(error)
+    ? { status: 503, message: '暂时无法核对外部来源，请稍后重试。' }
     : undefined));
   const fail = (status: number, message: string): never => { throw requestError(status, message); };
   const command = async (tx: DbTransaction, bindCommandRead: NonNullable<CommandRuntimeOptions['bindCommandRead']>, input: HostCommandInput) =>

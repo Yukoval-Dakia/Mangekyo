@@ -4,6 +4,7 @@
   "type": "module",
   "dependencies": {
     "@mangekyo/kernel": "workspace:*",
+    "@mangekyo/executor-connectors": "workspace:*",
     "@mangekyo/executor-llm-transport": "workspace:*",
     "@mangekyo/executor-agent-platform": "workspace:*"
   }

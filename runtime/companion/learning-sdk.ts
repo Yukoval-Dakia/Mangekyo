@@ -13,7 +13,7 @@ import { workbookAttempt, workbookAttemptType, workbookPaperType } from '../../m
 import { RequestError } from '../host-core/endpoint-kit.ts';
 import { purpose } from '../host-core/identity.ts';
 import { readKnowledgeGraph } from '../knowledge/knowledge-graph.ts';
-import { createNotionReader } from '../knowledge/notion.ts';
+import { createExternalSourceReader } from '../host-core/external-source-host.ts';
 import type { SourceTrack, WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { readForgettingRisks, type RetentionBasis } from '../research/learner-radar.ts';
 import { readPythonAttempts } from '../research/python-attempts.ts';
@@ -115,7 +115,7 @@ export async function readLearningSdk(
     return absent('subject', '作答没有可核对的学科归属。');
   }
 
-  const tracked = createNotionReader(tx, { purpose, recipient: access.maySend, track: access.track });
+  const tracked = createExternalSourceReader(tx, { purpose, recipient: access.maySend, track: access.track });
   const rawPaperIds = 'paper_ids' in request.args ? request.args.paper_ids : undefined;
   const paperIds = Array.isArray(rawPaperIds) ? rawPaperIds as string[] : null;
   for (const id of paperIds ?? []) {

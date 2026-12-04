@@ -19,7 +19,8 @@ import {
 import { deriveDeclarationSurface } from '../../kernel/src/index.ts';
 import { applyKernelSchema, workerStorage } from '../../kernel/src/schema.ts';
 import { acknowledgeStartedWork, readWork, relayPending, type WorkRef } from '../../kernel/src/work/index.ts';
-import { notionBlockDeriver } from '../../modules/capture/notion-block-work.ts';
+import { ExternalSourceTemporaryError } from '../../kernel/src/host-api.ts';
+import { externalBlockDeriver } from '../../modules/capture/external-block-work.ts';
 import { questionVerificationType } from '../../modules/content/question-verification.ts';
 import { defaultRetentionMethod } from '../../modules/learner/retention.ts';
 import {
@@ -38,10 +39,11 @@ import { openIntake } from '../host-core/intake.ts';
 import { openOnboarding } from '../host-core/onboarding.ts';
 import { loadSettings } from '../host-core/settings.ts';
 import { systemReleaseRoutePack } from '../host-core/system-release.ts';
+import { executeExternalBlockWork, openStudioExternalSourceHost } from '../host-core/external-source-host.ts';
 import {
-  executeNotionBlockWork, executeQuestionVerification, gardeningRoutePack, NotionReadTemporaryFailure,
+  executeQuestionVerification, gardeningRoutePack,
   openIqdb, openLocalQuestionEffects, openOrganizer, openRelationReview, openSilentGardening,
-  openStudioNotion, openTextbook, type TextbookPulseHost,
+  openTextbook, type TextbookPulseHost,
 } from '../knowledge/index.ts';
 import {
   backgroundExtractionRecipient, correctionRetestDeriver, currentResearchSettings, initialResearchSettings,
@@ -263,7 +265,7 @@ async function openWeb() {
   const shadowLoop = openShadowAudio(db, [activity], activityHooks);
 
   const student = {
-    notion: openStudioNotion(db, capture, onStudioFactsChanged),
+    externalSources: openStudioExternalSourceHost(db, capture, { afterFactsChanged: onStudioFactsChanged }),
     textbook,
     relationReview: openRelationReview(db, content, onStudioFactsChanged),
     workbook,
@@ -335,8 +337,8 @@ async function runWorkerLoop(signal: AbortSignal) {
   };
   const queue = (process.env.MANGEKYO_TASK_QUEUE || 'mangekyo-studio') + '-' + storeId;
   const executeResearch = (ref: WorkRef, terminal: boolean) => withPreemptible(sig => research.execute(ref, terminal, sig));
-  const notion = openStudioNotion(db, capture, research.activityChanged);
-  const teachWork = (ref: WorkRef) => withInteractive(() => teach(db, ref, artifactWitness, jitCounters, research.turnCompleted, carePause, notion));
+  const externalSources = openStudioExternalSourceHost(db, capture, { afterFactsChanged: research.activityChanged });
+  const teachWork = (ref: WorkRef) => withInteractive(() => teach(db, ref, artifactWitness, jitCounters, research.turnCompleted, carePause, externalSources));
 
   async function executeDefault(ref: WorkRef, terminal: boolean) {
     if (await executeResearch(ref, terminal)) return;
@@ -422,11 +424,11 @@ async function runWorkerLoop(signal: AbortSignal) {
       },
     })),
     {
-      queue: capabilityTaskQueue(queue, 'notion-block-v1'),
-      route: { deriver: notionBlockDeriver },
+      queue: capabilityTaskQueue(queue, 'external-block-v1'),
+      route: { deriver: externalBlockDeriver },
       lane: 'user-async',
-      isRemoteUnavailable: e => e instanceof NotionReadTemporaryFailure,
-      run: (ref: WorkRef, terminal: boolean, cause?: WorkFailureCause) => executeNotionBlockWork(db, ref, terminal, cause),
+      isRemoteUnavailable: e => e instanceof ExternalSourceTemporaryError,
+      run: (ref: WorkRef, terminal: boolean, cause?: WorkFailureCause) => executeExternalBlockWork(db, ref, terminal, cause),
     },
     ...(mineruToken() ? [{ queue: capabilityTaskQueue(queue, 'ocr-v1'), route: cloudIntakeRoute, lane: 'user-async' as const, run: cloudIntake.execute }] : []),
     {

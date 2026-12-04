@@ -322,7 +322,7 @@ function chooseKeepAndMerge(left: ResolvableEntityInput, right: ResolvableEntity
   return diff <= 0 ? { keep: left, merge: right } : { keep: right, merge: left };
 }
 
-/** Batch duplicate scan across sources (Notion notes, papers, textbooks). Skips redirected/revoked/out-of-purpose nodes. */
+/** Batch duplicate scan across sources (external notes, papers, textbooks). Skips redirected/revoked/out-of-purpose nodes. */
 export function findDuplicateEntityCandidates(
   entities: readonly ResolvableEntityInput[],
   options: DuplicateEntityScanOptions = {},

@@ -82,7 +82,7 @@ export function authoringWitnessType(input: Pick<AuthoringWitnessInput, 'type' |
     return assetLike && input.kind ? `${input.type}:${input.kind}` : input.type;
   }
   return ({ concept: 'content.asset:concept', question: 'content.asset:question', textbook: 'content.textbookPage',
-    note: 'activity.organizerNote', notion: 'capture.source', material: 'capture.source',
+    note: 'activity.organizerNote', external: 'capture.source', material: 'capture.source',
     paper: 'activity.workbookAttempt', attempt: 'activity.workbookAttempt', misconception: 'companion.memoryAssertion',
     discussion: 'activity.studyTurn', work: 'activity.workbookAttempt', claim: 'companion.claim' } as Readonly<Record<string, string>>)[input.kind ?? ''];
 }
@@ -130,7 +130,7 @@ function useOf(witness: NormalizedWitness): KnowledgeSourceUse {
 export function authoringSourceUse(witness: NormalizedWitness): KnowledgeSourceUse { return useOf(witness); }
 
 export function authoringEndpointKind(witness: NormalizedWitness): KnowledgeEndpointKind | undefined {
-  if (witness.type === 'capture.source' && witness.kind === 'notion') return 'note';
+  if (witness.type === 'capture.source' && witness.kind === 'external') return 'note';
   const [type, assetKind] = witness.type.split(':');
   if (assetKind !== undefined) {
     return ({ concept: 'concept', method: 'method', archetype: 'archetype', question: 'question',

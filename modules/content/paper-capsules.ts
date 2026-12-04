@@ -7,7 +7,7 @@ import {
 } from './knowledge-edge.ts';
 
 type FrozenQuestionRef = { readonly id: FactId; readonly rev: Revision };
-type CapsuleKind = 'notion-block' | 'archetype';
+type CapsuleKind = 'external-block' | 'archetype';
 type Trail = readonly { readonly edge: KnowledgeSourceUse; readonly endpoint: KnowledgeEndpoint }[];
 export type PaperCapsuleBinding = {
   readonly version: 1;
@@ -61,8 +61,10 @@ async function fixedEntity(access: PaperCapsuleAccess, endpoint: KnowledgeEndpoi
   return result.entity.kind === endpoint.kind && result.entity.merged_into === null ? result.entity : undefined;
 }
 
-function notionBlock(value: unknown, blockId: string) {
-  if (!value || typeof value !== 'object' || !('unit' in value) || !('kind' in value) || value.kind !== 'notion') return undefined;
+function externalBlock(value: unknown, blockId: string) {
+  if (!value || typeof value !== 'object' || !('unit' in value)) return undefined;
+  const rec = value as Record<string, unknown>;
+  if (rec.kind !== 'external' && typeof rec.sourceSelectionId !== 'string' && typeof rec.connectorId !== 'string') return undefined;
   const unit = value.unit;
   if (!unit || typeof unit !== 'object' || !('blocks' in unit) || !Array.isArray(unit.blocks)) return undefined;
   const block = unit.blocks.find(entry => entry?.id === blockId);
@@ -96,7 +98,7 @@ async function discover(access: PaperCapsuleAccess, sourceQuestionRef: FrozenQue
     const context = { version: 1 as const, learner: access.learner, purpose: access.purpose, recipient: access.recipient, question };
     const matches: {
       binding: PaperCapsuleBinding;
-      content: { kind: 'notion-block'; text: string } | { kind: 'archetype'; title: string };
+      content: { kind: 'external-block'; text: string } | { kind: 'archetype'; title: string };
     }[] = [];
     for (const { hop, endpoint, trail } of graph.paths) {
       try {
@@ -112,8 +114,8 @@ async function discover(access: PaperCapsuleAccess, sourceQuestionRef: FrozenQue
         const fact = await readKnowledgeUse(access, endpoint.sourceUse);
         if (fact.type !== 'capture.source') continue;
         await openAssetReference(access.read, { fact: fact.ref, type: fact.type, anchor: { kind: 'block', blockId } });
-        const text = notionBlock(fact.value, blockId);
-        if (text) matches.push({ binding: { ...context, kind: 'notion-block', trail }, content: { kind: 'notion-block', text } });
+        const text = externalBlock(fact.value, blockId);
+        if (text) matches.push({ binding: { ...context, kind: 'external-block', trail }, content: { kind: 'external-block', text } });
       } catch (error) {
         if (!unavailable(access, error)) throw error;
       }

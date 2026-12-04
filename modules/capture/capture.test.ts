@@ -48,7 +48,7 @@ it('requires a current explicit grant before dispatching or reopening a link', a
   expect(read.slot).not.toHaveBeenCalled();
 });
 
-it('runs layered capture, paper return, Notion, textbook and graph workflows through the command handler', { timeout: 45_000 }, async () => {
+it('runs layered capture, paper return, external source, textbook and graph workflows through the command handler', { timeout: 45_000 }, async () => {
   await import(new URL('./samples/capture-acceptance.test.mjs', import.meta.url).href);
 });
 

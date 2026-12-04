@@ -336,17 +336,17 @@ export async function walkCompanionHistory<
   ports: {
     readPriorTurn: (id: string) => Promise<{ ref: TurnFactWitness['ref']; accessEpoch: TurnFactWitness['accessEpoch']; data: TTurn } | undefined>;
     readReply: (id: string, previous: TTurn) => Promise<TReply | undefined>;
-    savedNotionWitnesses: (reply: TReply) => Promise<readonly TWitness[]>;
+    savedExternalWitnesses: (reply: TReply) => Promise<readonly TWitness[]>;
     isAssessmentSlot: (slotType: string) => boolean;
     isRetentionSlot: (slotType: string) => boolean;
     readAssessmentBasis: (slot: TurnSlotInput) => Promise<TAssessment | undefined>;
     readRetentionBasis: (slot: TurnSlotInput) => Promise<TRetention | undefined>;
-    confirmNotionSend: (witnesses: readonly TWitness[]) => Promise<void>;
+    confirmExternalSend: (witnesses: readonly TWitness[]) => Promise<void>;
     proofKey: (witness: TWitness) => string;
     trackFact: (id: string, fact: TurnFactWitness) => void;
     trackAssessment: (basis: TAssessment) => void;
     trackRetention: (basis: TRetention) => void;
-    trackNotion: (witness: TWitness) => void;
+    trackExternal: (witness: TWitness) => void;
     trackFeedback: (id: string, reply: TReply) => void;
   },
 ) {
@@ -430,13 +430,13 @@ export async function walkCompanionHistory<
     const retentionSlots = previousInputs.filter(
       (input): input is TurnSlotInput => input.kind === 'slot' && ports.isRetentionSlot(input.slotType),
     );
-    const notion = await ports.savedNotionWitnesses(reply);
-    if (response.workspaceBasis?.length || assessmentSlots.length || retentionSlots.length || notion.length) {
+    const external = await ports.savedExternalWitnesses(reply);
+    if (response.workspaceBasis?.length || assessmentSlots.length || retentionSlots.length || external.length) {
       if (!submission.workspaceRevision || previous.workspaceRevision !== submission.workspaceRevision) {
         historyNotice = '工作区授权已变更，本轮省略了使用旧授权的对话。';
         break;
       }
-      const witnesses: TWitness[] = [...(response.workspaceBasis ?? []), ...notion];
+      const witnesses: TWitness[] = [...(response.workspaceBasis ?? []), ...external];
       for (const slot of assessmentSlots) {
         const basis = await ports.readAssessmentBasis(slot);
         if (!basis) throw new ChangedEvidence();
@@ -448,12 +448,12 @@ export async function walkCompanionHistory<
         retain.push(() => ports.trackRetention(basis));
       }
       try {
-        await ports.confirmNotionSend(witnesses);
+        await ports.confirmExternalSend(witnesses);
       } catch {
         historyNotice = '选源或接收人授权已变化，本轮省略了旧回复。';
         break;
       }
-      retain.push(() => witnesses.forEach(ports.trackNotion));
+      retain.push(() => witnesses.forEach(ports.trackExternal));
       for (const witness of witnesses) {
         const normalized =
           'image' in witness && (witness as { image?: unknown }).image === true

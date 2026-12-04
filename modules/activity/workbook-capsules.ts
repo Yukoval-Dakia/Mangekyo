@@ -80,7 +80,7 @@ export async function discoverWorkbookCapsules(
       },
       async unseal(ref: string) { return bindings.get(ref) ?? null; },
     };
-    const [label] = await listPaperCapsules(access,question,edges,kind === 'notion' ? 'notion-block' : kind);
+    const [label] = await listPaperCapsules(access,question,edges,kind === 'external' ? 'external-block' : kind);
     if (pending || !label) continue;
     handles.push({kind,ref:label.ref});
     if (label.ref !== requested) continue;
@@ -89,7 +89,7 @@ export async function discoverWorkbookCapsules(
     const matched = await openPaperCapsule({...access,read:withWorkbookWorkspaceBasis(proof.read)},label.ref,binding.trail.map(step=>step.edge.id),question);
     if (!matched || pending) continue;
     const {id,rev} = binding.trail.at(-1)!.endpoint.sourceUse;
-    return {handles,card:{kind,text:matched.kind === 'notion-block' ? matched.text : matched.title,
+    return {handles,card:{kind,text:matched.kind === 'external-block' ? matched.text : matched.title,
       content:{id,rev},basis:proof.witnesses()}};
   }
   if (collectPages) {

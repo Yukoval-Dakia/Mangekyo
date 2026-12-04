@@ -64,8 +64,8 @@ it('short-circuits classroom crisis and omits crisis turns from companion histor
   const history = await walkCompanionHistory(
     { submission: turns.t3, settings, grants: [], memoryId: 'mem', slotType: 'reply' },
     { readPriorTurn: async id => ({ ref: { id: id as FactId, rev: 1 }, accessEpoch: '0' as Tick, data: turns[id as keyof typeof turns] }), readReply: async id => replies[id as keyof typeof replies],
-      savedNotionWitnesses: async (): Promise<readonly TurnWorkspaceWitness[]> => [], isAssessmentSlot: () => false, isRetentionSlot: () => false, readAssessmentBasis: async () => undefined, readRetentionBasis: async () => undefined,
-      confirmNotionSend: async () => undefined, proofKey: w => w.id, trackFact, trackAssessment: vi.fn(), trackRetention: vi.fn(), trackNotion: vi.fn(), trackFeedback });
+      savedExternalWitnesses: async (): Promise<readonly TurnWorkspaceWitness[]> => [], isAssessmentSlot: () => false, isRetentionSlot: () => false, readAssessmentBasis: async () => undefined, readRetentionBasis: async () => undefined,
+      confirmExternalSend: async () => undefined, proofKey: w => w.id, trackFact, trackAssessment: vi.fn(), trackRetention: vi.fn(), trackExternal: vi.fn(), trackFeedback });
   history.retain.forEach(fn => fn());
   expect(history.messages).toEqual([{ role: 'user', content: '什么是勾股定理？' }, { role: 'assistant', content: '直角三角形两直角边平方和等于斜边平方。' }]);
   expect([trackFact, trackFeedback].map(m => m.mock.calls.map(c => c[0]))).toEqual([['t1'], ['t1']]);

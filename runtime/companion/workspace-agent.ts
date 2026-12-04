@@ -30,7 +30,7 @@ import { mountArtifact } from '../classroom-workbook/presentation-store.ts';
 import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
 import { purpose, studioHost, studioLearner, studioModule, toWitness, ulidExact } from '../host-core/identity.ts';
 import { openObjectiveActivity } from '../host-core/studio-reads.ts';
-import type { NotionRecipient } from '../knowledge/notion.ts';
+import type { ExternalSourceRecipient } from '../../kernel/src/host-api.ts';
 import { openWorkspaceQuestion, type DraftWitness } from '../knowledge/workspace-question.ts';
 import { openWorkspaceRelation } from '../knowledge/workspace-relation.ts';
 import { openWorkspaceTextbook } from '../knowledge/workspace-textbook.ts';
@@ -133,7 +133,7 @@ type WorkspaceToolsOptions = {
   narrowSaves?: true;
   draftBasis?(): DraftWitness[];
   authorize: (tx: ReadTransaction) => Promise<void>;
-  maySend: NotionRecipient;
+  maySend: ExternalSourceRecipient;
   track: (input: WorkspaceWitness, checkAtDispatch?: true) => void;
   trackAssessment?: (basis: WorkspaceAssessmentBasis) => void;
   trackRetention?: (basis: RetentionBasis) => void;

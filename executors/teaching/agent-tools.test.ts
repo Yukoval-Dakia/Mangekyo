@@ -102,14 +102,14 @@ it('calls Exa with bounded fields, hides credentials on success/401, and handles
   expect(await createStudyTools({ allowSearch: true }).execute('exa_search', { query: 'test' })).toBe('hit');
   expect(readPythonEnvelope(`\n__MANGEKYO_RESULT__${JSON.stringify({ status: 'ok', stdout: 'seen __MANGEKYO_RESULT__ inside output', stderr: '', files: {}, images: {} })}\n`)).toMatchObject({ status: 'ok', stdout: 'seen __MANGEKYO_RESULT__ inside output' });
   const port: McpPort = { discoverTools: async () => [], callTool: async () => ({}) };
-  const server = { id: 's', url: 'https://s.test/mcp', allowedTools: ['zeta', 'alpha', 'notion_query_db', 'plot_canvas'] };
+  const server = { id: 's', url: 'https://s.test/mcp', allowedTools: ['zeta', 'alpha', 'notes_query_db', 'plot_canvas'] };
   const makeTool = (name: string, description = 'desc ' + name, props: Record<string, unknown> = {}) => ({ name, description, inputSchema: { type: 'object', properties: props } });
   const reg1 = new ToolRegistry({ specs: createMcpToolSpecs(port, [{ server, tools: [makeTool('zeta'), makeTool('alpha')] }]) });
   const mZ = await reg1.findTools('zeta'), mA = await reg1.findTools('alpha');
   expect([...mA.matchedNames, ...mZ.matchedNames]).toEqual(['mcp_alpha_000000000002'.slice(0, 4) === 'mcp_' ? mA.matchedNames[0] : '', mZ.matchedNames[0]]);
-  const hybridTools = [makeTool('notion_query_db', 'Query pages in a Notion workspace', { database_id: { type: 'string' } }), makeTool('plot_canvas', 'Render interactive 2D curves on SVG canvas', { expression: { type: 'string' } })];
+  const hybridTools = [makeTool('notes_query_db', 'Query pages in an external workspace', { database_id: { type: 'string' } }), makeTool('plot_canvas', 'Render interactive 2D curves on SVG canvas', { expression: { type: 'string' } })];
   const reg2 = new ToolRegistry({ specs: createMcpToolSpecs(port, [{ server, tools: hybridTools }]) });
-  expect(JSON.parse((await reg2.findTools('查一下我的笔记')).content).items[0]).toMatchObject({ name: expect.stringContaining('notion_query_db'), match: { by: 'keywords' } });
+  expect(JSON.parse((await reg2.findTools('查一下我的笔记')).content).items[0]).toMatchObject({ name: expect.stringContaining('notes_query_db'), match: { by: 'keywords' } });
   const embedSpy = vi.fn(async (texts: readonly string[], inputType: 'query' | 'document') =>
     inputType === 'document' ? texts.map(t => (t.includes('plot_canvas') ? [1, 0] : [0, 1])) : texts.map(t => (t.includes('画函数图像') ? [0.99, 0.05] : [0, 0])));
   const reg3 = new ToolRegistry({ specs: createMcpToolSpecs(port, [{ server, tools: hybridTools }]), embedTexts: embedSpy });
@@ -117,7 +117,7 @@ it('calls Exa with bounded fields, hides credentials on success/401, and handles
   await reg3.findTools('再画函数图像');
   expect(embedSpy.mock.calls.filter(c => c[1] === 'document')).toHaveLength(1);
   const reg4 = new ToolRegistry({ specs: createMcpToolSpecs(port, [{ server, tools: hybridTools }]), embedTexts: async () => { throw new Error('embed offline'); } });
-  expect(JSON.parse((await reg4.findTools('找我的笔记')).content).items[0]).toMatchObject({ name: expect.stringContaining('notion_query_db') });
+  expect(JSON.parse((await reg4.findTools('找我的笔记')).content).items[0]).toMatchObject({ name: expect.stringContaining('notes_query_db') });
 });
 
 it.skipIf(!hasDockerImage('python:3.12-alpine', { timeout: 3_000 }))(

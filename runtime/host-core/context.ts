@@ -1,11 +1,17 @@
+import type { ConnectorRegistry } from '@mangekyo/executor-connectors';
 import type { PythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import type {
   CommandHooks,
   CommandId,
   Db,
-  DbTransaction,
   DeclarationSurface,
   DurableJobManager,
+  ExternalSourceBasis,
+  ExternalSourceCheck,
+  ExternalSourceGuard,
+  ExternalSourceReadScope,
+  ExternalSourceRecipient,
+  ExternalSourceResourceAuthority,
   FactId,
   FactSnapshot,
   LearnerId,
@@ -16,12 +22,18 @@ import type { LoadedModule } from '../../kernel/src/loader.ts';
 import type { WorkspaceWitness } from '../../modules/activity/workspace-values.ts';
 import type * as intakeOps from '../../modules/capture/intake-operations.ts';
 import type { IntakeOriginal } from '../../modules/capture/intake-values.ts';
-import type { CheckNotionRead, notionPageReadFence } from '../../modules/capture/notion-read-plan.ts';
-import type { NotionSelection } from '../../modules/capture/notion-selection.ts';
 import type { CarePauseStatus } from '../../modules/companion/care-pause.ts';
 import type { createHttpRouteKit } from './http-kit.ts';
 
-export type { WorkspaceWitness };
+export type {
+  ExternalSourceBasis,
+  ExternalSourceCheck,
+  ExternalSourceGuard,
+  ExternalSourceReadScope,
+  ExternalSourceRecipient,
+  ExternalSourceResourceAuthority,
+  WorkspaceWitness,
+};
 
 export type StudioRouteKit = ReturnType<typeof createHttpRouteKit> & {
   readonly abortablePost: (
@@ -53,41 +65,22 @@ export interface CarePauseHandle {
   readonly resume: () => Promise<CarePauseStatus>;
 }
 
-export type ExternalSourceRecipient = ((fact: FactSnapshot) => boolean) & {
-  notionRecipientId?: string;
-};
-
-export interface ExternalSourceBasis {
-  readonly id: string;
-  readonly rev: number;
-  readonly epoch: string;
-  readonly type: string;
-}
-
-export interface ExternalSourcePageAuthority {
-  readonly selection: NotionSelection;
-  readonly pageId: string;
-  readonly watermark: string;
-}
-
-export type ExternalSourceReadScope = ReturnType<typeof notionPageReadFence<ReadTransaction, DbTransaction>>;
-
 export interface ExternalSourceGuardPort {
   readonly readScope: (
     learner: LearnerId,
     options?: { readonly readOnly?: boolean; readonly signal?: AbortSignal },
   ) => ExternalSourceReadScope;
   readonly confirmDispatch: (
-    pages: readonly ExternalSourcePageAuthority[],
+    resources: readonly ExternalSourceResourceAuthority[],
     learner?: LearnerId,
   ) => Promise<void>;
   readonly sendBasis: (
     tx: ReadTransaction,
     witnesses: Iterable<ExternalSourceBasis>,
     recipient: ExternalSourceRecipient,
-    check?: CheckNotionRead,
+    check?: ExternalSourceCheck,
     readPurpose?: string,
-  ) => Promise<ExternalSourcePageAuthority[]>;
+  ) => Promise<ExternalSourceResourceAuthority[]>;
   readonly recipientOf: (
     recipientId?: string,
     maySend?: (fact: FactSnapshot) => boolean,
@@ -103,7 +96,7 @@ export interface ExternalSourceGuardPort {
     tx: ReadTransaction,
     fact: FactSnapshot,
     use: string,
-    check?: CheckNotionRead,
+    check?: ExternalSourceCheck,
     remoteOnly?: boolean,
     recipient?: ExternalSourceRecipient | 'learner',
   ) => Promise<FactSnapshot>;
@@ -131,7 +124,7 @@ export function registerExternalSourceGuardProvider(provider: ExternalSourceGuar
 
 export function requireExternalSourceGuardProvider(): ExternalSourceGuardProvider {
   if (!registeredSourceGuardProvider) {
-    throw new Error('ExternalSourceGuard provider not bound; import @mangekyo/runtime-knowledge or pass ctx.sourceGuard.');
+    throw new Error('ExternalSourceGuard provider not bound; import @mangekyo/runtime-host-core/external-source-host or pass ctx.sourceGuard.');
   }
   return registeredSourceGuardProvider;
 }
@@ -160,14 +153,12 @@ export interface TeachingMemoryBasisResult {
 }
 
 export interface StudioCrossDomainServices {
-  // Bound by Tier 2 (research), consumed by Tier 1 (knowledge/textbook-pulse)
   studioWorkbookEvidence?: (
     purpose: string,
     maySend: (fact: FactSnapshot) => boolean,
-    check?: CheckNotionRead,
+    check?: ExternalSourceCheck,
     extraFactTypes?: readonly string[],
   ) => (tx: ReadTransaction) => Promise<unknown>;
-  // Bound by Tier 3 (classroom-workbook), consumed by Tier 1 (knowledge) & Tier 2 (research)
   readWorkbookAssessment?: (tx: ReadTransaction, ...args: readonly unknown[]) => Promise<unknown>;
   readSavedWorkbookAssessment?: (tx: ReadTransaction, ...args: readonly unknown[]) => Promise<unknown>;
   openWorkbookQuestionSources?: (
@@ -177,7 +168,6 @@ export interface StudioCrossDomainServices {
     itemId?: string,
   ) => Promise<unknown>;
   readReleasedAssessment?: (tx: ReadTransaction, ...args: readonly unknown[]) => Promise<unknown>;
-  // Bound by Tier 4 (companion), consumed by Tiers 1-3
   notifySession?: (sessionId: string) => void;
   teachingMemoryBasis?: (
     tx: ReadTransaction,
@@ -218,6 +208,8 @@ export interface StudioDomainContext {
   readonly pythonHost: PythonDeriverHost;
   readonly onFactsChanged?: FactChangeHook;
   readonly sourceGuard: ExternalSourceGuardPort;
+  readonly externalSourceGuard?: ExternalSourceGuard;
+  readonly connectors?: ConnectorRegistry;
   readonly services: StudioCrossDomainServices;
 }
 

@@ -7,11 +7,11 @@
     "./original": "./original.ts",
     "./anki": "./anki.ts",
     "./mineru": "./mineru.ts",
-    "./notion": "./notion.ts",
     "./image": "./image.ts",
     "./vision-ocr": "./vision-ocr.ts"
   },
   "dependencies": {
+    "@mangekyo/executor-connectors": "workspace:*",
     "@mangekyo/executor-llm-transport": "workspace:*",
     "@mangekyo/executor-agent-platform": "workspace:*",
     "fflate": "0.8.3",

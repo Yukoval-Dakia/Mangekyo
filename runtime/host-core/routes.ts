@@ -1,3 +1,4 @@
+import type { ConnectorRegistry } from '@mangekyo/executor-connectors';
 import { discoverProviderModels } from '@mangekyo/executor-llm-transport/discovery';
 import { transcribeSpeech } from '@mangekyo/executor-llm-transport/speech';
 import { browseMcpTools } from '../../executors/teaching/mcp-client.ts';
@@ -5,8 +6,10 @@ import { offlineCrisisSupportCard } from '../../executors/teaching/crisis-suppor
 import { exportLearnerArchive } from '../../kernel/src/export-archive.ts';
 import { mountDurableJobRoutes, type Db, type DeclarationSurface, type DurableJobManager } from '../../kernel/src/host-api.ts';
 import type { CarePause } from './care-pause.ts';
+import { createConnectorRoutePack, createDefaultConnectorRegistry } from './connectors.ts';
 import type { ExternalSourceGuardPort, RoutePack } from './context.ts';
 import { endpointRequestId, readJsonBody, RequestError, requestError, sendJson } from './endpoint-kit.ts';
+import type { ExternalSourceHost } from './external-source-host.ts';
 import { studioLearner } from './identity.ts';
 import type { openOnboarding } from './onboarding.ts';
 import { freezeProviderAccount, loadSettings, publicSettings, saveLearnerSettings } from './settings.ts';
@@ -20,6 +23,9 @@ export interface HostCoreRouteDeps {
   readonly jobs?: DurableJobManager;
   readonly onboarding?: ReturnType<typeof openOnboarding>;
   readonly sourceGuard?: ExternalSourceGuardPort;
+  readonly connectors?: ConnectorRegistry;
+  readonly externalSourceHost?: ExternalSourceHost;
+  readonly mountLegacyConnectorAliases?: boolean;
   readonly includeSystemRelease?: boolean;
   readonly includeStudyMethod?: boolean;
   readonly includeSpeech?: boolean;
@@ -29,6 +35,11 @@ export function createHostCoreRoutePack(deps: HostCoreRouteDeps): RoutePack {
   const { db, carePause, declarationSurface, jobs, onboarding, sourceGuard } = deps;
   const systemRoutes = deps.includeSystemRelease ? systemReleaseRoutePack(db) : undefined;
   const studyMethodRoutes = deps.includeStudyMethod ? studyMethodRoutePack(db, sourceGuard) : undefined;
+  const connectorRoutes = createConnectorRoutePack({
+    registry: deps.connectors ?? createDefaultConnectorRegistry(),
+    ...(deps.externalSourceHost ? { externalSourceHost: deps.externalSourceHost } : {}),
+    mountLegacyAliases: deps.mountLegacyConnectorAliases ?? true,
+  });
 
   return kit => {
     const { raw, json, get, post, put } = kit;
@@ -95,5 +106,6 @@ export function createHostCoreRoutePack(deps: HostCoreRouteDeps): RoutePack {
     }
     systemRoutes?.(kit);
     studyMethodRoutes?.(kit);
+    connectorRoutes(kit);
   };
 }

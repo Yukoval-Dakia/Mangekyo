@@ -3,7 +3,7 @@ import path from 'node:path';
 import { ReleaseError } from './manifest.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 
-export const PRODUCTION_LANES = ['correction-retest-v1', 'teaching-confirmed-v1', 'learning-tools-v1', 'notion-block-v1', 'vision-ocr-v1'] as const;
+export const PRODUCTION_LANES = ['correction-retest-v1', 'teaching-confirmed-v1', 'learning-tools-v1', 'external-block-v1', 'vision-ocr-v1'] as const;
 /** The one long-lived execution a store owns; everything else on these queues drains within a slot's lifetime. */
 export const COORDINATOR_TYPE = 'mangekyoCoordinator';
 export type TemporalHandoff = { workflowId: string; runId: string; events: number }[];

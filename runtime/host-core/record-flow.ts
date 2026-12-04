@@ -3,7 +3,7 @@ import {
   type FactSnapshot, type ReadTransaction, type Revision, type Tick,
 } from '../../kernel/src/index.ts';
 import { parseManifest } from '../../kernel/src/derivations/manifest.ts';
-import { captureSourceType, sourceEnvelope } from '../../modules/capture/source.ts';
+import { captureSourceType, isExternalSourceData, sourceEnvelope } from '../../modules/capture/source.ts';
 import { checkQuestionTeachingSources, checkSharedMaterialProvenance, textbookPageFrom, textbookPageType } from '../../modules/content/asset.ts';
 import type { AuthoringWitnessInput } from '../../modules/content/textbook-authoring.ts';
 import {
@@ -40,7 +40,7 @@ async function checkExternalFact(
   recipient: ExternalSourceRecipient | 'learner',
   sourceGuard?: Pick<ExternalSourceGuardPort, 'checkFact'>,
 ) {
-  if (fact.type !== captureSourceType || sourceEnvelope(fact.value).kind !== 'notion') return;
+  if (fact.type !== captureSourceType || !isExternalSourceData(sourceEnvelope(fact.value))) return;
   const guard = sourceGuard ?? requireExternalSourceGuardProvider();
   await guard.checkFact(tx, fact, use, recipient);
 }

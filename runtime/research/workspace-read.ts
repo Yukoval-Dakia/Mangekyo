@@ -18,7 +18,7 @@ import {
 import { readWorkbookAppealGrades } from '../../modules/learner/workbook-appeal-grade.ts';
 import { purpose, syntheticStudyRecords } from '../host-core/identity.ts';
 import { openKnowledgeEdge, openKnowledgeEdgeEvidence, readKnowledgeGraph } from '../knowledge/knowledge-graph.ts';
-import { createNotionReader } from '../knowledge/notion.ts';
+import { createExternalSourceReader } from '../host-core/external-source-host.ts';
 import { resolveSource, type SourceAccess, type SourceTrack, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import {
   parseWorkspaceSearch, queryStrings, searchWorkspaceRecords, unappliedWorkspaceFilters,
@@ -79,7 +79,7 @@ export function readWorkspaceAppealGrades(
   tx: ReadTransaction, attempt: FactSnapshot, maySend: WorkspaceSourceRecipient, track: SourceTrack, cutoff?: Tick,
 ) {
   const { paperId, paper } = workbookAttempt(attempt.value);
-  const reader = createNotionReader(tx, { purpose, recipient: maySend, track: (fact, mode) => track(fact, mode!) });
+  const reader = createExternalSourceReader(tx, { purpose, recipient: maySend, track: (fact, mode) => track(fact, mode!) });
   return readWorkbookAppealGrades(reader, paperId, attempt.ref, paper.questions,
     cutoff === undefined ? undefined : ref => workbookWitnessesBy(tx, [ref], cutoff));
 }

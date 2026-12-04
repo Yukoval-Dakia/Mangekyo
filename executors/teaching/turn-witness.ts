@@ -19,7 +19,7 @@ export type TurnTrackedReply<TWitness extends TurnWorkspaceWitness = TurnWorkspa
 };
 export type ObservedClassroomItem<TWitness extends TurnWorkspaceWitness = TurnWorkspaceWitness> = {
   snapshot: { stateRev: number; prediction: ClassroomModelEvidence['prediction'] }; source: TurnFactWitness;
-  basis: readonly TurnManifestInput[]; notionWitnesses: readonly TWitness[];
+  basis: readonly TurnManifestInput[]; externalWitnesses: readonly TWitness[];
   history: readonly { id: string; witness: TurnFactWitness; action: ClassroomModelEvidence['action'] }[];
   assessment?: { score: ClassroomModelEvidence['assessment']; derivationId?: string } | null | undefined;
   assessmentSlot?: { slot_type: string; slot_key: string; derivationId: string } | undefined;
@@ -40,13 +40,13 @@ export function createTurnWitnessLedger<
   const inputs = new Map<string, TurnManifestInput>();
   const assessments = new Map<string, TAssessment>();
   const retention = new Map<string, TRetention>();
-  const notionWitnesses = new Map<string, TWitness>();
+  const externalWitnesses = new Map<string, TWitness>();
   const memoryPackets: TMemoryPacket[] = [];
   const learningReadBasis = new Map<string, TWitness>();
   let protectWorkspaceDispatch = false;
 
-  const trackNotion = (witness: TWitness) => {
-    if (witness.type === 'capture.source') notionWitnesses.set(`${witness.id}:${witness.rev}`, witness);
+  const trackExternal = (witness: TWitness) => {
+    if (witness.type === 'capture.source') externalWitnesses.set(`${witness.id}:${witness.rev}`, witness);
   };
 
   function trackAssessment(basis: TAssessment) {
@@ -91,14 +91,14 @@ export function createTurnWitnessLedger<
       }
     }
     for (const witness of reply.memoryBasis.objects) {
-      trackNotion(witness);
+      trackExternal(witness);
       inputs.set(`feedback-object:${witness.id}:${witness.rev}:${witness.mode}`, toInput(witness));
     }
     if (reply.memoryBasis.ids.size) protectWorkspaceDispatch = true;
   }
 
   function trackWorkspace(witness: TWitness, checkAtDispatch?: true) {
-    trackNotion(witness);
+    trackExternal(witness);
     inputs.set('workspace:' + proofKey(witness), toInput(witness));
     if (checkAtDispatch) protectWorkspaceDispatch = true;
   }
@@ -106,14 +106,14 @@ export function createTurnWitnessLedger<
   function trackMemory(packet: TMemoryPacket) {
     memoryPackets.push(packet);
     for (const entry of packet.receipt.basis) {
-      trackNotion(entry);
+      trackExternal(entry);
       inputs.set(`learning-memory:${entry.id}:${entry.rev}`, toInput(entry));
     }
   }
 
   function trackJitBasis(basis: readonly TWitness[]) {
     for (const item of basis) {
-      trackNotion(item);
+      trackExternal(item);
       const input = toInput(item);
       inputs.set('jit:' + canonicalKey(input), input);
     }
@@ -130,7 +130,7 @@ export function createTurnWitnessLedger<
     for (const item of observed) {
       trackFact(item.source.ref.id, item.source, 'pinned');
       for (const input of item.basis) inputs.set('classroom:' + canonicalKey(input), input);
-      item.notionWitnesses.forEach(trackNotion);
+      item.externalWitnesses.forEach(trackExternal);
       for (const row of item.history) trackFact(row.id, row.witness, 'pinned');
       if (item.assessmentSlot) {
         inputs.set('classroom-score:' + item.assessmentSlot.derivationId, {
@@ -171,8 +171,8 @@ export function createTurnWitnessLedger<
     ];
   }
   function mergedWorkspaceBasis(workspaceBasis?: readonly TWitness[]) {
-    if (!workspaceBasis?.length && !notionWitnesses.size) return undefined;
-    return [...new Map([...notionWitnesses.values(), ...(workspaceBasis ?? [])].map(witness => [proofKey(witness), witness])).values()];
+    if (!workspaceBasis?.length && !externalWitnesses.size) return undefined;
+    return [...new Map([...externalWitnesses.values(), ...(workspaceBasis ?? [])].map(witness => [proofKey(witness), witness])).values()];
   }
   function sourceIdsForDigest(workspaceBasis: readonly { id: string }[] | undefined, memoryId: string) {
     return [...(workspaceBasis ?? []).filter(item => item.id !== memoryId), ...memoryPackets.flatMap(packet => packet.receipt.sent)].map(item => item.id);
@@ -182,7 +182,7 @@ export function createTurnWitnessLedger<
     const { step, jitReceipt, selectionReceipt, hasMemorySend } = params;
     return {
       ...(step.jitContext && jitReceipt !== undefined ? { jitBasis: jitReceipt } : {}),
-      ...(selectionReceipt.length ? { notionBasis: [...selectionReceipt] } : {}),
+      ...(selectionReceipt.length ? { externalBasis: [...selectionReceipt] } : {}),
       ...(hasMemorySend ? { memoryBasis: memoryPackets.flatMap(packet => packet.receipt.basis) as unknown as Json } : {}),
       ...(assessments.size ? { assessmentBasis: [...assessments.values()] as unknown as Json } : {}),
       ...(retention.size ? { retentionBasis: [...retention.values()] as unknown as Json } : {}),
@@ -197,13 +197,13 @@ export function createTurnWitnessLedger<
     };
   }
   return {
-    inputs, assessments, retention, notionWitnesses, memoryPackets, learningReadBasis,
+    inputs, assessments, retention, externalWitnesses, memoryPackets, learningReadBasis,
     get protectWorkspaceDispatch() { return protectWorkspaceDispatch; },
     markWorkspaceDispatch() { protectWorkspaceDispatch = true; },
     needsFreshEvidence(hasJit: boolean, hasMemorySend: boolean) {
-      return Boolean(hasJit || notionWitnesses.size || protectWorkspaceDispatch || assessments.size || retention.size || hasMemorySend);
+      return Boolean(hasJit || externalWitnesses.size || protectWorkspaceDispatch || assessments.size || retention.size || hasMemorySend);
     },
-    trackNotion, trackAssessment, trackRetention, trackFact, trackFeedback, trackWorkspace, trackMemory,
+    trackExternal, trackAssessment, trackRetention, trackFact, trackFeedback, trackWorkspace, trackMemory,
     trackJitBasis, trackClassroomSources, trackClassroomAdjust, keepLearningBasis, draftBasis, pageBasis,
     mergedWorkspaceBasis, sourceIdsForDigest, hasExpiredMemory, buildStepBasis, buildMemorySend,
   };

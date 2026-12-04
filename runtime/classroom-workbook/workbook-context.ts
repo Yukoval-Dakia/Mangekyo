@@ -27,10 +27,11 @@ import { workspaceEntryType } from '../../modules/activity/workspace-values.ts';
 import { knowledgeEdgeType } from '@mangekyo/module-content/facts/knowledge-edge';
 import { RequestError } from '../host-core/endpoint-kit.ts';
 import { stableId, studioHost, studioLearner } from '../host-core/identity.ts';
-import { notionReadScope, NotionReadUnchecked, type CheckNotionRead } from '../knowledge/notion.ts';
+import { ExternalSourceUncheckedError, type ExternalSourceCheck } from '../../kernel/src/host-api.ts';
+import { externalSourceReadScope } from '../host-core/external-source-host.ts';
 import { resolveSource } from '../knowledge/source-read.ts';
 import type { openRetention } from '../research/retention.ts';
-import { isWorkbookNotionSource, retentionPurpose, selectedWorkbookRead } from '../research/retention-workbook.ts';
+import { isWorkbookExternalSource, retentionPurpose, selectedWorkbookRead } from '../research/retention-workbook.ts';
 
 type Reader = Pick<ReadContext, 'fact'>;
 
@@ -76,18 +77,18 @@ export function openWorkbookContext(db: Db, activity: LoadedModule, hooks: Comma
     { sourceFor, backtraceFor, edgesFor }: ReturnType<typeof capsuleReads>,
     mount: BoundMount,
     item: WorkbookQuestion,
-    check?: CheckNotionRead,
+    check?: ExternalSourceCheck,
     requested?: string,
-    collectPages?: CheckNotionRead,
+    collectPages?: ExternalSourceCheck,
   ) {
     const use = mount.issuance ? retentionPurpose : purpose;
     return discoverWorkbookCapsules(tx.learner, use, capsuleHandles, {
-      read: (confirm?: CheckNotionRead) => memoWorkbookFacts(selectedWorkbookRead(tx, use, sourceFor(use), confirm).fact),
+      read: (confirm?: ExternalSourceCheck) => memoWorkbookFacts(selectedWorkbookRead(tx, use, sourceFor(use), confirm).fact),
       edges: (question: HelpRef) => edgesFor(question, use),
       backtrace: () => backtraceFor(use),
-      isRemote: isWorkbookNotionSource,
+      isRemote: isWorkbookExternalSource,
       unavailable: isContextUnavailable,
-      unchecked: error => error instanceof NotionReadUnchecked,
+      unchecked: error => error instanceof ExternalSourceUncheckedError,
       async reopenQuestion(reader: Reader, ref: HelpRef) {
         const sources: [FactSnapshot, 'pinned' | 'following' | undefined][] = [];
         const value = await resolveSource(tx, { v: 1, fact: { ...ref, type: workspaceEntryType }, anchor: { kind: 'whole' } }, {
@@ -165,7 +166,7 @@ export function openWorkbookContext(db: Db, activity: LoadedModule, hooks: Comma
       try { target = workbookReadingMount(query); }
       catch { throw new RequestError(400, '帮助挂载格式无效。'); }
       try {
-        return await notionReadScope(db, studioLearner, { signal }).read(async (tx, check) => {
+        return await externalSourceReadScope(db, studioLearner, { signal }).read(async (tx, check) => {
           const { mount, paper } = await resolveMount(tx, createCommandReadContext(tx, purpose), id, target.paperRev, target.attemptRef);
           const reads = capsuleReads(tx);
           const items = await Promise.all(paper.questions.map(async item => ({
@@ -183,7 +184,7 @@ export function openWorkbookContext(db: Db, activity: LoadedModule, hooks: Comma
       let event: ReturnType<typeof workbookReadingContext>;
       try { event = workbookReadingContext(input); }
       catch { throw new RequestError(400, '帮助请求格式无效。'); }
-      const prepare = async (tx: ReadTransaction, check: CheckNotionRead, collect: boolean) => {
+      const prepare = async (tx: ReadTransaction, check: ExternalSourceCheck, collect: boolean) => {
         const read = createCommandReadContext(tx, purpose);
         const { mount, paper } = await resolveMount(tx, read, id, event.paperRev, event.attemptRef);
         const item = paper.questions.find(question => question.id === event.itemId);
@@ -209,7 +210,7 @@ export function openWorkbookContext(db: Db, activity: LoadedModule, hooks: Comma
         return { openingId, displayRef, presentation, card, purpose: mount.issuance ? retentionPurpose : purpose };
       };
       try {
-        return await notionReadScope(db, studioLearner, { signal }).publishAfterChecks(prepare, async (tx, prepared) => {
+        return await externalSourceReadScope(db, studioLearner, { signal }).publishAfterChecks(prepare, async (tx, prepared) => {
           if (!prepared) return denied();
           const { openingId, displayRef, presentation, card } = prepared;
           const eventId = event.phase === 'opened' ? openingId : factId(stableId('paper-capsule-display', openingId));

@@ -6,7 +6,7 @@ import { verifyWorkspaceEntryBasis, workspaceEntry, workspaceEntryType } from '.
 import { sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType } from './workbook-values.ts';
 
 export const localWorkbookCapsuleKinds = ['archetype','backtrace'] as const;
-export const workbookCapsuleKinds = [...localWorkbookCapsuleKinds,'notion'] as const;
+export const workbookCapsuleKinds = [...localWorkbookCapsuleKinds,'external'] as const;
 
 type ReadFact = (...args: Parameters<ReadContext['fact']>) => Promise<FactSnapshot>;
 

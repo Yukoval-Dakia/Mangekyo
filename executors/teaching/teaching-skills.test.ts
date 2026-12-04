@@ -67,9 +67,9 @@ it('renders study method skills safely and preserves companion prompt constituti
 
 it('enforces JIT bridge budget, living-asset playbooks, low-entropy craft, and Generative UI role split', () => {
   const count = (t: string) => Math.ceil(t.length / 2), countInputTokens = (f: readonly { content: string }[]) => count(f.map(m => m.content).join(''));
-  const frame = firstTurnJitMessages({ version: 1, slots: { bridge: { masteredProblem: ev, notion: ev, oldMistake: ev } }, tokenizer: { countTextTokens: count, countInputTokens } }, { baseUrl: 'https://example.test/v1' });
+  const frame = firstTurnJitMessages({ version: 1, slots: { bridge: { masteredProblem: ev, note: ev, oldMistake: ev } }, tokenizer: { countTextTokens: count, countInputTokens } }, { baseUrl: 'https://example.test/v1' });
   expect(frame).toHaveLength(2);
-  for (const k of ['masteredProblem', 'notion', 'oldMistake']) expect(frame[0]!.content).toContain(k);
+  for (const k of ['masteredProblem', 'note', 'oldMistake']) expect(frame[0]!.content).toContain(k);
   expect(countInputTokens(frame)).toBeLessThanOrEqual(800);
 
   for (const table of [LIVING_ASSET_EXPANDER_PLAYBOOKS, LIVING_ASSET_EXPANDER_PLANNING]) expect(Object.keys(table).sort()).toEqual(['confusion_contrast_card', 'next_horizon_hook', 'prereq_bridge_note']);

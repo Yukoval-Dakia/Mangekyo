@@ -40,7 +40,10 @@ import { attachmentCurrent, attachmentSources, readMaterialText, readOwnStudyTur
 import { fenceTeachingCutoverHost, readSubmittedTurnReplay } from '../host-core/session-effects.ts';
 import { checkProviderAccount, loadSettings, providerAccount } from '../host-core/settings.ts';
 import { publishTurnStreamActivity } from '../host-core/stream-kit.ts';
-import { notionReadScope, notionRecipient, teachingResultAuthority, type CheckNotionRead } from '../knowledge/notion.ts';
+import type { ExternalSourceCheck } from '../../kernel/src/host-api.ts';
+import { externalSourceRecipient } from '../host-core/endpoint-kit.ts';
+import { externalSourceReadScope } from '../host-core/external-source-host.ts';
+import { teachingResultAuthority } from '../knowledge/source-read.ts';
 import { currentObjectAlias, readCurrentLearningObject } from './current-learning-object.ts';
 import { studioJitCounter, type StudioJitCounter } from './first-turn-jit.ts';
 import { areMemoryClaimsCurrent, recoverTurnMemoryReceipts, teachingMemoryBasis } from './memory-claims.ts';
@@ -85,7 +88,7 @@ export type SessionTurnView = {
 
 export async function resolveTurnAuthority(
   tx: ReadTransaction, turnId: string, submission: ReturnType<typeof studyTurn>, manifest: unknown,
-  allowed: boolean, grantCurrent: ReturnType<typeof workspaceGrantChecker>, check?: CheckNotionRead,
+  allowed: boolean, grantCurrent: ReturnType<typeof workspaceGrantChecker>, check?: ExternalSourceCheck,
   use: 'publish' | 'history' = 'history',
 ): Promise<'authorized' | 'unconfirmed' | 'withdrawn'> {
   if (!allowed) return 'withdrawn';
@@ -105,7 +108,7 @@ export async function requireSessionTurn(tx: ReadTransaction, id: string) {
   }
 }
 
-async function readSessionHistory(tx: ReadTransaction, session: string, check?: CheckNotionRead): Promise<SessionTurnView[]> {
+async function readSessionHistory(tx: ReadTransaction, session: string, check?: ExternalSourceCheck): Promise<SessionTurnView[]> {
   const rows = await listCurrentSlotFacts(tx, {
     factType: 'activity.studyTurn',
     slotType,
@@ -194,14 +197,14 @@ async function recoverRevokedReceipts(tx: ReadTransaction, turnIds: string[]) {
 }
 
 async function readableTurnMounts(
-  tx: ReadTransaction, session: string, timeline: readonly SessionTurnView[], check: CheckNotionRead,
+  tx: ReadTransaction, session: string, timeline: readonly SessionTurnView[], check: ExternalSourceCheck,
 ) {
   const last = timeline.at(-1);
   const visible = timeline.filter(row => row.feedback || (row === last && row.status === 'pending'));
   return new Map(await Promise.all(visible.map(async row => [row.id, await turnArtifacts(tx, session, row.id, check)] as const)));
 }
 
-async function enrichWorkspaceBasis(tx: ReadTransaction, timeline: readonly SessionTurnView[], check: CheckNotionRead) {
+async function enrichWorkspaceBasis(tx: ReadTransaction, timeline: readonly SessionTurnView[], check: ExternalSourceCheck) {
   const wanted = new Map(
     timeline.flatMap(t => (t.feedback?.workspaceBasis ?? []).filter(w => !w.title).map(w => [`${w.id}:${w.rev}:${w.epoch}`, w])),
   );
@@ -239,7 +242,7 @@ type ProjectedRecall = Awaited<ReturnType<RecallHttp['project']>>;
 async function readSessionView(
   tx: ReadTransaction,
   session: string,
-  check: CheckNotionRead,
+  check: ExternalSourceCheck,
   knownMounts: ReadonlySet<string>,
   recall?: (turn: string, derivation: string, kit: unknown) => Promise<ProjectedRecall>,
 ) {
@@ -298,7 +301,7 @@ export const recentConversations = (db: Db) =>
   studioHost(db).snapshot(tx => readRecentConversations(tx));
 
 export const sessionMountPermissions = (db: Db, session: string) =>
-  notionReadScope(db, studioLearner).read(async (tx, check) => {
+  externalSourceReadScope(db, studioLearner).read(async (tx, check) => {
     const mounts = await readableTurnMounts(tx, session, await readSessionHistory(tx, session, check), check);
     const turns = [...mounts.values()];
     return {
@@ -307,23 +310,23 @@ export const sessionMountPermissions = (db: Db, session: string) =>
     };
   });
 
-export const readClassroomSession = (tx: ReadTransaction, session: string, check: CheckNotionRead) =>
+export const readClassroomSession = (tx: ReadTransaction, session: string, check: ExternalSourceCheck) =>
   readSessionView(tx, session, check, new Set());
 
 export async function getSession(
   db: Db, session: string, projectRecall?: RecallHttp['project'], knownMounts: ReadonlySet<string> = new Set(),
 ) {
-  const notion = notionReadScope(db, studioLearner);
-  return notion.read((tx, check) =>
+  const scope = externalSourceReadScope(db, studioLearner);
+  return scope.read((tx, check) =>
     readSessionView(
       tx, session, check, knownMounts,
-      projectRecall && ((turn, derivation, kit) => projectRecall(session, turn, derivation, kit, notion)),
+      projectRecall && ((turn, derivation, kit) => projectRecall(session, turn, derivation, kit, scope)),
     ),
   );
 }
 
 registerStudioService('readClassroomSession', (tx, session, check) =>
-  readClassroomSession(tx, session as string, check as CheckNotionRead));
+  readClassroomSession(tx, session as string, check as ExternalSourceCheck));
 
 type TurnRequest = StudyTurnReplay & { selected?: CaseId; req: string; requestedRoute: unknown };
 
@@ -492,7 +495,7 @@ export async function openStudio(db: Db, activity: LoadedModule, { projectRecall
       }
       if (!workspaceRevision) throw new RequestError(403, '此模型未获准访问学习工作区。');
       const opened = await host.snapshot(tx =>
-        readCurrentLearningObject(tx, currentObject, notionRecipient(modelRecipientId(settings, workspaceRevision))));
+        readCurrentLearningObject(tx, currentObject, externalSourceRecipient(modelRecipientId(settings, workspaceRevision))));
       if (!opened) throw new RequestError(403, '无法为本轮打开该版本及所需依据。请核对教学用途和版本。');
       boundObject = { ...currentObject, basisDigest: opened.basisDigest };
     }

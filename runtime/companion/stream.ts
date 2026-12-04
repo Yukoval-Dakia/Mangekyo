@@ -18,7 +18,8 @@ import {
   publishTurnStreamProgress,
   serveTurnSseStream,
 } from '../host-core/stream-kit.ts';
-import { notionReadScope, type NotionReadScope } from '../knowledge/notion.ts';
+import type { ExternalSourceReadScope } from '../../kernel/src/host-api.ts';
+import { externalSourceReadScope } from '../host-core/external-source-host.ts';
 import { RecallRequestError, type RecallHttp } from './recall.ts';
 import {
   RequestError, requireSessionTurn, resolveTurnAuthority, sessionMountPermissions,
@@ -44,8 +45,8 @@ export const publishTurnProgress = (
 
 type Phase = TeachingProgress['phase'];
 
-async function readSessionEvent(notion: NotionReadScope, sessionId: string) {
-  return notion.read(async (tx, check) => {
+async function readSessionEvent(scope: ExternalSourceReadScope, sessionId: string) {
+  return scope.read(async (tx, check) => {
     const grantCurrent = workspaceGrantChecker(tx);
     const [row] = await listCurrentSlotFacts(tx, {
       factType: 'activity.studyTurn', slotType, keyField: 'sessionId', keyValue: sessionId, newestFirst: true, limit: 1,
@@ -145,8 +146,8 @@ export function serveSessionEvents(
       const commitMountKey = () => {
         if (pendingMountKey !== undefined) lastMountKey = pendingMountKey;
       };
-      const notion = notionReadScope(db, studioLearner);
-      const { session, row, authority, mounts: { snapshots: artifacts, unconfirmed } } = await readSessionEvent(notion, sessionId);
+      const scope = externalSourceReadScope(db, studioLearner);
+      const { session, row, authority, mounts: { snapshots: artifacts, unconfirmed } } = await readSessionEvent(scope, sessionId);
       setAuthorized(authority === 'authorized');
       if (isClosed() || isDirty()) return { kind: 'noop' };
       const { currentTurnId, status } = session;
@@ -159,7 +160,7 @@ export function serveSessionEvents(
           return { kind: 'noop' };
         }
         const recall = status === 'ready' && row.derivationId && row.hasStudyKit
-          ? await projectRecall(sessionId, currentTurnId, row.derivationId, row.studyKit, notion)
+          ? await projectRecall(sessionId, currentTurnId, row.derivationId, row.studyKit, scope)
           : undefined;
         if (isClosed() || isDirty()) return { kind: 'noop' };
         const message = status === 'ready' ? recall?.lesson ?? row.message : undefined;

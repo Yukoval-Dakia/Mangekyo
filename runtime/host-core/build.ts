@@ -38,6 +38,7 @@ export async function sourceBuildId() {
     'modules/plan',
     'surfaces/shared/presentation',
     'modules/companion',
+    'executors/connectors',
     'executors/document-extraction',
     'executors/temporal/src',
     'executors/teaching',

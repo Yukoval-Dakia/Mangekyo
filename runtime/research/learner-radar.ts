@@ -9,7 +9,7 @@ import { radarInventory, radarOverview } from '../../modules/activity/workspace-
 import { forecastType, reconciliationType } from '../../modules/learner/retention.ts';
 import { classifyFrozenCrossing, projectForgettingRisks, projectRetentionRead } from '../../modules/learner/retention-view.ts';
 import { purpose } from '../host-core/identity.ts';
-import { checkStudioNotionFact } from '../knowledge/notion.ts';
+import { checkStudioExternalFact } from '../host-core/external-source-host.ts';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { whenAvailable } from './research-sources.ts';
 import { readRadarTodo } from './research-understanding.ts';
@@ -29,7 +29,7 @@ export const {
   revalidateManifest,
   parseManifest,
   retentionHistoryValid,
-  checkStudioNotionFact,
+  checkExternalSourceFact: checkStudioExternalFact,
   whenAvailable,
   projectRetentionRead,
   classifyFrozenCrossing,

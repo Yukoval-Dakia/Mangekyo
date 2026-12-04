@@ -20,7 +20,7 @@ export type ConceptAuthoringQuery = {
 export type AuthoringBasisSnippet = {
   readonly id: string;
   readonly rev: number;
-  readonly kind: 'material' | 'notion' | 'textbook' | 'note' | 'paper' | 'question';
+  readonly kind: 'material' | 'external' | 'textbook' | 'note' | 'paper' | 'question';
   readonly title: string;
   readonly excerpt: string;
   readonly originLabel?: string;
@@ -86,8 +86,8 @@ const rec = (value: unknown): Record<string, unknown> => value !== null && typeo
 const arr = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 const str = (value: unknown): string => typeof value === 'string' ? value.trim() : '';
 const text = (value: unknown, max = 600): string => typeof value === 'string' || typeof value === 'number' ? String(value).replace(/\s+/g, ' ').trim().slice(0, max) : '';
-const kinds = new Set<AuthoringBasisSnippet['kind']>(['material', 'notion', 'textbook', 'note', 'paper', 'question']);
-const originLabels: Readonly<Record<string, string>> = { material: '原件', notion: 'Notion', textbook: '教材', note: '笔记', paper: '试卷', question: '题库' };
+const kinds = new Set<AuthoringBasisSnippet['kind']>(['material', 'external', 'textbook', 'note', 'paper', 'question']);
+const originLabels: Readonly<Record<string, string>> = { material: '原件', external: '外部来源', textbook: '教材', note: '笔记', paper: '试卷', question: '题库' };
 const isCrisis = (fact: RawFlowFact, snap: FlowGraphSnapshot) => fact.type === 'activity.studyTurn' && Boolean(snap.feedbackByTurnId.get(fact.id)?.isCrisis);
 
 /** Normalize any parseable timestamp to canonical ISO; unparseable or missing values degrade honestly. */

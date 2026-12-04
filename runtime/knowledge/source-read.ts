@@ -31,23 +31,35 @@ import {
   intakeTextOf, isMaterialIntakePair, materialIntakeReference, readOwnStudyTurn,
   relatedIntakeId, relatedMaterialId, textSlice,
 } from '../host-core/reading.ts';
-import { checkStudioNotionFact, verifyNotionFact, type CheckNotionRead, type NotionRecipient } from './notion.ts';
+import {
+  isExternalSourceUnconfirmed, parseManifest, turnOnlyPurpose,
+  type ExternalSourceCheck, type ExternalSourceRecipient,
+} from '../../kernel/src/host-api.ts';
+import type { studyTurn } from '../../modules/activity/values.ts';
+import { isExternalSourceData } from '../../modules/capture/source.ts';
+import { externalSourceRecipient } from '../host-core/endpoint-kit.ts';
+import {
+  checkStudioExternalFact, externalSourceSendBasis, savedExternalSourceWitnesses, verifyExternalSourceFact,
+} from '../host-core/external-source-host.ts';
+import { modelRecipientId, purpose as teaching } from '../host-core/identity.ts';
+import { teachingTurnAllowed } from '../host-core/reading.ts';
+import { questionReceiptsCurrent } from './question-exposure.ts';
 
 export { sourceQuestions, sourceSearchExcerpt, textbookText } from '../../modules/activity/workspace-source-projection.ts';
 
 export type SourceReadMode = 'pinned' | 'following';
 export type SourceTrack = (fact: FactSnapshot, mode?: SourceReadMode) => void;
-export type WorkspaceSourceRecipient = NotionRecipient;
+export type WorkspaceSourceRecipient = ExternalSourceRecipient;
 
 export type SourceAccess = {
   track?: SourceTrack;
   exactReadModes?: true;
   rootType?: string;
-  readNotionWitness?: (fact: FactSnapshot) => Promise<FactSnapshot>;
+  readExternalWitness?: (fact: FactSnapshot) => Promise<FactSnapshot>;
   services?: StudioCrossDomainServices;
 } & (
   | { recipient: 'learner' }
-  | { recipient: 'workspace'; maySend: WorkspaceSourceRecipient; purpose?: string; ownerNotionRead?: true }
+  | { recipient: 'workspace'; maySend: WorkspaceSourceRecipient; purpose?: string; ownerExternalRead?: true }
 );
 
 export type ResolvedWorkspaceSource = {
@@ -133,12 +145,12 @@ async function resolveSourceInner(
     if (path.size >= 32 || seen.size >= 1024 || syntheticStudyRecords.has(sourceId)) return;
     const options = revision === undefined ? ({ mode: 'following' } as const) : ({ mode: 'pinned', rev: revision } as const);
     const fact = ownerTurnWitness ? await readOwnStudyTurn(tx, sourceId, options) : await reader.fact(factId(sourceId), options);
-    await checkStudioNotionFact(
+    await checkStudioExternalFact(
       tx,
       fact,
-      access.recipient === 'learner' || access.ownerNotionRead ? storagePurpose : sourcePurpose(access),
-      access.recipient === 'learner' || access.ownerNotionRead ? 'learner' : access.maySend,
-      access.readNotionWitness,
+      access.recipient === 'learner' || access.ownerExternalRead ? storagePurpose : sourcePurpose(access),
+      access.recipient === 'learner' || access.ownerExternalRead ? 'learner' : access.maySend,
+      access.readExternalWitness,
     );
     const key = `${sourceId}:${fact.ref.rev}`;
     if (path.has(key)) return;
@@ -340,7 +352,7 @@ export function createKnowledgeGraphAccess(
   tx: ReadTransaction,
   read: Pick<ReadContext, 'fact'>,
   use: string,
-  check?: CheckNotionRead,
+  check?: ExternalSourceCheck,
   preloadFollowing?: (ids: readonly FactId[]) => Promise<void>,
 ) {
   const verifyLegacyBasis = (id: FactId, source: FactSnapshot) =>
@@ -357,7 +369,7 @@ export function createKnowledgeGraphAccess(
       const fact = await read.fact(ref.id, { mode: 'pinned', rev: ref.rev });
       return fact.accessEpoch === ref.accessEpoch && (await verifyLegacyBasis(fact.ref.id, fact));
     },
-    openNotionSource: (fact: FactSnapshot) => readable(() => verifyNotionFact(tx, fact, use, check, true)),
+    openExternalSource: (fact: FactSnapshot) => readable(() => verifyExternalSourceFact(tx, fact, use, check, true)),
   };
 }
 
@@ -390,10 +402,10 @@ export async function readKnowledgeSources(tx: ReadTransaction, edge: KnowledgeE
   const external: SourceRefV1[] = [];
   for (const use of edge.sourceUses) {
     const snapshot = await reads.reader.reopen({ ...use, mode: 'pinned' });
-    if (access.readNotionWitness && snapshot.type === captureSourceType && sourceEnvelope(snapshot.value).kind === 'notion') {
-      const authorized = await access.readNotionWitness(snapshot);
+    if (access.readExternalWitness && snapshot.type === captureSourceType && isExternalSourceData(sourceEnvelope(snapshot.value))) {
+      const authorized = await access.readExternalWitness(snapshot);
       if (authorized.ref.id !== use.id || authorized.ref.rev !== use.rev || authorized.accessEpoch !== use.accessEpoch) {
-        throw new KnowledgeEdgeBasisError('Notion 关系依据已变化。');
+        throw new KnowledgeEdgeBasisError('外部来源关系依据已变化。');
       }
       opened.push([authorized, 'pinned']);
       external.push(sourceReference(authorized, whole));
@@ -520,4 +532,34 @@ export async function readKnowledgeGraph<Result>(
     ...(fits ? { fits } : {}),
     track: witness => access.track?.(...witness),
   });
+}
+
+export async function teachingResultAuthority(
+  tx: ReadTransaction,
+  turnId: string,
+  turn: ReturnType<typeof studyTurn>,
+  rawManifest: unknown,
+  grantCurrent: (turn: ReturnType<typeof studyTurn>) => Promise<boolean>,
+  check: ExternalSourceCheck,
+  origin?: ReturnType<typeof studyTurn>,
+  use: 'publish' | 'history' = 'publish',
+  services?: StudioCrossDomainServices,
+) {
+  const recipient = externalSourceRecipient(turn.providerId && turn.protocol && turn.workspaceRevision ? modelRecipientId(turn, turn.workspaceRevision) : undefined);
+  const teachingPurpose = turn.turnOnly ? turnOnlyPurpose(turnId) : teaching;
+  const resolveMemoryBasis = requireService(services, 'teachingMemoryBasis');
+  try {
+    const manifest = parseManifest(rawManifest);
+    if (manifest.purpose !== teachingPurpose || !(await teachingTurnAllowed(tx, turn, grantCurrent, origin))) {
+      return { state: 'withdrawn' } as const;
+    }
+    const memoryBasis = await resolveMemoryBasis(tx, manifest, turnId, recipient);
+    if (!memoryBasis || !(turn.learningToolsVersion !== 1 || (await questionReceiptsCurrent(tx, turnId, use)))) {
+      return { state: 'withdrawn' } as const;
+    }
+    await externalSourceSendBasis(tx, [...(await savedExternalSourceWitnesses(tx, manifest.inputs)), ...memoryBasis.objects], recipient, check);
+    return { state: 'authorized', memoryBasis } as const;
+  } catch (error) {
+    return isExternalSourceUnconfirmed(error) ? ({ state: 'unconfirmed' } as const) : ({ state: 'withdrawn' } as const);
+  }
 }

@@ -11,7 +11,7 @@ import { questionMetaDraftId, questionStateId } from '../../modules/content/ques
 import { buildWorkspaceQuestionCommands } from '../../modules/content/workspace-slice.ts';
 import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
 import { purpose, studioHost, studioLearner, studioModule } from '../host-core/identity.ts';
-import { confirmNotionRead, createNotionReader } from './notion.ts';
+import { confirmExternalSourceRead, createExternalSourceReader } from '../host-core/external-source-host.ts';
 import type { WorkspaceSourceRecipient } from './source-read.ts';
 
 export type DraftWitness = { id: FactId; rev: number; epoch: Tick };
@@ -54,8 +54,8 @@ export function openWorkspaceQuestion(
       if (interaction !== undefined && !validateInteractiveArtifactV1(interaction).ok)
         throw new QuestionAuthoringError('invalid_args', 'interaction', '交互题面无效。');
       const pins = [...new Map(witnesses().map(w => [`${w.id}:${w.rev}`, w])).values()];
-      const opened = await confirmNotionRead(db, studioLearner, async (tx, check) => {
-        const read = createNotionReader(tx, { purpose, recipient: maySend, check });
+      const opened = await confirmExternalSourceRead(db, studioLearner, async (tx, check) => {
+        const read = createExternalSourceReader(tx, { purpose, recipient: maySend, check });
         await authorize(tx);
         const reopened = await Promise.all(pins.filter(w => parsed.kind === 'create' || w.id !== id).map(async w => {
           const fact = await read.reopen({ id: w.id, rev: w.rev, accessEpoch: w.epoch, mode: 'pinned' });
@@ -101,7 +101,7 @@ export function openWorkspaceQuestion(
       ]) : null;
       const handle = host.boundHandler([await studioModule('content')], createStudioCommandHooks({ afterFactsChanged: authorize }), undefined, {
         bindCommandRead: (tx, _req, base) => {
-          const teachingReader = createNotionReader(tx, { purpose, recipient: maySend });
+          const teachingReader = createExternalSourceReader(tx, { purpose, recipient: maySend });
           const draftReader = draftIds ? createAuthorizedFactReader(tx, 'storage', maySend) : teachingReader;
           const fact: typeof base.fact = ((fid, options) =>
             (draftIds?.has(fid) ? draftReader : teachingReader).fact(fid, options)) as typeof base.fact;

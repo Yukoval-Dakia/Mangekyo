@@ -12,6 +12,7 @@ import {
 } from '../classroom-workbook/index.ts';
 import type { CarePause } from '../host-core/care-pause.ts';
 import type { RoutePack } from '../host-core/endpoint-kit.ts';
+import type { ExternalSourceHost } from '../host-core/external-source-host.ts';
 import { compilePattern, createHostCoreHttp, readJsonBody, sendJson, ulidPattern } from '../host-core/http.ts';
 import { handleIntakeRequest, type openIntake } from '../host-core/intake.ts';
 import type { openOnboarding } from '../host-core/onboarding.ts';
@@ -22,7 +23,6 @@ import {
   type openIqdb,
   type openOrganizer,
   type openRelationReview,
-  type openStudioNotion,
   type openTextbook,
 } from '../knowledge/index.ts';
 import {
@@ -43,7 +43,7 @@ import type { openWorkspaceAccess } from './workspace-access.ts';
 export { compilePattern, readJsonBody, sendJson, ulidPattern };
 
 export type StudioDeps = {
-  notion: ReturnType<typeof openStudioNotion>;
+  externalSources?: ExternalSourceHost;
   textbook: ReturnType<typeof openTextbook>;
   relationReview: ReturnType<typeof openRelationReview>;
   workbook: ReturnType<typeof openWorkbook>;
@@ -80,7 +80,7 @@ export function serve(
 ) {
   const transparency = student.transparency ?? openTransparency(db);
   const {
-    notion, textbook, relationReview, workbook, takeaways, organizer, memory, memoryManagement,
+    externalSources, textbook, relationReview, workbook, takeaways, organizer, memory, memoryManagement,
     capturePapers, workspace, research, recall, retention, retentionComparison, iqdb, carePause,
   } = student;
 
@@ -88,6 +88,7 @@ export function serve(
     createHostCoreRoutePack({
       db,
       carePause,
+      ...(externalSources ? { externalSourceHost: externalSources, connectors: externalSources.registry } : {}),
       ...(student.declarationSurface ? { declarationSurface: student.declarationSurface } : {}),
       ...(student.jobs ? { jobs: student.jobs } : {}),
       ...(student.onboarding ? { onboarding: student.onboarding } : {}),
@@ -95,7 +96,6 @@ export function serve(
     }),
     createKnowledgeRoutePack({
       iqdb,
-      notion,
       textbook,
       relationReview,
       organizer,

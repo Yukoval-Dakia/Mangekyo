@@ -101,20 +101,20 @@ export async function readArchetypeCoverage(
   }
 }
 
-export type NotionGraphBlock = KnowledgeSourceUse & { readonly blockId: string };
-type NotionQuestionRoot =
+export type ExternalGraphBlock = KnowledgeSourceUse & { readonly blockId: string };
+type ExternalQuestionRoot =
   | { readonly kind: 'question'; readonly sourceUse: KnowledgeSourceUse }
   | { readonly kind: 'note'; readonly sourceUse: KnowledgeSourceUse; readonly blockId: string };
 
-/** The graph stores question → concept and Notion block → concept. Read either way
+/** The graph stores question → concept and external note block → concept. Read either way
  * by following one edge into the concept and reversing the other edge.
- * The scoped fact reader authorizes every edge basis, including any Notion sources.
+ * The scoped fact reader authorizes every edge basis, including any external sources.
  * Reopen blocks with Capture's selected-source reader for this purpose and recipient.
  */
-export async function readQuestionNotionLinks(
+export async function readQuestionExternalLinks(
   access: KnowledgeReadAccess,
-  input: { readonly root: NotionQuestionRoot; readonly mode: Mode; readonly edgeIds: readonly FactId[] },
-  reopenNotionBlock: (ref: NotionGraphBlock, mode: Mode) => Promise<{ readonly text: string } | undefined>,
+  input: { readonly root: ExternalQuestionRoot; readonly mode: Mode; readonly edgeIds: readonly FactId[] },
+  reopenExternalBlock: (ref: ExternalGraphBlock, mode: Mode) => Promise<{ readonly text: string } | undefined>,
 ) {
   const { root, mode, edgeIds } = input;
   if (!bound(access) || edgeIds.length > 128) return [];
@@ -125,7 +125,7 @@ export async function readQuestionNotionLinks(
     if (root.kind === 'note') {
       if (endpoint.blockId !== root.blockId) return false;
       // Reopen the edge's original pin against current selection and block history.
-      const block = await reopenNotionBlock({ ...use, blockId: root.blockId }, 'following');
+      const block = await reopenExternalBlock({ ...use, blockId: root.blockId }, 'following');
       return Boolean(block?.text.trim());
     }
     if (root.kind === 'question' && endpoint.blockId === undefined) {
@@ -139,7 +139,7 @@ export async function readQuestionNotionLinks(
     if (root.kind === 'question') {
       if (!await openKnowledgeQuestion(access, root.sourceUse)) return [];
     } else if ((await readKnowledgeUse(access, root.sourceUse)).type !== 'capture.source' ||
-        !(await reopenNotionBlock({ ...root.sourceUse, blockId: root.blockId }, mode))?.text.trim()) return [];
+        !(await reopenExternalBlock({ ...root.sourceUse, blockId: root.blockId }, mode))?.text.trim()) return [];
 
     const { paths } = await walkKnowledgeEdges(access, {
       root, edgeIds, mode, hops: 2, reopenFollowingRootAlias, unavailable: error => unavailable(access, error),
@@ -157,8 +157,8 @@ export async function readQuestionNotionLinks(
         } else if (endpoint.kind === 'note' && endpoint.blockId &&
             (await readKnowledgeUse(access, endpoint.sourceUse)).type === 'capture.source') {
           const block = { ...endpoint.sourceUse, blockId: endpoint.blockId };
-          const opened = await reopenNotionBlock(block, mode);
-          if (opened?.text.trim()) links.push({ kind: 'notion-block' as const, block, text: opened.text, concept, trail });
+          const opened = await reopenExternalBlock(block, mode);
+          if (opened?.text.trim()) links.push({ kind: 'external-block' as const, block, text: opened.text, concept, trail });
         }
       } catch (error) {
         if (!unavailable(access, error)) throw error;

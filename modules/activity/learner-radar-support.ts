@@ -1,4 +1,4 @@
-import type { FactSnapshot, ManifestInput, ReadTransaction, Tick } from '@mangekyo/kernel';
+import type { ExternalSourceRecipient, FactSnapshot, ManifestInput, ReadTransaction, Tick } from '@mangekyo/kernel';
 import { derivationId } from '@mangekyo/kernel';
 import { posttestOpensAt, posttestSubmissionType } from './retention-posttest.ts';
 import { isStandaloneWorkbookPaper, workbookAttemptType, workbookPaper, workbookPaperType } from './workbook-values.ts';
@@ -12,12 +12,12 @@ type Selection = any;
 type RetentionForecast = any;
 type RetentionReconciliation = any;
 type SourceTrack = (fact: FactSnapshot, mode?: 'pinned' | 'following') => void;
-type WorkspaceSourceRecipient = ((fact: FactSnapshot) => boolean) & {notionRecipientId?: string};
+type WorkspaceSourceRecipient = ExternalSourceRecipient;
 
 export function createLearnerRadarSupport(deps: Record<string, any>) {
   const {
     purpose, forecastType, reconciliationType, guardAccess, readCurrentValueDerivations, revalidateManifest,
-    parseManifest, retentionHistoryValid, checkStudioNotionFact, whenAvailable,
+    parseManifest, retentionHistoryValid, checkExternalSourceFact, whenAvailable,
     projectRetentionRead, classifyFrozenCrossing, projectForgettingRisks, radarArguments, isSourceFactId,
     readLearningOverview, radarOverview, radarInventory, workspaceQuery, readRadarTodo,
   } = deps;
@@ -210,7 +210,7 @@ async function readForgettingRisks(tx: ReadTransaction, maySend: WorkspaceSource
     const source = selected.facts.find(({ fact }) => fact.ref.id === paper.id && fact.ref.rev === paper.rev);
     if (projected?.kind !== 'forecast' || !source) continue;
     const authorized = await whenAvailable(async () => {
-      for (const { fact } of selected.facts) await checkStudioNotionFact(tx, fact, purpose, maySend);
+      for (const { fact } of selected.facts) await checkExternalSourceFact(tx, fact, purpose, maySend);
       return true;
     });
     if (!authorized) continue;

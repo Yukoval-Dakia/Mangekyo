@@ -34,7 +34,7 @@ import { purpose, purposeReader, slotType, studioHost, studioLearner, toWitness 
 import { textSlice } from '../host-core/reading.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../host-core/record-flow.ts';
 import { openObjectiveCitations } from '../host-core/studio-reads.ts';
-import { checkStudioNotionFact } from '../knowledge/notion.ts';
+import { checkStudioExternalFact } from '../host-core/external-source-host.ts';
 import { openKnowledgeEdge, resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { openUnderstandingCitations } from '../research/research-understanding.ts';
 import { openHypothesisObject } from './hypothesis-object.ts';
@@ -47,7 +47,7 @@ export { memoryScopeForObject } from '../../modules/activity/current-object-basi
 
 export const studioRetrieval = (tx: ReadTransaction, maySend: WorkspaceSourceRecipient | 'learner') => ({
   reader: purposeReader(tx, maySend === 'learner' ? () => true : maySend),
-  checkRecipient: (fact: FactSnapshot) => checkStudioNotionFact(tx, fact, purpose, maySend),
+  checkRecipient: (fact: FactSnapshot) => checkStudioExternalFact(tx, fact, purpose, maySend),
   openEdge: async (id: string) => (await openKnowledgeEdge(tx, id, maySend === 'learner' ? { recipient: 'learner' } : { recipient: 'workspace', maySend }))?.opened.map(([fact, mode]) => toWitness(fact, mode)),
   openCitations: (refs: Parameters<typeof openUnderstandingCitations>[1]) => openUnderstandingCitations(tx, refs, purpose, maySend === 'learner' ? () => true : maySend),
   openObject: (data: Parameters<typeof openHypothesisObject>[1]) => openHypothesisObject(tx, data, maySend === 'learner' ? () => true : maySend),

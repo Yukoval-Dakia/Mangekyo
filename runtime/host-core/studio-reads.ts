@@ -31,7 +31,8 @@ export type WorkspaceAccessCatalog = {
   readonly limit: number;
 };
 
-type ObjectiveSourceRecipient = ((fact: FactSnapshot) => boolean) & { notionRecipientId?: string };
+import type { ExternalSourceRecipient } from '../../kernel/src/host-api.ts';
+type ObjectiveSourceRecipient = ExternalSourceRecipient;
 
 export function openObjectiveActivity(tx: ReadTransaction, id: string, purpose: string, maySend: ObjectiveSourceRecipient) {
   return readable(async () => {
@@ -114,18 +115,12 @@ export function bindWorkspaceAccessCatalog(
   };
 }
 
-export function listNotionSourceRevisions(tx: ReadTransaction, factType: string, ids: readonly FactId[]) {
+export function listExternalSourceRevisions(tx: ReadTransaction, factType: string, ids: readonly FactId[]) {
   return tx.query<{ id: string; rev: number }>(
     `SELECT f.id,r.rev FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id)=(f.learner_id,f.id)
-     WHERE f.learner_id=$1 AND f.type=$2 AND f.id=ANY($3) AND r.data->>'kind'='notion'`,
+     WHERE f.learner_id=$1 AND f.type=$2 AND f.id=ANY($3)
+       AND (r.data ? 'sourceSelectionId' OR r.data ? 'connectorId')`,
     [tx.learner, factType, ids],
-  );
-}
-
-export function listNotionDenialSteps(tx: ReadTransaction, ownerId: string) {
-  return tx.query<{ step_key: string }>(
-    `SELECT step_key FROM effects WHERE learner_id=$1 AND owner_kind='session' AND owner_id=$2 AND label='notion-access-denial'`,
-    [tx.learner, ownerId],
   );
 }
 
