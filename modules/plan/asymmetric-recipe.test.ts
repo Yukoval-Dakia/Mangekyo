@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { projectFaultMicrocardDrips, RECIPE_TEMPLATES, type SubjectTrackRecipe } from './asymmetric-recipe.ts';
-import { projectBacktraceFaultDrips } from './backtrace-drip-host.ts';
+import { projectBacktraceFaultDrips } from './views/backtrace-drip.ts';
 import { planRule, revokedDripIdsFromRules } from './rules.ts';
 import { planToday, type PlanCandidate } from './today.ts';
 import { projectTodayTrackAllocation, resolveTodayHostView } from './today-host-extras.ts';

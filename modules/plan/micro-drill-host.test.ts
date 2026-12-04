@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countStabilizedMicrocardsByDrip, parseMicroDrillStudyRecord } from './micro-drill-host.ts';
+import { countStabilizedMicrocardsByDrip, parseMicroDrillStudyRecord } from './views/micro-drill.ts';
 
 describe('Micro-drill historical studyRecord parser & drip stabilization', () => {
   it('parses persisted micro-drill markers and counts stabilized fault microcards', () => {

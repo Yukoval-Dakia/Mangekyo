@@ -12,7 +12,7 @@ import { extractConceptForecastSignals, projectBatchConceptMastery } from '@mang
 import { widenedRevOr } from '@mangekyo/module-learner/facts/widened-rev';
 import { mapConceptForecastInputs, readConceptAttemptEvidence, type ConceptEvidenceRow } from '@mangekyo/module-activity/facts/concept-evidence';
 import { sourceRefV1 } from '@mangekyo/module-activity/facts/source-values';
-import type { StudioDiagnosisAccess, StudioDiagnosisDeps } from '@mangekyo/module-activity/facts/studio-diagnosis-host';
+import type { StudioDiagnosisAccess, StudioDiagnosisDeps } from '@mangekyo/module-activity/facts/diagnosis-contracts';
 import type { WorkbookAttempt } from '@mangekyo/module-activity/facts/workbook-values';
 import type { WorkbookDiagnosisContext } from '@mangekyo/module-activity/facts/workbook-views';
 import { intakeTextOf } from '@mangekyo/module-activity/facts/workspace-source-projection';

@@ -2,7 +2,7 @@ import {
   candidateTrackFor, RECIPE_TEMPLATES,
   type CurriculumTrack, type SubjectTrackRecipe,
 } from './asymmetric-recipe.ts';
-import { parseMicroDrillStudyRecord } from './micro-drill-host.ts';
+import { parseMicroDrillStudyRecord } from './views/micro-drill.ts';
 import { packCandidates } from './offline-pack.ts';
 import { filterMicroActivities, resolveCampaignState, type CampaignStateView, type MicroTimeBucket } from './campaign-and-micro.ts';
 import { buildLongBreakReentryPlan, type LongBreakReentryPlan } from './exam-pacing-and-reentry.ts';

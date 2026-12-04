@@ -40,7 +40,7 @@
     "./facts/workbook-views": "./workbook-views.ts",
     "./facts/source-values": "./source-values.ts",
     "./facts/organizer-values": "./organizer-values.ts",
-    "./facts/studio-diagnosis-host": "./studio-diagnosis-host.ts",
+    "./facts/diagnosis-contracts": "./diagnosis-contracts.ts",
     "./facts/workspace-projection": "./workspace-projection.ts",
     "./facts/workspace-source-projection": "./workspace-source-projection.ts",
     "./facts/workspace-values": "./workspace-values.ts"

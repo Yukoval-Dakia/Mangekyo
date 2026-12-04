@@ -1,0 +1,116 @@
+import { expect } from 'vitest';
+import { commandId, openDurableJobs, stableId } from '../../../kernel/src/host-api.ts';
+import { configureResearch, researchPurpose } from '../../../modules/companion/research.ts';
+import { createStudioCommandHooks } from '../../host-core/command-hooks.ts';
+import { openMemory, memoryId } from '../memory.ts';
+import { openOnboarding } from '../../host-core/onboarding.ts';
+import { settingsId as researchSettingsId } from '../../research/research-sources.ts';
+import { openTransparency } from '../../research/transparency.ts';
+import { openWorkbook } from '../../classroom-workbook/workbook.ts';
+import { openWorkspaceAccess } from '../workspace-access.ts';
+import { purpose, studioHost, studioLearner } from '../../host-core/identity.ts';
+import { loadStudioTestModules } from './modules.ts';
+import { startMockServer, startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
+import { mockProviderSettings } from './fixtures/studio-config.ts';
+import { studioPgTest } from './fixtures/studio-pg.ts';
+
+const llmPlan = {
+  goalText: '期中进入年级前 15%', campaign: 'sprint', dailyMinutes: 60, companionMemo: '高二物理冲刺力学',
+  disciplines: [{ key: '物理', title: '物理', learningScope: '高中物理', mastery: '中档题稳定', assessment: ['限时测'], boundaries: ['不超纲'] }],
+  concepts: [
+    { key: 'c1', subject: '物理', title: '牛顿第二定律', summary: 'F=ma', semesterTag: '高二下' },
+    { key: 'c2', subject: '物理', title: '动能定理', summary: 'W=ΔEk', semesterTag: '高二下' },
+  ],
+  edges: [{ fromKey: 'c1', toKey: 'c2', kind: 'prereq_of', rationale: '先受力再能量' }],
+  starterQuestions: [{ key: 'q1', subject: '物理', title: '斜面受力', prompt: '求光滑斜面加速度', answer: '$a=g\\sin\\theta$', rubric: '受力分解', conceptKeys: ['c1'], difficulty: 'core' }],
+  honestyNote: '常规校历估算。',
+};
+
+studioPgTest('runs onboarding durable job silently, supports 10s idempotent undo, and expires after 10s', async db => {
+  const [activity, capture, plan, content, companion] = await loadStudioTestModules('activity', 'capture', 'plan', 'content', 'companion');
+  const mockLlm = await startMockServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(
+      `data: ${JSON.stringify({ model: 'mock-model-v2', choices: [{ index: 0, delta: { role: 'assistant', content: JSON.stringify(llmPlan) }, finish_reason: null }] })}\n\n` +
+      `data: ${JSON.stringify({ model: 'mock-model-v2', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 120, completion_tokens: 80 } })}\n\n` +
+      `data: [DONE]\n\n`,
+    );
+  });
+  let modelEnabled = true, authorizedCalls = 0, nowMs = Date.parse('2026-11-24T08:00:00+08:00');
+  const onboarding = openOnboarding(db, { plan, content, companion }, {
+    loadProvider: async () => ({ ...mockProviderSettings({ id: 'mock', baseUrl: modelEnabled ? `${mockLlm.origin}/v1` : '', model: 'mock-model', reasoningEffort: 'low', apiKey: 'test' }), allowSearch: false }),
+    now: () => new Date(nowMs),
+    authorizeModel: async () => { authorizedCalls += 1; },
+  });
+  const jobs = openDurableJobs(db, { learner: studioLearner, handlers: { onboarding: onboarding.durableHandler() } });
+  const { origin, close } = await startStudioHttp(db, {
+    onboarding, jobs, workbook: openWorkbook(db, activity), transparency: openTransparency(db),
+    workspace: openWorkspaceAccess(db, activity, content, capture, plan),
+  });
+  const api = studioJsonApi<Record<string, any>>(origin, { strict: true });
+  const waitJob = async (jobId: string) => {
+    let last: unknown;
+    for (let i = 0; i < 120; i++) {
+      const r = await api('GET', `/api/jobs/${jobId}`);
+      const job = r.body.job ?? r.body;
+      last = job;
+      if (job.status === 'done' || job.status === 'failed') return job;
+      await new Promise(r => setTimeout(r, 25));
+    }
+    throw new Error('job timeout: ' + JSON.stringify(last));
+  };
+  try {
+    expect((await api('GET', '/api/onboarding/status')).body).toMatchObject({ needsOnboarding: true, completed: false, hasModel: true, disciplineCount: 0 });
+    modelEnabled = false;
+    expect((await api('POST', '/api/jobs', { kind: 'onboarding', requestId: 'ob-503', input: { profileText: '高二物理冲刺', timeZone: 'Asia/Shanghai', mode: 'llm' } }))).toMatchObject({ status: 503, body: { code: 'model_unavailable', next: 'settings' } });
+    modelEnabled = true;
+
+    const started = await api('POST', '/api/jobs', { kind: 'onboarding', requestId: 'ob-llm-1', input: { profileText: '高二物理冲刺', timeZone: 'Asia/Shanghai', mode: 'llm' } });
+    expect(started.status).toBe(202);
+    const done = await waitJob(String(started.body.job.id));
+    expect({ status: done.status, error: done.error }).toEqual({ status: 'done', error: null });
+    expect(done.result).toMatchObject({ applied: { disciplineCount: 1, conceptCount: 2, questionCount: 1 }, links: { today: '/today' } });
+    expect(authorizedCalls).toBe(1);
+    expect((await api('GET', '/api/onboarding/status')).body).toMatchObject({ completed: true, needsOnboarding: false, goalText: '期中进入年级前 15%', disciplineCount: 1, conceptCount: 2, questionCount: 1, hasMemory: true });
+    await expect(openTransparency(db).aiActivity()).resolves.toMatchObject({ usage: { recentCalls: [expect.objectContaining({ label: 'onboarding-setup', model: 'mock-model-v2' })] } });
+
+    const undoToken = done.result.undoToken as string;
+    expect(await api('POST', '/api/onboarding/undo', { undoToken })).toMatchObject({ status: 200, body: { ok: true, status: 'undone' } });
+    expect(await api('POST', '/api/onboarding/undo', { undoToken })).toMatchObject({ status: 200, body: { ok: true, status: 'undone' } });
+    expect((await api('GET', '/api/onboarding/status')).body).toMatchObject({ completed: false, disciplineCount: 0, conceptCount: 0, questionCount: 0, hasMemory: false });
+    await expect(openMemory(db, companion).read()).resolves.toMatchObject({ revision: 0, text: '' });
+
+    const rerun = await waitJob(String((await api('POST', '/api/jobs', { kind: 'onboarding', requestId: 'ob-llm-2', input: { profileText: '高二物理冲刺', timeZone: 'Asia/Shanghai', mode: 'llm' } })).body.job.id));
+    expect({ status: rerun.status, error: rerun.error }).toEqual({ status: 'done', error: null });
+    expect((await api('GET', '/api/onboarding/status')).body).toMatchObject({ completed: true, disciplineCount: 1, conceptCount: 2, hasMemory: true });
+    expect(await api('POST', '/api/onboarding/undo', { undoToken: rerun.result.undoToken })).toMatchObject({ status: 200, body: { ok: true, status: 'undone' } });
+    expect((await api('GET', '/api/onboarding/status')).body).toMatchObject({ completed: false, disciplineCount: 0, conceptCount: 0, hasMemory: false });
+    const sendCompanion = studioHost(db).boundHandler([companion], createStudioCommandHooks());
+    await expect(sendCompanion({ purpose: researchPurpose, type: configureResearch, id: commandId(stableId('ob-test-res', '1')), input: { id: researchSettingsId, revision: 0, enabled: false } })).resolves.toMatchObject({ wrote: [expect.objectContaining({ id: researchSettingsId, rev: 1 })] });
+
+    const third = await api('POST', '/api/jobs', { kind: 'onboarding', requestId: 'ob-llm-3', input: { profileText: '高二物理冲刺', timeZone: 'Asia/Shanghai', mode: 'llm' } });
+    const done3 = await waitJob(String(third.body.job.id));
+    expect({ status: done3.status, error: done3.error }).toEqual({ status: 'done', error: null });
+    expect((await api('GET', '/api/onboarding/status')).body).toMatchObject({ completed: true, disciplineCount: 1, conceptCount: 2, hasMemory: true });
+
+    const runMath = await waitJob(String((await api('POST', '/api/jobs', { kind: 'onboarding', requestId: 'ob-man-4', input: { profileText: '高二数学', timeZone: 'Asia/Shanghai', mode: 'offline_manual' } })).body.job.id));
+    expect({ status: runMath.status, error: runMath.error }).toEqual({ status: 'done', error: null });
+    expect(await api('POST', '/api/onboarding/undo', { undoToken: runMath.result.undoToken })).toMatchObject({ status: 200, body: { ok: true, status: 'undone' } });
+    await expect(openMemory(db, companion).read()).resolves.toMatchObject({ revision: 1, text: '高二物理冲刺力学' });
+    await expect(sendCompanion({ purpose, type: 'companion.saveMemory', id: commandId(stableId('ob-test-mem', '1')), input: { id: memoryId, revision: 1, data: { text: '手动更新备忘', endpoint: 'onboarding', providerId: 'onboarding', protocol: 'openai' } } })).resolves.toMatchObject({ wrote: [expect.objectContaining({ id: memoryId, rev: 2 })] });
+
+    const runChem = await waitJob(String((await api('POST', '/api/jobs', { kind: 'onboarding', requestId: 'ob-man-5', input: { profileText: '高二化学', timeZone: 'Asia/Shanghai', mode: 'offline_manual' } })).body.job.id));
+    expect({ status: runChem.status, error: runChem.error }).toEqual({ status: 'done', error: null });
+
+    const dupRun = await waitJob(String((await api('POST', '/api/jobs', { kind: 'onboarding', requestId: 'ob-llm-dup', input: { profileText: '高二物理冲刺', timeZone: 'Asia/Shanghai', mode: 'llm' } })).body.job.id));
+    expect({ status: dupRun.status, error: dupRun.error }).toEqual({ status: 'done', error: null });
+    expect(await api('POST', '/api/onboarding/undo', { undoToken: dupRun.result.undoToken })).toMatchObject({ status: 200, body: { ok: true, status: 'undone' } });
+    expect((await api('GET', '/api/onboarding/status')).body.conceptCount).toBeGreaterThanOrEqual(2);
+
+    nowMs += 11_000;
+    expect(await api('POST', '/api/onboarding/undo', { undoToken: done3.result.undoToken })).toMatchObject({ status: 409, body: { code: 'undo_expired' } });
+  } finally {
+    await close();
+    await mockLlm.close();
+  }
+});

@@ -10,7 +10,7 @@ import { Client } from '@temporalio/client';
 import { describeWork } from '../../../executors/temporal/src/index.ts';
 import { dropIsolatedSchema, freePort, isolatedSchema, pollUntil, spawnStudio, stopStudio, studioJsonApi, temporalNamespace } from './acceptance-fixtures.mjs';
 
-const cwd = fileURLToPath(new URL('../../../runtime/studio/', import.meta.url));
+const cwd = fileURLToPath(new URL('../../../runtime/companion/', import.meta.url));
 const view = {
   version: 1, id: 'fixture-passage', revision: 'passage-r1',
   title: '尝试两种断句', fallback: '读原文，选择停顿位置。',

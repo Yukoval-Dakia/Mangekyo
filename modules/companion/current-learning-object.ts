@@ -2,7 +2,7 @@ import { createAuthorizedFactReader, factId, readable, type FactSnapshot, type R
 import { studyObjectBasisDigest, type StudyObjectWitness } from '@mangekyo/module-activity/facts/current-object';
 import { organizerNoteType } from '@mangekyo/module-activity/facts/organizer-values';
 import { sourceReference, type SourceRefV1 } from '@mangekyo/module-activity/facts/source-values';
-import type { openWorkbookDiagnosisSource, StudioDiagnosisAccess } from '@mangekyo/module-activity/facts/studio-diagnosis-host';
+import type { OpenedWorkbookDiagnosisSource, StudioDiagnosisAccess } from '@mangekyo/module-activity/facts/diagnosis-contracts';
 import type { StudyCurrentObjectSelection } from '@mangekyo/module-activity/facts/values';
 import { workbookAttemptType } from '@mangekyo/module-activity/facts/workbook-values';
 import { workbookAnswerText } from '@mangekyo/module-activity/facts/workspace-projection';
@@ -13,7 +13,7 @@ import { hasAttemptAnswerContent, sortStudyObjectBasis } from '@mangekyo/module-
 
 type CurrentObjectPorts = {
   readonly purpose: string;
-  readonly openAttempt: (tx: ReadTransaction, ref: SourceRefV1, access: StudioDiagnosisAccess) => ReturnType<typeof openWorkbookDiagnosisSource>;
+  readonly openAttempt: (tx: ReadTransaction, ref: SourceRefV1, access: StudioDiagnosisAccess) => Promise<OpenedWorkbookDiagnosisSource | undefined>;
   readonly openPage: (tx: ReadTransaction, ref: SourceRefV1, access: StudioDiagnosisAccess) => Promise<{ readonly title: string; readonly content: unknown } | undefined>;
 };
 

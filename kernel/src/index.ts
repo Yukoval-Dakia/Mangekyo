@@ -1,4 +1,6 @@
 export { revisionsOnlyChangeGrants } from './commands/fact-collection.ts';
+export { canonicalizeJson, canonicalJsonString, type CanonicalJsonOptions } from './commands/canonical.ts';
+export * from './presentation-contract.ts';
 export * from './declarations/index.ts';
 export { createHmac, randomInt, stableId, timingSafeEqual } from './declarations/random.ts';
 export { FactNotFoundError } from './declarations/read-errors.ts';
@@ -89,28 +91,12 @@ export {
   type SlotFailure,
 } from './commands/fact-queries.ts';
 export {
-  findLatestRecallSubmission,
-  listArtifactActionReceipts,
-  listNotionDenialSteps,
-  listNotionSourceRevisions,
-  listPinnedTeachingMetadata,
-  listPriorTeachingWrites,
-  listRecentStudyConversations,
-  listTurnArtifactIds,
-  readClassroomCarePause,
-  readCurrentTeachingFeedback,
-  readPaperReturnAssignment,
-  sourcesExistedAtTurnStart,
-} from './commands/studio-activity-reads.ts';
-export {
   findResearchReviewWork,
   listAiActivityCompletedTodos,
   listAiActivityEffects,
   listAiActivityFeedback,
   listAiActivityNotionSelections,
   listAiActivityProposals,
-  listAiActivityQuestionDrafts,
-  listAiActivityQuestions,
   listAiActivityWork,
   listAiActivityWorksheets,
   listPendingReviewTodos,
@@ -124,15 +110,3 @@ export {
   readGrantedCorrectionBirth,
   readResearchWatermark,
 } from './commands/studio-research-reads.ts';
-export {
-  findTextbookEditReceipt,
-  listGardeningContent,
-  listGardeningDependencies,
-  listKnowledgeEdgeCandidateIds,
-  listStoredQuestionIds,
-  readOnboardingAssetCounts,
-  readOnboardingGoalAndExamCount,
-  readWorkspaceAccessRow,
-  type WorkspaceAccessCatalog,
-  type WorkspaceAccessRow,
-} from './commands/studio-workspace-reads.ts';

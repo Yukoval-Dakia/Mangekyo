@@ -3,16 +3,14 @@ import {
   AuthoringError, mapTeachingErrorToAuthoringError, runBackgroundSkill,
   type AuthoringUsage, type BackgroundLlmProvider, type BackgroundLlmTransport,
 } from '../authoring-shared.ts';
-import {
-  sanitizeAssessmentContract, sanitizeResponseSchema, submittedInputIds, validateInteractiveArtifactV1,
-  type InteractiveArtifactV1,
-} from '../interactive-artifact.ts';
+import { submittedInputIds, validateInteractiveArtifactV1, type InteractiveArtifactV1 } from '@mangekyo/kernel';
+import { sanitizeAssessmentContract, sanitizeResponseSchema } from './question-assessment-contract.ts';
 import { numericAnswerValue } from '../python-ast-check.ts';
 import { verifyAuthoredQuestionDraft, type AuthoredQuestionVerification, type PythonCheckVerifier } from './question-verifier-skill.ts';
 import type { ConceptAuthoringContext } from './textbook-author-skill.ts';
 
 export type { AuthoredQuestionVerification, PythonCheckVerifier } from './question-verifier-skill.ts';
-export type { InteractiveArtifactV1 } from '../interactive-artifact.ts';
+export type { InteractiveArtifactV1 } from '@mangekyo/kernel';
 export type QuestionAuthorMode = 'concept_gap' | 'mistake_variant';
 export type QuestionAuthorFormat = 'text' | 'interactive' | 'auto';
 export type QuestionDifficulty = 'foundation' | 'standard' | 'challenge';

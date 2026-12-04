@@ -37,7 +37,7 @@ export async function freePort() {
   return port;
 }
 
-export function spawnStudio({ port, env, cwd = fileURLToPath(new URL('../../../runtime/studio/', import.meta.url)), inherit = false }) {
+export function spawnStudio({ port, env, cwd = fileURLToPath(new URL('../../../runtime/companion/', import.meta.url)), inherit = false }) {
   const child = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
     cwd, env: { PATH: process.env.PATH, MANGEKYO_PORT: String(port), MANGEKYO_ACTIVATE_LOCAL_BUILD: '1', ...env },
     ...(inherit ? { stdio: 'inherit' } : {}),

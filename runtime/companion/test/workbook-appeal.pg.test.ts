@@ -1,0 +1,163 @@
+import { expect } from 'vitest';
+import { commandId, derivationId, factId, isFactUnavailable, readEffectiveDerivation, storeSettledValue, type Revision, type Tick } from '../../../kernel/src/index.ts';
+import { applyFactWrites } from '../../../kernel/src/commands/writes.ts';
+import { readConceptAttemptEvidence } from '../../../modules/activity/concept-evidence.ts';
+import { gatherWeaknessOverview } from '../../../modules/companion/weakness-overview.ts';
+import { readWorkbookAppealGrade } from '../../../modules/learner/workbook-appeal-grade.ts';
+import { projectBatchConceptMastery } from '../../../modules/learner/knowledge-mastery.ts';
+import { workbookPaperType, workbookRubricVersion } from '../../../modules/activity/workbook-values.ts';
+import { stableId, studioHost, studioLearner } from '../../host-core/identity.ts';
+import { loadRecordFlowSnapshot } from '../../host-core/record-flow.ts';
+import { saveLearnerSettings } from '../../host-core/settings.ts';
+import { w5RoutePack } from '../../classroom-workbook/routes.ts';
+import { openWorkbook } from '../../classroom-workbook/workbook.ts';
+import { loadStudioTestModules } from './modules.ts';
+import { openStudioTestConfig } from './fixtures/studio-config.ts';
+import { jsonBody, startMockServer, startStudioHttp } from './fixtures/studio-http.ts';
+import { displayPaperItems, seedRubricAssessment, simpleQuestionAsset, studioPgTest } from './fixtures/studio-pg.ts';
+
+studioPgTest('persists three separate review actions through real Studio HTTP and PostgreSQL', async db => {
+  const [activity, content] = await loadStudioTestModules('activity', 'content'), workbook = openWorkbook(db, activity), host = studioHost(db);
+  const config = openStudioTestConfig('mangekyo-appeal-', { MANGEKYO_LLM_BASE_URL: '', MANGEKYO_LLM_API_KEY: '' }), prompts: { question: string; answer: string; rubric: string; appeal: unknown }[] = [];
+  const provider = await startMockServer((req, res, raw) => {
+    if (req.method === 'HEAD') { res.writeHead(404).end(); return; }
+    const input = JSON.parse(JSON.parse(raw).messages.find((message: { role: string }) => message.role === 'user').content);
+    prompts.push(input);
+    const verdict = input.question.includes('分步') ? 'partial' : 'correct';
+    const content = JSON.stringify({ verdict, checks: [{ criterion: '原卷要求', status: verdict, reference: '核过实际步骤', quote: input.answer, earned: verdict === 'partial' ? 2 : 4, possible: 4 }] });
+    res.writeHead(200, { 'content-type': 'text/event-stream' }).end('data: ' + JSON.stringify({ model: 'appeal-fixture', choices: [{ delta: { content }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+  });
+  let studio: Awaited<ReturnType<typeof startStudioHttp>> | undefined;
+  try {
+    studio = await startStudioHttp(db, { workbook, routePacks: [w5RoutePack(db)] });
+    const paperId = factId(stableId('workbook-paper', 'wave-g3-paper')), attemptId = factId(stableId('workbook-attempt', 'wave-g3-attempt')), base = `${studio.origin}/api/papers/${paperId}/attempts/${attemptId}`;
+    const call = async (resource: string, body?: object, status = 200) => {
+      const response = await fetch(base + resource, body ? { method: 'POST', ...jsonBody(body) } : {}), data = await response.json();
+      expect(response.status, JSON.stringify(data)).toBe(status);
+      return data;
+    };
+    const handle = host.boundHandler([activity, content], { onFactsChanged: async () => {} });
+    const grant = (id: ReturnType<typeof factId>, rev: number, teaching: boolean) => host.lockedTx(tx => tx.withLearnerWrite(tick => applyFactWrites(tx, tick, [
+      { kind: 'set_purpose', id, expectedRev: rev as Revision, purpose: teaching ? ['storage', 'teaching'] : ['storage'] },
+    ], { actor: 'learner', purpose: 'storage', commandId: commandId(stableId('appeal-grant', id, String(rev))) }, type => activity.facts.get(type))));
+    const now = new Date().toISOString(), rubric = '根据实际步骤核对结论。总分 4 分。';
+    const example = { id: 'q1', kind: 'numeric', prompt: '1 + 1 = ?', answer: 2, tolerance: 0, unit: null, explanation: '原卷答案为二' };
+    const sourceId = factId(stableId('workbook-paper', 'wave-g3-material')), originalGradeBasis = factId(stableId('workbook-paper', 'wave-g3-grade-basis'));
+    for (const [id, requestId, title] of [[sourceId, 'wave-g3-material', '共享材料源卷'], [originalGradeBasis, 'wave-g3-grade-basis', '原判依据']] as const) {
+      await handle({ type: 'activity.saveWorkbookPaper', purpose: 'storage', requestId, input: { id, data: { title, materialId: null, savedAt: now, questions: [example] } } });
+      await grant(id, 1, true);
+    }
+    const sharedMaterials = [{ title: '题组共用材料', source: { id: sourceId, rev: 2, epoch: '1', type: workbookPaperType }, pieces: [{ text: '固定材料中的必要条件' }] }];
+    const questionId = factId(stableId('wave-g3-source-question')), conceptId = factId(stableId('wave-g3-concept')), edgeId = factId(stableId('wave-g3-concept-link')), noteId = factId(stableId('wave-g3-note'));
+    await handle({ type: 'content.saveQuestion', purpose: 'teaching', requestId: 'wave-g3-source-question', input: { id: questionId, purpose: 'teaching', asset: simpleQuestionAsset('证明结论') } });
+    await handle({ type: 'activity.organizerCreateNote', purpose: 'storage', requestId: 'wave-g3-note', input: { id: noteId, title: '证明技巧', markdown: '完整写出步骤', materialId: null } });
+    await grant(noteId, 1, true);
+    await handle({ type: 'content.createKnowledgeEntity', purpose: 'teaching', requestId: 'wave-g3-concept', input: { id: conceptId, purpose: 'teaching', entity: { kind: 'concept', canonicalName: '证明技巧', aliases: [], merged_into: null }, resolution: { decision: 'no-match', reason: '回归样本', candidates: [], sourceUses: [{ id: noteId, rev: 2, accessEpoch: '1' }] } } });
+    const questionUse = { id: questionId, rev: 1, accessEpoch: '0' }, conceptUse = { id: conceptId, rev: 1, accessEpoch: '0' };
+    await handle({ type: 'content.createKnowledgeEdge', purpose: 'teaching', requestId: 'wave-g3-concept-link', input: { id: edgeId, purpose: 'teaching', edge: { kind: 'targets_concept', scope: 'wave-g3', from: { kind: 'question', sourceUse: questionUse }, to: { kind: 'concept', sourceUse: conceptUse }, sourceUses: [questionUse, conceptUse] } } });
+    const questions = [
+      example,
+      { id: 'q2', kind: 'rubric', prompt: '分步推导', rubricVersion: workbookRubricVersion, rubric, sharedMaterials, explanation: null },
+      { id: 'q3', kind: 'rubric', prompt: '证明结论', rubricVersion: workbookRubricVersion, rubric, explanation: null, sourceQuestionRef: { id: questionId, rev: 1 } },
+      ...['q4', 'q5', 'q6', 'q7'].map(id => ({ id, kind: 'rubric', prompt: '权限回归', rubricVersion: workbookRubricVersion, rubric, explanation: null, ...(id === 'q4' ? { sharedMaterials } : {}) })),
+    ];
+    await handle({ type: 'activity.saveWorkbookPaper', purpose: 'storage', requestId: 'wave-g3-paper', input: { id: paperId, data: { title: '复核卷', materialId: null, savedAt: now, questions } } });
+    await grant(paperId, 1, true);
+    await displayPaperItems(workbook, paperId, 2, ['q3']);
+    await handle({ type: 'activity.submitWorkbookAttempt', purpose: 'storage', requestId: 'wave-g3-attempt', input: { id: attemptId, data: { paperId, requestId: 'wave-g3-attempt', submittedAt: now, paperRev: 2, answers: { q1: '9', q2: '我的分步答案', q3: '我的完整证明', q4: '复核答案', q5: '复核答案', q6: '复核答案', q7: '复核答案' } } } });
+    await grant(attemptId, 1, true);
+    for (const [questionId, evidence] of [['q2', '我的分步答案'], ['q3', '我的完整证明'], ['q5', '复核答案']] as const) {
+      await seedRubricAssessment(db, { id: stableId('original-rubric', questionId), paperId, paperRev: 2, attemptId, attemptRev: 2, questionId, requestId: 'wave-g3-original', assessedAt: now, rubric, verdict: 'incorrect', score: { earned: 0, maximum: 4 }, feedback: '原判零分', evidence: [evidence], mode: 'following', accessEpoch: '1', extraInputs: questionId === 'q5' ? [{ id: originalGradeBasis, rev: 2, accessEpoch: '1' }] : [] });
+    }
+    const staleId = derivationId(stableId('wave-g3-old-mastery'));
+    await host.lockedTx(tx => tx.withLearnerWrite(tick => storeSettledValue(tx, tick, { kind: 'publish', previous: null, id: staleId, slotType: 'learner.masteryFixture', key: staleId, deriver: 'learner/mastery-fixture@1', scope: {}, value: { outcome: 'incorrect' }, manifest: { version: 1, purpose: 'storage', learner: studioLearner, gatherTick: tick, inputs: [{ kind: 'fact', mode: 'following', id: attemptId, rev: 2, accessEpoch: '1' as Tick }] } }, { onSlotChanged: async () => {} })));
+    const judge = () => host.snapshot(async tx => {
+      const links = [{ questionId, questionRev: 1 as Revision, conceptId, edgeRef: { id: edgeId, rev: 1 as Revision, type: 'content.knowledgeEdge' } }];
+      const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(tx, host.read(tx, 'teaching'), links, isFactUnavailable);
+      const mastery = projectBatchConceptMastery({ asOf: now, conceptIds: [conceptId], attempts, forecasts: [], incompleteConceptIds });
+      const background = { ...attempts[0]!, submission: { ...attempts[0]!.submission, id: noteId }, conceptId: noteId, outcome: 'incorrect' as const };
+      const weakness = await gatherWeaknessOverview(tx, { asOf: now, read: host.read(tx, 'storage'), attemptEvidence: [...attempts, background], nodes: [{ id: conceptId, title: '证明技巧', counts: { questions: 1 } }] as never, links, mastery, isUnavailable: isFactUnavailable, formalFor: async () => undefined });
+      return { attempts, mastery: mastery.get(conceptId)!, weakness };
+    });
+    const originalJudgment = await judge();
+    expect((await workbook.review()).some(row => row.questionId === 'q3')).toBe(true);
+    expect(originalJudgment.attempts).toMatchObject([{ itemId: 'q3', outcome: 'incorrect', exposure: 'independent' }]);
+    expect(originalJudgment.weakness).toHaveProperty('priorityConcepts.0.uncorrectedErrorCount', 1);
+    const before = (await workbook.get(paperId)).attempts[0], evidence = await host.snapshot(loadRecordFlowSnapshot);
+    await call('/self-evaluations', { requestId: 'invalid-self', itemId: 'no-such-item', verdict: 'mastered' }, 404);
+    await call('/self-evaluations', { requestId: 'saved-self', itemId: 'q2', verdict: 'mastered', note: '私人自评' });
+    const revised = { requestId: 'revise-self', itemId: 'q2', verdict: 'need_help', note: '更新的私人自评' };
+    await call('/self-evaluations', revised);
+    await call('/self-evaluations', revised);
+    const { rows: [saved] } = await host.snapshot(tx => tx.query("SELECT current_rev, sticky FROM facts WHERE learner_id=$1 AND type='learner.workbookSelfEvaluation'", [studioLearner]));
+    expect(saved).toMatchObject({ current_rev: 2, sticky: true });
+    await call('/self-evaluations', { ...revised, verdict: 'mastered' }, 409);
+    expect(await call('/review-actions')).toMatchObject({ selfEvaluations: { q2: { verdict: 'need_help', note: revised.note, attemptRef: { id: attemptId, rev: 2 } } } });
+    expect((await workbook.get(paperId)).attempts[0]).toEqual(before);
+    expect(await host.snapshot(loadRecordFlowSnapshot)).toEqual(evidence);
+
+    const appeal = (itemId: string) => ({ requestId: 'appeal-' + itemId, itemId, reason: '请核原作答和得分规则' });
+    await call('/appeals', { ...appeal('q1'), reason: '   ' }, 400);
+    expect(await call('/appeals', appeal('q1'))).toMatchObject({ status: 'pending', priorAssessmentSnapshot: { verdict: 'incorrect' } });
+    expect(await call('/review-actions')).not.toHaveProperty('appeals.q1.resolution');
+    await saveLearnerSettings(db, { baseUrl: `${provider.origin}/v1`, apiKey: 'fixture-key', model: 'appeal-fixture', protocol: 'openai' });
+    expect(await call('/appeals/q1/reevaluate', { requestId: 'recheck-q1' })).toMatchObject({ status: 'resolved', resolution: { outcome: 'upheld', verdict: 'incorrect' } });
+    for (const [item, outcome, earned] of [['q2', 'partially_upheld', 2], ['q3', 'overturned', 4]] as const) {
+      const result = await call('/appeals', item === 'q2' ? { ...appeal(item), evaluateNow: false } : appeal(item));
+      if (item === 'q2') expect(result).toMatchObject({ status: 'pending' });
+      expect(item === 'q2' ? await call('/appeals/q2/reevaluate', { requestId: 'recheck-q2' }) : result).toMatchObject({ status: 'resolved', priorAssessmentSnapshot: { verdict: 'incorrect', score: { earned: 0, maximum: 4 }, feedback: '原判零分' }, resolution: { outcome, score: { earned, maximum: 4 }, model: 'appeal-fixture' } });
+      await call('/appeals', appeal(item));
+    }
+    const amended = await judge();
+    expect((await workbook.review()).some(row => row.questionId === 'q3')).toBe(false);
+    expect(amended.attempts).toMatchObject([{ itemId: 'q3', outcome: 'correct', exposure: 'independent', scoreNorm: 1 }]);
+    expect(originalJudgment.mastery).toMatchObject({ status: 'fragile', independentCount: 1 });
+    expect(amended.mastery).toMatchObject({ status: 'steady', independentCount: 1 });
+    expect(amended.weakness).toMatchObject({ sampleCount: 1, priorityConcepts: [] });
+    expect(await host.snapshot(tx => readEffectiveDerivation(tx, { id: staleId, slotKey: staleId, slotType: 'learner.masteryFixture' }))).toBeUndefined();
+    const originalRubricId = derivationId(stableId('original-rubric', 'q3'));
+    expect(await host.snapshot(tx => readEffectiveDerivation(tx, { id: originalRubricId, slotKey: originalRubricId, slotType: 'activity.workbookRubricAssessment' }))).toMatchObject({ value: { verdict: 'incorrect', score: { earned: 0, maximum: 4 } } });
+    expect((await host.snapshot(loadRecordFlowSnapshot)).assessmentsByKey.get(`${attemptId}:q3`)).toMatchObject({ verdict: 'correct', scoreText: '4/4' });
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toMatchObject({ question: '【共用材料：题组共用材料】\n固定材料中的必要条件\n\n【本题设问】\n分步推导', answer: '我的分步答案', rubric: expect.stringContaining(rubric), appeal: { reason: appeal('q2').reason, prior: { feedback: '原判零分' } } });
+    expect(JSON.stringify(prompts)).not.toContain('私人自评');
+    await call('/corrections', { requestId: 'correct-q1', itemId: 'q1', attemptRev: 2 });
+    expect((await workbook.get(paperId)).attempts[0]).toMatchObject({ correctedItemIds: ['q1'] });
+    expect(await call('/review-actions')).toMatchObject({ appeals: { q3: { priorAssessmentSnapshot: { attemptRef: { id: attemptId, rev: 2 }, feedback: '原判零分' }, resolution: { outcome: 'overturned', verdict: 'correct' }, history: [{ priorAssessmentSnapshot: { verdict: 'incorrect', score: { earned: 0, maximum: 4 }, feedback: '原判零分' }, resolution: { outcome: 'overturned' } }] } } });
+
+    const q2Target = { id: attemptId, rev: 2 as Revision }, currentQ2 = () => host.snapshot(tx => readWorkbookAppealGrade(host.read(tx, 'teaching'), paperId, q2Target, 'q2')), beforeRenewal = await currentQ2();
+    expect(beforeRenewal).toMatchObject({ verdict: 'partial' });
+    await grant(sourceId, 2, false);
+    expect(await call('/appeals/q2/reevaluate', { requestId: 'recheck-q2-revoked' })).toMatchObject({ status: 'pending', message: expect.stringContaining('教学用途'), history: [{ status: 'resolved' }] });
+    expect(await currentQ2()).toBeUndefined();
+    expect(prompts).toHaveLength(2);
+    await grant(sourceId, 3, true);
+    expect(await call('/appeals/q2/reevaluate', { requestId: 'recheck-q2-restored' })).toMatchObject({ status: 'resolved', stale: false, attemptRef: q2Target, history: [{ status: 'resolved' }, { status: 'resolved' }] });
+    expect(await currentQ2()).toMatchObject({ ref: { id: beforeRenewal!.ref.id, rev: 2 }, basis: { inputs: expect.arrayContaining([expect.objectContaining({ id: sourceId, rev: 4, accessEpoch: '3' })]) } });
+
+    await grant(sourceId, 4, false);
+    await grant(sourceId, 5, true);
+    expect(await call('/review-actions')).toMatchObject({ appeals: { q2: { stale: true } } });
+    const renewed = { ...appeal('q2'), requestId: 'resubmit-q2', reason: '授权已恢复，请复核分步答案', evaluateNow: false };
+    expect(await call('/appeals', renewed)).toMatchObject({ status: 'pending', stale: false, reason: renewed.reason });
+    expect(await call('/appeals/q2/reevaluate', { requestId: 'recheck-q2-resubmitted' })).toMatchObject({ status: 'resolved', stale: false, attemptRef: q2Target, history: [{ reason: appeal('q2').reason }, { reason: appeal('q2').reason }, { reason: renewed.reason }] });
+    expect(await currentQ2()).toMatchObject({ ref: { id: beforeRenewal!.ref.id, rev: 3 }, verdict: 'partial' });
+    expect(prompts).toHaveLength(4);
+
+    for (const [itemId, basisId, rev] of [['q4', sourceId, 6], ['q5', originalGradeBasis, 2], ['q6', paperId, 2], ['q7', attemptId, 2]] as const) {
+      const pending = await call('/appeals', { ...appeal(itemId), evaluateNow: false });
+      if (itemId === 'q5') expect(pending).toMatchObject({ priorAssessmentSnapshot: { source: 'rubric', feedback: '原判零分' } });
+      await grant(basisId, rev, false);
+      const result = await call(`/appeals/${itemId}/reevaluate`, { requestId: 'denied-' + itemId });
+      expect(result).toMatchObject({ status: 'pending', message: expect.stringContaining('教学用途') });
+      expect(result).not.toHaveProperty('resolution');
+      expect(prompts).toHaveLength(4);
+      expect(await call('/review-actions')).toMatchObject({ appeals: { [itemId]: { status: 'pending' } } });
+      if (basisId === paperId) await grant(paperId, 3, true);
+    }
+    expect(await call('/review-actions')).toMatchObject({ appeals: { q3: { stale: true, history: [{ priorAssessmentSnapshot: { verdict: 'incorrect' }, resolution: { verdict: 'correct' } }] } } });
+    expect((await host.snapshot(loadRecordFlowSnapshot)).assessmentsByKey.get(`${attemptId}:q3`)?.verdict).not.toBe('correct');
+  } finally {
+    await studio?.close(); await provider.close(); config.close();
+  }
+}, { timeout: 30_000 });

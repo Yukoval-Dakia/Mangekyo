@@ -94,23 +94,6 @@ export function listAiActivityProposals(tx: ActivityReadScope) {
   );
 }
 
-export function listAiActivityQuestions(tx: ActivityReadScope, factType: string) {
-  return tx.query<{ id: string; created_tick: Tick }>(
-    `${liveFactsSql("f.id, f.created_tick::text")} AND r.data->>'kind'='question'
-     ORDER BY f.changed_tick DESC, f.id LIMIT 64`,
-    [tx.learner, factType],
-  );
-}
-
-export function listAiActivityQuestionDrafts(tx: ActivityReadScope, factType: string) {
-  return tx.query<{ id: string; created_tick: Tick; question_id: string | null }>(
-    `${liveFactsSql("f.id, f.created_tick::text, r.data->>'id' AS question_id")}
-       AND COALESCE((r.data->>'sticky')::boolean, false)=false
-     ORDER BY f.changed_tick DESC, f.id LIMIT 32`,
-    [tx.learner, factType],
-  );
-}
-
 export function listAiActivityWorksheets(tx: ActivityReadScope, factType: string) {
   return tx.query<{ id: string; tick: Tick }>(
     `

@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import type { EvidenceEventV1, FactId, Revision, Tick } from '@mangekyo/kernel';
 import { createPythonDeriverHost } from '../../executors/python-deriver/host.ts';
-import { evaluateStudioRetention } from '../../runtime/studio/retention.ts';
+import { evaluateStudioRetention } from '../../runtime/research/retention.ts';
 import { flashCheckPriority } from './flash-check.ts';
 import { projectRetentionRead } from './retention-view.ts';
 import { freezeCognition, readPythonRetentionMethod, retentionSlice, type RetentionInput, type RetentionObservation } from './retention.ts';

@@ -121,7 +121,7 @@ export function loadPreSubmitPitfalls(paperId: string, signal?: AbortSignal) {
   });
 }
 
-// ---------- Rubric 批改 + 错题订正（契约见 runtime/studio workbook.ts） ----------
+// ---------- Rubric 批改 + 错题订正（契约见 runtime/classroom-workbook workbook.ts） ----------
 export type AssessmentRoute = {
   providerId: string;
   model: string;

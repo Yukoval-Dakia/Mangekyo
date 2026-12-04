@@ -1,0 +1,151 @@
+import { afterEach, beforeEach, expect } from 'vitest';
+import { globalTurnSteeringRegistry } from '@mangekyo/executor-agent-platform';
+import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
+import { commandId } from '../../../kernel/src/declarations/ids.ts';
+import type { Db } from '../../../kernel/src/db/types.ts';
+import { parseManifest } from '../../../kernel/src/derivations/manifest.ts';
+import { prepareTurnStreamTable, publishTurnStreamProgress } from '../../host-core/stream-kit.ts';
+import type { WorkRef } from '../../../kernel/src/work/index.ts';
+import { intakeWriteTargets } from '../../host-core/intake.ts';
+import { stableId, studioLearner } from '../../host-core/identity.ts';
+import { studyTurn } from '../../../modules/activity/values.ts';
+import { attachmentCurrent } from '../../host-core/reading.ts';
+import { getSession, openStudio, readOwnStudyTurn } from '../sessions.ts';
+import { loadStudioTestModules, studioFactEpoch, studioTestCommands } from './modules.ts';
+import { openStudioTestConfig } from './fixtures/studio-config.ts';
+import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
+import { seedStudioReply, studioPgTest } from './fixtures/studio-pg.ts';
+
+const baseUrl = 'http://127.0.0.1:9/v1', credRev = 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7';
+const provider = { id: 'default', label: 'default', baseUrl, protocol: 'openai', model: 'm-test', reasoningEffort: 'high', apiKey: 'k', credentialRevision: credRev } as const;
+const route = { providerId: 'default', protocol: 'openai', baseUrl, model: 'm-test', reasoningEffort: 'high', accountRevision: credRev } as const;
+let config: ReturnType<typeof openStudioTestConfig>;
+beforeEach(() => {
+  config = openStudioTestConfig('mangekyo-sessions-');
+  config.writeSettings({ version: 2, activeProviderId: 'default', providers: [provider], mcpServers: [] });
+});
+afterEach(() => config.close());
+const access = (enabled: boolean) => config.writeAccess({ version: 1, routes: { default: { enabled, baseUrl, protocol: 'openai', revision: 'wrev-1', credentialRevision: credRev } } });
+const saved = (db: Db, id: string) => db.snapshot({ learner: studioLearner }, async tx => studyTurn((await readOwnStudyTurn(tx, id)).value));
+
+studioPgTest('enables workspace tools for authorized attachment turns and serves materialId-only reads', async db => {
+  const [activity, capture, content] = await loadStudioTestModules('activity', 'capture', 'content');
+  const { send } = studioTestCommands(db, [activity, capture, content], 'sess', 'storage', {
+    crossModuleWrites: { ...intakeWriteTargets, 'activity.setWorkspaceTeaching': { set_purpose: ['activity.textMaterial'] } },
+  });
+  const material = async (key: string, text: string, granted: boolean) => {
+    const materialId = stableId('session-material', key), intakeId = stableId('intake-document', materialId);
+    await send('activity.captureIntake', 'cap-' + key, { materialId, intakeId, title: '材料',
+      original: { name: 'doc.txt', mediaType: 'text/plain', size: text.length, sha256: 'a'.repeat(64) },
+      extraction: { status: 'ok', method: 'utf8', text, error: null, warnings: [], pages: null, truncated: false, characterCount: text.length } });
+    if (granted) await send('activity.setWorkspaceTeaching', 'grant-' + key, { id: materialId, expectedRev: 1, enabled: true });
+    return materialId;
+  };
+  const studio = await openStudio(db, activity);
+  expect((await db.query("SELECT id FROM facts WHERE learner_id=$1 AND type='activity.studyRecord'", [studioLearner])).rows).toEqual([]);
+  const text = '材料正文第一段。'.repeat(10) + '（整篇结束）';
+
+  access(true);
+  const fullId = await material('full', text, true);
+  const deniedId = await material('denied', '未授教学用途的材料。', false);
+  const first = await studio.start('companion', 'req-full', '这材料讲了什么？', { id: fullId, mode: 'ask' }, undefined, route);
+  const firstTurn = await saved(db, first.id);
+  expect(firstTurn).toMatchObject({ workspaceRevision: 'wrev-1', learningToolsVersion: 1, memoryVersion: 1, agentVersion: 2, accountRevision: credRev, accountConfirmation: 1,
+    attachment: { id: fullId, title: '材料', mode: 'ask', text } });
+  expect(firstTurn.attachmentBasis).toMatch(/^[0-9a-f]{64}$/);
+
+  await prepareTurnStreamTable(db);
+  const { rows: [progressWork] } = await db.query<WorkRef>('SELECT learner_id AS learner, id AS "workId", generation::text FROM work WHERE learner_id=$1 AND slot_key=$2', [studioLearner, first.id]);
+  const progress = (message: string) => publishTurnStreamProgress(db, studioLearner, progressWork!, first.id, first.id,
+    { phase: 'replying', message }, async () => parseManifest({ version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: '0', inputs: [] }));
+  await Promise.all([progress('开始回复'), progress('开始回复')]);
+  await progress('更新回复');
+  expect((await db.query('SELECT message, revision FROM studio_turn_stream WHERE learner_id=$1 AND turn_id=$2', [studioLearner, first.id])).rows).toEqual([{ message: '更新回复', revision: 2 }]);
+
+  const followParent = stableId('session-follow');
+  const followOrigin = { sessionId: followParent, caseId: 'companion', parentId: null, answer: '首轮',
+    attachment: { id: fullId, title: '材料', text, mode: 'ask' }, attachmentBasis: firstTurn.attachmentBasis!,
+    workspaceRevision: 'wrev-1', learningToolsVersion: 1, memoryVersion: 1, agentVersion: 2, allowSearch: false,
+    accountRevision: credRev, accountConfirmation: 1, model: 'm-test', reasoningEffort: 'high', providerId: 'default', protocol: 'openai', baseUrl };
+  const followHandle = createCommandHandler(db, { modules: [activity], hooks: { async onFactsChanged() {} } });
+  await followHandle({ learner: studioLearner, actor: 'learner', purpose: 'teaching', type: 'activity.submitTurn', id: commandId(stableId('follow-origin')), input: { id: followParent, data: followOrigin } });
+  const epochOf = studioFactEpoch(db), fullEpoch = await epochOf(fullId), deniedEpoch = await epochOf(deniedId);
+  const saveReply = (turnId: string, feedbackKey: string, deriver: string, basis?: object[]) =>
+    db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => seedStudioReply(tx, tick, {
+      turnId, id: stableId(feedbackKey), deriver, rememberHead: true,
+      reply: { model: 'm-test', rationale: 'ok', message: '首轮回复', evidenceIds: [], reads: [], trace: [], ...(basis && { workspaceBasis: basis }) },
+      manifest: { version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick, inputs: [{ kind: 'fact', id: turnId, rev: 1, accessEpoch: '0', mode: 'following' }] },
+    })));
+  await saveReply(followParent, 'follow-fb', 'activity/evidence-tutor-learning-tools-v1', [
+    { id: fullId, rev: 1, epoch: fullEpoch, type: 'activity.textMaterial' },
+    { id: fullId, rev: 1, epoch: '999', type: 'activity.textMaterial' },
+    { id: deniedId, rev: 1, epoch: deniedEpoch, type: 'activity.textMaterial' },
+    { id: stableId('missing-basis'), rev: 1, epoch: '0', type: 'content.asset' },
+  ]);
+  expect((await getSession(db, followParent)).turns[0]?.workspaceBasis).toEqual([
+    { id: fullId, rev: 1, epoch: fullEpoch, type: 'activity.textMaterial', title: '材料', kind: 'material' },
+    { id: fullId, rev: 1, epoch: '999', type: 'activity.textMaterial' },
+    { id: deniedId, rev: 1, epoch: deniedEpoch, type: 'activity.textMaterial' },
+    { id: stableId('missing-basis'), rev: 1, epoch: '0', type: 'content.asset' },
+  ]);
+  const follow = await studio.answer(followParent, followParent, '继续追问', 'req-follow', undefined, route);
+  expect(await saved(db, follow.currentTurnId)).toMatchObject({ workspaceRevision: 'wrev-1', learningToolsVersion: 1, memoryVersion: 1, agentVersion: 2 });
+  await expect(studio.answer(followParent, followParent, '继续追问', 'req-follow', undefined, route)).resolves.toMatchObject({ currentTurnId: follow.currentTurnId });
+  await expect(studio.answer(followParent, followParent, '另一个问题', 'req-follow', undefined, route)).rejects.toMatchObject({ status: 409 });
+
+  const legacyParent = stableId('session-legacy');
+  const { learningToolsVersion: _lt, memoryVersion: _mv, workspaceRevision: _wr, ...rest } = followOrigin;
+  await followHandle({ learner: studioLearner, actor: 'learner', purpose: 'teaching', type: 'activity.submitTurn',
+    id: commandId(stableId('legacy-origin')), input: { id: legacyParent, data: { ...rest, sessionId: legacyParent, agentVersion: 1 } } });
+  await saveReply(legacyParent, 'legacy-fb', 'activity/evidence-tutor-confirmed-v1');
+  const legacyTurn = await saved(db, (await studio.answer(legacyParent, legacyParent, '继续追问', 'req-legacy', undefined, route)).currentTurnId);
+  expect([legacyTurn.workspaceRevision, legacyTurn.learningToolsVersion, legacyTurn.memoryVersion]).toEqual([undefined, undefined, undefined]);
+
+  const excerpt = await studio.start('companion', 'req-excerpt', '解释选段', { id: fullId, title: '材料', text: '材料正文第一段。', mode: 'ask' }, undefined, route);
+  expect(await saved(db, excerpt.id)).toMatchObject({ workspaceRevision: 'wrev-1', learningToolsVersion: 1, agentVersion: 2 });
+  await expect(studio.start('companion', 'req-forged', '伪造', { id: fullId, title: '材料', text: '不在原文里的伪造选段', mode: 'ask' }, undefined, route)).rejects.toMatchObject({ status: 400 });
+
+  const freshId = await material('fresh', '刚拍材料未授教学。', false);
+  const fresh = await studio.start('companion', 'req-fresh', '刚拍的卷子问同伴', { id: freshId, mode: 'ask' }, undefined, route);
+  expect(await saved(db, fresh.id)).toMatchObject({ workspaceRevision: 'wrev-1', learningToolsVersion: 1, memoryVersion: 1, agentVersion: 2 });
+
+  access(false);
+  const plainTurn = await saved(db, (await studio.start('companion', 'req-plain', '自由问', { id: fullId, mode: 'ask' }, undefined, route)).id);
+  expect(plainTurn).toMatchObject({ agentVersion: 1, accountRevision: credRev, accountConfirmation: 1 });
+  expect([plainTurn.workspaceRevision, plainTurn.learningToolsVersion, plainTurn.memoryVersion]).toEqual([undefined, undefined, undefined]);
+  expect(plainTurn.attachmentBasis).toMatch(/^[0-9a-f]{64}$/);
+  await expect(studio.start('companion', 'req-missing', '读取', { id: stableId('session-material', 'missing'), mode: 'ask' }, undefined, route)).rejects.toMatchObject({ status: 400 });
+
+  access(true);
+  const longId = await material('long', '长材料正文。'.repeat(3000), true);
+  const longTurn = await saved(db, (await studio.start('companion', 'req-long', '读长材料', { id: longId, mode: 'prepare' }, undefined, route)).id);
+  expect(longTurn.attachment!.text.length).toBeGreaterThan(3000);
+  expect(longTurn.attachment!.text.length).toBeLessThanOrEqual(16_000);
+  expect(longTurn.attachmentBasis).toMatch(/^[0-9a-f]{64}$/);
+  expect(longTurn).toMatchObject({ workspaceRevision: 'wrev-1', learningToolsVersion: 1, agentVersion: 2 });
+
+  await send('activity.correctIntakeText', 'correct-full', { materialId: fullId, intakeId: stableId('intake-document', fullId), expectedRev: 1, text: '更正后的正文。' });
+  expect(await db.snapshot({ learner: studioLearner }, tx => attachmentCurrent(tx, firstTurn))).toBe(false);
+});
+
+studioPgTest('steers pending companion turn with HTTP 202 instead of 409 and deduplicates by requestId', async db => {
+  const [activity] = await loadStudioTestModules('activity');
+  access(false);
+  const studio = await openStudio(db, activity);
+  const { origin, close } = await startStudioHttp(db, {}, { sessions: studio });
+  const api = studioJsonApi<Record<string, any>>(origin);
+  try {
+    const started = await api('POST', '/api/sessions', { caseId: 'companion', question: '帮我讲牛顿定律', requestId: 'req-steer-init' });
+    expect(started.status).toBe(202);
+    const turnId = String(started.body.id);
+    const steered = await api('POST', `/api/sessions/${turnId}/answers`, { parentId: turnId, answer: '补充约束：忽略摩擦', requestId: 'req-steer-1' });
+    expect(steered).toMatchObject({ status: 202, body: { currentTurnId: turnId, status: 'pending' } });
+    expect((await api('POST', `/api/sessions/${turnId}/answers`, { parentId: turnId, answer: '补充约束：忽略摩擦', requestId: 'req-steer-1' })).status).toBe(202);
+    expect((await api('POST', `/api/sessions/${turnId}/answers`, { parentId: turnId, answer: '不同内容', requestId: 'req-steer-1' })).status).toBe(409);
+    const reg = globalTurnSteeringRegistry.registerTurn(turnId);
+    expect(await reg.pollSteer()).toMatchObject([{ id: 'req-steer-1', kind: 'steer', text: '补充约束：忽略摩擦' }]);
+    globalTurnSteeringRegistry.unregisterTurn(turnId);
+  } finally {
+    await close();
+  }
+});

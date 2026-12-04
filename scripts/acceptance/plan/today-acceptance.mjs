@@ -4,9 +4,9 @@ import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
 import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
 import { createCommandReadContext } from '../../../kernel/src/commands/reads.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
-import { openOrganizer } from '../../../runtime/studio/organizer.ts';
-import { studioLearner } from '../../../runtime/studio/identity.ts';
-import { loadStudioTestModule } from '../../../runtime/studio/test/modules.ts';
+import { openOrganizer } from '../../../runtime/knowledge/organizer.ts';
+import { studioLearner } from '../../../runtime/host-core/identity.ts';
+import { loadStudioTestModule } from '../../../runtime/companion/test/modules.ts';
 import {
   applyCandidateInformation, planToday, projectFreshMaterialCandidates, projectPendingCorrectionCandidates, sessionRule,
 } from '../../../modules/plan/today.ts';

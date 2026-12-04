@@ -1,0 +1,60 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { fileURLToPath } from 'node:url';
+import {
+  compilePattern, createStudioRouteKit, isRequestError, readJsonBody, requestError, sendJson,
+  type RoutePack,
+} from './endpoint-kit.ts';
+import { createLocalSpaHttpServer } from './http-kit.ts';
+import { ulidPattern } from './identity.ts';
+
+export { compilePattern, readJsonBody, sendJson, ulidPattern };
+
+export const studioWebDistRoot = fileURLToPath(new URL('../../surfaces/web/dist/', import.meta.url));
+export const studioSpaPages = new Set([
+  '/', '/today', '/onboarding', '/papers', '/papers/new', '/papers/issued', '/workbook', '/plan',
+  '/notes', '/review', '/intake', '/materials', '/materials/workspace', '/textbooks', '/textbooks/page',
+  '/materials/riding', '/practice/riding', '/companion', '/me', '/classroom', '/inbox', '/me/memory',
+  '/classroom/first45', '/classroom/session', '/memorize', '/memorize/session',
+]);
+export const studioSpaPageRegex = new RegExp(
+  `^/(?:(?:classroom|papers)/${ulidPattern}(?:/print)?|materials/(?:saved|records)/${ulidPattern})$`,
+);
+
+export type HostCoreHttpOptions = {
+  readonly port: number;
+  readonly routePacks: readonly RoutePack[];
+  readonly registerServices?: () => void;
+  readonly allowedHostsEnv?: string | undefined;
+  readonly webDistRoot?: string;
+  readonly spaPages?: ReadonlySet<string>;
+  readonly spaPageRegex?: RegExp;
+  readonly oauthCallbackPath?: string;
+  readonly customErrorResponse?: (error: unknown) => { readonly status: number; readonly body: unknown } | undefined;
+  readonly isExpectedRequestError?: (error: unknown) =>
+    | { readonly status: number; readonly message: string; readonly responseCode?: string }
+    | undefined;
+  readonly beforeRoutes?: (req: IncomingMessage, res: ServerResponse, path: string, method: string | undefined) => Promise<boolean>;
+};
+
+export function createHostCoreHttp(options: HostCoreHttpOptions) {
+  options.registerServices?.();
+  const kit = createStudioRouteKit([]);
+  for (const pack of options.routePacks) pack(kit);
+
+  return createLocalSpaHttpServer({
+    port: options.port,
+    allowedHostsEnv: options.allowedHostsEnv ?? process.env.MANGEKYO_ALLOWED_HOSTS,
+    webDistRoot: options.webDistRoot ?? studioWebDistRoot,
+    spaPages: options.spaPages ?? studioSpaPages,
+    spaPageRegex: options.spaPageRegex ?? studioSpaPageRegex,
+    oauthCallbackPath: options.oauthCallbackPath ?? '/api/notion/oauth/callback',
+    routes: kit.routes,
+    makeError: requestError,
+    ...(options.customErrorResponse ? { customErrorResponse: options.customErrorResponse } : {}),
+    isExpectedRequestError: error =>
+      (isRequestError(error)
+        ? { status: error.status, message: error.message, ...(error.responseCode && { responseCode: error.responseCode }) }
+        : undefined) ?? options.isExpectedRequestError?.(error),
+    ...(options.beforeRoutes ? { beforeRoutes: options.beforeRoutes } : {}),
+  });
+}

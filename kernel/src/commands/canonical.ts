@@ -6,10 +6,16 @@ function plainPrototype(value: object): boolean {
   return Object.getPrototypeOf(value) === Object.prototype;
 }
 
+export type CanonicalJsonOptions = {
+  readonly omitUndefined?: boolean;
+};
+
 function canonicalize(
   value: unknown,
   ancestors: readonly object[],
+  omitUndefined: boolean,
 ): Json {
+  if (value === undefined && omitUndefined) return null;
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) throw new Error('JSON input must not contain non-finite numbers');
@@ -28,7 +34,7 @@ function canonicalize(
       if (!Object.prototype.hasOwnProperty.call(value, index)) {
         throw new Error('JSON input must not contain sparse arrays');
       }
-      items.push(canonicalize(value[index], nestedAncestors));
+      items.push(canonicalize(value[index], nestedAncestors, omitUndefined));
     }
     return items;
   }
@@ -37,17 +43,18 @@ function canonicalize(
   }
 
   const entries = Object.entries(value)
+    .filter(([, item]) => !omitUndefined || item !== undefined)
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-    .map(([key, item]): readonly [string, Json] => [key, canonicalize(item, nestedAncestors)]);
+    .map(([key, item]): readonly [string, Json] => [key, canonicalize(item, nestedAncestors, omitUndefined)]);
   return Object.fromEntries(entries);
 }
 
-export function canonicalizeJson(value: Json): Json {
-  return canonicalize(value, []);
+export function canonicalizeJson(value: Json, options?: CanonicalJsonOptions): Json {
+  return canonicalize(value, [], options?.omitUndefined ?? false);
 }
 
-export function canonicalJsonString(value: unknown): string {
-  return JSON.stringify(canonicalize(value, []));
+export function canonicalJsonString(value: unknown, options?: CanonicalJsonOptions): string {
+  return JSON.stringify(canonicalize(value, [], options?.omitUndefined ?? false));
 }
 
 export function jsonEnvelope(value: JsonObject): string {

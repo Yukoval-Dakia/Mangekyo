@@ -13,8 +13,8 @@ async function resolveBuildId(releaseDir, explicit) {
   const fromEnv = process.env.MANGEKYO_BUILD_ID;
   if (explicit) return explicit;
   if (fromEnv) return fromEnv;
-  const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', "import{sourceBuildId}from'./build.ts';console.log(await sourceBuildId())"],
-    { cwd: path.join(releaseDir, 'runtime/studio'), encoding: 'utf8' });
+  const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', "import{sourceBuildId}from'../host-core/build.ts';console.log(await sourceBuildId())"],
+    { cwd: path.join(releaseDir, 'runtime/companion'), encoding: 'utf8' });
   if (result.status !== 0) throw new Error(`无法计算 Temporal buildId（请在发布目录安装依赖或传 --build-id）：${result.stderr.slice(0, 200)}`);
   return result.stdout.trim();
 }

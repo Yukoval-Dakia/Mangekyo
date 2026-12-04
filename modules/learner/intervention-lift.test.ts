@@ -11,7 +11,7 @@ import { gatherSnapshot } from '../../kernel/src/derivations/gather.ts';
 import { createPropagationHooks } from '../../kernel/src/derivations/propagation.ts';
 import { enqueueWork } from '../../kernel/src/work/todos.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../kernel/test/learner-database.ts';
-import { loadStudioTestModule } from '../../runtime/studio/test/modules.ts';
+import { loadStudioTestModule } from '../../runtime/companion/test/modules.ts';
 import propose from './commands/propose-playbook.ts';
 import retire from './commands/retire-playbook.ts';
 import lift from './derivers/intervention-lift.ts';

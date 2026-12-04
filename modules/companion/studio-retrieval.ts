@@ -1,11 +1,10 @@
 import { factId, readAvailable, type FactSnapshot, type ReadTransaction } from '@mangekyo/kernel';
-import type { GatewayWitness } from './memory-gateway-host.ts';
 import { compressKeypointText, listMemoryHolds, type KeypointCandidate } from './memory-keypoints.ts';
 import { isExtractedUnderstanding, extractedUnderstanding, type ActivityCitation } from './understanding.ts';
 import { memoryAssertion, memoryAssertionType } from './memory-assertion.ts';
 import { matchesMemoryAssertionScope } from './memory-slice.ts';
 import { CRYSTAL_MIN_SOURCES, CRYSTAL_RULE_CHARS, mistakeCrystal, mistakeCrystalType } from './mistake-crystal-def.ts';
-import { retrieveStudyContext, type RankedPoint, type RetrievalInput, type RetrieveStudyContextPorts } from './study-context.ts';
+import { retrieveStudyContext, type GatewayWitness, type RankedPoint, type RetrievalInput, type RetrieveStudyContextPorts } from './study-context.ts';
 
 export type StudioRetrievalPorts = {
   readonly reader: { fact(id: ReturnType<typeof factId>, mode: { mode: 'following' }): Promise<FactSnapshot> };

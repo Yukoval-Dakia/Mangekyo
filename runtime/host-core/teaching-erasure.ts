@@ -1,0 +1,38 @@
+import { learningPythonReadLabel } from '../../executors/teaching/question-read-receipts.ts';
+import { learnerId } from '../../kernel/src/index.ts';
+import type { SessionErasure } from '../../kernel/src/work/session-erasure.ts';
+import { slotType } from './identity.ts';
+import { completeTurnStreamState as completeTurnStream } from './stream-kit.ts';
+
+export const teachingErasure: SessionErasure = {
+  slotType,
+  readLabels: [
+    'local:open_learning', 'local:read_workspace', 'local:search_workspace', 'local:read_learner_radar',
+    'local:python_attempts', learningPythonReadLabel, 'local:learning-memory', 'local:first-turn-jit',
+  ],
+  async open(tx, learner, roots) {
+    const { rows } = await tx.query<{ id: string }>(`
+      SELECT DISTINCT f.id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+      JOIN fact_revs origin ON (origin.learner_id,origin.fact_id,origin.rev)=(r.learner_id,r.data->>'sessionId',1)
+      WHERE f.learner_id=$1 AND f.type='activity.studyTurn' AND origin.data#>>'{attachment,id}'=ANY($2::text[])`, [learner, roots]);
+    const { rows: [store] } = await tx.query<{ present: boolean }>("SELECT to_regclass('studio_turn_stream') IS NOT NULL AS present");
+    const drafts = store?.present ? (await tx.query<{ turn: string; manifest: unknown }>(
+      'SELECT turn_id AS turn,manifest FROM studio_turn_stream WHERE learner_id=$1', [learner])).rows : [];
+    return { turns: rows.map(row => row.id), drafts };
+  },
+  async clearDrafts(tx, learner, turns) {
+    const { rows: [store] } = await tx.query<{ present: boolean }>("SELECT to_regclass('studio_turn_stream') IS NOT NULL AS present");
+    if (store?.present) for (const turn of turns) await completeTurnStream({ ...tx, learner: learnerId(learner) }, turn);
+  },
+  // Mounted artifacts are direct command products, not work payloads: register them (and learner observations pinned to them).
+  async dependents(tx, learner, _roots, erased, owners) {
+    const { rows } = await tx.query<{ id: string }>(`WITH RECURSIVE mounts(id) AS (SELECT r.fact_id FROM fact_revs r JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id) WHERE r.learner_id=$1 AND r.rev=1 AND f.type='content.mountedArtifact'
+        AND (r.data->>'turnId'=ANY($2::text[]) OR EXISTS (SELECT FROM jsonb_array_elements(COALESCE(r.data#>'{manifest,inputs}','[]'::jsonb)) i WHERE i->>'kind'='fact' AND i->>'id'=ANY($3::text[])))
+      UNION SELECT r.fact_id FROM fact_revs r JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id) JOIN mounts m ON r.data->>'mountId'=m.id WHERE r.learner_id=$1 AND f.type='activity.shadowObservation' AND r.rev=1)
+      SELECT id FROM mounts
+      UNION SELECT f.id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+        WHERE f.learner_id=$1 AND f.type='activity.studyTurn' AND r.data#>>'{attachment,id}'=ANY($3::text[])`,
+      [learner, [...new Set([...erased, ...owners])], erased]);
+    return rows.map(row => row.id);
+  },
+};

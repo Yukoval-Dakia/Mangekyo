@@ -24,7 +24,7 @@ export default defineConfig({
         if (
           normalized.includes('__vite-browser-external') ||
           normalized.startsWith('node:') ||
-          /\/kernel\/(?:dist|src)\//.test(normalized)
+          /\/kernel\/(?:dist|src)\/(?!presentation-contract\.(?:ts|js)$)/.test(normalized)
         ) {
           const info = this.getModuleInfo(id);
           const importers = [...(info?.importers ?? []), ...(info?.dynamicImporters ?? [])].join(', ');

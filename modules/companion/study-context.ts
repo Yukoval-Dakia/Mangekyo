@@ -1,6 +1,13 @@
 import type { ReadTransaction } from '@mangekyo/kernel';
-import type { GatewayWitness } from './memory-gateway-host.ts';
 import { compressKeypointText, HARD_CHARS, HARD_LIMIT, SOFT_CHARS, SOFT_LIMIT, type KeypointCandidate, type MemoryKeypoint } from './memory-keypoints.ts';
+
+export type GatewayWitness = {
+  readonly id: string;
+  readonly rev: number;
+  readonly epoch: string;
+  readonly type: string;
+  readonly mode?: 'pinned' | 'following';
+};
 
 export type RetrievalScene = 'companion_turn' | 'classroom_prep' | 'today_plan';
 export type RetrievalChannel = 'R1' | 'R2' | 'R3' | 'R4';

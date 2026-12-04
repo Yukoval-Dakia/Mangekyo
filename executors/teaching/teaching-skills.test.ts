@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { composeCompanionSystemPrompt, inferTeachingCraftSignals, renderStudyMethodSkill, resolveProactivityMode, runCompanionTurn, selectTeachingSkills, TEACHING_SKILLS } from './index.ts';
 import { companionCrisisGuidance } from './crisis-support.ts';
 import { firstTurnJitMessages } from './first-turn-jit.ts';
-import { classifyArtifactPedagogicalRole, type InteractiveArtifactV1 } from './interactive-artifact.ts';
+import { classifyArtifactPedagogicalRole, type InteractiveArtifactV1 } from '@mangekyo/kernel';
 import { LIVING_ASSET_EXPANDER_PLANNING, LIVING_ASSET_EXPANDER_PLAYBOOKS, livingAssetExpanderTask } from './skills/living-mine-skill.ts';
 import { classroomExplanationCraftGuidance, companionGenerativeUiGuidance } from './teaching-skills.ts';
 import { prepareAgentLesson, prepareLesson } from './study-kit.ts';

@@ -1,4 +1,4 @@
-import { factId, isJson, type Json, type JsonObject, type LearnerId } from '@mangekyo/kernel';
+import { canonicalJsonString, factId, isJson, type Json, type JsonObject, type LearnerId } from '@mangekyo/kernel';
 import type { SourceEnvelope } from './source.ts';
 
 export type NotionCursor = { readonly pageId: string; readonly lastEditedTime: string };
@@ -33,15 +33,8 @@ export function notionRecord(input: unknown): Record<string, unknown> {
   return input as Record<string, unknown>;
 }
 
-function canonicalJson(value: Json): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
-  const record = value as Record<string, Json>;
-  return '{' + Object.keys(record).sort().map(key => JSON.stringify(key) + ':' + canonicalJson(record[key]!)).join(',') + '}';
-}
-
 export function notionJsonDigest(value: Json) {
-  return notionHash(canonicalJson(value));
+  return notionHash(canonicalJsonString(value));
 }
 
 export async function notionHash(value: string): Promise<string> {

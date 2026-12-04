@@ -7,6 +7,7 @@
     ".": "./module.ts",
     "./facts/*": "./facts/*.ts",
     "./slots/*": "./slots/*.ts",
+    "./views/*": "./views/*.ts",
     "./memory-review": "./memory-review.ts",
     "./facts/memory-overview": "./memory-overview.ts",
     "./facts/memory-slice": "./memory-slice.ts",

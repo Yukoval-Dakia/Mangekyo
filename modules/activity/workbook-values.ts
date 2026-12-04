@@ -1,4 +1,4 @@
-import { factId, isJson, type FactId, type FactRevisionBasis, type Json, type JsonObject, type Revision } from '@mangekyo/kernel';
+import { canonicalJsonString, factId, isJson, type FactId, type FactRevisionBasis, type Json, type JsonObject, type Revision } from '@mangekyo/kernel';
 import { parseTextbookBasis, type TextbookBasis } from '@mangekyo/module-content/facts/asset-contract';
 import { assessmentRelease, isAssessmentErrorStage, type AssessmentErrorStage, type AssessmentRelease } from './assessment-values.ts';
 import {
@@ -485,17 +485,7 @@ export function isStandaloneWorkbookPaper(value: unknown) {
   }
 }
 export function sameWorkbookJson(left: unknown, right: unknown): boolean {
-  function canonical(value: unknown): string {
-    if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
-    if (value !== null && typeof value === 'object') {
-      const row = value as Record<string, unknown>;
-      return '{' + Object.keys(row).sort().map((key) =>
-        JSON.stringify(key) + ':' + canonical(row[key]),
-      ).join(',') + '}';
-    }
-    return JSON.stringify(value);
-  }
-  return canonical(left) === canonical(right);
+  return canonicalJsonString(left, { omitUndefined: true }) === canonicalJsonString(right, { omitUndefined: true });
 }
 export function normalizeWorkbookAnswer(
   paper: WorkbookPaper, question: WorkbookQuestion, supplied: unknown, index: number,
