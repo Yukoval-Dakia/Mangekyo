@@ -399,11 +399,11 @@ it.skipIf(!testDatabaseUrl)('rolls back a failed migration and serializes concur
     expect((await db.query('SELECT token FROM work ORDER BY id')).rows).toEqual([{ token: 'old' }, { token: null }]);
     await db.query('DROP TABLE work_outbox');
     await Promise.all([applyKernelSchema(db), applyKernelSchema(db), applyKernelSchema(db)]);
-    expect([(await db.query('SELECT version FROM kernel_schema_migrations ORDER BY version')).rows, (await db.query('SELECT id, state, gather FROM work ORDER BY id')).rows, (await db.query('SELECT observed_change_tick::text FROM work_waits')).rows, (await db.query('SELECT work_id, generation::text, state FROM work_outbox')).rows]).toEqual([Array.from({ length: 23 }, (_, i) => ({ version: i + 1 })), [{ id: 'a', state: 'ready', gather: null }, { id: 'b', state: 'waiting', gather: null }], [{ observed_change_tick: '7' }], [{ work_id: 'a', generation: '1', state: 'pending' }]]);
+    expect([(await db.query('SELECT version FROM kernel_schema_migrations ORDER BY version')).rows, (await db.query('SELECT id, state, gather FROM work ORDER BY id')).rows, (await db.query('SELECT observed_change_tick::text FROM work_waits')).rows, (await db.query('SELECT work_id, generation::text, state FROM work_outbox')).rows]).toEqual([Array.from({ length: 24 }, (_, i) => ({ version: i + 1 })), [{ id: 'a', state: 'ready', gather: null }, { id: 'b', state: 'waiting', gather: null }], [{ observed_change_tick: '7' }], [{ work_id: 'a', generation: '1', state: 'pending' }]]);
     expect([await cancelWork(db, { learner, workId: 'b', generation: '1' }), (await db.query('SELECT work_id FROM work_waits')).rows, (await db.query("SELECT pending FROM slot_state WHERE slot_key = 'b'")).rows]).toEqual([true, [], [{ pending: 'none' }]]);
     const store = await workerStorage(db);
-    await db.query('INSERT INTO kernel_schema_migrations (version) VALUES (24)');
+    await db.query('INSERT INTO kernel_schema_migrations (version) VALUES (25)');
     expect(await workerStorage(db)).toBe(store);
-    await db.query('UPDATE kernel_runtime_identity SET minimum_worker_schema = 24');
+    await db.query('UPDATE kernel_runtime_identity SET minimum_worker_schema = 25');
     await expect(workerStorage(db)).rejects.toThrow('incompatible');
   }, { initialize: legacyWorkSchema }));

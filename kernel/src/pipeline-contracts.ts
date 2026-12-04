@@ -202,6 +202,7 @@ export type CanonicalEvidenceSliceV1 = {
     readonly budget_min: number | null;
     readonly locks: readonly string[];
     readonly deadlines: readonly { readonly ref: string; readonly at: string }[];
+    readonly exam_horizon_days?: number | null;
   };
   readonly candidate_pool: readonly EvidenceCandidateV1[];
 };

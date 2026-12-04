@@ -102,6 +102,53 @@ export type CanonicalEvidenceSliceV2 = {
   readonly candidate_pool: readonly EvidenceCandidateV2[];
 };
 
+export type CognitionControlStateV6 = {
+  readonly mu: number; readonly var: number; readonly sigma2: number; readonly mu_dot: number;
+  readonly s_long: number; readonly s_short: number;
+  readonly r_long: number; readonly r_short: number; readonly r_mrr: number;
+  readonly i_enc: number; readonly i_ret: number;
+  readonly n_indep: number; readonly max_interval_days: number;
+  readonly cramming_risk: boolean; readonly exam_urgency: number;
+  readonly dominant_error_stage?: 'reading' | 'modeling' | 'strategy' | 'execution' | 'expression';
+  readonly crossing_at?: string;
+};
+
+export type EnvPolicyV6 = {
+  readonly knowledge_form: string;
+  readonly local_scale: 'collapsed' | 'expanded' | 'blank' | 'rethickening';
+  readonly micro_response: 'silent' | 'hint' | 'counterexample' | 'fast_lane';
+  readonly explanation_depth?: 'retrieval_cue' | 'minimal_contrast' | 'full_derivation';
+  readonly representation_shift?: boolean;
+  readonly prereq_bridge?: string;
+  readonly interleave_mode?: 'contrast_pair' | 'neutral';
+  readonly action?: 'silent' | 'counterexample' | 'retrieval_cue' | 'representation_shift' | 'micro_etude' | 'neutral_probe';
+  readonly etude?: { readonly criterion_id: string; readonly seconds: number };
+};
+
+export type RankedProbeV6 = {
+  readonly ref: string; readonly concept_ids: readonly string[];
+  readonly mi_bits: number; readonly mi_per_min: number; readonly est_min: number;
+  readonly lane: 'due_urgent' | 'high_uncertainty' | 'fire_maintenance'; readonly reason_code: string;
+};
+
+export type StoppingSignalV6 = {
+  readonly stop_recommended: boolean; readonly reason: string;
+  readonly due_count: number; readonly high_uncertainty_count: number; readonly exam_urgent_count: number;
+};
+
+export type ModelCompetitionOutputV1 = {
+  readonly state: 'observed' | 'unknown';
+  readonly competing_models: readonly {
+    readonly model_id: string; readonly label: string;
+    readonly sprt_state: 'unsupported' | 'plausible' | 'dominant';
+    readonly log_likelihood_ratio: number; readonly evidence_count: number;
+  }[];
+  readonly camouflage_zone: boolean; readonly low_load_passes: number; readonly high_load_passes: number;
+  readonly relapse_state: 'unknown' | 'suppressed_low_load' | 'inhibited_under_load';
+  readonly evidence_refs: readonly EvidenceFactRefV2[];
+  readonly reason?: string;
+};
+
 export type MasteryBeliefV2Common = {
   readonly kc_id: string;
   readonly kli_profile: KliProfileV2;
@@ -112,17 +159,12 @@ export type MasteryBeliefV2Common = {
   }[];
   readonly frontier?: readonly { readonly kc_id: string; readonly score: number }[];
   readonly parameter_fit?: {
-    readonly fit_status: 'prior_locked' | 'regularized_map' | 'individualized_map' | 'unknown';
+    readonly fit_status: 'prior_locked' | 'intercept_adapted' | 'regularized_map' | 'individualized_map' | 'unknown';
     readonly effective_evidence: number;
     readonly parameter_bounds: Record<string, readonly [number, number]>;
     readonly regularization_strength: number;
   };
-  readonly env_policy?: {
-    readonly knowledge_form: string;
-    readonly local_scale: 'collapsed' | 'expanded' | 'blank';
-    readonly micro_response: 'silent' | 'hint' | 'counterexample' | 'fast_lane';
-    readonly etude?: { readonly criterion_id: string; readonly seconds: number };
-  };
+  readonly env_policy?: EnvPolicyV6;
 };
 
 export type MasteryBeliefV2 =
@@ -134,6 +176,7 @@ export type MasteryBeliefV2 =
       readonly r_now: number;
       readonly evidence_refs: readonly EvidenceFactRefV2[];
       readonly attribution: readonly { readonly criterion_id: string; readonly responsibility: number }[];
+      readonly control_state?: CognitionControlStateV6;
     })
   | (MasteryBeliefV2Common & {
       readonly state: 'prior_belief';

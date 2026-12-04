@@ -126,3 +126,93 @@ it('derives learner/cognition@6 through TS host IPC tracking dynamic skill acqui
   expect(b6.probability).toBeGreaterThan(b4.probability); // Dynamic EKF tracks mastery growth instead of static ability!
   expect(b6a.probability).toBe(b6.probability); // Zero assisted contamination!
 });
+
+it('fixes all 6 cognition@6.1 math bugs and emits closed-loop control state, probes, stopping, and anomalies', async () => {
+  const mk = (ref: string, occurred_at: string, concept_ids: string[], outcome: 'correct' | 'incorrect', extra: Record<string, unknown> = {}) => ({
+    ...sample.events[0]!, ref, rev: 1, concept_ids, occurred_at, outcome, help_level: 'independent', ...extra,
+  });
+  const derive61 = async (slice: unknown, ver = 'learner/cognition@6.1') => {
+    const res = await host.derive(ver, slice);
+    if (res.kind !== 'ok' || res.outcome.kind !== 'value' || !isCognitionResult(res.outcome.value))
+      throw new Error(`derive failed (${ver}): ${JSON.stringify(res)}`);
+    return res.outcome.value;
+  };
+  const obsBelief = (res: Awaited<ReturnType<typeof derive61>>, kc: string) => {
+    const b = res.beliefs_v2?.find(x => x.kc_id === kc);
+    if (!b || b.state !== 'observed' || !b.control_state) throw new Error(`missing observed belief ${kc}`);
+    return b;
+  };
+
+  // (a) Interference direction: recent confusable neighbor (0.1d) => higher i_enc, lower r_now, earlier crossing_at than forgotten neighbor (60d)
+  const confGraph = {
+    nodes: [{ kc_id: 'K_T', kli_profile: 'procedural_fluency' }, { kc_id: 'K_NB', kli_profile: 'procedural_fluency' }],
+    edges: [{ from_kc_id: 'K_T', to_kc_id: 'K_NB', kind: 'confuses_with', weight: 0.9, verified: true, ref: { id: 'e1', rev: 1 } }],
+  };
+  const recentNb = await derive61({ ...sample, as_of_at: '2026-11-25T00:00:00Z', concept_graph: confGraph, events: [
+    mk('t1', '2026-11-23T00:00:00Z', ['K_T'], 'correct'), mk('n1', '2026-11-24T21:36:00Z', ['K_NB'], 'correct'),
+  ] });
+  const oldNb = await derive61({ ...sample, as_of_at: '2026-11-25T00:00:00Z', concept_graph: confGraph, events: [
+    mk('t1', '2026-11-23T00:00:00Z', ['K_T'], 'correct'), mk('n1', '2026-09-26T00:00:00Z', ['K_NB'], 'correct'),
+  ] });
+  const btRecent = obsBelief(recentNb, 'K_T'), btOld = obsBelief(oldNb, 'K_T');
+  expect(btRecent.control_state!.i_enc).toBeGreaterThan(btOld.control_state!.i_enc);
+  expect(btRecent.r_now).toBeLessThan(btOld.r_now);
+  expect(Date.parse(btRecent.control_state!.crossing_at!)).toBeLessThan(Date.parse(btOld.control_state!.crossing_at!));
+
+  // (b) EKF_LEARN_FAIL=0 (misses never raise mu) + multi-KC rank-1 Woodbury preserves variance vs single-KC
+  const failEvs = Array.from({ length: 6 }, (_, i) => mk(`f${i}`, `2026-11-1${i + 1}T00:00:00Z`, ['K_F'], 'incorrect', { error_stage: 'modeling', confidence: 0.9 }));
+  const rFail4 = await derive61({ ...sample, as_of_at: '2026-11-18T00:00:00Z', events: failEvs.slice(0, 4) });
+  const rFail6 = await derive61({ ...sample, as_of_at: '2026-11-18T00:00:00Z', events: failEvs });
+  expect(obsBelief(rFail6, 'K_F').control_state!.mu).toBeLessThanOrEqual(obsBelief(rFail4, 'K_F').control_state!.mu);
+  const singleKc = await derive61({ ...sample, as_of_at: '2026-11-22T00:00:00Z', events: [mk('s1', '2026-11-21T00:00:00Z', ['K_A'], 'correct')] });
+  const multiKc = await derive61({
+    ...sample, as_of_at: '2026-11-22T00:00:00Z',
+    events: [mk('m1', '2026-11-21T00:00:00Z', ['K_A', 'K_B'], 'correct', {
+      fact_ref: { id: 'm1', rev: 1 }, attribution_status: 'criterion',
+      criteria: [{
+        criterion_id: 'c-multi', input_refs: [{ slot_id: 's', path: 'p' }], earned: 1, maximum: 1, outcome: 'correct', interaction: 'compensatory',
+        kc_links: [
+          { kc_id: 'K_A', weight: 0.5, role: 'target', source: 'authored' },
+          { kc_id: 'K_B', weight: 0.5, role: 'target', source: 'authored' },
+        ],
+        evaluator: { id: 'ev', version: '1' },
+      }],
+    })],
+  });
+  expect(obsBelief(multiKc, 'K_A').control_state!.var).toBeGreaterThan(obsBelief(singleKc, 'K_A').control_state!.var);
+
+  // (c)+(d)+(f) Interval containment, honest fit_status (prior_locked <8, intercept_adapted >=8), control_state, probes, stopping, anomalies on @6 & @6.1
+  const eightEvs = Array.from({ length: 8 }, (_, i) => mk(`e${i}`, `2026-11-1${i + 1}T00:00:00Z`, ['K_M'], i < 2 ? 'incorrect' : 'correct', i === 0 ? { confidence: 0.9, error_stage: 'execution' } : {}));
+  const slice8 = {
+    ...sample, as_of_at: '2026-11-22T00:00:00Z',
+    constraints: { ...sample.constraints, exam_horizon_days: 5 },
+    candidate_pool: [
+      { ref: 'p-known', concept_ids: ['K_M'], item_novelty: 'isomorphic', est_min: 2 },
+      { ref: 'p-unk', concept_ids: ['K_NEW'], item_novelty: 'isomorphic', est_min: 1 },
+    ],
+    events: eightEvs,
+  };
+  for (const ver of ['learner/cognition@6', 'learner/cognition@6.1']) {
+    const r = await derive61(slice8, ver);
+    const bm = obsBelief(r, 'K_M');
+    expect(bm.interval[0]).toBeLessThanOrEqual(bm.probability);
+    expect(bm.probability).toBeLessThanOrEqual(bm.interval[1]);
+    expect(bm.parameter_fit?.fit_status).toBe('intercept_adapted');
+    expect(typeof r.stu_mu).toBe('number');
+    expect(r.ranked_probes?.length).toBe(2);
+    expect(r.ranked_candidates.length).toBe(2);
+    expect(r.stopping_signal?.reason).toBeTruthy();
+    expect(r.anomalies.some(a => a.type === 'high-confidence-error' && a.error_stage === 'execution')).toBe(true);
+    expect(bm.control_state!.exam_urgency).toBeTypeOf('number');
+  }
+  expect(obsBelief(singleKc, 'K_A').parameter_fit?.fit_status).toBe('prior_locked');
+
+  // (e) Zero 7-day cliff continuity (6.999d vs 7.001d) & unified r_now across beliefs_v2 and state_vector
+  const evBase = [mk('c1', '2026-11-01T00:00:00Z', ['K_C'], 'correct')];
+  const rBefore = await derive61({ ...sample, as_of_at: '2026-11-07T23:58:33.600Z', events: evBase });
+  const rAfter = await derive61({ ...sample, as_of_at: '2026-11-08T00:01:26.400Z', events: evBase });
+  const bBefore = obsBelief(rBefore, 'K_C'), bAfter = obsBelief(rAfter, 'K_C');
+  expect(Math.abs(bBefore.r_now - bAfter.r_now)).toBeLessThan(1e-3);
+  expect(rBefore.state_vector[0]?.state === 'known' ? rBefore.state_vector[0].r_now : null).toBe(bBefore.r_now);
+  expect(rBefore.r_now).toBe(bBefore.r_now);
+});

@@ -9,7 +9,7 @@ name: mangekyo
 
 services:
   postgres:
-    image: postgres:18.7-alpine3.24
+    image: pgvector/pgvector:0.8.2-pg18-trixie
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-mangekyo}

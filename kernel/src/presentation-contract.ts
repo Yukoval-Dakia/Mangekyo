@@ -1,6 +1,7 @@
 // Single source of truth for the closed presentation schema, budgets, catalog,
 // bindings, and interactive artifact validation. Pure ES2024 TS (zero Node/DB imports)
 // so browser bundles (`surfaces/web`), runtime hosts, and executors share one contract.
+import type { CalcArtifactBindingWire } from './wire-contracts.ts';
 
 export interface Schema<T = unknown> {
   readonly _type?: T;
@@ -88,16 +89,16 @@ export function checkShape(schema: Schema, value: unknown, path: string): string
   return undefined;
 }
 
-// Count instances, including repeated uses of one asset. The resolver's byte
-// ceiling and the number of slots together bound simultaneous blob URLs.
+export const MICRO_CANVAS_MAX_BYTES = 32_768;
+export const MICRO_CANVAS_SCRIPT_MAX_BYTES = 16_384;
+export const MICRO_CANVAS_STYLE_MAX_BYTES = 8_192;
+export const MICRO_CANVAS_MAX_NODES = 4;
+export const MICRO_CANVAS_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
 export const artifactLimits = {
-  nodes: 128,
-  objects: 512,
-  points: 4096,
-  values: 24576,
-  textUnits: 131072,
-  assets: 4,
-  bytesPerAsset: 16 * 1024 * 1024,
+  nodes: 128, objects: 512, points: 4096, values: 24576, textUnits: 131072, assets: 4, bytesPerAsset: 16 * 1024 * 1024,
+  microCanvasMarkupBytes: MICRO_CANVAS_MAX_BYTES, microCanvasScriptBytes: MICRO_CANVAS_SCRIPT_MAX_BYTES,
+  microCanvasStyleBytes: MICRO_CANVAS_STYLE_MAX_BYTES, microCanvasNodes: MICRO_CANVAS_MAX_NODES,
 } as const;
 
 /** Preflight before schema expansion, cross-reference maps or DOM allocation. */
@@ -400,4 +401,139 @@ export function submittedInputIds(view: Artifact): ReadonlySet<string> {
     }
   }
   return submitted;
+}
+
+// --- GenUI 2.0 (C2) Contract Extensions ---
+export type SemanticTone = 'primary' | 'accent' | 'warn' | 'positive' | 'negative' | 'muted';
+export type ArtifactVisualMode = 'auto' | 'rich' | 'simple';
+export type ArtifactPreset = { readonly id: string; readonly label: string; readonly values: Readonly<Record<string, number | string | boolean>>; readonly tone?: SemanticTone };
+export type PredictGateSpec = { readonly prompt: string; readonly skippable: true; readonly lockedLayerIds?: readonly string[] };
+export type PlotNodeV2 = {
+  readonly kind: 'plot'; readonly id: string; readonly label: string; readonly presets?: readonly ArtifactPreset[]; readonly predictGate?: PredictGateSpec;
+  readonly axes: { readonly xLabel?: string; readonly yLabel?: string; readonly xDomain?: readonly [number, number]; readonly yDomain?: readonly [number, number] };
+  readonly series: readonly { readonly id: string; readonly label: string; readonly expr?: string; readonly data?: readonly (readonly [number, number])[]; readonly fieldRef?: string; readonly tone?: SemanticTone }[];
+  readonly sliders?: readonly { readonly id: string; readonly label: string; readonly min: number; readonly max: number; readonly step?: number; readonly initial: number; readonly unit?: string; readonly detents?: readonly number[] }[];
+  readonly regions?: readonly { readonly id: string; readonly label?: string; readonly xRange?: readonly [number, number]; readonly yRange?: readonly [number, number]; readonly tone?: SemanticTone }[];
+  readonly annotations?: readonly { readonly id: string; readonly x: number; readonly y: number; readonly text: string; readonly tone?: SemanticTone }[];
+  readonly layers?: readonly { readonly id: string; readonly label: string; readonly role: 'verified' | 'learner' | 'ghost' | 'boundary'; readonly gatedBy?: string }[];
+  readonly predictSketch?: { readonly enabled: boolean; readonly prompt?: string; readonly targetLayerId?: string };
+};
+export type GraphNodeV2 = {
+  readonly kind: 'graph'; readonly id: string; readonly label: string; readonly layout: 'dag' | 'force' | 'tree'; readonly invariants?: readonly string[];
+  readonly nodes: readonly { readonly id: string; readonly label: string; readonly group?: string; readonly tone?: SemanticTone; readonly textSpanIds?: readonly string[]; readonly expandable?: boolean; readonly stateChannel?: string }[];
+  readonly edges: readonly { readonly from: string; readonly to: string; readonly label?: string; readonly directed?: boolean; readonly polarity?: 'positive' | 'negative' | 'neutral'; readonly prunable?: boolean }[];
+};
+export type AnnotatedTextNodeV2 = {
+  readonly kind: 'annotatedText'; readonly id: string; readonly label: string; readonly format: 'prose' | 'math' | 'code' | 'passage'; readonly paragraphs: readonly string[]; readonly breakMode?: 'inline' | 'block';
+  readonly segments: readonly { readonly spanId: string; readonly start?: number; readonly end?: number; readonly text?: string; readonly highlightTone?: SemanticTone; readonly note?: string; readonly bindsObjectIds?: readonly string[]; readonly scrubParam?: string; readonly variantField?: string; readonly selectable?: boolean }[];
+};
+export type CompareTableNodeV2 = { readonly kind: 'compare'; readonly id: string; readonly label: string; readonly dimensions: readonly { readonly id: string; readonly label: string }[]; readonly items: readonly { readonly id: string; readonly label: string; readonly tone?: SemanticTone; readonly cells: Readonly<Record<string, string>> }[] };
+export type TimelineNodeV2 = { readonly kind: 'timeline'; readonly id: string; readonly label: string; readonly orientation?: 'vertical' | 'horizontal'; readonly events: readonly { readonly id: string; readonly title: string; readonly detail?: string; readonly marker?: string; readonly tone?: SemanticTone }[] };
+export type ChecklistNodeV2 = { readonly kind: 'checklist'; readonly id: string; readonly label: string; readonly items: readonly { readonly id: string; readonly title: string; readonly detail?: string; readonly collapsible?: boolean; readonly checked?: boolean; readonly tone?: SemanticTone }[] };
+export type PivotActionsNodeV2 = { readonly kind: 'pivot_actions'; readonly id: string; readonly label?: string; readonly actions: readonly { readonly id: string; readonly label: string; readonly actionKind: 'switch_dimension' | 'follow_up_prompt' | 'toggle_layer'; readonly payload: Readonly<Record<string, unknown>>; readonly tone?: SemanticTone }[] };
+export type MicroCanvasNodeV2 = { readonly kind: 'micro_canvas'; readonly id: string; readonly label: string; readonly html?: string; readonly svg?: string; readonly markup?: string; readonly style?: string; readonly script?: string; readonly height?: number; readonly calcHandles?: readonly string[]; readonly initialState?: Readonly<Record<string, unknown>>; readonly fallback: string; readonly csp?: string };
+export type InteractiveNodeV2 = Exclude<ViewNode, { kind: 'compare' }> | PlotNodeV2 | GraphNodeV2 | AnnotatedTextNodeV2 | CompareTableNodeV2 | TimelineNodeV2 | ChecklistNodeV2 | PivotActionsNodeV2 | MicroCanvasNodeV2;
+export type InteractiveSectionV2 = { readonly id: string; readonly title: string; readonly layout: 'stack' | 'columns'; readonly nodes: readonly InteractiveNodeV2[] };
+export type ArtifactCaptureSlot = { readonly id: string; readonly label: string; readonly kind: 'quantity' | 'selection' | 'text' | 'json'; readonly required?: boolean };
+export type ArtifactCaptureSpec = { readonly slots: readonly ArtifactCaptureSlot[] };
+export type ArtifactBridgeState = { readonly artifactId: string; readonly revision: string; readonly stateJson: Readonly<Record<string, unknown>>; readonly updatedAt: string };
+export type ArtifactBridgeSubmit = { readonly artifactId: string; readonly revision: string; readonly capturePayload: Readonly<Record<string, unknown>> };
+export interface MangekyoBridge { readonly getState: () => Readonly<Record<string, unknown>>; readonly setState: (patch: Readonly<Record<string, unknown>>) => void; readonly submit: (capturePayload: Readonly<Record<string, unknown>>) => void }
+/** Server-only grading contract; NEVER serialized into InteractiveArtifactV2 or client payloads. */
+export type ServerAssessmentContract = { readonly _serverOnly: true; readonly artifactId: string; readonly revision: string; readonly rubric: string; readonly expectedBySlot: Readonly<Record<string, unknown>> };
+export type InteractiveArtifactV2 = {
+  readonly version: 2; readonly id: string; readonly revision: string; readonly title: string; readonly fallback: string; readonly sections: readonly InteractiveSectionV2[];
+  readonly visualMode?: ArtifactVisualMode; readonly streamingState?: 'streaming' | 'complete'; readonly simpleSummary?: string; readonly specimenId?: string; readonly baseRevision?: string;
+  readonly detents?: readonly number[]; readonly presets?: readonly ArtifactPreset[]; readonly predictGate?: PredictGateSpec;
+  readonly calcBindings?: readonly CalcArtifactBindingWire[]; readonly calcSnapshots?: Readonly<Record<string, unknown>>; readonly capture?: ArtifactCaptureSpec; readonly interaction?: InteractiveHostLogicV1;
+};
+export type InteractiveArtifact = InteractiveArtifactV1 | InteractiveArtifactV2;
+
+const V2_TOP_KEYS = new Set(['version', 'id', 'revision', 'title', 'fallback', 'visualMode', 'streamingState', 'simpleSummary', 'specimenId', 'baseRevision', 'detents', 'presets', 'predictGate', 'calcBindings', 'calcSnapshots', 'capture', 'interaction', 'sections']);
+const V2_NODE_KINDS = new Set(['text', 'steps', 'scene', 'range', 'curve', 'compare', 'selection', 'stepControl', 'note', 'listen', 'asset', 'shadow', 'action', 'plot', 'graph', 'annotatedText', 'timeline', 'checklist', 'pivot_actions', 'micro_canvas']);
+const FORBIDDEN_CANVAS_RE = /(?:https?:\/\/|\/\/[a-z0-9.-]+|<script[^>]+src\s*=|\bfetch\s*\(|\bXMLHttpRequest\b|\bWebSocket\b|\bEventSource\b|\bnavigator\s*\.\s*sendBeacon\b|\bdocument\s*\.\s*cookie\b|\blocalStorage\b|\bsessionStorage\b|\beval\s*\(|\bnew\s+Function\b|\bimport\s*\()/i;
+const CALC_HANDLE_RE = /^@calc_[a-zA-Z0-9_-]{1,64}$/;
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const utf8Bytes = (text: string) => new TextEncoder().encode(text).byteLength;
+const nonEmpty = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
+const hasKey = (v: unknown, key: string, depth = 0): boolean =>
+  depth <= 24 && !!v && typeof v === 'object' && (Array.isArray(v) ? v.some((i) => hasKey(i, key, depth + 1)) : Object.hasOwn(v, key) || Object.values(v).some((i) => hasKey(i, key, depth + 1)));
+
+export function normalizeArtifact(raw: unknown): { ok: true; view: InteractiveArtifact; warnings: readonly string[] } | { ok: false; error: string } {
+  if (!isRecord(raw)) return { ok: false, error: 'artifact must be an object' };
+  if (hasKey(raw, 'assessment_contract')) return { ok: false, error: 'assessment_contract is server-only and forbidden in client artifacts' };
+  if (raw.version === 1) { const r = validateArtifact(raw); return r.ok ? { ok: true, view: r.view, warnings: [] } : r; }
+  if (raw.version !== undefined && raw.version !== 2) return { ok: false, error: 'unsupported artifact version' };
+  if (!nonEmpty(raw.id) || !nonEmpty(raw.title) || !Array.isArray(raw.sections) || !raw.sections.length) return { ok: false, error: 'v2 artifact requires id, title, and non-empty sections' };
+  const warnings: string[] = [];
+  const clean: Record<string, unknown> = { version: 2 };
+  for (const [k, v] of Object.entries(raw)) V2_TOP_KEYS.has(k) ? (clean[k] = v) : warnings.push(`stripped unknown top-level key: ${k}`);
+  if (!nonEmpty(clean.revision)) { clean.revision = 'r1'; warnings.push('auto-filled default revision: r1'); }
+  if (!nonEmpty(clean.fallback)) { clean.fallback = nonEmpty(clean.simpleSummary) ? clean.simpleSummary : raw.title; warnings.push('auto-filled fallback from summary/title'); }
+  const sections: InteractiveSectionV2[] = [];
+  for (const rawSec of raw.sections) {
+    if (!isRecord(rawSec) || !nonEmpty(rawSec.id) || !Array.isArray(rawSec.nodes)) return { ok: false, error: 'invalid v2 section' };
+    const nodes: InteractiveNodeV2[] = [];
+    for (const rawNode of rawSec.nodes) {
+      if (!isRecord(rawNode) || !nonEmpty(rawNode.id) || !nonEmpty(rawNode.kind)) return { ok: false, error: 'invalid v2 node' };
+      const next: Record<string, unknown> = { ...rawNode };
+      if (next.kind === 'topology' || next.kind === 'linkedText') {
+        const mapped = next.kind === 'topology' ? 'graph' : 'annotatedText';
+        warnings.push(`normalized node ${rawNode.id}: ${next.kind} -> ${mapped}`);
+        next.kind = mapped;
+      }
+      if (!V2_NODE_KINDS.has(String(next.kind))) return { ok: false, error: `unsupported v2 node kind: ${String(next.kind)}` };
+      if (next.kind === 'micro_canvas' && !nonEmpty(next.fallback)) { next.fallback = String(clean.fallback); warnings.push(`auto-filled micro_canvas fallback on ${rawNode.id}`); }
+      nodes.push(next as unknown as InteractiveNodeV2);
+    }
+    sections.push({ id: rawSec.id, title: nonEmpty(rawSec.title) ? rawSec.title : rawSec.id, layout: rawSec.layout === 'columns' ? 'columns' : 'stack', nodes });
+  }
+  clean.sections = sections;
+  return { ok: true, view: clean as unknown as InteractiveArtifactV2, warnings };
+}
+
+export function verifyArtifactSecurityAndBindings(view: InteractiveArtifact): { ok: true } | { ok: false; error: string } {
+  if (hasKey(view, 'assessment_contract')) return { ok: false, error: 'assessment_contract must never appear in client artifact' };
+  if (view.version === 1) { const r = validateArtifact(view); return r.ok ? { ok: true } : r; }
+  const budgetErr = checkBudget(view);
+  if (budgetErr) return { ok: false, error: budgetErr };
+  if (view.predictGate && view.predictGate.skippable !== true) return { ok: false, error: 'predictGate must declare skippable: true' };
+  const boundHandles = new Set<string>();
+  for (const b of view.calcBindings ?? []) {
+    if (!CALC_HANDLE_RE.test(b.handle) || !SHA256_RE.test(b.outputSha256)) return { ok: false, error: `invalid calcBinding ${b.handle}` };
+    boundHandles.add(b.handle);
+  }
+  const seen = new Set<string>();
+  const claim = (entryId: string) => (seen.has(entryId) ? `duplicate ID ${entryId}` : (seen.add(entryId), undefined));
+  let microCanvasCount = 0;
+  for (const sec of view.sections) {
+    const secErr = claim(sec.id);
+    if (secErr) return { ok: false, error: secErr };
+    for (const n of sec.nodes) {
+      const nodeErr = claim(n.id);
+      if (nodeErr) return { ok: false, error: nodeErr };
+      if (n.kind === 'graph') {
+        for (const gn of n.nodes) {
+          if (claim(gn.id)) return { ok: false, error: `duplicate ID ${gn.id}` };
+          if ('x' in gn || 'y' in gn) return { ok: false, error: `graph node ${gn.id} must not hardcode x/y coordinates` };
+        }
+      }
+      if (n.kind === 'plot' && n.predictGate && n.predictGate.skippable !== true) return { ok: false, error: `plot ${n.id} predictGate must declare skippable: true` };
+      if (n.kind === 'micro_canvas') {
+        if (++microCanvasCount > MICRO_CANVAS_MAX_NODES) return { ok: false, error: 'view exceeds microCanvasNodes budget' };
+        const markup = [n.markup ?? '', n.html ?? '', n.svg ?? ''].join('');
+        if (utf8Bytes(markup) > MICRO_CANVAS_MAX_BYTES) return { ok: false, error: `micro_canvas ${n.id} exceeds markup byte budget` };
+        if (n.script && utf8Bytes(n.script) > MICRO_CANVAS_SCRIPT_MAX_BYTES) return { ok: false, error: `micro_canvas ${n.id} exceeds script byte budget` };
+        if (n.style && utf8Bytes(n.style) > MICRO_CANVAS_STYLE_MAX_BYTES) return { ok: false, error: `micro_canvas ${n.id} exceeds style byte budget` };
+        if (FORBIDDEN_CANVAS_RE.test(markup) || (n.script && FORBIDDEN_CANVAS_RE.test(n.script)) || (n.style && FORBIDDEN_CANVAS_RE.test(n.style))) {
+          return { ok: false, error: `micro_canvas ${n.id} violates CSP or sandbox security rules` };
+        }
+        for (const h of n.calcHandles ?? []) {
+          if (!CALC_HANDLE_RE.test(h)) return { ok: false, error: `invalid @calc handle ${h}` };
+          if (view.calcBindings && !boundHandles.has(h)) return { ok: false, error: `unbound @calc handle ${h}` };
+        }
+      }
+    }
+  }
+  return { ok: true };
 }

@@ -1,6 +1,6 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import { operationLocks, presentationCatalog, validateArtifact } from './index.ts';
+import { normalizeArtifact, operationLocks, presentationCatalog, validateArtifact, verifyArtifactSecurityAndBindings } from './index.ts';
 
 const artifact = {
   version: 1, id: 'experiment', revision: 'r1', title: '操作实验', fallback: '记录加入的体积。',
@@ -67,4 +67,34 @@ test('compare node enforces shared range, prediction gate and points budget', ()
   assert.equal(validateArtifact(same).ok, false);
   const huge = structuredClone(cmp); huge.sections[0].nodes.at(-1).learnerCurve.values = Array(4097).fill(1);
   assert.match(validateArtifact(huge).error, /points budget/);
+});
+
+test('GenUI 2.0 normalizeArtifact and verifyArtifactSecurityAndBindings enforce v2 contract and CSP', () => {
+  const sha = 'a'.repeat(64);
+  const raw = {
+    id: 'epiphany-v2', title: '二次函数图像', extraMeta: 'ignored',
+    predictGate: { prompt: '先预测开口方向', skippable: true },
+    calcBindings: [{ handle: '@calc_pts', artifactId: 'a1', artifactRev: 1, outputSha256: sha, producer: 'python_calculation_sandbox', mediaKind: 'series_json', frozenAtIso: '2026-12-05T00:00:00Z' }],
+    sections: [{
+      id: 'sec1', title: '探索', layout: 'stack', nodes: [
+        { kind: 'topology', id: 'g1', label: '概念图', layout: 'dag', nodes: [{ id: 'n1', label: '顶点' }], edges: [] },
+        { kind: 'linkedText', id: 't1', label: '精读', format: 'prose', paragraphs: ['开口向上'], segments: [{ spanId: 's1', text: '开口' }] },
+        { kind: 'micro_canvas', id: 'mc1', label: '实验画布', svg: '<svg><circle r="4"/></svg>', script: 'bridge.setState({ a: 1 })', calcHandles: ['@calc_pts'] },
+      ],
+    }],
+  };
+  const norm = normalizeArtifact(raw);
+  assert.equal(norm.ok, true);
+  assert.equal(norm.view.version, 2);
+  assert.equal(norm.view.sections[0].nodes[0].kind, 'graph');
+  assert.equal(norm.view.sections[0].nodes[1].kind, 'annotatedText');
+  assert.ok(norm.warnings.length >= 4);
+  assert.deepEqual(verifyArtifactSecurityAndBindings(norm.view), { ok: true });
+  assert.equal(normalizeArtifact({ ...raw, assessment_contract: { rubric: 'secret' } }).ok, false);
+  const badCsp = structuredClone(norm.view);
+  badCsp.sections[0].nodes[2].script = 'fetch("https://evil.example")';
+  assert.equal(verifyArtifactSecurityAndBindings(badCsp).ok, false);
+  const badCoords = structuredClone(norm.view);
+  badCoords.sections[0].nodes[0].nodes[0].x = 10;
+  assert.equal(verifyArtifactSecurityAndBindings(badCoords).ok, false);
 });

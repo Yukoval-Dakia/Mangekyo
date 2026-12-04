@@ -1,3 +1,4 @@
+import { SURFACE_BLOCK_MASKS, type AssembledLearnerContext, type ContextBlockId } from '@mangekyo/kernel';
 import { estimateTokens } from './context-manager.ts';
 
 export const weekdaysZh = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'] as const;
@@ -102,15 +103,19 @@ export function composePromptLayers(input: PromptComposerInput): ComposedPrompt 
     : formatCurrentDatePrompt(input.date, input.timeZone, { bilingual: input.bilingualDate === true });
 
   const staticSections = [layer0Text, layer1Text, layer2Text].filter(Boolean);
-  const staticContent = staticSections.join('\n\n');
-  const dataBlocksText = (input.dataBlocks ?? [])
-    .filter(block => block.content.trim().length > 0)
+  const staticDataBlocks = (input.dataBlocks ?? [])
+    .filter(block => block.cache === 'static' && block.content.trim().length > 0)
+    .map(block => `<data label="${block.label.replace(/"/g, '&quot;')}">\n${block.content.trim()}\n</data>`);
+  const staticContent = [...staticSections, ...staticDataBlocks].filter(Boolean).join('\n\n');
+  const dynamicDataBlocksText = (input.dataBlocks ?? [])
+    .filter(block => block.cache !== 'static' && block.content.trim().length > 0)
     .map(block => `<data label="${block.label.replace(/"/g, '&quot;')}">\n${block.content.trim()}\n</data>`)
     .join('\n\n');
+  const dataBlocksText = [...staticDataBlocks, dynamicDataBlocksText].filter(Boolean).join('\n\n');
 
   const systemMessages: ComposedSystemMessage[] = [];
   if (staticContent) systemMessages.push({ role: 'system', content: staticContent, cache: 'static' });
-  const dynamicSections = [dateText, dataBlocksText].filter(Boolean);
+  const dynamicSections = [dateText, dynamicDataBlocksText].filter(Boolean);
   if (dynamicSections.length) {
     systemMessages.push({ role: 'system', content: dynamicSections.join('\n\n'), cache: 'dynamic' });
   }
@@ -131,3 +136,46 @@ export function composePromptLayers(input: PromptComposerInput): ComposedPrompt 
     layerTokens,
   };
 }
+
+export type PromptFromAssembledOptions = Omit<PromptComposerInput, 'dataBlocks'> & {
+  readonly extraDataBlocks?: readonly PromptDataBlock[];
+};
+
+/**
+ * Render an AssembledLearnerContext deterministically into layered system messages,
+ * enforcing SURFACE_BLOCK_MASKS (e.g. stripping B1 persona on blind_rehearsal/today)
+ * and separating cache:'static' blocks from cache:'dynamic' blocks.
+ */
+export function composeFromAssembledContext(
+  ctx: AssembledLearnerContext,
+  options: PromptFromAssembledOptions,
+): ComposedPrompt {
+  const mask = SURFACE_BLOCK_MASKS[ctx.surface];
+  const staticOrder = new Map<ContextBlockId, number>(mask.staticBlocks.map((id, i) => [id, i]));
+  const dynamicOrder = new Map<ContextBlockId, number>(mask.dynamicBlocks.map((id, i) => [id, i]));
+  const staticBlocks: PromptDataBlock[] = [];
+  const dynamicBlocks: PromptDataBlock[] = [];
+
+  for (const block of ctx.blocks) {
+    if (mask.stripPersona && block.id === 'B1') continue;
+    if (!block.renderedText.trim()) continue;
+    if (staticOrder.has(block.id)) {
+      staticBlocks.push({ label: block.id, content: block.renderedText, cache: 'static' });
+    } else if (dynamicOrder.has(block.id)) {
+      dynamicBlocks.push({ label: block.id, content: block.renderedText, cache: 'dynamic' });
+    }
+  }
+  staticBlocks.sort((a, b) => (staticOrder.get(a.label as ContextBlockId) ?? 99) - (staticOrder.get(b.label as ContextBlockId) ?? 99));
+  dynamicBlocks.sort((a, b) => (dynamicOrder.get(a.label as ContextBlockId) ?? 99) - (dynamicOrder.get(b.label as ContextBlockId) ?? 99));
+
+  return composePromptLayers({
+    ...options,
+    dataIsolationNotice: options.dataIsolationNotice ?? defaultDataIsolationNotice,
+    dataBlocks: [...staticBlocks, ...dynamicBlocks, ...(options.extraDataBlocks ?? [])],
+  });
+}
+
+export const PromptComposer = {
+  composeLayers: composePromptLayers,
+  fromAssembledContext: composeFromAssembledContext,
+} as const;

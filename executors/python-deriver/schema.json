@@ -5,6 +5,7 @@
     "learner/intervention-lift@1": "intervention-lift@1",
     "plan/exam-pacing@1": "plan/exam-pacing@1",
     "plan/exam-pacing@2": "plan/exam-pacing@2",
+    "learner/cognition@6.1": "cognition@6.1",
     "learner/cognition@6": "cognition@6",
     "learner/cognition@4": "cognition@4"
   },
@@ -18,7 +19,7 @@
     "novelty": { "enum": ["same", "isomorphic", "transfer"] },
     "errorStage": { "enum": ["reading", "modeling", "strategy", "execution", "expression"] },
     "state": { "enum": ["known", "unknown"] },
-    "methodVersion": { "enum": ["cognition@4", "cognition@6"] },
+    "methodVersion": { "enum": ["cognition@4", "cognition@6", "cognition@6.1"] },
     "dimension": { "anyOf": [{ "$ref": "#/$defs/text" }, { "type": "null" }] },
     "evidenceRef": {
       "type": "object", "additionalProperties": false, "required": ["ref", "rev"],
@@ -191,7 +192,8 @@
       "properties": {
         "budget_min": { "anyOf": [{ "$ref": "#/$defs/nonnegative" }, { "type": "null" }] },
         "locks": { "$ref": "#/$defs/refs" },
-        "deadlines": { "type": "array", "items": { "$ref": "#/$defs/deadline" } }
+        "deadlines": { "type": "array", "items": { "$ref": "#/$defs/deadline" } },
+        "exam_horizon_days": { "anyOf": [{ "$ref": "#/$defs/nonnegative" }, { "type": "null" }] }
       }
     },
     "candidate": {
@@ -325,7 +327,7 @@
       "type": "object", "additionalProperties": false,
       "required": ["fit_status", "effective_evidence", "parameter_bounds", "regularization_strength"],
       "properties": {
-        "fit_status": { "enum": ["prior_locked", "regularized_map", "individualized_map", "unknown"] },
+        "fit_status": { "enum": ["prior_locked", "intercept_adapted", "regularized_map", "individualized_map", "unknown"] },
         "effective_evidence": { "$ref": "#/$defs/nonnegative" },
         "parameter_bounds": { "type": "object" },
         "regularization_strength": { "$ref": "#/$defs/nonnegative" }
@@ -336,8 +338,13 @@
       "required": ["knowledge_form", "local_scale", "micro_response"],
       "properties": {
         "knowledge_form": { "$ref": "#/$defs/text" },
-        "local_scale": { "enum": ["collapsed", "expanded", "blank"] },
+        "local_scale": { "enum": ["collapsed", "expanded", "blank", "rethickening"] },
         "micro_response": { "enum": ["silent", "hint", "counterexample", "fast_lane"] },
+        "explanation_depth": { "enum": ["retrieval_cue", "minimal_contrast", "full_derivation"] },
+        "representation_shift": { "type": "boolean" },
+        "prereq_bridge": { "$ref": "#/$defs/text" },
+        "interleave_mode": { "enum": ["contrast_pair", "neutral"] },
+        "action": { "enum": ["silent", "counterexample", "retrieval_cue", "representation_shift", "micro_etude", "neutral_probe"] },
         "etude": {
           "type": "object", "additionalProperties": false, "required": ["criterion_id", "seconds"],
           "properties": {
@@ -352,6 +359,53 @@
       "properties": {
         "criterion_id": { "$ref": "#/$defs/text" },
         "responsibility": { "$ref": "#/$defs/probability" }
+      }
+    },
+    "controlStateV6": {
+      "type": "object", "additionalProperties": false,
+      "required": ["mu", "var", "sigma2", "mu_dot", "s_long", "s_short", "r_long", "r_short", "r_mrr", "i_enc", "i_ret", "n_indep", "max_interval_days", "cramming_risk", "exam_urgency"],
+      "properties": {
+        "mu": { "type": "number" },
+        "var": { "$ref": "#/$defs/nonnegative" },
+        "sigma2": { "$ref": "#/$defs/nonnegative" },
+        "mu_dot": { "type": "number" },
+        "s_long": { "type": "number", "exclusiveMinimum": 0 },
+        "s_short": { "type": "number", "exclusiveMinimum": 0 },
+        "r_long": { "$ref": "#/$defs/probability" },
+        "r_short": { "$ref": "#/$defs/probability" },
+        "r_mrr": { "$ref": "#/$defs/probability" },
+        "i_enc": { "$ref": "#/$defs/nonnegative" },
+        "i_ret": { "$ref": "#/$defs/nonnegative" },
+        "n_indep": { "type": "integer", "minimum": 0 },
+        "max_interval_days": { "$ref": "#/$defs/nonnegative" },
+        "cramming_risk": { "type": "boolean" },
+        "exam_urgency": { "type": "number" },
+        "dominant_error_stage": { "$ref": "#/$defs/errorStage" },
+        "crossing_at": { "$ref": "#/$defs/time" }
+      }
+    },
+    "rankedProbeV6": {
+      "type": "object", "additionalProperties": false,
+      "required": ["ref", "concept_ids", "mi_bits", "mi_per_min", "est_min", "lane", "reason_code"],
+      "properties": {
+        "ref": { "$ref": "#/$defs/text" },
+        "concept_ids": { "$ref": "#/$defs/refs" },
+        "mi_bits": { "$ref": "#/$defs/nonnegative" },
+        "mi_per_min": { "$ref": "#/$defs/nonnegative" },
+        "est_min": { "type": "number", "exclusiveMinimum": 0 },
+        "lane": { "enum": ["due_urgent", "high_uncertainty", "fire_maintenance"] },
+        "reason_code": { "$ref": "#/$defs/text" }
+      }
+    },
+    "stoppingSignalV6": {
+      "type": "object", "additionalProperties": false,
+      "required": ["stop_recommended", "reason", "due_count", "high_uncertainty_count", "exam_urgent_count"],
+      "properties": {
+        "stop_recommended": { "type": "boolean" },
+        "reason": { "$ref": "#/$defs/text" },
+        "due_count": { "type": "integer", "minimum": 0 },
+        "high_uncertainty_count": { "type": "integer", "minimum": 0 },
+        "exam_urgent_count": { "type": "integer", "minimum": 0 }
       }
     },
     "observedBeliefV2": {
@@ -370,7 +424,8 @@
         "joint_diagnostics": { "type": "array", "items": { "$ref": "#/$defs/jointDiagnosticV2" } },
         "frontier": { "type": "array", "items": { "$ref": "#/$defs/frontierEntryV2" } },
         "parameter_fit": { "$ref": "#/$defs/parameterFitV2" },
-        "env_policy": { "$ref": "#/$defs/envPolicyV2" }
+        "env_policy": { "$ref": "#/$defs/envPolicyV2" },
+        "control_state": { "$ref": "#/$defs/controlStateV6" }
       }
     },
     "priorBeliefV2": {
@@ -441,7 +496,10 @@
         "anomalies": { "type": "array", "items": { "$ref": "#/$defs/anomaly" } },
         "artifacts": { "type": "array", "items": { "type": "string", "pattern": "^@calc_.+$(?![\\s\\S])" } },
         "beliefs_v2": { "type": "array", "items": { "$ref": "#/$defs/beliefV2" } },
-        "prior_bundle": { "$ref": "#/$defs/priorBundleMeta" }
+        "prior_bundle": { "$ref": "#/$defs/priorBundleMeta" },
+        "stu_mu": { "type": "number" },
+        "ranked_probes": { "type": "array", "items": { "$ref": "#/$defs/rankedProbeV6" } },
+        "stopping_signal": { "$ref": "#/$defs/stoppingSignalV6" }
       }
     }
   }

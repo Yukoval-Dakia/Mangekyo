@@ -19,22 +19,60 @@ export async function migrateRetrievalUtilization(tx: DbQuery) {
       RETURN NULL;
     END $clear$`);
   await tx.query('CREATE TRIGGER clear_retrieval_subject_use AFTER DELETE ON retrieval_index FOR EACH ROW EXECUTE FUNCTION clear_retrieval_subject_use()');
-  await tx.query(`CREATE FUNCTION rollup_retrieval_use(who text,target text,revision integer) RETURNS void LANGUAGE sql AS $rollup$
-    WITH events AS (
-      SELECT * FROM memory_utilization WHERE (learner_id,fact_id,rev)=(who,target,revision)
-    ), counts AS (
-      SELECT count(*) FILTER(WHERE feedback IN ('used','posttest_positive'))::int AS hits,
-        count(*) FILTER(WHERE feedback IN ('unused','hold','posttest_negative'))::int AS misses,
-        MAX(recorded_at) FILTER(WHERE feedback IN ('used','posttest_positive')) AS last_used,
-        MAX(event_order) FILTER(WHERE feedback IN ('used','posttest_positive')) AS last_hit
-      FROM events
-    )
-    UPDATE retrieval_index i SET utilization_hits=counts.hits,utilization_misses=counts.misses,last_used_at=counts.last_used,
-      miss_streak=(SELECT count(*) FROM events WHERE feedback IN ('unused','hold','posttest_negative')
-        AND event_order>COALESCE(counts.last_hit,0))
-    FROM counts WHERE (i.learner_id,i.fact_id,i.rev)=(who,target,revision)
-  $rollup$`);
-  await tx.query(`CREATE FUNCTION record_retrieval_use(who text,target text,revision integer,event text,scene_name text,
+  await defineRetrievalUtilizationFunctions(tx);
+}
+
+export async function defineRetrievalUtilizationFunctions(tx: DbQuery) {
+  await tx.query(`CREATE OR REPLACE FUNCTION rollup_retrieval_use(who text,target text,revision integer) RETURNS void LANGUAGE plpgsql AS $rollup$
+    DECLARE kind text; pkind text; hits_cnt int; misses_cnt int; last_u timestamptz; last_h bigint;
+      streak int; has_pos boolean; latest_pt text;
+    BEGIN
+      SELECT i.fact_type, i.procedure_kind INTO kind, pkind
+      FROM retrieval_index i WHERE (i.learner_id,i.fact_id,i.rev)=(who,target,revision);
+      IF NOT FOUND THEN RETURN; END IF;
+      IF kind IN ('companion.memoryAssertion','companion.mistakeCrystal')
+        AND COALESCE(pkind,'') NOT IN ('verified_playbook','verified_bridge') THEN
+        SELECT count(*) FILTER(WHERE feedback='used')::int,
+          count(*) FILTER(WHERE feedback IN ('unused','hold'))::int,
+          MAX(recorded_at) FILTER(WHERE feedback='used'),
+          MAX(event_order) FILTER(WHERE feedback='used'),
+          COALESCE(bool_or(feedback='posttest_positive'), false)
+        INTO hits_cnt, misses_cnt, last_u, last_h, has_pos
+        FROM memory_utilization WHERE (learner_id,fact_id,rev)=(who,target,revision);
+        SELECT count(*)::int INTO streak FROM memory_utilization
+        WHERE (learner_id,fact_id,rev)=(who,target,revision)
+          AND feedback IN ('unused','hold') AND event_order>COALESCE(last_h,0);
+        SELECT feedback INTO latest_pt FROM memory_utilization
+        WHERE (learner_id,fact_id,rev)=(who,target,revision)
+          AND feedback IN ('posttest_positive','posttest_negative')
+        ORDER BY event_order DESC LIMIT 1;
+        UPDATE retrieval_index i SET utilization_hits=hits_cnt,utilization_misses=misses_cnt,last_used_at=last_u,miss_streak=streak,
+          cognitive_state=CASE
+            WHEN latest_pt='posttest_positive' THEN 'resolved'
+            WHEN latest_pt='posttest_negative' AND has_pos THEN 'relapse_watch'
+            WHEN latest_pt IS NULL AND i.cognitive_state IN ('resolved','relapse_watch') THEN 'active'
+            ELSE i.cognitive_state END,
+          resolved_at=CASE
+            WHEN latest_pt='posttest_positive' THEN COALESCE(i.resolved_at, statement_timestamp())
+            WHEN latest_pt='posttest_negative' AND has_pos THEN NULL
+            WHEN latest_pt IS NULL AND i.cognitive_state IN ('resolved','relapse_watch') THEN NULL
+            ELSE i.resolved_at END
+        WHERE (i.learner_id,i.fact_id,i.rev)=(who,target,revision);
+      ELSE
+        SELECT count(*) FILTER(WHERE feedback IN ('used','posttest_positive'))::int,
+          count(*) FILTER(WHERE feedback IN ('unused','hold','posttest_negative'))::int,
+          MAX(recorded_at) FILTER(WHERE feedback IN ('used','posttest_positive')),
+          MAX(event_order) FILTER(WHERE feedback IN ('used','posttest_positive'))
+        INTO hits_cnt, misses_cnt, last_u, last_h
+        FROM memory_utilization WHERE (learner_id,fact_id,rev)=(who,target,revision);
+        SELECT count(*)::int INTO streak FROM memory_utilization
+        WHERE (learner_id,fact_id,rev)=(who,target,revision)
+          AND feedback IN ('unused','hold','posttest_negative') AND event_order>COALESCE(last_h,0);
+        UPDATE retrieval_index i SET utilization_hits=hits_cnt,utilization_misses=misses_cnt,last_used_at=last_u,miss_streak=streak
+        WHERE (i.learner_id,i.fact_id,i.rev)=(who,target,revision);
+      END IF;
+    END $rollup$`);
+  await tx.query(`CREATE OR REPLACE FUNCTION record_retrieval_use(who text,target text,revision integer,event text,scene_name text,
     result text,source text) RETURNS void LANGUAGE plpgsql AS $record$
     BEGIN
       IF source IS NOT NULL AND NOT EXISTS (
@@ -49,7 +87,7 @@ export async function migrateRetrievalUtilization(tx: DbQuery) {
       ON CONFLICT DO NOTHING;
       IF FOUND THEN PERFORM rollup_retrieval_use(who,target,revision); END IF;
     END $record$`);
-  await tx.query(`CREATE FUNCTION clear_retrieval_use(who text,source text) RETURNS void LANGUAGE plpgsql AS $clear$
+  await tx.query(`CREATE OR REPLACE FUNCTION clear_retrieval_use(who text,source text) RETURNS void LANGUAGE plpgsql AS $clear$
     DECLARE target record;
     BEGIN
       FOR target IN DELETE FROM memory_utilization u WHERE u.learner_id=who AND (u.event_source=source OR u.basis_ids @> ARRAY[source])
@@ -58,7 +96,7 @@ export async function migrateRetrievalUtilization(tx: DbQuery) {
         PERFORM rollup_retrieval_use(who,target.fact_id,target.rev);
       END LOOP;
     END $clear$`);
-  await tx.query(`CREATE FUNCTION record_retrieval_posttest(who text,source text,submission_data jsonb) RETURNS void LANGUAGE plpgsql AS $posttest$
+  await tx.query(`CREATE OR REPLACE FUNCTION record_retrieval_posttest(who text,source text,submission_data jsonb) RETURNS void LANGUAGE plpgsql AS $posttest$
     DECLARE target record; result text;
     BEGIN
       SELECT CASE submission_data#>>'{feedback,0,result}' WHEN 'correct' THEN 'posttest_positive'

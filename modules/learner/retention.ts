@@ -84,6 +84,7 @@ export type PythonRetentionMethod = {
 };
 
 const pythonRetentionMethods: PythonRetentionMethod[] = [
+  { id: 'cognition', version: '6.1', engine: 'python', deriver: 'learner/cognition@6.1' },
   { id: 'cognition', version: '6', engine: 'python', deriver: 'learner/cognition@6' },
   { id: 'cognition', version: '4', engine: 'python', deriver: 'learner/cognition@4' },
 ];
@@ -144,7 +145,7 @@ export function retentionBucketId(input: RetentionInput) {
 }
 
 export function retentionSlice(input: RetentionInput, methodVersion = defaultRetentionMethod): CanonicalEvidenceSliceV1 {
-  const isV4OrV6 = methodVersion === 'cognition@4' || methodVersion === 'cognition@6';
+  const isV4OrV6 = methodVersion === 'cognition@4' || methodVersion === 'cognition@6' || methodVersion === 'cognition@6.1';
   if (input.canonicalEvidence) {
     const slice = input.canonicalEvidence;
     const cutoff = Date.parse(slice.as_of_at);
@@ -372,7 +373,7 @@ export async function evaluateFrozenRetention(method: RetentionMethod | PythonRe
   if (scheduledAt && !(Date.parse(scheduledAt) >= Date.parse(slice.as_of_at)))
     throw new Error('Retention projection predates the frozen forecast cutoff');
   const projected = scheduledAt ? { ...slice, as_of_at: scheduledAt } : slice;
-  const wireSlice = (version === 'cognition@4' || version === 'cognition@6') && (projected as { schema_version?: string }).schema_version !== 'v2'
+  const wireSlice = (version === 'cognition@4' || version === 'cognition@6' || version === 'cognition@6.1') && (projected as { schema_version?: string }).schema_version !== 'v2'
     ? {
         ...adaptV1SliceToV2(projected, { purpose: ['cognition'], recipient_id: 'retention-shadow', inputs: [] }),
         ...((projected as { concept_graph?: unknown }).concept_graph ? { concept_graph: (projected as { concept_graph?: unknown }).concept_graph } : {}),

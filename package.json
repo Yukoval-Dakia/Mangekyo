@@ -15,6 +15,7 @@
     "build:kernel": "tsrs -p kernel/tsconfig.build.json",
     "typecheck": "pnpm build:kernel && tsrs --noEmit && pnpm --filter @mangekyo/web typecheck",
     "check:structure": "node scripts/check-structure.mjs",
+    "check:contracts": "node scripts/check-frozen-contracts.mjs",
     "new:module": "node scripts/new-module.mjs",
     "new:deriver": "node scripts/new-deriver.mjs",
     "check:test-budget": "node scripts/check-test-budget.mjs",

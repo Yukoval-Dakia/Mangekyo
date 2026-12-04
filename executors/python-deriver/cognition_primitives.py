@@ -1,10 +1,10 @@
-"""Shared stdlib-only primitives for learner/cognition@4 and learner/cognition@6."""
+"""Shared stdlib-only primitives for learner/cognition@4, @6, and @6.1."""
 import calendar
 import json
 import re
 from collections import defaultdict
 from datetime import datetime, timezone
-from math import exp, log, log2, sqrt
+from math import exp, fsum, log, log2, sqrt
 
 DAY_SECONDS = 86_400
 CROSSING = 0.60
@@ -14,8 +14,28 @@ AXES = ("representation", "context", "method")
 
 EPS = 1e-9
 LAMBDA_INTERFERENCE = 0.85
+TAU_ENC_DAYS = 2.0
+TAU_PROBE_SQ = 0.65
 MIN_STABILITY_DAYS = 0.5
 MAX_STABILITY_DAYS = 365.0
+
+_SQRT2 = sqrt(2.0)
+_SQRT_PI = sqrt(3.14159265358979323846)
+_GH_PHYS = (
+    (-3.1909932017815279, 0.0000396069772633),
+    (-2.2665805845318431, 0.0049436242755369),
+    (-1.4685532892166680, 0.0884745273943766),
+    (-0.7235510187528376, 0.4326515590025558),
+    (0.0, 0.7202352156060510),
+    (0.7235510187528376, 0.4326515590025558),
+    (1.4685532892166680, 0.0884745273943766),
+    (2.2665805845318431, 0.0049436242755369),
+    (3.1909932017815279, 0.0000396069772633),
+)
+GH_NODES = tuple(t * _SQRT2 for t, _ in _GH_PHYS)
+_raw_w = [w / _SQRT_PI for _, w in _GH_PHYS]
+_w_sum = fsum(_raw_w)
+GH_WEIGHTS = tuple(w / _w_sum for w in _raw_w)
 
 R_ANCHOR = 0.90
 SHORT_GAMMA = 0.50
@@ -62,6 +82,32 @@ _TS_RE = re.compile(r"^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([
 
 def _clamp(value, low, high):
     return low if value < low else (high if value > high else value)
+
+
+def _sigmoid(x):
+    if x >= 0.0:
+        return 1.0 / (1.0 + exp(-60.0 if x > 60.0 else -x))
+    z = exp(-60.0 if x < -60.0 else x)
+    return z / (1.0 + z)
+
+
+def _item_response(theta, a, b, g, s):
+    return g + (1.0 - g - s) * _sigmoid(a * (theta - b))
+
+
+def _gh_predict(mean, std, a, b, g, s):
+    std = 0.0 if std < 0.0 else std
+    prob = 0.0
+    for i in range(9):
+        prob += GH_WEIGHTS[i] * (g + (1.0 - g - s) * _sigmoid(a * (mean + std * GH_NODES[i] - b)))
+    prob = _clamp(prob, 0.0, 1.0)
+    low = _clamp(_item_response(mean - 1.96 * std, a, b, g, s), 0.0, 1.0)
+    high = _clamp(_item_response(mean + 1.96 * std, a, b, g, s), 0.0, 1.0)
+    if low > prob:
+        low = prob
+    if high < prob:
+        high = prob
+    return prob, (low, high)
 
 
 def _ts_to_days(value, cache):
@@ -182,10 +228,10 @@ def short_retention(dt_raw_days, s_short):
 
 def dual_track_retention(dt_eff, dt_raw, s_long, s_short, kappa_eff, gamma, interference=0.0):
     r_long = anchored_long_retention(dt_eff, s_long, kappa_eff, gamma, interference)
-    if dt_raw <= 0.0 or dt_raw > 7.0:
-        return r_long, r_long, 1.0 if dt_raw <= 0.0 else 0.0
+    if dt_raw <= 0.0:
+        return r_long, r_long, 1.0
     r_short = short_retention(dt_raw, s_short)
-    omega = (OMEGA_MAX * s_short) / max(EPS, s_short + TAU_MIX * s_long)
+    omega = ((OMEGA_MAX * s_short) / max(EPS, s_short + TAU_MIX * s_long)) * exp(-dt_raw / 3.0)
     r_mix = _clamp((1.0 - omega) * r_long + omega * r_short, EPS, 1.0)
     return r_mix, r_long, r_short
 
@@ -392,7 +438,68 @@ def compute_exam_dp_urgency(horizon_days, s_long, kappa_eff, gamma, alpha_space=
     return round(v_review_today - v_wait, 6)
 
 
-def _compute_crossing_v5(
+def compute_exam_urgency_fast(
+    horizon_days,
+    s_long,
+    kappa_eff,
+    gamma,
+    elapsed_days=1.0,
+    alpha_space=ALPHA_SPACE_DEFAULT,
+    d_tilde=0.5,
+):
+    """Fast O(H) exam urgency: expected exam-day retention gain of reviewing today vs best single deferred day."""
+    h = int(_clamp(round(horizon_days), 1, 60))
+    el = max(0.0, float(elapsed_days))
+
+    def expected_exam_r(wait_days):
+        dt_rev = el + float(wait_days)
+        rem = float(h - wait_days)
+        r_rev = anchored_long_retention(dt_rev, s_long, kappa_eff, gamma)
+        s_ok = min(MAX_STABILITY_DAYS, s_long * (1.0 + _unit_recall_gain(s_long, d_tilde, r_rev, alpha_space)))
+        s_bad = max(
+            MIN_STABILITY_DAYS,
+            min(
+                s_long,
+                LAPSE_CF * ((0.5 + d_tilde) ** (-LAPSE_DF)) * (((max(MIN_STABILITY_DAYS, s_long) + 1.0) ** LAPSE_NU) - 1.0)
+                * exp(LAPSE_RHO * (1.0 - r_rev)),
+            ),
+        )
+        return r_rev * anchored_long_retention(rem, s_ok, kappa_eff, gamma) + (
+            1.0 - r_rev
+        ) * anchored_long_retention(rem, s_bad, kappa_eff, gamma)
+
+    v_today = expected_exam_r(0)
+    v_best_defer = anchored_long_retention(el + float(h), s_long, kappa_eff, gamma)
+    for d in range(1, h):
+        ev = expected_exam_r(d)
+        if ev > v_best_defer:
+            v_best_defer = ev
+    return round(v_today - v_best_defer, 6)
+
+
+def _decaying_interference_eff_delta(delta, i_enc_0):
+    """Exact integral int_0^delta exp(LAMBDA_INTERFERENCE * i_enc_0 * exp(-t / TAU_ENC_DAYS)) dt.
+
+    Strictly increasing in delta for all delta >= 0 and i_enc_0 >= 0; matches delta * exp(L * i_enc_0)
+    for small delta and saturates transient interference smoothly as delta -> inf.
+    """
+    if delta <= 0.0:
+        return 0.0
+    u = LAMBDA_INTERFERENCE * _clamp(i_enc_0, 0.0, 10.0)
+    if u <= 1e-12:
+        return delta
+    extra = 0.0
+    term = 1.0
+    for k in range(1, 22):
+        term *= u / k
+        contrib = (term / k) * (1.0 - exp(-k * delta / TAU_ENC_DAYS))
+        extra += contrib
+        if contrib < 1e-13:
+            break
+    return delta + TAU_ENC_DAYS * extra
+
+
+def compute_crossing(
     now_days,
     dt_eff,
     dt_raw,
@@ -402,10 +509,18 @@ def _compute_crossing_v5(
     gamma,
     interference,
     r_target,
+    conf_terms=None,
 ):
     """Find future timestamp when retention crosses SSP-MMC R*_target over [0, 365] days."""
+    if conf_terms is not None:
+        i_enc_0 = fsum(w * exp(-max(0.0, dt_nb) / TAU_ENC_DAYS) for w, dt_nb in conf_terms)
+    else:
+        i_enc_0 = max(0.0, float(interference))
+    base_eff_dt = max(0.0, dt_eff) * exp(LAMBDA_INTERFERENCE * _clamp(i_enc_0, 0.0, 10.0))
+
     def r_at(delta):
-        r_mix, _, _ = dual_track_retention(dt_eff + delta, dt_raw + delta, s_long, s_short, kappa_eff, gamma, interference)
+        eff_total = base_eff_dt + _decaying_interference_eff_delta(delta, i_enc_0)
+        r_mix, _, _ = dual_track_retention(eff_total, dt_raw + delta, s_long, s_short, kappa_eff, gamma, 0.0)
         return r_mix
 
     if r_at(0.0) <= r_target:
@@ -420,3 +535,6 @@ def _compute_crossing_v5(
         else:
             hi = mid
     return _days_to_iso(now_days + 0.5 * (lo + hi))
+
+
+_compute_crossing_v5 = compute_crossing

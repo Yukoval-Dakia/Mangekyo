@@ -1,5 +1,6 @@
 import type {
-  CanonicalEvidenceSliceV1, CanonicalEvidenceSliceV2, EvidenceEventV1, EvidenceEventV2, MasteryBeliefV2,
+  CanonicalEvidenceSliceV1, CanonicalEvidenceSliceV2, EvidenceEventV1, EvidenceEventV2,
+  MasteryBeliefV2, RankedProbeV6, StoppingSignalV6,
 } from '@mangekyo/kernel';
 import wireSchema from './schema.json' with { type: 'json' };
 
@@ -158,8 +159,8 @@ function isValidSliceBase(value: unknown, requireV2: boolean): boolean {
   return true;
 }
 
-export type CognitionMethod = 'cognition@6' | 'cognition@4';
-export type CognitionDeriver = 'learner/cognition@6' | 'learner/cognition@4';
+export type CognitionMethod = 'cognition@6.1' | 'cognition@6' | 'cognition@4';
+export type CognitionDeriver = 'learner/cognition@6.1' | 'learner/cognition@6' | 'learner/cognition@4';
 export type PriorBundleMeta = {
   readonly version: string;
   readonly status: 'verified_file' | 'builtin_safe' | 'fallback_builtin_safe';
@@ -208,6 +209,9 @@ export type CognitionResult = {
   readonly artifacts?: readonly string[];
   readonly beliefs_v2?: readonly MasteryBeliefV2[];
   readonly prior_bundle?: PriorBundleMeta;
+  readonly stu_mu?: number;
+  readonly ranked_probes?: readonly RankedProbeV6[];
+  readonly stopping_signal?: StoppingSignalV6;
 };
 
 export type ItemPacingEvidence = {

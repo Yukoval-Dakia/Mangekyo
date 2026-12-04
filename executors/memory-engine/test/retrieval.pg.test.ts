@@ -89,3 +89,81 @@ it.skipIf(!testDatabaseUrl)('backfills missing retrieval_embeddings and supports
     expect(cov).toMatchObject({ configured: true, model: 'embed-b', dim: 64, totalIndexed: 1, activeEmbedded: 1, missingForActive: 0 });
     expect(cov.modelsInStore).toEqual([{ model: 'embed-a', dim: 32, count: 1 }, { model: 'embed-b', dim: 64, count: 1 }]);
   }));
+
+it.skipIf(!testDatabaseUrl)('uses pgvector halfvec(512) HNSW index, splits posttest_positive polarity, and indexes playbooks/directives untruncated', () =>
+  withLearnerDatabase(learner, async db => {
+    const vec512 = Array.from({ length: 512 }, (_, i) => (i === 0 ? 1 : 0));
+    const longText = '在求复合函数导数时容易忘记乘以内层导数链式因子，尤其是在三角函数与指数函数嵌套求导的步骤里必须逐层剥离并显式写出内层导数。';
+    await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+      for (const [id, type, data] of [
+        ['src-v24', 'activity.organizerNote', { markdown: 'source note' }],
+        ['pitfall-1', 'companion.memoryAssertion', {
+          kind: 'misconception', text: longText,
+          evidence_refs: [{ id: 'src-v24', rev: 1 }],
+          embedding: { model: 'stem-512', vector: vec512 },
+        }],
+        ['pb-1', 'learner.playbook', {
+          strategyId: 'chain-rule-peel', status: 'verified',
+          strategy_steps: ['先标出外层与内层函数', '逐层写出内层导数再相乘'],
+          reflection: { rationale: '避免漏乘内层导数', evidence_refs: [{ id: 'src-v24', rev: 1 }] },
+          embedding: { model: 'stem-512', vector: vec512 },
+        }],
+        ['dir-1', 'companion.claim', {
+          authority: 'directive', category: 'preference',
+          text: '讲解微积分概念时先给几何直觉再给严格证明，不要一开始直接丢公式定义。',
+        }],
+      ] as const) {
+        await tx.insert('facts', { learner_id: learner, id, type, current_rev: 1, purpose: ['teaching', 'storage'], created_tick: tick, changed_tick: tick });
+        await tx.insert('fact_revs', { learner_id: learner, fact_id: id, rev: 1, data: JSON.stringify(data), purpose: ['teaching', 'storage'],
+          sticky: false, kind: 'value', author: 'learner', command_id: id, tick });
+      }
+      // Verify untruncated indexing (>60 chars) + source_max_tick > 0 + conclusion_tier
+      const { rows: idxRows } = await tx.query<{ fact_id: string; alias_text: string; embed_text: string; conclusion_tier: string; source_max_tick: string; procedure_kind: string | null }>(
+        "SELECT fact_id, alias_text, embed_text, conclusion_tier, source_max_tick::text, procedure_kind FROM retrieval_index WHERE learner_id=$1 AND fact_id IN ('pitfall-1','pb-1','dir-1') ORDER BY fact_id",
+        [learner],
+      );
+      expect(idxRows.map(r => r.fact_id)).toEqual(['dir-1', 'pb-1', 'pitfall-1']);
+      const pitRow = idxRows.find(r => r.fact_id === 'pitfall-1')!;
+      expect(pitRow.alias_text.length).toBeGreaterThan(60);
+      expect(pitRow.embed_text).toBe(longText);
+      expect(pitRow.conclusion_tier).toBe('inductive');
+      expect(Number(pitRow.source_max_tick)).toBeGreaterThan(0);
+      expect(idxRows.find(r => r.fact_id === 'pb-1')!.procedure_kind).toBe('verified_playbook');
+
+      // Verify posttest_positive polarity split: pitfall resolves (hits=0), playbook increments hits (hits=1)
+      await tx.query("SELECT record_retrieval_use($1,'pitfall-1',1,'pt-1','today_plan','posttest_positive',NULL)", [learner]);
+      await tx.query("SELECT record_retrieval_use($1,'pb-1',1,'pt-2','today_plan','posttest_positive',NULL)", [learner]);
+      const { rows: polRows } = await tx.query<{ fact_id: string; hits: number; state: string; resolved: boolean }>(
+        "SELECT fact_id, utilization_hits AS hits, cognitive_state AS state, resolved_at IS NOT NULL AS resolved FROM retrieval_index WHERE learner_id=$1 AND fact_id IN ('pitfall-1','pb-1') ORDER BY fact_id",
+        [learner],
+      );
+      expect(polRows).toEqual([
+        { fact_id: 'pb-1', hits: 1, state: 'active', resolved: false },
+        { fact_id: 'pitfall-1', hits: 0, state: 'resolved', resolved: true },
+      ]);
+      // Resolved pitfall immediately demotes to cold pool
+      await tx.query('SELECT reclassify_retrieval_tiers($1, now(), $2)', [learner, []]);
+      const { rows: [pitTier] } = await tx.query<{ tier: string }>(
+        "SELECT tier FROM retrieval_index WHERE learner_id=$1 AND fact_id='pitfall-1'", [learner],
+      );
+      expect(pitTier?.tier).toBe('cold');
+
+      // Verify pgvector halfvec(512) auto-sync + HNSW index EXPLAIN scan
+      const { rows: [ext] } = await tx.query<{ nspname: string }>(
+        "SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='vector'",
+      );
+      expect(ext?.nspname).toBeTruthy();
+      const { rows: [hv] } = await tx.query<{ cnt: number }>(
+        "SELECT count(*)::int AS cnt FROM retrieval_embeddings WHERE learner_id=$1 AND vec_half IS NOT NULL", [learner],
+      );
+      expect(hv?.cnt).toBe(2);
+      await tx.query('SET LOCAL enable_seqscan = off');
+      const vecLit = `[${vec512.join(',')}]`;
+      const { rows: planRows } = await tx.query<{ 'QUERY PLAN': string }>(
+        `EXPLAIN SELECT fact_id FROM retrieval_embeddings ORDER BY vec_half OPERATOR(${ext!.nspname}.<=>) $1::${ext!.nspname}.halfvec(512) LIMIT 5`,
+        [vecLit],
+      );
+      const planText = planRows.map(r => r['QUERY PLAN']).join('\n');
+      expect(planText).toContain('retrieval_embeddings_hnsw_idx');
+    }));
+  }));

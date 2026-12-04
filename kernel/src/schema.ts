@@ -7,8 +7,8 @@ import { newUlid } from './work/identity.ts';
 import { migrateTodoWork } from './work/migrate-todos.ts';
 import { migrateRoutedTodos } from './work/routed-todos.ts';
 import { migrateWorkingState } from './work/todos.ts';
-import { migrateRetrievalIndex } from './retrieval-index.ts';
-import { migrateRetrievalTiers, migrateGardeningJournal } from './retrieval-tiers.ts';
+import { migrateRetrievalCognitiveV2, migrateRetrievalIndex } from './retrieval-index.ts';
+import { defineRetrievalTierFunctions, migrateRetrievalTiers, migrateGardeningJournal } from './retrieval-tiers.ts';
 import { migrateDurableJobs } from './durable-jobs.ts';
 
 // Version 1 also describes databases created before migrations were recorded.
@@ -298,6 +298,10 @@ const migrations = [
   migrateRetrievalTiers,
   migrateGardeningJournal,
   migrateDurableJobs,
+  async (tx: DbQuery) => {
+    await migrateRetrievalCognitiveV2(tx);
+    await defineRetrievalTierFunctions(tx);
+  },
 ] as const;
 
 /** A compatible older build may resume work while a newer process owns migrations. */

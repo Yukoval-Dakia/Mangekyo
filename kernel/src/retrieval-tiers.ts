@@ -5,6 +5,10 @@ import { upgradeRetrievalFunctions } from './retrieval-index.ts';
 export async function migrateRetrievalTiers(tx: DbQuery) {
   // v21 also carries the D2-b trigger bodies: a database already at v20 must not keep the old functions.
   await upgradeRetrievalFunctions(tx);
+  await defineRetrievalTierFunctions(tx);
+}
+
+export async function defineRetrievalTierFunctions(tx: DbQuery) {
   await tx.query(`CREATE OR REPLACE FUNCTION reclassify_retrieval_tiers(who text, at timestamptz, stable_ids text[]) RETURNS jsonb LANGUAGE plpgsql AS $tiers$
     DECLARE result jsonb;
     BEGIN
@@ -17,7 +21,7 @@ export async function migrateRetrievalTiers(tx: DbQuery) {
           AND r.data->>'date' BETWEEN to_char(at::date,'YYYY-MM-DD') AND to_char((at::date)+14,'YYYY-MM-DD')
           AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)
       ), pool AS MATERIALIZED (
-        SELECT i.fact_id, i.fact_type, i.concept_ids, i.alias_text, i.occurred_at, i.last_used_at,
+        SELECT i.fact_id, i.fact_type, i.cognitive_state, i.concept_ids, i.alias_text, i.occurred_at, i.last_used_at,
           i.fact_type IN ('companion.memoryAssertion','learner.studyMark','activity.workbookAttempt') AS signal,
           EXISTS (SELECT 1 FROM exam_terms e WHERE position(e.term IN lower(i.alias_text))>0) AS in_exam
         FROM retrieval_index i WHERE i.learner_id=who AND (i.invalid_at IS NULL OR i.invalid_at > at)
@@ -28,7 +32,8 @@ export async function migrateRetrievalTiers(tx: DbQuery) {
       ), wanted AS MATERIALIZED (
         SELECT pool.*,
           CASE
-            WHEN NOT signal AND fact_type<>'companion.mistakeCrystal' AND concept_ids && stable_ids
+            WHEN cognitive_state = 'resolved' THEN 'cold'
+            WHEN NOT signal AND concept_ids && stable_ids
               AND NOT (pool.concept_ids && (SELECT ids FROM recent_concepts)) THEN 'cold'
             WHEN signal AND occurred_at < at - interval '30 days' AND (last_used_at IS NULL OR last_used_at < at - interval '30 days') THEN 'cold'
             WHEN in_exam OR (signal AND occurred_at >= at - interval '14 days') THEN 'hot'

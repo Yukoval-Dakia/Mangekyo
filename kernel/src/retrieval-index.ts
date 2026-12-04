@@ -1,7 +1,7 @@
 import type { DbQuery } from './db/types.ts';
-import { migrateRetrievalUtilization } from './retrieval-utilization.ts';
+import { defineRetrievalUtilizationFunctions, migrateRetrievalUtilization } from './retrieval-utilization.ts';
 
-const indexedTypes = "('content.asset','content.knowledgeName','activity.workspaceEntry','companion.memoryAssertion','companion.mistakeCrystal','learner.studyMark','activity.workbookAttempt')";
+const indexedTypes = "('content.asset','content.knowledgeName','activity.workspaceEntry','companion.memoryAssertion','companion.mistakeCrystal','learner.studyMark','activity.workbookAttempt','learner.playbook','companion.claim','content.examSpec','content.corpusExcerpt','content.localRubricOverlay')";
 
 export async function migrateRetrievalIndex(tx: DbQuery) {
   await tx.query(`CREATE TABLE retrieval_index (
@@ -12,6 +12,12 @@ export async function migrateRetrievalIndex(tx: DbQuery) {
     concept_ids text[] NOT NULL, basis_ids text[] NOT NULL, tag_terms text[] NOT NULL,
     utilization_hits integer NOT NULL DEFAULT 0, utilization_misses integer NOT NULL DEFAULT 0,
     miss_streak integer NOT NULL DEFAULT 0, last_used_at timestamptz,
+    cognitive_state text NOT NULL DEFAULT 'active' CHECK (cognitive_state IN ('active','disputed','resolved','relapse_watch')),
+    resolved_at timestamptz, exposure_kind text CHECK (exposure_kind IN ('independent','hinted','solution_seen')),
+    error_stage text, procedure_kind text CHECK (procedure_kind IN ('verified_playbook','verified_bridge')),
+    embed_text text NOT NULL DEFAULT '',
+    conclusion_tier text NOT NULL DEFAULT 'explicit' CHECK (conclusion_tier IN ('explicit','deductive','inductive','contradiction')),
+    source_ids text[] NOT NULL DEFAULT '{}', source_max_tick bigint NOT NULL DEFAULT 0,
     PRIMARY KEY (learner_id,fact_id), UNIQUE (learner_id,fact_id,rev),
     FOREIGN KEY (learner_id,fact_id,rev) REFERENCES fact_revs(learner_id,fact_id,rev) ON DELETE CASCADE
   )`);
@@ -71,6 +77,7 @@ export async function defineRetrievalFunctions(tx: DbQuery) {
       UNION ALL SELECT ref FROM jsonb_path_query(data,'$.sourceUses[*]') ref
       UNION ALL SELECT ref FROM jsonb_path_query(data,'$.evidence[*]') ref
       UNION ALL SELECT ref FROM jsonb_path_query(data,'$.evidence_refs[*]') ref
+      UNION ALL SELECT ref FROM jsonb_path_query(data,'$.reflection.evidence_refs[*]') ref WHERE kind='learner.playbook'
       UNION ALL SELECT ref FROM jsonb_path_query(data,'$.belief.objectBasis[*]') ref
       UNION ALL SELECT ref FROM jsonb_path_query(data,'$.scope.basis[*]') ref
       UNION ALL SELECT ref FROM jsonb_path_query(data,'$.links[*]') ref
@@ -103,6 +110,7 @@ export async function defineRetrievalFunctions(tx: DbQuery) {
   await tx.query(`CREATE OR REPLACE FUNCTION rebuild_retrieval_fact(who text,target text) RETURNS void LANGUAGE plpgsql AS $project$
     DECLARE subject record; terms text; dependencies text[]; concepts text[]; labels text[]; available boolean;
       expires timestamptz; begins timestamptz; occurred timestamptz; base_time timestamptz := statement_timestamp();
+      exp_kind text; err_stage text; proc_kind text; tier_concl text := 'explicit'; raw_exp text; up_max_tick bigint := 0;
     BEGIN
       SELECT f.*,r.data INTO subject FROM facts f JOIN fact_revs r
         ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
@@ -120,11 +128,12 @@ export async function defineRetrievalFunctions(tx: DbQuery) {
         concepts := ARRAY[subject.data->>'entityId'];
       ELSIF subject.type='companion.mistakeCrystal' THEN
         IF subject.data->>'withdrawn' IS NOT NULL OR COALESCE(subject.data->>'rule','')='' THEN RETURN; END IF;
-        terms := left(subject.data->>'rule',90);
+        terms := left(subject.data->>'rule',500);
         concepts := ARRAY[subject.data->>'conceptId'];
+        tier_concl := 'deductive';
       ELSIF subject.type='learner.studyMark' THEN
         IF subject.data->>'withdrawn'='true' THEN RETURN; END IF;
-        terms := left(subject.data->>'head',60);
+        terms := left(subject.data->>'head',300);
       ELSIF subject.type='companion.memoryAssertion' THEN
         IF subject.data#>>'{belief,forgotten}'='true' OR
            COALESCE(subject.data->>'kind','misconception') NOT IN ('observation','misconception','state') OR
@@ -132,16 +141,43 @@ export async function defineRetrievalFunctions(tx: DbQuery) {
            THEN RETURN; END IF;
         IF EXISTS(SELECT 1 FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
           WHERE f.learner_id=who AND f.type=subject.type AND r.data#>>'{belief,supersedes,id}'=target) THEN RETURN; END IF;
-        terms := left(subject.data->>'text',60);
+        terms := left(subject.data->>'text',2000);
+        tier_concl := CASE WHEN COALESCE(subject.data->>'kind','misconception')='misconception' THEN 'inductive' ELSE 'deductive' END;
         SELECT array_agg(id) INTO concepts FROM (
           SELECT ref->>'id' AS id FROM jsonb_path_query(subject.data,'$.links[*]') ref WHERE ref->>'kind'='concept'
           UNION SELECT subject.data#>>'{scope,object}' WHERE subject.data#>>'{scope,kind}'='object'
         ) AS concepts;
       ELSIF subject.type='activity.workbookAttempt' THEN
         IF NOT jsonb_path_exists(subject.data,'$.feedback[*] ? (@.result == "incorrect" || @.result == "partial")') THEN RETURN; END IF;
-        terms := '';
+        SELECT COALESCE(string_agg(concat_ws(' ', fb->>'questionId', fb->>'errorStage', fb->>'note'), ' '), ''),
+          (array_agg(fb->>'errorStage') FILTER (WHERE fb->>'errorStage' IS NOT NULL))[1]
+        INTO terms, err_stage
+        FROM jsonb_path_query(subject.data,'$.feedback[*] ? (@.result == "incorrect" || @.result == "partial")') fb;
+        IF subject.data->>'helpLevel' IN ('independent','hinted','solution_seen') THEN exp_kind := subject.data->>'helpLevel'; END IF;
+        SELECT array_agg(DISTINCT cid) INTO concepts FROM (
+          SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(fb->'conceptIds')='array' THEN fb->'conceptIds' ELSE '[]'::jsonb END) AS cid
+          FROM jsonb_path_query(subject.data,'$.feedback[*] ? (@.result == "incorrect" || @.result == "partial")') fb
+        ) AS cids;
+      ELSIF subject.type='learner.playbook' THEN
+        IF subject.data->>'withdrawn'='true' OR subject.data->>'status'='retired' THEN RETURN; END IF;
+        terms := left(concat_ws(' ', subject.data->>'strategyId',
+          (SELECT string_agg(s,' ') FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(subject.data->'strategy_steps')='array' THEN subject.data->'strategy_steps' ELSE '[]'::jsonb END) s),
+          subject.data#>>'{reflection,rationale}'), 2000);
+        IF subject.data->>'status'='verified' THEN proc_kind := 'verified_playbook'; END IF;
+        tier_concl := 'deductive';
+      ELSIF subject.type='companion.claim' THEN
+        IF subject.data->>'action'='forget' OR (subject.data->>'authority' IS DISTINCT FROM 'directive' AND subject.data->>'category' IS DISTINCT FROM 'refusal') THEN RETURN; END IF;
+        terms := left(COALESCE(subject.data->>'text', subject.data->>'quote', ''), 2000);
+        tier_concl := 'explicit';
+      ELSIF subject.type IN ('content.examSpec','content.corpusExcerpt','content.localRubricOverlay') THEN
+        terms := left(concat_ws(' ', subject.data->>'title', subject.data->>'region', subject.data->>'subject',
+          subject.data->>'summary', subject.data->>'excerpt', subject.data->>'rule'), 2000);
+        tier_concl := 'explicit';
       END IF;
       IF subject.type<>'activity.workbookAttempt' AND COALESCE(terms,'')='' THEN RETURN; END IF;
+      IF subject.data->>'conclusion_tier' IN ('explicit','deductive','inductive','contradiction') THEN
+        tier_concl := subject.data->>'conclusion_tier';
+      END IF;
       SELECT COALESCE(array_agg(label),'{}') INTO labels FROM (
         SELECT DISTINCT lower(left(label,32)) AS label FROM (
           SELECT label FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(subject.data->'tags')='array' THEN subject.data->'tags' ELSE '[]'::jsonb END) label
@@ -164,8 +200,9 @@ export async function defineRetrievalFunctions(tx: DbQuery) {
           AND (up.epoch IS NULL OR f.access_epoch::text=up.epoch)
           AND NOT (up.id=ANY(up.path)) AND cardinality(up.path)<9
           AND NOT EXISTS(SELECT 1 FROM tombstones t WHERE t.learner_id=who AND t.kind='fact' AND t.id=up.id)),true),
-        max(CASE WHEN pg_input_is_valid(r.data->>'submittedAt','timestamptz') THEN (r.data->>'submittedAt')::timestamptz END)
-      INTO dependencies,available,occurred FROM bounded up
+        max(CASE WHEN pg_input_is_valid(r.data->>'submittedAt','timestamptz') THEN (r.data->>'submittedAt')::timestamptz END),
+        COALESCE(max(f.changed_tick), 0)
+      INTO dependencies,available,occurred,up_max_tick FROM bounded up
       LEFT JOIN facts f ON f.learner_id=who AND f.id=up.id
       LEFT JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev);
       IF NOT available OR cardinality(dependencies)>64 THEN RETURN; END IF;
@@ -174,22 +211,29 @@ export async function defineRetrievalFunctions(tx: DbQuery) {
       IF subject.type IN ('content.knowledgeName','learner.studyMark','activity.workbookAttempt')
         AND cardinality(dependencies)=0 THEN RETURN; END IF;
 
-      expires := COALESCE(subject.data->>'ttl',subject.data#>>'{scope,validUntil}')::timestamptz;
-      occurred := COALESCE((subject.data->>'submittedAt')::timestamptz,occurred,base_time);
-      begins := COALESCE((subject.data#>>'{scope,validFrom}')::timestamptz,occurred);
+      raw_exp := COALESCE(subject.data->>'ttl',subject.data#>>'{scope,validUntil}',subject.data->>'valid_until');
+      IF raw_exp IS NOT NULL AND pg_input_is_valid(raw_exp,'timestamptz') THEN expires := raw_exp::timestamptz; END IF;
+      occurred := COALESCE(CASE WHEN pg_input_is_valid(subject.data->>'submittedAt','timestamptz') THEN (subject.data->>'submittedAt')::timestamptz END,occurred,base_time);
+      begins := COALESCE(CASE WHEN pg_input_is_valid(subject.data#>>'{scope,validFrom}','timestamptz') THEN (subject.data#>>'{scope,validFrom}')::timestamptz END,occurred);
       IF expires IS NOT NULL AND expires<=base_time THEN RETURN; END IF;
       INSERT INTO retrieval_index(learner_id,fact_id,rev,fact_type,tier,valid_at,occurred_at,recorded_tick,
-        valid_until,invalid_at,search_tsv,alias_text,concept_ids,basis_ids,tag_terms)
+        valid_until,invalid_at,search_tsv,alias_text,concept_ids,basis_ids,tag_terms,
+        exposure_kind,error_stage,procedure_kind,embed_text,conclusion_tier,source_ids,source_max_tick)
       VALUES(who,target,subject.current_rev,subject.type,
         CASE WHEN subject.type IN ('content.asset','content.knowledgeName','activity.workspaceEntry','companion.mistakeCrystal') THEN 'warm'
           WHEN occurred >= base_time - interval '14 days' THEN 'hot' ELSE 'warm' END, begins,occurred,subject.changed_tick,
-        expires,expires,retrieval_terms(terms),terms,array_remove(COALESCE(concepts,'{}'),NULL),dependencies,labels)
-      ON CONFLICT (learner_id,fact_id) DO NOTHING;
-      IF subject.type IN ('content.asset','companion.memoryAssertion','companion.mistakeCrystal','learner.studyMark')
+        expires,expires,retrieval_terms(terms),terms,array_remove(COALESCE(concepts,'{}'),NULL),dependencies,labels,
+        exp_kind,err_stage,proc_kind,COALESCE(left(terms,2000),''),tier_concl,dependencies,GREATEST(subject.changed_tick,up_max_tick))
+      ON CONFLICT (learner_id,fact_id) DO UPDATE SET
+        search_tsv=EXCLUDED.search_tsv,alias_text=EXCLUDED.alias_text,concept_ids=EXCLUDED.concept_ids,
+        basis_ids=EXCLUDED.basis_ids,tag_terms=EXCLUDED.tag_terms,exposure_kind=EXCLUDED.exposure_kind,
+        error_stage=EXCLUDED.error_stage,procedure_kind=EXCLUDED.procedure_kind,embed_text=EXCLUDED.embed_text,
+        conclusion_tier=EXCLUDED.conclusion_tier,source_ids=EXCLUDED.source_ids,source_max_tick=EXCLUDED.source_max_tick;
+      IF subject.type IN ('content.asset','companion.memoryAssertion','companion.mistakeCrystal','learner.studyMark','learner.playbook','companion.claim','content.examSpec','content.corpusExcerpt','content.localRubricOverlay')
         AND jsonb_typeof(subject.data#>'{embedding,vector}')='array'
         AND jsonb_array_length(subject.data#>'{embedding,vector}') BETWEEN 1 AND 4096
         AND subject.data#>>'{embedding,model}' IS NOT NULL THEN
-        INSERT INTO retrieval_embeddings
+        INSERT INTO retrieval_embeddings(learner_id,fact_id,rev,model,dim,vec)
         SELECT who,target,subject.current_rev,subject.data#>>'{embedding,model}',
           jsonb_array_length(subject.data#>'{embedding,vector}'),
           ARRAY(SELECT part::real FROM jsonb_array_elements_text(subject.data#>'{embedding,vector}') part)
@@ -332,4 +376,51 @@ export async function defineRetrievalFunctions(tx: DbQuery) {
 export async function upgradeRetrievalFunctions(tx: DbQuery) {
   await defineRetrievalFunctions(tx);
   await tx.query("SELECT rebuild_retrieval_fact(learner_id,id) FROM facts WHERE type='companion.mistakeCrystal' AND retracted_rev IS NULL");
+}
+
+/** v24: cognitive_state, bitemporal resolution, 4-tier conclusions, staleness watermark, and pgvector halfvec(512) HNSW. */
+export async function migrateRetrievalCognitiveV2(tx: DbQuery) {
+  await tx.query(`ALTER TABLE retrieval_index
+    ADD COLUMN IF NOT EXISTS cognitive_state text NOT NULL DEFAULT 'active' CHECK (cognitive_state IN ('active','disputed','resolved','relapse_watch')),
+    ADD COLUMN IF NOT EXISTS resolved_at timestamptz,
+    ADD COLUMN IF NOT EXISTS exposure_kind text CHECK (exposure_kind IN ('independent','hinted','solution_seen')),
+    ADD COLUMN IF NOT EXISTS error_stage text,
+    ADD COLUMN IF NOT EXISTS procedure_kind text CHECK (procedure_kind IN ('verified_playbook','verified_bridge')),
+    ADD COLUMN IF NOT EXISTS embed_text text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS conclusion_tier text NOT NULL DEFAULT 'explicit' CHECK (conclusion_tier IN ('explicit','deductive','inductive','contradiction')),
+    ADD COLUMN IF NOT EXISTS source_ids text[] NOT NULL DEFAULT '{}',
+    ADD COLUMN IF NOT EXISTS source_max_tick bigint NOT NULL DEFAULT 0`);
+  await tx.query('CREATE INDEX IF NOT EXISTS retrieval_cognitive_filter_idx ON retrieval_index (learner_id, cognitive_state, fact_type, tier) WHERE invalid_at IS NULL');
+  await tx.query('CREATE INDEX IF NOT EXISTS retrieval_conclusion_tier_idx ON retrieval_index (learner_id, conclusion_tier) WHERE invalid_at IS NULL');
+  await tx.query(`DO $migration$
+    DECLARE ext_schema text;
+    BEGIN
+      BEGIN
+        CREATE EXTENSION IF NOT EXISTS vector;
+      EXCEPTION WHEN feature_not_supported OR insufficient_privilege OR undefined_file THEN NULL;
+      END;
+      SELECT n.nspname INTO ext_schema FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='vector';
+      IF ext_schema IS NOT NULL THEN
+        EXECUTE format('ALTER TABLE retrieval_embeddings ADD COLUMN IF NOT EXISTS vec_half %I.halfvec(512)', ext_schema);
+        EXECUTE format('UPDATE retrieval_embeddings SET vec_half = vec::%I.halfvec(512) WHERE dim = 512 AND vec_half IS NULL', ext_schema);
+        EXECUTE format('CREATE INDEX IF NOT EXISTS retrieval_embeddings_hnsw_idx ON retrieval_embeddings USING hnsw (vec_half %I.halfvec_cosine_ops) WITH (m = 16, ef_construction = 128)', ext_schema);
+        EXECUTE format($fn$
+          CREATE OR REPLACE FUNCTION sync_retrieval_embedding_halfvec() RETURNS trigger LANGUAGE plpgsql AS $trg$
+          BEGIN
+            IF NEW.dim = 512 AND NEW.vec IS NOT NULL AND (NEW.vec_half IS NULL OR (TG_OP = 'UPDATE' AND NEW.vec IS DISTINCT FROM OLD.vec)) THEN
+              NEW.vec_half := NEW.vec::%I.halfvec(512);
+            END IF;
+            RETURN NEW;
+          END $trg$
+        $fn$, ext_schema);
+        DROP TRIGGER IF EXISTS sync_retrieval_embedding_halfvec_trg ON retrieval_embeddings;
+        CREATE TRIGGER sync_retrieval_embedding_halfvec_trg BEFORE INSERT OR UPDATE ON retrieval_embeddings
+          FOR EACH ROW EXECUTE FUNCTION sync_retrieval_embedding_halfvec();
+      END IF;
+    END $migration$`);
+  await defineRetrievalFunctions(tx);
+  await defineRetrievalUtilizationFunctions(tx);
+  await tx.query(`SELECT rebuild_retrieval_fact(learner_id,id) FROM facts
+    WHERE type IN ('learner.playbook','companion.claim','companion.memoryAssertion','activity.workbookAttempt','companion.mistakeCrystal','content.examSpec','content.corpusExcerpt','content.localRubricOverlay')
+      AND retracted_rev IS NULL`);
 }

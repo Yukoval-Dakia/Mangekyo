@@ -1,6 +1,8 @@
 export { revisionsOnlyChangeGrants } from './commands/fact-collection.ts';
 export { canonicalizeJson, canonicalJsonString, type CanonicalJsonOptions } from './commands/canonical.ts';
 export * from './presentation-contract.ts';
+export * from './learner-context-contract.ts';
+export type * from './faculty-flywheel-contracts.ts';
 export * from './sse-parser.ts';
 export * from './external-source-guard.ts';
 export {

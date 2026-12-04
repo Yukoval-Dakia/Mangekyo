@@ -15,6 +15,10 @@
       "types": "./dist/presentation-contract.d.ts",
       "default": "./dist/presentation-contract.js"
     },
+    "./learner-context-contract": {
+      "types": "./dist/learner-context-contract.d.ts",
+      "default": "./dist/learner-context-contract.js"
+    },
     "./sse-parser": {
       "types": "./dist/sse-parser.d.ts",
       "default": "./dist/sse-parser.js"

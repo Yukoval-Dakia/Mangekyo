@@ -3,6 +3,7 @@ import {
   composePromptLayers,
   extractJsonObject,
   extractJsonValue,
+  PromptComposer,
   repairInvalidJsonEscapes,
   salvageTruncatedArray,
   ToolRegistry,
@@ -119,5 +120,31 @@ describe('@mangekyo/executor-agent-platform JsonRepair, ToolRegistry & PromptCom
     expect(composed.systemPrompt).toContain('2026-12-04（星期五 / Friday）');
     expect(composed.systemPrompt).toContain('<data label="learner-note">');
     expect(composed.estimatedTokens).toBeGreaterThan(20);
+  });
+
+  it('PromptComposer.fromAssembledContext partitions static/dynamic blocks and strips B1 in blind_rehearsal', () => {
+    const mkBlock = (id: 'B0' | 'B1' | 'B3' | 'B5', cache: 'static' | 'dynamic', text: string) => ({
+      id, cache, provenance: 'learner_declared' as const, items: [], renderedText: text, estimatedTokens: 10,
+    });
+    const baseCtx = {
+      version: 1 as const, privacyProfile: 'standard' as const, witnesses: [], omissions: [], staleFallbackUsed: false, watermark: [], digest: 'd1', totalEstimatedTokens: 40,
+      blocks: [
+        mkBlock('B5', 'dynamic', 'anti_pattern: 禁用流体类比'),
+        mkBlock('B1', 'static', 'persona: 温暖鼓励'),
+        mkBlock('B3', 'dynamic', 'localRubricOverlay: 必须写受力分析单位'),
+        mkBlock('B0', 'static', 'refusal: 不要直接给最终答案'),
+      ],
+    };
+    const copilot = PromptComposer.fromAssembledContext({ ...baseCtx, surface: 'copilot' }, { layer0: 'L0', includeDate: false });
+    expect(copilot.systemMessages[0]?.content).toContain('<data label="B0">');
+    expect(copilot.systemMessages[0]?.content).toContain('<data label="B1">');
+    expect(copilot.systemMessages[0]!.content.indexOf('B0')).toBeLessThan(copilot.systemMessages[0]!.content.indexOf('B1'));
+    expect(copilot.systemMessages[1]?.content).toContain('<data label="B3">');
+    expect(copilot.systemMessages[1]?.content).toContain('<data label="B5">');
+
+    const blind = PromptComposer.fromAssembledContext({ ...baseCtx, surface: 'blind_rehearsal' }, { layer0: 'L0', includeDate: false });
+    expect(blind.systemPrompt).not.toContain('温暖鼓励');
+    expect(blind.systemPrompt).toContain('anti_pattern: 禁用流体类比');
+    expect(blind.systemPrompt).toContain('localRubricOverlay: 必须写受力分析单位');
   });
 });
