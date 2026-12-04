@@ -1,9 +1,10 @@
 import { storeSettledValue } from '../../kernel/src/derivations/settled-value.ts';
 import { failTeachingWorkHost } from '../../kernel/src/studio-session-host.ts';
-import { TeachingError } from '../../executors/teaching/index.ts';
-import { turnTask } from '../../executors/teaching/model-routes.ts';
-import { executeCompanionTurn } from '../../executors/teaching/turn-companion.ts';
-import { companionForegroundSummary, createTurnProgressHandler, prepareTeachingTurn, runIntroTeachingTurn } from '../../executors/teaching/turn-context.ts';
+import { TeachingError } from '@mangekyo/executor-llm-transport';
+import { turnTask } from '@mangekyo/executor-llm-transport/routes';
+import { executeCompanionTurn } from '../../executors/teaching/skills/companion-skill.ts';
+import { runIntroTeachingTurn } from '../../executors/teaching/skills/intro-diagnostic-skill.ts';
+import { companionForegroundSummary, createTurnProgressHandler, prepareTeachingTurn } from '../../executors/teaching/turn-context.ts';
 import { embedTextsLocal } from '../../executors/memory-engine/embedding-client.ts';
 import { recordTeachingMemoryUse } from '../../executors/memory-engine/utilization.ts';
 import { createTeachingModelEffect } from '../../executors/teaching/turn-effect.ts';

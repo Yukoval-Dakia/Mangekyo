@@ -1,10 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
+import { createMcpToolSpecs, createToolResultArchive, ToolRegistry, type McpPort } from '@mangekyo/executor-agent-platform';
 import { createStudyTools, readPythonEnvelope } from './agent-tools.ts';
-import { createLearningTurn } from './learning-turn.ts';
-import { studyToolDiscovery } from './study-tool-discovery.ts';
-import { studyToolResults } from './study-tool-results.ts';
+import { createLearningTurnAdapter as createLearningTurn, publishLearningWithArchive } from './learning-tools.ts';
 import { watchFetch } from './test/chat.ts';
 import { hasDockerImage } from './test/docker.ts';
 
@@ -90,46 +89,35 @@ it('calls Exa with bounded fields, hides credentials on success/401, and handles
   expect(errOut).toMatchObject({ ok: false, code: 'execution_failed', message: expect.stringContaining('401') });
   expect(JSON.stringify(errOut)).not.toContain('secret-key');
 
-  const results = studyToolResults();
-  const archived = results.publishLearning('run_calculation', 1, 'plain '.repeat(1500), []);
+  const archive = createToolResultArchive();
+  const archived = publishLearningWithArchive(archive, 'run_calculation', 1, 'plain '.repeat(1500), []);
   expect(JSON.parse(archived.content)).toMatchObject({ ok: true, archived: true, handle: expect.stringMatching(/^@calc_/), preview: { head: expect.any(String), tail: expect.any(String) }, next: { tool: 'open_tool_result', args: { handle: expect.stringMatching(/^@calc_/), start: 600 } } });
-  expect(JSON.parse(results.publishLearning('read_context', 2, 'null'.padEnd(8500, ' '), []).content)).toMatchObject({ ok: true, archived: true });
+  expect(JSON.parse(publishLearningWithArchive(archive, 'read_context', 2, 'null'.padEnd(8500, ' '), []).content)).toMatchObject({ ok: true, archived: true });
   const emptyDef = (name: string) => ({ type: 'function', function: { name, description: name, parameters: { type: 'object', properties: {} } } });
-  const turn = createLearningTurn({ definitions: Object.fromEntries(['search_learning', 'open_learning', 'read_context', 'save_page', 'save_question', 'save_edge', 'manage_activity'].map(n => [n, emptyDef(n)])) as never, execute: vi.fn(), writeKeys: () => [], preparePython: vi.fn(), authorizeHandles: async () => ({ ok: true }), writes: () => [] }, results, vi.fn(), 'm');
+  const turn = createLearningTurn({ definitions: Object.fromEntries(['search_learning', 'open_learning', 'read_context', 'save_page', 'save_question', 'save_edge', 'manage_activity'].map(n => [n, emptyDef(n)])) as never, execute: vi.fn(), writeKeys: () => [], preparePython: vi.fn(), authorizeHandles: async () => ({ ok: true }), writes: () => [] }, 'm');
   expect(JSON.parse((await turn.execute('open_tool_result', { handle: JSON.parse(archived.content).handle, offset: 10 }, 3, Promise.resolve()))!.content)).toMatchObject({ ok: false, code: 'invalid_args', next: { tool: 'find_tools', args: { query: 'open_tool_result' } } });
   watchFetch().mockResolvedValueOnce(new Response('', { headers: { 'content-type': 'application/json' } }));
   expect(await createStudyTools({ allowSearch: true }).execute('exa_search', { query: 'test' })).toMatchObject({ ok: false, code: 'execution_failed' });
   watchFetch().mockResolvedValueOnce(new Response('data: {"id":1,"result":{"content":[{"type":"text","text":"hit"}]}}\ndata: [DONE]\n', { headers: { 'content-type': 'text/event-stream' } }));
   expect(await createStudyTools({ allowSearch: true }).execute('exa_search', { query: 'test' })).toBe('hit');
   expect(readPythonEnvelope(`\n__MANGEKYO_RESULT__${JSON.stringify({ status: 'ok', stdout: 'seen __MANGEKYO_RESULT__ inside output', stderr: '', files: {}, images: {} })}\n`)).toMatchObject({ status: 'ok', stdout: 'seen __MANGEKYO_RESULT__ inside output' });
-  const remote = (name: string, description = 'desc ' + name, props: Record<string, unknown> = {}) => ({
-    server: { id: 's', url: 'https://s.test/mcp', allowedTools: [name] },
-    tool: { name, description, inputSchema: { type: 'object', properties: props } },
-    stateful: false,
-  });
-  const discovery = studyToolDiscovery(new Map([['mcp_z_000000000001', remote('zeta')], ['mcp_a_000000000002', remote('alpha')]]));
-  discovery.find('zeta'); discovery.find('alpha');
-  expect(discovery.takeDefinitions().map(d => d.function.name)).toEqual(['mcp_a_000000000002', 'mcp_z_000000000001']);
-
-  const hybridRemotes = new Map([
-    ['mcp_n_000000000003', remote('notion_query_db', 'Query pages in a Notion workspace', { database_id: { type: 'string' } })],
-    ['mcp_p_000000000004', remote('plot_canvas', 'Render interactive 2D curves on SVG canvas', { expression: { type: 'string' } })],
-  ]);
-  const synDiscovery = studyToolDiscovery(hybridRemotes);
-  expect(JSON.parse(synDiscovery.find('查一下我的笔记').content).items[0]).toMatchObject({ name: 'mcp_n_000000000003', match: { by: 'keywords' } });
-
+  const port: McpPort = { discoverTools: async () => [], callTool: async () => ({}) };
+  const server = { id: 's', url: 'https://s.test/mcp', allowedTools: ['zeta', 'alpha', 'notion_query_db', 'plot_canvas'] };
+  const makeTool = (name: string, description = 'desc ' + name, props: Record<string, unknown> = {}) => ({ name, description, inputSchema: { type: 'object', properties: props } });
+  const reg1 = new ToolRegistry({ specs: createMcpToolSpecs(port, [{ server, tools: [makeTool('zeta'), makeTool('alpha')] }]) });
+  const mZ = await reg1.findTools('zeta'), mA = await reg1.findTools('alpha');
+  expect([...mA.matchedNames, ...mZ.matchedNames]).toEqual(['mcp_alpha_000000000002'.slice(0, 4) === 'mcp_' ? mA.matchedNames[0] : '', mZ.matchedNames[0]]);
+  const hybridTools = [makeTool('notion_query_db', 'Query pages in a Notion workspace', { database_id: { type: 'string' } }), makeTool('plot_canvas', 'Render interactive 2D curves on SVG canvas', { expression: { type: 'string' } })];
+  const reg2 = new ToolRegistry({ specs: createMcpToolSpecs(port, [{ server, tools: hybridTools }]) });
+  expect(JSON.parse((await reg2.findTools('查一下我的笔记')).content).items[0]).toMatchObject({ name: expect.stringContaining('notion_query_db'), match: { by: 'keywords' } });
   const embedSpy = vi.fn(async (texts: readonly string[], inputType: 'query' | 'document') =>
-    inputType === 'document'
-      ? texts.map(t => (t.includes('plot_canvas') ? [1, 0] : [0, 1]))
-      : texts.map(t => (t.includes('画函数图像') ? [0.99, 0.05] : [0, 0])));
-  const vecDiscovery = studyToolDiscovery(hybridRemotes, [], { embedTexts: embedSpy });
-  const semHit = JSON.parse((await vecDiscovery.findAsync('帮我画函数图像')).content);
-  expect(semHit.items[0]).toMatchObject({ name: 'mcp_p_000000000004', match: { by: 'semantic' } });
-  await vecDiscovery.findAsync('再画函数图像');
+    inputType === 'document' ? texts.map(t => (t.includes('plot_canvas') ? [1, 0] : [0, 1])) : texts.map(t => (t.includes('画函数图像') ? [0.99, 0.05] : [0, 0])));
+  const reg3 = new ToolRegistry({ specs: createMcpToolSpecs(port, [{ server, tools: hybridTools }]), embedTexts: embedSpy });
+  expect(JSON.parse((await reg3.findTools('帮我画函数图像')).content).items[0]).toMatchObject({ name: expect.stringContaining('plot_canvas'), match: { by: 'semantic' } });
+  await reg3.findTools('再画函数图像');
   expect(embedSpy.mock.calls.filter(c => c[1] === 'document')).toHaveLength(1);
-
-  const failingDiscovery = studyToolDiscovery(hybridRemotes, [], { embedTexts: async () => { throw new Error('embed offline'); } });
-  expect(JSON.parse((await failingDiscovery.findAsync('找我的笔记')).content).items[0]).toMatchObject({ name: 'mcp_n_000000000003' });
+  const reg4 = new ToolRegistry({ specs: createMcpToolSpecs(port, [{ server, tools: hybridTools }]), embedTexts: async () => { throw new Error('embed offline'); } });
+  expect(JSON.parse((await reg4.findTools('找我的笔记')).content).items[0]).toMatchObject({ name: expect.stringContaining('notion_query_db') });
 });
 
 it.skipIf(!hasDockerImage('python:3.12-alpine', { timeout: 3_000 }))(

@@ -1,7 +1,6 @@
 import type { Json, JsonObject } from '@mangekyo/kernel';
 import type { TeachingDependencies, TeachingModelStep, TeachingDispatch } from './index.ts';
-import { TeachingError } from './provider.ts';
-import { completionUsage } from './provider-stream.ts';
+import { completionUsage, TeachingError } from '@mangekyo/executor-llm-transport';
 
 type Invoke = Parameters<TeachingDependencies['runEffect']>[1];
 

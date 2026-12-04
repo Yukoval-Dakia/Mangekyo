@@ -12,7 +12,7 @@ import {
   scanKbHostContent, type GardeningCommandSpec, type VerifyContentUse,
 } from '../../modules/companion/kb-gardening-host.ts';
 import { captureSourceType } from '../../modules/capture/source.ts';
-import { transcribeSpeech } from '../../executors/teaching/speech-transcription.ts';
+import { transcribeSpeech } from '@mangekyo/executor-llm-transport/speech';
 import { endpointDigest, openStudioEndpointHost, readJsonBody, requestError, type RoutePack } from './endpoint-kit.ts';
 import { openTransparency } from './transparency.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';

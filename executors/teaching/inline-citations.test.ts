@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { collectAllowedCitationIds, sanitizeInlineCitations, stripIncompleteCiteSuffix } from './inline-citations.ts';
-import { companionInlineCitationGuidance } from './prompt.ts';
-import { runStudyAgent } from './study-agent.ts';
+import { companionInlineCitationGuidance } from './teaching-skills.ts';
+import { runCompanionAgent as runStudyAgent } from './skills/companion-skill.ts';
 import { bodyOf, deps, providerModel, responseFrame, sseResponse, watchFetch } from './test/chat.ts';
 
 const validA = '01ARZ3NDEKTSV4RRFFQ69G5FAV', validB = '01BX5ZZKBKACTAV9WEVGEMMVRY', fakeId = '01HZYX1234567890ABCDEFGHJK';

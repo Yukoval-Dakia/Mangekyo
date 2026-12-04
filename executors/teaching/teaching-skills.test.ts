@@ -3,8 +3,8 @@ import { composeCompanionSystemPrompt, inferTeachingCraftSignals, renderStudyMet
 import { companionCrisisGuidance } from './crisis-support.ts';
 import { firstTurnJitMessages } from './first-turn-jit.ts';
 import { classifyArtifactPedagogicalRole, type InteractiveArtifactV1 } from './interactive-artifact.ts';
-import { LIVING_ASSET_EXPANDER_PLANNING, LIVING_ASSET_EXPANDER_PLAYBOOKS, livingAssetExpanderTask } from './living-mine-worker.ts';
-import { classroomExplanationCraftGuidance, companionGenerativeUiGuidance } from './prompt.ts';
+import { LIVING_ASSET_EXPANDER_PLANNING, LIVING_ASSET_EXPANDER_PLAYBOOKS, livingAssetExpanderTask } from './skills/living-mine-skill.ts';
+import { classroomExplanationCraftGuidance, companionGenerativeUiGuidance } from './teaching-skills.ts';
 import { prepareAgentLesson, prepareLesson } from './study-kit.ts';
 import { bodyOf, deps, providerModel, watchFetch } from './test/chat.ts';
 

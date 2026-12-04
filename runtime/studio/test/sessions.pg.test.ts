@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect } from 'vitest';
+import { globalTurnSteeringRegistry } from '@mangekyo/executor-agent-platform';
 import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
 import { commandId } from '../../../kernel/src/declarations/ids.ts';
 import type { Db } from '../../../kernel/src/db/types.ts';
@@ -12,6 +13,7 @@ import { attachmentCurrent } from '../reading.ts';
 import { getSession, openStudio, readOwnStudyTurn } from '../sessions.ts';
 import { loadStudioTestModules, studioFactEpoch, studioTestCommands } from './modules.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
+import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 import { seedStudioReply, studioPgTest } from './fixtures/studio-pg.ts';
 
 const baseUrl = 'http://127.0.0.1:9/v1', credRev = 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7';
@@ -124,4 +126,26 @@ studioPgTest('enables workspace tools for authorized attachment turns and serves
 
   await send('activity.correctIntakeText', 'correct-full', { materialId: fullId, intakeId: stableId('intake-document', fullId), expectedRev: 1, text: '更正后的正文。' });
   expect(await db.snapshot({ learner: studioLearner }, tx => attachmentCurrent(tx, firstTurn))).toBe(false);
+});
+
+studioPgTest('steers pending companion turn with HTTP 202 instead of 409 and deduplicates by requestId', async db => {
+  const [activity] = await loadStudioTestModules('activity');
+  access(false);
+  const studio = await openStudio(db, activity);
+  const { origin, close } = await startStudioHttp(db, {}, { sessions: studio });
+  const api = studioJsonApi<Record<string, any>>(origin);
+  try {
+    const started = await api('POST', '/api/sessions', { caseId: 'companion', question: '帮我讲牛顿定律', requestId: 'req-steer-init' });
+    expect(started.status).toBe(202);
+    const turnId = String(started.body.id);
+    const steered = await api('POST', `/api/sessions/${turnId}/answers`, { parentId: turnId, answer: '补充约束：忽略摩擦', requestId: 'req-steer-1' });
+    expect(steered).toMatchObject({ status: 202, body: { currentTurnId: turnId, status: 'pending' } });
+    expect((await api('POST', `/api/sessions/${turnId}/answers`, { parentId: turnId, answer: '补充约束：忽略摩擦', requestId: 'req-steer-1' })).status).toBe(202);
+    expect((await api('POST', `/api/sessions/${turnId}/answers`, { parentId: turnId, answer: '不同内容', requestId: 'req-steer-1' })).status).toBe(409);
+    const reg = globalTurnSteeringRegistry.registerTurn(turnId);
+    expect(await reg.pollSteer()).toMatchObject([{ id: 'req-steer-1', kind: 'steer', text: '补充约束：忽略摩擦' }]);
+    globalTurnSteeringRegistry.unregisterTurn(turnId);
+  } finally {
+    await close();
+  }
 });

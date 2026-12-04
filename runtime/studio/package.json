@@ -3,8 +3,10 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@mangekyo/executor-agent-platform": "workspace:*",
     "@mangekyo/executor-code-sandbox": "workspace:*",
     "@mangekyo/executor-document-extraction": "workspace:*",
+    "@mangekyo/executor-llm-transport": "workspace:*",
     "@mangekyo/module-activity": "workspace:*",
     "@mangekyo/module-content": "workspace:*",
     "@temporalio/client": "1.26.0",

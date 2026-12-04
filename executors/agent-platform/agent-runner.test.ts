@@ -1,0 +1,416 @@
+import { describe, expect, it } from 'vitest';
+import type { CompletionTransport } from '@mangekyo/executor-llm-transport';
+import {
+  executeToolBatch,
+  manageAgentContextWindow,
+  runAgent,
+  runAgentStep,
+  runDualBlindSolve,
+  runStructuredSkill,
+  salvageTruncatedArray,
+  ToolRegistry,
+  TurnSteeringRegistry,
+  type AgentSpec,
+  type EffectLedgerPort,
+  type StructuredSkillSpec,
+} from './index.ts';
+
+function createMemoryLedger(): { ledger: EffectLedgerPort; executions: number } {
+  const store = new Map<string, string>();
+  const stats = { executions: 0 };
+  const ledger: EffectLedgerPort = {
+    async runEffect(req, invoke) {
+      const key = `${req.index}:${req.provider}:${req.requestDigest}`;
+      const hit = store.get(key);
+      if (hit !== undefined) return hit;
+      stats.executions += 1;
+      const result = await invoke(`req-${req.index}`);
+      store.set(key, result);
+      return result;
+    },
+    get executions() {
+      return stats.executions;
+    },
+  } as EffectLedgerPort & { executions: number };
+  return { ledger, get executions() { return stats.executions; } };
+}
+
+describe('@mangekyo/executor-agent-platform AgentRunner', () => {
+  it('injects mid-turn steer between tool execution and next round without HTTP 409', async () => {
+    const registry = new TurnSteeringRegistry();
+    const turnId = 'turn-steer-1';
+    let releaseTool!: () => void;
+    let markToolStarted!: () => void;
+    const toolStarted = new Promise<void>(resolve => { markToolStarted = resolve; });
+
+    const tools = new ToolRegistry({
+      specs: [{
+        name: 'read_note',
+        description: 'Read a note',
+        parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+        access: 'read',
+        label: '读取笔记',
+        async execute(args) {
+          markToolStarted();
+          await new Promise<void>(done => { releaseTool = done; });
+          return JSON.stringify({ id: args.id, text: '牛顿第一定律笔记' });
+        },
+      }],
+    });
+
+    const seenPayloads: Array<{ messages: Array<{ role: string; content: unknown }> }> = [];
+    let round = 0;
+    const transport: CompletionTransport = async (_ep, body) => {
+      const parsed = JSON.parse(body) as { messages: Array<{ role: string; content: unknown }> };
+      seenPayloads.push(parsed);
+      if (round++ === 0) {
+        return {
+          model: 'auto/deepseek-v4.1-flash',
+          toolCalls: [{ id: 'c1', type: 'function', function: { name: 'read_note', arguments: '{"id":"n1"}' } }],
+        };
+      }
+      return { model: 'auto/deepseek-v4.1-flash', content: '已按你的补充改讲牛顿第二定律。' };
+    };
+
+    const runPromise = runAgent(
+      {
+        id: 'companion-test',
+        buildInitialMessages: q => [{ role: 'user', content: q }],
+        tools: () => tools,
+        finalize: s => s.lastText,
+      },
+      '先看看笔记',
+      {
+        provider: { baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash' },
+        turnId,
+        steeringRegistry: registry,
+        transport,
+      },
+    );
+
+    await toolStarted;
+    const first = await registry.enqueueSteer(turnId, 'msg-1', '等等，我其实想问牛顿第二定律。');
+    const dup = await registry.enqueueSteer(turnId, 'msg-1', '等等，我其实想问牛顿第二定律。');
+    expect(first).toEqual({ accepted: true });
+    expect(dup).toEqual({ accepted: true, deduplicated: true });
+    releaseTool();
+
+    const res = await runPromise;
+    expect(res.output).toBe('已按你的补充改讲牛顿第二定律。');
+    const round1Msgs = seenPayloads[1]!.messages;
+    expect(round1Msgs.some(m => m.role === 'tool' && String(m.content).includes('牛顿第一定律笔记'))).toBe(true);
+    expect(round1Msgs.some(m => m.role === 'user' && m.content === '等等，我其实想问牛顿第二定律。')).toBe(true);
+
+    const tools2 = new ToolRegistry({
+      specs: [{
+        name: 'ping',
+        description: 'ping',
+        parameters: { type: 'object', properties: {} },
+        access: 'read',
+        label: 'ping',
+        execute: async () => 'pong',
+      }],
+    });
+    const reg2 = new TurnSteeringRegistry();
+    let r2 = 0;
+    const followUpRes = await runAgent(
+      {
+        id: 'follow-up-test',
+        buildInitialMessages: q => [{ role: 'user', content: q }],
+        tools: () => tools2,
+        finalize: s => s.lastText,
+      },
+      '你好',
+      {
+        provider: { baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash' },
+        turnId: 'turn-followup-1',
+        steeringRegistry: reg2,
+        transport: async () => {
+          r2 += 1;
+          if (r2 === 1) {
+            await reg2.enqueueFollowUp('turn-followup-1', 'fu-1', '顺便再出 1 道基础题。');
+            return { model: 'auto/deepseek-v4.1-flash', content: '第一轮答复' };
+          }
+          return { model: 'auto/deepseek-v4.1-flash', content: '第二轮跟进答复' };
+        },
+      },
+    );
+    expect(r2).toBe(2);
+    expect(followUpRes.output).toBe('第二轮跟进答复');
+  });
+
+  it('supports finishTurn single_step Temporal handoff and EffectLedger replay with 0 duplicate provider calls', async () => {
+    const ledger = createMemoryLedger();
+    let providerCalls = 0;
+    let toolCalls = 0;
+
+    const tools = new ToolRegistry({
+      specs: [{
+        name: 'calc',
+        description: 'compute',
+        parameters: { type: 'object', properties: { x: { type: 'number' } } },
+        access: 'serial',
+        label: '计算',
+        execute: async args => {
+          toolCalls += 1;
+          return JSON.stringify({ result: Number(args.x) * 2 });
+        },
+      }],
+    });
+
+    const transport: CompletionTransport = async (_ep, body) => {
+      providerCalls += 1;
+      const parsed = JSON.parse(body) as { messages: Array<{ role: string }> };
+      if (!parsed.messages.some(m => m.role === 'tool')) {
+        return {
+          model: 'auto/deepseek-v4.1-flash',
+          usage: { prompt_tokens: 10, completion_tokens: 5 },
+          toolCalls: [{ id: 't1', type: 'function', function: { name: 'calc', arguments: '{"x":21}' } }],
+        };
+      }
+      return {
+        model: 'auto/deepseek-v4.1-flash',
+        usage: { prompt_tokens: 20, completion_tokens: 8 },
+        content: '结果是 42。',
+      };
+    };
+
+    const spec: AgentSpec<string, string> = {
+      id: 'temporal-step',
+      buildInitialMessages: q => [{ role: 'user', content: q }],
+      tools: () => tools,
+      finalize: s => s.lastText,
+    };
+
+    const step0 = await runAgentStep(null, spec, '算 21*2', {
+      provider: { baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash' },
+      stepMode: 'single_step',
+      effectLedger: ledger.ledger,
+      transport,
+    });
+    expect(step0.kind).toBe('continue');
+    if (step0.kind !== 'continue') throw new Error('Expected continue');
+
+    // Simulate Temporal serialization + worker crash/replay of step 0 before step 1
+    const serialized = JSON.parse(JSON.stringify(step0.state)) as typeof step0.state;
+    const replayStep0 = await runAgentStep(null, spec, '算 21*2', {
+      provider: { baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash' },
+      stepMode: 'single_step',
+      effectLedger: ledger.ledger,
+      transport,
+    });
+    expect(replayStep0.kind).toBe('continue');
+    expect(providerCalls).toBe(1);
+    expect(toolCalls).toBe(1);
+
+    const step1 = await runAgentStep(serialized, spec, '算 21*2', {
+      provider: { baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash' },
+      stepMode: 'single_step',
+      effectLedger: ledger.ledger,
+      transport,
+    });
+    expect(step1.kind).toBe('done');
+    if (step1.kind !== 'done') throw new Error('Expected done');
+    expect(step1.result.output).toBe('结果是 42。');
+    expect(step1.result.usage.inputTokens).toBe(30);
+    expect(providerCalls).toBe(2);
+    expect(toolCalls).toBe(1);
+  });
+
+  it('prunes/compacts context via transformContext and enforces executeToolBatch read/write barriers', async () => {
+    const order: string[] = [];
+    const calls = [
+      { id: 'r1', access: 'read' as const },
+      { id: 'r2', access: 'read' as const },
+      { id: 'w1', access: ['page:1'] as const },
+      { id: 'w2', access: ['page:2'] as const },
+      { id: 'w3', access: ['page:1'] as const },
+    ];
+    const appended: string[] = [];
+    await executeToolBatch(calls, {
+      access: c => c.access,
+      readLimit: 4,
+      async execute(c) {
+        order.push(`start:${c.id}`);
+        if (c.id === 'w1') await new Promise(r => setTimeout(r, 15));
+        order.push(`end:${c.id}`);
+        return c.id;
+      },
+      append(c, res) {
+        appended.push(`${c.id}=${res}`);
+      },
+    });
+    expect(appended).toEqual(['r1=r1', 'r2=r2', 'w1=w1', 'w2=w2', 'w3=w3']);
+    // w3 shares key 'page:1' with w1, so w3 must start after w1 ends
+    expect(order.indexOf('start:w3')).toBeGreaterThan(order.indexOf('end:w1'));
+
+    let sawCompactPrompt = false;
+    const res = await runAgent(
+      {
+        id: 'compact-test',
+        buildInitialMessages: () => [
+          { role: 'system', content: '系统规则' },
+          ...Array.from({ length: 12 }, (_, i) => ([
+            { role: 'user' as const, content: `问题 ${i}: ` + '详细推导力学能量守恒与动量守恒边界条件。'.repeat(25) },
+            { role: 'assistant' as const, content: `回答 ${i}: ` + '先画受力分析图并检查冲量条件。'.repeat(25) },
+          ])).flat(),
+          { role: 'user', content: '总结一下' },
+        ],
+        finalize: s => s.lastText,
+      },
+      null,
+      {
+        provider: {
+          baseUrl: 'https://api.example.com/v1',
+          model: 'gpt-4o',
+          capabilities: { contextWindow: 4_096, maxOutputTokens: 1_024, autoCompactTokenLimit: 2_400, supportsVision: false, supportsReasoning: false, supportsTools: true },
+        },
+        transport: async (_ep, body) => {
+          const parsed = JSON.parse(body) as { messages: Array<{ content: string }> };
+          sawCompactPrompt = parsed.messages.some(m => String(m.content).includes('上下文自动压缩摘要'));
+          return { model: 'gpt-4o', content: '已总结' };
+        },
+      },
+    );
+    expect(sawCompactPrompt).toBe(true);
+    expect(res.output).toBe('已总结');
+  });
+
+  it('runs StructuredSkill (background cap, empty/repair retry, salvage) and DualBlindSolve', async () => {
+    const skill: StructuredSkillSpec<string, { items: Array<{ n: number }> }> = {
+      id: 'bg-extract',
+      mode: 'background',
+      maxTokens: 1_024,
+      retryOnEmpty: 1,
+      retryOnTruncated: true,
+      buildPrompt: q => [{ role: 'user', content: q }],
+      parse: obj => ({ items: Array.isArray(obj.items) ? (obj.items as Array<{ n: number }>) : [] }),
+      salvageTruncated: raw => salvageTruncatedArray(raw, 'items'),
+    };
+    let attempt = 0;
+    const res = await runStructuredSkill(skill, 'extract', {
+      provider: { baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash', reasoningEffort: 'high' },
+      transport: async (_ep, body) => {
+        const parsed = JSON.parse(body) as { reasoning_effort?: string };
+        expect(parsed.reasoning_effort).toBe('low');
+        attempt += 1;
+        if (attempt === 1) return { model: 'auto/deepseek-v4.1-flash', content: '   ' };
+        if (attempt === 2) return { model: 'auto/deepseek-v4.1-flash', content: 'not json' };
+        return { model: 'auto/deepseek-v4.1-flash', content: '{"items":[{"n":7}]}' };
+      },
+    });
+    expect(res.output.items).toEqual([{ n: 7 }]);
+
+    const blindSolver = (id: string): StructuredSkillSpec<string, string> => ({
+      id,
+      buildPrompt: q => [{ role: 'user', content: q }],
+      parse: obj => String(obj.answer ?? ''),
+    });
+    const blind = await runDualBlindSolve(
+      { draft: '2+2=?', solvers: [blindSolver('s1'), blindSolver('s2')], equivalent: (a, b) => a === b },
+      {
+        provider: { baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash' },
+        transport: async () => ({ model: 'auto/deepseek-v4.1-flash', content: '{"answer":"4"}' }),
+      },
+    );
+    expect(blind.agreed).toBe(true);
+    expect(blind.solverAnswers).toEqual(['4', '4']);
+  });
+
+  it('prunes/truncates current-turn oversized tool outputs and avoids EffectLedger index collision at 15 tool calls', async () => {
+    const big = 'A'.repeat(25_000);
+    const managed = manageAgentContextWindow(
+      [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: 'analyze this' },
+        { role: 'assistant', content: null, tool_calls: [{ id: 't1', type: 'function', function: { name: 'noop', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 't1', name: 'noop', content: big },
+        { role: 'assistant', content: null, tool_calls: [{ id: 't2', type: 'function', function: { name: 'noop', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 't2', name: 'noop', content: big },
+      ],
+      { contextWindow: 8_192, maxOutputTokens: 1_024, autoCompactTokenLimit: 6_000 },
+    );
+    expect(managed.estimatedTokens).toBeLessThanOrEqual(6_000);
+    expect(managed.prunedToolMessages).toBeGreaterThanOrEqual(1);
+    const seenToolCallIds = new Set<string>();
+    for (const m of managed.messages) {
+      if (m.role === 'assistant' && Array.isArray(m.tool_calls)) {
+        for (const tc of m.tool_calls as Array<{ id: string }>) seenToolCallIds.add(tc.id);
+      } else if (m.role === 'tool') {
+        expect(seenToolCallIds.has(m.tool_call_id ?? '')).toBe(true);
+      }
+    }
+
+    const recorded = new Map<number, string>();
+    const ledger: EffectLedgerPort = {
+      async runEffect(req, invoke) {
+        const prev = recorded.get(req.index);
+        if (prev !== undefined) throw new Error(`EffectLedger index ${req.index} collided: prev=${prev} vs curr=${req.provider}`);
+        recorded.set(req.index, req.provider);
+        return invoke(`req-${req.index}`);
+      },
+    };
+    const tools = new ToolRegistry({
+      specs: [{ name: 'noop', description: 'noop', parameters: { type: 'object', properties: {} }, access: 'read', label: 'noop', execute: async () => 'ok' }],
+    });
+    let round = 0;
+    const out = await runAgent(
+      { id: 'collision-test', toolCallBudget: 20, buildInitialMessages: () => [{ role: 'user', content: 'go' }], tools: () => tools, finalize: s => s.lastText },
+      null,
+      {
+        provider: { baseUrl: 'https://api.example.com/v1', model: 'gpt-4o' },
+        turnId: 'collision-turn',
+        effectLedger: ledger,
+        transport: async () => round++ === 0
+          ? { model: 'gpt-4o', toolCalls: Array.from({ length: 15 }, (_, i) => ({ id: `c${i}`, type: 'function' as const, function: { name: 'noop', arguments: '{}' } })) }
+          : { model: 'gpt-4o', content: 'done' },
+      },
+    );
+    expect(out.output).toBe('done');
+    expect(recorded.size).toBe(19);
+
+    const burst = manageAgentContextWindow(
+      [
+        { role: 'system', content: 'S'.repeat(4_000) },
+        ...Array.from({ length: 10 }, () => [{ role: 'user' as const, content: '物'.repeat(120) }, { role: 'assistant' as const, content: '理'.repeat(120) }]).flat(),
+        { role: 'assistant', content: null, tool_calls: Array.from({ length: 15 }, (_, i) => ({ id: `b${i}`, type: 'function', function: { name: 'noop', arguments: '{}' } })) },
+        ...Array.from({ length: 15 }, (_, i) => ({ role: 'tool' as const, tool_call_id: `b${i}`, name: 'noop', content: '题'.repeat(219) })),
+      ],
+      { contextWindow: 4_096, maxOutputTokens: 1_024, autoCompactTokenLimit: 2_048 },
+    );
+    expect(burst.estimatedTokens).toBeLessThanOrEqual(2_048);
+
+    const strictStore = new Map<number, { digest: string; result: string }>();
+    let transportCalls = 0;
+    const strictLedger: EffectLedgerPort = {
+      async runEffect(req, invoke) {
+        const hit = strictStore.get(req.index);
+        if (hit) {
+          if (hit.digest !== req.requestDigest) throw new Error(`EffectIdentityMismatch at index ${req.index}`);
+          return hit.result;
+        }
+        const result = await invoke(`req-${req.index}`);
+        strictStore.set(req.index, { digest: req.requestDigest, result });
+        return result;
+      },
+    };
+    const fallbackSpec: AgentSpec<null, string> = {
+      id: 'fallback-400-test',
+      fallbackToJsonOnTool400: true,
+      buildInitialMessages: () => [{ role: 'system', content: 'sys' }, { role: 'user', content: 'hi' }],
+      tools: () => tools,
+      finalize: s => s.lastText,
+    };
+    const fallbackTransport: CompletionTransport = async (_ep, body) => {
+      transportCalls += 1;
+      const parsed = JSON.parse(body) as { tools?: unknown[] };
+      if (parsed.tools?.length) return { rejectedHttpStatus: 400, rejectedReason: 'tools unsupported' };
+      return { model: 'gpt-4o', content: 'fallback ok' };
+    };
+    const first = await runAgent(fallbackSpec, null, { provider: { baseUrl: 'https://api.example.com/v1', model: 'gpt-4o' }, effectLedger: strictLedger, transport: fallbackTransport });
+    const replayed = await runAgent(fallbackSpec, null, { provider: { baseUrl: 'https://api.example.com/v1', model: 'gpt-4o' }, effectLedger: strictLedger, transport: fallbackTransport });
+    expect(first.output).toBe('fallback ok');
+    expect(replayed.output).toBe('fallback ok');
+    expect(transportCalls).toBe(2);
+  });
+});

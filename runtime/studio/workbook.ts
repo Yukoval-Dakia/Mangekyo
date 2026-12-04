@@ -1,6 +1,6 @@
 import { createPythonDeriverHost, type PythonDeriverHost } from '../../executors/python-deriver/host.ts';
-import { assessWithAgent } from '../../executors/teaching/assessment-agent.ts';
-import { TeachingError } from '../../executors/teaching/index.ts';
+import { assessWithAgent } from '../../executors/teaching/skills/assessment-skill.ts';
+import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { readFactType as factType } from '../../kernel/src/commands/fact-collection.ts';
 import { readRecordedCommand } from '../../kernel/src/commands/handle.ts';
 import {

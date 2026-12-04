@@ -58,7 +58,6 @@ const LEGACY_HOST_FILES = new Set([
   'modules/plan/exam-score-forecast-host.ts',
   'modules/plan/knowledge-graph-studio-host.ts',
   'modules/plan/micro-drill-host.ts',
-  'modules/plan/onboarding-host.ts',
   'modules/plan/organizer-host.ts',
   'modules/plan/presentation-studio-host.ts',
   'modules/plan/question-exposure-studio-host.ts',
@@ -76,7 +75,7 @@ const KERNEL_PACKAGE = '@mangekyo/kernel';
 const LEGACY_PACKED_COUNTS = new Map([
   ['modules/activity/workbook-capsules.ts', 1], ['modules/content/archetype-folding.ts', 1],
   ['modules/content/code-sandbox-contract.ts', 1], ['modules/content/dual-backtrace.ts', 1],
-  ['executors/document-extraction/vision-ocr.ts', 2], ['executors/teaching/onboarding-agent.ts', 2],
+  ['executors/document-extraction/vision-ocr.ts', 2],
   ['runtime/studio/http.ts', 1], ['runtime/studio/intake.ts', 2],
   ['runtime/studio/memory-gateway.ts', 1], ['runtime/studio/python-attempts.ts', 2],
   ['runtime/studio/research-correction.ts', 1], ['runtime/studio/research-triage-host.ts', 1],

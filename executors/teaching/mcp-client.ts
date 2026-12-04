@@ -1,5 +1,5 @@
 import {learningToolError} from './tool-error.ts';
-import {cancelBody, responseTooLarge, readBoundedText} from './bounded-response.ts';
+import { cancelBody, responseTooLarge, readBoundedText } from '@mangekyo/executor-llm-transport';
 import type {TeachingDispatch} from './index.ts';
 export type McpServer = {
   id: string;

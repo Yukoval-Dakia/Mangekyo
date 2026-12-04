@@ -14,8 +14,10 @@ import { requestWork } from '../../kernel/src/work/index.ts';
 import { parseManifest, type Db, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { introductoryStudyCases as cases } from '../../executors/teaching/examples.ts';
 export { introductoryStudyCases as cases } from '../../executors/teaching/examples.ts';
+import { globalTurnSteeringRegistry } from '@mangekyo/executor-agent-platform';
+import { turnTask } from '@mangekyo/executor-llm-transport/routes';
+import { publishTurnStreamActivity } from '../../kernel/src/stream-kit.ts';
 import type { WorkspaceWitness } from './workspace-agent.ts';
-import { turnTask } from '../../executors/teaching/model-routes.ts';
 import {
   mcpRevision, requiresAccountConfirmation, resolveMcpGrants, routeMatchesInput,
   sameRoute, workspaceGrantChecker, workspaceRouteRevision,
@@ -137,6 +139,7 @@ export async function openStudio(db: Db, activity: LoadedModule, { projectRecall
   const handle = host.boundHandler([activity, ...sources], hooks, undefined, { crossModuleWrites: { 'activity.submitTurn': { set_purpose: [materialType, intakeFactType] } } });
   await db.query('INSERT INTO learners(id) VALUES($1) ON CONFLICT DO NOTHING', [studioLearner]);
   await fenceTeachingCutoverHost(host.lockedTx, slotType, confirmAccount().message);
+  const steerReqs = new Map<string, { turnId: string; text: string }>();
   const submissionEngine = createTurnSubmissionEngine<CaseId, Awaited<ReturnType<typeof getSession>>, Awaited<ReturnType<typeof loadSettings>>>({
     readSubmittedTurn: id => readSubmittedTurnReplay(db, studioLearner, id), purpose, ulidExact,
     enableJit: typeof enableJit === 'function' ? enableJit : async () => enableJit,
@@ -148,7 +151,19 @@ export async function openStudio(db: Db, activity: LoadedModule, { projectRecall
     selectJitCounter: settings => studioJitCounter(jitCounters, settings),
     routeMatchesInput, sameRoute,
     openCurrentObject: (tx, cur, settings, wsRev) => readCurrentLearningObject(tx, cur, notionRecipient(modelRecipientId(settings, wsRev))),
-    mcpRevision, handleSubmit: handle, getSession: s => getSession(db, s, projectRecall),
+    mcpRevision, handleSubmit: handle,
+    async steerPendingTurn({ session, turnId, req, text }) {
+      const prior = steerReqs.get(req);
+      if (prior) {
+        if (prior.turnId !== turnId || prior.text !== text) throw new RequestError(409, '同一个提交标识已经用于不同内容。');
+        return getSession(db, session, projectRecall);
+      }
+      steerReqs.set(req, { turnId, text });
+      await globalTurnSteeringRegistry.enqueueSteer(turnId, req, text, { allowPreRegister: true });
+      await publishTurnStreamActivity(db, session, turnId, { kind: 'steer', delta: text }, studioLearner);
+      return getSession(db, session, projectRecall);
+    },
+    getSession: s => getSession(db, s, projectRecall),
   });
   return { classrooms: openClassrooms(db, activity, hooks), ...submissionEngine };
 }

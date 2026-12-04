@@ -26,8 +26,18 @@ export async function resolveVisionIntakeTarget(): Promise<{ config: VisionLlmCo
   if (fromEnv) return { config: fromEnv, route: 'env' };
   for (const task of ['vision', 'preparation', 'companion'] as const) {
     const s = await loadSettings(task).catch(() => null);
-    if (s?.baseUrl && s.model && s.protocol !== 'anthropic' && (s.capabilities?.supportsVision === true || !isWeakVisionModel(s.model)))
-      return { config: { baseUrl: s.baseUrl, ...(s.apiKey && { apiKey: s.apiKey }), model: s.model }, route: task };
+    const explicitVision = s?.capabilities?.source === 'manual' || s?.capabilities?.source === 'endpoint';
+    if (s?.baseUrl && s.model && ((explicitVision && s.capabilities?.supportsVision === true) || !isWeakVisionModel(s.model))) {
+      return {
+        config: {
+          baseUrl: s.baseUrl,
+          ...(s.apiKey && { apiKey: s.apiKey }),
+          ...(s.protocol && { protocol: s.protocol }),
+          model: s.model,
+        },
+        route: task,
+      };
+    }
   }
   return null;
 }

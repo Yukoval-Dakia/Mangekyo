@@ -1,4 +1,4 @@
-import type { ProviderProfile, ProviderProtocol, ProviderSettings } from './provider-settings.ts';
+import type { ProviderProfile, ProviderProtocol, ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 
 export const providerIdentifier = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/;
 

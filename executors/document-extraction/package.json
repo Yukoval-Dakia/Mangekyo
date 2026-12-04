@@ -12,6 +12,8 @@
     "./vision-ocr": "./vision-ocr.ts"
   },
   "dependencies": {
+    "@mangekyo/executor-llm-transport": "workspace:*",
+    "@mangekyo/executor-agent-platform": "workspace:*",
     "fflate": "0.8.3",
     "sharp": "0.35.5"
   }

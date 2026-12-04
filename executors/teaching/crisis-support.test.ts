@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import type { FactId, Tick } from '@mangekyo/kernel';
 import { carePauseSignal, companionCrisisGuidance, evaluateCrisisSupport, isSelfCrisisExpression } from './crisis-support.ts';
 import { runCompanionTurn } from './index.ts';
-import { executeCompanionTurn } from './turn-companion.ts';
+import { executeCompanionTurn } from './skills/companion-skill.ts';
 import { companionForegroundSummary, walkCompanionHistory, type GuardableTurn, type HistoryReply } from './turn-context.ts';
 import type { TurnWorkspaceWitness } from './turn-witness.ts';
 import { bodyOf, chatReply, deps, mockSettings, watchFetch } from './test/chat.ts';

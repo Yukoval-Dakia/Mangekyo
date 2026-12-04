@@ -3,7 +3,7 @@ import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
 import { factId, readAvailable, type Db, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { recordLocalRead } from '../../kernel/src/work/effects.ts';
 import { firstTurnJitMessages, type FirstTurnJitRoute, type FirstTurnJitSlots, type FirstTurnJitTokenizer, type JitEvidence } from '../../executors/teaching/first-turn-jit.ts';
-import { providerEndpoint, type TeachingProvider } from '../../executors/teaching/provider.ts';
+import { providerEndpoint, type TeachingProvider } from '@mangekyo/executor-llm-transport';
 import type { studyTurn } from '../../modules/activity/values.ts';
 import { workbookAttemptType } from '../../modules/activity/workbook-values.ts';
 import { readCurrentLearningObject } from './current-learning-object.ts';

@@ -1,9 +1,8 @@
 import { expect, it, vi } from 'vitest';
-import { anthropicRequestBody, readAnthropicCompletion } from './anthropic-provider.ts';
-import { requestCompletion } from './provider.ts';
-import { readProviderCompletion } from './provider-stream.ts';
-import { runStudyAgent } from './study-agent.ts';
-import { generateResearchDraft } from './research-worker.ts';
+import { readProviderCompletion, requestCompletion } from '@mangekyo/executor-llm-transport';
+import { anthropicRequestBody, readAnthropicCompletion } from '@mangekyo/executor-llm-transport/anthropic';
+import { runCompanionAgent as runStudyAgent } from './skills/companion-skill.ts';
+import { generateResearchDraft } from './skills/research-draft-skill.ts';
 import { anthropicBlock, bodyOf, deps, providerModel, responseFrame, sseEvent, sseResponse, toolCall, watchFetch } from './test/chat.ts';
 
 const anthropicProvider = { baseUrl: 'https://api.anthropic.test/v1', protocol: 'anthropic' as const, model: 'claude-sonnet-5', reasoningEffort: 'default' };

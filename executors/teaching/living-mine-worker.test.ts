@@ -1,6 +1,6 @@
 import {expect, it, vi} from 'vitest';
-import {compressChapterEmergencyCard, runRetroactiveReinterpretation} from './living-mine-worker.ts';
-import type {BackgroundLlmTransport} from './background-llm.ts'; const provider = {baseUrl: 'http://127.0.0.1:3425/v1', model: 'proxy/m1'};
+import { compressChapterEmergencyCard, runRetroactiveReinterpretation } from './skills/living-mine-skill.ts';
+import type { BackgroundLlmTransport } from './authoring-shared.ts'; const provider = {baseUrl: 'http://127.0.0.1:3425/v1', model: 'proxy/m1'};
 const llm = (draft: object): BackgroundLlmTransport => async () => ({model: 'proxy/m1', content: JSON.stringify(draft), usage: {prompt_tokens: 7, completion_tokens: 5}});
 it('retroactive reinterpretation rejects empty input before LLM and strips hallucinated, frozen, and sticky writes', async () => {
   const transport = vi.fn(llm({proposals: [{attemptId: 'a1', targetSlot: 'derived_error_analysis', content: '跳读限制词导致条件漏用', rationale: '两科证据一致', confidence: 0.8}, {attemptId: 'ghost', targetSlot: 'metacognitive_link', content: 'x', rationale: 'x'}, {attemptId: 'a1', targetSlot: 'sticky_note', content: 'x', rationale: 'x'}, {attemptId: 'a1', targetSlot: 'reinterpretation_note', content: 'x', rationale: 'x', learnerAnswer: '篡改'}]}));

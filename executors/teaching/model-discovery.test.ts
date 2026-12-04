@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { computeContextBudget, manageAgentContextWindow, type ContextMessageLike } from './context-manager.ts';
-import { discoverProviderModels, inferModelCapabilities, parseDiscoveredModel } from './model-discovery.ts';
-import { profileFor } from './provider.ts';
-import { defaultStored, flatten, mergeSettings } from './provider-settings.ts';
+import { computeContextBudget, manageAgentContextWindow, type ContextMessageLike } from '@mangekyo/executor-agent-platform';
+import { discoverProviderModels, inferModelCapabilities, parseDiscoveredModel } from '@mangekyo/executor-llm-transport/discovery';
+import { profileFor } from '@mangekyo/executor-llm-transport';
+import { defaultStored, flatten, mergeSettings } from '@mangekyo/executor-llm-transport/settings';
 
 describe('model-discovery & frontier context management', () => {
   it('discovers Magpie/OpenRouter/Anthropic models, merges endpoint metadata with catalog, and blocks unsafe URLs', async () => {

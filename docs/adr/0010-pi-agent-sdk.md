@@ -1,5 +1,7 @@
 # 采用 Pi 作为 Agent SDK
 
+> **Status: Superseded by [ADR-0014](0014-unified-agent-platform.md)**（2026-12-04：以仓库自研 `AgentPlatform` 统一替代外部 Pi Agent SDK 选型，保留 Temporal 耐久边界与 `finishTurn` 语义）。
+
 2026-11-19｜已决定。Owner 选择 Pi，以保留模型、上下文和工具的自定义空间。此决定适用于单元 12 的会话宿主及在其上运行的常驻教研。[完整设计](../design/agent-harness-and-tools.md) · [源码对照](../design/agent-harness-source-review.md)
 
 > **2026-11-28 现状备注**：`@mangekyo/teaching` 当前 `executors/teaching/package.json` 仅依赖 `@mangekyo/kernel`，现阶段以工作区内置轻量 harness 落地回合与工具循环，尚未引入外部 Pi npm 包；同时继续保留本 ADR-0010 的架构边界约定。

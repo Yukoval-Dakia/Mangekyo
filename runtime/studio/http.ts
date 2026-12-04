@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import type { PythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import { offlineCrisisSupportCard } from '../../executors/teaching/crisis-support.ts';
 import { browseMcpTools } from '../../executors/teaching/mcp-client.ts';
-import { discoverProviderModels } from '../../executors/teaching/model-discovery.ts';
+import { discoverProviderModels } from '@mangekyo/executor-llm-transport/discovery';
 import { exportLearnerArchive } from '../../kernel/src/export-archive.ts';
 import { createLocalSpaHttpServer } from '../../kernel/src/http-kit.ts';
 import type { Db, DeclarationSurface, DurableJobManager } from '../../kernel/src/host-api.ts';
@@ -92,9 +92,7 @@ export function serve(
   const ob = student.onboarding;
   if (ob) {
     get('/api/onboarding/status', () => ob.status());
-    post('/api/onboarding/propose', input => student.jobs ? student.jobs.runAndWait('onboarding', input) : ob.propose(input));
-    raw('POST', '/api/onboarding/propose/stream', async (req, res) => ob.proposeStream(await readJsonBody(req), req, res));
-    post('/api/onboarding/apply', input => ob.apply(input));
+    post('/api/onboarding/undo', input => ob.undo(input));
   }
   get('/api/ai/activity', () => transparency.aiActivity()); get('/api/knowledge/graph', (_p, url) => transparency.knowledgeGraph(url.searchParams));
   raw('POST', '/api/knowledge/graph/:seg/quick-paper', async (req, res, [id]) => {

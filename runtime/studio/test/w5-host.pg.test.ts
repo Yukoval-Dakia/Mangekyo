@@ -1,7 +1,5 @@
 import { openLearningTools } from '../learning-tools.ts';
-import { createLearningTurn } from '../../../executors/teaching/learning-turn.ts';
-import { studyToolDiscovery } from '../../../executors/teaching/study-tool-discovery.ts';
-import { studyToolResults } from '../../../executors/teaching/study-tool-results.ts';
+import { createLearningTurnAdapter as createLearningTurn } from '../../../executors/teaching/learning-tools.ts';
 import { expect } from 'vitest';
 import { createCommandReadContext } from '../../../kernel/src/index.ts';
 import { requestWork } from '../../../kernel/src/work/index.ts';
@@ -57,9 +55,9 @@ studioPgTest('W5 host: study-method library, cross-template undo isolation, re-s
       const turn = stableId('g4', 'save-method'), confirmation = '请保存修订后的预测独立检验第二版';
       await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => seedFact(tx, tick, turn, 'activity.studyTurn', { sessionId: turn, parentId: null, caseId: 'companion', answer: confirmation, model: 'm', baseUrl: 'http://x' })));
       const tools = openLearningTools({ db, turn, manageBeliefs: false, methodTemplates: true, workspace: { writes: () => [] } as never, maySend: () => true, authorize: async () => {}, authorizeRemote: async () => true, track: () => {}, trackRetention: () => {}, readContext: async () => undefined, onDelivered: () => {}, saveBelief: async () => '' });
-      const learning = createLearningTurn(tools, studyToolResults(), async (_, invoke) => invoke('r'), 'm'), discovery = studyToolDiscovery(new Map(), learning.discoverable);
-      discovery.find('save_method_template');
-      expect(discovery.takeDefinitions().map(tool => tool.function.name)).toEqual(['save_method_template']);
+      const learning = createLearningTurn(tools, 'm');
+      const found = await learning.registry.findTools('save_method_template');
+      expect(found.matchedNames).toEqual(['save_method_template']);
       const args = { ...templatePayload({ version: 2, replacesVersion: 1, name: '预测独立检验第二版' }), confirmedExcerpt: confirmation };
       const invoke = async (stepIndex: number, confirmedExcerpt: string) => JSON.parse((await learning.execute('save_method_template', { ...args, confirmedExcerpt }, stepIndex, Promise.resolve()))!.content);
       expect(await invoke(1, '模型杜撰的确认')).toMatchObject({ ok: false, code: 'invalid_args' });

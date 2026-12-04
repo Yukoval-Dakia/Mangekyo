@@ -3,8 +3,8 @@ import { assertDeletionWatermark, deletionWatermark } from '../../kernel/src/lif
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { recordLocalRead } from '../../kernel/src/work/effects.ts';
 import type { PythonDeriverHost } from '../../executors/python-deriver/host.ts';
-import type { ProviderSettings } from '../../executors/teaching/provider-settings.ts';
-import { authorQuestionsWithModel, type PythonCheckVerifier } from '../../executors/teaching/question-author.ts';
+import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
+import { authorQuestionsWithModel, type PythonCheckVerifier } from '../../executors/teaching/skills/question-author-skill.ts';
 import {
   bankProposalView, inspectTeachingBankQuestion, parsePaper, parseProposal, questionSourceMaterialIds,
   recordedReferences, selectBankQuestions, storedIqdbQuestionView, type QuestionRef,

@@ -1,4 +1,4 @@
-import { assessWithAgent } from '../../executors/teaching/assessment-agent.ts';
+import { assessWithAgent } from '../../executors/teaching/skills/assessment-skill.ts';
 import { openWorkbookAppealHost } from '../../modules/companion/workbook-appeal-host.ts';
 import type { CommandHooks, Db, DbTransaction, ReadTransaction } from '../../kernel/src/host-api.ts';
 import { gatherExamPacingSlice, verifyExamPacingSlice, type ExamPacingSliceDeps } from '../../modules/activity/exam-pacing-slice.ts';

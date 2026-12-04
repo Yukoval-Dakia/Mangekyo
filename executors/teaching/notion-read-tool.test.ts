@@ -1,7 +1,5 @@
 import {expect, it} from 'vitest';
-import {createLearningTurn} from './learning-turn.ts';
-import {learningHostDefinitions, learningToolFallback, toolFailure, type LearningTools} from './learning-tools.ts';
-import {studyToolResults} from './study-tool-results.ts';
+import { createLearningTurnAdapter as createLearningTurn, learningHostDefinitions, learningToolFallback, toolFailure, type LearningTools } from './learning-tools.ts';
 import {executeNotionRead, notionReadDefinition, notionReadWriteKeys, parseNotionReadArgs,
   type NotionReadHostPort, type NotionReadOutput} from './notion-read-tool.ts';
 
@@ -20,7 +18,7 @@ it('keeps notion_read on demand, read-only, validated and mapped', async () => {
     authorizeHandles: async () => ({ok:true}),
     writes: () => [],
   };
-  const learning = createLearningTurn(host, studyToolResults(), async (_, invoke) => invoke(String(0)), 'm');
+  const learning = createLearningTurn(host, 'm');
   expect(learning.resident.map(definition => definition.function.name)).not.toContain('notion_read');
   expect(learning.discoverable.map(definition => definition.function.name)).toContain('notion_read');
   expect(notionReadWriteKeys()).toEqual([]);
@@ -63,7 +61,7 @@ it('materializes a long read then rejects its handle after revocation', async ()
       learningToolFallback('open_tool_result')) : {ok:true},
     writes: () => [],
   };
-  const learning = createLearningTurn(host, studyToolResults(), async (_, invoke) => invoke(String(0)), 'm');
+  const learning = createLearningTurn(host, 'm');
   const read = await learning.execute('notion_read', {source_id:'s', block_ids:['p']}, 1, Promise.resolve()) as {content:string};
   const payload = JSON.parse(read.content);
   const handle = payload.handle as string;

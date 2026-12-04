@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { checkProviderOutcome, requestCompletion } from './provider.ts';
-import { createStreamWatchdog, runWithWatchdog } from './stream-watchdog.ts';
+import { checkProviderOutcome, createStreamWatchdog, requestCompletion, runWithWatchdog } from '@mangekyo/executor-llm-transport';
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const enc = new TextEncoder();

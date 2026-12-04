@@ -1,8 +1,8 @@
 import type { Json, JsonObject } from '@mangekyo/kernel';
 import { teachingEffectStep } from './effect-step.ts';
 import type { TeachingDependencies, TeachingDispatch, TeachingModelStep } from './index.ts';
-import { TeachingError } from './provider.ts';
-import type { ProviderSettings } from './provider-settings.ts';
+import { TeachingError } from '@mangekyo/executor-llm-transport';
+import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import { ChangedEvidence, UncertainEffect } from './turn-errors.ts';
 import { validateStepDispatchRules, type GuardableTurn } from './turn-context.ts';
 import type { TurnWitnessLedger } from './turn-witness.ts';

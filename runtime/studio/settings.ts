@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { lockLearner, type Db, type DbTransaction } from '../../kernel/src/host-api.ts';
-import type { ModelTask } from '../../executors/teaching/model-routes.ts';
-import { readJsonConfig, writeJsonConfig } from '../../executors/teaching/local-config.ts';
+import type { ModelTask } from '@mangekyo/executor-llm-transport/routes';
+import { readJsonConfig, writeJsonConfig } from '@mangekyo/executor-llm-transport/local-config';
 import { autoAuthorizeActiveRoute, defaultStored as defaultWorkspaceAccess, normalizeStored as normalizeWorkspaceAccess } from '../../executors/teaching/workspace-provider-grants.ts';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import {completeReplacement, defaultStored as defaultProviderSettings, flatten, mergeSettings, normalizeSaved, providerAccount, publicSettings, type ProviderAccount, type ProviderSettings} from '../../executors/teaching/provider-settings.ts';
+import {completeReplacement, defaultStored as defaultProviderSettings, flatten, mergeSettings, normalizeSaved, providerAccount, publicSettings, type ProviderAccount, type ProviderSettings} from '@mangekyo/executor-llm-transport/settings';
 import { studioHost } from './identity.ts';
-export { providerAccount, publicSettings } from '../../executors/teaching/provider-settings.ts';
-export type { ProviderAccount, ProviderProfile, ProviderProtocol, ProviderSettings, McpServer } from '../../executors/teaching/provider-settings.ts';
+export { providerAccount, publicSettings } from '@mangekyo/executor-llm-transport/settings';
+export type { ProviderAccount, ProviderProfile, ProviderProtocol, ProviderSettings, McpServer } from '@mangekyo/executor-llm-transport/settings';
 
 const defaultStored = () => defaultProviderSettings(process.env.MANGEKYO_LLM_BASE_URL, process.env.MANGEKYO_LLM_API_KEY);
 

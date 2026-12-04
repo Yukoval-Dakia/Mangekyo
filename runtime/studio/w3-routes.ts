@@ -3,9 +3,9 @@ import {
   isFactNotFound, isFactReadDenied, isFactUnavailable, readable, readEffectReceipt, type Db, type DurableJobManager, type Json,
 } from '../../kernel/src/host-api.ts';
 import { recordCompletedEffect } from '../../kernel/src/work/effects.ts';
-import { generateMasteryBridgeAnalogy, generateSpotTheFlawActivity } from '../../executors/teaching/adversarial-activity.ts';
-import type { BackgroundLlmTransport } from '../../executors/teaching/background-llm.ts';
-import type { ProviderSettings } from '../../executors/teaching/provider-settings.ts';
+import { generateMasteryBridgeAnalogy, generateSpotTheFlawActivity } from '../../executors/teaching/skills/adversarial-skill.ts';
+import type { BackgroundLlmTransport } from '../../executors/teaching/authoring-shared.ts';
+import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import { parseAdversarialInput, prepareAdversarialInput } from '../../modules/activity/adversarial-inputs.ts';
 import { excludeAttemptIdOf, loadPaperItemBacktrace } from '../../modules/activity/backtrace-evidence.ts';
 import {

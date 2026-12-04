@@ -1,9 +1,9 @@
 import {loadWorkspaceAccessRoutes, workspaceGrantRevision} from './workspace-access.ts';
-import { sameRoute } from '../../executors/teaching/provider-consent.ts';
-export { sameRoute, sameActiveProvider, resolveMcpGrants, mcpRevision, routeMatchesInput } from '../../executors/teaching/provider-consent.ts';
+import { sameRoute } from '@mangekyo/executor-llm-transport/consent';
+export { sameRoute, sameActiveProvider, resolveMcpGrants, mcpRevision, routeMatchesInput } from '@mangekyo/executor-llm-transport/consent';
 import type { ReadTransaction } from '../../kernel/src/index.ts';
 import { nextTurn, slotType, stableId } from './identity.ts';
-import { turnTask } from '../../executors/teaching/model-routes.ts';
+import { turnTask } from '@mangekyo/executor-llm-transport/routes';
 import { teachingOrigin } from './reading.ts';
 import type { studyTurn } from '../../modules/activity/values.ts';
 import { loadSettings } from './settings.ts';

@@ -5,4 +5,5 @@ export { ModalDialog, SideSheet, type SideSheetProps } from './Sheet';
 export { SegmentedItem, SegmentedList, SurfaceCard, type SurfacePad, type SurfaceTone } from './Surface';
 export { Chip, CiteBadge, type ChipTone } from './Chip';
 export { Banner, EmptyState, LoadingIndicator } from './StateBlock';
+export { DurableJobProgressBar, type DurableJobProgressBarProps } from './DurableJobProgressBar';
 export { Disclosure, type DisclosureProps } from './Disclosure';

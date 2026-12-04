@@ -23,9 +23,9 @@ import {
   type Json,
   type ReadTransaction,
 } from '../../kernel/src/host-api.ts';
-import { AuthoringError } from '../../executors/teaching/background-llm.ts';
-import type { ModelTask } from '../../executors/teaching/model-routes.ts';
-import { TeachingError } from '../../executors/teaching/provider.ts';
+import { AuthoringError } from '../../executors/teaching/authoring-shared.ts';
+import type { ModelTask } from '@mangekyo/executor-llm-transport/routes';
+import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { workspaceGrantRevision } from '../../executors/teaching/workspace-provider-grants.ts';
 import { AssetBasisError } from '../../modules/content/asset.ts';
 import { QuestionAuthoringError } from '../../modules/content/question-authoring.ts';

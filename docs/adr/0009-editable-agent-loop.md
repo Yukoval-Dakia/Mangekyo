@@ -1,5 +1,7 @@
 # 教学 Agent 的循环由 Mangekyō 维护
 
+> **Status: Superseded by [ADR-0014](0014-unified-agent-platform.md)**（2026-12-04：循环、传输、工具注册与 JSON 修复统一收敛至 `executors/agent-platform/` 与 `executors/llm-transport/`）。
+
 2026-11-19 · 记录单元 40 的取舍和实验。单元 12、14 采用 [Pi SDK 决策](0010-pi-agent-sdk.md)与[会话宿主和学习工具设计](../design/agent-harness-and-tools.md)。跨工作单的等待和恢复沿用 [ADR-0007](0007-temporal-durable-execution.md)。
 
 ## 决定

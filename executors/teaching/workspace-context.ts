@@ -1,5 +1,5 @@
-import type {FunctionCall, ProviderTurn} from './provider-stream.ts';
-import type {StudyImage} from './workspace-tools.ts';
+import type { FunctionCall, ProviderTurn } from '@mangekyo/executor-llm-transport';
+import type { StudyImage } from './workspace-tools.ts';
 
 export type StudyMessage =
   | {role: 'system'; content: string; cache?: 'static' | 'dynamic'}
@@ -32,30 +32,6 @@ export function projectWorkspaceContext(
     if (saved <= 0) continue;
     bytes -= saved;
     output[index] = replacement;
-  }
-  return output;
-}
-
-type ChatImagePart = {type:'text'; text:string} | {type:'image_url'; image_url:{url:string}};
-
-export function projectChatImages(messages: readonly StudyMessage[]) {
-  if (!messages.some(message => message.role === 'tool' && message.image)) return messages;
-  const output: (StudyMessage | {role:'user'; content:ChatImagePart[]})[] = [];
-  let images: ChatImagePart[] = [];
-  for (const [index, message] of messages.entries()) {
-    if (message.role !== 'tool') {
-      output.push(message);
-      continue;
-    }
-    const {image, ...tool} = message;
-    output.push(tool);
-    if (image) images.push({type:'text',text:`同伴工作区 ${tool.tool_call_id} 返回的原图裁剪`},
-      {type:'image_url', image_url:{url:`data:${image.mediaType};base64,${image.data}`}});
-    // Chat Completions accepts images in user messages after the full tool batch.
-    if (images.length && messages[index + 1]?.role !== 'tool') {
-      output.push({role:'user',content:images});
-      images = [];
-    }
   }
   return output;
 }

@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest';
 import { factId } from '../../../kernel/src/declarations/ids.ts';
-import { AuthoringError } from '../../../executors/teaching/background-llm.ts';
-import { TeachingError } from '../../../executors/teaching/provider.ts';
-import type { ProviderSettings } from '../../../executors/teaching/provider-settings.ts';
+import { AuthoringError } from '../../../executors/teaching/authoring-shared.ts';
+import { TeachingError } from '@mangekyo/executor-llm-transport';
+import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import { runLivingMineMaintenanceAddons } from '../../../modules/companion/living-mine-host.ts';
 import { buildAuthoredTextbookCommands } from '../../../modules/content/textbook-authoring.ts';
 import { questionMetaDraftId } from '../../../modules/content/question-state.ts';

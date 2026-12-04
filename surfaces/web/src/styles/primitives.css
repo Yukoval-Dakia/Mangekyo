@@ -710,3 +710,73 @@
   width: 10px;
   height: 10px;
 }
+
+.m3-job-progress {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: var(--shape-md);
+  background: var(--surface-container-low);
+  border: 1px solid var(--outline-variant);
+}
+
+.m3-job-progress--compact {
+  padding: 8px 10px;
+  gap: 6px;
+}
+
+.m3-job-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.m3-job-progress-label {
+  font-size: var(--type-body-sm);
+  color: var(--on-surface);
+}
+
+.m3-job-progress[data-tone="danger"] .m3-job-progress-label {
+  color: var(--error);
+}
+
+.m3-job-progress-actions {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.m3-job-progress-track {
+  position: relative;
+  height: 6px;
+  border-radius: var(--shape-full);
+  background: var(--surface-container-highest);
+  overflow: hidden;
+}
+
+.m3-job-progress-fill {
+  height: 100%;
+  border-radius: var(--shape-full);
+  background: var(--primary);
+  transition: width 220ms ease;
+}
+
+.m3-job-progress[data-tone="sage"] .m3-job-progress-fill {
+  background: var(--secondary);
+}
+
+.m3-job-progress[data-tone="danger"] .m3-job-progress-fill {
+  background: var(--error);
+}
+
+.m3-job-progress-fill--indeterminate {
+  position: absolute;
+  width: 38%;
+  animation: m3-job-slide 1.2s ease-in-out infinite;
+}
+
+@keyframes m3-job-slide {
+  0% { left: -38%; }
+  100% { left: 100%; }
+}

@@ -16,7 +16,9 @@ COPY modules/companion/package.json modules/companion/package.json
 COPY modules/content/package.json modules/content/package.json
 COPY modules/learner/package.json modules/learner/package.json
 COPY modules/plan/package.json modules/plan/package.json
+COPY executors/agent-platform/package.json executors/agent-platform/package.json
 COPY executors/document-extraction/package.json executors/document-extraction/package.json
+COPY executors/llm-transport/package.json executors/llm-transport/package.json
 COPY executors/python-deriver/package.json executors/python-deriver/package.json
 COPY executors/teaching/package.json executors/teaching/package.json
 COPY executors/temporal/package.json executors/temporal/package.json

@@ -1,12 +1,9 @@
 import { expect, it } from 'vitest';
 import { runCompanionTurn, type TeachingActivity } from './index.ts';
-import { learningHostDefinitions } from './learning-tools.ts';
-import { createLearningTurn } from './learning-turn.ts';
-import { runStudyAgent } from './study-agent.ts';
-import { studyToolResults } from './study-tool-results.ts';
+import { createLearningTurnAdapter as createLearningTurn, learningHostDefinitions } from './learning-tools.ts';
+import { executeCompanionTurn, runCompanionAgent as runStudyAgent } from './skills/companion-skill.ts';
 import { deps, mockChat, mockSettings, model, providerModel, responseFrame, sseResponse, stubCompanionPorts, watchFetch } from './test/chat.ts';
-import { teachCompanionMarker, teachCompanionPrompt } from './prompt.ts';
-import { executeCompanionTurn } from './turn-companion.ts';
+import { teachCompanionMarker, teachCompanionPrompt } from './teaching-skills.ts';
 import type { GuardableTurn } from './turn-context.ts';
 import { createTurnWitnessLedger } from './turn-witness.ts';
 
@@ -54,7 +51,7 @@ it('exposes mount_artifact as resident and suppresses prepare/guarded companion 
   const turn = createLearningTurn({
     definitions: learningHostDefinitions(false, ['tutoring'], artifact), execute: async () => ({ ok: true, data: {} }),
     writeKeys: () => [], preparePython: async () => ({ ok: true, values: [] }), authorizeHandles: async () => ({ ok: true }), writes: () => [],
-  }, studyToolResults(), deps.runEffect, model);
+  }, model);
   expect(turn.resident.map(t => t.function.name)).toContain('mount_artifact');
   expect(turn.discoverable.map(t => t.function.name)).not.toContain('mount_artifact');
 

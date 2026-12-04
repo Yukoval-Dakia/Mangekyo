@@ -123,7 +123,6 @@ function hasTodayActivity(params: URLSearchParams): boolean {
 }
 
 const routeAliases: Record<string, string> = { '/': '/today', '/plan': '/today', '/workbook': '/papers' };
-const ONBOARDING_DISMISSED_KEY = 'mangekyo:onboarding-dismissed:v1';
 
 function readRoute() {
   return { pathname: location.pathname, search: location.search };
@@ -163,15 +162,8 @@ function resolveBreadcrumb(path: string, search: string, paperFromToday: boolean
 function App() {
   const [routeState, setRouteState] = useState(readRoute);
   const [legacyError, setLegacyError] = useState(false);
-  const [onboardingDismissed, setOnboardingDismissed] = useState(() => {
-    try { return sessionStorage.getItem(ONBOARDING_DISMISSED_KEY) === '1'; } catch { return false; }
-  });
   const navigate = useCallback((href: string, replace = false) => {
     const target = new URL(href, location.origin);
-    if (location.pathname === '/onboarding' && (target.pathname === '/today' || target.pathname === '/')) {
-      try { sessionStorage.setItem(ONBOARDING_DISMISSED_KEY, '1'); } catch {}
-      setOnboardingDismissed(true);
-    }
     const nextUrl = target.pathname + target.search + target.hash;
     const samePath = target.pathname === location.pathname;
     if (replace) history.replaceState(null, '', nextUrl);
@@ -181,11 +173,6 @@ function App() {
     setRouteState({ pathname: target.pathname, search: target.search });
     if (!target.hash && !samePath) window.scrollTo(0, 0);
   }, []);
-  const dismissOnboarding = useCallback(() => {
-    try { sessionStorage.setItem(ONBOARDING_DISMISSED_KEY, '1'); } catch {}
-    setOnboardingDismissed(true);
-    navigate('/today');
-  }, [navigate]);
 
   useEffect(() => {
     const handlePop = () => setRouteState(readRoute());
@@ -251,18 +238,6 @@ function App() {
   const settings = useResource<Settings>(!printPaperMatch && posttest === null ? '/settings' : null);
   const onboarding = useResource<OnboardingStatus>(needsOverview ? '/onboarding/status' : null);
   const aiRunning = useAiRunning();
-  const todayParamsObj = path === '/today' ? new URLSearchParams(routeState.search) : null;
-  const shouldGateTodayToOnboarding =
-    path === '/today' &&
-    posttest === null &&
-    !hasTodayActivity(todayParamsObj!) &&
-    todayParamsObj!.get('debugPack') !== '1' &&
-    !onboardingDismissed;
-  const redirectTodayToOnboarding = shouldGateTodayToOnboarding && Boolean(onboarding.data && (onboarding.data.needsOnboarding ?? !onboarding.data.completed));
-  const checkingOnboarding = shouldGateTodayToOnboarding && onboarding.data === undefined && !onboarding.error;
-  useEffect(() => {
-    if (redirectTodayToOnboarding) navigate('/onboarding', true);
-  }, [redirectTodayToOnboarding, navigate]);
   useEffect(() => {
     document.title = (breadcrumb[breadcrumb.length - 1] ?? section) + ' · Mangekyō';
   }, [breadcrumb, section]);
@@ -339,7 +314,7 @@ function App() {
       <p role="status">正在打开对话…</p>
     );
   else if (path === '/today') {
-    const params = todayParamsObj!;
+    const params = new URLSearchParams(routeState.search);
     const modeParam = params.get('mode');
     const mode = modeParam === 'one-hand' || modeParam === 'voice' ? modeParam : 'any';
     const durationParam = params.get('duration');
@@ -354,21 +329,6 @@ function App() {
         ? <VocabRehearsal key={routeKey} id={id} rev={rev} mode={mode} duration={duration} />
         : <TodayActivityRedirect key={routeKey} kind={kind === 'pack' ? 'pack' : 'activity'} id={id} rev={rev} onNavigate={navigate} />;
     }
-    else if (checkingOnboarding) content = <p role="status">正在准备学习空间…</p>;
-    else if (redirectTodayToOnboarding) content = (
-      <OnboardingSurface
-        key="onboarding"
-        onNavigate={navigate}
-        onOpenSettings={() => open('settings')}
-        onSkip={dismissOnboarding}
-        onApplied={() => {
-          try { sessionStorage.removeItem(ONBOARDING_DISMISSED_KEY); } catch {}
-          setOnboardingDismissed(false);
-          library.reload();
-          onboarding.reload();
-        }}
-      />
-    );
     else {
       content = (
         <TodaySurface
@@ -387,10 +347,7 @@ function App() {
       key="onboarding"
       onNavigate={navigate}
       onOpenSettings={() => open('settings')}
-      onSkip={dismissOnboarding}
       onApplied={() => {
-        try { sessionStorage.removeItem(ONBOARDING_DISMISSED_KEY); } catch {}
-        setOnboardingDismissed(false);
         library.reload();
         onboarding.reload();
       }}

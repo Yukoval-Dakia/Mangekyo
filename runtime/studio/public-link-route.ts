@@ -1,5 +1,5 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
-import { cancelBody, readBoundedText } from '../../executors/teaching/bounded-response.ts';
+import { cancelBody, readBoundedText } from '@mangekyo/executor-llm-transport';
 import { sealCandidate, submitCandidate, type CandidateHooks } from '../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot } from '../../kernel/src/derivations/gather.ts';
 import { readCurrentSlotOutcome } from '../../kernel/src/derivations/revalidate.ts';

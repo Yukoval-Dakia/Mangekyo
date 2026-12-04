@@ -12,12 +12,12 @@ import { parseKnowledgeEdge, verifyKnowledgeEdge } from '../../modules/content/k
 import { parseQuestionMetaDraft, questionMetaDraftId, questionVerificationKey, questionVerificationType, readQuestionState } from '../../modules/content/question-state.ts';
 import { buildAuthoredTextbookCommands, buildCompanionTextbookRevisionProposal } from '../../modules/content/textbook-authoring.ts';
 import { textbookPageFrom, textbookPageType } from '../../modules/content/textbook-page.ts';
-import { proposeKnowledgeMaintenanceWithAgent } from '../../executors/teaching/background-llm.ts';
-import { authorTextbookWithModel } from '../../executors/teaching/textbook-author.ts';
-import { gardenQuestionMetadataWithModel } from '../../executors/teaching/question-meta-gardener.ts';
-import { verifyAuthoredQuestionDraft } from '../../executors/teaching/question-verifier.ts';
-import type { ProviderSettings } from '../../executors/teaching/provider-settings.ts';
-import { compressChapterEmergencyCard, runRetroactiveReinterpretation } from '../../executors/teaching/living-mine-worker.ts';
+import { proposeKnowledgeMaintenanceWithAgent } from '../../executors/teaching/skills/maintenance-skill.ts';
+import { authorTextbookWithModel } from '../../executors/teaching/skills/textbook-author-skill.ts';
+import { gardenQuestionMetadataWithModel } from '../../executors/teaching/skills/question-meta-garden-skill.ts';
+import { verifyAuthoredQuestionDraft } from '../../executors/teaching/skills/question-verifier-skill.ts';
+import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
+import { compressChapterEmergencyCard, runRetroactiveReinterpretation } from '../../executors/teaching/skills/living-mine-skill.ts';
 import { buildConceptAuthoringContext } from '../../modules/learner/authoring-context.ts';
 import { goalType, studyGoal } from '../../modules/plan/goal-values.ts';
 import { turnAllowsBackgroundUnderstanding } from '../../modules/activity/values.ts';

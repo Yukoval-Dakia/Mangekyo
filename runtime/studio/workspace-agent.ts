@@ -2,8 +2,8 @@ import type { NotionRecipient } from './notion.ts';
 import type { Db, Manifest, ReadTransaction } from '../../kernel/src/host-api.ts';
 import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
 import { recordLocalRead } from '../../kernel/src/work/effects.ts';
-import { TeachingError } from '../../executors/teaching/provider.ts';
-import type { PreparedPythonAttempts } from '../../executors/teaching/study-agent.ts';
+import { TeachingError } from '@mangekyo/executor-llm-transport';
+import type { PreparedPythonAttempts } from '../../executors/teaching/skills/companion-skill.ts';
 import {
   observationToolInput, parseOpenLearningArgs, presentationTool, validateWorkspaceToolArgs,
   workspaceStoredReceipt, workspaceWriteResult, type ReceiveStudyImage, type WorkspaceWriteReceipt,

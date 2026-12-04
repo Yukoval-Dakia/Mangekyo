@@ -1,0 +1,20 @@
+{
+  "name": "@mangekyo/executor-llm-transport",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./settings": "./provider-settings.ts",
+    "./discovery": "./model-discovery.ts",
+    "./routes": "./model-routes.ts",
+    "./consent": "./provider-consent.ts",
+    "./speech": "./speech-transcription.ts",
+    "./local-config": "./local-config.ts",
+    "./provider-stream": "./provider-stream.ts",
+    "./anthropic": "./anthropic-provider.ts",
+    "./watchdog": "./stream-watchdog.ts"
+  },
+  "dependencies": {
+    "@mangekyo/kernel": "workspace:*"
+  }
+}

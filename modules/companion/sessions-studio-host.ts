@@ -327,6 +327,7 @@ export type TurnSubmissionPorts<CaseIdT extends string, SessionViewT, SettingsT 
   readonly openCurrentObject: (tx: ReadTransaction, currentObject: NonNullable<StudyTurnReplay['currentObject']>, settings: SettingsT, workspaceRevision: string) => Promise<{ basisDigest: string } | undefined>;
   readonly mcpRevision: (grants: NonNullable<StudyTurnReplay['grants']>, settings: SettingsT) => string;
   readonly handleSubmit: (req: { purpose: string; id: CommandId; type: string; input: Json }) => Promise<unknown>;
+  readonly steerPendingTurn?: (args: { readonly session: string; readonly turnId: string; readonly req: string; readonly text: string }) => Promise<SessionViewT>;
   readonly getSession: (session: string) => Promise<SessionViewT>;
 };
 
@@ -546,6 +547,9 @@ export function createTurnSubmissionEngine<
       if (!last) throw ports.makeError(404, '学习会话不存在。');
       if (last.submission.classroom) throw ports.makeError(409, '请在课堂步骤内完成学习活动。');
       if (last.id !== parent) throw ports.makeError(409, '此题已有回答，请刷新后查看下一步。');
+      if (last.status === 'pending' && last.submission.caseId === 'companion' && ports.steerPendingTurn) {
+        return ports.steerPendingTurn({ session, turnId: last.id, req: reqId, text });
+      }
       if (last.status !== 'ready') throw ports.makeError(409, '请先等同伴完成这一轮。');
       return submitOrReplay(req, last.submission.caseId);
     },

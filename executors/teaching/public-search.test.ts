@@ -1,5 +1,5 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { runStudyAgent } from './study-agent.ts';
+import { runCompanionAgent as runStudyAgent } from './skills/companion-skill.ts';
 import { bodyOf, chatReply, deps, toolCall, watchFetch } from './test/chat.ts';
 
 it('blocks private search fragments and continues the reply when the audit times out', async () => {

@@ -24,6 +24,15 @@ importers:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@25.9.9)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.28.2)(terser@5.51.2)(tsx@4.23.15))
 
+  executors/agent-platform:
+    dependencies:
+      '@mangekyo/executor-llm-transport':
+        specifier: workspace:*
+        version: link:../llm-transport
+      '@mangekyo/kernel':
+        specifier: workspace:*
+        version: link:../../kernel
+
   executors/code-sandbox:
     dependencies:
       '@mangekyo/kernel':
@@ -32,12 +41,24 @@ importers:
 
   executors/document-extraction:
     dependencies:
+      '@mangekyo/executor-agent-platform':
+        specifier: workspace:*
+        version: link:../agent-platform
+      '@mangekyo/executor-llm-transport':
+        specifier: workspace:*
+        version: link:../llm-transport
       fflate:
         specifier: 0.8.3
         version: 0.8.3
       sharp:
         specifier: 0.35.5
         version: 0.35.5(@types/node@25.9.9)
+
+  executors/llm-transport:
+    dependencies:
+      '@mangekyo/kernel':
+        specifier: workspace:*
+        version: link:../../kernel
 
   executors/python-deriver:
     dependencies:
@@ -53,6 +74,12 @@ importers:
 
   executors/teaching:
     dependencies:
+      '@mangekyo/executor-agent-platform':
+        specifier: workspace:*
+        version: link:../agent-platform
+      '@mangekyo/executor-llm-transport':
+        specifier: workspace:*
+        version: link:../llm-transport
       '@mangekyo/kernel':
         specifier: workspace:*
         version: link:../../kernel
@@ -164,12 +191,18 @@ importers:
 
   runtime/studio:
     dependencies:
+      '@mangekyo/executor-agent-platform':
+        specifier: workspace:*
+        version: link:../../executors/agent-platform
       '@mangekyo/executor-code-sandbox':
         specifier: workspace:*
         version: link:../../executors/code-sandbox
       '@mangekyo/executor-document-extraction':
         specifier: workspace:*
         version: link:../../executors/document-extraction
+      '@mangekyo/executor-llm-transport':
+        specifier: workspace:*
+        version: link:../../executors/llm-transport
       '@mangekyo/module-activity':
         specifier: workspace:*
         version: link:../../modules/activity

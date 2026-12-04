@@ -1,5 +1,5 @@
 import {expect, it} from 'vitest';
-import {assessWithAgent} from './assessment-agent.ts';
+import { assessWithAgent } from './skills/assessment-skill.ts';
 import {bodyOf, chatReply, deps, mockChat, toolCall, watchFetch} from './test/chat.ts';
 
 it.each([

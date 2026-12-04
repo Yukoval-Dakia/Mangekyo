@@ -4,7 +4,7 @@ import { runCodeSandbox } from '@mangekyo/executor-code-sandbox';
 import { readMineru, submitMineru } from '@mangekyo/executor-document-extraction/mineru';
 import { createEmbeddingSyncScheduler } from '../../executors/memory-engine/embedding-backfill.ts';
 import { createPythonDeriverHost } from '../../executors/python-deriver/host.ts';
-import { createSettingsUnderstandingTransport, isLocalZeroCostProvider } from '../../executors/teaching/background-llm.ts';
+import { createSettingsUnderstandingTransport, isLocalZeroCostProvider } from '../../executors/teaching/authoring-shared.ts';
 import { capabilityTaskQueue } from '../../executors/temporal/src/index.ts';
 import { runManagedTemporalWorkerLoop, type ManagedWorkerLane } from '../../executors/temporal/src/worker-loop.ts';
 import { workCancellationSignal, type WorkFailureCause } from '../../executors/temporal/src/worker.ts';
@@ -160,7 +160,7 @@ async function openWeb() {
   const textbook = openTextbook(db, content, activityHooks, pulseHost, workbook.issueBank);
   const iqdb = openIqdb(db, Boolean(iqdbHost), workbook.issueBank, content, activityHooks, activity, capture, { savePaper: workbook.save, pythonHost });
   let durableJobs: DurableJobManager | undefined;
-  const onboarding = openOnboarding(db, { plan, content, companion }, { hooks: activityHooks, getJobs: () => durableJobs });
+  const onboarding = openOnboarding(db, { plan, content, companion }, { hooks: activityHooks });
   durableJobs = openDurableJobs(db, {
     learner: studioLearner,
     handlers: {

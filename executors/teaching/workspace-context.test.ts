@@ -1,12 +1,12 @@
 import { expect, it } from 'vitest';
+import { createToolResultArchive } from '@mangekyo/executor-agent-platform';
 import { projectWorkspaceContext, type StudyMessage } from './workspace-context.ts';
-import {studyToolResults} from './study-tool-results.ts';
 import {toolCall} from './test/chat.ts';
 
 it('bounds large Python and Exa results while keeping tool pairs and the newest result', () => {
-  const results = studyToolResults(), previews = new WeakMap();
+  const results = createToolResultArchive(), previews = new WeakMap();
   const result = (name: string, output: string, step: number) => {
-    const {content, preview} = results.publish(name, step, output, []);
+    const {content, preview} = results.publish(name, step, output, 800);
     const message = {role:'tool' as const, tool_call_id:name, content};
     previews.set(message, preview);
     return message;
@@ -23,8 +23,7 @@ it('bounds large Python and Exa results while keeping tool pairs and the newest 
   expect(projected.slice(1)).toMatchObject([earlier, { tool_call_id: 'python' }, { tool_call_id: 'exa_search' }, current, latest]);
   expect(projected[1]).toBe(earlier);
   const {handle} = JSON.parse(projected[2]!.content!);
-  expect(JSON.parse(messages[2]!.content!).text).toBe(large);
   expect(handle).toMatch(/^@calc_/);
-  expect(results.pythonInputs([handle]).inputs?.[handle]).toBe(large);
-  expect(JSON.parse(studyToolResults().open({handle}).content).code).toBe('not_found');
+  expect(results.handle(handle)?.value).toBe(large);
+  expect(JSON.parse(createToolResultArchive().open({handle}).content).code).toBe('not_found');
 });

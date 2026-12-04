@@ -1,4 +1,4 @@
-import {profileFor, providerEndpoint, providerProtocol, TeachingError, type TeachingProvider} from './provider.ts';
+import { profileFor, providerEndpoint, providerProtocol, TeachingError, type TeachingProvider } from '@mangekyo/executor-llm-transport';
 
 /** Provider-visible source and revision of a whole, host-authorized projection. */
 export type JitEvidence = {readonly ref: string; readonly rev: number; readonly text: string};

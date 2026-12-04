@@ -1,8 +1,8 @@
 import type { Db, ReadTransaction } from '../../kernel/src/host-api.ts';
 import { createCommandHandler, createPropagationHooks, withLearnerLock } from '../../kernel/src/index.ts';
 import { readEligibleReview } from '../../modules/companion/worksheet-policy.ts';
-import { generateResearchDraft } from '../../executors/teaching/research-worker.ts';
-import { invokeBackgroundCompletion } from '../../executors/teaching/background-llm.ts';
+import { generateResearchDraft } from '../../executors/teaching/skills/research-draft-skill.ts';
+import { invokeBackgroundCompletion } from '../../executors/teaching/authoring-shared.ts';
 import { learnerId, type FactId } from '../../kernel/src/declarations/ids.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { cancelWork, failWork, readReadyWork, type WorkRef, type WorkRequest } from '../../kernel/src/work/index.ts';

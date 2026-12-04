@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { runCompanionTurn, runTeachingTurn, type TeachingProgress } from './index.ts';
-import { formatCurrentDatePrompt } from './prompt.ts';
+import { formatCurrentDatePrompt } from './teaching-skills.ts';
 import { bodyOf, deps, model, providerModel, responseFrame, sseResponse, watchFetch } from './test/chat.ts';
 
 it('requests DeepSeek Flash at high effort for reading, repair, pre-read, and evidence limits', async () => {

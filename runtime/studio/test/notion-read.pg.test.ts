@@ -1,10 +1,8 @@
 import { createServer } from 'node:http';
 import { expect, it } from 'vitest';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
-import { createLearningTurn } from '../../../executors/teaching/learning-turn.ts';
+import { createLearningTurnAdapter as createLearningTurn, type LearningTools } from '../../../executors/teaching/learning-tools.ts';
 import { mockNotion } from '../../../executors/document-extraction/notion.test-fixture.ts';
-import type { LearningTools } from '../../../executors/teaching/learning-tools.ts';
-import { studyToolResults } from '../../../executors/teaching/study-tool-results.ts';
 import { notionModelRecipient, studioLearner } from '../identity.ts';
 import { openLearningTools } from '../learning-tools.ts';
 import { confirmNotionRead, notionSendBasis, openStudioNotion } from '../notion.ts';
@@ -73,7 +71,7 @@ it.skipIf(!testDatabaseUrl)('wires notion_read through the authorized host port 
         },
         onDelivered: () => {}, readContext: async () => undefined, saveBelief: async () => '',
       });
-      const learning = createLearningTurn(tools, studyToolResults(), async (_, invoke) => invoke('r'), 'm');
+      const learning = createLearningTurn(tools, 'm');
       expect(learning.resident.map(t => t.function.name)).not.toContain('notion_read');
       expect(learning.discoverable.map(t => t.function.name)).toContain('notion_read');
       const read = await learning.execute('notion_read', {source_id: ingest.id}, 1, Promise.resolve());

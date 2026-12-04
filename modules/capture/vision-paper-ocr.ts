@@ -330,64 +330,14 @@ function normalizeQuestion(value: unknown, index: number): StructuredPaperQuesti
   };
 }
 
-/** Extracts the outermost JSON object from raw model output, tolerating
- * ` ```json ... ``` ` fences and surrounding chatter. Braces inside string
- * literals (including LaTeX backslashes and escapes) never count toward
- * nesting depth. */
-export function extractJsonObjectText(raw: string): string {
-  if (typeof raw !== 'string' || !raw.trim()) throw new Error('识别结果为空。');
-  const fenced = /```(?:json|JSON)?\s*\r?\n([\s\S]*?)```/.exec(raw);
-  const candidates = fenced?.[1] !== undefined ? [fenced[1], raw] : [raw];
-  for (const candidate of candidates) {
-    const found = outermostJsonObject(candidate);
-    if (found !== null) return found;
-  }
-  throw new Error('识别结果不是合法的 JSON 对象。');
-}
-
-function outermostJsonObject(source: string): string | null {
-  let start = -1;
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let index = 0; index < source.length; index += 1) {
-    const code = source.charCodeAt(index);
-    if (inString) {
-      if (escaped) { escaped = false; continue; }
-      if (code === 92) { escaped = true; continue; }
-      if (code === 34) inString = false;
-      continue;
-    }
-    if (code === 34) { inString = true; continue; }
-    if (code === 123) {
-      if (depth === 0) start = index;
-      depth += 1;
-      continue;
-    }
-    if (code === 125) {
-      if (depth === 0) continue;
-      depth -= 1;
-      if (depth === 0 && start >= 0) {
-        const slice = source.slice(start, index + 1);
-        try { JSON.parse(slice); return slice; } catch { start = -1; }
-      }
-    }
-  }
-  return null;
-}
-
 export function parseStructuredPaperOcr(raw: unknown): StructuredPaperOcr {
   let value: unknown = raw;
   if (typeof raw === 'string') {
+    if (!raw.trim()) throw new Error('识别结果为空。');
     try {
-      value = JSON.parse(extractJsonObjectText(raw));
-    } catch (error) {
-      if (error instanceof Error && error.message === '识别结果为空。') throw error;
-      try {
-        value = JSON.parse(raw);
-      } catch {
-        throw new Error('识别结果不是合法的 JSON 对象。');
-      }
+      value = JSON.parse(raw);
+    } catch {
+      throw new Error('识别结果不是合法的 JSON 对象。');
     }
   }
   const row = object(value);

@@ -1,0 +1,12 @@
+{
+  "name": "@mangekyo/executor-agent-platform",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.ts"
+  },
+  "dependencies": {
+    "@mangekyo/kernel": "workspace:*",
+    "@mangekyo/executor-llm-transport": "workspace:*"
+  }
+}

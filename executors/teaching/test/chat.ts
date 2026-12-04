@@ -1,7 +1,7 @@
 import { onTestFinished, vi } from 'vitest';
+import type { FunctionCall } from '@mangekyo/executor-llm-transport';
 import type { TeachingDependencies } from '../index.ts';
 import type { ToolArgs, ToolDefinition } from '../learning-tools.ts';
-import type { FunctionCall } from '../provider-stream.ts';
 
 export const model = 'auto/deepseek-v4.1-flash';
 export const providerModel = 'raccoon/sn-deepseek-v4-1-flash-1017';

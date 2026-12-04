@@ -224,56 +224,24 @@ export type StudyTools = {
     dispatch?: import('./index.ts').TeachingDispatch) => Promise<string | ToolError>;
 };
 
-export type CalculationArtifact = {name: string; value: string; mediaType?: 'image/png'};
-export type CalculationInput = string | {value: string; mediaType: 'image/png'};
-
-type PythonEnvelope = {
-  status: 'ok' | 'error' | 'fatal';
-  stdout: string;
-  stderr: string;
-  files: Record<string, string>;
-  images: Record<string, string>;
-};
-
-type PythonOutcome =
-  | { kind: 'closed'; code: number | null; stdout: Buffer; stderr: Buffer }
-  | { kind: 'timeout' }
-  | { kind: 'overflow' }
-  | { kind: 'unavailable' };
-
-function clip(text: string, limit: number): string {
-  return text.length <= limit ? text : text.slice(0, limit) + '…';
-}
-
-function fail(code: ToolErrorCode, message: string, field?: string) {
-  return learningToolError(code,field,message);
-}
-
-function record(value: unknown): Record<string, unknown> | undefined {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return;
-  return value as Record<string, unknown>;
-}
-
-function validText(value: unknown): value is string {
-  return typeof value === 'string' && value.isWellFormed() && !value.includes('\0');
-}
-
+export type CalculationArtifact = { name: string; value: string; mediaType?: 'image/png' };
+export type CalculationInput = string | { value: string; mediaType: 'image/png' };
+type PythonEnvelope = { status: 'ok' | 'error' | 'fatal'; stdout: string; stderr: string; files: Record<string, string>; images: Record<string, string> };
+type PythonOutcome = { kind: 'closed'; code: number | null; stdout: Buffer; stderr: Buffer } | { kind: 'timeout' } | { kind: 'overflow' } | { kind: 'unavailable' };
+const clip = (text: string, limit: number) => text.length <= limit ? text : text.slice(0, limit) + '…';
+const fail = (code: ToolErrorCode, message: string, field?: string) => learningToolError(code, field, message);
+const record = (value: unknown) => value === null || typeof value !== 'object' || Array.isArray(value) ? undefined : value as Record<string, unknown>;
+const validText = (value: unknown): value is string => typeof value === 'string' && value.isWellFormed() && !value.includes('\0');
 export function pythonCodeError(code: unknown): ToolError | undefined {
-  if (!validText(code) || !code.trim()) return fail('invalid_args','请输入 Python 代码。','code');
-  if (code.length > MAX_CODE_CHARS) return fail('budget_or_limit',`代码超过 ${MAX_CODE_CHARS} 字符，请拆成几次计算。`,'code');
+  if (!validText(code) || !code.trim()) return fail('invalid_args', '请输入 Python 代码。', 'code');
+  if (code.length > MAX_CODE_CHARS) return fail('budget_or_limit', `代码超过 ${MAX_CODE_CHARS} 字符，请拆成几次计算。`, 'code');
   return undefined;
 }
-
 function dockerFailure(stderr: string, code: number | null, image: string): string {
-  if (/Cannot connect to the Docker daemon|permission denied while trying to connect/i.test(stderr)) {
-    return 'python unavailable: docker daemon inaccessible';
-  }
-  if (/Unable to find image|pull access denied|No such image/i.test(stderr)) {
-    return 'python unavailable: ' + image + ' is not present';
-  }
+  if (/Cannot connect to the Docker daemon|permission denied while trying to connect/i.test(stderr)) return 'python unavailable: docker daemon inaccessible';
+  if (/Unable to find image|pull access denied|No such image/i.test(stderr)) return 'python unavailable: ' + image + ' is not present';
   return code === null ? 'python unavailable' : `python unavailable (docker exit ${code})`;
 }
-
 function removeContainer(name: string): Promise<void> {
   return new Promise(resolve => {
     const child = spawn('docker', ['rm', '-f', name], { stdio: 'ignore' });
@@ -282,14 +250,8 @@ function removeContainer(name: string): Promise<void> {
       resolve();
     }, 3_000);
     timer.unref();
-    child.once('error', () => {
-      clearTimeout(timer);
-      resolve();
-    });
-    child.once('close', () => {
-      clearTimeout(timer);
-      resolve();
-    });
+    child.once('error', () => { clearTimeout(timer); resolve(); });
+    child.once('close', () => { clearTimeout(timer); resolve(); });
   });
 }
 
@@ -312,15 +274,8 @@ function runPythonContainer(name: string, input: string, image: string): Promise
       return;
     }
 
-    let settled = false;
-    let timedOut = false;
-    let overflow = false;
-    let cleanup: Promise<void> | undefined;
-    let stdoutBytes = 0;
-    let stderrBytes = 0;
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-
+    let settled = false, timedOut = false, overflow = false, cleanup: Promise<void> | undefined, stdoutBytes = 0, stderrBytes = 0;
+    const stdout: Buffer[] = [], stderr: Buffer[] = [];
     const finish = (outcome: PythonOutcome) => {
       if (settled) return;
       settled = true;
@@ -333,12 +288,10 @@ function runPythonContainer(name: string, input: string, image: string): Promise
       child.kill('SIGKILL');
       void clean().then(() => finish(outcome));
     };
-
     const timer = setTimeout(() => {
       timedOut = true;
       stop({ kind: 'timeout' });
     }, PYTHON_TIMEOUT_MS);
-
     child.stdout.on('data', (chunk: Buffer) => {
       if (timedOut || overflow) return;
       stdoutBytes += chunk.length;
@@ -359,58 +312,32 @@ function runPythonContainer(name: string, input: string, image: string): Promise
       }
       stderr.push(chunk);
     });
-    child.once('error', () => {
-      if (!timedOut && !overflow) finish({ kind: 'unavailable' });
-    });
+    child.once('error', () => { if (!timedOut && !overflow) finish({ kind: 'unavailable' }); });
     child.once('close', (code: number | null) => {
-      if (timedOut) {
-        void clean().then(() => finish({ kind: 'timeout' }));
-      } else if (overflow) {
-        void clean().then(() => finish({ kind: 'overflow' }));
-      } else if (code === 0) {
-        finish({
-          kind: 'closed',
-          code,
-          stdout: Buffer.concat(stdout),
-          stderr: Buffer.concat(stderr),
-        });
-      } else {
-        void clean().then(() => finish({
-          kind: 'closed',
-          code,
-          stdout: Buffer.concat(stdout),
-          stderr: Buffer.concat(stderr),
-        }));
-      }
+      if (timedOut) void clean().then(() => finish({ kind: 'timeout' }));
+      else if (overflow) void clean().then(() => finish({ kind: 'overflow' }));
+      else if (code === 0) finish({ kind: 'closed', code, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) });
+      else void clean().then(() => finish({ kind: 'closed', code, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) }));
     });
     child.stdin.on('error', () => undefined);
     child.stdin.end(input);
   });
 }
-
 export function readPythonEnvelope(text: string): PythonEnvelope | undefined {
-  const marker = '__MANGEKYO_RESULT__';
-  const lineIndex = text.lastIndexOf('\n' + marker);
+  const marker = '__MANGEKYO_RESULT__', lineIndex = text.lastIndexOf('\n' + marker);
   const start = lineIndex >= 0 ? lineIndex + 1 + marker.length : text.startsWith(marker) ? marker.length : -1;
   if (start < 0) return;
   let value: unknown;
-  try {
-    value = JSON.parse(text.slice(start).trim());
-  } catch {
-    return;
-  }
+  try { value = JSON.parse(text.slice(start).trim()); } catch { return; }
   const envelope = record(value);
   if (!envelope) return;
   const status = envelope.status;
   if (status !== 'ok' && status !== 'error' && status !== 'fatal') return;
-  const stdout = typeof envelope.stdout === 'string' ? clip(envelope.stdout, 16_000) : '';
-  const stderr = typeof envelope.stderr === 'string' ? clip(envelope.stderr, 16_000) : '';
+  const stdout = typeof envelope.stdout === 'string' ? clip(envelope.stdout, 16_000) : '', stderr = typeof envelope.stderr === 'string' ? clip(envelope.stderr, 16_000) : '';
   const files: Record<string, string> = {};
   if (status !== 'fatal' && record(envelope.files)) {
     for (const [name, content] of Object.entries(envelope.files as Record<string, unknown>)) {
-      if (validFilename(name) && validText(content) && Buffer.byteLength(content) <= MAX_FILE_BYTES) {
-        files[name] = content;
-      }
+      if (validFilename(name) && validText(content) && Buffer.byteLength(content) <= MAX_FILE_BYTES) files[name] = content;
     }
   }
   const images: Record<string, string> = {};
@@ -419,20 +346,12 @@ export function readPythonEnvelope(text: string): PythonEnvelope | undefined {
     for (const [name, content] of Object.entries(envelope.images as Record<string, unknown>)) {
       if (!validFilename(name) || !name.endsWith('.png') || typeof content !== 'string') continue;
       const bytes = Buffer.from(content, 'base64');
-      if (bytes.length + imageBytes > MAX_WORKSPACE_BYTES ||
-          bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' ||
-          Object.keys(images).length >= MAX_FILES) continue;
+      if (bytes.length + imageBytes > MAX_WORKSPACE_BYTES || bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' || Object.keys(images).length >= MAX_FILES) continue;
       images[name] = bytes.toString('base64');
       imageBytes += bytes.length;
     }
   }
-  return {
-    status,
-    stdout,
-    stderr,
-    files,
-    images,
-  };
+  return { status, stdout, stderr, files, images };
 }
 
 async function executePython(payload: string, image: string): Promise<PythonEnvelope | ToolError> {
@@ -614,48 +533,30 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
           .map((part: {text: string}) => part.text).join('\n'), MAX_SEARCH_RESULT_CHARS) || 'no results';
       }
       const response = await send(EXA_ENDPOINT, {
-        method: 'POST',
-        redirect: 'error',
+        method: 'POST', redirect: 'error',
         headers: { 'content-type': 'application/json', 'x-api-key': exaApiKey },
-        body: JSON.stringify({
-          query,
-          type: 'auto',
-          numResults: 3,
-          contents: { highlights: true },
-        }),
+        body: JSON.stringify({ query, type: 'auto', numResults: 3, contents: { highlights: true } }),
         signal: controller.signal,
       });
-      if (!response.ok) { await response.body?.cancel(); return fail(response.status === 429 ? 'budget_or_limit' : 'execution_failed',`检索服务返回 HTTP ${response.status}。`); }
+      if (!response.ok) { await response.body?.cancel(); return fail(response.status === 429 ? 'budget_or_limit' : 'execution_failed', `检索服务返回 HTTP ${response.status}。`); }
       const body = await readBounded(response, MAX_SEARCH_RESPONSE_BYTES);
-      if (body === undefined) return fail('budget_or_limit','结果超过限制，请缩小检索范围。','query');
-      try {
-        return renderSearch(JSON.parse(body));
-      } catch {
-        return fail('execution_failed','检索服务返回了无法读取的结果。');
-      }
+      if (body === undefined) return fail('budget_or_limit', '结果超过限制，请缩小检索范围。', 'query');
+      try { return renderSearch(JSON.parse(body)); } catch { return fail('execution_failed', '检索服务返回了无法读取的结果。'); }
     } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') {
-        return fail('budget_or_limit','检索超时，请缩小检索范围。','query');
-      }
-      return fail('execution_failed','检索服务未能完成查询。');
-    } finally {
-      clearTimeout(timer);
-    }
+      if (error instanceof Error && error.name === 'AbortError') return fail('budget_or_limit', '检索超时，请缩小检索范围。', 'query');
+      return fail('execution_failed', '检索服务未能完成查询。');
+    } finally { clearTimeout(timer); }
   }
-
-  async function execute(name: string, args: unknown, inputs?: Record<string, string>, attempts?: PythonAttemptRow[],
-    dispatch?: import('./index.ts').TeachingDispatch): Promise<string | ToolError> {
+  async function execute(name: string, args: unknown, inputs?: Record<string, string>, attempts?: PythonAttemptRow[], dispatch?: import('./index.ts').TeachingDispatch): Promise<string | ToolError> {
     try {
       switch (name) {
         case 'python': return await runPython(args, inputs, attempts);
         case 'read_file': return await readFile(args);
         case 'write_file': return await writeFile(args);
         case 'exa_search': return await search(args, dispatch);
-        default: return fail('tool_unavailable','请使用本轮已开放的工具。','name');
+        default: return fail('tool_unavailable', '请使用本轮已开放的工具。', 'name');
       }
-    } catch {
-      return fail('execution_failed','工具未能完成。可调整输入或换用其他工具。');
-    }
+    } catch { return fail('execution_failed', '工具未能完成。可调整输入或换用其他工具。'); }
   }
 
   return {

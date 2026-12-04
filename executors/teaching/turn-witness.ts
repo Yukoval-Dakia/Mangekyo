@@ -1,71 +1,25 @@
 import { derivationId, type DerivationId, type FactId, type Json, type JsonObject, type ManifestInput, type Tick } from '@mangekyo/kernel';
-import type { ClassroomModelEvidence } from './classroom-evidence.ts';
+import type { ClassroomModelEvidence } from './skills/classroom-skill.ts';
 import type { TeachingModelStep } from './index.ts';
 
-export type TurnFactInput = {
-  kind: 'fact';
-  id: FactId;
-  rev: number;
-  accessEpoch: Tick;
-  mode: 'pinned' | 'following';
-};
-
-export type TurnSlotInput = {
-  kind: 'slot';
-  slotType: string;
-  slotKey: string;
-  derivationId: DerivationId;
-  mode: 'pinned' | 'following' | 'asof';
-};
-
+export type TurnFactInput = { kind: 'fact'; id: FactId; rev: number; accessEpoch: Tick; mode: 'pinned' | 'following' };
+export type TurnSlotInput = { kind: 'slot'; slotType: string; slotKey: string; derivationId: DerivationId; mode: 'pinned' | 'following' | 'asof' };
 export type TurnRangeInput = Extract<ManifestInput, { kind: 'range' }>;
-
 export type TurnManifestInput = TurnFactInput | TurnSlotInput | TurnRangeInput;
-
-export type TurnFactWitness = {
-  ref: { id: FactId; rev: number };
-  accessEpoch: Tick;
-};
-
-export type TurnWorkspaceWitness = {
-  id: string;
-  rev: number;
-  epoch: string;
-  type: string;
-  mode?: 'pinned' | 'following';
-  writeBasis?: true;
-  jitBasis?: true;
-};
-
-export type TurnSlotBasis<TSlot extends TurnSlotInput = TurnSlotInput> = {
-  slot: TSlot;
-  facts: readonly TurnFactInput[];
-};
-
+export type TurnFactWitness = { ref: { id: FactId; rev: number }; accessEpoch: Tick };
+export type TurnWorkspaceWitness = { id: string; rev: number; epoch: string; type: string; mode?: 'pinned' | 'following'; writeBasis?: true; jitBasis?: true };
+export type TurnSlotBasis<TSlot extends TurnSlotInput = TurnSlotInput> = { slot: TSlot; facts: readonly TurnFactInput[] };
 export type TurnMemoryPacket<TWitness extends TurnWorkspaceWitness = TurnWorkspaceWitness> = {
   context?: string | undefined;
-  receipt: {
-    digest: string;
-    expiresAt?: string | null | undefined;
-    basis: readonly TWitness[];
-    sent: readonly { id: string }[];
-  };
+  receipt: { digest: string; expiresAt?: string | null | undefined; basis: readonly TWitness[]; sent: readonly { id: string }[] };
 };
-
 export type TurnTrackedReply<TWitness extends TurnWorkspaceWitness = TurnWorkspaceWitness> = {
-  id: string;
-  manifest: { inputs: readonly TurnManifestInput[] };
-  memoryBasis: {
-    ids: ReadonlySet<string>;
-    objects: readonly TWitness[];
-  };
+  id: string; manifest: { inputs: readonly TurnManifestInput[] };
+  memoryBasis: { ids: ReadonlySet<string>; objects: readonly TWitness[] };
 };
-
 export type ObservedClassroomItem<TWitness extends TurnWorkspaceWitness = TurnWorkspaceWitness> = {
-  snapshot: { stateRev: number; prediction: ClassroomModelEvidence['prediction'] };
-  source: TurnFactWitness;
-  basis: readonly TurnManifestInput[];
-  notionWitnesses: readonly TWitness[];
+  snapshot: { stateRev: number; prediction: ClassroomModelEvidence['prediction'] }; source: TurnFactWitness;
+  basis: readonly TurnManifestInput[]; notionWitnesses: readonly TWitness[];
   history: readonly { id: string; witness: TurnFactWitness; action: ClassroomModelEvidence['action'] }[];
   assessment?: { score: ClassroomModelEvidence['assessment']; derivationId?: string } | null | undefined;
   assessmentSlot?: { slot_type: string; slot_key: string; derivationId: string } | undefined;
@@ -212,38 +166,19 @@ export function createTurnWitnessLedger<
   function pageBasis(turnKey: string, memoryBasis: readonly TWitness[] = [], jitBasis: readonly TWitness[] = []) {
     const turnInput = inputs.get(turnKey);
     return [
-      ...(turnInput?.kind === 'fact'
-        ? [{ id: turnInput.id, rev: turnInput.rev, epoch: turnInput.accessEpoch, type: 'activity.studyTurn' }]
-        : []),
-      ...memoryBasis,
-      ...jitBasis,
+      ...(turnInput?.kind === 'fact' ? [{ id: turnInput.id, rev: turnInput.rev, epoch: turnInput.accessEpoch, type: 'activity.studyTurn' }] : []),
+      ...memoryBasis, ...jitBasis,
     ];
   }
-
   function mergedWorkspaceBasis(workspaceBasis?: readonly TWitness[]) {
     if (!workspaceBasis?.length && !notionWitnesses.size) return undefined;
-    return [
-      ...new Map([...notionWitnesses.values(), ...(workspaceBasis ?? [])].map(witness => [proofKey(witness), witness])).values(),
-    ];
+    return [...new Map([...notionWitnesses.values(), ...(workspaceBasis ?? [])].map(witness => [proofKey(witness), witness])).values()];
   }
-
   function sourceIdsForDigest(workspaceBasis: readonly { id: string }[] | undefined, memoryId: string) {
-    return [
-      ...(workspaceBasis ?? []).filter(item => item.id !== memoryId),
-      ...memoryPackets.flatMap(packet => packet.receipt.sent),
-    ].map(item => item.id);
+    return [...(workspaceBasis ?? []).filter(item => item.id !== memoryId), ...memoryPackets.flatMap(packet => packet.receipt.sent)].map(item => item.id);
   }
-
-  function hasExpiredMemory(nowIso: string) {
-    return memoryPackets.some(item => item.receipt.expiresAt && item.receipt.expiresAt <= nowIso);
-  }
-
-  function buildStepBasis(params: {
-    step: TeachingModelStep;
-    jitReceipt?: Json | undefined;
-    selectionReceipt: readonly JsonObject[];
-    hasMemorySend: boolean;
-  }): JsonObject {
+  function hasExpiredMemory(nowIso: string) { return memoryPackets.some(item => item.receipt.expiresAt && item.receipt.expiresAt <= nowIso); }
+  function buildStepBasis(params: { step: TeachingModelStep; jitReceipt?: Json | undefined; selectionReceipt: readonly JsonObject[]; hasMemorySend: boolean }): JsonObject {
     const { step, jitReceipt, selectionReceipt, hasMemorySend } = params;
     return {
       ...(step.jitContext && jitReceipt !== undefined ? { jitBasis: jitReceipt } : {}),
@@ -253,71 +188,25 @@ export function createTurnWitnessLedger<
       ...(retention.size ? { retentionBasis: [...retention.values()] as unknown as Json } : {}),
     };
   }
-
-  function buildMemorySend(params: {
-    step: TeachingModelStep;
-    learningMemoryContext?: string | undefined;
-    purpose: string;
-    providerId: string;
-    protocol: string;
-    workspaceRevision?: string | undefined;
-  }): JsonObject | undefined {
+  function buildMemorySend(params: { step: TeachingModelStep; learningMemoryContext?: string | undefined; purpose: string; providerId: string; protocol: string; workspaceRevision?: string | undefined }): JsonObject | undefined {
     const { step, learningMemoryContext, purpose, providerId, protocol, workspaceRevision } = params;
     if (!step.learningMemory || !learningMemoryContext) return undefined;
     return {
-      purpose,
-      recipient: {
-        id: providerId,
-        endpoint: step.provider,
-        protocol,
-        model: step.model,
-        workspaceRevision: workspaceRevision!,
-      },
-      requestDigest: step.requestDigest,
-      fragments: memoryPackets.flatMap(packet => packet.receipt.sent) as unknown as Json,
+      purpose, recipient: { id: providerId, endpoint: step.provider, protocol, model: step.model, workspaceRevision: workspaceRevision! },
+      requestDigest: step.requestDigest, fragments: memoryPackets.flatMap(packet => packet.receipt.sent) as unknown as Json,
     };
   }
-
   return {
-    inputs,
-    assessments,
-    retention,
-    notionWitnesses,
-    memoryPackets,
-    learningReadBasis,
-    get protectWorkspaceDispatch() {
-      return protectWorkspaceDispatch;
-    },
-    markWorkspaceDispatch() {
-      protectWorkspaceDispatch = true;
-    },
+    inputs, assessments, retention, notionWitnesses, memoryPackets, learningReadBasis,
+    get protectWorkspaceDispatch() { return protectWorkspaceDispatch; },
+    markWorkspaceDispatch() { protectWorkspaceDispatch = true; },
     needsFreshEvidence(hasJit: boolean, hasMemorySend: boolean) {
       return Boolean(hasJit || notionWitnesses.size || protectWorkspaceDispatch || assessments.size || retention.size || hasMemorySend);
     },
-    trackNotion,
-    trackAssessment,
-    trackRetention,
-    trackFact,
-    trackFeedback,
-    trackWorkspace,
-    trackMemory,
-    trackJitBasis,
-    trackClassroomSources,
-    trackClassroomAdjust,
-    keepLearningBasis,
-    draftBasis,
-    pageBasis,
-    mergedWorkspaceBasis,
-    sourceIdsForDigest,
-    hasExpiredMemory,
-    buildStepBasis,
-    buildMemorySend,
+    trackNotion, trackAssessment, trackRetention, trackFact, trackFeedback, trackWorkspace, trackMemory,
+    trackJitBasis, trackClassroomSources, trackClassroomAdjust, keepLearningBasis, draftBasis, pageBasis,
+    mergedWorkspaceBasis, sourceIdsForDigest, hasExpiredMemory, buildStepBasis, buildMemorySend,
   };
 }
-
-export type TurnWitnessLedger<
-  TWitness extends TurnWorkspaceWitness = TurnWorkspaceWitness,
-  TAssessment extends TurnSlotBasis = TurnSlotBasis,
-  TRetention extends TurnSlotBasis = TurnSlotBasis,
-  TMemoryPacket extends TurnMemoryPacket<TWitness> = TurnMemoryPacket<TWitness>,
-> = ReturnType<typeof createTurnWitnessLedger<TWitness, TAssessment, TRetention, TMemoryPacket>>;
+export type TurnWitnessLedger<TWitness extends TurnWorkspaceWitness = TurnWorkspaceWitness, TAssessment extends TurnSlotBasis = TurnSlotBasis, TRetention extends TurnSlotBasis = TurnSlotBasis, TMemoryPacket extends TurnMemoryPacket<TWitness> = TurnMemoryPacket<TWitness>> =
+  ReturnType<typeof createTurnWitnessLedger<TWitness, TAssessment, TRetention, TMemoryPacket>>;
