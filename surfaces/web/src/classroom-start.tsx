@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { api, ApiError, requestId, type Settings } from './api';
+import { api, ApiError, formatLearnerError, requestId, type Settings } from './api';
 import { recordFromQuery, recordLabel } from './current-record';
 import { Icon } from './icons';
 import { chatRoute } from './model-route';
@@ -11,7 +11,7 @@ import {
   builtInStudyMethodTemplates, loadSelectedStudyMethodTemplateId, loadStoredStudyMethodTemplates,
   saveSelectedStudyMethodTemplateId, STUDY_METHOD_STEP_META, StudyMethodTemplateDrawer, type StudyMethodTemplate,
 } from './StudyMethodTemplateDrawer';
-import { Banner, Button, Chip, ConnectedGroup, Disclosure, EmptyState, LoadingIndicator, SegmentedItem, SegmentedList, SurfaceCard } from './ui';
+import { Banner, Button, Chip, ConnectedGroup, Disclosure, EmptyState, isImeComposing, LoadingIndicator, SegmentedItem, SegmentedList, SurfaceCard, usePersistentDraft } from './ui';
 import './classroom.css';
 
 const classroomTopics = [
@@ -21,24 +21,60 @@ const classroomTopics = [
 ];
 const MINUTE_OPTIONS = [{ value: '10', label: '10 分钟' }, { value: '20', label: '20 分钟' }, { value: '30', label: '30 分钟' }, { value: 'custom', label: '自定义' }] as const;
 type ActiveClassrooms = { items: { id: string; topic: string; activeStepTitle: string }[] };
+type ServerClassroomItem = {
+  id: string;
+  topic: string;
+  status: 'active' | 'finished' | 'archived';
+  minutes?: number;
+  activeStepTitle?: string | null;
+  stepCount?: number;
+  completedSteps?: number;
+};
+type ClassroomHistoryResponse = { items: ServerClassroomItem[] };
+const CLASSROOM_STATUS_LABEL: Record<ServerClassroomItem['status'], string> = {
+  active: '上课中',
+  finished: '已结课',
+  archived: '已归档',
+};
+const PREP_STAGES = [
+  '正在整理主题与学法模板…',
+  '正在结合你的学习记录编排本课讲义与步骤…',
+  '正在核对关键例题与互动练习，即将进入课堂…',
+];
 
 export function ClassroomStart({ settings, onNavigate }: { settings?: Settings | undefined; onNavigate?: ((href: string) => void) | undefined }) {
   const query = useMemo(() => new URLSearchParams(location.search), []);
   const currentObject = useMemo(() => recordFromQuery(query), [query]);
   const from = query.get('from');
-  const [topic, setTopic] = useState('');
+  const [topic, setTopic, clearTopicDraft] = usePersistentDraft(from ? `draft:classroom-from:${from}` : 'draft:classroom-start:topic');
   const [minutes, setMinutes] = useState('');
   const [customOpen, setCustomOpen] = useState(false);
   const [pending, setPending] = useState<ClassroomWrite>();
   const [busy, setBusy] = useState(false);
+  const [prepStage, setPrepStage] = useState(0);
   const [error, setError] = useState('');
   const [methodTemplates, setMethodTemplates] = useState<readonly StudyMethodTemplate[]>(() => loadStoredStudyMethodTemplates());
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(() => loadSelectedStudyMethodTemplateId());
   const [methodDrawerOpen, setMethodDrawerOpen] = useState(false);
   const activeClassrooms = useResource<ActiveClassrooms>('/classrooms?status=active');
+  const serverHistory = useResource<ClassroomHistoryResponse>('/classrooms?limit=20');
   const topicInput = useRef<HTMLTextAreaElement>(null);
   const sending = useRef(false);
+  const startAbort = useRef<AbortController | null>(null);
   const [seed, setSeed] = useState<'loading' | 'ready' | 'failed'>(from ? 'loading' : 'ready');
+
+  useEffect(() => {
+    if (!busy) {
+      setPrepStage(0);
+      return;
+    }
+    const t1 = window.setTimeout(() => setPrepStage(1), 4000);
+    const t2 = window.setTimeout(() => setPrepStage(2), 14000);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, [busy]);
 
   const selectedTemplate = useMemo(
     () => methodTemplates.find(i => i.templateId === selectedTemplateId) ?? methodTemplates[0] ?? builtInStudyMethodTemplates[0]!,
@@ -71,33 +107,61 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
     const baseBody = { requestId: requestId(), topic: topic.trim(), ...(minutes && { minutes: Number(minutes) }), ...(currentObject && { currentObject }), route };
     const operation = pending ?? { path: '/classrooms', body: { ...baseBody, studyMethodTemplateId: selectedTemplate.templateId, studyMethodTemplateVersion: selectedTemplate.version } };
     setPending(operation);
+    const controller = new AbortController();
+    startAbort.current = controller;
     try {
       let room: Classroom;
-      try { room = await writeRoom(operation); }
+      try { room = await api<Classroom>(operation.path, { method: 'POST', body: operation.body, signal: controller.signal }); }
       catch (first) {
+        if (controller.signal.aborted) throw first;
         if (!pending && first instanceof ApiError && first.status === 400 && 'studyMethodTemplateId' in operation.body) {
           const fallback: ClassroomWrite = { path: '/classrooms', body: baseBody };
           setPending(fallback);
-          room = await writeRoom(fallback);
+          room = await api<Classroom>(fallback.path, { method: 'POST', body: fallback.body, signal: controller.signal });
         } else throw first;
       }
       rememberRoom(room.id, room.topic);
+      clearTopicDraft();
       navigateSpa(roomPath(room.id), onNavigate);
     } catch (failure) {
-      if (rejected(failure)) setPending(undefined);
-      setError(failure instanceof ApiError ? failure.message : '尚未收到开课回执，可重发同一请求。');
-    } finally { sending.current = false; setBusy(false); }
+      if (controller.signal.aborted) {
+        setPending(undefined);
+        setError('已取消本次等待，你写的主题草稿已保留。');
+      } else {
+        if (rejected(failure)) setPending(undefined);
+        setError(formatLearnerError(failure, '尚未收到开课回执，草稿已保留，可重发同一请求。'));
+      }
+    } finally {
+      startAbort.current = null;
+      sending.current = false;
+      setBusy(false);
+    }
+  }
+
+  function cancelStartWait() {
+    startAbort.current?.abort();
   }
 
   function handleTopicKey(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !isImeComposing(e)) {
       e.preventDefault(); e.currentTarget.form?.requestSubmit();
     }
   }
 
   const active = activeClassrooms.data?.items ?? [];
   const storedRooms = useMemo(() => recentRooms(), []);
-  const history = useMemo(() => storedRooms.filter(p => !active.some(r => r.id === p.id)), [storedRooms, active]);
+  const history = useMemo<ServerClassroomItem[]>(() => {
+    const serverItems = serverHistory.data?.items;
+    if (serverItems && serverItems.length > 0) {
+      return serverItems.filter(p => !active.some(r => r.id === p.id));
+    }
+    if (serverHistory.error || !serverItems) {
+      return storedRooms
+        .filter(p => !active.some(r => r.id === p.id))
+        .map(p => ({ id: p.id, topic: p.topic, status: 'finished' as const }));
+    }
+    return [];
+  }, [serverHistory.data, serverHistory.error, storedRooms, active]);
 
   if (seed !== 'ready') {
     return (
@@ -189,7 +253,12 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
           </Disclosure>
           {blocked && <Banner tone="amber">还没有可用的模型，请先在设置里连接一个模型。</Banner>}
           {error && <Banner tone="danger">{error}</Banner>}
-          {busy && <LoadingIndicator inline label="正在备课，通常需要 1–2 分钟，请勿重复提交…" />}
+          {busy && (
+            <div className="classroom-prep-progress" role="status">
+              <LoadingIndicator inline label={`${PREP_STAGES[prepStage]}（第 ${prepStage + 1}/${PREP_STAGES.length} 步）`} />
+              <Button type="button" variant="text" size="sm" onClick={cancelStartWait}>取消等待</Button>
+            </div>
+          )}
           <Button type="submit" variant="filled" loading={busy} disabled={!canSubmit}>{busy ? '正在开课…' : pending ? '重发开课请求' : '开始上课'}</Button>
         </form>
       </SurfaceCard>
@@ -205,13 +274,19 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
             {history.map(room => (
               <SegmentedItem key={room.id}>
                 <a className="classroom-room-link" href={roomPath(room.id)}>
-                  <div className="classroom-room-copy"><strong>{room.topic || '打开课堂记录'}</strong></div>
+                  <div className="classroom-room-copy">
+                    <strong>{room.topic || '打开课堂记录'}</strong>
+                    <span>
+                      {CLASSROOM_STATUS_LABEL[room.status] ?? '课堂记录'}
+                      {room.stepCount ? ` · ${room.completedSteps ?? 0}/${room.stepCount} 步` : ''}
+                    </span>
+                  </div>
                   <Icon name="chevron" />
                 </a>
               </SegmentedItem>
             ))}
           </SegmentedList>
-        ) : <EmptyState compact title="还没有课堂记录" description="在这台设备打开过的课堂会出现在这里。" />}
+        ) : <EmptyState compact title="还没有课堂记录" description="你在任意设备上过或归档的课堂都会同步出现在这里。" />}
       </section>
     </div>
   );

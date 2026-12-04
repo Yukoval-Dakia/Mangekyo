@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError } from '../api.ts';
+import { ApiError, formatLearnerError } from '../api.ts';
 import MathText from '../math-text.tsx';
+import { runOptimisticUndoAction } from '../ui/UndoToast';
 import {
   confirmOwnWordsDisplay,
   isNotFound,
@@ -302,30 +303,56 @@ export function OwnWordsTakeawayEditor({
     setBusy(true);
     setError('');
     setStatusNotice('');
-    saveTakeaway(paperId, attemptId, {
-      requestId: requestId(),
-      attemptRev,
-      itemId,
-      text: trimmed,
-      ...(concept ? { concept } : {}),
-    })
-      .then((receipt) => {
-        if (activeKeyRef.current !== requestKey) return;
-        const nextSaved: SavedTakeawayState = { id: receipt.id, undoToken: receipt.undo_token, text: trimmed };
-        setSaved(nextSaved);
-        onSavedChange?.(nextSaved);
-      })
-      .catch((caught: unknown) => {
-        if (activeKeyRef.current !== requestKey) return;
-        if (isNotFound(caught)) {
-          setUnsupported(true);
-          return;
+    void runOptimisticUndoAction({
+      pendingMessage: '正在保存这条口诀…',
+      successMessage: '已保存口诀，可撤回（⌘Z）。',
+      undoLabel: '撤回',
+      applyOptimistic: () => {
+        setSaved({ id: 'optimistic', undoToken: '', text: trimmed });
+      },
+      rollback: () => {
+        if (activeKeyRef.current === requestKey) setSaved(null);
+      },
+      errorMessage: caught => {
+        if (activeKeyRef.current === requestKey) {
+          if (isNotFound(caught)) {
+            setUnsupported(true);
+            return '当前暂不支持保存口诀。';
+          }
+          const msg = formatLearnerError(caught, '保存失败，请重试。');
+          setError(msg);
+          return msg;
         }
-        setError(caught instanceof Error ? caught.message : '保存失败，请重试。');
-      })
-      .finally(() => {
-        if (activeKeyRef.current === requestKey) setBusy(false);
-      });
+        return '保存失败，请重试。';
+      },
+      execute: async () => {
+        const receipt = await saveTakeaway(paperId, attemptId, {
+          requestId: requestId(),
+          attemptRev,
+          itemId,
+          text: trimmed,
+          ...(concept ? { concept } : {}),
+        });
+        if (activeKeyRef.current === requestKey) {
+          const nextSaved: SavedTakeawayState = { id: receipt.id, undoToken: receipt.undo_token, text: trimmed };
+          setSaved(nextSaved);
+          onSavedChange?.(nextSaved);
+        }
+        return receipt;
+      },
+      getUndoToken: receipt => receipt.undo_token,
+      onUndo: async undoToken => {
+        if (!undoToken) return;
+        await undoTakeaway(paperId, undoToken);
+        if (activeKeyRef.current === requestKey) {
+          setSaved(null);
+          setStatusNotice('已撤回这条口诀，可重新编辑或留空。');
+          onSavedChange?.(null);
+        }
+      },
+    }).finally(() => {
+      if (activeKeyRef.current === requestKey) setBusy(false);
+    });
   }, [canSave, paperId, attemptId, attemptRev, itemId, trimmed, concept, onSavedChange]);
 
   const undo = useCallback(() => {

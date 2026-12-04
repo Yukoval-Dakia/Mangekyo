@@ -40,6 +40,7 @@ import { attachmentCurrent, attachmentSources, readMaterialText, readOwnStudyTur
 import { fenceTeachingCutoverHost, readSubmittedTurnReplay } from '../host-core/session-effects.ts';
 import { checkProviderAccount, loadSettings, providerAccount } from '../host-core/settings.ts';
 import { publishTurnStreamActivity } from '../host-core/stream-kit.ts';
+import { cancelPendingTurnWork } from '../host-core/turn-cancel.ts';
 import type { ExternalSourceCheck } from '../../kernel/src/host-api.ts';
 import { externalSourceRecipient } from '../host-core/endpoint-kit.ts';
 import { externalSourceReadScope } from '../host-core/external-source-host.ts';
@@ -610,6 +611,17 @@ export async function openStudio(db: Db, activity: LoadedModule, { projectRecall
       }
       if (last.status !== 'ready') throw new RequestError(409, '请先等同伴完成这一轮。');
       return submitOrReplay(req, last.submission.caseId);
+    },
+    cancel: async (session: string) => {
+      const last = (await loadHistory(db, session)).at(-1);
+      if (!last) throw new RequestError(404, '学习会话不存在。');
+      if (last.status !== 'pending') {
+        return { cancelled: false, session: await getSession(db, session, projectRecall) };
+      }
+      const cancelled = await cancelPendingTurnWork({
+        db, learner: studioLearner, slotType, purpose, turnId: last.id, model: last.submission.model, turnOnly: last.submission.turnOnly,
+      });
+      return { cancelled, session: await getSession(db, session, projectRecall) };
     },
   };
 }

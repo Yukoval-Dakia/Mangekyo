@@ -98,8 +98,11 @@ export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDep
     offline('/api/practice/riding', input => practice.submit(input));
 
     get('/api/classrooms', (_p, url) => {
-      if (url.searchParams.get('status') === 'active') return classrooms.listActive();
-      throw new RequestError(404, '这个入口不存在。');
+      const status = url.searchParams.get('status');
+      if (status === 'active') return classrooms.listActive();
+      const rawLimit = Number(url.searchParams.get('limit'));
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, Math.floor(rawLimit)) : 20;
+      return classrooms.list({ status, limit });
     });
     post('/api/classrooms', input => classrooms.start(input), 202);
     getOne('/api/classrooms/:ulid', id => classrooms.get(classroomFactId(id)));

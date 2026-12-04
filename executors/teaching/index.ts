@@ -46,6 +46,7 @@ export type TeachingActivity = { kind: 'thinking'; delta: string } | { kind: 'to
 export type TeachingDispatch = <T>(send: () => Promise<T>) => Promise<T>;
 export type TeachingDependencies = {
   provider: TeachingProvider;
+  signal?: AbortSignal;
   onProgress?: (progress: TeachingProgress) => Promise<void>;
   onTextDelta?: (delta: string) => void | Promise<void>;
   onActivity?: (activity: TeachingActivity) => void | Promise<void>;

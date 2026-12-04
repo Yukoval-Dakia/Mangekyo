@@ -42,6 +42,7 @@ import {
 import { attachmentCurrent } from '../host-core/reading.ts';
 import { failTeachingWorkHost } from '../host-core/session-effects.ts';
 import { checkProviderAccount, loadSettings } from '../host-core/settings.ts';
+import { isTurnCancelled, registerActiveTurn, releaseActiveTurn } from '../host-core/turn-cancel.ts';
 import { recipientId as makeRecipientId, type ExternalSourceCheck, type ExternalSourceRecipient } from '../../kernel/src/host-api.ts';
 import {
   confirmExternalSourceDispatch, confirmExternalSourceRead, externalSourceSendBasis, savedExternalSourceWitnesses,
@@ -511,6 +512,9 @@ export async function teach(
       if (optedIn) await onTurnCompleted?.(tx, tick, job.slotKey);
     });
 
+  const turnAbort = registerActiveTurn(slotKey);
+  const cancelled = () => turnAbort.signal.aborted || isTurnCancelled(slotKey);
+  if (cancelled()) { releaseActiveTurn(slotKey, turnAbort); return; }
   try {
     const { turn, submission } = await host.snapshot(async tx => {
       const turn = await readOwnStudyTurn(tx, slotKey);
@@ -552,7 +556,7 @@ export async function teach(
 
     const onProgress = createTurnProgressHandler({
       learningV1,
-      publishProgress: progress => publishTurnProgress(db, ref, job.slotKey, submission.sessionId, progress, validInputs),
+      publishProgress: async progress => { if (!cancelled()) await publishTurnProgress(db, ref, job.slotKey, submission.sessionId, progress, validInputs); },
       recordReplyStarted: () =>
         localRead(
           'replying',
@@ -595,6 +599,7 @@ export async function teach(
       runDispatchTx: fn => host.lockedTx(fn),
       checkFreshEvidence: () => host.snapshot(validInputs).then(() => {}),
       isLifecycleError: error => error instanceof LifecycleError,
+      signal: turnAbort.signal,
       bindSources: async (tx, manifest) => {
         const sources = (await manifestFactInputs(tx, manifest.inputs as Manifest['inputs'])).map(input => input.id);
         if (attachmentOrigin?.attachment?.id) sources.push(attachmentOrigin.attachment.id);
@@ -652,15 +657,14 @@ export async function teach(
           ridingLesson,
           averageSpeed,
           onProgress,
+          signal: turnAbort.signal,
           runEffect: runModelEffect,
           embedTexts: async (texts: readonly string[], inputType: 'query' | 'document') =>
             (await embedTextsLocal(texts, { inputType }))?.vectors ?? null,
           onTextDelta: async (delta: string) => {
-            if (delta) {
-              deltaSeq = await publishSessionDelta(db, submission.sessionId, job.slotKey, deltaSeq, delta).catch(() => deltaSeq + 1);
-            }
+            if (delta && !cancelled()) deltaSeq = await publishSessionDelta(db, submission.sessionId, job.slotKey, deltaSeq, delta).catch(() => deltaSeq + 1);
           },
-          onActivity: activity => publishSessionActivity(db, submission.sessionId, job.slotKey, activity).catch(() => {}),
+          onActivity: activity => (cancelled() ? undefined : publishSessionActivity(db, submission.sessionId, job.slotKey, activity).catch(() => {})),
         },
         {
           loadClassroomAdjust: async () => {
@@ -903,7 +907,7 @@ export async function teach(
       const selected = caseId(submission.caseId);
       if (selected !== 'independent' && selected !== 'workedExample') throw new Error('Unknown teaching case');
       feedback = await runIntroTeachingTurn(
-        { selected, parentId: submission.parentId, answer: submission.answer, settings, onProgress, runEffect: runModelEffect },
+        { selected, parentId: submission.parentId, answer: submission.answer, settings, signal: turnAbort.signal, onProgress, runEffect: runModelEffect },
         {
           loadParentReply: async parent => {
             const prior =
@@ -922,13 +926,18 @@ export async function teach(
         },
       );
     }
+    if (cancelled()) return;
     const isCrisis = Boolean(feedback.carePause);
     if (isCrisis) await carePause?.pause(job.slotKey);
+    if (cancelled()) return;
     await settle(feedback, submission.allowBackgroundUnderstanding === true && !isCrisis);
   } catch (error) {
+    if (cancelled()) return;
     const failure = classifyTeachingFailure(error);
     if (!failure) throw error;
     await failTeachingWorkHost((r, fn) => failWork(db, r as WorkRef, fn), completeTurnStream, ref, job, failure);
+  } finally {
+    releaseActiveTurn(slotKey, turnAbort);
   }
 }
 

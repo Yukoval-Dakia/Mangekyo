@@ -119,12 +119,21 @@
 }
 
 @media (pointer: coarse), (max-width: 599px) {
-  .m3-btn:not(.m3-btn--sm) {
+  .m3-btn,
+  .m3-btn--sm {
     min-height: 44px;
   }
-  .m3-btn--icon:not(.m3-btn--sm) {
+  .m3-btn--icon,
+  .m3-btn--icon.m3-btn--sm {
     width: 44px;
     min-width: 44px;
+    min-height: 44px;
+  }
+  .icon-button,
+  .text-button,
+  .m3-chip,
+  .classroom-rail-item {
+    min-height: 44px;
   }
 }
 
@@ -779,4 +788,156 @@
 @keyframes m3-job-slide {
   0% { left: -38%; }
   100% { left: 100%; }
+}
+
+/* --- 8. ErrorBoundary, 3-State UndoToast, Sticky Scroll Pill & Thinking Capsule --- */
+.m3-error-boundary {
+  display: grid;
+  gap: 12px;
+  padding: 20px;
+  border-radius: var(--shape-lg);
+  background: var(--surface-container-low);
+  border: 1px solid var(--outline-variant);
+  color: var(--on-surface);
+}
+
+.m3-error-boundary--root {
+  max-width: 520px;
+  margin: 48px auto;
+}
+
+.m3-error-boundary--card {
+  padding: 14px 16px;
+  gap: 8px;
+}
+
+.m3-error-boundary-title {
+  margin: 0;
+  font-size: var(--type-title-md);
+  font-weight: 660;
+}
+
+.m3-error-boundary-desc {
+  margin: 4px 0 0;
+  font-size: var(--type-body-sm);
+  color: var(--on-surface-variant);
+}
+
+.m3-error-boundary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.m3-error-boundary-details {
+  font-size: 12px;
+  color: var(--on-surface-variant);
+}
+
+.m3-error-boundary-details summary {
+  cursor: pointer;
+}
+
+.m3-toast {
+  position: fixed;
+  left: 50%;
+  bottom: max(20px, env(safe-area-inset-bottom, 0px) + 12px);
+  transform: translateX(-50%);
+  z-index: 1200;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(92vw, 480px);
+  padding: 10px 14px;
+  border-radius: var(--shape-full);
+  background: var(--inverse-surface, #1f2421);
+  color: var(--inverse-on-surface, #f5f7f3);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22);
+  font-size: var(--type-body-sm);
+  transition: background-color 180ms ease, transform 180ms ease;
+}
+
+.m3-toast--error {
+  background: var(--error-container);
+  color: var(--on-error-container);
+}
+
+.m3-toast-indicator {
+  font-weight: 700;
+  flex: none;
+}
+
+.m3-toast-message {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.m3-toast-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.m3-jump-latest {
+  position: sticky;
+  bottom: 12px;
+  align-self: center;
+  margin: 8px auto 0;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--shape-full);
+  background: var(--surface-container-high);
+  color: var(--on-surface);
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+}
+
+.agent-live--capsule .agent-live-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: var(--shape-full);
+  background: var(--surface-container-low);
+  border: 1px solid var(--outline-variant);
+  font-size: 13px;
+}
+
+.agent-capsule-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 42ch;
+}
+
+.agent-capsule-count {
+  font-size: 11.5px;
+  color: var(--on-surface-variant);
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-capsule-toggle {
+  border: 0;
+  background: transparent;
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 6px;
+}
+
+.classroom-prep-progress,
+.classroom-live-actions,
+.recite-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
 }

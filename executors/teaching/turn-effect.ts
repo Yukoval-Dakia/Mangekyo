@@ -45,8 +45,10 @@ export function createTeachingModelEffect<TReadTx, TWriteTx extends TReadTx = TR
   runDispatchTx: <T>(fn: (tx: TWriteTx) => Promise<T>) => Promise<T>;
   checkFreshEvidence: () => Promise<void>;
   isLifecycleError: (error: unknown) => boolean;
+  signal?: AbortSignal;
 }): TeachingDependencies['runEffect'] {
   return async (step, invoke) => {
+    if (params.signal?.aborted) throw new DOMException('已停止生成。', 'AbortError');
     const { ledger } = params;
     const selected = ledger.externalWitnesses.size ? await params.loadSelected() : [];
     const selectionReceipt = selected.map(({ selectionId, selectionEpoch, resourceId, watermark }) => ({
@@ -104,6 +106,7 @@ export function createTeachingModelEffect<TReadTx, TWriteTx extends TReadTx = TR
         recorded.request,
         async (requestId, checkDispatch) => {
           const dispatch: TeachingDispatch = async send => {
+            if (params.signal?.aborted) throw new DOMException('已停止生成。', 'AbortError');
             try {
               if (selected.length) await params.confirmResources(selected);
               const { response } = await params.runDispatchTx(async tx => {

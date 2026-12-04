@@ -10,7 +10,7 @@ import type { ChatLink, Resource } from "../workspace";
 import { RecoveryGuide } from "../recovery";
 import { TurnArtifacts, type ApplySnapshot } from "../presentation/TurnArtifact";
 import type { ArtifactSnapshotV1 } from "../presentation/session-artifacts";
-import { Banner, Button, EmptyState, IconButton, SegmentedItem, SegmentedList, SideSheet } from "../ui";
+import { Banner, Button, EmptyState, IconButton, isImeComposing, JumpToLatestButton, SegmentedItem, SegmentedList, SideSheet, useAutoScrollFeed, usePersistentDraft } from "../ui";
 import { AgentThinkingSteps, TurnFootnote } from "./AgentThinkingSteps";
 import { CarePauseNotice } from "./CarePauseNotice";
 
@@ -73,9 +73,9 @@ function DrawerThread({
   activeFocus?: DrawerFocus | undefined;
 }) {
   const chat = useConversation("companion", open, initial, false);
-  const [input, setInput] = useState("");
+  const draftKey = `draft:drawer:${initial?.id ?? chat.sessionId ?? "new"}`;
+  const [input, setInput, clearInput] = usePersistentDraft(draftKey);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const pinnedToBottom = useRef(true);
   const activeRoute = settings ? chatRoute(settings, "companion") : undefined;
   const permitted = useMemo(
     () => (settings?.mcpServers ?? []).filter(s => s.enabled && s.allowedTools.length).map(({ id, url, allowedTools }) => ({ id, url, allowedTools })),
@@ -91,10 +91,12 @@ function DrawerThread({
     if (chat.sessionId && !initial) onReloadChats();
   }, [chat.sessionId, initial, onReloadChats]);
 
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (open && el && pinnedToBottom.current) el.scrollTop = el.scrollHeight;
-  }, [open, turns.length, chat.streamingReply, pending]);
+  const { showJumpToLatest, scrollToBottom, pinToBottom } = useAutoScrollFeed({
+    containerRef: scrollRef,
+    active: open,
+    threshold: 48,
+    deps: [turns.length, chat.streamingReply, pending],
+  });
 
   const mountsByTurnId = useMemo(() => {
     const map = new Map<string, ArtifactSnapshotV1[]>();
@@ -108,17 +110,20 @@ function DrawerThread({
 
   const pendingMounts = chat.session?.status === "pending" && chat.session.currentTurnId ? mountsByTurnId.get(chat.session.currentTurnId) ?? EMPTY_MOUNTS : EMPTY_MOUNTS;
 
-  function handleSubmit(event: FormEvent) {
+  async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     if (!modelReady || pending) return;
     const composed = [quote, input.trim()].filter(Boolean).join("\n\n");
     if (!composed) return;
-    pinnedToBottom.current = true;
+    pinToBottom();
     const obj = activeFocus?.currentObject;
-    if (chat.sessionId) chat.send(permitted, activeRoute, obj, true, composed);
-    else chat.start(composed, undefined, permitted, activeRoute, obj, true);
-    setInput("");
-    if (quote) onClearQuote();
+    const ok = chat.sessionId
+      ? await chat.send(permitted, activeRoute, obj, true, composed)
+      : await chat.start(composed, undefined, permitted, activeRoute, obj, true);
+    if (ok) {
+      clearInput();
+      if (quote) onClearQuote();
+    }
   }
 
   return (
@@ -126,7 +131,6 @@ function DrawerThread({
       <div
         ref={scrollRef}
         className="companion-sheet-scroll"
-        onScroll={e => { pinnedToBottom.current = e.currentTarget.scrollHeight - e.currentTarget.scrollTop - e.currentTarget.clientHeight <= 48; }}
       >
         {!modelReady && (
           <Banner tone="info" action={<Button variant="tonal" size="sm" onClick={onOpenSettings}>前往学习设置</Button>}>
@@ -167,10 +171,11 @@ function DrawerThread({
         {chat.problem && (
           <Banner tone="danger" action={<Button variant="text" size="sm" onClick={chat.retry}>重试</Button>}>{chat.problem.message}</Banner>
         )}
+        <JumpToLatestButton visible={showJumpToLatest} onClick={() => scrollToBottom(true)} />
       </div>
 
       <footer className="m3-sheet-footer">
-        <form className="companion-drawer-composer" onSubmit={handleSubmit}>
+        <form className="companion-drawer-composer" onSubmit={e => void handleSubmit(e)}>
           {quote && (
             <div className="companion-quote-chip">
               <span>{quote}</span>
@@ -181,13 +186,19 @@ function DrawerThread({
             rows={2}
             value={input}
             onChange={e => setInput(e.target.value)}
-            onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) e.currentTarget.form?.requestSubmit(); }}
+            onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !isImeComposing(e)) e.currentTarget.form?.requestSubmit(); }}
             placeholder={modelReady ? "写下卡住的那一步…" : "配置模型后即可直接在这里提问"}
             disabled={!modelReady || pending}
           />
           <div className="companion-drawer-actions">
             <span className="drawer-hint companion-kbd-hint">⌘ / Ctrl + Enter 发送</span>
-            <Button type="submit" variant="filled" size="sm" trailingIcon={<Icon name="send" />} disabled={!modelReady || pending || (!input.trim() && !quote)}>发送</Button>
+            {pending && chat.sessionId ? (
+              <Button type="button" variant="danger" size="sm" disabled={chat.cancelling} onClick={() => void chat.cancel()}>
+                {chat.cancelling ? "正在停止…" : "停止生成"}
+              </Button>
+            ) : (
+              <Button type="submit" variant="filled" size="sm" trailingIcon={<Icon name="send" />} disabled={!modelReady || pending || (!input.trim() && !quote)}>发送</Button>
+            )}
           </div>
         </form>
       </footer>

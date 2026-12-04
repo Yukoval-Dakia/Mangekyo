@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { requestId } from '../api';
+import { formatLearnerError, requestId } from '../api';
 import { latestKey, synchronizeDeletion } from '../deletion-watermark';
 import { pendingErasures, readErasure } from '../erasure';
-import { Banner, Button, LoadingIndicator } from '../ui';
+import { Banner, Button, LoadingIndicator, runOptimisticUndoAction } from '../ui';
 import { GardeningHealthBar } from './GardeningHealthBar';
 import { GoalsPrefsSection } from './GoalsPrefsSection';
 import { KeypointsPreviewCard } from './KeypointsPreviewCard';
@@ -11,7 +11,6 @@ import { StatusDrawer, UnknownsSection } from './MemoryNetworkExtras';
 import { memoryReturnHref, ThreadCardsSection } from './ThreadCardsSection';
 import type { MemoryActionSpec, MemoryOverviewPanelProps, MemoryOverviewState } from './types';
 
-type ForgetSnack = { message: string; undo?: MemoryActionSpec };
 const memoryChangeKey = 'mangekyo:memory-change';
 
 export function MemoryOverviewPanel({
@@ -28,15 +27,12 @@ export function MemoryOverviewPanel({
   const [reloadKey, setReloadKey] = useState(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [previewExpanded, setPreviewExpanded] = useState(false);
-  const [snack, setSnack] = useState<ForgetSnack | null>(null);
-  const snackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [error, setError] = useState('');
   const [undoNotice, setUndoNotice] = useState<{ ok: boolean; title: string } | null>(null);
   const undoNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => () => {
     if (undoNoticeTimer.current) clearTimeout(undoNoticeTimer.current);
-    if (snackTimer.current) clearTimeout(snackTimer.current);
   }, []);
 
   const reload = useCallback(() => setReloadKey(key => key + 1), []);
@@ -84,43 +80,58 @@ export function MemoryOverviewPanel({
     changed();
   }, [changed]);
 
-  const scheduleSnackDismiss = useCallback(() => {
-    if (snackTimer.current) clearTimeout(snackTimer.current);
-    snackTimer.current = setTimeout(() => setSnack(null), 5000);
-  }, []);
-
-  const pauseSnackDismiss = useCallback(() => {
-    if (snackTimer.current) { clearTimeout(snackTimer.current); snackTimer.current = null; }
-  }, []);
-
-  const forgetWithUndo = useCallback(async (spec: MemoryActionSpec, _id: string) => {
-    const receipt = await runActionSpec({ ...spec, body: { ...spec.body, requestId: requestId() } }) as {
-      id?: string;
-      memory?: { undo_token?: string };
-    } | null;
-    const token = receipt?.memory?.undo_token;
-    setSnack(token && receipt?.id
-      ? {
-          message: '这条记忆已移出同伴参考，5 秒内可撤销。',
-          undo: { method: 'POST', path: `/api/memory/claims/${encodeURIComponent(receipt.id)}/undo`, body: { undo_token: token } },
-        }
-      : { message: '这条记忆已移出同伴参考。' });
-    scheduleSnackDismiss();
-    void synchronizeDeletion().catch(() => {});
-    changed();
-  }, [changed, scheduleSnackDismiss]);
-
-  const undoForget = useCallback(async () => {
-    if (!snack?.undo) return;
-    if (snackTimer.current) clearTimeout(snackTimer.current);
-    setSnack(null);
-    try {
-      await runActionSpec(snack.undo);
+  const forgetWithUndo = useCallback(async (spec: MemoryActionSpec, id: string) => {
+    let snapshot: MemoryOverviewState | null = null;
+    const outcome = await runOptimisticUndoAction({
+      pendingMessage: '正在移出这条记忆…',
+      successMessage: receipt => (receipt?.memory?.undo_token ? '这条记忆已移出同伴参考，可撤回（⌘Z）。' : '这条记忆已移出同伴参考。'),
+      errorMessage: err => formatLearnerError(err, '暂时无法移出这条记忆，已恢复原状态。'),
+      undoLabel: '撤回',
+      applyOptimistic: () => {
+        setState(prev => {
+          snapshot = prev;
+          if (prev.status !== 'ready' || !prev.data.memoryNetwork) return prev;
+          const net = prev.data.memoryNetwork;
+          return {
+            status: 'ready',
+            data: {
+              ...prev.data,
+              memoryNetwork: {
+                ...net,
+                directives: {
+                  ...net.directives,
+                  items: net.directives.items.filter(item => item.id !== id),
+                },
+                heldIds: net.heldIds.filter(heldId => heldId !== id),
+              },
+            },
+          };
+        });
+      },
+      rollback: () => {
+        if (snapshot) setState(snapshot);
+      },
+      execute: () =>
+        runActionSpec({ ...spec, body: { ...spec.body, requestId: requestId() } }) as Promise<{
+          id?: string;
+          memory?: { undo_token?: string };
+        } | null>,
+      getUndoToken: receipt => receipt?.memory?.undo_token,
+      onUndo: async (undoToken, receipt) => {
+        if (!undoToken || !receipt?.id) return;
+        await runActionSpec({
+          method: 'POST',
+          path: `/api/memory/claims/${encodeURIComponent(receipt.id)}/undo`,
+          body: { undo_token: undoToken },
+        });
+        changed();
+      },
+    });
+    if (outcome.ok) {
+      void synchronizeDeletion().catch(() => {});
       changed();
-    } catch {
-      setError('撤销未完成，请刷新后查看当前状态。');
     }
-  }, [snack, changed]);
+  }, [changed]);
 
   const toggleHold = useCallback(async (id: string, held: boolean) => {
     await postMemoryHold(id, held);
@@ -261,22 +272,6 @@ export function MemoryOverviewPanel({
 
       {state.status === 'ready' && !network && (
         <p className="mn-muted">学情与记忆视图暂未就绪，稍后可重试。</p>
-      )}
-
-      {snack && (
-        <div
-          className="mn-snackbar"
-          role="status"
-          onMouseEnter={pauseSnackDismiss}
-          onMouseLeave={scheduleSnackDismiss}
-          onFocus={pauseSnackDismiss}
-          onBlur={scheduleSnackDismiss}
-        >
-          <span>{snack.message}</span>
-          {snack.undo && (
-            <button type="button" className="mn-snackbar-undo" onClick={() => void undoForget()}>撤销</button>
-          )}
-        </div>
       )}
     </section>
   );

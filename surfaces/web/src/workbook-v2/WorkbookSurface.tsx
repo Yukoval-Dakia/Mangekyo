@@ -23,6 +23,8 @@ import type {
 } from './types.ts';
 import { usePaperAttachments } from './QuestionAttachmentUploader.tsx';
 import { FocusedQuestionCard } from './FocusedQuestionCard.tsx';
+import { ErrorBoundary } from '../ui/ErrorBoundary';
+import { isImeComposing } from '../ui/ime';
 import { ExamTimeValueBar } from './ExamTimeValueBar.tsx';
 import { DualBacktraceDrawer } from './DualBacktraceDrawer.tsx';
 import { MistakeVariantBar } from './MistakeVariantBar.tsx';
@@ -402,7 +404,7 @@ export function WorkbookSurface({
   useEffect(() => {
     if (total <= 1) return;
     function onKeyDown(event: KeyboardEvent) {
-      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented || event.isComposing) return;
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented || isImeComposing(event)) return;
       const t = event.target instanceof HTMLElement ? event.target : null;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
       if (event.key === 'ArrowLeft' && index > 0) { event.preventDefault(); go(index - 1, true); }
@@ -882,25 +884,27 @@ export function WorkbookSurface({
           )}
           <QuestionPresentation value={questionPresentation.questionPermit}>
             {questionPresentation.allowed && (
-              <FocusedQuestionCard
-                key={`${paperId}:${current.id}`}
-                paperId={paperId}
-                paperRev={paper.revision}
-                index={index}
-                total={total}
-                question={current}
-                answer={currentItem.answer}
-                onAnswer={(itemId, nextAnswer) => patchItem(itemId, { answer: nextAnswer })}
-                attachmentController={attachments}
-                l0Source={l0Sources?.[current.id]}
-                openedHint={openedHints[current.id]}
-                onOpenedHintChange={handleOpenedHintChange}
-                scratch={currentItem.scratch ?? (!paper.attempts?.length ? priorScratch(paperId, current.id) : '')}
-                onScratchChange={(value) => patchItem(current.id, { scratch: value })}
-                disabled={busy || !watermark.ready || sitting?.frozen === true}
-                submitted={false}
-                onCite={onCiteToCompanion}
-              />
+              <ErrorBoundary scope="card" resetKey={`${paperId}:${current.id}`} title="这道题暂时无法显示">
+                <FocusedQuestionCard
+                  key={`${paperId}:${current.id}`}
+                  paperId={paperId}
+                  paperRev={paper.revision}
+                  index={index}
+                  total={total}
+                  question={current}
+                  answer={currentItem.answer}
+                  onAnswer={(itemId, nextAnswer) => patchItem(itemId, { answer: nextAnswer })}
+                  attachmentController={attachments}
+                  l0Source={l0Sources?.[current.id]}
+                  openedHint={openedHints[current.id]}
+                  onOpenedHintChange={handleOpenedHintChange}
+                  scratch={currentItem.scratch ?? (!paper.attempts?.length ? priorScratch(paperId, current.id) : '')}
+                  onScratchChange={(value) => patchItem(current.id, { scratch: value })}
+                  disabled={busy || !watermark.ready || sitting?.frozen === true}
+                  submitted={false}
+                  onCite={onCiteToCompanion}
+                />
+              </ErrorBoundary>
             )}
           </QuestionPresentation>
         </>

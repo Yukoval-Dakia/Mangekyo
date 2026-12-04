@@ -36,8 +36,11 @@ export default defineConfig({
     name: 'offline-shell',
     enforce: 'post',
     generateBundle(_options, bundle) {
-      const assets = Object.keys(bundle).filter(path => path === 'index.html' || /\.(?:js|css)$/.test(path)).map(path => '/' + path);
-      const precacheSet = new Set<string>(['/index.html']);
+      const assets = Object.keys(bundle)
+        .filter(path => path === 'index.html' || /\.(?:js|css|woff2)$/.test(path))
+        .map(path => '/' + path);
+      const katexFonts = assets.filter(path => /\/KaTeX_[^/]+\.woff2$/.test(path));
+      const precacheSet = new Set<string>(['/index.html', ...katexFonts]);
       const visited = new Set<string>();
       const visitChunk = (fileName: string) => {
         if (visited.has(fileName)) return;

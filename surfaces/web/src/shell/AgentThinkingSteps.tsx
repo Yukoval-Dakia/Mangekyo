@@ -1,5 +1,6 @@
 import { memo, useMemo, useState, type ReactNode } from 'react';
 import type { Turn } from '../api';
+import { humanizeAgentStepLabel } from '../learning-labels';
 import { Disclosure } from '../ui';
 import { handleInternalLinkClick } from '../shared/safe-navigation';
 import { resolveTurnCitations, type TurnBasisChip } from './inline-citations';
@@ -55,7 +56,7 @@ export const AgentThinkingSteps = memo(function AgentThinkingSteps({
               {trace.map((step, i) => (
                 <li className="agent-step agent-step--done" key={i}>
                   <span className="agent-step-icon" aria-hidden="true">✓</span>
-                  <span className="agent-step-copy"><strong>{step}</strong></span>
+                  <span className="agent-step-copy"><strong>{humanizeAgentStepLabel(step, '已核对相关学习资料')}</strong></span>
                 </li>
               ))}
             </ol>
@@ -69,30 +70,48 @@ export const AgentThinkingSteps = memo(function AgentThinkingSteps({
   const steps = live.liveToolSteps;
   if (!progress && !live.progressLabel && !live.thinkingText && !steps?.length) return null;
 
+  const activeStep = steps?.find(s => s.status === 'running') ?? steps?.[steps.length - 1];
+  const capsuleLabel = humanizeAgentStepLabel(
+    activeStep ? activeStep.label || activeStep.name : progress ?? live.progressLabel,
+    '同伴正在思考…',
+  );
+  const hasDetails = Boolean((steps && steps.length > 0) || live.thinkingText);
+
   return (
-    <div className="agent-live" role="status" aria-label="同伴正在处理">
+    <div className="agent-live agent-live--capsule" role="status" aria-label="同伴正在处理">
       <div className="agent-live-head">
         <span className="m3-breathe" aria-hidden="true" />
-        <span>{progress ?? live.progressLabel ?? '同伴正在处理…'}</span>
+        <span className="agent-capsule-text">{capsuleLabel}</span>
+        {steps && steps.length > 0 && (
+          <span className="agent-capsule-count">{steps.filter(s => s.status === 'done').length}/{steps.length}</span>
+        )}
+        {hasDetails && (
+          <button
+            type="button"
+            className="agent-capsule-toggle"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(v => !v)}
+          >
+            {expanded ? '收起' : '过程'}
+          </button>
+        )}
       </div>
-      {steps && steps.length > 0 && (
+      {expanded && steps && steps.length > 0 && (
         <ol className="agent-steps" aria-label="实时处理步骤">
           {steps.map(step => (
             <li className={'agent-step agent-step--' + step.status} key={step.id}>
               <span className="agent-step-icon" aria-hidden="true">{stepGlyph(step.status)}</span>
               <span className="agent-step-copy">
-                <strong>{step.label || step.name}</strong>
-                {step.summary && <small>{step.summary}</small>}
+                <strong>{humanizeAgentStepLabel(step.label || step.name, '处理相关步骤')}</strong>
+                {step.summary && <small>{humanizeAgentStepLabel(step.summary, '')}</small>}
               </span>
               {stepDuration(step.durationMs) && <span className="agent-step-time">{stepDuration(step.durationMs)}</span>}
             </li>
           ))}
         </ol>
       )}
-      {live.thinkingText && (
-        <Disclosure className="agent-thinking" variant="inline" summary="思考过程">
-          <div className="agent-thinking-body"><p>{live.thinkingText}</p></div>
-        </Disclosure>
+      {expanded && live.thinkingText && (
+        <div className="agent-thinking-body"><p>{live.thinkingText}</p></div>
       )}
     </div>
   );

@@ -5,10 +5,13 @@ import renderMath from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { transformCitationsToMarkdown, type IndexedCitation } from './shell/inline-citations';
 import { handleSpaNavigation } from './today-v2/shared';
+import { remendStreamingMarkdown, splitMarkdownBlocks } from './math-blocks';
+
+export { remendStreamingMarkdown, splitMarkdownBlocks };
 
 const MK_CITE_PREFIX = '#mk-cite-';
 const REMARK_PLUGINS: NonNullable<Options['remarkPlugins']> = [math];
-const REHYPE_PLUGINS: NonNullable<Options['rehypePlugins']> = [[renderMath, { trust: false }]];
+const REHYPE_PLUGINS: NonNullable<Options['rehypePlugins']> = [[renderMath, { trust: false, throwOnError: false }]];
 const RICH_TEXT_RE = /[$\\`*_~[\]<>#|\n]|^\s*(?:[-+•]|\d+\.)\s|https?:\/\//;
 
 function urlTransform(url: string): string {
@@ -30,20 +33,48 @@ function preprocessMathText(text: string, citations?: ReadonlyMap<string, Indexe
     .join('');
 }
 
+/**
+ * Frozen block renderer: completed blocks stay memoized during streaming,
+ * avoiding O(N^2) per-frame markdown/KaTeX reparsing.
+ */
+const MathBlock = memo(function MathBlock({
+  block,
+  components,
+}: {
+  readonly block: string;
+  readonly components?: Components | undefined;
+}) {
+  return (
+    <Markdown
+      skipHtml
+      remarkPlugins={REMARK_PLUGINS}
+      rehypePlugins={REHYPE_PLUGINS}
+      urlTransform={urlTransform}
+      {...(components ? { components } : {})}
+    >
+      {block}
+    </Markdown>
+  );
+});
+
 const MathText = memo(function MathText({
   text,
+  streaming = false,
   citations,
   onNavigate,
 }: {
   text: string;
+  streaming?: boolean;
   citations?: ReadonlyMap<string, IndexedCitation> | undefined;
   onNavigate?: ((href: string) => void) | undefined;
 }) {
   const plainFastPath = (!citations || citations.size === 0) && !RICH_TEXT_RE.test(text);
-  const source = useMemo(
-    () => (plainFastPath ? '' : preprocessMathText(text, citations)),
-    [plainFastPath, text, citations],
-  );
+  const blocks = useMemo(() => {
+    if (plainFastPath) return [] as string[];
+    const prepared = preprocessMathText(streaming ? remendStreamingMarkdown(text) : text, citations);
+    return splitMarkdownBlocks(prepared);
+  }, [plainFastPath, text, streaming, citations]);
+
   const components = useMemo<Components | undefined>(() => {
     if (!citations?.size) return undefined;
     return {
@@ -82,15 +113,11 @@ const MathText = memo(function MathText({
   if (plainFastPath) return text ? <p>{text}</p> : null;
 
   return (
-    <Markdown
-      skipHtml
-      remarkPlugins={REMARK_PLUGINS}
-      rehypePlugins={REHYPE_PLUGINS}
-      urlTransform={urlTransform}
-      {...(components ? { components } : {})}
-    >
-      {source}
-    </Markdown>
+    <>
+      {blocks.map((block, index) => (
+        <MathBlock key={index} block={block} components={components} />
+      ))}
+    </>
   );
 });
 

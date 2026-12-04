@@ -8,6 +8,7 @@ import {
 import { Backtrace } from './Backtrace';
 import { FormulaText } from './FormulaText';
 import { citeToCompanionDrawer } from '../shell/AppShell';
+import { isImeComposing } from '../ui/ime';
 import './memorize.css';
 
 const originLabel: Record<SessionCard['origin'], string> = { personal: '个人复习', imported: '导入卡片', catalog: '内置起步' };
@@ -18,7 +19,7 @@ function usePlainKey(handler: (event: KeyboardEvent) => void) {
   ref.current = handler;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.defaultPrevented || isImeComposing(event) || event.ctrlKey || event.metaKey || event.altKey) return;
       const t = event.target instanceof HTMLElement ? event.target : null;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
       ref.current(event);
@@ -144,15 +145,31 @@ function ClozeTask({ card, settle, resetKey, onMistake }: { readonly card: Sessi
 function ShadowTask({ card, settle, resetKey, onMistake }: { readonly card: SessionCard; readonly settle: (outcome: MemorizeOutcome) => void; readonly resetKey: string; readonly onMistake?: () => void }) {
   const speak = useTts();
   const [played, setPlayed] = useState(false);
+  const [ttsUnavailable, setTtsUnavailable] = useState(() => typeof speechSynthesis === 'undefined');
   const [checked, setChecked] = useState(false);
   const audioRef = useRef<HTMLAudioElement>(null);
-  useEffect(() => { setPlayed(false); setChecked(false); }, [resetKey]);
+  useEffect(() => {
+    setPlayed(false);
+    setChecked(false);
+    setTtsUnavailable(typeof speechSynthesis === 'undefined');
+  }, [resetKey]);
   const hasAudio = Boolean(card.audioKey && card.deckId);
+  const canProceed = played || (!hasAudio && ttsUnavailable);
   function play() {
     if (hasAudio && audioRef.current) {
-      void audioRef.current.play().catch(() => {});
+      void audioRef.current.play().then(
+        () => setPlayed(true),
+        () => {
+          setTtsUnavailable(true);
+          setPlayed(true);
+        },
+      );
+    } else if (speak(card.head + (card.example ? '. ' + card.example : ''), card.lang)) {
       setPlayed(true);
-    } else if (speak(card.head + (card.example ? '. ' + card.example : ''), card.lang)) setPlayed(true);
+    } else {
+      setTtsUnavailable(true);
+      setPlayed(true);
+    }
   }
   usePlainKey(event => {
     if (event.key.toLowerCase() === 'r') { event.preventDefault(); play(); }
@@ -164,10 +181,18 @@ function ShadowTask({ card, settle, resetKey, onMistake }: { readonly card: Sess
         <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z" /></svg>
         <span>{played ? '再听一遍' : '播放原声'}</span>
       </button>
-      {!hasAudio && <p className="recite-source">没有原声音频，已用本机语音合成示范。</p>}
+      {!hasAudio && (
+        <p className="recite-source">
+          {ttsUnavailable ? '当前设备暂不支持语音朗读，可直接默读后继续小检查。' : '没有原声音频，已用本机语音合成示范。'}
+        </p>
+      )}
       <p className="recite-source">跟读方法：先听一遍 → 看着词跟读两遍 → 不看词复述一遍。</p>
     </div>
-    {!checked ? <button type="button" className="tonal-button" disabled={!played} onClick={() => setChecked(true)}>听完跟读了，做小检查</button>
+    {!checked ? (
+      <button type="button" className="tonal-button" disabled={!canProceed} onClick={() => setChecked(true)}>
+        {!played && ttsUnavailable ? '默读好了，做小检查' : '听完跟读了，做小检查'}
+      </button>
+    )
       : card.distractors && card.distractors.length >= 3
         ? <RecognizeChoices card={card} settle={settle} resetKey={resetKey} {...(onMistake ? { onMistake } : {})} />
         : <ClozeTask card={card} settle={settle} resetKey={resetKey} {...(onMistake ? { onMistake } : {})} />}
@@ -195,7 +220,18 @@ export function SessionStage({ session, onExit, fromHref, onNavigate }: {
     }
   });
   if (load.state === 'loading') return <p role="status" className="recite-status">正在准备今天的记忆卡…</p>;
-  if (load.state === 'error') return <p role="alert" className="recite-error">暂时读不到记忆队列。请刷新重试。</p>;
+  if (load.state === 'error') return (
+    <section className="recite-done" role="alert">
+      <h2>暂时读不到记忆队列</h2>
+      <p className="recite-error">本机服务或网络暂时没有响应，可以重试加载或先返回。</p>
+      <div className="recite-error-actions">
+        <button type="button" className="primary-button" onClick={session.reload}>重试</button>
+        <a className="tonal-button" href={fromHref} onClick={event => { event.preventDefault(); onExit(); }}>
+          {fromHref.includes('today') ? '返回今天' : '返回记忆库'}
+        </a>
+      </div>
+    </section>
+  );
   if (!cards.length || done) return <section className="recite-done" role="status">
     <h2>{done ? '这一组完成了' : '暂时没有可复习的内容'}</h2>
     {done && reportError === '' && <p>今天的记录已保存，后续会按掌握节奏再安排。</p>}

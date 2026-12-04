@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { drawingStroke } from '../../../shared/presentation/index.ts';
 import { ApiError } from '../api';
+import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { assessmentMessage } from './artifact-assessment';
 import { editorDrafts } from './editor-draft.ts';
 import { ArtifactView } from './ArtifactView';
@@ -89,20 +90,22 @@ export function TurnArtifact({ snapshot, apply }: { snapshot: ArtifactSnapshotV1
         </span>
       </div>
       <fieldset inert={!apply} disabled={!apply || snapshot.submitted || pending} className="artifact-controls">
-        <ArtifactView
-          key={JSON.stringify([snapshot.viewSeq, snapshot.predicting])}
-          drafts={apply ? editorDrafts : undefined}
-          view={snapshot.view}
-          mount={snapshot}
-          sessionId={snapshot.sessionId}
-          resolveAsset={artifactAssetResolver(snapshot.sessionId)}
-          hostState={snapshot.hostState}
-          unavailable={snapshot.unavailable}
-          saved={snapshot.saved}
-          calcBindings={snapshot.calcBindings}
-          calcVerification={snapshot.calcVerification}
-          onAction={dispatch}
-        />
+        <ErrorBoundary scope="card" resetKey={snapshot.viewSeq} title="这张互动图解暂时无法展示">
+          <ArtifactView
+            key={JSON.stringify([snapshot.viewSeq, snapshot.predicting])}
+            drafts={apply ? editorDrafts : undefined}
+            view={snapshot.view}
+            mount={snapshot}
+            sessionId={snapshot.sessionId}
+            resolveAsset={artifactAssetResolver(snapshot.sessionId)}
+            hostState={snapshot.hostState}
+            unavailable={snapshot.unavailable}
+            saved={snapshot.saved}
+            calcBindings={snapshot.calcBindings}
+            calcVerification={snapshot.calcVerification}
+            onAction={dispatch}
+          />
+        </ErrorBoundary>
       </fieldset>
       {snapshot.prediction && <p>当时的预测 · {snapshot.prediction.answer.text}</p>}
       {snapshot.commandId && (

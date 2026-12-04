@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { api, ApiError, type PageWrite } from '../api';
+import { runOptimisticUndoAction } from '../ui/UndoToast';
 import { ProposalDetails } from './ProposalReview';
 import { link } from './contract';
 
@@ -14,18 +15,24 @@ export function PageWriteReceipt({ id, rev, title, page }: Props) {
     if (page.status !== 'saved' || busy) return;
     pending(true);
     report('');
-    try {
-      const receipt = await api<{ status: 'withdrawn' | 'reverted'; ref: { id: string; rev: number } }>(
-        '/textbooks/' + encodeURIComponent(id) + '/undo', { method: 'POST', body: { undo_token: page.undo_token } });
-      if (!['withdrawn', 'reverted'].includes(receipt.status) || receipt.ref.id !== id || !Number.isSafeInteger(receipt.ref.rev) || receipt.ref.rev <= rev)
-        throw new Error('教材撤回回执不符。');
-      setOutcome(receipt.status);
-    } catch (cause) {
-      report(cause instanceof ApiError && cause.status === 409 ? '教材已变更。请刷新查看回执状态。' :
-        '暂时无法确认撤回结果，请重试。');
-    } finally {
-      pending(false);
-    }
+    await runOptimisticUndoAction({
+      pendingMessage: '正在撤回教材写入…',
+      successMessage: receipt => (receipt.status === 'withdrawn' ? '新建教材页已撤回。' : '教材修改已撤回，已恢复先前内容。'),
+      errorMessage: cause => {
+        const msg = cause instanceof ApiError && cause.status === 409 ? '教材已变更。请刷新查看回执状态。' : '暂时无法确认撤回结果，请重试。';
+        report(msg);
+        return msg;
+      },
+      execute: async () => {
+        const receipt = await api<{ status: 'withdrawn' | 'reverted'; ref: { id: string; rev: number } }>(
+          '/textbooks/' + encodeURIComponent(id) + '/undo', { method: 'POST', body: { undo_token: page.undo_token } });
+        if (!['withdrawn', 'reverted'].includes(receipt.status) || receipt.ref.id !== id || !Number.isSafeInteger(receipt.ref.rev) || receipt.ref.rev <= rev)
+          throw new Error('教材撤回回执不符。');
+        setOutcome(receipt.status);
+        return receipt;
+      },
+    });
+    pending(false);
   }
   return <li className="page-write">
     <div><strong>{title}</strong></div>

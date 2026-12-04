@@ -215,14 +215,104 @@ export function sessionEvents(id: string, known: string[], options?: SessionEven
   return new EventSource(mountQuery(base, known));
 }
 
+const RAW_ULID_RE = /(?:garden:)?[0-9A-HJKMNP-TV-Z]{26}/g;
+const RAW_HTTP_RE = /^HTTP\s+\d{3}$/i;
+const RAW_SLUG_ERROR_RE = /^[a-z0-9]+(?:[-_.:][a-z0-9]+)+$/i;
+const SLUG_LABELS: Readonly<Record<string, string>> = {
+  model_unavailable: '尚未配置可用的 AI 模型，请先前往设置配置模型。',
+  model_failed: '模型暂时未能完成回复，请稍后重试。',
+  rate_limit_exceeded: '模型请求有点频繁，请稍等片刻再试。',
+  'knowledge-maintenance-call-v1': '知识库整理',
+  'knowledge-maintenance-v1': '知识库整理',
+  'research-worker-v1': '后台教研',
+  'background-research-scout-v1': '后台教研',
+};
+
+export function httpStatusMessage(status: number): string {
+  if (status === 401 || status === 403) return '当前操作需要确认访问权限。';
+  if (status === 404) return '找不到对应的内容，可能已经被移动或删除。';
+  if (status === 408 || status === 504) return '等待响应超时了，请稍后重试。';
+  if (status === 409) return '内容刚刚有更新，请刷新后再试。';
+  if (status === 413) return '提交的内容或文件过大，请精简后再试。';
+  if (status === 415) return '文件或请求格式暂不支持。';
+  if (status === 422) return '当前配置或输入无法直接处理，请核对后再试。';
+  if (status === 429) return '请求有点频繁，请稍等片刻再试。';
+  if (status === 502 || status === 503) return '模型或服务暂时繁忙，可稍后重试或切换模型。';
+  if (status >= 500) return '服务遇到了一点小问题，请稍后重试。';
+  return '请求未能完成，请稍后重试。';
+}
+
+/** 清理内部工程词、裸 ULID、裸 HTTP 状态码与内部 slug，不让工程黑话暴露给学习者。 */
+export function sanitizeLearnerText(raw: string): string {
+  const trimmed = raw.trim();
+  const direct = SLUG_LABELS[trimmed.toLowerCase()];
+  if (direct) return direct;
+  const text = trimmed
+    .replace(/缺少适用评估或事前冻结的标定区间。?/g, '还没有足够的独立练习记录，做完几次独立练习后就能估算区间。')
+    .replace(/knowledge-maintenance-call-v1|knowledge-maintenance-v1/gi, '知识库整理')
+    .replace(/research-worker-v1|background-research-scout-v1/gi, '后台教研')
+    .replace(/model_unavailable/gi, '尚未配置可用模型')
+    .replace(RAW_ULID_RE, '')
+    .replace(/\s*[（(]\s*HTTP\s+\d{3}\s*[）)]/gi, '')
+    .replace(/(?:[：:]\s*)?\bHTTP\s+\d{3}\b/gi, '')
+    .replace(/[：:]\s*$/, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return text;
+}
+
+/** 全局统一学习者友好错误翻译器：替代裸 TypeError / HTTP 500 / ULID / 上游英文报错。 */
+export function formatLearnerError(error: unknown, fallback = '操作暂时没有完成，请稍后重试。'): string {
+  if (error instanceof ApiError) {
+    const cleaned = sanitizeLearnerText(error.message ?? '');
+    if (!cleaned || RAW_HTTP_RE.test(cleaned) || RAW_SLUG_ERROR_RE.test(cleaned) || /^[\x00-\x7F]+$/.test(cleaned)) {
+      return httpStatusMessage(error.status);
+    }
+    return cleaned;
+  }
+  const messageOnly =
+    error instanceof Error
+      ? (error.message ?? '').trim()
+      : typeof error === 'string'
+        ? error.trim()
+        : '';
+  const raw =
+    error instanceof Error
+      ? `${error.name ? `${error.name}: ` : ''}${messageOnly}`.trim()
+      : messageOnly;
+  if (!raw) return fallback;
+  if (/AbortError/i.test(raw)) return '请求已取消。';
+  if (/QuotaExceededError/i.test(raw)) return '浏览器本地存储空间不足，清理部分缓存后再试。';
+  if (/Failed to fetch|Load failed|NetworkError|ECONNREFUSED|fetch failed|socket hang up/i.test(raw)) {
+    return '本机服务暂时连不上，草稿已保留，稍后重试。';
+  }
+  const bareHttp = /^HTTP\s+(\d{3})$/i.exec(messageOnly);
+  if (bareHttp) return httpStatusMessage(Number(bareHttp[1]));
+  if (/rate_limit|429|too many requests/i.test(raw)) return '模型请求有点频繁，请稍等片刻再试。';
+  if (/upstream|502|503|504|ETIMEDOUT|timeout|timed out/i.test(raw)) {
+    return '模型或服务暂时繁忙，可稍后重试或切换模型。';
+  }
+  const cleaned = sanitizeLearnerText(messageOnly);
+  if (!cleaned || RAW_HTTP_RE.test(cleaned) || RAW_SLUG_ERROR_RE.test(cleaned)) return fallback;
+  // Pure ASCII technical/English messages fall back to calm Chinese copy.
+  if (/^[\x00-\x7F]+$/.test(cleaned)) return fallback;
+  return cleaned;
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
-    message = `HTTP ${status}`,
+    message?: string,
     readonly code?: string,
     readonly next?: string,
   ) {
-    super(message);
+    const normalized = message ? sanitizeLearnerText(message) : '';
+    const usable =
+      Boolean(normalized) &&
+      !RAW_HTTP_RE.test(normalized) &&
+      !RAW_SLUG_ERROR_RE.test(normalized) &&
+      !/^[\x00-\x7F]+$/.test(normalized);
+    super(usable ? normalized : httpStatusMessage(status));
   }
 }
 
@@ -676,24 +766,24 @@ export function describeAuthoringError(error: unknown): AuthoringUiError {
     if (error.status === 503 || error.code === 'model_unavailable') return {
       kind: 'model_unavailable',
       message: '尚未配置可用的 AI 模型，请先前往设置配置模型后再试。',
-      actionHref: '/me?section=settings',
+      actionHref: '/me?section=models',
       actionLabel: '前往配置模型',
     };
     if (error.status === 404) return {
       kind: 'no_basis',
-      message: error.message || '当前还没有足够的学习资料或练习记录作为依据，请先交入资料或完成至少一次练习。',
+      message: formatLearnerError(error, '当前还没有足够的学习资料或练习记录作为依据，请先交入资料或完成至少一次练习。'),
       actionHref: '/intake',
       actionLabel: '去交入资料',
     };
     if (error.status === 502 || error.code === 'model_failed') return {
       kind: 'model_failed',
-      message: error.message || 'AI 生成暂时失败，请稍后重试。',
+      message: formatLearnerError(error, 'AI 生成暂时失败，请稍后重试。'),
     };
-    return {kind: 'failed', message: error.message || '生成暂时失败，请稍后重试。'};
+    return { kind: 'failed', message: formatLearnerError(error, '生成暂时失败，请稍后重试。') };
   }
   return {
     kind: 'failed',
-    message: error instanceof Error && error.message ? error.message : '生成暂时失败，请检查网络后重试。',
+    message: formatLearnerError(error, '生成暂时失败，请检查网络后重试。'),
   };
 }
 

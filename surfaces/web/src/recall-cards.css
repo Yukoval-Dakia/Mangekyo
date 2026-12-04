@@ -1,6 +1,6 @@
 .rc-deck { display: grid; gap: 12px; min-width: 0; color: var(--ink); overflow-wrap: anywhere; }
 .rc-deck > h3 { font-size: 1.12rem; margin: 0; }
-.rc-item { min-width: 0; overflow: clip; border-radius: 24px 24px 24px 9px; background: var(--surface); border: 1px solid var(--line); }
+.rc-item { min-width: 0; overflow-x: auto; overflow-y: visible; border-radius: 24px 24px 24px 9px; background: var(--surface); border: 1px solid var(--line); }
 .rc-question, .rc-body { padding: clamp(16px, 3%, 24px); }
 .rc-question { background: var(--question); color: var(--question-ink); }
 .rc-position, .rc-caption, .rc-reference strong { font-size: .82rem; font-weight: 650; }

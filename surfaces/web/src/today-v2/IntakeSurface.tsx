@@ -6,7 +6,7 @@ import type { IntakeMetadata } from '../intake';
 import { purposeChoices, purposePresets, readStoredPurpose, type IntakePurpose, type TemporaryIntakeReceipt } from '../intake-purpose';
 import { enqueue } from '../offline-queue';
 import { safeParseJson } from '../shared/safe-values';
-import { Banner, Button, Chip, ConnectedGroup, Disclosure, EmptyState, LoadingIndicator, SegmentedItem, SegmentedList, SurfaceCard } from '../ui';
+import { Banner, Button, Chip, ConnectedGroup, Disclosure, EmptyState, isImeComposing, LoadingIndicator, SegmentedItem, SegmentedList, SurfaceCard } from '../ui';
 import { materialPath, type Material, type Workspace } from '../workspace';
 import { formatFeedTime, formatFileSize, handleSpaNavigation, isTechnicalIdentifier, MediaPlaceholder } from './shared';
 import './today-v2.css';
@@ -423,7 +423,7 @@ export function IntakeSurface({ onNavigate, onMaterialSaved, feed, defaultPurpos
           placeholder="拍卷选图、传 PDF、粘贴公开链接或随手写一句话 — 支持拖拽文件与 ⌘V 粘贴截图"
           onChange={(e) => { setText(e.target.value); setError(''); }}
           onPaste={(e: ClipboardEvent<HTMLTextAreaElement>) => { const f = Array.from(e.clipboardData?.files ?? []); if (f.length > 0) { e.preventDefault(); handleDroppedFiles(f); } }}
-          onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && text.trim()) { e.preventDefault(); void submitText(); } }}
+          onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => { if (!isImeComposing(e) && (e.metaKey || e.ctrlKey) && e.key === 'Enter' && text.trim()) { e.preventDefault(); void submitText(); } }}
         />
 
         <div className="tv2-drop-foot">

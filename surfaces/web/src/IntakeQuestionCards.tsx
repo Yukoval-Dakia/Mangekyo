@@ -4,7 +4,7 @@ import { chatRoute } from './model-route';
 import MathText from './math-text';
 import { rememberRoom, roomPath, writeRoom } from './classroom-contract';
 import { normalizeConceptTags } from './shared/safe-values';
-import { Banner, Button, Chip, ConnectedGroup, FloatingToolbar, type ConnectedOption } from './ui';
+import { Banner, Button, Chip, ConnectedGroup, FloatingToolbar, isImeComposing, type ConnectedOption } from './ui';
 
 export type IntakeQuestionCardOption = { readonly label: string; readonly text: string };
 export type IntakeQuestionCard = {
@@ -197,7 +197,7 @@ const QuestionCardRow = memo(function QuestionCardRow({
             )}
             {editorOpen && tags.length < maxConceptTags ? (
               <div className="intake-tag-editor">
-                <input type="text" value={tagDraft} placeholder="输入概念名" aria-label={`添加第 ${card.number} 题概念`} onChange={(e) => setTagDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitTag(); } if (e.key === 'Escape') { setEditorOpen(false); setTagDraft(''); } }} />
+                <input type="text" value={tagDraft} placeholder="输入概念名" aria-label={`添加第 ${card.number} 题概念`} onChange={(e) => setTagDraft(e.target.value)} onKeyDown={(e) => { if (isImeComposing(e)) return; if (e.key === 'Enter') { e.preventDefault(); commitTag(); } if (e.key === 'Escape') { setEditorOpen(false); setTagDraft(''); } }} />
                 <Button variant="tonal" size="sm" disabled={!tagDraft.trim()} onClick={commitTag}>确认</Button>
                 <Button variant="text" size="sm" onClick={() => { setEditorOpen(false); setTagDraft(''); }}>取消</Button>
               </div>

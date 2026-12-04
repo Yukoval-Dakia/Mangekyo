@@ -7,3 +7,15 @@ export { Chip, CiteBadge, type ChipTone } from './Chip';
 export { Banner, EmptyState, LoadingIndicator } from './StateBlock';
 export { DurableJobProgressBar, type DurableJobProgressBarProps } from './DurableJobProgressBar';
 export { Disclosure, type DisclosureProps } from './Disclosure';
+export { ErrorBoundary, SurfaceErrorBoundary, type ErrorBoundaryProps } from './ErrorBoundary';
+export { isImeComposing, isTextEditingTarget, usePersistentDraft, type ImeKeyLike } from './ime';
+export {
+  UndoToastHost,
+  dismissUndoToast,
+  runOptimisticUndoAction,
+  showUndoToast,
+  updateUndoToast,
+  type UndoToastItem,
+  type UndoToastPhase,
+} from './UndoToast';
+export { JumpToLatestButton, isNearScrollBottom, useAutoScrollFeed } from './useAutoScrollFeed';

@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent } from 'react';
-import { requestId } from '../api';
+import { formatLearnerError, requestId } from '../api';
 import { bindDeletionWatermark, synchronizeDeletion, verifyGenerationReceipt } from '../deletion-watermark';
 import { Icon } from '../icons';
 import type { IntakeMetadata } from '../intake';
 import { purposeChoices, purposePresets, readStoredPurpose, type IntakePurpose, type TemporaryIntakeReceipt } from '../intake-purpose';
-import { Banner, Button, ConnectedGroup, Disclosure, ModalDialog, type ConnectedOption } from '../ui';
+import { Banner, Button, ConnectedGroup, Disclosure, isImeComposing, ModalDialog, usePersistentDraft, type ConnectedOption } from '../ui';
 import { chatPath, materialPath, type ChatLink, type Material } from '../workspace';
 import './QuickCaptureModal.css';
 
@@ -45,7 +45,7 @@ export function QuickCaptureModal({ initialMode, materials, chats, onClose, onSa
 }) {
   const [mode, setMode] = useState<QuickModalMode>(initialMode);
   const [query, setQuery] = useState('');
-  const [text, setText] = useState('');
+  const [text, setText, clearTextDraft] = usePersistentDraft('draft:quick-capture:text');
   const [file, setFile] = useState<File>();
   const [previewUrl, setPreviewUrl] = useState('');
   const [dragOver, setDragOver] = useState(false);
@@ -123,7 +123,7 @@ export function QuickCaptureModal({ initialMode, materials, chats, onClose, onSa
         throw new Error(typeof failure?.error === 'string' ? failure.error : '交入尚未确认，请重试。');
       }
       const value = (await response.json()) as IntakeMetadata | TemporaryIntakeReceipt;
-      setPurposeOverride(null); setFile(undefined); setText('');
+      setPurposeOverride(null); setFile(undefined); clearTextDraft();
       if (value.purposePreset === 'ephemeral_24h') {
         if (!value.shredded) throw new Error('临时销毁尚未确认。');
         setTemporaryText(value.text);
@@ -131,12 +131,12 @@ export function QuickCaptureModal({ initialMode, materials, chats, onClose, onSa
         if (!value.id) throw new Error('服务端没有返回材料编号。');
         onSaved(`/materials/saved/${encodeURIComponent(value.id)}`);
       }
-    } catch (failure) { setError(failure instanceof Error ? failure.message : '交入尚未确认，请重试。'); }
+    } catch (failure) { setError(formatLearnerError(failure, '交入尚未确认，草稿与附件已保留，请重试。')); }
     finally { setBusy(false); }
   }
 
   function handleSearchKeyDown(e: KeyboardEvent<HTMLInputElement>) {
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (isImeComposing(e)) return;
     if (e.key === 'ArrowDown') { e.preventDefault(); setActiveIndex((i) => (searchItems.length ? (i + 1) % searchItems.length : 0)); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); setActiveIndex((i) => (searchItems.length ? (i - 1 + searchItems.length) % searchItems.length : 0)); }
     else if (e.key === 'Enter') { e.preventDefault(); const item = searchItems[clampedIndex] ?? searchItems[0]; if (item) onNavigate(item.href); }
@@ -169,7 +169,7 @@ export function QuickCaptureModal({ initialMode, materials, chats, onClose, onSa
           <textarea
             rows={4} autoFocus value={text} disabled={busy}
             onChange={(e) => setText(e.target.value)} onPaste={handlePaste}
-            onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && (text.trim() || file)) { e.preventDefault(); void runSubmit(); } }}
+            onKeyDown={(e) => { if (!isImeComposing(e) && (e.metaKey || e.ctrlKey) && e.key === 'Enter' && (text.trim() || file)) { e.preventDefault(); void runSubmit(); } }}
             placeholder="写一句话、贴链接，或直接 ⌘V 粘贴截图 / 拖入照片与 PDF…" aria-label="交入文字或说明"
           />
           <input ref={fileInputRef} type="file" hidden accept={ACCEPTED_FILES} onChange={(e) => { attachFile(e.target.files?.[0]); e.target.value = ''; }} />

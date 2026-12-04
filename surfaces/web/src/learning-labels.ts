@@ -119,3 +119,51 @@ export function recordKindLabel(kind: string | null | undefined): string | null 
 export function relationLabel(relation: string | null | undefined): string | null {
   return labelFor(relation, RELATION_LABELS, '关联');
 }
+
+const TOOL_OR_JOB_LABELS: Readonly<Record<string, string>> = {
+  'knowledge-maintenance-call-v1': '正在整理知识库关联',
+  'knowledge-maintenance-v1': '正在整理知识库关联',
+  'research-worker-v1': '正在整理后台教研记录',
+  'background-research-scout-v1': '正在查看相关薄弱点',
+  'question-independent-solve': '正在核对题目解法',
+  'question-contract-validation': '正在校验题目结构',
+  'question-meta-gardening': '正在补充题目知识点',
+  'vision-ocr': '正在识别试卷内容',
+  'workbook-rubric': '正在按步骤评阅作答',
+  'teaching-model': '同伴正在组织讲解',
+  'intake-mineru': '正在提取文档内容',
+  'onboarding-setup': '正在整理学习画像',
+  read_context: '正在回顾相关学习记录',
+  find_tools: '正在准备所需资料',
+  open_result: '正在查阅具体材料',
+  run_calculation: '正在验算关键步骤',
+  python: '正在验算关键步骤',
+  exa_search: '正在检索参考资料',
+  save_belief: '正在记录学习要点',
+  read_workspace: '正在查阅相关材料',
+  search_workspace: '正在检索学习资料',
+};
+
+const ULID_TOKEN_RE = /\b(?:garden:)?[0-9A-HJKMNP-TV-Z]{26}\b/g;
+const INTERNAL_SLUG_RE = /^[a-z0-9]+(?:[-_.:][a-z0-9]+)+$/i;
+
+/** 将内部工具 slug、ULID 或 JSON 文本清洗为学习者可读的一句话中文。 */
+export function humanizeAgentStepLabel(raw: string | null | undefined, fallback = '同伴正在处理…'): string {
+  if (!raw) return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) return fallback;
+  const direct = TOOL_OR_JOB_LABELS[trimmed.toLowerCase()];
+  if (direct) return direct;
+  const cleaned = trimmed
+    .replace(ULID_TOKEN_RE, '')
+    .replace(/\s*[·•-]\s*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return fallback;
+  const mapped = TOOL_OR_JOB_LABELS[cleaned.toLowerCase()];
+  if (mapped) return mapped;
+  if (INTERNAL_SLUG_RE.test(cleaned)) return fallback;
+  if (!containsNonAscii(cleaned) && /[a-z]_[a-z]|[a-z]-[a-z]/i.test(cleaned)) return fallback;
+  return cleaned;
+}

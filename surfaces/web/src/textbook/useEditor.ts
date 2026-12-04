@@ -1,4 +1,5 @@
 import { useMemo, useState, useEffect, useRef } from 'react';
+import { formatLearnerError } from '../api';
 import { journal, type Draft } from './draft.ts';
 import {
   OfflineDraftAvailable,
@@ -56,9 +57,9 @@ export function useEditor(address: Address, transport: Transport, draftScope: st
         setDraft(null);
         try {
           if (error instanceof OfflineDraftAvailable) restore();
-          say(String(error));
+          say(formatLearnerError(error, '暂时读不到这页教材，请重试。'));
         } catch (storageError) {
-          say(String(storageError));
+          say(formatLearnerError(storageError, '浏览器本地存储暂时不可用。'));
         }
       }
     })();
@@ -77,7 +78,7 @@ export function useEditor(address: Address, transport: Transport, draftScope: st
       keep({ base: old?.base ?? page!.rev, seq: store.next(), original: old?.original ?? original, edit });
       say('草稿已存到本机');
     } catch (error) {
-      say(String(error));
+      say(formatLearnerError(error, '暂时无法保存本机草稿。'));
     }
   }
   async function save() {
@@ -96,7 +97,7 @@ export function useEditor(address: Address, transport: Transport, draftScope: st
       if (receipt.clientEditSeq !== sent.seq) throw new Error('回执序号不符，保留本机草稿');
       if (receipt.kind === 'proposed') {
         receiptFor({ category: '已形成提议', seq: sent.seq, base: sent.base, block: sent.edit.blockId });
-        say('已形成提议 ' + receipt.proposalId);
+        say('已形成修订建议，等待确认。');
         return;
       }
       if (receipt.page.id !== id || receipt.page.rev <= sent.base)
@@ -143,7 +144,7 @@ export function useEditor(address: Address, transport: Transport, draftScope: st
       }
       say('已保存版本 ' + receipt.page.rev);
     } catch (error) {
-      if (alive.current) say(String(error));
+      if (alive.current) say(formatLearnerError(error, '暂时无法保存修改，本机草稿已保留。'));
     } finally {
       lock.current = false;
       if (alive.current) setBusy(false);
@@ -166,7 +167,7 @@ export function useEditor(address: Address, transport: Transport, draftScope: st
       setFocus(edit?.blockId ?? '');
       say('已放弃本机草稿');
     } catch (error) {
-      say(String(error));
+      say(formatLearnerError(error, '暂时无法放弃本机草稿。'));
     }
   }
   function rebase() {
@@ -180,7 +181,7 @@ export function useEditor(address: Address, transport: Transport, draftScope: st
       });
       say('已将本机草稿放到当前版，请核对后保存');
     } catch (error) {
-      say(String(error));
+      say(formatLearnerError(error, '暂时无法对齐本机草稿。'));
     }
   }
   return {

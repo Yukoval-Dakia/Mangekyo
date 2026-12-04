@@ -264,6 +264,50 @@ export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHoo
         }
         return { items, ...(!items.length && unconfirmed ? { retryable: true as const } : {}) };
       }),
+    list: (options?: { readonly status?: string | null; readonly limit?: number }) =>
+      readScope(true, async (tx, check) => {
+        const requestedStatus = options?.status?.trim().toLowerCase();
+        const validStatus =
+          requestedStatus === 'active' || requestedStatus === 'finished' || requestedStatus === 'archived'
+            ? requestedStatus
+            : undefined;
+        const limit = Math.max(1, Math.min(100, Math.floor(options?.limit ?? 20)));
+        const ids = await listFactIds(tx, {
+          types: [classroomType],
+          ...(validStatus ? { jsonField: ['status', validStatus] as const } : {}),
+          order: 'changed_desc',
+          limit: Math.min(200, limit * 2),
+        });
+        const items = [];
+        let unconfirmed = false;
+        for (const id of ids) {
+          if (items.length >= limit) break;
+          try {
+            const { fact, state, generation } = await readClassroom(tx, id, check);
+            const step = activeClassroomStep(state);
+            const completedSteps = state.steps.filter(s => s.status === 'presented' || s.status === 'skipped').length;
+            items.push({
+              id,
+              rev: fact.ref.rev,
+              topic: state.topic,
+              status: state.status,
+              minutes: state.minutes,
+              activeStepTitle: step?.title ?? null,
+              stepCount: state.steps.length,
+              completedSteps,
+              ...(generation ? { generation } : {}),
+            });
+          } catch (error) {
+            if (isFactUnavailable(error) || (error instanceof RequestError && error.status === 404)) continue;
+            if (error instanceof RequestError && error.status === 503) {
+              unconfirmed = true;
+              continue;
+            }
+            throw error;
+          }
+        }
+        return { items, ...(!items.length && unconfirmed ? { retryable: true as const } : {}) };
+      }),
     print: (id: FactId) =>
       handleErrors(() =>
         readScope(true, async (tx, check) => {

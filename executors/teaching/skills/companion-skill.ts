@@ -98,6 +98,7 @@ export async function runCompanionAgent(
     const emit = (a: TeachingActivity) => { if (streamReply && options.onActivity) return options.onActivity(a); };
     return (await runAgent(spec, messages, {
       provider: options.provider,
+      ...(options.signal ? { signal: options.signal } : {}),
       ...(options.turnId ? { turnId: options.turnId, steeringRegistry: globalTurnSteeringRegistry } : {}),
       effectLedger: ledgerFromRunEffect(options.runEffect, { jitContext: Boolean(options.jitContext), learningMemory: Boolean(options.learningMemory) }, u => { lastUsage = u; }),
       requireDispatch: Boolean(options.jitContext), legacyReadOrder: !options.learningTools,
@@ -132,7 +133,7 @@ export async function runCompanionTurn(
   let kit = studyKit(extractJsonObject(result.message));
   if (!kit && (dependencies.tools || unified)) {
     const rep = await runCompanionAgent([{ role: 'system', content: `${prepareAgentLesson} 修复下列草稿的字段或长度。保持原题内容，只返回有效 JSON。` }, { role: 'user', content: result.message }],
-      { provider: dependencies.provider, ...(dependencies.jitContext ? { jitContext: dependencies.jitContext } : {}), runEffect: (s, c) => dependencies.runEffect({ ...s, index: 1000 + s.index }, c) });
+      { provider: dependencies.provider, ...(dependencies.signal ? { signal: dependencies.signal } : {}), ...(dependencies.jitContext ? { jitContext: dependencies.jitContext } : {}), runEffect: (s, c) => dependencies.runEffect({ ...s, index: 1000 + s.index }, c) });
     kit = studyKit(extractJsonObject(rep.message));
   }
   if (!kit) throw new TeachingError('provider_response', '模型返回的讲义或题目格式不完整，本次未生成练习。');
@@ -151,6 +152,7 @@ export async function executeCompanionTurn<
   settings: ProviderSettings; grants: readonly { readonly id: string; readonly url: string; readonly allowedTools: string[] }[];
   mcpServers: McpServer[]; memoryId: string; ridingLesson: { title: string; distanceKm: number; movingMinutes: number; stoppedMinutes: number };
   averageSpeed: (d: number, m: number) => number; onProgress: NonNullable<TeachingDependencies['onProgress']>;
+  signal?: AbortSignal;
   onTextDelta?: TeachingDependencies['onTextDelta']; onActivity?: TeachingDependencies['onActivity'];
   embedTexts?: StudyAgentOptions['embedTexts']; runEffect: TeachingDependencies['runEffect']; ledger: TurnWitnessLedger<TWitness, TAssessment, TRetention, TMemoryPacket>;
 }, ports: {
@@ -228,7 +230,7 @@ export async function executeCompanionTurn<
   }) : undefined;
   const suppressDelta = Boolean((classroom && classroom.mode !== 'advance') || workspace?.publishedFormalArtifact() || turnMemory?.hasPending());
   const result = await runCompanionTurn(answer, history.messages, material, {
-    turnId: slotKey, provider: settings, runEffect, ...(teachCompanion ? { teachCompanion: true } : {}), ...(learningV1 && !classroom ? { trackPhaticReplies: true } : {}),
+    turnId: slotKey, provider: settings, runEffect, ...(params.signal ? { signal: params.signal } : {}), ...(teachCompanion ? { teachCompanion: true } : {}), ...(learningV1 && !classroom ? { trackPhaticReplies: true } : {}),
     ...(learningMemory && isMetadataOnlyLearningMemory(learningMemory.bundle) ? { metadataOnlyLearningMemory: true } : {}), ...(toolsV1 ? { learningTools: toolsV1 } : {}),
     async onProgress(p) { if (shouldForwardCompanionProgress(p, Boolean(classroom || workspace?.publishedFormalArtifact() || turnMemory?.hasPending()))) await onProgress(p); },
     ...(onTextDelta && !suppressDelta ? { onTextDelta } : {}), ...(onActivity && !suppressDelta ? { onActivity } : {}), ...(params.embedTexts ? { embedTexts: params.embedTexts } : {}),

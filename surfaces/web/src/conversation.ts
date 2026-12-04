@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { api, ApiError, remember, remembered, requestId, sessionEvents, sessionPath, type Session, type SessionEvent, type StudyAttachment } from "./api";
+import { api, ApiError, formatLearnerError, remember, remembered, requestId, sessionEvents, sessionPath, type Session, type SessionEvent, type StudyAttachment } from "./api";
 
 import type { CurrentObject } from "./current-record";
 import type { Route, McpGrant } from './model-route';
@@ -72,6 +72,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     else setSession(receiptSnapshot(latest, sent, input));
   }
   const [draft, setDraft] = useState<{ text: string; parentId: string }>();
+  const [cancelling, setCancelling] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [refreshingConflict, setRefreshingConflict] = useState(false);
   const [invalidated, setInvalidated] = useState(false);
@@ -491,8 +492,17 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     return () => { cancelled = true; clearTimeout(timer); };
   }, [active, busy, retryOperation, sessionId, queuedSubmissions]);
 
-  async function perform(operation: Operation) {
-    if (inFlight.current) return;
+  const draftStorageKey = sessionId ? `draft:session:${sessionId}` : null;
+  useEffect(() => {
+    if (!draftStorageKey || !session?.currentTurnId) return;
+    const saved = remembered(draftStorageKey);
+    if (saved) {
+      setDraft(prev => (prev?.text ? prev : { text: saved, parentId: session.currentTurnId! }));
+    }
+  }, [draftStorageKey, session?.currentTurnId]);
+
+  async function perform(operation: Operation): Promise<boolean> {
+    if (inFlight.current) return false;
     inFlight.current = true;
     setBusy(true);
     setSendingAnswer(operation.kind === "answer" ? operation.answer : operation.question);
@@ -518,24 +528,26 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       }
       remember(sessionKey, result.id);
       if (operation.kind === "create") remember(createKey, null);
+      remember(`draft:session:${result.id}`, null);
       setSessionId(result.id);
       setSession(readSession(result, sessionRef.current));
       setRefreshingConflict(false);
       setInvalidated(false);
       setDraft(undefined);
       setRetryOperation(undefined);
+      return true;
     } catch (error) {
       if (error instanceof ApiError && error.status === 409 && error.code === 'provider_account_confirmation_required') {
         setAccountConflict(true);
         setRetryOperation(undefined);
-        return;
+        return false;
       }
       if (operation.kind === "answer" && error instanceof ApiError && error.status === 409) {
         setRetryOperation(undefined);
         setConflict(true);
         setRefresh(n => n + 1);
         setRefreshingConflict(true);
-        return;
+        return false;
       }
       const rejected = error instanceof ApiError && [400, 401, 403, 404, 409, 413, 415, 422].includes(error.status);
       if (rejected && operation.kind === "create") remember(createKey, null);
@@ -545,8 +557,9 @@ export function useConversation(caseId: string, active: boolean, initialSession?
         message: operation.currentObject && error instanceof ApiError && error.status === 403 ? "这条记录当前无法用于教学。可解除关联后继续。要使用这条记录，请在「学习设置 → 学习记录访问」检查记录和模型授权，再从记录重新提问。" :
           error instanceof ApiError && error.status === 409 ? "请求与已有记录冲突，请核对后重新发送。" :
           error instanceof ApiError && error.status === 422 ? "这次对话使用原模型端点，请新建对话以使用当前端点。" :
-          operation.kind === "create" ? "暂时无法开始对话。" : "暂时无法发送这条作答。",
+          formatLearnerError(error, operation.kind === "create" ? "暂时无法开始对话，草稿已保留。" : "暂时无法发送这条作答，草稿已保留。"),
       });
+      return false;
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -554,32 +567,54 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     }
   }
 
-  function start(question?: string, attachment?: StudyAttachment, mcpGrants?: McpGrant[], route?: Route, currentObject?: CurrentObject, allowBackgroundUnderstanding?: boolean) {
-    if (inFlight.current || retryOperation) return;
+  function start(question?: string, attachment?: StudyAttachment, mcpGrants?: McpGrant[], route?: Route, currentObject?: CurrentObject, allowBackgroundUnderstanding?: boolean): Promise<boolean> {
+    if (inFlight.current || retryOperation) return Promise.resolve(false);
     setAccountConflict(false);
     const text = question?.trim();
     const id = text ? requestId() : remembered(createKey) ?? requestId();
     if (!text) remember(createKey, id);
-    void perform({ kind: "create", allowBackgroundUnderstanding, currentObject, route, mcpGrants, requestId: id, ...(text ? { question: text } : {}), ...(attachment ? { attachment } : {}) });
+    return perform({ kind: "create", allowBackgroundUnderstanding, currentObject, route, mcpGrants, requestId: id, ...(text ? { question: text } : {}), ...(attachment ? { attachment } : {}) });
   }
 
-  function send(mcpGrants?: McpGrant[], route?: Route, currentObject?: CurrentObject, allowBackgroundUnderstanding?: boolean, overrideAnswer?: string) {
+  function send(mcpGrants?: McpGrant[], route?: Route, currentObject?: CurrentObject, allowBackgroundUnderstanding?: boolean, overrideAnswer?: string): Promise<boolean> {
     const hasOverride = typeof overrideAnswer === "string";
     const answer = (hasOverride ? overrideAnswer : draft?.text)?.trim();
     const parentId = session?.currentTurnId;
-    if (!session || session.status !== "ready" || !answer || !parentId || (!hasOverride && draft?.parentId !== parentId) || retryOperation || accountConflict) return;
-    void perform({ kind: "answer", allowBackgroundUnderstanding, currentObject, route, mcpGrants, requestId: requestId(), sessionId: session.id, parentId, answer });
+    if (!session || session.status !== "ready" || !answer || !parentId || (!hasOverride && draft?.parentId !== parentId) || retryOperation || accountConflict) return Promise.resolve(false);
+    return perform({ kind: "answer", allowBackgroundUnderstanding, currentObject, route, mcpGrants, requestId: requestId(), sessionId: session.id, parentId, answer });
+  }
+
+  async function cancel(): Promise<boolean> {
+    const activeId = sessionRef.current?.id ?? sessionId;
+    if (!activeId || cancelling) return false;
+    setCancelling(true);
+    try {
+      const response = await api<{ cancelled: boolean; session: Session }>(`${sessionPath(activeId)}/cancel`, { method: "POST" });
+      if (response.session) {
+        setSession(readSession(response.session, sessionRef.current));
+      }
+      setStreamingReply(undefined);
+      setProgressLabel(undefined);
+      setLiveToolSteps([]);
+      return response.cancelled;
+    } catch (error) {
+      setProblem({ source: "write", message: formatLearnerError(error, "暂时无法停止生成，请稍后再试。") });
+      return false;
+    } finally {
+      setCancelling(false);
+    }
   }
 
   function editDraft(text: string) {
     if (!session?.currentTurnId) return;
     setDraft({ text, parentId: session.currentTurnId });
+    if (draftStorageKey) remember(draftStorageKey, text || null);
     setConflict(false);
   }
 
   function retry() {
     if (retryOperation) void perform(retryOperation);
-    else if (problem?.source === "write" && !sessionId) start();
+    else if (problem?.source === "write" && !sessionId) void start();
     else {
       setProblem(undefined);
       setRefresh((current) => current + 1);
@@ -598,6 +633,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     refreshingConflict,
     invalidated,
     busy,
+    cancelling,
     sendingAnswer,
     streamingReply,
     thinkingText,
@@ -610,6 +646,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     problem,
     start,
     send,
+    cancel,
     retry,
   };
 }

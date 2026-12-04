@@ -1,5 +1,5 @@
 import type { Db } from '../../kernel/src/host-api.ts';
-import { endpointRequestId, RequestError, type RoutePack } from '../host-core/endpoint-kit.ts';
+import { endpointRequestId, RequestError, sendJson, type RoutePack } from '../host-core/endpoint-kit.ts';
 import { ulidExact } from '../host-core/identity.ts';
 import type { openMemoryManagement } from './memory-management.ts';
 import { openMemoryNetwork } from './memory-network.ts';
@@ -74,5 +74,6 @@ export function createCompanionRoutePack(deps: CompanionRouteDeps): RoutePack {
     postOne('/api/sessions/:ulid/recall/submit', (id, input) => recall.submit(id, input));
     get('/api/sessions/:ulid', ([id], url) => getSession(db, id!, recall.project, knownMountIds(url.searchParams)));
     postOne('/api/sessions/:ulid/answers', (id, i) => studio.answer(id, i.parentId, i.answer, ...turnTail(i)), 202);
+    raw('POST', '/api/sessions/:ulid/cancel', async (_req, res, [id]) => sendJson(res, 200, await studio.cancel(id!)));
   };
 }

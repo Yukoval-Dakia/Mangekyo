@@ -5,7 +5,7 @@ import { rejected, rememberRoom, roomApi, sameClassroom, writeRoom, type Classro
 import { ClassroomLesson } from './classroom-turns';
 import { Dictation } from './classroom-voice';
 import { Icon } from './icons';
-import { Banner, Button, Chip, FloatingToolbar, LoadingIndicator, SurfaceCard } from './ui';
+import { Banner, Button, Chip, FloatingToolbar, isImeComposing, LoadingIndicator, SurfaceCard } from './ui';
 import './classroom.css';
 
 type Action = 'adjust' | 'advance' | 'skip' | 'finish' | 'archive';
@@ -34,7 +34,7 @@ const ClassroomControls = memo(function ClassroomControls({
   }
 
   function onNoteKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !isImeComposing(e)) {
       e.preventDefault();
       if (!disabled && hasPendingSteps) void submitAdjust();
     }

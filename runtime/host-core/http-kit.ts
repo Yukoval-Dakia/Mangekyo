@@ -1,7 +1,8 @@
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
 import type { Db, DbTransaction, LearnerId, ReadTransaction } from '../../kernel/src/db/types.ts';
 import type { Json } from '../../kernel/src/declarations/types.ts';
 import { createLearnerHost } from '../../kernel/src/host.ts';
@@ -209,9 +210,11 @@ export function dispatchLockedEffect<T, R>(
 }
 
 const staticMimeTypes: Record<string, string> = {
-  '.js': 'text/javascript',
-  '.css': 'text/css',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
   '.html': 'text/html; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.woff2': 'font/woff2',
   '.woff': 'font/woff',
@@ -220,6 +223,38 @@ const staticMimeTypes: Record<string, string> = {
   '.webp': 'image/webp',
   '.ico': 'image/x-icon',
 };
+
+const compressibleExts = new Set(['.js', '.css', '.html', '.json', '.svg', '.webmanifest']);
+
+type StaticCacheEntry = {
+  readonly stamp: string;
+  readonly etag: string;
+  readonly raw: Buffer;
+  br?: Buffer;
+  gzip?: Buffer;
+};
+
+function selectEncoding(acceptEncoding: string | undefined): 'br' | 'gzip' | undefined {
+  if (!acceptEncoding) return undefined;
+  if (/\bbr\b/i.test(acceptEncoding)) return 'br';
+  if (/\bgzip\b/i.test(acceptEncoding)) return 'gzip';
+  return undefined;
+}
+
+function etagMatches(ifNoneMatch: string | undefined, etag: string): boolean {
+  if (!ifNoneMatch) return false;
+  const clean = etag.replace(/^W\//, '');
+  return ifNoneMatch
+    .split(',')
+    .map(part => part.trim())
+    .some(part => part === '*' || part === etag || part.replace(/^W\//, '') === clean);
+}
+
+function staticCacheControl(targetRel: string): string {
+  if (targetRel.startsWith('/assets/')) return 'public, max-age=31536000, immutable';
+  if (targetRel === '/index.html' || targetRel === '/offline-shell.js') return 'no-cache';
+  return 'public, max-age=3600';
+}
 
 const defaultCsp =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
@@ -257,6 +292,24 @@ export function createLocalSpaHttpServer(options: {
   const accessToken = (options.accessToken ?? process.env.MANGEKYO_ACCESS_TOKEN)?.trim() ?? '';
   const hosts = new Set([...['localhost', '127.0.0.1', '[::1]'].map(host => `${host}:${options.port}`), ...extraHosts]);
   const resolvedRoot = resolve(options.webDistRoot);
+  const staticCache = new Map<string, StaticCacheEntry>();
+  async function loadStaticAsset(file: string): Promise<StaticCacheEntry | undefined> {
+    const info = await stat(file).catch(() => null);
+    if (!info?.isFile()) return undefined;
+    const stamp = `${info.mtimeMs}:${info.size}`;
+    const existing = staticCache.get(file);
+    if (existing && existing.stamp === stamp) return existing;
+    const raw = await readFile(file).catch(() => null);
+    if (!raw) return undefined;
+    const etag = `"${createHash('sha256').update(raw).digest('hex').slice(0, 16)}"`;
+    const entry: StaticCacheEntry = { stamp, etag, raw };
+    if (staticCache.size >= 256) {
+      const oldest = staticCache.keys().next().value;
+      if (oldest !== undefined) staticCache.delete(oldest);
+    }
+    staticCache.set(file, entry);
+    return entry;
+  }
   const server = createServer(async (req, res) => {
     res
       .setHeader('X-Content-Type-Options', 'nosniff')
@@ -277,7 +330,7 @@ export function createLocalSpaHttpServer(options: {
         (options.oauthCallbackPaths !== undefined && options.oauthCallbackPaths.includes(path)) ||
         (options.oauthCallbackPattern !== undefined && options.oauthCallbackPattern.test(path));
       const isPageGet =
-        method === 'GET' &&
+        (method === 'GET' || method === 'HEAD') &&
         ((path !== '/api' && !path.startsWith('/api/')) || isOAuthCallback);
       const allowedOrigin =
         !origin ||
@@ -317,15 +370,65 @@ export function createLocalSpaHttpServer(options: {
           }
         }
       }
-      if (method !== 'GET' || path.startsWith('/api/')) throw options.makeError(404, '这个入口不存在。');
-      const targetRel = decodeURIComponent(options.spaPages.has(path) || options.spaPageRegex.test(path) ? '/index.html' : path);
-      const file = resolve(resolvedRoot, '.' + targetRel);
-      const mime = staticMimeTypes[extname(file)];
-      if (!file.startsWith(resolvedRoot + sep) || !mime) throw options.makeError(404, '找不到页面。');
-      const bytes = await readFile(file).catch(() => {
-        throw options.makeError(404, '找不到页面，请先构建界面。');
-      });
-      res.writeHead(200, { 'Content-Type': mime }).end(bytes);
+      const isHead = method === 'HEAD';
+      if ((method !== 'GET' && !isHead) || path === '/api' || path.startsWith('/api/')) throw options.makeError(404, '这个入口不存在。');
+      let decodedPath: string;
+      try {
+        decodedPath = decodeURIComponent(path);
+      } catch {
+        throw options.makeError(400, '请求路径无效。');
+      }
+      const isKnownSpa = options.spaPages.has(path) || options.spaPageRegex.test(path);
+      let targetRel = isKnownSpa ? '/index.html' : decodedPath;
+      let file = resolve(resolvedRoot, '.' + targetRel);
+      let ext = extname(file).toLowerCase();
+      let mime = file.startsWith(resolvedRoot + sep) ? staticMimeTypes[ext] : undefined;
+      let entry = mime ? await loadStaticAsset(file) : undefined;
+      if (!entry) {
+        const accept = (req.headers.accept ?? '').toLowerCase();
+        const wantsSpaFallback =
+          !path.startsWith('/assets/') &&
+          (accept.includes('text/html') || (!extname(decodedPath) && !accept.includes('application/json')));
+        if (!wantsSpaFallback) throw options.makeError(404, isKnownSpa ? '找不到页面，请先构建界面。' : '找不到页面。');
+        targetRel = '/index.html';
+        file = resolve(resolvedRoot, './index.html');
+        ext = '.html';
+        mime = staticMimeTypes['.html']!;
+        entry = await loadStaticAsset(file);
+        if (!entry) throw options.makeError(404, '找不到页面，请先构建界面。');
+      }
+      const cacheControl = staticCacheControl(targetRel);
+      const compressible = compressibleExts.has(ext) && entry.raw.length >= 256;
+      const encoding = compressible ? selectEncoding(req.headers['accept-encoding']) : undefined;
+      const etag = encoding ? `${entry.etag.slice(0, -1)}-${encoding}"` : entry.etag;
+      const headers: Record<string, string | number> = {
+        'Content-Type': mime!,
+        'Cache-Control': cacheControl,
+        ETag: etag,
+        ...(compressible ? { Vary: 'Accept-Encoding' } : {}),
+      };
+      if (etagMatches(req.headers['if-none-match'], etag)) {
+        res.writeHead(304, headers).end();
+        return;
+      }
+      let payload = entry.raw;
+      if (encoding === 'br') {
+        entry.br ??= brotliCompressSync(entry.raw, {
+          params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 },
+        });
+        payload = entry.br;
+        headers['Content-Encoding'] = 'br';
+      } else if (encoding === 'gzip') {
+        entry.gzip ??= gzipSync(entry.raw, { level: 6 });
+        payload = entry.gzip;
+        headers['Content-Encoding'] = 'gzip';
+      }
+      headers['Content-Length'] = payload.length;
+      if (isHead) {
+        res.writeHead(200, headers).end();
+        return;
+      }
+      res.writeHead(200, headers).end(payload);
     } catch (error) {
       const custom = options.customErrorResponse?.(error);
       if (custom) {

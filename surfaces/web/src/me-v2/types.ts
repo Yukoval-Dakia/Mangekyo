@@ -28,7 +28,7 @@ export function isMeSection(value: string | null | undefined): value is MeSectio
 export function sectionFromSearch(search: string): MeSection {
   const params = new URLSearchParams(search);
   const parsed = params.get('section');
-  if (params.has('connector') || params.has('notion') || parsed === 'data' || parsed === 'models' || parsed === 'about') return 'privacy';
+  if (params.has('connector') || params.has('notion') || parsed === 'data' || parsed === 'models' || parsed === 'settings' || parsed === 'about') return 'privacy';
   return isMeSection(parsed) ? parsed : 'memory';
 }
 

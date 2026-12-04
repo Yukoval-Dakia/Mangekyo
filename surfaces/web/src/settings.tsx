@@ -20,7 +20,7 @@ import {
   type VendorModelDraft,
 } from './settings-draft';
 import { useUpdates } from './shell/update-signal';
-import { Banner, Button, Chip, Disclosure } from './ui';
+import { Banner, Button, Chip, Disclosure, isImeComposing } from './ui';
 import './settings.css';
 
 export const SETTINGS_SAVED_EVENT = 'mangekyo:settings-saved';
@@ -1139,6 +1139,7 @@ function VendorCard({ vendor, open, canRemove, totalModelsCount, disabled, onTog
                   placeholder="手动输入模型 ID 添加（如 deepseek-chat）"
                   onChange={event => setManualModel(event.target.value)}
                   onKeyDown={event => {
+                    if (isImeComposing(event)) return;
                     if (event.key === 'Enter') {
                       event.preventDefault();
                       addManualModel();

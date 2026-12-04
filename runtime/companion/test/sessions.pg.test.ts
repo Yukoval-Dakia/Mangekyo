@@ -5,6 +5,7 @@ import { commandId } from '../../../kernel/src/declarations/ids.ts';
 import type { Db } from '../../../kernel/src/db/types.ts';
 import { parseManifest } from '../../../kernel/src/derivations/manifest.ts';
 import { prepareTurnStreamTable, publishTurnStreamProgress } from '../../host-core/stream-kit.ts';
+import { registerActiveTurn, releaseActiveTurn } from '../../host-core/turn-cancel.ts';
 import type { WorkRef } from '../../../kernel/src/work/index.ts';
 import { intakeWriteTargets } from '../../host-core/intake.ts';
 import { stableId, studioLearner } from '../../host-core/identity.ts';
@@ -145,6 +146,43 @@ studioPgTest('steers pending companion turn with HTTP 202 instead of 409 and ded
     const reg = globalTurnSteeringRegistry.registerTurn(turnId);
     expect(await reg.pollSteer()).toMatchObject([{ id: 'req-steer-1', kind: 'steer', text: '补充约束：忽略摩擦' }]);
     globalTurnSteeringRegistry.unregisterTurn(turnId);
+  } finally {
+    await close();
+  }
+});
+
+studioPgTest('lists cross-device classrooms via GET /api/classrooms and cancels pending turns preserving partial output', async db => {
+  const [activity] = await loadStudioTestModules('activity');
+  access(false);
+  const studio = await openStudio(db, activity);
+  await prepareTurnStreamTable(db);
+  const { origin, close } = await startStudioHttp(db, {}, { sessions: studio });
+  const api = studioJsonApi<Record<string, any>>(origin);
+  try {
+    const startedRoom = await api('POST', '/api/classrooms', { requestId: 'req-cls-hist', topic: '牛顿第二定律精讲', minutes: 20 });
+    expect(startedRoom.status).toBe(202);
+    const history = await api('GET', '/api/classrooms?limit=10');
+    expect(history.status).toBe(200);
+    expect(history.body.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: startedRoom.body.id, topic: '牛顿第二定律精讲', status: 'active' }),
+    ]));
+
+    const chat = await api('POST', '/api/sessions', { caseId: 'companion', question: '推导动能定理', requestId: 'req-cancel-turn' });
+    expect(chat.status).toBe(202);
+    const turnId = String(chat.body.id);
+    const { rows: [work] } = await db.query<WorkRef>('SELECT learner_id AS learner, id AS "workId", generation::text FROM work WHERE learner_id=$1 AND slot_key=$2', [studioLearner, turnId]);
+    await publishTurnStreamProgress(db, studioLearner, work!, turnId, turnId, { phase: 'replying', message: '根据牛顿第二定律 $F=ma$' },
+      async () => parseManifest({ version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: '0', inputs: [] }));
+    const liveController = registerActiveTurn(turnId);
+    const cancelled = await api('POST', `/api/sessions/${turnId}/cancel`, {});
+    expect(liveController.signal.aborted).toBe(true);
+    releaseActiveTurn(turnId, liveController);
+    expect(cancelled.status).toBe(200);
+    expect(cancelled.body.cancelled).toBe(true);
+    expect(cancelled.body.session.status).toBe('ready');
+    expect(cancelled.body.session.turns[0]?.message).toContain('根据牛顿第二定律 $F=ma$');
+    const cancelledAgain = await api('POST', `/api/sessions/${turnId}/cancel`, {});
+    expect(cancelledAgain).toMatchObject({ status: 200, body: { cancelled: false } });
   } finally {
     await close();
   }

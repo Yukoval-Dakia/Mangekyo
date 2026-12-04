@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { Icon } from '../icons';
+import { ErrorBoundary } from './ErrorBoundary';
+import { isImeComposing } from './ime';
 
 export interface SideSheetProps {
   open: boolean;
@@ -34,6 +36,7 @@ export function SideSheet({
       sheetRef.current?.querySelector<HTMLElement>('button:not([disabled]),[href],input:not([disabled]),textarea:not([disabled]),select:not([disabled])')?.focus();
     });
     const onKey = (e: KeyboardEvent) => {
+      if (isImeComposing(e)) return;
       if (e.key === 'Escape' && !e.defaultPrevented) { e.stopPropagation(); onClose(); }
     };
     window.addEventListener('keydown', onKey);
@@ -56,7 +59,9 @@ export function SideSheet({
           </div>
         </header>
         {stickySubbar && <div className="m3-sheet-subbar">{stickySubbar}</div>}
-        <div className="m3-sheet-body">{children}</div>
+        <div className="m3-sheet-body">
+        <ErrorBoundary scope="drawer" resetKey={open ? 'open' : 'closed'}>{children}</ErrorBoundary>
+      </div>
         {footer && <footer className="m3-sheet-footer">{footer}</footer>}
       </aside>
     </>
@@ -70,6 +75,8 @@ export function ModalDialog({
 }) {
   const headingId = useId();
   const ref = useRef<HTMLDialogElement | null>(null);
+  const composingRef = useRef(false);
+  const compositionEndedAt = useRef(0);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -77,12 +84,29 @@ export function ModalDialog({
     else if (!open && el.open) el.close();
   }, [open]);
 
+  const inImeGrace = () => composingRef.current || performance.now() - compositionEndedAt.current < 120;
+
   return (
     <dialog
       ref={ref}
       className={className ? `m3-dialog ${className}` : 'm3-dialog'}
       aria-labelledby={headingId}
-      onCancel={(e) => { e.preventDefault(); onClose(); }}
+      onCompositionStart={() => { composingRef.current = true; }}
+      onCompositionEnd={() => {
+        composingRef.current = false;
+        compositionEndedAt.current = performance.now();
+      }}
+      onKeyDown={(e) => {
+        if ((e.key === 'Escape' || e.code === 'Escape') && (isImeComposing(e) || inImeGrace())) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+      onCancel={(e) => {
+        e.preventDefault();
+        if (inImeGrace()) return;
+        onClose();
+      }}
       onClick={(e) => { if (e.target === ref.current) onClose(); }}
     >
       <header className="m3-sheet-header">
@@ -92,7 +116,9 @@ export function ModalDialog({
         </div>
         <button type="button" className="m3-btn m3-btn--text m3-btn--icon" aria-label="关闭" onClick={onClose}><Icon name="close" /></button>
       </header>
-      <div className="m3-sheet-body">{children}</div>
+      <div className="m3-sheet-body">
+        <ErrorBoundary scope="drawer" resetKey={open ? 'open' : 'closed'}>{children}</ErrorBoundary>
+      </div>
       {footer && <footer className="m3-sheet-footer">{footer}</footer>}
     </dialog>
   );

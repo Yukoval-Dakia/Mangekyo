@@ -14,6 +14,7 @@ import {
 } from './workspace';
 import { pendingErasures } from './erasure';
 import { AppShell, destinations } from './shell/AppShell';
+import { ErrorBoundary } from './ui/ErrorBoundary';
 import { TodaySurface } from './today-v2/TodaySurface';
 import { handleSpaNavigation } from './today-v2/shared';
 import type { Duration } from './today-v2/today-types';
@@ -500,9 +501,11 @@ function App() {
           navigate(href);
         }}
       >
-        <Suspense fallback={<p role="status">正在加载页面…</p>}>
-          {content}
-        </Suspense>
+        <ErrorBoundary scope="page" resetKey={routeKey} onNavigateHome={() => navigate('/')}>
+          <Suspense fallback={<p role="status">正在加载页面…</p>}>
+            {content}
+          </Suspense>
+        </ErrorBoundary>
         <p className="visually-hidden" role="status">
           {notice}
         </p>
@@ -546,7 +549,11 @@ function App() {
 }
 const root = document.getElementById('root');
 if (root) {
-  createRoot(root).render(<App />);
+  createRoot(root).render(
+    <ErrorBoundary scope="root">
+      <App />
+    </ErrorBoundary>,
+  );
 }
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator)

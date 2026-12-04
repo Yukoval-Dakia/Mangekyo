@@ -151,6 +151,7 @@ export async function runTeachingTurn(input: TeachingInput, deps: TeachingDepend
   try {
     return (await runAgent(spec, input, {
       provider: deps.provider,
+      ...(deps.signal ? { signal: deps.signal } : {}),
       effectLedger,
       ...(deps.onProgress ? { sink: { onProgress: p => deps.onProgress!(p.phase === 'replying' ? { phase: 'replying', message: p.message ?? '' } : { phase: p.phase }) } } : {}),
     })).output;
@@ -160,7 +161,7 @@ export async function runTeachingTurn(input: TeachingInput, deps: TeachingDepend
 }
 
 export async function runIntroTeachingTurn(
-  params: { selected: 'independent' | 'workedExample'; parentId?: string | null; answer?: string | null; settings: TeachingDependencies['provider']; onProgress: NonNullable<TeachingDependencies['onProgress']>; runEffect: TeachingDependencies['runEffect'] },
+  params: { selected: 'independent' | 'workedExample'; parentId?: string | null; answer?: string | null; settings: TeachingDependencies['provider']; signal?: AbortSignal; onProgress: NonNullable<TeachingDependencies['onProgress']>; runEffect: TeachingDependencies['runEffect'] },
   ports: { loadParentReply: (parentId: string) => Promise<{ action: string; rationale: string; message: string; evidenceIds: readonly string[] }>; readEvidenceRecord: (id: string) => Promise<{ id: string; title: string; text: string }> },
 ): Promise<TeachingFeedback> {
   const catalog = first45Histories[params.selected].map(({ id, title }) => ({ id, title }));
@@ -172,7 +173,7 @@ export async function runIntroTeachingTurn(
   }
   await params.onProgress({ phase: 'thinking' });
   const result = await runTeachingTurn({ question: first45Question, answer: first45Answer, diagnostic: first45Diagnostic, evidenceCatalog: catalog, ...(followUp ? { followUp } : {}) }, {
-    provider: params.settings, onProgress: params.onProgress, runEffect: params.runEffect,
+    provider: params.settings, ...(params.signal ? { signal: params.signal } : {}), onProgress: params.onProgress, runEffect: params.runEffect,
     readEvidence: async id => {
       const v = await ports.readEvidenceRecord(id);
       actual.set(id, v);

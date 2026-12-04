@@ -11,6 +11,7 @@ import { QuickCaptureModal, type QuickModalMode } from "./QuickCaptureModal";
 import { isSafeInternalHref } from "../shared/safe-navigation";
 import { busy, useUpdates } from "./update-signal";
 import { UpdateReadyBar } from "./UpdateReadyBar";
+import { ErrorBoundary, isImeComposing, UndoToastHost } from "../ui";
 
 // 主导航五处表面（桌面与移动端 100% 同构）+ 全局随处交入 FAB
 export const destinations: { path: string; text: string; icon: IconName }[] = [
@@ -146,7 +147,7 @@ export function AppShell({
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
-      if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
+      if (isImeComposing(event) || event.defaultPrevented) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         setDrawer("none");
@@ -361,25 +362,29 @@ export function AppShell({
       {!focusingPaper && nav("mobile-nav")}
 
       <div className="drawer-scrim" data-open={drawer !== "none"} onClick={() => setDrawer("none")} aria-hidden="true" />
-      <AiActivityDrawer
-        open={drawer === "ai"}
-        onClose={() => setDrawer("none")}
-        onNavigate={navigate}
-      />
-      <CompanionDrawer
-        open={drawer === "companion"}
-        route={route}
-        pageLabel={breadcrumb.join(" / ") || "今天"}
-        settings={settings}
-        chats={chats}
-        onClose={() => setDrawer("none")}
-        onOpenCompanion={navigate}
-        onOpenSettings={() => {
-          setDrawer("none");
-          onOpenSettings();
-        }}
-        pendingCitation={activeCitation}
-      />
+      <ErrorBoundary scope="drawer" resetKey={drawer === "ai" ? "ai-open" : "ai-closed"}>
+        <AiActivityDrawer
+          open={drawer === "ai"}
+          onClose={() => setDrawer("none")}
+          onNavigate={navigate}
+        />
+      </ErrorBoundary>
+      <ErrorBoundary scope="drawer" resetKey={drawer === "companion" ? "cmp-open" : "cmp-closed"}>
+        <CompanionDrawer
+          open={drawer === "companion"}
+          route={route}
+          pageLabel={breadcrumb.join(" / ") || "今天"}
+          settings={settings}
+          chats={chats}
+          onClose={() => setDrawer("none")}
+          onOpenCompanion={navigate}
+          onOpenSettings={() => {
+            setDrawer("none");
+            onOpenSettings();
+          }}
+          pendingCitation={activeCitation}
+        />
+      </ErrorBoundary>
       {quickModal && (
         <QuickCaptureModal
           initialMode={quickModal}
@@ -394,6 +399,7 @@ export function AppShell({
         />
       )}
       {help && <HelpSheet onClose={() => setHelp(false)} />}
+      <UndoToastHost />
     </div>
   );
 }

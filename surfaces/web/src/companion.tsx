@@ -16,7 +16,7 @@ import { AgentThinkingSteps, TurnFootnote } from './shell/AgentThinkingSteps';
 import { CarePauseNotice } from './shell/CarePauseNotice';
 import { TurnArtifacts, type ApplySnapshot } from './presentation/TurnArtifact';
 import type { ArtifactSnapshotV1 } from './presentation/session-artifacts';
-import { Banner, Button, Chip, Disclosure, SurfaceCard } from './ui';
+import { Banner, Button, Chip, Disclosure, isImeComposing, JumpToLatestButton, runOptimisticUndoAction, SurfaceCard, useAutoScrollFeed } from './ui';
 import { chatPath, materialPath, PageTitle, ReadState, useResource, type ChatLink, type Material, type Resource } from './workspace';
 
 const MATERIAL_EXCERPT_LIMIT = 3000;
@@ -133,21 +133,32 @@ function CompanionWriteReceipt({ item }: { item: NonNullable<Turn['writes']>[num
   async function withdraw() {
     setAction('pending');
     setProblem('');
-    try {
-      const r = await api<{ status: string; ref: { id: string; rev: number } }>(
-        (item.memory ? '/memory/claims/' : '/workspace/observations/') + item.id + '/undo',
-        { method: 'POST', body: { undo_token: token } },
-      );
-      if (r.status !== 'withdrawn' || r.ref.id !== item.id || r.ref.rev !== item.rev + 1) throw new Error();
-      setAction('withdrawn');
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 409) setAction('changed');
-      else if (error instanceof ApiError && error.status === 404) setAction('missing');
-      else {
+    await runOptimisticUndoAction({
+      pendingMessage: `正在撤回${label}…`,
+      successMessage: `${label}已撤回。`,
+      errorMessage: error => {
+        if (error instanceof ApiError && error.status === 409) {
+          setAction('changed');
+          return `${label}已更新，无法撤回先前记录。`;
+        }
+        if (error instanceof ApiError && error.status === 404) {
+          setAction('missing');
+          return '撤回凭据已失效。';
+        }
         setAction('idle');
         setProblem('暂时无法确认撤回结果，可以再试一次。');
-      }
-    }
+        return '暂时无法确认撤回结果，可以再试一次。';
+      },
+      execute: async () => {
+        const r = await api<{ status: string; ref: { id: string; rev: number } }>(
+          (item.memory ? '/memory/claims/' : '/workspace/observations/') + item.id + '/undo',
+          { method: 'POST', body: { undo_token: token } },
+        );
+        if (r.status !== 'withdrawn' || r.ref.id !== item.id || r.ref.rev !== item.rev + 1) throw new Error();
+        setAction('withdrawn');
+        return r;
+      },
+    });
   }
   return (
     <li className="saved-observation">
@@ -343,7 +354,10 @@ function ChatRoom({
   const textarea = useRef<HTMLTextAreaElement>(null);
   const lastId = useRef<string | undefined>(initial?.id);
   const feedEnd = useRef<HTMLDivElement>(null);
-  const pinnedToBottom = useRef(true);
+  const { showJumpToLatest, scrollToBottom, pinToBottom } = useAutoScrollFeed({
+    threshold: 48,
+    deps: [streamingReply, session?.turns.length],
+  });
 
   useEffect(() => {
     if (sessionId && sessionId !== lastId.current) {
@@ -355,18 +369,6 @@ function ChatRoom({
   }, [sessionId, mode]);
 
   useEffect(() => { setExcerptIndex(0); }, [source?.id]);
-
-  useEffect(() => {
-    const onScroll = () => {
-      pinnedToBottom.current = document.documentElement.scrollHeight - window.scrollY - window.innerHeight <= 64;
-    };
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
-  }, []);
-
-  useEffect(() => {
-    if (pinnedToBottom.current) feedEnd.current?.scrollIntoView({ block: 'end' });
-  }, [streamingReply, session?.turns.length]);
 
   const pending = busy || session?.status === 'pending';
   const unavailable = session?.status === 'failed' || session?.status === 'unknown' || chat.invalidated;
@@ -405,12 +407,12 @@ function ChatRoom({
   function submit(e: FormEvent) {
     e.preventDefault();
     if (pending || sendBlocked || unavailable || !value.trim() || messageTooLong || chat.retryOperation || chat.outdatedDraft || chat.refreshingConflict) return;
-    pinnedToBottom.current = true;
+    pinToBottom();
     const bg = (allowBackgroundUnderstanding && !teaching) || undefined;
-    if (sessionId) chat.send(permitted, route, selectedRecord, bg);
+    if (sessionId) void chat.send(permitted, route, selectedRecord, bg);
     else if (excerptValid) {
       const att: StudyAttachment | undefined = source ? { id: source.id, title: source.title, text: excerpt!.text, mode: prepare ? 'prepare' : 'ask' } : undefined;
-      chat.start(rawDraft, att, permitted, route, selectedRecord, bg);
+      void chat.start(rawDraft, att, permitted, route, selectedRecord, bg);
     }
     setReviewingRoute(false);
   }
@@ -488,6 +490,7 @@ function ChatRoom({
           )}
           {!pending && session?.pendingAnswer && <div className="learner-message"><span>你</span><p>{session.pendingAnswer}</p></div>}
           <div ref={feedEnd} />
+          <JumpToLatestButton visible={showJumpToLatest} onClick={() => scrollToBottom(true)} />
           <div className="chat-notices">
             {unavailable && <RecoveryGuide status={session?.status === 'unknown' ? 'unknown' : 'failed'} detail={session?.error} onResend={chat.retry} resendLabel="重新发送" />}
             {chat.problem && (
@@ -543,22 +546,33 @@ function ChatRoom({
               value={value}
               disabled={inputLocked}
               onChange={e => editText(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) e.currentTarget.form?.requestSubmit(); }}
+              onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !isImeComposing(e)) e.currentTarget.form?.requestSubmit(); }}
             />
             <SpeechDictationButton
               key={draftKey}
               append={spoken => editText(value + spoken)}
               disabled={inputLocked}
               send={
-                <Button
-                  type="submit"
-                  variant="filled"
-                  title="发送（⌘ / Ctrl + Enter）"
-                  trailingIcon={<Icon name="send" />}
-                  disabled={sendBlocked || (!sessionId && !excerptValid) || !value.trim() || messageTooLong || inputLocked || chat.refreshingConflict || chat.outdatedDraft}
-                >
-                  {reviewingRoute ? '确认发送' : '发送'}
-                </Button>
+                pending && sessionId ? (
+                  <Button
+                    type="button"
+                    variant="danger"
+                    disabled={chat.cancelling}
+                    onClick={() => void chat.cancel()}
+                  >
+                    {chat.cancelling ? '正在停止…' : '停止生成'}
+                  </Button>
+                ) : (
+                  <Button
+                    type="submit"
+                    variant="filled"
+                    title="发送（⌘ / Ctrl + Enter）"
+                    trailingIcon={<Icon name="send" />}
+                    disabled={sendBlocked || (!sessionId && !excerptValid) || !value.trim() || messageTooLong || inputLocked || chat.refreshingConflict || chat.outdatedDraft}
+                  >
+                    {reviewingRoute ? '确认发送' : '发送'}
+                  </Button>
+                )
               }
             />
           </form>

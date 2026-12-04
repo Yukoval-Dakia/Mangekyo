@@ -253,7 +253,8 @@
   }
 
   .mv2-cluster-card {
-    overflow: clip;
+    overflow-x: auto;
+    overflow-y: visible;
     content-visibility: auto;
     contain-intrinsic-size: auto 190px;
     transition: box-shadow var(--dur-effects-default) var(--motion-effects-default);

@@ -16,7 +16,43 @@
 @import "../learning.css" layer(surfaces);
 
 @layer overrides {
+  /* Global KaTeX overflow protection: beats unlayered katex.min.css and prevents horizontal clipping */
+  .katex-display {
+    max-width: 100% !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    -webkit-overflow-scrolling: touch;
+    padding-block: 0.25em;
+  }
+
+  .katex-display > .katex {
+    display: inline-block !important;
+    max-width: none !important;
+  }
+
+  .katex {
+    max-width: 100%;
+  }
+
+  .formatted-reply,
+  .turn-message,
+  .companion-drawer-reply,
+  .wbv2-prompt {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: break-word;
+  }
+
+  .formatted-reply p:has(.katex),
+  .turn-message p:has(.katex),
+  .wbv2-prompt p:has(.katex) {
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
   @media print {
+    .katex-display { overflow: visible !important; }
     .side-rail, .app-top-bar, .app-drawer, .drawer-scrim, .mobile-nav, .mobile-fab, .skip-content { display: none !important; }
     .product-shell, .shell-body, .page-body { display: block !important; padding: 0 !important; margin: 0 !important; width: 100% !important; max-width: none !important; }
   }

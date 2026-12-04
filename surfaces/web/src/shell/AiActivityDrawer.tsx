@@ -17,7 +17,7 @@ type ActivityState = { status: "loading" } | ({ status: "ready" } & ReadyResult)
 /** 模块级 SWR 缓存：再次打开抽屉立即展示最近快照，后台静默刷新不闪白 */
 let cachedReady: ReadyResult | null = null;
 
-const ULID_SUFFIX = /\s*[·•-]\s*[0-9A-HJKMNP-TV-Z]{26}$/;
+const ULID_SUFFIX = /\s*[·•-]?\s*(?:garden:)?[0-9A-HJKMNP-TV-Z]{26}\b/g;
 const CMD_SUFFIX = /\s*[·•-]\s*[a-z][a-z0-9_]*\.[A-Za-z0-9_]+$/;
 const RAW_SLUG = /^[a-z0-9]+(?:[-_.:][a-z0-9]+)+$/i;
 
@@ -40,7 +40,7 @@ const USAGE_CALL_LABELS: Readonly<Record<string, string>> = {
   "vision-ocr": "试卷视觉识题", "workbook-rubric": "作业评阅", "teaching-model": "同伴对话",
   "intake-mineru": "云端文档提取", "research-worker-v1": "后台教研执行", "background-research-scout-v1": "后台教研探查",
   "question-independent-solve": "题库独立解答", "question-contract-validation": "题库格式校验", "question-meta-gardening": "题库信息整理",
-  "external-source-denial": "外部来源访问拦截", "external-source-request": "外部来源同步", "notion-access-denial": "外部来源访问拦截", "notion-request": "外部来源同步", "onboarding-setup": "学习画像初始化", "knowledge-maintenance-v1": "知识库巡检维护",
+  "external-source-denial": "外部来源访问拦截", "external-source-request": "外部来源同步", "notion-access-denial": "外部来源访问拦截", "notion-request": "外部来源同步", "onboarding-setup": "学习画像初始化", "knowledge-maintenance-v1": "知识库巡检维护", "knowledge-maintenance-call-v1": "知识库巡检维护",
 };
 
 const isSpaHref = (href: string | null | undefined): href is string => typeof href === "string" && isSafeInternalHref(href);

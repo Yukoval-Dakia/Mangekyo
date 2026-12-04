@@ -162,9 +162,7 @@ export function TeachingTurn({ turn, answer = turn?.answer, message = turn?.mess
                 </li>
               ))}</ul>}
               {(turn.model || turn.reportedModel) && <div className="model-info">
-                {turn.model && <small>配置路由 · {turn.model}</small>}
-                {turn.reasoningEffort && <small>请求思考强度 · {turn.reasoningEffort}</small>}
-                <small>返回模型 · {turn.reportedModel ?? '服务未报告'}</small>
+                <small>使用模型 · {turn.reportedModel ?? turn.model}</small>
               </div>}
             </div>
           </Disclosure>}
@@ -286,6 +284,13 @@ const ClassroomStepCard = memo(function ClassroomStepCard({
             </fieldset>
           )}
         </ReadReply.Provider>
+        {live && chat && (
+          <div className="classroom-live-actions">
+            <Button type="button" variant="danger" size="sm" disabled={chat.cancelling} onClick={() => void chat.cancel()}>
+              {chat.cancelling ? '正在停止…' : '停止生成'}
+            </Button>
+          </div>
+        )}
         {current && !carePause && !live && turn && (
           <div className="classroom-handoff-bar">
             {nextStep ? <>
@@ -355,7 +360,14 @@ function BoundTurns({ room, initial, visible, onOpenAiActivity, onAdvance, actio
       {session.status === 'failed' || session.status === 'unknown' ? (
         <RecoveryGuide status={session.status === 'unknown' ? 'unknown' : 'failed'} detail={session.error || '教学内容未能生成。'} onResend={chat.retry} resendLabel="重新读取" />
       ) : !room.steps.length && session.status === 'pending' && (
-        <ClassroomGenerationProgress active resetKey={session.id + ':' + (session.currentTurnId ?? 'open')} hasTurns={session.turns.length > 0} onOpenAiActivity={onOpenAiActivity} />
+        <>
+          <ClassroomGenerationProgress active resetKey={session.id + ':' + (session.currentTurnId ?? 'open')} hasTurns={session.turns.length > 0} onOpenAiActivity={onOpenAiActivity} />
+          <div className="classroom-live-actions">
+            <Button type="button" variant="danger" size="sm" disabled={chat.cancelling} onClick={() => void chat.cancel()}>
+              {chat.cancelling ? '正在停止…' : '停止生成'}
+            </Button>
+          </div>
+        </>
       )}
       {unboundCarePauseTurns.length > 0 && (
         <ol className="turns" aria-label="安全支持">
