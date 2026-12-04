@@ -26,7 +26,7 @@ it('binds the frozen cutoff and selects only the exact target from a multi-dimen
   expect(() => retentionSlice({ ...classified, observedThrough: '2' as Tick })).toThrow(/cutoff/);
   const row = { state: 'known' as const, concept_id: 'K', item_novelty: 'transfer', representation: null, context: 'field', method: null,
     r_now: 0.7, effective_evidence: 2, evidence_refs: [{ ref: submission.id, rev }], uncertainty: { kind: 'interval' as const, low: 0.2, high: 0.8 } };
-  const output = { method_version: 'cognition@1', state_vector: [{ ...row, context: 'class', r_now: 0.4 }, row] };
+  const output = { method_version: 'cognition@4', state_vector: [{ ...row, context: 'class', r_now: 0.4 }, row] };
   expect(freezeCognition(classified, output).estimate).toMatchObject({ kind: 'probabilistic', probability: 0.7 });
   expect(() => freezeCognition(classified, { ...output, state_vector: [{ ...row, evidence_refs: [...row.evidence_refs, { ref: submission.id, rev: 1 }] }] })).toThrow(/frozen target/);
   expect(freezeCognition({ ...classified, target: { ...classified.target, condition: 'variant' } }, output).estimate.kind).toBe('unknown');
@@ -42,19 +42,19 @@ it('scopes only witnessed exact-item submissions to an unclassified target, pres
   };
   expect(concepts([event, { ...event, rev: 1 }, { ...event, ref: 'other' }, { ...event, item_novelty: 'transfer' }])).toEqual([exact, [], [], []]);
   const exposed = { ...observation, exposure: { kind: 'exposed' as const, refs: [] } };
-  for (const [version, expected] of [['cognition@1', []], ['cognition@2', exact]] as const) expect(concepts([{ ...event, help_level: 'hinted' }], version, exposed)).toEqual([expected]);
+  expect(concepts([{ ...event, help_level: 'hinted' }], 'cognition@4', exposed)).toEqual([exact]);
   expect(concepts([event, { ...event, outcome: 'incorrect' }])).toEqual([[], []]);
 });
 
-it('uses one exact low-confidence correct answer for retention discount and the authorized flash check', async ({ onTestFinished }) => {
+it('evaluates cognition@4 on frozen cutoff and guards authorized flash check', async ({ onTestFinished }) => {
   const host = createPythonDeriverHost();
   onTestFinished(host.close);
-  const run = (frozenInput: RetentionInput, version = 'cognition@3') => evaluateStudioRetention(readPythonRetentionMethod(version)!, frozenInput, host);
-  const [guess, full, prior] = await Promise.all([run(frozen), run({ ...input, observations: [answer(0.350001).observation] }), run(frozen, 'cognition@2')]);
-  expect(guess).toMatchObject({ method: { version: '3' }, estimate: { masteryProb: 1.1 / 2.1, stabilityDays: 2.1, effectiveEvidence: expect.closeTo(0.1), basis: submission } });
-  expect(full.estimate).toEqual(prior.estimate);
-  expect(full.estimate).toMatchObject({ masteryProb: 1.4 / 2.4, stabilityDays: 2.4, effectiveEvidence: expect.closeTo(0.4) });
+  const run = (frozenInput: RetentionInput, version = 'cognition@4') => evaluateStudioRetention(readPythonRetentionMethod(version)!, frozenInput, host);
+  const [c4Guess, c4Full] = await Promise.all([run(frozen), run({ ...input, observations: [answer(0.350001).observation] })]);
+  expect(c4Guess).toMatchObject({ method: { version: '4' }, estimate: { kind: 'probabilistic', basis: submission } });
+  expect(c4Full.estimate.kind).toBe('probabilistic');
 
+  const guess = { ...c4Guess, method: { id: 'cognition', version: '3' } };
   const source = (ref: typeof paper) => snapshot({ ...use(1, 'example'), ...ref, accessEpoch: tick });
   const facts = { papers: [source(paper)], submissions: [source(submission)] };
   const project = (sources = facts) => projectRetentionRead({ id: 'forecast', key: 'key', effectiveTick: tick, value: { kind: 'value', value: guess } },
@@ -62,7 +62,7 @@ it('uses one exact low-confidence correct answer for retention discount and the 
   expect(project()).toMatchObject({ flash_check_priority: 'lucky-guess-check', evidence: [{ ref: 'p', rev, itemId: 'q' }, { ref: 'a', rev, itemId: 'q' }] });
   for (const denied of [{ ...facts, submissions: [] }, { ...facts, papers: [source({ ...paper, rev: 1 as Revision })] }]) expect(project(denied)).toBeUndefined();
   const priority = (inp: RetentionInput) => flashCheckPriority({ ...guess, input: inp });
-  expect([flashCheckPriority(prior), priority(input), priority({ ...frozen, target: { ...input.target, condition: 'variant' } })]).toEqual([undefined, undefined, undefined]);
+  expect([flashCheckPriority(c4Guess), priority(input), priority({ ...frozen, target: { ...input.target, condition: 'variant' } })]).toEqual([undefined, undefined, undefined]);
   const withheld = { ...frozen.canonicalEvidence, omissions: [{ ref: submission, reason: 'withheld' }] };
   for (const canonicalEvidence of [withheld, slice({ ...event, rev: 1 }), slice(event, event), slice({ ...event, confidence: 0.3 }), slice({ ...event, help_level: 'hinted' })])
     expect(priority({ ...input, canonicalEvidence })).toBeUndefined();

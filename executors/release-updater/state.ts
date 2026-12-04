@@ -62,19 +62,34 @@ export async function readRegistry(store: string): Promise<Registry> {
     },
   };
 }
-export const writeRegistry = (store: string, registry: Registry) => atomicWriteJson(path.join(store, 'releases.json'), registry);
+const stateQueues = new Map<string, Promise<unknown>>();
+const registryQueues = new Map<string, Promise<unknown>>();
+
+function enqueuePerStore<T>(queues: Map<string, Promise<unknown>>, store: string, run: () => Promise<T>): Promise<T> {
+  const prev = queues.get(store) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(run);
+  const tail = next.catch(() => undefined);
+  queues.set(store, tail);
+  void tail.finally(() => { if (queues.get(store) === tail) queues.delete(store); });
+  return next;
+}
+
+export const writeRegistry = (store: string, registry: Registry) =>
+  enqueuePerStore(registryQueues, store, () => atomicWriteJson(path.join(store, 'releases.json'), registry));
 
 export async function readUpdateState(store: string): Promise<UpdateState> {
   const raw = await readJson(path.join(store, 'update-state.json')).catch(() => null) as Partial<UpdateState> | null;
   return raw && UPDATE_STATUSES.includes(raw.status as UpdateStatus) ? { ...emptyState(), ...raw } : emptyState();
 }
 
-export async function writeUpdateState(store: string, patch: Partial<UpdateState>): Promise<UpdateState> {
-  const previous = await readUpdateState(store);
-  const next: UpdateState = { ...previous, ...patch, updatedAt: new Date().toISOString() };
-  if (patch.status && patch.status !== previous.status) next.history = [...previous.history.slice(-39), { at: next.updatedAt, status: patch.status, releaseId: next.targetReleaseId }];
-  await atomicWriteJson(path.join(store, 'update-state.json'), next);
-  return next;
+export function writeUpdateState(store: string, patch: Partial<UpdateState>): Promise<UpdateState> {
+  return enqueuePerStore(stateQueues, store, async () => {
+    const previous = await readUpdateState(store);
+    const next: UpdateState = { ...previous, ...patch, updatedAt: new Date().toISOString() };
+    if (patch.status && patch.status !== previous.status) next.history = [...previous.history.slice(-39), { at: next.updatedAt, status: patch.status, releaseId: next.targetReleaseId }];
+    await atomicWriteJson(path.join(store, 'update-state.json'), next);
+    return next;
+  });
 }
 
 export class LockBusy extends ReleaseError {

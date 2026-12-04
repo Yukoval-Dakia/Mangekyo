@@ -6,7 +6,7 @@ from pathlib import Path
 # The host starts Python in isolated mode. Load only sibling worker modules.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from schema_validation import DERIVERS, is_cognition_result, is_evidence_slice, is_information_gain_result
+from schema_validation import DERIVERS, is_cognition_result, is_evidence_slice
 
 
 def handle(request):
@@ -19,7 +19,7 @@ def handle(request):
     prior_bundle_mode = request.get("priorBundle") if "priorBundle" in extra_keys else None
     if version is None or not {"id", "deriver", "input"}.issubset(request.keys()) or (extra_keys and extra_keys != {"priorBundle"}):
         return {"id": request_id, "error": "invalid request"}
-    if prior_bundle_mode is not None and (prior_bundle_mode not in ("shipped", "builtin") or version not in ("cognition@4", "cognition@5", "cognition@6")):
+    if prior_bundle_mode is not None and (prior_bundle_mode not in ("shipped", "builtin") or version not in ("cognition@4", "cognition@6")):
         return {"id": request_id, "error": "invalid request"}
 
     evidence = request["input"]
@@ -42,17 +42,9 @@ def handle(request):
             return {"id": request_id, "value": {"kind": "value", "value": exam_pacing.derive_time_value(evidence)}}
         if not is_evidence_slice(evidence):
             return {"id": request_id, "error": "invalid CanonicalEvidenceSlice@v1"}
-        if version in ("plan/information-gain@1", "plan/information-gain@2"):
-            import information_gain
-
-            result = information_gain.derive_v2(evidence) if version == "plan/information-gain@2" else information_gain.derive(evidence)
-            if not is_information_gain_result(result) or result["method_version"] != version:
-                return {"id": request_id, "error": "invalid information gain output"}
-            return {"id": request_id, "value": {"kind": "value", "value": result}}
-        if version in ("cognition@4", "cognition@5", "cognition@6"):
-            mod_name = "cognition_v6" if version == "cognition@6" else ("cognition_v5" if version == "cognition@5" else "cognition_v4")
+        if version in ("cognition@4", "cognition@6"):
+            mod_name = "cognition_v6" if version == "cognition@6" else "cognition_v4"
             mod = __import__(mod_name)
-
             if prior_bundle_mode == "builtin":
                 result = mod.derive(evidence, prior_bundle_path=None)
             else:
@@ -60,12 +52,7 @@ def handle(request):
             if not is_cognition_result(result) or result["method_version"] != version:
                 return {"id": request_id, "error": "invalid cognition output"}
             return {"id": request_id, "value": {"kind": "value", "value": result}}
-        from cognition import derive
-
-        result = derive(evidence, method_version=version)
-        if not is_cognition_result(result) or result["method_version"] != version:
-            return {"id": request_id, "error": "invalid cognition output"}
-        return {"id": request_id, "value": {"kind": "value", "value": result}}
+        return {"id": request_id, "error": "unsupported deriver"}
     except Exception:
         return {"id": request_id, "error": "deriver computation failed"}
 

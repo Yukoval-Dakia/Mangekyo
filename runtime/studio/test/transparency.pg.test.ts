@@ -13,24 +13,17 @@ import { mutateFactAccess, seedDerivationSlot, studioPgTest } from './fixtures/s
 import { openRelationReview } from '../workspace-relation.ts';
 
 studioPgTest('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/overview with real-time revocation and honest unknown', async db => {
-    const mods = await loadStudioTestModules('activity', 'capture', 'companion', 'content', 'learner');
-    const [, capture, , content] = mods;
-    const notion = openStudioNotion(db, capture);
+    const mods = await loadStudioTestModules('activity', 'capture', 'companion', 'content', 'learner'), [, capture, , content] = mods, notion = openStudioNotion(db, capture);
     const { sendAs: send } = studioTestCommands(db, mods, 'tr-cmd', 'teaching');
     const { origin, close } = await startStudioHttp(db, { transparency: openTransparency(db), relationReview: openRelationReview(db, content) });
-    const api = studioJsonApi<Record<string, unknown>>(origin);
-    const get = (path: string, decision?: 'accept') => decision ? api('POST', path, { decision }) : api('GET', path);
+    const api = studioJsonApi<Record<string, unknown>>(origin), get = (path: string, decision?: 'accept') => decision ? api('POST', path, { decision }) : api('GET', path);
 
     try {
       const empty = { pendingProposals: [] };
       expect((await get('/api/ai/activity')).body).toMatchObject({ ...empty, running: [], handoffs: [], recentTools: [], intakeDecisions: [], usage: { currency: 'USD_MICROS', spentMicros: 0, recentCalls: [] } });
       expect((await get('/api/knowledge/graph')).body).toMatchObject({ ...empty, nodes: [], edges: [] });
       expect((await fetch(origin + '/api/memory/overview')).headers.get('content-security-policy')).toContain("font-src 'self' data:");
-      expect((await get('/api/memory/overview')).body).toMatchObject({
-        categories: { preference: [], claim: [], state: [], refusal: [] }, stickyDirectives: [], hypotheses: [],
-        calibration: { status: 'unknown', totalReconciliations: 0, confirmed: 0, missed: 0, recent: [] },
-        weaknessSummary: { status: 'insufficient_evidence', sampleCount: 0, neededCount: 2 },
-      });
+      expect((await get('/api/memory/overview')).body).toMatchObject({ categories: { preference: [], claim: [], state: [], refusal: [] }, stickyDirectives: [], hypotheses: [], calibration: { status: 'unknown', totalReconciliations: 0, confirmed: 0, missed: 0, recent: [] }, weaknessSummary: { status: 'insufficient_evidence', sampleCount: 0, neededCount: 2 } });
       expect((await get('/api/knowledge/graph?purpose=invalid')).status).toBe(400);
 
       const srcNoteId = factId(stableId('tr', 'note')), c1 = factId(stableId('tr', 'c1')), c2 = factId(stableId('tr', 'c2'));
@@ -40,8 +33,7 @@ studioPgTest('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/ove
       for (const [key, cid, canonicalName, aliases] of [['c1', c1, '极限', ['Limit']], ['c2', c2, '导数', []]] as const)
         await send('content.createKnowledgeEntity', key, { id: cid, purpose: 'teaching', entity: { kind: 'concept', canonicalName, aliases, merged_into: null }, resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [noteUse] } });
 
-      const proofId = factId(stableId('tr', 'edge-proof'));
-      const prereqClaim = { kind: 'prereq_of', scope: 'calculus', from: { kind: 'concept', sourceUse: c1Use }, to: { kind: 'concept', sourceUse: c2Use }, sourceUses: [c1Use, c2Use] };
+      const proofId = factId(stableId('tr', 'edge-proof')), prereqClaim = { kind: 'prereq_of', scope: 'calculus', from: { kind: 'concept', sourceUse: c1Use }, to: { kind: 'concept', sourceUse: c2Use }, sourceUses: [c1Use, c2Use] };
       await send('content.recordKnowledgeEdgeEvidence', 'proof', { id: proofId, purpose: 'teaching', method: 'trusted_source', edge: prereqClaim });
       await send('content.createVerifiedKnowledgeEdge', 'e-prereq', { id: factId(stableId('tr', 'e-prereq')), purpose: 'teaching', edge: prereqClaim, verification: { id: proofId, rev: 1, accessEpoch: '0' } });
 
@@ -60,8 +52,7 @@ studioPgTest('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/ove
       const notionPageId = '00000000-0000-0000-0000-000000000001', notionBlockId = '00000000-0000-0000-0000-000000000002';
       await notion.mutate('grant', { requestId: 'notion-grant-1', deletionWatermark: '0', selectionId: 'calc-notion', expectedEpoch: '0', root: { kind: 'page', id: notionPageId }, preset: 'storage', recipients: [] });
       const notionSel = { learner: studioLearner, id: 'calc-notion', selectionEpoch: '1', active: true, root: { kind: 'page' as const, id: notionPageId }, preset: 'storage' as const, recipients: [], continuity: [] };
-      const notionIngest = await prepareNotionIngest(notionSel, { root: notionSel.root, dispatch: notionSelectionWitness(notionSel), pageId: notionPageId,
-        title: 'Notion微积分', lastEditedTime: '2026-11-21T08:00:00.000Z', blocks: [{ id: notionBlockId, parentId: null, text: '极限要点', body: { type: 'paragraph', data: {} } }] }, '2026-11-21T08:00:00.000Z');
+      const notionIngest = await prepareNotionIngest(notionSel, { root: notionSel.root, dispatch: notionSelectionWitness(notionSel), pageId: notionPageId, title: 'Notion微积分', lastEditedTime: '2026-11-21T08:00:00.000Z', blocks: [{ id: notionBlockId, parentId: null, text: '极限要点', body: { type: 'paragraph', data: {} } }] }, '2026-11-21T08:00:00.000Z');
       await send(captureSourceCommand, 'notion-ingest', notionIngest as unknown as Json, 'learner', 'storage');
       const nUse = { id: notionIngest.id, rev: 1, accessEpoch: '0' };
       await send('content.createKnowledgeEdge', 'e-notion', { id: factId(stableId('tr', 'e-notion')), purpose: 'storage', edge: { kind: 'related_to', scope: 'calculus', from: { kind: 'note', sourceUse: nUse }, to: { kind: 'concept', sourceUse: c1Use }, sourceUses: [nUse, c1Use] } }, 'learner', 'storage');
@@ -80,10 +71,8 @@ studioPgTest('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/ove
       expect(graphBefore.status).toBe(200);
       expect((graphBefore.body as any).nodes.find((n: any) => n.id === c1)?.mastery).toMatchObject({ status: 'unknown', retrievability: null, independentCount: 0 });
 
-      const forecastKey = stableId('tr', 'fc-key'), forecastId = stableId('tr', 'fc-id'), sealedPaperId = factId(stableId('tr', 'sealed-paper'));
-      const issueId = factId(stableId('tr', 'post-issue')), postSubId = factId(stableId('tr', 'post-sub'));
-      const wq2 = factId(stableId('tr', 'wq2')), sealedPaper2Id = factId(stableId('tr', 'sealed-paper2'));
-      const forecastKey2 = stableId('tr', 'fc-key2'), forecastId2 = stableId('tr', 'fc-id2'), issue2Id = factId(stableId('tr', 'post-issue2')), postSub2Id = factId(stableId('tr', 'post-sub2'));
+      const forecastKey = stableId('tr', 'fc-key'), forecastId = stableId('tr', 'fc-id'), sealedPaperId = factId(stableId('tr', 'sealed-paper')), issueId = factId(stableId('tr', 'post-issue')), postSubId = factId(stableId('tr', 'post-sub'));
+      const wq2 = factId(stableId('tr', 'wq2')), sealedPaper2Id = factId(stableId('tr', 'sealed-paper2')), forecastKey2 = stableId('tr', 'fc-key2'), forecastId2 = stableId(stableId('tr', 'fc-id2')), issue2Id = factId(stableId('tr', 'post-issue2')), postSub2Id = factId(stableId('tr', 'post-sub2'));
       await send('activity.saveWorkspaceEntry', 'wq2', { id: wq2, entry: { kind: 'question', title: '导数练手题', body: '求 (x^2) 的导数', answer: '2', tags: [], links: [] }, basis: [{ id: srcNoteId, rev: 2, epoch: '1' }] });
       const wq2Use = { id: wq2, rev: 1, accessEpoch: '0' };
       await send('content.createKnowledgeEdge', 'e-wq2', { id: factId(stableId('tr', 'e-wq2')), purpose: 'teaching', edge: { kind: 'targets_concept', scope: 'calculus', from: { kind: 'question', sourceUse: wq2Use }, to: { kind: 'concept', sourceUse: c2Use }, sourceUses: [wq2Use, c2Use] } });
@@ -95,29 +84,19 @@ studioPgTest('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/ove
         await send('activity.issueRetentionPosttest', `iss-${k}`, { id: iid, data: { condition: 'studio-closed-workbook-v1', gradingVersion: 'workbook-v1', forecastKey: fk, forecastId: fid, effectiveTick: '1', paper: { id: pid, rev: 1 }, paperEpoch: '0', itemId: 'item1', startedAt: t1, through: t1.replace('21', '22') } });
         await send('activity.submitWorkbookAttempt', `sub-${k}`, { id: sid, condition: 'studio-closed-workbook-v1', data: { paperId: iid, requestId: `post-req-${k}`, submittedAt: t2, answers: { item1: given } } });
       }
-      const qw = factId(stableId('tr', 'qw')), paperW = factId(stableId('tr', 'paper-w'));
+      const qw = factId(stableId('tr', 'qw')), paperW = factId(stableId('tr', 'paper-w')), qwUse = { id: qw, rev: 1, accessEpoch: '0' };
       await send('content.saveQuestion', 'qw', { id: qw, purpose: 'storage', asset: { kind: 'question', title: '导数口算', promptBlockId: 'p', blocks: [{ id: 'p', parentId: null, body: { kind: 'text', text: '求 (x^3) 的导数' } }] } }, 'learner', 'storage');
-      const qwUse = { id: qw, rev: 1, accessEpoch: '0' };
       await send('content.createKnowledgeEdge', 'e-qw', { id: factId(stableId('tr', 'e-qw')), purpose: 'storage', edge: { kind: 'targets_concept', scope: 'calculus', from: { kind: 'question', sourceUse: qwUse }, to: { kind: 'concept', sourceUse: c2Use }, sourceUses: [qwUse, c2Use] } }, 'learner', 'storage');
       await send('activity.saveWorkbookPaper', 'paper-w', { id: paperW, data: { title: 'w', materialId: null, savedAt: '2026-11-21T09:12:00.000Z', questions: [{ id: 'i1', kind: 'numeric', prompt: '求 (x^3) 的导数', answer: 3, tolerance: 0, unit: null, explanation: null, sourceQuestionRef: { id: qw, rev: 1 } }] } }, 'learner', 'storage');
       await send('activity.submitWorkbookAttempt', 'att-w', { id: factId(stableId('tr', 'att-w')), data: { paperId: paperW, requestId: 'req-att-w', submittedAt: '2026-11-21T10:12:00.000Z', answers: { i1: '0' } } }, 'learner', 'storage');
       await send('content.setQuestionTeaching', 'widen-qw', { id: qw, expectedRev: 1, allowed: true }, 'learner', 'storage');
 
-      const turnId = factId(stableId('tr', 'turn1')), turnText = '先画图再推导；最近有点累；我习惯例题先行；不要推送刷题提醒';
-      const stateValidUntil = new Date(Date.now() + 86_400_000).toISOString();
+      const turnId = factId(stableId('tr', 'turn1')), turnText = '先画图再推导；最近有点累；我习惯例题先行；不要推送刷题提醒', stateValidUntil = new Date(Date.now() + 86_400_000).toISOString();
       await send('activity.submitTurn', 'turn1', { id: turnId, data: { sessionId: turnId, caseId: 'companion', parentId: null, answer: turnText, memoryVersion: 1, workspaceRevision: 'w1', allowBackgroundUnderstanding: true, model: 'deepseek-v4.1-flash', baseUrl: 'http://127.0.0.1:4000/v1' } });
       const turnUse = (excerpt: string) => ({ id: turnId, rev: 1, accessEpoch: '0', start: turnText.indexOf(excerpt), excerpt });
-      const mkDir = (key: string, category: string, text: string, extra: object = {}) => ({
-        id: factId(stableId('tr', key)), data: { version: 1, action: 'remember', category, origin: 'turn', authority: 'directive', text, scope: { kind: 'general' }, valid_until: null, supersedes: null, evidence_refs: [turnUse(text)], ...extra } });
-      await send('companion.saveBelief', 'beliefs', { turn: turnId, hypotheses: [], directives: [
-        mkDir('m-pref', 'preference', '先画图再推导'), mkDir('m-claim', 'claim', '我习惯例题先行'),
-        mkDir('m-state', 'state', '最近有点累', { valid_until: stateValidUntil }),
-        mkDir('m-refusal', 'refusal', '不要推送刷题提醒', { refusal: { goal: 'practice', intent_key: 'drill', reopen_condition: { kind: 'learner_request' } } }),
-      ] }, 'companion');
-      await send('companion.saveBelief', 'hyp1', { turn: turnId, directives: [], hypotheses: [{
-        id: factId(stableId('tr', 'h1')), quote: null,
-        data: { version: 2, kind: 'observation', text: '能独立完成标准极限求值', scope: { kind: 'general' }, ttl: null, sticky: false, undo_token: factId(stableId('tr', 'h1-undo')), evidence_refs: [{ id: ordinaryAttemptId, rev: 2, accessEpoch: '1', anchor: 'item2', excerpt: '1', direction: 'support' }], belief: { turn: turnId, supersedes: null, forgotten: false } },
-      }] }, 'companion');
+      const mkDir = (key: string, category: string, text: string, extra: object = {}) => ({ id: factId(stableId('tr', key)), data: { version: 1, action: 'remember', category, origin: 'turn', authority: 'directive', text, scope: { kind: 'general' }, valid_until: null, supersedes: null, evidence_refs: [turnUse(text)], ...extra } });
+      await send('companion.saveBelief', 'beliefs', { turn: turnId, hypotheses: [], directives: [mkDir('m-pref', 'preference', '先画图再推导'), mkDir('m-claim', 'claim', '我习惯例题先行'), mkDir('m-state', 'state', '最近有点累', { valid_until: stateValidUntil }), mkDir('m-refusal', 'refusal', '不要推送刷题提醒', { refusal: { goal: 'practice', intent_key: 'drill', reopen_condition: { kind: 'learner_request' } } })] }, 'companion');
+      await send('companion.saveBelief', 'hyp1', { turn: turnId, directives: [], hypotheses: [{ id: factId(stableId('tr', 'h1')), quote: null, data: { version: 2, kind: 'observation', text: '能独立完成标准极限求值', scope: { kind: 'general' }, ttl: null, sticky: false, undo_token: factId(stableId('tr', 'h1-undo')), evidence_refs: [{ id: ordinaryAttemptId, rev: 2, accessEpoch: '1', anchor: 'item2', excerpt: '1', direction: 'support' }], belief: { turn: turnId, supersedes: null, forgotten: false } } }] }, 'companion');
       const prefFactId = factId(stableId('tr', 'lp1'));
       await send('learner.declarePreference', 'lp1', { id: prefFactId, data: { text: '数学公式保留推导步骤', tags: ['math'], scope: {} } }, 'learner', 'storage');
       await send('companion.manageMemory', 'forget-claim', { id: factId(stableId('tr', 'm-forgotten')), data: { version: 1, action: 'forget', category: 'claim', origin: 'learner', text: null, scope: { kind: 'unknown' }, valid_until: null, supersedes: { id: factId(stableId('tr', 'm-claim')), rev: 1, accessEpoch: '0' }, evidence_refs: [] } }, 'learner', 'storage');
@@ -127,22 +106,12 @@ studioPgTest('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/ove
       await send('activity.submitTurn', 'turn2', { id: turnId2, data: { sessionId: classroomId, caseId: 'companion', parentId: null, answer: '课堂回合', memoryVersion: 1, allowBackgroundUnderstanding: true, classroom: { mode: 'start', evidence: [] }, model: 'kimi-k3.1-pro', baseUrl: 'http://127.0.0.1:4000/v1' } });
       await db.tx({ learner: studioLearner }, async tx => tx.withLearnerWrite(async tick => {
         const man = (inputs: object[]) => ({ version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick, inputs });
-        const fcVal = (kcId: string, pid: string, probability: number, interval: [number, number], reqAt: string) => ({
-          kind: 'value', value: { method: { id: 'cognition', version: '3' }, estimate: { kind: 'probabilistic', probability, interval, uncertainty: 0.1, effectiveEvidence: 2, bucket: { kcId, representation: 'symbolic', context: 'practice', method: 'direct' }, basis: null },
-            input: { target: { activity: 'frozen-workbook-item', paper: { id: pid, rev: 1 }, itemId: 'item1', condition: 'same-item', gradingVersion: 'v1' }, window: { requestedAt: reqAt, through: reqAt.replace('21', '22') }, observedThrough: tick, observations: [] } } });
-        await seedDerivationSlot(tx, tick, { id: forecastId, slotType: 'predict.forecast', slotKey: forecastKey, deriver: 'learner/retention-forecast@1', pending: 'none',
-          value: fcVal(c1, sealedPaperId, 0.42, [0.3, 0.55], '2026-11-21T09:10:00.000Z'), manifest: man([{ kind: 'fact', id: sealedPaperId, rev: 1, accessEpoch: '0', mode: 'following' }]) });
-        await seedDerivationSlot(tx, tick, { id: forecastId2, slotType: 'predict.forecast', slotKey: forecastKey2, deriver: 'learner/retention-forecast@1', pending: 'none',
-          value: fcVal(c2, sealedPaper2Id, 0.9, [0.8, 0.95], '2026-11-21T09:11:00.000Z'), manifest: man([{ kind: 'fact', id: sealedPaper2Id, rev: 1, accessEpoch: '0', mode: 'following' }]) });
-        await seedDerivationSlot(tx, tick, { id: recId, slotType: 'predict.reconciliation', slotKey: recKey, deriver: 'learner/retention-reconciliation@1', pending: 'none',
-          value: { kind: 'value', value: { forecastId, observedThrough: tick, status: 'matched', observation: { submission: { id: postSubId, rev: 1 }, submittedAt: '2026-11-21T10:00:00.000Z', admittedAt: tick, result: 'correct', exposure: { kind: 'independent' } } } },
-          manifest: man([{ kind: 'slot', slotType: 'predict.forecast', slotKey: forecastKey, derivationId: forecastId, mode: 'following' }, { kind: 'fact', id: postSubId, rev: 1, accessEpoch: '0', mode: 'following' }]) });
-        await seedDerivationSlot(tx, tick, { id: stableId('tr', 'fb1'), slotType, slotKey: turnId, deriver: 'activity/evidence-tutor-v1', pending: 'running',
-          value: { action: 'companion_reply', model: 'deepseek-v4.1-flash', rationale: 'ok', message: '已记录', evidenceIds: [turnId], reads: [{ id: turnId, title: '回合', text: turnText }], trace: ['search_workspace', 'save_belief'], foregroundDigest: { id: turnId, kind: 'companion_completed', summary: '本轮已完成记录', sourceRefs: [{ kind: 'fact', id: turnId, rev: 1, accessEpoch: '0', mode: 'following' }] } },
-          manifest: man([{ kind: 'fact', id: turnId, rev: 1, accessEpoch: '0', mode: 'following' }]) });
-        await seedDerivationSlot(tx, tick, { id: stableId('tr', 'fb2'), slotType, slotKey: turnId2, deriver: 'activity/evidence-tutor-v1', pending: 'none',
-          value: { action: 'companion_reply', model: 'kimi-k3.1-pro', message: '课堂回复', foregroundDigest: { id: turnId2, kind: 'companion_completed', summary: '课堂回合完成', sourceRefs: [{ kind: 'fact', id: turnId2, rev: 1, accessEpoch: '0', mode: 'following' }] } },
-          manifest: man([{ kind: 'fact', id: turnId2, rev: 1, accessEpoch: '0', mode: 'following' }]) });
+        const fcVal = (kcId: string, pid: string, probability: number, interval: [number, number], reqAt: string) => ({ kind: 'value', value: { method: { id: 'cognition', version: '4' }, estimate: { kind: 'probabilistic', probability, interval, uncertainty: 0.1, effectiveEvidence: 2, bucket: { kcId, representation: 'symbolic', context: 'practice', method: 'direct' }, basis: null }, input: { target: { activity: 'frozen-workbook-item', paper: { id: pid, rev: 1 }, itemId: 'item1', condition: 'same-item', gradingVersion: 'v1' }, window: { requestedAt: reqAt, through: reqAt.replace('21', '22') }, observedThrough: tick, observations: [] } } });
+        await seedDerivationSlot(tx, tick, { id: forecastId, slotType: 'predict.forecast', slotKey: forecastKey, deriver: 'learner/retention-forecast@1', pending: 'none', value: fcVal(c1, sealedPaperId, 0.42, [0.3, 0.55], '2026-11-21T09:10:00.000Z'), manifest: man([{ kind: 'fact', id: sealedPaperId, rev: 1, accessEpoch: '0', mode: 'following' }]) });
+        await seedDerivationSlot(tx, tick, { id: forecastId2, slotType: 'predict.forecast', slotKey: forecastKey2, deriver: 'learner/retention-forecast@1', pending: 'none', value: fcVal(c2, sealedPaper2Id, 0.9, [0.8, 0.95], '2026-11-21T09:11:00.000Z'), manifest: man([{ kind: 'fact', id: sealedPaper2Id, rev: 1, accessEpoch: '0', mode: 'following' }]) });
+        await seedDerivationSlot(tx, tick, { id: recId, slotType: 'predict.reconciliation', slotKey: recKey, deriver: 'learner/retention-reconciliation@1', pending: 'none', value: { kind: 'value', value: { forecastId, observedThrough: tick, status: 'matched', observation: { submission: { id: postSubId, rev: 1 }, submittedAt: '2026-11-21T10:00:00.000Z', admittedAt: tick, result: 'correct', exposure: { kind: 'independent' } } } }, manifest: man([{ kind: 'slot', slotType: 'predict.forecast', slotKey: forecastKey, derivationId: forecastId, mode: 'following' }, { kind: 'fact', id: postSubId, rev: 1, accessEpoch: '0', mode: 'following' }]) });
+        await seedDerivationSlot(tx, tick, { id: stableId('tr', 'fb1'), slotType, slotKey: turnId, deriver: 'activity/evidence-tutor-v1', pending: 'running', value: { action: 'companion_reply', model: 'deepseek-v4.1-flash', rationale: 'ok', message: '已记录', evidenceIds: [turnId], reads: [{ id: turnId, title: '回合', text: turnText }], trace: ['search_workspace', 'save_belief'], foregroundDigest: { id: turnId, kind: 'companion_completed', summary: '本轮已完成记录', sourceRefs: [{ kind: 'fact', id: turnId, rev: 1, accessEpoch: '0', mode: 'following' }] } }, manifest: man([{ kind: 'fact', id: turnId, rev: 1, accessEpoch: '0', mode: 'following' }]) });
+        await seedDerivationSlot(tx, tick, { id: stableId('tr', 'fb2'), slotType, slotKey: turnId2, deriver: 'activity/evidence-tutor-v1', pending: 'none', value: { action: 'companion_reply', model: 'kimi-k3.1-pro', message: '课堂回复', foregroundDigest: { id: turnId2, kind: 'companion_completed', summary: '课堂回合完成', sourceRefs: [{ kind: 'fact', id: turnId2, rev: 1, accessEpoch: '0', mode: 'following' }] } }, manifest: man([{ kind: 'fact', id: turnId2, rev: 1, accessEpoch: '0', mode: 'following' }]) });
         await tx.insert('work', { learner_id: studioLearner, id: stableId('tr', 'work1'), slot_type: slotType, slot_key: turnId, deriver: 'activity/evidence-tutor-v1', state: 'ready', generation: 1, requested_tick: tick, execution_ref: stableId('tr', 'exec1') });
         await tx.insert('work', { learner_id: studioLearner, id: stableId('tr', 'work-blocked-turn'), slot_type: slotType, slot_key: turnId2, deriver: 'activity/evidence-tutor-v1', state: 'blocked', generation: 2, requested_tick: tick, execution_ref: stableId('tr', 'exec-blocked-turn') });
         await tx.insert('effects', { learner_id: studioLearner, owner_kind: 'session', owner_id: turnId, step_key: 'step1', label: 'teaching-model', input_digest: 'd1', input: JSON.stringify({ model: 'group/powerful' }), result: JSON.stringify({ message: '无上报模型' }), provider_effect_id: 'pe1', state: 'done', reserved_usd_micros: 1200, actual_usd_micros: 800, budget_route: 'default', started_tick: tick, ended_tick: tick });
@@ -167,8 +136,7 @@ studioPgTest('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/ove
 
       const pulseHost = { python: { async derive(deriver: string, input: unknown) {
         const rows = ((input as { events?: { concept_ids: string[] }[] }).events ?? []).flatMap(ev => ev.concept_ids);
-        return { kind: 'ok' as const, outcome: { kind: 'value' as const, value: { method_version: deriver.replace(/^learner\//, ''),
-          state_vector: rows.map(concept_id => ({ state: 'known' as const, concept_id, item_novelty: 'transfer', representation: null, context: null, method: null, uncertainty: { kind: 'interval' as const, low: .1, high: .9 }, evidence_refs: [], r_now: concept_id === c1 ? .42 : .9 })) } } };
+        return { kind: 'ok' as const, outcome: { kind: 'value' as const, value: { method_version: deriver.replace(/^learner\//, ''), state_vector: rows.map(concept_id => ({ state: 'known' as const, concept_id, item_novelty: 'transfer', representation: null, context: null, method: null, uncertainty: { kind: 'interval' as const, low: .1, high: .9 }, evidence_refs: [], r_now: concept_id === c1 ? .42 : .9 })) } } };
       } }, backtrace: () => async () => null };
       const pulseWeak = ((await openTransparency(db, pulseHost as never).memoryOverview()) as any).weaknessSummary;
       expect(pulseWeak.priorityConcepts.map((row: any) => [row.conceptId, row.retrievability])).toEqual(graph.nodes.filter((node: any) => pulseWeak.priorityConcepts.some((row: any) => row.conceptId === node.id)).map((node: any) => [node.id, node.mastery.retrievability]));
@@ -200,9 +168,7 @@ studioPgTest('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/ove
       expect((await db.query('SELECT state FROM proposals WHERE learner_id=$1 AND command_id=$2', [studioLearner, edgeProp.commandId])).rows).toEqual([{ state: 'rejected' }]);
 
       const memAfter = (await get('/api/memory/overview')).body as any;
-      expect(memAfter).toMatchObject({ categories: { preference: [{ factType: 'learner.preference' }], state: [], refusal: [] }, hypotheses: [],
-        calibration: { status: 'unknown', totalReconciliations: 0, confirmed: 0, missed: 0, recent: [] },
-        weaknessSummary: { status: 'insufficient_evidence', sampleCount: 0, neededCount: 2, topErrorStages: [], priorityConcepts: [] } });
+      expect(memAfter).toMatchObject({ categories: { preference: [{ factType: 'learner.preference' }], state: [], refusal: [] }, hypotheses: [], calibration: { status: 'unknown', totalReconciliations: 0, confirmed: 0, missed: 0, recent: [] }, weaknessSummary: { status: 'insufficient_evidence', sampleCount: 0, neededCount: 2, topErrorStages: [], priorityConcepts: [] } });
       const aiAfter = (await get('/api/ai/activity')).body as any;
       expect([aiAfter.recentTools, aiAfter.handoffs.filter((h: any) => ['notion', 'night_chain'].includes(h.channel))]).toEqual([[], []]);
 

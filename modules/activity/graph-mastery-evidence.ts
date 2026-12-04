@@ -82,7 +82,7 @@ async function anchorFor(read: EvidenceRead, attempt: ConceptEvidenceRow) {
 
 export function graphMasterySources(input: GraphMasteryEvidenceInput): TextbookMasterySources {
   return {
-    methodVersion: 'cognition@3',
+    methodVersion: 'cognition@4',
     async readEvidence(scope: TextbookMasteryScope, conceptIds: readonly string[]) {
       const requested = new Set(conceptIds);
       const qKeys = new Set(input.links.filter(l => requested.has(l.conceptId)).map(l => `${l.questionId}:${l.questionRev}`)), links = input.links.filter(l => qKeys.has(`${l.questionId}:${l.questionRev}`));

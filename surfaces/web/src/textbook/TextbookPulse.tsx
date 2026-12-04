@@ -1,10 +1,11 @@
-import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, lazy, Suspense, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { submissionId } from '../api';
-import { PaperDetail } from '../workbook';
 import { useVisibleDocument } from '../workbook-presentation';
 import { pulseLabels as labels, type PulseConcept, type PulseRows, type PulseReader } from './pulse-projection';
 import './pulse.css';
+
+const WorkbookSurface = lazy(() => import('../workbook-v2').then(m => ({ default: m.WorkbookSurface })));
 
 type Selection = {blockId: string; conceptId: string};
 
@@ -73,7 +74,11 @@ function PulsePaper({id, close}: {id: string; close: () => void}) {
   useLayoutEffect(() => { dialog.current?.showModal(); }, []);
   return createPortal(<dialog ref={dialog} className="reading-panel tb-pulse-paper" aria-label="原地测一题" onClose={close}>
     <header><h2>原地测一题</h2><button autoFocus onClick={() => dialog.current?.close()}>返回教材块</button></header>
-    <section><PaperDetail key={id} paperId={id} singleQuestionOnly /></section>
+    <section>
+      <Suspense fallback={<p role="status">正在打开试卷…</p>}>
+        <WorkbookSurface key={id} paperId={id} singleQuestionOnly />
+      </Suspense>
+    </section>
   </dialog>, document.body);
 }
 

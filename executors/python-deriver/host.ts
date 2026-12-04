@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface, type Interface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { getMethodVersion, isCanonicalEvidenceSlice, isCognitionResult, isInformationGainResult } from './schema.ts';
+import { getMethodVersion, isCanonicalEvidenceSlice, isCognitionResult } from './schema.ts';
 import { examTimeValueMethod, isExamPacingInput, isExamPacingResult, isExamTimeValueInput, isExamTimeValueResult } from './exam-pacing-schema.ts';
 import { isInterventionLiftInput, isInterventionLiftOutcome } from './intervention-lift-schema.ts';
 
@@ -29,9 +29,6 @@ function acceptsOutcome(request: Pending, outcome: unknown): outcome is DeriveOu
     return isExamPacingInput(request.frozenInput) && isExamPacingResult(outcome.value, request.frozenInput);
   if (request.methodVersion === examTimeValueMethod)
     return isExamTimeValueInput(request.frozenInput) && isExamTimeValueResult(outcome.value, request.frozenInput);
-  if (request.methodVersion === 'plan/information-gain@1' || request.methodVersion === 'plan/information-gain@2')
-    return isCanonicalEvidenceSlice(request.frozenInput) && isInformationGainResult(outcome.value, request.frozenInput) &&
-      outcome.value.method_version === request.methodVersion;
   return isCognitionResult(outcome.value) && outcome.value.method_version === request.methodVersion;
 }
 
@@ -159,8 +156,8 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
     const methodVersion = getMethodVersion(deriver);
     if (!methodVersion) return { kind: 'failed', reason: 'unregistered python deriver' };
     if (options?.priorBundle !== undefined &&
-      ((options.priorBundle !== 'shipped' && options.priorBundle !== 'builtin') || (methodVersion !== 'cognition@4' && methodVersion !== 'cognition@5' && methodVersion !== 'cognition@6')))
-      return { kind: 'failed', reason: 'priorBundle option is only supported for cognition@4, cognition@5, and cognition@6' };
+      ((options.priorBundle !== 'shipped' && options.priorBundle !== 'builtin') || (methodVersion !== 'cognition@4' && methodVersion !== 'cognition@6')))
+      return { kind: 'failed', reason: 'priorBundle option is only supported for cognition@4 and cognition@6' };
     let payload: string;
     let frozenInput: unknown;
     const id = `req-${++nextId}`;
@@ -178,8 +175,7 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
       if (Buffer.byteLength(payload) > maxInputBytes)
         return { kind: 'failed', reason: 'deriver input exceeds the protocol limit' };
       if (methodVersion === 'intervention-lift@1' || methodVersion === 'plan/exam-pacing@1' ||
-        methodVersion === examTimeValueMethod || methodVersion === 'plan/information-gain@1' ||
-        methodVersion === 'plan/information-gain@2')
+        methodVersion === examTimeValueMethod)
         frozenInput = JSON.parse(payload).input;
     } catch {
       return { kind: 'failed', reason: 'deriver input is not JSON serializable' };

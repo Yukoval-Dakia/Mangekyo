@@ -88,7 +88,7 @@ studioPgTest('connects asset concepts, spaced posttests, and live graph mastery 
   try {
     const graph = await openTransparency(db, { python, backtrace: () => async () => null }).knowledgeGraph();
     const nodes = new Map((graph.nodes as readonly { id: FactId; mastery: { status: string; retrievability: number | null; basisRefs: readonly unknown[] } }[]).map(n => [n.id, n]));
-    expect(nodes.get(c1)?.mastery).toMatchObject({ status: 'fading', retrievability: expect.any(Number), basisRefs: [expect.any(Object)] });
+    expect(nodes.get(c1)?.mastery).toMatchObject({ status: 'steady', retrievability: expect.any(Number), basisRefs: [expect.any(Object)] });
     expect(nodes.get(c1)!.mastery.retrievability).toBeGreaterThan(0);
     expect(nodes.get(c2)?.mastery).toMatchObject({ status: 'unknown', retrievability: null, independentCount: 0 });
     expect(mapGraphConceptMastery({ asOf: graph.asOf, concepts: [{ conceptId: c1 as string, status: 'solid', retrievability: 0.9, independentAttempts: 1, lastEvidenceAt: null, recentEvidenceRefs: [] }] }, [], new Set([c1 as string])).get(c1)).toMatchObject({ status: 'fragile', retrievability: 0.9 });

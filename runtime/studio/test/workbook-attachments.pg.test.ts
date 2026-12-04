@@ -23,22 +23,17 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
   let db: Parameters<typeof openWorkbook>[0], origin: string, config: ReturnType<typeof openStudioTestConfig>;
   let research: ReturnType<typeof openResearch>, assessment: ReturnType<typeof openWorkbookAssessment>;
   let api: ReturnType<typeof studioJsonApi<Record<string, unknown>>>;
-  const seenResearch: { attachments?: WorkbookAttachmentEvidence[] }[] = [];
-  const seenGrading: (readonly WorkbookAttachmentEvidence[] | undefined)[] = [];
+  const seenResearch: { attachments?: WorkbookAttachmentEvidence[] }[] = [], seenGrading: (readonly WorkbookAttachmentEvidence[] | undefined)[] = [];
   const releaseRef = { id: factId(stableId('workbook-paper', 'paper-attach-001')), rev: 1 as Revision };
-  const paperDraft = { requestId: 'paper-attach-001', title: '单题拍照综合卷',
-    questions: [{ kind: 'numeric' as const, prompt: '求 6 × 7', answer: 42, tolerance: 0 }, { kind: 'rubric' as const, prompt: '写推导', rubric: '写出关键步' }] };
-  const rawRelease = { items: [{ itemId: 'q2', promptRef: releaseRef, slots: [{ slotId: 'main', schemaVersion: '1', fields: [{ path: '', kind: 'attachment' as const }] }],
-    criteria: [{ criterionId: 'steps', inputs: [{ slotId: 'main', path: '' }], evaluator: workbookTextEvaluator, maximum: 5,
-      source: { kind: 'product-rubric' as const, ref: releaseRef, path: '/questions/1/rubric' }, missingEvidence: 'insufficient-evidence' as const, parameters: { routeId: 'vision-route-v1' } }] }] };
+  const paperDraft = { requestId: 'paper-attach-001', title: '单题拍照综合卷', questions: [{ kind: 'numeric' as const, prompt: '求 6 × 7', answer: 42, tolerance: 0 }, { kind: 'rubric' as const, prompt: '写推导', rubric: '写出关键步' }] };
+  const rawRelease = { items: [{ itemId: 'q2', promptRef: releaseRef, slots: [{ slotId: 'main', schemaVersion: '1', fields: [{ path: '', kind: 'attachment' as const }] }], criteria: [{ criterionId: 'steps', inputs: [{ slotId: 'main', path: '' }], evaluator: workbookTextEvaluator, maximum: 5, source: { kind: 'product-rubric' as const, ref: releaseRef, path: '/questions/1/rubric' }, missingEvidence: 'insufficient-evidence' as const, parameters: { routeId: 'vision-route-v1' } }] }] };
   const frozenItem = prepareWorkbookRelease(rawRelease, releaseRef.id, workbookDraft(paperDraft)).items[0]!;
   const ref = (tail: string) => ({ id: factId('01ARZ3NDEKTSV4RRFFQ69G5F' + tail), rev: 1 as Revision });
   const sampleRef = ref('20'), submissionRef = ref('21'), witnessRef = ref('22'), receiptRef = ref('23');
   const sampleOutcome = { releaseRef, submissionRef, outcomes: [{ itemId: 'q2', criterionId: 'steps', state: 'scored', earned: 5, evidence: [{ slotId: 'main', path: '' }] }] };
 
   aroundAll(run => withLearnerDatabase(studioLearner, async database => {
-    db = database;
-    config = openStudioTestConfig('mangekyo-wb-attach-', {}, { intake: true });
+    db = database; config = openStudioTestConfig('mangekyo-wb-attach-', {}, { intake: true });
     const llm = await startMockServer((req, res, raw) => {
       if (req.method !== 'POST') { res.writeHead(200).end(); return; }
       const payload = JSON.parse((JSON.parse(raw) as { messages: { content: string }[] }).messages[1]!.content) as { source?: { attachments?: WorkbookAttachmentEvidence[] } };
@@ -51,19 +46,13 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
     research = openResearch(db, activity, companion);
     assessment = openWorkbookAssessment(db, {
       readVerifiedEvidence: target => target.releaseRef.id === releaseRef.id && target.itemId === 'q2' ? {
-        witness: { ref: witnessRef, origin: 'independent-solution', releaseRef, frozenItem, requiredSampleRefs: [sampleRef],
-          requiredCoverage: [{ kind: 'normal', criterionId: 'steps', sampleRef }, { kind: 'partial', criterionId: 'steps', sampleRef, applies: false }, { kind: 'negative', criterionId: 'steps', sampleRef, applies: false }] },
-        samples: [{ sample: { sampleRef, expected: sampleOutcome, submission: { releaseRef, submissionRef, answers: [{ itemId: 'q2', slotId: 'main', path: '', schemaVersion: '1', value: { kind: 'attachment', ref: ref('24') } }] } },
-          run: { state: 'completed', witnessRef, sampleRef, receiptRef, evaluators: [{ criterionId: 'steps', evaluator: workbookTextEvaluator }], actual: sampleOutcome } }],
+        witness: { ref: witnessRef, origin: 'independent-solution', releaseRef, frozenItem, requiredSampleRefs: [sampleRef], requiredCoverage: [{ kind: 'normal', criterionId: 'steps', sampleRef }, { kind: 'partial', criterionId: 'steps', sampleRef, applies: false }, { kind: 'negative', criterionId: 'steps', sampleRef, applies: false }] },
+        samples: [{ sample: { sampleRef, expected: sampleOutcome, submission: { releaseRef, submissionRef, answers: [{ itemId: 'q2', slotId: 'main', path: '', schemaVersion: '1', value: { kind: 'attachment', ref: ref('24') } }] } }, run: { state: 'completed', witnessRef, sampleRef, receiptRef, evaluators: [{ criterionId: 'steps', evaluator: workbookTextEvaluator }], actual: sampleOutcome } }],
       } : null,
-      resolveAssessmentRoute: async routeId => routeId === 'vision-route-v1' ? { id: routeId, reserve: async () => true,
-        score: async input => { seenGrading.push(input.attachments); return { state: 'scored', earned: 5, feedback: '手写推导完整。', quote: '关键步骤正确', reportedModel: 'vision-v1' }; } } : null,
+      resolveAssessmentRoute: async routeId => routeId === 'vision-route-v1' ? { id: routeId, reserve: async () => true, score: async input => { seenGrading.push(input.attachments); return { state: 'scored', earned: 5, feedback: '手写推导完整。', quote: '关键步骤正确', reportedModel: 'vision-v1' }; } } : null,
     });
-    const intake = openIntake(db, capture, content);
-    const workbook = openWorkbook(db, activity, { capture, assessment, onResearchFactsChanged: research.workbookChanged });
-    const studio = await startStudioHttp(db, { workbook, intake, research });
-    origin = studio.origin;
-    api = studioJsonApi<Record<string, unknown>>(origin);
+    const studio = await startStudioHttp(db, { workbook: openWorkbook(db, activity, { capture, assessment, onResearchFactsChanged: research.workbookChanged }), intake: openIntake(db, capture, content), research });
+    origin = studio.origin; api = studioJsonApi<Record<string, unknown>>(origin);
     try { await run(); } finally { await studio.close(); await llm.close(); config.close(); }
   }));
 

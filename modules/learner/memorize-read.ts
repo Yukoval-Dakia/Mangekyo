@@ -2,8 +2,7 @@ import { createCommandReadContext, factId, listFactIds, readable, readCurrentFac
 import { knowledgeEdgeType } from '@mangekyo/module-content/facts/knowledge-edge';
 import { catalogById, catalogHead, memorizeCatalogs, type Catalog, type CatalogEntry } from '@mangekyo/module-content/facts/memorize-catalog';
 import { vocabDeck, vocabDeckChunkId, vocabDeckType, type VocabDeck, type VocabDeckEntry } from '@mangekyo/module-content/facts/vocab-deck';
-import { vocabScheduleType, type MemorizeTaskMode, type SessionRow, type VocabScheduleState } from './memorize-schedule.ts';
-import { vocabEncounterType, vocabStudyKey, type VocabEncounter } from './vocab-encounter.ts';
+import { projectVocabEncounterSchedules, vocabEncounterType, vocabStudyKey, type MemorizeTaskMode, type SessionRow, type VocabEncounter, type VocabEncounterSchedule } from './vocab-encounter.ts';
 import { readStudyEntries, readStudyOccurrence, type AnswerReader, type StudyEntry } from './study-mark-read.ts';
 import type { StudyReaders } from './study-mark.ts';
 import { markStudyText, studyKey, studyMark, studyMarkId, studyMarkType, withdrawStudyMark } from './study-mark.ts';
@@ -160,9 +159,9 @@ export type MemorizeSessionRow = SessionRow & {
   readonly sourceContext?: MemorizeSourceContext;
   readonly lapseStreak?: number;
 };
-export type MemorizeScheduleWithLapse = VocabScheduleState & { readonly lapseStreak?: number };
+export type MemorizeScheduleWithLapse = VocabEncounterSchedule;
 
-/** 从背诵 encounter 序列推导每个词条末尾连续遗忘/揭晓次数，兼容未持久化 lapseStreak 的旧排程。 */
+/** 从背诵 encounter 序列推导每个词条末尾连续遗忘/揭晓次数。 */
 export function deriveLapseStreaks(
   encounters: readonly Pick<VocabEncounter, 'key' | 'createdAt' | 'signal'>[],
 ): ReadonlyMap<string, number> {
@@ -185,34 +184,21 @@ export function deriveLapseStreaks(
   return streaks;
 }
 
-async function scheduleMap(tx: ReadTransaction, read: ReadContext) {
-  const values = await readCurrentFactValues(tx, await listFactIds(tx, { types: [vocabScheduleType], purpose: 'teaching' }));
-  const map = new Map<string, MemorizeScheduleWithLapse>();
-  let needsDerivedLapse = false;
-  for (const row of values) {
-    const value = row.value as MemorizeScheduleWithLapse;
-    if (value && typeof value.key === 'string') {
-      map.set(value.key, value);
-      if (value.lastOutcome !== 'correct' && typeof value.lapseStreak !== 'number') needsDerivedLapse = true;
-    }
+export async function readVocabEncounterSchedules(tx: ReadTransaction): Promise<ReadonlyMap<string, VocabEncounterSchedule>> {
+  const ids = await listFactIds(tx, { types: [vocabEncounterType], purpose: 'teaching', order: 'created_desc' });
+  if (!ids.length) return new Map();
+  const rows = await readCurrentFactValues(tx, ids);
+  const byId = new Map(rows.map(row => [row.id, row.value as VocabEncounter]));
+  const chronological: (VocabEncounter & { readonly seq: number })[] = [];
+  for (let i = ids.length - 1, seq = 0; i >= 0; i -= 1, seq += 1) {
+    const v = byId.get(ids[i]!);
+    if (v && typeof v.key === 'string' && v.signal && typeof v.createdAt === 'string') chronological.push({ ...v, seq });
   }
-  if (needsDerivedLapse) {
-    const encRows = await readCurrentFactValues(tx, await listFactIds(tx, { types: [vocabEncounterType], purpose: 'teaching' }));
-    const encounters = encRows
-      .map(row => row.value as VocabEncounter)
-      .filter((v): v is VocabEncounter => Boolean(v && typeof v.key === 'string' && v.signal && typeof v.createdAt === 'string'));
-    const streaks = deriveLapseStreaks(encounters);
-    for (const [key, state] of map) {
-      if (state.lastOutcome !== 'correct' && typeof state.lapseStreak !== 'number') {
-        map.set(key, { ...state, lapseStreak: Math.max(1, streaks.get(key) ?? 1) });
-      }
-    }
-  }
-  return map;
+  return projectVocabEncounterSchedules(chronological);
 }
 /** 词书列表与客观进度：「已在语境认出 N」= schedule.level ≥ 2 的词条计数，不代表掌握。 */
 export async function readVocabDecks(tx: ReadTransaction, read: ReadContext) {
-  const schedules = await scheduleMap(tx, read);
+  const schedules = await readVocabEncounterSchedules(tx);
   return (await readVocabDeckBlocks(tx, read)).map(({ id, rev, deck, entries }) => ({
     id, rev, title: deck.title, lang: deck.lang, entryCount: deck.entryCount, mediaCount: deck.mediaCount, enabled: deck.enabled,
     learned: entries.filter(entry => (schedules.get(vocabStudyKey(entry.lang, entry.head))?.level ?? 0) >= 2).length,
@@ -221,7 +207,7 @@ export async function readVocabDecks(tx: ReadTransaction, read: ReadContext) {
 }
 /** 今日词书编排词池：启用词书词条 + 仍具教学授权的未撤回个人标词（dueDay ≤ day 才算到期）。 */
 export async function readVocabPracticeWords(tx: ReadTransaction, read: ReadContext, day: string) {
-  const schedules = await scheduleMap(tx, read);
+  const schedules = await readVocabEncounterSchedules(tx);
   const teach = createCommandReadContext(tx, 'teaching');
   const words: { key: string; head: string; lang: 'en' | 'zh'; origin: 'imported' | 'personal'; dueLevel?: number }[] = [];
   for (const row of await readCurrentFactValues(tx, await listFactIds(tx, { types: [studyMarkType], purpose: 'teaching' }))) {
@@ -296,7 +282,7 @@ export async function readMemorizeSessionRows(
     });
   }
   const label = catalog ? catalog.title : options.deckId === 'personal' ? '个人生词本' : blocks[0]?.deck.title ?? '今日一组';
-  return { rows: [...rows.values()], schedules: await scheduleMap(tx, read), source: { kind: options.deckId ? 'deck' : 'today', label } };
+  return { rows: [...rows.values()], schedules: await readVocabEncounterSchedules(tx), source: { kind: options.deckId ? 'deck' : 'today', label } };
 }
 
 export type MemorizeCognitionEncounter = {

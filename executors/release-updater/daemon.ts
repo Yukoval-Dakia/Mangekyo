@@ -134,7 +134,6 @@ export function createDaemon(config: DaemonConfig) {
   let draining = false;
   /** Retire: wait the drain delay, stop the old web, then retire the old worker only once nothing is pinned to its build. */
   async function retireOld(slot: SlotId, buildId: string | null) {
-    await writeUpdateState(store, { retirePending: { slot, releaseId: (await readRegistry(store)).slots[slot].releaseId ?? '' } });
     await delay(retireDelayMs);
     await drainSlot(slot, buildId);
   }
@@ -238,7 +237,9 @@ export function createDaemon(config: DaemonConfig) {
       });
       await writeUpdateState(store, {
         status: direction === 'rollback' ? 'rolled_back' : 'ready_to_reload', step: null, currentReleaseId: target.releaseId, targetReleaseId: null,
-        caddySwitched: true, available: null, rejected: null, gates: { bridge, schema, temporal: previousTemporal, handoff, probe: { commitSha: target.commitSha, releaseId: target.releaseId } },
+        caddySwitched: true, available: null, rejected: null,
+        retirePending: { slot: snapshot.activeSlot, releaseId: staged.slots[snapshot.activeSlot].releaseId ?? snapshot.activeReleaseId ?? '' },
+        gates: { bridge, schema, temporal: previousTemporal, handoff, probe: { commitSha: target.commitSha, releaseId: target.releaseId } },
       });
       void retireOld(snapshot.activeSlot, await oldBuildId(activeRelease)).catch(() => undefined);
       return target;
@@ -379,6 +380,7 @@ export function createDaemon(config: DaemonConfig) {
       await writeUpdateState(store, {
         status: 'ready_to_reload', step: null, currentReleaseId: targetId, targetReleaseId: null,
         caddySwitched: true, available: null, rejected: null,
+        ...(shouldRetireOld ? { retirePending: { slot: registry.activeSlot, releaseId: registry.slots[registry.activeSlot].releaseId ?? active?.releaseId ?? '' } } : {}),
         lastError: state.lastError ?? { code: 'interrupted', message: '更新协调器在切换完成前重启；已核对当前入口为新版并补齐登记。' },
       });
       if (shouldRetireOld) void retireOld(registry.activeSlot, await oldBuildId(active)).catch(() => undefined);

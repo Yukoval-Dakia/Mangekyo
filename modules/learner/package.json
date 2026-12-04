@@ -37,6 +37,6 @@
     "./facts/workbook-self-evaluation": "./facts/workbook-self-evaluation.ts",
     "./facts/workbook-review-values": "./workbook-review-values.ts",
     "./facts/workbook-appeal-grade": "./workbook-appeal-grade.ts",
-    "./facts/vocab-schedule": "./memorize-schedule.ts"
+    "./facts/vocab-encounter": "./vocab-encounter.ts"
   }
 }

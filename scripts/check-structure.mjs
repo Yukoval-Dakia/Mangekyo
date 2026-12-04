@@ -297,7 +297,6 @@ function legacyWebImportAllowed(relToRoot, specifier, typeOnly) {
   const typeOnlyAllowed = new Set([
     'surfaces/web/src/expected-view.tsx|../../../modules/activity/workbook-values.ts',
     'surfaces/web/src/memory-overview/types.ts|../../../../modules/learner/weakness-error-summary',
-    'surfaces/web/src/workbook.tsx|../../../modules/activity/workbook-values.ts',
     'surfaces/web/src/starter.tsx|../../../modules/activity/practice-values.ts',
     'surfaces/web/src/bank-question.tsx|../../../modules/activity/assessment-values',
     'surfaces/web/src/bank-question.tsx|../../../modules/activity/workbook-values',

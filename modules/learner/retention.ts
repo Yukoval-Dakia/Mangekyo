@@ -84,11 +84,8 @@ export type PythonRetentionMethod = {
 };
 
 const pythonRetentionMethods: PythonRetentionMethod[] = [
+  { id: 'cognition', version: '6', engine: 'python', deriver: 'learner/cognition@6' },
   { id: 'cognition', version: '4', engine: 'python', deriver: 'learner/cognition@4' },
-  { id: 'cognition', version: '3', engine: 'python', deriver: 'learner/cognition@3' },
-  { id: 'cognition', version: '2', engine: 'python', deriver: 'learner/cognition@2' },
-  { id: 'cognition', version: '1', engine: 'python', deriver: 'learner/cognition@1' },
-  { id: 'dimensioned-retention', version: '1', engine: 'python', deriver: 'learner/retention-forecast@1' },
 ];
 export const defaultRetentionMethod = 'cognition@4';
 
@@ -147,7 +144,7 @@ export function retentionBucketId(input: RetentionInput) {
 }
 
 export function retentionSlice(input: RetentionInput, methodVersion = defaultRetentionMethod): CanonicalEvidenceSliceV1 {
-  const historical = methodVersion === 'cognition@1' || methodVersion === 'dimensioned-retention@1';
+  const isV4OrV6 = methodVersion === 'cognition@4' || methodVersion === 'cognition@6';
   if (input.canonicalEvidence) {
     const slice = input.canonicalEvidence;
     const cutoff = Date.parse(slice.as_of_at);
@@ -201,7 +198,6 @@ export function retentionSlice(input: RetentionInput, methodVersion = defaultRet
       const linkedKcs = eventAttributedKcIds(event);
       if (event.concept_ids.includes(localBucket) && (linkedKcs === null || linkedKcs.includes(localBucket))) return event;
       const { exposure } = observation;
-      if (historical && exposure.kind === 'exposed' && exposure.level === undefined) return event;
       if (exposure.kind === 'unknown' || (exposure.kind === 'independent') !== (event.help_level === 'independent') ||
           (exposure.kind === 'exposed' && exposure.level !== undefined && exposure.level !== event.help_level)) return event;
       const nextConcepts = event.concept_ids.includes(localBucket) ? event.concept_ids : [...event.concept_ids, localBucket];
@@ -220,16 +216,16 @@ export function retentionSlice(input: RetentionInput, methodVersion = defaultRet
         evaluator: { id: 'retention-local-bucket', version: '1' },
       };
       if (linkedKcs !== null) {
-        // cognition@4 iron rule: when an event already carries explicit criterion
+        // cognition@4/@6 iron rule: when an event already carries explicit criterion
         // kc_links (including zero-weight or cyclic multi-KC criteria), never append
         // a weight-1 local fallback criterion that would promote it to observed.
-        if (methodVersion === 'cognition@4') return event;
+        if (isV4OrV6) return event;
         const existingCriteria = (event as { readonly criteria?: readonly Record<string, unknown>[] }).criteria ?? [];
         return { ...event, concept_ids: nextConcepts, criteria: [...existingCriteria, localCriterion] };
       }
-      // cognition@4 iron rule: never synthesize question_fallback kc_links for
+      // cognition@4/@6 iron rule: never synthesize question_fallback kc_links for
       // unmapped multi-KC events so they stay in prior_belief / unlocalized.
-      if (methodVersion === 'cognition@4' && realConcepts.length > 1) return event;
+      if (isV4OrV6 && realConcepts.length > 1) return event;
       // Keep whole-item weight 1 for the local retention bucket while preserving
       // the original real-KC split denominator without counting localBucket.
       const share = 1 / realConcepts.length;
@@ -254,15 +250,15 @@ export function retentionSlice(input: RetentionInput, methodVersion = defaultRet
         Date.parse(observation.submittedAt) > Date.parse(input.window.requestedAt)) return [];
     const { kcId, ...otherAxes } = dimensions;
     const itemNovelty = novelty[observation.novelty ?? 'same-item'];
-    const concept = kcId ?? (historical || itemNovelty === 'same' ? retentionBucketId(input) : undefined);
+    const concept = kcId ?? (itemNovelty === 'same' ? retentionBucketId(input) : undefined);
     return [{
       ref: observation.submission.id, rev: observation.submission.rev, occurred_at: observation.submittedAt,
       concept_ids: concept ? [concept] : [], item_novelty: itemNovelty,
       ...otherAxes, help_level: help, outcome: observation.result, claim_ids: [],
       ...(observation.scoreNorm === undefined ? {} : { score_norm: observation.scoreNorm }),
       ...(observation.effectiveDurationMs === undefined ? {} : { effective_duration_ms: observation.effectiveDurationMs }),
-      ...(historical || observation.confidence === undefined ? {} : { confidence: observation.confidence }),
-      ...(historical || observation.errorStage === undefined ? {} : { error_stage: observation.errorStage }),
+      ...(observation.confidence === undefined ? {} : { confidence: observation.confidence }),
+      ...(observation.errorStage === undefined ? {} : { error_stage: observation.errorStage }),
     }];
   });
   return {
@@ -376,7 +372,7 @@ export async function evaluateFrozenRetention(method: RetentionMethod | PythonRe
   if (scheduledAt && !(Date.parse(scheduledAt) >= Date.parse(slice.as_of_at)))
     throw new Error('Retention projection predates the frozen forecast cutoff');
   const projected = scheduledAt ? { ...slice, as_of_at: scheduledAt } : slice;
-  const wireSlice = version === 'cognition@4' && (projected as { schema_version?: string }).schema_version !== 'v2'
+  const wireSlice = (version === 'cognition@4' || version === 'cognition@6') && (projected as { schema_version?: string }).schema_version !== 'v2'
     ? {
         ...adaptV1SliceToV2(projected, { purpose: ['cognition'], recipient_id: 'retention-shadow', inputs: [] }),
         ...((projected as { concept_graph?: unknown }).concept_graph ? { concept_graph: (projected as { concept_graph?: unknown }).concept_graph } : {}),

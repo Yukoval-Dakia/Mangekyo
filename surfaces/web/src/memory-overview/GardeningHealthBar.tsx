@@ -1,4 +1,3 @@
-import { handleInternalLinkClick } from '../shared/safe-navigation';
 import { Button } from '../ui';
 import type { GardeningHealth } from './types';
 
@@ -6,7 +5,6 @@ import type { GardeningHealth } from './types';
 export function GardeningHealthBar({
   health,
   onOpenLog,
-  onNavigate,
 }: {
   health: GardeningHealth | undefined;
   onOpenLog: () => void;
@@ -25,15 +23,6 @@ export function GardeningHealthBar({
       <span className="mn-health-actions">
         {health.recent.length > 0 && (
           <Button variant="text" size="sm" onClick={onOpenLog}>查看整理记录 ›</Button>
-        )}
-        {health.pendingConflicts > 0 && (
-          <a
-            className="m3-btn m3-btn--text m3-btn--sm"
-            href="/inbox"
-            onClick={e => { if (onNavigate) handleInternalLinkClick(e, '/inbox', onNavigate, false); }}
-          >
-            {health.pendingConflicts} 处待确认 ›
-          </a>
         )}
       </span>
     </div>

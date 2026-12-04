@@ -79,14 +79,10 @@ export async function issueGraphQuickPaperResponse(
   if (prepared.kind === 'replay') return { status: 201, body: prepared.body };
   let selectionPlan: QuestionSelectionPlan | undefined;
   if (pythonHost) {
-    const derived = await pythonHost.derive('plan/information-gain@2', prepared.selectionInput.slice);
-    const infoGain = derived?.kind === 'ok' && derived.outcome.kind === 'value'
-      ? derived.outcome.value as Parameters<typeof finalizeQuestionSelection>[0]['infoGain']
-      : { kind: 'unavailable' as const, reason: derived?.kind === 'failed' ? derived.reason
-          : derived?.outcome.kind === 'unknown' ? derived.outcome.reason : '未配置信息增益推导器。' };
     selectionPlan = finalizeQuestionSelection({ request: { conceptIds: [nodeId], ...(durationMinutes === undefined ? {} : { durationMinutes }) },
       candidates: prepared.selectionInput.candidates, exposureLocks: prepared.selectionInput.exposureLocks,
-      infoGain, snap: prepared.selectionInput.snap, ...(count === undefined ? {} : { maxSelected: count }) });
+      infoGain: { kind: 'unavailable', reason: 'information-gain deriver retired' },
+      snap: prepared.selectionInput.snap, ...(count === undefined ? {} : { maxSelected: count }) });
   }
   if (prepared.kind !== 'ready') return { status: 200, body: { kind: 'empty', suggestedAction: prepared.suggestedAction,
     reason: prepared.reason, ...(selectionPlan ? { selectionPlan } : {}) } };

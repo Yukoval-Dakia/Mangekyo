@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { latestKey, synchronizeDeletion } from '../deletion-watermark';
-import { todayParams, type Duration } from '../today-pack';
+import { todayParams, type Duration } from './today-types';
 import { submissionId } from '../api';
 import { useVisibleDocument } from '../workbook-presentation';
 import { ReciteCard } from '../memorize/ReciteCard';

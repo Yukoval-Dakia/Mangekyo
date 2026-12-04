@@ -219,7 +219,7 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
 
   it('S14: Shadow PK gates (LogLoss/null interval/missing hardGates), AST stdlib, 800x40 <50ms', async () => {
     expect(defaultRetentionMethod).toBe('cognition@4');
-    const c3 = readPythonRetentionMethod('cognition@3')!;
+    const c4 = readPythonRetentionMethod('cognition@4')!;
     const entries: RetentionHistoryEntry[] = [];
     for (let i = 0; i < 20; i++) {
       const strong = i % 2 === 0;
@@ -228,9 +228,9 @@ describe('learner/cognition@4 14-scenario adversarial suite', () => {
         window: { requestedAt: atDay(5), scheduledAt: atDay(8), through: atDay(10) }, observedThrough: tick(String(100 + i)),
         observations: [0, 2, 4].map((d, j) => ({ submission: { id: fid(`s${i}-${j}`), rev: rev(1) }, submittedAt: atDay(d), admittedAt: tick(String(10 + j)), result: strong ? 'correct' : 'incorrect', novelty: 'fresh-context', dimensions: { kcId: `KC-${i}` }, exposure: { kind: 'independent' } })),
       };
-      const recorded = await evaluateFrozenRetention(c3, input, async (slice, ver) => {
+      const recorded = await evaluateFrozenRetention(c4, input, async (slice, ver) => {
         const res = await host.derive(`learner/${ver}`, slice);
-        if (res.kind !== 'ok' || res.outcome.kind !== 'value') throw new Error('c3 fail');
+        if (res.kind !== 'ok' || res.outcome.kind !== 'value') throw new Error('c4 fail');
         return res.outcome.value as CognitionV4Result;
       });
       entries.push({ forecastId: did(`fc-${i}`), effectiveTick: tick(String(200 + i)), forecast: recorded,

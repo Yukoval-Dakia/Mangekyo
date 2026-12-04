@@ -61,7 +61,6 @@ export function AppShell({
   onSavedMaterial,
   aiActivityRequest,
   companionCitation,
-  inboxCount,
   running,
   children,
 }: {
@@ -76,7 +75,6 @@ export function AppShell({
   onSavedMaterial: (href: string) => void;
   aiActivityRequest?: number | undefined;
   companionCitation?: (CompanionCitationPayload & { seq: number }) | undefined;
-  inboxCount: number;
   running: boolean;
   children: ReactNode;
 }) {
@@ -211,7 +209,6 @@ export function AppShell({
   const stale = !!updates.boot && !!updates.served && updates.boot !== updates.served;
   const showMemoryReturn = location.pathname !== "/me/memory" &&
     new URLSearchParams(location.search).get("from") === "/me/memory";
-  const badgeText = inboxCount > 9 ? "9+" : String(inboxCount);
   const onCompanionPage = route === "/companion" || route.startsWith("/companion?");
   const focusBackHref = route.startsWith("/today?")
     ? "/today"
@@ -227,18 +224,13 @@ export function AppShell({
           href={destination.path}
           aria-current={active === destination.path ? "page" : undefined}
           aria-label={
-            destination.path === "/today" && inboxCount > 0
-              ? `今天，有 ${inboxCount} 条待你决定`
-              : destination.path === "/me" && updateBadge
-                ? "我，有新版本可用"
-                : destination.text
+            destination.path === "/me" && updateBadge
+              ? "我，有新版本可用"
+              : destination.text
           }
         >
           <span className="rail-nav-pill">
             <Icon name={destination.icon} />
-            {destination.path === "/today" && inboxCount > 0 && (
-              <span className="nav-badge" aria-hidden="true">{badgeText}</span>
-            )}
             {destination.path === "/me" && updateBadge && <i className="update-dot" aria-hidden="true" />}
           </span>
           <span className="rail-nav-label">{destination.text}</span>
@@ -298,17 +290,6 @@ export function AppShell({
             </nav>
           </div>
           <div className="top-actions">
-            {!focusingPaper && inboxCount > 0 && (
-              <a
-                className="icon-button top-inbox-pill"
-                href="/inbox"
-                aria-label={`有 ${inboxCount} 条待你决定`}
-                title={`有 ${inboxCount} 条待你决定`}
-              >
-                <Icon name="inbox" />
-                <span className="nav-badge nav-badge--icon" aria-hidden="true">{badgeText}</span>
-              </a>
-            )}
             {!focusingPaper && (
               <button
                 type="button"

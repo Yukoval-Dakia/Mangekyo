@@ -482,10 +482,6 @@ def is_evidence_slice(value):
     return True
 
 
-def is_information_gain_result(value):
-    return _matches(DEFINITIONS["informationGainResult"], value)
-
-
 def _valid_parameter_bounds(bounds):
     if not isinstance(bounds, dict):
         return False
@@ -540,7 +536,7 @@ def _valid_cognition_v4_semantics(value):
     return True
 
 
-_METHOD_VERSIONS = frozenset(("cognition@1", "cognition@2", "cognition@3", "cognition@4", "cognition@5", "cognition@6", "dimensioned-retention@1"))
+_METHOD_VERSIONS = frozenset(("cognition@4", "cognition@6"))
 _OUTPUT_KEYS = frozenset(("method_version", "state", "state_vector", "r_now", "crossing_at", "uncertainty", "ranked_candidates", "anomalies", "artifacts", "beliefs_v2", "prior_bundle"))
 _KNOWN_DIM_KEYS = frozenset(("concept_id", "representation", "context", "method", "item_novelty", "state", "uncertainty", "evidence_refs", "mastery_prob", "r_now", "stability_days", "difficulty", "effective_evidence", "interval_days", "last_at", "crossing_at"))
 _UNKNOWN_DIM_KEYS = frozenset(("concept_id", "representation", "context", "method", "item_novelty", "state", "uncertainty", "evidence_refs"))
@@ -766,6 +762,4 @@ def is_cognition_result(value):
                     return False
             else:
                 return False
-    if mv in ("cognition@4", "cognition@5", "cognition@6"):
-        return _valid_cognition_v4_semantics(value)
-    return True
+    return _valid_cognition_v4_semantics(value)

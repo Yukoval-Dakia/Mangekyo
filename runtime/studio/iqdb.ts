@@ -65,12 +65,7 @@ export function openIqdb(
     readAttemptEvidence: (tx, read, links, unavail) => readConceptAttemptEvidence(tx, read, links, unavail) as never,
     findUnexposedVariant: opts => findUnexposedVariantInPool(opts as never),
     ...(authoring?.pythonHost ? {
-      deriveInfoGain: async slice => {
-        const derived = await authoring.pythonHost!.derive('plan/information-gain@2', slice as Json);
-        return derived.kind === 'failed' ? { kind: 'unavailable' as const, reason: derived.reason }
-          : derived.outcome.kind === 'unknown' ? { kind: 'unavailable' as const, reason: derived.outcome.reason }
-          : derived.outcome.value as never;
-      },
+      deriveInfoGain: async () => ({ kind: 'unavailable' as const, reason: 'information-gain deriver retired' }),
     } : {}),
     recordProposalReceipt: (proposalId, input, compute, watermark) =>
       recordLocalRead(db, { ...host.scope, ownerKind: 'session', ownerId: proposalId, stepKey: 'plan', label: 'iqdb-proposal', input },

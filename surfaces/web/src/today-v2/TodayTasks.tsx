@@ -1,11 +1,10 @@
 import { AuthoringFeedback } from '../AuthoringFeedback';
 import { Icon } from '../icons';
-import { openLink, todayParams, type ActivityRef, type Duration } from '../today-pack';
 import { Button, Chip, EmptyState, SegmentedItem, SurfaceCard } from '../ui';
 import { cleanHumanText } from './shared';
 import {
-  actionVerb, conceptRecordHref, isConceptCandidate, kindLabel,
-  type ActiveRoom, type ResumeBreadcrumbSnapshot, type ScheduledEntry, type TodayCandidate, type TodayMode,
+  actionVerb, conceptRecordHref, isConceptCandidate, kindLabel, openLink, todayParams,
+  type ActiveRoom, type ActivityRef, type Duration, type ResumeBreadcrumbSnapshot, type ScheduledEntry, type TodayCandidate, type TodayMode,
 } from './today-types';
 import type { AuthoringUiError } from '../api';
 

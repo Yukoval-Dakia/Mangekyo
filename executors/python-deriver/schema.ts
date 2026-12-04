@@ -404,8 +404,8 @@ function isValidSliceBase(value: unknown, requireV2: boolean): boolean {
   return true;
 }
 
-export type CognitionMethod = 'cognition@6' | 'cognition@5' | 'cognition@4' | 'cognition@3' | 'cognition@2' | 'cognition@1' | 'dimensioned-retention@1';
-export type CognitionDeriver = 'learner/cognition@6' | 'learner/cognition@5' | 'learner/cognition@4' | 'learner/cognition@3' | 'learner/cognition@2' | 'learner/cognition@1' | 'learner/retention-forecast@1';
+export type CognitionMethod = 'cognition@6' | 'cognition@4';
+export type CognitionDeriver = 'learner/cognition@6' | 'learner/cognition@4';
 export type PriorBundleMeta = {
   readonly version: string;
   readonly status: 'verified_file' | 'builtin_safe' | 'fallback_builtin_safe';
@@ -456,23 +456,6 @@ export type CognitionResult = {
   readonly prior_bundle?: PriorBundleMeta;
 };
 
-export type InformationGainMethodVersion = 'plan/information-gain@1' | 'plan/information-gain@2';
-
-export type InformationGainResult = {
-  readonly method_version: InformationGainMethodVersion;
-  readonly ranked_candidates: readonly {
-    readonly ref: string;
-    readonly est_min: number;
-    readonly info_gain: number;
-    readonly reason_code: 'probe-unknown' | 'reduce-uncertainty';
-    readonly uncertainty: UnknownUncertainty | Interval;
-    readonly joint_eig?: number;
-    readonly fisher_gain?: number;
-    readonly identifiability?: number;
-    readonly marginal_rank?: number;
-  }[];
-};
-
 export type ItemPacingEvidence = {
   readonly attempt_ref: { readonly id: string; readonly rev: number };
   readonly paper_key: string; readonly item_id: string; readonly position: number; readonly item_count: number;
@@ -501,26 +484,6 @@ export function isCanonicalEvidenceSlice(value: unknown): value is WireSlice {
 }
 export function isCanonicalEvidenceSliceV2(value: unknown): value is CanonicalEvidenceSliceV2 {
   return isValidSliceBase(value, true);
-}
-
-// The result may only reference the exact pool in the frozen request.
-export function isInformationGainResult(value: unknown, input: WireSlice): value is InformationGainResult {
-  if (!matches(wireSchema.$defs.informationGainResult, value)) return false;
-  const unavailable = new Set([
-    ...input.constraints.locks,
-    ...(input.omissions ?? []).map(({ ref }) => ref.id),
-    ...input.events.filter(event => Date.parse(event.occurred_at) <= Date.parse(input.as_of_at)).map(event => event.ref),
-  ]);
-  const pool = new Map(input.candidate_pool.map(candidate => [candidate.ref, candidate]));
-  if (pool.size !== input.candidate_pool.length) return false;
-  const eligible = new Map([...pool].filter(([ref, candidate]) => !unavailable.has(ref) && candidate.concept_ids.length > 0));
-  for (const { ref, est_min, uncertainty } of (value as InformationGainResult).ranked_candidates) {
-    const candidate = eligible.get(ref);
-    if (!candidate || candidate.est_min !== est_min ||
-        (uncertainty.kind === 'interval' && uncertainty.low > uncertainty.high)) return false;
-    eligible.delete(ref);
-  }
-  return eligible.size === 0;
 }
 
 function isValidParameterBounds(bounds: unknown): boolean {
@@ -567,6 +530,5 @@ function isValidCognitionV4Semantics(result: CognitionResult): boolean {
 
 export function isCognitionResult(value: unknown): value is CognitionResult {
   if (!matches(wireSchema.$defs.output, value)) return false;
-  const result = value as CognitionResult;
-  return result.method_version === 'cognition@4' || result.method_version === 'cognition@5' || result.method_version === 'cognition@6' ? isValidCognitionV4Semantics(result) : true;
+  return isValidCognitionV4Semantics(value as CognitionResult);
 }

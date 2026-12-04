@@ -1,24 +1,20 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, authorIqdbQuestions, describeAuthoringError, issueGraphQuickPaper, remember, remembered, requestId, type AuthoringUiError } from '../api';
 import { navigateHref } from '../shared/safe-navigation';
 import { isRecord, readNumber, safeParseJson } from '../shared/safe-values';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark';
-import { todayParams, type Duration } from '../today-pack';
 import { fetchMemorize, type Overview } from '../memorize/api';
 import { subscribeSourceRechecks } from '../memorize/source-rechecks';
 import { nextIsoDay } from '../shared/format-time';
-import { INBOX_REFRESH, useInbox } from '../inbox/inbox-model';
 import { Banner, Button, Chip, ConnectedGroup, Disclosure, EmptyState, LoadingIndicator, SegmentedList, SurfaceCard, type ConnectedOption } from '../ui';
 import { FocusRoomCard, FocusTaskCard, ReadyMemorizeItem, ReadyTaskItem, ResumeCard, TodayEmptyStart } from './TodayTasks';
 import {
-  formatDayLabel, isConceptCandidate, kindLabel,
-  type ActiveRoom, type CandidateKind, type CompanionCitation, type Confirmable, type GoalStatus,
+  formatDayLabel, isConceptCandidate, kindLabel, todayParams,
+  type ActiveRoom, type CandidateKind, type CompanionCitation, type Confirmable, type Duration, type GoalStatus,
   type HandoffItem, type NightHandoff, type PendingOperation, type PlanRulePayload, type RuleAction,
   type ScheduledEntry, type StoredRule, type TodayCandidate, type TodayMode, type TodayPlanItem, type TodayPlanV2, type TodaySurfaceProps,
 } from './today-types';
 import './today-v2.css';
-
-const InboxSheet = lazy(() => import('../inbox/InboxPage').then((m) => ({ default: m.InboxSheet })));
 
 export {
   kindLabel,
@@ -125,8 +121,6 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
   const [conceptIssueError, setConceptIssueError] = useState<{ conceptId: string; message: string } | null>(null);
   const [authoringToday, setAuthoringToday] = useState(false);
   const [authoringTodayError, setAuthoringTodayError] = useState<AuthoringUiError | null>(null);
-  const [inboxOpen, setInboxOpen] = useState(false);
-  const inbox = useInbox('/today');
   const busyLockRef = useRef(false);
   const issuingConceptLockRef = useRef(false);
   const quickPaperRequestIdsRef = useRef(new Map<string, string>());
@@ -205,7 +199,7 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
     const clearPending = () => { setPendingOperation(null); remember('today-pending-rule', null); };
     try {
       await api(operation.path, { method: 'POST', body: { ...operation.payload, requestId: operation.requestId } });
-      clearPending(); setReloadTick((c) => c + 1); window.dispatchEvent(new Event(INBOX_REFRESH));
+      clearPending(); setReloadTick((c) => c + 1);
     } catch (failure) {
       if (failure instanceof ApiError && failure.status >= 400 && failure.status < 500) {
         clearPending(); setReloadTick((c) => c + 1); setMutationError(failure.message + ' 请核对最新安排。');
@@ -317,11 +311,6 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
       </header>
 
       {offline && cachedSavedAt && <Banner tone="info">离线模式 · 展示上次同步的安排（仍可进入已缓存练习并离线排队提交）</Banner>}
-      {inbox.items.length > 0 && (
-        <Banner tone="amber" action={<Button variant="tonal" size="sm" onClick={() => setInboxOpen(true)}>查看处理</Button>}>
-          有 {inbox.items.length} 项需要你拿主意
-        </Banner>
-      )}
       {mutationError && <Banner tone="danger">{mutationError}</Banner>}
       {pendingOperation && !offline && (
         <Banner tone="amber" action={<Button variant="tonal" size="sm" disabled={busy} onClick={() => void commitOperation(pendingOperation)}>核对安排</Button>}>
@@ -448,12 +437,6 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
         <p className="tv2-unknown-line">
           还不确定掌握情况：{unknownItems.slice(0, 2).join('、')}{unknownItems.length > 2 ? ` 等 ${unknownItems.length} 项` : ''} · 有空顺手摸底即可
         </p>
-      )}
-
-      {inboxOpen && (
-        <Suspense fallback={null}>
-          <InboxSheet open={inboxOpen} onClose={() => setInboxOpen(false)} inbox={inbox} onNavigate={onNavigate} />
-        </Suspense>
       )}
     </section>
   );

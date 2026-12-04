@@ -128,8 +128,8 @@ const workbookAssessment = openWorkbookAssessment(db, { ...(codeSandbox ? { runC
 const pythonHost = createPythonDeriverHost();
 const retentionComparison = openRetentionComparison(db, pythonHost);
 const configuredRetentionMethod = process.env.MANGEKYO_RETENTION_METHOD || defaultRetentionMethod;
-const shadowRetentionMethod = configuredRetentionMethod === 'cognition@4' ? 'cognition@3' : 'cognition@4';
-const shadowPrefix = shadowRetentionMethod === 'cognition@3' ? 'auto-shadow-v3-' : 'auto-shadow-v4-';
+const shadowRetentionMethod = configuredRetentionMethod === 'cognition@4' ? 'cognition@6' : 'cognition@4';
+const shadowPrefix = shadowRetentionMethod === 'cognition@6' ? 'auto-shadow-v6-' : 'auto-shadow-v4-';
 const retention = openRetention(
   db, activity, configuredRetentionMethod, pythonHost,
   key => retentionComparison.start({ method: shadowRetentionMethod, keys: [key], requestId: shadowPrefix + key }).then(() => undefined),

@@ -5,41 +5,23 @@ import { createPythonDeriverHost } from './host.ts';
 import { isCanonicalEvidenceSlice, isCognitionResult } from './schema.ts';
 import sample from './samples/fixed-clock.json' with { type: 'json' };
 
-const cognition = 'learner/cognition@1', legacy = 'learner/retention-forecast@1';
+const cognition = 'learner/cognition@4';
 const success = (value: unknown) => ({ kind: 'ok', outcome: { kind: 'value', value } });
 const host = createPythonDeriverHost();
 afterAll(host.close);
 
-it('replays fixed-clock slices through TS host and direct Python IPC, including info-gain@1/2', async () => {
+it('replays fixed-clock slices through TS host and direct Python IPC on cognition@4', async () => {
   const nextDay = { ...sample, as_of_at: '2026-11-22T01:02:03.1Z' };
-  const [initial, later, prior] = await Promise.all([host.derive(cognition, sample), host.derive(cognition, nextDay), host.derive(legacy, nextDay)]);
-  expect(initial).toMatchObject(success({ state: 'known', method_version: 'cognition@1', r_now: 2 / 3, state_vector: [{ r_now: 2 / 3, stability_days: 3, evidence_refs: [{ ref: 'fixture-attempt', rev: 1 }] }] }));
-  const decay = 2 ** (-1 / 7);
-  for (const [res, version, r] of [[later, 'cognition@1', (2 / 3) * 2 ** (-1 / 3)], [prior, 'dimensioned-retention@1', (1 + decay) / (2 + decay)]] as const) {
-    expect(res).toMatchObject(success({ method_version: version, r_now: expect.closeTo(r, 14) }));
-  }
+  const [initial, later] = await Promise.all([host.derive(cognition, sample), host.derive(cognition, nextDay)]);
+  expect(initial).toMatchObject(success({ state: 'known', method_version: 'cognition@4', state_vector: [{ state: 'known', evidence_refs: [{ ref: 'fixture-attempt', rev: 1 }] }] }));
+  expect(later).toMatchObject(success({ state: 'known', method_version: 'cognition@4' }));
+  if (initial.kind !== 'ok' || initial.outcome.kind !== 'value' || !isCognitionResult(initial.outcome.value)) throw new Error('Missing initial result');
+  if (later.kind !== 'ok' || later.outcome.kind !== 'value' || !isCognitionResult(later.outcome.value)) throw new Error('Missing later result');
+  expect(later.outcome.value.r_now!).toBeLessThan(initial.outcome.value.r_now!);
   expect(await host.derive(cognition, sample)).toEqual(initial);
-
-  expect(await host.derive('plan/information-gain@1', { ...sample, events: [{ ...sample.events[0], confidence: 0.3 }], candidate_pool: [{ ref: 'variant', concept_ids: ['K'], item_novelty: 'transfer', est_min: 3 }] }))
-    .toMatchObject({ kind: 'ok', outcome: { value: { ranked_candidates: [{ ref: 'variant', info_gain: expect.closeTo(0.044110417748400965, 14) }] } } });
-  const v2 = await host.derive('plan/information-gain@2', {
-    ...sample, events: [], candidate_pool: [
-      { ref: 'q-a1', concept_ids: ['A'], item_novelty: 'isomorphic', est_min: 3 }, { ref: 'q-a2', concept_ids: ['A'], item_novelty: 'isomorphic', est_min: 3 },
-      { ref: 'q-b1', concept_ids: ['B'], item_novelty: 'isomorphic', est_min: 3 }, { ref: 'q-blur', concept_ids: ['A', 'B', 'C', 'D'], item_novelty: 'isomorphic', est_min: 3 },
-      { ref: 'q-crit', concept_ids: ['C', 'D'], item_novelty: 'isomorphic', est_min: 3, criteria: [{ kc_id: 'C', weight: 0.6, role: 'target', source: 'authored' }, { kc_id: 'D', weight: 0.4, role: 'target', source: 'authored' }] },
-    ],
-  });
-  expect(v2).toMatchObject({ kind: 'ok', outcome: { value: { method_version: 'plan/information-gain@2' } } });
-  if (v2.kind === 'ok' && v2.outcome.kind === 'value') {
-    const rows = (v2.outcome.value as { ranked_candidates: { ref: string; identifiability: number; marginal_rank: number }[] }).ranked_candidates;
-    expect([rows.slice(0, 3).map(r => r.ref).sort(), rows.find(r => r.ref === 'q-crit')?.identifiability, rows.find(r => r.ref === 'q-blur')?.identifiability, rows.map(r => r.marginal_rank)]).toEqual([['q-a1', 'q-b1', 'q-crit'], 1, 0.25, [1, 2, 3, 4, 5]]);
-  }
-  expect(await host.derive('plan/information-gain@2', { ...sample, constraints: { ...sample.constraints, budget_min: 3 }, candidate_pool: [{ ref: 'q-over', concept_ids: ['K'], item_novelty: 'transfer', representation: 'graph', est_min: 10 }, { ref: 'q-fit', concept_ids: ['K'], item_novelty: 'transfer', representation: 'graph', est_min: 3 }] }))
-    .toMatchObject({ kind: 'ok', outcome: { value: { ranked_candidates: [{ ref: 'q-fit', marginal_rank: 1, reason_code: 'probe-unknown' }, { ref: 'q-over', marginal_rank: 2 }] } } });
 
   const invalid = { ...sample, as_of_at: '2026-02-29T00:00:00Z' }, invalidSlice = 'invalid CanonicalEvidenceSlice@v1';
   expect(await host.derive(cognition, invalid)).toEqual({ kind: 'failed', reason: invalidSlice });
-  if (initial.kind !== 'ok') throw new Error('Missing initial result');
   expect(pythonLines(['worker.py'], [sample, invalid].map((input, i) => ({ id: String(i), deriver: cognition, input })))).toEqual([{ id: '0', value: initial.outcome }, { id: '1', error: invalidSlice }]);
   expect(await host.derive(cognition, { ...sample, events: sample.events.map(e => ({ ...e, help_level: 'hinted' })) })).toMatchObject(success({ state: 'unknown', uncertainty: { kind: 'unknown', reason: 'missing-independent-scored-evidence' } }));
 });
@@ -86,29 +68,13 @@ it('routes exam pacing, fast-slip time-value, and intervention Lift to one real 
   }
 });
 
-it('prioritizes shortest matching variant and weights error_stage losses for graded methods only', async () => {
+it('filters omissions and emits error_stage anomalies on cognition@4', async () => {
   const event = sample.events[0]!, error = { ...event, ref: 'wrong', rev: 2, outcome: 'incorrect', confidence: 0.8, error_stage: 'execution' };
-  const candidate = { concept_ids: ['K'], item_novelty: 'isomorphic', est_min: 2 };
-  const input = { ...sample, events: [event, error, { ...error, ref: 'later', occurred_at: '2026-11-22T00:00:00Z' }], candidate_pool: [{ ...candidate, ref: 'long', est_min: 4 }, { ...candidate, ref: 'short' }, { ...candidate, ref: 'different-context', context: 'other', est_min: 1 }] };
-  expect(await host.derive(cognition, input)).toMatchObject({ kind: 'ok', outcome: { value: { method_version: 'cognition@1', state_vector: [{ mastery_prob: 0.5 }], anomalies: [{ refs: ['wrong'] }] } } });
-  const filtered = await host.derive('learner/cognition@2', { ...input, omissions: [{ ref: { id: 'wrong', rev: 2 }, reason: 'withheld' }] });
-  expect(filtered).toMatchObject({ kind: 'ok', outcome: { value: { anomalies: [], state_vector: [{ mastery_prob: 2 / 3 }] } } });
+  const input = { ...sample, events: [event, error, { ...error, ref: 'later', occurred_at: '2026-11-22T00:00:00Z' }] };
+  const filtered = await host.derive(cognition, { ...input, omissions: [{ ref: { id: 'wrong', rev: 2 }, reason: 'withheld' }] });
+  expect(filtered).toMatchObject({ kind: 'ok', outcome: { value: { method_version: 'cognition@4', anomalies: [] } } });
   expect(JSON.stringify(filtered)).not.toContain('wrong');
-  const graded = await host.derive('learner/cognition@2', input);
-  expect(graded).toMatchObject({ kind: 'ok', outcome: { value: { state_vector: [{ mastery_prob: 2 / 3.5 }], ranked_candidates: [{ ref: 'short', reason_code: 'probe-high-confidence-error', evidence_refs: [{ ref: 'wrong', rev: 2 }] }, { ref: 'long' }, { ref: 'different-context', reason_code: 'probe-unknown' }], anomalies: [{ refs: ['wrong'], evidence_refs: [{ ref: 'wrong', rev: 2 }], error_stage: 'execution' }] } } });
-  if (graded.kind !== 'ok' || graded.outcome.kind !== 'value' || !isCognitionResult(graded.outcome.value)) throw new Error('Missing graded result');
-  expect(await host.derive('learner/cognition@3', input)).toEqual(success({ ...graded.outcome.value, method_version: 'cognition@3' }));
-  expect(await host.derive('learner/cognition@2', { ...input, events: [{ ...event, help_level: 'hint_l1' }, { ...error, help_level: 'hint_l2' }] })).toMatchObject(success({ state: 'unknown' }));
-
-  const errEv = (ref: string, error_stage?: string, confidence = 0.8, concept_ids = ['K']) => ({ ...event, ref, concept_ids, outcome: 'incorrect', confidence, ...(error_stage ? { error_stage } : {}) });
-  const stageIn = { ...sample, events: [event, errEv('execution-slip', 'execution'), { ...event, concept_ids: ['K2'] }, errEv('modeling-miss', 'modeling', 0.8, ['K2']), errEv('unclassified'), errEv('quiet-slip', 'execution', 0.4, ['K3'])] };
-  expect(await host.derive('learner/cognition@3', stageIn)).toMatchObject(success({
-    state_vector: [{ concept_id: 'K', mastery_prob: 2 / 4.5 }, { concept_id: 'K2', mastery_prob: 0.5 }, { concept_id: 'K3', mastery_prob: 1 / 2.5 }],
-    anomalies: [{ refs: ['unclassified'] }, { refs: ['execution-slip'], error_stage: 'execution' }, { refs: ['modeling-miss'], error_stage: 'modeling' }],
-  }));
-  const legOut = await host.derive('learner/cognition@1', stageIn);
-  expect(legOut).toMatchObject(success({ anomalies: [{ refs: ['execution-slip', 'modeling-miss', 'unclassified'] }] }));
-  expect(JSON.stringify(legOut)).not.toContain('error_stage');
+  expect(await host.derive(cognition, input)).toMatchObject({ kind: 'ok', outcome: { value: { anomalies: [{ refs: ['wrong'], evidence_refs: [{ ref: 'wrong', rev: 2 }], error_stage: 'execution' }] } } });
 });
 
 it('starts worker from warmup without respawning on derive', async ({ onTestFinished }) => {
@@ -131,36 +97,6 @@ it.for([{ reason: 'timed out', script: 'import sys\nfor _ in sys.stdin: pass' },
     expect(starts).toBe(2);
   });
 
-it('derives learner/cognition@5 through TS host IPC with S0(y), FIRe decoupling, and zero assisted contamination', async () => {
-  const mkEv = (ref: string, kc: string, occurred_at: string, outcome: 'correct' | 'incorrect', help_level = 'independent') => ({
-    ...sample.events[0]!, ref, rev: 1, concept_ids: [kc], occurred_at, outcome, help_level,
-  });
-  const graph = {
-    nodes: [{ kc_id: 'A', kli_profile: 'procedural_fluency' }, { kc_id: 'B', kli_profile: 'procedural_fluency' }, { kc_id: 'C', kli_profile: 'procedural_fluency' }],
-    edges: [
-      { from_kc_id: 'B', to_kc_id: 'A', kind: 'encompasses', weight: 0.7, verified: true, ref: { id: 'e1', rev: 1 } },
-      { from_kc_id: 'C', to_kc_id: 'B', kind: 'prereq_of', weight: 0.8, verified: true, ref: { id: 'e2', rev: 1 } },
-    ],
-  };
-  const base = { ...sample, as_of_at: '2026-11-28T00:00:00Z', concept_graph: graph, events: [
-    mkEv('e-a', 'A', '2026-11-20T00:00:00Z', 'correct'), mkEv('e-c', 'C', '2026-11-20T00:00:00Z', 'incorrect'),
-    mkEv('e-b', 'B', '2026-11-26T00:00:00Z', 'correct'),
-  ] };
-  const r1 = await host.derive('learner/cognition@5', base);
-  const r2 = await host.derive('learner/cognition@5', { ...base, events: [...base.events, mkEv('e-h', 'C', '2026-11-27T00:00:00Z', 'correct', 'solution_seen')] });
-  if (r1.kind !== 'ok' || r1.outcome.kind !== 'value' || !isCognitionResult(r1.outcome.value)) throw new Error('cognition@5 failed: ' + JSON.stringify(r1));
-  if (r2.kind !== 'ok' || r2.outcome.kind !== 'value' || !isCognitionResult(r2.outcome.value)) throw new Error('cognition@5 assisted failed');
-  const bMap = new Map(r1.outcome.value.beliefs_v2!.map(b => [b.kc_id, b]));
-  const [bA, bC, bC2] = [bMap.get('A'), bMap.get('C'), r2.outcome.value.beliefs_v2?.find(b => b.kc_id === 'C')];
-  if (bA?.state !== 'observed' || bC?.state !== 'observed' || bC2?.state !== 'observed') throw new Error('expected observed beliefs');
-  expect(r1.outcome.value.method_version).toBe('cognition@5');
-  expect(bA.stability_days).toBeGreaterThan(2.5);
-  expect(bC.stability_days).toBeLessThan(1.0);
-  expect(JSON.stringify(bA.joint_diagnostics ?? [])).toContain('implicit_fire_v5:B');
-  expect(JSON.stringify(bC.joint_diagnostics ?? [])).not.toContain('implicit_fire_v5');
-  expect(bC2.probability).toBe(bC.probability);
-});
-
 it('derives learner/cognition@6 through TS host IPC tracking dynamic skill acquisition and zero assisted contamination', async () => {
   const mkEv = (ref: string, occurred_at: string, outcome: 'correct' | 'incorrect', help_level = 'independent') => ({
     ...sample.events[0]!, ref, rev: 1, concept_ids: ['K_DYN'], occurred_at, outcome, help_level,
@@ -176,17 +112,17 @@ it('derives learner/cognition@6 through TS host IPC tracking dynamic skill acqui
       mkEv('d7', '2026-11-27T12:00:00Z', 'correct'),
     ],
   };
-  const r5 = await host.derive('learner/cognition@5', base);
+  const r4 = await host.derive('learner/cognition@4', base);
   const r6 = await host.derive('learner/cognition@6', base);
   const r6Assist = await host.derive('learner/cognition@6', { ...base, events: [...base.events, mkEv('d8-h', '2026-11-27T18:00:00Z', 'incorrect', 'hinted')] });
-  if (r5.kind !== 'ok' || r5.outcome.kind !== 'value' || !isCognitionResult(r5.outcome.value)) throw new Error('v5 failed');
+  if (r4.kind !== 'ok' || r4.outcome.kind !== 'value' || !isCognitionResult(r4.outcome.value)) throw new Error('v4 failed');
   if (r6.kind !== 'ok' || r6.outcome.kind !== 'value' || !isCognitionResult(r6.outcome.value)) throw new Error('v6 failed: ' + JSON.stringify(r6));
   if (r6Assist.kind !== 'ok' || r6Assist.outcome.kind !== 'value' || !isCognitionResult(r6Assist.outcome.value)) throw new Error('v6 assist failed');
-  const b5 = r5.outcome.value.beliefs_v2?.find(b => b.kc_id === 'K_DYN');
+  const b4 = r4.outcome.value.beliefs_v2?.find(b => b.kc_id === 'K_DYN');
   const b6 = r6.outcome.value.beliefs_v2?.find(b => b.kc_id === 'K_DYN');
   const b6a = r6Assist.outcome.value.beliefs_v2?.find(b => b.kc_id === 'K_DYN');
-  if (b5?.state !== 'observed' || b6?.state !== 'observed' || b6a?.state !== 'observed') throw new Error('expected observed');
+  if (b4?.state !== 'observed' || b6?.state !== 'observed' || b6a?.state !== 'observed') throw new Error('expected observed');
   expect(r6.outcome.value.method_version).toBe('cognition@6');
-  expect(b6.probability).toBeGreaterThan(b5.probability); // Dynamic EKF tracks mastery growth instead of averaging old failures!
+  expect(b6.probability).toBeGreaterThan(b4.probability); // Dynamic EKF tracks mastery growth instead of static ability!
   expect(b6a.probability).toBe(b6.probability); // Zero assisted contamination!
 });

@@ -1,18 +1,178 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { api, isCarePauseTurn, sessionPath, type Session, type Turn } from './api';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ApiError, api, isCarePauseTurn, sessionPath, type Session, type Turn } from './api';
 import type { Classroom, ClassroomStep } from './classroom-contract';
 import { useConversation } from './conversation';
 import { ActivityReentry } from './activity-reentry';
-import { TeachingTurn } from './demo';
+import { Disclosure } from './components/Disclosure';
 import { ClassroomGenerationProgress } from './classroom-progress';
 import { ReadAloud } from './classroom-voice';
-import { Icon } from './icons';
-import { ReadReply } from './message';
+import { Icon, Mark } from './icons';
+import { Message, ReadReply } from './message';
+import { TurnArtifacts, type ApplySnapshot } from './presentation/TurnArtifact';
 import type { ArtifactSnapshotV1 } from './presentation/session-artifacts';
 import { RecoveryGuide } from './recovery';
+import { RelationReceipt } from './relation-receipt';
+import { AgentThinkingSteps } from './shell/AgentThinkingSteps';
 import { citeToCompanionDrawer } from './shell/AppShell';
-import { stripCitationsText } from './shell/inline-citations';
+import { CarePauseNotice } from './shell/CarePauseNotice';
+import { resolveTurnCitations, stripCitationsText } from './shell/inline-citations';
+import { TurnBasisChips } from './shell/TurnBasisChips';
+import { StudyCards } from './study-tools';
+import { PageWriteReceipt } from './textbook/PageWriteReceipt';
 import { Banner, Button, Chip, LoadingIndicator } from './ui';
+
+const actionNames: Record<Turn['action'], string> = {
+  companion_reply: '学习同伴',
+  diagnostic_question: '诊断追问',
+  transfer_question: '迁移练习',
+  targeted_explanation: '针对性讲解',
+  clarifying_question: '澄清问题',
+};
+
+function WorkspaceWrite({ item }: { item: NonNullable<Turn['writes']>[number] }) {
+  const [action, setAction] = useState<'idle' | 'pending' | 'withdrawn' | 'changed' | 'missing'>('idle');
+  const [problem, setProblem] = useState('');
+  const saved = item.memory ?? item.observation;
+  const label = item.memory ? '记忆' : '观察';
+  if (!saved) return <li><a href={'/materials/records/' + item.id}>{item.title}</a> · 第 {item.rev} 版</li>;
+  if (saved.status === 'withdrawn' || action === 'withdrawn')
+    return <li role="status">{label}已撤回</li>;
+  if (saved.status === 'changed' || action === 'changed' || action === 'missing')
+    return <li role="status">{action === 'missing' ? '撤回凭据已失效。' : label + '已变更，无法撤回原版本。'}</li>;
+  const token = saved.undo_token;
+  async function withdraw() {
+    setAction('pending');
+    setProblem('');
+    try {
+      const receipt = await api<{ status: string; ref: { id: string; rev: number } }>(
+        (item.memory ? '/memory/claims/' : '/workspace/observations/') + item.id + '/undo',
+        { method: 'POST', body: { undo_token: token } },
+      );
+      if (receipt.status !== 'withdrawn' || receipt.ref.id !== item.id || receipt.ref.rev !== item.rev + 1)
+        throw new Error('unexpected receipt');
+      setAction('withdrawn');
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) setAction('changed');
+      else if (error instanceof ApiError && error.status === 404) setAction('missing');
+      else {
+        setAction('idle');
+        setProblem('暂时无法确认撤回结果，可以再试一次。');
+      }
+    }
+  }
+  return <li className="saved-observation">
+    {item.memory ? <strong>{item.title}</strong> : <>
+      <small>学情观察 · 同伴推断</small>
+      <strong><a href={'/materials/records/' + item.id}>{item.title}</a></strong>
+      {'text' in saved && <p>{saved.text}</p>}
+    </>}
+    <button className="tonal-button" disabled={action === 'pending'} onClick={withdraw}>
+      {action === 'pending' ? '正在撤回…' : '撤回' + label}
+    </button>
+    {problem && <span role="alert">{problem}</span>}
+  </li>;
+}
+
+function TurnResearchConsent({ turnId, grant, reload }: {
+  turnId: string; grant: NonNullable<Turn['backgroundUnderstanding']>; reload: () => void;
+}) {
+  const [pending, setPending] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [withdrawnRev, setWithdrawnRev] = useState<number>();
+  async function revoke() {
+    if (pending) return;
+    setPending(true);
+    setNotice('');
+    try {
+      await api('/memory/claims/sources/' + encodeURIComponent(turnId) + '/revoke', {
+        method: 'POST', body: { expectedRev: grant.rev, purpose: 'background-research' },
+      });
+      setWithdrawnRev(grant.rev);
+    } catch (error) {
+      setNotice(error instanceof ApiError && error.status === 409
+        ? '这条消息的授权已变化，正在重新读取。' : '暂时无法确认撤回结果，请重试。');
+    } finally {
+      reload();
+      setPending(false);
+    }
+  }
+  return <div>
+    {grant.allowed && withdrawnRev !== grant.rev
+      ? <button type="button" className="text-button" disabled={pending} onClick={revoke}>
+        {pending ? '正在撤回…' : '撤回本条消息的后台整理授权'}
+      </button> : <small>本条消息未开放后台整理</small>}
+    {notice && grant.allowed && <p role="status">{notice}</p>}
+  </div>;
+}
+
+export function TeachingTurn({ turn, answer = turn?.answer, message = turn?.message, progress, mounts, applySnapshot, sessionId, materialId, discuss, reload, chat, onNavigate }: {
+  reload?: () => void;
+  turn?: Turn | undefined;
+  answer?: string | undefined;
+  message?: string | undefined;
+  progress?: string | undefined;
+  mounts?: ArtifactSnapshotV1[] | undefined;
+  applySnapshot?: ApplySnapshot;
+  sessionId?: string | undefined;
+  materialId?: string | undefined;
+  discuss?: ((question: string, answer: string) => void) | undefined;
+  chat?: unknown;
+  onNavigate?: ((href: string) => void) | undefined;
+}) {
+  const item = useRef<HTMLLIElement>(null);
+  const complete = Boolean(turn);
+  const carePause = isCarePauseTurn(turn);
+  const streaming = !turn && message !== undefined;
+  const citations = useMemo(() => (turn ? resolveTurnCitations(turn) : undefined), [turn]);
+  useLayoutEffect(() => {
+    const focus = document.activeElement;
+    if (complete && focus instanceof HTMLElement && item.current?.contains(focus)) {
+      focus.scrollIntoView({ block: 'nearest' });
+    }
+  }, [complete]);
+  const rationale = turn?.reads.reduce((text, read) => text.replaceAll(read.id, read.title), turn.rationale);
+  return (
+    <li className="turn" ref={item}>
+      {answer && <div className="learner-message"><span>{!turn || turn.action === 'companion_reply' ? '你' : '你的作答'}</span><p>{answer}</p></div>}
+      <article className="companion-turn">
+        {turn ? <header className="turn-heading"><Mark /><span>{carePause ? '安全支持' : actionNames[turn.action]}</span></header>
+          : !progress && !chat ? <span className="live-status" role="status"><i />{progress}</span> : null}
+        {!carePause && <AgentThinkingSteps chat={chat} turn={turn} progress={!turn ? progress : undefined} />}
+        {message && <Message text={message} streaming={streaming} citations={citations?.byId} onNavigate={onNavigate} />}
+        {carePause && <CarePauseNotice />}
+        {applySnapshot && mounts && <TurnArtifacts mounts={mounts} apply={applySnapshot} live={!turn} />}
+        {turn && <>
+          {!!turn.writes?.length && <ul className="read-list" aria-label="学习工作区回执">{turn.writes.map(item =>
+            item.relation ? <RelationReceipt key={'relation:' + (item.relation.status === 'proposed' ? item.relation.proposalId : item.id + ':' + item.rev)}
+              id={item.id} rev={item.rev} relation={item.relation} /> : item.page ? <PageWriteReceipt key={item.page.status === 'proposed' ? item.page.proposalId : item.id + ':' + item.rev}
+              id={item.id} rev={item.rev} title={item.title} page={item.page} /> :
+              <WorkspaceWrite key={item.id + ':' + item.rev} item={item} />
+          )}</ul>}
+          {!carePause && reload && turn.turnId && turn.backgroundUnderstanding &&
+            <TurnResearchConsent turnId={turn.turnId} grant={turn.backgroundUnderstanding} reload={reload} />}
+          {turn.recall && sessionId && <StudyCards kit={turn.recall} sessionId={sessionId} materialId={materialId} discuss={discuss} />}
+          {!carePause && <TurnBasisChips turn={turn} resolved={citations} onNavigate={onNavigate} />}
+          {!carePause && <Disclosure className="evidence" variant="inline" summary={<><Icon name="history" /><span>{turn.action === 'companion_reply' ? '本轮信息' : '教研依据'}</span></>}>
+            <div className="evidence-content">
+              {rationale && <p>{rationale}</p>}
+              {turn.reads.length > 0 && <ul className="read-list">{turn.reads.map((read) => (
+                <li key={read.id}>
+                  <div className="read-heading"><strong>{read.title}</strong>{turn.evidenceIds.includes(read.id) && <span>本轮引用</span>}</div>
+                  <p>{read.text}</p>
+                </li>
+              ))}</ul>}
+              {(turn.model || turn.reportedModel) && <div className="model-info">
+                {turn.model && <small>配置路由 · {turn.model}</small>}
+                {turn.reasoningEffort && <small>请求思考强度 · {turn.reasoningEffort}</small>}
+                <small>返回模型 · {turn.reportedModel ?? '服务未报告'}</small>
+              </div>}
+            </div>
+          </Disclosure>}
+        </>}
+      </article>
+    </li>
+  );
+}
 
 export function ClassroomLesson({ room, visible, onOpenAiActivity, onAdvance, actionDisabled }: {
   room: Classroom; visible: boolean; onOpenAiActivity?: (() => void) | undefined;

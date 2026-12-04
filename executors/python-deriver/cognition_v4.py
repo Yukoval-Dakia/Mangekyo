@@ -12,18 +12,22 @@ Implements:
   N >= 500 individualized_map adding Newton-MAP delta_log_s_kc & delta_b_item)
 - Strict tristate beliefs_v2 (observed / prior_belief / unknown) and V1 state_vector projection invariant
 """
-import calendar
-import re
 from collections import defaultdict, deque
-from datetime import datetime, timezone
 from math import exp, fsum, log, sqrt
 
-from cognition import (
+from cognition_primitives import (
     AXES,
     CROSSING,
     DAY_SECONDS,
+    EPS,
     ERROR_LOSS,
+    LAMBDA_INTERFERENCE,
+    MAX_STABILITY_DAYS,
+    MIN_STABILITY_DAYS,
     NOVELTY,
+    _clamp,
+    _days_to_iso,
+    _ts_to_days,
     entropy,
     event_source_key,
     omission_matches,
@@ -37,18 +41,12 @@ _USE_SHIPPED_DEFAULT = object()
 DEFAULT_KLI = "procedural_fluency"
 RHO_GRAPH = 0.55
 TAU_AXIS = 0.45
-LAMBDA_INTERFERENCE = 0.85
 ALPHA_SPACE = 0.65
 GAMMA_FIRE = 0.45
 BASE_STABILITY_DAYS = 2.5
-MIN_STABILITY_DAYS = 0.5
-MAX_STABILITY_DAYS = 365.0
 BEAM_WIDTH = 16
 MAX_PROPAGATION_DEPTH = 8
 MAX_JOINT_BLOCK = 16
-EPS = 1e-9
-
-_TS_RE = re.compile(r"^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,3}))?Z\Z")
 
 # 9-point Gauss-Hermite nodes x_m = sqrt(2)*t_m and weights w_m = tilde_w_m / sqrt(pi)
 _SQRT2 = sqrt(2.0)
@@ -75,39 +73,6 @@ KNOWLEDGE_FORMS = {
     "principle_intuition": "plain_intuition_with_live_diagram",
     "open_construction": "rubric_draft_bench",
 }
-
-
-def _ts_to_days(value, cache):
-    cached = cache.get(value)
-    if cached is not None:
-        return cached
-    m = _TS_RE.match(value)
-    if m is not None:
-        sec = calendar.timegm((
-            int(m.group(1)), int(m.group(2)), int(m.group(3)),
-            int(m.group(4)), int(m.group(5)), int(m.group(6)),
-        ))
-        frac = m.group(7)
-        if frac:
-            sec += int(frac.ljust(3, "0")) * 0.001
-        days = sec / DAY_SECONDS
-    else:
-        body = value.removesuffix("Z")
-        seconds, dot, fraction = body.partition(".")
-        if dot:
-            seconds += "." + fraction.ljust(3, "0")
-        days = datetime.fromisoformat(seconds + "+00:00").timestamp() / DAY_SECONDS
-    cache[value] = days
-    return days
-
-
-def _days_to_iso(days):
-    dt = datetime.fromtimestamp(days * DAY_SECONDS, tz=timezone.utc)
-    return dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
-
-
-def _clamp(value, low, high):
-    return low if value < low else (high if value > high else value)
 
 
 def _sigmoid(x):
@@ -1367,7 +1332,7 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
     obs_by_kc = defaultdict(list)
     for obs, offsets in zip(clean_indep_obs, obs_offsets):
         links = obs["kc_links"]
-        err_loss = ERROR_LOSS.get(obs["error_stage"], 1.0) if obs["y"] < 0.5 else 1.0
+        err_loss = ERROR_LOSS.get(obs["error_stage"], 1.0) if (obs["y"] < 0.5 or obs["outcome"] == "incorrect") else 1.0
         phi = NOVELTY[obs["novelty"]] * err_loss * _confidence_weight(obs)
         a, b, g, s = obs["item_model"]
         b_eff = _clamp(b + per_item_delta_b.get(obs["item_key"], 0.0), -6.0, 6.0)

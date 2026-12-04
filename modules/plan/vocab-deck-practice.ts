@@ -1,5 +1,5 @@
 import { stableId } from '@mangekyo/kernel';
-import type { MemorizeTaskMode, SessionCard, SessionRow } from '@mangekyo/module-learner/facts/vocab-schedule';
+import type { MemorizeTaskMode, SessionCard, SessionRow } from '@mangekyo/module-learner/facts/vocab-encounter';
 import type { PlanCandidate } from './today.ts';
 
 type PracticeWord = { readonly key: string; readonly head: string; readonly lang: 'en' | 'zh'; readonly origin: string; readonly dueLevel?: number };

@@ -1,5 +1,53 @@
 import { factId, stableId, type FactId } from '@mangekyo/kernel';
-import type { ObjectiveMemorizeSignal, VocabScheduleState } from './memorize-schedule.ts';
+
+export type MemorizeTaskMode = 'recognize' | 'cloze' | 'shadow' | 'transfer';
+export type MemorizeOutcome = 'correct' | 'incorrect' | 'revealed';
+export type MemorizeOrigin = 'personal' | 'imported' | 'catalog';
+export type MemorizeCardKind = 'vocab' | 'formula' | 'concept_pair' | 'fact';
+export type MemorizeSourceContext = { readonly label: string; readonly href?: string };
+export type ObjectiveMemorizeSignal = {
+  readonly outcome: MemorizeOutcome;
+  readonly hintUsed: boolean;
+  readonly latencyMs: number;
+  readonly taskMode: MemorizeTaskMode;
+  readonly sourceOrigin: MemorizeOrigin;
+};
+export type SessionCard = {
+  readonly key: string;
+  readonly head: string;
+  readonly lang: 'en' | 'zh';
+  readonly gloss: string;
+  readonly kind?: MemorizeCardKind;
+  readonly conceptId?: string;
+  readonly sourceContext?: MemorizeSourceContext;
+  readonly phonetic?: string;
+  readonly example?: string;
+  readonly cloze?: { readonly target: string; readonly hint?: string };
+  readonly audioKey?: string;
+  readonly deckId?: string;
+  readonly origin: MemorizeOrigin;
+  readonly mode: MemorizeTaskMode;
+  readonly distractors?: readonly string[];
+  readonly backtrace?: readonly string[];
+  readonly lapseStreak?: number;
+  readonly implicitFireCount?: number;
+};
+export type SessionRow = Omit<SessionCard, 'mode' | 'distractors'>;
+export type VocabEncounterSchedule = {
+  readonly key: string;
+  readonly lang: 'en' | 'zh';
+  readonly level: 0 | 1 | 2 | 3 | 4;
+  readonly dueDay: string;
+  readonly lastOutcome: MemorizeOutcome;
+  readonly updatedAt: string;
+  readonly encounters: number;
+  readonly lapseStreak?: number;
+};
+
+const dayMs = 86_400_000;
+export const addDays = (day: string, count: number) =>
+  new Date(Date.parse(day + 'T00:00:00Z') + count * dayMs).toISOString().slice(0, 10);
+
 /** 归并键：与 executor 侧 studyKey 同语义——en 小写、去标点符号空白；zh 去标点符号空白。 */
 export const vocabStudyKey = (lang: 'en' | 'zh', text: string) =>
   (lang === 'en' ? text.toLowerCase() : text).replace(/[\s\p{P}\p{S}]/gu, '');
@@ -44,12 +92,37 @@ export function vocabEncounterInput(input: unknown): VocabEncounterInput {
   return { ...encounter, requestKey };
 }
 export const vocabEncounterId = (requestKey: string): FactId => factId(stableId('vocab-encounter', requestKey));
-export function vocabSchedule(input: unknown): VocabScheduleState {
-  const value = rec(input, '记忆排程'), lang = langOf(value.lang), level = value.level, encounters = value.encounters;
-  if (typeof level !== 'number' || ![0, 1, 2, 3, 4].includes(level)) bad('记忆等级');
-  if (typeof encounters !== 'number' || !Number.isSafeInteger(encounters) || encounters < 0) throw bad('记忆次数');
-  return {
-    key: vocabStudyKey(lang, head(value.key)), lang, level: level as VocabScheduleState['level'], dueDay: dayOf(value.dueDay),
-    lastOutcome: oneOf(value.lastOutcome, ['correct', 'incorrect', 'revealed'] as const, '最近作答'), updatedAt: stamped(value.updatedAt, '更新时间'), encounters,
-  };
+
+const LEVEL_SPACING_DAYS = [1, 2, 5, 14, 30] as const;
+
+/** 从不可变 learner.vocabEncounter 事件确定性投影轻量排程视图（Wave 1 MAN-7 再切 cognition@6.1）。 */
+export function projectVocabEncounterSchedules(
+  encounters: readonly (VocabEncounter & { readonly seq?: number })[],
+): ReadonlyMap<string, VocabEncounterSchedule> {
+  const byKey = new Map<string, (VocabEncounter & { readonly seq?: number })[]>();
+  for (const enc of encounters) {
+    const list = byKey.get(enc.key) ?? [];
+    list.push(enc);
+    byKey.set(enc.key, list);
+  }
+  const map = new Map<string, VocabEncounterSchedule>();
+  for (const [key, list] of byKey) {
+    list.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || (a.seq ?? 0) - (b.seq ?? 0));
+    const last = list[list.length - 1]!;
+    let lapseStreak = 0;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (list[i]!.signal.outcome === 'correct') break;
+      lapseStreak += 1;
+    }
+    const { outcome, hintUsed, latencyMs, taskMode } = last.signal;
+    const level: VocabEncounterSchedule['level'] = outcome !== 'correct' ? 0
+      : (hintUsed || latencyMs > 8000) ? 1
+        : taskMode === 'transfer' ? 4
+          : taskMode === 'cloze' ? 3 : 2;
+    map.set(key, {
+      key, lang: last.lang, level, dueDay: addDays(last.day, LEVEL_SPACING_DAYS[level]),
+      lastOutcome: outcome, updatedAt: last.createdAt, encounters: list.length, lapseStreak,
+    });
+  }
+  return map;
 }

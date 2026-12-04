@@ -1280,35 +1280,3 @@ export async function downloadLearnerArchive(): Promise<{ filename: string; fact
   URL.revokeObjectURL(url);
   return { filename, factCount: parsed.summary?.factCount ?? 0, derivationCount: parsed.summary?.derivationCount ?? 0, deletionWatermark: parsed.deletionWatermark ?? '0' };
 }
-
-export interface ShadowModelScoreSummary {
-  eligible: number; scored: number; probabilityCoverage: number | null;
-  brier: number | null; calibrationError: number | null; classificationError: number | null;
-}
-export interface ShadowCalibrationComparisonReport {
-  verdict: 'insufficient_sample' | 'shadow_wins_ready' | 'keep_active' | 'tied_keep_active';
-  verdictReason: string; shadowMethod: string | null; recordedMethod: string | null;
-  brierDelta: number | null; eceDelta: number | null; nextEvidenceNeeded: number;
-  contaminatedCount: number; missingIndependentCount: number; hardGatePassed: boolean;
-  recorded: ShadowModelScoreSummary; shadow: ShadowModelScoreSummary; baseline: ShadowModelScoreSummary;
-}
-export function fetchShadowCalibrationComparisons(signal?: AbortSignal) {
-  return api<ShadowCalibrationComparisonReport>('/retention/comparisons', { cache: 'no-store', ...(signal ? { signal } : {}) });
-}
-
-export interface PlaybookEffectivenessItemSummary {
-  playbookId: string; version: number; strategyId: string; title: string;
-  bucket: 'verified' | 'demoted' | 'inconclusive';
-  posttestCompletedCount: number; deliveredCount: number; openedCount: number;
-  stickyProtected: boolean; reasonLabel: string;
-}
-export interface PlaybookEffectivenessResponse {
-  carePaused: boolean; honestyNote?: string;
-  verifiedPlaybooks: PlaybookEffectivenessItemSummary[];
-  demotedStrategies: PlaybookEffectivenessItemSummary[];
-  inconclusive: PlaybookEffectivenessItemSummary[];
-  summary: { totalCount: number; verifiedCount: number; demotedCount: number; inconclusiveCount: number };
-}
-export function fetchPlaybookEffectiveness(signal?: AbortSignal) {
-  return api<PlaybookEffectivenessResponse>('/research/playbooks/effectiveness', { cache: 'no-store', ...(signal ? { signal } : {}) });
-}

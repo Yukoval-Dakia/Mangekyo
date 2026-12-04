@@ -56,7 +56,7 @@ it('fails closed for non-independent, omitted, revoked, future-epoch or foreign-
   expect(view.concepts.map(c => [c.status, c.retrievability, c.independentAttempts, c.recentEvidenceRefs])).toEqual(Array(5).fill(['unknown', null, 0, []]));
 });
 
-it('projects real Python cognition@3 mastery on Postgres and hides revoked nodes', { timeout: 20_000 }, () =>
+it('projects real Python cognition@4 mastery on Postgres and hides revoked nodes', { timeout: 20_000 }, () =>
   withLearnerDatabase(learner, async db => {
     const python = createPythonDeriverHost();
     try {

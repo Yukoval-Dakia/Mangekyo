@@ -29,42 +29,46 @@ import json
 from math import exp, fsum, isfinite, log, sqrt
 from pathlib import Path
 
-from cognition import AXES, ERROR_LOSS, NOVELTY, entropy, unknown
-from cognition_v4 import (
-    BEAM_WIDTH,
-    EPS,
-    KNOWLEDGE_FORMS,
-    LAMBDA_INTERFERENCE,
-    MAX_STABILITY_DAYS,
-    MIN_STABILITY_DAYS,
-    RHO_GRAPH,
-    _clamp,
-    _confidence_weight,
-    _days_to_iso,
-    _effective_slip,
-    _extract_observations,
-    _gh_predict,
-    _parse_graph,
-    _sigmoid,
-    _ts_to_days,
-)
-from cognition_v5 import (
+from cognition_primitives import (
     ALPHA_SPACE_DEFAULT,
+    AXES,
     BASE_S_LONG,
+    EPS,
+    ERROR_LOSS,
     FIRE_MAX_PATH_WEIGHT,
     FIRE_THETA_GATE,
     GAMMA_MAX,
     GAMMA_MIN,
     INIT_S_SHORT,
     KLI_COSTS,
+    LAMBDA_INTERFERENCE,
+    MAX_STABILITY_DAYS,
+    MIN_STABILITY_DAYS,
+    NOVELTY,
     _build_encompassing_closure,
+    _clamp,
     _compute_crossing_v5,
+    _days_to_iso,
     _stability_transition,
+    _ts_to_days,
     _unit_recall_gain,
     anchored_long_retention,
     compute_exam_dp_urgency,
     compute_ssp_mmc_mrr,
     dual_track_retention,
+    entropy,
+    unknown,
+)
+from cognition_v4 import (
+    BEAM_WIDTH,
+    KNOWLEDGE_FORMS,
+    RHO_GRAPH,
+    _confidence_weight,
+    _effective_slip,
+    _extract_observations,
+    _gh_predict,
+    _parse_graph,
+    _sigmoid,
 )
 from priors_v4 import KLI_PROFILES, load_prior_bundle, load_shipped_prior_bundle, prior_bundle_summary
 
@@ -416,7 +420,7 @@ class CausalCognitiveState:
         )
 
         # Error-stage & confidence weighting (execution slip penalizes mastery less than modeling error!)
-        err_loss = ERROR_LOSS.get(obs.get("error_stage"), 1.0) if y < 0.5 else 1.0
+        err_loss = ERROR_LOSS.get(obs.get("error_stage"), 1.0) if (y < 0.5 or obs.get("outcome") == "incorrect") else 1.0
         w_conf = _confidence_weight(obs)
         w_nov = NOVELTY[novelty]
         phi_eff = w_nov * err_loss * w_conf

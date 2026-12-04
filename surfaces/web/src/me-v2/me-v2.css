@@ -84,17 +84,12 @@
     color: var(--error);
   }
 
-  .me-v2-goal-title-row,
-  .me-v2-calib-head {
+  .me-v2-goal-title-row {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-start;
     flex-wrap: wrap;
     gap: 8px 10px;
-  }
-
-  .me-v2-goal-title-row {
-    justify-content: flex-start;
   }
 
   .me-v2-goal-text {
@@ -150,8 +145,7 @@
     padding: 14px 20px;
   }
 
-  .me-v2-disclosures .m3e-disclosure-label span,
-  .me-v2-calib .m3e-disclosure-label span {
+  .me-v2-disclosures .m3e-disclosure-label span {
     display: block;
     color: var(--on-surface-variant);
     font-size: var(--type-body-sm);
@@ -165,7 +159,6 @@
 
   .me-v2-routes,
   .me-v2-kv-list,
-  .me-v2-calib-list,
   .about-updates-history {
     list-style: none;
     margin: 0;
@@ -292,39 +285,6 @@
 
   .me-v2-campaign-option.is-selected p {
     color: var(--on-secondary-container);
-  }
-
-  /* 校准与有效教法 */
-  .me-v2-calib-grid {
-    display: grid;
-    gap: 14px;
-    padding-top: 8px;
-  }
-
-  .me-v2-calib-block {
-    display: grid;
-    gap: 10px;
-    padding: 14px;
-    border-radius: var(--shape-md);
-    background: var(--surface-container-lowest);
-    min-width: 0;
-  }
-
-  .me-v2-calib-block h3 {
-    font-size: var(--type-title-md);
-    font-weight: 680;
-  }
-
-  .me-v2-calib-list li {
-    display: grid;
-    gap: 4px;
-    padding-top: 8px;
-    border-top: 1px solid var(--outline-variant);
-  }
-
-  .me-v2-calib-list li:first-child {
-    padding-top: 0;
-    border-top: 0;
   }
 
   .me-v2-erasure-list {

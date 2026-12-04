@@ -1,10 +1,9 @@
-import { createCommandReadContext, factId, isFactNotFound, LifecycleError, listFactIds, readCurrentFactValues, type FactId, type ReadTransaction } from '@mangekyo/kernel';
+import { createCommandReadContext, factId, isFactNotFound, LifecycleError, listFactIds, readCurrentFactValues, stableId, type FactId, type ReadTransaction } from '@mangekyo/kernel';
 import { frozenBankQuestionBasis } from '@mangekyo/module-content/facts/asset-contract';
 import { eraseVocabDeckCommand, importVocabDeckCommand, updateVocabDeckCommand, vocabDeckChunkCount, vocabDeckChunkId, vocabDeckType } from '@mangekyo/module-content/facts/vocab-deck';
 import { declareVocabCueCommand, vocabCueType } from './vocab-cue.ts';
 import { memorizeCatalogs } from '@mangekyo/module-content/facts/memorize-catalog';
 import { vocabEncounterType } from './vocab-encounter.ts';
-import { vocabScheduleId, vocabScheduleType } from './memorize-schedule.ts';
 import { completeVocabRehearsal, vocabRehearsalType } from './vocab-rehearsal.ts';
 import { markStudyText, studyMarkType, withdrawStudyMark } from './study-mark.ts';
 
@@ -93,10 +92,16 @@ export async function eraseVocabDeckPlan(tx: ReadTransaction, deckId: string, ex
     if (String(row.id) === deckId || typeof value.entryCount !== 'number') continue;
     for (const key of (await entriesOf(String(row.id), value.entryCount)).keys) kept.add(key);
   }
-  const liveSchedules = new Set(await listFactIds(tx, { types: [vocabScheduleType] }));
+  const ownKeys = new Set(own.keys);
+  for (const row of await readCurrentFactValues(tx, await listFactIds(tx, { types: [vocabEncounterType], ...every }))) {
+    const val = row.value as { key?: string; deckId?: string } | undefined;
+    if (!val) continue;
+    if (val.deckId === deckId || (typeof val.key === 'string' && ownKeys.has(val.key) && !kept.has(val.key))) ids.add(row.id);
+  }
+  const liveLegacySchedules = new Set(await listFactIds(tx, { types: ['learner.vocabSchedule'] }));
   for (const key of own.keys) {
-    const scheduleId = vocabScheduleId(key);
-    if (!kept.has(key) && liveSchedules.has(scheduleId)) ids.add(scheduleId);
+    const legacyId = factId(stableId('vocab-schedule', key));
+    if (!kept.has(key) && liveLegacySchedules.has(legacyId)) ids.add(legacyId);
   }
   return {
     ids: [...ids],

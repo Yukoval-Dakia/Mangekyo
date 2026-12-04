@@ -56,7 +56,7 @@ it.skipIf(!testDatabaseUrl)('flows witnessed formal error_stage through PG, view
       const item = formalEv!.exam_pacing_item as {attempt_ref:{id:string;rev:number};paper_key:string};
       const estSlice: CanonicalEvidenceSliceV1 = {...slice,events:[...slice.events,{ref:JSON.stringify([wrong.id,'q1','est']),rev:1,occurred_at:wrong.submittedAt,concept_ids:[],item_novelty:'same',help_level:'unknown',outcome:'unknown',claim_ids:[],exam_pacing_item:{attempt_ref:item.attempt_ref,paper_key:item.paper_key,item_id:'q1',position:1,item_count:1,estimated_duration_ms:60_000}}]};
       expect(await deriver.derive('plan/exam-pacing@2',{slice:estSlice,attempt_ref:item.attempt_ref})).toMatchObject({kind:'ok',outcome:{kind:'value',value:{kind:'observed',items:[{item_id:'q1',state:'fast-slip'}]}}});
-      const withStage = await deriver.derive('learner/cognition@3', cogSlice), noStage = await deriver.derive('learner/cognition@3', {...cogSlice,events:cogSlice.events.map(({error_stage:_,...rest}) => rest)});
+      const withStage = await deriver.derive('learner/cognition@4', cogSlice), noStage = await deriver.derive('learner/cognition@4', {...cogSlice,events:cogSlice.events.map(({error_stage:_,...rest}) => rest)});
       expect((withStage as {outcome:{value:{state_vector:{mastery_prob:number}[]}}}).outcome.value.state_vector[0]!.mastery_prob).toBeGreaterThan((noStage as {outcome:{value:{state_vector:{mastery_prob:number}[]}}}).outcome.value.state_vector[0]!.mastery_prob);
     } finally { await deriver.close(); }
     const w = (id:string, type:string, rev = 1) => ({learner:studioLearner,id:factId(stableId(id)),rev:rev as Revision,accessEpoch:'1' as Tick,type,mode:'following' as const});

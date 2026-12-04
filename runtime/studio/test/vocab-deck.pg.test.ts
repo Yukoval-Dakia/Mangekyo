@@ -6,8 +6,7 @@ import { parseVocabImport, stageVocabStaging } from '@mangekyo/executor-document
 import { resolveIntakeDataDir } from '@mangekyo/executor-document-extraction/original';
 import { stableId, studioLearner } from '../identity.ts';
 import { openMemorize } from '../memorize.ts';
-import { vocabScheduleId } from '../../../modules/learner/memorize-schedule.ts';
-import { vocabStudyKey } from '../../../modules/learner/vocab-encounter.ts';
+import { vocabEncounterId, vocabEncounterType, vocabStudyKey } from '../../../modules/learner/vocab-encounter.ts';
 
 it('vocab-deck: 导入→概览含 rev→会话→encounter 升降→停用→删除级联→幂等重放', async () => {
   await withLearnerDatabase(studioLearner, async db => {
@@ -41,16 +40,19 @@ it('vocab-deck: 导入→概览含 rev→会话→encounter 升降→停用→�
     expect((await memorize.session(new URLSearchParams({ deck: 'english-ngsl-12-core-100' }))).cards.length).toBeGreaterThanOrEqual(3);
     expect((await memorize.session(new URLSearchParams({ deck: 'personal' }))).source.label).toBe('个人生词本');
     expect((await memorize.session(new URLSearchParams({ plan: 'today' }))).cards.length).toBeGreaterThanOrEqual(3);
-    // encounter：correct → L2/+5d；incorrect → L0/+1d（key 复用同一词覆盖升降）。
+    // encounter：correct → L2；incorrect → L0（由不可变 vocabEncounter 投影）。
     const key = vocabStudyKey(lang, head);
     const correct = await memorize.encounter({ requestId: 'wavee-enc-correct', key: head, lang, day, signal: { outcome: 'correct', hintUsed: false, latencyMs: 900, taskMode: 'recognize', sourceOrigin: 'imported' }, deletionWatermark: await watermark() }, await watermark());
     expect([correct.key, correct.level]).toEqual([key, 2]);
     const relearned = await memorize.encounter({ requestId: 'wavee-enc-wrong', key: head, lang, day, signal: { outcome: 'incorrect', hintUsed: false, latencyMs: 4000, taskMode: 'cloze', sourceOrigin: 'imported' }, deletionWatermark: await watermark() }, await watermark());
     expect(relearned.level).toBe(0);
-    // 幂等：同 requestId 重放 encounter 不重复追加（排程仍只有 create+correct 两条 rev）。
+    // 幂等：同 requestId 重放 encounter 不重复追加（vocabEncounter 仍只有 2 条 fact/rev，0 条 vocabSchedule）。
     await memorize.encounter({ requestId: 'wavee-enc-wrong', key: head, lang, day, signal: { outcome: 'incorrect', hintUsed: false, latencyMs: 4000, taskMode: 'cloze', sourceOrigin: 'imported' }, deletionWatermark: await watermark() }, await watermark());
-    const encounterRows = await db.query<{ n: number }>('SELECT count(*)::int AS n FROM fact_revs WHERE learner_id=$1 AND fact_id=$2', [studioLearner, vocabScheduleId(key)]);
-    expect(encounterRows.rows[0]!.n).toBe(2);
+    const encounterRows = await db.query<{ n: number; s: number }>(
+      `SELECT (SELECT count(*)::int FROM fact_revs WHERE learner_id=$1 AND fact_id=ANY($2::text[])) AS n,
+        (SELECT count(*)::int FROM facts WHERE learner_id=$1 AND type='learner.vocabSchedule') AS s`,
+      [studioLearner, [vocabEncounterId('wavee-enc-correct'), vocabEncounterId('wavee-enc-wrong')]]);
+    expect([encounterRows.rows[0]!.n, encounterRows.rows[0]!.s]).toEqual([2, 0]);
     // media GET：witness 校验 + nosniff/private cache。
     const responses: { status?: number; headers?: Record<string, unknown>; bytes?: number } = {};
     const res = { writeHead(status: number, headers: Record<string, unknown>) { responses.status = status; responses.headers = headers; return this; }, end(bytes?: Buffer) { responses.bytes = bytes?.length ?? 0; return this; } };
@@ -69,15 +71,15 @@ it('vocab-deck: 导入→概览含 rev→会话→encounter 升降→停用→�
     const sharedToken = await stageVocabStaging(resolveIntakeDataDir() + '/vocab-staging', sharedParsed, owner);
     const shared = await memorize.commitImport({ requestId: 'wavee-shared-paused-import', previewToken: sharedToken, enabled: false }, await watermark());
     await memorize.encounter({ requestId: 'wavee-shared-reactivate', key: head, lang, day, signal: { outcome: 'correct', hintUsed: false, latencyMs: 900, taskMode: 'recognize', sourceOrigin: 'imported' }, deletionWatermark: await watermark() }, await watermark());
-    const keptWhilePaused = await db.query<{ n: number }>('SELECT count(*)::int AS n FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, vocabScheduleId(key)]);
-    expect(keptWhilePaused.rows[0]!.n).toBe(1);
+    const keptWhilePaused = await db.query<{ n: number }>('SELECT count(*)::int AS n FROM facts WHERE learner_id=$1 AND type=$2', [studioLearner, vocabEncounterType]);
+    expect(keptWhilePaused.rows[0]!.n).toBe(3);
     await memorize.eraseDeck(commit.deckId, { requestId: 'wavee-erase-1', expectedRev: patched.rev, confirmed: true });
-    const keptByShared = await db.query<{ n: number }>('SELECT count(*)::int AS n FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, vocabScheduleId(key)]);
-    expect(keptByShared.rows[0]!.n).toBe(1);
+    const keptByShared = await db.query<{ n: number }>('SELECT count(*)::int AS n FROM facts WHERE learner_id=$1 AND type=$2', [studioLearner, vocabEncounterType]);
+    expect(keptByShared.rows[0]!.n).toBe(3);
     await memorize.eraseDeck(shared.deckId, { requestId: 'wavee-shared-erase', expectedRev: 1, confirmed: true });
     const remaining = await db.query<{ a: number; b: number; c: number }>(`SELECT (SELECT count(*)::int FROM facts WHERE learner_id=$1 AND id=$2) AS a,
-      (SELECT count(*)::int FROM facts WHERE learner_id=$1 AND id=$3) AS b, (SELECT count(*)::int FROM facts WHERE learner_id=$1 AND id=$4) AS c`,
-      [studioLearner, commit.deckId, shared.deckId, vocabScheduleId(key)]);
+      (SELECT count(*)::int FROM facts WHERE learner_id=$1 AND id=$3) AS b, (SELECT count(*)::int FROM facts WHERE learner_id=$1 AND type=$4) AS c`,
+      [studioLearner, commit.deckId, shared.deckId, vocabEncounterType]);
     expect(remaining.rows[0]).toMatchObject({ a: 0, b: 0, c: 0 });
     const res2 = { writeHead() { return this; }, end() { return this; } };
     await expect(memorize.readMedia(commit.deckId, audioKey, res2 as never)).rejects.toMatchObject({ status: 404 });

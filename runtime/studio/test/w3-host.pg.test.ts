@@ -16,94 +16,62 @@ import { readVerificationContext, readyVerification, seedVerification } from './
 
 studioPgTest('W3 host: today campaign/reentry, metacognition, folding, backtrace, adversarial and near-miss verification', async db => {
   const [activity, capture, companion, content, learnerMod, plan] = await loadStudioTestModules('activity', 'capture', 'companion', 'content', 'learner', 'plan');
-  const { send } = studioTestCommands(db, [activity, capture, companion, content, learnerMod, plan], 'w3-cmd', 'storage');
-  const id = (key: string) => factId(stableId('w3', key));
-  const noteId = id('note');
+  const { send } = studioTestCommands(db, [activity, capture, companion, content, learnerMod, plan], 'w3-cmd', 'storage'), id = (key: string) => factId(stableId('w3', key)), noteId = id('note');
   await send('activity.organizerCreateNote', 'note', { id: noteId, title: '基础笔记', markdown: '极限与变式', materialId: null }, 'storage');
   await send('activity.setWorkspaceTeaching', 'note-teach', { id: noteId, expectedRev: 1, enabled: true }, 'storage');
   const q1 = id('q1'), q2 = id('q2'), q3 = id('q3'), qAnchor = id('qAnchor'), c1 = id('c1'), cSolid = id('cSolid');
   for (const [key, qid, asset] of [
-    ['q1', q1, questionAsset('同构原题', '求 lim(x->0) sin(x)/x')],
-    ['q2', q2, questionAsset('同概念独立迁移题', '求 lim(x->0) tan(x)/x')],
-    ['qAnchor', qAnchor, questionAsset('旧稳锚点题', '计算 6/2')],
-    ['q3', q3, { ...questionAsset('未曝光同壳变式', '求 lim(x->0) sin(2x)/2x'), ...questionAssessmentContract('1') }],
+    ['q1', q1, questionAsset('同构原题', '求 lim(x->0) sin(x)/x')], ['q2', q2, questionAsset('同概念独立迁移题', '求 lim(x->0) tan(x)/x')],
+    ['qAnchor', qAnchor, questionAsset('旧稳锚点题', '计算 6/2')], ['q3', q3, { ...questionAsset('未曝光同壳变式', '求 lim(x->0) sin(2x)/2x'), ...questionAssessmentContract('1') }],
   ] as const) await send('content.saveQuestion', key, { id: qid, purpose: 'teaching', asset }, 'teaching');
-  for (const [key, cid, name, reason] of [['c1', c1, '极限', '新概念'], ['cSolid', cSolid, '整数除法', '旧稳概念']] as const) {
-    await send('content.createKnowledgeEntity', key, { id: cid, purpose: 'teaching', entity: { kind: 'concept', canonicalName: name, aliases: [], merged_into: null },
-      resolution: { decision: 'no-match', reason, candidates: [], sourceUses: [{ id: noteId, rev: 2, accessEpoch: '1' }] } }, 'teaching');
-  }
+  for (const [key, cid, name, reason] of [['c1', c1, '极限', '新概念'], ['cSolid', cSolid, '整数除法', '旧稳概念']] as const)
+    await send('content.createKnowledgeEntity', key, { id: cid, purpose: 'teaching', entity: { kind: 'concept', canonicalName: name, aliases: [], merged_into: null }, resolution: { decision: 'no-match', reason, candidates: [], sourceUses: [{ id: noteId, rev: 2, accessEpoch: '1' }] } }, 'teaching');
   await send('activity.saveWorkspaceEntry', 'wq1', { id: id('wq1'), entry: { kind: 'question', title: '极限练手题', body: '求 lim(x->0) sin(x)/x', answer: '1', tags: [], links: [] }, basis: [{ id: noteId, rev: 2, epoch: '1' }] });
-  const epochOf = studioFactEpoch(db);
-  const use = async (fid: FactId) => ({ id: fid, rev: 1, accessEpoch: await epochOf(fid) });
+  const epochOf = studioFactEpoch(db), use = async (fid: FactId) => ({ id: fid, rev: 1, accessEpoch: await epochOf(fid) });
   const [q1Use, q2Use, q3Use, c1Use, qAnchorUse, cSolidUse] = await Promise.all([q1, q2, q3, c1, qAnchor, cSolid].map(use));
-  for (const [key, scope, fromUse, toUse] of [['e-q1', 'calculus', q1Use, c1Use], ['e-q2', 'calculus', q2Use, c1Use], ['e-anchor', 'arith', qAnchorUse, cSolidUse]] as const) {
-    await send('content.createKnowledgeEdge', key, { id: id(key), purpose: 'teaching',
-      edge: { kind: 'targets_concept', scope, from: { kind: 'question', sourceUse: fromUse }, to: { kind: 'concept', sourceUse: toUse }, sourceUses: [fromUse, toUse] } }, 'teaching');
-  }
-  await send('content.createKnowledgeEdge', 'e-v', { id: id('e-v'), purpose: 'teaching', edge: { kind: 'variant_of', scope: '同条件',
-    from: { kind: 'question', sourceUse: q1Use }, to: { kind: 'question', sourceUse: q3Use }, sourceUses: [q1Use, q3Use],
-    variant: { familyId: q1, relation: 'single_condition', preserved: ['p'], changed: ['c'], spoilsNext: 'none' } } }, 'teaching');
+  for (const [key, scope, fromUse, toUse] of [['e-q1', 'calculus', q1Use, c1Use], ['e-q2', 'calculus', q2Use, c1Use], ['e-anchor', 'arith', qAnchorUse, cSolidUse]] as const)
+    await send('content.createKnowledgeEdge', key, { id: id(key), purpose: 'teaching', edge: { kind: 'targets_concept', scope, from: { kind: 'question', sourceUse: fromUse }, to: { kind: 'concept', sourceUse: toUse }, sourceUses: [fromUse, toUse] } }, 'teaching');
+  await send('content.createKnowledgeEdge', 'e-v', { id: id('e-v'), purpose: 'teaching', edge: { kind: 'variant_of', scope: '同条件', from: { kind: 'question', sourceUse: q1Use }, to: { kind: 'question', sourceUse: q3Use }, sourceUses: [q1Use, q3Use], variant: { familyId: q1, relation: 'single_condition', preserved: ['p'], changed: ['c'], spoilsNext: 'none' } } }, 'teaching');
 
-  const wb = openWorkbook(db, activity);
-  const paper1 = id('paper1'), paper2 = id('paper2'), paper3 = id('paper3');
-  const numQ = (qid: string, prompt: string, answer: number, source: FactId) =>
-    ({ id: qid, kind: 'numeric', prompt, answer, tolerance: 0, unit: null, explanation: null, sourceQuestionRef: { id: source, rev: 1 } });
-  const item = numQ('it1', '求 lim(x->0) sin(x)/x', 1, q1);
-  const dayAt = (daysBack: number, h: number, m = 0) => new Date(Date.now() - daysBack * 86400000 - (23 - h) * 3600000 + m * 60000).toISOString();
+  const wb = openWorkbook(db, activity), paper1 = id('paper1'), paper2 = id('paper2'), paper3 = id('paper3');
+  const numQ = (qid: string, prompt: string, answer: number, source: FactId) => ({ id: qid, kind: 'numeric', prompt, answer, tolerance: 0, unit: null, explanation: null, sourceQuestionRef: { id: source, rev: 1 } });
+  const item = numQ('it1', '求 lim(x->0) sin(x)/x', 1, q1), dayAt = (daysBack: number, h: number, m = 0) => new Date(Date.now() - daysBack * 86400000 - (23 - h) * 3600000 + m * 60000).toISOString();
   for (const [key, pid, title, savedAt, questions] of [
-    ['paper1', paper1, '小测一', dayAt(2, 9), [item]],
-    ['paper2', paper2, '小测二', dayAt(1, 9), [{ ...item }]],
+    ['paper1', paper1, '小测一', dayAt(2, 9), [item]], ['paper2', paper2, '小测二', dayAt(1, 9), [{ ...item }]],
     ['paper3', paper3, '独立验证卷', dayAt(1, 9, 30), [numQ('it2', '求 lim(x->0) tan(x)/x', 1, q2), numQ('itA', '计算 6/2', 3, qAnchor)]],
   ] as const) await send('activity.saveWorkbookPaper', key, { id: pid, data: { title, materialId: null, savedAt, questions } }, 'storage');
 
   await db.tx({ learner: studioLearner }, async tx => {
     const cmdId2 = commandId(stableId('w3', 'exposure-cmd'));
     await tx.query(`INSERT INTO commands(learner_id,id,type,input,state,tick) VALUES ($1,$2,'activity.recordHelpExposure','{}'::jsonb,'done',1)`, [studioLearner, cmdId2]);
-    await seedStudioFact(tx, '1' as Tick, id('exposure'), 'activity.helpExposure', { kind: 'displayed',
-      mount: { activityId: paper1, issuance: { id: paper1, rev: 1 }, item: { itemId: 'it1' } }, alsoAppliesTo: [], content: { id: paper1, rev: 1 }, step: { kind: 'solution', order: 1 } }, ['storage'], { commandId: cmdId2 });
+    await seedStudioFact(tx, '1' as Tick, id('exposure'), 'activity.helpExposure', { kind: 'displayed', mount: { activityId: paper1, issuance: { id: paper1, rev: 1 }, item: { itemId: 'it1' } }, alsoAppliesTo: [], content: { id: paper1, rev: 1 }, step: { kind: 'solution', order: 1 } }, ['storage'], { commandId: cmdId2 });
   });
   await displayPaperItems(wb, paper3, 1, ['it2']);
   const att1 = id('att1'), att2 = id('att2'), attE = id('attE'), attT = id('attT'), attTeachOnly = id('attTeachOnly'), attIndep = id('attIndep'), attAnchor2 = id('attAnchor2');
   for (const [key, aid, paperId, submittedAt, answers] of [
-    ['att1', att1, paper1, dayAt(2, 10), { it1: '0' }],
-    ['att2', att2, paper2, dayAt(1, 10), { it1: '0' }],
-    ['attE', attE, paper1, dayAt(1, 11), { it1: '1' }],
-    ['attIndep', attIndep, paper3, dayAt(1, 11, 30), { it2: '1', itA: '3' }],
-    ['attAnchor2', attAnchor2, paper3, dayAt(1, 11, 45), { itA: '3' }],
-    ['attT', attT, paper2, dayAt(1, 12), { it1: '0' }],
-    ['attTeachOnly', attTeachOnly, paper2, dayAt(1, 12, 30), { it1: '0' }],
+    ['att1', att1, paper1, dayAt(2, 10), { it1: '0' }], ['att2', att2, paper2, dayAt(1, 10), { it1: '0' }], ['attE', attE, paper1, dayAt(1, 11), { it1: '1' }],
+    ['attIndep', attIndep, paper3, dayAt(1, 11, 30), { it2: '1', itA: '3' }], ['attAnchor2', attAnchor2, paper3, dayAt(1, 11, 45), { itA: '3' }],
+    ['attT', attT, paper2, dayAt(1, 12), { it1: '0' }], ['attTeachOnly', attTeachOnly, paper2, dayAt(1, 12, 30), { it1: '0' }],
   ] as const) await send('activity.submitWorkbookAttempt', key, { id: aid, data: { paperId, requestId: 'w3-req-' + key, submittedAt, answers } }, 'storage');
   await mutateFactAccess(db, attTeachOnly, { purpose: ['teaching'] });
   for (const [key, fid] of [['p3-teach', paper3], ['attIndep-teach', attIndep], ['attAnchor2-teach', attAnchor2]] as const)
     await send('activity.setWorkspaceTeaching', key, { id: fid, expectedRev: 1, enabled: true }, 'storage');
 
-  const { tick, recheck } = await readVerificationContext(db, studioLearner, q3);
-  const q3Ref = { id: q3, rev: 1 as Revision, accessEpoch: q3Use!.accessEpoch, recheck };
+  const { tick, recheck } = await readVerificationContext(db, studioLearner, q3), q3Ref = { id: q3, rev: 1 as Revision, accessEpoch: q3Use!.accessEpoch, recheck };
   await seedVerification(db, studioLearner, q3Ref, tick, 'content/question-verification', readyVerification(q3Ref, '1'), true);
 
   const injectedProvider = { ...mockProviderSettings({ id: 'w3-mock', baseUrl: 'http://127.0.0.1:3425/v1', model: 'w3-mock-model', reasoningEffort: 'low', apiKey: '' }), allowSearch: false };
-  const spotPayload = { title: '找漏洞', flawedSteps: [{ statement: '第一步代入' }, { statement: '第二步错用连续性' }], plausibleConclusion: '结论 1',
-    checkpoint: { flawedStepNumber: 2, divergencePoint: '第二步', hiddenTrapReason: '连续性未验证', correctionDirection: '先验证连续性' }, sourceIds: [q1] };
-  const bridgePayload = { anchorId: cSolid, headline: '用除法理解极限比值', bridgeExplanation: '先看整数除法再过渡到极限比值',
-    structuralMappings: [{ anchorElement: '被除数', targetElement: '分子', whyItMaps: '同作比值上项' }, { anchorElement: '除数', targetElement: '分母', whyItMaps: '同作比值下项' }],
-    analogyLimits: ['分母趋零不能直接代入'], quickCheckPrompt: 'sin(x)/x 在 x=0 处能否直接代入？' };
+  const spotPayload = { title: '找漏洞', flawedSteps: [{ statement: '第一步代入' }, { statement: '第二步错用连续性' }], plausibleConclusion: '结论 1', checkpoint: { flawedStepNumber: 2, divergencePoint: '第二步', hiddenTrapReason: '连续性未验证', correctionDirection: '先验证连续性' }, sourceIds: [q1] };
+  const bridgePayload = { anchorId: cSolid, headline: '用除法理解极限比值', bridgeExplanation: '先看整数除法再过渡到极限比值', structuralMappings: [{ anchorElement: '被除数', targetElement: '分子', whyItMaps: '同作比值上项' }, { anchorElement: '除数', targetElement: '分母', whyItMaps: '同作比值下项' }], analogyLimits: ['分母趋零不能直接代入'], quickCheckPrompt: 'sin(x)/x 在 x=0 处能否直接代入？' };
   let providerAvailable = true, isPaused = false;
-  const organizer = openOrganizer(db, activity, plan, createStudioCommandHooks(), { paused: async () => isPaused });
-  const transparency = openTransparency(db);
-  const iqdb = openIqdb(db, false, wb.issueBank, content, createStudioCommandHooks(), activity, capture);
-  const pack = w3RoutePack(db, wb.issueBank, {
-    loadProvider: async () => (providerAvailable ? injectedProvider : null),
-    transport: async (_url, reqBody) => ({ content: JSON.stringify(reqBody.includes('masteredAnchors') ? bridgePayload : spotPayload) }),
-  });
+  const organizer = openOrganizer(db, activity, plan, createStudioCommandHooks(), { paused: async () => isPaused }), transparency = openTransparency(db), iqdb = openIqdb(db, false, wb.issueBank, content, createStudioCommandHooks(), activity, capture);
+  const pack = w3RoutePack(db, wb.issueBank, { loadProvider: async () => (providerAvailable ? injectedProvider : null), transport: async (_url, reqBody) => ({ content: JSON.stringify(reqBody.includes('masteredAnchors') ? bridgePayload : spotPayload) }) });
   const { origin: base, close } = await startStudioHttp(db, { organizer, transparency, iqdb, routePacks: [pack] });
-  const api = studioJsonApi<Record<string, unknown>>(base, { strict: true });
-  const get = (path: string) => api('GET', path), post = (path: string, input: unknown) => api('POST', path, input);
+  const api = studioJsonApi<Record<string, unknown>>(base, { strict: true }), get = (path: string) => api('GET', path), post = (path: string, input: unknown) => api('POST', path, input);
   try {
-    const composer = await readFile(new URL('../../../surfaces/web/src/companion.tsx', import.meta.url), 'utf8');
-    const followup = /href="([^"]+)">去「今天」选独立练习<\/a>/u.exec(composer)?.[1];
+    const composer = await readFile(new URL('../../../surfaces/web/src/companion.tsx', import.meta.url), 'utf8'), followup = /href="([^"]+)">去「今天」选独立练习<\/a>/u.exec(composer)?.[1];
     expect(followup).toBe('/today?duration=3min');
-    const page = await fetch(base + followup);
-    const shell = await readFile(new URL('../../../surfaces/web/dist/index.html', import.meta.url), 'utf8').catch(e => { if (e.code !== 'ENOENT') throw e; return undefined; });
+    const page = await fetch(base + followup), shell = await readFile(new URL('../../../surfaces/web/dist/index.html', import.meta.url), 'utf8').catch(e => { if (e.code !== 'ENOENT') throw e; return undefined; });
     if (shell === undefined) { expect(page.status).toBe(404); expect(await page.json()).toMatchObject({ error: '找不到页面，请先构建界面。' }); }
     else { expect(page.status).toBe(200); expect(await page.text()).toBe(shell); }
 
@@ -117,8 +85,7 @@ studioPgTest('W3 host: today campaign/reentry, metacognition, folding, backtrace
     expect((deferredReentry.body.reentryPlan as { filteredRefusedCount: number }).filteredRefusedCount).toBeGreaterThanOrEqual(1);
     expect(((deferredReentry.body.reentryPlan as { probeItems: { conceptId: string }[] }).probeItems).map(p => p.conceptId)).not.toContain(c1);
     const paperLock = id('paperLock');
-    await send('activity.saveWorkbookPaper', 'paperLock', { id: paperLock, data: { title: '锁定手写卷', materialId: null, savedAt: '2026-11-26T08:00:00.000Z',
-      questions: [1, 2, 3, 4].map(i => ({ id: `lq${i}`, kind: 'numeric', prompt: `算 ${i}+1`, answer: i + 1, tolerance: 0, unit: null, explanation: null })) } }, 'storage');
+    await send('activity.saveWorkbookPaper', 'paperLock', { id: paperLock, data: { title: '锁定手写卷', materialId: null, savedAt: '2026-11-26T08:00:00.000Z', questions: [1, 2, 3, 4].map(i => ({ id: `lq${i}`, kind: 'numeric', prompt: `算 ${i}+1`, answer: i + 1, tolerance: 0, unit: null, explanation: null })) } }, 'storage');
     await send('plan.saveRule', 'lock-p1', { id: id('lock-p1'), expectedRev: null, data: { kind: 'lock', date: today.body.day as string, activityId: `${paperLock}@1` } }, 'storage');
     const micro = await get('/api/today?duration=3min');
     expect(micro.status).toBe(200);
@@ -131,21 +98,16 @@ studioPgTest('W3 host: today campaign/reentry, metacognition, folding, backtrace
     expect(await get('/api/memory/overview')).toMatchObject({ status: 200, body: { metacognitiveHabits: expect.any(Array), masteryIllusionAlerts: expect.any(Array), suppressedSingletonsCount: expect.any(Number) } });
     const questions = await get('/api/iqdb/questions');
     expect(questions).toMatchObject({ status: 200, body: { archetypeFolding: { cards: expect.any(Array), standaloneQuestionIds: expect.any(Array) } } });
-    const leaks: string[] = [];
-    const scan = (v: unknown, p: string) => {
+    const leaks: string[] = [], scan = (v: unknown, p: string) => {
       if (Array.isArray(v)) v.forEach((e, i) => scan(e, `${p}[${i}]`));
-      else if (v && typeof v === 'object') for (const [k, e] of Object.entries(v)) {
-        if (k === 'answer' || k === 'solution' || k === 'rubric') leaks.push(p ? `${p}.${k}` : k);
-        scan(e, p ? `${p}.${k}` : k);
-      }
+      else if (v && typeof v === 'object') for (const [k, e] of Object.entries(v)) { if (k === 'answer' || k === 'solution' || k === 'rubric') leaks.push(p ? `${p}.${k}` : k); scan(e, p ? `${p}.${k}` : k); }
     };
     scan(questions.body, '');
     expect(leaks).toEqual([]);
 
     const backtrace = await get(`/api/papers/${paper1}/items/it1/backtrace`);
     expect(backtrace).toMatchObject({ status: 200, body: { target: { questionId: q1 } } });
-    const mistakes = backtrace.body.similarMistakes as { evidence: { attemptId: string; helpExposure: string }; inference: { matchBasis: string[] } }[];
-    const successes = backtrace.body.independentSuccesses as { evidence: { attemptId: string; helpExposure: string } }[];
+    const mistakes = backtrace.body.similarMistakes as { evidence: { attemptId: string; helpExposure: string }; inference: { matchBasis: string[] } }[], successes = backtrace.body.independentSuccesses as { evidence: { attemptId: string; helpExposure: string } }[];
     expect(mistakes.map(r => r.evidence.attemptId).sort()).toEqual([att1, att2, attT].sort());
     expect(mistakes.find(r => r.evidence.attemptId === att1)?.evidence.helpExposure).toBe('solution_seen');
     expect(mistakes.find(r => r.evidence.attemptId === att2)?.evidence.helpExposure).toBe('unknown');
@@ -177,9 +139,8 @@ studioPgTest('W3 host: today campaign/reentry, metacognition, folding, backtrace
 
     const nm = (p: string, body: unknown) => post(`/api/papers/${p}/items/it1/near-miss-verify`, body);
     expect((await nm(paper1, { kind: 'x' })).status).toBe(400);
-    const hit = await nm(paper1, { requestId: 'w3-nm-hit-001' });
+    const hit = await nm(paper1, { requestId: 'w3-nm-hit-001' }), issuedPaperId = (hit.body as { paperId: string }).paperId;
     expect(hit).toMatchObject({ status: 201, watermark: '0', body: { source: 'variant_pool', questionId: q3, paperHref: expect.stringMatching(/^\/papers\//) } });
-    const issuedPaperId = (hit.body as { paperId: string }).paperId;
     expect(await nm(paper1, { requestId: 'w3-nm-hit-001' })).toMatchObject({ status: 201, body: { paperId: issuedPaperId } });
     expect((await nm(paper2, { requestId: 'w3-nm-hit-001' })).status).toBe(409);
     expect((await nm('0000000000000000000000000Z', { requestId: 'w3-nm-hit-001' })).status).toBe(404);

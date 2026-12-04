@@ -16,8 +16,7 @@ import { pendingErasures } from './erasure';
 import { AppShell, destinations } from './shell/AppShell';
 import { TodaySurface } from './today-v2/TodaySurface';
 import { handleSpaNavigation } from './today-v2/shared';
-import { useInbox } from './inbox/inbox-model';
-import type { Duration } from './today-pack';
+import type { Duration } from './today-v2/today-types';
 import type { CompanionCitation } from './workbook-v2';
 
 (() => {
@@ -37,7 +36,8 @@ const PrintPaper = lazy(() => import('./print-paper'));
 const StudioTextbooks = lazy(() => import('./textbook/StudioTextbooks'));
 const IssuedPapers = lazy(() => import('./issued-papers'));
 const WorkbookSurface = lazy(() => import('./workbook-v2').then(m => ({ default: m.WorkbookSurface })));
-const Workbook = lazy(() => import('./workbook').then(m => ({ default: m.Workbook })));
+const PaperList = lazy(() => import('./workbook-v2/PaperList').then(m => ({ default: m.PaperList })));
+const PaperAuthorPage = lazy(() => import('./workbook-v2/PaperAuthorPage').then(m => ({ default: m.PaperAuthorPage })));
 const MaterialsPage = lazy(() => import('./materials-page').then(m => ({ default: m.MaterialsPage })));
 const OnboardingSurface = lazy(() => import('./onboarding').then(m => ({ default: m.OnboardingSurface })));
 const IntakeSurface = lazy(() => import('./today-v2/IntakeSurface').then(m => ({ default: m.IntakeSurface })));
@@ -57,9 +57,64 @@ const WorkspaceLibrary = lazy(() => import('./workspace-records').then(m => ({ d
 const WorkspaceRecord = lazy(() => import('./workspace-records').then(m => ({ default: m.WorkspaceRecord })));
 const Organizer = lazy(() => import('./organizer').then(m => ({ default: m.Organizer })));
 const Mistakes = lazy(() => import('./review').then(m => ({ default: m.Mistakes })));
-const QuestionBank = lazy(() => import('./iqdb').then(m => ({ default: m.QuestionBank })));
-const Today = lazy(() => import('./today').then(m => ({ default: m.Today })));
-const InboxPage = lazy(() => import('./inbox/InboxPage').then(m => ({ default: m.InboxPage })));
+const RetentionPosttests = lazy(() => import('./retention-posttests').then(m => ({ default: m.RetentionPosttests })));
+const VocabRehearsal = lazy(() => import('./today-v2/VocabRehearsal').then(m => ({ default: m.VocabRehearsal })));
+
+function useAiRunning(): boolean {
+  const [running, setRunning] = useState(false);
+  useEffect(() => {
+    let controller: AbortController | undefined;
+    function refresh() {
+      if (document.hidden) return;
+      controller?.abort();
+      const { signal } = (controller = new AbortController());
+      void api<{ running?: { state?: string }[] }>('/ai/activity', { signal, cache: 'no-store' })
+        .then(activity => {
+          if (!signal.aborted) setRunning((activity.running ?? []).some(item => item.state === 'running' || item.state === 'queued'));
+        })
+        .catch(() => { if (!signal.aborted) setRunning(false); });
+    }
+    refresh();
+    const timer = window.setInterval(refresh, 30_000);
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('online', refresh);
+    return () => {
+      controller?.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('online', refresh);
+    };
+  }, []);
+  return running;
+}
+
+function TodayActivityRedirect({ kind, id, rev, onNavigate }: {
+  kind: 'activity' | 'pack'; id: string; rev: number; onNavigate: (href: string, replace?: boolean) => void;
+}) {
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (kind === 'pack') { onNavigate('/today', true); return; }
+    const controller = new AbortController();
+    const query = new URLSearchParams({ kind: 'activity', id, rev: String(rev) });
+    void api<{ kind?: string; id?: string; rev?: number; href?: string }>('/today/open?' + query, { signal: controller.signal })
+      .then(value => {
+        if (controller.signal.aborted) return;
+        if (value.kind === 'activity' && value.id === id && value.rev === rev && typeof value.href === 'string') {
+          const target = new URL(value.href, location.origin);
+          if (target.origin === location.origin && target.pathname !== '/today') {
+            if (/^\/papers\/[0-9A-HJKMNP-TV-Z]{26}$/.test(target.pathname)) target.searchParams.set('from', '/today');
+            onNavigate(target.pathname + target.search + target.hash, true);
+            return;
+          }
+        }
+        setError('活动版本或入口不符。');
+      })
+      .catch(() => { if (!controller.signal.aborted) setError('无法打开这个活动，请返回今天重试。'); });
+    return () => controller.abort();
+  }, [kind, id, rev, onNavigate]);
+  if (error) return <p role="alert">{error} <a href="/today">返回今天</a></p>;
+  return <p role="status">正在打开活动…</p>;
+}
 
 function hasTodayActivity(params: URLSearchParams): boolean {
   const kind = params.get('kind');
@@ -76,7 +131,6 @@ function readRoute() {
 
 function resolveBreadcrumb(path: string, search: string, paperFromToday: boolean): string[] {
   if (path === '/today' || path === '/plan') return ['今天'];
-  if (path === '/inbox') return ['收件箱'];
   if (path === '/memorize') return ['材料', '词书与背诵'];
   if (path === '/memorize/session') return ['材料', '词书与背诵', '背诵'];
   if (path === '/onboarding') return ['快速设置'];
@@ -88,7 +142,7 @@ function resolveBreadcrumb(path: string, search: string, paperFromToday: boolean
     if (params.get('pack')) {
       return params.get('kind') === 'practice' ? ['材料', '内置练习'] : ['材料', '内置讲义'];
     }
-    return params.get('view') === 'iqdb' ? ['材料', '题库'] : ['材料'];
+    return ['材料'];
   }
   if (path === '/materials/workspace') return ['材料', '学习记录'];
   if (path.startsWith('/materials/records/')) return ['材料', '记录详情'];
@@ -170,7 +224,7 @@ function App() {
   const paperDetail = /^\/papers\/[0-9A-HJKMNP-TV-Z]{26}$/.test(path);
   const paperFromToday = paperDetail && new URLSearchParams(routeState.search).get('from') === '/today';
   const memorizeFromToday = path === '/memorize/session' && new URLSearchParams(routeState.search).get('from') === '/today';
-  const active = paperFromToday || memorizeFromToday || path === '/inbox' ? '/today' :
+  const active = paperFromToday || memorizeFromToday ? '/today' :
     path === '/classroom' || path.startsWith('/classroom/') ? '/classroom' :
     path === '/companion' ? '/companion' :
     ['/materials','/papers','/practice','/intake','/notes','/review','/textbooks','/memorize'].some(group => path === group || path.startsWith(group+'/'))
@@ -185,19 +239,18 @@ function App() {
   const [textbookVersion, setTextbookVersion] = useState(0);
   const [notice, setNotice] = useState('');
   const opener = useRef<HTMLElement | null>(null);
-  const catalogOnly = path === '/materials' && new URLSearchParams(routeState.search).get('view') === 'iqdb';
   const posttest = path === '/today' ? new URLSearchParams(routeState.search).get('posttest') : null;
   const [aiActivityRequest, setAiActivityRequest] = useState(0);
   const [companionCitation, setCompanionCitation] = useState<
     | { title: string; text: string; topic?: string; seq: number; currentObject?: import('./current-record').CurrentObject | undefined; focusLabel?: string | undefined }
     | undefined
   >(undefined);
-  const needsOverview = !printPaperMatch && !catalogOnly && posttest === null && !paperDetail;
+  const needsOverview = !printPaperMatch && posttest === null && !paperDetail;
   const library = useResource<Workspace>(needsOverview ? '/workspace' : null);
   const chats = useResource<ChatLink[]>(needsOverview ? '/conversations' : null);
-  const settings = useResource<Settings>(!printPaperMatch && !catalogOnly && posttest === null ? '/settings' : null);
+  const settings = useResource<Settings>(!printPaperMatch && posttest === null ? '/settings' : null);
   const onboarding = useResource<OnboardingStatus>(needsOverview ? '/onboarding/status' : null);
-  const inbox = useInbox(path);
+  const aiRunning = useAiRunning();
   const todayParamsObj = path === '/today' ? new URLSearchParams(routeState.search) : null;
   const shouldGateTodayToOnboarding =
     path === '/today' &&
@@ -287,7 +340,20 @@ function App() {
     );
   else if (path === '/today') {
     const params = todayParamsObj!;
-    if (posttest !== null || hasTodayActivity(params)) content = <Today key={routeKey} />;
+    const modeParam = params.get('mode');
+    const mode = modeParam === 'one-hand' || modeParam === 'voice' ? modeParam : 'any';
+    const durationParam = params.get('duration');
+    const duration: Duration | undefined =
+      durationParam === '3min' || durationParam === '5min' || durationParam === '15min' || durationParam === '30min+' || durationParam === '45min+' ? durationParam : undefined;
+    if (posttest !== null) content = <RetentionPosttests key={routeKey} selected={posttest} />;
+    else if (hasTodayActivity(params)) {
+      const kind = params.get('kind');
+      const id = params.get('id')!;
+      const rev = Number(params.get('rev'));
+      content = kind === 'vocab'
+        ? <VocabRehearsal key={routeKey} id={id} rev={rev} mode={mode} duration={duration} />
+        : <TodayActivityRedirect key={routeKey} kind={kind === 'pack' ? 'pack' : 'activity'} id={id} rev={rev} onNavigate={navigate} />;
+    }
     else if (checkingOnboarding) content = <p role="status">正在准备学习空间…</p>;
     else if (redirectTodayToOnboarding) content = (
       <OnboardingSurface
@@ -304,11 +370,6 @@ function App() {
       />
     );
     else {
-      const modeParam = params.get('mode');
-      const mode = modeParam === 'one-hand' || modeParam === 'voice' ? modeParam : 'any';
-      const durationParam = params.get('duration');
-      const duration: Duration | undefined =
-        durationParam === '3min' || durationParam === '5min' || durationParam === '15min' || durationParam === '30min+' || durationParam === '45min+' ? durationParam : undefined;
       content = (
         <TodaySurface
           key={surfaceKey}
@@ -335,7 +396,6 @@ function App() {
       }}
     />
   );
-  else if (catalogOnly) content = <QuestionBank />;
   else if (builtinPack) content = builtinPack.kind === 'practice' ? <StarterPractice pack={builtinPack} /> : <StarterLesson pack={builtinPack} />;
   else if (path === '/materials') content = (
     <MaterialsPage
@@ -362,13 +422,18 @@ function App() {
   else if (path === '/intake') content = (
     <IntakeSurface onNavigate={navigate} onMaterialSaved={library.reload} />
   );
-  else if (path === '/inbox') content = <InboxPage key="inbox" inbox={inbox} />;
   else if (path === '/review') content = <Mistakes />;
   else if (path === '/papers/issued') content = <IssuedPapers />;
   else if (path === '/papers' || path.startsWith('/papers/')) {
     const id = path.slice('/papers/'.length);
-    if (id && id !== 'new' && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) {
-      content = (
+    if (!id) content = <PaperList />;
+    else if (id === 'new') {
+      content = !library.data ? <ReadState resource={library} /> : (
+        <PaperAuthorPage materials={library.data.materials ?? []} onNavigate={navigate} />
+      );
+    } else {
+      content = <>
+        {!paperDetail && <a className="text-button" href={'/papers/' + id + '/print'}>打开打印版</a>}
         <WorkbookSurface
           key={id}
           paperId={id}
@@ -377,11 +442,6 @@ function App() {
           onNavigateQuestion={navigate}
           modelSettings={settings}
         />
-      );
-    } else {
-      content = id === 'new' && !library.data ? <ReadState resource={library} /> : <>
-        {id && id !== 'new' && <a className="text-button" href={'/papers/'+id+'/print'}>打开打印版</a>}
-        <Workbook key={path} modelSettings={settings} onNavigate={navigate} {...(id ? {id} : {})} materials={library.data?.materials ?? []} />
       </>;
     }
   }
@@ -476,8 +536,7 @@ function App() {
         onNavigate={href => navigate(href)}
         onOpenSettings={() => open('settings')}
         aiActivityRequest={aiActivityRequest}
-        inboxCount={inbox.items.length}
-        running={inbox.running}
+        running={aiRunning}
         companionCitation={companionCitation}
         onSavedMaterial={href => {
           library.reload();

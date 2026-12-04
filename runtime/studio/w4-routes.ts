@@ -1,5 +1,5 @@
 import {
-  factId, isFactUnavailable, type Db, type FactSnapshot, type Json,
+  factId, isFactUnavailable, type Db, type Json,
   type DbTransaction, type ReadTransaction, type Revision, type Tick,
 } from '../../kernel/src/host-api.ts';
 import { readRetrievalTierCounts } from '../../kernel/src/retrieval-tiers.ts';
@@ -8,24 +8,19 @@ import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { buildKbGardeningPlan } from '../../modules/companion/kb-gardening.ts';
 import {
   bindEffectiveSlotRead, classifyGardeningError, executeGardeningCommands, gardeningOwnerId, loadGardeningInbox, makeContentVerifier,
-  gardeningHealth, parseGardeningActionRequest, parseGardeningUndoRequest, readQuestionStateRev, runGardeningActions, runGardeningUndo, runSilentGardeningPass, type SilentPorts,
+  gardeningHealth, parseGardeningUndoRequest, readQuestionStateRev, runGardeningUndo, runSilentGardeningPass, type SilentPorts,
   scanKbHostContent, type GardeningCommandSpec, type VerifyContentUse,
 } from '../../modules/companion/kb-gardening-host.ts';
-import {
-  createNotionFlowInclude, evaluatePlaybookHost, loadPlaybookRetireContext, readLivingMineRadarHost, scanPlaybookEntries,
-} from '../../modules/companion/living-mine-host.ts';
 import { captureSourceType } from '../../modules/capture/source.ts';
 import { transcribeSpeech } from '../../executors/teaching/speech-transcription.ts';
 import { endpointDigest, openStudioEndpointHost, readJsonBody, requestError, type RoutePack } from './endpoint-kit.ts';
 import { openTransparency } from './transparency.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
-import { createNotionReader, notionReadScope, NotionReadUnconfirmed, verifyNotionFact, type CheckNotionRead } from './notion.ts';
-import { loadAuthorizedRecordFlowSnapshot } from './record-flow.ts';
-import { currentResearchSettings } from './research-sources.ts';
+import { createNotionReader, notionReadScope, NotionReadUnconfirmed, type CheckNotionRead } from './notion.ts';
 import { studioLearner } from './identity.ts';
 
 type GardeningDeps = { readonly carePause: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> }; readonly content: LoadedModule; readonly learner: LoadedModule; readonly companion?: LoadedModule };
-/** W4 thin host routes: kb gardening inbox/actions/undo plus living-mine radar and playbook effectiveness reads. */
+/** W4 thin host routes: speech transcription, exam forecast, kb gardening undo, and silent gardening. */
 function openGardeningHost(db: Db, deps: GardeningDeps) {
   const errChecks = { isUnavailable: isFactUnavailable, isNotionUnconfirmed: (e: unknown) => e instanceof NotionReadUnconfirmed };
   const host = openStudioEndpointHost(db, error => classifyGardeningError(error, errChecks));
@@ -40,11 +35,8 @@ function openGardeningHost(db: Db, deps: GardeningDeps) {
     });
   };
 
-  const loadInboxResolved = async (tx: ReadTransaction, check: CheckNotionRead) => {
-    const verify = verifierFor(tx, check);
-    const pb = await loadPlaybookRetireContext(tx, verify, await deps.carePause.paused(tx));
-    return loadGardeningInbox(tx, verify, pb.proposals, pb.stickyIds, buildKbGardeningPlan);
-  };
+  const loadInboxResolved = async (tx: ReadTransaction, check: CheckNotionRead) =>
+    loadGardeningInbox(tx, verifierFor(tx, check), [], new Set(), buildKbGardeningPlan);
 
   const executeCommands = (tx: ReadTransaction, requestKey: string, specs: readonly GardeningCommandSpec[]) =>
     executeGardeningCommands(host.boundHandler([deps.content, deps.learner, ...(deps.companion ? [deps.companion] : [])], createStudioCommandHooks({}), tx as never,
@@ -54,15 +46,6 @@ function openGardeningHost(db: Db, deps: GardeningDeps) {
     kit.raw('POST', '/api/speech/transcribe', async (req, res) => kit.runAbortable(res, async signal =>
       transcribeSpeech(await readJsonBody(req), signal, requestError)));
     kit.get('/api/plan/exam-forecast', openTransparency(db).examForecast);
-    kit.get('/api/kb/gardening', () => host.readNotion(async (tx, check) => (await loadInboxResolved(tx, check)).plan));
-
-    kit.offline('/api/kb/gardening/actions', host.offlineNotion(
-      parseGardeningActionRequest,
-      async (tx, check) => { await loadInboxResolved(tx, check); },
-      (tx, check, parsed) => runGardeningActions(tx,
-        { loadInbox: inner => loadInboxResolved(inner, check), executeCommands, recordEffect: bindStudioSessionEffectWriter(tx, gardeningOwnerId), questionStateRev: readQuestionStateRev },
-        { ...parsed, effectDigest: endpointDigest(parsed.effectInput as Json) }),
-    ));
 
     kit.offline('/api/kb/gardening/undo', host.offlineNotion(
       parseGardeningUndoRequest,
@@ -72,19 +55,6 @@ function openGardeningHost(db: Db, deps: GardeningDeps) {
         async inner => new Map((await scanKbHostContent(inner, verifierFor(inner, check))).entries) as never,
         { ...parsed, effectDigest: endpointDigest(parsed.effectInput as Json) }),
     ));
-
-    kit.get('/api/research/radar', () => host.readNotion(async (tx, check) => {
-      const verify = verifierFor(tx, check);
-      const kbEntropyRadar = buildKbGardeningPlan((await scanKbHostContent(tx, verify)).snapshot).radar;
-      const gate = createNotionFlowInclude<FactSnapshot>(fact => verifyNotionFact(tx, fact, 'storage', check, true), errChecks);
-      const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage', include: gate.include });
-      gate.assertConfirmed();
-      return readLivingMineRadarHost(tx, { snap, carePaused: await deps.carePause.paused(tx), kbEntropyRadar, verifyContent: verify,
-        pace: (await currentResearchSettings(tx))?.pace ?? 'standard' });
-    }));
-
-    kit.get('/api/research/playbooks/effectiveness', () => host.readNotion(async (tx, check) =>
-      evaluatePlaybookHost(await scanPlaybookEntries(tx, verifierFor(tx, check)), await deps.carePause.paused(tx))));
   };
   return { routes, loadInboxResolved, executeCommands };
 }

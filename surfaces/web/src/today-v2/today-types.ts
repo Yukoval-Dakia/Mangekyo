@@ -1,5 +1,18 @@
 import type { LongBreakReentryPlanWire } from '@mangekyo/kernel';
-import type { ActivityRef, Duration } from '../today-pack';
+
+export type ActivityRef = { kind: 'activity' | 'pack' | 'material' | 'vocab'; id: string; rev: number };
+export type Duration = '3min' | '5min' | '15min' | '30min+' | '45min+';
+export function todayParams(mode: string, duration?: Duration) {
+  return new URLSearchParams({ mode, ...(duration && { duration }) });
+}
+export function openLink(ref: ActivityRef, mode: string, duration?: Duration) {
+  if (ref.kind === 'material') return '/materials/saved/' + encodeURIComponent(ref.id);
+  const params = todayParams(mode, duration);
+  params.set('kind', ref.kind);
+  params.set('id', ref.id);
+  params.set('rev', String(ref.rev));
+  return '/today?' + params;
+}
 
 export type ResumeBreadcrumbSnapshot = {
   readonly id: string;

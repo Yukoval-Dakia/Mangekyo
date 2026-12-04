@@ -1,86 +1,20 @@
-import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
-import type {
-  WorkbookDetail,
-  WorkbookSummary,
-  WorkbookSourceQuestionRef,
-} from '../../../modules/activity/workbook-values.ts';
-import { fixedLink } from './concept-reading';
-import { api, ApiError, remember, remembered, requestId, type Settings } from './api';
-import { PageTitle, ReadState, useResource, type Material, type Resource } from './workspace';
-import { SealedPracticeAuthor } from './sealed-practice';
-import { navigateInternalHref } from './shared/safe-navigation';
-import './workbook.css';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { fixedLink } from '../concept-reading';
+import { api, ApiError, remember, remembered, requestId } from '../api';
+import { PageTitle, type Material } from '../workspace';
+import { SealedPracticeAuthor } from '../sealed-practice';
+import { navigateInternalHref } from '../shared/safe-navigation';
+import '../workbook.css';
 
-const WorkbookSurface = lazy(() => import('./workbook-v2').then((m) => ({ default: m.WorkbookSurface })));
-
-export type WorkbookProps = {
-  modelSettings: Resource<Settings>;
-  id?: string;
-  materials: Material[];
-  onNavigate?: ((href: string) => void) | undefined;
-};
-
-function dateLabel(value: string): string {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? value
-    : new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(date);
-}
-
-export function PaperList({ embedded = false }: { embedded?: boolean }) {
-  const papers = useResource<WorkbookSummary[]>('/papers');
-  return (
-    <>
-      {embedded ? <h2>我的试卷</h2> : <PageTitle title="我的试卷" />}
-      <div className="workbook-list-actions">
-        <a className="m3-btn m3-btn--filled m3-btn--sm" href="/papers/new">新建试卷</a>
-        {embedded ? <a className="m3-btn m3-btn--tonal m3-btn--sm" href="/review">错题本</a> : (
-          <>
-            <a className="m3-btn m3-btn--tonal m3-btn--sm" href="/materials?view=iqdb">从题库选题</a>
-            <a className="m3-btn m3-btn--tonal m3-btn--sm" href="/materials/workspace?kind=question">同伴存入的题目</a>
-          </>
-        )}
-        <a className="m3-btn m3-btn--tonal m3-btn--sm" href="/papers/issued">打印纸卷</a>
-      </div>
-      <ReadState resource={papers} />
-      {papers.data && (
-        <div className="workbook-list">
-          {papers.data.map((paper) => (
-            <a key={paper.id} className="workbook-card" href={`/papers/${encodeURIComponent(paper.id)}`}>
-              <span className="workbook-card-main">
-                <strong>{paper.title}</strong>
-                <small>
-                  {paper.questionCount} 题
-                  {paper.sourceTitle ? ` · 来源：${paper.sourceTitle}` : ''}
-                  {paper.attemptCount ? ` · 已作答 ${paper.attemptCount} 次` : ''}
-                </small>
-              </span>
-              <span className="workbook-card-meta">
-                <strong>{paper.attemptCount ? '回看作答' : '开始作答'}</strong>
-                <small>{dateLabel(paper.lastAttemptAt ?? paper.savedAt)}</small>
-              </span>
-            </a>
-          ))}
-          {!papers.data.length && (
-            <div className="empty">
-              <h2>还没有试卷</h2>
-              <p>从任意学科自由组题，保存后可以反复练习。</p>
-            </div>
-          )}
-        </div>
-      )}
-    </>
-  );
-}
-
+type SourceQuestionRef = { readonly id: string; readonly rev: number };
 type NumericEditor = { kind: 'numeric'; prompt: string; answer: string; tolerance: string; unit: string; explanation: string };
 type ExactEditor = { kind: 'exact'; prompt: string; answerLines: string; selfCheck: boolean; explanation: string };
 type RubricEditor = { kind: 'rubric'; prompt: string; rubric: string; explanation: string };
-type EditorQuestion = (NumericEditor | ExactEditor | RubricEditor) & { sourceQuestionRef?: WorkbookSourceQuestionRef };
+type EditorQuestion = (NumericEditor | ExactEditor | RubricEditor) & { sourceQuestionRef?: SourceQuestionRef };
 type PaperEditorDraft = { requestId: string; title: string; materialId: string | null; questions: EditorQuestion[] };
 type PaperProposal = { title?: unknown; materialId?: unknown; questions?: unknown };
 
-function QuestionSource({ source, sealedPractice }: { source: WorkbookSourceQuestionRef; sealedPractice?: boolean }) {
+function QuestionSource({ source, sealedPractice }: { source: SourceQuestionRef; sealedPractice?: boolean }) {
   return (
     <p className="workbook-source-note">
       {sealedPractice ? (
@@ -117,7 +51,7 @@ function proposalFromSession(materials: Material[]): PaperEditorDraft | null {
     const materialId = typeof proposal.materialId === 'string' && materials.some((m) => m.id === proposal.materialId)
       ? proposal.materialId : null;
     const questions: EditorQuestion[] = proposal.questions.map((entry, idx) => {
-      const row = entry as { prompt?: unknown; answer?: unknown; rubric?: unknown; sourceQuestionRef?: WorkbookSourceQuestionRef } | null;
+      const row = entry as { prompt?: unknown; answer?: unknown; rubric?: unknown; sourceQuestionRef?: SourceQuestionRef } | null;
       const prompt = row && typeof row.prompt === 'string' ? row.prompt : '';
       const answer = row && typeof row.answer === 'string' ? row.answer : '';
       if (!prompt) throw new Error(`第 ${idx + 1} 道题目缺少题面。`);
@@ -145,7 +79,7 @@ function storedEditorDraft(): PaperEditorDraft | null {
   } catch { return null; }
 }
 
-function AuthorPage({ materials, onNavigate }: Pick<WorkbookProps, 'materials' | 'onNavigate'>) {
+export function PaperAuthorPage({ materials, onNavigate }: { materials: Material[]; onNavigate?: ((href: string) => void) | undefined }) {
   const queryMaterial = new URLSearchParams(location.search).get('material');
   const proposalMode = new URLSearchParams(location.search).get('proposal') === '1';
   const [draft, setDraft] = useState<PaperEditorDraft>(() => {
@@ -215,7 +149,7 @@ function AuthorPage({ materials, onNavigate }: Pick<WorkbookProps, 'materials' |
         return { kind: 'exact', sourceQuestionRef: q.sourceQuestionRef, prompt: q.prompt, answers, selfCheck: q.selfCheck, explanation: q.explanation };
       });
       setBusy(true);
-      const paper = await api<WorkbookDetail>('/papers', {
+      const paper = await api<{ id: string }>('/papers', {
         method: 'POST',
         body: { requestId: draft.requestId, title: draft.title, materialId: draft.materialId, questions },
       });
@@ -346,26 +280,4 @@ function AuthorPage({ materials, onNavigate }: Pick<WorkbookProps, 'materials' |
       </form>
     </>
   );
-}
-
-export function PaperDetail({
-  paperId,
-  modelSettings,
-  singleQuestionOnly = false,
-}: {
-  paperId: string;
-  modelSettings?: Resource<Settings>;
-  singleQuestionOnly?: boolean;
-}) {
-  return (
-    <Suspense fallback={<p role="status">正在打开试卷…</p>}>
-      <WorkbookSurface paperId={paperId} modelSettings={modelSettings} singleQuestionOnly={singleQuestionOnly} />
-    </Suspense>
-  );
-}
-
-export function Workbook({ id, materials, modelSettings, onNavigate }: WorkbookProps) {
-  if (id === undefined) return <PaperList />;
-  if (id === 'new') return <AuthorPage materials={materials} onNavigate={onNavigate} />;
-  return <PaperDetail paperId={id} modelSettings={modelSettings} />;
 }

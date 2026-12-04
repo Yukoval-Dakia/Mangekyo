@@ -14,50 +14,29 @@ import { openStudioTestConfig } from './fixtures/studio-config.ts';
 describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
   let db: Parameters<typeof openIntake>[0], intake: ReturnType<typeof openIntake>, origin = '', modelOrigin = '';
   let config: ReturnType<typeof openStudioTestConfig>;
-  const setModel = (model: string) => config.writeSettings({
-    version: 2, activeProviderId: 'studio', mcpServers: [], allowSearch: false,
-    providers: [{ id: 'studio', label: 'Studio', baseUrl: modelOrigin, protocol: 'openai', model, reasoningEffort: 'default', apiKey: 'test-key' }],
-  });
+  const setModel = (model: string) => config.writeSettings({ version: 2, activeProviderId: 'studio', mcpServers: [], allowSearch: false, providers: [{ id: 'studio', label: 'Studio', baseUrl: modelOrigin, protocol: 'openai', model, reasoningEffort: 'default', apiKey: 'test-key' }] });
   const modelRequests: unknown[] = [];
-  const ocr = {
-    version: 'vision-paper-ocr-v1', paperTitle: '视觉试卷', subject: '数学', pageNote: null,
-    questions: [{ index: 1, number: '1', questionType: 'calculation', stem: '计算 $\\frac{1}{2}$', options: [],
-      studentAnswer: { status: 'present', text: '$\\frac{1}{2}$' }, redInk: { verdict: 'correct', marks: [], correction: null, score: '1' }, unclearSegments: [] }],
-    freeformText: null, warnings: [],
-  };
+  const ocr = { version: 'vision-paper-ocr-v1', paperTitle: '视觉试卷', subject: '数学', pageNote: null, questions: [{ index: 1, number: '1', questionType: 'calculation', stem: '计算 $\\frac{1}{2}$', options: [], studentAnswer: { status: 'present', text: '$\\frac{1}{2}$' }, redInk: { verdict: 'correct', marks: [], correction: null, score: '1' }, unclearSegments: [] }], freeformText: null, warnings: [] };
   aroundAll(run => withLearnerDatabase(studioLearner, async database => {
-    db = database;
-    config = openStudioTestConfig('mangekyo-intake-vision-', { MANGEKYO_VISION_OCR_BASE_URL: '' }, { intake: true });
+    db = database; config = openStudioTestConfig('mangekyo-intake-vision-', { MANGEKYO_VISION_OCR_BASE_URL: '' }, { intake: true });
     const [capture, content] = await loadStudioTestModules('capture', 'content');
     intake = openIntake(db, capture, content);
     const api = testIntakeServer(() => intake);
     const model = await startMockServer((_req, res, raw) => {
       if (!raw) { res.writeHead(400).end(); return; }
-      modelRequests.push(JSON.parse(raw));
-      res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify({ model: 'vision-strong', choices: [{ message: { content: JSON.stringify(ocr) } }],
-        usage: { prompt_tokens: 1200, completion_tokens: 340, total_tokens: 1540 } }));
+      modelRequests.push(JSON.parse(raw)); res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ model: 'vision-strong', choices: [{ message: { content: JSON.stringify(ocr) } }], usage: { prompt_tokens: 1200, completion_tokens: 340, total_tokens: 1540 } }));
     });
-    try {
-      origin = `http://127.0.0.1:${await listenLoopback(api)}`;
-      modelOrigin = model.origin;
-      await run();
-    } finally {
-      if (api.listening) await closeServer(api);
-      await model.close();
-      config.close();
-    }
+    try { origin = `http://127.0.0.1:${await listenLoopback(api)}`; modelOrigin = model.origin; await run(); }
+    finally { if (api.listening) await closeServer(api); await model.close(); config.close(); }
   }));
 
   const postForm = async (path: string, form: FormData) => {
     const started = Date.now(), response = await fetch(origin + path, { method: 'POST', body: form });
     return { response, elapsed: Date.now() - started, receipt: await response.json() as IntakeMetadata };
   };
-  const capture = (requestId: string) => postForm('/api/intake',
-    uploadForm({ requestId, deletionWatermark: '0', purposePreset: 'learning' }, [{ filename: 'paper.png', content: png, mediaType: 'image/png' }]));
-  const capturePages = (requestId: string, pages: readonly Buffer[], extraction?: string) => postForm('/api/intake',
-    uploadForm({ requestId, deletionWatermark: '0', purposePreset: 'learning', extraction },
-      pages.map((content, i) => ({ field: 'files', filename: `p${i + 1}.png`, mediaType: 'image/png', content: new Uint8Array(content) }))));
+  const capture = (requestId: string) => postForm('/api/intake', uploadForm({ requestId, deletionWatermark: '0', purposePreset: 'learning' }, [{ filename: 'paper.png', content: png, mediaType: 'image/png' }]));
+  const capturePages = (requestId: string, pages: readonly Buffer[], extraction?: string) => postForm('/api/intake', uploadForm({ requestId, deletionWatermark: '0', purposePreset: 'learning', extraction }, pages.map((content, i) => ({ field: 'files', filename: `p${i + 1}.png`, mediaType: 'image/png', content: new Uint8Array(content) }))));
   const localOk = async () => ({ status: 'ok' as const, method: 'vision' as const, text: '本地识别', error: null, warnings: [], pages: 1, truncated: false, characterCount: 4 });
   async function workFor() {
     let selected: WorkRef | undefined;

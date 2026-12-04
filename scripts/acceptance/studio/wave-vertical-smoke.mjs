@@ -151,7 +151,6 @@ const WAVE_PROBES = [
     if (!question?.id) return { skip: '试卷没有题目 ID，跳过只读回溯' };
     return okJson(await json(ctx, `/api/papers/${encodeURIComponent(summary.id)}/items/${encodeURIComponent(question.id)}/backtrace`), 'backtrace', record);
   }},
-  { wave: 'w4', name: 'GET /api/kb/gardening', run: async ctx => okJson(await json(ctx, '/api/kb/gardening'), '/api/kb/gardening') },
   { wave: 'w5', name: 'GET /api/study-method-templates', run: async ctx => okJson(await json(ctx, '/api/study-method-templates'), '/api/study-method-templates') },
   { wave: 'w5', name: 'GET /api/classrooms?status=active', run: async ctx => okJson(await json(ctx, '/api/classrooms?status=active'), '/api/classrooms') },
 ];

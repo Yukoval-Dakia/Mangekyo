@@ -7,9 +7,8 @@ import { readFrozenQuestionText, readSubmittedFeedback } from '@mangekyo/module-
 import { importVocabDeckCommand, updateVocabDeckCommand, vocabDeck, vocabDeckType } from '@mangekyo/module-content/facts/vocab-deck';
 import { readMistakeCrystals } from '../../modules/companion/mistake-crystal-read.ts';
 import { extractMemorizeFlowContext, memorizeCard, memorizeDay, memorizeLimit, memorizeMarkReceipt, memorizeUlid, memorizeWriteError, prepareCompletePlan, prepareMarkPlan, prepareVocabEncounterPlan, prepareWithdrawPlan } from '../../modules/learner/memorize-host-prepare.ts';
-import { mergeMistakeMicrocardRows, readMemorizeConfusableMap, readMemorizeOverview, readMemorizeQueue, readMemorizeSessionRows } from '../../modules/learner/memorize-read.ts';
+import { mergeMistakeMicrocardRows, readMemorizeConfusableMap, readMemorizeOverview, readMemorizeQueue, readMemorizeSessionRows, readVocabEncounterSchedules } from '../../modules/learner/memorize-read.ts';
 import { eraseVocabDeckPlan } from '../../modules/learner/memorize-erasure.ts';
-import { vocabScheduleId } from '../../modules/learner/memorize-schedule.ts';
 import { projectFaultMicrocardDrips } from '../../modules/plan/asymmetric-recipe.ts';
 import { planRule, planRuleType, revokedDripIdsFromRules, type PlanRule } from '../../modules/plan/rules.ts';
 import { composeMemorizeSession } from '../../modules/plan/vocab-deck-practice.ts';
@@ -86,7 +85,7 @@ export function openMemorize(db: Db, hooks: CommandHooks = createStudioCommandHo
   const encounter = (input: Record<string, unknown>, watermark?: string) => host.lockedTx(async tx => {
     const plan = prepareVocabEncounterPlan(input, fail);
     if (!(await host.read(tx, purpose).fact(plan.id, { mode: 'following' }).catch(missing))) await run(tx, plan, plan.requestId, watermark);
-    const value = (await host.read(tx, purpose).fact(vocabScheduleId(plan.input.key), { mode: 'following' }).catch(missing))?.value as { level?: number; dueDay?: string; lapseStreak?: number } | undefined;
+    const value = (await readVocabEncounterSchedules(tx)).get(plan.input.key);
     return { key: plan.input.key, level: value?.level ?? 0, dueDay: value?.dueDay ?? plan.input.day, ...(typeof value?.lapseStreak === 'number' ? { lapseStreak: value.lapseStreak } : {}) };
   });
   const previewImport = async (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => {

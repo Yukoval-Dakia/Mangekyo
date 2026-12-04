@@ -8,7 +8,7 @@ import { RefreshIcon } from './materials-v2/ProvenanceWidgets';
 import type { CompanionCitationPayload, NormalizedMasteryState, PracticeQuestionPayload } from './materials-v2/types';
 import { KnowledgeGraphView } from './knowledge-graph/KnowledgeGraphView';
 import type { KnowledgeGraphNode } from './knowledge-graph/types';
-import { PaperList } from './workbook';
+import { PaperList } from './workbook-v2/PaperList';
 import { Organizer } from './organizer';
 import { useResource, type Material, type Resource } from './workspace';
 import type { CompanionCitation } from './today-v2';

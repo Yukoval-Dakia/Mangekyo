@@ -10,9 +10,6 @@
     "./memory-review": "./memory-review.ts",
     "./facts/memory-overview": "./memory-overview.ts",
     "./facts/memory-slice": "./memory-slice.ts",
-    "./kb-gardening": "./kb-gardening.ts",
-    "./living-mine-radar": "./living-mine-radar.ts",
-    "./facts/living-mine-radar": "./living-mine-radar.ts",
     "./facts/ai-activity": "./ai-activity.ts"
   },
   "dependencies": {
