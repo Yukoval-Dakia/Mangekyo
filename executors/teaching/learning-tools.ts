@@ -43,6 +43,7 @@ export type PersistedCalcArtifact = {
   readonly previewSummary?: string;
 };
 export type LearningTools = {
+  readonly freezeDiscoveredTools?: boolean;
   definitions: Definitions<HostedRead | Exclude<HostedWrite, 'save_belief'>> & Partial<Definitions<OnDemandTool | 'mount_artifact'>>;
   execute(name: HostedTool, args: ToolArgs, context: { step: number; handles: Readonly<Record<string, ResultHandle>>; receiveImage: ReceiveStudyImage; priorRead: Promise<unknown> }): Promise<LearningResult>;
   writeKeys(name: HostedWrite | OnDemandTool | 'mount_artifact', args: ToolArgs): readonly string[];
@@ -433,7 +434,7 @@ export function buildLearningToolSpecs(
     },
   };
   const findToolsMarker: ToolSpec = {
-    name: 'find_tools', description: '按任务关键词或准确名称查找本轮已授权的按需工具。匹配工具的参数定义将加入本轮后续请求并保持可用。',
+    name: 'find_tools', description: '按任务关键词或准确名称查找本轮已授权的按需工具。匹配工具的参数定义在结果中返回，之后用 call_discovered_tool 传入工具名与参数对象调用。',
     parameters: { type: 'object', properties: { query: { type: 'string', minLength: 1, maxLength: 500 } }, required: ['query'], additionalProperties: false },
     access: 'read', journaled: false, label: '查找可用工具', async execute() { return ''; },
   };

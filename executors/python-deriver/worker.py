@@ -9,12 +9,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from schema_validation import DERIVERS, is_cognition_result, is_evidence_slice
 
 
+# Local method routes awaiting canonical schema re-signing. The frozen
+# schema.json registry only knows intervention-lift@1; the v2 residue engine
+# ships in this lane and must be registered in the canonical contract before
+# the re-sign lands.
+LOCAL_DERIVERS = {"learner/intervention-lift@2": "intervention-lift@2"}
+
+
 def handle(request):
     if not isinstance(request, dict) or not isinstance(request.get("id"), str):
         return {"id": None, "error": "invalid request"}
     request_id = request["id"]
     deriver = request.get("deriver")
     version = DERIVERS.get(deriver) if isinstance(deriver, str) else None
+    if version is None and isinstance(deriver, str):
+        version = LOCAL_DERIVERS.get(deriver)
     extra_keys = request.keys() - {"id", "deriver", "input"}
     prior_bundle_mode = request.get("priorBundle") if "priorBundle" in extra_keys else None
     if version is None or not {"id", "deriver", "input"}.issubset(request.keys()) or (extra_keys and extra_keys != {"priorBundle"}):
@@ -27,6 +36,11 @@ def handle(request):
         if version == "intervention-lift@1":
             from intervention_lift import derive
             return {"id": request_id, "value": derive(evidence, method_version=version)}
+        if version == "intervention-lift@2":
+            from intervention_lift import derive2, is_lift2_input
+            if not is_lift2_input(evidence):
+                return {"id": request_id, "error": "invalid intervention-lift@2 input"}
+            return {"id": request_id, "value": derive2(evidence, method_version=version)}
         if version == "plan/exam-pacing@1":
             import exam_pacing
             if not exam_pacing.is_pacing_input(evidence):

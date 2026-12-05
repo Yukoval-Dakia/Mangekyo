@@ -202,10 +202,19 @@ const MODEL_CATALOG: readonly CatalogRule[] = [
   },
 ];
 
-export function inferModelCapabilities(modelId: string, protocol: ProviderProtocol = 'openai'): ModelCapabilities {
+function catalogRule(modelId: string): CatalogRule | undefined {
   const bare = stripRoutingPrefix(modelId);
   const fullLower = modelId.trim().toLowerCase();
-  const matched = MODEL_CATALOG.find(rule => rule.match.test(bare) || rule.match.test(fullLower));
+  return MODEL_CATALOG.find(rule => rule.match.test(bare) || rule.match.test(fullLower));
+}
+
+export function hasCatalogModel(modelId: string): boolean {
+  return catalogRule(modelId) !== undefined;
+}
+
+export function inferModelCapabilities(modelId: string, protocol: ProviderProtocol = 'openai'): ModelCapabilities {
+  const bare = stripRoutingPrefix(modelId);
+  const matched = catalogRule(modelId);
   const base: Omit<ModelCapabilities, 'source'> = matched
     ? { ...matched.caps }
     : {

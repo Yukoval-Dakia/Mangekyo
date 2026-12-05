@@ -1,7 +1,9 @@
 import { Icon } from '../icons';
 import { ResearchSettings } from '../research';
 import { forTask, taskLabels, type ModelTask } from '../model-route';
+import { callModelName, callRoutingDetails, type AiActivity } from '../shell/aiActivity';
 import { Button, EmptyState, SurfaceCard } from '../ui';
+import { useResource } from '../workspace';
 import type { ModelBudgetPanelProps } from './types';
 
 function CompanionModelCard({
@@ -59,9 +61,20 @@ function CompanionModelCard({
 }
 
 export function ModelBudgetPanel({ settings, onOpenSettings }: ModelBudgetPanelProps) {
+  const activity = useResource<AiActivity>('/ai/activity');
+  const playbooks = useResource<{ entries: readonly { status: string }[] }>('/research/playbooks/effectiveness');
+  const mandates = useResource<{ id: string }[]>('/research/standing-directives');
+  const calls = activity.data?.usage.recentCalls.filter(call => call.cacheHitRate != null || call.fallbackHop != null).slice(0, 4);
   return (
     <div className="me-v2-stack">
       <CompanionModelCard settings={settings} onOpenSettings={onOpenSettings} />
+      {!!calls?.length && <SurfaceCard as="article" tone="lowest" className="me-v2-subcard">
+        <h2>最近模型调用</h2>
+        <ul className="me-v2-routes">{calls.map(call => <li key={call.id}>
+          <strong>{callModelName(call) ?? '模型待确认'}</strong><span>{callRoutingDetails(call).filter(Boolean).join(' · ')}</span>
+        </li>)}</ul>
+      </SurfaceCard>}
+      {(playbooks.data || mandates.data) && <p className="me-v2-foot">教研团经验本 {playbooks.data?.entries.length ?? 0} 条，长期嘱托 {mandates.data?.length ?? 0} 条。</p>}
       <SurfaceCard as="article" tone="lowest" className="me-v2-subcard" aria-labelledby="me-v2-background">
         <div className="me-v2-card-head"><h2 id="me-v2-background">后台主动整理</h2></div>
         <ResearchSettings />

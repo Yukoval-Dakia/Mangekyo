@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   anthropicRequestBody,
+  checkProviderOutcome,
+  inferModelCapabilities,
+  requestCompletion,
+  runWithRouteFallback,
   classifyFatalProviderError,
   createStreamWatchdog,
   DEFAULT_IDLE_MS,
@@ -15,8 +19,91 @@ import {
   runWithWatchdog,
   TeachingError,
 } from './index.ts';
+import { prepareOpenAiCacheTopology } from './provider.ts';
 
 describe('@mangekyo/executor-llm-transport', () => {
+  it('leaves the static prefix and cache key stable as turn data changes', () => {
+    const constitution = { role: 'system', cache: 'static', content: 'Ask for reasoning without exposing the answer. '.repeat(30) };
+    const conversation = [
+      { role: 'user', content: 'first' }, { role: 'assistant', content: 'reply one' },
+      { role: 'user', content: 'second' },
+    ];
+    const body = (dynamic: string) => ({
+      model: 'claude-sonnet-4-5', max_tokens: 300, cache_ttl: '1h',
+      messages: [constitution, { role: 'system', cache: 'dynamic', content: dynamic }, ...conversation],
+      tools: [{ type: 'function', function: { name: 'find_tools', parameters: { type: 'object' } } }],
+    });
+    const claude = ['Monday', 'Tuesday'].map(day => anthropicRequestBody(body(day)));
+    expect(claude[0]).toMatchObject({ system: [{ text: constitution.content, cache_control: { ttl: '1h' } }] });
+    expect(claude[0]?.system).toEqual(claude[1]?.system);
+    expect(claude[0]?.tools).toEqual(claude[1]?.tools);
+    const [monday, tuesday] = claude.map(value => value.messages as { content: unknown[] }[]);
+    expect(monday?.slice(0, 2)).toEqual(tuesday?.slice(0, 2));
+    expect(monday?.[0]?.content).toMatchObject([{ text: 'first', cache_control: { ttl: '1h' } }]);
+    expect(tuesday?.[2]?.content.at(-1)).toMatchObject({ text: 'Tuesday' });
+
+    const [openMonday, openTuesday] = ['Monday', 'Tuesday'].map(day =>
+      JSON.parse(prepareOpenAiCacheTopology(JSON.stringify(body(day)))));
+    expect(openMonday.prompt_cache_key).toEqual(openTuesday.prompt_cache_key);
+    expect(openMonday.prompt_cache_key).toMatch(/^mgy:/);
+    expect(openMonday.messages.slice(0, -1)).toEqual(openTuesday.messages.slice(0, -1));
+    expect(openTuesday.messages.at(-1).content).toBe('Tuesday');
+  });
+
+  it('preserves the tool tail, call ID and cache key when dynamic context changes', () => {
+    const system = { role: 'system', content: 'Stable policy. '.repeat(30) };
+    const call = { role: 'assistant', tool_calls: [{ id: 'calc', type: 'function' }] };
+    const tool = { role: 'tool', tool_call_id: 'calc', content: '42' };
+    const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } };
+    const wire = (dynamic: string, user?: unknown) => JSON.parse(prepareOpenAiCacheTopology(JSON.stringify({
+      messages: [system, { role: 'system', content: dynamic, cache: 'dynamic' }, ...(user ? [user] : []), call, tool],
+    })));
+    const text = wire('first', { role: 'user', content: 'question' });
+    const mixed = wire('second', { role: 'user', content: [image] });
+    expect(text.prompt_cache_key).toMatch(/^mgy:/);
+    expect(mixed.prompt_cache_key).toBe(text.prompt_cache_key);
+    expect(text.messages).toEqual([system, { role: 'user', content: 'question\n\nfirst' }, call, tool]);
+    expect(mixed.messages).toEqual([system, { role: 'user', content: [image, { type: 'text', text: 'second' }] }, call, tool]);
+    expect(wire('no user').messages).toEqual([system, { role: 'system', content: 'no user' }, call, tool]);
+  });
+
+  it('keeps a small selected model for short prompts and uses only authorized fallbacks', async () => {
+    const caps = inferModelCapabilities('llama-3');
+    const profiles = ['small', 'denied', 'large'].map(id => ({
+      id, label: id, baseUrl: 'https://model.test/v1', model: id, protocol: 'openai' as const,
+      reasoningEffort: 'default', apiKey: '', credentialRevision: id,
+      capabilities: { ...caps, contextWindow: id === 'small' ? 4_096 : 128_000, maxOutputTokens: 512 },
+    }));
+    const settings = { providers: profiles, activeProviderId: 'small', fallbackRoutes: { assessment: ['denied', 'large'] },
+      mcpServers: [], allowSearch: false };
+    class Denied extends Error {}
+    const attempts: string[] = [];
+    const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({
+      choices: [{ finish_reason: 'stop', message: { content: 'ok' } }],
+    }));
+    const run = (text: string, businessError?: Error) => runWithRouteFallback(settings, 'assessment', async ({ profile, routeId }) => {
+      attempts.push(routeId);
+      if (businessError) throw businessError;
+      if (routeId === 'denied') throw new Denied();
+      if (text === 'retry' && routeId === 'small') checkProviderOutcome({ rejectedHttpStatus: 429 });
+      const body = JSON.stringify({ max_tokens: 512, messages: [{ role: 'user', content: text }] });
+      await requestCompletion('https://model.test', body, undefined, routeId, {}, profile);
+      return { result: routeId, servedModel: profile.model };
+    }, { isUnauthorized: (error): error is Denied => error instanceof Denied });
+    try {
+      await expect(run('hello')).resolves.toMatchObject({ result: 'small', audit: { fallbackHop: 0 } });
+      await expect(run('长'.repeat(3_000))).resolves.toMatchObject({ result: 'large',
+        audit: { fallbackHop: 2, fallbackReason: 'capability_mismatch', skippedUnauthorizedRoutes: ['denied'] } });
+      await expect(run('retry')).resolves.toMatchObject({ result: 'large', audit: { fallbackReason: 'rate_limit' } });
+      const businessError = new Error('写入失败：HTTP 503 timeout');
+      await expect(run('hello', businessError)).rejects.toBe(businessError);
+      const imageBody = JSON.stringify({ max_tokens: 512, messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'https://img.test' } }] }] });
+      await expect(requestCompletion('https://model.test', imageBody, undefined, 'no-image', {}, profiles[0])).rejects.toThrow('不支持图像');
+      expect(attempts).toEqual(['small', 'small', 'denied', 'large', 'small', 'denied', 'large', 'small']);
+      expect(send).toHaveBeenCalledTimes(3);
+    } finally { send.mockRestore(); }
+  });
+
   it('enforces TTFT 90s / idle 60s defaults, 5x exponential backoff, and watchdog timeouts', async () => {
     expect(DEFAULT_TTFT_MS).toBe(90_000);
     expect(DEFAULT_IDLE_MS).toBe(60_000);

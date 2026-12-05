@@ -3,7 +3,19 @@ import { createInterface, type Interface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { getMethodVersion, isCanonicalEvidenceSlice, isCognitionResult } from './schema.ts';
 import { examTimeValueMethod, isExamPacingInput, isExamPacingResult, isExamTimeValueInput, isExamTimeValueResult } from './exam-pacing-schema.ts';
-import { isInterventionLiftInput, isInterventionLiftOutcome } from './intervention-lift-schema.ts';
+import { isInterventionLiftInput, isInterventionLiftOutcome, isInterventionLiftV2Input, isInterventionLiftV2Outcome } from './intervention-lift-schema.ts';
+
+// Local method registration pending canonical schema re-signing: the frozen
+// schema.json only knows intervention-lift@1. The v2 residue engine ships in
+// the same worker; the registry overlay below is the single seam the parent
+// must replicate when re-signing the canonical contract.
+const LOCAL_METHOD_VERSIONS: Readonly<Record<string, string>> = {
+  'learner/intervention-lift@2': 'intervention-lift@2',
+};
+
+function methodVersionFor(deriver: string): string | undefined {
+  return getMethodVersion(deriver) ?? LOCAL_METHOD_VERSIONS[deriver];
+}
 
 export type DeriveOutcome =
   | { readonly kind: 'value'; readonly value: unknown }
@@ -23,6 +35,8 @@ type Pending = {
 function acceptsOutcome(request: Pending, outcome: unknown): outcome is DeriveOutcome {
   if (request.methodVersion === 'intervention-lift@1')
     return isInterventionLiftInput(request.frozenInput) && isInterventionLiftOutcome(outcome, request.frozenInput);
+  if (request.methodVersion === 'intervention-lift@2')
+    return isInterventionLiftV2Input(request.frozenInput) && isInterventionLiftV2Outcome(outcome, request.frozenInput);
   if (!outcome || typeof outcome !== 'object' || !('kind' in outcome) || outcome.kind !== 'value' || !('value' in outcome))
     return false;
   if (request.methodVersion === 'plan/exam-pacing@1')
@@ -153,7 +167,7 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
 
   async function derive(deriver: string, input: unknown, options?: PythonDeriveOptions): Promise<DeriveResult> {
     if (closed) return { kind: 'failed', reason: 'python deriver host is closed' };
-    const methodVersion = getMethodVersion(deriver);
+    const methodVersion = methodVersionFor(deriver);
     if (!methodVersion) return { kind: 'failed', reason: 'unregistered python deriver' };
     if (options?.priorBundle !== undefined &&
       ((options.priorBundle !== 'shipped' && options.priorBundle !== 'builtin') || (methodVersion !== 'cognition@6' && methodVersion !== 'cognition@6.1')))
@@ -164,6 +178,8 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
     try {
       if (methodVersion === 'intervention-lift@1') {
         if (!isInterventionLiftInput(input)) return { kind: 'failed', reason: 'invalid intervention Lift input' };
+      } else if (methodVersion === 'intervention-lift@2') {
+        if (!isInterventionLiftV2Input(input)) return { kind: 'failed', reason: 'invalid intervention-lift@2 input' };
       } else if (methodVersion === 'plan/exam-pacing@1') {
         if (!isExamPacingInput(input)) return { kind: 'failed', reason: 'invalid exam pacing input' };
       } else if (methodVersion === examTimeValueMethod) {
@@ -174,7 +190,7 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
       );
       if (Buffer.byteLength(payload) > maxInputBytes)
         return { kind: 'failed', reason: 'deriver input exceeds the protocol limit' };
-      if (methodVersion === 'intervention-lift@1' || methodVersion === 'plan/exam-pacing@1' ||
+      if (methodVersion === 'intervention-lift@1' || methodVersion === 'intervention-lift@2' || methodVersion === 'plan/exam-pacing@1' ||
         methodVersion === examTimeValueMethod)
         frozenInput = JSON.parse(payload).input;
     } catch {

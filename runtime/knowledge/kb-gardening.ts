@@ -1026,7 +1026,7 @@ export async function gardeningHealth(
 /** `open` supplies one learner-locked, external-source-fenced transaction per action together with the gardening deps bound to that transaction. */
 export async function runSilentGardening(
   open: <T>(run: (tx: ReadTransaction, deps: GardeningRunDeps) => Promise<T>) => Promise<T>,
-  at = new Date(), limit = 12,
+  at = new Date(), limit = 12, signal?: AbortSignal,
 ) {
   // A learner undo is final for silent gardening (otherwise the next pass would undo the undo); an explicit
   // apply_green request may still re-run the same action on request.
@@ -1040,6 +1040,7 @@ export async function runSilentGardening(
   });
   const applied: string[] = [], skipped: { actionId: string; reason: string }[] = [];
   for (const actionId of candidates.slice(0, limit)) {
+    signal?.throwIfAborted();
     const requestId = `silent:${stableId('kb-gardening-silent', actionId, at.toISOString())}`;
     try {
       await open((tx, deps) => runGardeningActions(tx, deps, { requestId, batch: false, batchAction: 'apply_green', items: [{ actionId, action: 'apply_green' }],
@@ -1063,14 +1064,17 @@ export type SilentPorts<C> = {
 };
 
 /** One maintenance pass: respect care pause, re-tier the retrieval pools, expire the undo journal, then apply reversible green actions. */
-export async function runSilentGardeningPass<C>(ports: SilentPorts<C>, at = new Date()) {
+export async function runSilentGardeningPass<C>(ports: SilentPorts<C>, at = new Date(), signal?: AbortSignal) {
+  signal?.throwIfAborted();
   if (await ports.open((tx, check) => ports.carePaused(tx, check, at))) return { skipped: 'care_paused' as const };
   const tiers = await ports.open(async (tx, check) => {
     const snapshot = await ports.masterySnapshot(tx, check, at.toISOString());
+    signal?.throwIfAborted();
     return reclassifyRetrievalTiers(tx, at, stableMasteryConcepts(snapshot.mastery, snapshot.attempts, at));
   });
+  signal?.throwIfAborted();
   const expired = await ports.open(tx => expireGardeningJournal(tx, new Date(at.getTime() - GARDENING_UNDO_WINDOW_MS)));
-  const gardening = await runSilentGardening(run => ports.open((tx, check) => run(tx, ports.gardeningDeps(tx, check))), at);
+  const gardening = await runSilentGardening(run => ports.open((tx, check) => run(tx, ports.gardeningDeps(tx, check))), at, 12, signal);
   return { tiers, expired, ...gardening };
 }
 
@@ -1251,7 +1255,7 @@ export function openSilentGardening(
   const { loadInboxResolved, executeCommands } = openGardeningHost(db, deps);
   const open = <T>(run: (tx: DbTransaction, check: ExternalSourceCheck) => Promise<T>) =>
     externalSourceReadScope(db, studioLearner).read(async () => {}, run);
-  const run = (at = new Date()) => runSilentGardeningPass({
+  const run = (at = new Date(), signal?: AbortSignal) => runSilentGardeningPass({
     open,
     masterySnapshot: deps.masterySnapshot,
     carePaused: (tx, _check, when) => deps.carePause.paused(tx, when.getTime()),
@@ -1261,7 +1265,7 @@ export function openSilentGardening(
       recordEffect: bindStudioSessionEffectWriter(tx as DbTransaction, gardeningOwnerId),
       questionStateRev: readQuestionStateRev,
     }),
-  }, at);
+  }, at, signal);
   return Object.assign(run, {
     health: (tx: ReadTransaction, check: ExternalSourceCheck) =>
       gardeningHealth(tx, loadInboxResolved(tx, check), readRetrievalTierCounts(tx)),

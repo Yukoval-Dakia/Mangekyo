@@ -184,6 +184,6 @@ crystallizer` 的写入请求必须另经学习者明确同意，模板完成或
 | `boundary_respect` | 静默、拒绝、防剧透、危机、写入同意 | `quiet` 100% 收敛，未交卷 0 剧透，活跃拒绝 0 越界，静默擅写 0 次，`carePaused` 0 教学延伸。 |
 | `tool_efficiency` | 轮次、并行只读、无工具诚实和提示预算 | 常规问答 1–2 轮收口，读取最多 1 轮并行，增量不超过 450 tokens，无工具时不声称写入。 |
 
-评测场景位于 `scripts/acceptance/teaching/eval-scenarios.json`。离线校验验证覆盖、字段和
+评测场景位于 `scripts/eval/datasets/*.jsonl`。离线校验验证覆盖、字段和
 正则，live 探针只发 GET，并把 Studio 观测按这四维归类。未运行或无法观察的维度必须报告
 为跳过，不能折算为通过。

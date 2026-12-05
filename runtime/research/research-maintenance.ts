@@ -40,6 +40,7 @@ import { listMemoryHolds } from '../../modules/companion/memory-keypoints.ts';
 import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import { readCurrentQuestionVerification } from '../knowledge/iqdb-verification.ts';
 import { currentResearchSettings, initialResearchSettings } from './research-sources.ts';
+import type { LiftRecomputeResult } from './playbook-lift-runner.ts';
 
 export const MAINTENANCE_LABEL = 'knowledge-maintenance-v1';
 export const MAINTENANCE_CALL_LABEL = 'knowledge-maintenance-call-v1';
@@ -378,6 +379,7 @@ async function shouldSkipNeedsReview(
 type MaintenanceDeps = {
   content: LoadedModule;
   activity: LoadedModule;
+  learner?: LoadedModule;
   carePause: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> };
   loadProvider?: () => Promise<ProviderSettings>;
   agent?: typeof proposeKnowledgeMaintenanceWithAgent;
@@ -391,6 +393,7 @@ type MaintenanceDeps = {
   afterFactsChanged?: CommandHooks['onFactsChanged'] | undefined;
   scheduleTrigger?: (eventTrigger: MaintenanceEventTrigger) => void;
   eventDebounceMs?: number;
+  runLift?: (asOf: string, signal: AbortSignal) => Promise<readonly LiftRecomputeResult[]>;
 };
 
 export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
@@ -402,7 +405,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
   const authorTextbook = deps.authorTextbook ?? authorTextbookWithModel;
   const compressCard = deps.compressEmergencyCard ?? compressChapterEmergencyCard;
   const reinterpret = deps.reinterpretAttempts ?? runRetroactiveReinterpretation;
-  const modules = [deps.content, deps.activity];
+  const modules = [deps.content, deps.activity, ...(deps.learner ? [deps.learner] : [])];
   const hooks = createStudioCommandHooks(deps.afterFactsChanged ? { afterFactsChanged: deps.afterFactsChanged } : {});
   const handle = host.boundHandler(modules, hooks);
   let inFlight = false;
@@ -1078,6 +1081,16 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
 
   return {
     run: runGuarded,
+    async reviewLift(signal: AbortSignal) {
+      signal.throwIfAborted();
+      const at = now();
+      const allowed = await host.snapshot(async tx =>
+        (await currentResearchSettings(tx))?.enabled === true &&
+        !await deps.carePause.paused(tx, at.getTime()) && !await scanForegroundActive(tx));
+      if (!allowed) return null;
+      const results = (await deps.runLift?.(at.toISOString(), signal)) ?? [];
+      return signal.aborted ? null : results;
+    },
     triggerForEvent,
     notifyFactsChanged: (changes: readonly { readonly factType: string; readonly kind: string }[]) => {
       const kind = classifyMaintenanceEventFromChanges(changes);

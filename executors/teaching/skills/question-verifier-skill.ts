@@ -37,7 +37,7 @@ function makeBlindSolver(slot: 1 | 2): StructuredSkillSpec<QuestionVerificationD
   const forms = '若最终答案有多个离散解，用 {a,b} 表示完整解集；若是数值区间，保留开闭端点并用 ∪ 连接；若要求定性误差原因，用 A→B→C 从原因到结果写出因果步骤。';
   return {
     id: `question-solve-${slot}`,
-    mode: 'background',
+    mode: 'background_deep',
     maxTokens: SOLVER_MAX_TOKENS,
     autoRepairRounds: 0,
     buildPrompt: draft => [

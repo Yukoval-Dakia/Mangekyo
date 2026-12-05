@@ -358,3 +358,107 @@ export function buildPlaybookBanditPolicy(
     guardNote: '只读探索提案，不自动写入 verified playbook；正式晋升仍由 intervention-lift@1 严格门禁把关。',
   };
 }
+
+// ---------------------------------------------------------------------------
+// MAN-23 thin pure ranking head. The legacy hierarchical-beta-ucb report shim
+// above stays for backward compatibility only; new consumers rank with
+// rankPlaybooksForContext, where anti_pattern entries are first-class landmine
+// warnings hard-pinned ahead of every effective candidate, and fragile states
+// (care_paused / tired_night / exam_cram / confusion_spiral) force zero
+// exploration — pure exploitation of verified craft.
+
+export type PlaybookFragileState = 'care_paused' | 'tired_night' | 'exam_cram' | 'confusion_spiral' | 'none';
+
+export type PlaybookRankCandidate = {
+  readonly playbookId: FactId;
+  readonly version: Revision;
+  readonly strategyId: string;
+  readonly polarity: 'effective' | 'anti_pattern';
+  readonly status: 'candidate' | 'verified' | 'disputed' | 'stale_review' | 'demoted';
+  readonly muHat: number;
+  readonly probPositive: number;
+  readonly nEff: number;
+  readonly pinned?: boolean;
+  readonly scope?: { readonly subject?: string; readonly context?: string; readonly triggerConcepts?: readonly string[] };
+};
+
+export type PlaybookRankContext = {
+  readonly fragileState?: PlaybookFragileState;
+  readonly subject?: string;
+  readonly conceptIds?: readonly string[];
+  readonly maxEffective?: number;
+  readonly maxAntiPattern?: number;
+};
+
+export type RankedPlaybook = PlaybookRankCandidate & {
+  readonly score: number;
+  readonly scopeMatched: boolean;
+  readonly rationale: string;
+};
+
+export type PlaybookRanking = {
+  readonly antiPatterns: readonly RankedPlaybook[];
+  readonly effective: readonly RankedPlaybook[];
+  readonly explorationAllowed: boolean;
+  readonly fragileState: PlaybookFragileState;
+};
+
+function isFragileRankState(state: PlaybookFragileState | undefined): state is Exclude<PlaybookFragileState, 'none'> {
+  return state === 'care_paused' || state === 'tired_night' || state === 'exam_cram' || state === 'confusion_spiral';
+}
+
+function rankScopeBonus(candidate: PlaybookRankCandidate, context: PlaybookRankContext): number {
+  let score = 0;
+  if (context.subject && candidate.scope?.subject === context.subject) score += 0.15;
+  const concepts = candidate.scope?.triggerConcepts;
+  if (concepts?.length && context.conceptIds?.length) {
+    const overlap = concepts.filter(id => context.conceptIds!.includes(id)).length;
+    score += Math.min(0.25, 0.1 * overlap);
+  }
+  return score;
+}
+
+// Pure exploitation ordering: posterior mean weighted by promotion certainty
+// plus a small scope bonus. C5 recall returns up to 3 effective + 2
+// anti_pattern entries with no hard <1 truncation. Disputed and demoted
+// entries never outrank verified craft; in fragile states only verified
+// entries are eligible at all.
+export function rankPlaybooksForContext(
+  candidates: readonly PlaybookRankCandidate[],
+  context: PlaybookRankContext = {},
+): PlaybookRanking {
+  const fragileState = context.fragileState ?? 'none';
+  const fragile = isFragileRankState(fragileState);
+  const maxEffective = Math.max(0, Math.min(3, context.maxEffective ?? 3));
+  const maxAntiPattern = Math.max(0, Math.min(2, context.maxAntiPattern ?? 2));
+  const ranked = candidates.map(candidate => {
+    const bonus = rankScopeBonus(candidate, context);
+    const base = candidate.muHat * candidate.probPositive;
+    const pinnedBonus = candidate.pinned === true ? 0.05 : 0;
+    const score = Math.round((base + bonus + pinnedBonus) * 1000) / 1000;
+    const scopeMatched = bonus > 0;
+    const rationale = [
+      candidate.polarity === 'anti_pattern' ? '雷区硬置顶' : '实证加权排序',
+      scopeMatched ? '情境匹配' : '',
+      candidate.pinned === true ? '本人置顶' : '',
+    ].filter(Boolean).join('，');
+    return { ...candidate, score, scopeMatched, rationale };
+  });
+  const antiPatterns = ranked
+    .filter(item => item.polarity === 'anti_pattern' && item.status !== 'demoted')
+    .sort((a, b) => b.score - a.score || (a.playbookId < b.playbookId ? -1 : 1))
+    .slice(0, maxAntiPattern);
+  const pool = ranked.filter(item => {
+    if (item.polarity !== 'effective') return false;
+    if (item.status === 'demoted' || item.status === 'disputed') return false;
+    if (fragile) return item.status === 'verified';
+    return item.status === 'verified' || item.status === 'stale_review' || item.status === 'candidate';
+  });
+  const effective = pool
+    .sort((a, b) => {
+      const statusRank = (item: RankedPlaybook) => item.status === 'verified' ? 0 : item.status === 'stale_review' ? 1 : 2;
+      return statusRank(a) - statusRank(b) || b.score - a.score || (a.playbookId < b.playbookId ? -1 : 1);
+    })
+    .slice(0, maxEffective);
+  return { antiPatterns, effective, explorationAllowed: !fragile, fragileState };
+}

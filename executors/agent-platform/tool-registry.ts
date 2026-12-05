@@ -384,6 +384,62 @@ export function createMcpToolSpecs(
   return specs;
 }
 
+export const callDiscoveredToolName = 'call_discovered_tool';
+
+/**
+ * Invoke a discoverable tool through the frozen-tools proxy channel (MAN-30).
+ * The runner verifies activation using its per-turn discovery ledger.
+ */
+export async function invokeDiscoveredTool(
+  registry: ToolRegistry,
+  targetName: unknown,
+  targetArgs: unknown,
+  ctx: ToolContext,
+): Promise<ToolExecutionOutput> {
+  if (typeof targetName !== 'string' || !targetName.trim()) {
+    return { content: JSON.stringify({ ok: false, code: 'invalid_args', field: 'tool', message: '请传要调用的工具名。' }), isError: true };
+  }
+  if (targetName === callDiscoveredToolName || targetName === 'find_tools' || targetName === 'open_tool_result') {
+    return { content: JSON.stringify({ ok: false, code: 'invalid_args', field: 'tool', message: '该工具不支持代理调用。' }), isError: true };
+  }
+  const spec = registry.get(targetName);
+  if (!spec) {
+    return { content: JSON.stringify({ ok: false, code: 'not_found', field: 'tool', message: `没有名为 ${targetName} 的工具，请用 find_tools 查询准确名称。` }), isError: true };
+  }
+  if (!spec.discoverable) {
+    return { content: JSON.stringify({ ok: false, code: 'invalid_args', field: 'tool', message: `工具 ${targetName} 是本轮常驻工具，请直接调用。` }), isError: true };
+  }
+  const args = targetArgs && typeof targetArgs === 'object' && !Array.isArray(targetArgs)
+    ? targetArgs as Record<string, unknown>
+    : targetArgs === undefined ? {} : null;
+  if (args === null) {
+    return { content: JSON.stringify({ ok: false, code: 'invalid_args', field: 'arguments', message: 'arguments 必须是 JSON 对象。' }), isError: true };
+  }
+  const typedArgs = spec.parseArgs ? spec.parseArgs(args) : args;
+  const rawOut = await spec.execute(typedArgs, ctx);
+  return typeof rawOut === 'string' ? { content: rawOut } : rawOut;
+}
+
+function createCallDiscoveredToolSpec(): ToolSpec {
+  return {
+    name: callDiscoveredToolName,
+    description: '调用经 find_tools 在本轮发现并授权的工具。传入准确工具名与其参数对象。',
+    parameters: {
+      type: 'object',
+      properties: {
+        tool: { type: 'string', minLength: 1, maxLength: 200, description: 'find_tools 返回的工具名' },
+        arguments: { type: 'object', description: '按 find_tools 返回的参数定义填写的 JSON 对象' },
+      },
+      required: ['tool'],
+      additionalProperties: false,
+    },
+    access: 'serial',
+    journaled: false,
+    label: '调用已发现工具',
+    async execute() { throw new Error('代理工具必须通过本轮发现与授权入口调用。'); },
+  };
+}
+
 export class ToolRegistry {
   private readonly specs = new Map<string, ToolSpec<any>>();
   private readonly embedTexts: EmbedToolTexts | undefined;
@@ -391,6 +447,7 @@ export class ToolRegistry {
   private readonly includeOpenResult: boolean;
   private readonly residentHints: Readonly<Record<string, readonly string[]>> | undefined;
   private readonly maxEmptyFindTools: number | undefined;
+  private readonly freezeDiscoveredTools: boolean;
   private emptyFindToolsCount = 0;
 
   constructor(options?: {
@@ -400,17 +457,22 @@ export class ToolRegistry {
     readonly includeOpenResult?: boolean;
     readonly residentHints?: Readonly<Record<string, readonly string[]>>;
     readonly maxEmptyFindTools?: number;
+    readonly freezeDiscoveredTools?: boolean;
   }) {
     this.embedTexts = options?.embedTexts;
     this.includeFindTools = options?.includeFindTools ?? true;
     this.includeOpenResult = options?.includeOpenResult ?? true;
     this.residentHints = options?.residentHints;
     this.maxEmptyFindTools = options?.maxEmptyFindTools;
+    this.freezeDiscoveredTools = options?.freezeDiscoveredTools === true;
     if (options?.specs) {
       for (const spec of options.specs) this.register(spec);
     }
     if (this.includeOpenResult && !this.specs.has(openToolResultSpec.name)) {
       this.register(openToolResultSpec);
+    }
+    if (!this.specs.has(callDiscoveredToolName)) {
+      this.register(createCallDiscoveredToolSpec());
     }
   }
 
@@ -438,22 +500,31 @@ export class ToolRegistry {
     return [...this.specs.values()].filter(s => s.discoverable === true);
   }
 
+  /**
+   * Frozen wire tool list (MAN-30): resident tools plus the fixed discovery
+   * pair (`find_tools` + `call_discovered_tool`), name-sorted for deterministic
+   * serialization. Discoverable tools NEVER enter this list — find_tools
+   * returns their schemas inside the tool result and the proxy invokes them —
+   * so `tools[]` bytes stay constant across rounds and cache breakpoints hold.
+   * The legacy `activatedNames` parameter is accepted but intentionally unused.
+   */
   definitions(activatedNames: ReadonlySet<string> = new Set()): ToolDefinition[] {
     const defs: ToolDefinition[] = [];
     const hasDiscoverable = this.discoverableSpecs().length > 0;
     for (const spec of this.specs.values()) {
-      if (spec.discoverable && !activatedNames.has(spec.name)) continue;
+      if (spec.discoverable && (this.freezeDiscoveredTools || !activatedNames.has(spec.name))) continue;
+      if (spec.name === callDiscoveredToolName && (!this.freezeDiscoveredTools || !hasDiscoverable)) continue;
       defs.push({
         type: 'function',
         function: { name: spec.name, description: spec.description, parameters: spec.parameters },
       });
     }
-    if (hasDiscoverable && this.includeFindTools && !this.specs.has('find_tools')) {
+    if (this.freezeDiscoveredTools && hasDiscoverable && this.includeFindTools && !this.specs.has('find_tools')) {
       defs.push({
         type: 'function',
         function: {
           name: 'find_tools',
-          description: '按任务关键词或准确名称查找本轮已授权的按需工具。匹配工具的参数定义将加入本轮后续请求并保持可用。',
+          description: '按任务关键词或准确名称查找本轮已授权的按需工具。匹配工具的参数定义在结果中返回，之后用 call_discovered_tool 传入工具名与参数对象调用。',
           parameters: {
             type: 'object',
             properties: { query: { type: 'string', minLength: 1, maxLength: maximumQuery } },
@@ -634,6 +705,8 @@ export class ToolRegistry {
       name: entry.spec.name,
       declarationVersion: entry.declarationVersion,
       schemaRef: entry.schemaRef,
+      description: entry.spec.description,
+      parameters: entry.spec.parameters,
       match: exact
         ? { by: 'name' as const }
         : name.length || description.length
@@ -645,7 +718,7 @@ export class ToolRegistry {
       content: JSON.stringify({
         items,
         message: items.length
-          ? '匹配工具已加入本轮可用工具列表，请按返回的 name 和参数定义调用。'
+          ? '匹配工具已获本轮授权。请用 call_discovered_tool 调用：tool 传返回的 name，arguments 按 parameters 定义填写。'
           : '本轮没有匹配的已授权工具。可换用更具体的任务词或准确工具名，也可用当前工具继续。',
       }),
       summary: `查找工具 · ${items.length ? `${items.length} 项匹配` : '无匹配'}`,

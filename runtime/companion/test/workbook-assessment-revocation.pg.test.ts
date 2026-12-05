@@ -68,7 +68,10 @@ for (const scenario of ['authorized Python follow-up', 'revoked Python follow-up
     });
     const config = openStudioTestConfig('mangekyo-formal-assessment-', { MANGEKYO_LLM_BASE_URL: '', MANGEKYO_LLM_API_KEY: '' });
     try {
-      config.writeSettings(mockProviderSettings({ baseUrl: `${provider.origin}/v1`, model: 'assessment-fixture' }));
+      const settings = mockProviderSettings({ baseUrl: `${provider.origin}/v1`, model: 'assessment-fixture' });
+      config.writeSettings(settings);
+      const { id, baseUrl, protocol, credentialRevision } = settings.providers[0]!;
+      config.writeAccess({ version: 1, routes: { [id]: { enabled: true, baseUrl, protocol, credentialRevision, revision: 'assessment-grant' } } });
       await relayPending(db, ref => assessment.execute(ref));
       expect(requests).toEqual(authorized ? [['system', 'user'], ['system', 'user', 'assistant', 'tool']] : [['system', 'user']]);
       if (!authorized) expect(revocation).toBeDefined();

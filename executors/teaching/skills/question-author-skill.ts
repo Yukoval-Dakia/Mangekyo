@@ -190,7 +190,7 @@ function sanitizeQuestions(raw: Record<string, unknown>, { context, mode, format
 
 export const QuestionAuthorSkill: StructuredSkillSpec<AuthorTaskInput, SanitizedQuestionCandidate[]> = {
   id: 'question-author',
-  mode: 'background',
+  mode: 'background_deep',
   autoRepairRounds: 0,
   buildPrompt: ({ context, mode, count, format }) => [
     { role: 'system', content: systemPrompt(mode, count, format) },

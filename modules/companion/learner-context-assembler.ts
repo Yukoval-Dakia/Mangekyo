@@ -22,6 +22,7 @@ export type ContextCandidateItem = {
   readonly epoch?: string;
   readonly factType?: string;
   readonly mode?: 'pinned' | 'following';
+  readonly basis?: readonly ContextWitness[];
   readonly text: string;
   readonly sourceLabel: string;
   readonly conclusionTier?: ConclusionTier;
@@ -267,6 +268,7 @@ export function applySurfaceMask(
     if (!zeroTokenStructured) remainingTotal = Math.max(0, remainingTotal - usedTokens);
 
     for (const item of kept) {
+      for (const ref of item.basis ?? []) witnessMap.set(`${ref.id}:${ref.rev}:${ref.epoch}`, ref);
       if (item.factId && item.rev !== undefined && item.epoch !== undefined && item.factType) {
         const key = `${item.factId}:${item.rev}:${item.epoch}`;
         if (!witnessMap.has(key)) {

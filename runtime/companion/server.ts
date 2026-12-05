@@ -1,26 +1,37 @@
 import './register-services.ts';
 import pg from 'pg';
 import { pathToFileURL } from 'node:url';
+import { Client, Connection } from '@temporalio/client';
 import { runCodeSandbox } from '@mangekyo/executor-code-sandbox';
 import { readMineru, submitMineru } from '@mangekyo/executor-document-extraction/mineru';
 import { createEmbeddingSyncScheduler } from '../../executors/memory-engine/embedding-backfill.ts';
 import { createPythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import { createSettingsUnderstandingTransport, isLocalZeroCostProvider } from '../../executors/teaching/authoring-shared.ts';
-import { capabilityTaskQueue, createLanePreemptionController, laneTaskQueue } from '../../executors/temporal/src/index.ts';
+import { capabilityTaskQueue, createLanePreemptionController, laneTaskQueue, startOrWakeFacultyOrchestrator } from '../../executors/temporal/src/index.ts';
 import { runManagedTemporalWorkerLoop, type ManagedWorkerLane } from '../../executors/temporal/src/worker-loop.ts';
 import { workCancellationSignal, type WorkFailureCause } from '../../executors/temporal/src/worker.ts';
 import { createPgDb } from '../../kernel/src/db/pg.ts';
 import {
   attachPgNotificationListener,
+  commandId,
+  createAuthorizedFactReader,
+  factId,
   getDbNotificationBus,
   openDurableJobs,
+  readAvailable,
+  stableId,
+  type Json,
   WORK_OUTBOX_CHANNEL,
 } from '../../kernel/src/host-api.ts';
 import { deriveDeclarationSurface } from '../../kernel/src/index.ts';
 import { applyKernelSchema, workerStorage } from '../../kernel/src/schema.ts';
-import { acknowledgeStartedWork, ensureRoutedTodoTrigger, readWork, relayPending, type WorkRef } from '../../kernel/src/work/index.ts';
+import { acknowledgeStartedWork, ensureRoutedTodoTrigger, finishWork, readWork, relayPending, type WorkRef } from '../../kernel/src/work/index.ts';
+import { enqueueWork } from '../../kernel/src/work/todos.ts';
+import { newUlid } from '../../kernel/src/work/identity.ts';
 import { ExternalSourceTemporaryError } from '../../kernel/src/host-api.ts';
 import { externalBlockDeriver } from '../../modules/capture/external-block-work.ts';
+import { captureSourceType, isExternalSourceData, sourceEnvelope } from '../../modules/capture/source.ts';
+import { workbookAttemptType } from '../../modules/activity/workbook-values.ts';
 import { questionVerificationType } from '../../modules/content/question-verification.ts';
 import { defaultRetentionMethod } from '../../modules/learner/retention.ts';
 import {
@@ -49,9 +60,13 @@ import {
 } from '../knowledge/index.ts';
 import {
   backgroundExtractionRecipient, correctionRetestDeriver, createDefaultCorrectionAuthority, currentResearchSettings, initialResearchSettings,
-  isRetentionSlot, openKnowledgeMaintenance, openResearch, openRetention, openRetentionComparison,
-  openTransparency, retentionComparisonWork, type UnderstandingTransport,
+  isRetentionSlot, openKnowledgeMaintenance, openResearch, openRetention, openRetentionComparison, runWeeklyLiftV2,
+  bindLiftCommand, openPlaybookEffectiveness, openStandingMandates, openTransparency, retentionComparisonWork, type UnderstandingTransport,
 } from '../research/index.ts';
+import { FACULTY_CHILD_JOB_KIND, openFacultyOrchestrator, type FacultyFlywheelPort, type FacultyOrchestrator } from '../research/faculty-orchestrator.ts';
+import type { LiftRecomputeResult } from '../research/playbook-lift-runner.ts';
+import { openFacultyArtifacts } from '../research/faculty-artifacts.ts';
+import { openPlaybookDistiller } from '../research/experience-compounding-playbooks.ts';
 import type { StudioJitCounter } from './first-turn-jit.ts';
 import { serve } from './http.ts';
 import { openMemoryManagement } from './memory-management.ts';
@@ -150,14 +165,33 @@ const embeddingSync = createEmbeddingSyncScheduler(db, studioLearner, {
   onSynced: result =>
     console.log(`[embeddings] synced ${result.indexed} facts for ${result.model} (${result.dim}d, remaining=${result.remaining})`),
 });
+const pythonHost = createPythonDeriverHost();
+const facultyWakeSlot = 'companion.facultyWake';
+const facultyEvents = { connector: 'connector.delta', attempt: 'workbook.attempt' } as const;
 const onStudioFactsChanged: typeof research.activityChanged = async (tx, tick, changes) => {
   await research.activityChanged(tx, tick, changes);
+  if (changes.some(change => change.factType === captureSourceType || change.factType === workbookAttemptType) &&
+      await facultyEnabled(tx)) {
+    const read = createAuthorizedFactReader(tx, 'background-research', () => true);
+    for (const change of changes) {
+      if (change.kind !== 'create' && change.kind !== 'revise') continue;
+      let event: (typeof facultyEvents)[keyof typeof facultyEvents];
+      if (change.factType === captureSourceType) {
+        const source = await readAvailable(() => read.fact(change.ref.id, { mode: 'following' }));
+        if (!source || !isExternalSourceData(source.value)) continue;
+        event = facultyEvents.connector;
+      } else if (change.factType === workbookAttemptType) event = facultyEvents.attempt;
+      else continue;
+      await enqueueWork(tx, tick, { slotType: facultyWakeSlot, slotKey: `${event}:${change.ref.id}`, deriver: 'studio/faculty-wake-v1' });
+    }
+  }
   embeddingSync.trigger();
   maintenance.notifyFactsChanged(changes);
 };
 let scheduleMaintEvent: ((t: Parameters<typeof maintenance.triggerForEvent>[0]) => void) | undefined;
+let runLiftBatch: (asOf: string, signal: AbortSignal) => Promise<readonly LiftRecomputeResult[]>;
 const maintenance = openKnowledgeMaintenance(db, {
-  content, activity, carePause, afterFactsChanged: onStudioFactsChanged, silentGardening,
+  content, activity, learner, runLift: (asOf, signal) => runLiftBatch(asOf, signal), carePause, afterFactsChanged: onStudioFactsChanged, silentGardening,
   scheduleTrigger: eventTrigger => scheduleMaintEvent?.(eventTrigger),
 });
 const captureHooks = createStudioCommandHooks({ afterFactsChanged: onStudioFactsChanged });
@@ -180,7 +214,6 @@ const workbookAssessment = openWorkbookAssessment(db, {
   ...(codeSandbox ? { runCodeSandbox: codeSandbox } : {}),
   ...(assessmentHost ?? {}),
 });
-const pythonHost = createPythonDeriverHost();
 const retentionComparison = openRetentionComparison(db, pythonHost);
 const configuredRetentionMethod = process.env.MANGEKYO_RETENTION_METHOD || defaultRetentionMethod;
 const shadowRetentionMethod = configuredRetentionMethod === 'cognition@6.1' ? 'cognition@6' : 'cognition@6.1';
@@ -259,7 +292,40 @@ const durableJobs = openDurableJobs(db, {
       lane: 'bg-staff-speculative',
       run: ctx => maintenance.run({ force: ctx.input.force !== false, signal: ctx.signal, ...(typeof ctx.input.eventTrigger === 'string' ? { eventTrigger: ctx.input.eventTrigger as Parameters<typeof maintenance.triggerForEvent>[0] } : {}) }),
     },
+    [FACULTY_CHILD_JOB_KIND]: {
+      lane: 'bg-staff-speculative',
+      run: ctx => faculty.durableHandlers[FACULTY_CHILD_JOB_KIND]!.run(ctx),
+    },
   },
+});
+const liftCommandHooks = createStudioCommandHooks({ afterFactsChanged: onStudioFactsChanged });
+runLiftBatch = async (asOf, signal) => (await runWeeklyLiftV2({
+  db,
+  learner: studioLearner,
+  python: pythonHost,
+  hooks: liftCommandHooks,
+  executeCommand: bindLiftCommand(db, studioLearner, learner, liftCommandHooks),
+}, { asOf, signal })).results;
+
+const facultyEnabled = async (tx: Parameters<typeof currentResearchSettings>[0]) =>
+  (await currentResearchSettings(tx))?.enabled === true && !(await carePause.paused(tx));
+const distillPlaybook = openPlaybookDistiller(db, learner, liftCommandHooks, facultyEnabled);
+const facultyFlywheel: FacultyFlywheelPort = {
+  schedule: async request => {
+    if (request.entrypoint === 'intervention-lift-batch') return await maintenance.reviewLift(request.signal) !== null;
+    if (request.entrypoint === 'playbook-distiller') return distillPlaybook(request);
+    return false;
+  },
+
+};
+const faculty: FacultyOrchestrator = openFacultyOrchestrator({
+  db,
+  modules: [companion, learner, content, activity],
+  jobs: durableJobs,
+  flywheel: facultyFlywheel,
+  ...openFacultyArtifacts(db, content, companion, liftCommandHooks, facultyEnabled),
+  cruiseBudgetUsd: 1,
+  isResearchEnabled: facultyEnabled,
 });
 scheduleMaintEvent = eventTrigger =>
   void durableJobs.start('research_maintenance', { requestId: `event-maint-${eventTrigger}-${Math.floor(Date.now() / 5_000)}`, force: false, eventTrigger }).catch(() => undefined);
@@ -311,6 +377,8 @@ async function openWeb() {
     ],
     onboarding,
     maintenance,
+    playbooks: openPlaybookEffectiveness(db, learner),
+    mandates: openStandingMandates(db, companion),
     pythonHost,
     jobs: durableJobs,
   };
@@ -332,8 +400,8 @@ async function runWorkerLoop(signal: AbortSignal) {
     const release = preemption.beginInteractive();
     try { return await fn(); } finally { release(); }
   };
-  const withPreemptible = async <T>(fn: (sig: AbortSignal) => Promise<T>): Promise<T> => {
-    const reg = preemption.registerPreemptible(workCancellationSignal());
+  const withPreemptible = async <T>(fn: (sig: AbortSignal) => Promise<T>, parentSignal = workCancellationSignal()): Promise<T> => {
+    const reg = preemption.registerPreemptible(parentSignal);
     try { return await fn(reg.signal); } finally { reg.dispose(); }
   };
   const advanceWithMaintenance: Parameters<typeof runManagedTemporalWorkerLoop>[0]['advanceCoordinator'] = async (request, sig) => {
@@ -345,6 +413,29 @@ async function runWorkerLoop(signal: AbortSignal) {
     return decision;
   };
   const queue = (process.env.MANGEKYO_TASK_QUEUE || 'mangekyo-studio') + '-' + storeId;
+  const temporalAddress = process.env.TEMPORAL_ADDRESS || '127.0.0.1:7423';
+  const temporalNamespace = process.env.TEMPORAL_NAMESPACE || 'default';
+  const coordinator = Object.assign(advanceWithMaintenance, {
+    faculty: {
+      advance: (request: Parameters<FacultyOrchestrator['advance']>[0], sig: AbortSignal) =>
+        withPreemptible(active => faculty.advance(request, active), sig),
+      runChild: (ref: string, sig: AbortSignal) => withPreemptible(active => faculty.runChild(ref, active), sig),
+    },
+  });
+  const facultyRef = faculty.requestOrchestratorRef();
+  const withFacultyClient = async (run: (client: Client) => Promise<unknown>) => {
+    const connection = await Connection.connect({ address: temporalAddress });
+    try {
+      await run(new Client({ connection, namespace: temporalNamespace }));
+    } finally {
+      await connection.close();
+    }
+  };
+  const ensureFacultyStarted = async () => {
+    const enabled = await studioHost(db).snapshot(async tx => (await currentResearchSettings(tx))?.enabled === true);
+    if (enabled) await withFacultyClient(client => startOrWakeFacultyOrchestrator(client, facultyRef, newUlid(), { taskQueue: queue }));
+  };
+  let facultyStarted = false;
   const executeResearch = (ref: WorkRef, terminal: boolean) => withPreemptible(sig => research.execute(ref, terminal, sig));
   const externalSources = openStudioExternalSourceHost(db, capture, { afterFactsChanged: research.activityChanged });
   const teachWork = (ref: WorkRef) => withInteractive(() => teach(db, ref, artifactWitness, jitCounters, research.turnCompleted, carePause, externalSources));
@@ -384,7 +475,7 @@ async function runWorkerLoop(signal: AbortSignal) {
       status: 503,
     }).then(() => undefined);
   const lanes: ManagedWorkerLane<WorkRef, { deriver: string }>[] = [
-    { queue, route: undefined, run: executeDefault },
+    { queue, route: undefined, run: executeDefault, failDurableJob },
     {
       queue: laneTaskQueue(queue, 'interactive-fast'),
       route: undefined,
@@ -450,22 +541,47 @@ async function runWorkerLoop(signal: AbortSignal) {
   const bus = getDbNotificationBus(db);
   await runManagedTemporalWorkerLoop({
     workerConfig: {
-      address: process.env.TEMPORAL_ADDRESS || '127.0.0.1:7423',
-      namespace: process.env.TEMPORAL_NAMESPACE || 'default',
+      address: temporalAddress,
+      namespace: temporalNamespace,
       buildId: process.env.MANGEKYO_BUILD_ID || (await sourceBuildId()),
     },
     activateLocalBuild: process.env.MANGEKYO_ACTIVATE_LOCAL_BUILD === '1',
     lanes,
-    advanceCoordinator: advanceWithMaintenance,
+    advanceCoordinator: coordinator,
     acknowledgeStartedWork: (id, route) => acknowledgeStartedWork(db, id, route),
     relayPending: async (dispatch, route) => {
       await relayPending(db, dispatch, route);
+      if (!route && !facultyStarted) {
+        await ensureFacultyStarted();
+        facultyStarted = true;
+      }
     },
     relayDurableJobs: async (dispatch, lane) => {
       await durableJobs.relayPendingJobs(job => dispatch(job.executionRef!, job.lane), lane);
     },
     subscribeWake: onWake => bus.subscribe(bus.channelName(WORK_OUTBOX_CHANNEL), () => onWake(), { onConnected: onWake }),
-    relayWake: (client, ref, id) => research.relayWake(client, queue, ref, id),
+    relayWake: async (client, ref, id) => {
+      const work = await readWork(db, ref);
+      if (!work) return true;
+      if (work.slotType !== facultyWakeSlot) return research.relayWake(client, queue, ref, id);
+      const [kind, sourceId] = work.slotKey.split(':');
+      if (sourceId && (kind === facultyEvents.connector || kind === facultyEvents.attempt)) {
+        const event = await studioHost(db).snapshot(async tx => {
+          const read = createAuthorizedFactReader(tx, 'background-research', () => true);
+          const source = await readAvailable(() => read.fact(factId(sourceId), { mode: 'following' }));
+          if (!source) return null;
+          if (source.type === captureSourceType && isExternalSourceData(source.value)) {
+            const envelope = sourceEnvelope(source.value);
+            return { kind, summary: [envelope.connectorId, envelope.unit.title].filter(Boolean).join(' ') };
+          }
+          return { kind, summary: kind };
+        });
+        if (event) await faculty.wakeOnEvent(client, queue, id, event);
+      }
+      await acknowledgeStartedWork(db, id);
+      await finishWork(db, ref);
+      return true;
+    },
     onStop: async () => {
       durableJobs.stop();
       embeddingSync.stop();

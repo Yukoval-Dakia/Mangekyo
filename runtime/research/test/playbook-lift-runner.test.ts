@@ -1,0 +1,160 @@
+import { describe, expect, it } from 'vitest';
+import {
+  assembleLane2Pairs,
+  resolveLiftAttemptPriors,
+  type LiftPairAssembly,
+} from '../playbook-lift-runner.ts';
+import { reopenLiftPairs, selectCognitionPrior, type LiftEvidenceReader, type LiftForecastRow } from '../playbook-lift-evidence.ts';
+import type { ExplicitPairInput } from '../../../modules/learner/intervention-lift.ts';
+import type { RetentionForecast } from '../../../modules/learner/retention.ts';
+import type { FactId, Revision, Tick } from '../../../kernel/src/host-api.ts';
+
+let seq = 0;
+function ref(): { id: FactId; rev: Revision; accessEpoch: Tick } {
+  seq += 1;
+  return { id: `01J000000000000000000000${String(seq).padStart(2, '0')}`.slice(0, 26) as FactId, rev: 1 as unknown as Revision, accessEpoch: 1 as unknown as Tick };
+}
+function pair(overrides: Partial<LiftPairAssembly> & { deliveredAt: string }): LiftPairAssembly {
+  const plannedAt = new Date(Date.parse(overrides.deliveredAt) - 86_400_000).toISOString();
+  return {
+    intervention: ref(), plannedAt, plannedBaselineItem: 'b', plannedPosttestItem: 'p', comparisonKey: 'k',
+    baseline: { submission: ref(), occurredAt: overrides.deliveredAt.slice(0, 10) + 'T00:00:00.000Z', score: 0, independent: true },
+    posttest: null, ...overrides,
+  };
+}
+const AS_OF = '2026-02-01T00:00:00.000Z';
+
+describe('assembleLane2Pairs rolling frozen window', () => {
+  it('keeps independent transfer scores inside 3-14d and degrades leaked or assisted arms to null in the denominator', () => {
+    const delivered = '2026-01-10T00:00:00.000Z';
+    const rows = [
+      pair({ deliveredAt: delivered,
+        baseline: { submission: ref(), occurredAt: '2026-01-09T00:00:00.000Z', score: 0, independent: true },
+        posttest: { submission: ref(), occurredAt: '2026-01-18T00:00:00.000Z', score: 1, independent: true, novelty: 'transfer' } }),
+      pair({ deliveredAt: delivered,
+        baseline: { submission: ref(), occurredAt: '2026-01-09T00:00:00.000Z', score: 0, independent: true },
+        posttest: { submission: ref(), occurredAt: '2026-01-25T00:00:00.000Z', score: 1, independent: true, novelty: 'transfer' } }),
+      pair({ deliveredAt: delivered,
+        baseline: { submission: ref(), occurredAt: '2026-01-11T00:00:00.000Z', score: 0, independent: true },
+        posttest: { submission: ref(), occurredAt: '2026-01-18T00:00:00.000Z', score: 1, independent: true, novelty: 'same' } }),
+      pair({ deliveredAt: delivered,
+        baseline: { submission: ref(), occurredAt: '2026-01-09T00:00:00.000Z', score: 0, independent: true },
+        posttest: { submission: ref(), occurredAt: '2026-01-18T00:00:00.000Z', score: 1, independent: false, novelty: 'isomorphic' } }),
+      pair({ deliveredAt: delivered, baseline: null, posttest: null }),
+    ];
+    const out = assembleLane2Pairs(rows, AS_OF);
+    expect(out).toHaveLength(5);
+    const [inWindow, lateWindow, leaked, assisted, missing] = out as [ExplicitPairInput, ExplicitPairInput, ExplicitPairInput, ExplicitPairInput, ExplicitPairInput];
+    expect(inWindow.posttest?.score).toBe(1);         // in-window transfer counts
+    expect(inWindow.baseline?.score).toBe(0);         // pre-delivery baseline counts
+    expect(lateWindow.posttest?.score).toBeNull();    // day 15 posttest outside window degrades
+    expect(leaked.baseline?.score).toBeNull();        // post-delivery baseline leaks
+    expect(leaked.posttest?.score).toBeNull();        // same-novelty posttest leaks
+    expect(assisted.posttest?.score).toBeNull();      // assisted arm leaks
+    expect(missing.baseline).toBeNull();              // missing arms stay missing, never dropped
+    expect(missing.posttest).toBeNull();
+  });
+
+  it('uses a rolling asOf with no week-boundary reset: pairs delivered any weekday close identically', () => {
+    const deliveredSunday = pair({ deliveredAt: '2026-01-11T00:00:00.000Z',
+      posttest: { submission: ref(), occurredAt: '2026-01-18T00:00:00.000Z', score: 1, independent: true, novelty: 'isomorphic' } });
+    const deliveredMonday = pair({ deliveredAt: '2026-01-12T00:00:00.000Z',
+      posttest: { submission: ref(), occurredAt: '2026-01-19T00:00:00.000Z', score: 1, independent: true, novelty: 'isomorphic' } });
+    const out = assembleLane2Pairs([deliveredSunday, deliveredMonday], AS_OF);
+    const [sunday, monday] = out as [ExplicitPairInput, ExplicitPairInput];
+    expect(sunday.posttest?.score).toBe(1);
+    expect(monday.posttest?.score).toBe(1);
+    // a pair delivered after asOf is excluded entirely (prospective freeze)
+    const future = pair({ deliveredAt: '2026-02-02T00:00:00.000Z' });
+    expect(assembleLane2Pairs([future], AS_OF)).toHaveLength(0);
+  });
+
+  it('drops pairs without a prospectively frozen explicit arm linkage instead of counting them', () => {
+    const delivered = '2026-01-10T00:00:00.000Z';
+    const { plannedAt: _dropped, ...noPlan } = pair({ deliveredAt: delivered });
+    const latePlan = pair({ deliveredAt: delivered, plannedAt: delivered });
+    const mismatchedItem = pair({
+      deliveredAt: delivered,
+      baseline: { submission: ref(), occurredAt: '2026-01-09T00:00:00.000Z', score: 0, independent: true, item: 'other' },
+    });
+    expect(assembleLane2Pairs([noPlan, latePlan, mismatchedItem], AS_OF)).toEqual([]);
+  });
+});
+
+describe('resolveLiftAttemptPriors', () => {
+  const episode = (pPrior: number) => ({
+    exposure: ref(), exposedAt: '2026-01-01T00:00:00.000Z', feedback: 'used' as const, coExposureCount: 1,
+    attempts: [{ submission: ref(), occurredAt: '2026-01-05T00:00:00.000Z', score: 1, pPrior }],
+  });
+
+  it('keeps the adapter prior when no host lookup is wired', async () => {
+    expect(await resolveLiftAttemptPriors([episode(0.4)])).toMatchObject([{ attempts: [{ pPrior: 0.4 }] }]);
+  });
+
+  it('drops attempts whose host prior is null or out of range', async () => {
+    const lookup = async () => null;
+    expect(await resolveLiftAttemptPriors([episode(0.4)], lookup)).toEqual([]);
+    expect(await resolveLiftAttemptPriors([episode(1.4)])).toEqual([]);
+  });
+
+  it('uses an authoritative host prior and rejects malformed episodes', async () => {
+    const lookup = async () => 0.25;
+    expect(await resolveLiftAttemptPriors([episode(0.4)], lookup)).toMatchObject([{ attempts: [{ pPrior: 0.25 }] }]);
+    expect(await resolveLiftAttemptPriors([{ ...episode(0.4), coExposureCount: 0 }])).toEqual([]);
+  });
+});
+
+describe('selectCognitionPrior', () => {
+  const forecast = (key: string, requestedAt: string, observedThrough: string, probability: number): LiftForecastRow => ({
+    key,
+    id: '01J00000000000000000000001' as never,
+    forecast: {
+      method: { id: 'cognition', version: '6.1' },
+      estimate: { kind: 'probabilistic', probability, interval: [0, 1], uncertainty: 0.1, effectiveEvidence: 1,
+        bucket: { kcId: 'c1', representation: 'text', context: 'class', method: 'cognition@6.1' }, basis: null },
+      input: {
+        target: { activity: 'frozen-workbook-item', paper: { id: '01J00000000000000000000002', rev: 1 as Revision },
+          itemId: 'q1', condition: 'same-item', gradingVersion: 'workbook-v1' },
+        window: { requestedAt, through: '2026-02-01T00:00:00.000Z' },
+        observedThrough: observedThrough as Tick,
+        observations: [],
+      },
+    } as unknown as RetentionForecast,
+  });
+  const observation = {
+    paperId: '01J00000000000000000000002' as FactId,
+    paperRev: 1 as Revision,
+    itemId: 'q1',
+    submittedAt: '2026-01-10T00:00:00.000Z',
+    admittedAt: '20' as Tick,
+  };
+
+  it('uses only a cognition@6.1 forecast frozen before the submission', () => {
+    const before = forecast('before', '2026-01-01T00:00:00.000Z', '10', 0.6);
+    const after = forecast('after', '2026-01-11T00:00:00.000Z', '10', 0.9);
+    const lateEvidence = forecast('late', '2026-01-01T00:00:00.000Z', '20', 0.8);
+    expect(selectCognitionPrior([after, lateEvidence, before], observation, [])).toBe(before);
+  });
+
+  it('excludes damaged ticks and resolves ties by numeric tick then stable key', () => {
+    const at = '2026-01-01T00:00:00.000Z';
+    const older = forecast('a', at, '2', 0.1);
+    const first = forecast('b', at, '10', 0.2);
+    const second = forecast('c', at, '10', 0.3);
+    const corrupt = forecast('a', at, 'bad', 0.4);
+    expect(selectCognitionPrior([second, older, corrupt, first], observation, [])).toBe(first);
+  });
+
+  it('never infers a prior from another item', () => {
+    const otherItem = forecast('other', '2026-01-01T00:00:00.000Z', '10', 0.6);
+    otherItem.forecast.input.target.itemId = 'q2';
+    expect(selectCognitionPrior([otherItem], observation, [])).toBeNull();
+  });
+});
+
+describe('reopenLiftPairs prospective linkage', () => {
+  it('returns null when no explicit arm linkage exists, rather than an empty known cohort', async () => {
+    const reader = {} as LiftEvidenceReader;
+    expect(await reopenLiftPairs(reader, [])).toBeNull();
+  });
+});

@@ -5,14 +5,16 @@ import { canonicalJsonString } from '../../kernel/src/commands/canonical.ts';
 import { factId, readAvailable, type Db, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { recordLocalRead } from '../../kernel/src/work/effects.ts';
 import type { studyTurn } from '../../modules/activity/values.ts';
-import { workbookAttemptType } from '../../modules/activity/workbook-values.ts';
+import { workbookAttempt, workbookAttemptType } from '../../modules/activity/workbook-values.ts';
 import { workspaceInput } from '../../modules/activity/workspace-values.ts';
 import { listMemoryHolds } from '../../modules/companion/memory-keypoints.ts';
 import { openWorkbookQuestionSources } from '../classroom-workbook/workbook-diagnosis.ts';
 import type { WorkspaceWitness } from '../host-core/context.ts';
-import { purpose, purposeReader, toWitness } from '../host-core/identity.ts';
+import { purpose, purposeReader, studioHost, toWitness } from '../host-core/identity.ts';
 import { textSlice } from '../host-core/reading.ts';
+import { pickPlaybookRecall, readPlaybookRecall } from '../knowledge/playbook-recall.ts';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
+import { studioWorkbookEvidence } from '../research/retention-workbook.ts';
 import { readCurrentLearningObject } from './current-learning-object.ts';
 
 export type StudioJitCounter = FirstTurnJitRoute & {
@@ -88,6 +90,28 @@ export async function prepareFirstTurnJit(
     if (selection && (!current || current.basisDigest !== selection.basisDigest)) return;
     const older = current && selection?.kind === 'attempt' ? await oldMistake(tx, turn, current.root, access.maySend) : undefined;
     const read = purposeReader(tx, access.maySend), extraBasis: WorkspaceWitness[] = [];
+    const concepts = new Set(current?.basis.map(ref => ref.id) ?? []);
+    if (current && selection?.kind === 'attempt') {
+      const evidence = studioWorkbookEvidence(purpose, access.maySend);
+      const attemptFact = await readAvailable(() => read.fact(factId(current.root.id), { mode: 'following' }));
+      if (attemptFact?.type === workbookAttemptType) {
+        const attempt = workbookAttempt(attemptFact.value);
+        const tracked = { async fact(...args: Parameters<typeof read.fact>) {
+          const fact = await read.fact(...args);
+          extraBasis.push(witness(fact, args[1].mode === 'pinned' ? 'pinned' : 'following'));
+          return fact;
+        } };
+        const cutoff = await studioHost(db).clock(tx);
+        for (const itemId of new Set(attempt.feedback.map(item => item.questionId))) {
+          if (!itemId) continue;
+          const ids = await readAvailable(async () => {
+            const opened = await evidence.openRetentionTarget(tx, tracked, factId(attempt.paperId), itemId);
+            return evidence.readItemDimensions(tx, tracked, opened.question.sourceQuestionRef, cutoff);
+          });
+          for (const id of ids ?? []) concepts.add(id);
+        }
+      }
+    }
     const held = await listMemoryHolds(tx);
     const { rows } = await tx.query<{ id: string }>(
       `SELECT f.id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
@@ -98,7 +122,7 @@ export async function prepareFirstTurnJit(
       [tx.learner, turn, ['companion.mistakeCrystal', 'learner.playbook', 'companion.claim', 'learner.preference']],
     );
     let misconception: JitEvidence | undefined, refusal: JitEvidence | undefined, claimRule: JitEvidence | undefined, prefRule: JitEvidence | undefined;
-    const playbooks: JitEvidence[] = [];
+    const playbookCandidates: { evidence: JitEvidence; basis: WorkspaceWitness[]; antiPattern: boolean; pinned: boolean; legacy: boolean; trial: boolean }[] = [];
     for (const row of rows) {
       const fact = await readAvailable(() => read.fact(factId(row.id), { mode: 'following' }));
       if (!fact) continue;
@@ -109,9 +133,14 @@ export async function prepareFirstTurnJit(
       if (!misconception && fact.type === 'companion.mistakeCrystal' && !d.withdrawn && typeof d.rule === 'string' && d.rule.trim()) {
         misconception = ev(d.rule, 36);
         extraBasis.push(witness(fact));
-      } else if (playbooks.length < 5 && fact.type === 'learner.playbook' && Array.isArray(d.strategy_steps) && typeof d.strategy_steps[0] === 'string') {
-        playbooks.push(ev((typeof d.strategyId === 'string' && d.strategyId ? d.strategyId + '：' : '') + d.strategy_steps.slice(0, 2).join('；'), 28));
-        extraBasis.push(witness(fact));
+      } else if (fact.type === 'learner.playbook') {
+        const recall = await readPlaybookRecall(fact, Date.now(), ref => held.has(ref.id)
+          ? Promise.resolve(undefined) : read.reopen({ ...ref, mode: 'following' }), tx, [...concepts]);
+        if (!recall) continue;
+        const { antiPattern, legacy, pinned, title, steps, counters, basis, trial } = recall;
+        const text = [pinned ? '你的偏好' : trial ? '试用教法' : '', antiPattern ? '避免' : '', ...(antiPattern && counters.length ? counters : steps).slice(0, 2)]
+          .filter(Boolean).join('：');
+        playbookCandidates.push({ evidence: ev(text, 28), basis: [witness(fact), ...basis.map(source => witness(source))], antiPattern, pinned, legacy, trial });
       } else if (fact.type === 'companion.claim' && d.action !== 'forget' && d.authority === 'directive' && d.valid_until == null && typeof d.text === 'string' && d.text.trim()) {
         if (!refusal && d.category === 'refusal') {
           refusal = ev(d.text, 24);
@@ -125,6 +154,11 @@ export async function prepareFirstTurnJit(
         extraBasis.push(witness(fact));
       }
     }
+    const selected = pickPlaybookRecall(playbookCandidates);
+    const playbooks = selected.map(item => {
+      extraBasis.push(...item.basis);
+      return item.evidence;
+    });
     const rule: JitEvidence | undefined = claimRule && prefRule
       ? { ref: prefRule.ref, rev: prefRule.rev, text: textSlice(`${prefRule.text}；${claimRule.text}`, 0, 48).content }
       : (prefRule ?? claimRule);
@@ -138,7 +172,8 @@ export async function prepareFirstTurnJit(
     const basis = [...new Map([...(current?.basis ?? []), ...(older?.basis ?? []), ...extraBasis].map(item => [canonicalJsonString(workspaceInput(item)), item])).values()];
     const frame = firstTurnJitMessages({ version: 1 as const, slots, tokenizer: counter.tokenizer }, settings);
     const digest = createHash('sha256').update(canonicalJsonString(frame)).digest('hex');
-    return { context: { version: 1 as const, slots, tokenizer: counter.tokenizer }, receipt: JSON.stringify({ digest, basis }), basis, current };
+    return { context: { version: 1 as const, slots, tokenizer: counter.tokenizer }, receipt: JSON.stringify({ digest, basis }),
+      basis, current, exposedPlaybooks: selected.filter(item => !item.antiPattern).map(item => item.evidence) };
   }
   const receipt = await recordLocalRead(db, {
     learner,

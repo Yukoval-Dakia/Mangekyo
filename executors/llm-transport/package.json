@@ -7,6 +7,7 @@
     "./settings": "./provider-settings.ts",
     "./discovery": "./model-discovery.ts",
     "./routes": "./model-routes.ts",
+    "./routing": "./routing-policy.ts",
     "./consent": "./provider-consent.ts",
     "./speech": "./speech-transcription.ts",
     "./local-config": "./local-config.ts",

@@ -65,12 +65,13 @@ export async function runCompanionAgent(
       includeOpenResult: Boolean(options.tools || options.learningTools),
       ...(options.embedTexts ? { embedTexts: options.embedTexts } : {}),
       ...(residentHints ? { residentHints, maxEmptyFindTools: 2 } : {}),
+      freezeDiscoveredTools: options.learningTools?.freezeDiscoveredTools === true || options.editHandoutBlocks !== undefined,
     });
     const maxToolCalls = options.toolCallBudget ?? (workspace || options.learningTools ? 12 : 6);
     let lastUsage: CompletionUsage | undefined;
     const confirmDelivery = options.learningTools?.onDelivered ?? options.onMemoryDelivered;
     const spec: AgentSpec<AgentTurnMessage[], { message: string; reportedModel?: string; usage?: CompletionUsage; trace?: string[]; completion?: 'receipts_only' }> = {
-      id: 'companion', maxRounds: Math.floor(maxToolCalls) + 1, toolCallBudget: maxToolCalls,
+      id: 'companion', cacheTtl: '1h', maxRounds: Math.floor(maxToolCalls) + 1, toolCallBudget: maxToolCalls,
       stride: workspace || options.learningTools ? 16 : 8, maxTokens: options.maxCompletionTokens ?? 4096,
       verifyModelFamily: true, parallelToolCalls: Boolean(options.learningTools || (workspace?.executeRead && providerProtocol(options.provider) !== 'anthropic')),
       buildInitialMessages: m => m,
