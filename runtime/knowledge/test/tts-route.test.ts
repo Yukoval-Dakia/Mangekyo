@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCredentialVault } from '@mangekyo/executor-connectors';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const root = mkdtempSync(join(tmpdir(), 'mangekyo-tts-settings-'));
 process.env.MANGEKYO_TTS_SETTINGS_FILE = join(root, 'tts.json');
@@ -74,7 +74,7 @@ type FetchResult = { url: string; body: Record<string, unknown>; authorization?:
 function response(body: unknown, status = 200) {
   return new Response(body instanceof Buffer || body instanceof Uint8Array ? body : typeof body === 'string' ? body : JSON.stringify(body), { status });
 }
-async function withServer<T>(fetchImpl: typeof fetch, run: (origin: string) => Promise<T>, upstreamIp = '93.184.216.34') {
+async function withServer<T>(fetchImpl: typeof fetch, run: (origin: string) => Promise<T>, upstreamIp = '93.184.216.34', carePaused = async () => false) {
   const { createHostCoreHttp } = await import('../../host-core/http.ts');
   const { createTtsRoutePack } = await import('../tts-route.ts');
   const { createServer } = await import('node:net');
@@ -86,13 +86,13 @@ async function withServer<T>(fetchImpl: typeof fetch, run: (origin: string) => P
       probe.close(() => resolve(assigned));
     });
   });
-  const server = createHostCoreHttp({ port, routePacks: [createTtsRoutePack({ fetchImpl, lookup: async () => [{ address: upstreamIp }], cacheDir: join(root, 'cache') })] });
+  const server = createHostCoreHttp({ port, routePacks: [createTtsRoutePack({ carePaused, fetchImpl, lookup: async () => [{ address: upstreamIp }], cacheDir: join(root, 'cache') })] });
   await new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve));
   try { return await run(`http://127.0.0.1:${port}`); }
   finally { await new Promise<void>(resolve => server.close(() => resolve())); }
 }
-const speak = (origin: string, input: Record<string, unknown>) =>
-  fetch(`${origin}/api/tts/speak`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) });
+const speak = (origin: string, input: Record<string, unknown>, accept = 'audio/*') =>
+  fetch(`${origin}/api/tts/speak`, { method: 'POST', headers: { 'content-type': 'application/json', accept }, body: JSON.stringify(input) });
 
 describe('cloud TTS synthesis route', () => {
   it('returns a calm 503 when unconfigured, synthesizes via OpenAI, caches audio, and redacts auth failures', async () => {
@@ -193,4 +193,73 @@ describe('cloud TTS synthesis route', () => {
     expect(latest.messages?.[0]?.content).toContain('1.2倍');
     expect(latest.audio).toEqual({ format: 'mp3' });
   });
+});
+
+it('negotiates true MiMo PCM, waits for a valid first chunk and refuses paused or storage-only speech', async () => {
+  await saveTtsSettings({ mode: 'custom', baseUrl: 'https://mimo.example/v1', model: 'mimo-v2.5-tts', protocol: 'mimo-tts', voice: '冰糖', format: 'mp3', apiKey: 'test-key' });
+  const accept = 'application/vnd.mangekyo.pcm-stream';
+  const frame = (data: string) => 'data: ' + JSON.stringify({ choices: [{ delta: { audio: { data } } }] }) + '\r\n\r\n';
+  const done = 'data: [DONE]\r\n\r\n';
+  const pcm = Buffer.alloc(16_386, 7);
+  const upstreamDone = Promise.withResolvers<void>();
+  let paused = false, calls = 0;
+  const fetchImpl: typeof fetch = async (_url, init) => {
+    calls += 1;
+    const request = JSON.parse(String(init?.body));
+    if (!request.stream) return response({ choices: [{ message: { audio: { data: 'AQI=' } } }] });
+    expect(request).toMatchObject({ stream: true, audio: { format: 'pcm16', voice: '冰糖' } });
+    const text = request.messages.at(-1).content;
+    const data = frame('') + (text === 'invalid-first' ? frame('AQ==') : frame(pcm.toString('base64')) + (text === 'broken' ? frame('AQL=') : text === 'pcm' ? '' : done));
+    return new Response(new ReadableStream({ start(controller) {
+      for (const part of [data.slice(0, 7), data.slice(7, 91), data.slice(91)]) controller.enqueue(new TextEncoder().encode(part));
+      if (text === 'pcm') void upstreamDone.promise.then(() => { controller.enqueue(new TextEncoder().encode(done)); controller.close(); });
+      else controller.close();
+    } }), { headers: { 'content-type': 'text/event-stream' } });
+  };
+  await withServer(fetchImpl, async origin => {
+    const frames = async (response: Response) => {
+      const bytes = Buffer.from(await response.arrayBuffer());
+      const result: [number, Buffer][] = [];
+      for (let i = 0; i < bytes.length;) {
+        const end = i + 5 + bytes.readUInt32BE(i + 1);
+        expect(end).toBeLessThanOrEqual(bytes.length);
+        result.push([bytes[i]!, bytes.subarray(i + 5, end)]);
+        i = end;
+      }
+      return result;
+    };
+    const first = await speak(origin, { text: 'pcm', purpose: 'turn_only' }, accept);
+    expect(first.status).toBe(200);
+    expect(Object.fromEntries(first.headers)).toMatchObject({ 'content-type': accept, vary: 'Accept', 'cache-control': 'no-store, no-transform',
+      'x-audio-format': 'pcm16le;rate=24000;channels=1', 'x-tts-protocol': 'mimo-tts' });
+    upstreamDone.resolve();
+    expect(await frames(first)).toEqual([[0, pcm.subarray(0, 16_378)], [0, pcm.subarray(16_378)], [1, Buffer.alloc(0)]]);
+    expect((await frames(await speak(origin, { text: 'broken' }, accept))).at(-1)).toEqual([2, Buffer.from('tts_stream_failed')]);
+    expect(await (await speak(origin, { text: 'invalid-first' }, accept)).json()).toMatchObject({ code: 'tts_upstream_invalid' });
+    expect((await speak(origin, { text: 'pcm', purpose: 'turn_only' })).status).toBe(409);
+    expect((await speak(origin, { text: 'pcm' }, accept + ';q=0')).headers.get('content-type')).toBe('audio/mpeg');
+    expect((await speak(origin, { text: 'pcm' }, accept)).headers.get('x-tts-cache')).toBe('hit');
+    expect((await speak(origin, { text: 'saved', purpose: 'save_only' }, accept)).status).toBe(403);
+    paused = true;
+    expect((await speak(origin, { text: 'pcm' }, accept)).status).toBe(409);
+    expect(calls).toBe(4);
+  }, '198.19.12.34', async () => paused);
+});
+
+it('sends MiMo ASR WAV input and rejects recording retention before fetch', async () => {
+  const { transcribeSpeech } = await import('@mangekyo/executor-llm-transport/speech');
+  vi.stubEnv('MANGEKYO_SPEECH_BASE_URL', 'http://127.0.0.1:9000/v1');
+  vi.stubEnv('MANGEKYO_SPEECH_MODEL', 'mimo-v2.5-asr');
+  const upstream = vi.fn(async () => response({ choices: [{ message: { content: ' 可编辑的文字 ' } }] }));
+  vi.stubGlobal('fetch', upstream);
+  try {
+    const input = { audio: 'AQI=', mimeType: 'audio/wav' };
+    const args = [new AbortController().signal, (_: number, __: string, code: string) => new Error(code)] as const;
+    await expect(transcribeSpeech({ ...input, retainAudio: true }, ...args)).rejects.toThrow('audio_retention_unsupported');
+    await expect(transcribeSpeech(input, ...args)).resolves.toEqual({ text: '可编辑的文字' });
+    const [[url, init]] = upstream.mock.calls as unknown as [[URL, RequestInit]];
+    expect(url.pathname).toBe('/v1/chat/completions');
+    expect(JSON.parse(String(init.body))).toMatchObject({ model: 'mimo-v2.5-asr', asr_options: { language: 'auto' },
+      messages: [{ role: 'user', content: [{ type: 'input_audio', input_audio: { data: 'data:audio/wav;base64,AQI=' } }] }] });
+  } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); }
 });

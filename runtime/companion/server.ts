@@ -47,6 +47,7 @@ import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
 import { confirmedTeachingMethod, learningToolsMethod, studioHost, studioLearner, studioModule } from '../host-core/identity.ts';
 import { cloudIntakeRoute, cloudIntakeSlot, mineruToken, openCloudIntakeWork } from '../host-core/intake-cloud.ts';
 import { visionIntakeRoute, visionIntakeSlot } from '../host-core/intake-vision.ts';
+import { bindTtsCarePause } from '../knowledge/tts-route.ts';
 import { openVisionIntakeWork } from '../knowledge/intake-vision.ts';
 import { openIntake } from '../host-core/intake.ts';
 import { openOnboarding } from '../host-core/onboarding.ts';
@@ -153,6 +154,7 @@ const understandingTransport = (await loadHostModule<UnderstandingTransport>(
 )) ?? createSettingsUnderstandingTransport(() => loadSettings('background'), { maySend: backgroundExtractionRecipient });
 
 const carePause = openCarePause(db, companion);
+bindTtsCarePause(async () => (await carePause.read()).active);
 const silentGardening = openSilentGardening(db, {
   carePause,
   content,

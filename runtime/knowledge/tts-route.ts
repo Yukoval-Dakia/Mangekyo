@@ -1,3 +1,5 @@
+import { once } from 'node:events';
+import type { ServerResponse } from 'node:http';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -5,13 +7,43 @@ import { join } from 'node:path';
 import type { RoutePack } from '../host-core/context.ts';
 import { readHttpJsonObject } from '../host-core/http-kit.ts';
 import { RequestError, sendJson } from '../host-core/endpoint-kit.ts';
-import { LlmTransportError, ProviderTransportFailure, speechOutputFormat, synthesizeSpeech, type SpeechAudio, type SynthesisTransportOptions, type TtsAudioFormat } from '@mangekyo/executor-llm-transport';
-import { getTtsSettings, resolveTtsRuntimeConfig, saveTtsSettings, TtsUnavailableError } from '../host-core/tts-settings.ts';
+import { configureSpeechPause, LlmTransportError, maxPcmFrameBytes, ProviderTransportFailure, speechOutputFormat, supportsPcmSpeech, synthesizeSpeech, synthesizeSpeechStream, type SpeechAudio, type SynthesisTransportOptions, type TtsAudioFormat } from '@mangekyo/executor-llm-transport';
+import { getTtsSettings, resolveTtsRuntimeConfig, saveTtsSettings, TtsUnavailableError, voiceConfigId } from '../host-core/tts-settings.ts';
 
-type SpeakOptions = Omit<SynthesisTransportOptions, 'signal'> & { readonly cacheDir?: string };
+type SpeakOptions = Omit<SynthesisTransportOptions, 'signal'> & { readonly cacheDir?: string; readonly carePaused?: () => Promise<boolean> };
 const audioTypes = { mp3: 'audio/mpeg', opus: 'audio/ogg', wav: 'audio/wav' } as const;
 const unconfiguredMessage = '尚未配置云端语音合成服务，请前往「我 → 设置」配置 OpenAI 兼容语音接口。';
 const memory = new Map<string, SpeechAudio>();
+
+const pcmMediaType = 'application/vnd.mangekyo.pcm-stream';
+const pcmAudioFormat = 'pcm16le;rate=24000;channels=1';
+let hostCarePaused: SpeakOptions['carePaused'];
+
+export function bindTtsCarePause(read: () => Promise<boolean>): void {
+  hostCarePaused = read;
+  configureSpeechPause(read);
+}
+
+function acceptsPcm(accept: string | undefined): boolean {
+  return accept?.split(',').some(range => {
+    const [mediaType, ...parameters] = range.toLowerCase().split(';').map(part => part.trim());
+    return mediaType === pcmMediaType && parameters.every(param => !/^q\s*=/.test(param) || Number(param.split('=')[1]) > 0);
+  }) ?? false;
+}
+
+function pcmFrame(type: 0 | 1 | 2, payload: Buffer = Buffer.alloc(0)): Buffer {
+  const frame = Buffer.allocUnsafe(5 + payload.length);
+  frame[0] = type;
+  frame.writeUInt32BE(payload.length, 1);
+  payload.copy(frame, 5);
+  return frame;
+}
+
+async function writePcm(res: ServerResponse, bytes: Buffer, signal: AbortSignal) {
+  signal.throwIfAborted();
+  if (bytes.length + 5 > maxPcmFrameBytes) throw new Error('Oversized PCM chunk');
+  if (!res.write(pcmFrame(0, bytes))) await once(res, 'drain', { signal });
+}
 
 function validSpeed(value: unknown, fallback: number) {
   if (value === undefined) return fallback;
@@ -24,6 +56,11 @@ function validFormat(value: unknown, fallback: TtsAudioFormat): TtsAudioFormat {
   throw new RequestError(400, '音频格式须为 mp3、opus 或 wav。');
 }
 export function createTtsRoutePack(options: SpeakOptions = {}): RoutePack {
+  const checkPause = async () => {
+    if (await (options.carePaused ?? hostCarePaused)?.()) {
+      throw new RequestError(409, '照护暂停期间可继续阅读文字。', 'speech_care_paused');
+    }
+  };
   const cacheDir = options.cacheDir ?? join(tmpdir(), 'mangekyo-tts-cache');
   return kit => {
     kit.get('/api/tts/settings', () => getTtsSettings());
@@ -34,41 +71,82 @@ export function createTtsRoutePack(options: SpeakOptions = {}): RoutePack {
       res.once('close', close);
       try {
         const input = await readHttpJsonObject(req, (status, message, code) => new RequestError(status, message, code), 32_768);
+        const turnOnly = input.purpose === 'turn_only';
+        if ((input.purpose !== undefined && input.purpose !== 'learning' && !turnOnly) ||
+            input.sourceId !== undefined || input.turnId !== undefined || input.segmentId !== undefined) {
+          throw new RequestError(403, '此素材的朗读用途无法确认。', 'tts_purpose_denied');
+        }
         const text = typeof input.text === 'string' ? input.text.trim() : '';
         if (!text || text.length > 4096) throw new RequestError(400, '朗读文本须为 1–4096 个字符。', 'invalid_tts_text');
         if (input.voice !== undefined && (typeof input.voice !== 'string' || !input.voice.trim() || input.voice.trim().length > 80)) throw new RequestError(400, '声音名称须为 1–80 个字符。');
         if (input.instructions !== undefined && (typeof input.instructions !== 'string' || input.instructions.length > 400)) throw new RequestError(400, '朗读风格指令不能超过 400 个字符。');
+        await checkPause();
         const config = await resolveTtsRuntimeConfig();
         const voice = typeof input.voice === 'string' ? input.voice.trim() : config.voice;
         const speed = validSpeed(input.speed, config.speed);
         const format = validFormat(input.format, config.format);
         const instructions = typeof input.instructions === 'string' ? input.instructions : config.instructions;
+        const request = { ...config, protocol: config.resolvedProtocol, text, voice, format, speed, instructions };
+        const pcm = acceptsPcm(req.headers.accept) && supportsPcmSpeech(request);
+        if (turnOnly && !pcm) throw new RequestError(409, '仅本轮朗读需要流式语音配置。', 'tts_pcm_required');
+        const cacheable = !turnOnly && input.cacheAudio !== false;
+        const configId = voiceConfigId(config);
+        if (input.voiceConfigId !== undefined && input.voiceConfigId !== configId)
+          throw new RequestError(409, '语音配置已变化，请重新准备音频。', 'tts_config_changed');
+        res.setHeader('Vary', 'Accept');
         const key = createHash('sha256').update(JSON.stringify([config.baseUrl, config.model, voice, speed, format, instructions, text, config.resolvedProtocol])).digest('hex');
-        let audio = memory.get(key);
-        let cacheHit = Boolean(audio);
+        let audio = cacheable ? memory.get(key) : undefined;
         if (audio) {
           memory.delete(key);
           memory.set(key, audio);
-        } else {
+        } else if (cacheable) {
           const cached = await readFile(join(cacheDir, key)).catch(() => undefined);
-          if (cached) {
-            audio = { bytes: cached, format: speechOutputFormat(config.resolvedProtocol, format), protocol: config.resolvedProtocol };
-            cacheHit = true;
-          }
+          if (cached?.length) audio = { bytes: cached, format: speechOutputFormat(config.resolvedProtocol, format), protocol: config.resolvedProtocol };
+        }
+        const cacheHit = Boolean(audio);
+        if (!audio && pcm) {
+          await checkPause();
+          let nextCareCheck = 0;
+          await synthesizeSpeechStream(request, async (bytes, signal) => {
+            if (Date.now() >= nextCareCheck) {
+              await checkPause();
+              nextCareCheck = Date.now() + 1000;
+            }
+            signal.throwIfAborted();
+            if (!res.headersSent) {
+              res.writeHead(200, {
+                'Content-Type': pcmMediaType, 'X-Audio-Format': pcmAudioFormat, 'Cache-Control': 'no-store, no-transform',
+                'X-TTS-Protocol': 'mimo-tts', 'X-Accel-Buffering': 'no',
+              });
+            }
+            await writePcm(res, bytes, signal);
+          }, { ...options, signal: controller.signal });
+          res.end(pcmFrame(1));
+          return;
         }
         if (!audio) {
-          audio = await synthesizeSpeech({ ...config, protocol: config.resolvedProtocol, text, voice, format, speed, instructions },
-            { ...options, signal: controller.signal });
-          memory.set(key, audio);
-          if (memory.size > 48) memory.delete(memory.keys().next().value!);
-          await mkdir(cacheDir, { recursive: true, mode: 0o700 }).catch(() => {});
-          await writeFile(join(cacheDir, key), audio.bytes, { mode: 0o600 }).catch(() => {});
+          await checkPause();
+          audio = await synthesizeSpeech(request, { ...options, signal: controller.signal });
+          if (cacheable) {
+            memory.set(key, audio);
+            if (memory.size > 48) memory.delete(memory.keys().next().value!);
+            await mkdir(cacheDir, { recursive: true, mode: 0o700 }).catch(() => {});
+            await writeFile(join(cacheDir, key), audio.bytes, { mode: 0o600 }).catch(() => {});
+          }
         }
+        controller.signal.throwIfAborted();
+        await checkPause();
         res.writeHead(200, {
-          'Content-Type': audioTypes[audio.format], 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff', 'X-TTS-Cache': cacheHit ? 'hit' : 'miss', 'X-TTS-Protocol': audio.protocol,
+          'Content-Type': audioTypes[audio.format], 'Cache-Control': cacheable ? 'private, max-age=86400' : 'no-store',
+          'X-Content-Type-Options': 'nosniff', 'X-TTS-Cache': cacheHit ? 'hit' : 'miss', 'X-TTS-Protocol': audio.protocol, 'X-TTS-Config': configId,
         }).end(audio.bytes);
       } catch (error) {
         if (controller.signal.aborted) return;
+        if (res.headersSent) {
+          const code = error instanceof RequestError ? error.responseCode ?? 'tts_stream_failed' : 'tts_stream_failed';
+          res.end(pcmFrame(2, Buffer.from(code)));
+          return;
+        }
         if (error instanceof ProviderTransportFailure && (error.httpStatus === 401 || error.httpStatus === 403)) {
           sendJson(res, 502, { error: '语音服务鉴权未通过，请检查 API Key 后重试。', code: 'tts_upstream_auth' });
           return;

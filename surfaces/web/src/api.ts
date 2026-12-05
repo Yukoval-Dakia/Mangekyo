@@ -782,6 +782,31 @@ export function describeAuthoringError(error: unknown): AuthoringUiError {
   };
 }
 
+export type ReadingAidAddress = { sourceId: string; rev: number; blockId: string };
+export type ReadingAidLinks = {
+  comparison: readonly [string, string] | null;
+  prerequisites: readonly { prereqId: string; label: string; ref: string }[];
+};
+export type ReadingAidSelection = { mode: 'comparison' | 'prerequisite'; refs: readonly string[] };
+type ReadingAidPassage = { ref: string; title: string; href: string; rev: number; latestRev: number; quote: string };
+export type ReadingAidDetails = {
+  comparison: { kind: 'material_conflict' | 'scope_difference'; passages: readonly [ReadingAidPassage, ReadingAidPassage];
+    conditions: readonly [string, string]; action: string } | null;
+  prerequisites: readonly { prereqId: string; label: string; status: 'weak' | 'shaky'; explanation: ReadingAidPassage;
+    evidence: { id: string; rev: number; itemId: string; href?: string } }[];
+};
+
+export function readReadingAids(address: ReadingAidAddress, signal: AbortSignal): Promise<ReadingAidLinks>;
+export function readReadingAids(address: ReadingAidAddress, signal: AbortSignal, selection: ReadingAidSelection): Promise<ReadingAidDetails>;
+export function readReadingAids({ sourceId, rev, blockId }: ReadingAidAddress, signal: AbortSignal, selection?: ReadingAidSelection) {
+  const params = new URLSearchParams({ sourceId, rev: String(rev), blockId });
+  if (selection) {
+    params.set('mode', selection.mode);
+    for (const ref of selection.refs) params.append('ref', ref);
+  }
+  return api<ReadingAidLinks | ReadingAidDetails>('/bus/reading-aids?' + params, { signal, cache: 'no-store' });
+}
+
 export async function api<T>(
   path: string,
   options: { method?: "POST" | "PUT" | "PATCH" | "DELETE"; body?: object; signal?: AbortSignal; cache?: RequestCache } = {},

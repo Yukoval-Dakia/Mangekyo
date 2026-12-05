@@ -1,20 +1,17 @@
 {
   "schemaVersion": 1,
-  "version": "0.16.7",
-  "codename": "Botanical M3E · Honest Flywheel",
+  "version": "0.17.0",
+  "codename": "Botanical M3E · Live Voice & Deep Reading",
   "channel": "stable",
   "minSchemaVersion": 24,
-  "title": "反过度防御人性化体验、教研飞轮与多模型诚实路由、全仓瘦身与云端语音收口",
+  "title": "低延迟可打断流式语音伴学、小米 MiMo ASR 与深读双段对读/先修一键返位",
   "highlights": [
-    "交入首屏直达「交入并识别 / 仅保存」，支持离线学习用途队列重放与旧原件一键升级识别；本人划线与私有批注不再被教学授权开关绑架，就地问同伴支持仅本轮受限绑定。",
-    "「今天」降压保留折叠备选与主动继续，考后直达同卷原件与同卷已获准订正；模型设置同处展示接收方与材料访问状态，交卷合并为最多一张决策卡。",
-    "合入清洗后的 MAN-23/24/30 教研飞轮与多模型路由：Playbook 真实 Lift 闭环与本人置顶即时生效、盲审核对原证并保留失败草稿、长期嘱托按匹配 ID 优先执行、实际窗口判定与 6 维 134 例教学评测。",
-    "云端 TTS（OpenAI / 小米 MiMo-V2.5-TTS）正式并入 llm-transport 统一传输与密钥库，自动迁移淘汰独立 tts.json；全仓拆除 3,300+ 行冗余与假权威，Temporal 共享单份 workflow bundle。"
+    "基础小米 MiMo-V2.5-TTS 接入 PCM16 24kHz 真流式合成（Accept: application/vnd.mangekyo.pcm-stream 小帧协议），搭配前端 AudioWorklet 连续重采样播放与按话键瞬时打断，同时保留整段播放无缝回退与 carePause/turn_only 护栏。",
+    "支持小米 MiMo-V2.5-ASR 按住口述（≤20s 16kHz 单声道 WAV，retainAudio: false），识别草稿回填输入框由学习者确认编辑，失焦/切后台自动关闭麦克风；通勤语音支持整集显式离线保存（≤8 MiB / 24h / 删除水位绑定）。",
+    "深读出处工作位新增只读双段固定版本对读（同一授权快照双 mkref1 复核，仅呈现可行动的实质冲突或适用范围差异，等价换算静默、撤权自动收起）。",
+    "活教材目录新增单跳先修补读证据门（仅展示有独立作答依据的 observed + weak/shaky 缺口，最多 2 条），共用出处工作位并支持精确返位与焦点恢复，全程零掌握度写入。"
   ],
   "fixes": [
-    "修复旧链接 /?session= 跳入课堂开课页、/inbox 与 /studio/critique 路由不一致问题。",
-    "修复错因面板 GET 绕锁直写、考前减量吞掉锁定与进行中项、大包划题剥离数学算符与伪造保持率、合法 macOS 文件名 400 及课堂展示文字 eval() 误杀。",
-    "修复 json-repair 改写合法 JSON、sanitize-kit 压扁代码换行、战略对齐裸 SQL 并发覆盖、批注混存 effects 账本及宿主启动动态注入 PG trigger。",
-    "补齐 GitHub Actions feat/** 全量单测与 PG18 集成 CI，修复 6 类 PG18 撤权、视觉路由与池化 schema 回归。"
+    "收口 v0.16.4–v0.16.7 反过度防御人性化、清洗版 B3 教研飞轮与全仓 3,300+ 行瘦身基线，GitHub Actions 全量 5 作业 CI 100% 绿灯。"
   ]
 }

@@ -17,6 +17,7 @@ const AiActivityDrawer = lazy(() => import("./AiActivityDrawer").then(m => ({ de
 const CompanionDrawer = lazy(() => import("./CompanionDrawer").then(m => ({ default: m.CompanionDrawer })));
 const ReferenceWorkslot = lazy(() => import("./ReferenceWorkslot").then(m => ({ default: m.ReferenceWorkslot })));
 export type ReferenceRequest = {
+  readingAid?: import("./ReferenceWorkslot").ReadingAidRequest;
   ref?: string | undefined;
   id?: string | undefined;
   title?: string | undefined;
@@ -66,6 +67,7 @@ export function AppShell({
 
   const [drawer, setDrawer] = useState<"none" | "ai" | "companion" | "reference">("none");
   const [referenceRequest, setReferenceRequest] = useState<ReferenceRequest | undefined>(undefined);
+  const [readingReturn, setReadingReturn] = useState<(() => void) | null>(null);
   const [captureOpen, setCaptureOpen] = useState(false);
   const [capturePurpose, setCapturePurpose] = useState<IntakePurpose>(readStoredPurpose);
   const openCapture = () => { setCapturePurpose(readStoredPurpose()); setCaptureOpen(true); };
@@ -103,7 +105,8 @@ export function AppShell({
     const onOpenHelp = () => setHelp(true);
     const onOpenReference = (event: Event) => {
       const detail = (event as CustomEvent<ReferenceRequest>).detail;
-      if (!detail || (!detail.ref && !detail.id)) return;
+      if (!detail || (!detail.ref && !detail.id && !detail.readingAid)) return;
+      setReadingReturn(null);
       setReferenceRequest(detail);
       setDrawer("reference");
     };
@@ -161,6 +164,17 @@ export function AppShell({
     setCaptureOpen(false);
     setPaletteOpen(false);
     onNavigate(href);
+  };
+
+  const navigateReference = (href: string) => {
+    const target = new URL(href, location.origin);
+    if (target.pathname === location.pathname && target.search === location.search) location.hash = target.hash;
+    else onNavigate(href);
+  };
+  const openReadingOriginal = (href: string, returnToReading: () => void) => {
+    setDrawer("none");
+    setReadingReturn(() => returnToReading);
+    navigateReference(href);
   };
 
   function interceptLinks(event: MouseEvent<HTMLDivElement>) {
@@ -259,6 +273,10 @@ export function AppShell({
         <main id="main-content" className="page-body">
           <OfflineStatus onOpenMaterial={onSavedMaterial} />
           {!updateQuiet && <UpdateReadyBar stale={stale} data={updates.data} />}
+          {readingReturn && <button type="button" className="text-button" onClick={() => {
+            setReadingReturn(null);
+            readingReturn();
+          }}>回到原句</button>}
           {showMemoryReturn && <nav aria-label="返回记忆网络"><a className="text-button" href="/me/memory">‹ 返回记忆网络</a></nav>}
           <div key={active} className="page-stage">{children}</div>
         </main>
@@ -279,7 +297,7 @@ export function AppShell({
       )}
       {drawer === "reference" && (
         <Suspense fallback={null}>
-          <ReferenceWorkslot open request={referenceRequest} onClose={() => setDrawer("none")} onNavigate={navigate} />
+          <ReferenceWorkslot open request={referenceRequest} onClose={() => setDrawer("none")} onNavigate={navigate} onNavigateOriginal={openReadingOriginal} onReturnNavigate={navigateReference} />
         </Suspense>
       )}
       {captureOpen && (

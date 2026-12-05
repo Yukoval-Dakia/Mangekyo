@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   defaultTtsSettings, LlmTransportError, normalizeTtsSettings, resolveTtsProtocol, ttsBaseUrl,
   type TtsAudioFormat, type TtsProtocol, type TtsResolvedProtocol, type TtsStoredSettings,
@@ -24,6 +25,7 @@ export type TtsSettingsPublic = {
   readonly resolvedProtocol: TtsResolvedProtocol;
   readonly resolvedBaseUrl?: string;
   readonly resolvedLabel?: string;
+  readonly voiceConfigId?: string;
 };
 
 export type TtsRuntimeConfig = TtsStoredSettings & {
@@ -74,6 +76,12 @@ export async function resolveTtsRuntimeConfig(): Promise<TtsRuntimeConfig> {
   return runtimeConfig(await readSpeechSettings());
 }
 
+export function voiceConfigId(config: TtsRuntimeConfig): string {
+  return createHash('sha256').update(JSON.stringify([
+    config.resolvedProtocol, config.baseUrl, config.model, config.voice, config.speed, config.format, config.instructions,
+  ])).digest('hex');
+}
+
 function publicSpeech(loaded: LoadedSpeech): TtsSettingsPublic {
   const stored = loaded.settings.tts ?? defaultTtsSettings();
   let resolved: TtsRuntimeConfig | undefined;
@@ -83,7 +91,7 @@ function publicSpeech(loaded: LoadedSpeech): TtsSettingsPublic {
   return {
     ...stored, hasApiKey: Boolean(loaded.ttsApiKey), available: Boolean(resolved),
     resolvedSource: resolved?.source ?? 'unconfigured', resolvedProtocol: resolved?.resolvedProtocol ?? resolveTtsProtocol(stored),
-    ...(resolved ? { resolvedBaseUrl: resolved.baseUrl, resolvedLabel: resolved.label } : {}),
+    ...(resolved ? { resolvedBaseUrl: resolved.baseUrl, resolvedLabel: resolved.label, voiceConfigId: voiceConfigId(resolved) } : {}),
   };
 }
 

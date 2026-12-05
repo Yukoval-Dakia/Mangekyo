@@ -85,7 +85,7 @@ const KIND_PRIORITY: Readonly<Record<SourceMaterialKind, number>> = {
   learner_note: 1,
 };
 
-function priorityOf(material: ChapterSourceMaterial): number {
+function priorityOf(material: Pick<ChapterSourceMaterial, 'kind' | 'authorityTier'>): number {
   if (material.authorityTier) return AUTHORITY_TIER_RANK[material.authorityTier];
   return KIND_PRIORITY[material.kind];
 }
@@ -276,4 +276,82 @@ export function reconcileChapterSources(
     notationDiffs,
     scopeDiffs,
   };
+}
+
+export type ReadingDifference = {
+  readonly kind: 'material_conflict' | 'scope_difference';
+  readonly conditions: readonly [string, string];
+  readonly action: string;
+};
+
+export function selectReadingSource<T extends {
+  material: Parameters<typeof priorityOf>[0]; heading: string; alignedHeading: string; key: string;
+}>(candidates: readonly T[]): T | undefined {
+  const similarities = candidates.map(item => ({ item, similarity: headingSimilarity(item.alignedHeading, item.heading) }));
+  return similarities.filter(({ similarity }) => similarity >= 0.55)
+    .sort((a, b) => priorityOf(b.item.material) - priorityOf(a.item.material) ||
+      b.similarity - a.similarity ||
+      a.item.key.localeCompare(b.item.key))[0]?.item;
+}
+
+const units = new Map<string, readonly [string, number]>([
+  ['m/s', ['speed', 1]], ['km/h', ['speed', 5 / 18]], ['m/s2', ['acceleration', 1]],
+  ['m', ['length', 1]], ['cm', ['length', 0.01]], ['mm', ['length', 0.001]], ['km', ['length', 1000]],
+  ['kg', ['mass', 1]], ['g', ['mass', 0.001]], ['s', ['time', 1]], ['min', ['time', 60]], ['h', ['time', 3600]],
+]);
+const readingText = (value: string) => value.normalize('NFKC').replace(/−/g, '-').replace(/\s+/g, ' ').trim();
+const scalar = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*([\p{L}/²\d]+)?$/u;
+
+function readingClaim(quote: string) {
+  // Require an explicit scope, conditions and one closed claim in the pinned text.
+  const text = readingText(quote.trim().replace(/\r?\n/g, ';'));
+  const explicit = /^(?:范围|考纲)\s*:\s*([^;]+);\s*(?:条件|适用条件)\s*:\s*([^;]+);\s*([^=;]+?)\s*=\s*([^;]+?)\s*[。.]?$/u;
+  const prose = /^在(?:《([^》]+)》|([^,;]+?))范围内,\s*当([^,;]+)时,\s*([^,;=]+?)(?:等于|为|=)([^,;]+?)\s*[。.]?$/u;
+  const marked = explicit.exec(text);
+  const sentence = marked ? null : prose.exec(text);
+  const [scope, condition, rawObject, value] = marked ? marked.slice(1) :
+    sentence ? [sentence[1] ?? sentence[2], ...sentence.slice(3)] : [];
+  if (!scope?.trim() || !condition?.trim() || !rawObject || !value) return;
+  const object = rawObject.replace(/\s*\([\p{L}][\p{L}\d_]{0,7}\)\s*$/u, '').trim();
+  return object ? { scope: scope.trim(), condition: condition.trim(), object, value: value.trim() } : undefined;
+}
+
+function canonicalQuantity(raw: string) {
+  const match = scalar.exec(raw);
+  if (!match) return;
+  const unit = match[2] ? units.get(match[2]) : ['scalar', 1] as const;
+  const amount = Number(match[1]) * (unit?.[1] ?? NaN);
+  return unit && Number.isFinite(amount) ? { dimension: unit[0], amount } : undefined;
+}
+function incompatibleValues(left: string, right: string) {
+  const a = canonicalQuantity(left), b = canonicalQuantity(right);
+  if (a && b && a.dimension === b.dimension) {
+    return Math.abs(a.amount - b.amount) > 1e-9 * Math.max(Math.abs(a.amount), Math.abs(b.amount), 1);
+  }
+  const opposites = new Map([['成立', '不成立'], ['包含', '不包含'], ['必考', '不考'], ['required', 'excluded']]);
+  return opposites.get(left) === right || opposites.get(right) === left;
+}
+function differentQualifiers(left: string, right: string, dimensions: readonly string[]) {
+  const [dimension, value, extra] = left.split('=');
+  const [other, otherValue, otherExtra] = right.split('=');
+  return Boolean(dimension && dimension === other && dimensions.includes(dimension) && value && otherValue &&
+    extra === undefined && otherExtra === undefined);
+}
+/** Only proven differences between claims in exact, aligned quotations. */
+export function compareReadingPassages(
+  left: { readonly conceptId: string; readonly quote: string }, right: typeof left,
+): ReadingDifference | null {
+  if (!left.conceptId || left.conceptId !== right.conceptId || left.quote.length > 4000 || right.quote.length > 4000) return null;
+  const a = readingClaim(left.quote);
+  const b = readingClaim(right.quote);
+  if (!a || !b || a.object !== b.object || !incompatibleValues(a.value, b.value)) return null;
+  const conditions = [`${a.scope} · ${a.condition}`, `${b.scope} · ${b.condition}`] as const;
+  if (a.condition === b.condition && a.scope === b.scope) {
+    return { kind: 'material_conflict', conditions, action: '按当前题设核对两处原文和适用条件。' };
+  }
+  if ((a.condition === b.condition || differentQualifiers(a.condition, b.condition, ['介质', '模式', '模型', '情形'])) &&
+      (a.scope === b.scope || differentQualifiers(a.scope, b.scope, ['地区', '考试地区', '日期', '考试日期', '考纲', '版本', '纳入范围']))) {
+    return { kind: 'scope_difference', conditions, action: '按当前学习目标选用对应范围的资料。' };
+  }
+  return null;
 }

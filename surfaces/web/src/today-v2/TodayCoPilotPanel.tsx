@@ -3,7 +3,7 @@ import { api, formatLearnerError, remember, requestId } from '../api';
 import { bindDeletionWatermark, observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark';
 import { readGuardedValue, writeGuardedValue } from '../offline/client-store';
 import { Icon } from '../icons';
-import { cloudAudioPlayer } from '../shared/cloud-tts';
+import { cloudAudioPlayer, offlineCommuteExpiry, saveOfflineCommute } from '../shared/cloud-tts';
 import { Banner, Button, Chip, Disclosure, SurfaceCard } from '../ui';
 import type {
   CommuteAudioBriefing, PocketCheatSheetData, StoredRule,
@@ -13,6 +13,8 @@ import type {
 const SPEED_KEY = 'mangekyo:commute-speed';
 const COMMUTE_SPEEDS = [1, 1.25, 1.5] as const;
 type CommuteSpeed = (typeof COMMUTE_SPEEDS)[number];
+const commuteEpisode = (data: CommuteAudioBriefing, timeZone: string) =>
+  `${data.version}:${timeZone}:${data.segments[0]?.segmentId ?? ''}`;
 type CommuteBookmark = { readonly segmentId: string; readonly title: string; readonly savedAt: string; readonly spokenText: string };
 
 function readCommuteSpeed(): CommuteSpeed {
@@ -53,6 +55,11 @@ function CoPilotPanel({
   const [sheetError, setSheetError] = useState('');
   const [audioLoading, setAudioLoading] = useState(false);
   const [briefing, setBriefing] = useState<CommuteAudioBriefing | null>(null);
+  const [savingOffline, setSavingOffline] = useState(false);
+  const [savedUntil, setSavedUntil] = useState(0);
+  const [saveError, setSaveError] = useState('');
+  const saveAbort = useRef<AbortController | null>(null);
+  const playSequence = useRef(0);
   const [audioError, setAudioError] = useState('');
   const [playingIdx, setPlayingIdx] = useState<number | null>(null);
   const [paused, setPaused] = useState(false);
@@ -92,6 +99,7 @@ function CoPilotPanel({
   }
 
   const stopSpeech = useCallback(() => {
+    playSequence.current += 1;
     cloudAudioPlayer.stop();
     setPlayingIdx(null);
     setPaused(false);
@@ -114,21 +122,23 @@ function CoPilotPanel({
     if (index < 0 || index >= data.segments.length) { stopSpeech(); return; }
     const seg = data.segments[index]!;
     const rate = rateOverride ?? speechRateRef.current;
+    const sequence = ++playSequence.current;
     setSpeakingHook(false);
     setPlayingIdx(index);
     setPaused(false);
     setTtsStatus('正在准备云端语音…');
     void cloudAudioPlayer.play(seg.spokenText, {
-      rate, cacheScope: `commute:${timeZone}:${seg.segmentId}`,
+      rate, commute: { episode: commuteEpisode(data, timeZone), segmentId: seg.segmentId, timeZone },
       onEnded: completed => {
-        if (completed && playingIdxRef.current === index) speakSegment(data, index + 1);
+        if (playSequence.current !== sequence) return;
+        if (completed) speakSegment(data, index + 1);
+        else { setPlayingIdx(null); setPaused(false); setTtsStatus('语音已停止，可阅读本段文字。'); }
       },
     }).then(result => {
-      if (playingIdxRef.current !== index) return;
+      if (playSequence.current !== sequence) return;
       if (result.ok) {
+        setTtsUnconfigured(false);
         setTtsStatus(result.fromCache ? '云端人声 · 已缓存离线可播' : '云端人声');
-        const next = data.segments[index + 1];
-        if (next) cloudAudioPlayer.prefetch(next.spokenText, { cacheScope: `commute:${timeZone}:${next.segmentId}` });
       } else if (result.reason !== 'aborted') {
         setPlayingIdx(null);
         setTtsUnconfigured(result.reason === 'unconfigured');
@@ -185,7 +195,46 @@ function CoPilotPanel({
     };
   }, [briefing, bookmarkCurrentSegment, paused, speakSegment]);
 
-  useEffect(() => () => { loadAbort.current?.abort(); stopSpeech(); }, [stopSpeech]);
+  useEffect(() => () => { loadAbort.current?.abort(); saveAbort.current?.abort(); stopSpeech(); }, [stopSpeech]);
+  useEffect(() => {
+    if (!briefing) return;
+    let active = true;
+    void offlineCommuteExpiry(commuteEpisode(briefing, timeZone), generation).then(expiry => { if (active) setSavedUntil(expiry); });
+    return () => { active = false; };
+  }, [briefing, timeZone, generation, offline]);
+
+  useEffect(() => {
+    if (!savedUntil) return;
+    const timer = setTimeout(() => setSavedUntil(0), Math.max(0, savedUntil - Date.now()));
+    return () => clearTimeout(timer);
+  }, [savedUntil]);
+
+  async function saveCommute() {
+    if (!briefing || briefing.version !== 'commute-audio@2' || saveAbort.current || offline) return;
+    const controller = saveAbort.current = new AbortController();
+    setSavingOffline(true);
+    setSaveError('');
+    try {
+      const fresh = await api<CommuteAudioBriefing>(`/today/commute-audio?timeZone=${encodeURIComponent(timeZone)}`,
+        { signal: controller.signal, cache: 'no-store' });
+      if (fresh.version !== 'commute-audio@2') throw new Error('当前串讲版本无法离线保存。');
+      await writeGuardedValue(briefingKey, fresh, generation);
+      if (JSON.stringify(fresh.segments) !== JSON.stringify(briefing.segments)) {
+        stopSpeech();
+        setBriefing(fresh);
+        throw new Error('已更新通勤串讲，请重新选择离线保存。');
+      }
+      const episode = commuteEpisode(briefing, timeZone);
+      await saveOfflineCommute(episode, timeZone, briefing.segments, generation, controller.signal);
+      const expiry = await offlineCommuteExpiry(episode, generation);
+      if (!controller.signal.aborted && observedDeletionWatermark() === generation) setSavedUntil(expiry);
+    } catch (error) {
+      if (!controller.signal.aborted) setSaveError(formatLearnerError(error, '本集语音暂时无法离线保存。'));
+    } finally {
+      if (saveAbort.current === controller) saveAbort.current = null;
+      if (!controller.signal.aborted) setSavingOffline(false);
+    }
+  }
 
   async function submitHomeworkTriage(e: FormEvent) {
     e.preventDefault();
@@ -247,6 +296,7 @@ function CoPilotPanel({
 
   async function loadAndPlayCommuteAudio() {
     if (audioLoading) return;
+    if (!briefing) cloudAudioPlayer.prepare();
     if (briefing) {
       if (playingIdx !== null && !paused) { cloudAudioPlayer.pause(); setPaused(true); }
       else if (playingIdx !== null && paused) { cloudAudioPlayer.resume(); setPaused(false); }
@@ -280,6 +330,7 @@ function CoPilotPanel({
   function speakPreClassHook() {
     if (!preClassHook) return;
     if (speakingHook) { stopSpeech(); return; }
+    playSequence.current += 1;
     setPlayingIdx(null);
     setSpeakingHook(true);
     setHookStatus('正在准备云端语音…');
@@ -433,7 +484,11 @@ function CoPilotPanel({
                   ))}
                 </div>
                 <Button variant="tonal" size="sm" onClick={() => bookmarkCurrentSegment()}>{briefing.mediaSession.bookmarkActionLabel}（耳机下一曲也可盲按）</Button>
+                {briefing.version === 'commute-audio@2' && <Button variant="outlined" size="sm" onClick={() => void saveCommute()}
+                  disabled={offline || savingOffline}>{savingOffline ? '正在保存本集语音…' : '离线保存本集语音'}</Button>}
               </div>
+              {savedUntil > Date.now() && <p className="tv2-muted" role="status">本集语音已可离线收听，有效期为保存后 24 小时。</p>}
+              {saveError && <Banner tone="danger">{saveError}</Banner>}
               {bookmarkToast && <Banner tone="sage">{bookmarkToast}</Banner>}
               <ol className="tv2-commute-segments">
                 {briefing.segments.map((seg, idx) => (

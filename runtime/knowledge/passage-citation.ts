@@ -299,6 +299,18 @@ export function projectionFromPayload(blocks: readonly PassageTextBlock[], paylo
   return projection;
 }
 
+/** Reading aids require the complete pinned passage anchor and a unique block identity. */
+export function exactReadingPassage(blocks: readonly PassageTextBlock[], payload: PassageRefPayload) {
+  if (payload.g !== 'passage' || !payload.b || !payload.ch ||
+      payload.s === undefined || payload.e === undefined || payload.occ === undefined) return;
+  const matches = blocks.filter(block => block.id === payload.b);
+  const block = matches[0];
+  if (!block || matches.length !== 1 || block.page !== payload.p) return;
+  const projection = projectionFromPayload(matches, payload);
+  if (!projection || allOccurrences(block.text, projection.quote)[payload.occ] !== payload.s) return;
+  return projection;
+}
+
 export function isScanLikeWithoutCoordinates(fact: FactSnapshot): boolean {
   const value = obj(fact.value);
   const unit = obj(value.unit);

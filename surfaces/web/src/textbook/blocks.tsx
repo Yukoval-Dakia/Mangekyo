@@ -188,11 +188,12 @@ async function copyBlockSource(text: string) {
 }
 
 export function BlockTree({
-  page, editable, pinned, slots, stage, expandAll = false, elasticBlocks,
+  page, editable, pinned, slots, stage, expandAll = false, elasticBlocks, readingComparison,
 }: {
   page: Page; editable: boolean; pinned: boolean; slots: Slots | undefined;
   stage: (edit: Edit, original: Block | null) => void;
   expandAll?: boolean; elasticBlocks?: ReadonlyMap<string, ElasticBlockView>;
+  readingComparison?: { blockId: string; trigger: import('react').ReactNode };
 }) {
   const tree = outline(page.blocks).children;
   function row(block: Block) {
@@ -217,6 +218,7 @@ export function BlockTree({
           <div className="tb-blockhead">
             <span>{blockNames[block.body.kind]}</span>
             <BlockPulseMarks blockId={block.id} />
+            {readingComparison?.blockId === block.id && readingComparison.trigger}
             <Disclosure className="tb-popover" variant="inline" summary="•••" triggerLabel={'块操作 ' + block.id}>
               <div className="tb-menu">
                 <button type="button" onClick={() => void copyBlockSource(blockSource(block, children))}>复制源码</button>

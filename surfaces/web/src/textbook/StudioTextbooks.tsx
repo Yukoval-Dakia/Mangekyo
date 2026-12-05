@@ -142,7 +142,7 @@ export default function StudioTextbooks({ editor, openGoal }: { editor: boolean;
   if (editor) return <>
     <a className="back-link" href="/textbooks">‹ 教材列表</a><ReadState resource={index} />
     {shelf && <TextbookWorkspace chapters={[{ title: '我的教材页', pages: shelf.pages }]} initialPage={shelf.pages[0]?.id ?? ''}
-      draftScope="studio" transport={transport} slots={textbookSlots} />}
+      draftScope="studio" transport={transport} slots={textbookSlots} readingAids />}
   </>;
 
   const filters = [...new Set(shelf?.pages.flatMap(page => [page.subject, forms[page.form ?? 'note']]).filter((item): item is string => Boolean(item)) ?? [])];

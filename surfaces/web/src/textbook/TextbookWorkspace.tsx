@@ -6,7 +6,7 @@ import { TextbookPulse } from './TextbookPulse';
 import { ExamMinefieldPanel } from './ExamMinefieldPanel.tsx';
 import { BlockTree, BodyView, Fields, blockNames, newBodies } from './blocks.tsx';
 import { ClassroomPatchBar, MasteryMirrorCard, type ClassroomParkedPatchView, type ElasticBlockView, type MasteryMirrorCardProps } from './ElasticTextbookWidgets.tsx';
-import { OrbitSalienceStrip, ReadingTocRail, type OrbitPrompt, type TocHeading } from './ReadingOrbitRail.tsx';
+import { openReadingAid, OrbitSalienceStrip, ReadingTocRail, readingAidTriggerId, useReadingAidBlock, useReadingAidLinks, type OrbitPrompt, type TocHeading } from './ReadingOrbitRail.tsx';
 import { SelectionAskBar } from '../ui/DeepWorkKit.tsx';
 import './textbook.css';
 import { useEditor } from './useEditor.ts';
@@ -20,13 +20,14 @@ type ExtendedPage = Page & {
 };
 const STATE_RETENTION = { steady: 0.85, decaying: 0.55, fragile: 0.25 } as const;
 
-type Props = { chapters: Chapter[]; initialPage: string; draftScope: string; transport: Transport; slots?: Slots };
+type Props = { chapters: Chapter[]; initialPage: string; draftScope: string; transport: Transport; slots?: Slots; readingAids?: boolean };
 export function TextbookWorkspace(props: Props) {
   const [address, locate] = useState(() => fromHash(props.initialPage));
   useEffect(() => {
     const change = () => { if (!location.hash.startsWith('#tb-')) locate(fromHash(props.initialPage)); };
     window.addEventListener('hashchange', change);
-    return () => window.removeEventListener('hashchange', change);
+    window.addEventListener('popstate', change);
+    return () => { window.removeEventListener('hashchange', change); window.removeEventListener('popstate', change); };
   }, [props.initialPage]);
   const [expanded, expand] = useState(false);
   const [query, search] = useState('');
@@ -52,7 +53,7 @@ export function TextbookWorkspace(props: Props) {
     </section>
   );
 }
-function Editor({ address, transport, draftScope, slots, chapters }: Props & { address: Address }) {
+function Editor({ address, transport, draftScope, slots, chapters, readingAids }: Props & { address: Address }) {
   const { page, draft, edit, ready, busy, pinned, conflict, lastReceipt, notice, undo, save, stage, abandon, rebase, reread } = useEditor(address, transport, draftScope);
   const { id } = address;
   const [filter, filterBy] = useState('');
@@ -88,15 +89,30 @@ function Editor({ address, transport, draftScope, slots, chapters }: Props & { a
     const retention = st && st !== 'unknown' ? STATE_RETENTION[st] : undefined;
     return { id: 'tb-' + b.id, title: blockTitle(b.body).slice(0, 36), depth, ...(retention !== undefined ? { retention } : {}) };
   }) : [];
+  useEffect(() => {
+    if (!readingAids || !ready || !address.block || !location.hash.startsWith('#textbook=')) return;
+    const block = document.getElementById('tb-' + address.block);
+    block?.scrollIntoView({ block: 'center', behavior: 'instant' });
+    block?.focus({ preventScroll: true });
+  }, [readingAids, ready, address.block, id]);
+  const aidsEnabled = Boolean(readingAids && ready && page && !minefieldMode);
+  const blockId = useReadingAidBlock(container, aidsEnabled, JSON.stringify([page?.id, page?.rev, page?.accessEpoch]), address.block);
+  const aidAddress = page && blockId ? { sourceId: page.id, rev: page.rev, blockId } : undefined;
+  const links = useReadingAidLinks(aidAddress);
+  const compare = aidAddress && links?.comparison ? { address: aidAddress, refs: links.comparison } : undefined;
   const blocks = page && (
-    <BlockTree page={page} editable={editable} pinned={pinned} slots={slots} stage={start} expandAll={expandAll} {...(elasticMap ? { elasticBlocks: elasticMap } : {})} />
+    <BlockTree page={page} editable={editable} pinned={pinned} slots={slots} stage={start} expandAll={expandAll} {...(compare ? { readingComparison: {
+      blockId: compare.address.blockId,
+      trigger: <button type="button" className="text-button" id={readingAidTriggerId(compare.address, 'comparison')}
+        onClick={event => openReadingAid(compare.address, { mode: 'comparison', refs: compare.refs }, event.currentTarget)}>对读出处</button>,
+    } } : {})} {...(elasticMap ? { elasticBlocks: elasticMap } : {})} />
   );
   return (
     <div className="tb-reading-layout">
-    <main ref={container} data-ask-scope="" data-page-rev={page?.rev} style={{ maxWidth: narrow ? '680px' : undefined, fontSize: fontSize === 'sm' ? '0.92em' : fontSize === 'lg' ? '1.12em' : undefined }}>
+    <main ref={container} data-ask-scope="" data-page-rev={page?.rev} data-reading-source={readingAids ? id : undefined} style={{ maxWidth: narrow ? '680px' : undefined, fontSize: fontSize === 'sm' ? '0.92em' : fontSize === 'lg' ? '1.12em' : undefined }}>
       <header>
         <div className="tb-path">{chapter?.title ?? '个人教材'}</div>
-        <h1>{page?.title ?? chapter?.pages.find((p) => p.id === id)?.title ?? '教材页'}</h1>
+        <h1 id={readingAids ? 'reading-heading-' + id : undefined}>{page?.title ?? chapter?.pages.find((p) => p.id === id)?.title ?? '教材页'}</h1>
         {page && <div className="tb-meta">
           <span>{pinned ? '固定版本' : '当前版本'} {page.rev}</span>
           <span>{page.blocks.length} 个块</span>
@@ -186,7 +202,7 @@ function Editor({ address, transport, draftScope, slots, chapters }: Props & { a
       {page && slots?.receipts?.(page)}
       <SelectionAskBar {...(page?.title ? { pageTitle: page.title } : {})} {...(page ? { defaultRev: page.rev } : {})} />
     </main>
-    {tocItems.length > 0 && <ReadingTocRail items={tocItems} {...(address.block ? { activeId: 'tb-' + address.block } : {})} fontSize={fontSize} narrow={narrow} onFontSize={setFontSize} onNarrowChange={setNarrow} onSelect={(tid) => document.getElementById(tid)?.focus()} />}
+    {tocItems.length > 0 && <ReadingTocRail items={tocItems} {...((blockId || address.block) ? { activeId: 'tb-' + (blockId || address.block) } : {})} {...(aidAddress && links ? { reading: { address: aidAddress, links } } : {})} fontSize={fontSize} narrow={narrow} onFontSize={setFontSize} onNarrowChange={setNarrow} onSelect={(tid) => document.getElementById(tid)?.focus()} />}
     </div>
   );
 }

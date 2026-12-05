@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 import type { RoutePack } from '../host-core/context.ts';
 import { RequestError } from '../host-core/endpoint-kit.ts';
-import { canonicalJsonString, commandId, createBusScope, createCommandReadContext, FactNotFoundError, isFactUnavailable, isKernelErrorKind, type Db, type DbTransaction, type FactId, type FactSnapshot, type ReadTransaction, type Revision } from '../../kernel/src/host-api.ts';
+import { canonicalJsonString, commandId, createBusScope, createCommandReadContext, FactNotFoundError, isFactUnavailable, isKernelErrorKind, snapshotFactReaders, type Db, type DbTransaction, type FactId, type FactSnapshot, type Json, type ReadTransaction, type Revision } from '../../kernel/src/host-api.ts';
 import { stableId, studioHost, studioLearner, studioModule, ulidExact } from '../host-core/identity.ts';
 import { readRecordedCommand } from '../../kernel/src/commands/handle.ts';
 import annotationFact from '../../modules/activity/facts/passage-annotation.ts';
@@ -10,8 +10,18 @@ import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
 import { intakeDocument } from '../../modules/capture/intake-values.ts';
 import { materialType } from '../../modules/content/text-material.ts';
 import { isMaterialIntakePair, materialIntakeLink } from '../host-core/reading.ts';
+import { AssetBasisError, assetType, checkTextbookBasis, parseAsset, textbookPageFrom, textbookPageType } from '../../modules/content/asset.ts';
+import { KnowledgeEdgeBasisError, knowledgeEdgeType, openKnowledgeWalkEdge, type KnowledgeEdge, type KnowledgeEndpoint } from '../../modules/content/knowledge-edge.ts';
+import type { QuestionConceptLink } from '../../modules/content/knowledge-graph-overview.ts';
+import { compareReadingPassages, selectReadingSource, type ReadingDifference } from '../../modules/content/source-reconciler.ts';
+import { selectReadingPrerequisites, type ReadingPrerequisite } from '../../modules/content/reading-preflight.ts';
+import { readConceptAttemptEvidence } from '../../modules/activity/concept-evidence.ts';
+import { sourceReference } from '../../modules/activity/source-values.ts';
+import { projectBatchConceptMastery } from '../../modules/learner/knowledge-mastery.ts';
+import { captureSourceType } from '../../modules/capture/source.ts';
+import { createExternalSourceReader } from '../host-core/external-source-host.ts';
 import {
-  anchorFromPayload, citationInputObject, decodePassageRef, encodePassageRef, extractPassageBlocks,
+  anchorFromPayload, citationInputObject, decodePassageRef, encodePassageRef, exactReadingPassage, extractPassageBlocks,
   isScanLikeWithoutCoordinates, locateQuoteInBlocks, passagePayloadFromProjection, projectionFromPayload,
   readFollowingFactRev, readPinnedPassageFact, type PassageGranularity, type PassageProjection, type PassageRefPayload,
 } from './passage-citation.ts';
@@ -290,6 +300,211 @@ export async function resolveBusPassage(db: Db, handle: string): Promise<BusPrev
   }
 }
 
+export type ReadingAidPassage = {
+  readonly ref: string; readonly title: string; readonly href: string;
+  readonly rev: number; readonly latestRev: number; readonly quote: string;
+};
+export type ReadingAids = {
+  readonly comparison: (ReadingDifference & { readonly passages: readonly [ReadingAidPassage, ReadingAidPassage] }) | null;
+  readonly prerequisites: readonly ReadingPrerequisite<ReadingAidPassage>[];
+};
+
+const noReadingAids: ReadingAids = { comparison: null, prerequisites: [] };
+const alignmentKinds = ['explains', 'maps_to_chapter'] as const;
+const prereqKinds = ['prereq_of', 'prerequisite'] as const;
+const unavailableAid = (error: unknown) => isFactUnavailable(error) ||
+  error instanceof KnowledgeEdgeBasisError || error instanceof AssetBasisError;
+const quietAid = (error: unknown) => { if (!unavailableAid(error)) throw error; };
+const endpointKey = ({ sourceUse, blockId }: KnowledgeEndpoint) => JSON.stringify([sourceUse.id, sourceUse.rev, blockId]);
+const otherEndpoint = (edge: KnowledgeEdge, concept: FactId) => edge.from.sourceUse.id === concept ? edge.to : edge.from;
+
+function readingHref(fact: FactSnapshot, blockId: string, ref: string) {
+  const id = encodeURIComponent(fact.ref.id);
+  if (fact.type === textbookPageType) {
+    const pinned = new URLSearchParams({ textbook: fact.ref.id, rev: String(fact.ref.rev), block: blockId });
+    return '/textbooks/page#' + pinned;
+  }
+  if (fact.type === materialType) return '/materials/saved/' + id + '?ref=' + encodeURIComponent(ref);
+  return '/materials/records/' + id + '?' +
+    new URLSearchParams({ ref: JSON.stringify(sourceReference(fact, { kind: 'block', blockId })) });
+}
+
+function readingSnapshot(tx: ReadTransaction) {
+  const authorized = createExternalSourceReader(tx, { purpose: 'teaching', base: snapshotFactReaders(tx)('teaching', () => true) });
+  const read = { ...authorized, async fact<Value = Json>(...args: Parameters<typeof authorized.fact>) {
+    const fact = await authorized.fact<Value>(...args);
+    const raw = objectValue(fact.value);
+    if (raw.purposePreset === 'save_only' || raw.purposePreset === 'turn_only' || raw.archived === true) {
+      throw new FactNotFoundError(fact.ref.id);
+    }
+    return fact;
+  } };
+  const ctx = { learner: tx.learner, read };
+
+  async function edges(kinds: readonly string[], endpoint: 'from' | 'to' | 'either', ids: readonly FactId[],
+    acceptEdge: (edge: KnowledgeEdge) => boolean, block?: string) {
+    const match = (side: 'from' | 'to') => `(r.data#>>'{${side},sourceUse,id}'=ANY($4::text[])
+      AND ($5::text IS NULL OR r.data#>>'{${side},blockId}'=$5))`;
+    const condition = endpoint === 'either' ? `(${match('from')} OR ${match('to')})` : match(endpoint);
+    const { rows } = await tx.query<{ id: FactId }>(`
+      SELECT f.id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+      WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL
+        AND f.purpose && ARRAY['teaching','all']::text[] AND r.data->>'kind'=ANY($3::text[])
+        AND ${condition} ORDER BY f.id LIMIT 129`,
+    [tx.learner, knowledgeEdgeType, kinds, ids, block ?? null]);
+    if (rows.length > 128) return [];
+    await read.preloadFollowing(rows.map(row => row.id));
+    const opened = await Promise.all(rows.map(({ id }) => openKnowledgeWalkEdge(ctx, id,
+      { mode: 'pinned', acceptEdge, classifyMalformed: true }).catch(quietAid)));
+    return opened.flatMap(item => item ? [{ fact: item.fact, edge: item.original }] : []);
+  }
+
+  // Every aid checks both the current authorization and the specifically cited revision.
+  async function source(id: FactId, rev: Revision) {
+    const current = await read.fact(id, { mode: 'following' });
+    const fact = current.ref.rev === rev ? current : await read.fact(id, { mode: 'pinned', rev });
+    if (fact.type === textbookPageType) await checkTextbookBasis(read, textbookPageFrom(fact).basis ?? []);
+    else if (fact.type === assetType) {
+      const asset = parseAsset(fact.value);
+      if (asset.kind !== 'textbook' && asset.kind !== 'capture') return;
+      await checkTextbookBasis(read, asset.basis ?? []);
+    } else if (fact.type === materialType) {
+      const material = await readMaterialPassage(tx, id, 'teaching', rev, true);
+      if (material.sources.some(item => objectValue(item.value).purposePreset === 'turn_only')) return;
+    } else if (fact.type !== captureSourceType) return;
+    return { fact, latestRev: current.ref.rev };
+  }
+
+  async function passage(id: FactId, rev: Revision, blockId: string, pinnedRef?: string) {
+    const opened = await source(id, rev);
+    if (!opened || SPOILER_BLOCK_IDS.has(blockId.toLowerCase()) || isScanLikeWithoutCoordinates(opened.fact)) return;
+    const blocks = extractPassageBlocks(opened.fact);
+    const block = blocks.find(row => row.id === blockId);
+    if (!block || block.text.length > 4000) return;
+    const located = locateQuoteInBlocks(blocks, { blockId, start: 0, end: block.text.length });
+    if (!located) return;
+    const canonicalRef = encodePassageRef(passagePayloadFromProjection(id, rev, located));
+    const ref = pinnedRef ?? canonicalRef;
+    if (ref !== canonicalRef) return;
+    const payload = decodePassageRef(ref);
+    const verified = payload && exactReadingPassage(blocks, payload);
+    if (!verified) return;
+    return { ref, rev, latestRev: opened.latestRev, title: projectFact(opened.fact).title,
+      quote: verified.quote, href: readingHref(opened.fact, blockId, ref) };
+  }
+  return { edges, passage, read };
+}
+
+const objectValue = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+
+function isAlignedBlock(chapter: KnowledgeEndpoint, concept: KnowledgeEndpoint) {
+  return ['chapter', 'source'].includes(chapter.kind) && Boolean(chapter.blockId) &&
+    concept.kind === 'concept' && concept.blockId === undefined;
+}
+
+type ReadingSelection = { mode: 'comparison' | 'prerequisite'; refs: readonly string[] };
+
+export async function readReadingAids(db: Db, sourceId: string, rev: number, blockId: string, selection?: ReadingSelection): Promise<ReadingAids> {
+  if (!ulidExact.test(sourceId) || !Number.isInteger(rev) || rev < 1 || rev > 2147483647 || !blockId || blockId.length > 128) return noReadingAids;
+  if (selection && selection.refs.length !== (selection.mode === 'comparison' ? 2 : 1)) return noReadingAids;
+  const pinnedOther = selection?.mode === 'comparison' ? decodePassageRef(selection.refs[1]!) : undefined;
+  if (selection?.mode === 'comparison' && !pinnedOther) return noReadingAids;
+  try {
+    return await db.snapshot({ learner: studioLearner }, async tx => {
+      const { read, edges, passage } = readingSnapshot(tx);
+      const id = sourceId as FactId;
+      const anchors = await edges(alignmentKinds, 'either', [id], ({ from, to }) =>
+        [[from, to], [to, from]].some(([a, b]) => a && b && isAlignedBlock(a, b) &&
+          a.sourceUse.id === id && a.sourceUse.rev === rev && a.blockId === blockId), blockId);
+      if (!anchors.length) return noReadingAids;
+      const current = await passage(id, rev as Revision, blockId, selection?.mode === 'comparison' ? selection.refs[0] : undefined);
+      if (!current) return noReadingAids;
+
+      const concepts = new Map(anchors.map(({ edge }) => [otherEndpoint(edge, id).sourceUse.id, edge.scope]));
+      const alignments = (ids: readonly FactId[], kinds: readonly string[] = alignmentKinds) =>
+        edges(kinds, 'either', ids, ({ kind, from, to }) => {
+          const touches = (a: KnowledgeEndpoint, b: KnowledgeEndpoint) => isAlignedBlock(a, b) && ids.includes(b.sourceUse.id);
+          return touches(from, to) || (kind !== 'explains' && touches(to, from));
+        });
+
+      const candidates = (selection?.mode === 'prerequisite' ? [] : await alignments([...concepts.keys()])).flatMap(({ edge }) => {
+        const concept = edge.from.kind === 'concept' ? edge.from : edge.to;
+        const target = otherEndpoint(edge, concept.sourceUse.id);
+        const alignedHeading = concepts.get(concept.sourceUse.id);
+        if (!alignedHeading || (target.sourceUse.id === id && target.blockId === blockId) || (pinnedOther && (target.sourceUse.id !== pinnedOther.id ||
+            target.sourceUse.rev !== pinnedOther.rev || target.blockId !== pinnedOther.b))) return [];
+        return [{ conceptId: concept.sourceUse.id, target, key: endpointKey(target), heading: edge.scope, alignedHeading,
+          material: { kind: target.kind === 'chapter' ? 'textbook' : 'learner_note' } as const }];
+      });
+      const candidate = selectReadingSource(candidates);
+      const other = candidate && await passage(candidate.target.sourceUse.id, candidate.target.sourceUse.rev,
+        candidate.target.blockId!, selection?.refs[1]).catch(quietAid);
+      const difference = candidate && other && compareReadingPassages({ conceptId: candidate.conceptId, quote: current.quote },
+        { conceptId: candidate.conceptId, quote: other.quote });
+      const comparison = other && difference ? { ...difference, passages: [current, other] as const } : null;
+
+      if (selection?.mode === 'comparison') return { comparison, prerequisites: [] };
+
+      const incoming = await edges(prereqKinds, 'to', [...concepts.keys()], ({ from, to, verification }) =>
+        Boolean(verification) && from.kind === 'concept' && to.kind === 'concept' && !from.blockId && !to.blockId &&
+        concepts.has(to.sourceUse.id));
+      const relations = new Map<FactId, number>();
+      for (const { edge } of incoming) {
+        const id = edge.from.sourceUse.id;
+        relations.set(id, Math.max(relations.get(id) ?? 0, edge.weight ?? edge.confidence ?? 0));
+      }
+      const ids = [...relations.keys()];
+      if (!ids.length) return { comparison, prerequisites: [] };
+
+      const links: QuestionConceptLink[] = (await edges(['targets_concept'], 'to', ids, ({ from, to }) =>
+        from.kind === 'question' && to.kind === 'concept' && ids.includes(to.sourceUse.id)))
+        .map(({ fact, edge: { from, to } }) => ({ conceptId: to.sourceUse.id, questionId: from.sourceUse.id,
+          questionRev: from.sourceUse.rev, edgeRef: { ...fact.ref, type: fact.type } }));
+      if (!links.length) return { comparison, prerequisites: [] };
+      const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(tx, read, links, unavailableAid);
+      const asOf = new Date().toISOString();
+      const mastery = projectBatchConceptMastery({ asOf, conceptIds: ids, attempts, incompleteConceptIds });
+      const eligible = ids.filter(id => mastery.get(id)?.status === 'fragile' || mastery.get(id)?.status === 'fading');
+      if (!eligible.length) return { comparison, prerequisites: [] };
+
+      const explanations = await alignments(eligible, ['explains']);
+      const patches = [];
+      for (const prereqId of eligible) {
+        const answer = attempts.filter(row => row.conceptId === prereqId && row.exposure === 'independent' &&
+          row.outcome !== 'unknown' && row.itemId && row.occurredAt <= asOf)
+          .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt) ||
+            (BigInt(b.recordedTick) > BigInt(a.recordedTick) ? 1 : BigInt(b.recordedTick) < BigInt(a.recordedTick) ? -1 : 0) ||
+            b.submission.id.localeCompare(a.submission.id))[0];
+        if (!answer?.itemId) continue;
+        const verified = await read.fact(answer.submission.id, { mode: 'pinned', rev: answer.submission.rev }).catch(quietAid);
+        if (verified?.type !== answer.submission.type) continue;
+        const targets = new Map(explanations.filter(({ edge }) => edge.to.sourceUse.id === prereqId)
+          .map(({ edge }) => [endpointKey(edge.from), edge.from]));
+        const exact = [];
+        for (const target of targets.values()) {
+          const resolved = await passage(target.sourceUse.id, target.sourceUse.rev, target.blockId!).catch(quietAid);
+          if (resolved) exact.push(resolved);
+          if (exact.length > 1) break;
+        }
+        const concept = await read.fact(prereqId, { mode: 'following' }).catch(quietAid);
+        if (!concept) continue;
+        const evidenceHref = '/materials/records/' + encodeURIComponent(verified.ref.id) + '?' +
+          new URLSearchParams({ ref: JSON.stringify(sourceReference(verified, { kind: 'whole' })) });
+        patches.push({ prereqId, label: projectFact(concept).title, relation: relations.get(prereqId)!, state: 'observed' as const,
+          status: mastery.get(prereqId)?.status === 'fragile' ? 'weak' as const : 'shaky' as const,
+          evidence: { id: answer.submission.id, rev: answer.submission.rev, itemId: answer.itemId, href: evidenceHref }, explanations: exact });
+      }
+      const prerequisites = selectReadingPrerequisites(patches);
+      return { comparison, prerequisites: selection?.mode === 'prerequisite'
+        ? prerequisites.filter(item => item.explanation.ref === selection.refs[0]) : prerequisites };
+    });
+  } catch (error) {
+    quietAid(error);
+    return noReadingAids;
+  }
+}
+
 function optionalString(input: Record<string, unknown>, key: string, max: number): string | undefined {
   const value = input[key];
   if (value === undefined) return undefined;
@@ -563,6 +778,15 @@ export function createBusSurfaceRoutePack(db: Db): RoutePack {
     kit.get('/api/bus/resolve', (_p, url) => {
       const ref = url.searchParams.get('ref');
       return ref === null ? resolveBusPreview(db, url.searchParams.get('id') ?? '') : resolveBusPassage(db, ref);
+    });
+    kit.get('/api/bus/reading-aids', async (_p, url) => {
+      const search = url.searchParams;
+      const mode = search.get('mode');
+      const selection = mode === 'comparison' || mode === 'prerequisite' ? { mode, refs: search.getAll('ref') } as const : undefined;
+      const aids = await readReadingAids(db, search.get('sourceId') ?? '', Number(search.get('rev')), search.get('blockId') ?? '', selection);
+      if (selection) return aids;
+      return { comparison: aids.comparison?.passages.map(({ ref }) => ref) ?? null,
+        prerequisites: aids.prerequisites.map(({ prereqId, label, explanation }) => ({ prereqId, label, ref: explanation.ref })) };
     });
     kit.get('/api/bus/own-anchors', (_p, url) => resolveMaterialAnchor(db, url.searchParams.get('ref') ?? '', 'storage'));
     kit.post('/api/bus/own-anchors', input => issueBusCitation(db, input, true), 201);

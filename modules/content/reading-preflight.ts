@@ -262,3 +262,29 @@ export function buildReadingPreflight(input: ReadingPreflightInput): ReadingPref
     stepBridgeTape,
   };
 }
+
+export type ReadingAnswerWitness = {
+  readonly id: string; readonly rev: number; readonly itemId: string; readonly href?: string;
+};
+
+export type ReadingPrerequisite<T> = Omit<PrereqMicroPatch, 'patch'> & {
+  readonly evidence: ReadingAnswerWitness;
+  readonly explanation: T;
+};
+
+/** Select only grounded micro-patches. The host supplies one exact explanation per candidate. */
+export function selectReadingPrerequisites<T>(candidates: readonly (Pick<PrereqMicroPatch, 'prereqId' | 'label'> & {
+  readonly relation: number;
+  readonly state: 'observed' | 'prior_belief' | 'unknown';
+  readonly status: LearnerPrereqMastery['status'];
+  readonly evidence?: ReadingAnswerWitness | undefined; readonly explanations: readonly T[];
+})[]): readonly ReadingPrerequisite<T>[] {
+  const eligible = candidates.flatMap(({ prereqId, label, relation, state, status, evidence, explanations }) =>
+    state === 'observed' && (status === 'weak' || status === 'shaky') && evidence && explanations.length === 1
+      ? [{ prereqId, label, status, evidence, explanation: explanations[0]!, relation }] : []);
+  eligible.sort((a, b) => (a.status === b.status ? 0 : a.status === 'weak' ? -1 : 1) ||
+    b.relation - a.relation || a.prereqId.localeCompare(b.prereqId));
+  const seen = new Set<string>();
+  return eligible.filter(({ prereqId }) => !seen.has(prereqId) && seen.add(prereqId))
+    .slice(0, MAX_PREREQ_MICRO_PATCHES).map(({ relation: _relation, ...row }) => row);
+}
