@@ -1,4 +1,5 @@
 import type { FunctionCall, ProviderTurn } from '@mangekyo/executor-llm-transport';
+import type { AgentTurnMessage } from '@mangekyo/executor-agent-platform';
 import type { StudyImage } from './workspace-tools.ts';
 
 export type StudyMessage =
@@ -13,11 +14,13 @@ const defaultBudget = 48 * 1024;
 
 // Keep provider call/result pairs intact, including signed assistant turns.
 // Project only tool payloads, oldest first, without changing the original journal.
+export function projectWorkspaceContext(messages: readonly StudyMessage[], previews: Pick<WeakMap<ToolResultMessage, string>, 'get'>, budgetBytes?: number): readonly StudyMessage[];
+export function projectWorkspaceContext(messages: AgentTurnMessage[], previews: Pick<WeakMap<Extract<AgentTurnMessage, { role: 'tool' }>, string>, 'get'>, budgetBytes?: number): AgentTurnMessage[];
 export function projectWorkspaceContext(
-  messages: readonly StudyMessage[],
-  previews: WeakMap<ToolResultMessage, string>,
+  messages: readonly AgentTurnMessage[],
+  previews: Pick<WeakMap<Extract<AgentTurnMessage, { role: 'tool' }>, string>, 'get'>,
   budgetBytes = defaultBudget,
-): readonly StudyMessage[] {
+): readonly AgentTurnMessage[] {
   const textBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value, (key, part) => key === 'image' ? undefined : part));
   let bytes = textBytes(messages);
   if (bytes <= budgetBytes) return messages;

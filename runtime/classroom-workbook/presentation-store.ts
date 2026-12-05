@@ -20,7 +20,7 @@ import { studyTurn } from '../../modules/activity/values.ts';
 import { artifactMount } from '../../modules/content/artifact.ts';
 import {
   attachCalcBindingsToInteractionView, CalcArtifactSpoilerError, extractCalcHandlesFromView,
-  parseCalcArtifactBinding, verifyCalcBindingsFrozen,
+  calcArtifactFactType, parseCalcArtifactBinding, requiresSandboxCalculation, verifyCalcBindingsFrozen,
   type CalcArtifactBinding, type CalcArtifactCurrentSnapshot, type CalcBindingsFreezeVerification,
 } from '../../modules/content/calc-artifact-binding.ts';
 import {
@@ -139,7 +139,11 @@ export async function readExistingMountCalcBindings(
 
 export async function freezeCalcBindingsForMount(
   read: Pick<ReadContext, 'fact'>, view: JsonObject, rawBindings: unknown,
+  requireSandbox = false,
 ): Promise<readonly CalcArtifactBinding[]> {
+  if (requireSandbox && !extractCalcHandlesFromView(view).length) {
+    throw new CalcBindingUnavailableError('请运行 Python 验算，在图解中引用计算所得的 @calc_ 句柄。');
+  }
   if (!Array.isArray(rawBindings) || !rawBindings.length) throw new CalcBindingUnavailableError('验算绑定列表为空或缺失。');
   const attached = attachCalcBindingsToInteractionView(view, rawBindings as CalcArtifactBinding[]);
   const out: CalcArtifactBinding[] = [];
@@ -151,6 +155,10 @@ export async function freezeCalcBindingsForMount(
     } catch (error) {
       if (isCalcUnavailableError(error)) throw new CalcBindingUnavailableError(`验算工件 ${binding.artifactId} 不可读或未授权。`);
       throw error;
+    }
+    if (requireSandbox && (fact.type !== calcArtifactFactType || !fact.value || typeof fact.value !== 'object' ||
+        !('handle' in fact.value) || fact.value.handle !== binding.handle)) {
+      throw new CalcBindingUnavailableError('该句柄与沙箱产物不符。');
     }
     const digest = await calcOutputDigest(fact.value);
     if (digest !== binding.outputSha256) throw new CalcBindingUnavailableError(`验算工件 ${binding.artifactId} 的输出摘要与事实不符。`);
@@ -330,9 +338,9 @@ export async function readClassroomMountEvidence(
   return { ...result, assessment: evidence.assessmentId === null ? undefined : assessment };
 }
 
-async function freezeBindings(tx: ReadTransaction, view: Artifact, raw: unknown, check?: ExternalSourceCheck) {
+async function freezeBindings(tx: ReadTransaction, view: Artifact, raw: unknown, requireSandbox: boolean, check?: ExternalSourceCheck) {
   try {
-    return await freezeCalcBindingsForMount(createExternalSourceReader(tx, { purpose, ...(check ? { check } : {}), remoteOnly: true }), view as unknown as JsonObject, raw);
+    return await freezeCalcBindingsForMount(createExternalSourceReader(tx, { purpose, ...(check ? { check } : {}), remoteOnly: true }), view as unknown as JsonObject, raw, requireSandbox);
   } catch (error) {
     if (error instanceof CalcArtifactSpoilerError || error instanceof CalcBindingUnavailableError || isExternalSourceUnconfirmed(error)) throw error;
     throw new CalcBindingUnavailableError(error instanceof Error ? error.message : '验算工件绑定校验失败。');
@@ -352,6 +360,7 @@ export async function mountArtifact(
   }
   const id = stableId('artifact-mount', turnId, String(step));
   const view: Artifact = { ...checked.view, id: 'work-' + id.toLowerCase() };
+  const requireSandbox = requiresSandboxCalculation(view as unknown as JsonObject, prompt);
   let assessment: unknown;
   if (args.sentenceBreaks !== undefined) {
     if (!prompt) return learningToolError('invalid_args', 'predictionPrompt', '正式断句须先保存预测。');
@@ -368,8 +377,8 @@ export async function mountArtifact(
       const existing = await readRevisionManifestTick(tx, factId(id));
       const calcBindings = existing !== undefined
         ? await readExistingMountCalcBindings(tx, factId(id), view as unknown as JsonObject, args.calcBindings)
-        : calcBindingsNeeded(view as unknown as JsonObject, args.calcBindings)
-          ? await freezeBindings(tx, view, args.calcBindings, check)
+        : requireSandbox || calcBindingsNeeded(view as unknown as JsonObject, args.calcBindings)
+          ? await freezeBindings(tx, view, args.calcBindings, requireSandbox, check)
           : undefined;
       return {
         turnId,
@@ -386,7 +395,7 @@ export async function mountArtifact(
       createStudioCommandHooks({
         afterFactsChanged: async tx => {
           await authorize(tx);
-          if (data.calcBindings !== undefined) await freezeBindings(tx, view, data.calcBindings);
+          if (data.calcBindings !== undefined) await freezeBindings(tx, view, data.calcBindings, requireSandbox);
           await notifyTurnStreamSession(tx, data.sessionId, studioLearner);
         },
       }),

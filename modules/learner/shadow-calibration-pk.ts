@@ -3,6 +3,7 @@ import type { CognitionOutput, retentionSlice } from './retention.ts';
 import { summarizeRetentionReplay } from './retention-replay.ts';
 
 export type RetentionReplaySummary = ReturnType<typeof summarizeRetentionReplay>;
+type CalibrationSummary = Omit<RetentionReplaySummary, 'paired'> & Partial<Pick<RetentionReplaySummary, 'paired'>>;
 export type RetentionReplayCases = Parameters<typeof summarizeRetentionReplay>[0];
 
 export type ShadowPromotionThresholds = {
@@ -142,7 +143,7 @@ function isCognitionTristateMethodRef(ref: { readonly id?: string; readonly vers
     (ref.version === '6.1' || ref.version === '6' || ref.version === '4');
 }
 
-function isCognitionTristateSummary(summary: RetentionReplaySummary): boolean {
+function isCognitionTristateSummary(summary: CalibrationSummary): boolean {
   const meta = summary as RetentionReplaySummary & {
     readonly method?: { readonly id?: string; readonly version?: string } | string;
     readonly shadowMethod?: string;
@@ -169,8 +170,8 @@ function scorecard(summary: RetentionReplaySummary["recorded"]): ShadowModelScor
   };
 }
 
-function calibrationCurve(summary: RetentionReplaySummary): readonly CalibrationCurveBin[] {
-  const paired = (summary as { paired?: RetentionReplaySummary['paired'] }).paired;
+function calibrationCurve(summary: CalibrationSummary): readonly CalibrationCurveBin[] {
+  const paired = summary.paired;
   const recordedBins = (paired?.recorded ?? summary.recorded).bins;
   const shadowBins = (paired?.shadow ?? summary.shadow).bins;
   const baselineBins = (paired?.baselineCommon.baseline ?? paired?.baseline ?? summary.baseline).bins;
@@ -198,14 +199,14 @@ function calibrationCurve(summary: RetentionReplaySummary): readonly Calibration
   });
 }
 
-export function evaluateShadowCalibrationPk(replaySummary: RetentionReplaySummary,
+export function evaluateShadowCalibrationPk(replaySummary: CalibrationSummary,
   thresholds?: ShadowPromotionThresholds, hardGates?: ShadowHardGatesInput): ShadowCalibrationPkReport {
   const resolved = resolveThresholds(thresholds);
   const hardGatesRequired = resolved.requireHardGates || isCognitionTristateSummary(replaySummary);
   const { gates: resolvedGates, missing: missingHardGates } = resolveHardGates(hardGates, hardGatesRequired);
   const hardGatePassed = missingHardGates.length === 0 && resolvedGates.tristateMislabelCount === 0 &&
     resolvedGates.assistedContaminationCount === 0 && resolvedGates.f37DriftCount === 0;
-  const paired = (replaySummary as { paired?: RetentionReplaySummary['paired'] }).paired;
+  const paired = replaySummary.paired;
   // Probability coverage is a full-sample property; win/loss metrics compare on the
   // strict same-sample intersection so mismatched prediction sets cannot bias the PK.
   const fullRecorded = scorecard(replaySummary.recorded);

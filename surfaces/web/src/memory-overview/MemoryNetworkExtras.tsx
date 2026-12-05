@@ -1,38 +1,11 @@
 import { useState } from 'react';
-import { api, requestId } from '../api';
 import { Icon } from '../icons';
-import { handleInternalLinkClick, navigateHref } from '../shared/safe-navigation';
-import { parseQuickPaperResponse } from '../shared/safe-values';
+import { handleInternalLinkClick } from '../shared/safe-navigation';
 import { Banner, Button, SideSheet, SurfaceCard } from '../ui';
 import type { CalibrationSummary, GardeningHealth, MemoryNetworkView } from './types';
 
-export function UnknownsSection({
-  unknowns,
-  onNavigate,
-}: {
-  unknowns: MemoryNetworkView['unknowns'];
-  onNavigate?: ((href: string) => void) | undefined;
-}) {
+export function UnknownsSection({ unknowns }: { unknowns: MemoryNetworkView['unknowns'] }) {
   const [open, setOpen] = useState(false);
-  const [busyId, setBusyId] = useState<string | null>(null);
-
-  async function probe(conceptId: string) {
-    if (busyId) return;
-    setBusyId(conceptId);
-    try {
-      const result = await api<unknown>(
-        `/knowledge/graph/${encodeURIComponent(conceptId)}/quick-paper`,
-        { method: 'POST', body: { requestId: requestId() } },
-      );
-      const parsed = parseQuickPaperResponse(result);
-      if (parsed.kind === 'paper') navigateHref(parsed.href ?? `/papers/${encodeURIComponent(parsed.paperId)}`, onNavigate);
-    } catch {
-      // 无题可练时保持诚实，不伪造入口结果。
-    } finally {
-      setBusyId(null);
-    }
-  }
-
   return (
     <SurfaceCard as="section" className="mn-unknowns" aria-labelledby="mn-unknowns-title">
       <button type="button" className="mn-collapse-toggle" aria-expanded={open} onClick={() => setOpen(value => !value)}>
@@ -47,20 +20,13 @@ export function UnknownsSection({
                 <li key={item.conceptId}>
                   <strong>{item.title}</strong>
                   <span className="mn-muted">{item.reason}</span>
-                  <Button
-                    variant="tonal"
-                    size="sm"
-                    loading={busyId === item.conceptId}
-                    onClick={() => void probe(item.conceptId)}
-                  >
-                    去做 1 题摸底
-                  </Button>
                 </li>
               ))}
             </ul>
           ) : (
             <p className="mn-empty">没有待摸底的概念。</p>
           )}
+          <p className="mn-muted mn-unknown-note">摸底与抽查只在需要时由你或同伴发起，不会自动推送。</p>
         </div>
       </div>
     </SurfaceCard>

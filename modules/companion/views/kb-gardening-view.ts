@@ -26,7 +26,7 @@ export type GardeningGreenRow = {
   readonly stepKey: string;
   readonly actionId: string;
   readonly undoToken: string;
-  readonly result: Record<string, unknown>;
+  readonly result: Record<string, unknown> & { readonly action?: GardeningInboxPlan['green'][number] };
   readonly undone: boolean;
   readonly recordedAt: string | null;
 };
@@ -99,7 +99,7 @@ export function isGreenExecutionAuthorized(
   row: GardeningGreenRow,
   entries: ReadonlyMap<string, HostContentRow>,
 ): boolean {
-  const action = row.result.action as Record<string, unknown> | undefined;
+  const action = row.result.action;
   const undo = row.result.undo as Record<string, unknown> | undefined;
   if (!action || !undo) return false;
   if (undo.kind === 'undo_page_archive') {
@@ -108,7 +108,7 @@ export function isGreenExecutionAuthorized(
   if (undo.kind === 'undo_page_creation') return isLiveEntry(entries, undo.pageId);
   if (undo.kind === 'resume_question') return isLiveEntry(entries, undo.questionId);
   if (undo.kind === 'restore_edge') {
-    const preview = action.preview as Record<string, unknown> | undefined;
+    const preview = action.preview;
     return (
       isLiveEntry(entries, undo.repointedEdgeId) &&
       (!preview?.toTargetId || isLiveEntry(entries, preview.toTargetId)) &&
@@ -144,17 +144,17 @@ export function mergeGardeningInbox(
     }));
   const yellow = [...plan.yellow.filter(proposal => !resolved.has(proposal.proposalId)), ...pbYellows];
   const executed = effects.green
-    .filter(row => !row.undone && isGreenExecutionAuthorized(row, entries))
-    .map(row => ({ ...(row.result.action as Record<string, unknown>), executed: true }));
+    .flatMap(row => row.result.action && !row.undone && isGreenExecutionAuthorized(row, entries)
+      ? [{ ...row.result.action, executed: true }] : []);
   // Unexecuted candidates carry an empty undo_token so UI disables the Undo button until actually applied.
-  const pending = (plan.green as unknown as Record<string, unknown>[]).map(action => ({
+  const pending = plan.green.map(action => ({
     ...action,
     undo_token: '',
     executed: false,
   }));
   const seen = new Set<string>();
-  const green: Record<string, unknown>[] = [];
-  for (const action of [...executed, ...pending] as Record<string, unknown>[]) {
+  const green: GardeningInboxPlan['green'][number][] = [];
+  for (const action of [...executed, ...pending]) {
     const actionId = String(action.actionId ?? '');
     if (!actionId || seen.has(actionId)) continue;
     seen.add(actionId);
@@ -163,7 +163,7 @@ export function mergeGardeningInbox(
   return {
     ...plan,
     yellow,
-    green: green as never,
+    green,
     summary: { ...plan.summary, greenCount: green.length, yellowCount: yellow.length },
   };
 }

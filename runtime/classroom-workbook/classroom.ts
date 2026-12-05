@@ -206,6 +206,12 @@ export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHoo
 
   const readView = (id: FactId, readOnly = false) => handleErrors(() => readScope(readOnly, (tx, check) => view(tx, id, check)));
 
+  async function printInSnapshot(tx: ReadTransaction, id: FactId, check: ExternalSourceCheck) {
+    const classroom = await view(tx, id, check);
+    const readClassroomSession = requireService(undefined, 'readClassroomSession');
+    return { classroom, session: await readClassroomSession(tx, classroom.sessionId, check) };
+  }
+
   async function prepareStartTurn(
     tx: DbTransaction,
     start: ReturnType<typeof classroomStart>,
@@ -308,14 +314,8 @@ export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHoo
         }
         return { items, ...(!items.length && unconfirmed ? { retryable: true as const } : {}) };
       }),
-    print: (id: FactId) =>
-      handleErrors(() =>
-        readScope(true, async (tx, check) => {
-          const classroom = await view(tx, id, check);
-          const readClassroomSession = requireService(undefined, 'readClassroomSession');
-          return { classroom, session: await readClassroomSession(tx, classroom.sessionId, check) };
-        }),
-      ),
+    printInSnapshot,
+    print: (id: FactId) => handleErrors(() => readScope(true, (tx, check) => printInSnapshot(tx, id, check))),
     start: async (raw: Record<string, unknown>) => {
       const requestId = clientRequest(raw.requestId);
       const start = parseRequest(() => classroomStart(raw), '课堂输入无效。');

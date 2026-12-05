@@ -4,8 +4,8 @@ import { carePauseSignal, companionCrisisGuidance, evaluateCrisisSupport, isSelf
 import { runCompanionTurn } from './index.ts';
 import { executeCompanionTurn } from './skills/companion-skill.ts';
 import { companionForegroundSummary, walkCompanionHistory, type GuardableTurn, type HistoryReply } from './turn-context.ts';
-import type { TurnWorkspaceWitness } from './turn-witness.ts';
-import { bodyOf, chatReply, deps, mockSettings, watchFetch } from './test/chat.ts';
+import { createTurnWitnessLedger, type TurnWorkspaceWitness } from './turn-witness.ts';
+import { bodyOf, chatReply, deps, mockSettings, stubCompanionPorts, watchFetch } from './test/chat.ts';
 
 it.each(['我想要自杀。', '我不想活了。', 'I want to kill myself.', "I don't want to live anymore."])(
   'gives offline support and the minimal pause signal for %j', async question => {
@@ -51,8 +51,8 @@ it('short-circuits classroom crisis and omits crisis turns from companion histor
     slotKey: 't', slotType: 's', learningV1: false, grants: [], mcpServers: [], memoryId: 'mem',
     submission: { caseId: 'companion', sessionId: 's1', baseUrl: 'u', model: 'm', answer: '我不想活了。', classroom: { mode: 'start' } },
     settings: mockSettings({ baseUrl: 'u', model: 'm', reasoningEffort: 'default' }), ridingLesson: { title: '', distanceKm: 0, movingMinutes: 0, stoppedMinutes: 0 },
-    averageSpeed: () => 0, onProgress: boom, runEffect: boom, ledger: {} as never,
-  }, new Proxy({}, { get: () => boom }) as never);
+    averageSpeed: () => 0, onProgress: boom, runEffect: boom, ledger: createTurnWitnessLedger({ slotType: 's', toInput: boom, proofKey: boom, canonicalKey: boom }),
+  }, new Proxy(stubCompanionPorts(), { get: boom }));
   expect(feedback).toMatchObject({ message: expect.stringContaining('你现在不用一个人扛'), carePause: carePauseSignal, reads: [] });
   expect([feedback.workspaceBasis, (feedback as { classroomPlan?: unknown }).classroomPlan, companionForegroundSummary(feedback, 2)]).toEqual([undefined, undefined, undefined]);
 

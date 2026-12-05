@@ -83,13 +83,34 @@ export function safeSlice(value: string, maxChars: number): string { return Arra
 /** Drops undefined-valued keys, matching the conditional-spread shape without per-key boilerplate. */
 export function compact<T extends Record<string, unknown>>(value: T): { [K in keyof T as undefined extends T[K] ? never : K]: T[K] } & {
   [K in keyof T as undefined extends T[K] ? K : never]?: Exclude<T[K], undefined>;
-} {
-  return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined)) as never;
+};
+export function compact(value: Record<string, unknown>) {
+  return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined));
 }
 
 export type Rational = { readonly numerator: bigint; readonly denominator: bigint };
 const decimalNumberPattern = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/;
 const fractionNumberPattern = /^([+-]?\d+)\s*\/\s*(\d+)$/;
+const scientificMultiplier = /\s*(?:×|\*|·|\\times)\s*10\s*\^\s*(?:\{\s*([+-]?\d+)\s*\}|([+-]?\d+))$/u;
+const barePower = /^([+-]?)10\s*\^\s*(?:\{\s*([+-]?\d+)\s*\}|([+-]?\d+))$/u;
+
+export function normalizeScientific(value: string): string {
+  return value.normalize('NFKC').trim().replace(/−/gu, '-')
+    .replace(scientificMultiplier, (_, braced: string | undefined, bare: string | undefined) => `e${braced ?? bare}`)
+    .replace(barePower, (_, sign: string, braced: string | undefined, bare: string | undefined) => `${sign}1e${braced ?? bare}`);
+}
+
+export function numericAnswerRational(value: number | string): Rational | null {
+  if (typeof value === 'number') return rationalOf(value);
+  if (value.length > 2_000) return null;
+  const normalized = normalizeScientific(value);
+  if (!normalized.includes('/')) return rationalOf(normalized);
+  const [left, right, extra] = normalized.split('/');
+  if (left === undefined || right === undefined || extra !== undefined) return null;
+  const numerator = decimalRational(left), denominator = decimalRational(right);
+  if (!numerator || !denominator || denominator.numerator === 0n) return null;
+  return makeRational(numerator.numerator * denominator.denominator, numerator.denominator * denominator.numerator);
+}
 
 // Rationals are never normalized: exact comparisons and arithmetic stay correct under cross-multiplication,
 // and skipping the gcd keeps parsing linear in digit count. Only the denominator sign is canonicalized.

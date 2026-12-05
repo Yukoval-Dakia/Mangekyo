@@ -1,5 +1,6 @@
 import { defineCommand, factId, isJson, stableId } from '@mangekyo/kernel';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/facts/intake-document';
+import { readIntakeWorkbookDiagram } from '@mangekyo/module-capture/facts/intake-question-cards';
 import { openArithmeticPractice } from '@mangekyo/module-content/facts/arithmetic-practice';
 import { storagePurpose } from '../library-values.ts';
 import { textMaterial } from '../library-values.ts';
@@ -74,10 +75,11 @@ export default defineCommand({
     const data = input.bankDraft === undefined ? input.data : await freezeWorkbookBank(ctx.read, id, input.bankDraft, input.savedAt);
     if (!data || (input.bankDraft === undefined && data.questions.some(question => question.kind === 'bank')))
       throw new WorkbookSourceMismatch('题库题项须由发放命令冻结。');
-    if ('expectedIntakeRev' in input && input.expectedIntakeRev !== undefined) {
+    const expectedIntakeRev = 'expectedIntakeRev' in input ? input.expectedIntakeRev : undefined;
+    if (expectedIntakeRev !== undefined) {
       if (data.materialId === null) throw new WorkbookSourceMismatch('题卡缺少来源材料。');
       const document = await ctx.read.fact(factId(stableId('intake-document', data.materialId)), { mode: 'following' });
-      if (document.type !== intakeFactType || document.ref.rev !== input.expectedIntakeRev ||
+      if (document.type !== intakeFactType || document.ref.rev !== expectedIntakeRev ||
           intakeDocument(document.value).materialId !== data.materialId)
         throw new WorkbookSourceMismatch('题卡已更新，请重新核对再生成练习。');
     }
@@ -87,6 +89,9 @@ export default defineCommand({
     }
     for (const question of data.questions) {
       if (question.kind === 'bank') continue;
+      if (question.intakeDiagram && (data.materialId === null || question.intakeDiagram.source.rev !== expectedIntakeRev ||
+          !await readIntakeWorkbookDiagram(ctx.read, factId(data.materialId), question.intakeDiagram)))
+        throw new WorkbookSourceMismatch('原卷题图来源已变更，请重新核对。');
       const ref = question.sourceQuestionRef;
       if (!ref) continue;
       const source = await ctx.read.fact(factId(ref.id), { mode: 'pinned', rev: ref.rev });

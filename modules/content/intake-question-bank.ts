@@ -5,6 +5,7 @@ import {
   type AssetBasis, type AssetReadContext, type QuestionAsset,
 } from './asset.ts';
 import { knowledgeEdgeType } from './knowledge-edge.ts';
+import { intakeDiagramSourceType } from './question-public-capture.ts';
 import {
   contentStableId,
   knowledgeName,
@@ -61,7 +62,7 @@ function rebindIntakeSources(asset: QuestionAsset, sources: ReadonlyMap<FactId, 
           witness.rev === reference.fact.rev && witness.type === reference.type)) return block;
     const ref = { ...reference, fact: next.ref };
     if (block.body.kind === 'reference') return { ...block, body: { ...block.body, target: ref } };
-    if (block.body.kind === 'sharedMaterial') return { ...block, body: { ...block.body, source: ref } };
+    if (block.body.kind === 'sharedMaterial' || block.body.kind === 'image') return { ...block, body: { ...block.body, source: ref } };
     return block;
   });
   return { ...asset, basis, blocks };
@@ -110,7 +111,7 @@ export async function intakeSharedParentSources(read: IntakeRead, question: Fact
     body.kind === 'reference' && body.role === 'citation' && body.target.anchor.kind === 'whole' &&
     body.target.type === source.type && body.target.fact.learner === question.ref.learner &&
     body.target.fact.id === source.id && body.target.fact.rev === source.rev)) return;
-  if (parent.promptBlockId !== reference.anchor.blockId || parent.basis?.length !== 1 ||
+  if (parent.promptBlockId !== reference.anchor.blockId || parent.basis?.some(entry => entry.id !== source.id) ||
       !materialSources.some(material => sameJsonValue(material, source))) throw changedSource();
   const material = await openIntakeMaterial(read, source);
   const current = await read.fact(parentId, { mode: 'following' });
@@ -130,6 +131,14 @@ export async function refreshIntakeQuestionSources(read: IntakeRead, question: F
     for (const witness of asset.basis ?? []) {
       if (witness.type === materialType) sources.set(witness.id, await openIntakeMaterial(read, witness));
     }
+  }
+  for (const witness of asset.basis ?? []) {
+    if (witness.type !== intakeDiagramSourceType) continue;
+    const pinned = await read.fact(witness.id, { mode: 'pinned', rev: witness.rev });
+    const current = await read.fact(witness.id, { mode: 'following' });
+    if (pinned.type !== witness.type || (current.accessEpoch !== witness.epoch &&
+        !await isPurposeWidenedContinuation(read, pinned, witness.epoch))) throw changedSource();
+    if (current.accessEpoch !== witness.epoch) sources.set(witness.id, current);
   }
   const next = rebindIntakeSources(asset, sources);
   return sources.size && !sameJsonValue(asset, next) ? next : undefined;
@@ -153,6 +162,7 @@ export type ConfirmIntakeQuestionsInput = {
   readonly confirmedByLearner: true;
   readonly materialId: FactId;
   readonly expectedMaterialRev: number;
+  readonly expectedIntakeRev?: number;
   readonly purpose?: 'storage' | 'teaching';
   readonly linkConcepts?: boolean;
   readonly items: readonly ConfirmIntakeQuestionsItem[];
@@ -237,7 +247,7 @@ function complexFields(item: Record<string, unknown>) {
 
 export function parseConfirmIntakeQuestions(input: unknown): ConfirmIntakeQuestionsInput {
   const row = object(input);
-  fields(row, 'confirmedByLearner', 'materialId', 'expectedMaterialRev', 'purpose', 'linkConcepts', 'items');
+  fields(row, 'confirmedByLearner', 'materialId', 'expectedMaterialRev', 'expectedIntakeRev', 'purpose', 'linkConcepts', 'items');
   if (row.confirmedByLearner !== true) throw new Error('将拍卷题目加入正式题库需要学习者显式确认。');
   const expectedMaterialRev = row.expectedMaterialRev;
   if (typeof expectedMaterialRev !== 'number' || !Number.isSafeInteger(expectedMaterialRev) || expectedMaterialRev < 1) {
@@ -283,6 +293,7 @@ export function parseConfirmIntakeQuestions(input: unknown): ConfirmIntakeQuesti
     confirmedByLearner: true,
     materialId: factId(text(row.materialId, '材料标识', 26)),
     expectedMaterialRev,
+    ...(row.expectedIntakeRev === undefined ? {} : { expectedIntakeRev: revision(row.expectedIntakeRev) }),
     ...(row.purpose === undefined ? {} : { purpose: row.purpose }),
     ...(row.linkConcepts === undefined ? {} : { linkConcepts: row.linkConcepts }),
     items: parsed,
@@ -293,6 +304,7 @@ export function parseBankConfirmRequest(materialId: string, value: Record<string
   if (value.confirmedByLearner !== true) throw new Error('加入题库需要学习者显式确认。');
   return parseConfirmIntakeQuestions({
     confirmedByLearner: true, materialId, expectedMaterialRev: value.expectedMaterialRev, items: value.items,
+    ...(value.expectedIntakeRev === undefined ? {} : { expectedIntakeRev: value.expectedIntakeRev }),
     ...(value.purpose === undefined ? {} : { purpose: value.purpose }),
     ...(value.linkConcepts === undefined ? {} : { linkConcepts: value.linkConcepts }),
   });

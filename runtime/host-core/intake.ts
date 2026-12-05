@@ -55,6 +55,20 @@ export const intakeWriteTargets = {
 export const readBody = (request: IncomingMessage, limit: number) =>
   readHttpBody(request, limit, () => new RequestError(413, '请求内容过长。'));
 
+export type IntakeUpload = Omit<intakeOps.IntakeCaptureInput, 'bytes'> & { readonly bytes: Buffer };
+
+const isBlindDropMedia = (mediaType: string | undefined) =>
+  mediaType === 'application/pdf' || mediaType === 'image/png' || mediaType === 'image/jpeg';
+
+export function captureBlindDrop(intake: Pick<ReturnType<typeof openIntake>, 'capture'>, upload: IntakeUpload) {
+  if (upload.expiresAt !== undefined || (upload.purposePreset !== undefined && upload.purposePreset !== 'learning'))
+    throw new RequestError(400, '盲投会保存原卷并切题，请选择学习使用。');
+  if (!isBlindDropMedia(identifyLocalDocument(upload.bytes, '', undefined)?.mediaType))
+    throw new RequestError(415, '盲投支持 PDF、PNG 或 JPEG 原件。');
+  const requestId = `blind-drop-${digest(Buffer.from(clientRequest(upload.requestId)))}`;
+  return intake.capture({ ...upload, requestId, extraction: 'vision_llm', purposePreset: 'learning', blindDrop: true });
+}
+
 export function openIntake(
   db: Db,
   captureModule: LoadedModule,
@@ -76,7 +90,8 @@ export function openIntake(
     }, undefined, { crossModuleWrites: intakeWriteTargets });
   const readGrades = createSettledDerivation(db, { learner: studioLearner, purpose: intakePurpose }, capturedPaperGrade);
   const grades = (documentId: ReturnType<typeof intakeIdFor>, rev: number) =>
-    readGrades(documentId, { documentId }, value => value.intake.rev === rev && (value.items.length > 0 || value.references.length > 0));
+    readGrades(documentId, { documentId }, value => value.intake.rev === rev &&
+      (value.items.length > 0 || value.references.length > 0 || Boolean(value.process?.length)));
 
   const prepareDeps: Parameters<typeof intakeOps.prepareIntakeCapture>[1] = {
     isBuffer: Buffer.isBuffer,
@@ -254,7 +269,7 @@ export function openIntake(
       if (!entry) throw new RequestError(404, '找不到该页原件。');
       return { original: entry, bytes: await objects.readPage(facts.id, page, entry) };
     },
-    capture: async (input: Omit<intakeOps.IntakeCaptureInput, 'bytes'> & { readonly bytes: Buffer }) => {
+    capture: async (input: IntakeUpload & { readonly blindDrop?: true }) => {
       const { requestId, materialId, deletionWatermark, detected, title, original, purposePreset, expiresAt } = intakeOps.prepareIntakeCapture(input, prepareDeps);
       if (purposePreset === 'ephemeral_24h') {
         return useEphemeral(materialId, deletionWatermark, expiresAt, input.signal, [{ ...input, original, detected }]);
@@ -280,6 +295,7 @@ export function openIntake(
             install,
             {
               materialId, intakeId, title, original, purposePreset, extraction, savedAt: new Date().toISOString(),
+              ...(input.blindDrop ? { blindDrop: true } : {}),
               ...(cloud ? { requestedExtraction: 'mineru' } : asyncVision ? { requestedExtraction: 'vision_llm' } : {}),
             },
             cloud ? (tx, tick) => enqueueCloudIntake(tx, tick, intakeId) : asyncVision ? (tx, tick) => enqueueVisionIntake(tx, tick, intakeId) : undefined,
@@ -378,7 +394,8 @@ export function openIntake(
         }
         const draft = parseRequest(
           () => buildWorkbookDraftFromIntakeSelection(facts.document.value, value as IntakeWorkbookSelection,
-            { rev: facts.material.ref.rev, accessEpoch: facts.material.accessEpoch }),
+            { rev: facts.material.ref.rev, accessEpoch: facts.material.accessEpoch },
+            { id: facts.intakeId, rev: facts.document.ref.rev, epoch: facts.document.accessEpoch }),
           '微卷选题格式无效。',
         );
         const saved = await target.save({
@@ -407,15 +424,18 @@ export function openIntake(
       papers: IntakePaperIngestor<R>,
     ) => {
       const { requestId, materialId, deletionWatermark, detected, title, original } = intakeOps.prepareIntakeCapture(input, prepareDeps);
-      return objects.withOriginal(materialId, input.bytes, original, (_, install) =>
-        papers.upload(intakeOps.resolvePaperReturnSelection(input, materialId, detected.kind), {
+      return objects.withOriginal(materialId, input.bytes, original, (_, install) => {
+        const upload = {
           command: intakeCaptureId(requestId),
           deletionWatermark,
           title,
           original,
           install,
-        }),
-      );
+          bytes: input.bytes,
+          signal: input.signal,
+        };
+        return papers.upload(intakeOps.resolvePaperReturnSelection(input, materialId, detected.kind), upload);
+      });
     },
     correct: (input: intakeOps.IntakeCorrectInput) =>
       gradeIntakeView(baseCorrect(input), view => grades(intakeIdFor(factId(view.id)), view.revision)),
@@ -501,6 +521,11 @@ export async function handleIntakeRequest(
     lifecycleState: () => intake.lifecycle.state(),
     erase: (id, input) => intake.lifecycle.erase(id, input),
     ...intake,
+    captureMultipart: input => input.purposePreset === 'learning' && input.extraction === 'vision_llm' &&
+      (isBlindDropMedia(typeof input.declaredType === 'string' ? input.declaredType : undefined) ||
+        (typeof input.filename === 'string' && /\.(?:pdf|png|jpe?g)$/i.test(input.filename)))
+      ? captureBlindDrop(intake, input)
+      : intake.capture(input),
     paperReturn: input => intake.paperReturn(input, papers!),
   });
   if (!outcome) return false;

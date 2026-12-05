@@ -39,7 +39,7 @@ export type ConceptEvidenceRow = {
  * can establish `exposure: 'independent'`.
  */
 export async function readConceptAttemptEvidence(
-  tx: ActivityEvidenceReadScope, read: ReadContext, links: readonly QuestionConceptLink[],
+  tx: ActivityEvidenceReadScope, read: { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> }, links: readonly QuestionConceptLink[],
   isUnavailable: (error: unknown) => boolean,
 ): Promise<{ readonly attempts: readonly ConceptEvidenceRow[]; readonly incompleteConceptIds: ReadonlySet<string> }> {
   const unavailable = (error: unknown) => error instanceof FactNotFoundError || isUnavailable(error) ||

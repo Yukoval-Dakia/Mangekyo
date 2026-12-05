@@ -32,6 +32,7 @@ export function MistakeVariantBar({
   onNavigate?: ((href: string) => void) | undefined;
 }) {
   const [state, setState] = useState<VariantState>({ phase: 'idle' });
+  const [armed, setArmed] = useState(false);
   const busy = state.phase === 'loading';
 
   const requestVariant = useCallback(async (forceGenerate: boolean) => {
@@ -65,31 +66,38 @@ export function MistakeVariantBar({
   }, [attemptId, questionId]);
 
   return (
-    <div className="wbv2-variant">
-      <div className="wbv2-variant-row">
-        <Button variant="filled" loading={busy && state.mode === 'default'} disabled={busy} onClick={() => void requestVariant(false)}>
-          {busy && state.mode === 'default' ? '正在准备同类题…' : '练一道同类题'}
-        </Button>
-        {onCite && (
-          <Button
-            variant="tonal"
-            onClick={() =>
-              onCite({
-                kind: 'question',
-                paperId,
-                itemId: questionId,
-                title: `第 ${questionIndex + 1} 题`,
-                excerpt: questionPrompt.slice(0, 400),
-                ...(typeof attemptRev === 'number' && attemptRev > 0
-                  ? { currentObject: { kind: 'attempt', id: attemptId, rev: attemptRev } }
-                  : {}),
-              })
-            }
-          >
-            带这题问同伴
+    <div className="wbv2-variant" data-quiet={state.phase === 'idle' || undefined}>
+      {state.phase === 'idle' && !armed ? (
+        <button type="button" className="text-button wbv2-variant-reveal" onClick={() => setArmed(true)}>
+          需要时再练一道同类题
+        </button>
+      ) : (
+        <div className="wbv2-variant-row">
+          <Button variant="text" size="sm" loading={busy && state.mode === 'default'} disabled={busy} onClick={() => void requestVariant(false)}>
+            {busy && state.mode === 'default' ? '正在准备同类题…' : '练一道同类题'}
           </Button>
-        )}
-      </div>
+          {onCite && (
+            <Button
+              variant="text"
+              size="sm"
+              onClick={() =>
+                onCite({
+                  kind: 'question',
+                  paperId,
+                  itemId: questionId,
+                  title: `第 ${questionIndex + 1} 题`,
+                  excerpt: questionPrompt.slice(0, 400),
+                  ...(typeof attemptRev === 'number' && attemptRev > 0
+                    ? { currentObject: { kind: 'attempt', id: attemptId, rev: attemptRev } }
+                    : {}),
+                })
+              }
+            >
+              带这题问同伴
+            </Button>
+          )}
+        </div>
+      )}
 
       {busy && (
         <span className="wbv2-attach-note info" role="status">

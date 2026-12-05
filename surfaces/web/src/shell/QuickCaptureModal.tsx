@@ -6,6 +6,7 @@ import type { IntakeMetadata } from '../intake';
 import { purposeChoices, purposePresets, readStoredPurpose, type IntakePurpose, type TemporaryIntakeReceipt } from '../intake-purpose';
 import { Banner, Button, ConnectedGroup, Disclosure, isImeComposing, ModalDialog, usePersistentDraft, type ConnectedOption } from '../ui';
 import { chatPath, materialPath, type ChatLink, type Material } from '../workspace';
+import { OfflinePaperCapture } from './OfflinePaperCapture';
 import './QuickCaptureModal.css';
 
 export type QuickModalMode = 'capture' | 'search';
@@ -54,6 +55,7 @@ export function QuickCaptureModal({ initialMode, materials, chats, onClose, onSa
   const [temporaryText, setTemporaryText] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [offlinePaper, setOfflinePaper] = useState(false);
   const savedPurpose = readStoredPurpose();
   const purpose = purposeOverride ?? savedPurpose;
   const request = useRef<AbortController | null>(null);
@@ -142,9 +144,14 @@ export function QuickCaptureModal({ initialMode, materials, chats, onClose, onSa
     else if (e.key === 'Enter') { e.preventDefault(); const item = searchItems[clampedIndex] ?? searchItems[0]; if (item) onNavigate(item.href); }
   }
 
+  if (offlinePaper) return <OfflinePaperCapture onClose={onClose} onQueued={() => onNavigate('/today')} />;
+
   const footer = mode === 'capture' ? (
     <div className="quick-footer">
-      <Button variant="text" size="sm" disabled={busy} onClick={() => onNavigate('/intake')}>多页拍卷</Button>
+      <Button variant="text" size="sm" disabled={busy} onClick={() => {
+        if (navigator.onLine) onNavigate('/intake');
+        else setOfflinePaper(true);
+      }}>多页拍卷</Button>
       <div className="quick-footer-right">
         <Button variant="text" disabled={busy} onClick={() => !busy && onClose()}>取消</Button>
         <Button variant="filled" type="submit" form="quick-capture-form" loading={busy} disabled={!text.trim() && !file} trailingIcon={<Icon name="plus" />}>

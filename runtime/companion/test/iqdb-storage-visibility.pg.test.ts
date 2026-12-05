@@ -1,6 +1,6 @@
 import { expect } from 'vitest';
 import { createCommandReadContext } from '../../../kernel/src/commands/reads.ts';
-import { commandId, factId, type FactId, type Revision } from '../../../kernel/src/declarations/ids.ts';
+import { commandId, factId, type FactId, type Revision, type Tick } from '../../../kernel/src/declarations/ids.ts';
 import { intakeConceptId, intakeQuestionId } from '../../../modules/content/intake-question-bank.ts';
 import { buildNodePracticeInput } from '../../../modules/activity/node-practice-candidates.ts';
 import { checkQuestionTeachingSources, questionAsset, questionPrompt } from '../../../modules/content/asset.ts';
@@ -144,7 +144,7 @@ studioPgTest('shows storage questions without weakening teaching admission', asy
       await send('activity.setWorkspaceTeaching', 'material-unlearn', { id: materialId, expectedRev: materialRev, enabled: false });
       listed = await getQuestions();
       expect(listed.questions).toContainEqual(expect.objectContaining({ id: taughtId, rev: 3, teachingAuthorized: false }));
-      const ev = (q: string) => ({ conceptId: factId(stableId('iqdb-c')), submission: { id: questionId, rev: 1, type: 'x' }, questionId: factId(stableId(q)), questionRev: 1, occurredAt: '2026-01-01T00:00:00.000Z', recordedTick: '0', outcome: 'unknown', exposure: 'unknown', helpLevel: 'unknown', basisRefs: [] }) as never; // 普通作答 helpLevel unknown 折叠为 omission。
+      const ev = (q: string): Parameters<typeof selectionEvidenceRows>[0][number] & { submission: { type: string } } => ({ conceptId: factId(stableId('iqdb-c')), submission: { id: questionId, rev: 1 as Revision, type: 'x' }, questionId: factId(stableId(q)), questionRev: 1 as Revision, occurredAt: '2026-01-01T00:00:00.000Z', recordedTick: '0' as Tick, outcome: 'unknown', exposure: 'unknown', helpLevel: 'unknown', basisRefs: [] }); // 普通作答 helpLevel unknown 折叠为 omission。
       const rows = selectionEvidenceRows([ev('qa'), ev('qb')]); expect(rows.omissions).toEqual([{ ref: { id: questionId, rev: 1 }, reason: 'unwitnessed-independence' }]);
       expect(isCanonicalEvidenceSlice({ clock_watermark: '0', as_of_at: '2026-01-02T00:00:00.000Z', events: [], omissions: rows.omissions, constraints: { budget_min: null, locks: [], deadlines: [] }, candidate_pool: [] })).toBe(true);
     } finally {

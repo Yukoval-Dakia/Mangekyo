@@ -11,7 +11,7 @@ const base = async (visionConfig: VisionLlmConfig = { baseUrl: 'https://v.test',
   storedPath: 'x.png',
   textLimit: 500,
   visionConfig,
-  fallbackExtractLocal: vi.fn(async () => ({ status: 'ok' })) as never,
+  fallbackExtractLocal: async () => ({ status: 'ok', method: 'vision', text: '本地', error: null, warnings: [], pages: 1, truncated: false, characterCount: 2 }),
 });
 const tokens = (call: unknown[]) => JSON.parse(String((call[1] as RequestInit).body)).max_tokens as number;
 

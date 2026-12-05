@@ -88,6 +88,10 @@ export function workbookExamPacingItems(ref: FactRef, attempt: WorkbookAttempt, 
   });
 }
 
+export function activityEvidenceEventRef(submission: FactRef['id'], itemId?: string) {
+  return itemId ? `${submission}#${itemId}` : submission;
+}
+
 export function activityEvidenceSlice(
   watermark: Tick, asOf: string,
   deadline: CanonicalEvidenceSliceV1['constraints']['deadlines'][number] | undefined,
@@ -120,7 +124,7 @@ export function activityEvidenceSlice(
           ? 'question_fallback'
           : 'unknown';
     events.push({
-      ref: row.itemId ? `${row.submission.id}#${row.itemId}` : row.submission.id, rev: row.submission.rev,
+      ref: activityEvidenceEventRef(row.submission.id, row.itemId), rev: row.submission.rev,
       fact_ref: { id: row.submission.id, rev: row.submission.rev },
       ...(row.itemId ? { item_id: row.itemId } : {}),
       occurred_at: row.occurredAt, concept_ids: row.concepts, item_novelty: row.novelty,

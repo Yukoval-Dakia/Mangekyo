@@ -55,7 +55,9 @@ describe('selectQuestionsForConceptNode (F4 知识图谱节点一键抽题自测
     expect(selectQuestionsForConceptNode({ node: freshNode, candidates: [q('q-ac-1')] })).toMatchObject({ kind: 'ready', questionRefs: ['q-ac-1'], reason: expect.stringContaining('已选取该知识点下的 1 道练习题') });
     expect(selectQuestionsForConceptNode({ node: freshNode, candidates: [q('q-ac-plain'), q('q-ac-red', { isRedPenError: true })] })).toMatchObject({ kind: 'ready', questionRefs: ['q-ac-red', 'q-ac-plain'], reason: expect.stringMatching(/已选取该知识点下的 2 道练习题.*1 道红笔错题/) });
     expect(selectQuestionsForConceptNode({ node: baseNode, candidates: [q('q-unrelated', { conceptId: 'concept-other' })] })).toEqual({ kind: 'empty', suggestedAction: 'start_classroom', reason: '该知识点尚未收录可自测题，建议先开 10 分钟微课或拍入相关练习。' });
-    expect(() => selectQuestionsForConceptNode({ node: { ...baseNode, masteryState: 'invalid' as never }, candidates: [] })).toThrow(/规划选项/);
+    const node = { ...baseNode };
+    Object.defineProperty(node, 'masteryState', { value: 'invalid' });
+    expect(() => selectQuestionsForConceptNode({ node, candidates: [] })).toThrow(/规划选项/);
     expect(() => selectQuestionsForConceptNode({ node: baseNode, limit: 6, candidates: [] })).toThrow(/超出范围/);
 
     const first = { ...q('part-1'), parentQuestionRef: 'parent', partOrder: 1 };

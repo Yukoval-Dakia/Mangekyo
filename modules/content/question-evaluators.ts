@@ -1,21 +1,36 @@
 import type { BankAnswerRowWire, FactId, Json, Revision } from '@mangekyo/kernel';
 import type { AnswerSlot, AssessmentAnswerValue, AssessmentCriterion, AssessmentEvaluatorRef } from './assessment-values.ts';
 import {
-  absRational, addRationals, compareRationals, fields, list, rationalOf, rationalToNumber, record, subtractRationals, type Rational,
+  absRational, addRationals, compareRationals, fields, list, normalizeScientific, numericAnswerRational,
+  rationalOf, rationalToNumber, record, subtractRationals, type Rational,
 } from './parse.ts';
+import { matchesTopology, topologyRule } from './topology-equivalence.ts';
 
 export type ExtendedEvaluationResult = {
   readonly matched: boolean; readonly proportion: number; readonly earned: number; readonly bestSchemeIndex?: number;
   readonly bestSchemeId?: string;
+};
+type PrecisionField = 'significantFigures' | 'decimalPlaces';
+type NumericEvaluationResult = ExtendedEvaluationResult & {
+  readonly grader_audit?: ExtendedEvaluationResult & {
+    readonly precisionMismatches: readonly {
+      readonly field: PrecisionField; readonly expected: number; readonly actual: number | null;
+    }[];
+  };
 };
 export type BankAnswerRow = BankAnswerRowWire;
 
 export const numericEquivalenceEvaluator = { id: 'numeric-equivalence', version: '1' } as const;
 export const multiSchemeBestEvaluator = { id: 'multi-scheme-best', version: '1' } as const;
 export const rangeConstraintEvaluator = { id: 'range-constraint', version: '1' } as const;
-export const extendedQuestionEvaluators = [numericEquivalenceEvaluator, multiSchemeBestEvaluator, rangeConstraintEvaluator] as const;
+export const topologyEquivalenceEvaluator = { id: 'topology-equivalence', version: '1' } as const;
+export const extendedQuestionEvaluators = [
+  numericEquivalenceEvaluator, multiSchemeBestEvaluator, rangeConstraintEvaluator, topologyEquivalenceEvaluator,
+] as const;
 
-const answerNumberPattern = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|[+-]?\d+\s*\/\s*\d+)((?:\s+[^\s].*)?)$/;
+const answerNumberPattern = /^([+-]?\d+\s*\/\s*\d+|[+-]?10\s*\^\s*(?:\{\s*[+-]?\d+\s*\}|[+-]?\d+)|[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+|\s*(?:×|\*|·|\\times)\s*10\s*\^\s*(?:\{\s*[+-]?\d+\s*\}|[+-]?\d+))?)(?:\s+(\S.*))?$/u;
+const precisionPattern = /^[+-]?(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/u;
+const precisionFields = ['significantFigures', 'decimalPlaces'] as const;
 
 function requireMaximum(criterion: AssessmentCriterion, label: string) {
   if (criterion.maximum === null) throw new Error(`${label}需要冻结满分。`);
@@ -49,10 +64,11 @@ function unitRequirement(unit: string | null | undefined, acceptedUnits: readonl
 }
 
 function textNumericAnswer(raw: string): { readonly number: string; readonly unit: string | null } | null {
-  const match = answerNumberPattern.exec(raw.trim());
-  if (!match || rationalOf(match[1]!) === null) return null;
-  const tail = match[2]!.trim();
-  return { number: match[1]!, unit: tail ? tail.replace(/\s+/gu, ' ') : null };
+  const match = answerNumberPattern.exec(raw.normalize('NFKC').replace(/−/gu, '-').trim());
+  const spelling = match?.[1], tail = match?.[2];
+  if (!spelling || (tail && /^(?:×|\*|·|\\times|\/|\^)/u.test(tail))) return null;
+  const number = normalizeScientific(spelling);
+  return { number, unit: tail?.replace(/\s+/gu, ' ') ?? null };
 }
 
 type NumericInput = { readonly number: number | string; readonly unit: string | null | undefined };
@@ -81,10 +97,10 @@ function readNumericRule(criterion: AssessmentCriterion) {
   requireMaximum(criterion, '数值等价评估');
   if (criterion.inputs.length !== 1) throw new Error('数值等价评估只支持单个作答字段。');
   const params = record(criterion.parameters);
-  fields(params, 'expected', 'tolerance', 'unit', 'acceptedUnits');
+  fields(params, 'expected', 'tolerance', 'unit', 'acceptedUnits', ...precisionFields);
   if (!Object.hasOwn(params, 'expected') || !Object.hasOwn(params, 'tolerance')) throw new Error('数值等价评估需要期望值与容差。');
   if (typeof params.expected !== 'number' && typeof params.expected !== 'string') throw new Error('期望数值无效。');
-  const expected = rationalOf(params.expected as number | string);
+  const expected = numericAnswerRational(params.expected);
   if (expected === null) throw new Error('期望数值无效。');
   const tolerance = finiteParam(params.tolerance, '数值容差');
   if (tolerance.numerator < 0n) throw new Error('数值容差必须是非负有限数值。');
@@ -96,7 +112,27 @@ function readNumericRule(criterion: AssessmentCriterion) {
   });
   if (new Set(acceptedUnits).size !== acceptedUnits.length) throw new Error('接受单位重复。');
   if (unit !== undefined && unit !== null && acceptedUnits.length && !acceptedUnits.includes(unit)) throw new Error('默认单位须在接受范围内。');
-  return { expected, tolerance, accepts: unitRequirement(unit, acceptedUnits) };
+  const precision = precisionFields.flatMap(field => {
+    const expected = params[field];
+    if (expected === undefined) return [];
+    if (typeof expected !== 'number' || !Number.isSafeInteger(expected) ||
+        expected < (field === 'decimalPlaces' ? 0 : 1) || expected > 512)
+      throw new Error(`${field} 超出精度范围。`);
+    return [{ field, expected }];
+  });
+  return { expected, tolerance, precision, accepts: unitRequirement(unit, acceptedUnits) };
+}
+
+function writtenPrecision(value: NumericInput['number']): Readonly<Record<PrecisionField, number>> | null {
+  const match = precisionPattern.exec(String(value));
+  if (!match) return null;
+  const [, integer = '', fraction, exponent] = match;
+  const digits = (integer + (fraction ?? '')).replace(/^0+/u, '');
+  const significantDigits = fraction === undefined && exponent === undefined ? digits.replace(/0+$/u, '') : digits;
+  return {
+    significantFigures: significantDigits.length || fraction?.length || 1,
+    decimalPlaces: Math.max(0, (fraction?.length ?? 0) - Number(exponent ?? 0)),
+  };
 }
 
 export function declaredSlotKinds(criterion: AssessmentCriterion, slots: readonly AnswerSlot[]) {
@@ -120,15 +156,24 @@ export function validateNumericEquivalence(criterion: AssessmentCriterion, slots
 
 export function evaluateNumericEquivalence(
   criterion: AssessmentCriterion, answers: readonly AssessmentAnswerValue[],
-): ExtendedEvaluationResult {
+): NumericEvaluationResult {
   const rule = readNumericRule(criterion);
   const maximum = requireMaximum(criterion, '数值等价评估');
   if (answers.length !== 1) throw new Error('请提供该标准的全部作答字段。');
   const input = numericInput(answers[0]!);
   // Exact rational comparison: huge magnitudes cannot overflow to Infinity/NaN, and there is no float slack.
-  const actual = input !== null && rule.accepts(input.unit) ? rationalOf(input.number) : null;
+  const actual = input !== null && rule.accepts(input.unit) ? numericAnswerRational(input.number) : null;
   const matched = actual !== null && compareRationals(absRational(subtractRationals(actual, rule.expected)), rule.tolerance) <= 0;
-  return { matched, proportion: matched ? 1 : 0, earned: matched ? maximum : 0 };
+  const concept = { matched, proportion: Number(matched), earned: matched ? maximum : 0 };
+  if (!rule.precision.length) return concept;
+  const precision = matched && input ? writtenPrecision(normalizeScientific(String(input.number))) : null;
+  const precisionMismatches = matched ? rule.precision.flatMap(({ field, expected }) => {
+    const actual = precision?.[field] ?? null;
+    return actual === expected ? [] : [{ field, expected, actual }];
+  }) : [];
+  const auditMatched = matched && precisionMismatches.length === 0;
+  return { ...concept, grader_audit: { matched: auditMatched, proportion: Number(auditMatched),
+    earned: auditMatched ? maximum : 0, precisionMismatches } };
 }
 
 type SchemePlan = {
@@ -142,7 +187,8 @@ function comparableAnswer(value: unknown): AssessmentAnswerValue | null {
     if (row.kind === 'numeric') {
       fields(row, 'kind', 'value', 'unit');
       const unit = normalizeUnit(row.unit);
-      if (typeof row.value !== 'number' || !Number.isFinite(row.value) || unit === undefined) return null;
+      if ((typeof row.value !== 'number' && typeof row.value !== 'string') ||
+          numericAnswerRational(row.value) === null || unit === undefined) return null;
       return { kind: 'numeric', value: row.value, unit };
     }
     if (row.kind === 'text') {
@@ -231,7 +277,7 @@ function selectionEqual(expectedIds: readonly string[], given: unknown): boolean
 function answersEqual(expected: AssessmentAnswerValue, actual: AssessmentAnswerValue): boolean {
   if (expected.kind !== actual.kind) return false;
   if (expected.kind === 'numeric' && actual.kind === 'numeric') {
-    const left = rationalOf(expected.value), right = rationalOf(actual.value);
+    const left = numericAnswerRational(expected.value), right = numericAnswerRational(actual.value);
     return (expected.unit === null || squashUnit(actual.unit) === expected.unit) &&
       left !== null && right !== null && compareRationals(left, right) === 0;
   }
@@ -343,7 +389,7 @@ export function evaluateRangeConstraint(
   const input = numericInput(answers[0]!);
   let proportion = 0;
   if (input !== null && rule.accepts(input.unit)) {
-    const value = rationalOf(input.number);
+    const value = numericAnswerRational(input.number);
     if (value !== null) {
       const compareMin = compareRationals(value, rule.min), compareMax = compareRationals(value, rule.max);
       if (compareMin < 0 || compareMax > 0) {
@@ -364,10 +410,22 @@ export function isExtendedQuestionEvaluator(evaluator: AssessmentEvaluatorRef): 
   return extendedQuestionEvaluators.some(entry => entry.id === evaluator.id && entry.version === evaluator.version);
 }
 
+function readTopologyCriterion(criterion: AssessmentCriterion, slots?: readonly AnswerSlot[]) {
+  requireEvaluator(criterion, topologyEquivalenceEvaluator);
+  requireMaximum(criterion, '拓扑等价评估');
+  if (criterion.inputs.length !== 1 || (slots && declaredSlotKinds(criterion, slots)[0] !== 'structured'))
+    throw new Error('拓扑等价评估须绑定单个结构化作答字段。');
+  return topologyRule(criterion.parameters);
+}
+
 export function validateExtendedQuestionCriterion(criterion: AssessmentCriterion, slots?: readonly AnswerSlot[]): void {
   if (criterion.evaluator.id === numericEquivalenceEvaluator.id) return validateNumericEquivalence(criterion, slots);
   if (criterion.evaluator.id === multiSchemeBestEvaluator.id) return validateMultiSchemeBest(criterion, slots);
   if (criterion.evaluator.id === rangeConstraintEvaluator.id) return validateRangeConstraint(criterion, slots);
+  if (criterion.evaluator.id === topologyEquivalenceEvaluator.id) {
+    readTopologyCriterion(criterion, slots);
+    return;
+  }
   throw new Error('未知的扩展题目判定器。');
 }
 
@@ -377,5 +435,11 @@ export function evaluateExtendedQuestionCriterion(
   if (criterion.evaluator.id === numericEquivalenceEvaluator.id) return evaluateNumericEquivalence(criterion, answers).proportion;
   if (criterion.evaluator.id === multiSchemeBestEvaluator.id) return evaluateMultiSchemeBest(criterion, answers).proportion;
   if (criterion.evaluator.id === rangeConstraintEvaluator.id) return evaluateRangeConstraint(criterion, answers).proportion;
+  if (criterion.evaluator.id === topologyEquivalenceEvaluator.id) {
+    const rule = readTopologyCriterion(criterion);
+    const [answer] = answers;
+    if (answers.length !== 1) throw new Error('请提供该标准的全部作答字段。');
+    return Number(answer?.kind === 'structured' && matchesTopology(rule, answer.value));
+  }
   throw new Error('未知的扩展题目判定器。');
 }

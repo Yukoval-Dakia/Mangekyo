@@ -1,5 +1,8 @@
 import { canonicalJsonString, factId, isJson, type FactId, type FactRevisionBasis, type Json, type JsonObject, type Revision } from '@mangekyo/kernel';
 import { parseTextbookBasis, type TextbookBasis } from '@mangekyo/module-content/facts/asset-contract';
+import { parseCodeTestSuiteRule, pythonTemplateSlotIds } from '@mangekyo/module-content/facts/code-sandbox-contract';
+import { questionTopologyInputs, type QuestionTopologyInput } from '@mangekyo/module-content/facts/question-release';
+import { absRational, compareRationals, numericAnswerRational, subtractRationals } from '@mangekyo/module-content/facts/parse';
 import { assessmentRelease, isAssessmentErrorStage, type AssessmentErrorStage, type AssessmentRelease } from './assessment-values.ts';
 import {
   checkWorkbookAttachmentsBasis,
@@ -10,6 +13,8 @@ import {
   type WorkbookQuestionAttachments,
 } from './workbook-attachments.ts';
 import { isStorable, recordParser, textValue, utcTimestamp } from './validation.ts';
+import { intakeWorkbookDiagram, type IntakeWorkbookDiagram } from '@mangekyo/module-capture/facts/intake-question-cards';
+import { workbookDiagramOverlay, type WorkbookDiagramOverlay } from './workbook-diagram.ts';
 const pinnedPromptLimit = 8000;
 const pinnedAnswerLimit = 4000;
 export class WorkbookSourceMismatch extends Error {}
@@ -39,17 +44,19 @@ type WorkbookQuestionCore = {
   id: string; prompt: string; explanation: string | null; sourceQuestionRef?: WorkbookSourceQuestionRef;
   sharedMaterials?: readonly JsonObject[];
 };
-export type WorkbookNumericQuestion = WorkbookQuestionCore & {
+type InlineWorkbookQuestionCore = WorkbookQuestionCore & { diagramOverlay?: WorkbookDiagramOverlay; intakeDiagram?: IntakeWorkbookDiagram };
+export type WorkbookNumericQuestion = InlineWorkbookQuestionCore & {
   kind: 'numeric'; answer: number; tolerance: number; unit: string | null;
 };
-export type WorkbookExactQuestion = WorkbookQuestionCore & {
+export type WorkbookExactQuestion = InlineWorkbookQuestionCore & {
   kind: 'exact'; answers: string[]; selfCheck: boolean;
 };
-export type WorkbookRubricQuestion = WorkbookQuestionCore & {
+export type WorkbookRubricQuestion = InlineWorkbookQuestionCore & {
   kind: 'rubric'; rubric: string; rubricVersion: string;
 };
 export type WorkbookBankQuestion = WorkbookQuestionCore & {
   kind: 'bank'; sourceQuestionRef: WorkbookSourceQuestionRef; sourceAccessEpoch: string; interaction?: JsonObject;
+  blocks?: readonly JsonObject[];
   sharedMaterials: readonly JsonObject[]; sourceBasis: readonly TextbookBasis[];
   verification: JsonObject; explanation: null;
 };
@@ -128,25 +135,29 @@ export type WorkbookAttempt = {
   paper: WorkbookPaper; answers: Record<string, WorkbookAnswer>;
   questionAttachments?: WorkbookQuestionAttachments; basis?: readonly FactRevisionBasis[];
   feedback: WorkbookAttemptFeedback[]; effectiveDurationMs?: number;
-  assessmentConsent?: typeof workbookAssessmentConsent; preSubmitRevised?: true;
+  assessmentConsent?: typeof workbookAssessmentConsent | string[]; preSubmitRevised?: true;
 } & WorkbookPacingFields;
 export type WorkbookAttemptRequest = {
   paperId: string; requestId: string; submittedAt: string; answers: Record<string, string | readonly Json[] | null>;
   questionAttachments?: WorkbookQuestionAttachments; effectiveDurationMs?: number;
-  assessmentConsent?: typeof workbookAssessmentConsent; preSubmitRevisions?: readonly WorkbookPreSubmitRevisionClaim[];
+  assessmentConsent?: typeof workbookAssessmentConsent | string[]; preSubmitRevisions?: readonly WorkbookPreSubmitRevisionClaim[];
 } & WorkbookPacingFields;
+type InlineQuestionView = Pick<InlineWorkbookQuestionCore, 'id' | 'prompt' | 'sourceQuestionRef' | 'sharedMaterials' | 'diagramOverlay'> & {
+  readonly blocks?: readonly JsonObject[];
+};
 export type WorkbookQuestionView =
-  | { id: string; kind: 'numeric'; prompt: string; unit: string | null
-      sourceQuestionRef?: WorkbookSourceQuestionRef; sharedMaterials?: readonly JsonObject[] }
-  | { id: string; kind: 'exact'; prompt: string; selfCheck: boolean
-      sourceQuestionRef?: WorkbookSourceQuestionRef; sharedMaterials?: readonly JsonObject[] }
-  | { id: string; kind: 'rubric'; prompt: string; rubricVersion: string
-      sourceQuestionRef?: WorkbookSourceQuestionRef; sharedMaterials?: readonly JsonObject[] }
+  | (InlineQuestionView & { kind: 'numeric'; unit: string | null })
+  | (InlineQuestionView & { kind: 'exact'; selfCheck: boolean })
+  | (InlineQuestionView & { kind: 'rubric'; rubricVersion: string })
   | { id: string; kind: 'bank'; prompt: string; selfCheck: false
       sourceQuestionRef: WorkbookSourceQuestionRef
       responseSchema: AssessmentRelease['items'][number]['slots']
       sharedMaterials: readonly JsonObject[]
-      interaction?: JsonObject; codeSandbox?: true; codeLanguage?: string };
+      blocks?: readonly JsonObject[];
+      topologyInputs?: readonly QuestionTopologyInput[];
+      interaction?: JsonObject; requiresAssessmentConsent?: true; codeSandbox?: true | {
+        readonly slotId: string; readonly path: string; readonly templateCode: string; readonly slotIds: readonly string[];
+      }; codeLanguage?: string };
 export type WorkbookSourceView = {
   id: string; title: string | null; available: boolean;
 };
@@ -227,6 +238,8 @@ function draftQuestion(value: unknown, index: number, stored = false): WorkbookQ
   const row = record(value);
   const kind = row.kind;
   const source = sourceQuestionRef(row.sourceQuestionRef);
+  if (row.diagramOverlay !== undefined && (kind === 'bank' || source))
+    throw new Error('图形作答区须由试卷作者随本卷题面提供。');
   const prompt = text(row.prompt, `第 ${index + 1} 题题面`, source ? pinnedPromptLimit : 4000, !!source);
   const explanation = optionalText(row.explanation, `第 ${index + 1} 题解析`, 4000);
   const optionalShared = row.sharedMaterials === undefined
@@ -243,15 +256,20 @@ function draftQuestion(value: unknown, index: number, stored = false): WorkbookQ
   const shared = optionalShared === undefined ? {} : { sharedMaterials: optionalShared };
   const id = `q${index + 1}`;
   if (kind === 'bank' && stored) {
-    const { sourceAccessEpoch, sourceBasis, verification, interaction, sharedMaterials } = row;
+    const { sourceAccessEpoch, sourceBasis, verification, interaction, sharedMaterials, blocks } = row;
     if (!source || typeof sourceAccessEpoch !== 'string' || !/^(0|[1-9][0-9]*)$/.test(sourceAccessEpoch) ||
-        !Array.isArray(sharedMaterials))
+        !Array.isArray(sharedMaterials) || (blocks !== undefined && !Array.isArray(blocks)))
       throw new Error('题库发放记录无效。');
     return { id, kind, prompt, explanation: null, sourceQuestionRef: source, sourceAccessEpoch,
       sourceBasis: parseTextbookBasis(sourceBasis), verification: jsonObject(verification),
+      ...(blocks === undefined ? {} : { blocks: blocks.map(jsonObject) }),
       ...(interaction === undefined ? {} : { interaction: jsonObject(interaction) }),
       sharedMaterials: sharedMaterials.map(jsonObject) };
   }
+  const diagram = {
+    ...(row.diagramOverlay === undefined ? {} : { diagramOverlay: workbookDiagramOverlay(row.diagramOverlay) }),
+    ...(row.intakeDiagram === undefined ? {} : { intakeDiagram: intakeWorkbookDiagram(row.intakeDiagram) }),
+  };
   if (kind === 'numeric') {
     const tolerance = numberValue(row.tolerance, `第 ${index + 1} 题容差`);
     if (tolerance < 0) throw new Error('容差不能小于零。');
@@ -264,6 +282,7 @@ function draftQuestion(value: unknown, index: number, stored = false): WorkbookQ
       unit: optionalText(row.unit, `第 ${index + 1} 题单位`, 40),
       explanation,
       ...shared,
+      ...diagram,
       ...(source === undefined ? {} : { sourceQuestionRef: source }),
     };
   }
@@ -279,6 +298,7 @@ function draftQuestion(value: unknown, index: number, stored = false): WorkbookQ
       selfCheck: row.selfCheck === true,
       explanation,
       ...shared,
+      ...diagram,
       ...(source === undefined ? {} : { sourceQuestionRef: source }),
     };
   }
@@ -298,6 +318,7 @@ function draftQuestion(value: unknown, index: number, stored = false): WorkbookQ
       rubricVersion: stored ? String(row.rubricVersion) : workbookRubricVersion,
       explanation,
       ...shared,
+      ...diagram,
       ...(source === undefined ? {} : { sourceQuestionRef: source }),
     };
   }
@@ -418,8 +439,13 @@ export function checkWorkbookPacingItems(paper: WorkbookPaper, pacing: WorkbookP
     throw new Error('逐题过程包含当前卷版没有的题位。');
   }
 }
+export function mayAssessItem(consent: boolean | string[] | typeof workbookAssessmentConsent | undefined, itemId: string) {
+  return consent === true || consent === workbookAssessmentConsent || (Array.isArray(consent) && consent.includes(itemId));
+}
 function assessmentConsent(value: unknown): Pick<WorkbookAttemptRequest, 'assessmentConsent'> {
   if (value === undefined) return {};
+  if (Array.isArray(value) && value.length <= 100 && value.every(id => typeof id === 'string' && id.length > 0 && id.length <= 240))
+    return { assessmentConsent: [...new Set<string>(value)].sort() };
   if (value !== workbookAssessmentConsent) throw new Error('自动评阅授权格式无效。');
   return { assessmentConsent: value };
 }
@@ -499,9 +525,9 @@ export function normalizeWorkbookAnswer(
   const trimmed = raw === null ? null : raw.trim() ? (isCode ? raw : raw.trim()) : null;
   if (question.kind === 'numeric') {
     if (trimmed === null) return null;
-    const parsed = Number(trimmed.normalize('NFKC'));
-    if (!Number.isFinite(parsed)) throw new Error(`第 ${index + 1} 题需要一个数字。`);
-    return parsed === 0 ? 0 : parsed;
+    if (numericAnswerRational(trimmed) === null) throw new Error(`第 ${index + 1} 题需要一个数字。`);
+    const parsed = Number(trimmed);
+    return String(parsed) === trimmed ? parsed : trimmed;
   }
   return trimmed;
 }
@@ -525,11 +551,14 @@ export function gradeWorkbook(
       feedback.push({ questionId: question.id, result, answer, expected, explanation: question.explanation });
     };
     if (question.kind === 'numeric') {
-      const answer = normalized as number | null;
-      const result = answer === null
+      const actual = normalized === null ? null : numericAnswerRational(normalized);
+      const expected = numericAnswerRational(question.answer);
+      const tolerance = numericAnswerRational(question.tolerance);
+      const result = actual === null
         ? (hasAttachment ? 'pending' : 'unanswered')
-        : Math.abs(answer - question.answer) <= question.tolerance ? 'correct' : 'incorrect';
-      entry(result, answer, {
+        : expected && tolerance && compareRationals(absRational(subtractRationals(actual, expected)), tolerance) <= 0
+          ? 'correct' : 'incorrect';
+      entry(result, normalized, {
         kind: 'numeric', value: question.answer, tolerance: question.tolerance, unit: question.unit,
       });
       return;
@@ -559,7 +588,7 @@ export function gradeWorkbook(
 function parsedAnswer(question: WorkbookQuestion, value: unknown, index: number): WorkbookAnswer {
   if (value === null) return null;
   if (question.kind === 'numeric') {
-    if (typeof value !== 'number' || !Number.isFinite(value)) {
+    if ((typeof value !== 'number' && typeof value !== 'string') || numericAnswerRational(value) === null) {
       throw new Error(`第 ${index + 1} 题归档答案无效。`);
     }
     return value === 0 ? 0 : value;
@@ -691,27 +720,43 @@ export function workbookAttempt(input: unknown): WorkbookAttempt {
     ...storedPreSubmitRevised(row.preSubmitRevised),
   };
 }
-export function workbookQuestionView(question: WorkbookQuestion, release?: AssessmentRelease): WorkbookQuestionView {
+export function workbookQuestionView(question: WorkbookQuestion, release?: AssessmentRelease,
+  mount?: { readonly id: string; readonly rev: number }): WorkbookQuestionView {
   const base = { id: question.id, prompt: question.prompt };
   const source = question.sourceQuestionRef;
   const ref = source === undefined ? {} : { sourceQuestionRef: source };
   const shared = question.sharedMaterials?.length ? { sharedMaterials: question.sharedMaterials } : {};
+  const diagram = question.kind === 'bank' ? {} : {
+    ...(question.diagramOverlay ? { diagramOverlay: question.diagramOverlay } : {}),
+    ...(question.intakeDiagram && mount ? { blocks: [{ kind: 'image', id: 'diagram', alt: '原卷图式',
+      workbook: { ...mount, itemId: question.id } }] } : {}),
+  };
   if (question.kind === 'numeric') {
-    return { ...base, kind: 'numeric', unit: question.unit, ...shared, ...ref };
+    return { ...base, kind: 'numeric', unit: question.unit, ...shared, ...ref, ...diagram };
   }
   if (question.kind === 'exact') {
-    return { ...base, kind: 'exact', selfCheck: question.selfCheck, ...shared, ...ref };
+    return { ...base, kind: 'exact', selfCheck: question.selfCheck, ...shared, ...ref, ...diagram };
   }
   if (question.kind === 'bank') {
     const item = release?.items.find(({ itemId }) => itemId === question.id);
     if (!item) throw new Error('题库题项缺少作答位。');
-    const code = item.criteria.find(c => c.evaluator.id === 'code-test-suite')?.parameters as { language?: string } | undefined;
+    const codeCriterion = item.criteria.find(c => c.evaluator.id === 'code-test-suite' && c.evaluator.version === '1');
+    const suite = codeCriterion && parseCodeTestSuiteRule(codeCriterion);
+    const address = codeCriterion?.inputs[0];
+    const template = suite?.templateCode;
+    const codeSandbox = address && template !== undefined
+      ? { slotId: address.slotId, path: address.path, templateCode: template, slotIds: pythonTemplateSlotIds(template) }
+      : true as const;
+    const topologyInputs = questionTopologyInputs(item.criteria, item.slots);
     return { ...base, kind: 'bank', selfCheck: false, sourceQuestionRef: question.sourceQuestionRef,
       responseSchema: item.slots, sharedMaterials: question.sharedMaterials,
-      ...(code ? { codeSandbox: true as const, ...(typeof code.language === 'string' ? { codeLanguage: code.language } : {}) } : {}),
+      ...(question.blocks ? { blocks: question.blocks } : {}),
+      ...(item.criteria.some(c => c.evaluator.id === 'workbook-text-rubric') ? { requiresAssessmentConsent: true as const } : {}),
+      ...(suite ? { codeSandbox, codeLanguage: suite.language } : {}),
+      ...(topologyInputs.length ? { topologyInputs } : {}),
       ...(question.interaction === undefined ? {} : { interaction: question.interaction }) };
   }
-  return { ...base, kind: 'rubric', rubricVersion: question.rubricVersion, ...shared, ...ref };
+  return { ...base, kind: 'rubric', rubricVersion: question.rubricVersion, ...shared, ...ref, ...diagram };
 }
 export function workbookQuestionsView(paper: WorkbookPaper): WorkbookQuestionView[] {
   return paper.questions.map(question => workbookQuestionView(question, paper.assessmentRelease));

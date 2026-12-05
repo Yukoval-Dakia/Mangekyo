@@ -606,11 +606,32 @@ export type QuestionSolutionFields = {
 const answerLabelPattern = /^(?:参考答案|标准答案|答案)\s*[：:]\s*(.*)$/;
 const rubricLabelPattern = /^(?:评分要点|评分标准|解析|解题思路|要点|说明)\s*[：:]\s*(.*)$/;
 
+/** Unclassified sibling text/formulas are legacy grading notes. Author public additions
+ * under the designated prompt. Solution markers make the entire branch private. */
+export function publicQuestionBlocks(asset: QuestionAsset): readonly Block[] {
+  const byId = new Map(asset.blocks.map(block => [block.id, block]));
+  function isPublic(block: Block): boolean {
+    if (block.id === asset.promptBlockId) return true;
+    if (/(?:^|[-_.:])(?:ans|answers?|solutions?|rubrics?|explanation|hints?)(?:$|[-_.:\d])/i.test(block.id)) return false;
+    const body = block.body;
+    const texts = body.kind === 'text' ? [body.text] : body.kind === 'formula' ? [body.latex]
+      : body.kind === 'table' ? body.rows.flat() : body.kind === 'image' ? [body.alt] : [];
+    if (texts.some(value => value.split(/\r?\n/).some(line =>
+      answerLabelPattern.test(line.trim()) || rubricLabelPattern.test(line.trim())))) return false;
+    if (block.parentId === null) return body.kind === 'table' || body.kind === 'image' ||
+      body.kind === 'interaction' || body.kind === 'sharedMaterial' || body.kind === 'reference';
+    const parent = byId.get(block.parentId);
+    return !!parent && (parent.id === asset.promptBlockId || (parent.parentId !== null && isPublic(parent)));
+  }
+  return asset.blocks.filter(isPublic);
+}
+
 export function questionSolutionFields(asset: QuestionAsset): QuestionSolutionFields {
   const answerParts: string[] = [];
   const rubricParts: string[] = [];
+  const publicIds = new Set(publicQuestionBlocks(asset).map(block => block.id));
   for (const block of asset.blocks) {
-    if (block.id === asset.promptBlockId) continue;
+    if (publicIds.has(block.id)) continue;
     const raw = block.body.kind === 'text' ? block.body.text : block.body.kind === 'formula' ? block.body.latex : '';
     const trimmed = raw.trim();
     if (!trimmed) continue;
@@ -700,7 +721,7 @@ export async function resolveQuestionSharedMaterials(
   asset: QuestionAsset,
 ): Promise<readonly JsonObject[]> {
   const out: JsonObject[] = [];
-  for (const block of asset.blocks) {
+  for (const block of publicQuestionBlocks(asset)) {
     if (block.body.kind !== 'sharedMaterial') continue;
     const { fact: ref, type, anchor } = block.body.source;
     const basis = asset.basis?.find(entry => entry.id === ref.id && entry.rev === ref.rev && entry.type === type);
@@ -712,12 +733,8 @@ export async function resolveQuestionSharedMaterials(
       if (fact.type === assetType) {
         const material = parseAsset(fact.value);
         if (material.kind === 'question') {
-          const textValue = anchor.kind === 'block'
-            ? (() => {
-              const target = material.blocks.find(b => b.id === anchor.blockId);
-              return target?.body.kind === 'text' ? target.body.text : target?.body.kind === 'formula' ? target.body.latex : '';
-            })()
-            : questionPrompt(material);
+          if (anchor.kind === 'path' || (anchor.kind === 'block' && anchor.blockId !== material.promptBlockId)) continue;
+          const textValue = questionPrompt(material);
           if (textValue.trim()) {
             out.push({
               blockId: block.id,

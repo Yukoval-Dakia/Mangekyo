@@ -105,7 +105,8 @@ export async function authorizeWorkbookPresentation(read: Pick<ReadContext, 'fac
     throw new WorkbookPresentationError('呈现题项与卷面不匹配。');
   }
   if ('issuanceId' in data && data.issuanceId) {
-    const issue = await read.fact(data.issuanceId, { mode: 'following' });
+    // The optional clean PDF is appended at revision 2. The permit still binds the original issuance.
+    const issue = await read.fact(data.issuanceId, { mode: 'pinned', rev: helpRef({ id: data.issuanceId, rev: 1 }).rev });
     if (issue.type !== 'capture.paperIssuance' || issue.ref.rev !== 1 ||
         !sameWorkbookJson(helpRef(object(issue.value).source), data.paper))
       throw new WorkbookPresentationError('纸面发放与固定卷面不匹配。');

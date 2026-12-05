@@ -15,7 +15,8 @@
   .issued-panel-heading p { font-size: var(--type-body-sm); line-height: 1.6; color: var(--on-surface-variant); }
   .issued-panel h3 { font-size: var(--type-title-md); font-weight: 660; color: var(--on-surface); margin-top: 4px; }
   .issued-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
-  .issued-field { margin-top: 0; width: min(100%, 560px); }
+  .issued-papers .issued-field { display: block; margin-top: 0; width: min(100%, 560px); }
+  .issued-papers .issued-field select { display: inline-block; margin-top: 4px; }
   .issued-field select,
   .issued-papers .field select {
     width: 100%; appearance: none; -webkit-appearance: none;

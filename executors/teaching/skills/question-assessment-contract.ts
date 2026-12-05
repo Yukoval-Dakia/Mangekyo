@@ -55,8 +55,10 @@ function evaluatorRef(value: unknown): { id: string; version: string } | null {
   return id && version ? { id, version } : null;
 }
 
-const decimalExpectedPattern = /^([+-]?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/;
+const decimalExpectedPattern = /^[+-]?(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/;
 const fractionExpectedPattern = /^([+-]?\d+)\s*\/\s*(\d+)$/;
+const scientificMultiplier = /\s*(?:×|\*|·|\\times)\s*10\s*\^\s*(?:\{\s*([+-]?\d+)\s*\}|([+-]?\d+))$/u;
+const barePower = /^([+-]?)10\s*\^\s*(?:\{\s*([+-]?\d+)\s*\}|([+-]?\d+))$/u;
 
 function exactKeys(record: Record<string, unknown>, allowed: readonly string[]): boolean {
   return Object.keys(record).every((key) => allowed.includes(key));
@@ -74,7 +76,8 @@ function normalizeEvaluatorUnit(value: unknown): { ok: true; unit: string | null
 function isValidNumericExpected(value: unknown): boolean {
   if (typeof value === 'number') return Number.isFinite(value);
   if (typeof value !== 'string') return false;
-  const trimmed = value.trim();
+  const trimmed = value.trim().replace(scientificMultiplier, (_, braced: string | undefined, bare: string | undefined) => `e${braced ?? bare}`)
+    .replace(barePower, (_, sign: string, braced: string | undefined, bare: string | undefined) => `${sign}1e${braced ?? bare}`);
   const fraction = fractionExpectedPattern.exec(trimmed);
   if (fraction) {
     const numerator = fraction[1]!.replace(/^[+-]/, '').replace(/^0+/, '');
@@ -83,10 +86,40 @@ function isValidNumericExpected(value: unknown): boolean {
   }
   const decimal = decimalExpectedPattern.exec(trimmed);
   if (!decimal) return false;
-  const [, , integer = '0', frac = '', exponent = ''] = decimal;
+  const [, integer = '', frac = '', exponent = ''] = decimal;
+  if (!integer && !frac) return false;
   const digits = (integer + frac).replace(/^0+/, '');
   const shift = Number(exponent || 0) - frac.length;
   return Number.isSafeInteger(shift) && Math.abs(shift) <= 512 && digits.length <= 512;
+}
+
+function topologyParameters(parameters: Record<string, unknown>, inputCount: number): boolean {
+  if (inputCount !== 1 || !exactKeys(parameters, ['expected', 'tolerance']) || !isRecord(parameters.expected)) return false;
+  const expected = parameters.expected, tolerance = parameters.tolerance;
+  if (expected.kind === 'diagram') {
+    if (!exactKeys(expected, ['kind', 'segments']) || !Array.isArray(expected.segments) || expected.segments.length > 128 ||
+        (tolerance !== undefined && (!finiteNumber(tolerance) || tolerance < 0))) return false;
+    const point = (value: unknown): value is readonly [number, number] =>
+      Array.isArray(value) && value.length === 2 && finiteNumber(value[0]) && finiteNumber(value[1]);
+    return expected.segments.every(line => isRecord(line) && exactKeys(line, ['from', 'to', 'style']) &&
+      (line.style === 'solid' || line.style === 'dashed') && point(line.from) && point(line.to) &&
+      (line.from[0] !== line.to[0] || line.from[1] !== line.to[1]));
+  }
+  if (expected.kind !== 'circuit' || tolerance !== undefined || !exactKeys(expected, ['kind', 'components', 'wires']) ||
+      !Array.isArray(expected.components) || expected.components.length > 48 ||
+      !Array.isArray(expected.wires) || expected.wires.length > 256) return false;
+  const components = new Map<string, ReadonlySet<string>>();
+  const name = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '' && value.length <= 120;
+  for (const component of expected.components) {
+    if (!isRecord(component) || !exactKeys(component, ['id', 'type', 'pins']) || !name(component.id) ||
+        !name(component.type) || components.has(component.id)) return false;
+    const pins = uniqueStrings(component.pins, 16, 120);
+    if (!pins?.length) return false;
+    components.set(component.id, new Set(pins));
+  }
+  const pin = (value: unknown) => Array.isArray(value) && value.length === 2 && name(value[0]) && name(value[1]) &&
+    components.get(value[0])?.has(value[1]) === true;
+  return expected.wires.every(wire => isRecord(wire) && exactKeys(wire, ['from', 'to']) && pin(wire.from) && pin(wire.to));
 }
 
 function isValidComparableAnswer(value: unknown): boolean {
@@ -116,6 +149,7 @@ function isValidComparableAnswer(value: unknown): boolean {
 
 function parseEvaluatorParameters(evaluator: { id: string; version: string }, parameters: unknown, inputCount: number): boolean {
   if (!isRecord(parameters)) return false;
+  if (evaluator.id === 'topology-equivalence' && evaluator.version === '1') return topologyParameters(parameters, inputCount);
   if (evaluator.id === 'selection-constraint' && evaluator.version === '1') {
     if (!Array.isArray(parameters.domains) || !parameters.domains.length) return false;
     if (parameters.domains.length !== inputCount) return false;
@@ -180,8 +214,12 @@ function parseEvaluatorParameters(evaluator: { id: string; version: string }, pa
     return true;
   }
   if (evaluator.id === 'numeric-equivalence' && evaluator.version === '1') {
-    if (inputCount !== 1 || !exactKeys(parameters, ['expected', 'tolerance', 'unit', 'acceptedUnits'])) return false;
+    if (inputCount !== 1 || !exactKeys(parameters, ['expected', 'tolerance', 'unit', 'acceptedUnits', 'significantFigures', 'decimalPlaces'])) return false;
     if (!isValidNumericExpected(parameters.expected) || !finiteNumber(parameters.tolerance) || parameters.tolerance < 0) return false;
+    for (const [key, min] of [['significantFigures', 1], ['decimalPlaces', 0]] as const) {
+      const value = parameters[key];
+      if (value !== undefined && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > 512)) return false;
+    }
     const unitCheck = normalizeEvaluatorUnit(parameters.unit);
     if (!unitCheck.ok) return false;
     if (parameters.acceptedUnits !== undefined) {
@@ -201,7 +239,7 @@ function parseEvaluatorParameters(evaluator: { id: string; version: string }, pa
   return false;
 }
 
-const supportedEvaluators = new Set(['selection-constraint@1', 'multi-scheme-best@1', 'range-constraint@1', 'numeric-equivalence@1']);
+const supportedEvaluators = new Set(['selection-constraint@1', 'multi-scheme-best@1', 'range-constraint@1', 'numeric-equivalence@1', 'topology-equivalence@1']);
 const extendedEvaluators = new Set(['multi-scheme-best@1', 'range-constraint@1', 'numeric-equivalence@1']);
 
 /** Validate frozen assessment criteria against the interactive evaluator protocols and declared slots. */
@@ -239,7 +277,8 @@ export function sanitizeAssessmentContract(input: unknown, slots: readonly Recor
     if (Object.hasOwn(entry, 'source')) return null;
     if (!finiteNumber(entry.maximum) || entry.maximum <= 0) return null;
     if (entry.missingEvidence !== 'insufficient-evidence' && entry.missingEvidence !== 'allow-qualitative') return null;
-    if (evaluatorKey === 'selection-constraint@1' && !boundKinds.every(kind => kind === 'structured')) return null;
+    if ((evaluatorKey === 'selection-constraint@1' || evaluatorKey === 'topology-equivalence@1') &&
+        !boundKinds.every(kind => kind === 'structured')) return null;
     if (extendedEvaluators.has(evaluatorKey) && !boundKinds.every(kind => kind === 'numeric' || kind === 'text' || kind === 'structured')) return null;
     if (!parseEvaluatorParameters(evaluator, entry.parameters, entry.inputs.length)) return null;
     criteria.push({

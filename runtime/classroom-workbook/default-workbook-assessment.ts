@@ -26,13 +26,16 @@ export function createDefaultWorkbookAssessmentHost(): WorkbookAssessmentHost {
         async reserve(_tx, charge) {
           return charge.maxOutputTokens > 0 && charge.inputBytes <= 256 * 1024;
         },
-        async score({ prompt, rubric, maximum, answer, maxOutputTokens }): Promise<Json> {
+        async score({ providerEffectId, prompt, rubric, maximum, answer, moduleScope, requiredActor, criterionRef, paragraphs }, dispatch): Promise<Json> {
           const rubricText = maximum !== null ? `总分 ${maximum} 分\n${rubric}` : rubric;
           const result = await assessWithAgent(
-            { question: prompt, rubric: rubricText, answer },
+            { question: prompt, rubric: rubricText, answer,
+              ...(moduleScope ? { moduleScope } : {}), ...(requiredActor ? { requiredActor } : {}),
+              ...(criterionRef && paragraphs ? { criterionRef, paragraphs } : {}) },
             {
               provider: settings,
-              runEffect: async (_step, invoke) => invoke(`wb-assess-${Date.now()}`),
+              runEffect: async (step, invoke) => invoke(`${providerEffectId}-${step.index}`, dispatch),
+              requireDispatch: true,
               onProgress: async () => {},
             },
           );
@@ -46,10 +49,11 @@ export function createDefaultWorkbookAssessmentHost(): WorkbookAssessmentHost {
               : null);
           const quote = result.evidence[0]?.trim() || answer.trim().slice(0, 160);
           return {
-            state: 'scored',
+            state: maximum === null ? 'qualitative' : 'scored',
             reportedModel,
             feedback: result.feedback || '已按评分标准完成评阅。',
             ...(quote ? { quote } : {}),
+            ...(result.materialEvidence ? { materialEvidence: result.materialEvidence.map(link => ({ ...link, charSpan: [...link.charSpan] })) } : {}),
             ...(earned !== null ? { earned } : {}),
             ...(result.errorStage ? { error_stage: result.errorStage } : {}),
           };

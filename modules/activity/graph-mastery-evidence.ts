@@ -10,7 +10,7 @@ import type { CognitionOutput, PythonRetentionMethod } from '@mangekyo/module-le
 import type { TextbookMasteryScope, TextbookMasterySources } from '@mangekyo/module-learner/facts/textbook-mastery';
 import { readCapturedPaperGrades } from './captured-paper-grade.ts';
 
-type EvidenceRead = Pick<ReadContext, 'fact'>;
+type EvidenceRead = Parameters<typeof readConceptAttemptEvidence>[1];
 type PythonHost = { derive(deriver: string, payload: unknown): Promise<unknown> };
 type ConceptEvidence = Awaited<ReturnType<typeof readConceptAttemptEvidence>>;
 
@@ -88,7 +88,7 @@ export function graphMasterySources(input: GraphMasteryEvidenceInput): TextbookM
       const requested = new Set(conceptIds);
       const qKeys = new Set(input.links.filter(l => requested.has(l.conceptId)).map(l => `${l.questionId}:${l.questionRev}`)), links = input.links.filter(l => qKeys.has(`${l.questionId}:${l.questionRev}`));
       const {attempts, incompleteConceptIds} = input.evidence ?? await readConceptAttemptEvidence(
-        input.tx, input.read as never, links, input.isUnavailable);
+        input.tx, input.read, links, input.isUnavailable);
       const grouped = new Map<string, {attempt: ConceptEvidenceRow; concepts: string[]}>();
       for (const attempt of attempts) {
         const key = `${attempt.submission.id}:${attempt.submission.rev}:${attempt.itemId ?? attempt.questionId}`;
@@ -146,7 +146,7 @@ export async function projectGraphMastery(input: GraphMasteryEvidenceInput & {
   readonly scope: Omit<Parameters<typeof projectGraphConceptMastery>[0], 'concepts'>;
   readonly concepts: readonly FactId[]; readonly activeMisconceptionConceptIds?: ReadonlySet<string>;
 }) {
-  const evidence = await readConceptAttemptEvidence(input.tx, input.read as never, input.links, input.isUnavailable);
+  const evidence = await readConceptAttemptEvidence(input.tx, input.read, input.links, input.isUnavailable);
   const view = await projectGraphConceptMastery({...input.scope, concepts: input.concepts.map(conceptId => ({conceptId}))},
     graphMasterySources({...input, evidence}));
   return {view, mastery: mapGraphConceptMastery(view, evidence.attempts, input.activeMisconceptionConceptIds)};

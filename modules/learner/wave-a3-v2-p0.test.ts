@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import type { CanonicalEvidenceSliceV1, EvidenceEventV1, FactId, Revision, Tick } from '@mangekyo/kernel';
+import { learnerId } from '@mangekyo/kernel';
+import type { CanonicalEvidenceSliceV1, EvidenceEventV1, EvidenceEventV2, FactId, Revision, Tick } from '@mangekyo/kernel';
 import { createPythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import { isCanonicalEvidenceSlice, isCanonicalEvidenceSliceV2 } from '../../executors/python-deriver/schema.ts';
 import { readConceptAttemptEvidence } from '../activity/concept-evidence.ts';
@@ -15,7 +16,11 @@ import { retentionBaseline, summarizeRetentionReplay } from './retention-replay.
 import { evaluateShadowCalibrationPk, evaluateShadowCalibrationPkFromCases, type RetentionReplayCases } from './shadow-calibration-pk.ts';
 
 const at = '2026-11-21T00:00:00.000Z', base = { clock_watermark: '9' as Tick, as_of_at: at, constraints: { budget_min: null, locks: [], deadlines: [] }, candidate_pool: [] };
-const ev = (over: Record<string, unknown>) => ({ ref: 'a', rev: 1, occurred_at: at, concept_ids: ['c1'], item_novelty: 'same', help_level: 'independent', outcome: 'correct', claim_ids: [], ...over });
+type EventFields = Pick<EvidenceEventV2, 'ref' | 'rev' | 'occurred_at' | 'concept_ids' | 'criteria' | 'item_id' | 'fact_ref' | 'score_norm' | 'confidence' | 'error_stage'>;
+const ev = <Outcome extends EvidenceEventV1['outcome'] | 'partial' = 'correct'>(over: Partial<EventFields> & { outcome?: Outcome }) => ({
+  ref: 'a', rev: 1, occurred_at: at, concept_ids: ['c1'], item_novelty: 'same' as const,
+  help_level: 'independent' as const, claim_ids: [], ...over, outcome: over.outcome ?? 'correct' as const,
+});
 const crit = (kcId: string) => ({ criterion_id: 'k', input_refs: [], earned: 1, maximum: 1, outcome: 'correct' as const, kc_links: [{ kc_id: kcId, weight: 1, role: 'target' as const, source: 'authored' as const }], evaluator: { id: 'e', version: '1' } });
 const deriveValue = async (host: ReturnType<typeof createPythonDeriverHost>, slice: unknown) => {
   const result = await host.derive('learner/cognition@6.1', slice);
@@ -46,19 +51,19 @@ const anchorFor = (event: { ref: string; rev: number }, itemId: string, qType = 
   question: { id: 'q' as FactId, rev: 1 as Revision, learner: scope.learner, type: qType, mode: 'following', accessEpoch: '9' as Tick }, itemId, href: `/${itemId}`, recordedAt: '9' as Tick, basis: [] });
 const mastery = async (events: readonly EvidenceEventV1[], anchors: readonly TextbookMasteryEvidenceAnchor[], concepts: readonly string[]) => {
   const captured: unknown[] = [];
-  const sources = { prepareEvidence: () => undefined, readEvidence: async () => ({ completeConceptIds: concepts, anchors, slice: { ...base, events, constraints: base.constraints } }),
+  const sources: Parameters<typeof readConceptMastery>[3] = { prepareEvidence: () => undefined, readEvidence: async () => ({ completeConceptIds: concepts, anchors, slice: { ...base, events, constraints: base.constraints } }),
     derive: async (_s: unknown, method: { id: string; version: string }, slice: { events: readonly EvidenceEventV1[] }) => {
       captured.push(JSON.stringify(slice.events));
       const first = slice.events[0];
-      return { method_version: `${method.id}@${method.version}`, state_vector: first ? [{ state: 'known', concept_id: first.concept_ids[0], item_novelty: first.item_novelty,
+      return { method_version: `${method.id}@${method.version}`, state_vector: first ? [{ state: 'known', concept_id: first.concept_ids[0]!, item_novelty: first.item_novelty,
         representation: null, context: null, method: null, uncertainty: { kind: 'interval', low: .1, high: .9 }, evidence_refs: slice.events.map(e => ({ ref: e.ref, rev: e.rev })), r_now: .8 }] : [] };
-    }, reopen: async (_s: unknown, witnesses: readonly unknown[]) => witnesses };
-  return { view: await readConceptMastery(scope, new Set(concepts), [], sources as never), captured };
+    }, reopen: async (_s, witnesses) => witnesses };
+  return { view: await readConceptMastery(scope, new Set(concepts), [], sources), captured };
 };
 
 it('textbook-mastery: criterion 归因零污染且多 item 乱序逐字节一致', async () => {
-  const critEvent = ev({ concept_ids: ['c1', 'c2', 'c3', 'c4'], outcome: 'incorrect', criteria: [crit('c1')] }) as never as EvidenceEventV1;
-  const zeroW = ev({ ref: 'z', concept_ids: ['c1'], criteria: [{ ...crit('c1'), kc_links: [{ kc_id: 'c1', weight: 0, role: 'target', source: 'authored' }] }] }) as never as EvidenceEventV1;
+  const critEvent = ev({ concept_ids: ['c1', 'c2', 'c3', 'c4'], outcome: 'incorrect', criteria: [crit('c1')] });
+  const zeroW = ev({ ref: 'z', concept_ids: ['c1'], criteria: [{ ...crit('c1'), kc_links: [{ kc_id: 'c1', weight: 0, role: 'target', source: 'authored' }] }] });
   const zero = await mastery([critEvent, zeroW], [anchorFor(critEvent, 'i1'), anchorFor(zeroW, 'i2')], ['c1', 'c2', 'c3', 'c4']);
   expect(['c1', 'c2', 'c3', 'c4'].map(id => [zero.view.concept(id).state, 'anchor' in zero.view.concept(id)])).toEqual([['steady', false], ['unknown', false], ['unknown', false], ['unknown', false]]);
   const pair = () => [ev({ ref: 's#i1' }), ev({ ref: 's#i2', outcome: 'incorrect' })] as EvidenceEventV1[];
@@ -83,8 +88,8 @@ it('textbook-mastery: criterion 归因零污染且多 item 乱序逐字节一致
 
 it('retention bucket: criteria 指向的 KC 之外零计入且未知整题可由 criterion 冻结', () => {
   const event = { ...ev({ concept_ids: ['k1', 'k2'], outcome: 'unknown' }), criteria: [crit('k1')] };
-  const input = (kcId?: string, evs: unknown[] = [event], obs: RetentionInput['observations'] = []): RetentionInput => ({
-    window: { requestedAt: at, through: at }, observedThrough: '9' as Tick, observations: obs, canonicalEvidence: { ...base, events: evs as never },
+  const input = (kcId?: string, evs: readonly EvidenceEventV1[] = [event], obs: RetentionInput['observations'] = []): RetentionInput => ({
+    window: { requestedAt: at, through: at }, observedThrough: '9' as Tick, observations: obs, canonicalEvidence: { ...base, events: evs },
     target: { activity: 'frozen-workbook-item', paper: { id: 'p' as FactId, rev: 1 as Revision }, itemId: 'q', condition: 'same-item', gradingVersion: '1', ...(kcId ? { dimensions: { kcId } } : {}) } });
   const frozen = freezeCognition(input('k1'), { method_version: defaultRetentionMethod, state_vector: [{ state: 'known', concept_id: 'k1',
     item_novelty: 'same', representation: null, context: null, method: null, uncertainty: { kind: 'interval', low: .2, high: .9 }, evidence_refs: [{ ref: 'a', rev: 1 }], r_now: .7, effective_evidence: 1 }] });
@@ -134,13 +139,13 @@ it('V1/V2 适配器 F37 零漂移且生产默认 cognition@6.1', async ({ onTest
 const pkEst = (p: number | null) => p === null ? { kind: 'unknown' as const, reason: 'missing' }
   : { kind: 'probabilistic' as const, probability: p, interval: [0, 1] as [number, number], uncertainty: .1, effectiveEvidence: 1, bucket: { kcId: 'k', representation: 'r', context: 'c', method: 'm' }, basis: null };
 const pkRow = (i: number, recordedP: number, shadowP: number | null): RetentionReplayCases[number] => ({ forecastId: `f${i}`, exposure: 'independent', observed: i % 2 ? 'incorrect' : 'correct',
-  recorded: { method: { id: 'r', version: '1' }, estimate: pkEst(recordedP) as never, status: i % 2 ? 'missed' : 'matched' }, shadow: { estimate: pkEst(shadowP), status: 'observed' }, baseline: { probability: .5 } });
+  recorded: { method: { id: 'r', version: '1' }, estimate: pkEst(recordedP), status: i % 2 ? 'missed' : 'matched' }, shadow: { estimate: pkEst(shadowP), status: 'observed' }, baseline: { probability: .5 } });
 it('shadow PK: 成对交集公平比较且 ECE 改善未达门槛拒绝放行', () => {
   const wins = Array.from({ length: 20 }, (_, i) => pkRow(i, .8, i % 2 ? .1 : .9));
   const gated = evaluateShadowCalibrationPkFromCases(wins, { minCalibrationImprovement: 0.25 }), skewed = evaluateShadowCalibrationPkFromCases([...wins, pkRow(20, .9, null)]);
   const baseCheck = evaluateShadowCalibrationPkFromCases(Array.from({ length: 20 }, (_, i) => ({ ...pkRow(i, .2, i === 0 ? .4 : 1), observed: 'correct' as const, baseline: { probability: i === 0 ? .5 : null } })));
   const { paired: _, ...legacySummary } = summarizeRetentionReplay(wins);
-  expect([evaluateShadowCalibrationPkFromCases(wins).verdict, evaluateShadowCalibrationPk(legacySummary as never).verdict, gated.verdict, gated.verdictReason.includes('校准误差改善未达门槛'),
+  expect([evaluateShadowCalibrationPkFromCases(wins).verdict, evaluateShadowCalibrationPk(legacySummary).verdict, gated.verdict, gated.verdictReason.includes('校准误差改善未达门槛'),
     skewed.recorded.scored, skewed.recorded.probabilityCoverage, skewed.shadow.probabilityCoverage, skewed.coverageDelta, baseCheck.baseline.probabilityCoverage, baseCheck.verdict])
     .toEqual(['shadow_wins_ready', 'insufficient_sample', 'tied_keep_active', true, 20, 1, expect.closeTo(20 / 21, 10), expect.closeTo(-1 / 21, 10), expect.closeTo(1 / 20, 10), 'keep_active']);
 });
@@ -171,23 +176,28 @@ it('生产链路: 4-KC formal assessment 零污染 + selectionEvidenceRows novel
     assessmentRelease: { releaseRef: { id: paperId, rev: 1 }, items: [{ itemId: 'i1', slots: [{ slotId: 's', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }], criteria: [relCrit('cr1', k1), relCrit('cr2', k2)] }] } };
   const attVal = { paperId, requestId: 'req-12345678', submittedAt: '2026-11-20T01:00:00.000Z', gradingVersion: 'workbook-v1', paper: relPaper, answers: { i1: '0' }, feedback: [{ questionId: 'i1', result: 'incorrect', answer: '0', expected: { kind: 'exact', values: ['1'] }, explanation: null }] };
   const runFormalRead = async (outcomes: unknown[], linkIds: readonly FactId[] = [k1, k3, k4], opts?: { denyId?: FactId; noSourceRef?: boolean; customLinks?: ReturnType<typeof conceptLinksFromSnap>; subsetSplit?: boolean }) => {
-    const lr = u(9) as unknown as TextbookMasteryScope['learner'], manifest = { version: 1, learner: lr, purpose: 'teaching', gatherTick: '3', inputs: [{ kind: 'fact', id: subId, rev: 1, accessEpoch: '9', mode: 'pinned' }] };
+    const lr = learnerId(u(9)), manifest = { version: 1, learner: lr, purpose: 'teaching', gatherTick: '3', inputs: [{ kind: 'fact', id: subId, rev: 1, accessEpoch: '9', mode: 'pinned' }] };
     const formalRows = opts?.subsetSplit ? [] : [{ value: { kind: 'error', reason: 'x' }, manifest }, { value: { kind: 'value', value: { result: { releaseRef: { id: paperId, rev: 1 }, submissionRef: { id: subId, rev: 1 }, outcomes }, criteria: [] } }, manifest }];
-    const paperObj = opts?.noSourceRef ? { ...relPaper, questions: [{ id: 'i1', kind: 'rubric', prompt: 'q', rubric: 'r', rubricVersion: 'rubric-v1', explanation: null }] } : opts?.subsetSplit ? { ...relPaper, assessmentRelease: undefined } : relPaper;
+    const { assessmentRelease: _release, ...ungradedPaper } = relPaper;
+    const paperObj = opts?.noSourceRef ? { ...relPaper, questions: [{ id: 'i1', kind: 'rubric', prompt: 'q', rubric: 'r', rubricVersion: 'rubric-v1', explanation: null }] } : opts?.subsetSplit ? ungradedPaper : relPaper;
     const attObj = opts?.noSourceRef ? { ...attVal, paper: paperObj, feedback: [{ questionId: 'i1', result: 'pending', answer: '0', expected: { kind: 'rubric', rubric: 'r', rubricVersion: 'rubric-v1' }, explanation: null }] } : opts?.subsetSplit ? { ...attVal, paper: paperObj, answers: { i1: '1' }, feedback: [{ questionId: 'i1', result: 'correct', answer: '1', expected: { kind: 'exact', values: ['1'] }, explanation: null }] } : attVal;
     let sawSql = false, splitWeight: number | undefined;
-    const tx = { learner: lr, query: async (sql: string) => ({ rows:
-      sql.includes('FROM derivations d') ? (sawSql = sql.includes("scope_keys->'submissionRef'->>'id'") && sql.includes("d.value->>'kind'='value'"), formalRows)
-      : sql.includes('question_displayed') ? [{ question_displayed: true, printed: false, solution_presented: false, prior_attempt_feedback: false }]
-      : sql.includes('cross_help') ? [{ seen: false, cross_help: false }]
-      : sql.includes('submitted_at') ? [{ tick: '3', recorded_tick: '3', unchanged: true, submitted_at: attVal.submittedAt, condition: null }]
-      : sql.includes('FROM fact_revs WHERE') ? [{ tick: '2' }] : sql.includes('FROM facts f') ? [{ id: subId, type: 'activity.workbookAttempt' }] : [] }) };
+    function query<Row>(sql: string): Promise<{ rows: readonly Row[] }>;
+    async function query(sql: string) {
+      return { rows:
+        sql.includes('FROM derivations d') ? (sawSql = sql.includes("scope_keys->'submissionRef'->>'id'") && sql.includes("d.value->>'kind'='value'"), formalRows)
+        : sql.includes('question_displayed') ? [{ question_displayed: true, printed: false, solution_presented: false, prior_attempt_feedback: false }]
+        : sql.includes('cross_help') ? [{ seen: false, cross_help: false }]
+        : sql.includes('submitted_at') ? [{ tick: '3', recorded_tick: '3', unchanged: true, submitted_at: attVal.submittedAt, condition: null }]
+        : sql.includes('FROM fact_revs WHERE') ? [{ tick: '2' }] : sql.includes('FROM facts f') ? [{ id: subId, type: 'activity.workbookAttempt' }] : [] };
+    }
+    const tx = { learner: lr, query };
     const read = { fact: async (id: FactId) => { if (opts?.denyId && id === opts.denyId) throw Object.assign(new Error('denied'), { name: 'FactReadDeniedError' });
-      return { ref: { id, rev: 1 as Revision, learner: lr }, type: id === subId ? 'activity.workbookAttempt' : id === paperId ? 'activity.workbookPaper' : 'content.asset', value: id === subId ? attObj : paperObj, accessEpoch: '9' as Tick }; } };
+      return { ref: { id, rev: 1 as Revision, learner: lr }, type: id === subId ? 'activity.workbookAttempt' : id === paperId ? 'activity.workbookPaper' : 'content.asset', purpose: ['teaching'], value: id === subId ? attObj : paperObj, accessEpoch: '9' as Tick }; } };
     const links = opts?.customLinks ?? linkIds.map(conceptId => ({ questionId: qId, questionRev: 1 as Revision, conceptId, edgeRef: { id: eId, rev: 1 as Revision, type: 'content.knowledgeEdge' } }));
-    const evRes = await readConceptAttemptEvidence(tx as never, read as never, links, err => (err as Error)?.name === 'FactReadDeniedError');
-    const spyHost = opts?.subsetSplit ? { derive: async (d: string, p: unknown) => { splitWeight = (p as { events?: { criteria?: { kc_links: { weight: number }[] }[] }[] }).events?.[0]?.criteria?.[0]?.kc_links?.[0]?.weight; return host.derive(d as never, p); } } : host;
-    const gv = await readConceptMastery({ ...scope, learner: lr }, new Set(opts?.subsetSplit ? [k1] : [k1, k2, k3, k4]), [], graphMasterySources({ tx: tx as never, links, read: read as never, python: spyHost as never, reopen: async r => r, isUnavailable: err => (err as Error)?.name === 'FactReadDeniedError', ...(opts?.subsetSplit ? {} : { evidence: evRes }) }));
+    const evRes = await readConceptAttemptEvidence(tx, read, links, err => (err as Error)?.name === 'FactReadDeniedError');
+    const spyHost = opts?.subsetSplit ? { derive: async (d: Parameters<typeof host.derive>[0], p: unknown) => { splitWeight = (p as { events?: { criteria?: { kc_links: { weight: number }[] }[] }[] }).events?.[0]?.criteria?.[0]?.kc_links?.[0]?.weight; return host.derive(d, p); } } : host;
+    const gv = await readConceptMastery({ ...scope, learner: lr }, new Set(opts?.subsetSplit ? [k1] : [k1, k2, k3, k4]), [], graphMasterySources({ tx, links, read, python: spyHost, reopen: async r => r, isUnavailable: err => (err as Error)?.name === 'FactReadDeniedError', ...(opts?.subsetSplit ? {} : { evidence: evRes }) }));
     const sel = selectionEvidenceRows(evRes.attempts);
     const leaked = Boolean(opts?.denyId && (evRes.attempts.some(a => a.conceptId === opts.denyId || a.criteria?.some(c => c.kc_links.some(l => l.kc_id === opts.denyId))) || JSON.stringify(sel.events).includes(opts.denyId)));
     return { sawSql, attempts: evRes.attempts.length, leaked, splitWeight, states: [k1, k2, k3, k4].map(k => gv.concept(k).state), rows: evRes.attempts };

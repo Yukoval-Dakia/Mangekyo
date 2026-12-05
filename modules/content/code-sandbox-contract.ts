@@ -13,6 +13,15 @@ export const codeTestSuiteEvaluator = { id: 'code-test-suite', version: '1' } as
 export const codeLanguages = ['python', 'javascript', 'typescript'] as const satisfies readonly CodeLanguageWire[];
 export const codeCompareModes = ['exact', 'trimmed', 'json_deep', 'numeric_tolerance'] as const;
 export const isolatedCodeSandboxExecutorKind: CodeSandboxExecutorKindWire = 'isolated-code-sandbox';
+const pythonTemplateSlot = /([①-⑳])|\{\{([A-Za-z][A-Za-z0-9_]{0,63})\}\}/gu;
+
+export function replacePythonTemplateSlots(template: string, replace: (slotId: string) => string): string {
+  return template.replace(pythonTemplateSlot, (_, circled: string | undefined, named: string) => replace(circled ?? named));
+}
+
+export function pythonTemplateSlotIds(template: string): readonly string[] {
+  return [...new Set(Array.from(template.matchAll(pythonTemplateSlot), ([, circled, named]) => circled ?? named ?? ''))];
+}
 
 export class CodeSandboxExecutorError extends Error {
   constructor(message: string) { super(message); this.name = 'CodeSandboxExecutorError'; }
@@ -28,6 +37,7 @@ export type CodeSandboxLimits = { readonly timeoutMs: number; readonly memoryMb:
 export type CodeTestSuiteRule = {
   readonly language: CodeLanguage; readonly entrypoint?: string; readonly limits: CodeSandboxLimits;
   readonly cases: readonly CodeTestCase[]; readonly qualitativeDimensions: readonly string[];
+  readonly templateCode?: string;
 };
 export type CodeCaseRunStatus = Exclude<CodeCaseStatusWire, 'missing'>;
 export type CodeCaseRunResult = CodeSandboxRunResultWire;
@@ -85,9 +95,14 @@ export function parseCodeTestSuiteRule(criterion: AssessmentCriterion): CodeTest
   if (criterion.maximum === null || !Number.isFinite(criterion.maximum) || criterion.maximum <= 0) throw new Error('代码测试套件评估需要正数冻结满分。');
   if (criterion.inputs.length !== 1) throw new Error('代码测试套件评估只支持单个作答字段。');
   const params = record(criterion.parameters);
-  fields(params, 'language', 'entrypoint', 'limits', 'cases', 'qualitativeDimensions');
+  fields(params, 'language', 'entrypoint', 'limits', 'cases', 'qualitativeDimensions', 'templateCode');
   const language = choice(params.language, codeLanguages, '代码语言');
   const entrypoint = params.entrypoint === undefined ? undefined : text(params.entrypoint, '代码入口点');
+  const templateCode = params.templateCode === undefined ? undefined : text(params.templateCode, '冻结代码模板');
+  if (templateCode !== undefined && (language !== 'python' || templateCode.length > 16_000 ||
+      !pythonTemplateSlotIds(templateCode).length)) {
+    throw new Error('代码模板须为带表达式插槽的 Python 源码。');
+  }
   const rawLimits = record(params.limits);
   fields(rawLimits, 'timeoutMs', 'memoryMb', 'maxOutputBytes');
   const limits: CodeSandboxLimits = Object.freeze({
@@ -122,13 +137,14 @@ export function parseCodeTestSuiteRule(criterion: AssessmentCriterion): CodeTest
   const qualitativeDimensions = Object.freeze(dedupeDimensions(
     params.qualitativeDimensions === undefined ? undefined : list(params.qualitativeDimensions),
   ));
-  return Object.freeze(compact({ language, entrypoint, limits, cases: Object.freeze(cases), qualitativeDimensions }));
+  return Object.freeze(compact({ language, entrypoint, limits, cases: Object.freeze(cases), qualitativeDimensions, templateCode }));
 }
 
 export function validateCodeTestSuiteCriterion(criterion: AssessmentCriterion, slots?: readonly AnswerSlot[]): void {
-  parseCodeTestSuiteRule(criterion);
+  const rule = parseCodeTestSuiteRule(criterion);
   if (slots === undefined) return;
   const [kind] = declaredSlotKinds(criterion, slots);
+  if (rule.templateCode !== undefined && kind !== 'structured') throw new Error('代码模板须绑定结构化插槽作答。');
   if (kind !== 'text' && kind !== 'structured') throw new Error('代码测试套件评估仅允许绑定 text 或 structured 作答字段。');
 }
 

@@ -15,6 +15,8 @@ import { factId as classroomFactId, type openClassrooms } from './classroom.ts';
 import { examPacingRoutePack, type ExamPacingDeriver } from './exam-pacing.ts';
 import { issueGraphQuickPaperResponse } from './graph-quick-paper.ts';
 import type { openLibrary } from './library.ts';
+import { paperProcessReviewRoutePack } from './paper-process-review.ts';
+import { registerPdfRoundtripRoutes } from './pdf-roundtrip.ts';
 import type { openPractice } from './practice.ts';
 import { actOnArtifact } from './presentation-store.ts';
 import type { openPracticeAdmission } from './sealed-practice.ts';
@@ -52,6 +54,8 @@ export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDep
     get('/api/capture/papers', () => capturePapers.list());
     post('/api/capture/papers/(issue|collect|reprint|displayed)', (input, [op]) =>
       capturePapers[op as 'issue' | 'collect' | 'reprint' | 'displayed'](input));
+    paperProcessReviewRoutePack(capturePapers)(kit);
+    registerPdfRoundtripRoutes(kit, db, capturePapers);
 
     get('/api/papers', () => workbook.list());
     post('/api/papers', input => workbook.save(input), 201);

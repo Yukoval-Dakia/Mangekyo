@@ -15,7 +15,7 @@ import {
 import { ErasureRequestsList } from './erasure';
 import { AppShell, destinations } from './shell/AppShell';
 import { ErrorBoundary } from './ui/ErrorBoundary';
-import { TodaySurface } from './today-v2/TodaySurface';
+import { TodaySurface } from './today-v2';
 import { handleSpaNavigation } from './today-v2/shared';
 import type { Duration } from './today-v2/today-types';
 import type { CompanionCitation } from './workbook-v2';
@@ -48,7 +48,7 @@ const MemorizePage = lazy(() => import('./memorize/MemorizePage').then(m => ({ d
 const Companion = lazy(() => import('./companion').then(m => ({ default: m.Companion })));
 const ClassroomStart = lazy(() => import('./classroom-start').then(m => ({ default: m.ClassroomStart })));
 const ClassroomRoom = lazy(() => import('./classroom').then(m => ({ default: m.ClassroomRoom })));
-const ClassroomPrint = lazy(() => import('./classroom-print').then(m => ({ default: m.ClassroomPrint })));
+const ClassroomPdfPrint = lazy(() => import('./workbook-v2/ClassroomPdfPrint').then(m => ({ default: m.ClassroomPdfPrint })));
 const SettingsDialog = lazy(() => import('./settings').then(m => ({ default: m.SettingsDialog })));
 const NotionSettings = lazy(() => import('./notion-settings').then(m => ({ default: m.NotionSettings })));
 const TextbookAccessDialog = lazy(() => import('./workspace-access').then(m => ({ default: m.TextbookAccessDialog })));
@@ -421,7 +421,7 @@ function App() {
     const id = path === '/classroom/session' ? new URLSearchParams(routeState.search).get('id') ?? '' : path.split('/')[2]!;
     const preview = path.endsWith('/print');
     content = /^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)
-      ? <>{!preview && <div className="classroom-screen"><ClassroomRoom id={id} onOpenAiActivity={() => setAiActivityRequest(Date.now())} /></div>}<ClassroomPrint id={id} preview={preview} /></>
+      ? <>{!preview && <div className="classroom-screen"><ClassroomRoom id={id} onOpenAiActivity={() => setAiActivityRequest(Date.now())} /></div>}<ClassroomPdfPrint key={id} id={id} preview={preview} /></>
       : <p role="status">请从课堂选择要继续的课程。</p>;
   }
   else if (path === '/companion') content = <Companion key={surfaceKey} chats={chats} settings={settings.data} />;

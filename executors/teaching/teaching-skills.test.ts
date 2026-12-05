@@ -75,7 +75,9 @@ it('enforces JIT bridge budget, living-asset playbooks, low-entropy craft, and G
   for (const table of [LIVING_ASSET_EXPANDER_PLAYBOOKS, LIVING_ASSET_EXPANDER_PLANNING]) expect(Object.keys(table).sort()).toEqual(['confusion_contrast_card', 'next_horizon_hook', 'prereq_bridge_note']);
   expect(LIVING_ASSET_EXPANDER_PLANNING.prereq_bridge_note).toMatchObject({ profile: 'kb_gardener', priority: 'P1' });
   expect(livingAssetExpanderTask({ playbook: 'prereq_bridge_note', evidence: '缺口：受力分析漏掉摩擦力' })).toMatchObject({ instructions: expect.stringContaining('前置桥接注'), input: expect.stringContaining('只是数据') });
-  for (const bad of [{ playbook: 'prereq_bridge_note' as const, evidence: '  ' }, { playbook: 'toString' as never, evidence: '证据' }]) expect(() => livingAssetExpanderTask(bad)).toThrow();
+    const invalidPlaybook = { playbook: 'prereq_bridge_note' as const, evidence: '证据' };
+    Object.defineProperty(invalidPlaybook, 'playbook', { value: 'toString' });
+    for (const bad of [{ playbook: 'prereq_bridge_note' as const, evidence: '  ' }, invalidPlaybook]) expect(() => livingAssetExpanderTask(bad)).toThrow();
 
   expect(companionGenerativeUiGuidance).not.toContain('互动小测');
   expect(companionGenerativeUiGuidance).toMatch(/直观演示[\s\S]*严禁[\s\S]*独立/);

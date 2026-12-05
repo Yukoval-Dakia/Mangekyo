@@ -92,6 +92,7 @@ export default defineCommand({
       nextExtraction = pendingVisionExtraction('queued', {
         pageExtractions: nextPageExtractions,
         ...(preservedDrafts ? { preservedDrafts } : {}),
+        preservedProcess: archived.extraction.paperProcess?.filter(page => readyPages.has(page.page)) ?? [],
       });
     } else if (input.pages && input.pages.some(page => page !== 1)) {
       throw new IntakeVisionRetryConflict('单页试卷仅支持重试第 1 页。');

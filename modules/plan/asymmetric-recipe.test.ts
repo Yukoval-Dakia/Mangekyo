@@ -76,7 +76,7 @@ describe('Wave C-3 asymmetric track recipe & N6.2 fault microcard dripping', () 
       id, title: id, topic, kind, minutes, durationBasis: 'test', input: 'write',
       open: { kind: 'activity', id, rev: 1 }, reason: 'r', evidence: ['e1'], delayImpact: 'low', retention,
     });
-    const base = { now: '2026-11-29T09:00:00Z', timeZone: 'Asia/Shanghai', includeBuiltinPacks: false, constraints: { budget_min: null as number | null, locks: [] as string[], deadlines: [] as never[] } };
+    const base = { now: '2026-11-29T09:00:00Z', timeZone: 'Asia/Shanghai', includeBuiltinPacks: false, constraints: { budget_min: null, locks: [], deadlines: [] } satisfies Parameters<typeof planToday>[0]['constraints'] };
     const candidates = [mk('l1', 'cases', 'lesson', 10), mk('f1', 'drill-a', 'probe', 10), mk('f2', 'drill-b', 'probe', 10), mk('k1', 'synth', 'exam', 18)];
     const noContextRecipe: SubjectTrackRecipe = {
       recipeId: 'custom-no-context', subjectLabel: '无语境推导', totalBudgetMinutes: 35,

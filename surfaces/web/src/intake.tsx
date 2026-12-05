@@ -9,6 +9,7 @@ import type { Settings } from './api';
 import { normalizeConceptTags } from './shared/safe-values';
 import { formatFileSize } from './today-v2/shared';
 import './intake.css';
+import { PaperOverlayReview } from './workbook-v2/paper-overlay-review';
 
 export type IntakeMetadata = {
   purposePreset?: 'save_only' | 'learning' | 'turn_only';
@@ -27,6 +28,7 @@ export type IntakeMetadata = {
     pages: number | null;
     truncated: boolean;
     characterCount: number;
+    paperProcess?: readonly unknown[];
     stage?: 'queued' | 'extracting' | 'ready' | 'fallback' | 'failed';
     drafts?: {
       questions: readonly {
@@ -497,6 +499,8 @@ function OriginalDetails({
           <Icon name="document" /> 下载原件
         </a>
       </header>
+      {metadata.extraction.status !== 'pending' && Boolean(metadata.extraction.paperProcess?.length) &&
+        <PaperOverlayReview key={`${metadata.id}.${metadata.revision}`} path={`/materials/${encodeURIComponent(metadata.id)}/paper-process`}/>}
       {isPhotoMaterial && pageCount !== null && pageCount >= 1 && (
         <div className="intake-pages" aria-label="分页原图">
           <div className="intake-pages-strip" role="group" aria-label="切换页面">
@@ -567,7 +571,7 @@ function OriginalDetails({
                   disabled={appendBusy}
                   onClick={() => appendInput.current?.click()}
                 >
-                  {appendBusy ? '正在加页…' : `继续拍下一页（还可加 ${6 - (pageCount ?? 1)} 页）`}
+                  {appendBusy ? '正在加页…' : `继续拍卷面或草稿（还可加 ${6 - (pageCount ?? 1)} 页）`}
                 </button>
               </>
             )}

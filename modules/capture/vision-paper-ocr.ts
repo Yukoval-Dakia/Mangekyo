@@ -1,4 +1,5 @@
 import { captureObject as object, captureText as text } from './parse.ts';
+import { parseDiagramCropRef, type DiagramCropRef } from './diagram-crop.ts';
 
 export const visionIntakeSlot = 'activity.intakeVisionExtraction';
 export const visionIntakeDeriver = 'activity.visionPaperExtraction';
@@ -57,6 +58,8 @@ export type StructuredPaperRedInk = {
 const redInkVerdicts = ['correct', 'wrong', 'partial', 'none', 'unclear'] as const;
 
 export type StructuredPaperComplexity = {
+  readonly diagramCropRef?: DiagramCropRef;
+  readonly diagramDescription?: string;
   readonly sharedMaterial?: { readonly id?: string; readonly title?: string; readonly text: string };
   readonly parts?: readonly {
     readonly partId: string;
@@ -316,8 +319,10 @@ function normalizeQuestion(value: unknown, index: number): StructuredPaperQuesti
   const options = (rawOptions ?? []).map(normalizeOption);
   const unclearSegments = cleanList(row.unclearSegments, '模糊提示', noteLimit, 12);
   const conceptTags = normalizeConceptTags(row.conceptTags, { strict: false, max: maxOcrConceptTags });
+  const diagramDescription = clean(row.diagramDescription, noteLimit);
   return {
     ...complexFields(row),
+    ...(diagramDescription ? { diagramDescription } : {}),
     index,
     number,
     questionType: questionType as StructuredPaperQuestionType,
@@ -450,6 +455,8 @@ export function structuredPaperToDrafts(ocr: StructuredPaperOcr, options?: { rea
       questionNumber: question.number,
       questionType: question.questionType,
       stem: question.stem,
+      ...(question.diagramCropRef ? { diagramCropRef: question.diagramCropRef } : {}),
+      ...(question.diagramDescription ? { diagramDescription: question.diagramDescription } : {}),
       ...(question.sharedMaterial ? { sharedMaterial: question.sharedMaterial } : {}),
       ...(question.parts ? { parts: question.parts } : {}),
       options: question.options,
@@ -501,12 +508,15 @@ export function validateStructuredPaperDrafts(input: unknown): StructuredPaperDr
     if (item.confirmationStatus !== 'pending_confirmation')
       throw new Error('切题草案确认状态无效。');
     const complex = complexFields(item, true);
+    const diagramDescription = clean(item.diagramDescription, noteLimit);
     const studentAnswer = normalizeStudentAnswer(item.studentAnswer, true);
     const redInk = normalizeRedInk(item.redInk);
     const unclearSegments = cleanList(item.unclearSegments, '模糊提示', noteLimit, 12);
     const conceptTags = normalizeConceptTags(item.conceptTags, { strict: true, max: maxDraftConceptTags });
     return {
       ...complex,
+      ...(item.diagramCropRef === undefined ? {} : { diagramCropRef: parseDiagramCropRef(item.diagramCropRef) }),
+      ...(diagramDescription ? { diagramDescription } : {}),
       draftId,
       index,
       questionNumber: clean(item.questionNumber, labelLimit) ?? String(index),

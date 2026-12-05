@@ -9,17 +9,25 @@ import { captureObject as object, captureRef, captureText as text, sha256 } from
 import { captureSourceType, sourceEnvelope, type Block } from './source.ts';
 import { frozenPaperBlocks, layeredExtractionDeriver, layeredExtractionSlot, type LayeredExtractionValue } from './extraction.ts';
 import { paperInteger as integer, paperMarker } from './paper-anchor.ts';
+import { AnchoredPdfError, anchoredClassroomPieces, anchoredPdfPages, anchoredPdfVersion, anchoredWorkbookSlots,
+  pageLayoutManifest, type PdfPrintPiece } from './anchored-pdf.ts';
+import { storedCleanPdf } from './anchored-pdf-archive.ts';
+import type { PaperProcessPage } from './paper-process.ts';
+import { paperRunReview } from './paper-process-review.ts';
+import { inlinePdfDiagram, inlinePdfMaterials, projectPdfQuestion } from './paper-pdf-content.ts';
 
 export const paperIssuanceType = 'capture.paperIssuance';
 export const paperRunType = 'capture.paperRun';
 
 type SourceRef = ReturnType<typeof captureRef>;
-type PrintPiece = { readonly blockId: string; readonly itemId: string | null; readonly text: string };
+type PrintPiece = PdfPrintPiece;
 type PrintPage = { readonly number: number; readonly pieces: readonly PrintPiece[] };
 
 export function printLayout(input: unknown) {
-  const { lines, columns } = object(input);
-  return { lines: integer(lines, 10, 120, '每页行数'), columns: integer(columns, 16, 240, '每行字符数') };
+  const { lines, columns, pdf } = object(input);
+  if (pdf !== undefined && pdf !== anchoredPdfVersion) throw new Error('纸卷 PDF 版式无效。');
+  return { lines: integer(lines, 10, 120, '每页行数'), columns: integer(columns, 16, 240, '每行字符数'),
+    ...(pdf === anchoredPdfVersion ? { pdf } : {}) };
 }
 
 type ExtractionPin = {
@@ -36,7 +44,13 @@ export type PaperIssuance = {
 };
 
 const correctedEdition = 'layered-print-crops-v1';
-type StoredIssuance = PaperIssuance & { readonly edition?: typeof correctedEdition };
+const anchoredEdition = 'anchored-print-content-v1';
+type StoredIssuance = PaperIssuance & {
+  readonly edition?: typeof correctedEdition | typeof anchoredEdition;
+  readonly classroomPrintHash?: string;
+  readonly pdfSnapshot?: Awaited<ReturnType<typeof pageLayoutManifest>>;
+  readonly cleanPdf?: ReturnType<typeof storedCleanPdf>;
+};
 
 export function paperIssuance(input: unknown): PaperIssuance {
   const { source: target, epoch, layout, extraction } = object(input);
@@ -53,16 +67,26 @@ export function paperIssuance(input: unknown): PaperIssuance {
 }
 
 export function newPaperIssuance(input: unknown) {
-  if (object(input).edition !== undefined) throw new Error('发卷版记由服务端确定。');
+  const { edition, pdfSnapshot, cleanPdf, classroomPrintHash } = object(input);
+  if (edition !== undefined || pdfSnapshot !== undefined || cleanPdf !== undefined || classroomPrintHash !== undefined)
+    throw new Error('发卷版记由服务端确定。');
   return paperIssuance(input);
 }
 
 export function storedPaperDefinition(input: unknown): StoredIssuance {
   const data = paperIssuance(input);
-  const { edition } = object(input);
-  if (edition === undefined) return data;
-  if (edition !== correctedEdition || !data.extraction) throw new Error('发卷版记无效。');
-  return { ...data, edition };
+  const { edition, pdfSnapshot, cleanPdf, classroomPrintHash } = object(input);
+  if (edition !== undefined && !(edition === correctedEdition && data.extraction) && !(edition === anchoredEdition && data.layout.pdf))
+    throw new Error('发卷版记无效。');
+  if (classroomPrintHash !== undefined && edition !== anchoredEdition) throw new Error('课堂打印版记无效。');
+  const snapshot = pdfSnapshot === undefined ? undefined : object(pdfSnapshot);
+  if (data.layout.pdf && (!snapshot || snapshot.version !== anchoredPdfVersion || !Array.isArray(snapshot.pages)))
+    throw new Error('PDF 卷面缺少冻结底页。');
+  if (cleanPdf !== undefined && !data.layout.pdf) throw new Error('只有锚定版可冻结干净 PDF。');
+  return { ...data, ...(edition ? { edition } : {}),
+    ...(classroomPrintHash === undefined ? {} : { classroomPrintHash: sha256(classroomPrintHash) }),
+    ...(snapshot ? { pdfSnapshot: snapshot as StoredIssuance['pdfSnapshot'] & object } : {}),
+    ...(cleanPdf === undefined ? {} : { cleanPdf: storedCleanPdf(cleanPdf) }) };
 }
 
 type ExtractionRequest = Pick<PaperIssuance, 'source' | 'epoch'> & {
@@ -84,13 +108,22 @@ export type PaperExtractionReader = (request: ExtractionRequest, mode: 'current'
 }>;
 
 const paperExtraction = Symbol.for('@mangekyo/module-capture/paper.extraction-reader');
-type BoundPaperRead = ReadContext & { readonly [paperExtraction]?: PaperExtractionReader };
+const classroomPrint = Symbol.for('@mangekyo/module-capture/paper.classroom-print');
+export type PaperClassroomReader = (id: FactId) => Promise<{
+  readonly rev: number; readonly title: string; readonly pieces: readonly PrintPiece[];
+}>;
+type BoundPaperRead = ReadContext & {
+  readonly [paperExtraction]?: PaperExtractionReader;
+  readonly [classroomPrint]?: PaperClassroomReader;
+};
 
 export function bindPaperCommandRead(
   base: ReadContext, {
     readExtraction,
     readQuestionSlot,
-  }: { readonly readExtraction?: PaperExtractionReader; readonly readQuestionSlot?: ReadContext['slot'] },
+    readClassroom,
+  }: { readonly readExtraction?: PaperExtractionReader; readonly readQuestionSlot?: ReadContext['slot'];
+    readonly readClassroom?: PaperClassroomReader },
 ): ReadContext {
   const read: BoundPaperRead = {
     fact: base.fact.bind(base),
@@ -98,6 +131,7 @@ export function bindPaperCommandRead(
     slot: (ref, options) => readQuestionSlot && ref.type === questionVerificationType && options.mode === 'following'
       ? readQuestionSlot(ref, options) : base.slot(ref, options),
     ...(readExtraction ? { [paperExtraction]: readExtraction } : {}),
+    ...(readClassroom ? { [classroomPrint]: readClassroom } : {}),
   };
   return read;
 }
@@ -112,6 +146,8 @@ function paperIssuanceId(data: StoredIssuance) {
   const pin = data.extraction;
   if (pin) base.push(pin.derivationId, pin.sourceRev, pin.modelMethod);
   if (data.edition) base.push(data.edition);
+  if (data.layout.pdf) base.push(data.layout.pdf);
+  if (data.classroomPrintHash) base.push(data.classroomPrintHash);
   return idFromDefinition(base);
 }
 
@@ -204,9 +240,14 @@ async function authorizedPrintQuestion(read: ReadContext, fact: FactSnapshot, re
 }
 
 async function cleanQuestion(
-  read: ReadContext, fact: FactSnapshot, itemId: string, releaseUse: QuestionUse | null,
+  read: ReadContext, fact: FactSnapshot, itemId: string, releaseUse: QuestionUse | null, pdf = false,
 ): Promise<readonly PrintPiece[]> {
   const question = await authorizedPrintQuestion(read, fact, releaseUse);
+  if (pdf) {
+    const { prompt, content, materials, pdfSlots } = await projectPdfQuestion(read, { ref: fact.ref, asset: question });
+    return [{ blockId: `${itemId}.${question.promptBlockId}`, itemId, text: prompt, pdfContent: content, pdfMaterials: materials,
+      pdfSlots }];
+  }
   const pieces: PrintPiece[] = [];
   for (const { body, id } of question.blocks) {
     if (body.kind !== 'sharedMaterial') continue;
@@ -232,7 +273,7 @@ async function cleanQuestion(
   return pieces;
 }
 
-async function frozenPrintParts(read: ReadContext, fact: FactSnapshot, preview: boolean): Promise<{ title: string; pieces: readonly PrintPiece[] }> {
+async function frozenPrintParts(read: ReadContext, fact: FactSnapshot, preview: boolean, pdf: boolean): Promise<{ title: string; pieces: readonly PrintPiece[] }> {
   if (fact.type === captureSourceType) {
     const source = sourceEnvelope(fact.value);
     if (source.kind !== 'photo' && source.kind !== 'pdf') throw new Error('原件没有可打印卷面。');
@@ -240,7 +281,7 @@ async function frozenPrintParts(read: ReadContext, fact: FactSnapshot, preview: 
   }
   if (fact.type === assetType) {
     const question = questionAsset(fact.value);
-    return { title: question.title, pieces: await cleanQuestion(read, fact, 'q1', preview ? 'practice' : null) };
+    return { title: question.title, pieces: await cleanQuestion(read, fact, 'q1', preview ? 'practice' : null, pdf) };
   }
   if (fact.type === textbookPageType) {
     const page = parseTextbookPage(fact.value);
@@ -248,7 +289,7 @@ async function frozenPrintParts(read: ReadContext, fact: FactSnapshot, preview: 
     const pieces: PrintPiece[] = [];
     for (const { id, body } of page.blocks) {
       if (body.kind !== 'reference' || body.role !== 'question' || body.presentation !== 'embed') continue;
-      pieces.push(...await cleanQuestion(read, await openPrintReference(read, body.target, fact.ref.learner), id, preview ? 'practice' : null));
+      pieces.push(...await cleanQuestion(read, await openPrintReference(read, body.target, fact.ref.learner), id, preview ? 'practice' : null, pdf));
     }
     if (!pieces.length) throw new Error('教材页没有可打印的嵌入题目。');
     return { title: page.title, pieces };
@@ -258,13 +299,13 @@ async function frozenPrintParts(read: ReadContext, fact: FactSnapshot, preview: 
     const ref = captureRef(issued.paper);
     const paper = await read.fact(ref.id, { mode: 'pinned', rev: ref.rev });
     if (paper.type !== 'activity.retentionPaper' || paper.accessEpoch !== issued.paperEpoch) throw new Error('后测冻结卷授权已变更。');
-    return workbookPrintParts(read, paper, preview ? 'diagnose' : null, text(issued.itemId, '后测发放题位', 200));
+    return workbookPrintParts(read, paper, preview ? 'diagnose' : null, pdf, text(issued.itemId, '后测发放题位', 200));
   }
   if (fact.type !== 'activity.workbookPaper' && fact.type !== 'activity.retentionPaper') throw new Error('没有可打印的冻结卷。');
-  return workbookPrintParts(read, fact, preview ? (fact.type === 'activity.retentionPaper' ? 'diagnose' : 'practice') : null);
+  return workbookPrintParts(read, fact, preview ? (fact.type === 'activity.retentionPaper' ? 'diagnose' : 'practice') : null, pdf);
 }
 
-async function workbookPrintParts(read: ReadContext, fact: FactSnapshot, releaseUse: QuestionUse | null, issuedItemId?: string) {
+async function workbookPrintParts(read: ReadContext, fact: FactSnapshot, releaseUse: QuestionUse | null, pdf: boolean, issuedItemId?: string) {
   // Activity owns this persisted frozen paper. Pick only its learner-visible
   // fields and reopen any pinned question dependencies under the same purpose.
   const paper = object(fact.value);
@@ -291,12 +332,16 @@ async function workbookPrintParts(read: ReadContext, fact: FactSnapshot, release
     // addresses are independent sources, even when only the contract names them.
     const refs = sourceRef ? [sourceRef] : [];
     if (promptRef && promptRef.id !== fact.ref.id && (promptRef.id !== sourceRef?.id || promptRef.rev !== sourceRef?.rev)) refs.push(promptRef);
+    let projected: Awaited<ReturnType<typeof workbookQuestionMaterials>> | undefined;
     for (const ref of refs) {
       const source = await openWorkbookQuestionSource(read, fact, ref);
       if (ref === sourceRef && question.sourceAccessEpoch !== undefined && source.accessEpoch !== question.sourceAccessEpoch)
         throw new Error('来源题目权限已变更。');
       if (source.type === assetType && object(source.value).kind === 'question') {
-        pieces.push(...await workbookQuestionMaterials(read, source, itemId, storedPrompt, releaseUse));
+        const content = await workbookQuestionMaterials(read, source, {
+          sourceBasis: question.sourceBasis, prompt: storedPrompt, materials: ref === (sourceRef ?? promptRef) ? question.sharedMaterials : undefined,
+        }, releaseUse);
+        projected ??= content;
         continue;
       }
       if (source.type === 'activity.workspaceEntry') {
@@ -309,7 +354,18 @@ async function workbookPrintParts(read: ReadContext, fact: FactSnapshot, release
         await verifyTeachingSource(read, source);
       }
     }
-    pieces.push({ blockId: itemId, itemId, text: storedPrompt });
+    const materials = projected?.materials ?? await inlinePdfMaterials(read, question.sharedMaterials);
+    let content = projected?.content;
+    if (question.kind !== 'bank' && question.intakeDiagram !== undefined) {
+      await inlinePdfDiagram(read, paper.materialId, question.intakeDiagram);
+      const crop = { question: { id: fact.ref.id, rev: fact.ref.rev }, blockId: itemId };
+      content = [...(content ?? []), { kind: 'image', alt: '原题图', crop }];
+    }
+    if (!pdf) pieces.push(...materials.map(({ blockId, itemId, text }) => ({ blockId, itemId, text })));
+    pieces.push({ blockId: itemId, itemId, text: storedPrompt,
+      ...(pdf ? { pdfSlots: question.kind === 'bank' && projected ? projected.pdfSlots
+        : anchoredWorkbookSlots(assessments.get(itemId), question.interaction, question.diagramOverlay),
+        pdfMaterials: materials, ...(content ? { pdfContent: content } : {}) } : {}) });
   }
   if (!pieces.length) throw new Error('后测发放题位与冻结卷不符。');
   return { title: text(paper.title, '冻结卷标题', 240), pieces };
@@ -351,12 +407,10 @@ async function openWorkbookQuestionSource(read: ReadContext, workbook: FactSnaps
 }
 
 async function workbookQuestionMaterials(
-  read: ReadContext, fact: FactSnapshot, itemId: string, prompt: string, releaseUse: QuestionUse | null,
+  read: ReadContext, fact: FactSnapshot, frozen: { readonly prompt: string; readonly materials: unknown; readonly sourceBasis?: unknown }, releaseUse: QuestionUse | null,
 ) {
-  const pieces = await cleanQuestion(read, fact, itemId, releaseUse);
-  const question = pieces.find(piece => piece.itemId === itemId);
-  if (question?.text !== prompt) throw new Error('来源题目与冻结题面不符。');
-  return pieces.filter(piece => piece.itemId === null);
+  const asset = await authorizedPrintQuestion(read, fact, releaseUse);
+  return projectPdfQuestion(read, { ref: fact.ref, asset }, frozen);
 }
 
 async function frozenExtractionParts(fact: FactSnapshot, issuance: PaperIssuance, mode: 'current' | 'pinned', readExtraction?: PaperExtractionReader) {
@@ -397,6 +451,28 @@ function samePrintedPages(historical: () => readonly Block[], layout: PaperIssua
   }
 }
 
+async function classroomParts(read: ReadContext, fact: FactSnapshot, issuance: StoredIssuance, choosingEdition: boolean) {
+  const snapshot = await (read as BoundPaperRead)[classroomPrint]?.(fact.ref.id);
+  if (!snapshot) throw new AnchoredPdfError('课堂缺少授权打印快照。');
+  if (!choosingEdition && !issuance.classroomPrintHash) {
+    const legacy = anchoredClassroomPieces(fact.value);
+    if (legacy.title !== snapshot.title || legacy.pieces.some(printed =>
+      !snapshot.pieces.some(visible => visible.itemId === printed.itemId && visible.text === printed.text))) {
+      throw new AnchoredPdfError('当前授权的课堂讲义已更新。');
+    }
+    return { ...legacy, classroomPrintHash: undefined };
+  }
+  if (choosingEdition && snapshot.rev !== fact.ref.rev) throw new AnchoredPdfError('当前授权的课堂讲义已更新。');
+  const issuedItems = issuance.pdfSnapshot && new Set(issuance.pdfSnapshot.pages.flatMap(page => page.slots.map(slot => slot.itemId)));
+  const pieces = issuedItems ? snapshot.pieces.filter(piece => piece.itemId !== null && issuedItems.has(piece.itemId)) : snapshot.pieces;
+  if (!pieces.length) throw new AnchoredPdfError('没有可导出的已学步骤。');
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([snapshot.title, pieces])));
+  const classroomPrintHash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+  if (issuance.classroomPrintHash !== undefined && issuance.classroomPrintHash !== classroomPrintHash)
+    throw new AnchoredPdfError('当前授权的课堂讲义已更新。');
+  return { title: snapshot.title, pieces, classroomPrintHash };
+}
+
 async function projectPaper(
   read: ReadContext, issuance: StoredIssuance, mode: 'current' | 'pinned', choosingEdition: boolean,
   readExtraction = (read as BoundPaperRead)[paperExtraction],
@@ -405,24 +481,37 @@ async function projectPaper(
   if (fact.accessEpoch !== issuance.epoch || fact.ref.id !== issuance.source.id || fact.ref.rev !== issuance.source.rev)
     throw new Error('原件发放版本或用途已变更。');
   let data = issuance;
+  const classroom = issuance.layout.pdf && fact.type === 'activity.classroom'
+    ? await classroomParts(read, fact, issuance, choosingEdition)
+    : undefined;
   const parts = issuance.extraction
     ? await frozenExtractionParts(fact, issuance, mode, readExtraction)
     : null;
   const blocks = !choosingEdition && !issuance.edition ? parts?.historical ?? parts?.current : parts?.current;
-  const { title, pieces } = parts && blocks
+  const { title, pieces } = classroom ?? (parts && blocks
     ? { title: parts.title, pieces: cleanBlocks(blocks()) }
-    : await frozenPrintParts(read, fact, mode === 'current');
-  const pages = paginate(pieces, data.layout);
-  if (choosingEdition && parts?.historical && !samePrintedPages(parts.historical, data.layout, pages))
+    : await frozenPrintParts(read, fact, mode === 'current', Boolean(data.layout.pdf)));
+  const pages = data.layout.pdf ? anchoredPdfPages(pieces) : paginate(pieces, data.layout);
+  if (choosingEdition && data.layout.pdf)
+    data = { ...issuance, edition: anchoredEdition, ...(classroom?.classroomPrintHash ? { classroomPrintHash: classroom.classroomPrintHash } : {}) };
+  else if (choosingEdition && parts?.historical && !samePrintedPages(parts.historical, data.layout, pages))
     data = { ...issuance, edition: correctedEdition };
-  const printed = { issuanceId: await paperIssuanceId(data), title, pages, questionAnchors: paperQuestionAnchors(pages) };
+  const issuanceId = await paperIssuanceId(data);
+  const pdfSnapshot = data.pdfSnapshot ?? (data.layout.pdf
+    ? await pageLayoutManifest({ issuanceId, title, pages, paperRev: fact.ref.rev }) : undefined);
+  if (pdfSnapshot) data = { ...data, pdfSnapshot };
+  const printed = { issuanceId, title, pages: pdfSnapshot ? frozenPdfPages(pages, pdfSnapshot) : pages,
+    questionAnchors: pdfSnapshot ? pdfQuestionAnchors(pdfSnapshot) : paperQuestionAnchors(pages),
+    ...(pdfSnapshot ? { pageLayoutManifest: pdfSnapshot } : {}) };
   return { data, printed };
 }
 
 export async function checkedPaperIssuance(fact: FactSnapshot, id: FactId) {
-  if (fact.type !== paperIssuanceType || fact.ref.id !== id || fact.ref.rev !== 1) throw new Error('发卷标识已被使用。');
+  if (fact.type !== paperIssuanceType || fact.ref.id !== id) throw new Error('发卷标识已被使用。');
   const data = storedPaperDefinition(fact.value);
-  if (await paperIssuanceId(data) !== id) throw new Error('发卷标识与冻结卷不符。');
+  if (fact.ref.rev !== (data.cleanPdf ? 2 : 1) || await paperIssuanceId(data) !== id ||
+      (data.pdfSnapshot && (data.pdfSnapshot.issuanceId !== id || data.pdfSnapshot.paperRev !== data.source.rev)))
+    throw new Error('发卷标识与冻结卷不符。');
   return data;
 }
 
@@ -448,6 +537,16 @@ export async function projectNewPaper(read: ReadContext, issuance: PaperIssuance
 }
 
 export async function resolvePaperIssue(read: ReadContext, data: PaperIssuance, readExtraction?: PaperExtractionReader) {
+  if (data.layout.pdf) {
+    const current = await read.fact(data.source.id, { mode: 'following' });
+    if (current.ref.rev !== data.source.rev || current.accessEpoch !== data.epoch)
+      throw new Error('原件发放版本或用途已变更。');
+    const projected = await projectPaper(read, data, 'current', true, readExtraction);
+    const stored = await storedPaperIssuance(read, projected.printed.issuanceId);
+    return stored
+      ? { ...await projectPaper(read, stored, 'pinned', false, readExtraction), existing: true }
+      : { ...projected, existing: false };
+  }
   const legacyId = await paperIssuanceId(data);
   const revised = data.extraction && await storedPaperIssuance(read, await paperIssuanceId({ ...data, edition: correctedEdition }));
   if (revised) return { ...await projectPaper(read, revised, 'pinned', false, readExtraction), existing: true };
@@ -483,13 +582,14 @@ function paperPage(input: unknown) {
 }
 
 export function paperRun(input: unknown) {
-  const { issuanceId, pages } = object(input);
+  const { issuanceId, pages, review } = object(input);
   if (!Array.isArray(pages)) throw new Error('回收页无效。');
   const returned = pages.map(paperPage);
   if (new Set(returned.map(page => page.number)).size !== returned.length ||
       new Set(returned.map(page => page.hash)).size !== returned.length)
     throw new Error('回收页码或图片重复。');
-  return { issuanceId: factId(text(issuanceId, '发卷标识', 26)), pages: returned };
+  return { issuanceId: factId(text(issuanceId, '发卷标识', 26)), pages: returned,
+    ...(review === undefined ? {} : { review: paperRunReview(review) }) };
 }
 
 export function collectPaperInput(input: unknown) {
@@ -531,12 +631,14 @@ export function paperCollectionReceipt(data: ReturnType<typeof collectPaperInput
 export function paperReturnCaptureInput(
   id: FactId, assignment: Omit<ReturnType<typeof paperReturnSelection>, 'source' | 'purpose'>,
   original: Record<string, unknown>, title: string, recordedAt: string | null, selectedPurpose: string,
+  process?: PaperProcessPage,
 ) {
   return {
     id, paperReturn: assignment,
     envelope: {
       kind: 'paper-return', retentionPolicy: 'retained', occurredAt: null, recordedAt,
       originals: [{ ...original, blobRef: id }], unit: { kind: 'capture', title, blocks: [] },
+      ...(process ? { paperProcess: [process] } : {}),
     },
     purpose: selectedPurpose === 'storage' ? ['storage'] : ['storage', selectedPurpose],
   };
@@ -595,7 +697,7 @@ export async function collectPaperWrites(
   const priorPage = prior.pages.find(p => p.number === page || p.hash === hash);
   if (priorPage?.hash === hash && priorPage.number === page) return [];
   if (priorPage) throw new Error('回收页已存在，请确认原页或另起一次作答。');
-  return [{ kind: 'correct', id, expectedRev: run.ref.rev, data: paperRun({ issuanceId, pages: [...prior.pages, entry] }) }];
+  return [{ kind: 'correct', id, expectedRev: run.ref.rev, data: paperRun({ ...prior, pages: [...prior.pages, entry] }) }];
 }
 
 function paperQuestionAnchors(pages: readonly PrintPage[]) {
@@ -611,6 +713,31 @@ function paperQuestionAnchors(pages: readonly PrintPage[]) {
   return [...required].map(([itemId, pageNumbers], index) => ({
     itemId, number: index + 1, pages: [...pageNumbers],
   }));
+}
+
+function pdfQuestionAnchors(layout: NonNullable<StoredIssuance['pdfSnapshot']>) {
+  const items = new Map<string, { itemId: string; number: number; pages: number[] }>();
+  for (const { page, slots } of layout.pages) {
+    for (const { itemId, index } of slots) {
+      const item = items.get(itemId) ?? { itemId, number: index, pages: [] };
+      if (item.pages.at(-1) !== page) item.pages.push(page);
+      items.set(itemId, item);
+    }
+  }
+  return [...items.values()].sort((a, b) => a.number - b.number);
+}
+
+function frozenPdfPages(pages: readonly PrintPage[], layout: NonNullable<StoredIssuance['pdfSnapshot']>): readonly PrintPage[] {
+  // Older PDF layouts can have different material grouping. Slot coordinates
+  // and page numbering always follow the issued manifest.
+  const questions = pages.flatMap(page => page.pieces).filter(piece => piece.itemId !== null);
+  return layout.pages.map(({ page, slots }) => {
+    const onPage = pages.find(row => row.number === page)?.pieces ?? [];
+    const itemIds = new Set(slots.map(slot => slot.itemId));
+    const matching = new Set(onPage.flatMap(piece => piece.itemId === null ? [] : [piece.itemId]));
+    if (matching.size === itemIds.size && [...matching].every(id => itemIds.has(id))) return { number: page, pieces: onPage };
+    return { number: page, pieces: questions.filter(piece => piece.itemId !== null && itemIds.has(piece.itemId)) };
+  });
 }
 
 export function paperReturnCoverage(pages: readonly PrintPage[], returned: readonly number[]) {

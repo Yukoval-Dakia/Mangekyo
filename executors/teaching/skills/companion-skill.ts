@@ -74,7 +74,7 @@ export async function runCompanionAgent(
       verifyModelFamily: true, parallelToolCalls: Boolean(options.learningTools || (workspace?.executeRead && providerProtocol(options.provider) !== 'anthropic')),
       buildInitialMessages: m => m,
       ...(registry.definitions().length ? { tools: () => registry } : {}),
-      transformContext: ctx => projectWorkspaceContext(ctx as never, { get: (m: unknown) => previews.get((m as { tool_call_id?: string }).tool_call_id ?? '') } as never, 60_000) as AgentTurnMessage[],
+      transformContext: ctx => projectWorkspaceContext(ctx, { get: m => previews.get(m.tool_call_id) }, 60_000),
       transformStreamText: v => sanitizeInlineCitations(stripIncompleteCiteSuffix(v), allowedCitationIds),
       onModelAccepted(ctx) {
         if (!confirmDelivery) return;

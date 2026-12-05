@@ -1,6 +1,6 @@
 import {
   createAuthorizedFactReader, createCommandReadContext, factId, isFactUnavailable,
-  type FactId, type ReadContext, type ReadTransaction, type Revision,
+  type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import type { readAuthorizedKnowledgeGraph, QuestionConceptLink } from '@mangekyo/module-content/facts/knowledge-graph-overview';
 import { intakeFactType } from '@mangekyo/module-capture/facts/intake-document';
@@ -17,9 +17,11 @@ import type { WorkbookAttempt } from '@mangekyo/module-activity/facts/workbook-v
 import type { WorkbookDiagnosisContext } from '@mangekyo/module-activity/facts/workbook-views';
 import { intakeTextOf } from '@mangekyo/module-activity/facts/workspace-source-projection';
 
+type ForecastFacts = Parameters<typeof mapConceptForecastInputs>[0][number]['facts'];
+
 type DiagnosisPorts = Pick<StudioDiagnosisDeps, 'purpose' | 'resolveSource'> & {
   readonly readGraph: (tx: ReadTransaction, read: ReadContext, purpose: string) => ReturnType<typeof readAuthorizedKnowledgeGraph>;
-  readonly readForecasts: (tx: ReadTransaction, purpose: string, access: StudioDiagnosisAccess) => Promise<Parameters<typeof extractProbabilisticForecastInputs>[0]>;
+  readonly readForecasts: (tx: ReadTransaction, purpose: string, access: StudioDiagnosisAccess) => Promise<Parameters<typeof extractProbabilisticForecastInputs<ForecastFacts, Tick, FactId>>[0]>;
   readonly now: () => string;
 };
 
@@ -27,10 +29,11 @@ function trackingReader(tx: ReadTransaction, access: StudioDiagnosisAccess, purp
   const reader = createAuthorizedFactReader(tx, purpose, access.maySend);
   return {
     ...createCommandReadContext(tx, purpose),
-    fact: async (id, options) => {
+    fact: async <Value>(...args: Parameters<ReadContext['fact']>) => {
+      const [id, options] = args;
       const opened = await reader.fact(id, options);
       access.track(opened, options.mode ?? 'following');
-      return opened as never;
+      return opened as FactSnapshot<Value>;
     },
   };
 }
@@ -106,7 +109,7 @@ export function createWorkbookDiagnosisContext(ports: DiagnosisPorts): StudioDia
       }
       const conceptHistory = projectDiagnosisConceptHistory(conceptIds, concepts, attempts);
       const forecasts = await ports.readForecasts(tx, purpose, access);
-      const mapped = mapConceptForecastInputs(extractProbabilisticForecastInputs(forecasts) as never, graph.questionConceptLinks);
+      const mapped = mapConceptForecastInputs(extractProbabilisticForecastInputs(forecasts), graph.questionConceptLinks);
       const signals = filterValidDiagnosisSignals(extractConceptForecastSignals(mapped.rows, new Set(conceptIds), mapped.conceptsByQuestion), concepts);
       const retention = projectDiagnosisRetention(conceptIds, concepts, signals);
       const masteryValues = projectBatchConceptMastery({ asOf: ports.now(), conceptIds, attempts, forecasts: signals, incompleteConceptIds: evidence.incompleteConceptIds });

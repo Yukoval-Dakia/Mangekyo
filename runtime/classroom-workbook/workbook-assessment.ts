@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
+import type { TeachingDispatch } from '../../executors/teaching/index.ts';
 import { revisionsOnlyChangeGrants } from '../../kernel/src/commands/fact-collection.ts';
 import { bindAssessmentExecution } from '../../kernel/src/derivations/studio-assessment-execution.ts';
 import {
-  createAuthorizedFactReader, createCommandReadContext, createPropagationHooks, factId,
+  createAuthorizedFactReader, createCommandReadContext, createLearnerHost, createPropagationHooks, factId,
   FactNotFoundError, FactReadDeniedError, isFactNotFound, isFactReadDenied, parseManifest,
   revalidateManifest,
   type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type Json,
@@ -21,16 +22,16 @@ import {
   evaluateBankCriterion, frozenWorkbookSubmission, isLocalQuestionCriterion,
 } from '../../modules/activity/question-assessment.ts';
 import {
-  AssessmentInputUnavailable, boundedWorkbookReply, checkWorkbookPublication, gatherWorkbookAssessment,
+  AssessmentInputUnavailable, assertWorkbookAssessmentConsent, boundedWorkbookReply, checkWorkbookPublication, gatherWorkbookAssessment,
   prepareWorkbookRelease as prepareRelease, publicBankAssessment, sameAssessmentRef as sameRef,
   workbookAssessmentPolicy as policy, workbookAssessmentPolicyFor as assessmentPolicy,
   workbookAssessmentValue, workbookBankAssessmentPolicy as bankPolicy, workbookEvaluation,
-  workbookTextEvaluator, type FrozenWorkbookAssessmentInputs, type WorkbookEvaluation,
+  workbookGradingConstraints, workbookTextEvaluator, type FrozenWorkbookAssessmentInputs, type WorkbookEvaluation,
 } from '../../modules/activity/workbook-assessment-values.ts';
 import { verifyWorkbookAttachmentManifestInputs, type WorkbookAttachmentEvidence } from '../../modules/activity/workbook-attachments.ts';
 import { readFrozenWorkbookBank } from '../../modules/activity/workbook-bank.ts';
 import {
-  workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, WorkbookSourceMismatch,
+  mayAssessItem, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, WorkbookSourceMismatch,
   type WorkbookDraft,
 } from '../../modules/activity/workbook-values.ts';
 import { registerStudioService } from '../host-core/context.ts';
@@ -53,7 +54,8 @@ type RouteCharge = {
 export type WorkbookAssessmentRoute = {
   readonly id: string;
   reserve(tx: DbTransaction, charge: RouteCharge): Promise<boolean>;
-  score(input: {
+  /** Use dispatch at the transport boundary for every provider request, including retries. */
+  score(input: ReturnType<typeof workbookGradingConstraints> & {
     readonly providerEffectId: string;
     readonly prompt: string;
     readonly rubric: string;
@@ -62,7 +64,7 @@ export type WorkbookAssessmentRoute = {
     readonly answer: string;
     readonly attachments?: readonly WorkbookAttachmentEvidence[];
     readonly maxOutputTokens: number;
-  }): Promise<Json>;
+  }, dispatch: TeachingDispatch): Promise<Json>;
 };
 
 export type WorkbookAssessmentHost = {
@@ -176,9 +178,11 @@ export function openWorkbookAssessment(db: Db, host: WorkbookAssessmentHost = {}
         await candidate.submit(activePolicy, sealed.id, { kind: 'failed', reason: assessmentExecutionFailed });
         return;
       }
-      const { release, submission, questions, questionAttachments, consent, independent } =
+      const { release, submission, questions, questionAttachments, consent: granted, independent } =
         sealed.plan.data as FrozenWorkbookAssessmentInputs;
+      const dispatchHost = createLearnerHost(db, learner);
       const authorize = async (tx: ReadTransaction) => {
+        if (activePolicy === bankPolicy) await authorizeBankBasis(tx, scope.releaseRef);
         if (!(await execution.ready(tx)) || (await revalidateManifest(tx, sealed.manifest)).kind !== 'valid') {
           throw new AssessmentInputUnavailable();
         }
@@ -187,7 +191,7 @@ export function openWorkbookAssessment(db: Db, host: WorkbookAssessmentHost = {}
       for (const item of release.items) {
         const { itemId } = item;
         for (const criterion of item.criteria) {
-          if (activePolicy === bankPolicy) {
+          if (activePolicy === bankPolicy && isLocalQuestionCriterion(criterion)) {
             let outcome;
             if (isSandboxBankCriterion(criterion)) {
               await candidate.snapshot(authorize);
@@ -206,6 +210,7 @@ export function openWorkbookAssessment(db: Db, host: WorkbookAssessmentHost = {}
             continue;
           }
           const { routeId } = criterion.parameters as { routeId: string };
+          const consent = mayAssessItem(granted, itemId);
           const route = consent ? await safeHost.resolveAssessmentRoute?.(routeId) : null;
           if (!route || routeId !== route.id) {
             evaluated.push({ outcome: { ...key, state: 'blocked', reason: !consent ? '本次提交缺少外发评阅授权。' : '自动评估路由或凭据不可用。' } });
@@ -213,27 +218,40 @@ export function openWorkbookAssessment(db: Db, host: WorkbookAssessmentHost = {}
           }
           const { prompt, rubric } = questions[itemId]!;
           const stepKey = JSON.stringify([itemId, criterion.criterionId]);
+          const constraints = workbookGradingConstraints([criterion], prompt);
           const input = {
-            prompt, rubric, ...key, answer: answer?.kind === 'text' ? answer.value : '',
+            prompt, rubric, ...key, ...constraints,
+            answer: answer?.kind === 'text' ? answer.value : '',
             ...(attachments?.length ? { attachments } : {}), maximum: criterion.maximum, maxOutputTokens,
+          };
+          const authorizeSend = async (tx: ReadTransaction) => {
+            await authorize(tx);
+            await assertWorkbookAssessmentConsent(createCommandReadContext(tx, activePolicy.purpose), scope, itemId);
           };
           const effect = await execution.runEffect({
             ownerKind: 'derivation', ownerId: sealed.id, stepKey, label: effectLabel,
             input: { ...input, evaluator: criterion.evaluator, routeId },
-          }, async providerEffectId => {
+          }, async (providerEffectId, checkDispatch) => {
             const allow = await execution.lockedTx(async tx => {
-              await authorize(tx);
+              await authorizeSend(tx);
               return route.reserve(tx, {
                 learner, providerEffectId, maxOutputTokens, inputBytes: new TextEncoder().encode(JSON.stringify(input)).byteLength,
               });
             });
             if (!allow) return { providerEffectId, result: null, denied: true };
-            await execution.snapshot(authorize);
+            const dispatch: TeachingDispatch = send => dispatchHost.startLockedEffect(async tx => {
+              await authorizeSend(tx);
+              await checkDispatch(tx);
+              const started = send();
+              void started.catch(() => undefined);
+              return { started };
+            }, ({ started }) => started);
             const { itemId: _, ...scoringInput } = input;
-            const result = boundedWorkbookReply(await route.score({ providerEffectId, ...scoringInput }));
+            const result = boundedWorkbookReply(await dispatch(() => route.score({ providerEffectId, ...scoringInput }, dispatch)));
             return { providerEffectId, result, denied: false };
-          }, authorize, independent ? sealed.manifest : undefined);
-          evaluated.push(workbookEvaluation(key, criterion, input.answer, routeId, effect as Parameters<typeof workbookEvaluation>[4], Boolean(attachments?.length)));
+          }, authorizeSend, independent ? sealed.manifest : undefined);
+          const evaluation = workbookEvaluation(key, criterion, input.answer, routeId, effect as Parameters<typeof workbookEvaluation>[4], Boolean(attachments?.length), constraints);
+          evaluated.push({ ...evaluation, constraints });
         }
       }
       const value = workbookAssessmentValue(release, submission, evaluated);
@@ -300,7 +318,8 @@ export async function readWorkbookAssessment(
 ) {
   const use = access?.purpose ?? storagePurpose;
   const maySend = access?.maySend;
-  const bank = release.items.some(item => item.criteria.some(isLocalQuestionCriterion));
+  const bank = release.items.some(item => item.criteria.some(criterion =>
+    isLocalQuestionCriterion(criterion) || criterion.source.ref.id !== release.releaseRef.id));
   const blocked = () => ({ releaseRef: release.releaseRef, submissionRef, state: 'blocked' as const, reason: assessmentInputsBlocked, score: null });
   if (bank) {
     try { await authorizeBankBasis(tx, release.releaseRef, use, maySend); }

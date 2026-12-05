@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import type { QuestionStructureWire } from '../iqdb.tsx';
 import type { ArchetypeClusterProjectionWire } from '@mangekyo/kernel';
 import type { ErrorCluster } from '../recurring-error-strip';
 
@@ -169,6 +170,14 @@ export interface RawBankQuestion {
   readonly revoked?: boolean;
   readonly authorized?: boolean;
   readonly teachingAuthorized?: boolean;
+  readonly compound?: {
+    readonly key: string;
+    readonly partCount: number;
+    readonly practiceRefs?: readonly { readonly id: string; readonly rev: number }[];
+    readonly readyCount?: number;
+  } | null;
+  readonly structure?: QuestionStructureWire | null;
+  readonly partOf?: { readonly id: string; readonly rev: number; readonly order: number } | null;
 }
 
 export interface RawQuestionCatalogResponse {
@@ -267,6 +276,9 @@ export interface NormalizedBankQuestion {
   readonly mastery?: NormalizedMasteryState;
   readonly sourceLabel?: string;
   readonly dateLabel?: string;
+  readonly compound?: { readonly key: string; readonly partCount: number; readonly practiceRefs: readonly QuestionVersionRef[]; readonly readyCount: number };
+  readonly structure?: QuestionStructureWire;
+  readonly summary?: string;
 }
 
 export interface NormalizedMistakeItem {
@@ -314,7 +326,8 @@ export interface ArchetypeClustersPanelProps {
 }
 
 export interface PracticeQuestionPayload {
-  readonly kind: 'archetype-representative' | 'cluster-member' | 'bank-question' | 'mistake-retry';
+  readonly kind: 'archetype-representative' | 'cluster-member' | 'bank-question' | 'bank-compound' | 'mistake-retry';
+  readonly questionRefs?: readonly QuestionVersionRef[];
   readonly title: string;
   readonly prompt?: string;
   readonly archetypeTitle?: string;

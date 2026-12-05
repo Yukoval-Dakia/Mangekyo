@@ -287,7 +287,7 @@ export function MemoryOverviewPanel({
                 onCorrect={runSpec}
                 onForget={forgetWithUndo}
               />
-              <UnknownsSection unknowns={network.unknowns} onNavigate={onNavigate} />
+              <UnknownsSection unknowns={network.unknowns} />
             </>
           )}
           {(activeLane === 'all' || activeLane === 'playbooks') && (

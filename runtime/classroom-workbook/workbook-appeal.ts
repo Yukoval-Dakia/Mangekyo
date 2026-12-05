@@ -1,3 +1,4 @@
+import { bankTextRubric } from '../../modules/activity/workbook-grading-rules.ts';
 import { assessWithAgent } from '../../executors/teaching/skills/assessment-skill.ts';
 import {
   commandId, createAuthorizedFactReader, derivationId, factId, invalidateFactViewDependents,
@@ -17,10 +18,10 @@ import {
 import {
   evaluateBankCriterion, frozenWorkbookSubmission, isCodeTestSuiteCriterion, isLocalQuestionCriterion,
 } from '../../modules/activity/question-assessment.ts';
-import { matchingRubricAssessment, scoredFormalOutcome } from '../../modules/activity/workbook-assessment-values.ts';
+import { matchingRubricAssessment, scoredFormalOutcome, workbookGradingConstraints } from '../../modules/activity/workbook-assessment-values.ts';
 import { readFrozenWorkbookBank } from '../../modules/activity/workbook-bank.ts';
 import {
-  gradeWorkbook, sharedMaterialWitnesses, workbookAttempt, workbookAttemptType,
+  gradeWorkbook, sharedMaterialWitnesses, mayAssessItem, workbookAssessmentPurpose, workbookAttempt, workbookAttemptType,
   workbookFormalAssessmentType, workbookPaperType, workbookRubricAssessmentType,
   type WorkbookAssessmentVerdict,
 } from '../../modules/activity/workbook-values.ts';
@@ -32,10 +33,10 @@ import {
   workbookAppealGradePurposes,
 } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
 import {
-  appealInput, bindWorkbookReviewWitness, resolveWorkbookAppeal, saveWorkbookSelfEvaluation,
+  appealInput, bindWorkbookReviewWitness, resolveAppealEvaluation, resolveWorkbookAppeal, saveWorkbookSelfEvaluation,
   selfEvaluationInput, submitWorkbookAppeal, workbookGradeAppeal, workbookGradeAppealType,
   workbookReviewId, workbookReviewTarget, workbookSelfEvaluation, workbookSelfEvaluationType,
-  type PriorWorkbookAssessment, type WorkbookAppealResolution, type WorkbookReviewTarget,
+  type PriorWorkbookAssessment, type WorkbookReviewTarget,
 } from '@mangekyo/module-learner/facts/workbook-review-values';
 import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
 import {
@@ -46,6 +47,8 @@ import { sameActiveProvider } from '../host-core/harness.ts';
 import { studioLearner, studioModule } from '../host-core/identity.ts';
 import { isExternalSourceUnconfirmed } from '../../kernel/src/host-api.ts';
 import { readWorkbookAssessment } from './workbook-assessment.ts';
+
+export { resolveAppealEvaluation };
 
 const storage = 'storage';
 const teaching = 'teaching';
@@ -63,30 +66,7 @@ type TeachingBasis = {
 type FactRead = { fact(id: FactId, options: FactReadOptions): Promise<FactSnapshot> };
 type Score = { earned: number; maximum: number };
 type Evaluation = { verdict: WorkbookAssessmentVerdict; score?: Score; feedback: string; model: string };
-type SettledEvaluation = Evaluation & { verdict: Exclude<WorkbookAssessmentVerdict, 'pending'> };
 type Appeal = ReturnType<typeof workbookGradeAppeal>;
-
-export function resolveAppealEvaluation(
-  prior: PriorWorkbookAssessment,
-  evaluation: SettledEvaluation,
-  resolvedAt: string,
-): WorkbookAppealResolution {
-  const sameVerdict = prior.verdict === evaluation.verdict;
-  const sameScore = prior.score === undefined ||
-    (prior.score.earned === evaluation.score?.earned && prior.score.maximum === evaluation.score?.maximum);
-  const outcome = sameVerdict && sameScore ? 'upheld'
-    : sameVerdict || evaluation.verdict === 'partial' ? 'partially_upheld' : 'overturned';
-  const explanation = outcome === 'upheld' ? '独立复核与原判一致。'
-    : outcome === 'partially_upheld' ? '独立复核调整了部分得分或判定。' : '独立复核得出不同判定。';
-  return {
-    outcome,
-    verdict: evaluation.verdict,
-    rationale: explanation + evaluation.feedback,
-    model: evaluation.model,
-    resolvedAt,
-    ...(evaluation.score ? { score: evaluation.score } : {}),
-  };
-}
 
 function evidenceText(outcomes: AssessmentResult['outcomes']) {
   return outcomes.map(entry => 'feedback' in entry ? entry.feedback : 'reason' in entry ? entry.reason : undefined)
@@ -157,10 +137,15 @@ export function openWorkbookAppealHost(
     target: WorkbookReviewTarget,
     prior: PriorWorkbookAssessment,
     renewed: boolean,
+    consentedBankReview: boolean,
   ): Promise<TeachingBasis> {
     const facts = new Map<string, FactSnapshot>();
     const inputs = new Map<string, FactWitness>();
-    const read = host.trackingReader(tx, teaching, maySend, (fact, mode) => {
+    // Assessment consent covers only this paper and submission. Every upstream
+    // source still needs teaching access. Keep the resulting grade storage-only.
+    const paperPurpose = consentedBankReview ? workbookAssessmentPurpose : teaching;
+    const gradePurpose = consentedBankReview ? storage : teaching;
+    const read = host.trackingReader(tx, gradePurpose, maySend, (fact, mode) => {
       const key = JSON.stringify([fact.ref.id, fact.ref.rev, mode]);
       facts.set(key, fact);
       inputs.set(key, {
@@ -178,7 +163,7 @@ export function openWorkbookAppealHost(
       }, grantOnly);
     };
     if (question.kind === 'bank') await readFrozenWorkbookBank(read, { ...attempt.paper, questions: [question] });
-    await checkQuestionTeachingSources(read, { basis: sharedMaterialWitnesses(question.sharedMaterials) }, grantOnly);
+    else await checkQuestionTeachingSources(read, { basis: sharedMaterialWitnesses(question.sharedMaterials) }, grantOnly);
     if (attempt.paper.materialId !== null)
       await checkUpstream(await read.fact(factId(attempt.paper.materialId), { mode: 'following' }));
 
@@ -207,7 +192,7 @@ export function openWorkbookAppealHost(
       const row = await readEffectiveDerivation(tx, { ...slot, id });
       if (!row) throw new Error(teachingPending);
       const original = parseManifest(row.manifest);
-      if ((await revalidateManifest(tx, original, teaching)).kind !== 'valid') throw new Error(teachingPending);
+      if ((await revalidateManifest(tx, original, paperPurpose)).kind !== 'valid') throw new Error(teachingPending);
       const witnesses = await manifestFactInputs(tx, original.inputs);
       if (![target.paperId, target.attemptId].every(wid => witnesses.some(witness => witness.id === wid)))
         throw new Error(teachingPending);
@@ -220,13 +205,17 @@ export function openWorkbookAppealHost(
     }
 
     const manifest = parseManifest({
-      version: 1, learner: tx.learner, purpose: teaching,
+      version: 1, learner: tx.learner, purpose: gradePurpose,
       gatherTick: await host.clock(tx), inputs: [...inputs.values()],
     });
     const verify = async (inner: ReadTransaction) => {
       const reader = createAuthorizedFactReader(inner, teaching, maySend);
-      for (const witness of inputs.values()) await reader.reopen(witness);
-      if (priorWitness && (await revalidateManifest(inner, { ...manifest, inputs: [priorWitness] })).kind !== 'valid')
+      const paperReader = consentedBankReview ? createAuthorizedFactReader(inner, paperPurpose, maySend) : reader;
+      for (const witness of inputs.values()) {
+        const own = witness.id === target.paperId || witness.id === target.attemptId;
+        await (own ? paperReader : reader).reopen(witness);
+      }
+      if (priorWitness && (await revalidateManifest(inner, { ...manifest, purpose: paperPurpose, inputs: [priorWitness] })).kind !== 'valid')
         throw new Error(teachingPending);
     };
     await verify(tx);
@@ -325,6 +314,7 @@ export function openWorkbookAppealHost(
     };
     const result = await assessWithAgent(input, {
       provider: route.provider,
+      requireDispatch: true,
       async runEffect(step, invoke) {
         const effect = await runEffect(
           db,
@@ -425,7 +415,9 @@ export function openWorkbookAppealHost(
     const openTeaching = async (tx: ReadTransaction, maySend: (f: FactSnapshot) => boolean): Promise<TeachingBasis | { pending: string }> => {
       try {
         const renewed = appeal.history.some(entry => entry.status === 'resolved' && entry.attemptRef.rev === appeal.attemptRef.rev);
-        const basis = await readTeachingBasis(tx, maySend, target, appeal.priorAssessmentSnapshot, renewed);
+        const consentedBankReview = item.question.kind === 'bank' && mayAssessItem(item.attempt.assessmentConsent, item.question.id) &&
+          appeal.priorAssessmentSnapshot.source === 'formal';
+        const basis = await readTeachingBasis(tx, maySend, target, appeal.priorAssessmentSnapshot, renewed, consentedBankReview);
         if (appeal.attemptRef.rev !== item.attemptRef.rev) return { pending: revisionPending };
         return {
           ...basis,
@@ -444,18 +436,21 @@ export function openWorkbookAppealHost(
     if (question.kind === 'exact' && question.selfCheck)
       return current('原卷只提供自查参考，当前缺少正式评分规则，申诉待复核。');
     const local = await localEvaluation(item);
+    if (!local && question.kind === 'bank' && !mayAssessItem(attempt.assessmentConsent, question.id))
+      return current('本题缺少外发评阅授权，申诉待复核。');
     if (local && appeal.attemptRef.rev !== item.attemptRef.rev) return current(revisionPending);
     const rule = attempt.paper.assessmentRelease?.items.find(entry => entry.itemId === target.itemId);
     if (!local && (feedback.answer === null || attempt.questionAttachments?.[target.itemId]?.length))
       return current('现有作答需按原卷核对附件或缺失证据，申诉待复核。');
     const maximum = rule?.criteria.reduce((sum, criterion) => sum + (criterion.maximum ?? 0), 0) ?? appeal.priorAssessmentSnapshot.score?.maximum;
-    const rubric = question.kind === 'rubric' ? question.rubric
-      : rule ? JSON.stringify(rule.criteria) : JSON.stringify(feedback.expected);
+    const bankRubric = question.kind === 'bank' && rule ? bankTextRubric(rule) : undefined;
+    const rubric = question.kind === 'rubric' ? question.rubric : bankRubric ?? JSON.stringify(rule?.criteria ?? feedback.expected);
     const answer = String(feedback.answer ?? '');
     const prompt = formatQuestionPromptWithSharedMaterials(question);
     const input = {
       question: prompt,
       answer,
+      ...((question.kind === 'rubric' || bankRubric) && rule ? workbookGradingConstraints(rule.criteria, prompt) : {}),
       rubric: maximum ? '总分 ' + maximum + ' 分\n' + rubric : rubric,
       appeal: { reason: appeal.reason, prior: appeal.priorAssessmentSnapshot },
     };

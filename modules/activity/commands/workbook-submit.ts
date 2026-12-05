@@ -48,6 +48,8 @@ export default defineCommand({
       }
       checkWorkbookPacingItems(paper, data.pacing);
     }
+    if (Array.isArray(data.assessmentConsent) && data.assessmentConsent.some(id => !paper.questions.some(q => q.id === id)))
+      throw new WorkbookRevisionMismatch('评阅授权包含当前卷版没有的题位。');
     await readFrozenWorkbookBank(ctx.read, paper);
     const graded = gradeWorkbook(paper, data.answers, data.questionAttachments);
     const requiredPurposes = paper.assessmentRelease

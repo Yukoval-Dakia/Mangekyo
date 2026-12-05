@@ -4,6 +4,7 @@ import { RequestError, submittedWatermark } from '../host-core/endpoint-kit.ts';
 import { studioLearner } from '../host-core/identity.ts';
 import { listErasureRequests } from '../host-core/intake-lifecycle.ts';
 import type { openIqdb } from './iqdb.ts';
+import { examTaperHandler, questionImageHandler } from './study-paper-routes.ts';
 import { previewLearnerContext } from './learner-context.ts';
 import type { openOrganizer } from './organizer.ts';
 import type { openTextbook } from './textbook.ts';
@@ -62,6 +63,7 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
       textbook.revise({ ...tb(id), requestId, expectedRev, clientEditSeq, edits }));
 
     get('/api/today', (_p, url) => organizer.today(url.searchParams));
+    get('/api/today/exam-taper', examTaperHandler(organizer));
     get('/api/today/open', (_p, url) => organizer.open(url.searchParams));
     post('/api/today/(rules|goal)', async (input, [k], _req, res) => {
       const wm = input.deletionWatermark !== undefined ? submittedWatermark(input) : undefined;
@@ -86,6 +88,7 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
         return previewLearnerContext(db, url.searchParams.get('surface'), { privacyProfile, ...(query ? { query } : {}) });
       });
       get('/api/erasure/requests', () => listErasureRequests(db));
+      kit.raw('GET', '/api/iqdb/questions/:ulid/image', questionImageHandler(db, parseRev));
     }
   };
 }

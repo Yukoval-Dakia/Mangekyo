@@ -44,6 +44,7 @@ import { parseRequest, purpose, storageRead, studioHost } from '../host-core/ide
 import { intakeIdFor } from '../host-core/intake-lifecycle.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../host-core/record-flow.ts';
 import { enqueueQuestionVerification, readCurrentQuestionVerification } from './iqdb-verification.ts';
+import { projectQuestionBankStructure } from './question-projection.ts';
 
 const PROPOSAL_LABEL = 'iqdb-proposal';
 const NON_BASIS_SOURCES = new Set([
@@ -276,9 +277,10 @@ export function openIqdb(
     questions: () =>
       host.snapshot(async tx => {
         const questions = await listQuestions(tx);
+        const { rows } = await projectQuestionBankStructure(tx, questions);
         const { snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage' });
         const archetypeFolding = foldArchetypeClusters({ ...foldingInputsFromSnapshots(snapshots), requiredPurpose: 'storage' });
-        return { questions, archetypeFolding };
+        return { questions: rows, archetypeFolding };
       }),
 
     proposals: async ({ deletionWatermark: _, ...raw }: Record<string, unknown>, watermark: string) => {

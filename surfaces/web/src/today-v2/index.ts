@@ -1,6 +1,4 @@
 export {
-  TodaySurface,
-  TodaySurface as default,
   kindLabel,
   type CandidateKind,
   type CompanionCitation,
@@ -17,6 +15,9 @@ export {
   type TodayPlanV2,
   type TodaySurfaceProps,
 } from './TodaySurface';
+export { ExamTaperToday as TodaySurface, ExamTaperToday as default } from './ExamTaperToday';
+export { ExamTaperCard, type ExamTaperCardData } from './ExamTaperCard';
+export { WorryDumpPad } from './WorryDumpPad';
 
 export {
   IntakeSurface,

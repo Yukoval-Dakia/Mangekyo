@@ -5,7 +5,7 @@ export type AssessmentRevisionRef = { readonly id: FactId; readonly rev: Revisio
 export type AssessmentEvaluatorRef = { readonly id: string; readonly version: string };
 export type TraceStepEntry = { readonly step: string; readonly value?: Json };
 export type AssessmentAnswerValue =
-  | { readonly kind: 'numeric'; readonly value: number; readonly unit: string | null }
+  | { readonly kind: 'numeric'; readonly value: number | string; readonly unit: string | null }
   | { readonly kind: 'text'; readonly value: string }
   | { readonly kind: 'attachment'; readonly ref: AssessmentRevisionRef }
   | { readonly kind: 'trace'; readonly ref?: AssessmentRevisionRef; readonly steps?: readonly TraceStepEntry[] }

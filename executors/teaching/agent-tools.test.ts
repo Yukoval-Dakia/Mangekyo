@@ -1,38 +1,44 @@
 import { expect, it, vi } from 'vitest';
-import { EventEmitter } from 'node:events';
-import { spawn } from 'node:child_process';
+import { PassThrough } from 'node:stream';
+import { ChildProcess, spawn } from 'node:child_process';
 import { createMcpToolSpecs, createToolResultArchive, ToolRegistry, type McpPort } from '@mangekyo/executor-agent-platform';
 import { createStudyTools, readPythonEnvelope } from './agent-tools.ts';
-import { createLearningTurnAdapter as createLearningTurn, publishLearningWithArchive } from './learning-tools.ts';
+import { createLearningTurnAdapter as createLearningTurn, learningHostDefinitions, publishLearningWithArchive } from './learning-tools.ts';
 import { watchFetch } from './test/chat.ts';
 import { hasDockerImage } from './test/docker.ts';
 
-const realSpawn = vi.hoisted(() => ({ current: undefined as unknown }));
 vi.mock('node:child_process', async importOriginal => {
   const original = await importOriginal<typeof import('node:child_process')>();
-  realSpawn.current = original.spawn;
-  return { ...original, spawn: vi.fn((...args: Parameters<typeof original.spawn>) => (realSpawn.current as typeof original.spawn)(...args)) };
+  return { ...original, spawn: vi.fn(original.spawn) };
 });
 const OK_ENVELOPE = '\n__MANGEKYO_RESULT__' + JSON.stringify({ status: 'ok', stdout: 'done', stderr: '', files: {}, images: {} }) + '\n';
 
 function fakeDockerChild(closeCode: number | null, stdoutText = '') {
-  const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill: () => true }) as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; stdin: EventEmitter & { end: () => void }; kill: () => boolean };
-  let ended = false;
-  child.stdin = Object.assign(new EventEmitter(), { end: () => { if (ended) return; ended = true; if (stdoutText) child.stdout.emit('data', Buffer.from(stdoutText)); queueMicrotask(() => child.emit('close', closeCode)); } });
+  const child = Object.assign(new ChildProcess(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true,
+  });
+  child.stdin.once('finish', () => {
+    child.stdout.end(stdoutText);
+    child.emit('close', closeCode);
+  });
   return child;
 }
 
 it('reclaims the container on non-zero docker exit but not on exit 0', async () => {
-  const spawnMock = vi.mocked(spawn), delegate = ((...args: Parameters<typeof spawn>) => (realSpawn.current as typeof spawn)(...args)) as typeof spawn;
-  spawnMock.mockImplementation(((_cmd: string, args: readonly string[]) => fakeDockerChild(args[0] === 'rm' ? 0 : 137) as never) as never);
+  const spawnMock = vi.mocked(spawn);
+  spawnMock.mockImplementationOnce(() => fakeDockerChild(137));
+  spawnMock.mockImplementationOnce(() => {
+    const child = fakeDockerChild(0);
+    child.stdin.end();
+    return child;
+  });
   const tools = createStudyTools();
   expect(await tools.execute('python', { code: 'print(1)' })).toMatchObject({ ok: false });
   expect(spawnMock.mock.calls.filter(c => c[1]?.[0] === 'rm')).toHaveLength(1);
   spawnMock.mockClear();
-  spawnMock.mockImplementation((() => fakeDockerChild(0, OK_ENVELOPE) as never) as never);
+  spawnMock.mockImplementationOnce(() => fakeDockerChild(0, OK_ENVELOPE));
   expect(typeof await tools.execute('python', { code: 'print(1)' })).toBe('string');
   expect(spawnMock.mock.calls.filter(c => c[1]?.[0] === 'rm')).toHaveLength(0);
-  spawnMock.mockImplementation(delegate as never);
 });
 
 it('exposes scratch tools, round-trips Unicode files, and enforces path/quota/argument bounds', async () => {
@@ -93,8 +99,7 @@ it('calls Exa with bounded fields, hides credentials on success/401, and handles
   const archived = publishLearningWithArchive(archive, 'run_calculation', 1, 'plain '.repeat(1500), []);
   expect(JSON.parse(archived.content)).toMatchObject({ ok: true, archived: true, handle: expect.stringMatching(/^@calc_/), preview: { head: expect.any(String), tail: expect.any(String) }, next: { tool: 'open_tool_result', args: { handle: expect.stringMatching(/^@calc_/), start: 600 } } });
   expect(JSON.parse(publishLearningWithArchive(archive, 'read_context', 2, 'null'.padEnd(8500, ' '), []).content)).toMatchObject({ ok: true, archived: true });
-  const emptyDef = (name: string) => ({ type: 'function', function: { name, description: name, parameters: { type: 'object', properties: {} } } });
-  const turn = createLearningTurn({ definitions: Object.fromEntries(['search_learning', 'open_learning', 'read_context', 'save_page', 'save_question', 'save_edge', 'manage_activity'].map(n => [n, emptyDef(n)])) as never, execute: vi.fn(), writeKeys: () => [], preparePython: vi.fn(), authorizeHandles: async () => ({ ok: true }), writes: () => [] }, 'm');
+  const turn = createLearningTurn({ definitions: learningHostDefinitions(false, ['tutoring']), execute: vi.fn(), writeKeys: () => [], preparePython: vi.fn(), authorizeHandles: async () => ({ ok: true }), writes: () => [] }, 'm');
   expect(JSON.parse((await turn.execute('open_tool_result', { handle: JSON.parse(archived.content).handle, offset: 10 }, 3, Promise.resolve()))!.content)).toMatchObject({ ok: false, code: 'invalid_args', next: { tool: 'find_tools', args: { query: 'open_tool_result' } } });
   watchFetch().mockResolvedValueOnce(new Response('', { headers: { 'content-type': 'application/json' } }));
   expect(await createStudyTools({ allowSearch: true }).execute('exa_search', { query: 'test' })).toMatchObject({ ok: false, code: 'execution_failed' });
@@ -121,7 +126,7 @@ it('calls Exa with bounded fields, hides credentials on success/401, and handles
 });
 
 it.skipIf(!hasDockerImage('python:3.12-alpine', { timeout: 3_000 }))(
-  'runs genuine Python with the scratch workspace shared over stdin', async () => {
+  'runs genuine Python with the scratch workspace shared over stdin', { timeout: 15_000 }, async () => {
     const tools = createStudyTools();
     await tools.execute('write_file', { name: 'data.txt', content: 'sea breeze\n' });
     const output = await tools.execute('python', { code: 'from pathlib import Path\nprint(Path("data.txt").read_text().upper())\nPath("result.txt").write_text("42")' });

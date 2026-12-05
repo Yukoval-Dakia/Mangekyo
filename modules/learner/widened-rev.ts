@@ -1,4 +1,4 @@
-import type { FactId, ReadContext, Revision } from '@mangekyo/kernel';
+import type { FactId, Revision } from '@mangekyo/kernel';
 import { isPurposeWidenedContinuation } from '@mangekyo/module-content/facts/asset-contract';
 
 /** Confirms `rev` widens monotonically to `target` on `id` — same data each hop with strictly
@@ -7,7 +7,7 @@ import { isPurposeWidenedContinuation } from '@mangekyo/module-content/facts/ass
  * whether `target` is a live rev — an older `target` buried inside a longer widening chain is
  * still accepted so historical links stay paired. */
 export async function widenedRevOr(
-  read: ReadContext, id: FactId, rev: Revision, target: Revision,
+  read: Parameters<typeof isPurposeWidenedContinuation>[0], id: FactId, rev: Revision, target: Revision,
   unavailable: (error: unknown) => boolean,
 ): Promise<Revision | undefined> {
   try {

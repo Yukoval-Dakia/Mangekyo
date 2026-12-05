@@ -56,7 +56,7 @@ it('vocab-deck: 导入→概览含 rev→会话→encounter 升降→停用→�
     // media GET：witness 校验 + nosniff/private cache。
     const responses: { status?: number; headers?: Record<string, unknown>; bytes?: number } = {};
     const res = { writeHead(status: number, headers: Record<string, unknown>) { responses.status = status; responses.headers = headers; return this; }, end(bytes?: Buffer) { responses.bytes = bytes?.length ?? 0; return this; } };
-    await memorize.readMedia(commit.deckId, audioKey, res as never);
+    await memorize.readMedia(commit.deckId, audioKey, res);
     expect([responses.status, responses.headers?.['X-Content-Type-Options'], String(responses.headers?.['Cache-Control'])]).toEqual([200, 'nosniff', 'private, max-age=3600']);
     // PATCH 停用：rev 前进。
     const patched = await memorize.updateDeck(commit.deckId, { requestId: 'wavee-patch-1', expectedRev: deckRow!.rev, enabled: false, deletionWatermark: await watermark() }, await watermark());
@@ -82,7 +82,7 @@ it('vocab-deck: 导入→概览含 rev→会话→encounter 升降→停用→�
       [studioLearner, commit.deckId, shared.deckId, vocabEncounterType]);
     expect(remaining.rows[0]).toMatchObject({ a: 0, b: 0, c: 0 });
     const res2 = { writeHead() { return this; }, end() { return this; } };
-    await expect(memorize.readMedia(commit.deckId, audioKey, res2 as never)).rejects.toMatchObject({ status: 404 });
+    await expect(memorize.readMedia(commit.deckId, audioKey, res2)).rejects.toMatchObject({ status: 404 });
     expect((await memorize.overview(new URLSearchParams())).decks).toHaveLength(0);
   }, { postgres: Boolean(testDatabaseUrl) });
 }, 60_000);

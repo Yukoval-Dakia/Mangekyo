@@ -30,6 +30,7 @@ import saveRule from '../../modules/plan/commands/save-rule.ts';
 import setGoalStatus from '../../modules/plan/commands/set-goal-status.ts';
 import { conceptVisualEnhancementFor } from '../../modules/plan/concept-visual.ts';
 import todayDeriver from '../../modules/plan/derivers/today.ts';
+import { deriveExamTaper, stableExamAssetTopics } from '../../modules/plan/exam-taper.ts';
 import type { GoalStatus } from '../../modules/plan/goal-values.ts';
 import { openPack } from '../../modules/plan/offline-pack.ts';
 import { mergePackCandidatesWithCompletion, parseOfflinePackSubmit, parseOrganizerOpenRev, parseOrganizerTaskInput } from '../../modules/plan/organizer-slice.ts';
@@ -154,6 +155,19 @@ export function openOrganizer(
   };
 
   return {
+    examTaper: (params: URLSearchParams) => host.snapshot(async tx => {
+      const { now: at, dayOf } = calendar(params);
+      const day = dayOf(at);
+      const rules = [];
+      for await (const fact of readFactCollection(tx, host.read(tx, storagePurpose), [planRuleType])) {
+        rules.push(planRule(fact.value));
+      }
+      return {
+        policy: deriveExamTaper(rules, day),
+        anxious: rules.some(rule => rule.kind === 'session' && rule.condition === 'anxious' && rule.date === day && rule.expiresAt > at),
+      };
+    }),
+
     snapshot: (includeHistory = true, visualNoteId?: string | null) => host.snapshot(async tx => {
       const read = host.read(tx, storagePurpose);
       const taskOverview = await readTasks(tx, access, null);
@@ -180,6 +194,7 @@ export function openOrganizer(
       let todayContextMeta: { readonly digest: string; readonly omissions: readonly unknown[]; readonly activeRefusalCount: number; readonly activePreferenceCount: number } | undefined;
       let tomorrowCandidates: Parameters<typeof todayDeriver.derive>[0]['candidates'] = [];
       let faultMicrocardDrips: readonly FaultMicrocardDripProposal[] = [];
+      let stableExamTopics: readonly string[] = [];
       const previousCompletions: { submittedAt: string; title: string }[] = [];
       const tomorrowTarget = (() => {
         try { return tomorrowWarmupDay(restSettings.now, restSettings.timeZone); }
@@ -257,6 +272,8 @@ export function openOrganizer(
           const freshSources = captures?.freshSources ?? [];
           const visibleIntakePapers = paused ? new Set<string>() : await visibleIntakeRepractice(pendingFacts, read);
           const gatheredRules = rules.map(r => r.data);
+          const taper = deriveExamTaper(gatheredRules, day);
+          if (taper?.stage === 'quiet' && !paused) stableExamTopics = stableExamAssetTopics(taper, graphSources);
           hostView = resolveTodayHostView(
             {
               now: restSettings.now, timeZone: restSettings.timeZone, day, paused,
@@ -354,19 +371,22 @@ export function openOrganizer(
       if (outcome.kind !== 'value') throw new Error(outcome.reason);
       if (!hostView) throw new Error('今天的活动视图未就绪。');
       const { campaignState, reentryPlan, asymmetricRecipe } = hostView;
+      const taper = outcome.value.examTaper;
       const asymmetricAllocation = projectTodayTrackAllocation(
         asymmetricRecipe,
         [...outcome.value.protectedItems, ...outcome.value.items.map(item => item.candidate)],
         outcome.value.budgetMinutes,
       );
-      const tomorrowWarmup = resolveTomorrowWarmupPreview(restSettings.now, restSettings.timeZone, paused, { ...input, candidates: tomorrowCandidates });
+      const tomorrowWarmup = resolveTomorrowWarmupPreview(restSettings.now, restSettings.timeZone, paused || Boolean(taper), { ...input, candidates: tomorrowCandidates });
       const continuity = buildTodayContinuity(hostView.inactiveDays, previousCompletions, outcome.value.items[0]?.candidate.title);
       return {
         ...outcome.value,
+        ...(taper ? { examTaper: { ...taper, stableTopics: [...new Set([...stableExamTopics, ...taper.stableTopics])].slice(0, 3) } } : {}),
         alternatives: input.candidates.filter(c => outcome.value.shortlist.includes(c.id)),
         rules, goal, observedThrough: input.observedThrough, openedAt: restSettings.now,
-        campaignState, reentryPlan, asymmetricRecipe, asymmetricAllocation, tomorrowWarmup,
-        faultMicrocardDrips, continuity, reentry: null,
+        campaignState, reentryPlan: taper ? null : reentryPlan, asymmetricRecipe, asymmetricAllocation,
+        tomorrowWarmup,
+        faultMicrocardDrips: taper ? [] : faultMicrocardDrips, continuity, reentry: null,
         ...(todayContextMeta ? { contextMeta: todayContextMeta } : {}),
         ...(paused ? { paused: true as const } : {}),
       };

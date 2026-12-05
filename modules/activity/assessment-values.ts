@@ -1,4 +1,5 @@
 import { factId, type FactId, type Json, type JsonObject, type Revision } from '@mangekyo/kernel';
+import { numericAnswerRational } from '@mangekyo/module-content/facts/parse';
 
 import type {
   AssessmentAnswerValue, AssessmentCriterion, AssessmentInputAddress, AssessmentRelease, AssessmentRevisionRef,
@@ -38,8 +39,14 @@ export type AssessmentSubmission = {
 };
 
 const unresolvedStates = ['unsubmitted', 'pending', 'insufficient-evidence', 'blocked', 'failed', 'ungradable'] as const;
+type GraderAudit = {
+  readonly matched: boolean; readonly proportion: number; readonly earned: number;
+  readonly precisionMismatches: readonly {
+    readonly field: 'significantFigures' | 'decimalPlaces'; readonly expected: number; readonly actual: number | null;
+  }[];
+};
 export type AssessmentCriterionOutcome = { readonly itemId: string; readonly criterionId: string } & (
-  | { readonly state: 'scored'; readonly earned: number; readonly evidence: readonly AssessmentInputAddress[]; readonly feedback?: string; readonly errorStage?: AssessmentErrorStage; readonly sandboxResult?: Json }
+  | { readonly state: 'scored'; readonly earned: number; readonly evidence: readonly AssessmentInputAddress[]; readonly feedback?: string; readonly errorStage?: AssessmentErrorStage; readonly sandboxResult?: Json; readonly grader_audit?: GraderAudit }
   | { readonly state: 'qualitative'; readonly feedback: string; readonly evidence: readonly AssessmentInputAddress[]; readonly errorStage?: AssessmentErrorStage }
   | { readonly state: 'partial'; readonly reason: string; readonly evidence: readonly AssessmentInputAddress[]; readonly errorStage?: AssessmentErrorStage; readonly sandboxResult?: Json }
   | { readonly state: (typeof unresolvedStates)[number]; readonly reason: string }
@@ -138,7 +145,10 @@ function answerValue(value: unknown, kind: AnswerKind): AssessmentAnswerValue {
   switch (kind) {
     case 'numeric': {
       const row = record(value, '数值作答', ['kind', 'value', 'unit']);
-      return { kind, value: finite(row.value, '作答数值'), unit: row.unit === null ? null : text(row.unit, '作答单位') };
+      const spelling = row.value;
+      if ((typeof spelling !== 'number' && typeof spelling !== 'string') || numericAnswerRational(spelling) === null)
+        throw new Error('作答数值必须是合法的数字。');
+      return { kind, value: spelling, unit: row.unit === null ? null : text(row.unit, '作答单位') };
     }
     case 'text':
       return { kind, value: text(record(value, '文字作答', ['kind', 'value']).value, '文字作答') };
@@ -188,6 +198,29 @@ export function assessmentSubmission(value: unknown, release: {
 
 const outcomeStates = ['scored', 'qualitative', 'partial', ...unresolvedStates] as const;
 const outcomeKeys = ['itemId', 'criterionId', 'state'];
+const precisionFields = ['significantFigures', 'decimalPlaces'] as const;
+
+function graderAudit(value: unknown, criterion: AssessmentCriterion, conceptEarned: number, maximum: number): GraderAudit {
+  const row = record(value, '阅卷核验', ['matched', 'proportion', 'earned', 'precisionMismatches']);
+  const params = criterion.parameters;
+  if (criterion.evaluator.id !== 'numeric-equivalence' || criterion.evaluator.version !== '1' || !plainObject(params) ||
+      !precisionFields.some(field => Object.hasOwn(params, field)) || typeof row.matched !== 'boolean')
+    throw new Error('阅卷核验须对应冻结的数值精度标准。');
+  const mismatches = unique(list(row.precisionMismatches, '精度差异', true).map(value => {
+    const mismatch = record(value, '精度差异', ['field', 'expected', 'actual']);
+    const field = choice(mismatch.field, precisionFields, '精度项');
+    const expected = mismatch.expected, actual = mismatch.actual;
+    if (typeof expected !== 'number' || !Number.isSafeInteger(expected) || expected !== params[field] ||
+        (actual !== null && (typeof actual !== 'number' || !Number.isSafeInteger(actual) || actual < 0 || actual === expected)))
+      throw new Error('精度差异须与冻结要求一致。');
+    return { field, expected, actual };
+  }), entry => entry.field, '精度差异项目');
+  const matched = conceptEarned === maximum && mismatches.length === 0;
+  const earned = matched ? maximum : 0;
+  if (row.matched !== matched || row.proportion !== Number(matched) || row.earned !== earned ||
+      (mismatches.length && conceptEarned !== maximum)) throw new Error('阅卷核验得分无效。');
+  return { matched, proportion: Number(matched), earned, precisionMismatches: mismatches };
+}
 
 // A stage classification is only admitted when the evaluator cites the real
 // submitted work it judged: a witness must point at the frozen inputs and the
@@ -200,7 +233,7 @@ function errorStage(row: Record<string, unknown>, witness: readonly AssessmentIn
 }
 
 function outcome(value: unknown, release: AssessmentRelease, submission: AssessmentSubmission): AssessmentCriterionOutcome {
-  const row = record(value, '评估结果', [...outcomeKeys, 'earned', 'feedback', 'evidence', 'reason', 'errorStage', 'sandboxResult']);
+  const row = record(value, '评估结果', [...outcomeKeys, 'earned', 'feedback', 'evidence', 'reason', 'errorStage', 'sandboxResult', 'grader_audit']);
   const itemId = token(row.itemId, '题目标识');
   const criterionId = token(row.criterionId, '标准标识');
   const key = { itemId, criterionId };
@@ -221,13 +254,14 @@ function outcome(value: unknown, release: AssessmentRelease, submission: Assessm
   const sandbox = row.sandboxResult === undefined ? {} : { sandboxResult: json(row.sandboxResult) };
   switch (state) {
     case 'scored': {
-      record(row, '评分结果', [...outcomeKeys, 'earned', 'evidence', 'feedback', 'errorStage', 'sandboxResult']);
+      record(row, '评分结果', [...outcomeKeys, 'earned', 'evidence', 'feedback', 'errorStage', 'sandboxResult', 'grader_audit']);
       if (!inputsComplete || criterion.maximum === null) throw new Error('正式计分须有完整标准输入及冻结满分。');
       const earned = finite(row.earned, '得分');
       if (earned < 0 || earned > criterion.maximum) throw new Error('得分超出冻结标准的分界。');
       const stage = errorStage(row, evidence, earned === criterion.maximum);
       return { ...key, state, earned, evidence, ...(row.feedback === undefined ? {} : { feedback: text(row.feedback, '评语') }),
-        ...(stage === undefined ? {} : { errorStage: stage }), ...sandbox };
+        ...(stage === undefined ? {} : { errorStage: stage }), ...sandbox,
+        ...(row.grader_audit === undefined ? {} : { grader_audit: graderAudit(row.grader_audit, criterion, earned, criterion.maximum) }) };
     }
     case 'qualitative':
       record(row, '证据质评', [...outcomeKeys, 'feedback', 'evidence', 'errorStage']);
@@ -282,6 +316,8 @@ export function readAssessmentScore(value: unknown, release: AssessmentRelease, 
 export type FormalAssessmentCriterionValue = Pick<AssessmentCriterion, 'criterionId' | 'evaluator' | 'source' | 'maximum' | 'inputs'> & {
   itemId: string; outcome: AssessmentCriterionOutcome['state'] | 'unknown'; earned?: number;
   evidence?: readonly AssessmentInputAddress[];
+  grader_audit?: GraderAudit;
+  materialAnchors?: { criterionRef: string; paragraphId: string; charSpan: [number, number]; excerpt: string; quote?: string; materialQuote?: string }[];
 };
 export type FormalAssessmentValue = {
   result: AssessmentResult; score: ReturnType<typeof readAssessmentScore>;
@@ -307,6 +343,7 @@ export function formalAssessmentValue(
       return { itemId, criterionId: criterion.criterionId, evaluator: criterion.evaluator, source: criterion.source,
         maximum: criterion.maximum, inputs: criterion.inputs, outcome: state,
         ...(outcome && 'evidence' in outcome ? { evidence: outcome.evidence } : {}),
+        ...(outcome?.state === 'scored' && outcome.grader_audit ? { grader_audit: outcome.grader_audit } : {}),
         ...(outcome?.state === 'scored' ? { earned: outcome.earned } : {}) };
     }));
   return { result, score: readAssessmentScore(result, release, submission), criteria, receipts };

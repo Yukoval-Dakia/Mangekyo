@@ -1,9 +1,10 @@
 import {useEffect, useEffectEvent, useRef, useState} from 'react';
-import {IssuedPaperView, hasPresentation, type IssuedPaper} from './issued-paper-view';
+import {IssuedPaperReview, IssuedPaperView, hasPresentation, type IssuedPaper} from './issued-paper-view';
 import {api, ApiError, remember, remembered} from './api';
 import {PageTitle, ReadState, useResource} from './workspace';
 import {latestKey} from './deletion-watermark';
 import {PaperReturnUpload} from './issued-papers-upload';
+import {PdfExportButton, PdfExportReturnControls} from './workbook-v2/PdfExportReturnControls';
 import './issued-papers.css';
 
 type Source = {id: string; rev: number};
@@ -21,7 +22,7 @@ const candidateKey = ({source, epoch, extraction}: Candidate) => JSON.stringify(
 export default function IssuedPapers({embedded = false}: {embedded?: boolean}) {
   const catalog = useResource<Catalog>(path);
   const [sourceKey, setSourceKey] = useState('');
-  const [id, setId] = useState('');
+  const [id, setId] = useState(() => new URLSearchParams(window.location.search).get('issuanceId') ?? '');
   const [originalKey, setOriginalKey] = useState('');
   const [page, setPage] = useState('');
   const [runId, setRunId] = useState('');
@@ -125,9 +126,11 @@ export default function IssuedPapers({embedded = false}: {embedded?: boolean}) {
         </select></label> : <p className="issued-empty">当前没有可读取的发行记录。</p>}
         {issued && <div className="study-actions">
           <button className="tonal-button" disabled={busy} onClick={() => void execute(() => reprint(false))}>查看冻结卷面</button>
-          <button className="primary-button" disabled={busy} onClick={() => void execute(() => reprint(true))}>重印或存为 PDF</button>
+          <button className="primary-button" disabled={busy} onClick={() => void execute(() => reprint(true))}>重印纸卷</button>
+          <PdfExportButton key={id} issuanceId={id}/>
         </div>}
       </section>}
+      <PdfExportReturnControls onReturned={id => {selectPaper(id); setRunId(''); catalog.reload();}}/>
       {issued && <section className="issued-panel">
         <div className="issued-panel-heading">
           <h2>回收答卷</h2>
@@ -160,6 +163,8 @@ export default function IssuedPapers({embedded = false}: {embedded?: boolean}) {
           {receipt && <p role="status">已回收第 {receipt.page} 页（核对记录 · 独立性未知）。</p>}
         </> : <p className="issued-empty">当前没有获准回收的答卷原图。</p>}
       </section>}
+      {issued && <IssuedPaperReview key={JSON.stringify([id, runId, originals.length, receipt?.rev])}
+        issuanceId={id} {...(runId ? {runId} : {})}/>}
     </div>
     {issued && view?.paper.issuanceId === id && <IssuedPaperView paper={view.paper} print={view.print}/>}
   </div>;

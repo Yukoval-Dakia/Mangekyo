@@ -1,4 +1,5 @@
 import { useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { CodeTemplateEditor, type CodeTemplate } from './CodeTemplateEditor.tsx';
 import {
   isRecord,
   parseStructuredBankAnswerRows,
@@ -25,6 +26,7 @@ export type CodeQuestionSpec = {
   readonly path: string;
   readonly plainTextWire: boolean;
   readonly starterCode: string;
+  readonly template?: CodeTemplate;
   readonly timeLimitMs?: number;
   readonly memoryLimitMb?: number;
   readonly testCaseCount?: number;
@@ -141,6 +143,13 @@ export function detectCodeQuestion(question: FocusedQuestion): CodeQuestionSpec 
   if (question.kind !== 'bank') return null;
 
   const sandboxConfig = isRecord(question.codeSandbox) ? question.codeSandbox : null;
+  if (typeof sandboxConfig?.templateCode === 'string' && typeof sandboxConfig.slotId === 'string' &&
+      typeof sandboxConfig.path === 'string' && Array.isArray(sandboxConfig.slotIds) &&
+      sandboxConfig.slotIds.length && sandboxConfig.slotIds.every((id): id is string => typeof id === 'string')) {
+    const { slotId, path, templateCode, slotIds } = sandboxConfig;
+    return { language: 'python', slotId, path, plainTextWire: false, starterCode: '',
+      template: { slotId, path, templateCode, slotIds } };
+  }
   const suiteConfig = isRecord(question.codeTestSuite) ? question.codeTestSuite : null;
   const hasExplicitSandbox =
     question.codeSandbox === true ||
@@ -480,13 +489,13 @@ export function CodeSandboxCard({
             {LANGUAGE_LABELS[spec.language]}
             <code>{spec.language}</code>
           </span>
-          <span className="wbv2-code-stat">{lineCount} 行</span>
+          <span className="wbv2-code-stat">{spec.template ? `${spec.template.slotIds.length} 个槽位` : `${lineCount} 行`}</span>
           {spec.timeLimitMs !== undefined && <span className="wbv2-code-stat">限时 {spec.timeLimitMs} ms</span>}
           {spec.memoryLimitMb !== undefined && <span className="wbv2-code-stat">内存 {spec.memoryLimitMb} MB</span>}
           {spec.testCaseCount !== undefined && <span className="wbv2-code-stat">{spec.testCaseCount} 个用例</span>}
         </div>
 
-        {!submitted && (
+        {!submitted && !spec.template && (
           <div className="wbv2-code-tools" role="toolbar" aria-label="代码编辑辅助操作">
             <button
               type="button"
@@ -529,7 +538,10 @@ export function CodeSandboxCard({
         )}
       </header>
 
-      {!submitted ? (
+      {spec.template ? (
+        <CodeTemplateEditor template={spec.template} answer={submitted ? (submittedRawAnswer ?? '') : rawAnswer}
+          disabled={disabled} {...(submitted ? {} : { onChange: onRawAnswerChange })} />
+      ) : !submitted ? (
         <div className="wbv2-code-editor-wrap">
           <label htmlFor={editorId} className="visually-hidden">
             {LANGUAGE_LABELS[spec.language]} 代码编辑器

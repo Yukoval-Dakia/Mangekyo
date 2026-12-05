@@ -128,12 +128,12 @@ export function mapDisplayedQuestionNumbers(questions: readonly { readonly id: s
   return questions.flatMap((item, index) => displayedItemIds.includes(item.id) ? [index + 1] : []);
 }
 
-export function extractProbabilisticForecastInputs<TFact>(
+export function extractProbabilisticForecastInputs<TFact, TTick extends string = string, TPaper extends string = string>(
   entries: readonly {
-    readonly view: { readonly kind: string; readonly effectiveTick?: string };
+    readonly view: { readonly kind: string; readonly effectiveTick?: TTick };
     readonly forecast: {
       readonly estimate: { readonly kind: string; readonly probability?: number; readonly crossingAt?: string; readonly bucket?: { readonly kcId?: string } };
-      readonly input: { readonly observedThrough: string; readonly target: { readonly paper: { readonly id: string }; readonly itemId: string } };
+      readonly input: { readonly observedThrough: TTick; readonly target: { readonly paper: { readonly id: TPaper }; readonly itemId: string } };
     };
     readonly facts: TFact;
   }[],

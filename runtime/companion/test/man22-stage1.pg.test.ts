@@ -226,7 +226,7 @@ studioPgTest('C5 LearnerContextAssembler enforces memoryHold, surface masks, tur
   expect(jitCounter).toBeDefined();
   const jitRes = await prepareFirstTurnJit(
     db, studioLearner, jitTurnId,
-    { sessionId: id('jit-sess'), caseId: 'companion', parentId: null, answer: '请讲等差数列', workspaceRevision: '00000000-0000-4000-8000-000000000002', accountRevision: '00000000-0000-4000-8000-000000000001', accountConfirmation: 1, model: 'fixture-model', baseUrl: 'http://127.0.0.1:1/v1' } as never,
+    { sessionId: id('jit-sess'), caseId: 'companion', parentId: null, answer: '请讲等差数列', workspaceRevision: '00000000-0000-4000-8000-000000000002', accountRevision: '00000000-0000-4000-8000-000000000001', accountConfirmation: 1, model: 'fixture-model', baseUrl: 'http://127.0.0.1:1/v1' },
     jitRoute, jitCounter!,
     { maySend: () => true, authorize: async () => {} },
   );

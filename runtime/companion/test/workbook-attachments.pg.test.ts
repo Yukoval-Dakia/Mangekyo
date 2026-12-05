@@ -26,7 +26,9 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
   const seenResearch: { attachments?: WorkbookAttachmentEvidence[] }[] = [], seenGrading: (readonly WorkbookAttachmentEvidence[] | undefined)[] = [];
   const releaseRef = { id: factId(stableId('workbook-paper', 'paper-attach-001')), rev: 1 as Revision };
   const paperDraft = { requestId: 'paper-attach-001', title: '单题拍照综合卷', questions: [{ kind: 'numeric' as const, prompt: '求 6 × 7', answer: 42, tolerance: 0 }, { kind: 'rubric' as const, prompt: '写推导', rubric: '写出关键步' }] };
-  const rawRelease = { items: [{ itemId: 'q2', promptRef: releaseRef, slots: [{ slotId: 'main', schemaVersion: '1', fields: [{ path: '', kind: 'attachment' as const }] }], criteria: [{ criterionId: 'steps', inputs: [{ slotId: 'main', path: '' }], evaluator: workbookTextEvaluator, maximum: 5, source: { kind: 'product-rubric' as const, ref: releaseRef, path: '/questions/1/rubric' }, missingEvidence: 'insufficient-evidence' as const, parameters: { routeId: 'vision-route-v1' } }] }] };
+  const constraints = { moduleScope: '力学', requiredActor: '小球',
+    criterionRef: { steps: { paragraphId: 'p1', charSpan: [1, 3] } }, paragraphs: { p1: '写推导' } };
+  const rawRelease = { items: [{ itemId: 'q2', promptRef: releaseRef, slots: [{ slotId: 'main', schemaVersion: '1', fields: [{ path: '', kind: 'attachment' as const }] }], criteria: [{ criterionId: 'steps', inputs: [{ slotId: 'main', path: '' }], evaluator: workbookTextEvaluator, maximum: 5, source: { kind: 'product-rubric' as const, ref: releaseRef, path: '/questions/1/rubric' }, missingEvidence: 'insufficient-evidence' as const, parameters: { routeId: 'vision-route-v1', ...constraints } }] }] };
   const frozenItem = prepareWorkbookRelease(rawRelease, releaseRef.id, workbookDraft(paperDraft)).items[0]!;
   const ref = (tail: string) => ({ id: factId('01ARZ3NDEKTSV4RRFFQ69G5F' + tail), rev: 1 as Revision });
   const sampleRef = ref('20'), submissionRef = ref('21'), witnessRef = ref('22'), receiptRef = ref('23');
@@ -49,7 +51,11 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
         witness: { ref: witnessRef, origin: 'independent-solution', releaseRef, frozenItem, requiredSampleRefs: [sampleRef], requiredCoverage: [{ kind: 'normal', criterionId: 'steps', sampleRef }, { kind: 'partial', criterionId: 'steps', sampleRef, applies: false }, { kind: 'negative', criterionId: 'steps', sampleRef, applies: false }] },
         samples: [{ sample: { sampleRef, expected: sampleOutcome, submission: { releaseRef, submissionRef, answers: [{ itemId: 'q2', slotId: 'main', path: '', schemaVersion: '1', value: { kind: 'attachment', ref: ref('24') } }] } }, run: { state: 'completed', witnessRef, sampleRef, receiptRef, evaluators: [{ criterionId: 'steps', evaluator: workbookTextEvaluator }], actual: sampleOutcome } }],
       } : null,
-      resolveAssessmentRoute: async routeId => routeId === 'vision-route-v1' ? { id: routeId, reserve: async () => true, score: async input => { seenGrading.push(input.attachments); return { state: 'scored', earned: 5, feedback: '手写推导完整。', quote: '关键步骤正确', reportedModel: 'vision-v1' }; } } : null,
+      resolveAssessmentRoute: async routeId => routeId === 'vision-route-v1' ? { id: routeId, reserve: async () => true, score: async input => {
+        expect(input).toMatchObject(constraints);
+        seenGrading.push(input.attachments);
+        return { state: 'scored', earned: 5, feedback: '手写推导完整。', quote: '关键步骤正确', reportedModel: 'vision-v1' };
+      } } : null,
     });
     const studio = await startStudioHttp(db, { workbook: openWorkbook(db, activity, { capture, assessment, onResearchFactsChanged: research.workbookChanged }), intake: openIntake(db, capture, content), research });
     origin = studio.origin; api = studioJsonApi<Record<string, unknown>>(origin);
@@ -128,7 +134,9 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
     expect((await api('PUT', `/api/papers/${paperId}/attempts/${attempt.id}/research-permission`, { requestId: 'res-perm-001', revision: 1, allowed: true })).status).toBe(200);
     await drainWork();
     const readAttempt = async () => ((await api('GET', `/api/papers/${paperId}`)).body.attempts as { id: string; formalAssessment?: { state: string }; questionAttachments?: Record<string, { originalId: string }[]> }[]).find(i => i.id === attempt.id)!;
-    expect((await readAttempt()).formalAssessment?.state).toBe('complete');
+    expect((await readAttempt()).formalAssessment).toMatchObject({ state: 'complete', criteria: [
+      { itemId: 'q2', materialAnchors: [{ criterionRef: 'steps', paragraphId: 'p1', charSpan: [1, 3], excerpt: '推导' }] },
+    ] });
     expect(seenResearch).toHaveLength(1);
     expect(seenResearch[0]?.attachments).toEqual([{ originalId: png.originalId, rev: 1, url: png.url, mimeType: 'image/png' }]);
     const wsId = ((await api('GET', `/api/papers/${paperId}/attempts/${attempt.id}/research`)).body.worksheet as { id: string }).id;

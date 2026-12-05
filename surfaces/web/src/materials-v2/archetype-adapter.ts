@@ -1,5 +1,6 @@
 import { paperPracticePath } from '../builtin-packs';
 import { formatIsoDate } from '../shared/format-time';
+import { isQuestionStructure } from '../iqdb.tsx';
 import { isRecord, isUlid, readSafeInt, readTrimmed } from '../shared/safe-values';
 import type {
   BankQuestionStatus,
@@ -149,6 +150,10 @@ function normalizeStatus(rawStatus: string): BankQuestionStatus {
     : 'needs_verification';
 }
 
+function practiceRefsOf(refs: readonly { readonly id: string; readonly rev: number }[] | undefined): readonly { readonly id: string; readonly rev: number }[] {
+  return (refs ?? []).filter((ref): ref is { readonly id: string; readonly rev: number } => typeof ref?.id === 'string' && typeof ref.rev === 'number');
+}
+
 export function normalizeBankQuestions(
   rawQuestions: readonly RawBankQuestion[] | undefined,
 ): NormalizedBankQuestion[] {
@@ -174,6 +179,12 @@ export function normalizeBankQuestions(
       ...(hasExplicitMastery ? { mastery: normalizeMastery(item.mastery, item.state) } : {}),
       ...(sourceLabel ? { sourceLabel } : {}),
       ...(dateLabel ? { dateLabel } : {}),
+      ...(item.compound && item.compound.partCount > 0 ? { compound: {
+        key: item.compound.key, partCount: item.compound.partCount,
+        practiceRefs: practiceRefsOf(item.compound.practiceRefs),
+        readyCount: typeof item.compound.readyCount === 'number' ? item.compound.readyCount : 0,
+      } } : {}),
+      ...(isQuestionStructure(item.structure) ? { structure: item.structure, summary: item.structure.summary } : {}),
     });
   }
   return results;

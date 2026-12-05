@@ -5,6 +5,16 @@ import { compareText } from './content-guard.ts';
 import { choice, compact, fields, list, pageId, record, requireIso, revision, text } from './parse.ts';
 
 export const calcHandlePattern = /^@calc_[a-zA-Z0-9_-]{1,64}$/;
+export const calcArtifactFactType = 'activity.calcArtifact';
+
+// Older presentation views describe the operation in their title, nodes or prediction.
+export function requiresSandboxCalculation(view: JsonObject, prediction: string | null): boolean {
+  const text = JSON.stringify([view, prediction]).normalize('NFKC');
+  const electronics = /(?:\b(?:ne|lm)?555\b|三极管|晶体管|transistor)/i.test(text);
+  const output = /电平|输出|迟滞|翻转|导通|截止|饱和|引脚|output|pin|hysteresis/i.test(text);
+  return (electronics && output) || /最小二乘|线性拟合|拟合直线|least[ _-]?squares|linear[ _-]?fit/i.test(text)
+    || (/实验|测量|描点/.test(text) && /拟合|回归/.test(text));
+}
 export const calcOutputSha256Pattern = /^[a-f0-9]{64}$/;
 export const calcMediaKinds = ['table_json', 'series_json', 'svg_plot', 'png_plot'] as const;
 export const calcSpoilerForbiddenKeys = [

@@ -109,6 +109,7 @@ export type SubmitAttemptBody = {
   confidence?: Record<string, number>;
   paperRev?: number;
   preSubmitRevisions?: readonly PreSubmitRevisionPayload[];
+  assessmentConsent?: 'send-question-answer-rubric' | string[];
 };
 export function submitAttempt(paperId: string, body: SubmitAttemptBody) {
   return api<WorkbookV2Detail>(`/papers/${enc(paperId)}/attempts`, { method: 'POST', body });

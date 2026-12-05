@@ -6,12 +6,14 @@ import { intakeAnswerReference, intakeAnswerReferenceId, intakeAnswerReferenceTy
 import { openQuestionForRelease, readQuestionState } from '@mangekyo/module-content/facts/question-release';
 import { evaluateBankCriterion, isCodeTestSuiteCriterion, isLocalQuestionCriterion, validateBankItem } from './question-assessment.ts';
 import { assessmentSubmission, type AssessmentAnswerValue, type AssessmentRelease } from './assessment-values.ts';
+import { assessPaperProcess, wisePaperFeedback, type PaperProcessAssessment } from './paper-process-assessment.ts';
 
 type Question = NonNullable<ReturnType<typeof intakeDocument>['extraction']['drafts']>['questions'][number];
 type Item = AssessmentRelease['items'][number];
 type Grades = {
   intake: Pick<FactRef, 'id' | 'rev'>;
   references: readonly { draftId: string; rev: number }[];
+  process?: readonly { readonly page: number; readonly assessment: PaperProcessAssessment; readonly feedback?: string }[];
   items: readonly {
     draftId: string; number: string; question: Pick<FactRef, 'id' | 'rev'>;
     verdict: 'correct' | 'incorrect'; basis: 'confirmed-reference' | 'verified-question';
@@ -25,7 +27,7 @@ type Evidence = {
   | { basis: 'confirmed-reference'; choice: boolean; answer: string | null; reference: string; referenceRev: number }
   | { basis: 'verified-question'; release: AssessmentRelease; submission: ReturnType<typeof assessmentSubmission> }
 );
-export type CapturedPaperGradeInput = { intake: Grades['intake']; evidence: Evidence[] };
+export type CapturedPaperGradeInput = { intake: Grades['intake']; evidence: Evidence[]; process?: NonNullable<Grades['process']> };
 
 const forLearning = (fact: { purpose: readonly string[] }) => fact.purpose.includes('teaching') || fact.purpose.includes('all');
 
@@ -129,11 +131,22 @@ export async function gatherCapturedPaperGrades(read: ReadContext, documentId: F
   if (!source.extraction.drafts?.questions.length || source.extraction.status === 'pending') return { intake, evidence };
   const material = await read.fact(source.materialId, { mode: 'following' });
   if (material.type !== materialType || !forLearning(material)) return { intake, evidence };
+  const process = source.extraction.paperProcess?.map(page => {
+    const assessment = assessPaperProcess(page);
+    const feedback = wisePaperFeedback(assessment);
+    return { page: page.page, assessment, ...(feedback ? { feedback } : {}) };
+  });
   for (const row of source.extraction.drafts.questions) {
+    const page = source.extraction.paperProcess?.find(page => page.page === (row.pageNumber ?? 1));
+    if (!row.studentAnswer.learnerCorrected && page) {
+      const question = page.questions.find(question => question.number === row.questionNumber);
+      if (page.state === 'blurred' || question?.steps.some(step =>
+        step.ink !== 'student' || step.trace !== 'clear')) continue;
+    }
     const input = await gradeInput(read, intake, material.ref.id, row, questionIds);
     if (input) evidence.push(input);
   }
-  return { intake, evidence };
+  return { intake, evidence, ...(process?.length ? { process } : {}) };
 }
 
 export function deriveCapturedPaperGrade(input: CapturedPaperGradeInput) {
@@ -159,7 +172,9 @@ export function deriveCapturedPaperGrade(input: CapturedPaperGradeInput) {
     }
     items.push({ draftId, number, question, basis, verdict: correct ? 'correct' : 'incorrect' });
   }
-  return { kind: 'value' as const, value: { intake: input.intake, references, items } satisfies Grades };
+  return { kind: 'value' as const, value: { intake: input.intake, references, items,
+    ...(input.process === undefined ? {} : { process: input.process }),
+  } satisfies Grades };
 }
 
 export type CapturedPaperGrades = Grades;

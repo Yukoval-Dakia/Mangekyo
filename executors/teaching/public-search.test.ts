@@ -5,16 +5,26 @@ import { bodyOf, chatReply, deps, toolCall, watchFetch } from './test/chat.ts';
 it('blocks private search fragments and continues the reply when the audit times out', async () => {
   const approved = '高中圆周运动受力分析';
   const queries = ['张三 圆周运动', '沿弧走 圆周运动', '72分 圆周运动', 'TOKEN42 friction', '私人资料甲', '物理审核超时', approved];
+  const audited: string[] = [];
   let round = 0;
+  let auditTimeout = new AbortController();
   const realTimeout = AbortSignal.timeout.bind(AbortSignal);
-  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => ms === 8_000 ? AbortSignal.abort() : realTimeout(ms));
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+    if (ms !== 8_000) return realTimeout(ms);
+    auditTimeout = new AbortController();
+    return auditTimeout.signal;
+  });
   onTestFinished(() => { timeout.mockRestore(); });
   const send = watchFetch().mockImplementation(async (url, init) => {
     if (url === 'https://api.exa.ai/search') return Response.json({ results: [] });
     const body = bodyOf(init);
     if (body.messages[0].content.startsWith('判断检索词')) {
       const { query } = JSON.parse(body.messages[1].content);
-      if (query === '物理审核超时' && init?.signal?.aborted) throw init.signal.reason;
+      audited.push(query);
+      if (query === '物理审核超时') {
+        auditTimeout.abort(new DOMException('Public search audit timed out', 'TimeoutError'));
+        init?.signal?.throwIfAborted();
+      }
       return chatReply(query === '私人资料甲' ? 'DENY' : 'ALLOW');
     }
     const query = queries[round++];
@@ -25,5 +35,6 @@ it('blocks private search fragments and continues the reply when the audit times
     tools: { allowSearch: true, checkPublicQuery: true, exaApiKey: 'fixture' },
   });
   const sent = send.mock.calls.filter(([url]) => url === 'https://api.exa.ai/search').map(([, init]) => bodyOf(init).query);
+  expect(audited).toEqual(['私人资料甲', '物理审核超时', approved]);
   expect([sent, result.message]).toEqual([[approved], '已查证。']);
 });
