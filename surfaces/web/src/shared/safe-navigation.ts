@@ -63,11 +63,3 @@ export function handleInternalLinkClick(
   event.preventDefault();
   onNavigate(target);
 }
-
-export function createInternalLinkClickHandler(
-  href: string,
-  onNavigate?: (target: string) => void,
-  requireSafe = true,
-): (event: MouseEvent<HTMLAnchorElement>) => void {
-  return (event) => handleInternalLinkClick(event, href, onNavigate, requireSafe);
-}

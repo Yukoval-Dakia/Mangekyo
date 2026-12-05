@@ -1,13 +1,6 @@
 import { readSseFrames, SseParseError, type SseFrame } from '@mangekyo/kernel/sse-parser';
 import { mountQuery, type PartialMountPermissions } from './presentation/mount-coverage.ts';
 import { bindDeletionWatermark, guardedPath, recordNewSubmission, synchronizeDeletion, verifyGenerationReceipt } from './deletion-watermark';
-export interface TeachingCase {
-  id: string;
-  title: string;
-  description: string;
-  question: string;
-  initialAnswer: string;
-}
 
 export type ProviderProtocol = "openai" | "anthropic";
 
@@ -883,10 +876,6 @@ export interface OnboardingRunResult {
   links: { today: string; graph: string; bank: string };
 }
 
-export function onboardingStatus() {
-  return api<OnboardingStatus>('/onboarding/status', { cache: 'no-store' });
-}
-
 export function undoOnboarding(undoToken: string) {
   return api<{ ok: true; status: 'undone'; revertedCount: number }>('/onboarding/undo', {
     method: 'POST',
@@ -1018,16 +1007,6 @@ export interface RecordFlowView {
   nextActions: readonly RecordFlowNextAction[];
   readonly provenance?: readonly RecordFlowProvenance[];
   readonly derived?: readonly RecordFlowProvenance[];
-}
-
-export interface WorkspaceRecordFlowSummary {
-  masteryLevel?: RecordFlowMasteryLevel;
-  errorStageCount: number;
-  attemptCount: number;
-  discussionCount: number;
-  neighborCount: number;
-  conceptTags: readonly string[];
-  readonly originLabel?: string;
 }
 
 export function workspaceRecordFlow(id: string, signal?: AbortSignal) {

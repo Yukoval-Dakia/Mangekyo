@@ -1,20 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  artifactNodes,
-  compileArtifact,
-  operationLocks,
-  type Answer,
-  type ArtifactAction,
-  type ArtifactIntentV1,
-  type ArtifactMount,
-  type ArtifactVisualMode,
-  type HostStateV1,
-  type Interaction,
-  type InteractiveArtifact,
-  type InteractiveNodeV2,
-  type MangekyoBridge,
-  type PivotActionsNodeV2,
-  type ViewNode,
+  artifactNodes, compileArtifact, operationLocks,
+  type Answer, type ArtifactAction, type ArtifactIntentV1, type ArtifactMount, type ArtifactVisualMode,
+  type HostStateV1, type Interaction, type InteractiveArtifact, type InteractiveNodeV2,
+  type MangekyoBridge, type PivotActionsNodeV2, type ViewNode,
 } from '../../../shared/presentation/index.ts';
 import { requestId } from '../api.ts';
 import { SceneFigure, CurveFigure, type Reading } from './graphics.tsx';
@@ -22,20 +11,12 @@ import type { editorDrafts } from './editor-draft.ts';
 import { Asset, Audition, type ResolveAsset } from './media.tsx';
 import { ShadowLoop } from './ShadowLoop.tsx';
 import {
-  CalcBindingStrip,
-  extractCalcBindingsFromUnknown,
-  type CalcArtifactBinding,
-  type CalcBindingsFreezeVerification,
+  CalcBindingStrip, extractCalcBindingsFromUnknown,
+  type CalcArtifactBinding, type CalcBindingsFreezeVerification,
 } from './CalcBindingBadge.tsx';
 import {
-  AnnotatedTextNodeV2Renderer,
-  ChecklistNodeV2Renderer,
-  CompareTableNodeV2Renderer,
-  GraphNodeV2Renderer,
-  PivotActionsNodeV2Renderer,
-  PlotNodeV2Renderer,
-  PredictGateBar,
-  TimelineNodeV2Renderer,
+  AnnotatedTextNodeV2Renderer, ChecklistNodeV2Renderer, CompareTableNodeV2Renderer, GraphNodeV2Renderer,
+  PivotActionsNodeV2Renderer, PlotNodeV2Renderer, PredictGateBar, TimelineNodeV2Renderer,
 } from './NativeKit.tsx';
 import { MicroCanvasFrame } from './MicroCanvasFrame.tsx';
 import { useVisualMode } from './visual-mode.ts';
@@ -66,103 +47,28 @@ export interface ArtifactViewProps {
 }
 
 function fallback(input: unknown) {
-  if (
-    input &&
-    typeof input === 'object' &&
-    'fallback' in input &&
-    typeof input.fallback === 'string'
-  ) {
+  if (input && typeof input === 'object' && 'fallback' in input && typeof input.fallback === 'string') {
     const text = input.fallback.slice(0, 2048);
     if (text.trim()) return text;
   }
   return '此版本暂时无法显示互动内容。';
 }
-export function ArtifactView({
-  view,
-  mount,
-  onAction,
-  onRangeChange, hideTitle,
-  resolveAsset,
-  hostState, saved, unavailable, drafts,
-  calcBindings, calcVerification,
-  sessionId,
-  visualMode,
-  bridgeState,
-  onBridgeStateChange,
-  onBridgeSubmit,
-  onPivotAction,
-  calcSnapshots,
-  readOnly,
-}: ArtifactViewProps) {
+
+type MountedArtifactProps = Omit<ArtifactViewProps, 'mount'> & { mount: ArtifactMount };
+
+export function ArtifactView(props: ArtifactViewProps) {
+  const { mount } = props;
   if (
-    !mount ||
-    typeof mount.mountId !== 'string' ||
-    !/^[A-Za-z0-9_-]{1,100}$/.test(mount.mountId) ||
-    !Number.isSafeInteger(mount.stateRev) ||
-    mount.stateRev < 0
-  )
+    !mount || typeof mount.mountId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(mount.mountId) ||
+    !Number.isSafeInteger(mount.stateRev) || mount.stateRev < 0
+  ) {
     return <p role="status">此活动当前不可用。</p>;
-  return (
-    <Revision
-      key={mount.mountId}
-      drafts={drafts} unavailable={unavailable} saved={saved} view={view}
-      mount={mount}
-      sessionId={sessionId}
-      hostState={hostState}
-      onAction={onAction}
-      onRangeChange={onRangeChange} hideTitle={hideTitle}
-      resolve={resolveAsset}
-      calcBindings={calcBindings}
-      calcVerification={calcVerification}
-      visualMode={visualMode}
-      bridgeState={bridgeState}
-      onBridgeStateChange={onBridgeStateChange}
-      onBridgeSubmit={onBridgeSubmit}
-      onPivotAction={onPivotAction}
-      calcSnapshots={calcSnapshots}
-      readOnly={readOnly}
-    />
-  );
+  }
+  return <Revision key={mount.mountId} {...props} mount={mount} />;
 }
 
-function Revision({
-  view,
-  mount,
-  hostState,
-  onAction,
-  onRangeChange, hideTitle,
-  resolve, saved, unavailable, drafts,
-  calcBindings, calcVerification,
-  sessionId,
-  visualMode,
-  bridgeState,
-  onBridgeStateChange,
-  onBridgeSubmit,
-  onPivotAction,
-  calcSnapshots,
-  readOnly,
-}: {
-  drafts: ArtifactViewProps["drafts"];
-  saved: ArtifactViewProps["saved"];
-  unavailable: ArtifactViewProps["unavailable"];
-  view: unknown;
-  mount: ArtifactMount;
-  hostState: HostStateV1 | undefined;
-  onAction: ArtifactViewProps['onAction'];
-  onRangeChange: ArtifactViewProps['onRangeChange'];
-  hideTitle: ArtifactViewProps['hideTitle'];
-  resolve: ResolveAsset | undefined;
-  calcBindings: ArtifactViewProps['calcBindings'];
-  calcVerification: ArtifactViewProps['calcVerification'];
-  sessionId: string | undefined;
-  visualMode: ArtifactViewProps['visualMode'];
-  bridgeState: ArtifactViewProps['bridgeState'];
-  onBridgeStateChange: ArtifactViewProps['onBridgeStateChange'];
-  onBridgeSubmit: ArtifactViewProps['onBridgeSubmit'];
-  onPivotAction: ArtifactViewProps['onPivotAction'];
-  calcSnapshots: ArtifactViewProps['calcSnapshots'];
-  readOnly: ArtifactViewProps['readOnly'];
-}) {
+function Revision(props: MountedArtifactProps) {
+  const { view, mount, hideTitle, calcBindings, calcVerification, visualMode } = props;
   const globalVisualMode = useVisualMode(visualMode);
   const [expandedInSimple, setExpandedInSimple] = useState(false);
   const result = useMemo(() => compileArtifact(view), [view]);
@@ -175,7 +81,7 @@ function Revision({
     if (result.ok) setPrevious(result.view);
   }, [result]);
   const definition = result.ok ? result.view : previous;
-  if (!definition)
+  if (!definition) {
     return (
       <section className="av-sheet" aria-label="活动文字版">
         <h2>活动文字版</h2>
@@ -185,6 +91,7 @@ function Revision({
         )}
       </section>
     );
+  }
   const effectiveMode = visualMode ?? (definition.version === 2 ? definition.visualMode : undefined) ?? globalVisualMode;
   const hasComplexVisual = definition.version === 2 && definition.sections.some((sec) =>
     sec.nodes.some((n) => n.kind === 'micro_canvas' || n.kind === 'plot' || n.kind === 'graph'),
@@ -198,9 +105,7 @@ function Revision({
         </p>
         <div className="av-simple-actions">
           <span className="av-tone-chip av-tone-muted">简洁纯文模式</span>
-          <button type="button" className="tonal-button" onClick={() => setExpandedInSimple(true)}>
-            展开交互图解
-          </button>
+          <button type="button" className="tonal-button" onClick={() => setExpandedInSimple(true)}>展开交互图解</button>
         </div>
       </section>
     );
@@ -208,22 +113,11 @@ function Revision({
   return (
     <Editor
       key={JSON.stringify([definition.id, definition.revision, mount.stateRev])}
-      mount={mount}
-      sessionId={sessionId}
-      hostState={hostState}
-      drafts={drafts} unavailable={unavailable} saved={saved} view={definition}
-      onAction={onAction}
-      onRangeChange={onRangeChange} hideTitle={hideTitle}
-      resolve={resolve}
+      {...props}
+      view={definition}
       alternative={result.ok ? undefined : definition.fallback}
       calcBindings={effectiveCalcBindings}
       calcVerification={effectiveCalcVerification}
-      bridgeState={bridgeState}
-      onBridgeStateChange={onBridgeStateChange}
-      onBridgeSubmit={onBridgeSubmit}
-      onPivotAction={onPivotAction}
-      calcSnapshots={calcSnapshots}
-      readOnly={readOnly}
     />
   );
 }
@@ -236,43 +130,10 @@ function initial(n: Control): Answer {
 }
 
 function Editor({
-  mount,
-  hostState,
-  view,
-  onAction,
-  onRangeChange, hideTitle,
-  resolve,
-  alternative, saved, unavailable, drafts,
-  calcBindings, calcVerification,
-  sessionId,
-  bridgeState,
-  onBridgeStateChange,
-  onBridgeSubmit,
-  onPivotAction,
-  calcSnapshots,
-  readOnly,
-}: {
-  drafts: ArtifactViewProps["drafts"];
-  saved: ArtifactViewProps["saved"];
-  unavailable: ArtifactViewProps["unavailable"];
-  mount: ArtifactMount;
-  hostState: HostStateV1 | undefined;
-  alternative: string | undefined;
-  view: InteractiveArtifact;
-  onAction: ArtifactViewProps['onAction'];
-  onRangeChange: ArtifactViewProps['onRangeChange'];
-  hideTitle: ArtifactViewProps['hideTitle'];
-  resolve: ResolveAsset | undefined;
-  calcBindings: ArtifactViewProps['calcBindings'];
-  calcVerification: ArtifactViewProps['calcVerification'];
-  sessionId: string | undefined;
-  bridgeState: ArtifactViewProps['bridgeState'];
-  onBridgeStateChange: ArtifactViewProps['onBridgeStateChange'];
-  onBridgeSubmit: ArtifactViewProps['onBridgeSubmit'];
-  onPivotAction: ArtifactViewProps['onPivotAction'];
-  calcSnapshots: ArtifactViewProps['calcSnapshots'];
-  readOnly: ArtifactViewProps['readOnly'];
-}) {
+  mount, hostState, view, onAction, onRangeChange, hideTitle, resolveAsset: resolve,
+  alternative, saved, unavailable, drafts, calcBindings, calcVerification, sessionId,
+  bridgeState, onBridgeStateChange, onBridgeSubmit, onPivotAction, calcSnapshots, readOnly,
+}: Omit<MountedArtifactProps, 'view' | 'visualMode'> & { view: InteractiveArtifact; alternative: string | undefined }) {
   const locks = operationLocks(view, mount, hostState);
   for (const [id, reason] of Object.entries(unavailable ?? {})) locks.set(id, reason);
   const nodes = artifactNodes(view);
@@ -397,72 +258,34 @@ function Editor({
       case 'plot':
         return (
           <PlotNodeV2Renderer
-            node={n}
-            bridge={bridge}
-            globalDetents={view.version === 2 ? view.detents : undefined}
-            gateUnlocked={gateUnlocked}
+            node={n} bridge={bridge} globalDetents={view.version === 2 ? view.detents : undefined}
+            gateUnlocked={gateUnlocked} onSkipGate={() => setGateUnlocked(true)}
             onUnlockGate={(guess) => {
               setGateUnlocked(true);
               bridge.setState({ [`${n.id}:prediction`]: guess });
             }}
-            onSkipGate={() => setGateUnlocked(true)}
           />
         );
-      case 'graph':
-        return <GraphNodeV2Renderer node={n} />;
-      case 'annotatedText':
-        return <AnnotatedTextNodeV2Renderer node={n} bridge={bridge} />;
-      case 'timeline':
-        return <TimelineNodeV2Renderer node={n} bridge={bridge} />;
-      case 'checklist':
-        return <ChecklistNodeV2Renderer node={n} bridge={bridge} />;
-      case 'pivot_actions':
-        return <PivotActionsNodeV2Renderer node={n} onPivotAction={onPivotAction} />;
+      case 'graph': return <GraphNodeV2Renderer node={n} />;
+      case 'annotatedText': return <AnnotatedTextNodeV2Renderer node={n} bridge={bridge} />;
+      case 'timeline': return <TimelineNodeV2Renderer node={n} bridge={bridge} />;
+      case 'checklist': return <ChecklistNodeV2Renderer node={n} bridge={bridge} />;
+      case 'pivot_actions': return <PivotActionsNodeV2Renderer node={n} onPivotAction={onPivotAction} />;
       case 'micro_canvas':
-        return (
-          <MicroCanvasFrame
-            node={n}
-            bridge={bridge}
-            calcSnapshots={effectiveCalcSnapshots}
-            locked={Boolean(readOnly || locks.has(n.id))}
-          />
-        );
-      case 'text':
-        return <p>{n.text}</p>;
-      case 'steps':
-        return (
-          <ol className="av-steps">
-            {n.items.map((s, i) => (
-              <li key={i}>{s}</li>
-            ))}
-          </ol>
-        );
+        return <MicroCanvasFrame node={n} bridge={bridge} calcSnapshots={effectiveCalcSnapshots} locked={Boolean(readOnly || locks.has(n.id))} />;
+      case 'text': return <p>{n.text}</p>;
+      case 'steps': return <ol className="av-steps">{n.items.map((s, i) => <li key={i}>{s}</li>)}</ol>;
       case 'scene':
-        return (
-          <SceneFigure
-            node={n}
-            read={read}
-            locks={locks}
-            equivalents={equivalents}
-            advance={(id, objectId) => move(id, read(id).index + 1, objectId)}
-          />
-        );
+        return <SceneFigure node={n} read={read} locks={locks} equivalents={equivalents} advance={(id, objectId) => move(id, read(id).index + 1, objectId)} />;
       case 'stepControl': {
         const object = stepTargets.get(n.target)!;
         const { range, index } = read(object.source);
         return (
-          <button
-            type="button"
-            className="tonal-button"
-            disabled={locks.has(range.id) || index + 1 >= range.values.length}
-            onClick={() => move(range.id, index + 1, object.id)}
-          >
-            {n.label}
-          </button>
+          <button type="button" className="tonal-button" disabled={locks.has(range.id) || index + 1 >= range.values.length}
+            onClick={() => move(range.id, index + 1, object.id)}>{n.label}</button>
         );
       }
-      case 'curve':
-        return <CurveFigure node={n} reading={read(n.source)} />;
+      case 'curve': return <CurveFigure node={n} reading={read(n.source)} />;
       case 'compare': {
         if ('dimensions' in n) {
           return <CompareTableNodeV2Renderer node={n} />;
@@ -490,20 +313,12 @@ function Editor({
         return (
           <label className="av-range">
             {n.label}
-            <output>
-              {n.values[index]} {n.unit}
-            </output>
+            <output>{n.values[index]} {n.unit}</output>
             <input
-              type="range"
-              disabled={locks.has(n.id)}
-              min="0"
-              max={n.values.length - 1}
-              value={index}
+              type="range" disabled={locks.has(n.id)} min="0" max={n.values.length - 1} value={index}
               aria-valuetext={n.values[index] + ' ' + n.unit}
               onChange={(e) => move(n.id, Number(e.target.value))}
-              onPointerUp={() => settle(n.id)}
-              onKeyUp={() => settle(n.id)}
-              onBlur={() => settle(n.id)}
+              onPointerUp={() => settle(n.id)} onKeyUp={() => settle(n.id)} onBlur={() => settle(n.id)}
             />
           </label>
         );
@@ -513,12 +328,8 @@ function Editor({
         return (
           <label>
             {n.label}
-            <textarea
-              rows={2}
-              maxLength={4096}
-              value={a?.kind === 'text' ? a.text : ''}
-              onChange={(e) => update(n.id, { kind: 'text', text: e.target.value })}
-            />
+            <textarea rows={2} maxLength={4096} value={a?.kind === 'text' ? a.text : ''}
+              onChange={(e) => update(n.id, { kind: 'text', text: e.target.value })} />
           </label>
         );
       }
@@ -606,16 +417,7 @@ function Editor({
           </div>
         );
       case 'action':
-        return (
-          <button
-            type="button"
-            disabled={locks.has(n.id)}
-            className="primary-button"
-            onClick={() => dispatch(n)}
-          >
-            {n.label}
-          </button>
-        );
+        return <button type="button" disabled={locks.has(n.id)} className="primary-button" onClick={() => dispatch(n)}>{n.label}</button>;
     }
   }
   if (alternative !== undefined)

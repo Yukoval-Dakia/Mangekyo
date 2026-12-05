@@ -411,7 +411,7 @@ function App() {
     }
   }
   else if (path === '/notes') content = <Organizer key={path} section="notes" materials={library.data?.materials ?? []} />;
-  else if (path === '/studio-critique') content = <StudioCritiqueSurface key={surfaceKey} />;
+  else if (path === '/studio-critique' || path === '/studio/critique') content = <StudioCritiqueSurface key={surfaceKey} />;
   else if (path.startsWith('/materials/saved/'))
     content = (
       <SavedMaterial

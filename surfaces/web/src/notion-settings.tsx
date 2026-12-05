@@ -11,57 +11,37 @@ type Root = { kind: 'page' | 'data-source'; id: string };
 type Recipient = { id: string; purpose: string; label?: string };
 type Source = { id: string; rev: number; accessEpoch?: string; purpose?: string[] };
 type Selection = {
-  selectionId: string;
-  epoch: string;
-  active: boolean;
-  label: string;
-  root: Root;
-  preset: Preset;
-  recipients: Recipient[];
-  sources: Source[];
-  remote: 'rest' | 'mcp';
+  selectionId: string; epoch: string; active: boolean; label: string; root: Root; preset: Preset;
+  recipients: Recipient[]; sources: Source[]; remote: 'rest' | 'mcp';
 };
 type OAuthStatus = {
-  state: 'none' | 'connected' | 'reauth_required' | 'disconnecting';
-  connected: boolean;
-  workspaceName?: string;
-  workspaceId?: string;
-  connectedAt?: string;
-  endpoint: string;
-  revision?: string;
+  state: 'none' | 'connected' | 'reauth_required' | 'disconnecting'; connected: boolean;
+  workspaceName?: string; workspaceId?: string; connectedAt?: string; endpoint: string; revision?: string;
 };
 type RestStatus = {
-  hasClientConfig: boolean;
-  connected: boolean;
-  authSource: 'oauth' | 'env_token' | 'none';
-  workspaceName?: string;
-  redirectUri: string;
+  hasClientConfig: boolean; connected: boolean; authSource: 'oauth' | 'env_token' | 'none';
+  workspaceName?: string; redirectUri: string;
 };
 type Settings = {
-  configured: boolean;
-  watermark: string;
-  selections: Selection[];
+  configured: boolean; watermark: string; selections: Selection[];
   presets: { id: Preset; available: boolean; reason?: string; allowedRecipients: Recipient[] }[];
-  oauth?: OAuthStatus;
-  rest?: RestStatus;
+  oauth?: OAuthStatus; rest?: RestStatus;
 };
 type Command = {
   action: 'grant' | 'sync' | 'revoke' | 'purpose' | 'verify';
   sourceId?: string;
   body: {
-    requestId: string;
-    selectionId: string;
-    expectedEpoch: string;
-    deletionWatermark: string;
-    root?: Root;
-    preset?: Preset;
-    recipients?: Recipient[];
-    recipient?: Recipient;
-    expectedRev?: number;
-    accessEpoch?: string;
-    remote?: 'mcp';
+    requestId: string; selectionId: string; expectedEpoch: string; deletionWatermark: string;
+    root?: Root; preset?: Preset; recipients?: Recipient[]; recipient?: Recipient;
+    expectedRev?: number; accessEpoch?: string; remote?: 'mcp';
   };
 };
+
+const postJson = (path: string, body: object) => fetch(path, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
 
 const normalized = (id: string) => id.toLowerCase().replaceAll('-', '');
 const sameRoot = (a: Root, b: Root) => a.kind === b.kind && normalized(a.id) === normalized(b.id);
@@ -164,23 +144,33 @@ function parseNotionInput(raw: string, allowRawId: boolean): { id?: string; hint
   }
 }
 
-function ConnectionCard({
-  oauth,
-  busy,
-  online,
-  onConnect,
-  onDisconnect,
-}: {
-  oauth: OAuthStatus;
-  busy: boolean;
-  online: boolean;
-  onConnect: () => void;
-  onDisconnect: () => void;
+function ConfirmDisconnectDialog({ open, title, confirmLabel, copy, onClose, onConfirm }: {
+  open: boolean; title: string; confirmLabel: string; copy: string; onClose: () => void; onConfirm: () => void;
+}) {
+  return (
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      title={title}
+      footer={<>
+        <Button variant="tonal" onClick={onClose}>取消</Button>
+        <Button variant="danger" onClick={() => {
+          onClose();
+          onConfirm();
+        }}>{confirmLabel}</Button>
+      </>}
+    >
+      <p className="notion-copy">{copy}</p>
+    </ModalDialog>
+  );
+}
+
+function ConnectionCard({ oauth, busy, online, onConnect, onDisconnect }: {
+  oauth: OAuthStatus; busy: boolean; online: boolean; onConnect: () => void; onDisconnect: () => void;
 }) {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const connected = oauth.state === 'connected';
   const reauth = oauth.state === 'reauth_required';
-  const disconnecting = oauth.state === 'disconnecting';
 
   return (
     <>
@@ -203,69 +193,44 @@ function ConnectionCard({
           </>
         )}
 
-        {connected && (
+        {(connected || reauth) && (
           <>
-            <p className="notion-copy">已开启只读授权，你可以随时调整允许读取的页面或断开连接。</p>
+            <p className="notion-copy">
+              {connected
+                ? '已开启只读授权，你可以随时调整允许读取的页面或断开连接。'
+                : 'Notion 授权已过期或被撤销，重新连接前不会读取任何页面。'}
+            </p>
             <div className="notion-actions">
-              <Button variant="tonal" disabled={!online} loading={busy} onClick={onConnect}>
-                更改授权页面
+              <Button variant={connected ? 'tonal' : 'filled'} disabled={!online} loading={busy} onClick={onConnect}>
+                {connected ? '更改授权页面' : '重新连接 Notion'}
               </Button>
               <Button variant="danger" disabled={busy} onClick={() => setConfirmOpen(true)}>
-                断开连接
+                {connected ? '断开连接' : '移除连接'}
               </Button>
             </div>
           </>
         )}
 
-        {reauth && (
-          <>
-            <p className="notion-copy">Notion 授权已过期或被撤销，重新连接前不会读取任何页面。</p>
-            <div className="notion-actions">
-              <Button variant="filled" disabled={!online} loading={busy} onClick={onConnect}>
-                重新连接 Notion
-              </Button>
-              <Button variant="danger" disabled={busy} onClick={() => setConfirmOpen(true)}>
-                移除连接
-              </Button>
-            </div>
-          </>
-        )}
-
-        {disconnecting && (
+        {oauth.state === 'disconnecting' && (
           <Banner tone="amber" action={<Button variant="danger" size="sm" disabled={busy} onClick={onDisconnect}>重试断开</Button>}>
             本地已停止读取，还差最后一步向 Notion 通知撤回授权。
           </Banner>
         )}
       </SurfaceCard>
 
-      <ModalDialog
+      <ConfirmDisconnectDialog
         open={confirmOpen}
         onClose={() => setConfirmOpen(false)}
+        onConfirm={onDisconnect}
         title={connected ? '断开 Notion 连接？' : '移除 Notion 连接？'}
-        footer={
-          <>
-            <Button variant="tonal" onClick={() => setConfirmOpen(false)}>取消</Button>
-            <Button variant="danger" onClick={() => { setConfirmOpen(false); onDisconnect(); }}>
-              {connected ? '确认断开' : '确认移除'}
-            </Button>
-          </>
-        }
-      >
-        <p className="notion-copy">断开后，Mangekyō 将不再读取这些 Notion 笔记，也不会删除你在 Notion 里的原稿。</p>
-      </ModalDialog>
+        confirmLabel={connected ? '确认断开' : '确认移除'}
+        copy="断开后，Mangekyō 将不再读取这些 Notion 笔记，也不会删除你在 Notion 里的原稿。"
+      />
     </>
   );
 }
 
-function GrantForm({
-  settings,
-  remote,
-  submit,
-}: {
-  settings: Settings;
-  remote: 'rest' | 'mcp';
-  submit: (cmd: Command) => void;
-}) {
+function GrantForm({ settings, remote, submit }: { settings: Settings; remote: 'rest' | 'mcp'; submit: (cmd: Command) => void }) {
   const [link, setLink] = useState('');
   const [kind, setKind] = useState<Root['kind']>('page');
   const [preset, setPreset] = useState<Preset>('storage');
@@ -292,13 +257,9 @@ function GrantForm({
         submit({
           action: 'grant',
           body: {
-            requestId: requestId(),
-            deletionWatermark: settings.watermark,
-            selectionId: previous?.selectionId ?? requestId(),
-            expectedEpoch: previous?.epoch ?? '0',
-            root,
-            preset,
-            recipients: recipients.map(({ id, purpose }) => ({ id, purpose })),
+            requestId: requestId(), deletionWatermark: settings.watermark,
+            selectionId: previous?.selectionId ?? requestId(), expectedEpoch: previous?.epoch ?? '0',
+            root, preset, recipients: recipients.map(({ id, purpose }) => ({ id, purpose })),
             ...(mcp ? { remote: 'mcp' } : {}),
           },
         });
@@ -315,12 +276,11 @@ function GrantForm({
       )}
       <label className="field">
         粘贴 Notion 笔记网址
-        <input
-          type={mcp ? 'url' : 'text'}
-          value={link}
-          placeholder="https://www.notion.so/..."
-          onChange={event => { setLink(event.target.value); setChecked([]); }}
-        />
+        <input type={mcp ? 'url' : 'text'} value={link} placeholder="https://www.notion.so/..."
+          onChange={event => {
+            setLink(event.target.value);
+            setChecked([]);
+          }} />
       </label>
       {parsed.hint && <p className="notion-hint" role="alert">{parsed.hint}</p>}
 
@@ -332,13 +292,11 @@ function GrantForm({
               item.allowedRecipients.some(r => r.purpose === 'teaching' || (r.id === 'studio:learning-reader' && r.purpose === 'learning'))));
             return (
               <label key={item.id} className="notion-choice">
-                <input
-                  type="radio"
-                  name="notion-purpose"
-                  checked={preset === item.id && !!usable}
-                  disabled={!usable}
-                  onChange={() => { setPreset(item.id); setChecked([]); }}
-                />
+                <input type="radio" name="notion-purpose" checked={preset === item.id && !!usable}
+                  disabled={!usable} onChange={() => {
+                    setPreset(item.id);
+                    setChecked([]);
+                  }} />
                 <span>{purposes[item.id]}</span>
                 {item.reason && <small>{item.reason}</small>}
               </label>
@@ -357,13 +315,8 @@ function GrantForm({
               <legend>允许在讲解时参考的模型</legend>
               {models.map(model => (
                 <label key={model.id} className="notion-choice">
-                  <input
-                    type="checkbox"
-                    checked={checked.includes(model.id)}
-                    onChange={e => setChecked(e.target.checked
-                      ? [...checked, model.id]
-                      : checked.filter(id => id !== model.id))}
-                  />
+                  <input type="checkbox" checked={checked.includes(model.id)}
+                    onChange={e => setChecked(e.target.checked ? [...checked, model.id] : checked.filter(id => id !== model.id))} />
                   <span>{model.label || model.id}（教学讲解）</span>
                 </label>
               ))}
@@ -378,18 +331,10 @@ function GrantForm({
   );
 }
 
-function RestAdvancedCard({
-  status,
-  busy,
-  connect,
-  disconnect,
-  children,
-}: {
-  status: RestStatus;
-  busy: boolean;
+function RestAdvancedCard({ status, busy, connect, disconnect, children }: {
+  status: RestStatus; busy: boolean;
   connect: (credentials?: { clientId: string; clientSecret: string }) => void;
-  disconnect: () => void;
-  children?: React.ReactNode;
+  disconnect: () => void; children?: React.ReactNode;
 }) {
   const [id, setId] = useState('');
   const [secret, setSecret] = useState('');
@@ -432,47 +377,39 @@ function RestAdvancedCard({
 
         {children}
 
-        <ModalDialog
+        <ConfirmDisconnectDialog
           open={confirmOpen}
           onClose={() => setConfirmOpen(false)}
+          onConfirm={disconnect}
           title={environmentToken ? '撤回已授权的 Notion 笔记？' : '断开自建应用连接？'}
-          footer={
-            <>
-              <Button variant="tonal" onClick={() => setConfirmOpen(false)}>取消</Button>
-              <Button variant="danger" onClick={() => { setConfirmOpen(false); disconnect(); }}>确认断开</Button>
-            </>
-          }
-        >
-          <p className="notion-copy">
-            {environmentToken
-              ? '将撤回本机对这些笔记的同步授权；环境变量由当前运行环境管理。'
-              : '将清除已保存的应用授权并停止同步，不会改动你的 Notion 原稿。'}
-          </p>
-        </ModalDialog>
+          confirmLabel="确认断开"
+          copy={environmentToken
+            ? '将撤回本机对这些笔记的同步授权；环境变量由当前运行环境管理。'
+            : '将清除已保存的应用授权并停止同步，不会改动你的 Notion 原稿。'}
+        />
       </div>
     </Disclosure>
   );
 }
 
-function SelectionList({
-  selections,
-  settings,
-  submit,
-}: {
-  selections: readonly Selection[];
-  settings: Settings;
-  submit: (cmd: Command) => void;
+function SelectionList({ selections, settings, submit }: {
+  selections: readonly Selection[]; settings: Settings; submit: (cmd: Command) => void;
 }) {
   if (!selections.length) return <p className="notion-copy">还没有授权的 Notion 笔记。</p>;
+  const run = (s: Selection, action: Command['action'], extra?: Partial<Command['body']>, sourceId?: string) =>
+    submit({
+      action,
+      ...(sourceId ? { sourceId } : {}),
+      body: { requestId: requestId(), selectionId: s.selectionId, expectedEpoch: s.epoch, deletionWatermark: settings.watermark, ...extra },
+    });
+
   return (
     <ul className="notion-selection-list">
       {selections.map(s => (
         <li key={s.selectionId} className="notion-selection-item">
           <div className="notion-selection-head">
             <strong>{s.label || 'Notion 笔记'}</strong>
-            <Chip tone={s.active ? 'sage' : 'neutral'}>
-              {s.active ? purposes[s.preset] : '已撤销'}
-            </Chip>
+            <Chip tone={s.active ? 'sage' : 'neutral'}>{s.active ? purposes[s.preset] : '已撤销'}</Chip>
           </div>
           <p className="notion-copy">
             {s.root.kind === 'page' ? '单篇笔记' : '数据库表格'} · {s.active ? '已授权只读' : '已停止读取'}
@@ -480,37 +417,8 @@ function SelectionList({
 
           {s.remote === 'mcp' && s.active && (
             <div className="notion-actions">
-              <Button
-                variant="tonal"
-                size="sm"
-                onClick={() => submit({
-                  action: 'verify',
-                  body: {
-                    requestId: requestId(),
-                    selectionId: s.selectionId,
-                    expectedEpoch: s.epoch,
-                    deletionWatermark: settings.watermark,
-                    remote: 'mcp',
-                  },
-                })}
-              >
-                核查访问权限
-              </Button>
-              <Button
-                variant="text"
-                size="sm"
-                onClick={() => submit({
-                  action: 'revoke',
-                  body: {
-                    requestId: requestId(),
-                    selectionId: s.selectionId,
-                    expectedEpoch: s.epoch,
-                    deletionWatermark: settings.watermark,
-                  },
-                })}
-              >
-                撤销授权
-              </Button>
+              <Button variant="tonal" size="sm" onClick={() => run(s, 'verify', { remote: 'mcp' })}>核查访问权限</Button>
+              <Button variant="text" size="sm" onClick={() => run(s, 'revoke')}>撤销授权</Button>
             </div>
           )}
 
@@ -524,20 +432,8 @@ function SelectionList({
                     return (
                       <div className="notion-recipient" key={`${recipient.id}:${recipient.purpose}`}>
                         <span>{name}（{purposeLabel(recipient.purpose)}）{!option && ' · 已失效'}</span>
-                        <Button
-                          variant="text"
-                          size="sm"
-                          onClick={() => submit({
-                            action: 'revoke',
-                            body: {
-                              requestId: requestId(),
-                              selectionId: s.selectionId,
-                              expectedEpoch: s.epoch,
-                              deletionWatermark: settings.watermark,
-                              recipient: { id: recipient.id, purpose: recipient.purpose },
-                            },
-                          })}
-                        >
+                        <Button variant="text" size="sm"
+                          onClick={() => run(s, 'revoke', { recipient: { id: recipient.id, purpose: recipient.purpose } })}>
                           停止供其使用
                         </Button>
                       </div>
@@ -551,23 +447,8 @@ function SelectionList({
                     <li key={ref.id}>
                       <span>已同步笔记（更新 {ref.rev} 次）{ref.purpose ? ` · ${ref.purpose.map(purposeLabel).join('、')}` : ''}</span>
                       {validWatermark(ref.accessEpoch) && ref.purpose?.some(p => p !== 'storage') && (
-                        <Button
-                          variant="text"
-                          size="sm"
-                          onClick={() => submit({
-                            action: 'purpose',
-                            sourceId: ref.id,
-                            body: {
-                              requestId: requestId(),
-                              selectionId: s.selectionId,
-                              expectedEpoch: s.epoch,
-                              deletionWatermark: settings.watermark,
-                              expectedRev: ref.rev,
-                              accessEpoch: ref.accessEpoch!,
-                              preset: 'storage',
-                            },
-                          })}
-                        >
+                        <Button variant="text" size="sm"
+                          onClick={() => run(s, 'purpose', { expectedRev: ref.rev, accessEpoch: ref.accessEpoch!, preset: 'storage' }, ref.id)}>
                           改为仅自己保存
                         </Button>
                       )}
@@ -576,37 +457,8 @@ function SelectionList({
                 </ul>
               )}
               <div className="notion-actions">
-                <Button
-                  variant="tonal"
-                  size="sm"
-                  disabled={!settings.configured}
-                  onClick={() => submit({
-                    action: 'sync',
-                    body: {
-                      requestId: requestId(),
-                      deletionWatermark: settings.watermark,
-                      selectionId: s.selectionId,
-                      expectedEpoch: s.epoch,
-                    },
-                  })}
-                >
-                  立即同步
-                </Button>
-                <Button
-                  variant="text"
-                  size="sm"
-                  onClick={() => submit({
-                    action: 'revoke',
-                    body: {
-                      requestId: requestId(),
-                      deletionWatermark: settings.watermark,
-                      selectionId: s.selectionId,
-                      expectedEpoch: s.epoch,
-                    },
-                  })}
-                >
-                  撤销授权
-                </Button>
+                <Button variant="tonal" size="sm" disabled={!settings.configured} onClick={() => run(s, 'sync')}>立即同步</Button>
+                <Button variant="text" size="sm" onClick={() => run(s, 'revoke')}>撤销授权</Button>
               </div>
             </>
           )}
@@ -662,16 +514,11 @@ export function NotionSettings() {
     setOauthBusy(true);
     setNotice(null);
     try {
-      const send = (path: string, body: object) => fetch(path, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
       if (credentials) {
-        const config = await send('/api/notion/oauth/config', credentials);
+        const config = await postJson('/api/notion/oauth/config', credentials);
         if (!config.ok) throw new Error('未能保存自建应用配置，请检查编号与密钥。');
       }
-      const res = await send('/api/notion/oauth/start', { connection });
+      const res = await postJson('/api/notion/oauth/start', { connection });
       const body = await res.json().catch(() => ({})) as { authorizeUrl?: string; error?: string };
       if (!res.ok || !body.authorizeUrl) throw new Error(body.error || '暂时无法发起 Notion 授权。');
       window.location.assign(body.authorizeUrl);
@@ -686,11 +533,7 @@ export function NotionSettings() {
     setOauthBusy(true);
     setNotice(null);
     try {
-      const res = await fetch('/api/notion/oauth/disconnect', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ confirmed: true, connection }),
-      });
+      const res = await postJson('/api/notion/oauth/disconnect', { confirmed: true, connection });
       if (!res.ok) throw new Error('断开 Notion 连接失败，请稍后重试。');
       const receipt = await res.json();
       if (receipt.disconnected !== true || typeof receipt.revision !== 'string') throw new Error('断开确认超时，请刷新核对状态。');
@@ -767,11 +610,7 @@ export function NotionSettings() {
         : cmd.action === 'verify'
           ? '/mcp/verify'
           : '/selections/' + cmd.action;
-      const response = await fetch('/api/notion' + path, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(cmd.body),
-      });
+      const response = await postJson('/api/notion' + path, cmd.body);
       if (!response.ok) throw new ApiError(response.status);
       verifyGenerationReceipt(response, cmd.action === 'verify' ? current.watermark : cmd.body.deletionWatermark);
       const confirmation = checkReceipt(cmd, await response.json());

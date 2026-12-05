@@ -1,9 +1,6 @@
-import type {Settings} from './api';
-import {selectedRoute} from './model-route';
-import { useRef, useState } from 'react';
-import { api, ApiError, requestId, type Turn } from './api';
+import { useState } from 'react';
+import { api, requestId, type Turn } from './api';
 import { RecallCards, type RecallTransport } from './recall-cards';
-import { ReadState, useResource } from './workspace';
 
 export { AdversarialPracticeCard, requestMasteryBridge, requestSpotTheFlaw } from './adversarial-practice';
 
@@ -73,49 +70,5 @@ export function StudyCards({ kit, sessionId, materialId, discuss }: {
       <button className="tonal-button" disabled={saving} onClick={() => void saveNote()}>含参考答案保存为笔记</button>
     </div>
     {problem && <p role="alert">{problem}</p>}
-  </section>;
-}
-
-type Memory = { text: string; revision: number; endpoint: string; protocol?: string; providerId?: string };
-
-export function LearningMemory({ settings }: { settings: Settings | undefined }) {
-  const endpoint = settings?.baseUrl;
-  const memory = useResource<Memory>('/memory');
-  const [draft, setDraft] = useState<{ text: string; revision: number } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState('');
-  const intent = useRef({ key: '', id: '' });
-  async function save() {
-    if (!draft || !endpoint || busy) return;
-    const data = { text: draft.text, revision: draft.revision, endpoint, route: selectedRoute(settings) };
-    const key = JSON.stringify(data);
-    if (intent.current.key !== key) intent.current = { key, id: requestId() };
-    setBusy(true);
-    try {
-      await api('/memory', { method: 'POST', body: { ...data, requestId: intent.current.id } });
-      setDraft(null); memory.reload();
-      setStatus(draft.text.trim() ? '备忘已保存。' : '已停止在后续回复中使用这条备忘。');
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 409) {
-        memory.reload();
-        setStatus('备忘或端点已有变化。你的草稿还在，请核对已保存内容后再修改。');
-      } else setStatus('保存结果暂时无法确认，可以用原草稿重试。');
-    } finally { setBusy(false); }
-  }
-  return <section className="goal-panel memory-panel">
-    <div className="subhead"><h2>同伴备忘</h2>
-      {!draft && memory.data && <button className="text-button" onClick={() => { setStatus(''); setDraft({ ...memory.data! }); }}>{memory.data.text ? '修改备忘' : '写一条备忘'}</button>}
-    </div>
-    <ReadState resource={memory} />
-    {memory.data && <p className="preserve">{memory.data.text || '你可以告诉同伴，以后希望它怎样陪你学。'}</p>}
-    {memory.data?.text && (memory.data.endpoint !== endpoint || (memory.data.providerId ?? 'default') !== settings?.activeProviderId || (memory.data.protocol ?? 'openai') !== settings?.protocol) && <p>这条备忘绑定了另一模型端点。重新保存后才会在当前端点使用。</p>}
-    {draft && <form onSubmit={e => {e.preventDefault(); void save();}}>
-      <label className="field"><span>希望同伴记住什么</span>
-        <textarea rows={3} maxLength={800} disabled={busy} value={draft.text} onChange={e => setDraft({ ...draft, text: e.target.value })} /></label>
-      <p className="field-help">保存后，普通同伴对话会把这段文字发送给 {endpoint ?? '当前模型端点'}。留空保存可停止后续使用。已经发送的对话仍可回看。</p>
-      {memory.data && memory.data.revision !== draft.revision && <button className="text-button" type="button" onClick={() => setDraft({ ...draft, revision: memory.data!.revision })}>已核对当前版本，保留我的修改</button>}
-      <div className="study-actions"><button className="primary-button" disabled={busy || !endpoint}>保存备忘</button><button type="button" className="text-button" disabled={busy} onClick={() => setDraft(null)}>取消</button></div>
-    </form>}
-    {status && <p role="status">{status}</p>}
   </section>;
 }

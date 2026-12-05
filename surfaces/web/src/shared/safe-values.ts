@@ -38,15 +38,6 @@ export function readNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-export function readNumeric(value: unknown): number | undefined {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string' && value.trim()) {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return undefined;
-}
-
 export function readSafeInt(value: unknown, min?: number): number | undefined {
   if (typeof value !== 'number' || !Number.isSafeInteger(value)) return undefined;
   if (min !== undefined && value < min) return undefined;
@@ -95,18 +86,6 @@ export function safeParseJson<T = unknown>(raw: string | null | undefined): T | 
 
 export function normalizeConceptTags(tags: readonly string[] | undefined, max = 6): string[] {
   return [...new Set(tags?.map((tag) => tag.trim()).filter(Boolean) ?? [])].slice(0, max);
-}
-
-export function readFileAsDataUrl(file: File, errorMessage = '图片预览读取失败'): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') resolve(reader.result);
-      else reject(new Error(errorMessage));
-    };
-    reader.onerror = () => reject(reader.error ?? new Error(errorMessage));
-    reader.readAsDataURL(file);
-  });
 }
 
 export type QuickPaperResult =

@@ -2,32 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, formatLearnerError } from '../api.ts';
 import MathText from '../math-text.tsx';
 import { runOptimisticUndoAction } from '../ui/UndoToast';
-import {
-  confirmOwnWordsDisplay,
-  isNotFound,
-  loadTakeawayReview,
-  openOwnWords,
-  requestId,
-  saveTakeaway,
-  undoTakeaway,
-} from './api.ts';
-import type {
-  L0Source,
-  OpenedHintState,
-  OwnWordsConceptWitness,
-  SavedTakeawayState,
-  TakeawayReview,
-  WorkbookV2Expected,
-} from './types.ts';
+import { confirmOwnWordsDisplay, isNotFound, loadTakeawayReview, openOwnWords, requestId, saveTakeaway, undoTakeaway } from './api.ts';
+import type { L0Source, OpenedHintState, OwnWordsConceptWitness, SavedTakeawayState, TakeawayReview, WorkbookV2Expected } from './types.ts';
 
 const MAX_TAKEAWAY = 60;
-
 const ERROR_STAGE_LABELS: Record<string, string> = {
-  reading: '审题读条件',
-  modeling: '列式与建模',
-  strategy: '思路与方法选择',
-  execution: '计算与推演过程',
-  expression: '表达与作答规范',
+  reading: '审题读条件', modeling: '列式与建模', strategy: '思路与方法选择', execution: '计算与推演过程', expression: '表达与作答规范',
 };
 
 function formatErrorStage(stage: string): string {
@@ -69,34 +49,18 @@ function isIndependentHelpLevel(helpLevel: TakeawayReview['helpLevel']): boolean
   return helpLevel === 'independent' || helpLevel === 0;
 }
 
-export function OwnWordsHint({
-  paperId,
-  paperRev,
-  itemId,
-  source,
-  submitted,
-  initialOpened,
-  onOpenedChange,
-}: {
-  paperId: string;
-  paperRev?: number | undefined;
-  itemId: string;
-  source?: L0Source | undefined;
-  submitted: boolean;
-  initialOpened?: OpenedHintState | null | undefined;
-  onOpenedChange?: ((next: OpenedHintState) => void) | undefined;
+export function OwnWordsHint({ paperId, paperRev, itemId, source, submitted, initialOpened, onOpenedChange }: {
+  paperId: string; paperRev?: number | undefined; itemId: string; source?: L0Source | undefined;
+  submitted: boolean; initialOpened?: OpenedHintState | null | undefined; onOpenedChange?: ((next: OpenedHintState) => void) | undefined;
 }) {
+  const initialState = () => initialOpened
+    ? { phase: 'shown' as const, text: initialOpened.text, displayRef: initialOpened.displayRef, reported: initialOpened.reported }
+    : { phase: 'idle' as const };
   const [state, setState] = useState<
-    | { phase: 'idle' }
-    | { phase: 'opening' }
+    | { phase: 'idle' } | { phase: 'opening' } | { phase: 'unsupported' }
     | { phase: 'shown'; text: string; displayRef: string; reported: boolean }
     | { phase: 'error'; message: string }
-    | { phase: 'unsupported' }
-  >(() =>
-    initialOpened
-      ? { phase: 'shown', text: initialOpened.text, displayRef: initialOpened.displayRef, reported: initialOpened.reported }
-      : { phase: 'idle' },
-  );
+  >(initialState);
   const textRef = useRef<HTMLDivElement | null>(null);
   const submittedRef = useRef(submitted);
   submittedRef.current = submitted;
@@ -105,27 +69,20 @@ export function OwnWordsHint({
   activeKeyRef.current = `${paperId}:${itemId}`;
 
   useEffect(() => {
-    setState(
-      initialOpened
-        ? { phase: 'shown', text: initialOpened.text, displayRef: initialOpened.displayRef, reported: initialOpened.reported }
-        : { phase: 'idle' },
-    );
+    setState(initialState());
     displaySentRef.current = initialOpened?.reported ? initialOpened.displayRef : null;
   }, [paperId, itemId, initialOpened]);
 
+  const sourcePayload = source && paperRev !== undefined ? {
+    paperRev, itemId, sourcePaperId: source.sourcePaperId, sourceAttempt: source.sourceAttempt,
+    sourceItemId: source.sourceItemId, ...(source.issuance !== undefined ? { issuance: source.issuance } : {}),
+  } : null;
+
   const open = useCallback(() => {
-    if (!source || paperRev === undefined || submittedRef.current || (state.phase !== 'idle' && state.phase !== 'error')) return;
+    if (!sourcePayload || submittedRef.current || (state.phase !== 'idle' && state.phase !== 'error')) return;
     const requestKey = `${paperId}:${itemId}`;
     setState({ phase: 'opening' });
-    const payload = {
-      paperRev,
-      itemId,
-      sourcePaperId: source.sourcePaperId,
-      sourceAttempt: source.sourceAttempt,
-      sourceItemId: source.sourceItemId,
-      ...(source.issuance !== undefined ? { issuance: source.issuance } : {}),
-    };
-    openOwnWords(paperId, payload)
+    openOwnWords(paperId, sourcePayload)
       .then((result) => {
         if (submittedRef.current || activeKeyRef.current !== requestKey) return;
         const opened: OpenedHintState = { text: result.text, displayRef: result.displayRef, reported: false };
@@ -140,20 +97,13 @@ export function OwnWordsHint({
         }
         setState({ phase: 'error', message: error instanceof Error ? error.message : '暂时无法获取提示' });
       });
-  }, [paperId, paperRev, itemId, source, state.phase, onOpenedChange]);
+  }, [paperId, itemId, sourcePayload, state.phase, onOpenedChange]);
 
   useEffect(() => {
     if (
-      state.phase !== 'shown' ||
-      state.reported ||
-      submitted ||
-      submittedRef.current ||
-      !source ||
-      paperRev === undefined ||
-      displaySentRef.current === state.displayRef
-    ) {
-      return;
-    }
+      state.phase !== 'shown' || state.reported || submitted || submittedRef.current ||
+      !sourcePayload || displaySentRef.current === state.displayRef
+    ) return;
     let cancelled = false;
     let firstFrame = 0;
     let secondFrame = 0;
@@ -166,30 +116,16 @@ export function OwnWordsHint({
           if (cancelled || submittedRef.current || displaySentRef.current === state.displayRef) return;
           if (!isElementVisible(textRef.current)) return;
           displaySentRef.current = state.displayRef;
-          const payload = {
-            paperRev,
-            itemId,
-            displayRef: state.displayRef,
-            sourcePaperId: source.sourcePaperId,
-            sourceAttempt: source.sourceAttempt,
-            sourceItemId: source.sourceItemId,
-            ...(source.issuance !== undefined ? { issuance: source.issuance } : {}),
-          };
-          confirmOwnWordsDisplay(paperId, payload)
+          confirmOwnWordsDisplay(paperId, { ...sourcePayload, displayRef: state.displayRef })
             .then(() => {
-              const reportedState: OpenedHintState = { text: state.text, displayRef: state.displayRef, reported: true };
-              onOpenedChange?.(reportedState);
+              onOpenedChange?.({ text: state.text, displayRef: state.displayRef, reported: true });
               if (!cancelled) setState((current) => (current.phase === 'shown' ? { ...current, reported: true } : current));
             })
-            .catch(() => {
-              displaySentRef.current = null;
-            });
+            .catch(() => { displaySentRef.current = null; });
         });
       });
     };
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') scheduleConfirm();
-    };
+    const onVisibilityChange = () => { if (document.visibilityState === 'visible') scheduleConfirm(); };
     if (document.visibilityState === 'visible') scheduleConfirm();
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
@@ -198,7 +134,7 @@ export function OwnWordsHint({
       if (firstFrame) cancelAnimationFrame(firstFrame);
       if (secondFrame) cancelAnimationFrame(secondFrame);
     };
-  }, [state, submitted, paperId, paperRev, itemId, source, onOpenedChange]);
+  }, [state, submitted, paperId, sourcePayload, onOpenedChange]);
 
   if (!source || paperRev === undefined || submitted) return null;
 
@@ -208,9 +144,7 @@ export function OwnWordsHint({
         {state.phase === 'idle' && (
           <div className="wbv2-quiet-row">
             <span className="wbv2-quiet-label">上次作答留有自用方向（默认隐藏）</span>
-            <button type="button" className="m3-btn m3-btn--text m3-btn--sm" onClick={open}>
-              查看方向
-            </button>
+            <button type="button" className="m3-btn m3-btn--text m3-btn--sm" onClick={open}>查看方向</button>
           </div>
         )}
         {state.phase === 'opening' && <p className="wbv2-quiet-label">正在读取自留方向…</p>}
@@ -218,17 +152,13 @@ export function OwnWordsHint({
         {state.phase === 'error' && (
           <div className="wbv2-quiet-row">
             <span className="wbv2-quiet-label">{state.message}</span>
-            <button type="button" className="m3-btn m3-btn--text m3-btn--sm" onClick={open}>
-              重试
-            </button>
+            <button type="button" className="m3-btn m3-btn--text m3-btn--sm" onClick={open}>重试</button>
           </div>
         )}
         {state.phase === 'shown' && (
           <>
             <p className="wbv2-l0-kicker">你之前留下的方向</p>
-            <div className="hint-text" ref={textRef}>
-              <MathText text={state.text} />
-            </div>
+            <div className="hint-text" ref={textRef}><MathText text={state.text} /></div>
             <p className="src">来自上次作答的自留口诀</p>
           </>
         )}
@@ -238,23 +168,11 @@ export function OwnWordsHint({
 }
 
 export function OwnWordsTakeawayEditor({
-  paperId,
-  attemptId,
-  attemptRev,
-  itemId,
-  concept,
-  submitted,
-  initialSaved,
-  onSavedChange,
+  paperId, attemptId, attemptRev, itemId, concept, submitted, initialSaved, onSavedChange,
 }: {
-  paperId: string;
-  attemptId: string;
-  attemptRev?: number | undefined;
-  itemId: string;
-  concept?: OwnWordsConceptWitness | string | undefined;
-  submitted: boolean;
-  initialSaved?: SavedTakeawayState | null | undefined;
-  onSavedChange?: ((next: SavedTakeawayState | null) => void) | undefined;
+  paperId: string; attemptId: string; attemptRev?: number | undefined; itemId: string;
+  concept?: OwnWordsConceptWitness | string | undefined; submitted: boolean;
+  initialSaved?: SavedTakeawayState | null | undefined; onSavedChange?: ((next: SavedTakeawayState | null) => void) | undefined;
 }) {
   const [text, setText] = useState(initialSaved?.text ?? '');
   const [busy, setBusy] = useState(false);
@@ -297,6 +215,12 @@ export function OwnWordsTakeawayEditor({
   const remaining = MAX_TAKEAWAY - length;
   const canSave = attemptRev !== undefined && length > 0 && remaining >= 0 && !hasNullChar && !busy && !saved;
 
+  const markUndone = useCallback(() => {
+    setSaved(null);
+    setStatusNotice('已撤回这条口诀，可重新编辑或留空。');
+    onSavedChange?.(null);
+  }, [onSavedChange]);
+
   const save = useCallback(() => {
     if (!canSave || attemptRev === undefined) return;
     const requestKey = `${paperId}:${attemptId}:${itemId}`;
@@ -307,12 +231,8 @@ export function OwnWordsTakeawayEditor({
       pendingMessage: '正在保存这条口诀…',
       successMessage: '已保存口诀，可撤回（⌘Z）。',
       undoLabel: '撤回',
-      applyOptimistic: () => {
-        setSaved({ id: 'optimistic', undoToken: '', text: trimmed });
-      },
-      rollback: () => {
-        if (activeKeyRef.current === requestKey) setSaved(null);
-      },
+      applyOptimistic: () => setSaved({ id: 'optimistic', undoToken: '', text: trimmed }),
+      rollback: () => { if (activeKeyRef.current === requestKey) setSaved(null); },
       errorMessage: caught => {
         if (activeKeyRef.current === requestKey) {
           if (isNotFound(caught)) {
@@ -327,11 +247,7 @@ export function OwnWordsTakeawayEditor({
       },
       execute: async () => {
         const receipt = await saveTakeaway(paperId, attemptId, {
-          requestId: requestId(),
-          attemptRev,
-          itemId,
-          text: trimmed,
-          ...(concept ? { concept } : {}),
+          requestId: requestId(), attemptRev, itemId, text: trimmed, ...(concept ? { concept } : {}),
         });
         if (activeKeyRef.current === requestKey) {
           const nextSaved: SavedTakeawayState = { id: receipt.id, undoToken: receipt.undo_token, text: trimmed };
@@ -344,16 +260,10 @@ export function OwnWordsTakeawayEditor({
       onUndo: async undoToken => {
         if (!undoToken) return;
         await undoTakeaway(paperId, undoToken);
-        if (activeKeyRef.current === requestKey) {
-          setSaved(null);
-          setStatusNotice('已撤回这条口诀，可重新编辑或留空。');
-          onSavedChange?.(null);
-        }
+        if (activeKeyRef.current === requestKey) markUndone();
       },
-    }).finally(() => {
-      if (activeKeyRef.current === requestKey) setBusy(false);
-    });
-  }, [canSave, paperId, attemptId, attemptRev, itemId, trimmed, concept, onSavedChange]);
+    }).finally(() => { if (activeKeyRef.current === requestKey) setBusy(false); });
+  }, [canSave, paperId, attemptId, attemptRev, itemId, trimmed, concept, onSavedChange, markUndone]);
 
   const undo = useCallback(() => {
     if (!saved) return;
@@ -361,26 +271,17 @@ export function OwnWordsTakeawayEditor({
     setBusy(true);
     setError('');
     undoTakeaway(paperId, saved.undoToken)
-      .then(() => {
-        if (activeKeyRef.current !== requestKey) return;
-        setSaved(null);
-        setStatusNotice('已撤回这条口诀，可重新编辑或留空。');
-        onSavedChange?.(null);
-      })
+      .then(() => { if (activeKeyRef.current === requestKey) markUndone(); })
       .catch((caught: unknown) => {
         if (activeKeyRef.current !== requestKey) return;
         if (isNotFound(caught)) {
-          setSaved(null);
-          setStatusNotice('已撤回这条口诀，可重新编辑或留空。');
-          onSavedChange?.(null);
+          markUndone();
           return;
         }
         setError(caught instanceof Error ? caught.message : '撤回失败，请重试。');
       })
-      .finally(() => {
-        if (activeKeyRef.current === requestKey) setBusy(false);
-      });
-  }, [saved, paperId, attemptId, itemId, onSavedChange]);
+      .finally(() => { if (activeKeyRef.current === requestKey) setBusy(false); });
+  }, [saved, paperId, attemptId, itemId, markUndone]);
 
   if (!submitted) return null;
 

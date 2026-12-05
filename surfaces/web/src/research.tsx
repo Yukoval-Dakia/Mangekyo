@@ -1,12 +1,9 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import type { WorkbookFeedback } from '../../../modules/activity/workbook-values.ts';
-import { api, ApiError, requestId } from './api';
-import { ExpectedView } from './expected-view';
+import { api, requestId } from './api';
 import { Icon } from './icons';
 import { ReadState, useResource } from './workspace';
 
 type Sheet = { id: string; title: string; steps: string[]; source: { href: string } };
-type Source = { paperTitle: string; questionNumber: number; prompt: string; feedback: WorkbookFeedback };
 type ResearchPreferences = { revision: number; enabled: boolean; jitPrep: boolean; pace: string; retentionDays: number };
 const researchSettingsChanged = 'research-settings-changed';
 
@@ -89,32 +86,6 @@ export function ResearchSettings({ privacy = false }: { privacy?: boolean }) {
   </>;
 }
 
-function WorksheetSource({ href, unavailable }: { href: string; unavailable: () => void }) {
-  const [source, setSource] = useState<Source>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  async function open() {
-    setBusy(true);
-    setError('');
-    try {
-      setSource(await api<Source>(href.slice('/api'.length)));
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 404) unavailable();
-      else setError('无法读取来源，请重试。');
-    } finally { setBusy(false); }
-  }
-  return <>
-    <button type="button" className="text-button" disabled={busy} aria-expanded={!!source}
-      onClick={() => source ? setSource(undefined) : void open()}>{source ? '收起来源' : '查看原卷来源'}</button>
-    {error && <p role="alert">{error}</p>}
-    {source && <blockquote>
-      <strong>{source.paperTitle} · 第 {source.questionNumber} 题</strong>
-      <p>{source.prompt}</p><p>你的原答：{source.feedback.answer}</p>
-      <p><ExpectedView expected={source.feedback.expected} /></p>
-    </blockquote>}
-  </>;
-}
-
 function WorksheetContents({ sheet }: { sheet: Sheet }) {
   return <>
     <h3>{sheet.title}</h3>
@@ -125,40 +96,6 @@ function WorksheetContents({ sheet }: { sheet: Sheet }) {
 
 type WorksheetFailure = 'model_unavailable';
 const modelUnavailable = '当前没有可用的教研模型，未生成复习单。';
-
-function Worksheet({ path, refresh }: { path: string; refresh: () => void }) {
-  const resource = useResource<{ worksheet: Sheet | null; failure?: WorksheetFailure }>(path);
-  const sheet = resource.data?.worksheet;
-  return <div className="research-sheet">
-    <ReadState resource={resource} />
-    {!resource.error && resource.data && (sheet ? <>
-      <WorksheetContents sheet={sheet} />
-      <WorksheetSource key={sheet.id} href={sheet.source.href} unavailable={refresh} />
-    </> : <p>{resource.data.failure === 'model_unavailable' ? modelUnavailable : '暂未产出复习单。'} <button type="button" className="text-button" onClick={refresh}>重新查看</button></p>)}
-  </div>;
-}
-
-export function AttemptResearch({ paperId, attemptId }: { paperId: string; attemptId: string; onSaved?: () => void }) {
-  const path = '/papers/' + encodeURIComponent(paperId) + '/attempts/' + encodeURIComponent(attemptId) + '/research';
-  return <AttemptResearchView path={path} />;
-}
-
-function AttemptResearchView({ path }: { path: string }) {
-  const resource = useResource<{ allowed: boolean; enabled: boolean; worksheet: Sheet | null; failure?: WorksheetFailure }>(path);
-  const view = resource.data;
-  if (!view) return <ReadState resource={resource} />;
-  return (
-    <section className="research-choice" aria-label="本次作答教研摘要">
-      {!view.enabled && <p className="field-help">后台教研当前处于关闭状态，可在「学习设置」中启用。</p>}
-      <div className="research-sheet">
-        {view.worksheet ? <>
-          <WorksheetContents sheet={view.worksheet} />
-          <WorksheetSource key={view.worksheet.id} href={view.worksheet.source.href} unavailable={resource.reload} />
-        </> : <p>{view.failure === 'model_unavailable' ? modelUnavailable : '暂未产出复习单。'} <button type="button" className="text-button" onClick={resource.reload}>重新查看</button></p>}
-      </div>
-    </section>
-  );
-}
 
 type ReconciliationResearchView = {
   enabled: boolean;

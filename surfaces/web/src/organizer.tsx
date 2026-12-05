@@ -9,47 +9,13 @@ import { PageTitle, ReadState, useResource, type Resource } from './workspace';
 import { RefreshIcon } from './materials-v2/ProvenanceWidgets';
 import './organizer.css';
 
-export type OrganizerMaterial = {
-  readonly id: string;
-  readonly title: string;
-  readonly text: string;
-};
-
-export type OrganizerTask = {
-  readonly id: string;
-  readonly title: string;
-  readonly date: string;
-  readonly done: boolean;
-  readonly rev: number;
-};
-
-export type OrganizerNoteSource = {
-  readonly id: string;
-  readonly title: string;
-};
-
-export type OrganizerNoteVersion = {
-  readonly rev: number;
-  readonly title: string;
-  readonly markdown: string;
-  readonly source: OrganizerNoteSource | null;
-};
-
-export type OrganizerNote = OrganizerNoteVersion & {
-  readonly id: string;
-  readonly versions: readonly OrganizerNoteVersion[];
-  readonly conceptVisual?: unknown;
-};
-
-type OrganizerSnapshot = {
-  readonly tasks: readonly OrganizerTask[];
-  readonly notes: readonly OrganizerNote[];
-};
-
-type SaveResult = {
-  readonly id: string;
-  readonly rev: number;
-};
+export type OrganizerMaterial = { readonly id: string; readonly title: string; readonly text: string };
+export type OrganizerTask = { readonly id: string; readonly title: string; readonly date: string; readonly done: boolean; readonly rev: number };
+export type OrganizerNoteSource = { readonly id: string; readonly title: string };
+export type OrganizerNoteVersion = { readonly rev: number; readonly title: string; readonly markdown: string; readonly source: OrganizerNoteSource | null };
+export type OrganizerNote = OrganizerNoteVersion & { readonly id: string; readonly versions: readonly OrganizerNoteVersion[]; readonly conceptVisual?: unknown };
+type OrganizerSnapshot = { readonly tasks: readonly OrganizerTask[]; readonly notes: readonly OrganizerNote[] };
+type SaveResult = { readonly id: string; readonly rev: number };
 
 function problemText(error: unknown): string {
   if (error instanceof ApiError) {
@@ -79,22 +45,13 @@ function dateLabel(date: string) {
   }).format(parsed);
 }
 
-function noticeElement(message: string) {
+function StatusNotice({ message, problem = false }: { message: string; problem?: boolean }) {
   if (!message) return null;
-  return (
-    <p className="organizer-notice" role="status">
-      {message}
-    </p>
-  );
+  return <p className={problem ? 'organizer-notice problem' : 'organizer-notice'} role={problem ? 'alert' : 'status'}>{message}</p>;
 }
 
-function failureElement(message: string) {
-  if (!message) return null;
-  return (
-    <p className="organizer-notice problem" role="alert">
-      {message}
-    </p>
-  );
+function ReloadButton({ disabled, onClick }: { disabled: boolean; onClick: () => void }) {
+  return <button className="text-button" disabled={disabled} onClick={onClick}><RefreshIcon /> 刷新</button>;
 }
 
 function Plan({ resource }: { resource: Resource<OrganizerSnapshot> }) {
@@ -148,42 +105,25 @@ function Plan({ resource }: { resource: Resource<OrganizerSnapshot> }) {
   return (
     <>
       <PageTitle title="计划" meta="写下当天和接下来要推进的学习">
-        <button className="text-button" disabled={busy} onClick={resource.reload}>
-          <RefreshIcon /> 刷新
-        </button>
+        <ReloadButton disabled={busy} onClick={resource.reload} />
       </PageTitle>
       <ReadState resource={resource} />
-      {failureElement(error)}
-      {noticeElement(message)}
+      <StatusNotice message={error} problem />
+      <StatusNotice message={message} />
       {resource.data && (
         <section className="organizer-card">
           <form className="organizer-form" onSubmit={(event) => void add(event)}>
             <label className="field">
               <span>要做什么</span>
-              <input
-                autoFocus
-                disabled={busy}
-                maxLength={240}
-                placeholder="例如：重做骑行平均速度题"
-                required
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-              />
+              <input autoFocus disabled={busy} maxLength={240} placeholder="例如：重做骑行平均速度题" required
+                value={title} onChange={(event) => setTitle(event.target.value)} />
             </label>
             <label className="field">
               <span>日期</span>
-              <input
-                disabled={busy}
-                max="2200-12-31"
-                required
-                type="date"
-                value={date}
-                onChange={(event) => setDate(event.target.value)}
-              />
+              <input disabled={busy} max="2200-12-31" required type="date"
+                value={date} onChange={(event) => setDate(event.target.value)} />
             </label>
-            <button className="primary-button" disabled={busy || !title.trim()}>
-              {busy ? '保存中…' : '加入计划'}
-            </button>
+            <button className="primary-button" disabled={busy || !title.trim()}>{busy ? '保存中…' : '加入计划'}</button>
           </form>
         </section>
       )}
@@ -195,11 +135,8 @@ function Plan({ resource }: { resource: Resource<OrganizerSnapshot> }) {
                 <li key={task.id} className={task.done ? 'is-done' : undefined}>
                   <button
                     aria-label={task.done ? `重新打开${task.title}` : `标记${task.title}已完成`}
-                    aria-pressed={task.done}
-                    className="organizer-task-toggle"
-                    disabled={busy}
-                    onClick={() => void toggle(task)}
-                    type="button"
+                    aria-pressed={task.done} className="organizer-task-toggle" disabled={busy}
+                    onClick={() => void toggle(task)} type="button"
                   >
                     {task.done ? '✓' : ''}
                   </button>
@@ -207,12 +144,7 @@ function Plan({ resource }: { resource: Resource<OrganizerSnapshot> }) {
                     <strong>{task.title}</strong>
                     <small>{dateLabel(task.date)}</small>
                   </div>
-                  <button
-                    className="text-button organizer-task-action"
-                    disabled={busy}
-                    onClick={() => void toggle(task)}
-                    type="button"
-                  >
+                  <button className="text-button organizer-task-action" disabled={busy} onClick={() => void toggle(task)} type="button">
                     {task.done ? '重新打开' : '完成'}
                   </button>
                 </li>
@@ -230,18 +162,9 @@ function Plan({ resource }: { resource: Resource<OrganizerSnapshot> }) {
   );
 }
 
-function NoteEditor({
-  note,
-  materials,
-  initialMaterialId,
-  onReload,
-  onCreated,
-}: {
-  note: OrganizerNote | null;
-  materials: readonly OrganizerMaterial[];
-  initialMaterialId: string | null;
-  onReload: () => void;
-  onCreated: (id: string) => void;
+function NoteEditor({ note, materials, initialMaterialId, onReload, onCreated }: {
+  note: OrganizerNote | null; materials: readonly OrganizerMaterial[];
+  initialMaterialId: string | null; onReload: () => void; onCreated: (id: string) => void;
 }) {
   const draftKey = 'mangekyo:note-draft:' + (note?.id ?? initialMaterialId ?? 'new');
   const [draft] = useState(() => {
@@ -268,13 +191,11 @@ function NoteEditor({
     try { sessionStorage.setItem(draftKey, JSON.stringify({title, markdown, sourceId, base:expectedRev})); }
     catch { /* The live editor remains usable. */ }
   }, [title, markdown, sourceId, expectedRev, draftKey, editing]);
-  const [busyAction, setBusyAction] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const pending = useRef<{ payload: string; request: string } | null>(null);
   const sourceTouched = useRef(Boolean(draft));
-  const busyFor = busyAction;
-
 
   useEffect(() => {
     if (!note && initialMaterialId && !sourceTouched.current) setSourceId(initialMaterialId);
@@ -282,22 +203,19 @@ function NoteEditor({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!title.trim() || !markdown.trim() || busyFor) return;
+    if (!title.trim() || !markdown.trim() || busy) return;
     const payload = note
       ? { id: note.id, expectedRev, title, markdown, materialId: sourceId || null }
       : { title, markdown, materialId: sourceId || null };
     const data = JSON.stringify(payload);
     const saved = pending.current;
-    let operation = saved?.payload === data && saved !== null ? saved.request : requestId();
+    const operation = saved?.payload === data && saved !== null ? saved.request : requestId();
     if (saved?.payload !== data) pending.current = { payload: data, request: operation };
-    setBusyAction(true);
+    setBusy(true);
     setMessage('');
     setError('');
     try {
-      const savedNote = await api<SaveResult>('/organizer/notes', {
-        method: 'POST',
-        body: { ...payload, requestId: operation },
-      });
+      const savedNote = await api<SaveResult>('/organizer/notes', { method: 'POST', body: { ...payload, requestId: operation } });
       pending.current = null;
       clearDraft();
       if (note) {
@@ -313,24 +231,19 @@ function NoteEditor({
       if (requestError instanceof ApiError && requestError.status === 409) onReload();
       setError(problemText(requestError));
     } finally {
-      setBusyAction(false);
+      setBusy(false);
     }
   }
 
   async function restore(version: OrganizerNoteVersion) {
-    if (!note || busyFor) return;
-    setBusyAction(true);
+    if (!note || busy) return;
+    setBusy(true);
     setMessage('');
     setError('');
     try {
       const restored = await api<SaveResult>('/organizer/notes', {
         method: 'POST',
-        body: {
-          requestId: requestId(),
-          id: note.id,
-          expectedRev,
-          restoreRev: version.rev,
-        },
+        body: { requestId: requestId(), id: note.id, expectedRev, restoreRev: version.rev },
       });
       setExpectedRev(restored.rev);
       setTitle(version.title);
@@ -342,7 +255,7 @@ function NoteEditor({
       if (requestError instanceof ApiError && requestError.status === 409) onReload();
       setError(problemText(requestError));
     } finally {
-      setBusyAction(false);
+      setBusy(false);
     }
   }
 
@@ -355,7 +268,7 @@ function NoteEditor({
             <span>{version.rev === note.rev ? '当前' : `历史 #${version.rev}`}</span>
             <small>{version.title || '未命名笔记'}</small>
             {version.source && <a className="organizer-source-link" href={`/materials/saved/${encodeURIComponent(version.source.id)}`}>查看材料</a>}
-            {version.rev < note.rev && <button className="text-button" type="button" disabled={busyFor}
+            {version.rev < note.rev && <button className="text-button" type="button" disabled={busy}
               onClick={() => void restore(version)}>恢复这份内容</button>}
           </li>
         ))}
@@ -372,8 +285,8 @@ function NoteEditor({
         })}>问同伴</button>
         <button type="button" className="text-button" onClick={() => setEditing(true)}>编辑笔记</button>
       </div>
-      {failureElement(error)}
-      {noticeElement(message)}
+      <StatusNotice message={error} problem />
+      <StatusNotice message={message} />
       <div className="organizer-preview"><MathText text={note.markdown} /></div>
       <ConceptVisualStage enhancement={note.conceptVisual} object={{ id: note.id, rev: note.rev }} />
       {history}
@@ -385,62 +298,37 @@ function NoteEditor({
       <div className="organizer-editor-heading">
         <div>
           <h2>{note ? '编辑笔记' : '新建笔记'}</h2>
-          {note ? (
-            <p>编辑后可保存新版本。</p>
-          ) : (
-            <p>使用 Markdown 写下理解、疑问和摘录。</p>
-          )}
+          <p>{note ? '编辑后可保存新版本。' : '使用 Markdown 写下理解、疑问和摘录。'}</p>
         </div>
-        {note && (
-          <button className="text-button" type="button" onClick={() => setEditing(false)}>阅读笔记</button>
-        )}
+        {note && <button className="text-button" type="button" onClick={() => setEditing(false)}>阅读笔记</button>}
       </div>
-      {note && note.rev !== expectedRev && <aside className="organizer-notice">
-        <p>原笔记已有更新。你的草稿仍在下面，请在历史记录里核对新内容。</p>
-        <button className="text-button" onClick={() => setExpectedRev(note.rev)}>已核对，以最新内容继续修改</button>
-      </aside>}
-      <form className="organizer-editor-form"  onSubmit={(event) => void submit(event)}>
+      {note && note.rev !== expectedRev && (
+        <aside className="organizer-notice">
+          <p>原笔记已有更新。你的草稿仍在下面，请在历史记录里核对新内容。</p>
+          <button className="text-button" onClick={() => setExpectedRev(note.rev)}>已核对，以最新内容继续修改</button>
+        </aside>
+      )}
+      <form className="organizer-editor-form" onSubmit={(event) => void submit(event)}>
         <label className="field">
           <span>标题</span>
-          <input
-            disabled={busyFor}
-            maxLength={240}
-            required
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
-          />
+          <input disabled={busy} maxLength={240} required value={title} onChange={(event) => setTitle(event.target.value)} />
         </label>
         <label className="field">
           <span>关联材料</span>
-          <select
-            disabled={busyFor}
-            value={sourceId}
-            onChange={(event) => {
-              sourceTouched.current = true;
-              setSourceId(event.target.value);
-            }}
-          >
+          <select disabled={busy} value={sourceId} onChange={(event) => {
+            sourceTouched.current = true;
+            setSourceId(event.target.value);
+          }}>
             <option value="">不链接</option>
-            {materials.map((material) => (
-              <option key={material.id} value={material.id}>
-                {material.title}
-              </option>
-            ))}
+            {materials.map((material) => <option key={material.id} value={material.id}>{material.title}</option>)}
           </select>
         </label>
-        {failureElement(error)}
-        {noticeElement(message)}
+        <StatusNotice message={error} problem />
+        <StatusNotice message={message} />
         <div className="organizer-editor-grid">
           <label className="field">
             <span>Markdown</span>
-            <textarea
-              disabled={busyFor}
-              maxLength={8000}
-              required
-              rows={16}
-              value={markdown}
-              onChange={(event) => setMarkdown(event.target.value)}
-            />
+            <textarea disabled={busy} maxLength={8000} required rows={16} value={markdown} onChange={(event) => setMarkdown(event.target.value)} />
           </label>
           <div className="organizer-preview">
             <span>预览</span>
@@ -448,8 +336,8 @@ function NoteEditor({
           </div>
         </div>
         <div className="organizer-editor-actions">
-          <button className="primary-button" disabled={busyFor || !title.trim() || !markdown.trim()}>
-            {busyFor ? '保存中…' : note ? '保存新版本' : '创建笔记'}
+          <button className="primary-button" disabled={busy || !title.trim() || !markdown.trim()}>
+            {busy ? '保存中…' : note ? '保存新版本' : '创建笔记'}
           </button>
         </div>
       </form>
@@ -458,16 +346,8 @@ function NoteEditor({
   );
 }
 
-export function Organizer({
-  section,
-  materials,
-  embedded = false,
-  refreshSignal,
-}: {
-  section: 'plan' | 'notes';
-  materials: readonly OrganizerMaterial[];
-  embedded?: boolean;
-  refreshSignal?: number;
+export function Organizer({ section, materials, embedded = false, refreshSignal }: {
+  section: 'plan' | 'notes'; materials: readonly OrganizerMaterial[]; embedded?: boolean; refreshSignal?: number;
 }) {
   const query = useState(() => new URLSearchParams(location.search))[0];
   const [selectedId, setSelectedId] = useState(query.get('id'));
@@ -529,82 +409,63 @@ export function Organizer({
 
   return (
     <>
-      {!embedded && (
-        <PageTitle title="笔记" meta="保存 Markdown，保留每一版">
-          <button className="text-button" disabled={!resource.data} onClick={resource.reload}>
-            <RefreshIcon /> 刷新
-          </button>
-        </PageTitle>
-      )}
-      {embedded && (
+      {embedded ? (
         <div className="organizer-embedded-head">
           <h2>个人笔记</h2>
-          <button className="text-button" disabled={!resource.data} onClick={resource.reload}>
-            <RefreshIcon /> 刷新
-          </button>
+          <ReloadButton disabled={!resource.data} onClick={resource.reload} />
         </div>
+      ) : (
+        <PageTitle title="笔记" meta="保存 Markdown，保留每一版">
+          <ReloadButton disabled={!resource.data} onClick={resource.reload} />
+        </PageTitle>
       )}
       <ReadState resource={resource} />
-      {noticeElement(status)}
-      {unknownMaterial && <p className="organizer-notice problem" role="alert">找不到要链接的材料。</p>}
+      <StatusNotice message={status} />
+      {unknownMaterial && <StatusNotice message="找不到要链接的材料。" problem />}
       <div className="organizer-notes-layout">
-        {!selectedNote && <section className="organizer-card organizer-note-list">
-          <div className="organizer-list-heading">
-            <h2>全部笔记</h2>
-            <button
-              className="tonal-button"
-              onClick={() => select(null)}
-              type="button"
-            >
-              <Icon name="plus" /> 新建
-            </button>
-          </div>
-          {notes.length ? (
-            <ul>
-              {notes.map((note) => (
-                <li key={note.id}>
-                  <a
-                    aria-current={selectedId === note.id ? 'true' : undefined}
-                    href={`/notes?id=${encodeURIComponent(note.id)}`}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      select(note.id);
-                    }}
-                  >
-                    <strong>{note.title || '未命名笔记'}</strong>
-                    <small>
-                      {note.source ? note.source.title : '独立笔记'}
-                    </small>
-                  </a>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="organizer-empty-text">还没有笔记。写下第一段理解。</p>
-          )}
-          {materials.length > 0 && (
-            <div className="organizer-material-links">
-              <span>从材料开始</span>
-              {materials.map((material) => (
-                <button
-                  key={material.id}
-                  className="tonal-button"
-                  onClick={() => openWithMaterial(material)}
-                  type="button"
-                >
-                  {material.title}
-                </button>
-              ))}
+        {!selectedNote && (
+          <section className="organizer-card organizer-note-list">
+            <div className="organizer-list-heading">
+              <h2>全部笔记</h2>
+              <button className="tonal-button" onClick={() => select(null)} type="button"><Icon name="plus" /> 新建</button>
             </div>
-          )}
-        </section>}
-        {selectedNote && <div className="organizer-note-actions">
-          <button className="text-button" type="button" onClick={() => select(null)}>全部笔记</button>
-        </div>}
-        {resource.error || !resource.data ? (
-          <section className="organizer-card">
-            <ReadState resource={resource} />
+            {notes.length ? (
+              <ul>
+                {notes.map((note) => (
+                  <li key={note.id}>
+                    <a aria-current={selectedId === note.id ? 'true' : undefined} href={`/notes?id=${encodeURIComponent(note.id)}`}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        select(note.id);
+                      }}>
+                      <strong>{note.title || '未命名笔记'}</strong>
+                      <small>{note.source ? note.source.title : '独立笔记'}</small>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="organizer-empty-text">还没有笔记。写下第一段理解。</p>
+            )}
+            {materials.length > 0 && (
+              <div className="organizer-material-links">
+                <span>从材料开始</span>
+                {materials.map((material) => (
+                  <button key={material.id} className="tonal-button" onClick={() => openWithMaterial(material)} type="button">
+                    {material.title}
+                  </button>
+                ))}
+              </div>
+            )}
           </section>
+        )}
+        {selectedNote && (
+          <div className="organizer-note-actions">
+            <button className="text-button" type="button" onClick={() => select(null)}>全部笔记</button>
+          </div>
+        )}
+        {resource.error || !resource.data ? (
+          <section className="organizer-card"><ReadState resource={resource} /></section>
         ) : selectedId && !selectedNote && waitingFor !== selectedId ? (
           <section className="organizer-card">
             <div className="organizer-empty">
@@ -613,17 +474,11 @@ export function Organizer({
             </div>
           </section>
         ) : selectedId && !selectedNote ? (
-          <section className="organizer-card">
-            <p className="muted" role="status">正在打开新笔记…</p>
-          </section>
+          <section className="organizer-card"><p className="muted" role="status">正在打开新笔记…</p></section>
         ) : (
           <NoteEditor
-            key={selectedId ?? `new-${newDraft}`}
-            note={selectedNote}
-            materials={materials}
-            initialMaterialId={initialMaterial}
-            onReload={resource.reload}
-            onCreated={created}
+            key={selectedId ?? `new-${newDraft}`} note={selectedNote} materials={materials}
+            initialMaterialId={initialMaterial} onReload={resource.reload} onCreated={created}
           />
         )}
       </div>

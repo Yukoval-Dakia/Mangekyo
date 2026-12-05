@@ -8,32 +8,16 @@ import { Button, Chip, EmptyState, SideSheet } from '../ui';
 import { deletedSubmission, loadFaultPatterns, submissionId, triggerNearMissVerify, type FaultPatternWire } from './api.ts';
 import { InhibitionAnchorCard } from './InhibitionAnchorCard.tsx';
 import type {
-  DualBacktraceDrawerProps,
-  DualBacktraceHelpExposure,
-  DualBacktraceIndependentSuccess,
-  DualBacktraceResult,
-  DualBacktraceSimilarMistake,
-  DualBacktraceTarget,
-  FaultMicrocardDrip,
-  NearMissVerifyResult,
+  DualBacktraceDrawerProps, DualBacktraceHelpExposure, DualBacktraceIndependentSuccess, DualBacktraceResult,
+  DualBacktraceSimilarMistake, DualBacktraceTarget, FaultMicrocardDrip, NearMissVerifyResult,
 } from './types.ts';
 
 const ERROR_STAGE_LABELS: Readonly<Record<string, string>> = {
-  reading: '审题漏条件',
-  modeling: '概念建模偏差',
-  strategy: '思路卡壳',
-  execution: '计算或执行失误',
-  expression: '表达规范丢分',
+  reading: '审题漏条件', modeling: '概念建模偏差', strategy: '思路卡壳', execution: '计算或执行失误', expression: '表达规范丢分',
 };
-
 const HELP_EXPOSURE_LABELS: Readonly<Record<DualBacktraceHelpExposure, string>> = {
-  none: '独立作答',
-  unexposed: '独立作答',
-  hint: '曾看提示',
-  solution_seen: '曾看解析',
-  worked_example: '曾照例题',
-  assisted: '同伴协助',
-  unknown: '协助情况未记',
+  none: '独立作答', unexposed: '独立作答', hint: '曾看提示', solution_seen: '曾看解析',
+  worked_example: '曾照例题', assisted: '同伴协助', unknown: '协助情况未记',
 };
 
 function isSafeImageRef(ref: string | undefined): ref is string {
@@ -102,25 +86,13 @@ function normalizeResult(raw: unknown): DualBacktraceResult | null {
 }
 
 type SharedEvidence = {
-  readonly questionId: string;
-  readonly paperId?: string | undefined;
-  readonly chapterTitle?: string | undefined;
-  readonly submittedAt?: string | undefined;
-  readonly questionTitle?: string | undefined;
-  readonly learnerAnswer?: string | undefined;
-  readonly learnerQuote?: string | undefined;
+  readonly questionId: string; readonly paperId?: string | undefined; readonly chapterTitle?: string | undefined;
+  readonly submittedAt?: string | undefined; readonly questionTitle?: string | undefined;
+  readonly learnerAnswer?: string | undefined; readonly learnerQuote?: string | undefined;
   readonly sourceImageRef?: string | undefined;
 };
 
-function EvidenceSummary({
-  evidence,
-  answerLabel,
-  metaNote,
-}: {
-  evidence: SharedEvidence;
-  answerLabel: string;
-  metaNote: string;
-}) {
+function EvidenceSummary({ evidence, answerLabel, metaNote }: { evidence: SharedEvidence; answerLabel: string; metaNote: string }) {
   return (
     <div className="wbv2-bt-evidence">
       {evidence.questionTitle && <p className="wbv2-bt-question-title">{evidence.questionTitle}</p>}
@@ -141,39 +113,36 @@ function EvidenceSummary({
   );
 }
 
-function OriginButton({
-  questionId,
-  label,
-  onNavigateQuestion,
-}: {
-  questionId: string;
-  label: string;
+function CardActions({ evidence, originLabel, paperId, questionId, defaultTitle, excerptParts, focusLabel, onNavigateQuestion, onCite }: {
+  evidence: SharedEvidence; originLabel: string; paperId: string; questionId: string;
+  defaultTitle: string; excerptParts: readonly string[]; focusLabel: string;
   onNavigateQuestion?: ((href: string) => void) | undefined;
+  onCite?: DualBacktraceDrawerProps['onCite'];
 }) {
-  if (!questionId.trim()) return null;
-  const href = `/materials/records/${encodeURIComponent(questionId)}`;
+  const citedPaperId = readTrimmed(evidence.paperId) ?? (evidence.questionId === questionId ? paperId : '');
   return (
-    <Button variant="text" size="sm" href={href} onNavigate={onNavigateQuestion}>
-      {label}
-    </Button>
+    <div className="wbv2-bt-card-actions">
+      {evidence.questionId.trim() && (
+        <Button variant="text" size="sm" href={`/materials/records/${encodeURIComponent(evidence.questionId)}`} onNavigate={onNavigateQuestion}>
+          {originLabel}
+        </Button>
+      )}
+      {onCite && (
+        <Button variant="text" size="sm" onClick={() => onCite({
+          kind: 'question', paperId: citedPaperId, itemId: evidence.questionId,
+          title: evidence.questionTitle ?? defaultTitle,
+          excerpt: excerptParts.filter(Boolean).join(' · ').slice(0, 240), focusLabel,
+        })}>
+          问同伴
+        </Button>
+      )}
+    </div>
   );
 }
 
-function resolveCitedPaperId(evidence: SharedEvidence, currentQuestionId: string, currentPaperId: string): string {
-  return readTrimmed(evidence.paperId) ?? (evidence.questionId === currentQuestionId ? currentPaperId : '');
-}
-
 export function DualBacktraceDrawer({
-  open,
-  onClose,
-  paperId,
-  questionId,
-  questionNumber,
-  questionTitle,
-  initialData,
-  endpoint,
-  onCite,
-  onNavigateQuestion,
+  open, onClose, paperId, questionId, questionNumber, questionTitle,
+  initialData, endpoint, onCite, onNavigateQuestion,
 }: DualBacktraceDrawerProps) {
   const abortRef = useRef<AbortController | null>(null);
   const hasInitialData = initialData !== undefined && initialData !== null;
@@ -398,34 +367,16 @@ export function DualBacktraceDrawer({
                       </div>
                       <EvidenceSummary evidence={evidence} answerLabel="当时作答" metaNote={metaNote} />
                       <p className="wbv2-bt-note is-warn">{inference.mechanismSummary}</p>
-                      <div className="wbv2-bt-card-actions">
-                        <OriginButton questionId={evidence.questionId} label="查看原题" onNavigateQuestion={onNavigateQuestion} />
-                        {onCite && (
-                          <Button
-                            variant="text"
-                            size="sm"
-                            onClick={() =>
-                              onCite({
-                                kind: 'question',
-                                paperId: resolveCitedPaperId(evidence, questionId, paperId),
-                                itemId: evidence.questionId,
-                                title: evidence.questionTitle ?? '历史同类错题',
-                                excerpt: [
-                                  evidence.chapterTitle ? `历史来源：${evidence.chapterTitle}` : '',
-                                  evidence.learnerAnswer ? `原答：${evidence.learnerAnswer}` : '',
-                                  `错因：${inference.mechanismSummary}`,
-                                ]
-                                  .filter(Boolean)
-                                  .join(' · ')
-                                  .slice(0, 240),
-                                focusLabel: '历史同类错法对照',
-                              })
-                            }
-                          >
-                            问同伴
-                          </Button>
-                        )}
-                      </div>
+                      <CardActions
+                        evidence={evidence} originLabel="查看原题" paperId={paperId} questionId={questionId}
+                        defaultTitle="历史同类错题" focusLabel="历史同类错法对照"
+                        excerptParts={[
+                          evidence.chapterTitle ? `历史来源：${evidence.chapterTitle}` : '',
+                          evidence.learnerAnswer ? `原答：${evidence.learnerAnswer}` : '',
+                          `错因：${inference.mechanismSummary}`,
+                        ]}
+                        onNavigateQuestion={onNavigateQuestion} onCite={onCite}
+                      />
                     </li>
                   );
                 })}
@@ -482,30 +433,12 @@ export function DualBacktraceDrawer({
                       </div>
                       <p className="wbv2-bt-note is-ok">{inference.transferBridge}</p>
                       <EvidenceSummary evidence={evidence} answerLabel="独立作答" metaNote={metaNote} />
-                      <div className="wbv2-bt-card-actions">
-                        <OriginButton questionId={evidence.questionId} label="直达原题" onNavigateQuestion={onNavigateQuestion} />
-                        {onCite && (
-                          <Button
-                            variant="text"
-                            size="sm"
-                            onClick={() =>
-                              onCite({
-                                kind: 'question',
-                                paperId: resolveCitedPaperId(evidence, questionId, paperId),
-                                itemId: evidence.questionId,
-                                title: evidence.questionTitle ?? '独立做对先例题',
-                                excerpt: [inference.transferBridge, evidence.learnerAnswer ? `当时作答：${evidence.learnerAnswer}` : '']
-                                  .filter(Boolean)
-                                  .join(' · ')
-                                  .slice(0, 240),
-                                focusLabel: '独立做对迁移先例',
-                              })
-                            }
-                          >
-                            问同伴
-                          </Button>
-                        )}
-                      </div>
+                      <CardActions
+                        evidence={evidence} originLabel="直达原题" paperId={paperId} questionId={questionId}
+                        defaultTitle="独立做对先例题" focusLabel="独立做对迁移先例"
+                        excerptParts={[inference.transferBridge, evidence.learnerAnswer ? `当时作答：${evidence.learnerAnswer}` : '']}
+                        onNavigateQuestion={onNavigateQuestion} onCite={onCite}
+                      />
                     </li>
                   );
                 })}

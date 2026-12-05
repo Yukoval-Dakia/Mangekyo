@@ -10,63 +10,30 @@ import './workspace-access.css';
 type EntryKind = 'question' | 'page' | 'concept' | 'relation' | 'observation' | 'annotation';
 
 type AccessItem = {
-  id: string;
-  rev: number;
-  type: string;
-  category: string;
-  kind?: EntryKind;
-  title: string;
-  excerpt: string;
-  author: 'learner' | 'companion' | 'unknown';
-  teaching: boolean;
-  eligible: boolean;
-  purposes: string[];
+  id: string; rev: number; type: string; category: string; kind?: EntryKind;
+  title: string; excerpt: string; author: 'learner' | 'companion' | 'unknown';
+  teaching: boolean; eligible: boolean; purposes: string[];
 };
-
-type AccessDetail = AccessItem & {
-  text: string;
-  offset: number;
-  nextOffset: number | null;
-};
-
+type AccessDetail = AccessItem & { text: string; offset: number; nextOffset: number | null };
 type Provider = {
-  id: string;
-  label: string;
-  model: string;
-  baseUrl: string;
-  protocol: 'openai' | 'anthropic';
-  active: boolean;
-  authorized: boolean;
-  authorizationStale?: boolean;
+  id: string; label: string; model: string; baseUrl: string; protocol: 'openai' | 'anthropic';
+  active: boolean; authorized: boolean; authorizationStale?: boolean;
 };
-
 type AccessPage = {
-  items: AccessItem[];
-  nextCursor: string | null;
-  categories: { id: string; label: string }[];
-  activeProviderId: string;
-  providers: Provider[];
+  items: AccessItem[]; nextCursor: string | null; categories: { id: string; label: string }[];
+  activeProviderId: string; providers: Provider[];
 };
 
 const entryLabels: Record<EntryKind, string> = {
-  question: '问题',
-  page: '页面',
-  concept: '概念',
-  relation: '关系',
-  observation: '观察',
-  annotation: '批注',
+  question: '问题', page: '页面', concept: '概念', relation: '关系', observation: '观察', annotation: '批注',
 };
-
 const categoryLabels: Record<string, string> = {
-  practice: '练习',
-  paper: '试卷',
-  attempt: '作答',
-  note: '笔记',
-  textbook: '个人教材',
-  material: '材料',
-  record: '学习记录',
-  entry: '生成条目',
+  practice: '练习', paper: '试卷', attempt: '作答', note: '笔记', textbook: '个人教材',
+  material: '材料', record: '学习记录', entry: '生成条目',
 };
+const RESEARCH_ELIGIBLE_TYPES = new Set([
+  'activity.workspaceEntry', 'activity.workbookPaper', 'content.textbookPage', 'learner.preference',
+]);
 
 function authorLabel(author: AccessItem['author']) {
   if (author === 'companion') return '学习同伴生成';
@@ -217,13 +184,6 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
     if (details[item.id]?.rev !== item.rev) void loadDetail(item.id, 0);
   }
 
-  const RESEARCH_ELIGIBLE_TYPES = new Set([
-    'activity.workspaceEntry',
-    'activity.workbookPaper',
-    'content.textbookPage',
-    'learner.preference',
-  ]);
-
   async function toggleProvider(provider: Provider) {
     if (providerBusy || loading || loadFailed) return;
     setProviderBusy(provider.id);
@@ -233,14 +193,7 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
     try {
       const result = await api<{ providers: Provider[] }>(
         '/workspace/access/providers/' + encodeURIComponent(provider.id),
-        {
-          method: 'PUT',
-          body: {
-            enabled: nextEnabled,
-            baseUrl: provider.baseUrl,
-            protocol: provider.protocol,
-          },
-        },
+        { method: 'PUT', body: { enabled: nextEnabled, baseUrl: provider.baseUrl, protocol: provider.protocol } },
       );
       setProviders(result.providers);
       setNotice(nextEnabled ? `已授权模型「${provider.label}」访问学习记录。` : `已撤回模型「${provider.label}」的学习记录访问授权。`);
@@ -265,16 +218,7 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
         const wantResearch = use === 'background-research' ? nextEnabled : item.purposes.includes('background-research');
         const receipt = await api<{ ref: { id: string; rev: number } }>(
           '/memory/preferences/' + encodeURIComponent(item.id),
-          {
-            method: 'POST',
-            body: {
-              action: 'purposes',
-              requestId: requestId(),
-              expectedRev: item.rev,
-              teaching: wantTeaching,
-              research: wantResearch,
-            },
-          },
+          { method: 'POST', body: { action: 'purposes', requestId: requestId(), expectedRev: item.rev, teaching: wantTeaching, research: wantResearch } },
         );
         if (!receipt.ref || receipt.ref.id !== item.id || !Number.isSafeInteger(receipt.ref.rev)) {
           throw new Error('无法核对偏好用途回执。');
@@ -285,14 +229,7 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
       } else {
         const receipt = await api<{ id: string; rev: number; teaching: boolean; research?: boolean }>(
           '/workspace/access/records/' + encodeURIComponent(item.id),
-          {
-            method: 'PUT',
-            body: {
-              expectedRev: item.rev,
-              enabled: nextEnabled,
-              ...(use === 'background-research' ? { purpose: 'background-research' } : {}),
-            },
-          },
+          { method: 'PUT', body: { expectedRev: item.rev, enabled: nextEnabled, ...(use === 'background-research' ? { purpose: 'background-research' } : {}) } },
         );
         if (receipt.id !== item.id || !Number.isSafeInteger(receipt.rev)) {
           throw new Error('无法核对授权回执。');
@@ -302,12 +239,7 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
         const without = item.purposes.filter(purpose => purpose !== use);
         nextPurposes = nextEnabled ? [...without, use] : without;
       }
-      const patch = <T extends AccessItem>(record: T): T => ({
-        ...record,
-        rev: nextRev,
-        teaching: nextTeaching,
-        purposes: nextPurposes,
-      });
+      const patch = <T extends AccessItem>(record: T): T => ({ ...record, rev: nextRev, teaching: nextTeaching, purposes: nextPurposes });
       setPage(current => current && { ...current, items: current.items.map(record => record.id === item.id ? patch(record) : record) });
       setDetails(current => current[item.id] ? { ...current, [item.id]: patch(current[item.id]!) } : current);
       const label = use === 'teaching' ? '教学授权' : '后台教研授权';
@@ -332,10 +264,7 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
       {!loadFailed && providers.length > 0 && (
         <Disclosure
           className="access-recipients"
-          summary={<>
-            <strong>模型访问状态</strong>
-            <span className="access-recipients-count">{authorized.length} / {providers.length} 个已授权</span>
-          </>}
+          summary={<><strong>模型访问状态</strong><span className="access-recipients-count">{authorized.length} / {providers.length} 个已授权</span></>}
         >
           <ul>
             {providers.map(provider => (
@@ -343,17 +272,10 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
                 <strong>{provider.label}</strong>
                 <span>{provider.authorized ? '已授权' : provider.authorizationStale ? '模型配置已变更' : '未授权'}</span>
                 <button
-                  type="button"
-                  className={provider.authorized ? 'text-button danger' : 'text-button'}
-                  disabled={busy}
-                  aria-pressed={provider.authorized}
-                  onClick={() => void toggleProvider(provider)}
+                  type="button" className={provider.authorized ? 'text-button danger' : 'text-button'}
+                  disabled={busy} aria-pressed={provider.authorized} onClick={() => void toggleProvider(provider)}
                 >
-                  {providerBusy === provider.id
-                    ? '更新中…'
-                    : provider.authorized
-                      ? '撤回授权'
-                      : '授权访问'}
+                  {providerBusy === provider.id ? '更新中…' : provider.authorized ? '撤回授权' : '授权访问'}
                 </button>
               </li>
             ))}
@@ -364,10 +286,7 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
         <label className="access-search">
           <Icon name="search" />
           <input
-            aria-label="搜索学习记录"
-            value={search}
-            maxLength={120}
-            placeholder="搜索标题或正文"
+            aria-label="搜索学习记录" value={search} maxLength={120} placeholder="搜索标题或正文"
             onChange={(event) => setSearch(event.target.value)}
             onKeyDown={(event) => {
               if (event.key !== 'Enter') return;
@@ -376,19 +295,12 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
             }}
           />
         </label>
-        <button type="button" className="tonal-button" disabled={busy} onClick={searchRecords}>
-          搜索
-        </button>
+        <button type="button" className="tonal-button" disabled={busy} onClick={searchRecords}>搜索</button>
         {view.query && (
-          <button
-            type="button"
-            className="text-button"
-            disabled={busy}
-            onClick={() => {
-              setSearch('');
-              applyView(view.category, '');
-            }}
-          >
+          <button type="button" className="text-button" disabled={busy} onClick={() => {
+            setSearch('');
+            applyView(view.category, '');
+          }}>
             清除搜索
           </button>
         )}
@@ -401,16 +313,18 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
       </label>
 
       {error && <p role="alert" className="error-text">{error}</p>}
-      {loadFailed && <button type="button" className="text-button" onClick={() => {
-        setError('');
-        setVersion(current => current + 1);
-      }}>重新读取</button>}
+      {loadFailed && (
+        <button type="button" className="text-button" onClick={() => {
+          setError('');
+          setVersion(current => current + 1);
+        }}>
+          重新读取
+        </button>
+      )}
       {notice && <p role="status" className="access-notice">{notice}</p>}
       {loading && !page && <p className="settings-empty" role="status">正在读取学习记录…</p>}
       {!loading && page?.items.length === 0 && (
-        <p className="settings-empty">
-          {view.query ? '没有匹配的学习记录。' : '还没有可在这里管理的学习记录。'}
-        </p>
+        <p className="settings-empty">{view.query ? '没有匹配的学习记录。' : '还没有可在这里管理的学习记录。'}</p>
       )}
 
       <ul className="m3e-seg-list" aria-busy={loading}>
@@ -418,30 +332,31 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
           const cached = details[item.id];
           const detail = cached?.rev === item.rev ? cached : undefined;
           const expanded = openId === item.id;
+          const hasResearch = item.purposes.includes('background-research');
+          const recordHref = '/materials/records/' + item.id;
+          const recordToggles: { use: 'teaching' | 'background-research'; active: boolean; onLabel: string; offLabel: string }[] = [
+            { use: 'teaching', active: item.teaching, onLabel: '撤回教学授权', offLabel: '恢复教学授权' },
+            ...(RESEARCH_ELIGIBLE_TYPES.has(item.type)
+              ? [{ use: 'background-research' as const, active: hasResearch, onLabel: '关闭后台教研', offLabel: '允许后台教研' }]
+              : []),
+          ];
           return (
             <li className="m3e-seg-item access-record" key={item.id}>
               <div className="access-record-head">
                 <div className="access-record-copy">
                   <div className="access-record-labels">
-                    <span className="access-kind">
-                      {item.kind ? entryLabels[item.kind] : categoryLabels[item.category] ?? '记录'}
-                    </span>
+                    <span className="access-kind">{item.kind ? entryLabels[item.kind] : categoryLabels[item.category] ?? '记录'}</span>
                     <span>{authorLabel(item.author)}</span>
                   </div>
-                  <div className="access-record-title-row">
-                    <strong>{item.title}</strong>
-                  </div>
+                  <div className="access-record-title-row"><strong>{item.title}</strong></div>
                   <p>{item.excerpt}</p>
                   <small className={item.teaching ? 'access-state open' : 'access-state'}>
-                    {item.teaching
-                      ? '允许同伴用于教学'
-                      : item.purposes.includes('background-research') ? '允许后台教研' : '未开放教学'}
+                    {item.teaching ? '允许同伴用于教学' : hasResearch ? '允许后台教研' : '未开放教学'}
                   </small>
                 </div>
                 <div className="access-record-actions">
                   {teachingPage(item) && <RecordQuestionLink kind="page" record={item} />}
-                  <a className="text-button" href={'/materials/records/' + item.id}
-                    onClick={event => handleInternalLinkClick(event, '/materials/records/' + item.id, onNavigate, false)}>打开记录</a>
+                  <a className="text-button" href={recordHref} onClick={event => handleInternalLinkClick(event, recordHref, onNavigate, false)}>打开记录</a>
                   <button type="button" className="text-button" aria-expanded={expanded} onClick={() => toggleDetail(item)}>
                     {expanded ? '收起' : '查看授权'}
                   </button>
@@ -453,12 +368,8 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
                     <>
                       <p className="access-record-text">{detail.text}</p>
                       {detail.nextOffset !== null && (
-                        <button
-                          type="button"
-                          className="text-button"
-                          disabled={revoking || detailBusy === item.id}
-                          onClick={() => void loadDetail(item.id, detail.nextOffset!)}
-                        >
+                        <button type="button" className="text-button" disabled={revoking || detailBusy === item.id}
+                          onClick={() => void loadDetail(item.id, detail.nextOffset!)}>
                           {detailBusy === item.id ? '读取中…' : '继续读取全文'}
                         </button>
                       )}
@@ -479,26 +390,16 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
                   )}
                   {item.eligible && revokeError?.id !== item.id && (
                     <div className="access-record-toggles">
-                      <button
-                        type="button"
-                        className={item.teaching ? 'text-button danger' : 'text-button'}
-                        disabled={busy || detailBusy === item.id}
-                        aria-pressed={item.teaching}
-                        onClick={() => void toggleRecordUse(item, 'teaching', !item.teaching)}
-                      >
-                        {item.teaching ? '撤回教学授权' : '恢复教学授权'}
-                      </button>
-                      {RESEARCH_ELIGIBLE_TYPES.has(item.type) && (
+                      {recordToggles.map(toggle => (
                         <button
-                          type="button"
-                          className={item.purposes.includes('background-research') ? 'text-button danger' : 'text-button'}
-                          disabled={busy || detailBusy === item.id}
-                          aria-pressed={item.purposes.includes('background-research')}
-                          onClick={() => void toggleRecordUse(item, 'background-research', !item.purposes.includes('background-research'))}
+                          key={toggle.use} type="button"
+                          className={toggle.active ? 'text-button danger' : 'text-button'}
+                          disabled={busy || detailBusy === item.id} aria-pressed={toggle.active}
+                          onClick={() => void toggleRecordUse(item, toggle.use, !toggle.active)}
                         >
-                          {item.purposes.includes('background-research') ? '关闭后台教研' : '允许后台教研'}
+                          {toggle.active ? toggle.onLabel : toggle.offLabel}
                         </button>
-                      )}
+                      ))}
                     </div>
                   )}
                 </div>
@@ -510,23 +411,9 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
 
       {(stack.length > 1 || page?.nextCursor) && (
         <div className="access-pagination">
-          <button
-            type="button"
-            className="text-button"
-            disabled={busy || stack.length <= 1}
-            onClick={previousPage}
-          >
-            上一页
-          </button>
+          <button type="button" className="text-button" disabled={busy || stack.length <= 1} onClick={previousPage}>上一页</button>
           <span>第 {stack.length} 页</span>
-          <button
-            type="button"
-            className="text-button"
-            disabled={busy || !page?.nextCursor}
-            onClick={nextPage}
-          >
-            下一页
-          </button>
+          <button type="button" className="text-button" disabled={busy || !page?.nextCursor} onClick={nextPage}>下一页</button>
         </div>
       )}
     </section>

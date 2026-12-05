@@ -99,16 +99,3 @@ export function reconcileProgressText(
 export function progressDeltaState(turnId: string, message: string | undefined): DeltaState | undefined {
   return message === undefined ? undefined : { turnId, lastSeq: -1, text: message };
 }
-
-function outsideCode(text: string): string {
-  return text
-    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g)
-    .filter((part, index) => index % 2 === 0)
-    .join("");
-}
-
-export function stabilizeStreamingText(text: string): string {
-  if (((text.match(/```/g) ?? []).length) % 2 === 1) return `${text}\n\`\`\``;
-  const dollars = (outsideCode(text).match(/\$/g) ?? []).length;
-  return dollars % 2 === 1 ? `${text}$` : text;
-}

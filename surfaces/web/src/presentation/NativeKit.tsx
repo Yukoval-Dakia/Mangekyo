@@ -1,26 +1,14 @@
 import { useMemo, useState } from 'react';
 import type {
-  AnnotatedTextNodeV2,
-  CompareTableNodeV2,
-  ChecklistNodeV2,
-  GraphNodeV2,
-  MangekyoBridge,
-  PivotActionsNodeV2,
-  PlotNodeV2,
-  PredictGateSpec,
-  SemanticTone,
-  TimelineNodeV2,
+  AnnotatedTextNodeV2, CompareTableNodeV2, ChecklistNodeV2, GraphNodeV2, MangekyoBridge,
+  PivotActionsNodeV2, PlotNodeV2, PredictGateSpec, SemanticTone, TimelineNodeV2,
 } from '../../../shared/presentation/index.ts';
 import MathText from '../math-text.tsx';
 import { evaluateMathExpr } from './math-expr.ts';
 
 const TONE_COLOR: Readonly<Record<SemanticTone, string>> = {
-  primary: 'var(--primary, #1B6342)',
-  accent: 'var(--tertiary, #875313)',
-  warn: 'var(--tertiary, #875313)',
-  positive: 'var(--pulse, #1F7A4D)',
-  negative: 'var(--error, #B3261E)',
-  muted: 'var(--outline, #757E77)',
+  primary: 'var(--primary, #1B6342)', accent: 'var(--tertiary, #875313)', warn: 'var(--tertiary, #875313)',
+  positive: 'var(--pulse, #1F7A4D)', negative: 'var(--error, #B3261E)', muted: 'var(--outline, #757E77)',
 };
 
 function toneColor(tone?: SemanticTone): string {
@@ -36,16 +24,9 @@ function snapToDetent(value: number, min: number, max: number, detents?: readonl
   return { value, snapped: false };
 }
 
-export function PredictGateBar({
-  gate,
-  unlocked,
-  onUnlock,
-  onSkip,
-}: {
-  readonly gate: PredictGateSpec;
-  readonly unlocked: boolean;
-  readonly onUnlock: (guess: string) => void;
-  readonly onSkip: () => void;
+export function PredictGateBar({ gate, unlocked, onUnlock, onSkip }: {
+  readonly gate: PredictGateSpec; readonly unlocked: boolean;
+  readonly onUnlock: (guess: string) => void; readonly onSkip: () => void;
 }) {
   const [guess, setGuess] = useState('');
   if (unlocked) return null;
@@ -56,43 +37,18 @@ export function PredictGateBar({
         <p>{gate.prompt}</p>
       </div>
       <div className="av-predict-controls">
-        <input
-          type="text"
-          value={guess}
-          maxLength={240}
-          placeholder="写一句直觉猜测（选填）"
-          aria-label="你的预测"
-          onChange={(e) => setGuess(e.target.value)}
-        />
-        <button
-          type="button"
-          className="tonal-button"
-          onClick={() => onUnlock(guess.trim() || '已完成直觉预测')}
-        >
-          验证猜想
-        </button>
-        <button type="button" className="text-button" onClick={onSkip}>
-          跳过，直接看规律
-        </button>
+        <input type="text" value={guess} maxLength={240} placeholder="写一句直觉猜测（选填）"
+          aria-label="你的预测" onChange={(e) => setGuess(e.target.value)} />
+        <button type="button" className="tonal-button" onClick={() => onUnlock(guess.trim() || '已完成直觉预测')}>验证猜想</button>
+        <button type="button" className="text-button" onClick={onSkip}>跳过，直接看规律</button>
       </div>
     </div>
   );
 }
 
-export function PlotNodeV2Renderer({
-  node,
-  bridge,
-  globalDetents,
-  gateUnlocked,
-  onUnlockGate,
-  onSkipGate,
-}: {
-  readonly node: PlotNodeV2;
-  readonly bridge: MangekyoBridge;
-  readonly globalDetents?: readonly number[] | undefined;
-  readonly gateUnlocked: boolean;
-  readonly onUnlockGate: (guess: string) => void;
-  readonly onSkipGate: () => void;
+export function PlotNodeV2Renderer({ node, bridge, globalDetents, gateUnlocked, onUnlockGate, onSkipGate }: {
+  readonly node: PlotNodeV2; readonly bridge: MangekyoBridge; readonly globalDetents?: readonly number[] | undefined;
+  readonly gateUnlocked: boolean; readonly onUnlockGate: (guess: string) => void; readonly onSkipGate: () => void;
 }) {
   const sliders = node.sliders ?? [];
   const [params, setParams] = useState<Record<string, number>>(() => {
@@ -167,17 +123,8 @@ export function PlotNodeV2Renderer({
 
   return (
     <figure className="av-figure av-plot">
-      <figcaption>
-        <MathText text={node.label} />
-      </figcaption>
-      {node.predictGate && (
-        <PredictGateBar
-          gate={node.predictGate}
-          unlocked={gateUnlocked}
-          onUnlock={onUnlockGate}
-          onSkip={onSkipGate}
-        />
-      )}
+      <figcaption><MathText text={node.label} /></figcaption>
+      {node.predictGate && <PredictGateBar gate={node.predictGate} unlocked={gateUnlocked} onUnlock={onUnlockGate} onSkip={onSkipGate} />}
       <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={node.label} className="av-plot-svg">
         {(node.regions ?? []).map((reg) => {
           const rx1 = sx(reg.xRange ? reg.xRange[0] : xMin);
@@ -186,48 +133,21 @@ export function PlotNodeV2Renderer({
           const ry2 = sy(reg.yRange ? reg.yRange[0] : yMin);
           return (
             <g key={reg.id}>
-              <rect
-                x={Math.min(rx1, rx2)}
-                y={Math.min(ry1, ry2)}
-                width={Math.abs(rx2 - rx1)}
-                height={Math.abs(ry2 - ry1)}
-                fill={toneColor(reg.tone)}
-                opacity="0.12"
-              />
-              {reg.label && (
-                <text x={Math.min(rx1, rx2) + 6} y={Math.min(ry1, ry2) + 14} fill={toneColor(reg.tone)}>
-                  {reg.label}
-                </text>
-              )}
+              <rect x={Math.min(rx1, rx2)} y={Math.min(ry1, ry2)} width={Math.abs(rx2 - rx1)} height={Math.abs(ry2 - ry1)} fill={toneColor(reg.tone)} opacity="0.12" />
+              {reg.label && <text x={Math.min(rx1, rx2) + 6} y={Math.min(ry1, ry2) + 14} fill={toneColor(reg.tone)}>{reg.label}</text>}
             </g>
           );
         })}
         <rect x={PAD} y={PAD} width={W - PAD * 2} height={H - PAD * 2} fill="none" stroke="var(--outline-variant)" />
-        {showZeroX && (
-          <line x1={sx(0)} y1={PAD} x2={sx(0)} y2={H - PAD} stroke="var(--outline)" strokeDasharray="3 3" />
-        )}
-        {showZeroY && (
-          <line x1={PAD} y1={sy(0)} x2={W - PAD} y2={sy(0)} stroke="var(--outline)" strokeDasharray="3 3" />
-        )}
-        {curves.map((c) => {
-          if (lockedLayers.has(c.id)) return null;
-          return (
-            <path
-              key={c.id}
-              d={c.d}
-              fill="none"
-              stroke={toneColor(c.tone)}
-              strokeWidth="2.4"
-              strokeLinejoin="round"
-            />
-          );
-        })}
+        {showZeroX && <line x1={sx(0)} y1={PAD} x2={sx(0)} y2={H - PAD} stroke="var(--outline)" strokeDasharray="3 3" />}
+        {showZeroY && <line x1={PAD} y1={sy(0)} x2={W - PAD} y2={sy(0)} stroke="var(--outline)" strokeDasharray="3 3" />}
+        {curves.map((c) => !lockedLayers.has(c.id) && (
+          <path key={c.id} d={c.d} fill="none" stroke={toneColor(c.tone)} strokeWidth="2.4" strokeLinejoin="round" />
+        ))}
         {(node.annotations ?? []).map((ann) => (
           <g key={ann.id}>
             <circle cx={sx(ann.x)} cy={sy(ann.y)} r="4" fill={toneColor(ann.tone)} />
-            <text x={sx(ann.x) + 7} y={sy(ann.y) - 6} className="av-svg-value" fill={toneColor(ann.tone)}>
-              {ann.text}
-            </text>
+            <text x={sx(ann.x) + 7} y={sy(ann.y) - 6} className="av-svg-value" fill={toneColor(ann.tone)}>{ann.text}</text>
           </g>
         ))}
         <text x={W - PAD} y={H - 8} textAnchor="end">{node.axes.xLabel ?? 'x'}</text>
@@ -254,15 +174,10 @@ export function PlotNodeV2Renderer({
               <label key={s.id} className="av-range av-range-v2">
                 <span><MathText text={s.label} /></span>
                 <output className={isSnapped ? 'av-detent-snapped' : ''}>
-                  {val.toFixed(2).replace(/\.00$/, '')}{s.unit ? ` ${s.unit}` : ''}
-                  {isSnapped ? ' · 临界吸附' : ''}
+                  {val.toFixed(2).replace(/\.00$/, '')}{s.unit ? ` ${s.unit}` : ''}{isSnapped ? ' · 临界吸附' : ''}
                 </output>
                 <input
-                  type="range"
-                  min={s.min}
-                  max={s.max}
-                  step={s.step ?? (s.max - s.min) / 100}
-                  value={val}
+                  type="range" min={s.min} max={s.max} step={s.step ?? (s.max - s.min) / 100} value={val}
                   onChange={(e) => {
                     const snapped = snapToDetent(Number(e.target.value), s.min, s.max, detents);
                     updateParam(s.id, snapped.value, snapped.snapped);
@@ -271,12 +186,7 @@ export function PlotNodeV2Renderer({
                 {detents && detents.length > 0 && (
                   <div className="av-detents-row">
                     {detents.map((d) => (
-                      <button
-                        key={d}
-                        type="button"
-                        className="av-detent-chip"
-                        onClick={() => updateParam(s.id, d, true)}
-                      >
+                      <button key={d} type="button" className="av-detent-chip" onClick={() => updateParam(s.id, d, true)}>
                         吸附 {d}{s.unit ?? ''}
                       </button>
                     ))}
@@ -291,14 +201,7 @@ export function PlotNodeV2Renderer({
       {node.presets && node.presets.length > 0 && (
         <div className="av-presets" aria-label="预设情境">
           {node.presets.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              className="av-preset-chip"
-              onClick={() => applyPreset(p.values)}
-            >
-              {p.label}
-            </button>
+            <button key={p.id} type="button" className="av-preset-chip" onClick={() => applyPreset(p.values)}>{p.label}</button>
           ))}
         </div>
       )}
@@ -382,15 +285,9 @@ export function GraphNodeV2Renderer({ node }: { readonly node: GraphNodeV2 }) {
           const my = (from.y + to.y) / 2 - 6;
           return (
             <g key={`${e.from}-${e.to}-${idx}`}>
-              <line
-                x1={from.x + 52}
-                y1={from.y}
-                x2={to.x - 52}
-                y2={to.y}
-                stroke={e.polarity === 'negative' ? 'var(--error)' : 'var(--outline)'}
-                strokeWidth="1.8"
-                markerEnd={e.directed === false ? undefined : `url(#arr-${node.id})`}
-              />
+              <line x1={from.x + 52} y1={from.y} x2={to.x - 52} y2={to.y}
+                stroke={e.polarity === 'negative' ? 'var(--error)' : 'var(--outline)'} strokeWidth="1.8"
+                markerEnd={e.directed === false ? undefined : `url(#arr-${node.id})`} />
               {e.label && <text x={mx} y={my} textAnchor="middle">{e.label}</text>}
             </g>
           );
@@ -400,16 +297,7 @@ export function GraphNodeV2Renderer({ node }: { readonly node: GraphNodeV2 }) {
           if (!pt) return null;
           return (
             <g key={n.id} transform={`translate(${pt.x}, ${pt.y})`}>
-              <rect
-                x="-64"
-                y="-20"
-                width="128"
-                height="40"
-                rx="12"
-                fill="var(--surface-container-low)"
-                stroke={toneColor(n.tone)}
-                strokeWidth="2"
-              />
+              <rect x="-64" y="-20" width="128" height="40" rx="12" fill="var(--surface-container-low)" stroke={toneColor(n.tone)} strokeWidth="2" />
               <text x="0" y="4" textAnchor="middle" className="av-svg-value">
                 {n.label.length > 14 ? `${n.label.slice(0, 13)}…` : n.label}
               </text>
@@ -604,10 +492,7 @@ export function ChecklistNodeV2Renderer({
   );
 }
 
-export function PivotActionsNodeV2Renderer({
-  node,
-  onPivotAction,
-}: {
+export function PivotActionsNodeV2Renderer({ node, onPivotAction }: {
   readonly node: PivotActionsNodeV2;
   readonly onPivotAction?: ((action: PivotActionsNodeV2['actions'][number]) => void) | undefined;
 }) {
@@ -616,13 +501,7 @@ export function PivotActionsNodeV2Renderer({
       {node.label && <small className="av-pivot-label">{node.label}</small>}
       <div className="av-pivot-row">
         {node.actions.map((act) => (
-          <button
-            key={act.id}
-            type="button"
-            className="av-pivot-chip"
-            style={{ borderColor: toneColor(act.tone) }}
-            onClick={() => onPivotAction?.(act)}
-          >
+          <button key={act.id} type="button" className="av-pivot-chip" style={{ borderColor: toneColor(act.tone) }} onClick={() => onPivotAction?.(act)}>
             {act.label}
           </button>
         ))}

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
-import { sessionEvents } from '../api';
 import { mountBatches, unresolved, type PartialMountPermissions } from './mount-coverage.ts';
 
 export type MountPermissions = { sessionId: string; ids: ReadonlySet<string>; connection: symbol };
@@ -91,55 +90,4 @@ export function useMountPermissionsTracker(
 
   const permissions = active && confirmed?.sessionId === sessionId ? confirmed : undefined;
   return { permissions, seedHints, bind, clear };
-}
-
-// Standalone fallback for callers that do not already hold a unified session EventSource.
-export function useMountPermissions(
-  sessionId: string | null,
-  active: boolean,
-  known: (id: string) => string[],
-  onFrame: (sessionId: string, removed: string[], unknown: string[], ids: ReadonlySet<string>) => void,
-) {
-  const { permissions, seedHints, bind } = useMountPermissionsTracker(sessionId, active, known, onFrame);
-  useEffect(() => {
-    if (!sessionId || !active) return;
-    let source: EventSource | undefined;
-    let unbind: (() => void) | undefined;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-
-    function close() {
-      clearTimeout(retry);
-      unbind?.();
-      unbind = undefined;
-      source?.close();
-      source = undefined;
-    }
-
-    function connect() {
-      close();
-      if (document.visibilityState !== 'visible') return;
-      const { knownIds, hints, covered } = seedHints(sessionId!);
-      const stream = sessionEvents(sessionId!, hints, { watchMounts: true });
-      source = stream;
-      unbind = bind(stream, sessionId!, covered, knownIds);
-      stream.onerror = () => {
-        if (source !== stream) return;
-        close();
-        retry = setTimeout(connect, 1000);
-      };
-    }
-
-    connect();
-    document.addEventListener('visibilitychange', connect);
-    window.addEventListener('pagehide', close);
-    window.addEventListener('pageshow', connect);
-    return () => {
-      document.removeEventListener('visibilitychange', connect);
-      window.removeEventListener('pagehide', close);
-      window.removeEventListener('pageshow', connect);
-      close();
-    };
-  }, [sessionId, active, seedHints, bind]);
-
-  return permissions;
 }

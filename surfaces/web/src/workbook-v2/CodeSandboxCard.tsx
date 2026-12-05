@@ -1,87 +1,40 @@
 import { useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
-  isRecord,
-  parseStructuredBankAnswerRows,
-  readBoolean,
-  readNumber,
-  readSafeInt,
-  readStringList,
-  readTrimmed,
+  isRecord, parseStructuredBankAnswerRows, readBoolean, readNumber, readSafeInt, readStringList, readTrimmed,
 } from '../shared/safe-values.ts';
 import type {
-  CodeSandboxCaseOutcome,
-  CodeSandboxCaseStatus,
-  CodeSandboxExecutorKind,
-  CodeSandboxLanguage,
-  CodeSandboxProjection,
-  CodeSandboxQualitativeDimension,
-  CodeSandboxRunReport,
-  FocusedQuestion,
+  CodeSandboxCaseOutcome, CodeSandboxCaseStatus, CodeSandboxExecutorKind, CodeSandboxLanguage,
+  CodeSandboxProjection, CodeSandboxQualitativeDimension, CodeSandboxRunReport, FocusedQuestion,
 } from './types.ts';
 
 export type CodeQuestionSpec = {
-  readonly language: CodeSandboxLanguage;
-  readonly slotId: string;
-  readonly path: string;
-  readonly plainTextWire: boolean;
-  readonly starterCode: string;
-  readonly timeLimitMs?: number;
-  readonly memoryLimitMb?: number;
-  readonly testCaseCount?: number;
+  readonly language: CodeSandboxLanguage; readonly slotId: string; readonly path: string;
+  readonly plainTextWire: boolean; readonly starterCode: string;
+  readonly timeLimitMs?: number; readonly memoryLimitMb?: number; readonly testCaseCount?: number;
 };
 
 export type NormalizedCodeSandboxResult = {
-  readonly criterionId?: string;
-  readonly executorKind: string;
-  readonly verifiedIsolatedExecutor: boolean;
-  readonly language: CodeSandboxLanguage;
-  readonly state: 'scored' | 'partial' | 'ungradable';
-  readonly proportion?: number;
-  readonly earned?: number;
-  readonly maximum?: number;
-  readonly passedCount: number;
-  readonly failedCount: number;
-  readonly totalCount: number;
-  readonly missingCaseIds: readonly string[];
-  readonly compileError?: string;
-  readonly timedOut: boolean;
-  readonly totalDurationMs?: number;
-  readonly peakMemoryMb?: number;
+  readonly criterionId?: string; readonly executorKind: string; readonly verifiedIsolatedExecutor: boolean;
+  readonly language: CodeSandboxLanguage; readonly state: 'scored' | 'partial' | 'ungradable';
+  readonly proportion?: number; readonly earned?: number; readonly maximum?: number;
+  readonly passedCount: number; readonly failedCount: number; readonly totalCount: number;
+  readonly missingCaseIds: readonly string[]; readonly compileError?: string; readonly timedOut: boolean;
+  readonly totalDurationMs?: number; readonly peakMemoryMb?: number;
   readonly caseOutcomes: readonly CodeSandboxCaseOutcome[];
   readonly qualitativeDimensions: readonly CodeSandboxQualitativeDimension[];
 };
 
 const LANGUAGE_LABELS: Readonly<Record<CodeSandboxLanguage, string>> = {
-  python: 'Python',
-  javascript: 'JavaScript',
-  typescript: 'TypeScript',
+  python: 'Python', javascript: 'JavaScript', typescript: 'TypeScript',
 };
-
 const CASE_STATUS_LABELS: Readonly<Record<CodeSandboxCaseStatus, string>> = {
-  passed: '通过',
-  failed: '未通过',
-  timeout: '超时',
-  runtime_error: '运行错误',
-  syntax_error: '语法错误',
-  output_limit_exceeded: '输出超限',
-  missing: '未执行/缺失',
+  passed: '通过', failed: '未通过', timeout: '超时', runtime_error: '运行错误',
+  syntax_error: '语法错误', output_limit_exceeded: '输出超限', missing: '未执行/缺失',
 };
-
 const PROJECTION_STATE_LABELS: Readonly<Record<CodeSandboxProjection['state'], string>> = {
-  scored: '客观用例已评分',
-  partial: '部分用例完成',
-  ungradable: '暂无法评分',
+  scored: '客观用例已评分', partial: '部分用例完成', ungradable: '暂无法评分',
 };
-
-const VALID_CASE_STATUSES = new Set<CodeSandboxCaseStatus>([
-  'passed',
-  'failed',
-  'timeout',
-  'runtime_error',
-  'syntax_error',
-  'output_limit_exceeded',
-  'missing',
-]);
+const VALID_CASE_STATUSES = new Set<CodeSandboxCaseStatus>(Object.keys(CASE_STATUS_LABELS) as CodeSandboxCaseStatus[]);
 
 const DEFAULT_QUALITATIVE_REASON =
   '主观代码风格维度的证据不足以做确定性判定，仅作参考且不计入掌握度。';
@@ -402,21 +355,11 @@ function adjustIndent(
 }
 
 export function CodeSandboxCard({
-  spec,
-  rawAnswer,
-  submittedRawAnswer,
-  onRawAnswerChange,
-  submitted,
-  disabled,
-  sandboxResult,
+  spec, rawAnswer, submittedRawAnswer, onRawAnswerChange, submitted, disabled, sandboxResult,
 }: {
-  readonly spec: CodeQuestionSpec;
-  readonly rawAnswer: string;
-  readonly submittedRawAnswer?: string | null | undefined;
-  readonly onRawAnswerChange: (encoded: string) => void;
-  readonly submitted: boolean;
-  readonly disabled?: boolean | undefined;
-  readonly sandboxResult?: CodeSandboxProjection | CodeSandboxRunReport | unknown;
+  readonly spec: CodeQuestionSpec; readonly rawAnswer: string; readonly submittedRawAnswer?: string | null | undefined;
+  readonly onRawAnswerChange: (encoded: string) => void; readonly submitted: boolean;
+  readonly disabled?: boolean | undefined; readonly sandboxResult?: CodeSandboxProjection | CodeSandboxRunReport | unknown;
 }) {
   const editorId = useId();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -488,42 +431,13 @@ export function CodeSandboxCard({
 
         {!submitted && (
           <div className="wbv2-code-tools" role="toolbar" aria-label="代码编辑辅助操作">
-            <button
-              type="button"
-              className="wbv2-code-tool-btn"
-              disabled={disabled}
-              onClick={() => applyIndent('indent')}
-              aria-label="增加两空格缩进"
-            >
-              + 缩进
-            </button>
-            <button
-              type="button"
-              className="wbv2-code-tool-btn"
-              disabled={disabled}
-              onClick={() => applyIndent('outdent')}
-              aria-label="减少两空格缩进"
-            >
-              − 反缩进
-            </button>
-            <button
-              type="button"
-              className="wbv2-code-tool-btn"
-              aria-pressed={tabIndentEnabled}
-              disabled={disabled}
-              onClick={() => setTabIndentEnabled((prev) => !prev)}
-            >
+            <button type="button" className="wbv2-code-tool-btn" disabled={disabled} onClick={() => applyIndent('indent')} aria-label="增加两空格缩进">+ 缩进</button>
+            <button type="button" className="wbv2-code-tool-btn" disabled={disabled} onClick={() => applyIndent('outdent')} aria-label="减少两空格缩进">− 反缩进</button>
+            <button type="button" className="wbv2-code-tool-btn" aria-pressed={tabIndentEnabled} disabled={disabled} onClick={() => setTabIndentEnabled((prev) => !prev)}>
               Tab 缩进：{tabIndentEnabled ? '开' : '关'}
             </button>
             {spec.starterCode && (
-              <button
-                type="button"
-                className="wbv2-code-tool-btn"
-                disabled={disabled || !canResetStarter}
-                onClick={() => commitCode(spec.starterCode)}
-              >
-                恢复初始代码
-              </button>
+              <button type="button" className="wbv2-code-tool-btn" disabled={disabled || !canResetStarter} onClick={() => commitCode(spec.starterCode)}>恢复初始代码</button>
             )}
           </div>
         )}
@@ -531,20 +445,11 @@ export function CodeSandboxCard({
 
       {!submitted ? (
         <div className="wbv2-code-editor-wrap">
-          <label htmlFor={editorId} className="visually-hidden">
-            {LANGUAGE_LABELS[spec.language]} 代码编辑器
-          </label>
+          <label htmlFor={editorId} className="visually-hidden">{LANGUAGE_LABELS[spec.language]} 代码编辑器</label>
           <textarea
-            ref={textareaRef}
-            id={editorId}
-            className="wbv2-code-textarea"
-            value={code}
-            disabled={disabled}
+            ref={textareaRef} id={editorId} className="wbv2-code-textarea" value={code} disabled={disabled}
             rows={Math.min(18, Math.max(8, lineCount + 1))}
-            spellCheck={false}
-            autoCapitalize="off"
-            autoComplete="off"
-            autoCorrect="off"
+            spellCheck={false} autoCapitalize="off" autoComplete="off" autoCorrect="off"
             placeholder={spec.starterCode || `在此编写 ${LANGUAGE_LABELS[spec.language]} 代码…`}
             onChange={(event) => commitCode(event.currentTarget.value)}
             onKeyDown={handleKeyDown}
@@ -556,13 +461,9 @@ export function CodeSandboxCard({
       ) : (
         <div className="wbv2-code-review-code">
           <span className="wbv2-feedback-label">你的提交代码</span>
-          {submittedCode.trim() ? (
-            <pre className="wbv2-code-pre">
-              <code>{submittedCode}</code>
-            </pre>
-          ) : (
-            <p className="wbv2-code-empty">本次未提交代码。</p>
-          )}
+          {submittedCode.trim()
+            ? <pre className="wbv2-code-pre"><code>{submittedCode}</code></pre>
+            : <p className="wbv2-code-empty">本次未提交代码。</p>}
         </div>
       )}
 
@@ -580,42 +481,25 @@ export function CodeSandboxCard({
           <section className="wbv2-code-zone" aria-label="客观测试用例结果">
             <div className="wbv2-code-zone-head">
               <h4>客观测试用例结果</h4>
-              {normalizedResult.verifiedIsolatedExecutor ? (
-                <span className="wbv2-code-exec-badge is-verified">独立运行环境已验证</span>
-              ) : (
-                <span className="wbv2-code-exec-badge is-unverified">暂未验证独立运行环境</span>
-              )}
+              <span className={`wbv2-code-exec-badge ${normalizedResult.verifiedIsolatedExecutor ? 'is-verified' : 'is-unverified'}`}>
+                {normalizedResult.verifiedIsolatedExecutor ? '独立运行环境已验证' : '暂未验证独立运行环境'}
+              </span>
             </div>
 
             <div className="wbv2-code-summary-pills">
-              <span
-                className={`wbv2-code-pill ${
-                  normalizedResult.totalCount > 0 &&
-                  normalizedResult.passedCount === normalizedResult.totalCount &&
-                  normalizedResult.verifiedIsolatedExecutor
-                    ? 'is-ok'
-                    : normalizedResult.passedCount > 0
-                      ? 'is-info'
-                      : 'is-warn'
-                }`}
-              >
+              <span className={`wbv2-code-pill ${
+                normalizedResult.totalCount > 0 && normalizedResult.passedCount === normalizedResult.totalCount && normalizedResult.verifiedIsolatedExecutor
+                  ? 'is-ok' : normalizedResult.passedCount > 0 ? 'is-info' : 'is-warn'
+              }`}>
                 通过率 {normalizedResult.passedCount} / {normalizedResult.totalCount}
-                {normalizedResult.totalCount > 0
-                  ? `（${Math.round((normalizedResult.passedCount / normalizedResult.totalCount) * 100)}%）`
-                  : ''}
+                {normalizedResult.totalCount > 0 ? `（${Math.round((normalizedResult.passedCount / normalizedResult.totalCount) * 100)}%）` : ''}
               </span>
               <span className="wbv2-code-pill is-info">{PROJECTION_STATE_LABELS[normalizedResult.state]}</span>
               {normalizedResult.earned !== undefined && normalizedResult.maximum !== undefined && (
-                <span className="wbv2-code-pill">
-                  得分 {normalizedResult.earned} / {normalizedResult.maximum}
-                </span>
+                <span className="wbv2-code-pill">得分 {normalizedResult.earned} / {normalizedResult.maximum}</span>
               )}
-              {normalizedResult.totalDurationMs !== undefined && (
-                <span className="wbv2-code-pill">总耗时 {normalizedResult.totalDurationMs} ms</span>
-              )}
-              {normalizedResult.peakMemoryMb !== undefined && (
-                <span className="wbv2-code-pill">峰值内存 {normalizedResult.peakMemoryMb} MB</span>
-              )}
+              {normalizedResult.totalDurationMs !== undefined && <span className="wbv2-code-pill">总耗时 {normalizedResult.totalDurationMs} ms</span>}
+              {normalizedResult.peakMemoryMb !== undefined && <span className="wbv2-code-pill">峰值内存 {normalizedResult.peakMemoryMb} MB</span>}
               {normalizedResult.timedOut && <span className="wbv2-code-pill is-warn">存在执行超时</span>}
             </div>
 
