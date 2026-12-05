@@ -5,6 +5,7 @@ import { Disclosure } from '../ui';
 import { isImeComposing } from '../ui/ime';
 import { handleInternalLinkClick } from '../shared/safe-navigation';
 import { resolveTurnCitations, type TurnBasisChip } from './inline-citations';
+import { openReferenceWorkslot } from './AppShell';
 
 export interface LiveToolStep {
   readonly id: string;
@@ -209,6 +210,22 @@ export const TurnFootnote = memo(function TurnFootnote({
             <div className="companion-footnote-preview">
               <div className="companion-footnote-preview-head">
                 <strong>{activeItem.badge} · {activeItem.label}</strong>
+                <button
+                  type="button"
+                  className="companion-footnote-jump"
+                  onClick={() => {
+                    // Open beside the active study surface: the companion drawer keeps its
+                    // state and the main surface is never remounted.
+                    openReferenceWorkslot({
+                      id: activeItem.id,
+                      title: `${activeItem.badge} · ${activeItem.label}`,
+                      returnAnchor: {
+                        route: window.location.pathname + window.location.search + window.location.hash,
+                        scrollY: window.scrollY,
+                      },
+                    });
+                  }}
+                >工作位查看</button>
                 {activeItem.href && (
                   <a href={activeItem.href} className="companion-footnote-jump" onClick={e => { if (onNavigate) handleInternalLinkClick(e, activeItem.href!, onNavigate, false); }}>
                     打开原件 ↗

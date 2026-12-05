@@ -10,7 +10,7 @@ export type TriageItem = { readonly id: string; readonly title: string; readonly
 export const formatCalmBadgeCount = (n: number) => Math.min(1, Math.max(0, Math.trunc(n)));
 const TRIAGE_KEYS: Record<string, TriageAction> = { a: 'keep', l: 'defer', z: 'archive' };
 const readMem = (k: string): { scrollY?: number; activeId?: string } => { try { return JSON.parse(sessionStorage.getItem(k) ?? '{}') as { scrollY?: number; activeId?: string }; } catch { return {}; } };
-export function HoverPreviewCard({ kind, id, editing, children }: { kind: string; id: string; editing?: boolean; children: ReactNode }) {
+export function HoverPreviewCard({ kind, id, refHandle, editing, children }: { kind: string; id: string; refHandle?: string | undefined; editing?: boolean; children: ReactNode }) {
   const [data, setData] = useState<PreviewData | null>(null);
   const timer = useRef<number | null>(null);
   const cancel = (hide = false) => {
@@ -22,36 +22,171 @@ export function HoverPreviewCard({ kind, id, editing, children }: { kind: string
   const start = (e: MouseEvent<HTMLSpanElement> | null) => {
     if ((editing || isTextEditingTarget(document.activeElement) || e?.currentTarget.closest('[data-editing="true"]')) && !(e && (e.metaKey || e.ctrlKey))) return;
     cancel();
-    timer.current = window.setTimeout(() => void api<PreviewData>(`/bus/resolve?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`).then(r => setData(r.hidden ? null : r)).catch(() => setData(null)), 250);
+    const query = refHandle ? `ref=${encodeURIComponent(refHandle)}` : `kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`;
+    timer.current = window.setTimeout(() => void api<PreviewData>(`/bus/resolve?${query}`).then(r => setData(r.hidden ? null : r)).catch(() => setData(null)), 250);
   };
   return <span className="dw-hover-wrap" onMouseEnter={start} onMouseLeave={() => cancel(true)} onFocus={() => start(null)} onBlur={() => cancel(true)}>{children}{data && !data.hidden && <span className="dw-hover-card" role="tooltip"><strong>{data.title}</strong><span className="dw-hover-summary">{data.summary}</span><span className="dw-hover-meta">{data.spoilerProtected && <em className="dw-pill">未作答·防剧透</em>}{data.witnesses?.length ? <span>依据 {data.witnesses.length} 条</span> : null}</span></span>}</span>;
 }
-export function SelectionAskBar({ scopeSelector = '[data-ask-scope]', pageTitle = '当前阅读', defaultRev, onAsk }: { scopeSelector?: string; pageTitle?: string; defaultRev?: number; onAsk?: (cite: { text: string; blockId?: string; rev?: number }) => void }) {
-  const [sel, setSel] = useState<{ text: string; x: number; y: number; blockId?: string; rev?: number } | null>(null);
+type SelectionInfo = {
+  text: string; x: number; y: number; blockId?: string; rev?: number;
+  sourceId?: string; start?: number; end?: number; occurrenceIndex?: number;
+};
+
+/** Walk the scope's text nodes to compute the exact character offset of the selection
+ *  within the scope's full text, plus occurrenceIndex disambiguating identical quotes. */
+function locateInScope(scope: HTMLElement, range: Range): { start: number; end: number; occurrenceIndex: number } | null {
+  const walker = scope.ownerDocument.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+  let offset = 0;
+  let start = -1;
+  let end = -1;
+  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+    if (node === range.startContainer) start = offset + range.startOffset;
+    if (node === range.endContainer) { end = offset + range.endOffset; break; }
+    offset += node.data.length;
+  }
+  if (start < 0 || end < 0 || end <= start) return null;
+  const full = scope.textContent ?? '';
+  const quote = full.slice(start, end);
+  if (!quote) return null;
+  let occurrenceIndex = 0;
+  let cursor = 0;
+  while (cursor < start) {
+    const hit = full.indexOf(quote, cursor);
+    if (hit < 0 || hit >= start) break;
+    occurrenceIndex += 1;
+    cursor = hit + 1;
+  }
+  return { start, end, occurrenceIndex };
+}
+
+type IssuedCitation = {
+  ref: string; href: string; id: string; rev: number; granularity: string; degraded: boolean;
+  degradationReason?: string; preview: string;
+  anchor: {
+    granularity: string; degraded: boolean; degradationReason?: string; blockId?: string;
+    page?: number; start?: number; end?: number; occurrenceIndex?: number; quoteHash?: string;
+  };
+};
+const annotationRequestId = () => `ann_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+
+export function SelectionAskBar({ scopeSelector = '[data-ask-scope]', pageTitle = '当前阅读', defaultRev, onAsk, onAnnotate }: {
+  scopeSelector?: string; pageTitle?: string; defaultRev?: number;
+  onAsk?: (cite: { text: string; blockId?: string; rev?: number; ref?: string }) => void;
+  onAnnotate?: ((note: { ref: string; sourceId: string; quote: string }) => void) | undefined;
+}) {
+  const [sel, setSel] = useState<SelectionInfo | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [noteText, setNoteText] = useState('');
+  const [confirmed, setConfirmed] = useState('');
   useEffect(() => {
     const onChange = () => {
       const s = window.getSelection();
       const text = s?.toString().trim() ?? '';
       const node = s && s.rangeCount > 0 ? (s.anchorNode instanceof Element ? s.anchorNode : s.anchorNode?.parentElement) : null;
-      if (text.length < 2 || !node?.closest(scopeSelector)) return setSel(null);
-      const rect = s!.getRangeAt(0).getBoundingClientRect();
-      const blockId = node.closest<HTMLElement>('[data-block-id]')?.dataset.blockId;
-      const revRaw = Number(node.closest<HTMLElement>('[data-page-rev]')?.dataset.pageRev);
+      const scope = node?.closest<HTMLElement>(scopeSelector) ?? null;
+      if (text.length < 2 || !scope || !s || s.rangeCount === 0) return setSel(null);
+      const range = s.getRangeAt(0);
+      const rect = range.getBoundingClientRect();
+      const blockId = node!.closest<HTMLElement>('[data-block-id]')?.dataset.blockId;
+      const revRaw = Number(node!.closest<HTMLElement>('[data-page-rev]')?.dataset.pageRev ?? scope.dataset.pageRev);
       const rev = Number.isInteger(revRaw) && revRaw > 0 ? revRaw : defaultRev;
+      const sourceId = scope.dataset.sourceId;
+      const located = locateInScope(scope, range);
       const vw = typeof window !== 'undefined' ? window.innerWidth : 375;
       const x = vw <= 176 ? vw / 2 : Math.min(vw - 88, Math.max(88, rect.left + rect.width / 2));
-      setSel({ text: text.slice(0, 280), x, y: Math.max(12, rect.top - 42), ...(blockId ? { blockId } : {}), ...(rev ? { rev } : {}) });
+      setNoteOpen(false);
+      setConfirmed('');
+      setSel({
+        text: text.slice(0, 280), x, y: Math.max(12, rect.top - 42),
+        ...(blockId ? { blockId } : {}), ...(rev ? { rev } : {}),
+        ...(sourceId ? { sourceId } : {}),
+        ...(located ? { start: located.start, end: located.end, occurrenceIndex: located.occurrenceIndex } : {}),
+      });
     };
     document.addEventListener('selectionchange', onChange);
     return () => document.removeEventListener('selectionchange', onChange);
   }, [scopeSelector, defaultRev]);
+
   if (!sel) return null;
-  const ask = () => {
-    window.dispatchEvent(new CustomEvent('mangekyo:cite-to-companion', { detail: { title: `${pageTitle}${sel.blockId ? `（块 ${sel.blockId}${sel.rev ? ` · v${sel.rev}` : ''}）` : ''}`, text: sel.text } }));
-    onAsk?.({ text: sel.text, ...(sel.blockId ? { blockId: sel.blockId } : {}), ...(sel.rev ? { rev: sel.rev } : {}) });
+
+  async function issueRef(): Promise<IssuedCitation | null> {
+    if (!sel?.sourceId) return null;
+    try {
+      return await api<IssuedCitation>('/bus/citations/issue', {
+        method: 'POST',
+        body: {
+          id: sel.sourceId,
+          ...(sel.rev ? { rev: sel.rev } : {}),
+          ...(sel.blockId ? { blockId: sel.blockId } : {}),
+          ...(sel.start !== undefined ? { start: sel.start, end: sel.end, occurrenceIndex: sel.occurrenceIndex ?? 0, quote: sel.text, granularity: 'passage' } : {}),
+        },
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  const ask = async () => {
+    if (!sel || busy) return;
+    setBusy(true);
+    const issued = sel.sourceId ? await issueRef() : null;
+    setBusy(false);
+    window.dispatchEvent(new CustomEvent('mangekyo:cite-to-companion', {
+      detail: {
+        title: `${pageTitle}${sel.blockId ? `（块 ${sel.blockId}${sel.rev ? ` · v${sel.rev}` : ''}）` : ''}`,
+        text: sel.text,
+        ...(issued?.ref ? { ref: issued.ref } : {}),
+      },
+    }));
+    onAsk?.({ text: sel.text, ...(sel.blockId ? { blockId: sel.blockId } : {}), ...(sel.rev ? { rev: sel.rev } : {}), ...(issued?.ref ? { ref: issued.ref } : {}) });
     setSel(null);
   };
-  return <button type="button" className="dw-ask-bar" style={{ left: sel.x, top: sel.y }} onMouseDown={e => e.preventDefault()} onClick={ask}>带版本锚点问同伴</button>;
+
+  const annotate = async (kind: 'highlight' | 'note', note?: string) => {
+    if (!sel?.sourceId || busy) return;
+    setBusy(true);
+    const issued = await issueRef();
+    if (!issued) { setBusy(false); setConfirmed('暂时无法保存批注，请重试。'); return; }
+    try {
+      await api('/bus/annotations', {
+        method: 'POST',
+        body: { ref: issued.ref, sourceId: sel.sourceId, kind: kind === 'note' && !note ? 'highlight' : kind, ...(kind === 'note' && note ? { note } : {}), requestId: annotationRequestId() },
+      });
+      onAnnotate?.({ ref: issued.ref, sourceId: sel.sourceId, quote: sel.text });
+      setConfirmed(kind === 'note' ? '批注已保存。' : '已标记为划重点。');
+      setNoteOpen(false);
+      setTimeout(() => setSel(null), 900);
+    } catch {
+      setConfirmed('批注没有保存，请重试。');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const canAnnotate = Boolean(sel.sourceId);
+  return (
+    <span className="dw-ask-bar" style={{ left: sel.x, top: sel.y }} onMouseDown={e => e.preventDefault()}>
+      {confirmed ? (
+        <span className="dw-ask-confirm" role="status">{confirmed}</span>
+      ) : noteOpen ? (
+        <span className="dw-ask-note">
+          <input
+            type="text" value={noteText} maxLength={280} placeholder="写一句批注…" autoFocus
+            onChange={e => setNoteText(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter' && !isImeComposing(e)) void annotate('note', noteText.trim()); }}
+          />
+          <button type="button" disabled={busy || !noteText.trim()} onClick={() => void annotate('note', noteText.trim())}>存</button>
+        </span>
+      ) : (
+        <>
+          <button type="button" disabled={busy} onClick={() => void ask()}>问同伴</button>
+          {canAnnotate && <button type="button" disabled={busy} onClick={() => void annotate('highlight')}>划重点</button>}
+          {canAnnotate && <button type="button" disabled={busy} onClick={() => setNoteOpen(true)}>留批注</button>}
+        </>
+      )}
+    </span>
+  );
 }
 export function InlineDiffView({ before, after, sticky, onAccept, onReject, onUndo }: { before: string; after: string; sticky?: boolean; onAccept?: () => void; onReject?: () => void; onUndo?: () => void }) {
   const hold = (e: MouseEvent<HTMLButtonElement>) => e.preventDefault();

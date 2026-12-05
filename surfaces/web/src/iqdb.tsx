@@ -253,41 +253,6 @@ export function QuestionStructureView({ structure, showParts = true }: { readonl
   );
 }
 
-export function CompoundQuestionCard({
-  structure,
-  summary,
-  children,
-}: {
-  readonly structure: QuestionStructureWire;
-  readonly summary?: string | undefined;
-  readonly children?: ReactNode;
-}) {
-  const [open, setOpen] = useState(false);
-  const material = structure.material;
-  return (
-    <div className="iqdb-compound" data-compound-open={open || undefined}>
-      <Disclosure
-        variant="card"
-        lazy
-        open={open}
-        onOpenChange={setOpen}
-        className="iqdb-compound-disclosure"
-        summary={
-          <span className="iqdb-compound-summary">
-            <span className="iqdb-compound-title">{material?.title ?? '复合大题'}</span>
-            <Chip tone="info">{structure.parts.length} 小问</Chip>
-          </span>
-        }
-      >
-        <div className="iqdb-compound-body">
-          <QuestionStructureView structure={structure} />
-          {children}
-        </div>
-      </Disclosure>
-    </div>
-  );
-}
-
 export function isQuestionStructure(value: unknown): value is QuestionStructureWire {
   if (!isRecord(value)) return false;
   const row = value as Record<string, unknown>;

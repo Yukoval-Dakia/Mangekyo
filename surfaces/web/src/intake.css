@@ -624,3 +624,70 @@
     }
   }
 }
+
+.intake-passage-banner {
+  margin: 0 0 10px;
+  padding: 10px 14px;
+  border-radius: var(--shape-md, 12px);
+  background: var(--secondary-container, #e8f0e6);
+  color: var(--on-secondary-container, inherit);
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+
+.intake-annotation-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.intake-annotation-list li {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--shape-md, 12px);
+  background: var(--surface-container-low, transparent);
+}
+
+.intake-annotation-jump {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+
+.intake-annotation-kind {
+  flex: none;
+  font-size: 12px;
+  font-weight: 620;
+  color: var(--primary, #3f6244);
+}
+
+.intake-annotation-quote {
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.intake-annotation-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted, #5b615c);
+}
+
+.intake-annotation-delete {
+  justify-self: start;
+  font-size: 12.5px;
+}
+
+::highlight(mangekyo-passage) {
+  background-color: color-mix(in srgb, var(--primary, #3f6244) 24%, transparent);
+  color: inherit;
+}

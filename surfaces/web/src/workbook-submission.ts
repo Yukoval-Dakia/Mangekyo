@@ -1,4 +1,4 @@
-import { pruneStaleClientStore, withFrozenSubmissionsStore } from './offline/client-store';
+import { withFrozenSubmissionsStore } from './offline/client-store';
 import type { PaperTiming } from './workbook-pacing';
 
 export type PaperSubmission = PaperTiming & {
@@ -61,8 +61,4 @@ export function confirmsPaperSubmission(receipt: PaperReceipt | undefined, sent:
   return receipt.pacing?.version === 1 && Array.isArray(items) && items.length === sent.pacing.items.length &&
     sent.pacing.items.every(row => items.some(item => item.questionId === row.questionId &&
       item.effectiveDurationMs === row.effectiveDurationMs && item.skipped === row.skipped && item.returned === row.returned));
-}
-
-export async function pruneOldWorkbookSubmissions(watermark: string, original: (id: string) => string) {
-  await pruneStaleClientStore(watermark, original);
 }

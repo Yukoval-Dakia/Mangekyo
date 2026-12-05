@@ -1,31 +1,22 @@
 import { memo, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import "../companion.css";
-import { api, isCarePauseTurn, sessionPath, type Session, type Settings, type Turn } from "../api";
+import { api, sessionPath, type Session, type Settings } from "../api";
 import { teachingPage, type CurrentObject } from "../current-record";
 import { useConversation } from "../conversation";
 import { Icon } from "../icons";
-import { Message } from "../message";
 import { chatRoute } from "../model-route";
 import type { ChatLink, Resource } from "../workspace";
 import { RecoveryGuide } from "../recovery";
-import { TurnArtifacts, type ApplySnapshot } from "../presentation/TurnArtifact";
-import type { ArtifactSnapshotV1 } from "../presentation/session-artifacts";
 import {
   Banner, Button, CalmEmptyCard, DialogHost, IconButton, isImeComposing, JumpToLatestButton,
   SegmentedItem, SegmentedList, useAutoScrollFeed, useLiveResource, usePersistentDraft,
 } from "../ui";
-import { AgentThinkingSteps, TurnFootnote } from "./AgentThinkingSteps";
-import { CarePauseNotice } from "./CarePauseNotice";
-import { CompanionWriteReceipt, TurnConsentControl } from "./turn-receipts";
-import { RelationReceipt } from "../relation-receipt";
-import { PageWriteReceipt } from "../textbook/PageWriteReceipt";
-import { StudyCards } from "../study-tools";
+import { EMPTY_MOUNTS, mountsByTurn, PendingThreadTurn, ThreadTurn } from "./CompanionThreadParts";
 
 const ULID_PATTERN = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const RECORD_ROUTE = /^\/materials\/records\/([0-9A-HJKMNP-TV-Z]{26})/;
 const PAPER_ROUTE = /^\/papers\/([0-9A-HJKMNP-TV-Z]{26})/;
 const SAVED_ROUTE = /^\/materials\/saved\/([0-9A-HJKMNP-TV-Z]{26})/;
-const EMPTY_MOUNTS: readonly ArtifactSnapshotV1[] = [];
 
 export type DrawerFocus = { label: string; currentObject?: CurrentObject };
 type FocusableRecord = { id: string; rev: number; title: string; kind?: string; category?: string; teaching?: boolean };
@@ -43,36 +34,6 @@ function focusFromRecord(r: FocusableRecord): DrawerFocus {
   }
   return { label: r.title };
 }
-
-const DrawerTurnItem = memo(function DrawerTurnItem({ turn, sessionId, mounts, applySnapshot, onNavigate, reload }: {
-  turn: Turn; sessionId?: string | undefined; mounts: readonly ArtifactSnapshotV1[];
-  applySnapshot: ApplySnapshot; onNavigate: (href: string) => void; reload: () => void;
-}) {
-  const carePause = isCarePauseTurn(turn);
-  return (
-    <li className="drawer-turn">
-      {turn.answer && <div className="companion-drawer-user">{turn.answer}</div>}
-      <article className="companion-drawer-reply">
-        <Message text={turn.message} onNavigate={onNavigate} />
-        {carePause && <CarePauseNotice />}
-        {mounts.length > 0 && <TurnArtifacts mounts={[...mounts]} apply={applySnapshot} live={false} />}
-        {!!turn.writes?.length && (
-          <ul className="read-list" aria-label="学习记录回执">
-            {turn.writes.map(item =>
-              item.relation ? <RelationReceipt key={`relation:${item.relation.status === "proposed" ? item.relation.proposalId : `${item.id}:${item.rev}`}`} id={item.id} rev={item.rev} relation={item.relation} />
-                : item.page ? <PageWriteReceipt key={item.page.status === "proposed" ? item.page.proposalId : `${item.id}:${item.rev}`} id={item.id} rev={item.rev} title={item.title} page={item.page} />
-                : <CompanionWriteReceipt key={`${item.id}:${item.rev}`} item={item} />,
-            )}
-          </ul>
-        )}
-        {turn.recall && sessionId && <StudyCards kit={turn.recall} sessionId={sessionId} />}
-        {!carePause && (
-          <TurnFootnote turn={turn} onNavigate={onNavigate} extra={turn.turnId && turn.backgroundUnderstanding ? <TurnConsentControl turnId={turn.turnId} grant={turn.backgroundUnderstanding} reload={reload} /> : undefined} />
-        )}
-      </article>
-    </li>
-  );
-});
 
 function DrawerThread({ open, initial, settings, quote, onClearQuote, onOpenSettings, onReloadChats, onOpenFull, activeFocus }: {
   open: boolean; initial?: Session | undefined; settings: Settings | undefined; quote: string;
@@ -92,15 +53,7 @@ function DrawerThread({ open, initial, settings, quote, onClearQuote, onOpenSett
   useEffect(() => { if (chat.sessionId && !initial) onReloadChats(); }, [chat.sessionId, initial, onReloadChats]);
   const { showJumpToLatest, scrollToBottom, pinToBottom } = useAutoScrollFeed({ containerRef: scrollRef, active: open, threshold: 48, deps: [turns.length, chat.streamingReply, pending] });
 
-  const mountsByTurnId = useMemo(() => {
-    const map = new Map<string, ArtifactSnapshotV1[]>();
-    for (const m of chat.session?.mounts ?? []) {
-      const list = map.get(m.turnId);
-      if (list) list.push(m);
-      else map.set(m.turnId, [m]);
-    }
-    return map;
-  }, [chat.session?.mounts]);
+  const mountsByTurnId = useMemo(() => mountsByTurn(chat.session?.mounts), [chat.session?.mounts]);
   const pendingMounts = chat.session?.status === "pending" && chat.session.currentTurnId ? mountsByTurnId.get(chat.session.currentTurnId) ?? EMPTY_MOUNTS : EMPTY_MOUNTS;
 
   async function handleSubmit(event: FormEvent) {
@@ -130,18 +83,9 @@ function DrawerThread({ open, initial, settings, quote, onClearQuote, onOpenSett
         {turns.length > 0 || pending ? (
           <ol className="drawer-thread">
             {turns.map((turn, i) => (
-              <DrawerTurnItem key={turn.turnId ?? i} turn={turn} sessionId={chat.sessionId ?? undefined} mounts={turn.turnId ? mountsByTurnId.get(turn.turnId) ?? EMPTY_MOUNTS : EMPTY_MOUNTS} applySnapshot={chat.applySnapshot} onNavigate={onOpenFull} reload={chat.reload} />
+              <ThreadTurn variant="drawer" key={turn.turnId ?? i} turn={turn} sessionId={chat.sessionId ?? undefined} mounts={turn.turnId ? mountsByTurnId.get(turn.turnId) ?? EMPTY_MOUNTS : EMPTY_MOUNTS} applySnapshot={chat.applySnapshot} onNavigate={onOpenFull} reload={chat.reload} />
             ))}
-            {pending && (
-              <li className="drawer-turn" key={chat.session?.status === "pending" ? chat.session.currentTurnId : "sending"}>
-                {(chat.sendingAnswer || chat.session?.pendingAnswer) && <div className="companion-drawer-user">{chat.sendingAnswer || chat.session?.pendingAnswer}</div>}
-                <article className="companion-drawer-reply">
-                  <AgentThinkingSteps chat={chat} progress={chat.reconnecting ? "正在重连…" : chat.progressLabel || "同伴正在处理…"} />
-                  {chat.streamingReply && <Message text={chat.streamingReply} streaming onNavigate={onOpenFull} />}
-                  {pendingMounts.length > 0 && <TurnArtifacts mounts={[...pendingMounts]} apply={chat.applySnapshot} live />}
-                </article>
-              </li>
-            )}
+            {pending && <PendingThreadTurn variant="drawer" chat={chat} progress={chat.reconnecting ? "正在重连…" : chat.progressLabel || "同伴正在处理…"} pendingMounts={pendingMounts} onNavigate={onOpenFull} />}
           </ol>
         ) : modelReady ? (
           <CalmEmptyCard compact title="随时问同伴" description="直接写下卡住的一步，或点上方「引用」带上当前页面内容。" />
@@ -242,7 +186,7 @@ export function CompanionDrawer({ open, route, pageLabel, settings, chats, onClo
 
   return (
     <DialogHost
-      open={open} variant="side" onClose={onClose} showScrim={false} className="companion-sheet" title="学习同伴" ariaLabel="学习同伴"
+      open={open} variant="side" dockable onClose={onClose} showScrim={false} className="companion-sheet" title="学习同伴" ariaLabel="学习同伴"
       headerActions={
         <>
           {recentChats.length > 0 && <Button variant="text" size="sm" onClick={() => setShowHistory(v => !v)}>{showHistory ? "返回对话" : "历史"}</Button>}

@@ -773,7 +773,3 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
     </section>
   );
 }
-
-export function KnowledgeGraphPanel(props: KnowledgeGraphViewProps) {
-  return <KnowledgeGraphView {...props} />;
-}

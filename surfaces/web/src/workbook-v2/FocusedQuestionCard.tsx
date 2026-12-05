@@ -1,6 +1,6 @@
 import { ReviewActionsCard, type ReviewActionsProps } from './ReviewActionsCard.tsx';
 import { parseTraceSteps, TraceInputEditor, type TraceStepEntry } from './TraceInputEditor.tsx';
-import { Disclosure } from '../components/Disclosure.tsx';
+import { Disclosure } from '../components/Disclosure';
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent } from 'react';
 import { Chip } from '../ui';
 import {

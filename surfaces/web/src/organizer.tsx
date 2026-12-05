@@ -5,16 +5,15 @@ import MathText from './math-text';
 import { ConceptVisualStage } from './presentation/ConceptVisualStage';
 import { Disclosure } from './research';
 import { citeToCompanionDrawer } from './shell/AppShell';
-import { PageTitle, ReadState, useResource, type Resource } from './workspace';
+import { PageTitle, ReadState, useResource } from './workspace';
 import { RefreshIcon } from './materials-v2/ProvenanceWidgets';
 import './organizer.css';
 
 export type OrganizerMaterial = { readonly id: string; readonly title: string; readonly text: string };
-export type OrganizerTask = { readonly id: string; readonly title: string; readonly date: string; readonly done: boolean; readonly rev: number };
 export type OrganizerNoteSource = { readonly id: string; readonly title: string };
 export type OrganizerNoteVersion = { readonly rev: number; readonly title: string; readonly markdown: string; readonly source: OrganizerNoteSource | null };
 export type OrganizerNote = OrganizerNoteVersion & { readonly id: string; readonly versions: readonly OrganizerNoteVersion[]; readonly conceptVisual?: unknown };
-type OrganizerSnapshot = { readonly tasks: readonly OrganizerTask[]; readonly notes: readonly OrganizerNote[] };
+type OrganizerSnapshot = { readonly notes: readonly OrganizerNote[] };
 type SaveResult = { readonly id: string; readonly rev: number };
 
 function problemText(error: unknown): string {
@@ -27,24 +26,6 @@ function problemText(error: unknown): string {
   return '操作暂时无法完成，请重试。';
 }
 
-function today() {
-  const now = new Date();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  return `${now.getFullYear()}-${month}-${day}`;
-}
-
-function dateLabel(date: string) {
-  const parsed = new Date(`${date}T00:00:00`);
-  if (Number.isNaN(parsed.getTime())) return date;
-  return new Intl.DateTimeFormat('zh-CN', {
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-    weekday: 'short',
-  }).format(parsed);
-}
-
 function StatusNotice({ message, problem = false }: { message: string; problem?: boolean }) {
   if (!message) return null;
   return <p className={problem ? 'organizer-notice problem' : 'organizer-notice'} role={problem ? 'alert' : 'status'}>{message}</p>;
@@ -52,114 +33,6 @@ function StatusNotice({ message, problem = false }: { message: string; problem?:
 
 function ReloadButton({ disabled, onClick }: { disabled: boolean; onClick: () => void }) {
   return <button className="text-button" disabled={disabled} onClick={onClick}><RefreshIcon /> 刷新</button>;
-}
-
-function Plan({ resource }: { resource: Resource<OrganizerSnapshot> }) {
-  const [title, setTitle] = useState('');
-  const [date, setDate] = useState(today);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
-  const [error, setError] = useState('');
-  const pending = useRef<{ payload: string; request: string } | null>(null);
-  const tasks = resource.data?.tasks ?? [];
-
-  async function submitTask(payload: object, onSuccess: () => void) {
-    const data = JSON.stringify(payload);
-    const saved = pending.current;
-    const operation = saved?.payload === data && saved !== null ? saved.request : requestId();
-    if (saved?.payload !== data) pending.current = { payload: data, request: operation };
-    setBusy(true);
-    setMessage('');
-    setError('');
-    try {
-      await api<SaveResult>('/organizer/tasks', {
-        method: 'POST',
-        body: { ...payload, requestId: operation },
-      });
-      pending.current = null;
-      onSuccess();
-      resource.reload();
-    } catch (requestError) {
-      setError(problemText(requestError));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function add(event: FormEvent) {
-    event.preventDefault();
-    if (!title.trim() || busy) return;
-    await submitTask({ title, date }, () => {
-      setTitle('');
-      setMessage('已加入计划。');
-    });
-  }
-
-  async function toggle(task: OrganizerTask) {
-    if (busy) return;
-    await submitTask({ id: task.id, rev: task.rev, done: !task.done }, () => {
-      setMessage(task.done ? `${task.title}已重新打开。` : `${task.title}已完成。`);
-    });
-  }
-
-  return (
-    <>
-      <PageTitle title="计划" meta="写下当天和接下来要推进的学习">
-        <ReloadButton disabled={busy} onClick={resource.reload} />
-      </PageTitle>
-      <ReadState resource={resource} />
-      <StatusNotice message={error} problem />
-      <StatusNotice message={message} />
-      {resource.data && (
-        <section className="organizer-card">
-          <form className="organizer-form" onSubmit={(event) => void add(event)}>
-            <label className="field">
-              <span>要做什么</span>
-              <input autoFocus disabled={busy} maxLength={240} placeholder="例如：重做骑行平均速度题" required
-                value={title} onChange={(event) => setTitle(event.target.value)} />
-            </label>
-            <label className="field">
-              <span>日期</span>
-              <input disabled={busy} max="2200-12-31" required type="date"
-                value={date} onChange={(event) => setDate(event.target.value)} />
-            </label>
-            <button className="primary-button" disabled={busy || !title.trim()}>{busy ? '保存中…' : '加入计划'}</button>
-          </form>
-        </section>
-      )}
-      {resource.data && (
-        <section className="organizer-card">
-          {tasks.length ? (
-            <ul className="organizer-tasks">
-              {tasks.map((task) => (
-                <li key={task.id} className={task.done ? 'is-done' : undefined}>
-                  <button
-                    aria-label={task.done ? `重新打开${task.title}` : `标记${task.title}已完成`}
-                    aria-pressed={task.done} className="organizer-task-toggle" disabled={busy}
-                    onClick={() => void toggle(task)} type="button"
-                  >
-                    {task.done ? '✓' : ''}
-                  </button>
-                  <div className="organizer-task-copy">
-                    <strong>{task.title}</strong>
-                    <small>{dateLabel(task.date)}</small>
-                  </div>
-                  <button className="text-button organizer-task-action" disabled={busy} onClick={() => void toggle(task)} type="button">
-                    {task.done ? '重新打开' : '完成'}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <div className="organizer-empty">
-              <h2>还没有计划</h2>
-              <p>写下一件接下来要学的事，完成状态可以随时改回。</p>
-            </div>
-          )}
-        </section>
-      )}
-    </>
-  );
 }
 
 function NoteEditor({ note, materials, initialMaterialId, onReload, onCreated }: {
@@ -346,8 +219,8 @@ function NoteEditor({ note, materials, initialMaterialId, onReload, onCreated }:
   );
 }
 
-export function Organizer({ section, materials, embedded = false, refreshSignal }: {
-  section: 'plan' | 'notes'; materials: readonly OrganizerMaterial[]; embedded?: boolean; refreshSignal?: number;
+export function Organizer({ materials, embedded = false, refreshSignal }: {
+  section?: 'plan' | 'notes'; materials: readonly OrganizerMaterial[]; embedded?: boolean; refreshSignal?: number;
 }) {
   const query = useState(() => new URLSearchParams(location.search))[0];
   const [selectedId, setSelectedId] = useState(query.get('id'));
@@ -378,8 +251,6 @@ export function Organizer({ section, materials, embedded = false, refreshSignal 
     if (refreshSignal === undefined) return;
     resource.reload();
   }, [refreshSignal]);
-
-  if (section === 'plan') return <Plan resource={resource} />;
 
   const notes = resource.data?.notes ?? [];
   const initialMaterial = materials.some((material) => material.id === materialParam)

@@ -5,7 +5,7 @@ import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import type { Block, Body, Edit, Page, Slots } from './contract.ts';
 import { link } from './contract.ts';
-import { Disclosure } from '../components/Disclosure.tsx';
+import { Disclosure } from '../components/Disclosure';
 import { showUndoToast } from '../ui/UndoToast.tsx';
 import { ArtifactView } from '../presentation/ArtifactView.tsx';
 import { CalcBindingStrip, extractCalcBindingsFromUnknown } from '../presentation/CalcBindingBadge.tsx';
