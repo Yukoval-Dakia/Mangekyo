@@ -57,6 +57,8 @@ export function AppShell({
   const [captureOpen, setCaptureOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [help, setHelp] = useState(false);
+  const layersRef = useRef({ paletteOpen, help, captureOpen, drawer });
+  layersRef.current = { paletteOpen, help, captureOpen, drawer };
   const seqs = useRef({ ai: 0, cite: 0, propCite: 0 });
   const [activeCitation, setActiveCitation] = useState<(CompanionCitationPayload & { seq: number }) | undefined>(undefined);
   const [theme, setTheme] = useState<"light" | "dark">(() => {
@@ -91,8 +93,22 @@ export function AppShell({
         event.preventDefault();
         setDrawer("none");
         setPaletteOpen(open => !open);
+        return;
       }
-      if (event.key === "Escape") setDrawer("none");
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && (event.key === "/" || (!event.shiftKey && event.code === "Slash"))) {
+        event.preventDefault();
+        setHelp(open => !open);
+        return;
+      }
+      if (event.key === "Escape") {
+        const layers = layersRef.current;
+        if (layers.paletteOpen) setPaletteOpen(false);
+        else if (layers.help) setHelp(false);
+        else if (layers.captureOpen) setCaptureOpen(false);
+        else if (layers.drawer !== "none") setDrawer("none");
+        else return;
+        event.preventDefault();
+      }
     };
     const query = window.matchMedia?.("(prefers-color-scheme: dark)");
     const syncTheme = () => { if (query && !remembered("theme")) setTheme(query.matches ? "dark" : "light"); };
@@ -173,7 +189,7 @@ export function AppShell({
           <div className="rail-utilities">
             <button type="button" onClick={() => setPaletteOpen(true)} aria-label="快速搜索与命令（⌘K）" title="快速搜索与命令（⌘K）"><Icon name="search" /><span className="rail-util-label">搜索</span></button>
             <button type="button" onClick={switchTheme} aria-label={themeLabel} title={themeLabel}><Icon name={theme === "dark" ? "sun" : "theme"} /><span className="rail-util-label">{theme === "dark" ? "浅色" : "深色"}</span></button>
-            <button type="button" onClick={() => setHelp(true)} aria-label="需要帮助" title="需要帮助"><Icon name="help" /><span className="rail-util-label">帮助</span></button>
+            <button type="button" onClick={() => setHelp(true)} aria-label="需要帮助（⌘/）" title="需要帮助（⌘/）"><Icon name="help" /><span className="rail-util-label">帮助</span></button>
           </div>
         </aside>
       )}

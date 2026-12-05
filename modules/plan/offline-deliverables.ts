@@ -185,9 +185,8 @@ function escapeHtml(text: string): string {
 
 export function renderPocketCheatSheetHtml(
   data: PocketCheatSheetData,
-  options?: { readonly autoPrint?: boolean },
+  _options?: { readonly autoPrint?: boolean },
 ): string {
-  const autoPrint = options?.autoPrint !== false;
   const cols = data.panels
     .map((panel, idx) => {
       const cards = panel.items.length
@@ -206,11 +205,14 @@ export function renderPocketCheatSheetHtml(
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
+<link rel="icon" href="data:," />
 <title>${escapeHtml(data.title)} · ${escapeHtml(data.generatedDate)}</title>
 <style>
 @page { size: A4 landscape; margin: 6mm; }
 * { box-sizing: border-box; }
 body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif; color: #111827; background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.screen-only { margin: 0 2mm 3mm; padding: 2mm 3mm; border-radius: 2mm; background: #f8fafc; border: 1px solid #cbd5e1; font-size: 9pt; color: #334155; }
+@media print { .screen-only { display: none; } }
 header { display: flex; justify-content: space-between; align-items: baseline; padding: 0 2mm 3mm; border-bottom: 1px solid #cbd5e1; margin-bottom: 3mm; }
 header h1 { margin: 0; font-size: 13pt; }
 header span { font-size: 9pt; color: #475569; }
@@ -226,12 +228,12 @@ main { display: grid; grid-template-columns: repeat(3, 1fr); min-height: 175mm; 
 </style>
 </head>
 <body>
+<div class="screen-only">按 ⌘P / Ctrl+P 打印为 A4 横向三折口袋卡</div>
 <header>
   <h1>${escapeHtml(data.title)}</h1>
   <span>${escapeHtml(data.generatedDate)}${data.goalText ? ` · ${escapeHtml(data.goalText)}` : ''} · 沿虚线三折即成口袋卡</span>
 </header>
 <main>${cols}</main>
-${autoPrint ? '<script>window.addEventListener("load", () => { try { window.print(); } catch {} });</script>' : ''}
 </body>
 </html>`;
 }

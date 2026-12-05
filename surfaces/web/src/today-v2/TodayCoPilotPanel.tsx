@@ -9,7 +9,17 @@ import type {
 } from './today-types';
 
 const BOOKMARKS_KEY = 'mangekyo:commute-bookmarks';
-type CommuteBookmark = { readonly segmentId: string; readonly title: string; readonly savedAt: string };
+const SPEED_KEY = 'mangekyo:commute-speed';
+const COMMUTE_SPEEDS = [1, 1.25, 1.5] as const;
+type CommuteSpeed = (typeof COMMUTE_SPEEDS)[number];
+type CommuteBookmark = { readonly segmentId: string; readonly title: string; readonly savedAt: string; readonly spokenText?: string };
+
+function readCommuteSpeed(): CommuteSpeed {
+  try {
+    const parsed = Number(localStorage.getItem(SPEED_KEY));
+    return COMMUTE_SPEEDS.find((rate) => rate === parsed) ?? 1;
+  } catch { return 1; }
+}
 
 function readCommuteBookmarks(): CommuteBookmark[] {
   try {
@@ -19,12 +29,15 @@ function readCommuteBookmarks(): CommuteBookmark[] {
   } catch { return []; }
 }
 
+function writeCommuteBookmarks(items: CommuteBookmark[]): CommuteBookmark[] {
+  try { localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(items)); } catch { /* ignore quota */ }
+  return items;
+}
+
 function saveCommuteBookmark(segment: CommuteAudioSegment): CommuteBookmark[] {
   const savedAt = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
-  const next: CommuteBookmark = { segmentId: segment.segmentId, title: segment.title, savedAt };
-  const updated = [next, ...readCommuteBookmarks().filter((b) => b.segmentId !== segment.segmentId)].slice(0, 12);
-  try { localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(updated)); } catch { /* ignore quota */ }
-  return updated;
+  const next: CommuteBookmark = { segmentId: segment.segmentId, title: segment.title, savedAt, spokenText: segment.spokenText };
+  return writeCommuteBookmarks([next, ...readCommuteBookmarks().filter((b) => b.segmentId !== segment.segmentId)].slice(0, 12));
 }
 
 const supportsSpeech = () =>
@@ -59,6 +72,7 @@ export function TodayCoPilotPanel({
   const [audioError, setAudioError] = useState('');
   const [playingIdx, setPlayingIdx] = useState<number | null>(null);
   const [paused, setPaused] = useState(false);
+  const [speechRate, setSpeechRate] = useState<CommuteSpeed>(() => readCommuteSpeed());
   const [bookmarks, setBookmarks] = useState<CommuteBookmark[]>(() => readCommuteBookmarks());
   const [bookmarkToast, setBookmarkToast] = useState('');
   const [speakingHook, setSpeakingHook] = useState(false);
@@ -66,8 +80,10 @@ export function TodayCoPilotPanel({
   const ttsAvailable = supportsSpeech();
   const briefingRef = useRef<CommuteAudioBriefing | null>(null);
   const playingIdxRef = useRef<number | null>(null);
+  const speechRateRef = useRef<CommuteSpeed>(speechRate);
   briefingRef.current = briefing;
   playingIdxRef.current = playingIdx;
+  speechRateRef.current = speechRate;
 
   const stopSpeech = useCallback(() => {
     if (supportsSpeech()) window.speechSynthesis.cancel();
@@ -85,14 +101,14 @@ export function TodayCoPilotPanel({
     setBookmarkToast(`已记下「${segment.title}」，回桌前可继续展开。`);
   }, []);
 
-  const speakSegment = useCallback((data: CommuteAudioBriefing, index: number) => {
+  const speakSegment = useCallback((data: CommuteAudioBriefing, index: number, rateOverride?: CommuteSpeed) => {
     if (!supportsSpeech()) { setPlayingIdx(index); setPaused(false); return; }
     if (index < 0 || index >= data.segments.length) { stopSpeech(); return; }
     window.speechSynthesis.cancel();
     const seg = data.segments[index]!;
     const utterance = new SpeechSynthesisUtterance(seg.spokenText);
     utterance.lang = 'zh-CN';
-    utterance.rate = 0.98;
+    utterance.rate = rateOverride ?? speechRateRef.current;
     const zhVoice = window.speechSynthesis.getVoices().find((v) => v.lang.toLowerCase().startsWith('zh'));
     if (zhVoice) utterance.voice = zhVoice;
     utterance.onend = () => { if (playingIdxRef.current === index) speakSegment(data, index + 1); };
@@ -102,6 +118,23 @@ export function TodayCoPilotPanel({
     setPaused(false);
     window.speechSynthesis.speak(utterance);
   }, [stopSpeech]);
+
+  const selectSpeechRate = useCallback((nextRate: CommuteSpeed) => {
+    setSpeechRate(nextRate);
+    speechRateRef.current = nextRate;
+    try { localStorage.setItem(SPEED_KEY, String(nextRate)); } catch { /* ignore quota */ }
+    if (briefingRef.current && playingIdxRef.current !== null && !paused) speakSegment(briefingRef.current, playingIdxRef.current, nextRate);
+  }, [paused, speakSegment]);
+
+  const askCompanionAboutBookmark = useCallback((b: CommuteBookmark) => {
+    const excerpt = (briefingRef.current?.segments.find((s) => s.segmentId === b.segmentId)?.spokenText ?? b.spokenText ?? '').slice(0, 220);
+    const prompt = excerpt ? `通勤听讲时记下了「${b.title}」，请帮我展开讲清关键转折并给一个小例题：\n\n${excerpt}` : `通勤听讲时记下了「${b.title}」，请帮我展开讲清它的关键前提与易错点。`;
+    onCompanionHandoff(`通勤标记 · ${b.title}`, prompt, b.title);
+  }, [onCompanionHandoff]);
+
+  const dismissBookmark = useCallback((segmentId: string) => {
+    setBookmarks(writeCommuteBookmarks(readCommuteBookmarks().filter((b) => b.segmentId !== segmentId)));
+  }, []);
 
   useEffect(() => {
     if (!briefing || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
@@ -193,7 +226,8 @@ export function TodayCoPilotPanel({
   }
 
   function openPrintableCheatsheet() {
-    window.open(`/api/today/pocket-cheatsheet?format=html&timeZone=${encodeURIComponent(timeZone)}`, '_blank', 'noopener');
+    const win = window.open(`/api/today/pocket-cheatsheet?format=html&timeZone=${encodeURIComponent(timeZone)}`, '_blank');
+    win?.addEventListener('load', () => { try { win.print(); } catch { /* ignore */ } }, { once: true });
   }
 
   async function loadAndPlayCommuteAudio() {
@@ -350,15 +384,21 @@ export function TodayCoPilotPanel({
             <SurfaceCard tone="low" className="tv2-commute-player" aria-label="通勤音频串讲播放器">
               <div className="tv2-section-head">
                 <strong>{briefing.mediaSession.title}</strong>
-                <span className="tv2-muted">约 {Math.max(1, Math.round(briefing.totalEstimatedSec / 60))} 分钟 · 零公式口语{!ttsAvailable && ' · 静音文字模式'}</span>
+                <span className="tv2-muted">{playingIdx !== null ? `第 ${playingIdx + 1} / ${briefing.segments.length} 段 · ` : ''}约 {Math.max(1, Math.round(briefing.totalEstimatedSec / 60))} 分钟 · 零公式口语{!ttsAvailable && ' · 静音文字模式'}</span>
               </div>
               <div className="tv2-copilot-actions">
-                {ttsAvailable && playingIdx !== null && (
+                {playingIdx !== null && (
                   <>
+                    <Button variant="tonal" size="sm" onClick={() => speakSegment(briefing, Math.max(0, playingIdx - 1))} disabled={playingIdx <= 0}>上一段</Button>
                     <Button variant="tonal" size="sm" onClick={() => speakSegment(briefing, Math.min(briefing.segments.length - 1, playingIdx + 1))} disabled={playingIdx >= briefing.segments.length - 1}>下一段</Button>
                     <Button variant="text" size="sm" onClick={stopSpeech}>停止</Button>
                   </>
                 )}
+                <div className="tv2-focus-chips" role="group" aria-label="播报语速">
+                  {COMMUTE_SPEEDS.map((rate) => (
+                    <Button key={rate} variant={speechRate === rate ? 'filled' : 'outlined'} size="sm" aria-pressed={speechRate === rate} onClick={() => selectSpeechRate(rate)}>{rate === 1.25 ? '1.25x' : `${rate.toFixed(1)}x`}</Button>
+                  ))}
+                </div>
                 <Button variant="tonal" size="sm" onClick={() => bookmarkCurrentSegment()}>{briefing.mediaSession.bookmarkActionLabel}（耳机下一曲也可盲按）</Button>
               </div>
               {bookmarkToast && <Banner tone="sage">{bookmarkToast}</Banner>}
@@ -373,10 +413,20 @@ export function TodayCoPilotPanel({
                   </li>
                 ))}
               </ol>
-              {bookmarks.length > 0 && (
-                <p className="tv2-muted">最近盲按标记：{bookmarks.slice(0, 3).map((b) => `${b.title}（${b.savedAt}）`).join(' · ')}</p>
-              )}
             </SurfaceCard>
+          )}
+          {bookmarks.length > 0 && (
+            <div className="tv2-copilot-form" aria-label="回桌前问同伴队列">
+              <strong className="tv2-copilot-label">回桌前问同伴（{bookmarks.length}）</strong>
+              <div className="tv2-focus-chips">
+                {bookmarks.slice(0, 6).map((b) => (
+                  <span key={b.segmentId} className="tv2-copilot-actions">
+                    <Button variant="tonal" size="sm" onClick={() => askCompanionAboutBookmark(b)}>问同伴 · {b.title}（{b.savedAt}）</Button>
+                    <Button variant="text" size="sm" aria-label={`移除标记 ${b.title}`} onClick={() => dismissBookmark(b.segmentId)}>×</Button>
+                  </span>
+                ))}
+              </div>
+            </div>
           )}
         </div>
       </Disclosure>

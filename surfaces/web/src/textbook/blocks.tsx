@@ -5,6 +5,7 @@ import 'katex/dist/katex.min.css';
 import type { Block, Body, Edit, Page, Slots } from './contract.ts';
 import { link } from './contract.ts';
 import { Disclosure } from '../components/Disclosure.tsx';
+import { showUndoToast } from '../ui/UndoToast.tsx';
 import { ArtifactView } from '../presentation/ArtifactView.tsx';
 import { CalcBindingStrip, extractCalcBindingsFromUnknown } from '../presentation/CalcBindingBadge.tsx';
 import { ElasticBlockChrome, type ElasticBlockView } from './ElasticTextbookWidgets.tsx';
@@ -257,6 +258,32 @@ function placement(block: Block, page: Page, direction: Direction) {
     }
   }
 }
+export function blockSource(block: Block, children: readonly Block[] = []): string {
+  const { body } = block;
+  if (body.kind === 'formula') return body.latex;
+  if (body.kind === 'text') return body.text;
+  if (body.kind === 'table') {
+    const [head, ...rest] = body.rows;
+    const row = (cells: readonly string[]) => `| ${cells.map((c) => c.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')).join(' | ')} |`;
+    return head?.length ? [row(head), `| ${head.map(() => '---').join(' | ')} |`, ...rest.map(row)].join('\n') : '';
+  }
+  if (body.kind === 'list') return children.length ? children.map((c, i) => `${body.order === 'number' ? `${i + 1}.` : '-'} ${blockSource(c)}`).join('\n') : blockNames.list;
+  if (body.kind === 'image') return `![${body.alt}]()`;
+  if (body.kind === 'reference') return `> ${{ work: '我的旧作', question: '关联题目', citation: '资料来源' }[body.role]}`;
+  if (body.kind === 'related') return `${body.target === 'work' ? '相关旧作' : '相关题目'}：${body.allOf.map((c) => c.id).join('、')}`;
+  return JSON.stringify(body.view, null, 2);
+}
+async function copyBlockSource(text: string) {
+  let ok = await navigator.clipboard?.writeText(text).then(() => true, () => false);
+  if (!ok && typeof document !== 'undefined') {
+    const el = Object.assign(document.createElement('textarea'), { value: text, readOnly: true });
+    el.style.cssText = 'position:fixed;opacity:0'; document.body.append(el);
+    el.select();
+    try { ok = document.execCommand('copy'); } catch { ok = false; } finally { el.remove(); }
+  }
+  showUndoToast(ok ? { phase: 'success', message: '已复制块源码', durationMs: 3000 } : { phase: 'error', message: '无法写入剪贴板，请手动选中复制。', durationMs: 3500 });
+}
+
 export function BlockTree({
   page, editable, pinned, slots, stage, expandAll = false, elasticBlocks,
 }: {
@@ -294,6 +321,7 @@ export function BlockTree({
             <BlockPulseMarks blockId={block.id} />
             <Disclosure className="tb-popover" variant="inline" summary="•••" triggerLabel={'块操作 ' + block.id}>
               <div className="tb-menu">
+                <button type="button" onClick={() => void copyBlockSource(blockSource(block, children))}>复制源码</button>
                 <a href={link({ id: page.id, block: block.id, ...(pinned ? { rev: page.rev } : {}) })}>
                   定位此块
                 </a>

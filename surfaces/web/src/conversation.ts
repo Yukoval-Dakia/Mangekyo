@@ -122,6 +122,9 @@ export function useConversation(caseId: string, active: boolean, initialSession?
   }, [permissions, connection, uncertainKey, session?.id, refresh]);
 
   const [streamingReply, setStreamingReply] = useState<string>();
+  const [interruptedReply, setInterruptedReply] = useState<string>();
+  const streamingReplyRef = useRef<string | undefined>(undefined);
+  streamingReplyRef.current = streamingReply;
   const [thinkingText, setThinkingText] = useState<string>();
   const [liveToolSteps, setLiveToolSteps] = useState<readonly LiveToolStep[]>([]);
   const [progressLabel, setProgressLabel] = useState<string>();
@@ -152,6 +155,12 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     let queuedReply: string | undefined;
     let thinkingFrame: number | null = null;
     let queuedThinking = "";
+    const settlePartial = (ready: boolean, fallback?: string) => {
+      const partial = ready ? undefined : (fallback?.trim() || (deltaState?.text || queuedReply || streamingReplyRef.current || "").trim() || undefined);
+      if (partial) setInterruptedReply(partial);
+      else if (ready) setInterruptedReply(undefined);
+      queuedReply = undefined;
+    };
 
     function cancelStreamFrames() {
       if (deltaFrame !== null) { cancelAnimationFrame(deltaFrame); deltaFrame = null; }
@@ -202,6 +211,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     }
 
     function invalidate(status: number) {
+      settlePartial(false);
       cancelStreamFrames();
       if ([401, 403, 404].includes(status)) {
         if (remembered(sessionKey) === sessionId) remember(sessionKey, null);
@@ -247,6 +257,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
         setSession(readSession(current, latest, atRequest, new Set(hints)));
         clearReadProblem();
         if (current.status !== "pending") {
+          settlePartial(current.status === "ready");
           deltaState = undefined;
           batch = undefined;
           setStreamingReply(undefined);
@@ -398,6 +409,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
         if (!update || retiredTurns.has(update.session.currentTurnId!)) return;
         retiredTurns.add(update.session.currentTurnId!);
         batch = undefined;
+        settlePartial(update.session.status === "ready", update.message);
         cancelStreamFrames();
         if (!refresh && !sessionRef.current?.mounts.length && baseline?.currentTurnId === update.session.currentTurnId && baseline?.status === update.session.status) {
           deltaState = undefined;
@@ -432,6 +444,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
         if (source !== stream || controller.signal.aborted || terminal) return;
         batch = undefined;
         setReconnecting(true);
+        if (queuedReply) setStreamingReply(queuedReply);
         const closed = stream.readyState === EventSource.CLOSED;
         disconnect();
         if (closed && sessionRef.current?.status === "pending") void hydrate('complete');
@@ -470,6 +483,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
 
   useEffect(() => {
     setStreamingReply(undefined);
+    setInterruptedReply(undefined);
     setThinkingText(undefined);
     setLiveToolSteps([]);
     setProgressLabel(undefined);
@@ -507,6 +521,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     setBusy(true);
     setSendingAnswer(operation.kind === "answer" ? operation.answer : operation.question);
     setStreamingReply(undefined);
+    setInterruptedReply(undefined);
     setThinkingText(undefined);
     setLiveToolSteps([]);
     setProgressLabel(undefined);
@@ -593,6 +608,8 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       if (response.session) {
         setSession(readSession(response.session, sessionRef.current));
       }
+      const partial = streamingReplyRef.current?.trim();
+      if (partial && response.session?.status !== "ready") setInterruptedReply(partial);
       setStreamingReply(undefined);
       setProgressLabel(undefined);
       setLiveToolSteps([]);
@@ -636,6 +653,8 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     cancelling,
     sendingAnswer,
     streamingReply,
+    interruptedReply,
+    clearInterruptedReply: () => setInterruptedReply(undefined),
     thinkingText,
     liveToolSteps,
     progressLabel,

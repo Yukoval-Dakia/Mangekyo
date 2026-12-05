@@ -42,6 +42,16 @@ export function CommandPalette({ open, onClose, onNavigate, onAction }: { open: 
   useEffect(() => {
     listRef.current?.children[active]?.scrollIntoView?.({ block: 'nearest' });
   }, [active, items.length]);
+  useEffect(() => {
+    if (!open) return;
+    const onWindowKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (isImeComposing(e) || e.defaultPrevented || e.key !== 'Escape') return;
+      e.preventDefault();
+      onClose();
+    };
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => window.removeEventListener('keydown', onWindowKeyDown);
+  }, [open, onClose]);
   if (!open) return null;
   const pick = (item: CommandPaletteItem) => {
     if (item.kind === 'action' && onAction) onAction(item.id);

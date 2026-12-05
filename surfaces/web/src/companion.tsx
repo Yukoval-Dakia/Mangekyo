@@ -17,7 +17,7 @@ import { CarePauseNotice } from './shell/CarePauseNotice';
 import { CompanionWriteReceipt, TurnConsentControl } from './shell/turn-receipts';
 import { TurnArtifacts, type ApplySnapshot } from './presentation/TurnArtifact';
 import type { ArtifactSnapshotV1 } from './presentation/session-artifacts';
-import { Banner, Button, Chip, Disclosure, isImeComposing, JumpToLatestButton, SurfaceCard, useAutoScrollFeed } from './ui';
+import { Banner, Button, Chip, Disclosure, isImeComposing, JumpToLatestButton, showUndoToast, SurfaceCard, useAutoScrollFeed } from './ui';
 import { chatPath, materialPath, PageTitle, ReadState, useResource, type ChatLink, type Material, type Resource } from './workspace';
 
 const MATERIAL_EXCERPT_LIMIT = 3000;
@@ -120,6 +120,17 @@ export function materialSections(raw: string): MaterialSection[] {
 const sameRoute = (a: Route | undefined, b: Route | undefined) =>
   a === b || Boolean(a && b && a.providerId === b.providerId && a.model === b.model && a.baseUrl === b.baseUrl && a.accountRevision === b.accountRevision);
 
+async function copySource(text: string, message: string) {
+  let ok = await navigator.clipboard?.writeText(text).then(() => true, () => false);
+  if (!ok && typeof document !== 'undefined') {
+    const el = Object.assign(document.createElement('textarea'), { value: text, readOnly: true });
+    el.style.cssText = 'position:fixed;opacity:0'; document.body.append(el);
+    el.select();
+    try { ok = document.execCommand('copy'); } catch { ok = false; } finally { el.remove(); }
+  }
+  showUndoToast(ok ? { phase: 'success', message, durationMs: 3000 } : { phase: 'error', message: '无法写入剪贴板，请手动选中复制。', durationMs: 3500 });
+}
+
 const CompanionTurnItem = memo(function CompanionTurnItem({
   turn, sessionId, materialId, mounts, applySnapshot, reload, discuss,
 }: {
@@ -161,6 +172,9 @@ const CompanionTurnItem = memo(function CompanionTurnItem({
               extra={turn.turnId && turn.backgroundUnderstanding ? <TurnConsentControl turnId={turn.turnId} grant={turn.backgroundUnderstanding} reload={reload} /> : undefined}
             />
           )}
+          {!carePause && turn.message?.trim() && <div className="companion-footnote-line">
+            <Button type="button" variant="text" size="sm" onClick={() => void copySource(turn.message!, '已复制 Markdown 原文')}>复制 Markdown</Button>
+          </div>}
         </article>
       </li>
       {turn.answer?.startsWith(teachCompanionMarker) && !turn.carePause?.active && (
@@ -212,7 +226,7 @@ function ChatRoom({
   onOpenSettings?: (() => void) | undefined;
 }) {
   const chat = useConversation(mode, true, initial, false);
-  const { session, sessionId, busy, streamingReply, progressLabel, reconnecting } = chat;
+  const { session, sessionId, busy, streamingReply, interruptedReply, progressLabel, reconnecting } = chat;
   const preparing = initial ? initial.attachment?.mode === 'prepare' : prepare;
   const task = preparing ? 'preparation' : 'companion';
   const [route, setRoute] = useState<Route>();
@@ -376,14 +390,14 @@ function ChatRoom({
           {mode === 'riding' && findBuiltinPack('riding', 'lesson') && (
             <a className="context-tag" href={builtinPackPath(findBuiltinPack('riding', 'lesson')!)}><Icon name="book" /> 正在讨论《同一趟骑行，两块码表》</a>
           )}
-          {!source && !session?.turns.length && !pending && !unavailable && (
+          {!source && !session?.turns.length && !pending && !unavailable && !interruptedReply && (
             <div className="chat-welcome">
               <Mark />
               <h2>{mode === 'riding' ? '讲义里哪一步想再聊聊？' : '你卡在哪一步？'}</h2>
               <p>{mode === 'riding' ? '同伴会结合这趟骑行的路程和计时条件回答。' : '写下你的问题，也可以贴出自己的解法。'}</p>
             </div>
           )}
-          {Boolean(session?.turns.length || pending) && (
+          {Boolean(session?.turns.length || pending || interruptedReply) && (
             <ol className="turns chat-thread">
               {(session?.turns ?? []).map((turn, i) => (
                 <CompanionTurnItem
@@ -409,6 +423,13 @@ function ChatRoom({
                   </article>
                 </li>
               )}
+              {!pending && interruptedReply && <li key="interrupted" className="turn"><article className="companion-turn">
+                <Banner tone="amber" onDismiss={chat.clearInterruptedReply} action={<>
+                  <Button type="button" variant="text" size="sm" onClick={() => void copySource(interruptedReply, '已复制已生成内容')}>复制已生成</Button>
+                  <Button type="button" variant="text" size="sm" onClick={chat.retry}>重试</Button>
+                </>}>连接中断，已保留已生成内容</Banner>
+                <Message text={interruptedReply} />
+              </article></li>}
             </ol>
           )}
           {!pending && session?.pendingAnswer && <div className="learner-message"><span>你</span><p>{session.pendingAnswer}</p></div>}

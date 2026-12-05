@@ -89,25 +89,26 @@ export function HelpSheet({ onClose }: { onClose: () => void }) {
       footer={<div className="dialog-actions"><Button variant="filled" onClick={onClose}>我知道了</Button></div>}
     >
       <div className="help-body">
-        <section className="help-card help-quick-card" aria-labelledby="help-quick-title">
-          <h3 id="help-quick-title">快速上手</h3>
+        <section className="help-card help-quick-card" aria-labelledby="help-shortcuts-title">
+          <h3 id="help-shortcuts-title">快捷键速查与快速上手</h3>
           <div className="help-columns">
             <div>
-              <h4>快速交入</h4>
+              <h4>全局与导航</h4>
               <ul>
                 <li><kbd>⌘K</kbd> 打开快速搜索与命令</li>
-                <li><kbd>⌘</kbd> + <kbd>Enter</kbd> 发送当前消息或提交</li>
-                <li>课后 60 秒口述 / 拍黑板、传 PDF，或一句话记录材料</li>
+                <li><kbd>⌘/</kbd> 打开或关闭帮助与快捷键</li>
+                <li><kbd>Esc</kbd> 逐层关闭最顶层浮层</li>
+                <li><kbd>⌘</kbd> + <kbd>Enter</kbd> 发送消息或提交当前表单</li>
+                <li>课后 60 秒口述、拍黑板或传 PDF 快速交入</li>
               </ul>
             </div>
             <div>
-              <h4>主表面</h4>
+              <h4>分拣、预览与主表面</h4>
               <ul>
-                <li>今天：安排、节奏与今日建议</li>
-                <li>课堂：活讲义、交互图解与随堂讲师</li>
-                <li>同伴：对话、练习与陪伴</li>
-                <li>材料：试卷、错题、教材与来源</li>
-                <li>我：目标、记忆与设置</li>
+                <li><kbd>A</kbd> / <kbd>L</kbd> / <kbd>Z</kbd> 单键分拣（纳入 / 稍后 / 归档）</li>
+                <li><kbd>⌘</kbd> + 悬停 编辑态预览关联卡片</li>
+                <li><kbd>⌘Z</kbd> 撤销刚完成的可回退操作</li>
+                <li>今天 / 课堂 / 同伴 / 材料 / 我 五大主表面随时切换</li>
               </ul>
             </div>
           </div>

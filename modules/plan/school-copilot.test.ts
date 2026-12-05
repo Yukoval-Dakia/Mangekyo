@@ -114,7 +114,10 @@ describe('Today C5 direct read, psychological safety & school co-pilot', () => {
     const html = renderPocketCheatSheetHtml(sheet);
     expect(html).toContain('@page { size: A4 landscape; margin: 6mm; }');
     expect(html).toContain('border-right: 1px dashed');
-    expect(html).toContain('window.print()');
+    expect(html).toContain('<link rel="icon" href="data:," />');
+    expect(html).toContain('@media print { .screen-only { display: none; } }');
+    expect(html).toContain('按 ⌘P / Ctrl+P 打印为 A4 横向三折口袋卡');
+    expect(html).not.toContain('<script');
 
     const spoken = verbalizeToSpokenChinese('由 $$\\frac{\\sqrt{v^2 - v_0^2}}{2a} \\leq \\Delta x$$ 得 $\\theta \\approx \\pi$');
     expect(spoken).not.toMatch(/[$\\^{}]/);
