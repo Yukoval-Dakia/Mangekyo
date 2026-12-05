@@ -126,6 +126,14 @@ export async function syncWorkspaceRouteAuthorization(settings?: ProviderSetting
   if (next.changed) await writeWorkspaceAccess(next.stored);
 }
 
+/** Auto-syncs env-configured or local default model route authorization on startup so workspaceRevision is immediately available. */
+export async function syncEnvModelWorkspaceAuthorization(): Promise<void> {
+  const hasEnvModel = Boolean(process.env.MANGEKYO_LLM_BASE_URL?.trim() || process.env.MANGEKYO_LLM_API_KEY?.trim());
+  const full = await loadSettings();
+  if (!hasEnvModel && !full.apiKey.trim()) return;
+  await syncWorkspaceRouteAuthorization(full);
+}
+
 export function saveLearnerSettings(db: Db, input: Record<string, unknown>) {
   return studioHost(db).lockedTx(async () => {
     const saved = await saveSettings(input);

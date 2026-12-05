@@ -1,7 +1,25 @@
 import { expect, it } from 'vitest';
 import { factId, type Revision } from '@mangekyo/kernel';
+import { evaluateBankCriterion, frozenWorkbookSubmission } from './question-assessment.ts';
 import { detectWorkbookAttachmentMimeType, WorkbookAttachmentMediaError } from './workbook-attachments.ts';
 import { gradeWorkbook, workbookAttempt, workbookAttemptRequest, workbookDraft, workbookPaper, workbookQuestionsView, workbookRubricGradingVersion } from './workbook-values.ts';
+
+it('unwraps single-slot structured trace rows and evaluates kind=trace in multi-scheme-best', () => {
+  const ref = { id: factId('01KFS4AAA00000000000000020'), rev: 1 as Revision };
+  const item = {
+    itemId: 'q1',
+    slots: [{ slotId: 'trace', schemaVersion: '1', fields: [{ path: '', kind: 'trace' as const }] }],
+    criteria: [{
+      criterionId: 'c1', evaluator: { id: 'multi-scheme-best', version: '1' }, maximum: 4,
+      source: { kind: 'product-rubric' as const, ref }, missingEvidence: 'insufficient-evidence' as const,
+      inputs: [{ slotId: 'trace', path: '' }],
+      parameters: { schemes: [{ schemeId: 's1', weight: 1, match: 'all', answers: [{ kind: 'trace', steps: [{ step: '设未知数', value: 'x' }, { step: '解方程', value: '2' }] }] }] },
+    }],
+  };
+  const wrapped = JSON.stringify([{ slotId: 'trace', path: '', value: { kind: 'trace', steps: [{ step: '设未知数', value: 'x' }, { step: '解方程', value: '2' }] } }]);
+  const submission = frozenWorkbookSubmission({ releaseRef: ref, items: [item] }, ref, { q1: wrapped });
+  expect(evaluateBankCriterion(item, item.criteria[0]!, submission)).toMatchObject({ state: 'scored', earned: 4 });
+});
 
 it('retains a pinned question alongside a copied question through paper readback', () => {
   const sourceQuestionRef = { id: '01KFS4AAA00000000000000001', rev: 2 };

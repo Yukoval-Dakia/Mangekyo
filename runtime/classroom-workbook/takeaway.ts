@@ -16,6 +16,7 @@ import {
 } from '../../modules/activity/takeaway-values.ts';
 import { workbookAttempt, workbookAttemptType } from '../../modules/activity/workbook-values.ts';
 import { openWorkbookStudySource } from '../../modules/activity/workbook-study-source.ts';
+import { questionMetaDraftId, questionMetaDraftType } from '../../modules/content/question-state.ts';
 import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
 import { RequestError, requestError as reject } from '../host-core/endpoint-kit.ts';
 import { purpose, stableId, studioHost } from '../host-core/identity.ts';
@@ -258,10 +259,129 @@ export function openTakeaway(db: Db, activity: LoadedModule, hooks: CommandHooks
       return takeawayDisplay(tx, read, handle, factId(paperId), input);
     }));
 
+  const recordHintExposure = (paperId: string, input: unknown) =>
+    asRequest(() => host.lockedTx<unknown>(async tx => {
+      const value = row(input);
+      const pid = factId(paperId);
+      const itemId = itemIdOf(value.itemId);
+      const level = value.level;
+      if (level !== 'hint_l1' && level !== 'hint_l2' && level !== 'solution') {
+        throw reject(400, '提示阶次无效，应为 hint_l1、hint_l2 或 solution。');
+      }
+      const paperRev = value.paperRev === undefined ? (1 as Revision) : revOf(value.paperRev);
+      const order = level === 'hint_l1' ? 1 : level === 'hint_l2' ? 2 : 3;
+      const exposureId = factId(stableId('workbook-hint-exposure', pid, String(paperRev), itemId, level));
+      const boundHandle = host.boundHandler([activity], hooks, tx);
+      const handle: Handle = request => boundHandle({ ...request, input: request.input as Json });
+      const receipt = await handle(helpExposureRequest(exposureId, {
+        kind: 'displayed',
+        mount: { activityId: pid, issuance: { id: pid, rev: 1 as Revision }, item: { itemId } },
+        alsoAppliesTo: [],
+        content: { id: pid, rev: paperRev },
+        step: { kind: level, order },
+        learnerRequested: true,
+      }));
+      if (receipt.state !== 'done') throw reject(409, '分级提示记录未完成。');
+      return { recorded: true, id: exposureId, itemId, level };
+    }));
+
   const read = (paperId: string, attemptId: string, itemId: string) =>
     asRequest(() => host.snapshot(tx =>
       takeawayFeedback(tx, host.read(tx, storagePurpose), factId(paperId), factId(attemptId), itemId, host.read(tx, purpose)),
     ));
 
-  return { mutate, read };
+  return { mutate, read, recordHintExposure };
+}
+
+type PaperHintQuestionRef =
+  | string
+  | { readonly id: string; readonly sourceQuestionRef?: { readonly id: string; readonly rev: number } };
+
+export async function loadPaperHintsAndTakeaways(
+  tx: ReadTransaction,
+  paperId: FactId,
+  questions: readonly PaperHintQuestionRef[],
+): Promise<{
+  readonly l0Sources: Record<string, { sourcePaperId: string; sourceAttempt: { id: string; rev: number }; sourceItemId: string }>;
+  readonly hintLadders: Record<string, { l1?: string; l2?: string; solution?: string }>;
+}> {
+  const l0Sources: Record<string, { sourcePaperId: string; sourceAttempt: { id: string; rev: number }; sourceItemId: string }> = {};
+  const hintLadders: Record<string, { l1?: string; l2?: string; solution?: string }> = {};
+  if (!questions.length) return { l0Sources, hintLadders };
+  const items = questions.map(q => typeof q === 'string' ? { id: q } : q);
+  const qSet = new Set(items.map(q => q.id));
+
+  const { rows: takeawayRows } = await tx.query<{ data: unknown }>(
+    `SELECT r.data FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+     WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL AND r.kind='value'
+     ORDER BY f.current_rev DESC LIMIT 100`,
+    [tx.learner, ownWordsClaimType],
+  );
+  for (const row of takeawayRows) {
+    const scope = (row.data as { scope?: { anchor?: { paperId?: string; itemId?: string }; basis?: { id?: string; rev?: number }[] } } | null)?.scope;
+    const itemId = scope?.anchor?.itemId;
+    const sourcePaperId = scope?.anchor?.paperId;
+    const basis = scope?.basis?.[0];
+    if (!itemId || !qSet.has(itemId) || l0Sources[itemId] || !sourcePaperId || !basis?.id || typeof basis.rev !== 'number') continue;
+    l0Sources[itemId] = { sourcePaperId, sourceAttempt: { id: basis.id, rev: basis.rev }, sourceItemId: itemId };
+  }
+
+  const draftIdToItems = new Map<string, string[]>();
+  const sourceIdToItems = new Map<string, Array<{ itemId: string; rev?: number }>>();
+  for (const item of items) {
+    const src = item.sourceQuestionRef;
+    const srcId = src?.id ?? item.id;
+    const list = sourceIdToItems.get(srcId) ?? [];
+    list.push({ itemId: item.id, ...(src ? { rev: src.rev } : {}) });
+    sourceIdToItems.set(srcId, list);
+    if (src) {
+      const draftId = await questionMetaDraftId({ learner: tx.learner, id: factId(src.id), rev: src.rev as Revision });
+      const mapped = draftIdToItems.get(draftId) ?? [];
+      mapped.push(item.id);
+      draftIdToItems.set(draftId, mapped);
+    }
+  }
+  const draftIds = [...draftIdToItems.keys()];
+  const sourceIds = [...sourceIdToItems.keys()];
+
+  const { rows: metaRows } = await tx.query<{ id: string; data: unknown }>(
+    `SELECT f.id, r.data FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+     WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL AND r.kind='value'
+       AND (f.id = ANY($3::text[]) OR r.data->>'id' = ANY($4::text[]))
+     ORDER BY f.current_rev DESC`,
+    [tx.learner, questionMetaDraftType, draftIds, sourceIds],
+  );
+  const exactMatched = new Set<string>();
+  for (const row of metaRows) {
+    const rec = row.data as Record<string, unknown> | null;
+    if (!rec) continue;
+    const appendMeta = rec.append_metadata as Record<string, unknown> | null | undefined;
+    const rawLadder = (appendMeta?.hint_ladder ?? rec.hintLadder ?? rec.hint_ladder) as Record<string, unknown> | undefined;
+    if (!rawLadder || typeof rawLadder !== 'object') continue;
+    const l1 = typeof rawLadder.l1 === 'string' ? rawLadder.l1.trim() : typeof rawLadder.hint_l1 === 'string' ? rawLadder.hint_l1.trim() : '';
+    const l2 = typeof rawLadder.l2 === 'string' ? rawLadder.l2.trim() : typeof rawLadder.hint_l2 === 'string' ? rawLadder.hint_l2.trim() : '';
+    const solution = typeof rawLadder.l3 === 'string' ? rawLadder.l3.trim() : typeof rawLadder.solution === 'string' ? rawLadder.solution.trim() : '';
+    if (!l1 && !l2 && !solution) continue;
+    const ladder = { ...(l1 ? { l1 } : {}), ...(l2 ? { l2 } : {}), ...(solution ? { solution } : {}) };
+    const byDraft = draftIdToItems.get(row.id) ?? [];
+    for (const itemId of byDraft) {
+      hintLadders[itemId] = ladder;
+      exactMatched.add(itemId);
+    }
+    const qRefId = typeof rec.id === 'string' ? rec.id : undefined;
+    const expectedRev = typeof rec.expectedRev === 'number' ? rec.expectedRev : undefined;
+    if (qRefId) {
+      for (const entry of sourceIdToItems.get(qRefId) ?? []) {
+        if (exactMatched.has(entry.itemId)) continue;
+        if (entry.rev !== undefined && expectedRev === entry.rev) {
+          hintLadders[entry.itemId] = ladder;
+          exactMatched.add(entry.itemId);
+        } else if (!hintLadders[entry.itemId]) {
+          hintLadders[entry.itemId] = ladder;
+        }
+      }
+    }
+  }
+  void paperId;
+  return { l0Sources, hintLadders };
 }

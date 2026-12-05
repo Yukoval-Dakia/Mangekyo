@@ -45,7 +45,7 @@ export function createCompanionRoutePack(deps: CompanionRouteDeps): RoutePack {
     const memoryNetwork = openMemoryNetwork(db);
     post('/api/memory/preferences', input => memoryNetwork.mutatePreference('declare', input));
     postOne('/api/memory/preferences/:ulid', (id, input) => memoryNetwork.mutatePreference(
-      input.action === 'retract' ? 'retract' : 'revise',
+      input.action === 'retract' ? 'retract' : input.action === 'purposes' ? 'purposes' : 'revise',
       { ...input, id },
     ));
     get('/api/memory', () => memory.read());

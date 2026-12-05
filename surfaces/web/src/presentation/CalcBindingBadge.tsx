@@ -1,9 +1,25 @@
+import { useEffect, useState } from 'react';
 import type {
   CalcArtifactBindingWire,
   CalcBindingsFreezeVerificationWire,
 } from '@mangekyo/kernel';
+import { api } from '../api';
 import { isRecord, readNumber, readSafeInt, readTrimmed } from '../shared/safe-values';
 import './artifact.css';
+
+const ULID_PATTERN = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+
+type CalcArtifactWirePayload = {
+  readonly id: string;
+  readonly rev: number;
+  readonly handle?: string | null;
+  readonly name: string;
+  readonly mediaKind: CalcMediaKind;
+  readonly outputSha256: string;
+  readonly content: string;
+  readonly table?: readonly (readonly string[])[];
+  readonly previewSummary?: string;
+};
 
 export type CalcMediaKind = CalcArtifactBindingWire['mediaKind'];
 
@@ -272,6 +288,158 @@ function CalcDriftNotice({
   );
 }
 
+function parseSeriesTable(content: string): readonly (readonly string[])[] | null {
+  try {
+    const parsed = JSON.parse(content);
+    if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((row) => isRecord(row))) {
+      const keys = Object.keys(parsed[0] as Record<string, unknown>).slice(0, 12);
+      if (keys.length === 0) return null;
+      return [
+        keys,
+        ...parsed.slice(0, 48).map((row) => keys.map((key) => String((row as Record<string, unknown>)[key] ?? ''))),
+      ];
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function CalcArtifactVisual({
+  binding,
+  status,
+}: {
+  readonly binding: CalcArtifactBinding;
+  readonly status: CalcBindingFreezeStatus;
+}) {
+  const canLoad = ULID_PATTERN.test(binding.artifactId) && status !== 'missing_keep_frozen';
+  const [zoomed, setZoomed] = useState(false);
+  const [imgFailed, setImgFailed] = useState(false);
+  const [payload, setPayload] = useState<CalcArtifactWirePayload | null>(null);
+  const [loadState, setLoadState] = useState<'idle' | 'loading' | 'error' | 'ready'>('idle');
+
+  const isPng = binding.mediaKind === 'png_plot';
+  const assetUrl = `/api/calc-artifacts/${encodeURIComponent(binding.artifactId)}`;
+
+  useEffect(() => {
+    if (!canLoad || isPng) return;
+    const controller = new AbortController();
+    setLoadState('loading');
+    api<CalcArtifactWirePayload>(`/calc-artifacts/${encodeURIComponent(binding.artifactId)}`, {
+      signal: controller.signal,
+    })
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setPayload(result);
+        setLoadState('ready');
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setLoadState('error');
+      });
+    return () => controller.abort();
+  }, [binding.artifactId, canLoad, isPng]);
+
+  if (!canLoad) return null;
+
+  if (isPng) {
+    if (imgFailed) {
+      return (
+        <p className="calc-artifact-fallback" role="note">
+          暂无法加载计算图像 <code>{binding.handle}</code>（SHA-256 <code>{binding.outputSha256.slice(0, 8)}</code>）。
+        </p>
+      );
+    }
+    return (
+      <figure className={`calc-artifact-figure${zoomed ? ' is-zoomed' : ''}`}>
+        <button
+          type="button"
+          className="calc-artifact-img-btn"
+          aria-expanded={zoomed}
+          aria-label={zoomed ? `缩小图表 ${binding.handle}` : `放大查看图表 ${binding.handle}`}
+          onClick={() => setZoomed((current) => !current)}
+        >
+          <img
+            src={assetUrl}
+            alt={binding.sourceLabel ? `${binding.sourceLabel}（${binding.handle}）` : `计算图表 ${binding.handle}`}
+            className="calc-artifact-img"
+            loading="lazy"
+            onError={() => setImgFailed(true)}
+          />
+        </button>
+        <figcaption className="calc-artifact-caption">
+          <code>{binding.handle}</code> · 点击图像{zoomed ? '恢复' : '放大'}
+        </figcaption>
+      </figure>
+    );
+  }
+
+  if (loadState === 'loading') {
+    return <p className="calc-artifact-fallback" role="status">正在加载计算数据 <code>{binding.handle}</code>…</p>;
+  }
+  if (loadState === 'error' || !payload) {
+    return null;
+  }
+
+  if (payload.mediaKind === 'svg_plot' && payload.content.trim().startsWith('<svg')) {
+    const svgUri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(payload.content)}`;
+    return (
+      <figure className={`calc-artifact-figure${zoomed ? ' is-zoomed' : ''}`}>
+        <button
+          type="button"
+          className="calc-artifact-img-btn"
+          aria-expanded={zoomed}
+          aria-label={zoomed ? `缩小矢量图 ${binding.handle}` : `放大查看矢量图 ${binding.handle}`}
+          onClick={() => setZoomed((current) => !current)}
+        >
+          <img
+            src={svgUri}
+            alt={payload.previewSummary ?? `矢量图表 ${binding.handle}`}
+            className="calc-artifact-img"
+            loading="lazy"
+          />
+        </button>
+        <figcaption className="calc-artifact-caption">
+          {payload.previewSummary ?? payload.name} · <code>{binding.handle}</code>
+        </figcaption>
+      </figure>
+    );
+  }
+
+  const rows = payload.table ?? parseSeriesTable(payload.content);
+  if (rows && rows.length > 0) {
+    const [head, ...body] = rows;
+    return (
+      <div className="calc-artifact-table-wrap" role="region" aria-label={payload.previewSummary ?? binding.handle}>
+        <table className="calc-artifact-table">
+          {head && (
+            <thead>
+              <tr>
+                {head.map((cell, idx) => (
+                  <th key={idx} scope="col">{cell}</th>
+                ))}
+              </tr>
+            </thead>
+          )}
+          <tbody>
+            {body.map((row, rIdx) => (
+              <tr key={rIdx}>
+                {row.map((cell, cIdx) => (
+                  <td key={cIdx}>{cell}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+
+  return payload.content ? (
+    <pre className="calc-artifact-series">{payload.content.slice(0, 4000)}</pre>
+  ) : null;
+}
+
 export function CalcBindingStrip({
   binding,
   bindings,
@@ -360,6 +528,17 @@ export function CalcBindingStrip({
               binding={item}
               verificationEntry={entryByHandle.get(item.handle)}
               showDriftNotice={false}
+            />
+          ))}
+        </div>
+      )}
+      {list.length > 0 && (
+        <div className="calc-artifact-visuals">
+          {list.map((item) => (
+            <CalcArtifactVisual
+              key={`vis:${item.handle}:${item.artifactId}:${item.artifactRev}`}
+              binding={item}
+              status={resolveStatus(item, entryByHandle.get(item.handle))}
             />
           ))}
         </div>

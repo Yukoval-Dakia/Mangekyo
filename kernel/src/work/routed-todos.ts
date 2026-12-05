@@ -78,6 +78,32 @@ async function migrateDraftCorrectionTodos(tx: DbQuery) {
   // If the recovered execution defers, its next dispatch uses the routed lane.
 }
 
+const CANCEL_ROUTED_TODOS_FN_SQL = `CREATE OR REPLACE FUNCTION cancel_routed_todos() RETURNS trigger
+    LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+    BEGIN
+      WITH cancelled AS (
+        UPDATE work w SET state='cancelled', revision=revision+1
+        WHERE family='routed_todo' AND state IN ('pending','ready','waiting')
+          AND EXISTS (SELECT FROM changed c WHERE c.learner_id=w.learner_id AND
+            CASE WHEN TG_TABLE_NAME='tombstones' THEN c.id=ANY(w.erasure_basis) AND to_jsonb(c)->>'kind'='fact'
+              ELSE (c.id=w.settings_fact_id AND (to_jsonb(c)->>'current_rev')::integer <> (w.spec->>'settingsRevision')::integer)
+                OR (c.id=ANY(w.erasure_basis) AND (
+                  (to_jsonb(c)->>'retracted_rev') IS NOT NULL
+                  OR NOT (ARRAY(SELECT jsonb_array_elements_text(COALESCE(to_jsonb(c)->'purpose', '[]'::jsonb))) && ARRAY['background-research','all'])
+                ))
+            END)
+        RETURNING learner_id,slot_type,slot_key
+      )
+      UPDATE slot_state s SET pending='none',last_error=NULL FROM cancelled c
+      WHERE (s.learner_id,s.slot_type,s.slot_key)=(c.learner_id,c.slot_type,c.slot_key);
+      RETURN NULL;
+    END $$`;
+
+/** Idempotently upgrades cancel_routed_todos() on fresh and existing PG databases without touching frozen schema.ts. */
+export async function ensureRoutedTodoTrigger(db: DbQuery): Promise<void> {
+  await db.query(CANCEL_ROUTED_TODOS_FN_SQL);
+}
+
 export async function migrateRoutedTodos(tx: DbQuery) {
   // Hold the same table boundary as learner writes before changing work and its fences.
   await tx.query('LOCK TABLE learners IN EXCLUSIVE MODE');
@@ -95,21 +121,7 @@ export async function migrateRoutedTodos(tx: DbQuery) {
     WHERE family IN ('todo','routed_todo') AND state IN ('pending','ready','waiting')`);
   await migrateDraftCorrectionTodos(tx);
   // Both boundaries are held by the existing learner write, including old Studio.
-  await tx.query(`CREATE FUNCTION cancel_routed_todos() RETURNS trigger
-    LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
-    BEGIN
-      WITH cancelled AS (
-        UPDATE work w SET state='cancelled', revision=revision+1
-        WHERE family='routed_todo' AND state IN ('pending','ready','waiting')
-          AND EXISTS (SELECT FROM changed c WHERE c.learner_id=w.learner_id AND
-            CASE WHEN TG_TABLE_NAME='tombstones' THEN c.id=ANY(w.erasure_basis) AND to_jsonb(c)->>'kind'='fact'
-              ELSE c.id=w.settings_fact_id AND (to_jsonb(c)->>'current_rev')::integer <> (w.spec->>'settingsRevision')::integer END)
-        RETURNING learner_id,slot_type,slot_key
-      )
-      UPDATE slot_state s SET pending='none',last_error=NULL FROM cancelled c
-      WHERE (s.learner_id,s.slot_type,s.slot_key)=(c.learner_id,c.slot_type,c.slot_key);
-      RETURN NULL;
-    END $$`);
+  await tx.query(CANCEL_ROUTED_TODOS_FN_SQL);
   await tx.query(`CREATE TRIGGER cancel_erased_routed_todos AFTER INSERT ON tombstones
     REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION cancel_routed_todos()`);
   await tx.query(`CREATE TRIGGER cancel_superseded_routed_todos AFTER UPDATE ON facts

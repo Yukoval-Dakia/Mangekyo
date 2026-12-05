@@ -164,6 +164,12 @@ export type FocusedQuestion =
       starterCode?: string | undefined;
     };
 
+export type HintLadder = {
+  readonly l1?: string;
+  readonly l2?: string;
+  readonly solution?: string;
+};
+
 export type WorkbookV2Detail = {
   id: string;
   revision?: number;
@@ -172,6 +178,8 @@ export type WorkbookV2Detail = {
   sealedPractice?: boolean;
   questions: FocusedQuestion[];
   attempts?: WorkbookV2Attempt[];
+  l0Sources?: Record<string, L0Source>;
+  hintLadders?: Record<string, HintLadder>;
 };
 
 export type ExamTimeValueState = 'steady' | 'fast-slip' | 'time-sink' | 'recovered-skip' | 'unknown';

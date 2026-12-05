@@ -45,8 +45,8 @@ export function validateMcpAccess(grants: readonly McpGrant[], submissionMcpRevi
   if (grants.length && submissionMcpRevision !== mcpRevision(grants, settings)) throw new TeachingError('provider_configuration', 'MCP 服务凭证已变更，请重新选择工具并发送。');
   return servers;
 }
-export function validateFirstTurnJitConfig<TCounter extends { id: string }>(submission: GuardableTurn, counter: TCounter | undefined, grants: readonly McpGrant[]): TCounter {
-  if (!counter || counter.id !== submission.jitCounterId || submission.caseId !== 'companion' || submission.parentId || submission.attachment || !submission.workspaceRevision || !submission.accountRevision || grants.length) throw new TeachingError('provider_configuration', '本轮首轮教学资料的计数配置已变更。');
+export function validateFirstTurnJitConfig<TCounter extends { id: string }>(submission: GuardableTurn, counter: TCounter | undefined, _grants: readonly McpGrant[]): TCounter {
+  if (!counter || counter.id !== submission.jitCounterId || submission.caseId !== 'companion' || submission.parentId || submission.attachment || !submission.workspaceRevision || !submission.accountRevision) throw new TeachingError('provider_configuration', '本轮首轮教学资料的计数配置已变更。');
   return counter;
 }
 export function validateStepDispatchRules(params: {

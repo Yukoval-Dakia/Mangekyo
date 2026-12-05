@@ -18,13 +18,14 @@ import {
 } from '../../kernel/src/host-api.ts';
 import { deriveDeclarationSurface } from '../../kernel/src/index.ts';
 import { applyKernelSchema, workerStorage } from '../../kernel/src/schema.ts';
-import { acknowledgeStartedWork, readWork, relayPending, type WorkRef } from '../../kernel/src/work/index.ts';
+import { acknowledgeStartedWork, ensureRoutedTodoTrigger, readWork, relayPending, type WorkRef } from '../../kernel/src/work/index.ts';
 import { ExternalSourceTemporaryError } from '../../kernel/src/host-api.ts';
 import { externalBlockDeriver } from '../../modules/capture/external-block-work.ts';
 import { questionVerificationType } from '../../modules/content/question-verification.ts';
 import { defaultRetentionMethod } from '../../modules/learner/retention.ts';
 import {
-  artifactAssessmentSlot, createAdversarialActivity, executeArtifactAssessment, openCapturePapers,
+  artifactAssessmentSlot, createAdversarialActivity, createDefaultWorkbookAssessmentHost,
+  defaultReadArtifactAssessmentWitness, executeArtifactAssessment, openCapturePapers,
   openLibrary, openMemorize, openPractice, openPracticeAdmission, openShadowAudio, openTakeaway,
   openWorkbook, openWorkbookAssessment, w3RoutePack, w5RoutePack, workbookAssessmentSlot,
   workbookBacktrace, type ReadArtifactAssessmentWitness, type WorkbookAssessmentHost,
@@ -37,7 +38,7 @@ import { cloudIntakeRoute, cloudIntakeSlot, mineruToken, openCloudIntakeWork } f
 import { openVisionIntakeWork, visionIntakeRoute, visionIntakeSlot } from '../host-core/intake-vision.ts';
 import { openIntake } from '../host-core/intake.ts';
 import { openOnboarding } from '../host-core/onboarding.ts';
-import { loadSettings } from '../host-core/settings.ts';
+import { loadSettings, syncEnvModelWorkspaceAuthorization } from '../host-core/settings.ts';
 import { systemReleaseRoutePack } from '../host-core/system-release.ts';
 import { executeExternalBlockWork, openStudioExternalSourceHost } from '../host-core/external-source-host.ts';
 import {
@@ -46,7 +47,7 @@ import {
   openTextbook, type TextbookPulseHost,
 } from '../knowledge/index.ts';
 import {
-  backgroundExtractionRecipient, correctionRetestDeriver, currentResearchSettings, initialResearchSettings,
+  backgroundExtractionRecipient, correctionRetestDeriver, createDefaultCorrectionAuthority, currentResearchSettings, initialResearchSettings,
   isRetentionSlot, openKnowledgeMaintenance, openResearch, openRetention, openRetentionComparison,
   openTransparency, retentionComparisonWork, type UnderstandingTransport,
 } from '../research/index.ts';
@@ -100,7 +101,9 @@ const db = createPgDb(pool, { schema });
 if (mode !== 'worker') {
   await pool.query('CREATE SCHEMA IF NOT EXISTS ' + schema);
   await applyKernelSchema(db);
+  await ensureRoutedTodoTrigger(db);
   await prepareSessionEvents(db);
+  await syncEnvModelWorkspaceAuthorization().catch(() => {});
 }
 const storeId = await workerStorage(db);
 const stopNotifications = await attachPgNotificationListener(db, () => new pg.Client(dbConfig), storeId);
@@ -142,7 +145,7 @@ const silentGardening = openSilentGardening(db, {
   companion,
   masterySnapshot: openTransparency(db).masterySnapshot,
 });
-const research = openResearch(db, activity, companion, understandingTransport, undefined, carePause);
+const research = openResearch(db, activity, companion, understandingTransport, createDefaultCorrectionAuthority(), carePause);
 const embeddingSync = createEmbeddingSyncScheduler(db, studioLearner, {
   onSynced: result =>
     console.log(`[embeddings] synced ${result.indexed} facts for ${result.model} (${result.dim}d, remaining=${result.remaining})`),
@@ -174,6 +177,7 @@ const codeSandbox: WorkbookAssessmentHost['runCodeSandbox'] = sandboxImage
     ? (runCodeSandbox as NonNullable<WorkbookAssessmentHost['runCodeSandbox']>)
     : undefined;
 const workbookAssessment = openWorkbookAssessment(db, {
+  ...createDefaultWorkbookAssessmentHost(),
   ...(codeSandbox ? { runCodeSandbox: codeSandbox } : {}),
   ...(assessmentHost ?? {}),
 });
@@ -192,12 +196,12 @@ const retention = openRetention(
 const iqdbHost = await openLocalQuestionEffects(process.env.MANGEKYO_IQDB_LOCAL_WASM);
 const artifactWitness = mode === 'web'
   ? undefined
-  : await loadHostModule<ReadArtifactAssessmentWitness>(
+  : ((await loadHostModule<ReadArtifactAssessmentWitness>(
       'MANGEKYO_ARTIFACT_ASSESSMENT_MODULE',
       'readArtifactAssessmentWitness',
       '作品评估宿主模块须导出 readArtifactAssessmentWitness',
       v => typeof v === 'function',
-    );
+    )) ?? defaultReadArtifactAssessmentWitness);
 const jitCounters: readonly StudioJitCounter[] = process.env.MANGEKYO_STUDIO_JIT_MODULE
   ? ((await loadHostModule<readonly StudioJitCounter[]>(
       'MANGEKYO_STUDIO_JIT_MODULE',
@@ -242,7 +246,7 @@ const iqdb = openIqdb(db, Boolean(iqdbHost), workbook.issueBank, content, activi
   savePaper: workbook.save,
   pythonHost,
 });
-const onboarding = openOnboarding(db, { plan, content, companion }, { hooks: activityHooks });
+const onboarding = openOnboarding(db, { plan, content, companion, learner }, { hooks: activityHooks });
 const durableJobs = openDurableJobs(db, {
   learner: studioLearner,
   handlers: {
@@ -295,7 +299,7 @@ async function openWeb() {
     routePacks: [
       w3RoutePack(db, workbook.issueBank, { jobs: durableJobs }),
       gardeningRoutePack(db, { carePause, content, learner, companion }),
-      w5RoutePack(db, { pythonHost, hooks: activityHooks }),
+      w5RoutePack(db, { pythonHost, hooks: activityHooks, ...(codeSandbox ? { runCodeSandbox: codeSandbox } : {}) }),
       shadowLoop.routes,
       openMemorize(db, activityHooks).routes,
       systemReleaseRoutePack(db),

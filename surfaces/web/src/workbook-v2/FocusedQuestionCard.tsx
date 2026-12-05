@@ -1,4 +1,5 @@
 import { ReviewActionsCard, type ReviewActionsProps } from './ReviewActionsCard.tsx';
+import { parseTraceSteps, TraceInputEditor, type TraceStepEntry } from './TraceInputEditor.tsx';
 import { Disclosure } from '../components/Disclosure.tsx';
 import { useEffect, useMemo, useState, type ClipboardEvent } from 'react';
 import { Chip } from '../ui';
@@ -18,9 +19,11 @@ import {
   readTrimmed,
   type StructuredBankAnswerRow,
 } from '../shared/safe-values.ts';
+import { recordHintExposure } from './api.ts';
 import type {
   CompanionCitation,
   FocusedQuestion,
+  HintLadder,
   L0Source,
   OpenedHintState,
   PendingAttachment,
@@ -86,8 +89,8 @@ function formatVerdict(result: string): { label: string; tone: 'ok' | 'warn' | '
 
 function formatSubmittedAnswer(answer: string | number | null | undefined, fallback: string): string | null {
   if (typeof answer === 'number') return String(answer);
-  if (typeof answer === 'string' && answer.trim()) return answer.trim();
-  if (fallback.trim()) return fallback.trim();
+  if (typeof answer === 'string' && answer.trim()) return answer.replace(/\s+$/, '');
+  if (fallback.trim()) return fallback.replace(/\s+$/, '');
   return null;
 }
 
@@ -203,6 +206,14 @@ function formatStructuredBankAnswer(raw: string, view: Artifact | null): string 
         const unit = readTrimmed(structured.unit);
         lines.push(`${label}：${structured.value}${unit ? ` ${unit}` : ''}`);
       }
+    } else if (val.kind === 'trace' && Array.isArray(val.steps)) {
+      const traceSteps = parseTraceSteps(val.steps);
+      if (traceSteps.length > 0) {
+        const rendered = traceSteps
+          .map((entry, idx) => `${idx + 1}. ${entry.step}${entry.value !== undefined && entry.value !== '' ? ` = ${entry.value}` : ''}`)
+          .join('；');
+        lines.push(`${label}：${rendered}`);
+      }
     }
   }
   return lines.length ? lines.join('\n') : null;
@@ -312,6 +323,26 @@ function updateStructuredSlotAnswer(
   return kept.length ? JSON.stringify(kept) : '';
 }
 
+function updateTraceSlotAnswer(
+  existing: string,
+  slotId: string,
+  path: string,
+  steps: readonly TraceStepEntry[],
+): string {
+  const previous = parseStructuredBankAnswerRows(existing, true) ?? [];
+  const kept = previous.filter((row) => row.slotId !== slotId || row.path !== path);
+  const cleaned = steps
+    .map((entry) => ({
+      step: entry.step.trim(),
+      ...(entry.value !== undefined && entry.value.trim() ? { value: entry.value.trim() } : {}),
+    }))
+    .filter((entry) => entry.step.length > 0);
+  if (cleaned.length > 0) {
+    kept.push({ slotId, path, value: { kind: 'trace', steps: cleaned } });
+  }
+  return kept.length ? JSON.stringify(kept) : '';
+}
+
 // P2-3：参考答案为空或默认占位语时不展示「参考答案」区块。
 function showExpected(expected: string | WorkbookV2Feedback['expected'] | null | undefined): boolean {
   if (expected === null || expected === undefined) return false;
@@ -326,6 +357,82 @@ function showExpected(expected: string | WorkbookV2Feedback['expected'] | null |
   return true;
 }
 
+function HintLadderDisclosure({
+  paperId,
+  paperRev,
+  itemId,
+  ladder,
+  disabled,
+}: {
+  readonly paperId: string;
+  readonly paperRev: number;
+  readonly itemId: string;
+  readonly ladder: HintLadder;
+  readonly disabled: boolean;
+}) {
+  const [revealed, setRevealed] = useState<{ l1?: boolean; l2?: boolean; solution?: boolean }>({});
+  const [busyLevel, setBusyLevel] = useState<string | null>(null);
+  const [error, setError] = useState('');
+
+  async function unlock(level: 'hint_l1' | 'hint_l2' | 'solution') {
+    if (busyLevel || disabled) return;
+    setBusyLevel(level);
+    setError('');
+    try {
+      await recordHintExposure(paperId, { paperRev, itemId, level });
+      setRevealed((prev) => ({
+        ...prev,
+        ...(level === 'hint_l1' ? { l1: true } : level === 'hint_l2' ? { l2: true } : { solution: true }),
+      }));
+    } catch {
+      setError('提示记录未能写入，请稍后重试。');
+    } finally {
+      setBusyLevel(null);
+    }
+  }
+
+  return (
+    <section className="wbv2-hint-ladder" aria-label="分级提示">
+      <div className="wbv2-hint-ladder-actions">
+        {ladder.l1 && !revealed.l1 && (
+          <button type="button" className="text-button" disabled={disabled || busyLevel !== null} onClick={() => void unlock('hint_l1')}>
+            {busyLevel === 'hint_l1' ? '正在记录提示…' : '查看 L1 方向提示'}
+          </button>
+        )}
+        {ladder.l2 && (!ladder.l1 || revealed.l1) && !revealed.l2 && (
+          <button type="button" className="text-button" disabled={disabled || busyLevel !== null} onClick={() => void unlock('hint_l2')}>
+            {busyLevel === 'hint_l2' ? '正在记录提示…' : '查看 L2 关键步骤'}
+          </button>
+        )}
+        {ladder.solution && (!ladder.l2 || revealed.l2) && !revealed.solution && (
+          <button type="button" className="text-button" disabled={disabled || busyLevel !== null} onClick={() => void unlock('solution')}>
+            {busyLevel === 'solution' ? '正在记录提示…' : '查看 L3 完整解答'}
+          </button>
+        )}
+      </div>
+      {error && <p className="wbv2-error" role="alert">{error}</p>}
+      {revealed.l1 && ladder.l1 && (
+        <div className="wbv2-hint-rung">
+          <strong>L1 方向提示</strong>
+          <MathText text={ladder.l1} />
+        </div>
+      )}
+      {revealed.l2 && ladder.l2 && (
+        <div className="wbv2-hint-rung">
+          <strong>L2 关键步骤</strong>
+          <MathText text={ladder.l2} />
+        </div>
+      )}
+      {revealed.solution && ladder.solution && (
+        <div className="wbv2-hint-rung">
+          <strong>L3 完整解答</strong>
+          <MathText text={ladder.solution} />
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function FocusedQuestionCard({
   paperId,
   paperRev,
@@ -338,6 +445,7 @@ export function FocusedQuestionCard({
   onAttachments,
   registerAttachments,
   l0Source,
+  hintLadder,
   openedHint,
   onOpenedHintChange,
   reviewAttachments,
@@ -373,6 +481,7 @@ export function FocusedQuestionCard({
   onAttachments?: ((itemId: string, attachments: readonly PendingAttachment[], summary: UploadSummary) => void) | undefined;
   registerAttachments?: ((itemId: string, restore: readonly PendingAttachment[] | null) => readonly PendingAttachment[]) | undefined;
   l0Source?: L0Source | undefined;
+  hintLadder?: HintLadder | undefined;
   openedHint?: OpenedHintState | null | undefined;
   onOpenedHintChange?: ((itemId: string, next: OpenedHintState) => void) | undefined;
   reviewAttachments?: readonly ReviewAttachment[] | undefined;
@@ -735,9 +844,21 @@ export function FocusedQuestionCard({
                               该互动题型暂不支持纯文本输入；可以先用文字写下思路，或点「带此题问同伴」。
                             </p>
                           </>
+                        ) : field.kind === 'trace' ? (
+                          <TraceInputEditor
+                            label={label}
+                            steps={row?.value.kind === 'trace' ? parseTraceSteps(row.value.steps) : []}
+                            disabled={Boolean(disabled)}
+                            onChange={(nextSteps) =>
+                              onAnswer(
+                                question.id,
+                                updateTraceSlotAnswer(answer, slot.slotId, field.path, nextSteps),
+                              )
+                            }
+                          />
                         ) : (
                           <p className="wbv2-board-note" role="status">
-                            {label} 需要{field.kind === 'attachment' ? '附件' : '过程记录'}作答，请使用下方对应区域提交。
+                            {label} 需要附件作答，请使用下方对应区域提交。
                           </p>
                         )}
                       </label>
@@ -790,6 +911,16 @@ export function FocusedQuestionCard({
             initialOpened={openedHint}
             onOpenedChange={onOpenedHintChange ? (next) => onOpenedHintChange(question.id, next) : undefined}
           />
+
+          {hintLadder && (hintLadder.l1 || hintLadder.l2 || hintLadder.solution) && (
+            <HintLadderDisclosure
+              paperId={paperId}
+              paperRev={paperRev ?? 1}
+              itemId={question.id}
+              ladder={hintLadder}
+              disabled={Boolean(disabled)}
+            />
+          )}
 
           <Disclosure
             variant="inline"

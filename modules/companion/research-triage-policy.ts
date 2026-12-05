@@ -68,21 +68,46 @@ function selectedAction(value: unknown, expected: ReviewAction | typeof noop) {
     Object.entries(expected).every(([key, field]) => action[key] === field);
 }
 
-export function researchDecision({ snapshot, action }: { snapshot: TriageSnapshot; action: ReviewAction | undefined }, raw?: string) {
-  raw ??= JSON.stringify(response(action ?? noop));
+function scoreDeterministicTriage(snapshot: TriageSnapshot, action: ReviewAction | undefined): 'review' | 'noop' {
+  if (!action) return 'noop';
+  const allowed = allowedTriageIds(snapshot);
+  if (!allowed.facts.has(action.source_fact_id) && !allowed.events.has(action.source_fact_id)) return 'noop';
+  const alreadyQueued = Object.values(snapshot.todos).some(todo =>
+    todo !== null && typeof todo === 'object' && !Array.isArray(todo)
+    && ((todo as { source_fact_id?: unknown }).source_fact_id === action.source_fact_id
+      || (todo as { dedup_key?: unknown }).dedup_key === `review:${action.source_fact_id}`),
+  );
+  if (alreadyQueued) return 'noop';
+  return 'review';
+}
+
+export function researchDecisionWithMode(
+  { snapshot, action }: { snapshot: TriageSnapshot; action: ReviewAction | undefined },
+  raw?: string,
+): { readonly decision: 'review' | 'noop' | 'invalid_reply'; readonly triageMode: 'llm' | 'deterministic_scoring' } {
+  if (raw === undefined) {
+    return { decision: scoreDeterministicTriage(snapshot, action), triageMode: 'deterministic_scoring' };
+  }
   try {
     const envelope = JSON.parse(raw);
     const selected = action && selectedAction(envelope?.actions, action);
     // Check the one installed action, then use the shared parser for the rest of the envelope.
     const parsed = parseTriageResponse(selected ? JSON.stringify({ ...envelope, actions: [noop] }) : raw, snapshot);
     if (parsed.matchedSkill === null && parsed.memoTable.length === 0 && parsed.nextRecheckHint === null) {
-      if (selected) return 'review';
-      if (selectedAction(envelope?.actions, noop)) return 'noop';
+      if (selected) return { decision: 'review', triageMode: 'llm' };
+      if (selectedAction(envelope?.actions, noop)) return { decision: 'noop', triageMode: 'llm' };
     }
   } catch (error) {
     if (!(error instanceof SyntaxError || error instanceof TriageResponseError)) throw error;
   }
-  return 'invalid_reply';
+  return { decision: 'invalid_reply', triageMode: 'llm' };
+}
+
+export function researchDecision(
+  input: { snapshot: TriageSnapshot; action: ReviewAction | undefined },
+  raw?: string,
+) {
+  return researchDecisionWithMode(input, raw).decision;
 }
 
 export function projectResearchOverview({ goal, tasks }: {

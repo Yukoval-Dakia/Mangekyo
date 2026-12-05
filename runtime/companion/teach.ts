@@ -1,3 +1,4 @@
+import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import { readCurrentTeachingFeedback } from '../host-core/studio-reads.ts';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { turnTask } from '@mangekyo/executor-llm-transport/routes';
@@ -714,11 +715,10 @@ export async function teach(
           loadPreference: () =>
             host.snapshot(async tx => {
               const value = await currentMemory(tx);
+              const legacyOnboarding = value.providerId === 'onboarding';
               if (
                 !value.text ||
-                value.endpoint !== settings.baseUrl ||
-                value.providerId !== settings.activeProviderId ||
-                value.protocol !== settings.protocol
+                (!legacyOnboarding && (value.endpoint !== settings.baseUrl || value.providerId !== settings.activeProviderId || value.protocol !== settings.protocol))
               ) {
                 return;
               }
@@ -746,6 +746,21 @@ export async function teach(
             });
             return learningMemory;
           },
+          assembleContext: () =>
+            host.snapshot(tx =>
+              createLearnerContextAssembler(tx).assemble({
+                surface: submission.classroom
+                  ? (submission.classroom.mode === 'start' ? 'classroom_start' : submission.classroom.mode === 'adjust' ? 'classroom_adjust' : 'classroom_advance')
+                  : 'copilot',
+                privacyProfile: submission.turnOnly ? 'turn_only' : 'standard',
+                purposeMask: [purpose],
+                ...(submission.answer ? { query: submission.answer } : {}),
+                ...(submission.currentObject ? { currentObject: { id: submission.currentObject.id, rev: submission.currentObject.rev, kind: submission.currentObject.kind ?? 'object' } } : {}),
+                recipientCheck: async fact => maySend(fact),
+                now: new Date().toISOString(),
+                timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
+              }),
+            ),
           loadTeachingCraft: context =>
             host.snapshot(tx =>
               loadTeachingCraft(tx, {

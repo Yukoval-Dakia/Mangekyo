@@ -12,7 +12,7 @@ import {
   type Workspace,
   type ChatLink,
 } from './workspace';
-import { pendingErasures } from './erasure';
+import { ErasureRequestsList } from './erasure';
 import { AppShell, destinations } from './shell/AppShell';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import { TodaySurface } from './today-v2/TodaySurface';
@@ -426,7 +426,6 @@ function App() {
   }
   else if (path === '/companion') content = <Companion key={surfaceKey} chats={chats} settings={settings.data} />;
   else if (path === '/me' || path === '/me/memory') {
-    const erasureIds = pendingErasures();
     content = (
       <MeSurface
         key={surfaceKey}
@@ -448,26 +447,7 @@ function App() {
             <NotionSettings />
           </Suspense>
         )}
-        renderErasure={() => (
-          <div className="me-v2-stack">
-            {erasureIds.length ? (
-              <ul className="me-v2-erasure-list">
-                {erasureIds.map(id => (
-                  <li key={id}>
-                    <a className="text-button" href={materialPath(id)}>
-                      查看待核对的原件删除请求 · {id.slice(-6)}
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="me-v2-empty-inline">暂无待核对的删除请求。</p>
-            )}
-            <p className="me-v2-foot">
-              请在材料详情中发起原件的永久删除。
-            </p>
-          </div>
-        )}
+        renderErasure={() => <ErasureRequestsList onNavigate={navigate} />}
       />
     );
   }

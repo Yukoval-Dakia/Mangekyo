@@ -1,3 +1,4 @@
+import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import { extractJsonObject, globalTurnSteeringRegistry, runAgent, ToolRegistry, type AgentSpec, type AgentTurnMessage } from '@mangekyo/executor-agent-platform';
 import { providerProtocol, TeachingError, type CompletionUsage } from '@mangekyo/executor-llm-transport';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
@@ -161,6 +162,7 @@ export async function executeCompanionTurn<
   loadCurrentObject: () => Promise<{ view: unknown; basis: readonly TWitness[]; basisDigest: string } | undefined>;
   loadPreference: () => Promise<{ text: string; witness?: TWitness } | undefined>;
   loadLearningMemory: () => Promise<CompanionMemoryPacket<TWitness, TExpand> | undefined>;
+  assembleContext?: () => Promise<AssembledLearnerContext | undefined>;
   loadTeachingCraft?: (ctx: { historyLength: number; hasCurrentObject: boolean; hasContextMaterial: boolean; hasJitRefusal: boolean; hasJitEvidence: boolean; priorReferenceIds: readonly string[] }) => Promise<TeachingCraftSignals | undefined>;
   expandLearningMemory: (e: TExpand, step: number) => Promise<CompanionMemoryPacket<TWitness, TExpand> | undefined>;
   withHistoryRead: <T>(fn: (r: { readPriorTurn: (id: string) => Promise<{ ref: TurnFactWitness['ref']; accessEpoch: TurnFactWitness['accessEpoch']; data: TTurn } | undefined>; readReply: (id: string, prev: TTurn) => Promise<TReply | undefined>; savedExternalWitnesses: (r: TReply) => Promise<readonly TWitness[]>; readAssessmentBasis: (s: TurnSlotInput) => Promise<TAssessment | undefined>; readRetentionBasis: (s: TurnSlotInput) => Promise<TRetention | undefined>; confirmExternalSend: (w: readonly TWitness[]) => Promise<void> }) => Promise<T>) => Promise<T>;
@@ -180,8 +182,9 @@ export async function executeCompanionTurn<
   if (crisis) return assembleCompanionFeedback({ result: { message: crisis.message, carePause: crisis.carePause }, generated: undefined, publishedFormalArtifact: false, historyNotice: '', writes: [], memoryManagement: false, workspaceReads: [], memoryId, settings });
   if (submission.turnOnly) {
     if (!attachment) throw new ChangedEvidence();
+    const assembledContext = await ports.assembleContext?.();
     await onProgress({ phase: 'thinking' });
-    const result = await runCompanionTurn(answer, [], composeCompanionMaterial({ caseId: submission.caseId, ridingLesson, averageSpeed, attachment }), { turnId: slotKey, provider: settings, runEffect, onProgress, ...(onTextDelta ? { onTextDelta } : {}) });
+    const result = await runCompanionTurn(answer, [], composeCompanionMaterial({ caseId: submission.caseId, ridingLesson, averageSpeed, attachment }), { turnId: slotKey, provider: settings, runEffect, onProgress, ...(assembledContext ? { assembledContext } : {}), ...(onTextDelta ? { onTextDelta } : {}) });
     return assembleCompanionFeedback({ result, attachment, generated: undefined, publishedFormalArtifact: false, historyNotice: '', writes: [], memoryManagement: false, workspaceReads: [], memoryId, settings });
   }
   const classroom = submission.classroom;
@@ -197,8 +200,9 @@ export async function executeCompanionTurn<
     if (!currentObject || currentObject.basisDigest !== submission.currentObject.basisDigest) throw new ChangedEvidence();
     if (classroom) ledger.trackClassroomSources(currentObject.basis);
   }
-  const pref = submission.caseId === 'companion' && !classroom && !jit ? await ports.loadPreference() : undefined;
-  const learningMemory = submission.caseId === 'companion' && (!classroom || classroom.mode === 'start') && submission.workspaceRevision && !grants.length && !jit ? await ports.loadLearningMemory() : undefined;
+  const pref = submission.caseId === 'companion' && !jit ? await ports.loadPreference() : undefined;
+  const learningMemory = submission.caseId === 'companion' && submission.workspaceRevision ? await ports.loadLearningMemory() : undefined;
+  const assembledContext = submission.caseId === 'companion' ? await ports.assembleContext?.() : undefined;
   const inherited = new Map<string, TWitness>();
   const history = await ports.withHistoryRead(reader => walkCompanionHistory({ submission, settings, grants, preference: pref?.text, memoryId, learningMemoryDigest: learningMemory?.context ? learningMemory.receipt.digest : undefined, slotType }, { ...reader, isAssessmentSlot: ports.isAssessmentSlot, isRetentionSlot: ports.isRetentionSlot, proofKey: ports.proofKey, trackFact: ledger.trackFact, trackAssessment: ledger.trackAssessment, trackRetention: ledger.trackRetention, trackExternal: ledger.trackExternal, trackFeedback: ledger.trackFeedback }));
   history.retain.forEach(keep => keep());
@@ -213,8 +217,7 @@ export async function executeCompanionTurn<
   const beliefTools = learningV1 || Boolean(memoryTurn && learningMemory && hasTurnInput && await ports.readToolContract('belief-tools', 'save_belief', 'belief') === 'belief');
   const manageBeliefs = learningV1 && await ports.readToolContract('management-context', 'read_context', 'management') === 'management';
   const workspace = (classroom ? classroom.mode !== 'adjust' : submission.workspaceRevision) ? ports.openWorkspace({ prior: [...inherited.values()], beliefTools, ...(jit ? { jitBasis: jit.basis } : {}), ...(learningMemory ? { learningMemoryBasis: learningMemory.receipt.basis } : {}) }) : undefined;
-  const hasJitBasis = Boolean(jit?.basis.length || [...inherited.values()].some(w => w.jitBasis));
-  const turnMemory = memoryTurn && !hasJitBasis && (learningMemory || jit) && hasTurnInput ? ports.openTurnMemory({ answer, beliefTools, workspace }) : undefined;
+  const turnMemory = memoryTurn && (learningMemory || jit || Boolean(assembledContext)) && hasTurnInput ? ports.openTurnMemory({ answer, beliefTools, workspace }) : undefined;
   if (learningV1 && (!workspace || !turnMemory)) throw new ChangedEvidence();
   if (learningV1) await ports.recordLearningTracking();
   const methodTemplates = learningV1 && submission.caseId === 'companion' && !classroom && await ports.readToolContract('method-templates', 'save_method_template', 'method-template-v1') === 'method-template-v1';
@@ -235,7 +238,7 @@ export async function executeCompanionTurn<
     async onProgress(p) { if (shouldForwardCompanionProgress(p, Boolean(classroom || workspace?.publishedFormalArtifact() || turnMemory?.hasPending()))) await onProgress(p); },
     ...(onTextDelta && !suppressDelta ? { onTextDelta } : {}), ...(onActivity && !suppressDelta ? { onActivity } : {}), ...(params.embedTexts ? { embedTexts: params.embedTexts } : {}),
     ...(history.historyNotice ? { historyNotice: history.historyNotice } : {}), ...(teachingCraft ? { teachingCraft } : {}), ...(evidenceMessage ? { classroomEvidence: evidenceMessage } : {}),
-    ...(jit ? { jitContext: jit.context } : currentObject ? { currentLearningObject: JSON.stringify(currentObject.view) } : {}), ...(learningMemory?.context ? { learningMemory: learningMemory.context } : {}),
+    ...(jit ? { jitContext: jit.context } : currentObject ? { currentLearningObject: JSON.stringify(currentObject.view) } : {}), ...(learningMemory?.context ? { learningMemory: learningMemory.context } : {}), ...(assembledContext ? { assembledContext } : {}),
     ...(turnMemory ? { memoryTools: turnMemory.execute, onMemoryDelivered: turnMemory.onDelivered, beliefTools } : {}), ...(openMemoryRegion ? { openMemoryRegion } : {}),
     ...(classroom ? { tools: { ...(workspace ? { workspace: { ...workspace, presentationOnly: true as const } } : {}) } } : submission.agentVersion ? { tools: { exaApiKey: settings.exaApiKey, checkPublicQuery: true, mcpServers, ...(workspace ? { workspace: teachCompanion ? { ...workspace, presentationOnly: true as const } : workspace } : {}), allowSearch: submission.allowSearch === true && settings.allowSearch } } : {}),
   }, attachment?.mode === 'prepare' && !submission.parentId, pref?.text);

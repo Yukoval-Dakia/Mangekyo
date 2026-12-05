@@ -1,3 +1,4 @@
+import { createLearnerContextAssembler } from './learner-context.ts';
 import { recallStudyCandidates } from '../../executors/memory-engine/retrieve.ts';
 import { readFactCollection, readValueRevisions } from '../../kernel/src/commands/fact-collection.ts';
 import { gatherSnapshot } from '../../kernel/src/derivations/gather.ts';
@@ -167,6 +168,7 @@ export function openOrganizer(
       let goal: { id: string; rev: number; text: string | null; status: GoalStatus } | null = null;
       const rules: { id: string; rev: Revision; data: PlanRule }[] = [];
       let hostView: TodayHostView | undefined;
+      let todayContextMeta: { readonly digest: string; readonly omissions: readonly unknown[]; readonly activeRefusalCount: number; readonly activePreferenceCount: number } | undefined;
       let tomorrowCandidates: Parameters<typeof todayDeriver.derive>[0]['candidates'] = [];
       let faultMicrocardDrips: readonly FaultMicrocardDripProposal[] = [];
       const previousCompletions: { submittedAt: string; title: string }[] = [];
@@ -293,7 +295,22 @@ export function openOrganizer(
                 graphAndBank,
                 (fact, done, date) => todayPaper(fact, done, date, visibleIntakePapers),
               );
-          const includeBuiltinPacks = debugOfflinePack && todayCandidates.length === 0;
+          const modelUnavailable = noModel ? await noModel().catch(() => false) : false;
+          const includeBuiltinPacks = (debugOfflinePack || modelUnavailable) && todayCandidates.length === 0;
+          const todayAssembled = await createLearnerContextAssembler(tx).assemble({
+            surface: 'today',
+            privacyProfile: 'standard',
+            purposeMask: ['teaching'],
+            recipientCheck: async () => true,
+            now: restSettings.now,
+            timeZone: restSettings.timeZone,
+          });
+          todayContextMeta = {
+            digest: todayAssembled.digest,
+            omissions: todayAssembled.omissions,
+            activeRefusalCount: todayAssembled.blocks.find(b => b.id === 'B0')?.items.length ?? 0,
+            activePreferenceCount: todayAssembled.blocks.find(b => b.id === 'B2')?.items.length ?? 0,
+          };
           const builtinCandidates = includeBuiltinPacks ? mergePackCandidatesWithCompletion(completed, day) : [];
           const candidates = applyMicroFilter([...todayCandidates, ...builtinCandidates], hostView, gatheredRules);
           const getRetrieval = services?.studioRetrieval ?? defaultStudioServices().studioRetrieval;
@@ -341,6 +358,7 @@ export function openOrganizer(
         rules, goal, observedThrough: input.observedThrough, openedAt: restSettings.now,
         campaignState, reentryPlan, asymmetricRecipe, asymmetricAllocation, tomorrowWarmup,
         faultMicrocardDrips, continuity, reentry: null,
+        ...(todayContextMeta ? { contextMeta: todayContextMeta } : {}),
         ...(paused ? { paused: true as const } : {}),
       };
     }),

@@ -181,8 +181,8 @@ export function prepareWorkbookRelease(value: unknown, paperId: FactId, draft: W
     const slot = item.slots[0];
     if (question?.kind !== 'rubric' || !sameAssessmentRef(item.promptRef, releaseRef) || item.workRef ||
         item.slots.length !== 1 || slot?.fields.length !== 1 ||
-        !['text', 'attachment'].includes(slot.fields[0]?.kind ?? '') || slot.fields[0]?.path !== '') {
-      throw new Error('该发放入口仅支持引用本卷题面的单文字或单附件作答位评分标准题。');
+        !['text', 'attachment', 'trace'].includes(slot.fields[0]?.kind ?? '') || slot.fields[0]?.path !== '') {
+      throw new Error('该发放入口仅支持引用本卷题面的单文字、单轨迹或单附件作答位评分标准题。');
     }
     const criteria = item.criteria.map(criterion => {
       const provided = criterion.parameters as JsonObject | null;

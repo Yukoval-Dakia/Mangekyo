@@ -33,6 +33,10 @@ import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
 import { confirmedEndpointCall, RequestError, resolveAuthorizedProvider, type EndpointFailure } from '../host-core/endpoint-kit.ts';
 import { storageRead, studioHost } from '../host-core/identity.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../host-core/record-flow.ts';
+import { applyFactWrites } from '../../kernel/src/commands/writes.ts';
+import { lockLearner } from '../../kernel/src/db/learner.ts';
+import { listMemoryHolds } from '../../modules/companion/memory-keypoints.ts';
+import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import { readCurrentQuestionVerification } from '../knowledge/iqdb-verification.ts';
 import { currentResearchSettings, initialResearchSettings } from './research-sources.ts';
 
@@ -746,7 +750,25 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         { creation: creation.dedupKey, title: creation.title, conceptIds: creation.conceptIds, startedAtMs: nowMs },
         async effectId => {
           const conceptId = creation.conceptIds[0];
-          const authoringCtx = buildConceptAuthoringContext({ topic: creation.title, ...(conceptId ? { conceptId } : {}), mode: creation.mode }, snap);
+          const { heldFactIds, assembledContext } = await host.snapshot(async tx => ({
+            heldFactIds: await listMemoryHolds(tx),
+            assembledContext: await createLearnerContextAssembler(tx).assemble({
+              surface: 'faculty_orchestrator',
+              privacyProfile: 'standard',
+              purposeMask: ['background-research'],
+              query: creation.title,
+              ...(conceptId ? { anchorIds: [conceptId] } : {}),
+              recipientCheck: async () => true,
+              now: new Date(nowMs).toISOString(),
+              timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
+              blindRehearsal: true,
+            }),
+          }));
+          const authoringCtx = buildConceptAuthoringContext(
+            { topic: creation.title, ...(conceptId ? { conceptId } : {}), mode: creation.mode },
+            snap,
+            { heldFactIds, assembledContext },
+          );
           if (!authoringCtx.hasSufficientBasis) return null;
           const authored = await authorTextbook(authoringCtx, { mode: creation.mode, provider, requestId: effectId });
           const witnessIds = [...new Set([
@@ -870,6 +892,32 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
           reinterpret: (evidence, opts) => reinterpret(evidence, { provider, requestId: opts.requestId }),
           buildCommands: buildAuthoredTextbookCommands,
         });
+
+    if (addons.liveOverlayProposals.length > 0) {
+      await host.tx(async tx => {
+        await lockLearner(tx, tx.learner);
+        await tx.withLearnerWrite(async tick => {
+          for (const [idx, proposal] of addons.liveOverlayProposals.entries()) {
+            const propId = factId(stableId('live-overlay-proposal', runKey, String(idx), JSON.stringify(proposal)));
+            const exists = await tx.query<{ id: string }>('SELECT id FROM facts WHERE learner_id=$1 AND id=$2', [tx.learner, propId]);
+            if (exists.rows.length) continue;
+            await applyFactWrites(
+              tx,
+              tick,
+              [{
+                kind: 'create',
+                id: propId,
+                factType: 'companion.liveOverlayProposal',
+                data: { ...proposal, runKey, createdAt: new Date(nowMs).toISOString() } as unknown as Json,
+                purpose: ['storage', readPurpose],
+              }],
+              { actor: 'companion', purpose: readPurpose, commandId: commandId(stableId('live-overlay-cmd', runKey, String(idx))) },
+              type => ({ type, schema: { parse: (v: Json) => v } }),
+            );
+          }
+        });
+      }).catch(() => undefined);
+    }
 
     for (const selected of selectQuestionsForMetaGardening(gardenCandidates, { requireTeaching: force, limit: 2 })) {
       try {

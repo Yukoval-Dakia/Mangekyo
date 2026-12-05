@@ -1,3 +1,4 @@
+import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import {
   describeBasisFact,
   formatErrorStageLabel,
@@ -79,6 +80,7 @@ export type ConceptAuthoringContext = {
   readonly existingQuestionPrompts: readonly string[];
   readonly sourceQuestion?: AuthoringSourceQuestionContext;
   readonly witnessFactIds: readonly string[];
+  readonly assembledContext?: AssembledLearnerContext;
 };
 
 type AttemptSelection = { readonly attempt: RawFlowFact; readonly itemId: string; readonly prompt: string; readonly sourceQuestionId: string };
@@ -238,8 +240,18 @@ function answerOf(attempt: RecordFlowAttempt, snap: FlowGraphSnapshot): string {
   return text(row?.answer, 800) || text(rec(rec(fact?.data).answers)[attempt.itemId], 800);
 }
 
+export type ConceptAuthoringOptions = {
+  readonly heldFactIds?: ReadonlySet<string>;
+  readonly assembledContext?: AssembledLearnerContext;
+};
+
 /** Pure, bounded authoring basis assembled only from authorized flow facts. */
-export function buildConceptAuthoringContext(query: ConceptAuthoringQuery, snap: FlowGraphSnapshot): ConceptAuthoringContext {
+export function buildConceptAuthoringContext(
+  query: ConceptAuthoringQuery,
+  snap: FlowGraphSnapshot,
+  options?: ConceptAuthoringOptions,
+): ConceptAuthoringContext {
+  const held = options?.heldFactIds;
   const topic = str(query.topic);
   const mode = query.mode ?? (query.sourceQuestionId || query.attemptId ? 'mistake_variant' : 'full');
   const explicitQuestionId = str(query.sourceQuestionId);
@@ -289,19 +301,19 @@ export function buildConceptAuthoringContext(query: ConceptAuthoringQuery, snap:
     return { attemptId: attempt.attemptId, paperId: attempt.paperId, paperTitle: attempt.paperTitle, itemId: attempt.itemId, ...(questionId ? { questionId } : {}), ...(questionPrompt ? { questionPrompt } : {}), verdict: attempt.verdict, ...(attempt.errorStage ? { errorStage: attempt.errorStage, errorStageLabel: formatErrorStageLabel(attempt.errorStage) } : {}), summary: text(rec(assertion?.data).text) || `${attempt.paperTitle}（题 ${attempt.itemId}）${attempt.errorStage ? `出现${formatErrorStageLabel(attempt.errorStage)}阶段错因` : '作答未完全正确，需要复盘'}`, ...(learnerAnswer ? { learnerAnswer } : {}), occurredAt: isoOrNull(attempt.occurredAt) };
   });
   const stickingPoints: AuthoringStickingPoint[] = [
-    ...(flow?.misconceptions ?? []).map(item => {
+    ...(flow?.misconceptions ?? []).filter(item => !held?.has(item.id)).map(item => {
       const errorStageLabel = item.errorStage ? formatErrorStageLabel(item.errorStage) : undefined;
       return { kind: 'misconception' as const, id: item.id, title: errorStageLabel ? `${errorStageLabel}错因` : '薄弱错因', excerpt: item.summary, ...(item.errorStage && errorStageLabel ? { errorStage: item.errorStage, errorStageLabel } : {}), occurredAt: isoOrNull(snap.factsById.get(item.id)?.createdTick ?? null) };
     }),
-    ...(flow?.discussions ?? []).filter(item => !snap.feedbackByTurnId.get(item.turnId)?.isCrisis).map(item => ({ kind: 'discussion' as const, id: item.turnId, title: item.title, excerpt: item.excerpt, occurredAt: isoOrNull(item.occurredAt) })),
+    ...(flow?.discussions ?? []).filter(item => !held?.has(item.turnId) && !snap.feedbackByTurnId.get(item.turnId)?.isCrisis).map(item => ({ kind: 'discussion' as const, id: item.turnId, title: item.title, excerpt: item.excerpt, occurredAt: isoOrNull(item.occurredAt) })),
   ].slice(0, 8);
   const relatedIds = new Set<string>();
-  for (const item of [...(flow?.graphNeighbors ?? []), ...(flow?.provenance ?? []), ...(flow?.derived ?? [])]) if (item.id !== 'onboarding') relatedIds.add(item.id);
+  for (const item of [...(flow?.graphNeighbors ?? []), ...(flow?.provenance ?? []), ...(flow?.derived ?? [])]) if (item.id !== 'onboarding' && !held?.has(item.id)) relatedIds.add(item.id);
   if (sourceQuestion) relatedIds.add(sourceQuestion.id);
   for (const mistake of mistakes) { relatedIds.add(mistake.paperId); if (mistake.questionId) relatedIds.add(mistake.questionId); }
   const matchesTopic = (fact: RawFlowFact) => topicNeedle && `${describeBasisFact(fact.type, fact.data).title ?? ''} ${excerptOf(fact)} ${text(rec(fact.data).subject)}`.toLocaleLowerCase().includes(topicNeedle);
   const candidates = new Map<string, RawFlowFact>();
-  for (const fact of snap.factsById.values()) if (!isCrisis(fact, snap) && (relatedIds.has(fact.id) || matchesTopic(fact))) candidates.set(fact.id, fact);
+  for (const fact of snap.factsById.values()) if (!held?.has(fact.id) && !isCrisis(fact, snap) && (relatedIds.has(fact.id) || matchesTopic(fact))) candidates.set(fact.id, fact);
   const sourceSnippets = [...candidates.values()].map(snippetOf).filter((item): item is AuthoringBasisSnippet => Boolean(item)).slice(0, 10);
   const existingTextbookPages = [...candidates.values()].filter(fact => fact.type === 'content.textbookPage').slice(0, 6).map(fact => ({ id: fact.id, rev: fact.rev, title: describeBasisFact(fact.type, fact.data).title ?? fact.id, ...(excerptOf(fact) ? { excerpt: excerptOf(fact) } : {}) }));
   const existingQuestionPrompts: string[] = [];
@@ -311,8 +323,8 @@ export function buildConceptAuthoringContext(query: ConceptAuthoringQuery, snap:
     if (existingQuestionPrompts.length >= 12) break;
   }
   const baseWitnesses = conceptFact ? projectAgentRecordFlow(conceptFact.id, snap)?.witnessFactIds ?? [] : sourceQuestion ? projectAgentRecordFlow(sourceQuestion.id, snap)?.witnessFactIds ?? [] : [];
-  const witnessFactIds = [...new Set([...baseWitnesses, ...relatedIds, ...mistakes.flatMap(item => [item.attemptId, item.paperId]), ...stickingPoints.map(item => item.id.startsWith('error:') ? item.id.slice(6).split(':')[0] ?? '' : item.id)])].filter(id => { const fact = snap.factsById.get(id); return id !== 'onboarding' && Boolean(fact && !isCrisis(fact, snap)); });
+  const witnessFactIds = [...new Set([...baseWitnesses, ...relatedIds, ...mistakes.flatMap(item => [item.attemptId, item.paperId]), ...stickingPoints.map(item => item.id.startsWith('error:') ? item.id.slice(6).split(':')[0] ?? '' : item.id)])].filter(id => { const fact = snap.factsById.get(id); return id !== 'onboarding' && !held?.has(id) && Boolean(fact && !isCrisis(fact, snap)); });
   const hasBasisMaterial = Boolean(summary || sourceSnippets.length || mistakes.length || stickingPoints.length || existingTextbookPages.length || existingQuestionPrompts.length);
   const emptyReason = mode === 'mistake_variant' && !sourceQuestion?.prompt ? 'source_question_not_found' : !concept && !sourceSnippets.length && !existingTextbookPages.length && !mistakes.length ? 'no_matching_concept_or_source' : concept && !hasBasisMaterial ? 'no_supporting_materials' : undefined;
-  return { mode, hasSufficientBasis: emptyReason === undefined, ...(emptyReason ? { emptyReason } : {}), topic: concept?.title ?? topic, ...(concept ? { concept } : {}), mastery: { ...mastery, forgettingTrend }, relatedConcepts, mistakes, stickingPoints, sourceSnippets, existingTextbookPages, existingQuestionPrompts: existingQuestionPrompts.slice(0, 12), ...(sourceQuestion ? { sourceQuestion } : {}), witnessFactIds };
+  return { mode, hasSufficientBasis: emptyReason === undefined, ...(emptyReason ? { emptyReason } : {}), topic: concept?.title ?? topic, ...(concept ? { concept } : {}), mastery: { ...mastery, forgettingTrend }, relatedConcepts, mistakes, stickingPoints, sourceSnippets, existingTextbookPages, existingQuestionPrompts: existingQuestionPrompts.slice(0, 12), ...(sourceQuestion ? { sourceQuestion } : {}), witnessFactIds, ...(options?.assembledContext ? { assembledContext: options.assembledContext } : {}) };
 }

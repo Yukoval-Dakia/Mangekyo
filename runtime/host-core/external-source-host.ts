@@ -14,7 +14,7 @@ import {
   type ExternalSourceBasis, type ExternalSourceCheck, type ExternalSourceGuard, type ExternalSourcePlannedResource,
   type ExternalSourceRecipient, type ExternalSourceResourceAuthority, type ExternalSourceVerifyOptions,
   type FactChange, type FactId, type FactReadOptions, type FactSnapshot, type Json, type JsonObject,
-  type LearnerId, type Manifest, type ReadTransaction, type Tick,
+  type LearnerId, type Manifest, type ReadTransaction, type Revision, type Tick,
 } from '../../kernel/src/host-api.ts';
 import { assertDeletionWatermark, deletionWatermark } from '../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
@@ -22,8 +22,8 @@ import { recordLocalRead } from '../../kernel/src/work/effects.ts';
 import { blockRoutedWork, cancelWork, readReadyWork, requestCatalogedWork, type WorkRef } from '../../kernel/src/work/index.ts';
 import { reconcileRoutedWork } from '../../kernel/src/work/route-recovery.ts';
 import {
-  changedExternalBlockWork, externalBlockDeriver, externalBlockSlot, externalBlockWorkKey,
-  ExternalBlockResolverUnavailable, gatherExternalBlock, parseExternalBlockWorkKey, planExternalBlockRecovery,
+  changedExternalBlockWork, consumeExternalBlockLink, externalBlockDeriver, externalBlockLinkRequest, externalBlockSlot,
+  externalBlockWorkKey, gatherExternalBlock, parseExternalBlockWorkKey, planExternalBlockRecovery, settleExternalBlock,
 } from '../../modules/capture/external-block-work.ts';
 import {
   ExternalBlockUnavailable, externalBlockRetirementMatchesSlot, openCurrentExternalBlock,
@@ -739,7 +739,39 @@ export async function executeExternalBlockWork(db: Db, ref: WorkRef, terminal: b
     const input = await gatherSnapshot(bound, { learner: tx.learner, purpose: blockPolicy.purpose }, ctx => gatherExternalBlock(ctx, work.slotKey));
     const sealed = await sealCandidate(bound, ref, blockPolicy, input);
     if (sealed.kind === 'sealed') {
-      await submitCandidate(bound, ref, blockPolicy, sealed.id, { kind: 'failed', reason: new ExternalBlockResolverUnavailable().message }, createExternalHooks());
+      const slice = sealed.plan.data as Awaited<ReturnType<typeof gatherExternalBlock>>['data'];
+      try {
+        const req = externalBlockLinkRequest(slice.basis);
+        const links = await consumeExternalBlockLink(req, blockAccess(tx), async ({ text }) => {
+          const needle = text.normalize('NFKC').toLowerCase();
+          const { rows } = await tx.query<{ id: string; rev: number; access_epoch: string; title: string | null; canonical: string | null }>(
+            `SELECT f.id, f.current_rev AS rev, f.access_epoch::text AS access_epoch,
+                    r.data->>'title' AS title, r.data->>'canonicalName' AS canonical
+             FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+             WHERE f.learner_id=$1 AND f.type='content.asset' AND f.retracted_rev IS NULL
+               AND f.purpose && ARRAY['teaching','background-research','all'] AND r.data->>'kind'='concept'
+             ORDER BY f.created_tick DESC LIMIT 128`,
+            [tx.learner],
+          );
+          const matched: { target: { id: FactId; rev: Revision; accessEpoch: Tick }; confidence: number }[] = [];
+          for (const row of rows) {
+            const label = (row.canonical || row.title || '').normalize('NFKC').trim().toLowerCase();
+            if (label.length >= 2 && needle.includes(label)) {
+              matched.push({ target: { id: factId(row.id), rev: row.rev as Revision, accessEpoch: row.access_epoch as Tick }, confidence: 0.78 });
+              if (matched.length >= 16) break;
+            }
+          }
+          return matched;
+        });
+        const settled = settleExternalBlock(slice, [{ request: req, state: 'done', result: links as unknown as Json }]);
+        const outcome = settled.kind === 'value'
+          ? { kind: 'value' as const, value: settled.value as unknown as Json }
+          : { kind: 'failed' as const, reason: settled.reason };
+        await submitCandidate(bound, ref, blockPolicy, sealed.id, outcome, createExternalHooks());
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : '外部块解析失败。';
+        await submitCandidate(bound, ref, blockPolicy, sealed.id, { kind: 'failed', reason }, createExternalHooks());
+      }
     }
   });
 }

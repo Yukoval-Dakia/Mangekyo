@@ -1,4 +1,5 @@
-import { cleanText, isRecord, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
+import type { AssembledLearnerContext } from '@mangekyo/kernel';
+import { cleanText, isRecord, PromptComposer, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import {
   AuthoringError, mapTeachingErrorToAuthoringError, runBackgroundSkill,
   type AuthoringUsage, type BackgroundLlmProvider, type BackgroundLlmTransport,
@@ -31,6 +32,7 @@ export type ConceptAuthoringContext = {
   readonly existingTextbookPages?: readonly { readonly id: string; readonly rev?: number; readonly title: string; readonly excerpt?: string }[];
   readonly existingQuestionPrompts?: readonly string[]; readonly sourceQuestion?: AuthoringSourceQuestion | null;
   readonly witnessFactIds?: readonly string[];
+  readonly assembledContext?: AssembledLearnerContext;
 };
 export type TextbookAuthorMode = 'full' | 'cheatsheet';
 export type AuthoredTextbookSection = {
@@ -83,10 +85,17 @@ export const TextbookAuthorSkill: StructuredSkillSpec<{ readonly context: Concep
   id: 'textbook-author',
   mode: 'background',
   autoRepairRounds: 0,
-  buildPrompt: ({ context, mode }) => [
-    { role: 'system', content: sysPrompt(mode) },
-    { role: 'user', content: `请围绕「${context.topic.trim()}」生成${mode === 'full' ? '完整教材' : '考前速查页'}。上下文：\n${JSON.stringify(context)}` },
-  ],
+  buildPrompt: ({ context, mode }) => {
+    const sys = sysPrompt(mode);
+    const systemLayers = context.assembledContext
+      ? PromptComposer.fromAssembledContext(context.assembledContext, { layer0: sys, includeDate: false }).systemMessages
+      : [{ role: 'system' as const, content: sys }];
+    const { assembledContext: _omitted, ...serializable } = context;
+    return [
+      ...systemLayers,
+      { role: 'user' as const, content: `请围绕「${context.topic.trim()}」生成${mode === 'full' ? '完整教材' : '考前速查页'}。上下文：\n${JSON.stringify(serializable)}` },
+    ];
+  },
   parse: (extracted, _raw, { context, mode }) => sanitizeDraft(extracted, context, mode),
 };
 

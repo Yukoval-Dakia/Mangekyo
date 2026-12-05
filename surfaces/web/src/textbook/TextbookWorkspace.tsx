@@ -128,6 +128,7 @@ function Editor({ address, transport, draftScope, slots, chapters }: Props & { a
   const invalid =
     edit &&
     edit.kind !== 'move' &&
+    edit.kind !== 'delete_block' &&
     ((edit.body.kind === 'text' && !edit.body.text.trim()) ||
       (edit.body.kind === 'formula' && !edit.body.latex.trim()));
   const blocks = page && <BlockTree page={page} editable={editable} pinned={pinned} slots={slots} stage={start} />;
@@ -259,6 +260,10 @@ function Editor({ address, transport, draftScope, slots, chapters }: Props & { a
             <p>
               移动「{draft.original ? blockTitle(draft.original.body).slice(0, 24) : edit.blockId}」：
               {describeMove(edit.parentId, edit.beforeId)}
+            </p>
+          ) : edit.kind === 'delete_block' ? (
+            <p>
+              将删除块「{draft.original ? blockTitle(draft.original.body).slice(0, 24) : edit.blockId}」，保存后仍可在历史版本中查看或立即撤销。
             </p>
           ) : (
             <>

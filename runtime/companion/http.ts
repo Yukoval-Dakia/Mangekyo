@@ -95,6 +95,7 @@ export function serve(
       includeSpeech: true,
     }),
     createKnowledgeRoutePack({
+      db,
       iqdb,
       textbook,
       relationReview,

@@ -241,7 +241,7 @@ export function settingsPayload(draft: SettingsDraft): SettingsUpdate {
     activeProviderId,
     providers,
     mcpServers: draft.mcpServers.map(mcpPayload),
-    allowSearch: draft.removeExaKey ? false : draft.allowSearch,
+    allowSearch: draft.allowSearch,
     ...(draft.removeExaKey || exaKey ? { exaApiKey: exaKey } : {}),
   };
 }

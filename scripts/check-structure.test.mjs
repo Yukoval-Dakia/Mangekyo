@@ -33,3 +33,43 @@ it('enforces executable packing, web boundaries, and file size', async () => {
   expect(splitRuntime.stats.runtimeLines).toBe(10000);
   expect((await check({ 'runtime/alpha/a.ts': Array(8001).fill('export const a = 1;').join('\n') })).ok).toBe(false);
 });
+
+it('enforces MAN-22 No-Orphan Wiring audit across commands, derivers, tools, and routes', async () => {
+  const orphanCmd = await check({
+    'modules/demo/commands/ghost.ts': "import { defineCommand } from '@mangekyo/kernel';\nexport default defineCommand({ type: 'demo.ghostCommand', write: () => [] });",
+  });
+  expect(orphanCmd.ok).toBe(false);
+  expect(orphanCmd.violations.some(v => v.includes('demo.ghostCommand'))).toBe(true);
+
+  const wiredCmd = await check({
+    'modules/demo/commands/live.ts': "import { defineCommand } from '@mangekyo/kernel';\nexport default defineCommand({ type: 'demo.liveCommand', write: () => [] });",
+    'runtime/demo/host.ts': "export const cmd = 'demo.liveCommand';",
+  });
+  expect(wiredCmd.ok).toBe(true);
+
+  const orphanDeriver = await check({
+    'modules/demo/derivers/ghost.ts': "import { defineDeriver } from '@mangekyo/kernel';\nexport default defineDeriver({ name: 'demo.ghostDeriver', slot: 'demo.ghostSlot' });",
+  });
+  expect(orphanDeriver.ok).toBe(false);
+  expect(orphanDeriver.violations.some(v => v.includes('demo.ghostDeriver'))).toBe(true);
+
+  const orphanTool = await check({
+    'executors/teaching/learning-tools.ts': "export const onDemandTools = ['ghost_unwired_tool'] as const;",
+  });
+  expect(orphanTool.ok).toBe(false);
+  expect(orphanTool.violations.some(v => v.includes('ghost_unwired_tool'))).toBe(true);
+
+  const orphanRoute = await check({
+    'runtime/demo/routes.ts': "export function createDemoRoutePack() { return (kit: any) => { kit.get('/api/demo/uncalled-endpoint', () => ({})); }; }",
+    'runtime/companion/server.ts': "import { createDemoRoutePack } from '../demo/routes.ts';\nexport const mounted = [createDemoRoutePack];",
+  });
+  expect(orphanRoute.ok).toBe(false);
+  expect(orphanRoute.violations.some(v => v.includes('/api/demo/uncalled-endpoint'))).toBe(true);
+
+  const wiredRoute = await check({
+    'runtime/demo/routes.ts': "export function createDemoRoutePack() { return (kit: any) => { kit.get('/api/demo/live-endpoint', () => ({})); }; }",
+    'runtime/companion/server.ts': "import { createDemoRoutePack } from '../demo/routes.ts';\nexport const mounted = [createDemoRoutePack];",
+    'surfaces/web/src/demo.ts': "export const path = '/demo/live-endpoint';",
+  });
+  expect(wiredRoute.ok).toBe(true);
+});

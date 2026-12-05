@@ -1,7 +1,5 @@
 // Public read models and extraction policy. Belief writes belong to companion.
-export * from './belief-view.ts';
-export * from './extraction.ts';
-export * from './experience.ts';
+export * from './belief-primitives.ts';
 export type * from './textbook-mastery.ts';
 export { projectTextbookMastery } from './textbook-mastery.ts';
 export {
@@ -16,7 +14,6 @@ export * from './correction-check.ts';
 export { liftAssessment, reconciledLiftAssessment } from './intervention-lift-evidence.ts';
 export { flashCheckPriority, submissionConfidencePriority, type FlashCheckPriority } from './flash-check.ts';
 export { liftPurpose, runSealedWeeklyLift, weeklyLiftWork, type ReopenLiftCohort } from './weekly-lift.ts';
-export { projectSessionClosure, SessionClosureConflict, type SessionClosureEvidence, type SessionClosureScope } from './session-closure.ts';
 export {
   projectWeaknessAndErrorSummary,
   type ErrorStage, type PriorityConceptSummary, type TopErrorStageSummary,

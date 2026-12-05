@@ -1,0 +1,461 @@
+import { createHash } from 'node:crypto';
+import {
+  SURFACE_BLOCK_MASKS,
+  type AssembleLearnerContextInput,
+  type AssembledLearnerContext,
+  type ContextBlockId,
+  type ContextSurface,
+  type Db,
+  type FactId,
+  type FactSnapshot,
+  type Json,
+  type LearnerContextAssemblerPort,
+  type OmissionLedgerEntry,
+  type PrivacyProfile,
+  type ReadTransaction,
+  type Revision,
+  type StalenessWatermarkCheck,
+  type Tick,
+} from '../../kernel/src/host-api.ts';
+import {
+  applySurfaceMask,
+  type ContextCandidateItem,
+} from '../../modules/companion/learner-context-assembler.ts';
+import { listMemoryHolds } from '../../modules/companion/memory-keypoints.ts';
+import { studioLearner } from '../host-core/identity.ts';
+
+type RawContextFactRow = {
+  id: string;
+  type: string;
+  rev: number;
+  access_epoch: string;
+  purpose: string[];
+  data: unknown;
+  created_tick: string;
+};
+
+const CONTEXT_FACT_TYPES = [
+  'companion.carePause',
+  'companion.persona',
+  'companion.claim',
+  'companion.memory',
+  'companion.mistakeCrystal',
+  'companion.memoryAssertion',
+  'learner.preference',
+  'learner.playbook',
+  'plan.goal',
+  'activity.studyGoal',
+  'plan.rule',
+  'content.disciplineContext',
+  'content.studyMethodTemplate',
+  'content.externalSource',
+] as const;
+
+const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+const asRec = (value: unknown): Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+const asStr = (value: unknown, max = 360): string =>
+  typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '';
+
+function isSurface(value: string): value is ContextSurface {
+  return Object.prototype.hasOwnProperty.call(SURFACE_BLOCK_MASKS, value);
+}
+
+export function parseContextSurface(raw: string | null | undefined): ContextSurface {
+  const candidate = (raw ?? 'copilot').trim();
+  return isSurface(candidate) ? candidate : 'copilot';
+}
+
+function purposeAllowed(factPurposes: readonly string[], requested: readonly string[]): boolean {
+  if (!requested.length) return true;
+  if (factPurposes.includes('all')) return true;
+  return requested.some(p => factPurposes.includes(p));
+}
+
+function toSnapshot(tx: ReadTransaction, row: RawContextFactRow): FactSnapshot {
+  return {
+    ref: {
+      learner: tx.learner,
+      id: row.id as FactId,
+      rev: row.rev as Revision,
+    },
+    type: row.type,
+    value: row.data as Json,
+    purpose: row.purpose,
+    accessEpoch: String(row.access_epoch) as Tick,
+  };
+}
+
+function isExpired(data: Record<string, unknown>, nowMs: number): boolean {
+  const validUntil = typeof data.valid_until === 'string' ? data.valid_until : typeof data.ttl === 'string' ? data.ttl : undefined;
+  if (!validUntil) return false;
+  const parsed = Date.parse(validUntil);
+  return Number.isFinite(parsed) && parsed <= nowMs;
+}
+
+function blockIdForFact(row: RawContextFactRow): ContextBlockId | null {
+  const d = asRec(row.data);
+  switch (row.type) {
+    case 'companion.carePause':
+      return d.active === false || d.resumedAt ? null : 'B0';
+    case 'companion.persona':
+      return 'B1';
+    case 'learner.preference':
+    case 'companion.memory':
+      return 'B2';
+    case 'companion.claim': {
+      if (d.action === 'forget') return null;
+      if (d.category === 'refusal') return 'B0';
+      if (d.authority === 'directive') return 'B2';
+      return 'B6';
+    }
+    case 'plan.goal':
+    case 'activity.studyGoal':
+    case 'plan.rule':
+    case 'content.disciplineContext':
+      return 'B3';
+    case 'learner.playbook':
+    case 'content.studyMethodTemplate':
+      return 'B5';
+    case 'companion.mistakeCrystal':
+      return d.withdrawn ? null : 'B6';
+    case 'companion.memoryAssertion': {
+      const belief = asRec(d.belief);
+      if (belief.forgotten === true) return null;
+      return 'B7';
+    }
+    case 'content.externalSource':
+      return 'B8';
+    default:
+      return null;
+  }
+}
+
+function candidateFromFact(row: RawContextFactRow, blockId: ContextBlockId): ContextCandidateItem | null {
+  const d = asRec(row.data);
+  const base = {
+    blockId,
+    factId: row.id,
+    rev: row.rev,
+    epoch: String(row.access_epoch),
+    factType: row.type,
+    mode: 'following' as const,
+  };
+  switch (row.type) {
+    case 'companion.carePause': {
+      const reason = asStr(d.reason) || '学习者处于关怀暂停状态，请保持温和并暂缓推送催促。';
+      return { ...base, provenance: 'system_guard', text: reason, sourceLabel: '关怀暂停', priority: 1 };
+    }
+    case 'companion.persona': {
+      const voice = asStr(d.voice) || asStr(d.tone) || asStr(d.name) || asStr(d.summary) || asStr(d.text);
+      if (!voice) return null;
+      return { ...base, provenance: 'learner_declared', text: voice, sourceLabel: '同伴人格', priority: 10 };
+    }
+    case 'learner.preference': {
+      const text = asStr(d.text);
+      if (!text) return null;
+      const tags = Array.isArray(d.tags) ? d.tags.filter((t): t is string => typeof t === 'string') : [];
+      const scope = asRec(d.scope);
+      const scopeHint = [scope.subject, scope.activity, scope.context].filter((x): x is string => typeof x === 'string' && Boolean(x.trim())).join('/');
+      return {
+        ...base,
+        provenance: 'learner_declared',
+        text: scopeHint ? `[${scopeHint}] ${text}` : text,
+        sourceLabel: tags.includes('onboarding') ? '引导偏好' : '学习偏好',
+        conclusionTier: 'explicit',
+        isStyleOnly: true,
+        priority: 12,
+      };
+    }
+    case 'companion.memory': {
+      // Read-only N1 legacy compatibility fallback (including legacy onboarding memos)
+      const text = asStr(d.text);
+      if (!text) return null;
+      return {
+        ...base,
+        provenance: 'turn_confirmed',
+        text,
+        sourceLabel: d.providerId === 'onboarding' ? '冷启动备忘' : '伴学备忘',
+        conclusionTier: 'explicit',
+        isStyleOnly: true,
+        priority: 18,
+      };
+    }
+    case 'companion.claim': {
+      const text = asStr(d.text);
+      if (!text) return null;
+      if (blockId === 'B0') {
+        return { ...base, provenance: 'learner_declared', text, sourceLabel: '明确拒绝边界', conclusionTier: 'explicit', priority: 2 };
+      }
+      if (blockId === 'B2') {
+        return { ...base, provenance: 'turn_confirmed', text, sourceLabel: '对话指令', conclusionTier: 'explicit', isStyleOnly: false, priority: 14 };
+      }
+      return { ...base, provenance: 'system_inferred', text, sourceLabel: '认知假设', conclusionTier: 'inductive', priority: 35 };
+    }
+    case 'plan.goal':
+    case 'activity.studyGoal': {
+      const title = asStr(d.title) || asStr(d.goal) || asStr(d.name) || asStr(d.target);
+      const deadline = asStr(d.deadline) || asStr(d.targetDate);
+      if (!title) return null;
+      return {
+        ...base,
+        provenance: 'learner_declared',
+        text: deadline ? `${title}（截止 ${deadline}）` : title,
+        sourceLabel: '学习目标',
+        priority: 20,
+      };
+    }
+    case 'plan.rule': {
+      const text = asStr(d.text) || asStr(d.rule) || asStr(d.title) || asStr(d.summary);
+      if (!text) return null;
+      return { ...base, provenance: 'learner_declared', text, sourceLabel: '计划规则', priority: 22 };
+    }
+    case 'content.disciplineContext': {
+      const title = asStr(d.title) || asStr(d.subject) || asStr(d.name);
+      const spec = asStr(d.examSpec) || asStr(d.rubric) || asStr(d.summary) || asStr(d.body);
+      const text = [title, spec].filter(Boolean).join('：');
+      if (!text) return null;
+      return { ...base, provenance: 'learner_declared', text, sourceLabel: '考纲与评分规则', isLocalRubricOverlay: true, priority: 19 };
+    }
+    case 'learner.playbook': {
+      const steps = Array.isArray(d.strategy_steps) ? d.strategy_steps.filter((s): s is string => typeof s === 'string').slice(0, 3) : [];
+      const counters = Array.isArray(d.counterexamples) ? d.counterexamples.filter((s): s is string => typeof s === 'string').slice(0, 2) : [];
+      const strategyId = asStr(d.strategyId, 64);
+      const body = steps.join('；');
+      if (!body && !counters.length) return null;
+      const text = [strategyId, body, counters.length ? `反例注意：${counters.join('；')}` : ''].filter(Boolean).join(' · ');
+      return {
+        ...base,
+        provenance: 'system_inferred',
+        text,
+        sourceLabel: '已验证学法',
+        conclusionTier: 'deductive',
+        isAntiPattern: counters.length > 0,
+        priority: 28,
+      };
+    }
+    case 'content.studyMethodTemplate': {
+      const name = asStr(d.name) || asStr(d.title);
+      const steps = Array.isArray(d.steps) ? d.steps.map(s => asStr(asRec(s).title || s, 80)).filter(Boolean).slice(0, 4) : [];
+      if (!name && !steps.length) return null;
+      return {
+        ...base,
+        provenance: 'learner_declared',
+        text: [name, steps.join(' → ')].filter(Boolean).join('：'),
+        sourceLabel: '具名学法模板',
+        priority: 30,
+      };
+    }
+    case 'companion.mistakeCrystal': {
+      const rule = asStr(d.rule) || asStr(d.summary) || asStr(d.text);
+      if (!rule) return null;
+      return { ...base, provenance: 'system_inferred', text: rule, sourceLabel: '错因结晶', conclusionTier: 'inductive', priority: 32 };
+    }
+    case 'companion.memoryAssertion': {
+      const text = asStr(d.text);
+      if (!text) return null;
+      return { ...base, provenance: 'system_inferred', text, sourceLabel: '片段记忆', conclusionTier: 'inductive', priority: 42 };
+    }
+    case 'content.externalSource': {
+      const title = asStr(d.title) || asStr(d.name);
+      const excerpt = asStr(d.summary) || asStr(d.excerpt);
+      const text = [title, excerpt].filter(Boolean).join('：');
+      if (!text) return null;
+      return { ...base, provenance: 'external_source', text, sourceLabel: '外部学习来源', priority: 46 };
+    }
+    default:
+      return null;
+  }
+}
+
+async function readStalenessWatermark(tx: ReadTransaction): Promise<{
+  readonly watermark: readonly StalenessWatermarkCheck[];
+  readonly staleFallbackUsed: boolean;
+}> {
+  const { rows: [ticks] } = await tx.query<{ raw_tick: string | null; consolidated_tick: string | null }>(
+    `SELECT
+       (SELECT MAX(created_tick)::text FROM facts WHERE learner_id=$1 AND retracted_rev IS NULL AND type IN ('activity.studyTurn','activity.workbookAttempt','learner.preference','companion.claim')) AS raw_tick,
+       (SELECT MAX(created_tick)::text FROM facts WHERE learner_id=$1 AND retracted_rev IS NULL AND type IN ('companion.memoryAssertion','companion.mistakeCrystal')) AS consolidated_tick`,
+    [tx.learner],
+  );
+  const latestRawTick = ticks?.raw_tick ?? '0';
+  const consolidatedTick = ticks?.consolidated_tick ?? '0';
+  const stale = BigInt(latestRawTick) > BigInt(consolidatedTick) && BigInt(latestRawTick) > 0n;
+  return {
+    watermark: [{ scopeKey: 'learner_memory', consolidatedTick, latestRawTick, stale }],
+    staleFallbackUsed: stale,
+  };
+}
+
+export function createLearnerContextAssembler(tx: ReadTransaction): LearnerContextAssemblerPort {
+  return {
+    async assemble(input: AssembleLearnerContextInput): Promise<AssembledLearnerContext> {
+      const heldFactIds = await listMemoryHolds(tx);
+      const nowMs = Date.parse(input.now) || Date.now();
+      const mask = SURFACE_BLOCK_MASKS[input.surface];
+      const effectivePurposeMask = input.purposeMask.length ? input.purposeMask : mask.defaultPurposeMask;
+
+      const { rows } = await tx.query<RawContextFactRow>(
+        `SELECT f.id, f.type, f.current_rev AS rev, f.access_epoch::text AS access_epoch,
+                f.purpose, r.data, f.created_tick::text AS created_tick
+         FROM facts f
+         JOIN fact_revs r ON (r.learner_id, r.fact_id, r.rev) = (f.learner_id, f.id, f.current_rev)
+         WHERE f.learner_id = $1 AND f.retracted_rev IS NULL AND f.type = ANY($2::text[])
+         ORDER BY r.tick DESC, f.id ASC
+         LIMIT 160`,
+        [tx.learner, [...CONTEXT_FACT_TYPES]],
+      );
+
+      const candidates: ContextCandidateItem[] = [];
+      const preOmissions: OmissionLedgerEntry[] = [];
+      let playbookCount = 0;
+
+      // Track onboarding / held learner.preference texts so legacy companion.memory mirrors
+      // cannot leak a held onboarding memo (F-02 / N1 memoryHold invariant) or duplicate active onboarding prefs.
+      const heldPreferenceTexts = new Set<string>();
+      const onboardingPreferenceTexts = new Set<string>();
+      let hasOnboardingPreference = false;
+      for (const row of rows) {
+        if (row.type !== 'learner.preference') continue;
+        const d = asRec(row.data);
+        const prefText = asStr(d.text) || asStr(d.value);
+        const tags = Array.isArray(d.tags) ? d.tags.map(t => String(t).toLowerCase()) : [];
+        if (tags.includes('onboarding')) {
+          hasOnboardingPreference = true;
+          if (prefText) onboardingPreferenceTexts.add(prefText);
+        }
+        if (heldFactIds.has(row.id) && prefText) {
+          heldPreferenceTexts.add(prefText);
+        }
+      }
+
+      for (const row of rows) {
+        const blockId = blockIdForFact(row);
+        if (!blockId) continue;
+        const data = asRec(row.data);
+        if (isExpired(data, nowMs)) continue;
+
+        if (row.type === 'companion.memory') {
+          const memText = asStr(data.text);
+          if (memText && heldPreferenceTexts.has(memText)) {
+            preOmissions.push({ cause: 'held', blockId, count: 1 });
+            continue;
+          }
+          if ((memText && onboardingPreferenceTexts.has(memText)) || (hasOnboardingPreference && data.providerId === 'onboarding')) {
+            continue;
+          }
+        }
+
+        if (!purposeAllowed(row.purpose, effectivePurposeMask)) {
+          const isSaveOnly = row.purpose.length === 1 && row.purpose[0] === 'storage';
+          preOmissions.push({
+            cause: isSaveOnly ? 'save_only' : 'purpose_denied',
+            blockId,
+            count: 1,
+          });
+          continue;
+        }
+
+        const snapshot = toSnapshot(tx, row);
+        const permitted = await input.recipientCheck(snapshot);
+        if (!permitted) {
+          preOmissions.push({ cause: 'purpose_denied', blockId, count: 1 });
+          continue;
+        }
+
+        if (row.type === 'learner.playbook') {
+          if (heldFactIds.has(row.id)) {
+            preOmissions.push({ cause: 'held', blockId, count: 1 });
+            continue;
+          }
+          if (playbookCount >= 5) {
+            preOmissions.push({ cause: 'budget', blockId: 'B5', count: 1 });
+            continue;
+          }
+          playbookCount += 1;
+        }
+
+        const candidate = candidateFromFact(row, blockId);
+        if (candidate) candidates.push(candidate);
+      }
+
+      // Optional B4 live anchor / currentObject
+      if (input.currentObject) {
+        candidates.push({
+          blockId: 'B4',
+          provenance: 'learner_declared',
+          factId: input.currentObject.id,
+          rev: input.currentObject.rev,
+          text: `当前学习对象（${input.currentObject.kind} · ${input.currentObject.id}@v${input.currentObject.rev}）`,
+          sourceLabel: '当前对象',
+          priority: 5,
+        });
+      }
+
+      if (input.anchorIds?.length) {
+        const { rows: anchorRows } = await tx.query<RawContextFactRow>(
+          `SELECT f.id, f.type, f.current_rev AS rev, f.access_epoch::text AS access_epoch,
+                  f.purpose, r.data, f.created_tick::text AS created_tick
+           FROM facts f
+           JOIN fact_revs r ON (r.learner_id, r.fact_id, r.rev) = (f.learner_id, f.id, f.current_rev)
+           WHERE f.learner_id = $1 AND f.retracted_rev IS NULL AND f.id = ANY($2::text[])
+           LIMIT 8`,
+          [tx.learner, [...input.anchorIds]],
+        );
+        for (const aRow of anchorRows) {
+          if (!purposeAllowed(aRow.purpose, effectivePurposeMask)) continue;
+          if (!(await input.recipientCheck(toSnapshot(tx, aRow)))) continue;
+          const d = asRec(aRow.data);
+          const title = asStr(d.title) || asStr(d.name) || asStr(d.text, 120) || aRow.id;
+          candidates.push({
+            blockId: 'B4',
+            provenance: 'learner_declared',
+            factId: aRow.id,
+            rev: aRow.rev,
+            epoch: String(aRow.access_epoch),
+            factType: aRow.type,
+            text: title,
+            sourceLabel: '锚定对象',
+            priority: 6,
+          });
+        }
+      }
+
+      const { watermark, staleFallbackUsed } = await readStalenessWatermark(tx);
+
+      return applySurfaceMask(input.surface, input.privacyProfile, candidates, {
+        heldFactIds,
+        preOmissions,
+        ...(input.tokenBudgetOverride !== undefined ? { tokenBudgetOverride: input.tokenBudgetOverride } : {}),
+        ...(input.blindRehearsal !== undefined ? { blindRehearsal: input.blindRehearsal } : {}),
+        watermark,
+        staleFallbackUsed,
+        hashFn: sha256,
+      });
+    },
+  };
+}
+
+export async function previewLearnerContext(
+  db: Db,
+  surfaceRaw: string | null | undefined,
+  options?: { readonly privacyProfile?: PrivacyProfile; readonly query?: string },
+): Promise<AssembledLearnerContext> {
+  const surface = parseContextSurface(surfaceRaw);
+  const mask = SURFACE_BLOCK_MASKS[surface];
+  const privacyProfile: PrivacyProfile = options?.privacyProfile ?? 'standard';
+  return db.snapshot({ learner: studioLearner }, tx =>
+    createLearnerContextAssembler(tx).assemble({
+      surface,
+      privacyProfile,
+      purposeMask: mask.defaultPurposeMask,
+      ...(options?.query ? { query: options.query } : {}),
+      recipientCheck: async () => true,
+      now: new Date().toISOString(),
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
+      ...(mask.stripPersona ? { blindRehearsal: true } : {}),
+    }),
+  );
+}

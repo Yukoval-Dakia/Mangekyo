@@ -1,8 +1,6 @@
-import type { BusWitness, CanonicalEvidenceSliceV1, FactSnapshot, Tick } from '@mangekyo/kernel';
-import {
-  extractionDecision, positiveEvidenceEdges, sameWitness, verifiedAttemptFromSlice, type BeliefEdge, type ExistingBelief,
-} from './extraction.ts';
-import { allows, evidenceTime, instant, type Witness } from './memory-evidence.ts';
+import type { BusWitness, FactSnapshot, Tick } from '@mangekyo/kernel';
+import { sameWitness } from './belief-primitives.ts';
+import { allows, instant, type Witness } from './memory-evidence.ts';
 
 export const correctionCheckSuggestedMs = 30_000;
 const dayMs = 86_400_000;
@@ -146,98 +144,4 @@ export async function correctionRetestDue(reopen: CorrectionReopen, correction: 
     matches(spec.sourceFactRev, expected.sourceFactRev) && spec.refs.length === expected.refs.length &&
     expected.refs.every((ref, index) => matches(spec.refs[index], ref)) &&
     await current(reopen, correction, [], true);
-}
-
-export type ActiveMisconception = ExistingBelief & {
-  ref: BusWitness;
-  kind: 'misconception';
-  evidenceSourceIds: readonly string[];
-};
-
-export type CorrectionObservation = {
-  // The Activity reader has matched the immutable submission to the controlled
-  // issuance for this correction, frozen item and formal grade. It supplies
-  // the current basis at the same cutoff and the hypotheses assigned at issuance.
-  source: BusWitness;
-  // Explicit authorization for use of this result as durable memory evidence.
-  authorization: BusWitness;
-  issuance: BusWitness;
-  issuedAt: Tick;
-  itemId: string;
-  basis: readonly BusWitness[];
-  admittedAt: Tick;
-  startedAt: string;
-  through: string;
-  window: 'immediate' | 'scheduled';
-  variant: CorrectionVariant;
-  cutoff: { tick: Tick; at: string };
-  slice: CanonicalEvidenceSliceV1;
-  fragment: { anchor: string; excerpt: string };
-};
-
-export type CorrectionContradiction = {
-  edge: BeliefEdge;
-  citation: Witness & { anchor: string; excerpt: string; direction: 'contradict' };
-};
-
-export async function correctionContradictions(reopen: CorrectionReopen, correction: RecordedCorrection,
-  observation: CorrectionObservation, existing: readonly ActiveMisconception[]): Promise<CorrectionContradiction[]> {
-  const { source, authorization, issuance, issuedAt, itemId, basis, admittedAt, startedAt,
-    through, window, variant, cutoff, slice, fragment } = observation;
-  const [event] = slice.events;
-  const correctedMs = Date.parse(instant(correction.correctedAt));
-  const startedMs = Date.parse(instant(startedAt));
-  const dueMs = correctedMs + dayMs;
-  const occurredMs = event ? evidenceTime(event.occurred_at) : NaN;
-  const cutoffMs = evidenceTime(cutoff.at);
-  const throughMs = Date.parse(instant(through));
-  if (!event || slice.events.length !== 1 || slice.omissions?.length || event.item_novelty !== 'isomorphic' ||
-      event.exam_pacing || event.exam_pacing_item || source.id === issuance.id ||
-      slice.clock_watermark !== cutoff.tick || evidenceTime(slice.as_of_at) !== cutoffMs ||
-      BigInt(issuedAt) < BigInt(correction.admittedAt) || BigInt(admittedAt) <= BigInt(issuedAt) ||
-      BigInt(admittedAt) > BigInt(cutoff.tick) ||
-      startedMs < correctedMs || (window === 'scheduled' && (startedMs < dueMs || startedMs >= dueMs + dayMs)) ||
-      !(startedMs < throughMs && startedMs <= occurredMs && occurredMs <= throughMs && occurredMs <= cutoffMs) ||
-      source.type !== 'activity.retentionPosttestSubmission' || issuance.type !== 'activity.retentionPosttest' ||
-      fragment.anchor !== itemId || !itemId.trim() || itemId.length > 160 ||
-      !fragment.excerpt.trim() || fragment.excerpt.length > 360 ||
-      !isFreshNumbersVariant(correction.originalQuestion, variant)) return [];
-
-  const attempt = verifiedAttemptFromSlice(source, [{ ref: source.id, rev: source.rev }], slice,
-    { intervention: null, firstUnfamiliarPostLessonTransfer: false, mastery: null });
-  if (attempt?.independent !== true || !attempt.allCorrect || attempt.guessRisk) return [];
-  const openedBasis = [source, issuance, ...variantBasis(variant), ...basis];
-  const correctionBasis = [
-    { ...correction.source, mode: 'following' as const }, correction.frozenPaper,
-  ].filter(ref => ref !== undefined);
-  if ([...correctionBasis, correction.originalQuestion, ...openedBasis, authorization]
-      .some(ref => BigInt(ref.accessEpoch) > BigInt(cutoff.tick)) ||
-      !await current(reopen, correction, openedBasis) ||
-      !await matchesCurrent(reopen, correction.source.learner, { ...authorization, mode: 'following' }, research)) return [];
-
-  const activity = { ref: source, admittedAt, kind: 'posttest', purpose: [research],
-    conceptIds: event.concept_ids, occurredAt: event.occurred_at, origin: 'chronicle' } as const;
-  const targets = existing.filter(row => row.kind === 'misconception' &&
-    row.ref.learner === source.learner && row.ref.type === 'companion.memoryAssertion' &&
-    BigInt(row.ref.accessEpoch) <= BigInt(cutoff.tick) && !row.evidenceSourceIds.includes(source.id));
-  const decision = extractionDecision(activity, {
-    track: 'after-activity', explicitLearnerIntent: false, budgetAvailable: false,
-    afterClock: correction.admittedAt, clockThrough: cutoff.tick, attempt,
-  }, targets);
-
-  const links: CorrectionContradiction[] = [];
-  for (const entry of decision.contradictions) {
-    const target = targets.find(row => sameWitness(row.ref, entry.hypothesis))?.ref;
-    if (!target || links.some(link => link.edge.to_ref.id === target.id) ||
-        !await matchesCurrent(reopen, correction.source.learner, { ...target, mode: 'following' }, research)) continue;
-    const [edge] = positiveEvidenceEdges({ ...decision, contradictions: [entry] }, [source, target]);
-    if (!edge) continue;
-    links.push({
-      edge: { ...edge, basis: [...correctionBasis, correction.originalQuestion, ...openedBasis,
-        { ...authorization, mode: 'following' }] },
-      citation: { id: source.id, rev: source.rev, accessEpoch: source.accessEpoch,
-        anchor: fragment.anchor, excerpt: fragment.excerpt, direction: 'contradict' as const },
-    });
-  }
-  return links;
 }

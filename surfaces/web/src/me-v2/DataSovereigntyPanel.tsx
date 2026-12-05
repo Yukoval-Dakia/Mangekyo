@@ -6,6 +6,7 @@ import { ResearchSettings } from '../research';
 import { Banner, Button, Chip, ConnectedGroup, Disclosure, SurfaceCard } from '../ui';
 import { WorkspaceAccessPanel } from '../workspace-access';
 import { AboutUpdatesPanel } from './AboutUpdatesPanel';
+import { ContextPreviewPanel } from './ContextPreviewPanel';
 import { ModelBudgetPanel } from './ModelBudgetPanel';
 import type { DataSovereigntyPanelProps } from './types';
 
@@ -285,6 +286,12 @@ export function DataSovereigntyPanel({
             <div className="me-v2-disclosure-body">{renderNotionSettings()}</div>
           </Disclosure>
         )}
+
+        <Disclosure summary={<><strong>上下文透明预览</strong><span>查看各界面实际会带入哪些学习记忆块与隐私拦截结果。</span></>}>
+          <div className="me-v2-disclosure-body">
+            <ContextPreviewPanel />
+          </div>
+        </Disclosure>
 
         <Disclosure summary={<><strong>原件删除进度</strong><span>查看已发起的永久删除请求与清理状态。</span></>}>
           <div className="me-v2-disclosure-body">

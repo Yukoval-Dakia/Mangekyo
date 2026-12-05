@@ -1,3 +1,5 @@
+import { enrichMountArgsWithCalcBindings, persistTurnCalcArtifacts, resolveSavePageWithCalcArtifacts } from '../classroom-workbook/calc-artifacts.ts';
+import type { PersistedCalcArtifact } from '../../executors/teaching/learning-tools.ts';
 import {
   adaptWorkspaceResult, learningHostDefinitions, learningToolFallback, toolFailure,
   workspaceToolAliases, type LearningTools,
@@ -48,6 +50,7 @@ export function openLearningTools(options: {
   const allowedIntents: readonly MemoryIntent[] = options.manageBeliefs ? [...intents, 'management'] : intents;
   const artifact = workspace.presentationTool;
   const pages = new Map<string, RegionPage>();
+  const calcArtifacts = new Map<string, PersistedCalcArtifact>();
   const externalReadHost = options.externalSources?.readTool && {
     read: (input: Parameters<NonNullable<ExternalSourceHost['readTool']>>[0], { step }: { step: number }) =>
       options.externalSources!.readTool!(input, step, { purpose, recipientId: maySend.recipientId ?? '', maySend }, authorize),
@@ -71,6 +74,11 @@ export function openLearningTools(options: {
 
   return {
     onDelivered: options.onDelivered,
+    async persistCalcArtifacts(artifacts, step) {
+      const saved = await persistTurnCalcArtifacts(db, turn, step, artifacts);
+      for (const item of saved) calcArtifacts.set(item.handle, item);
+      return saved;
+    },
     definitions: learningHostDefinitions(options.manageBeliefs, allowedIntents, artifact, externalReadHost && externalSourceReadDefinition, options.methodTemplates),
     async execute(name, args, { step, handles, receiveImage, priorRead }) {
       const adapt = (result: string) => adaptWorkspaceResult(result, name);
@@ -96,11 +104,9 @@ export function openLearningTools(options: {
         }
         return result;
       }
-      if (name === 'save_page' && (Object.keys(handles).length || 'insert_artifacts' in args)) {
-        return toolFailure('not_found', '目前教材只接支持的正文和块，保存计算产物尚未接入。', learningToolFallback(name));
-      }
       if (name === 'save_page' || name === 'save_edge') {
-        return adapt(await workspace.execute(workspace.narrowSaves ? name : workspaceToolAliases[name]!, args, step));
+        const preparedArgs = name === 'save_page' ? resolveSavePageWithCalcArtifacts(args, calcArtifacts) : args;
+        return adapt(await workspace.execute(workspace.narrowSaves ? name : workspaceToolAliases[name]!, preparedArgs, step));
       }
       if (name === 'save_belief') {
         if (options.manageBeliefs && (args.action === 'update' || args.action === 'forget') && args.supersedes === undefined) {
@@ -116,7 +122,8 @@ export function openLearningTools(options: {
         if (!artifact || (name === 'manage_activity' && action !== 'mount_artifact')) {
           return toolFailure('invalid_args', '目前可在当前回合挂载作品。', learningToolFallback(name));
         }
-        return adapt(await workspace.execute('mount_artifact', name === 'manage_activity' ? work : args, step));
+        const mountPayload = enrichMountArgsWithCalcBindings(name === 'manage_activity' ? work : args, calcArtifacts);
+        return adapt(await workspace.execute('mount_artifact', mountPayload, step));
       }
       if (name === 'read_context') {
         await priorRead;

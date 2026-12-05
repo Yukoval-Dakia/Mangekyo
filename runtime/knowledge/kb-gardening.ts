@@ -1198,6 +1198,26 @@ export function openGardeningHost(db: Db, deps: GardeningHostDeps) {
   };
 
   const routes: RoutePack = kit => {
+    kit.get('/api/kb/gardening', () =>
+      externalSourceReadScope(db, studioLearner).read(
+        async () => {},
+        async (tx, check) => (await loadInboxResolved(tx, check)).plan,
+      ),
+    );
+    kit.offline('/api/kb/gardening/actions', host.offlineGuarded(
+      parseGardeningActionRequest,
+      async (tx, check) => { await scanKbHostContent(tx, verifierFor(tx, check)); },
+      (tx, check, parsed) => runGardeningActions(
+        tx,
+        {
+          loadInbox: inner => loadInboxResolved(inner, check),
+          executeCommands,
+          recordEffect: bindStudioSessionEffectWriter(tx, gardeningOwnerId),
+          questionStateRev: readQuestionStateRev,
+        },
+        { ...parsed, effectDigest: endpointDigest(parsed.effectInput as Json) },
+      ),
+    ));
     kit.offline('/api/kb/gardening/undo', host.offlineGuarded(
       parseGardeningUndoRequest,
       async (tx, check) => { await scanKbHostContent(tx, verifierFor(tx, check)); },

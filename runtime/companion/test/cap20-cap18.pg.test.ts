@@ -18,7 +18,7 @@ import { helpExposureRequest } from '../../../modules/activity/help-exposure-val
 import { storagePurpose } from '../../../modules/activity/library-values.ts';
 import { workbookAssessmentConsent, workbookAttemptType } from '../../../modules/activity/workbook-values.ts';
 import { knowledgeEdgeType } from '../../../modules/content/knowledge-edge.ts';
-import { hypothesisView } from '../../../modules/learner/belief-view.ts';
+import { preSubmitRevisionWitness } from '../../../modules/learner/pre-submit-process.ts';
 import liftDeriver from '../../../modules/learner/derivers/intervention-lift.ts';
 import statusDeriver from '../../../modules/learner/derivers/understanding-status.ts';
 import { interventionLiftKey } from '../../../modules/learner/intervention-lift.ts';
@@ -127,9 +127,8 @@ studioPgTest('verifies Capability 20 preSubmitRevised producer, counterexamples,
   await writeFacts(db, [setPurpose(positiveAttemptId, 1, allUse), setPurpose(negativeAttemptId, 1, allUse)], 'grant-review-attempts');
   const teachingFact = (target: FactId) => db.snapshot({ learner }, tx => createAuthorizedFactReader(tx, teachingPurpose, () => true).fact(target, { mode: 'following' }));
   const [posSnap, negSnap] = await Promise.all([teachingFact(positiveAttemptId), teachingFact(negativeAttemptId)]), toWitness = (snap: typeof posSnap) => ({ id: snap.ref.id, rev: snap.ref.rev, accessEpoch: snap.accessEpoch }), posWitness = toWitness(posSnap), negWitness = toWitness(negSnap);
-  const hyp = (witness: typeof posWitness, snap: typeof posSnap) => hypothesisView([{ ref: witness, occurredAt: at(100), recordedAt: at(100), origin: 'chronicle', source: 'business-event', direction: 'supports', assessment: 'independent-variant' }], { validAt: at(300), knownAt: at(300) }, { learner, purpose: teachingPurpose, submissions: [snap] }).process;
-  expect(hyp(posWitness, posSnap)).toEqual({ preSubmitRevised: [posWitness] });
-  expect(hyp(negWitness, negSnap)).toBeUndefined();
+  expect(preSubmitRevisionWitness(posSnap, teachingPurpose)).toEqual(posWitness);
+  expect(preSubmitRevisionWitness(negSnap, teachingPurpose)).toBeUndefined();
 
   const hypFactId = id('hyp-fact');
   await writeFacts(db, [{ kind: 'create', id: hypFactId, factType: 'companion.memoryAssertion', purpose: allUse, data: { version: 2, kind: 'observation', text: '审题自检后能改对', scope: { kind: 'general' }, ttl: null, sticky: false, undo_token: id('hyp-undo'), belief: { turn: turnId, supersedes: null, forgotten: false }, evidence_refs: [{ ...posWitness, anchor: 'q3', excerpt: '10', direction: 'support' }] } }], 'seed-hyp');

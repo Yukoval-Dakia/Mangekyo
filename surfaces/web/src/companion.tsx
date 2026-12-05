@@ -5,7 +5,7 @@ import './companion.css';
 import { recordFromQuery, recordFromSession, recordLabel, type CurrentObject } from './current-record';
 import { builtinPackPath, findBuiltinPack } from './builtin-packs';
 import { chatRoute, type Route } from './model-route';
-import { api, ApiError, isCarePauseTurn, remembered, remember, sessionPath, type Session, type Settings, type StudyAttachment, type Turn } from './api';
+import { api, isCarePauseTurn, remembered, remember, sessionPath, type Session, type Settings, type StudyAttachment, type Turn } from './api';
 import { teachCompanionMarker, useConversation } from './conversation';
 import { Icon, Mark } from './icons';
 import { RecoveryGuide } from './recovery';
@@ -14,9 +14,10 @@ import { PageWriteReceipt } from './textbook/PageWriteReceipt';
 import { StudyCards } from './study-tools';
 import { AgentThinkingSteps, TurnFootnote } from './shell/AgentThinkingSteps';
 import { CarePauseNotice } from './shell/CarePauseNotice';
+import { CompanionWriteReceipt, TurnConsentControl } from './shell/turn-receipts';
 import { TurnArtifacts, type ApplySnapshot } from './presentation/TurnArtifact';
 import type { ArtifactSnapshotV1 } from './presentation/session-artifacts';
-import { Banner, Button, Chip, Disclosure, isImeComposing, JumpToLatestButton, runOptimisticUndoAction, SurfaceCard, useAutoScrollFeed } from './ui';
+import { Banner, Button, Chip, Disclosure, isImeComposing, JumpToLatestButton, SurfaceCard, useAutoScrollFeed } from './ui';
 import { chatPath, materialPath, PageTitle, ReadState, useResource, type ChatLink, type Material, type Resource } from './workspace';
 
 const MATERIAL_EXCERPT_LIMIT = 3000;
@@ -118,95 +119,6 @@ export function materialSections(raw: string): MaterialSection[] {
 
 const sameRoute = (a: Route | undefined, b: Route | undefined) =>
   a === b || Boolean(a && b && a.providerId === b.providerId && a.model === b.model && a.baseUrl === b.baseUrl && a.accountRevision === b.accountRevision);
-
-function CompanionWriteReceipt({ item }: { item: NonNullable<Turn['writes']>[number] }) {
-  const [action, setAction] = useState<'idle' | 'pending' | 'withdrawn' | 'changed' | 'missing'>('idle');
-  const [problem, setProblem] = useState('');
-  const saved = item.memory ?? item.observation;
-  const label = item.memory ? '记忆' : '观察';
-  if (!saved) return <li><a href={'/materials/records/' + item.id}>{item.title}</a></li>;
-  if (saved.status === 'withdrawn' || action === 'withdrawn') return <li role="status">{label}已撤回</li>;
-  if (saved.status === 'changed' || action === 'changed' || action === 'missing') {
-    return <li role="status">{action === 'missing' ? '撤回凭据已失效。' : `${label}已更新，无法撤回先前记录。`}</li>;
-  }
-  const token = saved.undo_token;
-  async function withdraw() {
-    setAction('pending');
-    setProblem('');
-    await runOptimisticUndoAction({
-      pendingMessage: `正在撤回${label}…`,
-      successMessage: `${label}已撤回。`,
-      errorMessage: error => {
-        if (error instanceof ApiError && error.status === 409) {
-          setAction('changed');
-          return `${label}已更新，无法撤回先前记录。`;
-        }
-        if (error instanceof ApiError && error.status === 404) {
-          setAction('missing');
-          return '撤回凭据已失效。';
-        }
-        setAction('idle');
-        setProblem('暂时无法确认撤回结果，可以再试一次。');
-        return '暂时无法确认撤回结果，可以再试一次。';
-      },
-      execute: async () => {
-        const r = await api<{ status: string; ref: { id: string; rev: number } }>(
-          (item.memory ? '/memory/claims/' : '/workspace/observations/') + item.id + '/undo',
-          { method: 'POST', body: { undo_token: token } },
-        );
-        if (r.status !== 'withdrawn' || r.ref.id !== item.id || r.ref.rev !== item.rev + 1) throw new Error();
-        setAction('withdrawn');
-        return r;
-      },
-    });
-  }
-  return (
-    <li className="saved-observation">
-      {item.memory ? <strong>{item.title}</strong> : (
-        <>
-          <small>学情观察 · 同伴推断</small>
-          <strong><a href={'/materials/records/' + item.id}>{item.title}</a></strong>
-          {'text' in saved && <p>{saved.text}</p>}
-        </>
-      )}
-      <Button variant="tonal" size="sm" disabled={action === 'pending'} onClick={withdraw}>
-        {action === 'pending' ? '正在撤回…' : `撤回${label}`}
-      </Button>
-      {problem && <span role="alert">{problem}</span>}
-    </li>
-  );
-}
-
-function TurnConsentControl({ turnId, grant, reload }: { turnId: string; grant: NonNullable<Turn['backgroundUnderstanding']>; reload: () => void }) {
-  const [pending, setPending] = useState(false);
-  const [notice, setNotice] = useState('');
-  const [withdrawnRev, setWithdrawnRev] = useState<number>();
-  async function revoke() {
-    if (pending) return;
-    setPending(true);
-    setNotice('');
-    try {
-      await api('/memory/claims/sources/' + encodeURIComponent(turnId) + '/revoke', {
-        method: 'POST',
-        body: { expectedRev: grant.rev, purpose: 'background-research' },
-      });
-      setWithdrawnRev(grant.rev);
-    } catch (error) {
-      setNotice(error instanceof ApiError && error.status === 409 ? '这条消息的授权已更新，正在刷新。' : '暂时无法确认撤回结果，请重试。');
-    } finally {
-      reload();
-      setPending(false);
-    }
-  }
-  return (
-    <span>
-      {grant.allowed && withdrawnRev !== grant.rev
-        ? <Button variant="text" size="sm" disabled={pending} onClick={revoke}>{pending ? '正在撤回…' : '停止本条后台整理'}</Button>
-        : '本条不参与后台整理'}
-      {notice && grant.allowed && <span role="status"> {notice}</span>}
-    </span>
-  );
-}
 
 const CompanionTurnItem = memo(function CompanionTurnItem({
   turn, sessionId, materialId, mounts, applySnapshot, reload, discuss,
@@ -327,10 +239,21 @@ function ChatRoom({
     }
   }
 
-  const allowBackgroundUnderstanding = mode === 'companion';
-  const permitted = useMemo(
+  const shared = session?.attachment ?? initial?.attachment;
+  const isTurnOnly = Boolean(
+    (source as { turnOnly?: boolean } | undefined)?.turnOnly ||
+    (shared as { turnOnly?: boolean } | undefined)?.turnOnly ||
+    (session as { privacyProfile?: string } | undefined)?.privacyProfile === 'turn_only',
+  );
+  const allowBackgroundUnderstanding = mode === 'companion' && !isTurnOnly;
+  const allPermitted = useMemo(
     () => (allSettings?.mcpServers ?? []).filter(s => s.enabled && s.allowedTools.length).map(({ id, url, allowedTools }) => ({ id, url, allowedTools })),
     [allSettings?.mcpServers],
+  );
+  const [mcpEnabledForTurn, setMcpEnabledForTurn] = useState(false);
+  const permitted = useMemo(
+    () => (isTurnOnly || !mcpEnabledForTurn ? [] : allPermitted),
+    [allPermitted, isTurnOnly, mcpEnabledForTurn],
   );
   const [openingRecord, setOpeningRecord] = useState(entry);
   const [keepForTurn, setKeepForTurn] = useState<string>();
@@ -350,7 +273,6 @@ function ChatRoom({
   const activeExcerptIndex = Math.min(excerptIndex, Math.max(0, sections.length - 1));
   const excerpt = sections[activeExcerptIndex];
   const excerptValid = !source || Boolean(excerpt?.text);
-  const shared = session?.attachment ?? initial?.attachment;
   const textarea = useRef<HTMLTextAreaElement>(null);
   const lastId = useRef<string | undefined>(initial?.id);
   const feedEnd = useRef<HTMLDivElement>(null);
@@ -409,10 +331,11 @@ function ChatRoom({
     if (pending || sendBlocked || unavailable || !value.trim() || messageTooLong || chat.retryOperation || chat.outdatedDraft || chat.refreshingConflict) return;
     pinToBottom();
     const bg = (allowBackgroundUnderstanding && !teaching) || undefined;
-    if (sessionId) void chat.send(permitted, route, selectedRecord, bg);
+    const effectiveRecord = isTurnOnly ? undefined : selectedRecord;
+    if (sessionId) void chat.send(permitted, route, effectiveRecord, bg);
     else if (excerptValid) {
       const att: StudyAttachment | undefined = source ? { id: source.id, title: source.title, text: excerpt!.text, mode: prepare ? 'prepare' : 'ask' } : undefined;
-      void chat.start(rawDraft, att, permitted, route, selectedRecord, bg);
+      void chat.start(rawDraft, att, permitted, route, effectiveRecord, bg);
     }
     setReviewingRoute(false);
   }
@@ -537,6 +460,42 @@ function ChatRoom({
             )}
             {routeError && <Banner tone="danger">{routeError}</Banner>}
             {messageTooLong && <Banner tone="danger">问题超出长度上限，请缩短后发送。</Banner>}
+            {isTurnOnly && (
+              <div className="companion-privacy-bar" role="status">
+                <Chip tone="amber">🔒 仅本轮隐私模式</Chip>
+                <span>本轮不会带入外部工具或写入后台整理。</span>
+              </div>
+            )}
+            <div className="companion-mode-bar" role="toolbar" aria-label="对话模式">
+              {mode === 'companion' && !prepare && !isTurnOnly && (
+                <Button
+                  type="button"
+                  variant={teaching ? 'filled' : 'tonal'}
+                  size="sm"
+                  disabled={inputLocked}
+                  aria-pressed={teaching}
+                  onClick={() => {
+                    if (teaching) edit(value);
+                    else edit(teachCompanionMarker + value.slice(0, 4000 - teachCompanionMarker.length));
+                    textarea.current?.focus();
+                  }}
+                >
+                  {teaching ? '退出「我来教同伴」' : '我来教同伴'}
+                </Button>
+              )}
+              {!isTurnOnly && allPermitted.length > 0 && (
+                <Button
+                  type="button"
+                  variant={mcpEnabledForTurn ? 'filled' : 'tonal'}
+                  size="sm"
+                  disabled={inputLocked}
+                  aria-pressed={mcpEnabledForTurn}
+                  onClick={() => setMcpEnabledForTurn(current => !current)}
+                >
+                  {mcpEnabledForTurn ? `外部工具已开启（${allPermitted.length}）` : `外部工具（${allPermitted.length}）`}
+                </Button>
+              )}
+            </div>
             <textarea
               ref={textarea}
               aria-label="给同伴的话"

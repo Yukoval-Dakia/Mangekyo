@@ -143,8 +143,18 @@ function answerValue(value: unknown, kind: AnswerKind): AssessmentAnswerValue {
     case 'text':
       return { kind, value: text(record(value, '文字作答', ['kind', 'value']).value, '文字作答') };
     case 'attachment':
-    case 'trace':
       return { kind, ref: revisionRef(record(value, '受控引用', ['kind', 'ref']).ref, '受控引用') };
+    case 'trace': {
+      const row = record(value, '过程轨迹作答', ['kind', 'ref', 'steps']);
+      if (row.steps !== undefined) {
+        const steps = list(row.steps, '过程步骤').map(entry => {
+          const item = record(entry, '过程步骤项', ['step', 'value']);
+          return { step: text(item.step, '步骤说明'), ...(item.value === undefined ? {} : { value: json(item.value) }) };
+        });
+        return { kind, steps, ...(row.ref === undefined ? {} : { ref: revisionRef(row.ref, '受控引用') }) };
+      }
+      return { kind, ref: revisionRef(row.ref, '受控引用') };
+    }
     case 'structured': {
       const data = record(value, '结构化作答', ['kind', 'value']).value;
       if (Array.isArray(data)) return { kind, value: json(data) };

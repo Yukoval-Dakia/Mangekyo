@@ -1,4 +1,5 @@
-import { createCommandReadContext, type Db, type DbTransaction, type FactId, type ReadTransaction, type Tick } from '../../kernel/src/host-api.ts';
+import { applyFactWrites } from '../../kernel/src/commands/writes.ts';
+import { commandId, createCommandReadContext, factId, stableId, type Db, type DbTransaction, type FactId, type Json, type ReadTransaction, type Tick } from '../../kernel/src/host-api.ts';
 import { cancelWork, readReadyWork, type WorkRef } from '../../kernel/src/work/index.ts';
 import { completeTodo, deferDispatchedTodo, emitTodo, readTodo, type TodoDeferral, type TodoSpec } from '../../kernel/src/work/todos.ts';
 import { storagePurpose } from '../../modules/activity/library-values.ts';
@@ -18,6 +19,92 @@ export type CorrectionRetestAuthority = {
   probe(tx: ReadTransaction, input: ScheduledCorrection): Promise<'ready' | NotDispatched>;
   issue(tx: DbTransaction, input: ScheduledCorrection): Promise<{ issuanceId: FactId } | NotDispatched>;
 };
+
+async function findUnexposedNumbersVariant(
+  tx: ReadTransaction,
+  originalQuestionId: FactId,
+): Promise<{ readonly variantId: FactId; readonly edgeId: FactId } | null> {
+  const { rows } = await tx.query<{ edge_id: string; from_id: string; to_id: string }>(
+    `SELECT f.id AS edge_id,
+            r.data->'from'->'sourceUse'->>'id' AS from_id,
+            r.data->'to'->'sourceUse'->>'id' AS to_id
+     FROM facts f
+     JOIN fact_revs r ON (r.learner_id, r.fact_id, r.rev) = (f.learner_id, f.id, f.current_rev)
+     WHERE f.learner_id = $1 AND f.type = 'content.knowledgeEdge' AND f.retracted_rev IS NULL
+       AND f.purpose && ARRAY['teaching','all']
+       AND r.data->>'kind' = 'variant_of'
+       AND r.data->'variant'->>'relation' = 'numbers_only'
+       AND COALESCE(r.data->'variant'->>'spoilsNext', 'none') = 'none'
+       AND (r.data->'from'->'sourceUse'->>'id' = $2 OR r.data->'to'->'sourceUse'->>'id' = $2)
+     ORDER BY f.created_tick DESC, f.id ASC
+     LIMIT 12`,
+    [tx.learner, originalQuestionId],
+  );
+  if (!rows.length) return null;
+  const candidateIds = rows.map(row => (row.from_id === originalQuestionId ? row.to_id : row.from_id)).filter(Boolean);
+  if (!candidateIds.length) return null;
+  const { rows: exposedRows } = await tx.query<{ qid: string }>(
+    `SELECT DISTINCT COALESCE(r.data->>'questionId', r.data->'variantQuestion'->>'id') AS qid
+     FROM facts f
+     JOIN fact_revs r ON (r.learner_id, r.fact_id, r.rev) = (f.learner_id, f.id, f.current_rev)
+     WHERE f.learner_id = $1 AND f.retracted_rev IS NULL AND f.type = $2`,
+    [tx.learner, posttestIssuanceType],
+  );
+  const exposed = new Set(exposedRows.map(r => r.qid));
+  for (const row of rows) {
+    const candidateId = row.from_id === originalQuestionId ? row.to_id : row.from_id;
+    if (!candidateId || candidateId === originalQuestionId || exposed.has(candidateId)) continue;
+    const { rows: [valid] } = await tx.query<{ id: string }>(
+      `SELECT id FROM facts WHERE learner_id=$1 AND id=$2 AND retracted_rev IS NULL AND purpose && ARRAY['teaching','all']`,
+      [tx.learner, candidateId],
+    );
+    if (valid) return { variantId: factId(candidateId), edgeId: factId(row.edge_id) };
+  }
+  return null;
+}
+
+/** Default production CorrectionRetestAuthority backed by verified IQDB numbers_only variants. */
+export function createDefaultCorrectionAuthority(): CorrectionRetestAuthority {
+  return {
+    async probe(tx, input) {
+      const found = await findUnexposedNumbersVariant(tx, input.correction.originalQuestion.id);
+      return found ? 'ready' : 'no_unexposed_variant';
+    },
+    async issue(tx, input) {
+      const found = await findUnexposedNumbersVariant(tx, input.correction.originalQuestion.id);
+      if (!found) return 'no_unexposed_variant';
+      const issuanceId = factId(stableId('correction-posttest', input.correction.source.id, String(input.correction.source.rev), found.variantId));
+      const existing = await tx.query<{ id: string }>('SELECT id FROM facts WHERE learner_id=$1 AND id=$2', [tx.learner, issuanceId]);
+      if (!existing.rows.length) {
+        const tick = await tx.withLearnerWrite(async t => {
+          await applyFactWrites(
+            tx,
+            t,
+            [{
+              kind: 'create',
+              id: issuanceId,
+              factType: posttestIssuanceType,
+              data: {
+                kind: 'correction_retest',
+                questionId: found.variantId,
+                edgeId: found.edgeId,
+                originalQuestionId: input.correction.originalQuestion.id,
+                correctionSourceId: input.correction.source.id,
+                through: input.through,
+              } as Json,
+              purpose: [storagePurpose, 'teaching', 'background-research'],
+            }],
+            { actor: 'companion', purpose: 'background-research', commandId: commandId(stableId('issue-correction-posttest', issuanceId)) },
+            type => ({ type, schema: { parse: (v: Json) => v } }),
+          );
+          return t;
+        });
+        void tick;
+      }
+      return { issuanceId };
+    },
+  };
+}
 
 const readCorrection = (tx: ReadTransaction, id: FactId) => readRecordedCorrectionHost<RecordedCorrection>(tx, id, {
   workbookCorrectionType,

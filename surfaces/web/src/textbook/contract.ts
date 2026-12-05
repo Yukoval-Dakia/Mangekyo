@@ -7,7 +7,7 @@ import type {
 import type { TextbookEdit } from '../../../../modules/content/textbook-edits.ts';
 
 export type { TextbookBlock as Block, TextbookBlockBody as Body };
-export type Edit = Extract<TextbookEdit, { kind: 'rewrite' | 'insert' | 'move' }>;
+export type Edit = Extract<TextbookEdit, { kind: 'rewrite' | 'insert' | 'move' | 'delete_block' }>;
 export type PageMinefieldInput = {
   readonly pitfalls?: readonly { readonly id: string; readonly title: string; readonly detail: string }[];
   readonly thoughtPins?: readonly { readonly id: string; readonly note: string }[];

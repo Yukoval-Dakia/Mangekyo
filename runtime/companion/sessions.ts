@@ -279,10 +279,12 @@ async function readSessionView(
         };
       }),
   );
+  const isTurnOnly = Boolean(timeline[0]?.submission.turnOnly || last.submission.turnOnly);
   return {
     id: last.submission.sessionId,
     caseId: last.submission.caseId,
     currentTurnId: last.id,
+    ...(isTurnOnly ? { privacyProfile: 'turn_only' as const } : {}),
     ...(last.backgroundUnderstanding ? { backgroundUnderstanding: last.backgroundUnderstanding } : {}),
     ...(timeline[0]?.submission.attachment ? { attachment: timeline[0].submission.attachment } : {}),
     ...(currentObject ? { currentObject: { alias: currentObjectAlias(currentObject.kind), id: currentObject.id, rev: currentObject.rev } } : {}),
@@ -439,15 +441,18 @@ export async function openStudio(db: Db, activity: LoadedModule, { projectRecall
     }));
     const attachment = attachmentInfo?.attachment;
     const turnOnly = attachmentInfo?.basis.turnOnly;
-    if (turnOnly && (attachment?.mode !== 'ask' || grants?.length || currentObject || allowBackgroundUnderstanding)) {
-      throw new RequestError(400, '仅本轮材料只可用于本轮提问，请关闭外部工具、学习对象和后台理解。');
+    if (turnOnly && attachment?.mode !== 'ask') {
+      throw new RequestError(400, '仅本轮材料只可用于本轮提问，暂不支持备课模式。');
     }
+    const effectiveGrants = turnOnly ? undefined : grants;
+    const effectiveCurrentObject = turnOnly ? undefined : currentObject;
+    const effectiveAllowBackground = turnOnly ? false : allowBackgroundUnderstanding;
     if (requested && attachment) request.attachment = attachment;
     const settings = await loadSettings(turnTask(selected, (origin?.attachment ?? attachment)?.mode === 'prepare'));
-    if (grants?.length) {
+    if (effectiveGrants?.length) {
       if (selected !== 'companion' && selected !== 'riding') throw new RequestError(400, '此活动未开放 MCP 工具。');
       try {
-        resolveMcpGrants(grants, settings);
+        resolveMcpGrants(effectiveGrants, settings);
       } catch {
         throw new RequestError(409, 'MCP 设置已变化，请重新选择本轮工具。');
       }
@@ -457,11 +462,11 @@ export async function openStudio(db: Db, activity: LoadedModule, { projectRecall
       : undefined;
     const account = providerAccount(settings);
     const supplied = requestedAccount(requestedRoute);
-    const jitCounter = account && !parent && workspaceRevision && !grants?.length && !attachment && (await isJitEnabled())
+    const jitCounter = account && !parent && workspaceRevision && !attachment && (await isJitEnabled())
       ? studioJitCounter(jitCounters, settings)
       : undefined;
     const learningToolsVersion = workspaceRevision && account && supplied === account.accountRevision
-      && !jitCounter && !grants?.length && (!origin || origin.learningToolsVersion === 1)
+      && (!origin || origin.learningToolsVersion === 1)
       ? 1
       : undefined;
     const accountRevision = attachment || jitCounter || learningToolsVersion ? account?.accountRevision : origin?.accountRevision;
@@ -490,15 +495,15 @@ export async function openStudio(db: Db, activity: LoadedModule, { projectRecall
     }
 
     let boundObject;
-    if (currentObject) {
+    if (effectiveCurrentObject) {
       if (selected !== 'companion' || origin?.attachment || attachment) {
         throw new RequestError(400, '当前学习对象只用于未附选段的自由对话。');
       }
       if (!workspaceRevision) throw new RequestError(403, '此模型未获准访问学习工作区。');
       const opened = await host.snapshot(tx =>
-        readCurrentLearningObject(tx, currentObject, externalSourceRecipient(modelRecipientId(settings, workspaceRevision))));
+        readCurrentLearningObject(tx, effectiveCurrentObject, externalSourceRecipient(modelRecipientId(settings, workspaceRevision))));
       if (!opened) throw new RequestError(403, '无法为本轮打开该版本及所需依据。请核对教学用途和版本。');
-      boundObject = { ...currentObject, basisDigest: opened.basisDigest };
+      boundObject = { ...effectiveCurrentObject, basisDigest: opened.basisDigest };
     }
 
     const data = {
@@ -507,7 +512,7 @@ export async function openStudio(db: Db, activity: LoadedModule, { projectRecall
       parentId: parent,
       answer,
       ...(turnOnly ? { turnOnly: true } : {}),
-      ...(allowBackgroundUnderstanding ? { allowBackgroundUnderstanding: true } : {}),
+      ...(effectiveAllowBackground ? { allowBackgroundUnderstanding: true } : {}),
       ...(attachmentInfo ? { attachment: attachmentInfo.attachment, attachmentBasis: attachmentInfo.basis.digest } : {}),
       ...(boundObject ? { currentObject: boundObject } : {}),
       ...(learningToolsVersion ? { learningToolsVersion } : {}),
@@ -515,13 +520,13 @@ export async function openStudio(db: Db, activity: LoadedModule, { projectRecall
       ...(accountRevision ? { accountRevision, accountConfirmation: 1 } : {}),
       ...(!turnOnly && (selected === 'companion' || selected === 'riding')
         ? { agentVersion: workspaceRevision ? 2 : 1, allowSearch: settings.allowSearch } : {}),
-      ...(workspaceRevision ? { workspaceRevision, ...(!grants?.length ? { memoryVersion: 1 } : {}) } : {}),
+      ...(workspaceRevision ? { workspaceRevision, memoryVersion: 1 } : {}),
       model: settings.model,
       reasoningEffort: settings.reasoningEffort,
       providerId: settings.activeProviderId,
       protocol: settings.protocol,
       baseUrl: settings.baseUrl,
-      ...(grants?.length ? { mcpGrants: grants, mcpRevision: mcpRevision(grants, settings) } : {}),
+      ...(effectiveGrants?.length ? { mcpGrants: effectiveGrants, mcpRevision: mcpRevision(effectiveGrants, settings) } : {}),
     };
     await handleSubmit({
       purpose: turnOnly ? 'storage' : purpose,
@@ -529,7 +534,8 @@ export async function openStudio(db: Db, activity: LoadedModule, { projectRecall
       type: 'activity.submitTurn',
       input: { id, data } as Json,
     });
-    return getSession(db, session, projectRecall);
+    const sessionView = await getSession(db, session, projectRecall);
+    return turnOnly ? { ...sessionView, privacyProfile: 'turn_only' as const } : sessionView;
   }
 
   async function replay(request: TurnRequest) {
@@ -540,8 +546,11 @@ export async function openStudio(db: Db, activity: LoadedModule, { projectRecall
     if (existing.accountConfirmation && requestedAccount(requestedRoute) !== existing.accountRevision) {
       throw confirmAccount();
     }
+    const replayRequest = existing.turnOnly
+      ? { ...request, grants: [], currentObject: undefined, allowBackgroundUnderstanding: false }
+      : request;
     if (
-      !matchesStudyTurnReplay(existing, request) ||
+      !matchesStudyTurnReplay(existing, replayRequest) ||
       !routeMatchesInput(requestedRoute, {
         activeProviderId: existing.providerId ?? 'default',
         protocol: existing.protocol === 'anthropic' ? 'anthropic' : 'openai',
@@ -552,7 +561,8 @@ export async function openStudio(db: Db, activity: LoadedModule, { projectRecall
     ) {
       throw new RequestError(409, '同一个提交标识已经用于不同内容。');
     }
-    return getSession(db, session, projectRecall);
+    const sessionView = await getSession(db, session, projectRecall);
+    return existing.turnOnly ? { ...sessionView, privacyProfile: 'turn_only' as const } : sessionView;
   }
 
   async function submitOrReplay(request: TurnRequest, selected: string) {

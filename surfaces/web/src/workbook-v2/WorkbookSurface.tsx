@@ -433,7 +433,11 @@ export function WorkbookSurface({
       const questionAttachments: QuestionAttachmentsPayload = {};
       for (const question of questions) {
         const item = items[question.id];
-        answers[question.id] = item?.answer.trim() ? item.answer.trim() : null;
+        const raw = item?.answer ?? '';
+        const keepLeadingIndent = question.kind === 'bank' || question.kind === 'rubric';
+        answers[question.id] = raw.trim()
+          ? (keepLeadingIndent ? raw.replace(/\s+$/, '') : raw.trim())
+          : null;
         if (item?.confidence) confidence[question.id] = item.confidence;
         const done = (attachments.itemsByQuestion[question.id] ?? [])
           .filter((entry) => entry.state.phase === 'done')
@@ -895,7 +899,8 @@ export function WorkbookSurface({
                   answer={currentItem.answer}
                   onAnswer={(itemId, nextAnswer) => patchItem(itemId, { answer: nextAnswer })}
                   attachmentController={attachments}
-                  l0Source={l0Sources?.[current.id]}
+                  l0Source={(l0Sources ?? paper.l0Sources)?.[current.id]}
+                  hintLadder={paper.hintLadders?.[current.id]}
                   openedHint={openedHints[current.id]}
                   onOpenedHintChange={handleOpenedHintChange}
                   scratch={currentItem.scratch ?? (!paper.attempts?.length ? priorScratch(paperId, current.id) : '')}

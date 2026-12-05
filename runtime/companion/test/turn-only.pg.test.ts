@@ -70,14 +70,15 @@ it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)('binds a private %
       expect(intake.requestedExtraction).toBeUndefined();
       expect((await db.query('SELECT id FROM work WHERE slot_key=$1', [intakeIdFor(factId(intake.id))])).rows).toEqual([]);
       const attachment = { id: intake.id, mode: 'ask' };
-      const start = (request: string) => studio.start('companion', request, privateQuestion, attachment, undefined, route);
-      await expect(studio.start('companion', 'private-background', privateQuestion, attachment, undefined, route, undefined, true)).rejects.toMatchObject({ status: 400 });
-      const contenders = await Promise.allSettled([start('private-aaa'), start('private-bbb')]);
+      const start = (request: string, allowBg?: boolean) => studio.start('companion', request, privateQuestion, attachment, undefined, route, undefined, allowBg);
+      await expect(studio.start('companion', 'private-prepare', privateQuestion, { id: intake.id, mode: 'prepare' }, undefined, route)).rejects.toMatchObject({ status: 400 });
+      const contenders = await Promise.allSettled([start('private-aaa', true), start('private-bbb', true)]);
       const accepted = contenders.find(result => result.status === 'fulfilled');
       if (!accepted || accepted.status !== 'fulfilled') throw new Error(JSON.stringify(contenders));
       expect(contenders.filter(result => result.status === 'fulfilled')).toHaveLength(1);
       const first = accepted.value;
-      expect((await start(contenders[0]?.status === 'fulfilled' ? 'private-aaa' : 'private-bbb')).id).toBe(first.id);
+      expect(first).toMatchObject({ privacyProfile: 'turn_only', backgroundUnderstanding: { allowed: false } });
+      expect((await start(contenders[0]?.status === 'fulfilled' ? 'private-aaa' : 'private-bbb', true)).id).toBe(first.id);
       const completed = vi.fn(async () => {});
       const execute = async () => {
         const lane = { deriver: confirmedTeachingMethod };

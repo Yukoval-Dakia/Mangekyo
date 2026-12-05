@@ -231,7 +231,7 @@ export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHoo
     if (start.currentObject && !source) throw unavailable();
     return studyTurn({
       caseId: 'companion', sessionId, parentId: null, answer: prompt, classroom: { mode: 'start', evidence: [] }, agentVersion: 1,
-      ...(workspaceRevision ? { workspaceRevision } : {}),
+      ...(workspaceRevision ? { workspaceRevision, memoryVersion: 1 } : {}),
       ...(source && start.currentObject ? { currentObject: { ...start.currentObject, basisDigest: source.basisDigest } } : {}),
       ...(account?.accountRevision ? { accountRevision: account.accountRevision, accountConfirmation: 1 } : {}),
       providerId: settings.activeProviderId, protocol: settings.protocol, model: settings.model,
@@ -363,6 +363,7 @@ export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHoo
             id: turnId,
             data: studyTurn({
               ...origin,
+              ...(origin.workspaceRevision ? { memoryVersion: 1 } : {}),
               parentId: state.lastTurnId,
               answer: classroomPrompt(mode, mode === 'adjust' ? state : next, mutation.note),
               classroom: { mode, evidence, ...(noteOnly ? { noteOnly } : {}), ...(mode === 'adjust' ? { evidenceTurn: active?.turnId } : {}) },

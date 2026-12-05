@@ -499,14 +499,6 @@ export class ToolRegistry {
     const looseResident = this.residentHints
       ? resident.find(s => this.residentHints![s.name]?.some(h => lowerQuery.includes(h.toLowerCase())))
       : undefined;
-    if (looseResident && this.discoverableSpecs().every(s => !s.name.startsWith('mcp_'))) {
-      this.emptyFindToolsCount = 0;
-      return {
-        matchedNames: [],
-        content: JSON.stringify({ ok: true, data: { tool: looseResident.name, available: true } }),
-        summary: '查找工具',
-      };
-    }
 
     const candidates = this.discoverableSpecs();
     const catalog = candidates.map(spec => {

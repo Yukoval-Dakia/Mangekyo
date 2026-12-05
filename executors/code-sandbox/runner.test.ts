@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { CodeSandboxInputError, runCodeSandbox } from './index.ts';
 import { buildContainerRunArgs } from './container.ts';
@@ -66,5 +67,13 @@ describe('runCodeSandbox process mode', () => {
     for (const inj of [{ image: '--privileged' }, { image: 'evil image' }, { image: 'evil/../escape' }, { image: '-v' }, { containerName: '--rm=x' }, { containerName: 'bad name' }, { memoryMb: 8 }, { memoryMb: 4096 }]) {
       expect(() => buildContainerRunArgs({ image: 'python:3.13-alpine', containerName: 'probe', memoryMb: 64, ...inj })).toThrow(CodeSandboxInputError);
     }
+  });
+
+  it('container entrypoint.mjs runs python scripts, TS entrypoints, and syntax errors with clean JSON reports', () => {
+    const entry = fileURLToPath(new URL('./entrypoint.mjs', import.meta.url));
+    const invoke = (payload: unknown) => JSON.parse(spawnSync(process.execPath, [entry], { input: JSON.stringify(payload), encoding: 'utf8' }).stdout);
+    expect(invoke({ language: 'python', sourceCode: 'print(int(input()) * 2)', cases: [{ caseId: 'c1', input: '21\n' }] })).toMatchObject({ results: [{ caseId: 'c1', status: 'passed', actualOutput: '42\n', exitCode: 0 }] });
+    expect(invoke({ language: 'typescript', entrypoint: 'solve', sourceCode: 'export function solve(n: string): number { return Number(n) * 3; }', cases: [{ caseId: 'c1', input: '7' }] })).toMatchObject({ results: [{ caseId: 'c1', status: 'passed', actualOutput: '21', exitCode: 0 }] });
+    expect(invoke({ language: 'python', sourceCode: 'def broken(:\n  pass', cases: [{ caseId: 'c1', input: '' }] })).toMatchObject({ compileError: expect.any(String), results: [{ caseId: 'c1', status: 'syntax_error' }] });
   });
 });

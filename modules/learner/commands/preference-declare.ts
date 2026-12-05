@@ -11,9 +11,22 @@ export default defineCommand({
   destructive: true,
   schema: { parse(value: unknown) {
     const input = preferenceDeclareInput(value);
-    return { ...input, teach: (value as { teach?: unknown }).teach === true };
+    const teach = (value as { teach?: unknown }).teach === true;
+    const rawResearch = (value as { research?: unknown }).research;
+    const research = rawResearch === undefined ? teach : rawResearch === true;
+    return { ...input, teach, research };
   } },
-  write: (_ctx, { id, data, teach }): readonly FactWrite[] => [
-    { kind: 'create', id, factType: learnerPreferenceType, data, purpose: teach ? [storagePurpose, 'teaching'] : [storagePurpose] },
+  write: (_ctx, { id, data, teach, research }): readonly FactWrite[] => [
+    {
+      kind: 'create',
+      id,
+      factType: learnerPreferenceType,
+      data,
+      purpose: [
+        storagePurpose,
+        ...(teach ? ['teaching'] : []),
+        ...(research ? ['background-research'] : []),
+      ],
+    },
   ],
 });

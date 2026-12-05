@@ -12,7 +12,7 @@ import type { PythonRead, PythonReadValue } from './python-sdk.ts';
 
 export const hostedReads = ['search_learning', 'open_learning', 'read_context'] as const;
 export const hostedWrites = ['save_page', 'save_question', 'save_belief', 'save_edge', 'manage_activity'] as const;
-export const onDemandTools = ['schedule_followup', 'evolve_graph', 'refresh_living_slots', 'external_source_read', 'save_method_template'] as const;
+export const onDemandTools = ['external_source_read', 'save_method_template'] as const;
 
 export type HostedRead = typeof hostedReads[number];
 export type HostedWrite = typeof hostedWrites[number];
@@ -30,12 +30,25 @@ export function toolFailure(code: ToolErrorCode, message: string, next: { tool: 
   const fields = { ok: false as const, message: toolMessage(message), next, ...(field && { field }) };
   return code === 'not_found' ? { ...fields, code, candidates: [] } : { ...fields, code };
 }
+export type PersistedCalcArtifact = {
+  readonly handle: string;
+  readonly artifactId: string;
+  readonly artifactRev: number;
+  readonly outputSha256: string;
+  readonly producer: 'python_calculation_sandbox';
+  readonly mediaKind: 'table_json' | 'series_json' | 'svg_plot' | 'png_plot';
+  readonly frozenAtIso: string;
+  readonly mediaType: string;
+  readonly url: string;
+  readonly previewSummary?: string;
+};
 export type LearningTools = {
   definitions: Definitions<HostedRead | Exclude<HostedWrite, 'save_belief'>> & Partial<Definitions<OnDemandTool | 'mount_artifact'>>;
   execute(name: HostedTool, args: ToolArgs, context: { step: number; handles: Readonly<Record<string, ResultHandle>>; receiveImage: ReceiveStudyImage; priorRead: Promise<unknown> }): Promise<LearningResult>;
   writeKeys(name: HostedWrite | OnDemandTool | 'mount_artifact', args: ToolArgs): readonly string[];
   preparePython(reads: readonly PythonRead[], step: number): Promise<LearningError | { ok: true; values: readonly PythonReadValue[]; warnings?: readonly LearningError[] }>;
   authorizeHandles(steps: readonly number[], consumerStep: number): Promise<LearningError | { ok: true }>;
+  persistCalcArtifacts?(artifacts: readonly CalculationArtifact[], step: number): Promise<readonly PersistedCalcArtifact[]>;
   onDelivered?(range: DeliveredToolRange): void;
   writes(): readonly WorkspaceWriteReceipt[];
 };
@@ -207,10 +220,10 @@ export function learningHostDefinitions(manageBeliefs: boolean, allowedIntents: 
 export const residentTaskHints: Readonly<Record<string, readonly string[]>> = {
   save_belief: ['记忆', '记住', '牢记', '偏好', '长期', '更正', '忘记', '撤回', 'belief', 'memory', 'remember', 'forget', 'preference'],
   retrieve_memory: ['检索记忆', '查记忆', '旧记忆', 'retrieve'],
-  save_page: ['笔记', '教材', '页面', 'page', 'note'],
+  save_page: ['保存教材', '写教材', '修改教材', 'save_page'],
   save_question: ['题', '题目', '草稿', 'question'],
   save_edge: ['边', '关系', '图谱', 'edge', 'relation'],
-  search_learning: ['搜索', '查找学习', 'search'],
+  search_learning: ['站内搜索', '查找学习', 'search_learning'],
   open_learning: ['打开', '原文', 'open'],
   read_context: ['上下文', '学情', 'context', 'radar', 'management'],
   manage_activity: ['挂载', '作品', 'artifact', 'mount'],
@@ -370,7 +383,20 @@ export function buildLearningToolSpecs(
         : JSON.stringify(await runCalculation(code, values, sdk));
       const res: Awaited<ReturnType<typeof runCalculation>> = JSON.parse(raw);
       if (!res.ok) return { content: formatLearningResult(toolFailure(res.code === 'budget_or_limit' ? 'limit_exceeded' : res.code === 'tool_unavailable' ? 'not_found' : 'invalid_args', res.message, { tool: 'run_calculation', args: {} }, res.field)), summary: '完成 Python 计算', isError: true };
-      const pub = publishLearningWithArchive(ctx.archive, 'run_calculation', ctx.step, formatLearningResult({ ok: true, data: { text: res.text }, ...(sel.warnings && { warnings: sel.warnings }) }), res.artifacts);
+      const persisted = res.artifacts?.length && host.persistCalcArtifacts
+        ? await host.persistCalcArtifacts(res.artifacts, ctx.step).catch(() => [])
+        : [];
+      const pub = publishLearningWithArchive(
+        ctx.archive,
+        'run_calculation',
+        ctx.step,
+        formatLearningResult({
+          ok: true,
+          data: { text: res.text, ...(persisted.length ? { calcArtifacts: persisted } : {}) },
+          ...(sel.warnings && { warnings: sel.warnings }),
+        }),
+        res.artifacts,
+      );
       onMeta?.(ctx.callId, { ...(pub.preview ? { preview: pub.preview } : {}), ...(pub.delivery ? { delivery: pub.delivery } : {}) });
       return { ...pub, summary: '完成 Python 计算' };
     },

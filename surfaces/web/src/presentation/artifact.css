@@ -404,3 +404,92 @@
 .calc-drift-reason {
   opacity: 0.9;
 }
+
+.calc-artifact-visuals {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.calc-artifact-figure {
+  margin: 0;
+  padding: 10px;
+  border-radius: var(--radius-md, 14px);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: grid;
+  gap: 6px;
+}
+
+.calc-artifact-img-btn {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+  text-align: left;
+  width: 100%;
+}
+
+.calc-artifact-figure.is-zoomed .calc-artifact-img-btn {
+  cursor: zoom-out;
+}
+
+.calc-artifact-img {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  width: auto;
+  height: auto;
+  border-radius: 10px;
+  object-fit: contain;
+}
+
+.calc-artifact-figure.is-zoomed .calc-artifact-img {
+  max-height: 82vh;
+  width: 100%;
+}
+
+.calc-artifact-caption,
+.calc-artifact-fallback {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.calc-artifact-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm, 10px);
+  background: var(--surface);
+}
+
+.calc-artifact-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.calc-artifact-table th,
+.calc-artifact-table td {
+  padding: 6px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+}
+
+.calc-artifact-table th {
+  font-weight: 640;
+  background: var(--surface-container-low);
+}
+
+.calc-artifact-series {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm, 10px);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 12px;
+  overflow-x: auto;
+  max-height: 240px;
+}

@@ -1,5 +1,6 @@
 import type { PythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import type { CommandHooks, Db } from '../../kernel/src/host-api.ts';
+import type { CodeSandboxRunner } from '../../modules/activity/code-sandbox-assessment.ts';
 import type { ClassroomOperation } from '../../modules/activity/classroom.ts';
 import {
   parseWorkbookAttachmentMultipart, workbookAttachmentErrorStatus, workbookAttachmentFileLimit,
@@ -8,6 +9,7 @@ import { ridingReview } from '../../modules/activity/workbook-views.ts';
 import { readJsonBody, RequestError, runAbortable, sendJson, type RoutePack } from '../host-core/endpoint-kit.ts';
 import { readBody } from '../host-core/intake.ts';
 import { studyMethodRoutePack } from '../host-core/study-method.ts';
+import { readCalcArtifactById } from './calc-artifacts.ts';
 import type { openCapturePapers } from './capture-papers.ts';
 import { factId as classroomFactId, type openClassrooms } from './classroom.ts';
 import { examPacingRoutePack, type ExamPacingDeriver } from './exam-pacing.ts';
@@ -62,6 +64,7 @@ export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDep
     offline('/api/papers/:ulid/attempts/:ulid/corrections', (input, wm, [p, a]) => workbook.correct(p!, a!, input, wm));
     offline('/api/papers/:ulid(?:/attempts/:ulid)?/takeaways(?:/(open|display|undo))?', (input, _wm, [p, a, action]) =>
       takeaways.mutate(p!, a, (action ?? 'save') as 'save' | 'open' | 'display' | 'undo', input));
+    postOne('/api/papers/:ulid/help-exposure', (id, input) => takeaways.recordHintExposure(id, input));
     get('/api/papers/:ulid/attempts/:ulid/takeaways/:item', ([paperId, attemptId, itemId]) => takeaways.read(paperId!, attemptId!, itemId!));
     get('/api/papers/:ulid(?:/(print|pre-submit-pitfalls))?', ([id, op]) =>
       op === 'print' ? workbook.sheet(id!) : op ? workbook.preSubmitPitfalls(id!) : workbook.get(id!));
@@ -111,15 +114,27 @@ export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDep
       classrooms.mutate(classroomFactId(id!), op as ClassroomOperation, input));
 
     postOne('/api/sessions/:ulid/artifact-actions', (id, input) => actOnArtifact(db, id, input));
+    raw('GET', '/api/calc-artifacts/:ulid', async (_req, res, [id]) => {
+      const artifact = await readCalcArtifactById(db, id!);
+      res.setHeader('Cache-Control', 'private, immutable');
+      res.setHeader('X-Calc-Output-Sha256', artifact.outputSha256);
+      if (artifact.buffer) {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', artifact.mediaType);
+        res.end(artifact.buffer);
+        return;
+      }
+      sendJson(res, 200, artifact.json ?? {});
+    });
   };
 }
 
 /** Composite W5 route pack (workbook appeals + study methods + exam pacing) for server & w5-host tests. */
 export function w5RoutePack(
   db: Db,
-  deps: { readonly pythonHost?: { derive: ExamPacingDeriver }; readonly hooks?: CommandHooks } = {},
+  deps: { readonly pythonHost?: { derive: ExamPacingDeriver }; readonly hooks?: CommandHooks; readonly runCodeSandbox?: CodeSandboxRunner } = {},
 ): RoutePack {
-  const appeals = workbookAppealRoutePack(db, deps.hooks);
+  const appeals = workbookAppealRoutePack(db, deps.hooks, deps.runCodeSandbox ? { runCodeSandbox: deps.runCodeSandbox } : {});
   const studyMethods = studyMethodRoutePack(db);
   const examPacing = examPacingRoutePack(db, deps.pythonHost ? { pythonHost: deps.pythonHost } : {});
   return kit => {

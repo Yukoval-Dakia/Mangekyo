@@ -1,4 +1,4 @@
-import type { BankAnswerRowWire } from '@mangekyo/kernel';
+import type { BankAnswerRowWire, FactId, Json, Revision } from '@mangekyo/kernel';
 import type { AnswerSlot, AssessmentAnswerValue, AssessmentCriterion, AssessmentEvaluatorRef } from './assessment-values.ts';
 import {
   absRational, addRationals, compareRationals, fields, list, rationalOf, rationalToNumber, record, subtractRationals, type Rational,
@@ -158,6 +158,29 @@ function comparableAnswer(value: unknown): AssessmentAnswerValue | null {
           ids.some(id => typeof id !== 'string' || !id) || new Set(ids).size !== ids.length) return null;
       return { kind: 'structured', value: { kind: structured.kind, ids: ids as string[] } };
     }
+    if (row.kind === 'trace') {
+      fields(row, 'kind', 'steps', 'ref');
+      if (row.steps !== undefined && row.ref !== undefined) return null;
+      if (row.steps !== undefined) {
+        const rawSteps = list(row.steps);
+        if (!rawSteps.length) return null;
+        const steps: { readonly step: string; readonly value?: Json }[] = [];
+        for (const entry of rawSteps) {
+          const item = record(entry);
+          fields(item, 'step', 'value');
+          if (typeof item.step !== 'string' || !item.step.trim()) return null;
+          steps.push(item.value === undefined ? { step: item.step } : { step: item.step, value: item.value as Json });
+        }
+        return { kind: 'trace', steps };
+      }
+      if (row.ref !== undefined) {
+        const ref = record(row.ref);
+        fields(ref, 'id', 'rev');
+        if (typeof ref.id !== 'string' || !ref.id || typeof ref.rev !== 'number' || !Number.isSafeInteger(ref.rev) || ref.rev < 1) return null;
+        return { kind: 'trace', ref: { id: ref.id as FactId, rev: ref.rev as Revision } };
+      }
+      return null;
+    }
   } catch {
     return null;
   }
@@ -221,6 +244,17 @@ function answersEqual(expected: AssessmentAnswerValue, actual: AssessmentAnswerV
     if ((left.kind !== 'selection' && left.kind !== 'breaks') || left.kind !== right.kind || !Array.isArray(left.ids)) return false;
     return selectionEqual(left.ids, right.ids);
   }
+  if (expected.kind === 'trace' && actual.kind === 'trace') {
+    if (expected.steps && actual.steps) {
+      if (expected.steps.length !== actual.steps.length) return false;
+      return expected.steps.every((exp, i) => {
+        const act = actual.steps![i]!;
+        const sameStep = exp.step.trim().replace(/\s+/gu, ' ') === act.step.trim().replace(/\s+/gu, ' ');
+        return sameStep && JSON.stringify(exp.value ?? null) === JSON.stringify(act.value ?? null);
+      });
+    }
+    return Boolean(expected.ref && actual.ref && expected.ref.id === actual.ref.id && expected.ref.rev === actual.ref.rev);
+  }
   return false;
 }
 
@@ -228,7 +262,7 @@ export function validateMultiSchemeBest(criterion: AssessmentCriterion, slots?: 
   const { schemes } = readMultiSchemeRule(criterion);
   if (slots !== undefined) {
     const kinds = declaredSlotKinds(criterion, slots);
-    if (kinds.some(kind => kind === 'attachment' || kind === 'trace')) throw new Error('多方案择优评估不支持附件或轨迹字段。');
+    if (kinds.some(kind => kind === 'attachment')) throw new Error('多方案择优评估不支持附件字段。');
     if (schemes.some(scheme => scheme.answers.some((answer, index) => answer.kind !== kinds[index]))) throw new Error('方案作答类型须与声明的作答字段一致。');
   }
 }

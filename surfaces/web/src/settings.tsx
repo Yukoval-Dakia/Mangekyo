@@ -650,7 +650,6 @@ function SearchSettings({ draft, onChange }: { draft: SettingsDraft; onChange: (
           aria-labelledby="settings-search-label"
           aria-describedby="settings-search-description"
           checked={draft.allowSearch}
-          disabled={draft.removeExaKey}
           onChange={event => onChange({ ...draft, allowSearch: event.target.checked })}
         />
       </label>

@@ -8,6 +8,7 @@ import { recordCompletedEffect } from '../../kernel/src/work/index.ts';
 import { isLocalZeroCostProvider } from '../../executors/teaching/authoring-shared.ts';
 import { buildManualOnboardingPlan, parseOnboardingInput, runOnboardingSkill } from '../../executors/teaching/skills/onboarding-skill.ts';
 import { configureResearch, researchPurpose } from '../../modules/companion/research.ts';
+import { declarePreferenceCommand } from '../../modules/learner/preference-values.ts';
 import { knowledgeNameId } from '../../modules/content/knowledge-entity.ts';
 import { setStudyGoal } from '../../modules/plan/goal-values.ts';
 import { planRule } from '../../modules/plan/rules.ts';
@@ -35,9 +36,9 @@ const hasConfiguredModel = (p: ProviderSettings | undefined) => Boolean(
   )),
 );
 
-export function openOnboarding(db: Db, modules: { plan: LoadedModule; content: LoadedModule; companion: LoadedModule }, options: Options = {}) {
+export function openOnboarding(db: Db, modules: { plan: LoadedModule; content: LoadedModule; companion: LoadedModule; learner?: LoadedModule }, options: Options = {}) {
   const host = studioHost(db);
-  const send = host.boundHandler([modules.plan, modules.content, modules.companion], options.hooks ?? createStudioCommandHooks());
+  const send = host.boundHandler([modules.plan, modules.content, modules.companion, ...(modules.learner ? [modules.learner] : [])], options.hooks ?? createStudioCommandHooks());
   const loadProvider = options.loadProvider ?? (() => loadSettings('onboarding'));
   const now = options.now ?? (() => new Date());
   const authorize = options.authorizeModel ?? (async () => {
@@ -60,7 +61,7 @@ export function openOnboarding(db: Db, modules: { plan: LoadedModule; content: L
           readOnboardingAssetCounts(tx, ['discipline', 'concept', 'question']),
           readOnboardingGoalAndExamCount(tx),
           listActiveFactsByTypes(tx, { types: ['activity.studyGoal'], purpose: 'storage', limit: 500 }),
-          listActiveFactsByTypes(tx, { types: ['companion.memory'], purpose, limit: 500 }),
+          listActiveFactsByTypes(tx, { types: ['companion.memory', 'learner.preference'], purpose, limit: 500 }),
         ]);
         const m = Object.fromEntries(rows.map(r => [r.kind, r.total]));
         return {
@@ -180,10 +181,22 @@ export function openOnboarding(db: Db, modules: { plan: LoadedModule; content: L
           return { rev: r?.current_rev ?? 0, retracted: Boolean(r && r.retracted_rev !== null) };
         }));
         const [mem, res] = await Promise.all([readRev(memoryId), readRev(researchSettingsId)]);
+        const routeEndpoint = provider?.baseUrl || 'http://127.0.0.1:3425/v1';
+        const routeProviderId = provider?.activeProviderId || 'default';
+        const routeProtocol = provider?.protocol === 'anthropic' ? 'anthropic' : 'openai';
         await run('companion.saveMemory', `mem:${mem.rev}`, {
           id: memoryId, revision: mem.rev,
-          data: { text: plan.companionMemo, endpoint: 'onboarding', providerId: 'onboarding', protocol: 'openai' },
+          data: { text: plan.companionMemo, endpoint: routeEndpoint, providerId: routeProviderId, protocol: routeProtocol },
         }, 'companion.memory', memoryId, mem.rev, purpose, mem.retracted);
+        if (modules.learner && plan.companionMemo.trim()) {
+          const prefId = mkId('pref', 'memo');
+          await run(declarePreferenceCommand, 'pref:memo', {
+            id: prefId,
+            data: { text: plan.companionMemo.trim(), tags: ['onboarding'], scope: {} },
+            teach: true,
+            research: true,
+          }, 'learner.preference', prefId, 0, purpose);
+        }
         if (res.rev === 0) {
           await run(configureResearch, 'research', { id: researchSettingsId, revision: 0, enabled: true }, 'companion.researchSettings', researchSettingsId, 0, researchPurpose).catch(() => {});
         } else if (res.retracted) {

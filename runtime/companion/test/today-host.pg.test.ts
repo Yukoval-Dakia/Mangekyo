@@ -55,9 +55,10 @@ studioPgTest('已提交试卷的未订正错题流向今天、订正后退场、
   expect((await today()).items.every(item => !item.candidate.id.startsWith('correction:'))).toBe(true);
 });
 
-studioPgTest('empty no-model today omits builtin pack by default, enables it with debugPack=1, and yesterday completion resumes', async db => {
+studioPgTest('empty today enables builtin pack when noModel probe is true or debugPack=1, omits when model available, and yesterday completion resumes', async db => {
   const [activity, plan] = await loadStudioTestModules('activity', 'plan');
-  const organizer = openOrganizer(db, activity, plan, hooks, undefined, async () => true);
+  let modelUnavailable = false;
+  const organizer = openOrganizer(db, activity, plan, hooks, undefined, async () => modelUnavailable);
   const today = (opts?: { lastOpenedAt?: string; debugPack?: boolean }) =>
     organizer.today(new URLSearchParams({
       timeZone: 'UTC',
@@ -68,6 +69,11 @@ studioPgTest('empty no-model today omits builtin pack by default, enables it wit
   const defaultEmpty = await today();
   expect(defaultEmpty.items).toEqual([]);
   expect(defaultEmpty.protectedItems).toEqual([]);
+
+  modelUnavailable = true;
+  const noModelToday = await today();
+  expect(noModelToday.items[0]?.candidate.id.startsWith('pack/')).toBe(true);
+  modelUnavailable = false;
 
   const packCandidate = (await today({ debugPack: true })).items[0]?.candidate;
   expect(packCandidate?.open).toMatchObject({ kind: 'pack', rev: 1 });

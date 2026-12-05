@@ -14,6 +14,7 @@ import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { organizerNote, organizerNoteType, projectLegacyTextbookNote as legacyView } from '../../modules/activity/organizer-values.ts';
 import { sourceReference } from '../../modules/activity/source-values.ts';
 import { parseTextbookPulseClaim, textbookPulseClaimMatches } from '../../modules/activity/textbook-pulse-evidence.ts';
+import { listMemoryHolds } from '../../modules/companion/memory-keypoints.ts';
 import { readMistakeCrystals, withMistakeCrystals } from '../../modules/companion/mistake-crystal-read.ts';
 import { editSequence, key, pageId, revision } from '../../modules/content/parse.ts';
 import { buildAuthoredTextbookCommands } from '../../modules/content/textbook-authoring.ts';
@@ -36,6 +37,7 @@ import { parseRequest, purpose as teaching, studioHost, studioLearner } from '..
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../host-core/record-flow.ts';
 import type { ExternalSourceCheck } from '../../kernel/src/host-api.ts';
 import { checkStudioExternalFact, confirmExternalSourceRead } from '../host-core/external-source-host.ts';
+import { createLearnerContextAssembler } from './learner-context.ts';
 import { resolveSource } from './source-read.ts';
 import { readTextbookMinefield } from './textbook-minefield.ts';
 import { textbookMasteryPulse, type TextbookPulseHost } from './textbook-pulse.ts';
@@ -391,7 +393,24 @@ export function openTextbook(
       const resolution = (await resolveAuthorizedProvider({ task: 'authoring', loadProvider: authoring?.loadProvider }))!;
       const { context, witnesses, snapshots } = await hostFor(learner).snapshot(async tx => {
         const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: teaching, maySend: resolution.maySend });
-        const ctx = withMistakeCrystals((await readMistakeCrystals(tx, resolution.maySend)).crystals, buildConceptAuthoringContext({ ...(topic ? { topic } : {}), ...(conceptId ? { conceptId } : {}), mode }, snap));
+        const [heldFactIds, assembledContext, mistakeCrystals] = await Promise.all([
+          listMemoryHolds(tx),
+          createLearnerContextAssembler(tx).assemble({
+            surface: mode === 'cheatsheet' ? 'textbook_cheatsheet' : 'textbook_full',
+            privacyProfile: 'standard',
+            purposeMask: [teaching],
+            ...(topic ? { query: topic } : {}),
+            ...(conceptId ? { anchorIds: [conceptId] } : {}),
+            recipientCheck: async fact => resolution.maySend(fact),
+            now: new Date().toISOString(),
+            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
+          }),
+          readMistakeCrystals(tx, resolution.maySend),
+        ]);
+        const ctx = withMistakeCrystals(
+          mistakeCrystals.crystals,
+          buildConceptAuthoringContext({ ...(topic ? { topic } : {}), ...(conceptId ? { conceptId } : {}), mode }, snap, { heldFactIds, assembledContext }),
+        );
         if (!ctx.hasSufficientBasis) throw new RequestError(404, '当前还没有足够的学习资料或练习记录作为教材依据。', 'no_sufficient_basis');
         const witnessIds = [...ctx.witnessFactIds, ...(ctx.concept ? [ctx.concept.id] : []), ...ctx.sourceSnippets.map(s => s.id)];
         return { context: ctx, snapshots, witnesses: authoringWitnesses(snapshots, witnessIds) };

@@ -33,6 +33,7 @@ import {
   validateWorkbookRubricPreSend, validateWorkbookRubricRoute, workbookFactIdOf, type WorkbookErrorChecks,
 } from '../../modules/activity/workbook-operations.ts';
 import { recordWorkbookPresentationCommand } from '../../modules/activity/workbook-presentation.ts';
+import { loadPaperHintsAndTakeaways } from './takeaway.ts';
 import {
   workbookPaperType, workbookQuestionsView, type WorkbookAttemptView, type WorkbookDetail,
   type WorkbookPaper, type WorkbookSummary,
@@ -198,9 +199,15 @@ export function openWorkbook(db: Db, activity: LoadedModule, {
         projectQuestions: capsules.questions(tx),
         formalAssessment: (frozen, ref) => formalAssessment(tx, frozen, ref),
       }) as WorkbookDetailWithAssessment;
+      const extraHints = await loadPaperHintsAndTakeaways(tx, paperId, detail.questions);
+      const detailWithHints = {
+        ...detail,
+        ...(Object.keys(extraHints.l0Sources).length ? { l0Sources: extraHints.l0Sources } : {}),
+        ...(Object.keys(extraHints.hintLadders).length ? { hintLadders: extraHints.hintLadders } : {}),
+      } as WorkbookDetailWithAssessment;
       const bundles = new Map<string, AuthorizedExamTimeValueBundle>();
-      if (!detail.sealedPractice) {
-        for (const attempt of detail.attempts) {
+      if (!detailWithHints.sealedPractice) {
+        for (const attempt of detailWithHints.attempts) {
           if (attempt.paperRev !== undefined) {
             const bundle = await openWorkbookExamTimeValueBundle(tx, paperId, factId(attempt.id), (release, attemptRef, epochs) =>
               readWorkbookAssessment(tx, release, attemptRef, epochs),
@@ -209,7 +216,7 @@ export function openWorkbook(db: Db, activity: LoadedModule, {
           }
         }
       }
-      return { detail, bundles };
+      return { detail: detailWithHints, bundles };
     });
     if ('issued' in gathered) return gathered.issued;
     if (gathered.detail.sealedPractice) return gathered.detail;

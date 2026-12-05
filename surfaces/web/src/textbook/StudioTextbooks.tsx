@@ -14,7 +14,8 @@ import {
 import { AuthoringFeedback } from '../AuthoringFeedback';
 import { Icon } from '../icons';
 import { ReadState, useResource } from '../workspace';
-import { TextbookWorkspace, textbookLink, type Page, type Transport } from './index';
+import { Disclosure } from '../components/Disclosure';
+import { TextbookWorkspace, textbookLink, type Block, type Page, type Slots, type Transport } from './index';
 
 import { pulseRows } from './pulse-projection';
 import { PageProposals } from './ProposalReview';
@@ -47,7 +48,11 @@ const transport: Transport = {
       body: JSON.stringify({ ...request, requestId: id + '-' + clientEditSeq }),
     });
     const result = await response.json();
-    if (response.status === 409 && result.current && result.originalEdit?.clientEditSeq === clientEditSeq)
+    if (
+      response.status === 409 &&
+      result.current &&
+      (result.originalEdit?.clientEditSeq === undefined || result.originalEdit.clientEditSeq === clientEditSeq)
+    )
       return { kind: 'conflict', clientEditSeq, page: result.current };
     if (!response.ok) throw new Error(result.error || '教材保存失败。');
     if (result.id !== id || result.clientEditSeq !== clientEditSeq || result.expectedRev !== request.expectedRev)
@@ -150,14 +155,106 @@ export default function StudioTextbooks({ editor, openGoal }: { editor: boolean;
       setBusy(false);
     }
   }
+  function renderBlockResource(page: Page, block: Block) {
+    const body = block.body as Record<string, unknown>;
+    if (body.kind === 'image') {
+      const targetId = (body.source as { fact?: { id?: string } } | undefined)?.fact?.id
+        ?? (body.assetId as string | undefined);
+      return targetId ? (
+        <div className="tb-embed-resource">
+          <img
+            src={`/api/calc-artifacts/${encodeURIComponent(targetId)}`}
+            alt={typeof body.alt === 'string' ? body.alt : '教材插图'}
+            className="calc-artifact-img"
+            loading="lazy"
+            onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
+          />
+          <a className="text-button" href={`/materials/records/${encodeURIComponent(targetId)}`}>
+            查看原图记录
+          </a>
+        </div>
+      ) : (
+        <a className="text-button" href={`/materials/records/${encodeURIComponent(page.id)}`}>查看关联材料</a>
+      );
+    }
+    if (body.kind === 'reference') {
+      const targetId = (body.target as { fact?: { id?: string } } | undefined)?.fact?.id;
+      return targetId ? (
+        <a className="text-button" href={`/materials/records/${encodeURIComponent(targetId)}`}>
+          打开引用记录
+        </a>
+      ) : (
+        <a className="text-button" href={`/materials/records/${encodeURIComponent(page.id)}`}>查看来源记录</a>
+      );
+    }
+    if (body.kind === 'related') {
+      const ids = Array.isArray(body.allOf)
+        ? body.allOf.map((c: unknown) => (typeof c === 'string' ? c : (c as { id?: string })?.id)).filter(Boolean)
+        : [];
+      return (
+        <a className="text-button" href={ids[0] ? `/materials/records/${encodeURIComponent(String(ids[0]))}` : '/materials'}>
+          查看关联{body.target === 'work' ? '旧作' : '题目'}（{ids.length}）
+        </a>
+      );
+    }
+    return null;
+  }
+
+  const textbookSlots: Slots = {
+    review: page => <PageProposals key={page.id} id={page.id} />,
+    practice: page =>
+      page.purpose?.some(value => value === 'teaching' || value === 'all')
+        ? <RecordQuestionLink kind="page" record={page} />
+        : <p className="field-help">尚未进入伴学范围。可在「学习设置 → 访问与授权」统一核对学习记录开放状态。</p>,
+    revisions: (page, open) => {
+      const versions = Array.from({ length: Math.min(page.rev, 12) }, (_, idx) => page.rev - idx);
+      return (
+        <Disclosure className="tb-popover" variant="inline" summary={`版本历史 (v${page.rev})`}>
+          <div className="tb-menu tb-revisions">
+            <button type="button" onClick={() => open({ id: page.id })}>
+              最新当前版 (v{page.rev})
+            </button>
+            {versions.map(v => (
+              <button key={v} type="button" onClick={() => open({ id: page.id, rev: v })}>
+                固定版本 v{v}
+              </button>
+            ))}
+          </div>
+        </Disclosure>
+      );
+    },
+    receipts: page => (
+      <Disclosure className="tb-receipt" summary={`页面版本与授权回执 · v${page.rev}`}>
+        <p>
+          页标识 <code>{page.id.slice(-8)}</code> · 当前版次 v{page.rev}
+          {page.accessEpoch ? ` · 授权纪元 #${page.accessEpoch}` : ''}
+        </p>
+        <p>
+          已授权用途：{page.purpose?.length ? page.purpose.join('、') : '仅存储（storage）'}
+        </p>
+        <a className="text-button" href={`/materials/records/${encodeURIComponent(page.id)}`}>
+          查看完整记录与流向
+        </a>
+      </Disclosure>
+    ),
+    resource: renderBlockResource,
+    backlinks: (page, block) => (
+      <a href={`/materials/records/${encodeURIComponent(page.id)}?block=${encodeURIComponent(block.id)}`}>
+        查看关联与反链
+      </a>
+    ),
+    reportError: (page, block) => (
+      <a href={`/companion?record=${encodeURIComponent(`page:${page.id}:${page.rev}`)}&block=${encodeURIComponent(block.id)}`}>
+        反馈此块有误 / 问同伴
+      </a>
+    ),
+  };
+
   if (editor) return <>
     <a className="back-link" href="/textbooks">‹ 教材列表</a>
     <ReadState resource={index} />
     {shelf && <TextbookWorkspace chapters={[{ title: '我的教材页', pages: shelf.pages }]}
-      initialPage={shelf.pages[0]?.id ?? ''} draftScope="studio" transport={transport} slots={{review: page => <PageProposals key={page.id} id={page.id} />, practice: page =>
-        page.purpose?.some(value => value === 'teaching' || value === 'all')
-          ? <RecordQuestionLink kind="page" record={page} />
-          : <p className="field-help">尚未进入伴学范围。可在「学习设置 → 访问与授权」统一核对学习记录开放状态。</p>}} />}
+      initialPage={shelf.pages[0]?.id ?? ''} draftScope="studio" transport={transport} slots={textbookSlots} />}
   </>;
 
   const filters = [...new Set(shelf?.pages.flatMap(page => [page.subject, forms[page.form ?? 'note']]).filter((item): item is string => Boolean(item)) ?? [])];

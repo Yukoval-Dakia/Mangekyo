@@ -91,6 +91,45 @@ export async function completeIntakeWorkCommand(
   });
 }
 
+export async function listErasureRequests(db: Db): Promise<{
+  readonly items: readonly {
+    readonly requestId: string;
+    readonly rootId: string;
+    readonly expectedRev: number;
+    readonly generation: string;
+    readonly objectRemoved: boolean;
+    readonly status: 'completed' | 'removing_object';
+  }[];
+}> {
+  const rows = await db.snapshot({ learner: studioLearner }, async tx => {
+    const { rows } = await tx.query<{
+      request_id: string;
+      root_id: string;
+      expected_rev: number;
+      generation: string;
+      object_removed: boolean;
+    }>(
+      `SELECT request_id, root_id, expected_rev, generation::text AS generation, object_removed
+       FROM erasure_requests
+       WHERE learner_id=$1
+       ORDER BY generation DESC
+       LIMIT 100`,
+      [studioLearner],
+    );
+    return rows;
+  });
+  return {
+    items: rows.map(row => ({
+      requestId: row.request_id,
+      rootId: row.root_id,
+      expectedRev: row.expected_rev,
+      generation: row.generation,
+      objectRemoved: Boolean(row.object_removed),
+      status: row.object_removed ? 'completed' : 'removing_object',
+    })),
+  };
+}
+
 export function openIntakeLifecycle(db: Db, removeObject: (id: FactId) => Promise<void>) {
   const host = studioHost(db);
   return {
@@ -104,7 +143,20 @@ export function openIntakeLifecycle(db: Db, removeObject: (id: FactId) => Promis
       return eraseOriginal(db, host.scope, { actor: 'learner', confirmed: true, requestId: commandId(stableId('erase-intake', requestKey)), root, expectedRev: rev }, async tx => {
         const read = host.read(tx, intakePurpose);
         const material = await read.fact(root, { mode: 'following' });
-        const doc = material.type === captureSourceType ? undefined : await read.fact(intakeIdFor(root), { mode: 'following' });
+        const doc = material.type === captureSourceType
+          ? undefined
+          : await read.fact(intakeIdFor(root), { mode: 'following' }).catch(() => undefined);
+        const plainFactErasureTypes = new Set([
+          'activity.studyTurn',
+          'content.textbookPage',
+          'activity.workbookPaper',
+          'activity.workbookAttempt',
+          'activity.organizerNote',
+        ]);
+        if (plainFactErasureTypes.has(material.type) || (material.type === materialType && !doc)) {
+          if (material.ref.rev !== rev) throw new LifecycleError(409, '记录已更新，请刷新后重试擦除。');
+          return { ids: [root], commandTypes: [] };
+        }
         const sourcePlan = planIntakeErasureTarget(root, rev, { type: material.type, rev: material.ref.rev, value: material.value },
           doc && { id: doc.ref.id, type: doc.type, rev: doc.ref.rev, value: doc.value });
         if (sourcePlan.kind === 'conflict') throw new LifecycleError(409, sourcePlan.message);

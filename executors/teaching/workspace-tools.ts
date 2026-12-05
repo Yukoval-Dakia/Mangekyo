@@ -107,8 +107,9 @@ export const workspaceDefinitions = [
   tool('record_observation', '从本轮已打开的原答记录一条可撤回的推断。evidence_refs 使用读回的引用或记录 id。', {
     title: text, text, evidence_refs: {...strings, minItems: 1, maxItems: openLearningLimit},
   }, ['title','text','evidence_refs']),
-  tool('save_page', '新建教材传 title 与 content 或 blocks。修改先用 open_learning 打开教材页或指定块，再传 ref（页 id、sourceRef JSON 或 current_page）、expected_rev 与 patch。target 是块 id；insert_after 另传新 block_id；replace_anchor 传恰好出现一次的原文 anchor 与替换 content。links 使用本轮实际打开的来源 id。本人编辑过的页返回可选差异，尚未应用。', {
+  tool('save_page', '新建教材传 title 与 content 或 blocks。修改先用 open_learning 打开教材页或指定块，再传 ref（页 id、sourceRef JSON 或 current_page）、expected_rev 与 patch。target 是块 id；insert_after 另传新 block_id；replace_anchor 传恰好出现一次的原文 anchor 与替换 content。links 使用本轮实际打开的来源 id。insert_artifacts 可传本轮 @calc_* 句柄将验算图表或摘要插入教材。本人编辑过的页返回可选差异，尚未应用。', {
     title:text, content:text, tags:strings, links:{...strings,maxItems:openLearningLimit}, ref:text, expected_rev:integer,
+    insert_artifacts:{...strings, maxItems:16},
     blocks:{type:'array',minItems:1,maxItems:64,items:{type:'object',required:['id','parentId','body'],additionalProperties:false,
       properties:{id:text,parentId:{type:['string','null']},body:textbookBlockBody}}},
     patch:{type:'array',minItems:1,maxItems:24,items:{type:'object',required:['op','target'],additionalProperties:false,properties:{

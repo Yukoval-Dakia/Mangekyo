@@ -15,7 +15,8 @@ export type ArchetypeClusterArchetypeInput = {
 export type ArchetypeClusterEdgeInput = {
   readonly id?: FactId; readonly kind: 'instance_of' | 'canonical_archetype' | 'variant_of' | 'targets_concept';
   readonly fromId: FactId; readonly toId: FactId; readonly familyId?: string;
-  readonly changed?: readonly string[]; readonly retracted?: boolean;
+  readonly changed?: readonly string[]; readonly preserved?: readonly string[];
+  readonly relation?: string; readonly spoilsNext?: boolean; readonly retracted?: boolean;
 };
 export type ArchetypeClusterMember = {
   readonly id: FactId; readonly title: string; readonly mastery: ArchetypeFoldingMastery;

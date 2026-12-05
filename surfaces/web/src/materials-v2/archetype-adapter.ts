@@ -348,12 +348,10 @@ function resolveRepresentative(
       };
       matchedRepresentative = mergedMember;
       const blocked = rawRep.practiceEligible === false || rawRep.canPractice === false;
+      const eligibleHandle = !blocked && matchedMember.practiceEligible && (Boolean(mergedPractice) || Boolean(mergedRef));
       if (
-        !blocked &&
-        matchedMember.practiceEligible &&
-        (Boolean(mergedPractice) || Boolean(mergedRef)) &&
-        isUnsteadyMastery(repMastery) &&
-        isUnsteadyMastery(matchedMember.mastery)
+        eligibleHandle &&
+        (isUnsteadyMastery(repMastery) || (repMastery === 'unknown' && counts.unsteady === 0))
       ) {
         return {
           representativeMember: mergedMember,
@@ -365,6 +363,16 @@ function resolveRepresentative(
         return { representativeMember: mergedMember, representativeStatus: 'unknown_only' };
       }
     }
+  }
+  const eligibleCandidate =
+    members.find((m) => m.practiceEligible && (Boolean(m.practice) || Boolean(m.questionRef)) && isUnsteadyMastery(m.mastery)) ??
+    members.find((m) => m.practiceEligible && (Boolean(m.practice) || Boolean(m.questionRef)) && m.mastery === 'unknown');
+  if (eligibleCandidate) {
+    return {
+      representativeMember: matchedRepresentative ?? eligibleCandidate,
+      actionableRepresentative: eligibleCandidate,
+      representativeStatus: 'actionable',
+    };
   }
   const fallbackRep = matchedRepresentative ?? members[0];
   const status: RepresentativeStatus =

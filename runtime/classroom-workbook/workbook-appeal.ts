@@ -12,6 +12,9 @@ import { runEffect } from '../../kernel/src/work/index.ts';
 import type { AssessmentResult } from '../../modules/activity/assessment-values.ts';
 import { allAssessments } from '../../modules/activity/learning-attempt-read.ts';
 import {
+  evaluateCodeSandboxCriterion, type CodeSandboxRunner,
+} from '../../modules/activity/code-sandbox-assessment.ts';
+import {
   evaluateBankCriterion, frozenWorkbookSubmission, isCodeTestSuiteCriterion, isLocalQuestionCriterion,
 } from '../../modules/activity/question-assessment.ts';
 import { matchingRubricAssessment, scoredFormalOutcome } from '../../modules/activity/workbook-assessment-values.ts';
@@ -108,7 +111,11 @@ function appealView(fact: FactSnapshot, appeal: Appeal, attemptRev: number, mess
   };
 }
 
-export function openWorkbookAppealHost(db: Db, hooks: CommandHooks = createStudioCommandHooks()) {
+export function openWorkbookAppealHost(
+  db: Db,
+  hooks: CommandHooks = createStudioCommandHooks(),
+  options: { readonly runCodeSandbox?: CodeSandboxRunner } = {},
+) {
   const host = openStudioEndpointHost(db, error => (isExternalSourceUnconfirmed(error)
     ? { status: 503, message: '暂时无法核对外部来源，请稍后重试。' }
     : undefined));
@@ -254,13 +261,29 @@ export function openWorkbookAppealHost(db: Db, hooks: CommandHooks = createStudi
     return { attemptRef, source: 'feedback', verdict: feedback.result, feedback: feedback.explanation ?? '' } satisfies PriorWorkbookAssessment;
   }
 
-  function localEvaluation(item: Awaited<ReturnType<typeof loadItem>>): Evaluation | undefined {
+  async function localEvaluation(item: Awaited<ReturnType<typeof loadItem>>): Promise<Evaluation | undefined> {
     const { attempt, attemptRef, question, feedback } = item;
     const release = attempt.paper.assessmentRelease;
     const rule = release?.items.find(entry => entry.itemId === question.id);
     if (question.kind === 'bank' && release && rule && rule.criteria.every(isLocalQuestionCriterion)) {
-      if (rule.criteria.some(isCodeTestSuiteCriterion)) return { verdict: 'pending', feedback: '待按原规则重新运行代码沙箱。', model: 'code-sandbox' };
       const submission = frozenWorkbookSubmission(release, attemptRef, attempt.answers, attempt.questionAttachments);
+      if (rule.criteria.some(isCodeTestSuiteCriterion)) {
+        if (!options.runCodeSandbox) {
+          return { verdict: 'pending', feedback: '当前未配置代码沙箱，暂无法按原规则重新运行测试。', model: 'code-sandbox' };
+        }
+        const outcomes = [];
+        for (const criterion of rule.criteria) {
+          outcomes.push(
+            isCodeTestSuiteCriterion(criterion)
+              ? await evaluateCodeSandboxCriterion(rule, criterion, submission, options.runCodeSandbox)
+              : evaluateBankCriterion(rule, criterion, submission),
+          );
+        }
+        const score = scoredFormalOutcome(attempt.paper, question.id, outcomes);
+        if (!score) return { verdict: 'pending', feedback: '代码沙箱重跑未产出完整可核验得分。', model: 'code-sandbox' };
+        const verdict = score.earned === score.maximum ? 'correct' : score.earned > 0 ? 'partial' : 'incorrect';
+        return { verdict, score, model: 'code-sandbox', feedback: '已按原卷冻结代码测试套件重新在沙箱运行，得分 ' + score.earned + ' / ' + score.maximum + '。' };
+      }
       const outcomes = rule.criteria.map(criterion => evaluateBankCriterion(rule, criterion, submission));
       const score = scoredFormalOutcome(attempt.paper, question.id, outcomes);
       if (!score) return { verdict: 'pending', feedback: '冻结评分标准所需的作答证据仍不足。', model: 'frozen-bank-rules' };
@@ -282,6 +305,7 @@ export function openWorkbookAppealHost(db: Db, hooks: CommandHooks = createStudi
     local?: Evaluation;
   }): Promise<(Evaluation & { verify?: TeachingBasis['verify']; basis?: Manifest }) | { pending: string }> {
     const { id, rev, input, openTeaching, local } = params;
+    if (local?.model === 'code-sandbox') return local;
     const route = await resolveAuthorizedProvider({ task: 'assessment', background: true });
     if (!route) return { pending: '尚无可用且获准的评阅模型，申诉待复核。' };
     if (local) return local;
@@ -419,7 +443,7 @@ export function openWorkbookAppealHost(db: Db, hooks: CommandHooks = createStudi
     const { question, feedback, attempt } = item;
     if (question.kind === 'exact' && question.selfCheck)
       return current('原卷只提供自查参考，当前缺少正式评分规则，申诉待复核。');
-    const local = localEvaluation(item);
+    const local = await localEvaluation(item);
     if (local && appeal.attemptRef.rev !== item.attemptRef.rev) return current(revisionPending);
     const rule = attempt.paper.assessmentRelease?.items.find(entry => entry.itemId === target.itemId);
     if (!local && (feedback.answer === null || attempt.questionAttachments?.[target.itemId]?.length))
@@ -524,8 +548,12 @@ export function openWorkbookAppealHost(db: Db, hooks: CommandHooks = createStudi
   };
 }
 
-export function workbookAppealRoutePack(db: Db, hooks?: CommandHooks): RoutePack {
-  const reviews = openWorkbookAppealHost(db, hooks);
+export function workbookAppealRoutePack(
+  db: Db,
+  hooks?: CommandHooks,
+  options: { readonly runCodeSandbox?: CodeSandboxRunner } = {},
+): RoutePack {
+  const reviews = openWorkbookAppealHost(db, hooks, options);
   return kit => {
     const path = '/api/papers/:ulid/attempts/:ulid';
     kit.get(path + '/review-actions', ([p, a]) => reviews.get(p!, a!));

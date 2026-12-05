@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { checkNoOrphanWiring } from './no-orphan-wiring.mjs';
 
 const MAX_SOURCE_LINES = 15_000;
 const MAX_RUNTIME_LINES = 8_000;
@@ -469,6 +470,13 @@ export async function checkStructure(root) {
   }
   if (stats.webLines > MAX_WEB_LINES) violations.push(`surfaces/web/src/total ${stats.webLines} lines exceeds ${MAX_WEB_LINES} line limit`);
 
+  const wiring = await checkNoOrphanWiring(rootDir);
+  for (const v of wiring.violations) violations.push(v);
+  stats.auditedCommands = wiring.stats.commands;
+  stats.auditedDerivers = wiring.stats.derivers;
+  stats.auditedTools = wiring.stats.tools;
+  stats.auditedRoutes = wiring.stats.routes;
+
   return { ok: violations.length === 0, violations, stats };
 }
 
@@ -590,7 +598,9 @@ async function main() {
     console.log(`check-structure: OK (${result.stats.kernelFiles} kernel files, ${result.stats.moduleFiles} module files, ` +
       `${result.stats.executorFiles} executor files, ${result.stats.runtimeFiles} runtime files / ${result.stats.runtimeLines} lines, ` +
       `${result.stats.sharedFiles} shared files / ${result.stats.sharedLines} lines, ` +
-      `${result.stats.webFiles} web files / ${result.stats.webLines} lines)`);
+      `${result.stats.webFiles} web files / ${result.stats.webLines} lines; ` +
+      `no-orphan-wiring: ${result.stats.auditedCommands} cmds, ${result.stats.auditedDerivers} derivers, ` +
+      `${result.stats.auditedTools} tools, ${result.stats.auditedRoutes} routes)`);
     process.exit(0);
   }
   console.error('check-structure: FAIL');

@@ -29,10 +29,41 @@ export const newBodies = {
   },
 } satisfies Record<string, Body>;
 
+const CALC_IMAGE_RE = /!\[([^\]]*)\]\((\/api\/calc-artifacts\/[0-9A-HJKMNP-TV-Z]{26})\)/g;
+const CALC_BINDING_COMMENT_RE = /\n?<!--\s*calcBinding:[^>]*-->/g;
+
+function renderTextWithCalcImages(text: string) {
+  const cleaned = text.replace(CALC_BINDING_COMMENT_RE, '');
+  const parts: Array<{ kind: 'text'; value: string } | { kind: 'img'; alt: string; src: string }> = [];
+  let cursor = 0;
+  for (const match of cleaned.matchAll(CALC_IMAGE_RE)) {
+    const idx = match.index ?? 0;
+    if (idx > cursor) parts.push({ kind: 'text', value: cleaned.slice(cursor, idx) });
+    parts.push({ kind: 'img', alt: match[1] || '计算图表', src: match[2]! });
+    cursor = idx + match[0].length;
+  }
+  if (parts.length === 0) return <p className="tb-text">{cleaned}</p>;
+  if (cursor < cleaned.length) parts.push({ kind: 'text', value: cleaned.slice(cursor) });
+  return (
+    <div className="tb-text">
+      {parts.map((part, idx) =>
+        part.kind === 'img' ? (
+          <figure key={idx} className="calc-artifact-figure">
+            <img src={part.src} alt={part.alt} className="calc-artifact-img" loading="lazy" />
+            <figcaption className="calc-artifact-caption">{part.alt}</figcaption>
+          </figure>
+        ) : part.value.trim() ? (
+          <p key={idx}>{part.value}</p>
+        ) : null,
+      )}
+    </div>
+  );
+}
+
 export function BodyView({ body }: { body: Body }) {
   switch (body.kind) {
     case 'text':
-      return <p className="tb-text">{body.text}</p>;
+      return renderTextWithCalcImages(body.text);
     case 'formula':
       return (
         <div
@@ -266,6 +297,13 @@ export function BlockTree({
                         {['上移', '下移', '缩进', '提升一级'][i]}
                       </button>
                     ))}
+                    <button
+                      type="button"
+                      className="tb-danger"
+                      onClick={() => stage({ kind: 'delete_block', blockId: block.id }, block)}
+                    >
+                      删除此块
+                    </button>
                   </>
                 )}
                 {slots?.backlinks?.(page, block)}

@@ -40,8 +40,8 @@ function alternatives(item: Item, criterion: AssessmentCriterion, releaseRef: As
         value: set[index],
       })),
     }, { releaseRef, items: [item] });
-    if (parsed.answers.some(({ value }) => value.kind === 'trace' || value.kind === 'attachment'))
-      throw new Error('固定值规则不评估附件或轨迹引用。');
+    if (parsed.answers.some(({ value }) => value.kind === 'attachment'))
+      throw new Error('固定值规则不评估附件引用。');
     return parsed.answers.map(({ value }) => value);
   });
   if (parsedSets.some((set, index) => parsedSets.slice(0, index).some(other => sameWorkbookJson(set, other))))
@@ -90,11 +90,33 @@ export function evaluateBankCriterion(item: Item, criterion: AssessmentCriterion
   return { ...key, state: 'scored', earned: criterion.maximum! * proportion, evidence };
 }
 
+function parseTraceSteps(raw: string): { step: string; value?: unknown }[] {
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      if (parsed.length === 1 && parsed[0] && typeof parsed[0] === 'object' && !Array.isArray(parsed[0])) {
+        const row = parsed[0] as { value?: unknown };
+        if (row.value && typeof row.value === 'object' && !Array.isArray(row.value)) {
+          const val = row.value as { kind?: unknown; steps?: unknown };
+          if (val.kind === 'trace' && Array.isArray(val.steps)) {
+            return val.steps.map(entry => typeof entry === 'string' ? { step: entry } : entry as { step: string; value?: unknown });
+          }
+        }
+      }
+      return parsed.map(entry => typeof entry === 'string' ? { step: entry } : entry as { step: string; value?: unknown });
+    }
+  } catch { /* fall through to line split */ }
+  return raw.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(step => ({ step }));
+}
+
 function bankAnswers(item: Item, raw: string) {
   const [first] = item.slots;
   const [field] = first!.fields;
   if (item.slots.length === 1 && first!.fields.length === 1 && field?.kind === 'text' && field.path === '')
     return [{ itemId: item.itemId, slotId: first!.slotId, schemaVersion: first!.schemaVersion, path: '', value: { kind: 'text', value: raw } }];
+  if (item.slots.length === 1 && first!.fields.length === 1 && field?.kind === 'trace' && field.path === '') {
+    return [{ itemId: item.itemId, slotId: first!.slotId, schemaVersion: first!.schemaVersion, path: '', value: { kind: 'trace', steps: parseTraceSteps(raw) } }];
+  }
   let inputs: unknown;
   try { inputs = JSON.parse(raw); } catch { throw new Error('结构化作答须为 JSON 列表。'); }
   if (!Array.isArray(inputs) || !inputs.length) throw new Error('结构化作答须为非空 JSON 列表。');
@@ -126,6 +148,12 @@ export function frozenWorkbookSubmission(
         const primary = attachments?.[0];
         if (!primary) return [];
         return [answerAddress(item, slot, { kind: 'attachment' as const, ref: { id: primary.originalId, rev: primary.rev } })];
+      }
+      if (fieldKind === 'trace') {
+        if (typeof answer !== 'string') return [];
+        if (answer.length > 16_000) throw new Error('自动评估作答过长。');
+        const steps = parseTraceSteps(answer);
+        return [answerAddress(item, slot, { kind: 'trace' as const, steps: steps as readonly { readonly step: string; readonly value?: import('@mangekyo/kernel').Json }[] })];
       }
       if (typeof answer !== 'string') return [];
       if (answer.length > 16_000) throw new Error('自动评估作答过长。');

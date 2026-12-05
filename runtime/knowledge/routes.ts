@@ -1,13 +1,16 @@
-import type { DurableJobManager } from '../../kernel/src/host-api.ts';
+import type { Db, DurableJobManager } from '../../kernel/src/host-api.ts';
 import type { RoutePack } from '../host-core/context.ts';
 import { RequestError, submittedWatermark } from '../host-core/endpoint-kit.ts';
 import { studioLearner } from '../host-core/identity.ts';
+import { listErasureRequests } from '../host-core/intake-lifecycle.ts';
 import type { openIqdb } from './iqdb.ts';
+import { previewLearnerContext } from './learner-context.ts';
 import type { openOrganizer } from './organizer.ts';
 import type { openTextbook } from './textbook.ts';
 import type { openRelationReview } from './workspace-relation.ts';
 
 export interface KnowledgeRouteDeps {
+  readonly db?: Db;
   readonly iqdb: ReturnType<typeof openIqdb>;
   readonly textbook: ReturnType<typeof openTextbook>;
   readonly relationReview: ReturnType<typeof openRelationReview>;
@@ -73,5 +76,16 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     });
     get('/api/organizer', (_p, url) => organizer.snapshot(true, url.searchParams.get('visualNoteId')));
     post('/api/organizer/(tasks|notes)', (input, [k]) => organizer[k === 'tasks' ? 'task' : 'note'](input));
+
+    if (deps.db) {
+      const db = deps.db;
+      get('/api/me/context-preview', (_p, url) => {
+        const privacyRaw = url.searchParams.get('privacyProfile');
+        const privacyProfile = privacyRaw === 'turn_only' || privacyRaw === 'ephemeral_24h' ? privacyRaw : 'standard';
+        const query = url.searchParams.get('query') ?? undefined;
+        return previewLearnerContext(db, url.searchParams.get('surface'), { privacyProfile, ...(query ? { query } : {}) });
+      });
+      get('/api/erasure/requests', () => listErasureRequests(db));
+    }
   };
 }

@@ -1,5 +1,5 @@
 import type { BusWitness, EvidenceEventV1, FactSnapshot } from '@mangekyo/kernel';
-import { supportsAcrossDisciplines, type HypothesisStage, type MetacognitiveRead } from './belief-view.ts';
+import { supportsAcrossDisciplines, type HypothesisStage, type MetacognitiveRead } from './belief-primitives.ts';
 import { busWitnessKey, evidenceTime, isAttemptEvidenceType, scopedWitnessReader, witnessIdentity } from './memory-evidence.ts';
 import type { RecurringErrorEvidence, RecurringErrorItemRef, RecurringErrorRead } from './recurring-error-cluster.ts';
 

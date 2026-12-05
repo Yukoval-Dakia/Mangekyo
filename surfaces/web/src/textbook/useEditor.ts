@@ -106,7 +106,7 @@ export function useEditor(address: Address, transport: Transport, draftScope: st
         category:
           receipt.kind === 'conflict'
             ? '版本冲突'
-            : { rewrite: '改写', insert: '新增', move: '移动' }[sent.edit.kind],
+            : { rewrite: '改写', insert: '新增', move: '移动', delete_block: '删除' }[sent.edit.kind],
         seq: sent.seq,
         base: sent.base,
         rev: receipt.page.rev,
@@ -129,12 +129,22 @@ export function useEditor(address: Address, transport: Transport, draftScope: st
           beforeId: siblings[siblings.findIndex((b) => b.id === sent.original!.id) + 1]?.id ?? null,
         };
       }
+      if (sent.original && sent.edit.kind === 'delete_block') {
+        const siblings = page.blocks.filter((b) => b.parentId === sent.original!.parentId);
+        inverse = {
+          kind: 'insert',
+          blockId: sent.original.id,
+          parentId: sent.original.parentId,
+          beforeId: siblings[siblings.findIndex((b) => b.id === sent.original!.id) + 1]?.id ?? null,
+          body: sent.original.body,
+        };
+      }
       setUndo(inverse ? { rev: receipt.page.rev, edit: inverse } : null);
       const latest = active.current;
       if (latest?.seq === sent.seq) {
         keep(null);
         setFocus(sent.edit.blockId);
-      } else if (latest && latest.edit.kind !== 'move') {
+      } else if (latest && latest.edit.kind !== 'move' && latest.edit.kind !== 'delete_block') {
         keep({
           ...latest,
           base: receipt.page.rev,

@@ -1,6 +1,6 @@
 import { RecordQuestionLink, teachingPage } from './current-record';
 import { useEffect, useRef, useState } from 'react';
-import { api, ApiError } from './api';
+import { api, ApiError, requestId } from './api';
 import { latestKey } from './deletion-watermark';
 import { handleInternalLinkClick } from './shared/safe-navigation';
 import { Icon } from './icons';
@@ -124,6 +124,7 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [revoking, setRevoking] = useState(false);
+  const [providerBusy, setProviderBusy] = useState<string>();
   const [revokeError, setRevokeError] = useState<{ id: string; message: string }>();
   const [loadFailed, setLoadFailed] = useState(false);
 
@@ -216,27 +217,104 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
     if (details[item.id]?.rev !== item.rev) void loadDetail(item.id, 0);
   }
 
-  async function revoke(item: AccessItem) {
+  const RESEARCH_ELIGIBLE_TYPES = new Set([
+    'activity.workspaceEntry',
+    'activity.workbookPaper',
+    'content.textbookPage',
+    'learner.preference',
+  ]);
+
+  async function toggleProvider(provider: Provider) {
+    if (providerBusy || loading || loadFailed) return;
+    setProviderBusy(provider.id);
+    setError('');
+    setNotice('');
+    const nextEnabled = !provider.authorized;
+    try {
+      const result = await api<{ providers: Provider[] }>(
+        '/workspace/access/providers/' + encodeURIComponent(provider.id),
+        {
+          method: 'PUT',
+          body: {
+            enabled: nextEnabled,
+            baseUrl: provider.baseUrl,
+            protocol: provider.protocol,
+          },
+        },
+      );
+      setProviders(result.providers);
+      setNotice(nextEnabled ? `已授权模型「${provider.label}」访问学习记录。` : `已撤回模型「${provider.label}」的学习记录访问授权。`);
+    } catch (failure) {
+      setError(failureMessage(failure, '无法更新模型授权状态，请稍后再试。'));
+    } finally {
+      setProviderBusy(undefined);
+    }
+  }
+
+  async function toggleRecordUse(item: AccessItem, use: 'teaching' | 'background-research', nextEnabled: boolean) {
     if (revoking || loading || loadFailed) return;
     setRevoking(true);
     setRevokeError(undefined);
     setNotice('');
     try {
-      const receipt = await api<{ id: string; rev: number; teaching: boolean }>('/workspace/access/records/' + encodeURIComponent(item.id), {
-        method: 'PUT', body: { expectedRev: item.rev, enabled: false },
-      });
-      if (receipt.id !== item.id || receipt.teaching !== false || !Number.isSafeInteger(receipt.rev)) {
-        throw new Error('无法核对授权回执。');
+      let nextRev: number;
+      let nextTeaching: boolean;
+      let nextPurposes: string[];
+      if (item.type === 'learner.preference') {
+        const wantTeaching = use === 'teaching' ? nextEnabled : item.teaching;
+        const wantResearch = use === 'background-research' ? nextEnabled : item.purposes.includes('background-research');
+        const receipt = await api<{ ref: { id: string; rev: number } }>(
+          '/memory/preferences/' + encodeURIComponent(item.id),
+          {
+            method: 'POST',
+            body: {
+              action: 'purposes',
+              requestId: requestId(),
+              expectedRev: item.rev,
+              teaching: wantTeaching,
+              research: wantResearch,
+            },
+          },
+        );
+        if (!receipt.ref || receipt.ref.id !== item.id || !Number.isSafeInteger(receipt.ref.rev)) {
+          throw new Error('无法核对偏好用途回执。');
+        }
+        nextRev = receipt.ref.rev;
+        nextTeaching = wantTeaching;
+        nextPurposes = ['storage', ...(wantTeaching ? ['teaching'] : []), ...(wantResearch ? ['background-research'] : [])];
+      } else {
+        const receipt = await api<{ id: string; rev: number; teaching: boolean; research?: boolean }>(
+          '/workspace/access/records/' + encodeURIComponent(item.id),
+          {
+            method: 'PUT',
+            body: {
+              expectedRev: item.rev,
+              enabled: nextEnabled,
+              ...(use === 'background-research' ? { purpose: 'background-research' } : {}),
+            },
+          },
+        );
+        if (receipt.id !== item.id || !Number.isSafeInteger(receipt.rev)) {
+          throw new Error('无法核对授权回执。');
+        }
+        nextRev = receipt.rev;
+        nextTeaching = receipt.teaching;
+        const without = item.purposes.filter(purpose => purpose !== use);
+        nextPurposes = nextEnabled ? [...without, use] : without;
       }
-      const narrow = <T extends AccessItem>(record: T): T => ({
-        ...record, rev: receipt.rev, teaching: false, purposes: record.purposes.filter(purpose => purpose !== 'teaching'),
+      const patch = <T extends AccessItem>(record: T): T => ({
+        ...record,
+        rev: nextRev,
+        teaching: nextTeaching,
+        purposes: nextPurposes,
       });
-      setPage(current => current && { ...current, items: current.items.map(record => record.id === item.id ? narrow(record) : record) });
-      setDetails(current => current[item.id] ? { ...current, [item.id]: narrow(current[item.id]!) } : current);
-      setNotice(`已撤回「${item.title}」的教学授权。`);
+      setPage(current => current && { ...current, items: current.items.map(record => record.id === item.id ? patch(record) : record) });
+      setDetails(current => current[item.id] ? { ...current, [item.id]: patch(current[item.id]!) } : current);
+      const label = use === 'teaching' ? '教学授权' : '后台教研授权';
+      setNotice(nextEnabled ? `已开放「${item.title}」的${label}。` : `已撤回「${item.title}」的${label}。`);
       window.dispatchEvent(new Event(latestKey));
     } catch (failure) {
-      setRevokeError({ id: item.id, message: failureMessage(failure, '暂时无法确认授权是否已撤回。') });
+      setRevokeError({ id: item.id, message: failureMessage(failure, '暂时无法确认授权变更结果。') });
     } finally {
       setRevoking(false);
     }
@@ -244,7 +322,7 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
 
   const authorized = providers.filter(provider => provider.authorized);
   const categoryOptions = [{ id: 'all', label: '全部记录' }, ...categories];
-  const busy = loading || revoking;
+  const busy = loading || revoking || Boolean(providerBusy);
 
   return (
     <section className="access-panel" aria-label="学习记录授权">
@@ -261,8 +339,22 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
         >
           <ul>
             {providers.map(provider => (
-              <li key={provider.id}><strong>{provider.label}</strong>
+              <li key={provider.id}>
+                <strong>{provider.label}</strong>
                 <span>{provider.authorized ? '已授权' : provider.authorizationStale ? '模型配置已变更' : '未授权'}</span>
+                <button
+                  type="button"
+                  className={provider.authorized ? 'text-button danger' : 'text-button'}
+                  disabled={busy}
+                  aria-pressed={provider.authorized}
+                  onClick={() => void toggleProvider(provider)}
+                >
+                  {providerBusy === provider.id
+                    ? '更新中…'
+                    : provider.authorized
+                      ? '撤回授权'
+                      : '授权访问'}
+                </button>
               </li>
             ))}
           </ul>
@@ -385,9 +477,29 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
                         onClick={() => void loadDetail(item.id, 0)}>核对这条授权</button>
                     </div>
                   )}
-                  {item.eligible && item.teaching && revokeError?.id !== item.id && (
-                    <button type="button" className="text-button danger" disabled={busy || detailBusy === item.id}
-                      onClick={() => void revoke(item)}>撤回教学授权</button>
+                  {item.eligible && revokeError?.id !== item.id && (
+                    <div className="access-record-toggles">
+                      <button
+                        type="button"
+                        className={item.teaching ? 'text-button danger' : 'text-button'}
+                        disabled={busy || detailBusy === item.id}
+                        aria-pressed={item.teaching}
+                        onClick={() => void toggleRecordUse(item, 'teaching', !item.teaching)}
+                      >
+                        {item.teaching ? '撤回教学授权' : '恢复教学授权'}
+                      </button>
+                      {RESEARCH_ELIGIBLE_TYPES.has(item.type) && (
+                        <button
+                          type="button"
+                          className={item.purposes.includes('background-research') ? 'text-button danger' : 'text-button'}
+                          disabled={busy || detailBusy === item.id}
+                          aria-pressed={item.purposes.includes('background-research')}
+                          onClick={() => void toggleRecordUse(item, 'background-research', !item.purposes.includes('background-research'))}
+                        >
+                          {item.purposes.includes('background-research') ? '关闭后台教研' : '允许后台教研'}
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               )}

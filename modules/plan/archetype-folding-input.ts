@@ -1,10 +1,18 @@
 import type { FactId, FactSnapshot } from '@mangekyo/kernel';
 import { parseAsset } from '@mangekyo/module-content/facts/asset-contract';
 import { parseKnowledgeEdge } from '@mangekyo/module-content/facts/knowledge-edge';
-import type { ArchetypeClusterArchetypeInput, ArchetypeClusterEdgeInput, ArchetypeClusterQuestionInput } from '@mangekyo/module-content/facts/archetype-folding';
+import type {
+  ArchetypeClusterArchetypeInput,
+  ArchetypeClusterEdgeInput,
+  ArchetypeClusterQuestionInput,
+  ArchetypeFoldingMastery,
+} from '@mangekyo/module-content/facts/archetype-folding';
 
 /** Fold inputs from an authorized fact snapshot map: same visibility boundary as the caller's question list. */
-export function foldingInputsFromSnapshots(snapshots: ReadonlyMap<string, FactSnapshot>): {
+export function foldingInputsFromSnapshots(
+  snapshots: ReadonlyMap<string, FactSnapshot>,
+  masteryByQuestionId?: ReadonlyMap<string, ArchetypeFoldingMastery>,
+): {
   readonly questions: readonly ArchetypeClusterQuestionInput[];
   readonly archetypes: readonly ArchetypeClusterArchetypeInput[];
   readonly edges: readonly ArchetypeClusterEdgeInput[];
@@ -16,10 +24,17 @@ export function foldingInputsFromSnapshots(snapshots: ReadonlyMap<string, FactSn
     if (snapshot.type === 'content.asset') {
       try {
         const asset = parseAsset(snapshot.value);
-        if (asset.kind === 'question')
-          questions.push({ id: snapshot.ref.id as FactId, title: asset.title, purpose: snapshot.purpose });
-        else if (asset.kind === 'archetype')
+        if (asset.kind === 'question') {
+          const mastery = masteryByQuestionId?.get(snapshot.ref.id);
+          questions.push({
+            id: snapshot.ref.id as FactId,
+            title: asset.title,
+            purpose: snapshot.purpose,
+            ...(mastery ? { mastery } : {}),
+          });
+        } else if (asset.kind === 'archetype') {
           archetypes.push({ id: snapshot.ref.id as FactId, title: asset.title, purpose: snapshot.purpose });
+        }
       } catch { continue; }
     } else if (snapshot.type === 'content.knowledgeEdge') {
       try {
@@ -30,11 +45,21 @@ export function foldingInputsFromSnapshots(snapshots: ReadonlyMap<string, FactSn
         const fromId = edge.from.sourceUse.id as FactId;
         const toId = edge.to.sourceUse.id as FactId;
         if (!snapshots.has(fromId) || !snapshots.has(toId)) continue;
+        const variant = edge.variant as {
+          changed?: readonly string[];
+          preserved?: readonly string[];
+          relation?: string;
+          spoilsNext?: boolean;
+          familyId?: string;
+        } | undefined;
         edges.push({
           id: snapshot.ref.id as FactId, kind: kind as ArchetypeClusterEdgeInput['kind'],
           fromId, toId,
-          ...(edge.variant?.changed !== undefined ? { changed: edge.variant.changed } : {}),
-          ...(edge.variant?.familyId !== undefined ? { familyId: edge.variant.familyId } : {}),
+          ...(variant?.changed !== undefined ? { changed: variant.changed } : {}),
+          ...(variant?.preserved !== undefined ? { preserved: variant.preserved } : {}),
+          ...(variant?.relation !== undefined ? { relation: variant.relation } : {}),
+          ...(variant?.spoilsNext !== undefined ? { spoilsNext: variant.spoilsNext } : {}),
+          ...(variant?.familyId !== undefined ? { familyId: variant.familyId } : {}),
         });
       } catch { continue; }
     }

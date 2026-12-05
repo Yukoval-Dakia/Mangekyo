@@ -13,6 +13,10 @@ import type { ArtifactSnapshotV1 } from "../presentation/session-artifacts";
 import { Banner, Button, EmptyState, IconButton, isImeComposing, JumpToLatestButton, SegmentedItem, SegmentedList, SideSheet, useAutoScrollFeed, usePersistentDraft } from "../ui";
 import { AgentThinkingSteps, TurnFootnote } from "./AgentThinkingSteps";
 import { CarePauseNotice } from "./CarePauseNotice";
+import { CompanionWriteReceipt, TurnConsentControl } from "./turn-receipts";
+import { RelationReceipt } from "../relation-receipt";
+import { PageWriteReceipt } from "../textbook/PageWriteReceipt";
+import { StudyCards } from "../study-tools";
 
 const ULID_PATTERN = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const RECORD_ROUTE = /^\/materials\/records\/([0-9A-HJKMNP-TV-Z]{26})/;
@@ -38,12 +42,14 @@ function focusFromRecord(record: FocusableRecord): DrawerFocus {
 }
 
 const DrawerTurnItem = memo(function DrawerTurnItem({
-  turn, mounts, applySnapshot, onNavigate,
+  turn, sessionId, mounts, applySnapshot, onNavigate, reload,
 }: {
   turn: Turn;
+  sessionId?: string | undefined;
   mounts: readonly ArtifactSnapshotV1[];
   applySnapshot: ApplySnapshot;
   onNavigate: (href: string) => void;
+  reload: () => void;
 }) {
   const carePause = isCarePauseTurn(turn);
   return (
@@ -53,7 +59,40 @@ const DrawerTurnItem = memo(function DrawerTurnItem({
         <Message text={turn.message} onNavigate={onNavigate} />
         {carePause && <CarePauseNotice />}
         {mounts.length > 0 && <TurnArtifacts mounts={[...mounts]} apply={applySnapshot} live={false} />}
-        {!carePause && <TurnFootnote turn={turn} onNavigate={onNavigate} />}
+        {!!turn.writes?.length && (
+          <ul className="read-list" aria-label="学习记录回执">
+            {turn.writes.map(item =>
+              item.relation ? (
+                <RelationReceipt
+                  key={'relation:' + (item.relation.status === 'proposed' ? item.relation.proposalId : `${item.id}:${item.rev}`)}
+                  id={item.id}
+                  rev={item.rev}
+                  relation={item.relation}
+                />
+              ) : item.page ? (
+                <PageWriteReceipt
+                  key={item.page.status === 'proposed' ? item.page.proposalId : `${item.id}:${item.rev}`}
+                  id={item.id}
+                  rev={item.rev}
+                  title={item.title}
+                  page={item.page}
+                />
+              ) : (
+                <CompanionWriteReceipt key={`${item.id}:${item.rev}`} item={item} />
+              ),
+            )}
+          </ul>
+        )}
+        {turn.recall && sessionId && <StudyCards kit={turn.recall} sessionId={sessionId} />}
+        {!carePause && (
+          <TurnFootnote
+            turn={turn}
+            onNavigate={onNavigate}
+            extra={turn.turnId && turn.backgroundUnderstanding
+              ? <TurnConsentControl turnId={turn.turnId} grant={turn.backgroundUnderstanding} reload={reload} />
+              : undefined}
+          />
+        )}
       </article>
     </li>
   );
@@ -143,9 +182,11 @@ function DrawerThread({
               <DrawerTurnItem
                 key={turn.turnId ?? i}
                 turn={turn}
+                sessionId={chat.sessionId ?? undefined}
                 mounts={turn.turnId ? mountsByTurnId.get(turn.turnId) ?? EMPTY_MOUNTS : EMPTY_MOUNTS}
                 applySnapshot={chat.applySnapshot}
                 onNavigate={onOpenFull}
+                reload={chat.reload}
               />
             ))}
             {pending && (

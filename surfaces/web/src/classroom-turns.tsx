@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, api, isCarePauseTurn, sessionPath, type Session, type Turn } from './api';
 import type { Classroom, ClassroomStep } from './classroom-contract';
-import { useConversation } from './conversation';
+import { teachCompanionMarker, useConversation } from './conversation';
 import { ActivityReentry } from './activity-reentry';
 import { Disclosure } from './components/Disclosure';
 import { ClassroomGenerationProgress } from './classroom-progress';
@@ -236,6 +236,9 @@ const ClassroomStepCard = memo(function ClassroomStepCard({
   mountsConfirmed, applySnapshot, chat, nextStep, nextIsPractice, onAdvance, actionDisabled,
 }: StepCardProps) {
   const [collapsed, setCollapsed] = useState(false);
+  const [teachReply, setTeachReply] = useState('');
+  const [sendingTeach, setSendingTeach] = useState(false);
+  const isTeachStep = resolvePlanStepKind(step, room.studyMethodPlan?.steps) === 'teach_companion';
   const carePause = turn && isCarePauseTurn(turn) ? turn : undefined;
   const anchor = 'classroom-step-' + step.id;
   const binding = JSON.stringify([room.id, room.rev, room.sessionId, step.id, step.turnId, mounts.map(m => [m.mountId, m.view.revision, m.viewSeq, m.stateRev])]);
@@ -290,6 +293,37 @@ const ClassroomStepCard = memo(function ClassroomStepCard({
               {chat.cancelling ? '正在停止…' : '停止生成'}
             </Button>
           </div>
+        )}
+        {current && isTeachStep && !carePause && !live && turn && (
+          <form
+            className="classroom-teach-reply"
+            aria-label="我来教同伴作答"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const text = teachReply.trim();
+              if (!text || sendingTeach || actionDisabled) return;
+              setSendingTeach(true);
+              void chat.send([], undefined, undefined, undefined, teachCompanionMarker + text).finally(() => {
+                setSendingTeach(false);
+                setTeachReply('');
+              });
+            }}
+          >
+            <label className="field">
+              <span>用自己的话教同伴这一步</span>
+              <textarea
+                rows={3}
+                maxLength={3500}
+                value={teachReply}
+                disabled={sendingTeach || actionDisabled}
+                placeholder="试着用自己的话讲清楚原理、条件或容易踩坑的地方…"
+                onChange={(event) => setTeachReply(event.currentTarget.value)}
+              />
+            </label>
+            <Button type="submit" variant="tonal" size="sm" loading={sendingTeach} disabled={sendingTeach || actionDisabled || !teachReply.trim()}>
+              {sendingTeach ? '正在发送给同伴…' : '讲给同伴听'}
+            </Button>
+          </form>
         )}
         {current && !carePause && !live && turn && (
           <div className="classroom-handoff-bar">

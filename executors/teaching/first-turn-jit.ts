@@ -62,15 +62,15 @@ export function firstTurnJitMessages(context: FirstTurnJitContext, provider: Tea
   }
   const {anchor, misconception, bridge, pedagogy, rules} = slots;
   const playbooks = pedagogy?.playbooks;
-  if (playbooks !== undefined && (!Array.isArray(playbooks) || playbooks.length > 2)) {
-    throw new TeachingError('evidence_limit', '首轮学习资料最多包含两条教法。');
+  if (playbooks !== undefined && (!Array.isArray(playbooks) || playbooks.length > 5)) {
+    throw new TeachingError('evidence_limit', '首轮学习资料最多包含五条教法。');
   }
   const candidates = [
     ['anchor', 220, {version: evidence(anchor?.version), draftDiff: evidence(anchor?.draftDiff),
       uiState: evidence(anchor?.uiState), shownHints: evidence(anchor?.shownHints)}],
     ['misconception', 150, {cause: evidence(misconception)}],
     ['bridge', 180, {note: evidence(bridge?.note), oldMistake: evidence(bridge?.oldMistake), masteredProblem: evidence(bridge?.masteredProblem)}],
-    ['pedagogy', 150, {playbooks: playbooks?.length ? Array.from(playbooks, value => {
+    ['pedagogy', 420, {playbooks: playbooks?.length ? Array.from(playbooks, value => {
       const projection = evidence(value);
       if (!projection) throw new TeachingError('evidence_scope', '首轮教法缺少学习依据。');
       const {expiresAt} = value;
@@ -79,7 +79,7 @@ export function firstTurnJitMessages(context: FirstTurnJitContext, provider: Tea
       }
       return {...projection, expiresAt};
     }) : undefined, refusal: evidence(pedagogy?.refusal)}],
-    ['rules', 100, {rule: evidence(rules?.rule), unpresentedSteps: evidence(rules?.unpresentedSteps)}],
+    ['rules', 120, {rule: evidence(rules?.rule), unpresentedSteps: evidence(rules?.unpresentedSteps)}],
   ] as const;
   const route = {endpoint: providerEndpoint(provider), model: profileFor(provider).model, protocol: providerProtocol(provider)};
   const lines = [];
@@ -100,11 +100,11 @@ export function firstTurnJitMessages(context: FirstTurnJitContext, provider: Tea
   if (hasBridge) {
     const withBridge = baseInstructions + bridgeInstructions;
     const tokens = tokenizer.countInputTokens([wireUsage(withBridge), data], route);
-    if (Number.isSafeInteger(tokens) && tokens >= 1 && tokens <= 800) text = withBridge;
+    if (Number.isSafeInteger(tokens) && tokens >= 1 && tokens <= 1080) text = withBridge;
   }
   const usage = {role: 'system', content: text} as const;
   // The native adapter appends every system message after an existing system
   // instruction using two newlines. Charge those bytes even when user blocks merge.
-  checkLimit(tokenizer.countInputTokens([wireUsage(text), data], route), 800);
+  checkLimit(tokenizer.countInputTokens([wireUsage(text), data], route), 1080);
   return [usage, data];
 }

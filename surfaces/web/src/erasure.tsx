@@ -8,6 +8,14 @@ type Receipt = {id:string; generation:string; blocked:true; original:'removed'|'
   stage?:'blocked'|'online_purged'|'offline_backup_notice';
   stages?:{accessBlocked:true; onlinePurged:boolean; offlineBackupsUnverified:true}};
 type Intent = {requestId:string; expectedRev:number; receipt?:Receipt};
+export type ErasureRequestRecord = {
+  requestId: string;
+  rootId: string;
+  expectedRev: number;
+  generation: string;
+  objectRemoved: boolean;
+  status: 'completed' | 'removing_object';
+};
 const keyPrefix = 'mangekyo:erase-original:';
 const key = (id:string) => keyPrefix+id;
 export function pendingErasures() {
@@ -15,6 +23,78 @@ export function pendingErasures() {
     return Object.keys(localStorage).filter(k => k.startsWith(keyPrefix)).map(k => k.slice(keyPrefix.length))
       .filter(id => {const intent = readErasure(id);return intent && intent.receipt?.original !== 'removed';});
   } catch {return [];}
+}
+
+export async function fetchErasureRequests(signal?: AbortSignal): Promise<ErasureRequestRecord[]> {
+  const result = await api<{ items?: ErasureRequestRecord[] }>('/erasure/requests', signal ? { signal, cache: 'no-store' } : { cache: 'no-store' });
+  return Array.isArray(result.items) ? result.items : [];
+}
+
+export function ErasureRequestsList({ onNavigate }: { onNavigate?: ((href: string) => void) | undefined }) {
+  const [serverItems, setServerItems] = useState<ErasureRequestRecord[] | null>(null);
+  const [error, setError] = useState('');
+  const localIds = pendingErasures();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchErasureRequests(controller.signal)
+      .then(items => {
+        if (!controller.signal.aborted) setServerItems(items);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setError('暂时无法从服务端读取原件删除记录，仅显示本机待核对请求。');
+      });
+    return () => controller.abort();
+  }, []);
+
+  const serverIds = new Set((serverItems ?? []).map(item => item.rootId));
+  const mergedLocalOnly = localIds.filter(id => !serverIds.has(id));
+  const hasAny = (serverItems?.length ?? 0) > 0 || mergedLocalOnly.length > 0;
+
+  return (
+    <div className="me-v2-stack">
+      {error && <p className="me-v2-foot" role="status">{error}</p>}
+      {serverItems === null && !error ? (
+        <p className="me-v2-empty-inline" role="status">正在读取原件删除进度…</p>
+      ) : hasAny ? (
+        <ul className="me-v2-erasure-list">
+          {(serverItems ?? []).map(item => {
+            const href = '/materials/' + encodeURIComponent(item.rootId);
+            return (
+              <li key={item.requestId}>
+                <a
+                  className="text-button"
+                  href={href}
+                  onClick={onNavigate ? (e => { e.preventDefault(); onNavigate(href); }) : undefined}
+                >
+                  {item.status === 'completed' ? '已完成清除' : '正在清理本机原件'} · {item.rootId.slice(-6)}（世代 #{item.generation}）
+                </a>
+              </li>
+            );
+          })}
+          {mergedLocalOnly.map(id => {
+            const href = '/materials/' + encodeURIComponent(id);
+            return (
+              <li key={id}>
+                <a
+                  className="text-button"
+                  href={href}
+                  onClick={onNavigate ? (e => { e.preventDefault(); onNavigate(href); }) : undefined}
+                >
+                  查看待核对的原件删除请求 · {id.slice(-6)}
+                </a>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p className="me-v2-empty-inline">暂无原件删除请求。</p>
+      )}
+      <p className="me-v2-foot">
+        请在材料详情中发起原件的永久删除；列表会实时同步服务端清理状态。
+      </p>
+    </div>
+  );
 }
 
 function validReceipt(data:Receipt|undefined,id:string):data is Receipt {

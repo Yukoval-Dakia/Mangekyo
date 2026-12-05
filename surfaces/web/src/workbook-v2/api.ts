@@ -194,6 +194,16 @@ export function confirmOwnWordsDisplay(
   );
 }
 
+export function recordHintExposure(
+  paperId: string,
+  body: { paperRev: number; itemId: string; level: 'hint_l1' | 'hint_l2' | 'solution' },
+) {
+  return api<{ recorded: true; id: string; itemId: string; level: 'hint_l1' | 'hint_l2' | 'solution' }>(
+    `/papers/${enc(paperId)}/help-exposure`,
+    { method: 'POST', body },
+  );
+}
+
 // ---------- 交卷后口诀对照 ----------
 export function loadTakeawayReview(paperId: string, attemptId: string, itemId: string, signal?: AbortSignal) {
   return api<TakeawayReview>(

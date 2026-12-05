@@ -1,5 +1,5 @@
 import type { BusWitness, EvidenceEventV1, FactId, FactSnapshot, Tick } from '@mangekyo/kernel';
-import type { HypothesisStage } from './belief-view.ts';
+import type { HypothesisStage } from './belief-primitives.ts';
 import { busWitnessKey as witnessKey, evidenceTime, scopedWitnessReader, type EvidenceReadScope } from './memory-evidence.ts';
 
 type ErrorStage = NonNullable<EvidenceEventV1['error_stage']>;

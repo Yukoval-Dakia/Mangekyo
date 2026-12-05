@@ -13,6 +13,7 @@ function deliveryLane(lane: WorkDeliveryLane) {
 }
 export { readReadyWork, requestCatalogedWork, requestWork } from './demand.ts';
 export { cancelPendingWork } from './demand.ts';
+export { ensureRoutedTodoTrigger } from './routed-todos.ts';
 export type { WaitRegistration, WaitTransition, WaitTerminalState } from './wait.ts';
 export { registerWorkWait, wakeWaitingWork } from './wait.ts';
 
