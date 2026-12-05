@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, requestId, runAdversarialActivity } from './api';
+import { useCallback, useRef, useState } from 'react';
+import { requestId, runAdversarialActivity } from './api';
 
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const validUlid = (value: string | undefined): string | undefined =>
@@ -67,53 +67,17 @@ export function requestMasteryBridge(input: {
 }
 
 export type AdversarialPracticeProps = {
-  readonly paperId?: string | undefined;
   readonly itemId?: string | undefined;
   readonly questionId?: string | undefined;
   readonly attemptId?: string | undefined;
   readonly conceptId?: string | undefined;
 };
 
-type BacktraceTargetResponse = {
-  readonly target?: {
-    readonly questionId?: string;
-    readonly conceptIds?: readonly string[];
-  };
-};
-
 /** Silent-first Spot-the-Flaw & Mastery-Bridge client wired to POST /api/activities/adversarial. */
-export function AdversarialPracticeCard({ paperId, itemId, questionId, attemptId, conceptId }: AdversarialPracticeProps) {
-  const propQuestionId = validUlid(questionId);
+export function AdversarialPracticeCard({ itemId, questionId, attemptId, conceptId }: AdversarialPracticeProps) {
+  const validQuestionId = validUlid(questionId);
   const validAttemptId = validUlid(attemptId);
-  const propConceptId = validUlid(conceptId);
-
-  const [resolvedTarget, setResolvedTarget] = useState<{ questionId?: string; conceptId?: string }>({});
-
-  useEffect(() => {
-    setResolvedTarget({});
-    if (!paperId || !itemId || (propQuestionId && propConceptId)) return;
-    const controller = new AbortController();
-    api<BacktraceTargetResponse>(
-      `/papers/${encodeURIComponent(paperId)}/items/${encodeURIComponent(itemId)}/backtrace`,
-      { signal: controller.signal, cache: 'no-store' },
-    )
-      .then((res) => {
-        if (controller.signal.aborted) return;
-        const resolvedQ = validUlid(res?.target?.questionId);
-        const resolvedC = validUlid(res?.target?.conceptIds?.[0]);
-        setResolvedTarget({
-          ...(resolvedQ ? { questionId: resolvedQ } : {}),
-          ...(resolvedC ? { conceptId: resolvedC } : {}),
-        });
-      })
-      .catch(() => {
-        // Optional enrichment: keep component fail-closed when backtrace target is unavailable.
-      });
-    return () => controller.abort();
-  }, [itemId, paperId, propConceptId, propQuestionId]);
-
-  const validQuestionId = propQuestionId ?? resolvedTarget.questionId;
-  const validConceptId = propConceptId ?? resolvedTarget.conceptId;
+  const validConceptId = validUlid(conceptId);
   const canSpot = Boolean(validQuestionId || (!itemId && validAttemptId));
   const canBridge = Boolean(validConceptId);
 

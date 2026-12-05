@@ -44,18 +44,66 @@ const RRF_K = 60;
 const DEFAULT_EDGE_TYPE = 'content.knowledgeEdge';
 type StoredHandle = { entry: BusHandleEntry; witness: BusWitness };
 
-async function* activeFactPages(tx: ReadTransaction, types: readonly string[], purpose: string) {
-  const limit = 256;
-  let afterId: FactId | undefined;
-  while (true) {
-    const { rows } = await listActiveFactsByTypes(tx, {
-      types, purpose, limit, ...(afterId === undefined ? {} : { afterId }),
-    });
-    if (rows.length === 0) return;
-    yield rows.map(row => row.id);
-    if (rows.length < limit) return;
-    afterId = rows[rows.length - 1]!.id;
-  }
+const currentValues = `FROM facts f
+  JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)`;
+const currentForPurpose = `f.learner_id=$1 AND f.retracted_rev IS NULL AND r.kind='value'
+  AND f.purpose && ARRAY[$3,'all']::text[] AND r.purpose && ARRAY[$3,'all']::text[]
+  AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE (t.learner_id,t.id,t.kind)=(f.learner_id,f.id,'fact'))`;
+
+async function candidateFactIds(tx: ReadTransaction, types: readonly string[], purpose: string,
+  query: string, tokens: readonly string[], vector: readonly number[] | undefined, limit: number,
+) {
+  const lexical = query ? tx.query<{ id: FactId }>(
+    `SELECT f.id ${currentValues}
+     CROSS JOIN LATERAL (
+       SELECT MAX(CASE WHEN strpos(t.value,$4)>0 THEN 2 ELSE 1 END) AS score
+       FROM jsonb_path_query(r.data,'strict $.** ? (@.type() == "string")') val
+       CROSS JOIN LATERAL (VALUES (lower(val #>> '{}'))) t(value)
+       WHERE strpos(t.value,$4)>0 OR EXISTS (SELECT 1 FROM unnest($5::text[]) token WHERE strpos(t.value,token)>0)
+     ) match
+     WHERE ${currentForPurpose} AND f.type=ANY($2::text[]) AND match.score IS NOT NULL
+     ORDER BY match.score DESC,f.id LIMIT $6`,
+    [tx.learner, types, purpose, query.toLowerCase(), tokens, limit],
+  ) : undefined;
+  const semantic = vector?.length && vector.every(Number.isFinite) ? tx.query<{ id: FactId }>(
+    `SELECT f.id ${currentValues}
+     CROSS JOIN LATERAL (
+       VALUES (CASE WHEN jsonb_typeof(r.data->'embedding')='array' THEN r.data->'embedding'
+         WHEN jsonb_typeof(r.data#>'{entity,embedding}')='array' THEN r.data#>'{entity,embedding}' ELSE '[]'::jsonb END)
+     ) e(vec)
+     CROSS JOIN LATERAL (
+       SELECT count(*) AS dim,sum(k.x*q.val) AS dot,sum(k.x*k.x) AS norm,sum(q.val*q.val) AS query_norm
+       FROM jsonb_array_elements(e.vec) WITH ORDINALITY a(val,i)
+       JOIN unnest($4::numeric[]) WITH ORDINALITY q(val,i) USING (i)
+       CROSS JOIN LATERAL (VALUES (CASE WHEN jsonb_typeof(a.val)='number' THEN (a.val #>> '{}')::numeric END)) k(x)
+       WHERE k.x IS NOT NULL
+     ) sim
+     WHERE ${currentForPurpose} AND f.type=ANY($2::text[]) AND jsonb_array_length(e.vec)=cardinality($4::numeric[])
+       AND sim.dim=cardinality($4::numeric[]) AND sim.dot>0
+     ORDER BY sim.dot/sqrt(sim.norm*sim.query_norm) DESC,f.id LIMIT $5`,
+    [tx.learner, types, purpose, vector, limit],
+  ) : undefined;
+  const picks = await Promise.all([lexical, semantic]);
+  return picks.flatMap(result => result?.rows.map(row => row.id) ?? []);
+}
+
+async function incidentEdgeIds(tx: ReadTransaction, type: string, purpose: string,
+  frontier: readonly FactId[], kinds: readonly string[],
+) {
+  const { rows } = await tx.query<{ id: FactId }>(
+    `SELECT f.id ${currentValues}
+     CROSS JOIN LATERAL (VALUES (CASE WHEN jsonb_typeof(r.data->'edge')='object' THEN r.data->'edge' ELSE r.data END)) e(data)
+     CROSS JOIN LATERAL (VALUES (e.data ?| ARRAY['from_ref','to_ref'])) shape(unified)
+     CROSS JOIN LATERAL (VALUES (CASE WHEN shape.unified THEN e.data->'from_ref' ELSE e.data->'from' END,
+                                CASE WHEN shape.unified THEN e.data->'to_ref' ELSE e.data->'to' END)) p(a,b)
+     WHERE ${currentForPurpose} AND f.type=$2
+       AND (cardinality($5::text[])=0 OR e.data->>'kind'=ANY($5::text[]))
+       AND (COALESCE(p.a#>>'{sourceUse,id}',p.a->>'id',p.a#>>'{}')=ANY($4::text[])
+         OR COALESCE(p.b#>>'{sourceUse,id}',p.b->>'id',p.b#>>'{}')=ANY($4::text[]))
+     ORDER BY f.id LIMIT $6`,
+    [tx.learner, type, purpose, frontier, kinds, Math.min(800, Math.max(64, frontier.length * 16))],
+  );
+  return rows.map(row => row.id);
 }
 
 function trimToolMessage(message: string): string {
@@ -236,27 +284,6 @@ async function traverseAuthorizedEdges<T, Preset extends string>(
   const allowedKinds = options.kinds?.length ? new Set(options.kinds) : undefined;
   const reader = snapshotFactReaders(tx)(actor.purpose,
     fact => actor.maySend(fact) === true && (options.allows?.(fact) ?? true));
-  const authorizedEdges: { fromId: FactId; toId: FactId; witnesses: BusWitness[] }[] = [];
-  for await (const ids of activeFactPages(tx, [edgeType], actor.purpose)) {
-    await reader.preloadFollowing(ids);
-    for (const id of ids) {
-      try {
-        const snapshot = await reader.fact(id, { mode: 'following' });
-        const parsed = readTraversalEdge(snapshot);
-        if (!parsed || (allowedKinds && !allowedKinds.has(parsed.kind))) continue;
-        const witnesses: BusWitness[] = [
-          { ...snapshot.ref, type: snapshot.type, accessEpoch: snapshot.accessEpoch, mode: 'following' },
-        ];
-        for (const ref of parsed.witnesses) {
-          const { ref: opened, type, accessEpoch } = await reader.reopen(ref);
-          witnesses.push({ ...opened, type, accessEpoch, mode: ref.mode });
-        }
-        authorizedEdges.push({ fromId: parsed.fromId, toId: parsed.toId, witnesses });
-      } catch (error) {
-        if (!isFactUnavailable(error)) throw error;
-      }
-    }
-  }
   const allowed = new Map<FactId, boolean>();
   async function canTraverse(id: FactId) {
     const cached = allowed.get(id);
@@ -281,12 +308,21 @@ async function traverseAuthorizedEdges<T, Preset extends string>(
   const discovered: FactId[] = [];
   for (let hop = 0; hop < maxHops && frontier.size > 0; hop += 1) {
     const nextFrontier = new Set<FactId>();
-    for (const edge of authorizedEdges) {
-      const forward = frontier.has(edge.fromId) ? edge.toId : undefined;
-      const backward = frontier.has(edge.toId) ? edge.fromId : undefined;
-      for (const candidate of [forward, backward]) {
+    const ids = await incidentEdgeIds(tx, edgeType, actor.purpose, [...frontier], options.kinds ?? []);
+    await reader.preloadFollowing(ids);
+    for (const id of ids) {
+      try {
+        const snapshot = await reader.fact(id, { mode: 'following' });
+        const edge = readTraversalEdge(snapshot);
+        if (!edge || (allowedKinds && !allowedKinds.has(edge.kind))) continue;
+        const candidate = frontier.has(edge.fromId) ? edge.toId : frontier.has(edge.toId) ? edge.fromId : undefined;
         if (!candidate || !(await canTraverse(candidate))) continue;
-        for (const witness of edge.witnesses) {
+        const witnesses: BusWitness[] = [{ ...snapshot.ref, type: snapshot.type, accessEpoch: snapshot.accessEpoch, mode: 'following' }];
+        for (const ref of edge.witnesses) {
+          const { ref: opened, type, accessEpoch } = await reader.reopen(ref);
+          witnesses.push({ ...opened, type, accessEpoch, mode: ref.mode });
+        }
+        for (const witness of witnesses) {
           usedWitnesses.set(`${witness.id}:${witness.rev}:${witness.accessEpoch}:${witness.mode}`, witness);
         }
         if (!visited.has(candidate)) {
@@ -294,6 +330,8 @@ async function traverseAuthorizedEdges<T, Preset extends string>(
           nextFrontier.add(candidate);
           discovered.push(candidate);
         }
+      } catch (error) {
+        if (!isFactUnavailable(error)) throw error;
       }
     }
     frontier = nextFrontier;
@@ -445,30 +483,23 @@ function readScope<T, Preset extends string>(
       throw new InvalidReadRequestError('Query limit must be between one and 100');
     }
     const project = projection(actor.defaultPreset);
+    const candidateLimit = Math.min(800, Math.max(64, limit * 8));
     const hasHybrid = Boolean(filter.textQuery?.trim() || filter.vector?.length || filter.edgeHop);
+    const reader = snapshotFactReaders(tx)(actor.purpose, fact => actor.maySend(fact));
     if (!hasHybrid) {
       const items: T[] = [];
       const witnesses: BusWitness[] = [];
-      let after: FactId | null = null;
-      while (items.length < limit) {
-        const { rows } = await listActiveFactsByTypes(tx, {
-          types: filter.types,
-          purpose: actor.purpose,
-          ...(after ? { afterId: after } : {}),
-          limit,
-        });
-        for (const { id } of rows) {
-          try {
-            const { item, witness } = await open({ id, mode: 'following' }, project, filter.spoilerFilter);
-            items.push(item);
-            witnesses.push(witness);
-            if (items.length === limit) break;
-          } catch (error) {
-            if (!(error instanceof FactNotFoundError || error instanceof FactReadDeniedError)) throw error;
-          }
+      const { rows } = await listActiveFactsByTypes(tx, { types: filter.types, purpose: actor.purpose, limit: candidateLimit });
+      await reader.preloadFollowing(rows.map(row => row.id));
+      for (const { id } of rows) {
+        try {
+          const { item, witness } = projectFact(await reader.fact(id, { mode: 'following' }), 'following', project, filter.spoilerFilter);
+          items.push(item);
+          witnesses.push(witness);
+          if (items.length === limit) break;
+        } catch (error) {
+          if (!isFactUnavailable(error)) throw error;
         }
-        if (rows.length < limit) break;
-        after = rows[rows.length - 1]!.id;
       }
       return { items, witnesses };
     }
@@ -489,22 +520,24 @@ function readScope<T, Preset extends string>(
     const lexical: { id: FactId; score: number }[] = [];
     const semantic: typeof lexical = [];
     const candidates = new Map<FactId, { item: T; witness: BusWitness }>();
-    for await (const ids of activeFactPages(tx, filter.types, actor.purpose)) {
-      const reader = snapshotFactReaders(tx)(actor.purpose, fact => actor.maySend(fact));
-      await reader.preloadFollowing(ids);
-      for (const id of ids) {
-        try {
-          const snapshot = await reader.fact(id, { mode: 'following' });
-          const { item, witness } = projectFact(snapshot, 'following', project, filter.spoilerFilter);
-          const textScore = text ? lexicalOverlapScore(JSON.stringify(item), text, tokens) : 0;
-          const embedding = vector?.length ? extractEmbedding(snapshot.value) : undefined;
-          const vectorScore = vector && embedding ? cosineSimilarity(vector, embedding) : 0;
-          if (textScore > 0) lexical.push({ id, score: textScore });
-          if (vectorScore > 0) semantic.push({ id, score: vectorScore });
-          if (textScore > 0 || vectorScore > 0 || neighborIds.has(id)) candidates.set(id, { item, witness });
-        } catch (error) {
-          if (!isFactUnavailable(error)) throw error;
-        }
+    const ids = new Set([
+      ...await candidateFactIds(tx, filter.types, actor.purpose, text, tokens, vector, candidateLimit),
+      ...(hopped?.neighborIds.slice(0, candidateLimit) ?? []),
+    ]);
+    await reader.preloadFollowing([...ids]);
+    for (const id of ids) {
+      try {
+        const snapshot = await reader.fact(id, { mode: 'following' });
+        if (!filter.types.includes(snapshot.type)) continue;
+        const { item, witness } = projectFact(snapshot, 'following', project, filter.spoilerFilter);
+        const textScore = text ? lexicalOverlapScore(JSON.stringify(item), text, tokens) : 0;
+        const embedding = vector?.length ? extractEmbedding(snapshot.value) : undefined;
+        const vectorScore = vector && embedding ? cosineSimilarity(vector, embedding) : 0;
+        if (textScore > 0) lexical.push({ id, score: textScore });
+        if (vectorScore > 0) semantic.push({ id, score: vectorScore });
+        if (textScore > 0 || vectorScore > 0 || neighborIds.has(id)) candidates.set(id, { item, witness });
+      } catch (error) {
+        if (!isFactUnavailable(error)) throw error;
       }
     }
 

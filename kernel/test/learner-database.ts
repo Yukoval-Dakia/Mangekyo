@@ -25,10 +25,15 @@ function sharedPool(connectionString: string, max: number): pg.Pool {
 
 async function acquirePooledSchema(pool: pg.Pool, connectionString: string): Promise<PooledSchema> {
   const bucket = idleSchemas.get(connectionString);
-  const reused = bucket?.pop();
-  if (reused) {
-    await pool.query(reused.resetSql);
-    return reused;
+  while (bucket?.length) {
+    const reused = bucket.pop()!;
+    try {
+      await pool.query(reused.resetSql);
+      return reused;
+    } catch {
+      // Discard pooled schema if concurrent extension/catalog DDL invalidated its relcache/opclass.
+      await pool.query(`DROP SCHEMA IF EXISTS ${reused.schema} CASCADE`).catch(() => {});
+    }
   }
   const schema = 'test_pool_' + randomBytes(6).toString('hex');
   const db = createPgDb(pool, { schema });

@@ -7,7 +7,7 @@ import { todayWarmupRules, type Campaign, type PlanRule } from './rules.ts';
 import { activeStormRule } from './school-copilot.ts';
 import { matchesC5Refusal, type TodayC5Signals } from './today-c5-signals.ts';
 import { examForecast, reviewExamScore, type ExamScoreObservation, type FrozenExamForecast } from './exam-forecast.ts';
-import { deriveExamTaper, examTaperReviewTopics, isExamTaperReview } from './exam-taper.ts';
+import { deriveExamTaper, examTaperReviewTopics, permitsExamTaperSuggestion } from './exam-taper.ts';
 import { packCandidates } from './offline-pack.ts';
 import { instant, integer, oneOf } from './validation.ts';
 
@@ -328,9 +328,9 @@ export function planToday(input: TodayInput) {
     if (c.examPrep?.kind === 'archetype') integer(c.examPrep.coveredQuestionCount, 1, Number.MAX_SAFE_INTEGER);
     if (c.pendingCorrection !== undefined) pendingCorrectionSummary(c.pendingCorrection);
     if (c.freshMaterial !== undefined) freshMaterialSummary(c.freshMaterial);
-    if (!taper || isExamTaperReview(taper, c)) catalog.set(c.id, c);
+    catalog.set(c.id, c);
   }
-  if (!taper && input.includeBuiltinPacks !== false) {
+  if (input.includeBuiltinPacks !== false) {
     for (const c of packCandidates()) if (!catalog.has(c.id)) catalog.set(c.id, c);
   }
   const { rules, warmup: requestedWarmup } = todayWarmupRules(input.rules ?? [], day, input.timeZone, [...catalog.values()]);
@@ -351,12 +351,6 @@ export function planToday(input: TodayInput) {
   const duration = input.duration ?? (input.mode === 'one-hand' ? '3min' : undefined);
   const presetMinutes = duration === undefined ? null : durationMinutes[duration];
   const presetCap = duration?.endsWith('+') ? null : presetMinutes;
-  const weekday = new Date(day).getUTCDay();
-  const hasExpiredTodayWindow =
-    windows.length === 0 &&
-    rules.some((r) => r.kind === 'window' && (r.weekday === null || r.weekday === weekday) && r.end <= minute);
-  const effectiveWindows =
-    !resting && presetMinutes !== null && hasExpiredTodayWindow ? [presetMinutes] : windows;
   const hasTimeRule =
     sessions.length > 0 || rules.some((r) => r.kind === 'window') || resting || stormActive || activeRecipe !== null;
   const assumedMinutes = input.constraints.budget_min === null && !hasTimeRule && presetCap === null
@@ -372,7 +366,7 @@ export function planToday(input: TodayInput) {
   const budgetMinutes = Math.min(
     integer(input.constraints.budget_min ?? assumedMinutes ?? 1440, 0, 1440),
     ...sessions.map((s) => s.minutes),
-    effectiveWindows.reduce((a, b) => a + b, 0),
+    windows.reduce((a, b) => a + b, 0),
     presetCap ?? 1440,
     activeRecipe ? activeRecipe.totalBudgetMinutes : 1440,
     resting || stormActive ? 0 : 1440,
@@ -380,22 +374,23 @@ export function planToday(input: TodayInput) {
   const upcomingSchoolwork = rules
     .filter((r) => r.kind === 'schoolwork')
     .filter((r) => days(day, r.date) >= 0 && days(day, r.date) <= 7);
-  const homework = rules.filter((r) => r.kind === 'schoolwork').filter((r) => r.date === day);
+  const homework = taper?.practice === 'none' ? []
+    : rules.filter((r) => r.kind === 'schoolwork').filter((r) => r.date === day);
   const schoolMinutes = homework.reduce((sum, r) => sum + r.minutes, 0);
-  const locked = new Set(input.constraints.locks.filter(id => !taper || catalog.has(id)));
+  const locked = new Set(input.constraints.locks);
   const otherDayLocks = new Set<string>();
   const deferred = new Set<string>(),
     preferred = new Set<string>();
   const conflicts: { constraints: string[]; options: string[] }[] = [];
   for (const r of rules) {
     if (r.kind === 'lock' && !r.warmup) {
-      if (r.date === day && (!taper || catalog.has(r.activityId))) locked.add(r.activityId);
+      if (r.date === day) locked.add(r.activityId);
       else otherDayLocks.add(r.activityId);
     }
     if (r.kind === 'defer' && day < r.until) deferred.add(r.activityId);
     if (r.kind === 'replace' && r.date === day) {
       deferred.add(r.activityId);
-      if (!taper || catalog.has(r.replacementId)) preferred.add(r.replacementId);
+      preferred.add(r.replacementId);
     }
   }
   const activeGoal = input.goal?.status === 'active' && input.goal.text ? input.goal.id : null;
@@ -439,7 +434,7 @@ export function planToday(input: TodayInput) {
     .reduce((sum, c) => sum + c.minutes, 0);
   // Locked work and unfinished drafts need real time blocks too. Reserve the smallest
   // fitting window before admitting suggestions, keeping long windows available.
-  const freeWindows = [...effectiveWindows];
+  const freeWindows = [...windows];
   const pendingProtected = protectedItems
     .filter((c) => c.state !== 'completed')
     .sort((a, b) => b.minutes - a.minutes);
@@ -461,7 +456,8 @@ export function planToday(input: TodayInput) {
       !unresolvedLock && freeWindows.length > 0 && budgetMinutes >= reserved + schoolMinutes && budgetMinutes > 0) {
     const heldIndex = protectedItems.findIndex(item => item.id === anchor.id);
     const window = freeWindows.findIndex(minutes => minutes >= anchor.minutes);
-    if (heldIndex >= 0 || (window >= 0 && reserved + schoolMinutes + anchor.minutes <= budgetMinutes)) {
+    if (heldIndex >= 0 || ((!taper || permitsExamTaperSuggestion(taper, anchor)) &&
+        window >= 0 && reserved + schoolMinutes + anchor.minutes <= budgetMinutes)) {
       if (heldIndex >= 0) protectedItems.splice(heldIndex, 1);
       else {
         freeWindows[window] = freeWindows[window]! - anchor.minutes;
@@ -541,6 +537,7 @@ export function planToday(input: TodayInput) {
   const actions = ['defer', 'replace', 'rest', 'lock'] as const;
   for (const c of [...catalog.values()].sort((a, b) => a.id.localeCompare(b.id))) {
     if (
+      (taper && !permitsExamTaperSuggestion(taper, c)) ||
       !c.open ||
       c.refused || c.excludedFromProbePool ||
       !c.evidence.length ||
@@ -741,10 +738,9 @@ export function planToday(input: TodayInput) {
     } } : {}),
     returning,
     // Honest zero-debt re-entry projection: no overdue red counts, no claims of
-    // mass-parked items; the first normal day is really constrained to ≤1 extra
-    // actionable 5–8 min item and rest is always one tap away.
+    // mass-parked items; the single extra item may exceed the target if no shorter one fits.
     reentryConstraint: reentryFirstDay
-      ? { active: true as const, maxExtraItems: 1, maxMinutes: 8, restOffered: true as const, suppressedOverdueCount: 0 }
+      ? { active: true as const, maxExtraItems: 1, maxMinutes: Math.max(8, selected[0]?.candidate.minutes ?? 0), restOffered: true as const, suppressedOverdueCount: 0 }
       : null,
     overview,
     forecast,
@@ -761,8 +757,8 @@ export function planToday(input: TodayInput) {
     budgetMinutes: taper?.practice === 'none' ? 0 : budgetMinutes,
     budgetBasis,
     assumedMinutes,
-    schoolMinutes: taper?.practice === 'none' ? 0 : schoolMinutes,
+    schoolMinutes,
     totalMinutes: reserved + (input.reducedPressure ? [] : items).reduce((n, i) => n + i.candidate.minutes, 0),
-    conflicts: taper?.practice === 'none' ? [] : conflicts,
+    conflicts,
   };
 }

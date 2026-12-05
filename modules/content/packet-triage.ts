@@ -1,5 +1,5 @@
-import { cosineSimilarity } from '@mangekyo/kernel';
-import { isTopicOutOfSyllabus, type ExamSpecProfile } from './exam-spec.ts';
+import { defineCommand, defineFact, factId, isFactNotFound, type FactWrite, type Json } from '@mangekyo/kernel';
+import { isTopicOutOfSyllabus, type ExamSpecFreshness, type ExamSpecProfile } from './exam-spec.ts';
 
 export const PACKET_TRIAGE_VERSION = 'packet_triage@1' as const;
 export const SOURCE_ERRATA_AUDIT_VERSION = 'source_errata_audit@1' as const;
@@ -7,12 +7,10 @@ export const SOURCE_ERRATA_AUDIT_VERSION = 'source_errata_audit@1' as const;
 export type TriageBucket = 'must_do' | 'selective' | 'skip_redundant' | 'out_of_spec_mine';
 export type ErrataFlagKind = 'wrong_reference_answer' | 'out_of_syllabus' | 'missing_condition';
 
-export type PacketKcMastery = {
-  readonly kcId: string;
-  readonly state: 'observed' | 'unknown';
-  readonly r_now: number;
-  readonly n_indep: number;
-};
+export type PacketKcMastery = { readonly kcId: string } & (
+  | { readonly state: 'observed'; readonly r_now: number; readonly n_indep: number }
+  | { readonly state: 'unknown'; readonly r_now?: number; readonly n_indep?: number }
+);
 
 export type PacketQuestionItem = {
   readonly id: string;
@@ -98,19 +96,13 @@ const ERRATA_LABELS: Readonly<Record<ErrataFlagKind, string>> = {
   missing_condition: '印漏条件',
 };
 
-const MISSING_CONDITION_HINTS = ['条件不足', '缺图', '图略', '印漏', '未给出半径', '未给出质量'];
-
-function normalizeAnswer(raw: string): string {
-  return raw.toLowerCase().replace(/[\s,，。；;]+/gu, '').trim();
-}
-
 function getVerifier(
   source: PacketTriageInput['verifierResults'],
   id: string,
 ): ErrataVerifierResult | undefined {
   if (!source) return undefined;
   if (source instanceof Map) return source.get(id);
-  return (source as Readonly<Record<string, ErrataVerifierResult>>)[id];
+  return Object.hasOwn(source, id) ? (source as Readonly<Record<string, ErrataVerifierResult>>)[id] : undefined;
 }
 
 export function auditSourceErrata(
@@ -121,12 +113,12 @@ export function auditSourceErrata(
   } = {},
 ): SourceErrataAuditResult {
   const flags: ErrataFlag[] = [];
-  const byItemId: Record<string, ErrataFlag[]> = {};
+  const byItemId = new Map<string, ErrataFlag[]>();
   const pushFlag = (flag: ErrataFlag) => {
     flags.push(flag);
-    const list = byItemId[flag.itemId] ?? [];
+    const list = byItemId.get(flag.itemId) ?? [];
     list.push(flag);
-    byItemId[flag.itemId] = list;
+    byItemId.set(flag.itemId, list);
   };
 
   for (const item of items) {
@@ -142,7 +134,7 @@ export function auditSourceErrata(
     }
 
     const verifier = getVerifier(options.verifierResults, item.id);
-    if (verifier) {
+    if (verifier?.evidenceTrace?.trim()) {
       if (verifier.missingCondition) {
         pushFlag({
           itemId: item.id,
@@ -154,8 +146,7 @@ export function auditSourceErrata(
       }
       const refAns = item.referenceAnswer?.trim();
       const verAns = verifier.verifiedAnswer?.trim();
-      const answerMismatch = verifier.matchesReference === false
-        || (Boolean(refAns) && Boolean(verAns) && normalizeAnswer(refAns!) !== normalizeAnswer(verAns!));
+      const answerMismatch = verifier.matchesReference === false;
       if (answerMismatch) {
         pushFlag({
           itemId: item.id,
@@ -167,69 +158,29 @@ export function auditSourceErrata(
           evidenceTrace: verifier.evidenceTrace,
         });
       }
-    } else if (MISSING_CONDITION_HINTS.some(hint => item.stem.includes(hint))) {
-      pushFlag({
-        itemId: item.id,
-        kind: 'missing_condition',
-        label: ERRATA_LABELS.missing_condition,
-        message: '题干包含缺条件/缺图标记，疑似印漏条件。',
-        evidenceTrace: 'heuristic:missing_condition_marker',
-      });
     }
   }
 
   return {
     methodVersion: SOURCE_ERRATA_AUDIT_VERSION,
     flags,
-    byItemId,
+    byItemId: Object.fromEntries(byItemId),
   };
 }
 
-function stemShingles(stem: string): Set<string> {
-  const norm = stem.toLowerCase().replace(/[\s\p{P}\p{S}\d]+/gu, '');
-  const out = new Set<string>();
-  if (norm.length <= 3) {
-    if (norm) out.add(norm);
-    return out;
-  }
-  for (let i = 0; i <= norm.length - 3; i += 1) {
-    out.add(norm.slice(i, i + 3));
-  }
-  return out;
-}
-
-function jaccardSimilarity(left: Set<string>, right: Set<string>): number {
-  if (left.size === 0 || right.size === 0) return 0;
-  let inter = 0;
-  for (const token of left) {
-    if (right.has(token)) inter += 1;
-  }
-  return inter / (left.size + right.size - inter);
-}
-
-function isAllSteady(
+function minObservedRetention(
   kcIds: readonly string[],
   mastery: Readonly<Record<string, PacketKcMastery>>,
-): boolean {
-  if (kcIds.length === 0) return false;
-  return kcIds.every(kcId => {
-    const m = mastery[kcId];
-    return Boolean(m && m.state === 'observed' && m.r_now >= 0.85 && m.n_indep >= 2);
-  });
-}
-
-function minRetentionOf(
-  kcIds: readonly string[],
-  mastery: Readonly<Record<string, PacketKcMastery>>,
-): number {
-  if (kcIds.length === 0) return 0.6;
-  let lowest = 1;
-  for (const kcId of kcIds) {
-    const m = mastery[kcId];
-    const r = m && m.state === 'observed' ? m.r_now : 0.65;
-    if (r < lowest) lowest = r;
+): number | null {
+  if (!kcIds.length) return null;
+  let minimum = 1;
+  for (const id of kcIds) {
+    const row = mastery[id];
+    if (row?.state !== 'observed' || !Number.isSafeInteger(row.n_indep) || row.n_indep < 2 ||
+        !Number.isFinite(row.r_now) || row.r_now < 0 || row.r_now > 1) return null;
+    minimum = Math.min(minimum, row.r_now);
   }
-  return lowest;
+  return minimum;
 }
 
 function stemPreview(stem: string): string {
@@ -242,157 +193,58 @@ export function runPacketTriage(input: PacketTriageInput): PacketTriageResult {
     examSpec: input.examSpec,
     verifierResults: input.verifierResults,
   });
-  const mastery = input.kcMastery ?? {};
-  const shingleThreshold = input.shingleThreshold ?? 0.78;
-  const embeddingThreshold = input.embeddingThreshold ?? 0.86;
-  const targetMax = Math.max(1, input.targetMustDoMax ?? 8);
-  const targetMin = Math.min(targetMax, Math.max(1, input.targetMustDoMin ?? 5));
-
-  const shingles = new Map<string, Set<string>>();
-  for (const item of input.items) {
-    shingles.set(item.id, stemShingles(item.stem));
-  }
-
-  const errataMines: TriagedPacketItem[] = [];
-  const struckOut: TriagedPacketItem[] = [];
-  const canonicals: { item: PacketQuestionItem; clusterSize: number }[] = [];
-
-  for (const item of input.items) {
-    const itemFlags = errataAudit.byItemId[item.id] ?? [];
-    if (itemFlags.length > 0) {
-      errataMines.push({
-        id: item.id,
-        ...(item.pageNumber !== undefined ? { pageNumber: item.pageNumber } : {}),
-        ...(item.numberLabel ? { numberLabel: item.numberLabel } : {}),
-        stemPreview: stemPreview(item.stem),
-        bucket: 'out_of_spec_mine',
-        priorityScore: 0,
-        keepReason: null,
-        strikeReason: itemFlags.map(f => `${f.label}：${f.message}`).join('；'),
-        duplicateOfId: null,
-        similarity: null,
-        clusterSize: 1,
-        errataFlags: itemFlags,
-      });
-      continue;
-    }
-
-    let matchedCanon: { item: PacketQuestionItem; clusterSize: number } | null = null;
-    let bestSim = 0;
-    for (const candidate of canonicals) {
-      let sim = 0;
-      if (item.embedding && candidate.item.embedding && item.embedding.length === candidate.item.embedding.length && item.embedding.length > 0) {
-        sim = cosineSimilarity(item.embedding, candidate.item.embedding);
-        if (sim >= embeddingThreshold && sim > bestSim) {
-          bestSim = sim;
-          matchedCanon = candidate;
-        }
-      } else {
-        sim = jaccardSimilarity(shingles.get(item.id)!, shingles.get(candidate.item.id)!);
-        if (sim >= shingleThreshold && sim > bestSim) {
-          bestSim = sim;
-          matchedCanon = candidate;
-        }
-      }
-    }
-
-    if (matchedCanon) {
-      matchedCanon.clusterSize += 1;
-      struckOut.push({
-        id: item.id,
-        ...(item.pageNumber !== undefined ? { pageNumber: item.pageNumber } : {}),
-        ...(item.numberLabel ? { numberLabel: item.numberLabel } : {}),
-        stemPreview: stemPreview(item.stem),
-        bucket: 'skip_redundant',
-        priorityScore: 0,
-        keepReason: null,
-        strikeReason: `与代表题 ${matchedCanon.item.numberLabel ?? matchedCanon.item.id} 高度同构（相似度 ${(bestSim * 100).toFixed(0)}%），属于重复刷题克隆。`,
-        duplicateOfId: matchedCanon.item.id,
-        similarity: Number(bestSim.toFixed(3)),
-        clusterSize: 1,
-        errataFlags: [],
-      });
-      continue;
-    }
-
-    if (isAllSteady(item.kcIds ?? [], mastery)) {
-      struckOut.push({
-        id: item.id,
-        ...(item.pageNumber !== undefined ? { pageNumber: item.pageNumber } : {}),
-        ...(item.numberLabel ? { numberLabel: item.numberLabel } : {}),
-        stemPreview: stemPreview(item.stem),
-        bucket: 'skip_redundant',
-        priorityScore: 0,
-        keepReason: null,
-        strikeReason: '关联考点在 cognition@6.1 已稳定掌握（r_now ≥ 0.85 且独立样本 ≥ 2），无需低效重复刷。',
-        duplicateOfId: null,
-        similarity: null,
-        clusterSize: 1,
-        errataFlags: [],
-      });
-      continue;
-    }
-
-    canonicals.push({ item, clusterSize: 1 });
-  }
-
-  const inScopeSet = new Set((input.examSpec?.syllabusInScope ?? []).map(s => s.toLowerCase()));
-  const scored = canonicals.map(({ item, clusterSize }) => {
-    const minR = minRetentionOf(item.kcIds ?? [], mastery);
-    const faultBonus = item.faultPatternMatched ? 3 : 0;
-    const retentionGap = (1 - minR) * 2.5;
-    const specBonus = (item.topicTags ?? []).some(tag => inScopeSet.has(tag.toLowerCase())) ? 1.2 : 0.4;
-    const diffBonus = item.difficulty === 'challenge' ? 1.1 : item.difficulty === 'standard' ? 0.6 : 0.2;
-    const clusterBonus = Math.min(1.5, (clusterSize - 1) * 0.45);
-    const priorityScore = Number((faultBonus + retentionGap + specBonus + diffBonus + clusterBonus).toFixed(3));
-    const reasons: string[] = [];
-    if (item.faultPatternMatched) reasons.push('直击个人高频错因');
-    if (minR < 0.75) reasons.push(`薄弱考点（当前保持率 ${Math.round(minR * 100)}%）`);
-    if (clusterSize > 1) reasons.push(`1 道顶 ${clusterSize} 道同型题`);
-    if (specBonus > 1) reasons.push('命中地区考纲高频主干');
-    if (reasons.length === 0) reasons.push('代表性结构核心题，信息增益居全卷前列');
-    return { item, clusterSize, priorityScore, keepReason: reasons.join(' · ') };
-  });
-
-  scored.sort((a, b) => b.priorityScore - a.priorityScore);
-  const maxKeptForRatio = input.items.length >= 12
-    ? Math.max(targetMin, Math.floor(input.items.length * 0.35))
-    : input.items.length;
-  const mustDoLimit = Math.min(targetMax, maxKeptForRatio, scored.length);
-  const selectiveLimit = Math.min(2, Math.max(0, maxKeptForRatio - mustDoLimit));
-
   const mustDo: TriagedPacketItem[] = [];
   const selective: TriagedPacketItem[] = [];
-  for (let idx = 0; idx < scored.length; idx += 1) {
-    const entry = scored[idx]!;
+  const errataMines: TriagedPacketItem[] = [];
+  const firstByStem = new Map<string, PacketQuestionItem>();
+
+  for (const item of input.items) {
+    const flags = Object.hasOwn(errataAudit.byItemId, item.id) ? errataAudit.byItemId[item.id]! : [];
     const base = {
-      id: entry.item.id,
-      ...(entry.item.pageNumber !== undefined ? { pageNumber: entry.item.pageNumber } : {}),
-      ...(entry.item.numberLabel ? { numberLabel: entry.item.numberLabel } : {}),
-      stemPreview: stemPreview(entry.item.stem),
-      priorityScore: entry.priorityScore,
+      id: item.id,
+      ...(item.pageNumber !== undefined ? { pageNumber: item.pageNumber } : {}),
+      ...(item.numberLabel ? { numberLabel: item.numberLabel } : {}),
+      stemPreview: stemPreview(item.stem),
+      priorityScore: 0,
+      keepReason: null,
+      strikeReason: null,
       duplicateOfId: null,
       similarity: null,
-      clusterSize: entry.clusterSize,
-      errataFlags: [] as readonly ErrataFlag[],
+      clusterSize: 1,
+      errataFlags: flags,
     };
-    if (idx < mustDoLimit) {
-      mustDo.push({ ...base, bucket: 'must_do', keepReason: entry.keepReason, strikeReason: null });
-    } else if (idx < mustDoLimit + selectiveLimit) {
-      selective.push({ ...base, bucket: 'selective', keepReason: `可选加练：${entry.keepReason}`, strikeReason: null });
+    if (flags.length) {
+      errataMines.push({ ...base, bucket: 'out_of_spec_mine', strikeReason: flags.map(f => `${f.label}：${f.message}`).join('；') });
+      continue;
+    }
+
+    // Preserve symbols, digits, case, and internal layout. Identical text can still
+    // refer to different figures, so the textual match only adds a review hint.
+    const stem = item.stem.trim();
+    const prior = stem ? firstByStem.get(stem) : undefined;
+    if (stem && !prior) firstByStem.set(stem, item);
+    const retention = minObservedRetention(item.kcIds ?? [], input.kcMastery ?? {});
+    const evidence = [
+      item.faultPatternMatched ? '已关联个人错因' : null,
+      retention === null ? '考点保持率未知' : `关联考点最低保持率 ${Math.round(retention * 100)}%`,
+      prior ? `题干文字与 ${prior.numberLabel ?? prior.id} 相同，请核对原件` : null,
+    ];
+    const entry = {
+      ...base,
+      keepReason: evidence.filter(Boolean).join(' · '),
+      duplicateOfId: prior?.id ?? null,
+      similarity: prior ? 1 : null,
+    };
+    if (!prior && (item.faultPatternMatched || (retention !== null && retention < 0.75))) {
+      mustDo.push({ ...entry, bucket: 'must_do' });
     } else {
-      struckOut.push({
-        ...base,
-        bucket: 'skip_redundant',
-        keepReason: null,
-        strikeReason: '为守住瘦身预算（聚焦 Top 真骨头），此题次优已折叠，可一键捞回。',
-      });
+      selective.push({ ...entry, bucket: 'selective' });
     }
   }
 
   const totalCount = input.items.length;
   const keptCount = mustDo.length + selective.length;
-  const struckCount = struckOut.length + errataMines.length;
+  const struckCount = errataMines.length;
   const cutRatio = totalCount === 0 ? 0 : Number((struckCount / totalCount).toFixed(4));
   return {
     methodVersion: PACKET_TRIAGE_VERSION,
@@ -404,7 +256,7 @@ export function runPacketTriage(input: PacketTriageInput): PacketTriageResult {
     cutRatio,
     mustDo,
     selective,
-    struckOut,
+    struckOut: [],
     errataMines,
     errataAudit,
   };
@@ -422,7 +274,7 @@ export function applyTriageUserOverrides(
   const errataMines: TriagedPacketItem[] = [];
 
   for (const item of all) {
-    const decision = overrides[item.id];
+    const decision = Object.hasOwn(overrides, item.id) ? overrides[item.id] : undefined;
     if (decision === 'keep') {
       mustDo.push({
         ...item,
@@ -451,3 +303,58 @@ export function applyTriageUserOverrides(
   const cutRatio = totalCount === 0 ? 0 : Number((struckCount / totalCount).toFixed(4));
   return { ...result, totalCount, keptCount, struckCount, cutRatio, mustDo, selective, struckOut, errataMines };
 }
+
+export type PacketTriageRecord = {
+  readonly base: PacketTriageResult;
+  readonly freshness: ExamSpecFreshness | null;
+  readonly overrides: Readonly<Record<string, 'keep' | 'skip'>>;
+};
+
+export const packetTriageFact = defineFact({
+  type: 'content.packetTriage',
+  schema: { parse(value: unknown): PacketTriageRecord {
+    const record = value as Partial<PacketTriageRecord> | null;
+    if (record?.base?.methodVersion !== PACKET_TRIAGE_VERSION || !record.overrides || record.freshness === undefined) {
+      throw new Error('大包划题记录无效。');
+    }
+    return record as PacketTriageRecord;
+  } },
+});
+
+type SaveTriage = { readonly id: string } & (
+  | Pick<PacketTriageRecord, 'base' | 'freshness'>
+  | { readonly itemId: string; readonly decision: 'keep' | 'skip' }
+);
+
+export const savePacketTriageCommand = defineCommand({
+  type: 'content.savePacketTriage',
+  requiredPurpose: 'storage',
+  destructive: true,
+  schema: { parse(input: unknown): SaveTriage {
+    const change = input as SaveTriage;
+    factId(change.id);
+    if ('base' in change) packetTriageFact.schema.parse({ ...change, overrides: {} });
+    else if (!change.itemId || (change.decision !== 'keep' && change.decision !== 'skip')) throw new Error('划题选择无效。');
+    return change;
+  } },
+  async write(ctx, change): Promise<readonly FactWrite[]> {
+    const id = factId(change.id);
+    const fact = await ctx.read.fact(id, { mode: 'following' }).catch(error => {
+      if (isFactNotFound(error)) return null;
+      throw error;
+    });
+    if (fact && fact.type !== packetTriageFact.type) throw new Error('划题记录类型无效。');
+    const previous = fact ? packetTriageFact.schema.parse(fact.value) : null;
+    let next: PacketTriageRecord;
+    if ('base' in change) {
+      next = { base: change.base, freshness: change.freshness, overrides: previous?.overrides ?? {} };
+    } else {
+      if (!previous || ![previous.base.mustDo, previous.base.selective, previous.base.struckOut, previous.base.errataMines]
+        .some(items => items.some(item => item.id === change.itemId))) return [];
+      next = { ...previous, overrides: { ...previous.overrides, [change.itemId]: change.decision } };
+    }
+    const data = next as unknown as Json;
+    return fact ? [{ kind: 'correct', id, expectedRev: fact.ref.rev, data }]
+      : [{ kind: 'create', id, factType: packetTriageFact.type, purpose: ['storage'], data }];
+  },
+});

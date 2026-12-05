@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { factId } from '@mangekyo/kernel';
 import { matchesCaptureReplay, matchesMultiPageCaptureReplay, parseMultipartIntakeForm, prepareIntakeCapture, prepareIntakeMultiPageCapture } from './intake-operations.ts';
-import { intakeDocument, learnerNoteText, retainedWithoutExtraction } from './intake-values.ts';
+import { archivedIntake, intakeDocument, learnerNoteText, retainedWithoutExtraction } from './intake-values.ts';
 
 const sha = 'a'.repeat(64);
 const photo = (name: string, size: number) => ({ name, mediaType: 'image/png' as const, size, sha256: sha });
@@ -14,20 +14,21 @@ const deps = {
 it('keeps the learner verbatim note as an explicit field, never mashed into the title', () => {
   for (const [input, expected] of [
     ['红笔是老师的，明早只看第 7 题', '红笔是老师的，明早只看第 7 题'],
-    ['  带空白的原话  ', '带空白的原话'],
-    [`${'长'.repeat(300)}`, '长'.repeat(240)],
+    ['  带空白的原话  ', '  带空白的原话  '],
   ] as const) expect(learnerNoteText(input)).toBe(expected);
   for (const bad of ['', '   ', 42, null]) expect(() => learnerNoteText(bad)).toThrow();
+  expect(() => learnerNoteText('长'.repeat(241))).toThrow(/超过 240/);
   const doc = intakeDocument({ ...baseDoc, learnerNote: '明早只看第 7 题' });
   expect([doc.learnerNote, doc.title, intakeDocument(baseDoc).learnerNote]).toEqual(['明早只看第 7 题', '卷', undefined]);  expect(() => intakeDocument({ ...baseDoc, learnerNote: 7 })).toThrow();
 });
 
 it('parses learnerNote through single and multi-page prepare without altering neutral titles', () => {
-  const single = prepareIntakeCapture({ requestId: 'request-r1', learnerNote: '原话', bytes: new Uint8Array(4), filename: 'a.png' }, deps);
-  expect([single.learnerNote, single.title]).toEqual(['原话', 'a']);
-  const pages = [1, 2].map(i => ({ bytes: new Uint8Array(4), filename: `p${i}.png` }));
+  const single = prepareIntakeCapture({ requestId: 'request-r1', learnerNote: '原话', bytes: new Uint8Array(4), filename: '第三章 哪题错了?|*.png' }, deps);
+  expect([single.learnerNote, single.original.name]).toEqual(['原话', '第三章 哪题错了?|*.png']);
+  expect(archivedIntake({ ...baseDoc, original: single.original }).envelope.originals[0]?.name).toBe(single.original.name);
+  const pages = [1, 2].map(i => ({ bytes: new Uint8Array(4), filename: `p${i}?.png` }));
   const multi = prepareIntakeMultiPageCapture({ requestId: 'request-r2', learnerNote: '原话', pages }, deps);
-  expect([multi.learnerNote, multi.title]).toEqual(['原话', 'p1（共 2 页）']);
+  expect([multi.learnerNote, multi.title]).toEqual(['原话', 'p1?（共 2 页）']);
   expect(prepareIntakeMultiPageCapture({ requestId: 'request-r3', pages }, deps).learnerNote).toBeUndefined();
   expect(() => prepareIntakeCapture({ requestId: 'request-r4', learnerNote: '', bytes: new Uint8Array(4) }, deps)).toThrow();
 });

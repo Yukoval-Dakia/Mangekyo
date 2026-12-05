@@ -1,6 +1,7 @@
-import { mkdtempSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createCredentialVault } from '@mangekyo/executor-connectors';
 import { afterEach, describe, expect, it } from 'vitest';
 
 const root = mkdtempSync(join(tmpdir(), 'mangekyo-tts-settings-'));
@@ -20,9 +21,10 @@ describe('cloud TTS settings', () => {
     const first = await saveTtsSettings({ mode: 'custom', baseUrl: 'https://tts.example/v1/', model: 'mimo-v2.5-tts', voice: '冰糖', apiKey: 'sk-secret', instructions: '温和沉稳', format: 'opus', speed: 1.2 });
     expect(first).toMatchObject({ mode: 'custom', baseUrl: 'https://tts.example/v1', model: 'mimo-v2.5-tts', voice: '冰糖', speed: 1.2, format: 'opus', instructions: '温和沉稳', hasApiKey: true, available: true, resolvedSource: 'custom', resolvedProtocol: 'mimo-tts', resolvedBaseUrl: 'https://tts.example/v1' });
     expect(JSON.stringify(first)).not.toContain('sk-secret');
-    const json = await import('node:fs/promises').then(fs => fs.readFile(join(root, 'tts.json'), 'utf8'));
-    expect(json).not.toContain('sk-secret');
-    expect(existsSync(join(root, 'vault', 'cloud-tts.enc'))).toBe(true);
+    expect(readFileSync(join(root, 'provider.json'), 'utf8')).not.toContain('sk-secret');
+    const vault = createCredentialVault({ dir: join(root, 'vault') });
+    expect(vault.getSync('llm-providers')).toMatchObject({ ttsApiKey: 'sk-secret' });
+    expect(existsSync(join(root, 'tts.json'))).toBe(false);
 
     const updated = await saveTtsSettings({ enabled: false });
     expect(updated).toMatchObject({ enabled: false, voice: '冰糖', available: false });
@@ -33,7 +35,7 @@ describe('cloud TTS settings', () => {
 
     const cleared = await saveTtsSettings({ clearApiKey: true });
     expect(cleared).toMatchObject({ hasApiKey: false, available: false, resolvedSource: 'unconfigured' });
-    expect(existsSync(join(root, 'vault', 'cloud-tts.enc'))).toBe(false);
+    expect(vault.getSync('llm-providers')).not.toHaveProperty('ttsApiKey');
   });
 
   it('inherits only the active OpenAI-compatible provider and never an Anthropic provider', async () => {
@@ -46,11 +48,14 @@ describe('cloud TTS settings', () => {
       activeProviderId: 'openai', mcpServers: [], allowSearch: false,
     }));
     const vaultDir = join(root, 'vault');
-    const { createCredentialVault } = await import('@mangekyo/executor-connectors');
     const vault = createCredentialVault({ dir: vaultDir });
     vault.setSync('llm-providers', { providerKeys: { openai: 'llm-secret' }, mcpTokens: {} });
     const resolved = await resolveTtsRuntimeConfig();
     expect(resolved).toMatchObject({ source: 'inherited', baseUrl: 'https://api.openai.com/v1', apiKey: 'llm-secret', resolvedProtocol: 'openai-speech' });
+    const settingsPath = join(root, 'provider.json');
+    const configured = JSON.parse(readFileSync(settingsPath, 'utf8'));
+    writeFileSync(settingsPath, JSON.stringify({ ...configured, activeProviderId: 'claude', routes: { tts: 'openai' } }));
+    expect(await resolveTtsRuntimeConfig()).toMatchObject({ source: 'inherited', model: 'gpt-4.1', resolvedProtocol: 'openai-speech' });
 
     writeFileSync(join(root, 'provider.json'), JSON.stringify({
       providers: [{ id: 'claude', label: 'Anthropic', baseUrl: 'https://api.anthropic.com', protocol: 'anthropic', model: 'claude', reasoningEffort: 'low', apiKey: '' }],
@@ -69,7 +74,7 @@ type FetchResult = { url: string; body: Record<string, unknown>; authorization?:
 function response(body: unknown, status = 200) {
   return new Response(body instanceof Buffer || body instanceof Uint8Array ? body : typeof body === 'string' ? body : JSON.stringify(body), { status });
 }
-async function withServer<T>(fetchImpl: typeof fetch, run: (origin: string) => Promise<T>) {
+async function withServer<T>(fetchImpl: typeof fetch, run: (origin: string) => Promise<T>, upstreamIp = '93.184.216.34') {
   const { createHostCoreHttp } = await import('../../host-core/http.ts');
   const { createTtsRoutePack } = await import('../tts-route.ts');
   const { createServer } = await import('node:net');
@@ -81,7 +86,7 @@ async function withServer<T>(fetchImpl: typeof fetch, run: (origin: string) => P
       probe.close(() => resolve(assigned));
     });
   });
-  const server = createHostCoreHttp({ port, routePacks: [createTtsRoutePack({ fetchImpl, cacheDir: join(root, 'cache') })] });
+  const server = createHostCoreHttp({ port, routePacks: [createTtsRoutePack({ fetchImpl, lookup: async () => [{ address: upstreamIp }], cacheDir: join(root, 'cache') })] });
   await new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve));
   try { return await run(`http://127.0.0.1:${port}`); }
   finally { await new Promise<void>(resolve => server.close(() => resolve())); }
@@ -134,6 +139,10 @@ describe('cloud TTS synthesis route', () => {
     });
     expect(callsSeen[0]).toMatchObject({ url: 'https://env-tts.example/v1/audio/speech', authorization: 'Bearer env-secret' });
     expect(callsSeen[0]?.body).toMatchObject({ model: 'gpt-4o-mini-tts', input: '第二句', voice: 'alloy', response_format: 'wav' });
+    await withServer(inspecting, async origin => {
+      expect((await speak(origin, { text: '内网地址' })).status).toBe(502);
+    }, '169.254.169.254');
+    expect(callsSeen).toHaveLength(1);
   });
 
   it('uses official MiMo messages, decodes base64 audio, and caches it', async () => {
@@ -143,7 +152,19 @@ describe('cloud TTS synthesis route', () => {
       calls.push({ url: String(input), body: JSON.parse(String(init?.body)), authorization: new Headers(init?.headers).get('authorization') ?? undefined });
       return response({ choices: [{ message: { audio: { data: `data:audio/wav;base64,${wav.toString('base64')}` } } }] });
     };
-    await saveTtsSettings({ enabled: true, mode: 'custom', protocol: 'auto', baseUrl: 'https://api.xiaomimimo.com/v1', model: 'mimo-v2.5-tts', voice: '冰糖', speed: 1, format: 'opus', instructions: '温和沉稳', apiKey: 'mimo-secret' });
+    writeFileSync(join(root, 'provider.json'), JSON.stringify({ baseUrl: 'http://127.0.0.1:3425/v1' }));
+    writeFileSync(join(root, 'tts.json'), JSON.stringify({ ...defaultTtsSettings(), mode: 'custom',
+      baseUrl: 'https://api.xiaomimimo.com/v1', model: 'mimo-v2.5-tts', voice: '冰糖', format: 'opus', instructions: '温和沉稳' }));
+    const vault = createCredentialVault({ dir: join(root, 'vault') });
+    vault.setSync('cloud-tts', { apiKey: 'mimo-secret' });
+    const [settings, concurrent] = await Promise.all([getTtsSettings(), getTtsSettings()]);
+    expect(settings).toEqual(concurrent);
+    expect(settings).toMatchObject({ hasApiKey: true, model: 'mimo-v2.5-tts', voice: '冰糖' });
+    expect(JSON.stringify(settings)).not.toContain('mimo-secret');
+    expect(JSON.parse(readFileSync(join(root, 'provider.json'), 'utf8')).tts).toMatchObject({ voice: '冰糖' });
+    expect(vault.getSync('llm-providers')).toMatchObject({ ttsApiKey: 'mimo-secret' });
+    expect(existsSync(join(root, 'tts.json'))).toBe(false);
+    expect(vault.getSync('cloud-tts')).toBeNull();
     await withServer(fetchImpl, async origin => {
       const first = await speak(origin, { text: '请朗读这句话。' });
       expect(first.status).toBe(200);

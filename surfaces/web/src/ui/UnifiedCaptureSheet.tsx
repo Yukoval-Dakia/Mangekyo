@@ -115,8 +115,9 @@ export function UnifiedCaptureSheet({
     const ctrl = new AbortController();
     reqRef.current = ctrl;
     // The learner's verbatim note never mashes into the title: with files attached it rides
-    // as an explicit learnerNote field; the title stays neutral (explicit input or filename).
-    const note = files.length > 0 && trimmed && !LINK_RE.test(trimmed) ? trimmed.slice(0, 240) : undefined;
+    // as an explicit learnerNote field; never silently slice away the learner's wording.
+    const note = files.length > 0 && trimmed && !LINK_RE.test(trimmed) ? text : undefined;
+    if (note && note.length > 240) return setError('附带备注最多 240 字，请精简后再交入（不自动截断）。');
     const rawTitle = (showTitleInput ? title.trim() : '')
       || (files.length === 0 && trimmed ? (LINK_RE.test(trimmed) ? trimmed.slice(0, 240) : trimmed.slice(0, 60)) : '')
       || files[0]?.name.replace(/\.[^.]+$/, '') || '课后速记';

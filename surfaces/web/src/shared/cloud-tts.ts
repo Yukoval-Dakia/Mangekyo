@@ -1,4 +1,5 @@
 import { api } from '../api';
+import { observedDeletionWatermark, subscribeDeletionWatermark, validWatermark } from '../deletion-watermark';
 
 export type TtsSettingsPublic = {
   enabled: boolean;
@@ -19,6 +20,7 @@ export type TtsSettingsPublic = {
 };
 
 export type CloudSpeakOptions = {
+  cacheScope?: string | undefined;
   voice?: string | undefined;
   speed?: number | undefined;
   format?: 'mp3' | 'opus' | 'wav' | undefined;
@@ -29,7 +31,7 @@ export type CloudAudioResult =
   | { ok: true; blob: Blob; fromCache: boolean }
   | { ok: false; reason: 'unconfigured' | 'offline' | 'aborted' | 'failed'; message: string };
 
-const CACHE_NAME = 'mangekyo-tts-v1';
+const CACHE_PREFIX = 'mangekyo-tts-v2:';
 const unavailableMessage = '尚未配置云端语音，已切为静音文字跟读。';
 const offlineMessage = '离线且本段尚无已缓存云端音频，已切为静音文字跟读。';
 let settingsCache: TtsSettingsPublic | null = null;
@@ -44,42 +46,41 @@ export async function fetchTtsSettings(force = false): Promise<TtsSettingsPublic
 
 export function invalidateTtsSettingsCache(): void { settingsCache = null; }
 
-function fnvHash(value: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < value.length; i += 1) {
-    hash ^= value.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0');
-}
-
-function cacheKey(text: string, voice?: string, format?: string): string {
-  return `https://mangekyo.local/tts-cache/${fnvHash(`${text}|${voice ?? ''}|${format ?? 'mp3'}`)}`;
-}
-
-async function audioCache(): Promise<Cache | null> {
-  if (typeof caches === 'undefined') return null;
-  try { return await caches.open(CACHE_NAME); } catch { return null; }
-}
-
-async function readCached(text: string, opts: { voice?: string | undefined; format?: 'mp3' | 'opus' | 'wav' | undefined }): Promise<Blob | null> {
-  const cache = await audioCache();
-  if (!cache) return null;
+async function openAudioCache(text: string, opts: CloudSpeakOptions, generation: string) {
+  if (typeof caches === 'undefined' || !globalThis.crypto?.subtle || !validWatermark(generation)) return null;
+  const input = JSON.stringify([opts.cacheScope, text, opts.voice, opts.format, opts.speed, opts.instructions]);
   try {
-    const response = await cache.match(cacheKey(text, opts.voice, opts.format));
-    return response ? await response.blob() : null;
+    const name = CACHE_PREFIX + generation;
+    if (typeof caches.keys === 'function') {
+      for (const stale of await caches.keys()) {
+        const previous = stale.slice(CACHE_PREFIX.length);
+        if (stale === 'mangekyo-tts-v1' || (stale.startsWith(CACHE_PREFIX) && validWatermark(previous) && BigInt(previous) < BigInt(generation)))
+          await caches.delete(stale).catch(() => {});
+      }
+    }
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+    const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+    return { cache: await caches.open(name), key: `https://mangekyo.local/tts-cache/${hash}` };
   } catch { return null; }
 }
 
-export async function hasCachedCloudAudio(text: string, opts: { voice?: string | undefined; format?: 'mp3' | 'opus' | 'wav' | undefined } = {}): Promise<boolean> {
-  return (await readCached(text, opts)) !== null;
+export async function hasCachedCloudAudio(text: string, opts: CloudSpeakOptions = {}): Promise<boolean> {
+  const generation = observedDeletionWatermark();
+  const entry = await openAudioCache(text, opts, generation);
+  const hit = await entry?.cache.match(entry.key).catch(() => undefined);
+  return Boolean(hit) && observedDeletionWatermark() === generation;
 }
 
 export async function synthesizeCloudAudio(text: string, opts: CloudSpeakOptions = {}): Promise<CloudAudioResult> {
   if (!text.trim()) return { ok: false, reason: 'failed', message: '没有可朗读的文字。' };
-  const cached = await readCached(text, opts);
+  const generation = observedDeletionWatermark();
+  const stopped = () => opts.signal?.aborted || observedDeletionWatermark() !== generation;
+  const aborted = { ok: false, reason: 'aborted', message: '已停止朗读。' } as const;
+  if (stopped()) return aborted;
+  const entry = await openAudioCache(text, opts, generation);
+  const cached = await entry?.cache.match(entry.key).then(hit => hit?.blob()).catch(() => undefined);
+  if (stopped()) return aborted;
   if (cached) return { ok: true, blob: cached, fromCache: true };
-  if (opts.signal?.aborted) return { ok: false, reason: 'aborted', message: '已停止朗读。' };
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return { ok: false, reason: 'offline', message: offlineMessage };
   try {
     const response = await fetch('/api/tts/speak', {
@@ -97,14 +98,11 @@ export async function synthesizeCloudAudio(text: string, opts: CloudSpeakOptions
       return { ok: false, reason: response.status === 503 && code === 'tts_unconfigured' ? 'unconfigured' : 'failed', message };
     }
     const blob = await response.blob();
-    const cache = await audioCache();
-    if (cache) {
-      try { await cache.put(cacheKey(text, opts.voice, opts.format), new Response(blob, { headers: { 'Content-Type': blob.type || response.headers.get('Content-Type') || 'audio/mpeg' } })); }
-      catch { /* private browsing and quota failures must not block playback */ }
-    }
-    return { ok: true, blob, fromCache: false };
+    if (stopped()) return aborted;
+    if (entry) await entry.cache.put(entry.key, new Response(blob)).catch(() => {});
+    return stopped() ? aborted : { ok: true, blob, fromCache: false };
   } catch (error) {
-    if (opts.signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) return { ok: false, reason: 'aborted', message: '已停止朗读。' };
+    if (stopped() || (error instanceof DOMException && error.name === 'AbortError')) return aborted;
     return { ok: false, reason: typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'failed', message: typeof navigator !== 'undefined' && navigator.onLine === false ? offlineMessage : '云端语音暂时不可用，已切为静音文字跟读。' };
   }
 }
@@ -116,9 +114,12 @@ export class CloudAudioPlayer {
   private generation = 0;
   private ended: ((completed: boolean) => void) | undefined;
   private reportStop = true;
+  private unsubscribe: (() => void) | undefined;
 
   stop(): void {
     this.generation += 1;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
     this.controller?.abort();
     this.controller = null;
     if (this.audio) { this.audio.onended = null; this.audio.onerror = null; this.audio.pause(); }
@@ -138,13 +139,21 @@ export class CloudAudioPlayer {
     if (typeof Audio === 'undefined') return { ok: false, reason: 'failed', message: unavailableMessage };
     const generation = this.generation;
     this.controller = new AbortController();
+    const watermark = observedDeletionWatermark();
+    this.unsubscribe = subscribeDeletionWatermark(() => {
+      if (observedDeletionWatermark() !== watermark) this.stop();
+    });
     const external = opts.signal;
     const abort = () => this.controller?.abort();
     external?.addEventListener('abort', abort, { once: true });
+    if (external?.aborted) abort();
     const result = await synthesizeCloudAudio(text, { ...opts, signal: this.controller.signal });
     external?.removeEventListener('abort', abort);
     if (generation !== this.generation || !result.ok) {
-      if (generation === this.generation && !result.ok && result.reason !== 'aborted') opts.onEnded?.(false);
+      if (generation === this.generation) {
+        this.stop();
+        if (!result.ok && result.reason !== 'aborted') opts.onEnded?.(false);
+      }
       return result;
     }
     this.ended = opts.onEnded;

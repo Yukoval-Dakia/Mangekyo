@@ -29,7 +29,7 @@ export interface KnowledgeRouteDeps {
 
 export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
   const { iqdb, textbook, relationReview, organizer, jobs, maintenanceShelf } = deps;
-  const packetTriage = deps.packetTriage ?? openPacketTriageService();
+  const packetTriage = deps.packetTriage ?? openPacketTriageService(deps.db ? { db: deps.db } : {});
   const tb = (id: string) => ({ learner: studioLearner, id });
   const parseRev = (url: URL) => {
     const rev = url.searchParams.has('rev') ? Number(url.searchParams.get('rev')) : undefined;
@@ -103,12 +103,12 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
 
     post('/api/materials/packet-triage', input => packetTriage.triagePacket(input as unknown as PacketTriageInput), 201);
     getOne('/api/materials/packet-triage/:ulid', async id => {
-      const found = packetTriage.getPacketTriage(id);
+      const found = await packetTriage.getPacketTriage(id);
       if (!found) throw new RequestError(404, '未找到大包划题记录。');
       return found;
     });
     postOne('/api/materials/packet-triage/:ulid/restore', async (id, input) => {
-      const updated = packetTriage.restorePacketItem(id, {
+      const updated = await packetTriage.restorePacketItem(id, {
         itemId: String(input.itemId ?? ''),
         decision: input.decision === 'skip' ? 'skip' : 'keep',
       });

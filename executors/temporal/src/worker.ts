@@ -4,7 +4,7 @@ import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Context, heartbeat } from '@temporalio/activity';
 import { ApplicationFailure, CancelledFailure, type VersioningBehavior } from '@temporalio/common';
-import { NativeConnection, Worker, type WorkerOptions } from '@temporalio/worker';
+import { bundleWorkflowCode, NativeConnection, Worker, type WorkerOptions } from '@temporalio/worker';
 import { resolveWorkflowBuildId, workflowBuildId } from './build-id.ts';
 import { createCoordinatorActivity, type AdvanceCoordinator } from './coordinator-activity.ts';
 import { createFacultyActivity, createFacultyChildActivity } from './faculty-activity.ts';
@@ -103,6 +103,16 @@ async function runOpaqueActivity(execute: ExecuteWork, executionRef: string, typ
   }
 }
 
+const workflowsPath = fileURLToPath(new URL('./workflows.ts', import.meta.url));
+let workflowBundle: ReturnType<typeof bundleWorkflowCode> | undefined;
+
+function sharedWorkflowBundle() {
+  return workflowBundle ??= bundleWorkflowCode({ workflowsPath }).catch(error => {
+    workflowBundle = undefined;
+    throw error;
+  });
+}
+
 export async function createWorkWorker(
   executeWork: ExecuteWork,
   config: WorkWorkerConfig,
@@ -131,7 +141,7 @@ export async function createWorkWorker(
       namespace: config.namespace,
       taskQueue: config.taskQueue,
       identity: `${config.deploymentName}.${config.buildId}:${process.pid}@${hostname()}`,
-      workflowsPath: fileURLToPath(new URL('./workflows.ts', import.meta.url)),
+      workflowBundle: await sharedWorkflowBundle(),
       ...(maxConcurrent !== undefined ? { maxConcurrentActivityTaskExecutions: maxConcurrent } : {}),
       workerDeploymentOptions: {
         useWorkerVersioning: true,

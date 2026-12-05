@@ -71,8 +71,11 @@ describe('Classroom 2.0 Handout domain & freeze rules', () => {
     const pubAfter = projectPublicHandout(afterAnswer.handout);
     expect(pubAfter.blocks[2]?.kind === 'question' ? pubAfter.blocks[2].snapshot.masterFirst30s?.problemEye : undefined).toBe('先看定义域');
 
-    // Fail-closed assertSafeArtifactView rejects unknown versions, eval/iframe, and assessment_contract
-    expect(() => assertSafeArtifactView({ version: 99, script: 'eval("pwn")', markup: '<iframe src="x"></iframe>' })).toThrow(ClassroomValidationError);
+    const explanation = { id: 'e', kind: 'text', text: 'eval() 的入参是一段待解释的字符串。' };
+    expect(assertSafeArtifactView({ ...sampleArtifact, sections: [{ id: 's', nodes: [explanation] }] }))
+      .toMatchObject({ sections: [{ nodes: [explanation] }] });
+    expect(() => assertSafeArtifactView({ ...sampleArtifact, sections: [{ id: 's', nodes: [{ id: 'c', kind: 'micro_canvas', script: 'eval()' }] }] }))
+      .toThrow(/sandbox/);
     expect(() => assertSafeArtifactView({ version: 99, id: 'x', title: 'y', sections: [] })).toThrow(ClassroomValidationError);
     expect(() => assertSafeArtifactView({ ...sampleArtifact, assessment_contract: { key: 'secret' } })).toThrow(ClassroomValidationError);
 

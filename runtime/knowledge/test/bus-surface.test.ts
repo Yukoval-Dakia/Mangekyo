@@ -20,8 +20,9 @@ function fakeDb(facts: readonly StoredFact[]): Db {
     query: async (sql: string, params: readonly unknown[] = []) => {
       if (sql.includes('SELECT f.id FROM facts')) {
         const types = new Set(params[1] as string[]);
-        const after = params[3] as string | null;
-        return { rows: facts.filter(f => !f.retracted && types.has(f.type) && (!after || f.id > after)).map(f => ({ id: f.id })) };
+        const needle = sql.includes('jsonb_path_query') ? String(params[3]) : '';
+        return { rows: facts.filter(f => !f.retracted && types.has(f.type) &&
+          (!needle || JSON.stringify(f.data).toLowerCase().includes(needle))).map(f => ({ id: f.id })) };
       }
       if (sql.includes('f.id=ANY($2')) {
         return { rows: (params[1] as string[]).map(id => byId.get(id)).filter((f): f is StoredFact => Boolean(f)).map(row) };

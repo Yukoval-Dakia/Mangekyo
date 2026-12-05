@@ -15,7 +15,6 @@ import {
 import { ArtifactView } from '../presentation/ArtifactView.tsx';
 import { answerControlView } from '../../../../kernel/src/answer-control-view.ts';
 import { foldTexEscapes, StructuredBlocks, structuredBlocksFromUnknown, type StructuredBlockWire } from '../iqdb.tsx';
-import { extractCalcBindingsFromUnknown } from '../presentation/CalcBindingBadge.tsx';
 import { QuestionCalcBindings } from '../workbook-presentation.tsx';
 import MathText from '../math-text.tsx';
 import {
@@ -650,7 +649,6 @@ export function FocusedQuestionCard({
     () => ({ kind: 'question' as const, paperId, paperRev: paperRev ?? 1, questionId: question.id, ...(attemptId ? { attemptId } : {}) }),
     [paperId, paperRev, question.id, attemptId],
   );
-  const questionCalc = useMemo(() => extractCalcBindingsFromUnknown(question), [question]);
   const hasSharedMaterials = !hideSharedMaterial && shared.materials.length > 0;
   const defaultSplitLayout = shared.totalChars >= 240 || shared.totalParagraphs >= 3;
   const splitPrefKey = `wbv2-split:${paperId}`;
@@ -744,11 +742,7 @@ export function FocusedQuestionCard({
       </div>
       <StructuredBlocks blocks={structuredBlocksFromUnknown(question.blocks)} />
 
-      <QuestionCalcBindings
-        itemId={question.id}
-        bindings={questionCalc?.bindings}
-        verification={questionCalc?.verification}
-      />
+      <QuestionCalcBindings itemId={question.id} />
 
       {!submitted && onCite && (
         <div className="wbv2-scaffold" role="group" aria-label="卡步微支架">

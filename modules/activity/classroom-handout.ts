@@ -143,8 +143,6 @@ function parseRev(value: unknown): Revision {
   return value as Revision;
 }
 
-const UNSAFE_ARTIFACT_RE = /\beval\s*\(|new\s+Function\b|<iframe\b|<object\b|<embed\b|<meta\b|javascript:/i;
-
 export function assertSafeArtifactView(raw: unknown): JsonObject {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new ClassroomValidationError('交互块视图必须是对象。');
@@ -153,12 +151,6 @@ export function assertSafeArtifactView(raw: unknown): JsonObject {
   const serialized = JSON.stringify(view);
   if (Buffer.byteLength(serialized) > 131_072) {
     throw new ClassroomValidationError('交互块体积超过 128 KB 上限。');
-  }
-  if (serialized.includes('"assessment_contract"')) {
-    throw new ClassroomValidationError('交互块不得包含隐藏评分契约。');
-  }
-  if (UNSAFE_ARTIFACT_RE.test(serialized)) {
-    throw new ClassroomValidationError('交互块包含不安全脚本或嵌入标签。');
   }
   const normalized = normalizeArtifact(view);
   if (!normalized.ok) {

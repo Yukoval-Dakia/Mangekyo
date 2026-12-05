@@ -37,7 +37,7 @@ import {
   nextTurn, purpose, requestCommand, slotType, studioHost, studioLearner, studioModule, textbookUndoId, ulidExact,
 } from '../host-core/identity.ts';
 import { attachmentCurrent, attachmentSources, readMaterialText, readOwnStudyTurn, textSlice } from '../host-core/reading.ts';
-import { fenceTeachingCutoverHost, readSubmittedTurnReplay } from '../host-core/session-effects.ts';
+import { blockUnconfirmedTeachingWork, readSubmittedTurnReplay } from '../host-core/session-effects.ts';
 import { checkProviderAccount, loadSettings, providerAccount } from '../host-core/settings.ts';
 import { publishTurnStreamActivity } from '../host-core/stream-kit.ts';
 import { cancelPendingTurnWork } from '../host-core/turn-cancel.ts';
@@ -386,9 +386,13 @@ export async function openStudio(db: Db, activity: LoadedModule, { projectRecall
         if (change.factType !== 'activity.studyTurn' || change.kind !== 'create') continue;
         const { id } = change.ref;
         const submission = studyTurn((await readOwnStudyTurn(tx, id)).value);
-        const origin = submission.parentId && submission.accountRevision
+        const origin = submission.parentId
           ? studyTurnForRouting(studyTurn((await readOwnStudyTurn(tx, submission.sessionId)).value))
           : submission;
+        const guarded = requiresAccountConfirmation(submission) || requiresAccountConfirmation(origin);
+        if (guarded && (!submission.accountConfirmation || !submission.accountRevision || !origin.accountConfirmation)) {
+          throw confirmAccount();
+        }
         if (submission.accountRevision) {
           const settings = await checkProviderAccount(
             tx,
@@ -404,7 +408,6 @@ export async function openStudio(db: Db, activity: LoadedModule, { projectRecall
           throw new RequestError(409, '选段的原件或版本已经变化，请重新打开原文。');
         }
         await tx.insert('slot_state', { learner_id: tx.learner, slot_type: slotType, slot_key: id, scope_keys: '{}', changed_tick: tick });
-        const guarded = requiresAccountConfirmation(submission) || requiresAccountConfirmation(origin);
         const deriver = submission.learningToolsVersion ? learningToolsMethod : guarded ? confirmedTeachingMethod : methodName;
         await requestWork(tx, tick, { slotType, slotKey: id, deriver }, guarded ? 'routed_pending' : 'pending');
       }
@@ -415,7 +418,7 @@ export async function openStudio(db: Db, activity: LoadedModule, { projectRecall
     crossModuleWrites: { 'activity.submitTurn': { set_purpose: [materialType, intakeFactType] } },
   });
   await db.query('INSERT INTO learners(id) VALUES($1) ON CONFLICT DO NOTHING', [studioLearner]);
-  await fenceTeachingCutoverHost(host.lockedTx, slotType, confirmAccount().message);
+  await blockUnconfirmedTeachingWork(host.lockedTx, slotType, confirmAccount().message);
   const isJitEnabled = typeof enableJit === 'function' ? enableJit : async () => enableJit;
   const steerReqs = new Map<string, { turnId: string; text: string }>();
 

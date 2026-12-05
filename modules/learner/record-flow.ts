@@ -213,7 +213,6 @@ export const FLOW_DERIVATION_SLOT_TYPES = [
   'activity.workbookRubricAssessment',
   'activity.workbookFormalAssessment',
   'activity.teachingFeedback',
-  'predict.forecast',
 ] as const;
 
 type IndexedNeighbor = {
@@ -250,14 +249,6 @@ type AssertWire<T extends U, U> = T;
 type _AssessmentRevisionRefWireCheck = AssertWire<AssessmentRevisionRefWire, { readonly id: string; readonly rev: number }>;
 type _FormalAssessmentWireCheck = AssertWire<FormalAssessmentForFlow, FormalAssessmentWire>;
 
-type IndexedForecast = {
-  readonly paperId?: string;
-  readonly itemId?: string;
-  readonly conceptId?: string;
-  readonly probability: number;
-  readonly effectiveTick: bigint;
-};
-
 type IndexedFeedback = {
   readonly turnId: string;
   readonly message: string;
@@ -285,8 +276,6 @@ export type FlowGraphSnapshot = {
   readonly assertionsByRef: ReadonlyMap<string, readonly RawFlowFact[]>;
   readonly turnsByRef: ReadonlyMap<string, readonly RawFlowFact[]>;
   readonly feedbackByTurnId: ReadonlyMap<string, IndexedFeedback>;
-  readonly forecastsByConcept: ReadonlyMap<string, readonly IndexedForecast[]>;
-  readonly forecastsByPaperItem: ReadonlyMap<string, readonly IndexedForecast[]>;
   readonly paperIdsByQuestion: ReadonlyMap<string, readonly string[]>;
   readonly paperIdsByMaterial: ReadonlyMap<string, readonly string[]>;
 };
@@ -502,6 +491,18 @@ function extractRefIdsFromValue(value: unknown, into: Set<string>, depth = 0) {
   }
 }
 
+export function recordFlowAttemptQuestions(attempt: unknown, currentPaper: unknown) {
+  const byItem = new Map<string, Record<string, unknown>>();
+  for (const paper of [rec(currentPaper), rec(rec(attempt).paper)]) {
+    for (const raw of arr(paper.questions)) {
+      const question = rec(raw);
+      const id = str(question.id);
+      if (id) byItem.set(id, question);
+    }
+  }
+  return byItem;
+}
+
 function parseScoreText(score: unknown): string | undefined {
   const s = rec(score);
   const earned = num(s.earned);
@@ -533,8 +534,6 @@ export function indexRecordFlowSnapshot(
   const assertionsByRef = new Map<string, RawFlowFact[]>();
   const turnsByRef = new Map<string, RawFlowFact[]>();
   const feedbackByTurnId = new Map<string, IndexedFeedback>();
-  const forecastsByConcept = new Map<string, IndexedForecast[]>();
-  const forecastsByPaperItem = new Map<string, IndexedForecast[]>();
   const paperIdsByQuestion = new Map<string, string[]>();
   const paperIdsByMaterial = new Map<string, string[]>();
 
@@ -779,24 +778,6 @@ export function indexRecordFlowSnapshot(
       }
       continue;
     }
-
-    if (deriv.slotType === 'predict.forecast') {
-      const probability = num(rec(val.prediction).probability) ?? num(val.probability);
-      if (probability === null || probability < 0 || probability > 1) continue;
-      const target = rec(val.target);
-      const paperId = str(rec(target.paper).id);
-      const itemId = str(target.itemId);
-      const conceptId = str(rec(target.dimensions).kcId) || str(val.conceptId);
-      const entry: IndexedForecast = {
-        ...(paperId ? { paperId } : {}),
-        ...(itemId ? { itemId } : {}),
-        ...(conceptId ? { conceptId } : {}),
-        probability,
-        effectiveTick: parseTick(deriv.effectiveTick),
-      };
-      if (conceptId) addToMap(forecastsByConcept, conceptId, entry);
-      if (paperId && itemId) addToMap(forecastsByPaperItem, `${paperId}:${itemId}`, entry);
-    }
   }
 
   for (const fact of facts) {
@@ -873,25 +854,16 @@ export function indexRecordFlowSnapshot(
     if (fact.type === 'activity.workbookAttempt') {
       const paperId = str(data.paperId);
       addToMap(attemptsByFact, fact.id, fact);
+      const paperData = rec(factsById.get(paperId)?.data);
       if (paperId) {
         addToMap(attemptsByFact, paperId, fact);
         addNeighbor(neighborsById, fact.id, paperId, 'attempt_of');
         linkProvenance(fact.id, paperId, { upstreamRelation: '对应试卷', derivedRelation: '派生作答' });
-        const paper = factsById.get(paperId);
-        if (paper) {
-          const paperData = rec(paper.data);
-          const materialId = str(paperData.materialId);
-          if (materialId) addToMap(attemptsByFact, materialId, fact);
-          for (const rawQ of arr(paperData.questions)) {
-            const sourceQId = str(rec(rec(rawQ).sourceQuestionRef).id);
-            if (sourceQId) addToMap(attemptsByFact, sourceQId, fact);
-          }
-        }
+        const materialId = str(paperData.materialId);
+        if (materialId) addToMap(attemptsByFact, materialId, fact);
       }
-      // The frozen paper embedded in the attempt is itself a complete mapping source:
-      // paperless or stale-paper attempts still attribute items to their source questions.
-      for (const rawQ of arr(rec(data.paper).questions)) {
-        const sourceQId = str(rec(rec(rawQ).sourceQuestionRef).id);
+      for (const question of recordFlowAttemptQuestions(data, paperData).values()) {
+        const sourceQId = str(rec(question.sourceQuestionRef).id);
         if (sourceQId) addToMap(attemptsByFact, sourceQId, fact);
       }
       const assessedItemIds = new Set<string>();
@@ -1032,8 +1004,6 @@ export function indexRecordFlowSnapshot(
     assertionsByRef,
     turnsByRef,
     feedbackByTurnId,
-    forecastsByConcept,
-    forecastsByPaperItem,
     paperIdsByQuestion,
     paperIdsByMaterial,
   };
@@ -1058,18 +1028,7 @@ function collectAttempts(targetId: string, relatedIds: ReadonlySet<string>, snap
     const paperTitle = paper ? factTitle(paper) : '练习卷';
     const occurredAt = str(data.submittedAt) || factUpdatedAt(attempt);
 
-    // Map questionId -> sourceQuestionRef.id so when viewing a single question/concept we focus relevant items.
-    const questionSourceByItem = new Map<string, string>();
-    // The frozen paper embedded in the attempt is the authoritative item mapping; the paper
-    // fact only fills items the frozen snapshot does not cover.
-    const embeddedPaper = rec(data.paper);
-    for (const rawQ of [...arr(embeddedPaper.questions), ...arr(paperData.questions)]) {
-      const q = rec(rawQ);
-      const qid = str(q.id);
-      const srcId = str(rec(q.sourceQuestionRef).id);
-      if (qid && srcId && !questionSourceByItem.has(qid)) questionSourceByItem.set(qid, srcId);
-    }
-
+    const questions = recordFlowAttemptQuestions(data, paperData);
     const feedbackRows = arr(data.feedback);
     const directPaperOrAttempt = targetId === attempt.id || targetId === paperId || (paper && str(paperData.materialId) === targetId);
 
@@ -1077,7 +1036,7 @@ function collectAttempts(targetId: string, relatedIds: ReadonlySet<string>, snap
       const fb = rec(rawFb);
       const itemId = str(fb.questionId);
       if (!itemId) continue;
-      const sourceQId = questionSourceByItem.get(itemId);
+      const sourceQId = str(rec(questions.get(itemId)?.sourceQuestionRef).id);
       const assessment = snap.assessmentsByKey.get(`${attempt.id}:${itemId}`);
       const projectedCriteria = assessment?.projectedCriteria;
       const attributed = projectedCriteria?.length ? eventAttributedKcIds({ criteria: projectedCriteria }) : null;
@@ -1107,7 +1066,7 @@ function collectAttempts(targetId: string, relatedIds: ReadonlySet<string>, snap
       } else {
         verdict = assessment?.verdict || (assessment?.hasFormalOutcomes ? 'pending' : str(fb.result)) || 'pending';
         errorStage = verdict === 'correct' ? undefined : (assessment?.errorStage || (assessment?.hasFormalOutcomes ? undefined : str(fb.errorStage)) || undefined);
-        scoreText = assessment?.scoreText;
+        scoreText = assessment?.scoreText ?? (assessment?.hasFormalOutcomes ? undefined : parseScoreText(fb.score));
       }
       const sig = `${attempt.id}:${itemId}`;
       if (seen.has(sig)) continue;
@@ -1117,6 +1076,7 @@ function collectAttempts(targetId: string, relatedIds: ReadonlySet<string>, snap
         paperId: paperId || attempt.id,
         paperTitle,
         attemptId: attempt.id,
+        attemptRev: attempt.rev,
         itemId,
         verdict,
         ...(errorStage ? { errorStage } : {}),
@@ -1266,54 +1226,11 @@ function collectDiscussions(relatedIds: ReadonlySet<string>, snap: FlowGraphSnap
     });
 }
 
-function computeMastery(
-  relatedIds: ReadonlySet<string>,
-  attempts: readonly RecordFlowAttempt[],
-  misconceptions: readonly RecordFlowMisconception[],
-  snap: FlowGraphSnapshot,
-): RecordFlowMastery {
-  const graded = attempts.filter((a) => a.verdict === 'correct' || a.verdict === 'partial' || a.verdict === 'incorrect');
-  const score = graded.length
-    ? Math.round(
-        (graded.reduce((sum, a) => sum + (a.verdict === 'correct' ? 1 : a.verdict === 'partial' ? 0.5 : 0), 0) / graded.length) *
-          100,
-      ) / 100
-    : null;
-
-  let latestForecast: IndexedForecast | undefined;
-  for (const id of relatedIds) {
-    for (const f of snap.forecastsByConcept.get(id) ?? []) {
-      if (!latestForecast || f.effectiveTick >= latestForecast.effectiveTick) latestForecast = f;
-    }
-  }
-  for (const attempt of attempts) {
-    for (const f of snap.forecastsByPaperItem.get(`${attempt.paperId}:${attempt.itemId}`) ?? []) {
-      if (f.conceptId && !relatedIds.has(f.conceptId)) continue;
-      if (!latestForecast || f.effectiveTick >= latestForecast.effectiveTick) latestForecast = f;
-    }
-  }
-  const retrievability = latestForecast ? Math.round(latestForecast.probability * 100) / 100 : null;
-  const evidenceCount = graded.length + (latestForecast ? 1 : 0);
-
-  if (evidenceCount === 0) {
-    return { level: 'unknown', score: null, retrievability: null, evidenceCount: 0 };
-  }
-
-  const hasActiveError = misconceptions.some((m) => m.status === 'active' || m.status === 'observed');
-  let level: RecordFlowMasteryLevel;
-  if (hasActiveError || (score !== null && score < 0.5) || (retrievability !== null && retrievability < 0.55)) {
-    level = 'fragile';
-  } else if (
-    (score !== null && score >= 0.85 && graded.length >= 2 && (retrievability === null || retrievability >= 0.7)) ||
-    (score === null && retrievability !== null && retrievability >= 0.8)
-  ) {
-    level = 'solid';
-  } else {
-    level = 'developing';
-  }
-
-  return { level, score, retrievability, evidenceCount };
-}
+// The record listing has display rows, while authorized mastery is evaluated on the
+// cognition read path with independent evidence and its own witness checks.
+const unknownMastery: RecordFlowMastery = Object.freeze({
+  level: 'unknown', score: null, retrievability: null, evidenceCount: 0,
+});
 
 function buildNextActions(
   identity: RecordFlowIdentity,
@@ -1596,7 +1513,7 @@ export function projectRecordFlow(targetId: string, snap: FlowGraphSnapshot): Re
   // Build 1-hop related entity set so concepts gather linked question attempts & misconceptions.
   const relatedIds = new Set<string>([targetId]);
   // Adjacent concept/method/archetype/discipline neighbors are graph context only: their
-  // attempts, misconceptions and discussions must never contaminate this record's mastery.
+  // attempts, misconceptions and discussions must never contaminate this record's result history.
   const CONTEXTUAL_KINDS = new Set(['concept', 'method', 'archetype', 'discipline']);
   for (const n of graphNeighbors) {
     if (!CONTEXTUAL_KINDS.has(n.kind)) relatedIds.add(n.id);
@@ -1610,14 +1527,13 @@ export function projectRecordFlow(targetId: string, snap: FlowGraphSnapshot): Re
 
   const misconceptions = collectMisconceptions(relatedIds, attempts, snap);
   const discussions = collectDiscussions(relatedIds, snap);
-  const mastery = computeMastery(relatedIds, attempts, misconceptions, snap);
   const provenance = collectProvenance(target, snap);
   const derived = collectDerived(target, snap);
   const nextActions = buildNextActions(identity, attempts, misconceptions, graphNeighbors, snap);
 
   return {
     identity,
-    mastery,
+    mastery: unknownMastery,
     misconceptions,
     attempts,
     discussions,
@@ -1666,7 +1582,6 @@ export function summarizeRecordFlowForList(
       flow.misconceptions.filter((m) => Boolean(m.errorStage) || m.status === 'active' || m.status === 'observed').length;
     const originLabel = buildOriginLabel(flow.provenance);
     summaries[id] = {
-      ...(flow.mastery.level !== 'unknown' ? { masteryLevel: flow.mastery.level } : {}),
       errorStageCount,
       attemptCount: flow.attempts.length,
       discussionCount: flow.discussions.length,
@@ -1731,7 +1646,7 @@ function collectFlowWitnessFactIds(
       }
     }
   }
-  // Include all attempts & misconceptions that contributed to mastery level/score.
+  // Include all displayed rows used to build these record-flow signals.
   for (const a of flow.attempts) {
     if (snap.factsById.has(a.attemptId)) ids.add(a.attemptId);
     if (snap.factsById.has(a.paperId)) ids.add(a.paperId);
@@ -1767,8 +1682,6 @@ export function projectAgentRecordFlow(targetId: string, snap: FlowGraphSnapshot
 
 function flowSignalStrength(flow: RecordFlowView): number {
   let score = 0;
-  if (flow.mastery.level === 'fragile') score += 50;
-  else if (flow.mastery.level === 'developing') score += 20;
   score += flow.misconceptions.length * 18;
   score += flow.attempts.length * 8;
   score += flow.discussions.length * 6;
@@ -1778,7 +1691,7 @@ function flowSignalStrength(flow: RecordFlowView): number {
 
 /**
  * High-signal `learner_model` entries for `read_context` (tutoring / planning),
- * prioritizing explicit focus objects and falling back to fragile/active concepts.
+ * prioritizing explicit focus objects and falling back to concepts with recent activity.
  */
 export function projectLearnerModelFlowSignals(
   focusIds: readonly string[],
@@ -1818,7 +1731,6 @@ export function projectLearnerModelFlowSignals(
     const flow = projectRecordFlow(id, snap);
     if (!flow) continue;
     const hasSignal =
-      flow.mastery.evidenceCount > 0 ||
       flow.misconceptions.length > 0 ||
       flow.attempts.length > 0 ||
       flow.graphNeighbors.length > 0 ||
@@ -1826,10 +1738,7 @@ export function projectLearnerModelFlowSignals(
       flow.provenance.length > 0;
     if (!hasSignal) continue;
     const misconceptions = flow.misconceptions.slice(0, 2);
-    const recentAttempts = flow.attempts.slice(0, 4).map(attempt => {
-      const fact = snap.factsById.get(attempt.attemptId);
-      return fact ? { ...attempt, attemptRev: fact.rev } : attempt;
-    });
+    const recentAttempts = flow.attempts.slice(0, 4);
     const graphNeighbors = flow.graphNeighbors.slice(0, 4);
     const relatedDiscussions = flow.discussions.slice(0, 2);
     const provenance = flow.provenance.slice(0, 3);

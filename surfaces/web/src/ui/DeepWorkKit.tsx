@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { api } from '../api';
 import { isImeComposing, isTextEditingTarget } from './ime';
-import { runOptimisticUndoAction } from './UndoToast';
 import './deep-work-kit.css';
 
 type PreviewData = { hidden: true } | { hidden: false; title: string; summary: string; spoilerProtected?: boolean; witnesses?: readonly { id: string }[] };
@@ -223,40 +222,6 @@ export function InlineDiffView({ before, after, sticky, onAccept, onReject, onUn
   return <aside className="dw-diff" aria-label="行内修订建议"><div className="dw-diff-head"><span>L2 修订建议</span>{sticky && <em className="dw-pill">手写保护·不覆盖</em>}</div>{before !== after && <div className="dw-diff-body"><del>{before}</del><ins>{after}</ins></div>}<div className="dw-diff-actions">{onAccept && <button type="button" onMouseDown={hold} onClick={onAccept}>采纳</button>}{onReject && <button type="button" onMouseDown={hold} onClick={onReject}>拒绝</button>}{onUndo && <button type="button" onMouseDown={hold} onClick={onUndo}>撤回</button>}</div></aside>;
 }
 
-export interface InlineDiffAnchorProps {
-  before: string; after: string; sticky?: boolean; pendingLabel?: string; acceptedLabel?: string; rejectedLabel?: string;
-  onApplyAccept: () => Promise<string | void>; onUndoAccept?: (undoToken?: string) => Promise<void> | void;
-  onApplyReject?: () => Promise<void> | void; onSettled?: (decision: 'accepted' | 'rejected') => void;
-}
-
-export function InlineDiffAnchor({
-  before, after, sticky, pendingLabel = '正在应用修订…', acceptedLabel = '已采纳行内修订',
-  rejectedLabel = '已保留原文', onApplyAccept, onUndoAccept, onApplyReject, onSettled,
-}: InlineDiffAnchorProps) {
-  const [settled, setSettled] = useState<'accepted' | 'rejected' | null>(null);
-  if (settled) return null;
-  const runDecision = (decision: 'accepted' | 'rejected') => {
-    const isAccept = decision === 'accepted';
-    void runOptimisticUndoAction({
-      pendingMessage: isAccept ? pendingLabel : '正在忽略修订…',
-      successMessage: isAccept ? acceptedLabel : rejectedLabel,
-      applyOptimistic: () => setSettled(decision),
-      rollback: () => setSettled(null),
-      execute: isAccept ? onApplyAccept : async () => { await onApplyReject?.(); },
-      ...(isAccept && onUndoAccept ? {
-        getUndoToken: (res: string | void) => (typeof res === 'string' ? res : undefined),
-        onUndo: async (token?: string) => { await onUndoAccept(token); setSettled(null); },
-      } : {}),
-    }).then(r => { if (r.ok) onSettled?.(decision); });
-  };
-  return (
-    <InlineDiffView
-      before={before} after={after} {...(sticky ? { sticky } : {})}
-      onAccept={() => runDecision('accepted')}
-      {...(onApplyReject ? { onReject: () => runDecision('rejected') } : {})}
-    />
-  );
-}
 export function TriageFlow({ items, autoAdvance: initAuto = true, onDecision }: { items: readonly TriageItem[]; autoAdvance?: boolean; onDecision: (item: TriageItem, action: TriageAction) => void }) {
   const [idx, setIdx] = useState(0);
   const [autoAdvance, setAutoAdvance] = useState(initAuto);

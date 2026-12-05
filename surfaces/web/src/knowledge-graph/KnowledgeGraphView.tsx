@@ -351,7 +351,7 @@ function ConceptDetailBody({
     origin: string | null;
     fromPool: boolean;
     interactive: boolean;
-    selectionPlan: unknown;
+    selectionPlan: import('../api').QuestionSelectionPlan | null;
   }>({ busy: false, error: null, href: '', origin: null, fromPool: false, interactive: false, selectionPlan: null });
   const [authorFormat, setAuthorFormat] = useQuestionFormat();
   const [flow, setFlow] = useState<RecordFlowView | null>(null);

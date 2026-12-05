@@ -12,6 +12,7 @@ import {
   type AuthoringUiError,
   type AuthorQuestionsResponse,
   type DurableJobRecord,
+  type QuestionSelectionPlan,
 } from '../api';
 import { AuthoringFeedback } from '../AuthoringFeedback';
 import { QuestionFormatPicker, useQuestionFormat } from '../QuestionFormatPicker';
@@ -26,8 +27,6 @@ import { Banner, Button, Chip, ConnectedGroup, Disclosure, EmptyState, LoadingIn
 import { ArchetypeClustersPanel } from './ArchetypeClustersPanel';
 import { CiteIcon, PromptDisclosure, ViewProvenanceLink } from './ProvenanceWidgets';
 import {
-  extractFoldingPayload,
-  filterClustersForMistakes,
   MASTERY_META,
   normalizeArchetypeFolding,
   normalizeBankQuestions,
@@ -35,14 +34,11 @@ import {
 } from './archetype-adapter';
 import type {
   CompanionCitationPayload,
-  NormalizedArchetypeMember,
   NormalizedBankQuestion,
   NormalizedMasteryState,
   NormalizedMistakeItem,
   PracticeQuestionPayload,
   QuestionBankTabProps,
-  RawArchetypeFoldingPayload,
-  RawBankQuestion,
   RawMistakeEntry,
   RawQuestionCatalogResponse,
 } from './types';
@@ -63,7 +59,7 @@ interface AuthoredResult {
   readonly origin: string | null;
   readonly fromPool: boolean;
   readonly interactive: boolean;
-  readonly selectionPlan?: unknown;
+  readonly selectionPlan?: QuestionSelectionPlan;
 }
 
 interface TeachingAuthorizationResult {
@@ -100,82 +96,6 @@ function describeCompoundGaps(gaps: readonly string[]): string {
 function makeHaystack(fields: readonly (string | null | undefined)[]): string {
   return fields.filter((field): field is string => Boolean(field)).join(' ').toLowerCase();
 }
-
-const StandaloneMemberCard = memo(function StandaloneMemberCard({
-  member,
-  isBusy,
-  isAnyBusy,
-  isCited,
-  onPractice,
-  onCite,
-  onNavigate,
-}: {
-  readonly member: NormalizedArchetypeMember;
-  readonly isBusy: boolean;
-  readonly isAnyBusy: boolean;
-  readonly isCited: boolean;
-  readonly onPractice: (actionKey: string, payload: PracticeQuestionPayload) => void;
-  readonly onCite: (citeKey: string, payload: CompanionCitationPayload) => void;
-  readonly onNavigate?: ((href: string) => void) | undefined;
-}) {
-  const masteryMeta = MASTERY_META[member.mastery];
-  const anchorParts = [member.dateLabel, member.sourceLabel, member.positionLabel].filter(Boolean).join(' · ');
-  const actionKey = `standalone:${member.key}`;
-  const citeKey = `cite-standalone:${member.key}`;
-  const canPractice = member.practiceEligible && Boolean(member.practice || member.questionRef);
-
-  return (
-    <SurfaceCard as="article" tone="low" pad="compact" className="mv2-item-card">
-      <div className="mv2-card-meta">
-        <span className="mv2-anchor-source">{anchorParts}</span>
-        <Chip tone={MASTERY_TONE[member.mastery]}>{masteryMeta.label}</Chip>
-      </div>
-      <h3 className="mv2-item-title">{member.title}</h3>
-      <PromptDisclosure prompt={member.prompt} />
-      <div className="mv2-item-actions">
-        {canPractice && (
-          <Button
-            variant="tonal"
-            size="sm"
-            loading={isBusy}
-            disabled={isAnyBusy && !isBusy}
-            onClick={() =>
-              onPractice(actionKey, {
-                kind: 'bank-question',
-                title: member.title,
-                mastery: member.mastery,
-                anchorLabel: anchorParts,
-                ...(member.prompt ? { prompt: member.prompt } : {}),
-                ...(member.practice ? { practice: member.practice } : {}),
-                ...(member.questionRef ? { sourceRef: member.questionRef } : {}),
-              })
-            }
-          >
-            {isBusy ? '正在开练…' : '单题开练'}
-          </Button>
-        )}
-        <Button
-          variant="text"
-          size="sm"
-          icon={<CiteIcon />}
-          onClick={() =>
-            onCite(citeKey, {
-              kind: 'question',
-              title: member.title,
-              sourceLabel: anchorParts,
-              mastery: member.mastery,
-              ...(member.prompt ? { prompt: member.prompt } : {}),
-              ...(member.questionRef ? { questionRef: member.questionRef } : {}),
-            })
-          }
-        >
-          {isCited ? '已引用' : '引用到同伴'}
-        </Button>
-        <ViewProvenanceLink id={member.questionRef?.id} onNavigate={onNavigate} />
-      </div>
-    </SurfaceCard>
-  );
-});
 
 const FlatQuestionCard = memo(function FlatQuestionCard({
   question,
@@ -433,27 +353,18 @@ const MistakeCard = memo(function MistakeCard({
 });
 
 export function QuestionBankTab({
-  questions: providedQuestions,
-  mistakes: providedMistakes,
-  folding: providedFolding,
-  foldingEndpoint,
-  loading: externalLoading,
-  error: externalError,
-  defaultFoldByArchetype = true,
-  defaultMistakesOnly = false,
   onPracticeQuestion,
   onCiteToCompanion,
   onNavigate,
   headerAction,
 }: QuestionBankTabProps) {
   const watermark = useDraftWatermark();
-  const [foldByArchetype, setFoldByArchetype] = useState(defaultFoldByArchetype);
-  const [mistakesOnly, setMistakesOnly] = useState(defaultMistakesOnly);
+  const [foldByArchetype, setFoldByArchetype] = useState(true);
+  const [mistakesOnly, setMistakesOnly] = useState(false);
   const [searchText, setSearchText] = useState('');
   const deferredSearch = useDeferredValue(searchText);
   const [catalogState, setCatalogState] = useState<{
     catalog?: RawQuestionCatalogResponse;
-    folding?: RawArchetypeFoldingPayload;
     mistakes?: readonly RawMistakeEntry[];
     loading: boolean;
     error: string | null;
@@ -479,65 +390,25 @@ export function QuestionBankTab({
   const practiceBusyRef = useRef(false);
   const teachingBusyRef = useRef(false);
 
-  const shouldFetchQuestions = providedQuestions === undefined;
-  const shouldFetchMistakes = providedMistakes === undefined;
-  const shouldFetchFoldingEndpoint = providedFolding === undefined && Boolean(foldingEndpoint);
-
-  const reload = useCallback(
-    async (silent = false) => {
-      if (!shouldFetchQuestions && !shouldFetchMistakes && !shouldFetchFoldingEndpoint) return;
-      requestRef.current?.abort();
-      const controller = new AbortController();
-      requestRef.current = controller;
-      if (!silent) setCatalogState(prev => ({ ...prev, loading: true, error: null }));
-
-      let nextCatalog: RawQuestionCatalogResponse | undefined;
-      let nextMistakes: readonly RawMistakeEntry[] | undefined;
-      let nextFolding: RawArchetypeFoldingPayload | undefined;
-      let failedPrimary = false;
-
-      try {
-        const tasks: Promise<void>[] = [];
-        if (shouldFetchQuestions) {
-          tasks.push(
-            api<RawQuestionCatalogResponse>('/iqdb/questions', { signal: controller.signal })
-              .then(result => { nextCatalog = result; })
-              .catch(() => { if (!controller.signal.aborted) failedPrimary = true; }),
-          );
-        }
-        if (shouldFetchMistakes) {
-          tasks.push(
-            api<RawMistakeEntry[]>('/review', { signal: controller.signal, cache: 'no-store' })
-              .then(result => { nextMistakes = result; })
-              .catch(() => { nextMistakes = []; }),
-          );
-        }
-        if (shouldFetchFoldingEndpoint && foldingEndpoint) {
-          tasks.push(
-            api<RawArchetypeFoldingPayload>(foldingEndpoint, { signal: controller.signal })
-              .then(result => { nextFolding = result; })
-              .catch(() => { nextFolding = undefined; }),
-          );
-        }
-        await Promise.all(tasks);
-        if (!controller.signal.aborted) {
-          lastLoadedRef.current = Date.now();
-          setCatalogState(prev => ({
-            ...(nextCatalog !== undefined ? { catalog: nextCatalog } : prev.catalog ? { catalog: prev.catalog } : {}),
-            ...(nextMistakes !== undefined ? { mistakes: nextMistakes } : prev.mistakes ? { mistakes: prev.mistakes } : {}),
-            ...(shouldFetchFoldingEndpoint ? (nextFolding ? { folding: nextFolding } : {}) : prev.folding ? { folding: prev.folding } : {}),
-            loading: false,
-            error: failedPrimary ? '暂时无法读取题库内容，请稍后重试。' : null,
-          }));
-        }
-      } catch {
-        if (!controller.signal.aborted) {
-          setCatalogState(prev => ({ ...prev, loading: false, error: '暂时无法读取题库内容，请稍后重试。' }));
-        }
-      }
-    },
-    [foldingEndpoint, shouldFetchFoldingEndpoint, shouldFetchMistakes, shouldFetchQuestions],
-  );
+  const reload = useCallback(async (silent = false) => {
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
+    if (!silent) setCatalogState(prev => ({ ...prev, loading: true, error: null }));
+    const options = { signal: controller.signal, cache: 'no-store' as const };
+    const [catalog, review] = await Promise.allSettled([
+      api<RawQuestionCatalogResponse>('/iqdb/questions', options),
+      api<RawMistakeEntry[]>('/review', options),
+    ]);
+    if (controller.signal.aborted) return;
+    lastLoadedRef.current = Date.now();
+    setCatalogState({
+      ...(catalog.status === 'fulfilled' ? { catalog: catalog.value } : {}),
+      ...(review.status === 'fulfilled' ? { mistakes: review.value } : {}),
+      loading: false,
+      error: catalog.status === 'rejected' ? '暂时无法读取题库内容，请稍后重试。' : null,
+    });
+  }, []);
 
   useEffect(() => {
     void reload(false);
@@ -547,8 +418,11 @@ export function QuestionBankTab({
       }
     };
     const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) void reload(true); };
-    const onDeletion = () => { void reload(true); };
-    const onStorage = (event: StorageEvent) => { if (event.key === latestKey) void reload(true); };
+    const onDeletion = () => {
+      setCatalogState({ loading: true, error: null });
+      void reload(true);
+    };
+    const onStorage = (event: StorageEvent) => { if (event.key === latestKey) onDeletion(); };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('pageshow', onPageShow);
     window.addEventListener(latestKey, onDeletion);
@@ -590,16 +464,9 @@ export function QuestionBankTab({
     return () => { controller.abort(); };
   }, [reload]);
 
-  const rawQuestions: readonly RawBankQuestion[] = providedQuestions ?? catalogState.catalog?.questions ?? [];
-  const rawMistakes: readonly RawMistakeEntry[] = providedMistakes ?? catalogState.mistakes ?? [];
-  const rawFolding: RawArchetypeFoldingPayload | null | undefined =
-    providedFolding !== undefined ? providedFolding : (catalogState.folding ?? extractFoldingPayload(catalogState.catalog));
-
-  const questions = useMemo(() => normalizeBankQuestions(rawQuestions), [rawQuestions]);
-  const mistakes = useMemo(() => normalizeMistakeItems(rawMistakes), [rawMistakes]);
-  const compoundByKey = useMemo(() => new Map(questions.filter(q => q.compound).map(q => [q.key, q])), [questions]);
-  const foldingResult = useMemo(() => normalizeArchetypeFolding(rawFolding, questions, mistakes), [rawFolding, questions, mistakes]);
-
+  const questions = useMemo(() => normalizeBankQuestions(catalogState.catalog?.questions), [catalogState.catalog]);
+  const mistakes = useMemo(() => normalizeMistakeItems(catalogState.mistakes), [catalogState.mistakes]);
+  const foldingResult = useMemo(() => normalizeArchetypeFolding(catalogState.catalog?.archetypeFolding), [catalogState.catalog]);
   const query = deferredSearch.trim().toLowerCase();
 
   const indexedClusters = useMemo(
@@ -609,14 +476,10 @@ export function QuestionBankTab({
         haystack: makeHaystack([
           cluster.title,
           ...cluster.variationDimensions,
-          ...cluster.members.flatMap(m => [m.title, m.sourceLabel, m.dateLabel, m.prompt]),
+          ...cluster.members.flatMap(m => [m.title, m.sourceLabel]),
         ]),
       })),
     [foldingResult.clusters],
-  );
-  const indexedStandalone = useMemo(
-    () => foldingResult.standaloneQuestions.map(m => ({ m, haystack: makeHaystack([m.title, m.sourceLabel, m.dateLabel, m.prompt]) })),
-    [foldingResult.standaloneQuestions],
   );
   const indexedQuestions = useMemo(
     () => questions.map(q => ({ q, haystack: makeHaystack([q.title, q.prompt, q.sourceLabel, q.dateLabel]) })),
@@ -628,17 +491,11 @@ export function QuestionBankTab({
   );
 
   const visibleClusters = useMemo(() => {
-    const base = mistakesOnly ? filterClustersForMistakes(foldingResult.clusters) : foldingResult.clusters;
+    const base = mistakesOnly ? foldingResult.clusters.filter(cluster => cluster.counts.unsteady > 0) : foldingResult.clusters;
     if (!query) return base;
     const allowed = new Set(base.map(c => c.key));
     return indexedClusters.filter(({ cluster, haystack }) => allowed.has(cluster.key) && haystack.includes(query)).map(x => x.cluster);
   }, [foldingResult.clusters, indexedClusters, mistakesOnly, query]);
-
-  const visibleStandalone = useMemo(() => {
-    return indexedStandalone
-      .filter(({ m, haystack }) => (!mistakesOnly || m.isMistake || m.mastery === 'weak' || m.mastery === 'due') && (!query || haystack.includes(query)))
-      .map(x => x.m);
-  }, [indexedStandalone, mistakesOnly, query]);
 
   const visibleQuestions = useMemo(
     () => (query ? indexedQuestions.filter(x => x.haystack.includes(query)).map(x => x.q) : questions),
@@ -650,16 +507,7 @@ export function QuestionBankTab({
     [indexedMistakes, mistakes, query],
   );
 
-  const unclusteredMistakes = useMemo(() => {
-    if (!foldByArchetype || !mistakesOnly || foldingResult.status !== 'ready') return [];
-    const covered = new Set<string>();
-    for (const cluster of foldingResult.clusters) {
-      for (const member of cluster.members) {
-        if (member.mistakeEntry) covered.add(member.mistakeEntry.key);
-      }
-    }
-    return visibleMistakes.filter(m => !covered.has(m.key));
-  }, [foldByArchetype, foldingResult.clusters, foldingResult.status, mistakesOnly, visibleMistakes]);
+  const visibleStandalone = mistakesOnly ? [] : visibleQuestions.filter(question => foldingResult.standaloneQuestionIds.has(question.sourceRef.id));
 
   const navigateTo = useCallback((href: string) => navigateHref(href, onNavigate), [onNavigate]);
 
@@ -895,9 +743,9 @@ export function QuestionBankTab({
     [reload],
   );
 
-  const isLoading = externalLoading ?? catalogState.loading;
-  const activeError = externalError ?? catalogState.error;
-  const showFoldingToggle = foldingResult.status === 'ready';
+  const isLoading = catalogState.loading;
+  const activeError = catalogState.error;
+  const showFoldingToggle = foldingResult.clusters.length > 0;
   const showFoldedView = foldByArchetype && showFoldingToggle;
   const viewValue = showFoldedView ? 'clusters' : 'flat';
 
@@ -989,19 +837,11 @@ export function QuestionBankTab({
         <Banner
           tone="danger"
           action={
-            shouldFetchQuestions ? (
-              <Button variant="text" size="sm" onClick={() => void reload(false)}>
-                重试
-              </Button>
-            ) : undefined
+            <Button variant="text" size="sm" onClick={() => void reload(false)}>重试</Button>
           }
         >
           {activeError}
         </Banner>
-      )}
-
-      {!showFoldedView && foldingResult.conflicts.length > 0 && (
-        <ArchetypeClustersPanel clusters={[]} conflicts={foldingResult.conflicts} showSummaryHeader={false} emptyMode="hidden" />
       )}
 
       {isLoading && !questions.length && !mistakes.length && foldingResult.clusters.length === 0 ? (
@@ -1012,14 +852,10 @@ export function QuestionBankTab({
         <div className="mv2-stack">
           <ArchetypeClustersPanel
             clusters={visibleClusters}
-            conflicts={foldingResult.conflicts}
             mistakesOnly={mistakesOnly}
-            busyActionKey={busyActionKey}
             citedKey={citedKey}
-            onPractice={handlePractice}
             onCite={handleCite}
             onNavigate={onNavigate}
-            emptyMode="card"
             emptyTitle={query ? '没有匹配的母题簇' : mistakesOnly ? '当前母题簇中没有待固或错题' : '还没有母题归簇'}
             emptyDescription={
               query
@@ -1034,31 +870,16 @@ export function QuestionBankTab({
             <section className="mv2-subsection" aria-label="未归入母题的题目">
               <h3 className="mv2-subsection-title">未归入母题的题目（{visibleStandalone.length}）</h3>
               <div className="mv2-card-grid">
-                {visibleStandalone.map(member => {
-                  const compound = compoundByKey.get(member.key);
-                  if (compound) return renderBankCard(compound);
-                  return (
-                    <StandaloneMemberCard
-                      key={member.key}
-                      member={member}
-                      isBusy={busyActionKey === `standalone:${member.key}`}
-                      isAnyBusy={busyActionKey !== null}
-                      isCited={citedKey === `cite-standalone:${member.key}`}
-                      onPractice={handlePractice}
-                      onCite={handleCite}
-                      onNavigate={onNavigate}
-                    />
-                  );
-                })}
+                {visibleStandalone.map(renderBankCard)}
               </div>
             </section>
           )}
 
-          {unclusteredMistakes.length > 0 && (
+          {mistakesOnly && visibleMistakes.length > 0 && (
             <section className="mv2-subsection" aria-label="其他待回看错题">
-              <h3 className="mv2-subsection-title">其他待回看错题（{unclusteredMistakes.length}）</h3>
+              <h3 className="mv2-subsection-title">其他待回看错题（{visibleMistakes.length}）</h3>
               <div className="mv2-card-grid">
-                {unclusteredMistakes.map(mistake => (
+                {visibleMistakes.map(mistake => (
                   <MistakeCard
                     key={mistake.key}
                     mistake={mistake}

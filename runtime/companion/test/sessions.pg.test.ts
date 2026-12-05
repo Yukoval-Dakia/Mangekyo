@@ -43,6 +43,7 @@ studioPgTest('enables workspace tools for authorized attachment turns and serves
     return materialId;
   };
   const studio = await openStudio(db, activity);
+  expect((await db.query("SELECT 1 FROM pg_trigger WHERE tgrelid='fact_revs'::regclass AND tgname='studio_confirmed_teaching'")).rowCount).toBe(0);
   expect((await db.query("SELECT id FROM facts WHERE learner_id=$1 AND type='activity.studyRecord'", [studioLearner])).rows).toEqual([]);
   const text = '材料正文第一段。'.repeat(10) + '（整篇结束）';
 

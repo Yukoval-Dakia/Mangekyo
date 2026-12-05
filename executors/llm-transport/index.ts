@@ -10,3 +10,4 @@ export * from './provider-settings.ts';
 export * from './provider-consent.ts';
 export * from './local-config.ts';
 export * from './speech-transcription.ts';
+export * from './speech-synthesis.ts';

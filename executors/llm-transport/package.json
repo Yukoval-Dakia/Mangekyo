@@ -16,6 +16,7 @@
     "./watchdog": "./stream-watchdog.ts"
   },
   "dependencies": {
+    "@mangekyo/executor-connectors": "workspace:*",
     "@mangekyo/kernel": "workspace:*"
   }
 }

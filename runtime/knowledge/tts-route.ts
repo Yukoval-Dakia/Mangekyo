@@ -5,23 +5,14 @@ import { join } from 'node:path';
 import type { RoutePack } from '../host-core/context.ts';
 import { readHttpJsonObject } from '../host-core/http-kit.ts';
 import { RequestError, sendJson } from '../host-core/endpoint-kit.ts';
-import {
-  getTtsSettings, resolveTtsRuntimeConfig, saveTtsSettings, TtsUnavailableError,
-  type TtsAudioFormat, type TtsResolvedProtocol, type TtsRuntimeConfig,
-} from '../host-core/tts-settings.ts';
+import { LlmTransportError, ProviderTransportFailure, speechOutputFormat, synthesizeSpeech, type SpeechAudio, type SynthesisTransportOptions, type TtsAudioFormat } from '@mangekyo/executor-llm-transport';
+import { getTtsSettings, resolveTtsRuntimeConfig, saveTtsSettings, TtsUnavailableError } from '../host-core/tts-settings.ts';
 
-type FetchImpl = typeof fetch;
-type SpeakOptions = { readonly fetchImpl?: FetchImpl; readonly cacheDir?: string };
-type Audio = { readonly bytes: Buffer; readonly format: 'mp3' | 'wav' | 'opus'; readonly protocol: TtsResolvedProtocol };
+type SpeakOptions = Omit<SynthesisTransportOptions, 'signal'> & { readonly cacheDir?: string };
 const audioTypes = { mp3: 'audio/mpeg', opus: 'audio/ogg', wav: 'audio/wav' } as const;
 const unconfiguredMessage = '尚未配置云端语音合成服务，请前往「我 → 设置」配置 OpenAI 兼容语音接口。';
-const memory = new Map<string, Audio>();
+const memory = new Map<string, SpeechAudio>();
 
-function endpoint(baseUrl: string, protocol: TtsResolvedProtocol) {
-  const base = baseUrl.replace(/\/+$/, '');
-  const suffix = protocol === 'mimo-tts' ? '/chat/completions' : '/audio/speech';
-  return base.endsWith(suffix) ? base : base + suffix;
-}
 function validSpeed(value: unknown, fallback: number) {
   if (value === undefined) return fallback;
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0.5 || value > 2) throw new RequestError(400, '语速须为 0.5–2.0。');
@@ -32,40 +23,15 @@ function validFormat(value: unknown, fallback: TtsAudioFormat): TtsAudioFormat {
   if (value === 'mp3' || value === 'opus' || value === 'wav') return value;
   throw new RequestError(400, '音频格式须为 mp3、opus 或 wav。');
 }
-function mimoPayload(config: TtsRuntimeConfig, text: string, voice: string, format: TtsAudioFormat, speed: number, instructions: string) {
-  const voicedesign = config.model === 'mimo-v2.5-tts-voicedesign';
-  const style = instructions || (voicedesign ? '温和沉稳、吐字清晰的中文伴读声音，语速自然适中。' : '');
-  const speedHint = speed !== 1 && !/(语速|speed)/i.test(style) ? `${style ? '\n' : ''}请以${speed}倍语速朗读。` : '';
-  return {
-    model: config.model,
-    messages: [...(style || speedHint ? [{ role: 'user', content: style + speedHint }] : []), { role: 'assistant', content: text }],
-    audio: { format: format === 'opus' ? 'wav' : format, ...(voicedesign ? {} : { voice: voice || 'mimo_default' }) },
-  };
-}
-function openaiPayload(config: TtsRuntimeConfig, text: string, voice: string, format: TtsAudioFormat, speed: number, instructions: string) {
-  return { model: config.model, input: text, voice, response_format: format, speed, ...(instructions ? { instructions } : {}) };
-}
-
-async function decode(response: Response, protocol: TtsResolvedProtocol, requested: TtsAudioFormat): Promise<Audio> {
-  if (protocol === 'openai-speech') return { bytes: Buffer.from(await response.arrayBuffer()), format: requested, protocol };
-  let body: unknown;
-  try { body = await response.json(); } catch { throw new RequestError(502, '语音服务返回了无法识别的响应，请稍后重试。', 'tts_upstream_invalid'); }
-  const root = body as { choices?: { message?: { audio?: { data?: unknown } } }[] };
-  let data = root?.choices?.[0]?.message?.audio?.data as string | undefined;
-  if (typeof data !== 'string' || !data.trim()) throw new RequestError(502, '语音服务未返回音频，请稍后重试。', 'tts_upstream_empty');
-  data = data.replace(/^data:audio\/[^;]+;base64,/i, '');
-  const bytes = Buffer.from(data, 'base64');
-  if (!bytes.length) throw new RequestError(502, '语音服务未返回有效音频，请稍后重试。', 'tts_upstream_empty');
-  return { bytes, format: requested === 'mp3' ? 'mp3' : 'wav', protocol };
-}
-
 export function createTtsRoutePack(options: SpeakOptions = {}): RoutePack {
-  const fetchImpl = options.fetchImpl ?? fetch;
   const cacheDir = options.cacheDir ?? join(tmpdir(), 'mangekyo-tts-cache');
   return kit => {
     kit.get('/api/tts/settings', () => getTtsSettings());
     kit.post('/api/tts/settings', input => saveTtsSettings(input));
     kit.raw('POST', '/api/tts/speak', async (req, res) => {
+      const controller = new AbortController();
+      const close = () => controller.abort();
+      res.once('close', close);
       try {
         const input = await readHttpJsonObject(req, (status, message, code) => new RequestError(status, message, code), 32_768);
         const text = typeof input.text === 'string' ? input.text.trim() : '';
@@ -86,23 +52,13 @@ export function createTtsRoutePack(options: SpeakOptions = {}): RoutePack {
         } else {
           const cached = await readFile(join(cacheDir, key)).catch(() => undefined);
           if (cached) {
-            audio = { bytes: cached, format: format === 'opus' && config.resolvedProtocol === 'mimo-tts' ? 'wav' : format, protocol: config.resolvedProtocol };
+            audio = { bytes: cached, format: speechOutputFormat(config.resolvedProtocol, format), protocol: config.resolvedProtocol };
             cacheHit = true;
           }
         }
         if (!audio) {
-          let response: Response;
-          try {
-            response = await fetchImpl(endpoint(config.baseUrl, config.resolvedProtocol), {
-              method: 'POST', headers: { Authorization: `Bearer ${config.apiKey}`, 'Content-Type': 'application/json' },
-              body: JSON.stringify(config.resolvedProtocol === 'mimo-tts' ? mimoPayload(config, text, voice, format, speed, instructions) : openaiPayload(config, text, voice, format, speed, instructions)),
-              signal: AbortSignal.timeout(30_000),
-            });
-          } catch { throw new RequestError(502, '语音服务暂时无法连接，请稍后重试。', 'tts_upstream_unavailable'); }
-          if (response.status === 401 || response.status === 403) throw new RequestError(502, '语音服务鉴权未通过，请检查 API Key 后重试。', 'tts_upstream_auth');
-          if (response.status === 429) throw new RequestError(429, '语音服务请求较多，请稍后再试。', 'tts_upstream_rate_limited');
-          if (!response.ok) throw new RequestError(502, '语音服务暂时不可用，请稍后重试。', 'tts_upstream_unavailable');
-          audio = await decode(response, config.resolvedProtocol, format);
+          audio = await synthesizeSpeech({ ...config, protocol: config.resolvedProtocol, text, voice, format, speed, instructions },
+            { ...options, signal: controller.signal });
           memory.set(key, audio);
           if (memory.size > 48) memory.delete(memory.keys().next().value!);
           await mkdir(cacheDir, { recursive: true, mode: 0o700 }).catch(() => {});
@@ -112,12 +68,27 @@ export function createTtsRoutePack(options: SpeakOptions = {}): RoutePack {
           'Content-Type': audioTypes[audio.format], 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff', 'X-TTS-Cache': cacheHit ? 'hit' : 'miss', 'X-TTS-Protocol': audio.protocol,
         }).end(audio.bytes);
       } catch (error) {
+        if (controller.signal.aborted) return;
+        if (error instanceof ProviderTransportFailure && (error.httpStatus === 401 || error.httpStatus === 403)) {
+          sendJson(res, 502, { error: '语音服务鉴权未通过，请检查 API Key 后重试。', code: 'tts_upstream_auth' });
+          return;
+        }
+        if (error instanceof ProviderTransportFailure && error.httpStatus === 429) {
+          sendJson(res, 429, { error: '语音服务请求较多，请稍后再试。', code: 'tts_upstream_rate_limited' });
+          return;
+        }
+        if (error instanceof LlmTransportError && (error.code === 'provider_response' || error.code === 'provider_incomplete')) {
+          sendJson(res, 502, { error: error.message, code: error.code === 'provider_response' ? 'tts_upstream_invalid' : 'tts_upstream_empty' });
+          return;
+        }
         if (error instanceof TtsUnavailableError) {
           sendJson(res, 503, { error: error.code === 'tts_disabled' ? '云端语音合成已停用。' : unconfiguredMessage, code: error.code });
           return;
         }
         if (error instanceof RequestError) { sendJson(res, error.status, { error: error.message, ...(error.responseCode ? { code: error.responseCode } : {}) }); return; }
         sendJson(res, 502, { error: '语音合成暂时失败，请稍后重试。', code: 'tts_upstream_unavailable' });
+      } finally {
+        res.off('close', close);
       }
     });
   };

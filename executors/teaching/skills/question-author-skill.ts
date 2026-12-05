@@ -1,4 +1,4 @@
-import { cleanText, isRecord, stringList, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
+import { cleanBody, cleanText, isRecord, stringList, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import {
   AuthoringError, mapTeachingErrorToAuthoringError, runBackgroundSkill,
   type AuthoringUsage, type BackgroundLlmProvider, type BackgroundLlmTransport,
@@ -43,7 +43,7 @@ type AuthorTaskInput = { readonly context: ConceptAuthoringContext; readonly mod
 
 const variantRelations = new Set<AuthoredQuestionVariantRelation>(['single_condition', 'representation_transfer', 'numbers_only', 'confusable']);
 const spoilsNextValues = new Set<AuthoredQuestionSpoilsNext>(['none', 'former', 'latter', 'unknown']);
-const normalizedPrompt = (v: string) => v.toLocaleLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+const normalizedPrompt = (v: string) => cleanBody(v, 8_000);
 const interactiveInstructions = [
   '若生成 interaction，必须是完整 JSON 对象并满足以下硬契约：顶层 {version:1, id, revision, title, fallback, sections:[{id,title,layout:"stack"|"columns",nodes:[...]}]}；id/revision 均 /^[a-z][a-z0-9_-]*$/；所有 section、node、scene.objects、selection.items 的 id 全图唯一；sections 1..12 个，每个 nodes 1..32 个。',
   '交互题必须包含至少一个可作答节点（selection 或 range），以及一个 intent:"submit" 的 action，其 inputs 引用这些作答节点。range.values 严格递增且 2..128 项，initial 是合法下标；selection.selected 引用合法且不重复的 item id；curve.source 指向同长度 range；listen.lanes 指向等长 beats selection。',
@@ -141,10 +141,10 @@ function sanitizeParts(raw: unknown, concepts: ReadonlySet<string>): readonly Au
   const parts: AuthoredQuestionPart[] = [], labels = new Set<string>();
   for (const v of raw) {
     if (!isRecord(v)) return null;
-    const label = cleanText(v.label, 40), prompt = cleanText(v.prompt, 8_000), answer = cleanText(v.answer, 4_000);
+    const label = cleanText(v.label, 40), prompt = cleanBody(v.prompt, 8_000), answer = cleanBody(v.answer, 4_000);
     if (!label || !prompt || !answer || labels.has(label)) return null;
-    const explanation = cleanText(v.explanation, 4_000);
-    const rubric = Array.isArray(v.rubric) ? v.rubric.map(i => cleanText(i, 500)) : v.rubric === undefined ? undefined : cleanText(v.rubric, 8_000);
+    const explanation = cleanBody(v.explanation, 4_000);
+    const rubric = Array.isArray(v.rubric) ? v.rubric.map(i => cleanText(i, 500)) : v.rubric === undefined ? undefined : cleanBody(v.rubric, 8_000);
     if ((Array.isArray(rubric) ? rubric.length > 12 || rubric.some(i => !i) : rubric === '') || (v.explanation !== undefined && !explanation)) return null;
     const hints = sanitizeHints(v.hints), variant = sanitizeVariant(v.variant);
     if ((v.hints !== undefined && !hints) || (v.variant !== undefined && !variant)) return null;
@@ -161,12 +161,13 @@ function sanitizeQuestions(raw: Record<string, unknown>, { context, mode, format
   const concepts = new Set([...(context.concept ? [context.concept.id] : []), ...(context.relatedConcepts?.map(c => c.id) ?? []), ...(context.sourceQuestion?.conceptIds ?? [])]);
   const sources = new Set([...(context.sourceSnippets?.map(s => s.id) ?? []), ...(context.concept ? [context.concept.id] : []), ...(context.sourceQuestion ? [context.sourceQuestion.id] : []), ...(context.witnessFactIds ?? [])]);
   const existing = new Set(context.existingQuestionPrompts?.map(normalizedPrompt) ?? []);
-  if (context.sourceQuestion?.prompt.trim()) existing.add(normalizedPrompt(context.sourceQuestion.prompt.trim()));
+  if (context.sourceQuestion?.prompt.trim()) existing.add(normalizedPrompt(context.sourceQuestion.prompt));
   const drafts: SanitizedQuestionCandidate[] = [];
   for (const item of raw.questions) {
     if (!isRecord(item)) continue;
-    const title = cleanText(item.title, 240), prompt = cleanText(item.prompt, 8_000), answer = cleanText(item.answer, 4_000), explanation = cleanText(item.explanation, 8_000), hints = sanitizeHints(item.hints);
-    if (!title || !prompt || !answer || !explanation || !hints || existing.has(normalizedPrompt(prompt))) continue;
+    const title = cleanText(item.title, 240), prompt = cleanBody(item.prompt, 8_000), answer = cleanBody(item.answer, 4_000), explanation = cleanBody(item.explanation, 8_000), hints = sanitizeHints(item.hints);
+    const promptKey = normalizedPrompt(prompt);
+    if (!title || !prompt || !answer || !explanation || !hints || existing.has(promptKey)) continue;
     const interactionPayload = format === 'text' || item.interaction === undefined ? null : sanitizeInteraction(item, validateInteraction);
     const parts = item.parts === undefined ? undefined : sanitizeParts(item.parts, concepts);
     if (parts === null || (parts && (format === 'interactive' || item.interaction !== undefined || item.response_schema !== undefined || item.assessment_contract !== undefined))) continue;
@@ -175,6 +176,7 @@ function sanitizeQuestions(raw: Record<string, unknown>, { context, mode, format
     const errorStage = cleanText(item.errorStage, 80) || context.sourceQuestion?.errorStage || undefined;
     const mistakeReason = cleanText(item.mistakeReason, 500), variantRationale = cleanText(item.variantRationale, 800);
     const variant = sanitizeVariant(item.variant), discriminator = sanitizeDiscriminator(item.discriminator);
+    existing.add(promptKey);
     drafts.push({
       mode, title, prompt, answer, explanation, rubric: Array.isArray(item.rubric) ? item.rubric.map(v => cleanText(v, 500)).filter(Boolean).slice(0, 12) : [],
       ...(parts ? { parts } : {}), hints, difficulty: item.difficulty === 'foundation' || item.difficulty === 'challenge' ? item.difficulty : 'standard',

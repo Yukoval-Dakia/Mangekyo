@@ -12,7 +12,6 @@ import { assessmentConsentFor, draftRaw, draftStorageKey, emptyItem, priorScratc
 import { ApiError, assessRubric, isNotFound, loadPaper, loadPreSubmitPitfalls, loadReviewActions, markCorrected, submitAttempt } from './api.ts';
 import type {
   CompanionCitation,
-  DualBacktraceResult,
   FocusedQuestion,
   L0Source,
   OpenedHintState,
@@ -30,11 +29,10 @@ import { FocusedQuestionCard } from './FocusedQuestionCard.tsx';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { isImeComposing } from '../ui/ime';
 import { ExamTimeValueBar } from './ExamTimeValueBar.tsx';
-import { DualBacktraceDrawer } from './DualBacktraceDrawer.tsx';
+import { WorkbookBacktraceReview } from './DualBacktraceDrawer.tsx';
 import { MistakeVariantBar } from './MistakeVariantBar.tsx';
 import { ReadingWorkspace, readingGroupOf, type MaterialFocus } from './ReadingWorkspace.tsx';
 import { PdfExportButton } from './PdfExportReturnControls.tsx';
-import { AdversarialPracticeCard } from '../adversarial-practice.tsx';
 import { Banner, Button, Chip, Disclosure, EmptyState, FloatingToolbar, LoadingIndicator } from '../ui';
 
 type WorkbookSitting = SittingDraft & { assessmentExcludedIds?: string[] };
@@ -43,7 +41,6 @@ export function WorkbookSurface({
   paperId,
   initialPaper,
   l0Sources,
-  dualBacktraceByQuestion,
   onCiteToCompanion,
   onNavigateQuestion,
   modelSettings,
@@ -53,7 +50,6 @@ export function WorkbookSurface({
   paperId: string;
   initialPaper?: WorkbookV2Detail | undefined;
   l0Sources?: Record<string, L0Source> | undefined;
-  dualBacktraceByQuestion?: Record<string, DualBacktraceResult> | undefined;
   onCiteToCompanion?: ((citation: CompanionCitation) => void) | undefined;
   onNavigateQuestion?: ((href: string) => void) | undefined;
   modelSettings?: Resource<Settings> | undefined;
@@ -845,12 +841,6 @@ export function WorkbookSurface({
       : undefined;
   const currentMistake = submittedAttempt !== null && current !== undefined &&
     (currentReviewVerdict === 'incorrect' || currentReviewVerdict === 'partial');
-  const currentDualBacktrace = current
-    ? (currentFeedback?.dualBacktrace ?? submittedAttempt?.dualBacktraceByQuestion?.[current.id] ?? dualBacktraceByQuestion?.[current.id])
-    : undefined;
-  const currentBacktraceHits = currentDualBacktrace
-    ? currentDualBacktrace.similarMistakes.length + currentDualBacktrace.independentSuccesses.length
-    : 0;
   const submissionBlocked = !watermark.ready || attachments.lock.locked || busy || attachmentWarning || (!sitting?.frozen && !answered.size);
   const viewedAttempt = submittedAttempt?.id ?? '';
 
@@ -1170,27 +1160,15 @@ export function WorkbookSurface({
                 onCite={onCiteToCompanion}
                 onNavigate={onNavigateQuestion}
               />
-              <div className="wbv2-variant-row">
-                <Button variant="tonal" size="sm" aria-haspopup="dialog" aria-expanded={backtraceOpen} onClick={() => setBacktraceOpen(true)}>
-                  历史练习对照{currentBacktraceHits > 0 ? ` (${currentBacktraceHits})` : ''}
-                </Button>
-              </div>
-              <AdversarialPracticeCard
-                key={`adv:${submittedAttempt.id}:${current.id}`}
-                paperId={paperId}
-                itemId={current.id}
-                attemptId={submittedAttempt.id}
-                questionId={currentDualBacktrace?.target?.questionId}
-                conceptId={currentDualBacktrace?.target?.conceptIds?.[0]}
-              />
-              <DualBacktraceDrawer
-                key={`${paperId}:${current.id}`}
+              <WorkbookBacktraceReview
+                key={`${reviewKey}:${current.id}:${deletionGeneration}`}
                 open={backtraceOpen}
+                onOpen={() => setBacktraceOpen(true)}
                 onClose={() => setBacktraceOpen(false)}
                 paperId={paperId}
                 questionId={current.id}
                 questionNumber={index + 1}
-                initialData={currentDualBacktrace}
+                attemptId={submittedAttempt.id}
                 onCite={onCiteToCompanion}
                 onNavigateQuestion={onNavigateQuestion}
               />

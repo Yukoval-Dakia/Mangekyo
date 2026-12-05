@@ -4,7 +4,7 @@ export { FloatingToolbar } from './FloatingToolbar';
 export { DialogHost, type DialogHostProps, type DialogHostVariant } from './DialogHost';
 export { ModalDialog, SideSheet, type SideSheetProps } from './Sheet';
 export { SegmentedItem, SegmentedList, SurfaceCard, type SurfacePad, type SurfaceTone } from './Surface';
-export { Chip, CiteBadge, type ChipTone } from './Chip';
+export { Chip, type ChipTone } from './Chip';
 export { Banner, CalmEmptyCard, EmptyState, LoadingIndicator, type CalmEmptyCardProps } from './StateBlock';
 export { DurableJobProgressBar, type DurableJobProgressBarProps } from './DurableJobProgressBar';
 export { Disclosure, type DisclosureProps } from './Disclosure';
@@ -24,13 +24,11 @@ export { useLiveResource, type LiveResourceState, type UseLiveResourceOptions } 
 export type { UnifiedCaptureResult, UnifiedCaptureSheetProps } from './UnifiedCaptureSheet';
 export {
   HoverPreviewCard,
-  InlineDiffAnchor,
   InlineDiffView,
   SelectionAskBar,
   TriageFlow,
   formatCalmBadgeCount,
   useListNavigationMemory,
-  type InlineDiffAnchorProps,
   type TriageAction,
   type TriageItem,
 } from './DeepWorkKit';

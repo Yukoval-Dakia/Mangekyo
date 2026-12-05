@@ -470,8 +470,8 @@ export type DualBacktraceDrawerProps = {
   readonly questionId: string;
   readonly questionNumber?: number | undefined;
   readonly questionTitle?: string | undefined;
-  readonly initialData?: DualBacktraceResult | null | undefined;
-  readonly endpoint?: string | undefined;
+  readonly attemptId?: string | undefined;
+  readonly resource: import('../ui/useLiveResource').LiveResourceState<DualBacktraceResult>;
   readonly onCite?: ((citation: CompanionCitation) => void) | undefined;
   readonly onNavigateQuestion?: ((href: string) => void) | undefined;
 };

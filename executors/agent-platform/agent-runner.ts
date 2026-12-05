@@ -17,7 +17,6 @@ import {
   type TeachingProvider,
 } from '@mangekyo/executor-llm-transport';
 import { manageAgentContextWindow } from './context-manager.ts';
-import { extractJsonObject } from './json-repair.ts';
 import {
   AgentError,
   isRecord,
@@ -694,17 +693,26 @@ export async function runAgentStep<TInput, TOutput>(
 
         await options.sink?.onProgress?.({ phase: 'checking' });
 
-        const runOneCall = async (call: FunctionCall, position: number, priorRead?: Promise<unknown>): Promise<ToolExecutionOutput & { summary: string }> => {
+        const calls = turn.toolCalls.map(call => {
+          let args: unknown;
+          try { args = JSON.parse(call.function.arguments); } catch { /* Report malformed arguments as a tool result. */ }
+          return { call, parsedArgs: isRecord(args) ? args : null };
+        });
+        const runOneCall = async ({ call, parsedArgs }: typeof calls[number], position: number, priorRead?: Promise<unknown>): Promise<ToolExecutionOutput & { summary: string }> => {
           const name = call.function.name;
-          const parsedArgs = extractJsonObject(call.function.arguments) ?? {};
           const toolSpec = toolRegistry.get(name);
           const label = toolSpec?.label ?? `调用工具 · ${name}`;
-          const argSummary = toolSpec?.summarizeArgs?.(parsedArgs);
+          const argSummary = parsedArgs && toolSpec?.summarizeArgs?.(parsedArgs);
           const stepId = `${round}:${call.id}`;
           const startedAt = now();
           await options.sink?.onToolStart?.({ id: stepId, name, label, ...(argSummary ? { summary: argSummary } : {}) });
 
           const execInner = async (): Promise<ToolExecutionOutput & { summary: string }> => {
+            if (!parsedArgs) return {
+              content: JSON.stringify({ ok: false, code: 'invalid_args', field: 'arguments', message: '工具参数必须是合法的 JSON 对象。' }),
+              summary: '工具参数无效',
+              isError: true,
+            };
             if (name === 'find_tools') {
               const found = await toolRegistry.findTools(parsedArgs.query);
               for (const matched of found.matchedNames) {
@@ -749,12 +757,9 @@ export async function runAgentStep<TInput, TOutput>(
               } else {
                 out = await invokeProxy();
               }
-              const innerSummary = targetSpec
-                ? out.summary ?? targetSpec.summarizeResult?.(
-                    targetArgs && typeof targetArgs === 'object' && !Array.isArray(targetArgs) ? targetArgs as Record<string, unknown> : {},
-                    out.content,
-                  ) ?? `${targetSpec.label} · ${safeSlice(out.content, 120)}`
-                : `${label} · ${safeSlice(out.content, 120)}`;
+              const innerSummary = out.summary
+                ?? (isRecord(targetArgs) ? targetSpec?.summarizeResult?.(targetArgs, out.content) : undefined)
+                ?? `${targetSpec?.label ?? label} · ${safeSlice(out.content, 120)}`;
               return { ...out, summary: innerSummary };
             }
             if (!toolSpec || (toolSpec.discoverable && !activeSet.has(name))) {
@@ -803,7 +808,7 @@ export async function runAgentStep<TInput, TOutput>(
           };
 
           try {
-            const result = name === 'find_tools' || !recovery ? await execInner() : await recovery.run(call, execInner);
+            const result = !parsedArgs || name === 'find_tools' || !recovery ? await execInner() : await recovery.run(name, parsedArgs, execInner);
             const status = toolResultStatus(result.content, result.isError);
             const doneSummary = argSummary ?? result.summary.split('\n')[0]?.trim().slice(0, 80);
             await options.sink?.onToolEnd?.({
@@ -828,24 +833,20 @@ export async function runAgentStep<TInput, TOutput>(
           }
         };
 
-        await executeToolBatch(turn.toolCalls, {
+        await executeToolBatch(calls, {
           readLimit: 4,
           ...(options.legacyReadOrder ? { legacyReadOrder: true } : {}),
-          access: call => {
+          access: ({ call, parsedArgs }) => {
             const name = call.function.name;
-            if (name === 'find_tools' || name === 'open_tool_result') return 'read';
-            const parsedArgs = extractJsonObject(call.function.arguments) ?? {};
+            if (!parsedArgs || name === 'find_tools' || name === 'open_tool_result') return 'read';
             if (name === callDiscoveredToolName) {
               const target = typeof parsedArgs.tool === 'string' ? parsedArgs.tool : '';
-              const targetArgs = parsedArgs.arguments && typeof parsedArgs.arguments === 'object' && !Array.isArray(parsedArgs.arguments)
-                ? parsedArgs.arguments as Record<string, unknown>
-                : {};
-              return target ? toolRegistry.accessFor(target, targetArgs) : 'serial';
+              return target && isRecord(parsedArgs.arguments) ? toolRegistry.accessFor(target, parsedArgs.arguments) : 'serial';
             }
             return toolRegistry.accessFor(name, parsedArgs);
           },
           execute: runOneCall,
-          append(call, result) {
+          append({ call }, result) {
             state.trace.push(result.summary);
             state.messages.push({
               role: 'tool',

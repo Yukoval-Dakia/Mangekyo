@@ -11,7 +11,7 @@ import type { editorDrafts } from './editor-draft.ts';
 import { Asset, Audition, type ResolveAsset } from './media.tsx';
 import { ShadowLoop } from './ShadowLoop.tsx';
 import {
-  CalcBindingStrip, extractCalcBindingsFromUnknown,
+  CalcBindingStrip,
   type CalcArtifactBinding, type CalcBindingsFreezeVerification,
 } from './CalcBindingBadge.tsx';
 import {
@@ -72,9 +72,6 @@ function Revision(props: MountedArtifactProps) {
   const globalVisualMode = useVisualMode(visualMode);
   const [expandedInSimple, setExpandedInSimple] = useState(false);
   const result = useMemo(() => compileArtifact(view), [view]);
-  const extractedCalc = useMemo(() => extractCalcBindingsFromUnknown(view), [view]);
-  const effectiveCalcBindings = calcBindings ?? extractedCalc?.bindings;
-  const effectiveCalcVerification = calcVerification ?? extractedCalc?.verification;
   // A malformed refresh of this revision must not unmount its local draft.
   const [previous, setPrevious] = useState<InteractiveArtifact | null>(null);
   useEffect(() => {
@@ -86,8 +83,8 @@ function Revision(props: MountedArtifactProps) {
       <section className="av-sheet" aria-label="活动文字版">
         <h2>活动文字版</h2>
         <p>{fallback(view)}</p>
-        {(effectiveCalcBindings?.length || effectiveCalcVerification) && (
-          <CalcBindingStrip bindings={effectiveCalcBindings} verification={effectiveCalcVerification} />
+        {(calcBindings?.length || calcVerification) && (
+          <CalcBindingStrip bindings={calcBindings} verification={calcVerification} />
         )}
       </section>
     );
@@ -116,8 +113,8 @@ function Revision(props: MountedArtifactProps) {
       {...props}
       view={definition}
       alternative={result.ok ? undefined : definition.fallback}
-      calcBindings={effectiveCalcBindings}
-      calcVerification={effectiveCalcVerification}
+      calcBindings={calcBindings}
+      calcVerification={calcVerification}
     />
   );
 }

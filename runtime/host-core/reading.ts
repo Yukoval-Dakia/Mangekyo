@@ -75,7 +75,7 @@ export async function attachmentSources(
       if (!document || intakeDocument(document.value).title.startsWith('【考后封存】') || facts.some(row => !row.purpose.includes('storage') || row.purpose.includes('turn-only') ||
           row.purpose.includes('teaching') || row.purpose.includes('all'))) return;
     } else if (facts.some(row => !row.purpose.includes('turn-only') || row.purpose.length !== 2)) return;
-  } else if (preset === 'save_only' || facts.some(row => !row.purpose.includes('teaching') && !row.purpose.includes('all'))) return;
+  } else if ((preset === 'save_only' || preset === 'learning') && facts.some(row => !row.purpose.includes('teaching') && !row.purpose.includes('all'))) return;
   // Binding appends one revision and advances the epoch on each source in the submit transaction.
   const bindingNow = restricted && binding?.phase === 'bind';
   const witnesses = facts.map(({ ref, accessEpoch }) => ({

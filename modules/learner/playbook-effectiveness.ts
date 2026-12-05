@@ -6,8 +6,6 @@ import {
   type VerificationRef,
 } from './intervention-lift.ts';
 import { retirePlaybookCommand, type PlaybookStatus } from './playbook.ts';
-import { buildCarePausedBanditPolicy, buildPlaybookBanditPolicy, type PlaybookBanditPolicy } from './playbook-bandit.ts';
-export { buildCarePausedBanditPolicy, type PlaybookBanditPolicy };
 
 export type PlaybookUsageMetrics = {
   readonly deliveredCount: number;
@@ -78,7 +76,6 @@ export type PlaybookEffectivenessReport = {
     readonly demotedCount: number;
     readonly inconclusiveCount: number;
   };
-  readonly banditPolicy: PlaybookBanditPolicy;
 };
 
 function clamp01(value: number): number { return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0; }
@@ -107,7 +104,6 @@ export function evaluatePlaybookEffectiveness(entries: readonly PlaybookEffectiv
   const verifiedPlaybooks: PlaybookEffectivenessItem[] = [];
   const demotedStrategies: PlaybookEffectivenessItem[] = [];
   const inconclusive: PlaybookEffectivenessItem[] = [];
-  const distrustedKeys = new Set<string>();
   for (const entry of entries) {
     const deliveredCount = count(entry.usage.deliveredCount);
     const openedCount = count(entry.usage.openedCount);
@@ -130,7 +126,6 @@ export function evaluatePlaybookEffectiveness(entries: readonly PlaybookEffectiv
     const liftMismatch = rawLift.kind === 'value' && entry.precomputedLift !== undefined &&
       (rawLift.value.playbookId !== entry.playbookId || rawLift.value.version !== entry.version || rawLift.value.strategyId !== entry.strategyId);
     const distrusted = measureError !== null || liftMismatch;
-    if (distrusted) distrustedKeys.add(`${entry.playbookId}:${entry.version}:${entry.strategyId}`);
     const lift = distrusted ? unknownLift() : rawLift;
     const verificationRefs = lift.kind === 'value' ? lift.value.verificationRefs : [];
     const positive = lift.kind === 'value' && lift.value.verdict === 'positive';
@@ -155,6 +150,5 @@ export function evaluatePlaybookEffectiveness(entries: readonly PlaybookEffectiv
     else if (bucket === 'demoted') demotedStrategies.push(item);
     else inconclusive.push(item);
   }
-  const core = {verifiedPlaybooks, demotedStrategies, inconclusive, summary: {totalCount: entries.length, verifiedCount: verifiedPlaybooks.length, demotedCount: demotedStrategies.length, inconclusiveCount: inconclusive.length}};
-  return {...core, banditPolicy: buildPlaybookBanditPolicy(entries, core, distrustedKeys)};
+  return {verifiedPlaybooks, demotedStrategies, inconclusive, summary: {totalCount: entries.length, verifiedCount: verifiedPlaybooks.length, demotedCount: demotedStrategies.length, inconclusiveCount: inconclusive.length}};
 }

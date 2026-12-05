@@ -29,18 +29,3 @@ export function Chip({
   }
   return <span className={classes} data-tone={toneAttr}>{icon}{children}</span>;
 }
-
-export function CiteBadge({
-  label, href, onNavigate, onClick,
-}: {
-  label: string; href?: string | undefined; onNavigate?: ((href: string) => void) | undefined; onClick?: (() => void) | undefined;
-}) {
-  if (href) {
-    return (
-      <a className="m3-cite" href={href} onClick={(e) => { if (onNavigate) handleInternalLinkClick(e, href, onNavigate, false); onClick?.(); }}>
-        {label}
-      </a>
-    );
-  }
-  return <button type="button" className="m3-cite" onClick={onClick}>{label}</button>;
-}

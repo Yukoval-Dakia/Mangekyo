@@ -15,38 +15,6 @@ export function Dot({ tone = 'forest' }: { tone?: 'forest' | 'amber' }) {
   return <span className={'tv2-dot' + (tone === 'amber' ? ' tv2-dot--amber' : '')} aria-hidden="true" />;
 }
 
-export function InlineToggle({
-  open,
-  onToggle,
-  closed,
-  opened,
-}: {
-  open: boolean;
-  onToggle: () => void;
-  closed: string;
-  opened: string;
-}) {
-  return (
-    <button type="button" className="tv2-details-toggle" aria-expanded={open} onClick={onToggle}>
-      <span>{open ? opened : closed}</span>
-      <svg
-        className={'tv2-chevron' + (open ? ' tv2-chevron--open' : '')}
-        width="16"
-        height="16"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <path d="m6 9 6 6 6-6" />
-      </svg>
-    </button>
-  );
-}
-
 export function handleSpaNavigation(
   event: MouseEvent<HTMLAnchorElement>,
   href: string,
@@ -69,22 +37,6 @@ export function cleanHumanText(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   return trimmed && !isTechnicalIdentifier(trimmed) ? trimmed : undefined;
-}
-
-export function filterHumanEvidence(evidence: readonly string[]): {
-  readable: string[];
-  hiddenRecordCount: number;
-} {
-  const readable: string[] = [];
-  let hiddenRecordCount = 0;
-  for (const item of evidence) {
-    if (typeof item !== 'string') continue;
-    const trimmed = item.trim();
-    if (!trimmed) continue;
-    if (isTechnicalIdentifier(trimmed)) hiddenRecordCount += 1;
-    else if (!readable.includes(trimmed)) readable.push(trimmed);
-  }
-  return { readable, hiddenRecordCount };
 }
 
 export function formatFeedTime(value: string | undefined): string | undefined {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  cleanBody,
   composePromptLayers,
   extractJsonObject,
   extractJsonValue,
@@ -19,15 +20,17 @@ describe('@mangekyo/executor-agent-platform JsonRepair, ToolRegistry & PromptCom
     expect(JSON.parse(repairInvalidJsonEscapes('{"tex":"\\alpha + \\sigma"}'))).toEqual({ tex: '\\alpha + \\sigma' });
     expect(extractJsonObject('{"expr":"$\\frac{a}{b}$ and $\\text{x}$ and $\\alpha$ \\beta $\\nu$ $\\rho$"}')).toEqual({expr:'$\\frac{a}{b}$ and $\\text{x}$ and $\\alpha$ \\beta $\\nu$ $\\rho$',});
     expect(JSON.parse(repairInvalidJsonEscapes('{"text":"a\\nb\\tcol2\\r\\nc","tex":"\\frac{1}{2}"}'))).toEqual({text:'a\nb\tcol2\r\nc',tex:'\\frac{1}{2}',});
-    expect(extractJsonObject('{"expr":"$\\frac{a}{b}$"}')).toEqual({ expr: '$\\frac{a}{b}$' });
-    expect(extractJsonObject('{"expr":"$\\text{x}$"}')).toEqual({ expr: '$\\text{x}$' });
-    const pureLatex = extractJsonObject('{"expr":"$\\theta \\tau \\nu \\rho \\tan \\neq \\neg \\nexists$ \\beta \\nabla \\right \\binom{n}{k} \\forall \\times"}');
-    expect(pureLatex).toEqual({ expr: '$\\theta \\tau \\nu \\rho \\tan \\neq \\neg \\nexists$ \\beta \\nabla \\right \\binom{n}{k} \\forall \\times' });
-    expect(/[\x08\x09\x0a\x0c\x0d]/.test(String(pureLatex?.expr))).toBe(false);
+    const strictlyValid = '{"text":"line1\\nexists a proof <think>literal</think>","expr":"$\\frac{a}{b}$"}';
+    expect(extractJsonObject(strictlyValid)).toEqual(JSON.parse(strictlyValid));
+    expect(extractJsonObject('<think>prefix</think>\n```json\n' + strictlyValid + '\n```')).toEqual(JSON.parse(strictlyValid));
     expect(extractJsonObject('{"l":"a\\nb","t":"c\\td","r":"e\\r\\nf"}')).toEqual({ l: 'a\nb', t: 'c\td', r: 'e\r\nf' });
     expect(extractJsonObject('{"f":"a\\fform","b":"a\\bback","n":"step 1\\nu = 5","e":"line1\\nexists a proof","t":"col1\\tan apple"}')).toEqual({f:'a\fform',b:'a\bback',n:'step 1\nu = 5',e:'line1\nexists a proof',t:'col1\tan apple',});
     expect(extractJsonObject('{"text":"cost is \\$5 and $\\to$"}')).toEqual({ text: 'cost is \\$5 and $\\to$' });
     expect(extractJsonValue('prefix [1, 2, 3] suffix')).toEqual([1, 2, 3]);
+  });
+
+  it('preserves indentation and line breaks in code bodies', () => {
+    expect(cleanBody('\n    if x:\r\n\tprint(x)\u0000\n\n')).toBe('    if x:\n\tprint(x)');
   });
 
   it('salvages closed objects from truncated vision-ocr JSON arrays', () => {

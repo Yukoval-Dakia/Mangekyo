@@ -7,6 +7,7 @@ export const modelTasks = [
   'authoring',
   'onboarding',
   'background',
+  'tts',
 ] as const;
 
 export type ModelTask = typeof modelTasks[number];

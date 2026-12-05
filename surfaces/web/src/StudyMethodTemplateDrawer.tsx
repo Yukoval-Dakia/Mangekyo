@@ -1,170 +1,96 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { isRecord, readArray, readTrimmed } from './shared/safe-values';
-import { builtInStudyMethodTemplates, createStudyMethodStep, DEFAULT_TEMPLATES_ENDPOINT, loadSelectedStudyMethodTemplateId, loadStoredStudyMethodTemplates, MAX_STUDY_METHOD_STEP_MINUTES, MAX_STUDY_METHOD_STEPS, mergeStudyMethodTemplates, sanitizeStudyMethodTemplate, saveSelectedStudyMethodTemplateId, saveStoredStudyMethodTemplates, STUDY_METHOD_STEP_META, studyMethodStepKinds, trySyncSaveTemplate, trySyncUndoTemplate, validateStudyMethodTemplate, type StudyMethodAuthor, type StudyMethodStep, type StudyMethodStepKind, type StudyMethodStepPrimitiveMeta, type StudyMethodTemplate, type StudyMethodValidationResult, } from './study-method-templates-model';
+import { useRef, useState } from 'react';
+import { formatLearnerError, remember, remembered, requestId } from './api';
+import { observedDeletionWatermark } from './deletion-watermark';
+import { safeParseJson } from './shared/safe-values';
+import { DialogHost } from './ui';
+import {
+    createStudyMethodStep, draftFromTemplate, legacyStudyMethodDrafts, MAX_STUDY_METHOD_STEP_MINUTES, MAX_STUDY_METHOD_STEPS,
+    saveStudyMethod, STUDY_METHOD_STEP_META, studyMethodStepKinds, undoStudyMethod, validateStudyMethodTemplate,
+    type StudyMethodDraft, type StudyMethodStep, type StudyMethodStepKind, type StudyMethodTemplate,
+} from './study-method-templates-model';
 import './classroom.css';
-export { builtInStudyMethodTemplates, loadSelectedStudyMethodTemplateId, loadStoredStudyMethodTemplates, saveSelectedStudyMethodTemplateId, STUDY_METHOD_STEP_META, studyMethodStepKinds, validateStudyMethodTemplate, type StudyMethodAuthor, type StudyMethodStep, type StudyMethodStepKind, type StudyMethodStepPrimitiveMeta, type StudyMethodTemplate, type StudyMethodValidationResult, };
-type UndoRecord = {
-    readonly undoToken: string;
-    readonly templateId: string;
-    readonly savedVersion: number;
-    readonly previous: StudyMethodTemplate | null;
-    readonly syncedRemote: boolean;
-};
-export function StudyMethodTemplateDrawer({ open, templates, selectedTemplateId, onSelectTemplate, onTemplatesChange, onClose, endpoint, autoFetch, }: {
-    readonly open: boolean;
-    readonly templates: readonly StudyMethodTemplate[];
-    readonly selectedTemplateId: string;
-    readonly onSelectTemplate: (template: StudyMethodTemplate) => void;
-    readonly onTemplatesChange: (nextTemplates: readonly StudyMethodTemplate[]) => void;
-    readonly onClose: () => void;
-    readonly endpoint?: string | undefined;
-    readonly autoFetch?: boolean | undefined;
+
+export function StudyMethodTemplateDrawer({
+    templates, selected, useDefault, onSelect, onReceipt, onRefresh, onClose,
+}: {
+    templates: readonly StudyMethodTemplate[];
+    selected: StudyMethodTemplate | undefined;
+    useDefault: boolean;
+    onSelect: (id: string) => void;
+    onReceipt: (id: string, template: StudyMethodTemplate | null) => void;
+    onRefresh: () => void;
+    onClose: () => void;
 }) {
-    const titleId = useId();
-    const closeButtonRef = useRef<HTMLButtonElement | null>(null);
-    const previousFocusRef = useRef<HTMLElement | null>(null);
-    const templatesRef = useRef(templates);
-    templatesRef.current = templates;
-    const onTemplatesChangeRef = useRef(onTemplatesChange);
-    onTemplatesChangeRef.current = onTemplatesChange;
-    const onCloseRef = useRef(onClose);
-    onCloseRef.current = onClose;
-    const fetchAbortRef = useRef<AbortController | null>(null);
-    const fetchSeqRef = useRef(0);
-    const mutationVersionRef = useRef(0);
-    const resolvedEndpoint = readTrimmed(endpoint) ?? DEFAULT_TEMPLATES_ENDPOINT;
-    const shouldAutoFetch = autoFetch === true || (autoFetch !== false && Boolean(readTrimmed(endpoint)));
-    const activeTemplate = useMemo(() => templates.find((item) => item.templateId === selectedTemplateId) ??
-        templates[0] ??
-        builtInStudyMethodTemplates[0]!, [templates, selectedTemplateId]);
-    const [draft, setDraft] = useState<StudyMethodTemplate>(() => activeTemplate);
+    const [generation] = useState(observedDeletionWatermark);
+    const [legacyDrafts] = useState(() => legacyStudyMethodDrafts(generation));
+    const draftKey = `study-method-draft:${generation}`;
+    const [localDraft, setDraft] = useState(() => safeParseJson<{ draft: StudyMethodDraft; baseVersion?: number }>(remembered(draftKey)));
+    const draft = localDraft?.draft ?? (selected ? draftFromTemplate(selected) : undefined);
+    const baseVersion = localDraft ? localDraft.baseVersion : selected?.version;
+    const undoRequest = useRef<{ token: string; id: string } | undefined>(undefined);
     const [newStepKind, setNewStepKind] = useState<StudyMethodStepKind>('predict');
-    const [tagsInput, setTagsInput] = useState(() => activeTemplate.disciplineTags.join('、'));
-    const [obsInput, setObsInput] = useState(() => activeTemplate.observationRequirements.join('\n'));
-    const [saving, setSaving] = useState(false);
-    const [syncing, setSyncing] = useState(false);
-    const [statusNote, setStatusNote] = useState('');
-    const [undoRecord, setUndoRecord] = useState<UndoRecord | null>(null);
-    const loadIntoEditor = useCallback((template: StudyMethodTemplate) => {
-        setDraft(template);
-        setTagsInput(template.disciplineTags.join('、'));
-        setObsInput(template.observationRequirements.join('\n'));
-    }, []);
-    const syncFromRemote = useCallback(async (explicitTrigger = false) => {
-        fetchAbortRef.current?.abort();
-        const controller = new AbortController();
-        fetchAbortRef.current = controller;
-        const seq = ++fetchSeqRef.current;
-        const isCurrent = () => !controller.signal.aborted && seq === fetchSeqRef.current;
-        if (explicitTrigger) {
-            setSyncing(true);
-            setStatusNote('');
-        }
-        try {
-            const response = await fetch(resolvedEndpoint, {
-                method: 'GET',
-                headers: { Accept: 'application/json' },
-                cache: 'no-store',
-                signal: controller.signal,
-            });
-            if (!response.ok) {
-                if (explicitTrigger && isCurrent()) {
-                    setStatusNote(response.status === 404 || response.status === 405
-                        ? `当前环境尚未开放远端模板库（HTTP ${response.status}），继续使用本机模板。`
-                        : `远端模板同步未成功（HTTP ${response.status}），继续使用本机模板。`);
-                }
-                return;
-            }
-            const body: unknown = await response.json().catch(() => null);
-            const list = Array.isArray(body)
-                ? body
-                : isRecord(body) && Array.isArray(body.templates)
-                    ? body.templates
-                    : null;
-            if (!list || !isCurrent())
-                return;
-            const sanitized = readArray(list, sanitizeStudyMethodTemplate);
-            if (sanitized.length > 0) {
-                // 本地已保存的同版本或更高版本模板优先保留，避免异步 GET 慢响应覆盖刚保存的新模板。
-                const merged = mergeStudyMethodTemplates(sanitized, templatesRef.current);
-                saveStoredStudyMethodTemplates(merged);
-                onTemplatesChangeRef.current(merged);
-                if (explicitTrigger)
-                    setStatusNote(`已从远端同步 ${sanitized.length} 套学法模板。`);
-            }
-            else if (explicitTrigger) {
-                setStatusNote('远端暂未返回新的学法模板，已保留本机模板。');
-            }
-        }
-        catch {
-            if (explicitTrigger && isCurrent())
-                setStatusNote('暂无法连接远端模板库，继续使用本机模板。');
-        }
-        finally {
-            if (explicitTrigger && isCurrent())
-                setSyncing(false);
-        }
-    }, [resolvedEndpoint]);
-    useEffect(() => {
-        if (!open)
-            return;
-        previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        loadIntoEditor(activeTemplate);
-        const rafId = requestAnimationFrame(() => closeButtonRef.current?.focus());
-        const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') {
-                event.preventDefault();
-                onCloseRef.current();
-            }
-        };
-        window.addEventListener('keydown', handleKeyDown);
-        return () => {
-            cancelAnimationFrame(rafId);
-            window.removeEventListener('keydown', handleKeyDown);
-            previousFocusRef.current?.focus({ preventScroll: true });
-        };
-        // Intentionally sync focus/draft only on open transition.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [open]);
-    useEffect(() => {
-        if (!open || !shouldAutoFetch)
-            return;
-        void syncFromRemote(false);
-        return () => fetchAbortRef.current?.abort();
-    }, [open, shouldAutoFetch, syncFromRemote]);
-    const validation = useMemo(() => validateStudyMethodTemplate(draft), [draft]);
-    if (!open)
-        return null;
-    function applySelection(nextList: readonly StudyMethodTemplate[], selected: StudyMethodTemplate) {
-        saveStoredStudyMethodTemplates(nextList);
-        saveSelectedStudyMethodTemplateId(selected.templateId);
-        onTemplatesChange(nextList);
-        onSelectTemplate(selected);
-        loadIntoEditor(selected);
+    const [busy, setBusy] = useState(false);
+    const [status, setStatus] = useState('');
+    const validation = draft && validateStudyMethodTemplate(draft);
+
+    function storeDraft(nextDraft: StudyMethodDraft, revision?: number) {
+        if (observedDeletionWatermark() !== generation) return;
+        const next = { draft: nextDraft, ...(revision !== undefined ? { baseVersion: revision } : {}) };
+        remember(draftKey, JSON.stringify(next));
+        setDraft(next);
     }
+
+    function edit(update: (value: StudyMethodDraft) => StudyMethodDraft) {
+        if (draft) storeDraft(update(draft), baseVersion);
+    }
+
     function selectExisting(template: StudyMethodTemplate) {
-        onSelectTemplate(template);
-        saveSelectedStudyMethodTemplateId(template.templateId);
-        loadIntoEditor(template);
-        setStatusNote('');
+        onSelect(template.templateId);
+        setDraft(null);
+        remember(draftKey, null);
+        setStatus('');
     }
-    function createCustomFork() {
-        const suffix = Math.random().toString(36).slice(2, 6);
-        const created: StudyMethodTemplate = {
-            templateId: `custom_${suffix}`,
-            version: 1,
-            name: `${draft.name}（共创版）`,
-            goal: draft.goal || '按学习者节奏共创的受控课堂步骤编排。',
-            disciplineTags: draft.disciplineTags.length ? draft.disciplineTags : ['共创'],
-            steps: draft.steps.map((step, index) => ({ ...step, stepId: `custom-${suffix}-${index + 1}` })),
-            observationRequirements: draft.observationRequirements,
-            author: 'co_created',
-        };
-        loadIntoEditor(created);
-        setStatusNote('已创建共创草稿，点击「保存新版本并使用」生效。');
+
+    function createCustomFork(source: StudyMethodDraft) {
+        storeDraft({ ...source, templateId: `custom_${requestId()}`, name: `${source.name}（共创版）`, author: 'co_created' });
+        setStatus('已创建共创草稿。');
     }
+
+    async function mutate(operation: () => Promise<void>) {
+        if (busy || observedDeletionWatermark() !== generation) return;
+        setBusy(true);
+        setStatus('');
+        try { await operation(); }
+        catch (error) { setStatus(formatLearnerError(error, '操作结果待核对，请刷新模板库。')); }
+        finally { setBusy(false); }
+    }
+
+    async function save() {
+        if (!draft || !validation?.valid) return;
+        await mutate(async () => {
+            const template = await saveStudyMethod(draft, baseVersion, generation);
+            if (observedDeletionWatermark() !== generation) return;
+            onReceipt(template.templateId, template);
+            selectExisting(template);
+            setStatus(`已保存 v${template.version}`);
+        });
+    }
+
+    async function undo() {
+        if (!selected?.undoToken) return;
+        const previous = undoRequest.current;
+        const id = previous?.token === selected.undoToken ? previous.id : requestId();
+        undoRequest.current = { token: selected.undoToken, id };
+        await mutate(async () => {
+            const restored = await undoStudyMethod(selected, generation, id);
+            if (observedDeletionWatermark() !== generation) return;
+            onReceipt(selected.templateId, restored);
+            setStatus(restored ? `已撤回至 v${restored.version}` : '已撤回模板。');
+        });
+    }
+
     function clearStepMaxMinutes(index: number) {
-        setDraft((prev) => ({
+        edit((prev) => ({
             ...prev,
             steps: prev.steps.map((step, idx) => {
                 if (idx !== index)
@@ -175,13 +101,13 @@ export function StudyMethodTemplateDrawer({ open, templates, selectedTemplateId,
         }));
     }
     function updateStep(index: number, patch: Partial<StudyMethodStep>) {
-        setDraft((prev) => ({
+        edit((prev) => ({
             ...prev,
             steps: prev.steps.map((step, idx) => (idx === index ? { ...step, ...patch } : step)),
         }));
     }
     function moveStep(index: number, delta: -1 | 1) {
-        setDraft((prev) => {
+        edit((prev) => {
             const target = index + delta;
             if (target < 0 || target >= prev.steps.length)
                 return prev;
@@ -194,177 +120,72 @@ export function StudyMethodTemplateDrawer({ open, templates, selectedTemplateId,
         });
     }
     function removeStep(index: number) {
-        setDraft((prev) => ({
+        edit((prev) => ({
             ...prev,
             steps: prev.steps.filter((_, idx) => idx !== index),
         }));
     }
-    function addStep(kind: StudyMethodStepKind, overrides?: Partial<StudyMethodStep>) {
-        setDraft((prev) => {
+    function addStep(kind: StudyMethodStepKind) {
+        edit((prev) => {
             if (prev.steps.length >= MAX_STUDY_METHOD_STEPS)
                 return prev;
-            return { ...prev, steps: [...prev.steps, { ...createStudyMethodStep(kind), ...overrides }] };
+            return { ...prev, steps: [...prev.steps, createStudyMethodStep(kind)] };
         });
     }
-    async function handleSaveVersion() {
-        if (!validation.valid || saving)
-            return;
-        setSaving(true);
-        setStatusNote('');
-        mutationVersionRef.current += 1;
-        try {
-            const currentTemplates = templatesRef.current;
-            const existing = currentTemplates.find((item) => item.templateId === draft.templateId) ?? null;
-            const nextVersion = existing ? existing.version + 1 : 1;
-            const undoToken: NonNullable<StudyMethodTemplate['undoToken']> = existing
-                ? `undo:method-template:${draft.templateId}:v${nextVersion}:from-v${existing.version}`
-                : `undo:method-template:${draft.templateId}:v${nextVersion}`;
-            const savedTemplate: StudyMethodTemplate = {
-                templateId: draft.templateId,
-                version: nextVersion,
-                name: draft.name.trim(),
-                goal: draft.goal.trim(),
-                disciplineTags: tagsInput.split(/[、,，\s]+/).map((item) => item.trim()).filter(Boolean),
-                steps: draft.steps.map((step) => ({
-                    ...step,
-                    title: step.title.trim(),
-                    promptHint: step.promptHint.trim(),
-                })),
-                observationRequirements: obsInput.split('\n').map((item) => item.trim()).filter(Boolean),
-                author: 'co_created',
-                ...(existing ? { replacesVersion: existing.version } : {}),
-                undoToken,
-            };
-            const nextList = existing
-                ? currentTemplates.map((item) => (item.templateId === savedTemplate.templateId ? savedTemplate : item))
-                : [...currentTemplates, savedTemplate];
-            applySelection(nextList, savedTemplate);
-            const syncResult = await trySyncSaveTemplate(savedTemplate, resolvedEndpoint);
-            setUndoRecord({
-                undoToken,
-                templateId: savedTemplate.templateId,
-                savedVersion: nextVersion,
-                previous: existing,
-                syncedRemote: syncResult.synced,
-            });
-            setStatusNote(syncResult.note);
-        }
-        finally {
-            setSaving(false);
-        }
-    }
-    async function handleUndo() {
-        if (!undoRecord || saving)
-            return;
-        setSaving(true);
-        try {
-            if (undoRecord.syncedRemote) {
-                const remoteUndone = await trySyncUndoTemplate(undoRecord.undoToken, resolvedEndpoint);
-                if (!remoteUndone) {
-                    setStatusNote('远端模板撤回失败，当前版本保持不变，请稍后重试。');
-                    return;
-                }
-            }
-            mutationVersionRef.current += 1;
-            const currentTemplates = templatesRef.current;
-            const restoredList = undoRecord.previous
-                ? currentTemplates.map((item) => (item.templateId === undoRecord.templateId ? undoRecord.previous! : item))
-                : currentTemplates.filter((item) => item.templateId !== undoRecord.templateId);
-            const fallback = undoRecord.previous ?? restoredList[0] ?? builtInStudyMethodTemplates[0]!;
-            applySelection(restoredList, fallback);
-            setStatusNote(undoRecord.previous
-                ? `已通过 ${undoRecord.undoToken} 撤回至 v${undoRecord.previous.version}。`
-                : `已通过 ${undoRecord.undoToken} 撤回新建模板。`);
-            setUndoRecord(null);
-        }
-        finally {
-            setSaving(false);
-        }
-    }
-    return (<div className="smt-backdrop" role="presentation" onClick={(event) => {
-            if (event.target === event.currentTarget)
-                onClose();
-        }}>
-      <section className="smt-drawer" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-        <header className="smt-head">
-          <div className="smt-head-copy">
-            <span className="smt-kicker">共创学法模板 · 受控原语编排</span>
-            <h2 id={titleId} className="smt-title">选择与编排课堂学法</h2>
-            <p className="smt-honesty-note">
-              当前版本 <strong>v{draft.version}</strong>
-              {draft.replacesVersion !== undefined ? ` · 替代 v${draft.replacesVersion}` : ''} · 修改模板仅生成新版本，绝不改写历史课堂。
-            </p>
+
+    return (
+      <DialogHost open variant="side" mobileMode="bottom-sheet" className="smt-drawer" title="选择与编排课堂学法" onClose={onClose} dismissible={!busy}
+        headerActions={<button type="button" className="smt-ghost-btn" disabled={busy} onClick={onRefresh}>刷新模板库</button>}
+        footer={<button type="button" className="primary-button" disabled={busy || !validation?.valid} onClick={() => void save()}>保存为新版本并使用</button>}
+      >
+        <fieldset className="smt-editor" disabled={busy}>
+          {status && <p className="smt-status-note" role="status">{status}</p>}
+          <label className="smt-field">
+            课堂学法
+            <select value={selected?.templateId ?? (useDefault ? '' : '__pending')} onChange={event => {
+                const template = templates.find(item => item.templateId === event.currentTarget.value);
+                if (template) selectExisting(template);
+                else { onSelect(''); setStatus('已选择服务端默认学法。'); }
+            }}>
+              {!selected && !useDefault && <option value="__pending" disabled>选择已确认的课堂学法</option>}
+              <option value="">使用服务端默认课堂学法</option>
+              {templates.map(item => <option key={item.templateId} value={item.templateId}>{item.name} · v{item.version}</option>)}
+            </select>
+          </label>
+          <div className="smt-step-controls">
+            {draft && <button type="button" className="smt-ghost-btn" onClick={() => createCustomFork(draft)}>基于当前新建共创模板</button>}
+            {selected?.undoToken && <button type="button" className="smt-undo-btn" onClick={() => void undo()}>撤回当前版本</button>}
           </div>
-          <button ref={closeButtonRef} type="button" className="smt-close" aria-label="关闭学法模板抽屉" onClick={onClose}>
-            ×
-          </button>
-        </header>
-
-        <div className="smt-body">
-          {undoRecord && (<div className="smt-undo-bar" role="status">
-              <div className="smt-undo-copy">
-                <strong>已保存 v{undoRecord.savedVersion}</strong>
-                <code>{undoRecord.undoToken}</code>
-              </div>
-              <button type="button" className="smt-undo-btn" disabled={saving} onClick={() => void handleUndo()}>
-                {undoRecord.previous ? `撤回至 v${undoRecord.previous.version}` : '撤回本次保存'}
-              </button>
-            </div>)}
-
-          {statusNote && <p className="smt-status-note" role="status">{statusNote}</p>}
-
-          <section className="smt-section" aria-label="可用学法模板">
-            <div className="smt-section-head">
-              <h3>内置与已存模板</h3>
-              <div className="smt-step-controls">
-                <button type="button" className="smt-ghost-btn" disabled={syncing || saving} onClick={() => void syncFromRemote(true)}>
-                  {syncing ? '正在同步…' : '同步远端模板'}
-                </button>
-                <button type="button" className="smt-ghost-btn" onClick={createCustomFork}>
-                  + 基于当前新建共创模板
-                </button>
-              </div>
-            </div>
-            <div className="smt-template-list" role="radiogroup" aria-label="学法模板列表">
-              {templates.map((item) => {
-            const active = item.templateId === draft.templateId;
-            return (<button key={item.templateId} type="button" role="radio" aria-checked={active} className={`smt-template-card${active ? ' is-active' : ''}`} onClick={() => selectExisting(item)}>
-                    <div className="smt-template-card-head">
-                      <strong>{item.name}</strong>
-                      <span className="smt-version-pill">
-                        v{item.version}
-                        {item.replacesVersion !== undefined ? ` (←v${item.replacesVersion})` : ''}
-                      </span>
-                    </div>
-                    <p className="smt-template-goal">{item.goal}</p>
-                    <div className="smt-step-chain">
-                      {item.steps.map((step, idx) => (<span key={step.stepId} className="smt-chain-pill">
-                          {idx + 1}. {STUDY_METHOD_STEP_META[step.kind].label}
-                        </span>))}
-                    </div>
-                  </button>);
-        })}
-            </div>
-          </section>
-
+          {legacyDrafts.length > 0 && <label className="smt-field">
+            从旧版浏览器草稿共创
+            <select value="" onChange={event => {
+                const item = legacyDrafts.find(value => value.templateId === event.currentTarget.value);
+                if (item) createCustomFork(item);
+            }}>
+              <option value="">选择要恢复的草稿</option>
+              {legacyDrafts.map(item => <option key={item.templateId} value={item.templateId}>{item.name}</option>)}
+            </select>
+          </label>}
+          {draft && validation && <>
+          {localDraft && <p className="smt-honesty-note">正在编辑本机草稿{baseVersion ? `，基于 v${baseVersion}` : ''}。</p>}
           <section className="smt-section" aria-label="模板目标与观察要求">
             <h3>模板信息与观察要求</h3>
             <div className="smt-meta-grid">
               <label className="smt-field">
                 模板名称
-                <input type="text" maxLength={80} value={draft.name} onChange={(event) => setDraft((prev) => ({ ...prev, name: event.currentTarget.value }))} placeholder="例如：先预测 → 构反例 → 独立检查"/>
+                <input type="text" maxLength={80} value={draft.name} onChange={(event) => edit((prev) => ({ ...prev, name: event.currentTarget.value }))} placeholder="例如：先预测 → 构反例 → 独立检查"/>
               </label>
               <label className="smt-field">
                 学科标签（用顿号或逗号分隔）
-                <input type="text" maxLength={120} value={tagsInput} onChange={(event) => setTagsInput(event.currentTarget.value)} placeholder="例如：通用、数理推理"/>
+                <input type="text" maxLength={120} key={`${draft.templateId}:${baseVersion ?? 'new'}`} defaultValue={draft.disciplineTags.join('、')} onChange={(event) => edit(prev => ({ ...prev, disciplineTags: event.currentTarget.value.split(/[、,，]/) }))} placeholder="例如：通用、数理推理"/>
               </label>
               <label className="smt-field smt-field--full">
                 学法目标
-                <textarea rows={2} maxLength={240} value={draft.goal} onChange={(event) => setDraft((prev) => ({ ...prev, goal: event.currentTarget.value }))} placeholder="说明这套学法想解决什么学习瓶颈…"/>
+                <textarea rows={2} maxLength={240} value={draft.goal} onChange={(event) => edit((prev) => ({ ...prev, goal: event.currentTarget.value }))} placeholder="说明这套学法想解决什么学习瓶颈…"/>
               </label>
               <label className="smt-field smt-field--full">
                 课堂观察要求（每行一条）
-                <textarea rows={2} maxLength={400} value={obsInput} onChange={(event) => setObsInput(event.currentTarget.value)} placeholder="每行写一条课堂需记录的观察要点…"/>
+                <textarea rows={2} maxLength={400} value={draft.observationRequirements.join('\n')} onChange={(event) => edit(prev => ({ ...prev, observationRequirements: event.currentTarget.value.split('\n') }))} placeholder="每行写一条课堂需记录的观察要点…"/>
               </label>
             </div>
           </section>
@@ -467,17 +288,8 @@ export function StudyMethodTemplateDrawer({ open, templates, selectedTemplateId,
                 </li>))}
             </ol>
           </section>
-        </div>
-
-        <footer className="smt-foot">
-          <button type="button" className="smt-secondary-btn" onClick={onClose}>
-            完成并返回开课
-          </button>
-          <button type="button" className="primary-button" disabled={!validation.valid || saving} onClick={() => void handleSaveVersion()}>
-            {saving ? '正在保存新版本…' : '保存为新版本并使用'}
-          </button>
-        </footer>
-      </section>
-    </div>);
+          </>}
+        </fieldset>
+      </DialogHost>
+    );
 }
-

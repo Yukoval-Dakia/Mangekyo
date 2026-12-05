@@ -1,69 +1,25 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { api, formatLearnerError, requestId } from '../api';
-import { bindDeletionWatermark } from '../deletion-watermark';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { api, formatLearnerError, remember, requestId } from '../api';
+import { bindDeletionWatermark, observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark';
+import { readGuardedValue, writeGuardedValue } from '../offline/client-store';
 import { Icon } from '../icons';
 import { cloudAudioPlayer } from '../shared/cloud-tts';
 import { Banner, Button, Chip, Disclosure, SurfaceCard } from '../ui';
 import type {
-  CommuteAudioBriefing, CommuteAudioSegment, PocketCheatSheetData, StoredRule,
+  CommuteAudioBriefing, PocketCheatSheetData, StoredRule,
   TodayHomeworkTriageResponse, TodayHomeworkTriageState, TodayPreClassHook, TodaySchoolStorm, TodayStormResponse,
 } from './today-types';
 
-const BOOKMARKS_KEY = 'mangekyo:commute-bookmarks';
 const SPEED_KEY = 'mangekyo:commute-speed';
-const BRIEFING_CACHE_KEY = 'mangekyo:commute-briefing-cache';
 const COMMUTE_SPEEDS = [1, 1.25, 1.5] as const;
 type CommuteSpeed = (typeof COMMUTE_SPEEDS)[number];
-type CommuteBookmark = { readonly segmentId: string; readonly title: string; readonly savedAt: string; readonly spokenText?: string };
+type CommuteBookmark = { readonly segmentId: string; readonly title: string; readonly savedAt: string; readonly spokenText: string };
 
 function readCommuteSpeed(): CommuteSpeed {
   try {
     const parsed = Number(localStorage.getItem(SPEED_KEY));
     return COMMUTE_SPEEDS.find((rate) => rate === parsed) ?? 1;
   } catch { return 1; }
-}
-
-function readCommuteBookmarks(): CommuteBookmark[] {
-  try {
-    const raw = localStorage.getItem(BOOKMARKS_KEY);
-    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
-    return Array.isArray(parsed) ? (parsed as CommuteBookmark[]).slice(0, 12) : [];
-  } catch { return []; }
-}
-
-function writeCommuteBookmarks(items: CommuteBookmark[]): CommuteBookmark[] {
-  try { localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(items)); } catch { /* ignore quota */ }
-  return items;
-}
-
-// Offline commute cache: the latest fetched briefing stays readable/playable on the
-// subway even when `offline === true`. Backward-compatible: legacy bookmarks without
-// an episode prefix still match by their `seg-…` suffix.
-function readCachedBriefing(): CommuteAudioBriefing | null {
-  try {
-    const raw = localStorage.getItem(BRIEFING_CACHE_KEY);
-    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
-    if (!parsed || typeof parsed !== 'object') return null;
-    const briefing = (parsed as { briefing?: unknown }).briefing;
-    if (!briefing || typeof briefing !== 'object' || !Array.isArray((briefing as CommuteAudioBriefing).segments)) return null;
-    return briefing as CommuteAudioBriefing;
-  } catch { return null; }
-}
-
-function writeCachedBriefing(briefing: CommuteAudioBriefing): void {
-  try { localStorage.setItem(BRIEFING_CACHE_KEY, JSON.stringify({ savedAt: new Date().toISOString(), briefing })); } catch { /* ignore quota */ }
-}
-
-// A bookmark belongs to the current episode when ids match exactly, or when a legacy
-// unscoped bookmark (`seg-crystal-1`) matches the tail of an episode-scoped id.
-function bookmarkMatchesSegment(bookmarkId: string, segmentId: string): boolean {
-  return bookmarkId === segmentId || (!bookmarkId.includes(':') && segmentId.endsWith(':' + bookmarkId));
-}
-
-function saveCommuteBookmark(segment: CommuteAudioSegment): CommuteBookmark[] {
-  const savedAt = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
-  const next: CommuteBookmark = { segmentId: segment.segmentId, title: segment.title, savedAt, spokenText: segment.spokenText };
-  return writeCommuteBookmarks([next, ...readCommuteBookmarks().filter((b) => b.segmentId !== segment.segmentId)].slice(0, 12));
 }
 
 export interface TodayCoPilotPanelProps {
@@ -74,9 +30,14 @@ export interface TodayCoPilotPanelProps {
   onCompanionHandoff: (title: string, text: string, topic?: string) => void;
 }
 
-export function TodayCoPilotPanel({
-  day, timeZone, offline, preClassHook, homeworkTriage, schoolStorm, stormRule, onRetractStorm, onPlanChanged, onCompanionHandoff,
-}: TodayCoPilotPanelProps) {
+export function TodayCoPilotPanel(props: TodayCoPilotPanelProps) {
+  const generation = useSyncExternalStore(subscribeDeletionWatermark, observedDeletionWatermark);
+  return <CoPilotPanel key={`${props.timeZone}:${generation}`} {...props} generation={generation} />;
+}
+
+function CoPilotPanel({
+  day, timeZone, offline, preClassHook, homeworkTriage, schoolStorm, stormRule, onRetractStorm, onPlanChanged, onCompanionHandoff, generation,
+}: TodayCoPilotPanelProps & { generation: string }) {
   const [hwTopic, setHwTopic] = useState('');
   const [hwMinutes, setHwMinutes] = useState('30');
   const [hwStuck, setHwStuck] = useState('');
@@ -91,12 +52,12 @@ export function TodayCoPilotPanel({
   const [sheetData, setSheetData] = useState<PocketCheatSheetData | null>(null);
   const [sheetError, setSheetError] = useState('');
   const [audioLoading, setAudioLoading] = useState(false);
-  const [briefing, setBriefing] = useState<CommuteAudioBriefing | null>(() => (offline ? readCachedBriefing() : null));
+  const [briefing, setBriefing] = useState<CommuteAudioBriefing | null>(null);
   const [audioError, setAudioError] = useState('');
   const [playingIdx, setPlayingIdx] = useState<number | null>(null);
   const [paused, setPaused] = useState(false);
   const [speechRate, setSpeechRate] = useState<CommuteSpeed>(() => readCommuteSpeed());
-  const [bookmarks, setBookmarks] = useState<CommuteBookmark[]>(() => readCommuteBookmarks());
+  const [bookmarks, setBookmarks] = useState<CommuteBookmark[]>([]);
   const [bookmarkToast, setBookmarkToast] = useState('');
   const [speakingHook, setSpeakingHook] = useState(false);
   const [hookStatus, setHookStatus] = useState('');
@@ -104,13 +65,31 @@ export function TodayCoPilotPanel({
   const [ttsStatus, setTtsStatus] = useState('');
   const [ttsUnconfigured, setTtsUnconfigured] = useState(false);
 
-  const ttsAvailable = true;
+  const bookmarksKey = `commute-bookmarks:${timeZone}:${generation}`;
+  const briefingKey = `commute-briefing:${timeZone}:${generation}`;
+  const loadAbort = useRef<AbortController | null>(null);
   const briefingRef = useRef<CommuteAudioBriefing | null>(null);
   const playingIdxRef = useRef<number | null>(null);
   const speechRateRef = useRef<CommuteSpeed>(speechRate);
   briefingRef.current = briefing;
   playingIdxRef.current = playingIdx;
   speechRateRef.current = speechRate;
+
+  useEffect(() => {
+    let active = true;
+    remember('commute-bookmarks', null);
+    remember('commute-briefing-cache', null);
+    void readGuardedValue<CommuteBookmark[]>(bookmarksKey, generation).then(items => {
+      if (active && observedDeletionWatermark() === generation && items) setBookmarks(items);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [bookmarksKey, generation]);
+
+  function updateBookmarks(items: CommuteBookmark[]) {
+    if (observedDeletionWatermark() !== generation) return;
+    setBookmarks(items);
+    void writeGuardedValue(bookmarksKey, items, generation).catch(() => {});
+  }
 
   const stopSpeech = useCallback(() => {
     cloudAudioPlayer.stop();
@@ -119,16 +98,19 @@ export function TodayCoPilotPanel({
     setSpeakingHook(false);
   }, []);
 
-  const bookmarkCurrentSegment = useCallback((explicitIndex?: number) => {
+  function bookmarkCurrentSegment(explicitIndex?: number) {
     const current = briefingRef.current;
     if (!current || current.segments.length === 0) return;
     const segment = current.segments[explicitIndex ?? playingIdxRef.current ?? 0] ?? current.segments[0];
     if (!segment) return;
-    setBookmarks(saveCommuteBookmark(segment));
+    const savedAt = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+    const { segmentId, title, spokenText } = segment;
+    updateBookmarks([{ segmentId, title, savedAt, spokenText }, ...bookmarks.filter(b => b.segmentId !== segmentId)].slice(0, 12));
     setBookmarkToast(`已记下「${segment.title}」，回桌前可继续展开。`);
-  }, []);
+  }
 
   const speakSegment = useCallback((data: CommuteAudioBriefing, index: number, rateOverride?: CommuteSpeed) => {
+    if (observedDeletionWatermark() !== generation) return;
     if (index < 0 || index >= data.segments.length) { stopSpeech(); return; }
     const seg = data.segments[index]!;
     const rate = rateOverride ?? speechRateRef.current;
@@ -137,7 +119,7 @@ export function TodayCoPilotPanel({
     setPaused(false);
     setTtsStatus('正在准备云端语音…');
     void cloudAudioPlayer.play(seg.spokenText, {
-      rate,
+      rate, cacheScope: `commute:${timeZone}:${seg.segmentId}`,
       onEnded: completed => {
         if (completed && playingIdxRef.current === index) speakSegment(data, index + 1);
       },
@@ -146,31 +128,27 @@ export function TodayCoPilotPanel({
       if (result.ok) {
         setTtsStatus(result.fromCache ? '云端人声 · 已缓存离线可播' : '云端人声');
         const next = data.segments[index + 1];
-        if (next) cloudAudioPlayer.prefetch(next.spokenText);
+        if (next) cloudAudioPlayer.prefetch(next.spokenText, { cacheScope: `commute:${timeZone}:${next.segmentId}` });
       } else if (result.reason !== 'aborted') {
         setPlayingIdx(null);
         setTtsUnconfigured(result.reason === 'unconfigured');
         setTtsStatus(result.message);
       }
     });
-  }, [stopSpeech]);
+  }, [generation, stopSpeech, timeZone]);
 
   const selectSpeechRate = useCallback((nextRate: CommuteSpeed) => {
     setSpeechRate(nextRate);
     speechRateRef.current = nextRate;
     try { localStorage.setItem(SPEED_KEY, String(nextRate)); } catch { /* ignore quota */ }
     if (briefingRef.current && playingIdxRef.current !== null) cloudAudioPlayer.setRate(nextRate);
-  }, [speakSegment]);
+  }, []);
 
   const askCompanionAboutBookmark = useCallback((b: CommuteBookmark) => {
-    const excerpt = (briefingRef.current?.segments.find((s) => bookmarkMatchesSegment(b.segmentId, s.segmentId))?.spokenText ?? b.spokenText ?? '').slice(0, 220);
+    const excerpt = b.spokenText.slice(0, 220);
     const prompt = excerpt ? `通勤听讲时记下了「${b.title}」，请帮我展开讲清关键转折并给一个小例题：\n\n${excerpt}` : `通勤听讲时记下了「${b.title}」，请帮我展开讲清它的关键前提与易错点。`;
     onCompanionHandoff(`通勤标记 · ${b.title}`, prompt, b.title);
   }, [onCompanionHandoff]);
-
-  const dismissBookmark = useCallback((segmentId: string) => {
-    setBookmarks(writeCommuteBookmarks(readCommuteBookmarks().filter((b) => b.segmentId !== segmentId)));
-  }, []);
 
   useEffect(() => {
     if (!briefing || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
@@ -198,15 +176,16 @@ export function TodayCoPilotPanel({
     setSafe('seekforward', () => bookmarkCurrentSegment());
     setSafe('previoustrack', () => speakSegment(briefing, Math.max(0, (playingIdxRef.current ?? 0) - 1)));
     return () => {
+      ms.metadata = null;
       setSafe('play', null);
       setSafe('pause', null);
       setSafe('nexttrack', null);
       setSafe('seekforward', null);
       setSafe('previoustrack', null);
     };
-  }, [briefing, bookmarkCurrentSegment, speakSegment]);
+  }, [briefing, bookmarkCurrentSegment, paused, speakSegment]);
 
-  useEffect(() => () => stopSpeech(), [stopSpeech]);
+  useEffect(() => () => { loadAbort.current?.abort(); stopSpeech(); }, [stopSpeech]);
 
   async function submitHomeworkTriage(e: FormEvent) {
     e.preventDefault();
@@ -274,26 +253,28 @@ export function TodayCoPilotPanel({
       else speakSegment(briefing, 0);
       return;
     }
-    if (offline) {
-      const cached = readCachedBriefing();
-      if (cached) { setBriefing(cached); if (ttsAvailable) speakSegment(cached, 0); else setPlayingIdx(0); }
-      else setAudioError('离线模式：尚无已缓存的通勤串讲，连网后点一次即可缓存。');
-      return;
-    }
+    const controller = new AbortController();
+    loadAbort.current = controller;
     setAudioLoading(true);
     setAudioError('');
+    const current = () => !controller.signal.aborted && observedDeletionWatermark() === generation;
     try {
-      const data = await api<CommuteAudioBriefing>(`/today/commute-audio?timeZone=${encodeURIComponent(timeZone)}`);
-      setBriefing(data);
-      writeCachedBriefing(data);
-      if (ttsAvailable) speakSegment(data, 0);
-      else setPlayingIdx(0);
-    } catch (err) {
-      const cached = readCachedBriefing();
-      if (cached) { setBriefing(cached); setAudioError(''); if (ttsAvailable) speakSegment(cached, 0); else setPlayingIdx(0); }
-      else setAudioError(formatLearnerError(err, '通勤串讲暂时无法读取，请稍后再试。'));
+      const data = offline ? null : await api<CommuteAudioBriefing>(
+        `/today/commute-audio?timeZone=${encodeURIComponent(timeZone)}`, { signal: controller.signal, cache: 'no-store' },
+      ).catch(() => null);
+      if (!current()) return;
+      const cached = data ?? await readGuardedValue<CommuteAudioBriefing>(briefingKey, generation).catch(() => null);
+      if (!current()) return;
+      if (!cached) {
+        setAudioError('通勤串讲暂时无法读取，连网后点一次即可缓存。');
+        return;
+      }
+      if (data) void writeGuardedValue(briefingKey, data, generation).catch(() => {});
+      setBriefing(cached);
+      speakSegment(cached, 0);
+    } finally {
+      if (current()) setAudioLoading(false);
     }
-    finally { setAudioLoading(false); }
   }
 
   function speakPreClassHook() {
@@ -303,7 +284,7 @@ export function TodayCoPilotPanel({
     setSpeakingHook(true);
     setHookStatus('正在准备云端语音…');
     void cloudAudioPlayer.play([preClassHook.headline, ...preClassHook.bullets.map((b) => b.text)].join('。'), {
-      onEnded: () => setSpeakingHook(false),
+      cacheScope: `pre-class:${timeZone}:${day}`, onEnded: () => setSpeakingHook(false),
     }).then(result => {
       if (result.ok) setHookStatus(result.fromCache ? '云端人声 · 已缓存离线可播' : '云端人声');
       else {
@@ -340,11 +321,9 @@ export function TodayCoPilotPanel({
                 </li>
               ))}
             </ul>
-            {ttsAvailable && (
-              <div className="tv2-copilot-actions">
-                <Button variant="tonal" size="sm" onClick={speakPreClassHook}>{speakingHook ? '停止朗读' : '朗读这 90 秒抓手'}</Button>
-              </div>
-            )}
+            <div className="tv2-copilot-actions">
+              <Button variant="tonal" size="sm" onClick={speakPreClassHook}>{speakingHook ? '停止朗读' : '朗读这 90 秒抓手'}</Button>
+            </div>
             {hookStatus && <p role="status" className="tv2-muted">{hookStatus}{hookUnconfigured && <a href="/settings" className="tv2-inline-link">前往设置配置云端语音</a>}</p>}
           </div>
         </Disclosure>
@@ -407,7 +386,7 @@ export function TodayCoPilotPanel({
           <div className="tv2-copilot-actions">
             <Button variant="tonal" size="sm" loading={sheetLoading} disabled={offline} onClick={() => void loadPocketCheatsheet()}>{sheetLoading ? '正在整理…' : '预览 A4 三折口袋卡'}</Button>
             <Button variant="outlined" size="sm" disabled={offline} icon={<Icon name="document" />} onClick={openPrintableCheatsheet}>打印 / 导出 1 页 A4 PDF</Button>
-            <Button variant="filled" size="sm" loading={audioLoading} disabled={offline && !briefing && !readCachedBriefing()} onClick={() => void loadAndPlayCommuteAudio()}>
+            <Button variant="filled" size="sm" loading={audioLoading} onClick={() => void loadAndPlayCommuteAudio()}>
               {audioLoading ? '准备音频中…' : playingIdx !== null && !paused ? '暂停通勤串讲' : playingIdx !== null && paused ? '继续通勤串讲' : offline ? '听已缓存通勤串讲' : '听 5 分钟通勤串讲'}
             </Button>
           </div>
@@ -476,7 +455,7 @@ export function TodayCoPilotPanel({
                 {bookmarks.slice(0, 6).map((b) => (
                   <span key={b.segmentId} className="tv2-copilot-actions">
                     <Button variant="tonal" size="sm" onClick={() => askCompanionAboutBookmark(b)}>问同伴 · {b.title}（{b.savedAt}）</Button>
-                    <Button variant="text" size="sm" aria-label={`移除标记 ${b.title}`} onClick={() => dismissBookmark(b.segmentId)}>×</Button>
+                    <Button variant="text" size="sm" aria-label={`移除标记 ${b.title}`} onClick={() => updateBookmarks(bookmarks.filter(item => item.segmentId !== b.segmentId))}>×</Button>
                   </span>
                 ))}
               </div>

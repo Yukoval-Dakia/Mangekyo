@@ -1,3 +1,5 @@
+import { type JsonObject } from '@mangekyo/kernel';
+import { object } from './validation.ts';
 import {
   resolveCampaignArc,
   type CampaignArcInput,
@@ -21,6 +23,11 @@ import {
   type TopicYieldObservation,
   type TriagePolicy,
 } from './triage-policy.ts';
+
+// These historical fact shapes are additive JSON objects. The command validates each patch.
+export const strategicFactSchema = { parse: (value: unknown) => object(value) as JsonObject };
+
+export class StrategicInputError extends Error {}
 
 export const alignmentDecisionType = 'plan.alignmentDecision';
 export const MAX_YEARLY_ALIGNMENT_CARDS = 8;
@@ -282,9 +289,9 @@ export function extractStrategicStateFromFacts(
       triagePolicy = { entries: d.entries as TriagePolicy['entries'], maxFocusFronts: Number(d.maxFocusFronts) || 3 };
     } else if (row.type === 'plan.subjectPosture' && subjects.length === 0 && Array.isArray(d.subjects)) {
       subjects = d.subjects as import('./capacity-ledger.ts').SubjectCapacityInput[];
-    } else if (row.type === alignmentDecisionType) {
+    } else if (row.type === alignmentDecisionType && typeof d.briefId === 'string') {
       shownCountThisYear += 1;
-      if (typeof d.briefId === 'string') dismissed.push(d.briefId);
+      dismissed.push(d.briefId);
     } else if (row.type === 'plan.rule' && d.kind === 'exam' && typeof d.date === 'string') {
       ruleExams.push({ ref: row.id, date: d.date, ...(typeof d.title === 'string' ? { title: d.title } : {}) });
     }

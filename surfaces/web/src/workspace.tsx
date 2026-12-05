@@ -8,7 +8,7 @@ const MaterialOriginal = lazy(() => import('./intake').then(m => ({ default: m.M
 const VocabCuePanel = lazy(() => import('./materials-v2/VocabCuePanel').then(m => ({ default: m.VocabCuePanel })));
 const MathText = lazy(() => import('./math-text'));
 
-export type Material = { id: string; title: string; text: string; learningUse?: boolean };
+export type Material = { id: string; title: string; text: string; savedAt?: string; learningUse?: boolean };
 export type Workspace = { materials: Material[]; goal: string | null };
 export type ChatLink = { id: string; title: string; caseId: string };
 export type Resource<T> = { data: T | undefined; error: boolean; reload: () => void };

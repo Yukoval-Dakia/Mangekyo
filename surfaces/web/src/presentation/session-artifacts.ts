@@ -12,7 +12,6 @@ import { isRecord } from '../../../shared/presentation/schema.ts';
 import { api, sessionPath, type Session } from '../api.ts';
 import { decodeAssessment, sameAssessment, type ArtifactAssessment } from './artifact-assessment.ts';
 import {
-  extractCalcBindingsFromUnknown,
   type CalcArtifactBinding,
   type CalcBindingsFreezeVerification,
 } from './CalcBindingBadge.tsx';
@@ -107,18 +106,6 @@ function decode(input: unknown, sessionId: string, turnId: string): ArtifactSnap
       return;
   }
   const assessment = submitted ? decodeAssessment(input.assessment) : undefined;
-  const calcFromInput = extractCalcBindingsFromUnknown(input);
-  const calcFromView = extractCalcBindingsFromUnknown(input.view);
-  const mergedBindings: CalcArtifactBinding[] = [];
-  const seenBindingKeys = new Set<string>();
-  for (const item of [...(calcFromInput?.bindings ?? []), ...(calcFromView?.bindings ?? [])]) {
-    const key = `${item.handle}:${item.artifactId}:${item.artifactRev}`;
-    if (!seenBindingKeys.has(key)) {
-      seenBindingKeys.add(key);
-      mergedBindings.push(item);
-    }
-  }
-  const mergedVerification = calcFromInput?.verification ?? calcFromView?.verification;
   return {
     version: 1,
     sessionId,
@@ -136,8 +123,9 @@ function decode(input: unknown, sessionId: string, turnId: string): ArtifactSnap
     prediction: prediction as ArtifactSnapshotV1['prediction'],
     hostState: hostState as HostStateV1 | undefined,
     unavailable: unavailable as Record<string, string>,
-    ...(mergedBindings.length > 0 ? { calcBindings: mergedBindings } : {}),
-    ...(mergedVerification ? { calcVerification: mergedVerification } : {}),
+    ...(Array.isArray(input.calcBindings) ? { calcBindings: input.calcBindings as readonly CalcArtifactBinding[] } : {}),
+    ...(isRecord(input.calcVerification) && Array.isArray(input.calcVerification.entries)
+      ? { calcVerification: input.calcVerification as CalcBindingsFreezeVerification } : {}),
   };
 }
 

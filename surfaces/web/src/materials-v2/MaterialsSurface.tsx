@@ -89,7 +89,6 @@ export function MaterialsSurface({
   headerAction,
   theme,
   renderGraph,
-  renderBank,
   renderTextbooks,
   renderPapers,
   renderOriginals,
@@ -168,8 +167,6 @@ export function MaterialsSurface({
       return <div className="mv2-slot-section">{renderMemorize?.()}</div>;
     }
     const mergedBankProps = { ...(onNavigate ? { onNavigate } : {}), ...bankProps };
-    const defaultBankNode = <QuestionBankTab {...mergedBankProps} />;
-    const bankNode = renderBank ? renderBank(defaultBankNode) : defaultBankNode;
     return (
       <div className="mv2-papers-stack">
         {renderPapers ? renderPapers() : null}
@@ -185,7 +182,7 @@ export function MaterialsSurface({
               <p>错题回看与按母题折叠的题库，一处找齐。</p>
             </div>
           </div>
-          {bankNode}
+          <QuestionBankTab {...mergedBankProps} />
         </div>
       </div>
     );

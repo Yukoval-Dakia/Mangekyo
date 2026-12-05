@@ -83,6 +83,9 @@ importers:
 
   executors/llm-transport:
     dependencies:
+      '@mangekyo/executor-connectors':
+        specifier: workspace:*
+        version: link:../connectors
       '@mangekyo/kernel':
         specifier: workspace:*
         version: link:../../kernel

@@ -34,70 +34,6 @@
 .subhead a:hover {
   text-decoration: underline;
 }
-.lesson-cover {
-  display: grid;
-  grid-template-columns: 1.07fr 1fr;
-  border-radius: 30px;
-  overflow: hidden;
-  background: var(--cover-bg);
-  color: var(--cover-ink);
-  min-height: 308px;
-}
-.cover-copy {
-  padding: clamp(25px, 3.4vw, 48px);
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  position: relative;
-}
-.cover-kind {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--cover-subtle);
-  font-size: 14px;
-  font-weight: 580;
-}
-.cover-kind svg {
-  width: 19px;
-}
-.cover-copy h2 {
-  font-size: clamp(31px, 3.15vw, 48px);
-  font-weight: 670;
-  line-height: 1.19;
-  letter-spacing: -0.045em;
-  margin: 18px 0 11px;
-}
-.cover-copy p {
-  font-size: 14px;
-  line-height: 1.7;
-  color: var(--cover-subtle);
-  max-width: 360px;
-}
-.lesson-cover img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center;
-  min-height: 100%;
-  display: block;
-}
-.cover-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 13px;
-  min-height: 43px;
-  border-radius: 999px;
-  padding: 0 20px;
-  margin-top: 22px;
-  background: var(--cover-cta-bg);
-  color: var(--cover-cta-ink) !important;
-  font-weight: 670;
-  font-size: 14px;
-}
-.cover-action:hover {
-  background: var(--cover-cta-hover);
-}
 .today-lower {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -444,19 +380,6 @@
 }
 
 @media (max-width: 760px) {
-  .lesson-cover {
-    min-height: 250px;
-    border-radius: 24px;
-  }
-  .cover-copy {
-    padding: 22px;
-  }
-  .cover-copy h2 {
-    font-size: 30px;
-  }
-  .cover-copy p {
-    font-size: 13px;
-  }
   .today-lower {
     grid-template-columns: 1fr;
     gap: 22px;
@@ -478,35 +401,8 @@
   .section-heading {
     margin-bottom: 20px;
   }
-  .cover-action {
-    margin-top: 18px;
-  }
 }
 @media (max-width: 480px) {
-  .lesson-cover {
-    grid-template-columns: minmax(0, 1fr);
-    position: relative;
-    min-height: 0;
-  }
-  .lesson-cover img {
-    grid-column: 1;
-    grid-row: 1;
-    width: 100%;
-    height: 138px;
-    min-height: 0;
-    object-position: 50% 51%;
-  }
-  .cover-copy {
-    grid-column: 1;
-    grid-row: 2;
-    padding: 20px 22px 23px;
-  }
-  .cover-copy h2 {
-    margin: 9px 0 7px;
-  }
-  .cover-copy h2 br {
-    display: none;
-  }
   .subhead h2 {
     font-size: 19px;
   }

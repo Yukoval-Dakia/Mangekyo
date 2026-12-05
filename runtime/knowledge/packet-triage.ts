@@ -1,19 +1,25 @@
-import { stableId } from '../../kernel/src/host-api.ts';
+import { randomUUID } from 'node:crypto';
+import { defineModule, factId, stableId, type Db, type Json } from '../../kernel/src/host-api.ts';
+import type { LoadedModule } from '../../kernel/src/loader.ts';
+import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
+import { RequestError } from '../host-core/endpoint-kit.ts';
+import { studioHost, ulidExact } from '../host-core/identity.ts';
 import {
   BUILTIN_EXAM_SPEC_PROFILES,
   assessExamSpecFreshness,
   parseExamSpecProfile,
   reconcileExamSpecSources,
-  type ExamSpecFreshness,
   type ExamSpecProfile,
 } from '../../modules/content/exam-spec.ts';
 import {
   applyTriageUserOverrides,
+  packetTriageFact,
   runPacketTriage,
+  savePacketTriageCommand,
   type ErrataVerifierResult,
   type PacketQuestionItem,
   type PacketTriageInput,
-  type PacketTriageResult,
+  type PacketTriageRecord,
 } from '../../modules/content/packet-triage.ts';
 import { buildReadingPreflight, type ReadingPreflightInput, type ReadingPreflightSheet } from '../../modules/content/reading-preflight.ts';
 import { reconcileChapterSources, type ChapterSourceMaterial, type SourceReconciliationResult } from '../../modules/content/source-reconciler.ts';
@@ -34,13 +40,16 @@ export type PacketTriageServiceDeps = {
   readonly corpusProvider?: CorpusFetchProvider | undefined;
   readonly errataVerifier?: PacketErrataVerifier | undefined;
   readonly now?: (() => string) | undefined;
+  readonly db?: Db;
 };
 
-type StoredTriage = {
-  readonly id: string;
-  readonly base: PacketTriageResult;
-  readonly overrides: Record<string, 'keep' | 'skip'>;
-  readonly freshness: ExamSpecFreshness | null;
+// Bind the packet declarations here while the existing materials endpoints own their transport.
+const packetHostModule: LoadedModule = {
+  definition: defineModule({ name: 'content' }),
+  facts: new Map([[packetTriageFact.type, packetTriageFact]]),
+  commands: new Map([[savePacketTriageCommand.type, savePacketTriageCommand]]),
+  slots: new Map(),
+  derivers: new Map(),
 };
 
 export function openPacketTriageService(deps: PacketTriageServiceDeps = {}) {
@@ -48,12 +57,25 @@ export function openPacketTriageService(deps: PacketTriageServiceDeps = {}) {
   const specs = new Map<string, ExamSpecProfile>(
     BUILTIN_EXAM_SPEC_PROFILES.map(p => [`${p.region}:${p.examType}:${p.subject}`, p]),
   );
-  const triages = new Map<string, StoredTriage>();
-  const project = (rec: StoredTriage) => ({
-    id: rec.id,
-    triage: applyTriageUserOverrides(rec.base, rec.overrides),
-    freshness: rec.freshness,
+  const host = deps.db ? studioHost(deps.db) : null;
+  const submit = host?.boundHandler([packetHostModule], createStudioCommandHooks());
+  const type = savePacketTriageCommand.type;
+  const save = async (input: Parameters<typeof savePacketTriageCommand.write>[1]) => {
+    if (!submit) throw new RequestError(503, '大包划题存储暂不可用。');
+    return submit({ type, input: input as unknown as Json, purpose: 'storage', requestId: randomUUID() });
+  };
+  const project = (id: string, record: PacketTriageRecord) => ({
+    id,
+    triage: applyTriageUserOverrides(record.base, record.overrides),
+    freshness: record.freshness,
   });
+  const readTriage = (id: string) => {
+    if (!host || !ulidExact.test(id)) return null;
+    return host.snapshot(async tx => {
+      const fact = await host.readOrNull(tx, 'storage', factId(id), { mode: 'following' });
+      return fact?.type === packetTriageFact.type ? project(id, packetTriageFact.schema.parse(fact.value)) : null;
+    });
+  };
 
   return {
     listExamSpecs() {
@@ -81,21 +103,16 @@ export function openPacketTriageService(deps: PacketTriageServiceDeps = {}) {
       const base = runPacketTriage({ ...input, verifierResults });
       const id = stableId('packet-triage', input.packetId);
       const freshness = input.examSpec ? assessExamSpecFreshness(input.examSpec, nowIso()) : null;
-      const rec: StoredTriage = { id, base, overrides: {}, freshness };
-      triages.set(id, rec);
-      return project(rec);
+      await save({ id, base, freshness });
+      return readTriage(id);
     },
 
-    getPacketTriage(id: string) {
-      const rec = triages.get(id);
-      return rec ? project(rec) : null;
-    },
+    getPacketTriage: readTriage,
 
-    restorePacketItem(id: string, input: { readonly itemId: string; readonly decision?: 'keep' | 'skip' | undefined }) {
-      const rec = triages.get(id);
-      if (!rec) return null;
-      rec.overrides[input.itemId] = input.decision ?? 'keep';
-      return project(rec);
+    async restorePacketItem(id: string, input: { readonly itemId: string; readonly decision?: 'keep' | 'skip' | undefined }) {
+      if (!host || !ulidExact.test(id)) return null;
+      if (input.itemId) await save({ id, itemId: input.itemId, decision: input.decision ?? 'keep' });
+      return readTriage(id);
     },
 
     reconcileSources(input: { readonly chapterTitle: string; readonly materials: readonly ChapterSourceMaterial[] }): SourceReconciliationResult {

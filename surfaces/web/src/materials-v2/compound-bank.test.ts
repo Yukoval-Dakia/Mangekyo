@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { normalizeBankQuestions } from './archetype-adapter.ts';
+import { normalizeArchetypeFolding, normalizeBankQuestions } from './archetype-adapter.ts';
 
 it('carries ordered ready practice refs onto the normalized compound and drops malformed ones', () => {
   const malformed = { id: 'bad', rev: 4 };
@@ -26,4 +26,18 @@ it('keeps a compound with zero ready parts so the card can say the children are 
   ]);
   expect(row!.compound).toEqual({ key: 'p:1', partCount: 2, readyCount: 0, practiceRefs: [] });
   expect(row!.structure).toBeUndefined();
+});
+
+it('omits missing revisions and keeps folding members as display data from the canonical projection', () => {
+  const row = { id: 'q', rev: 3, title: '新版题干', prompt: '新版正文', status: 'release_ready' };
+  expect(normalizeBankQuestions([{ ...row, rev: 0 }])).toEqual([]);
+  const { clusters } = normalizeArchetypeFolding({
+    cards: [{
+      archetypeId: 'family', title: '母题', coveredQuestionIds: ['q'], coveredQuestionCount: 1,
+      coveredQuestions: [{ id: 'q', title: '母题中的题名', mastery: 'weak' }],
+      variationDimensions: [], unmasteredCount: 1, coverageLabel: '',
+    }],
+    standaloneQuestionIds: [],
+  });
+  expect(clusters[0]?.members).toEqual([{ id: 'q', title: '母题中的题名', mastery: 'weak', sourceLabel: '题库单题' }]);
 });

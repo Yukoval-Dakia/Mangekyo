@@ -57,41 +57,17 @@ async function readSettings(signal?: AbortSignal): Promise<Settings> {
   return state;
 }
 
-function configuration(settings: Settings) {
-  return JSON.stringify([settings.watermark, settings.configured, settings.presets]);
-}
-
-function commandBasis(state: Settings, cmd: Command) {
-  const remote = cmd.body.remote ?? 'rest';
-  const selection = state.selections.find(s => s.selectionId === cmd.body.selectionId ||
-    (s.remote === remote && cmd.body.root && sameRoot(s.root, cmd.body.root)));
-  const source = cmd.action === 'purpose' ? selection?.sources.find(r => r.id === cmd.sourceId) : undefined;
-  return JSON.stringify([configuration(state), selection?.selectionId, selection?.epoch, selection?.remote, source,
-    remote === 'mcp' ? state.oauth?.revision : undefined]);
-}
-
-type Confirmation = { epoch: string; sources: Source[] };
-
-function checkReceipt(cmd: Command, receipt: Record<string, unknown>): Confirmation {
+function validateReceipt(cmd: Command, receipt: Record<string, unknown>) {
   if (cmd.action === 'purpose') {
-    if (receipt.id !== cmd.sourceId || typeof receipt.id !== 'string' || receipt.rev !== (cmd.body.expectedRev ?? 0) + 1 ||
-        !validWatermark(receipt.accessEpoch) || !Array.isArray(receipt.purpose) ||
-        receipt.purpose.length !== 1 || receipt.purpose[0] !== 'storage') throw new Error();
-    return { epoch: cmd.body.expectedEpoch, sources: [{ id: receipt.id, rev: receipt.rev, accessEpoch: receipt.accessEpoch, purpose: ['storage'] }] };
+    if (receipt.id !== cmd.sourceId || !Number.isSafeInteger(receipt.rev) || !validWatermark(receipt.accessEpoch) ||
+        !Array.isArray(receipt.purpose) || receipt.purpose.length !== 1 || receipt.purpose[0] !== 'storage') throw new Error();
+    return;
   }
-  const epoch = cmd.action === 'sync' ? cmd.body.expectedEpoch : String(BigInt(cmd.body.expectedEpoch) + 1n);
-  if (cmd.action === 'verify') {
-    if (receipt.selectionId !== cmd.body.selectionId || receipt.epoch !== cmd.body.expectedEpoch || receipt.verified !== true) throw new Error();
-    return { epoch: cmd.body.expectedEpoch, sources: [] };
-  }
-  if (receipt.selectionId !== cmd.body.selectionId || receipt.epoch !== epoch) throw new Error();
-  if (cmd.action === 'sync') {
-    if (!Array.isArray(receipt.sources) || !receipt.sources.every(r =>
-      r && typeof r.id === 'string' && Number.isSafeInteger(r.rev) && r.rev > 0)) throw new Error();
-    return { epoch, sources: receipt.sources };
-  }
-  if (receipt.active !== (cmd.action === 'grant' || !!cmd.body.recipient)) throw new Error();
-  return { epoch, sources: [] };
+  if (receipt.selectionId !== cmd.body.selectionId || !validWatermark(receipt.epoch)) throw new Error();
+  if (cmd.action === 'verify' && receipt.verified !== true) throw new Error();
+  if (cmd.action === 'sync' && !Array.isArray(receipt.sources)) throw new Error();
+  if ((cmd.action === 'grant' || cmd.action === 'revoke') &&
+      receipt.active !== (cmd.action === 'grant' || Boolean(cmd.body.recipient))) throw new Error();
 }
 
 function NotionGlyph() {
@@ -383,8 +359,7 @@ export function NotionSettings() {
   const [version, setVersion] = useState(0);
   const [error, setError] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'sage' | 'amber' | 'danger'; text: string } | null>(null);
-  const [pending, setPending] = useState<{ cmd: Command; basis: string }>();
-  const [success, setSuccess] = useState<{ config: string; cmd: Command; epoch: string; sources: Selection['sources'] }>();
+  const [pending, setPending] = useState<Command>();
   const [busy, setBusy] = useState(false);
   const [oauthBusy, setOauthBusy] = useState(false);
   const lock = useRef(false);
@@ -467,7 +442,6 @@ export function NotionSettings() {
         lastFetchedRef.current = Date.now();
         setSettings(state);
         setError(false);
-        setPending(previous => (previous && commandBasis(state, previous.cmd) === previous.basis ? previous : undefined));
       }
     }).catch(() => {
       if (!controller.signal.aborted && !settings) setError(true);
@@ -476,7 +450,7 @@ export function NotionSettings() {
   }, [version]);
 
   useEffect(() => {
-    const invalidate = () => { setSuccess(undefined); softRefresh(true); };
+    const invalidate = () => { setPending(undefined); setNotice(null); softRefresh(true); };
     const onFocus = () => softRefresh(false);
     const stored = (e: StorageEvent) => { if (e.key === latestKey) invalidate(); };
     const disconnectRest = subscribeNotionConnection('rest', invalidate);
@@ -496,32 +470,21 @@ export function NotionSettings() {
   }, [softRefresh]);
 
   async function submit(cmd: Command) {
-    if (lock.current || !settings || !online) return;
-    const basis = commandBasis(settings, cmd);
+    if (lock.current || !settings || !online || settings.watermark !== cmd.body.deletionWatermark) return;
     lock.current = true;
     setBusy(true);
     setNotice(null);
-    setSuccess(undefined);
     setPending(undefined);
-    let sent = false;
     try {
-      const current = await readSettings();
-      if (commandBasis(current, cmd) !== basis) {
-        setNotice({ tone: 'amber', text: '页面权限刚才已在别处更新，已为你刷新最新状态，请确认后再操作。' });
-        return;
-      }
-      sent = true;
       const path = cmd.action === 'purpose' ? '/sources/' + cmd.sourceId + '/purpose'
         : cmd.action === 'verify' ? '/mcp/verify' : '/selections/' + cmd.action;
       const response = await postJson('/api/notion' + path, cmd.body);
       if (!response.ok) throw new ApiError(response.status);
-      verifyGenerationReceipt(response, cmd.action === 'verify' ? current.watermark : cmd.body.deletionWatermark);
-      const confirmation = checkReceipt(cmd, await response.json());
-      setSuccess({ config: configuration(current), cmd, ...confirmation });
+      verifyGenerationReceipt(response, cmd.body.deletionWatermark);
+      validateReceipt(cmd, await response.json());
+      setNotice({ tone: 'sage', text: cmd.action === 'verify' ? '已确认可以正常读取这篇笔记。' : '授权更改已生效。' });
     } catch (e) {
-      if (!sent) {
-        setNotice({ tone: 'amber', text: '暂时无法核对当前授权状态，本次操作未提交。' });
-      } else if (e instanceof ApiError && e.status < 500) {
+      if (e instanceof ApiError && e.status < 500) {
         setNotice({
           tone: 'danger',
           text: e.status === 403 ? 'Notion 端的读取权限已失效，请点击「更改授权页面」重新放行。'
@@ -529,7 +492,7 @@ export function NotionSettings() {
         });
       } else {
         setNotice({ tone: 'amber', text: '未能确认更改是否生效，请刷新核对最新状态。' });
-        setPending({ cmd, basis });
+        setPending(cmd);
       }
     } finally {
       softRefresh(true);
@@ -538,10 +501,6 @@ export function NotionSettings() {
     }
   }
 
-  const current = settings?.selections.find(s => s.selectionId === success?.cmd.body.selectionId);
-  const confirmed = settings && success && current && configuration(settings) === success.config &&
-    current.epoch === success.epoch && success.sources.every(ref => current.sources.some(r => r.id === ref.id && r.rev === ref.rev &&
-      (!ref.accessEpoch || (r.accessEpoch === ref.accessEpoch && r.purpose?.length === 1 && r.purpose[0] === 'storage'))));
   const mcpConnected = Boolean(settings?.oauth?.connected);
   const mcpSelections = mcpConnected ? (settings?.selections.filter(s => s.remote === 'mcp') ?? []) : [];
   const restSelections = settings?.selections.filter(s => s.remote === 'rest') ?? [];
@@ -549,7 +508,6 @@ export function NotionSettings() {
   return (
     <div className="notion-root">
       {!online && <Banner tone="amber">当前处于离线状态：可查看已有授权，恢复联网后再进行连接或同步。</Banner>}
-      {confirmed && <Banner tone="sage">{success.cmd.action === 'verify' ? '已确认可以正常读取这篇笔记。' : '授权更改已生效。'}</Banner>}
       {notice && <Banner tone={notice.tone}>{notice.text}</Banner>}
       {error && !settings ? (
         <Banner tone="danger" action={<Button variant="tonal" size="sm" onClick={() => softRefresh(true)}>重新读取</Button>}>
@@ -561,8 +519,8 @@ export function NotionSettings() {
             <ConnectionCard oauth={settings.oauth} busy={oauthBusy} online={online}
               onConnect={() => void launchOAuth('mcp')} onDisconnect={() => void disconnectOAuth('mcp')} />
           )}
-          {pending && commandBasis(settings, pending.cmd) === pending.basis && (
-            <Banner tone="amber" action={<Button variant="tonal" size="sm" onClick={() => void submit(pending.cmd)}>重试上次操作</Button>}>
+          {pending?.body.deletionWatermark === settings.watermark && (
+            <Banner tone="amber" action={<Button variant="tonal" size="sm" onClick={() => void submit(pending)}>重试上次操作</Button>}>
               上次操作尚未确认结果。
             </Banner>
           )}

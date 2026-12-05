@@ -8,201 +8,12 @@ import {
   type AuthoringUiError,
   type QuestionSelectionPlan,
   type SelectionPlanCoverageItem,
-  type SelectionPlanEliminatedItem,
   type SelectionPlanGapItem,
-  type SelectionPlanSelectedItem,
 } from './api.ts';
 import { AuthoringFeedback } from './AuthoringFeedback.tsx';
 import { QuestionFormatPicker, useQuestionFormat } from './QuestionFormatPicker.tsx';
 import { navigateHref } from './shared/safe-navigation.ts';
-import { isRecord, readArray, readNumber, readRawString, readStringList } from './shared/safe-values.ts';
 import './selection-plan.css';
-
-type LegacyCoverage = { target: string; status: 'mentioned' | 'unconfirmed' };
-
-interface NormalizedPlan {
-  readonly selected: readonly SelectionPlanSelectedItem[];
-  readonly eliminated: readonly SelectionPlanEliminatedItem[];
-  readonly estimatedMinutes: number | null;
-  readonly coverageReport: readonly SelectionPlanCoverageItem[];
-  readonly gaps: readonly SelectionPlanGapItem[];
-  readonly deriverStatus: QuestionSelectionPlan['deriverStatus'] | null;
-  readonly exposureLockCount: number;
-  readonly legacyCoverage: readonly LegacyCoverage[];
-  readonly legacyGaps: readonly string[];
-}
-
-const EMPTY_NORMALIZED: NormalizedPlan = {
-  selected: [],
-  eliminated: [],
-  estimatedMinutes: null,
-  coverageReport: [],
-  gaps: [],
-  deriverStatus: null,
-  exposureLockCount: 0,
-  legacyCoverage: [],
-  legacyGaps: [],
-};
-
-function selectedItemOf(value: unknown): SelectionPlanSelectedItem | null {
-  if (!isRecord(value) || typeof value.id !== 'string' || typeof value.title !== 'string') return null;
-  const uncertainty = isRecord(value.uncertainty)
-    ? value.uncertainty.kind === 'unknown'
-      ? {
-          kind: 'unknown' as const,
-          reason: readRawString(value.uncertainty.reason),
-          needed: readRawString(value.uncertainty.needed),
-        }
-      : value.uncertainty.kind === 'interval'
-        ? {
-            kind: 'interval' as const,
-            low: readNumber(value.uncertainty.low) ?? 0,
-            high: readNumber(value.uncertainty.high) ?? 0,
-          }
-        : null
-    : null;
-  return {
-    id: value.id,
-    rev: readNumber(value.rev) ?? 0,
-    title: value.title,
-    prompt: readRawString(value.prompt),
-    estMin: readNumber(value.estMin) ?? 0,
-    infoGain: readNumber(value.infoGain) ?? null,
-    reasonCode: readRawString(value.reasonCode) as SelectionPlanSelectedItem['reasonCode'],
-    reasonLabel: readRawString(value.reasonLabel) || '入选',
-    uncertainty,
-    coveredConcepts: readStringList(value.coveredConcepts),
-    matchReasons: readStringList(value.matchReasons),
-    score: readNumber(value.score) ?? 0,
-    novelty: readRawString(value.novelty) as SelectionPlanSelectedItem['novelty'],
-  };
-}
-
-function eliminatedItemOf(value: unknown): SelectionPlanEliminatedItem | null {
-  if (!isRecord(value) || typeof value.id !== 'string' || typeof value.title !== 'string') return null;
-  const detail = readRawString(value.detail);
-  if (!detail) return null;
-  const estMin = readNumber(value.estMin);
-  const infoGain = readNumber(value.infoGain);
-  return {
-    id: value.id,
-    rev: readNumber(value.rev) ?? 0,
-    title: value.title,
-    reasonCode: readRawString(value.reasonCode) as SelectionPlanEliminatedItem['reasonCode'],
-    reasonLabel: readRawString(value.reasonLabel) || '未入选',
-    detail,
-    ...(estMin !== undefined ? { estMin } : {}),
-    ...(value.infoGain === null || infoGain !== undefined ? { infoGain: infoGain ?? null } : {}),
-  };
-}
-
-function coverageItemOf(value: unknown): SelectionPlanCoverageItem | null {
-  if (!isRecord(value) || typeof value.target !== 'string' || !value.target.trim()) return null;
-  return {
-    target: value.target,
-    ...(typeof value.conceptId === 'string' && value.conceptId ? { conceptId: value.conceptId } : {}),
-    status: readRawString(value.status) as SelectionPlanCoverageItem['status'],
-    statusLabel: readRawString(value.statusLabel) || '覆盖情况待核对',
-    matchedQuestionIds: readStringList(value.matchedQuestionIds),
-  };
-}
-
-function gapItemOf(value: unknown): SelectionPlanGapItem | null {
-  if (!isRecord(value) || typeof value.detail !== 'string' || !value.detail.trim()) return null;
-  const kind = readRawString(value.kind);
-  if (!kind) return null;
-  return {
-    kind: kind as SelectionPlanGapItem['kind'],
-    ...(typeof value.target === 'string' && value.target ? { target: value.target } : {}),
-    ...(typeof value.conceptId === 'string' && value.conceptId ? { conceptId: value.conceptId } : {}),
-    ...(typeof value.errorStage === 'string' && value.errorStage ? { errorStage: value.errorStage } : {}),
-    detail: value.detail,
-    ...(value.suggestedAction === 'author_concept_gap' || value.suggestedAction === 'author_mistake_variant'
-      ? { suggestedAction: value.suggestedAction }
-      : {}),
-  };
-}
-
-function deriverStatusOf(value: unknown): QuestionSelectionPlan['deriverStatus'] | null {
-  if (!isRecord(value)) return null;
-  if (
-    value.kind === 'ok' &&
-    (value.methodVersion === 'plan/information-gain@1' || value.methodVersion === 'plan/information-gain@2')
-  ) {
-    return { kind: 'ok', methodVersion: value.methodVersion };
-  }
-  if (value.kind === 'unavailable') {
-    return { kind: 'unavailable', reason: readRawString(value.reason) || '信息增益计算引擎不可用' };
-  }
-  return null;
-}
-
-function planOf(value: unknown): QuestionSelectionPlan | null {
-  if (!isRecord(value)) return null;
-  const selected = readArray(value.selected, selectedItemOf);
-  const eliminated = readArray(value.eliminated, eliminatedItemOf);
-  const coverageReport = readArray(value.coverageReport, coverageItemOf);
-  const gaps = readArray(value.gaps, gapItemOf);
-  const estimatedMinutes = readNumber(value.estimatedMinutes) ?? null;
-  const deriverStatus = deriverStatusOf(value.deriverStatus);
-  const exposureLockCount = readNumber(value.exposureLockCount) ?? 0;
-  const looksStructured =
-    Array.isArray(value.selected) ||
-    Array.isArray(value.eliminated) ||
-    Array.isArray(value.coverageReport) ||
-    estimatedMinutes !== null ||
-    deriverStatus !== null ||
-    exposureLockCount > 0 ||
-    gaps.length > 0;
-  if (!looksStructured) return null;
-  return {
-    selected,
-    eliminated,
-    estimatedMinutes: estimatedMinutes ?? 0,
-    coverageReport,
-    gaps,
-    deriverStatus: deriverStatus ?? { kind: 'unavailable', reason: '选题方案未附带信息增益引擎状态' },
-    exposureLockCount,
-  };
-}
-
-/** 同时兼容增强版（selectionPlan / 顶层增强字段）与旧版（字符串 gaps + coverage）提案载荷。 */
-export function normalizePlanSource(source: unknown): NormalizedPlan {
-  if (!isRecord(source)) return EMPTY_NORMALIZED;
-  const nested = planOf(source.selectionPlan);
-  const plan = nested ?? planOf(source);
-
-  if (!plan) {
-    const legacyCoverage = readArray<LegacyCoverage>(source.coverage, (item) =>
-      isRecord(item) && typeof item.target === 'string' && item.target.trim()
-        ? { target: item.target, status: item.status === 'mentioned' ? 'mentioned' : 'unconfirmed' }
-        : null,
-    );
-    return { ...EMPTY_NORMALIZED, legacyCoverage, legacyGaps: readStringList(source.gaps) };
-  }
-  const minutesPresent = typeof plan.estimatedMinutes === 'number' && Number.isFinite(plan.estimatedMinutes);
-  return {
-    selected: plan.selected,
-    eliminated: plan.eliminated,
-    estimatedMinutes: minutesPresent ? plan.estimatedMinutes : null,
-    coverageReport: plan.coverageReport,
-    gaps: plan.gaps,
-    deriverStatus: plan.deriverStatus,
-    exposureLockCount: plan.exposureLockCount,
-    legacyCoverage: [],
-    legacyGaps: [],
-  };
-}
-
-const legacyGapLabels: Record<string, string> = {
-  duration_unestimated: '当前缺少完成这些题目的用时估计。',
-  coverage_unconfirmed: '目标覆盖还需核对。',
-  no_matching_question: '没有找到相符题目，可修改覆盖关键词或勾选题目。',
-  question_unavailable: '原提案中有题目或版本已不可用。',
-  needs_verification: '部分题目仍需独立核验。',
-  restricted: '部分题目已限制发放。',
-  draft: '部分题目仍是草稿。',
-};
 
 function gapActionKind(gap: SelectionPlanGapItem): 'concept' | 'variant' | null {
   if (gap.kind === 'zero_question_concept' || gap.suggestedAction === 'author_concept_gap') return 'concept';
@@ -220,28 +31,16 @@ function CoverageRow({ item }: { item: SelectionPlanCoverageItem }) {
 }
 
 export function SelectionPlanPanel({
-  source,
+  source: plan,
   onNavigate,
 }: {
-  source: unknown;
+  source: QuestionSelectionPlan;
   onNavigate?: ((href: string) => void) | undefined;
 }) {
-  const plan = normalizePlanSource(source);
   const [format, setFormat] = useQuestionFormat();
   const [busyGap, setBusyGap] = useState<number | null>(null);
   const [gapError, setGapError] = useState<{ index: number; error: AuthoringUiError } | null>(null);
   const [gapResult, setGapResult] = useState<{ index: number; text: string } | null>(null);
-
-  const hasEnhanced =
-    plan.estimatedMinutes !== null ||
-    plan.exposureLockCount > 0 ||
-    plan.deriverStatus !== null ||
-    plan.selected.length > 0 ||
-    plan.eliminated.length > 0 ||
-    plan.coverageReport.length > 0 ||
-    plan.gaps.length > 0;
-  const hasLegacy = plan.legacyCoverage.length > 0 || plan.legacyGaps.length > 0;
-  if (!hasEnhanced && !hasLegacy) return null;
 
   const navigate = (href: string) => navigateHref(href, onNavigate);
 
@@ -286,9 +85,9 @@ export function SelectionPlanPanel({
 
   return (
     <div className="spp">
-      {(plan.estimatedMinutes !== null || plan.exposureLockCount > 0 || plan.deriverStatus?.kind === 'unavailable') && (
+      {(Number.isFinite(plan.estimatedMinutes) || plan.exposureLockCount > 0 || plan.deriverStatus?.kind === 'unavailable') && (
         <div className="spp-overview">
-          {plan.estimatedMinutes !== null && (
+          {Number.isFinite(plan.estimatedMinutes) && (
             <span className="spp-meta">预计 {plan.estimatedMinutes} 分钟</span>
           )}
           {plan.exposureLockCount > 0 && (
@@ -357,20 +156,6 @@ export function SelectionPlanPanel({
         </section>
       )}
 
-      {plan.legacyCoverage.length > 0 && (
-        <section className="spp-section" aria-label="覆盖目标">
-          <h4 className="spp-heading">覆盖目标</h4>
-          <ul className="spp-coverage">
-            {plan.legacyCoverage.map(item => (
-              <li key={item.target} className="spp-coverage-item">
-                <span className="spp-coverage-target">{item.target}</span>
-                <span className="spp-pill">{item.status === 'mentioned' ? '题名或题面提及' : '尚未确认'}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
       {plan.gaps.length > 0 && (
         <section className="spp-section" aria-label="缺口与一键补缺">
           <h4 className="spp-heading">缺口</h4>
@@ -415,18 +200,6 @@ export function SelectionPlanPanel({
         </section>
       )}
 
-      {plan.legacyGaps.length > 0 && (
-        <section className="spp-section" aria-label="缺口">
-          <h4 className="spp-heading">缺口</h4>
-          <ul className="spp-gaps">
-            {plan.legacyGaps.map(gap => (
-              <li key={gap} className="spp-gap-item">
-                <p className="spp-gap-detail">{legacyGapLabels[gap] ?? gap}</p>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
     </div>
   );
 }

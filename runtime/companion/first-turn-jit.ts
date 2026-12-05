@@ -138,7 +138,7 @@ export async function prepareFirstTurnJit(
           ? Promise.resolve(undefined) : read.reopen({ ...ref, mode: 'following' }), tx, [...concepts]);
         if (!recall) continue;
         const { antiPattern, legacy, pinned, title, steps, counters, basis, trial } = recall;
-        const text = [pinned ? '你的偏好' : trial ? '试用教法' : '', antiPattern ? '避免' : '', ...(antiPattern && counters.length ? counters : steps).slice(0, 2)]
+        const text = [pinned ? '你的偏好' : trial ? '试用教法' : '', antiPattern ? '避免' : '', title, ...(antiPattern && counters.length ? counters : steps).slice(0, 2)]
           .filter(Boolean).join('：');
         playbookCandidates.push({ evidence: ev(text, 28), basis: [witness(fact), ...basis.map(source => witness(source))], antiPattern, pinned, legacy, trial });
       } else if (fact.type === 'companion.claim' && d.action !== 'forget' && d.authority === 'directive' && d.valid_until == null && typeof d.text === 'string' && d.text.trim()) {

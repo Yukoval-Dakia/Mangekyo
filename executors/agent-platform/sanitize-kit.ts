@@ -58,6 +58,14 @@ export function cleanText(value: unknown, maxLength = 4_000): string {
   return safeSlice(collapsed, maxLength).trimEnd();
 }
 
+export function cleanBody(value: unknown, maxLength = 4_000): string {
+  if (typeof value !== 'string') return '';
+  const body = value.replace(/\r\n?/g, '\n')
+    .replace(/[\p{Cc}\p{Cf}]/gu, c => c === '\n' || c === '\t' ? c : ' ')
+    .replace(/^(?:[^\S\n]*\n)+/, '');
+  return safeSlice(body, maxLength).trimEnd();
+}
+
 export function whitelistedIds(values: unknown, allowed: ReadonlySet<string>, limit = 64): string[] {
   if (!Array.isArray(values)) return [];
   const seen = new Set<string>();

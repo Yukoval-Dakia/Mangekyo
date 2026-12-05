@@ -2,8 +2,11 @@ import { createHash } from 'node:crypto';
 
 import type { RoutePack } from '../host-core/context.ts';
 import { RequestError } from '../host-core/endpoint-kit.ts';
-import { canonicalJsonString, createBusScope, createCommandReadContext, FactNotFoundError, isFactUnavailable, type Db, type FactId, type FactSnapshot, type ReadTransaction, type Revision } from '../../kernel/src/host-api.ts';
-import { stableId, studioHost, studioLearner, ulidExact } from '../host-core/identity.ts';
+import { canonicalJsonString, commandId, createBusScope, createCommandReadContext, FactNotFoundError, isFactUnavailable, isKernelErrorKind, type Db, type DbTransaction, type FactId, type FactSnapshot, type ReadTransaction, type Revision } from '../../kernel/src/host-api.ts';
+import { stableId, studioHost, studioLearner, studioModule, ulidExact } from '../host-core/identity.ts';
+import { readRecordedCommand } from '../../kernel/src/commands/handle.ts';
+import annotationFact from '../../modules/activity/facts/passage-annotation.ts';
+import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
 import { intakeDocument } from '../../modules/capture/intake-values.ts';
 import { materialType } from '../../modules/content/text-material.ts';
 import { isMaterialIntakePair, materialIntakeLink } from '../host-core/reading.ts';
@@ -35,7 +38,7 @@ const SPOILER_KEYS = new Set([
 const SPOILER_BLOCK_IDS = new Set(['answer', 'solution', 'solutions', 'hints', 'hint', 'rubric', 'explanation', 'grading', 'worked_example']);
 const ANNOTATION_OWNER = stableId('bus-passage-annotations-v1', studioLearner);
 const ANNOTATION_LABEL = 'bus-passage-annotation';
-const ORBIT_OWNER = stableId('orbit-salience-v1', studioLearner);
+const annotationCommand = 'activity.savePassageAnnotation';
 const BUS_FACT_TYPES = ['content.textbookPage', 'content.asset', 'activity.classroom', 'activity.workbookPaper', 'activity.textMaterial', 'companion.mistakeCrystal'] as const;
 const QUICK_ACTIONS: readonly (BusQueryItem & { readonly keywords: string })[] = [
   { id: 'action:listen-only', kind: 'action', title: '今天只听不考', subtitle: '切换到只听讲不测验模式', href: '/today?mode=roam', score: 1, keywords: '只听 不考 listen roam' },
@@ -212,29 +215,29 @@ const INTAKE_REF = 'intake:';
 async function readMaterialPassage(tx: ReadTransaction, id: FactId, use: 'storage' | 'teaching', rev?: Revision, legacy = false) {
   const read = createCommandReadContext(tx, use);
   const following = { mode: 'following' } as const;
-  const options = rev === undefined ? following : { mode: 'pinned' as const, rev };
+  const readRevision = (source: FactSnapshot) => rev === undefined || rev === source.ref.rev ? source : read.fact(source.ref.id, { mode: 'pinned', rev });
   const material = await read.fact(id, following);
   if (material.type !== materialType) throw new FactNotFoundError(id);
   const link = await materialIntakeLink(tx, id);
-  if (!link) return { material, fact: await read.fact(id, options), latestRev: material.ref.rev, pages: 0 };
+  if (!link) return { material, fact: await readRevision(material), latestRev: material.ref.rev, pages: 0, sources: [material] };
   if (!link.matches) throw new FactNotFoundError(id);
   const current = await read.fact(link.id, following);
   const currentDoc = intakeDocument(current.value);
   if (use === 'teaching' && currentDoc.purposePreset === 'save_only') throw new FactNotFoundError(id);
-  if (legacy) return { material, fact: await read.fact(id, options), latestRev: material.ref.rev, pages: 0 };
-  const document = await read.fact(link.id, options);
+  if (legacy) return { material, fact: await readRevision(material), latestRev: material.ref.rev, pages: 0, sources: [material, current] };
+  const document = await readRevision(current);
   if (!isMaterialIntakePair(id, document)) throw new FactNotFoundError(id);
   const doc = intakeDocument(document.value);
   const pages = doc.originals?.length ?? doc.extraction.pages ??
     (doc.original.mediaType.startsWith('image/') || doc.original.mediaType === 'application/pdf' ? 1 : 0);
-  return { material, latestRev: current.ref.rev, pages, fact: { ...document, value: { text: doc.extraction.text } } };
+  return { material, latestRev: current.ref.rev, pages, sources: [material, current], fact: { ...document, value: { text: doc.extraction.text } } };
 }
 
 async function readMaterialAnchor(tx: ReadTransaction, payload: PassageRefPayload, use: 'storage' | 'teaching', legacy = false) {
-  const { fact, latestRev, pages, material } = await readMaterialPassage(tx, payload.id, use, payload.rev, legacy);
+  const { fact, latestRev, pages, material, sources } = await readMaterialPassage(tx, payload.id, use, payload.rev, legacy);
   if (payload.p !== undefined && payload.p > pages) return;
   const projection = projectionFromPayload(extractPassageBlocks(fact), payload);
-  return projection && { payload, projection, latestRev, material };
+  return projection && { payload, projection, latestRev, material, sources };
 }
 
 async function resolveMaterialAnchor(db: Db, ref: string, use: 'storage' | 'teaching') {
@@ -253,9 +256,6 @@ async function resolveMaterialAnchor(db: Db, ref: string, use: 'storage' | 'teac
 }
 
 async function readPassageAtPinnedRev(tx: ReadTransaction, payload: PassageRefPayload): Promise<ResolvedPassage | undefined> {
-  const busRead = createBusScope(tx, busActor);
-  const opened = await busRead.resolve([{ id: payload.id, mode: 'pinned', rev: payload.rev }], 'preview');
-  if (!opened.items[0] || !opened.witnesses[0]) return undefined;
   const fact = await readPinnedPassageFact(tx, payload.id, payload.rev);
   if (fact.type === materialType) await readMaterialPassage(tx, payload.id, 'teaching', payload.rev, true);
   const projection = projectionFromPayload(extractPassageBlocks(fact), payload);
@@ -270,15 +270,14 @@ export async function resolveBusPassage(db: Db, handle: string): Promise<BusPrev
   if (!payload) return { hidden: true, reason: 'not_found' };
   try {
     return await db.snapshot({ learner: studioLearner }, async tx => {
-      const resolved = await readPassageAtPinnedRev(tx, payload);
-      if (!resolved) return { hidden: true, reason: 'not_found' } as const;
       const res = await createBusScope(tx, busActor).resolve(
         [{ id: payload.id, mode: 'pinned', rev: payload.rev }],
         'preview',
         { expandEdges: { hops: 1 } },
       );
       const first = res.items[0];
-      if (!first) return { hidden: true, reason: 'not_found' } as const;
+      const resolved = first && await readPassageAtPinnedRev(tx, payload);
+      if (!first || !resolved) return { hidden: true, reason: 'not_found' } as const;
       const passage = passageResult(handle, resolved);
       const witnesses = [...res.witnesses, ...(res.expandedWitnesses ?? [])].map(w => ({ id: w.id, type: w.type, rev: w.rev }));
       const item: ProjectedFact = { ...first, rev: payload.rev };
@@ -337,13 +336,10 @@ export async function issueBusCitation(db: Db, input: Record<string, unknown>, o
         pages = source.pages;
         if (request.page !== undefined && request.page > pages) return null;
       } else {
-        const following = await createBusScope(tx, busActor).resolve([{ id: rawId as FactId, mode: 'following' }], 'preview');
-        const first = following.items[0];
-        if (!first) return undefined;
-        const rev = (revInput ?? first.rev) as Revision;
-        const pinned = await createBusScope(tx, busActor).resolve([{ id: rawId as FactId, mode: 'pinned', rev }], 'preview');
-        if (!pinned.items[0]) return undefined;
-        fact = await readPinnedPassageFact(tx, rawId as FactId, rev);
+        fact = revInput === undefined
+          ? await createCommandReadContext(tx, 'teaching').fact(rawId as FactId, { mode: 'following' })
+          : await readPinnedPassageFact(tx, rawId as FactId, revInput as Revision);
+        const rev = fact.ref.rev;
         if (fact.type === materialType) await readMaterialPassage(tx, fact.ref.id, 'teaching', rev, true);
       }
       const blocks = extractPassageBlocks(fact);
@@ -384,57 +380,14 @@ export async function issueBusCitation(db: Db, input: Record<string, unknown>, o
   return issued;
 }
 
-type AnnotationRecord = {
-  readonly annotationId: string;
-  readonly requestId: string;
-  readonly sourceId: string;
-  readonly rev: number;
-  readonly ref: string;
-  readonly anchor: unknown;
-  readonly kind: 'highlight' | 'note';
-  readonly note?: string;
-  readonly createdAt: string;
-  readonly updatedAt: string;
-  readonly deleted?: true;
+type SavedAnnotation = ReturnType<typeof annotationFact.schema.parse>;
+type AnnotationRecord = Omit<SavedAnnotation, 'basis'>;
+type AnnotationRequest = {
+  readonly annotationId: string | null; readonly ref: string; readonly kind: AnnotationRecord['kind'];
+  readonly note: string | null; readonly deleted: boolean;
 };
 
-function parseAnnotationRecord(value: unknown): AnnotationRecord | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const row = value as Record<string, unknown>;
-  if (typeof row.annotationId !== 'string' || typeof row.sourceId !== 'string' || typeof row.ref !== 'string' ||
-      typeof row.requestId !== 'string' || typeof row.createdAt !== 'string' || typeof row.updatedAt !== 'string' ||
-      !Number.isSafeInteger(row.rev)) return undefined;
-  return row as unknown as AnnotationRecord;
-}
-
-async function readAnnotationRows(tx: ReadTransaction, sourceId: string) {
-  const { rows } = await tx.query<{ step_key: string; input: unknown; result: unknown; started_tick: string | number | bigint }>(
-    `SELECT step_key, input, result, started_tick FROM effects
-      WHERE learner_id=$1 AND owner_kind='session' AND owner_id IN ($2, $4) AND label=$3
-        AND COALESCE(result->>'sourceId', input->>'sourceId')=$4
-      ORDER BY started_tick ASC, step_key ASC`,
-    [tx.learner, ANNOTATION_OWNER, ANNOTATION_LABEL, sourceId],
-  );
-  return rows.flatMap(row => {
-    const record = parseAnnotationRecord(row.result ?? row.input);
-    return record ? [{ row, record }] : [];
-  });
-}
-
-function collapseAnnotations(rows: readonly { row: { step_key: string; started_tick: string | number | bigint }; record: AnnotationRecord }[]) {
-  const byId = new Map<string, { record: AnnotationRecord; order: bigint }>();
-  for (const item of rows) {
-    const key = item.record.annotationId;
-    const order = BigInt(String(item.row.started_tick));
-    const prior = byId.get(key);
-    if (!prior || order >= prior.order) byId.set(key, { record: item.record, order });
-  }
-  return [...byId.values()]
-    .sort((a, b) => a.order < b.order ? -1 : a.order > b.order ? 1 : a.record.annotationId.localeCompare(b.record.annotationId))
-    .map(({ record }) => record);
-}
-
-function annotationResponse(record: AnnotationRecord) {
+function annotationResponse({ basis: _basis, ...record }: SavedAnnotation) {
   return { ...record, id: record.annotationId };
 }
 
@@ -442,75 +395,128 @@ function annotationAnchor(ref: string) {
   return decodePassageRef(ref.replace(/^(?:own:|intake:)/, ''));
 }
 
-async function readAnnotationAnchor(tx: ReadTransaction, ref: string, payload: PassageRefPayload) {
-  if (ref.startsWith(OWN_REF) || ref.startsWith(INTAKE_REF)) return readMaterialAnchor(tx, payload, 'storage');
-  return await readMaterialAnchor(tx, payload, 'storage', true).catch(error => {
-    if (!isFactUnavailable(error)) throw error;
-    return readPassageAtPinnedRev(tx, payload);
-  });
+async function readAnnotationAnchor(tx: ReadTransaction, source: FactSnapshot, ref: string, payload: PassageRefPayload) {
+  if (source.ref.id !== payload.id) return;
+  if (source.type === materialType) {
+    const resolved = await readMaterialAnchor(tx, payload, 'storage', !ref.startsWith(OWN_REF) && !ref.startsWith(INTAKE_REF));
+    if (resolved) return resolved;
+    return;
+  }
+  if (ref.startsWith(OWN_REF) || ref.startsWith(INTAKE_REF)) return;
+  const fact = source.ref.rev === payload.rev ? source
+    : await createCommandReadContext(tx, 'storage').fact(payload.id, { mode: 'pinned', rev: payload.rev });
+  const projection = projectionFromPayload(extractPassageBlocks(fact), payload);
+  return projection ? { projection, sources: [source] } : undefined;
+}
+
+async function openAnnotations(db: Db, tx: DbTransaction, sourceId: FactId) {
+  const read = createCommandReadContext(tx, 'storage');
+  const source = await read.fact(sourceId, { mode: 'following' });
+  const send = studioHost(db).boundHandler([await studioModule('activity')], createStudioCommandHooks(), tx);
+  const readAnchor = (ref: string, payload: PassageRefPayload) =>
+    readAnnotationAnchor(tx, source, ref, payload).catch(error => {
+      if (!isFactUnavailable(error)) throw error;
+      return undefined;
+    });
+  const identity = (requestId: string) => commandId(stableId(annotationCommand, sourceId, requestId));
+  const digest = (input: AnnotationRequest) => createHash('sha256').update(canonicalJsonString(input)).digest('hex');
+  const lookup = async (id: string) => {
+    const fact = await read.fact(id as FactId, { mode: 'following' }).catch(error => {
+      if (!isFactUnavailable(error)) throw error;
+    });
+    return fact?.type === annotationFact.type ? { rev: fact.ref.rev, data: annotationFact.schema.parse(fact.value) } : undefined;
+  };
+  const basisFor = (sources: readonly FactSnapshot[]) => sources.map(f => ({ id: f.ref.id, rev: f.ref.rev, epoch: f.accessEpoch }));
+  const commit = async (data: SavedAnnotation, expectedRev: Revision | null, input: AnnotationRequest) => {
+    await send({ id: identity(data.requestId), type: annotationCommand, purpose: 'storage', input: { data, expectedRev, digest: digest(input) } });
+    return data;
+  };
+
+  const { rows } = await tx.query<{ owner_id: string; step_key: string; record: unknown }>(
+    `SELECT owner_id, step_key, COALESCE(result, input) AS record FROM effects
+      WHERE learner_id=$1 AND owner_kind='session' AND owner_id IN ($2,$4) AND label=$3
+        AND COALESCE(result->>'sourceId',input->>'sourceId')=$4
+      ORDER BY started_tick, step_key`,
+    [tx.learner, ANNOTATION_OWNER, ANNOTATION_LABEL, sourceId],
+  );
+  const retracted = new Set<string>();
+  for (const row of rows) {
+    const legacy = row.record as Partial<AnnotationRecord> | null;
+    if (!legacy || typeof legacy.ref !== 'string' || typeof legacy.annotationId !== 'string' ||
+        !ulidExact.test(legacy.annotationId) || typeof legacy.requestId !== 'string') continue;
+    const payload = annotationAnchor(legacy.ref);
+    const anchor = payload && await readAnchor(legacy.ref, payload);
+    if (!anchor || !payload) continue;
+    const prior = await lookup(legacy.annotationId);
+    let record: SavedAnnotation;
+    try {
+      record = annotationFact.schema.parse({
+        ...legacy, sourceId, rev: payload.rev, anchor: anchorFromPayload(payload, anchor.projection),
+        basis: basisFor(anchor.sources),
+      });
+    } catch { continue; }
+    if (!retracted.has(record.annotationId) && !await readRecordedCommand(tx, identity(record.requestId))) {
+      await commit(record, prior?.rev ?? null, { annotationId: prior ? record.annotationId : null,
+        ref: record.ref, kind: record.kind, note: record.note ?? null, deleted: record.deleted === true });
+    }
+    if (record.deleted) retracted.add(record.annotationId);
+    await tx.query(`DELETE FROM effects WHERE learner_id=$1 AND owner_kind='session' AND owner_id=$2 AND step_key=$3 AND label=$4`,
+      [tx.learner, row.owner_id, row.step_key, ANNOTATION_LABEL]);
+  }
+
+  return {
+    readAnchor, lookup, commit, basisFor,
+    async replay(requestId: string, input: AnnotationRequest) {
+      const recorded = await readRecordedCommand(tx, identity(requestId));
+      if (!recorded) return;
+      const submission = (recorded.input as { input: { digest: string; data: unknown } }).input;
+      if (recorded.type !== annotationCommand || recorded.state !== 'done' || submission.digest !== digest(input)) {
+        throw new RequestError(409, '请求标识已用于不同的标注内容。', 'annotation_conflict');
+      }
+      return annotationFact.schema.parse(submission.data);
+    },
+  };
 }
 
 export async function saveBusAnnotation(db: Db, input: Record<string, unknown>) {
-  const sourceIdRaw = typeof input.sourceId === 'string' ? input.sourceId.trim() : '';
-  if (!ulidExact.test(sourceIdRaw)) throw new RequestError(400, '标注来源标识无效。');
+  const sourceId = typeof input.sourceId === 'string' ? input.sourceId.trim() : '';
+  if (!ulidExact.test(sourceId)) throw new RequestError(400, '标注来源标识无效。');
   const requestId = typeof input.requestId === 'string' && /^[A-Za-z0-9_-]{8,100}$/.test(input.requestId) ? input.requestId : null;
   if (!requestId) throw new RequestError(400, '请求标识无效。');
   const ref = typeof input.ref === 'string' ? input.ref.trim() : '';
   const payload = annotationAnchor(ref);
-  if (!payload || payload.id !== sourceIdRaw) throw new RequestError(400, '标注引用句柄无效。');
-  const deleteRequested = input.delete === true;
+  if (!payload || payload.id !== sourceId) throw new RequestError(400, '标注引用句柄无效。');
+  const deleted = input.delete === true;
   const kind = input.kind === undefined ? 'highlight' : input.kind;
   if (kind !== 'highlight' && kind !== 'note') throw new RequestError(400, '标注类型无效。');
-  const note = input.note === undefined ? undefined : String(input.note ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, 500);
-  if (kind === 'note' && !deleteRequested && !note) throw new RequestError(400, '笔记内容不能为空。');
+  const note = input.note === undefined ? '' : String(input.note ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, 500).toWellFormed();
+  if (kind === 'note' && !deleted && !note) throw new RequestError(400, '笔记内容不能为空。');
+  const annotationId = input.annotationId;
+  if (annotationId !== undefined && (typeof annotationId !== 'string' || !ulidExact.test(annotationId))) throw new RequestError(400, '标注标识无效。');
+  const request: AnnotationRequest = { annotationId: annotationId ?? null, ref, kind, note: note || null, deleted };
   try {
     return await studioHost(db).lockedTx(async tx => {
-      const resolved = await readAnnotationAnchor(tx, ref, payload);
-      if (!resolved) throw new RequestError(422, '标注引用已无法在固定版本中核对。', 'passage_unverified');
-      const verifiedProjection = resolved.projection;
-      const existingRows = await readAnnotationRows(tx, sourceIdRaw);
-      const byRequest = existingRows.filter(item => item.record.requestId === requestId);
-      if (byRequest.length) {
-        const latest = collapseAnnotations(byRequest).at(-1)!;
-        return { ok: true, annotation: annotationResponse(latest), replayed: true };
-      }
-      const collapsed = collapseAnnotations(existingRows);
-      const annotationInputId = typeof input.annotationId === 'string' ? input.annotationId : undefined;
-      if (input.annotationId !== undefined && annotationInputId === undefined) throw new RequestError(400, '标注标识无效。');
-      const existing = annotationInputId === undefined ? undefined : collapsed.find(item => item.annotationId === annotationInputId);
-      if (annotationInputId !== undefined && !existing) throw new RequestError(404, '找不到要更正的标注。', 'annotation_not_found');
-      const annotationId = existing?.annotationId ?? stableId('bus-annotation', sourceIdRaw, ref, requestId).slice(0, 26);
+      const annotations = await openAnnotations(db, tx, payload.id);
+      const replayed = await annotations.replay(requestId, request);
+      if (replayed) return { ok: true, annotation: annotationResponse(replayed), replayed: true };
+      const anchor = await annotations.readAnchor(ref, payload);
+      if (!anchor) throw new RequestError(422, '标注引用已无法在固定版本中核对。', 'passage_unverified');
+      const prior = annotationId && await annotations.lookup(annotationId);
+      if (annotationId && (!prior || prior.data.sourceId !== sourceId)) throw new RequestError(404, '找不到要更正的标注。', 'annotation_not_found');
       const now = new Date().toISOString();
-      const priorDeleted = existing?.deleted === true;
-      const record: AnnotationRecord = {
-        annotationId,
-        requestId,
-        sourceId: sourceIdRaw,
-        rev: payload.rev,
-        ref,
-        anchor: anchorFromPayload(payload, verifiedProjection),
-        kind,
-        ...(note ? { note } : {}),
-        createdAt: existing?.createdAt ?? now,
-        updatedAt: now,
-        ...(deleteRequested || priorDeleted ? { deleted: true as const } : {}),
+      const record: SavedAnnotation = {
+        annotationId: (annotationId ?? stableId('bus-annotation', sourceId, ref, requestId)) as FactId,
+        requestId, sourceId: payload.id, ref, rev: payload.rev, anchor: citationInputObject({ ...anchorFromPayload(payload, anchor.projection) }), kind,
+        ...(note ? { note } : {}), ...(deleted ? { deleted: true } : {}),
+        createdAt: prior ? prior.data.createdAt : now, updatedAt: now, basis: annotations.basisFor(anchor.sources),
       };
-      const json = canonicalJsonString(citationInputObject(record as unknown as Record<string, unknown>));
-      const digest = createHash('sha256').update(json).digest('hex');
-      const stepKey = `ann:${requestId}:${annotationId}`.slice(0, 180);
-      await tx.withLearnerWrite(async tick => {
-        await tx.query(
-          `INSERT INTO effects (learner_id, owner_kind, owner_id, step_key, label, input_digest, input,
-             provider_effect_id, state, result, started_tick, ended_tick, budget_route, reserved_usd_micros, actual_usd_micros)
-           VALUES ($1,'session',$2,$3,$4,$5,$6,NULL,'done',$6,$7,$7,NULL,NULL,NULL)
-           ON CONFLICT (learner_id, owner_kind, owner_id, step_key, label) DO NOTHING`,
-          [tx.learner, sourceIdRaw, stepKey, ANNOTATION_LABEL, digest, json, String(tick)],
-        );
-      });
-      return { ok: true, annotation: annotationResponse(record), replayed: false };
+      const saved = await annotations.commit(record, prior ? prior.rev : null, request);
+      return { ok: true, annotation: annotationResponse(saved), replayed: false };
     });
   } catch (error) {
     if (isFactUnavailable(error)) return { hidden: true as const, reason: 'revoked' as const, items: [] };
+    if (isKernelErrorKind(error, 'already_exists') || isKernelErrorKind(error, 'revision_conflict'))
+      throw new RequestError(409, '标注已有更新，请重新读取。', 'annotation_conflict');
     throw error;
   }
 }
@@ -519,31 +525,26 @@ export async function listBusAnnotations(db: Db, rawSourceId: string) {
   const sourceId = rawSourceId.trim();
   if (!ulidExact.test(sourceId)) return { hidden: true as const, reason: 'not_found' as const, items: [] };
   try {
-    return await db.snapshot({ learner: studioLearner }, async tx => {
-      await readMaterialPassage(tx, sourceId as FactId, 'storage').catch(error => {
-        if (!isFactUnavailable(error)) throw error;
-        return createBusScope(tx, busActor).resolve([{ id: sourceId as FactId, mode: 'following' }], 'preview');
-      });
-      const rows = await readAnnotationRows(tx, sourceId);
+    return await studioHost(db).lockedTx(async tx => {
+      const annotations = await openAnnotations(db, tx, sourceId as FactId);
+      const { rows } = await tx.query<{ data: unknown }>(
+        `SELECT r.data FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+         WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL
+           AND 'storage'=ANY(f.purpose) AND 'storage'=ANY(r.purpose) AND r.data->>'sourceId'=$3 ORDER BY r.tick,f.id`,
+        [tx.learner, annotationFact.type, sourceId],
+      );
+      const opened = new Map<string, ReturnType<typeof annotations.readAnchor>>();
       const items = [];
-      for (const record of collapseAnnotations(rows).filter(item => item.deleted !== true)) {
+      for (const { data } of rows) {
+        const record = annotationFact.schema.parse(data);
         const payload = annotationAnchor(record.ref);
-        if (!payload || payload.id !== sourceId) continue;
-        const resolved = await readAnnotationAnchor(tx, record.ref, payload).catch(error => {
-          if (!isFactUnavailable(error)) throw error;
-        });
-        const projection = resolved?.projection;
-        if (!projection) continue;
-        const { deleted: _deleted, ...annotation } = record;
-        items.push({
-          ...annotation,
-          id: record.annotationId,
-          quote: projection.quote,
-          ...(projection.start !== undefined ? { start: projection.start } : {}),
-          ...(projection.end !== undefined ? { end: projection.end } : {}),
-          ...(projection.occurrenceIndex !== undefined ? { occurrenceIndex: projection.occurrenceIndex } : {}),
-          ...(projection.page !== undefined ? { page: projection.page } : {}),
-        });
+        if (record.deleted || !payload) continue;
+        const anchor = opened.get(record.ref) ?? annotations.readAnchor(record.ref, payload);
+        opened.set(record.ref, anchor);
+        const resolved = await anchor;
+        if (!resolved) continue;
+        const { quote, start, end, occurrenceIndex, page } = resolved.projection;
+        items.push({ ...annotationResponse(record), quote, start, end, occurrenceIndex, page });
       }
       return { hidden: false as const, sourceId, items };
     });
@@ -568,28 +569,6 @@ export function createBusSurfaceRoutePack(db: Db): RoutePack {
     kit.post('/api/bus/citations/issue', input => issueBusCitation(db, input), 201);
     kit.post('/api/bus/annotations', input => saveBusAnnotation(db, input), 201);
     kit.get('/api/bus/annotations', (_p, url) => listBusAnnotations(db, url.searchParams.get('sourceId') ?? ''));
-    kit.post('/api/bus/orbit-salience', async input => {
-      const blockId = str(input.blockId, 80);
-      const promptId = str(input.promptId, 80);
-      const outcome = input.outcome === 'recalled' || input.outcome === 'shaky' || input.outcome === 'skipped' ? input.outcome : null;
-      if (!blockId || !promptId || !outcome) throw new RequestError(400, '自检回执参数不完整。');
-      const recordedAt = new Date().toISOString();
-      const record = { blockId, promptId, outcome, target: 'cognition@6.1', recordedAt };
-      const json = canonicalJsonString(record);
-      const digest = createHash('sha256').update(json).digest('hex');
-      const stepKey = stableId('orbit', blockId, promptId, recordedAt);
-      await db.tx({ learner: studioLearner }, tx =>
-        tx.withLearnerWrite(async tick => {
-          await tx.query(
-            `INSERT INTO effects (learner_id, owner_kind, owner_id, step_key, label, input_digest, input,
-               provider_effect_id, state, result, started_tick, ended_tick, budget_route, reserved_usd_micros, actual_usd_micros)
-             VALUES ($1,'session',$2,$3,'orbit-salience',$4,$5,NULL,'done',$5,$6,$6,NULL,NULL,NULL)
-             ON CONFLICT (learner_id, owner_kind, owner_id, step_key, label) DO NOTHING`,
-            [tx.learner, ORBIT_OWNER, stepKey, digest, json, String(tick)],
-          );
-        }),
-      );
-      return { ok: true, ...record };
-    });
+    kit.post('/api/bus/orbit-salience', async () => ({ ok: true }));
   };
 }

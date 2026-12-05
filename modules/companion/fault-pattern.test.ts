@@ -1,31 +1,24 @@
 import { factId, learnerId, type Revision, type Tick } from '@mangekyo/kernel';
 import { describe, expect, it } from 'vitest';
-import { extractIntuitionAnchorsFromConversation, formatInhibitionAnchor, INHIBITION_ANCHOR_MAX_CHARS, matchGenesisCard, projectFaultPatterns } from './fault-pattern.ts';
+import { formatInhibitionAnchor, INHIBITION_ANCHOR_MAX_CHARS, projectFaultPatterns } from './fault-pattern.ts';
 import { isLateralIntuitionKind, projectHelpExposure } from '../activity/help-exposure.ts';
 import { helpExposure } from '../activity/help-exposure-values.ts';
 import { buildFallbackMasterFirst30s, composeConceptualSurgeryPrompt, composeLateralIntuitionPrompt, parseMasterFirst30s, selectTeachingSkills, shouldActivateConceptualSurgery } from '../../executors/teaching/teaching-skills.ts';
 
 const ref = (n: string) => ({ id: factId(n.padStart(26, '0')), rev: 1 as Revision });
 
-describe('MAN-9 FaultPattern, Inhibition Anchors, Genesis & Master-Teacher Craft', () => {
-  it('enforces <= 90 char de-questioned ternary anchors and dignifies classic Genesis intuitions', () => {
+describe('MAN-9 FaultPattern, Inhibition Anchors & Master-Teacher Craft', () => {
+  it('enforces <= 90 char de-questioned ternary anchors and preserves documented patterns', () => {
     const anchor=formatInhibitionAnchor({lureCue:'第3题里看到推车停下来就觉得没推力所以速度一定立刻归零这种超长诱饵线索描述',holdOldIntuition:'先按住「力是维持运动的原因」这套生活里非常顺手的旧直觉模型不要直接套用',tenSecondCheck:'花十秒钟把地面想象成完全光滑的冰面看看松手后会怎么运动再下结论',});
     expect([...anchor.formatted].length).toBeLessThanOrEqual(INHIBITION_ANCHOR_MAX_CHARS);
     expect(anchor.formatted).not.toContain('第3题');
     expect(anchor.formatted).toMatch(/^\[.+\] → \[.+\] → \[.+\]$/);
 
-    const genesis = matchGenesisCard('牛顿第一定律：力维持运动与惯性');
-    expect(genesis?.id).toBe('genesis_aristotle_motion');
-    const anchors = extractIntuitionAnchorsFromConversation([{ role: 'user', text: '我平时骑车刹车时总感觉就像有惯性往前冲' }]);
-    expect(anchors[0]?.domain).toBe('骑行/跑步配速');
-
-    const projected=projectFaultPatterns({conceptTitles:{c_motion:'牛顿第一定律与惯性',c_eng:'英语定语从句'},mistakeCrystals:[{id:'mc1',conceptId:'c_motion',patternKey:'force_maintains_motion',rule:'总以为力维持运动',sourceCount:3},{id:'mc2',conceptId:'c_eng',patternKey:'relative_clause_pronoun',rule:'关系代词 that 与 which 混用',sourceCount:3},],intuitionAnchors:anchors,});
-    const motion = projected.find(p => p.conceptId === 'c_motion');
-    const english = projected.find(p => p.conceptId === 'c_eng');
-    expect(motion).toMatchObject({ quietMode: true, genesis: { id: 'genesis_aristotle_motion' } });
-    expect([...motion!.anchor.formatted].length).toBeLessThanOrEqual(90);
-    expect(english?.genesis).toBeUndefined();
-    expect(english?.anchor.formatted).not.toContain('惯性');
+    const pattern = { id: 'mc1', conceptId: 'motion', patternKey: 'force_maintains_motion', rule: '总以为力维持运动', backtraces: [{ attemptId: 'a', itemId: 'q1', verdict: 'incorrect' as const }] };
+    expect(projectFaultPatterns({ conceptId: 'english', mistakeCrystals: [pattern] })).toEqual([]);
+    expect(projectFaultPatterns({ mistakeCrystals: [pattern] })[0]).toMatchObject({
+      patternKey: pattern.patternKey, anchor: { holdOldIntuition: pattern.rule }, sources: { backtraceAttemptIds: ['a'] },
+    });
   });
 
   it('records lateral_intuition independently in help-exposure without unlocking vertical spoilers', () => {
@@ -44,9 +37,8 @@ describe('MAN-9 FaultPattern, Inhibition Anchors, Genesis & Master-Teacher Craft
     expect(composeConceptualSurgeryPrompt({ conceptTitle: '惯性', competition: unknownComp })).toBeNull();
 
     const observedComp={...unknownComp,state:'observed'as const,relapse_state:'suppressed_low_load'as const,reason:'relapsed_under_load',competing_models:[{model_id:'aristotle',label:'力维持运动',sprt_state:'dominant'as const,log_likelihood_ratio:2.2,evidence_count:2}],};
-    const surgery = composeConceptualSurgeryPrompt({ conceptTitle: '惯性', competition: observedComp, genesis: matchGenesisCard('惯性') });
+    const surgery = composeConceptualSurgeryPrompt({ conceptTitle: '惯性', competition: observedComp });
     expect(surgery).toContain('绝不弹窗');
-    expect(surgery).toContain('发明现场');
     expect(selectTeachingSkills({ hasCompetingModel: true }).primary?.id).toBe('conceptual-surgery');
     expect(selectTeachingSkills({ hasCompetingModel: true, sealedAssessment: true }).skills).toEqual([]);
     expect(selectTeachingSkills({ wantsLateralIntuition: true }).primary?.id).toBe('master-teacher-craft');

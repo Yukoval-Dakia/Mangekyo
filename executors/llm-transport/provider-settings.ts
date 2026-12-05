@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { normalizeTtsSettings, type TtsStoredSettings } from './tts-options.ts';
 import { teachingProfile } from './provider.ts';
 import { readModelFallbackRoutes, readModelRouteEfforts, readModelRoutes, type ModelFallbackRoutes, type ModelRouteEfforts, type ModelRoutes, type ModelTask } from './model-routes.ts';
 import { inferModelCapabilities, type CapabilitySource, type ModelCapabilities } from './model-discovery.ts';
@@ -32,6 +33,7 @@ export type McpServer = {
 };
 
 export type StoredSettings = {
+  tts?: TtsStoredSettings;
   routes?: ModelRoutes;
   routeEfforts?: ModelRouteEfforts;
   fallbackRoutes?: ModelFallbackRoutes;
@@ -44,6 +46,7 @@ export type StoredSettings = {
 };
 
 export type ProviderSettings = {
+  tts?: TtsStoredSettings;
   routes?: ModelRoutes;
   routeEfforts?: ModelRouteEfforts;
   fallbackRoutes?: ModelFallbackRoutes;
@@ -287,6 +290,7 @@ function visualModeOf(value: unknown): VisualModeSetting {
 
 export function normalizeSaved(savedValue: unknown): StoredSettings {
   const saved = object(savedValue);
+  const tts = saved.tts === undefined ? {} : { tts: normalizeTtsSettings(saved.tts) };
   const allowSearch = saved.allowSearch === undefined ? false : booleanOf(saved.allowSearch, '搜索开关');
   const visualMode = saved.visualMode === undefined ? undefined : visualModeOf(saved.visualMode);
   const exaApiKey = saved.exaApiKey === undefined ? undefined : secret(saved.exaApiKey, 'Exa 密钥');
@@ -304,6 +308,7 @@ export function normalizeSaved(savedValue: unknown): StoredSettings {
     }
     const mcpServers = uniqueIds((saved.mcpServers ?? []).map(readMcpServer));
     return {
+      ...tts,
       providers,
       activeProviderId,
       ...(saved.routes === undefined ? {} : { routes: readModelRoutes(saved.routes, providers) }),
@@ -326,6 +331,7 @@ export function normalizeSaved(savedValue: unknown): StoredSettings {
     apiKey: saved.apiKey === undefined ? '' : secret(saved.apiKey, '模型密钥'),
   }];
   return {
+    ...tts,
     providers,
     activeProviderId: 'default',
     mcpServers: [],
@@ -342,6 +348,7 @@ export function flatten(stored: StoredSettings, task?: ModelTask, fallbackExaKey
   const resolveCaps = (p: ProviderProfile): ModelCapabilities => p.capabilities ?? inferModelCapabilities(p.model, p.protocol);
   const taskEffort = task ? stored.routeEfforts?.[task] : undefined;
   return {
+    ...(stored.tts ? { tts: stored.tts } : {}),
     ...(stored.routes ? { routes: stored.routes } : {}),
     ...(stored.routeEfforts ? { routeEfforts: stored.routeEfforts } : {}),
     ...(stored.fallbackRoutes ? { fallbackRoutes: stored.fallbackRoutes } : {}),
@@ -532,6 +539,7 @@ export function mergeSettings(prior: StoredSettings, input: Record<string, unkno
     .filter(([, chain]) => chain.length > 0);
   const fallbackRoutes = readModelFallbackRoutes(input.fallbackRoutes ?? Object.fromEntries(inheritedFallbackChains), providers);
   return {
+    ...(prior.tts ? { tts: prior.tts } : {}),
     ...(Object.keys(routes).length ? { routes } : {}),
     ...(Object.keys(routeEfforts).length ? { routeEfforts } : {}),
     ...(Object.keys(fallbackRoutes).length ? { fallbackRoutes } : {}),

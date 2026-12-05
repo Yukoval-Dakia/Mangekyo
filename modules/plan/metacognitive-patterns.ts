@@ -1,4 +1,4 @@
-import { crisisScopeFromSnap, formatErrorStageLabel, type FlowGraphSnapshot, type RawFlowFact } from '@mangekyo/module-learner/facts/record-flow';
+import { crisisScopeFromSnap, formatErrorStageLabel, recordFlowAttemptQuestions, type FlowGraphSnapshot, type RawFlowFact } from '@mangekyo/module-learner/facts/record-flow';
 
 export type MetacognitiveObservation = {
   readonly id: string;
@@ -72,7 +72,7 @@ type Evidence = {
   readonly verdict: MetacognitiveObservation['verdict'];
   readonly errorStage?: NormalizedStage;
   readonly confidence?: MetacognitiveObservation['confidence'];
-  readonly helpLevel?: HelpLevel;
+  readonly helpLevel: HelpLevel;
   readonly questionId?: string;
   readonly paperId?: string;
   readonly conceptId?: string;
@@ -132,19 +132,18 @@ function confidence(value: unknown): MetacognitiveObservation['confidence'] | un
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1 ? value : undefined;
 }
 
-function helpLevel(value: unknown): HelpLevel | undefined {
+function helpLevel(value: unknown): HelpLevel {
   const level = text(value);
   return level === 'independent' || level === 'hinted' || level === 'hint_l1' || level === 'hint_l2' ||
-    level === 'solution_seen' || level === 'unknown' ? level : undefined;
+    level === 'solution_seen' ? level : 'unknown';
 }
 
 function isHighConfidence(value: MetacognitiveObservation['confidence'] | undefined): boolean {
   return value === 'high' || (typeof value === 'number' && Number.isFinite(value) && value >= 0.75 && value <= 1);
 }
 
-function isIndependent(help: HelpLevel | undefined): boolean {
-  // Explicitly unknown help provenance never counts as independent evidence.
-  return help === undefined || help === 'independent';
+function isIndependent(help: HelpLevel): boolean {
+  return help === 'independent';
 }
 
 function occurrenceAt(data: Record<string, unknown>): string | null {
@@ -238,8 +237,7 @@ function confidenceFrom(data: Record<string, unknown>, row: Record<string, unkno
 
 function helpFrom(data: Record<string, unknown>, row: Record<string, unknown>, assessment: Record<string, unknown>, itemId: string) {
   const levels = asRecord(data.helpLevels);
-  return helpLevel(row.helpLevel) ?? helpLevel(row.help_level) ?? helpLevel(levels[itemId]) ??
-    helpLevel(data.helpLevel) ?? helpLevel(data.help_level) ?? helpLevel(assessment.helpLevel);
+  return helpLevel(assessment.helpLevel ?? row.helpLevel ?? row.help_level ?? levels[itemId] ?? data.helpLevel ?? data.help_level);
 }
 
 function evidenceFromObservation(
@@ -264,7 +262,7 @@ function evidenceFromObservation(
     ...(stage ? { errorStage: stage } : {}),
     // Re-validate raw confidence so out-of-range numbers never masquerade as evidence.
     ...(confidence(observation.confidence) !== undefined ? { confidence: confidence(observation.confidence) as MetacognitiveObservation['confidence'] } : {}),
-    ...(observation.helpLevel !== undefined ? { helpLevel: observation.helpLevel } : {}),
+    helpLevel: helpLevel(observation.helpLevel),
     ...(text(observation.questionId) ? { questionId: text(observation.questionId) } : {}),
     ...(text(observation.paperId) ? { paperId: text(observation.paperId) } : {}),
     ...(text(observation.conceptId) ? { conceptId: text(observation.conceptId) } : {}),
@@ -283,10 +281,6 @@ function itemIdsForAttempt(attempt: RawFlowFact, snap: FlowGraphSnapshot): strin
   return [...new Set(ids.filter(Boolean))];
 }
 
-function questionForItem(paperData: Record<string, unknown>, itemId: string): Record<string, unknown> {
-  return asRecord(asList(paperData.questions).find((raw) => text(asRecord(raw).id) === itemId));
-}
-
 function evidenceFromAttempt(attempt: RawFlowFact, snap: FlowGraphSnapshot, asOfAt: string | undefined): Evidence[] {
   const data = asRecord(attempt.data);
   const sessionId = text(data.sessionId) || attempt.id;
@@ -295,7 +289,9 @@ function evidenceFromAttempt(attempt: RawFlowFact, snap: FlowGraphSnapshot, asOf
   const paperId = text(data.paperId);
   const paper = paperId ? snap.factsById.get(paperId) : undefined;
   const paperData = asRecord(paper?.data);
-  const paperSubject = subjectOf(paperData);
+  const frozenPaper = asRecord(data.paper);
+  const paperSubject = subjectOf(frozenPaper) || subjectOf(paperData);
+  const questions = recordFlowAttemptQuestions(data, paperData);
   const rows = new Map<string, Record<string, unknown>>();
   for (const raw of asList(data.feedback)) {
     const row = asRecord(raw);
@@ -307,19 +303,19 @@ function evidenceFromAttempt(attempt: RawFlowFact, snap: FlowGraphSnapshot, asOf
   for (const itemId of itemIdsForAttempt(attempt, snap)) {
     const row = rows.get(itemId) ?? {};
     const assessment = asRecord(snap.assessmentsByKey.get(`${attempt.id}:${itemId}`));
-    const question = questionForItem(paperData, itemId);
+    const question = questions.get(itemId) ?? {};
     const sourceQuestionId = text(asRecord(question.sourceQuestionRef).id) || text(question.questionId);
     const questionFact = snap.factsById.get(sourceQuestionId || itemId);
     const questionData = asRecord(questionFact?.data);
     const relatedIds = [sourceQuestionId, itemId].filter(Boolean);
     const context = conceptContext(snap, relatedIds, directConceptIds(question));
     const subject = normalizeSubject(paperSubject || subjectOf(questionData) || context.subject);
-    const stage = normalizedStage(assessment.errorStage) ?? normalizedStage(row.errorStage) ?? normalizedStage(data.errorStage);
+    const stage = normalizedStage(assessment.errorStage) ??
+      (assessment.hasFormalOutcomes ? undefined : normalizedStage(row.errorStage) ?? normalizedStage(data.errorStage));
     const itemConfidence = confidenceFrom(data, row, assessment, itemId);
-    const itemHelp = helpFrom(data, row, assessment, itemId);
     const questionId = sourceQuestionId || (factKind(questionFact) === 'question' ? itemId : undefined);
     const prompt = text(question.prompt) || text(question.text) || text(questionData.prompt) || text(questionData.text);
-    const result = verdict(assessment.verdict ?? row.verdict ?? row.result);
+    const result = verdict(assessment.verdict ?? (assessment.hasFormalOutcomes ? undefined : row.verdict ?? row.result));
     out.push({
       id: `${attempt.id}:${itemId}`,
       attemptId: attempt.id,
@@ -328,7 +324,7 @@ function evidenceFromAttempt(attempt: RawFlowFact, snap: FlowGraphSnapshot, asOf
       verdict: result,
       ...(stage ? { errorStage: stage } : {}),
       ...(itemConfidence !== undefined ? { confidence: itemConfidence } : {}),
-      ...(itemHelp !== undefined ? { helpLevel: itemHelp } : {}),
+      helpLevel: helpFrom(data, row, assessment, itemId),
       ...(questionId ? { questionId } : {}),
       ...(paperId ? { paperId } : {}),
       ...(context.conceptId ? { conceptId: context.conceptId } : {}),
@@ -382,10 +378,7 @@ function buildHabit(stage: NormalizedStage, evidence: readonly Evidence[]): Meta
 }
 
 function buildAlert(evidence: Evidence): MasteryIllusionAlert | undefined {
-  // Hinted or solution-exposed errors never evidence an independent high-confidence mastery illusion.
-  const assisted = evidence.helpLevel === 'solution_seen' || evidence.helpLevel === 'hinted' ||
-    evidence.helpLevel === 'hint_l1' || evidence.helpLevel === 'hint_l2';
-  if (!evidence.itemId || evidence.verdict !== 'incorrect' || !isHighConfidence(evidence.confidence) || assisted) return undefined;
+  if (!evidence.itemId || evidence.verdict !== 'incorrect' || !isHighConfidence(evidence.confidence) || !isIndependent(evidence.helpLevel)) return undefined;
   const errorStageLabel = evidence.errorStage ? formatErrorStageLabel(evidence.errorStage) : '当前失分环节';
   const conceptTarget = evidence.conceptTitle ? `“${evidence.conceptTitle}”` : '该题对应的知识点';
   return {

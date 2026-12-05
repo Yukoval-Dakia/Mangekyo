@@ -22,8 +22,6 @@ export { WorryDumpPad } from './WorryDumpPad';
 
 // IntakeSurface 仅类型再导出：组件本体由 main.tsx 懒加载，避免静态打入主 chunk。
 export type {
-  IntakeFeedEntry,
-  IntakePurpose,
   IntakeStatus,
   IntakeSurfaceProps,
 } from './IntakeSurface';
@@ -34,9 +32,7 @@ export {
   BreathDot,
   Chip,
   Dot,
-  InlineToggle,
   MediaPlaceholder,
-  filterHumanEvidence,
   formatFeedTime,
   formatFileSize,
   isTechnicalIdentifier,

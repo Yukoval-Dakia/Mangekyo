@@ -264,13 +264,13 @@ export function prepareIntakeCapture<Detected extends DetectedDocument>(
   if (input.bytes.length > intakeFileLimit) throw new RequestError(413, '文件超过 25 MB。');
   const materialId = deps.materialIdFor(requestId);
   const deletionWatermark = deps.parseWatermark(input);
-  const filename = intakeFilename(input.filename);
-  const detected = deps.identify(input.bytes, extensionOf(intakeFilename(filename)), input.declaredType);
+  const filename = parseIntakeFilename(input.filename);
+  const detected = deps.identify(input.bytes, extensionOf(filename.trimEnd()), input.declaredType);
   if (!detected) {
     throw new RequestError(415, '只支持 PDF、照片（PNG/JPEG/HEIC/HEIF/AVIF/TIFF）和 UTF-8 的 txt/Markdown。');
   }
   const name = filename || '材料原件';
-  const title = intakeTitle(input.title, name.replace(/\.[^.]+$/, '') || '材料原件');
+  const title = intakeTitle(input.title, name.replace(/\.[^.]+$/, '').trim() || '材料原件');
   const learnerNote = parseLearnerNote(input.learnerNote);
   const sha256 = deps.sha256(input.bytes);
   let original: IntakeOriginal;
@@ -281,6 +281,14 @@ export function prepareIntakeCapture<Detected extends DetectedDocument>(
     throw new RequestError(400, error instanceof Error ? error.message : '交入材料无效。');
   }
   return { requestId, materialId, deletionWatermark, detected, title, ...learnerNote, original, ...privacy };
+}
+
+function parseIntakeFilename(value: unknown): string {
+  try {
+    return intakeFilename(value);
+  } catch (error) {
+    throw new RequestError(400, error instanceof Error ? error.message : '原件名称无效。');
+  }
 }
 
 function parseLearnerNote(value: unknown): { readonly learnerNote?: string } {
@@ -318,8 +326,8 @@ function preparePhotoPages<Detected extends DetectedDocument, Bytes extends Uint
     if (entry.bytes.length > intakeFileLimit) throw new RequestError(413, opts.overFile(page));
     totalBytes += entry.bytes.length;
     if (totalBytes > intakeMultiPageBodyLimit) throw new RequestError(413, opts.overTotal);
-    const filename = intakeFilename(entry.filename);
-    const detected = deps.identify(entry.bytes, extensionOf(filename), entry.declaredType);
+    const filename = parseIntakeFilename(entry.filename);
+    const detected = deps.identify(entry.bytes, extensionOf(filename.trimEnd()), entry.declaredType);
     if (!detected || (opts.requireVision && !visionOcrSupports(detected.mediaType))) {
       throw new RequestError(415, opts.unsupported);
     }
@@ -356,7 +364,7 @@ export function prepareIntakeMultiPageCapture<Detected extends DetectedDocument,
     requireVision: input.pages.length > 1,
   }).map(item => ({ ...item, original: { ...item.original, page: item.page } as IntakePageOriginal }));
   const firstOriginal = pages[0]!.original;
-  const baseName = firstOriginal.name.replace(/\.[^.]+$/, '') || '多页试卷';
+  const baseName = firstOriginal.name.replace(/\.[^.]+$/, '').trim() || '多页试卷';
   const title = intakeTitle(input.title, pages.length > 1 ? `${baseName}（共 ${pages.length} 页）` : baseName);
   const learnerNote = parseLearnerNote(input.learnerNote);
   try {

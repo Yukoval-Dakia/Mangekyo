@@ -22,7 +22,7 @@ export async function resolveVisionIntakeTarget(): Promise<{ config: VisionLlmCo
     const explicitVision = s?.capabilities?.source === 'manual' || s?.capabilities?.source === 'endpoint';
     if (
       s?.baseUrl && s.model &&
-      s.capabilities?.supportsVision !== false &&
+      !(explicitVision && s.capabilities?.supportsVision === false) &&
       ((explicitVision && s.capabilities?.supportsVision === true) || !isWeakVisionModel(s.model))
     ) {
       return {
@@ -31,7 +31,7 @@ export async function resolveVisionIntakeTarget(): Promise<{ config: VisionLlmCo
           ...(s.apiKey && { apiKey: s.apiKey }),
           ...(s.protocol && { protocol: s.protocol }),
           model: s.model,
-          ...(s.capabilities && { capabilities: s.capabilities }),
+          ...(explicitVision && s.capabilities && { capabilities: s.capabilities }),
         },
         route: task,
       };

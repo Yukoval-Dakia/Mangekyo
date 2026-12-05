@@ -1,15 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { DualBacktraceEntryWire } from '@mangekyo/kernel';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, requestId } from '../api.ts';
 import { Message } from '../message.tsx';
 import { formatIsoDate } from '../shared/format-time.ts';
-import { fetchOptionalJson, isRecord, readSafeInt, readTrimmed } from '../shared/safe-values.ts';
-import { Button, Chip, EmptyState, SideSheet } from '../ui';
-import { deletedSubmission, loadFaultPatterns, submissionId, triggerNearMissVerify, type FaultPatternWire } from './api.ts';
+import { readTrimmed } from '../shared/safe-values.ts';
+import { Button, Chip, EmptyState, SideSheet, useLiveResource } from '../ui';
+import { deletedSubmission, loadDualBacktrace, loadFaultPatterns, submissionId, triggerNearMissVerify, type FaultPatternWire } from './api.ts';
+import { AdversarialPracticeCard } from '../adversarial-practice';
 import { InhibitionAnchorCard } from './InhibitionAnchorCard.tsx';
 import type {
   DualBacktraceDrawerProps, DualBacktraceHelpExposure, DualBacktraceIndependentSuccess, DualBacktraceResult,
-  DualBacktraceSimilarMistake, DualBacktraceTarget, FaultMicrocardDrip, NearMissVerifyResult,
+  FaultMicrocardDrip, NearMissVerifyResult,
 } from './types.ts';
 
 const ERROR_STAGE_LABELS: Readonly<Record<string, string>> = {
@@ -26,63 +26,6 @@ function isSafeImageRef(ref: string | undefined): ref is string {
     trimmed &&
       (trimmed.startsWith('/') || trimmed.startsWith('https://') || trimmed.startsWith('http://') || trimmed.startsWith('blob:')),
   );
-}
-
-type NormalizableEntry = DualBacktraceEntryWire & {
-  readonly evidence: { readonly attemptId: string; readonly questionId: string; readonly helpExposure?: unknown };
-};
-
-function normalizeEntries<T extends NormalizableEntry>(rawList: unknown[] | null, requireUnassisted: boolean): T[] {
-  const items: T[] = [];
-  for (const item of rawList ?? []) {
-    if (!isRecord(item) || !isRecord(item.evidence) || !isRecord(item.inference)) continue;
-    const ev = item.evidence;
-    if (typeof ev.attemptId !== 'string' || typeof ev.questionId !== 'string') continue;
-    if (requireUnassisted && ev.helpExposure !== 'none' && ev.helpExposure !== 'unexposed') continue;
-    items.push({
-      ...(item as unknown as T),
-      inference: {
-        ...(item.inference as unknown as T['inference']),
-        matchBasis: Array.isArray(item.inference.matchBasis)
-          ? item.inference.matchBasis.filter((b): b is string => typeof b === 'string')
-          : [],
-      },
-    });
-  }
-  return items;
-}
-
-function normalizeFaultDrips(rawList: unknown): readonly FaultMicrocardDrip[] {
-  if (!Array.isArray(rawList)) return [];
-  return rawList.filter((item): item is FaultMicrocardDrip =>
-    isRecord(item) &&
-    typeof item.dripId === 'string' &&
-    typeof item.attemptId === 'string' &&
-    typeof item.questionId === 'string' &&
-    typeof item.conceptId === 'string' &&
-    typeof item.conceptTitle === 'string' &&
-    typeof item.caption === 'string' &&
-    (item.cardCount === 1 || item.cardCount === 2) &&
-    item.revocable === true &&
-    item.locksAdvancedTasks === false &&
-    item.autoWritesMastery === false,
-  );
-}
-
-function normalizeResult(raw: unknown): DualBacktraceResult | null {
-  if (!isRecord(raw)) return null;
-  const source = isRecord(raw.backtrace) ? raw.backtrace : isRecord(raw.dualBacktrace) ? raw.dualBacktrace : raw;
-  const rawMistakes = Array.isArray(source.similarMistakes) ? source.similarMistakes : null;
-  const rawSuccesses = Array.isArray(source.independentSuccesses) ? source.independentSuccesses : null;
-  if (!rawMistakes && !rawSuccesses) return null;
-  const drips = normalizeFaultDrips(source.faultMicrocardDrips);
-  return {
-    ...(isRecord(source.target) ? { target: source.target as DualBacktraceTarget } : {}),
-    similarMistakes: normalizeEntries<DualBacktraceSimilarMistake>(rawMistakes, false),
-    independentSuccesses: normalizeEntries<DualBacktraceIndependentSuccess>(rawSuccesses, true),
-    excludedRevokedCount: readSafeInt(source.excludedRevokedCount, 1) ?? 0,
-    ...(drips.length ? { faultMicrocardDrips: drips } : {}),
-  };
 }
 
 type SharedEvidence = {
@@ -142,16 +85,10 @@ function CardActions({ evidence, originLabel, paperId, questionId, defaultTitle,
 
 export function DualBacktraceDrawer({
   open, onClose, paperId, questionId, questionNumber, questionTitle,
-  initialData, endpoint, onCite, onNavigateQuestion,
+  attemptId, onCite, onNavigateQuestion, resource,
 }: DualBacktraceDrawerProps) {
-  const abortRef = useRef<AbortController | null>(null);
-  const hasInitialData = initialData !== undefined && initialData !== null;
-  const resolvedEndpoint =
-    endpoint ?? `/api/papers/${encodeURIComponent(paperId)}/items/${encodeURIComponent(questionId)}/backtrace`;
-
-  const [fetched, setFetched] = useState<DualBacktraceResult | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [unavailable, setUnavailable] = useState(false);
+  const { data, loading, refreshing, error, reload } = resource;
+  const unavailable = Boolean(error);
   const [nearMissBusy, setNearMissBusy] = useState(false);
   const [nearMissResult, setNearMissResult] = useState<NearMissVerifyResult | null>(null);
   const [nearMissError, setNearMissError] = useState<string | null>(null);
@@ -160,17 +97,13 @@ export function DualBacktraceDrawer({
   const [dripError, setDripError] = useState<string | null>(null);
   const [faultPatterns, setFaultPatterns] = useState<readonly FaultPatternWire[]>([]);
 
-  const targetKey = `${paperId}:${questionId}:${endpoint ?? ''}`;
+  const targetKey = `${paperId}:${questionId}:${attemptId ?? ''}`;
   const targetKeyRef = useRef(targetKey);
   targetKeyRef.current = targetKey;
   const pendingDripReqIdRef = useRef<Record<string, string>>({});
   const nearMissPendingReqIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    abortRef.current?.abort();
-    setFetched(null);
-    setUnavailable(false);
-    setLoading(false);
     setNearMissBusy(false);
     setNearMissResult(null);
     setNearMissError(null);
@@ -180,7 +113,7 @@ export function DualBacktraceDrawer({
     setFaultPatterns([]);
     pendingDripReqIdRef.current = {};
     nearMissPendingReqIdRef.current = null;
-  }, [paperId, questionId, endpoint]);
+  }, [paperId, questionId, attemptId]);
 
   const handleToggleDripRevoke = useCallback(async (drip: FaultMicrocardDrip) => {
     if (busyDripId) return;
@@ -246,42 +179,17 @@ export function DualBacktraceDrawer({
     }
   }, [nearMissBusy, paperId, questionId]);
 
-  const loadBacktrace = useCallback(async () => {
-    if (hasInitialData) return;
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setLoading(true);
-    setUnavailable(false);
-    try {
-      const body = await fetchOptionalJson(resolvedEndpoint, controller.signal);
-      if (controller.signal.aborted) return;
-      const normalized = normalizeResult(body);
-      setFetched(normalized);
-      setUnavailable(normalized === null);
-    } finally {
-      if (!controller.signal.aborted) setLoading(false);
-    }
-  }, [hasInitialData, resolvedEndpoint]);
-
-  useEffect(() => {
-    if (!open || hasInitialData) return;
-    void loadBacktrace();
-    return () => abortRef.current?.abort();
-  }, [open, hasInitialData, loadBacktrace]);
-
-  const data = useMemo(
-    () => (hasInitialData ? normalizeResult(initialData) : fetched),
-    [fetched, hasInitialData, initialData],
-  );
-
-  const similarMistakes = data?.similarMistakes ?? [];
-  const independentSuccesses = data?.independentSuccesses ?? [];
-  const faultMicrocardDrips = data?.faultMicrocardDrips ?? [];
+  const similarMistakes = (!error ? data?.similarMistakes : undefined) ?? [];
+  const independentSuccesses = (!error ? data?.independentSuccesses : undefined)?.filter(({ evidence }) =>
+    evidence.helpExposure === 'none' || evidence.helpExposure === 'unexposed') ?? [];
+  const faultMicrocardDrips = (!error ? data?.faultMicrocardDrips : undefined)?.filter(drip =>
+    drip.revocable === true && drip.locksAdvancedTasks === false && drip.autoWritesMastery === false) ?? [];
   const firstConceptId = faultMicrocardDrips[0]?.conceptId;
+  const authorized = data !== undefined && !error;
 
   useEffect(() => {
-    if (!open) return;
+    setFaultPatterns([]);
+    if (!open || !authorized) return;
     const controller = new AbortController();
     loadFaultPatterns(firstConceptId, controller.signal)
       .then(res => {
@@ -293,8 +201,8 @@ export function DualBacktraceDrawer({
         // Quietly ignore when fault-pattern route is absent or offline.
       });
     return () => controller.abort();
-  }, [open, firstConceptId]);
-  const excludedRevokedCount = data?.excludedRevokedCount ?? 0;
+  }, [open, authorized, firstConceptId]);
+  const excludedRevokedCount = !error ? (data?.excludedRevokedCount ?? 0) : 0;
   const bothEmpty = similarMistakes.length === 0 && independentSuccesses.length === 0;
   const headingLabel =
     questionNumber !== undefined
@@ -308,14 +216,12 @@ export function DualBacktraceDrawer({
       open={open}
       onClose={onClose}
       title={headingLabel}
-      subtitle={data ? `同类错法 ${similarMistakes.length} · 独立做对 ${independentSuccesses.length}` : '对照过去同类错因与成功先例'}
+      subtitle={data && !error ? `同类错法 ${similarMistakes.length} · 独立做对 ${independentSuccesses.length}` : '对照过去同类错因与成功先例'}
       mobileMode="bottom-sheet"
       headerActions={
-        !hasInitialData ? (
-          <Button variant="text" size="sm" disabled={loading} onClick={() => void loadBacktrace()}>
-            {loading ? '检索中…' : '刷新'}
-          </Button>
-        ) : undefined
+        <Button variant="text" size="sm" disabled={loading || refreshing} onClick={() => reload()}>
+          {loading || refreshing ? '检索中…' : '刷新'}
+        </Button>
       }
       footer={
         excludedRevokedCount > 0 ? (
@@ -325,7 +231,7 @@ export function DualBacktraceDrawer({
         ) : undefined
       }
     >
-      {faultPatterns.length > 0 && (
+      {authorized && faultPatterns.length > 0 && (
         <section className="wbv2-bt-channel" aria-label="安静抑制锚" style={{ display: 'grid', gap: '8px' }}>
           {faultPatterns.map(pattern => (
             <InhibitionAnchorCard key={pattern.id} pattern={pattern} compact />
@@ -335,13 +241,13 @@ export function DualBacktraceDrawer({
 
       {loading ? (
         <EmptyState compact title="正在检索历史对照…" description="正在比对过往同类错法与你独立做对的题目。" />
-      ) : unavailable || (bothEmpty && data !== null) ? (
+      ) : unavailable || (bothEmpty && data !== undefined) ? (
         <EmptyState
           compact
-          title={unavailable ? '暂未找到历史对照记录' : '还没有可对照的历史练习'}
+          title={unavailable ? '暂时无法读取历史对照' : '还没有可对照的历史练习'}
           description={
             unavailable
-              ? '这道题暂时没有历史对照记录；可以先看本题解析，或带题问同伴定位错因。'
+              ? '可以刷新重试，或先查看本题解析。'
               : '你在相同知识点下尚未积累可对照的练习记录。继续完成独立练习后，系统会自动汇聚对照。'
           }
         />
@@ -471,5 +377,29 @@ export function DualBacktraceDrawer({
         </section>
       )}
     </SideSheet>
+  );
+}
+
+/** Both review actions consume the same current, authorized backtrace read. */
+export function WorkbookBacktraceReview({ open, onClose, onOpen, ...props }: Omit<DualBacktraceDrawerProps, 'resource'> & {
+  onOpen: () => void;
+}) {
+  const { paperId, questionId, attemptId } = props;
+  const resource = useLiveResource<DualBacktraceResult>({
+    fetcher: signal => loadDualBacktrace(paperId, questionId, signal, attemptId),
+    watchDeletionWatermark: true, refreshOnFocus: true, keepStaleOnError: false,
+  });
+  const target = !resource.error ? resource.data?.target : undefined;
+  return (
+    <>
+      <div className="wbv2-variant-row">
+        <Button variant="tonal" size="sm" aria-haspopup="dialog" aria-expanded={open} onClick={onOpen}>
+          历史练习对照
+        </Button>
+      </div>
+      <AdversarialPracticeCard itemId={questionId} attemptId={attemptId}
+        questionId={target?.questionId} conceptId={target?.conceptIds?.[0]} />
+      <DualBacktraceDrawer {...props} open={open} onClose={onClose} resource={resource} />
+    </>
   );
 }

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { api, ApiError, formatLearnerError, requestId, type Settings } from './api';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from 'react';
+import { api, formatLearnerError, remember, remembered, requestId, type Settings } from './api';
 import { recordFromQuery, recordLabel } from './current-record';
 import { Icon } from './icons';
 import { chatRoute } from './model-route';
@@ -7,11 +7,10 @@ import { PageTitle, useResource } from './workspace';
 import { navigateSpa } from './shared/safe-navigation';
 import { prepClassroom, recentRooms, rejected, rememberRoom, roomPath, roomApi, type Classroom, type ClassroomWrite } from './classroom-contract';
 import { Dictation } from './classroom-voice';
-import {
-  builtInStudyMethodTemplates, loadSelectedStudyMethodTemplateId, loadStoredStudyMethodTemplates,
-  saveSelectedStudyMethodTemplateId, STUDY_METHOD_STEP_META, StudyMethodTemplateDrawer, type StudyMethodTemplate,
-} from './StudyMethodTemplateDrawer';
-import { Banner, Button, Chip, ConnectedGroup, Disclosure, EmptyState, isImeComposing, LoadingIndicator, SegmentedItem, SegmentedList, SurfaceCard, usePersistentDraft } from './ui';
+import { StudyMethodTemplateDrawer } from './StudyMethodTemplateDrawer';
+import { STUDY_METHOD_STEP_META, studyMethodPath, type StudyMethodTemplate } from './study-method-templates-model';
+import { observedDeletionWatermark, subscribeDeletionWatermark } from './deletion-watermark';
+import { Banner, Button, Chip, ConnectedGroup, Disclosure, EmptyState, isImeComposing, LoadingIndicator, SegmentedItem, SegmentedList, SurfaceCard, usePersistentDraft, useLiveResource } from './ui';
 import './classroom.css';
 
 const classroomTopics = [
@@ -57,8 +56,15 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
   const [preppingBg, setPreppingBg] = useState(false);
   const [prepNotice, setPrepNotice] = useState('');
   const [error, setError] = useState('');
-  const [methodTemplates, setMethodTemplates] = useState<readonly StudyMethodTemplate[]>(() => loadStoredStudyMethodTemplates());
-  const [selectedTemplateId, setSelectedTemplateId] = useState<string>(() => loadSelectedStudyMethodTemplateId());
+  const methods = useLiveResource<{ templates: readonly StudyMethodTemplate[] }>({
+    path: studyMethodPath, watchDeletionWatermark: true,
+  });
+  const [selectedTemplateId, selectTemplateId] = useState(() => remembered('study-method-selected:v1') ?? 'predict_counterexample_check');
+  const generation = useSyncExternalStore(subscribeDeletionWatermark, observedDeletionWatermark);
+  function selectTemplate(id: string) {
+    selectTemplateId(id);
+    remember('study-method-selected:v1', id);
+  }
   const [methodDrawerOpen, setMethodDrawerOpen] = useState(false);
   const activeClassrooms = useResource<ActiveClassrooms>('/classrooms?status=active');
   const serverHistory = useResource<ClassroomHistoryResponse>('/classrooms?limit=20');
@@ -80,11 +86,6 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
     };
   }, [busy]);
 
-  const selectedTemplate = useMemo(
-    () => methodTemplates.find(i => i.templateId === selectedTemplateId) ?? methodTemplates[0] ?? builtInStudyMethodTemplates[0]!,
-    [methodTemplates, selectedTemplateId],
-  );
-
   useEffect(() => {
     if (!from) return;
     const controller = new AbortController();
@@ -99,31 +100,24 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
     return () => controller.abort();
   }, [from]);
 
+  const selectedTemplate = methods.data?.templates.find(item => item.templateId === selectedTemplateId);
+  const missingSelectedTemplate = Boolean(selectedTemplateId && !selectedTemplate);
   const route = settings && chatRoute(settings, 'companion');
   const blocked = !route || (currentObject && !route.accountRevision);
   const onlyPrefix = classroomTopics.some(o => topic.trim() === o.prompt);
-  const canSubmit = !busy && !blocked && Boolean(topic.trim()) && !onlyPrefix;
+  const canSubmit = !busy && !blocked && (Boolean(pending) || !missingSelectedTemplate) && Boolean(topic.trim()) && !onlyPrefix;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (sending.current || !canSubmit) return;
     sending.current = true; setBusy(true); setError('');
     const baseBody = { requestId: requestId(), topic: topic.trim(), ...(minutes && { minutes: Number(minutes) }), ...(currentObject && { currentObject }), route };
-    const operation = pending ?? { path: '/classrooms', body: { ...baseBody, studyMethodTemplateId: selectedTemplate.templateId, studyMethodTemplateVersion: selectedTemplate.version } };
+    const operation = pending ?? { path: '/classrooms', body: { ...baseBody, ...(selectedTemplate && { studyMethodTemplateId: selectedTemplate.templateId, studyMethodTemplateVersion: selectedTemplate.version }) } };
     setPending(operation);
     const controller = new AbortController();
     startAbort.current = controller;
     try {
-      let room: Classroom;
-      try { room = await api<Classroom>(operation.path, { method: 'POST', body: operation.body, signal: controller.signal }); }
-      catch (first) {
-        if (controller.signal.aborted) throw first;
-        if (!pending && first instanceof ApiError && first.status === 400 && 'studyMethodTemplateId' in operation.body) {
-          const fallback: ClassroomWrite = { path: '/classrooms', body: baseBody };
-          setPending(fallback);
-          room = await api<Classroom>(fallback.path, { method: 'POST', body: fallback.body, signal: controller.signal });
-        } else throw first;
-      }
+      const room = await api<Classroom>(operation.path, { method: 'POST', body: operation.body, signal: controller.signal });
       rememberRoom(room.id, room.topic);
       clearTopicDraft();
       navigateSpa(roomPath(room.id), onNavigate);
@@ -269,18 +263,21 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
               <div className="classroom-method-head">
                 <div className="classroom-method-title-wrap">
                   <span className="classroom-method-kicker">本次课堂学法模板</span>
-                  <strong className="classroom-method-name">{selectedTemplate.name}</strong>
+                  <strong className="classroom-method-name">{selectedTemplate ? `${selectedTemplate.name} · v${selectedTemplate.version}` : selectedTemplateId ? '所选学法待核对' : '服务端默认学法'}</strong>
                 </div>
                 <Button variant="tonal" size="sm" disabled={!!pending} aria-haspopup="dialog" aria-expanded={methodDrawerOpen} onClick={() => setMethodDrawerOpen(true)}>
                   选择 / 编排学法
                 </Button>
               </div>
               <div className="smt-step-chain">
-                {selectedTemplate.steps.map((step, i) => <span key={step.stepId} className="smt-chain-pill">{i + 1}. {STUDY_METHOD_STEP_META[step.kind].label}</span>)}
+                {selectedTemplate?.steps.map((step, i) => <span key={step.stepId} className="smt-chain-pill">{i + 1}. {STUDY_METHOD_STEP_META[step.kind].label}</span>)}
               </div>
             </div>
             {route && <p className="classroom-route">本次使用的模型 · {route.model}</p>}
           </Disclosure>
+          {missingSelectedTemplate && <Banner tone="amber" action={<Button type="button" variant="text" onClick={() => setMethodDrawerOpen(true)}>选择学法</Button>}>
+            {methods.loading ? '正在核对所选学法。' : '暂时无法确认所选学法，请刷新模板库或明确选择默认学法。'}
+          </Banner>}
           {blocked && <Banner tone="amber">还没有可用的模型，请先在设置里连接一个模型。</Banner>}
           {error && <Banner tone="danger">{error}</Banner>}
           {busy && (
@@ -299,9 +296,15 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
         </form>
       </SurfaceCard>
 
-      <StudyMethodTemplateDrawer open={methodDrawerOpen} templates={methodTemplates} selectedTemplateId={selectedTemplate.templateId}
-        onSelectTemplate={t => { setSelectedTemplateId(t.templateId); saveSelectedStudyMethodTemplateId(t.templateId); }}
-        onTemplatesChange={setMethodTemplates} onClose={() => setMethodDrawerOpen(false)} />
+      {methodDrawerOpen && (
+        <StudyMethodTemplateDrawer key={generation} templates={methods.data?.templates ?? []} selected={selectedTemplate} useDefault={!selectedTemplateId}
+          onSelect={selectTemplate} onRefresh={() => methods.reload()} onClose={() => setMethodDrawerOpen(false)}
+          onReceipt={(id, template) => {
+            methods.replace({ templates: [...(methods.data?.templates ?? []).filter(item => item.templateId !== id), ...(template ? [template] : [])] });
+            if (!template && selectedTemplateId === id) selectTemplate('');
+          }}
+        />
+      )}
 
       <section className="classroom-room-list" aria-label="课堂记录">
         <h2>课堂记录</h2>

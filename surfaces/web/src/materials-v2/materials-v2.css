@@ -635,27 +635,6 @@
   .vc-error { flex-basis: 100%; margin: 0; font-size: var(--type-body-sm); color: var(--error); }
   .vc-list-hint { display: flex; flex-wrap: wrap; gap: 2px 10px; margin-top: 4px; font-size: var(--type-meta); }
 
-  /* ---------- 园艺待审箱紧凑样式 ---------- */
-  .mv2-garden-compact { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 9px 14px; border-radius: var(--shape-full); background: var(--surface-container-low); border: 1px solid var(--outline-variant); font-size: var(--type-body-sm); color: var(--on-surface-variant); }
-  .mv2-garden-compact-copy { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; color: var(--on-surface); }
-  .mv2-garden { display: grid; gap: 12px; padding: 16px 18px; border-radius: var(--shape-lg-inc); background: var(--surface-container-lowest); border: 1px solid color-mix(in srgb, var(--tertiary) 35%, var(--outline-variant)); box-shadow: var(--elevation-1); }
-  .mv2-garden-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-  .mv2-garden-title-group, .mv2-garden-body, .mv2-garden-preview, .mv2-garden-log-copy { display: grid; gap: 6px; min-width: 0; }
-  .mv2-garden-badges, .mv2-garden-head-actions, .mv2-garden-card-top, .mv2-garden-redirect, .mv2-garden-meta-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .mv2-garden-lamp { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: var(--shape-full); font-size: var(--type-meta); font-weight: 700; }
-  .mv2-garden-lamp-yellow { background: var(--tertiary-container); color: var(--on-tertiary-container); }
-  .mv2-garden-subtitle, .mv2-garden-card-summary, .mv2-garden-assurance, .mv2-garden-log-reason, .mv2-garden-footnote { margin: 0; font-size: var(--type-meta); line-height: 1.55; color: var(--on-surface-variant); }
-  .mv2-garden-list, .mv2-garden-log-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
-  .mv2-garden-card { display: grid; gap: 8px; padding: 14px 16px; border-radius: var(--shape-lg); background: var(--surface-container-low); border-inline-start: 4px solid var(--tertiary); }
-  .mv2-garden-card-title, .mv2-garden-log-title { margin: 0; font-size: var(--type-body); font-weight: 660; color: var(--on-surface); }
-  .mv2-garden-preview { padding: 10px 12px; border-radius: var(--shape-md); background: var(--surface-container-lowest); border: 1px solid var(--outline-variant); }
-  .mv2-garden-node { padding: 3px 9px; border-radius: var(--shape-sm); font-size: var(--type-meta); font-weight: 640; }
-  .mv2-garden-node-from { background: var(--tertiary-container); color: var(--on-tertiary-container); }
-  .mv2-garden-node-to { background: var(--secondary-container); color: var(--on-secondary-container); }
-  .mv2-garden-bullets { margin: 0; padding-inline-start: 18px; display: grid; gap: 4px; font-size: var(--type-meta); color: var(--on-surface); }
-  .mv2-garden-log-item { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border-radius: var(--shape-md); background: var(--surface-container-lowest); border: 1px solid var(--outline-variant); }
-  .mv2-garden-log-preview { margin: 0; font-size: var(--type-meta); color: var(--primary); font-weight: 600; }
-
   /* ---------- 三端严格断点：600px / 840px / 1200px ---------- */
   @media (min-width: 840px) {
     .mv2-stack[aria-label="我的试卷"] {

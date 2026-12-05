@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto';
+import { rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { createCredentialVault } from '@mangekyo/executor-connectors';
 import { lockLearner, type Db, type DbTransaction } from '../../kernel/src/host-api.ts';
 import type { ModelTask } from '@mangekyo/executor-llm-transport/routes';
+import { defaultTtsSettings, normalizeTtsSettings, type TtsStoredSettings } from '@mangekyo/executor-llm-transport';
 import { readJsonConfig, writeJsonConfig } from '@mangekyo/executor-llm-transport/local-config';
 import {
   completeReplacement, defaultStored as defaultProviderSettings, flatten, mergeSettings,
-  normalizeSaved, providerAccount, publicSettings, type ProviderAccount, type ProviderSettings,
+  normalizeSaved, providerAccount, publicSettings, type ProviderAccount, type ProviderSettings, type StoredSettings,
 } from '@mangekyo/executor-llm-transport/settings';
 import {
   autoAuthorizeActiveRoute, defaultStored as defaultWorkspaceAccess, normalizeStored as normalizeWorkspaceAccess,
@@ -32,6 +34,7 @@ type StoredProviderSecrets = {
   readonly providerKeys?: Record<string, string>;
   readonly exaApiKey?: string;
   readonly mcpTokens?: Record<string, string>;
+  readonly ttsApiKey?: string;
 };
 
 const settingsVault = () => {
@@ -50,52 +53,102 @@ function environmentExaApiKey() {
   return settingsVault().resolveSecretSync('connector:exa', 'apiKey', ['MANGEKYO_EXA_API_KEY', 'EXA_API_KEY']) || '';
 }
 
-async function readStored() {
+async function readStored(vault = settingsVault()) {
   const stored = await readJsonConfig(settingsFile(), defaultStored, normalizeSaved);
-  const secrets = settingsVault().getSync<StoredProviderSecrets>(SETTINGS_VAULT_NS);
-  if (!secrets) return stored;
+  const secrets = vault.getSync<StoredProviderSecrets>(SETTINGS_VAULT_NS);
+  if (!secrets) return { stored, ttsApiKey: '' };
   return {
-    ...stored,
-    exaApiKey: secrets.exaApiKey ?? stored.exaApiKey ?? '',
-    providers: stored.providers.map(p => ({ ...p, apiKey: secrets.providerKeys?.[p.id] ?? p.apiKey })),
-    mcpServers: stored.mcpServers.map(m => {
-      const token = secrets.mcpTokens?.[m.id] ?? m.token;
-      return token !== undefined ? { ...m, token } : m;
-    }),
+    ttsApiKey: secrets.ttsApiKey ?? '',
+    stored: {
+      ...stored,
+      exaApiKey: secrets.exaApiKey ?? stored.exaApiKey ?? '',
+      providers: stored.providers.map(p => ({ ...p, apiKey: secrets.providerKeys?.[p.id] ?? p.apiKey })),
+      mcpServers: stored.mcpServers.map(m => {
+        const token = secrets.mcpTokens?.[m.id] ?? m.token;
+        return token !== undefined ? { ...m, token } : m;
+      }),
+    },
   };
 }
 
 export async function loadSettings(task?: ModelTask): Promise<ProviderSettings> {
-  return flatten(await readStored(), task, environmentExaApiKey());
+  if (task === 'tts') return (await readSpeechSettings()).settings;
+  return flatten((await readStored()).stored, task, environmentExaApiKey());
 }
 
-let updating: Promise<unknown> = Promise.resolve();
+type SettingsVault = ReturnType<typeof settingsVault>;
+async function persist(vault: SettingsVault, next: StoredSettings, ttsApiKey: string) {
+  const providerKeys = Object.fromEntries(next.providers.filter(p => p.apiKey).map(p => [p.id, p.apiKey]));
+  const mcpTokens = Object.fromEntries(next.mcpServers.filter(m => m.token).map(m => [m.id, m.token!]));
+  vault.setSync(SETTINGS_VAULT_NS, {
+    providerKeys, mcpTokens,
+    ...(next.exaApiKey ? { exaApiKey: next.exaApiKey } : {}),
+    ...(ttsApiKey ? { ttsApiKey } : {}),
+  });
+  await writeJsonConfig(settingsFile(), {
+    version: 2,
+    ...next,
+    exaApiKey: '',
+    providers: next.providers.map(p => ({ ...p, apiKey: '' })),
+    mcpServers: next.mcpServers.map(({ token: _token, ...rest }) => rest),
+  });
+}
+
+function withSettingsWrite<T>(run: (vault: SettingsVault) => Promise<T>) {
+  const vault = settingsVault();
+  return vault.withLock(SETTINGS_VAULT_NS, () => run(vault));
+}
+
 export function saveSettings(input: Record<string, unknown>) {
-  const update = updating.then(async () => {
-    const prior = await readStored().catch((error) => {
+  return withSettingsWrite(async vault => {
+    const { stored, ttsApiKey } = await readStored(vault).catch(error => {
       if (!completeReplacement(input)) throw error;
-      return defaultStored();
+      return { stored: defaultStored(), ttsApiKey: vault.getSync<StoredProviderSecrets>(SETTINGS_VAULT_NS)?.ttsApiKey ?? '' };
     });
-    const next = mergeSettings(prior, input);
-    const providerKeys = Object.fromEntries(next.providers.filter(p => p.apiKey).map(p => [p.id, p.apiKey]));
-    const mcpTokens = Object.fromEntries(next.mcpServers.filter(m => m.token).map(m => [m.id, m.token!]));
-    settingsVault().setSync(SETTINGS_VAULT_NS, {
-      providerKeys,
-      ...(next.exaApiKey ? { exaApiKey: next.exaApiKey } : {}),
-      mcpTokens,
-    });
-    const sanitized = {
-      version: 2,
-      ...next,
-      exaApiKey: '',
-      providers: next.providers.map(p => ({ ...p, apiKey: '' })),
-      mcpServers: next.mcpServers.map(({ token: _token, ...rest }) => rest),
-    };
-    await writeJsonConfig(settingsFile(), sanitized);
+    const next = mergeSettings(stored, input);
+    await persist(vault, next, ttsApiKey);
     return publicSettings(flatten(next, undefined, environmentExaApiKey()));
   });
-  updating = update.catch(() => {});
-  return update;
+}
+
+async function readMigratedSpeechSettings(vault: SettingsVault) {
+  let state = await readStored(vault);
+  const legacyFile = process.env.MANGEKYO_TTS_SETTINGS_FILE?.trim() || join(dirname(settingsFile()), 'tts.json');
+  if (resolve(legacyFile) === resolve(settingsFile())) return state;
+  const legacy = await readJsonConfig<TtsStoredSettings | undefined>(legacyFile, () => undefined,
+    value => state.stored.tts ?? normalizeTtsSettings(value));
+  if (!legacy) return state;
+  const legacyVault = createCredentialVault({ dir: join(dirname(legacyFile), 'vault') });
+  if (!state.stored.tts) {
+    const key = legacyVault.getSync<{ apiKey?: unknown }>('cloud-tts')?.apiKey;
+    if (key !== undefined && typeof key !== 'string') throw new Error('旧语音凭据格式无效。');
+    state = {
+      stored: { ...state.stored, tts: legacy },
+      ttsApiKey: state.ttsApiKey || key?.trim() || '',
+    };
+    await persist(vault, state.stored, state.ttsApiKey);
+  }
+  legacyVault.deleteSync('cloud-tts');
+  await rm(legacyFile, { force: true });
+  return state;
+}
+
+export function readSpeechSettings() {
+  return withSettingsWrite(async vault => {
+    const { stored, ttsApiKey } = await readMigratedSpeechSettings(vault);
+    return { settings: flatten(stored, 'tts'), ttsApiKey };
+  });
+}
+
+export function updateSpeechSettings(update: (current: TtsStoredSettings, apiKey: string) =>
+  { tts: TtsStoredSettings; apiKey: string }) {
+  return withSettingsWrite(async vault => {
+    const { stored, ttsApiKey } = await readMigratedSpeechSettings(vault);
+    const next = update(stored.tts ?? defaultTtsSettings(), ttsApiKey);
+    const merged = { ...stored, tts: next.tts };
+    await persist(vault, merged, next.apiKey);
+    return { settings: flatten(merged, 'tts'), ttsApiKey: next.apiKey };
+  });
 }
 
 const accessFile = () => process.env.MANGEKYO_WORKSPACE_ACCESS_FILE || join(homedir(), '.config', 'mangekyo', 'workspace-access.json');

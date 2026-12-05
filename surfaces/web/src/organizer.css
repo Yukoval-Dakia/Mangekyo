@@ -83,67 +83,6 @@
     color: var(--on-error-container);
   }
 
-  .organizer-tasks {
-    list-style: none;
-    padding: 0;
-    display: grid;
-  }
-
-  .organizer-tasks li {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    min-width: 0;
-    padding: 10px 0;
-    border-bottom: 1px solid var(--outline-variant);
-  }
-
-  .organizer-tasks li:last-child { border-bottom: 0; }
-
-  .organizer-task-toggle {
-    display: grid;
-    place-items: center;
-    width: 44px;
-    height: 44px;
-    flex: none;
-    border: 1.5px solid var(--outline);
-    border-radius: var(--shape-full);
-    background: transparent;
-    color: var(--on-primary);
-    font-size: 18px;
-    font-weight: 720;
-  }
-
-  .organizer-task-toggle[aria-pressed='true'] {
-    border-color: var(--primary);
-    background: var(--primary);
-  }
-
-  .organizer-task-copy {
-    display: grid;
-    gap: 2px;
-    flex: 1;
-    min-width: 0;
-  }
-
-  .organizer-task-copy strong {
-    font-size: var(--type-body);
-    font-weight: 640;
-    overflow-wrap: anywhere;
-  }
-
-  .organizer-task-copy small {
-    color: var(--on-surface-variant);
-    font-size: var(--type-meta);
-  }
-
-  .organizer-tasks .is-done .organizer-task-copy strong {
-    color: var(--on-surface-variant);
-    text-decoration: line-through;
-  }
-
-  .organizer-task-action { flex: none; }
-
   .organizer-empty,
   .organizer-empty-text {
     padding: 16px 0;
@@ -354,15 +293,6 @@
   @media (max-width: 599px) {
     .organizer-card {
       padding: 16px;
-    }
-
-    .organizer-tasks li {
-      align-items: flex-start;
-      flex-wrap: wrap;
-    }
-
-    .organizer-task-action {
-      margin-inline-start: 56px;
     }
 
     .organizer-list-heading,

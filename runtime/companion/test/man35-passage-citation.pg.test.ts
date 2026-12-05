@@ -49,13 +49,13 @@ studioPgTest('MAN-35 fixed passage refs and learner annotations', async db => {
   await saveBusAnnotation(db, { requestId: 'man35-note-04', sourceId: created.id, ref: issued.ref, kind: 'highlight' });
   await mutateFactAccess(db, created.id, { purpose: ['storage'] });
   expect(await resolveBusPassage(db, issued.ref)).toEqual({ hidden: true, reason: 'revoked' });
-  expect(await listBusAnnotations(db, created.id)).toEqual({ hidden: true, reason: 'revoked', items: [] });
-  await expect(issueBusCitation(db, { id: created.id, quote: '重复句。', occurrenceIndex: 0 })).rejects.toMatchObject({ reason: 'purpose' });
+  expect(await listBusAnnotations(db, created.id)).toMatchObject({ hidden: false, sourceId: created.id, items: [expect.objectContaining({ sourceId: created.id, kind: 'highlight' })] });
+  await expect(issueBusCitation(db, { id: created.id, quote: '重复句。', occurrenceIndex: 0 })).rejects.toMatchObject({ status: 403, responseCode: 'storage_only' });
   const intake = openIntake(db, capture, content);
   const scan = await intake.capturePages({ requestId: 'man35-scan', deletionWatermark: '0', purposePreset: 'save_only', pages: [{ filename: 'page.png', declaredType: 'image/png', bytes: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC', 'base64') }] });
   const scanId = 'id' in scan ? String(scan.id) : '';
   const scanRev = 'revision' in scan ? Number(scan.revision) : 1;
   const saveOnly = await issueBusCitation(db, { id: scanId, rev: scanRev, page: 1, granularity: 'passage' }).catch((error: unknown) => error);
-  expect(saveOnly).toMatchObject({ reason: 'purpose' });
+  expect(saveOnly).toMatchObject({ status: 403, responseCode: 'storage_only' });
   expect(saveOnly).not.toMatchObject({ ref: expect.any(String) });
 });

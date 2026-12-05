@@ -5,8 +5,9 @@ import { createCommandReadContext, factId } from '../../../kernel/src/host-api.t
 import { createPgliteDb } from '../../../kernel/src/db/pglite.ts';
 import { applyKernelSchema } from '../../../kernel/src/schema.ts';
 import { acknowledgeStartedWork, relayPending } from '../../../kernel/src/work/index.ts';
+import { recordCompletedEffect } from '../../../kernel/src/work/effects.ts';
 import { responseFrame } from '../../../executors/teaching/test/chat.ts';
-import { confirmedTeachingMethod, studioLearner } from '../../host-core/identity.ts';
+import { confirmedTeachingMethod, stableId, studioLearner } from '../../host-core/identity.ts';
 import { openIntake, type IntakeMetadata } from '../../host-core/intake.ts';
 import { intakeIdFor } from '../../host-core/intake-lifecycle.ts';
 import { attachmentCurrent } from '../../host-core/reading.ts';
@@ -81,10 +82,27 @@ it('upgrades retained originals once and protects private annotations and one-tu
     const resolveOwn = () => api('GET', '/api/bus/own-anchors?ref=' + encodeURIComponent(anchor.body.ref));
     expect((await resolveOwn()).body).toMatchObject({ hidden: false, passage: { quote } });
     expect((await api('GET', '/api/bus/resolve?ref=' + encodeURIComponent(anchor.body.ref))).body.hidden).toBe(true);
-    expect((await api('POST', '/api/bus/annotations', { sourceId: text.id, ref: anchor.body.ref, kind: 'note',
-      note: '私有批注', requestId: 'private-ann' })).body.ok).toBe(true);
+    const note = { sourceId: text.id, ref: anchor.body.ref, kind: 'note', note: '私有批注', requestId: 'private-ann' };
+    const legacyId = stableId('legacy-annotation', text.id);
+    const time = new Date().toISOString();
+    const legacy = { ...note, annotationId: legacyId, rev: anchor.body.rev, anchor: {},
+      createdAt: time, updatedAt: time };
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
+      ownerKind: 'session', ownerId: stableId('bus-passage-annotations-v1', studioLearner),
+      label: 'bus-passage-annotation', stepKey: 'ann:private-ann:' + legacyId, input: legacy, result: legacy,
+    })));
     const annotations = () => api('GET', '/api/bus/annotations?sourceId=' + text.id);
     expect((await annotations()).body.items).toMatchObject([{ quote, note: '私有批注' }]);
+    const addNote = (body: Record<string, unknown>) => api('POST', '/api/bus/annotations', body);
+    expect((await addNote(note)).body).toMatchObject({ ok: true, replayed: true, annotation: { id: legacyId } });
+    expect((await addNote({ ...note, note: '同 ID 异内容' })).status).toBe(409);
+    const updated = { ...note, annotationId: legacyId, requestId: 'edit-ann-1' };
+    const edits = await Promise.all([addNote(updated), addNote(updated)]);
+    expect(edits.map(edit => edit.status)).toEqual([201, 201]);
+    expect(edits.map(edit => (edit.body as { replayed?: boolean }).replayed).sort()).toEqual([false, true]);
+    const privateFact = await db.query("SELECT purpose,current_rev FROM facts WHERE id=$1", [legacyId]);
+    expect(privateFact.rows).toEqual([{ purpose: ['storage'], current_rev: 2 }]);
+    expect((await db.query("SELECT 1 FROM effects WHERE label='bus-passage-annotation'")).rowCount).toBe(0);
     const citation = (rev: number) => api('POST', '/api/bus/citations/issue', { ...target, rev });
     expect((await citation(text.revision)).status).toBe(403);
 
@@ -129,7 +147,8 @@ it('upgrades retained originals once and protects private annotations and one-tu
       expectedRev: (await intake.metadata(text.id)).revision, requestId: 'erase-selected' });
     expect((await annotations()).body.items).toEqual([]);
     expect((await resolveOwn()).body.hidden).toBe(true);
-    expect((await db.query("SELECT 1 FROM effects WHERE label='bus-passage-annotation' AND owner_id=$1", [text.id])).rowCount).toBe(0);
+    expect((await db.query("SELECT 1 FROM fact_revs WHERE fact_id=$1", [legacyId])).rowCount).toBe(0);
+    expect((await db.query("SELECT 1 FROM commands WHERE input #>> '{input,data,annotationId}'=$1", [legacyId])).rowCount).toBe(0);
   } finally {
     await http.close();
     await model.close();

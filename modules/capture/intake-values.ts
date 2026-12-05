@@ -303,10 +303,7 @@ function mediaType(input: unknown): IntakeMediaType {
 }
 
 export function intakeFilename(value: unknown) {
-  let name = typeof value === 'string' ? value : '';
-  name = name.replace(/\\/g, '/').split('/').at(-1) ?? '';
-  name = name.replace(/[\u0000-\u001f\u007f]/g, '').trim();
-  return name.slice(0, 180).toWellFormed();
+  return typeof value === 'string' && value !== '' ? originalName(value) : '';
 }
 
 export function intakeTitle(value: unknown, fallback: string) {
@@ -321,18 +318,15 @@ export const learnerNoteLimit = 240;
 
 /** Learner verbatim note: preserved exactly as written, never merged into the title. */
 export function learnerNoteText(value: unknown): string {
-  if (typeof value !== 'string') throw new Error('学习者备注必须是文本。');
-  const note = value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, learnerNoteLimit).toWellFormed();
-  if (!note) throw new Error('学习者备注不能为空。');
-  return note;
+  return text(value, '学习者备注', learnerNoteLimit);
 }
 
 function originalName(input: unknown): string {
-  const name = text(input, '原件名称', 180, true);
-  if (!name.trim() || /[\u0000-\u001f\u007f/\\:*?"<>|]/.test(name)) {
+  const name = text(input, '原件名称', 180);
+  if (name === '.' || name === '..' || name.includes('/')) {
     throw new Error('原件名称包含无效字符。');
   }
-  return name.trim();
+  return name;
 }
 
 function size(input: unknown): number {

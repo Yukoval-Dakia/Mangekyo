@@ -443,7 +443,7 @@ export function extractMaintenanceInputFromFlow(
         ...(accessEpoch ? { accessEpoch } : {}),
         title: flow.identity.title,
         ...(summary ? { summary } : {}),
-        masteryLevel: flow.mastery.level,
+        masteryLevel: 'unknown',
         attemptCount: flow.attempts.length,
         errorStages,
         linkedQuestionCount: (snap.neighborsById.get(fact.id) ?? []).filter(edge => {

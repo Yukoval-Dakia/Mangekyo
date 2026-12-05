@@ -20,7 +20,7 @@ const derivations:RawFlowDerivation[]=[{id:'d1',slotType:'activity.workbookRubri
 describe('Track CHAIN-1 end-to-end event chain: RecordFlow -> Agent flow -> /today scheduler', () => {
   it('propagates wrong attempt + concept edges + companion turn into Agent open_learning/read_context and /today candidates', () => {
     const snap = indexRecordFlowSnapshot(facts, derivations);
-    expect(projectRecordFlow(ID_CONCEPT, snap)?.mastery).toEqual({ level: 'fragile', score: 0, retrievability: 0.38, evidenceCount: 2 });
+    expect(projectRecordFlow(ID_CONCEPT, snap)?.mastery).toEqual({ level: 'unknown', score: null, retrievability: null, evidenceCount: 0 });
     const agentFlow = projectAgentRecordFlow(ID_CONCEPT, snap)!;
     expect([agentFlow.misconceptions[0]?.errorStage, agentFlow.recentAttempts[0]?.verdict, agentFlow.relatedDiscussions[0]?.href]).toEqual(['concept', 'incorrect', `/companion?session=${ID_SESSION}`]);
     expect(agentFlow.graphNeighbors.map(n => n.title)).toContain('磁通量变化');

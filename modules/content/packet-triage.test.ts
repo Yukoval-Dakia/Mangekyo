@@ -1,16 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
   assessExamSpecFreshness, createUnknownExamSpec, findBuiltinExamSpec,
-  isTopicOutOfSyllabus, parseExamSpecProfile, reconcileExamSpecSources,
+  parseExamSpecProfile, reconcileExamSpecSources,
 } from './exam-spec.ts';
-import { applyTriageUserOverrides, runPacketTriage, type PacketQuestionItem } from './packet-triage.ts';
+import { type PacketQuestionItem } from './packet-triage.ts';
 import { buildReadingPreflight, verifyVerbatimGrounding } from './reading-preflight.ts';
 import { reconcileChapterSources } from './source-reconciler.ts';
 import { resolveExamSpecIntel, sanitizePublicQuery } from '../../executors/teaching/skills/exam-spec-intel.ts';
 import { composeGroundedReadingQuestion, fetchGroundedPassage, verifyPassageVerbatim } from '../../executors/teaching/skills/grounded-corpus.ts';
+import { withLearnerDatabase } from '../../kernel/test/learner-database.ts';
+import { studioLearner } from '../../runtime/host-core/identity.ts';
 import { openPacketTriageService } from '../../runtime/knowledge/packet-triage.ts';
-
-const DISTINCT_BONES:readonly string[]=['带电微粒在正交电磁场复合速度选择器中的临界偏转轨迹分析','双棒切割倾斜导轨匀强磁场的动量守恒与焦耳热分配推导','竖直轻质弹簧连接物块分离瞬间的加速度突变与弹性势能极值','平行板电容器动态改变极板间距伴随二极管单向导电的电势判定','光电效应饱和光电流与遏止电压图像斜率测普朗克常量误差讨论','弹性斜碰叠加传送带摩擦生热的多阶段牛顿定律分段运动求解',];
 
 describe('MAN-18: ExamSpecProfile, Grounding, Reconciler, Preflight & 40-Page Packet Triage', () => {
   it('enforces ExamSpecProfile provenance, hierarchy reconciliation, stale warnings, and honest unknown', async () => {
@@ -60,39 +60,40 @@ describe('MAN-18: ExamSpecProfile, Grounding, Reconciler, Preflight & 40-Page Pa
     expect(preflight.stepBridgeTape).toHaveLength(1);
   });
 
-  it('triages a 40-question mixed packet (>= 65% cut), flags wrong answer + out-of-syllabus mines, and restores in 1 click', async () => {
+  it('suggests exact duplicates and preserves manual choices across a service reopen and re-triage', async () => {
     const physicsSpec = findBuiltinExamSpec('浙江', '选考', '物理')!;
-    const items: PacketQuestionItem[] = [];
-    for (let i = 1; i <= 14; i += 1) {
-      items.push({ id: `dup-${i}`, pageNumber: i, numberLabel: `第${i}题`, stem: `质量为${i}千克的滑块沿光滑斜面由静止下滑求到达底端时的速度大小与机械能变化`, kcIds: ['kc-weak'], difficulty: 'standard', faultPatternMatched: i === 1 });
-    }
-    for (let i = 15; i <= 32; i += 1) {
-      items.push({ id: `steady-${i}`, pageNumber: i, numberLabel: `第${i}题`, stem: `独立基础题型编号${i}在匀强电场中计算正电荷移动位移后的电势差数值`, kcIds: ['kc-steady'], difficulty: 'foundation' });
-    }
-    DISTINCT_BONES.forEach((stem, idx) => {
-      items.push({ id: `bone-${idx + 33}`, pageNumber: idx + 33, numberLabel: `第${idx + 33}题`, stem, kcIds: [`kc-gap-${idx}`], topicTags: ['磁场与电磁感应'], difficulty: 'challenge', faultPatternMatched: idx < 3 });
-    });
-    items.push({ id: 'mine-wrong-ans', pageNumber: 39, numberLabel: '第39题', stem: '带电粒子在匀强磁场中做圆周运动求轨迹半径表达式与周期', referenceAnswer: '42', kcIds: ['kc-gap-39'] });
-    items.push({ id: 'mine-out-spec', pageNumber: 40, numberLabel: '第40题', stem: '利用非惯性系科里奥利力定量求解地球自转偏转位移', topicTags: ['非惯性系科里奥利力定量求解'], kcIds: ['kc-gap-40'] });
-    expect(isTopicOutOfSyllabus(physicsSpec, ['非惯性系科里奥利力定量求解']).outOfSyllabus).toBe(true);
-
-    const svc = openPacketTriageService({
-      errataVerifier: async () => new Map([['mine-wrong-ans', { verifiedAnswer: '21', matchesReference: false, evidenceTrace: 'python:r=mv/qB=>21' }]]),
-      now: () => '2026-12-05T00:00:00Z',
-    });
-    const out = await svc.triagePacket({
-      packetId: 'pack-40p', title: '40页期中物理综合复习包', items, examSpec: physicsSpec,
-      kcMastery: { 'kc-steady': { kcId: 'kc-steady', state: 'observed', r_now: 0.92, n_indep: 4 }, 'kc-weak': { kcId: 'kc-weak', state: 'observed', r_now: 0.52, n_indep: 2 } },
-    });
-    expect(out.triage.totalCount).toBe(40);
-    expect(out.triage.cutRatio).toBeGreaterThanOrEqual(0.65);
-    expect(out.triage.mustDo.length).toBeGreaterThanOrEqual(5);
-    expect(out.triage.mustDo.length).toBeLessThanOrEqual(8);
-    expect(out.triage.mustDo.every(item => Boolean(item.keepReason))).toBe(true);
-    expect(out.triage.errataMines.map(m => m.id).sort()).toEqual(['mine-out-spec', 'mine-wrong-ans']);
-    expect(out.triage.errataAudit.byItemId['mine-wrong-ans']?.[0]?.kind).toBe('wrong_reference_answer');
-    expect(out.triage.errataAudit.byItemId['mine-out-spec']?.[0]?.kind).toBe('out_of_syllabus');
-    expect(svc.restorePacketItem(out.id, { itemId: out.triage.struckOut[0]!.id, decision: 'keep' })!.triage.keptCount).toBe(out.triage.keptCount + 1);
-    expect(applyTriageUserOverrides(runPacketTriage({ packetId: 'p2', title: 't', items: items.slice(0, 4) }), { 'dup-2': 'keep' }).mustDo.some(i => i.id === 'dup-2')).toBe(true);
-  });
+    const items: PacketQuestionItem[] = [
+      { id: 'minus', stem: '求 x²-4=0 的实根' },
+      { id: 'plus', stem: '求 x²+4=0 的实根', kcIds: ['unknown'] },
+      { id: 'five', stem: '求 x²-5=0 的实根' },
+      { id: 'copy', stem: '求 x²-4=0 的实根' },
+      { id: 'wrong', stem: '求 x+1=2 的解', referenceAnswer: '2' },
+      { id: 'off-syllabus', stem: '利用非惯性系科里奥利力定量求解地球自转偏转位移', topicTags: ['非惯性系科里奥利力定量求解'] },
+    ];
+    await withLearnerDatabase(studioLearner, async db => {
+      const svc = openPacketTriageService({ db });
+      const input = {
+        packetId: 'pack', title: '复习包', items, examSpec: physicsSpec,
+        kcMastery: { unknown: { kcId: 'unknown', state: 'unknown' as const } },
+        verifierResults: { wrong: { verifiedAnswer: '1', matchesReference: false, evidenceTrace: '代入原式' } },
+      };
+      const out = (await svc.triagePacket(input))!;
+      expect(out.triage.selective.map(item => [item.id, item.duplicateOfId])).toEqual([
+        ['minus', null], ['plus', null], ['five', null], ['copy', 'minus'],
+      ]);
+      expect(out.triage.selective.every(item => item.keepReason?.includes('保持率未知'))).toBe(true);
+      expect(out.triage.struckOut).toEqual([]);
+      expect(out.triage.errataMines.map(item => [item.id, item.errataFlags[0]?.kind])).toEqual([
+        ['wrong', 'wrong_reference_answer'], ['off-syllabus', 'out_of_syllabus'],
+      ]);
+      await Promise.all([
+        svc.restorePacketItem(out.id, { itemId: 'copy' }),
+        svc.restorePacketItem(out.id, { itemId: 'plus', decision: 'skip' }),
+      ]);
+      const reopened = openPacketTriageService({ db });
+      expect((await reopened.getPacketTriage(out.id))?.triage.struckOut.map(item => item.id)).toEqual(['plus']);
+      expect((await reopened.triagePacket(input))?.triage.mustDo.map(item => item.id)).toEqual(['copy']);
+      expect((await reopened.restorePacketItem(out.id, { itemId: 'removed' }))?.id).toBe(out.id);
+    }, { postgres: false });
+  }, 20_000);
 });

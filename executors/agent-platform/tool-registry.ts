@@ -1,6 +1,4 @@
 import { createHash } from 'node:crypto';
-import type { FunctionCall } from '@mangekyo/executor-llm-transport';
-import { extractJsonObject } from './json-repair.ts';
 import { isRecord, safeSlice } from './sanitize-kit.ts';
 
 export type ToolAccess = 'read' | 'serial' | readonly string[];
@@ -738,11 +736,10 @@ export function createRecoveryGuard(registry?: ToolRegistry) {
 
   return {
     async run<T extends { content: string; summary?: string }>(
-      call: FunctionCall,
+      name: string,
+      parsedArgs: Record<string, unknown>,
       invoke: () => Promise<T>,
     ): Promise<T> {
-      const name = call.function.name;
-      const parsedArgs = extractJsonObject(call.function.arguments) ?? {};
       const id = `${name}:${targetFor(name, parsedArgs)}`;
       const anyTarget = `${name}:`;
       const offeredKey = offered.has(id) ? id : id !== anyTarget && offered.has(anyTarget) ? anyTarget : id;

@@ -259,66 +259,6 @@ dialog.settings-dialog[open]::backdrop,
   box-shadow: var(--shadow-sm);
 }
 
-/* Split Button：主动作胶囊 + 2px 内接缝次钮 */
-.m3e-split-btn {
-  display: inline-flex;
-  align-items: stretch;
-  gap: 2px;
-  max-width: 100%;
-}
-
-.m3e-split-btn > * {
-  border-radius: 6px;
-  transition:
-    border-radius var(--duration-spatial-fast) var(--m3e-spring-spatial-fast),
-    transform var(--duration-spatial-fast) var(--m3e-spring-spatial-fast),
-    background-color var(--duration-short) var(--m3e-spring-effects-fast),
-    color var(--duration-short) var(--m3e-spring-effects-fast);
-}
-
-.m3e-split-btn > *:first-child {
-  border-start-start-radius: var(--radius-pill);
-  border-end-start-radius: var(--radius-pill);
-}
-
-.m3e-split-btn > *:last-child {
-  border-start-end-radius: var(--radius-pill);
-  border-end-end-radius: var(--radius-pill);
-}
-
-.m3e-split-btn > *:hover:not(:disabled),
-.m3e-split-btn > *:focus-visible {
-  border-radius: var(--radius-md);
-}
-
-.m3e-split-btn > *:active:not(:disabled) {
-  border-radius: var(--radius-xs);
-  transform: scale(0.985);
-}
-
-/* Floating Toolbar：浮空胶囊 + 高容器面 + 柔影 + 磨砂 */
-.m3e-floating-bar {
-  position: sticky;
-  inset-block-end: 14px;
-  inset-inline: 0;
-  z-index: 20;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  width: fit-content;
-  max-width: calc(100% - 8px);
-  margin-inline: auto;
-  padding: 7px 9px;
-  border-radius: var(--radius-pill);
-  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
-  background: color-mix(in srgb, var(--surface-container-high) 86%, transparent);
-  box-shadow: var(--shadow);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  flex-wrap: wrap;
-}
-
 /* Expressive Segmented List：22px 首尾圆角 + 3px 组内接缝 */
 .m3e-seg-list {
   display: grid;
@@ -410,77 +350,6 @@ dialog.settings-dialog[open]::backdrop,
 
 .m3e-tonal-chip--quiet {
   background: var(--surface-container);
-}
-
-/* SVG 进度环：currentColor 与 surface 变量描边 */
-.m3e-ring {
-  --m3e-ring-size: 44px;
-  --m3e-ring-track: color-mix(in srgb, var(--ink) 12%, transparent);
-  --m3e-ring-fill: var(--primary);
-  width: var(--m3e-ring-size);
-  height: var(--m3e-ring-size);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  position: relative;
-  flex: none;
-}
-
-.m3e-ring svg {
-  width: 100%;
-  height: 100%;
-  transform: rotate(-90deg);
-}
-
-.m3e-ring-track {
-  fill: none;
-  stroke: var(--m3e-ring-track);
-  stroke-width: 5;
-}
-
-.m3e-ring-fill {
-  fill: none;
-  stroke: var(--m3e-ring-fill);
-  stroke-width: 5;
-  stroke-linecap: round;
-  transition: stroke-dashoffset var(--duration-spatial) var(--m3e-spring-spatial-default);
-}
-
-.m3e-ring-label {
-  position: absolute;
-  inset: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 11px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink);
-}
-
-/* 分段进度条：多段容器色阶 */
-.m3e-meter {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  width: 100%;
-}
-
-.m3e-meter > * {
-  height: 6px;
-  border-radius: var(--radius-pill);
-  flex: 1 1 auto;
-  min-width: 0;
-  background: var(--surface-container-highest);
-  transition: background-color var(--duration-short) var(--m3e-spring-effects-fast);
-}
-
-.m3e-meter > [data-active="true"] {
-  background: var(--primary);
-}
-
-.m3e-meter > [data-tone="amber"][data-active="true"] {
-  background: var(--m3e-amber);
 }
 
 /* Agent 实时思考 + Tool-Call 过程：生成中脉冲 + 完成后 Tonal 折叠条 */
@@ -682,11 +551,8 @@ dialog.settings-dialog[open]::backdrop,
   .m3e-disclosure-trigger,
   .m3e-disclosure-chevron,
   .m3e-btn-group > *,
-  .m3e-split-btn > *,
   .m3e-seg-item,
   .m3e-tonal-chip,
-  .m3e-ring-fill,
-  .m3e-meter > *,
   .agent-step,
   .agent-done-toggle,
   .agent-done-toggle svg {

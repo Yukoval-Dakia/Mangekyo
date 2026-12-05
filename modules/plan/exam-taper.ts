@@ -37,7 +37,7 @@ function eligible(policy: ExamTaperPolicy, candidate: PlanCandidate) {
     (!policy.scope.length || policy.scope.includes(candidate.topic));
 }
 
-export function isExamTaperReview(policy: ExamTaperPolicy, candidate: PlanCandidate) {
+export function permitsExamTaperSuggestion(policy: ExamTaperPolicy, candidate: PlanCandidate) {
   return policy.practice === 'old-gaps' && eligible(policy, candidate) && candidate.kind === 'review' &&
     (candidate.pendingCorrection !== undefined || candidate.examPrep?.kind === 'first-aid');
 }

@@ -18,24 +18,11 @@ describe('today builtin start and next-day continuity', () => {
     expect(buildTodayContinuity(1, [completion], undefined)).toBeNull();
   });
 
-  it('lets explicit ad-hoc duration/mode override an expired daily window while keeping default strict and rest respected', () => {
-    const candidate:PlanCandidate={id:'concept:phys-1@1',title:'牛顿定律摸底',topic:'力学',kind:'probe',minutes:3,durationBasis:'估算',input:'tap',open:{kind:'activity',id:'phys-1',rev:1},reason:'摸底检查',evidence:['graph/phys-1'],delayImpact:'推迟摸底',};
-    const base={now:'2026-12-03T13:05:00.000Z',timeZone:'Asia/Tokyo',includeBuiltinPacks:false,constraints:{budget_min:null,locks:[],deadlines:[]},rules:[{kind:'window'as const,weekday:null,start:1290,end:1320}],candidates:[candidate],};
-    const strict = planToday(base);
-    expect(strict.budgetMinutes).toBe(0);
-    expect(strict.items).toHaveLength(0);
-
-    const adhoc15 = planToday({ ...base, duration: '15min' });
-    expect(adhoc15.budgetMinutes).toBe(15);
-    expect(adhoc15.items.map((i) => i.candidate.id)).toEqual(['concept:phys-1@1']);
-
-    const oneHand = planToday({ ...base, mode: 'one-hand' });
-    expect(oneHand.budgetMinutes).toBe(3);
-    expect(oneHand.items.map((i) => i.candidate.id)).toEqual(['concept:phys-1@1']);
-
-    const rested=planToday({...base,duration:'15min',rules:[...base.rules,{kind:'rest'as const,date:'2026-12-03'}],});
-    expect(rested.budgetMinutes).toBe(0);
-    expect(rested.items).toHaveLength(0);
+  it('keeps an expired window closed for duration and one-hand presets', () => {
+    const base={now:'2026-12-03T13:05:00.000Z',timeZone:'Asia/Tokyo',constraints:{budget_min:null,locks:[],deadlines:[]},rules:[{kind:'window'as const,weekday:null,start:1290,end:1320}],candidates:[]};
+    for (const preset of [{}, { duration: '15min' as const }, { mode: 'one-hand' as const }]) {
+      expect(planToday({ ...base, ...preset })).toMatchObject({ budgetMinutes: 0, items: [] });
+    }
   });
 });
 
@@ -50,6 +37,8 @@ describe('7–14d zero-debt re-entry (MAN-34)', () => {
     expect(plan.items).toHaveLength(1);
     expect(plan.items[0]?.candidate.id).toBe('s1');
     expect(plan.items[0]?.candidate.minutes).toBeLessThanOrEqual(8);
+    const brief = planToday({ ...base, candidates: [mk('fallback', 'review', 9)], reducedPressure: true });
+    expect([brief.items, brief.manualItems[0]?.candidate.minutes, brief.reentryConstraint?.maxMinutes]).toEqual([[], 9, 9]);
     // Probe never becomes the forced first-day item without explicit opt-in.
     const probeOnly=planToday({...base,candidates:[probe,long]});
     expect(probeOnly.items.every((i)=>i.candidate.kind!=='probe')).toBe(true);

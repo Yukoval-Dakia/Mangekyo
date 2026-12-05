@@ -389,7 +389,7 @@ function App() {
     </Suspense>
   );
   else if (path === '/intake') content = (
-    <IntakeSurface onNavigate={navigate} onMaterialSaved={library.reload} />
+    <IntakeSurface onNavigate={navigate} library={library} />
   );
   else if (path === '/review') content = <Mistakes onNavigate={navigate} />;
   else if (path === '/papers/issued') content = <IssuedPapers />;

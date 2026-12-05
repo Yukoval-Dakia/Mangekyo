@@ -22,6 +22,7 @@ export const taskRoutingPolicies: Readonly<Record<ModelTask, TaskRoutingPolicy>>
   authoring: { effortCeiling: 'high', requires: {} },
   vision: { effortCeiling: 'medium', requires: { vision: true } },
   background: { effortCeiling: 'low', requires: {} },
+  tts: { effortCeiling: 'low', requires: {} },
 };
 
 const effortOrder = ['default', 'low', 'medium', 'high', 'xhigh', 'max'] as const;

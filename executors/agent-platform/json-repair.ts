@@ -104,15 +104,15 @@ export function repairInvalidJsonEscapes(raw: string): string {
 }
 
 function stripThinkAndWhitespace(raw: string): string {
-  return raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  return raw.trim().replace(/^(?:<think>[\s\S]*?<\/think>\s*)+/i, '');
 }
 
 function tryParseJson(candidate: string): unknown | undefined {
   try {
-    return JSON.parse(repairInvalidJsonEscapes(candidate));
+    return JSON.parse(candidate);
   } catch {
     try {
-      return JSON.parse(candidate);
+      return JSON.parse(repairInvalidJsonEscapes(candidate));
     } catch {
       return undefined;
     }
@@ -160,40 +160,35 @@ function scanBalancedJson(source: string, allowArray: boolean): unknown | undefi
   return undefined;
 }
 
-/** Extract any JSON value (object, array, primitive) from LLM text with <think>, Markdown fence, and LaTeX escape repair. */
-export function extractJsonValue(raw: string): unknown | null {
-  const cleaned = stripThinkAndWhitespace(raw);
-  if (!cleaned) return null;
+function extractJson(raw: string, accept: (value: unknown) => boolean, allowArray: boolean): unknown {
+  try {
+    const value: unknown = JSON.parse(raw);
+    return accept(value) ? value : null;
+  } catch {
+    const cleaned = stripThinkAndWhitespace(raw);
+    if (!cleaned) return null;
+    const direct = tryParseJson(cleaned);
+    if (accept(direct)) return direct;
 
-  const direct = tryParseJson(cleaned);
-  if (direct !== undefined) return direct;
-
-  const fenceMatch = /```(?:json|JSON)?\s*([\s\S]*?)\s*```/i.exec(cleaned);
-  if (fenceMatch?.[1]) {
-    const fromFence = tryParseJson(fenceMatch[1].trim());
-    if (fromFence !== undefined) return fromFence;
+    const fence = /```(?:json)?\s*([\s\S]*?)\s*```/i.exec(cleaned);
+    if (fence?.[1]) {
+      const value = tryParseJson(fence[1]);
+      if (accept(value)) return value;
+    }
+    const value = scanBalancedJson(cleaned, allowArray);
+    return accept(value) ? value : null;
   }
-
-  const scanned = scanBalancedJson(cleaned, true);
-  return scanned !== undefined ? scanned : null;
 }
 
-/** Extract a JSON plain object from LLM text with <think>, Markdown fence, and LaTeX escape repair. */
+/** Extract a JSON value from a structured model reply. */
+export function extractJsonValue(raw: string): unknown | null {
+  return extractJson(raw, value => value !== undefined, true);
+}
+
+/** Extract a plain JSON object from a structured model reply. */
 export function extractJsonObject(raw: string): Record<string, unknown> | null {
-  const cleaned = stripThinkAndWhitespace(raw);
-  if (!cleaned) return null;
-
-  const direct = tryParseJson(cleaned);
-  if (isRecord(direct)) return direct;
-
-  const fenceMatch = /```(?:json|JSON)?\s*([\s\S]*?)\s*```/i.exec(cleaned);
-  if (fenceMatch?.[1]) {
-    const fromFence = tryParseJson(fenceMatch[1].trim());
-    if (isRecord(fromFence)) return fromFence;
-  }
-
-  const scanned = scanBalancedJson(cleaned, false);
-  return isRecord(scanned) ? scanned : null;
+  const value = extractJson(raw, isRecord, false);
+  return isRecord(value) ? value : null;
 }
 
 function stripLeadingFence(text: string): string {

@@ -11,14 +11,14 @@ const [ID_CONCEPT, ID_PREREQ, ID_QUESTION, ID_PAPER, ID_ATTEMPT, ID_ASSERTION, I
   ['AV', 'AW', 'AX', 'AY', 'AZ', 'B0', 'B1', 'B2', 'B3'].map(u) as [string, string, string, string, string, string, string, string, string];
 
 const sampleFacts:RawFlowFact[]=[flowFact(ID_CONCEPT,'content.asset','10',{kind:'concept',title:'牛顿第二定律',subject:'物理',updatedAt:'2026-11-23T10:00:00Z'},'companion',2),flowFact(ID_PREREQ,'content.asset','9',{kind:'concept',title:'受力分析',subject:'物理'},'learner'),flowFact(ID_QUESTION,'content.asset','11',{kind:'question',title:'斜面受力加速度',subject:'物理'},'learner'),flowEdge(u('B4'),'12','prereq_of','concept',ID_PREREQ,'concept',ID_CONCEPT,'companion'),flowEdge(u('B5'),'13','targets_concept','question',ID_QUESTION,'concept',ID_CONCEPT,'companion'),flowFact(ID_PAPER,'activity.workbookPaper','14',{title:'力学摸底卷',materialId:null,savedAt:'2026-11-23T11:00:00Z',questions:[{id:'q1',prompt:'求加速度',sourceQuestionRef:{id:ID_QUESTION,rev:1}}]},'learner'),flowFact(ID_ATTEMPT,'activity.workbookAttempt','15',{paperId:ID_PAPER,submittedAt:'2026-11-23T11:30:00Z',feedback:[{questionId:'q1',result:'incorrect'}]},'learner'),flowFact(ID_ASSERTION,'companion.memoryAssertion','16',{text:'斜面受力分解时容易漏掉正压力方向',scope:{subject:'物理'},links:[{kind:'concept',id:ID_CONCEPT}],evidence:[{id:ID_ATTEMPT,rev:1,itemId:'q1',direction:'support'}]},'companion'),flowFact(ID_TURN,'activity.studyTurn','17',{sessionId:ID_SESSION,answer:'这道斜面题摩擦力方向怎么判断？',attachment:{id:ID_CONCEPT,title:'牛顿第二定律'}},'learner'),flowFact(ID_ISOLATED,'activity.organizerNote','18',{title:'零证据随手记',tags:['计划']},'learner'),];
-const sampleDerivations:RawFlowDerivation[]=[{id:'d1',slotType:'activity.workbookRubricAssessment',slotKey:`${ID_ATTEMPT}:q1`,value:{attemptId:ID_ATTEMPT,paperId:ID_PAPER,questionId:'q1',verdict:'incorrect',errorStage:'modeling',score:{earned:2,maximum:10}}},{id:'d2',slotType:'activity.teachingFeedback',slotKey:ID_TURN,value:{message:'先建立沿斜面与垂直斜面的正交坐标系，再逐一画重力、支持力与摩擦力。',evidenceIds:[ID_CONCEPT]}},{id:'d3',slotType:'predict.forecast',slotKey:`${ID_PAPER}:q1`,effectiveTick:'20',value:{target:{paper:{id:ID_PAPER},itemId:'q1',dimensions:{kcId:ID_CONCEPT}},prediction:{probability:0.42}}},];
+const sampleDerivations:RawFlowDerivation[]=[{id:'d1',slotType:'activity.workbookRubricAssessment',slotKey:`${ID_ATTEMPT}:q1`,value:{attemptId:ID_ATTEMPT,paperId:ID_PAPER,questionId:'q1',verdict:'incorrect',errorStage:'modeling',score:{earned:2,maximum:10}}},{id:'d2',slotType:'activity.teachingFeedback',slotKey:ID_TURN,value:{message:'先建立沿斜面与垂直斜面的正交坐标系，再逐一画重力、支持力与摩擦力。',evidenceIds:[ID_CONCEPT]}},{id:'d3',slotType:'predict.forecast',slotKey:`${ID_PAPER}:q1`,effectiveTick:'20',value:{target:{paper:{id:ID_PAPER},itemId:'q1',dimensions:{kcId:ID_CONCEPT}},prediction:{probability:0.92}}},];
 
 describe('modules/learner/record-flow (Track FLOW-1)', () => {
-  it('aggregates mastery, misconceptions, attempts, discussions, graph neighbors, and next actions across facts', () => {
+  it('preserves misconceptions, attempts, discussions, graph neighbors, and next actions across facts', () => {
     const snap = indexRecordFlowSnapshot(sampleFacts, sampleDerivations);
     const flow = projectRecordFlow(ID_CONCEPT, snap)!;
     expect(flow.identity).toMatchObject({ id: ID_CONCEPT, rev: 2, kind: 'concept', title: '牛顿第二定律', subject: '物理', author: 'companion' });
-    expect(flow.mastery).toEqual({ level: 'fragile', score: 0, retrievability: 0.42, evidenceCount: 2 });
+    expect(flow.mastery).toEqual({ level: 'unknown', score: null, retrievability: null, evidenceCount: 0 });
     expect(flow.misconceptions).toMatchObject([{ id: ID_ASSERTION, errorStage: 'modeling', status: 'active', supportCount: 1, contradictCount: 0, evidenceHref: `/papers/${ID_PAPER}?attempt=${ID_ATTEMPT}#q1` }]);
     expect(flow.attempts).toMatchObject([{ paperId: ID_PAPER, paperTitle: '力学摸底卷', attemptId: ID_ATTEMPT, itemId: 'q1', verdict: 'incorrect', errorStage: 'modeling', scoreText: '2/10', href: `/papers/${ID_PAPER}?attempt=${ID_ATTEMPT}#q1` }]);
     expect(flow.discussions).toMatchObject([{ sessionId: ID_SESSION, turnId: ID_TURN, href: `/companion?session=${ID_SESSION}` }]);
@@ -30,11 +30,13 @@ describe('modules/learner/record-flow (Track FLOW-1)', () => {
     expect(projectRecordFlow(ID_ISOLATED, snap)?.nextActions.find(a => a.kind === 'ask_companion')?.href).toBe(`/companion?record=page&id=${ID_ISOLATED}&rev=1`);
   });
 
-  it('stays honest with unknown/null mastery when no graded evidence exists and produces list summaries', () => {
-    const snap = indexRecordFlowSnapshot(sampleFacts, sampleDerivations);
+  it('keeps mastery unknown even with a high forecast and no graded evidence', () => {
+    const snap = indexRecordFlowSnapshot(sampleFacts, [...sampleDerivations, {
+      id: 'old-high', slotType: 'predict.forecast', slotKey: ID_ISOLATED, value: { conceptId: ID_ISOLATED, probability: 0.95 },
+    }]);
     expect(projectRecordFlow(ID_ISOLATED, snap)).toMatchObject({ mastery: { level: 'unknown', score: null, retrievability: null, evidenceCount: 0 }, misconceptions: [], attempts: [] });
     const summaries = summarizeRecordFlowForList([ID_CONCEPT, ID_ISOLATED], snap);
-    expect(summaries[ID_CONCEPT]).toEqual({ masteryLevel: 'fragile', errorStageCount: 1, attemptCount: 1, discussionCount: 1, neighborCount: 2, conceptTags: ['受力分析', '物理'] });
+    expect(summaries[ID_CONCEPT]).toEqual({ errorStageCount: 1, attemptCount: 1, discussionCount: 1, neighborCount: 2, conceptTags: ['受力分析', '物理'] });
     expect(summaries[ID_ISOLATED]).toEqual({ errorStageCount: 0, attemptCount: 0, discussionCount: 0, neighborCount: 0, conceptTags: ['计划'] });
   });
 
@@ -88,7 +90,7 @@ describe('modules/learner/record-flow (Track FLOW-1)', () => {
   it('builds bounded Chinese authoring context from an attempt and rejects missing sources', () => {
     const snap = indexRecordFlowSnapshot(sampleFacts, sampleDerivations);
     const context = buildConceptAuthoringContext({ attemptId: ID_ATTEMPT }, snap);
-    expect(context).toMatchObject({mode:'mistake_variant',hasSufficientBasis:true,concept:{id:ID_CONCEPT},mastery:{forgettingTrend:'urgent'},sourceQuestion:{id:ID_QUESTION,prompt:'求加速度',attemptId:ID_ATTEMPT,errorStageLabel:'概念与建模'},mistakes:[{questionPrompt:'求加速度',errorStageLabel:'概念与建模'}],existingQuestionPrompts:['求加速度']});
+    expect(context).toMatchObject({mode:'mistake_variant',hasSufficientBasis:true,concept:{id:ID_CONCEPT},mastery:{forgettingTrend:'unknown'},sourceQuestion:{id:ID_QUESTION,prompt:'求加速度',attemptId:ID_ATTEMPT,errorStageLabel:'概念与建模'},mistakes:[{questionPrompt:'求加速度',errorStageLabel:'概念与建模'}],existingQuestionPrompts:['求加速度']});
     expect(context.witnessFactIds).toEqual(expect.arrayContaining([ID_CONCEPT, ID_QUESTION, ID_PAPER, ID_ATTEMPT]));
     expect(context.witnessFactIds).not.toContain('onboarding');
     expect(buildConceptAuthoringContext({ attemptId: 'missing' }, snap)).toMatchObject({ hasSufficientBasis: false, emptyReason: 'source_question_not_found' });
@@ -98,7 +100,7 @@ describe('modules/learner/record-flow (Track FLOW-1)', () => {
 it('邻接概念不污染掌握度、独立卷面行不串入概念视图、冻结卷回退且正式评卷新字段生效', () => {
   const snap2=indexRecordFlowSnapshot([flowFact('ca','content.asset','1',{kind:'concept',title:'概念A'}),flowFact('cb','content.asset','1',{kind:'concept',title:'概念B'}),flowFact('qa','content.asset','1',{kind:'question',title:'源题'}),flowEdge('e1','1','targets_concept','question','qa','concept','ca'),flowEdge('e2','1','prereq_of','concept','cb','concept','ca'),flowFact('pp','activity.workbookPaper','2',{title:'卷',questions:[{id:'qq1',prompt:'p',sourceQuestionRef:{id:'qa',rev:1}},{id:'qq2',prompt:'独立题'}]}),flowFact('aa','activity.workbookAttempt','3',{paperId:'pp',submittedAt:'2026-11-20T10:00:00Z',feedback:[{questionId:'qq1',result:'correct'},{questionId:'qq2',result:'incorrect'}]}),flowFact('ae','activity.workbookAttempt','4',{submittedAt:'2026-11-20T11:00:00Z',paper:{questions:[{id:'qe1',prompt:'p',sourceQuestionRef:{id:'qa',rev:1}}]},feedback:[{questionId:'qe1',result:'correct'}]}),],[{id:'fa1',slotType:'activity.workbookFormalAssessment',slotKey:'ae',value:{result:{submissionRef:{id:'ae'},outcomes:[{questionId:'qe1',verdict:'incorrect',errorStage:'execution'}]}}}]);
   const flow = projectRecordFlow('ca', snap2)!;
-  expect([flow.attempts.map(a => a.itemId), flow.attempts.map(a => a.verdict), flow.mastery.evidenceCount, flow.attempts[0]?.errorStage]).toEqual([['qe1', 'qq1'], ['incorrect', 'correct'], 2, 'execution']);
+  expect([flow.attempts.map(a => a.itemId), flow.attempts.map(a => a.verdict), flow.mastery.evidenceCount, flow.attempts[0]?.errorStage]).toEqual([['qe1', 'qq1'], ['incorrect', 'correct'], 0, 'execution']);
 });
 
 it('错题变式上下文按源题精确命中对应题项并从 blocks 提取答案解析', () => {
