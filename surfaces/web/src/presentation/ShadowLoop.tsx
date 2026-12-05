@@ -7,7 +7,7 @@ import { useLocalSpeech } from '../shared/local-speech';
 import './shadow-loop.css';
 
 /**
- * 一句话跟读回听：示范音来自作品挂载引用的资产或本机合成音；本人录音只留在本页内存，不上传。
+ * 一句话跟读回听：示范音来自作品挂载引用的资产或云端语音；本人录音只留在本页内存，不上传。
  * 只在点「跟读一遍」时才申请麦克风；每次录完立刻释放轨道，卸载与离页时停止播放并释放全部资源。
  */
 export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, resolve }: {
@@ -126,10 +126,10 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
     };
   }, [halt]);
 
-  const demoSource: 'artifact' | 'local-tts' | 'loading' | 'unavailable' = demoReady
+  const demoSource: 'artifact' | 'cloud-tts' | 'loading' | 'unavailable' = demoReady
     ? 'artifact'
     : speech.status === 'ready'
-      ? 'local-tts'
+      ? 'cloud-tts'
       : speech.status;
 
   const playDemo = (mode: 'demo' | 'alternate', onEnded?: () => void) => {
@@ -180,7 +180,7 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
       halt();
       return;
     }
-    if (!hasTake || (demoSource !== 'artifact' && demoSource !== 'local-tts')) return;
+    if (!hasTake || (demoSource !== 'artifact' && demoSource !== 'cloud-tts')) return;
     halt();
     void audioContext().resume().catch(() => {});
     setPlaying('alternate');
@@ -289,11 +289,11 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
   };
 
   const statusId = `sl-status-${nodeId}`;
-  const canDemo = demoSource === 'artifact' || demoSource === 'local-tts';
+  const canDemo = demoSource === 'artifact' || demoSource === 'cloud-tts';
   const demoButtonLabel = playing === 'demo'
     ? '停止'
     : demoSource === 'loading'
-      ? '加载本机声音…'
+      ? '加载云端语音…'
       : '听原句';
   const demoDisabled = recording || !canDemo || playing === 'mine' || playing === 'alternate';
   const recordDisabled = !canRecord;
@@ -309,16 +309,16 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
         : recording
           ? '正在录音，说完点「停止录音」（最长 20 秒）。'
           : demoSource === 'loading'
-            ? '正在读取本机朗读声音，你也可以先跟读一遍。'
+            ? '正在准备云端语音，你也可以先跟读一遍。'
             : demoSource === 'unavailable'
-              ? '当前设备暂无匹配的本机朗读声音，仍可跟读并回听自己。'
-              : demoSource === 'local-tts'
-                ? '使用本机合成音朗读。'
+              ? '云端语音暂不可用或未配置，仍可默读、跟读并回听自己。'
+              : demoSource === 'cloud-tts'
+                ? '使用云端语音示范。'
                 : '';
   const sourceTag = demoSource === 'artifact'
     ? '示范音'
-    : demoSource === 'local-tts'
-      ? '本机合成音'
+    : demoSource === 'cloud-tts'
+      ? '云端语音示范'
       : null;
   const noteVisible = hasTake || observations.length > 0 || noteOpen;
 

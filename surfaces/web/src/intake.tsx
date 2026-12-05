@@ -13,6 +13,7 @@ import { PaperOverlayReview } from './workbook-v2/paper-overlay-review';
 import { SelectionAskBar } from './ui/DeepWorkKit';
 import { scrollToQuote } from './passage-anchor';
 export type IntakeMetadata = {
+  learnerNote?: string;
     purposePreset?: 'save_only' | 'learning' | 'turn_only';
     revision: number;
     id: string;
@@ -613,6 +614,7 @@ function OriginalDetails({ id, receipt, previewText, changed, erase, settings, o
           <Icon name="document"/> 下载原件
         </a>
       </header>
+      {metadata.learnerNote?.trim() && <blockquote className="intake-learner-note"><span>交入原话</span><p>{metadata.learnerNote}</p></blockquote>}
       {metadata.extraction.status !== 'pending' && Boolean(metadata.extraction.paperProcess?.length) &&
             <PaperOverlayReview key={`${metadata.id}.${metadata.revision}`} path={`/materials/${encodeURIComponent(metadata.id)}/paper-process`}/>}
       {isPhotoMaterial && pageCount !== null && pageCount >= 1 && (<div className="intake-pages" aria-label="分页原图">
@@ -681,7 +683,9 @@ function OriginalDetails({ id, receipt, previewText, changed, erase, settings, o
           <div ref={fulltextRef} className="intake-fulltext formatted-reply" data-ask-scope data-source-id={metadata.id} data-page-rev={metadata.revision}>
             <MathText text={metadata.fullText}/>
           </div>
-          <SelectionAskBar pageTitle={metadata.title} defaultRev={metadata.revision} onAnnotate={() => setAnnotationSeq(n => n + 1)}/>
+          {metadata.purposePreset === 'save_only' ? (
+            <p className="intake-passage-banner" role="status">当前为仅保存原件；如需划句提问或留批注，请先开放学习使用。</p>
+          ) : <SelectionAskBar pageTitle={metadata.title} defaultRev={metadata.revision} onAnnotate={() => setAnnotationSeq(n => n + 1)}/>}
         </Disclosure>)}
       {annotations.length > 0 && (<Disclosure className="intake-details" summary={`我的批注与划重点 · ${annotations.length} 条`}>
           <ul className="intake-annotation-list">

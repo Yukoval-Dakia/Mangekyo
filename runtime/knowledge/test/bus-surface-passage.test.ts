@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { factId, type FactSnapshot, type Revision } from '../../../kernel/src/host-api.ts';
+import { FactReadDeniedError } from '../../../kernel/src/commands/reads.ts';
+import { issueBusCitation } from '../bus-surface.ts';
 import { decodePassageRef, encodePassageRef, extractPassageBlocks, locateQuoteInBlocks, passagePayloadFromProjection, projectionFromPayload } from '../passage-citation.ts';
 
 const ID = factId('01ARZ3NDEKTSV4RRFFQ69G5FAV');
@@ -26,5 +28,16 @@ describe('fixed-revision passage reference', () => {
   it('supports asset and nested capture block extraction', () => {
     const asset = { ref: { id: ID, rev: 1 }, type: 'content.asset', value: { blocks: [{ id: 'a', body: { kind: 'text', text: '正文' } }] } } as unknown as FactSnapshot;
     expect(extractPassageBlocks(asset)).toEqual([{ id: 'a', text: '正文' }]);
+  });
+
+  it('maps save-only or revoked material reads to a clean 403 rather than an unhandled failure', async () => {
+    const db = {
+      snapshot: async () => { throw new FactReadDeniedError('purpose', 'Fact purpose denied'); },
+    } as never;
+    await expect(issueBusCitation(db, { id: ID, quote: '正文' })).rejects.toMatchObject({
+      status: 403,
+      responseCode: 'storage_only',
+      message: '这份材料当前设为「仅保存」或未开放学习使用，暂不可签发引文。',
+    });
   });
 });

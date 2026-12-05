@@ -66,7 +66,8 @@ export function DialogHost({
   dismissibleRef.current = dismissible;
   const ime = useRef({ composing: false, endedAt: 0 });
   const isSide = variant === 'side';
-  const docked = useDesktopDock(isSide && dockable);
+  const isDesktop = useDesktopDock(isSide && dockable);
+  const docked = isDesktop;
 
   useEffect(() => {
     if (!isSide) {
@@ -144,7 +145,8 @@ export function DialogHost({
       docked ? 'm3-sheet--docked' : '',
       className ?? '',
     ].filter(Boolean).join(' ');
-    const scrimVisible = showScrim && !docked;
+    const effectiveScrim = showScrim || (Boolean(dockable) && !isDesktop);
+    const scrimVisible = effectiveScrim && !docked;
     return (
       <>
         {scrimVisible && <div className="m3-scrim" data-open={open} onClick={() => dismissible && onClose()} aria-hidden="true" />}

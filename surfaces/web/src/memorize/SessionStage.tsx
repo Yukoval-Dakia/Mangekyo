@@ -9,6 +9,7 @@ import { Backtrace } from './Backtrace';
 import { FormulaText } from './FormulaText';
 import { citeToCompanionDrawer } from '../shell/AppShell';
 import { isImeComposing } from '../ui/ime';
+import { cloudAudioPlayer } from '../shared/cloud-tts';
 import './memorize.css';
 
 const originLabel: Record<SessionCard['origin'], string> = { personal: '个人复习', imported: '导入卡片', catalog: '内置起步' };
@@ -26,17 +27,6 @@ function usePlainKey(handler: (event: KeyboardEvent) => void) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
-}
-
-function useTts() {
-  return useMemo(() => (text: string, lang: 'en' | 'zh') => {
-    if (typeof speechSynthesis === 'undefined') return false;
-    speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = lang === 'zh' ? 'zh-CN' : 'en-US';
-    speechSynthesis.speak(utterance);
-    return true;
   }, []);
 }
 
@@ -143,19 +133,21 @@ function ClozeTask({ card, settle, resetKey, onMistake }: { readonly card: Sessi
 }
 
 function ShadowTask({ card, settle, resetKey, onMistake }: { readonly card: SessionCard; readonly settle: (outcome: MemorizeOutcome) => void; readonly resetKey: string; readonly onMistake?: () => void }) {
-  const speak = useTts();
   const [played, setPlayed] = useState(false);
-  const [ttsUnavailable, setTtsUnavailable] = useState(() => typeof speechSynthesis === 'undefined');
+  const [ttsUnavailable, setTtsUnavailable] = useState(false);
+  const [ttsStatus, setTtsStatus] = useState('没有原声音频时，可使用云端语音示范。');
   const [checked, setChecked] = useState(false);
   const audioRef = useRef<HTMLAudioElement>(null);
   useEffect(() => {
     setPlayed(false);
     setChecked(false);
-    setTtsUnavailable(typeof speechSynthesis === 'undefined');
+    setTtsUnavailable(false);
+    setTtsStatus('没有原声音频时，可使用云端语音示范。');
+    cloudAudioPlayer.stop();
   }, [resetKey]);
   const hasAudio = Boolean(card.audioKey && card.deckId);
   const canProceed = played || (!hasAudio && ttsUnavailable);
-  function play() {
+  async function play() {
     if (hasAudio && audioRef.current) {
       void audioRef.current.play().then(
         () => setPlayed(true),
@@ -164,11 +156,16 @@ function ShadowTask({ card, settle, resetKey, onMistake }: { readonly card: Sess
           setPlayed(true);
         },
       );
-    } else if (speak(card.head + (card.example ? '. ' + card.example : ''), card.lang)) {
-      setPlayed(true);
     } else {
-      setTtsUnavailable(true);
+      cloudAudioPlayer.stop();
+      setTtsStatus('正在准备云端语音…');
+      const result = await cloudAudioPlayer.play(card.head + (card.example ? '. ' + card.example : ''));
       setPlayed(true);
+      if (result.ok) setTtsStatus(result.fromCache ? '已缓存离线可播。' : '正在播放云端语音示范。');
+      else {
+        setTtsUnavailable(true);
+        setTtsStatus(result.message);
+      }
     }
   }
   usePlainKey(event => {
@@ -177,13 +174,13 @@ function ShadowTask({ card, settle, resetKey, onMistake }: { readonly card: Sess
   return <>
     <div className="recite-shadow">
       {hasAudio && <audio ref={audioRef} src={mediaUrl(card)} preload="auto" />}
-      <button type="button" className="recite-play" aria-label="播放原声" onClick={play}>
+      <button type="button" className="recite-play" aria-label={hasAudio ? '播放原声' : '播放云端语音示范'} onClick={() => void play()}>
         <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z" /></svg>
         <span>{played ? '再听一遍' : '播放原声'}</span>
       </button>
       {!hasAudio && (
         <p className="recite-source">
-          {ttsUnavailable ? '当前设备暂不支持语音朗读，可直接默读后继续小检查。' : '没有原声音频，已用本机语音合成示范。'}
+          {ttsStatus}
         </p>
       )}
       <p className="recite-source">跟读方法：先听一遍 → 看着词跟读两遍 → 不看词复述一遍。</p>

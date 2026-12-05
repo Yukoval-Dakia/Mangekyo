@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { CloudAudioPlayer } from '../shared/cloud-tts';
 import { createPortal } from 'react-dom';
 import { Button, SurfaceCard } from '../ui';
 import { handleSpaNavigation } from './shared';
@@ -26,8 +27,8 @@ export function ExamTaperCard({ data, onNavigate }: {
   readonly onNavigate?: ((href: string) => void) | undefined;
 }) {
   const [speaking, setSpeaking] = useState(false);
-  const [audioUnavailable, setAudioUnavailable] = useState(false);
-  const playing = useRef<SpeechSynthesisUtterance | null>(null);
+  const [audioStatus, setAudioStatus] = useState('');
+  const player = useRef(new CloudAudioPlayer());
   const stopTimer = useRef<number | undefined>(undefined);
   const notes = [
     ...data.pocketTopics.map(topic => `回想上次「${topic}」失分的那一步，写下你已经会用的检查动作。`),
@@ -41,39 +42,33 @@ export function ExamTaperCard({ data, onNavigate }: {
   ];
   useEffect(() => () => {
     window.clearTimeout(stopTimer.current);
-    if (playing.current) {
-      playing.current.onend = null;
-      playing.current.onerror = null;
-      window.speechSynthesis.cancel();
-      playing.current = null;
-    }
+    player.current.stop();
   }, []);
 
   function stop() {
     window.clearTimeout(stopTimer.current);
-    if (playing.current) {
-      playing.current.onend = null;
-      playing.current.onerror = null;
-      playing.current = null;
-      window.speechSynthesis.cancel();
-    }
+    player.current.stop();
     setSpeaking(false);
   }
 
   function speak() {
     if (speaking) return stop();
-    const synthesis = window.speechSynthesis;
-    const voice = synthesis?.getVoices().find(candidate => candidate.localService && /^zh(?:-|_)/i.test(candidate.lang));
-    if (!voice) return setAudioUnavailable(true);
-    setAudioUnavailable(false);
-    const speech = new SpeechSynthesisUtterance(recap.join(' '));
-    speech.voice = voice;
-    speech.rate = 0.8;
-    speech.onend = stop;
-    speech.onerror = () => { stop(); setAudioUnavailable(true); };
-    playing.current = speech;
+    const current = player.current;
+    setAudioStatus('');
     setSpeaking(true);
-    synthesis.speak(speech);
+    void current.play(recap.join(' '), {
+      speed: 0.8,
+      onEnded: completed => {
+        window.clearTimeout(stopTimer.current);
+        setSpeaking(false);
+        if (!completed) setAudioStatus('可以默读上面的文字，按自己的节奏串讲。');
+      },
+    }).then(result => {
+      if (!result.ok) {
+        setSpeaking(false);
+        setAudioStatus(result.message);
+      }
+    });
     stopTimer.current = window.setTimeout(stop, 5 * 60_000);
   }
 
@@ -96,8 +91,8 @@ export function ExamTaperCard({ data, onNavigate }: {
             <details><summary>5 分钟口语串讲</summary>
               <p className="tv2-focus-why">听完后用自己的话复述要点，整段留约 5 分钟。</p>
               <ol>{recap.map(text => <li key={text}>{text}</li>)}</ol>
-              <Button variant="tonal" onClick={speak}>{speaking ? '停止朗读' : '本机朗读'}</Button>
-              {audioUnavailable && <p role="status">本机暂时没有可用的中文语音，可以自行轻声串讲。</p>}
+              <Button variant="tonal" onClick={speak}>{speaking ? '停止朗读' : '云端语音朗读'}</Button>
+              {audioStatus && <p role="status">{audioStatus}</p>}
             </details>
           </>
         ) : null}

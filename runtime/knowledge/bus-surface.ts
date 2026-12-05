@@ -274,7 +274,9 @@ export async function issueBusCitation(db: Db, input: Record<string, unknown>) {
     quote: optionalString(input, 'quote', 4000),
     granularity: requestedGranularity(input),
   };
-  const issued = await db.snapshot({ learner: studioLearner }, async tx => {
+  let issued;
+  try {
+    issued = await db.snapshot({ learner: studioLearner }, async tx => {
     const following = await createBusScope(tx, busActor).resolve([{ id: rawId as FactId, mode: 'following' }], 'preview');
     const first = following.items[0];
     if (!first) return undefined;
@@ -305,7 +307,11 @@ export async function issueBusCitation(db: Db, input: Record<string, unknown>) {
       anchor: anchorFromPayload(payload, projection),
       preview: previewText,
     };
-  });
+    });
+  } catch (error) {
+    if (isFactUnavailable(error)) throw new RequestError(403, '这份材料当前设为「仅保存」或未开放学习使用，暂不可签发引文。', 'storage_only');
+    throw error;
+  }
   if (issued === undefined) throw new RequestError(404, '找不到可引用的学习材料。', 'not_found');
   if (issued === null) throw new RequestError(422, '无法在材料固定版本中核对这段文字。', 'passage_unverified');
   return issued;

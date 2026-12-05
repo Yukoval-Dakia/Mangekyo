@@ -114,7 +114,7 @@ export function ReadAloud({ text, compact = false, stepTitle }: { text: string; 
     return () => { document.removeEventListener('visibilitychange', onVis); window.removeEventListener('pagehide', stop); stop(); };
   }, [stop, text]);
 
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+  if (typeof Audio === 'undefined') return null;
 
   function playNext() {
     const s = queue.current;

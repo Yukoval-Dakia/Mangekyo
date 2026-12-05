@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, type DiscoveredModel, type DiscoverModelsResponse, type ModelCapabilities, type Settings } from './api';
 import { Icon } from './icons';
+import { CloudTtsSettings } from './CloudTtsSettings';
 import { McpToolPicker } from './mcp-tool-picker';
 import { taskDescriptions, taskLabels, type ModelTask } from './model-route';
 import { writeStoredVisualMode } from './presentation/visual-mode';
@@ -173,6 +174,7 @@ function formatTokenCount(tokens: number | undefined): string {
 }
 const sections = [
     { id: 'models', label: '模型配置', icon: 'activity' },
+    { id: 'tts', label: '云端语音', icon: 'today' },
     { id: 'vendors', label: '供应商', icon: 'chat' },
     { id: 'search', label: '联网搜索', icon: 'search' },
     { id: 'tools', label: '连接器', icon: 'settings' },
@@ -406,7 +408,7 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
         </nav>
 
         <div className="settings-dialog-body" ref={pane}>
-          {section === 'pdf' ? <PdfReturnShortcutSettings /> : readFailed ? (<div className="settings-empty">
+          {section === 'tts' ? <CloudTtsSettings /> : section === 'pdf' ? <PdfReturnShortcutSettings /> : readFailed ? (<div className="settings-empty">
               <p role="alert">暂时无法读取学习设置。</p>
               <Button variant="tonal" size="sm" onClick={() => { setReadFailed(false); retryLoad(a => a + 1); }}>
                 重新读取

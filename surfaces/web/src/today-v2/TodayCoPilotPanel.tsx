@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { api, formatLearnerError, requestId } from '../api';
 import { bindDeletionWatermark } from '../deletion-watermark';
 import { Icon } from '../icons';
+import { cloudAudioPlayer } from '../shared/cloud-tts';
 import { Banner, Button, Chip, Disclosure, SurfaceCard } from '../ui';
 import type {
   CommuteAudioBriefing, CommuteAudioSegment, PocketCheatSheetData, StoredRule,
@@ -65,9 +66,6 @@ function saveCommuteBookmark(segment: CommuteAudioSegment): CommuteBookmark[] {
   return writeCommuteBookmarks([next, ...readCommuteBookmarks().filter((b) => b.segmentId !== segment.segmentId)].slice(0, 12));
 }
 
-const supportsSpeech = () =>
-  typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined';
-
 export interface TodayCoPilotPanelProps {
   day: string; timeZone: string; offline: boolean;
   preClassHook?: TodayPreClassHook | null; homeworkTriage?: TodayHomeworkTriageState;
@@ -101,8 +99,12 @@ export function TodayCoPilotPanel({
   const [bookmarks, setBookmarks] = useState<CommuteBookmark[]>(() => readCommuteBookmarks());
   const [bookmarkToast, setBookmarkToast] = useState('');
   const [speakingHook, setSpeakingHook] = useState(false);
+  const [hookStatus, setHookStatus] = useState('');
+  const [hookUnconfigured, setHookUnconfigured] = useState(false);
+  const [ttsStatus, setTtsStatus] = useState('');
+  const [ttsUnconfigured, setTtsUnconfigured] = useState(false);
 
-  const ttsAvailable = supportsSpeech();
+  const ttsAvailable = true;
   const briefingRef = useRef<CommuteAudioBriefing | null>(null);
   const playingIdxRef = useRef<number | null>(null);
   const speechRateRef = useRef<CommuteSpeed>(speechRate);
@@ -111,7 +113,7 @@ export function TodayCoPilotPanel({
   speechRateRef.current = speechRate;
 
   const stopSpeech = useCallback(() => {
-    if (supportsSpeech()) window.speechSynthesis.cancel();
+    cloudAudioPlayer.stop();
     setPlayingIdx(null);
     setPaused(false);
     setSpeakingHook(false);
@@ -127,29 +129,38 @@ export function TodayCoPilotPanel({
   }, []);
 
   const speakSegment = useCallback((data: CommuteAudioBriefing, index: number, rateOverride?: CommuteSpeed) => {
-    if (!supportsSpeech()) { setPlayingIdx(index); setPaused(false); return; }
     if (index < 0 || index >= data.segments.length) { stopSpeech(); return; }
-    window.speechSynthesis.cancel();
     const seg = data.segments[index]!;
-    const utterance = new SpeechSynthesisUtterance(seg.spokenText);
-    utterance.lang = 'zh-CN';
-    utterance.rate = rateOverride ?? speechRateRef.current;
-    const zhVoice = window.speechSynthesis.getVoices().find((v) => v.lang.toLowerCase().startsWith('zh'));
-    if (zhVoice) utterance.voice = zhVoice;
-    utterance.onend = () => { if (playingIdxRef.current === index) speakSegment(data, index + 1); };
-    utterance.onerror = () => { setPlayingIdx(null); setPaused(false); };
+    const rate = rateOverride ?? speechRateRef.current;
     setSpeakingHook(false);
     setPlayingIdx(index);
     setPaused(false);
-    window.speechSynthesis.speak(utterance);
+    setTtsStatus('正在准备云端语音…');
+    void cloudAudioPlayer.play(seg.spokenText, {
+      rate,
+      onEnded: completed => {
+        if (completed && playingIdxRef.current === index) speakSegment(data, index + 1);
+      },
+    }).then(result => {
+      if (playingIdxRef.current !== index) return;
+      if (result.ok) {
+        setTtsStatus(result.fromCache ? '云端人声 · 已缓存离线可播' : '云端人声');
+        const next = data.segments[index + 1];
+        if (next) cloudAudioPlayer.prefetch(next.spokenText);
+      } else if (result.reason !== 'aborted') {
+        setPlayingIdx(null);
+        setTtsUnconfigured(result.reason === 'unconfigured');
+        setTtsStatus(result.message);
+      }
+    });
   }, [stopSpeech]);
 
   const selectSpeechRate = useCallback((nextRate: CommuteSpeed) => {
     setSpeechRate(nextRate);
     speechRateRef.current = nextRate;
     try { localStorage.setItem(SPEED_KEY, String(nextRate)); } catch { /* ignore quota */ }
-    if (briefingRef.current && playingIdxRef.current !== null && !paused) speakSegment(briefingRef.current, playingIdxRef.current, nextRate);
-  }, [paused, speakSegment]);
+    if (briefingRef.current && playingIdxRef.current !== null) cloudAudioPlayer.setRate(nextRate);
+  }, [speakSegment]);
 
   const askCompanionAboutBookmark = useCallback((b: CommuteBookmark) => {
     const excerpt = (briefingRef.current?.segments.find((s) => bookmarkMatchesSegment(b.segmentId, s.segmentId))?.spokenText ?? b.spokenText ?? '').slice(0, 220);
@@ -173,11 +184,11 @@ export function TodayCoPilotPanel({
       try { ms.setActionHandler(action, handler); } catch { /* unsupported action */ }
     };
     setSafe('play', () => {
-      if (supportsSpeech() && window.speechSynthesis.paused) { window.speechSynthesis.resume(); setPaused(false); }
+      if (playingIdxRef.current !== null && paused) { cloudAudioPlayer.resume(); setPaused(false); }
       else speakSegment(briefing, playingIdxRef.current ?? 0);
     });
     setSafe('pause', () => {
-      if (supportsSpeech() && window.speechSynthesis.speaking) { window.speechSynthesis.pause(); setPaused(true); }
+      if (playingIdxRef.current !== null) { cloudAudioPlayer.pause(); setPaused(true); }
     });
     setSafe('nexttrack', () => {
       bookmarkCurrentSegment();
@@ -258,8 +269,8 @@ export function TodayCoPilotPanel({
   async function loadAndPlayCommuteAudio() {
     if (audioLoading) return;
     if (briefing) {
-      if (playingIdx !== null && !paused) { if (ttsAvailable) window.speechSynthesis.pause(); setPaused(true); }
-      else if (playingIdx !== null && paused) { if (ttsAvailable) window.speechSynthesis.resume(); setPaused(false); }
+      if (playingIdx !== null && !paused) { cloudAudioPlayer.pause(); setPaused(true); }
+      else if (playingIdx !== null && paused) { cloudAudioPlayer.resume(); setPaused(false); }
       else speakSegment(briefing, 0);
       return;
     }
@@ -286,16 +297,21 @@ export function TodayCoPilotPanel({
   }
 
   function speakPreClassHook() {
-    if (!preClassHook || !ttsAvailable) return;
+    if (!preClassHook) return;
     if (speakingHook) { stopSpeech(); return; }
-    window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance([preClassHook.headline, ...preClassHook.bullets.map((b) => b.text)].join('。'));
-    u.lang = 'zh-CN';
-    u.onend = () => setSpeakingHook(false);
-    u.onerror = () => setSpeakingHook(false);
     setPlayingIdx(null);
     setSpeakingHook(true);
-    window.speechSynthesis.speak(u);
+    setHookStatus('正在准备云端语音…');
+    void cloudAudioPlayer.play([preClassHook.headline, ...preClassHook.bullets.map((b) => b.text)].join('。'), {
+      onEnded: () => setSpeakingHook(false),
+    }).then(result => {
+      if (result.ok) setHookStatus(result.fromCache ? '云端人声 · 已缓存离线可播' : '云端人声');
+      else {
+        setSpeakingHook(false);
+        setHookUnconfigured(result.reason === 'unconfigured');
+        setHookStatus(result.message);
+      }
+    });
   }
 
   const activeSchoolwork = homeworkTriage?.activeSchoolwork ?? [];
@@ -329,6 +345,7 @@ export function TodayCoPilotPanel({
                 <Button variant="tonal" size="sm" onClick={speakPreClassHook}>{speakingHook ? '停止朗读' : '朗读这 90 秒抓手'}</Button>
               </div>
             )}
+            {hookStatus && <p role="status" className="tv2-muted">{hookStatus}{hookUnconfigured && <a href="/settings" className="tv2-inline-link">前往设置配置云端语音</a>}</p>}
           </div>
         </Disclosure>
       )}
@@ -415,12 +432,13 @@ export function TodayCoPilotPanel({
               </div>
             </div>
           )}
+          {ttsStatus && <p role="status" className="tv2-muted">{ttsStatus}{ttsUnconfigured && <a href="/settings" className="tv2-inline-link">前往设置配置云端语音</a>}</p>}
           {audioError && <Banner tone="danger">{audioError}</Banner>}
           {briefing && (
             <SurfaceCard tone="low" className="tv2-commute-player" aria-label="通勤音频串讲播放器">
               <div className="tv2-section-head">
                 <strong>{briefing.mediaSession.title}</strong>
-                <span className="tv2-muted">{playingIdx !== null ? `第 ${playingIdx + 1} / ${briefing.segments.length} 段 · ` : ''}约 {Math.max(1, Math.round(briefing.totalEstimatedSec / 60))} 分钟 · 零公式口语{!ttsAvailable && ' · 静音文字模式'}</span>
+                <span className="tv2-muted">{playingIdx !== null ? `第 ${playingIdx + 1} / ${briefing.segments.length} 段 · ` : ''}约 {Math.max(1, Math.round(briefing.totalEstimatedSec / 60))} 分钟 · 零公式口语{playingIdx === null && ttsStatus && ' · 静音文字模式'}</span>
               </div>
               <div className="tv2-copilot-actions">
                 {playingIdx !== null && (

@@ -13,6 +13,7 @@ import { openPacketTriageService } from './packet-triage.ts';
 import { createStrategicAlignmentRoutePack, openStrategicAlignment } from './strategic-alignment.ts';
 import { createStudioCritiqueRoutePack } from './studio-critique-routes.ts';
 import type { openTextbook } from './textbook.ts';
+import { createTtsRoutePack } from './tts-route.ts';
 import type { openRelationReview } from './workspace-relation.ts';
 
 export interface KnowledgeRouteDeps {
@@ -38,6 +39,7 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
 
   return kit => {
     const { get, post, offline, getOne, putOne, postOne } = kit;
+    createTtsRoutePack()(kit);
     get('/api/iqdb/questions', () => iqdb.questions());
     post('/api/iqdb/author', input => (jobs ? jobs.runAndWait('iqdb_author', input) : iqdb.author(input)), 201);
     putOne('/api/iqdb/questions/:ulid/teaching', (id, input) => iqdb.setTeaching(id, input));
