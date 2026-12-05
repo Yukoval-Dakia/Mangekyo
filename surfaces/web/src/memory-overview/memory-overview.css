@@ -1,10 +1,17 @@
 @layer surfaces {
   .mn {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 18px;
     width: 100%;
+    max-width: 100%;
     min-width: 0;
     color: var(--on-surface);
+  }
+
+  .mn > * {
+    min-width: 0;
+    max-width: 100%;
   }
 
   .mn-head,

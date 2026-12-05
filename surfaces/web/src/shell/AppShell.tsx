@@ -4,15 +4,17 @@ import { remembered, remember, type Settings } from "../api";
 import type { CurrentObject } from "../current-record";
 import { OfflineStatus } from "../offline-status";
 import type { ChatLink, Material, Resource } from "../workspace";
-import { AiActivityDrawer } from "./AiActivityDrawer";
-import { CompanionDrawer } from "./CompanionDrawer";
-import { HelpSheet } from "./HelpSheet";
 import { isSafeInternalHref } from "../shared/safe-navigation";
 import { busy, useUpdates } from "./update-signal";
 import { UpdateReadyBar } from "./UpdateReadyBar";
-import { isImeComposing, UndoToastHost, UnifiedCaptureSheet } from "../ui";
+import { isImeComposing } from "../ui/ime";
+import { UndoToastHost } from "../ui/UndoToast";
 
 const CommandPalette = lazy(() => import("./CommandPalette"));
+const AiActivityDrawer = lazy(() => import("./AiActivityDrawer").then(m => ({ default: m.AiActivityDrawer })));
+const CompanionDrawer = lazy(() => import("./CompanionDrawer").then(m => ({ default: m.CompanionDrawer })));
+const HelpSheet = lazy(() => import("./HelpSheet").then(m => ({ default: m.HelpSheet })));
+const UnifiedCaptureSheet = lazy(() => import("../ui/UnifiedCaptureSheet").then(m => ({ default: m.UnifiedCaptureSheet })));
 
 export const destinations: { path: string; text: string; icon: IconName }[] = [
   { path: "/today", text: "今天", icon: "today" },
@@ -223,14 +225,26 @@ export function AppShell({
       </div>
       {!focusingPaper && nav("mobile-nav")}
       <div className="drawer-scrim" data-open={drawer !== "none"} onClick={() => setDrawer("none")} aria-hidden="true" />
-      <AiActivityDrawer open={drawer === "ai"} onClose={() => setDrawer("none")} onNavigate={navigate} />
-      <CompanionDrawer
-        open={drawer === "companion"} route={route} pageLabel={breadcrumb.join(" / ") || "今天"} settings={settings} chats={chats}
-        onClose={() => setDrawer("none")} onOpenCompanion={navigate} onOpenSettings={() => { setDrawer("none"); onOpenSettings(); }} pendingCitation={activeCitation}
-      />
-      {captureOpen && <UnifiedCaptureSheet open={captureOpen} onClose={() => setCaptureOpen(false)} onSaved={res => { setCaptureOpen(false); if (res.href) onSavedMaterial(res.href); }} onNavigate={navigate} />}
+      {drawer === "ai" && (
+        <Suspense fallback={null}>
+          <AiActivityDrawer open onClose={() => setDrawer("none")} onNavigate={navigate} />
+        </Suspense>
+      )}
+      {drawer === "companion" && (
+        <Suspense fallback={null}>
+          <CompanionDrawer
+            open route={route} pageLabel={breadcrumb.join(" / ") || "今天"} settings={settings} chats={chats}
+            onClose={() => setDrawer("none")} onOpenCompanion={navigate} onOpenSettings={() => { setDrawer("none"); onOpenSettings(); }} pendingCitation={activeCitation}
+          />
+        </Suspense>
+      )}
+      {captureOpen && (
+        <Suspense fallback={null}>
+          <UnifiedCaptureSheet open={captureOpen} onClose={() => setCaptureOpen(false)} onSaved={res => { setCaptureOpen(false); if (res.href) onSavedMaterial(res.href); }} onNavigate={navigate} />
+        </Suspense>
+      )}
       {paletteOpen && <Suspense fallback={null}><CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onNavigate={navigate} /></Suspense>}
-      {help && <HelpSheet onClose={() => setHelp(false)} />}
+      {help && <Suspense fallback={null}><HelpSheet onClose={() => setHelp(false)} /></Suspense>}
       <UndoToastHost />
     </div>
   );

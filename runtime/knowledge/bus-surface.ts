@@ -106,7 +106,7 @@ export function rankBusItems(items: readonly BusQueryItem[], rawQuery: string, l
   return items
     .map(item => {
       const t = item.title.toLowerCase();
-      const boost = !needle ? 0 : t === needle ? 10 : t.startsWith(needle) ? 6 : t.includes(needle) ? 3 : item.subtitle.toLowerCase().includes(needle) ? 1 : -1;
+      const boost = !needle ? 0 : t === needle ? 10 : t.startsWith(needle) ? 6 : t.includes(needle) ? 3 : item.subtitle.toLowerCase().includes(needle) ? 1 : item.kind === 'action' ? 2 : -1;
       return { item: { ...item, score: item.score + boost }, boost };
     })
     .filter(e => !needle || e.boost >= 0 || e.item.score > 1)

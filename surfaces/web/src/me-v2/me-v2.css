@@ -1,15 +1,24 @@
 @layer surfaces {
   .me-v2 {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 20px;
+    width: 100%;
     max-width: 920px;
     margin-inline: auto;
     min-width: 0;
   }
 
+  .me-v2 > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+
   .me-v2-head {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 12px;
+    min-width: 0;
   }
 
   .me-v2-head h1 {
