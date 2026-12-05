@@ -36,7 +36,7 @@ import {
 import { buildConceptAuthoringContext } from '../../modules/learner/authoring-context.ts';
 import { textbookShelfMetadata } from '../../modules/learner/record-flow.ts';
 import {
-  clientRequest, isRequestError, RequestError, requestError, resolveAuthorizedProvider,
+  clientRequest, isRequestError, RequestError, requestError, runAuthorizedModelRoute,
   rethrowEndpointError, runConfirmedEndpointEffect,
 } from '../host-core/endpoint-kit.ts';
 import { parseRequest, purpose as teaching, studioHost, studioLearner } from '../host-core/identity.ts';
@@ -513,37 +513,44 @@ export function openTextbook(
       const topic = typeof input.topic === 'string' ? input.topic.trim() : '';
       const conceptId = input.conceptId === undefined ? undefined : parseInput(() => pageId(input.conceptId));
       if (!topic && !conceptId) invalid('请提供主题或知识点标识。');
-      const resolution = (await resolveAuthorizedProvider({ task: 'authoring', loadProvider: authoring?.loadProvider }))!;
-      const { context, witnesses, snapshots } = await hostFor(learner).snapshot(async tx => {
-        const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: teaching, maySend: resolution.maySend });
-        const [heldFactIds, assembledContext, mistakeCrystals] = await Promise.all([
-          listMemoryHolds(tx),
-          createLearnerContextAssembler(tx).assemble({
-            surface: mode === 'cheatsheet' ? 'textbook_cheatsheet' : 'textbook_full',
-            privacyProfile: 'standard',
-            purposeMask: [teaching],
-            ...(topic ? { query: topic } : {}),
-            ...(conceptId ? { anchorIds: [conceptId] } : {}),
-            recipientCheck: async fact => resolution.maySend(fact),
-            now: new Date().toISOString(),
-            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
-          }),
-          readMistakeCrystals(tx, resolution.maySend),
-        ]);
-        const ctx = withMistakeCrystals(
-          mistakeCrystals.crystals,
-          buildConceptAuthoringContext({ ...(topic ? { topic } : {}), ...(conceptId ? { conceptId } : {}), mode }, snap, { heldFactIds, assembledContext }),
-        );
-        if (!ctx.hasSufficientBasis) throw new RequestError(404, '当前还没有足够的学习资料或练习记录作为教材依据。', 'no_sufficient_basis');
-        const witnessIds = [...ctx.witnessFactIds, ...(ctx.concept ? [ctx.concept.id] : []), ...ctx.sourceSnippets.map(s => s.id)];
-        return { context: ctx, snapshots, witnesses: authoringWitnesses(snapshots, witnessIds) };
-      });
-      if (!context.topic?.trim()) throw new RequestError(400, '缺少教材主题，无法生成教材。');
-      const authored = await runConfirmedEndpointEffect(db, {
-        scope: 'textbook-generate', requestId, learner, signal, purpose: teaching, maySend: resolution.maySend, facts: snapshots,
-        input: { mode, topic, ...(conceptId ? { conceptId } : {}), provider: resolution.provider.model } as Json,
-        missing: () => new Error('教材模型未给出确定回执。'),
-      }, providerEffectId => authorFn(context, { mode, provider: resolution.provider, requestId: providerEffectId, ...(signal ? { signal } : {}) }));
+      const { authored, context, witnesses } = await runAuthorizedModelRoute('authoring', async (resolution, audit) => {
+        const { context, witnesses, snapshots } = await hostFor(learner).snapshot(async tx => {
+          const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: teaching, maySend: resolution.maySend });
+          const [heldFactIds, assembledContext, mistakeCrystals] = await Promise.all([
+            listMemoryHolds(tx),
+            createLearnerContextAssembler(tx).assemble({
+              surface: mode === 'cheatsheet' ? 'textbook_cheatsheet' : 'textbook_full',
+              privacyProfile: 'standard',
+              purposeMask: [teaching],
+              ...(topic ? { query: topic } : {}),
+              ...(conceptId ? { anchorIds: [conceptId] } : {}),
+              recipientCheck: async fact => resolution.maySend(fact),
+              now: new Date().toISOString(),
+              timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
+            }),
+            readMistakeCrystals(tx, resolution.maySend),
+          ]);
+          const ctx = withMistakeCrystals(
+            mistakeCrystals.crystals,
+            buildConceptAuthoringContext({ ...(topic ? { topic } : {}), ...(conceptId ? { conceptId } : {}), mode }, snap, { heldFactIds, assembledContext }),
+          );
+          if (!ctx.hasSufficientBasis) throw new RequestError(404, '当前还没有足够的学习资料或练习记录作为教材依据。', 'no_sufficient_basis');
+          const witnessIds = [...ctx.witnessFactIds, ...(ctx.concept ? [ctx.concept.id] : []), ...ctx.sourceSnippets.map(s => s.id)];
+          return { context: ctx, snapshots, witnesses: authoringWitnesses(snapshots, witnessIds) };
+        });
+        if (!context.topic?.trim()) throw new RequestError(400, '缺少教材主题，无法生成教材。');
+        const authored = await runConfirmedEndpointEffect(db, {
+          scope: 'textbook-generate', requestId: resolution.authorize ? stableId(requestId, resolution.provider.activeProviderId, resolution.workspaceRevision) : requestId,
+          learner, signal, purpose: teaching, maySend: resolution.maySend, facts: snapshots, authorize: resolution.authorize,
+          input: { mode, topic, ...(conceptId ? { conceptId } : {}), provider: resolution.provider.model } as Json,
+          missing: () => new Error('教材模型未给出确定回执。'),
+        }, async providerEffectId => {
+          const output = await authorFn(context, { mode, provider: resolution.provider, requestId: providerEffectId, ...(signal ? { signal } : {}) });
+          return { ...output, servedModelAudit: audit(output.usage.reportedModel) };
+        });
+        await resolution.authorize?.();
+        return { result: { authored, context, witnesses }, ...(authored.usage.reportedModel ? { servedModel: authored.usage.reportedModel } : {}) };
+      }, { loadProvider: authoring?.loadProvider, signal }).catch(rethrowEndpointError);
       const built = await buildAuthoredTextbookCommands({
         requestId, draft: authored.draft, purpose: teaching,
         context: { hasSufficientBasis: true, topic: context.topic, ...(context.concept ? { conceptId: context.concept.id } : {}), witnesses },

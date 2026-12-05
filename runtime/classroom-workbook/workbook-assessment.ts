@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import type { TeachingDispatch } from '../../executors/teaching/index.ts';
+import { completionUsage } from '@mangekyo/executor-llm-transport';
+import { auditFromLedgerMeta } from '@mangekyo/executor-llm-transport/routing';
 import { revisionsOnlyChangeGrants } from '../../kernel/src/commands/fact-collection.ts';
 import { bindAssessmentExecution } from '../../kernel/src/derivations/studio-assessment-execution.ts';
 import {
@@ -64,8 +65,10 @@ export type WorkbookAssessmentRoute = {
     readonly answer: string;
     readonly attachments?: readonly WorkbookAttachmentEvidence[];
     readonly maxOutputTokens: number;
-  }, dispatch: TeachingDispatch): Promise<Json>;
+  }, dispatch: WorkbookAssessmentDispatch): Promise<Json>;
 };
+
+export type WorkbookAssessmentDispatch = <T>(send: () => Promise<T>, authorizeRoute?: () => Promise<void>) => Promise<T>;
 
 export type WorkbookAssessmentHost = {
   readonly readVerifiedEvidence?: ReadVerifiedAssessmentPublicationEvidence;
@@ -239,16 +242,22 @@ export function openWorkbookAssessment(db: Db, host: WorkbookAssessmentHost = {}
               });
             });
             if (!allow) return { providerEffectId, result: null, denied: true };
-            const dispatch: TeachingDispatch = send => dispatchHost.startLockedEffect(async tx => {
+            const dispatch: WorkbookAssessmentDispatch = (send, authorizeRoute) => dispatchHost.startLockedEffect(async tx => {
               await authorizeSend(tx);
               await checkDispatch(tx);
+              await authorizeRoute?.();
               const started = send();
               void started.catch(() => undefined);
               return { started };
             }, ({ started }) => started);
             const { itemId: _, ...scoringInput } = input;
-            const result = boundedWorkbookReply(await dispatch(() => route.score({ providerEffectId, ...scoringInput }, dispatch)));
-            return { providerEffectId, result, denied: false };
+            const scored = await dispatch(() => route.score({ providerEffectId, ...scoringInput }, dispatch));
+            const result = boundedWorkbookReply(scored);
+            const metadata = scored as { usage?: unknown; servedModelAudit?: unknown } | null;
+            const usage = completionUsage(metadata?.usage);
+            const servedModelAudit = auditFromLedgerMeta(metadata?.servedModelAudit);
+            return { providerEffectId, result, denied: false,
+              ...(usage ? { usage } : {}), ...(servedModelAudit ? { servedModelAudit } : {}) };
           }, authorizeSend, independent ? sealed.manifest : undefined);
           const evaluation = workbookEvaluation(key, criterion, input.answer, routeId, effect as Parameters<typeof workbookEvaluation>[4], Boolean(attachments?.length), constraints);
           evaluated.push({ ...evaluation, constraints });

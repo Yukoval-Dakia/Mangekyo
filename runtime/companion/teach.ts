@@ -5,7 +5,7 @@ import { turnTask } from '@mangekyo/executor-llm-transport/routes';
 import classroomDeclaration from '@mangekyo/module-activity/facts/classroom';
 import type { StudyMethodPlanInstance } from '@mangekyo/module-content/facts/study-method-template';
 import { embedTextsLocal } from '../../executors/memory-engine/embedding-client.ts';
-import { recordTeachingMemoryUse } from '../../executors/memory-engine/utilization.ts';
+import { recordMemoryUtilization, recordTeachingMemoryUse } from '../../executors/memory-engine/utilization.ts';
 import { executeCompanionTurn } from '../../executors/teaching/skills/companion-skill.ts';
 import { runIntroTeachingTurn } from '../../executors/teaching/skills/intro-diagnostic-skill.ts';
 import {
@@ -507,6 +507,13 @@ export async function teach(
       );
       await completeTurnStream(tx, job.slotKey);
       if (learningMemory) await recordTeachingMemoryUse(tx, memoryScene, job.slotKey, learningMemory, feedback);
+      const { message } = feedback;
+      if (!feedback.carePause && typeof message === 'string') {
+        const delivered = jit?.exposedPlaybooks ?? [];
+        await recordMemoryUtilization(tx, memoryScene, job.slotKey, delivered.map(playbook => ({
+          fact: { id: playbook.ref, rev: playbook.rev }, feedback: 'used',
+        })));
+      }
       if (optedIn) await onTurnCompleted?.(tx, tick, job.slotKey);
     });
 

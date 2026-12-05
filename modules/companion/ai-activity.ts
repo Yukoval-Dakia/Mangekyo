@@ -56,6 +56,10 @@ export type AiUsageCall = {
   readonly label: string; readonly state: 'started' | 'done' | 'unknown';
   readonly model: string | null; readonly route: string | null;
   readonly promptTokens: number | null; readonly completionTokens: number | null; readonly totalTokens: number | null;
+  /** Cache transparency (MAN-30): absent fields mean the provider did not report them — never coerced to zero. */
+  readonly cacheReadTokens: number | null; readonly cacheCreationTokens: number | null;
+  readonly normalizedTotalInputTokens: number | null; readonly cacheHitRate: number | null;
+  readonly fallbackHop: number | null; readonly fallbackReason: string | null; readonly requestedModel: string | null;
   readonly actualMicros: number | null;
   readonly startedTick: Tick; readonly endedTick: Tick | null;
 };
@@ -177,6 +181,9 @@ function tokenCount(value: unknown): number | null {
 
 function effectTokens(result: Record<string, unknown> | undefined): {
   promptTokens: number | null; completionTokens: number | null; totalTokens: number | null;
+  cacheReadTokens: number | null; cacheCreationTokens: number | null;
+  normalizedTotalInputTokens: number | null; cacheHitRate: number | null;
+  fallbackHop: number | null; fallbackReason: string | null; requestedModel: string | null;
 } {
   const usage = result && isObject(result.usage) ? result.usage : undefined;
   const promptTokens = tokenCount(usage?.promptTokens) ?? tokenCount(usage?.prompt_tokens) ??
@@ -186,7 +193,28 @@ function effectTokens(result: Record<string, unknown> | undefined): {
   const totalTokens = tokenCount(usage?.totalTokens) ?? tokenCount(usage?.total_tokens) ??
     tokenCount(result?.totalTokens) ??
     (promptTokens !== null && completionTokens !== null ? promptTokens + completionTokens : null);
-  return { promptTokens, completionTokens, totalTokens };
+  const cacheReadTokens = tokenCount(usage?.cacheReadTokens) ?? tokenCount(usage?.cache_read_input_tokens) ??
+    tokenCount(result?.cacheReadTokens);
+  const cacheCreationTokens = tokenCount(usage?.cacheCreationTokens) ?? tokenCount(usage?.cache_creation_input_tokens) ??
+    tokenCount(result?.cacheCreationTokens);
+  // Normalized totals arrive from the wire parsers; absent means unreported (MAN-30 never coerces).
+  const normalizedTotalInputTokens = tokenCount(usage?.normalizedTotalInputTokens) ??
+    tokenCount(usage?.cache_total_input_tokens) ?? tokenCount(result?.normalizedTotalInputTokens);
+  const hitRatio = typeof usage?.cacheHitRate === 'number' && Number.isFinite(usage.cacheHitRate)
+    ? usage.cacheHitRate
+    : normalizedTotalInputTokens !== null && normalizedTotalInputTokens > 0 && cacheReadTokens !== null
+      ? cacheReadTokens / normalizedTotalInputTokens
+      : null;
+  const audit = result && isObject(result.servedModelAudit) ? result.servedModelAudit : undefined;
+  const hop = tokenCount(audit?.fallbackHop);
+  const fallbackReason = typeof audit?.fallbackReason === 'string' ? audit.fallbackReason : null;
+  const requestedModel = typeof audit?.requestedModel === 'string' ? audit.requestedModel : null;
+  return {
+    promptTokens, completionTokens, totalTokens,
+    cacheReadTokens, cacheCreationTokens, normalizedTotalInputTokens,
+    cacheHitRate: hitRatio !== null && hitRatio >= 0 && hitRatio <= 1 ? hitRatio : null,
+    fallbackHop: hop, fallbackReason, requestedModel,
+  };
 }
 
 export async function readAiActivity(

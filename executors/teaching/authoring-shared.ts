@@ -68,14 +68,49 @@ export type AuthoringUsage = {
   readonly reportedModel?: string;
   readonly inputTokens?: number;
   readonly outputTokens?: number;
+  /** Prompt tokens served from provider cache (absent when the provider does not report it — never coerced to zero). */
+  readonly cacheReadTokens?: number;
+  /** Prompt tokens written into provider cache (Anthropic cache_creation_input_tokens). */
+  readonly cacheCreationTokens?: number;
+  /**
+   * Cross-vendor normalized total input: Anthropic input_tokens excludes cached
+   * tokens so we add cache read/creation back; OpenAI/DeepSeek prompt_tokens
+   * already include them. Undefined when the provider omits usage entirely.
+   */
+  readonly normalizedTotalInputTokens?: number;
+  /** cacheReadTokens / normalizedTotalInputTokens, in [0,1]; undefined when unmeasurable. */
+  readonly cacheHitRate?: number;
   readonly durationMs: number;
 };
+
+export function cacheUsageMetrics(
+  usage: Pick<AgentUsage, 'inputTokens' | 'cacheReadTokens' | 'cacheCreationTokens' | 'normalizedTotalInputTokens' | 'cacheHitRate'>,
+) {
+  const cacheReadTokens = usage.cacheReadTokens;
+  const cacheCreationTokens = usage.cacheCreationTokens;
+  // cache_total_input_tokens is normalized at the wire parsers (Anthropic adds
+  // cache tokens back, OpenAI/DeepSeek prompt_tokens already include them), so
+  // re-adding here would double-count OpenAI traffic.
+  if (usage.normalizedTotalInputTokens === undefined) {
+    return {
+      ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+      ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
+    };
+  }
+  return {
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
+    normalizedTotalInputTokens: usage.normalizedTotalInputTokens,
+    ...(usage.cacheHitRate !== undefined ? { cacheHitRate: usage.cacheHitRate } : {}),
+  };
+}
 
 export const usageFromAgentUsage = (usage: AgentUsage): AuthoringUsage => ({
   model: usage.model,
   ...(usage.reportedModel ? { reportedModel: usage.reportedModel } : {}),
   ...(usage.inputTokens !== undefined ? { inputTokens: usage.inputTokens } : {}),
   ...(usage.outputTokens !== undefined ? { outputTokens: usage.outputTokens } : {}),
+  ...cacheUsageMetrics(usage),
   durationMs: usage.durationMs,
 });
 
@@ -103,7 +138,9 @@ export function resolveBackgroundProvider(raw: BackgroundLlmProvider | null | un
   };
   const endpoint = providerEndpoint(provider);
   const profile = profileFor(provider);
-  const reasoningEffort = profile.reasoningEffort === 'default' || profile.reasoningEffort === 'low' ? profile.reasoningEffort : 'low';
+  // Lane-specific effort control lives in StructuredSkillSpec.mode (MAN-30);
+  // the shared resolver passes the configured effort through unchanged.
+  const reasoningEffort = profile.reasoningEffort;
   return { provider, endpoint, profile, reasoningEffort };
 }
 
@@ -176,6 +213,8 @@ export async function invokeBackgroundCompletion(
     ...(reportedModel ? { reportedModel } : {}),
     ...(completion.usage?.prompt_tokens !== undefined ? { inputTokens: completion.usage.prompt_tokens } : {}),
     ...(completion.usage?.completion_tokens !== undefined ? { outputTokens: completion.usage.completion_tokens } : {}),
+    ...(completion.usage?.cache_read_input_tokens !== undefined ? { cacheReadTokens: completion.usage.cache_read_input_tokens } : {}),
+    ...(completion.usage?.cache_creation_input_tokens !== undefined ? { cacheCreationTokens: completion.usage.cache_creation_input_tokens } : {}),
   };
 }
 

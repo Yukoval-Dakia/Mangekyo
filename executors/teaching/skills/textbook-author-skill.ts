@@ -83,7 +83,7 @@ function sanitizeDraft(raw: Record<string, unknown>, context: ConceptAuthoringCo
 
 export const TextbookAuthorSkill: StructuredSkillSpec<{ readonly context: ConceptAuthoringContext; readonly mode: TextbookAuthorMode }, AuthoredTextbookDraft> = {
   id: 'textbook-author',
-  mode: 'background',
+  mode: 'background_deep',
   autoRepairRounds: 0,
   buildPrompt: ({ context, mode }) => {
     const sys = sysPrompt(mode);

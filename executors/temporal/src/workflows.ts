@@ -4,6 +4,8 @@ import { validateExecutionRef } from './ref.ts';
 import { readWorkFailureCause, type WorkFailureCause } from './work-failure.ts';
 
 export { mangekyoCoordinator } from './coordinator-workflow.ts';
+export { facultyOrchestrator } from './faculty-orchestrator-workflow.ts';
+export { facultyChildAgent } from './child-agent-workflow.ts';
 
 const { executeWork } = proxyActivities<{
   executeWork(executionRef: string): Promise<void>;

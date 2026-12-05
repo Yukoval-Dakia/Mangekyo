@@ -116,3 +116,117 @@ export function isInterventionLiftOutcome(value: unknown, input: WireInput): val
     return ref !== undefined && witness(sent) && sent.id === ref.id && sent.rev === ref.rev && sent.accessEpoch === ref.accessEpoch;
   });
 }
+
+type Lift2Witness = VerificationRef;
+type Lift2Attempt = { submission: Lift2Witness; occurredAt: string; score: number; pPrior: number };
+type Lift2Episode = {
+  exposure: Lift2Witness; exposedAt: string; feedback: 'used' | 'negative';
+  coExposureCount: number; resistanceCount?: number; attempts: readonly Lift2Attempt[];
+};
+type Lift2Arm = { submission: Lift2Witness; occurredAt: string; score: number | null; independent: boolean; novelty?: string };
+type Lift2Pair = { intervention: Lift2Witness; deliveredAt: string; baseline: Lift2Arm | null; posttest: Lift2Arm | null };
+type Lift2Input = {
+  playbookId: string; version: number; strategyId: string; polarity: 'effective' | 'anti_pattern';
+  asOf: string; episodes: readonly Lift2Episode[]; pairs: readonly Lift2Pair[];
+};
+
+function arm(value: unknown, novelty: boolean): value is Lift2Arm | null {
+  if (value === null) return true;
+  const keys = novelty ? ['submission', 'occurredAt', 'score', 'independent', 'novelty'] : ['submission', 'occurredAt', 'score', 'independent'];
+  if (!row(value, keys) && !(novelty === false && row(value, [...keys, 'novelty']))) return false;
+  if (!witness(value.submission) || !timestamp(value.occurredAt) || typeof value.independent !== 'boolean') return false;
+  if (value.score !== null && !bounded(value.score, 0, 1)) return false;
+  if ('novelty' in value && value.novelty !== undefined && !['same', 'isomorphic', 'transfer'].includes(value.novelty as string)) return false;
+  return true;
+}
+
+function attempt(value: unknown): value is Lift2Attempt {
+  return row(value, ['submission', 'occurredAt', 'score', 'pPrior']) &&
+    witness(value.submission) && timestamp(value.occurredAt) &&
+    bounded(value.score, 0, 1) && bounded(value.pPrior, 0, 1);
+}
+
+function episode(value: unknown): value is Lift2Episode {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  const keys = Object.keys(v).sort();
+  const base = ['attempts', 'coExposureCount', 'exposedAt', 'exposure', 'feedback'];
+  const withResistance = [...base, 'resistanceCount'].sort();
+  if (JSON.stringify(keys) !== JSON.stringify(base) && JSON.stringify(keys) !== JSON.stringify(withResistance)) return false;
+  if (!witness(v.exposure) || !timestamp(v.exposedAt) || (v.feedback !== 'used' && v.feedback !== 'negative')) return false;
+  if (!integer(v.coExposureCount, 1) || (v.coExposureCount as number) > 16) return false;
+  if ('resistanceCount' in v && (!integer(v.resistanceCount, 0) || (v.resistanceCount as number) > 64)) return false;
+  return Array.isArray(v.attempts) && v.attempts.length <= 64 && v.attempts.every(attempt);
+}
+
+function pair(value: unknown): value is Lift2Pair {
+  return row(value, ['intervention', 'deliveredAt', 'baseline', 'posttest']) &&
+    witness(value.intervention) && timestamp(value.deliveredAt) &&
+    arm(value.baseline, false) && arm(value.posttest, true);
+}
+
+export function isInterventionLiftV2Input(value: unknown): value is Lift2Input {
+  return row(value, ['playbookId', 'version', 'strategyId', 'polarity', 'asOf', 'episodes', 'pairs']) &&
+    matches(value.playbookId, /^[0-9A-HJKMNP-TV-Z]{26}$/) && integer(value.version, 1) &&
+    typeof value.strategyId === 'string' && value.strategyId.trim().length > 0 &&
+    (value.polarity === 'effective' || value.polarity === 'anti_pattern') && timestamp(value.asOf) &&
+    Array.isArray(value.episodes) && value.episodes.length <= 512 && value.episodes.every(episode) &&
+    Array.isArray(value.pairs) && value.pairs.length <= 512 && value.pairs.every(pair);
+}
+
+export function isInterventionLiftV2Outcome(value: unknown, input: Lift2Input): value is { kind: 'value'; value: Record<string, unknown> } {
+  if (!row(value, ['kind', 'value']) || value.kind !== 'value') return false;
+  const result = value.value;
+  if (!row(result, ['playbookId', 'version', 'strategyId', 'polarity', 'summary', 'verificationRefs'])) return false;
+  if (result.playbookId !== input.playbookId || result.version !== input.version ||
+      result.strategyId !== input.strategyId || result.polarity !== input.polarity) return false;
+  const summary = result.summary;
+  if (!row(summary, ['verdict', 'muHat', 'probPositive', 'nEff', 'distinctDays', 'eligiblePairs', 'lastEvidenceAt', 'computedAt', 'reason']))
+    return false;
+  const confirmed = input.polarity === 'anti_pattern' ? 'anti_verified' : 'verified';
+  if (![confirmed, 'demoted', 'stale_review', 'inconclusive'].includes(summary.verdict as string) ||
+      summary.computedAt !== input.asOf || typeof summary.reason !== 'string' ||
+      !bounded(summary.muHat, -1, 1) || !bounded(summary.probPositive, 0, 1) ||
+      !bounded(summary.nEff, 0, 512) || !integer(summary.distinctDays, 0) ||
+      !integer(summary.eligiblePairs, 0) || summary.eligiblePairs > input.pairs.length ||
+      (summary.lastEvidenceAt !== null &&
+        (!timestamp(summary.lastEvidenceAt) || summary.lastEvidenceAt > input.asOf))) return false;
+
+  // Check the evidence envelope. Statistics and verdict selection belong to Python.
+  const key = ({ id, rev, accessEpoch }: VerificationRef) => JSON.stringify([id, rev, accessEpoch]);
+  const expected = new Map<string, number>();
+  const add = (ref: VerificationRef) => expected.set(key(ref), (expected.get(key(ref)) ?? 0) + 1);
+  const asOf = Date.parse(input.asOf);
+  for (const episode of input.episodes) {
+    const start = Date.parse(episode.exposedAt);
+    if (start > asOf) continue;
+    add(episode.exposure);
+    for (const attempt of episode.attempts) {
+      const at = Date.parse(attempt.occurredAt);
+      if (at <= asOf && at - start >= day && at - start <= 21 * day) add(attempt.submission);
+    }
+  }
+  for (const { intervention, deliveredAt, baseline, posttest } of input.pairs) {
+    const start = Date.parse(deliveredAt);
+    if (start > asOf) continue;
+    add(intervention);
+    if (asOf - start < 14 * day || !baseline?.independent || !posttest?.independent ||
+        baseline.score === null || posttest.score === null || Date.parse(baseline.occurredAt) >= start ||
+        !['isomorphic', 'transfer'].includes(posttest.novelty ?? '')) continue;
+    const gap = Date.parse(posttest.occurredAt) - start;
+    if (gap >= 3 * day && gap <= 14 * day) {
+      add(baseline.submission);
+      add(posttest.submission);
+    }
+  }
+  if (!Array.isArray(result.verificationRefs)) return false;
+  for (const ref of result.verificationRefs) {
+    if (!witness(ref)) return false;
+    const id = key(ref);
+    const count = expected.get(id);
+    if (!count) return false;
+    if (count === 1) expected.delete(id);
+    else expected.set(id, count - 1);
+  }
+  return expected.size === 0;
+}

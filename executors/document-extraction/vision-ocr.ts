@@ -6,9 +6,10 @@ import {
   type AgentTurnMessage, type AgentUsage, type StructuredSkillSpec,
 } from '@mangekyo/executor-agent-platform';
 import {
-  LlmTransportError, providerEndpoint, providerProtocol,
-  type CompletionTransport, type TeachingProvider,
+  ProviderTransportFailure, providerEndpoint, providerProtocol,
+  type CompletionTransport, type ModelCapabilities, type TeachingProvider,
 } from '@mangekyo/executor-llm-transport';
+import { checkRouteCapability, isWeakVisionRouteModel } from '@mangekyo/executor-llm-transport/routing';
 import { anthropicRequestBody, readAnthropicCompletion } from '@mangekyo/executor-llm-transport/anthropic';
 import { readProviderCompletion } from '@mangekyo/executor-llm-transport/provider-stream';
 import { extractIntakePdfLocally, extractLocalDocument, rasterizeIntakePdf } from './local.ts';
@@ -42,18 +43,14 @@ export class VisionOcrError extends Error {
   constructor(code: VisionOcrErrorCode, message: string) { super(message); this.name = 'VisionOcrError'; this.code = code; }
 }
 
-const strongCompactVisionModelPattern = /(^|[/:_.-])(gemini-?(?:2\.[5-9]|[3-9])(?:[.-]\d+)?-?flash|gpt-(?:4\.1|5)[\w.-]*mini|qwen(?:2\.5|3)-?vl|paddleocr-?vl|glm-?ocr|mineru)/i;
-const weakVisionModelPattern = /(^|[/:_.-])(flash|mini|nano|lite|haiku|small|tiny|fast|quick|cheap|turbo|instant)(?=$|[/:_.-])/i;
-
-export function isWeakVisionModel(model: string): boolean {
-  return !strongCompactVisionModelPattern.test(model) && weakVisionModelPattern.test(model);
-}
+export { isWeakVisionRouteModel as isWeakVisionModel };
 
 export type VisionLlmConfig = {
   readonly baseUrl: string;
   readonly apiKey?: string | undefined;
   readonly protocol?: 'openai' | 'anthropic' | undefined;
   readonly model: string;
+  readonly capabilities?: ModelCapabilities | undefined;
   readonly allowWeakModel?: boolean | undefined;
   readonly timeoutMs?: number | undefined;
   readonly maxTokens?: number | undefined;
@@ -145,8 +142,8 @@ function fetchToTransport(fetchImpl: typeof fetch): CompletionTransport {
     try {
       response = await fetchImpl(endpoint, { method: 'POST', headers, body: payload, ...(signal ? { signal } : {}), redirect: 'error' });
     } catch (err) {
-      if (signal?.aborted) throw new LlmTransportError('provider_timeout', '强视觉模型请求超时或已取消。');
-      throw new LlmTransportError('provider_unavailable', err instanceof Error ? err.message : String(err));
+      if (signal?.aborted) throw new ProviderTransportFailure('provider_timeout', '强视觉模型请求超时或已取消。');
+      throw new ProviderTransportFailure('provider_unavailable', err instanceof Error ? err.message : String(err));
     }
     if (!response.ok) {
       const detail = (await response.text().catch(() => '')).slice(0, 500);
@@ -170,11 +167,13 @@ function toVisionProvider(config: VisionLlmConfig): TeachingProvider {
   if (!config || typeof config.baseUrl !== 'string' || !config.baseUrl.trim()) throw new VisionOcrError('invalid_config', '强视觉模型 baseUrl 为空。');
   if (typeof config.model !== 'string' || !config.model.trim()) throw new VisionOcrError('invalid_config', '强视觉模型 model 为空。');
   const model = config.model.trim();
-  if (isWeakVisionModel(model) && config.allowWeakModel !== true) {
-    throw new VisionOcrError('weak_model_rejected', `模型 ${model} 属于弱视觉模型，不允许用于试卷 OCR；如需强制使用请显式设置 allowWeakModel。`);
+  const gate = checkRouteCapability({ model, protocol: config.protocol, capabilities: config.capabilities }, { vision: true });
+  if (!gate.ok) throw new VisionOcrError('invalid_config', `模型「${model}」。${gate.reason}`);
+  if (isWeakVisionRouteModel(model) && config.allowWeakModel !== true && config.capabilities?.supportsVision !== true) {
+    throw new VisionOcrError('weak_model_rejected', `模型「${model}」识别纸面内容可能不准确。可换用更合适的视觉模型、使用本地识别／手动录入，或明确选择继续使用当前模型。`);
   }
   const provider: TeachingProvider = {
-    baseUrl: config.baseUrl.trim(), model, reasoningEffort: 'default',
+    baseUrl: config.baseUrl.trim(), model, reasoningEffort: 'default', capabilities: config.capabilities,
     ...(config.apiKey ? { apiKey: config.apiKey } : {}), ...(config.protocol ? { protocol: config.protocol } : {}),
   };
   try { providerEndpoint(provider); } catch (err) { throw new VisionOcrError('invalid_config', err instanceof Error ? err.message : '强视觉模型配置无效。'); }
@@ -227,7 +226,7 @@ export async function extractPhotoWithVisionOrFallback<TParsed = unknown>(
   };
   if (input.signal?.aborted) throw input.signal.reason ?? new DOMException('Aborted', 'AbortError');
   if (input.visionConfig == null) {
-    return { kind: 'vision_fallback', fallbackReason: '未配置强视觉模型，已自动回退本地 Apple Vision 识别。', local: await runLocal(), normalized: null };
+    return { kind: 'vision_fallback', fallbackReason: '未配置视觉模型，已尝试本地识别。', local: await runLocal(), normalized: null };
   }
   let normalized: NormalizedVisionImage | null = null;
   try {
@@ -257,7 +256,7 @@ export async function extractPhotoWithVisionOrFallback<TParsed = unknown>(
     };
   } catch (error) {
     if (input.signal?.aborted) throw input.signal.reason ?? error;
-    return { kind: 'vision_fallback', fallbackReason: `${fallbackReasonOf(error)} 已自动无损回退本地 Apple Vision 识别。`, local: await runLocal(), normalized };
+    return { kind: 'vision_fallback', fallbackReason: `${fallbackReasonOf(error)} 已尝试本地识别。`, local: await runLocal(), normalized };
   }
 }
 

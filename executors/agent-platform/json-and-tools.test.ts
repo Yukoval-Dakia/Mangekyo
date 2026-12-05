@@ -78,8 +78,10 @@ describe('@mangekyo/executor-agent-platform JsonRepair, ToolRegistry & PromptCom
       ],
     });
 
+    const frozen = JSON.stringify(registry.definitions());
     const bilingual = await registry.findTools('互联网查考试日程');
     expect(bilingual.matchedNames).toContain('exa_search');
+    expect(JSON.stringify(registry.definitions())).toBe(frozen);
 
     const hybrid = await registry.findTools('公式验算');
     expect(hybrid.matchedNames[0]).toBe('python_calc');

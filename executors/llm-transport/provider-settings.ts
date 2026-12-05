@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { teachingProfile } from './provider.ts';
-import { readModelRouteEfforts, readModelRoutes, type ModelRouteEfforts, type ModelRoutes, type ModelTask } from './model-routes.ts';
+import { readModelFallbackRoutes, readModelRouteEfforts, readModelRoutes, type ModelFallbackRoutes, type ModelRouteEfforts, type ModelRoutes, type ModelTask } from './model-routes.ts';
 import { inferModelCapabilities, type CapabilitySource, type ModelCapabilities } from './model-discovery.ts';
 export type { CapabilitySource, ModelCapabilities } from './model-discovery.ts';
 
@@ -34,6 +34,7 @@ export type McpServer = {
 export type StoredSettings = {
   routes?: ModelRoutes;
   routeEfforts?: ModelRouteEfforts;
+  fallbackRoutes?: ModelFallbackRoutes;
   providers: ProviderProfile[];
   activeProviderId: string;
   mcpServers: McpServer[];
@@ -45,6 +46,7 @@ export type StoredSettings = {
 export type ProviderSettings = {
   routes?: ModelRoutes;
   routeEfforts?: ModelRouteEfforts;
+  fallbackRoutes?: ModelFallbackRoutes;
   baseUrl: string;
   model: string;
   protocol: ProviderProtocol;
@@ -306,6 +308,7 @@ export function normalizeSaved(savedValue: unknown): StoredSettings {
       activeProviderId,
       ...(saved.routes === undefined ? {} : { routes: readModelRoutes(saved.routes, providers) }),
       ...(saved.routeEfforts === undefined ? {} : { routeEfforts: readModelRouteEfforts(saved.routeEfforts) }),
+      ...(saved.fallbackRoutes === undefined ? {} : { fallbackRoutes: readModelFallbackRoutes(saved.fallbackRoutes, providers) }),
       mcpServers,
       ...(exaApiKey === undefined ? {} : { exaApiKey }),
       allowSearch,
@@ -341,6 +344,7 @@ export function flatten(stored: StoredSettings, task?: ModelTask, fallbackExaKey
   return {
     ...(stored.routes ? { routes: stored.routes } : {}),
     ...(stored.routeEfforts ? { routeEfforts: stored.routeEfforts } : {}),
+    ...(stored.fallbackRoutes ? { fallbackRoutes: stored.fallbackRoutes } : {}),
     baseUrl: active.baseUrl,
     model: active.model,
     protocol: active.protocol,
@@ -360,6 +364,7 @@ export function publicSettings(settings: ProviderSettings) {
   return {
     ...(settings.routes ? { routes: settings.routes } : {}),
     ...(settings.routeEfforts ? { routeEfforts: settings.routeEfforts } : {}),
+    ...(settings.fallbackRoutes ? { fallbackRoutes: settings.fallbackRoutes } : {}),
     baseUrl: settings.baseUrl,
     model: settings.model,
     protocol: settings.protocol,
@@ -522,9 +527,14 @@ export function mergeSettings(prior: StoredSettings, input: Record<string, unkno
     Object.entries(prior.routes ?? {}).filter(([, id]) => providers.some(provider => provider.id === id)),
   ), providers);
   const routeEfforts = readModelRouteEfforts(input.routeEfforts ?? prior.routeEfforts);
+  const inheritedFallbackChains = Object.entries(prior.fallbackRoutes ?? {})
+    .map(([task, chain]) => [task, chain.filter(id => providers.some(provider => provider.id === id))] as const)
+    .filter(([, chain]) => chain.length > 0);
+  const fallbackRoutes = readModelFallbackRoutes(input.fallbackRoutes ?? Object.fromEntries(inheritedFallbackChains), providers);
   return {
     ...(Object.keys(routes).length ? { routes } : {}),
     ...(Object.keys(routeEfforts).length ? { routeEfforts } : {}),
+    ...(Object.keys(fallbackRoutes).length ? { fallbackRoutes } : {}),
     providers: providers.map(provider => provider.credentialRevision ? provider : { ...provider, credentialRevision: randomUUID() }),
     activeProviderId,
     mcpServers,

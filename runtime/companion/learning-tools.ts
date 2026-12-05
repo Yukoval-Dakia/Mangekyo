@@ -77,6 +77,7 @@ export function openLearningTools(options: {
     });
 
   return {
+    freezeDiscoveredTools: true,
     onDelivered: options.onDelivered,
     async persistCalcArtifacts(artifacts, step) {
       const saved = await persistTurnCalcArtifacts(db, turn, step, artifacts);

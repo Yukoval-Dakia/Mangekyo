@@ -1,7 +1,10 @@
 import type { Db, DurableJobManager } from '../../kernel/src/host-api.ts';
 import type { RoutePack } from '../host-core/context.ts';
 import { studioLearner } from '../host-core/identity.ts';
+import { openFacultyDraftShelf } from './faculty-artifacts.ts';
 import type { openKnowledgeMaintenance } from './research-maintenance.ts';
+import type { openPlaybookEffectiveness } from './playbook-effectiveness.ts';
+import type { openStandingMandates } from './standing-mandate.ts';
 import type { openResearch } from './research.ts';
 import { retentionComparisonWork, type openRetentionComparison } from './retention-comparison.ts';
 import type { openRetention } from './retention.ts';
@@ -15,6 +18,8 @@ export type ResearchRouteDeps = {
   readonly retentionComparison: ReturnType<typeof openRetentionComparison>;
   readonly transparency: ReturnType<typeof openTransparency>;
   readonly maintenance?: ReturnType<typeof openKnowledgeMaintenance>;
+  readonly playbooks?: ReturnType<typeof openPlaybookEffectiveness>;
+  readonly mandates?: ReturnType<typeof openStandingMandates>;
   readonly jobs?: DurableJobManager;
   readonly includeExamForecast?: boolean;
 };
@@ -40,6 +45,18 @@ export function createResearchRoutePack(deps: ResearchRouteDeps): RoutePack {
 
     get('/api/research/settings', () => research.read());
     put('/api/research/settings', input => research.configure(input));
+    if (deps.playbooks) {
+      get('/api/research/playbooks/effectiveness', () => deps.playbooks!.read());
+      kit.offline('/api/research/playbooks/govern', deps.playbooks.write);
+    }
+    if (deps.mandates) {
+      const drafts = openFacultyDraftShelf(db, jobs);
+      get('/api/research/faculty-drafts', () => drafts.list());
+      getOne('/api/research/faculty-drafts/:ulid', id => drafts.read(id));
+      postOne('/api/research/faculty-drafts/:ulid/retry', (id, input) => drafts.retry(id, input), pendingStatus);
+      get('/api/research/standing-directives', () => deps.mandates!.read());
+      kit.offline('/api/research/standing-directives', deps.mandates.write);
+    }
     if (maintenance) {
       json('POST', '/api/research/maintenance/run', (_p, url) => {
         const force = !url.searchParams.has('automatic');

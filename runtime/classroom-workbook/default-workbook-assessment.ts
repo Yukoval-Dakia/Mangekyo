@@ -1,6 +1,7 @@
 import { assessWithAgent } from '../../executors/teaching/skills/assessment-skill.ts';
 import { isLocalZeroCostProvider } from '../../executors/teaching/authoring-shared.ts';
 import type { Json } from '../../kernel/src/host-api.ts';
+import { runAuthorizedModelRoute } from '../host-core/endpoint-kit.ts';
 import { loadSettings } from '../host-core/settings.ts';
 import type { WorkbookAssessmentHost, WorkbookAssessmentRoute } from './workbook-assessment.ts';
 
@@ -28,20 +29,27 @@ export function createDefaultWorkbookAssessmentHost(): WorkbookAssessmentHost {
         },
         async score({ providerEffectId, prompt, rubric, maximum, answer, moduleScope, requiredActor, criterionRef, paragraphs }, dispatch): Promise<Json> {
           const rubricText = maximum !== null ? `总分 ${maximum} 分\n${rubric}` : rubric;
-          const result = await assessWithAgent(
-            { question: prompt, rubric: rubricText, answer,
-              ...(moduleScope ? { moduleScope } : {}), ...(requiredActor ? { requiredActor } : {}),
-              ...(criterionRef && paragraphs ? { criterionRef, paragraphs } : {}) },
-            {
-              provider: settings,
-              runEffect: async (step, invoke) => invoke(`${providerEffectId}-${step.index}`, dispatch),
-              requireDispatch: true,
-              onProgress: async () => {},
-            },
-          );
-          const reportedModel = result.reportedModel || settings.model || 'default-assessment';
+          const { result, servedModelAudit } = await runAuthorizedModelRoute('assessment', async (route, audit) => {
+            const hop = audit(undefined).fallbackHop;
+            const result = await assessWithAgent(
+              { question: prompt, rubric: rubricText, answer,
+                ...(moduleScope ? { moduleScope } : {}), ...(requiredActor ? { requiredActor } : {}),
+                ...(criterionRef && paragraphs ? { criterionRef, paragraphs } : {}) },
+              {
+                provider: route.provider,
+                runEffect: async (step, invoke) => invoke(`${providerEffectId}-${hop}-${step.index}`,
+                  send => dispatch(send, route.authorize)),
+                requireDispatch: true,
+                onProgress: async () => {},
+              },
+            );
+            return { result: { result, servedModelAudit: audit(result.reportedModel) },
+              ...(result.reportedModel ? { servedModel: result.reportedModel } : {}) };
+          });
+          const reportedModel = result.reportedModel || servedModelAudit.requestedModel || 'default-assessment';
+          const modelReceipt = { reportedModel, servedModelAudit, ...(result.usage ? { usage: result.usage } : {}) };
           if (result.verdict === 'pending') {
-            return { state: 'insufficient-evidence', reportedModel };
+            return { state: 'insufficient-evidence', ...modelReceipt };
           }
           const earned = result.score?.earned
             ?? (maximum !== null
@@ -50,7 +58,7 @@ export function createDefaultWorkbookAssessmentHost(): WorkbookAssessmentHost {
           const quote = result.evidence[0]?.trim() || answer.trim().slice(0, 160);
           return {
             state: maximum === null ? 'qualitative' : 'scored',
-            reportedModel,
+            ...modelReceipt,
             feedback: result.feedback || '已按评分标准完成评阅。',
             ...(quote ? { quote } : {}),
             ...(result.materialEvidence ? { materialEvidence: result.materialEvidence.map(link => ({ ...link, charSpan: [...link.charSpan] })) } : {}),

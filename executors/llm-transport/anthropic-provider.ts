@@ -116,10 +116,19 @@ function userMessageBlocks(content: unknown): AnthropicBlock[] {
 /**
  * Translate OpenAI-shaped chat completion requests (including multimodal `user`
  * `image_url` blocks and tool use) into Anthropic's native Messages API.
+ *
+ * Prompt-cache topology (MAN-30): static system text and the tool list carry
+ * `cache_control` breakpoints; a third rolling breakpoint rides the last block
+ * of the penultimate user turn so completed history is served from cache. Any
+ * `cache:'dynamic'` system content is folded into the newest user turn's tail —
+ * never inside or before the cached conversation prefix, where even a handful
+ * of changing bytes would end the longest-prefix match and zero the hit rate.
  */
 export function anthropicRequestBody(value: unknown): Record<string, unknown> {
   const body = record(value);
   if (!body) throw new LlmTransportError('provider_configuration', '教学模型请求格式无效。');
+  const cacheTtl = body.cache_ttl === '1h' ? '1h' : body.cache_ttl === '5m' ? '5m' : undefined;
+  const cacheControl = () => (cacheTtl === '1h' ? { type: 'ephemeral', ttl: '1h' } : { type: 'ephemeral' });
   const model = body.model;
   if (typeof model !== 'string' || !model) {
     throw new LlmTransportError('provider_configuration', '教学模型请求缺少模型名称。');
@@ -228,10 +237,22 @@ export function anthropicRequestBody(value: unknown): Record<string, unknown> {
   const staticText = staticSystem.filter(Boolean).join('\n\n');
   const dynamicText = dynamicSystem.filter(Boolean).join('\n\n');
   const systemBlocks: AnthropicBlock[] = [
-    ...(staticText ? [{ type: 'text', text: staticText, cache_control: { type: 'ephemeral' } }] : []),
-    ...(dynamicText ? [{ type: 'text', text: dynamicText }] : []),
+    ...(staticText ? [{ type: 'text', text: staticText, cache_control: cacheControl() }] : []),
+    ...(dynamicText && cacheTtl === undefined ? [{ type: 'text', text: dynamicText }] : []),
   ];
   if (systemBlocks.length) request.system = systemBlocks;
+  if (dynamicText && cacheTtl !== undefined) {
+    const tailBlock = { type: 'text', text: dynamicText };
+    const last = messages.at(-1);
+    if (last?.role === 'user') last.content.push(tailBlock);
+    else messages.push({ role: 'user', content: [tailBlock] });
+  }
+  const userPositions = messages.flatMap((message, index) => (message.role === 'user' ? [index] : []));
+  if (cacheTtl !== undefined && userPositions.length >= 2) {
+    const rolling = messages[userPositions[userPositions.length - 2]!]!;
+    const anchor = rolling.content.at(-1);
+    if (anchor && !anchor.cache_control) anchor.cache_control = cacheControl();
+  }
   if (Array.isArray(body.tools) && body.tools.length) {
     const lastToolIdx = body.tools.length - 1;
     request.tools = body.tools.map((toolItem, idx) => {
@@ -245,7 +266,7 @@ export function anthropicRequestBody(value: unknown): Record<string, unknown> {
         name,
         ...(typeof fn.description === 'string' && fn.description ? { description: fn.description } : {}),
         input_schema: record(fn.parameters) ?? { type: 'object', properties: {} },
-        ...(idx === lastToolIdx ? { cache_control: { type: 'ephemeral' } } : {}),
+        ...(cacheTtl !== undefined && idx === lastToolIdx ? { cache_control: cacheControl() } : {}),
       };
     });
   }
@@ -350,12 +371,17 @@ function anthropicUsage(input: unknown, output: unknown, cacheCreation?: unknown
       cache_creation_input_tokens === undefined && cache_read_input_tokens === undefined) {
     return undefined;
   }
+  const inputParts = [prompt_tokens, cache_creation_input_tokens, cache_read_input_tokens];
+  const cache_total_input_tokens = inputParts.some(part => part !== undefined)
+    ? inputParts.reduce<number>((sum, part) => sum + (part ?? 0), 0)
+    : undefined;
   return {
     ...(prompt_tokens === undefined ? {} : { prompt_tokens }),
     ...(completion_tokens === undefined ? {} : { completion_tokens }),
     ...(prompt_tokens === undefined || completion_tokens === undefined ? {} : { total_tokens: prompt_tokens + completion_tokens }),
     ...(cache_creation_input_tokens === undefined ? {} : { cache_creation_input_tokens }),
     ...(cache_read_input_tokens === undefined ? {} : { cache_read_input_tokens }),
+    ...(cache_total_input_tokens === undefined ? {} : { cache_total_input_tokens }),
   };
 }
 
@@ -594,6 +620,7 @@ export async function requestAnthropicCompletion(
     'x-client-request-id': clientRequestId,
   });
   if (apiKey) headers.set('x-api-key', apiKey);
+  if (record(parsed)?.cache_ttl === '1h') headers.set('anthropic-beta', 'extended-cache-ttl-2025-04-11');
   return postWatchedCompletion(
     endpoint,
     headers,

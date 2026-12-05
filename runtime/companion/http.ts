@@ -30,9 +30,11 @@ import {
   createResearchRoutePack,
   openTransparency,
   type openKnowledgeMaintenance,
+  type openPlaybookEffectiveness,
   type openResearch,
   type openRetention,
   type openRetentionComparison,
+  type openStandingMandates,
 } from '../research/index.ts';
 import type { openMemoryManagement } from './memory-management.ts';
 import { RecallRequestError, type RecallHttp } from './recall.ts';
@@ -63,6 +65,8 @@ export type StudioDeps = {
   carePause: CarePause;
   onboarding?: ReturnType<typeof openOnboarding>;
   maintenance?: ReturnType<typeof openKnowledgeMaintenance>;
+  playbooks?: ReturnType<typeof openPlaybookEffectiveness>;
+  mandates?: ReturnType<typeof openStandingMandates>;
   pythonHost?: PythonDeriverHost;
   declarationSurface?: DeclarationSurface;
   routePacks?: readonly RoutePack[];
@@ -109,6 +113,8 @@ export function serve(
       retentionComparison,
       transparency,
       ...(student.maintenance ? { maintenance: student.maintenance } : {}),
+      ...(student.playbooks ? { playbooks: student.playbooks } : {}),
+      ...(student.mandates ? { mandates: student.mandates } : {}),
       ...(student.jobs ? { jobs: student.jobs } : {}),
     }),
     kit => registerBlindDropRoutes(kit, student.intake, db),

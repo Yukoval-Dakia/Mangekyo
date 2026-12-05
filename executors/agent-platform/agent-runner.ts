@@ -27,9 +27,11 @@ import {
   type AgentUsage,
 } from './sanitize-kit.ts';
 import {
+  callDiscoveredToolName,
   createRecoveryGuard,
   createToolResultArchive,
   executeToolBatch,
+  invokeDiscoveredTool,
   type EffectLedgerPort,
   type ToolExecutionOutput,
   type ToolImage,
@@ -186,6 +188,8 @@ export type AgentTurnState = {
 
 export type AgentSpec<TInput, TOutput> = {
   readonly id: string;
+  /** Anthropic prompt-cache TTL for this agent ('1h' for long interactive sessions). */
+  readonly cacheTtl?: '5m' | '1h';
   readonly maxRounds?: number;
   readonly toolCallBudget?: number;
   readonly stride?: number;
@@ -304,7 +308,7 @@ function wireMessagesFor(messages: readonly AgentTurnMessage[], protocol: 'opena
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i]!;
     if (msg.role === 'system') {
-      out.push({ role: 'system', content: msg.content });
+      out.push({ role: 'system', content: msg.content, ...(msg.cache ? { cache: msg.cache } : {}) });
       continue;
     }
     if (msg.role === 'assistant') {
@@ -458,6 +462,7 @@ export async function runAgentStep<TInput, TOutput>(
       ...(protocol === 'openai' ? { stream_options: { include_usage: true } } : {}),
       ...(profile.reasoningEffort !== 'default' ? { reasoning_effort: profile.reasoningEffort } : {}),
       messages: wire,
+      ...(spec.cacheTtl ? { cache_ttl: spec.cacheTtl } : {}),
       ...(allowTools && definitions.length ? { tools: definitions, ...(spec.parallelToolCalls === false && protocol === 'openai' ? { parallel_tool_calls: false } : {}) } : {}),
     });
 
@@ -707,12 +712,59 @@ export async function runAgentStep<TInput, TOutput>(
               }
               return { content: found.content, summary: found.summary };
             }
+            if (name === callDiscoveredToolName) {
+              const targetName = typeof parsedArgs.tool === 'string' ? parsedArgs.tool : '';
+              const targetArgs = parsedArgs.arguments;
+              const targetSpec = targetName ? toolRegistry.get(targetName) : undefined;
+              if (targetSpec?.discoverable && !activeSet.has(targetName)) {
+                return {
+                  content: JSON.stringify({
+                    ok: false,
+                    code: 'tool_unavailable',
+                    message: `工具 ${targetName} 尚未在本轮通过 find_tools 授权。`,
+                    next: { tool: 'find_tools', args: { query: targetName } },
+                  }),
+                  summary: `工具未授权 · ${targetName}`,
+                  isError: true,
+                };
+              }
+              const stepIndex = roundBase + position + 1;
+              const invokeProxy = async () => invokeDiscoveredTool(toolRegistry, parsedArgs.tool, targetArgs, {
+                round,
+                step: stepIndex,
+                callId: call.id,
+                priorRead: priorRead ?? Promise.resolve(),
+                ...(options.signal ? { signal: options.signal } : {}),
+                ...(options.effectLedger ? { effectLedger: options.effectLedger } : {}),
+                archive,
+              });
+              let out: ToolExecutionOutput;
+              if (options.effectLedger && targetSpec && targetSpec.journaled !== false) {
+                const digest = hash(JSON.stringify({ name: targetName, args: targetArgs, round }));
+                const saved = await options.effectLedger.runEffect(
+                  { index: stepIndex, provider: `tool:${targetName}`, model: profile.model, requestDigest: digest },
+                  async () => JSON.stringify(await invokeProxy()),
+                );
+                out = JSON.parse(saved) as ToolExecutionOutput;
+              } else {
+                out = await invokeProxy();
+              }
+              const innerSummary = targetSpec
+                ? out.summary ?? targetSpec.summarizeResult?.(
+                    targetArgs && typeof targetArgs === 'object' && !Array.isArray(targetArgs) ? targetArgs as Record<string, unknown> : {},
+                    out.content,
+                  ) ?? `${targetSpec.label} · ${safeSlice(out.content, 120)}`
+                : `${label} · ${safeSlice(out.content, 120)}`;
+              return { ...out, summary: innerSummary };
+            }
             if (!toolSpec || (toolSpec.discoverable && !activeSet.has(name))) {
               return {
                 content: JSON.stringify({
                   ok: false,
                   code: 'tool_unavailable',
-                  message: `当前回合未开放工具 ${name}。`,
+                  message: toolSpec?.discoverable
+                    ? `工具 ${name} 须经 call_discovered_tool 代理调用（先由 find_tools 授权）。`
+                    : `当前回合未开放工具 ${name}。`,
                   next: { tool: 'find_tools', args: { query: name } },
                 }),
                 summary: `工具不可用 · ${name}`,
@@ -783,6 +835,13 @@ export async function runAgentStep<TInput, TOutput>(
             const name = call.function.name;
             if (name === 'find_tools' || name === 'open_tool_result') return 'read';
             const parsedArgs = extractJsonObject(call.function.arguments) ?? {};
+            if (name === callDiscoveredToolName) {
+              const target = typeof parsedArgs.tool === 'string' ? parsedArgs.tool : '';
+              const targetArgs = parsedArgs.arguments && typeof parsedArgs.arguments === 'object' && !Array.isArray(parsedArgs.arguments)
+                ? parsedArgs.arguments as Record<string, unknown>
+                : {};
+              return target ? toolRegistry.accessFor(target, targetArgs) : 'serial';
+            }
             return toolRegistry.accessFor(name, parsedArgs);
           },
           execute: runOneCall,

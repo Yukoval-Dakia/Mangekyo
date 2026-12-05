@@ -128,14 +128,30 @@ export async function evaluateLinkBeforeCreate(
     return { decision: 'create', similarity: 0, conclusionTier: input.incomingTier };
   }
 
+  const candidates = await readLinkCandidates(tx, input.factTypes, input.embedding);
+  return classifyLinkCandidate({
+    incomingText: input.text,
+    incomingTier: input.incomingTier,
+    ...(input.incomingSourceIds ? { incomingSourceIds: input.incomingSourceIds } : {}),
+    candidates,
+    ...(input.explicitPolarityOpposite !== undefined ? { explicitPolarityOpposite: input.explicitPolarityOpposite } : {}),
+  });
+}
+
+/** Read candidate similarities using the same C4 index for domain-specific link policy. */
+export async function readLinkCandidates(
+  tx: RetrievalTransaction,
+  factTypes: readonly string[],
+  embedding: { readonly model: string; readonly vector: readonly number[] },
+): Promise<readonly LinkCandidateRow[]> {
   const { rows: extRows } = await tx.query<{ nspname: string }>(
     `SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='vector' LIMIT 1`,
   ).catch(() => ({ rows: [] as { nspname: string }[] }));
   const ext = extRows[0]?.nspname;
 
   let candidates: LinkCandidateRow[] = [];
-  if (ext && IDENT_RE.test(ext) && input.embedding.vector.length === 512) {
-    const vecLit = `[${input.embedding.vector.map(v => (Number.isFinite(v) ? v : 0)).join(',')}]`;
+  if (ext && IDENT_RE.test(ext) && embedding.vector.length === 512) {
+    const vecLit = `[${embedding.vector.map(v => (Number.isFinite(v) ? v : 0)).join(',')}]`;
     const { rows } = await tx.query<{
       id: string; rev: number; type: string; text: string; similarity: number;
       conclusion_tier: ConclusionTier | null; source_ids: string[] | null;
@@ -151,7 +167,7 @@ export async function evaluateLinkBeforeCreate(
          AND i.fact_type=ANY($2::text[]) AND i.cognitive_state<>'resolved' AND f.retracted_rev IS NULL
        ORDER BY e.vec_half OPERATOR(${ext}.<=>) $4::${ext}.halfvec(512) ASC
        LIMIT 5`,
-      [tx.learner, [...input.factTypes], input.embedding.model, vecLit],
+      [tx.learner, [...factTypes], embedding.model, vecLit],
     );
     candidates = rows.map(r => ({
       id: r.id, rev: r.rev, type: r.type, text: r.text, similarity: Number(r.similarity),
@@ -173,12 +189,12 @@ export async function evaluateLinkBeforeCreate(
          AND i.fact_type=ANY($2::text[]) AND i.cognitive_state<>'resolved' AND f.retracted_rev IS NULL
        ORDER BY i.occurred_at DESC
        LIMIT 64`,
-      [tx.learner, [...input.factTypes], input.embedding.model],
+      [tx.learner, [...factTypes], embedding.model],
     );
     candidates = rows
       .map(r => ({
         id: r.id, rev: r.rev, type: r.type, text: r.text,
-        similarity: Math.max(0, cosineSimilarity(input.embedding!.vector, r.vec)),
+        similarity: Math.max(0, cosineSimilarity(embedding.vector, r.vec)),
         ...(r.conclusion_tier ? { conclusionTier: r.conclusion_tier } : {}),
         ...(r.source_ids ? { sourceIds: r.source_ids } : {}),
       }))
@@ -186,11 +202,5 @@ export async function evaluateLinkBeforeCreate(
       .slice(0, 5);
   }
 
-  return classifyLinkCandidate({
-    incomingText: input.text,
-    incomingTier: input.incomingTier,
-    ...(input.incomingSourceIds ? { incomingSourceIds: input.incomingSourceIds } : {}),
-    candidates,
-    ...(input.explicitPolarityOpposite !== undefined ? { explicitPolarityOpposite: input.explicitPolarityOpposite } : {}),
-  });
+  return candidates;
 }

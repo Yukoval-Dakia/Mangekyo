@@ -24,7 +24,16 @@ import {
 
 export type StructuredSkillSpec<TInput, TOutput> = {
   readonly id: string;
-  readonly mode?: 'foreground' | 'background';
+  /**
+   * Execution lane (MAN-30): `foreground` honors the configured effort directly;
+   * `background_light` caps effort at `low` for cheap sentinel/gardening work;
+   * `background_deep` (dual-blind verification, authoring, deep Dreaming) honors
+   * the learner-configured effort up to `high`. Legacy `background` maps to
+   * `background_light` for backward compatibility.
+   */
+  readonly mode?: 'foreground' | 'background' | 'background_light' | 'background_deep';
+  /** Anthropic prompt-cache TTL for this skill's batches; foreground classrooms use '1h'. */
+  readonly cacheTtl?: '5m' | '1h';
   readonly maxTokens?: number;
   readonly maxRetryTokens?: number;
   readonly temperature?: number;
@@ -67,6 +76,11 @@ function cappedBackgroundEffort(effort: string): string {
   return effort === 'default' || effort === 'low' ? effort : 'low';
 }
 
+/** Deep background lanes honor the learner-configured effort up to 'high'. */
+export function capEffortToHigh(effort: string): string {
+  return effort === 'xhigh' || effort === 'max' ? 'high' : effort;
+}
+
 function defaultRepairPrompt(rawText: string, reason: string): string {
   const snippet = safeSlice(rawText, 12_000);
   return [
@@ -86,8 +100,10 @@ export async function runStructuredSkill<TInput, TOutput>(
   const profile = profileFor(options.provider);
   const protocol = providerProtocol(options.provider);
   const endpoint = providerEndpoint(options.provider);
-  const reasoningEffort = skill.mode === 'background'
+  const lane = skill.mode === 'background' || skill.mode === 'background_light' ? 'background_light' : skill.mode;
+  const reasoningEffort = lane === 'background_light'
     ? cappedBackgroundEffort(profile.reasoningEffort)
+    : lane === 'background_deep' ? capEffortToHigh(profile.reasoningEffort)
     : profile.reasoningEffort;
 
   const baseRequestId = (options.requestId ?? `${skill.id}-${randomUUID()}`).replace(/[^\x21-\x7e]/g, '').slice(0, 480)
@@ -110,7 +126,7 @@ export async function runStructuredSkill<TInput, TOutput>(
     suffix: string,
     remainingBudgetMs?: number,
   ): Promise<{ readonly text: string; readonly truncated: boolean }> => {
-    const wire = messages.map(m => (m.role === 'system' && protocol === 'openai' ? { role: 'system', content: m.content } : m));
+    const wire = messages.map(m => (m.role === 'system' ? { role: 'system', content: m.content, ...(m.cache ? { cache: m.cache } : {}) } : m));
     const body = JSON.stringify({
       model: profile.model,
       max_tokens: maxTokens,
@@ -118,6 +134,7 @@ export async function runStructuredSkill<TInput, TOutput>(
       ...(stream && protocol === 'openai' ? { stream_options: { include_usage: true } } : {}),
       ...(temperature !== undefined ? { temperature } : {}),
       ...(reasoningEffort !== 'default' ? { reasoning_effort: reasoningEffort } : {}),
+      ...(skill.cacheTtl ? { cache_ttl: skill.cacheTtl } : {}),
       messages: wire,
     });
 

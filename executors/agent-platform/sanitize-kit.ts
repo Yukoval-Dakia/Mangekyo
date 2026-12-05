@@ -97,6 +97,10 @@ export type AgentUsage = {
   readonly outputTokens?: number;
   readonly cacheReadTokens?: number;
   readonly cacheCreationTokens?: number;
+  /** Cross-vendor normalized total input (OpenAI prompt_tokens include cached bytes; Anthropic input_tokens excludes them and cache tokens are added back). Absent when unreported. */
+  readonly normalizedTotalInputTokens?: number;
+  /** cacheReadTokens / normalizedTotalInputTokens; undefined when either is unreported (never coerced). */
+  readonly cacheHitRate?: number;
   readonly durationMs: number;
 };
 
@@ -123,6 +127,13 @@ export function usageFromCompletion(
     ...(completion.usage?.cache_creation_input_tokens !== undefined
       ? { cacheCreationTokens: completion.usage.cache_creation_input_tokens }
       : {}),
+    ...(completion.usage?.cache_total_input_tokens !== undefined
+      ? { normalizedTotalInputTokens: completion.usage.cache_total_input_tokens }
+      : {}),
+    ...(completion.usage?.cache_total_input_tokens !== undefined && completion.usage.cache_total_input_tokens > 0 &&
+        completion.usage?.cache_read_input_tokens !== undefined
+      ? { cacheHitRate: completion.usage.cache_read_input_tokens / completion.usage.cache_total_input_tokens }
+      : {}),
     durationMs: Math.max(0, nowMs - startedAtMs),
   };
 }
@@ -132,6 +143,7 @@ export class UsageAggregator {
   private outputTokens: number | undefined;
   private cacheReadTokens: number | undefined;
   private cacheCreationTokens: number | undefined;
+  private normalizedTotalInputTokens: number | undefined;
   private reportedModel: string | undefined;
   private readonly startedAtMs: number;
   private readonly model: string;
@@ -147,6 +159,7 @@ export class UsageAggregator {
     this.outputTokens = addOpt(this.outputTokens, completion.usage?.completion_tokens);
     this.cacheReadTokens = addOpt(this.cacheReadTokens, completion.usage?.cache_read_input_tokens);
     this.cacheCreationTokens = addOpt(this.cacheCreationTokens, completion.usage?.cache_creation_input_tokens);
+    this.normalizedTotalInputTokens = addOpt(this.normalizedTotalInputTokens, completion.usage?.cache_total_input_tokens);
   }
 
   addRaw(usage: Partial<AgentUsage>): void {
@@ -155,9 +168,12 @@ export class UsageAggregator {
     this.outputTokens = addOpt(this.outputTokens, usage.outputTokens);
     this.cacheReadTokens = addOpt(this.cacheReadTokens, usage.cacheReadTokens);
     this.cacheCreationTokens = addOpt(this.cacheCreationTokens, usage.cacheCreationTokens);
+    this.normalizedTotalInputTokens = addOpt(this.normalizedTotalInputTokens, usage.normalizedTotalInputTokens);
   }
 
   finish(nowMs: number = Date.now()): AgentUsage {
+    const totalInput = this.normalizedTotalInputTokens;
+    const cacheRead = this.cacheReadTokens;
     return {
       model: this.model,
       ...(this.reportedModel ? { reportedModel: this.reportedModel } : {}),
@@ -165,6 +181,8 @@ export class UsageAggregator {
       ...(this.outputTokens !== undefined ? { outputTokens: this.outputTokens } : {}),
       ...(this.cacheReadTokens !== undefined ? { cacheReadTokens: this.cacheReadTokens } : {}),
       ...(this.cacheCreationTokens !== undefined ? { cacheCreationTokens: this.cacheCreationTokens } : {}),
+      ...(totalInput !== undefined ? { normalizedTotalInputTokens: totalInput } : {}),
+      ...(totalInput !== undefined && totalInput > 0 && cacheRead !== undefined ? { cacheHitRate: cacheRead / totalInput } : {}),
       durationMs: Math.max(0, nowMs - this.startedAtMs),
     };
   }

@@ -10,7 +10,7 @@ import {
   SegmentedItem, SegmentedList, SurfaceCard, useLiveResource,
 } from "../ui";
 import {
-  readAiActivity, callModelName, callTokenText, summarizeUsageTokens,
+  readAiActivity, callModelName, callRoutingDetails, callTokenText, summarizeUsageTokens,
   type ActivityFallback, type AiActivity, type AiPendingProposalItem, type AiRecentToolItem, type AiRunningItem, type AiUsageCallItem,
 } from "./aiActivity";
 
@@ -98,6 +98,7 @@ function usageCallMeta(call: AiUsageCallItem) {
   const tokens = callTokenText(call);
   return [
     callModelName(call),
+    ...callRoutingDetails(call),
     st === "done" ? "已完成" : st === "started" ? "进行中" : st === "unknown" ? "状态待确认" : null,
     tokens ? (/\btokens$/i.test(tokens) ? tokens : `${tokens} tokens`) : null,
     formatUsdMicros(call.actualMicros ?? call.costMicros),

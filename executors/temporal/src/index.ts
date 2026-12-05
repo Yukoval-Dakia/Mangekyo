@@ -8,6 +8,14 @@ import { isOpaqueUlid, validateExecutionRef } from './ref.ts';
 
 export { resolveWorkflowBuildId, workflowBuildId } from './build-id.ts';
 export type { CoordinatorDecision, CoordinatorRequest } from './coordinator.ts';
+export { startOrWakeFacultyOrchestrator, type FacultyWorkConfig } from './faculty.ts';
+export {
+  FACULTY_CHILD_JOB_KIND,
+  facultyOrchestratorWorkflowId,
+  type FacultyCruiseDecision,
+  type FacultyOrchestratorRequest,
+  type FacultyWakeHint,
+} from './faculty-orchestrator.ts';
 export {
   createLanePreemptionController,
   isTemporalLane,

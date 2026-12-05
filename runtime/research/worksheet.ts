@@ -14,7 +14,7 @@ import { isWorksheetProfile, researchPurpose, ResearchBasisChanged, publishWorks
 import { researchReader, readWorksheet, reviewAccess, worksheetPublication, whenAvailable } from './research-sources.ts';
 import { runEffect } from '../../kernel/src/work/effects.ts';
 import { bindWorkPayload } from '../../kernel/src/work/payload.ts';
-import { resolveAuthorizedProvider } from '../host-core/endpoint-kit.ts';
+import { resolveAuthorizedProvider, runAuthorizedModelRoute } from '../host-core/endpoint-kit.ts';
 
 export const modelReviewSpec = (tx: ReadTransaction, spec: Parameters<typeof planReview>[1]) =>
   planReview(reviewAccess(tx), spec);
@@ -94,23 +94,14 @@ export async function executeWorksheet(
     return unavailable();
   }
   const effectiveProfile = profile === 'question_author' ? profile : 'heavy_tutor_prep';
-  const resolution = !retention && profile !== 'deterministic_compute'
+  const hasModel = !retention && profile !== 'deterministic_compute'
     ? await resolveAuthorizedProvider({ background: true, task: 'preparation' })
     : undefined;
-  const call = async (stage: string, instructions: string, input: string) => {
-    if (!resolution) throw new ResearchBasisChanged('教研模型不可用。');
+  const call = (stage: string, instructions: string, input: string) => runAuthorizedModelRoute('preparation', async (resolution, audit) => {
     const authorize = async (tx: ReadTransaction) => {
       signal.throwIfAborted();
       await check(tx);
-      const current = await resolveAuthorizedProvider({ background: true, task: 'preparation' });
-      if (
-        !current ||
-        current.workspaceRevision !== resolution.workspaceRevision ||
-        current.provider.model !== resolution.provider.model ||
-        current.provider.baseUrl !== resolution.provider.baseUrl
-      ) {
-        throw new ResearchBasisChanged('教研接收方已变更。');
-      }
+      await resolution.authorize?.();
       for (const sourceId of prepared.sourceIds) {
         const source = await researchReader(tx).fact(sourceId, { mode: 'following' });
         if ((!source.purpose.includes('teaching') && !source.purpose.includes('all')) || !resolution.maySend(source)) {
@@ -118,11 +109,12 @@ export async function executeWorksheet(
         }
       }
     };
+    const route = audit(undefined);
     const effect = await runEffect(db, {
       learner: scope.learner,
       ownerKind: 'derivation',
       ownerId: prepared.basis.source.attemptId,
-      stepKey: todoId + ':' + stage,
+      stepKey: route.fallbackHop ? [todoId, stage, route.servedRouteId].join(':') : todoId + ':' + stage,
       label: 'research-worker-v1',
       input: { stage, instructions, input },
       payloadWork: ref,
@@ -141,15 +133,21 @@ export async function executeWorksheet(
       });
       void response.catch(() => {});
       return { response };
-    }).then(async ({ response }) => (await response).content), authorize);
-    if (effect.kind !== 'done' || typeof effect.result !== 'string') {
+    }).then(async ({ response }) => {
+      const { content, ...usage } = await response;
+      return { content, usage, servedModelAudit: audit(usage.reportedModel) };
+    }), authorize);
+    if (effect.kind !== 'done' || !effect.result) {
       throw new ResearchBasisChanged('教研模型未给出确定回执。');
     }
-    return effect.result;
-  };
+    if (typeof effect.result === 'string') return { result: effect.result };
+    const saved = effect.result as { content?: unknown; usage?: { reportedModel?: string } };
+    if (typeof saved.content !== 'string') throw new ResearchBasisChanged('教研模型未给出确定回执。');
+    return { result: saved.content, ...(saved.usage?.reportedModel ? { servedModel: saved.usage.reportedModel } : {}) };
+  }, { signal });
   let draft;
   try {
-    draft = resolution
+    draft = hasModel
       ? worksheetDraft(await generateResearchDraft(effectiveProfile, JSON.stringify({ source: evidence }), call))
       : {
           title: retention ? '独立后测复习单' : `第 ${evidence?.questionNumber ?? 1} 题复习单`,
@@ -192,7 +190,7 @@ export async function executeWorksheet(
         accessEpoch,
         anchor: anchor!,
       })),
-      method: resolution ? 'local-agent' : 'deterministic-v1',
+      method: hasModel ? 'local-agent' : 'deterministic-v1',
       questionNumber: evidence?.questionNumber ?? 1,
     },
   }));

@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import {
   SURFACE_BLOCK_MASKS,
+  readAvailable,
+  snapshotFactReaders,
   type AssembleLearnerContextInput,
   type AssembledLearnerContext,
   type ContextBlockId,
@@ -25,6 +27,7 @@ import { listMemoryHolds } from '../../modules/companion/memory-keypoints.ts';
 import { formatPersonaPrompt } from '../../modules/companion/persona.ts';
 import { inferConclusionTier } from '../../modules/companion/understanding.ts';
 import { studioLearner } from '../host-core/identity.ts';
+import { pickPlaybookRecall, readPlaybookRecall } from './playbook-recall.ts';
 
 type RawContextFactRow = {
   id: string;
@@ -212,23 +215,6 @@ function candidateFromFact(row: RawContextFactRow, blockId: ContextBlockId): Con
       if (!text) return null;
       return { ...base, provenance: 'learner_declared', text, sourceLabel: '考纲与评分规则', isLocalRubricOverlay: true, priority: 19 };
     }
-    case 'learner.playbook': {
-      const steps = Array.isArray(d.strategy_steps) ? d.strategy_steps.filter((s): s is string => typeof s === 'string').slice(0, 3) : [];
-      const counters = Array.isArray(d.counterexamples) ? d.counterexamples.filter((s): s is string => typeof s === 'string').slice(0, 2) : [];
-      const strategyId = asStr(d.strategyId, 64);
-      const body = steps.join('；');
-      if (!body && !counters.length) return null;
-      const text = [strategyId, body, counters.length ? `反例注意：${counters.join('；')}` : ''].filter(Boolean).join(' · ');
-      return {
-        ...base,
-        provenance: 'system_inferred',
-        text,
-        sourceLabel: '已验证学法',
-        conclusionTier: 'deductive',
-        isAntiPattern: counters.length > 0,
-        priority: 28,
-      };
-    }
     case 'content.studyMethodTemplate': {
       const name = asStr(d.name) || asStr(d.title);
       const steps = Array.isArray(d.steps) ? d.steps.map(s => asStr(asRec(s).title || s, 80)).filter(Boolean).slice(0, 4) : [];
@@ -309,7 +295,8 @@ export function createLearnerContextAssembler(tx: ReadTransaction): LearnerConte
 
       const candidates: ContextCandidateItem[] = [];
       const preOmissions: OmissionLedgerEntry[] = [];
-      let playbookCount = 0;
+      const playbooks: (ContextCandidateItem & { antiPattern: boolean; pinned: boolean; legacy: boolean })[] = [];
+      const factReaders = snapshotFactReaders(tx);
 
       for (const row of rows) {
         const blockId = blockIdForFact(row);
@@ -347,16 +334,38 @@ export function createLearnerContextAssembler(tx: ReadTransaction): LearnerConte
             preOmissions.push({ cause: 'held', blockId, count: 1 });
             continue;
           }
-          if (playbookCount >= 5) {
-            preOmissions.push({ cause: 'budget', blockId: 'B5', count: 1 });
+          const recall = await readPlaybookRecall(snapshot, nowMs, async ref => {
+            if (heldFactIds.has(ref.id)) return;
+            for (const purpose of effectivePurposeMask) {
+              const fact = await readAvailable(() => factReaders(purpose, () => true).reopen({ ...ref, mode: 'following' }));
+              if (fact && await input.recipientCheck(fact)) return fact;
+            }
+            return undefined;
+          }, tx);
+          if (!recall) {
+            preOmissions.push({ cause: 'purpose_denied', blockId, count: 1 });
             continue;
           }
-          playbookCount += 1;
+          const { title, steps, counters, basis, antiPattern, pinned, legacy, verified } = recall;
+          const text = [asStr(title, 64), steps.slice(0, 3).join('；'), counters.length ? `反例注意：${counters.slice(0, 2).join('；')}` : '']
+            .filter(Boolean).join(' · ');
+          playbooks.push({
+            blockId, factId: row.id, rev: row.rev, epoch: row.access_epoch, factType: row.type,
+            basis: basis.map(fact => ({ id: fact.ref.id, rev: fact.ref.rev, epoch: fact.accessEpoch, type: fact.type, mode: 'following' })),
+            provenance: 'system_inferred', text,
+            sourceLabel: pinned ? '你的偏好' : antiPattern ? '避坑经验' : verified ? '已验证学法' : '历史学法',
+            conclusionTier: 'deductive', isAntiPattern: antiPattern,
+            priority: antiPattern ? 23 : 28, antiPattern, pinned, legacy,
+          });
+          continue;
         }
 
         const candidate = candidateFromFact(row, blockId);
         if (candidate) candidates.push(candidate);
       }
+      const selected = pickPlaybookRecall(playbooks);
+      if (selected.length < playbooks.length) preOmissions.push({ cause: 'budget', blockId: 'B5', count: playbooks.length - selected.length });
+      candidates.push(...selected);
 
       // Optional B4 live anchor / currentObject
       if (input.currentObject) {

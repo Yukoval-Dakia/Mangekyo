@@ -9,6 +9,8 @@ import {
 import { AuthoringError } from '../../executors/teaching/authoring-shared.ts';
 import type { ModelTask } from '@mangekyo/executor-llm-transport/routes';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
+import { AgentError } from '@mangekyo/executor-agent-platform';
+import { effortForTask, runWithRouteFallback, type ServedModelAudit } from '@mangekyo/executor-llm-transport/routing';
 import { workspaceGrantRevision } from '../../executors/teaching/workspace-provider-grants.ts';
 import { AssetBasisError } from '../../modules/content/asset.ts';
 import { QuestionAuthoringError } from '../../modules/content/question-authoring.ts';
@@ -37,6 +39,7 @@ export type ProviderResolution = {
   readonly provider: Settings;
   readonly workspaceRevision: string;
   readonly maySend: ExternalSourceRecipient;
+  readonly authorize?: () => Promise<void>;
 };
 export type EndpointFailure = EndpointFailureRecord;
 type GuardedEndpoint<Tx, Result> = (tx: Tx, check: ExternalSourceCheck) => Promise<Result>;
@@ -128,6 +131,55 @@ export async function resolveAuthorizedProvider(options: {
   return { provider: settings, workspaceRevision: revision, maySend: externalSourceRecipient(modelRecipientId(settings, revision)) };
 }
 
+class UnauthorizedModelRoute extends RequestError {
+  constructor(status: 403 | 409, message: string) {
+    super(status, message, 'provider_not_authorized');
+  }
+}
+
+/** Every configured hop builds its own recipient-scoped inputs and effect. */
+export async function runAuthorizedModelRoute<T>(
+  task: ModelTask,
+  invoke: (route: ProviderResolution, audit: (reported: string | undefined) => ServedModelAudit) =>
+    Promise<{ readonly result: T; readonly servedModel?: string }>,
+  options: { loadProvider?: (() => Promise<Settings | null>) | undefined; signal?: AbortSignal | undefined } = {},
+) {
+  if (options.loadProvider) {
+    const route = (await resolveAuthorizedProvider({ task, loadProvider: options.loadProvider }))!;
+    const id = route.provider.activeProviderId;
+    return (await invoke(route, servedModel => ({
+      requestedRouteId: id, servedRouteId: id, requestedModel: route.provider.model, servedModel: servedModel ?? null,
+      reasoningEffort: route.provider.reasoningEffort, fallbackHop: 0,
+    }))).result;
+  }
+  const settings = await loadSettings(task);
+  const result = await runWithRouteFallback(settings, task, async ({ routeId, profile, audit }) => {
+    const grant = async () => workspaceGrantRevision((await readWorkspaceAccess()).routes, profile);
+    const revision = await grant();
+    if (!revision) throw new UnauthorizedModelRoute(403, `模型「${profile.model}」尚未获准访问学习记录。请在设置中授权，或选择已授权模型。`);
+    const provider = {
+      ...settings, ...profile, activeProviderId: routeId,
+      reasoningEffort: effortForTask(task, settings.routeEfforts?.[task] ?? profile.reasoningEffort),
+    };
+    const authorize = async () => {
+      options.signal?.throwIfAborted();
+      const live = await loadSettings(task);
+      const current = live.providers.find(p => p.id === routeId);
+      if (!current || current.credentialRevision !== profile.credentialRevision || current.baseUrl !== profile.baseUrl ||
+          current.protocol !== profile.protocol || current.model !== profile.model || await grant() !== revision ||
+          (live.activeProviderId !== routeId && !(live.fallbackRoutes?.[task] ?? []).includes(routeId))) {
+        throw new UnauthorizedModelRoute(409, `模型「${profile.model}」的授权或配置已变更。请确认设置后重新发起。`);
+      }
+    };
+    return invoke({ provider, workspaceRevision: revision, maySend: externalSourceRecipient(modelRecipientId(provider, revision)), authorize }, audit);
+  }, {
+    ...(options.signal ? { signal: options.signal } : {}),
+    unwrapError: error => error instanceof AgentError && error.cause !== undefined ? error.cause : error,
+    isUnauthorized: (error): error is UnauthorizedModelRoute => error instanceof UnauthorizedModelRoute,
+  });
+  return result.result;
+}
+
 function externalSourceWitnessesOf(facts: Iterable<FactSnapshot>) {
   const witnesses = [];
   for (const fact of facts) {
@@ -200,10 +252,11 @@ export function confirmedEndpointCall<T>(
 
 export async function runConfirmedEndpointEffect<Result>(
   db: Db,
-  { scope, requestId, input, facts, maySend, purpose, learner = studioLearner, signal, missing, sourceGuard }: {
+  { scope, requestId, input, facts, maySend, purpose, learner = studioLearner, signal, missing, sourceGuard, authorize }: {
     scope: string; requestId: string; input: Json; facts: ReadonlyMap<unknown, FactSnapshot>;
     maySend: ExternalSourceRecipient; purpose: string; learner?: typeof studioLearner; signal?: AbortSignal | undefined;
     missing: () => Error; sourceGuard?: ExternalSourceGuardPort | undefined;
+    authorize?: (() => Promise<void>) | undefined;
   },
   invoke: (providerEffectId: string) => Promise<Result | undefined>,
 ): Promise<Result> {
@@ -214,7 +267,7 @@ export async function runConfirmedEndpointEffect<Result>(
     async (effectId, checkDispatch) => {
       const failure: { current?: EndpointFailure } = {};
       const value = await confirmedEndpointCall(db, checkDispatch, facts.values(), maySend,
-        () => invoke(effectId), failure, learner, purpose, undefined, signal, sourceGuard);
+        () => invoke(effectId), failure, learner, purpose, authorize, signal, sourceGuard);
       if (!value) {
         if (failure.current) return { failed: failure.current } as unknown as Json;
         throw missing();
@@ -223,10 +276,13 @@ export async function runConfirmedEndpointEffect<Result>(
     },
     {
       makeError: requestError, mapError: endpointError, isKnownRequestError: isRequestError,
-      ...(witnesses.length ? {
+      ...(witnesses.length || authorize ? {
         authorize: async tx => {
-          const guard = sourceGuard ?? createExternalSourceGuard(db);
-          await guard.sendBasis(tx, witnesses, maySend, undefined, purpose);
+          await authorize?.();
+          if (witnesses.length) {
+            const guard = sourceGuard ?? createExternalSourceGuard(db);
+            await guard.sendBasis(tx, witnesses, maySend, undefined, purpose);
+          }
         },
       } : {}),
       ...(signal ? { signal } : {}),

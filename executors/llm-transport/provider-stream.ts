@@ -10,6 +10,13 @@ export type CompletionUsage = {
   total_tokens?: number;
   cache_creation_input_tokens?: number;
   cache_read_input_tokens?: number;
+  /**
+   * Cross-vendor normalized total input tokens (MAN-30): Anthropic input_tokens
+   * excludes cached bytes so the parsers add cache creation/read back; OpenAI
+   * and DeepSeek prompt_tokens already include them. Absent when the provider
+   * omits usage entirely — never coerced from partial data.
+   */
+  cache_total_input_tokens?: number;
 };
 /**
  * A raw assistant turn that must be replayed on the next native-protocol call.
@@ -154,6 +161,11 @@ export function completionUsage(value: unknown): CompletionUsage | undefined {
     if (typeof cached === 'number' && Number.isInteger(cached) && Number.isFinite(cached) && cached >= 0) {
       usage.cache_read_input_tokens = cached;
     }
+  }
+  if (usage.prompt_tokens !== undefined &&
+      (usage.cache_read_input_tokens !== undefined || usage.cache_creation_input_tokens !== undefined)) {
+    // OpenAI-compatible prompt_tokens already include cached tokens.
+    usage.cache_total_input_tokens = usage.prompt_tokens;
   }
   return Object.keys(usage).length ? usage : undefined;
 }

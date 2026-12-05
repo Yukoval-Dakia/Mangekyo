@@ -2,6 +2,8 @@ import { readBoundedText } from './bounded-response.ts';
 import { readProviderCompletion, type Completion, type ProviderHooks } from './provider-stream.ts';
 import { requestAnthropicCompletion } from './anthropic-provider.ts';
 import type { ModelCapabilities } from './model-discovery.ts';
+import { checkCompletionRequest } from './routing-policy.ts';
+import { createHash } from 'node:crypto';
 import {
   classifyFatalProviderError,
   createStreamWatchdog,
@@ -82,6 +84,19 @@ export class LlmTransportError extends Error {
 
 export { LlmTransportError as TeachingError };
 
+/** Failure created at the HTTP boundary, including a status carried through the effect ledger. */
+export class ProviderTransportFailure extends LlmTransportError {
+  constructor(code: 'provider_unavailable' | 'provider_timeout', message: string, readonly httpStatus?: number) {
+    super(code, message);
+  }
+}
+
+export class RouteCapabilityError extends LlmTransportError {
+  constructor(message: string) {
+    super('provider_configuration', message);
+  }
+}
+
 export function providerIdentifier(value: unknown, apiKey: string | undefined): string | undefined {
   if (typeof value === 'string' && /^[a-zA-Z0-9._:/@+~-]{1,256}$/.test(value) && (!apiKey || !value.includes(apiKey))) {
     return value;
@@ -122,7 +137,7 @@ export function checkProviderOutcome(result: object): void {
     const reason = 'rejectedReason' in result && typeof result.rejectedReason === 'string' && result.rejectedReason.trim()
       ? result.rejectedReason.trim()
       : `模型服务拒绝请求（HTTP ${result.rejectedHttpStatus}），请检查端点、模型或额度。`;
-    throw new LlmTransportError('provider_unavailable', reason);
+    throw new ProviderTransportFailure('provider_unavailable', reason, result.rejectedHttpStatus);
   }
   if ('truncated' in result && result.truncated === true) {
     throw new LlmTransportError('provider_incomplete', '模型达到生成上限，本轮回复未完成。');
@@ -185,6 +200,22 @@ const nonRetryableClientStatuses = new Set([400, 404, 405, 413, 415, 422]);
 const nonRetryableProtocolError =
   /Unexpected completion channel|Completion (content|event|line|stream) too large|Tool call too large|Invalid (completion usage|tool call|tool argument|tool input|content block)|Tool call after completion|Content after completion|Unusable completion/i;
 
+class ProviderHookFailure {
+  constructor(readonly error: unknown) {}
+}
+
+function guardHook<Args extends unknown[], Result>(hook: (...args: Args) => Result) {
+  return (...args: Args) => {
+    try {
+      const result = hook(...args);
+      if (result instanceof Promise) return result.catch(error => { throw new ProviderHookFailure(error); });
+      return result;
+    } catch (error) {
+      throw new ProviderHookFailure(error);
+    }
+  };
+}
+
 export async function postWatchedCompletion<T>(
   endpoint: string,
   headers: Headers,
@@ -203,7 +234,14 @@ export async function postWatchedCompletion<T>(
 
   for (let attempt = 0; ; attempt++) {
     const watchdog = createStreamWatchdog({ ttftMs: hooks.ttftMs, idleMs: hooks.idleMs, signal: externalSignal });
-    const trackedHooks: ProviderHooks = { ...hooks, onActivity() { watchdog.touch(); hooks.onActivity?.(); } };
+    const trackedHooks: ProviderHooks = {
+      ...hooks,
+      onActivity: guardHook(() => { watchdog.touch(); hooks.onActivity?.(); }),
+      ...(hooks.model ? { model: guardHook(hooks.model) } : {}),
+      ...(hooks.content ? { content: guardHook(hooks.content) } : {}),
+      ...(hooks.thinking ? { thinking: guardHook(hooks.thinking) } : {}),
+      ...(hooks.toolCallsStart ? { toolCallsStart: guardHook(hooks.toolCallsStart) } : {}),
+    };
     let retryReason: string | undefined;
     let retryAfter: string | null = null;
     let finalOutcome: { kind: 'throw'; error: LlmTransportError } | { kind: 'reject'; status: number } | undefined;
@@ -220,10 +258,10 @@ export async function postWatchedCompletion<T>(
       // A dispatch rejection is an authorization failure, separate from retryable network failures.
       const { response } = await (hooks.dispatchRequest ? hooks.dispatchRequest(send) : send());
       if (!response) {
-        if (externalSignal?.aborted) throw new LlmTransportError('provider_timeout', watchdog.message('教学模型'));
+        if (externalSignal?.aborted) throw new ProviderTransportFailure('provider_timeout', watchdog.message('教学模型'));
         const err = watchdog.signal.aborted
-          ? new LlmTransportError('provider_timeout', watchdog.message('教学模型'))
-          : new LlmTransportError('provider_unavailable', '暂时无法连接教学模型。');
+          ? new ProviderTransportFailure('provider_timeout', watchdog.message('教学模型'))
+          : new ProviderTransportFailure('provider_unavailable', '暂时无法连接教学模型。');
         retryReason = err.message;
         finalOutcome = { kind: 'throw', error: err };
       }
@@ -237,27 +275,28 @@ export async function postWatchedCompletion<T>(
         retryReason = `HTTP ${response.status}`;
         finalOutcome = response.status === 429
           ? { kind: 'reject', status: 429 }
-          : { kind: 'throw', error: new LlmTransportError('provider_unavailable', `教学模型服务返回 HTTP ${response.status}。`) };
+          : { kind: 'throw', error: new ProviderTransportFailure('provider_unavailable', `教学模型服务返回 HTTP ${response.status}。`, response.status) };
       } else if (response) {
         try {
           const readPromise = read(response, trackedHooks);
           return externalSignal?.aborted
             ? await readPromise
-            : await runWithWatchdog(readPromise, watchdog, (_, msg) => new LlmTransportError('provider_timeout', msg), '教学模型');
+            : await runWithWatchdog(readPromise, watchdog, (_, msg) => new ProviderTransportFailure('provider_timeout', msg), '教学模型');
         } catch (error) {
-          if (externalSignal?.aborted) throw new LlmTransportError('provider_timeout', watchdog.message('教学模型'));
+          if (error instanceof ProviderHookFailure) throw error.error;
+          if (externalSignal?.aborted) throw new ProviderTransportFailure('provider_timeout', watchdog.message('教学模型'));
           if (error instanceof LlmTransportError && error.code !== 'provider_timeout' && error.code !== 'provider_unavailable') {
             throw error;
           }
           const rawMsg = error instanceof Error ? error.message : String(error);
           const fatal = classifyFatalProviderError(undefined, rawMsg);
-          if (fatal) throw new LlmTransportError('provider_unavailable', fatal);
+          if (fatal) throw new ProviderTransportFailure('provider_unavailable', fatal);
           if (nonRetryableProtocolError.test(rawMsg)) {
             console.error(`[llm-transport] ${logTag}:`, rawMsg);
             throw new LlmTransportError('provider_response', '教学模型的响应未完整收到或格式无效。');
           }
           const err = error instanceof LlmTransportError ? error
-            : watchdog.signal.aborted ? new LlmTransportError('provider_timeout', watchdog.message('教学模型'))
+            : watchdog.signal.aborted ? new ProviderTransportFailure('provider_timeout', watchdog.message('教学模型'))
               : (console.error(`[llm-transport] ${logTag}:`, rawMsg), new LlmTransportError('provider_response', '教学模型的响应未完整收到或格式无效。'));
           retryReason = err.message;
           finalOutcome = { kind: 'throw', error: err };
@@ -273,12 +312,12 @@ export async function postWatchedCompletion<T>(
       try {
         await sleepWithAbort(delayMs, externalSignal);
       } catch {
-        throw new LlmTransportError('provider_timeout', '教学模型请求已取消。');
+        throw new ProviderTransportFailure('provider_timeout', '教学模型请求已取消。');
       }
       continue;
     }
     if (finalOutcome?.kind === 'reject') return { rejectedHttpStatus: finalOutcome.status };
-    throw finalOutcome?.error ?? new LlmTransportError('provider_unavailable', '暂时无法连接教学模型。');
+    throw finalOutcome?.error ?? new ProviderTransportFailure('provider_unavailable', '暂时无法连接教学模型。');
   }
 }
 
@@ -294,9 +333,11 @@ export async function requestCompletion(
   if (typeof clientRequestId !== 'string' || !/^[\x21-\x7e]{1,512}$/.test(clientRequestId)) {
     throw new LlmTransportError('provider_configuration', '教学模型请求缺少有效的跟踪 ID。');
   }
+  if (provider) checkCompletionRequest(provider, body);
   if (provider && providerProtocol(provider) === 'anthropic') {
     return requestAnthropicCompletion(endpoint, body, apiKey, clientRequestId, hooks, externalSignal);
   }
+  body = prepareOpenAiCacheTopology(body, provider);
   const headers = new Headers({
     'content-type': 'application/json',
     accept: 'text/event-stream, application/json',
@@ -304,6 +345,79 @@ export async function requestCompletion(
   });
   if (apiKey) headers.set('authorization', `Bearer ${apiKey}`);
   return postWatchedCompletion(endpoint, headers, body, hooks, externalSignal, readProviderCompletion);
+}
+
+/**
+ * OpenAI-compatible prefix-cache topology (MAN-30): stable-sort system messages
+ * so static constitution bytes always precede dynamic turn-scoped content, strip
+ * the internal `cache` wire marker, and attach a deterministic `prompt_cache_key`
+ * derived from the static system prefix for router affinity. The key is omitted
+ * when capabilities explicitly deny prompt caching; absent capability evidence
+ * still sends it because official endpoints ignore unknown top-level fields.
+ * Malformed bodies pass through unchanged rather than masking producer errors.
+ */
+export function prepareOpenAiCacheTopology(body: string, provider?: TeachingProvider): string {
+  let parsed: Record<string, unknown>;
+  try {
+    const value: unknown = JSON.parse(body);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return body;
+    parsed = value as Record<string, unknown>;
+  } catch {
+    return body;
+  }
+  if (!Array.isArray(parsed.messages)) return body;
+  type WireMessage = Record<string, unknown>;
+  const messages = parsed.messages.filter(
+    (item): item is WireMessage => Boolean(item && typeof item === 'object' && !Array.isArray(item)),
+  );
+  if (messages.length !== parsed.messages.length) return body;
+  // Automatic prefix caches match byte-for-byte from position zero, so volatile
+  // dynamic system content must move out of the system head into the newest
+  // user-turn tail; otherwise one changing line zeroes the whole cached prefix.
+  const dynamicSystemTexts: string[] = [];
+  const annotated = messages.map(message => {
+    const dynamic = message.role === 'system' && message.cache === 'dynamic';
+    const { cache: _cache, ...rest } = message;
+    return { wire: rest as WireMessage, dynamic };
+  });
+  const staticSystems = annotated.filter(m => m.wire.role === 'system' && !m.dynamic).map(m => m.wire);
+  const dynamicSystems = annotated.filter(m => m.dynamic);
+  const conversation = annotated.filter(m => m.wire.role !== 'system').map(m => m.wire);
+  for (const entry of dynamicSystems) {
+    if (typeof entry.wire.content === 'string' && entry.wire.content.trim()) dynamicSystemTexts.push(entry.wire.content);
+  }
+  const ordered: WireMessage[] = [...staticSystems, ...conversation];
+  if (dynamicSystemTexts.length) {
+    const dynamicText = dynamicSystemTexts.join('\n\n');
+    const lastUser = conversation.findLast(message => message.role === 'user');
+    if (!lastUser) {
+      ordered.splice(staticSystems.length, 0, ...dynamicSystems.map(m => m.wire));
+    } else if (conversation.at(-1)?.role === 'tool') {
+      // Keep the tool response last and preserve its pairing with the assistant call.
+      lastUser.content = typeof lastUser.content === 'string'
+        ? `${lastUser.content}\n\n${dynamicText}`
+        : Array.isArray(lastUser.content)
+          ? [...lastUser.content, { type: 'text', text: dynamicText }]
+          : dynamicText;
+    } else {
+      ordered.push({ role: 'user', content: dynamicText });
+    }
+  }
+  const staticPrefix = staticSystems
+    .filter(message => typeof message.content === 'string')
+    .map(message => message.content as string)
+    .join('\n\n');
+  const out: Record<string, unknown> = { ...parsed, messages: ordered };
+  delete out.cache_ttl;
+  if (
+    out.prompt_cache_key === undefined &&
+    staticPrefix.length >= 256 &&
+    provider?.capabilities?.supportsPromptCaching !== false
+  ) {
+    const digest = createHash('sha256').update(JSON.stringify([parsed.model, parsed.tools, staticPrefix])).digest('hex').slice(0, 24);
+    out.prompt_cache_key = `mgy:${digest}`;
+  }
+  return JSON.stringify(out);
 }
 
 /** Invoke either a custom CompletionTransport under a stream watchdog or the default requestCompletion. */
@@ -320,6 +434,7 @@ export async function invokeWatchedCompletion(
   if (!transport) {
     return requestCompletion(endpoint, body, provider.apiKey, clientRequestId, hooks, provider, externalSignal);
   }
+  checkCompletionRequest(provider, body);
   const ttftMs = normalizeWatchdogMs(hooks.ttftMs, DEFAULT_TTFT_MS);
   const idleMs = normalizeWatchdogMs(hooks.idleMs, DEFAULT_IDLE_MS);
   const watchdog = createStreamWatchdog({ ttftMs, idleMs, signal: externalSignal });
@@ -334,7 +449,7 @@ export async function invokeWatchedCompletion(
   return runWithWatchdog(
     transport(endpoint, body, provider.apiKey, clientRequestId, trackedHooks, provider, watchdog.signal),
     watchdog,
-    (_, message) => new LlmTransportError('provider_timeout', message),
+    (_, message) => new ProviderTransportFailure('provider_timeout', message),
     subject,
   );
 }

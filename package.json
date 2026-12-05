@@ -10,6 +10,8 @@
     "test": "node scripts/check-test-budget.mjs && vitest run",
     "test:golden": "vitest run executors/teaching/golden-regression.test.ts kernel/src/prd-counterexamples.test.ts",
     "test:pg": "node scripts/check-test-budget.mjs && vitest run --config vitest.pg.config.ts",
+    "eval:teaching": "node scripts/eval/run.mjs",
+    "eval:teaching:replay": "node scripts/eval/run.mjs --mode=replay",
     "verify:teaching": "node scripts/acceptance/studio/teaching-acceptance.mjs",
     "test:boundary": "node kernel/test/package-boundary/check.mjs",
     "build:kernel": "tsrs -p kernel/tsconfig.build.json",

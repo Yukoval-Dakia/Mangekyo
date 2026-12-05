@@ -26,6 +26,7 @@ export type AiUsageCallItem = {
   reservedMicros?: number | null; actualMicros?: number | null; startedTick?: string; endedTick?: string | null;
   purpose?: string; model?: string; costMicros?: number; status?: string; occurredAt?: string;
   promptTokens?: number | null; completionTokens?: number | null; totalTokens?: number | null;
+  cacheHitRate?: number | null; requestedModel?: string | null; fallbackHop?: number | null; fallbackReason?: string | null;
 };
 
 export type AiPendingProposalItem = {
@@ -73,6 +74,16 @@ function callTokens(call: AiUsageCallItem) {
 export function callModelName(call: AiUsageCallItem) {
   const name = call.model ?? call.route;
   return typeof name === "string" && name.trim() && name !== "unknown" ? name.trim() : null;
+}
+
+export function callRoutingDetails(call: AiUsageCallItem) {
+  const reasons: Record<string, string> = { timeout: "超时", rate_limit: "限流", upstream_5xx: "服务错误", capability_mismatch: "能力不匹配", provider_unavailable: "服务不可用" };
+  return [
+    call.fallbackHop ? `第 ${call.fallbackHop} 次备用路由${call.requestedModel ? `（原请求 ${call.requestedModel}）` : ""}` : null,
+    call.fallbackReason ? reasons[call.fallbackReason] ?? "路由变更" : null,
+    typeof call.cacheHitRate === "number" && Number.isFinite(call.cacheHitRate)
+      ? `缓存命中 ${(call.cacheHitRate * 100).toFixed(1)}%` : null,
+  ];
 }
 
 export function callTokenText(call: AiUsageCallItem) {

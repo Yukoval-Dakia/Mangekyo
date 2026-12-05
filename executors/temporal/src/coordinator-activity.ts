@@ -1,8 +1,22 @@
 import { cancellationSignal, heartbeat } from '@temporalio/activity';
 import { ApplicationFailure, CancelledFailure } from '@temporalio/common';
 import { coordinatorRequest, isCoordinatorRequest, type CoordinatorDecision, type CoordinatorRequest } from './coordinator.ts';
+import type { AdvanceFaculty, RunFacultyChild } from './faculty-activity.ts';
 
-export type AdvanceCoordinator = (request: CoordinatorRequest, signal: AbortSignal) => Promise<CoordinatorDecision>;
+/**
+ * The managed worker loop (frozen worker-loop.ts) only forwards this one callback
+ * into createWorkWorker. Faculty orchestration therefore threads its activity
+ * implementations through the optional `faculty` property: the parent host
+ * constructs the cruise/child implementations and attaches them here, and the
+ * worker registers the `advanceFaculty` / `runFacultyChild` activities on the
+ * same managed queue whenever the property is present.
+ */
+export type AdvanceCoordinator = ((request: CoordinatorRequest, signal: AbortSignal) => Promise<CoordinatorDecision>) & {
+  readonly faculty?: {
+    readonly advance: AdvanceFaculty;
+    readonly runChild: RunFacultyChild;
+  };
+};
 
 function coordinatorFailure(type: string, nonRetryable: boolean): ApplicationFailure {
   const failure = ApplicationFailure.create({ message: 'Coordinator activity failed', type, nonRetryable });

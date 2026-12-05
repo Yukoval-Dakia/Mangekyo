@@ -1,0 +1,117 @@
+import {
+  allHandlersFinished, ApplicationFailure, condition, continueAsNew, defineSignal, isCancellation,
+  makeContinueAsNewFunc, ParentClosePolicy, patched, proxyActivities, setHandler, startChild,
+  WorkflowIdReusePolicy, workflowInfo,
+} from '@temporalio/workflow';
+import { WorkflowExecutionAlreadyStartedError } from '@temporalio/common';
+import {
+  facultyDispatchSignal, facultyOrchestratorWorkflowId, facultyOrchestratorRequest, facultyWakeSignal,
+  isFacultyOrchestratorRequest, isFacultyWakeHint,
+  type FacultyCruiseDecision, type FacultyOrchestratorRequest, type FacultyPendingWake, type FacultyWakeHint,
+} from './faculty-orchestrator.ts';
+import { isOpaqueUlid } from './ref.ts';
+import { facultyChildAgent } from './child-agent-workflow.ts';
+
+const wakeFaculty = defineSignal<[wakeRef: string, wakeHint?: FacultyWakeHint]>(facultyWakeSignal);
+const dispatchChild = defineSignal<[executionRef: string]>(facultyDispatchSignal);
+const minimumRecheckDelayMs = 5_000;
+const weekMs = 7 * 86_400_000;
+const mondayOffsetMs = 4 * 86_400_000;
+const weekAt = (now: number) => Math.floor((now - mondayOffsetMs) / weekMs);
+const upgradeFacultyAsNew = makeContinueAsNewFunc<typeof facultyOrchestrator>({
+  initialVersioningBehavior: 'AUTO_UPGRADE',
+});
+const { advanceFaculty } = proxyActivities<{
+  advanceFaculty(request: FacultyOrchestratorRequest): Promise<FacultyCruiseDecision>;
+}>({
+  startToCloseTimeout: '5 minutes',
+  heartbeatTimeout: '15 seconds',
+  retry: { initialInterval: '1 second', maximumAttempts: 3 },
+});
+
+function shouldContinueFaculty(): boolean {
+  const info = workflowInfo();
+  return info.continueAsNewSuggested || info.targetWorkerDeploymentVersionChanged;
+}
+
+async function continueFaculty(orchestratorRef: string, pendingWakes: readonly FacultyPendingWake[], lastSlowWeek: number): Promise<never> {
+  await condition(allHandlersFinished);
+  const next = { orchestratorRef, pendingWakes, lastSlowWeek };
+  if (workflowInfo().targetWorkerDeploymentVersionChanged) return upgradeFacultyAsNew(next);
+  return continueAsNew<typeof facultyOrchestrator>(next);
+}
+
+/**
+ * Per-learner scheduling brain. Thin durable loop: every cruise is executed by the
+ * advanceFaculty activity against the host-owned runtime implementation. The workflow
+ * itself never performs model or database work; it only holds wake state and timers.
+ */
+export async function facultyOrchestrator(input: FacultyOrchestratorRequest): Promise<void> {
+  if (!isFacultyOrchestratorRequest(input) || workflowInfo().workflowId !== facultyOrchestratorWorkflowId(input.orchestratorRef)) {
+    throw ApplicationFailure.nonRetryable('Invalid faculty orchestrator input', 'InvalidFacultyRequest');
+  }
+  const { orchestratorRef } = input;
+  const directDurableJobs = patched('faculty-direct-durable-jobs');
+  const pendingWakes: FacultyPendingWake[] = [...input.pendingWakes ?? []];
+  if (input.wakeRef) pendingWakes.unshift({ ref: input.wakeRef, ...(input.wakeHint ? { hint: input.wakeHint } : {}) });
+  let lastSlowWeek = input.lastSlowWeek ?? weekAt(Date.now()) - 1;
+  setHandler(wakeFaculty, (wakeRef, wakeHint) => {
+    if (isOpaqueUlid(wakeRef) && (wakeHint === undefined || isFacultyWakeHint(wakeHint))) {
+      if (!directDurableJobs) pendingWakes.length = 0;
+      if (!pendingWakes.some(item => item.ref === wakeRef))
+        pendingWakes.push({ ref: wakeRef, ...(wakeHint === undefined ? {} : { hint: wakeHint }) });
+    }
+  });
+  if (!directDurableJobs) setHandler(dispatchChild, async executionRef => {
+    if (!isOpaqueUlid(executionRef)) return;
+    try {
+      await startChild(facultyChildAgent, {
+        workflowId: executionRef, args: [executionRef],
+        parentClosePolicy: ParentClosePolicy.ABANDON,
+        workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
+      });
+    } catch (error) {
+      if (!(error instanceof WorkflowExecutionAlreadyStartedError)) throw error;
+    }
+  });
+  const hasWake = () => pendingWakes.length > 0;
+
+  for (;;) {
+    const week = weekAt(Date.now());
+    const wake = pendingWakes.shift();
+    const slowDue = lastSlowWeek < week && wake?.hint?.beat !== 'fast';
+    const request = facultyOrchestratorRequest(orchestratorRef, wake?.ref,
+      slowDue ? { beat: 'slow', source: 'timer' } : wake?.hint);
+    let decision: FacultyCruiseDecision;
+    try {
+      decision = await advanceFaculty(directDurableJobs
+        ? { ...request, cruiseAtMs: Math.floor(Date.now() / 300_000) * 300_000 } : request);
+    } catch (error) {
+      if (isCancellation(error) || !hasWake()) throw error;
+      if (shouldContinueFaculty()) {
+        return continueFaculty(orchestratorRef, pendingWakes, lastSlowWeek);
+      }
+      continue;
+    }
+    if (decision.status === 'disabled' && !hasWake()) {
+      await condition(allHandlersFinished);
+      if (!hasWake()) return;
+    }
+    const deferred = decision.status === 'waiting' && decision.weeklyAuditDeferred === true;
+    if (slowDue && !deferred && decision.status !== 'disabled') lastSlowWeek = week;
+
+    if (shouldContinueFaculty()) {
+      return continueFaculty(orchestratorRef, pendingWakes, lastSlowWeek);
+    }
+
+    if (decision.status !== 'waiting' || hasWake()) continue;
+    if (decision.recheckAtMs === undefined) {
+      const slowAt = (lastSlowWeek + 1) * weekMs + mondayOffsetMs;
+      await condition(hasWake, Math.max(minimumRecheckDelayMs, slowAt - Date.now()));
+    } else {
+      const slowAt = (lastSlowWeek + 1) * weekMs + mondayOffsetMs;
+      const recheckAt = deferred ? decision.recheckAtMs : Math.min(slowAt, decision.recheckAtMs);
+      await condition(hasWake, Math.max(minimumRecheckDelayMs, recheckAt - Date.now()));
+    }
+  }
+}

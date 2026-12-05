@@ -7,6 +7,7 @@ import { ApplicationFailure, CancelledFailure, type VersioningBehavior } from '@
 import { NativeConnection, Worker, type WorkerOptions } from '@temporalio/worker';
 import { resolveWorkflowBuildId, workflowBuildId } from './build-id.ts';
 import { createCoordinatorActivity, type AdvanceCoordinator } from './coordinator-activity.ts';
+import { createFacultyActivity, createFacultyChildActivity } from './faculty-activity.ts';
 import { lanePolicy, type TemporalLane } from './lanes.ts';
 import { validateExecutionRef } from './ref.ts';
 import { verifyWorkflowReplay } from './replay.ts';
@@ -14,6 +15,7 @@ import { classifiedWorkFailureTypes, type WorkFailureCause } from './work-failur
 
 export { resolveWorkflowBuildId, verifyWorkflowReplay, workflowBuildId };
 export type { AdvanceCoordinator } from './coordinator-activity.ts';
+export type { AdvanceFaculty, RunFacultyChild } from './faculty-activity.ts';
 export type { WorkFailureCause } from './work-failure.ts';
 
 export interface WorkWorkerConfig {
@@ -151,6 +153,12 @@ export async function createWorkWorker(
         ...(config.advanceCoordinator === undefined
           ? {}
           : { advanceCoordinator: createCoordinatorActivity(config.advanceCoordinator) }),
+        ...(config.advanceCoordinator?.faculty === undefined
+          ? {}
+          : {
+            advanceFaculty: createFacultyActivity(config.advanceCoordinator.faculty.advance),
+            runFacultyChild: createFacultyChildActivity(config.advanceCoordinator.faculty.runChild),
+          }),
       },
     };
     return { worker: await Worker.create(options), connection };
