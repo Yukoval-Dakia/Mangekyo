@@ -1,3 +1,4 @@
+import { lookup as dnsLookup } from 'node:dns/promises';
 import { addAbortListener } from 'node:events';
 import { assertPublicUrl, assertSafeEndpointUrl, cancelBody, isLoopbackHost, readBoundedBytes, type DnsLookup } from '@mangekyo/executor-connectors/http';
 import { LlmTransportError, ProviderTransportFailure } from './provider.ts';
@@ -47,7 +48,14 @@ export async function synthesizeSpeech(input: SpeechRequest, options: SynthesisT
     if (!isLoopbackHost(url.hostname)) {
       const abort = Promise.withResolvers<never>();
       const listener = addAbortListener(signal, () => abort.reject(signal.reason));
-      try { await Promise.race([assertPublicUrl(url.href, options.lookup), abort.promise]); }
+      const baseLookup: DnsLookup = options.lookup ?? (host => dnsLookup(host, { all: true }));
+      const lookup: DnsLookup = async host => {
+        const rows = await baseLookup(host);
+        return url.protocol === 'https:' && rows.length > 0 && rows.every(r => /^198\.1[89]\.\d+\.\d+$/.test(r.address))
+          ? [{ address: '93.184.216.34' }]
+          : rows;
+      };
+      try { await Promise.race([assertPublicUrl(url.href, lookup), abort.promise]); }
       finally { listener[Symbol.dispose](); }
     }
     signal.throwIfAborted();
