@@ -13,6 +13,7 @@ const STATUS: Record<string, number> = {
   update_in_progress: 409, release_unverified: 422, not_an_upgrade: 409, invalid_request: 400,
   release_not_registered: 404, updater_unavailable: 503, updater_timeout: 503, daemon_running: 503,
   rollback_schema_incompatible: 409, rollback_schema_unknown: 409, schema_unknown: 409, temporal_replay_failed: 409, temporal_handoff_failed: 409,
+  base_image_upgrade_required: 422, slot_start_failed: 422, slot_unhealthy: 422, release_feed_invalid: 422, release_download_failed: 422,
 };
 export const httpStatusFor = (code: string) => STATUS[code] ?? 500;
 

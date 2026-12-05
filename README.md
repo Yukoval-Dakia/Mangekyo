@@ -2,13 +2,27 @@
 
 一位学习者的私人教研团。可以从[产品概览](docs/product-overview.md)了解题库、个人教材、课堂和试卷如何配合。
 
+## 3 分钟 Docker 单机启动（推荐）
+
+只需要 Docker（含 Compose v2）与一次 `git clone`：
+
+```sh
+git clone <本仓库地址> mangekyo
+cd mangekyo/deploy && ./start.sh
+# 打开 http://127.0.0.1:4317/
+```
+
+首次启动 `./start.sh` 会自动生成 `deploy/.env` 并写入强随机 32 位十六进制 `POSTGRES_PASSWORD`（不需要你手工编辑任何文件），然后构建并启动 PostgreSQL 18 + pgvector 0.8.2 + Temporal + Studio 四个容器。所有端口只绑定 `127.0.0.1`，主 Studio 容器以非 root `USER node` 运行、启用 `no-new-privileges:true`、**不挂载** `docker.sock`。后续的版本升级直接在 Studio **「我 → 关于与更新」** 里点几下就完成（容器内置发行更新器，签名验证 + 45s 健康窗口自动回滚），无需 shell。详见 [docs/deploy/self-hosted.md](docs/deploy/self-hosted.md)。
+
 ## 在本机打开 Mangekyō
 
 从**今天**进入自己的材料、当天安排、笔记和练习。可以导入课文、PDF 或照片，在材料页核对识别结果，选段让同伴备课，保存笔记和自编小卷，再独立作答、回看错题或打印。**我**里可以留下教学偏好，让下一次同伴对话接着用。[学生工作区与旧 TLP 的实现对照](docs/evidence/student-workspace/README.md)
 
 普通同伴对话通过 SSE 接收所选模型的公开正文增量。诊断示例「同一个 45，两份不同的学习史」位于材料中的「示例课堂」。这里会先显示阅读、核对阶段，再呈现经过验证的题目与教研依据。已有会话的旧链接可以继续使用。[浏览器实测与两份真实教学记录](docs/evidence/product-shell/README.md)
 
-照片识别和 PDF 文字提取使用 macOS 的 Vision、PDFKit 和本机 Swift。原件默认存于当前用户的私人数据目录，设置 `MANGEKYO_INTAKE_DATA_DIR` 可指定位置。其他系统可以导入 UTF-8 文本或手动补充原件文字。
+照片识别和 PDF 文字提取在 macOS 本机使用 Vision、PDFKit 和本机 Swift。原件默认存于当前用户的私人数据目录，设置 `MANGEKYO_INTAKE_DATA_DIR` 可指定位置。其他系统可以导入 UTF-8 文本或手动补充原件文字。**在 Docker / Linux 容器内没有 Vision/PDFKit**：图像与扫描版 PDF 的 OCR 会调用你在「模型设置」里配置的带视觉能力的 LLM，或者可选设置 `MANGEKYO_MINERU_TOKEN` 使用 MinerU 云识别。
+
+### 本地开发启动（非容器）
 
 本地开发使用 Node 26、pnpm 10、PostgreSQL 和 Temporal CLI。为这个项目准备独立的本地数据库，设置 `MANGEKYO_DATABASE_URL`。服务默认在该库的 `mangekyo_studio` schema 建表并写入示例。先启动持久化的开发用 Temporal 服务。
 
@@ -38,7 +52,7 @@ MANGEKYO_ACTIVATE_LOCAL_BUILD=1 pnpm dev
 node scripts/acceptance/studio/mcp-acceptance.mjs http://127.0.0.1:4317 服务ID 工具名 本轮问题 预期回执 --live
 ```
 
-同伴答疑、从材料备课与试卷的 LLM 判分使用多轮工具调用。Python 使用本机 Docker 中的 `python:3.12-alpine` 镜像，首次使用前运行 `docker pull python:3.12-alpine`。每次调用在无网络、无宿主挂载的容器中执行。每轮有独立的临时文本文件，供模型和 Python 交换数据。「模型与工具」可开启 Exa 的公共额度或填写单独的 API 密钥。带材料、备忘或历史的对话需要检索时，在当前消息中另起一行写「公开检索：主题」。模型端点需支持所选协议的流式回复和工具调用。
+同伴答疑、从材料备课与试卷的 LLM 判分使用多轮工具调用。Python 代码在可选的 `mangekyo-calculation:1` 容器镜像里运行（无网络、无宿主挂载、资源受限）；首次使用前需构建镜像——最简单的办法是在 Docker 单机部署下运行 `./start.sh --with-sandbox`，或参考 [docs/deploy/self-hosted.md](docs/deploy/self-hosted.md) §6 手动 `docker build`。容器部署下还需为 Studio 配置最小权限 Docker Socket Proxy（`DOCKER_HOST`）才能从容器内拉起沙箱。每次调用在独立的临时文本文件中交换数据。「模型与工具」可开启 Exa 的公共额度或填写单独的 API 密钥。带材料、备忘或历史的对话需要检索时，在当前消息中另起一行写「公开检索：主题」。模型端点需支持所选协议的流式回复和工具调用。
 
 在试卷中添加「评分标准」题，填写题面和评阅标准，交卷后点「发送本题并批改」。标准写明「总分 3 分」等数值总分时，模型按标准逐项给分，系统核对分值范围和满分合计。系统核对原答引用，保存评阅方法版本、来源和工具记录。可在批改前单独填写允许发送给 Exa 的公开主题。[真实评阅与工具记录](docs/evidence/study-agent/observed.json)
 

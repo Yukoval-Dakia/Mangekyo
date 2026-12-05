@@ -107,6 +107,10 @@ services:
       # 末尾拼接用户自定义值，改 STUDIO_PORT 时本机地址自动跟随。
       MANGEKYO_ALLOWED_HOSTS: "127.0.0.1:${STUDIO_PORT:-4317},localhost:${STUDIO_PORT:-4317},[::1]:${STUDIO_PORT:-4317},${MANGEKYO_ALLOWED_HOSTS:-}"
       MANGEKYO_PROCESS: studio
+      # 容器内零 docker.sock 自更新监管器（PID 1）与 Studio 共用同一个 release store / UDS 路径。
+      MANGEKYO_CONTAINER_SUPERVISOR: ${MANGEKYO_CONTAINER_SUPERVISOR:-1}
+      MANGEKYO_RELEASE_STORE: /data/releases
+      MANGEKYO_UPDATE_FEED_URL: ${MANGEKYO_UPDATE_FEED_URL:-}
       MANGEKYO_INTAKE_DATA_DIR: /data/intake
       MANGEKYO_SETTINGS_FILE: /data/config/provider.json
       MANGEKYO_WORKSPACE_ACCESS_FILE: /data/config/workspace-access.json

@@ -4,21 +4,30 @@
 
 ## 文件
 
-- `docker-compose.yml` — PostgreSQL 18 + Temporal + Mangekyō Studio 单容器编排，仅 loopback 绑定。
-- `Dockerfile.studio` — Studio 镜像（Node 26 + pnpm + 已构建 kernel/web）。
+- `docker-compose.yml` — PostgreSQL 18 + pgvector 0.8.2 + Temporal + Mangekyō Studio 单容器编排，仅 loopback 绑定，主 Studio 容器**不挂载** `docker.sock`、以非 root `USER node` 运行并启用 `no-new-privileges:true`。
+- `Dockerfile.studio` — Studio 镜像（Node 26 + pnpm + 已构建 kernel/web，含 docker CLI 供可选沙箱调用）。
 - `temporal-dynamicconfig.yaml` — Temporal 动态配置（Worker Deployments API），compose 只读挂载。
 - `.env.example` — 全部环境变量模板（占位符，无真实密钥）。
-- `start.sh` — 幂等一键启动/预检脚本。
+- `start.sh` — 幂等一键启动/预检脚本；首启自动生成 `.env` 并写入随机强 `POSTGRES_PASSWORD`，零依赖宿主 `python3`。
 
 ## 快速开始
 
 ```sh
 cd deploy
-cp .env.example .env   # 填写 POSTGRES_PASSWORD 等真实值
-./start.sh             # 构建并启动，等待健康检查与迁移完成
+./start.sh             # 首启自动生成 .env 并写入强随机数据库密码；构建并启动，等待健康检查与迁移完成
 ```
 
 打开 http://127.0.0.1:4317/ 。
+
+可选：
+
+- `./start.sh --check` 仅做预检（严格模式：`.env` 缺失时报错而不是悄悄创建）。
+- `./start.sh --with-sandbox` 在启动核心的同时，顺带在本机构建可选的 Python 计算沙箱镜像 `mangekyo-calculation:1`（沙箱默认未启用；启用方式见 [self-hosted.md](../docs/deploy/self-hosted.md) §6）。
+- `./start.sh --down` 停止全部服务（数据卷保留）；`./start.sh --logs` 跟随日志；`./start.sh --restart` 重启。
+
+## 升级
+
+在 Studio 内打开 **「我 → 关于与更新」** 检查并应用新版本即可，无需在 shell 手动执行升级命令。容器内建的发行更新器（`MAN-39`）会下载经签名验证的不可变 release bundle 到 `/data/releases/`，在 45s 健康窗口内失败自动回滚，schema 不兼容或基镜像 Node 大版本不匹配时拒绝切换。详见 [self-hosted.md](../docs/deploy/self-hosted.md) §7。
 
 ## 备份与恢复
 
@@ -37,3 +46,6 @@ scripts/ops/restore.sh --archive /backups/<时间戳> --env-file deploy/.env \
 
 宿主机直接部署可改用 `--blob-dir <目录>`；连接参数除 `--env-file` 外，也同时兼容 `--database-url <URL>`（与 `--env-file` 互斥）或标准 PostgreSQL 环境变量（`PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE` 及 `POSTGRES_*`）。
 
+## Linux/Docker 容器内 OCR 说明
+
+macOS 上照片与扫描版 PDF 默认走 Vision 框架 + PDFKit 的本机 Swift 抽取；**Docker/Linux 容器没有 Vision/PDFKit**，此时请在「模型设置」配置带视觉能力的 LLM（图像与扫描页 OCR 默认走该视觉模型），或在 `.env` 中设置 `MANGEKYO_MINERU_TOKEN` 使用 MinerU 云识别。也可在材料详情里手动修正文字。

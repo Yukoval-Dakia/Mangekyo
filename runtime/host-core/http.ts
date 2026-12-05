@@ -10,7 +10,11 @@ import { ulidPattern } from './identity.ts';
 
 export { compilePattern, readJsonBody, sendJson, ulidPattern };
 
-export const studioWebDistRoot = fileURLToPath(new URL('../../surfaces/web/dist/', import.meta.url));
+const defaultWebDistRoot = fileURLToPath(new URL('../../surfaces/web/dist/', import.meta.url));
+/** Managed container slots serve their own immutable web bytes; unmanaged dev keeps the checkout dist. */
+export const studioWebDistRoot = process.env.MANGEKYO_RELEASE_DIR
+  ? fileURLToPath(new URL('surfaces/web/dist/', `file://${process.env.MANGEKYO_RELEASE_DIR.replace(/\/+$/, '')}/`))
+  : defaultWebDistRoot;
 export const studioSpaPages = new Set([
   '/', '/today', '/onboarding', '/papers', '/papers/new', '/papers/issued', '/workbook', '/plan',
   '/notes', '/review', '/intake', '/materials', '/materials/workspace', '/textbooks', '/textbooks/page',

@@ -40,6 +40,19 @@ function VersionCard({ feed, onCheck }: { feed: UpdatesResponse; onCheck: () => 
   );
 }
 
+function updateProblemText(feed: UpdatesResponse): string {
+  const rejected = feed.rejected ?? feed.state?.rejected;
+  const failure = feed.state?.lastError;
+  const code = failure?.code ?? rejected?.reason ?? '';
+  if (code === 'base_image_upgrade_required')
+    return '这个版本需要更新容器基础镜像，不能在当前容器内直接切换。学习记录不受影响；请等待下一次镜像发布。';
+  if (code === 'release_unverified')
+    return '新版本没有通过签名或完整性核验，已自动拒绝，当前版本未受影响。';
+  if (failure?.code === 'slot_unhealthy' || failure?.code === 'slot_start_failed')
+    return '新版本启动检查未通过，系统已自动回到上一个稳定版本。';
+  return failure?.message ?? rejected?.detail ?? '';
+}
+
 function UpdateCard({ feed, stale, onApply }: { feed: UpdatesResponse; stale: boolean; onApply: () => void }) {
   const state = feed.state;
   const status = state?.status;
@@ -47,15 +60,17 @@ function UpdateCard({ feed, stale, onApply }: { feed: UpdatesResponse; stale: bo
   const settled = status === 'ready_to_reload' || status === 'rolled_back';
   const [dismissed, setDismissed] = useState(false);
   const target = feed.available ?? (state?.targetReleaseId ? { releaseId: state.targetReleaseId, version: state.targetReleaseId.split('+')[0] ?? '' } : null);
-  if (!inProgress && !target && !settled && status !== 'failed') return null;
+  const problemText = updateProblemText(feed);
+  if (!inProgress && !target && !settled && status !== 'failed' && !problemText) return null;
   if (settled && (!stale || dismissed)) return null;
 
   const title = inProgress ? `正在更新到 v${target?.version ?? '…'}`
     : status === 'failed' ? '更新未完成'
     : status === 'rolled_back' ? '已安全回退'
     : status === 'ready_to_reload' ? '新版已就绪'
+    : problemText ? '暂不能安装这个版本'
     : `发现新版本 v${target?.version}`;
-  const actionable = target && !inProgress && status !== 'failed' && !settled;
+  const actionable = target && !inProgress && status !== 'failed' && !settled && !problemText;
 
   return (
     <SurfaceCard as="section" tone="lowest" className="me-v2-subcard" aria-live="polite" aria-label="更新进度">
@@ -68,9 +83,11 @@ function UpdateCard({ feed, stale, onApply }: { feed: UpdatesResponse; stale: bo
       {inProgress && <progress className="about-updates-progress" aria-label="更新进度" />}
       {actionable && <List items={feed.available?.highlights?.slice(0, 3)} />}
       {status === 'failed' && (
-        <Banner tone="danger">{state?.lastError?.message || '更新未完成。'} 已保留原版本，学习记录未受影响。</Banner>
+        <Banner tone="danger">{problemText || '更新未完成。'} 已保留原版本，学习记录未受影响。</Banner>
       )}
+      {status !== 'failed' && problemText && <Banner tone="info">{problemText}</Banner>}
       <div className="about-updates-actions">
+        {status === 'rolled_back' && <span className="me-v2-foot">新版本未通过启动检查，已自动回到上一个稳定版本；学习记录未受影响。</span>}
         {inProgress && <span className="me-v2-foot">更新期间可继续学习，不会丢失正在编辑的内容。</span>}
         {actionable && feed.managementMode === 'managed' && feed.daemon === 'available' && (
           <Button variant="filled" onClick={onApply}>立即更新</Button>

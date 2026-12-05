@@ -31,7 +31,7 @@ COPY runtime/host-core/package.json runtime/host-core/package.json
 COPY runtime/knowledge/package.json runtime/knowledge/package.json
 COPY runtime/research/package.json runtime/research/package.json
 COPY surfaces/web/package.json surfaces/web/package.json
-RUN pnpm install --frozen-lockfile --prefer-offline
+RUN pnpm install --frozen-lockfile --prefer-offline --fetch-retries 8 --fetch-retry-maxtimeout 120000
 
 # ---- 构建层：内核声明 + Web 前端 ----
 FROM base AS build
@@ -53,9 +53,13 @@ RUN apt-get update \
 COPY --from=docker:27.5.1-cli /usr/local/bin/docker /usr/local/bin/docker
 RUN python3 --version && docker --version
 COPY --from=build /app .
-# 数据目录：原件/配置/会话文件，compose 中挂载为持久卷。
-RUN mkdir -p /data/intake /data/config && chmod 700 /data /data/intake /data/config && chown -R node:node /data /app
+# 数据目录：原件/配置/会话文件与容器内自更新 release store，compose 中挂载为持久卷。
+RUN mkdir -p /data/intake /data/config /data/releases && chmod 700 /data /data/intake /data/config && chown -R node:node /data /app
 VOLUME ["/data"]
 EXPOSE 4317
 USER node
-CMD ["pnpm", "--filter", "@mangekyo/runtime-companion", "exec", "tsx", "server.ts"]
+# 默认由零 docker.sock 的 PID 1 更新监管器拉起 Studio；本地开发仍可覆盖 CMD 直接运行 runtime-companion。
+ENV MANGEKYO_CONTAINER_SUPERVISOR=1 \
+    MANGEKYO_RELEASE_STORE=/data/releases \
+    MANGEKYO_BOOTSTRAP_DIR=/app
+CMD ["node", "--import", "/app/node_modules/.pnpm/node_modules/tsx/dist/loader.mjs", "executors/release-updater/main.ts"]

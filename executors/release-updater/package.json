@@ -11,6 +11,7 @@
     "daemon": "node main.ts"
   },
   "dependencies": {
-    "@temporalio/client": "1.26.0"
+    "@temporalio/client": "1.26.0",
+    "tsx": "^4.20.0"
   }
 }
