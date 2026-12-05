@@ -154,7 +154,7 @@ export function assembleCompanionFeedback<
   TWitness extends TurnWorkspaceWitness,
 >(params: {
   result: TResult;
-  generated?: { message: string; steps: string[] } | undefined;
+  generated?: { message: string; steps: string[]; handout?: { readonly blocks: readonly unknown[] } } | undefined;
   publishedFormalArtifact: boolean;
   attachment?: { id: string; title: string; text: string } | undefined;
   historyNotice: string;
@@ -177,7 +177,11 @@ export function assembleCompanionFeedback<
   } = params;
   return {
     ...result,
-    ...(generated ? { message: generated.message, classroomPlan: generated.steps } : {}),
+    ...(generated ? {
+      message: generated.message,
+      classroomPlan: generated.steps,
+      ...(generated.handout ? { classroomHandout: generated.handout } : {}),
+    } : {}),
     ...(publishedFormalArtifact ? { message: '断句题已发放。请先保存预测。', trace: [] } : {}),
     action: 'companion_reply' as const,
     rationale: attachment ? '本次请求随附了你选择的材料片段。' : historyNotice,

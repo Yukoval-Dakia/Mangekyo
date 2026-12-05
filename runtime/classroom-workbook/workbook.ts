@@ -204,6 +204,7 @@ export function openWorkbook(db: Db, activity: LoadedModule, {
         ...detail,
         ...(Object.keys(extraHints.l0Sources).length ? { l0Sources: extraHints.l0Sources } : {}),
         ...(Object.keys(extraHints.hintLadders).length ? { hintLadders: extraHints.hintLadders } : {}),
+        ...(!detail.sealedPractice && detail.attempts.length > 0 && Object.keys(extraHints.masterFirst30s).length ? { masterFirst30s: extraHints.masterFirst30s } : {}),
       } as WorkbookDetailWithAssessment;
       const bundles = new Map<string, AuthorizedExamTimeValueBundle>();
       if (!detailWithHints.sealedPractice) {

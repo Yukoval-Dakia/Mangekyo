@@ -194,13 +194,55 @@ export function confirmOwnWordsDisplay(
   );
 }
 
+export type HintExposureLevel = 'hint_l1' | 'hint_l2' | 'solution' | 'lateral_intuition';
+export type LateralChannelWire = 'extreme_case' | 'geometric_picture' | 'life_analogy';
+
+export type FaultPatternAnchorWire = {
+  readonly lureCue: string;
+  readonly holdOldIntuition: string;
+  readonly tenSecondCheck: string;
+  readonly formatted: string;
+};
+
+export type FaultPatternGenesisWire = {
+  readonly id: string;
+  readonly title: string;
+  readonly impasse: string;
+  readonly oldModel: string;
+  readonly breakthroughCounterexample: string;
+};
+
+export type FaultPatternWire = {
+  readonly id: string;
+  readonly conceptId: string;
+  readonly conceptTitle: string;
+  readonly patternKey: string;
+  readonly anchor: FaultPatternAnchorWire;
+  readonly genesis?: FaultPatternGenesisWire;
+  readonly competition: {
+    readonly state: 'observed' | 'unknown';
+    readonly loadStatus: 'unknown' | 'suppressed_low_load' | 'relapsed_under_load' | 'inhibited_under_load';
+    readonly quietNotice: string;
+    readonly neverProactiveProbe: true;
+  };
+  readonly quietMode: true;
+};
+
 export function recordHintExposure(
   paperId: string,
-  body: { paperRev: number; itemId: string; level: 'hint_l1' | 'hint_l2' | 'solution' },
+  body: { paperRev: number; itemId: string; level: HintExposureLevel; channel?: LateralChannelWire },
 ) {
-  return api<{ recorded: true; id: string; itemId: string; level: 'hint_l1' | 'hint_l2' | 'solution' }>(
+  return api<{ recorded: true; id: string; itemId: string; level: HintExposureLevel; order?: number }>(
     `/papers/${enc(paperId)}/help-exposure`,
     { method: 'POST', body },
+  );
+}
+
+export function loadFaultPatterns(conceptId?: string, signal?: AbortSignal) {
+  const query = conceptId ? `?conceptId=${enc(conceptId)}` : '';
+  return api<{ readonly patterns: readonly FaultPatternWire[]; readonly quietMode: true }>(
+    `/fault-patterns${query}`,
+    { ...(signal ? { signal } : {}), cache: 'no-store' },
   );
 }
 

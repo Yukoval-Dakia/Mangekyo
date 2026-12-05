@@ -3,6 +3,7 @@ import { api, ApiError, type DiscoveredModel, type DiscoverModelsResponse, type 
 import { Icon } from './icons';
 import { McpToolPicker } from './mcp-tool-picker';
 import { taskDescriptions, taskLabels, type ModelTask } from './model-route';
+import { writeStoredVisualMode } from './presentation/visual-mode';
 import {
   allEnabledModels,
   draftFromSettings,
@@ -278,6 +279,7 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
       setDraft(synced);
       setOriginal(synced);
       onSave(saved);
+      if (saved.visualMode) writeStoredVisualMode(saved.visualMode);
       try { window.dispatchEvent(new CustomEvent(SETTINGS_SAVED_EVENT, { detail: saved })); } catch {}
       close();
     } catch (failure) {
@@ -639,6 +641,22 @@ function SearchSettings({ draft, onChange }: { draft: SettingsDraft; onChange: (
   return (
     <section className="settings-section" aria-labelledby="search-title">
       <h3 id="search-title">联网搜索公开资料</h3>
+      <label className="settings-toggle settings-card">
+        <span>
+          <strong id="settings-visual-mode-label">视觉呈现偏好（GenUI 2.0）</strong>
+          <small id="settings-visual-mode-desc">自动按学科需要呈现交互图解与微画布；切至简洁纯文模式后不再弹出复杂微应用。</small>
+        </span>
+        <select
+          aria-labelledby="settings-visual-mode-label"
+          aria-describedby="settings-visual-mode-desc"
+          value={draft.visualMode}
+          onChange={event => onChange({ ...draft, visualMode: event.target.value as SettingsDraft['visualMode'] })}
+        >
+          <option value="auto">自动丰富视觉（推荐）</option>
+          <option value="rich">始终丰富视觉</option>
+          <option value="simple">简洁纯文模式</option>
+        </select>
+      </label>
       <label className="settings-toggle settings-card">
         <span>
           <strong id="settings-search-label">允许联网查证公开资料</strong>

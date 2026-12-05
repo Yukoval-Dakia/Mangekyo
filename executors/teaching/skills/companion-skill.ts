@@ -49,6 +49,7 @@ export async function runCompanionAgent(
       ...(options.learningTools ? { learningTools: options.learningTools } : {}),
       ...(options.memoryTools ? { memoryTools: options.memoryTools } : {}),
       ...(options.openMemoryRegion ? { openMemoryRegion: options.openMemoryRegion } : {}),
+      ...(options.editHandoutBlocks ? { editHandoutBlocks: options.editHandoutBlocks } : {}),
       ...(options.beliefTools !== undefined ? { beliefTools: options.beliefTools } : {}),
       ...(options.discoverTools !== undefined ? { discoverTools: options.discoverTools } : {}),
       ...(options.tools ? { tools: options.tools } : {}),
@@ -172,6 +173,7 @@ export async function executeCompanionTurn<
   openTurnMemory: (a: { answer: string; beliefTools: boolean; workspace: TWorkspace | undefined }) => TMemory;
   recordLearningTracking: () => Promise<void>;
   openLearningTools: (a: { workspace: TWorkspace; turnMemory: TMemory; manageBeliefs: boolean; methodTemplates: boolean }) => LearningTools;
+  editHandoutBlocks?: (args: Record<string, unknown>) => Promise<string>;
   parseClassroomReply: (raw: string) => { message: string; steps: string[] }; isMemoryConflict: (error: unknown) => boolean;
 }) {
   const { slotKey, slotType, submission, learningV1, memoryTurn, attachment, settings, grants, mcpServers, memoryId, ridingLesson, averageSpeed, onProgress, onTextDelta, onActivity, runEffect, ledger } = params;
@@ -231,7 +233,7 @@ export async function executeCompanionTurn<
       return expandedMemory.context;
     },
   }) : undefined;
-  const suppressDelta = Boolean((classroom && classroom.mode !== 'advance') || workspace?.publishedFormalArtifact() || turnMemory?.hasPending());
+  const suppressDelta = Boolean((classroom && classroom.mode !== 'advance' && classroom.mode !== 'chat') || workspace?.publishedFormalArtifact() || turnMemory?.hasPending());
   const result = await runCompanionTurn(answer, history.messages, material, {
     turnId: slotKey, provider: settings, runEffect, ...(params.signal ? { signal: params.signal } : {}), ...(teachCompanion ? { teachCompanion: true } : {}), ...(learningV1 && !classroom ? { trackPhaticReplies: true } : {}),
     ...(learningMemory && isMetadataOnlyLearningMemory(learningMemory.bundle) ? { metadataOnlyLearningMemory: true } : {}), ...(toolsV1 ? { learningTools: toolsV1 } : {}),
@@ -239,7 +241,7 @@ export async function executeCompanionTurn<
     ...(onTextDelta && !suppressDelta ? { onTextDelta } : {}), ...(onActivity && !suppressDelta ? { onActivity } : {}), ...(params.embedTexts ? { embedTexts: params.embedTexts } : {}),
     ...(history.historyNotice ? { historyNotice: history.historyNotice } : {}), ...(teachingCraft ? { teachingCraft } : {}), ...(evidenceMessage ? { classroomEvidence: evidenceMessage } : {}),
     ...(jit ? { jitContext: jit.context } : currentObject ? { currentLearningObject: JSON.stringify(currentObject.view) } : {}), ...(learningMemory?.context ? { learningMemory: learningMemory.context } : {}), ...(assembledContext ? { assembledContext } : {}),
-    ...(turnMemory ? { memoryTools: turnMemory.execute, onMemoryDelivered: turnMemory.onDelivered, beliefTools } : {}), ...(openMemoryRegion ? { openMemoryRegion } : {}),
+    ...(turnMemory ? { memoryTools: turnMemory.execute, onMemoryDelivered: turnMemory.onDelivered, beliefTools } : {}), ...(openMemoryRegion ? { openMemoryRegion } : {}), ...(ports.editHandoutBlocks ? { editHandoutBlocks: ports.editHandoutBlocks } : {}),
     ...(classroom ? { tools: { ...(workspace ? { workspace: { ...workspace, presentationOnly: true as const } } : {}) } } : submission.agentVersion ? { tools: { exaApiKey: settings.exaApiKey, checkPublicQuery: true, mcpServers, ...(workspace ? { workspace: teachCompanion ? { ...workspace, presentationOnly: true as const } : workspace } : {}), allowSearch: submission.allowSearch === true && settings.allowSearch } } : {}),
   }, attachment?.mode === 'prepare' && !submission.parentId, pref?.text);
   const generated = parseClassroomTurnReply(classroom?.mode, result.message, ports.parseClassroomReply);

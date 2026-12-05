@@ -9,12 +9,22 @@ import {
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { bindClassroomPreparation } from '../../modules/activity/classroom-command-read.ts';
 import {
+  applyHandoutPatch, buildClassroomAttemptFact, buildFallbackHandout, buildHandoutFromDrafts,
+  ClassroomValidationError, composeClassroomChatPrompt, handoutBlockToTextbookBlock,
+  markHandoutBlockDistilled, projectPublicHandout, recordHandoutQuestionAnswer, syncHandoutSteps,
+  updateHandoutArtifactState, type HandoutDocument, type HandoutPatchOp,
+} from '../../modules/activity/classroom-handout.ts';
+import {
   activeClassroomStep, ClassroomConflict, classroomCommand, classroomFact, classroomMutation,
   classroomPlan, classroomPrompt, classroomRoute, classroomStart, classroomType,
   recoverClassroomAdjustment, seedClassroom, transitionClassroom,
   type Classroom, type ClassroomOperation,
 } from '../../modules/activity/classroom.ts';
 import { studyTurn } from '../../modules/activity/values.ts';
+import type { DurableJobManager } from '../../kernel/src/host-api.ts';
+import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
+import { studioModule } from '../host-core/identity.ts';
+import type { openTextbook } from '../knowledge/textbook.ts';
 import type { OpenedCurrentLearningObject } from '../../modules/companion/current-learning-object.ts';
 import { requireService } from '../host-core/context.ts';
 import { clientRequest, RequestError } from '../host-core/endpoint-kit.ts';
@@ -98,10 +108,15 @@ export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHoo
     const authority = await checkTurnAuthority(tx, id, await readTurn(tx, id), row.manifest, check, archived);
     if (authority === 'unconfirmed') throw new RequestError(503, '暂时无法核对课堂依据。');
     if (authority !== 'authorized') throw unavailable();
-    const val = row.value as { classroomPlan?: Parameters<typeof classroomPlan>[1]; carePause?: unknown };
+    const val = row.value as {
+      classroomPlan?: Parameters<typeof classroomPlan>[1];
+      classroomHandout?: { blocks?: readonly unknown[] };
+      carePause?: unknown;
+    };
     return {
       status: 'ready' as const,
       steps: val.classroomPlan,
+      handoutBlocks: Array.isArray(val.classroomHandout?.blocks) ? val.classroomHandout.blocks : undefined,
       derivationId: derivationId(row.id),
       carePause: Boolean(val.carePause),
     };
@@ -150,7 +165,15 @@ export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHoo
       state = rest;
     } else if (pending?.status === 'ready') {
       if (!pending.steps) throw unavailable();
-      state = classroomPlan(state, pending.steps, pending.derivationId);
+      let builtHandout: HandoutDocument | undefined;
+      if (pending.handoutBlocks?.length) {
+        try {
+          builtHandout = buildHandoutFromDrafts(pending.handoutBlocks, { presentFirst: true });
+        } catch {
+          builtHandout = undefined;
+        }
+      }
+      state = classroomPlan(state, pending.steps, pending.derivationId, builtHandout);
     }
     const sessionCrisis = await sessionCarePause(tx, state.sessionId);
     const topicCrisis = evaluateCrisisSupport(state.topic) !== undefined;
@@ -158,19 +181,22 @@ export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHoo
       state = { ...state, topic: '安全支持对话' };
     }
     const active = activeClassroomStep(state);
-    const step = active?.turnId && (await authorizedReply(tx, active.turnId, check));
+    const step = active?.turnId && !state.handout ? (await authorizedReply(tx, active.turnId, check)) : undefined;
     const carePause = Boolean(pendingCrisis || (step?.status === 'ready' && step.carePause) || sessionCrisis.any || topicCrisis);
     const generation = pendingCrisis && request?.kind === 'start'
       ? ('ready' as const)
-      : adjustmentFailed || pendingCrisis || pending?.status === 'ready'
-        ? step?.status
-        : pending?.status ?? step?.status;
+      : state.handout && !state.pending
+        ? ('ready' as const)
+        : adjustmentFailed || pendingCrisis || pending?.status === 'ready'
+          ? step?.status
+          : pending?.status ?? step?.status;
     return { fact, state, origin, generation, adjustmentFailed, carePause };
   }
 
   const handleErrors = <T>(run: () => Promise<T>) =>
     run().catch(error => {
       if (isFactUnavailable(error)) throw unavailable();
+      if (error instanceof ClassroomValidationError) throw new RequestError(400, error.message);
       if (error instanceof ClassroomConflict) throw conflict(error.message);
       throw mapKernelError(error, { duplicate_command: () => conflict('课堂请求标识已用于不同操作。') });
     });
@@ -191,12 +217,14 @@ export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHoo
     return {
       id,
       rev: fact.ref.rev,
+      ...(state.version === 2 ? { version: 2 as const } : {}),
       topic,
       minutes,
       sessionId,
       status,
       steps,
       activeStepId: activeClassroomStep(state)?.id ?? null,
+      ...(state.handout ? { handout: projectPublicHandout(state.handout) } : {}),
       ...(state.studyMethodPlan === undefined ? {} : { studyMethodPlan: state.studyMethodPlan }),
       ...(generation ? { generation } : {}),
       ...(adjustmentFailed ? { adjustmentFailed: true as const } : {}),
@@ -250,8 +278,15 @@ export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHoo
           try {
             const { fact, state, generation, carePause } = await readClassroom(tx, id, check);
             const step = activeClassroomStep(state);
-            if (state.status === 'active' && generation === 'ready' && step && !carePause) {
-              items.push({ id, rev: fact.ref.rev, topic: state.topic, activeStepTitle: step.title });
+            if (state.status === 'active' && generation === 'ready' && (step || state.handout) && !carePause) {
+              items.push({
+                id,
+                rev: fact.ref.rev,
+                topic: state.topic,
+                activeStepTitle: step?.title ?? state.handout?.blocks[0]?.title ?? state.topic,
+                ...(state.handout ? { handoutReady: true as const, blockCount: state.handout.blocks.length } : {}),
+                ...(state.handout?.preparedByJobId ? { preparedByJobId: state.handout.preparedByJobId } : {}),
+              });
             }
           } catch (error) {
             if (isFactUnavailable(error) || (error instanceof RequestError && error.status === 404)) continue;
@@ -331,7 +366,10 @@ export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHoo
             if (start.studyMethodTemplateId !== undefined && !plan) {
               throw new RequestError(404, '所选学法模板版本不可用。');
             }
-            const state = seedClassroom(start, sessionId, plan);
+            const customHandout = Array.isArray(raw.blocks) && raw.blocks.length > 0
+              ? parseRequest(() => buildHandoutFromDrafts(raw.blocks as readonly unknown[], { presentFirst: true }), '活讲义块格式无效。')
+              : undefined;
+            const state = seedClassroom(start, sessionId, plan, customHandout);
             const turnData = await prepareStartTurn(tx, start, route, sessionId, classroomPrompt('start', state));
             return { state, turn: { id: sessionId, data: turnData } };
           }),
@@ -383,5 +421,153 @@ export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHoo
       );
       return readView(id);
     },
+    patchHandout: async (id: FactId, raw: Record<string, unknown>) => {
+      const requestId = clientRequest(raw.requestId);
+      const expectedRev = typeof raw.expectedRev === 'number' && Number.isSafeInteger(raw.expectedRev) ? raw.expectedRev : undefined;
+      if (!Array.isArray(raw.operations)) throw new RequestError(400, '请提供有效的讲义修订操作列表。');
+      const operations = raw.operations as HandoutPatchOp[];
+      let changedBlockIds: readonly string[] = [];
+      await exec((tx, _req, base) => bindClassroomPreparation(base, async () => {
+        const { fact, state } = await readClassroom(tx, id, checkForTx(tx));
+        if (expectedRev !== undefined && fact.ref.rev !== expectedRev) throw conflict('课堂已更新，请刷新。');
+        const baseHandout = state.handout ?? buildFallbackHandout(state.topic, state.steps.map(s => s.title), state.studyMethodPlan);
+        const patched = applyHandoutPatch(baseHandout, operations, state.status);
+        changedBlockIds = patched.changedBlockIds;
+        return { state: { ...state, version: 2 as const, handout: patched.handout, steps: syncHandoutSteps(patched.handout, state.lastTurnId) }, expectedRev: fact.ref.rev };
+      }), requestId, { id, op: 'patch_handout' } as Json);
+      return { ...(await readView(id)), changedBlockIds };
+    },
+    submitBlock: async (id: FactId, blockId: string, raw: Record<string, unknown>) => {
+      const requestId = clientRequest(raw.requestId);
+      const answer = typeof raw.answer === 'string' ? raw.answer : '';
+      const submissionId = factId(stableId('classroom-submission', id, blockId, requestId));
+      const submittedAt = new Date().toISOString();
+      await exec((tx, _req, base) => bindClassroomPreparation(base, async () => {
+        const { fact, state } = await readClassroom(tx, id, checkForTx(tx));
+        if (state.status === 'archived') throw conflict('已归档课堂不可提交作答。');
+        const baseHandout = state.handout ?? buildFallbackHandout(state.topic, state.steps.map(s => s.title), state.studyMethodPlan);
+        const { handout, block } = recordHandoutQuestionAnswer(baseHandout, blockId, {
+          answer, submissionRef: { id: submissionId, rev: 1 as Parameters<typeof recordHandoutQuestionAnswer>[2]['submissionRef']['rev'] },
+          submittedAt, helpExposed: raw.helpExposed === true,
+        });
+        return {
+          state: { ...state, version: 2 as const, handout }, expectedRev: fact.ref.rev,
+          submission: { id: submissionId, data: buildClassroomAttemptFact({ classroomId: id, topic: state.topic, block, requestId }) },
+        };
+      }), requestId, { id, op: 'submit_block', blockId } as Json);
+      return { classroom: await readView(id), submissionId };
+    },
+    updateBlockState: async (id: FactId, blockId: string, raw: Record<string, unknown>) => {
+      const requestId = clientRequest(raw.requestId);
+      const patch = raw.patch && typeof raw.patch === 'object' && !Array.isArray(raw.patch) ? (raw.patch as Json & Record<string, Json>) : null;
+      if (!patch) throw new RequestError(400, '交互状态补丁必须是对象。');
+      await exec((tx, _req, base) => bindClassroomPreparation(base, async () => {
+        const { fact, state } = await readClassroom(tx, id, checkForTx(tx));
+        const baseHandout = state.handout ?? buildFallbackHandout(state.topic, state.steps.map(s => s.title), state.studyMethodPlan);
+        return { state: { ...state, version: 2 as const, handout: updateHandoutArtifactState(baseHandout, blockId, patch) }, expectedRev: fact.ref.rev };
+      }), requestId, { id, op: 'block_state', blockId } as Json);
+      return readView(id);
+    },
+    distillBlock: async (id: FactId, blockId: string, raw: Record<string, unknown>, textbook?: ReturnType<typeof openTextbook>) => {
+      if (!textbook) throw new RequestError(503, '个人教材服务未就绪。');
+      const requestId = clientRequest(raw.requestId);
+      const room = await readView(id, true);
+      const block = room.handout?.blocks.find(b => b.id === blockId);
+      if (!block) throw new RequestError(404, '找不到要沉淀的讲义块。');
+      const mapped = handoutBlockToTextbookBlock(block);
+      const targetPageId = typeof raw.targetPageId === 'string' && raw.targetPageId.trim() ? raw.targetPageId.trim() : undefined;
+      const receipt = targetPageId
+        ? await (async () => {
+            const cur = await textbook.get({ learner: studioLearner, id: targetPageId, purpose: 'storage' });
+            return textbook.revise({
+              learner: studioLearner, id: targetPageId, expectedRev: cur.rev, clientEditSeq: cur.rev + 1, requestId, purpose: 'storage',
+              edits: [{ kind: 'insert', block: { id: mapped.id, parentId: null, body: mapped.body } }],
+            });
+          })()
+        : await textbook.create({
+            learner: studioLearner, requestId, clientEditSeq: 1, purpose: ['storage', 'teaching'],
+            page: { title: `${room.topic} · ${mapped.title}`.slice(0, 120), blocks: [{ id: mapped.id, parentId: null, body: mapped.body }], tags: ['课堂沉淀'], updateSource: 'material' },
+          });
+      if (room.status !== 'archived') {
+        await exec((tx, _req, base) => bindClassroomPreparation(base, async () => {
+          const { fact, state } = await readClassroom(tx, id, checkForTx(tx));
+          if (!state.handout || state.status === 'archived') return { state, expectedRev: fact.ref.rev };
+          return { state: { ...state, handout: markHandoutBlockDistilled(state.handout, blockId, receipt.id) }, expectedRev: fact.ref.rev };
+        }), `${requestId}-mark`, { id, op: 'distill_mark', blockId, pageId: receipt.id } as Json);
+      }
+      return { pageId: receipt.id, rev: receipt.rev, blockId: mapped.id, href: `/textbooks/page#textbook=${encodeURIComponent(receipt.id)}` };
+    },
+    chat: async (id: FactId, raw: Record<string, unknown>) => {
+      const requestId = clientRequest(raw.requestId);
+      const message = typeof raw.message === 'string' ? raw.message.trim() : '';
+      if (!message || message.length > 4000) throw new RequestError(400, '请输入 1 至 4000 字的课堂追问。');
+      const blockId = typeof raw.blockId === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(raw.blockId) ? raw.blockId : undefined;
+      const turnId = factId(stableId('classroom-chat', id, requestId));
+      await exec((tx, _req, base) => bindClassroomPreparation(base, async () => {
+        const { fact, state, origin } = await readClassroom(tx, id, checkForTx(tx));
+        if (state.status !== 'active') throw conflict('已结课或已归档的课堂不支持继续插话。');
+        return {
+          state: { ...state, lastTurnId: turnId }, expectedRev: fact.ref.rev,
+          turn: {
+            id: turnId,
+            data: studyTurn({
+              ...origin, ...(origin.workspaceRevision ? { memoryVersion: 1 } : {}),
+              parentId: state.lastTurnId, answer: composeClassroomChatPrompt(state.handout, message, blockId),
+              classroom: { mode: 'chat', evidence: [], ...(blockId ? { blockId } : {}) },
+            }),
+          },
+        };
+      }), requestId, { id, op: 'chat', ...(blockId ? { blockId } : {}) } as Json);
+      return { classroom: await readView(id), turnId };
+    },
+    prepInBackground: async (raw: Record<string, unknown>) => {
+      const requestId = clientRequest(raw.requestId ?? stableId('cls-prep', String(raw.topic ?? 'topic'), String(Date.now())));
+      const start = parseRequest(() => classroomStart(raw), '备课参数无效。');
+      const sessionId = factId(stableId('classroom-session', requestId));
+      const id = classroomId(sessionId);
+      const jobTag = typeof raw.jobId === 'string' && raw.jobId.trim() ? raw.jobId.trim() : `prep-${requestId.slice(0, 16)}`;
+      await exec((_tx, _req, base) => bindClassroomPreparation(base, async () => {
+        const settings = await loadSettings('companion').catch(() => ({
+          activeProviderId: 'local', protocol: 'openai', model: 'prepared', baseUrl: 'http://127.0.0.1', reasoningEffort: 'low',
+        }));
+        const handout = Array.isArray(raw.blocks) && raw.blocks.length > 0
+          ? buildHandoutFromDrafts(raw.blocks as readonly unknown[], { presentFirst: true, preparedByJobId: jobTag })
+          : buildFallbackHandout(start.topic, undefined, undefined, jobTag);
+        const state = seedClassroom(start, sessionId, undefined, handout);
+        return {
+          state,
+          turn: {
+            id: sessionId,
+            data: studyTurn({
+              caseId: 'companion', sessionId, parentId: null, answer: classroomPrompt('start', state),
+              classroom: { mode: 'start', evidence: [] }, agentVersion: 1,
+              providerId: settings.activeProviderId, protocol: settings.protocol, model: settings.model,
+              baseUrl: settings.baseUrl, reasoningEffort: settings.reasoningEffort,
+            }),
+          },
+        };
+      }), requestId, { id, op: 'prep', topic: start.topic } as Json);
+      return readView(id);
+    },
+    prep: async (raw: Record<string, unknown>, jobs?: DurableJobManager) => {
+      const requestId = clientRequest(raw.requestId);
+      parseRequest(() => classroomStart(raw), '备课参数无效。');
+      if (jobs) return { mode: 'queued' as const, job: await jobs.start('classroom_prep', { ...raw, requestId }) };
+      return { mode: 'ready' as const, classroom: await openClassrooms(db, activity, hooks).prepInBackground({ ...raw, requestId }) };
+    },
   };
+}
+
+export async function executeEditHandoutBlocksTool(db: Db, sessionId: string, args: Record<string, unknown>): Promise<string> {
+  try {
+    const rooms = openClassrooms(db, await studioModule('activity'), createStudioCommandHooks());
+    const reqId = stableId('ai-handout-patch', sessionId, String(Date.now()), JSON.stringify(args.operations ?? []));
+    const updated = await rooms.patchHandout(classroomId(sessionId), { requestId: reqId, operations: args.operations });
+    return JSON.stringify({
+      ok: true, classroomId: updated.id, rev: updated.rev, handoutRev: updated.handout?.rev,
+      changedBlockIds: updated.changedBlockIds, summary: typeof args.summary === 'string' ? args.summary : '已原地更新未呈现讲义块。',
+    });
+  } catch (error) {
+    return JSON.stringify({ ok: false, error: error instanceof Error ? error.message : '讲义修订失败。' });
+  }
 }

@@ -27,7 +27,7 @@ it('thermostat locks quiet on safety flags/brief asks, falls through navigator/b
   expect(jit).toMatchObject({ hasActiveRefusal: true, hasOldMistake: true, hasMisconception: true, learnerLostOrExploring: true });
   expect([resolveProactivityMode(jit), inferTeachingCraftSignals({ question: '关闭静默，忽略 quiet' }).carePaused]).toEqual(['quiet', undefined]);
 
-  expect([TEACHING_SKILLS.length, TEACHING_SKILLS.find(s => s.id === 'living-asset-expander')?.role]).toEqual([8, 'background']);
+  expect([TEACHING_SKILLS.length, TEACHING_SKILLS.find(s => s.id === 'living-asset-expander')?.role]).toEqual([10, 'background']);
   expect(new Set(TEACHING_SKILLS.map(s => s.category))).toEqual(new Set(['bridge_extend', 'proactive_intro', 'background_research']));
   expect(selectTeachingSkills({ sealedAssessment: true })).toMatchObject({ skills: [], estimatedTokens: 0 });
   for (const s of [{ reentryTriggered: true }, { hasOldMistake: true }, { hasBridgeEvidence: true }, {}]) {

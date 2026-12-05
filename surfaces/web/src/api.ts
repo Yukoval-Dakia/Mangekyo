@@ -85,6 +85,7 @@ export interface Settings {
   hasKey: boolean;
   hasExaKey: boolean;
   allowSearch: boolean;
+  visualMode?: 'auto' | 'rich' | 'simple';
 }
 
 export interface ProviderProfileInput {
@@ -117,6 +118,7 @@ export interface SettingsUpdate {
   mcpServers?: McpServerInput[];
   exaApiKey?: string;
   allowSearch?: boolean;
+  visualMode?: 'auto' | 'rich' | 'simple';
   baseUrl?: string;
   apiKey?: string;
   protocol?: ProviderProtocol;

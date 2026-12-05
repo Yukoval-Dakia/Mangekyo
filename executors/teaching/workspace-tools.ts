@@ -1,4 +1,5 @@
 import { learningToolError } from './tool-error.ts';
+export { editHandoutBlocksTool } from './skills/classroom-skill.ts';
 
 // Product tools use the same call interface on both provider protocols.
 const text = {type: 'string'} as const;
@@ -173,13 +174,51 @@ export function projectStaleWorkspaceWrite(write: WorkspaceWriteReceipt, withdra
 }
 
 export function presentationTool(schema: object, bindings: string) {
-  return {type:'function',function:{name:'mount_artifact',
-    description:'用组件目录创作当前回合的直观演示与交互图解（动态图景、函数曲线、参数滑块与概念对照；绝不把常规选择题或伪小测塞进演示画板，正规作答题目留给独立题目或作答步骤）。view 只含可向学生展示的图景与题面，排除答案和评分依据。需要先冻结预测时提供 predictionPrompt。正式断句另传 sentenceBreaks（两套完整断点 ID），预测必填，题面和回复都不得包含断法。宿主独立核验后才正式发放。'+bindings,
-    parameters:{type:'object',required:['view'],additionalProperties:false,properties:{
-      view:schema,predictionPrompt:{...text,maxLength:160},
-      sentenceBreaks:{type:'array',minItems:2,maxItems:2,items:{type:'array',minItems:1,maxItems:128,items:text}},
-      calcBindings:{type:'array',minItems:1,maxItems:32,items:{type:'object'}},
-    }}}};
+  const v2Schema = {
+    type: 'object',
+    description: 'GenUI 2.0 统一作品定义（支持 version: 2 Native Kit: plot/graph/annotatedText/compare/timeline/checklist/pivot_actions 与受控沙箱 micro_canvas，向下兼容 version: 1）。单画布最多 2 个耦合滑块并可配 detents[] 吸附与可跳过 predictGate；graph 禁止手写 x/y；严禁包含 assessment_contract。',
+    oneOf: [
+      {
+        type: 'object',
+        required: ['id', 'title', 'sections'],
+        properties: {
+          version: { const: 2 },
+          id: { type: 'string' },
+          revision: { type: 'string' },
+          title: { type: 'string' },
+          fallback: { type: 'string' },
+          simpleSummary: { type: 'string' },
+          specimenId: { type: 'string' },
+          visualMode: { type: 'string', enum: ['auto', 'rich', 'simple'] },
+          detents: { type: 'array', items: { type: 'number' } },
+          presets: { type: 'array', items: { type: 'object' } },
+          predictGate: { type: 'object' },
+          calcBindings: { type: 'array', items: { type: 'object' } },
+          capture: { type: 'object' },
+          sections: { type: 'array', minItems: 1, items: { type: 'object' } },
+        },
+      },
+      schema,
+    ],
+  };
+  return {
+    type: 'function',
+    function: {
+      name: 'mount_artifact',
+      description: '用统一 GenUI 2.0（Native Kit: plot/graph/annotatedText/compare/timeline/checklist/pivot_actions + 受控 M3E 沙箱 micro_canvas + 浙江六科微骨架）创作直观交互图解。遵循顿悟契约：单画布 ≤2 个耦合滑块、关键临界点用 detents[]、可选 1 键可跳过 predictGate；严禁把 assessment_contract 写入 view。需要冻结预测时可提供 predictionPrompt。' + bindings,
+      parameters: {
+        type: 'object',
+        required: ['view'],
+        additionalProperties: false,
+        properties: {
+          view: v2Schema,
+          predictionPrompt: { ...text, maxLength: 160 },
+          sentenceBreaks: { type: 'array', minItems: 2, maxItems: 2, items: { type: 'array', minItems: 1, maxItems: 128, items: text } },
+          calcBindings: { type: 'array', minItems: 1, maxItems: 32, items: { type: 'object' } },
+        },
+      },
+    },
+  };
 }
 
 export function workspaceWriteResult(

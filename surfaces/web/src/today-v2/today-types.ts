@@ -218,7 +218,7 @@ export type PendingOperation = {
 };
 
 export type ScheduledEntry = TodayPlanItem & { isProtected: boolean };
-export type ActiveRoom = { id: string; topic: string; activeStepTitle?: string };
+export type ActiveRoom = { id: string; topic: string; activeStepTitle?: string; handoutReady?: boolean; blockCount?: number; preparedByJobId?: string };
 
 export const FREE_TIME_OPTIONS: readonly { value: Duration | undefined; label: string }[] = [
   { value: undefined, label: '不限' },

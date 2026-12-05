@@ -1,5 +1,5 @@
 import type { PythonDeriverHost } from '../../executors/python-deriver/host.ts';
-import type { CommandHooks, Db } from '../../kernel/src/host-api.ts';
+import type { CommandHooks, Db, DurableJobManager } from '../../kernel/src/host-api.ts';
 import type { CodeSandboxRunner } from '../../modules/activity/code-sandbox-assessment.ts';
 import type { ClassroomOperation } from '../../modules/activity/classroom.ts';
 import {
@@ -13,6 +13,8 @@ import { readCalcArtifactById } from './calc-artifacts.ts';
 import type { openCapturePapers } from './capture-papers.ts';
 import { factId as classroomFactId, type openClassrooms } from './classroom.ts';
 import { examPacingRoutePack, type ExamPacingDeriver } from './exam-pacing.ts';
+import { faultPatternRoutePack } from './fault-pattern-routes.ts';
+import type { openTextbook } from '../knowledge/textbook.ts';
 import { issueGraphQuickPaperResponse } from './graph-quick-paper.ts';
 import type { openLibrary } from './library.ts';
 import type { openPractice } from './practice.ts';
@@ -33,6 +35,8 @@ export type ClassroomWorkbookRouteDeps = {
   readonly capturePapers: ReturnType<typeof openCapturePapers>;
   readonly practiceAdmission?: ReturnType<typeof openPracticeAdmission>;
   readonly pythonHost?: PythonDeriverHost;
+  readonly textbook?: ReturnType<typeof openTextbook>;
+  readonly jobs?: DurableJobManager;
 };
 
 export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDeps): RoutePack {
@@ -108,10 +112,17 @@ export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDep
       return classrooms.list({ status, limit });
     });
     post('/api/classrooms', input => classrooms.start(input), 202);
+    post('/api/classrooms/prep', input => classrooms.prep(input, deps.jobs), 202);
     getOne('/api/classrooms/:ulid', id => classrooms.get(classroomFactId(id)));
     getOne('/api/classrooms/:ulid/print', id => classrooms.print(classroomFactId(id)));
+    postOne('/api/classrooms/:ulid/chat', (id, input) => classrooms.chat(classroomFactId(id), input), 202);
+    postOne('/api/classrooms/:ulid/handout-patch', (id, input) => classrooms.patchHandout(classroomFactId(id), input));
+    post('/api/classrooms/:ulid/blocks/:seg/submit', (input, [id, seg]) => classrooms.submitBlock(classroomFactId(id!), seg!, input));
+    post('/api/classrooms/:ulid/blocks/:seg/state', (input, [id, seg]) => classrooms.updateBlockState(classroomFactId(id!), seg!, input));
+    post('/api/classrooms/:ulid/blocks/:seg/distill', (input, [id, seg]) => classrooms.distillBlock(classroomFactId(id!), seg!, input, deps.textbook));
     post('/api/classrooms/:ulid/(adjust|advance|skip|finish|archive)', (input, [id, op]) =>
       classrooms.mutate(classroomFactId(id!), op as ClassroomOperation, input));
+    faultPatternRoutePack(db)(kit);
 
     postOne('/api/sessions/:ulid/artifact-actions', (id, input) => actOnArtifact(db, id, input));
     raw('GET', '/api/calc-artifacts/:ulid', async (_req, res, [id]) => {

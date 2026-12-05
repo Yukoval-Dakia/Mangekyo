@@ -46,6 +46,7 @@ export type SettingsDraft = {
   hasExaKey: boolean;
   removeExaKey: boolean;
   allowSearch: boolean;
+  visualMode: 'auto' | 'rich' | 'simple';
 };
 
 export function newLocalId(prefix: string) {
@@ -155,6 +156,7 @@ export function draftFromSettings(settings: Settings): SettingsDraft {
     hasExaKey: settings.hasExaKey,
     removeExaKey: false,
     allowSearch: settings.allowSearch,
+    visualMode: settings.visualMode ?? "auto",
   };
 }
 
@@ -242,6 +244,7 @@ export function settingsPayload(draft: SettingsDraft): SettingsUpdate {
     providers,
     mcpServers: draft.mcpServers.map(mcpPayload),
     allowSearch: draft.allowSearch,
+    visualMode: draft.visualMode,
     ...(draft.removeExaKey || exaKey ? { exaApiKey: exaKey } : {}),
   };
 }

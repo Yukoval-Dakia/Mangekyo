@@ -43,6 +43,10 @@
     "./facts/diagnosis-contracts": "./diagnosis-contracts.ts",
     "./facts/workspace-projection": "./workspace-projection.ts",
     "./facts/workspace-source-projection": "./workspace-source-projection.ts",
-    "./facts/workspace-values": "./workspace-values.ts"
+    "./facts/workspace-values": "./workspace-values.ts",
+    "./facts/fault-pattern": "./fault-pattern.ts",
+    "./facts/classroom-handout": "./classroom-handout.ts",
+    "./facts/help-exposure": "./help-exposure.ts",
+    "./facts/help-exposure-values": "./help-exposure-values.ts"
   }
 }

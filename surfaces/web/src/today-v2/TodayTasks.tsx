@@ -84,13 +84,23 @@ export function ResumeCard({ snapshot, onFocusDraft, onNavigate }: {
 }
 
 export function FocusRoomCard({ room, onNavigate }: { room: ActiveRoom; onNavigate?: ((href: string) => void) | undefined }) {
+  const readyHandout = Boolean(room.handoutReady || room.preparedByJobId);
   return (
     <SurfaceCard as="section" tone="primary" className="tv2-focus" aria-label="今日主焦点">
-      <div className="tv2-focus-chips"><Chip tone="sage">进行中的课堂</Chip></div>
+      <div className="tv2-focus-chips">
+        <Chip tone="sage">{readyHandout ? '已备好活讲义 · 立即开讲' : '进行中的课堂'}</Chip>
+        {room.blockCount ? <Chip>{room.blockCount} 块讲义</Chip> : null}
+      </div>
       <h2>{room.topic.trim() || '未命名课堂'}</h2>
-      <p className="tv2-focus-why">{room.activeStepTitle ? `上次停在：${room.activeStepTitle}` : '顺着上次的讲义与思路继续。'}</p>
+      <p className="tv2-focus-why">
+        {readyHandout
+          ? '后台已编排好完整活讲义（讲解 + 真题 + 交互图解），点开即讲。'
+          : room.activeStepTitle ? `上次停在：${room.activeStepTitle}` : '顺着上次的讲义与思路继续。'}
+      </p>
       <div className="tv2-focus-actions">
-        <Button variant="filled" trailingIcon={<Icon name="arrow" />} href={`/classroom/${room.id}`} onNavigate={onNavigate}>继续课堂</Button>
+        <Button variant="filled" trailingIcon={<Icon name="arrow" />} href={`/classroom/${room.id}`} onNavigate={onNavigate}>
+          {readyHandout ? '立即开讲' : '继续课堂'}
+        </Button>
       </div>
     </SurfaceCard>
   );

@@ -17,7 +17,7 @@ function sheet(id: string, { classroom: room, session }: PrintSnapshot): Sheet {
 }
 
 function sheetFingerprint({ room, history }: Sheet): string {
-  return [room.id, room.rev, room.status, room.carePause ? '1' : '0', history.currentTurnId ?? '',
+  return [room.id, room.rev, room.status, room.carePause ? '1' : '0', room.handout?.rev ?? 0, history.currentTurnId ?? '',
     history.turns.length, history.mounts.length, room.steps.map(s => `${s.id}:${s.status}:${s.turnId ?? ''}`).join(',')].join('|');
 }
 
@@ -39,6 +39,34 @@ function Paper({ value, presentedOnly = false }: { value: Sheet; presentedOnly?:
     return <article className="print-paper classroom-paper" role="status"><h1>安全支持</h1><p>当前课堂包含安全支持对话，已暂停生成学习打印版。</p></article>;
   }
   const { room, history } = value;
+  if (room.handout && room.handout.blocks.length > 0) {
+    const blocks = presentedOnly
+      ? room.handout.blocks.filter(b => b.status === 'presented' || b.status === 'answered')
+      : room.handout.blocks;
+    return (
+      <article className="print-paper classroom-paper">
+        <h1>{room.topic}</h1>
+        <p className="classroom-paper-meta">预计 {room.minutes} 分钟 · 活讲义第 {room.handout.rev} 版 · 共 {blocks.length} 块</p>
+        <ol>{blocks.map(block => (
+          <li key={block.id}>
+            <h2>{block.title}</h2>
+            {block.kind === 'explanation' && <Message text={block.markdown} />}
+            {block.kind === 'question' && (
+              <>
+                <Message text={block.snapshot.prompt} />
+                {block.answerState && <p>我的作答：{block.answerState.answer}</p>}
+                {block.answerState?.expected && <p>参考答案：{block.answerState.expected}</p>}
+                {block.answerState?.explanation && <Message text={block.answerState.explanation} />}
+              </>
+            )}
+            {block.kind === 'artifact' && (
+              <p>{typeof block.view.fallback === 'string' ? block.view.fallback : '交互图解（打印回退）'}</p>
+            )}
+          </li>
+        ))}</ol>
+      </article>
+    );
+  }
   const steps = presentedOnly ? room.steps.filter(step => step.status !== 'pending') : room.steps;
   return (
     <article className="print-paper classroom-paper">

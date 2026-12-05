@@ -1,8 +1,13 @@
-import type { FactId, ReadContext, Revision } from '@mangekyo/kernel';
+import type { FactId, Json, ReadContext, Revision } from '@mangekyo/kernel';
 import type { Classroom } from './classroom.ts';
 import type { studyTurn } from './values.ts';
 
-type Prepared = {state: Classroom; expectedRev?: Revision; turn?: {id: FactId; data: ReturnType<typeof studyTurn>}};
+type Prepared = {
+  state: Classroom;
+  expectedRev?: Revision;
+  turn?: { id: FactId; data: ReturnType<typeof studyTurn> };
+  submission?: { id: FactId; data: Json };
+};
 const classroomPreparation = Symbol('classroomPreparation');
 
 export function bindClassroomPreparation(base: ReadContext, prepare: (id: FactId) => Promise<Prepared>) {

@@ -1,4 +1,4 @@
-import type { Artifact, ArtifactAction } from './index.ts';
+import type { Artifact, ArtifactAction, InteractiveArtifact } from './index.ts';
 import { isRecord } from './schema.ts';
 
 export type ArtifactMount = { mountId: string; stateRev: number };
@@ -20,7 +20,7 @@ export interface HostStateV1 extends ArtifactMount {
   inputs: Record<string, string>;
 }
 
-export function operationLocks(view: Artifact, mount: ArtifactMount, state?: HostStateV1) {
+export function operationLocks(view: InteractiveArtifact, mount: ArtifactMount, state?: HostStateV1) {
   const locks = new Map<string, string>();
   const spec = view.interaction;
   if (!spec) return locks;
@@ -47,45 +47,61 @@ export function operationLocks(view: Artifact, mount: ArtifactMount, state?: Hos
  * Project the exercise screen after the host has authorized its mount.
  * 只有宿主确认能解析出字节的资产才保留为媒体块；其余降级为文字。
  */
-export function exerciseView(full: Artifact, predictionPrompt: string | null, assets: readonly string[] = []): Artifact {
-  return predictionPrompt !== null
-    ? {
-        version: 1,
-        id: full.id,
-        revision: full.revision,
-        title: '先写下你的预测',
-        fallback: predictionPrompt,
-        sections: [
-          {
-            id: 'prediction',
-            title: '观察之前',
-            layout: 'stack',
-            nodes: [
-              { kind: 'note', id: 'estimate', label: predictionPrompt },
-              {
-                kind: 'action',
-                id: 'record-prediction',
-                label: '保存预测',
-                intent: 'saveDraft',
-                inputs: ['estimate'],
-              },
-            ],
-          },
-        ],
-      }
-    : {
-        ...full,
-        sections: full.sections.map((section) => ({
-          ...section,
-          nodes: section.nodes.map((n) =>
-            n.kind === 'asset' && !assets.includes(n.assetId)
-              ? n.media === 'image'
-                ? { kind: 'text' as const, id: n.id, text: n.label + '（媒体尚未授权）' }
-                : { kind: 'shadow' as const, id: n.id, label: n.label }
-              : n,
-          ),
-        })),
-      };
+export function exerciseView<V extends InteractiveArtifact>(full: V, predictionPrompt: string | null, assets: readonly string[] = []): InteractiveArtifact {
+  if (predictionPrompt !== null) {
+    return {
+      version: 1,
+      id: full.id,
+      revision: full.revision,
+      title: '先写下你的预测',
+      fallback: predictionPrompt,
+      sections: [
+        {
+          id: 'prediction',
+          title: '观察之前',
+          layout: 'stack',
+          nodes: [
+            { kind: 'note', id: 'estimate', label: predictionPrompt },
+            {
+              kind: 'action',
+              id: 'record-prediction',
+              label: '保存预测',
+              intent: 'saveDraft',
+              inputs: ['estimate'],
+            },
+          ],
+        },
+      ],
+    };
+  }
+  if (full.version === 2) {
+    return {
+      ...full,
+      sections: full.sections.map((section) => ({
+        ...section,
+        nodes: section.nodes.map((n) =>
+          n.kind === 'asset' && !assets.includes(n.assetId)
+            ? n.media === 'image'
+              ? { kind: 'text' as const, id: n.id, text: n.label + '（媒体尚未授权）' }
+              : { kind: 'shadow' as const, id: n.id, label: n.label }
+            : n,
+        ),
+      })),
+    };
+  }
+  return {
+    ...full,
+    sections: full.sections.map((section) => ({
+      ...section,
+      nodes: section.nodes.map((n) =>
+        n.kind === 'asset' && !assets.includes(n.assetId)
+          ? n.media === 'image'
+            ? { kind: 'text' as const, id: n.id, text: n.label + '（媒体尚未授权）' }
+            : { kind: 'shadow' as const, id: n.id, label: n.label }
+          : n,
+      ),
+    })),
+  };
 }
 
 export function savedArtifactCheckpoints(history: readonly {action: ArtifactAction; prediction: boolean}[]) {

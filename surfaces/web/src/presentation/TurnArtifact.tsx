@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { drawingStroke } from '../../../shared/presentation/index.ts';
+import { artifactRequiresSubmission, drawingStroke } from '../../../shared/presentation/index.ts';
 import { ApiError } from '../api';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { assessmentMessage } from './artifact-assessment';
@@ -17,8 +17,8 @@ export function TurnArtifacts({ mounts, apply, live }: { mounts: ArtifactSnapsho
   const works: (ArtifactSnapshotV1 | { key: string; strokes: MountedStroke[] })[] = [];
   for (const mount of mounts) {
     const { view } = mount;
-    const stroke = drawingStroke(view);
-    if (!stroke || mount.predicting || mount.prediction || mount.submitted) {
+    const stroke = view.version === 1 ? drawingStroke(view) : undefined;
+    if (!stroke || view.version !== 1 || mount.predicting || mount.prediction || mount.submitted) {
       works.push(mount);
       continue;
     }
@@ -42,9 +42,7 @@ export function TurnArtifacts({ mounts, apply, live }: { mounts: ArtifactSnapsho
 
 function isGradedPractice(snapshot: ArtifactSnapshotV1): boolean {
   if (snapshot.assessment || snapshot.predicting || snapshot.prediction) return true;
-  return snapshot.view.sections.some((section) =>
-    section.nodes.some((node) => node.kind === 'action' && node.intent === 'submit'),
-  );
+  return artifactRequiresSubmission(snapshot.view);
 }
 
 export function TurnArtifact({ snapshot, apply }: { snapshot: ArtifactSnapshotV1; apply?: ApplySnapshot | undefined }) {
@@ -101,8 +99,10 @@ export function TurnArtifact({ snapshot, apply }: { snapshot: ArtifactSnapshotV1
             hostState={snapshot.hostState}
             unavailable={snapshot.unavailable}
             saved={snapshot.saved}
+            bridgeState={snapshot.bridgeState}
             calcBindings={snapshot.calcBindings}
             calcVerification={snapshot.calcVerification}
+            readOnly={!apply || snapshot.submitted || pending}
             onAction={dispatch}
           />
         </ErrorBoundary>

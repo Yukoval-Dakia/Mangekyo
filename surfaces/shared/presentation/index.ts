@@ -37,7 +37,10 @@ export {
   type PlotNodeV2,
   type PredictGateSpec,
   type SemanticTone,
+  type ServerAssessmentContract,
   type TimelineNodeV2,
   type ViewNode,
 } from '../../../kernel/src/presentation-contract.ts';
 export * from './mount.ts';
+export * from './compiler.ts';
+export * from './skeletons.ts';

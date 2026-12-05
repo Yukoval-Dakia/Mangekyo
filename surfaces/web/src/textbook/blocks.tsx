@@ -5,6 +5,7 @@ import 'katex/dist/katex.min.css';
 import type { Block, Body, Edit, Page, Slots } from './contract.ts';
 import { link } from './contract.ts';
 import { Disclosure } from '../components/Disclosure.tsx';
+import { ArtifactView } from '../presentation/ArtifactView.tsx';
 import { CalcBindingStrip, extractCalcBindingsFromUnknown } from '../presentation/CalcBindingBadge.tsx';
 
 export const blockNames = {
@@ -15,6 +16,7 @@ export const blockNames = {
   image: '原图',
   reference: '引用',
   related: '关联视图',
+  interaction: '交互图解',
 };
 export const newBodies = {
   text: { kind: 'text', text: '' },
@@ -60,7 +62,32 @@ function renderTextWithCalcImages(text: string) {
   );
 }
 
-export function BodyView({ body }: { body: Body }) {
+function readTextbookBridgeState(key: string): Record<string, unknown> | undefined {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return undefined;
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function BodyView({
+  body,
+  pageId,
+  pageRev,
+  blockId,
+  pinned,
+}: {
+  body: Body;
+  pageId?: string;
+  pageRev?: number;
+  blockId?: string;
+  pinned?: boolean;
+}) {
   switch (body.kind) {
     case 'text':
       return renderTextWithCalcImages(body.text);
@@ -106,6 +133,31 @@ export function BodyView({ body }: { body: Body }) {
           {body.target === 'work' ? '相关旧作' : '相关题目'} · {body.allOf.map((c) => c.id).join('、')}
         </strong>
       );
+    case 'interaction': {
+      const mountId = `tb-${pageId ?? 'page'}-${blockId ?? 'blk'}-v${pageRev ?? 1}`.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 96);
+      const stateKey = `mangekyo:tb-bridge:${pageId ?? 'page'}:${blockId ?? 'blk'}`;
+      const savedBridge = readTextbookBridgeState(stateKey);
+      return (
+        <div className="tb-interaction-block">
+          <ArtifactView
+            view={body.view}
+            mount={{ mountId, stateRev: pageRev ?? 1 }}
+            bridgeState={savedBridge}
+            readOnly={Boolean(pinned)}
+            onBridgeStateChange={(patch) => {
+              if (pinned) return;
+              try {
+                const next = { ...(readTextbookBridgeState(stateKey) ?? {}), ...patch };
+                sessionStorage.setItem(stateKey, JSON.stringify(next));
+              } catch {
+                // Ignore sessionStorage failures.
+              }
+            }}
+            onAction={() => undefined}
+          />
+        </div>
+      );
+    }
   }
 }
 export function Fields({ body, change }: { body: Body; change: (body: Body) => void }) {
@@ -311,7 +363,7 @@ export function BlockTree({
               </div>
             </Disclosure>
           </div>
-          <BodyView body={block.body} />
+          <BodyView body={block.body} pageId={page.id} pageRev={page.rev} blockId={block.id} pinned={pinned} />
           {(() => {
             const calc =
               extractCalcBindingsFromUnknown(block) ?? extractCalcBindingsFromUnknown(block.body);

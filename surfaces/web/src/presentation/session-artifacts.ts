@@ -1,12 +1,12 @@
 import { unresolved, type PartialMountPermissions } from './mount-coverage.ts';
 import {
-  validateArtifact,
-  type Artifact,
+  compileArtifact,
   type Answer,
-  type Interaction,
+  type ArtifactAction,
   type ArtifactIntentV1,
   type HostStateV1,
-  type ArtifactAction,
+  type Interaction,
+  type InteractiveArtifact,
 } from '../../../shared/presentation/index.ts';
 import { isRecord } from '../../../shared/presentation/schema.ts';
 import { api, sessionPath, type Session } from '../api.ts';
@@ -24,7 +24,8 @@ export interface ArtifactSnapshotV1 {
   mountId: string;
   viewSeq: number;
   stateRev: number;
-  view: Artifact;
+  view: InteractiveArtifact;
+  bridgeState?: Readonly<Record<string, unknown>> | undefined;
   hostState?: HostStateV1 | undefined;
   unavailable: Record<string, string>;
   saved: Pick<ArtifactAction, 'answers' | 'trace'>[];
@@ -60,7 +61,7 @@ function decode(input: unknown, sessionId: string, turnId: string): ArtifactSnap
     !counter(input.stateRev)
   )
     return;
-  const result = validateArtifact(input.view);
+  const result = compileArtifact(input.view);
   if (!result.ok) return;
   const { saved, prediction, commandId, submitted, predicting, unavailable, hostState } = input;
   if (
@@ -126,6 +127,7 @@ function decode(input: unknown, sessionId: string, turnId: string): ArtifactSnap
     stateRev: input.stateRev,
     viewSeq: input.viewSeq,
     view: result.view,
+    ...(isRecord(input.bridgeState) ? { bridgeState: input.bridgeState } : {}),
     submitted,
     predicting,
     ...(assessment && { assessment }),

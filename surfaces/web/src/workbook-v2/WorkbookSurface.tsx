@@ -901,6 +901,7 @@ export function WorkbookSurface({
                   attachmentController={attachments}
                   l0Source={(l0Sources ?? paper.l0Sources)?.[current.id]}
                   hintLadder={paper.hintLadders?.[current.id]}
+                  masterFirst30s={paper.masterFirst30s?.[current.id]}
                   openedHint={openedHints[current.id]}
                   onOpenedHintChange={handleOpenedHintChange}
                   scratch={currentItem.scratch ?? (!paper.attempts?.length ? priorScratch(paperId, current.id) : '')}
@@ -939,6 +940,8 @@ export function WorkbookSurface({
                 attachmentController={attachments}
                 reviewAttachments={reviewAttachments}
                 feedback={reviewFeedback}
+                hintLadder={paper.hintLadders?.[current.id]}
+                masterFirst30s={paper.masterFirst30s?.[current.id]}
                 submittedAnswer={currentSubmittedAnswer}
                 savedTakeaway={savedTakeaways[current.id]}
                 onSavedTakeawayChange={handleSavedTakeawayChange}

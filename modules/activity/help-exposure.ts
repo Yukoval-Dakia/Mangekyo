@@ -3,9 +3,13 @@ import { helpAppliesTo, sameHelpRef, sameHelpTarget, type HelpExposureEvent, typ
 
 export const HELP_SCAFFOLD_TIERS = ['socratic_nudge', 'faded_step_relay', 'full_reveal_deferred'] as const;
 export type HelpScaffoldTier = (typeof HELP_SCAFFOLD_TIERS)[number];
+export function isLateralIntuitionKind(kind: HelpPresentation['step']['kind']): boolean {
+  return kind === 'lateral_intuition';
+}
 const scaffoldTierOf = (kind: HelpPresentation['step']['kind']): HelpScaffoldTier =>
   kind === 'solution' ? 'full_reveal_deferred'
-    : kind === 'hint_l2' || kind === 'worked-example' || kind === 'explanation' ? 'faded_step_relay' : 'socratic_nudge';
+    : kind === 'hint_l2' || kind === 'worked-example' || kind === 'explanation' ? 'faded_step_relay'
+      : 'socratic_nudge';
 
 /** 获授权的原始事件修订和其 fact_revs.tick。 */
 export type AdmittedHelpEvent = {

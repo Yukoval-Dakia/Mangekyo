@@ -28,7 +28,7 @@ import {
 import { learningToolError } from './tool-error.ts';
 import type { TurnWitnessLedger, TurnWorkspaceWitness } from './turn-witness.ts';
 import {
-  memoryToolDefinitions, workspaceDefinitions, type ReceiveStudyImage, type WorkspaceTools,
+  editHandoutBlocksTool, memoryToolDefinitions, workspaceDefinitions, type ReceiveStudyImage, type WorkspaceTools,
 } from './workspace-tools.ts';
 
 export type CompanionMessage = { role: 'user' | 'assistant'; content: string };
@@ -40,6 +40,7 @@ export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
   memoryTools?: (name: string, args: Record<string, unknown>, step: number) => Promise<string>;
   onMemoryDelivered?: (range: DeliveredToolRange) => void;
   openMemoryRegion?: (input: Record<string, unknown>, step: number) => Promise<string>;
+  editHandoutBlocks?: (args: Record<string, unknown>) => Promise<string>;
   maxCompletionTokens?: 4096 | 8192; toolCallBudget?: number; turnTimeoutMs?: number;
   embedTexts?: (texts: readonly string[], inputType: 'query' | 'document') => Promise<readonly (readonly number[] | undefined)[] | null>;
   tools?: { allowSearch?: boolean; exaApiKey?: string; publicSearchQuery?: string; checkPublicQuery?: boolean; pythonOnly?: boolean; mcpServers?: McpServer[]; workspace?: StudyWorkspaceTools };
@@ -74,6 +75,7 @@ export type CompanionToolsConfig = {
   readonly learningTools?: LearningTools;
   readonly memoryTools?: (name: string, args: Record<string, unknown>, step: number) => Promise<string>;
   readonly openMemoryRegion?: (input: Record<string, unknown>, step: number) => Promise<string>;
+  readonly editHandoutBlocks?: (args: Record<string, unknown>) => Promise<string>;
   readonly beliefTools?: boolean;
   readonly discoverTools?: boolean;
   readonly tools?: { allowSearch?: boolean; exaApiKey?: string; publicSearchQuery?: string; checkPublicQuery?: boolean; pythonOnly?: boolean; mcpServers?: McpServer[]; workspace?: StudyWorkspaceTools };
@@ -249,11 +251,26 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
     },
   }));
 
+  const handoutSpec: ToolSpec[] = cfg.editHandoutBlocks ? [{
+    name: editHandoutBlocksTool.function.name,
+    description: editHandoutBlocksTool.function.description,
+    parameters: editHandoutBlocksTool.function.parameters,
+    access: 'serial',
+    journaled: false,
+    label: '调整后续活讲义',
+    async execute(args, ctx) {
+      const output = await cfg.editHandoutBlocks!(args);
+      const pub = ctx.archive.publish('edit_handout_blocks', ctx.step, output);
+      cfg.onResultMeta(ctx.callId, 'edit_handout_blocks', false, pub.content, pub.preview);
+      return { ...pub, summary: '调整未呈现活讲义块' };
+    },
+  }] : [];
+
   if (cfg.learningTools) {
     const learningSpecs = buildLearningToolSpecs(cfg.learningTools, model, (callId, out) => {
       cfg.onResultMeta(callId, 'learning', Boolean(out.isError), '', out.preview, out.delivery);
     });
-    return { specs: [...learningSpecs, ...builtinSpecs.filter(s => s.name === 'exa_search'), ...mcpSpecs], residentHints: residentTaskHints };
+    return { specs: [...learningSpecs, ...handoutSpec, ...builtinSpecs.filter(s => s.name === 'exa_search'), ...mcpSpecs], residentHints: residentTaskHints };
   }
 
   const narrowSaves = workspace?.narrowSaves;
@@ -298,7 +315,7 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
       return { ...pub, summary: '展开记忆区域' };
     },
   }] : [];
-  return { specs: [...builtinSpecs, ...nativeSpecs, ...openMemSpec, ...memSpecs, ...mcpSpecs], residentHints: undefined };
+  return { specs: [...builtinSpecs, ...nativeSpecs, ...handoutSpec, ...openMemSpec, ...memSpecs, ...mcpSpecs], residentHints: undefined };
 }
 
 export function ledgerFromRunEffect(
@@ -363,6 +380,7 @@ export function buildCompanionTurnMessages(
     ...(unified ? [{ role: 'system' as const, content: '需要历史依据时用 search_learning，再用 open_learning 打开版本并引用原答和帮助条件。依据不足用 read_context 按任务查询。学习者明确表达记住、更正或撤回时用 save_belief。工具使用要精炼：save_belief、save_page、search_learning、open_learning、read_context、find_tools 都是本轮常驻工具，优先直接调用；连续两次 find_tools 找不到立即用已开放工具答复。' }] : []),
     ...(workspace || dependencies.memoryTools || unified ? [{ role: 'system' as const, content: companionToolDiscipline }] : [{ role: 'system' as const, content: '本轮未挂载任何长期记忆或教材写入工具。绝不能声称「已记住」「已保存进长期记忆」「已建笔记」或「会记住」；请诚实说明当前未开启工作区记忆写入权限，这次约定只在当前对话有效，并指引其前往「我」→ 数据自主/设置开启。' }]),
     ...(dependencies.learningTools?.definitions.mount_artifact || workspace?.presentationTool ? [{ role: 'system' as const, content: companionGenerativeUiGuidance }] : []),
+    ...(dependencies.editHandoutBlocks ? [{ role: 'system' as const, content: '你是随堂 AI 讲师。你可以直接调用 edit_handout_blocks 原地调整尚未呈现（unpresented）的后续讲义块（插入针对性补讲/反例/GenUI 2.0 交互块、替换题目、跳过已会块或删除冗余块）；严禁改写已呈现或已作答的冻结块，也不要强制塞入变式题或多余微探针。' }] : []),
     ...(!unified && dependencies.memoryTools ? [{ role: 'system' as const, content: '明确的记住、更正、遗忘或拒绝用 save_belief(category=directive)，逐字引用本轮原话；实证假设用 category=hypothesis。' }] : []),
     ...(dependencies.historyNotice ? [{ role: 'system' as const, content: dependencies.historyNotice, cache: 'dynamic' as const }] : []),
   ];

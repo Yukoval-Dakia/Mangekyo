@@ -13,7 +13,7 @@ export type HelpTarget = {
 };
 
 type HelpStep = {
-  readonly kind: 'hint' | 'hint_l0' | 'hint_l1' | 'hint_l2' | 'explanation' | 'worked-example' | 'solution';
+  readonly kind: 'hint' | 'hint_l0' | 'hint_l1' | 'hint_l2' | 'lateral_intuition' | 'explanation' | 'worked-example' | 'solution';
   readonly order: number;
 };
 
@@ -80,12 +80,15 @@ function step(input: unknown): HelpStep {
   allowFields(value, ['kind', 'order']);
   const { kind, order } = value;
   if (kind !== 'hint' && kind !== 'hint_l0' && kind !== 'hint_l1' && kind !== 'hint_l2' &&
-      kind !== 'explanation' && kind !== 'worked-example' && kind !== 'solution') {
+      kind !== 'lateral_intuition' && kind !== 'explanation' && kind !== 'worked-example' && kind !== 'solution') {
     throw new Error('帮助阶次类型无效。');
   }
   const position = stepOrder(order, kind);
   if ((kind === 'hint_l1' && position !== 1) || (kind === 'hint_l2' && position !== 2)) {
     throw new Error('分级提示的档次与阶次不一致。');
+  }
+  if (kind === 'lateral_intuition' && (position < 1 || position > 3)) {
+    throw new Error('横向直觉频道阶次须为 1 至 3。');
   }
   return { kind, order: position };
 }

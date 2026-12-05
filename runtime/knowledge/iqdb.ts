@@ -556,9 +556,22 @@ export function openIqdb(
 
       type QAsset = Extract<ReturnType<typeof parseAsset>, { kind: 'question' }>;
       const issueAuthorPaper = async (title: string, items: { id: FactId; rev: number; asset: QAsset }[]) => {
-        const plain = items.filter(i => !i.asset.blocks.some(b => b.body.kind === 'interaction') && i.asset.assessment_contract === undefined);
-        if (!issuePaper || !authoring?.savePaper || !plain.length) return {};
-        const questions = await host.snapshot(tx => Promise.all(plain.map(async i => {
+        if (!issuePaper || !items.length) return {};
+        const bankReady = items.filter(
+          (i) => i.asset.blocks.some((b) => b.body.kind === 'interaction') || i.asset.assessment_contract !== undefined,
+        );
+        if (bankReady.length) {
+          const issued = await host.lockedTx(async (tx) =>
+            issueBank(tx, {
+              requestId: stableId('iqdb-author-paper', requestId),
+              questionRefs: items.map((i) => ({ id: i.id, rev: i.rev as Revision })),
+              deletionWatermark: await deletionWatermark(tx),
+            }),
+          );
+          return { paperId: issued.id, paperHref: `/papers/${encodeURIComponent(issued.id)}` };
+        }
+        if (!authoring?.savePaper) return {};
+        const questions = await host.snapshot(tx => Promise.all(items.map(async i => {
           const sol = questionSolutionFields(i.asset);
           const rubric = sol.rubric || sol.answer
             ? [sol.answer && `参考答案：${sol.answer}`, sol.rubric].filter(Boolean).join('\n')

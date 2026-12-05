@@ -5,7 +5,8 @@ import { Message } from '../message.tsx';
 import { formatIsoDate } from '../shared/format-time.ts';
 import { fetchOptionalJson, isRecord, readSafeInt, readTrimmed } from '../shared/safe-values.ts';
 import { Button, Chip, EmptyState, SideSheet } from '../ui';
-import { deletedSubmission, submissionId, triggerNearMissVerify } from './api.ts';
+import { deletedSubmission, loadFaultPatterns, submissionId, triggerNearMissVerify, type FaultPatternWire } from './api.ts';
+import { InhibitionAnchorCard } from './InhibitionAnchorCard.tsx';
 import type {
   DualBacktraceDrawerProps,
   DualBacktraceHelpExposure,
@@ -188,6 +189,7 @@ export function DualBacktraceDrawer({
   const [revokedDripRules, setRevokedDripRules] = useState<Readonly<Record<string, { readonly id: string; readonly rev: number }>>>({});
   const [busyDripId, setBusyDripId] = useState<string | null>(null);
   const [dripError, setDripError] = useState<string | null>(null);
+  const [faultPatterns, setFaultPatterns] = useState<readonly FaultPatternWire[]>([]);
 
   const targetKey = `${paperId}:${questionId}:${endpoint ?? ''}`;
   const targetKeyRef = useRef(targetKey);
@@ -206,6 +208,7 @@ export function DualBacktraceDrawer({
     setRevokedDripRules({});
     setBusyDripId(null);
     setDripError(null);
+    setFaultPatterns([]);
     pendingDripReqIdRef.current = {};
     nearMissPendingReqIdRef.current = null;
   }, [paperId, questionId, endpoint]);
@@ -306,6 +309,22 @@ export function DualBacktraceDrawer({
   const similarMistakes = data?.similarMistakes ?? [];
   const independentSuccesses = data?.independentSuccesses ?? [];
   const faultMicrocardDrips = data?.faultMicrocardDrips ?? [];
+  const firstConceptId = faultMicrocardDrips[0]?.conceptId;
+
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    loadFaultPatterns(firstConceptId, controller.signal)
+      .then(res => {
+        if (!controller.signal.aborted && Array.isArray(res?.patterns)) {
+          setFaultPatterns(res.patterns.slice(0, 2));
+        }
+      })
+      .catch(() => {
+        // Quietly ignore when fault-pattern route is absent or offline.
+      });
+    return () => controller.abort();
+  }, [open, firstConceptId]);
   const excludedRevokedCount = data?.excludedRevokedCount ?? 0;
   const bothEmpty = similarMistakes.length === 0 && independentSuccesses.length === 0;
   const headingLabel =
@@ -337,6 +356,14 @@ export function DualBacktraceDrawer({
         ) : undefined
       }
     >
+      {faultPatterns.length > 0 && (
+        <section className="wbv2-bt-channel" aria-label="安静抑制锚" style={{ display: 'grid', gap: '8px' }}>
+          {faultPatterns.map(pattern => (
+            <InhibitionAnchorCard key={pattern.id} pattern={pattern} compact />
+          ))}
+        </section>
+      )}
+
       {loading ? (
         <EmptyState compact title="正在检索历史对照…" description="正在比对过往同类错法与你独立做对的题目。" />
       ) : unavailable || (bothEmpty && data !== null) ? (

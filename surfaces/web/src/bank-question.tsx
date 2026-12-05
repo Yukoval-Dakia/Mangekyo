@@ -1,7 +1,7 @@
 import type { AssessmentRelease } from '../../../modules/activity/assessment-values';
 import type { WorkbookSourceQuestionRef } from '../../../modules/activity/workbook-values';
 import { isRecord } from '../../shared/presentation/schema';
-import { validateArtifact } from '../../shared/presentation';
+import { artifactNodes, compileArtifact } from '../../shared/presentation';
 import { ArtifactView } from './presentation/ArtifactView';
 import { fixedLink } from './concept-reading';
 import { Message } from './message';
@@ -73,17 +73,17 @@ export function BankOrigin({source}: {source: WorkbookSourceQuestionRef}) {
 
 export function BankAttachment({question, paperId}: {question: Pick<BankQuestion, 'id' | 'sharedMaterials' | 'interaction'>; paperId?: string}) {
   const projected = isRecord(question.interaction) && Array.isArray(question.interaction.controls);
-  const artifact = question.interaction && !projected ? validateArtifact(question.interaction) : undefined;
+  const artifact = question.interaction && !projected ? compileArtifact(question.interaction) : undefined;
   return <>
     {artifact?.ok && paperId ? <>
       <ArtifactView view={artifact.view} mount={{mountId: paperId + '-' + question.id, stateRev: 0}}
-        unavailable={Object.fromEntries(artifact.view.sections.flatMap(section => section.nodes)
+        unavailable={Object.fromEntries(artifactNodes(artifact.view)
           .filter(node => node.kind === 'action').map(node => [node.id, '这份卷面尚未提供动作与正式作答位的绑定。']))}
         onAction={() => {}}/>
       <p className="field-help">可在上方试操作。交卷以作答栏中填写的内容为准。</p>
     </> : artifact?.ok ? <aside>
       <h3>{artifact.view.title}</h3><p>{artifact.view.fallback}</p>
-      {artifact.view.sections.flatMap(section => section.nodes).map(node => node.kind === 'selection' &&
+      {artifactNodes(artifact.view).map(node => node.kind === 'selection' &&
         <div key={node.id}><strong>{node.label}</strong><ul>{node.items.map(item => <li key={item.id}>{item.label}</li>)}</ul></div>)}
     </aside> : null}
     {projected && !paperId && selectionControls(question.interaction).map(control =>

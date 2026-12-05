@@ -5,6 +5,7 @@ import { inferModelCapabilities, type CapabilitySource, type ModelCapabilities }
 export type { CapabilitySource, ModelCapabilities } from './model-discovery.ts';
 
 export type ProviderProtocol = 'openai' | 'anthropic';
+export type VisualModeSetting = 'auto' | 'rich' | 'simple';
 
 export type ProviderProfile = {
   id: string;
@@ -38,6 +39,7 @@ export type StoredSettings = {
   mcpServers: McpServer[];
   exaApiKey?: string;
   allowSearch: boolean;
+  visualMode?: VisualModeSetting;
 };
 
 export type ProviderSettings = {
@@ -54,6 +56,7 @@ export type ProviderSettings = {
   mcpServers: McpServer[];
   exaApiKey: string;
   allowSearch: boolean;
+  visualMode?: VisualModeSetting;
 };
 
 const defaultBaseUrl = 'http://127.0.0.1:3425/v1';
@@ -273,9 +276,17 @@ function uniqueIds<T extends { id: string }>(items: readonly T[]): T[] {
   return [...items];
 }
 
+function visualModeOf(value: unknown): VisualModeSetting {
+  if (value === 'auto' || value === 'rich' || value === 'simple') return value;
+  if (value === 'off') return 'simple';
+  if (value === 'native_only') return 'auto';
+  throw new Error('视觉呈现模式无效。');
+}
+
 export function normalizeSaved(savedValue: unknown): StoredSettings {
   const saved = object(savedValue);
   const allowSearch = saved.allowSearch === undefined ? false : booleanOf(saved.allowSearch, '搜索开关');
+  const visualMode = saved.visualMode === undefined ? undefined : visualModeOf(saved.visualMode);
   const exaApiKey = saved.exaApiKey === undefined ? undefined : secret(saved.exaApiKey, 'Exa 密钥');
   if (saved.providers !== undefined) {
     if (!Array.isArray(saved.providers) || saved.providers.length === 0 || saved.providers.length > maximumItems) {
@@ -298,6 +309,7 @@ export function normalizeSaved(savedValue: unknown): StoredSettings {
       mcpServers,
       ...(exaApiKey === undefined ? {} : { exaApiKey }),
       allowSearch,
+      ...(visualMode === undefined ? {} : { visualMode }),
     };
   }
 
@@ -316,6 +328,7 @@ export function normalizeSaved(savedValue: unknown): StoredSettings {
     mcpServers: [],
     ...(exaApiKey === undefined ? {} : { exaApiKey }),
     allowSearch,
+    ...(visualMode === undefined ? {} : { visualMode }),
   };
 }
 
@@ -339,6 +352,7 @@ export function flatten(stored: StoredSettings, task?: ModelTask, fallbackExaKey
     mcpServers: stored.mcpServers.map((server) => ({ ...server, allowedTools: [...server.allowedTools] })),
     exaApiKey: stored.exaApiKey === undefined ? fallbackExaKey : stored.exaApiKey,
     allowSearch: stored.allowSearch,
+    visualMode: stored.visualMode ?? 'auto',
   };
 }
 
@@ -377,6 +391,7 @@ export function publicSettings(settings: ProviderSettings) {
     hasKey: Boolean(settings.apiKey),
     hasExaKey: Boolean(settings.exaApiKey),
     allowSearch: settings.allowSearch,
+    visualMode: settings.visualMode ?? 'auto',
   };
 }
 
@@ -476,6 +491,7 @@ export function mergeSettings(prior: StoredSettings, input: Record<string, unkno
   let mcpServers = prior.mcpServers.map((server) => ({ ...server, allowedTools: [...server.allowedTools] }));
   let exaApiKey = prior.exaApiKey;
   let allowSearch = prior.allowSearch;
+  let visualMode = prior.visualMode;
 
   if (input.providers !== undefined) {
     providers = mergeProviderList(prior.providers, input.providers);
@@ -500,6 +516,7 @@ export function mergeSettings(prior: StoredSettings, input: Record<string, unkno
   if (input.mcpServers !== undefined) mcpServers = mergeMcpServerList(prior.mcpServers, input.mcpServers);
   if (input.exaApiKey !== undefined) exaApiKey = secret(input.exaApiKey, 'Exa 密钥');
   if (input.allowSearch !== undefined) allowSearch = booleanOf(input.allowSearch, '搜索开关');
+  if (input.visualMode !== undefined) visualMode = visualModeOf(input.visualMode);
 
   const routes = readModelRoutes(input.routes ?? Object.fromEntries(
     Object.entries(prior.routes ?? {}).filter(([, id]) => providers.some(provider => provider.id === id)),
@@ -513,6 +530,7 @@ export function mergeSettings(prior: StoredSettings, input: Record<string, unkno
     mcpServers,
     ...(exaApiKey === undefined ? {} : { exaApiKey }),
     allowSearch,
+    ...(visualMode === undefined ? {} : { visualMode }),
   };
 }
 

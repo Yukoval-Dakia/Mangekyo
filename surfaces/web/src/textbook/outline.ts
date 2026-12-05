@@ -20,6 +20,8 @@ export function blockTitle(body: Body) {
       );
     case 'reference':
       return { work: '我的旧作', question: '关联题目', citation: '资料来源' }[body.role];
+    case 'interaction':
+      return typeof body.view.title === 'string' && body.view.title.trim() ? body.view.title : '交互图解';
   }
 }
 

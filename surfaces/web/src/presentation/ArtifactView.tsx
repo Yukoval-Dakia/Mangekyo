@@ -1,14 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  validateArtifact,
-  type Interaction,
-  type Answer,
-  type Artifact,
+  artifactNodes,
+  compileArtifact,
   operationLocks,
+  type Answer,
+  type ArtifactAction,
   type ArtifactIntentV1,
   type ArtifactMount,
+  type ArtifactVisualMode,
   type HostStateV1,
-  type ArtifactAction,
+  type Interaction,
+  type InteractiveArtifact,
+  type InteractiveNodeV2,
+  type MangekyoBridge,
+  type PivotActionsNodeV2,
   type ViewNode,
 } from '../../../shared/presentation/index.ts';
 import { requestId } from '../api.ts';
@@ -22,12 +27,24 @@ import {
   type CalcArtifactBinding,
   type CalcBindingsFreezeVerification,
 } from './CalcBindingBadge.tsx';
+import {
+  AnnotatedTextNodeV2Renderer,
+  ChecklistNodeV2Renderer,
+  CompareTableNodeV2Renderer,
+  GraphNodeV2Renderer,
+  PivotActionsNodeV2Renderer,
+  PlotNodeV2Renderer,
+  PredictGateBar,
+  TimelineNodeV2Renderer,
+} from './NativeKit.tsx';
+import { MicroCanvasFrame } from './MicroCanvasFrame.tsx';
+import { useVisualMode } from './visual-mode.ts';
 import './artifact.css';
 
 export interface ArtifactViewProps {
   drafts?: typeof editorDrafts | undefined;
-  unavailable?: Record<string,string> | undefined;
-  saved?: Pick<ArtifactAction,'answers'|'trace'>[] | undefined;
+  unavailable?: Record<string, string> | undefined;
+  saved?: Pick<ArtifactAction, 'answers' | 'trace'>[] | undefined;
   view: unknown;
   mount: ArtifactMount | null;
   hostState?: HostStateV1 | undefined;
@@ -39,6 +56,13 @@ export interface ArtifactViewProps {
   sessionId?: string | undefined;
   calcBindings?: readonly CalcArtifactBinding[] | undefined;
   calcVerification?: CalcBindingsFreezeVerification | undefined;
+  visualMode?: ArtifactVisualMode | undefined;
+  bridgeState?: Readonly<Record<string, unknown>> | undefined;
+  onBridgeStateChange?: ((patch: Readonly<Record<string, unknown>>) => void) | undefined;
+  onBridgeSubmit?: ((capturePayload: Readonly<Record<string, unknown>>) => void) | undefined;
+  onPivotAction?: ((action: PivotActionsNodeV2['actions'][number]) => void) | undefined;
+  calcSnapshots?: Readonly<Record<string, unknown>> | undefined;
+  readOnly?: boolean | undefined;
 }
 
 function fallback(input: unknown) {
@@ -62,6 +86,13 @@ export function ArtifactView({
   hostState, saved, unavailable, drafts,
   calcBindings, calcVerification,
   sessionId,
+  visualMode,
+  bridgeState,
+  onBridgeStateChange,
+  onBridgeSubmit,
+  onPivotAction,
+  calcSnapshots,
+  readOnly,
 }: ArtifactViewProps) {
   if (
     !mount ||
@@ -83,6 +114,13 @@ export function ArtifactView({
       resolve={resolveAsset}
       calcBindings={calcBindings}
       calcVerification={calcVerification}
+      visualMode={visualMode}
+      bridgeState={bridgeState}
+      onBridgeStateChange={onBridgeStateChange}
+      onBridgeSubmit={onBridgeSubmit}
+      onPivotAction={onPivotAction}
+      calcSnapshots={calcSnapshots}
+      readOnly={readOnly}
     />
   );
 }
@@ -96,6 +134,13 @@ function Revision({
   resolve, saved, unavailable, drafts,
   calcBindings, calcVerification,
   sessionId,
+  visualMode,
+  bridgeState,
+  onBridgeStateChange,
+  onBridgeSubmit,
+  onPivotAction,
+  calcSnapshots,
+  readOnly,
 }: {
   drafts: ArtifactViewProps["drafts"];
   saved: ArtifactViewProps["saved"];
@@ -110,13 +155,22 @@ function Revision({
   calcBindings: ArtifactViewProps['calcBindings'];
   calcVerification: ArtifactViewProps['calcVerification'];
   sessionId: string | undefined;
+  visualMode: ArtifactViewProps['visualMode'];
+  bridgeState: ArtifactViewProps['bridgeState'];
+  onBridgeStateChange: ArtifactViewProps['onBridgeStateChange'];
+  onBridgeSubmit: ArtifactViewProps['onBridgeSubmit'];
+  onPivotAction: ArtifactViewProps['onPivotAction'];
+  calcSnapshots: ArtifactViewProps['calcSnapshots'];
+  readOnly: ArtifactViewProps['readOnly'];
 }) {
-  const result = useMemo(() => validateArtifact(view), [view]);
+  const globalVisualMode = useVisualMode(visualMode);
+  const [expandedInSimple, setExpandedInSimple] = useState(false);
+  const result = useMemo(() => compileArtifact(view), [view]);
   const extractedCalc = useMemo(() => extractCalcBindingsFromUnknown(view), [view]);
   const effectiveCalcBindings = calcBindings ?? extractedCalc?.bindings;
   const effectiveCalcVerification = calcVerification ?? extractedCalc?.verification;
   // A malformed refresh of this revision must not unmount its local draft.
-  const [previous, setPrevious] = useState<Artifact | null>(null);
+  const [previous, setPrevious] = useState<InteractiveArtifact | null>(null);
   useEffect(() => {
     if (result.ok) setPrevious(result.view);
   }, [result]);
@@ -131,6 +185,26 @@ function Revision({
         )}
       </section>
     );
+  const effectiveMode = visualMode ?? (definition.version === 2 ? definition.visualMode : undefined) ?? globalVisualMode;
+  const hasComplexVisual = definition.version === 2 && definition.sections.some((sec) =>
+    sec.nodes.some((n) => n.kind === 'micro_canvas' || n.kind === 'plot' || n.kind === 'graph'),
+  );
+  if (effectiveMode === 'simple' && hasComplexVisual && !expandedInSimple) {
+    return (
+      <section className="av-sheet av-simple-card" aria-label={definition.title}>
+        {!hideTitle && <h2>{definition.title}</h2>}
+        <p className="av-simple-summary">
+          {(definition.version === 2 && definition.simpleSummary) ? definition.simpleSummary : definition.fallback}
+        </p>
+        <div className="av-simple-actions">
+          <span className="av-tone-chip av-tone-muted">简洁纯文模式</span>
+          <button type="button" className="tonal-button" onClick={() => setExpandedInSimple(true)}>
+            展开交互图解
+          </button>
+        </div>
+      </section>
+    );
+  }
   return (
     <Editor
       key={JSON.stringify([definition.id, definition.revision, mount.stateRev])}
@@ -144,6 +218,12 @@ function Revision({
       alternative={result.ok ? undefined : definition.fallback}
       calcBindings={effectiveCalcBindings}
       calcVerification={effectiveCalcVerification}
+      bridgeState={bridgeState}
+      onBridgeStateChange={onBridgeStateChange}
+      onBridgeSubmit={onBridgeSubmit}
+      onPivotAction={onPivotAction}
+      calcSnapshots={calcSnapshots}
+      readOnly={readOnly}
     />
   );
 }
@@ -165,6 +245,12 @@ function Editor({
   alternative, saved, unavailable, drafts,
   calcBindings, calcVerification,
   sessionId,
+  bridgeState,
+  onBridgeStateChange,
+  onBridgeSubmit,
+  onPivotAction,
+  calcSnapshots,
+  readOnly,
 }: {
   drafts: ArtifactViewProps["drafts"];
   saved: ArtifactViewProps["saved"];
@@ -172,7 +258,7 @@ function Editor({
   mount: ArtifactMount;
   hostState: HostStateV1 | undefined;
   alternative: string | undefined;
-  view: Artifact;
+  view: InteractiveArtifact;
   onAction: ArtifactViewProps['onAction'];
   onRangeChange: ArtifactViewProps['onRangeChange'];
   hideTitle: ArtifactViewProps['hideTitle'];
@@ -180,10 +266,36 @@ function Editor({
   calcBindings: ArtifactViewProps['calcBindings'];
   calcVerification: ArtifactViewProps['calcVerification'];
   sessionId: string | undefined;
+  bridgeState: ArtifactViewProps['bridgeState'];
+  onBridgeStateChange: ArtifactViewProps['onBridgeStateChange'];
+  onBridgeSubmit: ArtifactViewProps['onBridgeSubmit'];
+  onPivotAction: ArtifactViewProps['onPivotAction'];
+  calcSnapshots: ArtifactViewProps['calcSnapshots'];
+  readOnly: ArtifactViewProps['readOnly'];
 }) {
   const locks = operationLocks(view, mount, hostState);
-  for (const [id, reason] of Object.entries(unavailable ?? {})) locks.set(id,reason);
-  const nodes = view.sections.flatMap((s) => s.nodes);
+  for (const [id, reason] of Object.entries(unavailable ?? {})) locks.set(id, reason);
+  const nodes = artifactNodes(view);
+  const bridgeStateRef = useRef<Record<string, unknown>>({ ...(bridgeState ?? {}) });
+  useEffect(() => {
+    if (bridgeState) bridgeStateRef.current = { ...bridgeStateRef.current, ...bridgeState };
+  }, [bridgeState]);
+  const [gateUnlocked, setGateUnlocked] = useState(false);
+  const bridge = useMemo<MangekyoBridge>(() => ({
+    getState: () => ({ ...bridgeStateRef.current }),
+    setState: (patch) => {
+      bridgeStateRef.current = { ...bridgeStateRef.current, ...patch };
+      onBridgeStateChange?.(patch);
+    },
+    submit: (capturePayload) => {
+      if (readOnly) return;
+      onBridgeSubmit?.(capturePayload);
+    },
+  }), [onBridgeStateChange, onBridgeSubmit, readOnly]);
+  const effectiveCalcSnapshots = useMemo(
+    () => ({ ...(view.version === 2 ? (view.calcSnapshots ?? {}) : {}), ...(calcSnapshots ?? {}) }),
+    [view, calcSnapshots],
+  );
   const equivalents = new Set(nodes.filter((n) => n.kind === 'stepControl').map((n) => n.target));
   const stepTargets = new Map(
     nodes.flatMap((n) =>
@@ -280,8 +392,41 @@ function Editor({
       },
     });
   }
-  function render(n: ViewNode) {
+  function render(n: ViewNode | InteractiveNodeV2) {
     switch (n.kind) {
+      case 'plot':
+        return (
+          <PlotNodeV2Renderer
+            node={n}
+            bridge={bridge}
+            globalDetents={view.version === 2 ? view.detents : undefined}
+            gateUnlocked={gateUnlocked}
+            onUnlockGate={(guess) => {
+              setGateUnlocked(true);
+              bridge.setState({ [`${n.id}:prediction`]: guess });
+            }}
+            onSkipGate={() => setGateUnlocked(true)}
+          />
+        );
+      case 'graph':
+        return <GraphNodeV2Renderer node={n} />;
+      case 'annotatedText':
+        return <AnnotatedTextNodeV2Renderer node={n} bridge={bridge} />;
+      case 'timeline':
+        return <TimelineNodeV2Renderer node={n} bridge={bridge} />;
+      case 'checklist':
+        return <ChecklistNodeV2Renderer node={n} bridge={bridge} />;
+      case 'pivot_actions':
+        return <PivotActionsNodeV2Renderer node={n} onPivotAction={onPivotAction} />;
+      case 'micro_canvas':
+        return (
+          <MicroCanvasFrame
+            node={n}
+            bridge={bridge}
+            calcSnapshots={effectiveCalcSnapshots}
+            locked={Boolean(readOnly || locks.has(n.id))}
+          />
+        );
       case 'text':
         return <p>{n.text}</p>;
       case 'steps':
@@ -319,6 +464,9 @@ function Editor({
       case 'curve':
         return <CurveFigure node={n} reading={read(n.source)} />;
       case 'compare': {
+        if ('dimensions' in n) {
+          return <CompareTableNodeV2Renderer node={n} />;
+        }
         const { index, range } = read(n.source);
         const locked = locks.has(n.id);
         const lv = n.learnerCurve.values[index];
@@ -500,8 +648,19 @@ function Editor({
       </section>
     );
   return (
-    <article className="av-sheet">
+    <article className="av-sheet" data-version={view.version}>
       {!hideTitle && <h2>{view.title}</h2>}
+      {view.version === 2 && view.predictGate && (
+        <PredictGateBar
+          gate={view.predictGate}
+          unlocked={gateUnlocked}
+          onUnlock={(guess) => {
+            setGateUnlocked(true);
+            bridge.setState({ prediction: guess });
+          }}
+          onSkip={() => setGateUnlocked(true)}
+        />
+      )}
       {view.sections.map((s) => (
         <section key={s.id}>
           <h3>{s.title}</h3>
@@ -515,6 +674,23 @@ function Editor({
           </div>
         </section>
       ))}
+      {view.version === 2 && view.streamingState === 'streaming' && (
+        <div className="av-streaming-foot" role="status">
+          <span className="av-stream-dot" aria-hidden="true" />
+          <span>正在渐进生成交互图解…</span>
+        </div>
+      )}
+      {view.version === 2 && view.capture && view.capture.slots.length > 0 && !readOnly && onBridgeSubmit && (
+        <div className="av-capture-bar">
+          <button
+            type="button"
+            className="primary-button"
+            onClick={() => bridge.submit(bridge.getState())}
+          >
+            提交当前交互作答
+          </button>
+        </div>
+      )}
       {(calcBindings?.length || calcVerification) && (
         <CalcBindingStrip bindings={calcBindings} verification={calcVerification} />
       )}

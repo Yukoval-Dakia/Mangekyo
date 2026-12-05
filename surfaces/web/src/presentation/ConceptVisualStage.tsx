@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from 'react';
-import { validateArtifact, type Artifact, type ViewNode } from '../../../shared/presentation/index.ts';
+import { compileArtifact, type Artifact, type InteractiveArtifact, type ViewNode } from '../../../shared/presentation/index.ts';
 import { isRecord } from '../../../shared/presentation/schema.ts';
 import { Disclosure } from '../components/Disclosure';
 import MathText from '../math-text';
@@ -97,7 +97,7 @@ function projectResponse(view: Artifact, response: unknown, selection: Record<st
   if (!isRecord(frame) || !Array.isArray(frame.objects) || frame.objects.length > 24 ||
       !Array.isArray(frame.readouts) || frame.readouts.length > 4 ||
       !frame.readouts.every(value => typeof value === 'string' && value.length <= 120)) return;
-  const projected = validateArtifact({
+  const projected = compileArtifact({
     ...view,
     sections: view.sections.map(section => ({
       ...section,
@@ -106,7 +106,7 @@ function projectResponse(view: Artifact, response: unknown, selection: Record<st
         : node),
     })),
   });
-  if (projected.ok && projected.view.sections.every(section => section.nodes.every(node =>
+  if (projected.ok && projected.view.version === 1 && projected.view.sections.every(section => section.nodes.every(node =>
     node.kind !== 'scene' || node.objects.every(object => object.kind !== 'stepTarget')
   ))) return { view: projected.view, readouts: frame.readouts as string[] };
   return undefined;
@@ -115,13 +115,17 @@ function projectResponse(view: Artifact, response: unknown, selection: Record<st
 function Stage({ data, mountId }: { data: Enhancement; mountId: string }) {
   const titleId = useId();
   const [selection, setSelection] = useState<Record<string, number>>({});
-  const result = useMemo(() => validateArtifact(data.artifact), [data.artifact]);
-  const base = useMemo(() => (result.ok && !result.view.interaction && result.view.sections.every(section =>
-    section.nodes.every(node => ['range', 'curve', 'scene', 'text'].includes(node.kind) &&
-      (node.kind !== 'scene' || node.objects.every(object => object.kind !== 'stepTarget')))
-  ) ? result.view : undefined), [result]);
-  const response = useMemo(() => (base ? projectResponse(base, data.response, selection) : undefined), [base, data.response, selection]);
-  const view = data.response === undefined ? base : response?.view;
+  const result = useMemo(() => compileArtifact(data.artifact), [data.artifact]);
+  const base: InteractiveArtifact | undefined = useMemo(() => {
+    if (!result.ok || result.view.interaction) return undefined;
+    if (result.view.version === 2) return result.view;
+    return result.view.sections.every(section =>
+      section.nodes.every(node => ['range', 'curve', 'scene', 'text'].includes(node.kind) &&
+        (node.kind !== 'scene' || node.objects.every(object => object.kind !== 'stepTarget')))
+    ) ? result.view : undefined;
+  }, [result]);
+  const response = useMemo(() => (base && base.version === 1 ? projectResponse(base, data.response, selection) : undefined), [base, data.response, selection]);
+  const view = base?.version === 2 || data.response === undefined ? base : response?.view;
   return (
     <>
       {data.formulas.length > 0 && <FormulaCards formulas={data.formulas} />}

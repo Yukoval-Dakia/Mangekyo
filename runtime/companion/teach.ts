@@ -34,6 +34,7 @@ import { studyRecord, studyTurn, studyTurnForRouting } from '../../modules/activ
 import { readCarePause } from '../../modules/companion/care-pause.ts';
 import { turnClaimWitness } from '../../modules/companion/claim.ts';
 import type { ReadArtifactAssessmentWitness } from '../classroom-workbook/artifact-assessment.ts';
+import { executeEditHandoutBlocksTool } from '../classroom-workbook/classroom.ts';
 import { readClassroomMountEvidence } from '../classroom-workbook/presentation-store.ts';
 import { requiresAccountConfirmation, sameRoute, workspaceGrantChecker, workspaceRouteRevision } from '../host-core/harness.ts';
 import {
@@ -889,6 +890,7 @@ export async function teach(
                 return packet.bundle;
               },
             }),
+          ...(submission.classroom ? { editHandoutBlocks: args => executeEditHandoutBlocksTool(db, submission.sessionId, args) } : {}),
           parseClassroomReply: classroomReply,
           isMemoryConflict,
         },

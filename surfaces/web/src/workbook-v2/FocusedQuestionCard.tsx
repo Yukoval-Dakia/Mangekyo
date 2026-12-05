@@ -4,10 +4,13 @@ import { Disclosure } from '../components/Disclosure.tsx';
 import { useEffect, useMemo, useState, type ClipboardEvent } from 'react';
 import { Chip } from '../ui';
 import {
-  validateArtifact,
+  artifactNodes,
+  compileArtifact,
   type Answer,
-  type Artifact,
   type ArtifactIntentV1,
+  type InteractiveArtifact,
+  type InteractiveNodeV2,
+  type ViewNode,
 } from '../../../shared/presentation/index.ts';
 import { ArtifactView } from '../presentation/ArtifactView.tsx';
 import { extractCalcBindingsFromUnknown } from '../presentation/CalcBindingBadge.tsx';
@@ -47,6 +50,7 @@ import {
   RubricAssessmentCard,
   verdictMeta,
 } from './RubricAssessmentCard.tsx';
+import { LateralIntuitionBar, MasterCraftPanel, type MasterFirst30sWire } from './MasterCraftPanel.tsx';
 
 const RUBRIC_PLACEHOLDER = '请独立完成并结合题目思路核对。';
 
@@ -169,7 +173,7 @@ function encodeStructuredBoardAnswers(
   return merged.length > 0 ? JSON.stringify(merged) : '';
 }
 
-function formatSelectionIds(node: Artifact['sections'][number]['nodes'][number] | undefined, ids: readonly string[]): string {
+function formatSelectionIds(node: ViewNode | InteractiveNodeV2 | undefined, ids: readonly string[]): string {
   if (node?.kind === 'selection') {
     if (node.layout === 'passage') {
       return node.items.map((item) => item.label + (ids.includes(item.id) ? '／' : '')).join('') + node.tail;
@@ -180,12 +184,12 @@ function formatSelectionIds(node: Artifact['sections'][number]['nodes'][number] 
 }
 
 // 将结构化 bank 作答 JSON 格式化为人类可读摘要（供画板确认条与交卷复盘共用）。
-function formatStructuredBankAnswer(raw: string, view: Artifact | null): string | null {
+function formatStructuredBankAnswer(raw: string, view: InteractiveArtifact | null): string | null {
   const rows = parseStructuredBankAnswerRows(raw, true);
   if (!rows || !rows.length) return null;
   const nodes = view
-    ? new Map(view.sections.flatMap((section) => section.nodes).map((node) => [node.id, node]))
-    : new Map<string, Artifact['sections'][number]['nodes'][number]>();
+    ? new Map<string, ViewNode | InteractiveNodeV2>(artifactNodes(view).map((node) => [node.id, node]))
+    : new Map<string, ViewNode | InteractiveNodeV2>();
   const lines: string[] = [];
   for (const row of rows) {
     const node = nodes.get(row.slotId);
@@ -220,8 +224,8 @@ function formatStructuredBankAnswer(raw: string, view: Artifact | null): string 
 }
 
 // 把画板动作的作答载荷映射为清晰可读的文本，写入纯文字题的交卷作答。
-function describeBoardAnswers(view: Artifact, answers: Record<string, Answer>): string | null {
-  const nodes = new Map(view.sections.flatMap(section => section.nodes).map(node => [node.id, node]));
+function describeBoardAnswers(view: InteractiveArtifact, answers: Record<string, Answer>): string | null {
+  const nodes = new Map<string, ViewNode | InteractiveNodeV2>(artifactNodes(view).map(node => [node.id, node]));
   const lines: string[] = [];
   for (const [id, answer] of Object.entries(answers)) {
     const node = nodes.get(id);
@@ -446,6 +450,7 @@ export function FocusedQuestionCard({
   registerAttachments,
   l0Source,
   hintLadder,
+  masterFirst30s,
   openedHint,
   onOpenedHintChange,
   reviewAttachments,
@@ -482,6 +487,7 @@ export function FocusedQuestionCard({
   registerAttachments?: ((itemId: string, restore: readonly PendingAttachment[] | null) => readonly PendingAttachment[]) | undefined;
   l0Source?: L0Source | undefined;
   hintLadder?: HintLadder | undefined;
+  masterFirst30s?: MasterFirst30sWire | undefined;
   openedHint?: OpenedHintState | null | undefined;
   onOpenedHintChange?: ((itemId: string, next: OpenedHintState) => void) | undefined;
   reviewAttachments?: readonly ReviewAttachment[] | undefined;
@@ -522,10 +528,10 @@ export function FocusedQuestionCard({
   const [activeScaffold, setActiveScaffold] = useState<ScaffoldTierId | null>(null);
   useEffect(() => { setActiveScaffold(null); }, [question.id]);
 
-  // 交互画板题：interaction 校验为合法 Artifact v1 时在作答区直接渲染。
+  // 交互画板题：interaction 校验为合法 GenUI 1.0/2.0 Artifact 时在作答区直接渲染。
   const artifact = useMemo(() => {
     if (question.kind !== 'bank' || question.interaction === null || question.interaction === undefined) return null;
-    const result = validateArtifact(question.interaction);
+    const result = compileArtifact(question.interaction);
     return result.ok ? result.view : null;
   }, [question]);
   const schemaSlots = useMemo(() => bankSchemaSlots(question), [question]);
@@ -540,8 +546,7 @@ export function FocusedQuestionCard({
   const lockedActions = useMemo(() => {
     if (!artifact || !submitted) return undefined;
     return Object.fromEntries(
-      artifact.sections
-        .flatMap(section => section.nodes)
+      artifactNodes(artifact)
         .filter(node => node.kind === 'action')
         .map(node => [node.id, '本题已交卷，画板仅作回看。']),
     );
@@ -551,6 +556,29 @@ export function FocusedQuestionCard({
     [isStructuredBank, answer, artifact],
   );
   const boardRecorded = isStructuredBank ? structuredBoardSummary !== null : answer.includes(BOARD_BEGIN);
+
+  function captureBridgeSubmit(payload: Readonly<Record<string, unknown>>) {
+    if (!artifact) return;
+    if (isStructuredBank) {
+      const converted: Record<string, Answer> = {};
+      for (const [key, val] of Object.entries(payload)) {
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          converted[key] = { kind: 'quantity', value: val, unit: '' };
+        } else if (typeof val === 'string' && val.trim()) {
+          converted[key] = { kind: 'text', text: val };
+        } else if (Array.isArray(val) && val.every((x): x is string => typeof x === 'string')) {
+          converted[key] = { kind: 'selection', ids: val };
+        }
+      }
+      const encoded = encodeStructuredBoardAnswers(schemaSlots, answer, converted);
+      if (encoded !== null) onAnswer(question.id, encoded);
+      return;
+    }
+    const summary = Object.entries(payload)
+      .map(([k, v]) => `${k}：${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)
+      .join('\n');
+    if (summary) onAnswer(question.id, composeBoardAnswer(answer, summary));
+  }
 
   function captureBoardAction(request: ArtifactIntentV1) {
     if (!artifact) return;
@@ -718,6 +746,10 @@ export function FocusedQuestionCard({
             view={artifact}
             mount={{ mountId: `workbook-${paperId}-${question.id}`, stateRev: 0 }}
             unavailable={lockedActions}
+            readOnly={submitted}
+            onBridgeSubmit={(payload) => {
+              if (!submitted) captureBridgeSubmit(payload);
+            }}
             onAction={(request) => {
               if (!submitted) captureBoardAction(request);
             }}
@@ -922,6 +954,24 @@ export function FocusedQuestionCard({
             />
           )}
 
+          <LateralIntuitionBar
+            paperId={paperId}
+            paperRev={paperRev ?? 1}
+            itemId={question.id}
+            questionTitle={excerptOf(question.prompt, 40)}
+            disabled={Boolean(disabled)}
+            onRequestLateral={({ label, prompt }) =>
+              onCite?.({
+                kind: 'question',
+                paperId,
+                itemId: question.id,
+                title: label,
+                excerpt: prompt,
+                focusLabel: `换个视角看·${label}`,
+              })
+            }
+          />
+
           <Disclosure
             variant="inline"
             className="wbv2-scratch"
@@ -986,13 +1036,12 @@ export function FocusedQuestionCard({
                   </div>
                 </div>
               )}
-              {feedback?.explanation && (
-                <div className="wbv2-feedback-row">
-                  <span className="wbv2-feedback-label">解析要点</span>
-                  <div className="wbv2-feedback-value">
-                    <MathText text={feedback.explanation} />
-                  </div>
-                </div>
+              {(feedback?.explanation || hintLadder?.solution || masterFirst30s) && (
+                <MasterCraftPanel
+                  cleanSolution={feedback?.explanation ?? hintLadder?.solution ?? null}
+                  masterFirst30s={masterFirst30s ?? null}
+                  heading="解析与审题视角"
+                />
               )}
             </section>
           )}

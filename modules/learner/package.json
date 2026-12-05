@@ -39,6 +39,8 @@
     "./facts/workbook-appeal-grade": "./workbook-appeal-grade.ts",
     "./facts/vocab-encounter": "./vocab-encounter.ts",
     "./facts/model-competition": "./model-competition.ts",
+    "./facts/model-competition-engine": "./model-competition-engine.ts",
+    "./derivers/model-competition": "./derivers/model-competition.ts",
     "./slots/model-competition": "./slots/model-competition.ts"
   }
 }

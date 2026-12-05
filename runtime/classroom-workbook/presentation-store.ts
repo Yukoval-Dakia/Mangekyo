@@ -27,7 +27,7 @@ import {
   artifactIntentCommandId, handleArtifactIntent, projectArtifactMountState, projectArtifactSubmission,
 } from '../../surfaces/shared/presentation/artifact-intent.ts';
 import {
-  savedArtifactCheckpoints, validateArtifact, type Artifact, type ArtifactAction, type ArtifactIntentV1,
+  compileArtifact, savedArtifactCheckpoints, type ArtifactAction, type ArtifactIntentV1, type InteractiveArtifact,
 } from '../../surfaces/shared/presentation/index.ts';
 import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
 import { clientRequest, RequestError, type StudioRouteKit } from '../host-core/endpoint-kit.ts';
@@ -196,7 +196,7 @@ const unavailableMount = (error: unknown) => error instanceof MountUnavailable |
 const isUnconfirmed = (error: unknown) =>
   isExternalSourceUnconfirmed(error) || (error instanceof Error && error.message === '__EXTERNAL_UNCONFIRMED__');
 
-async function grantedAssets(tx: ReadTransaction, sessionId: string, view: Artifact): Promise<readonly string[]> {
+async function grantedAssets(tx: ReadTransaction, sessionId: string, view: InteractiveArtifact): Promise<readonly string[]> {
   const entries = await Promise.all([...audioAssetIds(view)].map(async assetId => {
     const row = await readEffectReceipt(tx, { ownerKind: 'session', ownerId: sessionId, stepKey: assetId, label: artifactAudioEffectLabel });
     return row?.state === 'done' && artifactAudioResult(row.result) ? assetId : null;
@@ -210,7 +210,7 @@ async function checkMountBasis(tx: ReadTransaction, data: ReturnType<typeof arti
   if (submission.sessionId !== data.sessionId) throw new MountUnavailable('作品不属于本次对话。');
   const work = await readSlotStatus(tx, slotType, data.turnId);
   if (!work || work.lastError) throw new MountUnavailable('此回合已停止。');
-  const result = validateArtifact(data.view);
+  const result = compileArtifact(data.view);
   if (!result.ok) throw new MountUnavailable('无法读取这个作品版本。');
   const authority = (await teachingResultAuthority(tx, data.turnId, submission, data.manifest, workspaceGrantChecker(tx), check)).state;
   if (authority === 'unconfirmed') throw new Error('__EXTERNAL_UNCONFIRMED__');
@@ -330,7 +330,7 @@ export async function readClassroomMountEvidence(
   return { ...result, assessment: evidence.assessmentId === null ? undefined : assessment };
 }
 
-async function freezeBindings(tx: ReadTransaction, view: Artifact, raw: unknown, check?: ExternalSourceCheck) {
+async function freezeBindings(tx: ReadTransaction, view: InteractiveArtifact, raw: unknown, check?: ExternalSourceCheck) {
   try {
     return await freezeCalcBindingsForMount(createExternalSourceReader(tx, { purpose, ...(check ? { check } : {}), remoteOnly: true }), view as unknown as JsonObject, raw);
   } catch (error) {
@@ -344,17 +344,23 @@ export async function mountArtifact(
   authorize: (tx: ReadTransaction) => Promise<Manifest>, readWitness?: ReadArtifactAssessmentWitness,
 ) {
   const host = studioHost(db);
-  const checked = validateArtifact(args.view);
-  if (!checked.ok) return learningToolError('invalid_args', 'view', checked.error);
+  const checked = compileArtifact(args.view);
+  if (!checked.ok) {
+    return {
+      ...learningToolError('invalid_args', 'view', checked.error),
+      selfHeal: checked.selfHeal,
+    };
+  }
   const prompt = args.predictionPrompt ?? null;
   if (prompt !== null && (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 160)) {
     return learningToolError('invalid_args', 'predictionPrompt', '预测提示应为 1–160 字。');
   }
   const id = stableId('artifact-mount', turnId, String(step));
-  const view: Artifact = { ...checked.view, id: 'work-' + id.toLowerCase() };
+  const view: InteractiveArtifact = { ...checked.view, id: 'work-' + id.toLowerCase() };
   let assessment: unknown;
   if (args.sentenceBreaks !== undefined) {
     if (!prompt) return learningToolError('invalid_args', 'predictionPrompt', '正式断句须先保存预测。');
+    if (view.version !== 1) return learningToolError('invalid_args', 'sentenceBreaks', '正式断句仅适用于 v1 断句作品。');
     try {
       assessment = qualifyArtifactAssessment({ id: factId(id), rev: 1 as Revision }, view, prompt, args.sentenceBreaks, readWitness);
     } catch (error) {

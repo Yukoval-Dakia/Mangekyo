@@ -25,7 +25,7 @@ import { questionVerificationType } from '../../modules/content/question-verific
 import { defaultRetentionMethod } from '../../modules/learner/retention.ts';
 import {
   artifactAssessmentSlot, createAdversarialActivity, createDefaultWorkbookAssessmentHost,
-  defaultReadArtifactAssessmentWitness, executeArtifactAssessment, openCapturePapers,
+  defaultReadArtifactAssessmentWitness, executeArtifactAssessment, openCapturePapers, openClassrooms,
   openLibrary, openMemorize, openPractice, openPracticeAdmission, openShadowAudio, openTakeaway,
   openWorkbook, openWorkbookAssessment, w3RoutePack, w5RoutePack, workbookAssessmentSlot,
   workbookBacktrace, type ReadArtifactAssessmentWitness, type WorkbookAssessmentHost,
@@ -253,6 +253,7 @@ const durableJobs = openDurableJobs(db, {
     textbook_generate: { lane: 'user-async', run: ctx => textbook.generate({ ...ctx.input, requestId: ctx.requestId, learner: studioLearner }, ctx.signal) },
     iqdb_author: { lane: 'user-async', run: ctx => iqdb.author({ ...ctx.input, requestId: ctx.requestId }, ctx.signal) },
     adversarial_activity: { ...createAdversarialActivity(db).durableHandler(), lane: 'interactive-fast' },
+    classroom_prep: { lane: 'user-async', run: ctx => openClassrooms(db, activity, activityHooks).prepInBackground({ ...ctx.input, requestId: ctx.requestId, jobId: `job-${ctx.requestId}` }) },
     research_maintenance: { lane: 'bg-staff-speculative', run: ctx => maintenance.run({ force: ctx.input.force !== false }) },
   },
 });

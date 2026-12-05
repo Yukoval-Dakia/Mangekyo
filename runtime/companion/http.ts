@@ -118,6 +118,8 @@ export function serve(
       workbook,
       takeaways,
       capturePapers,
+      textbook,
+      ...(student.jobs ? { jobs: student.jobs } : {}),
       ...(student.practiceAdmission ? { practiceAdmission: student.practiceAdmission } : {}),
       ...(student.pythonHost ? { pythonHost: student.pythonHost } : {}),
     }),

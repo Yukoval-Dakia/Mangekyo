@@ -3,10 +3,14 @@ import { canonicalJsonString } from '../../../kernel/src/commands/canonical.ts';
 import { factId, type CommandId, type LearnerId, type Revision } from '../../../kernel/src/declarations/ids.ts';
 import type { CommandReceipt, JsonObject } from '../../../kernel/src/declarations/types.ts';
 import {
-  validateArtifact,
+  compileArtifact,
+  isSafeBridgePayload,
   type Answer,
-  type Artifact,
   type ArtifactAction,
+  type ArtifactBridgeState,
+  type ArtifactBridgeSubmit,
+  type InteractiveArtifact,
+  type InteractiveNodeV2,
   type ViewNode,
 } from './index.ts';
 import { assessmentSubmission, type AssessmentRelease } from '../../../modules/activity/assessment-values.ts';
@@ -29,7 +33,7 @@ export type ArtifactSnapshotV1 = {
   readonly mountId: string;
   readonly viewSeq: number;
   readonly stateRev: number;
-  readonly view: Artifact;
+  readonly view: InteractiveArtifact;
 };
 
 export type ArtifactIntentV1 = {
@@ -123,7 +127,17 @@ function jsonCopy(value: unknown): unknown {
   }
 }
 
-export function artifactViewDigest(view: Artifact): string {
+type AnyArtifactNode = ViewNode | InteractiveNodeV2;
+
+function allNodes(view: InteractiveArtifact): readonly AnyArtifactNode[] {
+  const out: AnyArtifactNode[] = [];
+  for (const section of view.sections) {
+    for (const node of section.nodes) out.push(node);
+  }
+  return out;
+}
+
+export function artifactViewDigest(view: InteractiveArtifact): string {
   return createHash('sha256').update(canonicalJsonString(view)).digest('hex');
 }
 
@@ -146,7 +160,7 @@ export function projectArtifactSnapshot(mount: ArtifactMountV1, grant: ArtifactG
   if (phase === 'submission-material') return reject('submission-material');
   if ((phase !== 'exercise' && phase !== 'help' && phase !== 'reveal') || phase !== grant.phase)
     return reject('phase-forbidden');
-  const validated = validateArtifact(jsonCopy(presentation.view));
+  const validated = compileArtifact(jsonCopy(presentation.view));
   if (!validated.ok || validated.view.id !== mount.artifactId || validated.view.revision !== mount.revision)
     return reject('invalid-view');
   const { view } = validated;
@@ -161,7 +175,7 @@ export function projectArtifactSnapshot(mount: ArtifactMountV1, grant: ArtifactG
 
 /** Project display and action state once the host has authorized the stored mount and its history. */
 export function projectArtifactMountState<Event extends { action: ArtifactAction; prediction: boolean }>(
-  approvedView: Artifact,
+  approvedView: InteractiveArtifact,
   predictionPrompt: string | null,
   history: readonly Event[],
   scope: Pick<ArtifactMountV1, 'learnerId' | 'sessionId' | 'turnId' | 'mountId'>,
@@ -194,7 +208,7 @@ export function projectArtifactMountState<Event extends { action: ArtifactAction
       : undefined;
   const locks = operationLocks(view, base, hostState);
   const unavailable: Record<string, string> = {};
-  for (const node of view.sections.flatMap((section) => section.nodes)) {
+  for (const node of allNodes(view)) {
     if (node.kind !== 'action') continue;
     if (node.intent === 'requestHelp' || node.intent === 'requestReveal')
       unavailable[node.id] = '此作品尚未绑定帮助或揭示命令。';
@@ -213,12 +227,10 @@ export function projectArtifactMountState<Event extends { action: ArtifactAction
     phase: 'exercise' as const,
     viewDigest: artifactViewDigest(view),
     assets,
-    actions: view.sections.flatMap((s) =>
-      s.nodes.flatMap((n) =>
-        n.kind === 'action' && !locks.has(n.id) && !Object.hasOwn(unavailable, n.id)
-          ? [{ nodeId: n.id, intent: n.intent, inputs: n.inputs }]
-          : [],
-      ),
+    actions: allNodes(view).flatMap((n) =>
+      n.kind === 'action' && !locks.has(n.id) && !Object.hasOwn(unavailable, n.id)
+        ? [{ nodeId: n.id, intent: n.intent, inputs: n.inputs }]
+        : [],
     ),
   };
   const projected = projectArtifactSnapshot(mount, grant);
@@ -230,7 +242,7 @@ function fields(value: unknown, required: readonly string[], optional?: string):
     Object.keys(value).every(key => required.includes(key) || key === optional);
 }
 
-function answerFor(node: ViewNode | undefined, answer: unknown): answer is Answer {
+function answerFor(node: ViewNode | InteractiveNodeV2 | undefined, answer: unknown): answer is Answer {
   if (node?.kind === 'range') {
     return fields(answer, ['kind', 'value', 'unit']) && answer.kind === 'quantity' &&
       answer.unit === node.unit && typeof answer.value === 'number' && node.values.includes(answer.value);
@@ -244,7 +256,7 @@ function answerFor(node: ViewNode | undefined, answer: unknown): answer is Answe
     typeof answer.text === 'string' && answer.text.length <= 4096;
 }
 
-function readAnswers(raw: unknown, action: ActionNode, nodes: ReadonlyMap<string, ViewNode>) {
+function readAnswers(raw: unknown, action: ActionNode, nodes: ReadonlyMap<string, ViewNode | InteractiveNodeV2>) {
   if (!fields(raw, action.inputs)) return undefined;
   const answers: [string, Answer][] = [];
   for (const id of action.inputs) {
@@ -258,7 +270,7 @@ function readAnswers(raw: unknown, action: ActionNode, nodes: ReadonlyMap<string
 function traceMatches(
   trace: unknown,
   answers: Record<string, Answer>,
-  nodes: ReadonlyMap<string, ViewNode>,
+  nodes: ReadonlyMap<string, ViewNode | InteractiveNodeV2>,
 ): trace is ArtifactAction['trace'] {
   if (!fields(trace, ['omitted', 'steps']) || !counter(trace.omitted) ||
     !Array.isArray(trace.steps) || trace.steps.length > 128) return false;
@@ -346,7 +358,7 @@ export async function handleArtifactIntent(
     action.version !== 1 || action.artifactId !== view.id || action.revision !== view.revision ||
     typeof action.nodeId !== 'string'
   ) return reject('invalid-action');
-  const nodes = new Map(view.sections.flatMap(section => section.nodes.map(node => [node.id, node])));
+  const nodes = new Map(allNodes(view).map((node) => [node.id, node]));
   const node = nodes.get(action.nodeId);
   if (node?.kind !== 'action' || action.intent !== node.intent || !grant.actions.some(allowed =>
     allowed.nodeId === node.id && allowed.intent === node.intent &&
@@ -381,7 +393,7 @@ export async function handleArtifactIntent(
 }
 
 // Exploration also records a structured handoff, using its original slot contract.
-export function projectArtifactSubmission(mountId: string, view: Artifact, id: string, action: ArtifactAction, release?: AssessmentRelease) {
+export function projectArtifactSubmission(mountId: string, view: InteractiveArtifact, id: string, action: ArtifactAction, release?: AssessmentRelease) {
   if (release) {
     const item = release.items[0]!;
     const slot = item.slots[0]!;
@@ -397,7 +409,7 @@ export function projectArtifactSubmission(mountId: string, view: Artifact, id: s
   const releaseRef = { id: factId(mountId), rev: 1 as Revision };
   const schemaVersion = 'artifact-v1';
   const itemId = action.nodeId;
-  const declared = view.sections.flatMap((section) => section.nodes).find((n) => n.id === itemId);
+  const declared = allNodes(view).find((n) => n.id === itemId);
   if (declared?.kind !== 'action' || declared.intent !== 'submit') return;
   const slots = declared.inputs.map((slotId) => ({
     slotId,
@@ -418,4 +430,64 @@ export function projectArtifactSubmission(mountId: string, view: Artifact, id: s
     },
     { releaseRef, items: [{ itemId, slots }] },
   );
+}
+
+export function verifyBridgeStatePatch(
+  view: InteractiveArtifact,
+  patch: unknown,
+): { ok: true; state: ArtifactBridgeState } | { ok: false; code: 'invalid-bridge-state' } {
+  if (!isSafeBridgePayload(patch)) return { ok: false, code: 'invalid-bridge-state' };
+  let serialized: string;
+  let parsed: Record<string, unknown>;
+  try {
+    serialized = canonicalJsonString(patch);
+    if (new TextEncoder().encode(serialized).byteLength > 16_384) {
+      return { ok: false, code: 'invalid-bridge-state' };
+    }
+    parsed = JSON.parse(serialized) as Record<string, unknown>;
+  } catch {
+    return { ok: false, code: 'invalid-bridge-state' };
+  }
+  return {
+    ok: true,
+    state: {
+      artifactId: view.id,
+      revision: view.revision,
+      stateJson: parsed,
+      updatedAt: new Date().toISOString(),
+    },
+  };
+}
+
+export function verifyBridgeSubmitPayload(
+  view: InteractiveArtifact,
+  capturePayload: unknown,
+): { ok: true; submit: ArtifactBridgeSubmit } | { ok: false; code: 'invalid-bridge-submit' } {
+  if (!isSafeBridgePayload(capturePayload)) return { ok: false, code: 'invalid-bridge-submit' };
+  let serialized: string;
+  let parsed: Record<string, unknown>;
+  try {
+    serialized = canonicalJsonString(capturePayload);
+    if (new TextEncoder().encode(serialized).byteLength > 16_384) {
+      return { ok: false, code: 'invalid-bridge-submit' };
+    }
+    parsed = JSON.parse(serialized) as Record<string, unknown>;
+  } catch {
+    return { ok: false, code: 'invalid-bridge-submit' };
+  }
+  if (view.version === 2 && view.capture) {
+    for (const slot of view.capture.slots) {
+      if (slot.required && (!Object.hasOwn(parsed, slot.id) || parsed[slot.id] === undefined || parsed[slot.id] === null || parsed[slot.id] === '')) {
+        return { ok: false, code: 'invalid-bridge-submit' };
+      }
+    }
+  }
+  return {
+    ok: true,
+    submit: {
+      artifactId: view.id,
+      revision: view.revision,
+      capturePayload: parsed,
+    },
+  };
 }

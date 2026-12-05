@@ -17,6 +17,11 @@ import {
 import { workbookAttempt, workbookAttemptType } from '../../modules/activity/workbook-values.ts';
 import { openWorkbookStudySource } from '../../modules/activity/workbook-study-source.ts';
 import { questionMetaDraftId, questionMetaDraftType } from '../../modules/content/question-state.ts';
+import {
+  buildFallbackMasterFirst30s,
+  parseMasterFirst30s,
+  type MasterFirst30sCard,
+} from '../../executors/teaching/skills/master-teacher-craft.ts';
 import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
 import { RequestError, requestError as reject } from '../host-core/endpoint-kit.ts';
 import { purpose, stableId, studioHost } from '../host-core/identity.ts';
@@ -265,12 +270,17 @@ export function openTakeaway(db: Db, activity: LoadedModule, hooks: CommandHooks
       const pid = factId(paperId);
       const itemId = itemIdOf(value.itemId);
       const level = value.level;
-      if (level !== 'hint_l1' && level !== 'hint_l2' && level !== 'solution') {
-        throw reject(400, '提示阶次无效，应为 hint_l1、hint_l2 或 solution。');
+      if (level !== 'hint_l1' && level !== 'hint_l2' && level !== 'solution' && level !== 'lateral_intuition') {
+        throw reject(400, '提示阶次无效，应为 hint_l1、hint_l2、solution 或 lateral_intuition。');
       }
       const paperRev = value.paperRev === undefined ? (1 as Revision) : revOf(value.paperRev);
-      const order = level === 'hint_l1' ? 1 : level === 'hint_l2' ? 2 : 3;
-      const exposureId = factId(stableId('workbook-hint-exposure', pid, String(paperRev), itemId, level));
+      const lateralOrder =
+        value.channel === 'geometric_picture' || value.channel === 2 ? 2
+          : value.channel === 'life_analogy' || value.channel === 3 ? 3
+            : 1;
+      const order = level === 'lateral_intuition' ? lateralOrder : level === 'hint_l1' ? 1 : level === 'hint_l2' ? 2 : 3;
+      const exposureKey = level === 'lateral_intuition' ? `${level}:${order}` : level;
+      const exposureId = factId(stableId('workbook-hint-exposure', pid, String(paperRev), itemId, exposureKey));
       const boundHandle = host.boundHandler([activity], hooks, tx);
       const handle: Handle = request => boundHandle({ ...request, input: request.input as Json });
       const receipt = await handle(helpExposureRequest(exposureId, {
@@ -282,7 +292,7 @@ export function openTakeaway(db: Db, activity: LoadedModule, hooks: CommandHooks
         learnerRequested: true,
       }));
       if (receipt.state !== 'done') throw reject(409, '分级提示记录未完成。');
-      return { recorded: true, id: exposureId, itemId, level };
+      return { recorded: true, id: exposureId, itemId, level, ...(level === 'lateral_intuition' ? { order } : {}) };
     }));
 
   const read = (paperId: string, attemptId: string, itemId: string) =>
@@ -295,7 +305,13 @@ export function openTakeaway(db: Db, activity: LoadedModule, hooks: CommandHooks
 
 type PaperHintQuestionRef =
   | string
-  | { readonly id: string; readonly sourceQuestionRef?: { readonly id: string; readonly rev: number } };
+  | {
+      readonly id: string;
+      readonly prompt?: string;
+      readonly rubric?: string;
+      readonly explanation?: string | null;
+      readonly sourceQuestionRef?: { readonly id: string; readonly rev: number };
+    };
 
 export async function loadPaperHintsAndTakeaways(
   tx: ReadTransaction,
@@ -304,10 +320,12 @@ export async function loadPaperHintsAndTakeaways(
 ): Promise<{
   readonly l0Sources: Record<string, { sourcePaperId: string; sourceAttempt: { id: string; rev: number }; sourceItemId: string }>;
   readonly hintLadders: Record<string, { l1?: string; l2?: string; solution?: string }>;
+  readonly masterFirst30s: Record<string, MasterFirst30sCard>;
 }> {
   const l0Sources: Record<string, { sourcePaperId: string; sourceAttempt: { id: string; rev: number }; sourceItemId: string }> = {};
   const hintLadders: Record<string, { l1?: string; l2?: string; solution?: string }> = {};
-  if (!questions.length) return { l0Sources, hintLadders };
+  const masterFirst30s: Record<string, MasterFirst30sCard> = {};
+  if (!questions.length) return { l0Sources, hintLadders, masterFirst30s };
   const items = questions.map(q => typeof q === 'string' ? { id: q } : q);
   const qSet = new Set(items.map(q => q.id));
 
@@ -352,24 +370,45 @@ export async function loadPaperHintsAndTakeaways(
     [tx.learner, questionMetaDraftType, draftIds, sourceIds],
   );
   const exactMatched = new Set<string>();
+  const exactCraftMatched = new Set<string>();
   for (const row of metaRows) {
     const rec = row.data as Record<string, unknown> | null;
     if (!rec) continue;
     const appendMeta = rec.append_metadata as Record<string, unknown> | null | undefined;
     const rawLadder = (appendMeta?.hint_ladder ?? rec.hintLadder ?? rec.hint_ladder) as Record<string, unknown> | undefined;
+    const craft = parseMasterFirst30s(
+      appendMeta?.master_first_30s ?? rawLadder?.master_first_30s ?? rec.master_first_30s ?? rec.masterFirst30s,
+    );
+    const byDraft = draftIdToItems.get(row.id) ?? [];
+    const qRefId = typeof rec.id === 'string' ? rec.id : undefined;
+    const expectedRev = typeof rec.expectedRev === 'number' ? rec.expectedRev : undefined;
+    if (craft) {
+      for (const itemId of byDraft) {
+        masterFirst30s[itemId] = craft;
+        exactCraftMatched.add(itemId);
+      }
+      if (qRefId) {
+        for (const entry of sourceIdToItems.get(qRefId) ?? []) {
+          if (exactCraftMatched.has(entry.itemId)) continue;
+          if (entry.rev !== undefined && expectedRev === entry.rev) {
+            masterFirst30s[entry.itemId] = craft;
+            exactCraftMatched.add(entry.itemId);
+          } else if (!masterFirst30s[entry.itemId]) {
+            masterFirst30s[entry.itemId] = craft;
+          }
+        }
+      }
+    }
     if (!rawLadder || typeof rawLadder !== 'object') continue;
     const l1 = typeof rawLadder.l1 === 'string' ? rawLadder.l1.trim() : typeof rawLadder.hint_l1 === 'string' ? rawLadder.hint_l1.trim() : '';
     const l2 = typeof rawLadder.l2 === 'string' ? rawLadder.l2.trim() : typeof rawLadder.hint_l2 === 'string' ? rawLadder.hint_l2.trim() : '';
     const solution = typeof rawLadder.l3 === 'string' ? rawLadder.l3.trim() : typeof rawLadder.solution === 'string' ? rawLadder.solution.trim() : '';
     if (!l1 && !l2 && !solution) continue;
     const ladder = { ...(l1 ? { l1 } : {}), ...(l2 ? { l2 } : {}), ...(solution ? { solution } : {}) };
-    const byDraft = draftIdToItems.get(row.id) ?? [];
     for (const itemId of byDraft) {
       hintLadders[itemId] = ladder;
       exactMatched.add(itemId);
     }
-    const qRefId = typeof rec.id === 'string' ? rec.id : undefined;
-    const expectedRev = typeof rec.expectedRev === 'number' ? rec.expectedRev : undefined;
     if (qRefId) {
       for (const entry of sourceIdToItems.get(qRefId) ?? []) {
         if (exactMatched.has(entry.itemId)) continue;
@@ -382,6 +421,15 @@ export async function loadPaperHintsAndTakeaways(
       }
     }
   }
+  for (const item of items) {
+    if (masterFirst30s[item.id]) continue;
+    const fallback = buildFallbackMasterFirst30s({
+      ...(item.prompt ? { prompt: item.prompt } : {}),
+      ...(item.rubric ? { rubric: item.rubric } : {}),
+      explanation: item.explanation ?? hintLadders[item.id]?.solution ?? null,
+    });
+    if (fallback) masterFirst30s[item.id] = fallback;
+  }
   void paperId;
-  return { l0Sources, hintLadders };
+  return { l0Sources, hintLadders, masterFirst30s };
 }

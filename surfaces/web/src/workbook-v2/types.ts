@@ -180,6 +180,11 @@ export type WorkbookV2Detail = {
   attempts?: WorkbookV2Attempt[];
   l0Sources?: Record<string, L0Source>;
   hintLadders?: Record<string, HintLadder>;
+  masterFirst30s?: Record<string, {
+    readonly problemEye: string;
+    readonly candidateOpenings: readonly string[];
+    readonly temptingDeadEnd: { readonly trap: string; readonly retreatSignal: string };
+  }>;
 };
 
 export type ExamTimeValueState = 'steady' | 'fast-slip' | 'time-sink' | 'recovered-skip' | 'unknown';

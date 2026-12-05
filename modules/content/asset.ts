@@ -45,10 +45,10 @@ export type TextbookBlockBody =
       readonly field: 'knowledge' | 'method' | 'condition';
       readonly id: string;
     }[];
-  };
+  }
+  | { readonly kind: 'interaction'; readonly view: JsonObject };
 
 export type BlockBody = TextbookBlockBody
-  | { readonly kind: 'interaction'; readonly view: JsonObject }
   | { readonly kind: 'sharedMaterial'; readonly source: AssetReference };
 
 type TypedBody = { readonly kind: string };
@@ -256,6 +256,14 @@ export function parseTextbookBlockBody(input: unknown): TextbookBlockBody {
       if (!allOf.length) throw new Error('关联视图必须有结构条件。');
       return { kind: 'related', target, allOf };
     }
+    case 'interaction': {
+      fields(value, 'kind', 'view');
+      const view = objectData(value.view);
+      if (containsForbiddenKey(view, 'assessment_contract')) {
+        throw new Error('交互块不得包含服务端评分契约。');
+      }
+      return { kind: 'interaction', view };
+    }
     default:
       throw new Error('教材块类型无效。');
   }
@@ -280,6 +288,13 @@ export function checkTextbookTree(blocks: readonly Pick<Block, 'id' | 'parentId'
   }
 }
 
+function containsForbiddenKey(value: unknown, forbidden: string, depth = 0): boolean {
+  if (depth > 24 || !value || typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.some((entry) => containsForbiddenKey(entry, forbidden, depth + 1));
+  const rec = value as Record<string, unknown>;
+  return Object.hasOwn(rec, forbidden) || Object.values(rec).some((entry) => containsForbiddenKey(entry, forbidden, depth + 1));
+}
+
 function objectData(input: unknown): JsonObject {
   const value = record(input);
   if (!isJson(value) || JSON.stringify(value).length > 48_000) throw new Error('块或评估声明载荷无效。');
@@ -288,10 +303,6 @@ function objectData(input: unknown): JsonObject {
 
 export function parseBlockBody(input: unknown): BlockBody {
   const value = record(input);
-  if (value.kind === 'interaction') {
-    fields(value, 'kind', 'view');
-    return { kind: 'interaction', view: objectData(value.view) };
-  }
   if (value.kind === 'sharedMaterial') {
     fields(value, 'kind', 'source');
     return { kind: 'sharedMaterial', source: parseTextbookReference(value.source) };

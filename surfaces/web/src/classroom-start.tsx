@@ -5,7 +5,7 @@ import { Icon } from './icons';
 import { chatRoute } from './model-route';
 import { PageTitle, useResource } from './workspace';
 import { navigateSpa } from './shared/safe-navigation';
-import { recentRooms, rejected, rememberRoom, roomPath, roomApi, writeRoom, type Classroom, type ClassroomWrite } from './classroom-contract';
+import { prepClassroom, recentRooms, rejected, rememberRoom, roomPath, roomApi, type Classroom, type ClassroomWrite } from './classroom-contract';
 import { Dictation } from './classroom-voice';
 import {
   builtInStudyMethodTemplates, loadSelectedStudyMethodTemplateId, loadStoredStudyMethodTemplates,
@@ -20,7 +20,9 @@ const classroomTopics = [
   { label: '专项练习', prompt: '请带我练习这种题型：' },
 ];
 const MINUTE_OPTIONS = [{ value: '10', label: '10 分钟' }, { value: '20', label: '20 分钟' }, { value: '30', label: '30 分钟' }, { value: 'custom', label: '自定义' }] as const;
-type ActiveClassrooms = { items: { id: string; topic: string; activeStepTitle: string }[] };
+type ActiveClassrooms = {
+  items: { id: string; topic: string; activeStepTitle: string; handoutReady?: true; blockCount?: number; preparedByJobId?: string }[];
+};
 type ServerClassroomItem = {
   id: string;
   topic: string;
@@ -52,6 +54,8 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
   const [pending, setPending] = useState<ClassroomWrite>();
   const [busy, setBusy] = useState(false);
   const [prepStage, setPrepStage] = useState(0);
+  const [preppingBg, setPreppingBg] = useState(false);
+  const [prepNotice, setPrepNotice] = useState('');
   const [error, setError] = useState('');
   const [methodTemplates, setMethodTemplates] = useState<readonly StudyMethodTemplate[]>(() => loadStoredStudyMethodTemplates());
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(() => loadSelectedStudyMethodTemplateId());
@@ -142,6 +146,27 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
     startAbort.current?.abort();
   }
 
+  async function handleBgPrep() {
+    if (preppingBg || !topic.trim() || onlyPrefix) return;
+    setPreppingBg(true);
+    setError('');
+    setPrepNotice('');
+    try {
+      const res = await prepClassroom({ topic: topic.trim(), ...(minutes ? { minutes: Number(minutes) } : {}) });
+      if (res.mode === 'ready' && res.classroom) {
+        rememberRoom(res.classroom.id, res.classroom.topic);
+        clearTopicDraft();
+        navigateSpa(roomPath(res.classroom.id), onNavigate);
+      } else {
+        setPrepNotice('后台已开始预备活讲义，备好后会出现在上方「继续课堂」与「今天」首页。');
+      }
+    } catch (failure) {
+      setError(formatLearnerError(failure, '后台备课请求失败，请稍后重试。'));
+    } finally {
+      setPreppingBg(false);
+    }
+  }
+
   function handleTopicKey(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !isImeComposing(e)) {
       e.preventDefault(); e.currentTarget.form?.requestSubmit();
@@ -194,7 +219,12 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
             {active.map(room => (
               <SegmentedItem key={room.id}>
                 <a className="classroom-room-link" href={roomPath(room.id)}>
-                  <div className="classroom-room-copy"><strong>{room.topic || '未命名课堂'}</strong><span>{room.activeStepTitle}</span></div>
+                  <div className="classroom-room-copy">
+                    <strong>{room.topic || '未命名课堂'}</strong>
+                    <span>
+                      {room.handoutReady ? `已备好活讲义 · 立即开讲${room.blockCount ? `（${room.blockCount} 块）` : ''}` : room.activeStepTitle}
+                    </span>
+                  </div>
                   <Icon name="chevron" />
                 </a>
               </SegmentedItem>
@@ -259,7 +289,13 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
               <Button type="button" variant="text" size="sm" onClick={cancelStartWait}>取消等待</Button>
             </div>
           )}
-          <Button type="submit" variant="filled" loading={busy} disabled={!canSubmit}>{busy ? '正在开课…' : pending ? '重发开课请求' : '开始上课'}</Button>
+          {prepNotice && <Banner tone="sage">{prepNotice}</Banner>}
+          <div className="classroom-start-actions">
+            <Button type="submit" variant="filled" loading={busy} disabled={!canSubmit}>{busy ? '正在开课…' : pending ? '重发开课请求' : '开始上课'}</Button>
+            <Button type="button" variant="tonal" loading={preppingBg} disabled={busy || preppingBg || !topic.trim() || onlyPrefix} onClick={() => void handleBgPrep()}>
+              后台先备活讲义
+            </Button>
+          </div>
         </form>
       </SurfaceCard>
 
