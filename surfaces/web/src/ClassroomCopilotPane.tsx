@@ -185,6 +185,7 @@ export function ClassroomCopilotPane({
               ref={composerRef}
               rows={3}
               maxLength={2000}
+              aria-label={focusedBlock ? `针对「${focusedBlock.title}」向随堂讲师提问` : '向随堂讲师提问或调整后续讲义'}
               value={input}
               disabled={sending}
               placeholder={focusedBlock ? `针对「${focusedBlock.title}」插话追问或调整后续讲义…` : '直接插话追问，或让讲师调整后面的未学讲义…'}

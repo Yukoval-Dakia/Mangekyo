@@ -131,6 +131,7 @@ export function ClassroomHandoutPane({
     setNotice(null);
     try {
       const receipt = await distillHandoutBlock(room.id, block.id);
+      if (receipt.classroom) onRoomUpdated(receipt.classroom);
       setDistilledLinks(prev => ({ ...prev, [block.id]: receipt.href }));
       setNotice({ tone: 'sage', text: `「${block.title}」已一键沉淀进你的个人活教材。` });
     } catch (err) {
@@ -138,7 +139,7 @@ export function ClassroomHandoutPane({
     } finally {
       setBusyBlockId(null);
     }
-  }, [room.id]);
+  }, [onRoomUpdated, room.id]);
 
   const handleSkipUnpresented = useCallback(async (block: HandoutBlock) => {
     if (archived || block.status !== 'unpresented') return;

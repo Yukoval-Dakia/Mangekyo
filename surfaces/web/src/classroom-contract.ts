@@ -157,7 +157,7 @@ export const saveHandoutBlockState = (id: string, blockId: string, patch: Readon
   );
 
 export const distillHandoutBlock = (id: string, blockId: string, targetPageId?: string) =>
-  api<{ pageId: string; rev: number; blockId: string; href: string }>(
+  api<{ pageId: string; rev: number; blockId: string; href: string; classroom?: Classroom }>(
     `${roomApi(id)}/blocks/${encodeURIComponent(blockId)}/distill`,
     { method: 'POST', body: { requestId: requestId(), ...(targetPageId ? { targetPageId } : {}) } },
   );

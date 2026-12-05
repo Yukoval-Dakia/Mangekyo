@@ -495,7 +495,13 @@ export function openClassrooms(db: Db, activity: LoadedModule, hooks: CommandHoo
           return { state: { ...state, handout: markHandoutBlockDistilled(state.handout, blockId, receipt.id) }, expectedRev: fact.ref.rev };
         }), `${requestId}-mark`, { id, op: 'distill_mark', blockId, pageId: receipt.id } as Json);
       }
-      return { pageId: receipt.id, rev: receipt.rev, blockId: mapped.id, href: `/textbooks/page#textbook=${encodeURIComponent(receipt.id)}` };
+      return {
+        pageId: receipt.id,
+        rev: receipt.rev,
+        blockId: mapped.id,
+        href: `/textbooks/page#textbook=${encodeURIComponent(receipt.id)}`,
+        classroom: await readView(id),
+      };
     },
     chat: async (id: FactId, raw: Record<string, unknown>) => {
       const requestId = clientRequest(raw.requestId);

@@ -150,11 +150,11 @@ function resolveBreadcrumb(path: string, search: string, paperFromToday: boolean
   if (path === '/materials/riding') return ['材料', '示例讲义'];
   if (path.startsWith('/materials/saved/')) return ['材料', '已存材料'];
   if (path === '/textbooks') return ['材料', '教材'];
-  if (path === '/textbooks/page') return ['材料', '教材编辑'];
+  if (path === '/textbooks/page' || path.startsWith('/textbooks/')) return ['材料', '教材编辑'];
   if (path === '/intake') return ['材料', '交入'];
   if (path === '/review') return ['材料', '错题回看'];
   if (path === '/notes') return ['材料', '笔记'];
-  if (path === '/studio-critique') return ['材料', '精修工作室'];
+  if (path === '/studio-critique' || path === '/studio/critique') return ['材料', '精修工作室'];
   if (path === '/papers/issued') return ['材料', '已发试卷'];
   if (path === '/papers' || path.startsWith('/papers/')) return [paperFromToday ? '今天' : '材料', '试卷'];
   if (path.startsWith('/practice/')) return ['材料', '练习'];
@@ -192,6 +192,10 @@ function App() {
   }, [path, routeState.pathname, routeState.search, legacy, navigate]);
   useEffect(() => {
     if (path === '/classroom/first45') navigate('/classroom', true);
+    const tbMatch = path.match(/^\/textbooks\/([^/]+)$/);
+    if (tbMatch && tbMatch[1] !== 'page') {
+      navigate(`/textbooks/page#textbook=${encodeURIComponent(tbMatch[1]!)}`, true);
+    }
   }, [path, navigate]);
   useEffect(() => {
     // 旧深链兼容：材料页的「试卷与课堂」混合子页已彻底拆分，老链接统一落到独立课堂。
@@ -379,9 +383,9 @@ function App() {
   else if (path === '/memorize/session') content = (
     <MemorizePage key={routeKey} search={routeState.search} onNavigate={navigate} />
   );
-  else if (path === '/textbooks' || path === '/textbooks/page') content = (
+  else if (path === '/textbooks' || path === '/textbooks/page' || path.startsWith('/textbooks/')) content = (
     <Suspense fallback={<p role="status">正在打开教材…</p>}>
-      <StudioTextbooks key={textbookVersion} openAccess={() => open('textbook-access')} openGoal={() => open('goal')} editor={path.endsWith('/page')} />
+      <StudioTextbooks key={textbookVersion} openAccess={() => open('textbook-access')} openGoal={() => open('goal')} editor={path !== '/textbooks'} />
     </Suspense>
   );
   else if (path === '/intake') content = (

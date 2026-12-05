@@ -1,5 +1,6 @@
 import { outline } from './outline.ts';
 import { BlockPulseMarks } from './TextbookPulse';
+import MathText from '../math-text.tsx';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import type { Block, Body, Edit, Page, Slots } from './contract.ts';
@@ -46,7 +47,7 @@ function renderTextWithCalcImages(text: string) {
     parts.push({ kind: 'img', alt: match[1] || '计算图表', src: match[2]! });
     cursor = idx + match[0].length;
   }
-  if (parts.length === 0) return <p className="tb-text">{cleaned}</p>;
+  if (parts.length === 0) return <div className="tb-text"><MathText text={cleaned} /></div>;
   if (cursor < cleaned.length) parts.push({ kind: 'text', value: cleaned.slice(cursor) });
   return (
     <div className="tb-text">
@@ -57,7 +58,7 @@ function renderTextWithCalcImages(text: string) {
             <figcaption className="calc-artifact-caption">{part.alt}</figcaption>
           </figure>
         ) : part.value.trim() ? (
-          <p key={idx}>{part.value}</p>
+          <MathText key={idx} text={part.value} />
         ) : null,
       )}
     </div>
