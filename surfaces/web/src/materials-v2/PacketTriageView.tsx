@@ -100,9 +100,9 @@ export function PacketTriageView({ triageId, initialData }: { readonly triageId?
       ) : null}
       <Disclosure variant="card" summary={`已划掉 ${triage.struckOut.length} 道重复/已稳题（展开可一键捞回）`}>
         <div className="pt-struck-list">
-          {triage.struckOut.map(item => (
+          {triage.struckOut.map((item, idx) => (
             <div key={item.id} className="pt-struck-row">
-              <div className="pt-struck-copy"><strong>{item.numberLabel ?? item.id}</strong><span>{item.strikeReason ?? item.stemPreview}</span></div>
+              <div className="pt-struck-copy"><strong>{item.numberLabel || `第 ${idx + 1} 题`}</strong><span>{item.strikeReason ?? item.stemPreview}</span></div>
               <Button size="sm" variant="tonal" disabled={busyId === item.id} onClick={() => void toggleItem(item.id, 'keep')}>一键捞回</Button>
             </div>
           ))}

@@ -141,7 +141,7 @@ export function ExamDecayTimelineBar({
           {calmShieldActive
             ? <Chip tone="sage">考前 48h 冷静护盾</Chip>
             : <Chip tone={crossingCount > 0 ? 'amber' : 'sage'}>预计跌破线：{crossingCount} 项</Chip>}
-          {fireEdgeCount > 0 && <Chip tone="sage">FIRe 隐式保鲜边：{fireEdgeCount}</Chip>}
+          {fireEdgeCount > 0 && <Chip tone="sage">练大题自动保鲜基础：{fireEdgeCount}</Chip>}
           {onToggleDimStrategicBlanks && (
             <button type="button" className="mc-toggle-btn" aria-pressed={dimStrategicBlanks} onClick={() => onToggleDimStrategicBlanks(!dimStrategicBlanks)}>
               {dimStrategicBlanks ? '战略留白：已淡显' : '战略留白：原样显示'}

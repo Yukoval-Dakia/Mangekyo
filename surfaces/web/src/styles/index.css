@@ -37,7 +37,10 @@
   .formatted-reply,
   .turn-message,
   .companion-drawer-reply,
-  .wbv2-prompt {
+  .wbv2-prompt,
+  .classroom-block-body,
+  .sc-markdown,
+  .tb-blocks {
     min-width: 0;
     max-width: 100%;
     overflow-wrap: break-word;
@@ -51,8 +54,23 @@
     overflow-y: hidden;
   }
 
+  /* Global Markdown <pre> and <table> overflow guards for 375px zero-overflow */
+  :is(.formatted-reply, .turn-message, .companion-drawer-reply, .wbv2-prompt, .classroom-block-body, .sc-markdown, .tb-blocks) pre {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  :is(.formatted-reply, .turn-message, .companion-drawer-reply, .wbv2-prompt, .classroom-block-body, .sc-markdown, .tb-blocks) table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
   @media print {
     .katex-display { overflow: visible !important; }
+    :is(.formatted-reply, .turn-message, .companion-drawer-reply, .wbv2-prompt, .classroom-block-body, .sc-markdown, .tb-blocks) pre { overflow: visible; white-space: pre-wrap; }
     .side-rail, .app-top-bar, .app-drawer, .drawer-scrim, .mobile-nav, .mobile-fab, .skip-content { display: none !important; }
     .product-shell, .shell-body, .page-body { display: block !important; padding: 0 !important; margin: 0 !important; width: 100% !important; max-width: none !important; }
   }

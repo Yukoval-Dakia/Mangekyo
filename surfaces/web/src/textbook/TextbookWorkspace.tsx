@@ -134,7 +134,7 @@ function Editor({ address, transport, draftScope, slots, chapters }: Props & { a
     <BlockTree page={page} editable={editable} pinned={pinned} slots={slots} stage={start} expandAll={expandAll} {...(elasticMap ? { elasticBlocks: elasticMap } : {})} />
   );
   return (
-    <div style={{ display: 'flex', alignItems: 'flex-start', gap: '16px', minWidth: 0 }}>
+    <div className="tb-reading-layout">
     <main ref={container} data-ask-scope="" data-page-rev={page?.rev} style={{ maxWidth: narrow ? '680px' : undefined, fontSize: fontSize === 'sm' ? '0.92em' : fontSize === 'lg' ? '1.12em' : undefined }}>
       <header>
         <div className="tb-path">{chapter?.title ?? '个人教材'}</div>

@@ -39,6 +39,7 @@
   .sd-section {
     display: grid;
     gap: 8px;
+    min-width: 0;
     padding-top: 10px;
     border-top: 1px solid var(--outline-variant);
   }
@@ -55,6 +56,7 @@
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 8px 12px;
+    min-width: 0;
     padding: 8px 10px;
     border-radius: var(--shape-md);
     background: var(--surface-container-lowest);
@@ -64,6 +66,7 @@
     font-size: var(--type-body-sm);
     font-weight: 560;
     color: var(--on-surface);
+    overflow-wrap: anywhere;
   }
 
   .sd-row-meta {
@@ -94,5 +97,18 @@
     font-size: var(--type-body-sm);
     color: var(--on-surface-variant);
     line-height: 1.5;
+  }
+
+  @media (pointer: coarse), (max-width: 767px) {
+    .sd-panel button,
+    .sd-panel a {
+      min-height: 44px;
+    }
+  }
+
+  @media (max-width: 767px) {
+    .sd-panel :is(input, textarea, select) {
+      font-size: 16px;
+    }
   }
 }

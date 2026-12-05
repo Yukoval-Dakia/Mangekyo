@@ -104,8 +104,9 @@ export function HelpSheet({ onClose }: { onClose: () => void }) {
               <h4>主表面</h4>
               <ul>
                 <li>今天：安排、节奏与今日建议</li>
-                <li>材料：试卷、错题、教材与来源</li>
+                <li>课堂：活讲义、交互图解与随堂讲师</li>
                 <li>同伴：对话、练习与陪伴</li>
+                <li>材料：试卷、错题、教材与来源</li>
                 <li>我：目标、记忆与设置</li>
               </ul>
             </div>

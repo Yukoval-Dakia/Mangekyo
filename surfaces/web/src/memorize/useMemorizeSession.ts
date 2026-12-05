@@ -95,7 +95,7 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
     chain.current = chain.current.then(async () => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         await enqueue({ kind: 'memorize-encounter', id, payload });
-        setReportError('当前离线，本次作答已暂存本机待发队列，刷新不会丢失；连网后会自动同步并由 cognition@6.1 重算。');
+        setReportError('当前离线，本次作答已暂存本机，刷新不会丢失；本地记忆曲线将在连网后自动同步。');
         return;
       }
       try {

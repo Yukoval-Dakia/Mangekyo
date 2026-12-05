@@ -191,6 +191,7 @@ export function AppShell({
           <div className="top-actions">
             {!focusingPaper && (
               <>
+                <button type="button" className="icon-button top-mobile-search" aria-label="快速搜索与命令" title="快速搜索与命令（⌘K）" onClick={() => setPaletteOpen(true)}><Icon name="search" /></button>
                 <button type="button" className="icon-button top-mobile-capture" aria-label="交入材料" title="交入材料" onClick={() => setCaptureOpen(true)}><Icon name="plus" /></button>
                 <button type="button" className="icon-button top-mobile-theme" onClick={switchTheme} aria-label={themeLabel} title={themeLabel}><Icon name={theme === "dark" ? "sun" : "theme"} /></button>
               </>

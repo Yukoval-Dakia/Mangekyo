@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api } from '../api';
-import { Button, Chip, SurfaceCard, showUndoToast } from '../ui';
+import { api, formatLearnerError } from '../api';
+import { Banner, Button, Chip, SurfaceCard, showUndoToast } from '../ui';
 import './strategic-director.css';
 
 type ArcPhase = 'sync' | 'integrate' | 'converge' | 'shield' | 'reset';
@@ -24,6 +24,7 @@ const POSTURES: readonly { id: SubjectPosture; label: string }[] = [{ id: 'attac
 export function StrategicDirectorPanel() {
   const [data, setData] = useState<StrategicAlignmentView | null>(null);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
 
   const load = useCallback(async (signal?: AbortSignal) => {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -38,6 +39,7 @@ export function StrategicDirectorPanel() {
 
   async function mutate(path: '/strategic/triage' | '/strategic/campaign', method: 'PUT' | 'POST', body: object, message: string) {
     setBusy(true);
+    setError('');
     try {
       const next = await api<StrategicAlignmentView>(path, { method, body });
       setData(next);
@@ -51,6 +53,10 @@ export function StrategicDirectorPanel() {
           onUndo: async () => setData(await api<StrategicAlignmentView>('/strategic/campaign', { method: 'POST', body: { action: 'undo', undoToken: token } })),
         });
       }
+    } catch (failure) {
+      const msg = formatLearnerError(failure);
+      setError(msg);
+      showUndoToast({ phase: 'error', message: msg, durationMs: 5_000 });
     } finally { setBusy(false); }
   }
 
@@ -67,6 +73,7 @@ export function StrategicDirectorPanel() {
         <div><h2>跨学期战略掌舵</h2><p className="sd-sub">{arc.policy.description}</p></div>
         <Chip tone={arc.phase === 'shield' ? 'amber' : 'sage'}>{arc.policy.label}{arc.daysToExam !== null ? ` · D-${arc.daysToExam}` : ''}</Chip>
       </div>
+      {error && <Banner tone="danger">{error}</Banner>}
       <div className="sd-phase-row">
         {PHASES.map((p) => <Button key={p.id} size="sm" variant={arc.phase === p.id ? 'filled' : 'tonal'} disabled={busy} onClick={() => void mutate('/strategic/campaign', 'POST', { phase: p.id }, `已切换「${p.label}」相位`)}>{p.label}</Button>)}
         {arc.activeDormantScopeIds.length > 0 && <Chip tone="neutral">休眠池 {arc.activeDormantScopeIds.length} 章</Chip>}

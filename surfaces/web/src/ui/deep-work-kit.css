@@ -9,7 +9,8 @@
     inset-block-end: calc(100% + 8px);
     inset-inline-start: 0;
     z-index: 45;
-    width: min(320px, 80vw);
+    width: min(320px, calc(100vw - 32px));
+    max-width: calc(100vw - 32px);
     display: grid;
     gap: 6px;
     padding: 12px 14px;
@@ -71,6 +72,7 @@
   .dw-diff {
     display: grid;
     gap: 8px;
+    min-width: 0;
     padding: 12px 14px;
     margin: 8px 0;
     border-radius: var(--shape-lg);
@@ -141,6 +143,7 @@
   .dw-triage {
     display: grid;
     gap: 12px;
+    min-width: 0;
     padding: 16px;
     border-radius: var(--shape-xl);
     border: 1px solid var(--outline-variant);
@@ -149,6 +152,7 @@
 
   .dw-triage-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
@@ -177,6 +181,26 @@
     margin: 0;
     color: var(--on-surface-variant);
     font-size: var(--type-body-sm);
+  }
+
+  @media (max-width: 767px) {
+    .dw-hover-card {
+      position: fixed;
+      inset-inline: 16px;
+      inset-block-start: auto;
+      inset-block-end: calc(var(--shell-bottom-nav-h, 64px) + 16px);
+      width: auto;
+      max-width: calc(100vw - 32px);
+    }
+  }
+
+  @media (pointer: coarse), (max-width: 767px) {
+    .dw-ask-bar,
+    .dw-diff-actions button,
+    .dw-triage-actions button,
+    .dw-triage-head label {
+      min-height: 44px;
+    }
   }
 
   @media (prefers-reduced-motion: reduce) {

@@ -24,10 +24,11 @@
   .pt-card {
     display: grid;
     gap: 8px;
+    min-width: 0;
   }
 
   .pt-card--mine {
-    border-color: var(--danger-border, color-mix(in srgb, var(--error, #b3261e) 32%, transparent));
+    border-color: var(--danger-border, color-mix(in srgb, var(--error) 32%, transparent));
   }
 
   .pt-card-head {
@@ -68,9 +69,13 @@
   .pt-struck-row,
   .pt-table-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 8px 10px;
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
     padding: 8px 0;
     border-bottom: 1px solid var(--outline-variant);
     font-size: var(--type-body-sm, 0.88rem);
@@ -91,5 +96,13 @@
 
   .pt-struck-copy strong {
     color: var(--on-surface);
+  }
+
+  @media (pointer: coarse), (max-width: 767px) {
+    .pt-root button,
+    .pt-chips button,
+    .pt-chips a {
+      min-height: 44px;
+    }
   }
 }

@@ -38,7 +38,9 @@ export function SelectionAskBar({ scopeSelector = '[data-ask-scope]', pageTitle 
       const blockId = node.closest<HTMLElement>('[data-block-id]')?.dataset.blockId;
       const revRaw = Number(node.closest<HTMLElement>('[data-page-rev]')?.dataset.pageRev);
       const rev = Number.isInteger(revRaw) && revRaw > 0 ? revRaw : defaultRev;
-      setSel({ text: text.slice(0, 280), x: rect.left + rect.width / 2, y: Math.max(12, rect.top - 42), ...(blockId ? { blockId } : {}), ...(rev ? { rev } : {}) });
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 375;
+      const x = vw <= 176 ? vw / 2 : Math.min(vw - 88, Math.max(88, rect.left + rect.width / 2));
+      setSel({ text: text.slice(0, 280), x, y: Math.max(12, rect.top - 42), ...(blockId ? { blockId } : {}), ...(rev ? { rev } : {}) });
     };
     document.addEventListener('selectionchange', onChange);
     return () => document.removeEventListener('selectionchange', onChange);
@@ -101,6 +103,7 @@ export function TriageFlow({ items, autoAdvance: initAuto = true, onDecision }: 
   }, [current, onDecision, autoAdvance, items.length]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector('[aria-modal="true"], dialog[open]')) return;
       const action = !isImeComposing(e) && !isTextEditingTarget(e.target) && !e.metaKey && !e.ctrlKey && !e.altKey ? TRIAGE_KEYS[e.key.toLowerCase()] : undefined;
       if (action) decide(action);
     };

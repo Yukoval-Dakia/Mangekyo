@@ -9,7 +9,8 @@ export default defineConfig({
         codeSplitting: {
           groups: [
             { name: 'react', test: /[\\/]node_modules[\\/](?:\.pnpm[\\/])?(?:react|react-dom|scheduler)(?:@[^/]+)?[\\/]/, priority: 100 },
-            { name: 'math-markdown', test: /[\\/]node_modules[\\/](?:\.pnpm[\\/])?(?:katex|react-markdown|remark-[^/]+|rehype-[^/]+|unified|micromark[^/]*|mdast-[^/]+|hast-[^/]+|vfile[^/]*|property-information|decode-named-character-reference|estree-util-is-identifier-name)(?:@[^/]+)?[\\/]/, priority: 90 },
+            { name: 'katex', test: /[\\/]node_modules[\\/](?:\.pnpm[\\/])?katex(?:@[^/]+)?[\\/]/, priority: 95 },
+            { name: 'markdown', test: /[\\/]node_modules[\\/](?:\.pnpm[\\/])?(?:react-markdown|remark-[^/]+|rehype-[^/]+|unified|micromark[^/]*|mdast-[^/]+|hast-[^/]+|vfile[^/]*|property-information|decode-named-character-reference|estree-util-is-identifier-name)(?:@[^/]+)?[\\/]/, priority: 90 },
             { name: 'vendor', test: /[\\/]node_modules[\\/]/, priority: 1 },
           ],
         },

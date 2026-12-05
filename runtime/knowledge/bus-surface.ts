@@ -22,7 +22,7 @@ const SPOILER_BLOCK_IDS = new Set(['answer', 'solution', 'solutions', 'hints', '
 const ORBIT_OWNER = stableId('orbit-salience-v1', studioLearner);
 const BUS_FACT_TYPES = ['content.textbookPage', 'content.asset', 'activity.classroom', 'activity.workbookPaper', 'activity.textMaterial', 'companion.mistakeCrystal'] as const;
 const QUICK_ACTIONS: readonly (BusQueryItem & { readonly keywords: string })[] = [
-  { id: 'action:listen-only', kind: 'action', title: '今天只听不考', subtitle: '切换到只听讲不测验模式', href: '/today?mode=listen_only', score: 1, keywords: '只听 不考 listen' },
+  { id: 'action:listen-only', kind: 'action', title: '今天只听不考', subtitle: '切换到只听讲不测验模式', href: '/today?mode=roam', score: 1, keywords: '只听 不考 listen roam' },
   { id: 'action:capture', kind: 'action', title: '发起拍照交入', subtitle: '拍卷、讲义或笔记快速入库', href: '/intake', score: 1, keywords: '拍照 交入 capture photo' },
   { id: 'action:directive', kind: 'action', title: '新建长期嘱托', subtitle: '给学习同伴写一条长期规则', href: '/me/memory?new=directive', score: 1, keywords: '嘱托 规则 directive' },
   { id: 'action:textbooks', kind: 'action', title: '活教材书架', subtitle: '打开个人活教材', href: '/textbooks', score: 1, keywords: '教材 textbook' },

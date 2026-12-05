@@ -26,11 +26,20 @@ export function MemoryOverviewPanel({
   );
   const [reloadKey, setReloadKey] = useState(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [activeLane, setActiveLane] = useState<'all' | 'rules' | 'growth' | 'playbooks'>('all');
+  const search = typeof location !== 'undefined' ? location.search : '';
+  const wantNewDirective = new URLSearchParams(search).get('new') === 'directive';
+  const [activeLane, setActiveLane] = useState<'all' | 'rules' | 'growth' | 'playbooks'>(() => (wantNewDirective ? 'rules' : 'all'));
+  const [composeDirectiveSignal, setComposeDirectiveSignal] = useState(() => (wantNewDirective ? 1 : 0));
   const [previewExpanded, setPreviewExpanded] = useState(false);
   const [error, setError] = useState('');
   const [undoNotice, setUndoNotice] = useState<{ ok: boolean; title: string } | null>(null);
   const undoNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!wantNewDirective) return;
+    setActiveLane('rules');
+    setComposeDirectiveSignal(n => n + 1);
+  }, [wantNewDirective]);
 
   useEffect(() => () => {
     if (undoNoticeTimer.current) clearTimeout(undoNoticeTimer.current);
@@ -267,6 +276,7 @@ export function MemoryOverviewPanel({
           {(activeLane === 'all' || activeLane === 'rules') && (
             <GoalsPrefsSection
               directives={network.directives}
+              composeDirectiveSignal={composeDirectiveSignal}
               onCorrect={runSpec}
               onForget={forgetWithUndo}
               onChanged={changed}

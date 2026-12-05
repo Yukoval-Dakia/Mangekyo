@@ -17,7 +17,7 @@ import { AppShell, destinations } from './shell/AppShell';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import { TodaySurface } from './today-v2/TodaySurface';
 import { handleSpaNavigation } from './today-v2/shared';
-import type { Duration } from './today-v2/today-types';
+import type { Duration, TodayMode } from './today-v2/today-types';
 import type { CompanionCitation } from './workbook-v2';
 
 (() => {
@@ -319,7 +319,12 @@ function App() {
   else if (path === '/today') {
     const params = new URLSearchParams(routeState.search);
     const modeParam = params.get('mode');
-    const mode = modeParam === 'one-hand' || modeParam === 'voice' ? modeParam : 'any';
+    const mode: TodayMode =
+      modeParam === 'one-hand' || modeParam === 'voice' || modeParam === 'roam'
+        ? modeParam
+        : modeParam === 'listen_only'
+          ? 'roam'
+          : 'any';
     const durationParam = params.get('duration');
     const duration: Duration | undefined =
       durationParam === '3min' || durationParam === '5min' || durationParam === '15min' || durationParam === '30min+' || durationParam === '45min+' ? durationParam : undefined;
@@ -382,7 +387,7 @@ function App() {
   else if (path === '/intake') content = (
     <IntakeSurface onNavigate={navigate} onMaterialSaved={library.reload} />
   );
-  else if (path === '/review') content = <Mistakes />;
+  else if (path === '/review') content = <Mistakes onNavigate={navigate} />;
   else if (path === '/papers/issued') content = <IssuedPapers />;
   else if (path === '/papers' || path.startsWith('/papers/')) {
     const id = path.slice('/papers/'.length);

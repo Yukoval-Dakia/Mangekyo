@@ -3,6 +3,7 @@
   .mc-motif-grid {
     display: grid;
     gap: 12px;
+    min-width: 0;
   }
 
   .mc-contrast-item,
@@ -12,6 +13,7 @@
   .mc-empty {
     display: grid;
     gap: 10px;
+    min-width: 0;
     padding: 12px 14px;
     border-radius: var(--shape-lg);
     background: var(--surface-container-low);
@@ -49,13 +51,15 @@
   .mc-two-col {
     display: grid;
     gap: 10px;
-    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+    min-width: 0;
   }
 
   .mc-work-box,
   .mc-motif-col {
     display: grid;
     gap: 4px;
+    min-width: 0;
     padding: 10px 12px;
     border-radius: var(--shape-md);
     background: var(--surface-container-lowest);
@@ -171,5 +175,26 @@
   .kg-node--strategic-blank {
     opacity: 0.48;
     filter: saturate(0.25);
+  }
+
+  @media (pointer: coarse), (max-width: 767px) {
+    .mc-link-btn,
+    .mc-toggle-btn,
+    .mc-trace-link {
+      min-height: 44px;
+      display: inline-flex;
+      align-items: center;
+      padding-inline: 12px;
+    }
+
+    .mc-link-btn {
+      padding-inline: 4px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .mc-shell-card.is-stripped .mc-seg--surface_shell {
+      transition: none;
+    }
   }
 }

@@ -23,6 +23,7 @@
   .tb-elastic-block {
     display: grid;
     gap: 8px;
+    min-width: 0;
   }
 
   .tb-elastic-block[data-elastic-state="rethickening"] {
@@ -108,6 +109,7 @@
 
   .tb-patch-l1 {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
@@ -116,6 +118,7 @@
 
   .tb-patch-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
     justify-content: space-between;
     gap: 8px;
@@ -230,6 +233,7 @@
   .tb-mirror-col {
     display: grid;
     gap: 6px;
+    min-width: 0;
     align-content: start;
     padding: 12px;
     border-radius: var(--shape-md);
@@ -256,9 +260,80 @@
     border-radius: var(--shape-md);
   }
 
+  .tb-minefield {
+    display: grid;
+    gap: 14px;
+    min-width: 0;
+    margin: 16px 0;
+    padding: 16px 18px;
+    border-radius: var(--shape-lg-inc);
+    background: var(--surface-container-low);
+    border: 1px solid var(--outline-variant);
+    color: var(--on-surface);
+  }
+
+  .tb-workspace main .tb-minefield > header,
+  .tb-minefield > header {
+    background: transparent;
+    color: var(--on-surface);
+    padding: 0 0 12px;
+    border-radius: 0;
+    border-bottom: 1px solid var(--outline-variant);
+    justify-content: space-between;
+  }
+
+  .tb-minefield > header p {
+    margin: 4px 0 0;
+    font-size: var(--type-body-sm);
+    color: var(--on-surface-variant);
+  }
+
+  .tb-minefield h4 {
+    margin: 0 0 8px;
+    font-size: var(--type-title-md);
+    color: var(--on-surface);
+  }
+
+  .tb-minefield ul {
+    margin: 0;
+    padding-inline-start: 20px;
+    display: grid;
+    gap: 8px;
+  }
+
+  .tb-minefield li {
+    font-size: var(--type-body-sm);
+    line-height: 1.6;
+    color: var(--on-surface);
+    overflow-wrap: anywhere;
+  }
+
+  .tb-minefield li button {
+    margin-inline-start: 6px;
+    min-height: 32px;
+    padding: 3px 10px;
+    font-size: var(--type-meta);
+  }
+
+  .tb-minefield em {
+    color: var(--on-surface-variant);
+    font-style: normal;
+    font-size: var(--type-meta);
+  }
+
   @media (max-width: 640px) {
     .tb-mirror-grid {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  @media (pointer: coarse), (max-width: 767px) {
+    .tb-elastic-margin,
+    .tb-elastic-toggle,
+    .tb-patch-actions button,
+    .tb-craft-actions button,
+    .tb-minefield button {
+      min-height: 44px;
     }
   }
 

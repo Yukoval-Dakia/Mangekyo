@@ -69,6 +69,8 @@ describe('bus-surface spoiler stripping & query ranking', () => {
     const res = await queryBusSurface(db, '导数', 10);
     expect(res.items[0]?.title).toBe('导数与微分');
     expect(res.items.some(i => i.kind === 'concept')).toBe(true);
+    const listenRes = await queryBusSurface(db, '只听', 10);
+    expect(listenRes.items.find(i => i.id === 'action:listen-only')?.href).toBe('/today?mode=roam');
     const ranked = rankBusItems([
       { id: '1', kind: 'concept', title: '微积分导数', subtitle: '', href: '/a', score: 1 },
       { id: '2', kind: 'textbook', title: '导数', subtitle: '', href: '/b', score: 1 },

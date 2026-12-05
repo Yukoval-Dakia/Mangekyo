@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { api, deletedSubmission, submissionId } from './api';
 import { PageTitle, ReadState } from './workspace';
 import { paperPracticePath } from './builtin-packs';
@@ -66,6 +66,7 @@ export function Mistakes({ onNavigate }: { onNavigate?: ((href: string) => void)
       setBusy(false);
     }
   }
+  const focusId = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('focus') ?? '' : '';
   return <>
     <PageTitle title="错题回看"><a className="tonal-button" href="/papers">我的练习</a></PageTitle>
     <ReadState resource={items} />
@@ -76,17 +77,21 @@ export function Mistakes({ onNavigate }: { onNavigate?: ((href: string) => void)
       {error && <p role="alert">{error}</p>}
     </section>}
     {items.data?.length === 0 && <section className="goal-panel review-empty"><h2>还没有待复习的错题</h2><p>练习中答错的题会收在这里。再答正确后，原作答保留在卷子的历史里。</p><a className="tonal-button" href="/papers">打开练习</a></section>}
-    {items.data?.map(item => <ReviewCard key={item.paperId + ':' + item.questionId} item={item} onNavigate={onNavigate} />)}
+    {items.data?.map(item => <ReviewCard key={item.paperId + ':' + item.questionId} item={item} focused={Boolean(focusId && (item.questionId === focusId || item.paperId === focusId))} onNavigate={onNavigate} />)}
   </>;
 }
 
-function ReviewCard({item, onNavigate}: {item: ReviewEntry; onNavigate?: ((href: string) => void) | undefined}) {
+function ReviewCard({item, focused, onNavigate}: {item: ReviewEntry; focused?: boolean; onNavigate?: ((href: string) => void) | undefined}) {
   const {paperId, questionId} = item;
+  const cardRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (focused) cardRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+  }, [focused]);
   const reopen = useCallback(async (signal: AbortSignal) => {
     const entries = await api<ReviewEntry[]>('/review', {signal, cache: 'no-store'});
     return entries.find(row => row.paperId === paperId && row.questionId === questionId)?.recurringErrorCluster;
   }, [paperId, questionId]);
-  return <article className="review-item">
+  return <article ref={cardRef} className={focused ? 'review-item is-focused' : 'review-item'} data-focused={focused || undefined}>
     <small>{item.title}</small><h2>{item.prompt}</h2><p>上次回答　{item.answer}</p>
     <RecurringErrorStrip initial={item.recurringErrorCluster} reopen={reopen}/>
     <MonsterShellStripOverlay strip={item.shellStrip} {...(onNavigate ? { onNavigate } : {})} />

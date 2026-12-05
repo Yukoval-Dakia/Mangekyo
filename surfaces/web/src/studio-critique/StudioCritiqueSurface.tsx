@@ -20,6 +20,8 @@ type AutonomyView = {
 };
 
 const LENS_LABELS: Record<Lens, string> = { reviewer: '审稿人', layperson: '外行读者', future_maintainer: '半年后维护者' };
+const STAGE_LABELS: Record<StudioProjectView['stage'], string> = { brief: '开题简报', spine: '已定主干', draft: '正文打磨' };
+const LAYER_LABELS: Record<string, string> = { macro: '结构', meso: '段落', micro: '字句' };
 const fetchJson = <T,>(url: string, fallback: T) => fetch(url).then(r => (r.ok ? r.json() : fallback)).catch(() => fallback);
 
 export function StudioCritiqueSurface() {
@@ -63,9 +65,19 @@ export function StudioCritiqueSurface() {
   const latestDraft = active?.drafts[active.drafts.length - 1] ?? null;
 
   const postJson = async (url: string, body: Record<string, unknown>, okMsg: string) => {
-    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    setStatus(res.ok ? okMsg : '操作未通过护栏校验，请检查定骨或层级顺序。');
-    if (res.ok) await loadAll(overrideFull);
+    try {
+      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      setStatus(res.ok ? okMsg : '操作未通过护栏校验，请检查主干设定或层级顺序。');
+      if (res.ok) await loadAll(overrideFull);
+    } catch {
+      setStatus('网络暂时不太稳定，请稍后重试。');
+    }
+  };
+
+  const requestFullSupport = () => {
+    if (overrideFull) void loadAll(true);
+    else setOverrideFull(true);
+    setStatus('已切回全托陪伴模式，当前可直接获取完整分步引导。');
   };
 
   const submitCuriosity = async () => {
@@ -98,7 +110,7 @@ export function StudioCritiqueSurface() {
           <div className="sc-panel">
             <div className="sc-row">
               <select className="sc-select" value={active?.id ?? ''} onChange={e => setActiveId(e.target.value)}>
-                {projects.map(p => <option key={p.id} value={p.id}>{p.title} ({p.stage})</option>)}
+                {projects.map(p => <option key={p.id} value={p.id}>{p.title}（{STAGE_LABELS[p.stage] ?? p.stage}）</option>)}
               </select>
               <button type="button" className="sc-btn" onClick={() => postJson('/api/studio-critique/projects', { op: 'create', title: '新开放作品', kind: 'essay', goal: '聚焦核心论点与结构张力' }, '已创建作品简报。')}>新建作品</button>
             </div>
@@ -111,7 +123,7 @@ export function StudioCritiqueSurface() {
                       onClick={() => postJson('/api/studio-critique/projects', { op: 'lens', id: active.id, lens }, '已切换读者透镜。')}>{LENS_LABELS[lens]}</button>
                   ))}
                 </div>
-                <textarea className="sc-textarea" rows={5} value={draftText} onChange={e => setDraftText(e.target.value)} placeholder="在此打磨草稿（定骨 v0-spine 后可迭代 v0 → v1 → v2）…" />
+                <textarea className="sc-textarea" rows={5} value={draftText} onChange={e => setDraftText(e.target.value)} placeholder="在此打磨草稿（已定主干后可逐版迭代打磨）…" />
                 <div className="sc-row">
                   <button type="button" className="sc-btn" onClick={() => postJson('/api/studio-critique/projects', { op: 'draft', id: active.id, body: draftText }, '已记录新稿版本。')}>提交新稿</button>
                   {active.latestDiff ? <span className="sc-diff">{active.latestDiff.summary}</span> : null}
@@ -124,12 +136,12 @@ export function StudioCritiqueSurface() {
             <h2 className="sc-h2">分层红笔锚点（每轮 ≤ 3 处）</h2>
             {latestDraft?.annotations.length ? latestDraft.annotations.map(note => (
               <article key={note.id} className="sc-note">
-                <span className="sc-badge">{note.layer}</span>
+                <span className="sc-badge">{LAYER_LABELS[note.layer.toLowerCase()] ?? '批注'}</span>
                 <blockquote>{note.quote}</blockquote>
                 <p>{note.observation}</p>
                 <p className="sc-prompt">{note.promptQuestion}</p>
               </article>
-            )) : <p className="sc-empty">红笔按 Macro → Meso → Micro 依次标注最高杠杆锚点。</p>}
+            )) : <p className="sc-empty">红笔按「结构 → 段落 → 字句」依次标注最高杠杆锚点。</p>}
           </aside>
         </div>
       ) : null}
@@ -155,21 +167,25 @@ export function StudioCritiqueSurface() {
         </div>
       ) : null}
 
-      {tab === 'autonomy' && autonomy ? (
-        <div className="sc-panel">
-          <h2 className="sc-h2">刻意脱拐 · 当前陪伴档位：{autonomy.decision.calmLabel}</h2>
-          <div className="sc-row">
-            <button type="button" className="sc-btn" onClick={() => setOverrideFull(v => !v)}>{overrideFull ? '已切回全托（点此恢复自动）' : '切回全托陪伴'}</button>
-            <button type="button" className="sc-chip" onClick={() => setSoloActive(v => !v)}>{soloActive ? autonomy.soloFlight.exitActionLabel : `开启 Solo Flight（${autonomy.soloFlight.durationMinutes}m）`}</button>
-          </div>
-          <div className="sc-note"><p>{autonomy.craftFirst.prompt}</p><button type="button" className="sc-chip">{autonomy.craftFirst.escapeActionLabel}</button></div>
-          {autonomy.selfCheckLens.map(item => (
-            <div key={item.id} className="sc-note">
-              <p>{revealedLens[item.id] ? '已展开完整批改建议（零惩罚）。' : item.veiledPrompt}</p>
-              <button type="button" className="sc-chip" onClick={() => setRevealedLens(s => ({ ...s, [item.id]: true }))}>{item.revealActionLabel}</button>
+      {tab === 'autonomy' ? (
+        autonomy ? (
+          <div className="sc-panel">
+            <h2 className="sc-h2">刻意脱拐 · 当前陪伴档位：{autonomy.decision.calmLabel}</h2>
+            <div className="sc-row">
+              <button type="button" className="sc-btn" onClick={() => setOverrideFull(v => !v)}>{overrideFull ? '已切回全托（点此恢复自动）' : '切回全托陪伴'}</button>
+              <button type="button" className="sc-chip" onClick={() => setSoloActive(v => !v)}>{soloActive ? autonomy.soloFlight.exitActionLabel : `开启独立实战演练（${autonomy.soloFlight.durationMinutes} 分钟）`}</button>
             </div>
-          ))}
-        </div>
+            <div className="sc-note"><p>{autonomy.craftFirst.prompt}</p><button type="button" className="sc-chip" onClick={requestFullSupport}>{autonomy.craftFirst.escapeActionLabel}</button></div>
+            {autonomy.selfCheckLens.map(item => (
+              <div key={item.id} className="sc-note">
+                <p>{revealedLens[item.id] ? '已展开完整批改建议（零惩罚）。' : item.veiledPrompt}</p>
+                <button type="button" className="sc-chip" onClick={() => setRevealedLens(s => ({ ...s, [item.id]: true }))}>{item.revealActionLabel}</button>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="sc-panel"><p className="sc-empty">正在读取当前陪伴档位…</p></div>
+        )
       ) : null}
     </section>
   );

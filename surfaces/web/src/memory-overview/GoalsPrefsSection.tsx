@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, SurfaceCard } from '../ui';
 import { postMemoryPreference } from './memory-overview-data';
 import type { MemoryActionSpec, MemoryNetworkView, NetworkDirective } from './types';
@@ -97,6 +97,7 @@ function DirectiveRow({
 
 export function GoalsPrefsSection({
   directives,
+  composeDirectiveSignal = 0,
   onCorrect,
   onForget,
   onChanged,
@@ -104,16 +105,26 @@ export function GoalsPrefsSection({
   onNavigate,
 }: {
   directives: MemoryNetworkView['directives'];
+  composeDirectiveSignal?: number;
   onCorrect: (spec: MemoryActionSpec, text?: string) => Promise<void>;
   onForget: (spec: MemoryActionSpec, id: string) => Promise<void>;
   onChanged: () => void;
   onToggleHold: (id: string, held: boolean) => Promise<void>;
   onNavigate?: ((href: string) => void) | undefined;
 }) {
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState(() => composeDirectiveSignal > 0);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [addError, setAddError] = useState('');
+  const addInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (composeDirectiveSignal > 0) setAdding(true);
+  }, [composeDirectiveSignal]);
+  useEffect(() => {
+    if (!adding || composeDirectiveSignal <= 0) return;
+    addInputRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    addInputRef.current?.focus();
+  }, [adding, composeDirectiveSignal]);
   const preferences = directives.items.filter(item => item.kind === 'preference');
   const refusals = directives.items.filter(item => item.kind === 'refusal');
 
@@ -161,7 +172,7 @@ export function GoalsPrefsSection({
                 })();
               }}
             >
-              <input value={text} onChange={event => setText(event.target.value)} maxLength={120} placeholder="例如：先给提示，不要直接给答案" />
+              <input ref={addInputRef} value={text} onChange={event => setText(event.target.value)} maxLength={120} placeholder="例如：先给提示，不要直接给答案" />
               <Button type="submit" variant="filled" size="sm" disabled={busy}>保存</Button>
               <Button type="button" variant="text" size="sm" disabled={busy} onClick={() => { setAdding(false); setAddError(''); }}>取消</Button>
               {addError && <p className="mn-error-line" role="alert">{addError}</p>}

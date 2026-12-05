@@ -147,4 +147,27 @@
     gap: 8px;
     margin-inline-start: auto;
   }
+
+  @media (pointer: coarse), (max-width: 767px) {
+    .m3-capture-pill {
+      min-height: 44px;
+    }
+
+    .m3-capture-pill button {
+      width: 44px;
+      height: 44px;
+    }
+
+    .m3-capture-slot1-actions button,
+    .m3-capture-footer button {
+      min-height: 44px;
+    }
+  }
+
+  @media (max-width: 767px) {
+    .m3-capture-title,
+    .m3-capture-input {
+      font-size: 16px;
+    }
+  }
 }
