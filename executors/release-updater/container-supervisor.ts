@@ -202,10 +202,17 @@ export function createContainerSupervisor(config: SupervisorConfig = {}) {
   async function startInitialChild() {
     const registry = await readRegistry(store);
     const dir = await activeReleaseDir(registry);
-    current = spawnStudio(dir, registry.activeReleaseId ?? BOOTSTRAP_ID);
-    await probeHealthy(undefined, healthTimeoutMs).catch(error => {
+    const releaseId = registry.activeReleaseId ?? BOOTSTRAP_ID;
+    current = spawnStudio(dir, releaseId);
+    try {
+      await probeHealthy(undefined, healthTimeoutMs);
+      const state = await readUpdateState(store);
+      if (state.lastError?.code === 'studio_exited') {
+        await writeUpdateState(store, { status: 'idle', step: null, lastError: null, currentReleaseId: releaseId });
+      }
+    } catch (error) {
       console.error(JSON.stringify({ op: 'initial_healthcheck_failed', message: error instanceof Error ? error.message : String(error) }));
-    });
+    }
   }
 
   async function unexpectedChildExit(handle: ChildHandle, code: number | null, signal: NodeJS.Signals | null) {
