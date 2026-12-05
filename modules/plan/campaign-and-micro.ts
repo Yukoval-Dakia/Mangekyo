@@ -214,6 +214,90 @@ export function resolveCampaignState(input: CampaignStateInput): CampaignStateVi
   };
 }
 
+// ---- Two-clock post-exam autopsy (§4B) ----
+// Clock one: the exam calendar date. Clock two: the learner-reported paper-return
+// timestamp. The 48h recovery affordance is measured from the actual return.
+export type PostExamReturnReceipt = {
+  readonly materialId: string;
+  readonly returnedAt: string;
+  readonly subject?: string | null;
+  readonly teachingAuthorized: boolean;
+};
+
+export type PostExamAutopsyInput = {
+  readonly now: string;
+  readonly timeZone?: string;
+  readonly examDates: readonly { readonly date: string; readonly ref: string }[];
+  readonly receipts: readonly PostExamReturnReceipt[];
+  readonly approvedCorrection?: {
+    readonly id: string; readonly title: string; readonly minutes: number;
+    readonly open: { readonly kind: string; readonly id: string; readonly rev: number } | null;
+  } | null;
+};
+
+export type PostExamAutopsy = {
+  readonly state: 'none' | 'window' | 'archived';
+  readonly examRef: string | null;
+  readonly examDate: string | null;
+  readonly firstReturnedAt: string | null;
+  readonly latestReturnedAt: string | null;
+  readonly windowEndsAt: string | null;
+  readonly returnedCount: number;
+  readonly exposure: 'none' | 'consented';
+  readonly correction: {
+    readonly id: string; readonly title: string; readonly minutes: number;
+    readonly open: { readonly kind: string; readonly id: string; readonly rev: number } | null;
+  } | null;
+};
+
+const POST_EXAM_RETURN_WINDOW_HOURS = 48;
+const POST_EXAM_GROUP_DAYS = 5;
+
+/** Calm two-clock autopsy projection. save_only / non-consented receipts never expose OCR, grading or teaching. */
+export function projectPostExamAutopsy(input: PostExamAutopsyInput): PostExamAutopsy {
+  const timeZone = safeTimeZone(input.timeZone);
+  const today = localDay(input.now, timeZone);
+  const none: PostExamAutopsy = {
+    state: 'none', examRef: null, examDate: null, firstReturnedAt: null, latestReturnedAt: null,
+    windowEndsAt: null, returnedCount: 0, exposure: 'none', correction: null,
+  };
+  if (!today || input.receipts.length === 0 || input.examDates.length === 0) return none;
+  const nowMs = Date.parse(input.now);
+  const rows = input.receipts
+    .map((r) => ({ ...r, ms: Date.parse(r.returnedAt) }))
+    .filter((r) => Number.isFinite(r.ms) && r.ms <= nowMs)
+    .sort((a, b) => a.ms - b.ms);
+  if (!rows.length) return none;
+  // Clock one: group staggered D+1..D+3 subject returns under the nearest exam date
+  // shortly before the first actual return.
+  const first = rows[0]!;
+  const firstDay = localDay(first.returnedAt, timeZone);
+  const exam = input.examDates
+    .filter((e) => firstDay !== undefined && dayDistance(e.date, firstDay) >= 0 && dayDistance(e.date, firstDay) <= POST_EXAM_GROUP_DAYS + 3)
+    .sort((a, b) => b.date.localeCompare(a.date))[0];
+  if (!exam || firstDay === undefined) return none;
+  const inGroup = rows.filter((r) => {
+    const day = localDay(r.returnedAt, timeZone);
+    return day !== undefined && dayDistance(exam.date, day) >= 0 && dayDistance(exam.date, day) <= POST_EXAM_GROUP_DAYS + 3;
+  });
+  const latest = inGroup.at(-1) ?? first;
+  // Clock two: the calm window opens from the actual latest paper return, not the exam date.
+  const windowEndsMs = latest.ms + POST_EXAM_RETURN_WINDOW_HOURS * 3600000;
+  const consented = inGroup.some((r) => r.teachingAuthorized);
+  const inWindow = nowMs <= windowEndsMs;
+  const correction = consented && inWindow && input.approvedCorrection ? input.approvedCorrection : null;
+  return {
+    state: inWindow ? 'window' : 'archived',
+    examRef: exam.ref, examDate: exam.date,
+    firstReturnedAt: new Date(first.ms).toISOString(),
+    latestReturnedAt: new Date(latest.ms).toISOString(),
+    windowEndsAt: new Date(windowEndsMs).toISOString(),
+    returnedCount: inGroup.length,
+    exposure: consented ? 'consented' : 'none',
+    correction,
+  };
+}
+
 // Heavy-load kinds are paused during the post-exam decompression window.
 const HEAVY_KINDS = new Set(['exam', 'simulation', 'mock', 'timed', 'lesson', 'practice', 'drill']);
 

@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from './deletion-watermark';
-import { discardQueued,pendingCount,queueChanged,synchronizeQueue,type SyncResult } from './offline-queue';
+import { discardQueued, pendingCount, queueChanged, synchronizeQueue, type SyncResult } from './offline-queue';
 import type { PaperCaptureReceipt } from './offline/offline-outbox';
 import { handleSpaNavigation } from './today-v2/shared';
 import { materialPath } from './workspace';
 
 export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: string) => void }) {
-  const [online,setOnline] = useState(navigator.onLine);
-  const [count,setCount] = useState(0);
+  const [online, setOnline] = useState(navigator.onLine);
+  const [count, setCount] = useState(0);
   const [sync, setSync] = useState<SyncResult>();
   const [syncing, setSyncing] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState<number>();
@@ -28,7 +28,7 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
     function refresh() {
       const expected = ++revision;
       setOnline(navigator.onLine);
-      void pendingCount().then(n => {if (active && expected === revision) setCount(n);}).catch(() => {});
+      void pendingCount().then(n => { if (active && expected === revision) setCount(n); }).catch(() => {});
     }
     function reconnect() { refresh(); void reconcile(); }
     function onVisibility() { if (document.visibilityState === 'visible') reconnect(); }

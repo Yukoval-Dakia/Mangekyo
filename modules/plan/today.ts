@@ -334,8 +334,11 @@ export function planToday(input: TodayInput) {
   }
   const { rules, warmup: requestedWarmup } = todayWarmupRules(input.rules ?? [], day, input.timeZone, [...catalog.values()]);
   const { exam, campaign } = examPolicy(rules, day);
+  // 7–14d zero-debt re-entry: the dedicated reentry projection triggers at 7 inactive
+  // days, so the core scheduler must align (previously 21d here caused a day-10 gap
+  // where the welcome card showed but scheduling stayed at full regular load).
   const returning =
-    !taper && !!input.lastOpenedAt && days(localClock(input.lastOpenedAt, input.timeZone).day, day) >= 21;
+    !taper && !!input.lastOpenedAt && days(localClock(input.lastOpenedAt, input.timeZone).day, day) >= 7;
   const windows = availableWindows(rules, day, minute);
   const sessions = rules
     .filter((r) => r.kind === 'session')
@@ -694,10 +697,23 @@ export function planToday(input: TodayInput) {
   const prepared = feasible.filter(
     (p) => p.candidate.open?.kind !== 'pack' || preferred.has(p.candidate.id),
   );
-  const slots = campaign === 'recovery' ? 1 : probing ? returnProbeLimit : 3;
-  const freeSlots = Math.max(0, slots - pendingProtected.length);
+  const reentryFirstDay = returnPlanning && !probing;
+  const slots = campaign === 'recovery' ? 1 : probing ? returnProbeLimit : reentryFirstDay ? 1 : 3;
+  // Zero-debt re-entry: the 0–1 extra allowance is measured apart from protected
+  // (locked/in-progress) items, which persist as budget-priority constraints instead.
+  const freeSlots = Math.max(0, slots - (reentryFirstDay ? 0 : pendingProtected.length));
   const limit = probing ? Math.min(probesLeft, freeSlots) : freeSlots;
-  const selected = bundle(prepared.length ? prepared : feasible, remaining, limit, freeWindows, trackRemaining, trackMinRemaining, preferred);
+  // Zero-debt re-entry: the first normal study day after a 7–14d absence admits at
+  // most ONE actionable extra item of 5–8 minutes beyond hard locks/in-progress work;
+  // the learner can always choose the one-tap rest path instead. Probe opt-in is exempt.
+  const reentryBase = reentryFirstDay
+    ? (prepared.length ? prepared : feasible).filter((p) => !isReturnProbe(p.candidate))
+    : prepared.length ? prepared : feasible;
+  // Target 5–8 minutes for the single re-entry item; a longer real task is still
+  // better than nothing when nothing short exists, but never more than one item.
+  const reentryShort = reentryFirstDay ? reentryBase.filter((p) => p.candidate.minutes <= 8) : [];
+  const reentryPool = reentryFirstDay ? (reentryShort.length ? reentryShort : reentryBase) : reentryBase;
+  const selected = bundle(reentryPool, reentryFirstDay && reentryShort.length ? Math.min(8, remaining) : remaining, limit, freeWindows, trackRemaining, trackMinRemaining, preferred);
   for (const id of preferred)
     if (!selected.some((i) => i.candidate.id === id) && !protectedIds.has(id))
       conflicts.push({
@@ -723,6 +739,12 @@ export function planToday(input: TodayInput) {
       ...examTaperReviewTopics(taper, input.candidates),
     } } : {}),
     returning,
+    // Honest zero-debt re-entry projection: no overdue red counts, no claims of
+    // mass-parked items; the first normal day is really constrained to ≤1 extra
+    // actionable 5–8 min item and rest is always one tap away.
+    reentryConstraint: reentryFirstDay
+      ? { active: true as const, maxExtraItems: 1, maxMinutes: 8, restOffered: true as const, suppressedOverdueCount: 0 }
+      : null,
     overview,
     forecast,
     scoreReview,

@@ -29,6 +29,12 @@ export {
 };
 
 type CachedTodayPlan = { plan: TodayPlanV2; savedAt: string; deletionWatermark: string };
+type PostExamAutopsyView = {
+  state: 'none' | 'window' | 'archived'; examDate: string | null; latestReturnedAt: string | null;
+  windowEndsAt: string | null; returnedCount: number; exposure: 'none' | 'consented';
+  correction: { id: string; title: string; minutes: number; open: { kind: string; id: string; rev: number } | null } | null;
+} | null;
+type ReentryConstraintView = { active: boolean; maxExtraItems: number; maxMinutes: number; restOffered: boolean } | null;
 type LocalFrictionState = {
   readonly triggered: boolean; readonly action: 'handoff_halfway' | 'none'; readonly message: string | null;
   readonly stopAddingQuestions: boolean; readonly focusTopic: string | null; readonly persistedToMastery: false;
@@ -378,6 +384,9 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
   const personalMinutes = Math.min(10, Math.max(2, Math.ceil(personalCount / 2)));
   const resumeSnapshot = !plan.paused && !plan.resting ? reentry ?? plan.reentry ?? null : null;
   const reentryPlan = plan.reentryPlan?.triggered && !plan.paused && !plan.resting ? plan.reentryPlan : null;
+  const postExamAutopsy = ((plan as { postExamAutopsy?: PostExamAutopsyView }).postExamAutopsy ?? null);
+  const autopsy = postExamAutopsy && postExamAutopsy.state !== 'none' && !plan.paused ? postExamAutopsy : null;
+  const reentryConstraint = ((plan as { reentryConstraint?: ReentryConstraintView }).reentryConstraint ?? null);
 
   const focusKind = resumeSnapshot ? 'resume'
     : activeRoom && !plan.paused && !plan.resting ? 'room'
@@ -476,7 +485,9 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
                   <Chip tone="sage">已稳 {reentryPlan.buckets.likelyStillSolid.length} · 待回温 {reentryPlan.buckets.likelyFaded.length}</Chip>
                   {reentryPlan.suppressedOverdueCount > 0 && <Chip>已自动收起 {reentryPlan.suppressedOverdueCount} 项旧日程</Chip>}
                 </div>
-                <p className="tv2-muted"><strong>{reentryPlan.headline || '欢迎回来，按今天的状态接着走就行'}</strong> — {reentryPlan.reassuranceMessage}</p>
+                <p className="tv2-muted"><strong>{reentryPlan.headline || '欢迎回来，按今天的状态接着走就行'}</strong> — {reentryConstraint?.active
+                  ? `今天只安排至多 1 件 ${reentryConstraint.maxMinutes} 分钟内的小事，其余按真实状态慢慢来；不想做时点「今天就到这里」即可，没有任何欠账。`
+                  : reentryPlan.reassuranceMessage}</p>
                 {reentryPlan.probeItems.length > 0 && (
                   <Disclosure variant="inline" summary="想顺手轻摸底？">
                     <div className="tv2-focus-actions">
@@ -488,6 +499,32 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
                       ))}
                     </div>
                   </Disclosure>
+                )}
+                {plan.actions.includes('rest') && (
+                  <div className="tv2-focus-actions">
+                    <Button variant="tonal" size="sm" disabled={locked} onClick={() => applyRule({ kind: 'rest', date: plan.day })}>今天到这里</Button>
+                  </div>
+                )}
+              </SurfaceCard>
+            )}
+
+            {autopsy && (
+              <SurfaceCard as="section" tone="low" className="tv2-autopsy-calm" aria-label="考后恢复">
+                <div className="tv2-focus-chips">
+                  <Chip tone="sage">考后安静恢复{autopsy.state === 'window' ? ' · 48 小时窗口内' : ''}</Chip>
+                  {autopsy.returnedCount > 0 && <Chip>已拿回 {autopsy.returnedCount} 份卷</Chip>}
+                </div>
+                <p className="tv2-muted">
+                  {autopsy.exposure === 'consented'
+                    ? '按你实际拿回卷子的时间算，现在还在安静恢复窗口内；不急着整理六科。'
+                    : '卷子已安全封存，不做识别、不评分；你想回看时随时都在。'}
+                </p>
+                {autopsy.correction?.open && (
+                  <div className="tv2-focus-actions">
+                    <Button variant="tonal" size="sm" disabled={offline} onClick={() => navigateTo(`/papers/${encodeURIComponent(autopsy.correction!.open!.id)}?from=/today`)}>
+                      订正一题：{autopsy.correction.title}（约 {autopsy.correction.minutes} 分钟）
+                    </Button>
+                  </div>
                 )}
               </SurfaceCard>
             )}

@@ -158,6 +158,7 @@ export type IntakeDocument = {
   readonly purposePreset?: Exclude<IntakePurposePreset, 'ephemeral_24h'>;
   readonly materialId: FactId;
   readonly title: string;
+  readonly learnerNote?: string;
   readonly original: IntakeOriginal;
   readonly originals?: readonly IntakePageOriginal[];
   readonly extraction: IntakeExtraction;
@@ -298,6 +299,16 @@ export function intakeTitle(value: unknown, fallback: string) {
   if (!title || !title.isWellFormed() || title.includes('\u0000')) title = fallback;
   title = title.slice(0, 240).toWellFormed();
   return title || '未命名材料';
+}
+
+export const learnerNoteLimit = 240;
+
+/** Learner verbatim note: preserved exactly as written, never merged into the title. */
+export function learnerNoteText(value: unknown): string {
+  if (typeof value !== 'string') throw new Error('学习者备注必须是文本。');
+  const note = value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, learnerNoteLimit).toWellFormed();
+  if (!note) throw new Error('学习者备注不能为空。');
+  return note;
 }
 
 function originalName(input: unknown): string {
@@ -540,6 +551,7 @@ export function intakeDocument(input: unknown): IntakeDocument {
     ...(preset === undefined ? {} : { purposePreset: preset }),
     materialId: factId(text(value.materialId, '材料标识', 26, false)),
     title: materialFact.schema.parse({ title: value.title, text: '占位' }).title,
+    ...(value.learnerNote === undefined ? {} : { learnerNote: learnerNoteText(value.learnerNote) }),
     original,
     ...(originals !== undefined ? { originals } : {}),
     extraction,

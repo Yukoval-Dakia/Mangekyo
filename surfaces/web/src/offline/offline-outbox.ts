@@ -25,8 +25,8 @@ export type VocabEncounterPayload = {
 
 export type PendingCommand =
   | { kind: 'material'; id: string; title: string; text: string }
-  | { kind: 'file'; id: string; title: string; file: File }
-  | { kind: 'paper-capture'; id: string; files: readonly File[] }
+  | { kind: 'file'; id: string; title: string; file: File; learnerNote?: string }
+  | { kind: 'paper-capture'; id: string; files: readonly File[]; learnerNote?: string; title?: string }
   | { kind: 'practice'; id: string; version: string; answers: Record<string, number | null> }
   | { kind: 'paper'; id: string; paperId: string; submission: PaperSubmission }
   | { kind: 'paper'; id: string; paperId: string; answers: Record<string, string | null>; effectiveDurationMs?: number | undefined }
@@ -47,7 +47,17 @@ function isDuplicateMatch(existing: OutboxRow | undefined, command: PendingComma
     if (!('submission' in command) || existing.kind !== 'paper' || !('submission' in existing)) return false;
     return existing.paperId === command.paperId && JSON.stringify(existing.submission) === JSON.stringify(command.submission);
   }
-  if (command.kind === 'file' || command.kind === 'paper-capture') return false;
+  if (command.kind === 'file' || command.kind === 'paper-capture') {
+    // File bytes cannot deep-compare; identity of a batch is its ordered page names and sizes.
+    const filesOf = (row: PendingCommand): readonly { name: string; size: number }[] =>
+      row.kind === 'file' ? [row.file] : row.kind === 'paper-capture' ? row.files : [];
+    const a = filesOf(existing), b = filesOf(command);
+    return a.length === b.length && a.every((f, i) => f.name === b[i]?.name && f.size === b[i]?.size) &&
+      (command.kind !== 'file' || (existing.kind === 'file' && existing.title === command.title &&
+        (existing.learnerNote ?? '') === (command.learnerNote ?? ''))) &&
+      (command.kind !== 'paper-capture' || (existing.kind === 'paper-capture' &&
+        (existing.learnerNote ?? '') === (command.learnerNote ?? '') && (existing.title ?? '') === (command.title ?? '')));
+  }
   const { position: _pos, deletionWatermark: _wm, ...rest } = existing;
   return JSON.stringify(rest) === JSON.stringify(command);
 }
@@ -90,8 +100,10 @@ function bodyFor(row: OutboxRow): { path: string; init: RequestInit } {
     form.set('requestId', requestId);
     form.set('deletionWatermark', deletionWatermark);
     form.set('extraction', 'local');
+    if (row.learnerNote) form.set('learnerNote', row.learnerNote);
     if (row.kind === 'paper-capture') {
       form.set('purposePreset', 'save_only');
+      if (row.title) form.set('title', row.title);
       for (const file of row.files) form.append('files', file);
     } else {
       form.set('title', row.title);

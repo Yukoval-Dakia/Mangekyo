@@ -10,6 +10,7 @@ import type {
 
 const BOOKMARKS_KEY = 'mangekyo:commute-bookmarks';
 const SPEED_KEY = 'mangekyo:commute-speed';
+const BRIEFING_CACHE_KEY = 'mangekyo:commute-briefing-cache';
 const COMMUTE_SPEEDS = [1, 1.25, 1.5] as const;
 type CommuteSpeed = (typeof COMMUTE_SPEEDS)[number];
 type CommuteBookmark = { readonly segmentId: string; readonly title: string; readonly savedAt: string; readonly spokenText?: string };
@@ -32,6 +33,30 @@ function readCommuteBookmarks(): CommuteBookmark[] {
 function writeCommuteBookmarks(items: CommuteBookmark[]): CommuteBookmark[] {
   try { localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(items)); } catch { /* ignore quota */ }
   return items;
+}
+
+// Offline commute cache: the latest fetched briefing stays readable/playable on the
+// subway even when `offline === true`. Backward-compatible: legacy bookmarks without
+// an episode prefix still match by their `seg-…` suffix.
+function readCachedBriefing(): CommuteAudioBriefing | null {
+  try {
+    const raw = localStorage.getItem(BRIEFING_CACHE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const briefing = (parsed as { briefing?: unknown }).briefing;
+    if (!briefing || typeof briefing !== 'object' || !Array.isArray((briefing as CommuteAudioBriefing).segments)) return null;
+    return briefing as CommuteAudioBriefing;
+  } catch { return null; }
+}
+
+function writeCachedBriefing(briefing: CommuteAudioBriefing): void {
+  try { localStorage.setItem(BRIEFING_CACHE_KEY, JSON.stringify({ savedAt: new Date().toISOString(), briefing })); } catch { /* ignore quota */ }
+}
+
+// A bookmark belongs to the current episode when ids match exactly, or when a legacy
+// unscoped bookmark (`seg-crystal-1`) matches the tail of an episode-scoped id.
+function bookmarkMatchesSegment(bookmarkId: string, segmentId: string): boolean {
+  return bookmarkId === segmentId || (!bookmarkId.includes(':') && segmentId.endsWith(':' + bookmarkId));
 }
 
 function saveCommuteBookmark(segment: CommuteAudioSegment): CommuteBookmark[] {
@@ -68,7 +93,7 @@ export function TodayCoPilotPanel({
   const [sheetData, setSheetData] = useState<PocketCheatSheetData | null>(null);
   const [sheetError, setSheetError] = useState('');
   const [audioLoading, setAudioLoading] = useState(false);
-  const [briefing, setBriefing] = useState<CommuteAudioBriefing | null>(null);
+  const [briefing, setBriefing] = useState<CommuteAudioBriefing | null>(() => (offline ? readCachedBriefing() : null));
   const [audioError, setAudioError] = useState('');
   const [playingIdx, setPlayingIdx] = useState<number | null>(null);
   const [paused, setPaused] = useState(false);
@@ -127,7 +152,7 @@ export function TodayCoPilotPanel({
   }, [paused, speakSegment]);
 
   const askCompanionAboutBookmark = useCallback((b: CommuteBookmark) => {
-    const excerpt = (briefingRef.current?.segments.find((s) => s.segmentId === b.segmentId)?.spokenText ?? b.spokenText ?? '').slice(0, 220);
+    const excerpt = (briefingRef.current?.segments.find((s) => bookmarkMatchesSegment(b.segmentId, s.segmentId))?.spokenText ?? b.spokenText ?? '').slice(0, 220);
     const prompt = excerpt ? `通勤听讲时记下了「${b.title}」，请帮我展开讲清关键转折并给一个小例题：\n\n${excerpt}` : `通勤听讲时记下了「${b.title}」，请帮我展开讲清它的关键前提与易错点。`;
     onCompanionHandoff(`通勤标记 · ${b.title}`, prompt, b.title);
   }, [onCompanionHandoff]);
@@ -238,14 +263,25 @@ export function TodayCoPilotPanel({
       else speakSegment(briefing, 0);
       return;
     }
+    if (offline) {
+      const cached = readCachedBriefing();
+      if (cached) { setBriefing(cached); if (ttsAvailable) speakSegment(cached, 0); else setPlayingIdx(0); }
+      else setAudioError('离线模式：尚无已缓存的通勤串讲，连网后点一次即可缓存。');
+      return;
+    }
     setAudioLoading(true);
     setAudioError('');
     try {
       const data = await api<CommuteAudioBriefing>(`/today/commute-audio?timeZone=${encodeURIComponent(timeZone)}`);
       setBriefing(data);
+      writeCachedBriefing(data);
       if (ttsAvailable) speakSegment(data, 0);
       else setPlayingIdx(0);
-    } catch (err) { setAudioError(formatLearnerError(err, '通勤串讲暂时无法读取，请稍后再试。')); }
+    } catch (err) {
+      const cached = readCachedBriefing();
+      if (cached) { setBriefing(cached); setAudioError(''); if (ttsAvailable) speakSegment(cached, 0); else setPlayingIdx(0); }
+      else setAudioError(formatLearnerError(err, '通勤串讲暂时无法读取，请稍后再试。'));
+    }
     finally { setAudioLoading(false); }
   }
 
@@ -354,8 +390,8 @@ export function TodayCoPilotPanel({
           <div className="tv2-copilot-actions">
             <Button variant="tonal" size="sm" loading={sheetLoading} disabled={offline} onClick={() => void loadPocketCheatsheet()}>{sheetLoading ? '正在整理…' : '预览 A4 三折口袋卡'}</Button>
             <Button variant="outlined" size="sm" disabled={offline} icon={<Icon name="document" />} onClick={openPrintableCheatsheet}>打印 / 导出 1 页 A4 PDF</Button>
-            <Button variant="filled" size="sm" loading={audioLoading} disabled={offline} onClick={() => void loadAndPlayCommuteAudio()}>
-              {audioLoading ? '准备音频中…' : playingIdx !== null && !paused ? '暂停通勤串讲' : playingIdx !== null && paused ? '继续通勤串讲' : '听 5 分钟通勤串讲'}
+            <Button variant="filled" size="sm" loading={audioLoading} disabled={offline && !briefing && !readCachedBriefing()} onClick={() => void loadAndPlayCommuteAudio()}>
+              {audioLoading ? '准备音频中…' : playingIdx !== null && !paused ? '暂停通勤串讲' : playingIdx !== null && paused ? '继续通勤串讲' : offline ? '听已缓存通勤串讲' : '听 5 分钟通勤串讲'}
             </Button>
           </div>
           {sheetError && <Banner tone="danger">{sheetError}</Banner>}

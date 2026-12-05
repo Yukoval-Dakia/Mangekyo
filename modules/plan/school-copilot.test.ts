@@ -109,13 +109,19 @@ describe('Today C5 direct read, psychological safety & school co-pilot', () => {
 
     const spoken = verbalizeToSpokenChinese('由 $$\\frac{\\sqrt{v^2 - v_0^2}}{2a} \\leq \\Delta x$$ 得 $\\theta \\approx \\pi$');
     expect(spoken).not.toMatch(/[$\\^{}]/);
-    expect(spoken).toContain('除以');
-    expect(spoken).toContain('根号下');
+    expect(spoken).toContain('分之');
+    expect(spoken).toContain('根号');
     expect(spoken).toContain('平方');
+    expect(verbalizeToSpokenChinese("$f'(x)$ 与 $f''(x)$")).toContain('f 的一阶导数');
+    expect(verbalizeToSpokenChinese("$f'(x)$ 与 $f''(x)$")).toContain('f 的二阶导数');
+    expect(verbalizeToSpokenChinese('$10^{-3}$')).toContain('10 的负 3 次方');
 
     const audio=buildCommuteAudioBriefing({day:'2026-12-05',goalText:'物理期中',mistakeCrystals:[{factId:'m1',rule:'注意 $\\Delta E = \\frac{1}{2}mv^2$'}],weakTopics:[{id:'c1',title:'牛顿第二定律'}],});
-    expect(audio.segments.map((s) => s.segmentId)).toContain('seg-intro');
-    expect(audio.segments.map((s) => s.segmentId)).toContain('seg-closing');
+    expect(audio.segments.map((s) => s.segmentId).some((id) => id.endsWith(':seg-intro'))).toBe(true);
+    expect(audio.segments.map((s) => s.segmentId).some((id) => id.endsWith(':seg-closing'))).toBe(true);
+    // Episode-scoped ids: two different days never share a segment id, so yesterday's bookmarks can't drift.
+    const other=buildCommuteAudioBriefing({day:'2026-12-06',goalText:'物理期中',mistakeCrystals:[{factId:'m1',rule:'注意 $\\Delta E = \\frac{1}{2}mv^2$'}],weakTopics:[{id:'c1',title:'牛顿第二定律'}],});
+    expect(other.segments.map((s) => s.segmentId)).not.toEqual(audio.segments.map((s) => s.segmentId));
     expect(audio.segments.every((s) => !/[$\\^{}]/.test(s.spokenText))).toBe(true);
     expect(audio.mediaSession.bookmarkActionLabel).toBe('记一下这里');
   });

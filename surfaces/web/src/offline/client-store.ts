@@ -7,12 +7,7 @@ export const queueChanged = 'mangekyo-offline-changed';
 
 export type ClientStoreName = 'outbox' | 'frozen_submissions' | 'kv';
 
-type KvRow = {
-  key: string;
-  value: unknown;
-  deletionWatermark: string;
-  updatedAt: number;
-};
+type KvRow = { key: string; value: unknown; deletionWatermark: string; updatedAt: number };
 
 const LEGACY_OUTBOX_DB = 'mangekyo-pending';
 const LEGACY_SUBMISSIONS_DB = 'mangekyo-workbook-submissions';
@@ -54,8 +49,7 @@ export function notifyQueueChanged(detail: unknown = null) {
   }
 }
 
-const fallbackLocks = new Map<string, Promise<unknown>>();
-export function withClientLock<T>(name: string, run: () => Promise<T>): Promise<T> {
+const fallbackLocks = new Map<string, Promise<unknown>>();export function withClientLock<T>(name: string, run: () => Promise<T>): Promise<T> {
   if (typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function') {
     return navigator.locks.request(name, run);
   }
@@ -79,12 +73,8 @@ function openClientDbRaw(): Promise<IDBDatabase> {
         outbox.createIndex('id', 'id', { unique: true });
         outbox.createIndex('kind', 'kind', { unique: false });
       }
-      if (!db.objectStoreNames.contains('frozen_submissions')) {
-        db.createObjectStore('frozen_submissions');
-      }
-      if (!db.objectStoreNames.contains('kv')) {
-        db.createObjectStore('kv', { keyPath: 'key' });
-      }
+      if (!db.objectStoreNames.contains('frozen_submissions')) db.createObjectStore('frozen_submissions');
+      if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv', { keyPath: 'key' });
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
@@ -105,9 +95,7 @@ async function openLegacyDbIfPresent(name: string): Promise<IDBDatabase | null> 
     try {
       const req = indexedDB.open(name, 1);
       req.onupgradeneeded = event => {
-        if ((event as IDBVersionChangeEvent).oldVersion === 0) {
-          req.transaction?.abort();
-        }
+        if ((event as IDBVersionChangeEvent).oldVersion === 0) req.transaction?.abort();
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => resolve(null);
@@ -170,7 +158,6 @@ async function runLegacyMigration(): Promise<void> {
       }
       try { indexedDB.deleteDatabase(LEGACY_OUTBOX_DB); } catch { /* best-effort */ }
     }
-
     const legacySubmissions = await openLegacyDbIfPresent(LEGACY_SUBMISSIONS_DB);
     if (legacySubmissions) {
       try {
@@ -230,12 +217,7 @@ async function runLegacyMigration(): Promise<void> {
           if (parsed && isWatermark(parsed.deletionWatermark) && parsed.deletionWatermark === observed) {
             await new Promise<void>(resolve => {
               const tx = clientDb.transaction('kv', 'readwrite');
-              const row: KvRow = {
-                key: TODAY_PLAN_CACHE_KEY,
-                value: parsed,
-                deletionWatermark: parsed.deletionWatermark as string,
-                updatedAt: Date.now(),
-              };
+              const row: KvRow = { key: TODAY_PLAN_CACHE_KEY, value: parsed, deletionWatermark: parsed.deletionWatermark as string, updatedAt: Date.now() };
               tx.objectStore('kv').put(row);
               tx.oncomplete = () => resolve();
               tx.onabort = () => resolve();
@@ -382,18 +364,14 @@ export async function pruneStaleClientStore(
   try {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(['outbox', 'frozen_submissions', 'kv'], 'readwrite');
-
       const outboxStore = tx.objectStore('outbox');
       const outboxReq = outboxStore.openCursor();
       outboxReq.onsuccess = () => {
         const cursor = outboxReq.result;
         if (!cursor) return;
         const row = cursor.value as { id?: unknown; deletionWatermark?: unknown } | undefined;
-        const rowWm = row && isWatermark(row.deletionWatermark)
-          ? row.deletionWatermark
-          : typeof row?.id === 'string'
-            ? resolveOriginalWatermark(row.id)
-            : '0';
+        const rowWm = row && isWatermark(row.deletionWatermark) ? row.deletionWatermark
+          : typeof row?.id === 'string' ? resolveOriginalWatermark(row.id) : '0';
         if (isWatermark(rowWm) && BigInt(rowWm) < current) {
           cursor.delete();
           counts.outbox++;

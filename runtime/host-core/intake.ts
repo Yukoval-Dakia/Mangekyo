@@ -270,7 +270,7 @@ export function openIntake(
       return { original: entry, bytes: await objects.readPage(facts.id, page, entry) };
     },
     capture: async (input: IntakeUpload & { readonly blindDrop?: true }) => {
-      const { requestId, materialId, deletionWatermark, detected, title, original, purposePreset, expiresAt } = intakeOps.prepareIntakeCapture(input, prepareDeps);
+      const { requestId, materialId, deletionWatermark, detected, title, learnerNote, original, purposePreset, expiresAt } = intakeOps.prepareIntakeCapture(input, prepareDeps);
       if (purposePreset === 'ephemeral_24h') {
         return useEphemeral(materialId, deletionWatermark, expiresAt, input.signal, [{ ...input, original, detected }]);
       }
@@ -282,7 +282,7 @@ export function openIntake(
         materialId,
         requestId,
         deletionWatermark,
-        prior => (prior.purposePreset ?? 'save_only') === purposePreset && intakeOps.matchesCaptureReplay(prior, original, title, detected.mediaType, requested),
+        prior => (prior.purposePreset ?? 'save_only') === purposePreset && intakeOps.matchesCaptureReplay(prior, original, title, detected.mediaType, requested, learnerNote),
         commit => objects.withOriginal(materialId, input.bytes, original, async (staged, install) => {
           const extraction: IntakeExtraction = purposePreset === 'save_only' && detected.kind !== 'text'
             ? retainedWithoutExtraction
@@ -295,6 +295,7 @@ export function openIntake(
             install,
             {
               materialId, intakeId, title, original, purposePreset, extraction, savedAt: new Date().toISOString(),
+              ...(learnerNote === undefined ? {} : { learnerNote }),
               ...(input.blindDrop ? { blindDrop: true } : {}),
               ...(cloud ? { requestedExtraction: 'mineru' } : asyncVision ? { requestedExtraction: 'vision_llm' } : {}),
             },
@@ -304,7 +305,7 @@ export function openIntake(
       );
     },
     capturePages: async (input: Omit<intakeOps.IntakeMultiPageCaptureInput<Buffer>, 'pages'> & { readonly pages: readonly { filename?: unknown; declaredType?: unknown; bytes: Buffer }[] }) => {
-      const { requestId, materialId, deletionWatermark, title, original, originals, pages, purposePreset, expiresAt } = intakeOps.prepareIntakeMultiPageCapture(input, prepareDeps);
+      const { requestId, materialId, deletionWatermark, title, learnerNote, original, originals, pages, purposePreset, expiresAt } = intakeOps.prepareIntakeMultiPageCapture(input, prepareDeps);
       if (purposePreset === 'ephemeral_24h') {
         return useEphemeral(materialId, deletionWatermark, expiresAt, input.signal, pages);
       }
@@ -321,7 +322,7 @@ export function openIntake(
         materialId,
         requestId,
         deletionWatermark,
-        prior => (prior.purposePreset ?? 'save_only') === purposePreset && intakeOps.matchesMultiPageCaptureReplay(prior, originals, title, requested),
+        prior => (prior.purposePreset ?? 'save_only') === purposePreset && intakeOps.matchesMultiPageCaptureReplay(prior, originals, title, requested, learnerNote),
         commit => objects.withOriginals(
           materialId,
           pages.map(item => ({ bytes: item.bytes, original: item.original })),
@@ -333,6 +334,7 @@ export function openIntake(
               install,
               {
                 materialId, intakeId, title, original, originals, purposePreset, extraction, savedAt: new Date().toISOString(),
+                ...(learnerNote === undefined ? {} : { learnerNote }),
                 ...(asyncVision ? { requestedExtraction: 'vision_llm' } : {}),
               },
               asyncVision ? (tx, tick) => enqueueVisionIntake(tx, tick, intakeId) : undefined,

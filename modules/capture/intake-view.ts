@@ -16,6 +16,7 @@ export type IntakeMetadata = {
   readonly id: string;
   readonly purposePreset?: IntakeDocument['purposePreset'];
   readonly title: string;
+  readonly learnerNote?: string;
   readonly text: string;
   readonly characterCount: number;
   readonly truncated: boolean;
@@ -54,6 +55,7 @@ export function projectIntakeMetadata(document: IntakeDocument, material: {title
     id: document.materialId,
     ...(document.purposePreset ? { purposePreset: document.purposePreset } : {}),
     title: material.title,
+    ...(document.learnerNote === undefined ? {} : { learnerNote: document.learnerNote }),
     text: material.text,
     characterCount: document.extraction.characterCount,
     truncated,

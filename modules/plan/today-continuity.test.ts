@@ -38,3 +38,33 @@ describe('today builtin start and next-day continuity', () => {
     expect(rested.items).toHaveLength(0);
   });
 });
+
+describe('7–14d zero-debt re-entry (MAN-34)', () => {
+  const mk=(id:string,kind:PlanCandidate['kind'],minutes:number,extra?:Partial<PlanCandidate>):PlanCandidate=>({id,title:id,topic:'力学',kind,minutes,durationBasis:'估算',input:'tap',open:{kind:'activity',id,rev:1},reason:'r',evidence:['e1'],delayImpact:'d',...extra});
+  const base={now:'2026-12-10T08:00:00.000Z',timeZone:'UTC',includeBuiltinPacks:false,constraints:{budget_min:30,locks:[],deadlines:[]},lastOpenedAt:'2026-11-30T08:00:00.000Z'};
+  it('triggers at 7+ days and constrains the first normal day to at most 1 actionable ≤8min extra item with one-tap rest', () => {
+    const short=mk('s1','review',6), long=mk('l1','review',20), probe=mk('p1','probe',3);
+    const plan=planToday({...base,candidates:[short,long,probe]});
+    expect(plan.returning).toBe(true);
+    expect(plan.reentryConstraint).toMatchObject({active:true,maxExtraItems:1,maxMinutes:8,restOffered:true,suppressedOverdueCount:0});
+    expect(plan.items).toHaveLength(1);
+    expect(plan.items[0]?.candidate.id).toBe('s1');
+    expect(plan.items[0]?.candidate.minutes).toBeLessThanOrEqual(8);
+    // Probe never becomes the forced first-day item without explicit opt-in.
+    const probeOnly=planToday({...base,candidates:[probe,long]});
+    expect(probeOnly.items.every((i)=>i.candidate.kind!=='probe')).toBe(true);
+    // 6 days: not yet returning, regular multi-item scheduling resumes.
+    const normal=planToday({...base,lastOpenedAt:'2026-12-05T08:00:00.000Z',candidates:[short,{...mk('s2','review',6),topic:'电磁'},{...mk('s3','review',6),topic:'热学'}]});
+    expect(normal.returning).toBe(false);
+    expect(normal.reentryConstraint).toBeNull();
+    expect(normal.items.length).toBeGreaterThan(1);
+    // Hard locks / in-progress stay protected above the cap.
+    const lockedPlan=planToday({...base,candidates:[{...mk('w1','review',15),state:'in-progress' as const},short]});
+    expect(lockedPlan.protectedItems.map((c)=>c.id)).toContain('w1');
+    expect(lockedPlan.items).toHaveLength(1);
+    expect(lockedPlan.items[0]?.candidate.id).toBe('s1');
+    // When the protected item honestly consumes the budget, zero extras appear (never debt-masked).
+    const exhausted=planToday({...base,candidates:[{...mk('w2','review',28),state:'in-progress' as const},short]});
+    expect(exhausted.items).toHaveLength(0);
+  });
+});

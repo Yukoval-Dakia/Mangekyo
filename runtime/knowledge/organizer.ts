@@ -21,6 +21,7 @@ import { studyRecordType, studyTurnType, submitOfflinePack } from '../../modules
 import { workbookCorrectionType } from '../../modules/activity/workbook-correction.ts';
 import { workbookAttemptType, workbookPaperType, workbookRubricAssessmentType } from '../../modules/activity/workbook-values.ts';
 import { intakeFactType } from '../../modules/capture/intake-values.ts';
+import { captureSourceType, sourceEnvelope } from '../../modules/capture/source.ts';
 import { retrievalContentOrder, retrieveStudioContext } from '../../modules/companion/studio-retrieval.ts';
 import { readVocabPracticeWords, type MemorizeCognitionDerive } from '../../modules/learner/memorize-read.ts';
 import { isCuriosityIsolated } from '../../modules/learner/curiosity-isolation.ts';
@@ -29,6 +30,7 @@ import { collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '
 import { completeVocabRehearsal, nextVocabRehearsal, vocabRehearsalForDay, vocabRehearsalRef } from '../../modules/learner/vocab-rehearsal.ts';
 import { projectFaultMicrocardDrips, type FaultMicrocardDripProposal } from '../../modules/plan/asymmetric-recipe.ts';
 import { applyCampaignPhaseGate } from '../../modules/plan/campaign-arc.ts';
+import { projectPostExamAutopsy } from '../../modules/plan/campaign-and-micro.ts';
 import saveRule from '../../modules/plan/commands/save-rule.ts';
 import setGoalStatus from '../../modules/plan/commands/set-goal-status.ts';
 import { conceptVisualEnhancementFor } from '../../modules/plan/concept-visual.ts';
@@ -113,6 +115,7 @@ export function projectOrganizerCandidatesForDay<S>(
 const todayFactTypes = [
   planRuleType, materialType, intakeFactType, studyTurnType, workbookPaperType,
   workbookAttemptType, workbookRubricAssessmentType, workbookCorrectionType, studyRecordType,
+  captureSourceType,
 ];
 
 export function openOrganizer(
@@ -220,6 +223,7 @@ export function openOrganizer(
       let c5Signals: TodayC5Signals | undefined;
       let todayContextMeta: { readonly digest: string; readonly omissions: readonly unknown[]; readonly activeRefusalCount: number; readonly activePreferenceCount: number; readonly totalEstimatedTokens: number } | undefined;
       let tomorrowCandidates: Parameters<typeof todayDeriver.derive>[0]['candidates'] = [];
+      const returnReceipts: { materialId: string; returnedAt: string; teachingAuthorized: boolean }[] = [];
       let faultMicrocardDrips: readonly FaultMicrocardDripProposal[] = [];
       let stableExamTopics: readonly string[] = [];
       const previousCompletions: { submittedAt: string; title: string }[] = [];
@@ -273,6 +277,15 @@ export function openOrganizer(
               if (at !== undefined && at > (latestActivityAt ?? '')) latestActivityAt = at;
             }
             if (fact.type !== planRuleType && fact.type !== studyRecordType) pendingFacts.push(fact);
+            if (fact.type === captureSourceType) {
+              try {
+                const envelope = sourceEnvelope(fact.value);
+                const returnedAt = envelope.recordedAt ?? envelope.occurredAt;
+                if ((envelope.kind === 'paper-return' || envelope.unit.title.startsWith('【考后封存】')) && returnedAt)
+                  returnReceipts.push({ materialId: fact.ref.id, returnedAt,
+                    teachingAuthorized: fact.purpose.includes('teaching') || fact.purpose.includes('all') });
+              } catch { /* unreadable envelope: never derive exposure from it */ }
+            }
           }
 
           const flowSnap = await loadRecordFlowSnapshot(tx);
@@ -408,6 +421,19 @@ export function openOrganizer(
       if (outcome.kind !== 'value') throw new Error(outcome.reason);
       if (!hostView) throw new Error('今天的活动视图未就绪。');
       const { campaignState, reentryPlan, asymmetricRecipe } = hostView;
+      // Two-clock post-exam autopsy: read-only projection over capture receipts. Clock one
+      // is the exam calendar date (plan rules); clock two is the learner-reported
+      // paper-return timestamp on the source envelope. save_only stays zero-exposure.
+      const examDates = [...new Map(rules.map((r) => r.data)
+        .filter((rule) => rule.kind === 'exam')
+        .map((rule) => [(rule as { date: string }).date, { date: (rule as { date: string }).date, ref: `exam:${(rule as { date: string }).date}` }] as const)).values()];
+      const firstCorrection = input.candidates.find((c) => c.pendingCorrection);
+      const postExamAutopsy = paused ? null : projectPostExamAutopsy({
+        now: restSettings.now, timeZone: restSettings.timeZone, examDates, receipts: returnReceipts,
+        approvedCorrection: firstCorrection
+          ? { id: firstCorrection.id, title: firstCorrection.title, minutes: firstCorrection.minutes, open: firstCorrection.open }
+          : null,
+      });
       const taper = outcome.value.examTaper;
       const asymmetricAllocation = projectTodayTrackAllocation(
         asymmetricRecipe,
@@ -423,7 +449,7 @@ export function openOrganizer(
         alternatives: input.candidates.filter(c => outcome.value.shortlist.includes(c.id)),
         rules, goal, observedThrough: input.observedThrough, openedAt: restSettings.now,
         campaignState, reentryPlan: taper ? null : reentryPlan, asymmetricRecipe, asymmetricAllocation, tomorrowWarmup,
-        faultMicrocardDrips: taper ? [] : faultMicrocardDrips, continuity, reentry: null,
+        faultMicrocardDrips: taper ? [] : faultMicrocardDrips, continuity, reentry: null, postExamAutopsy,
         ...(copilotExtras ?? {}),
         ...(alignment ? {
           campaignArc: alignment.campaignArc,

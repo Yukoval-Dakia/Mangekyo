@@ -89,21 +89,28 @@ export function verbalizeToSpokenChinese(raw: string): string {
     .replace(/\\\(([\s\S]*?)\\\)/g, ' $1 ');
 
   out = out.replace(/\\(?:text|mathrm|mathbf|mathit|operatorname|boldsymbol)\{([^{}]*)\}/g, '$1');
+  // Derivatives first: $f'(x)$ → "f 的一阶导数", $f''(x)$ → "f 的二阶导数".
+  out = out
+    .replace(/([a-zA-Z])''\s*(?:\(([^()]*)\))?/g, (_m, f: string) => `${f} 的二阶导数`)
+    .replace(/([a-zA-Z])'\s*(?:\(([^()]*)\))?/g, (_m, f: string) => `${f} 的一阶导数`);
   for (let pass = 0; pass < 3; pass++) {
-    out = out.replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/g, '$1 除以 $2');
-    out = out.replace(/\\sqrt\[([^\]]+)\]\{([^{}]+)\}/g, '$1 次根号下 $2');
-    out = out.replace(/\\sqrt\{([^{}]+)\}/g, '根号下 $1');
+    // Natural spoken Chinese: \frac{a}{b} reads "b 分之 a".
+    out = out.replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/g, '$2 分之 $1');
+    out = out.replace(/\\sqrt\[([^\]]+)\]\{([^{}]+)\}/g, '$1 次根号 $2');
+    out = out.replace(/\\sqrt\{([^{}]+)\}/g, '根号 $1');
   }
   for (const [pattern, replacement] of LATEX_SYMBOLS) {
     out = out.replace(pattern, ` ${replacement} `);
   }
   // Strip any remaining LaTeX command names cleanly.
   out = out.replace(/\\[a-zA-Z]+/g, ' ').replace(/\\[,;:! ]/g, ' ');
-  // Exponents & subscripts
+  // Exponents & subscripts. Negative integer powers name the sign explicitly:
+  // 10^{-3} → "10 的负 3 次方".
   out = out
+    .replace(/\^\{\s*-\s*([^{}]+)\}/g, ' 的负 $1 次方')
+    .replace(/\^(-\d+)/g, ' 的负 $1 次方')
     .replace(/\^\{\s*2\s*\}|\^2(?![0-9])/g, '的平方')
     .replace(/\^\{\s*3\s*\}|\^3(?![0-9])/g, '的立方')
-    .replace(/\^\{\s*-1\s*\}/g, '的负一次方')
     .replace(/\^\{([^{}]+)\}/g, '的 $1 次方')
     .replace(/\^([a-zA-Z0-9]+)/g, '的 $1 次方')
     .replace(/_\{([0-9])\}|_([0-9])(?![0-9])/g, (_, a: string | undefined, b: string | undefined) => ` ${DIGIT_ZH[a ?? b ?? ''] ?? (a ?? b ?? '')}`)
@@ -119,6 +126,19 @@ export function verbalizeToSpokenChinese(raw: string): string {
     .replace(/\s+/g, ' ')
     .trim();
   return out;
+}
+
+/** Short stable digest for episode-scoped commute segment ids. */
+export function commuteEpisodeDigest(text: string): string {
+  let hash = 5381;
+  for (let i = 0; i < text.length; i++) hash = ((hash << 5) + hash + text.charCodeAt(i)) >>> 0;
+  return hash.toString(36).slice(0, 6);
+}
+
+/** Segment ids are episode-scoped (`${day}:${digest}:seg-…`) so yesterday's
+ * 「记一下这里」 bookmarks never collide with or drift onto today's segments. */
+export function commuteEpisodePrefix(day: string, seed: string): string {
+  return `${day}:${commuteEpisodeDigest(seed)}`;
 }
 
 export function buildPocketCheatSheetData(input: PocketCheatSheetInput): PocketCheatSheetData {
@@ -248,6 +268,8 @@ export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudi
     `早上好，今天只听不考，不用急着抢答，也不用打开屏幕。接下来大约五分钟，我们${goalPhrase}，轻松串一遍最值得留心的几个转折点。听到哪里觉得有启发，按一下耳机切歌键或者点一下记一下这里，回桌前再展开看就行。`,
   );
 
+  const episodeSeed = `${input.day}|${input.goalText ?? ''}|${(input.mistakeCrystals ?? []).map((c) => c.factId ?? c.rule).join(',')}|${(input.weakTopics ?? []).map((t) => t.id).join(',')}`;
+  const episode = commuteEpisodePrefix(input.day, episodeSeed);
   const walkthroughs: CommuteAudioSegment[] = [];
   for (const [idx, crystal] of (input.mistakeCrystals ?? []).slice(0, 3).entries()) {
     const cleanRule = verbalizeToSpokenChinese(crystal.rule);
@@ -255,7 +277,7 @@ export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudi
       `第 ${idx + 1} 段，错因提醒与思路串讲。最近你在这一类题里反复踩过一个细小转折：${cleanRule}。在路上不用背完整推导，只要记住一个画面：下次读题看到这个触发条件，先停半秒把前提写稳，再往下迈第一步，就能把最容易白丢的那几分稳稳拿回来。`,
     );
     walkthroughs.push({
-      segmentId: `seg-crystal-${idx + 1}`,
+      segmentId: `${episode}:seg-crystal-${idx + 1}`,
       kind: 'crystal_walkthrough',
       title: `错因串讲 ${idx + 1}`,
       spokenText,
@@ -272,7 +294,7 @@ export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudi
       `下一段，轻温习「${cleanTitle}」。${cleanSummary}。不用强迫自己默背所有公式，只要在脑海里把它的因果顺序顺一遍：条件怎么进、结论怎么出、哪一步最容易漏条件，就算完成一次很漂亮的通勤预热。`,
     );
     walkthroughs.push({
-      segmentId: `seg-topic-${idx + 1}`,
+      segmentId: `${episode}:seg-topic-${idx + 1}`,
       kind: 'crystal_walkthrough',
       title: `思路串讲 · ${cleanTitle.slice(0, 18)}`,
       spokenText,
@@ -287,7 +309,7 @@ export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudi
       `今天没有积压的急迫错题，我们轻松给「${focus}」做个预热。上课时只要盯住两件事：第一，老师在引入新概念时反复强调的适用条件；第二，第一道例题从已知条件跨向结论的关键转折。带着这两个问题进教室，听课效率就会高很多。`,
     );
     walkthroughs.push({
-      segmentId: 'seg-topic-1',
+      segmentId: `${episode}:seg-topic-1`,
       kind: 'crystal_walkthrough',
       title: '今日课前轻预热',
       spokenText,
@@ -301,7 +323,7 @@ export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudi
 
   const segments: CommuteAudioSegment[] = [
     {
-      segmentId: 'seg-intro',
+      segmentId: `${episode}:seg-intro`,
       kind: 'intro',
       title: '开场定调 · 只听不考',
       spokenText: introText,
@@ -309,7 +331,7 @@ export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudi
     },
     ...walkthroughs,
     {
-      segmentId: 'seg-closing',
+      segmentId: `${episode}:seg-closing`,
       kind: 'closing',
       title: '温和收尾',
       spokenText: closingText,

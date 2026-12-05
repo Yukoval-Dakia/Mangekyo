@@ -22,6 +22,7 @@ import {
   IntakeVisionRetryConflict,
   intakeTextLimit,
   intakeTitle,
+  learnerNoteText,
   materialType,
   maxIntakePhotoPages,
   retryVisionIntakeCommand,
@@ -47,6 +48,7 @@ export function parseIntakePrivacy(input: IntakePrivacyInput, now = Date.now()) 
 export type IntakeCaptureInput = IntakePrivacyInput & {
   readonly requestId: unknown;
   readonly title?: unknown;
+  readonly learnerNote?: unknown;
   readonly filename?: unknown;
   readonly declaredType?: unknown;
   readonly extraction?: unknown;
@@ -63,6 +65,7 @@ export type IntakePageFileInput<Bytes extends Uint8Array = Uint8Array> = {
 export type IntakeMultiPageCaptureInput<Bytes extends Uint8Array = Uint8Array> = IntakePrivacyInput & {
   readonly requestId: unknown;
   readonly title?: unknown;
+  readonly learnerNote?: unknown;
   readonly extraction?: unknown;
   readonly deletionWatermark?: unknown;
   readonly pages: readonly IntakePageFileInput<Bytes>[];
@@ -166,6 +169,7 @@ export function parseMultipartIntakeForm(
     deletionWatermark: watermark,
     requestId: intakeFormText(form, 'requestId'),
     title: intakeFormText(form, 'title'),
+    learnerNote: intakeFormText(form, 'learnerNote'),
     extraction: intakeFormText(form, 'extraction'),
     purposePreset: intakeFormText(form, 'purposePreset'), expiresAt: intakeFormText(form, 'expiresAt'),
   };
@@ -234,6 +238,7 @@ export function buildHeaderIntakeInput(
       requestId,
       deletionWatermark: watermark,
       title: typeof headers['x-title'] === 'string' ? decodeLatin1Utf8(headers['x-title']) : undefined,
+      learnerNote: typeof headers['x-learner-note'] === 'string' ? decodeLatin1Utf8(headers['x-learner-note']) : undefined,
       filename: typeof headers['x-filename'] === 'string' ? decodeLatin1Utf8(headers['x-filename']) : undefined,
       declaredType: contentType,
       extraction: headers['x-intake-extraction'],
@@ -265,6 +270,7 @@ export function prepareIntakeCapture<Detected extends DetectedDocument>(
   }
   const name = filename || '材料原件';
   const title = intakeTitle(input.title, name.replace(/\.[^.]+$/, '') || '材料原件');
+  const learnerNote = parseLearnerNote(input.learnerNote);
   const sha256 = deps.sha256(input.bytes);
   let original: IntakeOriginal;
   try {
@@ -273,7 +279,16 @@ export function prepareIntakeCapture<Detected extends DetectedDocument>(
   } catch (error) {
     throw new RequestError(400, error instanceof Error ? error.message : '交入材料无效。');
   }
-  return { requestId, materialId, deletionWatermark, detected, title, original, ...privacy };
+  return { requestId, materialId, deletionWatermark, detected, title, ...learnerNote, original, ...privacy };
+}
+
+function parseLearnerNote(value: unknown): { readonly learnerNote?: string } {
+  if (value === undefined) return {};
+  try {
+    return { learnerNote: learnerNoteText(value) };
+  } catch (error) {
+    throw new RequestError(400, error instanceof Error ? error.message : '学习者备注无效。');
+  }
 }
 
 type PhotoPageDeps<Detected extends DetectedDocument> = {
@@ -342,6 +357,7 @@ export function prepareIntakeMultiPageCapture<Detected extends DetectedDocument,
   const firstOriginal = pages[0]!.original;
   const baseName = firstOriginal.name.replace(/\.[^.]+$/, '') || '多页试卷';
   const title = intakeTitle(input.title, pages.length > 1 ? `${baseName}（共 ${pages.length} 页）` : baseName);
+  const learnerNote = parseLearnerNote(input.learnerNote);
   try {
     materialFact.schema.parse({ title, text: '原件' });
   } catch (error) {
@@ -349,7 +365,7 @@ export function prepareIntakeMultiPageCapture<Detected extends DetectedDocument,
   }
   const { page: _firstPage, ...coverOriginal } = firstOriginal;
   return {
-    requestId, materialId, deletionWatermark, title, ...privacy,
+    requestId, materialId, deletionWatermark, title, ...learnerNote, ...privacy,
     original: coverOriginal as IntakeOriginal,
     originals: pages.map(item => item.original),
     pages,
@@ -361,10 +377,12 @@ export function matchesMultiPageCaptureReplay(
   originals: readonly IntakePageOriginal[],
   title: string,
   requested: 'local' | 'mineru' | 'vision_llm',
+  learnerNote?: string,
 ): boolean {
   const priorPages: readonly IntakePageOriginal[] = prior.originals && prior.originals.length > 0
     ? prior.originals
     : [{ ...prior.original, mediaType: prior.original.mediaType as IntakeOriginal['mediaType'], page: 1 }];
+  if ((prior.learnerNote ?? undefined) !== learnerNote) return false;
   if (prior.title !== title || (prior.requestedExtraction ?? 'local') !== requested || priorPages.length !== originals.length) return false;
   return originals.every((page, index) => {
     const existing = priorPages[index]!;
@@ -455,9 +473,11 @@ export function matchesCaptureReplay(
   title: string,
   mediaType: string,
   requested: 'local' | 'mineru' | 'vision_llm',
+  learnerNote?: string,
 ): boolean {
   return (
     (prior.originals?.length ?? 1) === 1 &&
+    (prior.learnerNote ?? undefined) === learnerNote &&
     prior.original.sha256 === original.sha256 &&
     prior.original.size === original.size &&
     prior.original.name === original.name &&
@@ -491,7 +511,9 @@ export function projectIntakeFacts(
   const material = materialFact.schema.parse(materialValue);
   const document = intakeDocument(documentValue);
   if (document.materialId.toString() !== materialId) throw new RequestError(404, '这份材料的交入记录不匹配。');
-  return projectIntakeMetadata(document, material, documentRev, documentPurpose);
+  const metadata = projectIntakeMetadata(document, material, documentRev, documentPurpose);
+  // The learner's verbatim note rides on the capture-owned document fact; expose it explicitly.
+  return document.learnerNote === undefined ? metadata : { ...metadata, learnerNote: document.learnerNote };
 }
 
 const intakeEraseCommands = [

@@ -31,7 +31,7 @@ describe('commute-capsule (calm 5-min spoken briefing)', () => {
     expect(allSpoken).not.toContain('盲答停顿');
     expect(allSpoken).toContain('电荷守恒');
     expect(allSpoken).not.toContain('已撤回规则');
-    expect(verbalizeToSpokenChinese('$\\frac{a}{b} + \\sqrt{x^2} \\leq \\pi$')).toContain('除以');
+    expect(verbalizeToSpokenChinese('$\\frac{a}{b} + \\sqrt{x^2} \\leq \\pi$')).toContain('b 分之 a');
     expect(verbalizeToSpokenChinese('$\\frac{a}{b} + \\sqrt{x^2} \\leq \\pi$')).not.toMatch(/[$\\^]/);
   });
 

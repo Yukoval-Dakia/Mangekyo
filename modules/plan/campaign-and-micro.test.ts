@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { PlanRule } from './rules.ts';
-import { filterMicroActivities, resolveCampaignState } from './campaign-and-micro.ts';
+import { filterMicroActivities, projectPostExamAutopsy, resolveCampaignState } from './campaign-and-micro.ts';
 import { planToday } from './today.ts';
 import { applyMicroFilter, resolveTodayHostView, resolveTomorrowWarmupPreview } from './today-host-extras.ts';
 const exam: PlanRule = { kind: 'exam', date: '2026-12-01', scope: ['物理'], weights: [{ topic: '物理', weight: 100 }] };
@@ -39,4 +39,24 @@ it('preserves validated today warmup locks through 45min+ and one-hand micro fil
   const wrongZoneRule:PlanRule={kind:'lock',date:'2026-11-29',activityId:'paper@1',warmup:{timeZone:'UTC',open},};
   expect(applyMicroFilter([warmupCandidate], longView, [staleOpenRule])).toEqual([]);
   expect(applyMicroFilter([warmupCandidate], longView, [wrongZoneRule])).toEqual([]);
+});
+
+it('two-clock post-exam autopsy groups staggered returns, windows 48h from actual return, and gates exposure on consent', () => {
+  const examDates = [{ date: '2026-12-01', ref: 'exam:2026-12-01' }];
+  const receipts = [
+    { materialId: 'm1', returnedAt: '2026-12-02T09:00:00+08:00', teachingAuthorized: false },
+    { materialId: 'm2', returnedAt: '2026-12-03T15:00:00+08:00', teachingAuthorized: true },
+  ];
+  const correction = { id: 'correction:p@1', title: '物理卷 · 错题订正', minutes: 6, open: { kind: 'activity', id: 'p1', rev: 1 } };
+  const inWindow = projectPostExamAutopsy({ now: '2026-12-04T10:00:00+08:00', examDates, receipts, approvedCorrection: correction });
+  expect(inWindow).toMatchObject({ state: 'window', examDate: '2026-12-01', returnedCount: 2, exposure: 'consented' });
+  expect(inWindow.latestReturnedAt).toBe(new Date('2026-12-03T15:00:00+08:00').toISOString());
+  expect(inWindow.correction?.id).toBe('correction:p@1');
+  // save_only / no consent: zero OCR, zero grading, zero teaching exposure.
+  const saveOnly = projectPostExamAutopsy({ now: '2026-12-03T10:00:00+08:00', examDates, receipts: [receipts[0]!], approvedCorrection: correction });
+  expect(saveOnly).toMatchObject({ state: 'window', exposure: 'none', correction: null });
+  // 48h measured from the actual return (D+3), not the exam date: still open at exam+4d, closed after return+48h.
+  const late = projectPostExamAutopsy({ now: '2026-12-06T10:00:00+08:00', examDates, receipts, approvedCorrection: correction });
+  expect(late.state).toBe('archived');
+  expect(projectPostExamAutopsy({ now: '2026-12-04T10:00:00+08:00', examDates, receipts: [], approvedCorrection: correction }).state).toBe('none');
 });

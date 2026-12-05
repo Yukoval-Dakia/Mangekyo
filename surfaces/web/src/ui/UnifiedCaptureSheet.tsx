@@ -20,6 +20,12 @@ export interface UnifiedCaptureResult {
   readonly temporary?: TemporaryIntakeReceipt; readonly offlineQueued?: boolean; readonly sealedBox?: boolean;
 }
 
+type BatchReceipt = {
+  readonly state: 'stored-local' | 'synced';
+  readonly id?: string; readonly href?: string;
+  readonly pageCount: number; readonly note?: string; readonly title: string;
+};
+
 export interface UnifiedCaptureSheetProps {
   open?: boolean; embedded?: boolean; initialTitle?: string; initialSealedBox?: boolean;
   defaultPurpose?: IntakePurpose; onPurposeChange?: (purpose: IntakePurpose) => void;
@@ -53,7 +59,9 @@ export function UnifiedCaptureSheet({
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [temporaryText, setTemporaryText] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<BatchReceipt | null>(null);
   const reqRef = useRef<AbortController | null>(null);
+  const batchRef = useRef<{ fingerprint: string; id: string } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const camRef = useRef<HTMLInputElement>(null);
   const dragDepth = useRef(0);
@@ -101,33 +109,45 @@ export function UnifiedCaptureSheet({
     setError('');
     setNotice('');
     setTemporaryText(null);
+    setReceipt(null);
     const ctrl = new AbortController();
     reqRef.current = ctrl;
+    // The learner's verbatim note never mashes into the title: with files attached it rides
+    // as an explicit learnerNote field; the title stays neutral (explicit input or filename).
+    const note = files.length > 0 && trimmed && !LINK_RE.test(trimmed) ? trimmed.slice(0, 240) : undefined;
     const rawTitle = (showTitleInput ? title.trim() : '')
-      || (trimmed ? (LINK_RE.test(trimmed) ? trimmed.slice(0, 240) : trimmed.slice(0, 60)) : '')
+      || (files.length === 0 && trimmed ? (LINK_RE.test(trimmed) ? trimmed.slice(0, 240) : trimmed.slice(0, 60)) : '')
       || files[0]?.name.replace(/\.[^.]+$/, '') || '课后速记';
     const finalTitle = sealedBox && !rawTitle.startsWith('【考后封存】') ? `【考后封存】${rawTitle}` : rawTitle;
-    const id = submissionId();
+    // Stable batch identity: retrying an unchanged batch reuses the same requestId, so an
+    // interrupted upload can never duplicate the material; editing the draft starts a new batch.
+    const fingerprint = JSON.stringify([trimmed, finalTitle, files.map(f => [f.name, f.size, f.lastModified])]);
+    if (!batchRef.current || batchRef.current.fingerprint !== fingerprint) batchRef.current = { fingerprint, id: submissionId() };
+    const id = batchRef.current.id;
+    const finish = (result: UnifiedCaptureResult) => {
+      batchRef.current = null;
+      if (embedded) onSaved?.(result);
+    };
     try {
       if (!navigator.onLine) {
         if (effectivePurpose !== 'save_only') throw new Error('当前用途需要联网，请切为「仅保存」或连网后重试。');
         if (files.length > 1) {
           // Blind-Drop 离线拍卷：多页照片按页序合并进本机 outbox，连网后合并为一份试卷。
           if (!files.every(isPhoto)) throw new Error('离线多页合并仅支持照片。');
-          await enqueue({ kind: 'paper-capture', id, files });
+          await enqueue({ kind: 'paper-capture', id, files, ...(note ? { learnerNote: note } : {}), title: finalTitle });
           clearText();
           if (titleDraftKey) clearTitle();
           setFiles([]);
-          setNotice(`已离线保存 ${files.length} 页试卷照片，连网后自动合并交入。`);
-          onSaved?.({ id, offlineQueued: true, sealedBox });
+          setReceipt({ state: 'stored-local', pageCount: files.length, title: finalTitle, ...(note ? { note } : {}) });
+          finish({ id, offlineQueued: true, sealedBox });
           return;
         }
-        await (files[0] ? enqueue({ kind: 'file', id, title: finalTitle, file: files[0] }) : enqueue({ kind: 'material', id, title: finalTitle, text: trimmed }));
+        await (files[0] ? enqueue({ kind: 'file', id, title: finalTitle, file: files[0], ...(note ? { learnerNote: note } : {}) }) : enqueue({ kind: 'material', id, title: finalTitle, text: trimmed }));
         clearText();
         if (titleDraftKey) clearTitle();
         setFiles([]);
-        setNotice('已离线排队，连网后按「仅保存」自动交入。');
-        onSaved?.({ id, offlineQueued: true, sealedBox });
+        setReceipt({ state: 'stored-local', pageCount: files.length || 1, title: finalTitle, ...(note ? { note } : {}) });
+        finish({ id, offlineQueued: true, sealedBox });
         return;
       }
       const watermark = bindDeletionWatermark(id);
@@ -139,6 +159,7 @@ export function UnifiedCaptureSheet({
       form.set('requestId', id);
       form.set('deletionWatermark', watermark);
       form.set('title', finalTitle);
+      if (note) form.set('learnerNote', note);
       if (files.length > 1) for (const f of files) form.append('files', f);
       else form.set('file', files[0] ?? new File([trimmed], '交入文本.txt', { type: 'text/plain' }));
       const response = await fetch('/api/intake', { method: 'POST', body: form, signal: ctrl.signal });
@@ -157,12 +178,17 @@ export function UnifiedCaptureSheet({
         if (!value.shredded) throw new Error('临时销毁尚未确认。');
         setTemporaryText(value.text);
         setNotice('临时原件已销毁。');
-        onSaved?.({ temporary: value, sealedBox });
+        finish({ temporary: value, sealedBox });
+        if (!embedded) onSaved?.({ temporary: value, sealedBox });
       } else {
         if (!value.id) throw new Error('服务端没有返回材料编号。');
         const href = `/materials/saved/${encodeURIComponent(value.id)}`;
-        setNotice(sealedBox ? '已安心封存到私人目录，不评分、不触发后台分析。' : `「${value.title || finalTitle}」已收进材料库。`);
-        onSaved?.({ id: value.id, href, metadata: value, sealedBox });
+        // 22:30 batch receipt: stay calmly where the learner is; navigation only on explicit tap.
+        setReceipt({
+          state: 'synced', id: value.id, href, pageCount: files.length || 1,
+          title: value.title || finalTitle, ...(note ? { note } : {}),
+        });
+        finish({ id: value.id, href, metadata: value, sealedBox });
       }
     } catch (failure) {
       setError(formatLearnerError(failure, '交入尚未确认，草稿与附件已保留，请重试。'));
@@ -237,6 +263,24 @@ export function UnifiedCaptureSheet({
       )}
       {temporaryText !== null && (
         <Disclosure defaultOpen variant="card" summary="临时原件已销毁 · 本次识别结果"><p className="m3-capture-temp">{temporaryText || '本机没有识别出文字。'}</p></Disclosure>
+      )}
+      {receipt && (
+        <div className="m3-capture-receipt" role="status" aria-live="polite" data-state={receipt.state}>
+          <strong>{receipt.state === 'synced' ? '已同步' : '已存本机'}</strong>
+          <span className="m3-capture-receipt-copy">
+            {receipt.pageCount > 1 ? `${receipt.pageCount} 页` : '1 份'}「{receipt.title}」
+            {receipt.state === 'synced' ? '已收进材料库。' : '在这台设备上，连网后自动同步，可以放心锁屏。'}
+          </span>
+          {receipt.note && <span className="m3-capture-receipt-note">你的原话已存：{receipt.note}</span>}
+          <span className="m3-capture-receipt-actions">
+            {receipt.href && onNavigate && (
+              <Button variant="text" size="sm" onClick={() => { if (!embedded) onSaved?.({ ...(receipt.id ? { id: receipt.id } : {}), href: receipt.href!, sealedBox }); else onNavigate(receipt.href!); }}>
+                打开材料
+              </Button>
+            )}
+            <Button variant="text" size="sm" onClick={() => { setReceipt(null); if (!embedded) onClose?.(); }}>收好了</Button>
+          </span>
+        </div>
       )}
       {notice && <Banner tone="sage">{notice}</Banner>}
       {error && <Banner tone="danger">{error}</Banner>}
