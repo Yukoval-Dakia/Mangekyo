@@ -134,11 +134,11 @@ studioPgTest('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/ove
       expect(mem.weaknessSummary.priorityConcepts.map((row: any) => [row.conceptId, row.status, row.nextAction, row.uncorrectedErrorCount])).toEqual([[c2, 'weak', 'review_mistake', 1], [c1, 'fading', 'quick_paper', 0]]);
       expect(mem.weaknessSummary.priorityConcepts.find((row: any) => row.conceptId === c2)?.evidenceRefs[0]?.href).toBe(`/papers/${paperW}`);
 
-      const pulseHost = { python: { async derive(deriver: string, input: unknown) {
+      const pulseHost: NonNullable<Parameters<typeof openTransparency>[1]> = { python: { async derive(deriver: string, input: unknown) {
         const rows = ((input as { events?: { concept_ids: string[] }[] }).events ?? []).flatMap(ev => ev.concept_ids);
         return { kind: 'ok' as const, outcome: { kind: 'value' as const, value: { method_version: deriver.replace(/^learner\//, ''), state_vector: rows.map(concept_id => ({ state: 'known' as const, concept_id, item_novelty: 'transfer', representation: null, context: null, method: null, uncertainty: { kind: 'interval' as const, low: .1, high: .9 }, evidence_refs: [], r_now: concept_id === c1 ? .42 : .9 })) } } };
       } }, backtrace: () => async () => null };
-      const pulseWeak = ((await openTransparency(db, pulseHost as never).memoryOverview()) as any).weaknessSummary;
+      const pulseWeak = (await openTransparency(db, pulseHost).memoryOverview()).weaknessSummary;
       expect(pulseWeak.priorityConcepts.map((row: any) => [row.conceptId, row.retrievability])).toEqual(graph.nodes.filter((node: any) => pulseWeak.priorityConcepts.some((row: any) => row.conceptId === node.id)).map((node: any) => [node.id, node.mastery.retrievability]));
 
       await send('content.correctQuestion', 'revise-qw', { id: qw, expectedRev: 2, patch: { prompt: { block_id: 'p', anchor: 'x^3', replacement: 'x^4' } } }, 'learner', 'storage');

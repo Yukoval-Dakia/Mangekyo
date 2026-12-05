@@ -42,12 +42,12 @@ function readBoundWatermark(id: string): string {
   }
 }
 
-export function notifyQueueChanged() {
-  if (typeof window !== 'undefined') window.dispatchEvent(new Event(queueChanged));
+export function notifyQueueChanged(detail: unknown = null) {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(queueChanged, { detail }));
   if (typeof BroadcastChannel === 'undefined') return;
   try {
     const channel = new BroadcastChannel(queueChanged);
-    channel.postMessage(null);
+    channel.postMessage(detail);
     channel.close();
   } catch {
     // BroadcastChannel can fail in restricted contexts; same-tab event already dispatched.

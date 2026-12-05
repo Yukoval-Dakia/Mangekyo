@@ -10,7 +10,7 @@ import { failWork, readWork, type WorkRef } from '../../kernel/src/work/index.ts
 import { artifactActionRecord } from '../../modules/activity/artifact-action.ts';
 import type { AssessmentPublicationTarget } from '../../modules/activity/assessment-publication.ts';
 import { assessmentRelease, assessmentSubmission, formalAssessmentValue, type AssessmentRelease, type AssessmentRevisionRef, type AssessmentSubmission } from '../../modules/activity/assessment-values.ts';
-import { evaluateSentenceBreaks, qualifySentenceBreakAssessment, sentenceBreakEvaluator, sentenceBreakRelease, type SentenceBreakPublicationEvidence } from '../../modules/activity/sentence-break-assessment.ts';
+import { evaluateSentenceBreaks, qualifySentenceBreakAssessment, sentenceBreakRelease, sentenceBreakWitness, type SentenceBreakPublicationEvidence } from '../../modules/companion/sentence-break-assessment.ts';
 import slot from '../../modules/activity/slots/artifact-formal-assessment.ts';
 import { artifactMount } from '../../modules/content/artifact.ts';
 import { sentenceBreakQuestion, type Artifact } from '../../surfaces/shared/presentation/index.ts';
@@ -26,61 +26,42 @@ class ArtifactAssessmentInputUnavailable extends Error {}
 export type ReadArtifactAssessmentWitness = (target: AssessmentPublicationTarget, view: Artifact, predictionPrompt: string) => SentenceBreakPublicationEvidence | null | undefined;
 export function artifactAssessmentDigest(view: Artifact, predictionPrompt: string) { return createHash('sha256').update(canonicalJsonString({ view, predictionPrompt })).digest('hex'); }
 
-/** Built-in F30 chat check-question formalization witness for sentence-breaks@1 (zero env-module dependency). */
+function releaseFor(ref: AssessmentRevisionRef, view: Artifact, prompt: string, rules: unknown) {
+  const { itemId, slotId, breakpointIds } = sentenceBreakQuestion(view);
+  const digest = artifactAssessmentDigest(view, prompt);
+  if (Array.isArray(rules)) return sentenceBreakRelease(ref, itemId, slotId, breakpointIds, digest, rules);
+  if (!rules || typeof rules !== 'object' || !('alternatives' in rules) ||
+      Object.keys(rules).some(key => key !== 'alternatives' && key !== 'maxBreaks'))
+    throw new Error('断句规则须包含完整断法。');
+  const limit = 'maxBreaks' in rules ? rules.maxBreaks : undefined;
+  if (limit !== undefined && typeof limit !== 'number') throw new Error('断点上限须为正整数。');
+  return sentenceBreakRelease(ref, itemId, slotId, breakpointIds, digest, rules.alternatives,
+    limit === undefined ? {} : { maxBreaks: limit });
+}
+
+// Only the host can supply gold answers. Omit the generated mount id from the
+// lookup key, but bind the resulting witness to the actual mounted revision.
+export function sentenceBreakGoldKey(view: Artifact, prompt: string) {
+  return artifactAssessmentDigest({ ...view, id: 'sentence-break-gold' }, prompt);
+}
+
 export const defaultReadArtifactAssessmentWitness: ReadArtifactAssessmentWitness = (target, view, predictionPrompt) => {
   try {
-    const { itemId, slotId, breakpointIds } = sentenceBreakQuestion(view);
+    const { itemId } = sentenceBreakQuestion(view);
     if (itemId !== target.itemId) return null;
-    const rawAlts = (view as unknown as { sentenceBreaks?: unknown }).sentenceBreaks;
-    const alternatives = Array.isArray(rawAlts) && rawAlts.length === 2 ? rawAlts : null;
-    if (!alternatives) return null;
-    const release = sentenceBreakRelease(
-      target.releaseRef, itemId, slotId, breakpointIds, artifactAssessmentDigest(view, predictionPrompt), alternatives,
-    );
-    const [left, right] = (release.items[0]!.criteria[0]!.parameters as { alternatives: [string[], string[]] }).alternatives;
-    const leftOnly = left.find(id => !right.includes(id));
-    const rightOnly = right.find(id => !left.includes(id));
-    if (!leftOnly || !rightOnly) return null;
-    const mixed = breakpointIds.filter(id => id === leftOnly || id === rightOnly);
+    const registry = process.env.MANGEKYO_SENTENCE_BREAK_GOLD;
+    if (!registry) return null;
+    const gold = (JSON.parse(registry) as Record<string, { rules: unknown; partial: { ids: string[]; earned: number } | null }>)[sentenceBreakGoldKey(view, predictionPrompt)];
+    if (!gold || gold.partial === undefined) return null;
+    const release = releaseFor(target.releaseRef, view, predictionPrompt, gold.rules);
     const makeRef = (tag: string) => ({ id: factId(stableId('builtin-sb-witness', target.releaseRef.id, String(target.releaseRef.rev), itemId, tag)), rev: 1 as Revision });
-    const witnessRef = makeRef('witness');
-    const sampleSpecs = [
-      { kind: 'normal' as const, tag: 'left', ids: left },
-      { kind: 'alternative' as const, tag: 'right', ids: right },
-      { kind: 'partial' as const, tag: 'mixed', ids: mixed },
-      { kind: 'negative' as const, tag: 'empty', ids: [] as string[] },
-    ];
-    const samples = sampleSpecs.map(spec => {
-      const sampleRef = makeRef(spec.tag);
-      const submission = assessmentSubmission({
-        releaseRef: target.releaseRef,
-        submissionRef: sampleRef,
-        answers: [{ itemId, slotId, schemaVersion: release.items[0]!.slots[0]!.schemaVersion, path: '', value: { kind: 'structured', value: { kind: 'selection', ids: spec.ids } } }],
-      }, release);
-      return { sampleRef, submission, expected: evaluateSentenceBreaks(release, submission) };
-    });
-    return {
-      witness: {
-        ref: witnessRef,
-        origin: 'independent-solution',
-        releaseRef: target.releaseRef,
-        frozenItem: release.items[0]!,
-        requiredSampleRefs: samples.map(s => s.sampleRef),
-        requiredCoverage: sampleSpecs.map((spec, i) => ({
-          kind: spec.kind,
-          criterionId: release.items[0]!.criteria[0]!.criterionId,
-          sampleRef: samples[i]!.sampleRef,
-        })),
-      },
-      samples,
-    };
+    return sentenceBreakWitness(release, gold.partial, makeRef);
   } catch {
     return null;
   }
 };
 export function qualifyArtifactAssessment(releaseRef: AssessmentRevisionRef, view: Artifact, predictionPrompt: string, alternatives: unknown, readWitness?: ReadArtifactAssessmentWitness) {
-  const { itemId, slotId, breakpointIds } = sentenceBreakQuestion(view);
-  const release = sentenceBreakRelease(releaseRef, itemId, slotId, breakpointIds, artifactAssessmentDigest(view, predictionPrompt), alternatives);
+  const release = releaseFor(releaseRef, view, predictionPrompt, alternatives);
   return qualifySentenceBreakAssessment(release, target => readWitness?.(target, view, predictionPrompt), (witness, sample) => ({
     id: factId(stableId('sentence-break-verification', releaseRef.id, String(releaseRef.rev), witness.id, String(witness.rev), sample.id, String(sample.rev))), rev: 1 as Revision,
   }));

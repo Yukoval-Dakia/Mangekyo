@@ -716,6 +716,7 @@ export type IntakeHttpAdapter<Bytes extends Uint8Array> = {
   readonly original: (id: string) => Promise<{ readonly metadata: Pick<IntakeMetadata, 'original'>; readonly bytes: Bytes }>;
   readonly originalPage?: (id: string, page: number) => Promise<{ readonly original: Pick<IntakeOriginal, 'name' | 'mediaType'>; readonly bytes: Bytes }>;
   readonly capture: (input: Omit<IntakeCaptureInput, 'bytes'> & { readonly bytes: Bytes }) => Promise<unknown>;
+  readonly captureMultipart?: IntakeHttpAdapter<Bytes>['capture'];
   readonly capturePages?: (input: IntakeMultiPageCaptureInput<Bytes>) => Promise<unknown>;
   readonly appendPages?: (input: IntakeAppendPagesInput<Bytes>) => Promise<unknown>;
   readonly paperReturn: (
@@ -806,7 +807,7 @@ export async function dispatchIntakeHttp<Bytes extends Uint8Array>(
           const upload = { ...parsed.fields, bytes: adapter.fromArrayBuffer(await parsed.file.arrayBuffer()) };
           result = parsed.kind === 'paper-return'
             ? await adapter.paperReturn({ ...upload, ...parsed.paperFields })
-            : await adapter.capture({ ...upload, signal });
+            : await (adapter.captureMultipart ?? adapter.capture)({ ...upload, signal });
         }
       } else {
         const requestId = requireHeaderRequestId(adapter.headers);

@@ -11,6 +11,7 @@ import { nextIsoDay } from '../shared/format-time';
 import { citeToCompanionDrawer } from '../shell/AppShell';
 import { Banner, Button, CalmEmptyCard, Chip, ConnectedGroup, Disclosure, DurableJobProgressBar, LoadingIndicator, SegmentedList, SurfaceCard, type ConnectedOption } from '../ui';
 import { TodayCoPilotPanel } from './TodayCoPilotPanel';
+import { ExamTaperSection } from './ExamTaperToday';
 import { FocusRoomCard, FocusTaskCard, ReadyMemorizeItem, ReadyTaskItem, ResumeCard, TodayEmptyStart } from './TodayTasks';
 import {
   formatDayLabel, isConceptCandidate, kindLabel, todayParams,
@@ -146,6 +147,7 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
   const authoringTodayLockRef = useRef(false);
   const lastVisitRef = useRef(remembered('today-last-open'));
   const frictionTimestampsRef = useRef<number[]>([]);
+  const todayBodyFocus = useRef<HTMLDivElement>(null);
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
   useEffect(() => {
@@ -457,6 +459,9 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
       )}
 
       <div className="tv2-body m3-calm-crossfade" data-roam={roamActive ? 'true' : 'false'}>
+        {/* 考前 72h 渐隐卡与杂念卸载笺内联在常规面板顶部，不吞并口袋小抄/通勤音频/作业清场/风暴保护。 */}
+        <ExamTaperSection mode={mode} {...(duration ? { duration } : {})} {...(onNavigate ? { onNavigate } : {})} onFocusToday={() => todayBodyFocus.current?.focus()} />
+        <div tabIndex={-1} ref={todayBodyFocus} className="tv2-today-focus-anchor" aria-hidden="true" />
         {plan.resting ? (
           <SurfaceCard as="section" tone="low" className="tv2-focus" aria-label="今天休息">
             <h2>今晚先休息</h2>

@@ -102,19 +102,7 @@ describe('GenUI 2.0 30-item cross-discipline benchmark & Zhejiang 6-subject skel
   });
 
   it('enforces Epiphany Contract: folds >2 sliders into presets, preserves detents, and requires skippable predictGate', () => {
-    const res = compileArtifact(
-      v2Plot(
-        'ep1',
-        '三参数测试',
-        'a*x + b + c',
-        [
-          { id: 'a', label: 'a', min: 0, max: 10, initial: 5, detents: [5, 2, 100] },
-          { id: 'b', label: 'b', min: -2, max: 2, initial: 0 },
-          { id: 'c', label: 'c', min: 0, max: 4, initial: 1 },
-        ],
-        { predictGate: { prompt: '猜一猜？' } },
-      ),
-    );
+    const res=compileArtifact(v2Plot('ep1','三参数测试','a*x + b + c',[{id:'a',label:'a',min:0,max:10,initial:5,detents:[5,2,100]},{id:'b',label:'b',min:-2,max:2,initial:0},{id:'c',label:'c',min:0,max:4,initial:1},],{predictGate:{prompt:'猜一猜？'}},),);
     expect(res.ok).toBe(true);
     if (!res.ok || res.view.version !== 2) return;
     const plot = res.view.sections[0].nodes[0];
@@ -145,12 +133,7 @@ describe('GenUI 2.0 30-item cross-discipline benchmark & Zhejiang 6-subject skel
     const badEval = compileArtifact(v2Canvas('sec4', '动态执行', '<div></div>', 'new Function("return 1")()'));
     expect(badEval.ok).toBe(false);
 
-    const badGraph = compileArtifact({
-      version: 2,
-      id: 'sec5',
-      title: '硬编码坐标',
-      sections: [{ id: 's', title: 's', nodes: [{ kind: 'graph', id: 'g', label: 'g', layout: 'dag', nodes: [{ id: 'n1', label: 'A', x: 10, y: 20 }], edges: [] }] }],
-    });
+    const badGraph=compileArtifact({version:2,id:'sec5',title:'硬编码坐标',sections:[{id:'s',title:'s',nodes:[{kind:'graph',id:'g',label:'g',layout:'dag',nodes:[{id:'n1',label:'A',x:10,y:20}],edges:[]}]}],});
     expect(badGraph.ok).toBe(false);
     if (!badGraph.ok) expect(badGraph.selfHeal.code).toBe('GRAPH_HARDCODED_COORDS');
     expect(MICRO_CANVAS_CSP).toContain("default-src 'none'");
@@ -173,18 +156,8 @@ describe('GenUI 2.0 30-item cross-discipline benchmark & Zhejiang 6-subject skel
     expect(() => parseTextbookBlockBody({ kind: 'interaction', view: { ...view, assessment_contract: [] } })).toThrow();
 
     // V2 publicAnswerControls projection (zero spoiler)
-    const v2QuestionView = {
-      version: 2,
-      id: 'q-v2',
-      revision: 'r1',
-      title: '临界角作答',
-      fallback: '求临界角',
-      capture: { slots: [{ id: 'theta_c', label: '临界角', kind: 'quantity' }] },
-      sections: [{ id: 's1', title: '图', layout: 'stack', nodes: [{ kind: 'text', id: 't1', text: '调节滑块后提交' }] }],
-    };
-    const controls = publicAnswerControls(v2QuestionView, '求临界角', [
-      { slotId: 'theta_c', schemaVersion: 'v1', fields: [{ path: '', kind: 'numeric' }] },
-    ]);
+    const v2QuestionView={version:2,id:'q-v2',revision:'r1',title:'临界角作答',fallback:'求临界角',capture:{slots:[{id:'theta_c',label:'临界角',kind:'quantity'}]},sections:[{id:'s1',title:'图',layout:'stack',nodes:[{kind:'text',id:'t1',text:'调节滑块后提交'}]}],};
+    const controls=publicAnswerControls(v2QuestionView,'求临界角',[{slotId:'theta_c',schemaVersion:'v1',fields:[{path:'',kind:'numeric'}]},]);
     expect(controls).toBeTruthy();
 
     // Safe math evaluator (zero eval)
@@ -193,24 +166,14 @@ describe('GenUI 2.0 30-item cross-discipline benchmark & Zhejiang 6-subject skel
     // Settings visualMode flow
     expect(normalizeVisualMode('simple')).toBe('simple');
     expect(normalizeVisualMode('off')).toBe('simple');
-    const saved = normalizeSaved({
-      providers: [{ id: 'p1', label: 'M', baseUrl: 'https://api.example.com/v1', model: 'gpt-5' }],
-      activeProviderId: 'p1',
-      allowSearch: true,
-      visualMode: 'simple',
-    });
+    const saved=normalizeSaved({providers:[{id:'p1',label:'M',baseUrl:'https://api.example.com/v1',model:'gpt-5'}],activeProviderId:'p1',allowSearch:true,visualMode:'simple',});
     const merged = mergeSettings(saved, { visualMode: 'rich' });
     expect(publicSettings(flatten(merged)).visualMode).toBe('rich');
   });
 
   it('blocks CSP override, forbidden HTML tags, math-expr prototype/stack crashes, and unsafe bridge payloads (R2 security)', () => {
     // 1. Custom permissive CSP is unconditionally overwritten with strict MICRO_CANVAS_CSP
-    const customCsp = compileArtifact({
-      version: 2,
-      id: 'r2-csp',
-      title: 'CSP override',
-      sections: [{ id: 's1', title: 's', nodes: [{ kind: 'micro_canvas', id: 'mc1', label: 'c', markup: '<svg></svg>', csp: 'default-src *' }] }],
-    });
+    const customCsp=compileArtifact({version:2,id:'r2-csp',title:'CSP override',sections:[{id:'s1',title:'s',nodes:[{kind:'micro_canvas',id:'mc1',label:'c',markup:'<svg></svg>',csp:'default-src *'}]}],});
     expect(customCsp.ok).toBe(true);
     if (customCsp.ok && customCsp.view.version === 2) {
       expect(customCsp.view.sections[0].nodes[0].csp).toBe(MICRO_CANVAS_CSP);

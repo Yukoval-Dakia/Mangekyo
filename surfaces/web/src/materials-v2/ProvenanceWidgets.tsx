@@ -1,5 +1,7 @@
 import { Message } from '../message';
+import { QuestionStructureView, isQuestionStructure } from '../iqdb';
 import { isUlid } from '../shared/safe-values';
+import type { QuestionStructureWire } from '../iqdb';
 import { Button, Disclosure } from '../ui';
 
 export function CiteIcon() {
@@ -18,7 +20,7 @@ export function RefreshIcon() {
       <path d="M20 6v5h-5" />
       <path d="M20 11a8 8 0 0 0-15.5-3" />
       <path d="M4 18v-5h5" />
-      <path d="M4 13a8 8 0 0 0 15.5 3" />
+      <path d="M4 15a8 8 0 0 0 15.5 3" />
     </svg>
   );
 }
@@ -39,12 +41,29 @@ export function ViewProvenanceLink({
   );
 }
 
-export function PromptDisclosure({ prompt }: { readonly prompt: string | null | undefined }) {
-  if (!prompt) return null;
+export function QuestionBody({ prompt, structure }: { readonly prompt: string | null | undefined; readonly structure?: unknown }) {
+  if (isQuestionStructure(structure)) return <QuestionStructureView structure={structure} />;
+  return <Message text={prompt ?? ''} />;
+}
+
+export function PromptDisclosure({
+  prompt,
+  structure,
+  summary,
+}: {
+  readonly prompt: string | null | undefined;
+  readonly structure?: QuestionStructureWire | undefined;
+  readonly summary?: string | undefined;
+}) {
+  if (!prompt && !structure) return null;
+  const structured = structure !== undefined;
   return (
-    <Disclosure variant="card" lazy className="mv2-prompt-details" summary="查看题面">
+    <Disclosure variant="card" lazy className="mv2-prompt-details" summary={structured ? `查看题面${structure.parts.length ? ` · ${structure.parts.length} 小问` : ''}` : '查看题面'}>
       <div className="mv2-prompt-body">
-        <Message text={prompt} />
+        {summary && structured && structure.parts.length > 0 ? (
+          <p className="mv2-compound-summary">{summary}</p>
+        ) : null}
+        <QuestionBody prompt={prompt} structure={structure} />
       </div>
     </Disclosure>
   );

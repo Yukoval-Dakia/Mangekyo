@@ -21,6 +21,14 @@ it('unwraps single-slot structured trace rows and evaluates kind=trace in multi-
   expect(evaluateBankCriterion(item, item.criteria[0]!, submission)).toMatchObject({ state: 'scored', earned: 4 });
 });
 
+it('keeps the written numeric spelling through grading while strict numbers stay numbers', () => {
+  const paper = workbookPaper({ ...workbookDraft({ title: '数字卷', questions: [{ id: 'q1', kind: 'numeric', prompt: '写出 1.5', answer: 1.5, tolerance: 0 }] }), savedAt: '2026-12-05T00:00:00.000Z' });
+  expect(gradeWorkbook(paper, { q1: '1.500' })).toMatchObject({ answers: { q1: '1.500' }, feedback: [{ result: 'correct', answer: '1.500' }] });
+  expect(gradeWorkbook(paper, { q1: '2.40×10^-2' }).feedback[0]).toMatchObject({ result: 'incorrect', answer: '2.40×10^-2' });
+  expect(gradeWorkbook(paper, { q1: '1.5' }).answers).toEqual({ q1: 1.5 });
+  expect(() => gradeWorkbook(paper, { q1: '1.5 m' })).toThrow('需要一个数字');
+});
+
 it('retains a pinned question alongside a copied question through paper readback', () => {
   const sourceQuestionRef = { id: '01KFS4AAA00000000000000001', rev: 2 };
   const copy = { kind: 'exact', prompt: '求均速。', answers: ['45'] };

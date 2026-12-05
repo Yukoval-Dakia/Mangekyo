@@ -3,7 +3,7 @@ import {
   derivationId, listFactIds, parseManifest, readEffectiveDerivation, readSlotStatus, revalidateManifest, storeSettledValue,
   type Db, type FactId, type Manifest, type ModelCompetitionOutputV1, type ReadTransaction, type Revision,
 } from '../../kernel/src/host-api.ts';
-import { projectFaultPatterns, type FaultBacktraceMistakeSource, type FaultMistakeCrystalSource, type FaultPatternProjection } from '../../modules/activity/fault-pattern.ts';
+import { projectFaultPatterns, type FaultBacktraceMistakeSource, type FaultMistakeCrystalSource, type FaultPatternProjection } from '../../modules/companion/fault-pattern.ts';
 import { helpExposureType } from '../../modules/activity/help-exposure-values.ts';
 import { storagePurpose } from '../../modules/activity/library-values.ts';
 import { workbookAttemptType } from '../../modules/activity/workbook-values.ts';

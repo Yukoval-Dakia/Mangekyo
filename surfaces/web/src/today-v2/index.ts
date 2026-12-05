@@ -1,6 +1,4 @@
 export {
-  TodaySurface,
-  TodaySurface as default,
   kindLabel,
   type CandidateKind,
   type CompanionCitation,
@@ -17,13 +15,17 @@ export {
   type TodayPlanV2,
   type TodaySurfaceProps,
 } from './TodaySurface';
+export { TodaySurface, TodaySurface as default } from './TodaySurface';
+export { ExamTaperSection } from './ExamTaperToday';
+export { ExamTaperCard, type ExamTaperCardData } from './ExamTaperCard';
+export { WorryDumpPad } from './WorryDumpPad';
 
-export {
-  IntakeSurface,
-  type IntakeFeedEntry,
-  type IntakePurpose,
-  type IntakeStatus,
-  type IntakeSurfaceProps,
+// IntakeSurface 仅类型再导出：组件本体由 main.tsx 懒加载，避免静态打入主 chunk。
+export type {
+  IntakeFeedEntry,
+  IntakePurpose,
+  IntakeStatus,
+  IntakeSurfaceProps,
 } from './IntakeSurface';
 
 export { type ResumeBreadcrumbSnapshot } from './today-types';

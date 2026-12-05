@@ -3,6 +3,7 @@ import type { PythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import type { Db, DeclarationSurface, DurableJobManager } from '../../kernel/src/host-api.ts';
 import {
   createClassroomWorkbookRoutePack,
+  registerBlindDropRoutes,
   type openCapturePapers,
   type openLibrary,
   type openPractice,
@@ -110,6 +111,7 @@ export function serve(
       ...(student.maintenance ? { maintenance: student.maintenance } : {}),
       ...(student.jobs ? { jobs: student.jobs } : {}),
     }),
+    kit => registerBlindDropRoutes(kit, student.intake, db),
     createClassroomWorkbookRoutePack({
       db,
       classrooms: studio.classrooms,

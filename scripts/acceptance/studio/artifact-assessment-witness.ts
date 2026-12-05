@@ -1,5 +1,5 @@
 import { factId, type Revision } from '../../../kernel/src/declarations/ids.ts';
-import { sentenceBreakRelease } from '../../../modules/activity/sentence-break-assessment.ts';
+import { sentenceBreakRelease } from '../../../modules/companion/sentence-break-assessment.ts';
 import { artifactAssessmentDigest, type ReadArtifactAssessmentWitness } from '../artifact-assessment.ts';
 import { stableId } from '../identity.ts';
 

@@ -1,4 +1,5 @@
-import { defineCommand } from '@mangekyo/kernel';
+import { reviewRevision } from '../workbook-review-values.ts';
+import { defineCommand, factId } from '@mangekyo/kernel';
 import { vocabCuePurpose } from '../vocab-cue.ts';
 import { vocabRehearsal, vocabRehearsalId, vocabRehearsalType, vocabRehearsed } from '../vocab-rehearsal.ts';
 import { studyMarkType } from '../study-mark.ts';
@@ -10,7 +11,7 @@ export default defineCommand({
   requiredPurpose: vocabCuePurpose,
   schema: { parse: vocabRehearsal },
   async write(ctx, input) {
-    const fact = await ctx.read.fact(input.cueId as never, { mode: 'pinned', rev: input.cueRev as never });
+    const fact = await ctx.read.fact(factId(input.cueId), { mode: 'pinned', rev: reviewRevision(input.cueRev) });
     if (fact.type !== studyMarkType) throw new Error('这条回看的学习依据已变化。');
     const mark = (fact.value as { kind: string; materialId?: string; paperId?: string });
     if ((mark.kind === 'material' ? mark.materialId : mark.paperId) !== input.materialId) throw new Error('这条回看的学习依据已变化。');

@@ -272,14 +272,111 @@
   }
   .wbv2-shared-toggle:hover { background: var(--secondary-container); color: var(--on-secondary-container); }
   .wbv2-shared-body { display: grid; gap: 10px; font-size: var(--type-body); line-height: 1.72; }
+  .wbv2-shared[data-flash] { background: var(--tertiary-container); color: var(--on-tertiary-container); transition: background-color var(--dur-effects-default) var(--motion-effects-default); }
   .wbv2-shared-subtitle { margin: 0 0 4px; font-size: var(--type-body-sm); font-weight: 660; color: var(--on-surface-variant); }
   .wbv2-shared-text p { margin: 0 0 8px; }
   .wbv2-shared-text p:last-child { margin-bottom: 0; }
   .wbv2-split-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-items: start; }
   .wbv2-split-work { min-width: 0; }
+  /* ---------- 5b. 复合阅读大题「左文右题」工作区 ---------- */
+  .wbv2-reading { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
+  .wbv2-reading-passage { display: none; }
+  .wbv2-reading-work { min-width: 0; display: grid; gap: 14px; }
+  .wbv2-reading-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .wbv2-reading-nav {
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--shape-lg);
+    background: var(--surface-container-lowest);
+    padding: 12px 14px;
+    display: grid;
+    gap: 8px;
+  }
+  .wbv2-reading-nav-title { font-size: var(--type-meta); font-weight: 680; color: var(--on-surface-variant); }
+  .wbv2-reading-nav ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+  .wbv2-reading-jump {
+    width: 100%;
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    text-align: left;
+    border: 0;
+    border-radius: var(--shape-md);
+    background: var(--surface-container-low);
+    color: var(--on-surface);
+    padding: 8px 12px;
+    min-height: 40px;
+    font-size: var(--type-body-sm);
+    cursor: pointer;
+  }
+  .wbv2-reading-jump:hover { background: var(--secondary-container); color: var(--on-secondary-container); }
+  .wbv2-reading-jump.is-answered { box-shadow: inset 3px 0 0 var(--primary); }
+  .wbv2-reading-jump.is-correct { box-shadow: inset 3px 0 0 var(--primary); }
+  .wbv2-reading-jump.is-incorrect { box-shadow: inset 3px 0 0 var(--error); }
+  .wbv2-reading-jump.is-partial { box-shadow: inset 3px 0 0 var(--tertiary); }
+  .wbv2-reading-jump-label { flex: none; font-weight: 680; color: var(--tertiary); }
+  .wbv2-reading-jump-text { min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .wbv2-reading-drawer .iqdb-passage-paragraph { font-size: var(--type-body); line-height: var(--type-body-leading); }
+  .wbv2-consent {
+    display: flex; align-items: flex-start; gap: 10px; margin-top: 12px;
+    padding: 10px 12px; border-radius: var(--shape-md);
+    background: var(--surface-container-lowest); border: 1px solid var(--outline-variant);
+    font-size: var(--type-body-sm); line-height: var(--type-body-sm-leading); color: var(--on-surface);
+  }
+  .wbv2-consent input { margin-top: 3px; flex: none; accent-color: var(--primary); }
+  .wbv2-consent strong { font-weight: 660; }
+  .wbv2-pre-submit-card {
+    display: grid; gap: 12px; margin-bottom: 14px;
+    padding: 16px 18px; border-radius: var(--shape-lg);
+    background: var(--surface-container-lowest); border: 1px solid var(--outline-variant);
+    box-shadow: var(--elevation-2);
+  }
+  .wbv2-pre-submit-card header h3 { margin: 0 0 4px; font-size: var(--type-title-md); font-weight: 680; letter-spacing: var(--type-title-md-tracking); }
+  .wbv2-pre-submit-card header p { margin: 0; font-size: var(--type-body-sm); color: var(--on-surface-variant); }
+  .wbv2-pre-submit-card ul { margin: 0; padding-inline-start: 20px; display: grid; gap: 10px; font-size: var(--type-body); line-height: var(--type-body-leading); }
+  .wbv2-pre-submit-card li p { margin: 0; }
+  .wbv2-pre-submit-anchors { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .wbv2-pre-submit-anchors button, .wbv2-pre-submit-secondary {
+    border: 1px solid var(--outline-variant); border-radius: var(--shape-full);
+    background: var(--surface-container-low); color: var(--on-surface);
+    min-height: 36px; padding: 0 14px; font-size: var(--type-meta); font-weight: 640; cursor: pointer;
+  }
+  .wbv2-pre-submit-anchors button:hover { background: var(--secondary-container); color: var(--on-secondary-container); }
+  .wbv2-pre-submit-card footer { display: flex; gap: 10px; flex-wrap: wrap; }
+  .wbv2-pre-submit-primary {
+    border: 0; border-radius: var(--shape-full); background: var(--primary); color: var(--on-primary);
+    min-height: 40px; padding: 0 18px; font-size: var(--type-meta); font-weight: 660; cursor: pointer;
+  }
+  .wbv2-pre-submit-primary:hover { background: var(--primary-hover); }
+  .wbv2-material-anchors { display: grid; gap: 6px; margin-top: 10px; }
+  .wbv2-material-anchors-title { font-size: var(--type-meta); font-weight: 680; color: var(--on-surface-variant); }
+  .wbv2-material-anchors ul { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 8px; }
+  .wbv2-material-anchor {
+    display: inline-flex; align-items: baseline; gap: 4px; max-width: 100%;
+    border: 1px solid var(--outline-variant); border-radius: var(--shape-full);
+    background: var(--surface-container-lowest); color: var(--on-surface);
+    padding: 6px 12px; min-height: 36px; font-size: var(--type-body-sm); line-height: var(--type-body-sm-leading);
+    text-align: left; cursor: pointer; overflow-wrap: anywhere;
+  }
+  .wbv2-material-anchor:hover:not(:disabled) { background: var(--secondary-container); color: var(--on-secondary-container); border-color: var(--secondary); }
+  .wbv2-material-anchor:disabled { cursor: default; color: var(--on-surface-variant); }
+  .wbv2-material-anchor-mark { color: var(--tertiary); font-weight: 700; }
   @media (min-width: 840px) {
     .wbv2-shared-toggle { display: inline-flex; align-items: center; }
     .wbv2-split-grid { grid-template-columns: minmax(300px, 0.95fr) minmax(0, 1.05fr); gap: 22px; }
+    .wbv2-reading { grid-template-columns: minmax(300px, 0.95fr) minmax(0, 1.05fr); gap: 22px; }
+    .wbv2-reading-passage {
+      display: block;
+      position: sticky;
+      top: calc(var(--top-bar-height) + 14px);
+      max-height: calc(100dvh - var(--top-bar-height) - 96px);
+      overflow-y: auto;
+      padding: 16px 18px;
+      border-radius: var(--shape-lg);
+      background: var(--surface-container-lowest);
+      border: 1px solid var(--outline-variant);
+      scrollbar-width: thin;
+    }
+    .wbv2-reading-open { display: none; }
     .wbv2-split-passage {
       position: sticky;
       top: calc(var(--top-bar-height) + 14px);
@@ -295,6 +392,32 @@
   .wbv2-bank-slots { margin-top: 14px; display: grid; gap: 12px; }
   .wbv2-bank-slot-label { display: grid; gap: 6px; font-size: var(--type-body-sm); font-weight: 620; color: var(--on-surface-variant); }
   .wbv2-bank-slot-numeric { display: grid; grid-template-columns: minmax(0, 1fr) minmax(100px, 0.42fr); gap: 8px; }
+  .wbv2-topology { display: grid; gap: 8px; min-width: 0; max-width: var(--measure-reading); }
+  .wbv2-topology-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .wbv2-topology-canvas {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 3 / 2;
+    max-height: 20rem;
+    background: var(--surface-container-lowest);
+    outline: 1px solid var(--outline-variant);
+    border-radius: var(--shape-sm);
+    color: var(--on-surface);
+  }
+  .wbv2-topology-canvas[tabindex] { cursor: crosshair; }
+  .wbv2-topology-canvas:focus-visible { outline: 2px solid var(--primary); }
+  .wbv2-topology-canvas line, .wbv2-topology-grid, .wbv2-topology-cursor { vector-effect: non-scaling-stroke; }
+  .wbv2-topology-grid { fill: none; stroke: var(--outline-variant); }
+  .wbv2-topology-template { stroke: var(--on-surface-variant); stroke-width: 1.5; }
+  .wbv2-topology-answer { stroke: var(--primary); stroke-width: 2.5; }
+  .wbv2-topology-answer[data-dashed="true"] { stroke-dasharray: 6 4; }
+  .wbv2-topology-answer[data-editing="true"] { stroke: var(--outline); }
+  .wbv2-topology-point { fill: var(--primary); }
+  .wbv2-topology-cursor { fill: none; stroke: var(--primary); }
+  .wbv2-topology-canvas text { fill: currentColor; font-size: 4px; }
+  .wbv2-topology-segments { margin: 0; padding-inline-start: 24px; }
+  .wbv2-topology-segments li { padding-block: 4px; }
 
   .wbv2-answer textarea,
   .wbv2-answer input[type="text"],
@@ -582,6 +705,8 @@
   .wbv2-review-attach .gone { aspect-ratio: 4 / 3; display: grid; place-items: center; color: var(--on-surface-variant); font-size: var(--type-meta); text-align: center; padding: 8px; }
 
   .wbv2-variant { display: grid; gap: 8px; }
+  .wbv2-variant-reveal { padding: 0; min-height: 36px; font-size: var(--type-meta); color: var(--on-surface-variant); }
+  .wbv2-variant-reveal:hover { color: var(--primary); }
   .wbv2-variant-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .wbv2-variant-status {
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap;

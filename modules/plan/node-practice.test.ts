@@ -8,42 +8,16 @@ const q = (questionRef: string, o: Partial<NodePracticeCandidate> = {}): NodePra
 
 describe('selectQuestionsForConceptNode (F4 知识图谱节点一键抽题自测)', () => {
   it('prioritizes red-pen/wrong > S11 hinted-correct > unverified high-info > oldest independent review', () => {
-    const result = selectQuestionsForConceptNode({
-      node: baseNode, now: '2026-11-22T02:00:00Z', limit: 5,
-      candidates: [
-        q('q-stale-recent', { lastOutcome: 'correct', helpLevel: 'independent', lastAttemptedAt: '2026-11-20T00:00:00Z' }),
-        q('q-stale-old', { lastOutcome: 'correct', helpLevel: 'independent', lastAttemptedAt: '2026-10-01T00:00:00Z' }),
-        q('q-unverified-low', { informationGain: 0.2 }), q('q-unverified-high', { informationGain: 0.92 }),
-        q('q-hinted-ok', { lastOutcome: 'correct', helpLevel: 'hinted', lastAttemptedAt: '2026-11-21T00:00:00Z' }),
-        q('q-wrong', { lastOutcome: 'incorrect', helpLevel: 'independent', lastAttemptedAt: '2026-11-19T00:00:00Z' }),
-        q('q-red-pen', { lastOutcome: 'incorrect', helpLevel: 'independent', isRedPenError: true }),
-      ],
-    });
+    const result=selectQuestionsForConceptNode({node:baseNode,now:'2026-11-22T02:00:00Z',limit:5,candidates:[q('q-stale-recent',{lastOutcome:'correct',helpLevel:'independent',lastAttemptedAt:'2026-11-20T00:00:00Z'}),q('q-stale-old',{lastOutcome:'correct',helpLevel:'independent',lastAttemptedAt:'2026-10-01T00:00:00Z'}),q('q-unverified-low',{informationGain:0.2}),q('q-unverified-high',{informationGain:0.92}),q('q-hinted-ok',{lastOutcome:'correct',helpLevel:'hinted',lastAttemptedAt:'2026-11-21T00:00:00Z'}),q('q-wrong',{lastOutcome:'incorrect',helpLevel:'independent',lastAttemptedAt:'2026-11-19T00:00:00Z'}),q('q-red-pen',{lastOutcome:'incorrect',helpLevel:'independent',isRedPenError:true}),],});
     expect(result).toMatchObject({ kind: 'ready', title: '导数与单调性 · 节点自测', questionRefs: ['q-red-pen', 'q-wrong', 'q-hinted-ok', 'q-unverified-high', 'q-unverified-low'] });
     if (result.kind === 'ready') expect(result.basis.map(b => b.priority)).toEqual(['red-pen-error', 'unmastered-wrong', 'hinted-only-correct', 'unverified-high-info', 'unverified-high-info']);
 
-    const spaced = selectQuestionsForConceptNode({
-      node: { ...baseNode, masteryState: 'solid' },
-      candidates: [
-        q('q-recent', { lastOutcome: 'correct', helpLevel: 'independent', lastAttemptedAt: '2026-11-20T00:00:00Z' }),
-        q('q-oldest', { lastOutcome: 'correct', helpLevel: 'independent', lastAttemptedAt: '2026-10-01T00:00:00Z' }),
-        q('q-mid', { lastOutcome: 'correct', helpLevel: 'independent', lastAttemptedAt: '2026-11-01T00:00:00Z' }),
-      ],
-    });
+    const spaced=selectQuestionsForConceptNode({node:{...baseNode,masteryState:'solid'},candidates:[q('q-recent',{lastOutcome:'correct',helpLevel:'independent',lastAttemptedAt:'2026-11-20T00:00:00Z'}),q('q-oldest',{lastOutcome:'correct',helpLevel:'independent',lastAttemptedAt:'2026-10-01T00:00:00Z'}),q('q-mid',{lastOutcome:'correct',helpLevel:'independent',lastAttemptedAt:'2026-11-01T00:00:00Z'}),],});
     expect(spaced).toMatchObject({ kind: 'ready', questionRefs: ['q-oldest', 'q-mid', 'q-recent'] });
   });
 
   it('folds duplicate Cap 21 archetypes, respects S11 hinted-correct, and includes direct prerequisites only', () => {
-    const result = selectQuestionsForConceptNode({
-      node: baseNode,
-      candidates: [
-        q('q-arch1-wrong', { archetypeId: 'arch-1', lastOutcome: 'incorrect', helpLevel: 'independent' }),
-        q('q-arch1-variant', { archetypeId: 'arch-1', lastOutcome: 'partial', helpLevel: 'independent' }),
-        q('q-arch2-hinted', { archetypeId: 'arch-2', lastOutcome: 'correct', helpLevel: 'hinted' }),
-        q('q-prereq', { conceptId: 'concept-limit', archetypeId: 'arch-3', isRedPenError: true }),
-        q('q-unrelated', { conceptId: 'concept-other', isRedPenError: true }),
-      ],
-    });
+    const result=selectQuestionsForConceptNode({node:baseNode,candidates:[q('q-arch1-wrong',{archetypeId:'arch-1',lastOutcome:'incorrect',helpLevel:'independent'}),q('q-arch1-variant',{archetypeId:'arch-1',lastOutcome:'partial',helpLevel:'independent'}),q('q-arch2-hinted',{archetypeId:'arch-2',lastOutcome:'correct',helpLevel:'hinted'}),q('q-prereq',{conceptId:'concept-limit',archetypeId:'arch-3',isRedPenError:true}),q('q-unrelated',{conceptId:'concept-other',isRedPenError:true}),],});
     expect(result).toMatchObject({ kind: 'ready', questionRefs: ['q-prereq', 'q-arch1-wrong', 'q-arch2-hinted'] });
     if (result.kind !== 'ready') return;
     expect(result.basis.map(b => [b.questionRef, b.scope, b.priority])).toEqual([['q-prereq', 'prerequisite', 'red-pen-error'], ['q-arch1-wrong', 'target', 'unmastered-wrong'], ['q-arch2-hinted', 'target', 'hinted-only-correct']]);
@@ -55,7 +29,9 @@ describe('selectQuestionsForConceptNode (F4 知识图谱节点一键抽题自测
     expect(selectQuestionsForConceptNode({ node: freshNode, candidates: [q('q-ac-1')] })).toMatchObject({ kind: 'ready', questionRefs: ['q-ac-1'], reason: expect.stringContaining('已选取该知识点下的 1 道练习题') });
     expect(selectQuestionsForConceptNode({ node: freshNode, candidates: [q('q-ac-plain'), q('q-ac-red', { isRedPenError: true })] })).toMatchObject({ kind: 'ready', questionRefs: ['q-ac-red', 'q-ac-plain'], reason: expect.stringMatching(/已选取该知识点下的 2 道练习题.*1 道红笔错题/) });
     expect(selectQuestionsForConceptNode({ node: baseNode, candidates: [q('q-unrelated', { conceptId: 'concept-other' })] })).toEqual({ kind: 'empty', suggestedAction: 'start_classroom', reason: '该知识点尚未收录可自测题，建议先开 10 分钟微课或拍入相关练习。' });
-    expect(() => selectQuestionsForConceptNode({ node: { ...baseNode, masteryState: 'invalid' as never }, candidates: [] })).toThrow(/规划选项/);
+    const node = { ...baseNode };
+    Object.defineProperty(node, 'masteryState', { value: 'invalid' });
+    expect(() => selectQuestionsForConceptNode({ node, candidates: [] })).toThrow(/规划选项/);
     expect(() => selectQuestionsForConceptNode({ node: baseNode, limit: 6, candidates: [] })).toThrow(/超出范围/);
 
     const first = { ...q('part-1'), parentQuestionRef: 'parent', partOrder: 1 };

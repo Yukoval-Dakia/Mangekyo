@@ -2,6 +2,12 @@ import {useEffect, useRef, useState, type CSSProperties} from 'react';
 import {flushSync} from 'react-dom';
 import {api, ApiError} from './api';
 import {useVisibleDocument} from './workbook-presentation';
+import {PaperOverlayReview} from './workbook-v2/paper-overlay-review';
+
+export function IssuedPaperReview({issuanceId, runId}: {readonly issuanceId: string; readonly runId?: string}) {
+  return <PaperOverlayReview key={`${issuanceId}:${runId ?? ''}`} path={`/capture/papers/${encodeURIComponent(issuanceId)}/process`}
+    {...(runId ? {runId} : {})}/>;
+}
 
 type Presentation = {paper: {id: string; rev: number}; items: string[]; permit: string};
 export type IssuedPaper = {issuanceId: string; title: string; presentation: Presentation | null;

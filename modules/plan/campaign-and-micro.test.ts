@@ -21,38 +21,22 @@ it('projects tomorrowWarmup preview respecting paused state and <=3min eligibili
 
 it('preserves validated today warmup locks through 45min+ and one-hand micro filtering', () => {
   const open = { kind: 'activity' as const, id: '01ARZ3NDEKTSV4RRFFQ69G5FAV', rev: 1 };
-  const warmupCandidate = {
-    id: 'paper@1', kind: 'review' as const, input: 'write' as const, title: '单题自编热身', minutes: 3, topic: 'math',
-    open, durationBasis: '按每题约 3 分钟估算。', reason: '已保存自编练习', evidence: ['paper@1'], delayImpact: 'low',
-  };
-  const validRule: PlanRule = {
-    kind: 'lock', date: '2026-11-29', activityId: 'paper@1', warmup: { timeZone: 'Asia/Shanghai', open },
-  };
+  const warmupCandidate={id:'paper@1',kind:'review'as const,input:'write'as const,title:'单题自编热身',minutes:3,topic:'math',open,durationBasis:'按每题约 3 分钟估算。',reason:'已保存自编练习',evidence:['paper@1'],delayImpact:'low',};
+  const validRule:PlanRule={kind:'lock',date:'2026-11-29',activityId:'paper@1',warmup:{timeZone:'Asia/Shanghai',open},};
   const baseSettings = { now: '2026-11-29T02:00:00Z', timeZone: 'Asia/Shanghai', day: '2026-11-29' };
 
   const longView = resolveTodayHostView({ ...baseSettings, duration: '45min+' }, [validRule], [], []);
   const longCandidates = applyMicroFilter([warmupCandidate], longView, [validRule]);
   expect(longCandidates.map(c => c.id)).toEqual(['paper@1']);
-  expect(planToday({
-    now: baseSettings.now, timeZone: baseSettings.timeZone, duration: '45min+', includeBuiltinPacks: false,
-    rules: [validRule], candidates: longCandidates, constraints: { budget_min: null, locks: [], deadlines: [] },
-  }).warmup).toBe('paper@1');
+  expect(planToday({now:baseSettings.now,timeZone:baseSettings.timeZone,duration:'45min+',includeBuiltinPacks:false,rules:[validRule],candidates:longCandidates,constraints:{budget_min:null,locks:[],deadlines:[]},}).warmup).toBe('paper@1');
 
   const oneHandView = resolveTodayHostView({ ...baseSettings, mode: 'one-hand' }, [validRule], [], []);
   const oneHandCandidates = applyMicroFilter([warmupCandidate], oneHandView, [validRule]);
   expect(oneHandCandidates.map(c => c.id)).toEqual(['paper@1']);
-  expect(planToday({
-    now: baseSettings.now, timeZone: baseSettings.timeZone, mode: 'one-hand', includeBuiltinPacks: false,
-    rules: [validRule], candidates: oneHandCandidates, constraints: { budget_min: null, locks: [], deadlines: [] },
-  }).warmup).toBe('paper@1');
+  expect(planToday({now:baseSettings.now,timeZone:baseSettings.timeZone,mode:'one-hand',includeBuiltinPacks:false,rules:[validRule],candidates:oneHandCandidates,constraints:{budget_min:null,locks:[],deadlines:[]},}).warmup).toBe('paper@1');
 
-  const staleOpenRule: PlanRule = {
-    kind: 'lock', date: '2026-11-29', activityId: 'paper@1',
-    warmup: { timeZone: 'Asia/Shanghai', open: { ...open, rev: 2 } },
-  };
-  const wrongZoneRule: PlanRule = {
-    kind: 'lock', date: '2026-11-29', activityId: 'paper@1', warmup: { timeZone: 'UTC', open },
-  };
+  const staleOpenRule:PlanRule={kind:'lock',date:'2026-11-29',activityId:'paper@1',warmup:{timeZone:'Asia/Shanghai',open:{...open,rev:2}},};
+  const wrongZoneRule:PlanRule={kind:'lock',date:'2026-11-29',activityId:'paper@1',warmup:{timeZone:'UTC',open},};
   expect(applyMicroFilter([warmupCandidate], longView, [staleOpenRule])).toEqual([]);
   expect(applyMicroFilter([warmupCandidate], longView, [wrongZoneRule])).toEqual([]);
 });

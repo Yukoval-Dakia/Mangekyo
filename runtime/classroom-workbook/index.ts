@@ -1,4 +1,5 @@
 export * from './artifact-assessment.ts';
+export { registerBlindDropRoutes } from '../knowledge/blind-drop-route.ts';
 export * from './calc-artifacts.ts';
 export * from './capture-papers.ts';
 export * from './classroom.ts';

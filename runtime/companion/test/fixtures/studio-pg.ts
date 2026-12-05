@@ -89,14 +89,14 @@ export async function seedRubricAssessment(db: Db, {
 export function mutateFactAccess(db: Db, id: string | readonly string[], {
   purpose, retract = false, bumpEpoch = false,
 }: { purpose?: readonly string[]; retract?: boolean; bumpEpoch?: boolean }) {
-  const ids = Array.isArray(id) ? id : [id];
+  const ids = typeof id === 'string' ? [id] : id;
   return db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
     const sets = ['changed_tick=$2'];
-    const params: unknown[] = [studioLearner, tick, ids];
+    const params: (string | readonly string[])[] = [studioLearner, tick, ids];
     if (purpose) { params.push(purpose); sets.push(`purpose=$${params.length}`); }
     if (retract) sets.push('retracted_rev=current_rev');
     if (bumpEpoch) sets.push('access_epoch=access_epoch+1');
-    await tx.query(`UPDATE facts SET ${sets.join(', ')} WHERE learner_id=$1 AND id=ANY($3::text[])`, params as never);
+    await tx.query(`UPDATE facts SET ${sets.join(', ')} WHERE learner_id=$1 AND id=ANY($3::text[])`, params);
   }));
 }
 

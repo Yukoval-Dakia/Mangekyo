@@ -252,6 +252,7 @@ export function workbookBankReferenceIds(questions: unknown): string[] {
 }
 
 export async function runWorkbookBankSave(ports: {
+  partEdges?: (ids: readonly string[]) => Promise<Record<string, string>>;
   input: unknown; deletionWatermark: string; now: string; stableId: StableId; checks: WorkbookErrorChecks;
   assertUnburnedFact: (ids: readonly string[]) => Promise<void>;
   readRecordedCommand: (id: CommandId) => Promise<{ input: unknown } | null | undefined>;
@@ -265,13 +266,15 @@ export async function runWorkbookBankSave(ports: {
     prepareWorkbookBankInput(ports.input, ports.stableId, ports.checks);
   await ports.assertUnburnedFact(baseFactIds);
   const recorded = await ports.readRecordedCommand(key);
-  const previous = (recorded?.input as { input?: { savedAt?: string } } | undefined)?.input;
+  const previous = (recorded?.input as { input?: { savedAt?: string; bankDraft?: { partEdges?: JsonObject } } } | undefined)?.input;
   try {
     const refIds = workbookBankReferenceIds(questions);
     if (refIds.length) await ports.assertUnburnedFact(refIds);
+    const edges = previous ? previous.bankDraft?.partEdges : await ports.partEdges?.(refIds);
+    const draft = edges && Object.keys(edges).length ? { ...(bankDraft as JsonObject), partEdges: edges } : bankDraft;
     const receipt = await ports.saveCommand({
       id: key, type: saveWorkbookPaperCommand, deletionWatermark: ports.deletionWatermark,
-      input: { id: paperId, bankDraft, savedAt: previous?.savedAt ?? ports.now },
+      input: { id: paperId, bankDraft: draft, savedAt: previous?.savedAt ?? ports.now },
     });
     if (receipt.state !== 'done' || !receipt.wrote.some(ref => ref.id === paperId)) {
       ports.checks.fail(409, '试卷发放未完成。');
@@ -662,7 +665,7 @@ export async function runWorkbookSubmitTransaction(ports: {
       const recorded = data.preSubmitRevisions !== undefined ? await ports.readRecordedCommand(legacyCommand) : undefined;
       if (
         !sameWorkbookJson(existing.answers, graded.answers) ||
-        existing.assessmentConsent !== data.assessmentConsent ||
+        !sameWorkbookJson(existing.assessmentConsent ?? null, data.assessmentConsent ?? null) ||
         !sameWorkbookJson(existing.questionAttachments ?? null, data.questionAttachments ?? null) ||
         (data.preSubmitRevisions !== undefined && !sameRecordedSubmit(existing, recorded))
       ) {

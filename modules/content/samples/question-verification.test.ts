@@ -59,14 +59,7 @@ it('matches unordered ledger receipts to the sealed owner, step, method, and ful
   expect(settle(sealed, replay)).toMatchObject({ value: { status: 'ready', invocations: invocationIds } });
   expect(openReleaseContract).toBe(openQuestionForRelease);
   const [first, ...rest] = receipts;
-  const mismatches = [
-    [first!, ...rest.slice(1)],
-    [first!, first!, ...rest.slice(1)],
-    [{ ...first!, state: 'unknown' as const }, ...rest],
-    [{ ...first!, result: rest[0]!.result! }, ...rest],
-    [{ ...first!, ownerId: derivationId('01KFS4AAA00000000000000006') }, ...rest],
-    [{ ...first!, request: { ...first!.request, label: 'question-contract-validation' } }, ...rest],
-  ];
+  const mismatches=[[first!,...rest.slice(1)],[first!,first!,...rest.slice(1)],[{...first!,state:'unknown'as const},...rest],[{...first!,result:rest[0]!.result!},...rest],[{...first!,ownerId:derivationId('01KFS4AAA00000000000000006')},...rest],[{...first!,request:{...first!.request,label:'question-contract-validation'}},...rest],];
   for (const received of mismatches) expect(settle(sealed, received)).toMatchObject({ value: { status: 'needs-review' } });
   const unbound = { ...first!, result: { invocationId: invocationIds[0]!, result: { answerKey: '5' } } };
   expect(settle(sealed, [unbound, ...rest])).toMatchObject({ value: { status: 'needs-review' } });
@@ -81,24 +74,16 @@ it('matches unordered ledger receipts to the sealed owner, step, method, and ful
 
 it('accepts a gardening receipt without a verification module identity', () => {
   const question = { id, rev, type: 'content.asset', epoch };
-  const gardening = { methodVersion: questionMetaMethodVersion, question, metadata: question,
-    sources: [{ ref: 'statement', basis: question }] };
+  const gardening={methodVersion:questionMetaMethodVersion,question,metadata:question,sources:[{ref:'statement',basis:question}]};
   const request = { stepKey: 'garden', label: 'question-meta-gardening', input: { gardening } };
   const draft = { id, expectedRev: rev, append_metadata: null, basis: [], sticky: false };
   const sealed = { id: ownerId, plan: { kind: 'input' as const, data: { draft, gardening }, effects: [request] } };
-  const result = questionMetaEffectResult('gardening-invocation', {
-    solutions: [{ method: '直接相加', explanation: '把 2 和 3 相加。', source_ref: 'statement' }],
-  });
-  expect(settleQuestionMeta(sealed, [{ ownerId, request, state: 'done', result }])).toMatchObject({ value: {
-    gardening: { status: 'suggestions' }, solutions: [{ method: '直接相加', verification: 'unverified' }],
-  } });
+  const result=questionMetaEffectResult('gardening-invocation',{solutions:[{method:'直接相加',explanation:'把 2 和 3 相加。',source_ref:'statement'}],});
+  expect(settleQuestionMeta(sealed,[{ownerId,request,state:'done',result}])).toMatchObject({value:{gardening:{status:'suggestions'},solutions:[{method:'直接相加',verification:'unverified'}],}});
 });
 
 it('projects only designated prompt and known shared material and blocks unclassified inputs', async () => {
-  const material = fact(materialId, 'capture.source', { unit: { blocks: [
-    { id: 'material', parentId: null, body: { kind: 'capture', layer: 'material', status: 'known', text: 'PUBLIC PASSAGE' } },
-    { id: 'answer', parentId: null, body: { kind: 'capture', layer: 'reference-answer', status: 'known', text: 'SOURCE ANSWER SECRET' } },
-  ] } });
+  const material=fact(materialId,'capture.source',{unit:{blocks:[{id:'material',parentId:null,body:{kind:'capture',layer:'material',status:'known',text:'PUBLIC PASSAGE'}},{id:'answer',parentId:null,body:{kind:'capture',layer:'reference-answer',status:'known',text:'SOURCE ANSWER SECRET'}},]}});
   const shared = (blockId: string) => ({ id: 'shared', parentId: null, body: {
     kind: 'sharedMaterial', source: { fact: material.ref, type: material.type, anchor: { kind: 'block', blockId } },
   } });
@@ -136,8 +121,7 @@ it('pins the selected workspace entry and follows the version of its evidence', 
 
 it('reopens frozen bank question ancestry through an issued paper or submission', async () => {
   const leaf = { id: materialId, rev, epoch, type: 'capture.source' };
-  const paper = { materialId: null, questions: [{ kind: 'bank', sourceQuestionRef: { id, rev },
-    sourceAccessEpoch: epoch, sourceBasis: [leaf] }] };
+  const paper={materialId:null,questions:[{kind:'bank',sourceQuestionRef:{id,rev},sourceAccessEpoch:epoch,sourceBasis:[leaf]}]};
   const { kind, title, promptBlockId, blocks } = assessment;
   const original = fact(id, 'content.asset', { kind, title, promptBlockId, blocks });
   const source = fact(materialId, leaf.type, {});

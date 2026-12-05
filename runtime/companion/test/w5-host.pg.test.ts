@@ -1,15 +1,19 @@
 import { openLearningTools } from '../learning-tools.ts';
+import { openWorkspaceTools } from '../workspace-agent.ts';
 import { createLearningTurnAdapter as createLearningTurn } from '../../../executors/teaching/learning-tools.ts';
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
+import { defaultReadArtifactAssessmentWitness, sentenceBreakGoldKey } from '../../classroom-workbook/artifact-assessment.ts';
+import { validateArtifact } from '../../../surfaces/shared/presentation/index.ts';
 import { createCommandReadContext } from '../../../kernel/src/index.ts';
 import { requestWork } from '../../../kernel/src/work/index.ts';
-import { factId } from '../../../kernel/src/declarations/ids.ts';
+import { factId, type Tick } from '../../../kernel/src/declarations/ids.ts';
 import { presentationTool } from '../../../executors/teaching/workspace-tools.ts';
 import { builtInStudyMethodTemplateById, instantiateStudyMethodPlan, parseStudyMethodPlanInstance, parseStudyMethodTemplate } from '../../../modules/content/study-method-template.ts';
 import { summarizeRetentionReplay } from '../../../modules/learner/retention-replay.ts';
 import { listSatisfiedShadowComparisonKeys, readShadowCalibrationPkFromKeys } from '../../research/shadow-pk.ts';
 import { workbookAttemptType, workbookGradingVersion, workbookPaperType } from '../../../modules/activity/workbook-values.ts';
 import { calcOutputDigest, freezeCalcBindingsForMount } from '../../classroom-workbook/presentation-store.ts';
+import { enrichMountArgsWithCalcBindings, persistTurnCalcArtifacts } from '../../classroom-workbook/calc-artifacts.ts';
 import { stableId, studioHost, studioLearner } from '../../host-core/identity.ts';
 import { openClassrooms } from '../../classroom-workbook/classroom.ts';
 import { mountArtifact, turnArtifacts } from '../../classroom-workbook/presentation-store.ts';
@@ -54,7 +58,7 @@ studioPgTest('W5 host: study-method library, cross-template undo isolation, re-s
 
       const turn = stableId('g4', 'save-method'), confirmation = '请保存修订后的预测独立检验第二版';
       await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => seedFact(tx, tick, turn, 'activity.studyTurn', { sessionId: turn, parentId: null, caseId: 'companion', answer: confirmation, model: 'm', baseUrl: 'http://x' })));
-      const tools = openLearningTools({ db, turn, manageBeliefs: false, methodTemplates: true, workspace: { writes: () => [] } as never, maySend: () => true, authorize: async () => {}, authorizeRemote: async () => true, track: () => {}, trackRetention: () => {}, readContext: async () => undefined, onDelivered: () => {}, saveBelief: async () => '' });
+      const tools = openLearningTools({ db, turn, manageBeliefs: false, methodTemplates: true, workspace: openWorkspaceTools({ db, turn, prior: [], maySend: () => true, authorize: async () => {}, track: () => {} }), maySend: () => true, authorize: async () => {}, authorizeRemote: async () => true, track: () => {}, trackRetention: () => {}, readContext: async () => undefined, onDelivered: () => {}, saveBelief: async () => '' });
       const learning = createLearningTurn(tools, 'm');
       const found = await learning.registry.findTools('save_method_template');
       expect(found.matchedNames).toEqual(['save_method_template']);
@@ -107,19 +111,48 @@ studioPgTest('W5 host: calc bindings enforce teaching purpose, deduplicate share
     expect(await calcOutputDigest({ media: 'series_json', points: [1, 2], note: undefined })).toBe(await calcOutputDigest({ media: 'series_json', points: [1, 2] }));
     const sourceId = factId(stableId('w5calc', 'source')), calcData = { media: 'series_json', points: [1, 2, 3] }, digest = await calcOutputDigest(calcData);
     await db.tx({ learner: studioLearner }, (tx: any) => tx.withLearnerWrite((tick: any) => seedFact(tx, tick, sourceId, 'content.calcOutput', calcData, ['teaching', 'storage'])));
-    const view = { version: 1, id: 'v1', revision: 'r1', title: '图', fallback: '图 @calc_speed 和 @calc_copy。', sections: [{ id: 's1', title: '段', layout: 'stack', nodes: [{ kind: 'text', id: 'n1', text: '曲线 @calc_speed 与 @calc_copy。' }] }] };
+    const view: Parameters<typeof freezeCalcBindingsForMount>[1] = { version: 1, id: 'v1', revision: 'r1', title: '图', fallback: '图 @calc_speed 和 @calc_copy。', sections: [{ id: 's1', title: '段', layout: 'stack', nodes: [{ kind: 'text', id: 'n1', text: '曲线 @calc_speed 与 @calc_copy。' }] }] };
     const binding = (overrides: Record<string, unknown> = {}) => ({ handle: '@calc_speed', artifactId: sourceId, artifactRev: 1, outputSha256: digest, producer: 'python_calculation_sandbox', mediaKind: 'series_json', frozenAtIso: '2026-01-01T00:00:00.000Z', ...overrides });
     const dualBindings = [binding(), binding({ handle: '@calc_copy' })];
-    await expect(db.snapshot({ learner: studioLearner }, (tx: any) => freezeCalcBindingsForMount(createCommandReadContext(tx, 'teaching'), view as never, [binding({ seriesSummary: { pointCount: 3, answer: '42' } }), binding({ handle: '@calc_copy' })]))).rejects.toMatchObject({ name: 'CalcArtifactSpoilerError' });
+    await expect(db.snapshot({ learner: studioLearner }, tx => freezeCalcBindingsForMount(createCommandReadContext(tx, 'teaching'), view, [binding({ seriesSummary: { pointCount: 3, answer: '42' } }), binding({ handle: '@calc_copy' })]))).rejects.toMatchObject({ name: 'CalcArtifactSpoilerError' });
 
     const t1 = stableId('w5calc', 't1');
     await db.tx({ learner: studioLearner }, (tx: any) => tx.withLearnerWrite((tick: any) => seedStudioTurn(tx, tick, t1, stableId('w5calc', 'fb'), { sessionId: t1, parentId: null, answer: 'x' }, {})));
     const check = (async () => {}) as any, authorize = async () => ({ version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: '1', inputs: [] }) as any, args = { view, calcBindings: dualBindings };
     expect(await mountArtifact(db, t1, 1, { ...args, calcBindings: [] }, authorize)).toMatchObject({ code: 'invalid_args' });
+    const fit = { ...view, title: '实验数据拟合', fallback: '测量结果', sections: [
+      { id: 's1', title: '结果', layout: 'stack', nodes: [{ kind: 'text', id: 'n1', text: '描点图' }] },
+    ] };
+    expect(await mountArtifact(db, t1, 2, { view: fit }, authorize)).toMatchObject({ code: 'invalid_args' });
+    expect(await mountArtifact(db, t1, 2, { ...args, predictionPrompt: 'NE555 输出什么电平？' }, authorize))
+      .toMatchObject({ code: 'invalid_args' });
+    const [series] = await persistTurnCalcArtifacts(db, t1, 1, [{ name: 'fit.json', value: '[1, 2, 3]' }]);
+    const calculated = enrichMountArgsWithCalcBindings({ view: { ...fit, fallback: series!.handle } }, new Map([[series!.handle, series!]]));
+    expect(await mountArtifact(db, t1, 2, calculated, authorize)).toMatchObject({ state: 'done' });
     const mounted = await mountArtifact(db, t1, 3, args, authorize);
     expect(mounted).toMatchObject({ state: 'done' });
     const mountId = (mounted as any).mountId as string, read = () => db.snapshot({ learner: studioLearner }, (tx: any) => turnArtifacts(tx, t1, t1, check));
     expect((await read()).snapshots.find((row: any) => row.mountId === mountId)?.calcVerification).toMatchObject({ status: 'exact', preservedFrozen: true });
+
+    const prompt = '哪里停顿？';
+    const checked = validateArtifact({
+      version: 1, id: 'work-passage', revision: 'passage-r1', title: '断句', fallback: prompt,
+      sections: [{ id: 'passage', layout: 'stack', title: '原文', nodes: [
+        { kind: 'selection', id: 'breaks', label: '断点', layout: 'passage', selected: [], tail: '而笑',
+          items: ['有客', '至门', '主人', '问之'].map((label, i) => ({ id: `gap-${i}`, label })) },
+        { kind: 'action', id: 'submit', label: '交卷', intent: 'submit', inputs: ['breaks'] },
+      ] }],
+    });
+    if (!checked.ok) throw new Error(checked.error);
+    const rules = { alternatives: [['gap-0','gap-1'], ['gap-1','gap-2']], maxBreaks: 3 };
+    const publish = () => mountArtifact(db, t1, 4, { view: checked.view, predictionPrompt: prompt, sentenceBreaks: rules }, authorize, defaultReadArtifactAssessmentWitness);
+    const key = sentenceBreakGoldKey(checked.view, prompt);
+    try {
+      vi.stubEnv('MANGEKYO_SENTENCE_BREAK_GOLD', '{}');
+      expect(await publish()).toMatchObject({ code: 'invalid_args' });
+      vi.stubEnv('MANGEKYO_SENTENCE_BREAK_GOLD', JSON.stringify({ [key]: { rules, partial: { ids: ['gap-1'], earned: 50 } } }));
+      expect(await publish()).toMatchObject({ state: 'done' });
+    } finally { vi.unstubAllEnvs(); }
 
     const v2Data = { media: 'series_json', points: [9, 9] }, v2Digest = await calcOutputDigest(v2Data);
     await db.tx({ learner: studioLearner }, (tx: any) => tx.withLearnerWrite(async (tick: any) => {
@@ -144,7 +177,7 @@ studioPgTest('shadow comparison avoids pending starvation and W5 exam-pacing sen
       expect(await readShadowComparison()).toMatchObject({ verdict: 'insufficient_sample', memoryLayerBoundary: 'read_only_proposal' });
       await db.tx({ learner: studioLearner }, (tx: any) => tx.withLearnerWrite(async (tick: any) => {
         await tx.insert('slot_state', { learner_id: studioLearner, slot_type: retentionComparisonWork, slot_key: key, scope_keys: '{}', changed_tick: 1 });
-        await requestWork(tx, 1 as never, { slotType: retentionComparisonWork, slotKey: key, deriver: 'learner/retention-comparison@1' });
+        await requestWork(tx, '1' as Tick, { slotType: retentionComparisonWork, slotKey: key, deriver: 'learner/retention-comparison@1' });
         await tx.query(`UPDATE work SET state='satisfied' WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3`, [studioLearner, retentionComparisonWork, key]);
         for (let i = 0; i < 10; i += 1) {
           const pk = stableId('w5shadow', `pend${i}`);

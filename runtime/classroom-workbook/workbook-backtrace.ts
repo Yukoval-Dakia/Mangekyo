@@ -9,7 +9,7 @@ import {
   type ReadContext, type ReadTransaction, type Revision,
 } from '../../kernel/src/host-api.ts';
 import { recordCompletedEffect } from '../../kernel/src/work/effects.ts';
-import { parseAdversarialInput, prepareAdversarialInput } from '../../modules/activity/adversarial-inputs.ts';
+import { parseAdversarialInput, prepareAdversarialInput } from '../../modules/companion/adversarial-inputs.ts';
 import { excludeAttemptIdOf, loadPaperItemBacktrace } from '../../modules/activity/backtrace-evidence.ts';
 import { readPosttestIssuanceBirth, workbookLinkCandidates, workbookWitnessesBy } from '../../modules/activity/evidence-read.ts';
 import {

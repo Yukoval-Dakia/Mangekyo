@@ -1,6 +1,8 @@
+import { bankTextRubric, workbookGradingConstraints } from './workbook-grading-rules.ts';
 import { factId, type FactId, type FactSnapshot, type Json, type ReadContext, type Revision } from '@mangekyo/kernel';
-import { checkQuestionTeachingSources, checkSharedMaterialProvenance, frozenBankQuestionBasis, questionAsset, type TextbookBasis } from '@mangekyo/module-content/facts/asset-contract';
-import { openQuestionForRelease, projectQuestionPrompt } from '@mangekyo/module-content/facts/question-release';
+import { readIntakeWorkbookDiagram } from '@mangekyo/module-capture/facts/intake-question-cards';
+import { checkQuestionTeachingSources, checkSharedMaterialProvenance, formatQuestionPromptWithSharedMaterials, frozenBankQuestionBasis, questionAsset, type TextbookBasis } from '@mangekyo/module-content/facts/asset-contract';
+import { openQuestionForRelease, projectQuestionPrompt, readQuestionPartMaterial } from '@mangekyo/module-content/facts/question-release';
 import { assessmentRelease, type AssessmentRelease } from './assessment-values.ts';
 import { validateBankItem } from './question-assessment.ts';
 import { sharedMaterialWitnesses, workbookAttempt, workbookAttemptType, workbookBankReference, workbookDraft, workbookPaper, workbookPaperType, WorkbookSourceMismatch,
@@ -12,7 +14,7 @@ export function includesBankReferences(value: unknown) {
     Object.keys(question).length === 1 && Object.hasOwn(question, 'sourceQuestionRef'));
 }
 
-async function freezeQuestion(read: ReadContext, ref: WorkbookSourceQuestionRef, itemId: string) {
+async function freezeQuestion(read: ReadContext, ref: WorkbookSourceQuestionRef, itemId: string, partEdge?: string) {
   const source = await read.fact(factId(ref.id), { mode: 'following' });
   let verificationId: string | undefined;
   const released = await openQuestionForRelease({
@@ -41,20 +43,27 @@ async function freezeQuestion(read: ReadContext, ref: WorkbookSourceQuestionRef,
     },
   };
   await checkQuestionTeachingSources(tracked, released.asset);
-  const projection = await projectQuestionPrompt(tracked, released.asset, item.slots);
+  const projection = await projectQuestionPrompt(tracked, released.asset, item.slots, ref);
   if (projection.kind !== 'ready') throw new Error('题库题面无法发放。');
-  const { prompt, controls, sharedMaterials } = projection.content;
+  const { prompt, blocks, controls, sharedMaterials } = projection.content;
+  if (!sharedMaterials.length && partEdge) {
+    const link = await read.fact(factId(partEdge), { mode: 'following' });
+    sharedMaterials.push(await readQuestionPartMaterial(tracked, source.ref, link.ref));
+    basis.delete(JSON.stringify([ref.id, ref.rev]));
+  }
   const question: WorkbookBankQuestion = {
     id: itemId, kind: 'bank', prompt, sourceQuestionRef: ref, sourceAccessEpoch: source.accessEpoch, explanation: null,
     sourceBasis: [...basis.values()], verification: { derivationId: verificationId },
+    ...(blocks ? { blocks } : {}),
     ...(controls[0] ? { interaction: controls[0] } : {}),
-    sharedMaterials: sharedMaterials.map(({ blockId, pieces }) => ({ blockId, pieces })),
+    sharedMaterials: sharedMaterials.map(({ source: { id, rev, type }, ...material }) => ({ ...material, source: { id, rev, type } })),
   };
+  if (bankTextRubric(item)) workbookGradingConstraints(item.criteria, formatQuestionPromptWithSharedMaterials(question));
   return { question, item };
 }
 
 export async function freezeWorkbookBank(read: ReadContext, id: FactId, input: Json, savedAt: string): Promise<WorkbookPaper> {
-  const raw = input as { questions?: unknown; assessmentRelease?: unknown } | null;
+  const raw = input as { questions?: unknown; partEdges?: Record<string, string>; assessmentRelease?: unknown } | null;
   if (!raw || raw.assessmentRelease !== undefined || !Array.isArray(raw.questions) ||
       raw.questions.length < 1 || raw.questions.length > 100) throw new Error('题库组卷格式无效。');
   const questions = new Map<number, WorkbookBankQuestion>();
@@ -63,7 +72,7 @@ export async function freezeWorkbookBank(read: ReadContext, id: FactId, input: J
     const ref = workbookBankReference(entry);
     if (!ref) continue;
     try {
-      const frozen = await freezeQuestion(read, ref, `q${index + 1}`);
+      const frozen = await freezeQuestion(read, ref, `q${index + 1}`, raw.partEdges?.[`${ref.id}:${ref.rev}`]);
       questions.set(index, frozen.question);
       items.push(frozen.item);
     } catch (error) {
@@ -106,6 +115,8 @@ export async function readFrozenWorkbookBank(
   };
   for (const question of paper.questions) {
     if (question.kind !== 'bank') {
+      if (question.intakeDiagram && (!paper.materialId || !await readIntakeWorkbookDiagram(tracked, factId(paper.materialId), question.intakeDiagram)))
+        throw new WorkbookSourceMismatch('原卷题图来源当前不可读取。');
       if (!question.sharedMaterials?.length) continue;
       let witnesses: readonly TextbookBasis[];
       try { witnesses = sharedMaterialWitnesses(question.sharedMaterials); }

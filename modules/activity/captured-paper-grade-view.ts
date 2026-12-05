@@ -7,7 +7,7 @@ function cardsWithCapturedGrades<T extends { questionCards: readonly IntakeQuest
   if (!grades) return view;
   const byDraft = new Map(grades.items.map(grade => [grade.draftId, grade]));
   const references = new Map(grades.references.map(reference => [reference.draftId, reference.rev]));
-  return { ...view, questionCards: view.questionCards.map(card => {
+  return { ...view, ...(grades.process ? { paperProcess: grades.process } : {}), questionCards: view.questionCards.map(card => {
     const grade = byDraft.get(card.draftId);
     const referenceRev = references.get(card.draftId);
     return { ...card, ...(referenceRev === undefined ? {} : { referenceRev }),

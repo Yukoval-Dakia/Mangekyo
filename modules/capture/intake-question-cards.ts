@@ -1,5 +1,6 @@
-import type { FactId, JsonObject } from '@mangekyo/kernel';
-import { intakeDocument, type IntakeDocument } from './intake-values.ts';
+import { parseFactRevisionBasis, type FactId, type FactRevisionBasis, type FactSnapshot, type JsonObject, type ReadContext } from '@mangekyo/kernel';
+import { parseDiagramCropRef, type DiagramCropRef } from './diagram-crop.ts';
+import { intakeDocument, intakeFactType, materialType, type IntakeDocument } from './intake-values.ts';
 import type {
   StructuredPaperComplexity,
   StructuredPaperOption,
@@ -47,7 +48,33 @@ export type IntakeWorkbookSelection = {
   readonly items: readonly (string | IntakeWorkbookQuestionOverride)[];
 };
 
-export type IntakeWorkbookDraftQuestion = { readonly sharedMaterials?: readonly JsonObject[] } & (
+export type IntakeWorkbookDiagram = {
+  readonly draftId: string;
+  readonly source: FactRevisionBasis;
+  readonly diagramCropRef: DiagramCropRef;
+};
+
+export function intakeWorkbookDiagram(value: unknown): IntakeWorkbookDiagram {
+  if (typeof value !== 'object' || value === null || !('draftId' in value) || typeof value.draftId !== 'string' ||
+      !/^[A-Za-z0-9_-]{1,80}$/.test(value.draftId) || !('source' in value) || !('diagramCropRef' in value))
+    throw new Error('练习题图来源无效。');
+  return { draftId: value.draftId, source: parseFactRevisionBasis(value.source), diagramCropRef: parseDiagramCropRef(value.diagramCropRef) };
+}
+
+export async function readIntakeWorkbookDiagram(read: { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> }, materialId: FactId,
+  image: IntakeWorkbookDiagram) {
+  const { source, draftId, diagramCropRef } = image;
+  const material = await read.fact(materialId, { mode: 'following', requirePurpose: 'teaching' });
+  const fact = await read.fact(source.id, { mode: 'pinned', rev: source.rev, requirePurpose: 'teaching' });
+  if (material.type !== materialType || fact.type !== intakeFactType || fact.accessEpoch !== source.epoch) return false;
+  const doc = intakeDocument(fact.value);
+  const ref = doc.extraction.drafts?.questions.find(question => question.draftId === draftId)?.diagramCropRef;
+  if (doc.materialId === materialId && ref?.sha256 === diagramCropRef.sha256 && ref.rasterSha256 === diagramCropRef.rasterSha256 &&
+      ref.page === diagramCropRef.page && ref.bbox.every((coordinate, i) => coordinate === diagramCropRef.bbox[i])) return fact;
+  return undefined;
+}
+
+export type IntakeWorkbookDraftQuestion = { readonly sharedMaterials?: readonly JsonObject[]; readonly intakeDiagram?: IntakeWorkbookDiagram } & (
   | { readonly kind: 'numeric'; readonly prompt: string; readonly answer: number; readonly tolerance: number; readonly unit: string | null; readonly explanation: string | null }
   | { readonly kind: 'exact'; readonly prompt: string; readonly answers: string[]; readonly selfCheck: boolean; readonly explanation: string | null }
   | { readonly kind: 'rubric'; readonly prompt: string; readonly rubric: string; readonly rubricVersion: 'rubric-v1'; readonly explanation: string | null });
@@ -101,6 +128,8 @@ export function projectIntakeQuestionCards(intake: IntakeDocument | unknown): re
       redPenMark: question.redInk,
       ...(question.sharedMaterial ? { sharedMaterial: question.sharedMaterial } : {}),
       ...(question.parts ? { parts: question.parts } : {}),
+      ...(question.diagramCropRef ? { diagramCropRef: question.diagramCropRef } : {}),
+      ...(question.diagramDescription ? { diagramDescription: question.diagramDescription } : {}),
       isRedPenError: error,
       unclearNotice: [unclearNotice(question.studentAnswer, question.redInk, question.unclearSegments),
         ...(question.parts ?? []).filter(part => part.studentAnswer?.status === 'unclear' || part.redInk?.verdict === 'unclear')
@@ -273,6 +302,7 @@ function selectedQuestionDrafts(
   card: IntakeQuestionCard,
   override: IntakeWorkbookQuestionOverride,
   source?: JsonObject,
+  intakeDiagram?: IntakeWorkbookDiagram,
 ): IntakeWorkbookDraftQuestion[] {
   const shared = card.sharedMaterial;
   const parentStem = card.parts?.length
@@ -286,7 +316,7 @@ function selectedQuestionDrafts(
   const withContext = (part: IntakeQuestionCard, edits: IntakeWorkbookQuestionOverride) => {
     const stem = edits.stem ?? part.stem;
     const draft = questionDraft(part, { ...edits, stem: sharedText && !materials ? `${sharedText}\n\n${stem}` : stem });
-    return materials ? { ...draft, sharedMaterials: materials } : draft;
+    return { ...draft, ...(materials ? { sharedMaterials: materials } : {}), ...(intakeDiagram ? { intakeDiagram } : {}) };
   };
   if (!card.parts?.length) return [withContext(card, override)];
   if (override.confirmedAnswer != null) throw new Error('组合题的每个小题需要各自的答案。');
@@ -305,6 +335,7 @@ export function buildWorkbookDraftFromIntakeSelection(
   intake: IntakeDocument | unknown,
   selection: IntakeWorkbookSelection,
   materialWitness?: { readonly rev: number; readonly accessEpoch: string },
+  intakeWitness?: FactRevisionBasis,
 ): IntakeWorkbookDraft {
   const parsed = document(intake);
   const questions = parsed.extraction.drafts?.questions;
@@ -329,7 +360,13 @@ export function buildWorkbookDraftFromIntakeSelection(
   const source = materialWitness && {
     id: parsed.materialId, rev: materialWitness.rev, epoch: materialWitness.accessEpoch, type: 'activity.textMaterial',
   };
-  const drafts = overrides.flatMap(item => selectedQuestionDrafts(cards.get(item.draftId)!, item, source));
+  const drafts = overrides.flatMap(item => {
+    const card = cards.get(item.draftId)!;
+    const ref = card.diagramCropRef;
+    const diagram = intakeWitness && ref && ref.bbox.some((edge, i) => edge !== (i < 2 ? 0 : 1000))
+      ? { draftId: item.draftId, source: intakeWitness, diagramCropRef: ref } : undefined;
+    return selectedQuestionDrafts(card, item, source, diagram);
+  });
   if (drafts.length > 100) throw new Error('展开小题后，微卷最多包含 100 道题。');
   return {
     title,

@@ -22,10 +22,7 @@ it('resolver reads bytes from the session asset endpoint and never fabricates au
 
 describe('本机朗读声音选择（绝不静默回落网络合成、绝不跨语种硬读）', () => {
   it('完整标签精确匹配优先，default 声音优先', () => {
-    const voices = [
-      { lang: 'en-US', localService: true, default: false, name: 'a' },
-      { lang: 'en_US', localService: true, default: true, name: 'b' },
-    ];
+    const voices=[{lang:'en-US',localService:true,default:false,name:'a'},{lang:'en_US',localService:true,default:true,name:'b'},];
     expect(matchLocalVoice(voices, 'en-US')?.name).toBe('b');
   });
 
@@ -67,16 +64,7 @@ describe('本机朗读声音选择（绝不静默回落网络合成、绝不跨�
 });
 
 describe('未授权媒体的分媒质降级', () => {
-  const view = {
-    version: 1 as const, id: 'v', revision: 'r1', title: 't', fallback: 'f',
-    sections: [{
-      id: 's', title: 's', layout: 'stack' as const,
-      nodes: [
-        { kind: 'asset' as const, id: 'n-audio', label: 'The river is cold.', assetId: 'demo_x', media: 'audio' as const },
-        { kind: 'asset' as const, id: 'n-image', label: '图', assetId: 'demo_img', media: 'image' as const },
-      ],
-    }],
-  };
+  const view={version:1 as const,id:'v',revision:'r1',title:'t',fallback:'f',sections:[{id:'s',title:'s',layout:'stack'as const,nodes:[{kind:'asset'as const,id:'n-audio',label:'The river is cold.',assetId:'demo_x',media:'audio'as const},{kind:'asset'as const,id:'n-image',label:'图',assetId:'demo_img',media:'image'as const},],}],};
 
   it('未获授权的音频降级为无 assetId 的 shadow 节点', () => {
     const out = exerciseView(view, null, []);
@@ -96,25 +84,9 @@ describe('未授权媒体的分媒质降级', () => {
   });
 
   it('作品校验接受带可选 lang 的 shadow 节点，且绝不允许 assetId', () => {
-    const shadowView = {
-      version: 1, id: 'sv', revision: 'r1', title: '跟读', fallback: 'The river is cold.',
-      sections: [{
-        id: 's', title: '示范', layout: 'stack',
-        nodes: [
-          { kind: 'shadow', id: 'n-shadow', label: 'The river is cold.', lang: 'en-US' },
-          { kind: 'range', id: 'n-range', label: 'r', unit: 'u', values: [0, 1], initial: 0 },
-          { kind: 'action', id: 'n-act', label: '提交', inputs: ['n-range'], intent: 'submit' },
-        ],
-      }],
-    };
+    const shadowView={version:1,id:'sv',revision:'r1',title:'跟读',fallback:'The river is cold.',sections:[{id:'s',title:'示范',layout:'stack',nodes:[{kind:'shadow',id:'n-shadow',label:'The river is cold.',lang:'en-US'},{kind:'range',id:'n-range',label:'r',unit:'u',values:[0,1],initial:0},{kind:'action',id:'n-act',label:'提交',inputs:['n-range'],intent:'submit'},],}],};
     expect(validateArtifact(shadowView).ok).toBe(true);
-    const invalid = {
-      ...shadowView,
-      sections: [{
-        ...shadowView.sections[0]!,
-        nodes: [{ kind: 'shadow', id: 'n-shadow', label: 'x', assetId: 'demo_x' }, ...shadowView.sections[0]!.nodes.slice(1)],
-      }],
-    };
+    const invalid={...shadowView,sections:[{...shadowView.sections[0]!,nodes:[{kind:'shadow',id:'n-shadow',label:'x',assetId:'demo_x'},...shadowView.sections[0]!.nodes.slice(1)],}],};
     expect(validateArtifact(invalid).ok).toBe(false);
   });
 });

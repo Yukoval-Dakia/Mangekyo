@@ -75,17 +75,19 @@ export function invariants(postgres = false) {
       await expect(bus.resolve([next], 'type')).rejects.toMatchObject({reason:'retracted'});
     });
     it('preserves old content, sticky ownership and rejects competing corrections', async () => {
-      await handle()(request);
+      const [original] = (await handle()(request)).wrote;
+      if (!original) throw new Error('Missing original revision');
+      expect(original.rev).toBe(1);
       const correct = { ...request, type: 'note.correct', input: { id, text: 'mine', rev: 1 } };
       const changes = [3, 4].map(n => ({ ...correct, id: commandId(`01KFS4AAA0000000000000000${n}`) }));
       const results = await Promise.allSettled(changes.map(r => handle()(r)));
       expect(results.filter(r => r.status === 'rejected')).toHaveLength(1);
       if (postgres) expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
       expect((await db.query('SELECT current_rev,sticky FROM facts')).rows[0]).toEqual({ current_rev: 2, sticky: true });
-      const old = await db.tx({ learner }, tx => createCommandReadContext(tx, request.purpose).fact(id, { mode: 'pinned', rev: 1 as never }));
+      const old = await db.tx({ learner }, tx => createCommandReadContext(tx, request.purpose).fact(id, { mode: 'pinned', rev: original.rev }));
       expect(old.value).toEqual({ text: 'original' });
       await db.query("UPDATE facts SET purpose='{}' WHERE learner_id=$1", [learner]);
-      await expect(db.tx({ learner }, tx => createCommandReadContext(tx, request.purpose).fact(id, { mode: 'pinned', rev: 1 as never }))).rejects.toThrow();
+      await expect(db.tx({ learner }, tx => createCommandReadContext(tx, request.purpose).fact(id, { mode: 'pinned', rev: original.rev }))).rejects.toThrow();
     });
     it('allows a companion to revise its own draft until the learner edits it', async () => {
       const agent = { ...request, actor: 'companion' as const };
@@ -119,7 +121,7 @@ export function invariants(postgres = false) {
       await expect(handle()({ ...proposal, actor: 'learner' })).rejects.toThrow();
     });
     it('rejects lossy JSON identities and cross-learner inserts', async () => {
-      for (const input of [NaN, { a: undefined }, new Date(), [, 1]]) expect(() => canonicalJsonString(input as never)).toThrow();
+      for (const input of [NaN, { a: undefined }, new Date(), [, 1]]) expect(() => canonicalJsonString(input)).toThrow();
       expect(canonicalJsonString({ b: 2, a: 1 })).toBe(canonicalJsonString({ a: 1, b: 2 }));
       await expect(db.tx({ learner }, tx => tx.insert('facts', { learner_id: 'other' }))).rejects.toThrow('scope');
     });

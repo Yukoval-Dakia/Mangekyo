@@ -233,7 +233,7 @@ export function AppShell({
           </div>
         </header>
         <main id="main-content" className="page-body">
-          <OfflineStatus />
+          <OfflineStatus onOpenMaterial={onSavedMaterial} />
           {!updateQuiet && <UpdateReadyBar stale={stale} data={updates.data} />}
           {showMemoryReturn && <nav aria-label="返回记忆网络"><a className="text-button" href="/me/memory">‹ 返回记忆网络</a></nav>}
           <div key={active} className="page-stage">{children}</div>

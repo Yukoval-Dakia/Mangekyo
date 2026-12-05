@@ -1,9 +1,12 @@
+import { bankTextRubric } from './workbook-grading-rules.ts';
 import type { FactId, Revision } from '@mangekyo/kernel';
 import {
-  evaluateExtendedQuestionCriterion, isExtendedQuestionEvaluator, matchesSelectionConstraint, selectionConstraintEvaluator,
+  evaluateExtendedQuestionCriterion, evaluateNumericEquivalence, isExtendedQuestionEvaluator, matchesSelectionConstraint,
+  numericEquivalenceEvaluator, selectionConstraintEvaluator,
   validateExtendedQuestionCriterion, validateSelectionConstraint,
 } from '@mangekyo/module-content/facts/assessment';
 import { codeTestSuiteEvaluator, validateCodeTestSuiteCriterion } from '@mangekyo/module-content/facts/code-sandbox-contract';
+import { compareRationals, numericAnswerRational } from '@mangekyo/module-content/facts/parse';
 import {
   assessmentSubmission, type AssessmentAnswerValue, type AssessmentCriterion, type AssessmentCriterionOutcome,
   type AssessmentRelease, type AssessmentRevisionRef, type AssessmentSubmission,
@@ -53,7 +56,14 @@ function answerAddress(item: Item, slot: NonNullable<Item['slots'][number]>, val
   return { itemId: item.itemId, slotId: slot.slotId, schemaVersion: slot.schemaVersion, path: '', value };
 }
 
+function matchesFrozenValue(expected: AssessmentAnswerValue, actual: AssessmentAnswerValue) {
+  if (expected.kind !== 'numeric' || actual.kind !== 'numeric') return sameWorkbookJson(expected, actual);
+  const left = numericAnswerRational(expected.value), right = numericAnswerRational(actual.value);
+  return expected.unit === actual.unit && left !== null && right !== null && compareRationals(left, right) === 0;
+}
+
 export function validateBankItem(item: Item, releaseRef: AssessmentRevisionRef) {
+  if (bankTextRubric(item)) return;
   for (const criterion of item.criteria) {
     if (!isLocalQuestionCriterion(criterion)) throw new Error('题库评估方法当前不可用。');
     if (selection(criterion)) {
@@ -82,11 +92,26 @@ export function evaluateBankCriterion(item: Item, criterion: AssessmentCriterion
   if (!evidence.length) return { ...key, state: 'unsubmitted', reason: '未交此标准的作答。' };
   if (evidence.length !== answers.length) return { ...key, state: 'partial', evidence, reason: '此标准仍缺部分作答。' };
   const complete = answers as AssessmentAnswerValue[];
-  const proportion = selection(criterion)
-    ? Number(matchesSelectionConstraint(criterion, complete))
-    : isExtendedQuestionEvaluator(criterion.evaluator) ? evaluateExtendedQuestionCriterion(criterion, complete)
-    : Math.max(...alternatives(item, criterion, submission.releaseRef).map(plan =>
-      plan.filter((value, index) => sameWorkbookJson(value, complete[index])).length)) / evidence.length;
+  if (sameWorkbookJson(criterion.evaluator, numericEquivalenceEvaluator)) {
+    const { earned, grader_audit } = evaluateNumericEquivalence(criterion, complete);
+    return { ...key, state: 'scored', earned, evidence, ...(grader_audit ? { grader_audit } : {}) };
+  }
+  let proportion: number;
+  try {
+    proportion = selection(criterion)
+      ? Number(matchesSelectionConstraint(criterion, complete))
+      : isExtendedQuestionEvaluator(criterion.evaluator) ? evaluateExtendedQuestionCriterion(criterion, complete)
+      : Math.max(...alternatives(item, criterion, submission.releaseRef).map(plan =>
+        plan.filter((value, index) => {
+          const actual = complete[index];
+          return actual !== undefined && matchesFrozenValue(value, actual);
+        }).length)) / evidence.length;
+  } catch (error) {
+    if (criterion.evaluator.id === 'topology-equivalence' && error instanceof RangeError) {
+      return { ...key, state: 'ungradable', reason: '电路拓扑超出确定性验算预算。' };
+    }
+    throw error;
+  }
   return { ...key, state: 'scored', earned: criterion.maximum! * proportion, evidence };
 }
 

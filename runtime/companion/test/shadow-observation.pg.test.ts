@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
-import { commandId, factId, type CommandReceipt } from '../../../kernel/src/index.ts';
+import { commandId, factId, parseManifest, type CommandReceipt } from '../../../kernel/src/index.ts';
 import { eraseOriginal } from '../../../kernel/src/lifecycle.ts';
 import { runEffect } from '../../../kernel/src/work/index.ts';
 import { shadowObservationFactId, shadowObservationType } from '../../../modules/activity/shadow-observation.ts';
@@ -42,7 +42,7 @@ it('shadow observation: 明文不落库、授权共享闸门、失败降级与�
       const material = await db.snapshot({ learner: studioLearner }, tx => tx.query<{ rev: number; epoch: string }>(
         'SELECT f.current_rev AS rev, f.access_epoch::text AS epoch FROM facts f WHERE f.learner_id=$1 AND f.id=$2', [studioLearner, materialId]).then(r => r.rows[0]!));
       const attachmentBasis = createHash('sha256').update(JSON.stringify([{ ref: { id: materialId, rev: material.rev }, accessEpoch: material.epoch }])).digest('hex');
-      const manifest = { version: 1, learner: studioLearner, purpose, gatherTick: '1', inputs: [] };
+      const manifest = parseManifest({ version: 1, learner: studioLearner, purpose, gatherTick: '1', inputs: [] });
       await db.tx({ learner: studioLearner }, (tx: any) => tx.withLearnerWrite(async (tick: any) => {
         await seedStudioFact(tx, tick, session, 'activity.studyTurn', { caseId: 'companion', model: 'm', baseUrl: 'http://127.0.0.1:3425/v1', sessionId: session, parentId: null, answer: 'x',
           providerId: 'default', accountRevision, accountConfirmation: 1,
@@ -51,7 +51,7 @@ it('shadow observation: 明文不落库、授权共享闸门、失败降级与�
       }));
       const view = { version: 1, id: 'shadow-view', revision: 'r1', title: '跟读', fallback: sentence,
         sections: [{ id: 's1', title: '示范', layout: 'stack', nodes: [{ kind: 'asset', id: 'n-audio', label: sentence, assetId, media: 'audio' }] }] };
-      const mounted = await mountArtifact(db, session, 1, { view }, (async () => manifest) as never);
+      const mounted = await mountArtifact(db, session, 1, { view }, async () => manifest);
       expect(mounted).toMatchObject({ state: 'done' });
       const mountId = (mounted as { mountId: string }).mountId;
       await runEffect(db, { learner: studioLearner, ownerKind: 'session', ownerId: session, stepKey: assetId, label: 'artifact-audio', input: { assetId } },
@@ -81,15 +81,15 @@ it('shadow observation: 明文不落库、授权共享闸门、失败降级与�
         async () => ({ mediaType: 'audio/wav', data: 'not base64!' }));
       const invalidView = { ...view, id: 'shadow-view-2',
         sections: [{ id: 's1', title: '示范', layout: 'stack', nodes: [{ kind: 'asset', id: 'n-invalid', label: 'bad take', assetId: invalidAsset, media: 'audio' }] }] };
-      const secondMount = await mountArtifact(db, session, 2, { view: invalidView }, (async () => manifest) as never);
+      const secondMount = await mountArtifact(db, session, 2, { view: invalidView }, async () => manifest);
       expect((await api('GET', `/api/artifacts/assets/${invalidAsset}?session=${session}`)).status).toBe(404);
-      const read = await db.snapshot({ learner: studioLearner }, tx => turnArtifacts(tx, session, session, (async () => undefined) as never));
+      const read = await db.snapshot({ learner: studioLearner }, tx => turnArtifacts(tx, session, session, async () => undefined));
       expect(read.snapshots.map(s => s.mountId)).toContain(mountId);
       const invalidNode = read.snapshots.find(s => s.mountId === (secondMount as { mountId: string }).mountId)?.view.sections[0]?.nodes[0] as { kind: string; id?: string; label?: string; assetId?: string } | undefined;
       expect(invalidNode).toMatchObject({ kind: 'shadow', id: 'n-invalid', label: 'bad take' });
       expect(invalidNode).not.toHaveProperty('assetId');
       await db.query('UPDATE facts SET purpose=$3 WHERE learner_id=$1 AND id=$2', [studioLearner, materialId, ['capture']]);
-      const revoked = await db.snapshot({ learner: studioLearner }, tx => turnArtifacts(tx, session, session, (async () => undefined) as never));
+      const revoked = await db.snapshot({ learner: studioLearner }, tx => turnArtifacts(tx, session, session, async () => undefined));
       expect(revoked.snapshots.map(s => s.mountId)).not.toContain(mountId);
       expect((await api('GET', `/api/artifacts/assets/${assetId}?session=${session}`)).status).toBe(404);
       expect((await api('GET', `/api/activities/shadow-observations?mountId=${mountId}`)).body).toEqual([]);

@@ -209,10 +209,17 @@ export async function postWatchedCompletion<T>(
     let finalOutcome: { kind: 'throw'; error: LlmTransportError } | { kind: 'reject'; status: number } | undefined;
 
     try {
-      let response: Response | undefined;
-      try {
-        response = await fetch(endpoint, { method: 'POST', headers, body, signal: watchdog.signal, redirect: 'error' });
-      } catch {
+      const send = async () => {
+        try {
+          watchdog.signal.throwIfAborted();
+          return { response: await fetch(endpoint, { method: 'POST', headers, body, signal: watchdog.signal, redirect: 'error' }) };
+        } catch {
+          return {};
+        }
+      };
+      // A dispatch rejection is an authorization failure, separate from retryable network failures.
+      const { response } = await (hooks.dispatchRequest ? hooks.dispatchRequest(send) : send());
+      if (!response) {
         if (externalSignal?.aborted) throw new LlmTransportError('provider_timeout', watchdog.message('教学模型'));
         const err = watchdog.signal.aborted
           ? new LlmTransportError('provider_timeout', watchdog.message('教学模型'))

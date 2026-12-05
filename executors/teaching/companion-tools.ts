@@ -285,8 +285,9 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
       let output = workspace!.executeRead
         ? await workspace!.executeRead(d.function.name, args, ctx.step, ctx.priorRead, img => { image = img; })
         : await workspace!.execute(d.function.name, args, ctx.step, img => { image = img; });
-      if (narrowSaves && ['open_learning', 'save_page', 'save_edge', 'save_belief'].includes(d.function.name)) {
-        const adapted = adaptWorkspaceResult(output, d.function.name as never, 'workspace-v2');
+      const name = d.function.name;
+      if (narrowSaves && (name === 'open_learning' || name === 'save_page' || name === 'save_edge' || name === 'save_belief')) {
+        const adapted = adaptWorkspaceResult(output, name, 'workspace-v2');
         if (!adapted.ok || adapted.warnings?.length) output = JSON.stringify(adapted);
       }
       const pub = ctx.archive.publish(d.function.name, ctx.step, output);

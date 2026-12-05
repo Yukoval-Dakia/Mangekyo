@@ -2,7 +2,7 @@ import { assetType, parseAsset, questionPrompt, questionSolutionFields } from '@
 import { RequestError } from '@mangekyo/module-capture/facts/request';
 import { parseKnowledgeEdge } from '@mangekyo/module-content/facts/knowledge-edge';
 import { projectRecordFlow, type FlowGraphSnapshot } from '@mangekyo/module-learner/facts/record-flow';
-import { workbookAttempt, workbookAttemptType } from './workbook-values.ts';
+import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/facts/workbook-values';
 
 const record = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};

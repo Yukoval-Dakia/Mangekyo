@@ -147,23 +147,7 @@ studioPgTest('C5 LearnerContextAssembler enforces memoryHold, surface masks, tur
         attachment: { id: id('turn-only-att'), title: 'doc.txt', text: '临时内容', mode: 'ask' },
         attachmentBasis: 'a'.repeat(64), model: 'fixture-model', baseUrl: 'http://127.0.0.1:1/v1',
       }, ['storage']);
-      const codePaper = {
-        title: '代码卷', savedAt: new Date().toISOString(), materialId: null,
-        questions: [{ id: 'q1', kind: 'bank', prompt: '输出输入两倍', explanation: null, sourceQuestionRef: { id: qSrcId, rev: 1 }, sourceAccessEpoch: '0', sourceBasis: [], verification: {}, sharedMaterials: [] }],
-        assessmentRelease: {
-          releaseRef: { id: paperId, rev: 1 },
-          items: [{
-            itemId: 'q1',
-            slots: [{ slotId: 'code', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }],
-            criteria: [{
-              criterionId: 'c-code', evaluator: { id: 'code-test-suite', version: '1' }, maximum: 10,
-              source: { kind: 'product-rubric', ref: { id: qSrcId, rev: 1 } }, missingEvidence: 'insufficient-evidence',
-              inputs: [{ slotId: 'code', path: '' }],
-              parameters: { language: 'python', limits: { timeoutMs: 1000, memoryMb: 64, maxOutputBytes: 1024 }, cases: [{ caseId: 't1', input: '5', expectedOutput: '10', weight: 1, hidden: false }] },
-            }],
-          }],
-        },
-      };
+      const codePaper={title:'代码卷',savedAt:new Date().toISOString(),materialId:null,questions:[{id:'q1',kind:'bank',prompt:'输出输入两倍',explanation:null,sourceQuestionRef:{id:qSrcId,rev:1},sourceAccessEpoch:'0',sourceBasis:[],verification:{},sharedMaterials:[]}],assessmentRelease:{releaseRef:{id:paperId,rev:1},items:[{itemId:'q1',slots:[{slotId:'code',schemaVersion:'1',fields:[{path:'',kind:'text'}]}],criteria:[{criterionId:'c-code',evaluator:{id:'code-test-suite',version:'1'},maximum:10,source:{kind:'product-rubric',ref:{id:qSrcId,rev:1}},missingEvidence:'insufficient-evidence',inputs:[{slotId:'code',path:''}],parameters:{language:'python',limits:{timeoutMs:1000,memoryMb:64,maxOutputBytes:1024},cases:[{caseId:'t1',input:'5',expectedOutput:'10',weight:1,hidden:false}]},}],}],},};
       await seedStudioFact(tx, tick, paperId, workbookPaperType, codePaper, ['storage', 'teaching']);
       await seedStudioFact(tx, tick, attemptId, workbookAttemptType, {
         paperId, requestId: 'req-code-att', submittedAt: new Date().toISOString(), gradingVersion: workbookRubricGradingVersion, paper: codePaper,
@@ -226,7 +210,7 @@ studioPgTest('C5 LearnerContextAssembler enforces memoryHold, surface masks, tur
   expect(jitCounter).toBeDefined();
   const jitRes = await prepareFirstTurnJit(
     db, studioLearner, jitTurnId,
-    { sessionId: id('jit-sess'), caseId: 'companion', parentId: null, answer: '请讲等差数列', workspaceRevision: '00000000-0000-4000-8000-000000000002', accountRevision: '00000000-0000-4000-8000-000000000001', accountConfirmation: 1, model: 'fixture-model', baseUrl: 'http://127.0.0.1:1/v1' } as never,
+    { sessionId: id('jit-sess'), caseId: 'companion', parentId: null, answer: '请讲等差数列', workspaceRevision: '00000000-0000-4000-8000-000000000002', accountRevision: '00000000-0000-4000-8000-000000000001', accountConfirmation: 1, model: 'fixture-model', baseUrl: 'http://127.0.0.1:1/v1' },
     jitRoute, jitCounter!,
     { maySend: () => true, authorize: async () => {} },
   );

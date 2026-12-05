@@ -334,9 +334,9 @@ function parseNumericAnswer(normalized: string): number | null {
     const num = Number(candidate);
     return Number.isFinite(num) ? num : null;
   }
-  const sciLatex = /^([+-]?\d+(?:\.\d+)?)\s*(?:\\times|\*|×)\s*10\^\{?([+-]?\d+)\}?$/u.exec(candidate);
-  if (sciLatex?.[1] && sciLatex[2]) {
-    const num = Number(`${sciLatex[1]}e${sciLatex[2]}`);
+  const sciLatex = /^([+-]?(?:\d+\.?\d*|\.\d+))\s*(?:\\times|\*|×|·)\s*10\s*\^\s*(?:\{([+-]?\d+)\}|([+-]?\d+))$/u.exec(candidate);
+  if (sciLatex) {
+    const num = Number(`${sciLatex[1]}e${sciLatex[2] ?? sciLatex[3]}`);
     return Number.isFinite(num) ? num : null;
   }
   const frac = /^([+-]?(?:\d+\.?\d*|\.\d+))\/([+-]?(?:\d+\.?\d*|\.\d+))$/u.exec(candidate);
@@ -350,14 +350,146 @@ function parseNumericAnswer(normalized: string): number | null {
   return null;
 }
 
-/** Compare two authored or solved answers across LaTeX formatting and numeric tolerance. */
+function numbersEquivalent(left: number, right: number): boolean {
+  return left === right || (Number.isFinite(left) && Number.isFinite(right) &&
+    Math.abs(left - right) <= Math.max(1e-5 * Math.max(Math.abs(left), Math.abs(right)), 1e-30));
+}
+
+type Exact = { readonly numerator: bigint; readonly denominator: bigint };
+const scientificMultiplier = /\s*(?:×|\*|·|\\times)\s*10\s*\^\s*(?:\{\s*([+-]?\d+)\s*\}|([+-]?\d+))$/u;
+const barePower = /^([+-]?)10\s*\^\s*(?:\{\s*([+-]?\d+)\s*\}|([+-]?\d+))$/u;
+const decimalSpelling = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/;
+
+function decimalExact(raw: string): Exact | null {
+  const match = decimalSpelling.exec(raw.trim());
+  if (!match) return null;
+  const [, sign = '', integer = '', fraction, leading = '', exponent = ''] = match;
+  const digits = integer + (fraction ?? leading);
+  const shift = Number(exponent || 0) - (fraction ?? leading).length;
+  if (!digits || !Number.isSafeInteger(shift) || Math.abs(shift) > 512 || digits.replace(/^0+/, '').length > 512) return null;
+  const coefficient = BigInt((sign === '-' ? '-' : '') + digits);
+  return shift >= 0
+    ? { numerator: coefficient * 10n ** BigInt(shift), denominator: 1n }
+    : { numerator: coefficient, denominator: 10n ** BigInt(-shift) };
+}
+
+/** Exact value of a normalized spelling: set roots and interval endpoints never get float slack. */
+function exactRational(raw: string): Exact | null {
+  const text = raw.normalize('NFKC').replace(/−/gu, '-').trim()
+    .replace(scientificMultiplier, (_, braced: string | undefined, bare: string | undefined) => `e${braced ?? bare}`)
+    .replace(barePower, (_, sign: string, braced: string | undefined, bare: string | undefined) => `${sign}1e${braced ?? bare}`);
+  const [left, right, extra] = text.split('/');
+  if (left === undefined || extra !== undefined) return null;
+  const numerator = decimalExact(stripOuterParens(left.trim()));
+  const denominator = right === undefined ? { numerator: 1n, denominator: 1n } : decimalExact(stripOuterParens(right.trim()));
+  if (!numerator || !denominator || denominator.numerator === 0n) return null;
+  const value = { numerator: numerator.numerator * denominator.denominator, denominator: numerator.denominator * denominator.numerator };
+  return value.denominator < 0n ? { numerator: -value.numerator, denominator: -value.denominator } : value;
+}
+
+function sameExact(left: Exact, right: Exact): boolean {
+  return left.numerator * right.denominator === right.numerator * left.denominator;
+}
+
+function atomsEquivalent(left: string, right: string, exact = false): boolean {
+  const a = stripOuterParens(left), b = stripOuterParens(right);
+  if (a === b) return true;
+  const leftAssignment = /^([^=]+)=([^=]+)$/u.exec(a), rightAssignment = /^([^=]+)=([^=]+)$/u.exec(b);
+  if (leftAssignment?.[1] && leftAssignment[1] === rightAssignment?.[1] && leftAssignment[2] && rightAssignment[2])
+    return atomsEquivalent(leftAssignment[2], rightAssignment[2], exact);
+  if (exact) {
+    const x = exactRational(a), y = exactRational(b);
+    return x !== null && y !== null && sameExact(x, y);
+  }
+  const x = parseNumericAnswer(a), y = parseNumericAnswer(b);
+  return x !== null && y !== null && numbersEquivalent(x, y);
+}
+
+function setMembers(value: string): readonly string[] | null {
+  const trimmed = value.replace(/\\([{}])/gu, '$1').replace(/^set\s*(?=\{)/iu, '');
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
+  const contents = trimmed.slice(1, -1).trim().replace(/\^\{\s*([+-]?\d+)\s*\}/gu, '^$1');
+  const members = contents ? contents.split(/[,;，、]/u).map(member => member.trim()) : [];
+  if (members.length > 64 || members.some(member => !member || /[{}]/u.test(member))) return null;
+  return members.filter((member, i) => !members.slice(0, i).some(prior => atomsEquivalent(member, prior, true)));
+}
+
+type Endpoint = Exact | 'negative-infinity' | 'positive-infinity';
+type Interval = { readonly min: Endpoint; readonly max: Endpoint; readonly includeMin: boolean; readonly includeMax: boolean };
+
+function endpoint(value: string): Endpoint | null {
+  if (/^\+?(?:∞|\\infty|infinity|inf)$/iu.test(value)) return 'positive-infinity';
+  if (/^[-−](?:∞|\\infty|infinity|inf)$/iu.test(value)) return 'negative-infinity';
+  return exactRational(stripOuterParens(value));
+}
+
+function compareEndpoints(left: Endpoint, right: Endpoint): number {
+  if (left === right) return 0;
+  if (left === 'negative-infinity' || right === 'positive-infinity') return -1;
+  if (left === 'positive-infinity' || right === 'negative-infinity') return 1;
+  if (sameExact(left, right)) return 0;
+  return left.numerator * right.denominator < right.numerator * left.denominator ? -1 : 1;
+}
+
+function intervals(value: string): readonly Interval[] | null {
+  const pieces = value.replace(/^interval\s*(?=[[(])/iu, '').split(/\s*(?:∪|\\cup)\s*/u);
+  if (pieces.length > 64) return null;
+  const parsed: Interval[] = [];
+  for (const piece of pieces) {
+    const match = /^(\[|\()\s*([^,]+),([^,]+?)\s*(\]|\))$/u.exec(piece);
+    if (!match) return null;
+    const min = endpoint(match[2]?.trim() ?? ''), max = endpoint(match[3]?.trim() ?? '');
+    const includeMin = match[1] === '[', includeMax = match[4] === ']';
+    if (min === null || max === null) return null;
+    const order = compareEndpoints(min, max);
+    if (order > 0 || (order === 0 && (!includeMin || !includeMax)) ||
+        (min === 'negative-infinity' && includeMin) || (max === 'positive-infinity' && includeMax)) return null;
+    parsed.push({ min, max, includeMin, includeMax });
+  }
+  parsed.sort((a, b) => compareEndpoints(a.min, b.min) || Number(b.includeMin) - Number(a.includeMin));
+  const merged: Interval[] = [];
+  for (const next of parsed) {
+    const prior = merged.at(-1);
+    if (!prior) {
+      merged.push(next);
+      continue;
+    }
+    const meets = compareEndpoints(next.min, prior.max);
+    const extendsTo = compareEndpoints(next.max, prior.max);
+    if (meets > 0 || (meets === 0 && !prior.includeMax && !next.includeMin)) {
+      merged.push(next);
+    } else if (extendsTo > 0 || (extendsTo === 0 && next.includeMax)) {
+      merged[merged.length - 1] = { ...prior, max: next.max, includeMax: next.includeMax };
+    }
+  }
+  return merged;
+}
+
+function causalSteps(value: string) {
+  return value.split(/(?:-{1,2}>|=>|→|⇒|\\(?:longrightarrow|rightarrow|implies|to)\b)/u)
+    .map(step => step.trim().replace(/[。；;]+$/u, '').replace(/\s+/gu, ''));
+}
+
+/** Compare full solution sets, interval unions, causal chains, and scalar answers. */
 export function answersEquivalent(left: string, right: string): boolean {
-  const leftNorm = normalizeAnswer(left), rightNorm = normalizeAnswer(right);
-  if (!leftNorm || !rightNorm) return false;
-  if (leftNorm === rightNorm || stripOuterParens(leftNorm) === stripOuterParens(rightNorm)) return true;
-  const leftNum = parseNumericAnswer(leftNorm), rightNum = parseNumericAnswer(rightNorm);
-  if (leftNum === null || rightNum === null) return false;
-  return Math.abs(leftNum - rightNum) <= Math.max(1e-5 * Math.max(Math.abs(leftNum), Math.abs(rightNum)), 1e-30);
+  const a = normalizeAnswer(left), b = normalizeAnswer(right);
+  if (!a || !b) return false;
+  const leftSet = setMembers(a), rightSet = setMembers(b);
+  if (leftSet || rightSet)
+    return leftSet !== null && rightSet !== null && leftSet.length === rightSet.length &&
+      leftSet.every(x => rightSet.some(y => atomsEquivalent(x, y, true)));
+  const leftIntervals = intervals(a), rightIntervals = intervals(b);
+  if (leftIntervals || rightIntervals)
+    return leftIntervals !== null && rightIntervals !== null && leftIntervals.length === rightIntervals.length &&
+      leftIntervals.every((x, i) => {
+        const y = rightIntervals[i];
+        return y !== undefined && x.includeMin === y.includeMin && x.includeMax === y.includeMax &&
+           compareEndpoints(x.min, y.min) === 0 && compareEndpoints(x.max, y.max) === 0;
+      });
+  const leftChain = causalSteps(a), rightChain = causalSteps(b);
+  if (leftChain.length > 1 || rightChain.length > 1)
+    return leftChain.length === rightChain.length && leftChain.every((step, i) => step.length > 0 && step === rightChain[i]);
+  return atomsEquivalent(a, b);
 }
 
 /** Parse a plain authored answer into a finite number, or null when it is not numeric. */

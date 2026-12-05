@@ -10,7 +10,10 @@
     "./views/*": "./views/*.ts",
     "./facts/memory-overview": "./memory-overview.ts",
     "./facts/memory-slice": "./memory-slice.ts",
-    "./facts/ai-activity": "./ai-activity.ts"
+    "./facts/ai-activity": "./ai-activity.ts",
+    "./facts/fault-pattern": "./fault-pattern.ts",
+    "./facts/adversarial-inputs": "./adversarial-inputs.ts",
+    "./facts/sentence-break-assessment": "./sentence-break-assessment.ts"
   },
   "dependencies": {
     "@mangekyo/kernel": "workspace:*",

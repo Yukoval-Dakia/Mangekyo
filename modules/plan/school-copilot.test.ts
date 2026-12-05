@@ -22,16 +22,7 @@ const cand = (overrides: Partial<PlanCandidate> & { id: string; title: string; t
 
 describe('Today C5 direct read, psychological safety & school co-pilot', () => {
   it('extracts B0/B2/B3/B6 structured signals at 0 tokens and filters C5 refusals', () => {
-    const assembled: AssembledLearnerContext = {
-      version: 1, surface: 'today', privacyProfile: 'standard', totalEstimatedTokens: 0,
-      witnesses: [], omissions: [], staleFallbackUsed: false, watermark: [], digest: 'd1',
-      blocks: [
-        { id: 'B0', cache: 'dynamic', provenance: 'learner_declared', renderedText: '', estimatedTokens: 0, items: [{ text: '不要推有机化学和立体几何', sourceLabel: '明确拒绝边界', surfacesVisible: ['today'] }] },
-        { id: 'B2', cache: 'dynamic', provenance: 'learner_declared', renderedText: '', estimatedTokens: 0, items: [{ text: '通勤优先音频听学，晚上9点后收工，偏好只听不考', sourceLabel: '学习偏好', surfacesVisible: ['today'] }] },
-        { id: 'B3', cache: 'dynamic', provenance: 'learner_declared', renderedText: '', estimatedTokens: 0, items: [{ text: '高二物理力学期中', sourceLabel: '学习目标', surfacesVisible: ['today'] }, { text: '受力分析：必考正交分解', sourceLabel: '考纲与评分规则', surfacesVisible: ['today'] }] },
-        { id: 'B6', cache: 'dynamic', provenance: 'system_inferred', renderedText: '', estimatedTokens: 0, items: [{ factId: 'mc1', text: '受力分析漏画摩擦力方向', sourceLabel: '错因结晶', surfacesVisible: ['today'] }, { text: '单次专注40分钟后效率下降且有疲惫信号', sourceLabel: '认知假设', surfacesVisible: ['today'] }] },
-      ],
-    };
+    const assembled:AssembledLearnerContext={version:1,surface:'today',privacyProfile:'standard',totalEstimatedTokens:0,witnesses:[],omissions:[],staleFallbackUsed:false,watermark:[],digest:'d1',blocks:[{id:'B0',cache:'dynamic',provenance:'learner_declared',renderedText:'',estimatedTokens:0,items:[{text:'不要推有机化学和立体几何',sourceLabel:'明确拒绝边界',surfacesVisible:['today']}]},{id:'B2',cache:'dynamic',provenance:'learner_declared',renderedText:'',estimatedTokens:0,items:[{text:'通勤优先音频听学，晚上9点后收工，偏好只听不考',sourceLabel:'学习偏好',surfacesVisible:['today']}]},{id:'B3',cache:'dynamic',provenance:'learner_declared',renderedText:'',estimatedTokens:0,items:[{text:'高二物理力学期中',sourceLabel:'学习目标',surfacesVisible:['today']},{text:'受力分析：必考正交分解',sourceLabel:'考纲与评分规则',surfacesVisible:['today']}]},{id:'B6',cache:'dynamic',provenance:'system_inferred',renderedText:'',estimatedTokens:0,items:[{factId:'mc1',text:'受力分析漏画摩擦力方向',sourceLabel:'错因结晶',surfacesVisible:['today']},{text:'单次专注40分钟后效率下降且有疲惫信号',sourceLabel:'认知假设',surfacesVisible:['today']}]},],};
     const sig = extractTodaySignalsFromC5(assembled);
     expect(sig.totalEstimatedTokens).toBe(0);
     expect(sig.carePaused).toBe(false);
@@ -85,10 +76,7 @@ describe('Today C5 direct read, psychological safety & school co-pilot', () => {
     expect(signOff.line1).toContain('2 项');
     expect(signOff.line2).toContain('1 项');
 
-    const hook = buildPreClassHook({
-      schoolPulse: { methodVersion: 'plan/school-pulse@1', activeChapterId: 'ch-3', nextChapterId: 'ch-4', autoRelievedChapterIds: [], relievedChapters: [], lookaheadPaving: [{ conceptId: 'c1', label: '正交分解', upcomingChapterId: 'ch-4', upcomingChapterLabel: '斜面动力学', leadWindow: '48h_to_7d', reason: '' }] },
-      mistakeCrystals: [{ factId: 'mc1', rule: '斜面摩擦力方向判断遗漏相对运动趋势' }],
-    });
+    const hook=buildPreClassHook({schoolPulse:{methodVersion:'plan/school-pulse@1',activeChapterId:'ch-3',nextChapterId:'ch-4',autoRelievedChapterIds:[],relievedChapters:[],lookaheadPaving:[{conceptId:'c1',label:'正交分解',upcomingChapterId:'ch-4',upcomingChapterLabel:'斜面动力学',leadWindow:'48h_to_7d',reason:''}]},mistakeCrystals:[{factId:'mc1',rule:'斜面摩擦力方向判断遗漏相对运动趋势'}],});
     expect(hook?.durationSec).toBe(90);
     expect(hook?.bullets).toHaveLength(3);
     expect(hook?.bullets[2]?.kind).toBe('trap');
@@ -125,11 +113,7 @@ describe('Today C5 direct read, psychological safety & school co-pilot', () => {
     expect(spoken).toContain('根号下');
     expect(spoken).toContain('平方');
 
-    const audio = buildCommuteAudioBriefing({
-      day: '2026-12-05', goalText: '物理期中',
-      mistakeCrystals: [{ factId: 'm1', rule: '注意 $\\Delta E = \\frac{1}{2}mv^2$' }],
-      weakTopics: [{ id: 'c1', title: '牛顿第二定律' }],
-    });
+    const audio=buildCommuteAudioBriefing({day:'2026-12-05',goalText:'物理期中',mistakeCrystals:[{factId:'m1',rule:'注意 $\\Delta E = \\frac{1}{2}mv^2$'}],weakTopics:[{id:'c1',title:'牛顿第二定律'}],});
     expect(audio.segments.map((s) => s.segmentId)).toContain('seg-intro');
     expect(audio.segments.map((s) => s.segmentId)).toContain('seg-closing');
     expect(audio.segments.every((s) => !/[$\\^{}]/.test(s.spokenText))).toBe(true);

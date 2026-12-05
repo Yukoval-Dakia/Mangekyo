@@ -1,4 +1,4 @@
-import { derivationId, factId, type DerivationId, type ReadContext, type Tick } from '@mangekyo/kernel';
+import { derivationId, factId, type DerivationId, type FactSnapshot, type ReadContext, type Tick } from '@mangekyo/kernel';
 import { helpRef } from './help-exposure-values.ts';
 import { patternParser, utcTimestamp } from './validation.ts';
 import { object } from './values.ts';
@@ -136,7 +136,7 @@ export function workbookVariantItem(
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-export async function issuedPosttestPaper(read: ReadContext, issued: ReturnType<typeof posttestIssuance>) {
+export async function issuedPosttestPaper(read: { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> }, issued: ReturnType<typeof posttestIssuance>) {
   const source = await read.fact(issued.paper.id, { mode: 'following' });
   if (source.type !== retentionPaperType || source.ref.rev !== issued.paper.rev || source.accessEpoch !== issued.paperEpoch) {
     throw new Error('后测冻结卷版本或授权已变化。');

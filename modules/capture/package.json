@@ -27,7 +27,10 @@
     "./facts/intake-document": "./intake-values.ts",
     "./facts/intake-question-cards": "./intake-question-cards.ts",
     "./facts/*": "./facts/*.ts",
-    "./facts/request": "./request.ts"
+    "./facts/request": "./request.ts",
+    "./facts/paper-process-assessment": "./paper-process-assessment.ts",
+    "./facts/paper-process-assessment-view": "./paper-process-assessment-view.ts",
+    "./facts/exam-postmortem": "./exam-postmortem.ts"
   },
   "dependencies": {
     "@mangekyo/kernel": "workspace:*",

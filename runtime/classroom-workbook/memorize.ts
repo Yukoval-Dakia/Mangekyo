@@ -162,7 +162,9 @@ export function openMemorize(db: Db, hooks: CommandHooks = createStudioCommandHo
     return eraseOriginal(db, host.scope, { actor: 'learner', confirmed: true, requestId: commandId(stableId('erase-vocab-deck', clientRequest(input.requestId))), root: factId(deckId), expectedRev: rev },
       resolvePlan, async () => { if (hasMedia) await vocabObjects.erase(deckId); }, teachingErasure);
   };
-  const readMedia = async (deckId: string, mediaKey: string, res: import('node:http').ServerResponse) => {
+  const readMedia = async (deckId: string, mediaKey: string, res: {
+    writeHead(status: number, headers: Record<string, string | number>): { end(bytes: Buffer): unknown };
+  }) => {
     const manifest = await host.snapshot(async tx => {
       const fact = await host.read(tx, 'storage').fact(factId(deckId), { mode: 'following' }).catch(missing);
       return fact?.type === vocabDeckType ? vocabDeck(fact.value).mediaManifest.find(media => media.key === mediaKey) : undefined;

@@ -1,7 +1,7 @@
 import { ReviewActionsCard, type ReviewActionsProps } from './ReviewActionsCard.tsx';
 import { parseTraceSteps, TraceInputEditor, type TraceStepEntry } from './TraceInputEditor.tsx';
 import { Disclosure } from '../components/Disclosure.tsx';
-import { useEffect, useMemo, useState, type ClipboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent } from 'react';
 import { Chip } from '../ui';
 import {
   artifactNodes,
@@ -13,6 +13,8 @@ import {
   type ViewNode,
 } from '../../../shared/presentation/index.ts';
 import { ArtifactView } from '../presentation/ArtifactView.tsx';
+import { answerControlView } from '../../../../kernel/src/answer-control-view.ts';
+import { foldTexEscapes, StructuredBlocks, structuredBlocksFromUnknown, type StructuredBlockWire } from '../iqdb.tsx';
 import { extractCalcBindingsFromUnknown } from '../presentation/CalcBindingBadge.tsx';
 import { QuestionCalcBindings } from '../workbook-presentation.tsx';
 import MathText from '../math-text.tsx';
@@ -32,6 +34,8 @@ import type {
   PendingAttachment,
   ReviewAttachment,
   SavedTakeawayState,
+  WorkbookMaterialAnchor,
+  WorkbookFormalCriterion,
   WorkbookV2Assessment,
   WorkbookV2Feedback,
 } from './types.ts';
@@ -44,6 +48,7 @@ import {
 import { OwnWordsHint, OwnWordsTakeawayEditor, formatExpectedValue } from './OwnWordsTakeaway.tsx';
 import { MarkLayer, type MarkedSpan } from '../memorize/MarkLayer';
 import { CodeSandboxCard, detectCodeQuestion } from './CodeSandboxCard.tsx';
+import { TopologyAnswerEditor } from './TopologyAnswerEditor.tsx';
 import {
   AssessTrigger,
   MarkCorrectedButton,
@@ -195,7 +200,7 @@ function formatStructuredBankAnswer(raw: string, view: InteractiveArtifact | nul
     const node = nodes.get(row.slotId);
     const label = node && 'label' in node ? node.label : `${row.slotId}${row.path}`;
     const val = row.value;
-    if (val.kind === 'numeric' && typeof val.value === 'number') {
+    if (val.kind === 'numeric' && (typeof val.value === 'number' || typeof val.value === 'string')) {
       const unit = readTrimmed(val.unit);
       lines.push(`${label}：${val.value}${unit ? ` ${unit}` : ''}`);
     } else if (val.kind === 'text') {
@@ -209,6 +214,10 @@ function formatStructuredBankAnswer(raw: string, view: InteractiveArtifact | nul
       } else if (structured.kind === 'range' && typeof structured.value === 'number') {
         const unit = readTrimmed(structured.unit);
         lines.push(`${label}：${structured.value}${unit ? ` ${unit}` : ''}`);
+      } else if (structured.kind === 'diagram' && Array.isArray(structured.segments)) {
+        lines.push(`${label}：${structured.segments.length} 条线段`);
+      } else if (structured.kind === 'circuit' && Array.isArray(structured.components) && Array.isArray(structured.wires)) {
+        lines.push(`${label}：${structured.components.length} 个元件，${structured.wires.length} 条连线`);
       }
     } else if (val.kind === 'trace' && Array.isArray(val.steps)) {
       const traceSteps = parseTraceSteps(val.steps);
@@ -257,6 +266,7 @@ function composeBoardAnswer(existing: string, board: string): string {
 type SharedMaterialView = {
   readonly title?: string | undefined;
   readonly texts: readonly string[];
+  readonly blocks: readonly StructuredBlockWire[];
 };
 
 function extractSharedMaterials(raw: readonly unknown[] | undefined): {
@@ -287,7 +297,7 @@ function extractSharedMaterials(raw: readonly unknown[] | undefined): {
       totalChars += text.length;
       totalParagraphs += text.split(/\n+/).filter((line) => line.trim().length > 0).length;
     }
-    materials.push({ title, texts });
+    materials.push({ title, texts, blocks: structuredBlocksFromUnknown(entry.blocks) });
   }
   return { materials, totalChars, totalParagraphs };
 }
@@ -305,10 +315,7 @@ function updateStructuredSlotAnswer(
   const trimmed = rawText.trim();
   if (kind === 'numeric') {
     if (trimmed) {
-      const num = Number(trimmed);
-      if (Number.isFinite(num)) {
-        kept.push({ slotId, path, value: { kind: 'numeric', value: num, unit: unit.trim() || null } });
-      }
+      kept.push({ slotId, path, value: { kind: 'numeric', value: rawText, unit: unit.trim() || null } });
     }
   } else if (kind === 'structured') {
     if (trimmed) {
@@ -474,6 +481,13 @@ export function FocusedQuestionCard({
   submitted,
   disabled,
   onCite,
+  hideSharedMaterial = false,
+  materialAnchors,
+  criteria,
+  onJumpToMaterial,
+  assessmentConsent,
+  onAssessmentConsent,
+  materialFocus,
 }: {
   paperId: string;
   paperRev?: number | undefined;
@@ -511,6 +525,13 @@ export function FocusedQuestionCard({
   submitted: boolean;
   disabled?: boolean | undefined;
   onCite?: ((citation: CompanionCitation) => void) | undefined;
+  hideSharedMaterial?: boolean | undefined;
+  criteria?: readonly WorkbookFormalCriterion[] | undefined;
+  materialAnchors?: readonly WorkbookMaterialAnchor[] | undefined;
+  onJumpToMaterial?: ((anchor: WorkbookMaterialAnchor) => void) | undefined;
+  assessmentConsent?: boolean | undefined;
+  onAssessmentConsent?: ((consented: boolean) => void) | undefined;
+  materialFocus?: { readonly excerpt: string; readonly nonce: number } | null | undefined;
 }) {
   const cite = useMemo<CompanionCitation>(
     () => ({
@@ -531,10 +552,13 @@ export function FocusedQuestionCard({
   // 交互画板题：interaction 校验为合法 GenUI 1.0/2.0 Artifact 时在作答区直接渲染。
   const artifact = useMemo(() => {
     if (question.kind !== 'bank' || question.interaction === null || question.interaction === undefined) return null;
-    const result = compileArtifact(question.interaction);
+    // Lane B 投影题先重建空白作答画板，再走 Lane A 宽容编译器统一校验。
+    const result = compileArtifact(answerControlView(question.interaction) ?? question.interaction);
     return result.ok ? result.view : null;
   }, [question]);
   const schemaSlots = useMemo(() => bankSchemaSlots(question), [question]);
+  const topologyInputs = question.kind === 'bank' ? question.topologyInputs : undefined;
+  const topologyInteraction = question.kind === 'bank' ? question.interaction : undefined;
   const codeQuestion = useMemo(() => detectCodeQuestion(question), [question]);
   const isStructuredBank = useMemo(() => isStructuredBankSchema(schemaSlots), [schemaSlots]);
   const sandboxResult = submitted
@@ -544,13 +568,13 @@ export function FocusedQuestionCard({
       feedback?.codeSandboxResult)
     : undefined;
   const lockedActions = useMemo(() => {
-    if (!artifact || !submitted) return undefined;
+    if (!artifact || (!submitted && !disabled)) return undefined;
     return Object.fromEntries(
       artifactNodes(artifact)
         .filter(node => node.kind === 'action')
-        .map(node => [node.id, '本题已交卷，画板仅作回看。']),
+        .map(node => [node.id, submitted ? '本题已交卷，画板仅作回看。' : '本次作答已冻结。']),
     );
-  }, [artifact, submitted]);
+  }, [artifact, submitted, disabled]);
   const structuredBoardSummary = useMemo(
     () => (isStructuredBank ? formatStructuredBankAnswer(answer, artifact) : null),
     [isStructuredBank, answer, artifact],
@@ -604,6 +628,19 @@ export function FocusedQuestionCard({
       : rawShownAnswer;
   const formattedExpected = showExpected(feedback?.expected) ? formatExpectedValue(feedback?.expected) : null;
 
+  const sharedRef = useRef<HTMLElement | null>(null);
+  const [flashShared, setFlashShared] = useState(false);
+  useEffect(() => {
+    if (!materialFocus || hideSharedMaterial || !materialFocus.excerpt.trim()) return;
+    const needle = materialFocus.excerpt.replace(/\s+/g, '');
+    const target = [...(sharedRef.current?.querySelectorAll<HTMLElement>('.wbv2-shared-text') ?? [])]
+      .find(node => (node.textContent ?? '').replace(/\s+/g, '').includes(needle));
+    if (!target) return;
+    target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    setFlashShared(true);
+    const timer = window.setTimeout(() => setFlashShared(false), 2400);
+    return () => window.clearTimeout(timer);
+  }, [materialFocus, hideSharedMaterial]);
   const shared = useMemo(() => extractSharedMaterials(question.sharedMaterials), [question.sharedMaterials]);
   // 真实做题标词：仅题干按自身文本偏移记录；作答中不绑 attempt，交卷后绑当前这次作答。
   const [stemMarks, setStemMarks] = useState<readonly MarkedSpan[]>([]);
@@ -614,7 +651,7 @@ export function FocusedQuestionCard({
     [paperId, paperRev, question.id, attemptId],
   );
   const questionCalc = useMemo(() => extractCalcBindingsFromUnknown(question), [question]);
-  const hasSharedMaterials = shared.materials.length > 0;
+  const hasSharedMaterials = !hideSharedMaterial && shared.materials.length > 0;
   const defaultSplitLayout = shared.totalChars >= 240 || shared.totalParagraphs >= 3;
   const splitPrefKey = `wbv2-split:${paperId}`;
   const [splitLayout, setSplitLayout] = useState<boolean>(() => {
@@ -661,7 +698,9 @@ export function FocusedQuestionCard({
 
   const sharedMaterialNode = hasSharedMaterials ? (
     <aside
+      ref={sharedRef}
       className={splitLayout ? 'wbv2-shared wbv2-split-passage' : 'wbv2-shared'}
+      data-flash={flashShared || undefined}
       aria-label="共用材料与公共题干"
     >
       <div className="wbv2-shared-head">
@@ -685,8 +724,9 @@ export function FocusedQuestionCard({
               <p className="wbv2-shared-subtitle">{material.title}</p>
             )}
             {material.texts.map((text, index) => (
-              <div key={index} className="wbv2-shared-text"><MathText text={text} /></div>
+              <div key={index} className="wbv2-shared-text"><MathText text={foldTexEscapes(text)} /></div>
             ))}
+            {question.kind === 'bank' && <StructuredBlocks blocks={material.blocks} />}
           </div>
         ))}
       </div>
@@ -695,11 +735,14 @@ export function FocusedQuestionCard({
 
   const questionWorkNode = (
     <div className={splitLayout ? 'wbv2-split-work' : undefined}>
+      {hideSharedMaterial && question.kind === 'bank' && shared.materials.map((material, index) =>
+        <StructuredBlocks key={index} blocks={material.blocks} />)}
       <div className="wbv2-prompt">
         <MarkLayer language={han(question.prompt) ? 'zh' : 'en'} region="stem" text={question.prompt} source={markSource} marked={stemMarks} onChange={setStemMarks}>
-          <MathText text={question.prompt} />
+          <MathText text={foldTexEscapes(question.prompt)} />
         </MarkLayer>
       </div>
+      <StructuredBlocks blocks={structuredBlocksFromUnknown(question.blocks)} />
 
       <QuestionCalcBindings
         itemId={question.id}
@@ -751,7 +794,7 @@ export function FocusedQuestionCard({
               if (!submitted) captureBridgeSubmit(payload);
             }}
             onAction={(request) => {
-              if (!submitted) captureBoardAction(request);
+              if (!submitted && !disabled) captureBoardAction(request);
             }}
           />
           {!submitted && isStructuredBank ? (
@@ -791,6 +834,13 @@ export function FocusedQuestionCard({
               {schemaSlots.flatMap((slot) =>
                 slot.fields.map((field) => {
                   const fieldKey = `${slot.slotId}:${field.path}`;
+                  const topology = topologyInputs?.find(input => input.slotId === slot.slotId && input.path === field.path);
+                  const label = field.path ? `${slot.slotId}${field.path}` : slot.slotId;
+                  if (topology && field.kind === 'structured') return (
+                    <TopologyAnswerEditor key={`${question.id}:${fieldKey}`} input={topology} label={label}
+                      interaction={topologyInteraction} answer={answer} disabled={Boolean(disabled)}
+                      onChange={next => onAnswer(question.id, next)} />
+                  );
                   const row = structuredSlotRows.find((r) => r.slotId === slot.slotId && r.path === field.path);
                   const storedText =
                     row?.value.kind === 'numeric'
@@ -804,7 +854,6 @@ export function FocusedQuestionCard({
                   const unitKey = `${fieldKey}::unit`;
                   const storedUnit = row?.value.kind === 'numeric' ? (readTrimmed(row.value.unit) ?? '') : '';
                   const unitText = Object.hasOwn(slotDrafts, unitKey) ? slotDrafts[unitKey]! : storedUnit;
-                  const label = field.path ? `${slot.slotId}${field.path}` : slot.slotId;
                   return (
                     <div key={fieldKey} className="wbv2-bank-slot">
                       <label className="wbv2-bank-slot-label">
@@ -925,6 +974,21 @@ export function FocusedQuestionCard({
             </div>
           ) : null}
 
+          {question.kind === 'bank' && question.requiresAssessmentConsent === true && (
+            <label className="wbv2-consent">
+              <input
+                type="checkbox"
+                checked={assessmentConsent === true}
+                disabled={Boolean(disabled) || !onAssessmentConsent}
+                onChange={(event) => onAssessmentConsent?.(event.currentTarget.checked)}
+              />
+              <span>
+                允许把本题的<strong>题面与公共阅读材料、评分标准（rubric）、我的作答与手写附件</strong>一并发送给批改模型进行正式评分。
+                {disabled ? '本次作答已冻结，授权不可再更改。' : '不勾选则本题只记录作答，不进行模型评分。'}
+              </span>
+            </label>
+          )}
+
           <QuestionAttachmentUploader
             paperId={paperId}
             itemId={question.id}
@@ -1005,6 +1069,10 @@ export function FocusedQuestionCard({
         </>
       ) : (
         <>
+          {rawShownAnswer && topologyInputs?.map(input => (
+            <TopologyAnswerEditor key={`${question.id}:${input.slotId}:${input.path}`} input={input} label="已提交的拓扑作答"
+              interaction={topologyInteraction} answer={rawShownAnswer} disabled onChange={() => {}} />
+          ))}
           {codeQuestion && (
             <CodeSandboxCard
               spec={codeQuestion}
@@ -1043,6 +1111,37 @@ export function FocusedQuestionCard({
                   heading="解析与审题视角"
                 />
               )}
+            </section>
+          )}
+          {criteria?.map(({ criterionId, earned, maximum, grader_audit: audit }) => audit && (
+            <section key={criterionId} className="wbv2-feedback-row" aria-label="数值精度核验">
+              <span className="wbv2-feedback-label">概念 {earned} / {maximum} 分 · 阅卷 {audit.earned} / {maximum} 分</span>
+              {audit.precisionMismatches.map(({ field, expected, actual }) => (
+                <p key={field}>{field === 'significantFigures' ? '有效数字' : '小数位数'}要求 {expected} 位，
+                  {actual === null ? '原答无法核对位数' : `原答为 ${actual} 位`}。</p>
+              ))}
+            </section>
+          ))}
+          {materialAnchors && materialAnchors.length > 0 && (
+            <section className="wbv2-material-anchors" aria-label="评分依据的原文锚点">
+              <span className="wbv2-material-anchors-title">评分依据 · 点击定位原文</span>
+              <ul>
+                {materialAnchors.map((anchor, anchorIndex) => (
+                  <li key={`${anchor.criterionRef}:${anchorIndex}`}>
+                    {anchor.quote && <span>你的作答「{anchor.quote}」</span>}
+                    <button
+                      type="button"
+                      className="wbv2-material-anchor"
+                      onClick={() => onJumpToMaterial?.(anchor)}
+                      disabled={!onJumpToMaterial || !anchor.excerpt.trim()}
+                      title="在原文中定位这段依据"
+                    >
+                      <span className="wbv2-material-anchor-mark" aria-hidden="true">“</span>
+                      {anchor.materialQuote ?? anchor.excerpt}
+                    </button>
+                  </li>
+                ))}
+              </ul>
             </section>
           )}
           {reviewAttachments && reviewAttachments.length > 0 && <ReviewAttachmentWall attachments={reviewAttachments} />}

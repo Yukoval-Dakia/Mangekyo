@@ -73,9 +73,11 @@ export async function runPendingIntakeWork<T>(
 export async function completeIntakeWorkCommand(
   db: Db, runtime: { modules: LoadedModule[]; crossModuleWrites: CrossModuleWrites }, hooks: CommandHooks,
   ref: WorkRef, { document, material }: IntakeWorkPair, extraction: IntakeExtraction,
-  opts: { slotType: string; commandType: string; stableTag: string; afterChanged?: (tx: DbTransaction, tick: Tick) => Promise<void> },
+  opts: { slotType: string; commandType: string; stableTag: string; authorize?: (tx: DbTransaction) => Promise<void>;
+    afterChanged?: (tx: DbTransaction, tick: Tick) => Promise<void> },
 ) {
-  await studioHost(db).boundHandler(runtime.modules, {
+  const host = studioHost(db);
+  const commit = (bound?: DbTransaction) => host.boundHandler(runtime.modules, {
     ...hooks,
     async onFactsChanged(tx, tick, changes) {
       if (!isExpectedCloudCompletion(await readReadyWork(tx, ref), opts.slotType, document.ref, material.ref, changes))
@@ -83,12 +85,19 @@ export async function completeIntakeWorkCommand(
       await hooks.onFactsChanged(tx, tick, changes);
       await opts.afterChanged?.(tx, tick);
     },
-  }, undefined, { crossModuleWrites: runtime.crossModuleWrites })({
+  }, bound, { crossModuleWrites: runtime.crossModuleWrites })({
     purpose: intakePurpose,
     type: opts.commandType,
     id: commandId(stableId(opts.stableTag, ref.workId, ref.generation)),
     input: { intakeId: document.ref.id, expectedRev: document.ref.rev, expectedMaterialRev: material.ref.rev, extraction },
   });
+  if (opts.authorize) {
+    const authorize = opts.authorize;
+    await host.lockedTx(async tx => {
+      await authorize(tx);
+      await commit(tx);
+    });
+  } else await commit();
 }
 
 export async function listErasureRequests(db: Db): Promise<{

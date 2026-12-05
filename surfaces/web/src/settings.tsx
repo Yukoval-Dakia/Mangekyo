@@ -22,6 +22,7 @@ import {
 } from './settings-draft';
 import { useUpdates } from './shell/update-signal';
 import { Banner, Button, Chip, Disclosure, isImeComposing } from './ui';
+import { PdfReturnShortcutSettings } from './workbook-v2/PdfExportReturnControls-settings';
 import './settings.css';
 
 export const SETTINGS_SAVED_EVENT = 'mangekyo:settings-saved';
@@ -87,6 +88,7 @@ const sections = [
   { id: 'vendors', label: '供应商', icon: 'chat' },
   { id: 'search', label: '联网搜索', icon: 'search' },
   { id: 'tools', label: '连接器', icon: 'settings' },
+  { id: 'pdf', label: 'iPad 快捷指令', icon: 'settings' },
 ] as const;
 type SettingsSection = typeof sections[number]['id'];
 
@@ -330,7 +332,7 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
         </nav>
 
         <div className="settings-dialog-body" ref={pane}>
-          {readFailed ? (
+          {section === 'pdf' ? <PdfReturnShortcutSettings /> : readFailed ? (
             <div className="settings-empty">
               <p role="alert">暂时无法读取学习设置。</p>
               <Button variant="tonal" size="sm" onClick={() => { setReadFailed(false); retryLoad(a => a + 1); }}>

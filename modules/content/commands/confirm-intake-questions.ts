@@ -1,8 +1,9 @@
-import { FactNotFoundError, defineCommand, type FactId, type FactWrite } from '@mangekyo/kernel';
+import { FactNotFoundError, defineCommand, factId, stableId, type FactId, type FactWrite } from '@mangekyo/kernel';
 import materialFact from '../facts/material.ts';
 import { assetType, confirmIntakeQuestionsCommand, intakeConceptId, intakeConceptScope, IntakeQuestionConfirmConflict,
   intakeQuestionConceptEdgeId, intakeQuestionFullPrompt, intakeQuestionId, materialType, parseConfirmIntakeQuestions } from '../intake-question-bank.ts';
-import { buildSubQuestionAsset, checkTextbookBasis, parseAsset, questionAsset, questionPrompt, type QuestionAsset } from '../asset.ts';
+import { buildSubQuestionAsset, checkTextbookBasis, parseAsset, questionAsset, questionPrompt, type Block, type QuestionAsset } from '../asset.ts';
+import { intakeDiagramAnchors, intakeDiagramSourceType } from '../question-public-capture.ts';
 import { knowledgeEdgeType, parseKnowledgeEdge, sourceUse, type KnowledgeSourceUse } from '../knowledge-edge.ts';
 import { contentStableId, knowledgeName, knowledgeNameId, knowledgeNameType, normalizeKnowledgeName, openKnowledgeEntity,
   openKnowledgeName } from '../knowledge-entity.ts';
@@ -24,6 +25,25 @@ export default defineCommand({
     }
     requirePurpose(material.purpose, '这份材料');
     const basis = [{ id: material.ref.id, rev: material.ref.rev, epoch: material.accessEpoch, type: materialType }];
+    const intake = await ctx.read.fact(factId(stableId('intake-document', input.materialId)), { mode: 'following' }).catch(error => {
+      if (!(error instanceof FactNotFoundError)) throw error;
+    });
+    if (input.expectedIntakeRev !== undefined && intake?.ref.rev !== input.expectedIntakeRev)
+      throw new IntakeQuestionConfirmConflict('题卡已更新，请重新核对。');
+    const intakeValue = intake?.value;
+    const diagramPaths = new Map(intake?.type === intakeDiagramSourceType && intakeValue &&
+      typeof intakeValue === 'object' && 'materialId' in intakeValue && intakeValue.materialId === input.materialId
+      ? intakeDiagramAnchors(intakeValue).map(({ draftId, path }) => [draftId, path]) : []);
+    function withDiagram(asset: QuestionAsset, draftId: string): QuestionAsset {
+      const path = diagramPaths.get(draftId);
+      if (!intake || !path) return asset;
+      requirePurpose(intake.purpose, '原件');
+      const image: Block = { id: 'diagram', parentId: asset.promptBlockId, body: { kind: 'image', alt: '原卷图式',
+        source: { fact: intake.ref, type: intakeDiagramSourceType, anchor: { kind: 'path', path } } } };
+      return { ...asset, blocks: [...asset.blocks, image], basis: [...(asset.basis ?? []), {
+        id: intake.ref.id, rev: intake.ref.rev, epoch: intake.accessEpoch, type: intakeDiagramSourceType,
+      }] };
+    }
     const writes: FactWrite[] = [];
     const knownConcepts = new Map<string, KnowledgeSourceUse>(), seenEdges = new Set<FactId>();
     const newQuestions = new Map<FactId, QuestionAsset>();
@@ -113,7 +133,7 @@ export default defineCommand({
       };
       const fullPrompt = intakeQuestionFullPrompt(item);
       if (!item.parts?.length && !item.sharedMaterial) {
-        const use = await save(id, stemAsset(item.title, fullPrompt), tags.length > 0);
+        const use = await save(id, withDiagram(stemAsset(item.title, fullPrompt), item.draftId), tags.length > 0);
         if (item.confirmedAnswer !== undefined) {
           const saved = newQuestions.get(id) ?? questionAsset((await ctx.read.fact(id, { mode: 'following' })).value);
           if (!teaching || saved.assessment_contract) throw new IntakeQuestionConfirmConflict('请使用已授权的题目评分标准。');
@@ -140,12 +160,14 @@ export default defineCommand({
       const shared = item.sharedMaterial;
       const parentId = item.parts?.length ? id : await contentStableId('content.intakeSharedMaterial', input.materialId, String(material.ref.rev), shared!.text);
       const parentPrompt = item.parts?.length ? [shared?.text, fullPrompt].filter(Boolean).join('\n\n') : shared!.text;
-      const parent = await save(parentId, stemAsset(shared?.title ?? item.title, parentPrompt), false, undefined, true);
+      const stem = stemAsset(shared?.title ?? item.title, parentPrompt);
+      const parent = await save(parentId, item.parts?.length ? withDiagram(stem, item.draftId) : stem, false, undefined, true);
       for (const [index, part] of (item.parts ?? [undefined]).entries()) {
         const partId = part ? await intakeQuestionId(input.materialId, item.draftId, part.partId) : id;
         const asset = buildSubQuestionAsset({ learner: ctx.learner, parent, title: part ? `${item.title} ${part.label}` : item.title,
           prompt: part ? `${part.label} ${part.prompt}` : fullPrompt });
-        const use = await save(partId, { ...asset, basis: [...(asset.basis ?? []), ...basis] }, true, parentId);
+        const tied = { ...asset, basis: [...(asset.basis ?? []), ...basis] };
+        const use = await save(partId, part ? tied : withDiagram(tied, item.draftId), true, parentId);
         await edge('part_of', use, parent, part ? index + 1 : undefined);
         await link(use);
       }

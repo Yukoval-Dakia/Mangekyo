@@ -13,24 +13,9 @@ const ID_QUESTION = '01ARZ3NDEKTSV4RRFFQ69G5FAX', ID_PAPER = '01ARZ3NDEKTSV4RRFF
 const ID_ATTEMPT = '01ARZ3NDEKTSV4RRFFQ69G5FAZ', ID_ASSERTION = '01ARZ3NDEKTSV4RRFFQ69G5FB0';
 const ID_TURN = '01ARZ3NDEKTSV4RRFFQ69G5FB1', ID_SESSION = '01ARZ3NDEKTSV4RRFFQ69G5FB2', ID_NEW_CONCEPT = '01ARZ3NDEKTSV4RRFFQ69G5FB3';
 
-const facts = [
-  flowFact(ID_CONCEPT, 'content.asset', '10', { kind: 'concept', title: '电磁感应定律', subject: '物理' }, 'companion', 2),
-  flowFact(ID_PREREQ, 'content.asset', '9', { kind: 'concept', title: '磁通量变化', subject: '物理' }, 'learner'),
-  flowFact(ID_NEW_CONCEPT, 'content.asset', '11', { kind: 'concept', title: '化学平衡移动', subject: '化学' }, 'companion'),
-  flowFact(ID_QUESTION, 'content.asset', '12', { kind: 'question', title: '导轨切割磁感线', subject: '物理' }, 'learner'),
-  flowEdge('01ARZ3NDEKTSV4RRFFQ69G5FB4', '13', 'prereq_of', 'concept', ID_PREREQ, 'concept', ID_CONCEPT, 'companion'),
-  flowEdge('01ARZ3NDEKTSV4RRFFQ69G5FB5', '14', 'targets_concept', 'question', ID_QUESTION, 'concept', ID_CONCEPT, 'companion'),
-  flowFact(ID_PAPER, 'activity.workbookPaper', '15', { title: '电磁专题卷', materialId: null, savedAt: '2026-11-23T11:00:00Z', questions: [{ id: 'q1', prompt: '求感应电动势', sourceQuestionRef: { id: ID_QUESTION, rev: 1 } }] }, 'learner'),
-  flowFact(ID_ATTEMPT, 'activity.workbookAttempt', '16', { paperId: ID_PAPER, submittedAt: '2026-11-23T11:30:00Z', feedback: [{ questionId: 'q1', result: 'incorrect' }] }, 'learner'),
-  flowFact(ID_ASSERTION, 'companion.memoryAssertion', '17', { text: '应用楞次定律时容易把阻碍变化当成阻止变化', scope: { subject: '物理' }, links: [{ kind: 'concept', id: ID_CONCEPT }], evidence: [{ id: ID_ATTEMPT, rev: 1, itemId: 'q1', direction: 'support' }] }, 'companion'),
-  flowFact(ID_TURN, 'activity.studyTurn', '18', { sessionId: ID_SESSION, answer: '感应电流方向还是容易判反', attachment: { id: ID_CONCEPT, title: '电磁感应定律' } }, 'learner'),
-];
+const facts=[flowFact(ID_CONCEPT,'content.asset','10',{kind:'concept',title:'电磁感应定律',subject:'物理'},'companion',2),flowFact(ID_PREREQ,'content.asset','9',{kind:'concept',title:'磁通量变化',subject:'物理'},'learner'),flowFact(ID_NEW_CONCEPT,'content.asset','11',{kind:'concept',title:'化学平衡移动',subject:'化学'},'companion'),flowFact(ID_QUESTION,'content.asset','12',{kind:'question',title:'导轨切割磁感线',subject:'物理'},'learner'),flowEdge('01ARZ3NDEKTSV4RRFFQ69G5FB4','13','prereq_of','concept',ID_PREREQ,'concept',ID_CONCEPT,'companion'),flowEdge('01ARZ3NDEKTSV4RRFFQ69G5FB5','14','targets_concept','question',ID_QUESTION,'concept',ID_CONCEPT,'companion'),flowFact(ID_PAPER,'activity.workbookPaper','15',{title:'电磁专题卷',materialId:null,savedAt:'2026-11-23T11:00:00Z',questions:[{id:'q1',prompt:'求感应电动势',sourceQuestionRef:{id:ID_QUESTION,rev:1}}]},'learner'),flowFact(ID_ATTEMPT,'activity.workbookAttempt','16',{paperId:ID_PAPER,submittedAt:'2026-11-23T11:30:00Z',feedback:[{questionId:'q1',result:'incorrect'}]},'learner'),flowFact(ID_ASSERTION,'companion.memoryAssertion','17',{text:'应用楞次定律时容易把阻碍变化当成阻止变化',scope:{subject:'物理'},links:[{kind:'concept',id:ID_CONCEPT}],evidence:[{id:ID_ATTEMPT,rev:1,itemId:'q1',direction:'support'}]},'companion'),flowFact(ID_TURN,'activity.studyTurn','18',{sessionId:ID_SESSION,answer:'感应电流方向还是容易判反',attachment:{id:ID_CONCEPT,title:'电磁感应定律'}},'learner'),];
 
-const derivations: RawFlowDerivation[] = [
-  { id: 'd1', slotType: 'activity.workbookRubricAssessment', slotKey: `${ID_ATTEMPT}:q1`, value: { attemptId: ID_ATTEMPT, paperId: ID_PAPER, questionId: 'q1', verdict: 'incorrect', errorStage: 'concept', score: { earned: 2, maximum: 10 } } },
-  { id: 'd2', slotType: 'activity.teachingFeedback', slotKey: ID_TURN, value: { message: '先判断原磁通量增减，再用增反减同确定感应磁场方向。', evidenceIds: [ID_CONCEPT] } },
-  { id: 'd3', slotType: 'predict.forecast', slotKey: `${ID_PAPER}:q1`, effectiveTick: '20', value: { target: { paper: { id: ID_PAPER }, itemId: 'q1', dimensions: { kcId: ID_CONCEPT } }, prediction: { probability: 0.38 } } },
-];
+const derivations:RawFlowDerivation[]=[{id:'d1',slotType:'activity.workbookRubricAssessment',slotKey:`${ID_ATTEMPT}:q1`,value:{attemptId:ID_ATTEMPT,paperId:ID_PAPER,questionId:'q1',verdict:'incorrect',errorStage:'concept',score:{earned:2,maximum:10}}},{id:'d2',slotType:'activity.teachingFeedback',slotKey:ID_TURN,value:{message:'先判断原磁通量增减，再用增反减同确定感应磁场方向。',evidenceIds:[ID_CONCEPT]}},{id:'d3',slotType:'predict.forecast',slotKey:`${ID_PAPER}:q1`,effectiveTick:'20',value:{target:{paper:{id:ID_PAPER},itemId:'q1',dimensions:{kcId:ID_CONCEPT}},prediction:{probability:0.38}}},];
 
 describe('Track CHAIN-1 end-to-end event chain: RecordFlow -> Agent flow -> /today scheduler', () => {
   it('propagates wrong attempt + concept edges + companion turn into Agent open_learning/read_context and /today candidates', () => {
@@ -44,10 +29,7 @@ describe('Track CHAIN-1 end-to-end event chain: RecordFlow -> Agent flow -> /tod
     expect(signals[0]?.id).toBe(ID_CONCEPT);
     expect(signals[0]?.witnessFactIds).toEqual(expect.arrayContaining([ID_CONCEPT, ID_ASSERTION, ID_ATTEMPT, ID_TURN]));
 
-    const rules: PlanRule[] = [
-      { kind: 'exam', date: '2026-12-01', scope: ['物理', '化学'], weights: [{ topic: '物理', weight: 60 }, { topic: '化学', weight: 40 }] },
-      { kind: 'progress', topic: '电磁感应定律', stage: 'current' },
-    ];
+    const rules:PlanRule[]=[{kind:'exam',date:'2026-12-01',scope:['物理','化学'],weights:[{topic:'物理',weight:60},{topic:'化学',weight:40}]},{kind:'progress',topic:'电磁感应定律',stage:'current'},];
     const conceptCandidates = projectGraphAndBankCandidates(collectGraphConceptSources(snap), rules);
     expect(conceptCandidates[0]).toMatchObject({ id: `concept:${ID_CONCEPT}@2`, kind: 'review', open: { kind: 'activity', id: ID_CONCEPT, rev: 2 } });
     const unknown = conceptCandidates.find(c => c.id === `concept:${ID_NEW_CONCEPT}@1`);

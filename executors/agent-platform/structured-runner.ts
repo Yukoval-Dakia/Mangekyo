@@ -15,6 +15,7 @@ import type { AgentTurnMessage, EffectLedgerPort } from './agent-runner.ts';
 import { extractJsonObject } from './json-repair.ts';
 import {
   AgentError,
+  EmptyStructuredResponseError,
   mapTransportErrorToAgentError,
   safeSlice,
   UsageAggregator,
@@ -190,6 +191,7 @@ export async function runStructuredSkill<TInput, TOutput>(
   }
 
   if (!attempt.text.trim()) {
+    if (!attempt.truncated) throw new EmptyStructuredResponseError(skill.id);
     throw new AgentError('model_failed', `模型（${skill.id}）返回了空响应。`);
   }
 

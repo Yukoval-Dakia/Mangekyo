@@ -64,16 +64,7 @@ export default async function exerciseContent(fixture, decideProposal) {
   const rewriteFormula = { kind: 'rewrite', blockId: formula.id, body: rewritten.body };
   const example = block('example', '新例子');
   const insert = { kind: 'insert_after', blockId: example.id, afterId: note.id, body: example.body };
-  const revision = {
-    id, expectedRev: 4, clientEditSeq: 2,
-    edits: [
-      rewrite('missing', '失效提议'),
-      rewriteFormula,
-      { kind: 'replace_anchor', blockId: note.id, anchor: '时间', replacement: '路程' },
-      insert,
-      { kind: 'delete_block', blockId: 'intro' },
-    ],
-  };
+  const revision={id,expectedRev:4,clientEditSeq:2,edits:[rewrite('missing','失效提议'),rewriteFormula,{kind:'replace_anchor',blockId:note.id,anchor:'时间',replacement:'路程'},insert,{kind:'delete_block',blockId:'intro'},],};
   const dependent = { ...insert, blockId: 'followup', afterId: example.id };
   const groups = await textbookDiffProposals(learner, idFor('edition-review'), { ...revision, edits: [...revision.edits, dependent] });
   assert.deepEqual(groups.map(item => item.input.edits), revision.edits.map(edit => edit === insert ? [edit, dependent] : [edit]));
@@ -129,12 +120,7 @@ export default async function exerciseContent(fixture, decideProposal) {
   await assert.rejects(openBlock('proof', 'following', 'teaching'), /does not allow read purpose teaching/);
 
   const disciplineId = idFor('discipline');
-  const discipline_context = {
-    learningScope: '使用充足材料修复不同弦乐弓',
-    mastery: '给出能复核的材料、工序与验收条件',
-    assessment: ['比较修复前后的稳定性'],
-    boundaries: ['音色偏好不可客观评分'],
-  };
+  const discipline_context={learningScope:'使用充足材料修复不同弦乐弓',mastery:'给出能复核的材料、工序与验收条件',assessment:['比较修复前后的稳定性'],boundaries:['音色偏好不可客观评分'],};
   await send('content.saveDisciplineContext', { id: disciplineId, title: '弦乐弓修复', discipline_context });
   const discipline = await current(disciplineId);
   assert.equal(discipline.type, 'content.asset');
@@ -159,8 +145,7 @@ async function exerciseGraphEvolution({ db, learner, send, sendCompanion, stable
   const follow = { mode: 'following' };
   const pin = { mode: 'pinned', rev: 1 };
   const openEdge = (id, options, purpose) => read(read => openKnowledgeEdgeRevision({ learner, read }, id, options), purpose);
-  const questionWithSolution = { ...graph.question.asset, blocks: [...graph.question.asset.blocks,
-    { id: 'private-solution', parentId: null, body: { kind: 'text', text: '仅供解答。' } }] };
+  const questionWithSolution={...graph.question.asset,blocks:[...graph.question.asset.blocks,{id:'private-solution',parentId:null,body:{kind:'text',text:'仅供解答。'}}]};
   await send(saveQuestionCommand, { ...graph.question, asset: questionWithSolution });
   await send(saveQuestionCommand, { ...graph.question, id: sourceId });
   const [originalConcept, targetConcept] = graph.concepts;
@@ -182,10 +167,8 @@ async function exerciseGraphEvolution({ db, learner, send, sendCompanion, stable
   assert.deepEqual(results.map(result => result.status).sort(), ['fulfilled', 'rejected']);
   assert.deepEqual(await name('时间加权均速'), { learner, id: secondChild.id, rev: 1 });
   assert.equal((await openEdge(graph.edge.id, pin)).edge.to.sourceUse.id, parent);
-  const newChild = { ...firstChild, id: stableId('split-collision-child'),
-    entity: { ...firstChild.entity, canonicalName: '等时段', aliases: [] } };
-  const aliasConflict = { ...secondChild, id: stableId('split-alias-collision'),
-    entity: { ...secondChild.entity, canonicalName: '变时段概念', aliases: ['时间加权均速'] } };
+  const newChild={...firstChild,id:stableId('split-collision-child'),entity:{...firstChild.entity,canonicalName:'等时段',aliases:[]}};
+  const aliasConflict={...secondChild,id:stableId('split-alias-collision'),entity:{...secondChild.entity,canonicalName:'变时段概念',aliases:['时间加权均速']}};
   const collision = { ...graph.split, children: [newChild, aliasConflict], reattachments: [] };
   await assert.rejects(decideGraph(await proposeGraph(collision)), /已有同名实体/);
   assert.equal(await name(newChild.entity.canonicalName), undefined);
@@ -242,8 +225,7 @@ async function exerciseGraphEvolution({ db, learner, send, sendCompanion, stable
   hint_ladder.worked_example = '例如，先把第一段路程写成 v₁×1。';
   const proposeMeta = (input = withLadder) => sendCompanion(proposeQuestionMetaCommand, input);
   const decideMeta = receipt => decide(proposeQuestionMetaCommand, receipt.commandId);
-  const shared = { explanation: '按共同条件代入，𠮷例展示逐步核对。'.repeat(300),
-    hints: ['找出已知量', '先把已知量代入', '逐小题代入后计算'] };
+  const shared={explanation:'按共同条件代入，𠮷例展示逐步核对。'.repeat(300),hints:['找出已知量','先把已知量代入','逐小题代入后计算']};
   const override = { explanation: '把 2 代入平方式。', hints: ['关注平方', '先写两个因子', '2×2 得到 4'] };
   const authored = await buildAuthoredQuestionCommands({ requestId: 'authored-suite-hint', mode: 'concept_gap', learner,
     witnesses: [], drafts: [{ ...shared, prompt: '给出 x=2。', answer: '2 与 4', parts: [
@@ -301,8 +283,7 @@ async function exerciseGraphEvolution({ db, learner, send, sendCompanion, stable
     assert.deepEqual(scope, { question: frozen, purpose: 'teaching', recipient: learner });
     return true;
   } })]);
-  const witness = { question: frozen, overlay: { slot: { learner, type: questionMetaType, key: questionKey(frozen) }, derivationId },
-    purpose: 'teaching', recipient: learner };
+  const witness={question:frozen,overlay:{slot:{learner,type:questionMetaType,key:questionKey(frozen)},derivationId},purpose:'teaching',recipient:learner};
   assert.deepEqual(opened, [1, 2, 3].map(level => ({ level, text: hint_ladder[`l${level}`],
     step: { kind: ['hint_l1', 'hint_l2', 'solution'][level - 1], order: level }, witness })));
   const worked = await hint(3, derivationId, { reveal: 'worked-example', authorizeSolution: assert.fail });

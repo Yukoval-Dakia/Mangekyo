@@ -16,15 +16,7 @@ describe('MAN-9 quiet learner/model-competition@1', () => {
     expect(single.competing_models).toEqual([]);
     expect(isModelCompetitionOutput(single)).toBe(true);
 
-    const multi = computeModelCompetition([
-      sample(1, 'incorrect', { signature: 'sig_a', signatureLabel: '亚里士多德运动观' }),
-      sample(2, 'incorrect', { signature: 'sig_a' }),
-      sample(3, 'incorrect', { signature: 'sig_b', signatureLabel: '惯性参考系混淆' }),
-      sample(4, 'incorrect', { signature: 'sig_b' }),
-      sample(5, 'incorrect', { signature: 'sig_c' }),
-      sample(6, 'incorrect', { signature: 'sig_c' }),
-      sample(7, 'incorrect', { signature: 'sig_a' }),
-    ]);
+    const multi=computeModelCompetition([sample(1,'incorrect',{signature:'sig_a',signatureLabel:'亚里士多德运动观'}),sample(2,'incorrect',{signature:'sig_a'}),sample(3,'incorrect',{signature:'sig_b',signatureLabel:'惯性参考系混淆'}),sample(4,'incorrect',{signature:'sig_b'}),sample(5,'incorrect',{signature:'sig_c'}),sample(6,'incorrect',{signature:'sig_c'}),sample(7,'incorrect',{signature:'sig_a'}),]);
     expect(multi.state).toBe('observed');
     expect(multi.competing_models).toHaveLength(2);
     expect(multi.competing_models[0]).toMatchObject({ model_id: 'sig_a', sprt_state: 'dominant', evidence_count: 3 });
@@ -33,14 +25,7 @@ describe('MAN-9 quiet learner/model-competition@1', () => {
   });
 
   it('causes 0 false extinction in camouflage zone and ignores assisted completions for inhibition passes', () => {
-    const out = computeModelCompetition([
-      sample(1, 'incorrect', { signature: 'force_maintains_motion' }),
-      sample(2, 'incorrect', { signature: 'force_maintains_motion' }),
-      sample(3, 'correct', { zone: 'camouflage' }),
-      sample(4, 'correct'),
-      sample(5, 'correct', { zone: 'camouflage', loadTier: 'high_load' }),
-      sample(6, 'correct', { zone: 'bifurcation', loadTier: 'high_load', independent: false }),
-    ]);
+    const out=computeModelCompetition([sample(1,'incorrect',{signature:'force_maintains_motion'}),sample(2,'incorrect',{signature:'force_maintains_motion'}),sample(3,'correct',{zone:'camouflage'}),sample(4,'correct'),sample(5,'correct',{zone:'camouflage',loadTier:'high_load'}),sample(6,'correct',{zone:'bifurcation',loadTier:'high_load',independent:false}),]);
     expect(out.camouflage_zone).toBe(true);
     expect([out.low_load_passes, out.high_load_passes, out.relapse_state]).toEqual([0, 0, 'unknown']);
     expect(out.competing_models[0]!.sprt_state).toBe('dominant');
@@ -48,11 +33,7 @@ describe('MAN-9 quiet learner/model-competition@1', () => {
   });
 
   it('tracks suppressed_low_load -> relapsed_under_load (frozen-valid) -> inhibited_under_load', () => {
-    const base = [
-      sample(1, 'incorrect', { signature: 'force_maintains_motion' }),
-      sample(2, 'incorrect', { signature: 'force_maintains_motion' }),
-      sample(3, 'correct', { zone: 'bifurcation', loadTier: 'low_load' }),
-    ];
+    const base=[sample(1,'incorrect',{signature:'force_maintains_motion'}),sample(2,'incorrect',{signature:'force_maintains_motion'}),sample(3,'correct',{zone:'bifurcation',loadTier:'low_load'}),];
     expect(projectModelCompetitionView(computeModelCompetition(base)).loadStatus).toBe('suppressed_low_load');
 
     const relapsed = computeModelCompetition([...base, sample(4, 'incorrect', { signature: 'force_maintains_motion', loadTier: 'high_load', isExam: true })]);
@@ -65,10 +46,7 @@ describe('MAN-9 quiet learner/model-competition@1', () => {
 
   it('deriver passively gathers natural attempts with zero proactive effects', async () => {
     const [a1, a2, l] = [id(11), id(12), learnerId(id(99))];
-    const facts = new Map<string, unknown>([
-      [a1, { ref: { learner: l, id: a1, rev: 1 }, type: 'activity.workbookAttempt', value: { submittedAt: '2026-12-01T00:00:00Z', paper: { questions: [{ id: 'q1' }] }, feedback: [{ questionId: 'q1', result: 'incorrect', errorStage: 'modeling' }] } }],
-      [a2, { ref: { learner: l, id: a2, rev: 1 }, type: 'activity.workbookAttempt', value: { submittedAt: '2026-12-02T00:00:00Z', paper: { questions: [{ id: 'q1' }] }, feedback: [{ questionId: 'q1', result: 'incorrect', errorStage: 'modeling' }] } }],
-    ]);
+    const facts=new Map<string,unknown>([[a1,{ref:{learner:l,id:a1,rev:1},type:'activity.workbookAttempt',value:{submittedAt:'2026-12-01T00:00:00Z',paper:{questions:[{id:'q1'}]},feedback:[{questionId:'q1',result:'incorrect',errorStage:'modeling'}]}}],[a2,{ref:{learner:l,id:a2,rev:1},type:'activity.workbookAttempt',value:{submittedAt:'2026-12-02T00:00:00Z',paper:{questions:[{id:'q1'}]},feedback:[{questionId:'q1',result:'incorrect',errorStage:'modeling'}]}}],]);
     const gathered = await modelCompetitionDeriver.gather(
       { learner: l, read: { fact: async (fid: FactId) => facts.get(fid) as never } } as never,
       { conceptId: 'c1', attemptRefs: [{ id: a1, independentByItem: { q1: true } }, { id: a2, independentByItem: { q1: true } }] },

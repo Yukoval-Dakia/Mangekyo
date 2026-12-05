@@ -2,20 +2,7 @@ import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { normalizeArtifact, operationLocks, presentationCatalog, validateArtifact, verifyArtifactSecurityAndBindings } from './index.ts';
 
-const artifact = {
-  version: 1, id: 'experiment', revision: 'r1', title: '操作实验', fallback: '记录加入的体积。',
-  sections: [{ id: 'bench', title: '实验台', layout: 'stack', nodes: [
-    { kind: 'range', id: 'volume', label: '已加入', unit: 'mL', values: [0, 1, 2], initial: 0 },
-    { kind: 'scene', id: 'apparatus', label: '器材', description: '开阀后读数。', width: 220, height: 180,
-      objects: [{ kind: 'stepTarget', id: 'valve', label: '开阀', source: 'volume', x: 80, y: 60 }] },
-    { kind: 'action', id: 'record', label: '记录读数', intent: 'explore', inputs: ['volume'] },
-  ] }],
-  interaction: {
-    version: 1, logic: { id: 'experiment-phase', revision: 'r1' },
-    inputs: [{ id: 'phase', values: ['predict', 'experiment'] }],
-    operations: [{ target: 'volume', input: 'phase', equals: 'experiment', unavailable: '先提交预测。' }],
-  },
-};
+const artifact={version:1,id:'experiment',revision:'r1',title:'操作实验',fallback:'记录加入的体积。',sections:[{id:'bench',title:'实验台',layout:'stack',nodes:[{kind:'range',id:'volume',label:'已加入',unit:'mL',values:[0,1,2],initial:0},{kind:'scene',id:'apparatus',label:'器材',description:'开阀后读数。',width:220,height:180,objects:[{kind:'stepTarget',id:'valve',label:'开阀',source:'volume',x:80,y:60}]},{kind:'action',id:'record',label:'记录读数',intent:'explore',inputs:['volume']},]}],interaction:{version:1,logic:{id:'experiment-phase',revision:'r1'},inputs:[{id:'phase',values:['predict','experiment']}],operations:[{target:'volume',input:'phase',equals:'experiment',unavailable:'先提交预测。'}],},};
 
 test('the generated experiment and its catalog survive JSON round trips', () => {
   const view = JSON.parse(JSON.stringify(artifact));
@@ -25,10 +12,7 @@ test('the generated experiment and its catalog survive JSON round trips', () => 
 
 test('the host unlocks the same experiment after accepting the prediction', () => {
   const mount = { mountId: 'activity', stateRev: 2 };
-  const state = {
-    version: 1, ...mount, artifactId: artifact.id, revision: artifact.revision,
-    logic: artifact.interaction.logic, inputs: { phase: 'experiment' },
-  };
+  const state={version:1,...mount,artifactId:artifact.id,revision:artifact.revision,logic:artifact.interaction.logic,inputs:{phase:'experiment'},};
   assert.equal(operationLocks(artifact, mount).has('volume'), true);
   assert.equal(operationLocks(artifact, mount, { ...state, stateRev: 1 }).has('volume'), true);
   assert.equal(operationLocks(artifact, mount, state).has('volume'), false);
@@ -71,18 +55,7 @@ test('compare node enforces shared range, prediction gate and points budget', ()
 
 test('GenUI 2.0 normalizeArtifact and verifyArtifactSecurityAndBindings enforce v2 contract and CSP', () => {
   const sha = 'a'.repeat(64);
-  const raw = {
-    id: 'epiphany-v2', title: '二次函数图像', extraMeta: 'ignored',
-    predictGate: { prompt: '先预测开口方向', skippable: true },
-    calcBindings: [{ handle: '@calc_pts', artifactId: 'a1', artifactRev: 1, outputSha256: sha, producer: 'python_calculation_sandbox', mediaKind: 'series_json', frozenAtIso: '2026-12-05T00:00:00Z' }],
-    sections: [{
-      id: 'sec1', title: '探索', layout: 'stack', nodes: [
-        { kind: 'topology', id: 'g1', label: '概念图', layout: 'dag', nodes: [{ id: 'n1', label: '顶点' }], edges: [] },
-        { kind: 'linkedText', id: 't1', label: '精读', format: 'prose', paragraphs: ['开口向上'], segments: [{ spanId: 's1', text: '开口' }] },
-        { kind: 'micro_canvas', id: 'mc1', label: '实验画布', svg: '<svg><circle r="4"/></svg>', script: 'bridge.setState({ a: 1 })', calcHandles: ['@calc_pts'] },
-      ],
-    }],
-  };
+  const raw={id:'epiphany-v2',title:'二次函数图像',extraMeta:'ignored',predictGate:{prompt:'先预测开口方向',skippable:true},calcBindings:[{handle:'@calc_pts',artifactId:'a1',artifactRev:1,outputSha256:sha,producer:'python_calculation_sandbox',mediaKind:'series_json',frozenAtIso:'2026-12-05T00:00:00Z'}],sections:[{id:'sec1',title:'探索',layout:'stack',nodes:[{kind:'topology',id:'g1',label:'概念图',layout:'dag',nodes:[{id:'n1',label:'顶点'}],edges:[]},{kind:'linkedText',id:'t1',label:'精读',format:'prose',paragraphs:['开口向上'],segments:[{spanId:'s1',text:'开口'}]},{kind:'micro_canvas',id:'mc1',label:'实验画布',svg:'<svg><circle r="4"/></svg>',script:'bridge.setState({ a: 1 })',calcHandles:['@calc_pts']},],}],};
   const norm = normalizeArtifact(raw);
   assert.equal(norm.ok, true);
   assert.equal(norm.view.version, 2);

@@ -1,6 +1,8 @@
 import { factId, type FactId } from '@mangekyo/kernel';
 import materialFact from '@mangekyo/module-content/facts/material';
 import { sourceEnvelope, type SourceEnvelope } from './source.ts';
+import { paperProcessPages, type PaperProcessPage } from './paper-process.ts';
+import { paperRunReview } from './paper-process-review.ts';
 import {
   renderStructuredPaperMarkdown,
   structuredPaperToDrafts,
@@ -13,6 +15,10 @@ import {
 } from './vision-paper-ocr.ts';
 
 export { completeVisionIntakeCommand } from './vision-paper-ocr.ts';
+export { executionSlipTypes, neutralPaperChoices, paperLossKinds, paperStepId,
+  type EvidenceCropRef, type ExecutionSlipType, type PaperChoice, type PaperLossKind, type PaperProcessPage, type PaperProcessStep,
+} from './paper-process.ts';
+export type { paperRunReview } from './paper-process-review.ts';
 
 export const intakePurpose = 'storage';
 export const intakeResearchPurpose = 'background-research';
@@ -143,9 +149,12 @@ export type IntakeExtraction = {
   readonly stage?: IntakeExtractionStage;
   readonly drafts?: StructuredPaperDrafts;
   readonly pageExtractions?: readonly IntakePageExtraction[];
+  readonly paperProcess?: readonly PaperProcessPage[];
 };
 
 export type IntakeDocument = {
+  readonly blindDrop?: true;
+  readonly paperReview?: ReturnType<typeof paperRunReview>;
   readonly purposePreset?: Exclude<IntakePurposePreset, 'ephemeral_24h'>;
   readonly materialId: FactId;
   readonly title: string;
@@ -444,6 +453,7 @@ export function intakeExtraction(input: unknown): IntakeExtraction {
     throw new Error('抽取阶段无效。');
   const drafts = value.drafts === undefined ? undefined : validateStructuredPaperDrafts(value.drafts);
   const pageExtractions = validatePageExtractions(value.pageExtractions, status, pageNumber);
+  const paperProcess = value.paperProcess === undefined ? undefined : paperProcessPages(value.paperProcess);
   if (status === 'pending' && ((method !== 'mineru' && method !== 'vision_llm') || pageNumber !== null || value.truncated !== false))
     throw new Error('待识别结果格式无效。');
   if (status === 'pending' && stage !== undefined && stage !== 'queued' && stage !== 'extracting')
@@ -482,6 +492,7 @@ export function intakeExtraction(input: unknown): IntakeExtraction {
     ...(stage !== undefined ? { stage } : {}),
     ...(drafts !== undefined ? { drafts } : {}),
     ...(pageExtractions !== undefined ? { pageExtractions } : {}),
+    ...(paperProcess !== undefined ? { paperProcess } : {}),
   };
 }
 
@@ -525,15 +536,31 @@ export function intakeDocument(input: unknown): IntakeDocument {
   if (preset === 'ephemeral_24h' || value.expiresAt !== undefined)
     throw new Error('临时原件不能写入留存记录。');
   const document: IntakeDocument = {
+    ...(value.blindDrop === true ? { blindDrop: true } : {}),
     ...(preset === undefined ? {} : { purposePreset: preset }),
     materialId: factId(text(value.materialId, '材料标识', 26, false)),
     title: materialFact.schema.parse({ title: value.title, text: '占位' }).title,
     original,
     ...(originals !== undefined ? { originals } : {}),
     extraction,
+    ...(value.paperReview === undefined ? {} : { paperReview: paperRunReview(value.paperReview) }),
     ...(value.requestedExtraction === 'mineru' || value.requestedExtraction === 'vision_llm'
       ? { requestedExtraction: value.requestedExtraction } : {}),
   };
+  const witnesses = intakeDocumentPages(document);
+  for (const question of extraction.drafts?.questions ?? []) {
+    const ref = question.diagramCropRef;
+    if (!ref) continue;
+    const page = question.pageNumber ?? 1;
+    const matches = original.mediaType === 'application/pdf'
+      ? ref.sha256 === original.sha256 && ref.page <= (extraction.pages ?? 0)
+      : ref.rasterSha256 === undefined && witnesses.some(witness => witness.page === ref.page && witness.sha256 === ref.sha256);
+    if (!document.blindDrop || ref.page !== page || !matches) throw new Error('图式裁切与原件不匹配。');
+  }
+  if (extraction.paperProcess?.some(page => original.mediaType === 'application/pdf'
+    ? page.originalSha256 !== original.sha256 || page.page > (extraction.pages ?? 0)
+    : page.originalSha256 !== undefined || !witnesses.some(witness => witness.page === page.page && witness.sha256 === page.sha256)))
+    throw new Error('纸面过程与原件不匹配。');
   if (document.materialId.length !== 26) throw new Error('材料标识无效。');
   return document;
 }
@@ -581,6 +608,7 @@ export function pendingVisionExtraction(
     readonly pageCount?: number;
     readonly pageExtractions?: readonly IntakePageExtraction[];
     readonly preservedDrafts?: StructuredPaperDrafts;
+    readonly preservedProcess?: readonly PaperProcessPage[];
   },
 ): IntakeExtraction {
   let pageExtractions = options?.pageExtractions;
@@ -600,6 +628,7 @@ export function pendingVisionExtraction(
     pages: null, truncated: false, characterCount: 0, stage,
     ...(pageExtractions ? { pageExtractions } : {}),
     ...(options?.preservedDrafts ? { drafts: options.preservedDrafts } : {}),
+    ...(options?.preservedProcess?.length ? { paperProcess: options.preservedProcess } : {}),
   };
 }
 

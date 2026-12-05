@@ -20,6 +20,8 @@ export type ProviderTurn = { protocol: 'anthropic'; content: unknown[] };
 export type Completion = { id?: unknown; model?: unknown; providerTurn?: ProviderTurn; usage?: CompletionUsage } &
   ({ truncated: true; content?: string } | { content?: string; toolCalls?: FunctionCall[] });
 export type ProviderHooks = {
+  /** Starts each HTTP attempt, including transport retries, through the caller's send authorization. */
+  dispatchRequest?: <T>(send: () => Promise<T>) => Promise<T>;
   allowTools?: boolean;
   model?: (model: unknown) => void;
   content?: (text: string) => Promise<void>;

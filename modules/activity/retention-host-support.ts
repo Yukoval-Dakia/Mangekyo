@@ -128,8 +128,8 @@ export function requestInput<T>(parse: () => T, fail: RetentionFail): T {
 
 export const recordId = factIdParser(() => new Error('需要记录标识。'));
 
-export function afterFreeze(observation: {admittedAt: string; submittedAt: string}, window: RetentionWindow, effectiveTick: import('@mangekyo/kernel').Tick, fail: RetentionFail) {
-  if (!insideFrozenPosttestWindow(observation as never, window, effectiveTick)) {
+export function afterFreeze(observation: Parameters<typeof insideFrozenPosttestWindow>[0], window: RetentionWindow, effectiveTick: import('@mangekyo/kernel').Tick, fail: RetentionFail) {
+  if (!insideFrozenPosttestWindow(observation, window, effectiveTick)) {
     fail(409, '这次交卷不在预测冻结后的观察窗口内。');
   }
 }

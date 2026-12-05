@@ -31,10 +31,7 @@ describe('learner/cognition@6.1 bidirectional FIRe, FSRS-6 w20/CMRR, ln(RT) & fr
 
   it('bidirectional FIRe: upward failure penetration, speed/misconception blocking, and reference_peek attenuation', async () => {
     expect(defaultRetentionMethod).toBe('cognition@6.1');
-    const cg = {
-      nodes: [{ kc_id: 'H', kli_profile: 'procedural_fluency' as const }, { kc_id: 'P', kli_profile: 'procedural_fluency' as const }],
-      edges: [{ from_kc_id: 'H', to_kc_id: 'P', kind: 'encompasses', weight: 0.8, verified: true, ref: { id: 'e1', rev: 1 } }],
-    } as unknown as NonNullable<WireSlice['concept_graph']>;
+    const cg={nodes:[{kc_id:'H',kli_profile:'procedural_fluency'as const},{kc_id:'P',kli_profile:'procedural_fluency'as const}],edges:[{from_kc_id:'H',to_kc_id:'P',kind:'encompasses',weight:0.8,verified:true,ref:{id:'e1',rev:1}}],}as unknown as NonNullable<WireSlice['concept_graph']>;
     const [baseH, penH, fastDown, slowBlocked, hcBlocked, cleanPass, peekPass, assisted] = await Promise.all([
       derive61(host, mkSlice({ as_of_at: atDay(4), concept_graph: cg, events: [mkEv('h1', ['H'], { occurred_at: atDay(0) }), mkEv('h2', ['H'], { occurred_at: atDay(2) })] })),
       derive61(host, mkSlice({ as_of_at: atDay(4), concept_graph: cg, events: [mkEv('h1', ['H'], { occurred_at: atDay(0) }), mkEv('h2', ['H'], { occurred_at: atDay(2) }), mkEv('pm', ['P'], { occurred_at: atDay(3), outcome: 'incorrect', error_stage: 'modeling' })] })),
@@ -92,12 +89,7 @@ describe('learner/cognition@6.1 bidirectional FIRe, FSRS-6 w20/CMRR, ln(RT) & fr
 
   it('freezeCognition preserves envPolicy/controlState/priorBelief/anomalies/stoppingSignal & V2 retention slice populates graph/itemModel', async () => {
     const cg = { nodes: [{ kc_id: 'H', kli_profile: 'procedural_fluency' as const }, { kc_id: 'P', kli_profile: 'procedural_fluency' as const }], edges: [{ from_kc_id: 'H', to_kc_id: 'P', kind: 'encompasses', weight: 0.8, verified: true, ref: { id: 'e', rev: 1 } }] } as unknown as NonNullable<Parameters<typeof buildRetentionForecastPayload>[0]['conceptGraph']>;
-    const built = buildRetentionForecastPayload({
-      snapshotTick: '10' as Tick, cutoff: '10' as Tick, method: 'cognition@6.1', targetDimensions: ['H'],
-      target: { activity: 'frozen-workbook-item', paper: { id: fid('p1'), rev: rev(1) }, itemId: 'q1', condition: 'same-item', gradingVersion: '1' },
-      window: { requestedAt: atDay(2), through: atDay(9) }, conceptGraph: cg,
-      rows: [{ observation: { submission: { id: fid('s1'), rev: rev(1) }, submittedAt: atDay(1), admittedAt: '5' as Tick, result: 'correct', exposure: { kind: 'independent' } }, helpLevel: 'independent', novelty: 'same', concepts: ['H'], recordedAt: '5' as Tick, itemModel: { discrimination: 1.5, difficulty: 0.2, guess: 0.05, slip: 0.05, source: 'calibrated' } }],
-    });
+    const built=buildRetentionForecastPayload({snapshotTick:'10'as Tick,cutoff:'10'as Tick,method:'cognition@6.1',targetDimensions:['H'],target:{activity:'frozen-workbook-item',paper:{id:fid('p1'),rev:rev(1)},itemId:'q1',condition:'same-item',gradingVersion:'1'},window:{requestedAt:atDay(2),through:atDay(9)},conceptGraph:cg,rows:[{observation:{submission:{id:fid('s1'),rev:rev(1)},submittedAt:atDay(1),admittedAt:'5'as Tick,result:'correct',exposure:{kind:'independent'}},helpLevel:'independent',novelty:'same',concepts:['H'],recordedAt:'5'as Tick,itemModel:{discrimination:1.5,difficulty:0.2,guess:0.05,slip:0.05,source:'calibrated'}}],});
     expect(built.ok).toBe(true);
     if (!built.ok) throw new Error('expected ok');
     expect(built.value.canonicalEvidence).toMatchObject({ schema_version: 'v2', concept_graph: { nodes: expect.any(Array), edges: expect.any(Array) } });
@@ -123,20 +115,8 @@ describe('learner/cognition@6.1 bidirectional FIRe, FSRS-6 w20/CMRR, ln(RT) & fr
   });
 
   it('R2: blocks too-fast/lucky-guess FIRe & ln(RT) bonus, and detects encompasses cycles without false positives', async () => {
-    const validCg = {
-      nodes: [{ kc_id: 'H', kli_profile: 'memory_discrimination' as const }, { kc_id: 'P', kli_profile: 'memory_discrimination' as const }],
-      edges: [
-        { from_kc_id: 'P', to_kc_id: 'H', kind: 'prereq_of', weight: 0.8, verified: true, ref: { id: 'ep', rev: 1 } },
-        { from_kc_id: 'H', to_kc_id: 'P', kind: 'encompasses', weight: 0.8, verified: true, ref: { id: 'ee', rev: 1 } },
-      ],
-    } as unknown as NonNullable<WireSlice['concept_graph']>;
-    const cycCg = {
-      nodes: [{ kc_id: 'A', kli_profile: 'procedural_fluency' as const }, { kc_id: 'B', kli_profile: 'procedural_fluency' as const }],
-      edges: [
-        { from_kc_id: 'A', to_kc_id: 'B', kind: 'encompasses', weight: 0.8, verified: true, ref: { id: 'c1', rev: 1 } },
-        { from_kc_id: 'B', to_kc_id: 'A', kind: 'encompasses', weight: 0.8, verified: true, ref: { id: 'c2', rev: 1 } },
-      ],
-    } as unknown as NonNullable<WireSlice['concept_graph']>;
+    const validCg={nodes:[{kc_id:'H',kli_profile:'memory_discrimination'as const},{kc_id:'P',kli_profile:'memory_discrimination'as const}],edges:[{from_kc_id:'P',to_kc_id:'H',kind:'prereq_of',weight:0.8,verified:true,ref:{id:'ep',rev:1}},{from_kc_id:'H',to_kc_id:'P',kind:'encompasses',weight:0.8,verified:true,ref:{id:'ee',rev:1}},],}as unknown as NonNullable<WireSlice['concept_graph']>;
+    const cycCg={nodes:[{kc_id:'A',kli_profile:'procedural_fluency'as const},{kc_id:'B',kli_profile:'procedural_fluency'as const}],edges:[{from_kc_id:'A',to_kc_id:'B',kind:'encompasses',weight:0.8,verified:true,ref:{id:'c1',rev:1}},{from_kc_id:'B',to_kc_id:'A',kind:'encompasses',weight:0.8,verified:true,ref:{id:'c2',rev:1}},],}as unknown as NonNullable<WireSlice['concept_graph']>;
     const [fluent, tooFast, lucky, cyc] = await Promise.all([
       derive61(host, mkSlice({ as_of_at: atDay(5), concept_graph: validCg, events: [mkEv('p1', ['P'], { occurred_at: atDay(0) }), mkEv('h1', ['H'], { occurred_at: atDay(3), effective_duration_ms: 900 })] })),
       derive61(host, mkSlice({ as_of_at: atDay(5), concept_graph: validCg, events: [mkEv('p1', ['P'], { occurred_at: atDay(0) }), mkEv('h1', ['H'], { occurred_at: atDay(3), effective_duration_ms: 200 })] })),

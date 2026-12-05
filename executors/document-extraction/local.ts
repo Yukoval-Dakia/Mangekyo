@@ -1,6 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { platform, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { platform } from 'node:os';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -80,19 +78,13 @@ async function runSwift(args: string[], input?: Buffer, signal?: AbortSignal): P
 }
 
 export async function rasterizeIntakePdf(bytes: Buffer, limit: number, signal?: AbortSignal): Promise<Buffer[]> {
-  if (platform() !== 'darwin') throw new Error('PDF 页面渲染当前需要 macOS PDFKit。');
-  const folder = await mkdtemp(join(tmpdir(), 'mangekyo-pdf-'));
-  const path = join(folder, 'page');
-  try {
-    const script = fileURLToPath(new URL('./extract-document.swift', import.meta.url));
-    const { stdout } = await runSwift([script, 'raster-pdf', path, String(limit)], bytes, signal);
-    const result = JSON.parse(stdout);
-    if (result.ok !== true || !Number.isSafeInteger(result.pages) || result.pages < 1 || result.pages > limit)
-      throw new Error('PDF 页面渲染结果无效。');
-    return await Promise.all(Array.from({ length: result.pages }, (_, index) => readFile(`${path}-${index + 1}.png`, { signal })));
-  } finally {
-    await rm(folder, { recursive: true, force: true });
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('PDF 页面数量限制无效。');
+  const { rasterPdf, pdfRasterPng } = await import('./pdf-return-extractor-raster.ts');
+  const pages: Buffer[] = [];
+  for await (const page of rasterPdf(bytes, signal, undefined, { pages: limit, scale: 2, maxSide: 2200 })) {
+    pages.push(await pdfRasterPng(page));
   }
+  return pages;
 }
 
 export function extractIntakePdfLocally(bytes: Buffer, limit: number) {

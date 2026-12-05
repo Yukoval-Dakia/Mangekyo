@@ -26,6 +26,7 @@ export type VocabEncounterPayload = {
 export type PendingCommand =
   | { kind: 'material'; id: string; title: string; text: string }
   | { kind: 'file'; id: string; title: string; file: File }
+  | { kind: 'paper-capture'; id: string; files: readonly File[] }
   | { kind: 'practice'; id: string; version: string; answers: Record<string, number | null> }
   | { kind: 'paper'; id: string; paperId: string; submission: PaperSubmission }
   | { kind: 'paper'; id: string; paperId: string; answers: Record<string, string | null>; effectiveDurationMs?: number | undefined }
@@ -33,7 +34,12 @@ export type PendingCommand =
   | { kind: 'today-rule'; id: string; path: '/today/rules' | '/today/goal'; payload: Record<string, unknown> };
 
 export type OutboxRow = PendingCommand & { position: number; deletionWatermark?: string };
-export type SyncResult = { sent: number; removed: number; reason?: string; blocked?: number; legacy?: boolean };
+export type SyncResult = { sent: number; removed: number; paperCaptures?: number; reason?: string; blocked?: number; legacy?: boolean };
+export type PaperCaptureReceipt = {
+  readonly id: string;
+  readonly pageCount: number;
+  readonly deletionWatermark: string;
+};
 
 function isDuplicateMatch(existing: OutboxRow | undefined, command: PendingCommand, deletionWatermark: string): boolean {
   if (!existing || existing.kind !== command.kind || existing.deletionWatermark !== deletionWatermark) return false;
@@ -41,7 +47,7 @@ function isDuplicateMatch(existing: OutboxRow | undefined, command: PendingComma
     if (!('submission' in command) || existing.kind !== 'paper' || !('submission' in existing)) return false;
     return existing.paperId === command.paperId && JSON.stringify(existing.submission) === JSON.stringify(command.submission);
   }
-  if (command.kind === 'file') return false;
+  if (command.kind === 'file' || command.kind === 'paper-capture') return false;
   const { position: _pos, deletionWatermark: _wm, ...rest } = existing;
   return JSON.stringify(rest) === JSON.stringify(command);
 }
@@ -71,21 +77,26 @@ export async function listPendingCommands(): Promise<OutboxRow[]> {
   return transactStore<OutboxRow[]>('outbox', 'readonly', store => store.getAll());
 }
 
-export async function discardQueued(position: number): Promise<void> {
+export async function discardQueued(position: number, receipt?: PaperCaptureReceipt): Promise<void> {
   await transactStore('outbox', 'readwrite', store => store.delete(position));
-  notifyQueueChanged();
+  notifyQueueChanged(receipt);
 }
 
 function bodyFor(row: OutboxRow): { path: string; init: RequestInit } {
   const deletionWatermark = row.deletionWatermark!;
   const requestId = row.id;
-  if (row.kind === 'file') {
+  if (row.kind === 'file' || row.kind === 'paper-capture') {
     const form = new FormData();
     form.set('requestId', requestId);
     form.set('deletionWatermark', deletionWatermark);
     form.set('extraction', 'local');
-    form.set('title', row.title);
-    form.set('file', row.file);
+    if (row.kind === 'paper-capture') {
+      form.set('purposePreset', 'save_only');
+      for (const file of row.files) form.append('files', file);
+    } else {
+      form.set('title', row.title);
+      form.set('file', row.file);
+    }
     return { path: '/api/intake', init: { method: 'POST', body: form } };
   }
   if (row.kind === 'memorize-encounter') {
@@ -130,7 +141,19 @@ function bodyFor(row: OutboxRow): { path: string; init: RequestInit } {
   };
 }
 
-function isReceiptValid(row: OutboxRow, receipt: Record<string, unknown> | null): boolean {
+function paperCaptureReceipt(
+  files: readonly File[], receipt: Record<string, unknown> | null, deletionWatermark: string,
+): PaperCaptureReceipt | undefined {
+  if (typeof receipt?.id !== 'string' || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(receipt.id) ||
+      receipt.purposePreset !== 'save_only' || receipt.pageCount !== files.length ||
+      !Array.isArray(receipt.originals) || receipt.originals.length !== files.length ||
+      !receipt.originals.every((page: unknown, i: number) =>
+        page && typeof page === 'object' && 'page' in page && page.page === i + 1 &&
+        'size' in page && page.size === files[i]?.size)) return undefined;
+  return { id: receipt.id, pageCount: files.length, deletionWatermark };
+}
+
+function isReceiptValid(row: Exclude<OutboxRow, { kind: 'paper-capture' }>, receipt: Record<string, unknown> | null): boolean {
   if (!receipt) return false;
   if (row.kind === 'material' || row.kind === 'file' || row.kind === 'today-rule') {
     return typeof receipt.id === 'string';
@@ -212,10 +235,15 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
       }
       verifyGenerationReceipt(response, row.deletionWatermark);
       const receipt = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-      if (!isReceiptValid(row, receipt)) {
-        return { ...result, reason: '提交结果待核对，待发命令已保留。' };
+      if (row.kind === 'paper-capture') {
+        const capture = paperCaptureReceipt(row.files, receipt, row.deletionWatermark);
+        if (!capture) return { ...result, reason: '试卷回执待核对，待发照片已保留。' };
+        await discardQueued(row.position, capture);
+        result.paperCaptures = (result.paperCaptures ?? 0) + 1;
+      } else {
+        if (!isReceiptValid(row, receipt)) return { ...result, reason: '提交结果待核对，待发命令已保留。' };
+        await discardQueued(row.position);
       }
-      await discardQueued(row.position);
       result.sent++;
     }
     return result;

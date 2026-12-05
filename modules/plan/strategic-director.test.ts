@@ -23,13 +23,7 @@ describe('MAN-19 Cross-Semester Strategic Director', () => {
     expect(atConverge.phase).toBe('converge');
     expect(atConverge.policy.allowNewBlindSpots).toBe(false);
     expect(atConverge.policy.midTierConvergenceRatio).toBe(0.8);
-    const gated = applyCampaignPhaseGate(
-      [
-        { id: 'known-mid', scopeId: 'calculus', masteryState: 'observed' },
-        { id: 'new-blind', scopeId: 'conic', isNewBlindSpot: true, masteryState: 'unknown' },
-      ],
-      atConverge,
-    );
+    const gated=applyCampaignPhaseGate([{id:'known-mid',scopeId:'calculus',masteryState:'observed'},{id:'new-blind',scopeId:'conic',isNewBlindSpot:true,masteryState:'unknown'},],atConverge,);
     expect(gated.admitted.map((c) => c.id)).toEqual(['known-mid']);
     expect(gated.blocked).toEqual([{ id: 'new-blind', reason: 'converge_no_new_blind_spot' }]);
 
@@ -56,48 +50,22 @@ describe('MAN-19 Cross-Semester Strategic Director', () => {
     policy = upsertTriageEntry(policy, { scopeId: 'olympiad-opt', tier: 'strategic_blank', revisitCondition: '暑假复议', updatedAt: '2026-05-06T00:00:00Z' }).policy;
     expect([...getStrategicBlankScopeIds(policy)].sort()).toEqual(['conic-last', 'olympiad-opt']);
 
-    const triaged = applyTriageToCandidates(
-      [
-        { id: 'c1', scopeId: 'f2', schedulingUrgency: 1 },
-        { id: 'c2', scopeId: 'conic-last', schedulingUrgency: 2 },
-        { id: 'c3', scopeId: 'olympiad-opt', schedulingUrgency: 3 },
-      ],
-      policy,
-    );
+    const triaged=applyTriageToCandidates([{id:'c1',scopeId:'f2',schedulingUrgency:1},{id:'c2',scopeId:'conic-last',schedulingUrgency:2},{id:'c3',scopeId:'olympiad-opt',schedulingUrgency:3},],policy,);
     expect(triaged.admitted.map((c) => c.id)).toEqual(['c1']);
     expect(triaged.suppressed.every((c) => c.effectiveUrgency === 0)).toBe(true);
     expect(attributeExamLoss('conic-last', policy)).toMatchObject({ attribution: 'planned_concession', guiltFree: true });
 
-    const proposal = proposeStopLossTriage(
-      [{ scopeId: 'hard-proof', label: '导数放缩压轴', minutesSpentRecent: 120, masteryGainRecent: 0.02, examWeight: 6 }],
-      policy,
-      'converge',
-    );
+    const proposal=proposeStopLossTriage([{scopeId:'hard-proof',label:'导数放缩压轴',minutesSpentRecent:120,masteryGainRecent:0.02,examWeight:6}],policy,'converge',);
     expect(proposal?.suggestedTier).toBe('capped');
   });
 
   it('evaluates $0 capacity ledger with zero burndown charts and 3-line stop-loss order above 1.5x', () => {
-    const healthy = evaluateCapacityLedger({
-      subjects: [
-        { subjectId: 'math', label: '数学', posture: 'attack', requiredHours: 16 },
-        { subjectId: 'chem', label: '化学', posture: 'passive', requiredHours: 20 },
-      ],
-      weeklyAvailableHours: 6,
-      weeksRemaining: 2,
-    });
+    const healthy=evaluateCapacityLedger({subjects:[{subjectId:'math',label:'数学',posture:'attack',requiredHours:16},{subjectId:'chem',label:'化学',posture:'passive',requiredHours:20},],weeklyAvailableHours:6,weeksRemaining:2,});
     expect(healthy.status).toBe('healthy');
     expect(healthy.stopLossOrder).toBeNull();
     expect(healthy.showBurndownChart).toBe(false);
 
-    const overbooked = evaluateCapacityLedger({
-      subjects: [
-        { subjectId: 'math', label: '数学', posture: 'attack', requiredHours: 24, roiScore: 0.9 },
-        { subjectId: 'phys', label: '物理', posture: 'attack', requiredHours: 20, roiScore: 0.7 },
-        { subjectId: 'bio', label: '生物', posture: 'hold', requiredHours: 16, roiScore: 0.3 },
-      ],
-      weeklyAvailableHours: 6,
-      weeksRemaining: 2,
-    });
+    const overbooked=evaluateCapacityLedger({subjects:[{subjectId:'math',label:'数学',posture:'attack',requiredHours:24,roiScore:0.9},{subjectId:'phys',label:'物理',posture:'attack',requiredHours:20,roiScore:0.7},{subjectId:'bio',label:'生物',posture:'hold',requiredHours:16,roiScore:0.3},],weeklyAvailableHours:6,weeksRemaining:2,});
     expect(overbooked.status).toBe('overbooked');
     expect(overbooked.stopLossOrder?.lines).toHaveLength(3);
     expect(overbooked.stopLossOrder?.optionA.targetSubjectId).toBe('bio');
@@ -105,41 +73,17 @@ describe('MAN-19 Cross-Semester Strategic Director', () => {
   });
 
   it('computes silent school pulse: 5d high-freq auto-relief + 1-unit weak-prereq paving with zero unknown probing', () => {
-    const pulse = computeSchoolPulse({
-      now: '2026-05-10T12:00:00Z',
-      recentIngests10d: [
-        { id: 'i1', chapterId: 'ch3', chapterLabel: '数列', ingestedAt: '2026-05-07T10:00:00Z' },
-        { id: 'i2', chapterId: 'ch3', chapterLabel: '数列', ingestedAt: '2026-05-09T10:00:00Z' },
-      ],
-      chapterSequence: [
-        { chapterId: 'ch3', label: '数列', prerequisiteIds: [] },
-        { chapterId: 'ch4', label: '导数应用', prerequisiteIds: ['p-func', 'p-ineq', 'p-unknown', 'p-steady'] },
-      ],
-      knownWeakPrereqs: [
-        { conceptId: 'p-func', label: '函数单调性', state: 'observed', status: 'fragile', retention: 0.45 },
-        { conceptId: 'p-ineq', label: '均值不等式', state: 'observed', status: 'fading', retention: 0.52 },
-        { conceptId: 'p-unknown', label: '未摸底先修', state: 'unknown', status: 'unknown' },
-        { conceptId: 'p-steady', label: '基础求导', state: 'observed', status: 'steady', retention: 0.94 },
-      ],
-    });
+    const pulse=computeSchoolPulse({now:'2026-05-10T12:00:00Z',recentIngests10d:[{id:'i1',chapterId:'ch3',chapterLabel:'数列',ingestedAt:'2026-05-07T10:00:00Z'},{id:'i2',chapterId:'ch3',chapterLabel:'数列',ingestedAt:'2026-05-09T10:00:00Z'},],chapterSequence:[{chapterId:'ch3',label:'数列',prerequisiteIds:[]},{chapterId:'ch4',label:'导数应用',prerequisiteIds:['p-func','p-ineq','p-unknown','p-steady']},],knownWeakPrereqs:[{conceptId:'p-func',label:'函数单调性',state:'observed',status:'fragile',retention:0.45},{conceptId:'p-ineq',label:'均值不等式',state:'observed',status:'fading',retention:0.52},{conceptId:'p-unknown',label:'未摸底先修',state:'unknown',status:'unknown'},{conceptId:'p-steady',label:'基础求导',state:'observed',status:'steady',retention:0.94},],});
     expect(pulse.autoRelievedChapterIds).toEqual(['ch3']);
     expect(pulse.lookaheadPaving.map((p) => p.conceptId)).toEqual(['p-func', 'p-ineq']);
 
-    const relief = applySchoolPulseRelief(
-      [{ id: 'extra-1', chapterId: 'ch3', kind: 'practice' }, { id: 'hw-1', chapterId: 'ch3', kind: 'schoolwork' }],
-      pulse,
-    );
+    const relief=applySchoolPulseRelief([{id:'extra-1',chapterId:'ch3',kind:'practice'},{id:'hw-1',chapterId:'ch3',kind:'schoolwork'}],pulse,);
     expect(relief.relieved.map((c) => c.id)).toEqual(['extra-1']);
     expect(relief.kept.map((c) => c.id)).toEqual(['hw-1']);
   });
 
   it('emits quiet L2 3-min alignment brief only at real inflection points and respects yearly cap', () => {
-    const snap = projectStrategicAlignment({
-      now: '2026-06-08T09:00:00Z',
-      campaign: { exams: [{ ref: 'e1', date: '2026-06-20', major: true }] },
-      capacity: { subjects: [{ subjectId: 'math', label: '数学', posture: 'attack', requiredHours: 10 }], weeklyAvailableHours: 10, weeksRemaining: 2 },
-      schoolPulse: { recentIngests10d: [] },
-    });
+    const snap=projectStrategicAlignment({now:'2026-06-08T09:00:00Z',campaign:{exams:[{ref:'e1',date:'2026-06-20',major:true}]},capacity:{subjects:[{subjectId:'math',label:'数学',posture:'attack',requiredHours:10}],weeklyAvailableHours:10,weeksRemaining:2},schoolPulse:{recentIngests10d:[]},});
     expect(snap.alignmentBrief?.inflection).toBe('d14_converge');
     expect(snap.alignmentBrief?.parkLayer).toBe('L2');
     expect(snap.alignmentBrief?.undoWindowMs).toBe(10_000);

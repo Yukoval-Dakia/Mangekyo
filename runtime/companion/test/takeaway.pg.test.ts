@@ -79,7 +79,7 @@ studioPgTest('records own-words takeaways with delay-safe L0 exposure in Postgre
   const saved3 = await takeaways.mutate(paper.id, attempt.id, 'save', { requestId: 'takeaway-3', attemptRev, itemId: 'q1', text: '不可越权' }) as { id: string };
   await db.snapshot({ learner }, async tx => {
     expect((await read(tx).fact(factId(saved3.id), { mode: 'following' })).purpose).toEqual(['storage']);
-    await expect(createCommandReadContext(tx as never, 'teaching').fact(factId(saved3.id), { mode: 'following' })).rejects.toMatchObject({ reason: 'purpose' });
+    await expect(createCommandReadContext(tx, 'teaching').fact(factId(saved3.id), { mode: 'following' })).rejects.toMatchObject({ reason: 'purpose' });
   });
 });
 

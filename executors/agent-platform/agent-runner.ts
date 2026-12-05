@@ -216,7 +216,7 @@ export type AgentRunOptions = {
   readonly steeringRegistry?: TurnSteeringRegistry;
   readonly effectLedger?: EffectLedgerPort;
   readonly effectMetadata?: Record<string, unknown>;
-  readonly requireDispatch?: boolean;
+  readonly requireDispatch?: boolean | 'each-request';
   readonly legacyReadOrder?: boolean;
   readonly turnTimeoutMs?: number;
   readonly transport?: CompletionTransport;
@@ -463,8 +463,9 @@ export async function runAgentStep<TInput, TOutput>(
 
     const executeInvoke = async (clientRequestId: string, dispatch?: <T>(send: () => Promise<T>) => Promise<T>): Promise<string> => {
       if (options.requireDispatch && !dispatch) {
-        throw new AgentError('model_unavailable', '首轮学习资料需要宿主复验后才能发送。');
+        throw new AgentError('model_unavailable', '学习资料需要宿主复验后才能发送。');
       }
+      const dispatchEachRequest = options.requireDispatch === 'each-request' && !options.transport;
       thinkingFlusher.beginRound();
       let emittedDelta = '';
       let lastProgressText = '';
@@ -474,6 +475,7 @@ export async function runAgentStep<TInput, TOutput>(
 
       const hooks: ProviderHooks = {
         allowTools,
+        ...(dispatchEachRequest && dispatch ? { dispatchRequest: dispatch } : {}),
         ...(options.ttftMs !== undefined ? { ttftMs: options.ttftMs } : {}),
         ...(options.idleMs !== undefined ? { idleMs: options.idleMs } : {}),
         ...(options.sink?.onRetry ? { onRetry: options.sink.onRetry } : {}),
@@ -539,7 +541,7 @@ export async function runAgentStep<TInput, TOutput>(
           '智能体模型',
         );
       };
-      const rawResult = options.requireDispatch && dispatch ? await dispatch(send) : await send();
+      const rawResult = options.requireDispatch && dispatch && !dispatchEachRequest ? await dispatch(send) : await send();
       await thinkingFlusher.flush();
       if ('rejectedHttpStatus' in rawResult) {
         return JSON.stringify(rawResult);

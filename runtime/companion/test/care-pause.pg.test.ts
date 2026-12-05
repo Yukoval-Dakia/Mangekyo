@@ -51,12 +51,12 @@ studioPgTest('handles D10 carePause in classroom start and adjust', async db => 
     await seedFact(tx, tick, c2, 'activity.classroom', { topic: '微积分', minutes: 20, sessionId: s2, status: 'active', steps: [{ id: 'step-1', title: '第一步', status: 'active', turnId: s2 }], plans: [{ turnId: s2, derivationId: f2 }], lastTurnId: a2, pending: { turnId: a2, kind: 'adjust' } });
     await seedTurn(tx, tick, s3, k('f3'), { sessionId: s2, parentId: a2, answer: 'x', classroom: { mode: 'advance', evidence: [] } }, {});
   }));
-  const rooms = openClassrooms(db, {} as never, {} as never), adj = await rooms.get(c2);
+  const rooms = openClassrooms(db, await loadStudioTestModule('activity'), createStudioCommandHooks());
+  const adj = await rooms.get(c2);
   expect(await rooms.get(c1)).toMatchObject({ carePause: true, generation: 'ready', steps: [], topic: '安全支持对话' });
   expect([adj.carePause, adj.adjustmentFailed, adj.steps.length, (await rooms.listActive()).items.length]).toEqual([true, undefined, 1, 0]);
-  const commands = openClassrooms(db, await loadStudioTestModule('activity'), createStudioCommandHooks());
-  await commands.mutate(c1, 'finish', { requestId: 'd10-finish-1', expectedRev: 1 });
-  await commands.mutate(c1, 'archive', { requestId: 'd10-archive-1', expectedRev: 2 });
+  await rooms.mutate(c1, 'finish', { requestId: 'd10-finish-1', expectedRev: 1 });
+  await rooms.mutate(c1, 'archive', { requestId: 'd10-archive-1', expectedRev: 2 });
   expect(await rooms.get(c1)).toMatchObject({ status: 'archived', carePause: true, topic: '安全支持对话' });
   await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
     const data = { topic: '微积分', minutes: 20, sessionId: s2, status: 'active',

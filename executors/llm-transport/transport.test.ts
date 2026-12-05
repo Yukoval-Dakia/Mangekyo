@@ -57,9 +57,7 @@ describe('@mangekyo/executor-llm-transport', () => {
     expect(classifyFatalProviderError(500, 'insufficient_quota on account')).toContain('余额或额度不足');
     expect(classifyFatalProviderError(500, 'invalid_api_key provided')).toContain('鉴权或权限不足');
 
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ error: { message: 'insufficient_quota' } }), { status: 402 }),
-    );
+    const fetchSpy=vi.spyOn(globalThis,'fetch').mockResolvedValue(new Response(JSON.stringify({error:{message:'insufficient_quota'}}),{status:402}),);
     try {
       const outcome = await postWatchedCompletion(
         'https://example.com/v1/chat/completions',
@@ -78,58 +76,19 @@ describe('@mangekyo/executor-llm-transport', () => {
   });
 
   it('translates user image_url data & https blocks for Anthropic and rejects invalid image URLs cleanly', () => {
-    const translated = anthropicRequestBody({
-      model: 'claude-sonnet-4-5',
-      max_tokens: 1024,
-      messages: [
-        { role: 'system', content: 'OCR engine' },
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: '转写试卷' },
-            { type: 'image_url', image_url: { url: 'data:image/jpg;base64,Zm9v YmFy', detail: 'high' } },
-            { type: 'image_url', image_url: { url: 'https://cdn.example.com/page1.png' } },
-          ],
-        },
-      ],
-    });
+    const translated=anthropicRequestBody({model:'claude-sonnet-4-5',max_tokens:1024,messages:[{role:'system',content:'OCR engine'},{role:'user',content:[{type:'text',text:'转写试卷'},{type:'image_url',image_url:{url:'data:image/jpg;base64,Zm9v YmFy',detail:'high'}},{type:'image_url',image_url:{url:'https://cdn.example.com/page1.png'}},],},],});
     const userMsgs = translated.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
-    expect(userMsgs[0]?.content).toEqual([
-      { type: 'text', text: '转写试卷' },
-      { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'Zm9vYmFy' } },
-      { type: 'image', source: { type: 'url', url: 'https://cdn.example.com/page1.png' } },
-    ]);
+    expect(userMsgs[0]?.content).toEqual([{type:'text',text:'转写试卷'},{type:'image',source:{type:'base64',media_type:'image/jpeg',data:'Zm9vYmFy'}},{type:'image',source:{type:'url',url:'https://cdn.example.com/page1.png'}},]);
 
-    expect(() =>
-      anthropicRequestBody({
-        model: 'claude-sonnet-4-5',
-        max_tokens: 1024,
-        messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'http://insecure.example.com/a.png' } }] }],
-      }),
-    ).toThrow(LlmTransportError);
+    expect(()=>anthropicRequestBody({model:'claude-sonnet-4-5',max_tokens:1024,messages:[{role:'user',content:[{type:'image_url',image_url:{url:'http://insecure.example.com/a.png'}}]}],}),).toThrow(LlmTransportError);
 
-    expect(() =>
-      anthropicRequestBody({
-        model: 'claude-sonnet-4-5',
-        max_tokens: 1024,
-        messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:text/plain;base64,QQ==' } }] }],
-      }),
-    ).toThrow(LlmTransportError);
+    expect(()=>anthropicRequestBody({model:'claude-sonnet-4-5',max_tokens:1024,messages:[{role:'user',content:[{type:'image_url',image_url:{url:'data:text/plain;base64,QQ=='}}]}],}),).toThrow(LlmTransportError);
   });
 
   it('gates reasoningEffort by supportsReasoning and remote catalog reasoningLevels', () => {
-    const discovered = parseDiscoveredModel({
-      id: 'vendor/custom-reasoner',
-      reasoning: true,
-      reasoning_levels: ['medium', 'high'],
-    });
+    const discovered=parseDiscoveredModel({id:'vendor/custom-reasoner',reasoning:true,reasoning_levels:['medium','high'],});
     expect(profileFor({ baseUrl: 'https://api.example.com/v1', model: 'vendor/custom-reasoner', reasoningEffort: 'high', capabilities: discovered?.capabilities }).reasoningEffort).toBe('high');
     expect(profileFor({ baseUrl: 'https://api.example.com/v1', model: 'vendor/custom-reasoner', reasoningEffort: 'low', capabilities: discovered?.capabilities }).reasoningEffort).toBe('default');
-    expect(profileFor({
-      baseUrl: 'https://api.example.com/v1',
-      model: 'gpt-4o',
-      reasoningEffort: 'high',
-      capabilities: { contextWindow: 128_000, maxOutputTokens: 16_384, supportsVision: true, supportsReasoning: false, supportsTools: true },
-    }).reasoningEffort).toBe('default');
+    expect(profileFor({baseUrl:'https://api.example.com/v1',model:'gpt-4o',reasoningEffort:'high',capabilities:{contextWindow:128_000,maxOutputTokens:16_384,supportsVision:true,supportsReasoning:false,supportsTools:true},}).reasoningEffort).toBe('default');
   });
 });

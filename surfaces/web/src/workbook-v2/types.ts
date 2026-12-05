@@ -142,12 +142,16 @@ export type CodeSandboxConfig = {
   readonly starterCode?: string;
   readonly slotId?: string;
   readonly path?: string;
+  readonly templateCode?: string;
+  readonly slotIds?: readonly string[];
   readonly timeLimitMs?: number;
   readonly memoryLimitMb?: number;
   readonly testCaseCount?: number;
 };
 
-export type FocusedQuestion =
+export type TopologyInput = { readonly slotId: string; readonly path: string; readonly kind: 'diagram' | 'circuit' };
+
+export type FocusedQuestion = { readonly blocks?: readonly unknown[] } & (
   | { id: string; kind: 'numeric'; prompt: string; unit: string | null; sharedMaterials?: readonly unknown[] }
   | { id: string; kind: 'exact'; prompt: string; selfCheck: boolean; sharedMaterials?: readonly unknown[] }
   | { id: string; kind: 'rubric'; prompt: string; rubricVersion: string; sharedMaterials?: readonly unknown[] }
@@ -158,11 +162,14 @@ export type FocusedQuestion =
       responseSchema?: unknown;
       sharedMaterials?: readonly unknown[];
       interaction?: unknown;
+      topologyInputs?: readonly TopologyInput[];
+      blocks?: readonly unknown[];
+      requiresAssessmentConsent?: true;
       codeSandbox?: CodeSandboxConfig | boolean | undefined;
       codeLanguage?: CodeSandboxLanguage | string | undefined;
       codeTestSuite?: unknown;
       starterCode?: string | undefined;
-    };
+    });
 
 export type HintLadder = {
   readonly l1?: string;
@@ -243,10 +250,31 @@ export type WorkbookV2Attempt = {
     state: string;
     score?: { earned: number; maximum: number } | null;
     reason?: string;
+    criteria?: readonly WorkbookFormalCriterion[];
   };
   dualBacktraceByQuestion?: Record<string, DualBacktraceResult>;
 };
 
+export type WorkbookMaterialAnchor = {
+  readonly criterionRef: string;
+  readonly paragraphId: string;
+  readonly charSpan: readonly [number, number];
+  readonly excerpt: string;
+  readonly quote?: string;
+  readonly materialQuote?: string;
+};
+export type WorkbookFormalCriterion = {
+  readonly itemId: string;
+  readonly criterionId: string;
+  readonly outcome: string;
+  readonly earned?: number | undefined;
+  readonly maximum?: number | null | undefined;
+  readonly grader_audit?: {
+    readonly earned: number;
+    readonly precisionMismatches: readonly { field: 'significantFigures' | 'decimalPlaces'; expected: number; actual: number | null }[];
+  };
+  readonly materialAnchors?: readonly WorkbookMaterialAnchor[] | undefined;
+};
 export type WorkbookV2Assessment = {
   id: string;
   questionId: string;

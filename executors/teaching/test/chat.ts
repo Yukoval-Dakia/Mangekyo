@@ -1,5 +1,6 @@
 import { onTestFinished, vi } from 'vitest';
 import type { FunctionCall } from '@mangekyo/executor-llm-transport';
+import type { executeCompanionTurn } from '../skills/companion-skill.ts';
 import type { TeachingDependencies } from '../index.ts';
 import type { ToolArgs, ToolDefinition } from '../learning-tools.ts';
 
@@ -9,6 +10,12 @@ export const deps = {
   provider: { baseUrl: 'https://example.test/v1' },
   runEffect: (step, invoke) => invoke(String(step.index)),
 } satisfies Pick<TeachingDependencies, 'provider' | 'runEffect'>;
+
+const emptyHistory = () => ({
+  readPriorTurn: async () => undefined, readReply: async () => undefined,
+  savedExternalWitnesses: async () => [], readAssessmentBasis: async () => undefined,
+  readRetentionBasis: async () => undefined, confirmExternalSend: async () => {},
+});
 
 export function toolCall(id: string, name: string, args: ToolArgs): FunctionCall {
   return { id, type: 'function', function: { name, arguments: JSON.stringify(args) } };
@@ -62,15 +69,15 @@ export const mockSettings = (o: Record<string, unknown> = {}) => ({
   apiKey: '', activeProviderId: 'test', providers: [], mcpServers: [], exaApiKey: '', allowSearch: false, ...o,
 });
 
-export const stubCompanionPorts = (o: Record<string, unknown> = {}) => ({
+export const stubCompanionPorts = () => ({
   loadClassroomAdjust: async () => [], getJitCounter: () => undefined, prepareJit: async () => undefined,
   loadCurrentObject: async () => undefined, loadPreference: async () => undefined,
   loadLearningMemory: async () => undefined, expandLearningMemory: async () => undefined,
-  withHistoryRead: async () => ({ messages: [], historyNotice: '', retain: [], priorBasis: [] }) as never,
+  withHistoryRead: <T>(fn: (reader: ReturnType<typeof emptyHistory>) => Promise<T>) => fn(emptyHistory()),
   isAssessmentSlot: () => false, isRetentionSlot: () => false, proofKey: (w: { id: string }) => w.id,
   readToolContract: async () => 'none' as const,
-  openWorkspace: () => ({ writes: () => [], execute: async () => '{}', basis: () => [], reads: () => [], publishedFormalArtifact: () => true }) as never,
+  openWorkspace: () => ({ writes: () => [], execute: async () => '{}', basis: () => [], reads: () => [], publishedFormalArtifact: () => true }),
   openTurnMemory: () => { throw Error('unused'); }, recordLearningTracking: async () => {},
   openLearningTools: () => { throw Error('unused'); },
-  parseClassroomReply: (raw: string) => JSON.parse(raw), isMemoryConflict: () => false, ...o,
-});
+  parseClassroomReply: (raw: string) => JSON.parse(raw), isMemoryConflict: () => false,
+} satisfies Parameters<typeof executeCompanionTurn>[1]);

@@ -7,6 +7,7 @@ import { todayWarmupRules, type Campaign, type PlanRule } from './rules.ts';
 import { activeStormRule } from './school-copilot.ts';
 import { matchesC5Refusal, type TodayC5Signals } from './today-c5-signals.ts';
 import { examForecast, reviewExamScore, type ExamScoreObservation, type FrozenExamForecast } from './exam-forecast.ts';
+import { deriveExamTaper, examTaperReviewTopics, isExamTaperReview } from './exam-taper.ts';
 import { packCandidates } from './offline-pack.ts';
 import { instant, integer, oneOf } from './validation.ts';
 
@@ -313,9 +314,12 @@ function bundle(
 
 export function planToday(input: TodayInput) {
   const { day, minute } = localClock(input.now, input.timeZone);
+  const taper = deriveExamTaper(input.rules ?? [], day);
   const catalog = new Map<string, PlanCandidate>();
+  const seen = new Set<string>();
   for (const c of input.candidates) {
-    if (catalog.has(c.id)) throw new Error('活动身份重复。');
+    if (seen.has(c.id)) throw new Error('活动身份重复。');
+    seen.add(c.id);
     integer(c.minutes, 1, 1440);
     for (const probability of [c.retention, c.information])
       if (probability !== undefined && (!Number.isFinite(probability) || probability < 0 || probability > 1))
@@ -323,15 +327,15 @@ export function planToday(input: TodayInput) {
     if (c.examPrep?.kind === 'archetype') integer(c.examPrep.coveredQuestionCount, 1, Number.MAX_SAFE_INTEGER);
     if (c.pendingCorrection !== undefined) pendingCorrectionSummary(c.pendingCorrection);
     if (c.freshMaterial !== undefined) freshMaterialSummary(c.freshMaterial);
-    catalog.set(c.id, c);
+    if (!taper || isExamTaperReview(taper, c)) catalog.set(c.id, c);
   }
-  if (input.includeBuiltinPacks !== false) {
+  if (!taper && input.includeBuiltinPacks !== false) {
     for (const c of packCandidates()) if (!catalog.has(c.id)) catalog.set(c.id, c);
   }
   const { rules, warmup: requestedWarmup } = todayWarmupRules(input.rules ?? [], day, input.timeZone, [...catalog.values()]);
   const { exam, campaign } = examPolicy(rules, day);
   const returning =
-    !!input.lastOpenedAt && days(localClock(input.lastOpenedAt, input.timeZone).day, day) >= 21;
+    !taper && !!input.lastOpenedAt && days(localClock(input.lastOpenedAt, input.timeZone).day, day) >= 21;
   const windows = availableWindows(rules, day, minute);
   const sessions = rules
     .filter((r) => r.kind === 'session')
@@ -374,20 +378,20 @@ export function planToday(input: TodayInput) {
     .filter((r) => days(day, r.date) >= 0 && days(day, r.date) <= 7);
   const homework = rules.filter((r) => r.kind === 'schoolwork').filter((r) => r.date === day);
   const schoolMinutes = homework.reduce((sum, r) => sum + r.minutes, 0);
-  const locked = new Set(input.constraints.locks);
+  const locked = new Set(input.constraints.locks.filter(id => !taper || catalog.has(id)));
   const otherDayLocks = new Set<string>();
   const deferred = new Set<string>(),
     preferred = new Set<string>();
   const conflicts: { constraints: string[]; options: string[] }[] = [];
   for (const r of rules) {
     if (r.kind === 'lock' && !r.warmup) {
-      if (r.date === day) locked.add(r.activityId);
+      if (r.date === day && (!taper || catalog.has(r.activityId))) locked.add(r.activityId);
       else otherDayLocks.add(r.activityId);
     }
     if (r.kind === 'defer' && day < r.until) deferred.add(r.activityId);
     if (r.kind === 'replace' && r.date === day) {
       deferred.add(r.activityId);
-      preferred.add(r.replacementId);
+      if (!taper || catalog.has(r.replacementId)) preferred.add(r.replacementId);
     }
   }
   const activeGoal = input.goal?.status === 'active' && input.goal.text ? input.goal.id : null;
@@ -546,7 +550,7 @@ export function planToday(input: TodayInput) {
     if ((input.mode === 'one-hand' && c.input !== 'tap') || (input.mode === 'voice' && c.input !== 'voice'))
       continue;
     if (duration?.endsWith('+') && c.minutes < durationMinutes[duration]) continue;
-    if ((campaign === 'recovery') !== (c.kind === 'recovery')) continue;
+    if (!taper && (campaign === 'recovery') !== (c.kind === 'recovery')) continue;
     if (probing && (!isReturnProbe(c) || checkedTopics.has(c.topic))) continue;
     if (roamActive && (c.kind === 'exam' || c.kind === 'probe')) continue;
     if (input.c5Signals?.refusedTopics.length && matchesC5Refusal(c, input.c5Signals.refusedTopics)) continue;
@@ -714,6 +718,10 @@ export function planToday(input: TodayInput) {
   return {
     day,
     campaign,
+    ...(taper ? { examTaper: {
+      stage: taper.stage, date: taper.date, title: taper.title ?? null,
+      ...examTaperReviewTopics(taper, input.candidates),
+    } } : {}),
     returning,
     overview,
     forecast,
@@ -724,13 +732,13 @@ export function planToday(input: TodayInput) {
     items,
     shortlist,
     tradeoffs,
-    actions,
+    actions: taper?.practice === 'none' ? [] : actions,
     resting,
-    budgetMinutes,
+    budgetMinutes: taper?.practice === 'none' ? 0 : budgetMinutes,
     budgetBasis,
     assumedMinutes,
-    schoolMinutes,
+    schoolMinutes: taper?.practice === 'none' ? 0 : schoolMinutes,
     totalMinutes: reserved + items.reduce((n, i) => n + i.candidate.minutes, 0),
-    conflicts,
+    conflicts: taper?.practice === 'none' ? [] : conflicts,
   };
 }

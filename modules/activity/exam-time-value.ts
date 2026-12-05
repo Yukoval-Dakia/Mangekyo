@@ -1,6 +1,6 @@
 import { readWorkbookAppealGrades, type WorkbookAppealGrades } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
 import {
-  factId, FactNotFoundError, type CanonicalEvidenceSliceV1, type EvidenceEventV1,
+  factId, learnerId, FactNotFoundError, type CanonicalEvidenceSliceV1, type EvidenceEventV1,
   type FactId, type FactSnapshot, type ReadContext, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import type { AssessmentResult, AssessmentRevisionRef, FormalAssessmentValue } from './assessment-values.ts';
@@ -121,7 +121,7 @@ export function buildWorkbookExamTimeValueInput(params: ExamTimeValueTarget & {
   }
   const paperKey = JSON.stringify([paperRef.id, paperRef.rev]);
   const scaleKey = JSON.stringify(['workbook-formal-assessment@1', formal.releaseRef.id, formal.releaseRef.rev]);
-  const processEvents = workbookExamPacingItems({ learner: params.learner as never, ...attemptRef }, attempt, paperRef);
+  const processEvents = workbookExamPacingItems({ learner: learnerId(params.learner), ...attemptRef }, attempt, paperRef);
   if (processEvents.length !== attempt.paper.questions.length) return undefined;
   const seenProcess = new Set<string>();
   const processRefByItem = new Map<string, string>();

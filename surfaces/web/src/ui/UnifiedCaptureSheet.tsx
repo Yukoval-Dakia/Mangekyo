@@ -111,7 +111,17 @@ export function UnifiedCaptureSheet({
     try {
       if (!navigator.onLine) {
         if (effectivePurpose !== 'save_only') throw new Error('当前用途需要联网，请切为「仅保存」或连网后重试。');
-        if (files.length > 1) throw new Error('多页合并需要联网，请在连网后重试。');
+        if (files.length > 1) {
+          // Blind-Drop 离线拍卷：多页照片按页序合并进本机 outbox，连网后合并为一份试卷。
+          if (!files.every(isPhoto)) throw new Error('离线多页合并仅支持照片。');
+          await enqueue({ kind: 'paper-capture', id, files });
+          clearText();
+          if (titleDraftKey) clearTitle();
+          setFiles([]);
+          setNotice(`已离线保存 ${files.length} 页试卷照片，连网后自动合并交入。`);
+          onSaved?.({ id, offlineQueued: true, sealedBox });
+          return;
+        }
         await (files[0] ? enqueue({ kind: 'file', id, title: finalTitle, file: files[0] }) : enqueue({ kind: 'material', id, title: finalTitle, text: trimmed }));
         clearText();
         if (titleDraftKey) clearTitle();
@@ -206,7 +216,9 @@ export function UnifiedCaptureSheet({
           {files.map((f, idx) => (
             <div key={`${f.name}-${idx}`} className="m3-capture-pill">
               {previews[idx] && <img src={previews[idx]} alt="" width={28} height={28} />}
-              <span>{f.name}</span>
+              <span>{files.length > 1 ? `${idx + 1}. ` : ''}{f.name}</span>
+              {files.length > 1 && <button type="button" disabled={busy || idx === 0} aria-label={`上移第 ${idx + 1} 页`} onClick={() => setFiles(cur => { const next = [...cur]; const item = next[idx]; const prev = next[idx - 1]; if (!item || !prev) return cur; next[idx - 1] = item; next[idx] = prev; return next; })}>↑</button>}
+              {files.length > 1 && <button type="button" disabled={busy || idx === files.length - 1} aria-label={`下移第 ${idx + 1} 页`} onClick={() => setFiles(cur => { const next = [...cur]; const item = next[idx]; const follower = next[idx + 1]; if (!item || !follower) return cur; next[idx + 1] = item; next[idx] = follower; return next; })}>↓</button>}
               <button type="button" disabled={busy} aria-label="移除文件" onClick={() => setFiles(cur => cur.filter((_, i) => i !== idx))}>×</button>
             </div>
           ))}

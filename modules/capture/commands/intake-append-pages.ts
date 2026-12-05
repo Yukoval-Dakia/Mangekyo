@@ -165,6 +165,7 @@ export default defineCommand({
     const nextExtraction = pendingVisionExtraction('queued', {
       pageExtractions: nextPageExtractions,
       ...(preservedDrafts ? { preservedDrafts } : {}),
+      ...(archived.extraction.paperProcess ? { preservedProcess: archived.extraction.paperProcess } : {}),
     });
     const autoTitleSuffix = `（共 ${priorPages.length} 页）`;
     const nextTitle = archived.title.endsWith(autoTitleSuffix)

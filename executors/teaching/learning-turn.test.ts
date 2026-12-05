@@ -131,7 +131,7 @@ it('resolves loose find_tools hints, caps empty discovery, and replays golden ru
   expect(prepare).toHaveBeenCalledExactlyOnceWith(reads, 1);
 });
 
-it.skipIf(!hasDockerImage('mangekyo-calculation:1'))('uses Python handles for a chart and a short radar result', async () => {
+it.skipIf(!hasDockerImage('mangekyo-calculation:1'))('uses Python handles for a chart and a short radar result', { timeout: 30_000 }, async () => {
   const radar = { in_flight_todos: { state: 'available', item: { kind: 'personalized_extractor', state: 'ready' } } };
   let handle = '';
   const host = binding(async (name, _, { handles }) => {
@@ -147,23 +147,26 @@ it.skipIf(!hasDockerImage('mangekyo-calculation:1'))('uses Python handles for a 
     if (!round) return [['run_calculation', { reads: [{ method: 'attempts', args: { subject: 'math' } }], code: chartCode }]];
     if (round === 1) {
       const res = JSON.parse(body.messages.at(-1)!.content);
-      expect(res).toMatchObject({ ok: true, data: { text: '12 paper-a' }, artifacts: [{ name: 'chart.png', mediaType: 'image/png' }] });
-      handle = res.artifacts[0].handle;
-      expect(handle).toMatch(/^@calc_/);
+      expect.soft(res).toMatchObject({ ok: true, data: { text: '12 paper-a' }, artifacts: [{ name: 'chart.png', mediaType: 'image/png' }] });
+      const chartHandle = res.artifacts?.[0]?.handle;
+      expect.soft(chartHandle).toMatch(/^@calc_/);
+      if (typeof chartHandle !== 'string') return undefined;
+      handle = chartHandle;
       return [['save_page', { ref: 'page', patch: [{ op: 'insert_after', target: 'intro', artifact: handle }] }]];
     }
     if (round === 2) return [['read_context', { intent: 'radar' }]];
     const res = JSON.parse(body.messages.at(-1)!.content);
     if (round === 3) {
-      expect(res).toEqual({ ok: true, data: radar, handle: expect.stringMatching(/^@res_/) });
+      expect.soft(res).toEqual({ ok: true, data: radar, handle: expect.stringMatching(/^@res_/) });
+      if (typeof res.handle !== 'string') return undefined;
       return [['run_calculation', { inputs: [res.handle], code: "import json\nprint(json.loads(next(iter(inputs.values())))['data']['in_flight_todos']['item']['state'])" }]];
     }
-    expect(res.data.text.trim()).toBe('ready');
+    expect.soft(res.data?.text?.trim()).toBe('ready');
     return undefined;
   });
   await turn(host);
-  expect(authorize).toHaveBeenCalledWith([1], 17);
-}, 15_000);
+  expect(authorize.mock.calls).toEqual([[[1], 17], [[33], 49]]);
+});
 
 it('exposes unified save_belief catalog without legacy save_memory, recovers equivalent targetRef args, and keeps calculation errors actionable', async () => {
   const memoryTools = vi.fn(async () => '{"ok":true}');

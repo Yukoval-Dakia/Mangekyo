@@ -5,51 +5,25 @@ import { assertPrerequisiteDag, KnowledgeEdgeCycleError, knowledgeEdgeType, pars
 
 describe('content asset helpers', () => {
   it('extracts labeled answer and rubric fields and generic explanation blocks from question assets', () => {
-    const onboardingQ = parseAsset({
-      kind: 'question', title: '斜面受力', promptBlockId: 'prompt',
-      blocks: [
-        { id: 'prompt', parentId: null, body: { kind: 'text', text: '求光滑斜面加速度' } },
-        { id: 'answer', parentId: null, body: { kind: 'text', text: '参考答案：$a=g\\sin\\theta$\n评分要点：分解重力并列牛顿第二定律' } },
-      ],
-    }) as QuestionAsset;
+    const onboardingQ=parseAsset({kind:'question',title:'斜面受力',promptBlockId:'prompt',blocks:[{id:'prompt',parentId:null,body:{kind:'text',text:'求光滑斜面加速度'}},{id:'answer',parentId:null,body:{kind:'text',text:'参考答案：$a=g\\sin\\theta$\n评分要点：分解重力并列牛顿第二定律'}},],})as QuestionAsset;
     expect(questionSolutionFields(onboardingQ)).toEqual({ answer: '$a=g\\sin\\theta$', rubric: '分解重力并列牛顿第二定律' });
 
-    const genericQ = parseAsset({
-      kind: 'question', title: '通用解说', promptBlockId: 'prompt',
-      blocks: [
-        { id: 'prompt', parentId: null, body: { kind: 'text', text: '题干' } },
-        { id: 'notes', parentId: null, body: { kind: 'text', text: '先画受力图再列方程。' } },
-      ],
-    }) as QuestionAsset;
+    const genericQ=parseAsset({kind:'question',title:'通用解说',promptBlockId:'prompt',blocks:[{id:'prompt',parentId:null,body:{kind:'text',text:'题干'}},{id:'notes',parentId:null,body:{kind:'text',text:'先画受力图再列方程。'}},],})as QuestionAsset;
     expect(questionSolutionFields(genericQ)).toEqual({ rubric: '先画受力图再列方程。' });
 
-    const exactQ = parseAsset({
-      kind: 'question', title: '纯答案', promptBlockId: 'prompt',
-      blocks: [
-        { id: 'prompt', parentId: null, body: { kind: 'text', text: '1+1=?' } },
-        { id: 'answer', parentId: null, body: { kind: 'text', text: '2' } },
-      ],
-    }) as QuestionAsset;
+    const exactQ=parseAsset({kind:'question',title:'纯答案',promptBlockId:'prompt',blocks:[{id:'prompt',parentId:null,body:{kind:'text',text:'1+1=?'}},{id:'answer',parentId:null,body:{kind:'text',text:'2'}},],})as QuestionAsset;
     expect(questionSolutionFields(exactQ)).toEqual({ answer: '2' });
 
-    const enriched = applyAssetQuestionSolutions(
-      { title: '自测', questions: [
-        { kind: 'rubric', prompt: '求光滑斜面加速度', rubric: '默认', sourceQuestionRef: { id: 'q1', rev: 1 } },
-        { kind: 'rubric', prompt: '1+1=?', rubric: '默认', sourceQuestionRef: { id: 'q2', rev: 1 } },
-      ] },
-      new Map([['q1', questionSolutionFields(onboardingQ)], ['q2', questionSolutionFields(exactQ)]]),
-    );
+    const enriched=applyAssetQuestionSolutions({title:'自测',questions:[{kind:'rubric',prompt:'求光滑斜面加速度',rubric:'默认',sourceQuestionRef:{id:'q1',rev:1}},{kind:'rubric',prompt:'1+1=?',rubric:'默认',sourceQuestionRef:{id:'q2',rev:1}},]},new Map([['q1',questionSolutionFields(onboardingQ)],['q2',questionSolutionFields(exactQ)]]),);
     expect(enriched.questions[0]).toMatchObject({ kind: 'rubric', explanation: '$a=g\\sin\\theta$', rubric: expect.stringContaining('分解重力并列牛顿第二定律') });
     expect(enriched.questions[1]).toMatchObject({ kind: 'exact', answers: ['2'] });
   });
 
   it('projects concept asset text and formula blocks as summary and workspace display', () => {
-    const concept = parseAsset({ kind: 'concept', title: '牛顿第二定律', aliases: [], merged_into: null,
-      blocks: [{ id: 'summary', parentId: null, body: { kind: 'text', text: '合外力与加速度成正比：F=ma' } }] });
+    const concept=parseAsset({kind:'concept',title:'牛顿第二定律',aliases:[],merged_into:null,blocks:[{id:'summary',parentId:null,body:{kind:'text',text:'合外力与加速度成正比：F=ma'}}]});
     expect(assetSummary(concept)).toBe('合外力与加速度成正比：F=ma');
     expect(assetWorkspaceDisplay(concept)).toMatchObject({ title: '牛顿第二定律', kind: 'concept', text: '合外力与加速度成正比：F=ma' });
-    const discipline = parseAsset({ kind: 'discipline', title: '物理', blocks: [],
-      discipline_context: { learningScope: '高中物理', mastery: '中档题独立求解', assessment: ['限时测'], boundaries: ['不超纲'] } });
+    const discipline=parseAsset({kind:'discipline',title:'物理',blocks:[],discipline_context:{learningScope:'高中物理',mastery:'中档题独立求解',assessment:['限时测'],boundaries:['不超纲']}});
     expect(assetWorkspaceDisplay(discipline)).toMatchObject({ title: '物理', kind: 'discipline', text: expect.stringContaining('学习范围：高中物理') });
     const empty = parseAsset({ kind: 'concept', title: '空概念', aliases: [], merged_into: null, blocks: [] });
     expect(assetSummary(empty)).toBeNull();
@@ -68,8 +42,7 @@ describe('Wave Feature-1 pure authoring command builders', () => {
     const retained = await buildAuthoredTextbookCommands({ requestId: 'retain-rev', context: { witnesses: [{ id: concept.id, rev: 2, epoch: '5',
       type: concept.type, kind: concept.kind }], concept: { id: concept.id, title: concept.title } },
       draft: { mode: 'full', title: '保留真实见证', sections: [{ heading: '正文', kind: 'overview', body: '内容' }] } });
-    expect((retained.commands[0]!.input as any).page.basis.filter((basis: any) => basis.id === concept.id))
-      .toEqual([{ id: concept.id, rev: 2, epoch: '5', type: 'content.asset' }]);
+    expect((retained.commands[0]!.input as any).page.basis.filter((basis:any)=>basis.id===concept.id)).toEqual([{id:concept.id,rev:2,epoch:'5',type:'content.asset'}]);
   });
   it('deduplicates prompts, extracts answers and creates variant/pitfall edges while retaining legacy parsing', async () => {
     const witnesses = [{ id: id('01'), rev: 2, epoch: '3', type: 'content.asset', kind: 'concept', title: '牛顿第二定律' }, { id: id('03'), rev: 4, epoch: '0', type: 'content.asset', kind: 'question' }, { id: id('04'), rev: 1, epoch: '0', type: 'activity.workbookAttempt' }], drafts = [{ prompt: '重复题干', answer: '略', explanation: '略' }, { title: '斜面变式', prompt: '改变斜面倾角后，加速度如何变化？', answer: 'a=g sinθ', explanation: '分解重力。', rubric: ['写出受力方程', '说明单调性'], hints: ['先画受力图', '沿斜面分解', '比较正弦值'], difficulty: 'standard', variantRationale: '改变倾角', sourceIds: [witnesses[1]!.id], verification: { status: 'verified', summary: '数值代入一致' }, discriminator: { term: '斜面倾角', change: '仅增大倾角', before: '原加速度', after: ['增大', '减小'] as [string, string] } }];
@@ -85,7 +58,7 @@ describe('Wave Feature-1 pure authoring command builders', () => {
     for (const edges of [directOnly, directional, throughSpoiler]) await expect(findUnexposedVariantInPool({ sourceQuestionId: id('20'), edges, isExposed: () => false })).resolves.toBeUndefined(); });
 });
 
-describe('Wave Feature-2 evaluators, gardening and workspace question commands', () => { const wid = (tail: string): FactId => factId(`01KFS4AAA000000000000000${tail}`), num = (value: number, unit: string | null = null) => ({ kind: 'numeric', value, unit }) as const, txt = (value: string) => ({ kind: 'text', value }) as const, brk = (ids: string[]) => ({ kind: 'structured', value: { kind: 'breaks', ids } }) as const, criterion = (evaluator: object, parameters: AssessmentCriterion['parameters'], inputs = 1, maximum = 3): AssessmentCriterion => ({ criterionId: 'c1', inputs: Array.from({ length: inputs }, (_, index) => ({ slotId: 's', path: `/${index}` })), evaluator: evaluator as never, parameters, source: { kind: 'product-rubric', ref: { id: wid('21'), rev: 1 as Revision } }, maximum, missingEvidence: 'insufficient-evidence' });
+describe('Wave Feature-2 evaluators, gardening and workspace question commands', () => { const wid = (tail: string): FactId => factId(`01KFS4AAA000000000000000${tail}`), num = (value: number, unit: string | null = null) => ({ kind: 'numeric', value, unit }) as const, txt = (value: string) => ({ kind: 'text', value }) as const, brk = (ids: string[]) => ({ kind: 'structured', value: { kind: 'breaks', ids } }) as const, criterion = (evaluator: AssessmentCriterion['evaluator'], parameters: AssessmentCriterion['parameters'], inputs = 1, maximum = 3): AssessmentCriterion => ({ criterionId: 'c1', inputs: Array.from({ length: inputs }, (_, index) => ({ slotId: 's', path: `/${index}` })), evaluator, parameters, source: { kind: 'product-rubric', ref: { id: wid('21'), rev: 1 as Revision } }, maximum, missingEvidence: 'insufficient-evidence' });
   it('scores rational-exact numeric, weighted multi-scheme order-insensitive breaks and decaying range answers', () => { const eq = criterion(numericEquivalenceEvaluator, { expected: '-1.5', tolerance: 0 }), slots: AnswerSlot[] = [{ slotId: 's', schemaVersion: '1', fields: [{ path: '/0', kind: 'text' }, { path: '/1', kind: 'structured' }] }];
     expect(evaluateNumericEquivalence(eq, [txt('-6/4')])).toMatchObject({ matched: true, proportion: 1, earned: 3 }); expect(evaluateExtendedQuestionCriterion(eq, [txt('-6/4')])).toBe(1); expect(evaluateExtendedQuestionCriterion(criterion(numericEquivalenceEvaluator, { expected: 0.5, tolerance: 0.01 }), [txt('0.5 m/s')])).toBe(1); expect(evaluateExtendedQuestionCriterion(criterion(numericEquivalenceEvaluator, { expected: '2.5e-1', tolerance: 0, unit: 'kg' }), [txt('0.25 kg')])).toBe(1); expect(evaluateExtendedQuestionCriterion(criterion(numericEquivalenceEvaluator, { expected: 1, tolerance: 0, unit: 'kg' }), [num(1, 'g')])).toBe(0);
     const schemes = criterion(multiSchemeBestEvaluator, { schemes: [{ schemeId: 'a', match: 'proportional', answers: [txt('甲'), brk(['x', 'y'])] }, { schemeId: 'b', weight: 0.5, answers: [txt('乙'), brk(['z'])] }] }, 2, 4), range = criterion(rangeConstraintEvaluator, { target: 10, tolerance: 2, partialMargin: 4 });
@@ -125,10 +98,8 @@ describe('Wave A-2 content contracts, KLI profile, prerequisite DAG and traversa
   const id = (t: string): FactId => factId(`01KFSA200000000000000000${t}`), learner = learnerId('01KFSA20000000000000000099'), rev1 = 1 as Revision, epoch0 = '0' as Tick;
   const snap = (fid: FactId, value: FactSnapshot['value'], type = 'content.asset'): FactSnapshot => ({ type, ref: { learner, id: fid, rev: rev1 }, accessEpoch: epoch0, purpose: ['teaching'], value });
   it('validates optional criterion kcLinks (weight in (0,1], sum=1±1e-6) and interaction', () => {
-    const slots = [{ slotId: 'a', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }], base = { criterionId: 'c1', inputs: [{ slotId: 'a', path: '' }],
-      evaluator: { id: 'frozen-value-match', version: '1' }, parameters: {}, source: { kind: 'product-rubric', ref: { id: id('01'), rev: 1 } }, maximum: 2, missingEvidence: 'insufficient-evidence' };
-    const legacy = assessmentQuestionContract(slots, [base]).criteria[0]!, valid = assessmentQuestionContract(slots, [{ ...base, interaction: 'conjunctive',
-      kcLinks: [{ kcId: id('10'), weight: 0.4, role: 'target', source: 'authored' }, { kcId: id('11'), weight: 0.6, role: 'prerequisite', source: 'verified_edge' }] }]).criteria[0];
+    const slots=[{slotId:'a',schemaVersion:'1',fields:[{path:'',kind:'text'}]}],base={criterionId:'c1',inputs:[{slotId:'a',path:''}],evaluator:{id:'frozen-value-match',version:'1'},parameters:{},source:{kind:'product-rubric',ref:{id:id('01'),rev:1}},maximum:2,missingEvidence:'insufficient-evidence'};
+    const legacy=assessmentQuestionContract(slots,[base]).criteria[0]!,valid=assessmentQuestionContract(slots,[{...base,interaction:'conjunctive',kcLinks:[{kcId:id('10'),weight:0.4,role:'target',source:'authored'},{kcId:id('11'),weight:0.6,role:'prerequisite',source:'verified_edge'}]}]).criteria[0];
     const thirds = assessmentQuestionContract(slots, [{ ...base, interaction: 'compensatory',
       kcLinks: [id('10'), id('11'), id('12')].map(kcId => ({ kcId, weight: 1 / 3, role: 'target', source: 'question_fallback' })) }]).criteria[0];
     expect(['kcLinks' in legacy || 'interaction' in legacy, valid?.interaction, valid?.kcLinks?.length, thirds?.kcLinks?.length]).toEqual([false, 'conjunctive', 2, 3]);
@@ -139,8 +110,7 @@ describe('Wave A-2 content contracts, KLI profile, prerequisite DAG and traversa
       expect(() => assessmentQuestionContract(slots, [{ ...base, ...bad }])).toThrow();
   });
   it('supports optional concept kliProfile across entity/asset parsing and opening', async () => {
-    for (const kliProfile of kliProfiles) expect([parseKnowledgeEntity({ kind: 'concept', canonicalName: '概念', aliases: [], kliProfile }).kliProfile,
-      parseAsset({ kind: 'concept', title: '概念', aliases: [], merged_into: null, blocks: [], kliProfile })]).toEqual([kliProfile, expect.objectContaining({ kliProfile })]);
+    for (const kliProfile of kliProfiles) expect([parseKnowledgeEntity({kind:'concept',canonicalName:'概念',aliases:[],kliProfile}).kliProfile,parseAsset({kind:'concept',title:'概念',aliases:[],merged_into:null,blocks:[],kliProfile})]).toEqual([kliProfile,expect.objectContaining({kliProfile})]);
     expect('kliProfile' in parseAsset({ kind: 'concept', title: '旧概念', aliases: [], merged_into: null, blocks: [] })).toBe(false);
     expect(() => parseKnowledgeEntity({ kind: 'concept', canonicalName: '坏', aliases: [], kliProfile: 'unknown' })).toThrow();
     expect((await openKnowledgeEntity({ fact: async () => snap(id('20'), { kind: 'concept', title: '直觉', aliases: [], merged_into: null, blocks: [], kliProfile: 'principle_intuition' }) }, id('20'))).entity.kliProfile).toBe('principle_intuition');
@@ -151,17 +121,20 @@ describe('Wave A-2 content contracts, KLI profile, prerequisite DAG and traversa
       sourceUses: [{ id: from, rev: 1, accessEpoch: '0' }, { id: to, rev: 1, accessEpoch: '0' }], ...extra });
     expect([parseKnowledgeEdge(mkEdge(id('30'), id('31'), { weight: 0 })).weight, parseKnowledgeEdge(mkEdge(id('30'), id('31'), { weight: 1 })).weight]).toEqual([0, 1]);
     for (const weight of [-0.01, 1.01, Number.NaN]) expect(() => parseKnowledgeEdge(mkEdge(id('30'), id('31'), { weight }))).toThrow();
-    expect(() => parseKnowledgeEdge({ ...mkEdge(id('30'), id('30')), from: { kind: 'concept', sourceUse: { id: id('30'), rev: 1, accessEpoch: '0' }, blockId: 'a' },
-      to: { kind: 'concept', sourceUse: { id: id('30'), rev: 1, accessEpoch: '0' }, blockId: 'b' }, sourceUses: [{ id: id('30'), rev: 1, accessEpoch: '0' }] })).toThrow(KnowledgeEdgeCycleError);
-    expect(() => assertPrerequisiteDag([{ kind: 'prereq_of', fromId: id('30'), toId: id('31') }, { kind: 'prereq_of', fromId: id('30'), toId: id('32') },
-      { kind: 'prereq_of', fromId: id('31'), toId: id('33') }, { kind: 'prereq_of', fromId: id('32'), toId: id('33') }, { kind: 'related_to', fromId: id('33'), toId: id('30') }])).not.toThrow();
+    expect(()=>parseKnowledgeEdge({...mkEdge(id('30'),id('30')),from:{kind:'concept',sourceUse:{id:id('30'),rev:1,accessEpoch:'0'},blockId:'a'},to:{kind:'concept',sourceUse:{id:id('30'),rev:1,accessEpoch:'0'},blockId:'b'},sourceUses:[{id:id('30'),rev:1,accessEpoch:'0'}]})).toThrow(KnowledgeEdgeCycleError);
+    expect(()=>assertPrerequisiteDag([{kind:'prereq_of',fromId:id('30'),toId:id('31')},{kind:'prereq_of',fromId:id('30'),toId:id('32')},{kind:'prereq_of',fromId:id('31'),toId:id('33')},{kind:'prereq_of',fromId:id('32'),toId:id('33')},{kind:'related_to',fromId:id('33'),toId:id('30')}])).not.toThrow();
     expect(() => assertPrerequisiteDag([{ kind: 'prereq_of', fromId: id('30'), toId: id('31') }, { kind: 'part_of', fromId: id('31'), toId: id('32') }], { kind: 'prereq_of', fromId: id('32'), toId: id('30') })).toThrow(KnowledgeEdgeCycleError);
     const cSnap = (cid: FactId, merged: FactId | null = null) => snap(cid, { kind: 'concept', title: cid, aliases: [], merged_into: merged, blocks: [] });
     const store = new Map<FactId, FactSnapshot>([[id('30'), cSnap(id('30'))], [id('31'), cSnap(id('31'))], [id('32'), cSnap(id('32'), id('30'))], [id('40'), snap(id('40'), parseKnowledgeEdge(mkEdge(id('31'), id('30'))), knowledgeEdgeType)]]);
     const read = { fact: async (fid: FactId) => { const f = store.get(fid); if (!f) throw new FactNotFoundError(fid); return f; } };
     await expect(verifyPrerequisiteEdgeDag({ learner, read }, parseKnowledgeEdge(mkEdge(id('32'), id('30'))))).rejects.toThrow(KnowledgeEdgeCycleError);
     const parsedCmd = createKnowledgeEdgeCmd.schema.parse({ id: id('41'), purpose: 'teaching', edge: mkEdge(id('30'), id('31'), { weight: 0.8 }), existingPrerequisiteEdgeIds: [id('40')] });
-    await expect(createKnowledgeEdgeCmd.write({ learner, read: read as never }, parsedCmd, [] as never)).rejects.toThrow(KnowledgeEdgeCycleError);
+    const commandRead = {
+      fact: async <Value>(fid: FactId) => await read.fact(fid) as FactSnapshot<Value>,
+      slot: async () => { throw new Error('Unexpected slot read'); },
+      range: async () => { throw new Error('Unexpected range read'); },
+    };
+    await expect(createKnowledgeEdgeCmd.write({ learner, read: commandRead }, parsedCmd, undefined)).rejects.toThrow(KnowledgeEdgeCycleError);
   });
   it('skips non-fitting neighbors without masking siblings and truncates only at graphLimit', async () => {
     const mkNode = (nid: FactId) => ({ sourceRef: { fact: { id: nid, rev: 1 } } }), [r, bad, good, leaf] = [id('50'), id('51'), id('52'), id('53')];

@@ -1,5 +1,8 @@
+import { workbookPartEdges } from '../knowledge/question-projection.ts';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { createPythonDeriverHost, type PythonDeriverHost } from '../../executors/python-deriver/host.ts';
+import type { TeachingDispatch } from '../../executors/teaching/index.ts';
+import { dispatchLockedEffect } from '../host-core/http-kit.ts';
 import { assessWithAgent } from '../../executors/teaching/skills/assessment-skill.ts';
 import { readFactType as factType } from '../../kernel/src/commands/fact-collection.ts';
 import { readRecordedCommand } from '../../kernel/src/commands/handle.ts';
@@ -129,6 +132,7 @@ export function openWorkbook(db: Db, activity: LoadedModule, {
   const saveBank = (tx: DbTransaction, input: unknown) => {
     const bound = boundActivity(tx, true);
     return runWorkbookBankSave({
+      partEdges: ids => workbookPartEdges(tx, ids),
       input,
       deletionWatermark: submittedWatermark(input),
       now: new Date().toISOString(),
@@ -482,22 +486,26 @@ export function openWorkbook(db: Db, activity: LoadedModule, {
           step,
           generation,
         });
+        const authorize = async (tx: DbTransaction) => {
+          const current = await loadSettings('assessment');
+          validateWorkbookRubricPreSend({
+            sameProvider: sameActiveProvider(settings, current),
+            sameApiKey: current.apiKey === settings.apiKey,
+            isSearchStep: step.provider === 'tool:exa_search',
+            allowSearch: current.allowSearch,
+            sameExaKey: current.exaApiKey === settings.exaApiKey,
+            manifestValid: (await revalidateManifest(tx, selected.manifest)).kind === 'valid',
+            fail: checks.fail,
+          });
+        };
         const effect = await runEffect(
           db,
           { learner: studioLearner, ownerKind: 'session', ownerId: attemptId, ...desc },
-          id => invoke(id),
-          async tx => {
-            const current = await loadSettings('assessment');
-            validateWorkbookRubricPreSend({
-              sameProvider: sameActiveProvider(settings, current),
-              sameApiKey: current.apiKey === settings.apiKey,
-              isSearchStep: step.provider === 'tool:exa_search',
-              allowSearch: current.allowSearch,
-              sameExaKey: current.exaApiKey === settings.exaApiKey,
-              manifestValid: (await revalidateManifest(tx, selected.manifest)).kind === 'valid',
-              fail: checks.fail,
-            });
+          (id, checkDispatch) => {
+            const dispatch: TeachingDispatch = send => dispatchLockedEffect(db, studioLearner, checkDispatch, authorize, send, started => started);
+            return step.provider.startsWith('tool:') ? dispatch(() => invoke(id)) : invoke(id, dispatch);
           },
+          authorize,
           selected.independent && !request.publicSearchQuery ? { manifest: selected.manifest } : undefined,
         );
         return unwrapWorkbookRubricEffect(effect) as Awaited<ReturnType<typeof invoke>>;
@@ -510,7 +518,7 @@ export function openWorkbook(db: Db, activity: LoadedModule, {
           rubric: String(selected.question.rubric),
         }, {
           provider: settings,
-          runEffect: runAssessmentEffect,
+          runEffect: runAssessmentEffect, requireDispatch: true,
           allowSearch: settings.allowSearch,
           exaApiKey: settings.exaApiKey,
           ...(request.publicSearchQuery ? { publicSearchQuery: request.publicSearchQuery } : {}),

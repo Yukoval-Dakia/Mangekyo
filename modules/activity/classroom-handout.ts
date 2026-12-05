@@ -6,6 +6,7 @@ import type { StudyMethodPlanInstance } from '@mangekyo/module-content/facts/stu
 import { factIdParser, textValue } from './validation.ts';
 import { object } from './values.ts';
 import { workbookAttempt, workbookGradingVersion } from './workbook-values.ts';
+import { compareRationals, numericAnswerRational } from '@mangekyo/module-content/facts/parse';
 
 export class ClassroomConflict extends Error {}
 export class ClassroomValidationError extends Error {}
@@ -503,10 +504,19 @@ export function recordHandoutQuestionAnswer(
   const cleanAnswer = bounded(payload.answer, 4000, true);
   const expected = current.gradingKey?.expected;
   const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, '');
+  // MAN-32 × MAN-29 seam: when both sides parse as exact rationals, grade by exact
+  // numeric equivalence (the MAN-29 numeric-equivalence evaluator semantics) so
+  // '1/2' == '0.5' == '50%'; otherwise fall back to normalized exact text match.
+  const numericMatch = (() => {
+    if (!expected) return undefined;
+    const actual = numericAnswerRational(cleanAnswer), target = numericAnswerRational(expected);
+    if (actual === null || target === null) return undefined;
+    return compareRationals(actual, target) === 0;
+  })();
   const result: HandoutQuestionAnswerState['result'] =
     current.snapshot.kind === 'rubric' || !expected
       ? 'self-check'
-      : norm(cleanAnswer) === norm(expected)
+      : (numericMatch ?? norm(cleanAnswer) === norm(expected))
         ? 'correct'
         : 'incorrect';
   const nextRev = doc.rev + 1;

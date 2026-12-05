@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useState, lazy, Suspense } from 'react';
 import { api, ApiError, remember, remembered, requestId } from '../api';
 import { latestKey } from '../deletion-watermark';
 import { Icon } from '../icons';
@@ -7,8 +7,11 @@ import type { IntakePurpose } from '../intake-purpose';
 import { safeParseJson } from '../shared/safe-values';
 import {
   Banner, Button, CalmEmptyCard, Chip, DurableJobProgressBar, LoadingIndicator,
-  SegmentedItem, SegmentedList, SurfaceCard, UnifiedCaptureSheet, type UnifiedCaptureResult,
+  SegmentedItem, SegmentedList, SurfaceCard, type UnifiedCaptureResult,
 } from '../ui';
+
+// 与 AppShell 共享同一个 Vite 懒加载 chunk，避免静态引入把交入表单打进主包。
+const UnifiedCaptureSheet = lazy(() => import('../ui/UnifiedCaptureSheet').then(m => ({ default: m.UnifiedCaptureSheet })));
 import { materialPath, type Material, type Workspace } from '../workspace';
 import { formatFeedTime, formatFileSize, handleSpaNavigation, isTechnicalIdentifier, MediaPlaceholder } from './shared';
 import './today-v2.css';
@@ -278,12 +281,14 @@ export function IntakeSurface({ onNavigate, onMaterialSaved, feed, defaultPurpos
         </div>
       </header>
       <SurfaceCard as="div" tone="lowest" className="tv2-intake-sheet-host" aria-label="交入投递区">
-        <UnifiedCaptureSheet
-          embedded draftKey="draft:intake:text" onSaved={handleCaptured}
-          {...(defaultPurpose ? { defaultPurpose } : {})}
-          {...(onPurposeChange ? { onPurposeChange } : {})}
-          {...(onNavigate ? { onNavigate } : {})}
-        />
+        <Suspense fallback={<LoadingIndicator label="正在打开交入表单…" />}>
+          <UnifiedCaptureSheet
+            embedded draftKey="draft:intake:text" onSaved={handleCaptured}
+            {...(defaultPurpose ? { defaultPurpose } : {})}
+            {...(onPurposeChange ? { onPurposeChange } : {})}
+            {...(onNavigate ? { onNavigate } : {})}
+          />
+        </Suspense>
       </SurfaceCard>
       {organizingEntries.length > 0 && (
         <DurableJobProgressBar

@@ -4,6 +4,7 @@ import { clarificationRegion, cropKey, firstAnswerBlocks, layeredExtractionSlot,
 import { reconcileAnswerRegions } from './paper-answer-regions.ts';
 import { paperInteger } from './paper-anchor.ts';
 import { defaultPaperRunId, openIssuedPaper, paperRun, paperRunType } from './paper.ts';
+import { projectPdfProcess } from './pdf-process-diagnostic.ts';
 import { captureObject as object, captureRef, captureText as text, sha256 } from './parse.ts';
 import { captureSourceType, sourceEnvelope, validSourceCropPage, type Block } from './source.ts';
 
@@ -23,10 +24,10 @@ async function openRun(read: ReadContext, request: PaperRunRequest, allowUnsubmi
     throw error;
   });
   if (fact && fact.type !== paperRunType) throw new Error('找不到纸卷作答。');
-  const run = fact ? paperRun(fact.value) : { issuanceId: request.issuanceId, pages: [] };
+  const run: ReturnType<typeof paperRun> = fact ? paperRun(fact.value) : { issuanceId: request.issuanceId, pages: [] };
   if (run.issuanceId !== request.issuanceId) throw new Error('回收与发卷不匹配。');
   const printed = await openIssuedPaper(read, run.issuanceId);
-  return { id, run, printed };
+  return { id, run, printed, revision: fact?.ref.rev ?? null };
 }
 
 async function openPage(read: ReadContext, page: CollectedPage, runId: FactId,
@@ -52,8 +53,13 @@ async function openPage(read: ReadContext, page: CollectedPage, runId: FactId,
       allowed.has(block.body.itemId) && block.body.slotId;
   }
   const extracted = mergeLayeredSource(fact, snapshot?.outcome ?? null).source.unit.blocks;
+  const process = source.paperProcess?.find(entry => entry.page === page.number && entry.sha256 === page.hash);
+  const byItem = new Map(questions.map(question => [question.itemId, question.number]));
   for (const block of firstAnswerBlocks(extracted)) {
     if (!accept(block)) continue;
+    const observed = process?.questions.find(entry => entry.index === byItem.get(block.body.itemId ?? ''));
+    if (process?.state === 'blurred' || observed?.steps.some(step =>
+      step.ink === 'red' || step.ink === 'unknown' || step.trace !== 'clear')) continue;
     const key = cropKey(block)!;
     const prior = blocks.get(key);
     // Conflicting OCR assignments for the same ink need a new extraction.
@@ -63,6 +69,29 @@ async function openPage(read: ReadContext, page: CollectedPage, runId: FactId,
   }
   const edits = (source.paperAnswerEdits ?? []).filter(edit => edit.runId === runId && accept(edit.block));
   return { fact, source, blocks: reconcileAnswerRegions([...blocks.values()], edits.map(edit => edit.block)), basis };
+}
+
+export async function readPaperProcessRun(read: ReadContext, request: PaperRunRequest) {
+  const { id, run, printed, revision } = await openRun(read, request, true);
+  const pages = [];
+  for (const page of run.pages.toSorted((left, right) => left.number - right.number)) {
+    const fact = await read.fact(page.source.id, { mode: 'following' });
+    if (fact.type !== captureSourceType || fact.ref.rev < page.source.rev || !mayExtract(fact)) continue;
+    const source = sourceEnvelope(fact.value);
+    const original = source.originals[page.original];
+    const process = source.paperProcess?.find(entry => entry.page === page.number);
+    if (source.kind === 'paper-return' && original?.sha256 === page.hash && process?.sha256 === page.hash) {
+      const diagnostic = source.pdfReturn?.diagnostic;
+      pages.push({ sourceId: fact.ref.id, original, process: diagnostic ? projectPdfProcess(process, diagnostic) : process,
+        canDiagnosePdf: Boolean(source.pdfReturn && !diagnostic &&
+          printed.pageLayoutManifest?.pages.some(sheet => sheet.page === page.number && sheet.slots.length)) });
+    }
+  }
+  const recognized = new Set(pages.filter(page => page.process.state === 'ready').map(page => page.process.page));
+  return { runId: id, revision, issuanceId: run.issuanceId, pages, questionAnchors: printed.questionAnchors,
+    expected: printed.questionAnchors.map(question => question.number),
+    complete: printed.pages.every(page => recognized.has(page.number)),
+    ...(run.review === undefined ? {} : { review: run.review }) };
 }
 
 /**

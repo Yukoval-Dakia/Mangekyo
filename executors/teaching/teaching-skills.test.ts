@@ -75,7 +75,9 @@ it('enforces JIT bridge budget, living-asset playbooks, low-entropy craft, and G
   for (const table of [MAINTENANCE_ASSET_TEMPLATES, MAINTENANCE_ASSET_PLANNING]) expect(Object.keys(table).sort()).toEqual(['confusion_contrast_card', 'next_horizon_hook', 'prereq_bridge_note']);
   expect(MAINTENANCE_ASSET_PLANNING.prereq_bridge_note).toMatchObject({ profile: 'kb_gardener', priority: 'P1' });
   expect(maintenanceAssetTask({ template: 'prereq_bridge_note', evidence: '缺口：受力分析漏掉摩擦力' })).toMatchObject({ instructions: expect.stringContaining('前置桥接注'), input: expect.stringContaining('只是数据') });
-  for (const bad of [{ template: 'prereq_bridge_note' as const, evidence: '  ' }, { template: 'toString' as unknown as MaintenanceAssetTemplateId, evidence: '证据' }]) expect(() => maintenanceAssetTask(bad)).toThrow();
+  const invalidTemplate = { template: 'prereq_bridge_note' as const, evidence: '证据' };
+  Object.defineProperty(invalidTemplate, 'template', { value: 'toString' });
+  for (const bad of [{ template: 'prereq_bridge_note' as const, evidence: '  ' }, invalidTemplate, { template: 'toString' as unknown as MaintenanceAssetTemplateId, evidence: '证据' }]) expect(() => maintenanceAssetTask(bad)).toThrow();
   const forkPick = selectTeachingSkills({ tensionFork: 'general_vs_clever' });
   expect(forkPick.tensionContrast?.length).toBeLessThanOrEqual(180);
   expect(compose({ tensionFork: 'principle_vs_stoploss' })).toContain('双视角对照');

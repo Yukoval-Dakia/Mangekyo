@@ -80,7 +80,7 @@ it('exposes mount_artifact as resident and suppresses prepare/guarded companion 
       ridingLesson: { title: '课', distanceKm: 1, movingMinutes: 1, stoppedMinutes: 1 }, averageSpeed: () => 1,
       onProgress: async () => {}, onTextDelta: async d => { deltas.push(d); }, runEffect: (step, invoke) => invoke(String(step.index)),
       ledger: createTurnWitnessLedger({ slotType: 'reply', toInput: w => ({ kind: 'fact', id: w.id, rev: w.rev, accessEpoch: w.epoch, mode: 'following' }), proofKey: w => w.id, canonicalKey: i => i.kind === 'fact' ? i.id : JSON.stringify(i) }),
-    }, stubCompanionPorts() as never);
+    }, stubCompanionPorts());
     expect(deltas).toEqual([]);
   }
 });

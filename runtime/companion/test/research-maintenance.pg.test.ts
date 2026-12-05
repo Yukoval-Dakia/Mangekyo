@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { factId } from '../../../kernel/src/declarations/ids.ts';
+import { factId, type Revision } from '../../../kernel/src/declarations/ids.ts';
 import { AuthoringError } from '../../../executors/teaching/authoring-shared.ts';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
@@ -108,7 +108,7 @@ studioPgTest('runs knowledge maintenance host end-to-end on PostgreSQL', async d
     expect(lastFrom).toBe(c1);
 
     const metaCount = () => db.snapshot({ learner: studioLearner }, tx => tx.query<{ count: string }>(`SELECT count(*)::text AS count FROM commands WHERE learner_id=$1 AND type='content.proposeQuestionMeta' AND input->'input'->>'id'=$2`, [tx.learner, gq])).then(({ rows }) => rows[0]!.count);
-    const beforeGarden = await metaCount(), metaId = await questionMetaDraftId({ learner: studioLearner, id: gq, rev: 1 as never });
+    const beforeGarden = await metaCount(), metaId = await questionMetaDraftId({ learner: studioLearner, id: gq, rev: 1 as Revision });
     await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
       const row = (await tx.query<Record<string, any> & { data: any }>('SELECT * FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND rev=1', [tx.learner, metaId])).rows[0]!;
       await tx.query('INSERT INTO fact_revs (learner_id,fact_id,rev,data,purpose,sticky,kind,author,command_id,tick) VALUES ($1,$2,2,$3,$4,$5,$6,$7,$8,$9)',
@@ -244,7 +244,7 @@ it('runLivingMineMaintenanceAddons respects sticky guardrails and compresses unl
   ]);
   let compressCalled = 0, reinterpretCalled = 0;
   const mockCard = { draft: { mode: 'cheatsheet', title: '考前急救卡', summary: '核心避坑摘要', sections: [{ heading: '错因坑', kind: 'pitfall', body: '注意极限前提条件。' }, { heading: '速查单', kind: 'checklist', body: '三步核查极限存在性。' }] } };
-  const addonBase = { snapshots, purpose: 'storage' as const, teachingIds: new Set<string>(), executeCommand: async () => ({ state: 'done' as const }), compressionPurpose: 'storage' as const, buildCommands: (o: unknown) => buildAuthoredTextbookCommands(o as never) as never };
+  const addonBase = { snapshots, purpose: 'storage' as const, teachingIds: new Set<string>(), executeCommand: async () => ({ state: 'done' as const }), compressionPurpose: 'storage' as const, buildCommands: buildAuthoredTextbookCommands };
   await runLivingMineMaintenanceAddons({ ...addonBase, stickyIds: new Set([cS, id('a1'), id('a2'), id('a3')]), nowMs: 1,
     witnesses: () => [{ id: c5, rev: 1, accessEpoch: '0', type: 'content.asset', kind: 'concept', title: '可压缩概念' }],
     modelCall: async (_s, _i, fn) => ({ outcome: 'ok', value: await fn('pe1') }),

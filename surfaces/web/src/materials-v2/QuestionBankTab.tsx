@@ -90,6 +90,13 @@ function readTeachingServerMessage(failure: unknown): string | undefined {
     : undefined;
 }
 
+function describeCompoundGaps(gaps: readonly string[]): string {
+  if (gaps.includes('question_unavailable')) return '部分小问当前不可读取或未获准教学授权。';
+  if (gaps.some(gap => gap === 'draft' || gap === 'needs_verification' || gap === 'restricted')) return '部分小问尚未通过独立验收。';
+  if (gaps.includes('duration_unestimated')) return '整组练习时长尚未估算完成。';
+  return '题版校验未通过，请刷新后再试。';
+}
+
 function makeHaystack(fields: readonly (string | null | undefined)[]): string {
   return fields.filter((field): field is string => Boolean(field)).join(' ').toLowerCase();
 }
@@ -201,6 +208,7 @@ const FlatQuestionCard = memo(function FlatQuestionCard({
   const authorizing = teachingBusy && notice === null;
   const confirming = teachingBusy && notice?.sourceConfirm?.busy === true;
   const metaLabel = [question.dateLabel, question.sourceLabel].filter(Boolean).join(' · ');
+  const compound = question.compound && question.compound.partCount > 0 ? question.compound : undefined;
 
   return (
     <SurfaceCard as="article" tone="low" pad="compact" className="mv2-item-card">
@@ -213,12 +221,37 @@ const FlatQuestionCard = memo(function FlatQuestionCard({
         ) : (
           <Chip tone={question.canPractice ? 'sage' : 'neutral'}>{question.statusLabel}</Chip>
         )}
+        {compound && <Chip tone="info">复合大题 · {compound.partCount} 小问</Chip>}
       </div>
       <h3 className="mv2-item-title">{question.title}</h3>
-      <PromptDisclosure prompt={question.prompt} />
+      {compound && question.summary && <p className="mv2-compound-summary">{question.summary}</p>}
+      <PromptDisclosure prompt={question.prompt} structure={question.structure} summary={question.summary} />
       <div className="mv2-item-actions">
         {question.teachingAuthorized ? (
-          question.canPractice && (
+          compound ? (
+            <>
+              <Button
+                variant="tonal"
+                size="sm"
+                loading={isBusy}
+                disabled={(isAnyBusy && !isBusy) || compound.practiceRefs.length === 0}
+                onClick={() =>
+                  onPractice(actionKey, {
+                    kind: 'bank-compound',
+                    title: question.title,
+                    prompt: question.prompt,
+                    questionRefs: compound.practiceRefs,
+                    ...(question.mastery ? { mastery: question.mastery } : {}),
+                    ...(question.sourceLabel ? { anchorLabel: question.sourceLabel } : {}),
+                  })
+                }
+              >
+                {isBusy ? '正在开卷…' : compound.practiceRefs.length
+                  ? `题组开练 ${compound.practiceRefs.length}/${compound.partCount}`
+                  : '小问待验收'}
+              </Button>
+            </>
+          ) : question.canPractice && (
             <Button
               variant="tonal"
               size="sm"
@@ -564,6 +597,7 @@ export function QuestionBankTab({
 
   const questions = useMemo(() => normalizeBankQuestions(rawQuestions), [rawQuestions]);
   const mistakes = useMemo(() => normalizeMistakeItems(rawMistakes), [rawMistakes]);
+  const compoundByKey = useMemo(() => new Map(questions.filter(q => q.compound).map(q => [q.key, q])), [questions]);
   const foldingResult = useMemo(() => normalizeArchetypeFolding(rawFolding, questions, mistakes), [rawFolding, questions, mistakes]);
 
   const query = deferredSearch.trim().toLowerCase();
@@ -675,6 +709,40 @@ export function QuestionBankTab({
       }
       if (payload.kind === 'mistake-retry' && payload.paperId) {
         navigateTo(paperPracticePath(payload.paperId));
+        return;
+      }
+      if (payload.kind === 'bank-compound') {
+        const refs = payload.questionRefs ?? [];
+        if (!refs.length) {
+          setActionNotice('这道复合大题的小问尚未全部通过独立验收，暂不能整组开练。');
+          return;
+        }
+        if (!watermark.ready) {
+          setActionNotice('正在同步当前学习状态，请稍后再试。');
+          return;
+        }
+        practiceBusyRef.current = true;
+        setBusyActionKey(actionKey);
+        try {
+          const proposal = await api<{ proposalId: string; questionRefs: readonly { id: string; rev: number }[]; next: string; gaps: readonly string[] }>(
+            '/iqdb/proposals',
+            { method: 'POST', body: { requestId: submissionId(), need: payload.title || '复合大题', durationMinutes: Math.max(5, refs.length * 5), coverage: [], questionRefs: refs } },
+          );
+          if (proposal.next !== 'issue' || !proposal.questionRefs?.length) {
+            setActionNotice(`暂不能整组开练：${describeCompoundGaps(proposal.gaps)}`);
+            return;
+          }
+          const receipt = await api<{ id: string }>('/iqdb/papers', {
+            method: 'POST',
+            body: { requestId: submissionId(), proposalId: proposal.proposalId },
+          });
+          navigateTo(`/papers/${encodeURIComponent(receipt.id)}`);
+        } catch (failure) {
+          setActionNotice(failure instanceof ApiError ? failure.message : '暂时未能开卷，请重试。');
+        } finally {
+          practiceBusyRef.current = false;
+          setBusyActionKey(null);
+        }
         return;
       }
       if (!payload.sourceRef) {
@@ -833,6 +901,26 @@ export function QuestionBankTab({
   const showFoldedView = foldByArchetype && showFoldingToggle;
   const viewValue = showFoldedView ? 'clusters' : 'flat';
 
+  function renderBankCard(question: NormalizedBankQuestion) {
+    const tKey = `teaching:${question.sourceRef.id}`;
+    return (
+      <FlatQuestionCard
+        key={question.key}
+        question={question}
+        isBusy={busyActionKey === `bank:${question.key}`}
+        isAnyBusy={busyActionKey !== null}
+        isCited={citedKey === `cite-bank:${question.key}`}
+        teachingBusy={teachingBusyKey === tKey}
+        notice={teachingNotice && teachingNotice.key === tKey ? teachingNotice : null}
+        onPractice={handlePractice}
+        onCite={handleCite}
+        onAuthorizeTeaching={handleAuthorizeTeaching}
+        onConfirmSourceTeaching={handleConfirmSourceTeaching}
+        onNavigate={onNavigate}
+      />
+    );
+  }
+
   return (
     <section className="mv2-bank" aria-label="题库与错题">
       <div className="mv2-bank-toolbar">
@@ -943,21 +1031,25 @@ export function QuestionBankTab({
           />
 
           {visibleStandalone.length > 0 && (
-            <section className="mv2-subsection" aria-label="未归入母题的单题">
-              <h3 className="mv2-subsection-title">未归入母题的单题（{visibleStandalone.length}）</h3>
+            <section className="mv2-subsection" aria-label="未归入母题的题目">
+              <h3 className="mv2-subsection-title">未归入母题的题目（{visibleStandalone.length}）</h3>
               <div className="mv2-card-grid">
-                {visibleStandalone.map(member => (
-                  <StandaloneMemberCard
-                    key={member.key}
-                    member={member}
-                    isBusy={busyActionKey === `standalone:${member.key}`}
-                    isAnyBusy={busyActionKey !== null}
-                    isCited={citedKey === `cite-standalone:${member.key}`}
-                    onPractice={handlePractice}
-                    onCite={handleCite}
-                    onNavigate={onNavigate}
-                  />
-                ))}
+                {visibleStandalone.map(member => {
+                  const compound = compoundByKey.get(member.key);
+                  if (compound) return renderBankCard(compound);
+                  return (
+                    <StandaloneMemberCard
+                      key={member.key}
+                      member={member}
+                      isBusy={busyActionKey === `standalone:${member.key}`}
+                      isAnyBusy={busyActionKey !== null}
+                      isCited={citedKey === `cite-standalone:${member.key}`}
+                      onPractice={handlePractice}
+                      onCite={handleCite}
+                      onNavigate={onNavigate}
+                    />
+                  );
+                })}
               </div>
             </section>
           )}
@@ -1010,25 +1102,7 @@ export function QuestionBankTab({
         )
       ) : visibleQuestions.length > 0 ? (
         <div className="mv2-card-grid">
-          {visibleQuestions.map(question => {
-            const tKey = `teaching:${question.sourceRef.id}`;
-            return (
-              <FlatQuestionCard
-                key={question.key}
-                question={question}
-                isBusy={busyActionKey === `bank:${question.key}`}
-                isAnyBusy={busyActionKey !== null}
-                isCited={citedKey === `cite-bank:${question.key}`}
-                teachingBusy={teachingBusyKey === tKey}
-                notice={teachingNotice && teachingNotice.key === tKey ? teachingNotice : null}
-                onPractice={handlePractice}
-                onCite={handleCite}
-                onAuthorizeTeaching={handleAuthorizeTeaching}
-                onConfirmSourceTeaching={handleConfirmSourceTeaching}
-                onNavigate={onNavigate}
-              />
-            );
-          })}
+          {visibleQuestions.map(renderBankCard)}
         </div>
       ) : (
         <EmptyState

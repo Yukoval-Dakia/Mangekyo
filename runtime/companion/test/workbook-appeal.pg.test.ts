@@ -76,7 +76,7 @@ studioPgTest('persists three separate review actions through real Studio HTTP an
       const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(tx, host.read(tx, 'teaching'), links, isFactUnavailable);
       const mastery = projectBatchConceptMastery({ asOf: now, conceptIds: [conceptId], attempts, forecasts: [], incompleteConceptIds });
       const background = { ...attempts[0]!, submission: { ...attempts[0]!.submission, id: noteId }, conceptId: noteId, outcome: 'incorrect' as const };
-      const weakness = await gatherWeaknessOverview(tx, { asOf: now, read: host.read(tx, 'storage'), attemptEvidence: [...attempts, background], nodes: [{ id: conceptId, title: '证明技巧', counts: { questions: 1 } }] as never, links, mastery, isUnavailable: isFactUnavailable, formalFor: async () => undefined });
+      const weakness = await gatherWeaknessOverview(tx, { asOf: now, read: host.read(tx, 'storage'), attemptEvidence: [...attempts, background], nodes: [{ id: conceptId, rev: 1 as Revision, factType: 'content.asset', entityKind: 'concept', title: '证明技巧', aliases: [], summary: null, counts: { questions: 1, textbooks: 0, notes: 0, externalBlocks: 0 } }], links, mastery, isUnavailable: isFactUnavailable, formalFor: async () => undefined });
       return { attempts, mastery: mastery.get(conceptId)!, weakness };
     });
     const originalJudgment = await judge();

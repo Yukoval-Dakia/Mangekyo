@@ -21,7 +21,7 @@ export {
 } from './UndoToast';
 export { JumpToLatestButton, isNearScrollBottom, useAutoScrollFeed } from './useAutoScrollFeed';
 export { useLiveResource, type LiveResourceState, type UseLiveResourceOptions } from './useLiveResource';
-export { UnifiedCaptureSheet, type UnifiedCaptureResult, type UnifiedCaptureSheetProps } from './UnifiedCaptureSheet';
+export type { UnifiedCaptureResult, UnifiedCaptureSheetProps } from './UnifiedCaptureSheet';
 export {
   HoverPreviewCard,
   InlineDiffAnchor,

@@ -219,13 +219,7 @@ describe('@mangekyo/executor-agent-platform AgentRunner', () => {
 
   it('prunes/compacts context via transformContext and enforces executeToolBatch read/write barriers', async () => {
     const order: string[] = [];
-    const calls = [
-      { id: 'r1', access: 'read' as const },
-      { id: 'r2', access: 'read' as const },
-      { id: 'w1', access: ['page:1'] as const },
-      { id: 'w2', access: ['page:2'] as const },
-      { id: 'w3', access: ['page:1'] as const },
-    ];
+    const calls=[{id:'r1',access:'read'as const},{id:'r2',access:'read'as const},{id:'w1',access:['page:1']as const},{id:'w2',access:['page:2']as const},{id:'w3',access:['page:1']as const},];
     const appended: string[] = [];
     await executeToolBatch(calls, {
       access: c => c.access,

@@ -10,32 +10,14 @@ import { resolveExamSpecIntel, sanitizePublicQuery } from '../../executors/teach
 import { composeGroundedReadingQuestion, fetchGroundedPassage, verifyPassageVerbatim } from '../../executors/teaching/skills/grounded-corpus.ts';
 import { openPacketTriageService } from '../../runtime/knowledge/packet-triage.ts';
 
-const DISTINCT_BONES: readonly string[] = [
-  '带电微粒在正交电磁场复合速度选择器中的临界偏转轨迹分析',
-  '双棒切割倾斜导轨匀强磁场的动量守恒与焦耳热分配推导',
-  '竖直轻质弹簧连接物块分离瞬间的加速度突变与弹性势能极值',
-  '平行板电容器动态改变极板间距伴随二极管单向导电的电势判定',
-  '光电效应饱和光电流与遏止电压图像斜率测普朗克常量误差讨论',
-  '弹性斜碰叠加传送带摩擦生热的多阶段牛顿定律分段运动求解',
-];
+const DISTINCT_BONES:readonly string[]=['带电微粒在正交电磁场复合速度选择器中的临界偏转轨迹分析','双棒切割倾斜导轨匀强磁场的动量守恒与焦耳热分配推导','竖直轻质弹簧连接物块分离瞬间的加速度突变与弹性势能极值','平行板电容器动态改变极板间距伴随二极管单向导电的电势判定','光电效应饱和光电流与遏止电压图像斜率测普朗克常量误差讨论','弹性斜碰叠加传送带摩擦生热的多阶段牛顿定律分段运动求解',];
 
 describe('MAN-18: ExamSpecProfile, Grounding, Reconciler, Preflight & 40-Page Packet Triage', () => {
   it('enforces ExamSpecProfile provenance, hierarchy reconciliation, stale warnings, and honest unknown', async () => {
-    expect(() => parseExamSpecProfile({
-      region: '浙江', examType: '选考', subject: '语文', status: 'verified',
-      syllabusInScope: ['现代文阅读'], syllabusExcluded: [], questionStructure: [],
-      promptConventions: [], localRubricRules: [], sources: [], verifiedAt: '2026-09-01',
-    })).toThrow(/权威来源/);
+    expect(()=>parseExamSpecProfile({region:'浙江',examType:'选考',subject:'语文',status:'verified',syllabusInScope:['现代文阅读'],syllabusExcluded:[],questionStructure:[],promptConventions:[],localRubricRules:[],sources:[],verifiedAt:'2026-09-01',})).toThrow(/权威来源/);
 
     const official = findBuiltinExamSpec('浙江', '学考', '语文')!;
-    const coaching = parseExamSpecProfile({
-      region: '浙江', examType: '学考/选考', subject: '语文', status: 'verified',
-      syllabusInScope: ['纯文学史年份填空', '散文结构分析'], syllabusExcluded: [],
-      questionStructure: [{ kind: 'reading_mcq', label: '机构模拟', count: 3, points: 9 }],
-      promptConventions: ['机构押题'], localRubricRules: ['机构模板'],
-      sources: [{ url: 'https://coach.example.org/guide', title: '机构讲义', verifiedAt: '2026-10-01', authorityTier: 'coaching_handout' }],
-      verifiedAt: '2026-10-01',
-    });
+    const coaching=parseExamSpecProfile({region:'浙江',examType:'学考/选考',subject:'语文',status:'verified',syllabusInScope:['纯文学史年份填空','散文结构分析'],syllabusExcluded:[],questionStructure:[{kind:'reading_mcq',label:'机构模拟',count:3,points:9}],promptConventions:['机构押题'],localRubricRules:['机构模板'],sources:[{url:'https://coach.example.org/guide',title:'机构讲义',verifiedAt:'2026-10-01',authorityTier:'coaching_handout'}],verifiedAt:'2026-10-01',});
     const merged = reconcileExamSpecSources([coaching, official]);
     expect(merged.sources[0]?.authorityTier).toBe('official_syllabus');
     expect(merged.syllabusInScope).not.toContain('纯文学史年份填空');
@@ -58,20 +40,7 @@ describe('MAN-18: ExamSpecProfile, Grounding, Reconciler, Preflight & 40-Page Pa
     expect(badCheck.ungroundedSentences).toHaveLength(1);
 
     const intel = await resolveExamSpecIntel({ region: '浙江', examType: '学考', subject: '语文' });
-    const composite = composeGroundedReadingQuestion(passage!, intel.profile, [
-      {
-        label: '1', kind: 'reading_mcq', points: 3, answer: 'C',
-        prompt: '下列对文本相关内容和艺术特色的分析鉴赏，不正确的一项是',
-        rubric: ['紧扣原文细节判断'], explanation: '结合深冬荒村环境描写分析。',
-        quotedSnippets: ['苍黄的天底下，远近横着几个萧索的荒村，没有一些活气。'],
-      },
-      {
-        label: '2', kind: 'reading_short_answer', points: 6, answer: '揭示等级隔阂与精神悲凉',
-        prompt: '结合全文，简要分析中年闰土叫出“老爷！……”这一细节的深层意蕴。',
-        rubric: ['点出欢喜与凄凉交织的神情', '紧扣“厚障壁”概括主旨'], explanation: '体现封建等级观念隔膜。',
-        quotedSnippets: ['我们之间已经隔了一层可悲的厚障壁了。'],
-      },
-    ]);
+    const composite=composeGroundedReadingQuestion(passage!,intel.profile,[{label:'1',kind:'reading_mcq',points:3,answer:'C',prompt:'下列对文本相关内容和艺术特色的分析鉴赏，不正确的一项是',rubric:['紧扣原文细节判断'],explanation:'结合深冬荒村环境描写分析。',quotedSnippets:['苍黄的天底下，远近横着几个萧索的荒村，没有一些活气。'],},{label:'2',kind:'reading_short_answer',points:6,answer:'揭示等级隔阂与精神悲凉',prompt:'结合全文，简要分析中年闰土叫出“老爷！……”这一细节的深层意蕴。',rubric:['点出欢喜与凄凉交织的神情','紧扣“厚障壁”概括主旨'],explanation:'体现封建等级观念隔膜。',quotedSnippets:['我们之间已经隔了一层可悲的厚障壁了。'],},]);
     expect(composite.sharedMaterial.kind).toBe('sharedMaterial');
     expect(composite.sharedMaterial.sha256).toBe(passage!.sha256);
     expect(composite.parts).toHaveLength(2);
@@ -79,33 +48,12 @@ describe('MAN-18: ExamSpecProfile, Grounding, Reconciler, Preflight & 40-Page Pa
   });
 
   it('reconciles multi-source conflicts and builds zero-quiz collapsible reading preflight (<= 2 observed weak patches)', () => {
-    const rec = reconcileChapterSources('牛顿运动定律', [
-      { id: 'ppt-1', title: '课堂PPT', kind: 'teacher_ppt', sections: [{ heading: '牛顿第二定律', summary: 'PPT口诀', terms: [{ term: '合外力', symbol: 'F_net', definition: '矢量和' }], scopeStatus: 'optional' }] },
-      { id: 'tb-1', title: '统编教材', kind: 'textbook', sections: [{ heading: '牛顿第二定律', summary: '教材表述', terms: [{ term: '合外力', symbol: 'F合', definition: '各力矢量合成' }], scopeStatus: 'required' }] },
-    ]);
+    const rec=reconcileChapterSources('牛顿运动定律',[{id:'ppt-1',title:'课堂PPT',kind:'teacher_ppt',sections:[{heading:'牛顿第二定律',summary:'PPT口诀',terms:[{term:'合外力',symbol:'F_net',definition:'矢量和'}],scopeStatus:'optional'}]},{id:'tb-1',title:'统编教材',kind:'textbook',sections:[{heading:'牛顿第二定律',summary:'教材表述',terms:[{term:'合外力',symbol:'F合',definition:'各力矢量合成'}],scopeStatus:'required'}]},]);
     expect(rec.status).toBe('reconciled');
     expect(rec.notationDiffs[0]?.recommendedSymbol).toBe('F合');
     expect(rec.scopeDiffs).toHaveLength(1);
 
-    const preflight = buildReadingPreflight({
-      materialId: 'mat-1', title: '分析力学第一章',
-      sections: [
-        {
-          id: 's1', heading: '虚功原理', density: 'high', coreClaim: '理想约束下虚功为零',
-          jumpStep: { from: 'δW=0', to: '广义力方程', bridge: '代入广义坐标链式法则展开' },
-          terms: [{ term: '虚位移', symbol: 'δr', plainMeaning: '固定时刻满足约束的假想微小位移' }],
-          prereqIds: ['p-weak-1', 'p-shaky-2', 'p-weak-3', 'p-unknown', 'p-steady'],
-        },
-        { id: 's2', heading: '历史附录', density: 'low', coreClaim: '背景补充', optionalDetail: true },
-      ],
-      learnerMastery: {
-        'p-weak-1': { state: 'observed', status: 'weak', label: '全微分' },
-        'p-shaky-2': { state: 'observed', status: 'shaky', label: '约束方程' },
-        'p-weak-3': { state: 'observed', status: 'weak', label: '矢量点积' },
-        'p-unknown': { state: 'unknown', status: 'weak', label: '未观测先修' },
-        'p-steady': { state: 'observed', status: 'steady', label: '已稳先修' },
-      },
-    });
+    const preflight=buildReadingPreflight({materialId:'mat-1',title:'分析力学第一章',sections:[{id:'s1',heading:'虚功原理',density:'high',coreClaim:'理想约束下虚功为零',jumpStep:{from:'δW=0',to:'广义力方程',bridge:'代入广义坐标链式法则展开'},terms:[{term:'虚位移',symbol:'δr',plainMeaning:'固定时刻满足约束的假想微小位移'}],prereqIds:['p-weak-1','p-shaky-2','p-weak-3','p-unknown','p-steady'],},{id:'s2',heading:'历史附录',density:'low',coreClaim:'背景补充',optionalDetail:true},],learnerMastery:{'p-weak-1':{state:'observed',status:'weak',label:'全微分'},'p-shaky-2':{state:'observed',status:'shaky',label:'约束方程'},'p-weak-3':{state:'observed',status:'weak',label:'矢量点积'},'p-unknown':{state:'unknown',status:'weak',label:'未观测先修'},'p-steady':{state:'observed',status:'steady',label:'已稳先修'},},});
     expect(preflight.hasPreReadingQuiz).toBe(false);
     expect(preflight.prereqMicroPatches).toHaveLength(2);
     expect(preflight.prereqMicroPatches.map(p => p.prereqId)).not.toContain('p-unknown');

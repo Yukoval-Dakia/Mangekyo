@@ -1,5 +1,5 @@
 import { memo, useMemo, type AnchorHTMLAttributes, type MouseEvent } from 'react';
-import Markdown, { defaultUrlTransform, type Components, type Options } from 'react-markdown';
+import Markdown, { defaultUrlTransform, type Components, type ExtraProps, type Options } from 'react-markdown';
 import math from 'remark-math';
 import renderMath from 'rehype-katex';
 import 'katex/dist/katex.min.css';
@@ -56,6 +56,38 @@ const MathBlock = memo(function MathBlock({
     </Markdown>
   );
 });
+
+type MarkdownElement = NonNullable<ExtraProps['node']>;
+type MarkdownChild = MarkdownElement['children'][number];
+
+export function HighlightedMathText({ text, start, end }: { text: string; start: number; end: number }) {
+  const source = preprocessMathText(text);
+  const from = preprocessMathText(text.slice(0, start)).length;
+  const to = preprocessMathText(text.slice(0, end)).length;
+  const mark = (children: MarkdownChild[]): MarkdownElement => ({
+    type: 'element', tagName: 'mark', properties: { className: ['iqdb-passage-mark'] }, children,
+  });
+  function highlight(node: MarkdownChild): MarkdownChild[] {
+    const left = node.position?.start.offset, right = node.position?.end.offset;
+    if (left === undefined || right === undefined || right <= from || left >= to) return [node];
+    if (node.type === 'text') {
+      // Markdown escapes and entities can decode to fewer characters than their source.
+      if (source.slice(left, right) !== node.value) return [mark([node])];
+      const a = Math.max(0, from - left), b = Math.min(node.value.length, to - left);
+      const part = (value: string): MarkdownChild => ({ type: 'text', value });
+      return [part(node.value.slice(0, a)), mark([part(node.value.slice(a, b))]), part(node.value.slice(b))];
+    }
+    if (node.type === 'element') {
+      if (node.tagName === 'code') return [mark([node])];
+      node.children = node.children.flatMap(highlight);
+    }
+    return [node];
+  }
+  const plugins: NonNullable<Options['rehypePlugins']> = [() => tree => {
+    for (const node of tree.children) if (node.type === 'element') node.children = node.children.flatMap(highlight);
+  }, ...REHYPE_PLUGINS];
+  return <Markdown skipHtml remarkPlugins={REMARK_PLUGINS} rehypePlugins={plugins} urlTransform={urlTransform}>{source}</Markdown>;
+}
 
 const MathText = memo(function MathText({
   text,

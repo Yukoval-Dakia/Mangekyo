@@ -4,6 +4,9 @@ import { captureObject as object, captureText as text, sha256 } from './parse.ts
 import { externalEpoch, externalRoot } from './external-selection.ts';
 import type { ExternalRoot } from './external-values.ts';
 import { paperAssignment } from './paper-anchor.ts';
+import { paperProcessPages, type PaperProcessPage } from './paper-process.ts';
+import { readStrokeTrace, type StrokeTrace } from './anchored-pdf-strokes.ts';
+import { pdfProcessDiagnostic } from './pdf-process-diagnostic.ts';
 
 export const captureSourceType = 'capture.source';
 export const captureSourceCommand = 'capture.ingest';
@@ -74,6 +77,9 @@ export type SourceEnvelope = {
   readonly retainAudio?: true;
   readonly urlReadConfirmed?: true;
   readonly paperReturn?: ReturnType<typeof paperAssignment>;
+  readonly paperProcess?: readonly PaperProcessPage[];
+  readonly pdfReturn?: { readonly warped: boolean; readonly strokeTrace?: StrokeTrace;
+    readonly diagnostic?: ReturnType<typeof pdfProcessDiagnostic> };
   readonly paperAnswerEdits?: readonly { readonly runId: FactId; readonly block: Block }[];
   readonly workbookAttachment?: WorkbookAttachmentSource;
 };
@@ -226,6 +232,16 @@ export function sourceEnvelope(input: unknown): SourceEnvelope {
   const unit = { kind: 'capture' as const, title: text(asset.title, '内容标题', 240), blocks: sourceBlocks(asset.blocks, kind, originals) };
   const paperReturn = row.paperReturn === undefined ? undefined : paperAssignment(row.paperReturn);
   if (paperReturn && (kind !== 'paper-return' || !originals[paperReturn.original])) throw new Error('回收归属缺少原图。');
+  const paperProcess = row.paperProcess === undefined ? undefined : paperProcessPages(row.paperProcess);
+  const pdfReturn = row.pdfReturn === undefined ? undefined : object(row.pdfReturn);
+  const strokeTrace = pdfReturn?.strokeTrace === undefined ? undefined : readStrokeTrace(pdfReturn.strokeTrace);
+  if (pdfReturn && (!paperReturn || typeof pdfReturn.warped !== 'boolean' ||
+      strokeTrace?.pages.some(page => page.page !== paperReturn.page))) throw new Error('PDF 回收与原件页码不匹配。');
+  if (paperProcess?.some(page => !paperReturn || page.page !== paperReturn.page ||
+      page.sha256 !== originals[paperReturn.original]?.sha256)) throw new Error('纸面过程与回收原图不匹配。');
+  const process = paperProcess?.[0];
+  if (pdfReturn?.diagnostic !== undefined && !process) throw new Error('PDF 诊断缺少回收页。');
+  const diagnostic = pdfReturn?.diagnostic !== undefined && process ? pdfProcessDiagnostic(pdfReturn.diagnostic, process) : undefined;
   const paperAnswerEdits = row.paperAnswerEdits === undefined ? undefined : parsePaperAnswerEdits(row.paperAnswerEdits, kind, originals);
   const workbookAttachment = row.workbookAttachment === undefined
     ? undefined : parseWorkbookAttachment(row.workbookAttachment, kind, originals);
@@ -267,6 +283,9 @@ export function sourceEnvelope(input: unknown): SourceEnvelope {
     ...(externalBlockRevisions === undefined ? {} : { externalBlockRevisions: externalBlockRevisions as Record<string, number> }),
     ...(url === undefined ? {} : { url }),
     ...(paperReturn === undefined ? {} : { paperReturn }),
+    ...(paperProcess === undefined ? {} : { paperProcess }),
+    ...(pdfReturn ? { pdfReturn: { warped: pdfReturn.warped === true, ...(strokeTrace ? { strokeTrace } : {}),
+      ...(diagnostic ? { diagnostic } : {}) } } : {}),
     ...(paperAnswerEdits === undefined ? {} : { paperAnswerEdits }),
     ...(workbookAttachment === undefined ? {} : { workbookAttachment }),
     ...(kind === 'voice' ? { transcriptConfirmed: true } : {}),

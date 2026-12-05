@@ -100,7 +100,7 @@ export function StarterLesson({ pack }: { pack?: BuiltinPack | undefined }) {
       </div>
 
       <footer className="starter-links">
-        <a className="primary-button" href={practicePath}>做三道变式</a>
+        <a className="tonal-button" href={practicePath}>做这份均速小卷</a>
         <a className="text-button" href={companionPath}>打开同伴</a>
       </footer>
     </article>
@@ -326,12 +326,12 @@ export function StarterPractice({ pack }: { pack?: BuiltinPack | undefined }) {
                   带错题问同伴
                 </button>
               ) : (
-                <button type="button" className="tonal-button starter-ask-companion" onClick={() => citeToCompanionDrawer({
-                  title: `出进阶变式题`,
+                <button type="button" className="text-button starter-ask-companion" onClick={() => citeToCompanionDrawer({
+                  title: `讲讲《${paper.title}》`,
                   topic: '骑行均速小卷',
-                  text: `我刚满分做完《${paper.title}》。请围绕平均速度的分母变化，出 2 道进阶变式题，难度略高于这份小卷。`,
+                  text: `我刚做完了《${paper.title}》，想听听这份小卷背后的思路和容易忽略的地方。`,
                 })}>
-                  让同伴出进阶变式题
+                  带这份小卷问同伴
                 </button>
               )}
             </div>

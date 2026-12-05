@@ -29,7 +29,7 @@ kernel/src                      ← 唯一事实/推导/生效/耐久作业/SSE/
 
 ---
 
-## 二、8 大平台原语清单（复用权威入口 · 禁造轮子红线）
+## 二、9 大平台原语清单（复用权威入口 · 禁造轮子红线）
 
 | 平台层 | 唯一权威入口 | 核心能力（直接复用） | 严禁重复造（Anti-Duplication） |
 | :--- | :--- | :--- | :--- |
@@ -41,6 +41,7 @@ kernel/src                      ← 唯一事实/推导/生效/耐久作业/SSE/
 | **6. 统一 GenUI 2.0 呈现桥** | `surfaces/shared/presentation/{compiler,skeletons}.ts`<br>`surfaces/web/src/presentation/`（`<ArtifactView />`） | 双引擎统一容器（Native Kit 声明式组件 + 受控 `sandbox="allow-scripts"` M3E 沙箱微画布）、`MICRO_CANVAS_CSP`、10 套浙江六科微骨架、`MangekyoBridge`（展示保态 + 题目防剧透服务端判分）、自动降级与 `visualMode` 简洁开关。 | 禁止在同伴/课堂/教材/题库各自造一套互动组件或图表协议；禁止绕过 `ArtifactView` 直接 `dangerouslySetInnerHTML` 或暴露答案给前端。 |
 | **7. 全站总线、6 UI 原语与动效** | `runtime/knowledge/bus-surface.ts`<br>`surfaces/web/src/shell/CommandPalette.tsx`<br>`surfaces/web/src/ui/{UnifiedCaptureSheet,DialogHost,useLiveResource,DurableJobProgressBar,StateBlock,DeepWorkKit,ErrorBoundary,UndoToast,ime}.tsx`<br>`surfaces/web/src/styles/motion.css`<br>`surfaces/web/src/textbook/ReadingOrbitRail.tsx` | **6 大统一前端原语**（`UnifiedCaptureSheet` 含 60s 课后倾倒与考后封箱、`DialogHost`、`useLiveResource`、`DurableJobProgressBar`、`InlineDiffAnchor + UndoToast`、`CalmEmptyCard`）+ M3E 连续物理动效（100% 遵守 `prefers-reduced-motion`）；`/api/bus/query`（`Cmd+K`）、`/api/bus/resolve`（防剧透白名单悬浮预览）、`SelectionAskBar`、`TriageFlow`（角标 `≤1`）、`ReadingTocRail` + `OrbitSalienceStrip`、`isImeComposing`、块级冻结 `math-text.tsx` + `remend`；**日常微工艺与信任边界**：严格单层 `Esc` 出栈（`palette → help → capture → drawer`）与 `Cmd+/` 快捷键速查、同伴回复与活教材块一键复制 Markdown/LaTeX 源码、同伴异常断流半截正文保全、上下文玻璃盒人话边界（本机留存 vs 发往所选模型）。 | 禁止各页私造采集弹窗/抽屉壳/轮询 hook/进度条/空态卡/快捷键面板；禁止在键盘监听里漏掉 `isImeComposing` 或 `Esc` 一次连关多层；禁止角标计数超过 `1` 或弹出遮罩式阅读打断。 |
 | **8. 教学、校园共驾与常驻维护原语** | `modules/content/{textbook-elastic,textbook-classroom-patch,monster-shell-strip,exam-spec,packet-triage,source-reconciler,reading-preflight,studio-critique}.ts`<br>`modules/plan/{today-c5-signals,school-copilot,offline-deliverables,maintenance-policy,campaign-arc,triage-policy,capacity-ledger,school-pulse,strategic-alignment,control-policy}.ts`<br>`modules/learner/{mastery-mirror,curiosity-isolation,autonomy-fading}.ts`<br>`executors/teaching/teaching-skills.ts` | 弹性活教材与 L1/L2 蒸馏补丁（尊重 `facts.sticky`）、非破坏性母题剥壳、地区考纲与公版原文逐字核验、40 页大包划题、5 期战略与零燃尽图总账、防全文代写（`≤25%` 且 `≤1` 段）作品精修、好奇心旷野与脱拐；**「今天」C5 0-token 直读 + 漫游/风暴/2 行收工卡/课前 90s 抓手/作业核销/A4 三折口袋卡/5 分钟零 LaTeX 口语串讲**；事件驱动 Always-On（`basisDigest` + 3 击熔断 + `<200ms` 前台抢占 + 单同伴 `≤180` 字双视角对照，已清退旧活矿/雷达空壳）。 | 禁止造“变式题工厂”、久别强制摸底或 3 分钟通勤盲测；禁止新建 `living-mine*`/`scout-snapshot`/`research-triage-cards` 旧壳或 `companion.pedagogicalRule`；禁止多头像群聊或在战略/作品表面制造分数焦虑。 |
+| **9. 学科判分、纸面闭环与考前节律** | `modules/activity/{assessment-values,code-sandbox-assessment,workbook-assessment-values}.ts`<br>`modules/companion/sentence-break-assessment.ts`<br>`modules/capture/{paper-process-assessment,exam-postmortem,anchored-pdf,blind-drop,paper-pdf-content}.ts`<br>`executors/document-extraction/pdf-return-extractor*.ts`<br>`surfaces/web/src/workbook-v2/{ReadingWorkspace,ClassroomPdfPrint,paper-overlay,paper-overlay-review}.tsx`<br>`surfaces/web/src/today-v2/{ExamTaperCard,ExamTaperToday,WorryDumpPad}.tsx` | **学科底层判分原语（`MAN-29`）**：有效数字分轨 + `×10^`、单/多解断句与 `maxBreaks`、`code-test-suite` 插槽注入 + `traceFrames[]`、拓扑/电路等价、思政 `moduleScope/requiredActor`；**纸面视觉与 iPad 锚点回传（`MAN-13 / 17 / 25 / 28`）**：锚定 PDF roundtrip、复合阅读题组题库、双通道模板差分（`inkMaskRef + compositeOverlayRef`）、校外纸卷 1-Tap 盲投（`/api/papers/blind-drop`）、过程笔迹复盘与考后归因；**考前 72h 减负 + D06 瞬时杂念卸载笺**。 | 禁止在各题型目录复制数值/断句/代码判分器；禁止绕过锚定快照或授权基线直接解析回传 PDF；禁止在考前表面制造倒计时、排名或分数焦虑。 |
 
 ---
 
@@ -58,7 +59,5 @@ kernel/src                      ← 唯一事实/推导/生效/耐久作业/SSE/
 
 ## 四、演进中的下一批平台原语（Lane B / 后续版本合入后同步转正）
 
-- **学科底层判分原语（`MAN-29`）**：有效数字分轨 + `×10^`、单/多解断句与 `maxBreaks`、`code-test-suite` 插槽注入 + `traceFrames[]`、`topology-equivalence@1`、思政 `moduleScope/requiredActor`。
-- **纸面视觉与 iPad 锚点回传（`MAN-13 / 17 / 25 / 28`）**：双通道模板差分（`inkMaskRef + compositeOverlayRef`）、校外纸卷 1-Tap 盲投（`/api/papers/blind-drop`）、考前 72h 减负与 D06 瞬时杂念卸载笺。
 - **Always-On 教研团编排与经验复利（`MAN-23 / 24`）**：`FacultyOrchestrator` + 四阶段 Dreaming、`learner.playbook@2` + `intervention-lift@2`。
 - **多模型诚实路由与教学评测（`MAN-30`）**：5 档 `TaskRoutingPolicy`、`call_discovered_tool` 冻结顶层 `tools[]`（Prompt Cache `≥80%`）、`scripts/eval/` 6 维 134 例 `Teaching Eval Suite`。

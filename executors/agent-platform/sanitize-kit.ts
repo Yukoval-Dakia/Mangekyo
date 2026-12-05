@@ -18,6 +18,12 @@ export class AgentError extends Error {
   }
 }
 
+export class EmptyStructuredResponseError extends AgentError {
+  constructor(skillId: string) {
+    super('model_failed', `模型（${skillId}）返回了空响应。`);
+  }
+}
+
 export function mapTransportErrorToAgentError(error: unknown, fallbackMessage = '模型执行失败。'): AgentError {
   if (error instanceof AgentError) return error;
   if (error instanceof LlmTransportError) {

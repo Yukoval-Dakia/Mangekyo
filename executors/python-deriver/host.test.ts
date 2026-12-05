@@ -102,16 +102,7 @@ it('derives learner/cognition@6 through TS host IPC tracking dynamic skill acqui
     ...sample.events[0]!, ref, rev: 1, concept_ids: ['K_DYN'], occurred_at, outcome, help_level,
   });
   // Realistic learning trajectory: 3 beginner failures followed by 4 independent passes
-  const base = {
-    ...sample, as_of_at: '2026-11-28T00:00:00Z',
-    concept_graph: { nodes: [{ kc_id: 'K_DYN', kli_profile: 'procedural_fluency' }], edges: [] },
-    events: [
-      mkEv('d1', '2026-11-18T00:00:00Z', 'incorrect'), mkEv('d2', '2026-11-19T00:00:00Z', 'incorrect'),
-      mkEv('d3', '2026-11-20T00:00:00Z', 'incorrect'), mkEv('d4', '2026-11-24T00:00:00Z', 'correct'),
-      mkEv('d5', '2026-11-25T00:00:00Z', 'correct'), mkEv('d6', '2026-11-26T00:00:00Z', 'correct'),
-      mkEv('d7', '2026-11-27T12:00:00Z', 'correct'),
-    ],
-  };
+  const base={...sample,as_of_at:'2026-11-28T00:00:00Z',concept_graph:{nodes:[{kc_id:'K_DYN',kli_profile:'procedural_fluency'}],edges:[]},events:[mkEv('d1','2026-11-18T00:00:00Z','incorrect'),mkEv('d2','2026-11-19T00:00:00Z','incorrect'),mkEv('d3','2026-11-20T00:00:00Z','incorrect'),mkEv('d4','2026-11-24T00:00:00Z','correct'),mkEv('d5','2026-11-25T00:00:00Z','correct'),mkEv('d6','2026-11-26T00:00:00Z','correct'),mkEv('d7','2026-11-27T12:00:00Z','correct'),],};
   const r6 = await host.derive('learner/cognition@6', base);
   const r61 = await host.derive('learner/cognition@6.1', base);
   const r6Assist = await host.derive('learner/cognition@6.1', { ...base, events: [...base.events, mkEv('d8-h', '2026-11-27T18:00:00Z', 'incorrect', 'hinted')] });
@@ -146,10 +137,7 @@ it('fixes all 6 cognition@6.1 math bugs and emits closed-loop control state, pro
   };
 
   // (a) Interference direction: recent confusable neighbor (0.1d) => higher i_enc, lower r_now, earlier crossing_at than forgotten neighbor (60d)
-  const confGraph = {
-    nodes: [{ kc_id: 'K_T', kli_profile: 'procedural_fluency' }, { kc_id: 'K_NB', kli_profile: 'procedural_fluency' }],
-    edges: [{ from_kc_id: 'K_T', to_kc_id: 'K_NB', kind: 'confuses_with', weight: 0.9, verified: true, ref: { id: 'e1', rev: 1 } }],
-  };
+  const confGraph={nodes:[{kc_id:'K_T',kli_profile:'procedural_fluency'},{kc_id:'K_NB',kli_profile:'procedural_fluency'}],edges:[{from_kc_id:'K_T',to_kc_id:'K_NB',kind:'confuses_with',weight:0.9,verified:true,ref:{id:'e1',rev:1}}],};
   const recentNb = await derive61({ ...sample, as_of_at: '2026-11-25T00:00:00Z', concept_graph: confGraph, events: [
     mk('t1', '2026-11-23T00:00:00Z', ['K_T'], 'correct'), mk('n1', '2026-11-24T21:36:00Z', ['K_NB'], 'correct'),
   ] });
@@ -185,15 +173,7 @@ it('fixes all 6 cognition@6.1 math bugs and emits closed-loop control state, pro
 
   // (c)+(d)+(f) Interval containment, honest fit_status (prior_locked <8, intercept_adapted >=8), control_state, probes, stopping, anomalies on @6 & @6.1
   const eightEvs = Array.from({ length: 8 }, (_, i) => mk(`e${i}`, `2026-11-1${i + 1}T00:00:00Z`, ['K_M'], i < 2 ? 'incorrect' : 'correct', i === 0 ? { confidence: 0.9, error_stage: 'execution' } : {}));
-  const slice8 = {
-    ...sample, as_of_at: '2026-11-22T00:00:00Z',
-    constraints: { ...sample.constraints, exam_horizon_days: 5 },
-    candidate_pool: [
-      { ref: 'p-known', concept_ids: ['K_M'], item_novelty: 'isomorphic', est_min: 2 },
-      { ref: 'p-unk', concept_ids: ['K_NEW'], item_novelty: 'isomorphic', est_min: 1 },
-    ],
-    events: eightEvs,
-  };
+  const slice8={...sample,as_of_at:'2026-11-22T00:00:00Z',constraints:{...sample.constraints,exam_horizon_days:5},candidate_pool:[{ref:'p-known',concept_ids:['K_M'],item_novelty:'isomorphic',est_min:2},{ref:'p-unk',concept_ids:['K_NEW'],item_novelty:'isomorphic',est_min:1},],events:eightEvs,};
   for (const ver of ['learner/cognition@6', 'learner/cognition@6.1']) {
     const r = await derive61(slice8, ver);
     const bm = obsBelief(r, 'K_M');

@@ -498,19 +498,9 @@ export function StudyMethodTemplateDrawer({
                 ))}
               </ul>
               {validation.teachCompanionViolation && (
-                <button
-                  type="button"
-                  className="smt-fix-btn"
-                  onClick={() =>
-                    addStep('independent_transfer', {
-                      title: '独立迁移检验',
-                      observationRequired: true,
-                      blocksSpoiler: true,
-                    })
-                  }
-                >
-                  一键补加「独立迁移检验」
-                </button>
+                <p>
+                  可在下方「步骤编排」中选择「独立迁移检验」原语补上这一步。
+                </p>
               )}
             </div>
           )}

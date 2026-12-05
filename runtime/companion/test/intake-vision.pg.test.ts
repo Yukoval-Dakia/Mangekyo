@@ -1,18 +1,21 @@
+import { createRequire } from 'node:module';
 import { aroundAll, describe, expect, it } from 'vitest';
 import { factId } from '../../../kernel/src/declarations/ids.ts';
 import { acknowledgeStartedWork, relayPending, type WorkRef } from '../../../kernel/src/work/index.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { intakeIdFor } from '../../host-core/intake-lifecycle.ts';
-import { openVisionIntakeWork, visionIntakeRoute } from '../../host-core/intake-vision.ts';
+import { visionIntakeRoute } from '../../host-core/intake-vision.ts';
+import { openVisionIntakeWork } from '../../knowledge/intake-vision.ts';
 import { openIntake, type IntakeMetadata } from '../../host-core/intake.ts';
 import { studioLearner } from '../../host-core/identity.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { loadStudioTestModules } from './modules.ts';
-import { closeServer, intakePng as png, listenLoopback, startMockServer, testIntakeServer, uploadForm } from './fixtures/studio-http.ts';
+import { closeServer, jsonBody, listenLoopback, startMockServer, testIntakeServer, uploadForm } from './fixtures/studio-http.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 
 describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
-  let db: Parameters<typeof openIntake>[0], intake: ReturnType<typeof openIntake>, origin = '', modelOrigin = '';
+  let db: Parameters<typeof openIntake>[0], intake: ReturnType<typeof openIntake>, origin = '', modelOrigin = '', png: Uint8Array<ArrayBuffer>;
+  let beforeModelReply: (() => Promise<boolean>) | undefined;
   let config: ReturnType<typeof openStudioTestConfig>;
   const setModel = (model: string) => config.writeSettings({ version: 2, activeProviderId: 'studio', mcpServers: [], allowSearch: false, providers: [{ id: 'studio', label: 'Studio', baseUrl: modelOrigin, protocol: 'openai', model, reasoningEffort: 'default', apiKey: 'test-key' }] });
   const modelRequests: unknown[] = [];
@@ -21,11 +24,15 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     db = database; config = openStudioTestConfig('mangekyo-intake-vision-', { MANGEKYO_VISION_OCR_BASE_URL: '' }, { intake: true });
     const [capture, content] = await loadStudioTestModules('capture', 'content');
     intake = openIntake(db, capture, content);
+    const sharp: (bytes: Buffer) => { png(): { toBuffer(): Promise<Buffer> } } = createRequire(
+      new URL('../../../executors/document-extraction/package.json', import.meta.url))('sharp');
+    png = new Uint8Array(await sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"><rect width="300" height="200" fill="white"/><path d="M20 30H230V50H20ZM20 70H245V90H20Z"/></svg>')).png().toBuffer());
     const api = testIntakeServer(() => intake);
-    const model = await startMockServer((_req, res, raw) => {
+    const model = await startMockServer(async (_req, res, raw) => {
       if (!raw) { res.writeHead(400).end(); return; }
       modelRequests.push(JSON.parse(raw)); res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify({ model: 'vision-strong', choices: [{ message: { content: JSON.stringify(ocr) } }], usage: { prompt_tokens: 1200, completion_tokens: 340, total_tokens: 1540 } }));
+      const empty = await beforeModelReply?.();
+      res.end(JSON.stringify({ model: 'vision-strong', choices: [{ message: { content: empty ? '' : JSON.stringify(ocr) } }], usage: { prompt_tokens: 1200, completion_tokens: 340, total_tokens: 1540 } }));
     });
     try { origin = `http://127.0.0.1:${await listenLoopback(api)}`; modelOrigin = model.origin; await run(); }
     finally { if (api.listening) await closeServer(api); await model.close(); config.close(); }
@@ -35,8 +42,12 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     const started = Date.now(), response = await fetch(origin + path, { method: 'POST', body: form });
     return { response, elapsed: Date.now() - started, receipt: await response.json() as IntakeMetadata };
   };
-  const capture = (requestId: string) => postForm('/api/intake', uploadForm({ requestId, deletionWatermark: '0', purposePreset: 'learning' }, [{ filename: 'paper.png', content: png, mediaType: 'image/png' }]));
-  const capturePages = (requestId: string, pages: readonly Buffer[], extraction?: string) => postForm('/api/intake', uploadForm({ requestId, deletionWatermark: '0', purposePreset: 'learning', extraction }, pages.map((content, i) => ({ field: 'files', filename: `p${i + 1}.png`, mediaType: 'image/png', content: new Uint8Array(content) }))));
+  const watermark = async () => (await intake.lifecycle.state()).watermark;
+  const capture = async (requestId: string) => postForm('/api/intake', uploadForm({ requestId,
+    deletionWatermark: await watermark(), purposePreset: 'learning' }, [{ filename: 'paper.png', content: png, mediaType: 'image/png' }]));
+  const capturePages = async (requestId: string, pages: readonly Uint8Array<ArrayBuffer>[], extraction?: string) => postForm('/api/intake', uploadForm({
+    requestId, deletionWatermark: await watermark(), purposePreset: 'learning', extraction,
+  }, pages.map((content, i) => ({ field: 'files', filename: `p${i + 1}.png`, mediaType: 'image/png', content }))));
   const localOk = async () => ({ status: 'ok' as const, method: 'vision' as const, text: '本地识别', error: null, warnings: [], pages: 1, truncated: false, characterCount: 4 });
   async function workFor() {
     let selected: WorkRef | undefined;
@@ -82,7 +93,7 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
       { requestId: 'vision-pdf', deletionWatermark: '0', purposePreset: 'learning', extraction: 'vision_llm' },
       [{ filename: 'paper.pdf', content: '%PDF-1.7 fixture', mediaType: 'application/pdf' }]));
     expect(response.status).toBe(202);
-    await openVisionIntakeWork(db, intake, { resolveVisionConfig: () => ({ baseUrl: modelOrigin, model: 'vision-strong' }), rasterizePdf: async () => [png, png] }).execute(await workFor());
+    await openVisionIntakeWork(db, intake, { resolveVisionConfig: () => ({ baseUrl: modelOrigin, model: 'vision-strong' }), rasterizePdf: async () => [Buffer.from(png), Buffer.from(png)] }).execute(await workFor());
     expect(await intake.metadata(receipt.id)).toMatchObject({ pageCount: 2, extraction: { method: 'vision_llm', status: 'ok', drafts: { questions: [{ pageNumber: 1 }, { pageNumber: 2 }] } } });
   });
 
@@ -94,8 +105,36 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     expect(receipt.requestedExtraction).toBeUndefined();
     expect(receipt.extraction.status).not.toBe('pending');
     expect((await capturePages('mp-local', pages, 'local')).receipt.id).toBe(receipt.id);
-    expect(Buffer.from(await (await fetch(`${origin}/api/materials/${receipt.id}/pages/4/original`)).arrayBuffer())).toEqual(png);
+    expect(Buffer.from(await (await fetch(`${origin}/api/materials/${receipt.id}/pages/4/original`)).arrayBuffer())).toEqual(Buffer.from(png));
     expect(modelRequests).toHaveLength(before);
+  });
+
+  it.each([true, false])('drops stale model work before retry or commit (empty response: %s)', async empty => {
+    const { receipt } = await capture(`vision-fence-${empty}`);
+    const ref = await workFor();
+    const unrelated = await postForm('/api/intake', uploadForm({ requestId: `vision-unrelated-${empty}`,
+      deletionWatermark: await watermark(), purposePreset: 'save_only',
+    }, [{ filename: 'note.txt', content: 'unrelated', mediaType: 'text/plain' }]));
+    expect(unrelated.response.status).toBe(201);
+    const before = modelRequests.length;
+    let changedStatus: number | undefined;
+    beforeModelReply = async () => {
+      beforeModelReply = undefined;
+      const target = empty ? receipt : unrelated.receipt;
+      const path = empty ? 'correction' : 'erasure';
+      changedStatus = (await fetch(`${origin}/api/materials/${target.id}/${path}`, {
+        method: 'POST', ...jsonBody({ expectedRev: target.revision, requestId: `change-${target.id}`,
+          text: '手工更正', confirmation: 'permanently-delete-original' }),
+      })).status;
+      return empty;
+    };
+    try {
+      await openVisionIntakeWork(db, intake, { resolveVisionConfig: () => ({ baseUrl: modelOrigin, model: 'vision-strong' }) }).execute(ref);
+    } finally { beforeModelReply = undefined; }
+    expect(changedStatus).toBe(200);
+    expect(modelRequests.length - before).toBe(1);
+    expect(await intake.metadata(receipt.id)).toMatchObject({ extraction: { status: empty ? 'corrected' : 'pending' } });
+    expect((await openTransparency(db).aiActivity()).usage.recentCalls.some(call => call.ownerId === receipt.id)).toBe(false);
   });
 
   it('merges multi-page photo capture with per-page retry and erasure', async () => {

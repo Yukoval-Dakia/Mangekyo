@@ -59,7 +59,11 @@ describe('runCodeSandbox process mode', () => {
       { cases: [{ caseId: 'c1', input: '', expectedOutput: 1 }] }, { cases: [{ caseId: 'c1', input: '', hidden: 1 }] },
       { cases: [{ caseId: 'bad\x00id', input: '' }] }, { limits: { ...limits, maxOutputBytes: 128 } },
       { entrypoint: 'constructor' }, { entrypoint: 'eval' }, { entrypoint: 'bad-name' }, { entrypoint: '__proto__' }, { extraKey: 1 },
-    ]) await expect(runCodeSandbox({ ...base, ...shape } as never)).rejects.toBeInstanceOf(CodeSandboxInputError);
+    ]) {
+      const request = { ...base };
+      Object.assign(request, shape);
+      await expect(runCodeSandbox(request)).rejects.toBeInstanceOf(CodeSandboxInputError);
+    }
 
     const args = buildContainerRunArgs({ image: 'python:3.13-alpine', containerName: 'probe', memoryMb: 64 });
     for (const flag of ['--rm', '-i', '--network=none', '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--pids-limit=32', '--memory=64m', '--memory-swap=64m', '--cpus=0.5', '--user=65534:65534', '--tmpfs']) expect(args).toContain(flag);

@@ -11,6 +11,7 @@ export type IntakeQuestionCard = {
   readonly draftId: string; readonly index: number; readonly number: string;
   readonly kind: 'single_choice' | 'multiple_choice' | 'fill_blank' | 'short_answer' | 'calculation' | 'proof' | 'code' | 'other';
   readonly stem: string; readonly options: readonly IntakeQuestionCardOption[];
+  readonly diagramCropRef?: { readonly page: number }; readonly diagramDescription?: string;
   readonly studentAnswer: { readonly status: 'present' | 'unclear' | 'absent'; readonly text: string | null; readonly note?: string; readonly learnerCorrected?: true };
   readonly redPenMark: { readonly verdict: 'correct' | 'wrong' | 'partial' | 'none' | 'unclear'; readonly marks: readonly string[]; readonly correction: string | null; readonly score: string | null };
   readonly sharedMaterial?: { readonly id?: string; readonly title?: string; readonly text: string };
@@ -144,6 +145,11 @@ const QuestionCardRow = memo(function QuestionCardRow({
         <div className="intake-card-copy">
           {card.sharedMaterial && <aside className="intake-shared-material"><strong>{card.sharedMaterial.title ?? '共用材料'}</strong><MathText text={card.sharedMaterial.text} /></aside>}
           <MathText text={card.stem} />
+          {card.diagramCropRef && <figure>
+            <img src={`/api/papers/blind-drop/${encodeURIComponent(materialId)}/diagram/${encodeURIComponent(card.draftId)}`}
+              alt={`第 ${card.number} 题原卷图式和手绘作答`} style={{ maxWidth: '100%' }} loading="lazy" />
+            {card.diagramDescription && <figcaption>{card.diagramDescription}</figcaption>}
+          </figure>}
           {card.parts?.map((part) => (
             <div key={part.partId} className="intake-card-part">
               <MathText text={`${part.label} ${part.prompt}`} />
@@ -180,7 +186,8 @@ const QuestionCardRow = memo(function QuestionCardRow({
               await api<BankReceipt>(path + '/confirm-drafts', {
                 method: 'POST',
                 body: {
-                  requestId: req, mode: 'bank', confirmedByLearner: true, expectedMaterialRev: materialRev, purpose: 'teaching', linkConcepts: tags.length > 0,
+                  requestId: req, mode: 'bank', confirmedByLearner: true, expectedMaterialRev: materialRev, expectedIntakeRev: intakeRev,
+                  purpose: 'teaching', linkConcepts: tags.length > 0,
                   items: [{ draftId: card.draftId, title: (bundleTitle + ' 第 ' + card.number + ' 题').slice(0, 120), stem: card.stem, options: card.options, conceptTags: tags, confirmedAnswer, ...(card.referenceRev === undefined ? {} : { expectedReferenceRev: card.referenceRev }) }],
                 },
               });
@@ -335,7 +342,8 @@ export function IntakeQuestionCards({ materialId, materialTitle, materialRev, ex
         const receipt = await api<BankReceipt>(`/materials/${encodeURIComponent(materialId)}/confirm-drafts`, {
           method: 'POST',
           body: {
-            requestId: requestId(), mode: 'bank', confirmedByLearner: true, expectedMaterialRev: bundle.materialRev ?? materialRev, purpose: 'storage', linkConcepts,
+            requestId: requestId(), mode: 'bank', confirmedByLearner: true, expectedMaterialRev: bundle.materialRev ?? materialRev,
+            expectedIntakeRev: bundle.intakeRev, purpose: 'storage', linkConcepts,
             items: chosen.map((c) => {
               const cardTags = normalizeConceptTags(conceptTags.get(c.draftId) ?? c.conceptTags);
               return {

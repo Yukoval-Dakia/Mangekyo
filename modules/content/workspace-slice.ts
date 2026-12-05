@@ -265,7 +265,7 @@ function questionReferenceTarget(
   return {
     fact: { learner, id: witness.id, rev: witness.rev as Revision },
     type: witness.type,
-    ...(anchor === undefined ? { anchor: wholeAnchor } : { anchor: anchor as never }),
+    anchor: anchor === undefined ? wholeAnchor : anchor,
   };
 }
 

@@ -8,25 +8,8 @@ describe('model-discovery & frontier context management', () => {
   it('discovers Magpie/OpenRouter/Anthropic models, merges endpoint metadata with catalog, and blocks unsafe URLs', async () => {
     await expect(discoverProviderModels({ baseUrl: 'http://evil.example.com/v1', protocol: 'openai' })).rejects.toThrow(/HTTPS/);
 
-    const magpie = parseDiscoveredModel({
-      id: 'auto/deepseek-v4.1-flash',
-      display_name: 'DeepSeek V4.1 Flash',
-      context_window: 1_048_000,
-      max_output_tokens: 384_000,
-      modalities: { input: ['text', 'image'], output: ['text'] },
-      reasoning: true,
-      reasoning_levels: ['medium', 'high', 'max'],
-      tool_call: true,
-    });
-    expect(magpie?.capabilities).toMatchObject({
-      contextWindow: 1_048_000,
-      maxOutputTokens: 384_000,
-      supportsVision: true,
-      supportsReasoning: true,
-      reasoningLevels: ['medium', 'high', 'max'],
-      supportsTools: true,
-      source: 'endpoint',
-    });
+    const magpie=parseDiscoveredModel({id:'auto/deepseek-v4.1-flash',display_name:'DeepSeek V4.1 Flash',context_window:1_048_000,max_output_tokens:384_000,modalities:{input:['text','image'],output:['text']},reasoning:true,reasoning_levels:['medium','high','max'],tool_call:true,});
+    expect(magpie?.capabilities).toMatchObject({contextWindow:1_048_000,maxOutputTokens:384_000,supportsVision:true,supportsReasoning:true,reasoningLevels:['medium','high','max'],supportsTools:true,source:'endpoint',});
 
     const bareOpenAi = inferModelCapabilities('openai/gpt-4.1-mini', 'openai');
     expect(bareOpenAi).toMatchObject({ contextWindow: 1_047_576, maxOutputTokens: 32_768, supportsVision: true, supportsReasoning: false, source: 'catalog' });
@@ -44,31 +27,7 @@ describe('model-discovery & frontier context management', () => {
     expect(seen[0]).toMatchObject({ url: 'https://api.anthropic.com/v1/models', headers: { 'x-api-key': 'sk-ant-test', 'anthropic-version': '2023-06-01' } });
     expect(discovered.models[0]?.capabilities).toMatchObject({ contextWindow: 200_000, maxOutputTokens: 64_000, supportsVision: true, source: 'endpoint' });
 
-    const merged = mergeSettings(defaultStored('http://host.docker.internal:3425/v1', 'sk-vendor-secret'), {
-      providers: [
-        {
-          id: 'default',
-          vendorId: 'vendor-magpie',
-          vendorName: 'Magpie',
-          baseUrl: 'http://host.docker.internal:3425/v1',
-          protocol: 'openai',
-          model: 'gpt-4o',
-          reasoningEffort: 'high',
-          capabilities: { contextWindow: 128_000, maxOutputTokens: 16_384, supportsVision: true, supportsReasoning: false, supportsTools: true, source: 'endpoint' },
-        },
-        {
-          id: 'model-2',
-          vendorId: 'vendor-magpie',
-          vendorName: 'Magpie',
-          baseUrl: 'http://host.docker.internal:3425/v1',
-          protocol: 'openai',
-          model: 'group/powerful',
-          reasoningEffort: 'high',
-        },
-      ],
-      routes: { diagnostic: 'model-2', vision: 'default', background: 'default' },
-      routeEfforts: { diagnostic: 'ultra', background: 'low' },
-    });
+    const merged=mergeSettings(defaultStored('http://host.docker.internal:3425/v1','sk-vendor-secret'),{providers:[{id:'default',vendorId:'vendor-magpie',vendorName:'Magpie',baseUrl:'http://host.docker.internal:3425/v1',protocol:'openai',model:'gpt-4o',reasoningEffort:'high',capabilities:{contextWindow:128_000,maxOutputTokens:16_384,supportsVision:true,supportsReasoning:false,supportsTools:true,source:'endpoint'},},{id:'model-2',vendorId:'vendor-magpie',vendorName:'Magpie',baseUrl:'http://host.docker.internal:3425/v1',protocol:'openai',model:'group/powerful',reasoningEffort:'high',},],routes:{diagnostic:'model-2',vision:'default',background:'default'},routeEfforts:{diagnostic:'ultra',background:'low'},});
     const flat = flatten(merged);
     expect(flat.capabilities?.contextWindow).toBe(128_000);
     expect(profileFor(flat).reasoningEffort).toBe('default');

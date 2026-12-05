@@ -26,7 +26,6 @@
     "./facts/workbook-attachments": "./workbook-attachments.ts",
     "./facts/*": "./facts/*.ts",
     "./facts/backtrace-evidence": "./backtrace-evidence.ts",
-    "./facts/adversarial-inputs": "./adversarial-inputs.ts",
     "./facts/near-miss-scan": "./near-miss-scan.ts",
     "./facts/workbook-assessment-values": "./workbook-assessment-values.ts",
     "./facts/learning-attempt-read": "./learning-attempt-read.ts",
@@ -42,9 +41,9 @@
     "./facts/workspace-projection": "./workspace-projection.ts",
     "./facts/workspace-source-projection": "./workspace-source-projection.ts",
     "./facts/workspace-values": "./workspace-values.ts",
-    "./facts/fault-pattern": "./fault-pattern.ts",
     "./facts/classroom-handout": "./classroom-handout.ts",
     "./facts/help-exposure": "./help-exposure.ts",
-    "./facts/help-exposure-values": "./help-exposure-values.ts"
+    "./facts/help-exposure-values": "./help-exposure-values.ts",
+    "./facts/assessment-publication": "./assessment-publication.ts"
   }
 }

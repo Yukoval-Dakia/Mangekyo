@@ -172,6 +172,7 @@ export async function normalizeImageForVisionOcr(
     sharp(source, { limitInputPixels: maxInputPixels, failOn: 'error' })
       .rotate()
       .resize({ width: maxEdge, height: maxEdge, fit: 'inside', withoutEnlargement: true })
+      .flatten({ background: '#fff' })
       .jpeg({ quality, mozjpeg: true })
       .toBuffer({ resolveWithObject: true });
 

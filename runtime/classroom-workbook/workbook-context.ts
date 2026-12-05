@@ -143,7 +143,7 @@ export function openWorkbookContext(db: Db, activity: LoadedModule, hooks: Comma
     const reads = capsuleReads(tx);
     return (paper: WorkbookPaper, mount: BoundMount) => Promise.all(paper.questions.map(async (item): Promise<WorkbookQuestionWithContext> => {
       const { handles } = await discover(tx, reads, mount, item);
-      return { ...workbookQuestionView(item, paper.assessmentRelease), ...(handles.length ? { readingContext: handles } : {}) };
+      return { ...workbookQuestionView(item, paper.assessmentRelease, mount.paper), ...(handles.length ? { readingContext: handles } : {}) };
     }));
   };
 

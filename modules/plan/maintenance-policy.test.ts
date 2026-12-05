@@ -45,49 +45,22 @@ describe('modules/plan/maintenance-policy (Track AO-2A)', () => {
     const noop = planMaintenanceActions({ shouldAct: false, rationale: '无需维护', suggestedEdges: [{ fromId: 'c-iso', toId: 'c-err', kind: 'prereq_of', rationale: 'ignored' }] }, context);
     expect([noop.shouldAct, noop.edgeProposals]).toEqual([false, []]);
 
-    const plan = planMaintenanceActions({
-      shouldAct: true, rationale: '补齐孤立概念关系并生成薄弱复盘备课单',
-      suggestedEdges: [
-        { fromId: 'ghost', toId: 'c-err', kind: 'prereq_of', rationale: '幻觉端点应丢弃' },
-        { fromId: 'c-err', toId: 'c-err', kind: 'related_to', rationale: '自环应丢弃' },
-        { fromId: 'c-solid', toId: 'c-weak', kind: 'prereq_of', rationale: '已有边应去重' },
-        { fromId: 'c-iso', toId: 'c-err', kind: 'prereq_of', rationale: '前置关系 1' },
-        { fromId: 'c-iso', toId: 'c-weak', kind: 'related_to', rationale: '相关关系 2' },
-        { fromId: 'c-weak', toId: 'c-err', kind: 'prereq_of', rationale: '前置关系 3' },
-        { fromId: 'c-nosum', toId: 'c-iso', kind: 'related_to', rationale: '超出 3 条上限应裁掉' },
-      ],
-      suggestedPrepNote: { title: '力学错因专项备课', focusConceptIds: ['c-weak', 'ghost', 'c-err', 'c-err'], summary: '聚焦建模阶段受力分析漏项', actionSteps: ['先画隔离体受力图', '复核正交分解方程'] },
-    }, context, { conceptUses });
+    const plan=planMaintenanceActions({shouldAct:true,rationale:'补齐孤立概念关系并生成薄弱复盘备课单',suggestedEdges:[{fromId:'ghost',toId:'c-err',kind:'prereq_of',rationale:'幻觉端点应丢弃'},{fromId:'c-err',toId:'c-err',kind:'related_to',rationale:'自环应丢弃'},{fromId:'c-solid',toId:'c-weak',kind:'prereq_of',rationale:'已有边应去重'},{fromId:'c-iso',toId:'c-err',kind:'prereq_of',rationale:'前置关系 1'},{fromId:'c-iso',toId:'c-weak',kind:'related_to',rationale:'相关关系 2'},{fromId:'c-weak',toId:'c-err',kind:'prereq_of',rationale:'前置关系 3'},{fromId:'c-nosum',toId:'c-iso',kind:'related_to',rationale:'超出 3 条上限应裁掉'},],suggestedPrepNote:{title:'力学错因专项备课',focusConceptIds:['c-weak','ghost','c-err','c-err'],summary:'聚焦建模阶段受力分析漏项',actionSteps:['先画隔离体受力图','复核正交分解方程']},},context,{conceptUses});
     expect([plan.shouldAct, plan.edgeProposals.length, plan.rejectedCount]).toEqual([true, 3, 5]);
-    expect(plan.edgeProposals[0]).toMatchObject({
-      commandType: 'content.createKnowledgeEdge', fromId: 'c-iso', toId: 'c-err', kind: 'prereq_of',
-      payload: { purpose: 'teaching', edge: { kind: 'prereq_of', from: { kind: 'concept', sourceUse: { id: 'c-iso', rev: 1, accessEpoch: '1' } }, to: { kind: 'concept', sourceUse: { id: 'c-err', rev: 2, accessEpoch: '5' } } } },
-    });
-    expect(plan.prepNote).toEqual({
-      dedupKey: 'maintenance-prep:2026-11-24:c-err,c-weak', title: '力学错因专项备课', focusConceptIds: ['c-err', 'c-weak'],
-      basis: [{ id: 'c-err', rev: 2, accessEpoch: '5' }, { id: 'c-weak', rev: 3, accessEpoch: '6' }],
-      summary: '聚焦建模阶段受力分析漏项', actionSteps: ['先画隔离体受力图', '复核正交分解方程'],
-    });
+    expect(plan.edgeProposals[0]).toMatchObject({commandType:'content.createKnowledgeEdge',fromId:'c-iso',toId:'c-err',kind:'prereq_of',payload:{purpose:'teaching',edge:{kind:'prereq_of',from:{kind:'concept',sourceUse:{id:'c-iso',rev:1,accessEpoch:'1'}},to:{kind:'concept',sourceUse:{id:'c-err',rev:2,accessEpoch:'5'}}}},});
+    expect(plan.prepNote).toEqual({dedupKey:'maintenance-prep:2026-11-24:c-err,c-weak',title:'力学错因专项备课',focusConceptIds:['c-err','c-weak'],basis:[{id:'c-err',rev:2,accessEpoch:'5'},{id:'c-weak',rev:3,accessEpoch:'6'}],summary:'聚焦建模阶段受力分析漏项',actionSteps:['先画隔离体受力图','复核正交分解方程'],});
   });
 
   it('extracts maintenance context directly from FlowGraphSnapshot and excludes D10 carePause crisis turns', () => {
     const c1 = '01ARZ3NDEKTSV4RRFFQ69G5FAV', c2 = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
-    const snap = indexRecordFlowSnapshot([
-      flowFact(c1, 'content.asset', '20', { kind: 'concept', title: '动量守恒' }, 'companion'),
-      flowFact(c2, 'content.asset', '21', { kind: 'concept', title: '冲量定理' }, 'companion'),
-    ], []);
+    const snap=indexRecordFlowSnapshot([flowFact(c1,'content.asset','20',{kind:'concept',title:'动量守恒'},'companion'),flowFact(c2,'content.asset','21',{kind:'concept',title:'冲量定理'},'companion'),],[]);
     const ctx = buildMaintenanceContext(extractMaintenanceInputFromFlow(snap, { currentDate: '2026-11-24', nowMs: NOW, lastRunAtMs: null }));
     expect(ctx?.trigger).toBe('new_signal');
     expect(ctx?.concepts.map(c => c.id).sort()).toEqual([c1, c2]);
     expect(ctx?.recentSignals).toHaveLength(2);
 
     const e1 = '01ARZ3NDEKTSV4RRFFQ69G5FE1', e2 = '01ARZ3NDEKTSV4RRFFQ69G5FE2', tCrisis = '01ARZ3NDEKTSV4RRFFQ69G5FE3';
-    const crisisSnap = indexRecordFlowSnapshot([
-      flowFact(e1, 'content.asset', '10', { kind: 'concept', title: 'A', summary: 'ok' }, 'companion'),
-      flowFact(e2, 'content.asset', '10', { kind: 'concept', title: 'B', summary: 'ok' }, 'companion'),
-      flowEdge('01ARZ3NDEKTSV4RRFFQ69G5FE4', '10', 'prereq_of', 'concept', e1, 'concept', e2, 'companion'),
-      flowFact(tCrisis, 'activity.studyTurn', '99', { sessionId: tCrisis, answer: '绝不送给后台LLM的危机原话' }, 'learner'),
-    ], [{ id: 'd-c', slotType: 'activity.teachingFeedback', slotKey: tCrisis, value: { message: '危机支持', carePause: { active: true } } }]);
+    const crisisSnap=indexRecordFlowSnapshot([flowFact(e1,'content.asset','10',{kind:'concept',title:'A',summary:'ok'},'companion'),flowFact(e2,'content.asset','10',{kind:'concept',title:'B',summary:'ok'},'companion'),flowEdge('01ARZ3NDEKTSV4RRFFQ69G5FE4','10','prereq_of','concept',e1,'concept',e2,'companion'),flowFact(tCrisis,'activity.studyTurn','99',{sessionId:tCrisis,answer:'绝不送给后台LLM的危机原话'},'learner'),],[{id:'d-c',slotType:'activity.teachingFeedback',slotKey:tCrisis,value:{message:'危机支持',carePause:{active:true}}}]);
     const input = extractMaintenanceInputFromFlow(crisisSnap, { currentDate: '2026-11-24', nowMs: NOW, lastRunAtMs: NOW - 10 * 60_000, lastRunTick: '10' });
     expect(input.recentSignals.some(s => s.id === tCrisis || s.excerpt.includes('危机原话'))).toBe(false);
     expect({ tick: input.latestSignalTick, ctx: buildMaintenanceContext(input) }).toEqual({ tick: '10', ctx: null });
@@ -121,10 +94,7 @@ describe('modules/plan/maintenance-policy (Track AO-2A)', () => {
     expect(buildMaintenanceContext(trippedInput)).toBeNull();
     expect(buildMaintenanceContext(baseInput({ ...trippedInput, textbookTarget: { ...target, goalRevision: 2 } }))?.trigger).toBe('empty_textbook_bootstrap');
 
-    const subsetPlan = planMaintenanceActions({
-      shouldAct: true, rationale: '仅提议主概念', suggestedEdges: [],
-      suggestedTextbookPages: [{ mode: 'full', title: '概念-c-iso', conceptIds: ['c-iso'], basis: '目标', sourceIds: [] }],
-    }, bootCtx);
+    const subsetPlan=planMaintenanceActions({shouldAct:true,rationale:'仅提议主概念',suggestedEdges:[],suggestedTextbookPages:[{mode:'full',title:'概念-c-iso',conceptIds:['c-iso'],basis:'目标',sourceIds:[]}],},bootCtx);
     expect(subsetPlan.textbookCreations).toMatchObject([{ mode: 'full', conceptIds: ['c-iso'] }]);
     const fallbackPlan = planMaintenanceActions({ shouldAct: false, rationale: '模型未提议', suggestedEdges: [], suggestedTextbookPages: [] }, bootCtx);
     expect(fallbackPlan.shouldAct).toBe(true);

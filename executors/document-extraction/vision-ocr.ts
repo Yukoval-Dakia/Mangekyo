@@ -13,6 +13,7 @@ import { anthropicRequestBody, readAnthropicCompletion } from '@mangekyo/executo
 import { readProviderCompletion } from '@mangekyo/executor-llm-transport/provider-stream';
 import { extractIntakePdfLocally, extractLocalDocument, rasterizeIntakePdf } from './local.ts';
 import { normalizeImageForVisionOcr, type NormalizedVisionImage, type VisionImageNormalizeOptions } from './image.ts';
+import { paperImageIsBlurry } from './paper-extraction.ts';
 
 export async function prepareVisionPdfPages(
   bytes: Buffer, name: string, pageLimit: number, textLimit: number, signal?: AbortSignal,
@@ -99,13 +100,15 @@ export type PhotoVisionExtractionInput<TParsed = unknown> = {
   readonly fetch?: typeof fetch | undefined;
   readonly fallbackExtractLocal?: typeof extractLocalDocument | undefined;
   readonly parseStructuredOutput?: ((rawText: string) => TParsed) | undefined;
+  readonly checkPaperBlur?: boolean;
 };
 
 export type PhotoVisionExtractionResult<TParsed = unknown> =
   | { readonly kind: 'vision_llm'; readonly rawText: string; readonly parsed: TParsed; readonly model: string; readonly normalized: NormalizedVisionImage; readonly elapsedMs: number; readonly usage?: VisionUsageSummary }
-  | { readonly kind: 'vision_fallback'; readonly fallbackReason: string; readonly local: LocalExtractionResult; readonly normalized: NormalizedVisionImage | null };
+  | { readonly kind: 'vision_fallback'; readonly fallbackReason: string; readonly local: LocalExtractionResult; readonly normalized: NormalizedVisionImage | null;
+      readonly blurred?: true };
 
-type VisionSkillInput<TParsed> = { readonly dataUrl: string; readonly systemPrompt?: string | undefined; readonly userPrompt?: string | undefined; readonly parseStructuredOutput?: ((rawText: string) => TParsed) | undefined };
+type VisionSkillInput<TParsed> = { readonly dataUrl: string; readonly annotationUrl?: string; readonly systemPrompt?: string | undefined; readonly userPrompt?: string | undefined; readonly parseStructuredOutput?: ((rawText: string) => TParsed) | undefined };
 
 export function createVisionOcrSkill<TParsed = unknown>(): StructuredSkillSpec<VisionSkillInput<TParsed>, TParsed> {
   return {
@@ -113,9 +116,11 @@ export function createVisionOcrSkill<TParsed = unknown>(): StructuredSkillSpec<V
     temperature: 0, retryOnEmpty: 1, retryOnTruncated: true, autoRepairRounds: 0, minRetryBudgetMs,
     buildPrompt(input): readonly AgentTurnMessage[] {
       const sys = input.systemPrompt ?? defaultVisionSystemPrompt, usr = input.userPrompt ?? defaultVisionUserPrompt;
+      const urls = input.annotationUrl ? [input.dataUrl, input.annotationUrl] : [input.dataUrl];
+      const images = urls.map(url => ({ type: 'image_url' as const, image_url: { url, detail: 'high' as const } }));
       return [
         ...(sys ? [{ role: 'system' as const, content: sys }] : []),
-        { role: 'user' as const, content: [{ type: 'text', text: usr }, { type: 'image_url', image_url: { url: input.dataUrl, detail: 'high' } }] },
+        { role: 'user' as const, content: [{ type: 'text', text: usr }, ...images] },
       ];
     },
     salvageTruncated: raw => salvageTruncatedArray(
@@ -176,6 +181,25 @@ function toVisionProvider(config: VisionLlmConfig): TeachingProvider {
   return provider;
 }
 
+/** Pass an already prepared image through the vision transport without resampling it. */
+export async function readPreparedVisionImage<T>(image: { readonly mediaType: string; readonly data: string },
+  input: Required<Pick<PhotoVisionExtractionInput<T>, 'systemPrompt' | 'userPrompt' | 'parseStructuredOutput'>> &
+    { readonly visionConfig: VisionLlmConfig; readonly signal?: AbortSignal | undefined; readonly fetch?: typeof fetch | undefined;
+      readonly singleSend?: boolean; readonly annotationUrl?: string },
+) {
+  const skill = createVisionOcrSkill<T>();
+  return runStructuredSkill(input.singleSend ? { ...skill, retryOnEmpty: 0, retryOnTruncated: false } : skill, {
+    dataUrl: `data:${image.mediaType};base64,${image.data}`,
+    ...(input.annotationUrl ? { annotationUrl: input.annotationUrl } : {}),
+    systemPrompt: input.systemPrompt, userPrompt: input.userPrompt, parseStructuredOutput: input.parseStructuredOutput,
+  }, {
+    provider: toVisionProvider(input.visionConfig), stream: false, temperature: 0,
+    timeoutMs: clampNumber(input.visionConfig.timeoutMs, defaultTimeoutMs, 1000, 600_000),
+    maxTokens: clampNumber(input.visionConfig.maxTokens, defaultMaxTokens, 256, 128_000),
+    ...(input.signal ? { signal: input.signal } : {}), ...(input.fetch ? { transport: fetchToTransport(input.fetch) } : {}),
+  });
+}
+
 function fallbackReasonOf(error: unknown): string {
   if (error instanceof VisionOcrError) {
     if (error.code === 'weak_model_rejected' || error.code === 'invalid_config') return error.message;
@@ -210,6 +234,11 @@ export async function extractPhotoWithVisionOrFallback<TParsed = unknown>(
     const provider = toVisionProvider(input.visionConfig);
     try { normalized = await normalizeImageForVisionOcr(input.bytes, input.imageOptions); }
     catch (err) { throw new VisionOcrError('image_error', `图像预处理失败：${err instanceof Error ? err.message : String(err)}`); }
+    if (input.checkPaperBlur && await paperImageIsBlurry(normalized.bytes, {
+      width: normalized.originalWidth ?? normalized.width, height: normalized.originalHeight ?? normalized.height,
+    })) return {
+      kind: 'vision_fallback', fallbackReason: '原页过于模糊，建议重新拍摄。', local: await runLocal(), normalized, blurred: true,
+    };
     const res = await runStructuredSkill(
       createVisionOcrSkill<TParsed>(),
       { dataUrl: normalized.dataUrl, systemPrompt: input.systemPrompt, userPrompt: input.userPrompt, parseStructuredOutput: input.parseStructuredOutput },

@@ -1,6 +1,6 @@
 import { expect } from 'vitest';
 import { factId, type FactId, type Tick } from '../../../kernel/src/declarations/ids.ts';
-import type { Db } from '../../../kernel/src/db/types.ts';
+import type { Db, SqlValue } from '../../../kernel/src/db/types.ts';
 import { expireGardeningJournal, readRetrievalTierCounts, reclassifyRetrievalTiers } from '../../../kernel/src/retrieval-tiers.ts';
 import { mistakeCrystalType } from '../../../modules/companion/mistake-crystal-def.ts';
 import {
@@ -15,7 +15,7 @@ import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studi
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 
 const id = (key: string) => factId(stableId('d2b', key));
-const row = async (db: Db, sql: string, params: readonly unknown[] = []) => (await db.query<Record<string, unknown>>(sql, params as never)).rows[0];
+const row = async (db: Db, sql: string, params: readonly SqlValue[] = []) => (await db.query<Record<string, unknown>>(sql, params)).rows[0];
 const value = (db: Db, fact: FactId) => row(db, `SELECT r.data FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
   WHERE f.learner_id=$1 AND f.id=$2`, [studioLearner, fact]).then(found => found?.data as Record<string, unknown> | undefined);
 const tier = (db: Db, fact: FactId) => row(db, 'SELECT tier FROM retrieval_index WHERE learner_id=$1 AND fact_id=$2', [studioLearner, fact]).then(found => found?.tier);
@@ -36,7 +36,7 @@ studioPgTest('silent gardening: alias merge, edge retirement, crystals, tiers, d
     await db.tx({ learner: studioLearner }, async tx => {
       for (const [cid, data] of [[a, { kind: 'concept', title: 'ChainRule', blocks: [], aliases: [], merged_into: null }],
         [b, { kind: 'concept', title: '链式法则', blocks: [], aliases: ['ChainRule'], merged_into: null }]] as const)
-        await seedStudioFact(tx, '1' as never, cid, 'content.asset', data, cPurpose, { author: 'companion' });
+        await seedStudioFact(tx, '1' as Tick, cid, 'content.asset', data, cPurpose, { author: 'companion' });
     });
     const aUse = { id: a, rev: 1, accessEpoch: '0' }, cUse = { id: c, rev: 1, accessEpoch: '0' }, dUse = { id: d, rev: 1, accessEpoch: '0' };
     const claim = { kind: 'prereq_of', scope: 'calculus', from: { kind: 'concept', sourceUse: cUse }, to: { kind: 'concept', sourceUse: aUse }, sourceUses: [cUse, aUse] };
@@ -168,7 +168,7 @@ studioPgTest('silent gardening: alias merge, edge retirement, crystals, tiers, d
     await send('activity.setWorkspaceTeaching', 'hop-src-on1', { id: hopSrc, expectedRev: 1, enabled: true }, 'learner', 'storage');
     await db.tx({ learner: studioLearner }, async tx => {
       for (const [fid, ftype, data] of [[hopMid, 'content.asset', { kind: 'concept', title: 'HopConcept', aliases: [], merged_into: null, basis: [{ id: hopSrc }] }], [hopLeaf, 'content.knowledgeName', { normalized: 'hopconcept', entityId: hopMid, scope: { validUntil: new Date(Date.now() + 86_400_000).toISOString() } }]] as const)
-        await seedStudioFact(tx, '1' as never, fid, ftype, data, ['storage', 'teaching'], { author: 'companion' });
+        await seedStudioFact(tx, '1' as Tick, fid, ftype, data, ['storage', 'teaching'], { author: 'companion' });
       await tx.query(`UPDATE effects SET result=jsonb_set(result,'{recordedAt}','"2020-01-01T00:00:00.000Z"') WHERE learner_id=$1 AND owner_id=$2 AND label=$3 AND result ? 'undo'`, [studioLearner, gardeningOwnerId, GARDENING_GREEN_LABEL]);
       await tx.withLearnerWrite(tick => tx.insert('erasure_requests', { learner_id: studioLearner, request_id: 'er-p05', root_id: 'er-root', expected_rev: 1, generation: tick }));
       expect(await expireGardeningJournal(tx, new Date())).toBeGreaterThan(0);

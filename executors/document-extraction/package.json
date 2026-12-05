@@ -11,10 +11,16 @@
     "./vision-ocr": "./vision-ocr.ts"
   },
   "dependencies": {
+    "@expo-google-fonts/noto-sans-sc": "0.4.4",
+    "@hyzyla/pdfium": "3.0.1",
+    "@mangekyo/executor-agent-platform": "workspace:*",
     "@mangekyo/executor-connectors": "workspace:*",
     "@mangekyo/executor-llm-transport": "workspace:*",
-    "@mangekyo/executor-agent-platform": "workspace:*",
+    "@pdf-lib/fontkit": "1.1.1",
     "fflate": "0.8.3",
+    "jsqr": "1.4.0",
+    "pdf-lib": "1.17.1",
+    "qrcode-generator": "2.0.4",
     "sharp": "0.35.5"
   }
 }

@@ -13,6 +13,7 @@ export type SittingDraft = {
   currentId: string | null;
   frozen: boolean;
   hadAttachments?: boolean;
+  consentedIds?: string[];
 };
 
 export const emptyItem = (): ItemState => ({ answer: '', confidence: null });
@@ -28,14 +29,15 @@ export function sameGeneration(id: string) {
 export function readDraft(raw: string | null, paper: WorkbookV2Detail): SittingDraft | null {
   if (!raw) return null;
   try {
+    const ids = new Set(paper.questions.map(question => question.id));
     const draft = JSON.parse(raw) as SittingDraft;
     if (!draft || typeof draft.requestId !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/.test(draft.requestId) ||
         draft.revision !== (paper.revision ?? null) || !sameGeneration(draft.requestId) ||
         typeof draft.frozen !== 'boolean' ||
         (draft.hadAttachments !== undefined && typeof draft.hadAttachments !== 'boolean') ||
         !Array.isArray(draft.focusIds) || !Array.isArray(draft.flaggedIds) ||
+        (draft.consentedIds !== undefined && (!Array.isArray(draft.consentedIds) || draft.consentedIds.some(id => !ids.has(id)))) ||
         !draft.items || typeof draft.items !== 'object' || Array.isArray(draft.items)) return null;
-    const ids = new Set(paper.questions.map(question => question.id));
     if (!draft.focusIds.every(id => ids.has(id)) || !draft.flaggedIds.every(id => ids.has(id)) ||
         (draft.currentId !== null && !ids.has(draft.currentId))) return null;
     for (const [id, value] of Object.entries(draft.items)) {
@@ -45,6 +47,13 @@ export function readDraft(raw: string | null, paper: WorkbookV2Detail): SittingD
     }
     return draft;
   } catch { return null; }
+}
+
+export function assessmentConsentFor(
+  requiresConsent: readonly string[], consented: ReadonlySet<string>,
+): string[] | undefined {
+  const ids = requiresConsent.filter(id => consented.has(id));
+  return ids.length ? ids : undefined;
 }
 
 export function priorScratch(paperId: string, itemId: string) {
