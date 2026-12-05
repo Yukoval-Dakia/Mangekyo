@@ -92,6 +92,7 @@ export type TodayInput = {
   lastOpenedAt?: string;
   mode?: 'one-hand' | 'voice' | 'any';
   duration?: TodayDuration;
+  reducedPressure?: boolean;
   // Agent may rank authorized real content. Apply only after hard admission.
   contentOrder?: readonly string[];
   /** Disable implicit fallback injection of built-in demo offline packs (`pack/*`). Defaults to `true` for standalone algorithm tests. */
@@ -366,7 +367,7 @@ export function planToday(input: TodayInput) {
       : input.constraints.budget_min !== null
       ? '本人时间预算'
       : assumedMinutes !== null
-        ? '可用时间未知，暂按 ' + assumedMinutes + ' 分钟列出可调整的建议。'
+        ? '先排 ' + assumedMinutes + ' 分钟'
         : '可用时间取本次模式、时段和本人约束。';
   const budgetMinutes = Math.min(
     integer(input.constraints.budget_min ?? assumedMinutes ?? 1440, 0, 1440),
@@ -751,7 +752,8 @@ export function planToday(input: TodayInput) {
     activeGoal,
     protectedItems,
     warmup,
-    items,
+    items: input.reducedPressure ? [] : items,
+    manualItems: input.reducedPressure ? items : [],
     shortlist,
     tradeoffs,
     actions: taper?.practice === 'none' ? [] : actions,
@@ -760,7 +762,7 @@ export function planToday(input: TodayInput) {
     budgetBasis,
     assumedMinutes,
     schoolMinutes: taper?.practice === 'none' ? 0 : schoolMinutes,
-    totalMinutes: reserved + items.reduce((n, i) => n + i.candidate.minutes, 0),
+    totalMinutes: reserved + (input.reducedPressure ? [] : items).reduce((n, i) => n + i.candidate.minutes, 0),
     conflicts: taper?.practice === 'none' ? [] : conflicts,
   };
 }

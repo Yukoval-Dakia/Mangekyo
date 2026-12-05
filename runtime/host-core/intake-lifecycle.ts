@@ -162,6 +162,11 @@ export function openIntakeLifecycle(db: Db, removeObject: (id: FactId) => Promis
           'activity.workbookAttempt',
           'activity.organizerNote',
         ]);
+        // Older annotation effects used a shared owner instead of the material ID.
+        await tx.query(`DELETE FROM effects WHERE learner_id=$1 AND owner_kind='session'
+          AND owner_id=$2 AND label='bus-passage-annotation'
+          AND COALESCE(result->>'sourceId', input->>'sourceId')=$3`,
+        [tx.learner, stableId('bus-passage-annotations-v1', tx.learner), root]);
         if (plainFactErasureTypes.has(material.type) || (material.type === materialType && !doc)) {
           if (material.ref.rev !== rev) throw new LifecycleError(409, '记录已更新，请刷新后重试擦除。');
           return { ids: [root], commandTypes: [] };

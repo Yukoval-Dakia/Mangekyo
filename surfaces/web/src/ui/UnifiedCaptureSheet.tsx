@@ -4,11 +4,10 @@ import { Dictation } from '../classroom-voice';
 import { bindDeletionWatermark, synchronizeDeletion, verifyGenerationReceipt } from '../deletion-watermark';
 import { Icon } from '../icons';
 import type { IntakeMetadata } from '../intake';
-import { purposeChoices, purposePresets, readStoredPurpose, type IntakePurpose, type TemporaryIntakeReceipt } from '../intake-purpose';
+import { purposeChoices, purposePresets, readStoredPurpose, rememberPurpose, type IntakePurpose, type TemporaryIntakeReceipt } from '../intake-purpose';
 import { enqueue } from '../offline-queue';
 import { Button } from './Button';
 import { Chip } from './Chip';
-import { ConnectedGroup } from './ConnectedGroup';
 import { DialogHost } from './DialogHost';
 import { Disclosure } from './Disclosure';
 import { isImeComposing, usePersistentDraft } from './ime';
@@ -23,7 +22,7 @@ export interface UnifiedCaptureResult {
 type BatchReceipt = {
   readonly state: 'stored-local' | 'synced';
   readonly id?: string; readonly href?: string;
-  readonly pageCount: number; readonly note?: string; readonly title: string;
+  readonly recognizeOffline?: boolean; readonly pageCount: number | null; readonly note?: string; readonly title: string;
 };
 
 export interface UnifiedCaptureSheetProps {
@@ -66,7 +65,9 @@ export function UnifiedCaptureSheet({
   const camRef = useRef<HTMLInputElement>(null);
   const dragDepth = useRef(0);
 
-  const savedPurpose = defaultPurpose ?? readStoredPurpose();
+  const [devicePurpose, setDevicePurpose] = useState(readStoredPurpose);
+  const savedPurpose = defaultPurpose ?? devicePurpose;
+  const hasImage = files.length > 1 || (files[0] ? needsVision(files[0]) : false);
   const effectivePurpose: IntakePurpose = sealedBox ? 'save_only' : (purposeOverride ?? savedPurpose);
 
   useEffect(() => () => reqRef.current?.abort(), []);
@@ -100,8 +101,9 @@ export function UnifiedCaptureSheet({
     else { dragDepth.current = 0; setDragOver(false); addFiles(Array.from(e.dataTransfer?.files ?? [])); }
   }
 
-  async function runSubmit(e?: FormEvent) {
-    e?.preventDefault();
+  async function runSubmit(purposePreset: IntakePurpose) {
+    const useVision = purposePreset === 'learning' && hasImage;
+    const extraction = useVision ? 'vision_llm' : 'local';
     const trimmed = text.trim();
     if (busy || (!trimmed && !files.length)) return;
     if (files.length > 1 && files.reduce((s, f) => s + f.size, 0) > MAX_MULTI_BYTES) return setError('多页合并总大小超过 60 MB，请分批交入。');
@@ -121,7 +123,7 @@ export function UnifiedCaptureSheet({
     const finalTitle = sealedBox && !rawTitle.startsWith('【考后封存】') ? `【考后封存】${rawTitle}` : rawTitle;
     // Stable batch identity: retrying an unchanged batch reuses the same requestId, so an
     // interrupted upload can never duplicate the material; editing the draft starts a new batch.
-    const fingerprint = JSON.stringify([trimmed, finalTitle, files.map(f => [f.name, f.size, f.lastModified])]);
+    const fingerprint = JSON.stringify([purposePreset, extraction, trimmed, finalTitle, files.map(f => [f.name, f.size, f.lastModified])]);
     if (!batchRef.current || batchRef.current.fingerprint !== fingerprint) batchRef.current = { fingerprint, id: submissionId() };
     const id = batchRef.current.id;
     const finish = (result: UnifiedCaptureResult) => {
@@ -130,32 +132,25 @@ export function UnifiedCaptureSheet({
     };
     try {
       if (!navigator.onLine) {
-        if (effectivePurpose !== 'save_only') throw new Error('当前用途需要联网，请切为「仅保存」或连网后重试。');
-        if (files.length > 1) {
-          // Blind-Drop 离线拍卷：多页照片按页序合并进本机 outbox，连网后合并为一份试卷。
-          if (!files.every(isPhoto)) throw new Error('离线多页合并仅支持照片。');
-          await enqueue({ kind: 'paper-capture', id, files, ...(note ? { learnerNote: note } : {}), title: finalTitle });
-          clearText();
-          if (titleDraftKey) clearTitle();
-          setFiles([]);
-          setReceipt({ state: 'stored-local', pageCount: files.length, title: finalTitle, ...(note ? { note } : {}) });
-          finish({ id, offlineQueued: true, sealedBox });
-          return;
-        }
-        await (files[0] ? enqueue({ kind: 'file', id, title: finalTitle, file: files[0], ...(note ? { learnerNote: note } : {}) }) : enqueue({ kind: 'material', id, title: finalTitle, text: trimmed }));
+        if (purposePreset !== 'save_only' && purposePreset !== 'learning') throw new Error('当前用途需要联网。');
+        const pending = { id, title: finalTitle, purposePreset, extraction } as const;
+        const learnerNote = note ? { learnerNote: note } : {};
+        await enqueue(files.length > 1 ? { ...pending, ...learnerNote, kind: 'paper-capture', files }
+          : files[0] ? { ...pending, ...learnerNote, kind: 'file', file: files[0] }
+            : { ...pending, kind: 'material', text: trimmed });
+        setPurposeOverride(null);
         clearText();
         if (titleDraftKey) clearTitle();
         setFiles([]);
-        setReceipt({ state: 'stored-local', pageCount: files.length || 1, title: finalTitle, ...(note ? { note } : {}) });
+        setReceipt({ state: 'stored-local', recognizeOffline: useVision, pageCount: files.length || 1, title: finalTitle, ...(note ? { note } : {}) });
         finish({ id, offlineQueued: true, sealedBox });
         return;
       }
       const watermark = bindDeletionWatermark(id);
       await synchronizeDeletion();
       const form = new FormData();
-      const useVision = !sealedBox && effectivePurpose === 'learning' && (files.length > 1 || (files[0] ? needsVision(files[0]) : false));
-      form.set('extraction', useVision ? 'vision_llm' : 'local');
-      form.set('purposePreset', effectivePurpose);
+      form.set('extraction', extraction);
+      form.set('purposePreset', purposePreset);
       form.set('requestId', id);
       form.set('deletionWatermark', watermark);
       form.set('title', finalTitle);
@@ -170,22 +165,24 @@ export function UnifiedCaptureSheet({
         throw new Error(typeof failure?.error === 'string' ? failure.error : '交入尚未确认，草稿已保留，请重试。');
       }
       const value = (await response.json()) as IntakeMetadata | TemporaryIntakeReceipt;
+      if (value.purposePreset !== purposePreset ||
+          (value.purposePreset === 'ephemeral_24h' ? !value.shredded : !value.id ||
+            (files.length > 1 && value.pageCount !== files.length)))
+        throw new Error('服务端回执与本次交入不符，草稿已保留。');
       setPurposeOverride(null);
       setFiles([]);
       clearText();
       if (titleDraftKey) clearTitle();
       if (value.purposePreset === 'ephemeral_24h') {
-        if (!value.shredded) throw new Error('临时销毁尚未确认。');
         setTemporaryText(value.text);
         setNotice('临时原件已销毁。');
         finish({ temporary: value, sealedBox });
         if (!embedded) onSaved?.({ temporary: value, sealedBox });
       } else {
-        if (!value.id) throw new Error('服务端没有返回材料编号。');
         const href = `/materials/saved/${encodeURIComponent(value.id)}`;
         // 22:30 batch receipt: stay calmly where the learner is; navigation only on explicit tap.
         setReceipt({
-          state: 'synced', id: value.id, href, pageCount: files.length || 1,
+          state: 'synced', id: value.id, href, pageCount: value.pageCount ?? (value.original.mediaType === 'application/pdf' ? null : files.length || 1),
           title: value.title || finalTitle, ...(note ? { note } : {}),
         });
         finish({ id: value.id, href, metadata: value, sealedBox });
@@ -199,11 +196,15 @@ export function UnifiedCaptureSheet({
 
   const formId = embedded ? 'unified-capture-embedded' : 'unified-capture-sheet';
   const canSubmit = !busy && (Boolean(text.trim()) || files.length > 0);
+  const submitButtons = <>
+    {!sealedBox && <Button variant="tonal" type="button" disabled={!canSubmit} onClick={() => void runSubmit('save_only')}>仅保存</Button>}
+    <Button variant="filled" type="submit" form={formId} loading={busy} disabled={!canSubmit}>{busy ? '正在交入…' : sealedBox ? '安全封存' : hasImage ? '交入并识别' : '交入并用于学习'}</Button>
+  </>;
   const body = (
     <form
       id={formId}
       className={`m3-capture-form${dragOver ? ' is-drag-over' : ''}${sealedBox ? ' is-sealed' : ''}`}
-      onSubmit={e => void runSubmit(e)}
+      onSubmit={(e: FormEvent) => { e.preventDefault(); void runSubmit(sealedBox ? 'save_only' : 'learning'); }}
       onDragEnter={e => onDrag('enter', e)}
       onDragOver={e => e.preventDefault()}
       onDragLeave={e => onDrag('leave', e)}
@@ -231,7 +232,7 @@ export function UnifiedCaptureSheet({
         className="m3-capture-input" rows={embedded ? 3 : 4} autoFocus={!embedded} value={text} disabled={busy} maxLength={4000}
         onChange={e => setText(e.target.value)}
         onPaste={(e: ClipboardEvent<HTMLTextAreaElement>) => { const p = Array.from(e.clipboardData?.files ?? []); if (p.length) { e.preventDefault(); addFiles(p); } }}
-        onKeyDown={e => { if (!isImeComposing(e) && (e.metaKey || e.ctrlKey) && e.key === 'Enter' && canSubmit) { e.preventDefault(); void runSubmit(); } }}
+        onKeyDown={e => { if (!isImeComposing(e) && (e.metaKey || e.ctrlKey) && e.key === 'Enter' && canSubmit) { e.preventDefault(); void runSubmit(effectivePurpose); } }}
         placeholder={sealedBox ? '把考卷照片或此刻想封存的感受放进来，无需整理…' : '口述要点、贴链接、⌘V 粘图，或直接拖入多页照片 / PDF…'}
         aria-label="交入内容"
       />
@@ -251,14 +252,17 @@ export function UnifiedCaptureSheet({
         </div>
       )}
       {!sealedBox && (
-        <Disclosure variant="card" summary={`本次用途：${purposePresets[effectivePurpose].label}`}>
-          <div className="m3-capture-purpose">
-            <ConnectedGroup
-              size="sm" options={purposeChoices.map(c => ({ value: c, label: purposePresets[c].label }))} value={effectivePurpose} ariaLabel="切换本次用途"
-              onChange={next => { if (!busy) { setPurposeOverride(next === savedPurpose ? null : next); onPurposeChange?.(next); setTemporaryText(null); } }}
-            />
-            <p className="m3-capture-privacy">{purposePresets[effectivePurpose].privacy}</p>
-          </div>
+        <Disclosure variant="card" summary={`本机默认 · ${purposePresets[savedPurpose].label}`}>
+          <label>用途 <select value={effectivePurpose} disabled={busy} onChange={event => setPurposeOverride(event.target.value as IntakePurpose)}>
+            {purposeChoices.map(purpose => <option key={purpose} value={purpose}>{purposePresets[purpose].label}</option>)}
+          </select></label>
+          <p className="m3-capture-privacy">{purposePresets[effectivePurpose].privacy}</p>
+          <Button variant="text" type="button" disabled={busy || effectivePurpose === savedPurpose} onClick={() => {
+            rememberPurpose(effectivePurpose);
+            setDevicePurpose(effectivePurpose);
+            onPurposeChange?.(effectivePurpose);
+          }}>设为默认</Button>
+          <Button variant="tonal" type="button" disabled={!canSubmit} onClick={() => void runSubmit(effectivePurpose)}>按此用途交入</Button>
         </Disclosure>
       )}
       {temporaryText !== null && (
@@ -266,9 +270,9 @@ export function UnifiedCaptureSheet({
       )}
       {receipt && (
         <div className="m3-capture-receipt" role="status" aria-live="polite" data-state={receipt.state}>
-          <strong>{receipt.state === 'synced' ? '已同步' : '已存本机'}</strong>
+          <strong>{receipt.state === 'synced' ? receipt.pageCount ? `已收到 ${receipt.pageCount} 页` : '已收到原件' : receipt.recognizeOffline ? '已存本机 · 连网后识别' : '已存本机'}</strong>
           <span className="m3-capture-receipt-copy">
-            {receipt.pageCount > 1 ? `${receipt.pageCount} 页` : '1 份'}「{receipt.title}」
+            {receipt.pageCount && receipt.pageCount > 1 ? `${receipt.pageCount} 页` : '1 份'}「{receipt.title}」
             {receipt.state === 'synced' ? '已收进材料库。' : '在这台设备上，连网后自动同步，可以放心锁屏。'}
           </span>
           {receipt.note && <span className="m3-capture-receipt-note">你的原话已存：{receipt.note}</span>}
@@ -287,7 +291,7 @@ export function UnifiedCaptureSheet({
       {embedded && (
         <div className="m3-capture-footer">
           <span className="m3-capture-hint">⌘/Ctrl + Enter 提交 · 支持多页拍卷（≤{MAX_PAGES}页）</span>
-          <Button variant="filled" type="submit" loading={busy} disabled={!canSubmit}>{busy ? '正在交入…' : sealedBox ? '安全封存' : '交入'}</Button>
+          {submitButtons}
         </div>
       )}
     </form>
@@ -305,7 +309,7 @@ export function UnifiedCaptureSheet({
           {onNavigate && <Button variant="text" size="sm" disabled={busy} onClick={() => onNavigate('/intake')}>完整交入页</Button>}
           <div className="m3-capture-footer-right">
             <Button variant="text" disabled={busy} onClick={() => !busy && onClose?.()}>取消</Button>
-            <Button variant="filled" type="submit" form={formId} loading={busy} disabled={!canSubmit} trailingIcon={<Icon name="plus" />}>{busy ? '正在交入…' : sealedBox ? '安全封存' : '交入'}</Button>
+            {submitButtons}
           </div>
         </div>
       }

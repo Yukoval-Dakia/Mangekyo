@@ -59,14 +59,23 @@ export async function attachmentSources(
     .map(({ id, rev }) => storage.fact(factId(id), { mode: 'pinned', rev: rev as Revision })));
   const document = textFact && facts[1];
   const preset = document && intakeDocument(document.value).purposePreset;
-  if ((preset === 'save_only' || preset === 'learning') && facts.some(row => !row.purpose.includes('teaching') && !row.purpose.includes('all'))) return;
-  const restricted = preset === 'turn_only' || facts.some(row => row.purpose.includes('turn-only'));
-  if (restricted) {
-    if (!binding || preset !== 'turn_only') return;
-    const scope = turnOnlyPurpose(binding.id);
-    if (facts.some(row => !row.purpose.includes('turn-only') ||
-      (binding.phase === 'bind' ? row.purpose.length !== 2 : !row.purpose.includes(scope)))) return;
+  const selection = attachment.selection;
+  const once = selection?.once === true;
+  const restricted = once || preset === 'turn_only' || facts.some(row => row.purpose.includes('turn-only'));
+  if (selection) {
+    const advance = restricted && binding?.phase === 'read' ? 1 : 0;
+    if (fact.rev !== selection.materialRev + advance || textFact?.rev !== selection.intakeRev + advance) return;
   }
+  if (restricted) {
+    if (!binding || (once ? preset !== 'save_only' && preset !== undefined : preset !== 'turn_only')) return;
+    const scope = turnOnlyPurpose(binding.id);
+    if (binding.phase === 'read') {
+      if (facts.some(row => !row.purpose.includes(scope))) return;
+    } else if (once) {
+      if (!document || intakeDocument(document.value).title.startsWith('【考后封存】') || facts.some(row => !row.purpose.includes('storage') || row.purpose.includes('turn-only') ||
+          row.purpose.includes('teaching') || row.purpose.includes('all'))) return;
+    } else if (facts.some(row => !row.purpose.includes('turn-only') || row.purpose.length !== 2)) return;
+  } else if (preset === 'save_only' || facts.some(row => !row.purpose.includes('teaching') && !row.purpose.includes('all'))) return;
   // Binding appends one revision and advances the epoch on each source in the submit transaction.
   const bindingNow = restricted && binding?.phase === 'bind';
   const witnesses = facts.map(({ ref, accessEpoch }) => ({

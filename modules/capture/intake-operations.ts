@@ -28,6 +28,7 @@ import {
   retryVisionIntakeCommand,
   retryVisionIntakeInput,
   setIntakeResearchCommand,
+  enableIntakeLearningCommand, IntakeLearningConflict,
   type IntakeOriginal,
   type IntakePageOriginal,
   type IntakeRequestedExtraction,
@@ -518,7 +519,7 @@ export function projectIntakeFacts(
 
 const intakeEraseCommands = [
   captureIntakeCommand, correctIntakeCommand, completeCloudIntakeCommand, completeVisionIntakeCommand,
-  retryVisionIntakeCommand, appendIntakePagesCommand, setIntakeResearchCommand,
+  retryVisionIntakeCommand, appendIntakePagesCommand, setIntakeResearchCommand, enableIntakeLearningCommand,
 ];
 
 export function parseIntakeErasureRequest(id: string, input: Record<string, unknown>) {
@@ -635,7 +636,7 @@ export function translateIntakeVisionRetryError(error: unknown, isDenied = false
 
 export function translateIntakeResearchError(error: unknown, isDenied = false): unknown {
   return translateIntakeCommandError(error, isDenied, {
-    conflict: err => err instanceof IntakeResearchConflict ? err.message : null,
+    conflict: err => err instanceof IntakeResearchConflict || err instanceof IntakeLearningConflict ? err.message : null,
   });
 }
 
@@ -650,10 +651,11 @@ export type IntakeRoute =
   | { readonly kind: 'append-pages'; readonly id: string }
   | { readonly kind: 'correction'; readonly id: string }
   | { readonly kind: 'research-permission'; readonly id: string }
+  | { readonly kind: 'enable-learning'; readonly id: string }
   | { readonly kind: 'retry-vision'; readonly id: string }
   | { readonly kind: 'method-not-allowed'; readonly error: string };
 
-const materialPathPattern = /^\/api\/materials\/([0-9A-HJKMNP-TV-Z]{26})(?:\/(import|original|pages|correction|research-permission|retry-vision|erasure))?$/;
+const materialPathPattern = /^\/api\/materials\/([0-9A-HJKMNP-TV-Z]{26})(?:\/(import|original|pages|correction|research-permission|retry-vision|enable-learning|erasure))?$/;
 const materialPageOriginalPattern = /^\/api\/materials\/([0-9A-HJKMNP-TV-Z]{26})\/pages\/([1-9]\d*)\/original$/;
 
 const materialActions = {
@@ -663,6 +665,7 @@ const materialActions = {
   pages: { method: 'POST', kind: 'append-pages', denied: '续拍加页只接受提交。' },
   correction: { method: 'POST', kind: 'correction', denied: '更正只接受提交。' },
   'research-permission': { method: 'PUT', kind: 'research-permission', denied: '这个入口只接受用途设置。' },
+  'enable-learning': { method: 'POST', kind: 'enable-learning', denied: '学习用途只接受提交。' },
   'retry-vision': { method: 'POST', kind: 'retry-vision', denied: '视觉重识别只接受提交。' },
 } as const;
 
@@ -751,6 +754,8 @@ export type IntakeHttpAdapter<Bytes extends Uint8Array> = {
     },
   ) => Promise<unknown>;
   readonly correct: (input: IntakeCorrectInput) => Promise<unknown>;
+  readonly enableLearning?: (id: string, input: unknown) => Promise<unknown>;
+  readonly visionRecipient?: string;
   readonly setResearch: (id: string, input: unknown) => Promise<unknown>;
   readonly retryVision?: (input: IntakeRetryVisionInput) => Promise<unknown>;
 };
@@ -783,7 +788,7 @@ export async function dispatchIntakeHttp<Bytes extends Uint8Array>(
     return {
       kind: 'json', status: 200,
       body: vision === undefined ? { mineru: adapter.mineruEnabled() }
-        : { mineru: adapter.mineruEnabled(), visionOcr: vision },
+        : { mineru: adapter.mineruEnabled(), visionOcr: vision, ...(adapter.visionRecipient ? { visionRecipient: adapter.visionRecipient } : {}) },
     };
   }
   const rawContentType = typeof adapter.headers['content-type'] === 'string' ? adapter.headers['content-type'] : '';
@@ -894,6 +899,14 @@ export async function dispatchIntakeHttp<Bytes extends Uint8Array>(
       }) };
     } catch (error) {
       return fail(error, '更正未能保存。', { syntaxMessage: '更正请求格式无效。' });
+    }
+  }
+  if (route.kind === 'enable-learning') {
+    try {
+      if (!adapter.enableLearning) throw new RequestError(404, '找不到这份原件。');
+      return { kind: 'json', status: 200, body: await adapter.enableLearning(route.id, await readJson(4096)) };
+    } catch (error) {
+      return fail(error, '原件用途未能更新。', { syntaxMessage: '用途请求格式无效。' });
     }
   }
   if (route.kind === 'retry-vision') {

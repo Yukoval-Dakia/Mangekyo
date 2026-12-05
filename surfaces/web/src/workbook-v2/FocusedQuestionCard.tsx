@@ -982,10 +982,7 @@ export function FocusedQuestionCard({
                 disabled={Boolean(disabled) || !onAssessmentConsent}
                 onChange={(event) => onAssessmentConsent?.(event.currentTarget.checked)}
               />
-              <span>
-                允许把本题的<strong>题面与公共阅读材料、评分标准（rubric）、我的作答与手写附件</strong>一并发送给批改模型进行正式评分。
-                {disabled ? '本次作答已冻结，授权不可再更改。' : '不勾选则本题只记录作答，不进行模型评分。'}
-              </span>
+              <span>{disabled ? '模型批改：' + (assessmentConsent ? '已选择' : '未选择') : '若交卷时选择模型批改，包含本题'}</span>
             </label>
           )}
 

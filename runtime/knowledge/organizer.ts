@@ -18,9 +18,10 @@ import {
   todaySettings, visibleIntakeRepractice,
 } from '../../modules/activity/today-values.ts';
 import { studyRecordType, studyTurnType, submitOfflinePack } from '../../modules/activity/values.ts';
+import { readFrozenWorkbookRecord } from '../../modules/activity/workbook-bank.ts';
 import { workbookCorrectionType } from '../../modules/activity/workbook-correction.ts';
-import { workbookAttemptType, workbookPaperType, workbookRubricAssessmentType } from '../../modules/activity/workbook-values.ts';
-import { intakeFactType } from '../../modules/capture/intake-values.ts';
+import { workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, workbookRubricAssessmentType, WorkbookSourceMismatch } from '../../modules/activity/workbook-values.ts';
+import { intakeDocument, intakeFactType } from '../../modules/capture/intake-values.ts';
 import { captureSourceType, sourceEnvelope } from '../../modules/capture/source.ts';
 import { retrievalContentOrder, retrieveStudioContext } from '../../modules/companion/studio-retrieval.ts';
 import { readVocabPracticeWords, type MemorizeCognitionDerive } from '../../modules/learner/memorize-read.ts';
@@ -30,7 +31,7 @@ import { collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '
 import { completeVocabRehearsal, nextVocabRehearsal, vocabRehearsalForDay, vocabRehearsalRef } from '../../modules/learner/vocab-rehearsal.ts';
 import { projectFaultMicrocardDrips, type FaultMicrocardDripProposal } from '../../modules/plan/asymmetric-recipe.ts';
 import { applyCampaignPhaseGate } from '../../modules/plan/campaign-arc.ts';
-import { projectPostExamAutopsy } from '../../modules/plan/campaign-and-micro.ts';
+import { projectPostExamAutopsy, type PostExamReturnReceipt, type PostExamAutopsyInput } from '../../modules/plan/campaign-and-micro.ts';
 import saveRule from '../../modules/plan/commands/save-rule.ts';
 import setGoalStatus from '../../modules/plan/commands/set-goal-status.ts';
 import { conceptVisualEnhancementFor } from '../../modules/plan/concept-visual.ts';
@@ -218,12 +219,14 @@ export function openOrganizer(
       let goal: { id: string; rev: number; text: string | null; status: GoalStatus } | null = null;
       const rules: { id: string; rev: Revision; data: PlanRule }[] = [];
       const rawMode = params.get('mode');
+      const reducedPressure = params.get('reducedPressure') === '1';
       const explicitProbeOptIn = params.get('probe') === '1' || params.get('explicitProbeOptIn') === '1';
       let hostView: TodayHostView | undefined;
       let c5Signals: TodayC5Signals | undefined;
       let todayContextMeta: { readonly digest: string; readonly omissions: readonly unknown[]; readonly activeRefusalCount: number; readonly activePreferenceCount: number; readonly totalEstimatedTokens: number } | undefined;
       let tomorrowCandidates: Parameters<typeof todayDeriver.derive>[0]['candidates'] = [];
-      const returnReceipts: { materialId: string; returnedAt: string; teachingAuthorized: boolean }[] = [];
+      const returnReceipts: PostExamReturnReceipt[] = [];
+      const examCorrections: NonNullable<PostExamAutopsyInput['corrections']>[number][] = [];
       let faultMicrocardDrips: readonly FaultMicrocardDripProposal[] = [];
       let stableExamTopics: readonly string[] = [];
       const previousCompletions: { submittedAt: string; title: string }[] = [];
@@ -277,14 +280,28 @@ export function openOrganizer(
               if (at !== undefined && at > (latestActivityAt ?? '')) latestActivityAt = at;
             }
             if (fact.type !== planRuleType && fact.type !== studyRecordType) pendingFacts.push(fact);
+          }
+
+          const materials = new Map(pendingFacts.filter(fact => fact.type === materialType).map(fact => [String(fact.ref.id), fact]));
+          const teaching = (fact: FactSnapshot) => fact.purpose.includes('teaching') || fact.purpose.includes('all');
+          for (const fact of pendingFacts) {
             if (fact.type === captureSourceType) {
-              try {
-                const envelope = sourceEnvelope(fact.value);
-                const returnedAt = envelope.recordedAt ?? envelope.occurredAt;
-                if ((envelope.kind === 'paper-return' || envelope.unit.title.startsWith('【考后封存】')) && returnedAt)
-                  returnReceipts.push({ materialId: fact.ref.id, returnedAt,
-                    teachingAuthorized: fact.purpose.includes('teaching') || fact.purpose.includes('all') });
-              } catch { /* unreadable envelope: never derive exposure from it */ }
+              let source: ReturnType<typeof sourceEnvelope>;
+              try { source = sourceEnvelope(fact.value); } catch { continue; }
+              const returnedAt = source.recordedAt ?? source.occurredAt;
+              if (source.kind === 'paper-return' && returnedAt && source.originals.length === 1 && source.originals[0]?.blobRef === fact.ref.id) {
+                returnReceipts.push({ materialId: fact.ref.id, returnedAt, teachingAuthorized: teaching(fact),
+                  originalHref: '/api/materials/' + encodeURIComponent(fact.ref.id) + '/original' });
+              }
+            } else if (fact.type === intakeFactType) {
+              const document = intakeDocument(fact.value);
+              const material = materials.get(document.materialId);
+              const savedAt = material && textMaterial(material.value).savedAt;
+              if (material && savedAt && document.title.startsWith('【考后封存】')) {
+                returnReceipts.push({ materialId: document.materialId, returnedAt: savedAt,
+                  teachingAuthorized: teaching(fact) && teaching(material),
+                  originalHref: '/materials/saved/' + encodeURIComponent(document.materialId) });
+              }
             }
           }
 
@@ -312,6 +329,29 @@ export function openOrganizer(
           const pendingCorrections = paused ? [] : [...projectPendingCorrectionCandidates(await collectPendingCorrectionSources(pendingFacts, await allAssessments(tx), host.read(tx, storagePurpose))), ...captures!.pending];
           const freshSources = captures?.freshSources ?? [];
           const visibleIntakePapers = paused ? new Set<string>() : await visibleIntakeRepractice(pendingFacts, read);
+          const returnedMaterials = new Set(returnReceipts.filter(receipt => receipt.teachingAuthorized).map(receipt => receipt.materialId));
+          const paperById = new Map(papers.map(fact => [String(fact.ref.id), fact]));
+          const attemptsById = new Map(pendingFacts.filter(fact => fact.type === workbookAttemptType).map(fact => [String(fact.ref.id), fact]));
+          for (const candidate of pendingCorrections) {
+            const correction = 'pendingCorrection' in candidate ? candidate.pendingCorrection : undefined;
+            const paper = candidate.open?.kind === 'activity' ? paperById.get(candidate.open.id) : undefined;
+            const item = correction?.itemIds[0];
+            if (!paper || !correction || !item || !teaching(paper)) continue;
+            const materialId = workbookPaper(paper.value).materialId;
+            const attempt = attemptsById.get(correction.attemptId);
+            if (!materialId || !returnedMaterials.has(materialId) || !attempt ||
+              workbookAttempt(attempt.value).paper.materialId !== materialId) continue;
+            const available = await readable(async () => {
+              await readFrozenWorkbookRecord(read, attempt);
+              return true;
+            }).catch(error => {
+              if (error instanceof WorkbookSourceMismatch) return false;
+              throw error;
+            });
+            if (!available) continue;
+            const query = new URLSearchParams({ from: '/today', attempt: correction.attemptId, item });
+            examCorrections.push({ materialId, title: candidate.title, href: '/papers/' + paper.ref.id + '?' + query });
+          }
           const gatheredRules = rules.map(r => r.data);
           const taper = deriveExamTaper(gatheredRules, day);
           if (taper?.stage === 'quiet' && !paused) stableExamTopics = stableExamAssetTopics(taper, graphSources);
@@ -408,6 +448,7 @@ export function openOrganizer(
             includeBuiltinPacks,
             lastCompletedByTrack,
             explicitProbeOptIn,
+            reducedPressure,
             ...(c5Signals ? { c5Signals } : {}),
             roamMode: roamState.active,
             constraints: { budget_min: null, locks: [], deadlines: [] },
@@ -421,18 +462,9 @@ export function openOrganizer(
       if (outcome.kind !== 'value') throw new Error(outcome.reason);
       if (!hostView) throw new Error('今天的活动视图未就绪。');
       const { campaignState, reentryPlan, asymmetricRecipe } = hostView;
-      // Two-clock post-exam autopsy: read-only projection over capture receipts. Clock one
-      // is the exam calendar date (plan rules); clock two is the learner-reported
-      // paper-return timestamp on the source envelope. save_only stays zero-exposure.
-      const examDates = [...new Map(rules.map((r) => r.data)
-        .filter((rule) => rule.kind === 'exam')
-        .map((rule) => [(rule as { date: string }).date, { date: (rule as { date: string }).date, ref: `exam:${(rule as { date: string }).date}` }] as const)).values()];
-      const firstCorrection = input.candidates.find((c) => c.pendingCorrection);
+      const examDates = rules.flatMap(({ id, data }) => data.kind === 'exam' ? [{ date: data.date, ref: id }] : []);
       const postExamAutopsy = paused ? null : projectPostExamAutopsy({
-        now: restSettings.now, timeZone: restSettings.timeZone, examDates, receipts: returnReceipts,
-        approvedCorrection: firstCorrection
-          ? { id: firstCorrection.id, title: firstCorrection.title, minutes: firstCorrection.minutes, open: firstCorrection.open }
-          : null,
+        now: restSettings.now, timeZone: restSettings.timeZone, examDates, receipts: returnReceipts, corrections: examCorrections,
       });
       const taper = outcome.value.examTaper;
       const asymmetricAllocation = projectTodayTrackAllocation(

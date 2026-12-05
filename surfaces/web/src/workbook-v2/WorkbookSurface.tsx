@@ -33,10 +33,11 @@ import { ExamTimeValueBar } from './ExamTimeValueBar.tsx';
 import { DualBacktraceDrawer } from './DualBacktraceDrawer.tsx';
 import { MistakeVariantBar } from './MistakeVariantBar.tsx';
 import { ReadingWorkspace, readingGroupOf, type MaterialFocus } from './ReadingWorkspace.tsx';
-import { PreSubmitCheckCard } from './PreSubmitCheckCard.tsx';
 import { PdfExportButton } from './PdfExportReturnControls.tsx';
 import { AdversarialPracticeCard } from '../adversarial-practice.tsx';
 import { Banner, Button, Chip, Disclosure, EmptyState, FloatingToolbar, LoadingIndicator } from '../ui';
+
+type WorkbookSitting = SittingDraft & { assessmentExcludedIds?: string[] };
 
 export function WorkbookSurface({
   paperId,
@@ -63,15 +64,16 @@ export function WorkbookSurface({
   const [loadError, setLoadError] = useState('');
   const [loadVersion, setLoadVersion] = useState(0);
   const [index, setIndex] = useState(0);
-  const [sitting, setSitting] = useState<SittingDraft | null>(null);
+  const [sitting, setSitting] = useState<WorkbookSitting | null>(null);
   const [draftError, setDraftError] = useState('');
   const [checkingDraft, setCheckingDraft] = useState(true);
   const [attachmentWarning, setAttachmentWarning] = useState(false);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
-  const [confirmingBlanks, setConfirmingBlanks] = useState(false);
-  const [preSubmit, setPreSubmit] = useState<readonly PreSubmitPitfall[] | null>(null);
+  const [confirmingSubmit, setConfirmingSubmit] = useState(false);
+  const [preSubmit, setPreSubmit] = useState<readonly PreSubmitPitfall[]>([]);
   const checkSnapshot = useRef<ReadonlyMap<string, string> | null>(null);
   const [preSubmitLoading, setPreSubmitLoading] = useState(false);
+  const [preSubmitUnavailable, setPreSubmitUnavailable] = useState(false);
   const [materialFocus, setMaterialFocus] = useState<MaterialFocus | null>(null);
   const [openedHints, setOpenedHints] = useState<Record<string, OpenedHintState>>({});
   const [savedTakeaways, setSavedTakeaways] = useState<Record<string, SavedTakeawayState | null>>({});
@@ -88,11 +90,11 @@ export function WorkbookSurface({
   const [backtraceOpen, setBacktraceOpen] = useState(false);
 
   const savedRaw = useRef<string | null>(null);
-  const pendingDraftRef = useRef<{ paperId: string; draft: SittingDraft } | null>(null);
+  const pendingDraftRef = useRef<{ paperId: string; draft: WorkbookSitting } | null>(null);
   const draftTimerRef = useRef<number | null>(null);
   const submitLock = useRef(false);
   const reviewHeading = useRef<HTMLHeadingElement>(null);
-  const blankConfirmation = useRef<HTMLDivElement>(null);
+  const submitConfirmation = useRef<HTMLDivElement>(null);
   const navRef = useRef<HTMLDivElement>(null);
   const justSubmitted = useRef(false);
   const activePaperIdRef = useRef(paperId);
@@ -180,7 +182,7 @@ export function WorkbookSurface({
     pendingDraftRef.current = null;
   }, []);
 
-  const commitDraft = useCallback((targetPaperId: string, next: SittingDraft) => {
+  const commitDraft = useCallback((targetPaperId: string, next: WorkbookSitting) => {
     try {
       savedRaw.current = writeDraft(targetPaperId, savedRaw.current, next);
       setDraftError('');
@@ -215,7 +217,7 @@ export function WorkbookSurface({
     setAttachmentWarning(false);
     setConfirmingDiscard(false);
     setDraftError('');
-    setConfirmingBlanks(false);
+    setConfirmingSubmit(false);
     setFocusItemId(null);
     setBacktraceOpen(false);
     attachments.resetAll();
@@ -315,7 +317,7 @@ export function WorkbookSurface({
     setAttachmentWarning(false);
     setConfirmingDiscard(false);
     setIndex(0);
-    setConfirmingBlanks(false);
+    setConfirmingSubmit(false);
     attachments.resetAll();
     setDraftError('隐私记录已更新，原草稿已清除。');
   }, [deletionGeneration, paperId, sitting, attachments.resetAll, clearPendingDraft]);
@@ -331,7 +333,7 @@ export function WorkbookSurface({
     return () => window.removeEventListener('storage', changed);
   }, [paperId, clearPendingDraft]);
 
-  const saveSitting = useCallback((next: SittingDraft, immediate = false) => {
+  const saveSitting = useCallback((next: WorkbookSitting, immediate = false) => {
     if (immediate) {
       clearPendingDraft();
       if (!commitDraft(paperId, next)) return false;
@@ -345,7 +347,7 @@ export function WorkbookSurface({
     return true;
   }, [paperId, clearPendingDraft, commitDraft, flushDraft]);
 
-  const newSitting = useCallback((focusIds: string[] = []): SittingDraft | null => {
+  const newSitting = useCallback((focusIds: string[] = []): WorkbookSitting | null => {
     if (!watermark.ready || !paper) return null;
     try {
       return { requestId: submissionId(), revision: paper.revision ?? null, items: {}, focusIds, flaggedIds: [], currentId: null, frozen: false, consentedIds: [] };
@@ -401,12 +403,16 @@ export function WorkbookSurface({
     saveSitting({ ...currentSitting, flaggedIds, currentId: itemId });
   };
 
-  const setAssessmentConsent = (itemId: string, consented: boolean) => {
+  const modelGradingItems = questions.filter(q => answered.has(q.id) && q.kind === 'bank' && q.requiresAssessmentConsent);
+  const gradingExceptions = Array.isArray(sitting?.assessmentExcludedIds) ? sitting.assessmentExcludedIds : [];
+  const modelGradingIds = modelGradingItems.filter(q => !gradingExceptions.includes(q.id)).map(q => q.id);
+
+  const includeInModelGrading = (itemId: string, included: boolean) => {
     const currentSitting = sitting ?? newSitting();
     if (!currentSitting || currentSitting.frozen || submitLock.current) return;
-    const ids = new Set(currentSitting.consentedIds ?? []);
-    if (consented) ids.add(itemId); else ids.delete(itemId);
-    saveSitting({ ...currentSitting, consentedIds: [...ids] });
+    const ids = new Set(gradingExceptions);
+    if (included) ids.delete(itemId); else ids.add(itemId);
+    saveSitting({ ...currentSitting, assessmentExcludedIds: [...ids] });
   };
 
   const go = useCallback((next: number, focus = false) => {
@@ -440,11 +446,11 @@ export function WorkbookSurface({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [go, index, total]);
 
-  const submit = useCallback(async () => {
+  const submit = useCallback(async (gradeWithModel = false) => {
     if (!paper || paper.id !== paperId || !watermark.ready || attachments.lock.locked || submitLock.current || submittedAttempt || attachmentWarning) return;
     if (!sitting?.frozen && !answered.size) return;
     if (!flushDraft()) return;
-    const active = readDraft(savedRaw.current, paper);
+    const active: WorkbookSitting | null = readDraft(savedRaw.current, paper);
     if (!active || active.requestId !== sitting?.requestId || draftRaw(paperId) !== savedRaw.current || !sameGeneration(active.requestId)) return;
     if (!active.frozen) {
       const incomplete = questions.findIndex(question => question.kind === 'bank' &&
@@ -457,7 +463,8 @@ export function WorkbookSurface({
         return;
       }
     }
-    if (!active.frozen && !saveSitting({ ...active, frozen: true }, true)) return;
+    const consentedIds = gradeWithModel ? modelGradingIds : [];
+    if (!active.frozen && !saveSitting({ ...active, consentedIds, frozen: true }, true)) return;
     const frozenRaw = savedRaw.current;
     const isCurrentSitting = () => activePaperIdRef.current === paperId && draftRaw(paperId) === frozenRaw && sameGeneration(active.requestId);
     submitLock.current = true;
@@ -484,7 +491,7 @@ export function WorkbookSurface({
         if (done.length) questionAttachments[question.id] = done;
       }
       const requiresConsent = questions.filter(q => q.kind === 'bank' && q.requiresAssessmentConsent === true).map(q => q.id);
-      const consented = new Set(active.consentedIds ?? []);
+      const consented = new Set(consentedIds);
       const snapshot = checkSnapshot.current;
       const preSubmitRevisions = snapshot && paper.revision !== undefined
         ? questions.flatMap((question) => {
@@ -528,7 +535,7 @@ export function WorkbookSurface({
       setSubmittedAttempt(received);
       setPaper(next);
       setIndex(0);
-      setConfirmingBlanks(false);
+      setConfirmingSubmit(false);
       attachments.resetAll();
     } catch (caught: unknown) {
       if (!isCurrentSitting()) return;
@@ -561,50 +568,46 @@ export function WorkbookSurface({
       submitLock.current = false;
       setBusy(false);
     }
-  }, [paper, watermark.ready, attachments, submittedAttempt, attachmentWarning, sitting, saveSitting, flushDraft, questions, paperId, answered.size]);
+  }, [paper, watermark.ready, attachments, submittedAttempt, attachmentWarning, sitting, saveSitting, flushDraft, questions, paperId, answered.size, modelGradingIds]);
 
-  const completeCheck = useRef<(requestId: string, pitfalls: readonly PreSubmitPitfall[], failure?: unknown) => void>(() => {});
-  const pendingCheck = useRef<object | null>(null);
+  const pendingCheck = useRef<AbortController | null>(null);
   useEffect(() => {
-    setPreSubmit(null);
+    setConfirmingSubmit(false);
+    setPreSubmit([]);
     setPreSubmitLoading(false);
     checkSnapshot.current = null;
-    return () => { pendingCheck.current = null; };
+    return () => { pendingCheck.current?.abort(); };
   }, [paperId, sitting?.requestId, submittedAttempt?.id]);
 
-  completeCheck.current = (requestId, pitfalls, failure) => {
+  function closeSubmitCard() {
+    pendingCheck.current?.abort();
+    pendingCheck.current = null;
     setPreSubmitLoading(false);
-    if (sitting?.requestId !== requestId || sitting.frozen || !answered.size || submittedAttempt) return;
-    if (!pitfalls.length) {
-      if (failure && !(failure instanceof ApiError && failure.status === 404)) {
-        setActionError(failure instanceof Error ? failure.message : '交卷前自检暂时不可用，可直接交卷。');
-      }
-      proceedToSubmit();
-      return;
-    }
-    checkSnapshot.current ??= new Map(questions.map(question => [question.id, items[question.id]?.answer ?? '']));
-    setPreSubmit(pitfalls);
-  };
-
-  async function beginSubmit() {
-    if (sitting?.frozen) { void submit(); return; }
-    if (!sitting || !answered.size || busy || confirmingBlanks || pendingCheck.current || preSubmit) return;
-    const ticket = {};
-    pendingCheck.current = ticket;
-    setPreSubmitLoading(true);
-    setError('');
-    const finish = (pitfalls: readonly PreSubmitPitfall[], failure?: unknown) => {
-      if (pendingCheck.current !== ticket || paperId !== activePaperIdRef.current) return;
-      pendingCheck.current = null;
-      completeCheck.current(sitting.requestId, pitfalls, failure);
-    };
-    await loadPreSubmitPitfalls(paperId).then(pitfalls => finish(pitfalls), failure => finish([], failure));
+    setConfirmingSubmit(false);
   }
 
-  function proceedToSubmit() {
-    setPreSubmit(null);
-    if (answered.size < total) setConfirmingBlanks(true);
-    else void submit();
+  function beginSubmit() {
+    if (sitting?.frozen) { void submit(); return; }
+    if (!sitting || !answered.size || busy || confirmingSubmit) return;
+    const controller = new AbortController();
+    pendingCheck.current = controller;
+    setConfirmingSubmit(true);
+    setPreSubmit([]);
+    setPreSubmitLoading(true);
+    setPreSubmitUnavailable(false);
+    setError('');
+    setActionError('');
+    const initialAnswers = new Map(questions.map(question => [question.id, items[question.id]?.answer ?? '']));
+    const finish = (pitfalls: readonly PreSubmitPitfall[], failed = false) => {
+      if (controller.signal.aborted || paperId !== activePaperIdRef.current) return;
+      pendingCheck.current = null;
+      if (pitfalls.length) checkSnapshot.current ??= initialAnswers;
+      setPreSubmit(pitfalls);
+      setPreSubmitLoading(false);
+      if (failed) setPreSubmitUnavailable(true);
+    };
+    void loadPreSubmitPitfalls(paperId, controller.signal).then(pitfalls => finish(pitfalls),
+      failure => finish([], !(failure instanceof ApiError && failure.status === 404)));
   }
 
   function startRedo(focusIds: string[]) {
@@ -719,10 +722,10 @@ export function WorkbookSurface({
   }, [submittedAttempt, correctingItem, paperId, refreshPaper]);
 
   useEffect(() => {
-    if (!confirmingBlanks) return;
-    blankConfirmation.current?.focus();
-    blankConfirmation.current?.scrollIntoView({ block: 'center' });
-  }, [confirmingBlanks]);
+    if (!confirmingSubmit) return;
+    submitConfirmation.current?.focus();
+    submitConfirmation.current?.scrollIntoView({ block: 'center' });
+  }, [confirmingSubmit]);
 
   useEffect(() => {
     if (!submittedAttempt || !justSubmitted.current) return;
@@ -772,9 +775,9 @@ export function WorkbookSurface({
     return (
       <div className="wbv2">
         <EmptyState
-          title="暂时无法打开试卷"
+          title={singleQuestionOnly ? '题目暂时打不开' : '暂时无法打开试卷'}
           description={loadError}
-          action={<Button variant="tonal" onClick={() => setLoadVersion((v) => v + 1)}>重新打开</Button>}
+          action={<Button variant="tonal" onClick={() => setLoadVersion((v) => v + 1)}>{singleQuestionOnly ? '重试' : '重新打开'}</Button>}
         />
       </div>
     );
@@ -805,8 +808,8 @@ export function WorkbookSurface({
       submitted={false}
       onCite={onCiteToCompanion}
       hideSharedMaterial={readingGroup !== null}
-      assessmentConsent={(sitting?.consentedIds ?? []).includes(current.id)}
-      onAssessmentConsent={(value) => setAssessmentConsent(current.id, value)}
+      assessmentConsent={sitting?.frozen ? sitting.consentedIds?.includes(current.id) === true : !gradingExceptions.includes(current.id)}
+      onAssessmentConsent={(value) => includeInModelGrading(current.id, value)}
     />
   ) : null;
 
@@ -924,7 +927,7 @@ export function WorkbookSurface({
             </div>
             <div className="wbv2-head-actions">
               {paper.attempts?.[0] && (
-                <Button variant="text" size="sm" disabled={busy || confirmingBlanks}
+                <Button variant="text" size="sm" disabled={busy || confirmingSubmit}
                   onClick={() => { if (paper.attempts?.[0]) selectAttempt(paper.attempts[0]); }}>
                   上次作答
                 </Button>
@@ -1005,7 +1008,7 @@ export function WorkbookSurface({
       )}
 
       {draftError && (
-        <Banner tone="danger" action={<Button variant="text" size="sm" onClick={() => setLoadVersion((v) => v + 1)}>重新打开</Button>}>
+        <Banner tone="danger" action={<Button variant="text" size="sm" onClick={() => setLoadVersion((v) => v + 1)}>{singleQuestionOnly ? '重试' : '重新打开'}</Button>}>
           {draftError}
         </Banner>
       )}
@@ -1196,25 +1199,32 @@ export function WorkbookSurface({
         </>
       )}
 
-      {preSubmit && !submittedAttempt && (
-        <PreSubmitCheckCard
-          pitfalls={preSubmit}
-          onAnchor={(itemId) => { jumpToQuestion(itemId); }}
-          onContinue={() => setPreSubmit(null)}
-          onConfirm={proceedToSubmit}
-        />
-      )}
-
-      {confirmingBlanks && (
-        <div className="wbv2-confirm" role="group" aria-label="确认交卷" tabIndex={-1} ref={blankConfirmation}>
-          <p>还有 {total - answered.size} 题未答，确认现在交卷吗？</p>
+      {confirmingSubmit && !submittedAttempt && (
+        <div className="wbv2-confirm" role="group" aria-label="确认交卷" tabIndex={-1} ref={submitConfirmation}>
+          {answered.size < total && <p>还有 {total - answered.size} 题留空。</p>}
+          {(preSubmitLoading || preSubmitUnavailable) && <p role="status">{preSubmitLoading ? '正在自检，可以现在交卷。' : '这次自检暂时不可用，仍可交卷。'}</p>}
+          {preSubmit.length > 0 && <ul>{preSubmit.map(pitfall => (
+            <li key={pitfall.text}>{pitfall.text}{' '}
+              {pitfall.anchors.map(anchor => <Button key={anchor.itemId} variant="text" size="sm"
+                onClick={() => { closeSubmitCard(); jumpToQuestion(anchor.itemId); }}>第 {anchor.number} 题</Button>)}
+            </li>
+          ))}</ul>}
+          {modelGradingIds.length > 0 ? <p>模型批改会把 {modelGradingIds.length} 道已选题的题目、共用阅读材料、
+            评分要求、你的作答和手写图发给{assessmentSettings?.model ? ` ${assessmentSettings.model} ` : '已选模型'}。
+            选择「只保存作答」时，这些题只记录答案。</p>
+            : modelGradingItems.length > 0 && <p>这些题会只保存作答。</p>}
           <div className="wbv2-confirm-actions">
-            <Button variant="filled" size="sm" onClick={() => { setConfirmingBlanks(false); void submit(); }}>交卷并查看反馈</Button>
+            {modelGradingIds.length > 0 && <Button variant="filled" size="sm" disabled={submissionBlocked}
+              onClick={() => { closeSubmitCard(); void submit(true); }}>交卷并请已选模型批改</Button>}
+            <Button variant={modelGradingIds.length ? 'tonal' : 'filled'} size="sm" disabled={submissionBlocked}
+              onClick={() => { closeSubmitCard(); void submit(); }}>
+              {modelGradingItems.length ? '只保存作答' : preSubmitLoading ? '直接交卷' : answered.size < total ? '交已做部分' : '交卷'}
+            </Button>
             <Button variant="text" size="sm" onClick={() => {
-              setConfirmingBlanks(false);
-              const blank = questions.find((q) => !answered.has(q.id));
+              closeSubmitCard();
+              const blank = questions.find(q => !answered.has(q.id));
               if (blank) jumpToQuestion(blank.id);
-            }}>继续作答</Button>
+            }}>回去看</Button>
           </div>
         </div>
       )}
@@ -1263,11 +1273,11 @@ export function WorkbookSurface({
             )}
             <Button
               variant="filled"
-              loading={busy || preSubmitLoading}
-              disabled={submissionBlocked || confirmingBlanks || preSubmitLoading}
+              loading={busy}
+              disabled={submissionBlocked || confirmingSubmit}
               onClick={beginSubmit}
             >
-              {busy ? '交卷中…' : preSubmitLoading ? '正在自检…' : sitting?.frozen ? '重试交卷' : '交卷'}
+              {busy ? '交卷中…' : sitting?.frozen ? '重试交卷' : '交卷'}
             </Button>
           </FloatingToolbar>
         </div>

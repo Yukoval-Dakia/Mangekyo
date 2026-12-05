@@ -1,0 +1,44 @@
+import { defineCommand, stableId } from '@mangekyo/kernel';
+import {
+  enableIntakeLearningCommand, intakeDocument, intakeDocumentPages, intakeFactType, intakeLearningInput, IntakeLearningConflict,
+  intakePurposes, intakeResearchPurpose, materialType, pendingVisionExtraction,
+} from '../intake-values.ts';
+
+import { visionOcrSupports } from '../vision-paper-ocr.ts';
+
+export default defineCommand({
+  type: enableIntakeLearningCommand,
+  destructive: true,
+  schema: { parse: intakeLearningInput },
+  async write(ctx, input) {
+    const material = await ctx.read.fact(input.materialId, { mode: 'following' });
+    const fact = await ctx.read.fact(input.intakeId, { mode: 'following' });
+    if (material.type !== materialType || fact.type !== intakeFactType || fact.ref.rev !== input.expectedRev ||
+        fact.ref.id !== stableId('intake-document', material.ref.id))
+      throw new IntakeLearningConflict('原件版本已变更，请刷新后重试。');
+    const doc = intakeDocument(fact.value);
+    if (doc.materialId !== material.ref.id || doc.title.startsWith('【考后封存】') ||
+        (doc.purposePreset !== undefined && doc.purposePreset !== 'save_only'))
+      throw new IntakeLearningConflict('当前原件无法从仅保存切换到学习用途。');
+
+    if (input.phase === 'activate') {
+      if ([material, fact].some(source => !source.purpose.includes('teaching')))
+        throw new IntakeLearningConflict('学习用途未确认，请刷新后重试。');
+      const media = doc.original.mediaType;
+      const queue = !doc.extraction.text.trim() && !doc.extraction.drafts && !doc.extraction.paperProcess?.length &&
+        (media === 'application/pdf' || visionOcrSupports(media));
+      const pages = intakeDocumentPages(doc).length;
+      return [{
+        kind: 'correct', id: fact.ref.id, expectedRev: fact.ref.rev,
+        data: { ...doc, purposePreset: 'learning', ...(queue ? {
+          requestedExtraction: 'vision_llm', extraction: pendingVisionExtraction('queued', pages > 1 ? { pageCount: pages } : undefined),
+        } : {}) },
+      }];
+    }
+    const purposes = intakePurposes('learning');
+    return [material, fact].map(source => ({
+      kind: 'set_purpose' as const, id: source.ref.id, expectedRev: source.ref.rev,
+      purpose: [...new Set([...source.purpose, ...purposes.filter(use => source === fact || use !== intakeResearchPurpose)])],
+    }));
+  },
+});

@@ -13,17 +13,25 @@ export default defineCommand({
     const mode = { mode: 'following' } as const;
     const material = await ctx.read.fact(attachment.id, mode);
     const source = await ctx.read.fact(factId(stableId('intake-document', attachment.id)), mode);
-    if (material.type !== materialType || source.type !== intakeFactType ||
-        [material, source].some(fact => !fact.purpose.includes('turn-only') || fact.purpose.length !== 2 ||
-          !fact.purpose.includes(storagePurpose))) {
-      throw new Error('仅本轮材料已绑定其他回合，或原件已不可用。');
-    }
+    if (material.type !== materialType || source.type !== intakeFactType)
+      throw new Error('原件已不可用。');
     const doc = intakeDocument(source.value);
-    if (doc.purposePreset !== 'turn_only' || doc.materialId !== attachment.id || doc.title !== attachment.title ||
-        !doc.extraction.text.includes(attachment.text)) throw new Error('选段与原件不匹配。');
+    const selection = attachment.selection;
+    const once = selection?.once === true;
+    const facts = [material, source];
+    if (selection && (material.ref.rev !== selection.materialRev || source.ref.rev !== selection.intakeRev))
+      throw new Error('原件版本已变化，请重新选段。');
+    const validPurpose = once
+      ? (doc.purposePreset === 'save_only' || doc.purposePreset === undefined) &&
+        !doc.title.startsWith('【考后封存】') && facts.every(fact => fact.purpose.includes(storagePurpose) &&
+          !fact.purpose.some(use => ['teaching', 'all', 'turn-only'].includes(use)))
+      : doc.purposePreset === 'turn_only' && facts.every(fact => fact.purpose.length === 2 &&
+        fact.purpose.includes('turn-only') && fact.purpose.includes(storagePurpose));
+    if (!validPurpose || doc.materialId !== attachment.id || doc.title !== attachment.title ||
+        !doc.extraction.text.includes(attachment.text)) throw new Error('选段与原件或本轮授权不匹配。');
     const scope = turnOnlyPurpose(id);
     return [
-      ...[material, source].map(fact => ({
+      ...facts.map(fact => ({
         kind: 'set_purpose' as const, id: fact.ref.id, expectedRev: fact.ref.rev,
         purpose: [...fact.purpose, scope], scopedPurpose: scope,
       })),

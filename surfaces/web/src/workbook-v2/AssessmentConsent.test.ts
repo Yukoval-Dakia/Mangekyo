@@ -14,19 +14,19 @@ it('sends only the explicitly consented bank item ids', () => {
   expect(assessmentConsentFor(['q1', 'q2'], new Set(['q1', 'q2']))).toEqual(['q1','q2']);
 });
 
-it('renders an explicit opt-in checkbox naming everything that leaves the device, and locks it once frozen', () => {
+it('renders a per-question grading choice and locks it once frozen', () => {
   const render = (props: Partial<Parameters<typeof FocusedQuestionCard>[0]>) => renderToStaticMarkup(createElement(FocusedQuestionCard, {
     paperId: 'p', index: 0, total: 1, question: bank, answer: '', onAnswer: () => {}, submitted: false, ...props,
   }));
   const unchecked = render({ assessmentConsent: false, onAssessmentConsent: () => {} });
   expect(unchecked).toContain('type="checkbox"');
   expect(unchecked).not.toMatch(/type="checkbox"[^>]*checked/);
-  for (const word of ['题面与公共阅读材料', '评分标准', '我的作答', '手写附件']) expect(unchecked).toContain(word);
+  expect(unchecked).toContain('若交卷时选择模型批改，包含本题');
   const checked = render({ assessmentConsent: true, onAssessmentConsent: () => {} });
   expect(checked).toMatch(/type="checkbox"[^>]*checked/);
   const frozen = render({ assessmentConsent: true, onAssessmentConsent: () => {}, disabled: true });
   expect(frozen).toMatch(/type="checkbox"[^>]*disabled/);
-  expect(frozen).toContain('本次作答已冻结');
+  expect(frozen).toContain('模型批改：已选择');
   const unhandled = render({});
   expect(unhandled).toMatch(/type="checkbox"[^>]*disabled/);
   const noConsentFlag = renderToStaticMarkup(createElement(FocusedQuestionCard, {

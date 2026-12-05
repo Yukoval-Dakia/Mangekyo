@@ -60,7 +60,7 @@ export function useEditor(address: Address, transport: Transport, draftScope: st
       if (receipt.clientEditSeq !== sent.seq) throw new Error('回执序号不符，保留本机草稿');
       if (receipt.kind === 'proposed') {
         receiptFor({ category: '已形成提议', seq: sent.seq, base: sent.base, block: sent.edit.blockId });
-        say('已形成修订建议，等待确认。');
+        say('已保存为修改建议。');
         return;
       }
       if (receipt.page.id !== id || receipt.page.rev <= sent.base) throw new Error('回执版本不符，保留本机草稿');
@@ -68,7 +68,7 @@ export function useEditor(address: Address, transport: Transport, draftScope: st
         : { rewrite: '改写', insert: '新增', move: '移动', delete_block: '删除' }[sent.edit.kind],
         seq: sent.seq, base: sent.base, rev: receipt.page.rev, block: sent.edit.blockId });
       show(receipt.page);
-      if (receipt.kind === 'conflict') { say('版本冲突，已保留两份内容'); return; }
+      if (receipt.kind === 'conflict') { say('草稿已保留，请对照当前版'); return; }
       let inverse: Edit | undefined;
       if (sent.original && sent.edit.kind === 'rewrite')
         inverse = { kind: 'rewrite', blockId: sent.original.id, body: sent.original.body };

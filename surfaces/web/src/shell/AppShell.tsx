@@ -1,3 +1,5 @@
+import type { StudyAttachment } from '../api';
+import { readStoredPurpose, type IntakePurpose } from '../intake-purpose';
 import { lazy, Suspense, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Icon, Mark, type IconName } from "../icons";
 import { remembered, remember, type Settings } from "../api";
@@ -33,7 +35,7 @@ export const destinations: { path: string; text: string; icon: IconName }[] = [
   { path: "/materials", text: "材料", icon: "book" },
   { path: "/me", text: "我", icon: "person" },
 ];
-export type CompanionCitationPayload = { title: string; text: string; topic?: string; currentObject?: CurrentObject | undefined; focusLabel?: string | undefined };
+export type CompanionCitationPayload = { title: string; text: string; attachment?: StudyAttachment; topic?: string; currentObject?: CurrentObject | undefined; focusLabel?: string | undefined };
 export const CITE_TO_COMPANION_EVENT = "mangekyo:cite-to-companion";
 export const OPEN_HELP_SHEET_EVENT = "mangekyo:open-help";
 export const citeToCompanionDrawer = (citation: CompanionCitationPayload) => window.dispatchEvent(new CustomEvent<CompanionCitationPayload>(CITE_TO_COMPANION_EVENT, { detail: citation }));
@@ -65,6 +67,8 @@ export function AppShell({
   const [drawer, setDrawer] = useState<"none" | "ai" | "companion" | "reference">("none");
   const [referenceRequest, setReferenceRequest] = useState<ReferenceRequest | undefined>(undefined);
   const [captureOpen, setCaptureOpen] = useState(false);
+  const [capturePurpose, setCapturePurpose] = useState<IntakePurpose>(readStoredPurpose);
+  const openCapture = () => { setCapturePurpose(readStoredPurpose()); setCaptureOpen(true); };
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [help, setHelp] = useState(false);
   const layersRef = useRef({ paletteOpen, help, captureOpen, drawer });
@@ -204,7 +208,7 @@ export function AppShell({
       {!focusingPaper && (
         <aside className="side-rail" aria-label="全局导航">
           <a className="rail-brand" href="/today" aria-label="Mangekyō 首页"><Mark /><span className="rail-brand-name">Mangekyō</span></a>
-          <button className="rail-fab" type="button" onClick={() => setCaptureOpen(true)} aria-label="交入材料"><Icon name="plus" /><span>交入</span></button>
+          <button className="rail-fab" type="button" onClick={openCapture} aria-label="交入材料"><Icon name="plus" /><span>交入</span></button>
           {nav("rail-nav")}
           <div className="rail-utilities">
             <button type="button" onClick={() => setPaletteOpen(true)} aria-label="快速搜索与命令（⌘K）" title="快速搜索与命令（⌘K）"><Icon name="search" /><span className="rail-util-label">搜索</span></button>
@@ -230,7 +234,7 @@ export function AppShell({
             {!focusingPaper && (
               <>
                 <button type="button" className="icon-button top-mobile-search" aria-label="快速搜索与命令" title="快速搜索与命令（⌘K）" onClick={() => setPaletteOpen(true)}><Icon name="search" /></button>
-                <button type="button" className="icon-button top-mobile-capture" aria-label="交入材料" title="交入材料" onClick={() => setCaptureOpen(true)}><Icon name="plus" /></button>
+                <button type="button" className="icon-button top-mobile-capture" aria-label="交入材料" title="交入材料" onClick={openCapture}><Icon name="plus" /></button>
                 <button type="button" className="icon-button top-mobile-theme" onClick={switchTheme} aria-label={themeLabel} title={themeLabel}><Icon name={theme === "dark" ? "sun" : "theme"} /></button>
               </>
             )}
@@ -280,7 +284,7 @@ export function AppShell({
       )}
       {captureOpen && (
         <Suspense fallback={null}>
-          <UnifiedCaptureSheet open={captureOpen} onClose={() => setCaptureOpen(false)} onSaved={res => { setCaptureOpen(false); if (res.href) onSavedMaterial(res.href); }} onNavigate={navigate} />
+          <UnifiedCaptureSheet open={captureOpen} defaultPurpose={capturePurpose} onPurposeChange={setCapturePurpose} onClose={() => setCaptureOpen(false)} onSaved={res => { setCaptureOpen(false); if (res.href) onSavedMaterial(res.href); }} onNavigate={navigate} />
         </Suspense>
       )}
       {paletteOpen && <Suspense fallback={null}><CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onNavigate={navigate} /></Suspense>}

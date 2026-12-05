@@ -9,6 +9,7 @@ import { allEnabledModels, draftFromSettings, newLocalId, newMcpServer, newVendo
 import { useUpdates } from './shell/update-signal';
 import { Banner, Button, Chip, Disclosure, isImeComposing } from './ui';
 import { PdfReturnShortcutSettings } from './workbook-v2/PdfExportReturnControls-settings';
+import { loadWorkspaceProviders, updateWorkspaceProvider, type WorkspaceProvider } from './workspace-access';
 import './settings.css';
 function TextField({ label, maxLength, value, disabled, placeholder, onText, type = 'text', required = false }: {
     label: string;
@@ -186,6 +187,16 @@ function isDraftDirty(draft: SettingsDraft | undefined, original: SettingsDraft 
         return false;
     return JSON.stringify(draft) !== JSON.stringify(original);
 }
+function modelTargets(draft?: SettingsDraft) {
+    const fallback = draft?.activeProviderId;
+    return [fallback, ...(Object.keys(taskLabels) as ModelTask[]).map(task => draft?.routes?.[task] ?? fallback)];
+}
+
+function matchesRecipient(model: Pick<WorkspaceProvider, 'id' | 'model' | 'baseUrl' | 'protocol'>, recipient: Pick<WorkspaceProvider, 'id' | 'model' | 'baseUrl' | 'protocol'>) {
+    return recipient.id === model.id && recipient.model.trim() === model.model.trim()
+        && sameEndpoint(recipient.baseUrl, model.baseUrl) && recipient.protocol === model.protocol;
+}
+
 export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
     onOpenResearch: () => void;
     onClose: () => void;
@@ -204,6 +215,12 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
     const [readFailed, setReadFailed] = useState(false);
     const [confirmDiscard, setConfirmDiscard] = useState<(() => void)>();
     const [saving, setSaving] = useState(false);
+    const [providers, setProviders] = useState<WorkspaceProvider[]>();
+    const [accessAttempt, retryAccess] = useState(0);
+    const [accessError, setAccessError] = useState('');
+    const [accessBusy, setAccessBusy] = useState(false);
+    const [confirmAccess, setConfirmAccess] = useState<WorkspaceProvider>();
+    const [approvedDraft, setApprovedDraft] = useState<SettingsDraft>();
     const [error, setError] = useState('');
     const dirty = useMemo(() => isDraftDirty(draft, original), [draft, original]);
     function changeSection(next: SettingsSection) {
@@ -244,6 +261,41 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
         });
         return () => controller.abort();
     }, [loadAttempt]);
+    useEffect(() => {
+        const controller = new AbortController();
+        setAccessError('');
+        setProviders(undefined);
+        loadWorkspaceProviders(controller.signal).then(result => {
+            if (!controller.signal.aborted) setProviders(result.providers);
+        }).catch(() => {
+            if (!controller.signal.aborted) setAccessError('暂时读不到模型访问状态。');
+        });
+        return () => controller.abort();
+    }, [accessAttempt]);
+
+    async function changeProviderAccess(provider: WorkspaceProvider) {
+        if (accessBusy || saving) return;
+        setAccessBusy(true);
+        setAccessError('');
+        try {
+            const fresh = await loadWorkspaceProviders();
+            const current = fresh.providers.find(item => matchesRecipient(provider, item));
+            if (!current || current.authorized !== provider.authorized) {
+                setProviders(fresh.providers);
+                setConfirmAccess(undefined);
+                setAccessError('模型访问状态已更新，请核对后再试。');
+                return;
+            }
+            const result = await updateWorkspaceProvider(current, !current.authorized);
+            setProviders(result.providers);
+            setConfirmAccess(undefined);
+        } catch (failure) {
+            setAccessError(failure instanceof ApiError ? failure.message : '暂时无法更新模型访问状态。');
+        } finally {
+            setAccessBusy(false);
+        }
+    }
+
     function close() {
         dialog.current?.close();
         onClose();
@@ -317,7 +369,7 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
     }
     async function save(event: FormEvent) {
         event.preventDefault();
-        if (!draft || saving)
+        if (!draft || saving || accessBusy)
             return;
         setError('');
         for (const vendor of draft.vendors) {
@@ -359,6 +411,11 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
                 return;
             }
         }
+        if (newRecipients.length && (!providers || approvedDraft !== draft)) {
+            changeSection('models');
+            if (!providers) setError('读到模型访问状态后即可保存这次切换。');
+            return;
+        }
         setSaving(true);
         try {
             const saved = await api<Settings>('/settings', { method: 'PUT', body: settingsPayload(draft) });
@@ -383,6 +440,38 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
     }
     const enabledModels = useMemo(() => (draft ? allEnabledModels(draft) : []), [draft]);
     const activeModel = enabledModels.find(m => m.id === draft?.activeProviderId) ?? enabledModels[0];
+    const targets = modelTargets(draft);
+    const previousTargets = modelTargets(original);
+    const previous = original ? allEnabledModels(original) : [];
+    const recipients = enabledModels.map(model => {
+        const vendor = draft?.vendors.find(v => v.id === model.vendorId);
+        const changedKey = Boolean(vendor?.removeKey || vendor?.apiKey.trim());
+        const current = changedKey ? undefined : providers?.find(provider => matchesRecipient(model, provider));
+        return { model, current, changedKey };
+    });
+    const routed = recipients.filter(({ model }) => targets.includes(model.id));
+    const other = recipients.filter(({ model }) => !targets.includes(model.id));
+    const newRecipients = routed.filter(({ model, current, changedKey }) => !current?.authorized &&
+        (changedKey || !previous.some(p => matchesRecipient(model, p)) ||
+            targets.some((id, index) => id === model.id && previousTargets[index] !== id)));
+
+    const renderRecipient = ({ model, current }: typeof recipients[number]) => (
+        <div key={model.id} className="settings-card">
+          <div className="settings-card-body settings-card-body--plain">
+          <p><strong>{model.vendorName} · {model.model}</strong> · {providers
+            ? current?.authorized ? '已开放' : '未开放' : '访问状态待读取'}</p>
+          <small>{model.baseUrl}</small>
+          {current && (confirmAccess === current && !current.authorized ? <div>
+            <p>允许 {model.vendorName} 的 {model.model} 使用已开放的学习材料？</p>
+            <Button type="button" size="sm" disabled={accessBusy} onClick={() => void changeProviderAccess(current)}>允许使用</Button>
+            <Button type="button" variant="text" size="sm" onClick={() => setConfirmAccess(undefined)}>取消</Button>
+          </div> : <Button type="button" variant="text" size="sm" disabled={accessBusy}
+            onClick={() => current.authorized ? void changeProviderAccess(current) : setConfirmAccess(current)}>
+            {current.authorized ? '撤回访问' : '开放访问'}
+          </Button>)}
+          </div>
+        </div>
+    );
     return (<dialog ref={dialog} className="settings-dialog settings-dialog--structured" aria-labelledby="settings-title" onClose={onClose} onCancel={event => {
             event.preventDefault();
             if (confirmDiscard)
@@ -448,6 +537,21 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
                                 </label>);
                     })()}
                           </div>
+                        </div>
+
+                        <div className="settings-subsection">
+                          <h4>可用学习材料</h4>
+                          {routed.map(renderRecipient)}
+                          {other.length > 0 && <Disclosure variant="inline" summary="其他已配置的模型">
+                            {other.map(renderRecipient)}
+                          </Disclosure>}
+                          {accessError && <p role="alert">{accessError}{' '}
+                            <Button type="button" size="sm" onClick={() => retryAccess(n => n + 1)}>重新读取</Button></p>}
+                          {providers && newRecipients.length > 0 && <label className="field">
+                            <span>确认将学习请求发给 {newRecipients.map(({ model }) => `${model.vendorName} · ${model.model}`).join('、')}。首次使用的接收方可读取已开放的学习材料。</span>
+                            <input type="checkbox" checked={approvedDraft === draft}
+                              onChange={event => setApprovedDraft(event.target.checked ? draft : undefined)}/>
+                          </label>}
                         </div>
 
                         <div className="settings-subsection">

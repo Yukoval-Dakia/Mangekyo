@@ -119,7 +119,7 @@ export interface SettingsUpdate {
   reasoningEffort?: string;
 }
 
-export type StudyAttachment = { id: string; title: string; text: string; mode: 'ask' | 'prepare' };
+export type StudyAttachment = { id: string; title: string; text: string; mode: 'ask' | 'prepare'; selection?: { materialRev: number; intakeRev: number; once?: true } };
 export type PageWrite =
   | {status: 'saved'; undo_token: string}
   | {status: 'proposed'; proposalId: string}

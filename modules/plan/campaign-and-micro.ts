@@ -222,6 +222,7 @@ export type PostExamReturnReceipt = {
   readonly returnedAt: string;
   readonly subject?: string | null;
   readonly teachingAuthorized: boolean;
+  readonly originalHref: string;
 };
 
 export type PostExamAutopsyInput = {
@@ -229,10 +230,11 @@ export type PostExamAutopsyInput = {
   readonly timeZone?: string;
   readonly examDates: readonly { readonly date: string; readonly ref: string }[];
   readonly receipts: readonly PostExamReturnReceipt[];
-  readonly approvedCorrection?: {
-    readonly id: string; readonly title: string; readonly minutes: number;
-    readonly open: { readonly kind: string; readonly id: string; readonly rev: number } | null;
-  } | null;
+  readonly corrections?: readonly {
+    readonly materialId: string;
+    readonly title: string;
+    readonly href: string;
+  }[];
 };
 
 export type PostExamAutopsy = {
@@ -244,10 +246,8 @@ export type PostExamAutopsy = {
   readonly windowEndsAt: string | null;
   readonly returnedCount: number;
   readonly exposure: 'none' | 'consented';
-  readonly correction: {
-    readonly id: string; readonly title: string; readonly minutes: number;
-    readonly open: { readonly kind: string; readonly id: string; readonly rev: number } | null;
-  } | null;
+  readonly originalHref: string | null;
+  readonly correction: { readonly title: string; readonly href: string } | null;
 };
 
 const POST_EXAM_RETURN_WINDOW_HOURS = 48;
@@ -259,7 +259,7 @@ export function projectPostExamAutopsy(input: PostExamAutopsyInput): PostExamAut
   const today = localDay(input.now, timeZone);
   const none: PostExamAutopsy = {
     state: 'none', examRef: null, examDate: null, firstReturnedAt: null, latestReturnedAt: null,
-    windowEndsAt: null, returnedCount: 0, exposure: 'none', correction: null,
+    windowEndsAt: null, returnedCount: 0, exposure: 'none', originalHref: null, correction: null,
   };
   if (!today || input.receipts.length === 0 || input.examDates.length === 0) return none;
   const nowMs = Date.parse(input.now);
@@ -268,24 +268,26 @@ export function projectPostExamAutopsy(input: PostExamAutopsyInput): PostExamAut
     .filter((r) => Number.isFinite(r.ms) && r.ms <= nowMs)
     .sort((a, b) => a.ms - b.ms);
   if (!rows.length) return none;
-  // Clock one: group staggered D+1..D+3 subject returns under the nearest exam date
-  // shortly before the first actual return.
-  const first = rows[0]!;
-  const firstDay = localDay(first.returnedAt, timeZone);
-  const exam = input.examDates
-    .filter((e) => firstDay !== undefined && dayDistance(e.date, firstDay) >= 0 && dayDistance(e.date, firstDay) <= POST_EXAM_GROUP_DAYS + 3)
-    .sort((a, b) => b.date.localeCompare(a.date))[0];
-  if (!exam || firstDay === undefined) return none;
-  const inGroup = rows.filter((r) => {
-    const day = localDay(r.returnedAt, timeZone);
-    return day !== undefined && dayDistance(exam.date, day) >= 0 && dayDistance(exam.date, day) <= POST_EXAM_GROUP_DAYS + 3;
+  const exams = input.examDates.filter(e => validDay(e.date) && e.date <= today)
+    .sort((a, b) => b.date.localeCompare(a.date));
+  // Assign each receipt to its nearest preceding exam before selecting a group.
+  const grouped = rows.flatMap(row => {
+    const day = localDay(row.returnedAt, timeZone);
+    const exam = day && exams.find(e => e.date <= day && dayDistance(e.date, day) <= POST_EXAM_GROUP_DAYS + 3);
+    return exam ? [{ row, exam }] : [];
   });
-  const latest = inGroup.at(-1) ?? first;
+  const exam = grouped.at(-1)?.exam;
+  if (!exam) return none;
+  const inGroup = grouped.filter(entry => entry.exam === exam).map(entry => entry.row);
+  const first = inGroup[0]!;
+  const latest = inGroup.at(-1)!;
   // Clock two: the calm window opens from the actual latest paper return, not the exam date.
   const windowEndsMs = latest.ms + POST_EXAM_RETURN_WINDOW_HOURS * 3600000;
-  const consented = inGroup.some((r) => r.teachingAuthorized);
+  const consented = latest.teachingAuthorized;
   const inWindow = nowMs <= windowEndsMs;
-  const correction = consented && inWindow && input.approvedCorrection ? input.approvedCorrection : null;
+  const correction = consented && inWindow
+    ? input.corrections?.find(row => row.materialId === latest.materialId) ?? null
+    : null;
   return {
     state: inWindow ? 'window' : 'archived',
     examRef: exam.ref, examDate: exam.date,
@@ -294,7 +296,8 @@ export function projectPostExamAutopsy(input: PostExamAutopsyInput): PostExamAut
     windowEndsAt: new Date(windowEndsMs).toISOString(),
     returnedCount: inGroup.length,
     exposure: consented ? 'consented' : 'none',
-    correction,
+    originalHref: latest.originalHref,
+    correction: correction && { title: correction.title, href: correction.href },
   };
 }
 

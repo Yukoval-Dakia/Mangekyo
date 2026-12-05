@@ -13,7 +13,7 @@ import capturedPaperGrade from '../../modules/activity/derivers/captured-paper-g
 import * as intakeOps from '../../modules/capture/intake-operations.ts';
 import { buildWorkbookDraftFromIntakeSelection, projectIntakeQuestionCards, type IntakeWorkbookSelection } from '../../modules/capture/intake-question-cards.ts';
 import {
-  appendIntakePagesCommand, captureIntakeCommand, completeCloudIntakeCommand, completeVisionIntakeCommand,
+  enableIntakeLearningCommand, intakeLearningInput, appendIntakePagesCommand, captureIntakeCommand, completeCloudIntakeCommand, completeVisionIntakeCommand,
   correctIntakeCommand, intakeDocument, intakeDocumentPages, intakePurpose, intakeTextLimit,
   pendingMineruExtraction, pendingVisionExtraction, retainedWithoutExtraction, retryVisionIntakeCommand,
   setIntakeResearchCommand, type IntakeExtraction, type IntakeOriginal,
@@ -43,6 +43,7 @@ export type { IntakeMetadata };
 type LocalDocumentKind = Parameters<typeof extractLocalDocument>[0];
 
 export const intakeWriteTargets = {
+  [enableIntakeLearningCommand]: { set_purpose: [materialType] },
   [captureIntakeCommand]: { create: [materialType] },
   [correctIntakeCommand]: { correct: [materialType] },
   [completeCloudIntakeCommand]: { correct: [materialType] },
@@ -119,8 +120,11 @@ export function openIntake(
       throw intakeOps.translateIntakeReadError(e, e instanceof LifecycleError, isFactUnavailable(e));
     });
   const projectFacts = (f: Awaited<ReturnType<typeof factsFor>>) =>
-    intakeOps.projectIntakeFacts(f.id, f.material.value, f.document.value, f.document.ref.rev, f.document.purpose);
-  const metadataFor = async (materialId: string, watermark?: string): Promise<IntakeMetadata & { questionCards: ReturnType<typeof projectIntakeQuestionCards> }> => {
+    ({
+      ...intakeOps.projectIntakeFacts(f.id, f.material.value, f.document.value, f.document.ref.rev, f.document.purpose),
+      teaching: [f.material, f.document].every(row => row.purpose.includes('teaching') || row.purpose.includes('all')),
+    });
+  const metadataFor = async (materialId: string, watermark?: string): Promise<IntakeMetadata & { teaching: boolean; questionCards: ReturnType<typeof projectIntakeQuestionCards> }> => {
     const f = await readFacts(materialId, watermark);
     return { ...projectFacts(f), questionCards: projectIntakeQuestionCards(f.document.value) };
   };
@@ -452,6 +456,38 @@ export function openIntake(
         saveWith((tx, tick) => enqueueVisionIntake(tx, tick, data.intakeId)),
       );
     },
+    enableLearning: async (materialId: string, input: unknown) => {
+      const id = factId(materialId);
+      let data;
+      try {
+        data = intakeLearningInput({ ...(input as object), materialId: id, intakeId: intakeIdFor(id) });
+      } catch {
+        throw new RequestError(400, '原件版本无效。');
+      }
+      try {
+        await host.lockedTx(async tx => {
+          const command = (phase: 'authorize' | 'activate', expectedRev: number) => ({
+            purpose: intakePurpose, type: enableIntakeLearningCommand,
+            id: commandId(stableId(enableIntakeLearningCommand, id, String(data.expectedRev), phase)),
+            input: { ...data, phase, expectedRev },
+          });
+          const writes = { crossModuleWrites: intakeWriteTargets };
+          await host.boundHandler(runtime.modules, hooks, tx, writes)(command('authorize', data.expectedRev));
+          // The kernel permits a single write per fact per command. Both revisions commit together.
+          await host.boundHandler(runtime.modules, {
+            async onFactsChanged(inner, tick, changes) {
+              const doc = intakeDocument((await host.read(inner, intakePurpose).fact(data.intakeId, { mode: 'following' })).value);
+              if (doc.extraction.status === 'pending' && doc.requestedExtraction === 'vision_llm')
+                await enqueueVisionIntake(inner, tick, data.intakeId);
+              await hooks.onFactsChanged(inner, tick, changes);
+            },
+          }, tx, writes)(command('activate', data.expectedRev + 1));
+        });
+      } catch (error) {
+        throw intakeOps.translateIntakeResearchError(error, isFactUnavailable(error));
+      }
+      return metadataFor(id);
+    },
     setResearch: (materialId: string, input: unknown) => {
       const { id, data } = intakeOps.prepareIntakeResearchPermission(materialId, input, intakeIdFor);
       return runCommand(
@@ -505,7 +541,8 @@ export async function handleIntakeRequest(
     }
   }
   if (!intakeOps.parseIntakeRoute(pathname, method)) return false;
-  const visionOcr = method === 'GET' && pathname === '/api/intake/options' ? Boolean(await resolveVisionIntakeConfig()) : false;
+  const vision = method === 'GET' && pathname === '/api/intake/options' ? await resolveVisionIntakeConfig() : null;
+  const visionHost = vision && URL.canParse(vision.baseUrl) ? new URL(vision.baseUrl).hostname : undefined;
   const connection = new AbortController();
   response.once('close', () => connection.abort());
   const outcome = await intakeOps.dispatchIntakeHttp(pathname, method, {
@@ -518,7 +555,8 @@ export async function handleIntakeRequest(
     readLifecycleError: (error, includeCode) => error instanceof LifecycleError
       ? { status: error.status, message: error.message, ...(includeCode ? { code: error.code } : {}) } : null,
     mineruEnabled: () => Boolean(mineruToken()),
-    visionOcrEnabled: () => visionOcr,
+    visionOcrEnabled: () => Boolean(vision),
+    ...(visionHost && vision ? { visionRecipient: `${visionHost} · ${vision.model}` } : {}),
     hasPapers: Boolean(papers),
     lifecycleState: () => intake.lifecycle.state(),
     erase: (id, input) => intake.lifecycle.erase(id, input),

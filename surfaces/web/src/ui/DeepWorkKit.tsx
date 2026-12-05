@@ -29,39 +29,32 @@ export function HoverPreviewCard({ kind, id, refHandle, editing, children }: { k
 }
 type SelectionInfo = {
   text: string; x: number; y: number; blockId?: string; rev?: number;
-  sourceId?: string; start?: number; end?: number; occurrenceIndex?: number;
+  sourceId?: string; start?: number; end?: number;
 };
 
-/** Walk the scope's text nodes to compute the exact character offset of the selection
- *  within the scope's full text, plus occurrenceIndex disambiguating identical quotes. */
-function locateInScope(scope: HTMLElement, range: Range): { start: number; end: number; occurrenceIndex: number } | null {
-  const walker = scope.ownerDocument.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
-  let offset = 0;
-  let start = -1;
-  let end = -1;
-  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
-    if (node === range.startContainer) start = offset + range.startOffset;
-    if (node === range.endContainer) { end = offset + range.endOffset; break; }
-    offset += node.data.length;
-  }
-  if (start < 0 || end < 0 || end <= start) return null;
-  const full = scope.textContent ?? '';
-  const quote = full.slice(start, end);
-  if (!quote) return null;
-  let occurrenceIndex = 0;
-  let cursor = 0;
-  while (cursor < start) {
-    const hit = full.indexOf(quote, cursor);
-    if (hit < 0 || hit >= start) break;
-    occurrenceIndex += 1;
-    cursor = hit + 1;
-  }
-  return { start, end, occurrenceIndex };
+function textBeforeSelection(scope: HTMLElement, range: Range): string {
+  const prefix = scope.ownerDocument.createRange();
+  prefix.selectNodeContents(scope);
+  prefix.setEnd(range.startContainer, range.startOffset);
+  return prefix.toString();
+}
+
+export async function copySourceLink(href: string) {
+  const url = new URL(href, location.origin).href;
+  if (await navigator.clipboard?.writeText(url).then(() => true, () => false)) return;
+  const field = document.createElement('textarea');
+  field.value = url;
+  field.style.position = 'fixed';
+  field.style.opacity = '0';
+  document.body.append(field);
+  field.select();
+  try { if (!document.execCommand('copy')) throw new Error('Clipboard unavailable'); }
+  finally { field.remove(); }
 }
 
 type IssuedCitation = {
   ref: string; href: string; id: string; rev: number; granularity: string; degraded: boolean;
-  degradationReason?: string; preview: string;
+  degradationReason?: string; preview: string; materialRev?: number;
   anchor: {
     granularity: string; degraded: boolean; degradationReason?: string; blockId?: string;
     page?: number; start?: number; end?: number; occurrenceIndex?: number; quoteHash?: string;
@@ -69,8 +62,11 @@ type IssuedCitation = {
 };
 const annotationRequestId = () => `ann_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 
-export function SelectionAskBar({ scopeSelector = '[data-ask-scope]', pageTitle = '当前阅读', defaultRev, onAsk, onAnnotate }: {
+export function SelectionAskBar({ scopeSelector = '[data-ask-scope]', pageTitle = '当前阅读', defaultRev, materialPurpose, materialText, onEnableLearning, onAsk, onAnnotate }: {
   scopeSelector?: string; pageTitle?: string; defaultRev?: number;
+  materialPurpose?: 'save_only' | 'learning' | 'turn_only' | 'private' | undefined;
+  materialText?: string | undefined;
+  onEnableLearning?: (() => void) | undefined;
   onAsk?: (cite: { text: string; blockId?: string; rev?: number; ref?: string }) => void;
   onAnnotate?: ((note: { ref: string; sourceId: string; quote: string }) => void) | undefined;
 }) {
@@ -81,8 +77,10 @@ export function SelectionAskBar({ scopeSelector = '[data-ask-scope]', pageTitle 
   const [confirmed, setConfirmed] = useState('');
   useEffect(() => {
     const onChange = () => {
+      if (document.activeElement?.closest('.dw-ask-note')) return;
       const s = window.getSelection();
-      const text = s?.toString().trim() ?? '';
+      const raw = s?.toString() ?? '';
+      const text = raw.trimStart().trimEnd().slice(0, 280);
       const node = s && s.rangeCount > 0 ? (s.anchorNode instanceof Element ? s.anchorNode : s.anchorNode?.parentElement) : null;
       const scope = node?.closest<HTMLElement>(scopeSelector) ?? null;
       if (text.length < 2 || !scope || !s || s.rangeCount === 0) return setSel(null);
@@ -92,34 +90,41 @@ export function SelectionAskBar({ scopeSelector = '[data-ask-scope]', pageTitle 
       const revRaw = Number(node!.closest<HTMLElement>('[data-page-rev]')?.dataset.pageRev ?? scope.dataset.pageRev);
       const rev = Number.isInteger(revRaw) && revRaw > 0 ? revRaw : defaultRev;
       const sourceId = scope.dataset.sourceId;
-      const located = locateInScope(scope, range);
+      if (!scope.contains(range.startContainer) || !scope.contains(range.endContainer)) return setSel(null);
+      const prefix = textBeforeSelection(scope, range) + raw.slice(0, raw.length - raw.trimStart().length);
+      const exact = materialText?.startsWith(prefix + text);
+      const first = materialText?.indexOf(text) ?? -1;
+      const unique = first >= 0 && materialText?.lastIndexOf(text) === first;
+      const start = exact ? prefix.length : unique ? first : undefined;
       const vw = typeof window !== 'undefined' ? window.innerWidth : 375;
       const x = vw <= 176 ? vw / 2 : Math.min(vw - 88, Math.max(88, rect.left + rect.width / 2));
       setNoteOpen(false);
       setConfirmed('');
       setSel({
-        text: text.slice(0, 280), x, y: Math.max(12, rect.top - 42),
+        text, x, y: Math.max(12, rect.top - 42),
         ...(blockId ? { blockId } : {}), ...(rev ? { rev } : {}),
         ...(sourceId ? { sourceId } : {}),
-        ...(located ? { start: located.start, end: located.end, occurrenceIndex: located.occurrenceIndex } : {}),
+        ...(start === undefined ? {} : { start, end: start + text.length }),
       });
     };
     document.addEventListener('selectionchange', onChange);
     return () => document.removeEventListener('selectionchange', onChange);
-  }, [scopeSelector, defaultRev]);
+  }, [scopeSelector, defaultRev, materialText]);
 
   if (!sel) return null;
 
-  async function issueRef(): Promise<IssuedCitation | null> {
-    if (!sel?.sourceId) return null;
+  async function issueRef(own = false): Promise<IssuedCitation | null> {
+    if (!sel?.sourceId || (materialPurpose && sel.start === undefined)) return null;
     try {
-      return await api<IssuedCitation>('/bus/citations/issue', {
+      return await api<IssuedCitation>(own ? '/bus/own-anchors' : '/bus/citations/issue', {
         method: 'POST',
         body: {
           id: sel.sourceId,
+          ...(materialPurpose ? { intake: true } : {}),
           ...(sel.rev ? { rev: sel.rev } : {}),
           ...(sel.blockId ? { blockId: sel.blockId } : {}),
-          ...(sel.start !== undefined ? { start: sel.start, end: sel.end, occurrenceIndex: sel.occurrenceIndex ?? 0, quote: sel.text, granularity: 'passage' } : {}),
+          quote: sel.text, granularity: 'passage',
+          ...(sel.start !== undefined && materialPurpose ? { start: sel.start, end: sel.end } : {}),
         },
       });
     } catch {
@@ -127,32 +132,42 @@ export function SelectionAskBar({ scopeSelector = '[data-ask-scope]', pageTitle 
     }
   }
 
-  const ask = async () => {
+  const ask = async (limited = false) => {
     if (!sel || busy) return;
+    if (materialPurpose && sel.start === undefined) return setConfirmed('请切换到「按原文选段」后再试。');
     setBusy(true);
-    const issued = sel.sourceId ? await issueRef() : null;
+    const issued = await issueRef(limited);
     setBusy(false);
+    if (!issued || issued.granularity !== 'passage' || (materialPurpose && !issued.materialRev)) {
+      setConfirmed('这段文字暂时无法用于提问。');
+      return;
+    }
     window.dispatchEvent(new CustomEvent('mangekyo:cite-to-companion', {
       detail: {
         title: `${pageTitle}${sel.blockId ? `（块 ${sel.blockId}${sel.rev ? ` · v${sel.rev}` : ''}）` : ''}`,
-        text: sel.text,
-        ...(issued?.ref ? { ref: issued.ref } : {}),
+        text: materialPurpose ? '' : sel.text,
+        ...(issued.materialRev ? { attachment: {
+          id: issued.id, title: pageTitle, text: sel.text, mode: 'ask',
+          selection: { materialRev: issued.materialRev, intakeRev: issued.rev, ...(limited && materialPurpose === 'save_only' ? { once: true } : {}) },
+        } } : { ref: issued.ref }),
       },
     }));
-    onAsk?.({ text: sel.text, ...(sel.blockId ? { blockId: sel.blockId } : {}), ...(sel.rev ? { rev: sel.rev } : {}), ...(issued?.ref ? { ref: issued.ref } : {}) });
+    if (!materialPurpose) onAsk?.({ text: sel.text, ...(sel.blockId ? { blockId: sel.blockId } : {}), ...(sel.rev ? { rev: sel.rev } : {}), ...(issued?.ref ? { ref: issued.ref } : {}) });
     setSel(null);
   };
 
   const annotate = async (kind: 'highlight' | 'note', note?: string) => {
     if (!sel?.sourceId || busy) return;
+    if (materialPurpose && sel.start === undefined) return setConfirmed('请切换到「按原文选段」后再试。');
     setBusy(true);
-    const issued = await issueRef();
+    const issued = await issueRef(Boolean(materialPurpose));
     if (!issued) { setBusy(false); setConfirmed('暂时无法保存批注，请重试。'); return; }
     try {
-      await api('/bus/annotations', {
+      const result = await api<{ ok?: boolean }>('/bus/annotations', {
         method: 'POST',
         body: { ref: issued.ref, sourceId: sel.sourceId, kind: kind === 'note' && !note ? 'highlight' : kind, ...(kind === 'note' && note ? { note } : {}), requestId: annotationRequestId() },
       });
+      if (!result.ok) throw new Error('原件已不可用。');
       onAnnotate?.({ ref: issued.ref, sourceId: sel.sourceId, quote: sel.text });
       setConfirmed(kind === 'note' ? '批注已保存。' : '已标记为划重点。');
       setNoteOpen(false);
@@ -164,9 +179,20 @@ export function SelectionAskBar({ scopeSelector = '[data-ask-scope]', pageTitle 
     }
   };
 
+  const copy = async () => {
+    if (sel.start === undefined) return setConfirmed('请切换到「按原文选段」后再试。');
+    setBusy(true);
+    try {
+      const issued = await issueRef(true);
+      if (!issued) throw new Error();
+      await copySourceLink(issued.href);
+      setConfirmed('已复制出处。');
+    } catch { setConfirmed('出处暂时无法复制。'); }
+    finally { setBusy(false); }
+  };
   const canAnnotate = Boolean(sel.sourceId);
   return (
-    <span className="dw-ask-bar" style={{ left: sel.x, top: sel.y }} onMouseDown={e => e.preventDefault()}>
+    <span className="dw-ask-bar" style={{ left: sel.x, top: sel.y }} onMouseDown={e => { if (!(e.target instanceof HTMLInputElement)) e.preventDefault(); }}>
       {confirmed ? (
         <span className="dw-ask-confirm" role="status">{confirmed}</span>
       ) : noteOpen ? (
@@ -180,7 +206,11 @@ export function SelectionAskBar({ scopeSelector = '[data-ask-scope]', pageTitle 
         </span>
       ) : (
         <>
-          <button type="button" disabled={busy} onClick={() => void ask()}>问同伴</button>
+          {materialPurpose !== 'private' && <button type="button" disabled={busy} onClick={() => void ask(materialPurpose === 'save_only' || materialPurpose === 'turn_only')}>
+            {materialPurpose === 'save_only' ? '仅这次把选段带去问' : '问同伴'}
+          </button>}
+          {onEnableLearning && <button type="button" disabled={busy} onClick={onEnableLearning}>设为学习用途</button>}
+          {canAnnotate && materialPurpose && <button type="button" disabled={busy} onClick={() => void copy()}>复制出处</button>}
           {canAnnotate && <button type="button" disabled={busy} onClick={() => void annotate('highlight')}>划重点</button>}
           {canAnnotate && <button type="button" disabled={busy} onClick={() => setNoteOpen(true)}>留批注</button>}
         </>

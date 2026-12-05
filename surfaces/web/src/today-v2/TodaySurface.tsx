@@ -14,7 +14,7 @@ import { TodayCoPilotPanel } from './TodayCoPilotPanel';
 import { ExamTaperSection } from './ExamTaperToday';
 import { FocusRoomCard, FocusTaskCard, ReadyMemorizeItem, ReadyTaskItem, ResumeCard, TodayEmptyStart } from './TodayTasks';
 import {
-  formatDayLabel, isConceptCandidate, kindLabel, todayParams,
+  formatDayLabel, isConceptCandidate, openLink, kindLabel, todayParams,
   type ActiveRoom, type CandidateKind, type CompanionCitation, type Confirmable, type Duration, type GoalStatus,
   type HandoffItem, type NightHandoff, type PendingOperation, type PlanRulePayload, type RuleAction,
   type ScheduledEntry, type StoredRule, type TodayCandidate, type TodayMode, type TodayPlanItem, type TodayPlanV2, type TodaySurfaceProps,
@@ -29,11 +29,14 @@ export {
 };
 
 type CachedTodayPlan = { plan: TodayPlanV2; savedAt: string; deletionWatermark: string };
-type PostExamAutopsyView = {
-  state: 'none' | 'window' | 'archived'; examDate: string | null; latestReturnedAt: string | null;
-  windowEndsAt: string | null; returnedCount: number; exposure: 'none' | 'consented';
-  correction: { id: string; title: string; minutes: number; open: { kind: string; id: string; rev: number } | null } | null;
-} | null;
+type TodayProjection = TodayPlanV2 & {
+  manualItems?: TodayPlanItem[];
+  assumedMinutes?: number | null;
+  postExamAutopsy?: {
+    state: 'none' | 'window' | 'archived'; originalHref: string | null; windowEndsAt: string | null;
+    correction: { title: string; href: string } | null;
+  } | null;
+};
 type ReentryConstraintView = { active: boolean; maxExtraItems: number; maxMinutes: number; restOffered: boolean } | null;
 type LocalFrictionState = {
   readonly triggered: boolean; readonly action: 'handoff_halfway' | 'none'; readonly message: string | null;
@@ -139,6 +142,7 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
   const [reloadTick, setReloadTick] = useState(0);
   const [probeOptIn, setProbeOptIn] = useState(() => new URLSearchParams(location.search).get('probe') === '1');
   const [mutationError, setMutationError] = useState('');
+  const [conflictActivity, setConflictActivity] = useState<TodayCandidate>();
   const [queuedNotice, setQueuedNotice] = useState('');
   const [activeRoom, setActiveRoom] = useState<ActiveRoom | null>(null);
   const [issuingConceptId, setIssuingConceptId] = useState('');
@@ -188,6 +192,7 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
     params.set('timeZone', timeZone);
     if (lastVisitRef.current) params.set('lastOpenedAt', lastVisitRef.current);
     if (probeOptIn) params.set('probe', '1');
+    if (frictionState.stopAddingQuestions) params.set('reducedPressure', '1');
     if (new URLSearchParams(location.search).get('debugPack') === '1') params.set('debugPack', '1');
     if (!navigator.onLine) {
       void readCachedTodayPlan().then((cached) => {
@@ -239,13 +244,14 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [mode, duration, probeOptIn, reloadTick, timeZone]);
+  }, [mode, duration, probeOptIn, reloadTick, timeZone, frictionState.stopAddingQuestions]);
 
   async function commitOperation(operation: PendingOperation) {
     if (busy || busyLockRef.current) return;
     busyLockRef.current = true;
     setBusy(true);
     setMutationError('');
+    setConflictActivity(undefined);
     setQueuedNotice('');
     const id = operation.requestId;
     const payload = operation.payload as Record<string, unknown>;
@@ -265,7 +271,11 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
         setMutationError('删除状态已变化，已丢弃过期调整并刷新最新安排。');
       } else if (failure instanceof ApiError && failure.status === 409) {
         setReloadTick((c) => c + 1);
-        setMutationError('今日安排已更新，请再确认一次。');
+        const data = payload.data as PlanRulePayload | null;
+        const activityId = data?.activityId ?? plan?.rules.find(rule => rule.id === payload.id)?.data.activityId;
+        setConflictActivity([...plan?.protectedItems ?? [], ...plan?.alternatives ?? [],
+          ...plan?.items.map(item => item.candidate) ?? []].find(candidate => candidate.id === activityId));
+        setMutationError('今日安排已更新，请按最新安排调整。');
       } else {
         setMutationError(failure instanceof ApiError ? failure.message : '调整暂时没有生效，请稍后再试。');
       }
@@ -384,8 +394,9 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
   const personalMinutes = Math.min(10, Math.max(2, Math.ceil(personalCount / 2)));
   const resumeSnapshot = !plan.paused && !plan.resting ? reentry ?? plan.reentry ?? null : null;
   const reentryPlan = plan.reentryPlan?.triggered && !plan.paused && !plan.resting ? plan.reentryPlan : null;
-  const postExamAutopsy = ((plan as { postExamAutopsy?: PostExamAutopsyView }).postExamAutopsy ?? null);
-  const autopsy = postExamAutopsy && postExamAutopsy.state !== 'none' && !plan.paused ? postExamAutopsy : null;
+  const { postExamAutopsy, manualItems = [], assumedMinutes } = plan as TodayProjection;
+  const autopsy = postExamAutopsy?.originalHref && postExamAutopsy.state === 'window' && !plan.paused &&
+    (!offline || Date.parse(postExamAutopsy.windowEndsAt ?? '') >= Date.now()) ? postExamAutopsy : null;
   const reentryConstraint = ((plan as { reentryConstraint?: ReentryConstraintView }).reentryConstraint ?? null);
 
   const focusKind = resumeSnapshot ? 'resume'
@@ -396,9 +407,14 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
 
   const remainingEntries = focusKind === 'task' ? openEntries.slice(1) : openEntries;
   const showMemorizeInList = focusKind !== 'memorize' && !plan.paused && !plan.resting && personalCount > 0;
-  const readyTaskLimit = frictionState.stopAddingQuestions ? 0 : showMemorizeInList ? 1 : 2;
+  const readyTaskLimit = showMemorizeInList ? 1 : 2;
   const visibleReadyEntries = remainingEntries.slice(0, readyTaskLimit);
-  const overflowReadyEntries = frictionState.stopAddingQuestions ? [] : remainingEntries.slice(readyTaskLimit);
+  const overflowReadyEntries: ScheduledEntry[] = [
+    ...remainingEntries.slice(readyTaskLimit),
+    ...manualItems.map(item => ({ ...item, isProtected: false })),
+  ];
+  const conflictOpen = !loading && conflictActivity && ([...scheduledEntries.map(entry => entry.candidate),
+    ...manualItems.map(item => item.candidate), ...plan.alternatives].find(candidate => candidate.id === conflictActivity.id)?.open ?? conflictActivity.open);
   const tasksById = new Map(scheduledEntries.map(({ candidate }) => [candidate.id, candidate.title]));
   const locks = plan.rules.filter((r) => r.data.kind === 'lock' && r.data.date === plan.day);
   const alternateChoices = plan.alternatives.filter((c) => c.open && !tasksById.has(c.id));
@@ -429,7 +445,9 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
       )}
       {offline && cachedSavedAt && <Banner tone="info">离线模式 · 展示上次同步的安排（仍可进入已缓存练习并离线排队提交）</Banner>}
       {queuedNotice && <Banner tone="info">{queuedNotice}</Banner>}
-      {mutationError && <Banner tone="danger">{mutationError}</Banner>}
+      {mutationError && <Banner tone="danger" action={conflictOpen ? (
+        <Button variant="text" size="sm" onClick={() => navigateTo(openLink(conflictOpen, mode, duration))}>打开行动</Button>
+      ) : undefined}>{conflictActivity && `「${conflictActivity.title}」 · `}{mutationError}</Banner>}
       {(authoringToday || issuingConceptId !== '') && (
         <DurableJobProgressBar job={{ status: 'running', stage: 'thinking', error: null }} stageLabels={{ thinking: authoringToday ? '正在按你的薄弱点组卷…' : '正在抽取概念练习…' }} compact />
       )}
@@ -510,22 +528,12 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
 
             {autopsy && (
               <SurfaceCard as="section" tone="low" className="tv2-autopsy-calm" aria-label="考后恢复">
-                <div className="tv2-focus-chips">
-                  <Chip tone="sage">考后安静恢复{autopsy.state === 'window' ? ' · 48 小时窗口内' : ''}</Chip>
-                  {autopsy.returnedCount > 0 && <Chip>已拿回 {autopsy.returnedCount} 份卷</Chip>}
+                <h2>考后安静恢复</h2>
+                <div className="tv2-focus-actions">
+                  {autopsy.originalHref && <a className="tonal-button" href={autopsy.originalHref}>打开这次的卷子</a>}
+                  {autopsy.correction && <Button variant="tonal" size="sm" disabled={offline}
+                    onClick={() => navigateTo(autopsy.correction!.href)}>订正一题</Button>}
                 </div>
-                <p className="tv2-muted">
-                  {autopsy.exposure === 'consented'
-                    ? '按你实际拿回卷子的时间算，现在还在安静恢复窗口内；不急着整理六科。'
-                    : '卷子已安全封存，不做识别、不评分；你想回看时随时都在。'}
-                </p>
-                {autopsy.correction?.open && (
-                  <div className="tv2-focus-actions">
-                    <Button variant="tonal" size="sm" disabled={offline} onClick={() => navigateTo(`/papers/${encodeURIComponent(autopsy.correction!.open!.id)}?from=/today`)}>
-                      订正一题：{autopsy.correction.title}（约 {autopsy.correction.minutes} 分钟）
-                    </Button>
-                  </div>
-                )}
               </SurfaceCard>
             )}
 
@@ -549,7 +557,7 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
             )}
 
             {overflowReadyEntries.length > 0 && (
-              <Disclosure variant="inline" summary={`还有 ${overflowReadyEntries.length} 项备选任务`}>
+              <Disclosure variant="inline" summary={manualItems.length ? '继续做' : '更多备选任务'}>
                 <SegmentedList ariaLabel="更多备选任务">
                   {overflowReadyEntries.map((entry) => (
                     <ReadyTaskItem key={entry.candidate.id} entry={entry} mode={mode} duration={duration} roamActive={roamActive} issuingConceptId={issuingConceptId} conceptIssueError={conceptIssueError} onStartConceptPractice={startConceptPractice} onNavigate={onNavigate} />
@@ -568,7 +576,7 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
               </Disclosure>
             )}
 
-            {focusKind === 'none' && doneEntries.length === 0 && !plan.paused && (
+            {focusKind === 'none' && manualItems.length === 0 && doneEntries.length === 0 && !plan.paused && (
               <TodayEmptyStart
                 emptyLibrary={emptyLibrary} hasGoal={Boolean(plan.goal)} roamActive={roamActive}
                 expiredWindowLabel={formatExpiredWindowLabel(plan)} authoringToday={authoringToday}
@@ -592,7 +600,7 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
       </div>
 
       {!plan.resting && !plan.paused && (openEntries.length > 0 || locks.length > 0 || plan.actions.includes('rest')) && (
-        <Disclosure summary="调整今日安排" variant="list-row" defaultOpen={new URLSearchParams(location.search).has('adjust')}>
+        <Disclosure summary={assumedMinutes ? `${plan.budgetBasis} · 调整今日安排` : '调整今日安排'} variant="list-row" defaultOpen={new URLSearchParams(location.search).has('adjust')}>
           <div className="tv2-arrangement">
             {locks.map((rule) => (
               <div className="tv2-arrangement-row" key={rule.id}>
@@ -600,7 +608,7 @@ export function TodaySurface({ mode = 'any', duration, reentry, onNavigate, onFo
                 <Button variant="text" size="sm" disabled={locked} onClick={() => applyRule(null, rule)}>解除锁定</Button>
               </div>
             ))}
-            {openEntries.filter((entry) => !entry.isProtected).map(({ candidate, actions }) => (
+            {[...openEntries.filter(entry => !entry.isProtected), ...manualItems].map(({ candidate, actions }) => (
               <div className="tv2-arrangement-row" key={candidate.id}>
                 <span>{candidate.title}</span>
                 {actions.includes('lock') && <Button variant="text" size="sm" disabled={locked} onClick={() => applyRule({ kind: 'lock', activityId: candidate.id, date: plan.day })}>锁定</Button>}

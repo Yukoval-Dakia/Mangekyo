@@ -133,19 +133,29 @@ function DataPurposeCard() {
   const [message, setMessage] = useState('');
   const isEnhanced = ENHANCED_PURPOSES.includes(purpose);
 
+  useEffect(() => {
+    const read = () => setPurpose(readStoredPurpose());
+    window.addEventListener('storage', read);
+    document.addEventListener('focusin', read);
+    return () => {
+      window.removeEventListener('storage', read);
+      document.removeEventListener('focusin', read);
+    };
+  }, []);
+
   function selectPurpose(next: IntakePurpose) {
     rememberPurpose(next);
     const saved = readStoredPurpose();
     setPurpose(saved);
-    setMessage(saved === next ? `默认用途已切换为「${purposePresets[saved].label}」。` : '当前浏览器无法保存默认用途。');
+    setMessage(saved === next ? '' : '当前浏览器无法保存默认用途。');
   }
 
   return (
     <SurfaceCard as="article" className="me-v2-card" aria-labelledby="me-v2-purpose">
       <div className="me-v2-card-head">
         <div>
-          <h2 id="me-v2-purpose">新交入材料的默认用途</h2>
-          <p className="me-v2-card-sub">用于本设备之后的新交入，每次交入时仍可临时单独调整。</p>
+          <h2 id="me-v2-purpose">新材料默认怎么用</h2>
+          <p className="me-v2-card-sub">当前默认 · {purposePresets[purpose].label}</p>
         </div>
       </div>
 
@@ -165,13 +175,13 @@ function DataPurposeCard() {
       <Disclosure
         variant="inline"
         defaultOpen={isEnhanced}
-        summary={isEnhanced ? `隐私增强（当前：${purposePresets[purpose].label}）` : '隐私增强选项（仅本轮 / 24h 临时）'}
+        summary="仅本轮 / 临时保存"
       >
         <div className="me-v2-enhanced-purpose">
           <ConnectedGroup
             role="radiogroup"
             size="sm"
-            ariaLabel="隐私增强用途"
+            ariaLabel="仅本轮或临时保存"
             value={isEnhanced ? purpose : ('' as IntakePurpose)}
             onChange={selectPurpose}
             options={ENHANCED_PURPOSES.map(choice => ({
@@ -179,11 +189,11 @@ function DataPurposeCard() {
               label: purposePresets[choice].label,
             }))}
           />
-          <p className="me-v2-foot">仅本轮：仅在你主动附给同伴的那一轮可见；临时 24h：处理完或 24 小时后自动清除原件。</p>
+          <p className="me-v2-foot">仅本轮：仅在你主动附给同伴的那一轮可见；临时保存：处理完或 24 小时后自动清除原件。</p>
         </div>
       </Disclosure>
 
-      {message && <Banner tone="sage">{message}</Banner>}
+      {message && <Banner tone="danger">{message}</Banner>}
     </SurfaceCard>
   );
 }

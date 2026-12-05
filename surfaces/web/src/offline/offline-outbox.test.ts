@@ -114,6 +114,30 @@ describe('MAN-4 client-store, offline-outbox, and unified SSE', () => {
     expect(calls).toEqual([['/api/memorize/encounter', '0'], ['/api/today/rules', '0']]);
   });
 
+  it('replays explicit learning pages and keeps a mismatched receipt pending', async () => {
+    const files = [new File(['one'], '01.png'), new File(['two'], '02.png')];
+    await enqueue({ kind: 'paper-capture', id: submissionId(), files, purposePreset: 'learning', extraction: 'vision_llm' });
+    await enqueue({ kind: 'file', id: submissionId(), title: 'legacy', file: files[0]! });
+    let purpose: 'learning' | 'save_only' = 'save_only';
+    const received: unknown[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/lifecycle') return lifecycleResp('0');
+      expect(url).toBe('/api/intake');
+      const form = init?.body as FormData;
+      const pages = form.getAll('files') as File[];
+      received.push([form.get('purposePreset'), form.get('extraction'), ...pages.map(page => page.name)]);
+      return okJson({ id: '01ARZ3NDEKTSV4RRFFQ69G5FAV', purposePreset: pages.length ? purpose : 'save_only',
+        ...(pages.length ? { requestedExtraction: 'vision_llm', pageCount: pages.length,
+          originals: pages.map((page, index) => ({ page: index + 1, size: page.size })) } : {}) }, '0');
+    }));
+    expect(await synchronizeQueue()).toMatchObject({ sent: 0, reason: expect.any(String) });
+    expect(await pendingCount()).toBe(2);
+    purpose = 'learning';
+    expect(await synchronizeQueue()).toMatchObject({ sent: 2, paperCaptures: 1 });
+    expect(received).toEqual([['learning', 'vision_llm', '01.png', '02.png'], ['learning', 'vision_llm', '01.png', '02.png'], ['save_only', 'local']]);
+    expect(await pendingCount()).toBe(0);
+  });
+
   it('prunes stale outbox, frozen submissions, and kv on synchronizeDeletion with zero resurrection', async () => {
     localStorage.setItem(latestKey, '1');
     const encId = submissionId(), paperReq = submissionId();

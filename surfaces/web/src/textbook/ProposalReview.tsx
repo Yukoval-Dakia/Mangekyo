@@ -56,7 +56,7 @@ function ProposalReview({ id, rev, proposalId, onDecision }: Props) {
     {error && <p role="alert">{error} <button className="text-button" onClick={() => refresh(v => v + 1)}>重新读取</button></p>}
     {!data && !error && <p role="status">正在读取建议…</p>}
     {data && <><div role="status"><strong>{states[data.status]}</strong></div>
-      {data.status === 'conflict' && <p>教材已有更新，请对照<a href={'/textbooks/page' + link({ id })}>当前版</a>查看原建议。</p>}
+      {data.status === 'conflict' && <p>教材已有更新。 <button type="button" className="text-button" onClick={() => refresh(v => v + 1)}>重读建议</button>{' '}<a href={'/textbooks/page' + link({ id })}>对照当前版</a></p>}
       {data.items.map(item => { const key = item.edit.blockId; return <section className="proposal-item" key={key}>
           <label><input type="checkbox" checked={checked.includes(key)} disabled={busy || item.state !== 'ready' || data.status !== 'proposed'}
             onChange={event => select(event.target.checked ? [...selected, key] : selected.filter(id => id !== key))} />

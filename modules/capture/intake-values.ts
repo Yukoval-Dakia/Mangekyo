@@ -64,6 +64,9 @@ export const captureMaterial = 'activity.captureTextMaterial';
 export const intakeFactType = 'activity.intakeDocument';
 export const captureIntakeCommand = 'activity.captureIntake';
 export const correctIntakeCommand = 'activity.correctIntakeText';
+export const enableIntakeLearningCommand = 'capture.enableIntakeLearning';
+export class IntakeLearningConflict extends Error {}
+
 export const setIntakeResearchCommand = 'capture.setIntakeResearch';
 export const completeCloudIntakeCommand = 'activity.completeCloudIntake';
 export const retryVisionIntakeCommand = 'activity.retryVisionIntake';
@@ -78,6 +81,19 @@ export const intakeMultiPageBodyLimit = 60 * 1024 * 1024;
 export class IntakeResearchConflict extends Error {}
 export class IntakeVisionRetryConflict extends Error {}
 export class IntakeAppendPagesConflict extends Error {}
+
+export function intakeLearningInput(input: unknown) {
+  const value = object(input);
+  const expectedRev = value.expectedRev;
+  if (typeof expectedRev !== 'number' || !Number.isSafeInteger(expectedRev) || expectedRev < 1)
+    throw new Error('缺少有效的原文版本。');
+  return {
+    materialId: factId(text(value.materialId, '材料标识', 26)),
+    intakeId: factId(text(value.intakeId, '交入记录标识', 26)),
+    expectedRev,
+    phase: value.phase === 'activate' ? 'activate' as const : 'authorize' as const,
+  };
+}
 
 export function intakeResearchPermission(input: unknown) {
   const { materialId, intakeId, expectedRev, enabled } = object(input);

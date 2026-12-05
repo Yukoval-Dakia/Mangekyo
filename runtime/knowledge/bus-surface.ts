@@ -2,8 +2,11 @@ import { createHash } from 'node:crypto';
 
 import type { RoutePack } from '../host-core/context.ts';
 import { RequestError } from '../host-core/endpoint-kit.ts';
-import { canonicalJsonString, createBusScope, isFactUnavailable, type Db, type FactId, type FactSnapshot, type ReadTransaction, type Revision } from '../../kernel/src/host-api.ts';
-import { stableId, studioLearner, ulidExact } from '../host-core/identity.ts';
+import { canonicalJsonString, createBusScope, createCommandReadContext, FactNotFoundError, isFactUnavailable, type Db, type FactId, type FactSnapshot, type ReadTransaction, type Revision } from '../../kernel/src/host-api.ts';
+import { stableId, studioHost, studioLearner, ulidExact } from '../host-core/identity.ts';
+import { intakeDocument } from '../../modules/capture/intake-values.ts';
+import { materialType } from '../../modules/content/text-material.ts';
+import { isMaterialIntakePair, materialIntakeLink } from '../host-core/reading.ts';
 import {
   anchorFromPayload, citationInputObject, decodePassageRef, encodePassageRef, extractPassageBlocks,
   isScanLikeWithoutCoordinates, locateQuoteInBlocks, passagePayloadFromProjection, projectionFromPayload,
@@ -203,11 +206,58 @@ function previewFromProjection(item: ProjectedFact, witnesses: readonly { readon
   };
 }
 
+const OWN_REF = 'own:';
+const INTAKE_REF = 'intake:';
+
+async function readMaterialPassage(tx: ReadTransaction, id: FactId, use: 'storage' | 'teaching', rev?: Revision, legacy = false) {
+  const read = createCommandReadContext(tx, use);
+  const following = { mode: 'following' } as const;
+  const options = rev === undefined ? following : { mode: 'pinned' as const, rev };
+  const material = await read.fact(id, following);
+  if (material.type !== materialType) throw new FactNotFoundError(id);
+  const link = await materialIntakeLink(tx, id);
+  if (!link) return { material, fact: await read.fact(id, options), latestRev: material.ref.rev, pages: 0 };
+  if (!link.matches) throw new FactNotFoundError(id);
+  const current = await read.fact(link.id, following);
+  const currentDoc = intakeDocument(current.value);
+  if (use === 'teaching' && currentDoc.purposePreset === 'save_only') throw new FactNotFoundError(id);
+  if (legacy) return { material, fact: await read.fact(id, options), latestRev: material.ref.rev, pages: 0 };
+  const document = await read.fact(link.id, options);
+  if (!isMaterialIntakePair(id, document)) throw new FactNotFoundError(id);
+  const doc = intakeDocument(document.value);
+  const pages = doc.originals?.length ?? doc.extraction.pages ??
+    (doc.original.mediaType.startsWith('image/') || doc.original.mediaType === 'application/pdf' ? 1 : 0);
+  return { material, latestRev: current.ref.rev, pages, fact: { ...document, value: { text: doc.extraction.text } } };
+}
+
+async function readMaterialAnchor(tx: ReadTransaction, payload: PassageRefPayload, use: 'storage' | 'teaching', legacy = false) {
+  const { fact, latestRev, pages, material } = await readMaterialPassage(tx, payload.id, use, payload.rev, legacy);
+  if (payload.p !== undefined && payload.p > pages) return;
+  const projection = projectionFromPayload(extractPassageBlocks(fact), payload);
+  return projection && { payload, projection, latestRev, material };
+}
+
+async function resolveMaterialAnchor(db: Db, ref: string, use: 'storage' | 'teaching') {
+  const prefix = use === 'storage' ? OWN_REF : INTAKE_REF;
+  const payload = ref.startsWith(prefix) ? decodePassageRef(ref.slice(prefix.length)) : undefined;
+  try {
+    const resolved = payload && await db.snapshot({ learner: studioLearner }, tx => readMaterialAnchor(tx, payload, use));
+    if (resolved) return {
+      ...previewFromProjection(projectFact(resolved.material), [], passageResult(ref, resolved)),
+      rev: resolved.latestRev, pinnedRev: resolved.payload.rev,
+    };
+  } catch (error) {
+    if (!isFactUnavailable(error)) throw error;
+  }
+  return { hidden: true, reason: 'not_found' } as const;
+}
+
 async function readPassageAtPinnedRev(tx: ReadTransaction, payload: PassageRefPayload): Promise<ResolvedPassage | undefined> {
   const busRead = createBusScope(tx, busActor);
   const opened = await busRead.resolve([{ id: payload.id, mode: 'pinned', rev: payload.rev }], 'preview');
   if (!opened.items[0] || !opened.witnesses[0]) return undefined;
   const fact = await readPinnedPassageFact(tx, payload.id, payload.rev);
+  if (fact.type === materialType) await readMaterialPassage(tx, payload.id, 'teaching', payload.rev, true);
   const projection = projectionFromPayload(extractPassageBlocks(fact), payload);
   if (!projection) return undefined;
   const latestRev = (await readFollowingFactRev(tx, payload.id)) ?? payload.rev;
@@ -215,6 +265,7 @@ async function readPassageAtPinnedRev(tx: ReadTransaction, payload: PassageRefPa
 }
 
 export async function resolveBusPassage(db: Db, handle: string): Promise<BusPreviewResponse> {
+  if (handle.startsWith(INTAKE_REF)) return resolveMaterialAnchor(db, handle, 'teaching');
   const payload = decodePassageRef(handle);
   if (!payload) return { hidden: true, reason: 'not_found' };
   try {
@@ -261,7 +312,7 @@ function requestedGranularity(input: Record<string, unknown>): PassageGranularit
   throw new RequestError(400, '引用粒度无效。');
 }
 
-export async function issueBusCitation(db: Db, input: Record<string, unknown>) {
+export async function issueBusCitation(db: Db, input: Record<string, unknown>, own = false) {
   const rawId = typeof input.id === 'string' ? input.id.trim() : '';
   if (!ulidExact.test(rawId)) throw new RequestError(400, '引用对象标识无效。');
   const revInput = optionalInteger(input, 'rev', 1, 2147483647);
@@ -277,38 +328,54 @@ export async function issueBusCitation(db: Db, input: Record<string, unknown>) {
   let issued;
   try {
     issued = await db.snapshot({ learner: studioLearner }, async tx => {
-    const following = await createBusScope(tx, busActor).resolve([{ id: rawId as FactId, mode: 'following' }], 'preview');
-    const first = following.items[0];
-    if (!first) return undefined;
-    const rev = (revInput ?? first.rev) as Revision;
-    const pinned = await createBusScope(tx, busActor).resolve([{ id: rawId as FactId, mode: 'pinned', rev }], 'preview');
-    if (!pinned.items[0]) return undefined;
-    const fact = await readPinnedPassageFact(tx, rawId as FactId, rev);
-    const blocks = extractPassageBlocks(fact);
-    let projection = locateQuoteInBlocks(blocks, request);
-    if (!projection && isScanLikeWithoutCoordinates(fact)) {
-      projection = locateQuoteInBlocks(blocks, { ...request, granularity: request.page !== undefined ? 'page' : 'document', quote: undefined, start: undefined, end: undefined });
-    }
-    if (!projection) return null;
-    if (projection.granularity === 'passage' && isScanLikeWithoutCoordinates(fact) && request.quote !== undefined) {
-      projection = locateQuoteInBlocks(blocks, { ...request, granularity: request.page !== undefined ? 'page' : 'document', quote: undefined, start: undefined, end: undefined }) ?? projection;
-    }
-    const payload = passagePayloadFromProjection(fact.ref.id, rev, projection);
-    const ref = encodePassageRef(payload);
-    const previewText = projection.quote.replace(/\s+/g, ' ').trim().slice(0, 160);
-    return {
-      ref,
-      href: `/api/bus/resolve?ref=${encodeURIComponent(ref)}`,
-      id: fact.ref.id,
-      rev,
-      granularity: payload.g,
-      degraded: projection.degraded,
-      ...(projection.degradationReason ? { degradationReason: projection.degradationReason } : {}),
-      anchor: anchorFromPayload(payload, projection),
-      preview: previewText,
-    };
+      const materialAnchor = own || input.intake === true;
+      let fact, materialRev: number | undefined, pages = 0;
+      if (materialAnchor) {
+        const source = await readMaterialPassage(tx, rawId as FactId, own ? 'storage' : 'teaching', revInput as Revision | undefined);
+        fact = source.fact;
+        materialRev = source.material.ref.rev;
+        pages = source.pages;
+        if (request.page !== undefined && request.page > pages) return null;
+      } else {
+        const following = await createBusScope(tx, busActor).resolve([{ id: rawId as FactId, mode: 'following' }], 'preview');
+        const first = following.items[0];
+        if (!first) return undefined;
+        const rev = (revInput ?? first.rev) as Revision;
+        const pinned = await createBusScope(tx, busActor).resolve([{ id: rawId as FactId, mode: 'pinned', rev }], 'preview');
+        if (!pinned.items[0]) return undefined;
+        fact = await readPinnedPassageFact(tx, rawId as FactId, rev);
+        if (fact.type === materialType) await readMaterialPassage(tx, fact.ref.id, 'teaching', rev, true);
+      }
+      const blocks = extractPassageBlocks(fact);
+      if (materialAnchor && request.start !== undefined &&
+          !blocks.some(block => block.text.slice(request.start, request.end) === request.quote &&
+            request.end !== undefined && request.end > request.start! && request.end <= block.text.length)) return null;
+      let projection = locateQuoteInBlocks(blocks, request);
+      if (!projection && isScanLikeWithoutCoordinates(fact)) {
+        projection = locateQuoteInBlocks(blocks, { ...request, granularity: request.page !== undefined ? 'page' : 'document', quote: undefined, start: undefined, end: undefined });
+      }
+      if (!projection) return null;
+      if (projection.granularity === 'passage' && isScanLikeWithoutCoordinates(fact) && request.quote !== undefined) {
+        projection = locateQuoteInBlocks(blocks, { ...request, granularity: request.page !== undefined ? 'page' : 'document', quote: undefined, start: undefined, end: undefined }) ?? projection;
+      }
+      const payload = passagePayloadFromProjection(rawId as FactId, fact.ref.rev, projection);
+      const ref = (own ? OWN_REF : materialAnchor ? INTAKE_REF : '') + encodePassageRef(payload);
+      const previewText = projection.quote.replace(/\s+/g, ' ').trim().slice(0, 160);
+      return {
+        ref,
+        href: own ? `/materials/saved/${rawId}?ownRef=${encodeURIComponent(ref)}` : `/api/bus/resolve?ref=${encodeURIComponent(ref)}`,
+        id: rawId,
+        rev: payload.rev,
+        ...(materialRev === undefined ? {} : { materialRev }),
+        granularity: payload.g,
+        degraded: projection.degraded,
+        ...(projection.degradationReason ? { degradationReason: projection.degradationReason } : {}),
+        anchor: anchorFromPayload(payload, projection),
+        preview: previewText,
+      };
     });
   } catch (error) {
+    if (own && isFactUnavailable(error)) throw new RequestError(404, '找不到可打开的原件。');
     if (isFactUnavailable(error)) throw new RequestError(403, '这份材料当前设为「仅保存」或未开放学习使用，暂不可签发引文。', 'storage_only');
     throw error;
   }
@@ -343,7 +410,7 @@ function parseAnnotationRecord(value: unknown): AnnotationRecord | undefined {
 async function readAnnotationRows(tx: ReadTransaction, sourceId: string) {
   const { rows } = await tx.query<{ step_key: string; input: unknown; result: unknown; started_tick: string | number | bigint }>(
     `SELECT step_key, input, result, started_tick FROM effects
-      WHERE learner_id=$1 AND owner_kind='session' AND owner_id=$2 AND label=$3
+      WHERE learner_id=$1 AND owner_kind='session' AND owner_id IN ($2, $4) AND label=$3
         AND COALESCE(result->>'sourceId', input->>'sourceId')=$4
       ORDER BY started_tick ASC, step_key ASC`,
     [tx.learner, ANNOTATION_OWNER, ANNOTATION_LABEL, sourceId],
@@ -371,13 +438,25 @@ function annotationResponse(record: AnnotationRecord) {
   return { ...record, id: record.annotationId };
 }
 
+function annotationAnchor(ref: string) {
+  return decodePassageRef(ref.replace(/^(?:own:|intake:)/, ''));
+}
+
+async function readAnnotationAnchor(tx: ReadTransaction, ref: string, payload: PassageRefPayload) {
+  if (ref.startsWith(OWN_REF) || ref.startsWith(INTAKE_REF)) return readMaterialAnchor(tx, payload, 'storage');
+  return await readMaterialAnchor(tx, payload, 'storage', true).catch(error => {
+    if (!isFactUnavailable(error)) throw error;
+    return readPassageAtPinnedRev(tx, payload);
+  });
+}
+
 export async function saveBusAnnotation(db: Db, input: Record<string, unknown>) {
   const sourceIdRaw = typeof input.sourceId === 'string' ? input.sourceId.trim() : '';
   if (!ulidExact.test(sourceIdRaw)) throw new RequestError(400, '标注来源标识无效。');
   const requestId = typeof input.requestId === 'string' && /^[A-Za-z0-9_-]{8,100}$/.test(input.requestId) ? input.requestId : null;
   if (!requestId) throw new RequestError(400, '请求标识无效。');
   const ref = typeof input.ref === 'string' ? input.ref.trim() : '';
-  const payload = decodePassageRef(ref);
+  const payload = annotationAnchor(ref);
   if (!payload || payload.id !== sourceIdRaw) throw new RequestError(400, '标注引用句柄无效。');
   const deleteRequested = input.delete === true;
   const kind = input.kind === undefined ? 'highlight' : input.kind;
@@ -385,8 +464,8 @@ export async function saveBusAnnotation(db: Db, input: Record<string, unknown>) 
   const note = input.note === undefined ? undefined : String(input.note ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, 500);
   if (kind === 'note' && !deleteRequested && !note) throw new RequestError(400, '笔记内容不能为空。');
   try {
-    return await db.tx({ learner: studioLearner }, async tx => {
-      const resolved = await readPassageAtPinnedRev(tx, payload);
+    return await studioHost(db).lockedTx(async tx => {
+      const resolved = await readAnnotationAnchor(tx, ref, payload);
       if (!resolved) throw new RequestError(422, '标注引用已无法在固定版本中核对。', 'passage_unverified');
       const verifiedProjection = resolved.projection;
       const existingRows = await readAnnotationRows(tx, sourceIdRaw);
@@ -425,7 +504,7 @@ export async function saveBusAnnotation(db: Db, input: Record<string, unknown>) 
              provider_effect_id, state, result, started_tick, ended_tick, budget_route, reserved_usd_micros, actual_usd_micros)
            VALUES ($1,'session',$2,$3,$4,$5,$6,NULL,'done',$6,$7,$7,NULL,NULL,NULL)
            ON CONFLICT (learner_id, owner_kind, owner_id, step_key, label) DO NOTHING`,
-          [tx.learner, ANNOTATION_OWNER, stepKey, ANNOTATION_LABEL, digest, json, String(tick)],
+          [tx.learner, sourceIdRaw, stepKey, ANNOTATION_LABEL, digest, json, String(tick)],
         );
       });
       return { ok: true, annotation: annotationResponse(record), replayed: false };
@@ -441,14 +520,19 @@ export async function listBusAnnotations(db: Db, rawSourceId: string) {
   if (!ulidExact.test(sourceId)) return { hidden: true as const, reason: 'not_found' as const, items: [] };
   try {
     return await db.snapshot({ learner: studioLearner }, async tx => {
-      await createBusScope(tx, busActor).resolve([{ id: sourceId as FactId, mode: 'following' }], 'preview');
+      await readMaterialPassage(tx, sourceId as FactId, 'storage').catch(error => {
+        if (!isFactUnavailable(error)) throw error;
+        return createBusScope(tx, busActor).resolve([{ id: sourceId as FactId, mode: 'following' }], 'preview');
+      });
       const rows = await readAnnotationRows(tx, sourceId);
       const items = [];
       for (const record of collapseAnnotations(rows).filter(item => item.deleted !== true)) {
-        const payload = decodePassageRef(record.ref);
-        if (!payload) continue;
-        const fact = await readPinnedPassageFact(tx, payload.id, payload.rev);
-        const projection = projectionFromPayload(extractPassageBlocks(fact), payload);
+        const payload = annotationAnchor(record.ref);
+        if (!payload || payload.id !== sourceId) continue;
+        const resolved = await readAnnotationAnchor(tx, record.ref, payload).catch(error => {
+          if (!isFactUnavailable(error)) throw error;
+        });
+        const projection = resolved?.projection;
         if (!projection) continue;
         const { deleted: _deleted, ...annotation } = record;
         items.push({
@@ -479,6 +563,8 @@ export function createBusSurfaceRoutePack(db: Db): RoutePack {
       const ref = url.searchParams.get('ref');
       return ref === null ? resolveBusPreview(db, url.searchParams.get('id') ?? '') : resolveBusPassage(db, ref);
     });
+    kit.get('/api/bus/own-anchors', (_p, url) => resolveMaterialAnchor(db, url.searchParams.get('ref') ?? '', 'storage'));
+    kit.post('/api/bus/own-anchors', input => issueBusCitation(db, input, true), 201);
     kit.post('/api/bus/citations/issue', input => issueBusCitation(db, input), 201);
     kit.post('/api/bus/annotations', input => saveBusAnnotation(db, input), 201);
     kit.get('/api/bus/annotations', (_p, url) => listBusAnnotations(db, url.searchParams.get('sourceId') ?? ''));

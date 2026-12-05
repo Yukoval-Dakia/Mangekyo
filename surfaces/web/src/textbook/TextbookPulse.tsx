@@ -2,6 +2,7 @@ import { createContext, lazy, Suspense, useContext, useLayoutEffect, useRef, use
 import { createPortal } from 'react-dom';
 import { submissionId } from '../api';
 import { useVisibleDocument } from '../workbook-presentation';
+import { navigateSpa } from '../shared/safe-navigation';
 import { pulseLabels as labels, type PulseConcept, type PulseRows, type PulseReader } from './pulse-projection';
 import './pulse.css';
 
@@ -65,10 +66,13 @@ export function BlockPulseMarks({blockId}: {blockId: string}) {
         <span {...{elementtiming:'textbook-mastery-pulse'}}>{labels[row.state]}</span></button>
       {open && <div className="tb-pulse-popup" onKeyDown={e => {
         if (e.key === 'Escape') { pulse.toggle(null); document.getElementById('tb-' + blockId)?.focus(); } }}>
-        {row.history ? <a href={row.history.href}>{row.history.kind === 'recent-error' ? '回看最近错题' : '回看旧稳题'}</a>
-          : <small>暂无可重开的旧题</small>}
         {row.candidate ? <Claim key={row.candidate.key} candidate={row.candidate} requestFor={pulse.requestFor} open={pulse.openPaper} />
-          : <small>暂无可领取的两分钟题</small>}
+          : <><small>还没有这节的练习</small><button type="button" onClick={() => {
+            const ask = document.getElementById('tb-' + blockId)?.querySelector<HTMLAnchorElement>('a[href^="/companion?record="]');
+            const href = ask?.getAttribute('href');
+            if (href) navigateSpa(href);
+          }}>问同伴</button></>}
+        {row.history && <a href={row.history.href}>{row.history.kind === 'recent-error' ? '回看最近错题' : '回看旧稳题'}</a>}
       </div>}
     </div>;
   })}</div>;
@@ -86,6 +90,5 @@ function Claim({candidate, open, requestFor}: {candidate: NonNullable<PulseConce
     } finally { pending.current = false; if (live.current) setBusy(false);
     }
   }
-  return <><button type="button" disabled={busy} onClick={claim}>原地测 1 题（≤2分钟）</button>
-    {error && <small role="status">领取未确认，请重试。</small>}</>;
+  return <><button type="button" disabled={busy} onClick={claim}>{busy ? '正在打开…' : error ? '题目暂时打不开 · 重试' : '练 1 题'}</button></>;
 }

@@ -79,6 +79,7 @@ export function studyTurn(input: unknown) {
   if (accountRevision !== undefined && (typeof accountRevision !== 'string' || !/^[0-9a-f-]{36}$/.test(accountRevision)))
     throw new Error('模型账户代次无效。');
   const attachment = value.attachment === undefined ? undefined : studyAttachment(value.attachment);
+  if (attachment?.selection?.once && value.turnOnly !== true) throw new Error('选段只可用于本轮。');
   if (value.turnOnly !== undefined && (value.turnOnly !== true || caseId !== 'companion' || value.parentId !== null ||
       answer === null || attachment?.mode !== 'ask' || !accountRevision || value.accountConfirmation !== 1 ||
       optedIn || value.classroom || value.jitContextVersion || value.workspaceRevision || value.currentObject ||
@@ -153,9 +154,17 @@ export const turnResearchAccess = (fact: FactSnapshot) => ({
 export function studyAttachment(input: unknown) {
   const value = object(input);
   if (value.mode !== 'ask' && value.mode !== 'prepare') throw new Error('材料使用方式无效');
+  const selection = value.selection === undefined ? undefined : object(value.selection);
+  const materialRev = selection?.materialRev;
+  const intakeRev = selection?.intakeRev;
+  if (selection && (typeof materialRev !== 'number' || !Number.isSafeInteger(materialRev) || materialRev < 1 ||
+      typeof intakeRev !== 'number' || !Number.isSafeInteger(intakeRev) || intakeRev < 1 ||
+      (selection.once !== undefined && selection.once !== true))) throw new Error('选段版本无效');
   return {
     id: factId(field(value, 'id')), title: field(value, 'title', 240), text: field(value, 'text', 16_000),
     mode: value.mode as 'ask' | 'prepare',
+    ...(selection ? { selection: { materialRev: materialRev as number, intakeRev: intakeRev as number,
+      ...(selection.once === true ? { once: true as const } : {}) } } : {}),
   };
 }
 export function studyAttachmentRequest(input: unknown) {
