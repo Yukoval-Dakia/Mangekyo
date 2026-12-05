@@ -4,12 +4,12 @@ import {
   AuthoringError, mapTeachingErrorToAuthoringError, runBackgroundSkill,
   type AuthoringUsage, type BackgroundLlmProvider, type BackgroundLlmTransport,
 } from '../authoring-shared.ts';
-import type { LivingAssetExpanderPlaybookId } from './research-draft-skill.ts';
+import type { MaintenanceAssetTemplateId } from './research-draft-skill.ts';
 import type { AuthoredTextbookDraft, AuthoredTextbookSection } from './textbook-author-skill.ts';
 
-export { LIVING_ASSET_EXPANDER_PLAYBOOKS, livingAssetExpanderInstructions, livingAssetExpanderTask, type LivingAssetExpanderPlaybookId } from './research-draft-skill.ts';
-export type LivingAssetExpanderPlanning = { readonly profile: 'kb_gardener'; readonly priority: 'P1'; readonly maxProposalsPerRun: number };
-export const LIVING_ASSET_EXPANDER_PLANNING: Readonly<Record<LivingAssetExpanderPlaybookId, LivingAssetExpanderPlanning>> = Object.freeze(Object.assign(Object.create(null) as Record<LivingAssetExpanderPlaybookId, LivingAssetExpanderPlanning>, {
+export { MAINTENANCE_ASSET_TEMPLATES, maintenanceAssetInstructions, maintenanceAssetTask, type MaintenanceAssetTemplateId } from './research-draft-skill.ts';
+export type MaintenanceAssetPlanning = { readonly profile: 'kb_gardener'; readonly priority: 'P1'; readonly maxProposalsPerRun: number };
+export const MAINTENANCE_ASSET_PLANNING: Readonly<Record<MaintenanceAssetTemplateId, MaintenanceAssetPlanning>> = Object.freeze(Object.assign(Object.create(null) as Record<MaintenanceAssetTemplateId, MaintenanceAssetPlanning>, {
   prereq_bridge_note: Object.freeze({ profile: 'kb_gardener', priority: 'P1', maxProposalsPerRun: 1 }),
   confusion_contrast_card: Object.freeze({ profile: 'kb_gardener', priority: 'P1', maxProposalsPerRun: 1 }),
   next_horizon_hook: Object.freeze({ profile: 'kb_gardener', priority: 'P1', maxProposalsPerRun: 1 }),

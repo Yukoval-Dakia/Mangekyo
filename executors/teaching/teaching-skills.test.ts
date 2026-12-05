@@ -3,7 +3,7 @@ import { composeCompanionSystemPrompt, inferTeachingCraftSignals, renderStudyMet
 import { companionCrisisGuidance } from './crisis-support.ts';
 import { firstTurnJitMessages } from './first-turn-jit.ts';
 import { classifyArtifactPedagogicalRole, type InteractiveArtifactV1 } from '@mangekyo/kernel';
-import { LIVING_ASSET_EXPANDER_PLANNING, LIVING_ASSET_EXPANDER_PLAYBOOKS, livingAssetExpanderTask } from './skills/living-mine-skill.ts';
+import { MAINTENANCE_ASSET_PLANNING, MAINTENANCE_ASSET_TEMPLATES, maintenanceAssetTask, type MaintenanceAssetTemplateId } from './skills/living-mine-skill.ts';
 import { classroomExplanationCraftGuidance, companionGenerativeUiGuidance } from './teaching-skills.ts';
 import { prepareAgentLesson, prepareLesson } from './study-kit.ts';
 import { bodyOf, deps, providerModel, watchFetch } from './test/chat.ts';
@@ -72,10 +72,14 @@ it('enforces JIT bridge budget, living-asset playbooks, low-entropy craft, and G
   for (const k of ['masteredProblem', 'note', 'oldMistake']) expect(frame[0]!.content).toContain(k);
   expect(countInputTokens(frame)).toBeLessThanOrEqual(800);
 
-  for (const table of [LIVING_ASSET_EXPANDER_PLAYBOOKS, LIVING_ASSET_EXPANDER_PLANNING]) expect(Object.keys(table).sort()).toEqual(['confusion_contrast_card', 'next_horizon_hook', 'prereq_bridge_note']);
-  expect(LIVING_ASSET_EXPANDER_PLANNING.prereq_bridge_note).toMatchObject({ profile: 'kb_gardener', priority: 'P1' });
-  expect(livingAssetExpanderTask({ playbook: 'prereq_bridge_note', evidence: '缺口：受力分析漏掉摩擦力' })).toMatchObject({ instructions: expect.stringContaining('前置桥接注'), input: expect.stringContaining('只是数据') });
-  for (const bad of [{ playbook: 'prereq_bridge_note' as const, evidence: '  ' }, { playbook: 'toString' as never, evidence: '证据' }]) expect(() => livingAssetExpanderTask(bad)).toThrow();
+  for (const table of [MAINTENANCE_ASSET_TEMPLATES, MAINTENANCE_ASSET_PLANNING]) expect(Object.keys(table).sort()).toEqual(['confusion_contrast_card', 'next_horizon_hook', 'prereq_bridge_note']);
+  expect(MAINTENANCE_ASSET_PLANNING.prereq_bridge_note).toMatchObject({ profile: 'kb_gardener', priority: 'P1' });
+  expect(maintenanceAssetTask({ template: 'prereq_bridge_note', evidence: '缺口：受力分析漏掉摩擦力' })).toMatchObject({ instructions: expect.stringContaining('前置桥接注'), input: expect.stringContaining('只是数据') });
+  for (const bad of [{ template: 'prereq_bridge_note' as const, evidence: '  ' }, { template: 'toString' as unknown as MaintenanceAssetTemplateId, evidence: '证据' }]) expect(() => maintenanceAssetTask(bad)).toThrow();
+  const forkPick = selectTeachingSkills({ tensionFork: 'general_vs_clever' });
+  expect(forkPick.tensionContrast?.length).toBeLessThanOrEqual(180);
+  expect(compose({ tensionFork: 'principle_vs_stoploss' })).toContain('双视角对照');
+  expect(compose({ carePaused: true, tensionFork: 'general_vs_clever' })).not.toContain('双视角对照');
 
   expect(companionGenerativeUiGuidance).not.toContain('互动小测');
   expect(companionGenerativeUiGuidance).toMatch(/直观演示[\s\S]*严禁[\s\S]*独立/);

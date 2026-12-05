@@ -5,9 +5,12 @@ export interface DurableJobProgressBarProps {
   job: Pick<DurableJobRecord, 'status' | 'stage' | 'error'> | null;
   stageLabels?: Record<string, string>;
   label?: string;
+  progress?: number;
+  backgroundHint?: string | false;
   compact?: boolean;
   onCancel?: () => void;
   onRetry?: () => void;
+  onContinueInBackground?: () => void;
   className?: string;
 }
 
@@ -21,13 +24,7 @@ const DEFAULT_STAGES: Record<string, string> = {
 };
 
 export function DurableJobProgressBar({
-  job,
-  stageLabels,
-  label,
-  compact = false,
-  onCancel,
-  onRetry,
-  className,
+  job, stageLabels, label, progress, backgroundHint, compact = false, onCancel, onRetry, onContinueInBackground, className,
 }: DurableJobProgressBarProps) {
   if (!job) return null;
   const labels = stageLabels ? { ...DEFAULT_STAGES, ...stageLabels } : DEFAULT_STAGES;
@@ -42,7 +39,11 @@ export function DurableJobProgressBar({
         : status === 'cancelled'
           ? '任务已取消'
           : (stageText || label || '正在处理…');
-  const percent = status === 'done' ? 100 : status === 'running' ? undefined : 0;
+  const clamped = typeof progress === 'number' && Number.isFinite(progress) ? Math.max(0, Math.min(100, Math.round(progress))) : undefined;
+  const percent = status === 'done' ? 100 : status === 'running' ? clamped : 0;
+  const hint = status === 'running' && !compact && backgroundHint !== false
+    ? (backgroundHint ?? '离开页面或断线也不会中断，后台会继续完成')
+    : null;
 
   return (
     <div
@@ -52,8 +53,14 @@ export function DurableJobProgressBar({
       aria-live="polite"
     >
       <div className="m3-job-progress-head">
-        <span className="m3-job-progress-label">{headline}</span>
+        <div className="m3-job-progress-copy">
+          <span className="m3-job-progress-label">{headline}</span>
+          {hint && <span className="m3-job-progress-hint">{hint}</span>}
+        </div>
         <div className="m3-job-progress-actions">
+          {status === 'running' && onContinueInBackground && (
+            <Button variant="tonal" size="sm" onClick={onContinueInBackground}>后台继续</Button>
+          )}
           {status === 'running' && onCancel && (
             <Button variant="text" size="sm" onClick={onCancel}>取消</Button>
           )}
@@ -72,9 +79,9 @@ export function DurableJobProgressBar({
         <div
           className={[
             'm3-job-progress-fill',
-            status === 'running' ? 'm3-job-progress-fill--indeterminate' : '',
+            status === 'running' && percent === undefined ? 'm3-job-progress-fill--indeterminate' : '',
           ].filter(Boolean).join(' ')}
-          style={percent !== undefined ? { width: `${percent}%` } : undefined}
+          style={percent !== undefined ? { transform: `scaleX(${percent / 100})` } : undefined}
         />
       </div>
     </div>

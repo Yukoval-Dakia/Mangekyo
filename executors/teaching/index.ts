@@ -5,10 +5,10 @@ export {
 } from '@mangekyo/executor-llm-transport';
 export {
   composeCompanionSystemPrompt, inferTeachingCraftSignals, renderStudyMethodSkill, resolveProactivityMode,
-  selectTeachingSkills, TEACHING_SKILLS, LIVING_ASSET_EXPANDER_PLAYBOOKS,
-  type CompanionPromptInput, type LivingAssetExpanderPlaybook, type LivingAssetExpanderPlaybookId,
+  selectTeachingSkills, TEACHING_SKILLS, MAINTENANCE_ASSET_TEMPLATES,
+  type CompanionPromptInput, type MaintenanceAssetTemplate, type MaintenanceAssetTemplateId,
   type ProactivityMode, type TeachingCraftInferenceInput, type TeachingCraftSignals,
-  type TeachingSkill, type TeachingSkillCategory, type TeachingSkillId, type TeachingSkillSelection,
+  type TeachingSkill, type TeachingSkillCategory, type TeachingSkillId, type TeachingSkillSelection, type TensionForkKind,
 } from './teaching-skills.ts';
 export type { FirstTurnJitContext, FirstTurnJitRoute, FirstTurnJitSlots, FirstTurnJitTokenizer, JitEvidence } from './first-turn-jit.ts';
 export {

@@ -466,8 +466,40 @@
     opacity: 0;
     transform: translateY(10px) scale(0.96);
   }
+  .m3-dialog--bottom[open] {
+    opacity: 0;
+    transform: translateY(24px);
+  }
   .m3-dialog[open]::backdrop {
     opacity: 0;
+  }
+}
+
+.m3-dialog--bottom {
+  transform: translateY(20px) scale(0.98);
+  transition:
+    opacity var(--m3e-dur-effects-default) var(--m3e-spring-effects-default),
+    transform var(--m3e-dur-spatial-default) var(--m3e-spring-default),
+    overlay var(--m3e-dur-effects-default) allow-discrete,
+    display var(--m3e-dur-effects-default) allow-discrete;
+}
+
+.m3-dialog--bottom[open] {
+  transform: translateY(0) scale(1);
+}
+
+@media (max-width: 599px) {
+  .m3-dialog--bottom {
+    width: 100vw;
+    max-width: 100vw;
+    max-height: min(88dvh, calc(100dvh - 16px));
+    margin: auto 0 0;
+    border-radius: var(--shape-xl) var(--shape-xl) 0 0;
+    transform: translateY(100%);
+  }
+
+  .m3-dialog--bottom[open] {
+    transform: translateY(0);
   }
 }
 
@@ -641,6 +673,13 @@
   max-width: 48ch;
 }
 
+.m3-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .m3-banner {
   display: flex;
   align-items: center;
@@ -751,6 +790,17 @@
   color: var(--error);
 }
 
+.m3-job-progress-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.m3-job-progress-hint {
+  font-size: var(--type-meta);
+  color: var(--on-surface-variant);
+}
+
 .m3-job-progress-actions {
   display: inline-flex;
   gap: 4px;
@@ -765,10 +815,13 @@
 }
 
 .m3-job-progress-fill {
+  width: 100%;
   height: 100%;
   border-radius: var(--shape-full);
   background: var(--primary);
-  transition: width 220ms ease;
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform var(--m3e-dur-spatial-fast) var(--m3e-spring-spatial-fast);
 }
 
 .m3-job-progress[data-tone="sage"] .m3-job-progress-fill {
@@ -781,13 +834,16 @@
 
 .m3-job-progress-fill--indeterminate {
   position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
   width: 38%;
-  animation: m3-job-slide 1.2s ease-in-out infinite;
+  transform: none;
+  animation: m3-job-slide 1.2s var(--m3e-spring-effects-default) infinite;
 }
 
 @keyframes m3-job-slide {
-  0% { left: -38%; }
-  100% { left: 100%; }
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(280%); }
 }
 
 /* --- 8. ErrorBoundary, 3-State UndoToast, Sticky Scroll Pill & Thinking Capsule --- */

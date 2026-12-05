@@ -178,4 +178,14 @@
     color: var(--on-surface-variant);
     font-size: var(--type-body-sm);
   }
+
+  @media (prefers-reduced-motion: reduce) {
+    .dw-hover-card,
+    .dw-ask-bar,
+    .dw-diff,
+    .dw-triage-card {
+      animation: none !important;
+      transition: opacity 120ms ease !important;
+    }
+  }
 }

@@ -169,8 +169,8 @@ export function buildLongBreakReentryPlan(input: LongBreakReentryInput): LongBre
   const lockedActivityIds = [...new Set(input.lockedActivityIds ?? [])];
   return {
     triggered, inactiveDays: input.inactiveDays, minInactiveDays, maxProbeCount,
-    headline: triggered ? '欢迎回来，先轻轻找回学习节奏' : '按你的节奏继续学习',
-    reassuranceMessage: triggered ? '我们会先用少量摸底题确认状态，把机械逾期折叠起来，不把一整面欠账墙压到你面前。' : '近期节奏连续，无需开启长假回归摸底。',
+    headline: triggered ? '欢迎回来，按今天的状态接着走就行' : '按你的节奏继续学习',
+    reassuranceMessage: triggered ? '长假期间的旧日程已自动收起；下面给你留好了 1 件可直接接着做的事，想轻摸底时再点即可。' : '近期节奏连续，无需开启长假回归摸底。',
     buckets: { likelyStillSolid: solid, likelyFaded: faded, uncertainNeedsProbe: uncertain },
     probeItems, lockedActivityIds, filteredRefusedCount: input.concepts.length - available.length, rawOverdueCount,
     suppressedOverdueCount: triggered ? Math.max(0, rawOverdueCount - probeItems.length) : 0,

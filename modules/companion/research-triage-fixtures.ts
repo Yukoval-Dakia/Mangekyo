@@ -1,10 +1,10 @@
 import { parseTriageSnapshot, type TriageSnapshot } from './research-triage-snapshot.ts';
-import { parseTriageResponse, type TriageResponse } from './research-triage-policy.ts';
-import { triageSkillById, type TriageSkillCard } from './research-triage-cards.ts';
+import { parseTriageResponse, triageSkillTemplates, type TriageResponse } from './research-triage-policy.ts';
+import type { TriageSkillId } from './research-triage-response.ts';
 
 export type TriageExpected =
   | { readonly kind: 'noop' }
-  | { readonly kind: 'emit'; readonly skill: TriageSkillCard['id'] }
+  | { readonly kind: 'emit'; readonly skill: TriageSkillId }
   | { readonly kind: 'cancel'; readonly todoId: string }
   | { readonly kind: 'defer'; readonly todoId: string }
   | { readonly kind: 'escalate'; readonly tier: 3 | 4 };
@@ -56,8 +56,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function expectedFrom(value: unknown): TriageExpected | null {
   if (!isRecord(value)) return null;
   if (value.kind === 'noop') return { kind: 'noop' };
-  if (value.kind === 'emit' && typeof value.skill === 'string' && triageSkillById.has(value.skill as TriageSkillCard['id'])) {
-    return { kind: 'emit', skill: value.skill as TriageSkillCard['id'] };
+  if (value.kind === 'emit' && typeof value.skill === 'string' && triageSkillTemplates.has(value.skill as TriageSkillId)) {
+    return { kind: 'emit', skill: value.skill as TriageSkillId };
   }
   if ((value.kind === 'cancel' || value.kind === 'defer') && typeof value.todoId === 'string') {
     return { kind: value.kind, todoId: value.todoId };

@@ -25,8 +25,9 @@ import { buildConceptAuthoringContext } from '../../modules/learner/authoring-co
 import { goalType, studyGoal } from '../../modules/plan/goal-values.ts';
 import {
   buildMaintenanceContext, chooseTextbookMaintenanceTarget, DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS,
-  DEFAULT_MAINTENANCE_MIN_INTERVAL_MS, extractMaintenanceInputFromFlow, planMaintenanceActions,
-  textbookMaintenanceTopics, type MaintenanceConceptUse, type TextbookMaintenanceTarget,
+  DEFAULT_MAINTENANCE_MIN_INTERVAL_MS, extractMaintenanceInputFromFlow, isMaintenanceCircuitOpen,
+  planMaintenanceActions, textbookMaintenanceTopics,
+  type MaintenanceConceptUse, type MaintenanceEventTrigger, type TextbookMaintenanceTarget,
 } from '../../modules/plan/maintenance-policy.ts';
 import { buildQuestionMetaGardeningProposal, selectQuestionsForMetaGardening, type QuestionGardeningCandidate } from '../../modules/plan/question-meta-gardening.ts';
 import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
@@ -43,18 +44,25 @@ import { currentResearchSettings, initialResearchSettings } from './research-sou
 export const MAINTENANCE_LABEL = 'knowledge-maintenance-v1';
 export const MAINTENANCE_CALL_LABEL = 'knowledge-maintenance-call-v1';
 
-export const skipMaintenance = (reason: string) => ({
-  ran: false as const,
-  reason,
-  proposedEdges: 0,
-  prepNoteId: null,
-  proposedTextbookUpdates: 0,
-  authoredTextbookPages: 0,
-  authoredQuestions: 0,
-  gardenedQuestionMeta: 0,
-  compressedEmergencyCards: 0,
-  reinterpretedAttempts: 0,
+export const skipMaintenance = (reason: string, extra?: { readonly basisDigest?: string; readonly failureCodes?: readonly string[] }) => ({
+  ran: false as const, reason, proposedEdges: 0, prepNoteId: null, proposedTextbookUpdates: 0,
+  authoredTextbookPages: 0, authoredQuestions: 0, gardenedQuestionMeta: 0, compressedEmergencyCards: 0, reinterpretedAttempts: 0,
+  ...(extra?.basisDigest ? { basisDigest: extra.basisDigest } : {}),
+  ...(extra?.failureCodes?.length ? { failureCodes: extra.failureCodes } : {}),
 });
+
+export function classifyMaintenanceEventFromChanges(changes: readonly { readonly factType: string; readonly kind: string }[]): MaintenanceEventTrigger | null {
+  let matched: MaintenanceEventTrigger | null = null;
+  for (const change of changes) {
+    if (change.kind === 'retract') continue;
+    if (change.factType === goalType || change.factType === 'plan.goal') return 'goal_established';
+    if (change.factType === 'capture.source' || change.factType === 'activity.textMaterial') matched ??= 'material_ingested';
+    else if (change.factType === workbookAttemptType) matched ??= 'paper_submitted';
+    else if (change.factType === 'activity.classroom' || change.factType === 'activity.classroomSession') matched ??= 'classroom_ended';
+    else if (change.factType === 'plan.rule') matched ??= 'campaign_shifted';
+  }
+  return matched;
+}
 
 export type MaintenanceModelOutcome =
   | { outcome: 'ok'; value: Json }
@@ -381,6 +389,8 @@ type MaintenanceDeps = {
   silentGardening?: (at: Date) => Promise<unknown>;
   now?: () => Date;
   afterFactsChanged?: CommandHooks['onFactsChanged'] | undefined;
+  scheduleTrigger?: (eventTrigger: MaintenanceEventTrigger) => void;
+  eventDebounceMs?: number;
 };
 
 export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
@@ -398,6 +408,8 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
   let inFlight = false;
   let preparing: TextbookMaintenanceTarget | undefined;
   let providerStamp: string | undefined;
+  let pendingTriggerTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingTriggerKind: MaintenanceEventTrigger | undefined;
 
   const resolve = (force: boolean) => resolveAuthorizedProvider({ task: 'background', background: !force, loadProvider: deps.loadProvider });
   const stamp = (resolution: Awaited<ReturnType<typeof resolve>>) => resolution && JSON.stringify([
@@ -441,15 +453,23 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     }
   };
 
-  const run = async (options: { force?: boolean; now?: () => Date } = {}) => {
+  const run = async (options: {
+    force?: boolean;
+    now?: () => Date;
+    signal?: AbortSignal;
+    eventTrigger?: MaintenanceEventTrigger;
+  } = {}) => {
     const clock = options.now ?? now;
     const force = options.force === true;
+    const signal = options.signal;
+    const eventTrigger = options.eventTrigger;
     const nowMs = clock().getTime();
     const readPurpose = 'teaching';
     const currentDate = new Intl.DateTimeFormat('en-CA', {
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
     }).format(new Date(nowMs));
 
+    if (signal?.aborted) return skipMaintenance('yielded_to_foreground');
     await host.tx(async tx =>
       expireResearchAnalysis(tx, nowMs, (await currentResearchSettings(tx))?.retentionDays ?? initialResearchSettings().retentionDays),
     );
@@ -461,6 +481,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     const { provider, maySend } = resolution;
 
     const prepared = await host.snapshot(async tx => {
+      if (signal?.aborted) return skipMaintenance('yielded_to_foreground');
       if (await deps.carePause.paused(tx, nowMs)) return skipMaintenance('care_paused');
       if (!force && await scanForegroundActive(tx)) return skipMaintenance('yielded_to_foreground');
       const settings = force ? null : await currentResearchSettings(tx);
@@ -492,19 +513,30 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         if (s.purpose.includes('teaching') || s.purpose.includes('all')) teachingIds.add(id);
       }
       const last = await readLatestCompletedEffect(tx, MAINTENANCE_LABEL);
-      const lastRes = last?.result as { ranAtMs?: number } | undefined;
+      const lastRes = last?.result as { ranAtMs?: number; basisDigest?: string; zeroOutputStreak?: number; failureCodes?: readonly string[] } | undefined;
       const flow = extractMaintenanceInputFromFlow(snap, {
-        currentDate,
-        nowMs,
-        lastRunAtMs: lastRes?.ranAtMs ?? null,
-        lastRunTick: last?.endedTick ?? null,
-        accessEpochs,
+        currentDate, nowMs, lastRunAtMs: lastRes?.ranAtMs ?? null, lastRunTick: last?.endedTick ?? null, accessEpochs,
       });
+      const goal = await currentGoal(tx);
       const shelfEmpty = !(await listFactIds(tx, { types: [textbookPageType], purpose: 'storage', limit: 1 })).length;
-      const textbookTarget = force ? undefined : chooseTextbookMaintenanceTarget(snap, flow, shelfEmpty, await currentGoal(tx));
+      const textbookTarget = force ? undefined : chooseTextbookMaintenanceTarget(snap, flow, shelfEmpty, goal);
       const pace = settings?.pace ?? 'standard';
+      const buildInput = {
+        ...flow,
+        ...(textbookTarget ? { textbookTarget } : {}),
+        ...(lastRes?.basisDigest ? { lastBasisDigest: lastRes.basisDigest } : {}),
+        ...(typeof lastRes?.zeroOutputStreak === 'number' ? { zeroOutputStreak: lastRes.zeroOutputStreak } : {}),
+        ...(lastRes?.failureCodes?.[0] ? { lastFailureCode: lastRes.failureCodes[0] } : {}),
+        ...(eventTrigger ? { eventTrigger } : {}),
+      };
+      if (!force && isMaintenanceCircuitOpen(buildInput)) {
+        return skipMaintenance('circuit_breaker_open', {
+          ...(lastRes?.basisDigest ? { basisDigest: lastRes.basisDigest } : {}),
+          ...(lastRes?.failureCodes?.length ? { failureCodes: lastRes.failureCodes } : {}),
+        });
+      }
       const context = buildMaintenanceContext(
-        { ...flow, ...(textbookTarget ? { textbookTarget } : {}) },
+        buildInput,
         force
           ? { minIntervalMs: 0, idleCooldownMs: 0, force: true }
           : {
@@ -550,21 +582,19 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         }
       }
       return {
-        ran: true as const,
-        context,
-        conceptUses,
-        teachingIds,
-        snapshots,
-        stickyIds,
-        gardenCandidates,
-        snap,
-        settingsRevision: settings?.revision ?? 0,
+        ran: true as const, context, goal, lastBasisDigest: lastRes?.basisDigest ?? null,
+        lastZeroOutputStreak: typeof lastRes?.zeroOutputStreak === 'number' ? lastRes.zeroOutputStreak : 0,
+        conceptUses, teachingIds, snapshots, stickyIds, gardenCandidates, snap, settingsRevision: settings?.revision ?? 0,
       };
     });
 
     if (prepared.ran === false) return prepared;
-    const { context, conceptUses, teachingIds, snapshots, stickyIds, gardenCandidates, snap, settingsRevision } = prepared;
+    const {
+      context, goal, lastBasisDigest, lastZeroOutputStreak,
+      conceptUses, teachingIds, snapshots, stickyIds, gardenCandidates, snap, settingsRevision,
+    } = prepared;
     const gardenUsage = { inputTokens: 0, outputTokens: 0, durationMs: 0 };
+    const failureCodes: string[] = [];
     const runKey = `${currentDate}:${nowMs}:${randomUUID()}`;
 
     const modelCall = async (
@@ -573,6 +603,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       invokeModel: (providerEffectId: string) => Promise<Json>,
     ): Promise<MaintenanceModelOutcome | undefined> => {
       const authorize = async (tx: ReadTransaction) => {
+        if (signal?.aborted) throw new RequestError(409, '正在为前台学习让路。', 'yielded_to_foreground');
         await live(tx, force, clock().getTime(), settingsRevision);
         if (providerStamp !== stamp(await resolve(force))) {
           throw new RequestError(409, '模型接收方已变更。', 'provider_not_authorized');
@@ -641,7 +672,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     const agentEffect = await modelCall(
       'agent',
       { trigger: context.trigger, force, currentDate },
-      effectId => agent(context, { provider, requestId: effectId }) as Promise<Json>,
+      effectId => agent(context, { provider, requestId: effectId, ...(signal ? { signal } : {}) }) as Promise<Json>,
     );
     if (!agentEffect) return skipMaintenance('effect_outcome_unknown');
     if (agentEffect.outcome !== 'ok') {
@@ -764,13 +795,25 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
               blindRehearsal: true,
             }),
           }));
+          const goalBasis =
+            context.trigger === 'empty_textbook_bootstrap' && goal
+              ? { id: goal.id, title: creation.title, text: goal.text }
+              : undefined;
           const authoringCtx = buildConceptAuthoringContext(
             { topic: creation.title, ...(conceptId ? { conceptId } : {}), mode: creation.mode },
             snap,
-            { heldFactIds, assembledContext },
+            { heldFactIds, assembledContext, ...(goalBasis ? { goalBasis, bootstrapSkeleton: true } : {}) },
           );
-          if (!authoringCtx.hasSufficientBasis) return null;
-          const authored = await authorTextbook(authoringCtx, { mode: creation.mode, provider, requestId: effectId });
+          if (!authoringCtx.hasSufficientBasis) {
+            failureCodes.push(`author_basis_${authoringCtx.emptyReason ?? 'insufficient'}`);
+            return null;
+          }
+          const authored = await authorTextbook(authoringCtx, {
+            mode: creation.mode,
+            provider,
+            requestId: effectId,
+            ...(signal ? { signal } : {}),
+          });
           const witnessIds = [...new Set([
             ...creation.conceptIds,
             ...creation.target.sourceIds,
@@ -780,9 +823,16 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
           return { draft: authored.draft as unknown as Json, witnesses: witnessIds };
         },
       );
-      if (authorEffect?.outcome === 'ok' && authorEffect.value) {
+      if (authorEffect?.outcome !== 'ok') {
+        failureCodes.push(authorEffect?.code ?? 'author_effect_unknown');
+      } else if (!authorEffect.value) {
+        if (!failureCodes.some(code => code.startsWith('author_basis_'))) {
+          failureCodes.push('author_empty_result');
+        }
+      } else {
         const authored = authorEffect.value as { draft: Parameters<typeof buildAuthoredTextbookCommands>[0]['draft']; witnesses: readonly string[] };
-        const teachingBasis = authored.witnesses.length > 0 && authored.witnesses.every(id => teachingIds.has(id));
+        const resolvedWitnesses = authoringWitnesses(snapshots, authored.witnesses);
+        const teachingBasis = resolvedWitnesses.length > 0 && resolvedWitnesses.every(witness => teachingIds.has(witness.id));
         try {
           const commands = (await buildAuthoredTextbookCommands({
             requestId: stableId('background-textbook', creation.dedupKey),
@@ -793,26 +843,29 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
               topic: creation.title,
               conceptIds: creation.conceptIds,
               ...(creation.conceptIds[0] ? { conceptId: creation.conceptIds[0] } : {}),
-              witnesses: authoringWitnesses(snapshots, authored.witnesses),
+              witnesses: resolvedWitnesses,
             },
           })).commands;
           const at = clock().getTime();
-          const published = await host.lockedTx(async tx => {
+          const publishOutcome = await host.lockedTx(async tx => {
+            if (signal?.aborted) throw new RequestError(409, '正在为前台学习让路。', 'yielded_to_foreground');
             await live(tx, false, at);
             await recheckFacts(tx, snapshots.values(), () => true);
             const current = creation.target.goalId ? await currentGoal(tx) : undefined;
-            if (creation.target.goalId && (current?.id !== creation.target.goalId || current?.rev !== creation.target.goalRevision)) return false;
+            if (creation.target.goalId && (current?.id !== creation.target.goalId || current?.rev !== creation.target.goalRevision)) {
+              return 'goal_changed' as const;
+            }
             const day = new Date(at);
             day.setHours(0, 0, 0, 0);
             const label = 'background-textbook-created-v1';
-            const goal = stableId('textbook-goal', creation.target.goalId ?? creation.target.conceptIds[0]!);
+            const goalKey = stableId('textbook-goal', creation.target.goalId ?? creation.target.conceptIds[0]!);
             const { rows } = await tx.query<{ goal: string }>(
               `SELECT result->>'goal' AS goal FROM effects WHERE learner_id=$1 AND label=$2 AND (result->>'at')::bigint >= $3`,
               [tx.learner, label, day.getTime()],
             );
-            if (rows.length >= 3 || rows.some(entry => entry.goal === goal)) return false;
+            if (rows.length >= 3 || rows.some(entry => entry.goal === goalKey)) return 'daily_cap_or_duplicate' as const;
             const [create, ...edges] = commands;
-            if (!create || create.type !== 'content.createTextbookPage') return false;
+            if (!create || create.type !== 'content.createTextbookPage') return 'missing_create_command' as const;
             const { page, ...input } = create.input as JsonObject;
             const id = commandId(stableId('knowledge-maintenance-tbc', creation.dedupKey));
             const receipt = await host.boundHandler(modules, hooks, tx)({
@@ -822,20 +875,26 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
               id,
               input: { ...input, page: { ...(page as JsonObject), updateSource: creation.target.reason }, authoredEdges: edges.map(edge => edge.input) },
             });
-            if (receipt.state !== 'done') return false;
+            if (receipt.state !== 'done') return `receipt_${receipt.state}` as const;
             await tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
               ownerKind: 'session',
               ownerId: id,
               stepKey: 'create',
               label,
               input: {},
-              result: { goal, at },
+              result: { goal: goalKey, at },
             }));
-            return true;
+            return 'published' as const;
           });
-          if (published) authoredTextbookPages += 1;
-        } catch {
-          /* The source or chapter may have changed before publication. */
+          if (publishOutcome === 'published') authoredTextbookPages += 1;
+          else failureCodes.push(`textbook_publish_${publishOutcome}`);
+        } catch (error) {
+          const code = error instanceof RequestError && error.responseCode
+            ? error.responseCode
+            : error instanceof Error
+              ? error.name
+              : 'unknown';
+          failureCodes.push(`textbook_publish_error:${code}`);
         }
       }
     }
@@ -965,65 +1024,71 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       }
     }
 
+    const totalOutputs =
+      proposedEdges + (prepNoteId ? 1 : 0) + proposedTextbookUpdates + authoredTextbookPages +
+      authoredQuestions + gardenedQuestionMeta + addons.compressedEmergencyCards +
+      addons.reinterpretedAttempts + addons.liveOverlayProposals.length;
+    const zeroOutputStreak = totalOutputs > 0 ? 0 : lastBasisDigest === context.basisDigest ? lastZeroOutputStreak + 1 : 1;
     const { model, reportedModel, inputTokens, outputTokens, durationMs } = result.usage;
     await host.tx(tx => tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
-      ownerKind: 'session',
-      ownerId: `maintenance:${runKey}`,
-      stepKey: MAINTENANCE_LABEL,
-      label: MAINTENANCE_LABEL,
+      ownerKind: 'session', ownerId: `maintenance:${runKey}`, stepKey: MAINTENANCE_LABEL, label: MAINTENANCE_LABEL,
       providerEffectId: `maintenance:${runKey}`,
-      input: { trigger: context.trigger, force, currentDate },
+      input: { trigger: context.trigger, force, currentDate, ...(eventTrigger ? { eventTrigger } : {}) },
       result: {
-        model,
-        ...(reportedModel ? { reportedModel } : {}),
-        ...(gardenUsage.inputTokens
-          ? { inputTokens: (inputTokens ?? 0) + gardenUsage.inputTokens }
-          : inputTokens !== undefined
-            ? { inputTokens }
-            : {}),
-        ...(gardenUsage.outputTokens
-          ? { outputTokens: (outputTokens ?? 0) + gardenUsage.outputTokens }
-          : outputTokens !== undefined
-            ? { outputTokens }
-            : {}),
-        durationMs: durationMs + gardenUsage.durationMs,
-        route: 'knowledge-maintenance',
-        ranAtMs: nowMs,
-        proposedEdges,
-        prepNoteId,
-        proposedTextbookUpdates,
-        authoredTextbookPages,
-        authoredQuestions,
-        gardenedQuestionMeta,
-        compressedEmergencyCards: addons.compressedEmergencyCards,
-        reinterpretedAttempts: addons.reinterpretedAttempts,
+        model, ...(reportedModel ? { reportedModel } : {}),
+        ...(gardenUsage.inputTokens ? { inputTokens: (inputTokens ?? 0) + gardenUsage.inputTokens } : inputTokens !== undefined ? { inputTokens } : {}),
+        ...(gardenUsage.outputTokens ? { outputTokens: (outputTokens ?? 0) + gardenUsage.outputTokens } : outputTokens !== undefined ? { outputTokens } : {}),
+        durationMs: durationMs + gardenUsage.durationMs, route: 'knowledge-maintenance', ranAtMs: nowMs,
+        basisDigest: context.basisDigest, zeroOutputStreak, failureCodes,
+        ...(failureCodes[0] ? { failureReason: failureCodes[0] } : {}), ...(eventTrigger ? { eventTrigger } : {}),
+        proposedEdges, prepNoteId, proposedTextbookUpdates, authoredTextbookPages, authoredQuestions, gardenedQuestionMeta,
+        compressedEmergencyCards: addons.compressedEmergencyCards, reinterpretedAttempts: addons.reinterpretedAttempts,
         liveOverlayProposals: addons.liveOverlayProposals,
       } as Json,
     })));
 
     return {
-      ran: true as const,
-      reason: context.trigger,
-      rationale: plan.rationale,
-      proposedEdges,
-      prepNoteId,
-      proposedTextbookUpdates,
-      authoredTextbookPages,
-      authoredQuestions,
-      gardenedQuestionMeta,
-      compressedEmergencyCards: addons.compressedEmergencyCards,
-      reinterpretedAttempts: addons.reinterpretedAttempts,
+      ran: true as const, reason: context.trigger, basisDigest: context.basisDigest, zeroOutputStreak, failureCodes,
+      rationale: plan.rationale, proposedEdges, prepNoteId, proposedTextbookUpdates, authoredTextbookPages, authoredQuestions,
+      gardenedQuestionMeta, compressedEmergencyCards: addons.compressedEmergencyCards, reinterpretedAttempts: addons.reinterpretedAttempts,
     };
   };
 
+  const runGuarded = (options?: Parameters<typeof run>[0]) =>
+    inFlight
+      ? Promise.resolve(skipMaintenance('in_progress'))
+      : ((inFlight = true), run(options).finally(() => {
+          inFlight = false;
+          preparing = providerStamp = undefined;
+        }));
+
+  const triggerForEvent = (eventKind: MaintenanceEventTrigger): void => {
+    if (pendingTriggerKind !== 'goal_established') pendingTriggerKind = eventKind;
+    if (pendingTriggerTimer) clearTimeout(pendingTriggerTimer);
+    const delayMs = deps.eventDebounceMs ?? (pendingTriggerKind === 'goal_established' ? 2_000 : 4_000);
+    pendingTriggerTimer = setTimeout(() => {
+      const kind = pendingTriggerKind ?? eventKind;
+      pendingTriggerTimer = undefined;
+      pendingTriggerKind = undefined;
+      if (deps.scheduleTrigger) deps.scheduleTrigger(kind);
+      else void runGuarded({ force: false, eventTrigger: kind }).catch(() => undefined);
+    }, delayMs);
+    pendingTriggerTimer.unref?.();
+  };
+
   return {
-    run: (options?: Parameters<typeof run>[0]) =>
-      inFlight
-        ? Promise.resolve(skipMaintenance('in_progress'))
-        : ((inFlight = true), run(options).finally(() => {
-            inFlight = false;
-            preparing = providerStamp = undefined;
-          })),
+    run: runGuarded,
+    triggerForEvent,
+    notifyFactsChanged: (changes: readonly { readonly factType: string; readonly kind: string }[]) => {
+      const kind = classifyMaintenanceEventFromChanges(changes);
+      if (kind) triggerForEvent(kind);
+      return kind;
+    },
+    dispose: () => {
+      if (pendingTriggerTimer) clearTimeout(pendingTriggerTimer);
+      pendingTriggerTimer = undefined;
+      pendingTriggerKind = undefined;
+    },
     shelf: (empty: boolean) => host.snapshot(async tx => {
       const enabled = (await currentResearchSettings(tx))?.enabled ?? true;
       const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'teaching' });

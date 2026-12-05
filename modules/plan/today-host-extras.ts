@@ -8,6 +8,12 @@ import { filterMicroActivities, resolveCampaignState, type CampaignStateView, ty
 import { buildLongBreakReentryPlan, type LongBreakReentryPlan } from './exam-pacing-and-reentry.ts';
 import type { GoalStatus } from './goal-values.ts';
 import { todayWarmupRules, type PlanRule } from './rules.ts';
+import {
+  activeStormRule, buildDignifiedSignOff, buildPreClassHook, isRoamModeActive,
+  type DignifiedSignOffCard, type PreClassHook, type RoamModeState, type StormRule,
+} from './school-copilot.ts';
+import type { SchoolPulseResult } from './school-pulse.ts';
+import { summarizeTodayC5Signals, type TodayC5Signals, type TodayC5Summary } from './today-c5-signals.ts';
 import type { TodayInput } from './today.ts';
 import { planTomorrowWarmup, tomorrowWarmupDay, type TomorrowWarmup } from './tomorrow-warmup.ts';
 export { tomorrowWarmupDay } from './tomorrow-warmup.ts';
@@ -312,4 +318,57 @@ export function applyMicroFilter<T extends {
     return true;
   });
   return [...kept, ...admitted];
+}
+
+export type TodayCopilotExtras = {
+  readonly roamMode: RoamModeState;
+  readonly schoolStorm: StormRule | null;
+  readonly signOffCard: DignifiedSignOffCard;
+  readonly preClassHook: PreClassHook | null;
+  readonly homeworkTriage: { readonly activeSchoolwork: readonly { readonly topic: string; readonly minutes: number }[] };
+  readonly c5Summary: TodayC5Summary;
+};
+
+export function projectTodayCopilotExtras(input: {
+  readonly now: string;
+  readonly timeZone: string;
+  readonly day: string;
+  readonly rules: readonly PlanRule[];
+  readonly queryMode?: string | null;
+  readonly c5Signals: TodayC5Signals;
+  readonly protectedItems: readonly { readonly title: string; readonly state?: string; readonly date?: string; readonly minutes: number }[];
+  readonly items: readonly { readonly candidate: { readonly topic: string } }[];
+  readonly schoolPulse?: SchoolPulseResult | null;
+}): TodayCopilotExtras {
+  const roamMode = isRoamModeActive(input.rules, input.day, input.queryMode, input.c5Signals);
+  const schoolStorm = activeStormRule(input.rules, input.day);
+  const completedToday = input.protectedItems.filter((item) => item.state === 'completed' && item.date === input.day);
+  const signOffCard = buildDignifiedSignOff({
+    now: input.now,
+    timeZone: input.timeZone,
+    completedTitles: completedToday.map((item) => item.title),
+    remainingCount: input.items.length,
+    minutesCompleted: completedToday.reduce((sum, item) => sum + item.minutes, 0),
+    optimalStopMinutes: input.c5Signals.optimalStopMinutes,
+    eveningCutoffHour: input.c5Signals.eveningCutoffHour,
+    stormActive: schoolStorm !== null,
+    fatigueDetected: input.c5Signals.fatigueDetected,
+  });
+  const preClassHook = buildPreClassHook({
+    schoolPulse: input.schoolPulse ?? null,
+    mistakeCrystals: input.c5Signals.mistakeCrystals,
+    activeTopic: input.items[0]?.candidate.topic ?? null,
+    progressTopics: input.rules.filter((rule) => rule.kind === 'progress').map((rule) => rule.topic),
+  });
+  const activeSchoolwork = input.rules
+    .filter((rule): rule is Extract<PlanRule, { kind: 'schoolwork' }> => rule.kind === 'schoolwork' && rule.date === input.day)
+    .map((rule) => ({ topic: rule.topic, minutes: rule.minutes }));
+  return {
+    roamMode,
+    schoolStorm,
+    signOffCard,
+    preClassHook,
+    homeworkTriage: { activeSchoolwork },
+    c5Summary: summarizeTodayC5Signals(input.c5Signals),
+  };
 }

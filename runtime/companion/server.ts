@@ -152,13 +152,12 @@ const embeddingSync = createEmbeddingSyncScheduler(db, studioLearner, {
 const onStudioFactsChanged: typeof research.activityChanged = async (tx, tick, changes) => {
   await research.activityChanged(tx, tick, changes);
   embeddingSync.trigger();
+  maintenance.notifyFactsChanged(changes);
 };
+let scheduleMaintEvent: ((t: Parameters<typeof maintenance.triggerForEvent>[0]) => void) | undefined;
 const maintenance = openKnowledgeMaintenance(db, {
-  content,
-  activity,
-  carePause,
-  afterFactsChanged: onStudioFactsChanged,
-  silentGardening,
+  content, activity, carePause, afterFactsChanged: onStudioFactsChanged, silentGardening,
+  scheduleTrigger: eventTrigger => scheduleMaintEvent?.(eventTrigger),
 });
 const captureHooks = createStudioCommandHooks({ afterFactsChanged: onStudioFactsChanged });
 const intake = openIntake(db, capture, content, captureHooks);
@@ -232,6 +231,7 @@ const workbook = openWorkbook(db, activity, {
   onResearchFactsChanged: async (tx, tick, changes) => {
     await research.workbookChanged(tx, tick, changes);
     embeddingSync.trigger();
+    maintenance.notifyFactsChanged(changes);
   },
   pythonHost,
 });
@@ -254,9 +254,14 @@ const durableJobs = openDurableJobs(db, {
     iqdb_author: { lane: 'user-async', run: ctx => iqdb.author({ ...ctx.input, requestId: ctx.requestId }, ctx.signal) },
     adversarial_activity: { ...createAdversarialActivity(db).durableHandler(), lane: 'interactive-fast' },
     classroom_prep: { lane: 'user-async', run: ctx => openClassrooms(db, activity, activityHooks).prepInBackground({ ...ctx.input, requestId: ctx.requestId, jobId: `job-${ctx.requestId}` }) },
-    research_maintenance: { lane: 'bg-staff-speculative', run: ctx => maintenance.run({ force: ctx.input.force !== false }) },
+    research_maintenance: {
+      lane: 'bg-staff-speculative',
+      run: ctx => maintenance.run({ force: ctx.input.force !== false, signal: ctx.signal, ...(typeof ctx.input.eventTrigger === 'string' ? { eventTrigger: ctx.input.eventTrigger as Parameters<typeof maintenance.triggerForEvent>[0] } : {}) }),
+    },
   },
 });
+scheduleMaintEvent = eventTrigger =>
+  void durableJobs.start('research_maintenance', { requestId: `event-maint-${eventTrigger}-${Math.floor(Date.now() / 5_000)}`, force: false, eventTrigger }).catch(() => undefined);
 
 async function openWeb() {
   const recall = openRecallHttp(db, activity, createStudioCommandHooks());

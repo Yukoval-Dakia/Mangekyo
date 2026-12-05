@@ -243,6 +243,8 @@ function answerOf(attempt: RecordFlowAttempt, snap: FlowGraphSnapshot): string {
 export type ConceptAuthoringOptions = {
   readonly heldFactIds?: ReadonlySet<string>;
   readonly assembledContext?: AssembledLearnerContext;
+  readonly goalBasis?: { readonly id: string; readonly title: string; readonly text?: string };
+  readonly bootstrapSkeleton?: boolean;
 };
 
 /** Pure, bounded authoring basis assembled only from authorized flow facts. */
@@ -322,9 +324,26 @@ export function buildConceptAuthoringContext(
     if (fact.type === 'activity.workbookPaper') for (const raw of arr(rec(fact.data).questions)) { const prompt = text(rec(raw).prompt, 1200); if (prompt && !existingQuestionPrompts.includes(prompt)) existingQuestionPrompts.push(prompt); }
     if (existingQuestionPrompts.length >= 12) break;
   }
+  const goalBasisId = options?.goalBasis?.id && !held?.has(options.goalBasis.id) ? options.goalBasis.id : undefined;
+  const hasGoalSkeletonBasis =
+    (mode === 'full' || mode === 'cheatsheet') &&
+    Boolean(concept) &&
+    Boolean(options?.goalBasis || options?.bootstrapSkeleton);
   const baseWitnesses = conceptFact ? projectAgentRecordFlow(conceptFact.id, snap)?.witnessFactIds ?? [] : sourceQuestion ? projectAgentRecordFlow(sourceQuestion.id, snap)?.witnessFactIds ?? [] : [];
-  const witnessFactIds = [...new Set([...baseWitnesses, ...relatedIds, ...mistakes.flatMap(item => [item.attemptId, item.paperId]), ...stickingPoints.map(item => item.id.startsWith('error:') ? item.id.slice(6).split(':')[0] ?? '' : item.id)])].filter(id => { const fact = snap.factsById.get(id); return id !== 'onboarding' && !held?.has(id) && Boolean(fact && !isCrisis(fact, snap)); });
-  const hasBasisMaterial = Boolean(summary || sourceSnippets.length || mistakes.length || stickingPoints.length || existingTextbookPages.length || existingQuestionPrompts.length);
+  const witnessFactIds = [...new Set([
+    ...baseWitnesses,
+    ...(hasGoalSkeletonBasis && conceptFact ? [conceptFact.id] : []),
+    ...(hasGoalSkeletonBasis && goalBasisId ? [goalBasisId] : []),
+    ...relatedIds,
+    ...mistakes.flatMap(item => [item.attemptId, item.paperId]),
+    ...stickingPoints.map(item => item.id.startsWith('error:') ? item.id.slice(6).split(':')[0] ?? '' : item.id),
+  ])].filter(id => {
+    if (id === 'onboarding' || held?.has(id)) return false;
+    if (hasGoalSkeletonBasis && goalBasisId && id === goalBasisId) return true;
+    const fact = snap.factsById.get(id);
+    return Boolean(fact && !isCrisis(fact, snap));
+  });
+  const hasBasisMaterial = Boolean(summary || sourceSnippets.length || mistakes.length || stickingPoints.length || existingTextbookPages.length || existingQuestionPrompts.length || hasGoalSkeletonBasis);
   const emptyReason = mode === 'mistake_variant' && !sourceQuestion?.prompt ? 'source_question_not_found' : !concept && !sourceSnippets.length && !existingTextbookPages.length && !mistakes.length ? 'no_matching_concept_or_source' : concept && !hasBasisMaterial ? 'no_supporting_materials' : undefined;
   return { mode, hasSufficientBasis: emptyReason === undefined, ...(emptyReason ? { emptyReason } : {}), topic: concept?.title ?? topic, ...(concept ? { concept } : {}), mastery: { ...mastery, forgettingTrend }, relatedConcepts, mistakes, stickingPoints, sourceSnippets, existingTextbookPages, existingQuestionPrompts: existingQuestionPrompts.slice(0, 12), ...(sourceQuestion ? { sourceQuestion } : {}), witnessFactIds, ...(options?.assembledContext ? { assembledContext: options.assembledContext } : {}) };
 }

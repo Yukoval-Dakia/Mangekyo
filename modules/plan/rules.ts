@@ -31,7 +31,9 @@ export type PlanRule =
   | { kind: 'replace'; date: string; activityId: string; replacementId: string }
   | { kind: 'campaign'; campaign: Campaign }
   | { kind: 'recipe'; recipe: SubjectTrackRecipe }
-  | { kind: 'drip_revoke'; dripId: string; conceptId: string };
+  | { kind: 'drip_revoke'; dripId: string; conceptId: string }
+  | { kind: 'roam'; date: string }
+  | { kind: 'storm'; date: string; until: string; note: string; severity: 'overload' | 'missed_class' };
 
 function parseRecipeRule(input: unknown): SubjectTrackRecipe {
   const raw = object(input);
@@ -170,6 +172,22 @@ export function planRule(input: unknown): PlanRule {
       const conceptId = text(r.conceptId).trim();
       if (dripId.length > 200 || conceptId.length > 160) throw new Error('微卡析出标识过长。');
       return { kind: r.kind, dripId, conceptId };
+    }
+    case 'roam':
+      return { kind: r.kind, date: date(r.date) };
+    case 'storm': {
+      const ruleDate = date(r.date);
+      const until = date(r.until);
+      if (until < ruleDate) throw new Error('临时风暴结束日期不能早于开始日期。');
+      const note = text(r.note).trim();
+      if (note.length > 240) throw new Error('临时风暴说明过长。');
+      return {
+        kind: r.kind,
+        date: ruleDate,
+        until,
+        note,
+        severity: oneOf(r.severity, ['overload', 'missed_class']),
+      };
     }
     default:
       throw new Error('无法识别的规划约束。');

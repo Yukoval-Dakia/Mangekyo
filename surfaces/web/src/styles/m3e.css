@@ -663,15 +663,20 @@ dialog.settings-dialog[open]::backdrop,
 
 @media (prefers-reduced-motion: reduce) {
   .page-stage,
-  .agent-live-dot {
-    animation: none;
+  .agent-live-dot,
+  .m3-job-progress-fill--indeterminate,
+  .m3-calm-empty {
+    animation: none !important;
   }
 
   dialog.settings-dialog,
-  .quick-capture-dialog,
+  .m3-capture-sheet,
+  .m3-dialog,
+  .m3-dialog--bottom,
+  .m3-sheet,
   .help-dialog,
   dialog.settings-dialog::backdrop,
-  .quick-capture-dialog::backdrop,
+  .m3-dialog::backdrop,
   .help-dialog::backdrop,
   .m3e-collapse,
   .m3e-disclosure-trigger,
@@ -685,12 +690,14 @@ dialog.settings-dialog[open]::backdrop,
   .agent-step,
   .agent-done-toggle,
   .agent-done-toggle svg {
-    transition: none;
+    transition: opacity 120ms ease;
   }
 
   dialog.settings-dialog,
-  .quick-capture-dialog,
+  .m3-capture-sheet,
+  .m3-dialog,
+  .m3-dialog--bottom,
   .help-dialog {
-    transform: none;
+    transform: none !important;
   }
 }

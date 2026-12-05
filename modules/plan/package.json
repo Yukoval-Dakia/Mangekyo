@@ -45,7 +45,11 @@
     "./school-pulse": "./school-pulse.ts",
     "./facts/school-pulse": "./school-pulse.ts",
     "./strategic-alignment": "./strategic-alignment.ts",
-    "./facts/strategic-alignment": "./strategic-alignment.ts"
+    "./facts/strategic-alignment": "./strategic-alignment.ts",
+    "./today-c5-signals": "./today-c5-signals.ts",
+    "./school-copilot": "./school-copilot.ts",
+    "./offline-deliverables": "./offline-deliverables.ts",
+    "./commute-capsule": "./commute-capsule.ts"
   },
   "dependencies": {
     "@mangekyo/kernel": "workspace:*",

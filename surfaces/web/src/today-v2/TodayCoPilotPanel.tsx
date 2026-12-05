@@ -1,0 +1,385 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { api, formatLearnerError, requestId } from '../api';
+import { bindDeletionWatermark } from '../deletion-watermark';
+import { Icon } from '../icons';
+import { Banner, Button, Chip, Disclosure, SurfaceCard } from '../ui';
+import type {
+  CommuteAudioBriefing, CommuteAudioSegment, PocketCheatSheetData, StoredRule,
+  TodayHomeworkTriageResponse, TodayHomeworkTriageState, TodayPreClassHook, TodaySchoolStorm, TodayStormResponse,
+} from './today-types';
+
+const BOOKMARKS_KEY = 'mangekyo:commute-bookmarks';
+type CommuteBookmark = { readonly segmentId: string; readonly title: string; readonly savedAt: string };
+
+function readCommuteBookmarks(): CommuteBookmark[] {
+  try {
+    const raw = localStorage.getItem(BOOKMARKS_KEY);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
+    return Array.isArray(parsed) ? (parsed as CommuteBookmark[]).slice(0, 12) : [];
+  } catch { return []; }
+}
+
+function saveCommuteBookmark(segment: CommuteAudioSegment): CommuteBookmark[] {
+  const savedAt = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const next: CommuteBookmark = { segmentId: segment.segmentId, title: segment.title, savedAt };
+  const updated = [next, ...readCommuteBookmarks().filter((b) => b.segmentId !== segment.segmentId)].slice(0, 12);
+  try { localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(updated)); } catch { /* ignore quota */ }
+  return updated;
+}
+
+const supportsSpeech = () =>
+  typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined';
+
+export interface TodayCoPilotPanelProps {
+  day: string; timeZone: string; offline: boolean;
+  preClassHook?: TodayPreClassHook | null; homeworkTriage?: TodayHomeworkTriageState;
+  schoolStorm?: TodaySchoolStorm | null; stormRule?: StoredRule | undefined;
+  onRetractStorm?: (rule: StoredRule) => void; onPlanChanged: () => void;
+  onCompanionHandoff: (title: string, text: string, topic?: string) => void;
+}
+
+export function TodayCoPilotPanel({
+  day, timeZone, offline, preClassHook, homeworkTriage, schoolStorm, stormRule, onRetractStorm, onPlanChanged, onCompanionHandoff,
+}: TodayCoPilotPanelProps) {
+  const [hwTopic, setHwTopic] = useState('');
+  const [hwMinutes, setHwMinutes] = useState('30');
+  const [hwStuck, setHwStuck] = useState('');
+  const [hwBusy, setHwBusy] = useState(false);
+  const [hwResult, setHwResult] = useState<TodayHomeworkTriageResponse | null>(null);
+  const [hwError, setHwError] = useState('');
+  const [stormInput, setStormInput] = useState('');
+  const [stormBusy, setStormBusy] = useState(false);
+  const [stormResult, setStormResult] = useState<TodayStormResponse | null>(null);
+  const [stormError, setStormError] = useState('');
+  const [sheetLoading, setSheetLoading] = useState(false);
+  const [sheetData, setSheetData] = useState<PocketCheatSheetData | null>(null);
+  const [sheetError, setSheetError] = useState('');
+  const [audioLoading, setAudioLoading] = useState(false);
+  const [briefing, setBriefing] = useState<CommuteAudioBriefing | null>(null);
+  const [audioError, setAudioError] = useState('');
+  const [playingIdx, setPlayingIdx] = useState<number | null>(null);
+  const [paused, setPaused] = useState(false);
+  const [bookmarks, setBookmarks] = useState<CommuteBookmark[]>(() => readCommuteBookmarks());
+  const [bookmarkToast, setBookmarkToast] = useState('');
+  const [speakingHook, setSpeakingHook] = useState(false);
+
+  const ttsAvailable = supportsSpeech();
+  const briefingRef = useRef<CommuteAudioBriefing | null>(null);
+  const playingIdxRef = useRef<number | null>(null);
+  briefingRef.current = briefing;
+  playingIdxRef.current = playingIdx;
+
+  const stopSpeech = useCallback(() => {
+    if (supportsSpeech()) window.speechSynthesis.cancel();
+    setPlayingIdx(null);
+    setPaused(false);
+    setSpeakingHook(false);
+  }, []);
+
+  const bookmarkCurrentSegment = useCallback((explicitIndex?: number) => {
+    const current = briefingRef.current;
+    if (!current || current.segments.length === 0) return;
+    const segment = current.segments[explicitIndex ?? playingIdxRef.current ?? 0] ?? current.segments[0];
+    if (!segment) return;
+    setBookmarks(saveCommuteBookmark(segment));
+    setBookmarkToast(`已记下「${segment.title}」，回桌前可继续展开。`);
+  }, []);
+
+  const speakSegment = useCallback((data: CommuteAudioBriefing, index: number) => {
+    if (!supportsSpeech()) { setPlayingIdx(index); setPaused(false); return; }
+    if (index < 0 || index >= data.segments.length) { stopSpeech(); return; }
+    window.speechSynthesis.cancel();
+    const seg = data.segments[index]!;
+    const utterance = new SpeechSynthesisUtterance(seg.spokenText);
+    utterance.lang = 'zh-CN';
+    utterance.rate = 0.98;
+    const zhVoice = window.speechSynthesis.getVoices().find((v) => v.lang.toLowerCase().startsWith('zh'));
+    if (zhVoice) utterance.voice = zhVoice;
+    utterance.onend = () => { if (playingIdxRef.current === index) speakSegment(data, index + 1); };
+    utterance.onerror = () => { setPlayingIdx(null); setPaused(false); };
+    setSpeakingHook(false);
+    setPlayingIdx(index);
+    setPaused(false);
+    window.speechSynthesis.speak(utterance);
+  }, [stopSpeech]);
+
+  useEffect(() => {
+    if (!briefing || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    if (typeof MediaMetadata !== 'undefined') {
+      ms.metadata = new MediaMetadata({
+        title: briefing.mediaSession.title, artist: briefing.mediaSession.artist, album: briefing.mediaSession.album,
+      });
+    }
+    const setSafe = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+      try { ms.setActionHandler(action, handler); } catch { /* unsupported action */ }
+    };
+    setSafe('play', () => {
+      if (supportsSpeech() && window.speechSynthesis.paused) { window.speechSynthesis.resume(); setPaused(false); }
+      else speakSegment(briefing, playingIdxRef.current ?? 0);
+    });
+    setSafe('pause', () => {
+      if (supportsSpeech() && window.speechSynthesis.speaking) { window.speechSynthesis.pause(); setPaused(true); }
+    });
+    setSafe('nexttrack', () => {
+      bookmarkCurrentSegment();
+      const nextIdx = (playingIdxRef.current ?? 0) + 1;
+      if (nextIdx < briefing.segments.length) speakSegment(briefing, nextIdx);
+    });
+    setSafe('seekforward', () => bookmarkCurrentSegment());
+    setSafe('previoustrack', () => speakSegment(briefing, Math.max(0, (playingIdxRef.current ?? 0) - 1)));
+    return () => {
+      setSafe('play', null);
+      setSafe('pause', null);
+      setSafe('nexttrack', null);
+      setSafe('seekforward', null);
+      setSafe('previoustrack', null);
+    };
+  }, [briefing, bookmarkCurrentSegment, speakSegment]);
+
+  useEffect(() => () => stopSpeech(), [stopSpeech]);
+
+  async function submitHomeworkTriage(e: FormEvent) {
+    e.preventDefault();
+    const topic = hwTopic.trim();
+    if (hwBusy || !topic) return;
+    setHwBusy(true);
+    setHwError('');
+    const id = requestId();
+    const minutes = Math.max(5, Math.min(240, Number(hwMinutes) || 30));
+    try {
+      const res = await api<TodayHomeworkTriageResponse>('/today/homework-triage', {
+        method: 'POST',
+        body: {
+          topic, minutes, ...(hwStuck.trim() ? { stuckPrompt: hwStuck.trim() } : {}),
+          date: day, timeZone, requestId: id, deletionWatermark: bindDeletionWatermark(id),
+        },
+      });
+      setHwResult(res);
+      setHwTopic('');
+      setHwStuck('');
+      onPlanChanged();
+    } catch (err) { setHwError(formatLearnerError(err, '校内作业核销暂时没提交成功，请稍后再试。')); }
+    finally { setHwBusy(false); }
+  }
+
+  async function submitStorm(e: FormEvent) {
+    e.preventDefault();
+    const sentence = stormInput.trim();
+    if (stormBusy || !sentence) return;
+    setStormBusy(true);
+    setStormError('');
+    const id = requestId();
+    try {
+      const res = await api<TodayStormResponse>('/today/storm', {
+        method: 'POST',
+        body: { sentence, date: day, timeZone, requestId: id, deletionWatermark: bindDeletionWatermark(id) },
+      });
+      setStormResult(res);
+      setStormInput('');
+      onPlanChanged();
+    } catch (err) { setStormError(formatLearnerError(err, '突发保护暂时没生效，请稍后再试。')); }
+    finally { setStormBusy(false); }
+  }
+
+  async function loadPocketCheatsheet() {
+    if (sheetLoading) return;
+    setSheetLoading(true);
+    setSheetError('');
+    try {
+      setSheetData(await api<PocketCheatSheetData>(`/today/pocket-cheatsheet?timeZone=${encodeURIComponent(timeZone)}`));
+    } catch (err) { setSheetError(formatLearnerError(err, '口袋折叠卡暂时没生成出来，请稍后再试。')); }
+    finally { setSheetLoading(false); }
+  }
+
+  function openPrintableCheatsheet() {
+    window.open(`/api/today/pocket-cheatsheet?format=html&timeZone=${encodeURIComponent(timeZone)}`, '_blank', 'noopener');
+  }
+
+  async function loadAndPlayCommuteAudio() {
+    if (audioLoading) return;
+    if (briefing) {
+      if (playingIdx !== null && !paused) { if (ttsAvailable) window.speechSynthesis.pause(); setPaused(true); }
+      else if (playingIdx !== null && paused) { if (ttsAvailable) window.speechSynthesis.resume(); setPaused(false); }
+      else speakSegment(briefing, 0);
+      return;
+    }
+    setAudioLoading(true);
+    setAudioError('');
+    try {
+      const data = await api<CommuteAudioBriefing>(`/today/commute-audio?timeZone=${encodeURIComponent(timeZone)}`);
+      setBriefing(data);
+      if (ttsAvailable) speakSegment(data, 0);
+      else setPlayingIdx(0);
+    } catch (err) { setAudioError(formatLearnerError(err, '通勤串讲暂时无法读取，请稍后再试。')); }
+    finally { setAudioLoading(false); }
+  }
+
+  function speakPreClassHook() {
+    if (!preClassHook || !ttsAvailable) return;
+    if (speakingHook) { stopSpeech(); return; }
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance([preClassHook.headline, ...preClassHook.bullets.map((b) => b.text)].join('。'));
+    u.lang = 'zh-CN';
+    u.onend = () => setSpeakingHook(false);
+    u.onerror = () => setSpeakingHook(false);
+    setPlayingIdx(null);
+    setSpeakingHook(true);
+    window.speechSynthesis.speak(u);
+  }
+
+  const activeSchoolwork = homeworkTriage?.activeSchoolwork ?? [];
+
+  return (
+    <section className="tv2-copilot" aria-label="校园共驾与离屏资料">
+      {schoolStorm && (
+        <Banner
+          tone="sage"
+          action={stormRule && onRetractStorm ? <Button variant="text" size="sm" onClick={() => onRetractStorm(stormRule)}>解除保护</Button> : undefined}
+        >
+          <strong>{schoolStorm.severity === 'missed_class' ? '缺课补位保护生效中' : '校内作业过载保护生效中'}</strong>
+          {' · '}{schoolStorm.note}（至 {schoolStorm.until}，课外加餐已清零）
+        </Banner>
+      )}
+
+      {preClassHook && (
+        <Disclosure variant="card" summary={<span className="tv2-copilot-summary"><Chip tone="sage">课前 90 秒抓手</Chip><span>{preClassHook.topic}</span></span>}>
+          <div className="tv2-copilot-body">
+            <p className="tv2-muted">{preClassHook.headline}</p>
+            <ul className="tv2-hook-list">
+              {preClassHook.bullets.map((b, idx) => (
+                <li key={idx} data-kind={b.kind}>
+                  <Chip tone={b.kind === 'trap' ? 'amber' : 'sage'}>{b.kind === 'trap' ? '易错坑' : '转折点'}</Chip>
+                  <span>{b.text}</span>
+                </li>
+              ))}
+            </ul>
+            {ttsAvailable && (
+              <div className="tv2-copilot-actions">
+                <Button variant="tonal" size="sm" onClick={speakPreClassHook}>{speakingHook ? '停止朗读' : '朗读这 90 秒抓手'}</Button>
+              </div>
+            )}
+          </div>
+        </Disclosure>
+      )}
+
+      <Disclosure
+        variant="card"
+        summary={
+          <span className="tv2-copilot-summary">
+            <span>校园共驾 · 作业核销与突发减压</span>
+            {activeSchoolwork.length > 0 && <Chip tone="sage">已核销 {activeSchoolwork.length} 项</Chip>}
+          </span>
+        }
+      >
+        <div className="tv2-copilot-body">
+          {activeSchoolwork.length > 0 && (
+            <div className="tv2-focus-chips" aria-label="今日已核销校内作业">
+              {activeSchoolwork.map((sw, i) => <Chip key={`${sw.topic}-${i}`} tone="sage">已核销：{sw.topic} · {sw.minutes} 分钟</Chip>)}
+            </div>
+          )}
+          <form className="tv2-copilot-form" onSubmit={(e) => void submitHomeworkTriage(e)}>
+            <strong className="tv2-copilot-label">校内作业核销 + 防剧透 1 句卡点启动</strong>
+            <div className="tv2-copilot-row">
+              <input className="tv2-input" type="text" value={hwTopic} disabled={hwBusy || offline} placeholder="今晚校内作业主题（如：导数单调性大卷）" aria-label="校内作业主题" onChange={(e) => setHwTopic(e.target.value)} />
+              <input className="tv2-input tv2-input--short" type="number" min={5} max={240} value={hwMinutes} disabled={hwBusy || offline} aria-label="预计分钟数" onChange={(e) => setHwMinutes(e.target.value)} />
+            </div>
+            <input className="tv2-input" type="text" value={hwStuck} disabled={hwBusy || offline} placeholder="可选：哪一步卡住了？（只给 1 句启动思路，绝不剧透答案）" aria-label="作业卡点描述" onChange={(e) => setHwStuck(e.target.value)} />
+            <div className="tv2-copilot-actions">
+              <Button variant="tonal" size="sm" type="submit" loading={hwBusy} disabled={offline || !hwTopic.trim()}>{hwBusy ? '正在核销…' : '核销校内作业'}</Button>
+            </div>
+          </form>
+          {hwError && <Banner tone="danger">{hwError}</Banner>}
+          {hwResult && (
+            <SurfaceCard tone="low" className="tv2-copilot-receipt">
+              <p>{hwResult.writeOffSummary}</p>
+              <p className="tv2-unstuck-line"><Chip tone="amber">防剧透提示</Chip> {hwResult.unstuckTrigger.sentence}</p>
+              <div className="tv2-copilot-actions">
+                <Button variant="text" size="sm" onClick={() => onCompanionHandoff(`校内作业防剧透点拨 · ${hwResult.topic}`, hwResult.unstuckTrigger.companionPrompt, hwResult.topic)}>
+                  让同伴继续防剧透点拨
+                </Button>
+              </div>
+            </SurfaceCard>
+          )}
+          {!schoolStorm && (
+            <form className="tv2-copilot-form" onSubmit={(e) => void submitStorm(e)}>
+              <strong className="tv2-copilot-label">一句话报备作业过载 / 缺课</strong>
+              <div className="tv2-copilot-row">
+                <input className="tv2-input" type="text" value={stormInput} disabled={stormBusy || offline} placeholder="例如：今天三科月考卷子太多 / 昨天发烧缺课两天" aria-label="一句话报备突发情况" onChange={(e) => setStormInput(e.target.value)} />
+                <Button variant="tonal" size="sm" type="submit" loading={stormBusy} disabled={offline || !stormInput.trim()}>{stormBusy ? '开启中…' : '开启保护'}</Button>
+              </div>
+            </form>
+          )}
+          {stormError && <Banner tone="danger">{stormError}</Banner>}
+          {stormResult && <Banner tone="sage">{stormResult.summary}</Banner>}
+        </div>
+      </Disclosure>
+
+      <Disclosure variant="card" summary={<span className="tv2-copilot-summary"><span>离屏带走 · 口袋折叠卡与 5 分钟通勤音频</span><Chip>只听不考</Chip></span>}>
+        <div className="tv2-copilot-body">
+          <div className="tv2-copilot-actions">
+            <Button variant="tonal" size="sm" loading={sheetLoading} disabled={offline} onClick={() => void loadPocketCheatsheet()}>{sheetLoading ? '正在整理…' : '预览 A4 三折口袋卡'}</Button>
+            <Button variant="outlined" size="sm" disabled={offline} icon={<Icon name="document" />} onClick={openPrintableCheatsheet}>打印 / 导出 1 页 A4 PDF</Button>
+            <Button variant="filled" size="sm" loading={audioLoading} disabled={offline} onClick={() => void loadAndPlayCommuteAudio()}>
+              {audioLoading ? '准备音频中…' : playingIdx !== null && !paused ? '暂停通勤串讲' : playingIdx !== null && paused ? '继续通勤串讲' : '听 5 分钟通勤串讲'}
+            </Button>
+          </div>
+          {sheetError && <Banner tone="danger">{sheetError}</Banner>}
+          {sheetData && (
+            <div className="tv2-cheatsheet-preview" aria-label="口袋折叠卡预览">
+              <div className="tv2-section-head">
+                <strong>{sheetData.title}</strong>
+                <span className="tv2-muted">共 {sheetData.totalItems} 条 · 3 栏三折</span>
+              </div>
+              <div className="tv2-cheatsheet-grid">
+                {sheetData.panels.map((panel) => (
+                  <div key={panel.panelIndex} className="tv2-cheatsheet-col">
+                    <strong>{panel.heading}</strong>
+                    <ul>
+                      {panel.items.slice(0, 4).map((item) => (
+                        <li key={item.id}><span>{item.title}</span><small className="tv2-muted">{item.detail}</small></li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          {audioError && <Banner tone="danger">{audioError}</Banner>}
+          {briefing && (
+            <SurfaceCard tone="low" className="tv2-commute-player" aria-label="通勤音频串讲播放器">
+              <div className="tv2-section-head">
+                <strong>{briefing.mediaSession.title}</strong>
+                <span className="tv2-muted">约 {Math.max(1, Math.round(briefing.totalEstimatedSec / 60))} 分钟 · 零公式口语{!ttsAvailable && ' · 静音文字模式'}</span>
+              </div>
+              <div className="tv2-copilot-actions">
+                {ttsAvailable && playingIdx !== null && (
+                  <>
+                    <Button variant="tonal" size="sm" onClick={() => speakSegment(briefing, Math.min(briefing.segments.length - 1, playingIdx + 1))} disabled={playingIdx >= briefing.segments.length - 1}>下一段</Button>
+                    <Button variant="text" size="sm" onClick={stopSpeech}>停止</Button>
+                  </>
+                )}
+                <Button variant="tonal" size="sm" onClick={() => bookmarkCurrentSegment()}>{briefing.mediaSession.bookmarkActionLabel}（耳机下一曲也可盲按）</Button>
+              </div>
+              {bookmarkToast && <Banner tone="sage">{bookmarkToast}</Banner>}
+              <ol className="tv2-commute-segments">
+                {briefing.segments.map((seg, idx) => (
+                  <li key={seg.segmentId} className={playingIdx === idx ? 'is-active' : undefined}>
+                    <div className="tv2-commute-seg-head">
+                      <button type="button" className="tv2-inline-link" onClick={() => speakSegment(briefing, idx)}>{idx + 1}. {seg.title}</button>
+                      <button type="button" className="tv2-inline-link" onClick={() => bookmarkCurrentSegment(idx)}>记一下</button>
+                    </div>
+                    <p className="tv2-muted">{seg.spokenText}</p>
+                  </li>
+                ))}
+              </ol>
+              {bookmarks.length > 0 && (
+                <p className="tv2-muted">最近盲按标记：{bookmarks.slice(0, 3).map((b) => `${b.title}（${b.savedAt}）`).join(' · ')}</p>
+              )}
+            </SurfaceCard>
+          )}
+        </div>
+      </Disclosure>
+    </section>
+  );
+}

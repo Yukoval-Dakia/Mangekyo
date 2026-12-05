@@ -1,7 +1,7 @@
 import type { Db, DurableJobManager } from '../../kernel/src/host-api.ts';
 import type { PacketTriageInput } from '../../modules/content/packet-triage.ts';
 import type { RoutePack } from '../host-core/context.ts';
-import { RequestError, submittedWatermark } from '../host-core/endpoint-kit.ts';
+import { RequestError, sendJson, submittedWatermark } from '../host-core/endpoint-kit.ts';
 import { studioLearner } from '../host-core/identity.ts';
 import { listErasureRequests } from '../host-core/intake-lifecycle.ts';
 import { createBusSurfaceRoutePack } from './bus-surface.ts';
@@ -77,6 +77,19 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
       return result;
     });
     offline('/api/today/submit', (input, wm) => organizer.submit(input, wm));
+    kit.raw('GET', '/api/today/pocket-cheatsheet', async (_req, res, _p, url) => {
+      const result = await organizer.pocketCheatsheet(url.searchParams);
+      if (result.html !== undefined) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }).end(result.html);
+        return;
+      }
+      sendJson(res, 200, result.data);
+    });
+    get('/api/today/commute-audio', (_p, url) => organizer.commuteAudio(url.searchParams));
+    post('/api/today/homework-triage', (input) =>
+      organizer.homeworkTriage(input, input.deletionWatermark !== undefined ? submittedWatermark(input) : undefined));
+    post('/api/today/storm', (input) =>
+      organizer.storm(input, input.deletionWatermark !== undefined ? submittedWatermark(input) : undefined));
     get('/api/organizer/index', async () => {
       const { tasks, notes } = await organizer.snapshot(false);
       return { tasks, notes: notes.map(({ id, title }) => ({ id, title })) };

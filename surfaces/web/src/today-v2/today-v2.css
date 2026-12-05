@@ -242,112 +242,113 @@
     font-size: 12.5px;
   }
 
-  /* 底部 1 行诚实未知 */
-  .tv2-unknown-line {
-    color: var(--on-surface-variant);
-    font-size: var(--type-meta);
-    line-height: 1.55;
-    padding-top: 4px;
-  }
-
-  /* 交入页投递区 */
-  .tv2-drop {
-    display: grid;
-    gap: 14px;
-    border: 1.5px dashed color-mix(in srgb, var(--primary) 36%, var(--outline-variant));
-    box-shadow: var(--elevation-1);
-    transition:
-      border-color var(--dur-effects-fast) var(--motion-effects-fast),
-      background-color var(--dur-effects-fast) var(--motion-effects-fast),
-      box-shadow var(--dur-effects-default) var(--motion-effects-default),
-      transform var(--dur-standard-spatial-fast) var(--motion-standard-spatial-fast);
-  }
-
-  .tv2-drop:focus-within {
-    border-style: solid;
-    border-color: var(--primary);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent);
-  }
-
-  .tv2-drop--over {
-    border-style: solid;
-    border-color: var(--primary);
-    background: color-mix(in srgb, var(--primary-container) 34%, var(--surface-container-lowest));
-    transform: scale(1.005);
-  }
-
-  .tv2-drop textarea {
-    width: 100%;
-    min-height: 88px;
-    resize: vertical;
-    border: 0;
-    padding: 0;
-    background: transparent;
-    font-size: var(--type-body-lg);
-    line-height: 1.65;
-    color: var(--on-surface);
-  }
-
-  .tv2-drop textarea:focus {
-    outline: none;
-  }
-
-  .tv2-drop textarea::placeholder {
-    color: var(--on-surface-variant);
-  }
-
-  .tv2-drop-foot {
+  .tv2-bar-controls {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
+    gap: 8px 10px;
   }
 
-  .tv2-drop-formats {
-    margin-inline-start: auto;
-    font-size: var(--type-meta);
-    color: var(--on-surface-variant);
-  }
-
-  .tv2-purpose-summary {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    font-size: var(--type-body-sm);
-    font-weight: 560;
-  }
-
-  .tv2-purpose-summary svg {
-    width: 15px;
-    height: 15px;
-    color: var(--primary);
-    flex: none;
-  }
-
-  .tv2-purpose-body {
+  .tv2-body {
     display: grid;
-    gap: 10px;
-  }
-
-  /* 多页拍卷队列 */
-  .tv2-pages {
-    display: grid;
-    gap: 12px;
-    padding: 14px;
-    border: 1px solid var(--outline-variant);
-    border-radius: var(--shape-lg-inc);
-    background: var(--surface-container-low);
+    gap: 18px;
     min-width: 0;
   }
 
-  .tv2-pages-head {
+  .tv2-signoff,
+  .tv2-friction,
+  .tv2-reentry-quiet {
+    display: grid;
+    gap: 10px;
+  }
+
+  .tv2-signoff-copy {
+    display: grid;
+    gap: 4px;
+  }
+
+  .tv2-signoff-copy strong {
+    font-size: var(--type-title-md);
+    font-weight: 680;
+    line-height: 1.4;
+  }
+
+  /* 校园共驾与离屏交付面板 */
+  .tv2-copilot {
+    display: grid;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .tv2-copilot-summary {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--type-body-sm);
+    font-weight: 600;
+  }
+
+  .tv2-copilot-body {
+    display: grid;
+    gap: 12px;
+  }
+
+  .tv2-copilot-form {
+    display: grid;
+    gap: 8px;
+  }
+
+  .tv2-copilot-label {
+    font-size: var(--type-body-sm);
+    font-weight: 640;
+  }
+
+  .tv2-copilot-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .tv2-input {
+    flex: 1 1 200px;
+    min-width: 0;
+    min-height: 40px;
+    padding: 0 12px;
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--shape-md);
+    background: var(--surface-container-lowest);
+    color: var(--on-surface);
+    font-size: var(--type-body-sm);
+  }
+
+  .tv2-input--short {
+    flex: 0 1 88px;
+  }
+
+  .tv2-copilot-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .tv2-copilot-receipt {
+    display: grid;
+    gap: 8px;
+    font-size: var(--type-body-sm);
+  }
+
+  .tv2-unstuck-line {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    gap: 4px 12px;
+    gap: 6px;
+    line-height: 1.55;
   }
 
-  .tv2-pages-list {
+  .tv2-hook-list {
     display: grid;
     gap: 8px;
     list-style: none;
@@ -355,80 +356,97 @@
     padding: 0;
   }
 
-  .tv2-pages-item {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    min-width: 0;
-    padding: 8px;
-    border: 1px solid var(--outline-variant);
-    border-radius: var(--shape-md);
-    background: var(--surface-container-lowest);
-  }
-
-  .tv2-pages-thumb {
-    width: 52px;
-    height: 64px;
-    flex: none;
-    border-radius: var(--shape-sm);
-    background: var(--surface-container);
-    overflow: hidden;
-  }
-
-  .tv2-pages-thumb img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    display: block;
-  }
-
-  .tv2-pages-copy {
-    display: grid;
-    gap: 2px;
-    flex: 1 1 0;
-    min-width: 0;
-  }
-
-  .tv2-pages-copy strong {
-    font-size: var(--type-body-sm);
-    font-weight: 640;
-    overflow-wrap: anywhere;
-  }
-
-  .tv2-pages-tools {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    flex: none;
-  }
-
-  .tv2-pages-tools button {
-    display: grid;
-    place-items: center;
-    width: 36px;
-    height: 36px;
-    border: 1px solid var(--outline-variant);
-    border-radius: var(--shape-full);
-    background: var(--surface-container-lowest);
-    color: var(--on-surface-variant);
-    cursor: pointer;
-  }
-
-  .tv2-pages-tools button:hover:not(:disabled) {
-    color: var(--on-surface);
-    border-color: var(--primary);
-  }
-
-  .tv2-pages-tools button:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-
-  .tv2-pages-foot {
+  .tv2-hook-list li {
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
+    align-items: baseline;
     gap: 8px;
+    font-size: var(--type-body-sm);
+    line-height: 1.55;
+  }
+
+  .tv2-cheatsheet-preview {
+    display: grid;
+    gap: 10px;
+    padding: 12px;
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--shape-md);
+    background: var(--surface-container-low);
+  }
+
+  .tv2-cheatsheet-grid {
+    display: grid;
+    gap: 10px;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  }
+
+  .tv2-cheatsheet-col {
+    display: grid;
+    gap: 6px;
+    align-content: start;
+    padding: 10px;
+    border-radius: var(--shape-sm);
+    background: var(--surface-container-lowest);
+  }
+
+  .tv2-cheatsheet-col ul {
+    display: grid;
+    gap: 6px;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    font-size: var(--type-body-sm);
+  }
+
+  .tv2-cheatsheet-col li {
+    display: grid;
+    gap: 2px;
+  }
+
+  .tv2-commute-player {
+    display: grid;
+    gap: 10px;
+  }
+
+  .tv2-commute-segments {
+    display: grid;
+    gap: 8px;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .tv2-commute-segments li {
+    display: grid;
+    gap: 4px;
+    padding: 10px 12px;
+    border-radius: var(--shape-md);
+    background: var(--surface-container-lowest);
+    border: 1px solid var(--outline-variant);
+  }
+
+  .tv2-commute-segments li.is-active {
+    border-color: var(--primary);
+    background: color-mix(in srgb, var(--primary-container) 24%, var(--surface-container-lowest));
+  }
+
+  .tv2-commute-seg-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .tv2-intake-sheet-host {
+    min-width: 0;
+  }
+
+  /* 底部 1 行诚实未知 */
+  .tv2-unknown-line {
+    color: var(--on-surface-variant);
+    font-size: var(--type-meta);
+    line-height: 1.55;
+    padding-top: 4px;
   }
 
   /* 交入历史流（SegmentedList 子项） */
@@ -533,7 +551,8 @@
       gap: 14px;
     }
 
-    .tv2-bar > .m3-connected-group {
+    .tv2-bar-controls,
+    .tv2-bar-controls > .m3-connected-group {
       width: 100%;
     }
 
@@ -550,42 +569,6 @@
       width: 100%;
       display: flex;
       justify-content: flex-end;
-    }
-
-    .tv2-drop-foot {
-      flex-direction: column;
-      align-items: stretch;
-    }
-
-    .tv2-drop-foot > .m3-btn {
-      width: 100%;
-    }
-
-    .tv2-drop-formats {
-      margin-inline-start: 0;
-    }
-
-    .tv2-pages-item {
-      display: grid;
-      grid-template-columns: 52px minmax(0, 1fr);
-      grid-template-areas:
-        "thumb copy"
-        "thumb tools";
-      gap: 6px 12px;
-    }
-
-    .tv2-pages-thumb { grid-area: thumb; }
-    .tv2-pages-copy  { grid-area: copy; }
-    .tv2-pages-tools { grid-area: tools; gap: 8px; }
-    .tv2-pages-tools button { width: 44px; height: 44px; }
-
-    .tv2-pages-foot {
-      display: grid;
-      grid-template-columns: 1fr;
-    }
-
-    .tv2-pages-foot > .m3-btn {
-      width: 100%;
     }
 
     .tv2-intake-link {
@@ -605,19 +588,9 @@
     }
   }
 
-  @media (min-width: 840px) {
-    .tv2-pages-list {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-
   @media (prefers-reduced-motion: reduce) {
     .tv2-dot--breath {
       animation: none;
-    }
-
-    .tv2-drop {
-      transition: none;
     }
   }
 }

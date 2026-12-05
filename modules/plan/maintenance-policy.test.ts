@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/facts/record-flow';
 import { flowEdge, flowFact } from '../learner/test/evidence.ts';
+import { buildConceptAuthoringContext } from '../learner/authoring-context.ts';
 import {
-  buildMaintenanceContext, extractMaintenanceInputFromFlow, planMaintenanceActions,
+  buildMaintenanceContext, computeMaintenanceBasisDigest, extractMaintenanceInputFromFlow,
+  isMaintenanceCircuitOpen, planMaintenanceActions,
   type MaintenanceBuildInput, type MaintenanceConceptInput,
 } from './maintenance-policy.ts';
 
@@ -103,5 +105,36 @@ describe('modules/plan/maintenance-policy (Track AO-2A)', () => {
     expect(guard.textbookUpdates).toHaveLength(1);
     expect(guard.textbookUpdates[0]).toMatchObject({ changeSummary: '无依据回退', basis: [{ id: 'c-err', rev: 1, accessEpoch: '0' }] });
     expect(guard.questionDrafts.map(d => d.conceptId)).toEqual(['c-err']);
+  });
+
+  it('breaks bootstrap deadlock with subset match, fallback creation, goal skeleton basis, backoff, and 3-strike circuit breaker', () => {
+    const target = { title: '概念-c-iso', conceptIds: ['c-iso', 'c-nosum'], sourceIds: [], goalId: 'goal-1', goalRevision: 1, reason: 'goal' as const };
+    const bootInput = baseInput({ lastRunAtMs: NOW - 10_000, textbookTarget: target, eventTrigger: 'goal_established' });
+    const bootCtx = buildMaintenanceContext(bootInput)!;
+    expect(bootCtx.trigger).toBe('empty_textbook_bootstrap');
+    const digest = computeMaintenanceBasisDigest(bootInput);
+    expect(bootCtx.basisDigest).toBe(digest);
+    expect(buildMaintenanceContext(baseInput({ lastRunAtMs: NOW - 8 * 60_000, textbookTarget: target, lastBasisDigest: digest, zeroOutputStreak: 1 }))).toBeNull();
+    expect(buildMaintenanceContext(baseInput({ lastRunAtMs: NOW - 11 * 60_000, textbookTarget: target, lastBasisDigest: digest, zeroOutputStreak: 1 }))?.trigger).toBe('empty_textbook_bootstrap');
+    const trippedInput = baseInput({ lastRunAtMs: NOW - 60 * 60_000, textbookTarget: target, lastBasisDigest: digest, zeroOutputStreak: 3 });
+    expect(isMaintenanceCircuitOpen(trippedInput)).toBe(true);
+    expect(buildMaintenanceContext(trippedInput)).toBeNull();
+    expect(buildMaintenanceContext(baseInput({ ...trippedInput, textbookTarget: { ...target, goalRevision: 2 } }))?.trigger).toBe('empty_textbook_bootstrap');
+
+    const subsetPlan = planMaintenanceActions({
+      shouldAct: true, rationale: '仅提议主概念', suggestedEdges: [],
+      suggestedTextbookPages: [{ mode: 'full', title: '概念-c-iso', conceptIds: ['c-iso'], basis: '目标', sourceIds: [] }],
+    }, bootCtx);
+    expect(subsetPlan.textbookCreations).toMatchObject([{ mode: 'full', conceptIds: ['c-iso'] }]);
+    const fallbackPlan = planMaintenanceActions({ shouldAct: false, rationale: '模型未提议', suggestedEdges: [], suggestedTextbookPages: [] }, bootCtx);
+    expect(fallbackPlan.shouldAct).toBe(true);
+    expect(fallbackPlan.textbookCreations).toMatchObject([{ mode: 'full', conceptIds: ['c-iso', 'c-nosum'] }]);
+
+    const cFresh = '01ARZ3NDEKTSV4RRFFQ69G5FB1', gFresh = '01ARZ3NDEKTSV4RRFFQ69G5FB2';
+    const freshSnap = indexRecordFlowSnapshot([flowFact(cFresh, 'content.asset', '1', { kind: 'concept', title: '微积分入门' }, 'companion')], []);
+    expect(buildConceptAuthoringContext({ conceptId: cFresh, topic: '微积分入门', mode: 'full' }, freshSnap).hasSufficientBasis).toBe(false);
+    const skeletonCtx = buildConceptAuthoringContext({ conceptId: cFresh, topic: '微积分入门', mode: 'full' }, freshSnap, { goalBasis: { id: gFresh, title: '微积分入门' } });
+    expect(skeletonCtx.hasSufficientBasis).toBe(true);
+    expect(skeletonCtx.witnessFactIds).toContain(gFresh);
   });
 });

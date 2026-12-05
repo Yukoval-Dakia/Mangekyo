@@ -1,10 +1,11 @@
 export { Button, IconButton, SplitButton, type ButtonProps, type ButtonSize, type ButtonVariant, type IconButtonProps } from './Button';
 export { ConnectedGroup, type ConnectedOption } from './ConnectedGroup';
 export { FloatingToolbar } from './FloatingToolbar';
+export { DialogHost, type DialogHostProps, type DialogHostVariant } from './DialogHost';
 export { ModalDialog, SideSheet, type SideSheetProps } from './Sheet';
 export { SegmentedItem, SegmentedList, SurfaceCard, type SurfacePad, type SurfaceTone } from './Surface';
 export { Chip, CiteBadge, type ChipTone } from './Chip';
-export { Banner, EmptyState, LoadingIndicator } from './StateBlock';
+export { Banner, CalmEmptyCard, EmptyState, LoadingIndicator, type CalmEmptyCardProps } from './StateBlock';
 export { DurableJobProgressBar, type DurableJobProgressBarProps } from './DurableJobProgressBar';
 export { Disclosure, type DisclosureProps } from './Disclosure';
 export { ErrorBoundary, SurfaceErrorBoundary, type ErrorBoundaryProps } from './ErrorBoundary';
@@ -19,4 +20,17 @@ export {
   type UndoToastPhase,
 } from './UndoToast';
 export { JumpToLatestButton, isNearScrollBottom, useAutoScrollFeed } from './useAutoScrollFeed';
-export { HoverPreviewCard, InlineDiffView, SelectionAskBar, TriageFlow, formatCalmBadgeCount, useListNavigationMemory, type TriageAction, type TriageItem } from './DeepWorkKit';
+export { useLiveResource, type LiveResourceState, type UseLiveResourceOptions } from './useLiveResource';
+export { UnifiedCaptureSheet, type UnifiedCaptureResult, type UnifiedCaptureSheetProps } from './UnifiedCaptureSheet';
+export {
+  HoverPreviewCard,
+  InlineDiffAnchor,
+  InlineDiffView,
+  SelectionAskBar,
+  TriageFlow,
+  formatCalmBadgeCount,
+  useListNavigationMemory,
+  type InlineDiffAnchorProps,
+  type TriageAction,
+  type TriageItem,
+} from './DeepWorkKit';

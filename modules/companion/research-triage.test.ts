@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { noop, parseTriageResponse, response, TriageResponseError } from './research-triage-policy.ts';
 import { loadTriageFixtures, scoreTriageFixture, scoreTriageFixtures } from './research-triage-fixtures.ts';
 import { parseTriageSnapshot } from './research-triage-snapshot.ts';
-import { selectTriageCards, triagePromptBlock, triageSkillCards } from './research-triage-cards.ts';
+import { detectTensionFork, formatTensionContrast, MAX_TENSION_CONTRAST_CHARS } from './tension-contrast.ts';
 
 const fixtureUrl = new URL('./research-triage-fixtures.json', import.meta.url);
 const validResponse = response(noop);
@@ -15,19 +15,16 @@ const snapshotWithTodos = (todos: Record<string, ReturnType<typeof todo>> = { [f
   chain: { id: 'chain', hop_count: '0', budget_remaining: '1' }, budget: { remaining: '1', unit: 'usd' },
 });
 
-describe('research triage cards', () => {
-  it('ships six cards with five sections and fixed examples', () => {
-    expect(triageSkillCards).toHaveLength(6);
-    for (const card of triageSkillCards) {
-      for (const section of [card.when, card.whenNot, card.mustCheck, card.examples.negative, card.todoTemplate.refs])
-        expect(section.length).toBeGreaterThan(0);
-      expect(card.examples.positive).toHaveLength(2);
+describe('single-companion tension contrast', () => {
+  it('formats <=180-char dual-perspective contrast delivered by one companion', () => {
+    expect(detectTensionFork('这题有没有巧解还是走通法？')).toBe('general_vs_clever');
+    expect(detectTensionFork('快考试来不及了，先止损还是补基础？')).toBe('principle_vs_stoploss');
+    for (const fork of ['general_vs_clever', 'principle_vs_stoploss'] as const) {
+      const block = formatTensionContrast({ fork, topic: '受力分析' });
+      expect(block.singleCompanion).toBe(true);
+      expect(block.charLength).toBeLessThanOrEqual(MAX_TENSION_CONTRAST_CHARS);
+      expect(block.text).toContain('双视角对照');
     }
-  });
-  it('selects two to three cards for a wake source', () => {
-    expect(selectTriageCards('attempt_submitted')).toHaveLength(3);
-    expect([2, 3]).toContain(selectTriageCards('forecast forgetting review').length);
-    expect(typeof triagePromptBlock('undo retract')).toBe('object');
   });
 });
 

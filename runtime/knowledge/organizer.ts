@@ -35,14 +35,17 @@ import { conceptVisualEnhancementFor } from '../../modules/plan/concept-visual.t
 import todayDeriver from '../../modules/plan/derivers/today.ts';
 import type { GoalStatus } from '../../modules/plan/goal-values.ts';
 import { openPack } from '../../modules/plan/offline-pack.ts';
+import { buildCommuteAudioBriefing, buildPocketCheatSheetData, renderPocketCheatSheetHtml } from '../../modules/plan/offline-deliverables.ts';
 import { mergePackCandidatesWithCompletion, parseOfflinePackSubmit, parseOrganizerOpenRev, parseOrganizerTaskInput } from '../../modules/plan/organizer-slice.ts';
 import { createOrganizerTask, setOrganizerTaskDone } from '../../modules/plan/organizer-task-values.ts';
 import { planRule, planRuleType, revokedDripIdsFromRules, TomorrowWarmupConflict, type PlanRule } from '../../modules/plan/rules.ts';
+import { applyRoamMode, buildHomeworkTriage, isRoamModeActive, parseHomeworkTriageInput, parseStormDeclaration } from '../../modules/plan/school-copilot.ts';
 import { applySchoolPulseRelief } from '../../modules/plan/school-pulse.ts';
+import { extractTodaySignalsFromC5, filterCandidatesByC5Refusals, type TodayC5Signals } from '../../modules/plan/today-c5-signals.ts';
 import { applyTriageToCandidates } from '../../modules/plan/triage-policy.ts';
 import {
-  applyMicroFilter, buildTodayContinuity, collectTrackCompletionFromFact, projectTodayTrackAllocation,
-  resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView,
+  applyMicroFilter, buildTodayContinuity, collectTrackCompletionFromFact, projectTodayCopilotExtras,
+  projectTodayTrackAllocation, resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView,
 } from '../../modules/plan/today-host-extras.ts';
 import {
   projectFreshMaterialCandidates, projectGraphAndBankCandidates, projectPendingCorrectionCandidates,
@@ -137,7 +140,20 @@ export function openOrganizer(
     return { id: ref.id, rev: ref.rev };
   }
 
-  const calendar = (params: URLSearchParams) => validate(p => todaySettings(p, now()), params);
+  const calendar = (params: URLSearchParams) => {
+    const norm = params.get('mode') === 'roam' ? new URLSearchParams([...params].filter(([k]) => k !== 'mode').concat([['mode', 'any']])) : params;
+    return validate(p => todaySettings(p, now()), norm);
+  };
+  const assembleTodayC5 = (tx: ReadTransaction, at: string, timeZone: string) =>
+    createLearnerContextAssembler(tx).assemble({ surface: 'today', privacyProfile: 'standard', purposeMask: ['teaching'], recipientCheck: async () => true, now: at, timeZone });
+  const loadOfflineContext = (params: URLSearchParams) => host.snapshot(async tx => {
+    const { dayOf, ...settings } = calendar(params);
+    const signals = extractTodaySignalsFromC5(await assembleTodayC5(tx, settings.now, settings.timeZone));
+    const weakTopics = collectGraphConceptSources(await loadRecordFlowSnapshot(tx))
+      .filter(c => c.retrievability === null || c.retrievability < 0.7)
+      .sort((a, b) => (a.retrievability ?? 0.5) - (b.retrievability ?? 0.5)).slice(0, 6).map(c => ({ id: c.id, title: c.title }));
+    return { day: dayOf(settings.now), signals, weakTopics };
+  });
 
   async function rehearsal(tx: ReadTransaction, id: unknown, rev: number, params: URLSearchParams) {
     const ref = validate(() => vocabRehearsalRef(id, rev), null);
@@ -184,8 +200,11 @@ export function openOrganizer(
       const debugOfflinePack = params.get('debugPack') === '1' || process.env.MANGEKYO_DEBUG_OFFLINE_PACK === '1';
       let goal: { id: string; rev: number; text: string | null; status: GoalStatus } | null = null;
       const rules: { id: string; rev: Revision; data: PlanRule }[] = [];
+      const rawMode = params.get('mode');
+      const explicitProbeOptIn = params.get('probe') === '1' || params.get('explicitProbeOptIn') === '1';
       let hostView: TodayHostView | undefined;
-      let todayContextMeta: { readonly digest: string; readonly omissions: readonly unknown[]; readonly activeRefusalCount: number; readonly activePreferenceCount: number } | undefined;
+      let c5Signals: TodayC5Signals | undefined;
+      let todayContextMeta: { readonly digest: string; readonly omissions: readonly unknown[]; readonly activeRefusalCount: number; readonly activePreferenceCount: number; readonly totalEstimatedTokens: number } | undefined;
       let tomorrowCandidates: Parameters<typeof todayDeriver.derive>[0]['candidates'] = [];
       let faultMicrocardDrips: readonly FaultMicrocardDripProposal[] = [];
       const previousCompletions: { submittedAt: string; title: string }[] = [];
@@ -315,22 +334,13 @@ export function openOrganizer(
               );
           const modelUnavailable = noModel ? await noModel().catch(() => false) : false;
           const includeBuiltinPacks = (debugOfflinePack || modelUnavailable) && todayCandidates.length === 0;
-          const todayAssembled = await createLearnerContextAssembler(tx).assemble({
-            surface: 'today',
-            privacyProfile: 'standard',
-            purposeMask: ['teaching'],
-            recipientCheck: async () => true,
-            now: restSettings.now,
-            timeZone: restSettings.timeZone,
-          });
-          todayContextMeta = {
-            digest: todayAssembled.digest,
-            omissions: todayAssembled.omissions,
-            activeRefusalCount: todayAssembled.blocks.find(b => b.id === 'B0')?.items.length ?? 0,
-            activePreferenceCount: todayAssembled.blocks.find(b => b.id === 'B2')?.items.length ?? 0,
-          };
+          const todayAssembled = await assembleTodayC5(tx, restSettings.now, restSettings.timeZone);
+          c5Signals = extractTodaySignalsFromC5(todayAssembled);
+          todayContextMeta = { digest: todayAssembled.digest, omissions: todayAssembled.omissions, activeRefusalCount: todayAssembled.blocks.find(b => b.id === 'B0')?.items.length ?? 0, activePreferenceCount: todayAssembled.blocks.find(b => b.id === 'B2')?.items.length ?? 0, totalEstimatedTokens: todayAssembled.totalEstimatedTokens };
           const builtinCandidates = includeBuiltinPacks ? mergePackCandidatesWithCompletion(completed, day) : [];
-          let candidates = applyMicroFilter([...todayCandidates, ...builtinCandidates], hostView, gatheredRules);
+          const roamState = isRoamModeActive(gatheredRules, day, rawMode, c5Signals);
+          let candidates = filterCandidatesByC5Refusals(applyMicroFilter([...todayCandidates, ...builtinCandidates], hostView, gatheredRules), c5Signals);
+          if (roamState.active) candidates = applyRoamMode(candidates, true, new Set(hostView.lockedActivityIds)).candidates;
           if (alignment) {
             const mapped = candidates.map(c => ({
               candidate: c,
@@ -367,6 +377,9 @@ export function openOrganizer(
             ...(contentOrder?.length ? { contentOrder } : {}),
             includeBuiltinPacks,
             lastCompletedByTrack,
+            explicitProbeOptIn,
+            ...(c5Signals ? { c5Signals } : {}),
+            roamMode: roamState.active,
             constraints: { budget_min: null, locks: [], deadlines: [] },
           };
         }),
@@ -385,12 +398,14 @@ export function openOrganizer(
       );
       const tomorrowWarmup = resolveTomorrowWarmupPreview(restSettings.now, restSettings.timeZone, paused, { ...input, candidates: tomorrowCandidates });
       const continuity = buildTodayContinuity(hostView.inactiveDays, previousCompletions, outcome.value.items[0]?.candidate.title);
+      const copilotExtras = c5Signals ? projectTodayCopilotExtras({ now: restSettings.now, timeZone: restSettings.timeZone, day: outcome.value.day, rules: rules.map(r => r.data), queryMode: rawMode, c5Signals, protectedItems: outcome.value.protectedItems, items: outcome.value.items, schoolPulse: alignment?.schoolPulse ?? null }) : undefined;
       return {
         ...outcome.value,
         alternatives: input.candidates.filter(c => outcome.value.shortlist.includes(c.id)),
         rules, goal, observedThrough: input.observedThrough, openedAt: restSettings.now,
         campaignState, reentryPlan, asymmetricRecipe, asymmetricAllocation, tomorrowWarmup,
         faultMicrocardDrips, continuity, reentry: null,
+        ...(copilotExtras ?? {}),
         ...(alignment ? {
           campaignArc: alignment.campaignArc,
           schoolPulse: alignment.schoolPulse,
@@ -398,7 +413,7 @@ export function openOrganizer(
           alignmentBrief: alignment.alignmentBrief,
         } : {}),
         ...(todayContextMeta ? { contextMeta: todayContextMeta } : {}),
-        ...(paused ? { paused: true as const } : {}),
+        ...(paused || c5Signals?.carePaused ? { paused: true as const } : {}),
       };
     });
     },
@@ -470,6 +485,33 @@ export function openOrganizer(
       const requestId = endpointRequestId(input);
       const command = validate(data => prepareOrganizerNote(data, factId(stableId('organizer-note', requestId))), input);
       return write(command.type, requestId, command.input);
+    },
+
+    pocketCheatsheet: async (params: URLSearchParams) => {
+      const { day, signals, weakTopics } = await loadOfflineContext(params);
+      const data = buildPocketCheatSheetData({ day, goalText: signals.goalText, mistakeCrystals: signals.mistakeCrystals, weakConcepts: weakTopics, playbookTips: signals.ruleDirectives });
+      return params.get('format') === 'html' ? { html: renderPocketCheatSheetHtml(data), data } : { data };
+    },
+    commuteAudio: async (params: URLSearchParams) => {
+      const { day, signals, weakTopics } = await loadOfflineContext(params);
+      return buildCommuteAudioBriefing({ day, goalText: signals.goalText, mistakeCrystals: signals.mistakeCrystals, weakTopics });
+    },
+    homeworkTriage: async (input: Record<string, unknown>, deletionWatermark?: string) => {
+      const requestId = clientRequest(input.requestId ?? stableId('hw-triage', now()));
+      const timeZone = typeof input.timeZone === 'string' ? input.timeZone : 'Asia/Tokyo';
+      const parsed = validate(() => parseHomeworkTriageInput(input, calendar(new URLSearchParams({ timeZone })).dayOf(now())), null);
+      const signals = await host.snapshot(async tx => extractTodaySignalsFromC5(await assembleTodayC5(tx, now(), timeZone)));
+      const triage = buildHomeworkTriage({ ...parsed, mistakeCrystals: signals.mistakeCrystals });
+      const ref = await write(saveRule.type, requestId, validate(saveRule.schema.parse, { id: stableId('plan-rule', requestId), expectedRev: null, data: triage.writeOffRule }), deletionWatermark);
+      return { ...triage, ruleId: ref.id, rev: ref.rev };
+    },
+    storm: async (input: Record<string, unknown>, deletionWatermark?: string) => {
+      const requestId = clientRequest(input.requestId ?? stableId('storm', now()));
+      const timeZone = typeof input.timeZone === 'string' ? input.timeZone : 'Asia/Tokyo';
+      const day = typeof input.date === 'string' ? input.date : calendar(new URLSearchParams({ timeZone })).dayOf(now());
+      const parsed = validate(() => parseStormDeclaration(String(input.sentence ?? input.note ?? ''), day), null);
+      const ref = await write(saveRule.type, requestId, validate(saveRule.schema.parse, { id: stableId('plan-rule', requestId), expectedRev: null, data: parsed.rule }), deletionWatermark);
+      return { ...parsed, ruleId: ref.id, rev: ref.rev };
     },
   };
 }

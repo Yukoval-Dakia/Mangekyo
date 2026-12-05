@@ -1,19 +1,41 @@
 import type { ReactNode } from 'react';
 import { Icon } from '../icons';
 
+export interface CalmEmptyCardProps {
+  icon?: ReactNode;
+  title: string;
+  description?: ReactNode;
+  action?: ReactNode;
+  offlineAction?: ReactNode;
+  compact?: boolean | undefined;
+  className?: string | undefined;
+}
+
+export function CalmEmptyCard({
+  icon, title, description, action, offlineAction, compact = false, className,
+}: CalmEmptyCardProps) {
+  const classes = ['m3-state', 'm3-calm-empty', compact ? 'm3-state--compact' : '', className ?? ''].filter(Boolean).join(' ');
+  return (
+    <div className={classes}>
+      {icon}
+      <strong className="m3-state-title">{title}</strong>
+      {description && <p className="m3-state-desc">{description}</p>}
+      {(action || offlineAction) && (
+        <div className="m3-state-actions">
+          {action}
+          {offlineAction}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function EmptyState({
   icon, title, description, action, compact = false, className,
 }: {
   icon?: ReactNode; title: string; description?: ReactNode; action?: ReactNode; compact?: boolean | undefined; className?: string | undefined;
 }) {
-  return (
-    <div className={['m3-state', compact ? 'm3-state--compact' : '', className ?? ''].filter(Boolean).join(' ')}>
-      {icon}
-      <strong className="m3-state-title">{title}</strong>
-      {description && <p className="m3-state-desc">{description}</p>}
-      {action}
-    </div>
-  );
+  return <CalmEmptyCard icon={icon} title={title} description={description} action={action} compact={compact} className={className} />;
 }
 
 export function Banner({

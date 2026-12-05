@@ -1,12 +1,35 @@
 /* ==========================================================================
- * Mangekyō M3E Motion Primitives & Single Reduced-Motion Authority
+ * Mangekyō M3E Continuous Physical Motion & Single Reduced-Motion Authority
  * GPU compositor-only animations (transform / opacity).
  * ========================================================================== */
+
+:root {
+  --m3e-spring-fast: var(--motion-expressive-spatial-fast);
+  --m3e-spring-default: var(--motion-expressive-spatial-default);
+  --m3e-spring-slow: var(--motion-expressive-spatial-slow);
+  --m3e-dur-spatial-fast: var(--dur-standard-spatial-fast);
+  --m3e-dur-spatial-default: var(--dur-expressive-spatial-default);
+  --m3e-dur-spatial-slow: var(--dur-expressive-spatial-slow);
+  --m3e-dur-effects-fast: var(--dur-effects-fast);
+  --m3e-dur-effects-default: var(--dur-effects-default);
+  --m3e-dur-effects-slow: var(--dur-effects-slow);
+}
 
 @keyframes m3-stage-enter {
   from {
     opacity: 0;
     transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes m3-calm-fade {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
   }
   to {
     opacity: 1;
@@ -49,7 +72,15 @@
 }
 
 .m3-enter {
-  animation: m3-stage-enter var(--dur-standard-spatial-default) var(--motion-standard-spatial-default);
+  animation: m3-stage-enter var(--m3e-dur-spatial-fast) var(--m3e-spring-spatial-fast);
+}
+
+.m3-calm-empty {
+  animation: m3-calm-fade var(--m3e-dur-effects-default) var(--m3e-spring-effects-default);
+}
+
+.m3-calm-crossfade {
+  transition: opacity var(--m3e-dur-effects-default) var(--m3e-spring-effects-default);
 }
 
 .m3-breathe {
@@ -68,11 +99,11 @@
   inset: 0;
   border-radius: inherit;
   background: var(--pulse);
-  animation: m3-pulse-ring 2.2s var(--motion-effects-default) infinite;
+  animation: m3-pulse-ring 2.2s var(--m3e-spring-effects-default) infinite;
 }
 
 /* Single global prefers-reduced-motion authority:
- * Eliminate spatial bounce/translation while preserving gentle 120ms opacity fades. */
+ * Eliminate spatial bounce/translation/keyframes while preserving <=120ms opacity fades. */
 @media (prefers-reduced-motion: reduce) {
   :root {
     --dur-expressive-spatial-fast: 0ms;
@@ -83,6 +114,12 @@
     --dur-effects-fast: 120ms;
     --dur-effects-default: 120ms;
     --dur-effects-slow: 120ms;
+    --m3e-dur-spatial-fast: 0ms;
+    --m3e-dur-spatial-default: 0ms;
+    --m3e-dur-spatial-slow: 0ms;
+    --m3e-dur-effects-fast: 120ms;
+    --m3e-dur-effects-default: 120ms;
+    --m3e-dur-effects-slow: 120ms;
     --motion-expressive-spatial-fast: linear;
     --motion-expressive-spatial-default: linear;
     --motion-expressive-spatial-slow: linear;
@@ -93,6 +130,9 @@
     --duration-spatial-slow: 0ms;
     --duration-short: 120ms;
     --duration-medium: 120ms;
+    --m3e-spring-fast: linear;
+    --m3e-spring-default: linear;
+    --m3e-spring-slow: linear;
     --m3e-spring-spatial-fast: linear;
     --m3e-spring-spatial-default: linear;
     --m3e-spring-spatial-slow: linear;
@@ -103,13 +143,28 @@
   }
 
   .m3-enter,
+  .m3-calm-empty,
   .m3-breathe::after,
-  .m3-loader-shape {
+  .m3-loader-shape,
+  .m3-job-progress-fill--indeterminate {
     animation: none !important;
   }
 
   .m3-btn:active,
-  .m3-connected-item:active {
+  .m3-connected-item:active,
+  .m3-dialog,
+  .m3-dialog--bottom,
+  .m3-capture-sheet,
+  .m3-toast {
     transform: none !important;
+  }
+
+  .m3-sheet,
+  .m3-dialog,
+  .m3-dialog::backdrop,
+  .m3-job-progress-fill,
+  .m3-calm-crossfade,
+  .m3-toast {
+    transition: opacity 120ms ease !important;
   }
 }

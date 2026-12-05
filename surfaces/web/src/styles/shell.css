@@ -831,8 +831,12 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .breathing.live,
   .mk-stream-cursor {
-    animation: none;
+    animation: none !important;
+  }
+
+  .mk-stream-cursor {
     opacity: .72;
   }
 }

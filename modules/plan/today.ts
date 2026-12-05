@@ -4,6 +4,8 @@ import type { GoalStatus } from './goal-values.ts';
 import { freshMaterialSummary, freshMaterialWindowDays, type FreshMaterialSummary } from './fresh-materials.ts';
 import { pendingCorrectionSummary, type PendingCorrectionSummary } from './pending-corrections.ts';
 import { todayWarmupRules, type Campaign, type PlanRule } from './rules.ts';
+import { activeStormRule } from './school-copilot.ts';
+import { matchesC5Refusal, type TodayC5Signals } from './today-c5-signals.ts';
 import { examForecast, reviewExamScore, type ExamScoreObservation, type FrozenExamForecast } from './exam-forecast.ts';
 import { packCandidates } from './offline-pack.ts';
 import { instant, integer, oneOf } from './validation.ts';
@@ -97,6 +99,12 @@ export type TodayInput = {
   examScore?: ExamScoreObservation;
   /** Latest completion calendar day (YYYY-MM-DD) per track for recipe `revisitDays` cadence. */
   lastCompletedByTrack?: Readonly<Partial<Record<CurriculumTrack, string>>>;
+  /** Optional explicit opt-in to run long-break light probe filtering; never forced by default. */
+  explicitProbeOptIn?: boolean;
+  /** Zero-token structured signals extracted from C5 learner context (`surface: 'today'`). */
+  c5Signals?: TodayC5Signals;
+  /** One-tap 「今天只听不考」 roam mode override. */
+  roamMode?: boolean;
 };
 const durationMinutes = { '3min': 3, '5min': 5, '15min': 15, '30min+': 30, '45min+': 45 } as const;
 export type TodayDuration = keyof typeof durationMinutes;
@@ -329,6 +337,8 @@ export function planToday(input: TodayInput) {
     .filter((r) => r.kind === 'session')
     .filter((r) => r.date === day && Date.parse(r.expiresAt) > Date.parse(input.now));
   const resting = rules.some((r) => (r.kind === 'rest' || r.kind === 'exception') && r.date === day);
+  const stormActive = activeStormRule(rules, day) !== null;
+  const roamActive = input.roamMode === true || rules.some((r) => r.kind === 'roam' && r.date === day);
   const activeRecipe = rules.findLast((r) => r.kind === 'recipe')?.recipe ?? null;
   const duration = input.duration ?? (input.mode === 'one-hand' ? '3min' : undefined);
   const presetMinutes = duration === undefined ? null : durationMinutes[duration];
@@ -340,11 +350,13 @@ export function planToday(input: TodayInput) {
   const effectiveWindows =
     !resting && presetMinutes !== null && hasExpiredTodayWindow ? [presetMinutes] : windows;
   const hasTimeRule =
-    sessions.length > 0 || rules.some((r) => r.kind === 'window') || resting || activeRecipe !== null;
+    sessions.length > 0 || rules.some((r) => r.kind === 'window') || resting || stormActive || activeRecipe !== null;
   const assumedMinutes = input.constraints.budget_min === null && !hasTimeRule && presetCap === null
     ? presetMinutes ?? 15 : null;
   const budgetBasis =
-    input.constraints.budget_min !== null
+    stormActive
+      ? '已开启校内突发保护：课外加餐预算归零，仅保留恢复项。'
+      : input.constraints.budget_min !== null
       ? '本人时间预算'
       : assumedMinutes !== null
         ? '可用时间未知，暂按 ' + assumedMinutes + ' 分钟列出可调整的建议。'
@@ -355,7 +367,7 @@ export function planToday(input: TodayInput) {
     effectiveWindows.reduce((a, b) => a + b, 0),
     presetCap ?? 1440,
     activeRecipe ? activeRecipe.totalBudgetMinutes : 1440,
-    resting ? 0 : 1440,
+    resting || stormActive ? 0 : 1440,
   );
   const upcomingSchoolwork = rules
     .filter((r) => r.kind === 'schoolwork')
@@ -394,7 +406,8 @@ export function planToday(input: TodayInput) {
     : [];
   const checkedTopics = new Set(completedProbes.map((c) => c.topic));
   const probesLeft = returnProbeLimit - checkedTopics.size;
-  const probing = returnPlanning && probesLeft > 0;
+  // Never force a long-break reentry quiz; probe-only filtering requires explicit learner opt-in.
+  const probing = returnPlanning && input.explicitProbeOptIn === true && probesLeft > 0;
   const probeResults = returnPlanning && !probing ? witnessedProbeResults(completedProbes) : null;
   for (const rule of rules) {
     if (rule.kind === 'replace' && rule.date === day && protectedIds.has(rule.activityId))
@@ -535,6 +548,8 @@ export function planToday(input: TodayInput) {
     if (duration?.endsWith('+') && c.minutes < durationMinutes[duration]) continue;
     if ((campaign === 'recovery') !== (c.kind === 'recovery')) continue;
     if (probing && (!isReturnProbe(c) || checkedTopics.has(c.topic))) continue;
+    if (roamActive && (c.kind === 'exam' || c.kind === 'probe')) continue;
+    if (input.c5Signals?.refusedTopics.length && matchesC5Refusal(c, input.c5Signals.refusedTopics)) continue;
     if (recipeScope && !recipeScope.has(c.topic)) continue;
     if (trackRemaining && trackRemaining[candidateTrackFor(c)] < c.minutes) continue;
     const info = c.information ?? (c.retention === undefined ? 0 : 4 * c.retention * (1 - c.retention));
@@ -625,6 +640,34 @@ export function planToday(input: TodayInput) {
     if (sessions.some((s) => s.condition !== 'time') && c.minutes <= 5) {
       score += 15;
       why.push('当前时段选择短活动。');
+    }
+    if (roamActive) {
+      if (c.open.kind === 'material' || c.open.kind === 'vocab' || c.kind === 'lesson') {
+        score += 28;
+        why.push('今天只听不考：优先轻松阅读与听学。');
+      } else if (c.input === 'voice' || c.input === 'tap') {
+        score += 14;
+        why.push('今天只听不考：优先低阻力条目。');
+      }
+    }
+    if (input.c5Signals) {
+      const pref = input.c5Signals.preferredFormat;
+      if (
+        (pref === 'audio' && (c.input === 'voice' || c.open.kind === 'vocab')) ||
+        (pref === 'reading' && (c.open.kind === 'material' || c.kind === 'lesson')) ||
+        (pref === 'practice' && (c.kind === 'review' || c.kind === 'counterexample'))
+      ) {
+        score += 12;
+        why.push('贴合你的学习形式偏好。');
+      }
+      if (input.c5Signals.rubricTopics.some((t) => c.topic.includes(t) || c.title.includes(t))) {
+        score += 8;
+        why.push('对应当前考纲与评分重点。');
+      }
+      if (input.c5Signals.fatigueDetected && c.minutes <= 10) {
+        score += 8;
+        why.push('当前偏向疲劳，优先短小条目。');
+      }
     }
     if (preferred.has(c.id)) {
       score += 500;

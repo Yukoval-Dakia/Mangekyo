@@ -110,11 +110,23 @@ function sanitizeProposal(raw: Record<string, unknown>, context: KnowledgeMainte
   const suggestedTextbookPages: NonNullable<KnowledgeMaintenanceProposal['suggestedTextbookPages']> = [];
   if (target && !target.pageId && Array.isArray(raw.suggestedTextbookPages)) {
     const page = raw.suggestedTextbookPages.find(isRecord);
-    if (page && (page.mode === 'full' || page.mode === 'cheatsheet') && Array.isArray(page.conceptIds) && Array.isArray(page.sourceIds) &&
-      page.conceptIds.every(id => target.conceptIds.includes(id)) && new Set(page.conceptIds).size === target.conceptIds.length &&
-      page.sourceIds.every(id => target.sourceIds.includes(id))) {
-      const title = cleanText(page.title, 240), basis = cleanText(page.basis, 500);
-      if (title && basis) suggestedTextbookPages.push({ mode: page.mode, title, basis, conceptIds: page.conceptIds, sourceIds: page.sourceIds });
+    const pageConceptIds = Array.isArray(page?.conceptIds)
+      ? [...new Set(page.conceptIds.filter((id): id is string => typeof id === 'string').map(id => id.trim()).filter(id => target.conceptIds.includes(id)))]
+      : [];
+    const rawSourceIds = Array.isArray(page?.sourceIds) ? page.sourceIds : [];
+    const validSourceIds = rawSourceIds.every((id): id is string => typeof id === 'string' && target.sourceIds.includes(id.trim()));
+    if (page && (page.mode === 'full' || page.mode === 'cheatsheet') && pageConceptIds.length >= 1 && validSourceIds) {
+      const title = cleanText(page.title, 240);
+      const basis = cleanText(page.basis, 500);
+      if (title && basis) {
+        suggestedTextbookPages.push({
+          mode: page.mode,
+          title,
+          basis,
+          conceptIds: pageConceptIds,
+          sourceIds: rawSourceIds.map(id => id.trim()),
+        });
+      }
     }
   }
   const pageIds = new Set(context.textbookPages?.map(p => p.id) ?? []), suggestedTextbookUpdates: KnowledgeMaintenanceTextbookUpdate[] = [];

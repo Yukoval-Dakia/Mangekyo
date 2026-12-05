@@ -193,6 +193,44 @@ studioPgTest('publishes one grounded live chapter from a storage-scoped goal and
   expect((await shelf()).pages).toEqual([]);
   await send('activity.setWorkspaceTeaching', 'withdraw-concept', { id: first, expectedRev: 1, enabled: false }, 'learner', 'storage');
   expect((await maintenance.run({ now: () => new Date(Date.now() + 40 * 60_000) })).authoredTextbookPages).toBe(0);
+  const ac = new AbortController();
+  ac.abort();
+  expect(await maintenance.run({ signal: ac.signal })).toMatchObject({ ran: false, reason: 'yielded_to_foreground' });
+});
+
+studioPgTest('bootstraps fresh summary-less goal via subset proposal and trips circuit breaker on repeated failures', async db => {
+  const [activity, companion, content, plan, capture] = await loadStudioTestModules('activity', 'companion', 'content', 'plan', 'capture');
+  const { sendAs: send } = studioTestCommands(db, [activity, content, plan, capture], 'mt-deadlock', 'teaching');
+  const carePause = openCarePause(db, companion);
+  let failAuthor = true;
+  const maintenance = openKnowledgeMaintenance(db, {
+    activity, content, carePause,
+    loadProvider: async () => ({ ...provider, baseUrl: 'https://api.example.com/v1', apiKey: 'test' }),
+    agent: async ctx => ({
+      proposal: { shouldAct: true, rationale: '子集起草', suggestedEdges: [], suggestedSummaryUpdates: [],
+        suggestedTextbookPages: ctx.textbookTarget ? [{ mode: 'full', title: ctx.textbookTarget.title, conceptIds: [ctx.textbookTarget.conceptIds[0]!], sourceIds: [], basis: '目标骨架' }] : [] },
+      usage: { model: provider.model, durationMs: 1 },
+    }),
+    authorTextbook: async ctx => {
+      if (failAuthor) throw new AuthoringError('model_failed', '模拟失败');
+      return { draft: { mode: 'full', title: ctx.topic, summary: '骨架首版', tags: [], sourceIds: [], sections: [
+        { kind: 'overview', heading: '直觉', body: '从图像理解导数变化率。' }, { kind: 'pitfall', heading: '易错', body: '可导必连续但逆命题不成立。' },
+      ] }, usage: { model: provider.model, durationMs: 1 } };
+    },
+  });
+  await send('activity.setStudyGoal', 'g1', { id: factId(stableId('dl-goal')), data: { text: '攻克导数' } }, 'learner', 'storage');
+  await send('activity.saveWorkspaceEntry', 'c1', { id: factId(stableId('dl-c1')), purpose: 'teaching', entry: { kind: 'concept', title: '导数', body: '导数初步概念', tags: [], links: [] }, basis: [] });
+  await send('activity.saveWorkspaceEntry', 'c2', { id: factId(stableId('dl-c2')), purpose: 'teaching', entry: { kind: 'concept', title: '微分', body: '微分初步概念', tags: [], links: [] }, basis: [] });
+  const t0 = Date.now();
+  const r1 = await maintenance.run({ eventTrigger: 'goal_established', now: () => new Date(t0) });
+  expect(r1).toMatchObject({ ran: true, authoredTextbookPages: 0, zeroOutputStreak: 1 });
+  expect(r1.failureCodes?.length).toBeGreaterThan(0);
+  await maintenance.run({ now: () => new Date(t0 + 11 * 60_000) });
+  await maintenance.run({ now: () => new Date(t0 + 35 * 60_000) });
+  expect(await maintenance.run({ now: () => new Date(t0 + 120 * 60_000) })).toMatchObject({ ran: false, reason: 'circuit_breaker_open' });
+  failAuthor = false;
+  await send('activity.setStudyGoal', 'g2', { id: factId(stableId('dl-goal-2')), data: { text: '攻克导数与微分' } }, 'learner', 'storage');
+  expect(await maintenance.run({ eventTrigger: 'goal_established', now: () => new Date(t0 + 121 * 60_000) })).toMatchObject({ ran: true, authoredTextbookPages: 1, zeroOutputStreak: 0 });
 });
 
 it('runLivingMineMaintenanceAddons respects sticky guardrails and compresses unlocked emergency cards', async () => {

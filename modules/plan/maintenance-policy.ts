@@ -13,10 +13,18 @@ export const DEFAULT_MAINTENANCE_MAX_CONCEPTS = 16;
 export const DEFAULT_MAINTENANCE_MAX_SIGNALS = 10;
 export const MAX_MAINTENANCE_EDGE_PROPOSALS = 3;
 
+export const DEFAULT_MAINTENANCE_CIRCUIT_BREAKER_STRIKES = 3;
+
 export type MaintenanceMasteryLevel = RecordFlowMasteryLevel;
 export type MaintenanceSignalKind = 'attempt' | 'misconception' | 'discussion' | 'concept' | 'material';
 export type MaintenanceEdgeKind = 'prereq_of' | 'related_to';
 export type MaintenanceTrigger = 'new_signal' | 'idle_cruise' | 'empty_textbook_bootstrap';
+export type MaintenanceEventTrigger =
+  | 'goal_established'
+  | 'material_ingested'
+  | 'paper_submitted'
+  | 'classroom_ended'
+  | 'campaign_shifted';
 
 export type MaintenanceConceptUse = {
   readonly id: string;
@@ -80,6 +88,10 @@ export type MaintenanceBuildInput = {
   readonly lastRunTick?: string | bigint | null;
   readonly latestSignalTick?: string | bigint | null;
   readonly lastTrigger?: MaintenanceTrigger | null;
+  readonly lastBasisDigest?: string | null;
+  readonly zeroOutputStreak?: number;
+  readonly lastFailureCode?: string | null;
+  readonly eventTrigger?: MaintenanceEventTrigger | null;
   readonly consecutiveIdleRuns?: number;
   readonly idleRunsToday?: number;
   readonly concepts: readonly MaintenanceConceptInput[];
@@ -112,6 +124,8 @@ export type MaintenanceContextConcept = {
 export type MaintenanceContext = {
   readonly currentDate: string;
   readonly trigger: MaintenanceTrigger;
+  readonly basisDigest: string;
+  readonly eventTrigger?: MaintenanceEventTrigger;
   readonly textbookTarget?: TextbookMaintenanceTarget;
   readonly concepts: readonly MaintenanceContextConcept[];
   readonly edges: readonly MaintenanceEdgeInput[];
@@ -573,6 +587,48 @@ export function chooseTextbookMaintenanceTarget(snap: FlowGraphSnapshot, input: 
   return undefined;
 }
 
+/** Deterministic basis digest over goal, concepts, textbook pages, and latest signal tick. */
+export function computeMaintenanceBasisDigest(input: Pick<
+  MaintenanceBuildInput,
+  'textbookTarget' | 'concepts' | 'textbookPages' | 'latestSignalTick' | 'recentSignals'
+>): string {
+  const goalPart = input.textbookTarget?.goalId
+    ? `${input.textbookTarget.goalId}@${input.textbookTarget.goalRevision ?? 0}`
+    : 'none';
+  const conceptPart = [...input.concepts]
+    .map(c => `${cleanText(c.id, 128)}@${c.rev ?? 0}`)
+    .filter(part => !part.startsWith('@'))
+    .sort()
+    .join(',');
+  const pagePart = [...(input.textbookPages ?? [])]
+    .map(p => `${cleanText(p.id, 128)}@${p.rev ?? 0}`)
+    .filter(part => !part.startsWith('@'))
+    .sort()
+    .join(',');
+  let maxTick = toBigIntTick(input.latestSignalTick);
+  for (const signal of input.recentSignals) {
+    const t = toBigIntTick(signal.tick);
+    if (t > maxTick) maxTick = t;
+  }
+  const canonical = `g:${goalPart}|c:${conceptPart}|p:${pagePart}|t:${maxTick.toString()}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < canonical.length; i++) {
+    const code = canonical.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
+export function isMaintenanceCircuitOpen(
+  input: Pick<MaintenanceBuildInput, 'textbookTarget' | 'concepts' | 'textbookPages' | 'latestSignalTick' | 'recentSignals' | 'lastBasisDigest' | 'zeroOutputStreak'>,
+): boolean {
+  const streak = Math.max(0, Math.floor(Number.isFinite(input.zeroOutputStreak) ? input.zeroOutputStreak! : 0));
+  if (streak < DEFAULT_MAINTENANCE_CIRCUIT_BREAKER_STRIKES || !input.lastBasisDigest) return false;
+  return computeMaintenanceBasisDigest(input) === input.lastBasisDigest;
+}
+
 /**
  * Decide whether idle autonomous knowledge maintenance should trigger and assemble
  * a bounded, deterministic context for `proposeKnowledgeMaintenanceWithAgent`.
@@ -671,10 +727,29 @@ export function buildMaintenanceContext(
   const hasMaintenanceBacklog = isolatedCount >= 2 || weakOrErrorCount >= 1 || missingQuestionCount > 0;
   const idleAllowed = idleRunsToday < maxIdleRunsPerDay && consecutiveIdle < maxConsecutiveIdle;
 
+  const basisDigest = computeMaintenanceBasisDigest(input);
+  const zeroOutputStreak = Math.max(0, Math.floor(Number.isFinite(input.zeroOutputStreak) ? input.zeroOutputStreak! : 0));
+  const sameBasis = Boolean(input.lastBasisDigest) && basisDigest === input.lastBasisDigest;
+  if (!options.force && sameBasis && zeroOutputStreak >= DEFAULT_MAINTENANCE_CIRCUIT_BREAKER_STRIKES) {
+    return null;
+  }
+  const effectiveMinIntervalMs =
+    !options.force && sameBasis && zeroOutputStreak > 0
+      ? minIntervalMs * (2 ** Math.min(zeroOutputStreak, DEFAULT_MAINTENANCE_CIRCUIT_BREAKER_STRIKES - 1))
+      : minIntervalMs;
+  const immediateGoalBootstrap =
+    input.eventTrigger === 'goal_established' &&
+    input.textbookTarget?.reason === 'goal' &&
+    !(sameBasis && zeroOutputStreak > 0);
+  const immediateEventSignal =
+    Boolean(input.eventTrigger) &&
+    !sameBasis &&
+    (hasNewHighSignal || Boolean(input.textbookTarget));
+
   let trigger: MaintenanceTrigger | null = null;
-  if (input.textbookTarget?.reason === 'goal' && elapsedMs >= minIntervalMs) {
+  if (input.textbookTarget?.reason === 'goal' && (immediateGoalBootstrap || elapsedMs >= effectiveMinIntervalMs)) {
     trigger = 'empty_textbook_bootstrap';
-  } else if ((hasNewHighSignal || input.textbookTarget) && elapsedMs >= minIntervalMs) {
+  } else if ((hasNewHighSignal || input.textbookTarget) && (immediateEventSignal || elapsedMs >= effectiveMinIntervalMs)) {
     trigger = 'new_signal';
   } else if (elapsedMs >= idleCooldownMs && hasMaintenanceBacklog && idleAllowed) {
     trigger = 'idle_cruise';
@@ -759,6 +834,8 @@ export function buildMaintenanceContext(
   return {
     currentDate: cleanText(input.currentDate, 32) || '1970-01-01',
     trigger,
+    basisDigest,
+    ...(input.eventTrigger ? { eventTrigger: input.eventTrigger } : {}),
     ...(input.textbookTarget ? { textbookTarget: input.textbookTarget } : {}),
     concepts: selectedConcepts,
     edges: selectedEdges,
@@ -781,7 +858,14 @@ export function planMaintenanceActions(
   options: PlanMaintenanceOptions = {},
 ): MaintenanceActionPlan {
   const rationale = cleanText(proposal.rationale, 500);
-  if (!proposal.shouldAct) {
+  const bootstrapFallbackTarget =
+    context.trigger === 'empty_textbook_bootstrap' &&
+    context.textbookTarget &&
+    !context.textbookTarget.pageId &&
+    context.textbookTarget.conceptIds.length > 0
+      ? context.textbookTarget
+      : undefined;
+  if (!proposal.shouldAct && !bootstrapFallbackTarget) {
     return {
       shouldAct: false,
       rationale,
@@ -937,17 +1021,33 @@ export function planMaintenanceActions(
       }
       const title = cleanText(raw.title, 240);
       const mode = raw.mode;
-      const conceptIds = [...new Set(raw.conceptIds ?? [])].sort();
+      const conceptIds = [...new Set((raw.conceptIds ?? []).map(id => cleanText(id, 128)).filter(Boolean))].sort();
       const basisText = cleanText(raw.basis, 500);
-      if (!title || (mode !== 'full' && mode !== 'cheatsheet') || !basisText ||
-          JSON.stringify(conceptIds) !== JSON.stringify([...target.conceptIds].sort()) ||
-          (raw.sourceIds ?? []).some(id => !target.sourceIds.includes(id))) {
+      const validConceptSubset =
+        conceptIds.length >= 1 && conceptIds.every(id => target.conceptIds.includes(id));
+      const validSourceSubset = (raw.sourceIds ?? []).every(id => target.sourceIds.includes(id));
+      if (!title || (mode !== 'full' && mode !== 'cheatsheet') || !basisText || !validConceptSubset || !validSourceSubset) {
         rejectedCount += 1;
         continue;
       }
+      const proposedSet = new Set(conceptIds);
+      const orderedConceptIds = target.conceptIds.filter(id => proposedSet.has(id));
       textbookCreations.push({
         dedupKey: `${target.goalId ?? 'no-goal'}:${conceptIds.join(',')}:${mode}`,
-        mode, title: target.title, conceptIds: target.conceptIds, target,
+        mode,
+        title: target.title,
+        conceptIds: orderedConceptIds,
+        target,
+      });
+    }
+    if (textbookCreations.length === 0 && bootstrapFallbackTarget) {
+      const fallbackConcepts = [...new Set(bootstrapFallbackTarget.conceptIds)].sort();
+      textbookCreations.push({
+        dedupKey: `${bootstrapFallbackTarget.goalId ?? 'no-goal'}:${fallbackConcepts.join(',')}:full`,
+        mode: 'full',
+        title: bootstrapFallbackTarget.title,
+        conceptIds: bootstrapFallbackTarget.conceptIds,
+        target: bootstrapFallbackTarget,
       });
     }
   } else if ((proposal.suggestedTextbookPages ?? []).length) {

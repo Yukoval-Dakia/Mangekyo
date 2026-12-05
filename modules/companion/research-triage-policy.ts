@@ -1,10 +1,51 @@
 import type { Json } from '@mangekyo/kernel';
-import { estimateScoutTokens, scoutTokenCeiling } from './scout-snapshot.ts';
-import { triagePromptBlock, triageSkillById } from './research-triage-cards.ts';
-import { parseTriageResponse as parseResponse, TriageResponseError } from './research-triage-response.ts';
+import {
+  parseTriageResponse as parseResponse, TriageResponseError,
+  type TriageSkillId, type TriageTier, type TriageTodoTemplate,
+} from './research-triage-response.ts';
 import { allowedTriageIds, type TriageSnapshot } from './research-triage-snapshot.ts';
 export { TriageResponseError, type TriageAction, type TriageResponse } from './research-triage-response.ts';
-export const parseTriageResponse = (raw: string, snapshot: TriageSnapshot) => parseResponse(raw, allowedTriageIds(snapshot), triageSkillById);
+
+export const scoutTokenCeiling = 1200;
+export function estimateScoutTokens(text: string): number {
+  let tenths = 0;
+  for (const char of text) tenths += char.codePointAt(0)! > 127 ? 15 : 4;
+  return Math.ceil(tenths / 10);
+}
+
+const makeTemplate = (
+  id: TriageSkillId,
+  trigger: TriageTodoTemplate['trigger'],
+  workerProfile: TriageTodoTemplate['workerProfile'],
+  autonomyTier: TriageTier,
+  goal: string,
+  refs: readonly string[],
+  sourceFactRev: string,
+): { readonly todoTemplate: TriageTodoTemplate } => ({
+  todoTemplate: {
+    dedupKey: `triage:${id}`,
+    trigger,
+    workerProfile,
+    autonomyTier,
+    goal,
+    refs,
+    sourceFactRev,
+    budgetCap: 'snapshot.budget.remaining',
+    chainId: 'snapshot.chain.current_or_new',
+    hopCount: 'snapshot.chain.hop_count_plus_one',
+  },
+});
+
+export const triageSkillTemplates: ReadonlyMap<TriageSkillId, { readonly todoTemplate: TriageTodoTemplate }> = new Map([
+  ['remediate_misconception', makeTemplate('remediate_misconception', { kind: 'immediate' }, 'heavy_tutor_prep', 2, '备一份针对该错因的最小补救材料或变式练习。', ['misconception_id', 'knowledge_point_ids', 'latest_attempt_refs'], 'latest_valid_attempt_fact_rev')],
+  ['preemptive_forgetting_prep', makeTemplate('preemptive_forgetting_prep', { kind: 'scheduled', ref: 'snapshot.forecast.predicted_crossing_at_minus_6_to_12h' }, 'deterministic_compute', 1, '到点前备一份低负担复测或保持检查，不自动改正式学习承诺。', ['forecast_id', 'knowledge_point_id', 'inventory_refs'], 'forecast_fact_rev')],
+  ['defer_or_cancel_on_fatigue_or_undo', makeTemplate('defer_or_cancel_on_fatigue_or_undo', { kind: 'event', ref: 'user_signal_or_undo_receipt' }, 'deep_analyst', 3, '撤回或推迟受影响 Todo，并把需要本人确认的边界交给 escalate_to_user。', ['signal_id', 'todo_ids', 'fact_refs', 'receipt_refs'], 'latest_signal_or_receipt_rev')],
+  ['exam_or_goal_shift_replan', makeTemplate('exam_or_goal_shift_replan', { kind: 'immediate' }, 'deep_analyst', 4, '按新目标/时间/范围重排计划，清理过时 Todo，并列出需要本人确认的冲突。', ['goal_fact_ids', 'active_todo_ids', 'inventory_refs', 'proposal_ids'], 'latest_goal_or_schedule_fact_rev')],
+  ['chain_post_work_followup', makeTemplate('chain_post_work_followup', { kind: 'event', ref: 'work_completed' }, 'deterministic_compute', 2, '评估是否挂下一跳 event/scheduled 验收 Todo；没有明确下一步则 noop。', ['completed_work_ref', 'digest_fact_refs', 'next_candidate_refs'], 'completion_receipt_fact_rev')],
+  ['escalate_ambiguous_deep_case', makeTemplate('escalate_ambiguous_deep_case', { kind: 'immediate' }, 'deep_analyst', 4, '只收集证据并给出分诊建议；不在前哨内完成深度教学推理。', ['ambiguous_event_refs', 'material_refs', 'attempt_refs', 'question_refs'], 'latest_relevant_fact_rev')],
+]);
+
+export const parseTriageResponse = (raw: string, snapshot: TriageSnapshot) => parseResponse(raw, allowedTriageIds(snapshot), triageSkillTemplates);
 
 export const reviewGoal = '为一份正式错题作答准备复习单';
 const reviewTemplate = 'review_submitted_attempt';
@@ -54,9 +95,14 @@ export function researchTriageRequest(input: LocalPrompt) {
         todos: input.todoCoverage, inventory: input.inventoryCoverage,
         inventory_usage: 'unknown', retention: retention.state, preferences: 'unavailable', forecasts: 'unavailable',
         memos: 'unavailable', signals: 'unavailable', work: 'unavailable' } }),
-    deltaSuffix: JSON.stringify({ events, older_candidate: olderCandidate, skills: triagePromptBlock(wakeSource),
+    deltaSuffix: JSON.stringify({
+      events,
+      older_candidate: olderCandidate,
+      wake_source: wakeSource,
       coverage: { foreground_digests: input.foregroundCoverage, background_digests: input.backgroundCoverage },
-      menu: action ? [noop, action] : [noop], response_format: response(noop) }),
+      menu: action ? [noop, action] : [noop],
+      response_format: response(noop),
+    }),
   };
 }
 

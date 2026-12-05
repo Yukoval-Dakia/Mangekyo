@@ -5,7 +5,7 @@ import {
   readWorkbookQuestionAttachments,
   type WorkbookAttachmentEvidence,
 } from '@mangekyo/module-activity/facts/workbook-attachments';
-import { readResearchSource, researchOrderType, researchWorksheetType, researchWorksheet,
+import { readResearchSource, researchWorksheetType, researchWorksheet,
   readResearchBasis, researchOrder, researchPurpose, ResearchBasisChanged, isWorksheetProfile,
   retentionReviewPermissionType, type retentionReviewPermission } from './research.ts';
 
@@ -117,7 +117,7 @@ export async function projectWorksheet(access: ReviewAccess, id: FactId, identif
     if (!live || !live.purpose.includes(researchPurpose) || !matchesWorkbookAttachmentBasis(live, entry)) return null;
   }
   const order = 'todoId' in result ? null : await read.fact(result.orderId, { mode: 'following' });
-  if (order && (order.type !== researchOrderType || !order.purpose.includes(researchPurpose))) return null;
+  if (order && !order.purpose.includes(researchPurpose)) return null;
   const ref = 'todoId' in result ? result.source : researchOrder(order?.value).source;
   const source = await readResearchSource(read, ref);
   if (id !== await identify(ref.attemptId, ref.revision, ref.accessEpoch)) return null;
