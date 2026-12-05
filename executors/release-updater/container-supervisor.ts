@@ -23,7 +23,7 @@ export type SupervisorConfig = {
   stopTimeoutMs?: number | undefined;
   maxBundleBytes?: number | undefined;
 };
-type ChildHandle = { child: ChildProcess; releaseId: string; dir: string; stopped: boolean };
+type ChildHandle = { child: ChildProcess; releaseId: string; dir: string; stopped: boolean; intentionalStop: boolean };
 type Availability = { releaseId: string; version: string; title: string; highlights: string[] };
 
 const BOOTSTRAP_ID = 'bootstrap';
@@ -80,6 +80,9 @@ export function createContainerSupervisor(config: SupervisorConfig = {}) {
   const maxBundleBytes = config.maxBundleBytes ?? Number(process.env.MANGEKYO_UPDATE_MAX_BUNDLE_BYTES || 350 * 1024 * 1024);
   let current: ChildHandle | null = null;
   let operation: Promise<unknown> | null = null;
+  let shuttingDown = false;
+  let restarting = false;
+  const recentCrashes: number[] = [];
 
   async function ensureStoreLayout() {
     await fs.mkdir(path.join(store, 'releases'), { recursive: true });
@@ -128,7 +131,7 @@ export function createContainerSupervisor(config: SupervisorConfig = {}) {
       stdio: ['ignore', out, out],
     });
     import_node_fs_closeSync(out);
-    const handle: ChildHandle = { child, releaseId, dir: releaseDir, stopped: false };
+    const handle: ChildHandle = { child, releaseId, dir: releaseDir, stopped: false, intentionalStop: false };
     child.once('error', error => {
       handle.stopped = true;
       console.log(JSON.stringify({ op: 'child_spawn_error', releaseId, message: error.message }));
@@ -136,7 +139,7 @@ export function createContainerSupervisor(config: SupervisorConfig = {}) {
     child.once('exit', (code, signal) => {
       handle.stopped = true;
       console.log(JSON.stringify({ op: 'child_exit', releaseId, code, signal }));
-      if (current === handle && code !== 0) void unexpectedChildExit(handle);
+      if (current === handle && !handle.intentionalStop && !shuttingDown) void unexpectedChildExit(handle, code, signal);
     });
     return handle;
   }
@@ -179,6 +182,7 @@ export function createContainerSupervisor(config: SupervisorConfig = {}) {
 
   async function stopChild(handle: ChildHandle | null, timeoutMs = stopTimeoutMs): Promise<void> {
     if (!handle || handle.stopped) return;
+    handle.intentionalStop = true;
     const pid = handle.child.pid;
     if (!pid) return;
     console.log(JSON.stringify({ op: 'stop_child', releaseId: handle.releaseId, pid }));
@@ -204,13 +208,48 @@ export function createContainerSupervisor(config: SupervisorConfig = {}) {
     });
   }
 
-  async function unexpectedChildExit(handle: ChildHandle) {
+  async function unexpectedChildExit(handle: ChildHandle, code: number | null, signal: NodeJS.Signals | null) {
+    if (shuttingDown || operation || restarting || current !== handle) return;
     const state = await readUpdateState(store);
     if (!RESTING.includes(state.status)) return;
-    await writeUpdateState(store, {
-      status: 'failed', step: null,
-      lastError: { code: 'studio_exited', message: `运行中的 Studio 异常退出（${handle.releaseId}）；监管器将在下一次操作时尝试恢复。` },
-    }).catch(() => undefined);
+    restarting = true;
+    try {
+      const now = Date.now();
+      while (recentCrashes.length > 0 && now - recentCrashes[0]! > 60_000) recentCrashes.shift();
+      recentCrashes.push(now);
+      const attempt = recentCrashes.length;
+      await writeUpdateState(store, {
+        status: 'failed', step: null,
+        lastError: { code: 'studio_exited', message: `运行中的 Studio 异常退出（${handle.releaseId}，code=${code ?? 'null'}，signal=${signal ?? 'none'}），监管器正在自动拉起（第 ${attempt} 次）。` },
+      }).catch(() => undefined);
+      const registry = await readRegistry(store);
+      if (attempt >= 3 && registry.previousReleaseId && registry.previousReleaseId !== registry.activeReleaseId) {
+        console.log(JSON.stringify({ op: 'child_crash_loop_auto_rollback', from: handle.releaseId, to: registry.previousReleaseId, attempt }));
+        restarting = false;
+        await rollback({}).catch(error => {
+          console.error(JSON.stringify({ op: 'child_auto_rollback_failed', message: error instanceof Error ? error.message : String(error) }));
+        });
+        return;
+      }
+      const delayMs = Math.min(15_000, 1000 * 2 ** (attempt - 1));
+      console.log(JSON.stringify({ op: 'child_auto_restart', releaseId: handle.releaseId, attempt, delayMs }));
+      await delay(delayMs);
+      if (shuttingDown || operation || current !== handle) return;
+      const dir = await activeReleaseDir(registry);
+      const releaseId = registry.activeReleaseId ?? BOOTSTRAP_ID;
+      const next = spawnStudio(dir, releaseId);
+      current = next;
+      await probeProcessHealthy(next, undefined, healthTimeoutMs);
+      await writeUpdateState(store, { status: 'idle', step: null, lastError: null, currentReleaseId: releaseId }).catch(() => undefined);
+      console.log(JSON.stringify({ op: 'child_auto_restart_healthy', releaseId, attempt }));
+    } catch (error) {
+      console.error(JSON.stringify({ op: 'child_auto_restart_failed', releaseId: handle.releaseId, message: error instanceof Error ? error.message : String(error) }));
+    } finally {
+      restarting = false;
+      if (!shuttingDown && !operation && current && current !== handle && current.stopped && !current.intentionalStop) {
+        void unexpectedChildExit(current, current.child.exitCode, current.child.signalCode);
+      }
+    }
   }
 
   async function resolveLocalCandidate(registry: Registry): Promise<{ manifest: SignedReleaseManifest; local: true } | null> {
@@ -445,6 +484,7 @@ export function createContainerSupervisor(config: SupervisorConfig = {}) {
   };
 
   async function shutdown(signal: string) {
+    shuttingDown = true;
     console.log(JSON.stringify({ op: 'shutdown', signal }));
     await stopChild(current);
     process.exit(0);
