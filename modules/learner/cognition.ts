@@ -12,7 +12,7 @@ export { projectPreSubmitPitfalls, type PreSubmitPitfall, type PreSubmitPitfallI
 export { playbook, readVerifiedPlaybook, playbookType, understandingStatusType, type PlaybookStatus } from './playbook.ts';
 export * from './correction-check.ts';
 export { liftAssessment, reconciledLiftAssessment } from './intervention-lift-evidence.ts';
-export { flashCheckPriority, submissionConfidencePriority, type FlashCheckPriority } from './flash-check.ts';
+export { flashCheckPriority, submissionConfidencePriority, type FlashCheckPriority } from './retention-view.ts';
 export { liftPurpose, runSealedWeeklyLift, weeklyLiftWork, type ReopenLiftCohort } from './weekly-lift.ts';
 export {
   projectWeaknessAndErrorSummary,
@@ -21,7 +21,6 @@ export {
   type WeaknessConceptInput, type WeaknessErrorSample, type WeaknessEvidenceRef, type WeaknessNextAction,
 } from './weakness-error-summary.ts';
 export {
-  assertCognitionV4TristateInvariant, cognitionV4Method, cognitionV4MethodVersion,
-  projectCognitionV4RetentionEstimate, runShadowCognitionV4Comparison,
-  type CognitionV4Result, type PriorBundleSummary, type ShadowCognitionV4Comparison, type TristateInvariantCheck,
-} from './cognition-v4.ts';
+  assertCognitionTristateInvariant, createCognitionHardGateAuditor,
+  type CognitionHardGateDerive, type CognitionHardGateResult, type PriorBundleSummary, type TristateInvariantCheck,
+} from './shadow-calibration-pk.ts';

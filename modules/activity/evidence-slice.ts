@@ -1,5 +1,6 @@
+import { buildCanonicalEvidenceSliceV2, type EvidenceSliceAuthorizationV2 } from '@mangekyo/module-learner/facts/evidence-slice-v2';
 import type { WorkbookAppealGrades } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
-import type { CanonicalEvidenceSliceV1, CriterionObservationV2, EvidenceEventV1, FactId, FactRef, Revision, Tick } from '@mangekyo/kernel';
+import type { CanonicalEvidenceSliceV1, CanonicalEvidenceSliceV2, ConceptGraphNodeV2, CriterionObservationV2, EvidenceEventV1, EvidenceEventV2, FactId, FactRef, Revision, Tick } from '@mangekyo/kernel';
 import { projectHelpExposure, type AdmittedHelpEvent, type HelpExposureEvidence } from './help-exposure.ts';
 import { helpAppliesTo, type HelpTarget } from './help-exposure-values.ts';
 import { formalItemErrorStage, type AssessmentRevisionRef, type FormalAssessmentValue } from './assessment-values.ts';
@@ -11,6 +12,8 @@ export type ActivityEvidenceObservation = {
   novelty: EvidenceEventV1['item_novelty']; helpLevel: EvidenceEventV1['help_level'] | 'unknown';
   result: EvidenceEventV1['outcome'] | 'partial'; errorStage?: EvidenceEventV1['error_stage']; score?: number; duration?: number;
   criteria?: readonly CriterionObservationV2[];
+  itemModel?: EvidenceEventV2['item_model'];
+  kliProfile?: ConceptGraphNodeV2['kli_profile'];
 };
 
 /** Project an authorized frozen whole paper and its settled result, if any. */
@@ -89,37 +92,58 @@ export function activityEvidenceSlice(
   watermark: Tick, asOf: string,
   deadline: CanonicalEvidenceSliceV1['constraints']['deadlines'][number] | undefined,
   observations: readonly ActivityEvidenceObservation[],
-): CanonicalEvidenceSliceV1 {
-  const events: EvidenceEventV1[] = [];
-  const omissions: NonNullable<CanonicalEvidenceSliceV1['omissions']>[number][] = [];
+  options?: {
+    readonly conceptGraph?: CanonicalEvidenceSliceV2['concept_graph'];
+    readonly authorization?: EvidenceSliceAuthorizationV2;
+  },
+): CanonicalEvidenceSliceV2 {
+  const events: EvidenceEventV2[] = [];
+  const omissions: NonNullable<CanonicalEvidenceSliceV2['omissions']>[number][] = [];
+  const nodes = new Map<string, ConceptGraphNodeV2>();
+  for (const node of options?.conceptGraph?.nodes ?? []) nodes.set(node.kc_id, node);
   for (const row of observations) {
     if (row.occurredAt > asOf) throw new Error('证据晚于预测发起时间。');
     if (row.helpLevel === 'unknown') {
       omissions.push({
         ref: row.submission, ...(row.itemId ? { item_id: row.itemId } : {}), reason: 'unwitnessed-independence',
-      } as NonNullable<CanonicalEvidenceSliceV1['omissions']>[number]);
+      } as NonNullable<CanonicalEvidenceSliceV2['omissions']>[number]);
       continue;
     }
+    for (const kc of row.concepts) {
+      if (row.kliProfile && !nodes.has(kc)) nodes.set(kc, { kc_id: kc, kli_profile: row.kliProfile });
+    }
+    const attributionStatus: EvidenceEventV2['attribution_status'] = row.criteria?.length
+      ? 'criterion'
+      : row.concepts.length === 1
+        ? 'single_kc_fallback'
+        : row.concepts.length > 1
+          ? 'question_fallback'
+          : 'unknown';
     events.push({
       ref: row.itemId ? `${row.submission.id}#${row.itemId}` : row.submission.id, rev: row.submission.rev,
-      ...(row.itemId ? { fact_ref: { id: row.submission.id, rev: row.submission.rev }, item_id: row.itemId } : {}),
+      fact_ref: { id: row.submission.id, rev: row.submission.rev },
+      ...(row.itemId ? { item_id: row.itemId } : {}),
       occurred_at: row.occurredAt, concept_ids: row.concepts, item_novelty: row.novelty,
-      help_level: row.helpLevel, outcome: row.result, claim_ids: [],
+      help_level: row.helpLevel, outcome: row.result as EvidenceEventV2['outcome'], claim_ids: [],
+      attribution_status: attributionStatus,
       // A witnessed wrong-answer classification; correct or unseen work omits it.
       ...((row.result === 'incorrect' || row.result === 'partial') && row.errorStage !== undefined ? { error_stage: row.errorStage } : {}),
       ...(row.score === undefined ? {} : { score_norm: row.score }),
       ...(row.duration === undefined ? {} : { effective_duration_ms: row.duration }),
       ...(row.criteria?.length ? { criteria: row.criteria } : {}),
-    } as EvidenceEventV1);
+      ...(row.itemModel ? { item_model: row.itemModel } : {}),
+    });
   }
-  events.sort((a, b) => {
-    const ta = Date.parse(a.occurred_at), tb = Date.parse(b.occurred_at);
-    return (Number.isFinite(ta) && Number.isFinite(tb) ? ta - tb : a.occurred_at.localeCompare(b.occurred_at)) || a.ref.localeCompare(b.ref);
-  });
-  return {
-    clock_watermark: watermark, as_of_at: asOf, events, omissions,
+  const conceptGraph = options?.conceptGraph || nodes.size > 0
+    ? { nodes: [...nodes.values()], edges: options?.conceptGraph?.edges ?? [] }
+    : undefined;
+  return buildCanonicalEvidenceSliceV2({
+    clock_watermark: watermark, as_of_at: asOf,
+    authorization: options?.authorization ?? { purpose: ['cognition'], recipient_id: 'activity-evidence', inputs: [] },
+    ...(conceptGraph ? { concept_graph: conceptGraph } : {}),
+    events, omissions,
     constraints: { budget_min: null, locks: [], deadlines: deadline ? [deadline] : [] }, candidate_pool: [],
-  };
+  });
 }
 
 export function retentionExposure(observed: HelpExposureEvidence, level?: 'hint_l1' | 'hint_l2') {

@@ -1,9 +1,10 @@
-import type { Db } from '../../kernel/src/host-api.ts';
+import { commandId, factId, type Db } from '../../kernel/src/host-api.ts';
+import { companionPersonaType, formatPersonaPrompt, normalizeCompanionPersona, parseCompanionPersona, savePersonaCommand } from '../../modules/companion/persona.ts';
+import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
 import { endpointRequestId, RequestError, sendJson, type RoutePack } from '../host-core/endpoint-kit.ts';
-import { ulidExact } from '../host-core/identity.ts';
+import { stableId, studioHost, studioLearner, studioModule, ulidExact } from '../host-core/identity.ts';
 import type { openMemoryManagement } from './memory-management.ts';
 import { openMemoryNetwork } from './memory-network.ts';
-import type { openMemory } from './memory.ts';
 import { recallDisplayToken, type RecallHttp } from './recall.ts';
 import { caseId, cases, getSession, recentConversations, type openStudio } from './sessions.ts';
 import { serveSessionEvents } from './stream.ts';
@@ -19,15 +20,14 @@ export type CompanionRouteDeps = {
   readonly db: Db;
   readonly studio: Awaited<ReturnType<typeof openStudio>>;
   readonly workspace: ReturnType<typeof openWorkspaceAccess>;
-  readonly memory: ReturnType<typeof openMemory>;
   readonly memoryManagement: ReturnType<typeof openMemoryManagement>;
   readonly recall: RecallHttp;
 };
 
 export function createCompanionRoutePack(deps: CompanionRouteDeps): RoutePack {
-  const { db, studio, workspace, memory, memoryManagement, recall } = deps;
+  const { db, studio, workspace, memoryManagement, recall } = deps;
   return kit => {
-    const { raw, get, post, getOne, putOne, postOne } = kit;
+    const { raw, get, post, put, getOne, putOne, postOne } = kit;
 
     get('/api/workspace/access', (_p, url) => workspace.list(url.searchParams));
     getOne('/api/workspace/records/:ulid/flow', id => workspace.flow(id));
@@ -48,8 +48,30 @@ export function createCompanionRoutePack(deps: CompanionRouteDeps): RoutePack {
       input.action === 'retract' ? 'retract' : input.action === 'purposes' ? 'purposes' : 'revise',
       { ...input, id },
     ));
-    get('/api/memory', () => memory.read());
-    post('/api/memory', input => memory.save(input));
+    const personaId = factId(stableId('companion-persona', studioLearner));
+    const readPersona = () => studioHost(db).snapshot(async tx => {
+      const { rows: [row] } = await tx.query<{ rev: number; data: unknown }>(
+        `SELECT f.current_rev AS rev, r.data FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+         WHERE f.learner_id=$1 AND f.id=$2 AND f.type=$3 AND f.retracted_rev IS NULL`,
+        [tx.learner, personaId, companionPersonaType],
+      );
+      const persona = normalizeCompanionPersona(row?.data);
+      return { persona, revision: row?.rev ?? 0, promptPreview: formatPersonaPrompt(persona), redlineNote: '仅调表达，不改防剧透与安全红线。' };
+    });
+    get('/api/me/persona', () => readPersona());
+    put('/api/me/persona', async input => {
+      let data: ReturnType<typeof parseCompanionPersona>;
+      try { data = parseCompanionPersona(input.persona ?? input); }
+      catch (err) { throw new RequestError(400, err instanceof Error ? err.message : '同伴人格格式无效。'); }
+      const current = await readPersona();
+      const handle = studioHost(db).boundHandler([await studioModule('companion')], createStudioCommandHooks());
+      await handle({
+        purpose: 'storage', type: savePersonaCommand,
+        id: commandId(stableId('save-persona', studioLearner, String(current.revision), JSON.stringify(data))),
+        input: { id: personaId, revision: current.revision, data },
+      });
+      return { ok: true, ...(await readPersona()) };
+    });
     get('/api/cases', () => ({ cases }));
     get('/api/conversations', () => recentConversations(db));
 

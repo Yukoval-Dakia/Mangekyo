@@ -1,5 +1,5 @@
 import { expect } from 'vitest';
-import { factId, type FactId } from '../../../kernel/src/declarations/ids.ts';
+import { factId, type FactId, type Tick } from '../../../kernel/src/declarations/ids.ts';
 import type { Db } from '../../../kernel/src/db/types.ts';
 import { expireGardeningJournal, readRetrievalTierCounts, reclassifyRetrievalTiers } from '../../../kernel/src/retrieval-tiers.ts';
 import { mistakeCrystalType } from '../../../modules/companion/mistake-crystal-def.ts';
@@ -57,9 +57,13 @@ studioPgTest('silent gardening: alias merge, edge retirement, crystals, tiers, d
       const attempt = id(attKey), hyp = id(hypKey);
       await send('activity.submitWorkbookAttempt', attKey, { id: attempt, data: { paperId, requestId: `attempt-req-${attKey}`, submittedAt: '2026-12-01T09:05:00.000Z', answers: { item1: '0' } } }, 'learner', 'storage');
       await send('activity.setWorkspaceTeaching', `${attKey}-use`, { id: attempt, expectedRev: 1, enabled: true }, 'learner', 'storage');
-      await send('companion.manageMemoryAssertion', hypKey, { id: hyp, action: 'save',
-        data: { text, scope: { subject: '微积分' }, links: [{ kind: 'concept', id: a }], evidence: [{ id: attempt, rev: 2, itemId: 'item1', direction: 'support' }] } });
-      await send('companion.manageMemoryAssertion', `${hypKey}-teach`, { id: hyp, action: 'teaching', expectedRev: 1, enabled: true }, 'learner', 'storage');
+      await db.tx({ learner: studioLearner }, async tx => {
+        await seedStudioFact(tx, '1' as Tick, hyp, 'companion.memoryAssertion', {
+          version: 2, kind: 'misconception', text, scope: { kind: 'object', object: a }, ttl: null, sticky: false,
+          undo_token: id(`undo-${hypKey}`), conclusion_tier: 'inductive', source_ids: [attempt],
+          evidence_refs: [{ id: attempt, rev: 2, accessEpoch: '1', anchor: 'item1', direction: 'support', excerpt: '0' }],
+        }, ['storage', 'teaching'], { author: 'companion' });
+      });
       return attempt;
     };
     const paper = await seedPaper('paper', '小测');

@@ -2,7 +2,6 @@ import { expect } from 'vitest';
 import { commandId, openDurableJobs, stableId } from '../../../kernel/src/host-api.ts';
 import { configureResearch, researchPurpose } from '../../../modules/companion/research.ts';
 import { createStudioCommandHooks } from '../../host-core/command-hooks.ts';
-import { openMemory, memoryId } from '../memory.ts';
 import { openOnboarding } from '../../host-core/onboarding.ts';
 import { settingsId as researchSettingsId } from '../../research/research-sources.ts';
 import { openTransparency } from '../../research/transparency.ts';
@@ -27,7 +26,7 @@ const llmPlan = {
 };
 
 studioPgTest('runs onboarding durable job silently, supports 10s idempotent undo, and expires after 10s', async db => {
-  const [activity, capture, plan, content, companion] = await loadStudioTestModules('activity', 'capture', 'plan', 'content', 'companion');
+  const [activity, capture, plan, content, companion, learner] = await loadStudioTestModules('activity', 'capture', 'plan', 'content', 'companion', 'learner');
   const mockLlm = await startMockServer((_req, res) => {
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.end(
@@ -37,7 +36,7 @@ studioPgTest('runs onboarding durable job silently, supports 10s idempotent undo
     );
   });
   let modelEnabled = true, authorizedCalls = 0, nowMs = Date.parse('2026-11-24T08:00:00+08:00');
-  const onboarding = openOnboarding(db, { plan, content, companion }, {
+  const onboarding = openOnboarding(db, { plan, content, companion, learner }, {
     loadProvider: async () => ({ ...mockProviderSettings({ id: 'mock', baseUrl: modelEnabled ? `${mockLlm.origin}/v1` : '', model: 'mock-model', reasoningEffort: 'low', apiKey: 'test' }), allowSearch: false }),
     now: () => new Date(nowMs),
     authorizeModel: async () => { authorizedCalls += 1; },
@@ -88,7 +87,8 @@ studioPgTest('runs onboarding durable job silently, supports 10s idempotent undo
     expect(await api('POST', '/api/onboarding/undo', { undoToken })).toMatchObject({ status: 200, body: { ok: true, status: 'undone' } });
     expect(await api('POST', '/api/onboarding/undo', { undoToken })).toMatchObject({ status: 200, body: { ok: true, status: 'undone' } });
     expect((await api('GET', '/api/onboarding/status')).body).toMatchObject({ completed: false, disciplineCount: 0, conceptCount: 0, questionCount: 0, hasMemory: false });
-    await expect(openMemory(db, companion).read()).resolves.toMatchObject({ revision: 0, text: '' });
+    const prefRows = (await db.query<{ text: string }>(`SELECT r.data->>'text' AS text FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev) WHERE f.learner_id=$1 AND f.type='learner.preference' AND f.retracted_rev IS NULL`, [studioLearner])).rows;
+    expect(prefRows).toEqual([]);
 
     const rerun = await waitJob(String((await api('POST', '/api/jobs', { kind: 'onboarding', requestId: 'ob-llm-2', input: { profileText: '高二物理冲刺', timeZone: 'Asia/Shanghai', mode: 'llm' } })).body.job.id));
     expect({ status: rerun.status, error: rerun.error }).toEqual({ status: 'done', error: null });
@@ -106,8 +106,8 @@ studioPgTest('runs onboarding durable job silently, supports 10s idempotent undo
     const runMath = await waitJob(String((await api('POST', '/api/jobs', { kind: 'onboarding', requestId: 'ob-man-4', input: { profileText: '高二数学', timeZone: 'Asia/Shanghai', mode: 'offline_manual' } })).body.job.id));
     expect({ status: runMath.status, error: runMath.error }).toEqual({ status: 'done', error: null });
     expect(await api('POST', '/api/onboarding/undo', { undoToken: runMath.result.undoToken })).toMatchObject({ status: 200, body: { ok: true, status: 'undone' } });
-    await expect(openMemory(db, companion).read()).resolves.toMatchObject({ revision: 1, text: '高二物理冲刺力学' });
-    await expect(sendCompanion({ purpose, type: 'companion.saveMemory', id: commandId(stableId('ob-test-mem', '1')), input: { id: memoryId, revision: 1, data: { text: '手动更新备忘', endpoint: 'onboarding', providerId: 'onboarding', protocol: 'openai' } } })).resolves.toMatchObject({ wrote: [expect.objectContaining({ id: memoryId, rev: 2 })] });
+    const afterUndoPrefs = (await db.query<{ text: string }>(`SELECT r.data->>'text' AS text FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev) WHERE f.learner_id=$1 AND f.type='learner.preference' AND f.retracted_rev IS NULL`, [studioLearner])).rows;
+    expect(afterUndoPrefs.some(r => r.text === '高二物理冲刺力学')).toBe(true);
 
     const runChem = await waitJob(String((await api('POST', '/api/jobs', { kind: 'onboarding', requestId: 'ob-man-5', input: { profileText: '高二化学', timeZone: 'Asia/Shanghai', mode: 'offline_manual' } })).body.job.id));
     expect({ status: runChem.status, error: runChem.error }).toEqual({ status: 'done', error: null });

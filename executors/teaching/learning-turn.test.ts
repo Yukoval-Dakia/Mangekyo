@@ -7,7 +7,7 @@ import { hasDockerImage } from './test/docker.ts';
 const names = ['search_learning', 'open_learning', 'read_context', 'find_tools', 'save_page', 'save_question', 'save_belief', 'save_edge', 'manage_activity', 'run_calculation', 'open_tool_result'];
 const evidence = { id: '01M7WXCJFCDRQA3J4WW4HKBB2W', rev: 1, accessEpoch: '0', anchor: 'q1', excerpt: '2/5', direction: 'support' };
 const hypothesis = { category: 'hypothesis', action: 'remember', scope: 'general', text: '可能把分母相加', evidence_refs: [evidence] };
-const discoverable = ['external_source_read', 'save_method_template'];
+const discoverable = ['external_source_read', 'save_method_template', 'query_learner_model'];
 
 const binding = (execute: LearningTools['execute']): LearningTools => ({
   definitions: {
@@ -165,23 +165,20 @@ it.skipIf(!hasDockerImage('mangekyo-calculation:1'))('uses Python handles for a 
   expect(authorize).toHaveBeenCalledWith([1], 17);
 }, 15_000);
 
-it('switches belief catalog on flag, recovers equivalent targetRef args, and keeps calculation errors actionable', async () => {
-  for (const beliefTools of [false, true]) {
-    const memoryTools = vi.fn(async () => '{"ok":true}');
-    provider((body, round) => {
-      const def = body.tools.find(t => t.function.name === 'save_belief');
-      expect([Boolean(def), body.tools.some(t => t.function.name === 'save_memory'), body.messages.some(m => m.role === 'system' && m.content.includes(beliefTools ? '用 save_belief' : '调用 save_memory'))]).toEqual([beliefTools, !beliefTools, true]);
-      if (!def || round) return undefined;
-      expect(def.function.parameters.oneOf).toMatchObject([
-        { properties: { category: { enum: ['directive'] }, action: { enum: ['remember', 'update', 'forget'] } } },
-        { properties: { category: { enum: ['hypothesis'] }, evidence_refs: { items: { required: ['id', 'rev', 'accessEpoch', 'anchor', 'excerpt', 'direction'] } } } },
-      ]);
-      return [['save_belief', hypothesis]];
-    });
-    await runCompanionTurn('请核对我的原答。', [], undefined, { ...deps, tools: {}, memoryTools, beliefTools });
-    if (beliefTools) expect(memoryTools).toHaveBeenCalledWith('save_belief', hypothesis, 1);
-    else expect(memoryTools).not.toHaveBeenCalled();
-  }
+it('exposes unified save_belief catalog without legacy save_memory, recovers equivalent targetRef args, and keeps calculation errors actionable', async () => {
+  const memoryTools = vi.fn(async () => '{"ok":true}');
+  provider((body, round) => {
+    const def = body.tools.find(t => t.function.name === 'save_belief');
+    expect([Boolean(def), body.tools.some(t => t.function.name === 'save_memory'), body.messages.some(m => m.role === 'system' && m.content.includes('用 save_belief'))]).toEqual([true, false, true]);
+    if (!def || round) return undefined;
+    expect(def.function.parameters.oneOf).toMatchObject([
+      { properties: { category: { enum: ['directive'] }, action: { enum: ['remember', 'update', 'forget'] } } },
+      { properties: { category: { enum: ['hypothesis'] }, evidence_refs: { items: { required: ['id', 'rev', 'accessEpoch', 'anchor', 'excerpt', 'direction'] } } } },
+    ]);
+    return [['save_belief', hypothesis]];
+  });
+  await runCompanionTurn('请核对我的原答。', [], undefined, { ...deps, tools: {}, memoryTools, beliefTools: true });
+  expect(memoryTools).toHaveBeenCalledWith('save_belief', hypothesis, 1);
 
   const seen: string[] = [];
   const host = binding(async (name, args) => (seen.push(name), name === 'open_learning' ? { ok: true, data: { opened: args } }

@@ -1,10 +1,12 @@
-"""Shared stdlib-only primitives for learner/cognition@4, @6, and @6.1."""
+"""Shared stdlib-only primitives for learner/cognition@6 and @6.1."""
 import calendar
 import json
 import re
-from collections import defaultdict
+from collections import defaultdict, deque
 from datetime import datetime, timezone
-from math import exp, fsum, log, log2, sqrt
+from math import exp, fsum, isfinite, log, log2, sqrt
+
+from priors_v4 import KLI_PROFILES
 
 DAY_SECONDS = 86_400
 CROSSING = 0.60
@@ -62,12 +64,43 @@ LAPSE_RHO = 1.40
 
 GAMMA_MIN = 0.08
 GAMMA_MAX = 0.80
+CMRR_MAX_RETENTION = 0.95
+
+# FSRS-6 discipline-specific power-law decay exponent w_20:
+# Declarative recall (思政/语文古诗文/词汇) decays faster in the tail than
+# procedural fluency (物理/数学/算法) and conceptual principles.
+DISCIPLINE_W20 = {
+    "memory_discrimination": 0.45,
+    "procedural_fluency": 0.24,
+    "open_construction": 0.18,
+    "principle_intuition": 0.14,
+}
+DEFAULT_KLI = "procedural_fluency"
+RHO_GRAPH = 0.55
+KNOWLEDGE_FORMS = {
+    "memory_discrimination": "contrast_card",
+    "procedural_fluency": "faded_micro_drill",
+    "principle_intuition": "plain_intuition_with_live_diagram",
+    "open_construction": "rubric_draft_bench",
+}
 
 FIRE_MAX_DEPTH = 4
 FIRE_HOP_DECAY = 0.70
 FIRE_MAX_PATH_WEIGHT = 0.75
 FIRE_THETA_GATE = -0.50
 SUBSKILL_FALLBACK_WEIGHT = 0.35
+# Speed-gated blocking thresholds (ms) per KLI profile: excessively slow or too-fast passes block downward FIRe credit
+FIRE_MIN_DURATION_MS = 500.0
+FIRE_SPEED_GATE_MS = {
+    "memory_discrimination": 9_000.0,
+    "procedural_fluency": 90_000.0,
+    "principle_intuition": 120_000.0,
+    "open_construction": 180_000.0,
+}
+RT_FLUENCY_REF_MS = 2_400.0
+REFERENCE_PEEK_SLONG_MULT = 0.45
+REFERENCE_PEEK_FIRE_MULT = 0.35
+SAME_DAY_SLONG_CAP_MULT = 1.08
 
 KLI_COSTS = {
     "memory_discrimination": (0.25, 0.75),
@@ -242,8 +275,439 @@ def _unit_recall_gain(s_long, d_tilde, r_pre, alpha_space):
     )
 
 
-def _stability_transition(s_long, s_short, dt_raw, r_pre, y, w_eff, err_loss, w_link, alpha_space, d_tilde):
-    """Physics-faithful dual-track transition (same-day / cross-day recall / FSRS-6 lapse)."""
+def resolve_fsrs6_w20(kli, prof_gamma=None):
+    """Resolve FSRS-6 discipline-specific power-law decay exponent w_20 in [GAMMA_MIN, GAMMA_MAX]."""
+    base = DISCIPLINE_W20.get(kli, DISCIPLINE_W20[DEFAULT_KLI])
+    if prof_gamma is None or not isfinite(prof_gamma):
+        return _clamp(base, GAMMA_MIN, GAMMA_MAX)
+    return _clamp(0.65 * base + 0.35 * float(prof_gamma), GAMMA_MIN, GAMMA_MAX)
+
+
+def compute_exam_targeted_mrr(r_mrr_base, exam_horizon_days, max_retention=CMRR_MAX_RETENTION):
+    """Exam-Targeted CMRR: smoothly lifts target retention as exam nears with hard ceiling <= 0.95."""
+    cap = _clamp(float(max_retention), 0.72, CMRR_MAX_RETENTION)
+    base = _clamp(float(r_mrr_base), 0.72, cap)
+    if exam_horizon_days is None or not isfinite(exam_horizon_days) or exam_horizon_days <= 0.0:
+        return round(base, 6)
+    lift = 0.09 * exp(-float(exam_horizon_days) / 14.0)
+    return round(min(cap, base + lift), 6)
+
+
+def _clamp_item_model(raw, default_irt):
+    if isinstance(raw, dict):
+        a = _clamp(float(raw.get("discrimination", default_irt[0])), 0.25, 4.0)
+        b = _clamp(float(raw.get("difficulty", default_irt[1])), -6.0, 6.0)
+        g = _clamp(float(raw.get("guess", default_irt[2])), 0.0, 0.4)
+        s = _clamp(float(raw.get("slip", default_irt[3])), 0.0, 0.4)
+        if g + s > 0.8:
+            scale = 0.8 / (g + s)
+            g *= scale
+            s *= scale
+        return (a, b, g, s)
+    return default_irt
+
+
+def _extract_fact_ref(event):
+    fact_ref = event.get("fact_ref")
+    if isinstance(fact_ref, dict) and isinstance(fact_ref.get("id"), str) and type(fact_ref.get("rev")) is int:
+        return {"id": fact_ref["id"], "rev": fact_ref["rev"]}
+    base, _ = parse_ref_key(event["ref"])
+    return {"id": base, "rev": event["rev"]}
+
+
+def _confidence_weight(obs):
+    conf = obs.get("confidence")
+    if conf is not None and conf <= 0.35 and obs["y"] >= 0.5:
+        return 0.35
+    return 1.0
+
+
+def _parse_graph(slice_data):
+    graph = slice_data.get("concept_graph")
+    nodes_meta = {}
+    if graph:
+        for node in graph.get("nodes", ()):
+            kc_id = node["kc_id"]
+            kli = node.get("kli_profile", DEFAULT_KLI)
+            if kli not in KLI_PROFILES:
+                kli = DEFAULT_KLI
+            nodes_meta[kc_id] = {
+                "kli_profile": kli,
+                "study_stage": node.get("study_stage"),
+                "target_level": node.get("target_level"),
+            }
+
+    raw_prereq_in = defaultdict(list)
+    fire_parents = defaultdict(list)
+    confusion_neighbors = defaultdict(list)
+    all_dag_nodes = set(nodes_meta.keys())
+    dag_edges = []
+
+    if graph:
+        for edge in graph.get("edges", ()):
+            u = edge["from_kc_id"]
+            v = edge["to_kc_id"]
+            kind = edge["kind"]
+            weight = _clamp(float(edge["weight"]), 0.0, 1.0)
+            verified = bool(edge.get("verified", False))
+            ref = edge["ref"]
+            all_dag_nodes.add(u)
+            all_dag_nodes.add(v)
+            if kind in ("confuses_with", "contrasts_with"):
+                if u != v and weight > 0.0:
+                    eff_w = weight if verified else 0.5 * weight
+                    confusion_neighbors[u].append((v, eff_w))
+                    confusion_neighbors[v].append((u, eff_w))
+            elif kind in ("prereq_of", "subskill_of"):
+                eff_w = weight if verified else 0.5 * weight
+                dag_edges.append((u, v, kind, eff_w, verified, ref))
+                raw_prereq_in[v].append((u, eff_w, kind, verified, ref))
+                if kind == "prereq_of" and verified and eff_w > 0.0 and u != v:
+                    fire_parents[v].append((u, eff_w, ref))
+            elif kind == "encompasses":
+                # Reverse orientation (v -> u) aligns higher->prereq encompasses with prereq->higher DAG order.
+                eff_w = weight if verified else 0.5 * weight
+                dag_edges.append((v, u, kind, eff_w, verified, ref))
+
+    prereq_in = defaultdict(list)
+    for v, edges in raw_prereq_in.items():
+        w_sum = fsum(e[1] for e in edges)
+        scale = 1.0 / w_sum if w_sum > 1.0 else 1.0
+        for u, eff_w, kind, verified, ref in edges:
+            prereq_in[v].append((u, eff_w * scale, kind, verified, ref))
+
+    adj = defaultdict(list)
+    self_loop_nodes = set()
+    for u, v, _, _, _, _ in dag_edges:
+        if u == v:
+            self_loop_nodes.add(u)
+        adj[u].append(v)
+
+    index_counter = 0
+    indices = {}
+    lowlink = {}
+    on_stack = set()
+    tarjan_stack = []
+    cyclic_nodes = set(self_loop_nodes)
+    for start in sorted(all_dag_nodes):
+        if start in indices:
+            continue
+        call_stack = [(start, iter(sorted(adj.get(start, ()))))]
+        indices[start] = lowlink[start] = index_counter
+        index_counter += 1
+        tarjan_stack.append(start)
+        on_stack.add(start)
+        while call_stack:
+            v, it = call_stack[-1]
+            try:
+                w = next(it)
+            except StopIteration:
+                call_stack.pop()
+                if lowlink[v] == indices[v]:
+                    scc = []
+                    while True:
+                        node = tarjan_stack.pop()
+                        on_stack.remove(node)
+                        scc.append(node)
+                        if node == v:
+                            break
+                    if len(scc) > 1:
+                        cyclic_nodes.update(scc)
+                if call_stack:
+                    parent = call_stack[-1][0]
+                    if lowlink[v] < lowlink[parent]:
+                        lowlink[parent] = lowlink[v]
+                continue
+            if w not in indices:
+                indices[w] = lowlink[w] = index_counter
+                index_counter += 1
+                tarjan_stack.append(w)
+                on_stack.add(w)
+                call_stack.append((w, iter(sorted(adj.get(w, ())))))
+            elif w in on_stack:
+                if indices[w] < lowlink[v]:
+                    lowlink[v] = indices[w]
+
+    acyclic_nodes = all_dag_nodes - cyclic_nodes
+    indegree = {kc: 0 for kc in acyclic_nodes}
+    acyclic_adj = defaultdict(list)
+    for u, v, _, _, _, _ in dag_edges:
+        if u in acyclic_nodes and v in acyclic_nodes:
+            acyclic_adj[u].append(v)
+            indegree[v] += 1
+
+    queue = deque(sorted(kc for kc, deg in indegree.items() if deg == 0))
+    topo_order = []
+    while queue:
+        u = queue.popleft()
+        topo_order.append(u)
+        next_ready = []
+        for v in sorted(acyclic_adj.get(u, ())):
+            indegree[v] -= 1
+            if indegree[v] == 0:
+                next_ready.append(v)
+        if next_ready:
+            queue = deque(sorted(list(queue) + next_ready))
+
+    cyclic_edge_refs = sorted({
+        ref["id"] for u, v, _, _, _, ref in dag_edges if u in cyclic_nodes or v in cyclic_nodes
+    })
+    return {
+        "nodes_meta": nodes_meta,
+        "prereq_in": prereq_in,
+        "fire_parents": fire_parents,
+        "confusion_neighbors": confusion_neighbors,
+        "topo_order": topo_order,
+        "cyclic_nodes": cyclic_nodes,
+        "cyclic_edge_refs": cyclic_edge_refs,
+    }
+
+
+def _extract_observations(slice_data, now_days, default_irt, ts_cache):
+    omissions = slice_data.get("omissions") or ()
+    has_omissions = bool(omissions)
+    independent_obs = []
+    assisted_by_kc = defaultdict(list)
+    unmapped_multi_kc = []
+    qualitative_by_kc = defaultdict(list)
+    high_conf_errors_by_kc = defaultdict(set)
+    lucky_guess_by_kc = defaultdict(set)
+    lucky_guess_refs = set()
+    anomalies_by_stage = defaultdict(set)
+    axis_events_seen = defaultdict(list)
+    all_event_kcs = set()
+    seen_identities = {}
+
+    for event in slice_data["events"]:
+        at_days = _ts_to_days(event["occurred_at"], ts_cache)
+        if at_days > now_days:
+            continue
+        if has_omissions and omission_matches(event, omissions):
+            continue
+        if "exam_pacing" in event or "exam_pacing_item" in event:
+            continue
+        help_level = event["help_level"]
+        is_independent = help_level == "independent"
+        novelty = event["item_novelty"]
+        axes = (event.get("representation"), event.get("context"), event.get("method"))
+        fact_ref = _extract_fact_ref(event)
+        ev_ref = (event["ref"], event["rev"])
+        source_key = event_source_key(event)
+        item_id = event.get("item_id")
+        item_model = _clamp_item_model(event.get("item_model"), default_irt)
+        confidence = event.get("confidence")
+        raw_dur = event.get("effective_duration_ms")
+        eff_dur_ms = float(raw_dur) if type(raw_dur) in (int, float) and isfinite(raw_dur) and raw_dur >= 0.0 else None
+        claim_ids = event.get("claim_ids") or ()
+        is_ref_peek = bool(is_independent and (event.get("method") == "reference_peek" or "signal:reference_peek" in claim_ids))
+
+        criteria = event.get("criteria")
+        has_any_criterion_links = False
+        linked_criteria = []
+        if isinstance(criteria, list):
+            for idx, criterion in enumerate(criteria):
+                if not isinstance(criterion, dict):
+                    continue
+                links = criterion.get("kc_links")
+                if not isinstance(links, list) or not links:
+                    continue
+                sorted_raw = sorted(
+                    (
+                        (lnk["kc_id"], lnk.get("role", ""), lnk.get("source", ""), float(lnk["weight"]))
+                        for lnk in links
+                        if isinstance(lnk, dict) and isinstance(lnk.get("kc_id"), str)
+                        and type(lnk.get("weight")) in (int, float)
+                    ),
+                    key=lambda item: (item[0], item[1], item[2]),
+                )
+                if not sorted_raw:
+                    continue
+                has_any_criterion_links = True
+                merged_pos = {}
+                all_linked_kcs = []
+                for kc_id, _, _, w in sorted_raw:
+                    if kc_id not in all_linked_kcs:
+                        all_linked_kcs.append(kc_id)
+                    if w > 0.0:
+                        merged_pos[kc_id] = merged_pos.get(kc_id, 0.0) + w
+                if merged_pos:
+                    valid_links = [(kc_id, merged_pos[kc_id]) for kc_id in sorted(merged_pos)]
+                    linked_criteria.append((idx, criterion, valid_links))
+                else:
+                    for kc_id in all_linked_kcs:
+                        all_event_kcs.add(kc_id)
+                        axis_events_seen[(kc_id, *axes, novelty)].append((at_days, ev_ref, False))
+
+        if has_any_criterion_links:
+            for idx, criterion, valid_links in linked_criteria:
+                cid = criterion.get("criterion_id") or f"criterion-{idx}"
+                w_sum = fsum(w for _, w in valid_links)
+                norm_links = tuple((kc, round(w / w_sum, 12)) for kc, w in valid_links)
+                outcome = criterion.get("outcome")
+                maximum = criterion.get("maximum")
+                earned = criterion.get("earned")
+                error_stage = criterion.get("error_stage")
+                interaction = criterion.get("interaction") or "conjunctive"
+                for kc, _ in norm_links:
+                    all_event_kcs.add(kc)
+                    axis_events_seen[(kc, *axes, novelty)].append((at_days, ev_ref, is_independent))
+                if maximum is None or outcome not in ("correct", "incorrect", "partial"):
+                    for kc, _ in norm_links:
+                        qualitative_by_kc[kc].append(fact_ref)
+                    continue
+                score_norm = criterion.get("score_norm")
+                has_pos_max = type(maximum) in (int, float) and float(maximum) > 0.0
+                has_explicit_full = (
+                    (score_norm is not None and float(score_norm) >= 1.0 - 1e-9)
+                    or (has_pos_max and type(earned) in (int, float) and float(earned) >= float(maximum) - 1e-9)
+                )
+                fire_eligible_score = (not has_pos_max) or has_explicit_full
+                if score_norm is not None:
+                    y = _clamp(float(score_norm), 0.0, 1.0)
+                elif has_pos_max and type(earned) in (int, float):
+                    y = _clamp(float(earned) / float(maximum), 0.0, 1.0)
+                else:
+                    y = 1.0 if outcome == "correct" else (0.5 if outcome == "partial" else 0.0)
+                if outcome == "incorrect" and confidence is not None and confidence >= 0.8:
+                    anomalies_by_stage[error_stage].add(ev_ref)
+                    for kc, _ in norm_links:
+                        high_conf_errors_by_kc[kc].add(ev_ref)
+                if is_independent and outcome == "correct" and confidence is not None and 0.0 <= confidence <= 0.35:
+                    lucky_guess_refs.add(ev_ref)
+                    for kc, _ in norm_links:
+                        lucky_guess_by_kc[kc].add(ev_ref)
+                identity = (source_key, cid, norm_links, axes, novelty)
+                sig = (at_days, y, float(score_norm) if score_norm is not None else None,
+                       fire_eligible_score, outcome, help_level, error_stage, item_model, interaction)
+                if identity in seen_identities:
+                    if seen_identities[identity] != sig:
+                        raise ValueError("conflicting observations of one source in one dimension")
+                    continue
+                seen_identities[identity] = sig
+                item_key = item_id if isinstance(item_id, str) and item_id else f"crit:{cid}"
+                obs = {
+                    "at_days": at_days,
+                    "source_key": source_key,
+                    "criterion_id": cid,
+                    "item_key": item_key,
+                    "kc_links": norm_links,
+                    "is_comp": interaction == "compensatory",
+                    "y": y,
+                    "score_norm": float(score_norm) if score_norm is not None else None,
+                    "fire_eligible_score": fire_eligible_score,
+                    "outcome": outcome,
+                    "novelty": novelty,
+                    "axes": axes,
+                    "error_stage": error_stage,
+                    "item_model": item_model,
+                    "fact_ref": fact_ref,
+                    "ev_ref": ev_ref,
+                    "help_level": help_level,
+                    "confidence": confidence,
+                    "effective_duration_ms": eff_dur_ms,
+                    "reference_peek": is_ref_peek,
+                    "attribution_mode": "criterion",
+                }
+                if is_independent:
+                    independent_obs.append(obs)
+                else:
+                    for kc, _ in norm_links:
+                        assisted_by_kc[kc].append(obs)
+            continue
+
+        concepts = sorted(set(event["concept_ids"]))
+        for kc in concepts:
+            all_event_kcs.add(kc)
+            axis_events_seen[(kc, *axes, novelty)].append((at_days, ev_ref, is_independent))
+        outcome = event["outcome"]
+        error_stage = event.get("error_stage")
+        if outcome == "incorrect" and confidence is not None and confidence >= 0.8:
+            anomalies_by_stage[error_stage].add(ev_ref)
+            for kc in concepts:
+                high_conf_errors_by_kc[kc].add(ev_ref)
+        if is_independent and outcome == "correct" and confidence is not None and 0.0 <= confidence <= 0.35:
+            lucky_guess_refs.add(ev_ref)
+            for kc in concepts:
+                lucky_guess_by_kc[kc].add(ev_ref)
+        if outcome not in ("correct", "incorrect", "partial") or not concepts:
+            continue
+        score_norm = event.get("score_norm")
+        if score_norm is not None:
+            y = _clamp(float(score_norm), 0.0, 1.0)
+        else:
+            y = 1.0 if outcome == "correct" else (0.5 if outcome == "partial" else 0.0)
+        if len(concepts) == 1 and event.get("attribution_status") != "unknown":
+            kc = concepts[0]
+            identity = (source_key, "single_kc_fallback", ((kc, 1.0),), axes, novelty)
+            sig = (at_days, y, float(score_norm) if score_norm is not None else None,
+                   outcome, help_level, error_stage, item_model, "conjunctive")
+            if identity in seen_identities:
+                if seen_identities[identity] != sig:
+                    raise ValueError("conflicting observations of one source in one dimension")
+                continue
+            seen_identities[identity] = sig
+            item_key = item_id if isinstance(item_id, str) and item_id else f"kc:{kc}:{novelty}"
+            obs = {
+                "at_days": at_days,
+                "source_key": source_key,
+                "criterion_id": "single_kc_fallback",
+                "item_key": item_key,
+                "kc_links": ((kc, 1.0),),
+                "is_comp": False,
+                "y": y,
+                "score_norm": float(score_norm) if score_norm is not None else None,
+                "outcome": outcome,
+                "novelty": novelty,
+                "axes": axes,
+                "error_stage": error_stage,
+                "item_model": item_model,
+                "fact_ref": fact_ref,
+                "ev_ref": ev_ref,
+                "help_level": help_level,
+                "confidence": confidence,
+                "effective_duration_ms": eff_dur_ms,
+                "reference_peek": is_ref_peek,
+                "attribution_mode": "single_kc_fallback",
+            }
+            if is_independent:
+                independent_obs.append(obs)
+            else:
+                assisted_by_kc[kc].append(obs)
+        elif len(concepts) > 1:
+            unmapped_multi_kc.append({
+                "at_days": at_days,
+                "kc_ids": tuple(concepts),
+                "y": y,
+                "outcome": outcome,
+                "fact_ref": fact_ref,
+                "ev_ref": ev_ref,
+                "is_independent": is_independent,
+            })
+
+    independent_obs.sort(key=lambda o: (
+        o["at_days"], o["source_key"], o["criterion_id"],
+        tuple(a or "" for a in o["axes"]), o["novelty"],
+    ))
+    return {
+        "independent_obs": independent_obs,
+        "assisted_by_kc": assisted_by_kc,
+        "unmapped_multi_kc": unmapped_multi_kc,
+        "qualitative_by_kc": qualitative_by_kc,
+        "high_conf_errors_by_kc": high_conf_errors_by_kc,
+        "lucky_guess_by_kc": lucky_guess_by_kc,
+        "lucky_guess_refs": lucky_guess_refs,
+        "anomalies_by_stage": anomalies_by_stage,
+        "axis_events_seen": axis_events_seen,
+        "all_event_kcs": all_event_kcs,
+    }
+
+
+def _stability_transition(
+    s_long, s_short, dt_raw, r_pre, y, w_eff, err_loss, w_link, alpha_space, d_tilde,
+    same_day_passes=0, s_long_day_start=None, reference_peek=False,
+):
+    """Physics-faithful dual-track transition with FSRS-6 same-day guard and reference_peek attenuation."""
+    peek_mult = REFERENCE_PEEK_SLONG_MULT if (reference_peek and y >= 0.5) else 1.0
     if dt_raw is None or dt_raw < 0.5:
         u = 2.0 * y - 1.0
         s_short_next = _clamp(
@@ -252,16 +716,21 @@ def _stability_transition(s_long, s_short, dt_raw, r_pre, y, w_eff, err_loss, w_
             MAX_S_SHORT,
         )
         if dt_raw is None:
-            s0_target = _clamp(S0_FAIL + (S0_PASS - S0_FAIL) * y * w_eff, MIN_STABILITY_DAYS, 12.0)
+            s0_target = _clamp(S0_FAIL + (S0_PASS - S0_FAIL) * y * w_eff * (0.75 if reference_peek else 1.0), MIN_STABILITY_DAYS, 12.0)
             s_long_next = _clamp((1.0 - w_link) * s_long + w_link * s0_target, MIN_STABILITY_DAYS, MAX_STABILITY_DAYS)
             return s_long_next, s_short_next
         if y >= 0.5:
-            inc = ETA_CON * y * w_eff * w_link * (max(MIN_STABILITY_DAYS, s_long) ** (-BETA_S))
-            return min(MAX_STABILITY_DAYS, s_long * (1.0 + inc)), s_short_next
+            # FSRS-6 same-day stability guard: prevent evening cramming/corrections from inflating s_long.
+            damp_same_day = 1.0 / (1.0 + max(0, int(same_day_passes)))
+            inc = ETA_CON * 0.45 * damp_same_day * peek_mult * y * w_eff * w_link * (max(MIN_STABILITY_DAYS, s_long) ** (-BETA_S))
+            cand = min(MAX_STABILITY_DAYS, s_long * (1.0 + inc))
+            if s_long_day_start is not None and s_long_day_start > 0.0:
+                cand = min(cand, s_long_day_start * SAME_DAY_SLONG_CAP_MULT)
+            return max(s_long, cand), s_short_next
         return max(MIN_STABILITY_DAYS, s_long * (1.0 - 0.15 * (1.0 - y) * err_loss * w_link)), s_short_next
 
     if y >= 0.5:
-        delta = _unit_recall_gain(s_long, d_tilde, r_pre, alpha_space) * w_eff * y * w_link
+        delta = _unit_recall_gain(s_long, d_tilde, r_pre, alpha_space) * w_eff * y * w_link * peek_mult
         s_long_next = min(MAX_STABILITY_DAYS, s_long * (1.0 + max(0.0, delta)))
         s_short_next = min(MAX_S_SHORT, max(s_short, 0.25))
         return s_long_next, s_short_next
@@ -277,6 +746,17 @@ def _stability_transition(s_long, s_short, dt_raw, r_pre, y, w_eff, err_loss, w_
     s_long_next = _clamp(blended, MIN_STABILITY_DAYS, s_long)
     s_short_next = _clamp(0.05 + 0.15 * y, MIN_S_SHORT, 0.25)
     return s_long_next, s_short_next
+
+
+def _build_reverse_encompassing_closure(encompassing_closure):
+    """Invert encompassing closure: prereq p -> sorted [(higher_kc h, e_path), ...]."""
+    rev = defaultdict(dict)
+    for higher, children in encompassing_closure.items():
+        for prereq, e_path in children:
+            prev = rev[prereq].get(higher, 0.0)
+            if e_path > prev:
+                rev[prereq][higher] = e_path
+    return {prereq: sorted(targets.items()) for prereq, targets in rev.items()}
 
 
 def _build_encompassing_closure(slice_data, cyclic_nodes):

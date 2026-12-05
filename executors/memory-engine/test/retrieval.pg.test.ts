@@ -3,6 +3,8 @@ import { learnerId } from '../../../kernel/src/declarations/ids.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { utilizationPrior } from '../ranking.ts';
 import { readEmbeddingCoverage, syncRetrievalEmbeddings } from '../embedding-backfill.ts';
+import { evaluateLinkBeforeCreate } from '../link-before-create.ts';
+import { queryLearnerModel } from '../dialectic.ts';
 import { recallStudyCandidates } from '../retrieve.ts';
 
 const learner = learnerId('00000000000000000000000021');
@@ -165,5 +167,72 @@ it.skipIf(!testDatabaseUrl)('uses pgvector halfvec(512) HNSW index, splits postt
       );
       const planText = planRows.map(r => r['QUERY PLAN']).join('\n');
       expect(planText).toContain('retrieval_embeddings_hnsw_idx');
+
+      // Verify native Filtered HNSW + 15-step row-stochastic PPR + Staleness-Aware + zero ghost pitfalls + Link-Before-Create + Dialectic query
+      const recalled = await recallStudyCandidates(
+        tx,
+        { query: '链式法则 内层导数', anchors: [], maxSoft: 6 },
+        {
+          held: new Set(),
+          embedding: { model: 'stem-512', vector: vec512 },
+          async openNode() { return undefined; },
+          async openEdge() { return undefined; },
+          async openCandidate(row) {
+            return {
+              pedagogy: 0.9,
+              witnesses: [{ id: row.id, rev: row.rev, epoch: row.epoch, type: row.type, mode: 'following' }],
+              point: {
+                lane: 'soft', topic: row.type === 'learner.playbook' ? 'context' : 'misconception',
+                text: row.terms.slice(0, 60), state: 'active', why: 'pg18-test',
+                sourceRefs: [{ id: row.id, rev: row.rev }], factRef: { id: row.id, rev: row.rev }, priority: 0, truncated: false,
+              },
+            };
+          },
+        },
+      );
+      expect(recalled.hnswUsed).toBe(true);
+      expect(recalled.items.map(i => i.point.factRef?.id)).not.toContain('pitfall-1'); // resolved ghost pitfall excluded!
+      expect(recalled.items.map(i => i.point.factRef?.id)).toContain('pb-1');
+
+      // Link-Before-Create on live pgvector halfvec(512): identical vector -> merge (>=0.88), opposite polarity -> supersede_win
+      const mergeRes = await evaluateLinkBeforeCreate(tx, {
+        text: '先标出外层与内层函数，逐层写出内层导数再相乘',
+        factTypes: ['learner.playbook'],
+        incomingTier: 'deductive',
+        incomingSourceIds: ['src-v24-new'],
+        embedding: { model: 'stem-512', vector: vec512 },
+      });
+      expect(mergeRes.decision).toBe('merge');
+      const winRes = await evaluateLinkBeforeCreate(tx, {
+        text: '不要再标出外层与内层函数',
+        factTypes: ['learner.playbook'],
+        incomingTier: 'explicit',
+        embedding: { model: 'stem-512', vector: vec512 },
+      });
+      expect(winRes.decision).toBe('supersede_win');
+
+      // Dialectic query_learner_model deep traversal respects held set
+      const deepRes = await queryLearnerModel(
+        tx,
+        { question: '链式法则怎么讲有效', depth: 'deep' },
+        {
+          held: new Set(['pb-1']),
+          embedding: { model: 'stem-512', vector: vec512 },
+          async openNode() { return undefined; },
+          async openEdge() { return undefined; },
+          async openCandidate(row) {
+            return {
+              pedagogy: 0.9,
+              witnesses: [{ id: row.id, rev: row.rev, epoch: row.epoch, type: row.type, mode: 'following' }],
+              point: {
+                lane: 'soft', topic: 'context', text: row.terms.slice(0, 60), state: 'active', why: 'dialectic',
+                sourceRefs: [{ id: row.id, rev: row.rev }], factRef: { id: row.id, rev: row.rev }, priority: 0, truncated: false,
+              },
+            };
+          },
+        },
+      );
+      expect(deepRes.depth).toBe('deep');
+      expect(deepRes.items.some(i => i.id === 'pb-1')).toBe(false); // held item strictly excluded!
     }));
   }));

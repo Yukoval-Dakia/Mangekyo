@@ -12,7 +12,7 @@ import type { PythonRead, PythonReadValue } from './python-sdk.ts';
 
 export const hostedReads = ['search_learning', 'open_learning', 'read_context'] as const;
 export const hostedWrites = ['save_page', 'save_question', 'save_belief', 'save_edge', 'manage_activity'] as const;
-export const onDemandTools = ['external_source_read', 'save_method_template'] as const;
+export const onDemandTools = ['external_source_read', 'save_method_template', 'query_learner_model'] as const;
 
 export type HostedRead = typeof hostedReads[number];
 export type HostedWrite = typeof hostedWrites[number];
@@ -194,6 +194,16 @@ const saveMethodTemplateDefinition = tool('save_method_template',
       required:Object.keys(methodStepProperties).filter(key => key !== 'maxMinutes')}},
   }, ['confirmedExcerpt','templateId','version','name','goal','disciplineTags','steps','observationRequirements']);
 
+export const queryLearnerModelDefinition = tool(
+  'query_learner_model',
+  '按需只读辩证查询学习者认知模型与推理链。depth=quick 返回过滤 HNSW + 15 步认知 PPR 证据摘要；depth=deep 额外沿 source_ids 推理树溯源并解析矛盾。',
+  {
+    question: { type: 'string', minLength: 1, maxLength: 400, description: '要核查的学习者认知或教学策略问题。' },
+    depth: { type: 'string', enum: ['quick', 'deep', 'dialectic'], description: 'quick 快速检索；deep / dialectic 深度推理链辩证查询。' },
+  },
+  ['question'],
+);
+
 export function learningHostDefinitions(manageBeliefs: boolean, allowedIntents: readonly string[],
   artifact?: ToolDefinition, externalSourceRead?: ToolDefinition, methodTemplates?: boolean): LearningTools['definitions'] {
   return {
@@ -208,6 +218,7 @@ export function learningHostDefinitions(manageBeliefs: boolean, allowedIntents: 
     },['intent']),
     save_page:renamed('save_page'),save_edge:renamed('save_edge'),
     save_question:saveQuestionDefinition,
+    query_learner_model:queryLearnerModelDefinition,
     ...(methodTemplates ? {save_method_template:saveMethodTemplateDefinition} : {}),
     manage_activity:tool('manage_activity','用正常挂载命令为当前回合发放作品。动作 mount_artifact。',{
       action:{const:'mount_artifact'},...((artifact?.function.parameters.properties ?? {}) as object),
@@ -226,6 +237,7 @@ export const residentTaskHints: Readonly<Record<string, readonly string[]>> = {
   search_learning: ['站内搜索', '查找学习', 'search_learning'],
   open_learning: ['打开', '原文', 'open'],
   read_context: ['上下文', '学情', 'context', 'radar', 'management'],
+  query_learner_model: ['辩证', '推理链', '深挖', '认知模型', '错因溯源', 'query_learner_model', 'dialectic'],
   manage_activity: ['挂载', '作品', 'artifact', 'mount'],
   mount_artifact: ['挂载', '作品', '图解', '曲线', '受力', '交互', '滑块', '演示', '直觉', '对照', 'artifact', 'mount', 'ui', 'diagram', 'chart'],
   run_calculation: ['计算', '验算', 'python', 'calculation'],
@@ -234,9 +246,10 @@ export const residentTaskHints: Readonly<Record<string, readonly string[]>> = {
 const toolLabels: Record<string, string> = {
   search_workspace: '检索学习资料', search_learning: '检索学习资料', open_learning: '打开学习原文',
   read_workspace: '打开学习原文', read_context: '读取个人记忆与学情', read_learner_radar: '查看学情雷达',
+  query_learner_model: '辩证深挖学习者认知模型',
   retrieve_memory: '检索长期记忆', open_memory_region: '展开更多记忆片段', mount_artifact: '生成交互图解组件',
   manage_activity: '发放交互学习组件', save_page: '整理学习讲义', save_belief: '记录学习观察',
-  save_memory: '记录学习记忆', save_question: '生成练习题草稿', save_edge: '关联知识图谱',
+  save_question: '生成练习题草稿', save_edge: '关联知识图谱',
   save_relation: '关联知识图谱', record_observation: '记录学情观察', save_workspace: '保存学习记录',
   python: '运行 Python 验算', run_calculation: '运行 Python 验算', exa_search: '搜索公开参考资料',
   external_source_read: '读取外部笔记', find_tools: '查找可用工具', open_tool_result: '展开工具结果',
@@ -249,6 +262,7 @@ export function toolCallSummary(name: string, args: ToolArgs | undefined): strin
   if (!args) return undefined;
   const clip = (v: unknown) => typeof v === 'string' && v.trim() ? v.replace(/\s+/g, ' ').trim().slice(0, 60) : undefined;
   if (name === 'read_context' && typeof args.intent === 'string') return clip(args.intent);
+  if (name === 'query_learner_model') return clip(args.question);
   if ((name === 'mount_artifact' || name === 'manage_activity') && args.view && typeof args.view === 'object') return clip((args.view as Record<string, unknown>).title);
   if (name === 'search_learning' || name === 'search_workspace' || name === 'exa_search' || name === 'find_tools') return clip(args.query);
   if (name === 'save_page' || name === 'save_question' || name === 'record_observation' || name === 'save_workspace') return clip(args.title);
@@ -276,6 +290,7 @@ const learningTarget = (tool: string, args: Record<string, unknown>): string => 
   if (tool === 'save_belief') return canonicalRef(args.supersedes ?? args.intent_key ?? args.category);
   if (tool === 'save_question') return canonicalRef(args.title);
   if (tool === 'read_context') return canonicalRef(args.intent);
+  if (tool === 'query_learner_model') return canonicalRef(args.question);
   if (tool === 'external_source_read') return canonicalRef(args.source_id);
   if (tool === 'open_tool_result') return canonicalRef(args.handle);
   if (tool === 'run_calculation') return '';
@@ -341,7 +356,7 @@ export function buildLearningToolSpecs(
   };
   const wrapHosted = (def: ToolDefinition, discoverable: boolean): ToolSpec => {
     const name = def.function.name as HostedTool;
-    const isRead = (hostedReads as readonly string[]).includes(name);
+    const isRead = (hostedReads as readonly string[]).includes(name) || name === 'query_learner_model';
     const access: ToolSpec['access'] = isRead ? 'read' : name === 'external_source_read' ? a => a.refresh === true ? 'serial' : 'read' : a => host.writeKeys(name as HostedWrite, a) as ToolAccess;
     return {
       name, description: def.function.description, parameters: def.function.parameters, access, discoverable, journaled: false,

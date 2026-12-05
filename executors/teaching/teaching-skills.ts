@@ -332,7 +332,7 @@ export const companionToolDiscipline =
   '需要查历史记录时优先在同一轮并行调用所需只读工具，若无匹配记录立即基于现有问题清晰答复，不要反复试探。' +
   '为桥接旧知、唤起旧错因或定位当前起点时，允许发起一轮并行只读检索（如 search_learning、read_context、open_learning），结果到手立即基于证据作答。' +
   '严禁在学习者未明确要求新建讲义、保存教材、建题或记录长期记忆时，' +
-  '主动串行多轮调用写入工具（如 save_page、save_belief、save_memory、save_question、save_edge）拖长单轮耗时。' +
+  '主动串行多轮调用写入工具（如 save_page、save_belief、save_question、save_edge）拖长单轮耗时。' +
   '多轮对话沉淀出清晰新认知时，先用一句话向学习者提议「要不要把这个记下来」，经明确同意后再一步调用写工具落库，绝不静默擅写。' +
   '需要调用工具的中间轮次不要先输出面向学生的长段正式回复，等工具完成后一次性给出完整答复。';
 

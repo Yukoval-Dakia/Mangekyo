@@ -1,6 +1,6 @@
 import type { CriterionObservationV2, FactId, Revision, Tick } from '@mangekyo/kernel';
 import { eventAttributedKcIds, eventKcIsWeak, eventKcOutcome, eventKcPartialScore } from './evidence-refs.ts';
-import { nearFlashCrossing } from './flash-check.ts';
+import { nearFlashCrossing } from './retention-view.ts';
 
 export type ConceptMasteryStatus = 'steady' | 'fading' | 'fragile' | 'unknown';
 

@@ -1,12 +1,15 @@
-import type { BusWitness, CanonicalEvidenceSliceV1, EvidenceEventV1, LearnerId, Tick } from '@mangekyo/kernel';
-import { nearFlashCrossing } from './flash-check.ts';
+import type { BusWitness, CanonicalEvidenceSliceV1, CanonicalEvidenceSliceV2, EvidenceEventV1, EvidenceEventV2, LearnerId, Tick } from '@mangekyo/kernel';
+import { nearFlashCrossing } from './retention-view.ts';
+import { buildCanonicalEvidenceSliceV2 } from './evidence-slice-v2.ts';
 import { isAttemptEvidenceType } from './memory-evidence.ts';
 import {
   eventAttributedKcIds, eventHasPositiveKcLink, eventHasScoredKcOutcome, eventIsOmitted, eventKcIsWeak,
   omissionMatchesEvent, parseEventRefKey, type SliceOmission,
 } from './evidence-refs.ts';
 import {
-  defaultRetentionMethod, readPythonRetentionMethod, type CognitionOutput, type PythonRetentionMethod,
+  defaultRetentionMethod, readPythonRetentionMethod,
+  type CognitionBeliefSummary, type CognitionControlState, type CognitionEnvPolicy, type CognitionOutput,
+  type CognitionPriorBeliefMeta, type PythonRetentionMethod,
 } from './retention.ts';
 
 export type TextbookMasteryScope = {
@@ -49,7 +52,7 @@ export type TextbookMasteryEvidenceAnchor = {
 };
 
 export type TextbookMasteryEvidenceBatch = {
-  readonly slice: CanonicalEvidenceSliceV1;
+  readonly slice: CanonicalEvidenceSliceV1 | CanonicalEvidenceSliceV2;
   readonly anchors: readonly TextbookMasteryEvidenceAnchor[];
   // Exact concepts whose authorized evidence inventory is complete, when the
   // gather encounters omissions it cannot attribute on the public slice.
@@ -116,6 +119,9 @@ type ConceptBuckets = Map<string, Bucket>;
 export type VerifiedConceptMasteryDetail = {
   readonly retrievability: number;
   readonly attempts: readonly Attempt[];
+  readonly envPolicy?: CognitionEnvPolicy;
+  readonly controlState?: CognitionControlState;
+  readonly priorBelief?: CognitionPriorBeliefMeta;
 };
 
 const decimalTick = /^(0|[1-9][0-9]*)$/u;
@@ -505,10 +511,31 @@ export async function readConceptMastery(scope: TextbookMasteryScope, conceptIds
   // Only activity evidence goes to the calculator. The display recipient
   // reopens its own page or graph context with the exact calculation evidence.
   const calculationWitnesses = uniqueWitnesses(usedWitnesses);
-  const result = batch && method && events.length ? await sources.derive(scope, method, {
-    as_of_at: scope.asOf, clock_watermark: scope.clockWatermark, events,
-    constraints: { budget_min: null, locks: [], deadlines: [] }, candidate_pool: [],
-  }, calculationWitnesses) : null;
+  const batchV2 = batch?.slice as Partial<CanonicalEvidenceSliceV2> | undefined;
+  const v2Events: EvidenceEventV2[] = events.map(ev => {
+    const ext = ev as ScoredEvent & Partial<Pick<EvidenceEventV2, 'fact_ref' | 'attribution_status' | 'criteria' | 'item_id' | 'item_model'>>;
+    const parsed = parseEventRefKey(ev.ref);
+    const factRef = ext.fact_ref ?? { id: parsed.baseId, rev: ev.rev };
+    const status: EvidenceEventV2['attribution_status'] = ext.attribution_status
+      ?? (ext.criteria?.some(c => c.kc_links.length > 0) ? 'criterion'
+        : ev.concept_ids.length === 1 ? 'single_kc_fallback'
+        : ev.concept_ids.length > 1 ? 'question_fallback' : 'unknown');
+    return { ...ev, fact_ref: factRef, attribution_status: status } as EvidenceEventV2;
+  });
+  const wireSlice = buildCanonicalEvidenceSliceV2({
+    as_of_at: scope.asOf,
+    clock_watermark: scope.clockWatermark,
+    authorization: batchV2?.authorization ?? { purpose: [scope.purpose], recipient_id: scope.recipientId, inputs: [] },
+    ...(batchV2?.concept_graph ? { concept_graph: batchV2.concept_graph } : {}),
+    events: v2Events,
+    constraints: batch?.slice.constraints ?? { budget_min: null, locks: [], deadlines: [] },
+    candidate_pool: batch?.slice.candidate_pool ?? [],
+  });
+  const result = batch && method && events.length
+    ? await sources.derive(scope, method, wireSlice as unknown as CanonicalEvidenceSliceV1, calculationWitnesses)
+    : null;
+  const beliefsByKc = new Map<string, CognitionBeliefSummary>();
+  for (const belief of result?.beliefs_v2 ?? []) beliefsByKc.set(belief.kc_id, belief);
   const witnesses = uniqueWitnesses([...displayWitnesses, ...calculationWitnesses, ...stabilityWitnesses]);
   const reopened = witnesses.length ? await sources.reopen(scope, witnesses) : [];
   const current = new Set(reopened.map(masteryWitnessKey));
@@ -521,8 +548,24 @@ export async function readConceptMastery(scope: TextbookMasteryScope, conceptIds
     if (!allAllowed) continue;
     const projected = projectConcept(concept, entries, scope, allowed);
     if (!projected) continue;
+    const belief = beliefsByKc.get(concept);
+    const enrichedDetail: VerifiedConceptMasteryDetail = {
+      ...projected.detail,
+      ...(belief?.env_policy ? { envPolicy: belief.env_policy } : {}),
+      ...(belief?.control_state ? { controlState: belief.control_state } : {}),
+      ...(belief?.state === 'prior_belief'
+        ? {
+            priorBelief: {
+              priorReason: belief.prior_reason ?? 'graph',
+              ...(belief.probability !== undefined ? { probability: belief.probability } : {}),
+              ...(belief.interval ? { interval: belief.interval } : {}),
+              ...(belief.basis_refs ? { basisRefs: belief.basis_refs } : {}),
+            },
+          }
+        : {}),
+    };
     projections.set(concept, projected.concept);
-    details.set(concept, projected.detail);
+    details.set(concept, enrichedDetail);
   }
   return {
     allowed,

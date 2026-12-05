@@ -157,7 +157,14 @@ export async function readLearningSdk(
     return { value: rows };
   }
   if (declared && (!declared.ok || declared.issues.length)) return absent('evidence_slice', '部分作答来源无法确认，不能当作空证据切片。');
-  if (wholePaper) return { value: { ...activityEvidenceSlice(watermark, asOf, undefined, []), events } };
+  if (wholePaper) {
+    const v2Events = events.map(ev => ({
+      ...ev,
+      fact_ref: ev.exam_pacing_item?.attempt_ref ?? { id: ev.ref, rev: ev.rev },
+      attribution_status: (ev.concept_ids.length === 1 ? 'single_kc_fallback' : ev.concept_ids.length > 1 ? 'question_fallback' : 'unknown') as 'single_kc_fallback' | 'question_fallback' | 'unknown',
+    }));
+    return { value: { ...activityEvidenceSlice(watermark, asOf, undefined, []), events: v2Events } };
+  }
 
   const rawItems: RawItemObservation[] = [];
   const omissions: NonNullable<CanonicalEvidenceSliceV1['omissions']>[number][] = [];

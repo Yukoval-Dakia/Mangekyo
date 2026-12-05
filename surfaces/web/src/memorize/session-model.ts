@@ -1,4 +1,4 @@
-import type { MemorizeCardKind, MemorizeOutcome, MemorizeSourceContext, Occurrence, SessionCard } from './api';
+import type { MemorizeCardKind, MemorizeOutcome, MemorizeSourceContext, MemorizeStoppingSignal, Occurrence, SessionCard } from './api';
 
 /* Wave E 会话纯函数（零依赖，可单测）：
    - 交互态派发：服务端 mode 为主，缺要素时降级（shadow 无音频→cloze/recognize；cloze 无例句→recognize）。
@@ -148,4 +148,130 @@ export function buildCompanionCounterexampleCitation(card: {
     topic: 'memorize-counterexample',
     focusLabel: card.sourceContext?.label ?? card.head,
   };
+}
+
+export type SessionAttemptTelemetry = {
+  readonly correct: boolean;
+  readonly latencyMs: number;
+};
+
+export type MemorizeSessionSnapshot = {
+  readonly cards: readonly SessionCard[];
+  readonly progress: readonly (readonly [string, CardProgress])[];
+  readonly index: number;
+  readonly done: boolean;
+  readonly day: string;
+  readonly source?: { readonly kind: string; readonly label: string };
+  readonly stoppingSignal?: MemorizeStoppingSignal;
+  readonly recentAttempts?: readonly SessionAttemptTelemetry[];
+};
+
+export function memorizeSessionSnapshotKey(plan?: string, deck?: string): string {
+  return `memorize-session:${plan ?? 'default'}:${deck ?? 'today'}`;
+}
+
+export function serializeSessionSnapshot(state: {
+  readonly cards: readonly SessionCard[];
+  readonly progress: ReadonlyMap<string, CardProgress>;
+  readonly index: number;
+  readonly done: boolean;
+  readonly day: string;
+  readonly source?: { readonly kind: string; readonly label: string };
+  readonly stoppingSignal?: MemorizeStoppingSignal;
+  readonly recentAttempts?: readonly SessionAttemptTelemetry[];
+}): MemorizeSessionSnapshot {
+  return {
+    cards: state.cards,
+    progress: [...state.progress.entries()],
+    index: state.index,
+    done: state.done,
+    day: state.day,
+    ...(state.source ? { source: state.source } : {}),
+    ...(state.stoppingSignal ? { stoppingSignal: state.stoppingSignal } : {}),
+    ...(state.recentAttempts?.length ? { recentAttempts: state.recentAttempts.slice(-8) } : {}),
+  };
+}
+
+export function deserializeSessionSnapshot(raw: unknown): {
+  readonly cards: readonly SessionCard[];
+  readonly progress: ReadonlyMap<string, CardProgress>;
+  readonly index: number;
+  readonly done: boolean;
+  readonly day: string;
+  readonly source?: { readonly kind: string; readonly label: string };
+  readonly stoppingSignal?: MemorizeStoppingSignal;
+  readonly recentAttempts: readonly SessionAttemptTelemetry[];
+} | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Partial<MemorizeSessionSnapshot>;
+  if (!Array.isArray(obj.cards) || typeof obj.index !== 'number' || typeof obj.done !== 'boolean' || typeof obj.day !== 'string') {
+    return null;
+  }
+  const progress = new Map<string, CardProgress>();
+  if (Array.isArray(obj.progress)) {
+    for (const pair of obj.progress) {
+      if (Array.isArray(pair) && typeof pair[0] === 'string' && pair[1] && typeof pair[1] === 'object') {
+        progress.set(pair[0], pair[1] as CardProgress);
+      }
+    }
+  }
+  const safeIndex = obj.cards.length ? Math.max(0, Math.min(obj.cards.length - 1, Math.floor(obj.index))) : 0;
+  return {
+    cards: obj.cards,
+    progress,
+    index: safeIndex,
+    done: obj.done || obj.cards.length === 0,
+    day: obj.day,
+    ...(obj.source ? { source: obj.source } : {}),
+    ...(obj.stoppingSignal ? { stoppingSignal: obj.stoppingSignal } : {}),
+    recentAttempts: Array.isArray(obj.recentAttempts) ? obj.recentAttempts : [],
+  };
+}
+
+export type MemorizeStoppingLineView = {
+  readonly stopRecommended: boolean;
+  readonly fatigueEarlyStop: boolean;
+  readonly reason: string;
+  readonly headline: string;
+};
+
+export function resolveMemorizeStoppingLine(
+  serverSignal: MemorizeStoppingSignal | undefined,
+  recentAttempts: readonly SessionAttemptTelemetry[] = [],
+): MemorizeStoppingLineView | null {
+  let localFatigue = false;
+  if (recentAttempts.length >= 3) {
+    const tail3 = recentAttempts.slice(-3);
+    if (tail3.every(s => !s.correct && s.latencyMs > 0 && s.latencyMs <= 1_200)) localFatigue = true;
+  }
+  if (!localFatigue && recentAttempts.length >= 4) {
+    const valid = recentAttempts.slice(-6).filter(s => Number.isFinite(s.latencyMs) && s.latencyMs > 0);
+    if (valid.length >= 4) {
+      const mid = Math.floor(valid.length / 2);
+      const earlyMean = valid.slice(0, mid).reduce((a, b) => a + b.latencyMs, 0) / mid;
+      const late = valid.slice(mid);
+      const lateMean = late.reduce((a, b) => a + b.latencyMs, 0) / late.length;
+      if (late.filter(s => !s.correct).length >= 2 && earlyMean > 0 && lateMean >= 1.8 * earlyMean) {
+        localFatigue = true;
+      }
+    }
+  }
+  const fatigueEarlyStop = serverSignal?.reason === 'fatigue_early_stop' || localFatigue;
+  if (fatigueEarlyStop) {
+    return {
+      stopRecommended: true,
+      fatigueEarlyStop: true,
+      reason: 'fatigue_early_stop',
+      headline: '最近几张节奏偏紧或略显疲惫，可以先收尾休息一会儿，回头再续效果更好。',
+    };
+  }
+  if (serverSignal?.stop_recommended) {
+    return {
+      stopRecommended: true,
+      fatigueEarlyStop: false,
+      reason: serverSignal.reason,
+      headline: '今天到期的关键复习都已到位，这组做完就能安心收尾。',
+    };
+  }
+  return null;
 }

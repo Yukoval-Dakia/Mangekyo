@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Icon, type IconName } from '../icons';
 import { Button, ConnectedGroup, SurfaceCard } from '../ui';
 import { CampaignModeCard } from './CampaignModeCard';
+import { CompanionPersonaCard } from './CompanionPersonaCard';
 import { GoalsPanel } from './GoalsPanel';
 import { DataSovereigntyPanel } from './DataSovereigntyPanel';
 import { ME_SECTIONS, sectionFromSearch, type MeSection, type MeSurfaceProps } from './types';
@@ -64,6 +65,7 @@ export function MeSurface(props: MeSurfaceProps) {
       <div className="me-v2-content">
         {section === 'memory' && (
           <div className="me-v2-stack">
+            <CompanionPersonaCard />
             {props.renderMemoryOverview
               ? props.renderMemoryOverview()
               : <p className="me-v2-empty-inline">暂时无法打开学情与记忆概览。</p>}

@@ -10,7 +10,21 @@
 import type { RetrievalPorts } from './retrieve.ts';
 
 export type EmbeddingVector = { readonly model: string; readonly vector: readonly number[] };
+export type EmbeddingQueryTask = 'tutoring' | 'dedup' | 'dialectic';
 export type EmbedTextFn = (text: string) => Promise<EmbeddingVector | undefined>;
+
+const QUERY_TASK_INSTRUCTIONS: Readonly<Record<EmbeddingQueryTask, string>> = {
+  tutoring: 'Given a learner tutoring/memory query, retrieve relevant misconceptions, rules, verified playbooks, and prior study evidence.',
+  dedup: 'Given a candidate learner memory statement, retrieve existing memories that assert the same or contradicting fact.',
+  dialectic: 'Given a diagnostic question about a learner, retrieve supporting and contradicting evidence, reasoning chains, and verified playbooks.',
+};
+
+export function buildQwen3QueryInstruction(query: string, task: EmbeddingQueryTask = 'tutoring'): string {
+  const cleaned = query.trim();
+  if (!cleaned) return '';
+  if (cleaned.startsWith('Instruct:')) return cleaned;
+  return `Instruct: ${QUERY_TASK_INSTRUCTIONS[task]}\nQuery: ${cleaned}`;
+}
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]', 'host.docker.internal']);
 
@@ -59,6 +73,7 @@ export async function embedTextsLocal(
     readonly env?: NodeJS.ProcessEnv;
     readonly fetchImpl?: typeof fetch;
     readonly inputType?: 'query' | 'document';
+    readonly task?: EmbeddingQueryTask;
     readonly timeoutMs?: number;
   },
 ): Promise<{ readonly model: string; readonly vectors: readonly (readonly number[] | undefined)[] } | undefined> {
@@ -68,7 +83,11 @@ export async function embedTextsLocal(
   const indexed: Array<{ pos: number; text: string }> = [];
   for (let i = 0; i < texts.length; i += 1) {
     const trimmed = texts[i]!.trim();
-    if (trimmed) indexed.push({ pos: i, text: trimmed.slice(0, 2048) });
+    if (!trimmed) continue;
+    const formatted = options?.inputType === 'query'
+      ? buildQwen3QueryInstruction(trimmed, options?.task ?? 'tutoring')
+      : trimmed;
+    indexed.push({ pos: i, text: formatted.slice(0, 2048) });
   }
   if (!indexed.length) return undefined;
   const controller = new AbortController();
@@ -114,7 +133,7 @@ export async function embedTextsLocal(
 
 export async function embedTextLocal(
   text: string,
-  options?: { readonly env?: NodeJS.ProcessEnv; readonly fetchImpl?: typeof fetch; readonly inputType?: 'query' | 'document' },
+  options?: { readonly env?: NodeJS.ProcessEnv; readonly fetchImpl?: typeof fetch; readonly inputType?: 'query' | 'document'; readonly task?: EmbeddingQueryTask },
 ): Promise<EmbeddingVector | undefined> {
   const result = await embedTextsLocal([text], { ...options, inputType: options?.inputType ?? 'query' });
   const vector = result?.vectors[0];

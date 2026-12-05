@@ -123,14 +123,23 @@ export function planRule(input: unknown): PlanRule {
         end: integer(r.end, start + 1, 1440),
       };
     }
-    case 'session':
+    case 'session': {
+      const ruleDate = date(r.date);
+      const expiresAt = instant(r.expiresAt);
+      const dayStartMs = Date.parse(`${ruleDate}T00:00:00.000Z`);
+      const expiresMs = Date.parse(expiresAt);
+      // L4 short-term session rule: must expire within the day's <= 24h window (+14h max timezone offset).
+      if (expiresMs < dayStartMs - 14 * 3_600_000 || expiresMs > dayStartMs + 38 * 3_600_000) {
+        throw new Error('单日会话状态（session）有效期不能超过 24 小时。');
+      }
       return {
         kind: r.kind,
-        date: date(r.date),
-        expiresAt: instant(r.expiresAt),
+        date: ruleDate,
+        expiresAt,
         minutes: integer(r.minutes, 0, 1440),
         condition: oneOf(r.condition, ['time', 'tired', 'anxious']),
       };
+    }
     case 'rest':
     case 'exception':
       return { kind: r.kind, date: date(r.date) };

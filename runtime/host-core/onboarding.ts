@@ -14,7 +14,7 @@ import { setStudyGoal } from '../../modules/plan/goal-values.ts';
 import { planRule } from '../../modules/plan/rules.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { clientRequest, RequestError } from './endpoint-kit.ts';
-import { memoryId, parseRequest, purpose, researchSettingsId, studioHost } from './identity.ts';
+import { parseRequest, purpose, researchSettingsId, studioHost } from './identity.ts';
 import { loadSettings, syncWorkspaceRouteAuthorization, type ProviderSettings } from './settings.ts';
 import { readOnboardingAssetCounts, readOnboardingGoalAndExamCount } from './studio-reads.ts';
 
@@ -28,7 +28,7 @@ type Options = {
 
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
 const day = (now: Date, tz: string) => new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(now);
-const deterministicTypes = ['content.knowledgeName', 'companion.memory', 'companion.researchSettings'];
+const deterministicTypes = ['content.knowledgeName', 'companion.researchSettings'];
 const hasConfiguredModel = (p: ProviderSettings | undefined) => Boolean(
   p && p.baseUrl && (p.apiKey.trim() || (
     isLocalZeroCostProvider(p) &&
@@ -61,7 +61,7 @@ export function openOnboarding(db: Db, modules: { plan: LoadedModule; content: L
           readOnboardingAssetCounts(tx, ['discipline', 'concept', 'question']),
           readOnboardingGoalAndExamCount(tx),
           listActiveFactsByTypes(tx, { types: ['activity.studyGoal'], purpose: 'storage', limit: 500 }),
-          listActiveFactsByTypes(tx, { types: ['companion.memory', 'learner.preference'], purpose, limit: 500 }),
+          listActiveFactsByTypes(tx, { types: ['learner.preference', 'companion.claim'], purpose, limit: 500 }),
         ]);
         const m = Object.fromEntries(rows.map(r => [r.kind, r.total]));
         return {
@@ -180,14 +180,7 @@ export function openOnboarding(db: Db, modules: { plan: LoadedModule; content: L
           if (r && r.retracted_rev !== null) await tx.query(`UPDATE facts SET retracted_rev=NULL WHERE learner_id=$1 AND id=$2`, [tx.learner, id]);
           return { rev: r?.current_rev ?? 0, retracted: Boolean(r && r.retracted_rev !== null) };
         }));
-        const [mem, res] = await Promise.all([readRev(memoryId), readRev(researchSettingsId)]);
-        const routeEndpoint = provider?.baseUrl || 'http://127.0.0.1:3425/v1';
-        const routeProviderId = provider?.activeProviderId || 'default';
-        const routeProtocol = provider?.protocol === 'anthropic' ? 'anthropic' : 'openai';
-        await run('companion.saveMemory', `mem:${mem.rev}`, {
-          id: memoryId, revision: mem.rev,
-          data: { text: plan.companionMemo, endpoint: routeEndpoint, providerId: routeProviderId, protocol: routeProtocol },
-        }, 'companion.memory', memoryId, mem.rev, purpose, mem.retracted);
+        const res = await readRev(researchSettingsId);
         if (modules.learner && plan.companionMemo.trim()) {
           const prefId = mkId('pref', 'memo');
           await run(declarePreferenceCommand, 'pref:memo', {

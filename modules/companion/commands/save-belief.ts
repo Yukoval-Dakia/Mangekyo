@@ -10,7 +10,7 @@ export default defineCommand({
   destructive: false,
   schema: {parse: beliefInput},
   async write(ctx, {claims, assertions}): Promise<readonly FactWrite[]> {
-    const writes = [...await writeTurnClaims(ctx, claims, true)];
+    const writes = [...await writeTurnClaims(ctx, claims)];
     for (const {id, data, quote} of assertions) {
       const {supersedes, forgotten} = data.belief;
       if (quote) {

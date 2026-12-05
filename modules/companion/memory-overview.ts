@@ -1,17 +1,17 @@
-import { FactNotFoundError, factId, type FactId, type FactSnapshot, type LearnerId, type ReadContext, type Revision, type Tick } from '@mangekyo/kernel';
+import { FactNotFoundError, factId, type ConclusionTier, type FactId, type FactSnapshot, type LearnerId, type ReadContext, type Revision, type Tick } from '@mangekyo/kernel';
 import type { RefusalBoundary } from '@mangekyo/module-learner/facts/cognition';
 import type { CalibrationSummary } from '@mangekyo/module-learner/facts/knowledge-mastery';
 import {
   hypothesisStatus, managedUnderstanding, saveBeliefCommand,
 } from './belief.ts';
 import {
-  applyClaimCommand, claimType, claimValue, ClaimInputError, manageClaimCommand,
+  claimType, claimValue, ClaimInputError, manageClaimCommand,
   matchesClaimEvidence, type ClaimRef,
 } from './claim.ts';
 import { hiddenMemoryPurpose, manageMemoryAssertionCommand, memoryAssertion, memoryAssertionType } from './memory-assertion.ts';
 import { researchSettings } from './research.ts';
 import {
-  citationExcerpt, extractedUnderstanding, isExtractedUnderstanding, reviewUnderstanding,
+  citationExcerpt, extractedUnderstanding, inferConclusionTier, isExtractedUnderstanding, reviewUnderstanding,
   understandingPresentation, understandingProjection, type ExtractedUnderstanding,
 } from './understanding.ts';
 
@@ -69,6 +69,8 @@ export type MemoryItemActions = {
   readonly correct?: MemoryActionSpec;
   readonly forget?: MemoryActionSpec;
   readonly undo?: MemoryActionSpec;
+  readonly toggleSticky?: MemoryActionSpec;
+  readonly masteredMute?: MemoryActionSpec;
   readonly revokeSources?: readonly MemoryRevokeSourceAction[];
 };
 
@@ -105,9 +107,32 @@ export type MemoryHypothesisItem = {
   readonly scope: unknown;
   readonly sticky: boolean;
   readonly ttl: string | null;
+  readonly conclusionTier?: ConclusionTier;
+  readonly cognitiveState?: string;
+  readonly provenanceLabel?: string;
+  readonly sourceIds?: readonly string[];
   readonly review: 'supported' | 'contradicted' | 'unresolved' | 'unknown';
   readonly basis: readonly MemoryBasisEntry[];
   readonly actions: MemoryItemActions;
+};
+
+export type GlassBoxPlaybookItem = {
+  readonly id: FactId;
+  readonly rev: Revision;
+  readonly strategyId: string;
+  readonly steps: readonly string[];
+  readonly counterexamples: readonly string[];
+  readonly status: 'verified' | 'anti_pattern' | 'candidate';
+  readonly rationale: string;
+  readonly provenanceLabel: string;
+  readonly conclusionTier: ConclusionTier;
+  readonly held: boolean;
+};
+
+export type GlassBoxLanes = {
+  readonly rules: readonly (MemoryOverviewItem & { readonly provenanceLabel: string; readonly remainingTtlMs: number | null })[];
+  readonly growth: readonly MemoryHypothesisItem[];
+  readonly playbooks: readonly GlassBoxPlaybookItem[];
 };
 
 export type MemoryOverviewResponse = {
@@ -120,6 +145,7 @@ export type MemoryOverviewResponse = {
   };
   readonly stickyDirectives: readonly MemoryOverviewItem[];
   readonly hypotheses: readonly MemoryHypothesisItem[];
+  readonly lanes?: GlassBoxLanes;
   readonly calibration: CalibrationSummary;
 };
 
@@ -230,9 +256,9 @@ export async function readMemoryOverview(
     try { return await read.fact(id, { mode: 'following' }); }
     catch (error) { if (unavailable(error)) return undefined; throw error; }
   };
-  const openEvidence = async (ref: ClaimRef, excerpt: string, start = 0, legacy = false) => {
+  const openEvidence = async (ref: ClaimRef, excerpt: string, start = 0, _legacy = false) => {
     const fact = await openFact(ports.readTeaching, ref.id);
-    if (!fact || !matchesClaimEvidence(fact, ref, excerpt, start, legacy)) return undefined;
+    if (!fact || !matchesClaimEvidence(fact, ref, excerpt, start)) return undefined;
     const { rows: [source] } = await tx.query<{ author: string }>(
       'SELECT author FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND rev=$3', [tx.learner, ref.id, ref.rev]);
     return source?.author === 'learner' ? fact : undefined;
@@ -260,7 +286,7 @@ export async function readMemoryOverview(
       JOIN commands c ON (c.learner_id,c.id)=(r.learner_id,r.command_id)
       WHERE r.learner_id=$1 AND r.fact_id=ANY($2::text[]) AND r.rev=1
         AND c.state='done' AND c.type=ANY($3::text[])`,
-      [tx.learner, claimIds, [applyClaimCommand, manageClaimCommand, saveBeliefCommand]]);
+      [tx.learner, claimIds, [manageClaimCommand, saveBeliefCommand]]);
     for (const row of births) birthCommands.set(row.fact_id, row.command_id);
   }
 
@@ -445,6 +471,15 @@ export async function readMemoryOverview(
           id: factId(item.id), rev: item.rev as Revision, accessEpoch: item.epoch as Tick, type: item.type,
         })),
       ];
+      const conclusionTier = inferConclusionTier({
+        kind: data.kind, sticky: data.sticky, evidence_refs: data.evidence_refs,
+        ...(data.conclusion_tier ? { conclusion_tier: data.conclusion_tier } : {}),
+      });
+      const provenanceLabel = data.sticky
+        ? '本人声明'
+        : data.evidence_refs.some(r => Boolean(r.span))
+          ? '对话确认'
+          : 'AI 实证推断';
       hypotheses.push({
         id: fact.ref.id,
         rev: fact.ref.rev,
@@ -458,11 +493,17 @@ export async function readMemoryOverview(
         scope: data.scope,
         sticky: data.sticky,
         ttl: data.ttl,
+        conclusionTier,
+        cognitiveState: data.cognitive_state ?? (hypothesisStatus(data) === 'disputed' ? 'disputed' : 'active'),
+        provenanceLabel,
+        sourceIds: data.source_ids ?? [...new Set(data.evidence_refs.map(r => r.id))],
         review: reviewOutcome,
         basis,
         actions: {
           correct: { method: 'POST', path: `/api/memory/claims/${fact.ref.id}`, body: { action: 'correct', rev: fact.ref.rev, accessEpoch: fact.accessEpoch } },
           forget: { method: 'POST', path: `/api/memory/claims/${fact.ref.id}`, body: { action: 'forget', rev: fact.ref.rev, accessEpoch: fact.accessEpoch } },
+          toggleSticky: { method: 'POST', path: `/api/memory/claims/${fact.ref.id}`, body: { action: 'toggle_sticky', rev: fact.ref.rev, accessEpoch: fact.accessEpoch, sticky: !data.sticky } },
+          masteredMute: { method: 'POST', path: `/api/memory/claims/${fact.ref.id}`, body: { action: 'mastered_mute' } },
           ...(!data.sticky && data.undo_token ? { undo: { method: 'POST', path: `/api/memory/claims/${fact.ref.id}/undo`, body: { undo_token: data.undo_token } } } : {}),
         },
       });
@@ -508,7 +549,50 @@ export async function readMemoryOverview(
     return right.id.localeCompare(left.id);
   });
 
-  return { asOf, categories, stickyDirectives, hypotheses, calibration };
+  // 3-Lane Glass-Box Projection: rules / growth / playbooks (backwards-compatible)
+  const nowMs = Date.parse(asOf) || Date.now();
+  const { rows: pbRows } = await tx.query<{ id: string; rev: number; data: Record<string, unknown>; held: boolean }>(
+    `SELECT f.id, f.current_rev AS rev, r.data,
+            EXISTS (SELECT 1 FROM facts hf JOIN fact_revs hr ON (hr.learner_id,hr.fact_id,hr.rev)=(hf.learner_id,hf.id,hf.current_rev)
+                    WHERE hf.learner_id=f.learner_id AND hf.type='companion.memoryHold' AND hf.retracted_rev IS NULL
+                      AND hr.data->>'target'=f.id AND hr.data->>'held'='true') AS held
+     FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+     WHERE f.learner_id=$1 AND f.type='learner.playbook' AND f.retracted_rev IS NULL
+       AND COALESCE(r.data->>'withdrawn','false')<>'true'
+       AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)
+     ORDER BY f.changed_tick DESC, f.id LIMIT 32`,
+    [tx.learner],
+  );
+  const playbooks: GlassBoxPlaybookItem[] = pbRows.map(r => {
+    const d = r.data ?? {};
+    const steps = Array.isArray(d.strategy_steps) ? d.strategy_steps.filter((s): s is string => typeof s === 'string') : [];
+    const counterexamples = Array.isArray(d.counterexamples) ? d.counterexamples.filter((s): s is string => typeof s === 'string') : [];
+    const statusRaw = typeof d.status === 'string' ? d.status : 'candidate';
+    const status: GlassBoxPlaybookItem['status'] = statusRaw === 'anti_pattern' || statusRaw === 'retired' || counterexamples.length > 0
+      ? 'anti_pattern' : statusRaw === 'verified' ? 'verified' : 'candidate';
+    const reflection = d.reflection && typeof d.reflection === 'object' ? (d.reflection as Record<string, unknown>) : {};
+    return {
+      id: factId(r.id), rev: r.rev as Revision,
+      strategyId: typeof d.strategyId === 'string' && d.strategyId.trim() ? d.strategyId.trim() : r.id.slice(0, 8),
+      steps, counterexamples, status,
+      rationale: typeof reflection.rationale === 'string' ? reflection.rationale : '',
+      provenanceLabel: status === 'verified' ? 'AI 实证推断' : status === 'anti_pattern' ? '反面教训' : '候选讲法',
+      conclusionTier: 'deductive',
+      held: Boolean(r.held),
+    };
+  });
+  const rules = [
+    ...categories.preference,
+    ...categories.refusal,
+    ...categories.claim,
+    ...categories.state.filter(s => !s.expired),
+  ].map(item => ({
+    ...item,
+    provenanceLabel: item.origin === 'learner' ? '本人声明' : '对话确认',
+    remainingTtlMs: item.validUntil ? Math.max(0, Date.parse(item.validUntil) - nowMs) : null,
+  }));
+
+  return { asOf, categories, stickyDirectives, hypotheses, lanes: { rules, growth: hypotheses, playbooks }, calibration };
 }
 
 export async function readActiveMisconceptionConceptIds(

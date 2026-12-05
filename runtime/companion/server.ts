@@ -54,7 +54,6 @@ import {
 import type { StudioJitCounter } from './first-turn-jit.ts';
 import { serve } from './http.ts';
 import { openMemoryManagement } from './memory-management.ts';
-import { openMemory } from './memory.ts';
 import { openRecallHttp } from './recall.ts';
 import { openStudio } from './sessions.ts';
 import { listenForSessionEvents, prepareSessionEvents } from './stream.ts';
@@ -184,8 +183,8 @@ const workbookAssessment = openWorkbookAssessment(db, {
 const pythonHost = createPythonDeriverHost();
 const retentionComparison = openRetentionComparison(db, pythonHost);
 const configuredRetentionMethod = process.env.MANGEKYO_RETENTION_METHOD || defaultRetentionMethod;
-const shadowRetentionMethod = configuredRetentionMethod === 'cognition@4' ? 'cognition@6' : 'cognition@4';
-const shadowPrefix = shadowRetentionMethod === 'cognition@6' ? 'auto-shadow-v6-' : 'auto-shadow-v4-';
+const shadowRetentionMethod = configuredRetentionMethod === 'cognition@6.1' ? 'cognition@6' : 'cognition@6.1';
+const shadowPrefix = shadowRetentionMethod === 'cognition@6' ? 'auto-shadow-v6-' : 'auto-shadow-v61-';
 const retention = openRetention(
   db,
   activity,
@@ -283,7 +282,6 @@ async function openWeb() {
         : fetch(settings.baseUrl, { method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(300) })
             .then(() => false, () => true);
     }),
-    memory: openMemory(db, companion),
     memoryManagement: openMemoryManagement(db, activity, companion),
     intake,
     capturePapers: openCapturePapers(db, capture, activity, captureHooks),

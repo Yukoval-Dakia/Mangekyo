@@ -24,13 +24,13 @@ describe('W5 Shadow 校准 PK', () => {
     for (let i = 0; i < 20; i++) {
       const k = `auto-${i}`, r = row(i, .8, i % 2 ? .1 : .9);
       keys.push(k);
-      store.set(k, { state: 'complete', value: { method: { id: 'cognition', version: '4' }, cases: [r], hardGates: zeroGates, ...summarizeRetentionReplay([r]) } });
+      store.set(k, { state: 'complete', value: { method: { id: 'cognition', version: '6.1' }, cases: [r], hardGates: zeroGates, ...summarizeRetentionReplay([r]) } });
     }
     keys.push('dup-older', 'other-method');
-    store.set('dup-older', { state: 'complete', value: { method: { id: 'cognition', version: '4' }, cases: [row(0, .8, .5)], ...summarizeRetentionReplay([row(0, .8, .5)]) } });
-    store.set('other-method', { state: 'complete', value: { method: { id: 'cognition', version: '3' }, cases: [row(99, .8, .5)], hardGates: zeroGates, ...summarizeRetentionReplay([row(99, .8, .5)]) } });
-    expect(await readShadowCalibrationPkFromKeys(keys, async k => store.get(k)!)).toMatchObject({ verdict: 'shadow_wins_ready', shadow: { eligible: 20 }, shadowMethod: 'cognition@4', recordedMethod: 'recorded@1', hardGatesAudited: true });
-    store.set('auto-19', { state: 'complete', value: { method: { id: 'cognition', version: '4' }, cases: [row(19, .8, .1)], ...summarizeRetentionReplay([row(19, .8, .1)]) } });
+    store.set('dup-older', { state: 'complete', value: { method: { id: 'cognition', version: '6.1' }, cases: [row(0, .8, .5)], ...summarizeRetentionReplay([row(0, .8, .5)]) } });
+    store.set('other-method', { state: 'complete', value: { method: { id: 'cognition', version: '6' }, cases: [row(99, .8, .5)], hardGates: zeroGates, ...summarizeRetentionReplay([row(99, .8, .5)]) } });
+    expect(await readShadowCalibrationPkFromKeys(keys, async k => store.get(k)!)).toMatchObject({ verdict: 'shadow_wins_ready', shadow: { eligible: 20 }, shadowMethod: 'cognition@6.1', recordedMethod: 'recorded@1', hardGatesAudited: true });
+    store.set('auto-19', { state: 'complete', value: { method: { id: 'cognition', version: '6.1' }, cases: [row(19, .8, .1)], ...summarizeRetentionReplay([row(19, .8, .1)]) } });
     expect(await readShadowCalibrationPkFromKeys(keys, async k => store.get(k)!)).toMatchObject({ hardGatesAudited: false, hardGatePassed: false, verdict: 'keep_active' });
     const legacySummary = summarizeRetentionReplay(Array.from({ length: 20 }, (_, i) => row(i, .8, i % 2 ? .1 : .9)));
     expect((await readShadowCalibrationPkFromKeys(['legacy'], async () => ({ state: 'complete', value: legacySummary }))).verdict).toBe('shadow_wins_ready');

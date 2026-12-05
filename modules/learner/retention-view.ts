@@ -1,7 +1,93 @@
-import { flashCheckSignal, nearFlashCrossing } from './flash-check.ts';
-import type { FactSnapshot, Outcome, Tick } from '@mangekyo/kernel';
-import { reconcileRetention, type RetentionForecast, type RetentionObservation, type RetentionTarget } from './retention.ts';
+import type { EvidenceEventV1, FactSnapshot, Outcome, Tick } from '@mangekyo/kernel';
+import { reconcileRetention, type RetentionForecast, type RetentionInput, type RetentionObservation, type RetentionTarget } from './retention.ts';
 import { compareRetentionObservations, retentionBaseline, summarizeRetentionReplay } from './retention-replay.ts';
+
+export type FlashCheckPriority = 'high-confidence-error' | 'lucky-guess-check' | 'threshold-crossing';
+
+type FlashCheckSignal =
+  | { priority: 'high-confidence-error' | 'lucky-guess-check'; submission?: RetentionObservation['submission'] }
+  | { priority: 'threshold-crossing' };
+
+export function nearFlashCrossing(crossing: string, now: number) {
+  const remaining = Date.parse(crossing) - now;
+  return remaining > 0 && remaining <= 86_400_000;
+}
+
+function matchingCutoff(input: RetentionInput) {
+  const slice = input.canonicalEvidence;
+  return !slice || (slice.clock_watermark === input.observedThrough &&
+    Date.parse(slice.as_of_at) === Date.parse(input.window.requestedAt));
+}
+
+function confidenceSignal(input: RetentionInput, submission?: RetentionObservation['submission']): FlashCheckSignal | undefined {
+  const slice = input.canonicalEvidence;
+  const cutoff = Date.parse(input.window.requestedAt);
+  const key = (id: string, rev: number) => JSON.stringify([id, rev]);
+  const omitted = new Set(slice?.omissions?.map(({ ref }) => key(ref.id, ref.rev)));
+  const same = new Map<string, EvidenceEventV1 | null>();
+  for (const event of slice?.events ?? []) {
+    if (event.item_novelty !== 'same' || 'exam_pacing' in event || 'exam_pacing_item' in event) continue;
+    const id = key(event.ref, event.rev);
+    same.set(id, same.has(id) ? null : event);
+  }
+  let luckyGuess: FlashCheckSignal | undefined;
+  for (const row of input.observations) {
+    if (submission && (submission.id !== row.submission.id || submission.rev !== row.submission.rev)) continue;
+    if (row.result === 'unknown' || (row.novelty ?? 'same-item') !== 'same-item' ||
+        BigInt(row.admittedAt) > BigInt(input.observedThrough)) continue;
+    const time = Date.parse(row.submittedAt), id = key(row.submission.id, row.submission.rev);
+    if (!(time <= cutoff) || omitted.has(id)) continue;
+    const event = same.get(id);
+    const confidence = row.confidence;
+    if (confidence === undefined || (slice && !(event?.outcome === row.result &&
+        Date.parse(event.occurred_at) === time && event.confidence === confidence))) continue;
+    if (row.result === 'incorrect' && confidence >= 0.8 && confidence <= 1) {
+      return { priority: 'high-confidence-error', submission: row.submission };
+    }
+    if (input.target.condition === 'same-item' && row.result === 'correct' && row.exposure.kind === 'independent' &&
+        event?.help_level === 'independent' && confidence >= 0 && confidence <= 0.35) {
+      luckyGuess = { priority: 'lucky-guess-check', submission: row.submission };
+    }
+  }
+  return luckyGuess;
+}
+
+/** Read flash priority signal from cognition@6.1 anomalies + nearFlashCrossing. */
+export function flashCheckSignal(forecast: RetentionForecast, asOf?: string): FlashCheckSignal | undefined {
+  const { input, estimate } = forecast;
+  const cutoff = Date.parse(input.window.requestedAt);
+  const now = asOf === undefined ? cutoff : Date.parse(asOf);
+  if (!(cutoff <= now) || !matchingCutoff(input)) return;
+  const anomalies = estimate.kind === 'probabilistic' || estimate.kind === 'unknown' ? estimate.anomalies : undefined;
+  const matchObs = (refs?: readonly { readonly ref: string; readonly rev: number }[]) =>
+    refs?.map(r => input.observations.find(o => o.submission.id === r.ref && o.submission.rev === r.rev)?.submission).find(Boolean);
+  if (anomalies?.length && input.canonicalEvidence && input.target.condition === 'same-item') {
+    const hc = anomalies.find(a => a.type === 'high-confidence-error');
+    if (hc) {
+      const sub = matchObs(hc.evidence_refs);
+      if (sub) return { priority: 'high-confidence-error', submission: sub };
+    }
+    const lg = anomalies.find(a => a.type === 'lucky-guess-check');
+    if (lg) {
+      const sub = matchObs(lg.evidence_refs);
+      if (sub) return { priority: 'lucky-guess-check', submission: sub };
+    }
+  }
+  const direct = input.canonicalEvidence ? confidenceSignal(input) : undefined;
+  if (direct) return direct;
+  if (asOf === undefined || estimate.kind !== 'probabilistic' || !estimate.crossingAt ||
+      !(Date.parse(estimate.asOfAt ?? '') <= now && Date.parse(estimate.crossingAt) <= Date.parse(input.window.through))) return;
+  return nearFlashCrossing(estimate.crossingAt, now) ? { priority: 'threshold-crossing' } : undefined;
+}
+
+export function flashCheckPriority(forecast: RetentionForecast, asOf?: string): FlashCheckPriority | undefined {
+  return flashCheckSignal(forecast, asOf)?.priority;
+}
+
+export function submissionConfidencePriority(input: RetentionInput, submission: RetentionObservation['submission']) {
+  if (input.target.condition !== 'same-item' || !input.canonicalEvidence || !matchingCutoff(input)) return;
+  return confidenceSignal(input, submission)?.priority;
+}
 
 export type RetentionReconciliation = ReturnType<typeof reconcileRetention> & { forecastId: string; observedThrough: Tick };
 type RetentionSelection = {

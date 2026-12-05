@@ -167,7 +167,7 @@ export function assembleCompanionFeedback<
   jitAnchor?: { ref: string; text: string } | undefined;
   jitBridge?: { ref: string; text: string } | undefined;
   preference?: string | undefined;
-  memoryId: string;
+  memoryId?: string | undefined;
   settings: Pick<ProviderSettings, 'model' | 'reasoningEffort'>;
 }) {
   const {
@@ -197,7 +197,7 @@ export function assembleCompanionFeedback<
       ...(jitAnchor ? [{ id: jitAnchor.ref, title: '首轮版本锚点', text: jitAnchor.text }] : []),
       ...(jitBridge ? [{ id: jitBridge.ref, title: '首轮同版旧错答', text: jitBridge.text }] : []),
       ...(attachment ? [{ id: attachment.id, title: attachment.title, text: attachment.text }] : []),
-      ...(preference ? [{ id: memoryId, title: '本人保存的同伴备忘', text: preference }] : []),
+      ...(preference && memoryId ? [{ id: memoryId, title: '本人保存的同伴备忘', text: preference }] : []),
     ],
     model: settings.model,
     reasoningEffort: settings.reasoningEffort,
@@ -329,7 +329,7 @@ export async function walkCompanionHistory<
     settings: ProviderSettings;
     grants: readonly McpGrant[];
     preference?: string | undefined;
-    memoryId: string;
+    memoryId?: string | undefined;
     learningMemoryDigest?: string | undefined;
     slotType: string;
   },
@@ -417,7 +417,7 @@ export async function walkCompanionHistory<
       if (!historyNotice) historyNotice = '较早的对话已超出当前模型上下文预算，可按需重新检索历史记录。';
       break;
     }
-    const priorMemory = response.reads.find(item => item.id === memoryId);
+    const priorMemory = memoryId ? response.reads.find(item => item.id === memoryId) : undefined;
     if (priorMemory && priorMemory.text !== preference) break;
     if (response.learningMemoryDigest && response.learningMemoryDigest !== learningMemoryDigest) {
       historyNotice = '记忆范围或依据已变更，本轮从当前学习记录继续。';

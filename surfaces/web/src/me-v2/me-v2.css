@@ -327,8 +327,20 @@
     min-width: 0;
   }
 
+  .me-v2-persona-form {
+    display: grid;
+    gap: 12px;
+  }
+
+  .me-v2-persona-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+
   @media (max-width: 840px) {
-    .me-v2-campaign-grid {
+    .me-v2-campaign-grid,
+    .me-v2-persona-grid {
       grid-template-columns: minmax(0, 1fr);
     }
   }

@@ -2,7 +2,7 @@ import type { FactSnapshot } from '@mangekyo/kernel';
 import { witnessIdentity } from '@mangekyo/module-learner/facts/memory-evidence';
 import { preSubmitRevisionWitness } from '@mangekyo/module-learner/facts/pre-submit-process';
 import { hypothesisStatus, memoryReceipt, saveBeliefCommand } from './belief.ts';
-import { applyClaimCommand, claimRef, claimText, claimType, ClaimInputError } from './claim.ts';
+import { claimRef, claimText, claimType, ClaimInputError } from './claim.ts';
 import { memoryAssertion, memoryAssertionType } from './memory-assertion.ts';
 import type { MemoryRegion } from './recall-packet.ts';
 import { reviewUnderstanding, teachingCitation, understandingPresentation, type ExtractedUnderstanding } from './understanding.ts';
@@ -11,12 +11,6 @@ const undoTokenPattern = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
 export function isUndoToken(value: unknown): value is string {
   return typeof value === 'string' && undoTokenPattern.test(value);
-}
-
-export function validateCompanionMemoryInput(input: Record<string, unknown>): { readonly text: string; readonly revision: number } | null {
-  if (typeof input.text !== 'string' || input.text.length > 800 || !input.text.isWellFormed() || input.text.includes('\0') ||
-      typeof input.revision !== 'number' || !Number.isSafeInteger(input.revision) || input.revision < 0) return null;
-  return { text: input.text, revision: input.revision };
 }
 
 export function mergeDeliveredRanges(existing: readonly [number, number][], next: [number, number]): [number, number][] {
@@ -55,9 +49,7 @@ export function extractDeliveredClaimRefs<TRef extends { readonly id: string; re
 }
 
 export function buildTurnMemoryLookupKeys(turns: readonly string[], keyFor: (turn: string, belief: boolean) => string) {
-  return turns.flatMap(turn => [false, true].map(mode => ({
-    turn, key: keyFor(turn, mode), type: mode ? saveBeliefCommand : applyClaimCommand,
-  })));
+  return turns.map(turn => ({ turn, key: keyFor(turn, true), type: saveBeliefCommand }));
 }
 
 export function groupRecoveredTurnReceipts(
@@ -138,6 +130,14 @@ export function matchesMemoryAssertionScope(
 }
 
 export function buildManageExtractedInput(id: string, input: Record<string, unknown>) {
+  if (input.action === 'toggle_sticky') {
+    if (typeof input.sticky !== 'boolean') throw new ClaimInputError('锁定状态无效。');
+    const { rev, accessEpoch } = claimRef({ id, rev: input.rev, accessEpoch: input.accessEpoch });
+    return {
+      status: input.sticky ? 'locked' as const : 'unlocked' as const,
+      commandInput: { id, action: 'toggle-sticky' as const, rev, accessEpoch, sticky: input.sticky },
+    };
+  }
   if (input.action !== 'correct' && input.action !== 'forget') throw new ClaimInputError('记忆操作无效。');
   const { rev, accessEpoch } = claimRef({ id, rev: input.rev, accessEpoch: input.accessEpoch });
   const action = input.action === 'forget' ? 'hide-for-undo' : 'correct-extracted';

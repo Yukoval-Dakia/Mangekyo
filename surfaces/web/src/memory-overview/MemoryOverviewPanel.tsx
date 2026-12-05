@@ -2,11 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatLearnerError, requestId } from '../api';
 import { latestKey, synchronizeDeletion } from '../deletion-watermark';
 import { pendingErasures, readErasure } from '../erasure';
-import { Banner, Button, LoadingIndicator, runOptimisticUndoAction } from '../ui';
+import { Banner, Button, Chip, ConnectedGroup, LoadingIndicator, SurfaceCard, runOptimisticUndoAction } from '../ui';
 import { GardeningHealthBar } from './GardeningHealthBar';
 import { GoalsPrefsSection } from './GoalsPrefsSection';
 import { KeypointsPreviewCard } from './KeypointsPreviewCard';
-import { memoryOverviewDefaults, postGardeningUndo, postMemoryHold, runActionSpec } from './memory-overview-data';
+import { memoryOverviewDefaults, postGardeningUndo, postMasteredMute, postMemoryHold, runActionSpec } from './memory-overview-data';
 import { StatusDrawer, UnknownsSection } from './MemoryNetworkExtras';
 import { memoryReturnHref, ThreadCardsSection } from './ThreadCardsSection';
 import type { MemoryActionSpec, MemoryOverviewPanelProps, MemoryOverviewState } from './types';
@@ -26,6 +26,7 @@ export function MemoryOverviewPanel({
   );
   const [reloadKey, setReloadKey] = useState(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [activeLane, setActiveLane] = useState<'all' | 'rules' | 'growth' | 'playbooks'>('all');
   const [previewExpanded, setPreviewExpanded] = useState(false);
   const [error, setError] = useState('');
   const [undoNotice, setUndoNotice] = useState<{ ok: boolean; title: string } | null>(null);
@@ -77,6 +78,16 @@ export function MemoryOverviewPanel({
 
   const runSpec = useCallback(async (spec: MemoryActionSpec, text?: string) => {
     await runActionSpec({ ...spec, body: { ...spec.body, ...(text ? { text } : {}), requestId: requestId() } });
+    changed();
+  }, [changed]);
+
+  const masteredMute = useCallback(async (id: string) => {
+    await postMasteredMute(id);
+    changed();
+  }, [changed]);
+
+  const toggleSticky = useCallback(async (spec: MemoryActionSpec) => {
+    await runActionSpec({ ...spec, body: { ...spec.body, requestId: requestId() } });
     changed();
   }, [changed]);
 
@@ -233,27 +244,96 @@ export function MemoryOverviewPanel({
             hypothesisActions={hypothesisActions}
             onNavigate={onNavigate}
             onToggleHold={toggleHold}
+            onMasteredMute={masteredMute}
+            onToggleSticky={toggleSticky}
             onCorrect={runSpec}
             onForget={forgetWithUndo}
           />
-          <ThreadCardsSection
-            threads={network.threads}
-            hypothesisActions={hypothesisActions}
-            settings={settings}
-            onNavigate={onNavigate}
-            onToggleHold={toggleHold}
-            onCorrect={runSpec}
-            onForget={forgetWithUndo}
-          />
-          <GoalsPrefsSection
-            directives={network.directives}
-            onCorrect={runSpec}
-            onForget={forgetWithUndo}
-            onChanged={changed}
-            onToggleHold={toggleHold}
-            onNavigate={onNavigate}
-          />
-          <UnknownsSection unknowns={network.unknowns} onNavigate={onNavigate} />
+          <div className="mn-lane-tabs">
+            <ConnectedGroup
+              role="radiogroup"
+              size="sm"
+              ariaLabel="三泳道记忆切换"
+              value={activeLane}
+              onChange={setActiveLane}
+              options={[
+                { value: 'all', label: '全部三泳道' },
+                { value: 'rules', label: `我的规则（${state.data.lanes?.rules.length ?? network.directives.items.length}）` },
+                { value: 'growth', label: `我的成长线（${network.threads.filter(t => t.status !== 'unknown').length}）` },
+                { value: 'playbooks', label: `对我有用的讲法（${state.data.lanes?.playbooks.length ?? 0}）` },
+              ]}
+            />
+          </div>
+          {(activeLane === 'all' || activeLane === 'rules') && (
+            <GoalsPrefsSection
+              directives={network.directives}
+              onCorrect={runSpec}
+              onForget={forgetWithUndo}
+              onChanged={changed}
+              onToggleHold={toggleHold}
+              onNavigate={onNavigate}
+            />
+          )}
+          {(activeLane === 'all' || activeLane === 'growth') && (
+            <>
+              <ThreadCardsSection
+                threads={network.threads}
+                hypothesisActions={hypothesisActions}
+                settings={settings}
+                onNavigate={onNavigate}
+                onToggleHold={toggleHold}
+                onMasteredMute={masteredMute}
+                onToggleSticky={toggleSticky}
+                onCorrect={runSpec}
+                onForget={forgetWithUndo}
+              />
+              <UnknownsSection unknowns={network.unknowns} onNavigate={onNavigate} />
+            </>
+          )}
+          {(activeLane === 'all' || activeLane === 'playbooks') && (
+            <section className="mn-playbooks" aria-labelledby="mn-playbooks-title">
+              <div className="mn-section-head">
+                <h2 id="mn-playbooks-title">对我有用的讲法</h2>
+              </div>
+              {state.data.lanes?.playbooks.length ? (
+                <div className="mn-playbook-grid">
+                  {state.data.lanes.playbooks.map(pb => (
+                    <SurfaceCard key={pb.id} as="article" className={`mn-playbook-card ${pb.held ? 'is-held' : ''}`}>
+                      <header className="mn-thread-head">
+                        <h3>{pb.strategyId}</h3>
+                        <div className="mn-badges">
+                          <Chip tone={pb.status === 'verified' ? 'sage' : pb.status === 'anti_pattern' ? 'danger' : 'neutral'}>
+                            {pb.status === 'verified' ? '已实证有效' : pb.status === 'anti_pattern' ? '反面教训' : '候选讲法'}
+                          </Chip>
+                          <Chip tone="neutral">{pb.provenanceLabel}</Chip>
+                        </div>
+                      </header>
+                      {pb.steps.length > 0 && (
+                        <ul className="mn-playbook-steps">
+                          {pb.steps.slice(0, 3).map((s, idx) => <li key={idx}>{s}</li>)}
+                        </ul>
+                      )}
+                      {pb.counterexamples.length > 0 && (
+                        <p className="mn-muted">避坑：{pb.counterexamples.join('；')}</p>
+                      )}
+                      <div className="mn-keypoint-actions">
+                        <Button
+                          variant="text"
+                          size="sm"
+                          aria-pressed={pb.held}
+                          onClick={() => void toggleHold(pb.id, !pb.held)}
+                        >
+                          {pb.held ? '恢复带入' : '🚫 暂不带入'}
+                        </Button>
+                      </div>
+                    </SurfaceCard>
+                  ))}
+                </div>
+              ) : (
+                <p className="mn-empty">完成更多带复盘的练习后，经实证有效的讲法会自动沉淀到这里。</p>
+              )}
+            </section>
+          )}
           <StatusDrawer
             open={drawerOpen}
             onClose={() => setDrawerOpen(false)}

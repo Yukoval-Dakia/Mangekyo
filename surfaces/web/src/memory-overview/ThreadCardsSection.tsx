@@ -224,6 +224,26 @@ function ThreadCard({ thread, handlers }: { thread: NetworkThread; handlers: Thr
       {managing && primary && (
         <div className="mn-manage">
           <div className="mn-manage-row">
+            {handlers.onMasteredMute && !held && (
+              <Button
+                variant="tonal"
+                size="sm"
+                disabled={busy}
+                onClick={() => void run(async () => { await handlers.onMasteredMute!(primary.id); setManaging(false); })}
+              >
+                我已经会了
+              </Button>
+            )}
+            {actions?.toggleSticky && handlers.onToggleSticky && (
+              <Button
+                variant="text"
+                size="sm"
+                disabled={busy}
+                onClick={() => void run(() => handlers.onToggleSticky!(actions.toggleSticky!))}
+              >
+                {actions.toggleSticky.body.sticky ? '🔒 锁定' : '🔓 解锁'}
+              </Button>
+            )}
             <Button
               variant="text"
               size="sm"
@@ -231,7 +251,7 @@ function ThreadCard({ thread, handlers }: { thread: NetworkThread; handlers: Thr
               aria-pressed={held}
               onClick={() => void run(() => handlers.onToggleHold(primary.id, !held))}
             >
-              {held ? '恢复带入' : '暂不带入'}
+              {held ? '恢复带入' : '🚫 暂不带入'}
             </Button>
             {actions?.forget && (
               <Button
@@ -241,7 +261,7 @@ function ThreadCard({ thread, handlers }: { thread: NetworkThread; handlers: Thr
                 disabled={busy}
                 onClick={() => void run(() => handlers.onForget(actions.forget!, primary.id))}
               >
-                遗忘
+                记错了
               </Button>
             )}
           </div>

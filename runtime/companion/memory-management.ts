@@ -1,9 +1,10 @@
 import { commandId, factId, isKernelErrorKind, readFactCommandBirth, type Db } from '../../kernel/src/host-api.ts';
+import { recordCompletedEffect } from '../../kernel/src/work/index.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { studyTurn, turnResearchAccess, turnResearchPurpose } from '../../modules/activity/values.ts';
 import { setWorkspaceTeachingCommand } from '../../modules/activity/workspace-values.ts';
 import { saveBeliefCommand, undoHypothesisCommand } from '../../modules/companion/belief.ts';
-import { applyClaimCommand, claimId, ClaimInputError, claimRef, claimType, manageClaimCommand, structuredClaim, undoClaimCommand } from '../../modules/companion/claim.ts';
+import { claimId, ClaimInputError, claimRef, claimType, manageClaimCommand, structuredClaim, undoClaimCommand } from '../../modules/companion/claim.ts';
 import { hiddenMemoryPurpose, manageMemoryAssertionCommand, memoryAssertionType } from '../../modules/companion/memory-assertion.ts';
 import { setMemoryHoldCommand } from '../../modules/companion/memory-keypoints.ts';
 import { listManagedMemory, readHiddenAssertionUndo } from '../../modules/companion/memory-overview.ts';
@@ -54,15 +55,22 @@ export function openMemoryManagement(db: Db, activity: LoadedModule, companion: 
     },
     async manage(id: string, input: Record<string, unknown>) {
       const request = clientRequest(input.requestId);
-      if (input.action === 'hold' || input.action === 'unhold') {
-        const held = input.action === 'hold';
+      if (input.action === 'hold' || input.action === 'unhold' || input.action === 'mastered_mute') {
+        const held = input.action !== 'unhold';
         const receipt = await translate(() => manageAssertion({
           purpose: 'storage',
           type: setMemoryHoldCommand,
           id: commandId(stableId('memory-hold-command', id, request)),
           input: { target: id, held },
         }));
-        return { status: held ? 'held' : 'unheld', ref: receipt.wrote[0] };
+        if (input.action === 'mastered_mute') {
+          await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
+            ownerKind: 'session', ownerId: `mastered:${id}`, stepKey: `deferred-check:${request}`, label: 'mastered-mute',
+            input: { targetId: id, deferredNaturalPracticeCheck: true },
+            result: { mutedImmediately: true, quizPoppedUp: false, deferredCheck: 'next_natural_practice' },
+          }))).catch(() => {});
+        }
+        return { status: input.action === 'mastered_mute' ? 'mastered_muted' : held ? 'held' : 'unheld', ref: receipt.wrote[0] };
       }
       let entry;
       try {
@@ -121,7 +129,7 @@ export function openMemoryManagement(db: Db, activity: LoadedModule, companion: 
         return { status: 'withdrawn', ref: receipt.wrote[0] };
       }
       const born = ulidExact.test(id) ? await host.snapshot(tx => readFactCommandBirth(tx, factId(id),
-        { rev: 1, factType: claimType, commandTypes: [applyClaimCommand, manageClaimCommand, saveBeliefCommand] })) : undefined;
+        { rev: 1, factType: claimType, commandTypes: [manageClaimCommand, saveBeliefCommand] })) : undefined;
       if (!born || claimUndoToken(born.commandId, id) !== token) throw new RequestError(404, '找不到该条目对应的可撤回凭据。');
       const handle = claimHandler(async tx => { if (!await areMemoryClaimsCurrent(tx, [id], undefined, undefined, true)) throw new ClaimInputError('已有后续变更。'); });
       const receipt = await translate(() => handle({ purpose: 'storage', id: undoCmdId, type: undoClaimCommand, input: { id, rev: 1, accessEpoch: '0' } }));

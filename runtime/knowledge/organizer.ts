@@ -1,5 +1,6 @@
 import { createLearnerContextAssembler } from './learner-context.ts';
 import { recallStudyCandidates } from '../../executors/memory-engine/retrieve.ts';
+import { createPythonDeriverHost, type PythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import { readFactCollection, readValueRevisions } from '../../kernel/src/commands/fact-collection.ts';
 import { gatherSnapshot } from '../../kernel/src/derivations/gather.ts';
 import {
@@ -20,7 +21,8 @@ import { workbookCorrectionType } from '../../modules/activity/workbook-correcti
 import { workbookAttemptType, workbookPaperType, workbookRubricAssessmentType } from '../../modules/activity/workbook-values.ts';
 import { intakeFactType } from '../../modules/capture/intake-values.ts';
 import { retrievalContentOrder, retrieveStudioContext } from '../../modules/companion/studio-retrieval.ts';
-import { readVocabPracticeWords } from '../../modules/learner/memorize-read.ts';
+import { readVocabPracticeWords, type MemorizeCognitionDerive } from '../../modules/learner/memorize-read.ts';
+import type { CognitionOutput } from '../../modules/learner/retention.ts';
 import { collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '../../modules/learner/record-flow.ts';
 import { completeVocabRehearsal, nextVocabRehearsal, vocabRehearsalForDay, vocabRehearsalRef } from '../../modules/learner/vocab-rehearsal.ts';
 import { projectFaultMicrocardDrips, type FaultMicrocardDripProposal } from '../../modules/plan/asymmetric-recipe.ts';
@@ -55,6 +57,13 @@ import { loadRecordFlowSnapshot } from '../host-core/record-flow.ts';
 
 const validate = <Input, Value>(parse: (input: Input) => Value, input: Input): Value =>
   parseRequest(() => parse(input), '内容格式无效。');
+
+let sharedOrganizerPythonHost: PythonDeriverHost | undefined;
+const deriveOrganizerCognition: MemorizeCognitionDerive = async slice => {
+  const worker = (sharedOrganizerPythonHost ??= createPythonDeriverHost());
+  const result = await worker.derive('learner/cognition@6.1', slice, { priorBundle: 'shipped' });
+  return result.kind === 'ok' && result.outcome.kind === 'value' ? result.outcome.value as CognitionOutput : null;
+};
 
 export function translateOrganizerError(error: unknown): Error {
   if (isRequestError(error)) return error as Error;
@@ -241,7 +250,7 @@ export function openOrganizer(
               }
             }
             const concepts = graphSources.map(source => source.title).join('\n').slice(0, 2000);
-            deckPractice = projectVocabDeckPractice({ words: await readVocabPracticeWords(tx, host.read(tx, storagePurpose), day), contextHits: [texts.slice(0, 2000), stems.slice(0, 2000), concepts], day });
+            deckPractice = projectVocabDeckPractice({ words: await readVocabPracticeWords(tx, host.read(tx, storagePurpose), day, { derive: deriveOrganizerCognition, asOf: restSettings.now }), contextHits: [texts.slice(0, 2000), stems.slice(0, 2000), concepts], day });
           }
           const vocabRehearsal = deckPractice ?? (vocab && projectVocabRehearsal(vocab));
           const pendingCorrections = paused ? [] : [...projectPendingCorrectionCandidates(await collectPendingCorrectionSources(pendingFacts, await allAssessments(tx), host.read(tx, storagePurpose))), ...captures!.pending];

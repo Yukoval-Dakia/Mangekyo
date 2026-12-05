@@ -5,7 +5,7 @@ import {
 } from '@mangekyo/kernel';
 import type { AssessmentResult, AssessmentRevisionRef, FormalAssessmentValue } from './assessment-values.ts';
 import { readActivitySubmissionBirth, type ActivityEvidenceReadScope } from './evidence-read.ts';
-import { activityEvidenceSlice, workbookExamPacingItems } from './evidence-slice.ts';
+import { workbookExamPacingItems } from './evidence-slice.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import {
   sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
@@ -193,8 +193,12 @@ export function buildWorkbookExamTimeValueInput(params: ExamTimeValueTarget & {
     .toSorted((left, right) => Date.parse(left) - Date.parse(right))
     .at(-1)!;
   const slice: CanonicalEvidenceSliceV1 = {
-    ...activityEvidenceSlice(watermark, sliceAsOf, undefined, []),
+    clock_watermark: watermark,
+    as_of_at: sliceAsOf,
     events: [attemptEvent, ...processEvents, ...formalEvents, ...estimateEvents],
+    omissions: [],
+    constraints: { budget_min: null, locks: [], deadlines: [] },
+    candidate_pool: [],
   };
   return { request: { attempt_ref: attemptRef, slice }, recordedDurationMs: timing.recorded };
 }

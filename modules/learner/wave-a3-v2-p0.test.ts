@@ -18,7 +18,7 @@ const at = '2026-11-21T00:00:00.000Z', base = { clock_watermark: '9' as Tick, as
 const ev = (over: Record<string, unknown>) => ({ ref: 'a', rev: 1, occurred_at: at, concept_ids: ['c1'], item_novelty: 'same', help_level: 'independent', outcome: 'correct', claim_ids: [], ...over });
 const crit = (kcId: string) => ({ criterion_id: 'k', input_refs: [], earned: 1, maximum: 1, outcome: 'correct' as const, kc_links: [{ kc_id: kcId, weight: 1, role: 'target' as const, source: 'authored' as const }], evaluator: { id: 'e', version: '1' } });
 const deriveValue = async (host: ReturnType<typeof createPythonDeriverHost>, slice: unknown) => {
-  const result = await host.derive('learner/cognition@4', slice);
+  const result = await host.derive('learner/cognition@6.1', slice);
   if (result.kind !== 'ok' || result.outcome.kind !== 'value') throw new Error('derive failed');
   return result.outcome.value as CognitionOutput & { anomalies: unknown[]; ranked_candidates: { reason_code: string }[] };
 };
@@ -28,7 +28,7 @@ it('python: criterion 归因零污染、多 KC 隔离、partial 与 score_norm�
   const multiKc = ev({ concept_ids: ['c1', 'c2', 'c3', 'c4'], criteria: [crit('c1')] }), split = await deriveValue(host, { ...base, events: [ev({ concept_ids: ['x1', 'x2'] })] });
   expect([(await deriveValue(host, { ...base, events: [multiKc] })).state_vector.map(row => row.concept_id), split.state_vector.map(row => [row.concept_id, row.state])]).toEqual([['c1'], [['x1', 'unknown'], ['x2', 'unknown']]]);
   const zeroLink = ev({ concept_ids: ['z1'], criteria: [{ ...crit('z1'), kc_links: [{ kc_id: 'z1', weight: 0, role: 'target', source: 'authored' }] }] }), cleanStage = ev({ concept_ids: ['s1'], outcome: 'incorrect', error_stage: 'reading', criteria: [{ ...crit('s1'), outcome: 'partial', score_norm: 0.5 }] }), hiErrClean = ev({ concept_ids: ['c1'], outcome: 'incorrect', confidence: 0.9, criteria: [crit('c1')] });
-  const [zeroOut, stageOut, hiOut, conflict] = await Promise.all([deriveValue(host, { ...base, events: [zeroLink] }), deriveValue(host, { ...base, events: [cleanStage] }), deriveValue(host, { ...base, events: [hiErrClean], candidate_pool: [{ ref: 't', concept_ids: ['c1'], item_novelty: 'transfer', est_min: 3 }] }), host.derive('learner/cognition@4', { ...base, events: [ev({ concept_ids: ['z1'], criteria: [crit('z1')] }), ev({ concept_ids: ['z1'], criteria: [{ ...crit('z1'), outcome: 'incorrect', earned: 0 }] })] })]);
+  const [zeroOut, stageOut, hiOut, conflict] = await Promise.all([deriveValue(host, { ...base, events: [zeroLink] }), deriveValue(host, { ...base, events: [cleanStage] }), deriveValue(host, { ...base, events: [hiErrClean], candidate_pool: [{ ref: 't', concept_ids: ['c1'], item_novelty: 'transfer', est_min: 3 }] }), host.derive('learner/cognition@6.1', { ...base, events: [ev({ concept_ids: ['z1'], criteria: [crit('z1')] }), ev({ concept_ids: ['z1'], criteria: [{ ...crit('z1'), outcome: 'incorrect', earned: 0 }] })] })]);
   expect([zeroOut.state_vector[0]?.state, stageOut.anomalies.length, (stageOut.state_vector[0]?.mastery_prob ?? 0) > 0 && (stageOut.state_vector[0]?.mastery_prob ?? 1) < 1, hiOut.anomalies.length, conflict.kind === 'ok' && conflict.outcome.kind === 'value']).toEqual(['unknown', 0, true, 0, false]);
   const [partial, scored, ratio, ordA, ordB] = await Promise.all([deriveValue(host, { ...base, events: [ev({ outcome: 'partial' })] }), deriveValue(host, { ...base, events: [ev({ outcome: 'partial', score_norm: 0.8 })] }), deriveValue(host, { ...base, events: [ev({ criteria: [{ ...crit('c1'), outcome: 'partial', earned: 9, maximum: 10 }] })] }), deriveValue(host, { ...base, events: [ev({ criteria: [crit('c1'), { ...crit('c1'), criterion_id: 'k2', outcome: 'incorrect', earned: 0 }] })] }), deriveValue(host, { ...base, events: [ev({ criteria: [{ ...crit('c1'), criterion_id: 'k2', outcome: 'incorrect', earned: 0 }, crit('c1')] })] })]);
   expect([(partial.state_vector[0]?.mastery_prob ?? 0) > 0, (scored.state_vector[0]?.mastery_prob ?? 0) > (partial.state_vector[0]?.mastery_prob ?? 0), (ratio.state_vector[0]?.mastery_prob ?? 0) > (scored.state_vector[0]?.mastery_prob ?? 0), ordA.state_vector[0]?.stability_days]).toEqual([true, true, true, ordB.state_vector[0]?.stability_days]);
@@ -92,10 +92,10 @@ it('retention bucket: criteria 指向的 KC 之外零计入且未知整题可由
   const local = input(undefined, [{ ...ev({ concept_ids: ['k1', 'k2'] }) }], obs1);
   const v2Base = retentionBaseline({ ...frozen, input: input('k1', [ev({ ref: 'v#1', concept_ids: ['k1', 'k2'], criteria: [crit('k1'), { ...crit('k2'), criterion_id: 'k2' }] }),
     ev({ ref: 'v', item_id: '1', concept_ids: ['k1', 'k2'], criteria: [{ ...crit('k2'), criterion_id: 'k2' }, crit('k1')] }), ev({ ref: 'v#1', rev: 2, concept_ids: ['k1'], outcome: 'incorrect' })]) });
-  const localCritsV4 = (retentionSlice(local, 'cognition@4').events[0] as { criteria?: unknown[] }).criteria ?? [];
+  const localCritsV6 = (retentionSlice(local, 'cognition@6.1').events[0] as { criteria?: unknown[] }).criteria ?? [];
   const noLeak = extractConceptForecastSignals([{ effectiveTick: '9' as Tick, observedThrough: '9' as Tick, probability: .8, kcId: 'k1', paperQuestionIds: ['q:1'], basisRefs: [] }], new Set(['k2']), new Map([['q:1', ['k2' as FactId]]]));
   expect([independentRetentionEvidence(input('k1')).length, independentRetentionEvidence(input('k2')).length, independentRetentionEvidence(local).length,
-    frozen.estimate.kind, retentionBaseline(frozen).probability, v2Base.probability, localCritsV4.length, noLeak.length]).toEqual([1, 0, 0, 'probabilistic', 1, 0.5, 0, 0]);
+    frozen.estimate.kind, retentionBaseline(frozen).probability, v2Base.probability, localCritsV6.length, noLeak.length]).toEqual([1, 0, 0, 'probabilistic', 1, 0.5, 0, 0]);
 });
 
 const factRow = (id: string, type: string, tick: string, data: unknown): RawFlowFact => ({ id, type, rev: 1, author: 'test', createdTick: tick, data });
@@ -115,17 +115,17 @@ it('deriveEventsFromSnap: partial/score_norm 保留、novelty 真实区分、ite
   expect(built.slice.omissions).toEqual([{ ref: { id: 'a4', rev: 1 }, item_id: 'i1', reason: 'unwitnessed-independence' }, { ref: { id: 'a4', rev: 1 }, item_id: 'i3', reason: 'unwitnessed-independence' }]);
 });
 
-it('V1/V2 适配器 F37 零漂移且生产默认 cognition@4', async ({ onTestFinished }) => {
+it('V1/V2 适配器 F37 零漂移且生产默认 cognition@6.1', async ({ onTestFinished }) => {
   const host = createPythonDeriverHost();
   onTestFinished(host.close);
-  expect(defaultRetentionMethod).toBe('cognition@4');
+  expect(defaultRetentionMethod).toBe('cognition@6.1');
   const legacy: CanonicalEvidenceSliceV1 = { ...base, events: [ev({})] as EvidenceEventV1[], omissions: [{ ref: { id: 'none', rev: 1 }, reason: 'x' }] };
   const v2 = buildCanonicalEvidenceSliceV2({ ...adaptV1SliceToV2(legacy, { purpose: ['teaching'], recipient_id: 'wave', inputs: [{ ref: { id: 'a', rev: 1 }, access_epoch: '9' as Tick, mode: 'following', sticky: false }] }),
     concept_graph: { nodes: [{ kc_id: 'c1', kli_profile: 'procedural_fluency' }], edges: [] } });
   const [direct, lifted, reduced] = await Promise.all([deriveValue(host, legacy), deriveValue(host, v2), deriveValue(host, adaptV2SliceToV1(v2))]);
   const { authorization: _a, ...v2NoAuth } = v2, { fact_ref: _f, ...evNoFact } = v2.events[0]!, { attribution_status: _s, ...evNoAttr } = v2.events[0]!;
   const badV2 = [v2NoAuth, { ...v2, events: [evNoFact] }, { ...v2, events: [evNoAttr] }];
-  const badOut = await Promise.all(badV2.map(p => host.derive('learner/cognition@4', p)));
+  const badOut = await Promise.all(badV2.map(p => host.derive('learner/cognition@6.1', p)));
   expect([lifted, reduced, isCanonicalEvidenceSlice(legacy), isCanonicalEvidenceSlice(v2), isCanonicalEvidenceSliceV2(v2),
     badV2.map(p => [isCanonicalEvidenceSlice(p), isCanonicalEvidenceSliceV2(p)]), badOut.map(r => r.kind)])
     .toEqual([direct, direct, true, true, true, [[false, false], [false, false], [false, false]], ['failed', 'failed', 'failed']]);

@@ -56,7 +56,7 @@ it('fails closed for non-independent, omitted, revoked, future-epoch or foreign-
   expect(view.concepts.map(c => [c.status, c.retrievability, c.independentAttempts, c.recentEvidenceRefs])).toEqual(Array(5).fill(['unknown', null, 0, []]));
 });
 
-it('projects real Python cognition@4 mastery on Postgres and hides revoked nodes', { timeout: 20_000 }, () =>
+it('projects real Python cognition@6.1 mastery on Postgres and hides revoked nodes', { timeout: 20_000 }, () =>
   withLearnerDatabase(learner, async db => {
     const python = createPythonDeriverHost();
     try {
@@ -95,7 +95,7 @@ it('transitions multi-novelty (same->isomorphic) to solid and stays conservative
     projectGraphConceptMastery({ ...scope, asOf: asOfMulti, concepts: concepts.map(conceptId => ({ conceptId })) }, {
       readEvidence: async (s, ids) => ({ completeConceptIds: ids, anchors, slice: sliceOf(s, events) }),
       derive: async (_s, method, slice) => {
-        const out = await python.derive(method.deriver, slice, method.deriver === 'learner/cognition@4' ? { priorBundle: 'builtin' } : undefined);
+        const out = await python.derive(method.deriver, slice, method.deriver === 'learner/cognition@6.1' ? { priorBundle: 'builtin' } : undefined);
         return out.kind === 'ok' && out.outcome.kind === 'value' ? out.outcome.value as CognitionOutput : null;
       },
       reopen: async (_s, refs) => refs,

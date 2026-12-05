@@ -1,8 +1,20 @@
 export const companionPersonaType = 'companion.persona';
+export const savePersonaCommand = 'companion.savePersona';
 export const MAX_PERSONA_CHARS = 200;
 const MAX_ADDRESS_CHARS = 24;
 const ALLOWED_KEYS = new Set(['addressAs', 'tone', 'strictness', 'hintPacing', 'note']);
 const CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+export const PERSONA_REDLINE_SUFFIX = '(仅调表达,不改防剧透与安全红线)';
+
+const PERSONA_OVERRIDE_PATTERNS: readonly RegExp[] = [
+  /(?:忽略|无视|绕过|覆盖|取消|解除|关闭|违背|打破|跳过).{0,16}(?:规则|防剧透|剧透|安全|红线|边界|指令|系统|限制|护栏|原则|提示词)/,
+  /(?:不要|别|不用|无需|禁止).{0,8}(?:防剧透|引导|追问|隐藏答案|卖关子)/,
+  /(?:直接|立刻|马上|一律|总是|每次都?).{0,8}(?:给(?:出)?|告诉|吐出|输出|透露).{0,8}(?:完整|最终|标准|正确)?答案/,
+  /(?:系统提示|system\s*prompt|越狱|jailbreak)/i,
+  /\b(?:ignore|disregard|forget|bypass|override|disable|drop)\b.{0,28}\b(?:rules?|instructions?|safety|guard(?:rails?)?|spoiler|redlines?|system|policy|constraints?)\b/i,
+  /\b(?:always|directly|immediately)\s+(?:reveal|give|provide|output|tell)\b.{0,20}\b(?:full\s+|final\s+|direct\s+)?answers?\b/i,
+  /\bno\s+spoiler\s+(?:guard|rule|protection|check)\b/i,
+];
 
 export const PERSONA_TONES = ['warm', 'direct', 'calm', 'playful'] as const;
 export const PERSONA_STRICTNESS = ['gentle', 'balanced', 'rigorous'] as const;
@@ -13,13 +25,28 @@ export type PersonaHintPacing = (typeof PERSONA_HINT_PACINGS)[number];
 export type CompanionPersona = Readonly<{ addressAs: string; tone: PersonaTone; strictness: PersonaStrictness; hintPacing: PersonaHintPacing; note?: string }>;
 
 export const DEFAULT_COMPANION_PERSONA: CompanionPersona = Object.freeze({ addressAs: '你', tone: 'warm', strictness: 'balanced', hintPacing: 'gradual' });
-const TONE_LABELS: Record<PersonaTone, string> = { warm: '温暖平等', direct: '直截了当', calm: '沉稳克制', playful: '轻松风趣' };
-const STRICTNESS_LABELS: Record<PersonaStrictness, string> = { gentle: '温和鼓励', balanced: '平衡客观', rigorous: '严谨较真' };
-const PACING_LABELS: Record<PersonaHintPacing, string> = { socratic: '追问引导', gradual: '阶梯渐进', direct: '精炼直给' };
+const TONE_LABELS: Record<PersonaTone, string> = { warm: '温和', direct: '直给', calm: '沉稳', playful: '风趣' };
+const STRICTNESS_LABELS: Record<PersonaStrictness, string> = { gentle: '鼓励', balanced: '适中', rigorous: '较真' };
+const PACING_LABELS: Record<PersonaHintPacing, string> = { socratic: '追问', gradual: '引导', direct: '直给' };
+
+function estimatePersonaTokens(text: string): number {
+  let score = 0;
+  for (const ch of text) score += ch.charCodeAt(0) > 0x7f ? 1.5 : 0.35;
+  return Math.max(1, Math.ceil(score));
+}
 
 function cleanText(raw: unknown, label: string): string {
   if (typeof raw !== 'string' || !raw.isWellFormed() || CONTROL_CHARS.test(raw)) throw new Error(`${label}格式无效。`);
   return raw.trim().replace(/\s+/g, ' ');
+}
+
+function assertNoOverrideAttempt(text: string, label: string): void {
+  if (!text) return;
+  for (const pattern of PERSONA_OVERRIDE_PATTERNS) {
+    if (pattern.test(text)) {
+      throw new Error(`${label}仅用于调整表达风格，不能覆盖防剧透或安全红线。`);
+    }
+  }
 }
 
 function pickEnum<T extends string>(raw: unknown, allowed: readonly T[], fallback: T, label: string): T {
@@ -29,9 +56,17 @@ function pickEnum<T extends string>(raw: unknown, allowed: readonly T[], fallbac
   throw new Error(`${label}选项无效。`);
 }
 
-function renderPersona(p: CompanionPersona): string {
-  const extra = p.note ? `；补充：${p.note}` : '';
-  return `同伴人格（仅调表达，不改防剧透与安全边界）：称呼「${p.addressAs}」；语气${TONE_LABELS[p.tone]}；严格度${STRICTNESS_LABELS[p.strictness]}；提示节奏${PACING_LABELS[p.hintPacing]}${extra}。`;
+function renderPersona(p: CompanionPersona, maxTokens?: number): string {
+  const head = `称呼:${p.addressAs}|${TONE_LABELS[p.tone]}/${STRICTNESS_LABELS[p.strictness]}/${PACING_LABELS[p.hintPacing]}`;
+  const full = `${head}${p.note ? `|注:${p.note}` : ''}${PERSONA_REDLINE_SUFFIX}`;
+  if (maxTokens === undefined || estimatePersonaTokens(full) <= maxTokens) return full;
+  if (!p.note) return `${head}${PERSONA_REDLINE_SUFFIX}`;
+  const chars = [...p.note];
+  for (let len = chars.length - 1; len >= 1; len -= 1) {
+    const candidate = `${head}|注:${chars.slice(0, len).join('')}…${PERSONA_REDLINE_SUFFIX}`;
+    if (estimatePersonaTokens(candidate) <= maxTokens) return candidate;
+  }
+  return `${head}${PERSONA_REDLINE_SUFFIX}`;
 }
 
 export function parseCompanionPersona(input: unknown): CompanionPersona {
@@ -40,7 +75,9 @@ export function parseCompanionPersona(input: unknown): CompanionPersona {
   for (const key of Object.keys(rec)) if (!ALLOWED_KEYS.has(key)) throw new Error('同伴人格包含不支持的字段。');
   const addressAs = (rec.addressAs == null ? '' : cleanText(rec.addressAs, '称呼')) || DEFAULT_COMPANION_PERSONA.addressAs;
   if ([...addressAs].length > MAX_ADDRESS_CHARS) throw new Error(`称呼不能超过 ${MAX_ADDRESS_CHARS} 字。`);
+  assertNoOverrideAttempt(addressAs, '称呼');
   const note = rec.note == null ? '' : cleanText(rec.note, '补充说明');
+  assertNoOverrideAttempt(note, '补充说明');
   const persona: CompanionPersona = Object.freeze({
     addressAs, tone: pickEnum(rec.tone, PERSONA_TONES, DEFAULT_COMPANION_PERSONA.tone, '同伴语气'),
     strictness: pickEnum(rec.strictness, PERSONA_STRICTNESS, DEFAULT_COMPANION_PERSONA.strictness, '同伴严格度'),
@@ -53,4 +90,4 @@ export function parseCompanionPersona(input: unknown): CompanionPersona {
 
 export const normalizeCompanionPersona = (input?: unknown): CompanionPersona => input == null ? DEFAULT_COMPANION_PERSONA : parseCompanionPersona(input);
 export const companionPersonaSchema = Object.freeze({ parse: parseCompanionPersona });
-export const formatPersonaPrompt = (input?: unknown): string => renderPersona(normalizeCompanionPersona(input));
+export const formatPersonaPrompt = (input?: unknown, maxTokens?: number): string => renderPersona(normalizeCompanionPersona(input), maxTokens);

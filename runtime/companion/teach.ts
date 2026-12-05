@@ -64,7 +64,6 @@ import { jitWitnessesCurrent, prepareFirstTurnJit, studioJitCounter, type Studio
 import { openLearningTools } from './learning-tools.ts';
 import { teachingMemoryBasis } from './memory-claims.ts';
 import { memoryScopeForObject, readMemoryGateway } from './memory-gateway.ts';
-import { currentMemory, memoryId } from './memory.ts';
 import { caseId, readOwnStudyTurn, readTeachingTurn } from './sessions.ts';
 import { completeTurnStream, publishSessionActivity, publishSessionDelta, publishTurnProgress } from './stream.ts';
 import { isMemoryConflict, openTurnMemory } from './turn-memory.ts';
@@ -378,7 +377,6 @@ export async function teach(
   const { slotKey } = job;
   let currentObject: OpenedCurrentLearningObject | undefined;
   let jit: Awaited<ReturnType<typeof prepareFirstTurnJit>>;
-  let liveMemoryRevision: number | undefined;
   let learningMemory: MemoryPacket | undefined;
   let memoryScene: 'companion_turn' | 'classroom_prep' = 'companion_turn';
   let memoryTurn: string | undefined;
@@ -398,8 +396,7 @@ export async function teach(
     trackExternal, trackRetention, trackFact, trackFeedback, trackWorkspace, trackMemory, keepLearningBasis,
   } = ledger;
 
-  const maySend: ExternalSourceRecipient = (fact: FactSnapshot) =>
-    fact.type !== 'companion.memory' || fact.ref.rev === liveMemoryRevision;
+  const maySend: ExternalSourceRecipient = () => true;
 
   const localRead = (
     stepKey: string,
@@ -450,7 +447,6 @@ export async function teach(
       stale();
     }
     const resources = await externalSourceSendBasis(tx, externalWitnesses.values(), maySend).catch(stale);
-    if (liveMemoryRevision !== undefined && (await currentMemory(tx)).revision !== liveMemoryRevision) stale();
     if (ledger.hasExpiredMemory(new Date().toISOString())) stale();
     if (jit) {
       await checkWorkspaceRecipient();
@@ -485,7 +481,7 @@ export async function teach(
     finishWork(db, ref, async (tx, tick) => {
       const manifest = await validInputs(tx);
       const id = derivationId(stableId('feedback', ref.learner, ref.workId, ref.generation));
-      const sourceIds = ledger.sourceIdsForDigest(feedback.workspaceBasis, memoryId);
+      const sourceIds = ledger.sourceIdsForDigest(feedback.workspaceBasis);
       const summary = turnPurpose === purpose
         ? companionForegroundSummary(
             feedback as Parameters<typeof companionForegroundSummary>[0],
@@ -654,7 +650,6 @@ export async function teach(
           settings,
           grants,
           mcpServers,
-          memoryId,
           ridingLesson,
           averageSpeed,
           onProgress,
@@ -712,27 +707,7 @@ export async function teach(
             currentObject?.basis.forEach(trackExternal);
             return currentObject;
           },
-          loadPreference: () =>
-            host.snapshot(async tx => {
-              const value = await currentMemory(tx);
-              const legacyOnboarding = value.providerId === 'onboarding';
-              if (
-                !value.text ||
-                (!legacyOnboarding && (value.endpoint !== settings.baseUrl || value.providerId !== settings.activeProviderId || value.protocol !== settings.protocol))
-              ) {
-                return;
-              }
-              const fact = await host.read(tx, purpose).fact(memoryId, { mode: 'following' });
-              trackFact(memoryId, fact, 'pinned');
-              liveMemoryRevision = value.revision;
-              const mem = inputs.get(memoryId);
-              return {
-                text: value.text,
-                ...(mem?.kind === 'fact'
-                  ? { witness: { id: memoryId, rev: mem.rev, epoch: mem.accessEpoch, type: 'companion.memory' } }
-                  : {}),
-              };
-            }),
+          loadPreference: async () => undefined,
           loadLearningMemory: async () => {
             const labels = await host.snapshot(tx => listEffectLabels(tx, 'session', job.slotKey));
             if (labels.has('teaching-model') && !labels.has('local:learning-memory')) return undefined;

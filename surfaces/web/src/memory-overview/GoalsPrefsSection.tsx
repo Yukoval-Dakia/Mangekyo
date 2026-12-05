@@ -51,7 +51,10 @@ function DirectiveRow({
           <Button type="button" variant="text" size="sm" onClick={() => setEditing(false)}>取消</Button>
         </form>
       ) : (
-        <span>{directive.text}</span>
+        <span className="mn-directive-text">
+          <span className="mn-source-chip">{directive.correct ? '对话确认' : '本人声明'}</span>{' '}
+          {directive.text}
+        </span>
       )}
       <div className="mn-keypoint-actions">
         <Button

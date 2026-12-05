@@ -47,8 +47,80 @@ export type RetentionInput = {
   canonicalEvidence?: CanonicalEvidenceSliceV1;
 };
 
+export type CognitionEnvPolicy = {
+  readonly knowledge_form: string;
+  readonly local_scale: 'collapsed' | 'expanded' | 'blank' | 'rethickening';
+  readonly micro_response: 'silent' | 'hint' | 'counterexample' | 'fast_lane';
+  readonly explanation_depth?: 'retrieval_cue' | 'minimal_contrast' | 'full_derivation';
+  readonly representation_shift?: boolean;
+  readonly prereq_bridge?: string;
+  readonly interleave_mode?: 'contrast_pair' | 'neutral';
+  readonly action?: 'silent' | 'counterexample' | 'retrieval_cue' | 'representation_shift' | 'micro_etude' | 'neutral_probe';
+  readonly etude?: { readonly criterion_id: string; readonly seconds: number };
+};
+
+export type CognitionControlState = {
+  readonly mu: number;
+  readonly var: number;
+  readonly sigma2: number;
+  readonly mu_dot: number;
+  readonly s_long: number;
+  readonly s_short: number;
+  readonly r_long: number;
+  readonly r_short: number;
+  readonly r_mrr: number;
+  readonly i_enc: number;
+  readonly i_ret: number;
+  readonly n_indep: number;
+  readonly max_interval_days: number;
+  readonly cramming_risk: boolean;
+  readonly exam_urgency: number;
+  readonly dominant_error_stage?: string;
+  readonly crossing_at?: string;
+};
+
+export type CognitionAnomaly = {
+  readonly type: string;
+  readonly refs: readonly string[];
+  readonly evidence_refs?: readonly { readonly ref: string; readonly rev: number }[];
+  readonly error_stage?: string;
+};
+
+export type CognitionStoppingSignal = {
+  readonly stop_recommended: boolean;
+  readonly reason: string;
+  readonly due_count: number;
+  readonly high_uncertainty_count: number;
+  readonly exam_urgent_count: number;
+};
+
+export type CognitionRankedProbe = {
+  readonly ref: string;
+  readonly concept_ids: readonly string[];
+  readonly mi_bits: number;
+  readonly mi_per_min: number;
+  readonly est_min: number;
+  readonly lane: 'due_urgent' | 'high_uncertainty' | 'fire_maintenance';
+  readonly reason_code: string;
+};
+
+export type CognitionPriorBeliefMeta = {
+  readonly priorReason: 'graph' | 'hierarchy' | 'fire' | string;
+  readonly probability?: number;
+  readonly interval?: readonly [number, number];
+  readonly basisRefs?: readonly { readonly id: string; readonly rev: number }[];
+};
+
 export type RetentionEstimate =
-  | { kind: 'unknown'; reason: string; needed?: string }
+  | {
+      kind: 'unknown';
+      reason: string;
+      needed?: string;
+      priorBelief?: CognitionPriorBeliefMeta;
+      envPolicy?: CognitionEnvPolicy;
+      anomalies?: readonly CognitionAnomaly[];
+      stoppingSignal?: CognitionStoppingSignal;
+    }
   | { kind: 'categorical'; expected: 'correct' | 'incorrect'; basis: RetentionObservation['submission'] }
   | {
       kind: 'probabilistic';
@@ -64,6 +136,10 @@ export type RetentionEstimate =
       difficulty?: number;
       intervalDays?: readonly number[];
       evidenceRefs?: readonly { ref: string; rev: number }[];
+      envPolicy?: CognitionEnvPolicy;
+      controlState?: CognitionControlState;
+      anomalies?: readonly CognitionAnomaly[];
+      stoppingSignal?: CognitionStoppingSignal;
       bucket: { kcId: string; representation: string; context: string; method: string };
       basis: RetentionObservation['submission'] | null;
     };
@@ -86,9 +162,8 @@ export type PythonRetentionMethod = {
 const pythonRetentionMethods: PythonRetentionMethod[] = [
   { id: 'cognition', version: '6.1', engine: 'python', deriver: 'learner/cognition@6.1' },
   { id: 'cognition', version: '6', engine: 'python', deriver: 'learner/cognition@6' },
-  { id: 'cognition', version: '4', engine: 'python', deriver: 'learner/cognition@4' },
 ];
-export const defaultRetentionMethod = 'cognition@4';
+export const defaultRetentionMethod = 'cognition@6.1';
 
 export function readPythonRetentionMethod(ref: string) {
   return pythonRetentionMethods.find(method => method.id + '@' + method.version === ref);
@@ -145,7 +220,7 @@ export function retentionBucketId(input: RetentionInput) {
 }
 
 export function retentionSlice(input: RetentionInput, methodVersion = defaultRetentionMethod): CanonicalEvidenceSliceV1 {
-  const isV4OrV6 = methodVersion === 'cognition@4' || methodVersion === 'cognition@6' || methodVersion === 'cognition@6.1';
+  const isV6 = methodVersion === 'cognition@6' || methodVersion === 'cognition@6.1';
   if (input.canonicalEvidence) {
     const slice = input.canonicalEvidence;
     const cutoff = Date.parse(slice.as_of_at);
@@ -217,16 +292,16 @@ export function retentionSlice(input: RetentionInput, methodVersion = defaultRet
         evaluator: { id: 'retention-local-bucket', version: '1' },
       };
       if (linkedKcs !== null) {
-        // cognition@4/@6 iron rule: when an event already carries explicit criterion
+        // cognition@6 / @6.1 iron rule: when an event already carries explicit criterion
         // kc_links (including zero-weight or cyclic multi-KC criteria), never append
         // a weight-1 local fallback criterion that would promote it to observed.
-        if (isV4OrV6) return event;
+        if (isV6) return event;
         const existingCriteria = (event as { readonly criteria?: readonly Record<string, unknown>[] }).criteria ?? [];
         return { ...event, concept_ids: nextConcepts, criteria: [...existingCriteria, localCriterion] };
       }
-      // cognition@4/@6 iron rule: never synthesize question_fallback kc_links for
+      // cognition@6 / @6.1 iron rule: never synthesize question_fallback kc_links for
       // unmapped multi-KC events so they stay in prior_belief / unlocalized.
-      if (isV4OrV6 && realConcepts.length > 1) return event;
+      if (isV6 && realConcepts.length > 1) return event;
       // Keep whole-item weight 1 for the local retention bucket while preserving
       // the original real-KC split denominator without counting localBucket.
       const share = 1 / realConcepts.length;
@@ -279,10 +354,34 @@ type CognitionRow = {
   r_now?: number; crossing_at?: string; stability_days?: number; effective_evidence?: number;
 };
 
+export type CognitionBeliefSummary = {
+  readonly kc_id: string;
+  readonly state: 'observed' | 'prior_belief' | 'unknown';
+  readonly reason?: string;
+  readonly needed?: readonly string[];
+  readonly prior_reason?: string;
+  readonly probability?: number;
+  readonly r_now?: number;
+  readonly interval?: readonly [number, number];
+  readonly basis_refs?: readonly { readonly id: string; readonly rev: number }[];
+  readonly env_policy?: CognitionEnvPolicy;
+  readonly control_state?: CognitionControlState;
+};
+
 export type CognitionOutput = {
   method_version: string;
   state_vector: readonly CognitionRow[];
-  beliefs_v2?: readonly { readonly kc_id: string; readonly state: 'observed' | 'prior_belief' | 'unknown'; readonly reason?: string; readonly prior_reason?: string }[];
+  beliefs_v2?: readonly CognitionBeliefSummary[];
+  anomalies?: readonly CognitionAnomaly[];
+  ranked_probes?: readonly CognitionRankedProbe[];
+  stopping_signal?: CognitionStoppingSignal;
+  stu_mu?: number;
+  prior_bundle?: {
+    readonly version: string;
+    readonly status: 'verified_file' | 'builtin_safe' | 'fallback_builtin_safe';
+    readonly content_hash?: string;
+    readonly fallback_reason?: string;
+  };
 };
 
 function targetBucket(input: RetentionInput) {
@@ -312,19 +411,38 @@ export function freezeCognition(input: RetentionInput, output: CognitionOutput):
   if (!method) throw new Error('Unknown Python retention method');
   const { kcId, representation, context, method: strategy, itemNovelty } = targetBucket(input);
   const beliefV2 = output.beliefs_v2?.find(entry => entry.kc_id === kcId);
+  const sharedMeta = {
+    ...(beliefV2?.env_policy ? { envPolicy: beliefV2.env_policy } : {}),
+    ...(output.anomalies?.length ? { anomalies: output.anomalies } : {}),
+    ...(output.stopping_signal ? { stoppingSignal: output.stopping_signal } : {}),
+  };
   if (beliefV2 && beliefV2.state !== 'observed') {
     const reason = beliefV2.state === 'prior_belief'
       ? `prior-belief-only:${beliefV2.prior_reason ?? 'graph'}`
       : (beliefV2.reason ?? 'missing-independent-scored-evidence');
+    const needed = beliefV2.state === 'unknown'
+      ? (beliefV2.needed?.[0] ?? 'independent-scored-attempt-in-target-dimension')
+      : 'independent-scored-attempt-in-target-dimension';
     return evaluateRetention(method, input, {
-      kind: 'unknown', reason, needed: 'independent-scored-attempt-in-target-dimension',
+      kind: 'unknown', reason, needed,
+      ...(beliefV2.state === 'prior_belief'
+        ? {
+            priorBelief: {
+              priorReason: beliefV2.prior_reason ?? 'graph',
+              ...(beliefV2.probability !== undefined ? { probability: beliefV2.probability } : {}),
+              ...(beliefV2.interval ? { interval: beliefV2.interval } : {}),
+              ...(beliefV2.basis_refs ? { basisRefs: beliefV2.basis_refs } : {}),
+            },
+          }
+        : {}),
+      ...sharedMeta,
     });
   }
   const row = output.state_vector.find(r => r.concept_id === kcId && r.item_novelty === itemNovelty &&
     r.representation === (representation ?? null) && r.context === (context ?? null) && r.method === (strategy ?? null));
   if (!row || row.state === 'unknown') return evaluateRetention(method, input, { kind: 'unknown',
     reason: row?.uncertainty.kind === 'unknown' ? row.uncertainty.reason : 'missing-independent-scored-evidence',
-    needed: 'independent-scored-attempt-in-target-dimension' });
+    needed: 'independent-scored-attempt-in-target-dimension', ...sharedMeta });
   if (row.uncertainty.kind !== 'interval' || row.r_now === undefined || row.effective_evidence === undefined)
     throw new Error('Incomplete known retention output');
   const slice = retentionSlice(input, output.method_version);
@@ -354,6 +472,8 @@ export function freezeCognition(input: RetentionInput, output: CognitionOutput):
     asOfAt: input.window.scheduledAt ?? slice.as_of_at,
     ...(row.stability_days === undefined ? {} : { stabilityDays: row.stability_days }),
     ...(row.crossing_at ? { crossingAt: row.crossing_at } : {}),
+    ...(beliefV2?.control_state ? { controlState: beliefV2.control_state } : {}),
+    ...sharedMeta,
     bucket: { kcId, representation: representation ?? 'unscoped', context: context ?? 'unscoped', method: strategy ?? 'unscoped' },
   });
 }
@@ -373,10 +493,11 @@ export async function evaluateFrozenRetention(method: RetentionMethod | PythonRe
   if (scheduledAt && !(Date.parse(scheduledAt) >= Date.parse(slice.as_of_at)))
     throw new Error('Retention projection predates the frozen forecast cutoff');
   const projected = scheduledAt ? { ...slice, as_of_at: scheduledAt } : slice;
-  const wireSlice = (version === 'cognition@4' || version === 'cognition@6' || version === 'cognition@6.1') && (projected as { schema_version?: string }).schema_version !== 'v2'
+  const projectedExt = projected as { schema_version?: string; concept_graph?: unknown; authorization?: unknown };
+  const wireSlice = (version === 'cognition@6' || version === 'cognition@6.1') && projectedExt.schema_version !== 'v2'
     ? {
-        ...adaptV1SliceToV2(projected, { purpose: ['cognition'], recipient_id: 'retention-shadow', inputs: [] }),
-        ...((projected as { concept_graph?: unknown }).concept_graph ? { concept_graph: (projected as { concept_graph?: unknown }).concept_graph } : {}),
+        ...adaptV1SliceToV2(projected, (projectedExt.authorization as Parameters<typeof adaptV1SliceToV2>[1]) ?? { purpose: ['cognition'], recipient_id: 'retention-shadow', inputs: [] }),
+        ...(projectedExt.concept_graph ? { concept_graph: projectedExt.concept_graph } : {}),
       }
     : projected;
   const result = await derive(wireSlice as ReturnType<typeof retentionSlice>, version);

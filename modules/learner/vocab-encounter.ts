@@ -42,6 +42,10 @@ export type VocabEncounterSchedule = {
   readonly updatedAt: string;
   readonly encounters: number;
   readonly lapseStreak?: number;
+  readonly rLong?: number;
+  readonly rMrr?: number;
+  readonly stabilityDays?: number;
+  readonly crossingAt?: string;
 };
 
 const dayMs = 86_400_000;
@@ -92,37 +96,3 @@ export function vocabEncounterInput(input: unknown): VocabEncounterInput {
   return { ...encounter, requestKey };
 }
 export const vocabEncounterId = (requestKey: string): FactId => factId(stableId('vocab-encounter', requestKey));
-
-const LEVEL_SPACING_DAYS = [1, 2, 5, 14, 30] as const;
-
-/** 从不可变 learner.vocabEncounter 事件确定性投影轻量排程视图（Wave 1 MAN-7 再切 cognition@6.1）。 */
-export function projectVocabEncounterSchedules(
-  encounters: readonly (VocabEncounter & { readonly seq?: number })[],
-): ReadonlyMap<string, VocabEncounterSchedule> {
-  const byKey = new Map<string, (VocabEncounter & { readonly seq?: number })[]>();
-  for (const enc of encounters) {
-    const list = byKey.get(enc.key) ?? [];
-    list.push(enc);
-    byKey.set(enc.key, list);
-  }
-  const map = new Map<string, VocabEncounterSchedule>();
-  for (const [key, list] of byKey) {
-    list.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || (a.seq ?? 0) - (b.seq ?? 0));
-    const last = list[list.length - 1]!;
-    let lapseStreak = 0;
-    for (let i = list.length - 1; i >= 0; i -= 1) {
-      if (list[i]!.signal.outcome === 'correct') break;
-      lapseStreak += 1;
-    }
-    const { outcome, hintUsed, latencyMs, taskMode } = last.signal;
-    const level: VocabEncounterSchedule['level'] = outcome !== 'correct' ? 0
-      : (hintUsed || latencyMs > 8000) ? 1
-        : taskMode === 'transfer' ? 4
-          : taskMode === 'cloze' ? 3 : 2;
-    map.set(key, {
-      key, lang: last.lang, level, dueDay: addDays(last.day, LEVEL_SPACING_DAYS[level]),
-      lastOutcome: outcome, updatedAt: last.createdAt, encounters: list.length, lapseStreak,
-    });
-  }
-  return map;
-}

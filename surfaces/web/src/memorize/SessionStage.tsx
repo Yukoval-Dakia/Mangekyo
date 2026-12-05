@@ -299,6 +299,10 @@ export function SessionStage({ session, onExit, fromHref, onNavigate }: {
       </div>}
       {hintText && !hintOpen && !hintUsed && <button type="button" className="text-button recite-hint" onClick={() => { session.useHint(); setHintOpen(true); }}>看提示</button>}
       {(hintOpen || hintUsed) && hintText && <p className="recite-hint-text" role="note">提示：<FormulaText text={hintText} /></p>}
+      {session.stoppingLine?.stopRecommended && <p role="status" className="recite-hint-text">
+        {session.stoppingLine.headline}{' '}
+        <button type="button" className="text-button" onClick={onExit}>先收尾休息</button>
+      </p>}
       {reportError && <p role="alert" className="recite-error">{reportError} <button type="button" className="text-button" onClick={session.retryReports}>重试保存</button></p>}
     </div>
   </section>;

@@ -23,6 +23,8 @@ describe('memory-engine local STEM embedding client', () => {
       fetchImpl: (async (_url, init) => {
         const body = JSON.parse(String(init?.body));
         expect(body.input_type).toBe('query');
+        expect(body.input).toContain('Instruct:');
+        expect(body.input).toContain('Query: 等价无穷小替换');
         return new Response(JSON.stringify({ model: 'mangekyo-stem-embed-v1', data: [{ index: 0, embedding: [3, 4] }] }), { status: 200 });
       }) as typeof fetch,
     });

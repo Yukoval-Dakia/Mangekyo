@@ -22,6 +22,8 @@ export type MemoryItemActions = {
   correct?: MemoryActionSpec;
   forget?: MemoryActionSpec;
   undo?: MemoryActionSpec;
+  toggleSticky?: MemoryActionSpec;
+  masteredMute?: MemoryActionSpec;
 };
 
 export type MemoryBasisEntry =
@@ -58,9 +60,38 @@ export type MemoryHypothesisItem = {
   kind: string;
   status: string;
   text: string;
+  sticky?: boolean;
+  conclusionTier?: 'explicit' | 'deductive' | 'inductive' | 'contradiction';
+  cognitiveState?: string;
+  provenanceLabel?: string;
+  sourceIds?: readonly string[];
   review: 'supported' | 'contradicted' | 'unresolved' | 'unknown';
   basis: readonly MemoryBasisEntry[];
   actions: MemoryItemActions;
+};
+
+export type GlassBoxRuleItem = MemoryOverviewItem & {
+  provenanceLabel: string;
+  remainingTtlMs: number | null;
+};
+
+export type GlassBoxPlaybookItem = {
+  id: string;
+  rev: number;
+  strategyId: string;
+  steps: readonly string[];
+  counterexamples: readonly string[];
+  status: 'verified' | 'anti_pattern' | 'candidate';
+  rationale: string;
+  provenanceLabel: string;
+  conclusionTier: 'explicit' | 'deductive' | 'inductive' | 'contradiction';
+  held: boolean;
+};
+
+export type GlassBoxLanes = {
+  rules: readonly GlassBoxRuleItem[];
+  growth: readonly MemoryHypothesisItem[];
+  playbooks: readonly GlassBoxPlaybookItem[];
 };
 
 export type CalibrationRecord = {
@@ -167,6 +198,7 @@ export type MemoryOverviewResponse = {
   };
   stickyDirectives: readonly MemoryOverviewItem[];
   hypotheses: readonly MemoryHypothesisItem[];
+  lanes?: GlassBoxLanes | undefined;
   calibration: CalibrationSummary;
   weaknessSummary?: WeaknessAndErrorSummaryView | undefined;
   memoryNetwork?: MemoryNetworkView | undefined;

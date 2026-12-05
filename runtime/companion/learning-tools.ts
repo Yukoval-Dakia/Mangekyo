@@ -1,3 +1,4 @@
+import { queryLearnerModel } from '../../executors/memory-engine/dialectic.ts';
 import { enrichMountArgsWithCalcBindings, persistTurnCalcArtifacts, resolveSavePageWithCalcArtifacts } from '../classroom-workbook/calc-artifacts.ts';
 import type { PersistedCalcArtifact } from '../../executors/teaching/learning-tools.ts';
 import {
@@ -24,7 +25,10 @@ import { confirmExternalSourceRead, createExternalSourceReader, type ExternalSou
 import { questionReceiptsCurrent } from '../knowledge/question-exposure.ts';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { verifyRetentionBases, type RetentionBasis } from '../research/learner-radar.ts';
+import { listMemoryHolds } from '../../modules/companion/memory-keypoints.ts';
+import { retrieveStudioContext } from '../../modules/companion/studio-retrieval.ts';
 import { readLearningSdk } from './learning-sdk.ts';
+import { studioRetrieval } from './memory-gateway.ts';
 import type { openWorkspaceTools } from './workspace-agent.ts';
 
 const scope = { learner: studioLearner };
@@ -124,6 +128,27 @@ export function openLearningTools(options: {
         }
         const mountPayload = enrichMountArgsWithCalcBindings(name === 'manage_activity' ? work : args, calcArtifacts);
         return adapt(await workspace.execute('mount_artifact', mountPayload, step));
+      }
+      if (name === 'query_learner_model') {
+        const question = typeof args.question === 'string' ? args.question.trim() : '';
+        if (!question || question.length > 400) {
+          return toolFailure('invalid_args', '请提供 1–400 字的认知查询问题。', learningToolFallback(name), 'question');
+        }
+        const depth = args.depth === 'deep' || args.depth === 'dialectic' ? 'deep' : 'quick';
+        await priorRead;
+        const result = await studioHost(db).snapshot(async tx => {
+          await authorize(tx);
+          const held = await listMemoryHolds(tx);
+          const ports = studioRetrieval(tx, maySend);
+          let out: Awaited<ReturnType<typeof queryLearnerModel>> | undefined;
+          await retrieveStudioContext(tx, { scene: 'companion_turn', query: question, anchors: [], maxBytes: 4096 }, ports, async (inner, req, driverPorts) => {
+            out = await queryLearnerModel(inner, { question: req.query, depth, anchors: req.anchors }, driverPorts);
+            return { items: [], graph: { nodeCount: 0, edgeCount: 0, capped: false } };
+          }, undefined, new Date(), held);
+          return out!;
+        });
+        for (const w of result.witnesses) options.track({ id: w.id, rev: w.rev, epoch: w.epoch, type: w.type, mode: w.mode ?? 'following' });
+        return { ok: true, data: result };
       }
       if (name === 'read_context') {
         await priorRead;

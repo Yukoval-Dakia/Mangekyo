@@ -38,7 +38,7 @@ export type EmbeddingCoverage = {
 type MissingRow = {
   readonly fact_id: string;
   readonly rev: number;
-  readonly alias_text: string;
+  readonly text_to_embed: string;
 };
 
 export async function readEmbeddingCoverage(
@@ -49,7 +49,7 @@ export async function readEmbeddingCoverage(
   const cfg = resolveLocalEmbeddingConfig(env);
   const [totalRes, modelsRes, activeRes] = await Promise.all([
     db.query<{ total: number }>(
-      `SELECT count(*)::int AS total FROM retrieval_index WHERE learner_id=$1 AND length(btrim(alias_text))>0`,
+      `SELECT count(*)::int AS total FROM retrieval_index WHERE learner_id=$1 AND length(btrim(COALESCE(NULLIF(btrim(embed_text), ''), alias_text)))>0`,
       [learner],
     ),
     db.query<{ model: string; dim: number; count: number }>(
@@ -61,7 +61,7 @@ export async function readEmbeddingCoverage(
         `SELECT count(*)::int AS count
          FROM retrieval_index i
          JOIN retrieval_embeddings e ON (e.learner_id,e.fact_id,e.rev)=(i.learner_id,i.fact_id,i.rev)
-         WHERE i.learner_id=$1 AND length(btrim(i.alias_text))>0 AND e.model=$2 AND ($3::int IS NULL OR e.dim=$3)`,
+         WHERE i.learner_id=$1 AND length(btrim(COALESCE(NULLIF(btrim(i.embed_text), ''), i.alias_text)))>0 AND e.model=$2 AND ($3::int IS NULL OR e.dim=$3)`,
         [learner, cfg.model, cfg.dimensions ?? null],
       )
       : Promise.resolve({ rows: [{ count: 0 }] }),
@@ -102,9 +102,9 @@ export async function syncRetrievalEmbeddings(
   while (indexed < maxItems) {
     const limit = Math.min(batchSize, maxItems - indexed);
     const { rows } = await db.query<MissingRow>(
-      `SELECT i.fact_id, i.rev, i.alias_text
+      `SELECT i.fact_id, i.rev, COALESCE(NULLIF(btrim(i.embed_text), ''), i.alias_text) AS text_to_embed
        FROM retrieval_index i
-       WHERE i.learner_id=$1 AND length(btrim(i.alias_text))>0
+       WHERE i.learner_id=$1 AND length(btrim(COALESCE(NULLIF(btrim(i.embed_text), ''), i.alias_text)))>0
          AND NOT EXISTS (
            SELECT 1 FROM retrieval_embeddings e
            WHERE e.learner_id=i.learner_id AND e.fact_id=i.fact_id AND e.rev=i.rev
@@ -117,7 +117,7 @@ export async function syncRetrievalEmbeddings(
     if (!rows.length) break;
 
     const batch = await embedTextsLocal(
-      rows.map(r => r.alias_text),
+      rows.map(r => r.text_to_embed),
       {
         ...(options?.env ? { env: options.env } : {}),
         ...(options?.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),

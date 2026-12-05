@@ -12,7 +12,6 @@ export function stableId(...parts: string[]): string {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 26).toUpperCase();
 }
 export const studioLearner = learnerId(stableId('studio', 'synthetic-histories-v1'));
-export const memoryId = factId(stableId('companion-memory', studioLearner));
 export const researchSettingsId = factId(stableId('research-settings', studioLearner));
 export function claimUndoToken(command: string, id: string) { return stableId('memory-undo-token', command, id); }
 export const requestCommand = (request: string) => commandId(stableId('submission', request));

@@ -296,7 +296,7 @@ async function collectRecall(
       const { origin, basis: predecessors } = provenance;
       const { evidence, excerpt, start } = recallClaimEvidence(origin);
       const legacy = claim.version === 0;
-      const source = evidence && excerpt ? await openClaimEvidence(tx, evidence, excerpt, start, origin.version === 0) : undefined;
+      const source = evidence && excerpt ? await openClaimEvidence(tx, evidence, excerpt, start) : undefined;
       const region = source && maySend(source) ? resolveClaimRecallRegion(claim, !!options.management, at, requested) : undefined;
       if (!source) {
         if (wantsKeypoints) drop('revoked');

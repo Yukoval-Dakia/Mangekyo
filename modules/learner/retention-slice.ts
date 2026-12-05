@@ -1,4 +1,5 @@
-import type { CanonicalEvidenceSliceV1, EvidenceEventV1, Tick } from '@mangekyo/kernel';
+import type { CanonicalEvidenceSliceV2, ConceptGraphNodeV2, EvidenceEventV1, EvidenceEventV2, Tick } from '@mangekyo/kernel';
+import { buildCanonicalEvidenceSliceV2, type EvidenceSliceAuthorizationV2 } from './evidence-slice-v2.ts';
 import type { RetentionForecast, RetentionObservation, RetentionTarget } from './retention.ts';
 import { evaluateShadowCalibrationPk, type RetentionReplaySummary } from './shadow-calibration-pk.ts';
 
@@ -9,6 +10,8 @@ export type ComparableRetentionRow = {
   readonly concepts: readonly string[];
   readonly recordedAt: Tick;
   readonly duration?: number | undefined;
+  readonly itemModel?: EvidenceEventV2['item_model'];
+  readonly kliProfile?: ConceptGraphNodeV2['kli_profile'];
 };
 
 export type FreezeScopeLike = {
@@ -48,37 +51,58 @@ export function buildRetentionForecastPayload(input: {
   readonly targetDimensions: readonly string[];
   readonly rows: readonly ComparableRetentionRow[];
   readonly method: string;
+  readonly conceptGraph?: CanonicalEvidenceSliceV2['concept_graph'];
+  readonly authorization?: EvidenceSliceAuthorizationV2;
 }): { readonly ok: true; readonly value: {
   readonly target: RetentionTarget;
   readonly window: RetentionForecast['input']['window'];
   readonly observations: RetentionObservation[];
-  readonly canonicalEvidence: CanonicalEvidenceSliceV1;
+  readonly canonicalEvidence: CanonicalEvidenceSliceV2;
   readonly method: string;
 } } | { readonly ok: false; readonly status: 409; readonly message: string } {
   const observations: RetentionObservation[] = [];
-  const events: EvidenceEventV1[] = [];
-  const omissions: NonNullable<CanonicalEvidenceSliceV1['omissions']>[number][] = [];
-  for (const { observation, helpLevel, novelty, concepts, recordedAt, duration } of input.rows) {
+  const events: EvidenceEventV2[] = [];
+  const omissions: NonNullable<CanonicalEvidenceSliceV2['omissions']>[number][] = [];
+  const inferredNodes = new Map<string, ConceptGraphNodeV2>();
+  for (const node of input.conceptGraph?.nodes ?? []) inferredNodes.set(node.kc_id, node);
+  for (const { observation, helpLevel, novelty, concepts, recordedAt, duration, itemModel, kliProfile } of input.rows) {
     if (observation.submittedAt > input.window.requestedAt || BigInt(recordedAt) > BigInt(input.cutoff))
       return { ok: false, status: 409, message: '交卷在预测发起时尚未登记。' };
     if (novelty === 'same') observations.push(observation);
     if (helpLevel === 'unknown') { omissions.push({ ref: observation.submission, reason: 'unwitnessed-independence' }); continue; }
+    for (const kc of concepts) {
+      if (kliProfile && !inferredNodes.has(kc)) inferredNodes.set(kc, { kc_id: kc, kli_profile: kliProfile });
+    }
     const score = observation.result === 'unknown' ? undefined : (observation.scoreNorm ?? (observation.result === 'correct' ? 1 : 0));
+    const attributionStatus: EvidenceEventV2['attribution_status'] = concepts.length === 1
+      ? 'single_kc_fallback'
+      : concepts.length > 1
+        ? 'question_fallback'
+        : 'unknown';
     events.push({
-      ref: observation.submission.id, rev: observation.submission.rev, occurred_at: observation.submittedAt,
+      ref: observation.submission.id, rev: observation.submission.rev,
+      fact_ref: { id: observation.submission.id, rev: observation.submission.rev },
+      occurred_at: observation.submittedAt,
       concept_ids: concepts, item_novelty: novelty, help_level: helpLevel, outcome: observation.result, claim_ids: [],
+      attribution_status: attributionStatus,
       ...(observation.result === 'incorrect' && observation.errorStage !== undefined ? { error_stage: observation.errorStage } : {}),
       ...(score === undefined ? {} : { score_norm: score }),
       ...(duration === undefined ? {} : { effective_duration_ms: duration }),
+      ...(itemModel ? { item_model: itemModel } : {}),
     });
   }
   observations.sort((a, b) => BigInt(a.admittedAt) < BigInt(b.admittedAt) ? -1 : 1);
-  events.sort((a, b) => a.occurred_at.localeCompare(b.occurred_at) || a.ref.localeCompare(b.ref));
-  const canonicalEvidence: CanonicalEvidenceSliceV1 = {
-    clock_watermark: input.snapshotTick, as_of_at: input.window.requestedAt, events, omissions,
+  const conceptGraph = input.conceptGraph || inferredNodes.size > 0
+    ? { nodes: [...inferredNodes.values()], edges: input.conceptGraph?.edges ?? [] }
+    : undefined;
+  const canonicalEvidence = buildCanonicalEvidenceSliceV2({
+    clock_watermark: input.snapshotTick, as_of_at: input.window.requestedAt,
+    authorization: input.authorization ?? { purpose: ['cognition'], recipient_id: 'retention-forecast', inputs: [] },
+    ...(conceptGraph ? { concept_graph: conceptGraph } : {}),
+    events, omissions,
     constraints: { budget_min: null, locks: [], deadlines: [{ ref: input.target.paper.id, at: input.window.through }] },
     candidate_pool: [],
-  };
+  });
   const [kcId] = input.targetDimensions;
   const target = kcId && input.targetDimensions.length === 1 ? { ...input.target, dimensions: { kcId } } : input.target;
   return { ok: true, value: { target, window: input.window, observations, canonicalEvidence, method: input.method } };

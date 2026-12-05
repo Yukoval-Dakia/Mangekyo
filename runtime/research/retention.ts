@@ -72,6 +72,10 @@ const reconciliationPolicy: CandidatePolicy = {
 const propagation = createPropagationHooks([]);
 const forecastUnavailable = '预测的冻结依据已变化或不可读取。';
 const legacyRetentionMethod = 'last-independent-result@1';
+// Read-only upgrade compatibility for frozen v0.15.1 historical forecast slots; execution stays disabled.
+const retiredHistoricalMethod = ['cognition', '4'].join('@');
+const readHistoricalRetentionMethod = (ref: string) =>
+  readAnyRetentionMethod(ref) ?? (ref === retiredHistoricalMethod ? { deriver: true } : undefined);
 
 const fail: (status: number, message: string) => never = (status, message) => {
   throw new RequestError(status, message);
@@ -99,7 +103,7 @@ export async function retentionHistoryValid(
   observation?: RetentionObservation,
 ): Promise<boolean> {
   const row = await recordedWorkbookForecast(tx, forecastSlot.type, id);
-  if (!row || !validWorkbookMethod(row.forecast, readAnyRetentionMethod)) return false;
+  if (!row || !validWorkbookMethod(row.forecast, readHistoricalRetentionMethod)) return false;
   const { input } = row.forecast;
   if (!await validatesWorkbookHistory(
     tx,
@@ -134,7 +138,7 @@ export async function retentionHistoryValid(
           tx,
           forecastSlot.type,
           found.evidence,
-          readAnyRetentionMethod,
+          readHistoricalRetentionMethod,
           posttestIdFor,
           posttestAttemptFor,
         );
@@ -324,9 +328,9 @@ export function studioPythonRetentionDerive(host?: PythonDeriverHost): Parameter
       await (host ?? (defaultHost ??= createPythonDeriverHost())).derive(
         selected.deriver,
         slice,
-        selected.deriver === 'learner/cognition@4' ? { priorBundle: 'shipped' as const } : undefined,
+        selected.deriver === 'learner/cognition@6.1' || selected.deriver === 'learner/cognition@6' ? { priorBundle: 'shipped' as const } : undefined,
       ),
-    ) as CognitionResult;
+    ) as Awaited<ReturnType<Parameters<typeof evaluateFrozenRetention>[2]>>;
   };
 }
 

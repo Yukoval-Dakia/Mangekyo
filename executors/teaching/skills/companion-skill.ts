@@ -151,7 +151,7 @@ export async function executeCompanionTurn<
   slotKey: string; slotType: string; submission: TTurn; learningV1: boolean; memoryTurn?: string; teachingCraft?: TeachingCraftSignals;
   attachment?: { readonly id: string; readonly title: string; readonly text: string; readonly mode?: string };
   settings: ProviderSettings; grants: readonly { readonly id: string; readonly url: string; readonly allowedTools: string[] }[];
-  mcpServers: McpServer[]; memoryId: string; ridingLesson: { title: string; distanceKm: number; movingMinutes: number; stoppedMinutes: number };
+  mcpServers: McpServer[]; memoryId?: string; ridingLesson: { title: string; distanceKm: number; movingMinutes: number; stoppedMinutes: number };
   averageSpeed: (d: number, m: number) => number; onProgress: NonNullable<TeachingDependencies['onProgress']>;
   signal?: AbortSignal;
   onTextDelta?: TeachingDependencies['onTextDelta']; onActivity?: TeachingDependencies['onActivity'];

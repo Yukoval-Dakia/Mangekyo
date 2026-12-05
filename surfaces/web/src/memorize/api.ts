@@ -84,6 +84,14 @@ export function completeMemorize(input: { readonly kind: 'personal' | 'catalog';
   return submitMemorize<{ readonly completed: true }>('/memorize/complete', input);
 }
 
+export type MemorizeStoppingSignal = {
+  readonly stop_recommended: boolean;
+  readonly reason: string;
+  readonly due_count: number;
+  readonly high_uncertainty_count: number;
+  readonly exam_urgent_count: number;
+};
+
 /* Wave E 词书会话：薄封装，全部复用统一 api()（含水印回执校验）。 */
 export function fetchMemorizeSession(input: { readonly plan?: string; readonly deck?: string; readonly day?: string; readonly size?: number }, signal?: AbortSignal) {
   const params = new URLSearchParams({ timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
@@ -91,14 +99,27 @@ export function fetchMemorizeSession(input: { readonly plan?: string; readonly d
   if (input.deck) params.set('deck', input.deck);
   if (input.day) params.set('day', input.day);
   if (input.size) params.set('size', String(input.size));
-  return api<{ readonly cards: readonly SessionCard[]; readonly day: string; readonly source: { readonly kind: string; readonly label: string } }>(
+  return api<{
+    readonly cards: readonly SessionCard[];
+    readonly day: string;
+    readonly source: { readonly kind: string; readonly label: string };
+    readonly stoppingSignal?: MemorizeStoppingSignal;
+  }>(
     `/memorize/session?${params}`, signal === undefined ? {} : { signal });
 }
 export function postVocabEncounter(input: {
   readonly key: string; readonly lang: 'en' | 'zh'; readonly deckId?: string; readonly day: string;
   readonly signal: { readonly outcome: MemorizeOutcome; readonly hintUsed: boolean; readonly latencyMs: number; readonly taskMode: MemorizeTaskMode; readonly sourceOrigin: MemorizeOrigin };
 }, existingRequestId?: string) {
-  return submitMemorize<{ readonly key: string; readonly level: number; readonly dueDay: string }>('/memorize/encounter', input, existingRequestId);
+  return submitMemorize<{
+    readonly key: string;
+    readonly level: number;
+    readonly dueDay: string;
+    readonly lapseStreak?: number;
+    readonly rLong?: number;
+    readonly rMrr?: number;
+    readonly stabilityDays?: number;
+  }>('/memorize/encounter', input, existingRequestId);
 }
 export function previewVocabImport(file: File): Promise<ImportPreview> {
   // multipart 上传不走统一 api() 的 JSON 通道；preview 不写事实、无删除水位绑定。

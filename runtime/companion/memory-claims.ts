@@ -32,15 +32,15 @@ export function openClaimFact(tx: ReadTransaction, id: ClaimRef['id'], callerPur
   return readAvailable(() => createCommandReadContext(tx, callerPurpose).fact(id, { mode: 'following' }));
 }
 
-export async function openClaimEvidence(tx: ReadTransaction, ref: ClaimRef, excerpt: string, start = 0, legacy = false) {
+export async function openClaimEvidence(tx: ReadTransaction, ref: ClaimRef, excerpt: string, start = 0) {
   const fact = await openClaimFact(tx, ref.id);
-  if (!fact || !matchesClaimEvidence(fact, ref, excerpt, start, legacy)) return;
+  if (!fact || !matchesClaimEvidence(fact, ref, excerpt, start)) return;
   return (await readFactOrigin(tx, ref.id, ref.rev))?.author === 'learner' ? fact : undefined;
 }
 
 export async function managedClaimEvidence(tx: ReadTransaction, claim: ReturnType<typeof parseStoredClaim>) {
   if (!claim) return 'unknown';
-  if (claim.version === 0) return claim.source ? (await openClaimEvidence(tx, claim.source, claim.quote, 0, true) ? 'current' : 'unavailable') : 'unknown';
+  if (claim.version === 0) return 'unavailable';
   if (claim.scope.kind === 'object') {
     for (const ref of claim.scope.basis) {
       const object = await openClaimFact(tx, ref.id);

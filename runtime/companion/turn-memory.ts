@@ -1,3 +1,5 @@
+import { embedTextLocal } from '../../executors/memory-engine/embedding-client.ts';
+import { evaluateLinkBeforeCreate } from '../../executors/memory-engine/link-before-create.ts';
 import type { DeliveredToolRange } from '../../executors/teaching/learning-tools.ts';
 import { learningToolError } from '../../executors/teaching/tool-error.ts';
 import type { WorkspaceWriteReceipt } from '../../executors/teaching/workspace-tools.ts';
@@ -8,14 +10,13 @@ import {
   saveBeliefCommand, turnClaimData, turnHypothesisData, turnMemoryAction, validateDirectiveScope,
 } from '../../modules/companion/belief.ts';
 import {
-  applyClaimCommand, claimEvidence, claimId, ClaimInputError, claimRef, editableTurnClaim,
-  editableTurnDirective, structuredClaim,
+  claimEvidence, claimId, ClaimInputError, claimRef, editableTurnDirective, structuredClaim,
 } from '../../modules/companion/claim.ts';
 import { memoryAssertionType } from '../../modules/companion/memory-assertion.ts';
 import { extractDeliveredClaimRefs, mergeDeliveredRanges } from '../../modules/companion/memory-slice.ts';
 import type { ActivityCitation } from '../../modules/companion/understanding.ts';
 import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
-import { purpose, stableId, studioHost, studioModule } from '../host-core/identity.ts';
+import { purpose, stableId, studioHost, studioLearner, studioModule } from '../host-core/identity.ts';
 import { hypothesisIsHead, openObjectiveCitations } from '../host-core/studio-reads.ts';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import type { OpenedCurrentLearningObject } from './current-learning-object.ts';
@@ -62,12 +63,34 @@ export function openTurnMemory(options: {
     read.ranges = mergeDeliveredRanges(read.ranges, [start, end]);
     for (const ref of extractDeliveredClaimRefs(claims, output, read.ranges, read.packet.receipt.sent)) candidates.set(ref.id, ref);
   }
+  const runLinkGuard = async (text: string, factTypes: readonly string[], incomingTier: 'explicit' | 'deductive', sourceIds: readonly string[]) => {
+    const emb = await embedTextLocal(text, { inputType: 'query', task: 'dedup' }).catch(() => undefined);
+    if (!emb) return null;
+    return host.snapshot(tx => evaluateLinkBeforeCreate(tx, {
+      text, factTypes, incomingTier, incomingSourceIds: sourceIds, embedding: emb,
+    })).catch(() => null);
+  };
+  const reinforceSources = async (factIdToReinforce: string, sourceIds: readonly string[]) => {
+    if (!sourceIds.length) return;
+    await db.tx({ learner: studioLearner }, tx => tx.query(
+      `UPDATE retrieval_index SET source_ids = (SELECT ARRAY(SELECT DISTINCT x FROM unnest(COALESCE(source_ids,'{}'::text[]) || $3::text[]) AS x)), last_used_at = now()
+       WHERE learner_id=$1 AND fact_id=$2`,
+      [tx.learner, factIdToReinforce, [...sourceIds]],
+    )).catch(() => undefined);
+  };
   async function stageHypothesis(args: Record<string, unknown>, step: number) {
     const { action, text, supersedes, quote_excerpt } = args, belief = options.belief!;
     const refs = hypothesisRequest(args, currentObject?.root.id, belief.opened);
     const target = action === 'remember' ? undefined : candidates.get(claimId(supersedes));
     if (action !== 'remember' && (target?.type !== memoryAssertionType || hypothesisTargets.has(target.id))) {
       throw new ClaimInputError('先检索本轮可变更的实证假设。');
+    }
+    const linkGuard = !target && typeof text === 'string' && text.trim()
+      ? await runLinkGuard(text.trim(), [memoryAssertionType, 'companion.mistakeCrystal'], 'deductive', refs.map(r => r.id))
+      : null;
+    if (linkGuard?.decision === 'merge' && linkGuard.targetId) {
+      await reinforceSources(linkGuard.targetId, linkGuard.mergedSourceIds ?? refs.map(r => r.id));
+      return;
     }
     const quote = action === 'forget' ? claimEvidence({ id: turn, ...source, ...quoteFromTurn(answer, quote_excerpt) }) : null;
     const previous = await host.snapshot(async tx => {
@@ -94,6 +117,7 @@ export function openTurnMemory(options: {
         ...(currentObject && { object: { id: currentObject.root.id, basis: currentObject.basis } }),
         ...(previous && { previous }),
         supersedes: targetRef(target),
+        ...(linkGuard ? { linkGuard } : {}),
         undoToken: claimUndoToken(turnMemoryKey(turn, true), id),
       }),
     });
@@ -106,28 +130,52 @@ export function openTurnMemory(options: {
         offerManagement(step, packet);
         return packet.context;
       }
-      const explicit = !!options.belief;
-      const { action, hypothesis } = turnMemoryAction(name, args, explicit, pending.length + assertions.length);
+      const { action, hypothesis } = turnMemoryAction(name, args, true, pending.length + assertions.length);
       if (hypothesis) {
+        if (!options.belief) throw new ClaimInputError('本轮未开放实证假设保存。');
         await stageHypothesis(args, step);
         return pendingMemoryReply(action);
       }
       const { excerpt, start } = quoteFromTurn(answer, args.quote_excerpt);
-      const target = directiveTarget(args, candidates, targets);
+      let target = directiveTarget(args, candidates, targets);
       validateDirectiveScope(args.scope, !!currentObject);
-      const previous = target ? await host.snapshot(async tx => {
+      const linkGuard = !target && excerpt
+        ? await runLinkGuard(excerpt, ['companion.claim', 'learner.preference'], 'explicit', [turn])
+        : null;
+      if (linkGuard?.decision === 'merge' && linkGuard.targetId) {
+        await reinforceSources(linkGuard.targetId, linkGuard.mergedSourceIds ?? [turn]);
+        return pendingMemoryReply('remember');
+      }
+      let previous = target ? await host.snapshot(async tx => {
         await options.authorize(tx);
-        const fact = await openClaimFact(tx, claimId(target.id));
-        if (!fact || fact.ref.rev !== target.rev || fact.accessEpoch !== target.epoch) throw new ClaimInputError('目标记忆已变化。');
-        return explicit ? editableTurnDirective(fact.value, args.kind) : editableTurnClaim(fact.value);
+        const fact = await openClaimFact(tx, claimId(target!.id));
+        if (!fact || fact.ref.rev !== target!.rev || fact.accessEpoch !== target!.epoch) throw new ClaimInputError('目标记忆已变化。');
+        return editableTurnDirective(fact.value, args.kind);
       }) : undefined;
+      let autoSupersedes: ReturnType<typeof claimRef> | null = null;
+      if (!target && linkGuard?.decision === 'supersede_win' && linkGuard.targetId) {
+        const resolved = await host.snapshot(async tx => {
+          await options.authorize(tx);
+          const fact = await openClaimFact(tx, claimId(linkGuard.targetId!));
+          if (!fact || fact.type !== 'companion.claim' || targets.has(fact.ref.id)) return null;
+          try {
+            return { previous: editableTurnDirective(fact.value, args.kind), ref: claimRef({ id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch }) };
+          } catch { return null; }
+        }).catch(() => null);
+        if (resolved) {
+          previous = resolved.previous;
+          autoSupersedes = resolved.ref;
+          targets.add(resolved.ref.id);
+        }
+      }
       const data = turnClaimData(args, {
-        explicit,
+        explicit: true,
         now: new Date().toISOString(),
         ...(currentObject && { object: { id: currentObject.root.id, basis: currentObject.basis } }),
         ...(previous && { previous }),
         quote: { id: turn, ...source, excerpt, start },
-        supersedes: targetRef(target),
+        supersedes: autoSupersedes ?? targetRef(target),
+        ...(linkGuard ? { linkGuard } : {}),
       });
       pending.push({ id: factId(stableId('turn-memory-entry', turn, String(step))), data });
       if (target) targets.add(target.id);
@@ -158,9 +206,9 @@ export function openTurnMemory(options: {
         }
       },
     }));
-    const receipt = await handle(options.belief
-      ? { purpose, id: commandId(turnMemoryKey(turn, true)), type: saveBeliefCommand, input: { turn, directives: pending, hypotheses: assertions } }
-      : { purpose, id: commandId(turnMemoryKey(turn, false)), type: applyClaimCommand, input: { entries: pending } });
+    const receipt = await handle({
+      purpose, id: commandId(turnMemoryKey(turn, true)), type: saveBeliefCommand, input: { turn, directives: pending, hypotheses: assertions },
+    });
     const entries = [...pending, ...assertions.map(({ id, data }) => ({ id, data: { action: beliefReceiptAction(data) } }))];
     return entries.flatMap(entry => {
       const written = receipt.wrote.find(ref => ref.id === entry.id);

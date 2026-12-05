@@ -44,6 +44,7 @@ export type AssembleBlockOptions = {
 
 const ALL_SURFACES = Object.keys(SURFACE_BLOCK_MASKS) as readonly ContextSurface[];
 const BLOCK_ORDER: readonly ContextBlockId[] = ['B0', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8', 'B9'];
+const CORE_PROFILE_BLOCKS = new Set<ContextBlockId>(['B0', 'B1', 'B2']);
 
 const OMISSION_LABELS: Readonly<Record<OmissionCause, string>> = {
   held: '已暂不带入',
@@ -171,6 +172,10 @@ export function applySurfaceMask(
       recordOmission('surface_masked', item.blockId, 1, OMISSION_LABELS.surface_masked);
       continue;
     }
+    if (CORE_PROFILE_BLOCKS.has(item.blockId) && item.conclusionTier === 'inductive') {
+      recordOmission('purpose_denied', item.blockId, 1, '核心画像禁止由跨会话归纳直接覆写');
+      continue;
+    }
     const spec = CONTEXT_BLOCK_CATALOG[item.blockId];
     if (spec.holdable && item.factId && options.heldFactIds.has(item.factId)) {
       recordOmission('held', item.blockId, 1, OMISSION_LABELS.held);
@@ -217,15 +222,45 @@ export function applySurfaceMask(
         kept.push(item);
         continue;
       }
-      const line = `- (${item.sourceLabel}) ${item.text}`;
-      const lineTokens = estimateBlockTokens(line);
+      let effectiveItem = item;
+      let line = `- (${item.sourceLabel}) ${item.text}`;
+      let lineTokens = estimateBlockTokens(line);
+      const maxLineBudget = Math.min(blockBudget, remainingTotal) - usedTokens;
+      if (blockId === 'B1' && lineTokens > maxLineBudget && maxLineBudget > 0) {
+        const guardIdx = item.text.lastIndexOf('(仅调表达');
+        const suffix = guardIdx >= 0 ? item.text.slice(guardIdx) : '';
+        const body = guardIdx >= 0 ? item.text.slice(0, guardIdx) : item.text;
+        const noteIdx = body.indexOf('|注:');
+        const baseHead = noteIdx >= 0 ? body.slice(0, noteIdx) : body;
+        const noteBody = noteIdx >= 0 ? [...body.slice(noteIdx + 3)] : [];
+        let fitted: string | null = null;
+        for (let len = noteBody.length - 1; len >= 1; len -= 1) {
+          const candidateText = `${baseHead}|注:${noteBody.slice(0, len).join('')}…${suffix}`;
+          const candidateLine = `- (${item.sourceLabel}) ${candidateText}`;
+          if (estimateBlockTokens(candidateLine) <= maxLineBudget) {
+            fitted = candidateText;
+            break;
+          }
+        }
+        if (!fitted) {
+          const baseOnly = `${baseHead}${suffix}`;
+          if (estimateBlockTokens(`- (${item.sourceLabel}) ${baseOnly}`) <= maxLineBudget) {
+            fitted = baseOnly;
+          }
+        }
+        if (fitted) {
+          effectiveItem = { ...item, text: fitted };
+          line = `- (${item.sourceLabel}) ${fitted}`;
+          lineTokens = estimateBlockTokens(line);
+        }
+      }
       if (usedTokens + lineTokens > blockBudget || usedTokens + lineTokens > remainingTotal) {
         recordOmission('budget', blockId, 1, OMISSION_LABELS.budget);
         continue;
       }
       usedTokens += lineTokens;
       lines.push(line);
-      kept.push(item);
+      kept.push(effectiveItem);
     }
 
     if (!kept.length) continue;

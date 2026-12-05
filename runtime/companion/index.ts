@@ -9,7 +9,6 @@ export * from './memory-claims.ts';
 export * from './memory-gateway.ts';
 export * from './memory-management.ts';
 export * from './memory-network.ts';
-export * from './memory.ts';
 export * from './recall.ts';
 export { registerAllStudioServices, registerCompanionServices } from './register-services.ts';
 export * from './routes.ts';

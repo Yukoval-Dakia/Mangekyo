@@ -1,9 +1,9 @@
-import { factId, type CommandContext, type FactId, type FactSnapshot, type FactWrite, type Revision, type Tick } from '@mangekyo/kernel';
+import { factId, type CommandContext, type ConclusionTier, type FactId, type FactSnapshot, type FactWrite, type Revision, type Tick } from '@mangekyo/kernel';
 
 export const claimType = 'companion.claim';
-export const applyClaimCommand = 'companion.saveTurnMemory';
 export const manageClaimCommand = 'companion.manageMemory';
 export const undoClaimCommand = 'companion.undoMemory';
+export const STATE_CLAIM_MAX_TTL_MS = 24 * 60 * 60 * 1000;
 export class ClaimInputError extends Error {}
 
 export function claimRecord(value: unknown): Record<string, unknown> {
@@ -91,12 +91,28 @@ export function structuredClaim(input: unknown) {
     throw new ClaimInputError('拒绝须作为主权规则保存。');
   const refusal = category === 'refusal' ? refusalBoundary(value.refusal) : undefined;
   const managedAt = origin === 'learner' && action !== 'remember' ? claimExpiry(value.managed_at) : null;
+  const sticky = typeof value.sticky === 'boolean' ? value.sticky : origin === 'learner' || action !== 'remember';
+  const conclusionTier = value.conclusion_tier === 'explicit' || value.conclusion_tier === 'deductive' ||
+    value.conclusion_tier === 'inductive' || value.conclusion_tier === 'contradiction'
+    ? (value.conclusion_tier as ConclusionTier)
+    : undefined;
+  const sourceIds = Array.isArray(value.source_ids) && value.source_ids.every((s): s is string => typeof s === 'string' && s.trim().length > 0)
+    ? [...new Set(value.source_ids)]
+    : undefined;
   const common = {...(directive && {authority: 'directive' as const}), ...(refusal && {refusal}), version: 1 as const, category, origin, scope: claimScope(value.scope),
-    evidence_refs: value.evidence_refs.map(claimEvidence), supersedes, sticky: origin === 'learner' || action !== 'remember',
+    evidence_refs: value.evidence_refs.map(claimEvidence), supersedes, sticky,
+    ...(conclusionTier ? { conclusion_tier: conclusionTier } : {}),
+    ...(sourceIds?.length ? { source_ids: sourceIds } : {}),
     ...(managedAt ? { managed_at: managedAt } : {})};
   if (action === 'forget') return {...common, action, text: null, valid_until: null} as const;
   const valid_until = claimExpiry(value.valid_until);
-  if (category === 'state' && !valid_until) throw new ClaimInputError('短期状态必须提供明确有效期。');
+  if (category === 'state') {
+    if (!valid_until) throw new ClaimInputError('短期状态必须提供明确有效期（<= 24 小时）。');
+    const nowRef = managedAt ? Date.parse(managedAt) : Date.now();
+    if (Date.parse(valid_until) - nowRef > STATE_CLAIM_MAX_TTL_MS + 60_000) {
+      throw new ClaimInputError('短期状态有效期不能超过 24 小时，禁止泄漏进长期记忆。');
+    }
+  }
   const inputText = claimText(value.text, 600);
   const text = directive && inputText === common.evidence_refs[0]?.excerpt ? inputText : inputText.trim();
   if (directive && origin === 'turn' && text.trim() !== common.evidence_refs[0]?.excerpt.trim())
@@ -118,13 +134,6 @@ export function claimValue(input: unknown) {
   if (value.version !== undefined && value.version !== 0) return structuredClaim(value);
   return {version: 0 as const, quote: claimText(value.quote, 4000), source: legacyRef(value.source),
     supersedes: legacyRef(value.supersedes)};
-}
-
-export function editableTurnClaim(input: unknown) {
-  const claim = claimValue(input);
-  if (claim.version === 0 || claim.sticky || claim.authority === 'directive')
-    throw new ClaimInputError('这条记忆由学习者保留，请在「我 → 记忆」更正或忘掉。');
-  return claim;
 }
 
 export function editableTurnDirective(value: unknown, kind: unknown) {
@@ -173,7 +182,7 @@ export function turnClaimWitness(fact: FactSnapshot) {
   return { rev, accessEpoch: String(BigInt(fact.accessEpoch) - BigInt(fact.ref.rev - rev)) };
 }
 
-export function matchesClaimEvidence(fact: FactSnapshot, ref: ClaimRef, excerpt: string, start: number, legacy = false) {
+export function matchesClaimEvidence(fact: FactSnapshot, ref: ClaimRef, excerpt: string, start: number) {
   if (fact.type !== 'activity.studyTurn' || fact.ref.id !== ref.id) return false;
   const revisions = fact.ref.rev - ref.rev;
   const floor = fact.equivalentSince;
@@ -182,7 +191,7 @@ export function matchesClaimEvidence(fact: FactSnapshot, ref: ClaimRef, excerpt:
   if (!fact.value || typeof fact.value !== 'object' || Array.isArray(fact.value)) return false;
   const {answer, caseId, memoryVersion, workspaceRevision} = claimRecord(fact.value);
   if (caseId !== 'companion' || typeof answer !== 'string') return false;
-  return legacy ? answer === excerpt : memoryVersion === 1 && typeof workspaceRevision === 'string' &&
+  return memoryVersion === 1 && typeof workspaceRevision === 'string' &&
     answer.slice(start, start + excerpt.length) === excerpt;
 }
 
@@ -190,9 +199,10 @@ function allowsTeaching(fact: FactSnapshot) {
   return fact.purpose.includes('teaching') || fact.purpose.includes('all');
 }
 
-export async function writeTurnClaims(ctx: CommandContext, entries: ReturnType<typeof claimInput>, directive = false): Promise<readonly FactWrite[]> {
+export async function writeTurnClaims(ctx: CommandContext, entries: ReturnType<typeof claimInput>): Promise<readonly FactWrite[]> {
   const writes: FactWrite[] = [];
   for (const {id, data} of entries) {
+    if (data.authority !== 'directive') throw new ClaimInputError('对话记忆仅接受主权规则 directive。');
     const evidence = data.evidence_refs[0]!;
     const source = await ctx.read.fact(evidence.id, {mode: 'following'});
     if (!allowsTeaching(source) || !matchesClaimEvidence(source, evidence, evidence.excerpt, evidence.start))
@@ -200,8 +210,7 @@ export async function writeTurnClaims(ctx: CommandContext, entries: ReturnType<t
     if (data.supersedes) {
       const target = await readClaimPredecessor(ctx, data.supersedes);
       if (!allowsTeaching(target)) throw new ClaimInputError('目标记忆不允许教学用途。');
-      const previous = directive ? editableTurnDirective(target.value, data.category) : editableTurnClaim(target.value);
-      if (previous.action === 'forget') throw new ClaimInputError('目标记忆已忘掉。');
+      const previous = editableTurnDirective(target.value, data.category);
       requirePreservedObjectScope(previous.scope, data.scope);
     }
     if (data.scope.kind === 'object') for (const ref of data.scope.basis) {

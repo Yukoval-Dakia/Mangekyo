@@ -34,7 +34,6 @@ import {
   type openRetentionComparison,
 } from '../research/index.ts';
 import type { openMemoryManagement } from './memory-management.ts';
-import type { openMemory } from './memory.ts';
 import { RecallRequestError, type RecallHttp } from './recall.ts';
 import { createCompanionRoutePack } from './routes.ts';
 import type { openStudio } from './sessions.ts';
@@ -50,7 +49,6 @@ export type StudioDeps = {
   takeaways: ReturnType<typeof openTakeaway>;
   practiceAdmission?: ReturnType<typeof openPracticeAdmission>;
   organizer: ReturnType<typeof openOrganizer>;
-  memory: ReturnType<typeof openMemory>;
   memoryManagement: ReturnType<typeof openMemoryManagement>;
   intake: ReturnType<typeof openIntake>;
   capturePapers: ReturnType<typeof openCapturePapers>;
@@ -80,7 +78,7 @@ export function serve(
 ) {
   const transparency = student.transparency ?? openTransparency(db);
   const {
-    externalSources, textbook, relationReview, workbook, takeaways, organizer, memory, memoryManagement,
+    externalSources, textbook, relationReview, workbook, takeaways, organizer, memoryManagement,
     capturePapers, workspace, research, recall, retention, retentionComparison, iqdb, carePause,
   } = student;
 
@@ -127,7 +125,6 @@ export function serve(
       db,
       studio,
       workspace,
-      memory,
       memoryManagement,
       recall,
     }),

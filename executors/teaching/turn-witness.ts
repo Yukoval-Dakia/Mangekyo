@@ -174,8 +174,8 @@ export function createTurnWitnessLedger<
     if (!workspaceBasis?.length && !externalWitnesses.size) return undefined;
     return [...new Map([...externalWitnesses.values(), ...(workspaceBasis ?? [])].map(witness => [proofKey(witness), witness])).values()];
   }
-  function sourceIdsForDigest(workspaceBasis: readonly { id: string }[] | undefined, memoryId: string) {
-    return [...(workspaceBasis ?? []).filter(item => item.id !== memoryId), ...memoryPackets.flatMap(packet => packet.receipt.sent)].map(item => item.id);
+  function sourceIdsForDigest(workspaceBasis: readonly { id: string }[] | undefined, memoryId?: string) {
+    return [...(workspaceBasis ?? []).filter(item => !memoryId || item.id !== memoryId), ...memoryPackets.flatMap(packet => packet.receipt.sent)].map(item => item.id);
   }
   function hasExpiredMemory(nowIso: string) { return memoryPackets.some(item => item.receipt.expiresAt && item.receipt.expiresAt <= nowIso); }
   function buildStepBasis(params: { step: TeachingModelStep; jitReceipt?: Json | undefined; selectionReceipt: readonly JsonObject[]; hasMemorySend: boolean }): JsonObject {

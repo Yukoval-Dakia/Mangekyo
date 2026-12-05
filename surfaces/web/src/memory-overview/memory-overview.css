@@ -380,9 +380,68 @@
     padding: 0 6px;
   }
 
+  .mn-surface-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .mn-surface-matrix {
+    display: grid;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: var(--shape-md);
+    background: var(--surface-container-low);
+  }
+
+  .mn-surface-meta,
+  .mn-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .mn-omission-ledger {
+    margin: 0;
+    padding-left: 18px;
+    font-size: var(--type-body-sm);
+    color: var(--on-surface-variant);
+    display: grid;
+    gap: 4px;
+  }
+
+  .mn-lane-tabs {
+    display: flex;
+    justify-content: flex-start;
+  }
+
+  .mn-playbook-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .mn-playbook-card {
+    display: grid;
+    gap: 8px;
+    padding: 14px 16px;
+  }
+
+  .mn-playbook-steps {
+    margin: 0;
+    padding-left: 18px;
+    font-size: var(--type-body-sm);
+    display: grid;
+    gap: 4px;
+  }
+
   @media (max-width: 840px) {
     .mn-thread-grid,
-    .mn-goals-grid {
+    .mn-goals-grid,
+    .mn-playbook-grid {
       grid-template-columns: minmax(0, 1fr);
     }
 

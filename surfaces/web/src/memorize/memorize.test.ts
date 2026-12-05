@@ -80,3 +80,17 @@ it('背诵主干融合 C: 卡片类型默认回退、安全出处链接、LaTeX 
   expect(citation).toMatchObject({ title: '公式 · $F = ma$', focusLabel: '物理模拟卷 · 第3题' });
   expect(citation.text).toContain('最小反例');
 });
+
+it('MAN-7 离线刷卡快照刷新 0 丢失 + stoppingLine 温和早停', async () => {
+  const { deserializeSessionSnapshot, resolveMemorizeStoppingLine, serializeSessionSnapshot } = await import('./session-model');
+  const cards = [{ key: 'mitigate', head: 'mitigate', lang: 'en' as const, gloss: '减轻', origin: 'personal' as const, mode: 'recognize' as const }];
+  const snap = serializeSessionSnapshot({
+    cards, progress: new Map([['mitigate', { outcome: 'correct', hintUsed: false, requeued: false }]]),
+    index: 0, done: false, day: '2026-12-05', source: { kind: 'today', label: '今日一组' },
+    recentAttempts: [{ correct: false, latencyMs: 600 }, { correct: false, latencyMs: 700 }, { correct: false, latencyMs: 500 }],
+  });
+  const restored = deserializeSessionSnapshot(JSON.parse(JSON.stringify(snap)));
+  expect(restored?.cards[0]?.key).toBe('mitigate');
+  expect(restored?.progress.get('mitigate')?.outcome).toBe('correct');
+  expect(resolveMemorizeStoppingLine(undefined, restored?.recentAttempts)).toMatchObject({ stopRecommended: true, fatigueEarlyStop: true, reason: 'fatigue_early_stop' });
+});

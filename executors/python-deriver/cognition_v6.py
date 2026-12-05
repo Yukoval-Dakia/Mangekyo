@@ -21,39 +21,44 @@ from cognition_primitives import (
     EPS,
     ERROR_LOSS,
     FIRE_MAX_PATH_WEIGHT,
+    FIRE_MIN_DURATION_MS,
+    FIRE_SPEED_GATE_MS,
     FIRE_THETA_GATE,
     GH_NODES,
     GH_WEIGHTS,
     INIT_S_SHORT,
     KLI_COSTS,
+    KNOWLEDGE_FORMS,
     MAX_STABILITY_DAYS,
     MIN_STABILITY_DAYS,
     NOVELTY,
+    REFERENCE_PEEK_FIRE_MULT,
+    RHO_GRAPH,
+    RT_FLUENCY_REF_MS,
     TAU_ENC_DAYS,
     TAU_PROBE_SQ,
     _build_encompassing_closure,
+    _build_reverse_encompassing_closure,
     _clamp,
+    _clamp_item_model,
+    _confidence_weight,
     _days_to_iso,
+    _extract_observations,
     _gh_predict,
+    _parse_graph,
     _sigmoid,
     _stability_transition,
     _ts_to_days,
     _unit_recall_gain,
     anchored_long_retention,
     compute_crossing,
+    compute_exam_targeted_mrr,
     compute_exam_urgency_fast,
     compute_ssp_mmc_mrr,
     dual_track_retention,
     entropy,
+    resolve_fsrs6_w20,
     unknown,
-)
-from cognition_v4 import (
-    KNOWLEDGE_FORMS,
-    RHO_GRAPH,
-    _clamp_item_model,
-    _confidence_weight,
-    _extract_observations,
-    _parse_graph,
 )
 from priors_v4 import KLI_PROFILES, load_prior_bundle, load_shipped_prior_bundle, prior_bundle_summary
 
@@ -128,11 +133,12 @@ def _predict_physics_item(kc_links, item_model, is_comp, mu_map, var_map, r_map,
 class CausalCognitiveState:
     """Strictly causal O(1)-per-step Dynamic State-Space EKF-IRT + Dual-Track FSRS-6/7 state."""
 
-    def __init__(self, graph, kli_by_kc, kli_profiles, encompassing_closure, r_mrr_by_kli):
+    def __init__(self, graph, kli_by_kc, kli_profiles, encompassing_closure, reverse_encompassing, r_mrr_by_kli):
         self.graph = graph
         self.kli_by_kc = kli_by_kc
         self.kli_profiles = kli_profiles
         self.encompassing_closure = encompassing_closure
+        self.reverse_encompassing = reverse_encompassing
         self.r_mrr_by_kli = r_mrr_by_kli
 
         # Irreducible 4 per-KC scalars + lightweight observables
@@ -149,6 +155,11 @@ class CausalCognitiveState:
         self.kc_ewma_fast = {}
         self.error_stage_counts = defaultdict(lambda: defaultdict(int))
         self.direct_observed = set()
+        self.same_day_passes = defaultdict(int)
+        self.s_long_day_start = {}
+        self.lapse_streak = defaultdict(int)
+        self.active_hc_error_kcs = set()
+        self.hc_clear_streak = defaultdict(int)
 
         # Global learner causal intercept
         self.stu_mu = 0.0
@@ -271,6 +282,8 @@ class CausalCognitiveState:
         )
 
         is_miss = y < 0.5 or obs.get("outcome") == "incorrect"
+        is_ref_peek = bool(obs.get("reference_peek"))
+        eff_dur_ms = obs.get("effective_duration_ms")
         err_stage = obs.get("error_stage")
         err_loss = ERROR_LOSS.get(err_stage, 1.0) if is_miss else 1.0
         w_conf = _confidence_weight(obs)
@@ -282,6 +295,8 @@ class CausalCognitiveState:
         err_sig = y - p_phys
         denom_ekf = 1.0 + fsum(pred_var[kc] * j_c * j_c * fisher * phi_eff for kc, j_c in jacs)
         learn_delta = (EKF_LEARN_PASS * w_nov) if y >= 0.5 else EKF_LEARN_FAIL
+        if is_ref_peek and y >= 0.5:
+            learn_delta *= 0.45
 
         # Causal 1D EKF update of global learner ability intercept
         stu_v_p = min(1.5, self.stu_var + STU_Q_STEP)
@@ -292,6 +307,7 @@ class CausalCognitiveState:
         self.stu_var = max(0.06, stu_v_p / stu_denom)
 
         jac_map = dict(jacs)
+        conf = obs.get("confidence")
         for kc, w in kc_links:
             kli = self.kli_by_kc.get(kc, "procedural_fluency")
             prof = self.kli_profiles[kli]
@@ -306,47 +322,113 @@ class CausalCognitiveState:
             info_c = v_p * j_c * j_c * fisher * phi_eff
             k_gain = (v_p * j_c * fisher * phi_eff) / max(EPS, denom_ekf)
             self.prev_mu[kc] = self.mu[kc]
-            self.mu[kc] = _clamp(self.mu[kc] + k_gain * err_sig + learn_delta * w, -5.5, 5.5)
+            ekf_step = (k_gain * max(0.0, err_sig)) if (is_ref_peek and y >= 0.5) else (k_gain * err_sig)
+            self.mu[kc] = _clamp(self.mu[kc] + ekf_step + learn_delta * w, -5.5, 5.5)
             self.var[kc] = _clamp(v_p * (1.0 - info_c / max(EPS, denom_ekf)), EKF_VAR_MIN, EKF_VAR_MAX)
 
-            # Dual-Track FSRS-6/7 stability update
+            # Continuous ln(RT) fluency modulation for declarative memory_discrimination passes
+            # Too-fast (<500ms) or lucky-guess (confidence <= 0.35) passes NEVER get an ln(RT) fluency bonus
+            is_too_fast = eff_dur_ms is not None and eff_dur_ms < FIRE_MIN_DURATION_MS
+            is_lucky_guess = y >= 0.5 and conf is not None and 0.0 <= conf <= 0.35
+            rt_mult = 1.0
+            if y >= 0.5 and kli == "memory_discrimination" and eff_dur_ms is not None and eff_dur_ms > 0.0:
+                if is_too_fast or is_lucky_guess:
+                    rt_mult = 0.65
+                else:
+                    ln_rt_ratio = log(eff_dur_ms / RT_FLUENCY_REF_MS)
+                    rt_mult = _clamp(exp(-0.22 * ln_rt_ratio), 0.55, 1.35)
+
+            # Same-day guard bookkeeping: reset anchor whenever cross-day (>= 0.5d) or first obs
+            if dt_raw is None or dt_raw >= 0.5:
+                self.same_day_passes[kc] = 0
+                self.s_long_day_start[kc] = self.s_long[kc]
+            day_start_s = self.s_long_day_start.get(kc, self.s_long[kc])
+
+            # Dual-Track FSRS-6/7 stability update with same-day guard & reference_peek attenuation
             d_tilde = _sigmoid(-(self.mu[kc] - (prof["mu"] + self.stu_mu)))
             self.s_long[kc], self.s_short[kc] = _stability_transition(
-                self.s_long[kc], self.s_short[kc], dt_raw, r_map[kc], y, w_nov * w_conf, err_loss, w, ALPHA_SPACE_DEFAULT, d_tilde
+                self.s_long[kc], self.s_short[kc], dt_raw, r_map[kc], y,
+                w_nov * w_conf * rt_mult, err_loss, w, ALPHA_SPACE_DEFAULT, d_tilde,
+                same_day_passes=self.same_day_passes[kc],
+                s_long_day_start=day_start_s,
+                reference_peek=is_ref_peek,
             )
+            if dt_raw is not None and dt_raw < 0.5 and y >= 0.5:
+                self.same_day_passes[kc] += 1
+            elif dt_raw is None:
+                self.s_long_day_start[kc] = self.s_long[kc]
+
             self.last_indep_days[kc] = at_days
             self.t_eff[kc] = at_days
             self.direct_observed.add(kc)
 
-            # Lightweight per-KC observables
+            # Lightweight per-KC observables & causal misconception / lapse tracking
             self.kc_n[kc] += 1
             prev_ef = self.kc_ewma_fast.get(kc, 0.5)
             self.kc_ewma_fast[kc] = 0.45 * y + 0.55 * prev_ef
-            if is_miss and err_stage:
-                self.error_stage_counts[kc][err_stage] += 1
+            if is_miss:
+                self.lapse_streak[kc] += 1
+                self.hc_clear_streak[kc] = 0
+                if err_stage:
+                    self.error_stage_counts[kc][err_stage] += 1
+                if conf is not None and conf >= 0.8:
+                    self.active_hc_error_kcs.add(kc)
+            else:
+                self.lapse_streak[kc] = 0
+                if kc in self.active_hc_error_kcs:
+                    self.hc_clear_streak[kc] += 1
+                    if self.hc_clear_streak[kc] >= 2:
+                        self.active_hc_error_kcs.discard(kc)
 
-            # Causal FIRe 2.0 along explicit `encompasses` / verified `subskill_of` edges ONLY
-            if y >= 1.0 - 1e-6 and kc in self.encompassing_closure:
+            # Bidirectional Asymmetric FIRe (1): Upward Failure Penetration along reverse encompassing closure
+            if is_miss and kc in self.reverse_encompassing:
+                for higher_kc, e_path in self.reverse_encompassing[kc]:
+                    if higher_kc not in self.direct_observed:
+                        continue
+                    pen = _clamp(e_path * (1.0 - y) * err_loss * w, 0.0, 0.75)
+                    if pen > 1e-5:
+                        self.var[higher_kc] = _clamp(self.var[higher_kc] + 0.45 * pen, EKF_VAR_MIN, EKF_VAR_MAX)
+                        self.s_long[higher_kc] = max(MIN_STABILITY_DAYS, self.s_long[higher_kc] * (1.0 - 0.35 * pen))
+
+            # Bidirectional Asymmetric FIRe (2): Downward Credit with Speed-Gated, Too-Fast, & Lucky-Guess Blocking
+            speed_gate_ms = FIRE_SPEED_GATE_MS.get(kli, 90_000.0)
+            speed_blocked = eff_dur_ms is not None and (eff_dur_ms > speed_gate_ms or is_too_fast)
+            if (
+                y >= 1.0 - 1e-6
+                and obs.get("fire_eligible_score", True)
+                and not speed_blocked
+                and not is_lucky_guess
+                and kc in self.encompassing_closure
+            ):
                 gate_c = _sigmoid(2.0 * (self.mu[kc] - FIRE_THETA_GATE))
+                peek_fire_mult = REFERENCE_PEEK_FIRE_MULT if is_ref_peek else 1.0
                 for p, e_path in self.encompassing_closure[kc]:
                     if p not in self.kli_by_kc:
                         continue
+                    # Speed-gated & misconception blocking: never clear a weak or misconception-laden prereq
+                    if p in self.active_hc_error_kcs or self.lapse_streak.get(p, 0) >= 2:
+                        continue
+                    _, i_ret_p, _ = self._confusion_interference_dual(p, at_days)
+                    if i_ret_p >= 0.40:
+                        continue
                     p_prof = self.kli_profiles[self.kli_by_kc[p]]
                     th_p = self.mu.get(p, p_prof["mu"] + self.stu_mu)
+                    if p in self.direct_observed and th_p < FIRE_THETA_GATE:
+                        continue
                     gate = gate_c * _sigmoid(2.0 * (th_p - FIRE_THETA_GATE))
                     r_star = self.r_mrr_by_kli[self.kli_by_kc[p]]
                     if p in self.direct_observed and p in self.t_eff:
                         dt_p = max(0.0, at_days - self.t_eff[p])
                         r_p = anchored_long_retention(dt_p, self.s_long[p], p_prof["kappa"], p_prof["gamma"])
                         disc = _clamp((1.0 - r_p) / max(EPS, 1.0 - r_star), 0.0, 1.15)
-                        c_fire = _clamp(e_path * gate * disc * w, 0.0, FIRE_MAX_PATH_WEIGHT)
+                        c_fire = _clamp(e_path * gate * disc * w * peek_fire_mult, 0.0, FIRE_MAX_PATH_WEIGHT)
                         if c_fire > 1e-5:
                             d_p = _sigmoid(-(th_p - (p_prof["mu"] + self.stu_mu)))
                             ug = _unit_recall_gain(self.s_long[p], d_p, r_p, ALPHA_SPACE_DEFAULT)
                             self.s_long[p] = min(MAX_STABILITY_DAYS, self.s_long[p] * (1.0 + c_fire * ug))
                             self.t_eff[p] = self.t_eff[p] + c_fire * max(0.0, at_days - self.t_eff[p])
                     else:
-                        c_prior = _clamp(e_path * gate * w * 0.5, 0.0, FIRE_MAX_PATH_WEIGHT)
+                        c_prior = _clamp(e_path * gate * w * 0.5 * peek_fire_mult, 0.0, FIRE_MAX_PATH_WEIGHT)
                         if c_prior > 1e-5:
                             self.fire_prior_credit[p] = min(MAX_STABILITY_DAYS * 0.25, self.fire_prior_credit[p] + c_prior)
                             rk = (obs["fact_ref"]["id"], obs["fact_ref"]["rev"])
@@ -461,7 +543,12 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
         loaded_prior = load_shipped_prior_bundle()
     else:
         loaded_prior = load_prior_bundle(prior_bundle_path, expected_prior_version)
-    kli_profiles = loaded_prior["kli_profiles"]
+    raw_kli_profiles = loaded_prior["kli_profiles"]
+    # Apply FSRS-6 discipline-specific power-law decay exponent w_20 per KLI profile
+    kli_profiles = {
+        kli: {**raw_kli_profiles[kli], "gamma": resolve_fsrs6_w20(kli, raw_kli_profiles[kli]["gamma"])}
+        for kli in KLI_PROFILES
+    }
     irt_prior = loaded_prior["irt_prior"]
     default_irt = (
         irt_prior["discrimination"]["mean"],
@@ -491,25 +578,29 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
     ]
     clean_indep_obs.sort(key=lambda o: (o["at_days"], o["ev_ref"]))
 
-    r_mrr_by_kli = {
-        kli: compute_ssp_mmc_mrr(kli_profiles[kli]["kappa"], kli_profiles[kli]["gamma"], ALPHA_SPACE_DEFAULT, *KLI_COSTS[kli])
-        for kli in KLI_PROFILES
-    }
-    encompassing = _build_encompassing_closure(slice_data, cyclic_nodes)
-    state = CausalCognitiveState(graph, kli_by_kc, kli_profiles, encompassing, r_mrr_by_kli)
-
-    obs_by_kc = defaultdict(list)
-    for obs in clean_indep_obs:
-        state.update_independent(obs)
-        for kc, _ in obs["kc_links"]:
-            obs_by_kc[kc].append(obs)
-
     raw_horizon = (slice_data.get("constraints") or {}).get("exam_horizon_days")
     exam_horizon = (
         float(raw_horizon)
         if type(raw_horizon) in (int, float) and isfinite(raw_horizon) and raw_horizon > 0.0
         else None
     )
+
+    r_mrr_by_kli = {
+        kli: compute_exam_targeted_mrr(
+            compute_ssp_mmc_mrr(kli_profiles[kli]["kappa"], kli_profiles[kli]["gamma"], ALPHA_SPACE_DEFAULT, *KLI_COSTS[kli]),
+            exam_horizon,
+        )
+        for kli in KLI_PROFILES
+    }
+    encompassing = _build_encompassing_closure(slice_data, cyclic_nodes)
+    reverse_encompassing = _build_reverse_encompassing_closure(encompassing)
+    state = CausalCognitiveState(graph, kli_by_kc, kli_profiles, encompassing, reverse_encompassing, r_mrr_by_kli)
+
+    obs_by_kc = defaultdict(list)
+    for obs in clean_indep_obs:
+        state.update_independent(obs)
+        for kc, _ in obs["kc_links"]:
+            obs_by_kc[kc].append(obs)
 
     observed_kcs = set(state.direct_observed)
     observed_summary = {}
@@ -669,11 +760,17 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
         else:
             micro_response = "fast_lane"
 
+        # 4-Quadrant Non-Drilling env_policy + Dual-Phase Interference
+        is_cramming_quadrant = bool(
+            is_obs and (info["cramming_risk"] or (info["theta"] < 0.2 and info["r_short"] >= 0.75 and info["r_long"] < info["r_mrr"]))
+        )
+        # Dual-phase interference: stagger/space during encoding (i_enc >= 0.25 while r_long low); contrast_pair during retrieval (i_ret >= 0.40 & r_long stable)
+        retrieval_contrast = bool(is_obs and ((info["i_ret"] >= 0.40 and info["r_long"] >= info["r_mrr"] * 0.80) or (info["i_enc"] >= 0.25 and info["r_long"] >= info["r_mrr"])))
         env_policy = {
             "knowledge_form": KNOWLEDGE_FORMS[kli],
             "local_scale": local_scale,
             "micro_response": micro_response,
-            "interleave_mode": "contrast_pair" if (is_obs and info["i_enc"] >= 0.25) else "neutral",
+            "interleave_mode": "contrast_pair" if retrieval_contrast else "neutral",
         }
         if is_obs:
             if info["r_long"] < info["r_mrr"] and info["theta"] >= 0.2:
@@ -691,8 +788,10 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
             env_policy["action"] = "silent"
         elif info["r_long"] < info["r_mrr"] and info["theta"] >= 0.2:
             env_policy["action"] = "retrieval_cue"
-        elif info["i_enc"] >= 0.25 or info["i_ret"] >= 0.4:
+        elif is_cramming_quadrant or info["i_enc"] >= 0.25 or info["i_ret"] >= 0.4:
             env_policy["action"] = "representation_shift"
+            if is_cramming_quadrant:
+                env_policy["representation_shift"] = True
         elif info["theta"] < -0.2:
             env_policy["action"] = "micro_etude"
         else:
@@ -701,29 +800,96 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
         belief["env_policy"] = env_policy
         beliefs_v2.append(belief)
 
+    axis_indep_obs = defaultdict(list)
+    kc_axis_counts = defaultdict(int)
+    for obs in clean_indep_obs:
+        for kc, _ in obs["kc_links"]:
+            if kc not in observed_kcs:
+                continue
+            key = (kc, *obs["axes"], obs["novelty"])
+            if key not in axis_indep_obs:
+                kc_axis_counts[kc] += 1
+            axis_indep_obs[key].append(obs)
+
+    belief_by_kc = {b["kc_id"]: b for b in beliefs_v2}
     state_vector = []
     for key in sorted(extracted["axis_events_seen"].keys(), key=lambda k: tuple(part or "" for part in k)):
         kc, rep, ctx, method, novelty = key
-        if kc in observed_kcs:
+        axis_obs = axis_indep_obs.get(key)
+        belief = belief_by_kc.get(kc)
+        if kc in observed_kcs and axis_obs:
             info = observed_summary[kc]
+            known_refs = []
+            seen_known_refs = set()
+            for o in sorted(axis_obs, key=lambda item: (item["at_days"], item["ev_ref"])):
+                ev_ref = o["ev_ref"]
+                if ev_ref not in seen_known_refs:
+                    seen_known_refs.add(ev_ref)
+                    known_refs.append({"ref": ev_ref[0], "rev": ev_ref[1]})
+            eff_ev = fsum(NOVELTY[o["novelty"]] for o in axis_obs)
+            last_axis_days = max(o["at_days"] for o in axis_obs)
+            p_axis = info["probability"]
+            r_axis = info["r_curve"]
+            low_axis, high_axis = info["interval"]
+            if kc_axis_counts[kc] > 1:
+                # Conservative cross-axis partial pooling (tau_axis = 0.45) + axis-specific elapsed decay
+                prof = kli_profiles[kli_by_kc[kc]]
+                a0, b0, g0, s0 = default_irt
+                prec = 1.0 / (0.45 * 0.45)
+                grad = 0.0
+                hess = prec
+                for o in axis_obs:
+                    a_o, b_o, g_o, s_o = o["item_model"]
+                    sp_o = max(EPS, 1.0 - g_o - s_o)
+                    p_raw = _sigmoid(a_o * (info["theta"] - b_o))
+                    p_o = _clamp(g_o + sp_o * p_raw, 1e-4, 1.0 - 1e-4)
+                    dp = sp_o * a_o * p_raw * (1.0 - p_raw)
+                    w_o = NOVELTY[o["novelty"]]
+                    grad += w_o * (o["y"] - p_o) * dp / max(1e-4, p_o * (1.0 - p_o))
+                    hess += w_o * (dp * dp) / max(1e-4, p_o * (1.0 - p_o))
+                delta_axis = _clamp(grad / max(EPS, hess), -2.5, 2.5)
+                th_axis = _clamp(info["theta"] + delta_axis, -5.5, 5.5)
+                std_axis = sqrt(max(1e-6, info["var"] + (1.0 / max(EPS, hess)) * 0.25))
+                dt_axis = max(0.0, now_days - last_axis_days)
+                r_axis_curve, _, _ = dual_track_retention(
+                    dt_axis, dt_axis, info["stability_days"], state.s_short[kc], prof["kappa"], prof["gamma"], info["i_enc"]
+                )
+                th_eff_axis = th_axis + prof["psi"] * log(r_axis_curve if r_axis_curve > EPS else EPS)
+                p_axis, (low_a, high_a) = _gh_predict(th_eff_axis, std_axis, a0, b0, g0, s0)
+                p_axis = _clamp(p_axis, 1e-4, 1.0 - 1e-4)
+                r_axis = p_axis
+                low_axis = min(low_a, p_axis)
+                high_axis = max(high_a, p_axis)
             state_vector.append({
                 "concept_id": kc, "representation": rep, "context": ctx, "method": method, "item_novelty": novelty,
-                "evidence_refs": [{"ref": o["ev_ref"][0], "rev": o["ev_ref"][1]} for o in obs_by_kc[kc]],
+                "evidence_refs": known_refs,
                 "state": "known",
-                "mastery_prob": round(info["probability"], 6),
-                "r_now": round(info["r_curve"], 6),
-                "last_at": _days_to_iso(state.last_indep_days[kc]),
+                "mastery_prob": round(p_axis, 6),
+                "r_now": round(r_axis, 6),
+                "last_at": _days_to_iso(last_axis_days),
                 "interval_days": list(state.interval_days[kc]),
                 "stability_days": round(info["stability_days"], 6),
-                "difficulty": round(_clamp(1.0 - info["probability"], 0.0, 1.0), 6),
-                "effective_evidence": float(len(obs_by_kc[kc])),
-                "uncertainty": {"kind": "interval", "low": round(info["interval"][0], 6), "high": round(info["interval"][1], 6)},
+                "difficulty": round(_clamp(1.0 - p_axis, 0.0, 1.0), 6),
+                "effective_evidence": round(eff_ev, 6),
+                "uncertainty": {"kind": "interval", "low": round(low_axis, 6), "high": round(high_axis, 6)},
                 **({"crossing_at": info["crossing_at"]} if info["crossing_at"] is not None else {}),
             })
         else:
+            raw_events = extracted["axis_events_seen"][key]
+            refs = []
+            seen_refs = set()
+            for _, ev_ref, _ in sorted(raw_events, key=lambda t: (t[0], t[1])):
+                if ev_ref not in seen_refs:
+                    seen_refs.add(ev_ref)
+                    refs.append({"ref": ev_ref[0], "rev": ev_ref[1]})
+            reason = (
+                belief["reason"]
+                if belief is not None and belief["state"] == "unknown"
+                else "missing-independent-scored-evidence"
+            )
             state_vector.append({
                 "concept_id": kc, "representation": rep, "context": ctx, "method": method, "item_novelty": novelty,
-                "evidence_refs": [], "state": "unknown", "uncertainty": unknown("missing-independent-scored-evidence"),
+                "evidence_refs": refs, "state": "unknown", "uncertainty": unknown(reason),
             })
 
     ranked_probes, ranked_candidates = _compute_ranked_probes(
@@ -743,9 +909,32 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
         if observed_summary[kc]["var"] > TAU_PROBE_SQ or observed_summary[kc]["n_indep"] < 2
     )
     exam_urgent_count = sum(1 for kc in eligible_observed if observed_summary[kc]["exam_urgency"] > 0.0)
-    stop_recommended = bool(eligible_observed and due_count == 0 and high_unc_count == 0 and exam_urgent_count == 0)
+    # Fatigue / rush early-stop detection over recent session observations (<= 30 min)
+    recent_session_obs = [o for o in clean_indep_obs if now_days - o["at_days"] <= (30.0 / 1440.0)]
+    fatigue_early_stop = False
+    if len(recent_session_obs) >= 3:
+        tail3 = recent_session_obs[-3:]
+        rush_wrong = all(
+            o["y"] < 0.5 and o.get("effective_duration_ms") is not None and o["effective_duration_ms"] <= 1_200.0
+            for o in tail3
+        )
+        if rush_wrong:
+            fatigue_early_stop = True
+        elif len(recent_session_obs) >= 4:
+            rt_obs = [o for o in recent_session_obs[-6:] if o.get("effective_duration_ms") is not None and o["effective_duration_ms"] > 0.0]
+            if len(rt_obs) >= 4:
+                mid = len(rt_obs) // 2
+                early_rt = fsum(o["effective_duration_ms"] for o in rt_obs[:mid]) / mid
+                late_rt = fsum(o["effective_duration_ms"] for o in rt_obs[mid:]) / (len(rt_obs) - mid)
+                late_misses = sum(1 for o in rt_obs[mid:] if o["y"] < 0.5)
+                if late_misses >= 2 and early_rt > 0.0 and late_rt >= 1.8 * early_rt:
+                    fatigue_early_stop = True
+
+    stop_recommended = bool(eligible_observed and ((due_count == 0 and high_unc_count == 0 and exam_urgent_count == 0) or fatigue_early_stop))
     if not eligible_observed:
         stop_reason = "no_observed_kcs"
+    elif fatigue_early_stop:
+        stop_reason = "fatigue_early_stop"
     elif stop_recommended:
         stop_reason = "all_clear"
     elif exam_urgent_count > 0:
@@ -762,7 +951,7 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
         "exam_urgent_count": exam_urgent_count,
     }
 
-    # Ported v4 anomaly detection (high-confidence-error grouped by error_stage + concept-graph-cycle)
+    # Unified anomaly detection: high-confidence-error, lucky-guess-check, concept-graph-cycle
     anomalies = []
     for stage, sources in sorted(extracted["anomalies_by_stage"].items(), key=lambda pair: pair[0] or ""):
         sig = {
@@ -773,6 +962,13 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
         if stage:
             sig["error_stage"] = stage
         anomalies.append(sig)
+    if extracted["lucky_guess_refs"]:
+        lg_sources = sorted(extracted["lucky_guess_refs"])
+        anomalies.append({
+            "type": "lucky-guess-check",
+            "refs": sorted({ref for ref, _ in lg_sources}),
+            "evidence_refs": [{"ref": ref, "rev": rev} for ref, rev in lg_sources],
+        })
     if cyclic_nodes:
         anomalies.append({
             "type": "concept-graph-cycle",

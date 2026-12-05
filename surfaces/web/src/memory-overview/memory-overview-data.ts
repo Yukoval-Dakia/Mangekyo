@@ -68,6 +68,8 @@ function normalizeActions(value: unknown): MemoryItemActions {
   if (isActionSpec(value.correct)) actions.correct = value.correct;
   if (isActionSpec(value.forget)) actions.forget = value.forget;
   if (isActionSpec(value.undo)) actions.undo = value.undo;
+  if (isActionSpec(value.toggleSticky)) actions.toggleSticky = value.toggleSticky;
+  if (isActionSpec(value.masteredMute)) actions.masteredMute = value.masteredMute;
   return actions;
 }
 
@@ -102,6 +104,12 @@ function normalizeHypothesis(value: unknown): MemoryHypothesisItem | undefined {
     kind: readNonEmptyString(value.kind, 'learning'),
     status: readNonEmptyString(value.status, 'unknown'),
     text: readNonEmptyString(value.text, '未提供文字说明。'),
+    ...(typeof value.sticky === 'boolean' ? { sticky: value.sticky } : {}),
+    ...(value.conclusionTier === 'explicit' || value.conclusionTier === 'deductive' || value.conclusionTier === 'inductive' || value.conclusionTier === 'contradiction'
+      ? { conclusionTier: value.conclusionTier } : {}),
+    ...(typeof value.cognitiveState === 'string' ? { cognitiveState: value.cognitiveState } : {}),
+    ...(typeof value.provenanceLabel === 'string' ? { provenanceLabel: value.provenanceLabel } : {}),
+    ...(Array.isArray(value.sourceIds) ? { sourceIds: value.sourceIds.filter((s): s is string => typeof s === 'string') } : {}),
     review,
     basis: readArray(value.basis, normalizeBasisEntry),
     actions: normalizeActions(value.actions),
@@ -289,6 +297,37 @@ export function normalizeOverview(value: unknown): MemoryOverviewResponse {
     },
     stickyDirectives: readArray(value.stickyDirectives, normalizeOverviewItem),
     hypotheses: readArray(value.hypotheses, normalizeHypothesis),
+    ...(isRecord(value.lanes) ? {
+      lanes: {
+        rules: readArray(value.lanes.rules, entry => {
+          const item = normalizeOverviewItem(entry);
+          if (!item || !isRecord(entry)) return undefined;
+          return {
+            ...item,
+            provenanceLabel: readNonEmptyString(entry.provenanceLabel, '本人声明'),
+            remainingTtlMs: typeof entry.remainingTtlMs === 'number' && Number.isFinite(entry.remainingTtlMs) ? entry.remainingTtlMs : null,
+          };
+        }),
+        growth: readArray(value.lanes.growth, normalizeHypothesis),
+        playbooks: readArray(value.lanes.playbooks, entry => {
+          if (!isRecord(entry)) return undefined;
+          const id = readNonEmptyString(entry.id);
+          if (!id) return undefined;
+          const status = entry.status === 'verified' || entry.status === 'anti_pattern' ? entry.status : 'candidate';
+          return {
+            id, rev: readSafeInt(entry.rev) ?? 1,
+            strategyId: readNonEmptyString(entry.strategyId, id.slice(0, 8)),
+            steps: Array.isArray(entry.steps) ? entry.steps.filter((s): s is string => typeof s === 'string') : [],
+            counterexamples: Array.isArray(entry.counterexamples) ? entry.counterexamples.filter((s): s is string => typeof s === 'string') : [],
+            status, rationale: readNonEmptyString(entry.rationale, ''),
+            provenanceLabel: readNonEmptyString(entry.provenanceLabel, 'AI 实证推断'),
+            conclusionTier: entry.conclusionTier === 'explicit' || entry.conclusionTier === 'deductive' || entry.conclusionTier === 'inductive' || entry.conclusionTier === 'contradiction'
+              ? entry.conclusionTier : 'deductive',
+            held: readBoolean(entry.held),
+          };
+        }),
+      },
+    } : {}),
     calibration: normalizeCalibration(value.calibration),
     ...(isRecord(value.weaknessSummary) ? { weaknessSummary: value.weaknessSummary as MemoryOverviewResponse['weaknessSummary'] } : {}),
     ...(normalizeNetwork(value.memoryNetwork) ? { memoryNetwork: normalizeNetwork(value.memoryNetwork) } : {}),
@@ -336,6 +375,15 @@ export async function postMemoryHold(id: string, held: boolean): Promise<void> {
     method: 'POST',
     path: `/api/memory/claims/${encodeURIComponent(id)}`,
     body: { action: held ? 'hold' : 'unhold', requestId: requestId() },
+  });
+}
+
+/** Immediate mute for "我已经会了" (0 quiz popups; defers 1-step natural practice check). */
+export async function postMasteredMute(id: string): Promise<void> {
+  await runActionSpec({
+    method: 'POST',
+    path: `/api/memory/claims/${encodeURIComponent(id)}`,
+    body: { action: 'mastered_mute', requestId: requestId() },
   });
 }
 

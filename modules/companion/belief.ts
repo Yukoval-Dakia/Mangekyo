@@ -1,11 +1,10 @@
 import turnFact from '@mangekyo/module-activity/facts/turn';
 import type { StudyObjectWitness } from '@mangekyo/module-activity/facts/current-object';
 import type { FactId, FactSnapshot, Json, ReadContext, ToolError } from '@mangekyo/kernel';
-import { memoryReviewDeriverVersion, reviewMemoryEvidence } from './memory-review.ts';
 import { memoryAssertionType, type memoryAssertion } from './memory-assertion.ts';
 import { activityEvidence } from './activity-evidence.ts';
-import { claimEvidence, claimExpiry, claimId, claimInput, claimType, claimRecord, ClaimInputError, claimText, claimValue, requirePreservedObjectScope, structuredClaim, type ClaimRef } from './claim.ts';
-import { citationExcerpt, extractedUnderstanding, reviewUnderstanding, understandingPresentation, opensCitation, understandingCitation, understandingProjection, type ActivityCitation, type ExtractedUnderstanding } from './understanding.ts';
+import { claimEvidence, claimExpiry, claimId, claimInput, claimType, claimRecord, ClaimInputError, claimText, claimValue, requirePreservedObjectScope, STATE_CLAIM_MAX_TTL_MS, structuredClaim, type ClaimRef } from './claim.ts';
+import { citationExcerpt, extractedUnderstanding, memoryReviewDeriverVersion, reviewMemoryEvidence, reviewUnderstanding, understandingPresentation, opensCitation, understandingCitation, understandingProjection, type ActivityCitation, type ExtractedUnderstanding } from './understanding.ts';
 
 export const saveBeliefCommand = 'companion.saveBelief';
 export const undoHypothesisCommand = 'companion.undoHypothesis';
@@ -120,11 +119,17 @@ export function validateDirectiveScope(scope: unknown, hasObject: boolean) {
     throw new ClaimInputError('本轮未绑定学习对象，不能使用当前对象范围。');
 }
 
+export type TurnLinkGuardOutcome = {
+  readonly decision: 'create' | 'merge' | 'dispute' | 'supersede_win';
+  readonly targetId?: string;
+  readonly mergedSourceIds?: readonly string[];
+};
+
 export function turnClaimData(args: Record<string, unknown>, input: {explicit: boolean; now: string;
   object?: TurnObject; quote: {id: string; rev: number; accessEpoch: string; excerpt: string; start: number};
-  previous?: TurnClaim; supersedes: ClaimRef | null;
+  previous?: TurnClaim; supersedes: ClaimRef | null; linkGuard?: TurnLinkGuardOutcome;
 }) {
-  const {object, now, explicit, quote, previous, supersedes} = input;
+  const {object, now, quote, previous, supersedes, linkGuard} = input;
   const {action, scope, valid_until: expiry} = args;
   const usePrevious = previous && (scope === undefined ||
     (scope === 'current_object' && previous.scope.kind === 'object' && previous.scope.object === object?.id));
@@ -134,9 +139,17 @@ export function turnClaimData(args: Record<string, unknown>, input: {explicit: b
       basis: object.basis.map(({id, rev, epoch}) => ({id, rev, accessEpoch: epoch}))} : {kind: 'unknown'};
   const valid_until = action === 'forget' ? null : expiry === undefined && previous ? previous.valid_until : claimExpiry(expiry);
   if (valid_until && valid_until <= now) throw new ClaimInputError('有效期须晚于当前时刻。');
+  const details = directiveDetails(args, true, quote.excerpt, previous);
+  if (details.category === 'state' && valid_until && Date.parse(valid_until) - Date.parse(now) > STATE_CLAIM_MAX_TTL_MS)
+    throw new ClaimInputError('短期状态有效期不能超过 24 小时。');
+  const effectiveAction = action === 'update' || (action === 'remember' && supersedes) ? 'correct' : action;
+  const conclusionTier = linkGuard?.decision === 'dispute' ? 'contradiction' : 'explicit';
+  const sourceIds = [...new Set([quote.id, ...(linkGuard?.mergedSourceIds ?? []), ...(linkGuard?.targetId ? [linkGuard.targetId] : [])])];
   const data = structuredClaim({
-    action: action === 'update' ? 'correct' : action, ...directiveDetails(args, explicit, quote.excerpt, previous),
+    action: effectiveAction, ...details,
     origin: 'turn', scope: scopeInput, valid_until, evidence_refs: [quote], supersedes,
+    conclusion_tier: conclusionTier,
+    ...(sourceIds.length ? { source_ids: sourceIds } : {}),
   });
   if (previous) requirePreservedObjectScope(previous.scope, data.scope);
   return data;
@@ -144,15 +157,26 @@ export function turnClaimData(args: Record<string, unknown>, input: {explicit: b
 
 export function turnHypothesisData(args: Record<string, unknown>, input: {
   turn: string; object?: {id:string; basis:StudyObjectWitness[]}; refs: readonly ActivityCitation[]; undoToken: string;
-  previous?: ExtractedUnderstanding; supersedes: ClaimRef | null;
+  previous?: ExtractedUnderstanding; supersedes: ClaimRef | null; linkGuard?: TurnLinkGuardOutcome;
 }) {
-  const {turn, object, refs, undoToken, previous, supersedes} = input;
+  const {turn, object, refs, undoToken, previous, supersedes, linkGuard} = input;
   const objectBasis = previous ? previous.belief?.objectBasis
     : args.scope === 'current_object' ? object?.basis : undefined;
+  const refsAll = [...(previous?.evidence_refs ?? []), ...refs];
+  const isDispute = linkGuard?.decision === 'dispute' || refsAll.some(r => r.direction === 'contradict');
+  const conclusionTier = isDispute ? 'contradiction' : 'deductive';
+  const sourceIds = [...new Set([
+    ...refsAll.map(r => r.id),
+    ...(linkGuard?.mergedSourceIds ?? []),
+    ...(linkGuard?.targetId ? [linkGuard.targetId] : []),
+  ])];
   const data = extractedUnderstanding({version: 2, kind: 'observation', ttl: null, sticky: false,
     text: previous?.text ?? args.text,
     scope: previous?.scope ?? (args.scope === 'general' ? {kind: 'general'} : {kind: 'object', object: object?.id}),
-    evidence_refs: [...(previous?.evidence_refs ?? []), ...refs],
+    evidence_refs: refsAll,
+    conclusion_tier: conclusionTier,
+    ...(isDispute ? { cognitive_state: 'disputed' as const } : {}),
+    source_ids: sourceIds,
     undo_token: undoToken, belief: {turn, forgotten: args.action === 'forget', supersedes,
       ...(objectBasis && {objectBasis})},
   });
@@ -256,18 +280,17 @@ export function workbookRecallValue(fact: FactSnapshot, memory: ReturnType<typeo
     }) };
 }
 
-export function turnMemoryAction(name: string, args: Record<string, unknown>, explicit: boolean, count: number) {
-  if (name !== (explicit ? 'save_belief' : 'save_memory')) throw new ClaimInputError('本轮未开放该保存工具。');
+export function turnMemoryAction(name: string, args: Record<string, unknown>, _explicit: boolean, count: number) {
+  if (name !== 'save_belief') throw new ClaimInputError('旧版 save_memory 已退役，请使用 save_belief。');
   const {action, category} = args;
   if (action !== 'remember' && action !== 'update' && action !== 'forget') throw new ClaimInputError('记忆操作无效。');
-  if (explicit && category !== 'directive' && category !== 'hypothesis')
+  if (category !== 'directive' && category !== 'hypothesis')
     throw new ClaimInputError('category 须为 directive 或 hypothesis。');
   if (count >= 12) throw new ClaimInputError('每轮最多保存 12 项 Belief。');
-  if (!explicit || category !== 'hypothesis') {
-    beliefFields(args, ['text', 'scope', 'valid_until', 'quote_excerpt', 'supersedes',
-      ...(explicit ? ['kind', 'goal', 'intent_key', 'reopen_condition'] : [])]);
+  if (category !== 'hypothesis') {
+    beliefFields(args, ['text', 'scope', 'valid_until', 'quote_excerpt', 'supersedes', 'kind', 'goal', 'intent_key', 'reopen_condition']);
   }
-  return {action, hypothesis: explicit && category === 'hypothesis'};
+  return {action, hypothesis: category === 'hypothesis'};
 }
 
 export function memoryRetrieveQuery(args: Record<string, unknown>) {

@@ -1,5 +1,5 @@
 import { isFactUnavailable, listFactIds,
-  type BusWitness, type FactId, type ReadContext, type ReadTransaction, type Revision } from '@mangekyo/kernel';
+  type BusWitness, type CanonicalEvidenceSliceV2, type FactId, type ReadContext, type ReadTransaction, type Revision } from '@mangekyo/kernel';
 import { intakeFactType } from '@mangekyo/module-capture/facts/intake-document';
 import { activityEvidenceSlice } from './evidence-slice.ts';
 import { readConceptAttemptEvidence, type ConceptEvidenceRow } from './concept-evidence.ts';
@@ -58,6 +58,7 @@ export type GraphMasteryEvidenceInput = {
   readonly links: Parameters<typeof readConceptAttemptEvidence>[2]; readonly read: EvidenceRead;
   readonly python: PythonHost; readonly reopen: (refs: readonly BusWitness[]) => Promise<readonly BusWitness[]>;
   readonly isUnavailable: (error: unknown) => boolean; readonly evidence?: ConceptEvidence;
+  readonly conceptGraph?: CanonicalEvidenceSliceV2['concept_graph'];
 };
 
 const href = (question: FactId) => `/materials/records/${question}?ref=${encodeURIComponent(JSON.stringify({
@@ -82,7 +83,7 @@ async function anchorFor(read: EvidenceRead, attempt: ConceptEvidenceRow) {
 
 export function graphMasterySources(input: GraphMasteryEvidenceInput): TextbookMasterySources {
   return {
-    methodVersion: 'cognition@4',
+    methodVersion: 'cognition@6.1',
     async readEvidence(scope: TextbookMasteryScope, conceptIds: readonly string[]) {
       const requested = new Set(conceptIds);
       const qKeys = new Set(input.links.filter(l => requested.has(l.conceptId)).map(l => `${l.questionId}:${l.questionRev}`)), links = input.links.filter(l => qKeys.has(`${l.questionId}:${l.questionRev}`));
@@ -118,8 +119,15 @@ export function graphMasterySources(input: GraphMasteryEvidenceInput): TextbookM
         ...(row.attempt.errorStage !== undefined ? { errorStage: row.attempt.errorStage } : {}),
         ...(row.attempt.criteria?.length ? { criteria: row.attempt.criteria } : {}),
       }));
+      const conceptGraph: CanonicalEvidenceSliceV2['concept_graph'] = input.conceptGraph ?? {
+        nodes: conceptIds.map(kc_id => ({ kc_id, kli_profile: 'procedural_fluency' as const })),
+        edges: [],
+      };
       return {
-        slice: activityEvidenceSlice(scope.clockWatermark, scope.asOf, undefined, observations),
+        slice: activityEvidenceSlice(scope.clockWatermark, scope.asOf, undefined, observations, {
+          conceptGraph,
+          authorization: { purpose: [scope.purpose], recipient_id: scope.recipientId, inputs: [] },
+        }),
         anchors: anchored.map(({anchor}) => anchor),
         completeConceptIds: conceptIds.filter(id => !incomplete.has(id)),
       };

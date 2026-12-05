@@ -1,8 +1,10 @@
-import { createCommandReadContext, factId, listFactIds, readable, readCurrentFactValues, stableId, type ConceptGraphNodeV2, type EvidenceEventV2, type ReadContext, type ReadTransaction, type Revision } from '@mangekyo/kernel';
+import { createCommandReadContext, factId, listFactIds, readable, readCurrentFactValues, stableId, type CanonicalEvidenceSliceV2, type ConceptGraphNodeV2, type EvidenceEventV2, type ReadContext, type ReadTransaction, type Revision, type Tick } from '@mangekyo/kernel';
 import { knowledgeEdgeType } from '@mangekyo/module-content/facts/knowledge-edge';
 import { catalogById, catalogHead, memorizeCatalogs, type Catalog, type CatalogEntry } from '@mangekyo/module-content/facts/memorize-catalog';
 import { vocabDeck, vocabDeckChunkId, vocabDeckType, type VocabDeck, type VocabDeckEntry } from '@mangekyo/module-content/facts/vocab-deck';
-import { projectVocabEncounterSchedules, vocabEncounterType, vocabStudyKey, type MemorizeTaskMode, type SessionRow, type VocabEncounter, type VocabEncounterSchedule } from './vocab-encounter.ts';
+import { buildCanonicalEvidenceSliceV2 } from './evidence-slice-v2.ts';
+import type { CognitionBeliefSummary, CognitionOutput, CognitionStoppingSignal } from './retention.ts';
+import { addDays, vocabEncounterType, vocabStudyKey, type MemorizeTaskMode, type SessionRow, type VocabEncounter, type VocabEncounterSchedule } from './vocab-encounter.ts';
 import { readStudyEntries, readStudyOccurrence, type AnswerReader, type StudyEntry } from './study-mark-read.ts';
 import type { StudyReaders } from './study-mark.ts';
 import { markStudyText, studyKey, studyMark, studyMarkId, studyMarkType, withdrawStudyMark } from './study-mark.ts';
@@ -68,16 +70,24 @@ export async function readDeckCards(tx: ReadTransaction, readers: StudyReaders, 
  * 宿主编排（PRD §5 允许的宿主读取聚合，不登记路由、不碰 SQL）。
  * 注入读取端口与判分端口，把概览、词书队列、单条卡片的形状一次组好。
  */
-export async function readMemorizeOverview(tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, answer: AnswerReader, day: string, limit: number, storage?: ReadContext) {
+export async function readMemorizeOverview(
+  tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, answer: AnswerReader,
+  day: string, limit: number, storage?: ReadContext,
+  options?: { readonly derive?: MemorizeCognitionDerive; readonly asOf?: string },
+) {
   const personal = await readDeckCards(tx, readers, progressRead, answer, day, limit);
   const progress = await Promise.all(memorizeCatalogs.map(catalog => catalogProgress(tx, progressRead, catalog, day)));
-  const decks = storage ? await readVocabDecks(tx, storage) : [];
+  const decks = storage ? await readVocabDecks(tx, storage, options) : [];
   return { day, personal, decks, catalogs: memorizeCatalogs.map((catalog, index) => ({ id: catalog.id, title: catalog.title, language: catalog.language, builtin: true, progress: progress[index] })) };
 }
 
-export async function readMemorizeQueue(tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, answer: AnswerReader, day: string, deckId: string | null, size: number) {
+export async function readMemorizeQueue(
+  tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, answer: AnswerReader,
+  day: string, deckId: string | null, size: number,
+  options?: { readonly derive?: MemorizeCognitionDerive; readonly asOf?: string },
+) {
   const deck = deckId && deckId !== 'personal' ? await readCatalogQueue(tx, readers, progressRead, answer, deckId, day, size) : undefined;
-  const overview = await readMemorizeOverview(tx, readers, progressRead, answer, day, deckId === 'personal' ? size : 8);
+  const overview = await readMemorizeOverview(tx, readers, progressRead, answer, day, deckId === 'personal' ? size : 8, undefined, options);
   return { deck, ...overview };
 }
 
@@ -184,21 +194,142 @@ export function deriveLapseStreaks(
   return streaks;
 }
 
-export async function readVocabEncounterSchedules(tx: ReadTransaction): Promise<ReadonlyMap<string, VocabEncounterSchedule>> {
-  const ids = await listFactIds(tx, { types: [vocabEncounterType], purpose: 'teaching', order: 'created_desc' });
-  if (!ids.length) return new Map();
-  const rows = await readCurrentFactValues(tx, ids);
-  const byId = new Map(rows.map(row => [row.id, row.value as VocabEncounter]));
-  const chronological: (VocabEncounter & { readonly seq: number })[] = [];
-  for (let i = ids.length - 1, seq = 0; i >= 0; i -= 1, seq += 1) {
-    const v = byId.get(ids[i]!);
-    if (v && typeof v.key === 'string' && v.signal && typeof v.createdAt === 'string') chronological.push({ ...v, seq });
+export type MemorizeCognitionDerive = (slice: CanonicalEvidenceSliceV2) => Promise<CognitionOutput | null>;
+
+export function buildMemorizeCognitionSlice(
+  encounters: readonly MemorizeCognitionEncounter[],
+  asOfAt: string,
+  watermark: Tick = '0' as Tick,
+): CanonicalEvidenceSliceV2 {
+  const { events, nodes } = projectMemorizeEvidenceForCognition(encounters);
+  return buildCanonicalEvidenceSliceV2({
+    clock_watermark: watermark,
+    as_of_at: asOfAt,
+    authorization: { purpose: ['teaching'], recipient_id: 'memorize-cognition', inputs: [] },
+    concept_graph: { nodes, edges: [] },
+    events,
+    constraints: { budget_min: null, locks: [], deadlines: [] },
+    candidate_pool: [],
+  });
+}
+
+function cognitionLevelFromBelief(
+  belief: CognitionBeliefSummary | undefined,
+  last: VocabEncounter,
+): VocabEncounterSchedule['level'] {
+  if (last.signal.outcome !== 'correct') return 0;
+  if (!belief || belief.state !== 'observed') {
+    return last.signal.hintUsed ? 0 : 1;
   }
-  return projectVocabEncounterSchedules(chronological);
+  const prob = belief.probability ?? 0.5;
+  const sLong = belief.control_state?.s_long ?? 0;
+  if (prob < 0.45) return 0;
+  if (sLong >= 18 && prob >= 0.85) return 4;
+  if (sLong >= 7 && prob >= 0.75) return 3;
+  if (sLong >= 1.65 && prob >= 0.60) return 2;
+  return 1;
+}
+
+/** 将 cognition@6.1 输出权威投影为词条复习排程（零硬编码间隔）。 */
+export function projectMemorizeSchedulesFromCognition(
+  encounters: readonly MemorizeCognitionEncounter[],
+  cognitionOutput: CognitionOutput | null,
+  asOfDay?: string,
+): { readonly schedules: ReadonlyMap<string, VocabEncounterSchedule>; readonly stoppingSignal?: CognitionStoppingSignal } {
+  const byKey = new Map<string, MemorizeCognitionEncounter[]>();
+  for (const item of encounters) {
+    const list = byKey.get(item.value.key) ?? [];
+    list.push(item);
+    byKey.set(item.value.key, list);
+  }
+  const beliefByKc = new Map<string, CognitionBeliefSummary>();
+  for (const belief of cognitionOutput?.beliefs_v2 ?? []) {
+    beliefByKc.set(belief.kc_id, belief);
+  }
+  const map = new Map<string, VocabEncounterSchedule>();
+  for (const [key, list] of byKey) {
+    list.sort((a, b) => a.value.createdAt.localeCompare(b.value.createdAt) || a.ref.id.localeCompare(b.ref.id));
+    const lastEntry = list[list.length - 1]!;
+    const last = lastEntry.value;
+    let lapseStreak = 0;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (list[i]!.value.signal.outcome === 'correct') break;
+      lapseStreak += 1;
+    }
+    const kcId = lastEntry.conceptId?.trim() || `vocab:${last.lang}:${last.key}`;
+    const belief = beliefByKc.get(kcId);
+    const cs = belief?.state === 'observed' ? belief.control_state : undefined;
+    const level = cognitionLevelFromBelief(belief, last);
+    const today = asOfDay ?? last.day;
+    let dueDay: string;
+    if (cs) {
+      if (cs.r_long < cs.r_mrr) {
+        dueDay = today;
+      } else if (cs.crossing_at) {
+        dueDay = cs.crossing_at.slice(0, 10);
+      } else {
+        dueDay = addDays(last.day, Math.max(1, Math.min(365, Math.round(cs.s_long))));
+      }
+    } else {
+      dueDay = last.signal.outcome === 'correct' && !last.signal.hintUsed ? addDays(last.day, 1) : last.day;
+    }
+    map.set(key, {
+      key,
+      lang: last.lang,
+      level,
+      dueDay,
+      lastOutcome: last.signal.outcome,
+      updatedAt: last.createdAt,
+      encounters: list.length,
+      lapseStreak,
+      ...(cs ? { rLong: cs.r_long, rMrr: cs.r_mrr, stabilityDays: cs.s_long, ...(cs.crossing_at ? { crossingAt: cs.crossing_at } : {}) } : {}),
+    });
+  }
+  return {
+    schedules: map,
+    ...(cognitionOutput?.stopping_signal ? { stoppingSignal: cognitionOutput.stopping_signal } : {}),
+  };
+}
+
+export async function readVocabEncounterScheduleState(
+  tx: ReadTransaction,
+  options?: { readonly derive?: MemorizeCognitionDerive; readonly asOf?: string },
+): Promise<{ readonly schedules: ReadonlyMap<string, VocabEncounterSchedule>; readonly stoppingSignal?: CognitionStoppingSignal }> {
+  const ids = await listFactIds(tx, { types: [vocabEncounterType], purpose: 'teaching', order: 'created_desc' });
+  if (!ids.length) return { schedules: new Map() };
+  const rows = await readCurrentFactValues(tx, ids);
+  const byId = new Map(rows.map(row => [row.id, row]));
+  const encounters: MemorizeCognitionEncounter[] = [];
+  let latestCreatedAt = '';
+  for (let i = ids.length - 1; i >= 0; i -= 1) {
+    const row = byId.get(ids[i]!);
+    const v = row?.value as VocabEncounter | undefined;
+    if (row && v && typeof v.key === 'string' && v.signal && typeof v.createdAt === 'string') {
+      if (v.createdAt > latestCreatedAt) latestCreatedAt = v.createdAt;
+      encounters.push({ ref: { id: row.id, rev: 1 }, value: v });
+    }
+  }
+  if (!encounters.length) return { schedules: new Map() };
+  const asOf = options?.asOf ?? (latestCreatedAt || new Date().toISOString());
+  const effectiveAsOf = latestCreatedAt && asOf < latestCreatedAt ? latestCreatedAt : asOf;
+  const output = options?.derive
+    ? await options.derive(buildMemorizeCognitionSlice(encounters, effectiveAsOf)).catch(() => null)
+    : null;
+  return projectMemorizeSchedulesFromCognition(encounters, output, effectiveAsOf.slice(0, 10));
+}
+
+export async function readVocabEncounterSchedules(
+  tx: ReadTransaction,
+  options?: { readonly derive?: MemorizeCognitionDerive; readonly asOf?: string },
+): Promise<ReadonlyMap<string, VocabEncounterSchedule>> {
+  return (await readVocabEncounterScheduleState(tx, options)).schedules;
 }
 /** 词书列表与客观进度：「已在语境认出 N」= schedule.level ≥ 2 的词条计数，不代表掌握。 */
-export async function readVocabDecks(tx: ReadTransaction, read: ReadContext) {
-  const schedules = await readVocabEncounterSchedules(tx);
+export async function readVocabDecks(
+  tx: ReadTransaction, read: ReadContext,
+  options?: { readonly derive?: MemorizeCognitionDerive; readonly asOf?: string },
+) {
+  const schedules = await readVocabEncounterSchedules(tx, options);
   return (await readVocabDeckBlocks(tx, read)).map(({ id, rev, deck, entries }) => ({
     id, rev, title: deck.title, lang: deck.lang, entryCount: deck.entryCount, mediaCount: deck.mediaCount, enabled: deck.enabled,
     learned: entries.filter(entry => (schedules.get(vocabStudyKey(entry.lang, entry.head))?.level ?? 0) >= 2).length,
@@ -206,8 +337,11 @@ export async function readVocabDecks(tx: ReadTransaction, read: ReadContext) {
   }));
 }
 /** 今日词书编排词池：启用词书词条 + 仍具教学授权的未撤回个人标词（dueDay ≤ day 才算到期）。 */
-export async function readVocabPracticeWords(tx: ReadTransaction, read: ReadContext, day: string) {
-  const schedules = await readVocabEncounterSchedules(tx);
+export async function readVocabPracticeWords(
+  tx: ReadTransaction, read: ReadContext, day: string,
+  options?: { readonly derive?: MemorizeCognitionDerive; readonly asOf?: string },
+) {
+  const schedules = await readVocabEncounterSchedules(tx, options);
   const teach = createCommandReadContext(tx, 'teaching');
   const words: { key: string; head: string; lang: 'en' | 'zh'; origin: 'imported' | 'personal'; dueLevel?: number }[] = [];
   for (const row of await readCurrentFactValues(tx, await listFactIds(tx, { types: [studyMarkType], purpose: 'teaching' }))) {
@@ -235,8 +369,8 @@ export async function readVocabPracticeWords(tx: ReadTransaction, read: ReadCont
 /** 统一会话行读取：personal/内置 catalog id/导入 deckId/无参（个人+启用导入词书）；选卡由宿主用 plan 纯逻辑完成。 */
 export async function readMemorizeSessionRows(
   tx: ReadTransaction, readers: StudyReaders, read: ReadContext, answer: AnswerReader,
-  options: { readonly deckId?: string | null },
-): Promise<{ rows: readonly MemorizeSessionRow[]; schedules: ReadonlyMap<string, MemorizeScheduleWithLapse>; source: { kind: string; label: string } } | undefined> {
+  options: { readonly deckId?: string | null; readonly derive?: MemorizeCognitionDerive; readonly asOf?: string },
+): Promise<{ rows: readonly MemorizeSessionRow[]; schedules: ReadonlyMap<string, MemorizeScheduleWithLapse>; stoppingSignal?: CognitionStoppingSignal; source: { kind: string; label: string } } | undefined> {
   const catalog = catalogById(options.deckId ?? null);
   const blocks = catalog || options.deckId === 'personal' ? [] : (await readVocabDeckBlocks(tx, read)).filter(block => options.deckId ? block.id === options.deckId : block.deck.enabled);
   if (options.deckId && !catalog && options.deckId !== 'personal' && !blocks.length) return undefined;
@@ -282,7 +416,16 @@ export async function readMemorizeSessionRows(
     });
   }
   const label = catalog ? catalog.title : options.deckId === 'personal' ? '个人生词本' : blocks[0]?.deck.title ?? '今日一组';
-  return { rows: [...rows.values()], schedules: await readVocabEncounterSchedules(tx), source: { kind: options.deckId ? 'deck' : 'today', label } };
+  const scheduleState = await readVocabEncounterScheduleState(tx, {
+    ...(options.derive ? { derive: options.derive } : {}),
+    ...(options.asOf ? { asOf: options.asOf } : {}),
+  });
+  return {
+    rows: [...rows.values()],
+    schedules: scheduleState.schedules,
+    ...(scheduleState.stoppingSignal ? { stoppingSignal: scheduleState.stoppingSignal } : {}),
+    source: { kind: options.deckId ? 'deck' : 'today', label },
+  };
 }
 
 export type MemorizeCognitionEncounter = {
@@ -295,7 +438,7 @@ export type MemorizeCognitionProjection = {
   readonly nodes: readonly ConceptGraphNodeV2[];
 };
 
-/** 将背诵 encounter 规范投影为 cognition@4/5 `memory_discrimination` 证据；受助/揭晓严格标 hinted/solution_seen 零污染。 */
+/** 将背诵 encounter 规范投影为 cognition@6.1 `memory_discrimination` 证据（含连续 ln(RT) 时长）；受助/揭晓严格标 hinted/solution_seen 零污染。 */
 export function projectMemorizeEvidenceForCognition(
   encounters: readonly MemorizeCognitionEncounter[],
 ): MemorizeCognitionProjection {

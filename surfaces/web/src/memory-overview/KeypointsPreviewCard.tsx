@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { api } from '../api';
 import { Icon } from '../icons';
 import { handleInternalLinkClick } from '../shared/safe-navigation';
-import { Button, SurfaceCard } from '../ui';
+import { Button, Chip, ConnectedGroup, SurfaceCard } from '../ui';
 import type { MemoryActionSpec, MemoryItemActions, NetworkKeypoint } from './types';
 
 export type KeypointHandlers = {
@@ -10,8 +11,42 @@ export type KeypointHandlers = {
   hypothesisActions: ReadonlyMap<string, MemoryItemActions>;
   onNavigate?: ((href: string) => void) | undefined;
   onToggleHold: (id: string, held: boolean) => Promise<void>;
+  onMasteredMute?: ((id: string) => Promise<void>) | undefined;
+  onToggleSticky?: ((spec: MemoryActionSpec) => Promise<void>) | undefined;
   onCorrect: (spec: MemoryActionSpec, text?: string) => Promise<void>;
   onForget: (spec: MemoryActionSpec, id: string) => Promise<void>;
+};
+
+type SurfaceId = 'copilot' | 'classroom' | 'textbook' | 'today' | 'faculty_orchestrator';
+const PREVIEW_SURFACES: { value: SurfaceId; label: string }[] = [
+  { value: 'copilot', label: '同伴' },
+  { value: 'classroom', label: '课堂' },
+  { value: 'textbook', label: '活教材' },
+  { value: 'today', label: '今天' },
+  { value: 'faculty_orchestrator', label: '后台教研' },
+];
+
+type LiveContextPreview = {
+  surface: string;
+  totalEstimatedTokens: number;
+  staleFallbackUsed?: boolean;
+  blocks: readonly {
+    id: string;
+    estimatedTokens?: number;
+    items?: readonly { text: string; sourceLabel: string; conclusionTier?: string }[];
+    renderedText?: string;
+  }[];
+  omissions: readonly { cause: string; blockId: string; count: number; reason?: string }[];
+};
+
+const OMISSION_CAUSE_LABELS: Record<string, string> = {
+  held: '已暂不带入',
+  turn_only: '仅本轮隐私隔离',
+  save_only: '仅保存未授权教学',
+  purpose_denied: '用途或写隔离拦截',
+  budget: '超出预算裁剪',
+  stale_fallback: '巩固未追平直读原件',
+  surface_masked: '当前学习面屏蔽',
 };
 
 export function KeypointRow({ point, handlers }: { point: NetworkKeypoint; handlers: KeypointHandlers }) {
@@ -78,6 +113,26 @@ export function KeypointRow({ point, handlers }: { point: NetworkKeypoint; handl
       </div>
       {fact && actions && (
         <div className="mn-keypoint-actions">
+          {actions.toggleSticky && handlers.onToggleSticky && (
+            <Button
+              variant="text"
+              size="sm"
+              disabled={busy}
+              onClick={() => void run(() => handlers.onToggleSticky!(actions.toggleSticky!))}
+            >
+              {actions.toggleSticky.body.sticky ? '🔒 锁定' : '🔓 解锁'}
+            </Button>
+          )}
+          {point.topic === 'misconception' && handlers.onMasteredMute && !held && (
+            <Button
+              variant="text"
+              size="sm"
+              disabled={busy}
+              onClick={() => void run(() => handlers.onMasteredMute!(fact.id))}
+            >
+              我已经会了
+            </Button>
+          )}
           <Button
             variant="text"
             size="sm"
@@ -85,7 +140,7 @@ export function KeypointRow({ point, handlers }: { point: NetworkKeypoint; handl
             aria-pressed={held}
             onClick={() => void run(() => handlers.onToggleHold(fact.id, !held))}
           >
-            {held ? '恢复带入' : '暂不带入'}
+            {held ? '恢复带入' : '🚫 暂不带入'}
           </Button>
           {actions?.correct && (
             <Button
@@ -94,7 +149,7 @@ export function KeypointRow({ point, handlers }: { point: NetworkKeypoint; handl
               disabled={busy}
               onClick={() => { setText(point.text); setError(''); setEditing(true); }}
             >
-              更正
+              修改
             </Button>
           )}
           {actions?.forget && (
@@ -105,7 +160,7 @@ export function KeypointRow({ point, handlers }: { point: NetworkKeypoint; handl
               disabled={busy}
               onClick={() => void run(() => handlers.onForget(actions.forget!, fact.id))}
             >
-              遗忘
+              记错了
             </Button>
           )}
         </div>
@@ -125,6 +180,18 @@ export function KeypointsPreviewCard({
   expanded: boolean;
   onExpand: () => void;
 } & KeypointHandlers) {
+  const [surface, setSurface] = useState<SurfaceId>('copilot');
+  const [livePreview, setLivePreview] = useState<LiveContextPreview | null>(null);
+  const [omissionsOpen, setOmissionsOpen] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api<LiveContextPreview>(`/me/context-preview?surface=${surface}`, { signal: controller.signal, cache: 'no-store' })
+      .then(data => { if (!controller.signal.aborted) setLivePreview(data); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [surface, keypoints.length, handlers.heldIds.size]);
+
   const hard = keypoints.filter(point => point.lane === 'hard');
   const soft = keypoints.filter(point => point.lane === 'soft');
   const visible = [...hard, ...soft].slice(0, 2);
@@ -159,9 +226,52 @@ export function KeypointsPreviewCard({
 
   return (
     <SurfaceCard as="section" className="mn-preview" aria-labelledby="mn-preview-title">
-      <div className="mn-preview-head">
-        <h2 id="mn-preview-title">同伴记住的要点</h2>
+      <div className="mn-preview-head mn-surface-head">
+        <div>
+          <h2 id="mn-preview-title">当前生效画像预览（玻璃盒透视）</h2>
+          <p className="mn-sub">所见即模型所见：切换 5 个学习表面查看实际带入区块与省略说明。</p>
+        </div>
+        <ConnectedGroup
+          role="radiogroup"
+          size="sm"
+          ariaLabel="5 表面生效透视"
+          value={surface}
+          onChange={setSurface}
+          options={PREVIEW_SURFACES}
+        />
       </div>
+
+      {livePreview && (
+        <div className="mn-surface-matrix">
+          <div className="mn-surface-meta">
+            <Chip tone="sage">{livePreview.blocks.length} 个带入区块</Chip>
+            <Chip tone="neutral">约 {livePreview.totalEstimatedTokens} tokens</Chip>
+            {livePreview.staleFallbackUsed && <Chip tone="amber">已触发新鲜原件直读</Chip>}
+            {livePreview.omissions.length > 0 && (
+              <button
+                type="button"
+                className="mn-collapse-toggle"
+                aria-expanded={omissionsOpen}
+                onClick={() => setOmissionsOpen(v => !v)}
+              >
+                <span>本次未带入说明（{livePreview.omissions.reduce((s, o) => s + o.count, 0)} 项）</span>
+                <span className={`mn-chevron ${omissionsOpen ? 'is-open' : ''}`}><Icon name="chevron" /></span>
+              </button>
+            )}
+          </div>
+          {omissionsOpen && livePreview.omissions.length > 0 && (
+            <ul className="mn-omission-ledger" aria-label="本次未带入说明">
+              {livePreview.omissions.map((o, idx) => (
+                <li key={`${o.blockId}-${o.cause}-${idx}`}>
+                  <strong>{o.blockId}</strong> · {OMISSION_CAUSE_LABELS[o.cause] ?? o.cause}（{o.count} 项）
+                  {o.reason ? ` — ${o.reason}` : ''}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
       {lane('必守规则', hard, '还没有设定固定规则。')}
       {lane('按主题参考', soft, '还没有可参考的线索。')}
       {keypoints.length > 2 && (

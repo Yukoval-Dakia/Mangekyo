@@ -28,6 +28,12 @@ export default defineCommand({
       return {action: 'correct-extracted' as const, id: claimId(input.id), expectedRev: expected.rev,
         accessEpoch: expected.accessEpoch, text: claimText(input.text, 600).trim()};
     }
+    if (input.action === 'toggle-sticky') {
+      const expected = claimRef(input);
+      if (typeof input.sticky !== 'boolean') throw new ClaimInputError('锁定状态无效。');
+      return { action: 'toggle-sticky' as const, id: claimId(input.id), expectedRev: expected.rev,
+        accessEpoch: expected.accessEpoch, sticky: input.sticky };
+    }
     return memoryAssertionInput(value);
   } },
   async write(ctx, input): Promise<readonly FactWrite[]> {
@@ -65,6 +71,12 @@ export default defineCommand({
           return [{kind: 'correct', id, expectedRev, data: {...prior, text: input.text, sticky: true}}];
         throw new ClaimInputError('记忆操作无效。');
       }
+      if (input.action === 'toggle-sticky') {
+        if (current.accessEpoch !== input.accessEpoch) throw new ClaimInputError('理解用途已变更。');
+        const prior = extractedUnderstanding(current.value);
+        if (prior.belief?.forgotten) throw new ClaimInputError('假设已撤回。');
+        return [{ kind: 'correct', id, expectedRev, data: { ...prior, sticky: input.sticky } }];
+      }
       if (input.action === 'retract') return [{ kind: 'retract', id, expectedRev }];
       if (input.action === 'teaching') {
         if (input.enabled === current.purpose.includes('teaching')) return [];
@@ -72,16 +84,6 @@ export default defineCommand({
           purpose: input.enabled ? ['storage', 'teaching'] : ['storage'] }];
       }
     }
-    if (input.action !== 'save') throw new Error('管理记忆需要当前版本。');
-    const evidence = [];
-    for (const source of input.data.evidence) {
-      const fact = await ctx.read.fact(source.id, { mode: 'following' });
-      if (fact.type !== 'activity.workbookAttempt' || fact.ref.rev !== source.rev)
-        throw new Error('记忆证据须使用当前原始作答版本。');
-      evidence.push({ ...source, accessEpoch: fact.accessEpoch });
-    }
-    const data = { ...input.data, evidence };
-    return [expectedRev === undefined ? { kind: 'create', id, factType: memoryAssertionType, data }
-      : { kind: 'correct', id, expectedRev, data }];
+    throw new ClaimInputError('旧版 V1 记忆写入已退役，请使用 V2 实证理解。');
   },
 });

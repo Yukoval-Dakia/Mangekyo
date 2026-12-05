@@ -12,6 +12,14 @@ export type Witness = {
   readonly type: string;
   readonly mode?: 'following' | 'pinned';
 };
+export type ConclusionTier = 'explicit' | 'deductive' | 'inductive' | 'contradiction';
+export type CognitiveState = 'active' | 'disputed' | 'resolved' | 'relapse_watch';
+export type StalenessWatermark = {
+  readonly scopeKey: string;
+  readonly consolidatedTick: string;
+  readonly latestRawTick: string;
+  readonly stale: boolean;
+};
 export type Point = {
   readonly lane: 'soft';
   readonly topic: 'misconception' | 'mastery' | 'confusion' | 'attempt' | 'context';
@@ -20,6 +28,8 @@ export type Point = {
   readonly why: string;
   readonly sourceRefs: readonly { id: string; rev: number }[];
   readonly factRef?: { id: string; rev: number };
+  readonly conclusionTier?: ConclusionTier;
+  readonly stale?: boolean;
   readonly priority: number;
   readonly truncated: boolean;
 };

@@ -119,7 +119,7 @@ function summarise(name: string, args: Record<string, unknown>, output: string) 
     case 'save_question': return '提交题面草稿';
     case 'save_edge': case 'save_relation': return '提交有向知识边\n' + output.slice(0, 700);
     case 'retrieve_memory': return '查找已获准的记忆';
-    case 'save_memory': return '登记本轮记忆操作';
+    case 'save_belief': return '登记本轮记忆操作';
     case 'mount_artifact': return artifactMountTrace(output);
     case 'save_workspace': return '保存学习记录 · ' + String(args.title) + '\n' + output.slice(0, 500);
     default: return toolDisplayLabel(name);
@@ -258,7 +258,7 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
 
   const narrowSaves = workspace?.narrowSaves;
   const nativeDefs = workspace ? [...(workspace.presentationOnly ? [] : narrowSaves ? narrowWorkspaceDefinitions : workspaceDefinitions), ...(workspace.presentationTool ? [workspace.presentationTool] : [])] : [];
-  const memDefs = cfg.beliefTools ? [memoryToolDefinitions[0]!, saveBeliefDefinition] : narrowSaves ? memoryToolDefinitions.slice(0, 1) : memoryToolDefinitions;
+  const memDefs = [memoryToolDefinitions[0]!, saveBeliefDefinition];
   const nativeSpecs: ToolSpec[] = nativeDefs.map(d => ({
     name: d.function.name, description: d.function.description, parameters: d.function.parameters, journaled: false,
     access: workspace?.executeRead && parallelReadOnlyWorkspace.has(d.function.name) ? 'read' : 'serial',
@@ -363,7 +363,7 @@ export function buildCompanionTurnMessages(
     ...(unified ? [{ role: 'system' as const, content: '需要历史依据时用 search_learning，再用 open_learning 打开版本并引用原答和帮助条件。依据不足用 read_context 按任务查询。学习者明确表达记住、更正或撤回时用 save_belief。工具使用要精炼：save_belief、save_page、search_learning、open_learning、read_context、find_tools 都是本轮常驻工具，优先直接调用；连续两次 find_tools 找不到立即用已开放工具答复。' }] : []),
     ...(workspace || dependencies.memoryTools || unified ? [{ role: 'system' as const, content: companionToolDiscipline }] : [{ role: 'system' as const, content: '本轮未挂载任何长期记忆或教材写入工具。绝不能声称「已记住」「已保存进长期记忆」「已建笔记」或「会记住」；请诚实说明当前未开启工作区记忆写入权限，这次约定只在当前对话有效，并指引其前往「我」→ 数据自主/设置开启。' }]),
     ...(dependencies.learningTools?.definitions.mount_artifact || workspace?.presentationTool ? [{ role: 'system' as const, content: companionGenerativeUiGuidance }] : []),
-    ...(!unified && dependencies.memoryTools ? [{ role: 'system' as const, content: dependencies.beliefTools ? '明确的记住、更正、遗忘或拒绝用 save_belief(category=directive)，逐字引用本轮原话；实证假设用 category=hypothesis。' : '从最后一条学生消息识别持久偏好、明确状态及自然表达的记住、更新或遗忘意图，调用 save_memory。' }] : []),
+    ...(!unified && dependencies.memoryTools ? [{ role: 'system' as const, content: '明确的记住、更正、遗忘或拒绝用 save_belief(category=directive)，逐字引用本轮原话；实证假设用 category=hypothesis。' }] : []),
     ...(dependencies.historyNotice ? [{ role: 'system' as const, content: dependencies.historyNotice, cache: 'dynamic' as const }] : []),
   ];
   const assembledMessages: AgentTurnMessage[] = dependencies.assembledContext

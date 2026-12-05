@@ -11,7 +11,9 @@ import { clientRequest } from '../../modules/capture/request.ts';
 import { readMistakeCrystals } from '../../modules/companion/mistake-crystal-read.ts';
 import { eraseVocabDeckPlan } from '../../modules/learner/memorize-erasure.ts';
 import { extractMemorizeFlowContext, memorizeCard, memorizeDay, memorizeLimit, memorizeMarkReceipt, memorizeUlid, memorizeWriteError, prepareCompletePlan, prepareMarkPlan, prepareVocabEncounterPlan, prepareWithdrawPlan } from '../../modules/learner/memorize-host-prepare.ts';
-import { mergeMistakeMicrocardRows, readMemorizeConfusableMap, readMemorizeOverview, readMemorizeQueue, readMemorizeSessionRows, readVocabEncounterSchedules } from '../../modules/learner/memorize-read.ts';
+import { createPythonDeriverHost, type PythonDeriverHost } from '../../executors/python-deriver/host.ts';
+import type { CognitionOutput } from '../../modules/learner/retention.ts';
+import { mergeMistakeMicrocardRows, readMemorizeConfusableMap, readMemorizeOverview, readMemorizeQueue, readMemorizeSessionRows, readVocabEncounterSchedules, type MemorizeCognitionDerive } from '../../modules/learner/memorize-read.ts';
 import { markStudyText, withdrawStudyMark, type StudyReaders } from '../../modules/learner/study-mark.ts';
 import { projectFaultMicrocardDrips } from '../../modules/plan/asymmetric-recipe.ts';
 import { planRule, planRuleType, revokedDripIdsFromRules, type PlanRule } from '../../modules/plan/rules.ts';
@@ -28,8 +30,15 @@ const fail = (status: number, message: string) => new RequestError(status, messa
 const missing = (error: unknown) => { if (isFactNotFound(error)) return undefined; throw error; };
 const asImportError = (error: unknown): never => { const failure = vocabImportFailure(error); throw failure ? fail(failure.status, failure.message) : error; };
 
-export function openMemorize(db: Db, hooks: CommandHooks = createStudioCommandHooks()) {
+let sharedMemorizePythonHost: PythonDeriverHost | undefined;
+
+export function openMemorize(db: Db, hooks: CommandHooks = createStudioCommandHooks(), pythonHost?: PythonDeriverHost) {
   const host = studioHost(db), modules = async () => [await studioModule('learner'), await studioModule('content')];
+  const deriveMemorizeCognition: MemorizeCognitionDerive = async slice => {
+    const worker = pythonHost ?? (sharedMemorizePythonHost ??= createPythonDeriverHost());
+    const result = await worker.derive('learner/cognition@6.1', slice, { priorBundle: 'shipped' });
+    return result.kind === 'ok' && result.outcome.kind === 'value' ? result.outcome.value as CognitionOutput : null;
+  };
   const stagingRoot = resolveIntakeDataDir() + '/vocab-staging';
   scheduleVocabStagingSweep(stagingRoot);
   const owner = async () => `studio:${await workerStorage(db)}`;
@@ -56,11 +65,20 @@ export function openMemorize(db: Db, hooks: CommandHooks = createStudioCommandHo
   });
   const card = (id: string) => host.snapshot(tx => memorizeCard(tx, readers(tx), answerOf(tx), id, fail));
   const dayOf = (params: URLSearchParams) => memorizeDay(todaySettings, params, fail);
-  const overview = (params: URLSearchParams) => host.snapshot(tx => readMemorizeOverview(tx, readers(tx), host.read(tx, purpose), answerOf(tx), dayOf(params), memorizeLimit(params.get('limit'), 8, fail), host.read(tx, 'storage')));
-  const queue = (params: URLSearchParams) => host.snapshot(tx => readMemorizeQueue(tx, readers(tx), host.read(tx, purpose), answerOf(tx), dayOf(params), params.get('deck'), memorizeLimit(params.get('size'), 20, fail)));
+  const overview = (params: URLSearchParams) => host.snapshot(tx => readMemorizeOverview(
+    tx, readers(tx), host.read(tx, purpose), answerOf(tx), dayOf(params), memorizeLimit(params.get('limit'), 8, fail),
+    host.read(tx, 'storage'), { derive: deriveMemorizeCognition, asOf: new Date().toISOString() },
+  ));
+  const queue = (params: URLSearchParams) => host.snapshot(tx => readMemorizeQueue(
+    tx, readers(tx), host.read(tx, purpose), answerOf(tx), dayOf(params), params.get('deck'),
+    memorizeLimit(params.get('size'), 20, fail), { derive: deriveMemorizeCognition, asOf: new Date().toISOString() },
+  ));
   const session = (params: URLSearchParams) => host.snapshot(async tx => {
     const day = dayOf(params), deckId = params.get('deck'), teach = host.read(tx, purpose);
-    const found = await readMemorizeSessionRows(tx, readers(tx), host.read(tx, 'storage'), answerOf(tx), { deckId });
+    const asOf = new Date().toISOString();
+    const found = await readMemorizeSessionRows(tx, readers(tx), host.read(tx, 'storage'), answerOf(tx), {
+      deckId, derive: deriveMemorizeCognition, asOf,
+    });
     if (!found) throw fail(404, '这本词书不存在或已删除。');
     const confusableMap = await readMemorizeConfusableMap(tx, teach);
     let rows = found.rows;
@@ -81,13 +99,26 @@ export function openMemorize(db: Db, hooks: CommandHooks = createStudioCommandHo
         crystals: crystals.map(({ fact, value }) => ({ id: fact.ref.id, conceptId: value.conceptId, patternKey: value.patternKey, rule: value.rule, sourceIds: value.sourceRefs.map(r => r.id) })),
       });
     }
-    return { cards: composeMemorizeSession(rows, found.schedules, day, memorizeLimit(params.get('size'), 8, fail), { confusableMap }), day, source: found.source };
+    return {
+      cards: composeMemorizeSession(rows, found.schedules, day, memorizeLimit(params.get('size'), 8, fail), { confusableMap }),
+      day,
+      source: found.source,
+      ...(found.stoppingSignal ? { stoppingSignal: found.stoppingSignal } : {}),
+    };
   });
   const encounter = (input: Record<string, unknown>, watermark?: string) => host.lockedTx(async tx => {
     const plan = prepareVocabEncounterPlan(input, fail);
     if (!(await host.read(tx, purpose).fact(plan.id, { mode: 'following' }).catch(missing))) await run(tx, plan, plan.requestId, watermark);
-    const value = (await readVocabEncounterSchedules(tx)).get(plan.input.key);
-    return { key: plan.input.key, level: value?.level ?? 0, dueDay: value?.dueDay ?? plan.input.day, ...(typeof value?.lapseStreak === 'number' ? { lapseStreak: value.lapseStreak } : {}) };
+    const value = (await readVocabEncounterSchedules(tx, { derive: deriveMemorizeCognition, asOf: plan.input.createdAt })).get(plan.input.key);
+    return {
+      key: plan.input.key,
+      level: value?.level ?? 0,
+      dueDay: value?.dueDay ?? plan.input.day,
+      ...(typeof value?.lapseStreak === 'number' ? { lapseStreak: value.lapseStreak } : {}),
+      ...(typeof value?.rLong === 'number' ? { rLong: value.rLong } : {}),
+      ...(typeof value?.rMrr === 'number' ? { rMrr: value.rMrr } : {}),
+      ...(typeof value?.stabilityDays === 'number' ? { stabilityDays: value.stabilityDays } : {}),
+    };
   });
   const previewImport = async (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => {
     const file = parseMultipartFile(await readBody(req, 50 * 1024 * 1024 + 256 * 1024), String(req.headers['content-type'] ?? ''));

@@ -1,4 +1,5 @@
-import type { ShadowCalibrationPkWire } from '@mangekyo/kernel';
+import type { MasteryBeliefV2, ShadowCalibrationPkWire } from '@mangekyo/kernel';
+import type { CognitionOutput, retentionSlice } from './retention.ts';
 import { summarizeRetentionReplay } from './retention-replay.ts';
 
 export type RetentionReplaySummary = ReturnType<typeof summarizeRetentionReplay>;
@@ -132,20 +133,23 @@ function resolveHardGates(gates: ShadowHardGatesInput | undefined, required: boo
   };
 }
 
-function isCognitionV4MethodRef(ref: { readonly id?: string; readonly version?: string } | string | undefined): boolean {
+function isCognitionTristateMethodRef(ref: { readonly id?: string; readonly version?: string } | string | undefined): boolean {
   if (!ref) return false;
-  if (typeof ref === 'string') return ref === 'cognition@4' || ref === 'learner/cognition@4';
-  return (ref.id === 'cognition' || ref.id === 'learner/cognition') && ref.version === '4';
+  if (typeof ref === 'string') {
+    return /^(?:learner\/)?cognition@[46](?:\.\d+)?$/.test(ref);
+  }
+  return (ref.id === 'cognition' || ref.id === 'learner/cognition') &&
+    (ref.version === '6.1' || ref.version === '6' || ref.version === '4');
 }
 
-function isCognitionV4Summary(summary: RetentionReplaySummary): boolean {
+function isCognitionTristateSummary(summary: RetentionReplaySummary): boolean {
   const meta = summary as RetentionReplaySummary & {
     readonly method?: { readonly id?: string; readonly version?: string } | string;
     readonly shadowMethod?: string;
     readonly shadowMethods?: readonly { readonly id?: string; readonly version?: string }[];
   };
-  if (isCognitionV4MethodRef(meta.shadowMethod) || isCognitionV4MethodRef(meta.method)) return true;
-  return Array.isArray(meta.shadowMethods) && meta.shadowMethods.some(isCognitionV4MethodRef);
+  if (isCognitionTristateMethodRef(meta.shadowMethod) || isCognitionTristateMethodRef(meta.method)) return true;
+  return Array.isArray(meta.shadowMethods) && meta.shadowMethods.some(isCognitionTristateMethodRef);
 }
 
 function scorecard(summary: RetentionReplaySummary["recorded"]): ShadowModelScorecard {
@@ -197,7 +201,7 @@ function calibrationCurve(summary: RetentionReplaySummary): readonly Calibration
 export function evaluateShadowCalibrationPk(replaySummary: RetentionReplaySummary,
   thresholds?: ShadowPromotionThresholds, hardGates?: ShadowHardGatesInput): ShadowCalibrationPkReport {
   const resolved = resolveThresholds(thresholds);
-  const hardGatesRequired = resolved.requireHardGates || isCognitionV4Summary(replaySummary);
+  const hardGatesRequired = resolved.requireHardGates || isCognitionTristateSummary(replaySummary);
   const { gates: resolvedGates, missing: missingHardGates } = resolveHardGates(hardGates, hardGatesRequired);
   const hardGatePassed = missingHardGates.length === 0 && resolvedGates.tristateMislabelCount === 0 &&
     resolvedGates.assistedContaminationCount === 0 && resolvedGates.f37DriftCount === 0;
@@ -297,4 +301,117 @@ export function evaluateShadowCalibrationPk(replaySummary: RetentionReplaySummar
 export function evaluateShadowCalibrationPkFromCases(cases: RetentionReplayCases,
   thresholds?: ShadowPromotionThresholds, hardGates?: ShadowHardGatesInput): ShadowCalibrationPkReport {
   return evaluateShadowCalibrationPk(summarizeRetentionReplay(cases), thresholds, hardGates);
+}
+
+export type PriorBundleSummary = {
+  readonly version: string;
+  readonly status: 'verified_file' | 'builtin_safe' | 'fallback_builtin_safe';
+  readonly content_hash?: string;
+  readonly fallback_reason?: string;
+};
+
+export type TristateInvariantCheck = {
+  readonly ok: boolean;
+  readonly mislabeledKcIds: readonly string[];
+};
+
+export type CognitionHardGateResult = CognitionOutput & {
+  readonly beliefs_v2?: readonly MasteryBeliefV2[];
+};
+
+export type CognitionHardGateDerive = (
+  slice: ReturnType<typeof retentionSlice>,
+  version: string,
+) => Promise<CognitionHardGateResult>;
+
+/**
+ * Verifies the tristate projection iron rule: no KC whose `beliefs_v2` state is
+ * `prior_belief` or `unknown` may ever appear as `state: 'known'` in `state_vector`.
+ */
+export function assertCognitionTristateInvariant(result: CognitionHardGateResult): TristateInvariantCheck {
+  const stateByKc = new Map<string, MasteryBeliefV2['state']>();
+  for (const belief of result.beliefs_v2 ?? []) {
+    stateByKc.set(belief.kc_id, belief.state);
+  }
+  const mislabeled = new Set<string>();
+  for (const row of result.state_vector) {
+    if (row.state === 'known' && stateByKc.get(row.concept_id) !== 'observed') {
+      mislabeled.add(row.concept_id);
+    }
+  }
+  return { ok: mislabeled.size === 0, mislabeledKcIds: [...mislabeled].sort() };
+}
+
+function validateExtraGateCount(raw: number | undefined, name: string): number {
+  if (raw === undefined) return 0;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || !Number.isInteger(raw) || raw < 0) {
+    throw new RangeError(`Invalid hard gate audit count for ${name}: expected a non-negative integer`);
+  }
+  return raw;
+}
+
+export function createCognitionHardGateAuditor(
+  derive: CognitionHardGateDerive,
+  extra?: Partial<ShadowHardGates>,
+) {
+  const extraTristate = validateExtraGateCount(extra?.tristateMislabelCount, 'tristateMislabelCount');
+  const extraAssisted = validateExtraGateCount(extra?.assistedContaminationCount, 'assistedContaminationCount');
+  const extraF37 = validateExtraGateCount(extra?.f37DriftCount, 'f37DriftCount');
+  const mislabeled = new Set<string>();
+  let assistedContaminationCount = 0;
+  let f37DriftCount = 0;
+  let auditedCount = 0;
+  const auditedDerive: CognitionHardGateDerive = async (slice, version) => {
+    const result = await derive(slice, version);
+    auditedCount += 1;
+    const check = assertCognitionTristateInvariant(result);
+    for (const kcId of check.mislabeledKcIds) mislabeled.add(kcId);
+    const hasAssisted = slice.events.some(event => event.help_level !== 'independent');
+    if (hasAssisted) {
+      const indepOnlySlice = {
+        ...slice,
+        events: slice.events.filter(event => event.help_level === 'independent'),
+      };
+      const indepOnly = await derive(indepOnlySlice, version);
+      const observedMap = (res: CognitionHardGateResult) => new Map(
+        (res.beliefs_v2 ?? [])
+          .filter((b): b is Extract<MasteryBeliefV2, { state: 'observed' }> => b.state === 'observed')
+          .map(b => [b.kc_id, `${b.probability}:${b.stability_days}`]),
+      );
+      const fullMap = observedMap(result);
+      const cleanMap = observedMap(indepOnly);
+      if (fullMap.size !== cleanMap.size || [...fullMap].some(([k, v]) => cleanMap.get(k) !== v)) {
+        assistedContaminationCount += 1;
+      }
+    }
+    const firstObserved = (result.beliefs_v2 ?? []).find(b => b.state === 'observed');
+    const probeSlice = {
+      ...slice,
+      candidate_pool: [
+        ...slice.candidate_pool,
+        {
+          ref: '__f37_audit_unanswered__',
+          concept_ids: firstObserved ? [firstObserved.kc_id] : ['__f37_audit_kc__'],
+          item_novelty: 'transfer' as const,
+          est_min: 3,
+        },
+      ],
+    };
+    const probeResult = await derive(probeSlice, version);
+    if (JSON.stringify(probeResult.beliefs_v2) !== JSON.stringify(result.beliefs_v2) ||
+        JSON.stringify(probeResult.state_vector) !== JSON.stringify(result.state_vector)) {
+      f37DriftCount += 1;
+    }
+    return result;
+  };
+  return {
+    derive: auditedDerive,
+    auditedCalls: () => auditedCount,
+    getHardGates: (): ShadowHardGates => ({
+      tristateMislabelCount: extraTristate + mislabeled.size,
+      assistedContaminationCount: extraAssisted + assistedContaminationCount,
+      f37DriftCount: extraF37 + f37DriftCount,
+    }),
+    mislabeledKcIds: () => [...mislabeled].sort(),
+  };
 }

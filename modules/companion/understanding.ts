@@ -1,11 +1,121 @@
 import type { StudyObjectWitness } from '@mangekyo/module-activity/facts/current-object';
-import type { FactId, FactSnapshot } from '@mangekyo/kernel';
+import type { ConclusionTier, FactId, FactSnapshot, Outcome } from '@mangekyo/kernel';
 import { preferenceUnderstanding, type Understanding, type UnderstandingRef } from '@mangekyo/module-learner/facts/understanding';
 import {
   claimExpiry, claimId, ClaimInputError, claimRecord, claimRef, claimText, claimType, claimValue,
 } from './claim.ts';
 import { memoryAssertion, memoryAssertionType } from './memory-assertion.ts';
-import { reviewMemoryEvidence, type MemoryReviewDirection } from './memory-review.ts';
+
+export const memoryReviewDeriverVersion = 'memory-review-v1';
+export type MemoryReviewAuthorRole = 'learner' | 'companion' | 'adopted' | 'unknown';
+export type MemoryReviewDirection = 'support' | 'contradict' | 'unresolved';
+export type MemoryReviewWitness = { readonly factId: string; readonly revision: number; readonly accessEpoch: string; readonly authorRole: MemoryReviewAuthorRole; readonly sourceVersion: string };
+export type MemoryReviewScope = { readonly subject: string; readonly activity?: string; readonly conditions?: readonly string[]; readonly validFrom?: string; readonly validUntil?: string };
+export type MemoryReviewEvidence = { readonly eventId: string; readonly assertionId: string; readonly witness: MemoryReviewWitness; readonly scope: MemoryReviewScope; readonly occurredAt: string; readonly recordedAt: string; readonly help: { readonly exposed: boolean | 'unknown'; readonly order?: 'before_submission' | 'after_submission' | 'unknown' }; readonly submissionOrder?: number; readonly direction: MemoryReviewDirection; readonly originGroupId?: string; readonly counterEvidenceIds?: readonly string[] };
+export type MemoryReviewRequest = { readonly requestId: string; readonly assertion: { readonly id: string; readonly text: string; readonly scope: MemoryReviewScope }; readonly evidence: readonly MemoryReviewEvidence[] };
+export type MemoryReviewAssertion = { readonly id: string; readonly text: string; readonly scope: MemoryReviewScope };
+export type MemoryReviewSource = { readonly eventId: string; readonly assertionId: string; readonly witness: MemoryReviewWitness; readonly scope: MemoryReviewScope; readonly occurredAt: string; readonly recordedAt: string; readonly helpExposed: boolean | 'unknown'; readonly helpOrder: 'before_submission' | 'after_submission' | 'unknown'; readonly submissionOrder: number | null; readonly originGroupId: string | null; readonly duplicateOf: string | null };
+export type MemoryReviewFinding = { readonly kind: 'support' | 'contradict' | 'unresolved'; readonly eventIds: readonly string[]; readonly reason: string };
+export type MemoryReviewResult = { readonly assertion: MemoryReviewAssertion; readonly outcome: { readonly kind: 'supported'; readonly basis: 'independent' | 'assisted' | 'mixed' } | { readonly kind: 'contradicted' } | { readonly kind: 'unresolved' }; readonly sources: readonly MemoryReviewSource[]; readonly findings: { readonly supporting: readonly MemoryReviewFinding[]; readonly contradicting: readonly MemoryReviewFinding[]; readonly unresolved: readonly MemoryReviewFinding[] }; readonly nextEvidence: readonly string[]; readonly notes: readonly string[] };
+
+const mrFail = (label: string): never => { throw new Error(`${label}无效。`); };
+const mrRec = (value: unknown, label: string): Record<string, unknown> => (typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : mrFail(label));
+const mrClean = (value: unknown, label: string, max = 2000): string => (typeof value === 'string' && value.trim() && value.length <= max && value.isWellFormed() && !value.includes('\0') ? value.trim() : mrFail(label));
+const mrTick = (value: unknown, label: string): string => (typeof value === 'string' && /^(0|[1-9][0-9]*)$/.test(value) ? value : mrFail(label));
+const mrRev = (value: unknown, label: string): number => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 ? value : mrFail(label));
+const mrOneOf = <T>(value: unknown, values: readonly T[], label: string): T => (values.includes(value as T) ? value as T : mrFail(label));
+const mrStrings = (value: unknown, label: string): readonly string[] | undefined => (value === undefined ? undefined : (!Array.isArray(value) || value.some(i => typeof i !== 'string') ? mrFail(label) : [...new Set(value as string[])].sort()));
+const mrScope = (value: unknown, label: string): MemoryReviewScope => {
+  const input = mrRec(value, label);
+  const conditions = mrStrings(input.conditions, `${label}.conditions`);
+  return {
+    subject: mrClean(input.subject, `${label}.subject`, 200),
+    ...(input.activity === undefined ? {} : { activity: mrClean(input.activity, `${label}.activity`, 200) }),
+    ...(conditions === undefined ? {} : { conditions }),
+    ...(input.validFrom === undefined ? {} : { validFrom: mrClean(input.validFrom, `${label}.validFrom`, 80) }),
+    ...(input.validUntil === undefined ? {} : { validUntil: mrClean(input.validUntil, `${label}.validUntil`, 80) }),
+  };
+};
+export function memoryReviewRequest(value: unknown): MemoryReviewRequest {
+  const input = mrRec(value, '整理请求');
+  const assertion = mrRec(input.assertion, '断言');
+  if (!Array.isArray(input.evidence) || input.evidence.length > 500) mrFail('整理请求');
+  return {
+    requestId: mrClean(input.requestId, '请求 ID', 200),
+    assertion: { id: mrClean(assertion.id, '断言 ID', 200), text: mrClean(assertion.text, '断言文本', 2000), scope: mrScope(assertion.scope, '断言范围') },
+    evidence: (input.evidence as unknown[]).map((raw): MemoryReviewEvidence => {
+      const ev = mrRec(raw, '证据');
+      const w = mrRec(ev.witness, '见证');
+      const h = mrRec(ev.help, '帮助证据');
+      const order = ev.submissionOrder;
+      if (order !== undefined && (typeof order !== 'number' || !Number.isSafeInteger(order) || order < 0)) mrFail('提交顺序');
+      const submissionOrder = order as number | undefined;
+      const counterEvidenceIds = mrStrings(ev.counterEvidenceIds, '反证 ID');
+      return {
+        eventId: mrClean(ev.eventId, '事件 ID', 200), assertionId: mrClean(ev.assertionId, '断言 ID', 200),
+        witness: { factId: mrClean(w.factId, '见证事实 ID', 200), revision: mrRev(w.revision, '见证修订'), accessEpoch: mrTick(w.accessEpoch, '见证访问代次'), authorRole: mrOneOf(w.authorRole, ['learner', 'companion', 'adopted', 'unknown'] as const, '见证作者角色'), sourceVersion: mrClean(w.sourceVersion, '见证来源版本', 200) },
+        scope: mrScope(ev.scope, '证据范围'), occurredAt: mrClean(ev.occurredAt, '发生时间', 80), recordedAt: mrClean(ev.recordedAt, '记录时间', 80),
+        help: { exposed: mrOneOf(h.exposed, [true, false, 'unknown'] as const, '帮助曝光状态'), ...(h.order === undefined ? {} : { order: mrOneOf(h.order, ['before_submission', 'after_submission', 'unknown'] as const, '帮助顺序') }) },
+        ...(submissionOrder === undefined ? {} : { submissionOrder }),
+        direction: mrOneOf(ev.direction, ['support', 'contradict', 'unresolved'] as const, '证据方向'),
+        ...(ev.originGroupId === undefined ? {} : { originGroupId: mrClean(ev.originGroupId, '来源组 ID', 200) }),
+        ...(counterEvidenceIds === undefined ? {} : { counterEvidenceIds }),
+      };
+    }),
+  };
+}
+export function reviewMemoryEvidence(input: MemoryReviewRequest): Outcome<MemoryReviewResult> {
+  const request = memoryReviewRequest(input);
+  const relevant = request.evidence.filter(item => item.assertionId === request.assertion.id);
+  if (relevant.length === 0) return { kind: 'unknown', reason: '没有打开与该断言对应的证据。' };
+  const byEvent = new Map<string, MemoryReviewEvidence>();
+  for (const item of relevant) {
+    const existing = byEvent.get(item.eventId);
+    if (existing && JSON.stringify(existing) !== JSON.stringify(item)) return { kind: 'unknown', reason: `事件 ${item.eventId} 的重复记录内容不一致。` };
+    byEvent.set(item.eventId, item);
+  }
+  const deduped = [...byEvent.values()].sort((a, b) => a.eventId.localeCompare(b.eventId));
+  const sources: MemoryReviewSource[] = deduped.map(item => ({
+    eventId: item.eventId, assertionId: item.assertionId, witness: item.witness, scope: item.scope, occurredAt: item.occurredAt, recordedAt: item.recordedAt,
+    helpExposed: item.help.exposed, helpOrder: item.help.order ?? 'unknown', submissionOrder: item.submissionOrder ?? null, originGroupId: item.originGroupId ?? null,
+    duplicateOf: item.originGroupId === item.eventId ? null : item.originGroupId ?? null,
+  }));
+  const sameS = (a: MemoryReviewScope, b: MemoryReviewScope) => a.subject === b.subject && a.activity === b.activity && JSON.stringify(a.conditions ?? []) === JSON.stringify(b.conditions ?? []) && a.validFrom === b.validFrom && a.validUntil === b.validUntil;
+  const compatS = (a: MemoryReviewScope, b: MemoryReviewScope) => b.subject === a.subject && (a.activity === undefined || b.activity === undefined || b.activity === a.activity) && (!a.conditions?.length || !b.conditions?.length || a.conditions.every(c => b.conditions?.includes(c)));
+  const originals = new Set(sources.filter(i => i.duplicateOf === null).map(i => i.eventId));
+  const missingOriginals = sources.filter(i => i.duplicateOf !== null && !originals.has(i.duplicateOf) && compatS(request.assertion.scope, i.scope));
+  const usable = deduped.filter(i => originals.has(i.eventId) && compatS(request.assertion.scope, i.scope));
+  const scoped = usable.filter(i => sameS(request.assertion.scope, i.scope));
+  const broader = usable.filter(i => !sameS(request.assertion.scope, i.scope));
+  const supporting = scoped.filter(i => i.direction === 'support');
+  const contradicting = scoped.filter(i => i.direction === 'contradict');
+  const unresolvedItems = scoped.filter(i => i.direction === 'unresolved');
+  const fnd = (kind: MemoryReviewFinding['kind'], ids: readonly string[], reason: string): MemoryReviewFinding => ({ kind, eventIds: [...new Set(ids)].sort(), reason });
+  const findings = {
+    supporting: supporting.length ? [fnd('support', supporting.map(i => i.eventId), '同一适用范围内的支持证据。')] : [],
+    contradicting: contradicting.length ? [fnd('contradict', contradicting.map(i => i.eventId), '同一适用范围内的相反证据；保留双方。')] : [],
+    unresolved: [
+      ...unresolvedItems.map(i => fnd('unresolved', [i.eventId], '证据方向仍未决。')),
+      ...broader.map(i => fnd('unresolved', [i.eventId], '范围相容但不完全相同，需要区分条件。')),
+      ...missingOriginals.map(i => fnd('unresolved', [i.eventId], '只有转述，需要打开原始证据。')),
+    ],
+  };
+  const independent = supporting.filter(i => i.help.exposed === false && i.help.order !== 'before_submission' && i.help.order !== 'unknown').length;
+  const assisted = supporting.filter(i => i.help.exposed === true && i.help.order === 'before_submission').length;
+  const hasUnknownHelp = supporting.length > independent + assisted;
+  let outcome: MemoryReviewResult['outcome'] = { kind: 'unresolved' };
+  if (contradicting.length && !supporting.length) outcome = { kind: 'contradicted' };
+  else if (!contradicting.length && (independent || assisted)) outcome = { kind: 'supported', basis: independent && assisted ? 'mixed' : independent ? 'independent' : 'assisted' };
+  const nextEvidence: string[] = [];
+  if (contradicting.length && supporting.length) nextEvidence.push('在同一条件下取得可区分支持与反证的新证据。');
+  if (broader.length) nextEvidence.push('补充适用范围完全一致的证据，或明确各条件边界。');
+  if (missingOriginals.length) nextEvidence.push('打开转述所引用的原始事件。');
+  if (hasUnknownHelp) nextEvidence.push('确认帮助是否实际展示及其相对提交顺序。');
+  if (!supporting.length && !contradicting.length) nextEvidence.push('取得与该断言直接相关的已打开证据。');
+  if (deduped.some(i => i.counterEvidenceIds?.length)) nextEvidence.push('打开被标为反证的原始事件。');
+  const notes = ['本结果只整理调用方已经打开的证据，不读取模型置信度，也不替代内核生效协议。', '同一事件的重复转述只保留一份来源身份；同一来源组的其余记录标为重复。', '帮助来源未知时保持 unknown，不推断为无帮助。', '同条件冲突保留双方；条件不同的证据可以并存。', '旧来源改版由上游 witness 的 factId/revision/accessEpoch 跟随，本组件不自行追踪或改写。'];
+  return { kind: 'value', value: { assertion: request.assertion, outcome, sources, findings, nextEvidence: [...new Set(nextEvidence)], notes } };
+}
 
 export const publishUnderstandingCommand = 'companion.publishUnderstanding';
 export const extractorProfile = 'personalized_extractor';
@@ -46,6 +156,9 @@ export type ExtractedUnderstanding = Understanding<Scope, ActivityCitation> & {
   version: 2;
   undo_token: FactId;
   belief?: HypothesisWrite;
+  conclusion_tier?: ConclusionTier;
+  source_ids?: readonly string[];
+  cognitive_state?: 'active' | 'disputed' | 'resolved' | 'relapse_watch';
 };
 
 type HypothesisWrite = {
@@ -129,17 +242,55 @@ export function isExtractedUnderstanding(value: unknown): boolean {
   return typeof value === 'object' && value !== null && 'version' in value && value.version === 2;
 }
 
+const CONCLUSION_TIERS: readonly ConclusionTier[] = ['explicit', 'deductive', 'inductive', 'contradiction'];
+const COGNITIVE_STATES = ['active', 'disputed', 'resolved', 'relapse_watch'] as const;
+
+export function inferConclusionTier(data: {
+  readonly kind: string;
+  readonly sticky?: boolean;
+  readonly evidence_refs?: readonly { readonly direction?: string }[];
+  readonly conclusion_tier?: ConclusionTier;
+}): ConclusionTier {
+  if (data.conclusion_tier && CONCLUSION_TIERS.includes(data.conclusion_tier)) return data.conclusion_tier;
+  if (data.evidence_refs?.some(ref => ref.direction === 'contradict')) return 'contradiction';
+  if (data.sticky) return 'explicit';
+  if (data.kind === 'misconception' || data.kind === 'observation') return 'inductive';
+  return 'deductive';
+}
+
 export function extractedUnderstanding(value: unknown): ExtractedUnderstanding {
+  const rec = claimRecord(value);
   const base = ['version', 'kind', 'text', 'scope', 'ttl', 'evidence_refs', 'sticky', 'undo_token'];
-  const belief = Object.hasOwn(claimRecord(value), 'belief');
-  const fields = exact(value, belief ? [...base, 'belief'] : base);
+  const optional = ['belief', 'conclusion_tier', 'source_ids', 'cognitive_state'].filter(k => Object.hasOwn(rec, k));
+  const belief = Object.hasOwn(rec, 'belief');
+  const fields = exact(value, [...base, ...optional]);
   if (fields.version !== 2 || typeof fields.sticky !== 'boolean') throw new ClaimInputError('理解版本无效。');
   const data = understandingFields(fields, true);
   if (belief && (data.kind !== 'observation' || data.ttl !== null ||
       data.evidence_refs.some(ref => ref.direction === 'unresolved' || ref.span !== undefined || ref.basis_digest !== undefined)))
     throw new ClaimInputError('实证假设须保留客观依据及证据方向。');
-  return {version: 2, ...data, sticky: fields.sticky, undo_token: claimId(fields.undo_token),
-    ...(belief ? {belief: hypothesisWrite(fields.belief)} : {})};
+  const conclusionTier = fields.conclusion_tier === undefined
+    ? undefined
+    : CONCLUSION_TIERS.includes(fields.conclusion_tier as ConclusionTier)
+      ? (fields.conclusion_tier as ConclusionTier)
+      : (() => { throw new ClaimInputError('结论层级无效。'); })();
+  const sourceIds = fields.source_ids === undefined
+    ? undefined
+    : Array.isArray(fields.source_ids) && fields.source_ids.every((s): s is string => typeof s === 'string' && s.trim().length > 0)
+      ? [...new Set(fields.source_ids)]
+      : (() => { throw new ClaimInputError('溯源来源列表无效。'); })();
+  const cognitiveState = fields.cognitive_state === undefined
+    ? undefined
+    : (COGNITIVE_STATES as readonly string[]).includes(String(fields.cognitive_state))
+      ? (fields.cognitive_state as ExtractedUnderstanding['cognitive_state'])
+      : (() => { throw new ClaimInputError('认知状态无效。'); })();
+  return {
+    version: 2, ...data, sticky: fields.sticky, undo_token: claimId(fields.undo_token),
+    ...(belief ? { belief: hypothesisWrite(fields.belief) } : {}),
+    ...(conclusionTier ? { conclusion_tier: conclusionTier } : {}),
+    ...(sourceIds ? { source_ids: sourceIds } : {}),
+    ...(cognitiveState ? { cognitive_state: cognitiveState } : {}),
+  };
 }
 
 export function understandingProjection(fact: FactSnapshot) {

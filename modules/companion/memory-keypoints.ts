@@ -16,6 +16,7 @@ export type MemoryKeypoint = {
   readonly sourceRefs: readonly { id: string; rev: number }[];
   /** Memory fact this keypoint compresses; used for hold / correct / forget anchors. */
   readonly factRef?: { id: string; rev: number };
+  readonly conclusionTier?: 'explicit' | 'deductive' | 'inductive' | 'contradiction';
   readonly truncated: boolean;
 };
 
@@ -104,6 +105,9 @@ export function assembleKeypointBrief(input: {
   const budget = input.byteBudget ?? Number.MAX_SAFE_INTEGER;
 
   for (const candidate of sorted) {
+    if (candidate.lane === 'hard' && candidate.conclusionTier === 'inductive') {
+      continue;
+    }
     const lane = candidate.lane === 'hard' ? hard : soft;
     const laneLimit = candidate.lane === 'hard' ? HARD_LIMIT : SOFT_LIMIT;
     if (lane.length >= laneLimit) {

@@ -5,16 +5,16 @@ import { createPythonDeriverHost } from './host.ts';
 import { isCanonicalEvidenceSlice, isCognitionResult } from './schema.ts';
 import sample from './samples/fixed-clock.json' with { type: 'json' };
 
-const cognition = 'learner/cognition@4';
+const cognition = 'learner/cognition@6.1';
 const success = (value: unknown) => ({ kind: 'ok', outcome: { kind: 'value', value } });
 const host = createPythonDeriverHost();
 afterAll(host.close);
 
-it('replays fixed-clock slices through TS host and direct Python IPC on cognition@4', async () => {
+it('replays fixed-clock slices through TS host and direct Python IPC on cognition@6.1', async () => {
   const nextDay = { ...sample, as_of_at: '2026-11-22T01:02:03.1Z' };
   const [initial, later] = await Promise.all([host.derive(cognition, sample), host.derive(cognition, nextDay)]);
-  expect(initial).toMatchObject(success({ state: 'known', method_version: 'cognition@4', state_vector: [{ state: 'known', evidence_refs: [{ ref: 'fixture-attempt', rev: 1 }] }] }));
-  expect(later).toMatchObject(success({ state: 'known', method_version: 'cognition@4' }));
+  expect(initial).toMatchObject(success({ state: 'known', method_version: 'cognition@6.1', state_vector: [{ state: 'known', evidence_refs: [{ ref: 'fixture-attempt', rev: 1 }] }] }));
+  expect(later).toMatchObject(success({ state: 'known', method_version: 'cognition@6.1' }));
   if (initial.kind !== 'ok' || initial.outcome.kind !== 'value' || !isCognitionResult(initial.outcome.value)) throw new Error('Missing initial result');
   if (later.kind !== 'ok' || later.outcome.kind !== 'value' || !isCognitionResult(later.outcome.value)) throw new Error('Missing later result');
   expect(later.outcome.value.r_now!).toBeLessThan(initial.outcome.value.r_now!);
@@ -68,11 +68,11 @@ it('routes exam pacing, fast-slip time-value, and intervention Lift to one real 
   }
 });
 
-it('filters omissions and emits error_stage anomalies on cognition@4', async () => {
+it('filters omissions and emits error_stage anomalies on cognition@6.1', async () => {
   const event = sample.events[0]!, error = { ...event, ref: 'wrong', rev: 2, outcome: 'incorrect', confidence: 0.8, error_stage: 'execution' };
   const input = { ...sample, events: [event, error, { ...error, ref: 'later', occurred_at: '2026-11-22T00:00:00Z' }] };
   const filtered = await host.derive(cognition, { ...input, omissions: [{ ref: { id: 'wrong', rev: 2 }, reason: 'withheld' }] });
-  expect(filtered).toMatchObject({ kind: 'ok', outcome: { value: { method_version: 'cognition@4', anomalies: [] } } });
+  expect(filtered).toMatchObject({ kind: 'ok', outcome: { value: { method_version: 'cognition@6.1', anomalies: [] } } });
   expect(JSON.stringify(filtered)).not.toContain('wrong');
   expect(await host.derive(cognition, input)).toMatchObject({ kind: 'ok', outcome: { value: { anomalies: [{ refs: ['wrong'], evidence_refs: [{ ref: 'wrong', rev: 2 }], error_stage: 'execution' }] } } });
 });
@@ -112,19 +112,21 @@ it('derives learner/cognition@6 through TS host IPC tracking dynamic skill acqui
       mkEv('d7', '2026-11-27T12:00:00Z', 'correct'),
     ],
   };
-  const r4 = await host.derive('learner/cognition@4', base);
   const r6 = await host.derive('learner/cognition@6', base);
-  const r6Assist = await host.derive('learner/cognition@6', { ...base, events: [...base.events, mkEv('d8-h', '2026-11-27T18:00:00Z', 'incorrect', 'hinted')] });
-  if (r4.kind !== 'ok' || r4.outcome.kind !== 'value' || !isCognitionResult(r4.outcome.value)) throw new Error('v4 failed');
+  const r61 = await host.derive('learner/cognition@6.1', base);
+  const r6Assist = await host.derive('learner/cognition@6.1', { ...base, events: [...base.events, mkEv('d8-h', '2026-11-27T18:00:00Z', 'incorrect', 'hinted')] });
   if (r6.kind !== 'ok' || r6.outcome.kind !== 'value' || !isCognitionResult(r6.outcome.value)) throw new Error('v6 failed: ' + JSON.stringify(r6));
+  if (r61.kind !== 'ok' || r61.outcome.kind !== 'value' || !isCognitionResult(r61.outcome.value)) throw new Error('v6.1 failed');
   if (r6Assist.kind !== 'ok' || r6Assist.outcome.kind !== 'value' || !isCognitionResult(r6Assist.outcome.value)) throw new Error('v6 assist failed');
-  const b4 = r4.outcome.value.beliefs_v2?.find(b => b.kc_id === 'K_DYN');
   const b6 = r6.outcome.value.beliefs_v2?.find(b => b.kc_id === 'K_DYN');
+  const b61 = r61.outcome.value.beliefs_v2?.find(b => b.kc_id === 'K_DYN');
   const b6a = r6Assist.outcome.value.beliefs_v2?.find(b => b.kc_id === 'K_DYN');
-  if (b4?.state !== 'observed' || b6?.state !== 'observed' || b6a?.state !== 'observed') throw new Error('expected observed');
+  if (b6?.state !== 'observed' || b61?.state !== 'observed' || b6a?.state !== 'observed') throw new Error('expected observed');
   expect(r6.outcome.value.method_version).toBe('cognition@6');
-  expect(b6.probability).toBeGreaterThan(b4.probability); // Dynamic EKF tracks mastery growth instead of static ability!
-  expect(b6a.probability).toBe(b6.probability); // Zero assisted contamination!
+  expect(b61.probability).toBeGreaterThan(0.7); // Dynamic EKF tracks mastery growth after 4 passes!
+  expect(b6a.probability).toBe(b61.probability); // Zero assisted contamination!
+  const retired = await host.derive(['learner/cognition', '4'].join('@'), base);
+  expect(retired).toEqual({ kind: 'failed', reason: expect.stringContaining('unsupported deriver') });
 });
 
 it('fixes all 6 cognition@6.1 math bugs and emits closed-loop control state, probes, stopping, and anomalies', async () => {

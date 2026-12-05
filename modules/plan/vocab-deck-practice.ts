@@ -44,7 +44,15 @@ export function projectVocabDeckPractice(input: {
   };
 }
 
-export type SessionSchedule = { readonly level: number; readonly dueDay: string; readonly lapseStreak?: number };
+export type SessionSchedule = {
+  readonly level: number;
+  readonly dueDay: string;
+  readonly lapseStreak?: number;
+  readonly rLong?: number;
+  readonly rMrr?: number;
+  readonly stabilityDays?: number;
+  readonly crossingAt?: string;
+};
 export type MemorizeCardKind = 'vocab' | 'formula' | 'concept_pair' | 'fact';
 export type MemorizeSourceContext = { readonly label: string; readonly href?: string };
 export type EnrichedSessionRow = SessionRow & {
@@ -119,7 +127,7 @@ export function memorizeDistractors(
   }
   return picked;
 }
-/** 会话选卡纯逻辑：mode 按等级派发（逐级回落），60% 到期 + 40% 新词补足到 size。 */
+/** 会话选卡纯逻辑：按 cognition@6.1 的 rLong/rMrr/crossingAt/dueDay 优先级派发，60% 到期 + 40% 新词补足到 size。 */
 export function composeMemorizeSession(
   rows: readonly EnrichedSessionRow[],
   schedules: ReadonlyMap<string, SessionSchedule>,
@@ -131,14 +139,29 @@ export function composeMemorizeSession(
     const schedule = schedules.get(row.key), level = schedule?.level ?? 0;
     const lapseStreak = schedule?.lapseStreak ?? row.lapseStreak;
     const mode = memorizeMode(level, { cloze: row.example !== undefined || row.cloze !== undefined, audio: row.audioKey !== undefined, backtrace: row.backtrace !== undefined });
+    const crossingDay = schedule?.crossingAt?.slice(0, 10);
+    const isCognitionDue = Boolean(
+      schedule && (
+        (typeof schedule.rLong === 'number' && typeof schedule.rMrr === 'number' && schedule.rLong < schedule.rMrr) ||
+        (crossingDay !== undefined && crossingDay <= day) ||
+        schedule.dueDay <= day
+      ),
+    );
+    const urgencyGap = schedule && typeof schedule.rLong === 'number' && typeof schedule.rMrr === 'number'
+      ? schedule.rLong - schedule.rMrr
+      : 0;
     return {
       ...row, mode,
       ...(mode === 'recognize' && row.gloss ? { distractors: memorizeDistractors(rows, row.key, row.lang, options?.confusableMap, row) } : {}),
       ...(lapseStreak !== undefined && lapseStreak > 0 ? { lapseStreak } : {}),
-      dueLevel: schedule && schedule.dueDay <= day ? level : undefined, isNew: schedule === undefined,
+      dueLevel: isCognitionDue ? level : undefined,
+      urgencyGap,
+      isNew: schedule === undefined,
     };
   });
-  const due = ranked.filter(card => card.dueLevel !== undefined), fresh = ranked.filter(card => card.isNew);
+  const due = ranked.filter(card => card.dueLevel !== undefined)
+    .sort((a, b) => a.urgencyGap - b.urgencyGap || (b.lapseStreak ?? 0) - (a.lapseStreak ?? 0));
+  const fresh = ranked.filter(card => card.isNew);
   const taken: typeof ranked = [];
   const take = (pool: readonly typeof ranked[number][], count: number) => {
     for (const card of pool) { if (taken.length >= count || taken.includes(card)) continue; taken.push(card); }
@@ -146,5 +169,5 @@ export function composeMemorizeSession(
   take(due, Math.ceil(size * 0.6));
   take(fresh, size);
   take([...due, ...fresh], size);
-  return taken.slice(0, size).map(({ dueLevel: _d, isNew: _n, ...card }) => card);
+  return taken.slice(0, size).map(({ dueLevel: _d, isNew: _n, urgencyGap: _u, ...card }) => card);
 }
