@@ -5,14 +5,19 @@ import { commandId, type CommandRequest, type Db } from '../../../kernel/src/hos
 import { loadModuleDirectory, type LoadedModule } from '../../../kernel/src/loader.ts';
 import { stableId, studioLearner } from '../../host-core/identity.ts';
 
+const moduleCache = new Map<string, Promise<LoadedModule>>();
+
 export function loadStudioTestModule(name: string) {
-  return loadModuleDirectory(fileURLToPath(new URL('../../../modules/' + name, import.meta.url)));
+  let cached = moduleCache.get(name);
+  if (!cached) {
+    cached = loadModuleDirectory(fileURLToPath(new URL('../../../modules/' + name, import.meta.url)));
+    moduleCache.set(name, cached);
+  }
+  return cached;
 }
 
 export async function loadStudioTestModules<Names extends string[]>(...names: Names) {
-  const loaded: LoadedModule[] = [];
-  for (const name of names) loaded.push(await loadStudioTestModule(name));
-  return loaded as { [Index in keyof Names]: LoadedModule };
+  return (await Promise.all(names.map(loadStudioTestModule))) as { [Index in keyof Names]: LoadedModule };
 }
 
 export function studioTestCommands(

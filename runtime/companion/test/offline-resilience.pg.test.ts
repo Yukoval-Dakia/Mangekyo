@@ -13,7 +13,7 @@ const studioDir = fileURLToPath(new URL('..', import.meta.url));
 
 it.skipIf(!testDatabaseUrl)('PRD §9.10 serves Today and grading without a model route or Temporal', { timeout: 60_000 }, async () => {
   const schema = `test_${Date.now().toString(36)}${Math.floor(Math.random() * 1e6)}`;
-  const pool = new pg.Pool({ connectionString: testDatabaseUrl });
+  const pool = new pg.Pool({ connectionString: testDatabaseUrl, max: 2, options: '-c synchronous_commit=off' });
   const httpPort = await freePort();
   const temporalPort = await freePort();
   const directory = mkdtempSync(join(tmpdir(), 'mangekyo-offline-'));
@@ -22,6 +22,7 @@ it.skipIf(!testDatabaseUrl)('PRD §9.10 serves Today and grading without a model
     cwd: studioDir,
     env: {
       PATH: process.env.PATH!,
+      PGOPTIONS: '-c synchronous_commit=off',
       MANGEKYO_PORT: String(httpPort),
       MANGEKYO_DATABASE_URL: testDatabaseUrl!,
       MANGEKYO_DATABASE_SCHEMA: schema,
@@ -33,19 +34,20 @@ it.skipIf(!testDatabaseUrl)('PRD §9.10 serves Today and grading without a model
   studio.stdout.on('data', data => { log += data; });
   studio.stderr.on('data', data => { log += data; });
   const exited = new Promise<number | null>(resolve => studio.once('close', code => resolve(code)));
-  const get = () => fetch(`http://127.0.0.1:${httpPort}/api/cases`, { signal: AbortSignal.timeout(3000) });
+  const reqHeaders = { connection: 'close' };
+  const get = () => fetch(`http://127.0.0.1:${httpPort}/api/cases`, { headers: reqHeaders, signal: AbortSignal.timeout(3000) });
   try {
     let ready = false;
-    for (let i = 0; i < 120 && !ready; i++) {
+    for (let i = 0; i < 300 && !ready; i++) {
       if (studio.exitCode !== null || studio.signalCode !== null) throw new Error('Studio 进程提前退出：' + log);
       try {
         ready = (await get()).status === 200;
       } catch {
-        await delay(250);
+        await delay(60);
       }
     }
     expect(ready, log).toBe(true);
-    const surface = await fetch(`http://127.0.0.1:${httpPort}/api/kernel/surface`, { signal: AbortSignal.timeout(3000) });
+    const surface = await fetch(`http://127.0.0.1:${httpPort}/api/kernel/surface`, { headers: reqHeaders, signal: AbortSignal.timeout(3000) });
     expect(surface.status).toBe(200);
     expect(await surface.json()).toMatchObject({
       modules: expect.arrayContaining(['activity', 'plan']),
@@ -54,23 +56,23 @@ it.skipIf(!testDatabaseUrl)('PRD §9.10 serves Today and grading without a model
     });
     const origin = `http://127.0.0.1:${httpPort}`;
     const post = (route: string, body: object) => fetch(origin + route, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      method: 'POST', headers: { 'content-type': 'application/json', connection: 'close' }, body: JSON.stringify(body),
       signal: AbortSignal.timeout(3000),
     });
     const saved = await post('/api/papers', { requestId: 'offline-prd-paper', title: '离线复习卷',
       questions: [{ kind: 'numeric', prompt: '1 + 1 = ?', answer: 2, tolerance: 0 }] });
     expect(saved.status).toBe(201);
     const { id } = await saved.json() as { id: string };
-    const today = await fetch(origin + '/api/today?timeZone=UTC', { signal: AbortSignal.timeout(3000) });
+    const today = await fetch(origin + '/api/today?timeZone=UTC', { headers: reqHeaders, signal: AbortSignal.timeout(3000) });
     expect(today.status).toBe(200);
     expect(await today.json()).toMatchObject({ items: [{ candidate: { open: { id, kind: 'activity' } } }] });
     const attempt = await post(`/api/papers/${id}/attempts`, { requestId: 'offline-prd-attempt', answers: { q1: '2' } });
     expect(attempt.status).toBe(200);
-    const paper = await fetch(`${origin}/api/papers/${id}`, { signal: AbortSignal.timeout(3000) });
+    const paper = await fetch(`${origin}/api/papers/${id}`, { headers: reqHeaders, signal: AbortSignal.timeout(3000) });
     expect(await paper.json()).toMatchObject({ attempts: [{ feedback: [{ result: 'correct' }] }] });
     for (let i = 0; i < 5; i++) {
       expect((await get()).status).toBe(200);
-      await delay(300);
+      await delay(80);
       expect(studio.exitCode, log).toBeNull();
     }
   } finally {

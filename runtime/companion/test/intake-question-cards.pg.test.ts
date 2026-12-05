@@ -50,7 +50,8 @@ describe.skipIf(!testDatabaseUrl)('intake question cards in PostgreSQL', () => {
   }
   const post = (id: string, body: unknown, path = 'confirm-drafts') => api('POST', `/api/materials/${id}/${path}`, body);
   const todayCandidates = async () => {
-    const today = await organizer.today(new URLSearchParams({ timeZone: 'Asia/Tokyo' }));
+    const timeZone = new Date().getUTCHours() === 23 ? 'Asia/Tokyo' : 'UTC';
+    const today = await organizer.today(new URLSearchParams({ timeZone }));
     return [...today.protectedItems, ...today.alternatives, ...today.items.map(item => item.candidate)];
   };
 

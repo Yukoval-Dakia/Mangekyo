@@ -16,6 +16,8 @@ function createClientRunner(client: pg.PoolClient) {
   return { query };
 }
 
+const clientSearchPath = new WeakMap<pg.PoolClient, string>();
+
 export function createPgDb(
   pool: pg.Pool,
   options: { readonly schema?: string } = {},
@@ -24,7 +26,10 @@ export function createPgDb(
     throw new Error('Invalid PostgreSQL schema');
   }
   const initialize = async (client: pg.PoolClient) => {
-    if (options.schema) await client.query(`SET search_path TO ${options.schema}`);
+    if (options.schema && clientSearchPath.get(client) !== options.schema) {
+      await client.query(`SET search_path TO ${options.schema}`);
+      clientSearchPath.set(client, options.schema);
+    }
   };
   const connect = async () => {
     const client = await pool.connect();
