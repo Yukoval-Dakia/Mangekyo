@@ -124,7 +124,13 @@ function hasTodayActivity(params: URLSearchParams): boolean {
   return (kind === 'pack' || kind === 'activity' || kind === 'vocab') && Boolean(params.get('id')) && Number.isSafeInteger(rev) && rev > 0;
 }
 
-const routeAliases: Record<string, string> = { '/': '/today', '/plan': '/today', '/workbook': '/papers' };
+const routeAliases: Record<string, string> = {
+  '/': '/today',
+  '/plan': '/today',
+  '/workbook': '/papers',
+  '/inbox': '/intake',
+  '/studio/critique': '/studio-critique',
+};
 
 function readRoute() {
   return { pathname: location.pathname, search: location.search };
@@ -256,9 +262,9 @@ function App() {
       .then((s) => {
         if (c.signal.aborted) return;
         navigate(
-          (['riding', 'companion'].includes(s.caseId) ? '/companion' : '/classroom') +
-            '?session=' +
-            encodeURIComponent(s.id),
+          ['riding', 'companion'].includes(s.caseId)
+            ? '/companion?session=' + encodeURIComponent(s.id)
+            : '/classroom/session?id=' + encodeURIComponent(s.id),
           true,
         );
       })

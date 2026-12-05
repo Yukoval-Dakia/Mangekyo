@@ -1,7 +1,8 @@
 import { assetType, parseAsset, questionPrompt, questionSolutionFields } from '@mangekyo/module-content/facts/asset-contract';
 import { RequestError } from '@mangekyo/module-capture/facts/request';
 import { parseKnowledgeEdge } from '@mangekyo/module-content/facts/knowledge-edge';
-import { projectRecordFlow, type FlowGraphSnapshot } from '@mangekyo/module-learner/facts/record-flow';
+import { type FlowGraphSnapshot } from '@mangekyo/module-learner/facts/record-flow';
+import { independentConceptMasteryFromSnap } from '@mangekyo/module-learner/facts/question-selection';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/facts/workbook-values';
 
 const record = (value: unknown): Record<string, unknown> =>
@@ -219,16 +220,17 @@ export function extractMasteryBridgeInput(
   const anchors: {
     id: string; kind: 'concept' | 'question' | 'method' | 'note'; title: string; mastery: number;
   }[] = [];
+  const masteryByConcept = independentConceptMasteryFromSnap(snap);
   for (const fact of snap.factsById.values()) {
     if (fact.id === options.targetConceptId) continue;
     const kind = entityKind(fact.data);
     if (kind !== 'concept') continue;
-    const flow = projectRecordFlow(fact.id, snap);
-    if (!flow || flow.mastery.level !== 'solid' || flow.mastery.score === null || flow.mastery.score < 0.8) continue;
-    const title = factTitleOf(fact.data) ?? flow.identity.title;
+    const score = masteryByConcept.get(fact.id);
+    if (score === undefined || score < 0.8) continue;
+    const title = factTitleOf(fact.data);
     const clipped = title !== undefined ? clip(title, 120) : undefined;
     if (clipped === undefined) continue;
-    anchors.push({ id: fact.id, kind, title: clipped, mastery: Math.round(flow.mastery.score * 1000) / 1000 });
+    anchors.push({ id: fact.id, kind, title: clipped, mastery: Math.round(score * 1000) / 1000 });
   }
   anchors.sort((left, right) => right.mastery - left.mastery || left.id.localeCompare(right.id));
   return {

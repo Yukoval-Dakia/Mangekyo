@@ -38,7 +38,14 @@ async function acquirePooledSchema(pool: pg.Pool, connectionString: string): Pro
   const schema = 'test_pool_' + randomBytes(6).toString('hex');
   const db = createPgDb(pool, { schema });
   await db.query('CREATE SCHEMA ' + schema);
-  await applyKernelSchema(db);
+  const lockClient = await pool.connect();
+  try {
+    await lockClient.query("SELECT pg_advisory_lock(hashtext('mangekyo_test_schema_init'))");
+    await applyKernelSchema(db);
+  } finally {
+    await lockClient.query("SELECT pg_advisory_unlock(hashtext('mangekyo_test_schema_init'))").catch(() => {});
+    lockClient.release();
+  }
   const { rows } = await pool.query<{ tablename: string }>(
     'SELECT tablename FROM pg_tables WHERE schemaname = $1 ORDER BY tablename',
     [schema],

@@ -1015,6 +1015,71 @@ function deriveEventsFromSnap(
   events.sort((a, b) => (Date.parse(a.occurred_at) - Date.parse(b.occurred_at)) || compareId(a.ref, b.ref));
   return { events, omissions };
 }
+
+/** Unassisted concept mastery scores derived from authorized workbook attempts (excludes crisis, helped items, and fabricated partials/predictions). */
+export function independentConceptMasteryFromSnap(snap: FlowGraphSnapshot): ReadonlyMap<string, number> {
+  const conceptsByQuestion = new Map<string, string[]>();
+  for (const edge of snapConceptEdges(snap)) {
+    const held = conceptsByQuestion.get(edge.questionId) ?? [];
+    held.push(edge.conceptId);
+    conceptsByQuestion.set(edge.questionId, held);
+  }
+  const helpedItems = new Set<string>();
+  for (const fact of snap.factsById.values()) {
+    if (fact.type !== 'activity.helpExposure') continue;
+    const data = rec(fact.data);
+    if (str(data.kind) !== 'displayed') continue;
+    const stepKind = str(rec(data.step).kind);
+    if (!stepKind || stepKind === 'question') continue;
+    const mount = rec(data.mount);
+    const paperId = str(mount.activityId) || str(rec(mount.issuance).id);
+    const itemId = str(rec(mount.item).itemId);
+    if (paperId && itemId) helpedItems.add(`${paperId}:${itemId}`);
+  }
+  const scope = crisisScopeFromSnap(snap);
+  const checkQuestions = snapHasQuestionFacts(snap);
+  const totals = new Map<string, { sum: number; count: number }>();
+  for (const fact of snap.factsById.values()) {
+    if (fact.type !== 'activity.workbookAttempt') continue;
+    const data = rec(fact.data);
+    const sessionId = str(data.sessionId), turnId = str(data.turnId) || str(data.studyTurnId);
+    if ((sessionId && scope.sessionIds.has(sessionId)) ||
+        [fact.id, sessionId, turnId].some(id => id && (scope.turnIds.has(id) || snap.feedbackByTurnId.get(id)?.isCrisis))) continue;
+    const paperId = str(data.paperId);
+    const paperData = rec((paperId ? snap.factsById.get(paperId)?.data : undefined) ?? data.paper);
+    const sourceByItem = new Map<string, string>();
+    for (const rawQ of arr(paperData.questions)) {
+      const q = rec(rawQ), qItemId = str(q.id), srcId = str(rec(q.sourceQuestionRef).id);
+      if (qItemId && srcId) sourceByItem.set(qItemId, srcId);
+    }
+    for (const rawRow of arr(data.feedback)) {
+      const row = rec(rawRow), itemId = str(row.questionId);
+      const questionId = itemId ? sourceByItem.get(itemId) : undefined;
+      if (!itemId || !questionId || !isSnapQuestionAuthorized(snap, questionId, checkQuestions)) continue;
+      if (paperId && helpedItems.has(`${paperId}:${itemId}`)) continue;
+      const helpRaw = str(row.helpLevel) || str(data.helpLevel);
+      if (helpRaw && helpRaw !== 'independent') continue;
+      const assessment = snap.assessmentsByKey.get(`${fact.id}:${itemId}`);
+      const formal = assessment?.criteria?.length ? formalItemCriteriaV2(assessment.criteria) : undefined;
+      const verdict = formal?.outcome ?? assessment?.verdict ?? str(row.result);
+      const score = typeof formal?.scoreNorm === 'number' && Number.isFinite(formal.scoreNorm)
+        ? Math.max(0, Math.min(1, formal.scoreNorm))
+        : verdict === 'correct' ? 1 : verdict === 'incorrect' ? 0 : null;
+      if (score === null) continue;
+      for (const conceptId of conceptsByQuestion.get(questionId) ?? []) {
+        const prev = totals.get(conceptId) ?? { sum: 0, count: 0 };
+        prev.sum += score;
+        prev.count += 1;
+        totals.set(conceptId, prev);
+      }
+    }
+  }
+  const out = new Map<string, number>();
+  for (const [conceptId, agg] of totals) {
+    if (agg.count >= 2) out.set(conceptId, agg.sum / agg.count);
+  }
+  return out;
+}
 function scoreNormOf(scoreText: string | undefined, row: Record<string, unknown>, assessmentOverridesVerdict: boolean): number | null {
   const match = /^([0-9]+(?:\.[0-9]+)?)\s*\/\s*([0-9]+(?:\.[0-9]+)?)$/.exec((scoreText ?? '').trim());
   if (match) {
