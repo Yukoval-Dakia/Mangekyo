@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import { noop, parseTriageResponse, response, TriageResponseError } from './research-triage-policy.ts';
 import { loadTriageFixtures, scoreTriageFixture, scoreTriageFixtures } from './research-triage-fixtures.ts';
 import { parseTriageSnapshot } from './research-triage-snapshot.ts';
-import { detectTensionFork, formatTensionContrast, MAX_TENSION_CONTRAST_CHARS } from './tension-contrast.ts';
 
 const fixtureUrl = new URL('./research-triage-fixtures.json', import.meta.url);
 const validResponse = response(noop);
@@ -13,19 +12,6 @@ const todo = (id: string, goal: string) => ({ todo_id: id, dedup_key: 'todo:' + 
 const snapshotWithTodos = (todos: Record<string, ReturnType<typeof todo>> = { [firstTodo]: todo(firstTodo, 'one') }) => ({
   facts: {}, events: {}, todos, inventory: {}, forecasts: {}, work: {}, memos: {}, signals: {},
   chain: { id: 'chain', hop_count: '0', budget_remaining: '1' }, budget: { remaining: '1', unit: 'usd' },
-});
-
-describe('single-companion tension contrast', () => {
-  it('formats <=180-char dual-perspective contrast delivered by one companion', () => {
-    expect(detectTensionFork('这题有没有巧解还是走通法？')).toBe('general_vs_clever');
-    expect(detectTensionFork('快考试来不及了，先止损还是补基础？')).toBe('principle_vs_stoploss');
-    for (const fork of ['general_vs_clever', 'principle_vs_stoploss'] as const) {
-      const block = formatTensionContrast({ fork, topic: '受力分析' });
-      expect(block.singleCompanion).toBe(true);
-      expect(block.charLength).toBeLessThanOrEqual(MAX_TENSION_CONTRAST_CHARS);
-      expect(block.text).toContain('双视角对照');
-    }
-  });
 });
 
 describe('research triage response validation', () => {

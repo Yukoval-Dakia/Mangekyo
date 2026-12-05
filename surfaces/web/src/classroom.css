@@ -114,19 +114,6 @@
   .cl-eq i:nth-child(3) { animation-delay: 0.4s; }
   @keyframes cl-eq-bar { from { transform: scaleY(0.35); } to { transform: scaleY(1); } }
 
-  /* 打印预览与纸面 */
-  .classroom-print-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px 14px; flex-wrap: wrap; margin-bottom: 14px; }
-  .classroom-print-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-  .classroom-print-filter { display: inline-flex; align-items: center; gap: 6px; font-size: var(--type-body-sm); color: var(--on-surface-variant); cursor: pointer; }
-  .classroom-print-filter input { width: 16px; height: 16px; accent-color: var(--primary); }
-  .classroom-paper-meta, .classroom-paper-status { color: var(--on-surface-variant); font-size: var(--type-body-sm); margin-bottom: 8px; }
-  .classroom-print-output { display: none; }
-  .classroom-paper > ol { padding-inline-start: 1.8rem; }
-  .classroom-paper .formatted-reply li { padding: 0; break-inside: auto; }
-  .classroom-paper .artifact-controls button.primary-button { display: none; }
-  .classroom-paper .av-figure { break-inside: avoid; }
-  .classroom-paper .artifact-controls { opacity: 1; }
-
   /* 学法模板摘要与抽屉（与 StudyMethodTemplateDrawer 共享） */
   .classroom-method-card { width: 100%; display: grid; gap: 10px; padding: 14px 16px; border-radius: var(--shape-lg); background: var(--surface-container); min-width: 0; }
   .classroom-method-head, .smt-section-head, .smt-template-card-head, .smt-undo-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-width: 0; }
@@ -306,14 +293,5 @@
     .smt-meta-grid, .smt-step-fields { grid-template-columns: minmax(0, 1fr); }
     .smt-step-controls { margin-inline-start: 0; }
     .smt-foot > button { width: 100%; }
-  }
-  @media print {
-    body:has(.classroom-print-output) .classroom-screen,
-    body:has(.classroom-print-output) #main-content > :not(.classroom-print-output),
-    body:has(.classroom-print-output) .product-shell > :not(.shell-body),
-    .classroom-step-rail, .classroom-handoff-bar, .classroom-step-tools, .classroom-controls-wrap, .classroom-print-bar { display: none !important; }
-    .classroom-print-output { display: block; }
-    .classroom-paper > ol > li { break-inside: auto; }
-    .classroom-paper h2, .classroom-paper h3 { break-after: avoid; }
   }
 }

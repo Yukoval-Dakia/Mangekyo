@@ -1,7 +1,8 @@
-import { memo, useMemo, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Turn } from '../api';
 import { humanizeAgentStepLabel } from '../learning-labels';
 import { Disclosure } from '../ui';
+import { isImeComposing } from '../ui/ime';
 import { handleInternalLinkClick } from '../shared/safe-navigation';
 import { resolveTurnCitations, type TurnBasisChip } from './inline-citations';
 
@@ -136,6 +137,17 @@ export const TurnFootnote = memo(function TurnFootnote({
     () => turn.reads.reduce((acc, item) => acc.replaceAll(item.id, item.title), turn.rationale).trim(),
     [turn.reads, turn.rationale],
   );
+  useEffect(() => {
+    if (!open) return;
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || event.defaultPrevented || isImeComposing(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+    }
+    document.addEventListener('keydown', closeOnEscape);
+    return () => document.removeEventListener('keydown', closeOnEscape);
+  }, [open]);
   const trace = turn.trace ?? [];
   const modelName = turn.reportedModel || turn.model;
   if (!allItems.length && !rationale && !trace.length && !modelName && !extra) return null;

@@ -1,5 +1,4 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import type { CraftEntryView } from './ElasticTextbookWidgets';
 import { RecordQuestionLink } from '../current-record';
 import {
   api,
@@ -21,7 +20,6 @@ import { TextbookWorkspace, textbookLink, type Block, type Page, type Slots, typ
 import { pulseRows } from './pulse-projection';
 import { PageProposals } from './ProposalReview';
 
-const CraftPlaybookPanel = lazy(() => import('./ElasticTextbookWidgets').then(m => ({ default: m.CraftPlaybookPanel })));
 const editorPath = '/textbooks/page';
 const pagePath = (id: string) => editorPath + textbookLink({ id });
 type WirePage = Omit<Page, 'pulse'> & {kind: string; masteryPulse?: unknown; pulse?: never};
@@ -74,7 +72,6 @@ type Shelf = {
   pages: ShelfPage[]; enabled?: boolean; hasLearningBasis?: boolean;
   preparing?: { title: string; reason: UpdateSource } | null;
   recommendedTopics?: { id: string; title: string }[];
-  craftPlaybook?: { active: readonly CraftEntryView[]; graduated: readonly CraftEntryView[]; capReached?: boolean };
 };
 const sources: Record<UpdateSource, string> = { goal: '根据你的学习目标起草', mistakes: '根据近期错题补充', material: '根据新交入的材料整理' };
 const forms = { full: '完整精讲', cheatsheet: '考前速查', note: '笔记页' };
@@ -269,7 +266,6 @@ export default function StudioTextbooks({ editor, openGoal }: { editor: boolean;
       <button type="button" className="tonal-button" onClick={() => { setError(null); setSheet(true); }}><Icon name="plus" />新建或指定主题</button>
     </header>
     <ReadState resource={index} />
-    {shelf?.craftPlaybook && (shelf.craftPlaybook.active.length > 0 || shelf.craftPlaybook.graduated.length > 0) && <Suspense fallback={null}><CraftPlaybookPanel {...shelf.craftPlaybook} /></Suspense>}
     {bgJob && !busy && (
       <p role="status" className="field-help">
         后台正在生成教材{typeof bgJob.input?.topic === 'string' && bgJob.input.topic.trim() ? `「${bgJob.input.topic.trim()}」` : ''}，完成后会自动刷新书架…

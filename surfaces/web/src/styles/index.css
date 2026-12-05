@@ -14,6 +14,7 @@
 @import "../shell.css" layer(shell);
 @import "./shell.css" layer(shell);
 @import "../learning.css" layer(surfaces);
+@import "../classroom-print.css" layer(surfaces);
 
 @layer overrides {
   /* Global KaTeX overflow protection: beats unlayered katex.min.css and prevents horizontal clipping */

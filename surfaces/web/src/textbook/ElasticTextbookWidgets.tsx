@@ -36,19 +36,6 @@ export interface ClassroomPatchBarProps {
   readonly onAcceptPatch?: (patchId: string) => void;
   readonly onDismissPatch?: (patchId: string) => void;
 }
-export interface CraftEntryView {
-  readonly id: string;
-  readonly slangTitle: string;
-  readonly actionRule: string;
-  readonly scarWitnesses: readonly { readonly workRefId: string; readonly excerpt: string; readonly href?: string }[];
-}
-export interface CraftPlaybookPanelProps {
-  readonly active: readonly CraftEntryView[];
-  readonly graduated: readonly CraftEntryView[];
-  readonly capReached?: boolean;
-  readonly onRequestMergeOrRetire?: () => void;
-  readonly onPrintPocketSheet?: () => void;
-}
 export interface MasteryMirrorCardProps {
   readonly card: {
     readonly conceptTitle: string;
@@ -123,35 +110,6 @@ export function ClassroomPatchBar({ l1Undo, parkedPatches, preExamCalmShield, on
         </div>
       ))}
     </aside>
-  );
-}
-
-export function CraftPlaybookPanel({ active, graduated, capReached, onRequestMergeOrRetire, onPrintPocketSheet }: CraftPlaybookPanelProps) {
-  const [showGrad, setShowGrad] = useState(false);
-  return (
-    <section className="tb-craft-panel" aria-label="我的手艺单">
-      <header className="tb-craft-head">
-        <div><h2>我的手艺单</h2><span className="tb-craft-count">{active.length} / 12 条在役</span></div>
-        <div className="tb-craft-actions">
-          {capReached && onRequestMergeOrRetire && <button type="button" onClick={onRequestMergeOrRetire}>合并或退役旧条</button>}
-          <button type="button" onClick={() => (onPrintPocketSheet ? onPrintPocketSheet() : window.print())}>打印 1 页口袋单</button>
-        </div>
-      </header>
-      <ol className="tb-craft-list">
-        {active.slice(0, 12).map(e => (
-          <li key={e.id} className="tb-craft-item">
-            <strong>{e.slangTitle}</strong><p>{e.actionRule}</p>
-            <div className="tb-craft-scars">{e.scarWitnesses.map(s => <a key={s.workRefId} href={s.href ?? `#work-${s.workRefId}`} className="tb-craft-scar">{s.excerpt}</a>)}</div>
-          </li>
-        ))}
-      </ol>
-      {graduated.length > 0 && (
-        <div className="tb-craft-grad">
-          <button type="button" onClick={() => setShowGrad(v => !v)}>已内化 · 毕业（{graduated.length}）{showGrad ? ' ▴' : ' ▾'}</button>
-          {showGrad && <ul>{graduated.map(g => <li key={g.id}>{g.slangTitle} — {g.actionRule}</li>)}</ul>}
-        </div>
-      )}
-    </section>
   );
 }
 

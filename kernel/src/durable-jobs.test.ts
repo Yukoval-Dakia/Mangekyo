@@ -1,5 +1,4 @@
-import { EventEmitter } from 'node:events';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import { mockSsePair } from '../test/sse.ts';
 import { PGlite } from '@electric-sql/pglite';
 import { describe, expect, it } from 'vitest';
 import { createPgliteDb } from './db/pglite.ts';
@@ -8,28 +7,6 @@ import { openDurableJobs } from './durable-jobs.ts';
 import { parseSseText } from './sse-parser.ts';
 
 const learner = 'learner-durable-test' as LearnerId;
-
-function mockSsePair() {
-  const req = new EventEmitter() as IncomingMessage;
-  const resEmitter = new EventEmitter();
-  const chunks: string[] = [];
-  let ended = false;
-  const res = Object.assign(resEmitter, {
-    get writableEnded() { return ended; },
-    destroyed: false,
-    writeHead() { return res; },
-    flushHeaders() {},
-    setTimeout() {},
-    write(chunk: string) { chunks.push(chunk); return true; },
-    end(chunk?: string) {
-      if (chunk) chunks.push(chunk);
-      ended = true;
-      resEmitter.emit('close');
-      return res;
-    },
-  }) as unknown as ServerResponse;
-  return { req, res, chunks, isEnded: () => ended };
-}
 
 describe('durable-jobs', () => {
   it('never launches in-process, enforces requestId idempotency, survives SSE disconnect, and supports cancel', async () => {

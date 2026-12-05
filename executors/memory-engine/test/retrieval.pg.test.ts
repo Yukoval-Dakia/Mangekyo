@@ -5,9 +5,28 @@ import { utilizationPrior } from '../ranking.ts';
 import { readEmbeddingCoverage, syncRetrievalEmbeddings } from '../embedding-backfill.ts';
 import { evaluateLinkBeforeCreate } from '../link-before-create.ts';
 import { queryLearnerModel } from '../dialectic.ts';
-import { recallStudyCandidates } from '../retrieve.ts';
+import { recallStudyCandidates, type IndexCandidate } from '../retrieve.ts';
 
 const learner = learnerId('00000000000000000000000021');
+
+function retrievalFixture(vector: readonly number[], deep = false) {
+  return {
+    embedding: { model: 'stem-512', vector },
+    async openNode() { return undefined; },
+    async openEdge() { return undefined; },
+    async openCandidate(row: IndexCandidate) {
+      return {
+        pedagogy: 0.9,
+        witnesses: [{ id: row.id, rev: row.rev, epoch: row.epoch, type: row.type, mode: 'following' as const }],
+        point: {
+          lane: 'soft' as const, topic: deep || row.type === 'learner.playbook' ? 'context' as const : 'misconception' as const,
+          text: row.terms.slice(0, 60), state: 'active' as const, why: deep ? 'dialectic' : 'pg18-test',
+          sourceRefs: [{ id: row.id, rev: row.rev }], factRef: { id: row.id, rev: row.rev }, priority: 0, truncated: false,
+        },
+      };
+    },
+  };
+}
 
 it.skipIf(!testDatabaseUrl)('clears direct and transitive retrieval rows in the source transaction', () =>
   withLearnerDatabase(learner, async db => {
@@ -172,23 +191,7 @@ it.skipIf(!testDatabaseUrl)('uses pgvector halfvec(512) HNSW index, splits postt
       const recalled = await recallStudyCandidates(
         tx,
         { query: '链式法则 内层导数', anchors: [], maxSoft: 6 },
-        {
-          held: new Set(),
-          embedding: { model: 'stem-512', vector: vec512 },
-          async openNode() { return undefined; },
-          async openEdge() { return undefined; },
-          async openCandidate(row) {
-            return {
-              pedagogy: 0.9,
-              witnesses: [{ id: row.id, rev: row.rev, epoch: row.epoch, type: row.type, mode: 'following' }],
-              point: {
-                lane: 'soft', topic: row.type === 'learner.playbook' ? 'context' : 'misconception',
-                text: row.terms.slice(0, 60), state: 'active', why: 'pg18-test',
-                sourceRefs: [{ id: row.id, rev: row.rev }], factRef: { id: row.id, rev: row.rev }, priority: 0, truncated: false,
-              },
-            };
-          },
-        },
+        { ...retrievalFixture(vec512), held: new Set() },
       );
       expect(recalled.hnswUsed).toBe(true);
       expect(recalled.items.map(i => i.point.factRef?.id)).not.toContain('pitfall-1'); // resolved ghost pitfall excluded!
@@ -215,22 +218,7 @@ it.skipIf(!testDatabaseUrl)('uses pgvector halfvec(512) HNSW index, splits postt
       const deepRes = await queryLearnerModel(
         tx,
         { question: '链式法则怎么讲有效', depth: 'deep' },
-        {
-          held: new Set(['pb-1']),
-          embedding: { model: 'stem-512', vector: vec512 },
-          async openNode() { return undefined; },
-          async openEdge() { return undefined; },
-          async openCandidate(row) {
-            return {
-              pedagogy: 0.9,
-              witnesses: [{ id: row.id, rev: row.rev, epoch: row.epoch, type: row.type, mode: 'following' }],
-              point: {
-                lane: 'soft', topic: 'context', text: row.terms.slice(0, 60), state: 'active', why: 'dialectic',
-                sourceRefs: [{ id: row.id, rev: row.rev }], factRef: { id: row.id, rev: row.rev }, priority: 0, truncated: false,
-              },
-            };
-          },
-        },
+        { ...retrievalFixture(vec512, true), held: new Set(['pb-1']) },
       );
       expect(deepRes.depth).toBe('deep');
       expect(deepRes.items.some(i => i.id === 'pb-1')).toBe(false); // held item strictly excluded!

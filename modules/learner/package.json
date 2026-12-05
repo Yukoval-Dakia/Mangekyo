@@ -42,7 +42,6 @@
     "./facts/model-competition-engine": "./model-competition-engine.ts",
     "./derivers/model-competition": "./derivers/model-competition.ts",
     "./slots/model-competition": "./slots/model-competition.ts",
-    "./facts/craft-playbook": "./craft-playbook.ts",
     "./facts/mastery-mirror": "./mastery-mirror.ts",
     "./curiosity-isolation": "./curiosity-isolation.ts",
     "./facts/curiosity-isolation": "./curiosity-isolation.ts",

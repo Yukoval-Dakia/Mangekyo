@@ -10,9 +10,7 @@
     "./views/*": "./views/*.ts",
     "./facts/memory-overview": "./memory-overview.ts",
     "./facts/memory-slice": "./memory-slice.ts",
-    "./facts/ai-activity": "./ai-activity.ts",
-    "./tension-contrast": "./tension-contrast.ts",
-    "./views/tension-contrast": "./tension-contrast.ts"
+    "./facts/ai-activity": "./ai-activity.ts"
   },
   "dependencies": {
     "@mangekyo/kernel": "workspace:*",

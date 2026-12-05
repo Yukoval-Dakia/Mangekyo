@@ -25,7 +25,6 @@ import {
   type ClassroomDistillKind, type L1UndoRecord, type L2ParkedPatch,
 } from '../../modules/content/textbook-classroom-patch.ts';
 import { projectElasticTextbook, type ElasticMasteryConceptInput, type ElasticTextbookProjection } from '../../modules/content/textbook-elastic.ts';
-import { partitionCraftPlaybook, type CraftPlaybookEntry } from '../../modules/learner/craft-playbook.ts';
 import { projectQuietMasteryMirror, type MirrorPastWitness, type MirrorPresentWitness } from '../../modules/learner/mastery-mirror.ts';
 import { checkTextbookBasis, openTextbookBlock, parseTextbookPage, textbookPageFrom, textbookPageType, type TextbookBlockBody } from '../../modules/content/textbook-page.ts';
 import { undoTextbookReceipt } from '../../modules/content/textbook-undo-receipt.ts';
@@ -67,7 +66,6 @@ export function openTextbook(
   const strategic = openStrategicAlignment(db);
   const classroomUndoStore = new Map<string, L1UndoRecord>();
   const classroomParkedStore = new Map<string, readonly L2ParkedPatch[]>();
-  const craftPlaybookStore = new Map<string, readonly CraftPlaybookEntry[]>();
   const authorFn = authoring?.authorTextbook ?? authorTextbookWithModel;
   const decisionId = (proposalId: string) => commandId(stableId('textbook-proposal-decision', proposalId));
   const invalid = (message: string): never => { throw requestError(400, message); };
@@ -319,7 +317,6 @@ export function openTextbook(
           ? {
               pages,
               legacyNotes,
-              craftPlaybook: partitionCraftPlaybook(craftPlaybookStore.get(learner) ?? []),
               masteryMirror: projectQuietMasteryMirror({ pastWitnesses: [], presentWitnesses: [], nowIso: new Date().toISOString() }),
             }
           : { pages, legacyNotes };
@@ -414,7 +411,6 @@ export function openTextbook(
       }
       return outcome;
     },
-    craftPlaybook: (learnerInput: unknown = studioLearner) => partitionCraftPlaybook(craftPlaybookStore.get(scopedLearner(learnerInput)) ?? []),
     masteryMirror: (input: { pastWitnesses: readonly MirrorPastWitness[]; presentWitnesses: readonly MirrorPresentWitness[]; lastShownAt?: string; nowIso?: string }) =>
       projectQuietMasteryMirror({ ...input, nowIso: input.nowIso ?? new Date().toISOString() }),
     claim: async (input: { learner: unknown; id: unknown }, claim: Record<string, unknown>) => {

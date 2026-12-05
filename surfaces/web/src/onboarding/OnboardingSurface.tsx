@@ -46,7 +46,7 @@ export function OnboardingSurface({ onNavigate, onOpenSettings, onApplied }: Onb
     <SurfaceCard tone="default" pad="comfortable">
       <h2>学习档案快速建档</h2>
       <p>写下你的学段、学科、目标或近期考试节点；提交后直接落库并支持 10 秒内一键撤回。</p>
-      <textarea className="m3-input" rows={4} value={profileText} onChange={e => setProfileText(e.target.value)} placeholder="例如：高二下冲刺期中，主攻物理力学和化学平衡，每天学习 60 分钟。" />
+      <textarea className="m3-input" aria-label="学习档案描述" rows={4} value={profileText} onChange={e => setProfileText(e.target.value)} placeholder="例如：高二下冲刺期中，主攻物理力学和化学平衡，每天学习 60 分钟。" />
       <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
         <Button variant="filled" disabled={job?.status === 'running' || profileText.trim().length < 2} onClick={() => void run('llm')}>智能建档</Button>
         <Button variant="tonal" disabled={job?.status === 'running' || profileText.trim().length < 2} onClick={() => void run('offline_manual')}>离线快速建档</Button>

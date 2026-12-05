@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEven
 import { api, remember, remembered, requestId, type Settings } from './api';
 import { ErasureProgress, readErasure } from './erasure';
 import { Icon } from './icons';
-import { DialogHost, UnifiedCaptureSheet, useLiveResource } from './ui';
+import { DialogHost, useLiveResource } from './ui';
 
 const MaterialOriginal = lazy(() => import('./intake').then(m => ({ default: m.MaterialOriginal })));
 const VocabCuePanel = lazy(() => import('./materials-v2/VocabCuePanel').then(m => ({ default: m.VocabCuePanel })));
@@ -118,17 +118,13 @@ export function SavedMaterial({ library, id, settings, onNavigate }: {
   );
 }
 
-export function EditDialog({ kind, currentGoal, close, saved }: {
+export function EditDialog({ currentGoal, close, saved }: {
   kind: 'material' | 'goal'; currentGoal: string; close: () => void; saved: (id?: string) => void;
 }) {
-  const [text, setText] = useState(() => (kind === 'goal' ? currentGoal : ''));
+  const [text, setText] = useState(currentGoal);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pendingIntent = useRef<string | null>(null);
-
-  if (kind === 'material') {
-    return <UnifiedCaptureSheet open showTitleInput draftKey="capture-text" titleDraftKey="capture-title" onClose={close} onSaved={res => (res.offlineQueued ? close() : saved(res.id))} />;
-  }
 
   async function submitGoal(event: FormEvent) {
     event.preventDefault();

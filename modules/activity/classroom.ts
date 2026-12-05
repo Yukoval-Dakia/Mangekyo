@@ -112,37 +112,27 @@ export function seedClassroom(
   plan?: StudyMethodPlanInstance,
   handout?: HandoutDocument,
 ): Classroom {
-  if (handout) {
-    const steps: Step[] = handout.blocks.map((block, index) => ({
-      id: block.id,
-      title: block.title,
-      status: index === 0 ? 'active' : 'pending',
-      ...(index === 0 ? { turnId: sessionId } : {}),
-    }));
-    return {
-      version: 2,
-      topic: start.topic,
-      minutes: start.minutes,
-      sessionId,
-      status: 'active',
-      steps,
-      plans: [],
-      lastTurnId: sessionId,
-      handout,
-      ...(plan === undefined ? {} : { studyMethodPlan: plan }),
-    };
-  }
   return {
     version: 2,
     topic: start.topic,
     minutes: start.minutes,
     sessionId,
     status: 'active',
-    steps: [],
     plans: [],
     lastTurnId: sessionId,
     ...(plan === undefined ? {} : { studyMethodPlan: plan }),
-    pending: { turnId: sessionId, kind: 'start' },
+    ...(handout ? {
+      handout,
+      steps: handout.blocks.map((block, index): Step => ({
+        id: block.id,
+        title: block.title,
+        status: index === 0 ? 'active' : 'pending',
+        ...(index === 0 ? { turnId: sessionId } : {}),
+      })),
+    } : {
+      steps: [],
+      pending: { turnId: sessionId, kind: 'start' },
+    }),
   };
 }
 

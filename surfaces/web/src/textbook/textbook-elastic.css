@@ -141,74 +141,6 @@
     gap: 8px;
   }
 
-  .tb-craft-panel {
-    display: grid;
-    gap: 12px;
-    padding: 16px 18px;
-    border-radius: var(--shape-lg-inc);
-    background: var(--surface-container-low);
-    border: 1px solid var(--outline-variant);
-  }
-
-  .tb-craft-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-  }
-
-  .tb-craft-head h2 {
-    margin: 0;
-    font-size: var(--type-title-md);
-  }
-
-  .tb-craft-count {
-    font-size: var(--type-meta);
-    color: var(--on-surface-variant);
-  }
-
-  .tb-craft-actions {
-    display: flex;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-
-  .tb-craft-list {
-    margin: 0;
-    padding-inline-start: 20px;
-    display: grid;
-    gap: 10px;
-  }
-
-  .tb-craft-item p {
-    margin: 2px 0 6px;
-    font-size: var(--type-body-sm);
-    color: var(--on-surface-variant);
-  }
-
-  .tb-craft-scars {
-    display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-
-  .tb-craft-scar {
-    padding: 2px 8px;
-    border-radius: var(--shape-full);
-    background: var(--surface-container);
-    color: var(--on-surface-variant);
-    font-size: var(--type-meta);
-    text-decoration: none;
-  }
-
-  .tb-craft-grad ul {
-    margin: 8px 0 0;
-    padding-inline-start: 18px;
-    color: var(--on-surface-variant);
-    font-size: var(--type-body-sm);
-  }
-
   .tb-mirror-card {
     display: grid;
     gap: 10px;
@@ -331,29 +263,8 @@
     .tb-elastic-margin,
     .tb-elastic-toggle,
     .tb-patch-actions button,
-    .tb-craft-actions button,
     .tb-minefield button {
       min-height: 44px;
-    }
-  }
-
-  @media print {
-    .tb-craft-panel {
-      border: 1px solid #222;
-      background: #fff;
-      padding: 12px;
-      break-inside: avoid;
-      page-break-after: avoid;
-    }
-
-    .tb-craft-actions,
-    .tb-craft-grad {
-      display: none;
-    }
-
-    .tb-craft-list {
-      gap: 4px;
-      font-size: 11px;
     }
   }
 }

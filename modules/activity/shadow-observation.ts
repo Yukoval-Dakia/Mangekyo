@@ -1,5 +1,5 @@
 import { factId, stableId, type FactId, type Revision } from '@mangekyo/kernel';
-import { unknownFieldsParser } from './validation.ts';
+import { recordParser, unknownFieldsParser } from './validation.ts';
 
 /**
  * 跟读观察：学习者听完一段示范音、录过一遍后，本人写下的具体调整。
@@ -37,11 +37,7 @@ const inputKeys = ['mountId', 'mountRev', 'nodeId', 'note', 'requestId', 'deleti
 
 export const shadowObservationFactId = (mountId: string, nodeId: string): FactId => factId(stableId('shadow-observation', mountId, nodeId));
 
-function record(input: unknown): Record<string, unknown> {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('跟读观察格式无效。');
-  return input as Record<string, unknown>;
-}
-
+const record = recordParser(() => new Error('跟读观察格式无效。'));
 const rejectUnknownFields = unknownFieldsParser(() => new Error('跟读观察携带多余字段。'));
 
 function idText(input: unknown, label: string): string {

@@ -1,5 +1,4 @@
-import { EventEmitter } from 'node:events';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import { mockSsePair } from '../../../kernel/test/sse.ts';
 import pg from 'pg';
 import { expect, vi } from 'vitest';
 import {
@@ -17,25 +16,6 @@ import { listenForSessionEvents, prepareSessionEvents, serveSessionEvents } from
 import { loadStudioTestModules } from './modules.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 import { seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
-
-function mockSseResponse() {
-  const req = new EventEmitter() as IncomingMessage;
-  const emitter = new EventEmitter();
-  const chunks: string[] = [];
-  let ended = false;
-  const res = Object.assign(emitter, {
-    get writableEnded() { return ended; },
-    destroyed: false,
-    writableNeedDrain: false,
-    writeHead() { return res; },
-    flushHeaders() {},
-    setTimeout() {},
-    write(chunk: string) { chunks.push(chunk); return true; },
-    end(chunk?: string) { if (chunk) chunks.push(chunk); ended = true; emitter.emit('close'); return res; },
-    destroy() { this.destroyed = true; emitter.emit('close'); },
-  }) as unknown as ServerResponse;
-  return { req, res, chunks, isEnded: () => ended };
-}
 
 studioPgTest('PG18 LISTEN/NOTIFY wakes work_outbox, resumes durable job SSE via lastSeq, multiplexes includeMounts, and enforces deletionWatermark on /api/today/rules', async db => {
   await prepareSessionEvents(db);
@@ -86,7 +66,7 @@ studioPgTest('PG18 LISTEN/NOTIFY wakes work_outbox, resumes durable job SSE via 
     await expect(jobs.executeJob(started.id, { signal: crashAbort.signal })).rejects.toThrow();
     expect((await jobs.get(started.id))?.status).toBe('running');
 
-    const sse = mockSseResponse();
+    const sse = mockSsePair();
     const streaming = jobs.streamEvents(started.id, sse.req, sse.res, 1);
     const resumeExec = jobs.executeJob(started.id);
     await new Promise(r => setTimeout(r, 30));
@@ -112,7 +92,7 @@ studioPgTest('PG18 LISTEN/NOTIFY wakes work_outbox, resumes durable job SSE via 
       },
     });
     const spillStarted = await spillJobs.start('spill', { requestId: 'pg-spill-race-1' });
-    const spillSse = mockSseResponse();
+    const spillSse = mockSsePair();
     const spillStream = spillJobs.streamEvents(spillStarted.id, spillSse.req, spillSse.res, 0);
     await new Promise(r => setTimeout(r, 25));
     await Promise.all([spillJobs.executeJob(spillStarted.id), spillStream]);
@@ -139,7 +119,7 @@ studioPgTest('PG18 LISTEN/NOTIFY wakes work_outbox, resumes durable job SSE via 
       await tx.query('UPDATE slot_state SET current_id = $3, last_id = $3 WHERE learner_id = $1 AND slot_type = $2 AND slot_key = $4',
         [studioLearner, 'activity.teachingFeedback', stableId('unified-deriv'), doneTurn]);
     }));
-    const unifiedSse = mockSseResponse();
+    const unifiedSse = mockSsePair();
     await serveSessionEvents(db, sess, false, unifiedSse.res, async () => { throw new Error('unused'); }, new Set(), { includeMounts: true });
     await vi.waitFor(() => {
       const joined = unifiedSse.chunks.join('');
