@@ -1,11 +1,16 @@
 import type { Db, DurableJobManager } from '../../kernel/src/host-api.ts';
+import type { PacketTriageInput } from '../../modules/content/packet-triage.ts';
 import type { RoutePack } from '../host-core/context.ts';
 import { RequestError, submittedWatermark } from '../host-core/endpoint-kit.ts';
 import { studioLearner } from '../host-core/identity.ts';
 import { listErasureRequests } from '../host-core/intake-lifecycle.ts';
+import { createBusSurfaceRoutePack } from './bus-surface.ts';
 import type { openIqdb } from './iqdb.ts';
 import { previewLearnerContext } from './learner-context.ts';
 import type { openOrganizer } from './organizer.ts';
+import { openPacketTriageService } from './packet-triage.ts';
+import { createStrategicAlignmentRoutePack, openStrategicAlignment } from './strategic-alignment.ts';
+import { createStudioCritiqueRoutePack } from './studio-critique-routes.ts';
 import type { openTextbook } from './textbook.ts';
 import type { openRelationReview } from './workspace-relation.ts';
 
@@ -15,12 +20,14 @@ export interface KnowledgeRouteDeps {
   readonly textbook: ReturnType<typeof openTextbook>;
   readonly relationReview: ReturnType<typeof openRelationReview>;
   readonly organizer: ReturnType<typeof openOrganizer>;
+  readonly packetTriage?: ReturnType<typeof openPacketTriageService>;
   readonly jobs?: DurableJobManager;
   readonly maintenanceShelf?: (empty: boolean) => Promise<Record<string, unknown>>;
 }
 
 export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
   const { iqdb, textbook, relationReview, organizer, jobs, maintenanceShelf } = deps;
+  const packetTriage = deps.packetTriage ?? openPacketTriageService();
   const tb = (id: string) => ({ learner: studioLearner, id });
   const parseRev = (url: URL) => {
     const rev = url.searchParams.has('rev') ? Number(url.searchParams.get('rev')) : undefined;
@@ -57,7 +64,7 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     post('/api/textbooks/:ulid/proposals/:ulid', ({ blockIds }, [id, proposalId]) => textbook.proposal(tb(id!), proposalId!, { blockIds }));
     postOne('/api/textbooks/:ulid/undo', (id, { undo_token }) => textbook.undo(tb(id), undo_token));
     get('/api/textbooks/:ulid/minefield', ([id], url) => textbook.minefield({ ...tb(id!), rev: parseRev(url) }));
-    get('/api/textbooks/:ulid', ([id], url) => textbook.get({ ...tb(id!), rev: parseRev(url) }));
+    get('/api/textbooks/:ulid', ([id], url) => textbook.get({ ...tb(id!), rev: parseRev(url), ...(url.searchParams.get('expandAll') === '1' ? { expandAll: true } : {}) }));
     postOne('/api/textbooks/:ulid', (id, { requestId, clientEditSeq, expectedRev, edits }) =>
       textbook.revise({ ...tb(id), requestId, expectedRev, clientEditSeq, edits }));
 
@@ -77,8 +84,26 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     get('/api/organizer', (_p, url) => organizer.snapshot(true, url.searchParams.get('visualNoteId')));
     post('/api/organizer/(tasks|notes)', (input, [k]) => organizer[k === 'tasks' ? 'task' : 'note'](input));
 
+    post('/api/materials/packet-triage', input => packetTriage.triagePacket(input as unknown as PacketTriageInput), 201);
+    getOne('/api/materials/packet-triage/:ulid', async id => {
+      const found = packetTriage.getPacketTriage(id);
+      if (!found) throw new RequestError(404, '未找到大包划题记录。');
+      return found;
+    });
+    postOne('/api/materials/packet-triage/:ulid/restore', async (id, input) => {
+      const updated = packetTriage.restorePacketItem(id, {
+        itemId: String(input.itemId ?? ''),
+        decision: input.decision === 'skip' ? 'skip' : 'keep',
+      });
+      if (!updated) throw new RequestError(404, '未找到大包划题记录。');
+      return updated;
+    });
+
     if (deps.db) {
       const db = deps.db;
+      createStrategicAlignmentRoutePack(openStrategicAlignment(db))(kit);
+      createStudioCritiqueRoutePack({ db })(kit);
+      createBusSurfaceRoutePack(db)(kit);
       get('/api/me/context-preview', (_p, url) => {
         const privacyRaw = url.searchParams.get('privacyProfile');
         const privacyProfile = privacyRaw === 'turn_only' || privacyRaw === 'ephemeral_24h' ? privacyRaw : 'standard';

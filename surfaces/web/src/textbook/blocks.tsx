@@ -7,6 +7,7 @@ import { link } from './contract.ts';
 import { Disclosure } from '../components/Disclosure.tsx';
 import { ArtifactView } from '../presentation/ArtifactView.tsx';
 import { CalcBindingStrip, extractCalcBindingsFromUnknown } from '../presentation/CalcBindingBadge.tsx';
+import { ElasticBlockChrome, type ElasticBlockView } from './ElasticTextbookWidgets.tsx';
 
 export const blockNames = {
   text: '正文',
@@ -257,17 +258,11 @@ function placement(block: Block, page: Page, direction: Direction) {
   }
 }
 export function BlockTree({
-  page,
-  editable,
-  pinned,
-  slots,
-  stage,
+  page, editable, pinned, slots, stage, expandAll = false, elasticBlocks,
 }: {
-  page: Page;
-  editable: boolean;
-  pinned: boolean;
-  slots: Slots | undefined;
+  page: Page; editable: boolean; pinned: boolean; slots: Slots | undefined;
   stage: (edit: Edit, original: Block | null) => void;
+  expandAll?: boolean; elasticBlocks?: ReadonlyMap<string, ElasticBlockView>;
 }) {
   const tree = outline(page.blocks).children;
   function row(block: Block) {
@@ -282,6 +277,7 @@ export function BlockTree({
         <article
           tabIndex={-1}
           id={'tb-' + block.id}
+          data-block-id={block.id}
           onKeyDown={(event) => {
             if (event.target !== event.currentTarget || !event.altKey || !editable) return;
             const dir = ({ ArrowUp: 'up', ArrowDown: 'down', ArrowRight: 'in', ArrowLeft: 'out' } as const)[
@@ -363,20 +359,25 @@ export function BlockTree({
               </div>
             </Disclosure>
           </div>
-          <BodyView body={block.body} pageId={page.id} pageRev={page.rev} blockId={block.id} pinned={pinned} />
-          {(() => {
-            const calc =
-              extractCalcBindingsFromUnknown(block) ?? extractCalcBindingsFromUnknown(block.body);
-            return calc ? (
-              <CalcBindingStrip
-                bindings={calc.bindings}
-                verification={calc.verification}
-                label="活教材块冻结计算产物"
-              />
-            ) : null;
-          })()}
-          {['reference', 'image', 'related'].includes(block.body.kind) &&
-            (slots?.resource?.(page, block) ?? <small>需从已授权的材料入口查看</small>)}
+          <ElasticBlockChrome
+            block={elasticBlocks?.get(block.id) ?? { blockId: block.id, layer: 'skill_scaffold', depth: 'expanded', inlineMeta: {} }}
+            expandAll={expandAll}
+          >
+            <BodyView body={block.body} pageId={page.id} pageRev={page.rev} blockId={block.id} pinned={pinned} />
+            {(() => {
+              const calc =
+                extractCalcBindingsFromUnknown(block) ?? extractCalcBindingsFromUnknown(block.body);
+              return calc ? (
+                <CalcBindingStrip
+                  bindings={calc.bindings}
+                  verification={calc.verification}
+                  label="活教材块冻结计算产物"
+                />
+              ) : null;
+            })()}
+            {['reference', 'image', 'related'].includes(block.body.kind) &&
+              (slots?.resource?.(page, block) ?? <small>需从已授权的材料入口查看</small>)}
+          </ElasticBlockChrome>
         </article>
         {children.length > 0 && (
           <List className={block.body.kind === 'list' ? 'tb-items' : 'tb-nested'}>{children.map(row)}</List>

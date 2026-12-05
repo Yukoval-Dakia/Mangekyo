@@ -18,11 +18,15 @@ import type { MemoryNetworkView } from '../../modules/companion/memory-network.t
 import { authorizeResearchTodoSpec, readActiveMisconceptionConceptIds, readMemoryOverview } from '../../modules/companion/memory-overview.ts';
 import { researchPurpose } from '../../modules/companion/research.ts';
 import { gatherWeaknessOverview } from '../../modules/companion/weakness-overview.ts';
+import { projectPastWorkContrastPairs } from '../../modules/content/archetype-folding.ts';
 import { composeKnowledgeGraphResponse, openPendingTextbookProposal, readAuthorizedKnowledgeGraph } from '../../modules/content/knowledge-graph-overview.ts';
 import { extractProbabilisticForecastInputs } from '../../modules/learner/diagnosis-slice.ts';
 import { eventAttributedKcIds, eventKcPartialScore } from '../../modules/learner/evidence-slice-v2.ts';
 import { extractConceptForecastSignals, projectBatchConceptMastery, projectCalibrationSummary, type CalibrationInputRecord } from '../../modules/learner/knowledge-mastery.ts';
+import { foldingInputsFromSnapshots, type QuestionPastWorkMetadata } from '../../modules/plan/archetype-folding-input.ts';
 import { estimateCalibratedExamScoreInterval, type ExamScoreForecastInput } from '../../modules/plan/exam-score-forecast.ts';
+import { computeFireCredit, projectFireFreshnessEdges, type SynthesisStepEvidence, type VerifiedPrereqEdge } from '../../modules/plan/fire-credit.ts';
+import { applyStrategicBlankDimming, projectCrossDomainMotifs, projectExamDayDecay } from '../../modules/plan/knowledge-graph-motif.ts';
 import { projectMetacognitivePatterns } from '../../modules/plan/metacognitive-patterns.ts';
 import { planRule, planRuleType } from '../../modules/plan/rules.ts';
 import { microDrillDayFor } from '../../modules/plan/views/micro-drill.ts';
@@ -32,6 +36,7 @@ import { claimUndoToken, purpose as teachingPurpose, slotType, studioLearner } f
 import { loadAuthorizedRecordFlowSnapshot } from '../host-core/record-flow.ts';
 import { readCurrentQuestionVerification } from '../knowledge/iqdb-verification.ts';
 import { createKnowledgeGraphAccess } from '../knowledge/knowledge-graph.ts';
+import { openStrategicAlignment } from '../knowledge/strategic-alignment.ts';
 import {
   createExternalSourceReader, externalSourceReadScope, hasRemoteExternalSource, savedExternalSourceWitnesses, verifyExternalSourceFact,
 } from '../host-core/external-source-host.ts';
@@ -378,10 +383,128 @@ export function openTransparency(
       if (requested && requested !== 'storage' && requested !== teachingPurpose) {
         throw new RequestError(400, '图谱读取用途无效。');
       }
+      const usePurpose = requested ?? 'storage';
       return readScope(async (tx, check) => {
         const asOf = new Date().toISOString();
-        const { graph, mastery } = await readMasterySnapshot(tx, requested ?? 'storage', check, asOf);
-        return composeKnowledgeGraphResponse(asOf, graph, mastery);
+        const { read, graph, attempts, retention, mastery } = await readMasterySnapshot(tx, usePurpose, check, asOf);
+        const base = composeKnowledgeGraphResponse(asOf, graph, mastery);
+        const blankScopes = await openStrategicAlignment(db, { learner }).readStrategicBlankScopes(tx);
+        const triageEntries = [...blankScopes].map(scopeId => ({ scopeId, tier: 'parked' as const }));
+        const { rows: forecastRows, conceptsByQuestion } = mapConceptForecastInputs(
+          extractProbabilisticForecastInputs(
+            retention.forecasts as unknown as Parameters<typeof extractProbabilisticForecastInputs>[0],
+          ) as unknown as Parameters<typeof mapConceptForecastInputs>[0],
+          graph.questionConceptLinks,
+        );
+        const forecastSignals = extractConceptForecastSignals(forecastRows, new Set(graph.nodes.map(n => n.id)), conceptsByQuestion);
+        const crossingByConcept = new Map<FactId, string>();
+        for (const signal of forecastSignals) {
+          if (!signal.crossingAt) continue;
+          const prev = crossingByConcept.get(signal.conceptId);
+          if (!prev || signal.crossingAt < prev) crossingByConcept.set(signal.conceptId, signal.crossingAt);
+        }
+        const dimmedNodes = applyStrategicBlankDimming(
+          base.nodes.map(node => ({
+            ...node,
+            crossingAt: crossingByConcept.get(node.id) ?? null,
+            stabilityDays: null as number | null,
+          })),
+          triageEntries,
+        );
+        const targetExam = await readExamForecastTarget(tx, microDrillDayFor(asOf));
+        const examTargetDate = query?.get('targetDate')
+          ?? (targetExam ? `${targetExam.exam.date}T09:00:00.000Z` : new Date(Date.parse(asOf) + 14 * 86_400_000).toISOString());
+        const examDecay = projectExamDayDecay(
+          dimmedNodes.map(n => ({
+            id: n.id,
+            title: n.title,
+            entityKind: n.entityKind,
+            status: n.mastery.status,
+            retrievability: n.mastery.retrievability,
+            crossingAt: n.crossingAt,
+            stabilityDays: n.stabilityDays,
+            strategicState: n.strategicState,
+          })),
+          examTargetDate,
+          asOf,
+        );
+        const crossDomainMotifs = projectCrossDomainMotifs(
+          dimmedNodes.map(n => ({
+            id: n.id,
+            title: n.title,
+            entityKind: n.entityKind,
+            ...(n.discipline ? { discipline: n.discipline } : {}),
+            notesCount: n.counts.notes,
+            independentCount: n.mastery.independentCount,
+            questionsCount: n.counts.questions,
+          })),
+          base.edges.map(e => ({
+            id: e.id,
+            kind: e.kind,
+            fromId: e.fromId,
+            toId: e.toId,
+            scope: e.scope,
+            verified: e.verified,
+            ...(e.motifBridge ? { motifBridge: e.motifBridge } : {}),
+          })),
+        ).motifs;
+        const verifiedPrereqEdges: VerifiedPrereqEdge[] = base.edges.map(e => ({
+          edgeId: e.id,
+          fromConceptId: e.fromId,
+          toConceptId: e.toId,
+          kind: e.kind,
+          verified: e.verified,
+        }));
+        const conceptLabels = Object.fromEntries(dimmedNodes.map(n => [n.id, n.title]));
+        const fireEvidence: SynthesisStepEvidence[] = attempts.map(a => {
+          const rawHelp = String(a.helpLevel);
+          const helpLevel: SynthesisStepEvidence['helpLevel'] = a.exposure === 'independent'
+            ? 'independent'
+            : rawHelp.includes('solution')
+              ? 'solution_seen'
+              : rawHelp.includes('hint')
+                ? 'hinted'
+                : 'unknown';
+          const label = conceptLabels[a.conceptId];
+          return {
+            submissionId: a.submission.id,
+            conceptId: a.conceptId,
+            ...(label ? { conceptLabel: label } : {}),
+            outcome: a.outcome,
+            helpLevel,
+            stepIds: [a.itemId ?? a.questionId],
+            ...(a.scoreNorm !== undefined ? { scoreNorm: a.scoreNorm } : {}),
+          };
+        });
+        const fireSummary = computeFireCredit({ edges: verifiedPrereqEdges, evidence: fireEvidence, conceptLabels });
+        const fireEdges = projectFireFreshnessEdges(fireSummary, verifiedPrereqEdges);
+        const snapshots = new Map<string, FactSnapshot>();
+        const { rows: contrastRows } = await listActiveFactsByTypes(tx, {
+          types: ['content.asset', 'content.knowledgeEdge', 'activity.intakeDocument', 'activity.workbookPaper'],
+          purpose: usePurpose,
+        });
+        for (const row of contrastRows.slice(0, 512)) {
+          const snap = await readable(() => read.fact(factId(row.id), { mode: 'following' }));
+          if (snap) snapshots.set(snap.ref.id, snap);
+        }
+        const pastWorkMap = new Map<string, QuestionPastWorkMetadata>();
+        for (const a of attempts) {
+          if (!pastWorkMap.has(a.questionId)) {
+            pastWorkMap.set(a.questionId, { attemptId: a.submission.id, occurredAt: a.occurredAt });
+          }
+        }
+        const contrastPairs = projectPastWorkContrastPairs(foldingInputsFromSnapshots(snapshots, undefined, pastWorkMap));
+        return {
+          ...base,
+          nodes: dimmedNodes,
+          crossDomainMotifs,
+          fireEdges,
+          contrastPairs,
+          examDecay,
+          examTargetDate: examDecay.targetDateIso,
+          calmShieldActive: examDecay.calmShieldActive,
+          calmShieldNotice: examDecay.calmShieldNotice,
+        };
       });
     },
 

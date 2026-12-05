@@ -11,6 +11,8 @@ import { navigateHref } from '../shared/safe-navigation.ts';
 import { isRecord, isUlid, parseQuickPaperResponse } from '../shared/safe-values.ts';
 import { subscribeNotionConnection } from '../notion-connection-events.ts';
 import { Banner, Button, Chip, ConnectedGroup, Disclosure, EmptyState, LoadingIndicator, SideSheet, SurfaceCard, type ChipTone } from '../ui';
+import { HoverPreviewCard } from '../ui/DeepWorkKit.tsx';
+import { ExamDecayTimelineBar, MonsterShellStripOverlay, MotifConstellationPanel, PastWorkContrastCard, type ContrastPairView, type MotifCardView, type ShellStripView } from './MotifContrastWidgets.tsx';
 import { normalizeKnowledgeGraphResponse } from './normalize.ts';
 import {
   basisDescription,
@@ -106,13 +108,34 @@ function microLessonTopic(node: KnowledgeGraphNode): string {
   return parts.join('，').slice(0, 280);
 }
 
+type GraphHubKind = 'concept' | 'archetype' | 'method';
+type GraphMeta = { entityKind?: GraphHubKind; visualRole?: 'active' | 'strategic_blank'; stabilityDays?: number | null; shellStrip?: ShellStripView | null };
+type GraphExtras = { motifs: readonly MotifCardView[]; pairs: readonly ContrastPairView[]; fireCount: number; calmShield: boolean; shieldNotice: string | null; targetDate: string | undefined; meta: ReadonlyMap<string, GraphMeta> };
+const EMPTY_EXTRAS: GraphExtras = { motifs: [], pairs: [], fireCount: 0, calmShield: false, shieldNotice: null, targetDate: undefined, meta: new Map() };
+
+function readGraphExtras(raw: unknown): GraphExtras {
+  const r = isRecord(raw) ? raw : {};
+  const meta = new Map<string, GraphMeta>();
+  if (Array.isArray(r.nodes)) for (const n of r.nodes) if (isRecord(n) && typeof n.id === 'string') meta.set(n.id, n as GraphMeta);
+  return {
+    motifs: Array.isArray(r.crossDomainMotifs) ? (r.crossDomainMotifs as readonly MotifCardView[]) : [],
+    pairs: Array.isArray(r.contrastPairs) ? (r.contrastPairs as readonly ContrastPairView[]) : [],
+    fireCount: Array.isArray(r.fireEdges) ? r.fireEdges.length : 0,
+    calmShield: Boolean(r.calmShieldActive),
+    shieldNotice: typeof r.calmShieldNotice === 'string' ? r.calmShieldNotice : null,
+    targetDate: typeof r.examTargetDate === 'string' ? r.examTargetDate.slice(0, 10) : undefined,
+    meta,
+  };
+}
+
 function useGraphData(props: KnowledgeGraphViewProps, revision: number) {
   const [remote, setRemote] = useState<{
     data: KnowledgeGraphResponse | null;
+    extras: GraphExtras;
     loading: boolean;
     error: string | null;
     notFound: boolean;
-  }>({ data: null, loading: false, error: null, notFound: false });
+  }>({ data: null, extras: EMPTY_EXTRAS, loading: false, error: null, notFound: false });
 
   const fetchOnMount = props.fetchOnMount === true || (props.fetchOnMount !== false && props.data === undefined);
 
@@ -122,12 +145,12 @@ function useGraphData(props: KnowledgeGraphViewProps, revision: number) {
     setRemote(prev => ({ ...prev, loading: prev.data === null }));
     api<unknown>('/knowledge/graph')
       .then(result => {
-        if (!cancelled) setRemote({ data: normalizeKnowledgeGraphResponse(result), loading: false, error: null, notFound: false });
+        if (!cancelled) setRemote({ data: normalizeKnowledgeGraphResponse(result), extras: readGraphExtras(result), loading: false, error: null, notFound: false });
       })
       .catch((error: unknown) => {
         if (cancelled) return;
         if (error instanceof ApiError && error.status === 404) {
-          setRemote({ data: null, loading: false, error: null, notFound: true });
+          setRemote({ data: null, extras: EMPTY_EXTRAS, loading: false, error: null, notFound: true });
         } else {
           setRemote(prev => ({ ...prev, loading: false, error: error instanceof Error ? error.message : '加载失败' }));
         }
@@ -139,9 +162,10 @@ function useGraphData(props: KnowledgeGraphViewProps, revision: number) {
     () => (props.data === undefined || props.data === null ? null : normalizeKnowledgeGraphResponse(props.data)),
     [props.data],
   );
+  const propExtras = useMemo(() => (props.data ? readGraphExtras(props.data) : EMPTY_EXTRAS), [props.data]);
 
   if (props.data !== undefined) {
-    return { data: normalizedPropData, loading: props.loading === true, error: props.error ?? null, notFound: false };
+    return { data: normalizedPropData, extras: propExtras, loading: props.loading === true, error: props.error ?? null, notFound: false };
   }
   return remote;
 }
@@ -234,7 +258,7 @@ function NeighborColumn({
                   disabled={!target}
                   onClick={() => target && onSelect(target.id)}
                 >
-                  <span className="kg-hop-node-title">{ref.title}</span>
+                  <HoverPreviewCard kind="concept" id={ref.id}><span className="kg-hop-node-title">{ref.title}</span></HoverPreviewCard>
                   <span className="kg-hop-node-meta">
                     {ref.pending ? '待核对 · ' : ''}{edgeKindLabel(ref.kind)}
                     {target ? ` · ${masteryLabel(target.mastery.status)}` : ''}
@@ -250,19 +274,10 @@ function NeighborColumn({
 }
 
 function TreeList({
-  nodes,
-  edges,
-  pending,
-  selectedId,
-  onSelect,
-  focusNodeId,
+  nodes, edges, pending, selectedId, onSelect, focusNodeId, dimmedIds,
 }: {
-  nodes: readonly KnowledgeGraphNode[];
-  edges: KnowledgeGraphResponse['edges'];
-  pending: KnowledgeGraphResponse['pendingProposals'];
-  selectedId: string | null;
-  onSelect: (id: string) => void;
-  focusNodeId?: string | null | undefined;
+  nodes: readonly KnowledgeGraphNode[]; edges: KnowledgeGraphResponse['edges']; pending: KnowledgeGraphResponse['pendingProposals'];
+  selectedId: string | null; onSelect: (id: string) => void; focusNodeId?: string | null | undefined; dimmedIds?: ReadonlySet<string>;
 }) {
   const forest = useMemo(() => buildTreeForest(nodes, edges, pending), [nodes, edges, pending]);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
@@ -318,7 +333,7 @@ function TreeList({
     const row = (
       <div
         key={node.id}
-        className={`kg-tree-row${selected ? ' kg-tree-row-selected' : ''}`}
+        className={`kg-tree-row${selected ? ' kg-tree-row-selected' : ''}${dimmedIds?.has(node.id) ? ' kg-node--strategic-blank' : ''}`}
         data-node-id={node.id}
         style={{ paddingInlineStart: indentPx }}
         role="treeitem"
@@ -369,29 +384,15 @@ function TreeList({
 }
 
 function ConceptDetailBody({
-  node,
-  nodes,
-  edges,
-  pending,
-  showNeighborhood,
-  onSelectNode,
-  settings,
-  onNavigate,
-  onCaptureMaterial,
-  onSelectQuestion,
-  onCiteToCompanion,
+  node, nodes, edges, pending, showNeighborhood, onSelectNode, settings, onNavigate,
+  onCaptureMaterial, onSelectQuestion, onCiteToCompanion, contrastPairs, shellStrip,
 }: {
-  node: KnowledgeGraphNode;
-  nodes: readonly KnowledgeGraphNode[];
-  edges: KnowledgeGraphResponse['edges'];
-  pending: KnowledgeGraphResponse['pendingProposals'];
-  showNeighborhood: boolean;
-  onSelectNode: (id: string) => void;
-  settings?: Settings | null | undefined;
-  onNavigate?: ((href: string) => void) | undefined;
-  onCaptureMaterial?: (() => void) | undefined;
-  onSelectQuestion?: ((questionId: string) => void) | undefined;
+  node: KnowledgeGraphNode; nodes: readonly KnowledgeGraphNode[]; edges: KnowledgeGraphResponse['edges'];
+  pending: KnowledgeGraphResponse['pendingProposals']; showNeighborhood: boolean; onSelectNode: (id: string) => void;
+  settings?: Settings | null | undefined; onNavigate?: ((href: string) => void) | undefined;
+  onCaptureMaterial?: (() => void) | undefined; onSelectQuestion?: ((questionId: string) => void) | undefined;
   onCiteToCompanion?: ((node: KnowledgeGraphNode) => void) | undefined;
+  contrastPairs?: readonly ContrastPairView[]; shellStrip?: ShellStripView | null;
 }) {
   const nodeById = useMemo(() => new Map(nodes.map(n => [n.id, n])), [nodes]);
   const relations = useMemo(() => relatedEdges(node.id, nodes, edges, pending), [node.id, nodes, edges, pending]);
@@ -653,6 +654,9 @@ function ConceptDetailBody({
         </SurfaceCard>
       )}
 
+      <PastWorkContrastCard pairs={contrastPairs ?? []} {...(onSelectQuestion ? { onSelectQuestion } : {})} />
+      <MonsterShellStripOverlay strip={shellStrip} {...(onNavigate ? { onNavigate } : {})} />
+
       {/* 依据与溯源默认折叠懒渲染，避免 1200px 瀑布 */}
       <Disclosure variant="card" lazy summary={`独立作答掌握度依据 · ${basisDescription(node.mastery.basisRefs)}`}>
         <BasisList basisRefs={node.mastery.basisRefs} flow={flow} onNavigate={onNavigate} />
@@ -728,9 +732,13 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
   const [revision, setRevision] = useState(0);
   useEffect(() => subscribeNotionConnection('rest', () => setRevision(v => v + 1)), []);
 
-  const { data, loading, error, notFound } = useGraphData(props, revision);
+  const { data, extras, loading, error, notFound } = useGraphData(props, revision);
   const isDesktop = useIsDesktop();
   const [filter, setFilter] = useState<MasteryFilter>('all');
+  const [hubFilter, setHubFilter] = useState<'all' | GraphHubKind>('all');
+  const [viewMode, setViewMode] = useState<'tree' | 'motifs'>('tree');
+  const [dayOffset, setDayOffset] = useState(0);
+  const [dimBlanks, setDimBlanks] = useState(true);
   const [searchText, setSearchText] = useState('');
   const deferredQuery = useDeferredValue(searchText.trim().toLowerCase());
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -756,10 +764,15 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
   const visibleNodes = useMemo(
     () =>
       nodes.filter(
-        node => matchesFilter(node, filter) && (!deferredQuery || node.title.toLowerCase().includes(deferredQuery)),
+        node =>
+          matchesFilter(node, filter) &&
+          (hubFilter === 'all' || (extras.meta.get(node.id)?.entityKind ?? 'concept') === hubFilter) &&
+          (!deferredQuery || node.title.toLowerCase().includes(deferredQuery)),
       ),
-    [deferredQuery, filter, nodes],
+    [deferredQuery, extras.meta, filter, hubFilter, nodes],
   );
+  const dimmedIds = useMemo(() => new Set(dimBlanks ? nodes.filter(n => extras.meta.get(n.id)?.visualRole === 'strategic_blank').map(n => n.id) : []), [dimBlanks, extras.meta, nodes]);
+  const crossingCount = useMemo(() => nodes.filter(n => !dimmedIds.has(n.id) && n.mastery.retrievability !== null && n.mastery.retrievability * Math.exp(-dayOffset / (extras.meta.get(n.id)?.stabilityDays ?? (n.mastery.status === 'steady' ? 21 : n.mastery.status === 'fading' ? 7 : 3))) < 0.7).length, [dayOffset, dimmedIds, extras.meta, nodes]);
 
   const focusedInGraph = focusNodeId ? nodes.find(node => node.id === focusNodeId) ?? null : null;
   useEffect(() => {
@@ -779,7 +792,12 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
   }, [isDesktop, nodes, selectedId, visibleNodes]);
 
   const selected = activeSelectedId ? nodes.find(n => n.id === activeSelectedId) ?? null : null;
+  const selectedPairs = useMemo(() => (selected ? extras.pairs.filter(p => p.archetypeId === selected.id || p.leftQuestionId === selected.id || p.rightQuestionId === selected.id) : []), [extras.pairs, selected]);
   const selectNode = useCallback((id: string) => setSelectedId(id), []);
+  const selectMotifNode = useCallback((id: string) => {
+    setViewMode('tree');
+    setSelectedId(id);
+  }, []);
   const clearSelection = useCallback(() => setSelectedId(null), []);
 
   if (loading) {
@@ -811,6 +829,8 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
             { value: 'unknown', label: '尚待核对', badge: counts.unknown || undefined },
           ]}
         />
+        <ConnectedGroup size="sm" ariaLabel="实体入口" value={hubFilter} onChange={setHubFilter} options={[{ value: 'all', label: '全入口' }, { value: 'concept', label: '概念' }, { value: 'archetype', label: '母题' }, { value: 'method', label: '方法' }]} />
+        <ConnectedGroup size="sm" ariaLabel="图谱视图" value={viewMode} onChange={setViewMode} options={[{ value: 'tree', label: '学科树' }, { value: 'motifs', label: '跨域母题' }]} />
         <label className="kg-search">
           <Icon name="search" />
           <input
@@ -828,33 +848,34 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
         </label>
       </header>
 
+      <ExamDecayTimelineBar
+        dayOffset={dayOffset}
+        {...(extras.targetDate ? { targetDateLabel: extras.targetDate } : {})}
+        calmShieldActive={extras.calmShield}
+        calmShieldNotice={extras.shieldNotice}
+        crossingCount={crossingCount}
+        fireEdgeCount={extras.fireCount}
+        dimStrategicBlanks={dimBlanks}
+        onDayOffsetChange={setDayOffset}
+        onToggleDimStrategicBlanks={setDimBlanks}
+      />
+
       <div className="kg-layout">
         <div className="kg-list-pane">
-          <TreeList
-            nodes={visibleNodes}
-            edges={edges}
-            pending={pending}
-            selectedId={activeSelectedId}
-            onSelect={selectNode}
-            focusNodeId={focusedInGraph?.id ?? null}
-          />
+          {viewMode === 'motifs' ? (
+            <MotifConstellationPanel motifs={extras.motifs} onSelectNode={selectMotifNode} />
+          ) : (
+            <TreeList nodes={visibleNodes} edges={edges} pending={pending} selectedId={activeSelectedId} onSelect={selectNode} focusNodeId={focusedInGraph?.id ?? null} dimmedIds={dimmedIds} />
+          )}
         </div>
 
         {isDesktop && selected && (
           <aside className="kg-detail-pane" aria-label="概念邻域与详情">
             <ConceptDetailBody
-              key={selected.id}
-              node={selected}
-              nodes={nodes}
-              edges={edges}
-              pending={pending}
-              showNeighborhood
-              onSelectNode={selectNode}
-              settings={props.settings}
-              onNavigate={props.onNavigate}
-              onCaptureMaterial={props.onCaptureMaterial}
-              onSelectQuestion={props.onSelectQuestion}
-              onCiteToCompanion={props.onCiteToCompanion}
+              key={selected.id} node={selected} nodes={nodes} edges={edges} pending={pending} showNeighborhood
+              onSelectNode={selectNode} settings={props.settings} onNavigate={props.onNavigate}
+              onCaptureMaterial={props.onCaptureMaterial} onSelectQuestion={props.onSelectQuestion} onCiteToCompanion={props.onCiteToCompanion}
+              contrastPairs={selectedPairs} shellStrip={extras.meta.get(selected.id)?.shellStrip ?? null}
             />
           </aside>
         )}
@@ -870,18 +891,10 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
         >
           {selected && (
             <ConceptDetailBody
-              key={selected.id}
-              node={selected}
-              nodes={nodes}
-              edges={edges}
-              pending={pending}
-              showNeighborhood={false}
-              onSelectNode={selectNode}
-              settings={props.settings}
-              onNavigate={props.onNavigate}
-              onCaptureMaterial={props.onCaptureMaterial}
-              onSelectQuestion={props.onSelectQuestion}
-              onCiteToCompanion={props.onCiteToCompanion}
+              key={selected.id} node={selected} nodes={nodes} edges={edges} pending={pending} showNeighborhood={false}
+              onSelectNode={selectNode} settings={props.settings} onNavigate={props.onNavigate}
+              onCaptureMaterial={props.onCaptureMaterial} onSelectQuestion={props.onSelectQuestion} onCiteToCompanion={props.onCiteToCompanion}
+              contrastPairs={selectedPairs} shellStrip={extras.meta.get(selected.id)?.shellStrip ?? null}
             />
           )}
         </SideSheet>

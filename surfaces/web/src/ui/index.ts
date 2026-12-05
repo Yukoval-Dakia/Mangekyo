@@ -19,3 +19,4 @@ export {
   type UndoToastPhase,
 } from './UndoToast';
 export { JumpToLatestButton, isNearScrollBottom, useAutoScrollFeed } from './useAutoScrollFeed';
+export { HoverPreviewCard, InlineDiffView, SelectionAskBar, TriageFlow, formatCalmBadgeCount, useListNavigationMemory, type TriageAction, type TriageItem } from './DeepWorkKit';

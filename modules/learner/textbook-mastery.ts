@@ -86,10 +86,48 @@ export type TextbookMasteryAnchor = {
   readonly href: string;
 };
 
+export type CanonicalDerivationOrigin = 'canonical_root' | 'derived_on_fly';
+
 export type TextbookMasteryConcept = { readonly conceptId: string } & (
   | { readonly state: 'unknown'; readonly reason: 'no-independent-evidence' | 'unavailable' }
-  | { readonly state: 'steady' | 'decaying' | 'fragile'; readonly anchor?: TextbookMasteryAnchor }
+  | {
+      readonly state: 'steady' | 'decaying' | 'fragile';
+      readonly anchor?: TextbookMasteryAnchor;
+      readonly envPolicy?: CognitionEnvPolicy;
+      readonly crossingAt?: string;
+      readonly retrievability?: number;
+      readonly canonicalOrigin?: CanonicalDerivationOrigin;
+    }
 );
+
+export function deriveCanonicalOrigin(envPolicy?: CognitionEnvPolicy): CanonicalDerivationOrigin | undefined {
+  if (!envPolicy) return undefined;
+  const form = envPolicy.knowledge_form.trim().toLowerCase();
+  if (
+    form.includes('canonical') ||
+    form.includes('root') ||
+    form.includes('principle') ||
+    form.includes('invariant') ||
+    form.includes('axiom') ||
+    form.includes('concept')
+  ) {
+    return 'canonical_root';
+  }
+  if (
+    form.includes('derived') ||
+    form.includes('procedure') ||
+    form.includes('corollary') ||
+    form.includes('application') ||
+    form.includes('technique')
+  ) {
+    return 'derived_on_fly';
+  }
+  if (envPolicy.explanation_depth === 'retrieval_cue') return 'canonical_root';
+  if (envPolicy.explanation_depth === 'full_derivation' || envPolicy.explanation_depth === 'minimal_contrast') {
+    return 'derived_on_fly';
+  }
+  return 'canonical_root';
+}
 
 export type TextbookMasteryView = {
   readonly asOf: string;
@@ -118,6 +156,7 @@ type ConceptBuckets = Map<string, Bucket>;
 
 export type VerifiedConceptMasteryDetail = {
   readonly retrievability: number;
+  readonly crossingAt?: string;
   readonly attempts: readonly Attempt[];
   readonly envPolicy?: CognitionEnvPolicy;
   readonly controlState?: CognitionControlState;
@@ -459,7 +498,14 @@ function projectConcept(conceptId: string, entries: readonly VerifiedBucketRow[]
         },
       }
     : { conceptId, state };
-  return { concept, detail: { retrievability: row.r_now!, attempts: allAttempts } };
+  return {
+    concept,
+    detail: {
+      retrievability: row.r_now!,
+      ...(row.crossing_at ? { crossingAt: row.crossing_at } : {}),
+      attempts: allAttempts,
+    },
+  };
 }
 
 export async function readConceptMastery(scope: TextbookMasteryScope, conceptIds: ReadonlySet<string>,
@@ -549,8 +595,22 @@ export async function readConceptMastery(scope: TextbookMasteryScope, conceptIds
     const projected = projectConcept(concept, entries, scope, allowed);
     if (!projected) continue;
     const belief = beliefsByKc.get(concept);
+    const crossingAt = belief?.control_state?.crossing_at ?? projected.detail.crossingAt;
+    const retrievability = belief?.r_now ?? (belief ? projected.detail.retrievability : undefined);
+    const canonicalOrigin = deriveCanonicalOrigin(belief?.env_policy);
+    const enrichedConcept: TextbookMasteryConcept =
+      projected.concept.state === 'unknown'
+        ? projected.concept
+        : {
+            ...projected.concept,
+            ...(belief?.env_policy ? { envPolicy: belief.env_policy } : {}),
+            ...(crossingAt ? { crossingAt } : {}),
+            ...(retrievability !== undefined ? { retrievability } : {}),
+            ...(canonicalOrigin ? { canonicalOrigin } : {}),
+          };
     const enrichedDetail: VerifiedConceptMasteryDetail = {
       ...projected.detail,
+      ...(crossingAt ? { crossingAt } : {}),
       ...(belief?.env_policy ? { envPolicy: belief.env_policy } : {}),
       ...(belief?.control_state ? { controlState: belief.control_state } : {}),
       ...(belief?.state === 'prior_belief'
@@ -564,7 +624,7 @@ export async function readConceptMastery(scope: TextbookMasteryScope, conceptIds
           }
         : {}),
     };
-    projections.set(concept, projected.concept);
+    projections.set(concept, enrichedConcept);
     details.set(concept, enrichedDetail);
   }
   return {

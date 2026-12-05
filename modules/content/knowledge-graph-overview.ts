@@ -4,7 +4,8 @@ import { evolveGraphCommand, parseGraphEvolution } from './graph-evolution.ts';
 import {
   createKnowledgeEdgeCommand, KnowledgeEdgeBasisError, knowledgeEdgeType, knowledgeEndpointKind,
   openKnowledgeWalkEdge, parseEdgeEvidence, parseEdgeWrite, readKnowledgeUse,
-  knowledgeEdgeLabels, verifyKnowledgeEdgeProposal, workspaceEntryType, type KnowledgeEdgeKind, type KnowledgeEndpoint, type KnowledgeSourceUse,
+  knowledgeEdgeLabels, verifyKnowledgeEdgeProposal, workspaceEntryType,
+  type KnowledgeEdgeKind, type KnowledgeEndpoint, type KnowledgeMotifBridge, type KnowledgeSourceUse,
 } from './knowledge-edge.ts';
 import { openKnowledgeEntity } from './knowledge-entity.ts';
 import { parseCreateKnowledgeEntity, parseMergeKnowledgeEntity } from './knowledge-entity-writes.ts';
@@ -46,13 +47,17 @@ export type KnowledgeGraphMastery = {
   readonly reason?: 'no-independent-evidence' | 'incomplete-coverage' | 'unavailable';
 };
 
+export type KnowledgeGraphHubKind = 'concept' | 'archetype' | 'method';
+
 export type KnowledgeGraphNodeDraft = {
   readonly id: FactId;
   readonly rev: Revision;
   readonly factType: 'content.asset' | 'activity.workspaceEntry';
+  readonly entityKind: KnowledgeGraphHubKind;
   readonly title: string;
   readonly aliases: readonly string[];
   readonly summary: string | null;
+  readonly discipline?: string;
   readonly counts: KnowledgeGraphNodeCounts;
 };
 
@@ -71,6 +76,7 @@ export type KnowledgeGraphEdge = {
   readonly verificationMethod: string | null;
   readonly confidence: number | null;
   readonly sourceRefs: readonly KnowledgeSourceUse[];
+  readonly motifBridge?: KnowledgeMotifBridge;
 };
 
 export type KnowledgeGraphProposalAction = {
@@ -129,6 +135,29 @@ const defaultUnknownMastery: KnowledgeGraphMastery = {
   status: 'unknown', retrievability: null, independentCount: 0, basisRefs: [], reason: 'no-independent-evidence',
 };
 
+const hubKindSet: ReadonlySet<string> = new Set(['concept', 'archetype', 'method']);
+
+function isHubKind(kind: unknown): kind is KnowledgeGraphHubKind {
+  return typeof kind === 'string' && hubKindSet.has(kind);
+}
+
+function extractDiscipline(raw: unknown): string | undefined {
+  try {
+    const rec = record(raw);
+    for (const key of ['discipline', 'subject'] as const) {
+      if (typeof rec[key] === 'string' && rec[key].trim()) return rec[key].trim();
+    }
+    if (Array.isArray(rec.tags)) {
+      for (const tag of rec.tags) {
+        if (typeof tag !== 'string') continue;
+        const m = /^(?:discipline|subject|学科)\s*[:：]\s*(.+)$/i.exec(tag.trim());
+        if (m?.[1]?.trim()) return m[1].trim();
+      }
+    }
+  } catch { /* fall through */ }
+  return undefined;
+}
+
 function isUnavailable(access: KnowledgeGraphOverviewAccess, error: unknown) {
   return error instanceof FactNotFoundError || error instanceof KnowledgeEdgeBasisError ||
     error instanceof AssetBasisError || access.isUnavailable(error);
@@ -170,7 +199,7 @@ export async function readAuthorizedKnowledgeGraph(
       JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
       WHERE f.learner_id=$1 AND f.retracted_rev IS NULL
         AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)
-        AND ((f.type=$2 AND r.data->>'kind'='concept') OR (f.type=$3 AND r.data->>'kind'='concept'))
+        AND ((f.type=$2 AND r.data->>'kind' IN ('concept','archetype','method')) OR (f.type=$3 AND r.data->>'kind' IN ('concept','archetype','method')))
       ORDER BY f.id LIMIT 512`, [tx.learner, assetType, workspaceEntryType]);
   const edgeRows = await tx.query<{ id: string; type: string }>(`
       SELECT f.id, f.type FROM facts f
@@ -220,12 +249,14 @@ export async function readAuthorizedKnowledgeGraph(
     try {
       if (row.type === assetType) {
         const { snapshot, entity, redirects } = await openKnowledgeEntity(access.read, id);
-        if (entity.kind !== 'concept') continue;
+        if (!isHubKind(entity.kind)) continue;
         for (const ref of redirects) aliasToCanonical.set(ref.id, snapshot.ref.id);
         if (!nodeMap.has(snapshot.ref.id)) {
+          const discipline = extractDiscipline(snapshot.value);
           nodeMap.set(snapshot.ref.id, {
-            id: snapshot.ref.id, rev: snapshot.ref.rev, factType: assetType,
+            id: snapshot.ref.id, rev: snapshot.ref.rev, factType: assetType, entityKind: entity.kind,
             title: entity.canonicalName, aliases: [...entity.aliases], summary: assetSummary(parseAsset(snapshot.value)),
+            ...(discipline ? { discipline } : {}),
           });
           ensureCounts(snapshot.ref.id);
         }
@@ -234,10 +265,14 @@ export async function readAuthorizedKnowledgeGraph(
         if (fact.type !== workspaceEntryType) continue;
         if (access.verifyLegacyBasis && !await access.verifyLegacyBasis(id, fact)) continue;
         const value = record(fact.value);
-        if (value.kind !== 'concept' || typeof value.title !== 'string') continue;
+        if (!isHubKind(value.kind) || typeof value.title !== 'string') continue;
         const summary = typeof value.body === 'string' && value.body.trim() ? value.body.trim().slice(0, 200) : null;
+        const discipline = extractDiscipline(value);
         if (!nodeMap.has(id)) {
-          nodeMap.set(id, { id, rev: fact.ref.rev, factType: workspaceEntryType, title: value.title, aliases: [], summary });
+          nodeMap.set(id, {
+            id, rev: fact.ref.rev, factType: workspaceEntryType, entityKind: value.kind,
+            title: value.title, aliases: [], summary, ...(discipline ? { discipline } : {}),
+          });
           ensureCounts(id);
         }
       }
@@ -257,7 +292,7 @@ export async function readAuthorizedKnowledgeGraph(
   const seenEdges = new Set<string>();
 
   const resolveConceptId = (endpoint: KnowledgeEndpoint): FactId | undefined => {
-    if (endpoint.kind !== 'concept' || endpoint.blockId !== undefined) return undefined;
+    if (!isHubKind(endpoint.kind) || endpoint.blockId !== undefined) return undefined;
     const mapped = aliasToCanonical.get(endpoint.sourceUse.id) ?? endpoint.sourceUse.id;
     return nodeMap.has(mapped) ? mapped : undefined;
   };
@@ -334,14 +369,15 @@ export async function readAuthorizedKnowledgeGraph(
               fromId: fromConcept ?? projected.from.sourceUse.id, toId: toConcept ?? projected.to.sourceUse.id, scope: projected.scope,
               verified: Boolean(original.verification), verificationMethod,
               confidence: projected.confidence ?? null, sourceRefs: original.sourceUses,
+              ...(projected.motifBridge ? { motifBridge: projected.motifBridge } : {}),
             });
           }
           continue;
         }
         const edgeRef = { id: fact.ref.id, rev: fact.ref.rev, type: knowledgeEdgeType };
-        if (fromConcept && projected.to.kind !== 'concept') {
+        if (fromConcept && !isHubKind(projected.to.kind)) {
           await recordResourceLink(fromConcept, projected.to, edgeRef, projected.kind);
-        } else if (toConcept && projected.from.kind !== 'concept') {
+        } else if (toConcept && !isHubKind(projected.from.kind)) {
           await recordResourceLink(toConcept, projected.from, edgeRef, projected.kind);
         } else if (
           projected.kind === 'variant_of' &&

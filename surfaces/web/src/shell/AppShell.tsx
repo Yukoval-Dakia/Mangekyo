@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Icon, Mark, type IconName } from "../icons";
 import { remembered, remember, type Settings } from "../api";
 import type { CurrentObject } from "../current-record";
@@ -12,6 +12,8 @@ import { isSafeInternalHref } from "../shared/safe-navigation";
 import { busy, useUpdates } from "./update-signal";
 import { UpdateReadyBar } from "./UpdateReadyBar";
 import { ErrorBoundary, isImeComposing, UndoToastHost } from "../ui";
+
+const CommandPalette = lazy(() => import("./CommandPalette"));
 
 // 主导航五处表面（桌面与移动端 100% 同构）+ 全局随处交入 FAB
 export const destinations: { path: string; text: string; icon: IconName }[] = [
@@ -88,6 +90,7 @@ export function AppShell({
   }, [inProgress, updates.refresh]);
   const [drawer, setDrawer] = useState<"none" | "ai" | "companion">("none");
   const [quickModal, setQuickModal] = useState<QuickModalMode | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [help, setHelp] = useState(false);
   const lastAiRequest = useRef(0);
   const citationSeq = useRef(0);
@@ -151,7 +154,7 @@ export function AppShell({
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         setDrawer("none");
-        setQuickModal("search");
+        setPaletteOpen(open => !open);
       }
       if (event.key === "Escape") setDrawer("none");
     }
@@ -168,6 +171,7 @@ export function AppShell({
   function navigate(href: string) {
     setDrawer("none");
     setQuickModal(null);
+    setPaletteOpen(false);
     onNavigate(href);
   }
 
@@ -255,7 +259,7 @@ export function AppShell({
           </button>
           {nav("rail-nav")}
           <div className="rail-utilities">
-            <button type="button" onClick={() => setQuickModal("search")} aria-label="快速搜索与交入（⌘K）" title="快速搜索与交入（⌘K）">
+            <button type="button" onClick={() => setPaletteOpen(true)} aria-label="快速搜索与命令（⌘K）" title="快速搜索与命令（⌘K）">
               <Icon name="search" />
               <span className="rail-util-label">搜索</span>
             </button>
@@ -397,6 +401,11 @@ export function AppShell({
           }}
           onNavigate={navigate}
         />
+      )}
+      {paletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onNavigate={navigate} />
+        </Suspense>
       )}
       {help && <HelpSheet onClose={() => setHelp(false)} />}
       <UndoToastHost />

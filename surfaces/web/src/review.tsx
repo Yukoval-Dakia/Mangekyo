@@ -8,11 +8,13 @@ import { navigateSpa } from './shared/safe-navigation';
 import { useVisibleDocument } from './workbook-presentation';
 import { Message } from './message';
 import { Disclosure } from './ui';
+import { MonsterShellStripOverlay, PastWorkContrastCard, type ContrastPairView, type ShellStripView } from './knowledge-graph/MotifContrastWidgets.tsx';
 import './review.css';
 
 export type ReviewEntry = {
   paperId: string; title: string; questionId: string; prompt: string;
   recurringErrorCluster?: ErrorCluster;
+  shellStrip?: ShellStripView | null; contrastPairs?: readonly ContrastPairView[];
   answer: string; expected: string; explanation: string | null;
 };
 
@@ -74,11 +76,11 @@ export function Mistakes({ onNavigate }: { onNavigate?: ((href: string) => void)
       {error && <p role="alert">{error}</p>}
     </section>}
     {items.data?.length === 0 && <section className="goal-panel review-empty"><h2>还没有待复习的错题</h2><p>练习中答错的题会收在这里。再答正确后，原作答保留在卷子的历史里。</p><a className="tonal-button" href="/papers">打开练习</a></section>}
-    {items.data?.map(item => <ReviewCard key={item.paperId + ':' + item.questionId} item={item}/>)}
+    {items.data?.map(item => <ReviewCard key={item.paperId + ':' + item.questionId} item={item} onNavigate={onNavigate} />)}
   </>;
 }
 
-function ReviewCard({item}: {item: ReviewEntry}) {
+function ReviewCard({item, onNavigate}: {item: ReviewEntry; onNavigate?: ((href: string) => void) | undefined}) {
   const {paperId, questionId} = item;
   const reopen = useCallback(async (signal: AbortSignal) => {
     const entries = await api<ReviewEntry[]>('/review', {signal, cache: 'no-store'});
@@ -87,6 +89,8 @@ function ReviewCard({item}: {item: ReviewEntry}) {
   return <article className="review-item">
     <small>{item.title}</small><h2>{item.prompt}</h2><p>上次回答　{item.answer}</p>
     <RecurringErrorStrip initial={item.recurringErrorCluster} reopen={reopen}/>
+    <MonsterShellStripOverlay strip={item.shellStrip} {...(onNavigate ? { onNavigate } : {})} />
+    <PastWorkContrastCard pairs={item.contrastPairs ?? []} />
     <Disclosure variant="card" lazy summary="看参考答案"><p>{item.expected}</p>{item.explanation && <Message text={item.explanation} />}</Disclosure>
     <a className="text-button" href={paperPracticePath(item.paperId)}>回原卷重做</a>
   </article>;

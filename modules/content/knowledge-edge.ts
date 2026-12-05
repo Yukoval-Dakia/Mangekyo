@@ -31,6 +31,8 @@ export const knowledgeEdgeKinds = [
   'supports',
   'contradicts',
   'related_to',
+  'encompasses',
+  'shares_motif',
 ] as const;
 
 export type KnowledgeEdgeKind = (typeof knowledgeEdgeKinds)[number];
@@ -40,6 +42,7 @@ export const knowledgeEdgeLabels: Record<KnowledgeEdgeKind, string> = {
   addresses_pitfall: '纠正常见错误', supersedes: '替代', successor: '后续概念', confusable: '容易混淆',
   transfer: '迁移应用', maps_to_chapter: '对应章节', instance_of: '实例', references: '引用',
   supports: '支持', contradicts: '矛盾', related_to: '相关',
+  encompasses: '涵盖/包含', shares_motif: '共享母题',
 };
 export const prerequisiteDagEdgeKinds = ['prereq_of', 'prerequisite', 'successor', 'part_of'] as const;
 export type PrerequisiteDagEdgeKind = (typeof prerequisiteDagEdgeKinds)[number];
@@ -104,6 +107,12 @@ export type KnowledgeVariant = {
 const variantRelations = ['same_source', 'translation', 'numbers_only', 'single_condition', 'representation_transfer', 'confusable'] as const;
 const spoilsNextValues = ['unknown', 'none', 'former', 'latter'] as const;
 
+export type KnowledgeMotifBridge = {
+  readonly sharedSkeleton: string;
+  readonly analogyBreakdown: string;
+  readonly disciplines: readonly [string, string, ...string[]];
+};
+
 export type KnowledgeEdge = {
   readonly kind: KnowledgeEdgeKind;
   readonly from: KnowledgeEndpoint;
@@ -113,6 +122,7 @@ export type KnowledgeEdge = {
   readonly confidence?: number;
   readonly weight?: number;
   readonly variant?: KnowledgeVariant;
+  readonly motifBridge?: KnowledgeMotifBridge;
   readonly verification?: KnowledgeSourceUse;
 };
 
@@ -164,6 +174,29 @@ function variant(input: unknown): KnowledgeVariant {
   };
 }
 
+export function parseMotifBridge(input: unknown): KnowledgeMotifBridge {
+  const value = record(input);
+  fields(value, 'sharedSkeleton', 'analogyBreakdown', 'disciplines');
+  const sharedSkeleton = text(value.sharedSkeleton, '共享骨架').trim();
+  const analogyBreakdown = text(value.analogyBreakdown, '类比失效断裂点').trim();
+  const rawDisciplines = list(value.disciplines).map(item => text(item, '学科标签').trim()).filter(Boolean);
+  const distinct = [...new Set(rawDisciplines)];
+  if (!sharedSkeleton || sharedSkeleton.length > 1000) {
+    throw new Error('跨域母题边必须提供有效的共享骨架说明。');
+  }
+  if (!analogyBreakdown || analogyBreakdown.length > 1000) {
+    throw new Error('跨域母题边必须提供非空的类比失效断裂点。');
+  }
+  if (distinct.length < 2 || distinct.length > 16) {
+    throw new Error('跨域母题边至少跨越两个不同学科。');
+  }
+  return {
+    sharedSkeleton,
+    analogyBreakdown,
+    disciplines: distinct as [string, string, ...string[]],
+  };
+}
+
 function unitInterval(value: unknown, label: string): number | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) {
@@ -174,7 +207,7 @@ function unitInterval(value: unknown, label: string): number | undefined {
 
 export function parseKnowledgeEdge(input: unknown): KnowledgeEdge {
   const value = record(input);
-  fields(value, 'kind', 'from', 'to', 'sourceUses', 'scope', 'variant', 'verification', 'confidence', 'weight');
+  fields(value, 'kind', 'from', 'to', 'sourceUses', 'scope', 'variant', 'motifBridge', 'verification', 'confidence', 'weight');
   // The relation tool's canonical_archetype name uses the existing question → archetype edge.
   const kind = value.kind === 'canonical_archetype' ? 'instance_of' : knowledgeEdgeKinds.find(candidate => candidate === value.kind);
   if (!kind) throw new Error('知识边类型无效。');
@@ -185,7 +218,7 @@ export function parseKnowledgeEdge(input: unknown): KnowledgeEdge {
   if (!sourceUses.length || sourceUses.length > 32 || scope.length > 1000) throw new Error('知识边的来源或适用范围无效。');
   const seen = new Set(sourceUses.map(knowledgeUseKey));
   if (seen.size !== sourceUses.length) throw new Error('来源使用见证不能重复。');
-  if (isPrerequisiteDagEdgeKind(kind) && from.sourceUse.id === to.sourceUse.id) {
+  if ((isPrerequisiteDagEdgeKind(kind) || kind === 'encompasses') && from.sourceUse.id === to.sourceUse.id) {
     throw new KnowledgeEdgeCycleError('知识边不能指向自身：先修有向边禁止自环。');
   }
   if (from.sourceUse.id === to.sourceUse.id && from.blockId === to.blockId) throw new Error('知识边不能指向自身。');
@@ -198,6 +231,13 @@ export function parseKnowledgeEdge(input: unknown): KnowledgeEdge {
     }
   } else if (value.variant !== undefined) {
     throw new Error('只有变式边可以保存变式条件。');
+  }
+  if (kind === 'shares_motif') {
+    if (value.motifBridge === undefined) {
+      throw new Error('跨域母题边必须提供共享骨架、类比失效断裂点与至少两个学科。');
+    }
+  } else if (value.motifBridge !== undefined) {
+    throw new Error('只有跨域母题边可以保存母题桥接信息。');
   }
   if (kind === 'targets_concept' && (from.kind !== 'question' || to.kind !== 'concept')) {
     throw new Error('考查关系由题目指向概念。');
@@ -217,6 +257,7 @@ export function parseKnowledgeEdge(input: unknown): KnowledgeEdge {
     ...(confidence === undefined ? {} : { confidence }),
     ...(weight === undefined ? {} : { weight }),
     ...(value.variant === undefined ? {} : { variant: variant(value.variant) }),
+    ...(value.motifBridge === undefined ? {} : { motifBridge: parseMotifBridge(value.motifBridge) }),
     ...(value.verification === undefined ? {} : { verification: sourceUse(value.verification) }),
   };
 }

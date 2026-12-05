@@ -60,6 +60,7 @@ const Organizer = lazy(() => import('./organizer').then(m => ({ default: m.Organ
 const Mistakes = lazy(() => import('./review').then(m => ({ default: m.Mistakes })));
 const RetentionPosttests = lazy(() => import('./retention-posttests').then(m => ({ default: m.RetentionPosttests })));
 const VocabRehearsal = lazy(() => import('./today-v2/VocabRehearsal').then(m => ({ default: m.VocabRehearsal })));
+const StudioCritiqueSurface = lazy(() => import('./studio-critique/StudioCritiqueSurface'));
 
 function useAiRunning(): boolean {
   const [running, setRunning] = useState(false);
@@ -153,6 +154,7 @@ function resolveBreadcrumb(path: string, search: string, paperFromToday: boolean
   if (path === '/intake') return ['材料', '交入'];
   if (path === '/review') return ['材料', '错题回看'];
   if (path === '/notes') return ['材料', '笔记'];
+  if (path === '/studio-critique') return ['材料', '精修工作室'];
   if (path === '/papers/issued') return ['材料', '已发试卷'];
   if (path === '/papers' || path.startsWith('/papers/')) return [paperFromToday ? '今天' : '材料', '试卷'];
   if (path.startsWith('/practice/')) return ['材料', '练习'];
@@ -215,7 +217,7 @@ function App() {
   const active = paperFromToday || memorizeFromToday ? '/today' :
     path === '/classroom' || path.startsWith('/classroom/') ? '/classroom' :
     path === '/companion' ? '/companion' :
-    ['/materials','/papers','/practice','/intake','/notes','/review','/textbooks','/memorize'].some(group => path === group || path.startsWith(group+'/'))
+    ['/materials','/papers','/practice','/intake','/notes','/review','/textbooks','/memorize','/studio-critique'].some(group => path === group || path.startsWith(group+'/'))
       ? '/materials'
       : path === '/me' || path === '/me/memory' || path === '/onboarding'
       ? '/me'
@@ -404,6 +406,7 @@ function App() {
     }
   }
   else if (path === '/notes') content = <Organizer key={path} section="notes" materials={library.data?.materials ?? []} />;
+  else if (path === '/studio-critique') content = <StudioCritiqueSurface key={surfaceKey} />;
   else if (path.startsWith('/materials/saved/'))
     content = (
       <SavedMaterial

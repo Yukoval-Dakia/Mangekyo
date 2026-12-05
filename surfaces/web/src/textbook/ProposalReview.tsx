@@ -4,6 +4,8 @@ import { Disclosure } from '../ui';
 import { ReadState, useResource } from '../workspace';
 import { BodyView } from './blocks';
 import { link, type Block } from './contract';
+import { blockTitle } from './outline';
+import { InlineDiffView } from '../ui/DeepWorkKit';
 import './proposal-review.css';
 
 type Reference = { id: string; rev: number };
@@ -92,6 +94,10 @@ function ProposalReview({ id, rev, proposalId, onDecision }: Props) {
             {item.state === 'ready' ? <Version title="建议" position={item.after} /> :
               <div className="proposal-version"><small>无法应用</small><p>{item.reason}</p></div>}
           </div>
+          {item.state === 'ready' && data.status === 'proposed' && <InlineDiffView
+            before={item.before ? blockTitle(item.before.block.body) : ''} after={item.after ? blockTitle(item.after.block.body) : ''}
+            sticky={Boolean((item.before?.block as { sticky?: boolean } | undefined)?.sticky)}
+            onAccept={() => select(prev => prev.includes(key) ? prev : [...prev, key])} onReject={() => select(prev => prev.filter(id => id !== key))} />}
         </section>;
       })}
       {data.status === 'proposed' && <button className="primary-button" disabled={busy} onClick={decide}>

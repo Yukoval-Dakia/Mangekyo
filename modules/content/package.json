@@ -52,7 +52,16 @@
     "./facts/vocab-deck": "./vocab-deck.ts",
     "./facts/variant-pool": "./variant-pool.ts",
     "./facts/parse": "./parse.ts",
-    "./facts/question-writes": "./question-writes.ts"
+    "./facts/question-writes": "./question-writes.ts",
+    "./facts/textbook-elastic": "./textbook-elastic.ts",
+    "./facts/textbook-classroom-patch": "./textbook-classroom-patch.ts",
+    "./facts/monster-shell-strip": "./monster-shell-strip.ts",
+    "./facts/exam-spec": "./exam-spec.ts",
+    "./facts/packet-triage": "./packet-triage.ts",
+    "./facts/source-reconciler": "./source-reconciler.ts",
+    "./facts/reading-preflight": "./reading-preflight.ts",
+    "./studio-critique": "./studio-critique.ts",
+    "./facts/studio-critique": "./studio-critique.ts"
   },
   "dependencies": {
     "@mangekyo/kernel": "workspace:*"

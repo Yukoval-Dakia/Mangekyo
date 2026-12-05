@@ -21,6 +21,8 @@ import { intakeFactType } from '../../modules/capture/intake-values.ts';
 import { foldArchetypeClusters } from '../../modules/content/archetype-folding.ts';
 import { assetType, parseAsset, questionPrompt, questionSolutionFields, resolveQuestionSharedMaterials } from '../../modules/content/asset.ts';
 import { resolveKnowledgeEntity, type ResolvableEntityInput } from '../../modules/content/entity-resolver.ts';
+import { parseExamSpecProfile, type ExamSpecProfile } from '../../modules/content/exam-spec.ts';
+import { verifyVerbatimGrounding } from '../../modules/content/reading-preflight.ts';
 import { intakeSharedParentSources, materialType, refreshIntakeQuestionSourcesCommand } from '../../modules/content/intake-question-bank.ts';
 import { intakeGraphSteps, listIntakeQuestionEdgeIds, syncIntakeQuestionGraphCommand } from '../../modules/content/intake-question-graph.ts';
 import { knowledgeEdgeType, parseKnowledgeEdge } from '../../modules/content/knowledge-edge.ts';
@@ -65,6 +67,8 @@ export type IqdbAuthoringDeps = {
   authorQuestions?: typeof authorQuestionsWithModel;
   pythonVerifier?: PythonCheckVerifier;
   pythonHost?: PythonDeriverHost;
+  examSpec?: ExamSpecProfile;
+  groundedPassageText?: string;
 };
 
 export type SelectionEvidenceAttempt = {
@@ -684,7 +688,19 @@ export function openIqdb(
         ...(signal ? { signal } : {}), ...(authoring?.pythonVerifier ? { pythonVerifier: authoring.pythonVerifier } : {}),
       }));
 
+      const examSpec = raw.examSpec !== undefined ? parseExamSpecProfile(raw.examSpec) : authoring?.examSpec;
+      const groundedPassageText = typeof raw.groundedPassageText === 'string' && raw.groundedPassageText.trim()
+        ? raw.groundedPassageText
+        : authoring?.groundedPassageText;
       const { context, witnesses, snapshots } = prepared;
+      if (groundedPassageText) {
+        for (const q of authored.questions) {
+          const check = verifyVerbatimGrounding(q.prompt, groundedPassageText);
+          if (!check.grounded && raw.requireVerbatim === true) {
+            throw requestError(422, '生成的阅读题干包含未落在权威原文中的句子，已拒绝入库。', 'ungrounded_passage');
+          }
+        }
+      }
       const drafts = authored.questions.map(q => ({
         ...q,
         sourceIds: q.sourceIds.filter(sId => {
@@ -719,6 +735,7 @@ export function openIqdb(
       const paper = await issueAuthorPaper(context.topic ? `${context.topic}巩固练习` : '针对性巩固练习', savedAssets);
       return {
         source: 'ai_authored' as const,
+        ...(examSpec ? { examSpec: { region: examSpec.region, examType: examSpec.examType, subject: examSpec.subject, status: examSpec.status } } : {}),
         questions: built.questions.map(({ draftIndex, ...q }) => {
           const matched = authored.questions[draftIndex];
           const verification = matched?.verification;

@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Icon } from '../icons';
-import { Button, ConnectedGroup, EmptyState, type ConnectedOption } from '../ui';
+import { Button, ConnectedGroup, Disclosure, EmptyState, LoadingIndicator, type ConnectedOption } from '../ui';
+import { useListNavigationMemory } from '../ui/DeepWorkKit';
 import { QuestionBankTab } from './QuestionBankTab';
 import type { MaterialsSurfaceProps, MaterialsTabId, MaterialsTabMeta } from './types';
 import './materials-v2.css';
+
+const PacketTriageView = lazy(() => import('./PacketTriageView'));
 
 type CanonicalTabId = 'papers' | 'textbooks' | 'memorize' | 'graph';
 
@@ -105,6 +108,8 @@ export function MaterialsSurface({
     return toCanonicalTab(defaultTab);
   });
   const currentTab: CanonicalTabId = isControlled ? toCanonicalTab(controlledTab) : internalTab;
+  const navMem = useListNavigationMemory('materials', { triage: '' });
+  const activeTriageId = navMem.filters.triage || undefined;
   const [visited, setVisited] = useState<ReadonlySet<CanonicalTabId>>(() => new Set([currentTab]));
 
   useEffect(() => {
@@ -168,6 +173,11 @@ export function MaterialsSurface({
     return (
       <div className="mv2-papers-stack">
         {renderPapers ? renderPapers() : null}
+        <Disclosure variant="card" lazy defaultOpen={Boolean(activeTriageId)} summary="大包资料瘦身划题与排雷">
+          <Suspense fallback={<LoadingIndicator label="正在加载大包划题…" />}>
+            <PacketTriageView triageId={activeTriageId} />
+          </Suspense>
+        </Disclosure>
         <div className="mv2-bank-section">
           <div className="mv2-slot-header">
             <div className="mv2-slot-copy">

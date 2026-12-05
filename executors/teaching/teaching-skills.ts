@@ -1,13 +1,15 @@
 import type { StudyMethodTemplateWire } from '@mangekyo/kernel';
 import type { FirstTurnJitSlots } from './first-turn-jit.ts';
 import { CONCEPTUAL_SURGERY_SKILL_PROMPT } from './skills/conceptual-surgery.ts';
+import { EXAM_SPEC_INTEL_SKILL_PROMPT } from './skills/exam-spec-intel.ts';
+import { GROUNDED_CORPUS_SKILL_PROMPT } from './skills/grounded-corpus.ts';
 import { MASTER_TEACHER_CRAFT_SKILL_PROMPT } from './skills/master-teacher-craft.ts';
 
 export type ProactivityMode = 'quiet' | 'balanced' | 'navigator';
 export type TeachingSkillCategory = 'bridge_extend' | 'proactive_intro' | 'background_research';
 export type TeachingSkillId = 'knowledge-bridge' | 'boundary-probe' | 'spiral-revisit' | 'concept-crystallizer'
   | 'curiosity-seeder' | 'gap-scout' | 'micro-sprint-guide' | 'living-asset-expander'
-  | 'conceptual-surgery' | 'master-teacher-craft';
+  | 'conceptual-surgery' | 'master-teacher-craft' | 'exam-spec-intel' | 'grounded-corpus' | 'studio-critique-skill';
 export type LivingAssetExpanderPlaybookId = 'prereq_bridge_note' | 'confusion_contrast_card' | 'next_horizon_hook';
 /** Host-authoritative safety flags (carePaused/hasActiveRefusal/sealedAssessment) cannot be cleared by learner text. */
 export type TeachingCraftSignals = {
@@ -143,6 +145,10 @@ export const TEACHING_SKILLS: readonly TeachingSkill[] = Object.freeze([
     '绝不编造来源或幻觉引用。此技能不出现在前台对话槽位。'),
   skill('conceptual-surgery', 'bridge_extend', '安静概念手术', 'primary', CONCEPTUAL_SURGERY_SKILL_PROMPT),
   skill('master-teacher-craft', 'bridge_extend', '名师直觉与前30秒', 'secondary', MASTER_TEACHER_CRAFT_SKILL_PROMPT),
+  skill('exam-spec-intel', 'background_research', '考纲情报核验', 'background', EXAM_SPEC_INTEL_SKILL_PROMPT),
+  skill('grounded-corpus', 'background_research', '公版原文逐字校验', 'background', GROUNDED_CORPUS_SKILL_PROMPT),
+  skill('studio-critique-skill', 'bridge_extend', '开放作品精修工作室', 'primary',
+    '开放作品精修：严格保持个人声音与零全文代写，按 Macro→Meso→Micro 分层每次最多给 3 处锚点批注与反问。'),
 ]);
 
 const skillById = new Map(TEACHING_SKILLS.map(entry => [entry.id, entry]));
@@ -391,3 +397,37 @@ export {
   type LateralIntuitionPromptInput,
   type MasterFirst30sCard,
 } from './skills/master-teacher-craft.ts';
+export {
+  EXAM_SPEC_INTEL_SKILL_PROMPT,
+  resolveExamSpecIntel,
+  sanitizePublicQuery,
+  type ExamIntelAuthorityTier,
+  type ExamIntelQuestionSlot,
+  type ExamIntelSource,
+  type ExamSpecIntelProfile,
+  type ExamSpecIntelQuery,
+  type ExamSpecIntelResult,
+  type ExternalSearchHit,
+  type ExternalSearchProvider,
+} from './skills/exam-spec-intel.ts';
+export {
+  BUILTIN_PUBLIC_DOMAIN_CORPUS,
+  GROUNDED_CORPUS_SKILL_PROMPT,
+  composeGroundedReadingQuestion,
+  fetchGroundedPassage,
+  verifyPassageVerbatim,
+  type CorpusFetchProvider,
+  type GroundedCorpusQuery,
+  type GroundedPassage,
+  type GroundedReadingPartInput,
+  type GroundedReadingQuestionPayload,
+  type PassageVerbatimVerification,
+} from './skills/grounded-corpus.ts';
+export {
+  buildStudioCritiquePrompt,
+  runStudioCritiqueSkill,
+  studioCritiqueSkillSpec,
+  type StudioCritiqueAction,
+  type StudioCritiqueSkillInput,
+  type StudioCritiqueSkillOutput,
+} from './skills/studio-critique-skill.ts';

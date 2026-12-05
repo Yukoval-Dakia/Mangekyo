@@ -3,8 +3,8 @@
 一位学习者的私人教研团。本仓库为 pnpm Monorepo（Node >= 22.12.0，pnpm 10）：
 - `kernel/`：内核（事实、推导、生效协议、统一总线、用途/擦除生命周期、版本化 DDL 迁移）
 - `modules/{capture,content,activity,learner,plan,companion}/`：6 个按事实所有权划分的领域模块
-- `executors/{teaching,temporal,python-deriver,code-sandbox,document-extraction,memory-engine,release-updater}/`：执行器（`python-deriver/` 永久保持纯 Python stdlib、零 GPU/网络/重依赖）
-- `runtime/{studio,research}/`：运行时与 HTTP/Worker 装配宿主
+- `executors/{llm-transport,agent-platform,connectors,teaching,temporal,python-deriver,code-sandbox,document-extraction,memory-engine,release-updater}/`：执行器与平台基础设施（`python-deriver/` 永久保持纯 Python stdlib、零 GPU/网络/重依赖）
+- `runtime/{host-core,knowledge,research,classroom-workbook,companion}/`：5 域无环运行时与 HTTP/Worker 薄装配宿主（每域 ≤6,000 行）
 - `surfaces/{web,shared}/`：Material 3 Expressive 响应式 Web 表面
 - `research/gpu-lab/`：离线 GPU 标杆与群体先验校准研究（严禁进入线上请求路径）
 
@@ -19,9 +19,11 @@
 - **模块五构件与零泄漏**：`modules/*` 仅写事实类型、命令、推导器（含槽位）、只读视图（View）、块；不建表、不写迁移、不直连 DB/网络/模型 SDK/环境变量；跨模块仅经真实 `./facts/*`、`./slots/*` 或 `./views/*` 公开契约导入（按 `ADR-0012 / 0013` 禁止新增 `*-studio-host.ts` 进 `modules/*`/`kernel/src/`，多步外部副作用编排归属 `runtime/*` 按域薄装配包）。遇到五构件无法表达的需求，立即停下按 `docs/PRD.md §11` 报告。
 - **单一写入与自治**：命令是事实唯一写入口；Temporal 是唯一耐久恢复权威；默认用途为 `{storage}`；自治分三色——绿灯（Tier 1–2 直落带 `undo_token`）、黄灯（粘性/园艺非打扰待审提议）、红灯（目标/锁定/覆写原创/永久删除/超预算须显式确认）。
 - **任务流转（Linear）**：所有新需求、缺陷与里程碑统一在 Linear Team `Mangekyo`（`MAN-*`）建单、维护依赖与流转状态；提交信息与验收回执引用对应 `MAN-*` 单号，仅在门禁全绿且实测闭环后置为 Done。
+- **平台复用与地图同步**：动手新建任何能力前，必先查阅 `docs/PLATFORM-CAPABILITIES.md`（平台能力与架构地图）；已有对应平台原语时必须直接复用或扩展，禁止重复造轮子；每次新增/扩展/退役平台能力须同步更新该文档。
 - **代码纪律**：旧项目 `the-learning-project` 代码不复制进本仓库；与 owner 交流用中文；重大架构变更记入新 ADR。
 
 ## 必跑门禁（提交前全绿）
+- `pnpm check:contracts`：校验 `.swarm-contracts/FROZEN.sha256` 全部冻结跨包契约（21 份）
 - `pnpm build:kernel && pnpm typecheck`：内核构建 + 全仓与 Web 类型检查
 - `pnpm check:structure`：导入方向、运行时全局禁令、反压行与行数上限（`kernel`/每模块/`executors/*` ≤15,000，`runtime/` ≤8,000，`surfaces/web/src` ≤48,000）
 - `pnpm check:test-budget`：跨语言测试代码占比 ≤10%（严禁靠压行、改名或注水生产代码规避）

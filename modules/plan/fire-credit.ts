@@ -1,7 +1,12 @@
 /** Bidirectional FIRe calculator aligned with cognition@6.1 (downward credit along encompasses/subskill_of/prereq_of + speed/misconception blocking + upward failure penetration notices; never promotes to observed). */
+export type FirePropagatingEdgeKind = 'prereq_of' | 'encompasses' | 'subskill_of';
 export type VerifiedPrereqEdge = {
-  readonly edgeId: string; readonly fromConceptId: string; readonly toConceptId: string;
-  readonly kind: 'prereq_of' | 'encompasses' | 'subskill_of' | (string & {}); readonly verified: boolean; readonly weight?: number;
+  readonly edgeId: string;
+  readonly fromConceptId: string;
+  readonly toConceptId: string;
+  readonly kind: FirePropagatingEdgeKind | 'shares_motif' | (string & {});
+  readonly verified: boolean;
+  readonly weight?: number;
 };
 export type SynthesisStepEvidence = {
   readonly submissionId: string; readonly conceptId: string; readonly conceptLabel?: string;
@@ -17,8 +22,25 @@ export type FireCreditInput = {
   readonly creditDecay?: number; readonly deductionThreshold?: number; readonly maxCreditPerPrereq?: number;
 };
 export type FireCreditSource = {
-  readonly submissionId: string; readonly edgeId: string; readonly advancedConceptId: string;
-  readonly advancedLabel: string; readonly stepIds: readonly string[]; readonly appliedCredit: number;
+  readonly submissionId: string;
+  readonly edgeId: string;
+  readonly edgeKind?: FirePropagatingEdgeKind;
+  readonly advancedConceptId: string;
+  readonly advancedLabel: string;
+  readonly stepIds: readonly string[];
+  readonly appliedCredit: number;
+};
+export type FireFreshnessEdgeProjection = {
+  readonly edgeId: string;
+  readonly kind: FirePropagatingEdgeKind;
+  readonly fromConceptId: string;
+  readonly toConceptId: string;
+  readonly prereqConceptId: string;
+  readonly higherConceptId: string;
+  readonly appliedCredit: number;
+  readonly savedReviews: number;
+  readonly promotesToObserved: false;
+  readonly badgeLabel: string;
 };
 export type FirePrereqCredit = {
   readonly prereqConceptId: string; readonly prereqLabel: string; readonly implicitCredit: number; readonly savedReviews: number;
@@ -107,7 +129,15 @@ export function computeFireCredit(input: FireCreditInput): FireCreditSummary {
       const applied = round4(Math.max(0, Math.min(maxCredit, bucket.total + decay * weight * stepRatio * peekMult) - bucket.total));
       if (applied <= 0) continue;
       bucket.total = round4(Math.min(maxCredit, bucket.total + applied));
-      bucket.sources.push({ submissionId: ev.submissionId, edgeId: edge.edgeId, advancedConceptId: ev.conceptId, advancedLabel: ev.conceptLabel ?? input.conceptLabels?.[ev.conceptId] ?? ev.conceptId, stepIds: steps, appliedCredit: applied });
+      bucket.sources.push({
+        submissionId: ev.submissionId,
+        edgeId: edge.edgeId,
+        edgeKind: edge.kind as FirePropagatingEdgeKind,
+        advancedConceptId: ev.conceptId,
+        advancedLabel: ev.conceptLabel ?? input.conceptLabels?.[ev.conceptId] ?? ev.conceptId,
+        stepIds: steps,
+        appliedCredit: applied,
+      });
       buckets.set(prereqId, bucket);
     }
   }
@@ -127,4 +157,53 @@ export function computeFireCredit(input: FireCreditInput): FireCreditSummary {
     ...(triggeredBlocks.size ? { blockedPrereqIds: [...triggeredBlocks].sort() } : {}),
     ...(upwardFailureNotices.length ? { upwardFailureNotices } : {}),
   };
+}
+
+/** Project per-edge FIRe implicit freshness badges for graph rendering (`encompasses`/`prereq_of`/`subskill_of` only; never `shares_motif`). */
+export function projectFireFreshnessEdges(
+  summary: FireCreditSummary,
+  edges: readonly VerifiedPrereqEdge[],
+): readonly FireFreshnessEdgeProjection[] {
+  const edgeById = new Map<string, VerifiedPrereqEdge>();
+  for (const edge of edges) {
+    if (!edge.verified) continue;
+    if (edge.kind !== 'prereq_of' && edge.kind !== 'encompasses' && edge.kind !== 'subskill_of') continue;
+    edgeById.set(edge.edgeId, edge);
+  }
+  const byEdge = new Map<string, { appliedCredit: number; savedReviews: number; prereqId: string; higherId: string }>();
+  for (const credit of summary.credits) {
+    for (const source of credit.sources) {
+      const edge = edgeById.get(source.edgeId);
+      if (!edge) continue;
+      const cur = byEdge.get(edge.edgeId) ?? {
+        appliedCredit: 0,
+        savedReviews: 0,
+        prereqId: credit.prereqConceptId,
+        higherId: source.advancedConceptId,
+      };
+      cur.appliedCredit = round4(cur.appliedCredit + source.appliedCredit);
+      cur.savedReviews = Math.max(cur.savedReviews, credit.savedReviews);
+      byEdge.set(edge.edgeId, cur);
+    }
+  }
+  return [...byEdge.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([edgeId, agg]) => {
+      const edge = edgeById.get(edgeId)!;
+      const kind = edge.kind as FirePropagatingEdgeKind;
+      return {
+        edgeId,
+        kind,
+        fromConceptId: edge.fromConceptId,
+        toConceptId: edge.toConceptId,
+        prereqConceptId: agg.prereqId,
+        higherConceptId: agg.higherId,
+        appliedCredit: agg.appliedCredit,
+        savedReviews: agg.savedReviews,
+        promotesToObserved: false,
+        badgeLabel: agg.savedReviews > 0
+          ? `FIRe 隐式保鲜 +${Math.round(agg.appliedCredit * 100)}%（省 ${agg.savedReviews} 次基础复习）`
+          : `FIRe 隐式保鲜 +${Math.round(agg.appliedCredit * 100)}%`,
+      };
+    });
 }

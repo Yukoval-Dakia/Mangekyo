@@ -33,7 +33,19 @@
     "./facts/metacognitive-patterns": "./metacognitive-patterns.ts",
     "./facts/maintenance-policy": "./maintenance-policy.ts",
     "./control-policy": "./control-policy.ts",
-    "./facts/control-policy": "./control-policy.ts"
+    "./facts/control-policy": "./control-policy.ts",
+    "./facts/knowledge-graph-motif": "./knowledge-graph-motif.ts",
+    "./facts/fire-credit": "./fire-credit.ts",
+    "./campaign-arc": "./campaign-arc.ts",
+    "./facts/campaign-arc": "./campaign-arc.ts",
+    "./triage-policy": "./triage-policy.ts",
+    "./facts/triage-policy": "./triage-policy.ts",
+    "./capacity-ledger": "./capacity-ledger.ts",
+    "./facts/capacity-ledger": "./capacity-ledger.ts",
+    "./school-pulse": "./school-pulse.ts",
+    "./facts/school-pulse": "./school-pulse.ts",
+    "./strategic-alignment": "./strategic-alignment.ts",
+    "./facts/strategic-alignment": "./strategic-alignment.ts"
   },
   "dependencies": {
     "@mangekyo/kernel": "workspace:*",

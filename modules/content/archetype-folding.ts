@@ -4,36 +4,86 @@ import { addSetValue, compareText, purposeAllowed, pushMapValue } from './conten
 export type ArchetypeFoldingMastery = 'steady' | 'due' | 'weak' | 'unknown';
 
 export type ArchetypeClusterQuestionInput = {
-  readonly id: FactId; readonly title: string; readonly mastery?: ArchetypeFoldingMastery;
-  readonly sourcePaperId?: FactId; readonly sourcePaperTitle?: string; readonly conceptIds?: readonly FactId[];
-  readonly purpose?: readonly string[]; readonly retracted?: boolean;
+  readonly id: FactId;
+  readonly title: string;
+  readonly mastery?: ArchetypeFoldingMastery;
+  readonly sourcePaperId?: FactId;
+  readonly sourcePaperTitle?: string;
+  readonly conceptIds?: readonly FactId[];
+  readonly attemptId?: FactId;
+  readonly learnerAnswer?: string;
+  readonly conclusion?: string;
+  readonly occurredAt?: string;
+  readonly purpose?: readonly string[];
+  readonly retracted?: boolean;
 };
 export type ArchetypeClusterArchetypeInput = {
-  readonly id: FactId; readonly title: string; readonly conceptIds?: readonly FactId[];
-  readonly purpose?: readonly string[]; readonly retracted?: boolean;
+  readonly id: FactId;
+  readonly title: string;
+  readonly conceptIds?: readonly FactId[];
+  readonly preserved?: readonly string[];
+  readonly purpose?: readonly string[];
+  readonly retracted?: boolean;
 };
 export type ArchetypeClusterEdgeInput = {
-  readonly id?: FactId; readonly kind: 'instance_of' | 'canonical_archetype' | 'variant_of' | 'targets_concept';
-  readonly fromId: FactId; readonly toId: FactId; readonly familyId?: string;
-  readonly changed?: readonly string[]; readonly preserved?: readonly string[];
-  readonly relation?: string; readonly spoilsNext?: boolean; readonly retracted?: boolean;
+  readonly id?: FactId;
+  readonly kind: 'instance_of' | 'canonical_archetype' | 'variant_of' | 'targets_concept';
+  readonly fromId: FactId;
+  readonly toId: FactId;
+  readonly familyId?: string;
+  readonly changed?: readonly string[];
+  readonly preserved?: readonly string[];
+  readonly relation?: string;
+  readonly conclusionDiff?: string;
+  readonly spoilsNext?: boolean | 'unknown' | 'none' | 'former' | 'latter';
+  readonly retracted?: boolean;
+};
+export type PastWorkContrastPair = {
+  readonly archetypeId: FactId;
+  readonly archetypeTitle: string;
+  readonly edgeId?: FactId;
+  readonly leftQuestionId: FactId;
+  readonly leftTitle: string;
+  readonly leftSourcePaperTitle?: string;
+  readonly leftConclusion?: string;
+  readonly rightQuestionId: FactId;
+  readonly rightTitle: string;
+  readonly rightSourcePaperTitle?: string;
+  readonly rightConclusion?: string;
+  readonly preservedInvariants: readonly string[];
+  readonly changedCondition: string;
+  readonly conclusionSplitSummary: string;
+  readonly mode: 'silent_read_only';
+  readonly generatedVariantCount: 0;
+  readonly requiresTimedQuiz: false;
 };
 export type ArchetypeClusterMember = {
-  readonly id: FactId; readonly title: string; readonly mastery: ArchetypeFoldingMastery;
+  readonly id: FactId;
+  readonly title: string;
+  readonly mastery: ArchetypeFoldingMastery;
   readonly via: 'instance_of' | 'variant_of' | 'shared_concept';
-  readonly sourcePaperId?: FactId; readonly sourcePaperTitle?: string;
+  readonly sourcePaperId?: FactId;
+  readonly sourcePaperTitle?: string;
 };
 export type ArchetypeClusterCard = Omit<ArchetypeClusterProjectionWire['cards'][number], 'archetypeId' | 'coveredQuestionIds' | 'coveredQuestions'> & {
-  readonly archetypeId: FactId; readonly coveredQuestionIds: readonly FactId[]; readonly coveredQuestions: readonly ArchetypeClusterMember[];
+  readonly archetypeId: FactId;
+  readonly coveredQuestionIds: readonly FactId[];
+  readonly coveredQuestions: readonly ArchetypeClusterMember[];
+  readonly preservedInvariants?: readonly string[];
+  readonly contrastPairs?: readonly PastWorkContrastPair[];
 };
 export type FoldArchetypeClustersInput = {
   readonly questions: readonly ArchetypeClusterQuestionInput[];
   readonly archetypes?: readonly ArchetypeClusterArchetypeInput[];
   readonly edges: readonly ArchetypeClusterEdgeInput[];
-  readonly revokedIds?: ReadonlySet<string>; readonly requiredPurpose?: string; readonly includeSingletons?: boolean;
+  readonly revokedIds?: ReadonlySet<string>;
+  readonly requiredPurpose?: string;
+  readonly includeSingletons?: boolean;
 };
 export type ArchetypeClusterProjection = Omit<ArchetypeClusterProjectionWire, 'cards' | 'standaloneQuestionIds'> & {
-  readonly cards: readonly ArchetypeClusterCard[]; readonly standaloneQuestionIds: readonly FactId[];
+  readonly cards: readonly ArchetypeClusterCard[];
+  readonly standaloneQuestionIds: readonly FactId[];
+  readonly contrastPairs?: readonly PastWorkContrastPair[];
 };
 
 const clusterViaPriority = { instance_of: 0, variant_of: 1, shared_concept: 2 } as const;
@@ -73,15 +123,35 @@ export function foldArchetypeClusters(input: FoldArchetypeClustersInput): Archet
     !excludedArchetypeIds.has(edge.fromId) && !excludedArchetypeIds.has(edge.toId));
 
   type ClusterBucket = {
-    readonly archetypeId: FactId; title?: string;
-    readonly members: Map<FactId, ArchetypeClusterMember['via']>; readonly variationDimensions: Set<string>;
+    readonly archetypeId: FactId;
+    title?: string;
+    readonly members: Map<FactId, ArchetypeClusterMember['via']>;
+    readonly variationDimensions: Set<string>;
+    readonly preservedInvariants: Set<string>;
+    readonly contrastEdges: ArchetypeClusterEdgeInput[];
   };
   const buckets = new Map<FactId, ClusterBucket>();
+  const cleanTokens = (items: readonly string[] | undefined): string[] => {
+    const out: string[] = [];
+    for (const raw of items ?? []) {
+      const value = raw.trim();
+      if (value) out.push(value);
+    }
+    return out;
+  };
   const ensureBucket = (archetypeId: FactId): ClusterBucket => {
     let bucket = buckets.get(archetypeId);
     if (!bucket) {
-      const title = activeArchetypes.get(archetypeId)?.title ?? activeQuestions.get(archetypeId)?.title;
-      bucket = { archetypeId, members: new Map(), variationDimensions: new Set(), ...(title !== undefined ? { title } : {}) };
+      const arch = activeArchetypes.get(archetypeId);
+      const title = arch?.title ?? activeQuestions.get(archetypeId)?.title;
+      bucket = {
+        archetypeId,
+        members: new Map(),
+        variationDimensions: new Set(),
+        preservedInvariants: new Set(cleanTokens(arch?.preserved)),
+        contrastEdges: [],
+        ...(title !== undefined ? { title } : {}),
+      };
       buckets.set(archetypeId, bucket);
     }
     return bucket;
@@ -91,8 +161,10 @@ export function foldArchetypeClusters(input: FoldArchetypeClustersInput): Archet
     const prev = bucket.members.get(questionId);
     if (prev === undefined || clusterViaPriority[via] < clusterViaPriority[prev]) bucket.members.set(questionId, via);
   };
-  const collectDims = (bucket: ClusterBucket, changed: readonly string[] | undefined) => {
-    for (const raw of changed ?? []) { const dim = raw.trim(); if (dim) bucket.variationDimensions.add(dim); }
+  const collectEdgeMeta = (bucket: ClusterBucket, edge: ArchetypeClusterEdgeInput) => {
+    for (const dim of cleanTokens(edge.changed)) bucket.variationDimensions.add(dim);
+    for (const inv of cleanTokens(edge.preserved)) bucket.preservedInvariants.add(inv);
+    if (edge.kind === 'variant_of') bucket.contrastEdges.push(edge);
   };
   for (const archetypeId of activeArchetypes.keys()) ensureBucket(archetypeId);
 
@@ -101,8 +173,12 @@ export function foldArchetypeClusters(input: FoldArchetypeClustersInput): Archet
     if ((edge.kind !== 'instance_of' && edge.kind !== 'canonical_archetype') || !activeQuestions.has(edge.fromId)) continue;
     const bucket = ensureBucket(edge.toId);
     addMember(bucket, edge.fromId, 'instance_of');
+    collectEdgeMeta(bucket, edge);
     addSetValue(layer1ByQuestion, edge.fromId, edge.toId);
-    if (activeQuestions.has(edge.toId)) { addMember(bucket, edge.toId, 'instance_of'); addSetValue(layer1ByQuestion, edge.toId, edge.toId); }
+    if (activeQuestions.has(edge.toId)) {
+      addMember(bucket, edge.toId, 'instance_of');
+      addSetValue(layer1ByQuestion, edge.toId, edge.toId);
+    }
   }
 
   const variantEdges = activeEdges.filter(edge => edge.kind === 'variant_of' && edge.fromId !== edge.toId);
@@ -156,7 +232,7 @@ export function foldArchetypeClusters(input: FoldArchetypeClustersInput): Archet
       const bucket = ensureBucket(archId);
       if (touched.size === 0) bucket.title ??= activeQuestions.get(archId)!.title;
       for (const qId of compQuestions) addMember(bucket, qId, 'variant_of');
-      for (const edge of edgesInComp) collectDims(bucket, edge.changed);
+      for (const edge of edgesInComp) collectEdgeMeta(bucket, edge);
     } else {
       const distance = new Map<string, number>();
       const nearest = new Map<string, Set<FactId>>();
@@ -191,7 +267,9 @@ export function foldArchetypeClusters(input: FoldArchetypeClustersInput): Archet
       for (const edge of edgesInComp) {
         for (const bucket of buckets.values()) {
           if ((bucket.members.has(edge.fromId) || edge.fromId === bucket.archetypeId) &&
-              (bucket.members.has(edge.toId) || edge.toId === bucket.archetypeId)) collectDims(bucket, edge.changed);
+              (bucket.members.has(edge.toId) || edge.toId === bucket.archetypeId)) {
+            collectEdgeMeta(bucket, edge);
+          }
         }
       }
     }
@@ -219,6 +297,7 @@ export function foldArchetypeClusters(input: FoldArchetypeClustersInput): Archet
     if (matched.length === 1) addMember(buckets.get(matched[0]!)!, qId, 'shared_concept');
   }
   const cards: ArchetypeClusterCard[] = [];
+  const allContrastPairs: PastWorkContrastPair[] = [];
   for (const bucket of buckets.values()) {
     const coveredQuestionIds = [...bucket.members.keys()].sort(compareText);
     const coveredQuestionCount = coveredQuestionIds.length;
@@ -233,9 +312,58 @@ export function foldArchetypeClusters(input: FoldArchetypeClustersInput): Archet
     });
     const title = activeArchetypes.get(bucket.archetypeId)?.title ?? activeQuestions.get(bucket.archetypeId)?.title ??
       bucket.title ?? coveredQuestions[0]!.title;
+    const preservedInvariants = [...bucket.preservedInvariants].sort(compareText);
+    const pairSeen = new Set<string>();
+    const contrastPairs: PastWorkContrastPair[] = [];
+    for (const edge of bucket.contrastEdges) {
+      const changedList = [...new Set(cleanTokens(edge.changed))];
+      const singleCondition = edge.relation === 'single_condition' || changedList.length === 1;
+      if (!singleCondition || changedList.length !== 1) continue;
+      const edgePreserved = [...new Set(cleanTokens(edge.preserved))].sort(compareText);
+      const effectivePreserved = edgePreserved.length > 0 ? edgePreserved : preservedInvariants;
+      if (effectivePreserved.length === 0) continue;
+      const leftQ = activeQuestions.get(edge.fromId);
+      const rightQ = activeQuestions.get(edge.toId);
+      if (!leftQ || !rightQ || leftQ.id === rightQ.id) continue;
+      const [first, second] = compareText(leftQ.id, rightQ.id) <= 0 ? [leftQ, rightQ] : [rightQ, leftQ];
+      const changedCondition = changedList[0]!;
+      const dedupKey = `${first.id}\u0000${second.id}\u0000${changedCondition}`;
+      if (pairSeen.has(dedupKey)) continue;
+      pairSeen.add(dedupKey);
+      const conclusionSplitSummary = edge.conclusionDiff?.trim()
+        || (first.conclusion && second.conclusion
+          ? `同保「${effectivePreserved.join('、')}」，仅「${changedCondition}」改变：旧作一得「${first.conclusion}」，旧作二得「${second.conclusion}」`
+          : `保留「${effectivePreserved.join('、')}」，仅单条件「${changedCondition}」变化导致结论分化`);
+      contrastPairs.push({
+        archetypeId: bucket.archetypeId,
+        archetypeTitle: title,
+        ...(edge.id !== undefined ? { edgeId: edge.id } : {}),
+        leftQuestionId: first.id,
+        leftTitle: first.title,
+        ...(first.sourcePaperTitle !== undefined ? { leftSourcePaperTitle: first.sourcePaperTitle } : {}),
+        ...(first.conclusion !== undefined ? { leftConclusion: first.conclusion } : {}),
+        rightQuestionId: second.id,
+        rightTitle: second.title,
+        ...(second.sourcePaperTitle !== undefined ? { rightSourcePaperTitle: second.sourcePaperTitle } : {}),
+        ...(second.conclusion !== undefined ? { rightConclusion: second.conclusion } : {}),
+        preservedInvariants: effectivePreserved,
+        changedCondition,
+        conclusionSplitSummary,
+        mode: 'silent_read_only',
+        generatedVariantCount: 0,
+        requiresTimedQuiz: false,
+      });
+    }
+    contrastPairs.sort((a, b) =>
+      compareText(a.leftQuestionId, b.leftQuestionId) ||
+      compareText(a.rightQuestionId, b.rightQuestionId) ||
+      compareText(a.changedCondition, b.changedCondition));
+    allContrastPairs.push(...contrastPairs);
     cards.push({
       archetypeId: bucket.archetypeId, title, coveredQuestionCount, coveredQuestionIds, coveredQuestions,
       variationDimensions: [...bucket.variationDimensions].sort(compareText),
+      ...(preservedInvariants.length ? { preservedInvariants } : {}),
+      ...(contrastPairs.length ? { contrastPairs } : {}),
       unmasteredCount: coveredQuestions.filter(m => m.mastery !== 'steady').length,
       coverageLabel: `学透此母题覆盖 ${coveredQuestionCount} 道原卷题`,
     });
@@ -243,6 +371,19 @@ export function foldArchetypeClusters(input: FoldArchetypeClustersInput): Archet
   cards.sort((l, r) =>
     r.unmasteredCount - l.unmasteredCount || r.coveredQuestionCount - l.coveredQuestionCount ||
     compareText(l.archetypeId, r.archetypeId));
+  allContrastPairs.sort((a, b) =>
+    compareText(a.archetypeId, b.archetypeId) ||
+    compareText(a.leftQuestionId, b.leftQuestionId) ||
+    compareText(a.rightQuestionId, b.rightQuestionId));
   const coveredSet = new Set<FactId>(cards.flatMap(c => c.coveredQuestionIds));
-  return { cards, standaloneQuestionIds: [...activeQuestions.keys()].filter(id => !coveredSet.has(id)).sort(compareText) };
+  return {
+    cards,
+    standaloneQuestionIds: [...activeQuestions.keys()].filter(id => !coveredSet.has(id)).sort(compareText),
+    ...(allContrastPairs.length ? { contrastPairs: allContrastPairs } : {}),
+  };
+}
+
+/** Direct silent past-work contrast projection (zero generated variants, zero forced quiz). */
+export function projectPastWorkContrastPairs(input: FoldArchetypeClustersInput): readonly PastWorkContrastPair[] {
+  return foldArchetypeClusters(input).contrastPairs ?? [];
 }

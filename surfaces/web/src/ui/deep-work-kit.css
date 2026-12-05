@@ -1,0 +1,181 @@
+@layer surfaces {
+  .dw-hover-wrap {
+    position: relative;
+    display: inline-block;
+  }
+
+  .dw-hover-card {
+    position: absolute;
+    inset-block-end: calc(100% + 8px);
+    inset-inline-start: 0;
+    z-index: 45;
+    width: min(320px, 80vw);
+    display: grid;
+    gap: 6px;
+    padding: 12px 14px;
+    border-radius: var(--shape-lg);
+    border: 1px solid var(--outline-variant);
+    background: var(--surface-container-lowest);
+    color: var(--on-surface);
+    box-shadow: var(--elevation-3);
+    font-size: var(--type-body-sm);
+    line-height: 1.5;
+    pointer-events: none;
+  }
+
+  .dw-hover-summary {
+    color: var(--on-surface-variant);
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .dw-hover-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--type-meta);
+    color: var(--on-surface-variant);
+  }
+
+  .dw-pill {
+    font-style: normal;
+    padding: 2px 8px;
+    border-radius: var(--shape-full);
+    background: var(--secondary-container);
+    color: var(--on-secondary-container);
+    font-size: var(--type-meta);
+    font-weight: 600;
+  }
+
+  .dw-ask-bar {
+    position: fixed;
+    transform: translateX(-50%);
+    z-index: 50;
+    padding: 7px 14px;
+    border: 1px solid color-mix(in srgb, var(--primary) 30%, var(--outline-variant));
+    border-radius: var(--shape-full);
+    background: var(--surface-container-lowest);
+    color: var(--primary);
+    box-shadow: var(--elevation-3);
+    font: 600 var(--type-body-sm) / 1.3 var(--font-sans);
+    cursor: pointer;
+  }
+
+  .dw-ask-bar:hover {
+    background: var(--secondary-container);
+    color: var(--on-secondary-container);
+  }
+
+  .dw-diff {
+    display: grid;
+    gap: 8px;
+    padding: 12px 14px;
+    margin: 8px 0;
+    border-radius: var(--shape-lg);
+    border: 1px solid var(--outline-variant);
+    background: var(--surface-container-low);
+  }
+
+  .dw-diff-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: var(--type-meta);
+    color: var(--on-surface-variant);
+  }
+
+  .dw-diff-body {
+    display: grid;
+    gap: 6px;
+    font-size: var(--type-body-sm);
+    line-height: 1.65;
+  }
+
+  .dw-diff-body del {
+    display: block;
+    padding: 6px 10px;
+    border-radius: var(--shape-md);
+    background: color-mix(in srgb, var(--outline-variant) 34%, transparent);
+    color: var(--on-surface-variant);
+    text-decoration: line-through;
+  }
+
+  .dw-diff-body ins {
+    display: block;
+    padding: 6px 10px;
+    border-radius: var(--shape-md);
+    background: color-mix(in srgb, var(--secondary-container) 62%, transparent);
+    color: var(--on-surface);
+    text-decoration: none;
+  }
+
+  .dw-diff-actions,
+  .dw-triage-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .dw-diff-actions button,
+  .dw-triage-actions button {
+    padding: 6px 12px;
+    border-radius: var(--shape-md);
+    border: 1px solid var(--outline-variant);
+    background: var(--surface-container-lowest);
+    color: var(--on-surface);
+    font-size: var(--type-body-sm);
+    cursor: pointer;
+  }
+
+  .dw-diff-actions button:first-child,
+  .dw-triage-actions button:first-child {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: var(--on-primary);
+  }
+
+  .dw-triage {
+    display: grid;
+    gap: 12px;
+    padding: 16px;
+    border-radius: var(--shape-xl);
+    border: 1px solid var(--outline-variant);
+    background: var(--surface-container-low);
+  }
+
+  .dw-triage-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: var(--type-meta);
+    color: var(--on-surface-variant);
+  }
+
+  .dw-triage-head label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+  }
+
+  .dw-triage-card {
+    padding: 14px;
+    border-radius: var(--shape-lg);
+    background: var(--surface-container-lowest);
+    border: 1px solid var(--outline-variant);
+    display: grid;
+    gap: 6px;
+  }
+
+  .dw-triage-card p,
+  .dw-triage-empty {
+    margin: 0;
+    color: var(--on-surface-variant);
+    font-size: var(--type-body-sm);
+  }
+}

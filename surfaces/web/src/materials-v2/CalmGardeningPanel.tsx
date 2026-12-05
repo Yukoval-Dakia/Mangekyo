@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError, requestId } from '../api';
 import { Banner, Button, Chip, SurfaceCard } from '../ui';
+import { formatCalmBadgeCount, TriageFlow, type TriageAction, type TriageItem } from '../ui/DeepWorkKit';
 
 export type CalmGardeningYellowKind =
   | 'merge_duplicate_concepts'
@@ -146,6 +147,13 @@ export function CalmGardeningPanel({
 
   const yellow = plan?.yellow ?? [];
   const green = (plan?.green ?? []).filter((item) => Boolean(item.undo_token));
+  const calmBadge = formatCalmBadgeCount(yellow.length);
+  const triageItems: readonly TriageItem[] = yellow.map(p => ({ id: p.proposalId, title: p.title, detail: p.summary }));
+  const onTriageDecision = (item: TriageItem, action: TriageAction) => {
+    const target = yellow.find(p => p.proposalId === item.id);
+    if (!target || action === 'defer') return;
+    void decide(target, action === 'keep' ? 'accept' : 'dismiss');
+  };
   const countsByKind = new Map<CalmGardeningYellowKind, number>();
   for (const item of yellow) {
     countsByKind.set(item.proposalKind, (countsByKind.get(item.proposalKind) ?? 0) + 1);
@@ -155,7 +163,7 @@ export function CalmGardeningPanel({
     <SurfaceCard as="section" tone="low" pad="compact" className="calm-gardening-panel" aria-label="知识库整理建议">
       <div className="calm-gardening-head">
         <div>
-          <h3>知识库整理建议</h3>
+          <h3>知识库整理建议{calmBadge > 0 ? ` · ${calmBadge}` : ''}</h3>
           <p className="field-help">所有黄灯整理均需你主动确认，不会打扰学习节奏或自动删除你的原创内容。</p>
         </div>
         <Button variant="text" size="sm" disabled={loading} onClick={() => void load()}>
@@ -189,7 +197,9 @@ export function CalmGardeningPanel({
       )}
 
       {yellow.length > 0 && (
-        <ul className="calm-gardening-list">
+        <>
+          <TriageFlow items={triageItems} onDecision={onTriageDecision} />
+          <ul className="calm-gardening-list">
           {yellow.map((proposal) => {
             const meta = YELLOW_KIND_META[proposal.proposalKind] ?? { label: '整理建议', hint: '' };
             const isBusy = busyId === proposal.proposalId;
@@ -224,7 +234,8 @@ export function CalmGardeningPanel({
               </li>
             );
           })}
-        </ul>
+          </ul>
+        </>
       )}
 
       {green.length > 0 && (

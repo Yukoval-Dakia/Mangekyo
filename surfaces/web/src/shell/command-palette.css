@@ -1,0 +1,119 @@
+@layer surfaces {
+  .cmd-palette-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: grid;
+    place-items: start center;
+    padding: clamp(48px, 12dvh, 112px) 16px 24px;
+    background: color-mix(in srgb, var(--on-surface) 24%, transparent);
+    backdrop-filter: blur(4px);
+  }
+
+  .cmd-palette {
+    width: min(580px, 100%);
+    max-height: min(72dvh, 520px);
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    background: var(--surface-container-lowest);
+    color: var(--on-surface);
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--shape-xl);
+    box-shadow: var(--elevation-3);
+    overflow: hidden;
+  }
+
+  .cmd-palette-input-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--outline-variant);
+  }
+
+  .cmd-palette-input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    color: var(--on-surface);
+    font: 500 var(--type-body-lg) / 1.5 var(--font-sans);
+    outline: none;
+  }
+
+  .cmd-palette-kbd {
+    padding: 2px 7px;
+    border-radius: var(--shape-sm);
+    border: 1px solid var(--outline-variant);
+    background: var(--surface-container-low);
+    color: var(--on-surface-variant);
+    font-size: var(--type-meta);
+    font-family: var(--font-mono, ui-monospace, monospace);
+  }
+
+  .cmd-palette-list {
+    list-style: none;
+    margin: 0;
+    padding: 8px;
+    overflow: auto;
+    display: grid;
+    gap: 2px;
+  }
+
+  .cmd-palette-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    border-radius: var(--shape-lg);
+    cursor: pointer;
+    transition: background-color 120ms ease;
+  }
+
+  .cmd-palette-item.is-active,
+  .cmd-palette-item:hover {
+    background: color-mix(in srgb, var(--secondary-container) 72%, var(--surface-container-low));
+  }
+
+  .cmd-palette-kind {
+    flex: none;
+    min-width: 42px;
+    text-align: center;
+    padding: 2px 8px;
+    border-radius: var(--shape-full);
+    background: var(--surface-container);
+    color: var(--on-surface-variant);
+    font-size: var(--type-meta);
+    font-weight: 600;
+  }
+
+  .cmd-palette-copy {
+    min-width: 0;
+    display: grid;
+    gap: 2px;
+  }
+
+  .cmd-palette-copy strong {
+    font-size: var(--type-body);
+    font-weight: 600;
+    color: var(--on-surface);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cmd-palette-copy small {
+    font-size: var(--type-meta);
+    color: var(--on-surface-variant);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cmd-palette-empty {
+    padding: 24px 16px;
+    text-align: center;
+    color: var(--on-surface-variant);
+    font-size: var(--type-body-sm);
+  }
+}

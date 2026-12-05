@@ -1,21 +1,24 @@
 import { outline, blockTitle } from './outline.ts';
 import { useEffect, useRef, useState } from 'react';
 import { Disclosure } from '../components/Disclosure.tsx';
-import {
-  fromHash,
-  link,
-  type Address,
-  type Block,
-  type Chapter,
-  type Edit,
-  type Slots,
-  type Transport,
-} from './contract.ts';
+import { fromHash, link, type Address, type Block, type Chapter, type Edit, type Page, type Slots, type Transport } from './contract.ts';
 import { TextbookPulse } from './TextbookPulse';
 import { ExamMinefieldPanel } from './ExamMinefieldPanel.tsx';
 import { BlockTree, BodyView, Fields, blockNames, newBodies } from './blocks.tsx';
+import { ClassroomPatchBar, MasteryMirrorCard, type ClassroomParkedPatchView, type ElasticBlockView, type MasteryMirrorCardProps } from './ElasticTextbookWidgets.tsx';
+import { OrbitSalienceStrip, ReadingTocRail, type OrbitPrompt, type TocHeading } from './ReadingOrbitRail.tsx';
+import { SelectionAskBar } from '../ui/DeepWorkKit.tsx';
 import './textbook.css';
 import { useEditor } from './useEditor.ts';
+
+type ExtendedPage = Page & {
+  elastic?: { blocks?: readonly ElasticBlockView[]; preExamCalmShield?: boolean };
+  parkedPatches?: readonly ClassroomParkedPatchView[];
+  classroomPatches?: { l1Undo?: { undoToken: string; count: number }; parked?: readonly ClassroomParkedPatchView[] };
+  masteryMirror?: MasteryMirrorCardProps['card'];
+  orbitSalience?: { blockId: string; marginalExpectedForgetting: number; prompts: readonly OrbitPrompt[] };
+};
+const STATE_RETENTION = { steady: 0.85, decaying: 0.55, fragile: 0.25 } as const;
 
 type Props = {
   chapters: Chapter[];
@@ -27,7 +30,7 @@ type Props = {
 export function TextbookWorkspace(props: Props) {
   const [address, locate] = useState(() => fromHash(props.initialPage));
   useEffect(() => {
-    const change = () => locate(fromHash(props.initialPage));
+    const change = () => { if (!location.hash.startsWith('#tb-')) locate(fromHash(props.initialPage)); };
     window.addEventListener('hashchange', change);
     return () => window.removeEventListener('hashchange', change);
   }, [props.initialPage]);
@@ -80,26 +83,14 @@ export function TextbookWorkspace(props: Props) {
   );
 }
 function Editor({ address, transport, draftScope, slots, chapters }: Props & { address: Address }) {
-  const {
-    page,
-    draft,
-    edit,
-    ready,
-    busy,
-    pinned,
-    conflict,
-    lastReceipt,
-    notice,
-    undo,
-    save,
-    stage,
-    abandon,
-    rebase,
-    reread,
-  } = useEditor(address, transport, draftScope);
+  const { page, draft, edit, ready, busy, pinned, conflict, lastReceipt, notice, undo, save, stage, abandon, rebase, reread } = useEditor(address, transport, draftScope);
   const { id } = address;
   const [filter, filterBy] = useState('');
   const [minefieldMode, setMinefieldMode] = useState(false);
+  const [expandAll, setExpandAll] = useState(false);
+  const [fontSize, setFontSize] = useState<'sm' | 'md' | 'lg'>('md');
+  const [narrow, setNarrow] = useState(false);
+  const [dismissedPatches, setDismissedPatches] = useState<string[]>([]);
   const container = useRef<HTMLElement>(null);
   const form = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -131,9 +122,20 @@ function Editor({ address, transport, draftScope, slots, chapters }: Props & { a
     edit.kind !== 'delete_block' &&
     ((edit.body.kind === 'text' && !edit.body.text.trim()) ||
       (edit.body.kind === 'formula' && !edit.body.latex.trim()));
-  const blocks = page && <BlockTree page={page} editable={editable} pinned={pinned} slots={slots} stage={start} />;
+  const ext = page as ExtendedPage | undefined;
+  const elasticMap = ext?.elastic?.blocks ? new Map(ext.elastic.blocks.map((b) => [b.blockId, b])) : undefined;
+  const parkedPatches = (ext?.parkedPatches ?? ext?.classroomPatches?.parked ?? []).filter((p) => !dismissedPatches.includes(p.patchId));
+  const tocItems: TocHeading[] = page ? outline(page.blocks).entries.slice(0, 24).map(({ block: b, depth }) => {
+    const st = page.pulse?.initial.get(b.id)?.[0]?.state;
+    const retention = st && st !== 'unknown' ? STATE_RETENTION[st] : undefined;
+    return { id: 'tb-' + b.id, title: blockTitle(b.body).slice(0, 36), depth, ...(retention !== undefined ? { retention } : {}) };
+  }) : [];
+  const blocks = page && (
+    <BlockTree page={page} editable={editable} pinned={pinned} slots={slots} stage={start} expandAll={expandAll} {...(elasticMap ? { elasticBlocks: elasticMap } : {})} />
+  );
   return (
-    <main ref={container}>
+    <div style={{ display: 'flex', alignItems: 'flex-start', gap: '16px', minWidth: 0 }}>
+    <main ref={container} data-ask-scope="" data-page-rev={page?.rev} style={{ maxWidth: narrow ? '680px' : undefined, fontSize: fontSize === 'sm' ? '0.92em' : fontSize === 'lg' ? '1.12em' : undefined }}>
       <header>
         <div className="tb-path">{chapter?.title ?? '个人教材'}</div>
         <h1>{page?.title ?? chapter?.pages.find((p) => p.id === id)?.title ?? '教材页'}</h1>
@@ -152,12 +154,11 @@ function Editor({ address, transport, draftScope, slots, chapters }: Props & { a
       {page && (
         <div className="tb-tools">
           {slots?.practice?.(page)}
-          <button
-            type="button"
-            aria-pressed={minefieldMode}
-            onClick={() => setMinefieldMode((v) => !v)}
-          >
+          <button type="button" aria-pressed={minefieldMode} onClick={() => setMinefieldMode((v) => !v)}>
             {minefieldMode ? '退出 5 秒雷区视图' : '考前 5 秒雷区视图'}
+          </button>
+          <button type="button" aria-pressed={expandAll} onClick={() => setExpandAll((v) => !v)}>
+            {expandAll ? '恢复弹性折叠' : '全展开查表'}
           </button>
           {editable && (
             <Disclosure className="tb-popover" variant="inline" triggerClassName="tb-primary" summary="＋ 添加块">
@@ -321,6 +322,8 @@ function Editor({ address, transport, draftScope, slots, chapters }: Props & { a
       {address.block && page && !page.blocks.some((b) => b.id === address.block) && (
         <p>此版本中找不到指定块。</p>
       )}
+      <MasteryMirrorCard card={ext?.masteryMirror ?? null} />
+      <ClassroomPatchBar {...(ext?.classroomPatches?.l1Undo ? { l1Undo: ext.classroomPatches.l1Undo } : {})} parkedPatches={parkedPatches} preExamCalmShield={Boolean(ext?.elastic?.preExamCalmShield)} onDismissPatch={(pid) => setDismissedPatches((d) => [...d, pid])} />
       {minefieldMode && page ? (
         <ExamMinefieldPanel page={page} pinned={pinned} />
       ) : ready && !pinned && page?.pulse ? (
@@ -330,6 +333,7 @@ function Editor({ address, transport, draftScope, slots, chapters }: Props & { a
       ) : (
         blocks
       )}
+      {page && <OrbitSalienceStrip blockId={ext?.orbitSalience?.blockId ?? page.blocks.at(-1)?.id ?? ''} marginalExpectedForgetting={ext?.orbitSalience?.marginalExpectedForgetting ?? 0} prompts={ext?.orbitSalience?.prompts ?? []} />}
       {page && slots?.review?.(page)}
       {lastReceipt && (
         <Disclosure className="tb-receipt" summary={`最近操作回执 · ${lastReceipt.category}`}>
@@ -344,6 +348,9 @@ function Editor({ address, transport, draftScope, slots, chapters }: Props & { a
         </Disclosure>
       )}
       {page && slots?.receipts?.(page)}
+      <SelectionAskBar {...(page?.title ? { pageTitle: page.title } : {})} {...(page ? { defaultRev: page.rev } : {})} />
     </main>
+    {tocItems.length > 0 && <ReadingTocRail items={tocItems} {...(address.block ? { activeId: 'tb-' + address.block } : {})} fontSize={fontSize} narrow={narrow} onFontSize={setFontSize} onNarrowChange={setNarrow} onSelect={(tid) => document.getElementById(tid)?.focus()} />}
+    </div>
   );
 }

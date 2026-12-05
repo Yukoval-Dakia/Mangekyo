@@ -1,4 +1,5 @@
 import { createLearnerContextAssembler } from './learner-context.ts';
+import { openStrategicAlignment } from './strategic-alignment.ts';
 import { recallStudyCandidates } from '../../executors/memory-engine/retrieve.ts';
 import { createPythonDeriverHost, type PythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import { readFactCollection, readValueRevisions } from '../../kernel/src/commands/fact-collection.ts';
@@ -22,10 +23,12 @@ import { workbookAttemptType, workbookPaperType, workbookRubricAssessmentType } 
 import { intakeFactType } from '../../modules/capture/intake-values.ts';
 import { retrievalContentOrder, retrieveStudioContext } from '../../modules/companion/studio-retrieval.ts';
 import { readVocabPracticeWords, type MemorizeCognitionDerive } from '../../modules/learner/memorize-read.ts';
+import { isCuriosityIsolated } from '../../modules/learner/curiosity-isolation.ts';
 import type { CognitionOutput } from '../../modules/learner/retention.ts';
 import { collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '../../modules/learner/record-flow.ts';
 import { completeVocabRehearsal, nextVocabRehearsal, vocabRehearsalForDay, vocabRehearsalRef } from '../../modules/learner/vocab-rehearsal.ts';
 import { projectFaultMicrocardDrips, type FaultMicrocardDripProposal } from '../../modules/plan/asymmetric-recipe.ts';
+import { applyCampaignPhaseGate } from '../../modules/plan/campaign-arc.ts';
 import saveRule from '../../modules/plan/commands/save-rule.ts';
 import setGoalStatus from '../../modules/plan/commands/set-goal-status.ts';
 import { conceptVisualEnhancementFor } from '../../modules/plan/concept-visual.ts';
@@ -35,6 +38,8 @@ import { openPack } from '../../modules/plan/offline-pack.ts';
 import { mergePackCandidatesWithCompletion, parseOfflinePackSubmit, parseOrganizerOpenRev, parseOrganizerTaskInput } from '../../modules/plan/organizer-slice.ts';
 import { createOrganizerTask, setOrganizerTaskDone } from '../../modules/plan/organizer-task-values.ts';
 import { planRule, planRuleType, revokedDripIdsFromRules, TomorrowWarmupConflict, type PlanRule } from '../../modules/plan/rules.ts';
+import { applySchoolPulseRelief } from '../../modules/plan/school-pulse.ts';
+import { applyTriageToCandidates } from '../../modules/plan/triage-policy.ts';
 import {
   applyMicroFilter, buildTodayContinuity, collectTrackCompletionFromFact, projectTodayTrackAllocation,
   resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView,
@@ -117,6 +122,7 @@ export function openOrganizer(
   services?: StudioCrossDomainServices,
 ) {
   const host = openStudioEndpointHost(db);
+  const strategic = openStrategicAlignment(db, { now });
   const access = { callerPurpose: storagePurpose, maySend: () => true };
   const bus = createBusScope(
     { db, learner: studioLearner },
@@ -169,7 +175,9 @@ export function openOrganizer(
       return { tasks, notes };
     }),
 
-    today: (params: URLSearchParams) => host.snapshot(async tx => {
+    today: async (params: URLSearchParams) => {
+      const alignment = await strategic.getAlignment(params).catch(() => null);
+      return host.snapshot(async tx => {
       const paused = (await carePause?.paused(tx)) === true;
       const durationParam = params.get('duration');
       const { dayOf, ...restSettings } = calendar(params);
@@ -204,6 +212,7 @@ export function openOrganizer(
           let latestActivityAt: string | undefined;
 
           for await (const fact of readFactCollection(tx, read, todayFactTypes, { pinTypes: [workbookPaperType] })) {
+            if (isCuriosityIsolated(fact)) continue;
             if (fact.type === planRuleType) {
               rules.push({ id: fact.ref.id, rev: fact.ref.rev, data: planRule(fact.value) });
             } else if (fact.type === workbookPaperType) {
@@ -321,7 +330,22 @@ export function openOrganizer(
             activePreferenceCount: todayAssembled.blocks.find(b => b.id === 'B2')?.items.length ?? 0,
           };
           const builtinCandidates = includeBuiltinPacks ? mergePackCandidatesWithCompletion(completed, day) : [];
-          const candidates = applyMicroFilter([...todayCandidates, ...builtinCandidates], hostView, gatheredRules);
+          let candidates = applyMicroFilter([...todayCandidates, ...builtinCandidates], hostView, gatheredRules);
+          if (alignment) {
+            const mapped = candidates.map(c => ({
+              candidate: c,
+              id: c.id,
+              scopeId: c.open?.id ?? c.topic,
+              chapterId: c.topic,
+              kind: c.kind,
+              isNewBlindSpot: c.kind === 'probe' && c.uncertainty?.kind === 'unknown',
+              ...(c.uncertainty?.kind === 'unknown' ? { masteryState: 'unknown' as const } : {}),
+            }));
+            const gated = applyCampaignPhaseGate(mapped, alignment.campaignArc);
+            const triaged = applyTriageToCandidates(gated.admitted, alignment.triagePolicy);
+            const relieved = applySchoolPulseRelief(triaged.admitted, alignment.schoolPulse);
+            candidates = relieved.kept.map(item => item.candidate);
+          }
           const getRetrieval = services?.studioRetrieval ?? defaultStudioServices().studioRetrieval;
           const contentOrder = !paused && getRetrieval
             ? retrievalContentOrder(candidates, await retrieveStudioContext(
@@ -367,10 +391,17 @@ export function openOrganizer(
         rules, goal, observedThrough: input.observedThrough, openedAt: restSettings.now,
         campaignState, reentryPlan, asymmetricRecipe, asymmetricAllocation, tomorrowWarmup,
         faultMicrocardDrips, continuity, reentry: null,
+        ...(alignment ? {
+          campaignArc: alignment.campaignArc,
+          schoolPulse: alignment.schoolPulse,
+          stopLossOrder: alignment.capacityLedger.stopLossOrder,
+          alignmentBrief: alignment.alignmentBrief,
+        } : {}),
         ...(todayContextMeta ? { contextMeta: todayContextMeta } : {}),
         ...(paused ? { paused: true as const } : {}),
       };
-    }),
+    });
+    },
 
     open: async (params: URLSearchParams) => {
       if (params.get('kind') === 'vocab') {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Icon, type IconName } from '../icons';
 import { Button, ConnectedGroup, SurfaceCard } from '../ui';
 import { CampaignModeCard } from './CampaignModeCard';
@@ -6,6 +6,10 @@ import { CompanionPersonaCard } from './CompanionPersonaCard';
 import { GoalsPanel } from './GoalsPanel';
 import { DataSovereigntyPanel } from './DataSovereigntyPanel';
 import { ME_SECTIONS, sectionFromSearch, type MeSection, type MeSurfaceProps } from './types';
+
+const StrategicDirectorPanel = lazy(() =>
+  import('./StrategicDirectorPanel').then(m => ({ default: m.StrategicDirectorPanel })),
+);
 
 const sectionIcons: Record<MeSection, IconName> = {
   memory: 'book',
@@ -69,6 +73,15 @@ export function MeSurface(props: MeSurfaceProps) {
             {props.renderMemoryOverview
               ? props.renderMemoryOverview()
               : <p className="me-v2-empty-inline">暂时无法打开学情与记忆概览。</p>}
+            <SurfaceCard as="section" className="me-v2-card" aria-label="作品精修与好奇心旷野">
+              <div className="me-v2-card-head">
+                <div>
+                  <h2>作品精修与好奇心旷野</h2>
+                  <p className="me-v2-card-sub">写作与代码多稿打磨、零评分探索与未竟问题抽屉，与考核账本隔离。</p>
+                </div>
+                <Button variant="tonal" href="/studio-critique" onNavigate={props.onNavigate}>进入精修与旷野</Button>
+              </div>
+            </SurfaceCard>
           </div>
         )}
 
@@ -79,6 +92,7 @@ export function MeSurface(props: MeSurfaceProps) {
               recommendation={props.campaignRecommendation}
               onCampaignChange={props.onCampaignChange}
             />
+            <Suspense fallback={null}><StrategicDirectorPanel /></Suspense>
             <SurfaceCard as="section" className="me-v2-card">
               <div className="me-v2-card-head">
                 <div>

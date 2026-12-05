@@ -20,7 +20,14 @@ import { editSequence, key, pageId, revision } from '../../modules/content/parse
 import { buildAuthoredTextbookCommands } from '../../modules/content/textbook-authoring.ts';
 import { filterRebasedPreviewItems, rebaseTextbookProposal } from '../../modules/content/textbook-diff.ts';
 import { parseTextbookRevision, previewTextbookRevision, selectTextbookEdits, type TextbookRevision } from '../../modules/content/textbook-edits.ts';
-import { checkTextbookBasis, openTextbookBlock, parseTextbookPage, textbookPageFrom, textbookPageType } from '../../modules/content/textbook-page.ts';
+import {
+  applyClassroomDistillPatch, distillClassroomBlocks, pruneExpiredParkedPatches, rollbackClassroomPatchL1,
+  type ClassroomDistillKind, type L1UndoRecord, type L2ParkedPatch,
+} from '../../modules/content/textbook-classroom-patch.ts';
+import { projectElasticTextbook, type ElasticMasteryConceptInput, type ElasticTextbookProjection } from '../../modules/content/textbook-elastic.ts';
+import { partitionCraftPlaybook, type CraftPlaybookEntry } from '../../modules/learner/craft-playbook.ts';
+import { projectQuietMasteryMirror, type MirrorPastWitness, type MirrorPresentWitness } from '../../modules/learner/mastery-mirror.ts';
+import { checkTextbookBasis, openTextbookBlock, parseTextbookPage, textbookPageFrom, textbookPageType, type TextbookBlockBody } from '../../modules/content/textbook-page.ts';
 import { undoTextbookReceipt } from '../../modules/content/textbook-undo-receipt.ts';
 import {
   accessPurpose, checkBodyReference, classifyTextbookWriteError, creationPurposes, pageView, parseProposalBlockSelection,
@@ -38,6 +45,7 @@ import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../host-co
 import type { ExternalSourceCheck } from '../../kernel/src/host-api.ts';
 import { checkStudioExternalFact, confirmExternalSourceRead } from '../host-core/external-source-host.ts';
 import { createLearnerContextAssembler } from './learner-context.ts';
+import { openStrategicAlignment } from './strategic-alignment.ts';
 import { resolveSource } from './source-read.ts';
 import { readTextbookMinefield } from './textbook-minefield.ts';
 import { textbookMasteryPulse, type TextbookPulseHost } from './textbook-pulse.ts';
@@ -56,6 +64,10 @@ export function openTextbook(
   authoring?: { loadProvider?: () => Promise<ProviderSettings>; authorTextbook?: typeof authorTextbookWithModel },
 ) {
   const hostFor = (learner: LearnerId) => studioHost(db, { learner });
+  const strategic = openStrategicAlignment(db);
+  const classroomUndoStore = new Map<string, L1UndoRecord>();
+  const classroomParkedStore = new Map<string, readonly L2ParkedPatch[]>();
+  const craftPlaybookStore = new Map<string, readonly CraftPlaybookEntry[]>();
   const authorFn = authoring?.authorTextbook ?? authorTextbookWithModel;
   const decisionId = (proposalId: string) => commandId(stableId('textbook-proposal-decision', proposalId));
   const invalid = (message: string): never => { throw requestError(400, message); };
@@ -141,15 +153,31 @@ export function openTextbook(
     return projectTextbookProposalView(proposal, base, items, current.ref.rev, decision?.receipt as CommandReceipt | undefined, decisionId(proposal.id), rebaseable);
   }
 
-  async function get(input: { learner: unknown; id: unknown; rev?: unknown; purpose?: unknown }): Promise<TextbookPageView | ReturnType<typeof legacyView>> {
+  async function get(input: { learner: unknown; id: unknown; rev?: unknown; purpose?: unknown; expandAll?: boolean }): Promise<(TextbookPageView & { readonly elastic?: ElasticTextbookProjection; readonly preExamCalmShield?: boolean; readonly parkedPatches?: readonly L2ParkedPatch[] }) | ReturnType<typeof legacyView>> {
     const { learner, purpose } = scopedRead(input);
+    const alignment = await strategic.getAlignment().catch(() => null);
+    const preExamCalmShield = alignment?.campaignArc.policy.calmShield ?? false;
     return runRead(learner, async (tx, check) => {
       const fact = await readFact(tx, check, purpose, pageId(input.id), input.rev);
       if (fact.type === textbookPageType) {
         const view = await pageView(createCommandReadContext(tx, purpose), fact);
-        return input.rev === undefined && pulse
-          ? ({ ...view, ...(await textbookMasteryPulse(tx, check, view, pulse)) } as TextbookPageView)
-          : view;
+        const pulseExtra = input.rev === undefined && pulse ? await textbookMasteryPulse(tx, check, view, pulse) : undefined;
+        const asOf = new Date().toISOString();
+        const masteryByBlock: Record<string, readonly ElasticMasteryConceptInput[]> = {};
+        const pulseBlocks = (pulseExtra as { masteryPulse?: { blocks?: readonly { blockId: string; concepts?: readonly ElasticMasteryConceptInput[] }[] } } | undefined)?.masteryPulse?.blocks ?? [];
+        for (const blk of pulseBlocks) {
+          if (blk.concepts?.length) masteryByBlock[blk.blockId] = blk.concepts;
+        }
+        const elastic = projectElasticTextbook({
+          page: { title: view.title, blocks: view.blocks },
+          asOf,
+          masteryByBlock,
+          preExamCalmShield,
+          ...(input.expandAll ? { expandAllOverride: true } : {}),
+          ...(alignment ? { campaignPhase: alignment.campaignArc.phase } : {}),
+        });
+        const parkedPatches = preExamCalmShield ? [] : pruneExpiredParkedPatches(classroomParkedStore.get(view.id) ?? [], asOf).active;
+        return { ...view, ...(pulseExtra ?? {}), elastic, preExamCalmShield, parkedPatches, classroomPatches: { parked: parkedPatches } };
       }
       if (fact.type === organizerNoteType) return legacyView(fact);
       throw requestError(404, '这份内容不是个人教材或旧笔记。');
@@ -287,9 +315,108 @@ export function openTextbook(
             : { title: organizerNote(fact.value).title, kind: 'legacyNote' as const, readOnly: true };
           (view.kind === 'textbook' ? pages : legacyNotes).push({ id, rev: fact.ref.rev, purpose: fact.purpose, ...view } as TextbookSummary);
         }
-        return { pages, legacyNotes };
+        return input.shelf
+          ? {
+              pages,
+              legacyNotes,
+              craftPlaybook: partitionCraftPlaybook(craftPlaybookStore.get(learner) ?? []),
+              masteryMirror: projectQuietMasteryMirror({ pastWitnesses: [], presentWitnesses: [], nowIso: new Date().toISOString() }),
+            }
+          : { pages, legacyNotes };
       });
     },
+    applyClassroomPatch: async (input: {
+      learner: unknown;
+      pageId: unknown;
+      classroomId: string;
+      items: readonly { id: string; kind: ClassroomDistillKind; targetBlockId: string; operation?: 'replace' | 'insert_after'; body: TextbookBlockBody; summary: string }[];
+      stickyBlockIds?: readonly string[];
+      nowIso?: string;
+    }) => {
+      const learner = scopedLearner(input.learner);
+      const id = parseInput(() => pageId(input.pageId));
+      const nowIso = input.nowIso ?? new Date().toISOString();
+      const alignment = await strategic.getAlignment().catch(() => null);
+      const preExamCalmShield = alignment?.campaignArc.policy.calmShield ?? false;
+      const { fact, page, isSticky, result } = await runRead(learner, async (tx, check) => {
+        const fact = await readFact(tx, check, STORAGE, id);
+        const { rows: [stickyRow] } = await tx.query<{ sticky: boolean }>('SELECT sticky FROM facts WHERE learner_id=$1 AND id=$2', [tx.learner, id]);
+        const isSticky = stickyRow?.sticky === true;
+        const page = textbookPageFrom(fact);
+        const effectiveSticky = input.stickyBlockIds !== undefined ? input.stickyBlockIds : (isSticky ? page.blocks.map(b => b.id) : []);
+        const candidates = distillClassroomBlocks({ classroomId: input.classroomId, items: input.items });
+        const result = applyClassroomDistillPatch({
+          pageId: id,
+          page,
+          candidates,
+          stickyBlockIds: effectiveSticky,
+          existingParked: classroomParkedStore.get(id) ?? [],
+          nowIso,
+          preExamCalmShield,
+        });
+        return { fact, page, isSticky, result };
+      });
+      if (result.l1Applied.length > 0) {
+        const existingIds = new Set(page.blocks.map(b => b.id));
+        const edits = result.l1Applied.map(c => {
+          if (c.operation === 'replace') return { kind: 'rewrite' as const, blockId: c.targetBlockId, body: c.body };
+          const newId = c.newBlockId ?? `${c.targetBlockId}-distill-${c.id}`;
+          return existingIds.has(newId)
+            ? { kind: 'rewrite' as const, blockId: newId, body: c.body }
+            : { kind: 'insert_after' as const, blockId: newId, afterId: c.targetBlockId, body: c.body };
+        });
+        await hostFor(learner).lockedTx(tx =>
+          hostFor(learner).commandHandler([contentModule], hooks, tx)({
+            learner, actor: isSticky ? 'learner' : 'companion', purpose: STORAGE, type: reviseTextbookCommand,
+            id: commandId(stableId('classroom-patch', learner, id, input.classroomId, nowIso)),
+            input: { id, expectedRev: fact.ref.rev, clientEditSeq: fact.ref.rev, edits } as unknown as Json,
+          }),
+        );
+      }
+      classroomParkedStore.set(id, result.l2Parked);
+      if (result.l1Undo) classroomUndoStore.set(result.l1Undo.undoToken, result.l1Undo);
+      return result;
+    },
+    rollbackClassroomPatch: async (input: { learner: unknown; pageId: unknown; undoToken: string; nowIso?: string }) => {
+      const learner = scopedLearner(input.learner);
+      const id = parseInput(() => pageId(input.pageId));
+      const nowIso = input.nowIso ?? new Date().toISOString();
+      const record = classroomUndoStore.get(input.undoToken);
+      if (!record || record.pageId !== id) return { ok: false as const, reason: 'invalid_token' as const };
+      const { fact, page, isSticky, outcome } = await runRead(learner, async (tx, check) => {
+        const fact = await readFact(tx, check, STORAGE, id);
+        const { rows: [stickyRow] } = await tx.query<{ sticky: boolean }>('SELECT sticky FROM facts WHERE learner_id=$1 AND id=$2', [tx.learner, id]);
+        const page = textbookPageFrom(fact);
+        const outcome = rollbackClassroomPatchL1({ page, undoRecord: record, undoToken: input.undoToken, nowIso });
+        return { fact, page, isSticky: stickyRow?.sticky === true, outcome };
+      });
+      if (outcome.ok) {
+        const prevById = new Map(record.previousBlocks.map(b => [b.id, b]));
+        const edits = [
+          ...page.blocks.filter(b => !prevById.has(b.id)).map(b => ({ kind: 'delete_block' as const, blockId: b.id })),
+          ...record.previousBlocks
+            .filter(prev => {
+              const cur = page.blocks.find(b => b.id === prev.id);
+              return cur && canonicalJsonString(cur.body) !== canonicalJsonString(prev.body);
+            })
+            .map(prev => ({ kind: 'rewrite' as const, blockId: prev.id, body: prev.body })),
+        ];
+        if (edits.length > 0) {
+          await hostFor(learner).lockedTx(tx =>
+            hostFor(learner).commandHandler([contentModule], hooks, tx)({
+              learner, actor: isSticky ? 'learner' : 'companion', purpose: STORAGE, type: reviseTextbookCommand,
+              id: commandId(stableId('classroom-patch-undo', learner, id, input.undoToken, nowIso)),
+              input: { id, expectedRev: fact.ref.rev, clientEditSeq: fact.ref.rev, edits } as unknown as Json,
+            }),
+          );
+        }
+        classroomUndoStore.delete(input.undoToken);
+      }
+      return outcome;
+    },
+    craftPlaybook: (learnerInput: unknown = studioLearner) => partitionCraftPlaybook(craftPlaybookStore.get(scopedLearner(learnerInput)) ?? []),
+    masteryMirror: (input: { pastWitnesses: readonly MirrorPastWitness[]; presentWitnesses: readonly MirrorPresentWitness[]; lastShownAt?: string; nowIso?: string }) =>
+      projectQuietMasteryMirror({ ...input, nowIso: input.nowIso ?? new Date().toISOString() }),
     claim: async (input: { learner: unknown; id: unknown }, claim: Record<string, unknown>) => {
       const learner = scopedLearner(input.learner);
       if (!pulse || !issueBank) throw requestError(404, '教材快检未开放。');
