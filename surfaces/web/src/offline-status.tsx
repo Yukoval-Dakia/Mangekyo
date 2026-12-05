@@ -54,23 +54,26 @@ export function OfflineStatus() {
     return () => window.clearTimeout(timer);
   }, [transientReceipt, sync]);
   if (online && !count && !sync?.sent && !sync?.removed) return null;
-  return <div className="offline-status" role="status" aria-busy={syncing || undefined} data-syncing={syncing ? 'true' : undefined}>
-    {!online && '当前离线。'}
-    {count > 0 && <>本机待发 {count} 项。{online && (syncing ? '正在同步…' : sync?.reason)}
-      {online && <button type="button" className="text-button" disabled={syncing} onClick={() => void reconcile()}>{syncing ? '同步中…' : '重新同步'}</button>}
-      {online && sync?.legacy && <button type="button" className="text-button" disabled={syncing} onClick={() => void reconcile(sync.blocked)}>按旧设备水位核对</button>}
-      {online && sync?.blocked !== undefined && (confirmDiscard === sync.blocked ? (
-        <span className="offline-discard-confirm">确认丢弃这项未同步提交？
-          <button type="button" className="text-button" disabled={syncing} onClick={() => { setConfirmDiscard(undefined); void discardQueued(sync.blocked!).then(() => reconcile()); }}>确认丢弃</button>
-          <button type="button" className="text-button" onClick={() => setConfirmDiscard(undefined)}>取消</button>
-        </span>
-      ) : (
-        <button type="button" className="text-button" disabled={syncing} onClick={() => setConfirmDiscard(sync.blocked)}>丢弃受阻项</button>
-      ))}
-    </>}
-    {!!sync?.sent && <> 已收到 {sync.sent} 项服务端回执。</>}
-    {!!sync?.removed && <> 删除状态已变化，已清除 {sync.removed} 项旧提交。需要时请重新明确交入。</>}
-    {!online && !count && '可读内置讲义或交入材料。'}
+  return <div className="offline-status" role="status" aria-live="polite" aria-busy={syncing || undefined} data-state={online ? 'online' : 'offline'} data-syncing={syncing ? 'true' : undefined}>
+    <span className="offline-status-dot" aria-hidden="true" />
+    <span className="offline-status-copy">
+      {!online && '当前离线。'}
+      {count > 0 && <>本机待发 {count} 项。{online && (syncing ? '正在同步…' : sync?.reason)}</>}
+      {!!sync?.sent && <> 已收到 {sync.sent} 项服务端回执。</>}
+      {!!sync?.removed && <> 删除状态已变化，已清除 {sync.removed} 项旧提交。需要时请重新明确交入。</>}
+      {!online && !count && '可读内置讲义或交入材料。'}
+    </span>
+    {!online && <a className="text-button" href="/textbooks">离线自习：打开活教材</a>}
+    {count > 0 && online && <button type="button" className="text-button" disabled={syncing} onClick={() => void reconcile()}>{syncing ? '同步中…' : '重新同步'}</button>}
+    {count > 0 && online && sync?.legacy && <button type="button" className="text-button" disabled={syncing} onClick={() => void reconcile(sync.blocked)}>按旧设备水位核对</button>}
+    {count > 0 && online && sync?.blocked !== undefined && (confirmDiscard === sync.blocked ? (
+      <span className="offline-discard-confirm">确认丢弃这项未同步提交？
+        <button type="button" className="text-button" disabled={syncing} onClick={() => { setConfirmDiscard(undefined); void discardQueued(sync.blocked!).then(() => reconcile()); }}>确认丢弃</button>
+        <button type="button" className="text-button" onClick={() => setConfirmDiscard(undefined)}>取消</button>
+      </span>
+    ) : (
+      <button type="button" className="text-button" disabled={syncing} onClick={() => setConfirmDiscard(sync.blocked)}>丢弃受阻项</button>
+    ))}
     {transientReceipt && <button type="button" className="text-button" onClick={() => setSync(undefined)} aria-label="关闭同步提示">关闭</button>}
   </div>;
 }

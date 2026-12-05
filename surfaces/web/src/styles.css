@@ -246,7 +246,7 @@ p, h1, h2, h3, ol, ul, figure { margin: 0; }
   color: var(--ink);
   background-color: var(--surface-container-low);
   width: 100%;
-  border: 1px solid var(--line);
+  border: 1px solid var(--outline);
   border-radius: 13px;
   min-height: 44px;
   padding: 0 12px;
@@ -258,7 +258,7 @@ p, h1, h2, h3, ol, ul, figure { margin: 0; }
 }
 .field input:hover:not(:disabled),
 .field select:hover:not(:disabled),
-.field textarea:hover:not(:disabled) { border-color: var(--line-strong); }
+.field textarea:hover:not(:disabled) { border-color: var(--on-surface-variant); }
 .field input:focus-visible,
 .field select:focus-visible,
 .field textarea:focus-visible { border-color: var(--primary); }

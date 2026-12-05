@@ -21,7 +21,7 @@
 .skip-content:focus-visible {
   top: 12px;
   box-shadow: var(--shadow-sm);
-  outline: 3px solid color-mix(in srgb, var(--focus) 28%, transparent);
+  outline: 3px solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -1645,7 +1645,71 @@ a.mk-cite-badge:hover {
   }
 }
 
+.offline-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-height: 44px;
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border-radius: var(--shape-md);
+  border: 1px solid var(--outline);
+  background: var(--tertiary-container);
+  color: var(--on-tertiary-container);
+  font-size: var(--type-body-sm);
+  line-height: 1.5;
+}
+
+.offline-status[data-state="online"] {
+  background: var(--info-container);
+  color: var(--on-info-container);
+}
+
+.offline-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--tertiary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--on-tertiary-container) 20%, transparent);
+}
+
+.offline-status[data-state="online"] .offline-status-dot {
+  background: var(--pulse);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--on-info-container) 20%, transparent);
+}
+
+.offline-status-copy {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.offline-status .text-button {
+  min-height: 36px;
+  padding: 4px 10px;
+  border-radius: var(--shape-full);
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.offline-status .text-button:hover:not(:disabled) {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.offline-status .offline-discard-confirm {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
 @media (pointer: coarse) {
+  .offline-status .text-button {
+    min-height: 44px;
+  }
   .drawer-switch {
     min-height: 44px;
   }

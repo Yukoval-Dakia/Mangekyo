@@ -22,7 +22,15 @@ export interface DialogHostProps {
   children: ReactNode;
 }
 
-const FOCUSABLE = 'button:not([disabled]),[href],input:not([disabled]),textarea:not([disabled]),select:not([disabled])';
+const FOCUSABLE = 'button:not([disabled]),[href],input:not([disabled]),textarea:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])';
+
+function visibleFocusables(root: HTMLElement): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(el => {
+    if (el.closest('[hidden],[inert]')) return false;
+    const fn = (el as HTMLElement & { checkVisibility?: (o?: { visibilityProperty?: boolean }) => boolean }).checkVisibility;
+    return typeof fn === 'function' ? fn.call(el, { visibilityProperty: true }) : true;
+  });
+}
 
 export function DialogHost({
   open, onClose, variant = 'modal', title, subtitle, headerActions, stickySubbar, footer,
@@ -32,6 +40,10 @@ export function DialogHost({
   const asideRef = useRef<HTMLElement | null>(null);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const prevFocus = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  const dismissibleRef = useRef(dismissible);
+  onCloseRef.current = onClose;
+  dismissibleRef.current = dismissible;
   const ime = useRef({ composing: false, endedAt: 0 });
   const isSide = variant === 'side';
 
@@ -42,22 +54,43 @@ export function DialogHost({
       else if (el && !open && el.open) el.close();
       return;
     }
-    if (!open) {
-      prevFocus.current?.focus();
-      prevFocus.current = null;
-      return;
-    }
+    if (!open) return;
     prevFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const raf = requestAnimationFrame(() => asideRef.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus());
+    const raf = requestAnimationFrame(() => {
+      const root = asideRef.current;
+      if (root) (visibleFocusables(root)[0] ?? root).focus();
+    });
     const onKey = (e: KeyboardEvent) => {
-      if (!isImeComposing(e) && dismissible && e.key === 'Escape' && !e.defaultPrevented) {
+      if (isImeComposing(e) || e.defaultPrevented) return;
+      if (e.key === 'Escape' && dismissibleRef.current) {
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key === 'Tab' && asideRef.current) {
+        const root = asideRef.current;
+        const nodes = visibleFocusables(root);
+        if (!nodes.length) { e.preventDefault(); root.focus(); return; }
+        const first = nodes[0]!;
+        const last = nodes[nodes.length - 1]!;
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey) {
+          if (!active || !root.contains(active) || active === root || active === first) { e.preventDefault(); last.focus(); }
+        } else if (!active || !root.contains(active) || active === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
-    return () => { cancelAnimationFrame(raf); window.removeEventListener('keydown', onKey); };
-  }, [isSide, open, dismissible, onClose]);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('keydown', onKey);
+      const prev = prevFocus.current;
+      prevFocus.current = null;
+      if (prev?.isConnected) prev.focus();
+    };
+  }, [isSide, open]);
 
   const content = (
     <>
@@ -84,7 +117,7 @@ export function DialogHost({
     return (
       <>
         {showScrim && <div className="m3-scrim" data-open={open} onClick={() => dismissible && onClose()} aria-hidden="true" />}
-        <aside ref={asideRef} className={cls} data-open={open} aria-label={ariaLabel} aria-labelledby={ariaLabel ? undefined : headingId} aria-hidden={!open} inert={!open}>
+        <aside ref={asideRef} className={cls} role="dialog" aria-modal={open ? 'true' : undefined} tabIndex={-1} data-open={open} aria-label={ariaLabel} aria-labelledby={ariaLabel ? undefined : headingId} aria-hidden={!open} inert={!open}>
           {content}
         </aside>
       </>

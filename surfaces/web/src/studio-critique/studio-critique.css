@@ -105,11 +105,17 @@
     box-sizing: border-box;
     padding: 0.55rem 0.75rem;
     border-radius: 10px;
-    border: 1px solid var(--outline-variant);
+    border: 1px solid var(--outline);
     background: var(--surface-container-lowest);
     color: var(--on-surface);
     font-family: inherit;
     font-size: 0.9rem;
+  }
+
+  .sc-input:hover:not(:disabled),
+  .sc-select:hover:not(:disabled),
+  .sc-textarea:hover:not(:disabled) {
+    border-color: var(--on-surface-variant);
   }
 
   .sc-select {
