@@ -5,9 +5,9 @@ import renderMath from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { transformCitationsToMarkdown, type IndexedCitation } from './shell/inline-citations';
 import { handleSpaNavigation } from './today-v2/shared';
-import { remendStreamingMarkdown, splitMarkdownBlocks } from './math-blocks';
+import { parseMarkdownTable, remendStreamingMarkdown, splitMarkdownBlocks } from './math-blocks';
 
-export { remendStreamingMarkdown, splitMarkdownBlocks };
+export { parseMarkdownTable, remendStreamingMarkdown, splitMarkdownBlocks };
 
 const MK_CITE_PREFIX = '#mk-cite-';
 const REMARK_PLUGINS: NonNullable<Options['remarkPlugins']> = [math];
@@ -33,6 +33,10 @@ function preprocessMathText(text: string, citations?: ReadonlyMap<string, Indexe
     .join('');
 }
 
+const INLINE_CELL_COMPONENTS: Components = {
+  p: ({ children }) => <>{children}</>,
+};
+
 /**
  * Frozen block renderer: completed blocks stay memoized during streaming,
  * avoiding O(N^2) per-frame markdown/KaTeX reparsing.
@@ -44,6 +48,40 @@ const MathBlock = memo(function MathBlock({
   readonly block: string;
   readonly components?: Components | undefined;
 }) {
+  const table = parseMarkdownTable(block);
+  if (table) {
+    const cellComponents = components ? { ...components, ...INLINE_CELL_COMPONENTS } : INLINE_CELL_COMPONENTS;
+    return (
+      <div className="md-table-wrap">
+        <table className="md-table">
+          <thead>
+            <tr>
+              {table.headers.map((cell, ci) => (
+                <th key={ci} style={table.alignments[ci] !== 'left' ? { textAlign: table.alignments[ci] } : undefined}>
+                  <Markdown skipHtml remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} urlTransform={urlTransform} components={cellComponents}>
+                    {cell}
+                  </Markdown>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {table.rows.map((row, ri) => (
+              <tr key={ri}>
+                {table.headers.map((_, ci) => (
+                  <td key={ci} style={table.alignments[ci] !== 'left' ? { textAlign: table.alignments[ci] } : undefined}>
+                    <Markdown skipHtml remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} urlTransform={urlTransform} components={cellComponents}>
+                      {row[ci] ?? ''}
+                    </Markdown>
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
   return (
     <Markdown
       skipHtml

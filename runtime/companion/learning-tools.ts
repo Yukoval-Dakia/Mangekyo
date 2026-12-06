@@ -154,9 +154,13 @@ export function openLearningTools(options: {
       if (name === 'read_context') {
         await priorRead;
         const management = options.manageBeliefs && args.intent === 'management';
-        if (Object.keys(args).some(key => !['intent', 'horizon_hours', 'expand'].includes(key) && !(management && key === 'query')) ||
-            (args.horizon_hours !== undefined && args.intent !== 'radar') || (args.expand !== undefined && args.intent === 'radar')) {
-          return toolFailure('invalid_args', '此读取仅支持当前视点。', { tool: 'read_context', args: { intent: 'tutoring' } });
+        const allowedReadKeys = new Set(['intent', 'horizon_hours', 'expand', 'query']);
+        const unknownKeys = Object.keys(args).filter(key => !allowedReadKeys.has(key));
+        if (unknownKeys.length) {
+          return toolFailure('invalid_args', `不支持的参数：${unknownKeys.join('、')}。仅支持 intent（及 radar 的 horizon_hours、management 的 query、分页 expand）。`, { tool: 'read_context', args: { intent: 'tutoring' } });
+        }
+        if (args.expand !== undefined && args.intent === 'radar') {
+          return toolFailure('invalid_args', 'radar 视点不支持 expand，请直接传 { intent: "radar" }。', { tool: 'read_context', args: { intent: 'radar' } }, 'expand');
         }
         if (args.intent === 'radar') {
           return adapt(await workspace.execute('read_learner_radar', args.horizon_hours === undefined ? {} : { horizon_hours: args.horizon_hours }, step));

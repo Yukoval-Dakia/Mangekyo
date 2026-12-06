@@ -47,6 +47,44 @@ export type SeenWorkspaceItem = { id: string; title: string; text: string; works
 
 const artifactTool = presentationTool(presentationCatalog.schema, presentationCatalog.bindings);
 const learningOverviewTypes: readonly string[] = [goalType, organizerTaskType];
+const MOUNT_WRAPPER_KEYS = new Set(['view', 'predictionPrompt', 'sentenceBreaks', 'calcBindings']);
+const MOUNT_VIEW_FOLD_KEYS = new Set([
+  'version', 'id', 'revision', 'title', 'fallback', 'simpleSummary', 'specimenId', 'visualMode',
+  'detents', 'presets', 'predictGate', 'calcSnapshots', 'capture', 'interaction', 'drawingId',
+  'sections', 'nodes', 'assessment_contract',
+]);
+
+function normalizeMountArtifactArgs(
+  rawArgs: Record<string, unknown>,
+): { ok: true; args: Record<string, unknown> } | { ok: false; message: string } {
+  const out: Record<string, unknown> = {};
+  const folded: Record<string, unknown> = {};
+  const unknown: string[] = [];
+  for (const [key, value] of Object.entries(rawArgs)) {
+    if (MOUNT_WRAPPER_KEYS.has(key)) {
+      if (key === 'view' || (value !== undefined && value !== null)) out[key] = value;
+    } else if (MOUNT_VIEW_FOLD_KEYS.has(key)) {
+      if (value !== undefined && value !== null) folded[key] = value;
+    } else if (value !== undefined && value !== null) {
+      unknown.push(key);
+    }
+  }
+  if (unknown.length) {
+    return { ok: false, message: `不支持的参数：${unknown.join('、')}；仅支持 view、predictionPrompt、sentenceBreaks 和 calcBindings。` };
+  }
+  if (out.view === undefined && (Array.isArray(folded.sections) || Array.isArray(folded.nodes))) {
+    out.view = folded;
+  } else if (out.view && typeof out.view === 'object' && !Array.isArray(out.view) && Object.keys(folded).length) {
+    const viewCopy: Record<string, unknown> = { ...(out.view as Record<string, unknown>) };
+    for (const [k, v] of Object.entries(folded)) {
+      if (k === 'assessment_contract' || viewCopy[k] === undefined || viewCopy[k] === null || viewCopy[k] === '') {
+        viewCopy[k] = v;
+      }
+    }
+    out.view = viewCopy;
+  }
+  return { ok: true, args: out };
+}
 
 const toolError = (
   code: Parameters<typeof learningToolError>[0],
@@ -637,21 +675,23 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
     receiveImage?: ReceiveStudyImage,
   ) {
     if (name === 'mount_artifact' && options.presentationManifest) {
-      if (Object.keys(args).some(key => !['view', 'predictionPrompt', 'sentenceBreaks', 'calcBindings'].includes(key))) {
-        return toolError('invalid_args', 'args', '仅支持 view、predictionPrompt、sentenceBreaks 和 calcBindings。');
+      const normalizedMount = normalizeMountArtifactArgs(args);
+      if (!normalizedMount.ok) {
+        return toolError('invalid_args', 'args', normalizedMount.message);
       }
+      const mountArgs = normalizedMount.args;
       const result = (await mountArtifact(
         db,
         turn,
         step,
-        args,
+        mountArgs,
         async tx => {
           await authorize(tx);
           return options.presentationManifest!(tx);
         },
         options.readArtifactAssessmentWitness,
       )) as Record<string, unknown>;
-      if (args.sentenceBreaks !== undefined && 'state' in result && result.state === 'done') {
+      if (mountArgs.sentenceBreaks !== undefined && 'state' in result && result.state === 'done') {
         publishedFormalArtifact = true;
       }
       return JSON.stringify(result);

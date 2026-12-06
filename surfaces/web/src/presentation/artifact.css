@@ -200,7 +200,8 @@
 }
 
 .turn-artifact {
-  margin-block: 12px;
+  margin-block: 6px 10px;
+  max-width: min(100%, 46rem);
   min-width: 0;
 }
 .artifact-role-bar {
@@ -227,11 +228,48 @@
   }
 }
 .turn-artifact .av-sheet {
-  padding: clamp(12px, 2vw, 20px);
-  border-radius: 16px;
+  padding: clamp(14px, 2vw, 20px);
+  border-radius: 18px;
+  border: 1px solid color-mix(in srgb, var(--outline-variant) 82%, transparent);
+  box-shadow: none;
+  max-width: 100%;
 }
 .turn-artifact .av-sheet h2 {
-  font-size: 20px;
+  font-size: 16.5px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  margin: 0 0 10px;
+}
+.turn-artifact .av-sheet section {
+  margin-top: 1rem;
+}
+.turn-artifact .av-sheet section.av-section-headless {
+  margin-top: 0;
+}
+.turn-artifact .av-sheet h3 {
+  font-size: 14.5px;
+  font-weight: 630;
+  color: var(--on-surface-variant);
+  margin: 0 0 8px;
+}
+.turn-artifact .av-figure.av-micro-canvas {
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+}
+.turn-artifact .av-mc-frame {
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+}
+.av-inline-md p {
+  margin: 0;
+  display: inline;
+}
+.av-text-node {
+  font-size: 14.5px;
+  line-height: 1.7;
+  color: var(--on-surface);
 }
 .artifact-status p {
   margin: 6px 4px;
@@ -612,14 +650,7 @@
 .av-chk-list label { display: flex; gap: 8px; align-items: center; cursor: pointer; }
 .av-chk-list details { margin-left: 24px; font-size: 13px; color: var(--on-surface-variant); }
 
-.av-mc-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
-.av-mc-badge {
-  font-size: 11px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--secondary-container);
-  color: var(--on-secondary-container);
-}
+.av-mc-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 13.5px; color: var(--on-surface-variant); }
 .av-mc-frame {
   width: 100%;
   border: 1px solid var(--outline-variant);

@@ -62,7 +62,7 @@
     -webkit-overflow-scrolling: touch;
   }
 
-  :is(.formatted-reply, .turn-message, .companion-drawer-reply, .wbv2-prompt, .classroom-block-body, .sc-markdown, .tb-blocks) table {
+  :is(.formatted-reply, .turn-message, .companion-drawer-reply, .wbv2-prompt, .classroom-block-body, .sc-markdown, .tb-blocks) table:not(.md-table) {
     display: block;
     max-width: 100%;
     overflow-x: auto;

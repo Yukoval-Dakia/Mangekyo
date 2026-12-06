@@ -21,7 +21,7 @@ export type HostedTool = HostedRead | HostedWrite | OnDemandTool | 'mount_artifa
 export type ToolArgs = Record<string, unknown>;
 export type ToolDefinition = { type: string; function: { name: string; description: string; parameters: Record<string, unknown> } };
 type Definitions<T extends string> = { [K in T]: ToolDefinition & { function: { name: K } } };
-export type LearningError = ToolError & { field?: string; valid_fields?: readonly string[] };
+export type LearningError = ToolError & { field?: string; valid_fields?: readonly string[]; selfHeal?: unknown };
 export type LearningResult = (LearningError & { items?: readonly unknown[] }) | { ok: true; data: unknown; warnings?: readonly LearningError[] };
 export type DeliveredToolRange = { step: number; output: string; start: number; end: number };
 export type ResultHandle = { step: number; value: string; mediaType?: 'image/png' };
@@ -125,6 +125,7 @@ type WorkspaceFailure = {
   code?: unknown;
   field?: unknown;
   message?: unknown;
+  selfHeal?: unknown;
   next?: {tool: string; args: JsonObject};
 };
 
@@ -137,13 +138,15 @@ function adaptWorkspaceError(value: WorkspaceFailure, name: HostedTool, catalog?
   const args = next === 'read_workspace' ? (typeof id === 'string' ? {refs:id} : undefined) : value.next?.args;
   const emptyWrite = catalog && redirect?.startsWith('save_') && args && !Object.keys(args).length;
   const retry = redirect && args && !emptyWrite &&
-    ['open_learning','search_learning','search_workspace','save_page','save_edge','save_belief'].includes(redirect)
-    ? {tool:redirect,args} : learningToolFallback(name);
+    ['open_learning','search_learning','search_workspace','save_page','save_edge','save_belief','mount_artifact'].includes(redirect)
+    ? {tool:redirect,args}
+    : name === 'mount_artifact' ? {tool:'mount_artifact',args:{}} : learningToolFallback(name);
   const normalized = code === 'budget_or_limit' ? 'limit_exceeded' :
     code === 'not_found' || code === 'access_revoked' || code === 'basis_stale' ||
     code === 'version_conflict' || code === 'evidence_not_opened' || code === 'limit_exceeded' ? code : 'invalid_args';
-  return toolFailure(normalized,String(value.message ?? '工具无法完成。'),retry,
+  const err = toolFailure(normalized,String(value.message ?? '工具无法完成。'),retry,
     typeof value.field === 'string' ? value.field : undefined);
+  return value.selfHeal !== undefined ? {...err, selfHeal: value.selfHeal} : err;
 }
 
 export function adaptWorkspaceResult(raw: string, name: HostedTool, catalog?: 'workspace-v2'): LearningResult {
@@ -209,11 +212,12 @@ export function learningHostDefinitions(manageBeliefs: boolean, allowedIntents: 
   artifact?: ToolDefinition, externalSourceRead?: ToolDefinition, methodTemplates?: boolean): LearningTools['definitions'] {
   return {
     search_learning:renamed('search_learning'),open_learning:renamed('open_learning'),
-    read_context:tool('read_context','读取已授权学习上下文，intent 支持 radar、tutoring、conversation、planning、execution、history。从返回的 omitted.expand 可打开更多本轮已授权内容。当前只读当前视点。' +
-      (manageBeliefs ? '更正或忘记记忆前，用 management 和可选 query 查找原条目。' : ''),{
-      intent:{type:'string',enum:['radar','conversation',...allowedIntents]},
-      ...(manageBeliefs ? {query:{type:'string',minLength:1,maxLength:120}} : {}),horizon_hours:{type:'integer',minimum:1,maximum:168},
-      expand:{type:'object',additionalProperties:false,required:['region','start','basisDigest'],properties:{
+    read_context:tool('read_context','读取已授权学习上下文。intent=tutoring/conversation 读当前辅导上下文（无需额外参数）；planning/execution/history 读对应视点；radar 读学情雷达（仅 radar 支持 horizon_hours）；从返回的 omitted.expand 可打开更多已授权内容。' +
+      (manageBeliefs ? '更正或忘记记忆前，用 intent="management" 与可选 query 查找原条目。' : ''),{
+      intent:{type:'string',enum:['radar','conversation',...allowedIntents],description:'要读取的上下文视点；日常答疑只需传 { intent: "tutoring" }。'},
+      ...(manageBeliefs ? {query:{type:'string',minLength:1,maxLength:120,description:'仅当 intent="management" 时有效，用于按关键词查找记忆条目；tutoring 等其他 intent 请勿传。'}} : {}),
+      horizon_hours:{type:'integer',minimum:1,maximum:168,description:'仅当 intent="radar" 时有效（1–168 小时窗口）；其他 intent 请勿传。'},
+      expand:{type:'object',additionalProperties:false,required:['region','start','basisDigest'],description:'仅用于非 radar 意图的分页展开，需原样传入上次返回的 omitted.expand 对象。',properties:{
         region:{type:'string'},start:{type:'integer',minimum:0},basisDigest:{type:'string',pattern:'^[0-9a-f]{64}$'},
       }},
     },['intent']),

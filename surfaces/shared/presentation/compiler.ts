@@ -255,6 +255,15 @@ export function buildSelfHealHint(error: string): SelfHealHint {
       example: '{ "kind": "micro_canvas", "id": "sim", "label": "模拟", "markup": "<svg id=\\"s\\"></svg>", "fallback": "文字说明" }',
     };
   }
+  if (/requires non-empty html, svg, or markup/i.test(error)) {
+    return {
+      code: 'MICRO_CANVAS_EMPTY',
+      path: 'sections[].nodes[].micro_canvas',
+      rule: 'micro_canvas must supply inline html, svg, or markup.',
+      suggestion: 'Put your inline SVG or HTML structure inside the "html" or "svg" field (using M3E CSS vars like var(--on-surface) and var(--primary)).',
+      example: '{ "kind": "micro_canvas", "id": "mc1", "label": "结构图解", "html": "<svg viewBox=\\"0 0 400 180\\">...</svg>", "fallback": "核心结论" }',
+    };
+  }
   if (/hardcode x\/y/i.test(error)) {
     return {
       code: 'GRAPH_HARDCODED_COORDS',
@@ -300,6 +309,238 @@ export function buildSelfHealHint(error: string): SelfHealHint {
 
 const FORBIDDEN_CANVAS_TAG_RE = /<\s*(?:iframe|object|embed|meta)\b/i;
 
+const KIND_ALIASES: Readonly<Record<string, string>> = {
+  canvas: 'micro_canvas',
+  html: 'micro_canvas',
+  svg: 'micro_canvas',
+  diagram: 'micro_canvas',
+  interactive: 'micro_canvas',
+  table: 'compare',
+  comparison: 'compare',
+  chart: 'plot',
+  markdown: 'text',
+  paragraph: 'text',
+  callout: 'text',
+};
+
+function stripNullish(value: unknown, depth = 0): unknown {
+  if (depth > 24 || value === null || value === undefined) return value;
+  if (Array.isArray(value)) return value.map((item) => stripNullish(item, depth + 1));
+  if (!isRecord(value)) return value;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (k === 'assessment_contract') {
+      out[k] = v;
+      continue;
+    }
+    if (v === null || v === undefined) continue;
+    out[k] = stripNullish(v, depth + 1);
+  }
+  return out;
+}
+
+function sanitizeV2Node(rawNode: unknown, si: number, ni: number, warnings: string[]): unknown {
+  if (!isRecord(rawNode)) return rawNode;
+  const n: Record<string, unknown> = { ...rawNode };
+  if (!nonEmpty(n.id)) {
+    n.id = `n_${si + 1}_${ni + 1}`;
+    warnings.push(`auto-filled node id ${n.id}`);
+  }
+  if (typeof n.kind === 'string' && Object.hasOwn(KIND_ALIASES, n.kind)) {
+    const mapped = KIND_ALIASES[n.kind]!;
+    warnings.push(`normalized node ${n.id}: ${n.kind} -> ${mapped}`);
+    n.kind = mapped;
+  }
+  const kind = String(n.kind ?? '');
+  if (kind === 'text') {
+    if (!nonEmpty(n.text)) {
+      const alt = n.content ?? n.body ?? n.markdown;
+      if (nonEmpty(alt)) {
+        n.text = alt;
+        warnings.push(`normalized ${n.id}.text from alias`);
+      }
+    }
+  } else if (kind === 'micro_canvas') {
+    if (!nonEmpty(n.label) && nonEmpty(n.title)) n.label = n.title;
+    if (!nonEmpty(n.markup) && !nonEmpty(n.html) && !nonEmpty(n.svg)) {
+      if (nonEmpty(n.code)) n.html = n.code;
+      else if (nonEmpty(n.body)) n.html = n.body;
+    }
+    if (!nonEmpty(n.style) && nonEmpty(n.css)) n.style = n.css;
+    if (!nonEmpty(n.script) && nonEmpty(n.js)) n.script = n.js;
+  } else if (kind === 'compare' && !isRecord(n.learnerCurve)) {
+    if (!nonEmpty(n.label) && nonEmpty(n.title)) n.label = n.title;
+    if (!Array.isArray(n.dimensions) && Array.isArray(n.columns)) n.dimensions = n.columns;
+    if (!Array.isArray(n.items) && Array.isArray(n.rows)) n.items = n.rows;
+    if (Array.isArray(n.dimensions)) {
+      n.dimensions = n.dimensions.map((d, idx) => {
+        if (typeof d === 'string') return { id: `d${idx + 1}`, label: d };
+        if (!isRecord(d)) return d;
+        return {
+          ...d,
+          id: nonEmpty(d.id) ? d.id : `d${idx + 1}`,
+          label: nonEmpty(d.label) ? d.label : nonEmpty(d.title) ? d.title : nonEmpty(d.name) ? d.name : `维度 ${idx + 1}`,
+        };
+      });
+    }
+    const dimIds = Array.isArray(n.dimensions)
+      ? n.dimensions.filter(isRecord).map((d) => String(d.id))
+      : [];
+    if (Array.isArray(n.items)) {
+      n.items = n.items.map((item, idx) => {
+        if (!isRecord(item)) return item;
+        let cells = item.cells;
+        if (Array.isArray(cells)) {
+          const rec: Record<string, string> = {};
+          cells.forEach((c, ci) => {
+            const dimId = dimIds[ci] ?? `d${ci + 1}`;
+            rec[dimId] = typeof c === 'string' ? c : String(c ?? '');
+          });
+          cells = rec;
+        }
+        return {
+          ...item,
+          id: nonEmpty(item.id) ? item.id : `item_${idx + 1}`,
+          label: nonEmpty(item.label) ? item.label : nonEmpty(item.title) ? item.title : nonEmpty(item.name) ? item.name : `项目 ${idx + 1}`,
+          cells: isRecord(cells) ? cells : {},
+        };
+      });
+    }
+  } else if (kind === 'graph') {
+    if (!nonEmpty(n.label) && nonEmpty(n.title)) n.label = n.title;
+    if (Array.isArray(n.nodes)) {
+      n.nodes = n.nodes.map((gn, idx) => {
+        if (!isRecord(gn)) return gn;
+        return {
+          ...gn,
+          id: nonEmpty(gn.id) ? gn.id : `gn_${si + 1}_${ni + 1}_${idx + 1}`,
+          label: nonEmpty(gn.label) ? gn.label : nonEmpty(gn.title) ? gn.title : nonEmpty(gn.text) ? gn.text : `节点 ${idx + 1}`,
+        };
+      });
+    }
+    if (Array.isArray(n.edges)) {
+      n.edges = n.edges.map((ed) => {
+        if (!isRecord(ed)) return ed;
+        return {
+          ...ed,
+          from: nonEmpty(ed.from) ? ed.from : ed.source,
+          to: nonEmpty(ed.to) ? ed.to : ed.target,
+        };
+      });
+    }
+  } else if (kind === 'timeline') {
+    if (!nonEmpty(n.label) && nonEmpty(n.title)) n.label = n.title;
+    if (!Array.isArray(n.events)) {
+      if (Array.isArray(n.steps)) n.events = n.steps;
+      else if (Array.isArray(n.items)) n.events = n.items;
+    }
+    if (Array.isArray(n.events)) {
+      n.events = n.events.map((ev, idx) => {
+        if (!isRecord(ev)) return ev;
+        const detail = nonEmpty(ev.detail) ? ev.detail : nonEmpty(ev.description) ? ev.description : nonEmpty(ev.content) ? ev.content : undefined;
+        return {
+          ...ev,
+          id: nonEmpty(ev.id) ? ev.id : `ev_${idx + 1}`,
+          title: nonEmpty(ev.title) ? ev.title : nonEmpty(ev.label) ? ev.label : nonEmpty(ev.name) ? ev.name : `阶段 ${idx + 1}`,
+          ...(detail !== undefined ? { detail } : {}),
+        };
+      });
+    }
+  } else if (kind === 'checklist') {
+    if (!nonEmpty(n.label) && nonEmpty(n.title)) n.label = n.title;
+    if (Array.isArray(n.items)) {
+      n.items = n.items.map((item, idx) => {
+        if (typeof item === 'string') return { id: `chk_${idx + 1}`, title: item };
+        if (!isRecord(item)) return item;
+        const detail = nonEmpty(item.detail) ? item.detail : nonEmpty(item.description) ? item.description : undefined;
+        return {
+          ...item,
+          id: nonEmpty(item.id) ? item.id : `chk_${idx + 1}`,
+          title: nonEmpty(item.title) ? item.title : nonEmpty(item.label) ? item.label : nonEmpty(item.text) ? item.text : `要点 ${idx + 1}`,
+          ...(detail !== undefined ? { detail } : {}),
+        };
+      });
+    }
+  } else if (kind === 'annotatedText') {
+    if (!nonEmpty(n.label) && nonEmpty(n.title)) n.label = n.title;
+    if (!Array.isArray(n.paragraphs) && nonEmpty(n.text)) n.paragraphs = [n.text];
+    if (!Array.isArray(n.segments)) {
+      if (Array.isArray(n.annotations)) n.segments = n.annotations;
+      else if (Array.isArray(n.highlights)) n.segments = n.highlights;
+    }
+    if (Array.isArray(n.segments)) {
+      n.segments = n.segments.map((seg, idx) => {
+        if (!isRecord(seg)) return seg;
+        return {
+          ...seg,
+          spanId: nonEmpty(seg.spanId) ? seg.spanId : nonEmpty(seg.id) ? seg.id : `sp_${idx + 1}`,
+        };
+      });
+    }
+  } else if (kind === 'plot') {
+    if (!nonEmpty(n.label) && nonEmpty(n.title)) n.label = n.title;
+  } else if (kind === 'pivot_actions' && Array.isArray(n.actions)) {
+    n.actions = n.actions.map((act, idx) => {
+      if (!isRecord(act)) return act;
+      return {
+        ...act,
+        id: nonEmpty(act.id) ? act.id : `act_${idx + 1}`,
+        payload: isRecord(act.payload) ? act.payload : {},
+      };
+    });
+  }
+  return n;
+}
+
+function sanitizeRawArtifact(raw: unknown, warnings: string[]): unknown {
+  const cleaned = stripNullish(raw);
+  if (!isRecord(cleaned)) return cleaned;
+  if (cleaned.version === 1) return cleaned;
+  if (cleaned.version !== undefined && cleaned.version !== 2) return cleaned;
+
+  const out: Record<string, unknown> = { ...cleaned };
+  if (!nonEmpty(out.id)) {
+    out.id = 'artifact_1';
+    warnings.push('auto-filled default artifact id');
+  }
+  if (!Array.isArray(out.sections) && Array.isArray(out.nodes)) {
+    const fallbackTitle = nonEmpty(out.title) ? out.title : nonEmpty(out.label) ? out.label : '交互图解';
+    out.sections = [{ id: 'sec_1', title: fallbackTitle, layout: 'stack', nodes: out.nodes }];
+    delete out.nodes;
+    warnings.push('wrapped top-level nodes into default section');
+  }
+  if (!nonEmpty(out.title)) {
+    const firstSecTitle = Array.isArray(out.sections) && isRecord(out.sections[0]) && nonEmpty(out.sections[0].title)
+      ? out.sections[0].title
+      : undefined;
+    if (nonEmpty(out.label)) out.title = out.label;
+    else if (nonEmpty(out.name)) out.title = out.name;
+    else if (firstSecTitle) out.title = firstSecTitle;
+  }
+  if (Array.isArray(out.sections)) {
+    out.sections = out.sections.map((rawSec, si) => {
+      if (!isRecord(rawSec)) return rawSec;
+      const sec: Record<string, unknown> = { ...rawSec };
+      if (!nonEmpty(sec.id)) {
+        sec.id = `sec_${si + 1}`;
+        warnings.push(`auto-filled section id ${sec.id}`);
+      }
+      if (!nonEmpty(sec.title)) {
+        sec.title = nonEmpty(sec.label) ? sec.label : nonEmpty(out.title) ? out.title : `图解 ${si + 1}`;
+      }
+      if (!Array.isArray(sec.nodes) && isRecord(sec.node)) {
+        sec.nodes = [sec.node];
+        delete sec.node;
+      }
+      if (Array.isArray(sec.nodes)) {
+        sec.nodes = sec.nodes.map((rawNode, ni) => sanitizeV2Node(rawNode, si, ni, warnings));
+      }
+      return sec;
+    });
+  }
+  return out;
+}
+
 function checkMicroCanvasDefenseInDepth(view: InteractiveArtifactV2): string | undefined {
   for (const sec of view.sections) {
     for (const node of sec.nodes) {
@@ -307,6 +548,9 @@ function checkMicroCanvasDefenseInDepth(view: InteractiveArtifactV2): string | u
       const parts = [node.markup ?? '', node.html ?? '', node.svg ?? '', node.style ?? '', node.script ?? ''];
       if (parts.some((part) => FORBIDDEN_CANVAS_TAG_RE.test(part))) {
         return `micro_canvas ${node.id} violates CSP or sandbox security rules: forbidden HTML tag`;
+      }
+      if (![node.markup, node.html, node.svg, node.script].some((p) => typeof p === 'string' && p.trim().length > 0)) {
+        return `micro_canvas ${node.id} requires non-empty html, svg, or markup`;
       }
     }
   }
@@ -319,7 +563,9 @@ function checkMicroCanvasDefenseInDepth(view: InteractiveArtifactV2): string | u
  * and emits actionable 1-round self-heal hints on failure.
  */
 export function compileArtifact(raw: unknown): CompileArtifactResult {
-  const normalized = normalizeArtifact(raw);
+  const preWarnings: string[] = [];
+  const sanitized = sanitizeRawArtifact(raw, preWarnings);
+  const normalized = normalizeArtifact(sanitized);
   if (!normalized.ok) {
     return { ok: false, error: normalized.error, selfHeal: buildSelfHealHint(normalized.error) };
   }
@@ -328,10 +574,10 @@ export function compileArtifact(raw: unknown): CompileArtifactResult {
     if (!verified.ok) {
       return { ok: false, error: verified.error, selfHeal: buildSelfHealHint(verified.error) };
     }
-    return { ok: true, view: normalized.view, warnings: normalized.warnings };
+    return { ok: true, view: normalized.view, warnings: [...preWarnings, ...normalized.warnings] };
   }
 
-  const warnings = [...normalized.warnings];
+  const warnings = [...preWarnings, ...normalized.warnings];
   const v2 = normalized.view;
   const sections: InteractiveSectionV2[] = v2.sections.map((sec) => ({
     ...sec,

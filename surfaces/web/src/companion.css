@@ -23,23 +23,23 @@
     min-width: 0;
     background: transparent;
     border-radius: 0;
-    padding: 4px 0 8px;
+    padding: 6px 0 12px;
     display: grid;
-    gap: 8px;
+    gap: 12px;
   }
 
   .personal-chat .turn-message {
-    max-width: var(--measure-reading, 42em);
+    max-width: min(100%, 46rem);
     font-size: var(--type-body-lg);
-    line-height: var(--type-body-lg-leading, 1.72);
+    line-height: var(--type-body-lg-leading, 1.76);
     color: var(--on-surface);
     padding-block: 2px;
   }
 
   .companion-drawer-reply .turn-message {
-    max-width: var(--measure-reading, 42em);
+    max-width: min(100%, 46rem);
     font-size: var(--type-body);
-    line-height: 1.72;
+    line-height: 1.75;
     color: var(--on-surface);
   }
 

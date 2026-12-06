@@ -139,9 +139,16 @@ function buildSrcdoc(
     }
   });
   function measure(){
-    var h = Math.max(document.body ? document.body.scrollHeight : 0, 140);
-    post({ type: 'mangekyo:height', height: Math.min(720, h + 16) });
+    var root = document.body;
+    if (!root) return;
+    var h = Math.max(root.scrollHeight, root.offsetHeight, 120);
+    post({ type: 'mangekyo:height', height: Math.min(720, h + 12) });
   }
+  document.addEventListener('DOMContentLoaded', function(){
+    post({ type: 'mangekyo:ready' });
+    measure();
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(measure);
+  });
   window.addEventListener('load', function(){
     post({ type: 'mangekyo:ready' });
     measure();
@@ -152,6 +159,18 @@ function buildSrcdoc(
 })();
 `;
 
+  const baseCss = [
+    `:root{${tokenCss}}`,
+    '*{box-sizing:border-box}',
+    'html,body{margin:0;padding:0;background:transparent;color:var(--on-surface,#181c19);font-family:var(--font-sans,system-ui,-apple-system,sans-serif);font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased}',
+    'body{padding:4px 2px}',
+    'svg{max-width:100%;height:auto;display:block}',
+    'button{font:inherit;color:var(--on-surface);background:var(--surface-container-high,rgba(127,127,127,.14));border:1px solid var(--outline-variant,rgba(127,127,127,.3));border-radius:999px;padding:6px 14px;cursor:pointer}',
+    'button:hover{background:var(--primary-container,rgba(127,127,127,.22));color:var(--on-primary-container,inherit)}',
+    'input[type="range"]{accent-color:var(--primary,#1b6342);cursor:pointer}',
+    'code{font-family:var(--font-mono,ui-monospace,monospace);font-size:.9em}',
+  ].join('');
+
   return [
     '<!doctype html>',
     `<html lang="zh-CN" data-theme="${initialTheme.theme}">`,
@@ -159,8 +178,7 @@ function buildSrcdoc(
     '<meta charset="utf-8">',
     `<meta http-equiv="Content-Security-Policy" content="${csp.replace(/"/g, '&quot;')}">`,
     '<style>',
-    `:root{${tokenCss}}`,
-    '*{box-sizing:border-box}body{margin:0;padding:12px;background:var(--surface,#f8f9f5);color:var(--on-surface,#181c19);font-family:var(--font-sans,system-ui,sans-serif)}',
+    baseCss,
     userStyle,
     '</style>',
     '</head>',
@@ -178,11 +196,13 @@ export function MicroCanvasFrame({
   bridge,
   calcSnapshots,
   locked,
+  hideLabel,
 }: {
   readonly node: MicroCanvasNodeV2;
   readonly bridge: MangekyoBridge;
   readonly calcSnapshots?: Readonly<Record<string, unknown>> | undefined;
   readonly locked?: boolean | undefined;
+  readonly hideLabel?: boolean | undefined;
 }) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const nonceRef = useRef<string>(makeNonce());
@@ -272,10 +292,11 @@ export function MicroCanvasFrame({
 
   return (
     <figure className="av-figure av-micro-canvas" data-ready={ready ? 'true' : 'false'}>
-      <figcaption className="av-mc-head">
-        <span>{node.label}</span>
-        <span className="av-mc-badge">沙箱微画布</span>
-      </figcaption>
+      {!hideLabel && node.label && (
+        <figcaption className="av-mc-head">
+          <span>{node.label}</span>
+        </figcaption>
+      )}
       <iframe
         ref={iframeRef}
         title={node.label}

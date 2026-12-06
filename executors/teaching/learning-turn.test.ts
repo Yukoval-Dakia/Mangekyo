@@ -208,4 +208,6 @@ it('does not tag internal turn:steer steps with jitContext or fail dispatch rule
   }, { jitContext: true });
   expect(await ledger.runEffect({ index: 3, provider: 'turn:steer', model, requestDigest: 'd1' }, async () => '[]')).toBe('[]');
   expect(seen).toEqual([{ provider: 'turn:steer', label: 'turn:steer' }]);
+  const mountErr = adaptWorkspaceResult(JSON.stringify({ ok: false, code: 'invalid_args', field: 'view', message: 'bad', selfHeal: { code: 'ARTIFACT_SCHEMA_ERROR', suggestion: 'use v2' } }), 'mount_artifact');
+  expect(mountErr).toMatchObject({ ok: false, next: { tool: 'mount_artifact', args: {} }, selfHeal: { code: 'ARTIFACT_SCHEMA_ERROR' } });
 });

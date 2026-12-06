@@ -213,5 +213,13 @@ describe('GenUI 2.0 30-item cross-discipline benchmark & Zhejiang 6-subject skel
     // 6,000 CJK chars = 18,000 UTF-8 bytes (> 16,384) despite UTF-16 length ~6,010
     expect(verifyBridgeStatePatch(view, { note: '测'.repeat(6000) }).ok).toBe(false);
     expect(verifyBridgeSubmitPayload(view, { note: '测'.repeat(6000) }).ok).toBe(false);
+    // 5. Forgiving pre-sanitizer: strips null props on v1/v2, normalizes common LLM shorthand, rejects empty micro_canvas
+    const v1WithNull = compileArtifact({ version: 1, id: 'n1', revision: 'r1', title: '图', fallback: '图', sections: [{ id: 's1', title: 's', layout: 'stack', nodes: [{ kind: 'scene', id: 'sc1', label: '图', description: '说明', width: 200, height: 100, objects: [{ kind: 'rect', id: 'r1', x: 10, y: 10, width: 40, height: 20, fill: 'ink', stroke: 'none', extra: null }] }] }] });
+    expect(v1WithNull.ok).toBe(true);
+    const v2Shorthand = compileArtifact({ title: '对照', nodes: [{ kind: 'table', title: '对比', columns: ['含义', '条件'], rows: [{ title: 'A', cells: ['一', '二'] }] }, { kind: 'canvas', title: '图', code: '<svg viewBox="0 0 100 40"></svg>' }, { kind: 'graph', title: '因', nodes: [{ id: 'a', label: '因' }, { id: 'b', label: '果' }], edges: [{ source: 'a', target: 'b' }] }] });
+    expect(v2Shorthand.ok).toBe(true);
+    const emptyCanvas = compileArtifact({ version: 2, id: 'ec1', title: '空画布', sections: [{ id: 's1', title: 's', nodes: [{ kind: 'micro_canvas', id: 'mc1', label: '空' }] }] });
+    expect(emptyCanvas.ok).toBe(false);
+    if (!emptyCanvas.ok) expect(emptyCanvas.selfHeal.code).toBe('MICRO_CANVAS_EMPTY');
   });
 });

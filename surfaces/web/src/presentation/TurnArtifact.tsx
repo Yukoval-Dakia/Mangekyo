@@ -77,16 +77,12 @@ export function TurnArtifact({ snapshot, apply }: { snapshot: ArtifactSnapshotV1
   }
   return (
     <div className={`turn-artifact ${practice ? 'turn-artifact--practice' : 'turn-artifact--demo'}`}>
-      <div className="artifact-role-bar">
-        <span className={`m3e-tonal-chip ${practice ? 'm3e-tonal-chip--amber' : 'm3e-tonal-chip--strong'}`}>
-          {practice ? '独立作答 · 交互练习' : '直觉演示 · 交互图解'}
-        </span>
-        <span className="artifact-role-hint">
-          {practice
-            ? '完成当前独立作答后可提交检验'
-            : '自由调节参数与图景建立直觉，独立练习将在后续题目步骤进行'}
-        </span>
-      </div>
+      {practice && (
+        <div className="artifact-role-bar">
+          <span className="m3e-tonal-chip m3e-tonal-chip--amber">独立作答 · 交互练习</span>
+          <span className="artifact-role-hint">完成当前独立作答后可提交检验</span>
+        </div>
+      )}
       <fieldset inert={!apply} disabled={!apply || snapshot.submitted || pending} className="artifact-controls">
         <ErrorBoundary scope="card" resetKey={snapshot.viewSeq} title="这张互动图解暂时无法展示">
           <ArtifactView

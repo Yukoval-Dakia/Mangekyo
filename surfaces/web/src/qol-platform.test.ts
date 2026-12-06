@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError, describeAuthoringError, formatLearnerError, sanitizeLearnerText } from './api';
 import { humanizeAgentStepLabel } from './learning-labels';
-import { remendStreamingMarkdown, splitMarkdownBlocks } from './math-blocks';
+import { parseMarkdownTable, remendStreamingMarkdown, splitMarkdownBlocks } from './math-blocks';
 import { isImeComposing } from './ui/ime';
 
 describe('MAN-26 QoL platform primitives', () => {
@@ -33,6 +33,9 @@ describe('MAN-26 QoL platform primitives', () => {
     expect(blocks[1]).toContain('E = mc^2');
     expect(blocks[2]).toContain('const a = 1;');
     expect(splitMarkdownBlocks(md + '更多字').slice(0, 3)).toEqual(blocks.slice(0, 3));
+    const tBlocks = splitMarkdownBlocks('### 对照\n| 项 | 表达 |\n| :--- | ---: |\n| 绝对值 | $|x|$ |\n后文');
+    expect(tBlocks).toHaveLength(3);
+    expect(parseMarkdownTable(tBlocks[1]!)).toEqual({ headers: ['项', '表达'], alignments: ['left', 'right'], rows: [['绝对值', '$|x|$']] });
   });
 
   it('maps raw network/HTTP/ULID/slug errors into friendly Chinese copy and fixes models deep-link', () => {

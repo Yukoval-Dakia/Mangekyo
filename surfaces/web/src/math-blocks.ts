@@ -120,9 +120,76 @@ export function remendStreamingMarkdown(text: string): string {
   return out;
 }
 
+export type ParsedMarkdownTable = {
+  readonly headers: readonly string[];
+  readonly alignments: readonly ('left' | 'center' | 'right')[];
+  readonly rows: readonly (readonly string[])[];
+};
+
+const TABLE_SEP_CELL_RE = /^:?-{3,}:?$/;
+
+function splitTableRow(line: string): string[] | null {
+  const trimmed = line.trim();
+  if (!trimmed.includes('|')) return null;
+  let body = trimmed;
+  if (body.startsWith('|')) body = body.slice(1);
+  if (body.endsWith('|') && !body.endsWith('\\|')) body = body.slice(0, -1);
+  const cells: string[] = [];
+  let cur = '';
+  let inCode = false;
+  let inMath = false;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!;
+    if (ch === '\\' && i + 1 < body.length) {
+      const next = body[i + 1]!;
+      if (next === '|') { cur += '|'; i++; continue; }
+      cur += ch + next;
+      i++;
+      continue;
+    }
+    if (ch === '`' && !inMath) { inCode = !inCode; cur += ch; continue; }
+    if (ch === '$' && !inCode) { inMath = !inMath; cur += ch; continue; }
+    if (ch === '|' && !inCode && !inMath) {
+      cells.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells.length >= 2 ? cells : null;
+}
+
+function parseTableAlignments(line: string): ('left' | 'center' | 'right')[] | null {
+  const cells = splitTableRow(line);
+  if (!cells || !cells.every((c) => TABLE_SEP_CELL_RE.test(c))) return null;
+  return cells.map((c) => {
+    const left = c.startsWith(':');
+    const right = c.endsWith(':');
+    if (left && right) return 'center';
+    if (right) return 'right';
+    return 'left';
+  });
+}
+
+export function parseMarkdownTable(block: string): ParsedMarkdownTable | null {
+  const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (lines.length < 2) return null;
+  const headers = splitTableRow(lines[0]!);
+  const alignments = parseTableAlignments(lines[1]!);
+  if (!headers || !alignments || headers.length !== alignments.length) return null;
+  const rows: string[][] = [];
+  for (let i = 2; i < lines.length; i++) {
+    const row = splitTableRow(lines[i]!);
+    if (!row) return null;
+    rows.push(row);
+  }
+  return { headers, alignments, rows };
+}
+
 /**
  * Splits markdown into stable top-level blocks on blank lines while keeping
- * fenced code blocks and multi-line `$$...$$` display math intact.
+ * fenced code blocks, multi-line `$$...$$` display math, and pipe tables intact.
  */
 export function splitMarkdownBlocks(source: string): string[] {
   if (!source) return [];
@@ -138,7 +205,8 @@ export function splitMarkdownBlocks(source: string): string[] {
     current = [];
   };
 
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
     const trimmed = line.trim();
     if (!inDisplayMath) {
       const fenceMatch = FENCE_OPEN_RE.exec(line);
@@ -160,6 +228,25 @@ export function splitMarkdownBlocks(source: string): string[] {
     if (inFence === null && !inDisplayMath && trimmed === '') {
       flush();
       continue;
+    }
+    if (
+      inFence === null && !inDisplayMath && i + 1 < lines.length &&
+      splitTableRow(line) && parseTableAlignments(lines[i + 1]!)
+    ) {
+      const headerCols = splitTableRow(line)!.length;
+      const alignCols = parseTableAlignments(lines[i + 1]!)!.length;
+      if (headerCols === alignCols) {
+        flush();
+        const tableLines = [line, lines[i + 1]!];
+        i += 2;
+        while (i < lines.length && lines[i]!.trim() !== '' && splitTableRow(lines[i]!)) {
+          tableLines.push(lines[i]!);
+          i++;
+        }
+        i--;
+        blocks.push(tableLines.join('\n').trim());
+        continue;
+      }
     }
     current.push(line);
   }

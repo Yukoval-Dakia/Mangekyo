@@ -6,6 +6,7 @@ import {
   type MangekyoBridge, type PivotActionsNodeV2, type ViewNode,
 } from '../../../shared/presentation/index.ts';
 import { requestId } from '../api.ts';
+import MathText from '../math-text.tsx';
 import { SceneFigure, CurveFigure, type Reading } from './graphics.tsx';
 import type { editorDrafts } from './editor-draft.ts';
 import { Asset, Audition, type ResolveAsset } from './media.tsx';
@@ -250,7 +251,7 @@ function Editor({
       },
     });
   }
-  function render(n: ViewNode | InteractiveNodeV2) {
+  function render(n: ViewNode | InteractiveNodeV2, hideSingleLabel = false) {
     switch (n.kind) {
       case 'plot':
         return (
@@ -269,8 +270,8 @@ function Editor({
       case 'checklist': return <ChecklistNodeV2Renderer node={n} bridge={bridge} />;
       case 'pivot_actions': return <PivotActionsNodeV2Renderer node={n} onPivotAction={onPivotAction} />;
       case 'micro_canvas':
-        return <MicroCanvasFrame node={n} bridge={bridge} calcSnapshots={effectiveCalcSnapshots} locked={Boolean(readOnly || locks.has(n.id))} />;
-      case 'text': return <p>{n.text}</p>;
+        return <MicroCanvasFrame node={n} bridge={bridge} calcSnapshots={effectiveCalcSnapshots} locked={Boolean(readOnly || locks.has(n.id))} hideLabel={hideSingleLabel} />;
+      case 'text': return <div className="av-text-node formatted-reply"><MathText text={n.text} /></div>;
       case 'steps': return <ol className="av-steps">{n.items.map((s, i) => <li key={i}>{s}</li>)}</ol>;
       case 'scene':
         return <SceneFigure node={n} read={read} locks={locks} equivalents={equivalents} advance={(id, objectId) => move(id, read(id).index + 1, objectId)} />;
@@ -460,19 +461,29 @@ function Editor({
           onSkip={() => setGateUnlocked(true)}
         />
       )}
-      {view.sections.map((s) => (
-        <section key={s.id}>
-          <h3>{s.title}</h3>
-          <div className={'av-nodes av-' + s.layout}>
-            {s.nodes.map((n) => (
-              <div key={n.id} data-node={n.id}>
-                {render(n)}
-                {locks.has(n.id) && <small>{locks.get(n.id)}</small>}
-              </div>
-            ))}
-          </div>
-        </section>
-      ))}
+      {view.sections.map((s) => {
+        const omitSectionHeading = view.sections.length === 1 && !hideTitle && s.title.trim() === view.title.trim();
+        return (
+          <section key={s.id} className={omitSectionHeading ? 'av-section-headless' : undefined}>
+            {!omitSectionHeading && <h3>{s.title}</h3>}
+            <div className={'av-nodes av-' + s.layout}>
+              {s.nodes.map((n) => {
+                const hideSingleLabel =
+                  s.nodes.length === 1 &&
+                  'label' in n &&
+                  typeof n.label === 'string' &&
+                  (n.label.trim() === s.title.trim() || (!hideTitle && n.label.trim() === view.title.trim()));
+                return (
+                  <div key={n.id} data-node={n.id}>
+                    {render(n, hideSingleLabel)}
+                    {locks.has(n.id) && <small>{locks.get(n.id)}</small>}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        );
+      })}
       {view.version === 2 && view.streamingState === 'streaming' && (
         <div className="av-streaming-foot" role="status">
           <span className="av-stream-dot" aria-hidden="true" />

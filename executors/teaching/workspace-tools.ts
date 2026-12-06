@@ -175,28 +175,50 @@ export function projectStaleWorkspaceWrite(write: WorkspaceWriteReceipt, withdra
 
 export function presentationTool(schema: object, bindings: string) {
   const solutions = { type: 'array', minItems: 1, items: { type: 'array', minItems: 1, maxItems: 128, items: text } };
+  const v2NodeGuide =
+    '节点数组，推荐按需组合：' +
+    '1) micro_canvas（通用自定义交互 SVG/HTML+CSS+JS 图解：kind/id/label/html或svg/style?/script?/height?/fallback；样式使用宿主 M3E 变量 --surface/--surface-container-low/--on-surface/--on-surface-variant/--primary/--tertiary/--outline-variant，禁外链/fetch/storage/eval）；' +
+    '2) compare（多维结构对照：kind/id/label/dimensions:[{id,label}]/items:[{id,label,tone?,cells:{[dimId]:string}}]）；' +
+    '3) graph（自动布局拓扑/因果/论证图，禁止手写 x/y：kind/id/label/layout:"dag"|"tree"|"force"/nodes:[{id,label,tone?}]/edges:[{from,to,label?}]）；' +
+    '4) plot（函数或数据曲线与 ≤2 滑块：kind/id/label/axes/series/sliders?/presets?）；' +
+    '5) timeline（阶段/流程/演变轴：kind/id/label/orientation?/events:[{id,title,detail?,marker?,tone?}]）；' +
+    '6) annotatedText（原文/公式/代码交互精读批注：kind/id/label/format/paragraphs/segments:[{spanId,text,note,highlightTone?}]）；' +
+    '7) checklist（要点核查清单：kind/id/label/items:[{id,title,detail?}]）；' +
+    '8) text（Markdown/LaTeX 说明段：kind/id/text）。';
   const v2Schema = {
     type: 'object',
-    description: 'GenUI 2.0 统一作品定义（支持 version: 2 Native Kit: plot/graph/annotatedText/compare/timeline/checklist/pivot_actions 与受控沙箱 micro_canvas，向下兼容 version: 1）。单画布最多 2 个耦合滑块并可配 detents[] 吸附与可跳过 predictGate；graph 禁止手写 x/y；严禁包含 assessment_contract。',
+    description: 'GenUI 2.0 统一作品定义（优先使用 version: 2）。支持原生组件（compare/graph/plot/timeline/annotatedText/checklist/pivot_actions/text）与任意学科可用的受控交互画布 micro_canvas，向下兼容 version: 1。单画布最多 2 个耦合滑块并可配 detents[] 与 skippable:true 的 predictGate；graph 严禁手写 x/y；严禁包含 assessment_contract。',
     oneOf: [
       {
         type: 'object',
-        required: ['id', 'title', 'sections'],
+        required: ['version', 'id', 'title', 'sections'],
         properties: {
-          version: { const: 2 },
-          id: { type: 'string' },
-          revision: { type: 'string' },
-          title: { type: 'string' },
-          fallback: { type: 'string' },
+          version: { const: 2, description: '请填 2（GenUI 2.0）。' },
+          id: { type: 'string', description: '唯一短标识，如 demo-1。' },
+          revision: { type: 'string', description: '可选，默认 r1。' },
+          title: { type: 'string', description: '卡片标题。' },
+          fallback: { type: 'string', description: '纯文字摘要（无图时兜底展示）。' },
           simpleSummary: { type: 'string' },
-          specimenId: { type: 'string' },
           visualMode: { type: 'string', enum: ['auto', 'rich', 'simple'] },
           detents: { type: 'array', items: { type: 'number' } },
           presets: { type: 'array', items: { type: 'object' } },
-          predictGate: { type: 'object' },
+          predictGate: { type: 'object', description: '可选猜想条，必须带 skippable: true。' },
           calcBindings: { type: 'array', items: { type: 'object' } },
           capture: { type: 'object' },
-          sections: { type: 'array', minItems: 1, items: { type: 'object' } },
+          sections: {
+            type: 'array',
+            minItems: 1,
+            items: {
+              type: 'object',
+              required: ['id', 'title', 'nodes'],
+              properties: {
+                id: { type: 'string' },
+                title: { type: 'string' },
+                layout: { type: 'string', enum: ['stack', 'columns'] },
+                nodes: { type: 'array', minItems: 1, items: { type: 'object' }, description: v2NodeGuide },
+              },
+            },
+          },
         },
       },
       schema,
@@ -206,7 +228,7 @@ export function presentationTool(schema: object, bindings: string) {
     type: 'function',
     function: {
       name: 'mount_artifact',
-      description: '用统一 GenUI 2.0（Native Kit: plot/graph/annotatedText/compare/timeline/checklist/pivot_actions + 受控 M3E 沙箱 micro_canvas + 浙江六科微骨架）创作直观交互图解。遵循顿悟契约：单画布 ≤2 个耦合滑块、关键临界点用 detents[]、可选 1 键可跳过 predictGate；严禁把 assessment_contract 写入 view，绝不把常规选择题或伪小测塞进演示画板，正规作答题目留给独立题目或作答步骤。view 只含可向学生展示的图景与题面，排除答案和评分依据。需要冻结预测时可提供 predictionPrompt。正式断句另传 sentenceBreaks，alternatives 列出各套完整断点 ID，超涂零分的题目附 maxBreaks。预测必填，题面和回复都不得包含断法。宿主独立核验后才正式发放。' + bindings,
+      description: '本轮常驻工具（请直接调用，不要经由 find_tools / call_discovered_tool）。用 GenUI 2.0（{ view: { version: 2, id, title, fallback, sections: [{ id, title, layout: "stack", nodes: [...] }] } }）挂载直观图解、结构对照、演变轴、原文批注或交互画布 micro_canvas，适用任何领域。所有 view 字段（title/fallback/sections 等）均放在 view 对象内。遵循顿悟契约：单画布 ≤2 个耦合滑块、关键点用 detents[]、可选 skippable:true 的 predictGate；严禁把 assessment_contract 写入 view，绝不把常规选择题或伪小测塞进演示画板，正规练习留给独立题目步骤。view 只含公开图景与题面，排除答案和评分依据。需要冻结预测时可提供 predictionPrompt。正式断句另传 sentenceBreaks（仅 v1）。' + bindings,
       parameters: {
         type: 'object',
         required: ['view'],
@@ -222,7 +244,7 @@ export function presentationTool(schema: object, bindings: string) {
           },
           calcBindings: {
             type: 'array', minItems: 1, maxItems: 32, items: { type: 'object' },
-            description: '555 或三极管电平、实验数据拟合必须先用 Python 计算，再在 view 中引用本轮 @calc_ 产物句柄，宿主会自动绑定。',
+            description: '涉及精密数值计算、数据拟合或仿真曲线时先用 Python 计算，再在 view 中引用本轮 @calc_ 产物句柄，宿主会自动绑定。',
           },
         },
       },

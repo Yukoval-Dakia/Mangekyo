@@ -382,23 +382,25 @@ export function AnnotatedTextNodeV2Renderer({
 export function CompareTableNodeV2Renderer({ node }: { readonly node: CompareTableNodeV2 }) {
   return (
     <figure className="av-figure av-compare-v2">
-      <figcaption>{node.label}</figcaption>
+      <figcaption className="av-inline-md"><MathText text={node.label} /></figcaption>
       <div className="av-table-wrap">
         <table className="av-compare-table">
           <thead>
             <tr>
               <th>维度</th>
               {node.items.map((item) => (
-                <th key={item.id} style={{ borderBottomColor: toneColor(item.tone) }}>{item.label}</th>
+                <th key={item.id} style={{ borderBottomColor: toneColor(item.tone) }} className="av-inline-md">
+                  <MathText text={item.label} />
+                </th>
               ))}
             </tr>
           </thead>
           <tbody>
             {node.dimensions.map((dim) => (
               <tr key={dim.id}>
-                <th>{dim.label}</th>
+                <th className="av-inline-md"><MathText text={dim.label} /></th>
                 {node.items.map((item) => (
-                  <td key={item.id}>{item.cells[dim.id] ?? '—'}</td>
+                  <td key={item.id} className="av-inline-md"><MathText text={item.cells[dim.id] ?? '—'} /></td>
                 ))}
               </tr>
             ))}
@@ -419,7 +421,7 @@ export function TimelineNodeV2Renderer({
   const [activeId, setActiveId] = useState<string>(node.events[0]?.id ?? '');
   return (
     <figure className="av-figure av-timeline">
-      <figcaption>{node.label}</figcaption>
+      <figcaption className="av-inline-md"><MathText text={node.label} /></figcaption>
       <ol className={`av-tl-list av-tl-${node.orientation ?? 'vertical'}`}>
         {node.events.map((ev) => (
           <li key={ev.id} className={activeId === ev.id ? 'av-tl-active' : ''}>
@@ -431,8 +433,8 @@ export function TimelineNodeV2Renderer({
               }}
             >
               {ev.marker && <span className="av-tl-marker" style={{ color: toneColor(ev.tone) }}>{ev.marker}</span>}
-              <strong>{ev.title}</strong>
-              {ev.detail && <small>{ev.detail}</small>}
+              <strong className="av-inline-md"><MathText text={ev.title} /></strong>
+              {ev.detail && <small className="av-inline-md"><MathText text={ev.detail} /></small>}
             </button>
           </li>
         ))}
@@ -470,19 +472,19 @@ export function ChecklistNodeV2Renderer({
 
   return (
     <figure className="av-figure av-checklist">
-      <figcaption>{node.label}</figcaption>
+      <figcaption className="av-inline-md"><MathText text={node.label} /></figcaption>
       <ul className="av-chk-list">
         {node.items.map((item) => (
           <li key={item.id}>
             <label>
               <input type="checkbox" checked={Boolean(checked[item.id])} onChange={() => toggle(item.id)} />
-              <span>{item.title}</span>
+              <span className="av-inline-md"><MathText text={item.title} /></span>
             </label>
             {item.detail && (
               item.collapsible ? (
-                <details><summary>展开要点</summary><p>{item.detail}</p></details>
+                <details><summary>展开要点</summary><div className="av-inline-md"><MathText text={item.detail} /></div></details>
               ) : (
-                <small>{item.detail}</small>
+                <small className="av-inline-md"><MathText text={item.detail} /></small>
               )
             )}
           </li>
