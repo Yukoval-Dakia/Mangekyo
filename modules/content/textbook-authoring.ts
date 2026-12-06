@@ -1,6 +1,12 @@
 import type { FactId, JsonObject, Revision, Tick } from '@mangekyo/kernel';
 import { contentStableId } from './views/knowledge-entity.ts';
-import { endpointKindByAssetKind, endpointKindsByFactType, parseEdgeWrite, type KnowledgeEndpointKind, type KnowledgeSourceUse } from './views/knowledge-edge.ts';
+import {
+  endpointKindByAssetKind,
+  endpointKindsByFactType,
+  parseEdgeWrite,
+  type KnowledgeEndpointKind,
+  type KnowledgeSourceUse,
+} from './views/knowledge-edge.ts';
 import { compact, dedupeBy, safeSlice, storable, ulidPattern } from './views/parse.ts';
 import { parseTextbookBasis, parseTextbookPage, type TextbookBasis, type TextbookBlock } from './views/textbook-page.ts';
 import { applyTextbookEdit, parseTextbookRevision, type TextbookRevision } from './textbook-edits.ts';
@@ -15,39 +21,76 @@ export class TextbookAuthoringValidationError extends Error {
 }
 
 export type AuthoringWitnessInput = {
-  readonly id: string; readonly rev?: number; readonly accessEpoch?: string; readonly epoch?: string;
-  readonly type?: string; readonly kind?: string; readonly title?: string;
+  readonly id: string;
+  readonly rev?: number;
+  readonly accessEpoch?: string;
+  readonly epoch?: string;
+  readonly type?: string;
+  readonly kind?: string;
+  readonly title?: string;
 };
 export type TextbookAuthoringContextInput = {
-  readonly hasSufficientBasis?: boolean; readonly hasBasis?: boolean; readonly emptyReason?: string; readonly topic?: string;
+  readonly hasSufficientBasis?: boolean;
+  readonly hasBasis?: boolean;
+  readonly emptyReason?: string;
+  readonly topic?: string;
   readonly concept?: AuthoringWitnessInput & { readonly title: string; readonly summary?: string | null };
-  readonly conceptId?: string; readonly conceptIds?: readonly string[]; readonly conceptTitle?: string;
-  readonly sourceSnippets?: readonly AuthoringWitnessInput[]; readonly snippets?: readonly AuthoringWitnessInput[];
-  readonly witnesses?: readonly AuthoringWitnessInput[]; readonly witnessFactIds?: readonly string[];
+  readonly conceptId?: string;
+  readonly conceptIds?: readonly string[];
+  readonly conceptTitle?: string;
+  readonly sourceSnippets?: readonly AuthoringWitnessInput[];
+  readonly snippets?: readonly AuthoringWitnessInput[];
+  readonly witnesses?: readonly AuthoringWitnessInput[];
+  readonly witnessFactIds?: readonly string[];
 };
 export type AuthoredTextbookSection = {
-  readonly heading: string; readonly kind: 'overview' | 'explanation' | 'formula' | 'pitfall' | 'example' | 'checklist' | 'summary';
-  readonly body: string; readonly latex?: string; readonly bullets?: readonly string[];
-  readonly table?: readonly (readonly string[])[]; readonly sourceIds?: readonly string[];
+  readonly heading: string;
+  readonly kind: 'overview' | 'explanation' | 'formula' | 'pitfall' | 'example' | 'checklist' | 'summary';
+  readonly body: string;
+  readonly latex?: string;
+  readonly bullets?: readonly string[];
+  readonly table?: readonly (readonly string[])[];
+  readonly sourceIds?: readonly string[];
 };
 export type AuthoredTextbookDraftInput = {
-  readonly mode: 'full' | 'cheatsheet'; readonly title: string; readonly summary?: string;
-  readonly tags?: readonly string[]; readonly sourceIds?: readonly string[];
-  readonly sections?: readonly AuthoredTextbookSection[]; readonly blocks?: readonly TextbookBlock[];
+  readonly mode: 'full' | 'cheatsheet';
+  readonly title: string;
+  readonly summary?: string;
+  readonly tags?: readonly string[];
+  readonly sourceIds?: readonly string[];
+  readonly sections?: readonly AuthoredTextbookSection[];
+  readonly blocks?: readonly TextbookBlock[];
 };
 export type CompanionTextbookRevisionInput = {
-  readonly dedupKey?: string; readonly changeSummary?: string; readonly rationale: string;
-  readonly suggestedAddition?: string; readonly proposedAddition?: string;
-  readonly title?: string; readonly summary?: string; readonly basis?: readonly AuthoringWitnessInput[];
+  readonly dedupKey?: string;
+  readonly changeSummary?: string;
+  readonly rationale: string;
+  readonly suggestedAddition?: string;
+  readonly proposedAddition?: string;
+  readonly title?: string;
+  readonly summary?: string;
+  readonly basis?: readonly AuthoringWitnessInput[];
 };
 type NormalizedWitness = AuthoringWitnessInput & { readonly rev: number; readonly epoch: string; readonly type: string };
-type TextbookCommand = { readonly key: string; readonly type: 'content.createTextbookPage' | 'content.createKnowledgeEdge'; readonly input: JsonObject };
+type TextbookCommand = {
+  readonly key: string;
+  readonly type: 'content.createTextbookPage' | 'content.createKnowledgeEdge';
+  readonly input: JsonObject;
+};
 
 const WITNESS_TYPE_BY_KIND: Readonly<Record<string, string>> = {
-  concept: 'content.asset:concept', question: 'content.asset:question', textbook: 'content.textbookPage',
-  note: 'activity.organizerNote', external: 'capture.source', material: 'capture.source',
-  paper: 'activity.workbookAttempt', attempt: 'activity.workbookAttempt', work: 'activity.workbookAttempt',
-  misconception: 'companion.memoryAssertion', discussion: 'activity.studyTurn', claim: 'companion.claim',
+  concept: 'content.asset:concept',
+  question: 'content.asset:question',
+  textbook: 'content.textbookPage',
+  note: 'activity.organizerNote',
+  external: 'capture.source',
+  material: 'capture.source',
+  paper: 'activity.workbookAttempt',
+  attempt: 'activity.workbookAttempt',
+  work: 'activity.workbookAttempt',
+  misconception: 'companion.memoryAssertion',
+  discussion: 'activity.studyTurn',
+  claim: 'companion.claim',
 };
 const SECTION_KINDS = new Set(['overview', 'explanation', 'formula', 'pitfall', 'example', 'checklist', 'summary']);
 const textBlock = (id: string, text: string): TextbookBlock => ({ id, parentId: null, body: { kind: 'text', text } });
@@ -69,15 +112,28 @@ function cleanList(value: readonly string[] | undefined, field: string, limit: n
 
 export function normalizeAuthoringWitness(input: AuthoringWitnessInput): NormalizedWitness | undefined {
   const [epoch, rev] = [input.accessEpoch ?? input.epoch ?? '0', input.rev ?? 1];
-  if (typeof input.id !== 'string' || !ulidPattern.test(input.id) ||
-      typeof rev !== 'number' || !Number.isInteger(rev) || rev < 1 || rev > 2_147_483_647 ||
-      typeof epoch !== 'string' || !/^(0|[1-9][0-9]{0,18})$/.test(epoch) || BigInt(epoch) > 9223372036854775807n ||
-      typeof input.type !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(input.type)) return undefined;
+  if (
+    typeof input.id !== 'string' ||
+    !ulidPattern.test(input.id) ||
+    typeof rev !== 'number' ||
+    !Number.isInteger(rev) ||
+    rev < 1 ||
+    rev > 2_147_483_647 ||
+    typeof epoch !== 'string' ||
+    !/^(0|[1-9][0-9]{0,18})$/.test(epoch) ||
+    BigInt(epoch) > 9223372036854775807n ||
+    typeof input.type !== 'string' ||
+    !/^[A-Za-z0-9_.:-]{1,128}$/.test(input.type)
+  )
+    return undefined;
   return { ...input, rev, epoch, type: input.type };
 }
 
 export function authoringWitnessType(input: Pick<AuthoringWitnessInput, 'type' | 'kind'>): string | undefined {
-  if (input.type) return (input.type === 'content.asset' || input.type === 'activity.workspaceEntry') && input.kind ? `${input.type}:${input.kind}` : input.type;
+  if (input.type)
+    return (input.type === 'content.asset' || input.type === 'activity.workspaceEntry') && input.kind
+      ? `${input.type}:${input.kind}`
+      : input.type;
   return input.kind && Object.hasOwn(WITNESS_TYPE_BY_KIND, input.kind) ? WITNESS_TYPE_BY_KIND[input.kind] : undefined;
 }
 
@@ -86,8 +142,11 @@ export const authoringWitness = (input: AuthoringWitnessInput): NormalizedWitnes
   return type === undefined ? undefined : normalizeAuthoringWitness({ ...input, type });
 };
 
-export const authoringSourceUse = (witness: NormalizedWitness): KnowledgeSourceUse =>
-  ({ id: witness.id as FactId, rev: witness.rev as Revision, accessEpoch: witness.epoch as Tick });
+export const authoringSourceUse = (witness: NormalizedWitness): KnowledgeSourceUse => ({
+  id: witness.id as FactId,
+  rev: witness.rev as Revision,
+  accessEpoch: witness.epoch as Tick,
+});
 
 export function authoringEndpointKind(witness: NormalizedWitness): KnowledgeEndpointKind | undefined {
   if (witness.type === 'capture.source' && witness.kind === 'external') return 'note';
@@ -103,7 +162,9 @@ function collectWitnesses(context: TextbookAuthoringContextInput) {
     if (existing && type.includes(':') && !existing.type.includes(':')) values.set(key, { ...existing, type, ...compact({ kind }) });
   };
   const entries = [
-    ...[...(context.witnesses ?? []), ...(context.sourceSnippets ?? []), ...(context.snippets ?? [])].map(item => [item, authoringWitnessType(item)] as const),
+    ...[...(context.witnesses ?? []), ...(context.sourceSnippets ?? []), ...(context.snippets ?? [])].map(
+      item => [item, authoringWitnessType(item)] as const,
+    ),
     ...(context.concept ? [[context.concept, authoringWitnessType(context.concept) ?? 'content.asset:concept'] as const] : []),
   ].sort((a, b) => Number(b[0].rev !== undefined) - Number(a[0].rev !== undefined));
   for (const [item, type] of entries) {
@@ -125,27 +186,41 @@ function collectWitnesses(context: TextbookAuthoringContextInput) {
 function sectionBlocks(section: AuthoredTextbookSection, index: number): TextbookBlock[] {
   const prefix = `section-${index + 1}`;
   if (!SECTION_KINDS.has(section.kind)) invalid(`第 ${index + 1} 节类型无效。`);
-  const blocks: TextbookBlock[] = [textBlock(`${prefix}-heading`, clean(section.heading, '章节标题', 240)), textBlock(`${prefix}-body`, clean(section.body, '章节正文'))];
-  if (section.latex !== undefined) blocks.push({ id: `${prefix}-formula`, parentId: null, body: { kind: 'formula', latex: clean(section.latex, '公式', 4000) } });
+  const blocks: TextbookBlock[] = [
+    textBlock(`${prefix}-heading`, clean(section.heading, '章节标题', 240)),
+    textBlock(`${prefix}-body`, clean(section.body, '章节正文')),
+  ];
+  if (section.latex !== undefined)
+    blocks.push({ id: `${prefix}-formula`, parentId: null, body: { kind: 'formula', latex: clean(section.latex, '公式', 4000) } });
   const bullets = cleanList(section.bullets, '列表项', 64);
   if (bullets.length) {
     blocks.push(
       { id: `${prefix}-list`, parentId: null, body: { kind: 'list', order: 'bullet' } },
-      ...bullets.map((text, n): TextbookBlock => ({ id: `${prefix}-item-${n + 1}`, parentId: `${prefix}-list`, body: { kind: 'text', text } })),
+      ...bullets.map(
+        (text, n): TextbookBlock => ({ id: `${prefix}-item-${n + 1}`, parentId: `${prefix}-list`, body: { kind: 'text', text } }),
+      ),
     );
   }
   if (section.table !== undefined) {
-    if (!Array.isArray(section.table) || section.table.length > 64 || section.table.some(row => !Array.isArray(row) || row.length > 32)) invalid('表格行列无效。');
+    if (!Array.isArray(section.table) || section.table.length > 64 || section.table.some(row => !Array.isArray(row) || row.length > 32))
+      invalid('表格行列无效。');
     const width = Math.max(0, ...section.table.map(row => row.length));
     if (!width) invalid('表格至少需要一个单元格。');
-    blocks.push({ id: `${prefix}-table`, parentId: null, body: { kind: 'table', rows: section.table.map(row => [...row.map((c: string) => c.trim()), ...Array.from({ length: width - row.length }, () => '')]) } });
+    blocks.push({
+      id: `${prefix}-table`,
+      parentId: null,
+      body: {
+        kind: 'table',
+        rows: section.table.map(row => [...row.map((c: string) => c.trim()), ...Array.from({ length: width - row.length }, () => '')]),
+      },
+    });
   }
   return blocks;
 }
 
 function boundedBlocks(blocks: readonly TextbookBlock[]) {
   const [accepted, out, pending] = [new Set<string>(), [] as TextbookBlock[], new Set(blocks)];
-  for (let grown = true; grown && out.length < 64;) {
+  for (let grown = true; grown && out.length < 64; ) {
     grown = false;
     for (const block of pending) {
       if (out.length >= 64) break;
@@ -160,42 +235,84 @@ function boundedBlocks(blocks: readonly TextbookBlock[]) {
 }
 
 export async function buildAuthoredTextbookCommands(input: {
-  readonly requestId: string; readonly context: TextbookAuthoringContextInput;
-  readonly draft: AuthoredTextbookDraftInput; readonly purpose?: 'storage' | 'teaching';
+  readonly requestId: string;
+  readonly context: TextbookAuthoringContextInput;
+  readonly draft: AuthoredTextbookDraftInput;
+  readonly purpose?: 'storage' | 'teaching';
 }) {
   const requestId = clean(input.requestId, 'requestId', 128);
-  if (input.context.hasSufficientBasis === false || input.context.hasBasis === false) throw new TextbookAuthoringNotFoundError('没有足够的已授权依据。');
+  if (input.context.hasSufficientBasis === false || input.context.hasBasis === false)
+    throw new TextbookAuthoringNotFoundError('没有足够的已授权依据。');
   const witnesses = collectWitnesses(input.context);
   if (!witnesses.length) throw new TextbookAuthoringNotFoundError('没有可用的来源或概念见证。');
   const { draft, purpose = 'teaching' } = input;
-  if ((draft.mode !== 'full' && draft.mode !== 'cheatsheet') || (purpose !== 'storage' && purpose !== 'teaching')) invalid('教材模式或用途无效。');
+  if ((draft.mode !== 'full' && draft.mode !== 'cheatsheet') || (purpose !== 'storage' && purpose !== 'teaching'))
+    invalid('教材模式或用途无效。');
   if ((draft.sections === undefined) === (draft.blocks === undefined) && draft.summary === undefined) invalid('请提供教材正文或结构块。');
-  if (draft.sections !== undefined && (!Array.isArray(draft.sections) || !draft.sections.length || draft.sections.length > 64)) invalid('教材章节须为 1–64 节。');
-  const rawBlocks: TextbookBlock[] = draft.blocks !== undefined
-    ? (Array.isArray(draft.blocks) ? draft.blocks : invalid('教材块须为列表。'))
-    : [...(draft.summary?.trim() ? [textBlock('summary', clean(draft.summary, '摘要'))] : []), ...(draft.sections ?? []).flatMap(sectionBlocks)];
-  const concept = witnesses.find(w => authoringEndpointKind(w) === 'concept' && (input.context.concept?.id === w.id || input.context.conceptId === w.id));
-  const topicKey = input.context.conceptId ?? input.context.concept?.id ?? input.context.topic ?? input.context.conceptTitle ?? witnesses[0]!.id;
+  if (draft.sections !== undefined && (!Array.isArray(draft.sections) || !draft.sections.length || draft.sections.length > 64))
+    invalid('教材章节须为 1–64 节。');
+  const rawBlocks: TextbookBlock[] =
+    draft.blocks !== undefined
+      ? Array.isArray(draft.blocks)
+        ? draft.blocks
+        : invalid('教材块须为列表。')
+      : [
+          ...(draft.summary?.trim() ? [textBlock('summary', clean(draft.summary, '摘要'))] : []),
+          ...(draft.sections ?? []).flatMap(sectionBlocks),
+        ];
+  const concept = witnesses.find(
+    w => authoringEndpointKind(w) === 'concept' && (input.context.concept?.id === w.id || input.context.conceptId === w.id),
+  );
+  const topicKey =
+    input.context.conceptId ?? input.context.concept?.id ?? input.context.topic ?? input.context.conceptTitle ?? witnesses[0]!.id;
   const pageId = await contentStableId('content.authoredTextbookPage', requestId, draft.mode, concept?.id ?? clean(topicKey, '主题', 240));
   const basis = parseTextbookBasis(witnesses.map(w => ({ id: w.id, rev: w.rev, epoch: w.epoch, type: w.type.split(':')[0]! })));
-  const tags = [...new Set([draft.mode === 'cheatsheet' ? 'cheatsheet' : 'live-textbook', 'ai-authored', ...cleanList(draft.tags, '标签', 24).map(t => safeSlice(t, 120))])].slice(0, 24);
+  const tags = [
+    ...new Set([
+      draft.mode === 'cheatsheet' ? 'cheatsheet' : 'live-textbook',
+      'ai-authored',
+      ...cleanList(draft.tags, '标签', 24).map(t => safeSlice(t, 120)),
+    ]),
+  ].slice(0, 24);
   const title = clean(draft.title, '标题', 240);
   try {
     const page = parseTextbookPage({ title, blocks: boundedBlocks(rawBlocks), tags, basis });
     if (!page.blocks.length) invalid('教材至少需要一个有效块。');
-    const commands: TextbookCommand[] = [{ key: 'page', type: 'content.createTextbookPage', input: { id: pageId, clientEditSeq: 0, purpose: purpose === 'teaching' ? ['storage', 'teaching'] : ['storage'], page } }];
+    const commands: TextbookCommand[] = [
+      {
+        key: 'page',
+        type: 'content.createTextbookPage',
+        input: { id: pageId, clientEditSeq: 0, purpose: purpose === 'teaching' ? ['storage', 'teaching'] : ['storage'], page },
+      },
+    ];
     const pageUse = { id: pageId, rev: 1 as Revision, accessEpoch: '0' as Tick };
     const chapterEdge = async (key: string, kind: string, witness: NormalizedWitness, toKind: string): Promise<TextbookCommand> => {
-      const edgeId = await contentStableId('content.authoredTextbookEdge', pageId, kind, witness.id, ...(kind === 'derived_from' ? [String(witness.rev)] : []));
+      const edgeId = await contentStableId(
+        'content.authoredTextbookEdge',
+        pageId,
+        kind,
+        witness.id,
+        ...(kind === 'derived_from' ? [String(witness.rev)] : []),
+      );
       try {
         return {
-          key, type: 'content.createKnowledgeEdge',
+          key,
+          type: 'content.createKnowledgeEdge',
           input: parseEdgeWrite({
-            id: edgeId, purpose,
-            edge: { kind, from: { kind: 'chapter', sourceUse: pageUse }, to: { kind: toKind, sourceUse: authoringSourceUse(witness) }, sourceUses: [pageUse, authoringSourceUse(witness)], scope: title },
+            id: edgeId,
+            purpose,
+            edge: {
+              kind,
+              from: { kind: 'chapter', sourceUse: pageUse },
+              to: { kind: toKind, sourceUse: authoringSourceUse(witness) },
+              sourceUses: [pageUse, authoringSourceUse(witness)],
+              scope: title,
+            },
           }) as unknown as JsonObject,
         };
-      } catch (error) { return invalid('知识边草稿无效。', error); }
+      } catch (error) {
+        return invalid('知识边草稿无效。', error);
+      }
     };
     const explained = new Set<string>();
     const addConcept = async (keyName: string, witness: NormalizedWitness) => {
@@ -205,38 +322,82 @@ export async function buildAuthoredTextbookCommands(input: {
     if (concept) await addConcept('concept', concept);
     for (const w of witnesses) {
       if (explained.size >= 4) break;
-      if (input.context.conceptIds?.includes(w.id) && !explained.has(w.id) && authoringEndpointKind(w) === 'concept') await addConcept(`concept-${explained.size + 1}`, w);
+      if (input.context.conceptIds?.includes(w.id) && !explained.has(w.id) && authoringEndpointKind(w) === 'concept')
+        await addConcept(`concept-${explained.size + 1}`, w);
     }
-    const selected = new Set([...cleanList(draft.sourceIds, '来源引用', 128), ...(draft.sections ?? []).flatMap(s => cleanList(s.sourceIds, '章节来源引用', 128))]);
+    const selected = new Set([
+      ...cleanList(draft.sourceIds, '来源引用', 128),
+      ...(draft.sections ?? []).flatMap(s => cleanList(s.sourceIds, '章节来源引用', 128)),
+    ]);
     const orderedSources = [...witnesses.filter(w => selected.has(w.id)), ...witnesses.filter(w => !selected.has(w.id))]
-      .filter(w => !explained.has(w.id) && authoringEndpointKind(w)).slice(0, 8);
-    for (const [idx, w] of orderedSources.entries()) commands.push(await chapterEdge(`source-${idx + 1}`, 'derived_from', w, authoringEndpointKind(w)!));
-    return { summary: { id: pageId, title: page.title, mode: draft.mode, blockCount: page.blocks.length, basisCount: basis.length }, commands };
+      .filter(w => !explained.has(w.id) && authoringEndpointKind(w))
+      .slice(0, 8);
+    for (const [idx, w] of orderedSources.entries())
+      commands.push(await chapterEdge(`source-${idx + 1}`, 'derived_from', w, authoringEndpointKind(w)!));
+    return {
+      summary: { id: pageId, title: page.title, mode: draft.mode, blockCount: page.blocks.length, basisCount: basis.length },
+      commands,
+    };
   } catch (error) {
     if (error instanceof TextbookAuthoringValidationError) throw error;
     return invalid('教材草稿不符合事实契约。', error);
   }
 }
 
-export async function buildCompanionTextbookRevisionProposal(page: {
-  readonly id: FactId; readonly rev: Revision; readonly blocks: readonly TextbookBlock[];
-  readonly basis?: readonly TextbookBasis[]; readonly retiredBlockIds?: readonly string[];
-  readonly movedBlocks?: readonly { readonly blockId: string }[]; readonly archived?: true;
-}, update: CompanionTextbookRevisionInput) {
-  const addition = clean(update.proposedAddition ?? update.suggestedAddition ?? [update.title, update.summary].filter(Boolean).join('\n\n'), '建议补充内容');
+export async function buildCompanionTextbookRevisionProposal(
+  page: {
+    readonly id: FactId;
+    readonly rev: Revision;
+    readonly blocks: readonly TextbookBlock[];
+    readonly basis?: readonly TextbookBasis[];
+    readonly retiredBlockIds?: readonly string[];
+    readonly movedBlocks?: readonly { readonly blockId: string }[];
+    readonly archived?: true;
+  },
+  update: CompanionTextbookRevisionInput,
+) {
+  const addition = clean(
+    update.proposedAddition ?? update.suggestedAddition ?? [update.title, update.summary].filter(Boolean).join('\n\n'),
+    '建议补充内容',
+  );
   const changeSummary = clean(update.changeSummary ?? update.title ?? update.summary ?? update.rationale, '修订摘要', 1000);
   const used = new Set([...page.blocks.map(b => b.id), ...(page.retiredBlockIds ?? []), ...(page.movedBlocks ?? []).map(m => m.blockId)]);
   let [nonce, blockId] = [0, ''];
-  do { blockId = `companion-${(await contentStableId('content.textbookProposalBlock', page.id, String(page.rev), update.dedupKey ?? changeSummary, addition, String(nonce++))).slice(-24).toLowerCase()}`; } while (used.has(blockId));
+  do {
+    blockId = `companion-${(await contentStableId('content.textbookProposalBlock', page.id, String(page.rev), update.dedupKey ?? changeSummary, addition, String(nonce++))).slice(-24).toLowerCase()}`;
+  } while (used.has(blockId));
   const last = page.blocks.findLast(block => block.parentId === null);
   const edit = last
     ? { kind: 'insert_after' as const, blockId, afterId: last.id, body: { kind: 'text' as const, text: addition } }
     : { kind: 'insert' as const, blockId, parentId: null, beforeId: null, body: { kind: 'text' as const, text: addition } };
-  const addedBasis = dedupeBy((update.basis ?? []).map(authoringWitness).filter((w): w is NormalizedWitness => w !== undefined)
-    .map(w => ({ id: w.id as FactId, rev: w.rev as Revision, epoch: w.epoch, type: w.type.split(':')[0]! })), w => `${w.id}:${w.rev}`);
+  const addedBasis = dedupeBy(
+    (update.basis ?? [])
+      .map(authoringWitness)
+      .filter((w): w is NormalizedWitness => w !== undefined)
+      .map(w => ({ id: w.id as FactId, rev: w.rev as Revision, epoch: w.epoch, type: w.type.split(':')[0]! })),
+    w => `${w.id}:${w.rev}`,
+  );
   try {
-    const revInput = parseTextbookRevision({ id: page.id, expectedRev: page.rev, clientEditSeq: 0, edits: [edit], ...compact({ basis: addedBasis.length ? addedBasis : undefined }) });
-    applyTextbookEdit({ title: '', blocks: page.blocks, ...compact({ basis: page.basis, archived: page.archived, retiredBlockIds: page.retiredBlockIds }) }, revInput.edits[0]!);
-    return { key: update.dedupKey ?? `${page.id}:${page.rev}:${blockId}`, type: 'content.reviseTextbookPage' as const, actor: 'companion' as const, input: revInput as TextbookRevision, blockId, changeSummary };
-  } catch (error) { return invalid('教材修订提议无效。', error); }
+    const revInput = parseTextbookRevision({
+      id: page.id,
+      expectedRev: page.rev,
+      clientEditSeq: 0,
+      edits: [edit],
+      ...compact({ basis: addedBasis.length ? addedBasis : undefined }),
+    });
+    applyTextbookEdit(
+      { title: '', blocks: page.blocks, ...compact({ basis: page.basis, archived: page.archived, retiredBlockIds: page.retiredBlockIds }) },
+      revInput.edits[0]!,
+    );
+    return {
+      key: update.dedupKey ?? `${page.id}:${page.rev}:${blockId}`,
+      type: 'content.reviseTextbookPage' as const,
+      actor: 'companion' as const,
+      input: revInput as TextbookRevision,
+      blockId,
+      changeSummary,
+    };
+  } catch (error) {
+    return invalid('教材修订提议无效。', error);
+  }
 }

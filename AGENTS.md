@@ -5,7 +5,7 @@
 - `kernel/`：`@mangekyo/kernel` 内核（事实、推导、生效协议、统一总线、用途/擦除生命周期、耐久作业、PG18 迁移）
 - `modules/{capture,content,activity,learner,plan,companion}/`：6 个按事实所有权划分的纯领域模块（五构件）
 - `executors/{llm-transport,agent-platform,connectors,teaching,temporal,python-deriver,code-sandbox,document-extraction,memory-engine}/`：执行器与平台基础设施（`python-deriver/` 永久纯 Python stdlib、零 GPU/网络/重依赖；本仓库不含离线 `research/gpu-lab/`）
-- `runtime/{host-core,knowledge,research,classroom-workbook,companion}/`：5 域无环薄宿主装配层（HTTP/SSE 与跨命令副作用编排）
+- `runtime/host/`：`@mangekyo/runtime-host` 统一薄宿主装配包（按 `core / knowledge / research / classroom-workbook / companion` 五子目录分层装配，HTTP/SSE 与跨命令副作用编排，入口 `runtime/host/server.ts`）
 - `surfaces/{shared,web}/`：Material 3 Expressive 响应式 Web（5 个独立顶级地方：**今天 / 课堂 / 同伴 / 材料 / 我** + 随处**交入**）
 
 ## 权威文档（冲突时自上而下裁决）
@@ -23,6 +23,6 @@
 ## Anti-Goodhart Gate v2 必跑门禁（提交前全绿）
 - `pnpm check:contracts`：校验 `.swarm-contracts/FROZEN.sha256` 冻结跨包契约
 - `pnpm build:kernel && pnpm typecheck`：内核构建 + 全仓与 Web 类型检查
-- `pnpm check:structure`：导入方向、运行时全局禁令、反压行、6 项语义棘轮、Shrink-Only 行数上限（唯一基线在 `scripts/ratchet-baselines.json`，重构减重后跑 `pnpm ratchet:down`）与 AST `no-orphan-wiring` 可达性审计
+- `pnpm check:structure`：导入方向、运行时全局禁令、全层反压行（含 `surfaces/web`）、7 项语义棘轮（含 `overlongCodeLines` 反水平压缩）、Shrink-Only 行数上限（唯一基线在 `scripts/ratchet-baselines.json`，重构减重后跑 `pnpm ratchet:down`）与 AST `no-orphan-wiring` 可达性审计
 - `pnpm check:test-budget`：跨语言测试健康度报告（`test-health-report`，按层统计测试占比并检查 `surfaces/web` 交互测试覆盖）
 - `pnpm test:boundary && pnpm test`（涉及锁/并发/迁移改动加跑真实 PostgreSQL `pnpm test:pg`）

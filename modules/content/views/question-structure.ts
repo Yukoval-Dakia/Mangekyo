@@ -12,32 +12,100 @@ const texTail = new RegExp('\\\\\\\\(?=[A-Za-z()\\[\\]])', 'g');
 export type StructuredTextBlock = { readonly kind: 'text'; readonly text: string; readonly id: string };
 export type StructuredFormulaBlock = { readonly kind: 'formula'; readonly latex: string; readonly id: string };
 export type StructuredTableBlock = { readonly kind: 'table'; readonly rows: readonly (readonly string[])[]; readonly id: string };
-export type StructuredImageBlock = { readonly kind: 'image'; readonly alt: string; readonly id: string; readonly question?: { readonly id: string; readonly rev: number } };
+export type StructuredImageBlock = {
+  readonly kind: 'image';
+  readonly alt: string;
+  readonly id: string;
+  readonly question?: { readonly id: string; readonly rev: number };
+};
 export type StructuredInteractionBlock = { readonly kind: 'interaction'; readonly view: JsonObject; readonly id: string };
-export type StructuredListBlock = { readonly kind: 'list'; readonly order: 'bullet' | 'number'; readonly items: readonly StructuredBlock[]; readonly id: string };
+export type StructuredListBlock = {
+  readonly kind: 'list';
+  readonly order: 'bullet' | 'number';
+  readonly items: readonly StructuredBlock[];
+  readonly id: string;
+};
 export type StructuredReferenceBlock = { readonly kind: 'reference'; readonly role: 'question' | 'work' | 'citation'; readonly id: string };
-export type StructuredParagraph = { readonly number: number; readonly text: string; readonly anchor: string; readonly sentences: readonly { readonly anchor: string; readonly text: string }[] };
+export type StructuredParagraph = {
+  readonly number: number;
+  readonly text: string;
+  readonly anchor: string;
+  readonly sentences: readonly { readonly anchor: string; readonly text: string }[];
+};
 export type StructuredMaterialSource = { readonly id: string; readonly rev: number; readonly type: string };
-export type StructuredSharedMaterialBlock = { readonly kind: 'sharedMaterial'; readonly id: string; readonly title: string | null; readonly paragraphs: readonly StructuredParagraph[]; readonly source: StructuredMaterialSource | null };
+export type StructuredSharedMaterialBlock = {
+  readonly kind: 'sharedMaterial';
+  readonly id: string;
+  readonly title: string | null;
+  readonly paragraphs: readonly StructuredParagraph[];
+  readonly source: StructuredMaterialSource | null;
+};
 export type StructuredBlock =
-  | StructuredTextBlock | StructuredFormulaBlock | StructuredTableBlock | StructuredImageBlock
-  | StructuredInteractionBlock | StructuredListBlock | StructuredReferenceBlock;
-export type StructuredPart = { readonly id: string; readonly rev: number; readonly label: string; readonly order: number; readonly title: string; readonly prompt: string; readonly blocks: readonly StructuredBlock[]; readonly status?: string };
-export type QuestionStructure = { readonly version: typeof questionStructureVersion; readonly title: string; readonly prompt: string; readonly blocks: readonly StructuredBlock[]; readonly sharedMaterial: StructuredSharedMaterialBlock | null; readonly parts: readonly StructuredPart[] };
-export type SharedMaterialPiece = { readonly blockId: string; readonly text: string; readonly title?: string | undefined; readonly source?: StructuredMaterialSource | undefined };
+  | StructuredTextBlock
+  | StructuredFormulaBlock
+  | StructuredTableBlock
+  | StructuredImageBlock
+  | StructuredInteractionBlock
+  | StructuredListBlock
+  | StructuredReferenceBlock;
+export type StructuredPart = {
+  readonly id: string;
+  readonly rev: number;
+  readonly label: string;
+  readonly order: number;
+  readonly title: string;
+  readonly prompt: string;
+  readonly blocks: readonly StructuredBlock[];
+  readonly status?: string;
+};
+export type QuestionStructure = {
+  readonly version: typeof questionStructureVersion;
+  readonly title: string;
+  readonly prompt: string;
+  readonly blocks: readonly StructuredBlock[];
+  readonly sharedMaterial: StructuredSharedMaterialBlock | null;
+  readonly parts: readonly StructuredPart[];
+};
+export type SharedMaterialPiece = {
+  readonly blockId: string;
+  readonly text: string;
+  readonly title?: string | undefined;
+  readonly source?: StructuredMaterialSource | undefined;
+};
 export type StructureMaterialInput =
   | { readonly kind: 'asset'; readonly asset: QuestionAsset; readonly title: string | null }
   | { readonly kind: 'pieces'; readonly pieces: readonly SharedMaterialPiece[] };
-export type StructurePartInput = { readonly id: string; readonly rev: number; readonly order: number; readonly label: string; readonly title: string; readonly asset: QuestionAsset; readonly status?: string | undefined };
-export type BuildQuestionStructureInput = { readonly asset: QuestionAsset; readonly blocks?: readonly StructuredBlock[]; readonly material?: StructureMaterialInput | undefined; readonly parts?: readonly StructurePartInput[] | undefined };
+export type StructurePartInput = {
+  readonly id: string;
+  readonly rev: number;
+  readonly order: number;
+  readonly label: string;
+  readonly title: string;
+  readonly asset: QuestionAsset;
+  readonly status?: string | undefined;
+};
+export type BuildQuestionStructureInput = {
+  readonly asset: QuestionAsset;
+  readonly blocks?: readonly StructuredBlock[];
+  readonly material?: StructureMaterialInput | undefined;
+  readonly parts?: readonly StructurePartInput[] | undefined;
+};
 export type StructureBankRow = {
-  readonly id: string; readonly rev: Revision; readonly title: string; readonly prompt: string; readonly status: string;
+  readonly id: string;
+  readonly rev: Revision;
+  readonly title: string;
+  readonly prompt: string;
+  readonly status: string;
   readonly structure: QuestionStructure | null;
   readonly partOf: { readonly id: string; readonly rev: Revision; readonly order: number } | null;
   readonly sharedMaterialParent: { readonly id: string; readonly rev: Revision } | null;
 };
 export type StructureBankGroup = { readonly key: string; readonly parent: StructureBankRow; readonly parts: readonly StructureBankRow[] };
-export type GroupQuestionBankResult = { readonly rows: readonly StructureBankRow[]; readonly groups: readonly StructureBankGroup[]; readonly groupedIds: ReadonlySet<string> };
+export type GroupQuestionBankResult = {
+  readonly rows: readonly StructureBankRow[];
+  readonly groups: readonly StructureBankGroup[];
+  readonly groupedIds: ReadonlySet<string>;
+};
 
 export const normalizeStoredText = (text: string): string => text.replace(texTail, '\\');
 export const normalizeStoredLatex = (latex: string): string => normalizeStoredText(latex).trim();
@@ -48,16 +116,26 @@ export const partOrderFromScope = (scope: string): number | null => {
 };
 
 export const anchorSentences = (paragraphAnchor: string, text: string): readonly { readonly anchor: string; readonly text: string }[] =>
-  text.split(sentenceDelimiter).filter(Boolean).map((piece, i) => ({ anchor: `${paragraphAnchor}s${i + 1}`, text: piece }));
+  text
+    .split(sentenceDelimiter)
+    .filter(Boolean)
+    .map((piece, i) => ({ anchor: `${paragraphAnchor}s${i + 1}`, text: piece }));
 
-const makeParagraph = (number: number, text: string, sentences?: readonly { readonly anchor: string; readonly text: string }[]): StructuredParagraph => {
+const makeParagraph = (
+  number: number,
+  text: string,
+  sentences?: readonly { readonly anchor: string; readonly text: string }[],
+): StructuredParagraph => {
   const anchor = `p${String(number).padStart(2, '0')}`;
   return { number, text, anchor, sentences: sentences ?? anchorSentences(anchor, text) };
 };
 
 export const numberParagraphs = (text: string): readonly StructuredParagraph[] =>
-  normalizeStoredText(text).replace(/\r\n?/g, '\n').split(/\n{2,}/)
-    .map(piece => piece.replace(/\s*\n\s*/g, '').trim()).filter(Boolean)
+  normalizeStoredText(text)
+    .replace(/\r\n?/g, '\n')
+    .split(/\n{2,}/)
+    .map(piece => piece.replace(/\s*\n\s*/g, '').trim())
+    .filter(Boolean)
     .map((body, i) => makeParagraph(i + 1, body));
 
 function groupBlocksByParent(blocks: readonly Block[], rootId?: string) {
@@ -68,8 +146,7 @@ function groupBlocksByParent(blocks: readonly Block[], rootId?: string) {
 
 export function orderedBlocks(asset: QuestionAsset): readonly Block[] {
   const byParent = groupBlocksByParent(asset.blocks);
-  const walk = (parentId: string | null): Block[] =>
-    (byParent.get(parentId) ?? []).flatMap(block => [block, ...walk(block.id)]);
+  const walk = (parentId: string | null): Block[] => (byParent.get(parentId) ?? []).flatMap(block => [block, ...walk(block.id)]);
   const out = walk(null);
   return out.length === asset.blocks.length ? out : asset.blocks;
 }
@@ -113,27 +190,42 @@ function structuredBlock({ id, body }: Block): StructuredBlock | null {
 }
 
 export function structuredBlocks(
-  asset: QuestionAsset, checked?: ReadonlyMap<string, StructuredImageBlock | StructuredInteractionBlock>,
+  asset: QuestionAsset,
+  checked?: ReadonlyMap<string, StructuredImageBlock | StructuredInteractionBlock>,
 ): readonly StructuredBlock[] {
   const byParent = groupBlocksByParent(publicQuestionBlocks(asset), asset.promptBlockId);
-  const children = (parent: string | null): StructuredBlock[] => (byParent.get(parent) ?? []).flatMap(block => {
-    const items = children(block.id);
-    if (block.body.kind === 'list') return items.length ? [{ kind: 'list', id: block.id, order: block.body.order, items }] : [];
-    const projected = block.id === asset.promptBlockId ? null : (checked?.get(block.id) ?? structuredBlock(block));
-    return projected ? [projected, ...items] : items;
-  });
+  const children = (parent: string | null): StructuredBlock[] =>
+    (byParent.get(parent) ?? []).flatMap(block => {
+      const items = children(block.id);
+      if (block.body.kind === 'list') return items.length ? [{ kind: 'list', id: block.id, order: block.body.order, items }] : [];
+      const projected = block.id === asset.promptBlockId ? null : (checked?.get(block.id) ?? structuredBlock(block));
+      return projected ? [projected, ...items] : items;
+    });
   return children(null);
 }
 
 export function buildQuestionStructure(input: BuildQuestionStructureInput): QuestionStructure {
   const { asset } = input;
-  const parts: StructuredPart[] = [...(input.parts ?? [])].sort((a, b) => a.order - b.order).slice(0, maxParts).map(p => ({
-    id: p.id, rev: p.rev, label: p.label, order: p.order, title: normalizeStoredText(p.title),
-    prompt: promptOf(p.asset), blocks: structuredBlocks(p.asset), ...compact({ status: p.status || undefined }),
-  }));
+  const parts: StructuredPart[] = [...(input.parts ?? [])]
+    .sort((a, b) => a.order - b.order)
+    .slice(0, maxParts)
+    .map(p => ({
+      id: p.id,
+      rev: p.rev,
+      label: p.label,
+      order: p.order,
+      title: normalizeStoredText(p.title),
+      prompt: promptOf(p.asset),
+      blocks: structuredBlocks(p.asset),
+      ...compact({ status: p.status || undefined }),
+    }));
   return {
-    version: questionStructureVersion, title: normalizeStoredText(asset.title), prompt: promptOf(asset),
-    blocks: input.blocks ?? structuredBlocks(asset), sharedMaterial: input.material ? projectSharedMaterialBlock(input.material) : null, parts,
+    version: questionStructureVersion,
+    title: normalizeStoredText(asset.title),
+    prompt: promptOf(asset),
+    blocks: input.blocks ?? structuredBlocks(asset),
+    sharedMaterial: input.material ? projectSharedMaterialBlock(input.material) : null,
+    parts,
   };
 }
 
@@ -148,8 +240,10 @@ export function groupQuestionBank(rows: readonly StructureBankRow[]): GroupQuest
     pushMapValue(partsByParent, parent.id, row);
   }
   const [groups, groupedIds, kept] = [[] as StructureBankGroup[], new Set<string>(), [] as StructureBankRow[]];
-  const orderOf = (row: StructureBankRow) => row.partOf && row.partOf.order < Number.MAX_SAFE_INTEGER
-    ? row.partOf.order : Number(partNumber.exec(row.prompt)?.[1] ?? Number.MAX_SAFE_INTEGER);
+  const orderOf = (row: StructureBankRow) =>
+    row.partOf && row.partOf.order < Number.MAX_SAFE_INTEGER
+      ? row.partOf.order
+      : Number(partNumber.exec(row.prompt)?.[1] ?? Number.MAX_SAFE_INTEGER);
   for (const row of rows) {
     const parts = partsByParent.get(row.id);
     if (!parts?.length) {
@@ -161,13 +255,21 @@ export function groupQuestionBank(rows: readonly StructureBankRow[]): GroupQuest
     for (const item of [row, ...parts]) groupedIds.add(item.id);
     kept.push({
       ...row,
-      structure: row.structure ? {
-        ...row.structure,
-        parts: parts.map((p, i) => ({
-          id: p.id, rev: p.rev, order: i + 1, label: partLabel(p.prompt, i + 1),
-          title: p.title, prompt: p.prompt, blocks: p.structure?.blocks ?? [], ...compact({ status: p.status || undefined }),
-        })),
-      } : null,
+      structure: row.structure
+        ? {
+            ...row.structure,
+            parts: parts.map((p, i) => ({
+              id: p.id,
+              rev: p.rev,
+              order: i + 1,
+              label: partLabel(p.prompt, i + 1),
+              title: p.title,
+              prompt: p.prompt,
+              blocks: p.structure?.blocks ?? [],
+              ...compact({ status: p.status || undefined }),
+            })),
+          }
+        : null,
     });
   }
   return { rows: kept, groups, groupedIds };

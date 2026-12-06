@@ -6,17 +6,24 @@ export type CampaignPhase = 'steady' | 'sprint' | 'decompress';
 export type MicroTimeBucket = '3min' | '15min' | '45min+';
 export type MicroInputMode = 'one_hand' | 'any';
 export type CampaignStateInput = {
-  readonly now: string; readonly timeZone?: string; readonly rules?: readonly PlanRule[];
+  readonly now: string;
+  readonly timeZone?: string;
+  readonly rules?: readonly PlanRule[];
   readonly deadlines?: readonly { readonly ref: string; readonly at: string; readonly title?: string }[];
   readonly goals?: readonly { readonly id: string; readonly text: string | null; readonly status: GoalStatus }[];
   readonly manualOverride?: CampaignPhase | 'recovery' | null;
-  readonly sprintWindowDays?: number; readonly decompressWindowDays?: number;
+  readonly sprintWindowDays?: number;
+  readonly decompressWindowDays?: number;
 };
 export type CampaignStateView = {
-  readonly phase: CampaignPhase; readonly source: 'manual' | 'rule' | 'deadline' | 'default';
-  readonly label: string; readonly description: string;
-  readonly daysToExam: number | null; readonly daysSinceExam: number | null;
-  readonly activeExamRef?: string; readonly activeExamDate?: string;
+  readonly phase: CampaignPhase;
+  readonly source: 'manual' | 'rule' | 'deadline' | 'default';
+  readonly label: string;
+  readonly description: string;
+  readonly daysToExam: number | null;
+  readonly daysSinceExam: number | null;
+  readonly activeExamRef?: string;
+  readonly activeExamDate?: string;
   readonly policy: {
     readonly maxNewLoad: 'normal' | 'restricted' | 'paused';
     readonly focusKinds: readonly string[];
@@ -25,36 +32,78 @@ export type CampaignStateView = {
   };
 };
 export type MicroActivityCandidate = {
-  readonly id: string; readonly minutes: number; readonly input?: 'tap' | 'voice' | 'write';
-  readonly oneHandFriendly?: boolean; readonly kind?: string; readonly title?: string;
+  readonly id: string;
+  readonly minutes: number;
+  readonly input?: 'tap' | 'voice' | 'write';
+  readonly oneHandFriendly?: boolean;
+  readonly kind?: string;
+  readonly title?: string;
 };
 export type PostExamReturnReceipt = {
-  readonly materialId: string; readonly returnedAt: string; readonly subject?: string | null;
-  readonly teachingAuthorized: boolean; readonly originalHref: string;
+  readonly materialId: string;
+  readonly returnedAt: string;
+  readonly subject?: string | null;
+  readonly teachingAuthorized: boolean;
+  readonly originalHref: string;
 };
 export type PostExamAutopsyInput = {
-  readonly now: string; readonly timeZone?: string;
+  readonly now: string;
+  readonly timeZone?: string;
   readonly examDates: readonly { readonly date: string; readonly ref: string }[];
   readonly receipts: readonly PostExamReturnReceipt[];
   readonly corrections?: readonly { readonly materialId: string; readonly title: string; readonly href: string }[];
 };
 export type PostExamAutopsy = {
-  readonly state: 'none' | 'window' | 'archived'; readonly examRef: string | null; readonly examDate: string | null;
-  readonly firstReturnedAt: string | null; readonly latestReturnedAt: string | null; readonly windowEndsAt: string | null;
-  readonly returnedCount: number; readonly exposure: 'none' | 'consented'; readonly originalHref: string | null;
+  readonly state: 'none' | 'window' | 'archived';
+  readonly examRef: string | null;
+  readonly examDate: string | null;
+  readonly firstReturnedAt: string | null;
+  readonly latestReturnedAt: string | null;
+  readonly windowEndsAt: string | null;
+  readonly returnedCount: number;
+  readonly exposure: 'none' | 'consented';
+  readonly originalHref: string | null;
   readonly correction: { readonly title: string; readonly href: string } | null;
 };
 
 type ExamDate = { readonly date: string; readonly ref: string; readonly priority: number };
 
 const PHASE_META: Readonly<Record<CampaignPhase, { label: string; description: string; policy: CampaignStateView['policy'] }>> = {
-  steady: { label: '日常稳步', description: '按当前节奏推进，保留适量新内容与巩固练习。', policy: { maxNewLoad: 'normal', focusKinds: ['review', 'practice', 'lesson'], suppressHeavyNewTasks: false, prioritizeCheatsheetAndArchetypes: false } },
-  sprint: { label: '考前冲刺', description: '聚焦考试范围内的高频母题、急救卡与限时模拟，收紧新增负荷。', policy: { maxNewLoad: 'restricted', focusKinds: ['archetype', 'first-aid', 'timed'], suppressHeavyNewTasks: false, prioritizeCheatsheetAndArchetypes: true } },
-  decompress: { label: '考后复盘减压', description: '先复盘预料内与意外失分，暂缓高负荷新任务，恢复稳定节奏。', policy: { maxNewLoad: 'paused', focusKinds: ['recovery', 'review', 'reflection'], suppressHeavyNewTasks: true, prioritizeCheatsheetAndArchetypes: false } },
+  steady: {
+    label: '日常稳步',
+    description: '按当前节奏推进，保留适量新内容与巩固练习。',
+    policy: {
+      maxNewLoad: 'normal',
+      focusKinds: ['review', 'practice', 'lesson'],
+      suppressHeavyNewTasks: false,
+      prioritizeCheatsheetAndArchetypes: false,
+    },
+  },
+  sprint: {
+    label: '考前冲刺',
+    description: '聚焦考试范围内的高频母题、急救卡与限时模拟，收紧新增负荷。',
+    policy: {
+      maxNewLoad: 'restricted',
+      focusKinds: ['archetype', 'first-aid', 'timed'],
+      suppressHeavyNewTasks: false,
+      prioritizeCheatsheetAndArchetypes: true,
+    },
+  },
+  decompress: {
+    label: '考后复盘减压',
+    description: '先复盘预料内与意外失分，暂缓高负荷新任务，恢复稳定节奏。',
+    policy: {
+      maxNewLoad: 'paused',
+      focusKinds: ['recovery', 'review', 'reflection'],
+      suppressHeavyNewTasks: true,
+      prioritizeCheatsheetAndArchetypes: false,
+    },
+  },
 };
 const HEAVY_KINDS = new Set(['exam', 'simulation', 'mock', 'timed', 'lesson', 'practice', 'drill']);
 const phaseOf = (value: Campaign | CampaignPhase): CampaignPhase => (value === 'recovery' ? 'decompress' : value);
-const windowDays = (value: number | undefined, fallback: number) => (value !== undefined && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : fallback);
+const windowDays = (value: number | undefined, fallback: number) =>
+  value !== undefined && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : fallback;
 
 export const isOneHandAllowed = (item: Pick<MicroActivityCandidate, 'oneHandFriendly' | 'input'>) =>
   item.oneHandFriendly !== false && (item.oneHandFriendly === true || item.input === 'tap' || item.input === 'voice');
@@ -65,9 +114,11 @@ function examDates(input: CampaignStateInput, timeZone: string): ExamDate[] {
   const byDate = new Map<string, ExamDate>();
   const add = (entry: ExamDate) => {
     const prev = byDate.get(entry.date);
-    if (!prev || entry.priority > prev.priority || (entry.priority === prev.priority && entry.ref < prev.ref)) byDate.set(entry.date, entry);
+    if (!prev || entry.priority > prev.priority || (entry.priority === prev.priority && entry.ref < prev.ref))
+      byDate.set(entry.date, entry);
   };
-  for (const r of input.rules ?? []) if (r.kind === 'exam' && isValidIsoDay(r.date)) add({ date: r.date, ref: `exam:${r.date}`, priority: 3 });
+  for (const r of input.rules ?? [])
+    if (r.kind === 'exam' && isValidIsoDay(r.date)) add({ date: r.date, ref: `exam:${r.date}`, priority: 3 });
   for (const d of input.deadlines ?? []) {
     const date = localDay(d.at, timeZone);
     if (date) add({ date, ref: trimmedStr(d.ref) || `deadline:${date}`, priority: 2 });
@@ -106,9 +157,13 @@ export function resolveCampaignState(input: CampaignStateInput): CampaignStateVi
     source = 'deadline';
   }
 
-  const active = phase === 'sprint' ? upcoming : phase === 'decompress' ? previous : upcoming ?? previous;
+  const active = phase === 'sprint' ? upcoming : phase === 'decompress' ? previous : (upcoming ?? previous);
   return {
-    phase, source, ...PHASE_META[phase], daysToExam, daysSinceExam,
+    phase,
+    source,
+    ...PHASE_META[phase],
+    daysToExam,
+    daysSinceExam,
     ...(active ? { activeExamRef: active.ref, activeExamDate: active.date } : {}),
   };
 }
@@ -116,10 +171,24 @@ export function resolveCampaignState(input: CampaignStateInput): CampaignStateVi
 export function projectPostExamAutopsy(input: PostExamAutopsyInput): PostExamAutopsy {
   const timeZone = safeTimeZone(input.timeZone, 'Asia/Shanghai');
   const today = localDay(input.now, timeZone);
-  const none: PostExamAutopsy = { state: 'none', examRef: null, examDate: null, firstReturnedAt: null, latestReturnedAt: null, windowEndsAt: null, returnedCount: 0, exposure: 'none', originalHref: null, correction: null };
+  const none: PostExamAutopsy = {
+    state: 'none',
+    examRef: null,
+    examDate: null,
+    firstReturnedAt: null,
+    latestReturnedAt: null,
+    windowEndsAt: null,
+    returnedCount: 0,
+    exposure: 'none',
+    originalHref: null,
+    correction: null,
+  };
   if (!today || !input.receipts.length || !input.examDates.length) return none;
   const nowMs = Date.parse(input.now);
-  const rows = input.receipts.map(r => ({ ...r, ms: Date.parse(r.returnedAt) })).filter(r => Number.isFinite(r.ms) && r.ms <= nowMs).sort((a, b) => a.ms - b.ms);
+  const rows = input.receipts
+    .map(r => ({ ...r, ms: Date.parse(r.returnedAt) }))
+    .filter(r => Number.isFinite(r.ms) && r.ms <= nowMs)
+    .sort((a, b) => a.ms - b.ms);
   if (!rows.length) return none;
   const exams = input.examDates.filter(e => isValidIsoDay(e.date) && e.date <= today).sort((a, b) => b.date.localeCompare(a.date));
   const grouped = rows.flatMap(row => {
@@ -134,12 +203,18 @@ export function projectPostExamAutopsy(input: PostExamAutopsyInput): PostExamAut
   const latest = inGroup.at(-1)!;
   const windowEndsMs = latest.ms + 48 * 3_600_000;
   const inWindow = nowMs <= windowEndsMs;
-  const correction = latest.teachingAuthorized && inWindow ? input.corrections?.find(r => r.materialId === latest.materialId) ?? null : null;
+  const correction =
+    latest.teachingAuthorized && inWindow ? (input.corrections?.find(r => r.materialId === latest.materialId) ?? null) : null;
   return {
-    state: inWindow ? 'window' : 'archived', examRef: exam.ref, examDate: exam.date,
-    firstReturnedAt: new Date(first.ms).toISOString(), latestReturnedAt: new Date(latest.ms).toISOString(),
-    windowEndsAt: new Date(windowEndsMs).toISOString(), returnedCount: inGroup.length,
-    exposure: latest.teachingAuthorized ? 'consented' : 'none', originalHref: latest.originalHref,
+    state: inWindow ? 'window' : 'archived',
+    examRef: exam.ref,
+    examDate: exam.date,
+    firstReturnedAt: new Date(first.ms).toISOString(),
+    latestReturnedAt: new Date(latest.ms).toISOString(),
+    windowEndsAt: new Date(windowEndsMs).toISOString(),
+    returnedCount: inGroup.length,
+    exposure: latest.teachingAuthorized ? 'consented' : 'none',
+    originalHref: latest.originalHref,
     correction: correction && { title: correction.title, href: correction.href },
   };
 }
@@ -152,22 +227,24 @@ export function filterMicroActivities<T extends MicroActivityCandidate>(
   const filteredOut: { id: string; reason: 'over_duration' | 'requires_writing' | 'paused_by_decompress'; reasonLabel: string }[] = [];
   const admitted: T[] = [];
   for (const c of candidates) {
-    const reason = !Number.isFinite(c.minutes) || c.minutes <= 0
-      ? { reason: 'over_duration' as const, reasonLabel: '时长无效' }
-      : filter.bucket === '45min+' && c.minutes < 45
-        ? { reason: 'over_duration' as const, reasonLabel: '不足 45 分钟长时段' }
-        : filter.inputMode === 'one_hand' && !isOneHandAllowed(c)
-          ? { reason: 'requires_writing' as const, reasonLabel: '需手写或完整输入' }
-          : c.minutes > limit
-            ? { reason: 'over_duration' as const, reasonLabel: '超出当前碎片时长' }
-            : filter.campaignPhase === 'decompress' && isHeavyForDecompress(c)
-              ? { reason: 'paused_by_decompress' as const, reasonLabel: '考后减压期暂缓高负荷新任务' }
-              : undefined;
+    const reason =
+      !Number.isFinite(c.minutes) || c.minutes <= 0
+        ? { reason: 'over_duration' as const, reasonLabel: '时长无效' }
+        : filter.bucket === '45min+' && c.minutes < 45
+          ? { reason: 'over_duration' as const, reasonLabel: '不足 45 分钟长时段' }
+          : filter.inputMode === 'one_hand' && !isOneHandAllowed(c)
+            ? { reason: 'requires_writing' as const, reasonLabel: '需手写或完整输入' }
+            : c.minutes > limit
+              ? { reason: 'over_duration' as const, reasonLabel: '超出当前碎片时长' }
+              : filter.campaignPhase === 'decompress' && isHeavyForDecompress(c)
+                ? { reason: 'paused_by_decompress' as const, reasonLabel: '考后减压期暂缓高负荷新任务' }
+                : undefined;
     if (reason) filteredOut.push({ id: c.id, ...reason });
     else admitted.push(c);
   }
   return {
-    admitted, filteredOut,
+    admitted,
+    filteredOut,
     bucketLabel: filter.bucket === '3min' ? '3 分钟碎片' : filter.bucket === '15min' ? '15 分钟碎片' : '45 分钟以上',
     inputModeLabel: filter.inputMode === 'one_hand' ? '单手点选/口述' : '不限输入方式',
   };

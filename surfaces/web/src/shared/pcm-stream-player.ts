@@ -23,8 +23,9 @@ class PcmQueue {
 
   render(output: Float32Array, sampleRate: number) {
     if (!this.ready) this.ready = this.count >= prebuffer || this.done;
-    const step = this.rate * inputRate / sampleRate;
-    let rendered = 0, consumed = 0;
+    const step = (this.rate * inputRate) / sampleRate;
+    let rendered = 0,
+      consumed = 0;
     while (this.ready && (this.count > Math.ceil(step) || (this.done && this.count > 0)) && rendered < output.length) {
       const a = this.samples[this.head]!;
       const b = this.count > 1 ? this.samples[(this.head + 1) % capacity]! : a;
@@ -43,39 +44,42 @@ class PcmQueue {
 
 type PcmMessage = { pcm: ArrayBuffer } | { done: true } | { rate: number };
 type PcmProgress = { consumed: number; played: boolean; ended: boolean };
-declare const AudioWorkletProcessor: { new(): { port: MessagePort } };
+declare const AudioWorkletProcessor: { new (): { port: MessagePort } };
 declare const sampleRate: number;
 declare function registerProcessor(name: string, processor: typeof AudioWorkletProcessor): void;
 
 // The same source is bundled as a separate same-origin module for the worklet.
 if (typeof AudioWorkletProcessor !== 'undefined' && typeof registerProcessor === 'function') {
-  registerProcessor('mangekyo-pcm', class extends AudioWorkletProcessor {
-    private queue = new PcmQueue();
-    private consumed = 0;
-    private played = false;
+  registerProcessor(
+    'mangekyo-pcm',
+    class extends AudioWorkletProcessor {
+      private queue = new PcmQueue();
+      private consumed = 0;
+      private played = false;
 
-    constructor() {
-      super();
-      this.port.onmessage = ({ data }: MessageEvent<PcmMessage>) => {
-        if ('pcm' in data) this.queue.push(data.pcm);
-        else if ('rate' in data) this.queue.rate = data.rate;
-        else this.queue.done = true;
-      };
-    }
-
-    process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
-      const channel = outputs[0]?.[0];
-      if (!channel) return true;
-      const { consumed, rendered, ended } = this.queue.render(channel, sampleRate);
-      this.consumed += consumed;
-      if (this.consumed >= 480 || (!this.played && rendered > 0) || ended) {
-        this.played ||= rendered > 0;
-        this.port.postMessage({ consumed: this.consumed, played: this.played, ended } satisfies PcmProgress);
-        this.consumed = 0;
+      constructor() {
+        super();
+        this.port.onmessage = ({ data }: MessageEvent<PcmMessage>) => {
+          if ('pcm' in data) this.queue.push(data.pcm);
+          else if ('rate' in data) this.queue.rate = data.rate;
+          else this.queue.done = true;
+        };
       }
-      return !ended;
-    }
-  });
+
+      process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
+        const channel = outputs[0]?.[0];
+        if (!channel) return true;
+        const { consumed, rendered, ended } = this.queue.render(channel, sampleRate);
+        this.consumed += consumed;
+        if (this.consumed >= 480 || (!this.played && rendered > 0) || ended) {
+          this.played ||= rendered > 0;
+          this.port.postMessage({ consumed: this.consumed, played: this.played, ended } satisfies PcmProgress);
+          this.consumed = 0;
+        }
+        return !ended;
+      }
+    },
+  );
 }
 
 function bufferOutput(context: AudioContext, gain: GainNode, progress: (update: PcmProgress) => void) {
@@ -114,7 +118,11 @@ function bufferOutput(context: AudioContext, gain: GainNode, progress: (update: 
     },
     close() {
       clearInterval(timer);
-      for (const source of sources) { source.onended = null; source.stop(); source.disconnect(); }
+      for (const source of sources) {
+        source.onended = null;
+        source.stop();
+        source.disconnect();
+      }
       sources.clear();
     },
   };
@@ -143,7 +151,10 @@ export async function openPcmPlayer(context: AudioContext, module: Promise<void>
     node.connect(gain);
     output = {
       send: (message: PcmMessage) => node.port.postMessage(message, 'pcm' in message ? [message.pcm] : []),
-      close: () => { node.port.close(); node.disconnect(); },
+      close: () => {
+        node.port.close();
+        node.disconnect();
+      },
     };
   } catch {
     signal.throwIfAborted();
@@ -168,14 +179,20 @@ export async function openPcmPlayer(context: AudioContext, module: Promise<void>
     finish: () => output.send({ done: true }),
     async push(pcm: ArrayBuffer) {
       const samples = pcm.byteLength / 2;
-      while (!closed && !signal.aborted && queued + samples > capacity) await new Promise<void>(resolve => { space = resolve; });
+      while (!closed && !signal.aborted && queued + samples > capacity)
+        await new Promise<void>(resolve => {
+          space = resolve;
+        });
       signal.throwIfAborted();
       if (closed) throw new Error('PCM playback stopped');
       space = undefined;
       queued += samples;
       output.send({ pcm });
     },
-    close() { signal.removeEventListener('abort', stop); stop(); },
+    close() {
+      signal.removeEventListener('abort', stop);
+      stop();
+    },
   };
 }
 
@@ -189,7 +206,9 @@ export async function readPcmFrames(response: Response, push: (pcm: ArrayBuffer)
   let used = 0;
   let payload: Uint8Array<ArrayBuffer> | undefined;
   let audio = false;
-  const abort = () => { void reader.cancel().catch(() => {}); };
+  const abort = () => {
+    void reader.cancel().catch(() => {});
+  };
   signal.addEventListener('abort', abort, { once: true });
   try {
     for (;;) {
@@ -214,8 +233,13 @@ export async function readPcmFrames(response: Response, push: (pcm: ArrayBuffer)
         }
         const size = new DataView(header.buffer).getUint32(1);
         if (header[0] === 1 && size === 0 && audio && offset === value.length) return;
-        if (!((header[0] === 0 && size > 0 && size + header.length <= maxFrame && size % 2 === 0) ||
-              (header[0] === 2 && size > 0 && size <= 128))) throw new Error('Invalid PCM frame');
+        if (
+          !(
+            (header[0] === 0 && size > 0 && size + header.length <= maxFrame && size % 2 === 0) ||
+            (header[0] === 2 && size > 0 && size <= 128)
+          )
+        )
+          throw new Error('Invalid PCM frame');
         payload = new Uint8Array(size);
       }
     }

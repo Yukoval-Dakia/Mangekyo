@@ -155,8 +155,19 @@ async function readFactRow(tx: ReadTransaction, id: FactId): Promise<FactRow | n
 
 export async function isUneditedCompanionDraft(tx: ReadTransaction, id: FactId, sticky?: boolean) {
   if (sticky ?? (await readFactRow(tx, id))?.sticky ?? true) return false;
-  const { rows: [birth] } = await tx.query<{ author: string }>('SELECT author FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND rev=1', [tx.learner, id]);
-  return birth?.author === 'companion';
+  const {
+    rows: [birth],
+  } = await tx.query<{ author: string; learnerEdited: boolean }>(
+    `SELECT author,
+            EXISTS (
+              SELECT 1 FROM fact_revs
+               WHERE learner_id=$1 AND fact_id=$2 AND author='learner'
+            ) AS "learnerEdited"
+       FROM fact_revs
+      WHERE learner_id=$1 AND fact_id=$2 AND rev=1`,
+    [tx.learner, id],
+  );
+  return birth?.author === 'companion' && !birth.learnerEdited;
 }
 
 async function readCurrentData(tx: DbTransaction, id: FactId, rev: Revision): Promise<Json> {

@@ -20,30 +20,88 @@ const factOrderSql = {
 const queryOne = async <Row>(tx: ReadTransaction, sql: string, params: readonly SqlValue[]) => (await tx.query<Row>(sql, params)).rows[0];
 const queryRows = async <Row>(tx: ReadTransaction, sql: string, params: readonly SqlValue[]) => (await tx.query<Row>(sql, params)).rows;
 
-export type ActiveFactsQuery = { readonly types: readonly string[]; readonly purpose: string; readonly afterId?: FactId; readonly limit?: number };
+export type ActiveFactsQuery = {
+  readonly types: readonly string[];
+  readonly purpose: string;
+  readonly afterId?: FactId;
+  readonly limit?: number;
+};
 export type LiveFactRow = {
-  readonly id: FactId; readonly type: string; readonly currentRev: number; readonly accessEpoch: Tick;
-  readonly purpose: readonly string[]; readonly createdTick: Tick; readonly changedTick: Tick; readonly data: unknown;
+  readonly id: FactId;
+  readonly type: string;
+  readonly currentRev: number;
+  readonly accessEpoch: Tick;
+  readonly purpose: readonly string[];
+  readonly createdTick: Tick;
+  readonly changedTick: Tick;
+  readonly data: unknown;
 };
 export type LiveFactRowsQuery = {
-  readonly types?: readonly string[]; readonly purpose?: string; readonly purposes?: readonly string[];
-  readonly stickyOnly?: boolean; readonly order?: keyof typeof factOrderSql; readonly limit?: number;
+  readonly types?: readonly string[];
+  readonly purpose?: string;
+  readonly purposes?: readonly string[];
+  readonly stickyOnly?: boolean;
+  readonly order?: keyof typeof factOrderSql;
+  readonly limit?: number;
 };
 export type FactIdsQuery = {
-  readonly types: readonly string[]; readonly purpose?: string; readonly includeRetracted?: boolean;
-  readonly jsonField?: readonly [string, string]; readonly matchHistoricalRevisions?: boolean;
-  readonly order?: keyof typeof factOrderSql; readonly limit?: number;
+  readonly types: readonly string[];
+  readonly purpose?: string;
+  readonly includeRetracted?: boolean;
+  readonly jsonField?: readonly [string, string];
+  readonly matchHistoricalRevisions?: boolean;
+  readonly order?: keyof typeof factOrderSql;
+  readonly limit?: number;
 };
-export type FactStatusRow = { readonly id: FactId; readonly type: string; readonly currentRev: number; readonly retractedRev: number | null; readonly accessEpoch: Tick };
-export type FactCommandBirthQuery = { readonly rev?: number; readonly factType?: string; readonly commandId?: CommandId; readonly commandTypes?: readonly string[]; readonly author?: string };
-export type FactCommandBirthRow = { readonly rev: number; readonly priorRev: number | null; readonly author: string; readonly data: unknown; readonly commandId: CommandId; readonly commandType: string; readonly commandInput: unknown };
+export type FactStatusRow = {
+  readonly id: FactId;
+  readonly type: string;
+  readonly currentRev: number;
+  readonly retractedRev: number | null;
+  readonly accessEpoch: Tick;
+};
+export type FactCommandBirthQuery = {
+  readonly rev?: number;
+  readonly factType?: string;
+  readonly commandId?: CommandId;
+  readonly commandTypes?: readonly string[];
+  readonly author?: string;
+};
+export type FactCommandBirthRow = {
+  readonly rev: number;
+  readonly priorRev: number | null;
+  readonly author: string;
+  readonly data: unknown;
+  readonly commandId: CommandId;
+  readonly commandType: string;
+  readonly commandInput: unknown;
+};
 export type FactRevisionProvenance = { readonly id: FactId; readonly author: string; readonly tick: Tick };
-export type EffectiveDerivationQuery = { readonly slotType: string; readonly slotKey: string; readonly id?: string; readonly requireCurrent?: boolean };
+export type EffectiveDerivationQuery = {
+  readonly slotType: string;
+  readonly slotKey: string;
+  readonly id?: string;
+  readonly requireCurrent?: boolean;
+};
 export type EffectiveDerivationRow = { readonly id: string; readonly value: unknown; readonly manifest: unknown };
 export type CompletedEffectsQuery = { readonly ownerKind: string; readonly ownerId: string; readonly label: string };
 export type SlotFailure = { readonly status: 'blocked' | 'failed' | 'unknown'; readonly message?: string; readonly reason?: string };
-export type CurrentSlotQuery = { readonly factType: string; readonly slotType: string; readonly keyField?: string; readonly keyValue?: string; readonly newestFirst?: boolean; readonly limit?: number };
-export type CurrentSlotFactRow = { readonly id: FactId; readonly value: unknown; readonly derivationId: string | null; readonly manifest: unknown; readonly settled: boolean; readonly error: { readonly status: 'failed' | 'unknown'; readonly message: string } | null };
+export type CurrentSlotQuery = {
+  readonly factType: string;
+  readonly slotType: string;
+  readonly keyField?: string;
+  readonly keyValue?: string;
+  readonly newestFirst?: boolean;
+  readonly limit?: number;
+};
+export type CurrentSlotFactRow = {
+  readonly id: FactId;
+  readonly value: unknown;
+  readonly derivationId: string | null;
+  readonly manifest: unknown;
+  readonly settled: boolean;
+  readonly error: { readonly status: 'failed' | 'unknown'; readonly message: string } | null;
+};
 
 /** Page through non-retracted facts the given purpose may read, ordered by id. */
 export const listActiveFactsByTypes = (tx: ReadTransaction, q: ActiveFactsQuery) =>
@@ -65,16 +123,32 @@ export async function listLiveFactRows(tx: ReadTransaction, q: LiveFactRowsQuery
   if (q.purpose) {
     const p = params.push(q.purpose);
     where.push(`r.kind='value'`, `f.purpose && ARRAY[$${p},'all']::text[]`, `r.purpose && ARRAY[$${p},'all']::text[]`);
-  } else if (q.purposes?.length) where.push(`f.purpose && $${params.push([...q.purposes, 'all'])}::text[]`);
+  } else if (q.purposes?.length) {
+    const p = params.push([...q.purposes, 'all']);
+    where.push(`r.kind='value'`, `f.purpose && $${p}::text[]`, `r.purpose && $${p}::text[]`);
+  }
   const limitSql = q.limit === undefined ? '' : ` LIMIT $${params.push(q.limit)}`;
-  return queryRows<LiveFactRow>(tx, `SELECT f.id, f.type, f.current_rev::int AS "currentRev", f.access_epoch::text AS "accessEpoch", f.purpose, f.created_tick::text AS "createdTick", f.changed_tick::text AS "changedTick", r.data ${FACT_REV_JOIN} WHERE ${where.join(' AND ')} ORDER BY ${order}${limitSql}`, params);
+  return queryRows<LiveFactRow>(
+    tx,
+    `SELECT f.id, f.type, f.current_rev::int AS "currentRev", f.access_epoch::text AS "accessEpoch",
+            f.purpose, f.created_tick::text AS "createdTick", f.changed_tick::text AS "changedTick", r.data
+       ${FACT_REV_JOIN}
+      WHERE ${where.join(' AND ')}
+      ORDER BY ${order}${limitSql}`,
+    params,
+  );
 }
 
 /** 列出事实当前修订的 JSON；仅内核表读取，供需要按数组或嵌套字段溯源的调用方使用。 */
-export async function readCurrentFactValues(tx: ReadTransaction, ids: readonly FactId[]): Promise<readonly { readonly id: FactId; readonly value: unknown }[]> {
+export async function readCurrentFactValues(
+  tx: ReadTransaction,
+  ids: readonly FactId[],
+): Promise<readonly { readonly id: FactId; readonly value: unknown }[]> {
   if (!ids.length) return [];
   const rows = await queryRows<{ id: FactId; value: unknown }>(
-    tx, `SELECT f.id, r.data AS value ${FACT_REV_JOIN} WHERE f.learner_id=$1 AND f.id=ANY($2::text[])`, [tx.learner, ids],
+    tx,
+    `SELECT f.id, r.data AS value ${FACT_REV_JOIN} WHERE f.learner_id=$1 AND f.id=ANY($2::text[])`,
+    [tx.learner, ids],
   );
   return rows;
 }
@@ -87,31 +161,45 @@ export async function listFactIds(tx: ReadTransaction, q: FactIdsQuery): Promise
     'f.learner_id=$1',
     'f.type=ANY($2::text[])',
     ...(q.includeRetracted ? [] : ['f.retracted_rev IS NULL']),
-    ...(q.purpose ? [
-      `f.purpose && ARRAY[$3,'all']::text[]`,
-      `EXISTS (SELECT 1 FROM fact_revs r WHERE (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev) ${q.includeRetracted ? '' : "AND r.kind='value' "}AND r.purpose && ARRAY[$3,'all']::text[])`,
-      NOT_TOMBSTONED,
-    ] : []),
-    ...(q.jsonField ? [`EXISTS (SELECT 1 FROM fact_revs r WHERE (r.learner_id,r.fact_id)=(f.learner_id,f.id)
-      ${q.matchHistoricalRevisions ? '' : 'AND r.rev=f.current_rev'} ${q.purpose ? `AND r.purpose && ARRAY[$3,'all']::text[] ` : ''}AND ${fieldMatch})`] : []),
+    ...(q.purpose
+      ? [
+          `f.purpose && ARRAY[$3,'all']::text[]`,
+          `EXISTS (SELECT 1 FROM fact_revs r WHERE (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev) ${q.includeRetracted ? '' : "AND r.kind='value' "}AND r.purpose && ARRAY[$3,'all']::text[])`,
+          NOT_TOMBSTONED,
+        ]
+      : []),
+    ...(q.jsonField
+      ? [
+          `EXISTS (SELECT 1 FROM fact_revs r WHERE (r.learner_id,r.fact_id)=(f.learner_id,f.id)
+      ${q.matchHistoricalRevisions ? '' : 'AND r.rev=f.current_rev'} ${q.purpose ? `AND r.purpose && ARRAY[$3,'all']::text[] ` : ''}AND ${fieldMatch})`,
+        ]
+      : []),
   ];
   const params: SqlValue[] = [tx.learner, q.types];
   if (q.purpose) params.push(q.purpose);
   if (q.jsonField) params.push(q.jsonField[0], q.jsonField[1]);
   const limitSql = q.limit === undefined ? '' : ` LIMIT $${params.push(q.limit)}`;
-  return (await queryRows<{ id: FactId }>(tx, `SELECT f.id FROM facts f WHERE ${where.join(' AND ')} ORDER BY ${order}${limitSql}`, params)).map(row => row.id);
+  return (
+    await queryRows<{ id: FactId }>(tx, `SELECT f.id FROM facts f WHERE ${where.join(' AND ')} ORDER BY ${order}${limitSql}`, params)
+  ).map(row => row.id);
 }
 
 export const listFactsStatus = (tx: ReadTransaction, ids: readonly string[], type?: string): Promise<readonly FactStatusRow[]> =>
-  ids.length ? queryRows<FactStatusRow>(
-    tx,
-    `SELECT id, type, current_rev AS "currentRev", retracted_rev AS "retractedRev", access_epoch::text AS "accessEpoch"
+  ids.length
+    ? queryRows<FactStatusRow>(
+        tx,
+        `SELECT id, type, current_rev AS "currentRev", retracted_rev AS "retractedRev", access_epoch::text AS "accessEpoch"
      FROM facts WHERE learner_id=$1 AND id=ANY($2::text[]) AND ($3::text IS NULL OR type=$3)`,
-    [tx.learner, ids, type ?? null],
-  ) : Promise.resolve([]);
+        [tx.learner, ids, type ?? null],
+      )
+    : Promise.resolve([]);
 
 /** Inspect the committed command and revision metadata that produced a fact revision. */
-export async function readFactCommandBirth(tx: ReadTransaction, id: FactId, q: FactCommandBirthQuery = {}): Promise<FactCommandBirthRow | undefined> {
+export async function readFactCommandBirth(
+  tx: ReadTransaction,
+  id: FactId,
+  q: FactCommandBirthQuery = {},
+): Promise<FactCommandBirthRow | undefined> {
   const row = await queryOne<FactCommandBirthRow>(
     tx,
     `SELECT r.rev, r.corrects_rev AS "priorRev", r.author, r.data, c.id AS "commandId", c.type AS "commandType", c.input AS "commandInput"
@@ -137,20 +225,27 @@ export async function readLearnerClock(tx: ReadTransaction): Promise<Tick> {
 /** Read authorship and recording time at a revision (defaults to rev 1 birth). */
 export async function readFactOrigin(tx: ReadTransaction, id: FactId, rev: Revision = 1 as Revision) {
   const row = await queryOne<{ tick: string | bigint | number; author: string }>(
-    tx, 'SELECT tick,author FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND rev=$3', [tx.learner, id, rev],
+    tx,
+    'SELECT tick,author FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND rev=$3',
+    [tx.learner, id, rev],
   );
   return row && { author: row.author, tick: String(row.tick) as Tick };
 }
 
 export async function readRevisionManifestTick(tx: ReadTransaction, id: FactId, rev: Revision = 1 as Revision) {
   const row = await queryOne<{ tick: string | null }>(
-    tx, "SELECT data->'manifest'->>'gatherTick' AS tick FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND rev=$3", [tx.learner, id, rev],
+    tx,
+    "SELECT data->'manifest'->>'gatherTick' AS tick FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND rev=$3",
+    [tx.learner, id, rev],
   );
   return row?.tick ?? undefined;
 }
 
 export async function listRevisionProvenance(
-  tx: { learner: ReadTransaction['learner']; query<Row>(sql: string, params: readonly (string | readonly string[])[]): Promise<{ rows: readonly Row[] }> },
+  tx: {
+    learner: ReadTransaction['learner'];
+    query<Row>(sql: string, params: readonly (string | readonly string[])[]): Promise<{ rows: readonly Row[] }>;
+  },
   refs: readonly { id: FactId; rev: Revision }[],
 ) {
   if (!refs.length) return [] as FactRevisionProvenance[];
@@ -166,13 +261,16 @@ export async function listRevisionProvenance(
 
 export const readSlotStatus = <Scope = unknown>(tx: ReadTransaction, slotType: string, slotKey: string) =>
   queryOne<{ lastId: string | null; lastError: { status?: string } | null; scopeKeys: Scope }>(
-    tx, `SELECT last_id AS "lastId", last_error AS "lastError", scope_keys AS "scopeKeys" FROM slot_state WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3`,
+    tx,
+    `SELECT last_id AS "lastId", last_error AS "lastError", scope_keys AS "scopeKeys" FROM slot_state WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3`,
     [tx.learner, slotType, slotKey],
   );
 
 export const readDerivationSlot = (tx: ReadTransaction, id: string) =>
   queryOne<{ slotType: string; slotKey: string }>(
-    tx, 'SELECT slot_type AS "slotType", slot_key AS "slotKey" FROM derivations WHERE learner_id=$1 AND id=$2', [tx.learner, id],
+    tx,
+    'SELECT slot_type AS "slotType", slot_key AS "slotKey" FROM derivations WHERE learner_id=$1 AND id=$2',
+    [tx.learner, id],
   );
 
 /** Read a settled derivation row that is still effective (or superseded). */
@@ -191,37 +289,52 @@ export const readEffectiveDerivation = (tx: ReadTransaction, q: EffectiveDerivat
 
 /** Completed effect rows for one (owner,label) pair, for audit reads. */
 export const listCompletedEffects = (tx: ReadTransaction, q: CompletedEffectsQuery) =>
-  tx.query<{ result: unknown }>(
-    `SELECT result FROM effects WHERE ${BY_EFFECT_OWNER} AND label=$4 AND state='done'`, [tx.learner, q.ownerKind, q.ownerId, q.label],
-  );
+  tx.query<{ result: unknown }>(`SELECT result FROM effects WHERE ${BY_EFFECT_OWNER} AND label=$4 AND state='done'`, [
+    tx.learner,
+    q.ownerKind,
+    q.ownerId,
+    q.label,
+  ]);
 
-export const listEffectReceipts = (tx: ReadTransaction, scope: Pick<CompletedEffectsQuery, 'ownerKind' | 'ownerId'> & { readonly labels: readonly string[] }) =>
+export const listEffectReceipts = (
+  tx: ReadTransaction,
+  scope: Pick<CompletedEffectsQuery, 'ownerKind' | 'ownerId'> & { readonly labels: readonly string[] },
+) =>
   queryRows<{ step_key: string; label: string; state: string; result: unknown }>(
-    tx, `SELECT step_key, label, state, result FROM effects WHERE ${BY_EFFECT_OWNER} AND label=ANY($4::text[]) ORDER BY ended_tick DESC, step_key DESC`,
+    tx,
+    `SELECT step_key, label, state, result FROM effects WHERE ${BY_EFFECT_OWNER} AND label=ANY($4::text[]) ORDER BY ended_tick DESC, step_key DESC`,
     [tx.learner, scope.ownerKind, scope.ownerId, scope.labels],
   );
 
 export const readEffectReceipt = (tx: ReadTransaction, scope: CompletedEffectsQuery & { readonly stepKey: string }) =>
   queryOne<{ state: string; result: unknown; input_digest: string }>(
-    tx, `SELECT state, result, input_digest FROM effects WHERE ${BY_EFFECT_OWNER} AND step_key=$4 AND label=$5`,
+    tx,
+    `SELECT state, result, input_digest FROM effects WHERE ${BY_EFFECT_OWNER} AND step_key=$4 AND label=$5`,
     [tx.learner, scope.ownerKind, scope.ownerId, scope.stepKey, scope.label],
   );
 
 export async function markSlotFailed(tx: DbTransaction, slotType: string, slotKey: string, failure: SlotFailure, tick?: Tick) {
   await tx.query(
     `UPDATE slot_state SET last_error=$4${tick === undefined ? '' : ',changed_tick=$5'} WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3`,
-    tick === undefined ? [tx.learner, slotType, slotKey, JSON.stringify(failure)] : [tx.learner, slotType, slotKey, JSON.stringify(failure), tick],
+    tick === undefined
+      ? [tx.learner, slotType, slotKey, JSON.stringify(failure)]
+      : [tx.learner, slotType, slotKey, JSON.stringify(failure), tick],
   );
 }
 
 export const readLatestCompletedEffect = (tx: ReadTransaction, label: string) =>
   queryOne<{ endedTick: string; result: unknown }>(
-    tx, `SELECT ended_tick::text AS "endedTick",result FROM effects WHERE learner_id=$1 AND label=$2 AND state='done' ORDER BY ended_tick DESC LIMIT 1`,
+    tx,
+    `SELECT ended_tick::text AS "endedTick",result FROM effects WHERE learner_id=$1 AND label=$2 AND state='done' ORDER BY ended_tick DESC LIMIT 1`,
     [tx.learner, label],
   );
 
 export async function listEffectLabels(tx: ReadTransaction, ownerKind: string, ownerId: string): Promise<Set<string>> {
-  const rows = await queryRows<{ label: string }>(tx, `SELECT DISTINCT label FROM effects WHERE ${BY_EFFECT_OWNER}`, [tx.learner, ownerKind, ownerId]);
+  const rows = await queryRows<{ label: string }>(tx, `SELECT DISTINCT label FROM effects WHERE ${BY_EFFECT_OWNER}`, [
+    tx.learner,
+    ownerKind,
+    ownerId,
+  ]);
   return new Set(rows.map(row => row.label));
 }
 
@@ -247,9 +360,22 @@ export const listPendingProposals = (tx: ReadTransaction, limit = 128) =>
 
 export const listWorkByFamily = (
   tx: ReadTransaction,
-  q: { readonly families: readonly string[]; readonly states: readonly string[]; readonly limit: number; readonly order?: 'registered' | 'coalesced' },
+  q: {
+    readonly families: readonly string[];
+    readonly states: readonly string[];
+    readonly limit: number;
+    readonly order?: 'registered' | 'coalesced';
+  },
 ) =>
-  tx.query<{ id: string; slot_key: string; spec: unknown; state: string; chain_id: string | null; hop_count: number | null; registered_tick: Tick }>(
+  tx.query<{
+    id: string;
+    slot_key: string;
+    spec: unknown;
+    state: string;
+    chain_id: string | null;
+    hop_count: number | null;
+    registered_tick: Tick;
+  }>(
     `SELECT id, slot_key, spec, state, chain_id, hop_count, COALESCE(registered_tick, requested_tick)::text AS registered_tick
      FROM work WHERE learner_id=$1 AND family=ANY($2::text[]) AND state=ANY($3::text[])
      ORDER BY ${q.order === 'registered' ? 'registered_tick DESC, slot_key' : 'COALESCE(registered_tick, requested_tick) DESC, id'} LIMIT $4`,

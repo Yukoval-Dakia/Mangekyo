@@ -4,7 +4,7 @@ import {
   type InterventionLift,
   type LiftInput,
   type VerificationRef,
-} from './intervention-lift.ts';
+} from '../../../../modules/learner/intervention-lift.ts';
 
 type EntryInput = {
   readonly playbookId: FactId;
@@ -12,7 +12,11 @@ type EntryInput = {
   readonly strategyId: string;
   readonly title: string;
   readonly liftInput?: LiftInput;
-  readonly usage: { readonly deliveredCount: number; readonly openedCount: number; readonly posttestCompletedCount: number };
+  readonly usage: {
+    readonly deliveredCount: number;
+    readonly openedCount: number;
+    readonly posttestCompletedCount: number;
+  };
 };
 
 type EffectivenessItem = {
@@ -29,14 +33,18 @@ type EffectivenessItem = {
   };
 };
 
-// Retained solely for executors/teaching/test/golden/scout.ts (outside learner write-lock).
+// Test helper for executors/teaching/test/golden/scout.ts.
 export function evaluatePlaybookEffectiveness(entries: readonly EntryInput[]) {
   const verifiedPlaybooks: EffectivenessItem[] = [];
   const inconclusive: EffectivenessItem[] = [];
   for (const entry of entries) {
     let lift: Outcome<InterventionLift> = { kind: 'unknown', reason: 'insufficient_evidence' };
     if (entry.liftInput) {
-      try { lift = measureInterventionLift(entry.liftInput); } catch { /* degrade to unknown */ }
+      try {
+        lift = measureInterventionLift(entry.liftInput);
+      } catch {
+        /* degrade to unknown */
+      }
     }
     const verificationRefs = lift.kind === 'value' ? lift.value.verificationRefs : [];
     const verified =
@@ -46,9 +54,21 @@ export function evaluatePlaybookEffectiveness(entries: readonly EntryInput[]) {
       lift.value.eligible >= 8 &&
       entry.usage.posttestCompletedCount > 0;
     const item: EffectivenessItem = {
-      playbookId: entry.playbookId, version: entry.version, strategyId: entry.strategyId, title: entry.title,
-      lift, verificationRefs,
-      ...(verified ? { understandingProjection: { kind: 'verified_playbook', strategyId: entry.strategyId, evidenceRefs: verificationRefs } } : {}),
+      playbookId: entry.playbookId,
+      version: entry.version,
+      strategyId: entry.strategyId,
+      title: entry.title,
+      lift,
+      verificationRefs,
+      ...(verified
+        ? {
+            understandingProjection: {
+              kind: 'verified_playbook',
+              strategyId: entry.strategyId,
+              evidenceRefs: verificationRefs,
+            },
+          }
+        : {}),
     };
     (verified ? verifiedPlaybooks : inconclusive).push(item);
   }

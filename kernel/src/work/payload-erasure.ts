@@ -13,37 +13,57 @@ export async function migrateWorkPayloads(tx: DbQuery) {
     `ALTER TABLE effects ADD COLUMN payload_work_id text, ADD FOREIGN KEY (learner_id, payload_work_id) REFERENCES work (learner_id, id)`,
     'CREATE INDEX effects_payload_work_idx ON effects (learner_id,payload_work_id) WHERE payload_work_id IS NOT NULL',
     'UPDATE kernel_runtime_identity SET minimum_worker_schema=15',
-  ]) await tx.query(sql);
+  ])
+    await tx.query(sql);
 }
 
 const jsonPayloadMatches = (col: string, includeStringJson = false) => `(${col} IS NOT NULL AND (
   (jsonb_typeof(${col}->'sourceFactIds')='array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(${col}->'sourceFactIds') s(id) WHERE s.id=ANY($6::text[])))
   OR COALESCE(${col}->>'sourceId', '')=ANY($6::text[])
   OR EXISTS (SELECT 1 FROM jsonb_path_query(${col}, '$.**') v WHERE jsonb_typeof(v)='string' AND (v #>> '{}')=ANY($6::text[]))
-  ${includeStringJson ? `OR (jsonb_typeof(${col})='string' AND pg_input_is_valid(${col} #>> '{}', 'jsonb') AND EXISTS (
-    SELECT 1 FROM jsonb_path_query((${col} #>> '{}')::jsonb, '$.**') v WHERE jsonb_typeof(v)='string' AND (v #>> '{}')=ANY($6::text[])))` : ''}))`;
+  ${
+    includeStringJson
+      ? `OR (jsonb_typeof(${col})='string' AND pg_input_is_valid(${col} #>> '{}', 'jsonb') AND EXISTS (
+    SELECT 1 FROM jsonb_path_query((${col} #>> '{}')::jsonb, '$.**') v WHERE jsonb_typeof(v)='string' AND (v #>> '{}')=ANY($6::text[])))`
+      : ''
+  }))`;
 
 export async function erasePayloads(
-  tx: LearnerInsertScope, ids: readonly string[], tick: string,
-  commandTypes: readonly string[] = [], sessionErasure?: SessionErasure,
+  tx: LearnerInsertScope,
+  ids: readonly string[],
+  tick: string,
+  commandTypes: readonly string[] = [],
+  sessionErasure?: SessionErasure,
 ) {
   const learner = tx.learner;
-  const { rows } = await tx.query<{ id: string }>(`WITH RECURSIVE affected(id) AS (
+  const { rows } = await tx.query<{ id: string }>(
+    `WITH RECURSIVE affected(id) AS (
     SELECT unnest($2::text[])
     UNION SELECT w.result_id FROM affected a JOIN work w ON w.learner_id=$1 AND w.payload_sources @> ARRAY[a.id] WHERE w.result_id IS NOT NULL
-  ) SELECT id FROM affected`, [learner, ids]);
+  ) SELECT id FROM affected`,
+    [learner, ids],
+  );
   let erased = rows.map(row => row.id);
   const sessions = sessionErasure ? await eraseSessionPayloads(tx, learner, erased, tick, sessionErasure) : [];
   const dependentIds = sessionErasure?.dependents ? await sessionErasure.dependents(tx, learner, ids, erased, sessions) : [];
   if (dependentIds.length) erased = [...new Set([...erased, ...dependentIds])];
   const { rows: unburned } = await tx.query<{ id: string }>(
-    `SELECT id FROM facts WHERE learner_id=$1 AND id=ANY($2) AND type='learner.vocabSchedule'`, [learner, erased],
+    `SELECT id FROM facts WHERE learner_id=$1 AND id=ANY($2) AND type='learner.vocabSchedule'`,
+    [learner, erased],
   );
   const skipBurn = new Set(unburned.map(row => row.id));
-  const burn = (kind: 'fact' | 'command', targetIds: readonly string[]) => tx.insert('tombstones',
-    targetIds.map(id => ({ learner_id: learner, id, kind, generation: tick })), { ignoreConflict: true });
-  await burn('fact', erased.filter(id => !skipBurn.has(id)));
-  const { rows: commands } = await tx.query<{ id: string }>(`SELECT c.id FROM fact_revs r
+  const burn = (kind: 'fact' | 'command', targetIds: readonly string[]) =>
+    tx.insert(
+      'tombstones',
+      targetIds.map(id => ({ learner_id: learner, id, kind, generation: tick })),
+      { ignoreConflict: true },
+    );
+  await burn(
+    'fact',
+    erased.filter(id => !skipBurn.has(id)),
+  );
+  const { rows: commands } = await tx.query<{ id: string }>(
+    `SELECT c.id FROM fact_revs r
     JOIN commands c ON (c.learner_id,c.id)=(r.learner_id,r.command_id) WHERE r.learner_id=$1 AND r.fact_id=ANY($2)
     UNION SELECT id FROM commands WHERE learner_id=$1 AND type=ANY($3::text[])
       AND (input #>> '{input,intakeId}'=ANY($2) OR input #>> '{input,materialId}'=ANY($2)
@@ -59,15 +79,26 @@ export async function erasePayloads(
   await tx.query('DELETE FROM commands WHERE learner_id=$1 AND id=ANY($2)', [learner, commandIds]);
   await tx.query('DELETE FROM fact_revs WHERE learner_id=$1 AND fact_id=ANY($2)', [learner, erased]);
   await tx.query('DELETE FROM facts WHERE learner_id=$1 AND id=ANY($2)', [learner, erased]);
-  const works = (await tx.query<{ id: string }>(
-    `SELECT id FROM work WHERE learner_id=$1 AND payload_sources IS NOT NULL AND (payload_sources && $2::text[] OR COALESCE(result_id,publication_fact_id)=ANY($2))`,
-    [learner, erased],
-  )).rows.map(row => row.id);
+  const works = (
+    await tx.query<{ id: string }>(
+      `SELECT id FROM work WHERE learner_id=$1 AND payload_sources IS NOT NULL AND (payload_sources && $2::text[] OR COALESCE(result_id,publication_fact_id)=ANY($2))`,
+      [learner, erased],
+    )
+  ).rows.map(row => row.id);
   const effectTargets = [...new Set([...erased, ...sessions])];
   const { rows: removed } = await tx.query<{
-    learner_id: string; provider_effect_id: string | null; owner_id: string; started_tick: string; erased_tick: string;
-    settlement: 'done' | 'unknown'; reserved_usd_micros: string | null; actual_usd_micros: string | null;
-    budget_route: string | null; owner_kind: string | null; step_key: string | null; label: string | null;
+    learner_id: string;
+    provider_effect_id: string | null;
+    owner_id: string;
+    started_tick: string;
+    erased_tick: string;
+    settlement: 'done' | 'unknown';
+    reserved_usd_micros: string | null;
+    actual_usd_micros: string | null;
+    budget_route: string | null;
+    owner_kind: string | null;
+    step_key: string | null;
+    label: string | null;
   }>(
     `DELETE FROM effects WHERE learner_id=$1 AND (
        payload_work_id=ANY($4::text[]) OR owner_id=ANY($2::text[]) OR (owner_kind='session' AND owner_id=ANY($5::text[]))
@@ -84,17 +115,24 @@ export async function erasePayloads(
        CASE WHEN owner_id<>ALL($2) THEN label END AS label`,
     [learner, erased, tick, works, sessions, effectTargets],
   );
-  await tx.insert('erased_effect_receipts', removed.filter(row => row.provider_effect_id !== null));
+  await tx.insert(
+    'erased_effect_receipts',
+    removed.filter(row => row.provider_effect_id !== null),
+  );
   await eraseDurableJobs(tx, learner, effectTargets);
-  await tx.query(`WITH cancelled AS (
+  await tx.query(
+    `WITH cancelled AS (
     UPDATE work SET state='cancelled',revision=revision+1,generation=generation+1,execution_ref=NULL,gather=NULL,gather_manifest=NULL
     WHERE learner_id=$1 AND id=ANY($2) AND state IN ('pending','ready','waiting') RETURNING id,slot_type,slot_key
   ), cleared AS (DELETE FROM work_waits WHERE learner_id=$1 AND work_id IN (SELECT id FROM cancelled))
   UPDATE slot_state s SET pending='none',last_error=NULL,changed_tick=GREATEST(s.changed_tick,$3) FROM cancelled c
-  WHERE s.learner_id=$1 AND (s.slot_type,s.slot_key)=(c.slot_type,c.slot_key)`, [learner, works, tick]);
+  WHERE s.learner_id=$1 AND (s.slot_type,s.slot_key)=(c.slot_type,c.slot_key)`,
+    [learner, works, tick],
+  );
 
   const sessionSlot = sessionErasure?.slotType ?? null;
-  const { rows: affectedDerivations } = await tx.query<{ id: string; slot_type: string; slot_key: string }>(`WITH RECURSIVE
+  const { rows: affectedDerivations } = await tx.query<{ id: string; slot_type: string; slot_key: string }>(
+    `WITH RECURSIVE
     root_inputs(input) AS (SELECT jsonb_build_array(jsonb_build_object('kind','fact','id',root.id)) FROM unnest($2::text[]) root(id)),
     affected(id, slot_type, slot_key) AS (
       (SELECT d.id, d.slot_type, d.slot_key FROM root_inputs r JOIN derivations d ON d.learner_id=$1 AND d.manifest->'inputs' @> r.input
@@ -102,13 +140,19 @@ export async function erasePayloads(
       UNION SELECT d.id, d.slot_type, d.slot_key FROM affected a JOIN derivations d ON d.learner_id=$1 AND (
         d.manifest->'inputs' @> jsonb_build_array(jsonb_build_object('kind','slot','derivationId',a.id))
         OR d.manifest->'inputs' @> jsonb_build_array(jsonb_build_object('kind','range','members',jsonb_build_array(jsonb_build_object('derivationId',a.id)))))
-    ) SELECT id, slot_type, slot_key FROM affected WHERE $3::text IS NULL OR slot_type<>$3`, [learner, erased, sessionSlot]);
+    ) SELECT id, slot_type, slot_key FROM affected WHERE $3::text IS NULL OR slot_type<>$3`,
+    [learner, erased, sessionSlot],
+  );
   const derivationIds = affectedDerivations.map(row => row.id);
   if (derivationIds.length) {
-    await tx.query(`UPDATE derivations SET value=NULL,error=NULL,lifecycle='stale',invalidated_tick=COALESCE(invalidated_tick,$3)
-      WHERE learner_id=$1 AND id=ANY($2::text[])`, [learner, derivationIds, tick]);
+    await tx.query(
+      `UPDATE derivations SET value=NULL,error=NULL,lifecycle='stale',invalidated_tick=COALESCE(invalidated_tick,$3)
+      WHERE learner_id=$1 AND id=ANY($2::text[])`,
+      [learner, derivationIds, tick],
+    );
   }
-  await tx.query(`WITH targets(slot_type, slot_key) AS (
+  await tx.query(
+    `WITH targets(slot_type, slot_key) AS (
       SELECT DISTINCT slot_type, slot_key FROM unnest($3::text[], $4::text[]) AS t(slot_type, slot_key)
       UNION SELECT slot_type, slot_key FROM slot_state WHERE learner_id=$1 AND slot_key=ANY($2::text[]) AND ($7::text IS NULL OR slot_type<>$7)
       UNION SELECT w.slot_type, w.slot_key FROM work w
@@ -130,6 +174,14 @@ export async function erasePayloads(
       changed_tick=GREATEST(s.changed_tick,$6::bigint)
     WHERE s.learner_id=$1 AND ($7::text IS NULL OR s.slot_type<>$7)
       AND (s.current_id=ANY($5::text[]) OR s.slot_key=ANY($2::text[]) OR EXISTS (SELECT 1 FROM cancelled c WHERE (c.slot_type,c.slot_key)=(s.slot_type,s.slot_key)))`,
-    [learner, erased, affectedDerivations.map(r => r.slot_type), affectedDerivations.map(r => r.slot_key), derivationIds, tick, sessionSlot],
+    [
+      learner,
+      erased,
+      affectedDerivations.map(r => r.slot_type),
+      affectedDerivations.map(r => r.slot_key),
+      derivationIds,
+      tick,
+      sessionSlot,
+    ],
   );
 }

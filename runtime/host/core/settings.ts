@@ -7,19 +7,46 @@ import { lockLearner, type Db, type DbTransaction } from '../../../kernel/src/ho
 import type { ModelTask } from '@mangekyo/executor-llm-transport/routes';
 import { defaultTtsSettings, normalizeTtsSettings, type TtsStoredSettings } from '@mangekyo/executor-llm-transport';
 import { readJsonConfig, writeJsonConfig } from '@mangekyo/executor-llm-transport/local-config';
-import { completeReplacement, defaultStored as defaultProviderSettings, flatten, mergeSettings, normalizeSaved, providerAccount, publicSettings, type ProviderAccount, type ProviderSettings, type StoredSettings } from '@mangekyo/executor-llm-transport/settings';
-import { autoAuthorizeActiveRoute, defaultStored as defaultWorkspaceAccess, normalizeStored as normalizeWorkspaceAccess, providerViews, workspaceGrantRevision, type StoredRoute, type WorkspaceProviderView } from '../../../executors/teaching/workspace-provider-grants.ts';
+import {
+  completeReplacement,
+  defaultStored as defaultProviderSettings,
+  flatten,
+  mergeSettings,
+  normalizeSaved,
+  providerAccount,
+  publicSettings,
+  type ProviderAccount,
+  type ProviderSettings,
+  type StoredSettings,
+} from '@mangekyo/executor-llm-transport/settings';
+import {
+  autoAuthorizeActiveRoute,
+  defaultStored as defaultWorkspaceAccess,
+  normalizeStored as normalizeWorkspaceAccess,
+  providerViews,
+  workspaceGrantRevision,
+  type StoredRoute,
+  type WorkspaceProviderView,
+} from '../../../executors/teaching/workspace-provider-grants.ts';
 import { modelRecipientId, studioHost } from './identity.ts';
 
 export { providerAccount, publicSettings } from '@mangekyo/executor-llm-transport/settings';
-export type { ProviderAccount, ProviderProfile, ProviderProtocol, ProviderSettings, McpServer } from '@mangekyo/executor-llm-transport/settings';
+export type {
+  ProviderAccount,
+  ProviderProfile,
+  ProviderProtocol,
+  ProviderSettings,
+  McpServer,
+} from '@mangekyo/executor-llm-transport/settings';
 export { workspaceGrantRevision, type WorkspaceProviderView };
 
 const SETTINGS_VAULT_NS = 'llm-providers';
 const WORKSPACE_ACCESS_VAULT_NS = 'workspace-access';
 type StoredProviderSecrets = {
-  readonly providerKeys?: Record<string, string>; readonly exaApiKey?: string;
-  readonly mcpTokens?: Record<string, string>; readonly ttsApiKey?: string;
+  readonly providerKeys?: Record<string, string>;
+  readonly exaApiKey?: string;
+  readonly mcpTokens?: Record<string, string>;
+  readonly ttsApiKey?: string;
 };
 
 const defaultStored = () => defaultProviderSettings(process.env.MANGEKYO_LLM_BASE_URL, process.env.MANGEKYO_LLM_API_KEY);
@@ -32,7 +59,8 @@ const vaultFor = (fileEnv: string | undefined) => {
 };
 const settingsVault = () => vaultFor(process.env.MANGEKYO_SETTINGS_FILE);
 const accessVault = () => vaultFor(process.env.MANGEKYO_WORKSPACE_ACCESS_FILE);
-const environmentExaApiKey = () => settingsVault().resolveSecretSync('connector:exa', 'apiKey', ['MANGEKYO_EXA_API_KEY', 'EXA_API_KEY']) || '';
+const environmentExaApiKey = () =>
+  settingsVault().resolveSecretSync('connector:exa', 'apiKey', ['MANGEKYO_EXA_API_KEY', 'EXA_API_KEY']) || '';
 
 async function readStored(vault = settingsVault()) {
   const stored = await readJsonConfig(settingsFile(), defaultStored, normalizeSaved);
@@ -41,7 +69,8 @@ async function readStored(vault = settingsVault()) {
   return {
     ttsApiKey: secrets.ttsApiKey ?? '',
     stored: {
-      ...stored, exaApiKey: secrets.exaApiKey ?? stored.exaApiKey ?? '',
+      ...stored,
+      exaApiKey: secrets.exaApiKey ?? stored.exaApiKey ?? '',
       providers: stored.providers.map(p => ({ ...p, apiKey: secrets.providerKeys?.[p.id] ?? p.apiKey })),
       mcpServers: stored.mcpServers.map(m => (secrets.mcpTokens?.[m.id] !== undefined ? { ...m, token: secrets.mcpTokens[m.id]! } : m)),
     },
@@ -56,10 +85,13 @@ async function persist(vault: SettingsVault, next: StoredSettings, ttsApiKey: st
   vault.setSync(SETTINGS_VAULT_NS, {
     providerKeys: Object.fromEntries(next.providers.filter(p => p.apiKey).map(p => [p.id, p.apiKey])),
     mcpTokens: Object.fromEntries(next.mcpServers.filter(m => m.token).map(m => [m.id, m.token!])),
-    ...(next.exaApiKey ? { exaApiKey: next.exaApiKey } : {}), ...(ttsApiKey ? { ttsApiKey } : {}),
+    ...(next.exaApiKey ? { exaApiKey: next.exaApiKey } : {}),
+    ...(ttsApiKey ? { ttsApiKey } : {}),
   });
   await writeJsonConfig(settingsFile(), {
-    version: 2, ...next, exaApiKey: '',
+    version: 2,
+    ...next,
+    exaApiKey: '',
     providers: next.providers.map(p => ({ ...p, apiKey: '' })),
     mcpServers: next.mcpServers.map(({ token: _token, ...rest }) => rest),
   });
@@ -86,7 +118,11 @@ function withSpeechSettings(update?: (current: TtsStoredSettings, apiKey: string
     let { stored, ttsApiKey } = await readStored(vault);
     const legacyFile = process.env.MANGEKYO_TTS_SETTINGS_FILE?.trim() || join(dirname(settingsFile()), 'tts.json');
     if (resolve(legacyFile) !== resolve(settingsFile())) {
-      const legacy = await readJsonConfig<TtsStoredSettings | undefined>(legacyFile, () => undefined, value => stored.tts ?? normalizeTtsSettings(value));
+      const legacy = await readJsonConfig<TtsStoredSettings | undefined>(
+        legacyFile,
+        () => undefined,
+        value => stored.tts ?? normalizeTtsSettings(value),
+      );
       if (legacy) {
         const legacyVault = createCredentialVault({ dir: join(dirname(legacyFile), 'vault') });
         if (!stored.tts) {
@@ -111,7 +147,8 @@ function withSpeechSettings(update?: (current: TtsStoredSettings, apiKey: string
 }
 
 export const readSpeechSettings = () => withSpeechSettings();
-export const updateSpeechSettings = (update: (current: TtsStoredSettings, apiKey: string) => { tts: TtsStoredSettings; apiKey: string }) => withSpeechSettings(update);
+export const updateSpeechSettings = (update: (current: TtsStoredSettings, apiKey: string) => { tts: TtsStoredSettings; apiKey: string }) =>
+  withSpeechSettings(update);
 
 export const readWorkspaceAccess = async () => {
   const sealed = accessVault().getSync<Record<string, unknown>>(WORKSPACE_ACCESS_VAULT_NS);
@@ -124,10 +161,13 @@ export const loadWorkspaceAccessRoutes = async (): Promise<Readonly<Record<strin
 
 export async function externalTeachingRecipients() {
   const [settings, stored] = await Promise.all([loadSettings(), readWorkspaceAccess()]);
-  return providerViews(settings, stored).filter(v => v.authorized).map(p => ({
-    id: modelRecipientId({ providerId: p.id, baseUrl: p.baseUrl, protocol: p.protocol, model: p.model }, stored.routes[p.id]!.revision),
-    purpose: 'teaching', label: `${p.label} · ${p.model} · ${p.baseUrl}`,
-  }));
+  return providerViews(settings, stored)
+    .filter(v => v.authorized)
+    .map(p => ({
+      id: modelRecipientId({ providerId: p.id, baseUrl: p.baseUrl, protocol: p.protocol, model: p.model }, stored.routes[p.id]!.revision),
+      purpose: 'teaching',
+      label: `${p.label} · ${p.model} · ${p.baseUrl}`,
+    }));
 }
 
 export async function syncWorkspaceRouteAuthorization(settings?: ProviderSettings) {
@@ -138,7 +178,8 @@ export async function syncWorkspaceRouteAuthorization(settings?: ProviderSetting
 
 export async function syncEnvModelWorkspaceAuthorization(): Promise<void> {
   const full = await loadSettings();
-  if (process.env.MANGEKYO_LLM_BASE_URL?.trim() || process.env.MANGEKYO_LLM_API_KEY?.trim() || full.apiKey.trim()) await syncWorkspaceRouteAuthorization(full);
+  if (process.env.MANGEKYO_LLM_BASE_URL?.trim() || process.env.MANGEKYO_LLM_API_KEY?.trim() || full.apiKey.trim())
+    await syncWorkspaceRouteAuthorization(full);
 }
 
 export const saveLearnerSettings = (db: Db, input: Record<string, unknown>) =>

@@ -10,36 +10,72 @@ import {
 } from './deletion-watermark';
 
 export type ProviderProtocol = 'openai' | 'anthropic';
-export type ModelTaskKey =
-  | 'companion' | 'preparation' | 'diagnostic' | 'assessment'
-  | 'vision' | 'authoring' | 'onboarding' | 'background';
+export type ModelTaskKey = 'companion' | 'preparation' | 'diagnostic' | 'assessment' | 'vision' | 'authoring' | 'onboarding' | 'background';
 
 export interface ModelCapabilities {
-  contextWindow: number; maxOutputTokens: number; autoCompactTokenLimit?: number;
-  supportsVision: boolean; supportsReasoning: boolean; reasoningLevels?: string[];
-  supportsTools: boolean; supportsPromptCaching?: boolean; inputModalities?: string[];
+  contextWindow: number;
+  maxOutputTokens: number;
+  autoCompactTokenLimit?: number;
+  supportsVision: boolean;
+  supportsReasoning: boolean;
+  reasoningLevels?: string[];
+  supportsTools: boolean;
+  supportsPromptCaching?: boolean;
+  inputModalities?: string[];
   source?: 'endpoint' | 'catalog' | 'manual';
 }
 
-export interface DiscoveredModel { id: string; displayName: string; ownedBy?: string; capabilities: ModelCapabilities }
-export interface DiscoverModelsResponse { models: DiscoveredModel[]; sourceUrl: string; protocol: ProviderProtocol }
-
-export interface ProviderProfileSummary {
-  accountRevision?: string; id: string; vendorId?: string | undefined; vendorName?: string | undefined;
-  label: string; baseUrl: string; protocol: ProviderProtocol; model: string; reasoningEffort: string;
-  capabilities?: ModelCapabilities | undefined; hasKey: boolean;
+export interface DiscoveredModel {
+  id: string;
+  displayName: string;
+  ownedBy?: string;
+  capabilities: ModelCapabilities;
+}
+export interface DiscoverModelsResponse {
+  models: DiscoveredModel[];
+  sourceUrl: string;
+  protocol: ProviderProtocol;
 }
 
-export interface McpServerSummary { id: string; label?: string; url: string; allowedTools: string[]; enabled: boolean; hasToken: boolean }
+export interface ProviderProfileSummary {
+  accountRevision?: string;
+  id: string;
+  vendorId?: string | undefined;
+  vendorName?: string | undefined;
+  label: string;
+  baseUrl: string;
+  protocol: ProviderProtocol;
+  model: string;
+  reasoningEffort: string;
+  capabilities?: ModelCapabilities | undefined;
+  hasKey: boolean;
+}
+
+export interface McpServerSummary {
+  id: string;
+  label?: string;
+  url: string;
+  allowedTools: string[];
+  enabled: boolean;
+  hasToken: boolean;
+}
 
 export interface Settings {
   accountRevision?: string;
   routes?: Partial<Record<ModelTaskKey, string>>;
   routeEfforts?: Partial<Record<ModelTaskKey, string>>;
-  baseUrl: string; model: string; protocol: ProviderProtocol; reasoningEffort: string;
-  capabilities?: ModelCapabilities | undefined; activeProviderId: string;
-  providers: ProviderProfileSummary[]; mcpServers: McpServerSummary[];
-  hasKey: boolean; hasExaKey: boolean; allowSearch: boolean; visualMode?: ArtifactVisualMode;
+  baseUrl: string;
+  model: string;
+  protocol: ProviderProtocol;
+  reasoningEffort: string;
+  capabilities?: ModelCapabilities | undefined;
+  activeProviderId: string;
+  providers: ProviderProfileSummary[];
+  mcpServers: McpServerSummary[];
+  hasKey: boolean;
+  hasExaKey: boolean;
+  allowSearch: boolean;
+  visualMode?: ArtifactVisualMode;
 }
 
 export type ProviderProfileInput = Partial<Omit<ProviderProfileSummary, 'hasKey' | 'accountRevision'>> & { apiKey?: string };
@@ -50,7 +86,10 @@ export type SettingsUpdate = Partial<
 > & { providers?: ProviderProfileInput[]; mcpServers?: McpServerInput[]; exaApiKey?: string };
 
 export type StudyAttachment = {
-  id: string; title: string; text: string; mode: 'ask' | 'prepare';
+  id: string;
+  title: string;
+  text: string;
+  mode: 'ask' | 'prepare';
   selection?: { materialRev: number; intakeRev: number; once?: true };
 };
 
@@ -64,36 +103,64 @@ export type RelationWrite =
   | { status: 'proposed'; proposalId: string }
   | { status: 'withdrawn' | 'changed' };
 
-export interface TurnCarePause { triggered?: boolean; active?: boolean; reason?: string; scope?: string; durationHours?: number; version?: string }
+export interface TurnCarePause {
+  triggered?: boolean;
+  active?: boolean;
+  reason?: string;
+  scope?: string;
+  durationHours?: number;
+  version?: string;
+}
 
 export interface TurnWorkspaceWitness extends ContextWitness {
-  readonly writeBasis?: true; readonly jitBasis?: true; readonly title?: string; readonly kind?: string;
+  readonly writeBasis?: true;
+  readonly jitBasis?: true;
+  readonly title?: string;
+  readonly kind?: string;
 }
 
 export interface Turn {
   workspaceBasis?: readonly TurnWorkspaceWitness[];
   backgroundUnderstanding?: { allowed: boolean; rev: number; accessEpoch: string };
-  turnId?: string; artifacts?: unknown; trace?: string[];
+  turnId?: string;
+  artifacts?: unknown;
+  trace?: string[];
   writes?: {
-    id: string; rev: number; title: string;
-    page?: PageWrite; relation?: RelationWrite;
+    id: string;
+    rev: number;
+    title: string;
+    page?: PageWrite;
+    relation?: RelationWrite;
     observation?: { status: 'saved'; text: string; undo_token: string } | { status: 'changed' } | { status: 'withdrawn' };
-    memory?: { status: 'saved'; action: 'remember' | 'correct' | 'forget'; undo_token: string } | { status: 'changed' } | { status: 'withdrawn' };
+    memory?:
+      | { status: 'saved'; action: 'remember' | 'correct' | 'forget'; undo_token: string }
+      | { status: 'changed' }
+      | { status: 'withdrawn' };
   }[];
   recall?: { title: string; lesson: string; items: import('./recall-cards').RecallItem[] };
   answer?: string;
   action: 'diagnostic_question' | 'transfer_question' | 'targeted_explanation' | 'clarifying_question' | 'companion_reply';
-  rationale: string; message: string;
+  rationale: string;
+  message: string;
   reads: { id: string; title: string; text: string; workspace?: boolean }[];
-  evidenceIds: string[]; model: string; reasoningEffort?: string; reportedModel?: string; carePause?: TurnCarePause;
+  evidenceIds: string[];
+  model: string;
+  reasoningEffort?: string;
+  reportedModel?: string;
+  carePause?: TurnCarePause;
 }
 
 export interface Session extends PartialMountPermissions {
   currentObject?: import('./current-record').BoundObject;
-  artifacts?: unknown; attachment?: StudyAttachment;
-  id: string; caseId: string; turns: Turn[];
+  artifacts?: unknown;
+  attachment?: StudyAttachment;
+  id: string;
+  caseId: string;
+  turns: Turn[];
   status: 'pending' | 'ready' | 'failed' | 'unknown';
-  error?: string; pendingAnswer?: string; currentTurnId?: string | null;
+  error?: string;
+  pendingAnswer?: string;
+  currentTurnId?: string | null;
 }
 
 export type SessionEvent = PartialMountPermissions & {
@@ -131,12 +198,17 @@ const SLUG_LABELS: Readonly<Record<string, string>> = {
 };
 
 const HTTP_STATUS_MESSAGES: Readonly<Record<number, string>> = {
-  401: '当前操作需要确认访问权限。', 403: '当前操作需要确认访问权限。',
+  401: '当前操作需要确认访问权限。',
+  403: '当前操作需要确认访问权限。',
   404: '找不到对应的内容，可能已经被移动或删除。',
-  408: '等待响应超时了，请稍后重试。', 409: '内容刚刚有更新，请刷新后再试。',
-  413: '提交的内容或文件过大，请精简后再试。', 415: '文件或请求格式暂不支持。',
-  422: '当前配置或输入无法直接处理，请核对后再试。', 429: '请求有点频繁，请稍等片刻再试。',
-  502: '模型或服务暂时繁忙，可稍后重试或切换模型。', 503: '模型或服务暂时繁忙，可稍后重试或切换模型。',
+  408: '等待响应超时了，请稍后重试。',
+  409: '内容刚刚有更新，请刷新后再试。',
+  413: '提交的内容或文件过大，请精简后再试。',
+  415: '文件或请求格式暂不支持。',
+  422: '当前配置或输入无法直接处理，请核对后再试。',
+  429: '请求有点频繁，请稍等片刻再试。',
+  502: '模型或服务暂时繁忙，可稍后重试或切换模型。',
+  503: '模型或服务暂时繁忙，可稍后重试或切换模型。',
   504: '等待响应超时了，请稍后重试。',
 };
 
@@ -244,19 +316,25 @@ export const api = apiJson;
 export function requestId() {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
   const bytes = crypto.getRandomValues(new Uint8Array(16));
-  const parts = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  const parts = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
   return `${parts.slice(0, 8)}-${parts.slice(8, 12)}-4${parts.slice(13, 16)}-8${parts.slice(17, 20)}-${parts.slice(20)}`;
 }
 
 export function remembered(key: string) {
-  try { return localStorage.getItem(`mangekyo:${key}`); } catch { return null; }
+  try {
+    return localStorage.getItem(`mangekyo:${key}`);
+  } catch {
+    return null;
+  }
 }
 
 export function remember(key: string, value: string | null) {
   try {
     if (value === null) localStorage.removeItem(`mangekyo:${key}`);
     else localStorage.setItem(`mangekyo:${key}`, value);
-  } catch { /* storage disabled */ }
+  } catch {
+    /* storage disabled */
+  }
 }
 
 export const submissionId = () => recordNewSubmission(requestId());
@@ -264,12 +342,32 @@ export const deletedSubmission = (error: unknown) =>
   error instanceof ApiError && (error.status === 410 || error.code === 'deletion_watermark_stale');
 
 export type DurableJobStatus = 'running' | 'done' | 'failed' | 'cancelled';
-export interface DurableJobError { code: string; message: string; status: number; next?: string; stage?: string }
-export interface DurableJobStreamEvent { seq: number; event: string; data: unknown }
+export interface DurableJobError {
+  code: string;
+  message: string;
+  status: number;
+  next?: string;
+  stage?: string;
+}
+export interface DurableJobStreamEvent {
+  seq: number;
+  event: string;
+  data: unknown;
+}
 export interface DurableJobRecord<TResult = unknown> {
-  id: string; kind: string; requestId: string; status: DurableJobStatus; stage: string | null;
-  input: Record<string, unknown>; checkpoint: unknown; result: TResult | null; error: DurableJobError | null;
-  createdAt: string; updatedAt: string; finishedAt: string | null; lastSeq: number;
+  id: string;
+  kind: string;
+  requestId: string;
+  status: DurableJobStatus;
+  stage: string | null;
+  input: Record<string, unknown>;
+  checkpoint: unknown;
+  result: TResult | null;
+  error: DurableJobError | null;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt: string | null;
+  lastSeq: number;
 }
 
 function durableJobApiError(
@@ -284,7 +382,10 @@ function durableJobApiError(
   return error;
 }
 
-function settleTerminalJob<TResult>(job: DurableJobRecord<TResult>, onEvent?: (event: DurableJobStreamEvent) => void): { done: true; value: TResult } | { done: false } {
+function settleTerminalJob<TResult>(
+  job: DurableJobRecord<TResult>,
+  onEvent?: (event: DurableJobStreamEvent) => void,
+): { done: true; value: TResult } | { done: false } {
   if (job.status === 'done') {
     onEvent?.({ seq: job.lastSeq, event: 'done', data: job.result });
     return { done: true, value: job.result as TResult };
@@ -294,7 +395,13 @@ function settleTerminalJob<TResult>(job: DurableJobRecord<TResult>, onEvent?: (e
     onEvent?.({
       seq: job.lastSeq,
       event: 'error',
-      data: { message: err.message, code: err.code, status: err.status, ...(err.stage ? { stage: err.stage } : {}), ...(err.next ? { next: err.next } : {}) },
+      data: {
+        message: err.message,
+        code: err.code,
+        status: err.status,
+        ...(err.stage ? { stage: err.stage } : {}),
+        ...(err.next ? { next: err.next } : {}),
+      },
     });
     throw err;
   }
@@ -303,8 +410,7 @@ function settleTerminalJob<TResult>(job: DurableJobRecord<TResult>, onEvent?: (e
 
 const abortError = () => new DOMException('Aborted', 'AbortError');
 const isAbortLike = (error: unknown) =>
-  (error instanceof DOMException && error.name === 'AbortError') ||
-  (error instanceof SseParseError && error.code === 'aborted');
+  (error instanceof DOMException && error.name === 'AbortError') || (error instanceof SseParseError && error.code === 'aborted');
 
 function waitForReconnect(delayMs: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(abortError());
@@ -315,9 +421,17 @@ function waitForReconnect(delayMs: number, signal?: AbortSignal): Promise<void> 
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
       if (typeof window !== 'undefined') window.removeEventListener('online', finish);
     };
-    const finish = () => { cleanup(); resolve(); };
-    const onAbort = () => { cleanup(); reject(abortError()); };
-    const onVisible = () => { if (document.visibilityState === 'visible') finish(); };
+    const finish = () => {
+      cleanup();
+      resolve();
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(abortError());
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') finish();
+    };
     const timer = globalThis.setTimeout(finish, delayMs);
     signal?.addEventListener('abort', onAbort, { once: true });
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
@@ -326,29 +440,48 @@ function waitForReconnect(delayMs: number, signal?: AbortSignal): Promise<void> 
 }
 
 export async function listDurableJobs<TResult = unknown>(
-  kind?: string, status?: DurableJobStatus, limit?: number, signal?: AbortSignal,
+  kind?: string,
+  status?: DurableJobStatus,
+  limit?: number,
+  signal?: AbortSignal,
 ): Promise<DurableJobRecord<TResult>[]> {
   const params = new URLSearchParams();
   if (kind) params.set('kind', kind);
   if (status) params.set('status', status);
   if (limit !== undefined) params.set('limit', String(limit));
   const query = params.toString();
-  return (await apiJson<{ jobs: DurableJobRecord<TResult>[] }>(`/jobs${query ? `?${query}` : ''}`, { cache: 'no-store', ...(signal ? { signal } : {}) })).jobs;
+  return (
+    await apiJson<{ jobs: DurableJobRecord<TResult>[] }>(`/jobs${query ? `?${query}` : ''}`, {
+      cache: 'no-store',
+      ...(signal ? { signal } : {}),
+    })
+  ).jobs;
 }
 
 export const startDurableJob = async <TResult = unknown>(
-  kind: string, requestIdValue: string, input: Record<string, unknown>, signal?: AbortSignal,
+  kind: string,
+  requestIdValue: string,
+  input: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<DurableJobRecord<TResult>> =>
   (await apiPost<{ job: DurableJobRecord<TResult> }>('/jobs', { kind, requestId: requestIdValue, input }, signal ? { signal } : {})).job;
 
 export const getDurableJob = async <TResult = unknown>(id: string, signal?: AbortSignal): Promise<DurableJobRecord<TResult>> =>
-  (await apiJson<{ job: DurableJobRecord<TResult> }>(`/jobs/${encodeURIComponent(id)}`, { cache: 'no-store', ...(signal ? { signal } : {}) })).job;
+  (
+    await apiJson<{ job: DurableJobRecord<TResult> }>(`/jobs/${encodeURIComponent(id)}`, {
+      cache: 'no-store',
+      ...(signal ? { signal } : {}),
+    })
+  ).job;
 
 export const cancelDurableJob = async <TResult = unknown>(id: string): Promise<DurableJobRecord<TResult>> =>
   (await apiPost<{ job: DurableJobRecord<TResult> }>(`/jobs/${encodeURIComponent(id)}/cancel`, {})).job;
 
 export async function subscribeDurableJobEvents<TResult = unknown>(
-  jobId: string, onEvent?: (event: DurableJobStreamEvent) => void, signal?: AbortSignal, afterSeq = 0,
+  jobId: string,
+  onEvent?: (event: DurableJobStreamEvent) => void,
+  signal?: AbortSignal,
+  afterSeq = 0,
 ): Promise<TResult> {
   let lastSeq = Math.max(0, Math.trunc(afterSeq));
   let attempt = 0;
@@ -356,7 +489,9 @@ export async function subscribeDurableJobEvents<TResult = unknown>(
   for (;;) {
     if (signal?.aborted) throw abortError();
     const state: { terminalError: (ApiError & { stage?: string }) | null; finished: { value: TResult } | null; receivedFrame: boolean } = {
-      terminalError: null, finished: null, receivedFrame: false,
+      terminalError: null,
+      finished: null,
+      receivedFrame: false,
     };
 
     try {
@@ -375,21 +510,35 @@ export async function subscribeDurableJobEvents<TResult = unknown>(
             const parsedSeq = frame.id ? Number(frame.id.trim()) : 0;
             const frameSeq = Number.isFinite(parsedSeq) && parsedSeq > 0 ? Math.trunc(parsedSeq) : 0;
             let payload: unknown;
-            try { payload = JSON.parse(frame.data); } catch { return; }
+            try {
+              payload = JSON.parse(frame.data);
+            } catch {
+              return;
+            }
             state.receivedFrame = true;
             if (frameSeq > 0) {
               if (frameSeq <= lastSeq) return;
               lastSeq = frameSeq;
             }
             onEvent?.({ seq: frameSeq, event: frame.event, data: payload });
-            if (frame.event === 'done') { state.finished = { value: payload as TResult }; return true; }
+            if (frame.event === 'done') {
+              state.finished = { value: payload as TResult };
+              return true;
+            }
             if (frame.event === 'error') {
-              state.terminalError = durableJobApiError(payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null);
+              state.terminalError = durableJobApiError(
+                payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null,
+              );
               return true;
             }
             return;
           },
-          { ...(signal ? { signal } : {}), onActivity: () => { state.receivedFrame = true; } },
+          {
+            ...(signal ? { signal } : {}),
+            onActivity: () => {
+              state.receivedFrame = true;
+            },
+          },
         );
       }
     } catch (error) {
@@ -422,7 +571,11 @@ export async function runDurableJob<TResult = unknown>(
   kind: string,
   requestIdValue: string,
   input: Record<string, unknown>,
-  options: { signal?: AbortSignal; onJob?: (job: DurableJobRecord<TResult>) => void; onEvent?: (event: DurableJobStreamEvent) => void } = {},
+  options: {
+    signal?: AbortSignal;
+    onJob?: (job: DurableJobRecord<TResult>) => void;
+    onEvent?: (event: DurableJobStreamEvent) => void;
+  } = {},
 ): Promise<TResult> {
   const job = await startDurableJob<TResult>(kind, requestIdValue, input, options.signal);
   options.onJob?.(job);
@@ -432,7 +585,11 @@ export async function runDurableJob<TResult = unknown>(
 }
 
 async function runJobWithFallback<TResult>(
-  kind: string, fallbackPath: string, reqId: string, jobInput: Record<string, unknown>, fallbackBody: object,
+  kind: string,
+  fallbackPath: string,
+  reqId: string,
+  jobInput: Record<string, unknown>,
+  fallbackBody: object,
   options?: { signal?: AbortSignal; onJob?: (job: DurableJobRecord<TResult>) => void },
 ): Promise<TResult> {
   try {
@@ -445,67 +602,141 @@ async function runJobWithFallback<TResult>(
   }
 }
 
-export interface GenerateTextbookInput { requestId: string; topic?: string; conceptId?: string; mode?: 'full' | 'cheatsheet' }
-export interface GenerateTextbookResponse { id: string; title: string; mode: 'full' | 'cheatsheet'; blockCount: number; href: string; basisCount: number }
+export interface GenerateTextbookInput {
+  requestId: string;
+  topic?: string;
+  conceptId?: string;
+  mode?: 'full' | 'cheatsheet';
+}
+export interface GenerateTextbookResponse {
+  id: string;
+  title: string;
+  mode: 'full' | 'cheatsheet';
+  blockCount: number;
+  href: string;
+  basisCount: number;
+}
 export type QuestionAuthorFormat = 'auto' | 'text' | 'interactive';
 export interface AuthorQuestionsInput {
-  requestId: string; mode: 'concept_gap' | 'mistake_variant'; conceptId?: string; sourceQuestionId?: string;
-  attemptId?: string; count?: 1 | 2 | 3; issuePaper?: boolean; forceGenerate?: boolean; format?: QuestionAuthorFormat;
+  requestId: string;
+  mode: 'concept_gap' | 'mistake_variant';
+  conceptId?: string;
+  sourceQuestionId?: string;
+  attemptId?: string;
+  count?: 1 | 2 | 3;
+  issuePaper?: boolean;
+  forceGenerate?: boolean;
+  format?: QuestionAuthorFormat;
 }
 export interface AuthoredQuestionSummary {
-  id: string; prompt: string; difficulty?: string; href: string; format?: 'text' | 'interactive';
+  id: string;
+  prompt: string;
+  difficulty?: string;
+  href: string;
+  format?: 'text' | 'interactive';
   verification?: { status: 'verified' | 'conflict' | 'unverified'; method: string; pythonChecked?: boolean; summary?: string };
 }
 export interface SelectionPlanSelectedItem {
-  readonly id: string; readonly rev: number; readonly title: string; readonly prompt: string;
-  readonly estMin: number; readonly infoGain: number | null;
-  readonly reasonCode: 'probe-unknown' | 'reduce-uncertainty' | 'semantic-fallback'; readonly reasonLabel: string;
-  readonly uncertainty: { readonly kind: 'unknown'; readonly reason: string; readonly needed: string } | { readonly kind: 'interval'; readonly low: number; readonly high: number } | null;
-  readonly coveredConcepts: readonly string[]; readonly matchReasons: readonly string[];
-  readonly score: number; readonly novelty: 'same' | 'isomorphic' | 'transfer';
+  readonly id: string;
+  readonly rev: number;
+  readonly title: string;
+  readonly prompt: string;
+  readonly estMin: number;
+  readonly infoGain: number | null;
+  readonly reasonCode: 'probe-unknown' | 'reduce-uncertainty' | 'semantic-fallback';
+  readonly reasonLabel: string;
+  readonly uncertainty:
+    | { readonly kind: 'unknown'; readonly reason: string; readonly needed: string }
+    | { readonly kind: 'interval'; readonly low: number; readonly high: number }
+    | null;
+  readonly coveredConcepts: readonly string[];
+  readonly matchReasons: readonly string[];
+  readonly score: number;
+  readonly novelty: 'same' | 'isomorphic' | 'transfer';
 }
 export interface SelectionPlanEliminatedItem {
-  readonly id: string; readonly rev: number; readonly title: string;
+  readonly id: string;
+  readonly rev: number;
+  readonly title: string;
   readonly reasonCode:
-    | 'exposed_attempted' | 'exposed_posttest' | 'exposed_help' | 'variant_spoiled' | 'explicit_exclude'
-    | 'over_budget' | 'low_info_gain' | 'unmapped_concepts' | 'duplicate_coverage';
-  readonly reasonLabel: string; readonly detail: string; readonly estMin?: number; readonly infoGain?: number | null;
+    | 'exposed_attempted'
+    | 'exposed_posttest'
+    | 'exposed_help'
+    | 'variant_spoiled'
+    | 'explicit_exclude'
+    | 'over_budget'
+    | 'low_info_gain'
+    | 'unmapped_concepts'
+    | 'duplicate_coverage';
+  readonly reasonLabel: string;
+  readonly detail: string;
+  readonly estMin?: number;
+  readonly infoGain?: number | null;
 }
 export interface SelectionPlanCoverageItem {
-  readonly target: string; readonly conceptId?: string;
+  readonly target: string;
+  readonly conceptId?: string;
   readonly status: 'covered_high_gain' | 'covered_low_evidence' | 'uncovered_no_question' | 'uncovered_all_exposed';
-  readonly statusLabel: string; readonly matchedQuestionIds: readonly string[];
+  readonly statusLabel: string;
+  readonly matchedQuestionIds: readonly string[];
 }
 export interface SelectionPlanGapItem {
-  readonly kind: 'zero_question_concept' | 'all_exposed_need_variant' | 'error_stage_unaddressed' | 'budget_shortfall' | 'deriver_unavailable';
-  readonly target?: string; readonly conceptId?: string; readonly errorStage?: string;
-  readonly detail: string; readonly suggestedAction?: 'author_concept_gap' | 'author_mistake_variant';
+  readonly kind:
+    | 'zero_question_concept'
+    | 'all_exposed_need_variant'
+    | 'error_stage_unaddressed'
+    | 'budget_shortfall'
+    | 'deriver_unavailable';
+  readonly target?: string;
+  readonly conceptId?: string;
+  readonly errorStage?: string;
+  readonly detail: string;
+  readonly suggestedAction?: 'author_concept_gap' | 'author_mistake_variant';
 }
 export interface QuestionSelectionPlan {
-  readonly selected: readonly SelectionPlanSelectedItem[]; readonly eliminated: readonly SelectionPlanEliminatedItem[];
-  readonly estimatedMinutes: number; readonly coverageReport: readonly SelectionPlanCoverageItem[];
+  readonly selected: readonly SelectionPlanSelectedItem[];
+  readonly eliminated: readonly SelectionPlanEliminatedItem[];
+  readonly estimatedMinutes: number;
+  readonly coverageReport: readonly SelectionPlanCoverageItem[];
   readonly gaps: readonly SelectionPlanGapItem[];
-  readonly deriverStatus: { readonly kind: 'ok'; readonly methodVersion: string } | { readonly kind: 'unavailable'; readonly reason: string };
+  readonly deriverStatus:
+    | { readonly kind: 'ok'; readonly methodVersion: string }
+    | { readonly kind: 'unavailable'; readonly reason: string };
   readonly exposureLockCount: number;
 }
 export interface AuthorQuestionsResponse {
-  questions: AuthoredQuestionSummary[]; paperId?: string; paperHref?: string;
-  source?: 'variant_pool' | 'ai_authored'; selectionPlan?: QuestionSelectionPlan;
+  questions: AuthoredQuestionSummary[];
+  paperId?: string;
+  paperHref?: string;
+  source?: 'variant_pool' | 'ai_authored';
+  selectionPlan?: QuestionSelectionPlan;
 }
-export interface AuthoringUiError { kind: 'model_unavailable' | 'no_basis' | 'model_failed' | 'failed'; message: string; actionHref?: string; actionLabel?: string }
+export interface AuthoringUiError {
+  kind: 'model_unavailable' | 'no_basis' | 'model_failed' | 'failed';
+  message: string;
+  actionHref?: string;
+  actionLabel?: string;
+}
 
 export function generatePersonalTextbook(
   input: GenerateTextbookInput,
   options?: { signal?: AbortSignal; onJob?: (job: DurableJobRecord<GenerateTextbookResponse>) => void },
 ): Promise<GenerateTextbookResponse> {
-  return runJobWithFallback('textbook_generate', '/textbooks/generate', input.requestId, input as unknown as Record<string, unknown>, input, options);
+  return runJobWithFallback(
+    'textbook_generate',
+    '/textbooks/generate',
+    input.requestId,
+    input as unknown as Record<string, unknown>,
+    input,
+    options,
+  );
 }
 
 export function describeAuthoringOrigin(response: AuthorQuestionsResponse): string | null {
   if (response.source === 'variant_pool') return '秒开 · 命中题库未曝光同族变式';
-  const verified = response.questions.filter((q) => q.verification?.status === 'verified');
+  const verified = response.questions.filter(q => q.verification?.status === 'verified');
   if (!verified.length) return null;
-  return verified.some((q) => q.verification?.pythonChecked) ? '已过独立双解 + Python 验算' : '已过独立双解验算';
+  return verified.some(q => q.verification?.pythonChecked) ? '已过独立双解 + Python 验算' : '已过独立双解验算';
 }
 
 export function authorIqdbQuestions(
@@ -518,10 +749,20 @@ export function authorIqdbQuestions(
 export function describeAuthoringError(error: unknown): AuthoringUiError {
   if (error instanceof ApiError) {
     if (error.status === 503 || error.code === 'model_unavailable') {
-      return { kind: 'model_unavailable', message: '尚未配置可用的 AI 模型，请先前往设置配置模型后再试。', actionHref: '/me?section=models', actionLabel: '前往配置模型' };
+      return {
+        kind: 'model_unavailable',
+        message: '尚未配置可用的 AI 模型，请先前往设置配置模型后再试。',
+        actionHref: '/me?section=models',
+        actionLabel: '前往配置模型',
+      };
     }
     if (error.status === 404) {
-      return { kind: 'no_basis', message: formatLearnerError(error, '当前还没有足够的学习资料或练习记录作为依据，请先交入资料或完成至少一次练习。'), actionHref: '/intake', actionLabel: '去交入资料' };
+      return {
+        kind: 'no_basis',
+        message: formatLearnerError(error, '当前还没有足够的学习资料或练习记录作为依据，请先交入资料或完成至少一次练习。'),
+        actionHref: '/intake',
+        actionLabel: '去交入资料',
+      };
     }
     if (error.status === 502 || error.code === 'model_failed') {
       return { kind: 'model_failed', message: formatLearnerError(error, 'AI 生成暂时失败，请稍后重试。') };
@@ -532,16 +773,34 @@ export function describeAuthoringError(error: unknown): AuthoringUiError {
 }
 
 export type ReadingAidAddress = { sourceId: string; rev: number; blockId: string };
-export type ReadingAidLinks = { comparison: readonly [string, string] | null; prerequisites: readonly { prereqId: string; label: string; ref: string }[] };
+export type ReadingAidLinks = {
+  comparison: readonly [string, string] | null;
+  prerequisites: readonly { prereqId: string; label: string; ref: string }[];
+};
 export type ReadingAidSelection = { mode: 'comparison' | 'prerequisite'; refs: readonly string[] };
 type ReadingAidPassage = { ref: string; title: string; href: string; rev: number; latestRev: number; quote: string };
 export type ReadingAidDetails = {
-  comparison: { kind: 'material_conflict' | 'scope_difference'; passages: readonly [ReadingAidPassage, ReadingAidPassage]; conditions: readonly [string, string]; action: string } | null;
-  prerequisites: readonly { prereqId: string; label: string; status: 'weak' | 'shaky'; explanation: ReadingAidPassage; evidence: { id: string; rev: number; itemId: string; href?: string } }[];
+  comparison: {
+    kind: 'material_conflict' | 'scope_difference';
+    passages: readonly [ReadingAidPassage, ReadingAidPassage];
+    conditions: readonly [string, string];
+    action: string;
+  } | null;
+  prerequisites: readonly {
+    prereqId: string;
+    label: string;
+    status: 'weak' | 'shaky';
+    explanation: ReadingAidPassage;
+    evidence: { id: string; rev: number; itemId: string; href?: string };
+  }[];
 };
 
 export function readReadingAids(address: ReadingAidAddress, signal: AbortSignal): Promise<ReadingAidLinks>;
-export function readReadingAids(address: ReadingAidAddress, signal: AbortSignal, selection: ReadingAidSelection): Promise<ReadingAidDetails>;
+export function readReadingAids(
+  address: ReadingAidAddress,
+  signal: AbortSignal,
+  selection: ReadingAidSelection,
+): Promise<ReadingAidDetails>;
 export function readReadingAids({ sourceId, rev, blockId }: ReadingAidAddress, signal: AbortSignal, selection?: ReadingAidSelection) {
   const params = new URLSearchParams({ sourceId, rev: String(rev), blockId });
   if (selection) {
@@ -552,42 +811,135 @@ export function readReadingAids({ sourceId, rev, blockId }: ReadingAidAddress, s
 }
 
 export interface OnboardingStatus {
-  needsOnboarding?: boolean; completed: boolean; hasGoal: boolean; hasDisciplines: boolean; hasConcepts: boolean;
-  hasQuestions: boolean; hasMemory: boolean; hasModel: boolean; currentDate: string; timeZone: string;
-  goalText: string; disciplineCount: number; conceptCount: number; questionCount: number; upcomingExamCount: number;
+  needsOnboarding?: boolean;
+  completed: boolean;
+  hasGoal: boolean;
+  hasDisciplines: boolean;
+  hasConcepts: boolean;
+  hasQuestions: boolean;
+  hasMemory: boolean;
+  hasModel: boolean;
+  currentDate: string;
+  timeZone: string;
+  goalText: string;
+  disciplineCount: number;
+  conceptCount: number;
+  questionCount: number;
+  upcomingExamCount: number;
 }
 export interface OnboardingRunResult {
   applied: { goalId: string; disciplineCount: number; conceptCount: number; questionCount: number };
-  undoToken: string; expiresAtMs: number; honestyNote: string; links: { today: string; graph: string; bank: string };
+  undoToken: string;
+  expiresAtMs: number;
+  honestyNote: string;
+  links: { today: string; graph: string; bank: string };
 }
-export interface ResearchMaintenanceRunResponse { ran: boolean; reason: string; rationale?: string; proposedEdges: number; prepNoteId?: string | null }
+export interface ResearchMaintenanceRunResponse {
+  ran: boolean;
+  reason: string;
+  rationale?: string;
+  proposedEdges: number;
+  prepNoteId?: string | null;
+}
 
 export const undoOnboarding = (undoToken: string) =>
   apiPost<{ ok: true; status: 'undone'; revertedCount: number }>('/onboarding/undo', { undoToken });
 
-export const runAdversarialActivity = <TResult>(body: Record<string, unknown> & { requestId: string }, signal?: AbortSignal): Promise<TResult> =>
+export const runAdversarialActivity = <TResult>(
+  body: Record<string, unknown> & { requestId: string },
+  signal?: AbortSignal,
+): Promise<TResult> =>
   runJobWithFallback('adversarial_activity', '/activities/adversarial', body.requestId, body, body, signal ? { signal } : undefined);
 
 export function runResearchMaintenance(signal?: AbortSignal): Promise<ResearchMaintenanceRunResponse> {
   const reqId = requestId();
-  return runJobWithFallback('research_maintenance', '/research/maintenance/run', reqId, { force: true }, { requestId: reqId }, signal ? { signal } : undefined);
+  return runJobWithFallback(
+    'research_maintenance',
+    '/research/maintenance/run',
+    reqId,
+    { force: true },
+    { requestId: reqId },
+    signal ? { signal } : undefined,
+  );
 }
 
 export type RecordFlowMasteryLevel = 'unknown' | 'fragile' | 'developing' | 'solid';
-export interface RecordFlowIdentity { id: string; rev: number; kind: string; title: string; subject?: string; updatedAt: string | null; author: string }
-export interface RecordFlowMastery { level: RecordFlowMasteryLevel; score: number | null; retrievability: number | null; evidenceCount: number }
-export interface RecordFlowMisconception { id: string; summary: string; errorStage?: string; status: string; supportCount: number; contradictCount: number; evidenceHref?: string }
-export interface RecordFlowAttempt { paperId: string; paperTitle: string; attemptId: string; itemId: string; verdict: string; errorStage?: string; scoreText?: string; occurredAt: string | null; href: string }
-export interface RecordFlowDiscussion { sessionId: string; turnId: string; title: string; excerpt: string; occurredAt: string | null; href: string }
-export interface RecordFlowProvenance { readonly id: string; readonly rev?: number; readonly kind: string; readonly title: string; readonly relation: string; readonly originBadge: string; readonly excerpt?: string; readonly href: string | null }
-export interface RecordFlowNeighbor { id: string; title: string; kind: string; relation: string; direction: 'in' | 'out'; href: string }
-export interface RecordFlowNextAction { kind: 'practice' | 'review_mistake' | 'ask_companion' | 'open_graph'; label: string; href: string }
+export interface RecordFlowIdentity {
+  id: string;
+  rev: number;
+  kind: string;
+  title: string;
+  subject?: string;
+  updatedAt: string | null;
+  author: string;
+}
+export interface RecordFlowMastery {
+  level: RecordFlowMasteryLevel;
+  score: number | null;
+  retrievability: number | null;
+  evidenceCount: number;
+}
+export interface RecordFlowMisconception {
+  id: string;
+  summary: string;
+  errorStage?: string;
+  status: string;
+  supportCount: number;
+  contradictCount: number;
+  evidenceHref?: string;
+}
+export interface RecordFlowAttempt {
+  paperId: string;
+  paperTitle: string;
+  attemptId: string;
+  itemId: string;
+  verdict: string;
+  errorStage?: string;
+  scoreText?: string;
+  occurredAt: string | null;
+  href: string;
+}
+export interface RecordFlowDiscussion {
+  sessionId: string;
+  turnId: string;
+  title: string;
+  excerpt: string;
+  occurredAt: string | null;
+  href: string;
+}
+export interface RecordFlowProvenance {
+  readonly id: string;
+  readonly rev?: number;
+  readonly kind: string;
+  readonly title: string;
+  readonly relation: string;
+  readonly originBadge: string;
+  readonly excerpt?: string;
+  readonly href: string | null;
+}
+export interface RecordFlowNeighbor {
+  id: string;
+  title: string;
+  kind: string;
+  relation: string;
+  direction: 'in' | 'out';
+  href: string;
+}
+export interface RecordFlowNextAction {
+  kind: 'practice' | 'review_mistake' | 'ask_companion' | 'open_graph';
+  label: string;
+  href: string;
+}
 export interface RecordFlowView {
-  identity: RecordFlowIdentity; mastery: RecordFlowMastery;
-  misconceptions: readonly RecordFlowMisconception[]; attempts: readonly RecordFlowAttempt[];
-  discussions: readonly RecordFlowDiscussion[]; graphNeighbors: readonly RecordFlowNeighbor[];
+  identity: RecordFlowIdentity;
+  mastery: RecordFlowMastery;
+  misconceptions: readonly RecordFlowMisconception[];
+  attempts: readonly RecordFlowAttempt[];
+  discussions: readonly RecordFlowDiscussion[];
+  graphNeighbors: readonly RecordFlowNeighbor[];
   nextActions: readonly RecordFlowNextAction[];
-  readonly provenance?: readonly RecordFlowProvenance[]; readonly derived?: readonly RecordFlowProvenance[];
+  readonly provenance?: readonly RecordFlowProvenance[];
+  readonly derived?: readonly RecordFlowProvenance[];
 }
 
 export const workspaceRecordFlow = (id: string, signal?: AbortSignal) =>
@@ -610,18 +962,35 @@ export function issueGraphQuickPaper(
 }
 
 export type GoalLifecycleStatus = 'active' | 'paused' | 'completed' | 'exited';
-export interface TodayGoalSnapshot { id: string; rev: number; text: string | null; status: GoalLifecycleStatus }
+export interface TodayGoalSnapshot {
+  id: string;
+  rev: number;
+  text: string | null;
+  status: GoalLifecycleStatus;
+}
 
 export const updateTodayGoalStatus = (input: { id: string; expectedRev: number; status: GoalLifecycleStatus; requestId?: string }) =>
   apiPost<{ id: string; rev: number }>('/today/goal', {
-    id: input.id, expectedRev: input.expectedRev, status: input.status, requestId: input.requestId ?? requestId(),
+    id: input.id,
+    expectedRev: input.expectedRev,
+    status: input.status,
+    requestId: input.requestId ?? requestId(),
   });
 
-export async function downloadLearnerArchive(): Promise<{ filename: string; factCount: number; derivationCount: number; deletionWatermark: string }> {
+export async function downloadLearnerArchive(): Promise<{
+  filename: string;
+  factCount: number;
+  derivationCount: number;
+  deletionWatermark: string;
+}> {
   const response = await fetch('/api/data/export', { cache: 'no-store' });
   if (!response.ok) throw await readApiError(response, '导出失败，请稍后重试。');
   const text = await response.text();
-  const parsed = JSON.parse(text) as { exportedAt?: string; deletionWatermark?: string; summary?: { factCount?: number; derivationCount?: number } };
+  const parsed = JSON.parse(text) as {
+    exportedAt?: string;
+    deletionWatermark?: string;
+    summary?: { factCount?: number; derivationCount?: number };
+  };
   const day = typeof parsed.exportedAt === 'string' ? parsed.exportedAt.slice(0, 10) : new Date().toISOString().slice(0, 10);
   const filename = `mangekyo-export-${day}.json`;
   const url = URL.createObjectURL(new Blob([text], { type: 'application/json;charset=utf-8' }));

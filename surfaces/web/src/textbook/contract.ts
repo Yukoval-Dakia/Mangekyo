@@ -5,8 +5,19 @@ import type { PulseReader, PulseRows } from './pulse-projection.ts';
 
 export type { TextbookBlock as Block, TextbookBlockBody as Body };
 export type Edit = Extract<TextbookEdit, { kind: 'rewrite' | 'insert' | 'move' | 'delete_block' }>;
-export type PageMinefieldInput = { readonly pitfalls?: readonly { readonly id: string; readonly title: string; readonly detail: string }[]; readonly thoughtPins?: readonly { readonly id: string; readonly note: string }[] };
-export type Page = TextbookPage & { id: string; rev: number; purpose?: readonly string[]; accessEpoch?: string; minefield?: PageMinefieldInput; elastic?: { blocks?: readonly ElasticBlockProjection[] }; pulse?: { initial: PulseRows; read: PulseReader } };
+export type PageMinefieldInput = {
+  readonly pitfalls?: readonly { readonly id: string; readonly title: string; readonly detail: string }[];
+  readonly thoughtPins?: readonly { readonly id: string; readonly note: string }[];
+};
+export type Page = TextbookPage & {
+  id: string;
+  rev: number;
+  purpose?: readonly string[];
+  accessEpoch?: string;
+  minefield?: PageMinefieldInput;
+  elastic?: { blocks?: readonly ElasticBlockProjection[] };
+  pulse?: { initial: PulseRows; read: PulseReader };
+};
 export type Address = { id: string; rev?: number; block?: string };
 export const seenKey = (id: string) => `mangekyo-textbook-seen:${id}`;
 

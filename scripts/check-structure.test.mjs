@@ -388,4 +388,28 @@ describe('check-structure Gate v2', () => {
       },
     );
   });
+
+  it('enforces anti-packing in surfaces/web and overlongCodeLines ratchet across all layers', async () => {
+    const packedWeb = await check({
+      'surfaces/web/src/packed.tsx': 'export function f() { const a = 1; const b = 2; return a + b; }\n',
+    });
+    expect(packedWeb.ok).toBe(false);
+    expect(packedWeb.violations.some(v => v.includes('3 executable statements share one line'))).toBe(true);
+
+    const longCode = `export const x = { ${Array.from({ length: 36 }, (_, i) => `k${i}: ${i}`).join(', ')} };\n`;
+    const compressed = await check({
+      'runtime/host/squished.ts': longCode,
+    });
+    expect(compressed.ok).toBe(false);
+    expect(compressed.stats.semanticRatchets.overlongCodeLines).toBe(1);
+    expect(compressed.violations.some(v => v.includes('ratchet [overlongCodeLines]'))).toBe(true);
+
+    // Pure comments and single long prompt string literals are not flagged as compressed code.
+    const longPrompt = `export const prompt = '${'这是一段教学提示词'.repeat(35)}';\n// ${'注释'.repeat(130)}\n`;
+    const cleanPrompt = await check({
+      'executors/teaching/prompt.ts': longPrompt,
+    });
+    expect(cleanPrompt.ok).toBe(true);
+    expect(cleanPrompt.stats.semanticRatchets.overlongCodeLines).toBe(0);
+  });
 });

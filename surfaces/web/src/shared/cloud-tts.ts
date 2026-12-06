@@ -53,7 +53,9 @@ export async function fetchTtsSettings(force = false): Promise<TtsSettingsPublic
     settingsCache = await api<TtsSettingsPublic>('/tts/settings', { cache: 'no-store' });
     setOfflineVoice(settingsCache.voiceConfigId ?? '');
     return settingsCache;
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
 
 export function invalidateTtsSettingsCache(): void {
@@ -75,13 +77,18 @@ async function openAudioCache(text: string, opts: CloudSpeakOptions, generation:
     if (typeof caches.keys === 'function') {
       for (const stale of await caches.keys()) {
         const previous = stale.slice(CACHE_PREFIX.length);
-        if (stale === 'mangekyo-tts-v1' || (stale.startsWith(CACHE_PREFIX) && validWatermark(previous) && BigInt(previous) < BigInt(generation)))
+        if (
+          stale === 'mangekyo-tts-v1' ||
+          (stale.startsWith(CACHE_PREFIX) && validWatermark(previous) && BigInt(previous) < BigInt(generation))
+        )
           await caches.delete(stale).catch(() => {});
       }
     }
     const hash = await digestText(input);
     return { cache: await caches.open(name), key: `https://mangekyo.local/tts-cache/${hash}` };
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
 
 export async function hasCachedCloudAudio(text: string, opts: CloudSpeakOptions = {}): Promise<boolean> {
@@ -94,17 +101,28 @@ export async function hasCachedCloudAudio(text: string, opts: CloudSpeakOptions 
 function requestAudio(text: string, opts: CloudSpeakOptions, accept: string, signal?: AbortSignal, voiceConfigId?: string) {
   const { voice, speed, format, instructions, purpose } = opts;
   return fetch('/api/tts/speak', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Accept: accept }, signal: signal ?? null,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: accept },
+    signal: signal ?? null,
     cache: 'no-store',
-    body: JSON.stringify({ text, voice, speed, format, instructions, purpose, voiceConfigId,
-      ...(opts.commute || purpose ? { cacheAudio: false } : {}) }),
+    body: JSON.stringify({
+      text,
+      voice,
+      speed,
+      format,
+      instructions,
+      purpose,
+      voiceConfigId,
+      ...(opts.commute || purpose ? { cacheAudio: false } : {}),
+    }),
   });
 }
 
 async function audioFailure(response: Response): Promise<CloudAudioFailure & { retryFull: boolean }> {
-  const body = await response.json().catch(() => ({})) as { error?: string; code?: string } | null;
+  const body = (await response.json().catch(() => ({}))) as { error?: string; code?: string } | null;
   return {
-    ok: false, reason: body?.code === 'tts_unconfigured' ? 'unconfigured' : 'failed',
+    ok: false,
+    reason: body?.code === 'tts_unconfigured' ? 'unconfigured' : 'failed',
     message: body?.error ?? failed.message,
     retryFull: body?.code === 'tts_upstream_invalid' || body?.code === 'tts_upstream_empty' || body?.code === 'tts_upstream_unavailable',
   };
@@ -117,7 +135,10 @@ export async function synthesizeCloudAudio(text: string, opts: CloudSpeakOptions
   const stopped = () => opts.signal?.aborted || observedDeletionWatermark() !== generation;
   if (stopped()) return aborted;
   const entry = await openAudioCache(text, opts, generation);
-  const cached = await entry?.cache.match(entry.key).then(hit => hit?.blob()).catch(() => undefined);
+  const cached = await entry?.cache
+    .match(entry.key)
+    .then(hit => hit?.blob())
+    .catch(() => undefined);
   if (stopped()) return aborted;
   if (cached) return { ok: true, blob: cached, fromCache: true };
   if (offline()) return offlineFailure();
@@ -142,9 +163,20 @@ const commuteCacheName = 'mangekyo-commute-audio-v1';
 const commuteCacheKey = 'https://mangekyo.local/tts-cache/commute';
 const maxEpisode = 8 * 1024 * 1024;
 const ttl = 24 * 60 * 60 * 1000;
-type EpisodeManifest = { episode: string; generation: string; voice: string; expires: number; startedAt: number; parts: [string, number, string][] };
+type EpisodeManifest = {
+  episode: string;
+  generation: string;
+  voice: string;
+  expires: number;
+  startedAt: number;
+  parts: [string, number, string][];
+};
 const setOfflineVoice = (voice: string) => {
-  try { localStorage.setItem(commuteCacheName, voice); } catch { /* storage may be disabled */ }
+  try {
+    localStorage.setItem(commuteCacheName, voice);
+  } catch {
+    /* storage may be disabled */
+  }
 };
 
 async function savedEpisode(episode: string, generation: string, signal?: AbortSignal) {
@@ -166,24 +198,33 @@ async function savedEpisode(episode: string, generation: string, signal?: AbortS
   } else {
     const current = await synchronizeDeletion();
     const voice = await fetchTtsSettings(true);
-    if (current !== generation || voice?.voiceConfigId !== manifest.voice || await carePaused(signal)) return;
+    if (current !== generation || voice?.voiceConfigId !== manifest.voice || (await carePaused(signal))) return;
   }
   if (signal?.aborted || generation !== observedDeletionWatermark()) return;
   return saved;
 }
 
 function parseEpisode(response: Response): EpisodeManifest | null {
-  try { return JSON.parse(decodeURIComponent(response.headers.get('x-episode') ?? 'null')); }
-  catch { return null; }
+  try {
+    return JSON.parse(decodeURIComponent(response.headers.get('x-episode') ?? 'null'));
+  } catch {
+    return null;
+  }
 }
 
 export async function offlineCommuteExpiry(episode: string, generation: string): Promise<number> {
-  try { return (await savedEpisode(episode, generation))?.manifest.expires ?? 0; } catch { return 0; }
+  try {
+    return (await savedEpisode(episode, generation))?.manifest.expires ?? 0;
+  } catch {
+    return 0;
+  }
 }
 
 async function confirmCommuteSegment(timeZone: string, id: string, text: string, signal: AbortSignal) {
   const current = await api<{ version: string; segments: { segmentId: string; spokenText: string }[] }>(
-    `/today/commute-audio?timeZone=${encodeURIComponent(timeZone)}`, { cache: 'no-store', signal });
+    `/today/commute-audio?timeZone=${encodeURIComponent(timeZone)}`,
+    { cache: 'no-store', signal },
+  );
   if (current.version !== 'commute-audio@2' || !current.segments.some(segment => segment.segmentId === id && segment.spokenText === text)) {
     throw new Error('本段内容已变化，请刷新通勤串讲。');
   }
@@ -195,7 +236,7 @@ async function savedCommuteSegment(opts: NonNullable<CloudSpeakOptions['commute'
   if (!saved) return;
   let start = 0;
   for (const [id, size, digest] of saved.manifest.parts) {
-    if (id === segmentId && await digestText(text) === digest) {
+    if (id === segmentId && (await digestText(text)) === digest) {
       const blob = await saved.response.blob();
       if (blob.size >= start + size && blob.size <= maxEpisode) return blob.slice(start, start + size, 'audio/mpeg');
       return;
@@ -225,13 +266,18 @@ async function boundedMp3(response: Response, budget: number): Promise<Blob> {
   return new Blob(chunks, { type: 'audio/mpeg' });
 }
 
-export async function saveOfflineCommute(episode: string, timeZone: string, segments: readonly { segmentId: string; spokenText: string }[],
-  generation: string, signal: AbortSignal): Promise<void> {
+export async function saveOfflineCommute(
+  episode: string,
+  timeZone: string,
+  segments: readonly { segmentId: string; spokenText: string }[],
+  generation: string,
+  signal: AbortSignal,
+): Promise<void> {
   if (typeof caches === 'undefined' || !globalThis.crypto?.subtle || !segments.length || !validWatermark(generation))
     throw new Error('当前浏览器无法保存本集语音。');
   const validate = async () => {
     signal.throwIfAborted();
-    if (await synchronizeDeletion() !== generation) throw new Error('阅读授权已变化，请刷新本集。');
+    if ((await synchronizeDeletion()) !== generation) throw new Error('阅读授权已变化，请刷新本集。');
     if (await carePaused(signal)) throw new Error('照护暂停期间可继续阅读文字。');
     signal.throwIfAborted();
   };
@@ -246,7 +292,13 @@ export async function saveOfflineCommute(episode: string, timeZone: string, segm
   for (const { segmentId, spokenText } of segments) {
     await validate();
     await confirmCommuteSegment(timeZone, segmentId, spokenText, signal);
-    const response = await requestAudio(spokenText, { format: 'mp3', commute: { episode, segmentId, timeZone } }, 'audio/mpeg', signal, voice);
+    const response = await requestAudio(
+      spokenText,
+      { format: 'mp3', commute: { episode, segmentId, timeZone } },
+      'audio/mpeg',
+      signal,
+      voice,
+    );
     if (!response.ok) throw new Error((await audioFailure(response)).message);
     if (response.headers.get('x-tts-config') !== voice || response.headers.get('content-type') !== 'audio/mpeg') {
       await response.body?.cancel();
@@ -268,7 +320,10 @@ export async function saveOfflineCommute(episode: string, timeZone: string, segm
     if (observedDeletionWatermark() !== generation) throw new Error('阅读授权已变化，请刷新本集。');
     const manifest = { episode, generation, voice, startedAt, expires: Date.now() + ttl, parts } satisfies EpisodeManifest;
     // One atomic Cache.put makes a complete replacement visible to all readers.
-    await cache.put(commuteCacheKey, new Response(new Blob(blobs), { headers: { 'X-Episode': encodeURIComponent(JSON.stringify(manifest)) } }));
+    await cache.put(
+      commuteCacheKey,
+      new Response(new Blob(blobs), { headers: { 'X-Episode': encodeURIComponent(JSON.stringify(manifest)) } }),
+    );
   });
 }
 
@@ -286,7 +341,9 @@ export class CloudAudioPlayer {
   private rate = 1;
   private paused = false;
 
-  stop(): void { this.complete(this.generation, false); }
+  stop(): void {
+    this.complete(this.generation, false);
+  }
 
   pause(): void {
     this.paused = true;
@@ -313,14 +370,19 @@ export class CloudAudioPlayer {
       this.worklet ??= this.context.audioWorklet?.addModule(pcmWorkletUrl);
       void this.worklet?.catch(() => {});
       return true;
-    } catch { return false; }
+    } catch {
+      return false;
+    }
   }
 
-  async play(text: string, opts: CloudSpeakOptions & { rate?: number; onEnded?: (completed: boolean) => void } = {}): Promise<PlaybackResult> {
+  async play(
+    text: string,
+    opts: CloudSpeakOptions & { rate?: number; onEnded?: (completed: boolean) => void } = {},
+  ): Promise<PlaybackResult> {
     this.stop();
     if (typeof Audio === 'undefined') return { ...failed, message: unavailableMessage };
     const generation = this.generation;
-    const controller = this.controller = new AbortController();
+    const controller = (this.controller = new AbortController());
     const signal = controller.signal;
     const watermark = observedDeletionWatermark();
     this.ended = opts.onEnded;
@@ -331,14 +393,21 @@ export class CloudAudioPlayer {
     const checkCare = async () => {
       if (checking || signal.aborted || offline()) return;
       checking = true;
-      try { if (await carePaused(signal)) stop(); } catch { /* live speech also checks the host gate */ }
-      finally { checking = false; }
+      try {
+        if (await carePaused(signal)) stop();
+      } catch {
+        /* live speech also checks the host gate */
+      } finally {
+        checking = false;
+      }
     };
     const timer = window.setInterval(() => void checkCare(), 1000);
     const unsubscribe = subscribeDeletionWatermark(() => {
       if (observedDeletionWatermark() !== watermark) stop();
     });
-    const hide = () => { if (document.hidden) stop(); };
+    const hide = () => {
+      if (document.hidden) stop();
+    };
     window.addEventListener('pagehide', stop);
     document.addEventListener('visibilitychange', hide);
     opts.signal?.addEventListener('abort', stop, { once: true });
@@ -349,12 +418,18 @@ export class CloudAudioPlayer {
       opts.signal?.removeEventListener('abort', stop);
       unsubscribe();
     };
-    if (opts.signal?.aborted) { stop(); return aborted; }
+    if (opts.signal?.aborted) {
+      stop();
+      return aborted;
+    }
     const canStream = this.prepare();
     try {
       const result = await this.load(text, opts, watermark, generation, signal, canStream);
       if (signal.aborted) return aborted;
-      if (!result.ok) { stop(); return result; }
+      if (!result.ok) {
+        stop();
+        return result;
+      }
       if ('blob' in result) await this.playBlob(result.blob, generation);
       return signal.aborted ? aborted : { ok: true, fromCache: result.fromCache };
     } catch {
@@ -364,17 +439,30 @@ export class CloudAudioPlayer {
     }
   }
 
-  private async load(text: string, opts: CloudSpeakOptions, watermark: string, generation: number, signal: AbortSignal, canStream: boolean) {
+  private async load(
+    text: string,
+    opts: CloudSpeakOptions,
+    watermark: string,
+    generation: number,
+    signal: AbortSignal,
+    canStream: boolean,
+  ) {
     const entry = opts.commute || opts.purpose ? null : await openAudioCache(text, opts, watermark);
     if (opts.commute) {
       if (!offline()) {
-        try { await confirmCommuteSegment(opts.commute.timeZone, opts.commute.segmentId, text, signal); }
-        catch (error) { return { ...failed, message: error instanceof Error ? error.message : failed.message }; }
+        try {
+          await confirmCommuteSegment(opts.commute.timeZone, opts.commute.segmentId, text, signal);
+        } catch (error) {
+          return { ...failed, message: error instanceof Error ? error.message : failed.message };
+        }
       }
       const blob = await savedCommuteSegment(opts.commute, text, watermark, signal).catch(() => undefined);
       if (blob) return { ok: true, blob, fromCache: true } as const;
     } else if (entry) {
-      const cached = await entry?.cache.match(entry.key).then(hit => hit?.blob()).catch(() => undefined);
+      const cached = await entry?.cache
+        .match(entry.key)
+        .then(hit => hit?.blob())
+        .catch(() => undefined);
       if (cached && (offline() || !(await carePaused(signal)))) return { ok: true, blob: cached, fromCache: true } as const;
     }
     signal.throwIfAborted();
@@ -399,16 +487,24 @@ export class CloudAudioPlayer {
           pcm.setRate(this.rate);
           if (this.paused) void context.suspend().catch(() => {});
           let started = false;
-          const first = pcm.started.then(() => { started = true; return { ok: true, fromCache: false } as const; });
+          const first = pcm.started.then(() => {
+            started = true;
+            return { ok: true, fromCache: false } as const;
+          });
           const read = readPcmFrames(response, pcm.push, streamSignal).then(() => pcm.finish());
           const finished = Promise.all([read, pcm.drained]).then(([, completed]) => completed);
-          void pcm.drained.then(completed => { if (!completed) attempt.abort(); });
-          void finished.then(completed => {
-            if (started) window.setTimeout(() => this.complete(generation, completed), 0);
-          }, () => {
-            if (started) this.complete(generation, false);
+          void pcm.drained.then(completed => {
+            if (!completed) attempt.abort();
           });
-          const result = await Promise.race([first, finished.then<PlaybackResult>(completed => completed ? first : failed)]);
+          void finished.then(
+            completed => {
+              if (started) window.setTimeout(() => this.complete(generation, completed), 0);
+            },
+            () => {
+              if (started) this.complete(generation, false);
+            },
+          );
+          const result = await Promise.race([first, finished.then<PlaybackResult>(completed => (completed ? first : failed))]);
           if (result.ok || opts.purpose) return result;
         } else if (response.ok) {
           if (!opts.purpose) return await whole(response);
@@ -433,14 +529,16 @@ export class CloudAudioPlayer {
   private async playBlob(blob: Blob, generation: number) {
     if (!blob.size) throw new Error('Empty audio');
     this.objectUrl = URL.createObjectURL(blob);
-    const audio = this.audio = new Audio(this.objectUrl);
+    const audio = (this.audio = new Audio(this.objectUrl));
     audio.playbackRate = this.rate;
     audio.onended = () => this.complete(generation, true);
     audio.onerror = () => this.complete(generation, false);
     if (!this.paused) await audio.play();
   }
 
-  prefetch(text: string, opts: CloudSpeakOptions = {}): void { void synthesizeCloudAudio(text, opts).catch(() => {}); }
+  prefetch(text: string, opts: CloudSpeakOptions = {}): void {
+    void synthesizeCloudAudio(text, opts).catch(() => {});
+  }
 
   private complete(generation: number, completed: boolean): void {
     if (generation !== this.generation) return;
@@ -454,7 +552,11 @@ export class CloudAudioPlayer {
     if (this.context?.state === 'running') void this.context.suspend().catch(() => {});
     this.controller?.abort();
     this.controller = undefined;
-    if (this.audio) { this.audio.onended = null; this.audio.onerror = null; this.audio.pause(); }
+    if (this.audio) {
+      this.audio.onended = null;
+      this.audio.onerror = null;
+      this.audio.pause();
+    }
     this.audio = undefined;
     if (this.objectUrl) URL.revokeObjectURL(this.objectUrl);
     this.objectUrl = undefined;

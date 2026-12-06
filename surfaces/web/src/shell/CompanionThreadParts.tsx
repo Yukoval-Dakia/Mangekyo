@@ -20,9 +20,20 @@ export function TurnWriteReceipts({ turn }: { turn: Turn }) {
     <ul className="read-list" aria-label="学习记录回执">
       {turn.writes.map(item =>
         item.relation ? (
-          <RelationReceipt key={'relation:' + (item.relation.status === 'proposed' ? item.relation.proposalId : `${item.id}:${item.rev}`)} id={item.id} rev={item.rev} relation={item.relation} />
+          <RelationReceipt
+            key={'relation:' + (item.relation.status === 'proposed' ? item.relation.proposalId : `${item.id}:${item.rev}`)}
+            id={item.id}
+            rev={item.rev}
+            relation={item.relation}
+          />
         ) : item.page ? (
-          <PageWriteReceipt key={item.page.status === 'proposed' ? item.page.proposalId : `${item.id}:${item.rev}`} id={item.id} rev={item.rev} title={item.title} page={item.page} />
+          <PageWriteReceipt
+            key={item.page.status === 'proposed' ? item.page.proposalId : `${item.id}:${item.rev}`}
+            id={item.id}
+            rev={item.rev}
+            title={item.title}
+            page={item.page}
+          />
         ) : (
           <CompanionWriteReceipt key={`${item.id}:${item.rev}`} item={item} />
         ),
@@ -35,12 +46,31 @@ export type ThreadVariant = 'page' | 'drawer';
 
 export const threadClass = (variant: ThreadVariant, part: 'turn' | 'user' | 'reply') =>
   variant === 'drawer'
-    ? part === 'turn' ? 'drawer-turn' : part === 'user' ? 'companion-drawer-user' : 'companion-drawer-reply'
-    : part === 'turn' ? 'turn' : part === 'user' ? 'learner-message' : 'companion-turn';
+    ? part === 'turn'
+      ? 'drawer-turn'
+      : part === 'user'
+        ? 'companion-drawer-user'
+        : 'companion-drawer-reply'
+    : part === 'turn'
+      ? 'turn'
+      : part === 'user'
+        ? 'learner-message'
+        : 'companion-turn';
 
 /** One completed turn in either Companion surface. The drawer keeps its compact styling;
  *  the page adds the copy-markdown action and the teach-back follow-up handled by the caller. */
-export const ThreadTurn = memo(function ThreadTurn({ variant, turn, sessionId, materialId, mounts, applySnapshot, reload, onNavigate, discuss, footer }: {
+export const ThreadTurn = memo(function ThreadTurn({
+  variant,
+  turn,
+  sessionId,
+  materialId,
+  mounts,
+  applySnapshot,
+  reload,
+  onNavigate,
+  discuss,
+  footer,
+}: {
   variant: ThreadVariant;
   turn: Turn;
   sessionId?: string | undefined;
@@ -55,18 +85,37 @@ export const ThreadTurn = memo(function ThreadTurn({ variant, turn, sessionId, m
   const carePause = isCarePauseTurn(turn);
   return (
     <li className={threadClass(variant, 'turn')}>
-      {turn.answer && (variant === 'drawer'
-        ? <div className={threadClass(variant, 'user')}>{turn.answer}</div>
-        : <div className={threadClass(variant, 'user')}><span>你</span><p>{turn.answer}</p></div>)}
+      {turn.answer &&
+        (variant === 'drawer' ? (
+          <div className={threadClass(variant, 'user')}>{turn.answer}</div>
+        ) : (
+          <div className={threadClass(variant, 'user')}>
+            <span>你</span>
+            <p>{turn.answer}</p>
+          </div>
+        ))}
       <article className={threadClass(variant, 'reply')}>
-        {variant === 'page' && carePause && <header className="turn-heading"><Mark /><span>安全支持</span></header>}
+        {variant === 'page' && carePause && (
+          <header className="turn-heading">
+            <Mark />
+            <span>安全支持</span>
+          </header>
+        )}
         {turn.message && <Message text={turn.message} onNavigate={onNavigate} />}
         {carePause && <CarePauseNotice />}
         {mounts.length > 0 && <TurnArtifacts mounts={[...mounts]} apply={applySnapshot} live={false} />}
         {!!turn.writes?.length && <TurnWriteReceipts turn={turn} />}
         {turn.recall && sessionId && <StudyCards kit={turn.recall} sessionId={sessionId} materialId={materialId} discuss={discuss} />}
         {!carePause && (
-          <TurnFootnote turn={turn} onNavigate={onNavigate} extra={turn.turnId && turn.backgroundUnderstanding ? <TurnConsentControl turnId={turn.turnId} grant={turn.backgroundUnderstanding} reload={reload} /> : undefined} />
+          <TurnFootnote
+            turn={turn}
+            onNavigate={onNavigate}
+            extra={
+              turn.turnId && turn.backgroundUnderstanding ? (
+                <TurnConsentControl turnId={turn.turnId} grant={turn.backgroundUnderstanding} reload={reload} />
+              ) : undefined
+            }
+          />
         )}
         {footer}
       </article>
@@ -75,7 +124,13 @@ export const ThreadTurn = memo(function ThreadTurn({ variant, turn, sessionId, m
 });
 
 /** Pending (streaming) turn shared by both surfaces. */
-export function PendingThreadTurn({ variant, chat, progress, pendingMounts, onNavigate }: {
+export function PendingThreadTurn({
+  variant,
+  chat,
+  progress,
+  pendingMounts,
+  onNavigate,
+}: {
   variant: ThreadVariant;
   chat: ReturnType<typeof useConversation>;
   progress: string;
@@ -84,9 +139,15 @@ export function PendingThreadTurn({ variant, chat, progress, pendingMounts, onNa
 }) {
   return (
     <li className={threadClass(variant, 'turn')} key={chat.session?.status === 'pending' ? chat.session.currentTurnId : 'sending'}>
-      {(chat.sendingAnswer || chat.session?.pendingAnswer) && (variant === 'drawer'
-        ? <div className={threadClass(variant, 'user')}>{chat.sendingAnswer || chat.session?.pendingAnswer}</div>
-        : <div className={threadClass(variant, 'user')}><span>你</span><p>{chat.sendingAnswer || chat.session?.pendingAnswer}</p></div>)}
+      {(chat.sendingAnswer || chat.session?.pendingAnswer) &&
+        (variant === 'drawer' ? (
+          <div className={threadClass(variant, 'user')}>{chat.sendingAnswer || chat.session?.pendingAnswer}</div>
+        ) : (
+          <div className={threadClass(variant, 'user')}>
+            <span>你</span>
+            <p>{chat.sendingAnswer || chat.session?.pendingAnswer}</p>
+          </div>
+        ))}
       <article className={threadClass(variant, 'reply')}>
         <AgentThinkingSteps chat={chat} progress={progress} />
         {chat.streamingReply && <Message text={chat.streamingReply} streaming onNavigate={onNavigate} />}

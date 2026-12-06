@@ -63,7 +63,7 @@ export function remendStreamingMarkdown(text: string): string {
   const tail = inlineParts[inlineParts.length - 1] ?? '';
 
   // 2. Unclosed inline code backtick in trailing non-code segment.
-  if (inlineParts.length % 2 === 1 && ((tail.match(/`/g) ?? []).length) % 2 === 1) {
+  if (inlineParts.length % 2 === 1 && (tail.match(/`/g) ?? []).length % 2 === 1) {
     return `${out}\``;
   }
 
@@ -71,7 +71,7 @@ export function remendStreamingMarkdown(text: string): string {
   let plainWithClosedMath = plain;
 
   // 3. Unclosed display math delimiters.
-  if (((plain.match(/\$\$/g) ?? []).length) % 2 === 1) {
+  if ((plain.match(/\$\$/g) ?? []).length % 2 === 1) {
     out += '\n$$';
     plainWithClosedMath += '\n$$';
   }
@@ -88,7 +88,7 @@ export function remendStreamingMarkdown(text: string): string {
   // Close inline `$` BEFORE checking `**`/`*` so math expressions like `$a ** b` never get trailing `**`.
   const withoutDisplayMath = plainWithClosedMath.replace(/\$\$[\s\S]*?(?:\$\$|$)/g, '').replace(/\\\$/g, '');
   let closedInlineMath = false;
-  if (((withoutDisplayMath.match(/\$/g) ?? []).length) % 2 === 1) {
+  if ((withoutDisplayMath.match(/\$/g) ?? []).length % 2 === 1) {
     out += '$';
     closedInlineMath = true;
   }
@@ -142,13 +142,25 @@ function splitTableRow(line: string): string[] | null {
     const ch = body[i]!;
     if (ch === '\\' && i + 1 < body.length) {
       const next = body[i + 1]!;
-      if (next === '|') { cur += '|'; i++; continue; }
+      if (next === '|') {
+        cur += '|';
+        i++;
+        continue;
+      }
       cur += ch + next;
       i++;
       continue;
     }
-    if (ch === '`' && !inMath) { inCode = !inCode; cur += ch; continue; }
-    if (ch === '$' && !inCode) { inMath = !inMath; cur += ch; continue; }
+    if (ch === '`' && !inMath) {
+      inCode = !inCode;
+      cur += ch;
+      continue;
+    }
+    if (ch === '$' && !inCode) {
+      inMath = !inMath;
+      cur += ch;
+      continue;
+    }
     if (ch === '|' && !inCode && !inMath) {
       cells.push(cur.trim());
       cur = '';
@@ -162,8 +174,8 @@ function splitTableRow(line: string): string[] | null {
 
 function parseTableAlignments(line: string): ('left' | 'center' | 'right')[] | null {
   const cells = splitTableRow(line);
-  if (!cells || !cells.every((c) => TABLE_SEP_CELL_RE.test(c))) return null;
-  return cells.map((c) => {
+  if (!cells || !cells.every(c => TABLE_SEP_CELL_RE.test(c))) return null;
+  return cells.map(c => {
     const left = c.startsWith(':');
     const right = c.endsWith(':');
     if (left && right) return 'center';
@@ -173,7 +185,10 @@ function parseTableAlignments(line: string): ('left' | 'center' | 'right')[] | n
 }
 
 export function parseMarkdownTable(block: string): ParsedMarkdownTable | null {
-  const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
+  const lines = block
+    .split('\n')
+    .map(l => l.trim())
+    .filter(Boolean);
   if (lines.length < 2) return null;
   const headers = splitTableRow(lines[0]!);
   const alignments = parseTableAlignments(lines[1]!);
@@ -214,7 +229,8 @@ export function splitMarkdownBlocks(source: string): string[] {
         const char = fenceMatch[1]![0]!;
         const len = fenceMatch[1]!.length;
         if (inFence === null) inFence = { char, len };
-        else if (inFence.char === char && trimmed.startsWith(char.repeat(inFence.len)) && trimmed.replaceAll(char, '') === '') inFence = null;
+        else if (inFence.char === char && trimmed.startsWith(char.repeat(inFence.len)) && trimmed.replaceAll(char, '') === '')
+          inFence = null;
         current.push(line);
         continue;
       }
@@ -229,10 +245,7 @@ export function splitMarkdownBlocks(source: string): string[] {
       flush();
       continue;
     }
-    if (
-      inFence === null && !inDisplayMath && i + 1 < lines.length &&
-      splitTableRow(line) && parseTableAlignments(lines[i + 1]!)
-    ) {
+    if (inFence === null && !inDisplayMath && i + 1 < lines.length && splitTableRow(line) && parseTableAlignments(lines[i + 1]!)) {
       const headerCols = splitTableRow(line)!.length;
       const alignCols = parseTableAlignments(lines[i + 1]!)!.length;
       if (headerCols === alignCols) {

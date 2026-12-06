@@ -1,5 +1,10 @@
 import { checkQuestionTeachingSources, formatQuestionPromptWithSharedMaterials } from '@mangekyo/module-content/views/asset-contract';
-import { alignWorkbookAppealGradePurpose, readWorkbookAppealGrade, workbookAppealGradeId, workbookAppealGradePurposes } from '@mangekyo/module-learner/views/workbook-appeal-grade';
+import {
+  alignWorkbookAppealGradePurpose,
+  readWorkbookAppealGrade,
+  workbookAppealGradeId,
+  workbookAppealGradePurposes,
+} from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import * as rev from '../../../modules/learner/workbook-review-values.ts';
 import { assessWithAgent } from '../../../executors/teaching/skills/assessment-skill.ts';
 import * as k from '../../../kernel/src/host-api.ts';
@@ -7,13 +12,39 @@ import { runEffect } from '../../../kernel/src/work/index.ts';
 import type { AssessmentResult } from '../../../modules/activity/views/assessment-values.ts';
 import { evaluateCodeSandboxCriterion, type CodeSandboxRunner } from '../../../modules/activity/code-sandbox-assessment.ts';
 import { allAssessments } from '../../../modules/activity/learning-attempt-read.ts';
-import { evaluateBankCriterion, frozenWorkbookSubmission, isCodeTestSuiteCriterion, isLocalQuestionCriterion } from '../../../modules/activity/question-assessment.ts';
-import { matchingRubricAssessment, scoredFormalOutcome, workbookGradingConstraints } from '../../../modules/activity/workbook-assessment-values.ts';
+import {
+  evaluateBankCriterion,
+  frozenWorkbookSubmission,
+  isCodeTestSuiteCriterion,
+  isLocalQuestionCriterion,
+} from '../../../modules/activity/question-assessment.ts';
+import {
+  matchingRubricAssessment,
+  scoredFormalOutcome,
+  workbookGradingConstraints,
+} from '../../../modules/activity/workbook-assessment-values.ts';
 import { readFrozenWorkbookBank } from '../../../modules/activity/workbook-bank.ts';
 import { bankTextRubric } from '../../../modules/activity/workbook-grading-rules.ts';
-import { gradeWorkbook, mayAssessItem, sharedMaterialWitnesses, workbookAssessmentPurpose, workbookFormalAssessmentType, workbookRubricAssessmentType, type WorkbookAssessmentVerdict } from '../../../modules/activity/views/workbook-values.ts';
+import {
+  gradeWorkbook,
+  mayAssessItem,
+  sharedMaterialWitnesses,
+  workbookAssessmentPurpose,
+  workbookFormalAssessmentType,
+  workbookRubricAssessmentType,
+  type WorkbookAssessmentVerdict,
+} from '../../../modules/activity/views/workbook-values.ts';
 import * as hc from '../core/index.ts';
-import { createWitnessTracker, loadWorkbookAttempt, manifestValid, matchesFactVersion, openUnconfirmedHost, optionalFact, verdictFromScore, type FactReader } from './shared.ts';
+import {
+  createWitnessTracker,
+  loadWorkbookAttempt,
+  manifestValid,
+  matchesFactVersion,
+  openUnconfirmedHost,
+  optionalFact,
+  verdictFromScore,
+  type FactReader,
+} from './shared.ts';
 import { readWorkbookAssessment } from './workbook-assessment.ts';
 
 export const resolveAppealEvaluation = rev.resolveAppealEvaluation;
@@ -23,24 +54,53 @@ const unavailableMessage = '作答或原题当前不可读取。';
 type TeachingBasis = { facts: k.FactSnapshot[]; manifest: k.Manifest; verify: (tx: k.ReadTransaction) => Promise<void> };
 type Evaluation = { verdict: WorkbookAssessmentVerdict; score?: { earned: number; maximum: number }; feedback: string; model: string };
 type Appeal = ReturnType<typeof rev.workbookGradeAppeal>;
+
 const evidenceText = (outcomes: AssessmentResult['outcomes']) =>
-  outcomes.map(entry => ('feedback' in entry ? entry.feedback : 'reason' in entry ? entry.reason : undefined)).filter(Boolean).join('\n');
+  outcomes
+    .map(entry => ('feedback' in entry ? entry.feedback : 'reason' in entry ? entry.reason : undefined))
+    .filter(Boolean)
+    .join('\n');
+
 const appealView = (fact: k.FactSnapshot, appeal: Appeal, attemptRev: number, message = '已留档，等待独立复核。', applies = true) => ({
-  ...appeal, id: fact.ref.id, revision: fact.ref.rev, stale: appeal.attemptRef.rev !== attemptRev || !applies, ...(appeal.status === 'pending' ? { message } : {}),
+  ...appeal,
+  id: fact.ref.id,
+  revision: fact.ref.rev,
+  stale: appeal.attemptRef.rev !== attemptRev || !applies,
+  ...(appeal.status === 'pending' ? { message } : {}),
 });
 
-export function openWorkbookAppealHost(db: k.Db, hooks: k.CommandHooks = hc.createStudioCommandHooks(), options: { readonly runCodeSandbox?: CodeSandboxRunner } = {}) {
+export function openWorkbookAppealHost(
+  db: k.Db,
+  hooks: k.CommandHooks = hc.createStudioCommandHooks(),
+  options: { readonly runCodeSandbox?: CodeSandboxRunner } = {},
+) {
   const host = openUnconfirmedHost(db);
-  const fail = (status: number, message: string): never => { throw hc.requestError(status, message); };
-  const runReviewCommand = async (tx: k.DbTransaction, witness: Parameters<typeof rev.bindWorkbookReviewWitness>[1], input: k.HostCommandInput) =>
-    host.boundHandler([await hc.studioModule('learner')], hooks, tx, { bindCommandRead: (_tx, _req, base) => rev.bindWorkbookReviewWitness(base, witness) })(input);
-  const appealApplies = async (read: FactReader, appeal: Appeal, target: rev.WorkbookReviewTarget, attemptRef: { id: k.FactId; rev: k.Revision }) =>
-    appeal.status === 'pending' || Boolean(await readWorkbookAppealGrade(read, target.paperId, attemptRef, target.itemId));
+  const fail = (status: number, message: string): never => {
+    throw hc.requestError(status, message);
+  };
+
+  const runReviewCommand = async (
+    tx: k.DbTransaction,
+    witness: Parameters<typeof rev.bindWorkbookReviewWitness>[1],
+    input: k.HostCommandInput,
+  ) =>
+    host.boundHandler([await hc.studioModule('learner')], hooks, tx, {
+      bindCommandRead: (_tx, _req, base) => rev.bindWorkbookReviewWitness(base, witness),
+    })(input);
+
+  const appealApplies = async (
+    read: FactReader,
+    appeal: Appeal,
+    target: rev.WorkbookReviewTarget,
+    attemptRef: { id: k.FactId; rev: k.Revision },
+  ) => appeal.status === 'pending' || Boolean(await readWorkbookAppealGrade(read, target.paperId, attemptRef, target.itemId));
+
   async function requireAppeal(read: FactReader, id: k.FactId) {
     const fact = await optionalFact(read, id);
     if (!fact || fact.type !== rev.workbookGradeAppealType) return fail(404, '找不到该题的申诉。');
     return { fact, appeal: rev.workbookGradeAppeal(fact.value) };
   }
+
   async function loadItem(read: FactReader, target: rev.WorkbookReviewTarget) {
     const { attempt, attemptRef } = await loadWorkbookAttempt(read, target.paperId, target.attemptId, unavailableMessage, true);
     const question = attempt.paper.questions.find(entry => entry.id === target.itemId);
@@ -48,31 +108,54 @@ export function openWorkbookAppealHost(db: k.Db, hooks: k.CommandHooks = hc.crea
     if (!question || !feedback) return fail(404, '找不到这次作答的该题。');
     return { attempt, attemptRef, question, feedback };
   }
+
   async function readTeachingBasis(
-    tx: k.ReadTransaction, maySend: (fact: k.FactSnapshot) => boolean, target: rev.WorkbookReviewTarget,
-    prior: rev.PriorWorkbookAssessment, renewed: boolean, consentedBankReview: boolean,
+    tx: k.ReadTransaction,
+    maySend: (fact: k.FactSnapshot) => boolean,
+    target: rev.WorkbookReviewTarget,
+    prior: rev.PriorWorkbookAssessment,
+    renewed: boolean,
+    consentedBankReview: boolean,
   ): Promise<TeachingBasis> {
     const paperPurpose = consentedBankReview ? workbookAssessmentPurpose : 'teaching';
     const tracker = createWitnessTracker(tx, host, consentedBankReview ? 'storage' : 'teaching', maySend);
     const { read, facts, inputs } = tracker;
     const { attempt, question } = await loadItem(read, target);
-    const grantOnly = renewed ? (id: k.FactId, before: k.Revision, after: k.Revision) => k.revisionsOnlyChangeGrants(tx, id, before, after) : undefined;
+    const grantOnly = renewed
+      ? (id: k.FactId, before: k.Revision, after: k.Revision) => k.revisionsOnlyChangeGrants(tx, id, before, after)
+      : undefined;
+
     const checkUpstream = async (source: k.FactSnapshot) => {
       if (source.ref.id !== target.paperId && source.ref.id !== target.attemptId) {
-        await checkQuestionTeachingSources(read, { basis: [{ id: source.ref.id, rev: source.ref.rev, epoch: source.accessEpoch, type: source.type }] }, grantOnly);
+        await checkQuestionTeachingSources(
+          read,
+          { basis: [{ id: source.ref.id, rev: source.ref.rev, epoch: source.accessEpoch, type: source.type }] },
+          grantOnly,
+        );
       }
     };
     if (question.kind === 'bank') await readFrozenWorkbookBank(read, { ...attempt.paper, questions: [question] });
     else await checkQuestionTeachingSources(read, { basis: sharedMaterialWitnesses(question.sharedMaterials) }, grantOnly);
     if (attempt.paper.materialId !== null) await checkUpstream(await read.fact(k.factId(attempt.paper.materialId), { mode: 'following' }));
     const rule = attempt.paper.assessmentRelease?.items.find(entry => entry.itemId === target.itemId);
-    for (const ref of [question.sourceQuestionRef, rule?.promptRef, rule?.workRef, ...(rule?.criteria.map(entry => entry.source.ref) ?? [])]) {
+    for (const ref of [
+      question.sourceQuestionRef,
+      rule?.promptRef,
+      rule?.workRef,
+      ...(rule?.criteria.map(entry => entry.source.ref) ?? []),
+    ]) {
       if (ref) await checkUpstream(await read.fact(k.factId(ref.id), { mode: 'pinned', rev: ref.rev }));
     }
     for (const basis of attempt.basis ?? []) {
       const source = await read.fact(basis.id, { mode: 'following' });
       if (source.ref.rev !== basis.rev || source.accessEpoch !== basis.epoch) {
-        if (!grantOnly || source.ref.rev <= basis.rev || BigInt(source.accessEpoch) <= BigInt(basis.epoch) || !(await grantOnly(basis.id, basis.rev, source.ref.rev))) throw new Error(teachingPending);
+        if (
+          !grantOnly ||
+          source.ref.rev <= basis.rev ||
+          BigInt(source.accessEpoch) <= BigInt(basis.epoch) ||
+          !(await grantOnly(basis.id, basis.rev, source.ref.rev))
+        )
+          throw new Error(teachingPending);
         await read.fact(basis.id, { mode: 'pinned', rev: basis.rev });
       }
       await checkUpstream(source);
@@ -80,67 +163,132 @@ export function openWorkbookAppealHost(db: k.Db, hooks: k.CommandHooks = hc.crea
     let priorWitness: Extract<k.ManifestInput, { kind: 'slot' }> | undefined;
     if (prior.source !== 'feedback') {
       const id = prior.assessmentId;
-      const slot = id && await k.readDerivationSlot(tx, id);
-      const row = id && slot?.slotType === (prior.source === 'formal' ? workbookFormalAssessmentType : workbookRubricAssessmentType) ? await k.readEffectiveDerivation(tx, { ...slot, id }) : undefined;
+      const slot = id && (await k.readDerivationSlot(tx, id));
+      const row =
+        id && slot?.slotType === (prior.source === 'formal' ? workbookFormalAssessmentType : workbookRubricAssessmentType)
+          ? await k.readEffectiveDerivation(tx, { ...slot, id })
+          : undefined;
       if (!id || !slot || !row) throw new Error(teachingPending);
       const original = k.parseManifest(row.manifest);
       if (!(await manifestValid(tx, original, paperPurpose))) throw new Error(teachingPending);
       const witnesses = await k.manifestFactInputs(tx, original.inputs);
       if (![target.paperId, target.attemptId].every(wid => witnesses.some(w => w.id === wid))) throw new Error(teachingPending);
       for (const w of witnesses) {
-        const source = await matchesFactVersion(read, w.id, w.rev as k.Revision, w.accessEpoch, w.mode === 'following' ? 'following' : 'pinned');
+        const source = await matchesFactVersion(
+          read,
+          w.id,
+          w.rev as k.Revision,
+          w.accessEpoch,
+          w.mode === 'following' ? 'following' : 'pinned',
+        );
         if (!source) throw new Error(teachingPending);
         await checkUpstream(source);
       }
       priorWitness = { kind: 'slot', ...slot, derivationId: id, mode: 'pinned' };
     }
     const manifest = await tracker.buildManifest();
+
     const verify = async (inner: k.ReadTransaction) => {
       const reader = k.createAuthorizedFactReader(inner, 'teaching', maySend);
       const paperReader = consentedBankReview ? k.createAuthorizedFactReader(inner, paperPurpose, maySend) : reader;
-      for (const witness of inputs.values()) await (witness.id === target.paperId || witness.id === target.attemptId ? paperReader : reader).reopen(witness);
-      if (priorWitness && !(await manifestValid(inner, { ...manifest, purpose: paperPurpose, inputs: [priorWitness] }))) throw new Error(teachingPending);
+      for (const witness of inputs.values())
+        await (witness.id === target.paperId || witness.id === target.attemptId ? paperReader : reader).reopen(witness);
+      if (priorWitness && !(await manifestValid(inner, { ...manifest, purpose: paperPurpose, inputs: [priorWitness] })))
+        throw new Error(teachingPending);
     };
     await verify(tx);
     return { facts: [...facts.values()], manifest, verify };
   }
-  async function originalAssessment(tx: k.ReadTransaction, input: rev.WorkbookReviewTarget, { attempt, question, attemptRef, feedback }: Awaited<ReturnType<typeof loadItem>>): Promise<rev.PriorWorkbookAssessment> {
+
+  async function originalAssessment(
+    tx: k.ReadTransaction,
+    input: rev.WorkbookReviewTarget,
+    { attempt, question, attemptRef, feedback }: Awaited<ReturnType<typeof loadItem>>,
+  ): Promise<rev.PriorWorkbookAssessment> {
     const release = attempt.paper.assessmentRelease;
     if (release) {
       const formal = await readWorkbookAssessment(tx, release, attemptRef);
       const outcomes = ('result' in formal ? formal.result : undefined)?.outcomes.filter(entry => entry.itemId === input.itemId) ?? [];
       if (outcomes.length && 'derivationId' in formal && formal.derivationId) {
         const score = scoredFormalOutcome(attempt.paper, input.itemId, outcomes);
-        return { attemptRef, source: 'formal', verdict: score ? verdictFromScore(score) : 'pending', ...(score ? { score } : {}), feedback: evidenceText(outcomes), assessmentId: k.derivationId(formal.derivationId), releaseRef: release.releaseRef };
+        return {
+          attemptRef,
+          source: 'formal',
+          verdict: score ? verdictFromScore(score) : 'pending',
+          ...(score ? { score } : {}),
+          feedback: evidenceText(outcomes),
+          assessmentId: k.derivationId(formal.derivationId),
+          releaseRef: release.releaseRef,
+        };
       }
     }
     if (question.kind === 'rubric') {
-      const grade = (await allAssessments(tx, input.paperId)).get(input.attemptId)?.find(entry => matchingRubricAssessment(attempt, question, entry, input.attemptId));
-      if (grade) return { attemptRef, source: 'rubric', verdict: grade.verdict, feedback: grade.feedback, assessmentId: k.derivationId(grade.id), ...(grade.score ? { score: grade.score } : {}) };
+      const grade = (await allAssessments(tx, input.paperId))
+        .get(input.attemptId)
+        ?.find(entry => matchingRubricAssessment(attempt, question, entry, input.attemptId));
+      if (grade)
+        return {
+          attemptRef,
+          source: 'rubric',
+          verdict: grade.verdict,
+          feedback: grade.feedback,
+          assessmentId: k.derivationId(grade.id),
+          ...(grade.score ? { score: grade.score } : {}),
+        };
     }
     return { attemptRef, source: 'feedback', verdict: feedback.result, feedback: feedback.explanation ?? '' };
   }
-  async function localEvaluation({ attempt, attemptRef, question, feedback }: Awaited<ReturnType<typeof loadItem>>): Promise<Evaluation | undefined> {
+
+  async function localEvaluation({
+    attempt,
+    attemptRef,
+    question,
+    feedback,
+  }: Awaited<ReturnType<typeof loadItem>>): Promise<Evaluation | undefined> {
     const release = attempt.paper.assessmentRelease;
     const rule = release?.items.find(entry => entry.itemId === question.id);
     if (question.kind === 'bank' && release && rule && rule.criteria.every(isLocalQuestionCriterion)) {
       const submission = frozenWorkbookSubmission(release, attemptRef, attempt.answers, attempt.questionAttachments);
       const isSandbox = rule.criteria.some(isCodeTestSuiteCriterion);
-      if (isSandbox && !options.runCodeSandbox) return { verdict: 'pending', feedback: '当前未配置代码沙箱，暂无法按原规则重新运行测试。', model: 'code-sandbox' };
+      if (isSandbox && !options.runCodeSandbox)
+        return { verdict: 'pending', feedback: '当前未配置代码沙箱，暂无法按原规则重新运行测试。', model: 'code-sandbox' };
       const outcomes = [];
-      for (const criterion of rule.criteria) outcomes.push(isSandbox && isCodeTestSuiteCriterion(criterion) ? await evaluateCodeSandboxCriterion(rule, criterion, submission, options.runCodeSandbox!) : evaluateBankCriterion(rule, criterion, submission));
+      for (const criterion of rule.criteria)
+        outcomes.push(
+          isSandbox && isCodeTestSuiteCriterion(criterion)
+            ? await evaluateCodeSandboxCriterion(rule, criterion, submission, options.runCodeSandbox!)
+            : evaluateBankCriterion(rule, criterion, submission),
+        );
       const score = scoredFormalOutcome(attempt.paper, question.id, outcomes);
       const model = isSandbox ? 'code-sandbox' : 'frozen-bank-rules';
-      if (!score) return { verdict: 'pending', model, feedback: isSandbox ? '代码沙箱重跑未产出完整可核验得分。' : '冻结评分标准所需的作答证据仍不足。' };
-      return { verdict: verdictFromScore(score), score, model, feedback: `${isSandbox ? '已按原卷冻结代码测试套件重新在沙箱运行' : '按原卷冻结规则逐项重新核验'}，得分 ${score.earned} / ${score.maximum}。` };
+      if (!score)
+        return {
+          verdict: 'pending',
+          model,
+          feedback: isSandbox ? '代码沙箱重跑未产出完整可核验得分。' : '冻结评分标准所需的作答证据仍不足。',
+        };
+      return {
+        verdict: verdictFromScore(score),
+        score,
+        model,
+        feedback: `${isSandbox ? '已按原卷冻结代码测试套件重新在沙箱运行' : '按原卷冻结规则逐项重新核验'}，得分 ${score.earned} / ${score.maximum}。`,
+      };
     }
-    if (feedback.answer === null || question.kind === 'rubric' || question.kind === 'bank' || (question.kind === 'exact' && question.selfCheck)) return;
+    if (
+      feedback.answer === null ||
+      question.kind === 'rubric' ||
+      question.kind === 'bank' ||
+      (question.kind === 'exact' && question.selfCheck)
+    )
+      return;
     const checked = gradeWorkbook({ ...attempt.paper, questions: [question] }, { [question.id]: String(feedback.answer) }).feedback[0];
     if (checked?.result !== 'correct' && checked?.result !== 'incorrect') return;
     return { verdict: checked.result, feedback: '已按交卷时冻结的参考答案和容差重新核对实际作答。', model: 'frozen-workbook-rules' };
   }
+
   async function evaluateAppeal(
-    id: k.FactId, revision: number,
+    id: k.FactId,
+    revision: number,
     input: { question: string; rubric: string; answer: string; appeal: { reason: string; prior: rev.PriorWorkbookAssessment } },
     openTeaching: (tx: k.ReadTransaction, maySend: (fact: k.FactSnapshot) => boolean) => Promise<TeachingBasis | { pending: string }>,
     local?: Evaluation,
@@ -151,28 +299,60 @@ export function openWorkbookAppealHost(db: k.Db, hooks: k.CommandHooks = hc.crea
     if (local) return local;
     const basis = await host.snapshot(tx => openTeaching(tx, route.maySend));
     if ('pending' in basis) return basis;
+
     const authorize = async (tx: k.ReadTransaction) => {
       await basis.verify(tx);
       const live = await hc.resolveAuthorizedProvider({ task: 'assessment', background: true });
-      if (!live || live.workspaceRevision !== route.workspaceRevision || !hc.sameActiveProvider(live.provider, route.provider) || live.provider.apiKey !== route.provider.apiKey) throw new hc.RequestError(409, '评阅模型或授权已变化，申诉待复核。');
+      if (
+        !live ||
+        live.workspaceRevision !== route.workspaceRevision ||
+        !hc.sameActiveProvider(live.provider, route.provider) ||
+        live.provider.apiKey !== route.provider.apiKey
+      )
+        throw new hc.RequestError(409, '评阅模型或授权已变化，申诉待复核。');
     };
     const result = await assessWithAgent(input, {
-      provider: route.provider, requireDispatch: true,
+      provider: route.provider,
+      requireDispatch: true,
       async runEffect(step, invoke) {
         const effect = await runEffect(
-          db, { learner: hc.studioLearner, ownerKind: 'session', ownerId: id, stepKey: `${revision}:${route.workspaceRevision}:${step.index}`, label: 'workbook-grade-appeal', input: { ...step } },
-          (effectId, check) => invoke(effectId, async send => {
-            const value = await hc.confirmedEndpointCall(db, check, basis.facts, route.maySend, send, {}, hc.studioLearner, 'teaching', authorize);
-            if (value === undefined) throw new hc.RequestError(502, '评阅模型未返回结果。');
-            return value;
-          }), authorize, { manifest: basis.manifest },
+          db,
+          {
+            learner: hc.studioLearner,
+            ownerKind: 'session',
+            ownerId: id,
+            stepKey: `${revision}:${route.workspaceRevision}:${step.index}`,
+            label: 'workbook-grade-appeal',
+            input: { ...step },
+          },
+          (effectId, check) =>
+            invoke(effectId, async send => {
+              const value = await hc.confirmedEndpointCall(
+                db,
+                check,
+                basis.facts,
+                route.maySend,
+                send,
+                {},
+                hc.studioLearner,
+                'teaching',
+                authorize,
+              );
+              if (value === undefined) throw new hc.RequestError(502, '评阅模型未返回结果。');
+              return value;
+            }),
+          authorize,
+          { manifest: basis.manifest },
         );
         if (effect.kind !== 'done' || typeof effect.result !== 'string') throw new hc.RequestError(503, '复核回执待核对。');
         return effect.result;
       },
     }).catch(error => ({ pending: error instanceof hc.RequestError ? error.message : '本次未取得可核对的模型评阅，申诉待复核。' }));
-    return 'pending' in result ? result : { ...result, model: result.reportedModel ?? route.provider.model, verify: basis.verify, basis: basis.manifest };
+    return 'pending' in result
+      ? result
+      : { ...result, model: result.reportedModel ?? route.provider.model, verify: basis.verify, basis: basis.manifest };
   }
+
   async function reevaluate(target: rev.WorkbookReviewTarget, watermark: string, expectedReason?: string) {
     const id = rev.workbookReviewId(rev.workbookGradeAppealType, target);
     const gathered = await host.lockedTx(async tx => {
@@ -180,10 +360,27 @@ export function openWorkbookAppealHost(db: k.Db, hooks: k.CommandHooks = hc.crea
       const storageRead = host.read(tx, 'storage');
       const { fact: existing, appeal: previous } = await requireAppeal(storageRead, id);
       const liveItem = await loadItem(storageRead, target);
-      const applies = previous.attemptRef.rev === liveItem.attemptRef.rev && await appealApplies(storageRead, previous, target, liveItem.attemptRef);
+      const applies =
+        previous.attemptRef.rev === liveItem.attemptRef.rev && (await appealApplies(storageRead, previous, target, liveItem.attemptRef));
       if (previous.status === 'resolved') {
-        if (applies || previous.attemptRef.rev !== liveItem.attemptRef.rev || expectedReason !== undefined) return { view: appealView(existing, previous, liveItem.attemptRef.rev, undefined, applies) };
-        await runReviewCommand(tx, { ...target, attemptRef: liveItem.attemptRef, now: new Date().toISOString(), prior: await originalAssessment(tx, target, liveItem) }, { type: rev.submitWorkbookAppeal, purpose: 'storage', deletionWatermark: watermark, id: k.commandId(k.stableId(rev.submitWorkbookAppeal, id, String(existing.ref.rev))), input: { ...target, reason: previous.reason } });
+        if (applies || previous.attemptRef.rev !== liveItem.attemptRef.rev || expectedReason !== undefined)
+          return { view: appealView(existing, previous, liveItem.attemptRef.rev, undefined, applies) };
+        await runReviewCommand(
+          tx,
+          {
+            ...target,
+            attemptRef: liveItem.attemptRef,
+            now: new Date().toISOString(),
+            prior: await originalAssessment(tx, target, liveItem),
+          },
+          {
+            type: rev.submitWorkbookAppeal,
+            purpose: 'storage',
+            deletionWatermark: watermark,
+            id: k.commandId(k.stableId(rev.submitWorkbookAppeal, id, String(existing.ref.rev))),
+            input: { ...target, reason: previous.reason },
+          },
+        );
       }
       const tracker = createWitnessTracker(tx, host, 'storage');
       const item = await loadItem(tracker.read, target);
@@ -198,80 +395,141 @@ export function openWorkbookAppealHost(db: k.Db, hooks: k.CommandHooks = hc.crea
       await host.assertDeletionWatermark(tx, watermark);
       if (!(await manifestValid(tx, manifest))) fail(409, '复核依据已变化，请重新打开作答。');
     };
-    const openTeaching = async (tx: k.ReadTransaction, maySend: (f: k.FactSnapshot) => boolean): Promise<TeachingBasis | { pending: string }> => {
+
+    const openTeaching = async (
+      tx: k.ReadTransaction,
+      maySend: (f: k.FactSnapshot) => boolean,
+    ): Promise<TeachingBasis | { pending: string }> => {
       try {
         const renewed = appeal.history.some(entry => entry.status === 'resolved' && entry.attemptRef.rev === appeal.attemptRef.rev);
-        const consentedBank = item.question.kind === 'bank' && mayAssessItem(item.attempt.assessmentConsent, item.question.id) && appeal.priorAssessmentSnapshot.source === 'formal';
+        const consentedBank =
+          item.question.kind === 'bank' &&
+          mayAssessItem(item.attempt.assessmentConsent, item.question.id) &&
+          appeal.priorAssessmentSnapshot.source === 'formal';
         const basis = await readTeachingBasis(tx, maySend, target, appeal.priorAssessmentSnapshot, renewed, consentedBank);
         if (appeal.attemptRef.rev !== item.attemptRef.rev) return { pending: revisionPending };
         return {
           ...basis,
           verify: async inner => {
             await verifyArchive(inner);
-            try { await basis.verify(inner); } catch { fail(409, teachingPending); }
+            try {
+              await basis.verify(inner);
+            } catch {
+              fail(409, teachingPending);
+            }
           },
         };
-      } catch { return { pending: teachingPending }; }
+      } catch {
+        return { pending: teachingPending };
+      }
     };
     const { question, feedback, attempt } = item;
     if (question.kind === 'exact' && question.selfCheck) return current('原卷只提供自查参考，当前缺少正式评分规则，申诉待复核。');
     const local = await localEvaluation(item);
-    if (!local && question.kind === 'bank' && !mayAssessItem(attempt.assessmentConsent, question.id)) return current('本题缺少外发评阅授权，申诉待复核。');
+    if (!local && question.kind === 'bank' && !mayAssessItem(attempt.assessmentConsent, question.id))
+      return current('本题缺少外发评阅授权，申诉待复核。');
     if (local && appeal.attemptRef.rev !== item.attemptRef.rev) return current(revisionPending);
     const rule = attempt.paper.assessmentRelease?.items.find(entry => entry.itemId === target.itemId);
-    if (!local && (feedback.answer === null || attempt.questionAttachments?.[target.itemId]?.length)) return current('现有作答需按原卷核对附件或缺失证据，申诉待复核。');
-    const maximum = rule?.criteria.reduce((sum, criterion) => sum + (criterion.maximum ?? 0), 0) ?? appeal.priorAssessmentSnapshot.score?.maximum;
+    if (!local && (feedback.answer === null || attempt.questionAttachments?.[target.itemId]?.length))
+      return current('现有作答需按原卷核对附件或缺失证据，申诉待复核。');
+    const maximum =
+      rule?.criteria.reduce((sum, criterion) => sum + (criterion.maximum ?? 0), 0) ?? appeal.priorAssessmentSnapshot.score?.maximum;
     const bankRubric = question.kind === 'bank' && rule ? bankTextRubric(rule) : undefined;
-    const rubric = question.kind === 'rubric' ? question.rubric : bankRubric ?? JSON.stringify(rule?.criteria ?? feedback.expected);
+    const rubric = question.kind === 'rubric' ? question.rubric : (bankRubric ?? JSON.stringify(rule?.criteria ?? feedback.expected));
     const prompt = formatQuestionPromptWithSharedMaterials(question);
-    const input = { question: prompt, answer: String(feedback.answer ?? ''), ...((question.kind === 'rubric' || bankRubric) && rule ? workbookGradingConstraints(rule.criteria, prompt) : {}), rubric: maximum ? '总分 ' + maximum + ' 分\n' + rubric : rubric, appeal: { reason: appeal.reason, prior: appeal.priorAssessmentSnapshot } };
-    if (!local && Math.max(input.question.length, input.answer.length, input.rubric.length) > 16_000) return current('原卷复核材料超出当前评阅容量，申诉待复核。');
+    const input = {
+      question: prompt,
+      answer: String(feedback.answer ?? ''),
+      ...((question.kind === 'rubric' || bankRubric) && rule ? workbookGradingConstraints(rule.criteria, prompt) : {}),
+      rubric: maximum ? '总分 ' + maximum + ' 分\n' + rubric : rubric,
+      appeal: { reason: appeal.reason, prior: appeal.priorAssessmentSnapshot },
+    };
+    if (!local && Math.max(input.question.length, input.answer.length, input.rubric.length) > 16_000)
+      return current('原卷复核材料超出当前评阅容量，申诉待复核。');
     const result = await evaluateAppeal(id, fact.ref.rev, input, openTeaching, local);
     if ('pending' in result) return current(result.pending);
     const { verdict } = result;
-    if (verdict === 'pending' || (maximum && result.score?.maximum !== maximum)) return current(verdict === 'pending' ? result.feedback : '复核得分与原卷评分规则无法核对，申诉待复核。');
+    if (verdict === 'pending' || (maximum && result.score?.maximum !== maximum))
+      return current(verdict === 'pending' ? result.feedback : '复核得分与原卷评分规则无法核对，申诉待复核。');
     return host.lockedTx(async tx => {
       const read = host.read(tx, 'storage');
       const { fact: latest, appeal: latestAppeal } = await requireAppeal(read, id);
       if (latest.ref.rev !== fact.ref.rev) return appealView(latest, latestAppeal, (await loadItem(read, target)).attemptRef.rev);
       if (result.verify) {
-        try { await result.verify(tx); } catch { return current(teachingPending); }
+        try {
+          await result.verify(tx);
+        } catch {
+          return current(teachingPending);
+        }
       } else await verifyArchive(tx);
       const localBasis = local ? await openTeaching(tx, () => true) : undefined;
-      const assessmentBasis = result.basis ?? (localBasis && !('pending' in localBasis) ? localBasis.manifest : { ...manifest, inputs: manifest.inputs.filter(inp => inp.kind !== 'fact' || inp.id !== id) });
+      const assessmentBasis =
+        result.basis ??
+        (localBasis && !('pending' in localBasis)
+          ? localBasis.manifest
+          : { ...manifest, inputs: manifest.inputs.filter(inp => inp.kind !== 'fact' || inp.id !== id) });
       const now = new Date().toISOString();
       const resolution = rev.resolveAppealEvaluation(appeal.priorAssessmentSnapshot, { ...result, verdict }, now);
+
       const commitCmd = (type: string, cmdInput: k.HostCommandInput['input'], includeBasis: boolean) =>
-        runReviewCommand(tx, { ...target, attemptRef: item.attemptRef, now, resolution, ...(includeBasis ? { assessmentBasis } : {}) }, { type, purpose: 'storage', deletionWatermark: watermark, id: k.commandId(k.stableId(type, id, String(fact.ref.rev))), input: cmdInput });
+        runReviewCommand(
+          tx,
+          { ...target, attemptRef: item.attemptRef, now, resolution, ...(includeBasis ? { assessmentBasis } : {}) },
+          {
+            type,
+            purpose: 'storage',
+            deletionWatermark: watermark,
+            id: k.commandId(k.stableId(type, id, String(fact.ref.rev))),
+            input: cmdInput,
+          },
+        );
       await commitCmd(rev.resolveWorkbookAppeal, { ...target, expectedRev: fact.ref.rev }, true);
       const grade = await read.fact(workbookAppealGradeId(target, item.attemptRef.rev), { mode: 'following' });
       const gradePurposes = workbookAppealGradePurposes(assessmentBasis);
-      if (gradePurposes.length !== grade.purpose.length || gradePurposes.some(use => !grade.purpose.includes(use))) await commitCmd(alignWorkbookAppealGradePurpose, target, false);
-      await k.invalidateFactViewDependents(tx, await host.clock(tx), item.attemptRef, [workbookRubricAssessmentType, workbookFormalAssessmentType], appeal.priorAssessmentSnapshot.assessmentId);
+      if (gradePurposes.length !== grade.purpose.length || gradePurposes.some(use => !grade.purpose.includes(use)))
+        await commitCmd(alignWorkbookAppealGradePurpose, target, false);
+      await k.invalidateFactViewDependents(
+        tx,
+        await host.clock(tx),
+        item.attemptRef,
+        [workbookRubricAssessmentType, workbookFormalAssessmentType],
+        appeal.priorAssessmentSnapshot.assessmentId,
+      );
       const resolved = await read.fact(id, { mode: 'following' });
       return appealView(resolved, rev.workbookGradeAppeal(resolved.value), item.attemptRef.rev);
     });
   }
   return {
-    get: (paperId: string, attemptId: string) => host.snapshot(async tx => {
-      const read = host.read(tx, 'storage');
-      const ids = { paperId: k.factId(paperId), attemptId: k.factId(attemptId) };
-      const { attempt, attemptRef } = await loadWorkbookAttempt(read, ids.paperId, ids.attemptId, unavailableMessage, true);
-      const selfEvaluations = [];
-      const appeals = [];
-      for (const question of attempt.paper.questions) {
-        const target = { ...ids, itemId: question.id };
-        const self = await optionalFact(read, rev.workbookReviewId(rev.workbookSelfEvaluationType, target));
-        if (self?.type === rev.workbookSelfEvaluationType) selfEvaluations.push([question.id, rev.workbookSelfEvaluation(self.value)]);
-        const fact = await optionalFact(read, rev.workbookReviewId(rev.workbookGradeAppealType, target));
-        if (fact?.type === rev.workbookGradeAppealType) {
-          const appeal = rev.workbookGradeAppeal(fact.value);
-          appeals.push([question.id, appealView(fact, appeal, attemptRef.rev, undefined, await appealApplies(read, appeal, target, attemptRef))]);
+    get: (paperId: string, attemptId: string) =>
+      host.snapshot(async tx => {
+        const read = host.read(tx, 'storage');
+        const ids = { paperId: k.factId(paperId), attemptId: k.factId(attemptId) };
+        const { attempt, attemptRef } = await loadWorkbookAttempt(read, ids.paperId, ids.attemptId, unavailableMessage, true);
+        const selfEvaluations = [];
+        const appeals = [];
+        for (const question of attempt.paper.questions) {
+          const target = { ...ids, itemId: question.id };
+          const self = await optionalFact(read, rev.workbookReviewId(rev.workbookSelfEvaluationType, target));
+          if (self?.type === rev.workbookSelfEvaluationType) selfEvaluations.push([question.id, rev.workbookSelfEvaluation(self.value)]);
+          const fact = await optionalFact(read, rev.workbookReviewId(rev.workbookGradeAppealType, target));
+          if (fact?.type === rev.workbookGradeAppealType) {
+            const appeal = rev.workbookGradeAppeal(fact.value);
+            appeals.push([
+              question.id,
+              appealView(fact, appeal, attemptRef.rev, undefined, await appealApplies(read, appeal, target, attemptRef)),
+            ]);
+          }
         }
-      }
-      return { selfEvaluations: Object.fromEntries(selfEvaluations), appeals: Object.fromEntries(appeals) };
-    }),
-    write: async (paperId: string, attemptId: string, body: Record<string, unknown>, requestId: string, watermark: string, action: 'self' | 'appeal') => {
+        return { selfEvaluations: Object.fromEntries(selfEvaluations), appeals: Object.fromEntries(appeals) };
+      }),
+    write: async (
+      paperId: string,
+      attemptId: string,
+      body: Record<string, unknown>,
+      requestId: string,
+      watermark: string,
+      action: 'self' | 'appeal',
+    ) => {
       const raw = { ...body, paperId, attemptId };
       const input = hc.parseRequest(() => (action === 'self' ? rev.selfEvaluationInput(raw) : rev.appealInput(raw)), '复查请求无效。');
       const type = action === 'self' ? rev.saveWorkbookSelfEvaluation : rev.submitWorkbookAppeal;
@@ -281,8 +539,13 @@ export function openWorkbookAppealHost(db: k.Db, hooks: k.CommandHooks = hc.crea
         const read = host.read(tx, 'storage');
         const item = await loadItem(read, input);
         const prior = action === 'appeal' ? await originalAssessment(tx, input, item) : undefined;
-        try { await runReviewCommand(tx, { ...input, attemptRef: item.attemptRef, now: new Date().toISOString(), ...(prior ? { prior } : {}) }, { type, purpose: 'storage', input, requestId, deletionWatermark: watermark }); }
-        catch (error) {
+        try {
+          await runReviewCommand(
+            tx,
+            { ...input, attemptRef: item.attemptRef, now: new Date().toISOString(), ...(prior ? { prior } : {}) },
+            { type, purpose: 'storage', input, requestId, deletionWatermark: watermark },
+          );
+        } catch (error) {
           if (k.isKernelErrorKind(error, 'duplicate_command')) fail(409, '请求标识已用于另一份复查记录。');
           throw error;
         }
@@ -295,11 +558,18 @@ export function openWorkbookAppealHost(db: k.Db, hooks: k.CommandHooks = hc.crea
       return 'reason' in input && body.evaluateNow !== false ? reevaluate(input, watermark, input.reason) : saved;
     },
     reevaluate: (paperId: string, attemptId: string, itemId: string, watermark: string) =>
-      reevaluate(hc.parseRequest(() => rev.workbookReviewTarget({ paperId, attemptId, itemId }), '复查请求无效。'), watermark),
+      reevaluate(
+        hc.parseRequest(() => rev.workbookReviewTarget({ paperId, attemptId, itemId }), '复查请求无效。'),
+        watermark,
+      ),
   };
 }
 
-export function workbookAppealRoutePack(db: k.Db, hooks?: k.CommandHooks, options: { readonly runCodeSandbox?: CodeSandboxRunner } = {}): hc.RoutePack {
+export function workbookAppealRoutePack(
+  db: k.Db,
+  hooks?: k.CommandHooks,
+  options: { readonly runCodeSandbox?: CodeSandboxRunner } = {},
+): hc.RoutePack {
   const reviews = openWorkbookAppealHost(db, hooks, options);
   return kit => {
     const path = '/api/papers/:ulid/attempts/:ulid';

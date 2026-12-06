@@ -1,1 +1,16 @@
-export { displayOf, intakeTextOf, materialTextOf, projectOpenedLearning, projectSource, radarInventory, radarOverview, retentionEvidenceLink, sourceQuestions, sourceSearchExcerpt, textbookText, textSlice, workspaceReadRecord, type OpenedLearningRecord } from './views/workspace.ts';
+export {
+  displayOf,
+  intakeTextOf,
+  materialTextOf,
+  projectOpenedLearning,
+  projectSource,
+  radarInventory,
+  radarOverview,
+  retentionEvidenceLink,
+  sourceQuestions,
+  sourceSearchExcerpt,
+  textbookText,
+  textSlice,
+  workspaceReadRecord,
+  type OpenedLearningRecord,
+} from './views/workspace.ts';

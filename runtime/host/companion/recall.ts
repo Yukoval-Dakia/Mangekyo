@@ -1,13 +1,57 @@
 import { randomBytes } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import { studyKit } from '../../../executors/teaching/study-kit.ts';
-import { commandId, factId, mapKernelError, parseManifest, readAvailable, readEffectiveDerivation, stableId, type CommandHooks, type CommandReceipt, type Db, type DbTransaction, type ExternalSourceCheck, type ExternalSourceReadScope, type FactId, type FactRef, type Json, type ReadTransaction, type Revision } from '../../../kernel/src/host-api.ts';
+import {
+  commandId,
+  factId,
+  mapKernelError,
+  parseManifest,
+  readAvailable,
+  readEffectiveDerivation,
+  stableId,
+  type CommandHooks,
+  type CommandReceipt,
+  type Db,
+  type DbTransaction,
+  type ExternalSourceCheck,
+  type ExternalSourceReadScope,
+  type FactId,
+  type FactRef,
+  type Json,
+  type ReadTransaction,
+  type Revision,
+} from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { helpExposure, helpExposureRequest, helpExposureType, sameHelpRef } from '../../../modules/activity/help-exposure-values.ts';
 import { readActivityHelpEvents, readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';
 import { storagePurpose } from '../../../modules/activity/library-values.ts';
-import { displaySigner, parseDisplayBody, readMount, readRequestId, RecallRequestError, verifyDisplayReceipt } from '../../../modules/activity/recall-http-support.ts';
-import { issueRecallCommand, parseRecallMount, recallDisplayEvent, recallIssuance, recallIssuanceType, recallItemView, recallMountedItem, recallResponseId, recallResultView, recallRevealInput, recallRevealView, recallSubmission, recallSubmissionType, recallSubmitInput, recallTarget, submitRecallCommand, type RecallMount } from '../../../modules/activity/recall-values.ts';
+import {
+  displaySigner,
+  parseDisplayBody,
+  readMount,
+  readRequestId,
+  RecallRequestError,
+  verifyDisplayReceipt,
+} from '../../../modules/activity/recall-http-support.ts';
+import {
+  issueRecallCommand,
+  parseRecallMount,
+  recallDisplayEvent,
+  recallIssuance,
+  recallIssuanceType,
+  recallItemView,
+  recallMountedItem,
+  recallResponseId,
+  recallResultView,
+  recallRevealInput,
+  recallRevealView,
+  recallSubmission,
+  recallSubmissionType,
+  recallSubmitInput,
+  recallTarget,
+  submitRecallCommand,
+  type RecallMount,
+} from '../../../modules/activity/recall-values.ts';
 import { studyTurn } from '../../../modules/activity/values.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { externalSourceReadScope } from '../core/external-source-host.ts';
@@ -30,54 +74,100 @@ type Submission = ReturnType<typeof recallSubmission>;
 async function resultFor(tx: ReadTransaction, submission: Submission, ref: FactRef, item: Item) {
   const admission = await readActivitySubmissionBirth(tx, ref, recallSubmissionType);
   if (!admission) throw new RecallRequestError(409, '回忆题交答尚未确认。');
-  const review = await readActivityHelpEvents(tx, storageRead(tx), { activities: [submission.issuance.id], cutoff: admission.tick, mode: 'pinned', issuance: submission.issuance });
+  const review = await readActivityHelpEvents(tx, storageRead(tx), {
+    activities: [submission.issuance.id],
+    cutoff: admission.tick,
+    mode: 'pinned',
+    issuance: submission.issuance,
+  });
   return recallResultView(submission, ref, item, admission.tick, review);
 }
 
-export function openRecall(db: Db, activity: LoadedModule, options: {
-  hooks?: CommandHooks; verifyDisplay?: (receipt: unknown) => Promise<{ mount: RecallMount; revealId: string } | null>;
-} = {}) {
+export function openRecall(
+  db: Db,
+  activity: LoadedModule,
+  options: {
+    hooks?: CommandHooks;
+    verifyDisplay?: (receipt: unknown) => Promise<{ mount: RecallMount; revealId: string } | null>;
+  } = {},
+) {
   const host = studioHost(db);
   const hooks = options.hooks ?? createStudioCommandHooks();
   const input = <T>(parse: () => T): T => {
-    try { return parse(); } catch { throw new RecallRequestError(400, '回忆题请求格式无效。'); }
+    try {
+      return parse();
+    } catch {
+      throw new RecallRequestError(400, '回忆题请求格式无效。');
+    }
   };
-  const issuanceRef = (mount: RecallMount) => ({ id: factId(stableId('recall-issuance', mount.turnId, mount.derivationId)), rev: firstRev });
+  const issuanceRef = (mount: RecallMount) => ({
+    id: factId(stableId('recall-issuance', mount.turnId, mount.derivationId)),
+    rev: firstRev,
+  });
   const itemFor = (issuance: { items: readonly Item[]; turn: { id: FactId; rev: Revision }; version: string }, mount: RecallMount) => {
     const item = recallMountedItem(issuance, mount);
     if (!item) throw new RecallRequestError(404, '回忆题与此回合版本不匹配。');
     return item;
   };
-  const authorized = <T>(read: () => Promise<T>): Promise<T> => read().catch(error => {
-    throw mapKernelError(error, { denied: () => new RecallRequestError(403, '回忆题依据已不可读。'), not_found: () => new RecallRequestError(404, '找不到回忆题记录。') });
-  });
+  const authorized = <T>(read: () => Promise<T>): Promise<T> =>
+    read().catch(error => {
+      throw mapKernelError(error, {
+        denied: () => new RecallRequestError(403, '回忆题依据已不可读。'),
+        not_found: () => new RecallRequestError(404, '找不到回忆题记录。'),
+      });
+    });
   const optionalPinned = async (tx: ReadTransaction, ref: { id: FactId; rev: Revision }) =>
     (await readAvailable(() => storageRead(tx).fact(ref.id, { mode: 'pinned', rev: ref.rev }))) ?? null;
-  const scopedRead = <T>(locator: unknown, run: (tx: ReadTransaction, mount: RecallMount, check: ExternalSourceCheck) => Promise<T>, scope = externalSourceReadScope(db, studioLearner)) =>
-    authorized(() => scope.read((tx, check) => run(tx, input(() => parseRecallMount(locator)), check)));
+  const scopedRead = <T>(
+    locator: unknown,
+    run: (tx: ReadTransaction, mount: RecallMount, check: ExternalSourceCheck) => Promise<T>,
+    scope = externalSourceReadScope(db, studioLearner),
+  ) =>
+    authorized(() =>
+      scope.read((tx, check) =>
+        run(
+          tx,
+          input(() => parseRecallMount(locator)),
+          check,
+        ),
+      ),
+    );
 
   async function readSource(tx: ReadTransaction, mount: RecallMount, requireCurrent: boolean, check: ExternalSourceCheck) {
     const row = await readEffectiveDerivation(tx, { slotType, slotKey: mount.turnId, id: mount.derivationId, requireCurrent });
     if (!row) throw new RecallRequestError(404, '此回合没有可用的回忆题版本。');
     const turn = await teachingRead(tx).fact(mount.turnId, { mode: 'following' });
     const manifest = parseManifest(row.manifest);
-    const hasTurnInput = manifest.inputs.some(e => e.kind === 'fact' && e.id === turn.ref.id && (e.mode === 'following' || (e.rev === turn.ref.rev && e.accessEpoch === turn.accessEpoch)));
+    const hasTurnInput = manifest.inputs.some(
+      e =>
+        e.kind === 'fact' &&
+        e.id === turn.ref.id &&
+        (e.mode === 'following' || (e.rev === turn.ref.rev && e.accessEpoch === turn.accessEpoch)),
+    );
     const submission = studyTurn(turn.value);
     const origin = await teachingOrigin(tx, submission);
     const authority = await teachingResultAuthority(tx, mount.turnId, submission, manifest, workspaceGrantChecker(tx), check, origin);
     const materials = origin.attachment ? await attachmentSources(tx, origin.attachment) : undefined;
-    if (turn.type !== 'activity.studyTurn' || manifest.purpose !== purpose || !hasTurnInput || authority.state !== 'authorized') throw new RecallRequestError(409, '回忆题的教学依据已变化。');
+    if (turn.type !== 'activity.studyTurn' || manifest.purpose !== purpose || !hasTurnInput || authority.state !== 'authorized')
+      throw new RecallRequestError(409, '回忆题的教学依据已变化。');
     return { turn, feedback: row.value, attachment: origin.attachment, materials: materials?.witnesses ?? null };
   }
 
-  async function readIssuance(tx: ReadTransaction, mount: RecallMount, ref: { id: FactId; rev: Revision }, value: unknown, check: ExternalSourceCheck) {
+  async function readIssuance(
+    tx: ReadTransaction,
+    mount: RecallMount,
+    ref: { id: FactId; rev: Revision },
+    value: unknown,
+    check: ExternalSourceCheck,
+  ) {
     const issuance = recallIssuance(value);
     const item = itemFor(issuance, mount);
     const { turn } = await readSource(tx, mount, false, check);
     if (!sameHelpRef(turn.ref, issuance.turn)) throw new RecallRequestError(409, '回忆题的原回合已变化。');
     const read = storageRead(tx);
     for (const w of issuance.materials) {
-      if ((await read.fact(w.ref.id, { mode: 'pinned', rev: w.ref.rev })).accessEpoch !== w.accessEpoch) throw new RecallRequestError(403, '回忆题材料的授权已变化。');
+      if ((await read.fact(w.ref.id, { mode: 'pinned', rev: w.ref.rev })).accessEpoch !== w.accessEpoch)
+        throw new RecallRequestError(403, '回忆题材料的授权已变化。');
     }
     return { ref, item };
   }
@@ -95,50 +185,83 @@ export function openRecall(db: Db, activity: LoadedModule, options: {
     return ref;
   };
   const write = <T>(
-    mount: RecallMount, run: (tx: DbTransaction, handle: ReturnType<typeof host.boundHandler>, check: ExternalSourceCheck) => Promise<T>,
+    mount: RecallMount,
+    run: (tx: DbTransaction, handle: ReturnType<typeof host.boundHandler>, check: ExternalSourceCheck) => Promise<T>,
     scope = externalSourceReadScope(db, studioLearner),
-  ) => authorized(() => scope.read(
-    (tx, check) => readSource(tx, mount, false, check),
-    (tx, check) => run(tx, host.boundHandler([activity], hooks, tx), check).catch(error => {
-      throw mapKernelError(error, { duplicate_command: () => new RecallRequestError(409, '同一请求标识已用于不同回忆题操作。') });
-    }),
-  ));
+  ) =>
+    authorized(() =>
+      scope.read(
+        (tx, check) => readSource(tx, mount, false, check),
+        (tx, check) =>
+          run(tx, host.boundHandler([activity], hooks, tx), check).catch(error => {
+            throw mapKernelError(error, { duplicate_command: () => new RecallRequestError(409, '同一请求标识已用于不同回忆题操作。') });
+          }),
+      ),
+    );
   const writeMounted = <T>(
     mount: RecallMount,
-    run: (tx: DbTransaction, handle: ReturnType<typeof host.boundHandler>, check: ExternalSourceCheck, opened: { ref: { id: FactId; rev: Revision }; item: Item }) => Promise<T>,
+    run: (
+      tx: DbTransaction,
+      handle: ReturnType<typeof host.boundHandler>,
+      check: ExternalSourceCheck,
+      opened: { ref: { id: FactId; rev: Revision }; item: Item },
+    ) => Promise<T>,
   ) => write(mount, async (tx, handle, check) => run(tx, handle, check, await mounted(tx, mount, check)));
 
   return {
     mount: (locator: unknown, scope = externalSourceReadScope(db, studioLearner)) =>
-      write(input(() => parseRecallMount(locator)), async (tx, handle, check) => {
-        const mount = parseRecallMount(locator);
-        const ref = issuanceRef(mount);
-        const existing = await optionalPinned(tx, ref);
-        if (existing) {
-          if (existing.type !== recallIssuanceType) throw new Error('Invalid Recall issuance identity');
-          return recallItemView(mount, ref, (await readIssuance(tx, mount, ref, existing.value, check)).item);
-        }
-        const { turn, feedback, attachment, materials } = await readSource(tx, mount, true, check);
-        const kit = studyKit(feedback && typeof feedback === 'object' && 'studyKit' in feedback ? (feedback as { studyKit?: unknown }).studyKit : null);
-        if (!kit) throw new RecallRequestError(404, '此回合没有可用的回忆题。');
-        if (attachment && !materials) throw new RecallRequestError(409, '本轮选段已无法对应到授权原文。');
-        const data = {
-          turn: { id: turn.ref.id, rev: turn.ref.rev }, version: mount.derivationId, materials: materials ?? [],
-          items: kit.questions.map((q, index) => ({ ...q, itemId: recallItemId(mount.turnId, mount.derivationId, index) })),
-        };
-        const item = itemFor(data, mount);
-        writtenRef(await handle({ purpose, type: issueRecallCommand, id: commandId(ref.id), input: { id: ref.id, data } as unknown as Json }));
-        return recallItemView(mount, ref, item);
-      }, scope),
+      write(
+        input(() => parseRecallMount(locator)),
+        async (tx, handle, check) => {
+          const mount = parseRecallMount(locator);
+          const ref = issuanceRef(mount);
+          const existing = await optionalPinned(tx, ref);
+          if (existing) {
+            if (existing.type !== recallIssuanceType) throw new Error('Invalid Recall issuance identity');
+            return recallItemView(mount, ref, (await readIssuance(tx, mount, ref, existing.value, check)).item);
+          }
+          const { turn, feedback, attachment, materials } = await readSource(tx, mount, true, check);
+          const kit = studyKit(
+            feedback && typeof feedback === 'object' && 'studyKit' in feedback ? (feedback as { studyKit?: unknown }).studyKit : null,
+          );
+          if (!kit) throw new RecallRequestError(404, '此回合没有可用的回忆题。');
+          if (attachment && !materials) throw new RecallRequestError(409, '本轮选段已无法对应到授权原文。');
+          const data = {
+            turn: { id: turn.ref.id, rev: turn.ref.rev },
+            version: mount.derivationId,
+            materials: materials ?? [],
+            items: kit.questions.map((q, index) => ({ ...q, itemId: recallItemId(mount.turnId, mount.derivationId, index) })),
+          };
+          const item = itemFor(data, mount);
+          writtenRef(
+            await handle({ purpose, type: issueRecallCommand, id: commandId(ref.id), input: { id: ref.id, data } as unknown as Json }),
+          );
+          return recallItemView(mount, ref, item);
+        },
+        scope,
+      ),
     get: (locator: unknown, scope?: ExternalSourceReadScope) =>
-      scopedRead(locator, async (tx, mount, check) => {
-        const { ref, item } = await mounted(tx, mount, check);
-        return recallItemView(mount, ref, item);
-      }, scope),
+      scopedRead(
+        locator,
+        async (tx, mount, check) => {
+          const { ref, item } = await mounted(tx, mount, check);
+          return recallItemView(mount, ref, item);
+        },
+        scope,
+      ),
     readState: (locator: unknown) =>
       scopedRead(locator, async (tx, mount, check) => {
         const { ref, item } = await mounted(tx, mount, check);
-        const { rows: [latest] } = await findLatestRecallSubmission(tx, recallSubmissionType, JSON.stringify(ref), item.itemId, recallResponseId, submitRecallCommand);
+        const {
+          rows: [latest],
+        } = await findLatestRecallSubmission(
+          tx,
+          recallSubmissionType,
+          JSON.stringify(ref),
+          item.itemId,
+          recallResponseId,
+          submitRecallCommand,
+        );
         if (!latest) return null;
         const fact = await storageRead(tx).fact(factId(latest.id), { mode: 'pinned', rev: firstRev });
         const submission = recallSubmission(fact.value);
@@ -148,7 +271,17 @@ export function openRecall(db: Db, activity: LoadedModule, options: {
       const { mount, requestId } = input(() => recallRevealInput(body));
       return writeMounted(mount, async (_tx, handle, _check, { ref, item }) => {
         const revealId = factId(stableId('recall-reveal', requestId));
-        writtenRef(await handle(helpExposureRequest(revealId, { kind: 'opened', mount: recallTarget(ref, item.itemId), content: ref, step: { kind: 'solution', order: 1 }, alsoAppliesTo: [] })));
+        writtenRef(
+          await handle(
+            helpExposureRequest(revealId, {
+              kind: 'opened',
+              mount: recallTarget(ref, item.itemId),
+              content: ref,
+              step: { kind: 'solution', order: 1 },
+              alsoAppliesTo: [],
+            }),
+          ),
+        );
         return recallRevealView(revealId, item);
       });
     },
@@ -170,10 +303,18 @@ export function openRecall(db: Db, activity: LoadedModule, options: {
         const id = factId(stableId('recall-submission', requestId));
         const existing = await optionalPinned(tx, { id, rev: firstRev });
         const data: Submission = {
-          issuance: ref, itemId: item.itemId, responseId: recallResponseId, answer,
+          issuance: ref,
+          itemId: item.itemId,
+          responseId: recallResponseId,
+          answer,
           observation: existing?.type === recallSubmissionType ? recallSubmission(existing.value).observation : observation,
         };
-        const receipt = await handle({ purpose: storagePurpose, type: submitRecallCommand, id: commandId(id), input: { id, data } as unknown as Json });
+        const receipt = await handle({
+          purpose: storagePurpose,
+          type: submitRecallCommand,
+          id: commandId(id),
+          input: { id, data } as unknown as Json,
+        });
         return resultFor(tx, data, writtenRef(receipt), item);
       });
     },
@@ -183,18 +324,32 @@ export function openRecall(db: Db, activity: LoadedModule, options: {
 export function openRecallHttp(db: Db, activity: LoadedModule, hooks?: CommandHooks) {
   const sign = displaySigner(studioLearner, randomBytes(32));
   const host = studioHost(db);
-  const service = openRecall(db, activity, { ...(hooks ? { hooks } : {}), verifyDisplay: async receipt => verifyDisplayReceipt(receipt, sign) });
+  const service = openRecall(db, activity, {
+    ...(hooks ? { hooks } : {}),
+    verifyDisplay: async receipt => verifyDisplayReceipt(receipt, sign),
+  });
 
   const withTurn = async <T>(sessionId: string, turnId: string, run: () => Promise<T>) => {
-    await host.snapshot(async tx => {
-      const read = host.read(tx, purpose);
-      const root = await read.fact(factId(sessionId), { mode: 'following' });
-      const turn = sessionId === turnId ? root : await read.fact(factId(turnId), { mode: 'following' });
-      if (root.type !== 'activity.studyTurn' || turn.type !== root.type || studyTurn(root.value).sessionId !== sessionId ||
-          studyTurn(root.value).parentId !== null || studyTurn(turn.value).sessionId !== sessionId) throw new RecallRequestError(404, '回忆题不属于该会话。');
-    }).catch(error => {
-      throw mapKernelError(error, { not_found: () => new RecallRequestError(404, '回忆题不属于该会话。'), denied: () => new RecallRequestError(403, '回忆题依据已不可读。') });
-    });
+    await host
+      .snapshot(async tx => {
+        const read = host.read(tx, purpose);
+        const root = await read.fact(factId(sessionId), { mode: 'following' });
+        const turn = sessionId === turnId ? root : await read.fact(factId(turnId), { mode: 'following' });
+        if (
+          root.type !== 'activity.studyTurn' ||
+          turn.type !== root.type ||
+          studyTurn(root.value).sessionId !== sessionId ||
+          studyTurn(root.value).parentId !== null ||
+          studyTurn(turn.value).sessionId !== sessionId
+        )
+          throw new RecallRequestError(404, '回忆题不属于该会话。');
+      })
+      .catch(error => {
+        throw mapKernelError(error, {
+          not_found: () => new RecallRequestError(404, '回忆题不属于该会话。'),
+          denied: () => new RecallRequestError(403, '回忆题依据已不可读。'),
+        });
+      });
     return run();
   };
 
@@ -207,8 +362,9 @@ export function openRecallHttp(db: Db, activity: LoadedModule, hooks?: CommandHo
         const items = [];
         for (const index of kit.questions.keys()) {
           const mount = { turnId, derivationId, itemId: recallItemId(turnId, derivationId, index) };
-          try { items.push(await service.get(mount, scope)); }
-          catch (error) {
+          try {
+            items.push(await service.get(mount, scope));
+          } catch (error) {
             if (index !== 0 || !(error instanceof RecallRequestError && error.status === 404)) throw error;
             items.push(await service.mount(mount, scope));
           }

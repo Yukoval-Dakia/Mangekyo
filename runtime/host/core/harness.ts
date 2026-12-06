@@ -24,7 +24,10 @@ async function completedAttachmentAccount(tx: ReadTransaction, turn: StoredTurn)
   const origin = await teachingOrigin(tx, turn);
   if (!origin.attachment || !origin.attachmentBasis || origin.accountRevision !== turn.accountRevision) return false;
   const id = turn.parentId ? nextTurn(turn.sessionId, turn.parentId) : turn.sessionId;
-  const { rows: [row] } = await tx.query<{ work: string; generation: string; result: string }>(`
+  const {
+    rows: [row],
+  } = await tx.query<{ work: string; generation: string; result: string }>(
+    `
     SELECT w.id AS work,w.generation::text,d.id AS result FROM fact_revs r
     JOIN commands c ON (c.learner_id,c.id,c.tick)=(r.learner_id,r.command_id,r.tick)
     JOIN work w ON (w.learner_id,w.slot_key)=(r.learner_id,r.fact_id)
@@ -39,16 +42,25 @@ async function completedAttachmentAccount(tx: ReadTransaction, turn: StoredTurn)
       AND d.lifecycle='effective' AND d.freshness='current' AND d.value->>'action'='companion_reply'
       AND EXISTS (SELECT 1 FROM effects e WHERE e.learner_id=w.learner_id AND e.owner_kind='session'
         AND e.owner_id=w.slot_key AND e.label='teaching-model' AND e.state='done' AND e.provider_effect_id IS NOT NULL
-        AND e.started_tick>=r.tick AND e.ended_tick<=d.effective_tick)`, [tx.learner, id, slotType, JSON.stringify(turn)]);
-  return Boolean(row && row.result === stableId('feedback', tx.learner, row.work, row.generation) &&
-    sameRoute(turn, await loadSettings(turnTask(turn.caseId, origin.attachment.mode === 'prepare'))));
+        AND e.started_tick>=r.tick AND e.ended_tick<=d.effective_tick)`,
+    [tx.learner, id, slotType, JSON.stringify(turn)],
+  );
+  return Boolean(
+    row &&
+      row.result === stableId('feedback', tx.learner, row.work, row.generation) &&
+      sameRoute(turn, await loadSettings(turnTask(turn.caseId, origin.attachment.mode === 'prepare'))),
+  );
 }
 
 export function workspaceGrantChecker(historyRead?: ReadTransaction) {
   let current: Promise<[Settings, WorkspaceRoutes]> | undefined;
   return async (turn: StoredTurn) => {
-    if (requiresAccountConfirmation(turn) && !turn.accountConfirmation &&
-        (!historyRead || !await completedAttachmentAccount(historyRead, turn))) return false;
+    if (
+      requiresAccountConfirmation(turn) &&
+      !turn.accountConfirmation &&
+      (!historyRead || !(await completedAttachmentAccount(historyRead, turn)))
+    )
+      return false;
     if (!turn.workspaceRevision && !turn.accountRevision) return true;
     const [settings, routes] = await (current ??= Promise.all([loadSettings(), loadWorkspaceAccessRoutes()]));
     const provider = settings.providers.find(profile => profile.id === (turn.providerId ?? 'default'));

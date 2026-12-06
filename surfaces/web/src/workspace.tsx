@@ -20,24 +20,54 @@ export function useResource<T>(path: string | null): Resource<T> & { replace: (v
 }
 
 export function ReadState({ resource }: { resource: Resource<unknown> }) {
-  if (resource.error) return <p role="alert">暂时无法读取。 <button className="text-button" onClick={resource.reload}>重试</button></p>;
-  return !resource.data ? <p role="status" className="muted">正在读取…</p> : null;
+  if (resource.error)
+    return (
+      <p role="alert">
+        暂时无法读取。{' '}
+        <button className="text-button" onClick={resource.reload}>
+          重试
+        </button>
+      </p>
+    );
+  return !resource.data ? (
+    <p role="status" className="muted">
+      正在读取…
+    </p>
+  ) : null;
 }
 
 export function PageTitle({ title, children, meta }: { title: string; children?: ReactNode; meta?: string }) {
   return (
     <header className="section-heading">
-      <div>{meta && <p className="heading-meta">{meta}</p>}<h1>{title}</h1></div>
+      <div>
+        {meta && <p className="heading-meta">{meta}</p>}
+        <h1>{title}</h1>
+      </div>
       {children}
     </header>
   );
 }
 
-export function ListLink({ href, title, detail, icon }: { href: string; title: string; detail: string; icon: 'book' | 'practice' | 'chat' | 'document' | 'history' | 'today' }) {
+export function ListLink({
+  href,
+  title,
+  detail,
+  icon,
+}: {
+  href: string;
+  title: string;
+  detail: string;
+  icon: 'book' | 'practice' | 'chat' | 'document' | 'history' | 'today';
+}) {
   return (
     <a className="list-link" href={href}>
-      <span className={`list-symbol symbol-${icon}`}><Icon name={icon} /></span>
-      <span className="list-copy"><strong>{title}</strong><small>{detail}</small></span>
+      <span className={`list-symbol symbol-${icon}`}>
+        <Icon name={icon} />
+      </span>
+      <span className="list-copy">
+        <strong>{title}</strong>
+        <small>{detail}</small>
+      </span>
       <Icon name="chevron" />
     </a>
   );
@@ -46,8 +76,16 @@ export function ListLink({ href, title, detail, icon }: { href: string; title: s
 export const materialPath = (id: string) => '/materials/saved/' + encodeURIComponent(id);
 export const chatPath = (id: string) => '/companion?session=' + encodeURIComponent(id);
 
-export function SavedMaterial({ library, id, settings, onNavigate }: {
-  library: Resource<Workspace>; id: string; settings?: Settings | undefined; onNavigate?: (href: string) => void;
+export function SavedMaterial({
+  library,
+  id,
+  settings,
+  onNavigate,
+}: {
+  library: Resource<Workspace>;
+  id: string;
+  settings?: Settings | undefined;
+  onNavigate?: (href: string) => void;
 }) {
   const [erasure, setErasure] = useState(() => readErasure(id));
   const [start, setStart] = useState(false);
@@ -71,55 +109,121 @@ export function SavedMaterial({ library, id, settings, onNavigate }: {
     library.reload();
   }, [id, library, needsRefresh]);
 
-  if (erasure) return <ErasureProgress id={id} initial={erasure} start={start} onReset={() => { setStart(false); setErasure(null); library.reload(); }} />;
+  if (erasure)
+    return (
+      <ErasureProgress
+        id={id}
+        initial={erasure}
+        start={start}
+        onReset={() => {
+          setStart(false);
+          setErasure(null);
+          library.reload();
+        }}
+      />
+    );
 
   const questionCardCount = questionCardReading?.id === id ? questionCardReading.count : 0;
   function jumpToQuestionCards(event: React.MouseEvent<HTMLAnchorElement>) {
     const target = document.getElementById('intake-question-cards');
     if (!target) return;
     event.preventDefault();
-    target.scrollIntoView({ behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+    target.scrollIntoView({
+      behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+      block: 'start',
+    });
   }
 
   return (
     <>
-      <a className="back-link" href="/materials">‹ 返回材料</a>
+      <a className="back-link" href="/materials">
+        ‹ 返回材料
+      </a>
       <ReadState resource={library} />
       {m ? (
         <article className="reading-paper">
           <PageTitle title={m.title} meta={m.learningUse ? '个人材料 · 学习使用' : '个人材料 · 仅保存'}>
-            {questionCardCount > 0 && <a className="intake-cards-jump" href="#intake-question-cards" onClick={jumpToQuestionCards}>直达 {questionCardCount} 道逐题核对卡 ↓</a>}
+            {questionCardCount > 0 && (
+              <a className="intake-cards-jump" href="#intake-question-cards" onClick={jumpToQuestionCards}>
+                直达 {questionCardCount} 道逐题核对卡 ↓
+              </a>
+            )}
           </PageTitle>
           <div className="study-actions material-actions">
-            <a className="primary-button" href={`/companion?mode=prepare&material=${m.id}`}>让同伴备课</a>
-            <a className="tonal-button" href={`/companion?material=${m.id}`}>带原文提问</a>
+            <a className="primary-button" href={`/companion?mode=prepare&material=${m.id}`}>
+              让同伴备课
+            </a>
+            <a className="tonal-button" href={`/companion?material=${m.id}`}>
+              带原文提问
+            </a>
             <a href={`/notes?material=${m.id}`}>写笔记</a>
             <a href={`/papers/new?material=${m.id}`}>自己编卷</a>
           </div>
-          <Suspense fallback={<p role="status" className="muted">正在读取…</p>}>
+          <Suspense
+            fallback={
+              <p role="status" className="muted">
+                正在读取…
+              </p>
+            }
+          >
             <MaterialOriginal
-              id={m.id} previewText={m.text} changed={library.reload} settings={settings} onNavigate={onNavigate} questionCardsFirst
-              erase={() => { setStart(true); setErasure(readErasure(id)); }}
+              id={m.id}
+              previewText={m.text}
+              changed={library.reload}
+              settings={settings}
+              onNavigate={onNavigate}
+              questionCardsFirst
+              erase={() => {
+                setStart(true);
+                setErasure(readErasure(id));
+              }}
               onPlainTextChange={setPlainTextMaterial}
               onQuestionCardCountChange={(materialId, count) => setQuestionCardReading({ id: materialId, count })}
             />
           </Suspense>
           {plainTextMaterial && (
-            <Suspense fallback={<section className="reading-plain-text formatted-reply" aria-label="材料正文"><p>{m.text}</p></section>}>
+            <Suspense
+              fallback={
+                <section className="reading-plain-text formatted-reply" aria-label="材料正文">
+                  <p>{m.text}</p>
+                </section>
+              }
+            >
               <VocabCuePanel
-                materialId={m.id} text={m.text} onNavigate={onNavigate}
-                fallback={<section className="reading-plain-text formatted-reply" aria-label="材料正文"><Suspense fallback={<p>{m.text}</p>}><MathText text={m.text} /></Suspense></section>}
+                materialId={m.id}
+                text={m.text}
+                onNavigate={onNavigate}
+                fallback={
+                  <section className="reading-plain-text formatted-reply" aria-label="材料正文">
+                    <Suspense fallback={<p>{m.text}</p>}>
+                      <MathText text={m.text} />
+                    </Suspense>
+                  </section>
+                }
               />
             </Suspense>
           )}
         </article>
-      ) : refreshing ? <p role="status" className="muted">正在读取…</p> : library.data ? <h1>未找到这份材料</h1> : null}
+      ) : refreshing ? (
+        <p role="status" className="muted">
+          正在读取…
+        </p>
+      ) : library.data ? (
+        <h1>未找到这份材料</h1>
+      ) : null}
     </>
   );
 }
 
-export function EditDialog({ currentGoal, close, saved }: {
-  kind: 'material' | 'goal'; currentGoal: string; close: () => void; saved: (id?: string) => void;
+export function EditDialog({
+  currentGoal,
+  close,
+  saved,
+}: {
+  kind: 'material' | 'goal';
+  currentGoal: string;
+  close: () => void;
+  saved: (id?: string) => void;
 }) {
   const [text, setText] = useState(currentGoal);
   const [busy, setBusy] = useState(false);
@@ -135,7 +239,9 @@ export function EditDialog({ currentGoal, close, saved }: {
     try {
       const prev = JSON.parse(pendingIntent.current ?? remembered(intentKey) ?? 'null');
       if (prev?.data === data && typeof prev.id === 'string') id = prev.id;
-    } catch { /* ignore malformed draft */ }
+    } catch {
+      /* ignore malformed draft */
+    }
     id ??= requestId();
     const intent = JSON.stringify({ data, id });
     pendingIntent.current = intent;
@@ -155,17 +261,33 @@ export function EditDialog({ currentGoal, close, saved }: {
 
   return (
     <DialogHost
-      open variant="modal" dismissible={!busy} onClose={close} title="当前学习目标" className="settings-dialog entry-dialog"
+      open
+      variant="modal"
+      dismissible={!busy}
+      onClose={close}
+      title="当前学习目标"
+      className="settings-dialog entry-dialog"
       footer={
         <div className="dialog-actions">
-          <button type="button" disabled={busy} className="text-button" onClick={close}>取消</button>
-          <button className="primary-button" type="submit" form="goal-edit-form" disabled={busy}>{busy ? '保存中…' : '保存'}</button>
+          <button type="button" disabled={busy} className="text-button" onClick={close}>
+            取消
+          </button>
+          <button className="primary-button" type="submit" form="goal-edit-form" disabled={busy}>
+            {busy ? '保存中…' : '保存'}
+          </button>
         </div>
       }
     >
       <form id="goal-edit-form" onSubmit={e => void submitGoal(e)}>
-        <label className="field"><span>我希望弄懂</span><textarea autoFocus disabled={busy} maxLength={4000} rows={5} value={text} onChange={e => setText(e.target.value)} /></label>
-        {error && <p className="error-text" role="alert">{error}</p>}
+        <label className="field">
+          <span>我希望弄懂</span>
+          <textarea autoFocus disabled={busy} maxLength={4000} rows={5} value={text} onChange={e => setText(e.target.value)} />
+        </label>
+        {error && (
+          <p className="error-text" role="alert">
+            {error}
+          </p>
+        )}
       </form>
     </DialogHost>
   );

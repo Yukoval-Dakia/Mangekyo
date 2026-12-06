@@ -1,5 +1,5 @@
 const WAVES = ['w1', 'w2', 'w3', 'w4', 'w5'];
-const HTML_PATHS = ['/today', '/materials', '/companion', '/me'];
+const HTML_PATHS = ['/today', '/classroom', '/materials', '/companion', '/me'];
 const LEAK_KEYS = new Set(['answer', 'solution', 'rubric']);
 const BAD_HTML = /cannot get|error overlay|vite-error-overlay|failed to resolve import|internal server error|enoent/i;
 const usage = `用法: node scripts/acceptance/studio/wave-vertical-smoke.mjs [选项]

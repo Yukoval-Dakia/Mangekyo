@@ -1,5 +1,15 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { api, isCarePauseTurn, remember, remembered, sessionPath, type Session, type Settings, type StudyAttachment, type Turn } from './api';
+import {
+  api,
+  isCarePauseTurn,
+  remember,
+  remembered,
+  sessionPath,
+  type Session,
+  type Settings,
+  type StudyAttachment,
+  type Turn,
+} from './api';
 import { builtinPackPath, findBuiltinPack } from './builtin-packs';
 import './companion.css';
 import { teachCompanionMarker, useConversation } from './conversation';
@@ -13,9 +23,21 @@ import { RecoveryGuide } from './recovery';
 import { SpeechDictationButton } from './shared/SpeechControls';
 import { EMPTY_MOUNTS, mountsByTurn, PendingThreadTurn, ThreadTurn } from './shell/CompanionThreadParts';
 import {
-  Banner, Button, Chip, Disclosure, extractSingleCurrentObject, formatStudyObjectCompanionContext,
-  isImeComposing, JumpToLatestButton, showUndoToast, StudyObjectChips, studyObjectKey,
-  StudyObjectPickerTrigger, SurfaceCard, useAutoScrollFeed, type StudyObjectItem,
+  Banner,
+  Button,
+  Chip,
+  Disclosure,
+  extractSingleCurrentObject,
+  formatStudyObjectCompanionContext,
+  isImeComposing,
+  JumpToLatestButton,
+  showUndoToast,
+  StudyObjectChips,
+  studyObjectKey,
+  StudyObjectPickerTrigger,
+  SurfaceCard,
+  useAutoScrollFeed,
+  type StudyObjectItem,
 } from './ui';
 import { chatPath, materialPath, PageTitle, ReadState, useResource, type ChatLink, type Material, type Resource } from './workspace';
 
@@ -61,8 +83,16 @@ export function materialSections(raw: string): { text: string; label: string }[]
     else merged.push(piece);
   }
   return merged.map((body, i) => {
-    const first = body.split('\n').find(l => l.trim())?.trim() ?? '';
-    const clean = first.replace(/^#{1,6}\s+/, '').replace(/[*_`>#]/g, '').replace(/\s+/g, ' ').trim();
+    const first =
+      body
+        .split('\n')
+        .find(l => l.trim())
+        ?.trim() ?? '';
+    const clean = first
+      .replace(/^#{1,6}\s+/, '')
+      .replace(/[*_`>#]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
     const prefix = i === 0 ? '开头' : `第 ${i + 1} 段`;
     return { text: body, label: clean ? `${prefix} · ${clean.slice(0, 28)}${clean.length > 28 ? '…' : ''}` : prefix };
   });
@@ -74,17 +104,23 @@ export function providerDisplayName(settings: Settings | undefined, route: Route
   if (!route) return null;
   try {
     const host = new URL(route.baseUrl).hostname.toLowerCase();
-    return ['localhost', '127.0.0.1', '[::1]', '::1'].includes(host) ? '本机模型' : (host.replace(/^www\./, '').split('.')[0] || null);
+    return ['localhost', '127.0.0.1', '[::1]', '::1'].includes(host) ? '本机模型' : host.replace(/^www\./, '').split('.')[0] || null;
   } catch {
     return null;
   }
 }
 
 const sameRoute = (a: Route | undefined, b: Route | undefined) =>
-  a === b || Boolean(a && b && a.providerId === b.providerId && a.model === b.model && a.baseUrl === b.baseUrl && a.accountRevision === b.accountRevision);
+  a === b ||
+  Boolean(
+    a && b && a.providerId === b.providerId && a.model === b.model && a.baseUrl === b.baseUrl && a.accountRevision === b.accountRevision,
+  );
 
 async function copySource(text: string, message: string) {
-  let ok = await navigator.clipboard?.writeText(text).then(() => true, () => false);
+  let ok = await navigator.clipboard?.writeText(text).then(
+    () => true,
+    () => false,
+  );
   if (!ok && typeof document !== 'undefined') {
     const el = Object.assign(document.createElement('textarea'), { value: text, readOnly: true });
     el.style.cssText = 'position:fixed;opacity:0';
@@ -98,27 +134,55 @@ async function copySource(text: string, message: string) {
       el.remove();
     }
   }
-  showUndoToast(ok ? { phase: 'success', message, durationMs: 3000 } : { phase: 'error', message: '无法写入剪贴板，请手动选中复制。', durationMs: 3500 });
+  showUndoToast(
+    ok
+      ? { phase: 'success', message, durationMs: 3000 }
+      : { phase: 'error', message: '无法写入剪贴板，请手动选中复制。', durationMs: 3500 },
+  );
 }
 
-const CompanionTurnItem = memo(function CompanionTurnItem({ turn, sessionId, materialId, mounts, applySnapshot, reload, discuss }: {
-  turn: Turn; sessionId?: string | undefined; materialId?: string | undefined;
-  mounts: readonly ArtifactSnapshotV1[]; applySnapshot: ApplySnapshot; reload: () => void;
+const CompanionTurnItem = memo(function CompanionTurnItem({
+  turn,
+  sessionId,
+  materialId,
+  mounts,
+  applySnapshot,
+  reload,
+  discuss,
+}: {
+  turn: Turn;
+  sessionId?: string | undefined;
+  materialId?: string | undefined;
+  mounts: readonly ArtifactSnapshotV1[];
+  applySnapshot: ApplySnapshot;
+  reload: () => void;
   discuss?: ((question: string, answer: string) => void) | undefined;
 }) {
   return (
     <ReadReply.Provider value={true}>
       <ThreadTurn
-        variant="page" turn={turn} sessionId={sessionId} materialId={materialId} mounts={mounts}
-        applySnapshot={applySnapshot} reload={reload} discuss={discuss}
-        footer={!isCarePauseTurn(turn) && turn.message?.trim() ? (
-          <div className="companion-footnote-line">
-            <Button type="button" variant="text" size="sm" onClick={() => void copySource(turn.message!, '已复制 Markdown 原文')}>复制 Markdown</Button>
-          </div>
-        ) : undefined}
+        variant="page"
+        turn={turn}
+        sessionId={sessionId}
+        materialId={materialId}
+        mounts={mounts}
+        applySnapshot={applySnapshot}
+        reload={reload}
+        discuss={discuss}
+        footer={
+          !isCarePauseTurn(turn) && turn.message?.trim() ? (
+            <div className="companion-footnote-line">
+              <Button type="button" variant="text" size="sm" onClick={() => void copySource(turn.message!, '已复制 Markdown 原文')}>
+                复制 Markdown
+              </Button>
+            </div>
+          ) : undefined
+        }
       />
       {turn.answer?.startsWith(teachCompanionMarker) && !turn.carePause?.active && (
-        <li className="turn"><a href="/today?duration=3min">去「今天」选独立练习</a>，找一道需要用到刚才方法的新题，独立作答。</li>
+        <li className="turn">
+          <a href="/today?duration=3min">去「今天」选独立练习</a>，找一道需要用到刚才方法的新题，独立作答。
+        </li>
       )}
     </ReadReply.Provider>
   );
@@ -128,17 +192,38 @@ type CompanionRouteProps = { settings: Settings | undefined; chats: Resource<Cha
 
 function LinkedChat({ id, ...rest }: CompanionRouteProps & { id: string }) {
   const record = useResource<Session>(sessionPath(id));
-  if (!record.data) return <><PageTitle title="同伴" /><ReadState resource={record} /><Button variant="text" href="/companion">开始新对话</Button></>;
+  if (!record.data)
+    return (
+      <>
+        <PageTitle title="同伴" />
+        <ReadState resource={record} />
+        <Button variant="text" href="/companion">
+          开始新对话
+        </Button>
+      </>
+    );
   if (record.data.id !== id) return <p role="alert">无法读取这次对话。</p>;
   if (!['companion', 'riding'].includes(record.data.caseId)) {
-    return <><PageTitle title="学习课堂" /><a href={`/classroom?session=${encodeURIComponent(id)}`}>打开这次课堂记录</a></>;
+    return (
+      <>
+        <PageTitle title="学习课堂" />
+        <a href={`/classroom?session=${encodeURIComponent(id)}`}>打开这次课堂记录</a>
+      </>
+    );
   }
   return <ChatRoom mode={record.data.caseId} initial={record.data} {...rest} />;
 }
 
 function MaterialChat({ id, prepare, ...rest }: CompanionRouteProps & { id: string; prepare: boolean }) {
   const source = useResource<Material>(`/materials/${encodeURIComponent(id)}/reading`);
-  if (!source.data) return <><PageTitle title="读取材料" /><ReadState resource={source} /><a href="/materials">返回材料</a></>;
+  if (!source.data)
+    return (
+      <>
+        <PageTitle title="读取材料" />
+        <ReadState resource={source} />
+        <a href="/materials">返回材料</a>
+      </>
+    );
   return <ChatRoom mode="companion" source={source.data} prepare={prepare} {...rest} />;
 }
 
@@ -152,20 +237,41 @@ export function Companion(props: CompanionRouteProps) {
   if (context && findBuiltinPack(context)) return <ChatRoom mode="riding" {...props} />;
   const entry = recordFromQuery(query);
   if (query.has('record') && !entry) {
-    return <><PageTitle title="同伴" /><p role="alert">记录链接已失效，请从原记录重新进入。</p><a href="/companion">开始普通对话</a></>;
+    return (
+      <>
+        <PageTitle title="同伴" />
+        <p role="alert">记录链接已失效，请从原记录重新进入。</p>
+        <a href="/companion">开始普通对话</a>
+      </>
+    );
   }
   return <ChatRoom mode="companion" entry={entry} {...props} />;
 }
 
-function ChatRoom({ mode, initial, chats, source, entry, settings: allSettings, prepare = false, onOpenSettings }: CompanionRouteProps & {
-  mode: string; initial?: Session; source?: Material; entry?: CurrentObject | undefined; prepare?: boolean;
+function ChatRoom({
+  mode,
+  initial,
+  chats,
+  source,
+  entry,
+  settings: allSettings,
+  prepare = false,
+  onOpenSettings,
+}: CompanionRouteProps & {
+  mode: string;
+  initial?: Session;
+  source?: Material;
+  entry?: CurrentObject | undefined;
+  prepare?: boolean;
 }) {
   const chat = useConversation(mode, true, initial, false);
   const { session, sessionId, busy, streamingReply, interruptedReply, progressLabel, reconnecting } = chat;
   const preparing = initial ? initial.attachment?.mode === 'prepare' : prepare;
   const task = preparing ? 'preparation' : 'companion';
   const [routeState, setRouteState] = useState<{ route?: Route | undefined; reviewing: boolean; loading: boolean; error: string }>({
-    reviewing: false, loading: false, error: '',
+    reviewing: false,
+    loading: false,
+    error: '',
   });
   useEffect(() => {
     if (allSettings) setRouteState(prev => (prev.route ? prev : { ...prev, route: chatRoute(allSettings, task) }));
@@ -185,11 +291,14 @@ function ChatRoom({ mode, initial, chats, source, entry, settings: allSettings, 
   const shared = session?.attachment ?? initial?.attachment;
   const isTurnOnly = Boolean(
     (source as { turnOnly?: boolean } | undefined)?.turnOnly ||
-    (shared as { turnOnly?: boolean } | undefined)?.turnOnly ||
-    (session as { privacyProfile?: string } | undefined)?.privacyProfile === 'turn_only',
+      (shared as { turnOnly?: boolean } | undefined)?.turnOnly ||
+      (session as { privacyProfile?: string } | undefined)?.privacyProfile === 'turn_only',
   );
   const allPermitted = useMemo(
-    () => (allSettings?.mcpServers ?? []).filter(s => s.enabled && s.allowedTools.length).map(({ id, url, allowedTools }) => ({ id, url, allowedTools })),
+    () =>
+      (allSettings?.mcpServers ?? [])
+        .filter(s => s.enabled && s.allowedTools.length)
+        .map(({ id, url, allowedTools }) => ({ id, url, allowedTools })),
     [allSettings?.mcpServers],
   );
   const [mcpEnabledForTurn, setMcpEnabledForTurn] = useState(false);
@@ -203,11 +312,15 @@ function ChatRoom({ mode, initial, chats, source, entry, settings: allSettings, 
   const selectedRecord = !sessionId || (choiceKey && choiceKey === keepForTurn) ? displayedRecord : undefined;
   const openingKey = `free-chat:${source ? `${source.id}:${prepare}` : openingRecord ? `${openingRecord.kind}:${openingRecord.id}` : mode}`;
   const draftKey = sessionId ? `free-chat:${sessionId}` : openingKey;
-  const [opening, setOpening] = useState(() => remembered(draftKey) ?? (prepare
-    ? '请结合这段材料准备一份短讲义和可以自测的练习题。'
-    : new URLSearchParams(location.search).has('review')
-      ? '根据我这些实际错答，我在哪一步可能有困难？请引用其中一题，给我一道能验证你判断的追问。'
-      : ''));
+  const [opening, setOpening] = useState(
+    () =>
+      remembered(draftKey) ??
+      (prepare
+        ? '请结合这段材料准备一份短讲义和可以自测的练习题。'
+        : new URLSearchParams(location.search).has('review')
+          ? '根据我这些实际错答，我在哪一步可能有困难？请引用其中一题，给我一道能验证你判断的追问。'
+          : ''),
+  );
   const sections = useMemo(() => materialSections(source?.text ?? ''), [source?.text]);
   const [excerptIndex, setExcerptIndex] = useState(0);
   const activeExcerptIndex = Math.min(excerptIndex, Math.max(0, sections.length - 1));
@@ -215,7 +328,10 @@ function ChatRoom({ mode, initial, chats, source, entry, settings: allSettings, 
   const excerptValid = !source || Boolean(excerpt?.text);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const lastId = useRef<string | undefined>(initial?.id);
-  const { showJumpToLatest, scrollToBottom, pinToBottom } = useAutoScrollFeed({ threshold: 48, deps: [streamingReply, session?.turns.length] });
+  const { showJumpToLatest, scrollToBottom, pinToBottom } = useAutoScrollFeed({
+    threshold: 48,
+    deps: [streamingReply, session?.turns.length],
+  });
 
   useEffect(() => {
     if (sessionId && sessionId !== lastId.current) {
@@ -239,17 +355,21 @@ function ChatRoom({ mode, initial, chats, source, entry, settings: allSettings, 
   const value = teaching ? rawDraft.slice(teachCompanionMarker.length) : rawDraft;
   const maxLength = 4000 - (teaching ? teachCompanionMarker.length : 0);
 
-  const edit = useCallback((text: string) => {
-    if (sessionId) {
-      chat.editDraft(text);
-    } else {
-      setOpening(text);
-      remember(draftKey, text);
-    }
-  }, [sessionId, chat.editDraft, draftKey]);
+  const edit = useCallback(
+    (text: string) => {
+      if (sessionId) {
+        chat.editDraft(text);
+      } else {
+        setOpening(text);
+        remember(draftKey, text);
+      }
+    },
+    [sessionId, chat.editDraft, draftKey],
+  );
   const editText = (text: string) => edit((teaching ? teachCompanionMarker : '') + text.slice(0, maxLength));
 
-  const composedPayload = pickedItems.length > 0 ? (teaching ? teachCompanionMarker : '') + formatStudyObjectCompanionContext(pickedItems, value) : rawDraft;
+  const composedPayload =
+    pickedItems.length > 0 ? (teaching ? teachCompanionMarker : '') + formatStudyObjectCompanionContext(pickedItems, value) : rawDraft;
   const messageTooLong = composedPayload.length > 4000;
   const canSendContent = Boolean(value.trim() || pickedItems.length > 0);
   const { route, reviewing: reviewingRoute, loading: loadingRoute, error: routeError } = routeState;
@@ -257,21 +377,36 @@ function ChatRoom({ mode, initial, chats, source, entry, settings: allSettings, 
   const routeChanged = useMemo(() => Boolean(allSettings && !sameRoute(route, chatRoute(allSettings, task))), [allSettings, route, task]);
   const sendBlocked = routeUnavailable || loadingRoute || (chat.accountConflict && !reviewingRoute);
   const mountsByTurnId = useMemo(() => mountsByTurn(session?.mounts), [session?.mounts]);
-  const handleDiscuss = useCallback((question: string, answer: string) => {
-    chat.editDraft(`题目：${question}\n我的回答：${answer}\n请根据我的回答指出下一步。`);
-    textarea.current?.focus();
-  }, [chat.editDraft]);
+  const handleDiscuss = useCallback(
+    (question: string, answer: string) => {
+      chat.editDraft(`题目：${question}\n我的回答：${answer}\n请根据我的回答指出下一步。`);
+      textarea.current?.focus();
+    },
+    [chat.editDraft],
+  );
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (pending || sendBlocked || unavailable || !canSendContent || messageTooLong || chat.retryOperation || chat.outdatedDraft || chat.refreshingConflict) return;
+    if (
+      pending ||
+      sendBlocked ||
+      unavailable ||
+      !canSendContent ||
+      messageTooLong ||
+      chat.retryOperation ||
+      chat.outdatedDraft ||
+      chat.refreshingConflict
+    )
+      return;
     pinToBottom();
     const bg = (mode === 'companion' && !isTurnOnly && !teaching) || undefined;
     const effectiveRecord = isTurnOnly ? undefined : (selectedRecord ?? extractSingleCurrentObject(pickedItems));
     if (sessionId) {
       void chat.send(permitted, route, effectiveRecord, bg, pickedItems.length > 0 ? composedPayload : undefined);
     } else if (excerptValid) {
-      const att: StudyAttachment | undefined = source ? { id: source.id, title: source.title, text: excerpt!.text, mode: prepare ? 'prepare' : 'ask' } : undefined;
+      const att: StudyAttachment | undefined = source
+        ? { id: source.id, title: source.title, text: excerpt!.text, mode: prepare ? 'prepare' : 'ask' }
+        : undefined;
       void chat.start(composedPayload, att, permitted, route, effectiveRecord, bg);
     }
     if (pickedItems.length > 0) setPickedItems([]);
@@ -279,40 +414,69 @@ function ChatRoom({ mode, initial, chats, source, entry, settings: allSettings, 
   }
 
   const historyList = chats.data ?? [];
-  const pendingMounts = session?.status === 'pending' && session.currentTurnId ? mountsByTurnId.get(session.currentTurnId) ?? EMPTY_MOUNTS : EMPTY_MOUNTS;
+  const pendingMounts =
+    session?.status === 'pending' && session.currentTurnId ? (mountsByTurnId.get(session.currentTurnId) ?? EMPTY_MOUNTS) : EMPTY_MOUNTS;
   const inputLocked = pending || unavailable || Boolean(chat.retryOperation);
   const ridingPack = mode === 'riding' ? findBuiltinPack('riding', 'lesson') : undefined;
 
   return (
     <>
       <PageTitle title="同伴">
-        <div className="companion-title-actions"><Button variant="tonal" href="/companion" icon={<Icon name="plus" />}>新对话</Button></div>
+        <div className="companion-title-actions">
+          <Button variant="tonal" href="/companion" icon={<Icon name="plus" />}>
+            新对话
+          </Button>
+        </div>
       </PageTitle>
       <div className={historyList.length === 0 ? 'chat-layout chat-layout--empty' : 'chat-layout'}>
         <section className="personal-chat" aria-label="学习同伴">
-          {shared && <a className="context-tag" href={materialPath(shared.id)}><Icon name="book" />{shared.title}</a>}
+          {shared && (
+            <a className="context-tag" href={materialPath(shared.id)}>
+              <Icon name="book" />
+              {shared.title}
+            </a>
+          )}
           {source && !sessionId && (
             <SurfaceCard tone="low" pad="compact" className="source-focus">
               <div className="material-focus-heading">
-                <div><h2>{prepare ? '从材料备课' : '带着材料提问'}</h2><a href={materialPath(source.id)}>{source.title}</a></div>
+                <div>
+                  <h2>{prepare ? '从材料备课' : '带着材料提问'}</h2>
+                  <a href={materialPath(source.id)}>{source.title}</a>
+                </div>
                 {excerpt && <Chip tone="sage">{sections.length > 1 ? `第 ${activeExcerptIndex + 1} 段` : '整份材料'}</Chip>}
               </div>
               {sections.length > 1 ? (
                 <label className="field material-focus-picker">
                   <span>想重点讨论哪一段？</span>
-                  <select value={activeExcerptIndex} disabled={busy || Boolean(chat.retryOperation)} onChange={e => setExcerptIndex(Number(e.currentTarget.value))}>
-                    {sections.map((s, i) => <option key={s.label + i} value={i}>{s.label}</option>)}
+                  <select
+                    value={activeExcerptIndex}
+                    disabled={busy || Boolean(chat.retryOperation)}
+                    onChange={e => setExcerptIndex(Number(e.currentTarget.value))}
+                  >
+                    {sections.map((s, i) => (
+                      <option key={s.label + i} value={i}>
+                        {s.label}
+                      </option>
+                    ))}
                   </select>
                   <small>默认带上开头一段，可以换成更贴近你问题的部分。</small>
                 </label>
               ) : (
                 <p className="field-help">{excerpt ? '这份材料会一起带给同伴。' : '这份材料暂时没有可读正文，可以先打开原文查看。'}</p>
               )}
-              {excerpt && <Disclosure className="material-focus-preview" variant="inline" summary="看看将一起发送的摘录"><p>{excerpt.text}</p></Disclosure>}
+              {excerpt && (
+                <Disclosure className="material-focus-preview" variant="inline" summary="看看将一起发送的摘录">
+                  <p>{excerpt.text}</p>
+                </Disclosure>
+              )}
               <p className="field-help">摘录会发送给{providerDisplayName(allSettings, route) ?? '所选模型'}并保存在这次对话中。</p>
             </SurfaceCard>
           )}
-          {ridingPack && <a className="context-tag" href={builtinPackPath(ridingPack)}><Icon name="book" /> 正在讨论《同一趟骑行，两块码表》</a>}
+          {ridingPack && (
+            <a className="context-tag" href={builtinPackPath(ridingPack)}>
+              <Icon name="book" /> 正在讨论《同一趟骑行，两块码表》
+            </a>
+          )}
           {!source && !session?.turns.length && !pending && !unavailable && !interruptedReply && (
             <div className="chat-welcome">
               <Mark />
@@ -324,115 +488,294 @@ function ChatRoom({ mode, initial, chats, source, entry, settings: allSettings, 
             <ol className="turns chat-thread">
               {(session?.turns ?? []).map((turn, i) => (
                 <CompanionTurnItem
-                  key={turn.turnId ?? i} turn={turn} sessionId={session?.id} materialId={shared?.id}
-                  mounts={turn.turnId ? mountsByTurnId.get(turn.turnId) ?? EMPTY_MOUNTS : EMPTY_MOUNTS}
-                  applySnapshot={chat.applySnapshot} reload={chat.reload} discuss={!pending && !unavailable ? handleDiscuss : undefined}
+                  key={turn.turnId ?? i}
+                  turn={turn}
+                  sessionId={session?.id}
+                  materialId={shared?.id}
+                  mounts={turn.turnId ? (mountsByTurnId.get(turn.turnId) ?? EMPTY_MOUNTS) : EMPTY_MOUNTS}
+                  applySnapshot={chat.applySnapshot}
+                  reload={chat.reload}
+                  discuss={!pending && !unavailable ? handleDiscuss : undefined}
                 />
               ))}
-              {pending && <PendingThreadTurn variant="page" chat={chat} progress={reconnecting ? '正在重连…' : progressLabel || '正在连接同伴…'} pendingMounts={pendingMounts} />}
+              {pending && (
+                <PendingThreadTurn
+                  variant="page"
+                  chat={chat}
+                  progress={reconnecting ? '正在重连…' : progressLabel || '正在连接同伴…'}
+                  pendingMounts={pendingMounts}
+                />
+              )}
               {!pending && interruptedReply && (
                 <li key="interrupted" className="turn">
                   <article className="companion-turn">
-                    <Banner tone="amber" onDismiss={chat.clearInterruptedReply} action={<>
-                      <Button type="button" variant="text" size="sm" onClick={() => void copySource(interruptedReply, '已复制已生成内容')}>复制已生成</Button>
-                      <Button type="button" variant="text" size="sm" onClick={chat.retry}>重试</Button>
-                    </>}>连接中断，已保留已生成内容</Banner>
+                    <Banner
+                      tone="amber"
+                      onDismiss={chat.clearInterruptedReply}
+                      action={
+                        <>
+                          <Button
+                            type="button"
+                            variant="text"
+                            size="sm"
+                            onClick={() => void copySource(interruptedReply, '已复制已生成内容')}
+                          >
+                            复制已生成
+                          </Button>
+                          <Button type="button" variant="text" size="sm" onClick={chat.retry}>
+                            重试
+                          </Button>
+                        </>
+                      }
+                    >
+                      连接中断，已保留已生成内容
+                    </Banner>
                     <Message text={interruptedReply} />
                   </article>
                 </li>
               )}
             </ol>
           )}
-          {!pending && session?.pendingAnswer && <div className="learner-message"><span>你</span><p>{session.pendingAnswer}</p></div>}
+          {!pending && session?.pendingAnswer && (
+            <div className="learner-message">
+              <span>你</span>
+              <p>{session.pendingAnswer}</p>
+            </div>
+          )}
           <JumpToLatestButton visible={showJumpToLatest} onClick={() => scrollToBottom(true)} />
           <div className="chat-notices">
-            {unavailable && <RecoveryGuide status={session?.status === 'unknown' ? 'unknown' : 'failed'} detail={session?.error} onResend={chat.retry} resendLabel="重新发送" />}
+            {unavailable && (
+              <RecoveryGuide
+                status={session?.status === 'unknown' ? 'unknown' : 'failed'}
+                detail={session?.error}
+                onResend={chat.retry}
+                resendLabel="重新发送"
+              />
+            )}
             {chat.problem && (
-              <Banner tone="danger" action={(chat.retryOperation || chat.problem.source === 'read') ? <Button variant="text" size="sm" onClick={chat.retry}>{chat.retryOperation ? '重试原请求' : '重试'}</Button> : undefined}>
+              <Banner
+                tone="danger"
+                action={
+                  chat.retryOperation || chat.problem.source === 'read' ? (
+                    <Button variant="text" size="sm" onClick={chat.retry}>
+                      {chat.retryOperation ? '重试原请求' : '重试'}
+                    </Button>
+                  ) : undefined
+                }
+              >
                 {chat.problem.message}
               </Banner>
             )}
             {(chat.outdatedDraft || chat.conflict) && (
-              <Banner tone="amber" action={<Button variant="text" size="sm" onClick={() => chat.editDraft(chat.draft)}>用于当前问题</Button>}>问题已经更新。</Banner>
+              <Banner
+                tone="amber"
+                action={
+                  <Button variant="text" size="sm" onClick={() => chat.editDraft(chat.draft)}>
+                    用于当前问题
+                  </Button>
+                }
+              >
+                问题已经更新。
+              </Banner>
             )}
           </div>
           <form className="chat-composer" onSubmit={submit}>
             {displayedRecord && (
               <div className="companion-record-bar">
-                <span>{sessionId ? '关联记录：' : '本次关联：'}{recordLabel(displayedRecord)}</span>
+                <span>
+                  {sessionId ? '关联记录：' : '本次关联：'}
+                  {recordLabel(displayedRecord)}
+                </span>
                 {sessionId ? (
-                  <label><input type="checkbox" disabled={inputLocked} checked={Boolean(selectedRecord)} onChange={e => setKeepForTurn(e.target.checked ? choiceKey : undefined)} />下轮继续带上</label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      disabled={inputLocked}
+                      checked={Boolean(selectedRecord)}
+                      onChange={e => setKeepForTurn(e.target.checked ? choiceKey : undefined)}
+                    />
+                    下轮继续带上
+                  </label>
                 ) : (
-                  <Button variant="text" size="sm" onClick={() => {
-                    remember(openingKey, null);
-                    remember(`free-chat:${mode}`, opening);
-                    setOpeningRecord(undefined);
-                    history.replaceState(null, '', '/companion');
-                  }}>解除关联</Button>
+                  <Button
+                    variant="text"
+                    size="sm"
+                    onClick={() => {
+                      remember(openingKey, null);
+                      remember(`free-chat:${mode}`, opening);
+                      setOpeningRecord(undefined);
+                      history.replaceState(null, '', '/companion');
+                    }}
+                  >
+                    解除关联
+                  </Button>
                 )}
               </div>
             )}
             {chat.accountConflict && (
               <Banner tone="amber">
                 模型配置刚刚改过，草稿已保留，确认后用新模型继续。
-                {sessionId && <> <a href={shared ? `/companion?material=${encodeURIComponent(shared.id)}${preparing ? '&mode=prepare' : ''}` : '/companion'} target="_blank" rel="noreferrer">在新对话中确认</a></>}
+                {sessionId && (
+                  <>
+                    {' '}
+                    <a
+                      href={
+                        shared ? `/companion?material=${encodeURIComponent(shared.id)}${preparing ? '&mode=prepare' : ''}` : '/companion'
+                      }
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      在新对话中确认
+                    </a>
+                  </>
+                )}
               </Banner>
             )}
             {routeUnavailable && (
-              <Banner tone="info" action={!route ? (onOpenSettings ? <Button variant="text" size="sm" onClick={onOpenSettings}>打开学习设置</Button> : <Button variant="text" size="sm" href="/me?section=models">打开学习设置</Button>) : undefined}>
+              <Banner
+                tone="info"
+                action={
+                  !route ? (
+                    onOpenSettings ? (
+                      <Button variant="text" size="sm" onClick={onOpenSettings}>
+                        打开学习设置
+                      </Button>
+                    ) : (
+                      <Button variant="text" size="sm" href="/me?section=models">
+                        打开学习设置
+                      </Button>
+                    )
+                  ) : undefined
+                }
+              >
                 {!route ? '还没有连接模型，先在学习设置里选一个即可开始对话。' : '模型配置刚刚改过，确认后用新模型继续。'}
               </Banner>
             )}
-            {!sessionId && !pending && !chat.retryOperation && !reviewingRoute && (routeUnavailable || chat.accountConflict || chat.problem?.source === 'write' || routeChanged) && !(!route && routeUnavailable) && (
-              <Button variant="text" size="sm" disabled={loadingRoute} onClick={() => void reviewNewRoute()}>确认后用新模型继续</Button>
-            )}
+            {!sessionId &&
+              !pending &&
+              !chat.retryOperation &&
+              !reviewingRoute &&
+              (routeUnavailable || chat.accountConflict || chat.problem?.source === 'write' || routeChanged) &&
+              !(!route && routeUnavailable) && (
+                <Button variant="text" size="sm" disabled={loadingRoute} onClick={() => void reviewNewRoute()}>
+                  确认后用新模型继续
+                </Button>
+              )}
             {routeError && <Banner tone="danger">{routeError}</Banner>}
             {messageTooLong && <Banner tone="danger">问题超出长度上限，请缩短后发送。</Banner>}
             {isTurnOnly && (
-              <div className="companion-privacy-bar" role="status"><Chip tone="amber">🔒 仅本轮隐私模式</Chip><span>本轮不会带入外部工具或写入后台整理。</span></div>
+              <div className="companion-privacy-bar" role="status">
+                <Chip tone="amber">🔒 仅本轮隐私模式</Chip>
+                <span>本轮不会带入外部工具或写入后台整理。</span>
+              </div>
             )}
             <div className="companion-mode-bar" role="toolbar" aria-label="对话模式">
-              {!isTurnOnly && <StudyObjectPickerTrigger selected={pickedItems} onChange={setPickedItems} disabled={inputLocked} title="选要带给同伴的学习项" label={pickedItems.length > 0 ? `已选 ${pickedItems.length} 项` : '选学习项'} />}
+              {!isTurnOnly && (
+                <StudyObjectPickerTrigger
+                  selected={pickedItems}
+                  onChange={setPickedItems}
+                  disabled={inputLocked}
+                  title="选要带给同伴的学习项"
+                  label={pickedItems.length > 0 ? `已选 ${pickedItems.length} 项` : '选学习项'}
+                />
+              )}
               {mode === 'companion' && !prepare && !isTurnOnly && (
-                <Button type="button" variant={teaching ? 'filled' : 'tonal'} size="sm" disabled={inputLocked} aria-pressed={teaching} onClick={() => {
-                  edit(teaching ? value : teachCompanionMarker + value.slice(0, 4000 - teachCompanionMarker.length));
-                  textarea.current?.focus();
-                }}>{teaching ? '退出「我来教同伴」' : '我来教同伴'}</Button>
+                <Button
+                  type="button"
+                  variant={teaching ? 'filled' : 'tonal'}
+                  size="sm"
+                  disabled={inputLocked}
+                  aria-pressed={teaching}
+                  onClick={() => {
+                    edit(teaching ? value : teachCompanionMarker + value.slice(0, 4000 - teachCompanionMarker.length));
+                    textarea.current?.focus();
+                  }}
+                >
+                  {teaching ? '退出「我来教同伴」' : '我来教同伴'}
+                </Button>
               )}
               {!isTurnOnly && allPermitted.length > 0 && (
-                <Button type="button" variant={mcpEnabledForTurn ? 'filled' : 'tonal'} size="sm" disabled={inputLocked} aria-pressed={mcpEnabledForTurn} onClick={() => setMcpEnabledForTurn(v => !v)}>
+                <Button
+                  type="button"
+                  variant={mcpEnabledForTurn ? 'filled' : 'tonal'}
+                  size="sm"
+                  disabled={inputLocked}
+                  aria-pressed={mcpEnabledForTurn}
+                  onClick={() => setMcpEnabledForTurn(v => !v)}
+                >
                   {mcpEnabledForTurn ? `外部工具已开启（${allPermitted.length}）` : `外部工具（${allPermitted.length}）`}
                 </Button>
               )}
             </div>
-            {pickedItems.length > 0 && <StudyObjectChips items={pickedItems} disabled={inputLocked} onRemove={item => setPickedItems(prev => prev.filter(x => studyObjectKey(x) !== studyObjectKey(item)))} />}
+            {pickedItems.length > 0 && (
+              <StudyObjectChips
+                items={pickedItems}
+                disabled={inputLocked}
+                onRemove={item => setPickedItems(prev => prev.filter(x => studyObjectKey(x) !== studyObjectKey(item)))}
+              />
+            )}
             <textarea
-              ref={textarea} aria-label="给同伴的话" rows={3} maxLength={maxLength} value={value} disabled={inputLocked}
-              placeholder={pickedItems.length > 0 ? '补充你想追问的问题（可留空直接发送已选学习项）…' : teaching ? '用自己的话解释原理或方法…' : '写给学习同伴…'}
+              ref={textarea}
+              aria-label="给同伴的话"
+              rows={3}
+              maxLength={maxLength}
+              value={value}
+              disabled={inputLocked}
+              placeholder={
+                pickedItems.length > 0
+                  ? '补充你想追问的问题（可留空直接发送已选学习项）…'
+                  : teaching
+                    ? '用自己的话解释原理或方法…'
+                    : '写给学习同伴…'
+              }
               onChange={e => editText(e.target.value)}
               onKeyDown={e => {
                 if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !isImeComposing(e)) e.currentTarget.form?.requestSubmit();
               }}
             />
             <SpeechDictationButton
-              key={draftKey} append={spoken => editText(value + spoken)} disabled={inputLocked}
-              send={pending && sessionId ? (
-                <Button type="button" variant="danger" disabled={chat.cancelling} onClick={() => void chat.cancel()}>{chat.cancelling ? '正在停止…' : '停止生成'}</Button>
-              ) : (
-                <Button
-                  type="submit" variant="filled" title="发送（⌘ / Ctrl + Enter）" trailingIcon={<Icon name="send" />}
-                  disabled={sendBlocked || (!sessionId && !excerptValid) || !canSendContent || messageTooLong || inputLocked || chat.refreshingConflict || chat.outdatedDraft}
-                >{reviewingRoute ? '确认发送' : '发送'}</Button>
-              )}
+              key={draftKey}
+              append={spoken => editText(value + spoken)}
+              disabled={inputLocked}
+              send={
+                pending && sessionId ? (
+                  <Button type="button" variant="danger" disabled={chat.cancelling} onClick={() => void chat.cancel()}>
+                    {chat.cancelling ? '正在停止…' : '停止生成'}
+                  </Button>
+                ) : (
+                  <Button
+                    type="submit"
+                    variant="filled"
+                    title="发送（⌘ / Ctrl + Enter）"
+                    trailingIcon={<Icon name="send" />}
+                    disabled={
+                      sendBlocked ||
+                      (!sessionId && !excerptValid) ||
+                      !canSendContent ||
+                      messageTooLong ||
+                      inputLocked ||
+                      chat.refreshingConflict ||
+                      chat.outdatedDraft
+                    }
+                  >
+                    {reviewingRoute ? '确认发送' : '发送'}
+                  </Button>
+                )
+              }
             />
           </form>
         </section>
         {(historyList.length > 0 || !chats.data) && (
           <aside className="chat-history">
-            <div className="subhead"><h2>最近对话</h2></div>
+            <div className="subhead">
+              <h2>最近对话</h2>
+            </div>
             <ReadState resource={chats} />
             {historyList.map(c => (
-              <a href={chatPath(c.id)} key={c.id} aria-current={sessionId === c.id ? 'page' : undefined}><Icon name="chat" /><span>{c.title}</span></a>
+              <a href={chatPath(c.id)} key={c.id} aria-current={sessionId === c.id ? 'page' : undefined}>
+                <Icon name="chat" />
+                <span>{c.title}</span>
+              </a>
             ))}
           </aside>
         )}

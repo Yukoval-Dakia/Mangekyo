@@ -3,9 +3,19 @@ import type { DbQuery } from '../db/types.ts';
 export type SessionErasure = {
   slotType: string;
   readLabels: readonly string[];
-  open(tx: DbQuery, learner: string, roots: readonly string[]): Promise<{ turns: readonly string[]; drafts: readonly { turn: string; manifest: unknown }[] }>;
+  open(
+    tx: DbQuery,
+    learner: string,
+    roots: readonly string[],
+  ): Promise<{ turns: readonly string[]; drafts: readonly { turn: string; manifest: unknown }[] }>;
   clearDrafts(tx: DbQuery, learner: string, turns: readonly string[]): Promise<void>;
-  dependents?(tx: DbQuery, learner: string, roots: readonly string[], erased: readonly string[], owners: readonly string[]): Promise<readonly string[]>;
+  dependents?(
+    tx: DbQuery,
+    learner: string,
+    roots: readonly string[],
+    erased: readonly string[],
+    owners: readonly string[],
+  ): Promise<readonly string[]>;
 };
 
 const referencesDerivation = (manifest: string) =>
@@ -16,7 +26,8 @@ const referencesDerivation = (manifest: string) =>
 export async function eraseSessionPayloads(tx: DbQuery, learner: string, roots: readonly string[], tick: string, scope: SessionErasure) {
   const { slotType, readLabels } = scope;
   const { turns, drafts } = await scope.open(tx, learner, roots);
-  const { rows } = await tx.query<{ turn: string; derivation: string | null; slotType: string }>(`WITH RECURSIVE
+  const { rows } = await tx.query<{ turn: string; derivation: string | null; slotType: string }>(
+    `WITH RECURSIVE
     root_inputs(input) AS (SELECT jsonb_build_array(jsonb_build_object('kind','fact','id',root.id)) FROM unnest($2::text[]) root(id)),
     seed_turns(turn) AS (
       SELECT unnest($4::text[])
@@ -45,32 +56,48 @@ export async function eraseSessionPayloads(tx: DbQuery, learner: string, roots: 
   );
   if (!rows.length) return [];
   const owners = [...new Set(rows.filter(r => r.slotType === slotType).map(r => r.turn))];
-  const derivations = [...new Set(rows.flatMap(r => r.derivation ? [r.derivation] : []))];
+  const derivations = [...new Set(rows.flatMap(r => (r.derivation ? [r.derivation] : [])))];
   if (derivations.length) {
-    await tx.query(`UPDATE derivations SET value=NULL,error=NULL,lifecycle='stale',invalidated_tick=COALESCE(invalidated_tick,$3)
-      WHERE learner_id=$1 AND id=ANY($2)`, [learner, derivations, tick]);
+    await tx.query(
+      `UPDATE derivations SET value=NULL,error=NULL,lifecycle='stale',invalidated_tick=COALESCE(invalidated_tick,$3)
+      WHERE learner_id=$1 AND id=ANY($2)`,
+      [learner, derivations, tick],
+    );
   }
   if (owners.length) {
-    await tx.query(`UPDATE slot_state SET current_id=CASE WHEN current_id=ANY($5) THEN NULL ELSE current_id END,
+    await tx.query(
+      `UPDATE slot_state SET current_id=CASE WHEN current_id=ANY($5) THEN NULL ELSE current_id END,
       pending='none',last_error=CASE WHEN last_id IS NULL THEN '{"status":"failed","message":"学习依据已永久删除。"}'::jsonb ELSE NULL END,
-      changed_tick=$4 WHERE learner_id=$1 AND slot_type=$2 AND slot_key=ANY($3)`, [learner, slotType, owners, tick, derivations]);
-    await tx.query(`WITH cancelled AS (
+      changed_tick=$4 WHERE learner_id=$1 AND slot_type=$2 AND slot_key=ANY($3)`,
+      [learner, slotType, owners, tick, derivations],
+    );
+    await tx.query(
+      `WITH cancelled AS (
       UPDATE work SET state='cancelled',revision=revision+1,generation=generation+1,execution_ref=NULL,gather=NULL,gather_manifest=NULL
       WHERE learner_id=$1 AND slot_type=$2 AND slot_key=ANY($3) AND family='derivation' AND state IN ('pending','ready','waiting') RETURNING id
-    ) DELETE FROM work_waits w USING cancelled c WHERE w.learner_id=$1 AND w.work_id=c.id`, [learner, slotType, owners]);
+    ) DELETE FROM work_waits w USING cancelled c WHERE w.learner_id=$1 AND w.work_id=c.id`,
+      [learner, slotType, owners],
+    );
     await scope.clearDrafts(tx, learner, owners);
   }
   const otherPairs = [...new Set(rows.filter(r => r.slotType !== slotType).map(r => `${r.slotType}\0${r.turn}`))];
   if (otherPairs.length) {
-    const types = otherPairs.map(pair => pair.split('\0')[0]!), keys = otherPairs.map(pair => pair.split('\0')[1]!);
-    await tx.query(`UPDATE slot_state s SET current_id=CASE WHEN s.current_id=ANY($5) THEN NULL ELSE s.current_id END,
+    const types = otherPairs.map(pair => pair.split('\0')[0]!),
+      keys = otherPairs.map(pair => pair.split('\0')[1]!);
+    await tx.query(
+      `UPDATE slot_state s SET current_id=CASE WHEN s.current_id=ANY($5) THEN NULL ELSE s.current_id END,
       pending='none',last_error=NULL,changed_tick=$4 FROM unnest($2::text[],$3::text[]) AS t(st,sk)
-      WHERE s.learner_id=$1 AND s.slot_type=t.st AND s.slot_key=t.sk`, [learner, types, keys, tick, derivations]);
-    await tx.query(`WITH cancelled AS (
+      WHERE s.learner_id=$1 AND s.slot_type=t.st AND s.slot_key=t.sk`,
+      [learner, types, keys, tick, derivations],
+    );
+    await tx.query(
+      `WITH cancelled AS (
       UPDATE work w SET state='cancelled',revision=w.revision+1,generation=w.generation+1,execution_ref=NULL,gather=NULL,gather_manifest=NULL
       FROM unnest($2::text[],$3::text[]) AS t(st,sk)
       WHERE w.learner_id=$1 AND w.slot_type=t.st AND w.slot_key=t.sk AND w.family='derivation' AND w.state IN ('pending','ready','waiting') RETURNING w.id
-    ) DELETE FROM work_waits ww USING cancelled c WHERE ww.learner_id=$1 AND ww.work_id=c.id`, [learner, types, keys]);
+    ) DELETE FROM work_waits ww USING cancelled c WHERE ww.learner_id=$1 AND ww.work_id=c.id`,
+      [learner, types, keys],
+    );
   }
   return owners;
 }

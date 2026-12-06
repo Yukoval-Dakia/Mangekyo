@@ -1,54 +1,135 @@
-import { useCallback, useState, type ReactNode } from "react";
-import "../companion.css";
-import { subscribeNotionConnection } from "../notion-connection-events";
-import { ApiError, runResearchMaintenance } from "../api";
-import { Icon } from "../icons";
-import { formatUsdMicros } from "../shared/format-time";
-import { isSafeInternalHref } from "../shared/safe-navigation";
+import { useCallback, useState, type ReactNode } from 'react';
+import '../companion.css';
+import { subscribeNotionConnection } from '../notion-connection-events';
+import { ApiError, runResearchMaintenance } from '../api';
+import { Icon } from '../icons';
+import { formatUsdMicros } from '../shared/format-time';
+import { isSafeInternalHref } from '../shared/safe-navigation';
 import {
-  Banner, Button, CalmEmptyCard, Chip, DialogHost, Disclosure, IconButton, LoadingIndicator,
-  SegmentedItem, SegmentedList, SurfaceCard, useLiveResource,
-} from "../ui";
+  Banner,
+  Button,
+  CalmEmptyCard,
+  Chip,
+  DialogHost,
+  Disclosure,
+  IconButton,
+  LoadingIndicator,
+  SegmentedItem,
+  SegmentedList,
+  SurfaceCard,
+  useLiveResource,
+} from '../ui';
 import {
-  readAiActivity, callModelName, callRoutingDetails, callTokenText, summarizeUsageTokens,
-  type ActivityFallback, type AiActivity, type AiPendingProposalItem, type AiRecentToolItem, type AiRunningItem, type AiUsageCallItem,
-} from "./aiActivity";
+  readAiActivity,
+  callModelName,
+  callRoutingDetails,
+  callTokenText,
+  summarizeUsageTokens,
+  type ActivityFallback,
+  type AiActivity,
+  type AiPendingProposalItem,
+  type AiRecentToolItem,
+  type AiRunningItem,
+  type AiUsageCallItem,
+} from './aiActivity';
 
-type ReadyResult = { source: "direct" | "fallback"; activity?: AiActivity; fallback?: ActivityFallback };
+type ReadyResult = { source: 'direct' | 'fallback'; activity?: AiActivity; fallback?: ActivityFallback };
 const ULID_SUFFIX = /\s*[·•-]?\s*(?:garden:)?[0-9A-HJKMNP-TV-Z]{26}\b/g;
 const CMD_SUFFIX = /\s*[·•-]\s*[a-z][a-z0-9_]*\.[A-Za-z0-9_]+$/;
 const RAW_SLUG = /^[a-z0-9]+(?:[-_.:][a-z0-9]+)+$/i;
 
-const KIND_LABELS: Readonly<Record<string, string>> = { teaching: "同伴对话", research: "后台教研", retention: "记忆保持", intake: "文档提取", assessment: "自动评阅", verification: "题库核验" };
-const STATE_LABELS: Readonly<Record<string, string>> = { running: "进行中", queued: "排队中", waiting: "等待中", blocked: "已暂停" };
-const HANDOFF_CHANNELS: Readonly<Record<string, string>> = { night_chain: "后台学习整理", research: "后台学习整理", retention: "记忆保持", external_source: "外部来源同步", notion: "外部来源同步" };
-const HANDOFF_STATUS: Readonly<Record<string, string>> = { completed: "已完成", ready: "已就绪", synced: "已同步", observed: "已核对", confirmed: "已确认", missed: "未命中", failed: "未完成" };
-const PROPOSAL_KINDS: Readonly<Record<string, string>> = { knowledge_edge: "图谱关联", graph_evolution: "图谱整理", knowledge_entity: "知识概念", textbook_patch: "教材修订", question_draft: "题库草稿", question_meta: "题目补充" };
+const KIND_LABELS: Readonly<Record<string, string>> = {
+  teaching: '同伴对话',
+  research: '后台教研',
+  retention: '记忆保持',
+  intake: '文档提取',
+  assessment: '自动评阅',
+  verification: '题库核验',
+};
+const STATE_LABELS: Readonly<Record<string, string>> = { running: '进行中', queued: '排队中', waiting: '等待中', blocked: '已暂停' };
+const HANDOFF_CHANNELS: Readonly<Record<string, string>> = {
+  night_chain: '后台学习整理',
+  research: '后台学习整理',
+  retention: '记忆保持',
+  external_source: '外部来源同步',
+  notion: '外部来源同步',
+};
+const HANDOFF_STATUS: Readonly<Record<string, string>> = {
+  completed: '已完成',
+  ready: '已就绪',
+  synced: '已同步',
+  observed: '已核对',
+  confirmed: '已确认',
+  missed: '未命中',
+  failed: '未完成',
+};
+const PROPOSAL_KINDS: Readonly<Record<string, string>> = {
+  knowledge_edge: '图谱关联',
+  graph_evolution: '图谱整理',
+  knowledge_entity: '知识概念',
+  textbook_patch: '教材修订',
+  question_draft: '题库草稿',
+  question_meta: '题目补充',
+};
 const USAGE_CALL_LABELS: Readonly<Record<string, string>> = {
-  "vision-ocr": "试卷视觉识题", "workbook-rubric": "作业评阅", "teaching-model": "同伴对话", "intake-mineru": "云端文档提取",
-  "research-worker-v1": "后台教研执行", "background-research-scout-v1": "后台教研探查", "question-independent-solve": "题库独立解答",
-  "question-contract-validation": "题库格式校验", "question-meta-gardening": "题库信息整理", "external-source-denial": "外部来源访问拦截",
-  "external-source-request": "外部来源同步", "notion-access-denial": "外部来源访问拦截", "notion-request": "外部来源同步",
-  "onboarding-setup": "学习画像初始化", "knowledge-maintenance-v1": "知识库巡检维护", "knowledge-maintenance-call-v1": "知识库巡检维护",
+  'vision-ocr': '试卷视觉识题',
+  'workbook-rubric': '作业评阅',
+  'teaching-model': '同伴对话',
+  'intake-mineru': '云端文档提取',
+  'research-worker-v1': '后台教研执行',
+  'background-research-scout-v1': '后台教研探查',
+  'question-independent-solve': '题库独立解答',
+  'question-contract-validation': '题库格式校验',
+  'question-meta-gardening': '题库信息整理',
+  'external-source-denial': '外部来源访问拦截',
+  'external-source-request': '外部来源同步',
+  'notion-access-denial': '外部来源访问拦截',
+  'notion-request': '外部来源同步',
+  'onboarding-setup': '学习画像初始化',
+  'knowledge-maintenance-v1': '知识库巡检维护',
+  'knowledge-maintenance-call-v1': '知识库巡检维护',
 };
 
-const isSpaHref = (href: string | null | undefined): href is string => typeof href === "string" && isSafeInternalHref(href);
-const cleanTitle = (text: string) => text.replace(ULID_SUFFIX, "").replace(CMD_SUFFIX, "").trim() || text;
-const runningKind = (item: AiRunningItem) => (item.slotType?.includes("Feedback") ? "teaching" : item.kind);
-const isBlocked = (item: AiRunningItem) => (item.state ?? item.status ?? "") === "blocked";
+const isSpaHref = (href: string | null | undefined): href is string => typeof href === 'string' && isSafeInternalHref(href);
+const cleanTitle = (text: string) => text.replace(ULID_SUFFIX, '').replace(CMD_SUFFIX, '').trim() || text;
+const runningKind = (item: AiRunningItem) => (item.slotType?.includes('Feedback') ? 'teaching' : item.kind);
+const isBlocked = (item: AiRunningItem) => (item.state ?? item.status ?? '') === 'blocked';
 const runningHref = (item: AiRunningItem) => {
   const k = runningKind(item);
-  return k === "teaching" ? "/companion" : k === "intake" ? "/materials" : (k === "research" || k === "retention") ? "/today" : "/me?section=models";
+  return k === 'teaching'
+    ? '/companion'
+    : k === 'intake'
+      ? '/materials'
+      : k === 'research' || k === 'retention'
+        ? '/today'
+        : '/me?section=models';
 };
 const runningTitle = (item: AiRunningItem) => {
-  const t = cleanTitle(item.title ?? "");
-  return !t || /^[a-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/.test(t) ? (KIND_LABELS[runningKind(item)] ?? "后台整理") : t;
+  const t = cleanTitle(item.title ?? '');
+  return !t || /^[a-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/.test(t) ? (KIND_LABELS[runningKind(item)] ?? '后台整理') : t;
 };
 
-type DrawerRowItem = { key: string; title: string; href?: string | null | undefined; chip?: ReactNode; meta?: ReactNode; extra?: ReactNode };
+type DrawerRowItem = {
+  key: string;
+  title: string;
+  href?: string | null | undefined;
+  chip?: ReactNode;
+  meta?: ReactNode;
+  extra?: ReactNode;
+};
 
-function DrawerListSection({ title, count, label, items, onNavigate }: {
-  title: string; count?: number; label?: string; items: readonly DrawerRowItem[]; onNavigate: (href: string) => void;
+function DrawerListSection({
+  title,
+  count,
+  label,
+  items,
+  onNavigate,
+}: {
+  title: string;
+  count?: number;
+  label?: string;
+  items: readonly DrawerRowItem[];
+  onNavigate: (href: string) => void;
 }) {
   if (!items.length) return null;
   return (
@@ -62,9 +143,19 @@ function DrawerListSection({ title, count, label, items, onNavigate }: {
           <SegmentedItem key={row.key}>
             <div className="ai-drawer-row">
               <div className="ai-drawer-row-head">
-                {isSpaHref(row.href)
-                  ? <a href={row.href} onClick={e => { e.preventDefault(); onNavigate(row.href!); }}>{row.title}</a>
-                  : <strong>{row.title}</strong>}
+                {isSpaHref(row.href) ? (
+                  <a
+                    href={row.href}
+                    onClick={e => {
+                      e.preventDefault();
+                      onNavigate(row.href!);
+                    }}
+                  >
+                    {row.title}
+                  </a>
+                ) : (
+                  <strong>{row.title}</strong>
+                )}
                 {row.chip}
               </div>
               {row.meta && <span className="ai-drawer-meta">{row.meta}</span>}
@@ -89,8 +180,8 @@ function groupRunning(items: readonly AiRunningItem[], keyOf: (item: AiRunningIt
 }
 
 const usageCallLabel = (call: AiUsageCallItem) => {
-  const raw = (call.label ?? call.purpose ?? "").trim();
-  return !raw ? "模型调用" : (USAGE_CALL_LABELS[raw] ?? (raw.startsWith("model:") || RAW_SLUG.test(raw) ? "教研模型调用" : raw));
+  const raw = (call.label ?? call.purpose ?? '').trim();
+  return !raw ? '模型调用' : (USAGE_CALL_LABELS[raw] ?? (raw.startsWith('model:') || RAW_SLUG.test(raw) ? '教研模型调用' : raw));
 };
 
 function usageCallMeta(call: AiUsageCallItem) {
@@ -99,132 +190,262 @@ function usageCallMeta(call: AiUsageCallItem) {
   return [
     callModelName(call),
     ...callRoutingDetails(call),
-    st === "done" ? "已完成" : st === "started" ? "进行中" : st === "unknown" ? "状态待确认" : null,
+    st === 'done' ? '已完成' : st === 'started' ? '进行中' : st === 'unknown' ? '状态待确认' : null,
     tokens ? (/\btokens$/i.test(tokens) ? tokens : `${tokens} tokens`) : null,
     formatUsdMicros(call.actualMicros ?? call.costMicros),
-  ].filter(Boolean).join(" · ");
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 function usageHeadline(activity: AiActivity) {
   const spent = activity.usage.spentMicros;
   const summary = summarizeUsageTokens(activity.usage.recentCalls);
   if (spent === 0 && summary) {
-    return { metric: summary.countedCalls ? `已记录 ${summary.total.toLocaleString("zh-CN")} tokens` : "用量明细待记录", hint: summary.modelNames.join("、") || null, summary };
+    return {
+      metric: summary.countedCalls ? `已记录 ${summary.total.toLocaleString('zh-CN')} tokens` : '用量明细待记录',
+      hint: summary.modelNames.join('、') || null,
+      summary,
+    };
   }
-  return { metric: spent ? `已结算 ${formatUsdMicros(spent)}` : "暂无费用记录", hint: null, summary };
+  return { metric: spent ? `已结算 ${formatUsdMicros(spent)}` : '暂无费用记录', hint: null, summary };
 }
 
 function recentToolHeadline(item: AiRecentToolItem) {
   if (Array.isArray(item.tools) && item.tools.length > 0) {
     const total = item.toolCount ?? item.tools.length;
-    return total > 3 ? `${item.tools.slice(0, 3).join("、")} 等 ${total} 项` : item.tools.slice(0, 3).join("、");
+    return total > 3 ? `${item.tools.slice(0, 3).join('、')} 等 ${total} 项` : item.tools.slice(0, 3).join('、');
   }
   if (item.summary) return item.summary;
   if (item.tool && !RAW_SLUG.test(item.tool)) return item.tool;
-  return typeof item.toolCount === "number" && item.toolCount > 0 ? `使用 ${item.toolCount} 项学习工具` : "本轮对话记录";
+  return typeof item.toolCount === 'number' && item.toolCount > 0 ? `使用 ${item.toolCount} 项学习工具` : '本轮对话记录';
 }
 
 function resolveProposalHref(item: AiPendingProposalItem) {
   if (isSpaHref(item.actionPath)) return item.actionPath;
   if (isSpaHref(item.actions?.inspect?.path)) return item.actions.inspect.path;
-  if (item.kind === "textbook_patch") return "/textbooks";
-  if (item.kind === "question_draft" || item.kind === "question_meta") return "/materials?view=iqdb";
-  return item.kind === "knowledge_edge" || item.kind === "graph_evolution" || item.kind === "knowledge_entity" ? "/materials" : null;
+  if (item.kind === 'textbook_patch') return '/textbooks';
+  if (item.kind === 'question_draft' || item.kind === 'question_meta') return '/materials?view=iqdb';
+  return item.kind === 'knowledge_edge' || item.kind === 'graph_evolution' || item.kind === 'knowledge_entity' ? '/materials' : null;
 }
 
-export function AiActivityDrawer({ open, onClose, onNavigate }: { open: boolean; onClose: () => void; onNavigate: (href: string) => void }) {
+export function AiActivityDrawer({
+  open,
+  onClose,
+  onNavigate,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onNavigate: (href: string) => void;
+}) {
   const [maintenanceBusy, setMaintenanceBusy] = useState(false);
-  const [maintenanceNote, setMaintenanceNote] = useState("");
+  const [maintenanceNote, setMaintenanceNote] = useState('');
   const fetcher = useCallback((signal: AbortSignal, meta: { force: boolean }) => readAiActivity(signal, meta.force), []);
-  const subscribe = useCallback((reload: (force?: boolean, silent?: boolean) => void) => subscribeNotionConnection("rest", () => reload(true, true)), []);
-  const resource = useLiveResource<ReadyResult>({ fetcher, enabled: open, cacheKey: "ai-activity", pollIntervalMs: 30_000, subscribe });
+  const subscribe = useCallback(
+    (reload: (force?: boolean, silent?: boolean) => void) => subscribeNotionConnection('rest', () => reload(true, true)),
+    [],
+  );
+  const resource = useLiveResource<ReadyResult>({ fetcher, enabled: open, cacheKey: 'ai-activity', pollIntervalMs: 30_000, subscribe });
 
   async function runMaintenance() {
     if (maintenanceBusy) return;
     setMaintenanceBusy(true);
-    setMaintenanceNote("");
+    setMaintenanceNote('');
     try {
       const r = await runResearchMaintenance();
       setMaintenanceNote(
-        r.ran ? (r.proposedEdges > 0 ? `巡检完成：已整理出 ${r.proposedEdges} 条知识关联待你确认。` : "巡检完成：知识库状态良好，暂无需额外整理。")
-          : r.reason === "model_unavailable" ? "尚未配置可用模型，请先在学习设置里连接模型。"
-          : r.reason === "research_disabled" ? "后台教研尚未开启，暂未执行巡检。"
-          : r.reason === "already_running" || r.reason === "in_progress" ? "后台巡检正在进行中，完成后会在这里显示结果。"
-          : "本次未执行巡检，稍后可重试。",
+        r.ran
+          ? r.proposedEdges > 0
+            ? `巡检完成：已整理出 ${r.proposedEdges} 条知识关联待你确认。`
+            : '巡检完成：知识库状态良好，暂无需额外整理。'
+          : r.reason === 'model_unavailable'
+            ? '尚未配置可用模型，请先在学习设置里连接模型。'
+            : r.reason === 'research_disabled'
+              ? '后台教研尚未开启，暂未执行巡检。'
+              : r.reason === 'already_running' || r.reason === 'in_progress'
+                ? '后台巡检正在进行中，完成后会在这里显示结果。'
+                : '本次未执行巡检，稍后可重试。',
       );
       resource.reload(true, true);
     } catch (error) {
-      setMaintenanceNote(error instanceof ApiError && error.status === 404 ? "后台知识库巡检服务尚未启用。" : "巡检未能完成，请稍后再试。");
+      setMaintenanceNote(error instanceof ApiError && error.status === 404 ? '后台知识库巡检服务尚未启用。' : '巡检未能完成，请稍后再试。');
     } finally {
       setMaintenanceBusy(false);
     }
   }
 
   const ready = resource.data;
-  const fallback = ready?.source === "fallback" ? ready.fallback : undefined;
-  const activity = ready?.source === "direct" ? ready.activity : undefined;
+  const fallback = ready?.source === 'fallback' ? ready.fallback : undefined;
+  const activity = ready?.source === 'direct' ? ready.activity : undefined;
   const activeRunning = activity ? activity.running.filter(item => !isBlocked(item)) : [];
-  const pausedTasks = activity ? activity.running.filter(item => isBlocked(item) && runningKind(item) !== "teaching") : [];
-  const quiet = Boolean(activity && activeRunning.length + pausedTasks.length + activity.handoffs.length + activity.recentTools.length + activity.pendingProposals.length === 0);
+  const pausedTasks = activity ? activity.running.filter(item => isBlocked(item) && runningKind(item) !== 'teaching') : [];
+  const quiet = Boolean(
+    activity &&
+      activeRunning.length +
+        pausedTasks.length +
+        activity.handoffs.length +
+        activity.recentTools.length +
+        activity.pendingProposals.length ===
+        0,
+  );
   const headline = activity ? usageHeadline(activity) : null;
 
-  const activeRows: DrawerRowItem[] = groupRunning(activeRunning, i => [runningKind(i), runningTitle(i), runningHref(i), STATE_LABELS[i.state ?? i.status ?? ""] ?? "处理中"].join("\0")).map(({ key, item, count }) => {
+  const activeRows: DrawerRowItem[] = groupRunning(activeRunning, i =>
+    [runningKind(i), runningTitle(i), runningHref(i), STATE_LABELS[i.state ?? i.status ?? ''] ?? '处理中'].join('\0'),
+  ).map(({ key, item, count }) => {
     const title = runningTitle(item);
-    const kindLabel = KIND_LABELS[runningKind(item)] ?? "后台整理";
-    const st = STATE_LABELS[item.state ?? item.status ?? ""] ?? "处理中";
-    return { key, title, href: runningHref(item), chip: <Chip tone="sage" icon={<span className="m3-breathe" aria-hidden="true" />}>{count > 1 ? `${st} ×${count}` : st}</Chip>, meta: title !== kindLabel ? kindLabel : undefined };
-  });
-
-  const pausedRows: DrawerRowItem[] = groupRunning(pausedTasks, i => [runningKind(i), runningTitle(i), runningHref(i)].join("\0")).map(({ key, item, count }) => {
-    const href = runningHref(item);
-    const st = STATE_LABELS[item.state ?? item.status ?? ""] ?? "已暂停";
+    const kindLabel = KIND_LABELS[runningKind(item)] ?? '后台整理';
+    const st = STATE_LABELS[item.state ?? item.status ?? ''] ?? '处理中';
     return {
-      key, title: runningTitle(item), chip: <Chip tone="amber">{count > 1 ? `${st} ×${count}` : st}</Chip>, meta: "该后台整理已暂停，可前往对应页面核对状态。",
-      extra: isSpaHref(href) ? <Button variant="text" size="sm" href={href} onNavigate={onNavigate}>{href.startsWith("/me") ? "查看设置" : "前往查看"}</Button> : undefined,
+      key,
+      title,
+      href: runningHref(item),
+      chip: (
+        <Chip tone="sage" icon={<span className="m3-breathe" aria-hidden="true" />}>
+          {count > 1 ? `${st} ×${count}` : st}
+        </Chip>
+      ),
+      meta: title !== kindLabel ? kindLabel : undefined,
     };
   });
 
+  const pausedRows: DrawerRowItem[] = groupRunning(pausedTasks, i => [runningKind(i), runningTitle(i), runningHref(i)].join('\0')).map(
+    ({ key, item, count }) => {
+      const href = runningHref(item);
+      const st = STATE_LABELS[item.state ?? item.status ?? ''] ?? '已暂停';
+      return {
+        key,
+        title: runningTitle(item),
+        chip: <Chip tone="amber">{count > 1 ? `${st} ×${count}` : st}</Chip>,
+        meta: '该后台整理已暂停，可前往对应页面核对状态。',
+        extra: isSpaHref(href) ? (
+          <Button variant="text" size="sm" href={href} onNavigate={onNavigate}>
+            {href.startsWith('/me') ? '查看设置' : '前往查看'}
+          </Button>
+        ) : undefined,
+      };
+    },
+  );
+
   const handoffRows: DrawerRowItem[] = (activity?.handoffs ?? []).map(item => ({
-    key: item.id, title: cleanTitle(item.title || item.summary), href: item.href,
-    meta: [item.title && item.summary && item.summary !== item.title ? item.summary : null, HANDOFF_CHANNELS[item.channel ?? item.kind ?? ""] ?? "后台整理", HANDOFF_STATUS[item.status] ?? "已记录", typeof item.basisCount === "number" && item.basisCount > 0 ? `依据 ${item.basisCount} 条` : null].filter(Boolean).join(" · "),
+    key: item.id,
+    title: cleanTitle(item.title || item.summary),
+    href: item.href,
+    meta: [
+      item.title && item.summary && item.summary !== item.title ? item.summary : null,
+      HANDOFF_CHANNELS[item.channel ?? item.kind ?? ''] ?? '后台整理',
+      HANDOFF_STATUS[item.status] ?? '已记录',
+      typeof item.basisCount === 'number' && item.basisCount > 0 ? `依据 ${item.basisCount} 条` : null,
+    ]
+      .filter(Boolean)
+      .join(' · '),
   }));
 
   const proposalRows: DrawerRowItem[] = (activity?.pendingProposals ?? []).map(item => ({
-    key: item.id, title: cleanTitle(item.title), href: resolveProposalHref(item),
-    chip: <Chip tone="info">{PROPOSAL_KINDS[item.kind] ?? "待确认"}</Chip>, meta: item.summary,
+    key: item.id,
+    title: cleanTitle(item.title),
+    href: resolveProposalHref(item),
+    chip: <Chip tone="info">{PROPOSAL_KINDS[item.kind] ?? '待确认'}</Chip>,
+    meta: item.summary,
   }));
 
   const toolRows: DrawerRowItem[] = (activity?.recentTools ?? []).map((item, i) => {
-    const src = item.caseId === "companion" || item.caseId === "riding" ? "同伴对话" : item.caseId === "diagnostic" ? "诊断课堂" : item.caseId === "classroom" ? "课堂" : null;
+    const src =
+      item.caseId === 'companion' || item.caseId === 'riding'
+        ? '同伴对话'
+        : item.caseId === 'diagnostic'
+          ? '诊断课堂'
+          : item.caseId === 'classroom'
+            ? '课堂'
+            : null;
     return {
-      key: `${item.turnId}-${item.step ?? i}`, title: recentToolHeadline(item), href: item.href,
-      meta: [src, `依据 ${item.basisCount ?? 0} 条`, item.writeCount && item.writeCount > 0 ? `更新 ${item.writeCount} 条` : null, item.model && item.model !== "unknown" ? item.model : null].filter(Boolean).join(" · "),
+      key: `${item.turnId}-${item.step ?? i}`,
+      title: recentToolHeadline(item),
+      href: item.href,
+      meta: [
+        src,
+        `依据 ${item.basisCount ?? 0} 条`,
+        item.writeCount && item.writeCount > 0 ? `更新 ${item.writeCount} 条` : null,
+        item.model && item.model !== 'unknown' ? item.model : null,
+      ]
+        .filter(Boolean)
+        .join(' · '),
     };
   });
 
-  const fallbackRows: DrawerRowItem[] = fallback ? [
-    { key: "research", title: "后台学习整理", chip: <strong>{fallback.research.status === "ready" ? (fallback.research.enabled ? "已开启" : "未开启") : "暂时不可用"}</strong> },
-    { key: "today", title: "今日学习安排", chip: <strong>{fallback.today.status === "ready" ? (fallback.today.resting ? "今日休息" : `${fallback.today.itemCount} 项（约 ${fallback.today.totalMinutes} 分钟）`) : "暂时不可用"}</strong> },
-    { key: "workspace", title: "学习记录与授权", chip: <strong>{fallback.workspace.status === "ready" ? `${fallback.workspace.recordCount} 条记录 · 已授权 ${fallback.workspace.authorizedProviders} 个模型` : "暂时不可用"}</strong> },
-    { key: "chats", title: "近期同伴会话", chip: <strong>{fallback.conversations.status === "ready" ? `${fallback.conversations.count} 段对话` : "暂时不可用"}</strong> },
-  ] : [];
+  const fallbackRows: DrawerRowItem[] = fallback
+    ? [
+        {
+          key: 'research',
+          title: '后台学习整理',
+          chip: <strong>{fallback.research.status === 'ready' ? (fallback.research.enabled ? '已开启' : '未开启') : '暂时不可用'}</strong>,
+        },
+        {
+          key: 'today',
+          title: '今日学习安排',
+          chip: (
+            <strong>
+              {fallback.today.status === 'ready'
+                ? fallback.today.resting
+                  ? '今日休息'
+                  : `${fallback.today.itemCount} 项（约 ${fallback.today.totalMinutes} 分钟）`
+                : '暂时不可用'}
+            </strong>
+          ),
+        },
+        {
+          key: 'workspace',
+          title: '学习记录与授权',
+          chip: (
+            <strong>
+              {fallback.workspace.status === 'ready'
+                ? `${fallback.workspace.recordCount} 条记录 · 已授权 ${fallback.workspace.authorizedProviders} 个模型`
+                : '暂时不可用'}
+            </strong>
+          ),
+        },
+        {
+          key: 'chats',
+          title: '近期同伴会话',
+          chip: <strong>{fallback.conversations.status === 'ready' ? `${fallback.conversations.count} 段对话` : '暂时不可用'}</strong>,
+        },
+      ]
+    : [];
 
   return (
     <DialogHost
-      open={open} variant="side" onClose={onClose} showScrim={false} title="AI 运作" ariaLabel="AI 运作"
-      subtitle={resource.refreshing ? "正在静默同步最新状态…" : "后台整理、工具记录与模型用量"}
-      headerActions={<IconButton label="刷新状态" onClick={() => resource.reload(true, true)} disabled={resource.refreshing}><Icon name="history" /></IconButton>}
+      open={open}
+      variant="side"
+      onClose={onClose}
+      showScrim={false}
+      title="AI 运作"
+      ariaLabel="AI 运作"
+      subtitle={resource.refreshing ? '正在静默同步最新状态…' : '后台整理、工具记录与模型用量'}
+      headerActions={
+        <IconButton label="刷新状态" onClick={() => resource.reload(true, true)} disabled={resource.refreshing}>
+          <Icon name="history" />
+        </IconButton>
+      }
       footer={
         <div className="ai-drawer-footer">
-          <span className="ai-drawer-meta">{maintenanceNote || "手动触发一次后台知识库整理"}</span>
-          <Button variant="tonal" size="sm" loading={maintenanceBusy} onClick={() => void runMaintenance()}>{maintenanceBusy ? "正在巡检…" : "巡检知识库"}</Button>
+          <span className="ai-drawer-meta">{maintenanceNote || '手动触发一次后台知识库整理'}</span>
+          <Button variant="tonal" size="sm" loading={maintenanceBusy} onClick={() => void runMaintenance()}>
+            {maintenanceBusy ? '正在巡检…' : '巡检知识库'}
+          </Button>
         </div>
       }
     >
       {resource.loading && !ready && <LoadingIndicator label="正在读取教研团状态…" />}
       {resource.error && !ready && (
-        <Banner tone="danger" action={<Button variant="text" size="sm" onClick={() => resource.reload(true, false)}>重试</Button>}>
-          {resource.error.message || "暂时无法读取 AI 运作状态。"}
+        <Banner
+          tone="danger"
+          action={
+            <Button variant="text" size="sm" onClick={() => resource.reload(true, false)}>
+              重试
+            </Button>
+          }
+        >
+          {resource.error.message || '暂时无法读取 AI 运作状态。'}
         </Banner>
       )}
       {fallback && (
@@ -236,19 +457,34 @@ export function AiActivityDrawer({ open, onClose, onNavigate }: { open: boolean;
       {activity && headline && (
         <>
           {quiet && <CalmEmptyCard compact title="当前很安静" description="没有正在进行的后台整理或待你确认的事项，可以安心继续学习。" />}
-          <DrawerListSection title="正在进行" count={activeRunning.length} label="正在进行的后台任务" items={activeRows} onNavigate={onNavigate} />
-          <DrawerListSection title="已暂停任务" count={pausedTasks.length} label="已暂停的后台任务" items={pausedRows} onNavigate={onNavigate} />
+          <DrawerListSection
+            title="正在进行"
+            count={activeRunning.length}
+            label="正在进行的后台任务"
+            items={activeRows}
+            onNavigate={onNavigate}
+          />
+          <DrawerListSection
+            title="已暂停任务"
+            count={pausedTasks.length}
+            label="已暂停的后台任务"
+            items={pausedRows}
+            onNavigate={onNavigate}
+          />
           <DrawerListSection title="后台学习整理" count={activity.handoffs.length} items={handoffRows} onNavigate={onNavigate} />
           <DrawerListSection title="待确认建议" count={activity.pendingProposals.length} items={proposalRows} onNavigate={onNavigate} />
           <DrawerListSection title="近期使用工具" count={activity.recentTools.length} items={toolRows} onNavigate={onNavigate} />
           <section className="ai-drawer-section">
-            <div className="ai-drawer-section-head"><h3>模型用量</h3></div>
+            <div className="ai-drawer-section-head">
+              <h3>模型用量</h3>
+            </div>
             <SurfaceCard tone="low" pad="compact">
               <p className="ai-drawer-metric">{headline.metric}</p>
               {headline.hint && <p className="ai-drawer-meta">{headline.hint}</p>}
               {headline.summary && headline.summary.countedCalls > 0 && activity.usage.spentMicros !== 0 && (
                 <p className="ai-drawer-meta">
-                  共 {headline.summary.total.toLocaleString("zh-CN")} tokens（输入 {headline.summary.prompt.toLocaleString("zh-CN")} / 输出 {headline.summary.completion.toLocaleString("zh-CN")}）
+                  共 {headline.summary.total.toLocaleString('zh-CN')} tokens（输入 {headline.summary.prompt.toLocaleString('zh-CN')} / 输出{' '}
+                  {headline.summary.completion.toLocaleString('zh-CN')}）
                 </p>
               )}
               {activity.usage.recentCalls.length > 0 && (
@@ -256,7 +492,10 @@ export function AiActivityDrawer({ open, onClose, onNavigate }: { open: boolean;
                   <SegmentedList ariaLabel="近期模型调用明细">
                     {activity.usage.recentCalls.map(call => (
                       <SegmentedItem key={call.id}>
-                        <div className="ai-drawer-row"><strong>{usageCallLabel(call)}</strong><span className="ai-drawer-meta">{usageCallMeta(call) || "已记录"}</span></div>
+                        <div className="ai-drawer-row">
+                          <strong>{usageCallLabel(call)}</strong>
+                          <span className="ai-drawer-meta">{usageCallMeta(call) || '已记录'}</span>
+                        </div>
                       </SegmentedItem>
                     ))}
                   </SegmentedList>

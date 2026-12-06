@@ -1,6 +1,21 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { commandId, createAuthorizedFactReader, factId, isFactUnavailable, listLiveFactRows, parseManifest, revalidateManifest, stableId, type Db, type FactSnapshot, type Json, type ReadTransaction, type Revision, type Tick } from '../../../kernel/src/host-api.ts';
+import {
+  commandId,
+  createAuthorizedFactReader,
+  factId,
+  isFactUnavailable,
+  listLiveFactRows,
+  parseManifest,
+  revalidateManifest,
+  stableId,
+  type Db,
+  type FactSnapshot,
+  type Json,
+  type ReadTransaction,
+  type Revision,
+  type Tick,
+} from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { runEffect } from '../../../kernel/src/work/effects.ts';
 import { cancelWork, failWork, finishWork, readReadyWork, type WorkRef } from '../../../kernel/src/work/index.ts';
@@ -11,16 +26,46 @@ import { readActivitySubmissionBirth } from '../../../modules/activity/learning-
 import { studyTurn, turnAllowsBackgroundUnderstanding } from '../../../modules/activity/values.ts';
 import { posttestSubmissionType } from '../../../modules/activity/views/retention-posttest.ts';
 import { workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
-import { activityEvidenceTypes, admittedActivityFragments, bindLinkedCitationRead, citeQuestion, hasLinkedAttempt, questionOrigin, turnEvidenceType } from '../../../modules/companion/activity-evidence.ts';
+import {
+  activityEvidenceTypes,
+  admittedActivityFragments,
+  bindLinkedCitationRead,
+  citeQuestion,
+  hasLinkedAttempt,
+  questionOrigin,
+  turnEvidenceType,
+} from '../../../modules/companion/activity-evidence.ts';
 import { ClaimInputError, claimType } from '../../../modules/companion/claim.ts';
 import { memoryAssertionType } from '../../../modules/companion/memory-assertion.ts';
 import { researchPurpose } from '../../../modules/companion/research.ts';
-import { conversationExtractionInstructions, extractedUnderstanding, extractionGoal, extractionInstructions, extractionKey, extractorProfile, extractUnderstandings, opensCitation, publishUnderstandingCommand, reviewUnderstanding, type ActivityCitation } from '../../../modules/companion/understanding.ts';
+import {
+  conversationExtractionInstructions,
+  extractedUnderstanding,
+  extractionGoal,
+  extractionInstructions,
+  extractionKey,
+  extractorProfile,
+  extractUnderstandings,
+  opensCitation,
+  publishUnderstandingCommand,
+  reviewUnderstanding,
+  type ActivityCitation,
+} from '../../../modules/companion/understanding.ts';
 import { textbookPageType } from '../../../modules/content/views/textbook-page.ts';
 import { openWorkbookQuestionSources } from '../classroom-workbook/workbook-diagnosis.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { workspaceGrantChecker } from '../core/harness.ts';
-import { claimUndoToken, confirmedTeachingMethod, learningToolsMethod, methodName, modelRecipientKey, purpose as teachingPurpose, slotType as teachingSlotType, studioHost, studioLearner } from '../core/identity.ts';
+import {
+  claimUndoToken,
+  confirmedTeachingMethod,
+  learningToolsMethod,
+  methodName,
+  modelRecipientKey,
+  purpose as teachingPurpose,
+  slotType as teachingSlotType,
+  studioHost,
+  studioLearner,
+} from '../core/identity.ts';
 import { textSlice } from '../core/reading.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { undoTextbookCommand } from '../knowledge/textbook.ts';
@@ -33,31 +78,59 @@ export const companionTeachingMethods = [methodName, confirmedTeachingMethod, le
 const FOREGROUND_LIMIT = 4;
 
 export async function newResearchWatermark(tx: ReadTransaction) {
-  const { rows: [row] } = await readResearchWatermark(tx, teachingSlotType, companionTeachingMethods, researchPurpose);
+  const {
+    rows: [row],
+  } = await readResearchWatermark(tx, teachingSlotType, companionTeachingMethods, researchPurpose);
   return row && BigInt(row.observed) > BigInt(row.reviewed) ? row : null;
 }
 
 export async function readResearchForeground(tx: ReadTransaction, reviewed: Tick) {
-  const { rows } = await listResearchForeground<ForegroundDigest>(tx, teachingSlotType, methodName, researchPurpose, reviewed, FOREGROUND_LIMIT + 1);
+  const { rows } = await listResearchForeground<ForegroundDigest>(
+    tx,
+    teachingSlotType,
+    methodName,
+    researchPurpose,
+    reviewed,
+    FOREGROUND_LIMIT + 1,
+  );
   const read = researchReader(tx);
   const events = [];
   for (const row of rows.slice(0, FOREGROUND_LIMIT)) {
     const { digest } = row;
-    if (digest?.id !== row.turn_id || digest.kind !== 'companion_completed' || typeof digest.summary !== 'string' || !digest.summary.trim() || digest.summary.length > 160 || !Array.isArray(digest.sourceRefs)) continue;
+    if (
+      digest?.id !== row.turn_id ||
+      digest.kind !== 'companion_completed' ||
+      typeof digest.summary !== 'string' ||
+      !digest.summary.trim() ||
+      digest.summary.length > 160 ||
+      !Array.isArray(digest.sourceRefs)
+    )
+      continue;
     let manifest;
-    try { manifest = parseManifest(row.manifest); } catch { continue; }
+    try {
+      manifest = parseManifest(row.manifest);
+    } catch {
+      continue;
+    }
     const inputs = manifest.inputs.filter(input => input.kind === 'fact');
     const turn = inputs.find(input => input.id === row.turn_id && input.mode === 'following');
-    if (manifest.purpose !== teachingPurpose || inputs.length !== manifest.inputs.length || !turn ||
-        !digest.sourceRefs.some(ref => isDeepStrictEqual(ref, turn)) ||
-        !digest.sourceRefs.every(ref => inputs.some(input => isDeepStrictEqual(ref, input))) ||
-        (await revalidateManifest(tx, manifest)).kind !== 'valid') continue;
+    if (
+      manifest.purpose !== teachingPurpose ||
+      inputs.length !== manifest.inputs.length ||
+      !turn ||
+      !digest.sourceRefs.some(ref => isDeepStrictEqual(ref, turn)) ||
+      !digest.sourceRefs.every(ref => inputs.some(input => isDeepStrictEqual(ref, input))) ||
+      (await revalidateManifest(tx, manifest)).kind !== 'valid'
+    )
+      continue;
     const authorized = await whenAvailable(async () => {
       for (const input of inputs) {
         const current = await read.fact(input.id, { mode: 'following' });
         if (current.accessEpoch !== input.accessEpoch || !current.purpose.includes(researchPurpose)) return false;
-        const fact = input.mode === 'pinned' && current.ref.rev !== input.rev
-          ? await read.fact(input.id, { mode: 'pinned', rev: input.rev as Revision }) : current;
+        const fact =
+          input.mode === 'pinned' && current.ref.rev !== input.rev
+            ? await read.fact(input.id, { mode: 'pinned', rev: input.rev as Revision })
+            : current;
         if (fact.ref.rev !== input.rev || !fact.purpose.includes(researchPurpose)) return false;
         if (fact.type === 'activity.studyTurn') {
           const submission = studyTurn(fact.value);
@@ -68,12 +141,20 @@ export async function readResearchForeground(tx: ReadTransaction, reviewed: Tick
     });
     if (authorized) {
       events.push({
-        event_id: row.id, kind: digest.kind, fact_ref: turn.id, fact_rev: turn.rev,
-        payload: { digest: digest.summary, source_refs: digest.sourceRefs.slice(0, FOREGROUND_LIMIT), source_count: digest.sourceRefs.length },
+        event_id: row.id,
+        kind: digest.kind,
+        fact_ref: turn.id,
+        fact_rev: turn.rev,
+        payload: {
+          digest: digest.summary,
+          source_refs: digest.sourceRefs.slice(0, FOREGROUND_LIMIT),
+          source_count: digest.sourceRefs.length,
+        },
       });
     }
   }
-  const coverage = rows.length === 0 ? 'empty' : events.length === 0 ? 'unavailable' : events.length < rows.length ? 'partial' : 'available';
+  const coverage =
+    rows.length === 0 ? 'empty' : events.length === 0 ? 'unavailable' : events.length < rows.length ? 'partial' : 'available';
   return { events: events.reverse(), coverage } as const;
 }
 
@@ -83,7 +164,9 @@ const claimWitness = (fact: FactSnapshot) => ({ id: fact.ref.id, rev: fact.ref.r
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 
 export type UnderstandingTransport = {
-  route: string; cost: 0; maySend?: WorkspaceSourceRecipient;
+  route: string;
+  cost: 0;
+  maySend?: WorkspaceSourceRecipient;
   sample(request: { instructions: string; input: string; providerEffectId: string }): Promise<string>;
 };
 
@@ -95,16 +178,22 @@ export const backgroundExtractionRecipient: WorkspaceSourceRecipient = fact =>
   (fact.type === workbookAttemptType || (fact.type === turnEvidenceType && turnAllowsBackgroundUnderstanding(fact)));
 
 async function openUnderstandingActivity(
-  tx: ReadTransaction, id: string, activePurpose = researchPurpose, recipient?: WorkspaceSourceRecipient, item?: string,
+  tx: ReadTransaction,
+  id: string,
+  activePurpose = researchPurpose,
+  recipient?: WorkspaceSourceRecipient,
+  item?: string,
 ) {
   const maySend = recipient ?? mayResearch;
-  const allows: WorkspaceSourceRecipient = Object.assign(
-    (fact: FactSnapshot) => mayResearch(fact) && maySend(fact),
-    { ...(maySend.recipientId ? { recipientId: maySend.recipientId } : {}) },
-  );
+  const allows: WorkspaceSourceRecipient = Object.assign((fact: FactSnapshot) => mayResearch(fact) && maySend(fact), {
+    ...(maySend.recipientId ? { recipientId: maySend.recipientId } : {}),
+  });
   const fact = await whenAvailable(() => createAuthorizedFactReader(tx, activePurpose, allows).fact(factId(id), { mode: 'following' }));
   if (!fact) return null;
-  const { rows: [provenance] } = await tx.query<{ author: string | null; born: Tick }>(`
+  const {
+    rows: [provenance],
+  } = await tx.query<{ author: string | null; born: Tick }>(
+    `
     SELECT CASE WHEN origin.type=$4 THEN NULL ELSE last.author END AS author,f.created_tick::text AS born
     FROM facts f JOIN LATERAL (
       WITH RECURSIVE body AS (
@@ -118,7 +207,9 @@ async function openUnderstandingActivity(
       ) SELECT author,command_id FROM body ORDER BY rev LIMIT 1
     ) last ON true
     LEFT JOIN commands origin ON (origin.learner_id,origin.id)=(f.learner_id,last.command_id)
-    WHERE f.learner_id=$1 AND f.id=$2`, [tx.learner, id, textbookPageType, undoTextbookCommand]);
+    WHERE f.learner_id=$1 AND f.id=$2`,
+    [tx.learner, id, textbookPageType, undoTextbookCommand],
+  );
   if (provenance?.author !== 'learner') return null;
   const ref = claimWitness(fact);
   const basis: WorkspaceWitness[] = [{ id: ref.id, rev: ref.rev, epoch: ref.accessEpoch, type: fact.type, mode: 'following' }];
@@ -127,35 +218,42 @@ async function openUnderstandingActivity(
       basis.push({ id: source.ref.id, rev: source.ref.rev, epoch: source.accessEpoch, type: source.type, mode });
     }
   };
-  if (fact.type === textbookPageType && !await resolveSource(tx, id, { recipient: 'workspace', purpose: activePurpose, maySend: allows, track }, 'following')) {
+  if (
+    fact.type === textbookPageType &&
+    !(await resolveSource(tx, id, { recipient: 'workspace', purpose: activePurpose, maySend: allows, track }, 'following'))
+  ) {
     return null;
   }
-  const explicit: WorkspaceSourceRecipient = Object.assign(
-    (dep: FactSnapshot) => dep.purpose.includes(researchPurpose) && maySend(dep),
-    { ...(maySend.recipientId ? { recipientId: maySend.recipientId } : {}) },
-  );
-  const opened = item && recipient && fact.purpose.includes(researchPurpose) && fact.purpose.includes(activePurpose) && hasLinkedAttempt(fact)
-    ? await openWorkbookQuestionSources(tx, fact, { purpose: researchPurpose, maySend: explicit, track }, item)
-    : undefined;
+  const explicit: WorkspaceSourceRecipient = Object.assign((dep: FactSnapshot) => dep.purpose.includes(researchPurpose) && maySend(dep), {
+    ...(maySend.recipientId ? { recipientId: maySend.recipientId } : {}),
+  });
+  const opened =
+    item && recipient && fact.purpose.includes(researchPurpose) && fact.purpose.includes(activePurpose) && hasLinkedAttempt(fact)
+      ? await openWorkbookQuestionSources(tx, fact, { purpose: researchPurpose, maySend: explicit, track }, item)
+      : undefined;
   if (item && !opened) return null;
   const dependencies = basis.slice(1);
   if (opened && activePurpose !== researchPurpose) {
     basis.splice(1);
-    if (!await openWorkbookQuestionSources(tx, fact, { purpose: activePurpose, maySend, track }, item!)) return null;
+    if (!(await openWorkbookQuestionSources(tx, fact, { purpose: activePurpose, maySend, track }, item!))) return null;
   }
   if (dependencies.length) {
     const ids = new Set(dependencies.map(w => w.id));
     const types = [...new Set(dependencies.map(w => w.type))];
     const live = await listLiveFactRows(tx, { types, purpose: researchPurpose });
-    const allowed = live.filter(row =>
-      ids.has(row.id) && (!opened || (row.purpose.includes(researchPurpose) && row.purpose.includes(activePurpose))));
+    const allowed = live.filter(
+      row => ids.has(row.id) && (!opened || (row.purpose.includes(researchPurpose) && row.purpose.includes(activePurpose))),
+    );
     if (allowed.length !== ids.size) return null;
   }
   const basisDigest = dependencies.length ? sha256(JSON.stringify(dependencies)) : undefined;
   const activity = admittedActivityFragments(fact, item);
   if (!activity) return null;
-  if ((fact.type === workbookAttemptType || fact.type === posttestSubmissionType) &&
-      !await readActivitySubmissionBirth(tx, fact.ref, fact.type)) return null;
+  if (
+    (fact.type === workbookAttemptType || fact.type === posttestSubmissionType) &&
+    !(await readActivitySubmissionBirth(tx, fact.ref, fact.type))
+  )
+    return null;
   const fragments = activity.quoteOnly
     ? activity.fragments.map(f => ({ ...f, text: textSlice(f.text, 0, 1200).content }))
     : activity.fragments;
@@ -163,7 +261,10 @@ async function openUnderstandingActivity(
 }
 
 export async function openUnderstandingCitations(
-  tx: ReadTransaction, refs: readonly ActivityCitation[], activePurpose?: string, maySend?: WorkspaceSourceRecipient,
+  tx: ReadTransaction,
+  refs: readonly ActivityCitation[],
+  activePurpose?: string,
+  maySend?: WorkspaceSourceRecipient,
 ) {
   const recipient = maySend ?? (activePurpose === 'storage' ? () => true : undefined);
   const sources = await Promise.all(
@@ -171,7 +272,10 @@ export async function openUnderstandingCitations(
   );
   return sources.flatMap((source, i) => {
     const ref = refs[i]!;
-    if (source && JSON.stringify(citeQuestion(source, ref.anchor, ref.question_evidence?.recipient ?? '')) !== JSON.stringify(ref.question_evidence)) {
+    if (
+      source &&
+      JSON.stringify(citeQuestion(source, ref.anchor, ref.question_evidence?.recipient ?? '')) !== JSON.stringify(ref.question_evidence)
+    ) {
       return [];
     }
     return source && source.basisDigest === ref.basis_digest && opensCitation(source, ref) ? [source] : [];
@@ -179,9 +283,15 @@ export async function openUnderstandingCitations(
 }
 
 export async function discoverUnderstandingTodos(
-  tx: ReadTransaction, reviewed: Tick, settingsRevision: number, now: number, recipient?: WorkspaceSourceRecipient, budgetCap = 0,
+  tx: ReadTransaction,
+  reviewed: Tick,
+  settingsRevision: number,
+  now: number,
+  recipient?: WorkspaceSourceRecipient,
+  budgetCap = 0,
 ) {
-  const { rows } = await tx.query<{ id: string; anchor: string | null }>(`
+  const { rows } = await tx.query<{ id: string; anchor: string | null }>(
+    `
     SELECT f.id, item.anchor FROM facts f
     JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
     CROSS JOIN LATERAL (SELECT NULL::text AS anchor UNION ALL
@@ -197,16 +307,37 @@ export async function discoverUnderstandingTodos(
       AND NOT EXISTS (SELECT 1 FROM work t WHERE t.family='todo' AND t.learner_id=f.learner_id
         AND t.dedup_key='understanding:'||f.id||':'||CASE WHEN f.type=$7 THEN 1 ELSE f.current_rev END||COALESCE(':question:'||item.anchor,''))
     ORDER BY GREATEST(f.changed_tick,done.effective_tick),f.id,item.anchor`,
-    [tx.learner, teachingSlotType, companionTeachingMethods, activityEvidenceTypes, researchPurpose, reviewed, turnEvidenceType, workbookAttemptType]);
+    [
+      tx.learner,
+      teachingSlotType,
+      companionTeachingMethods,
+      activityEvidenceTypes,
+      researchPurpose,
+      reviewed,
+      turnEvidenceType,
+      workbookAttemptType,
+    ],
+  );
   const todos: TodoSpec[] = [];
   for (const row of rows) {
     const source = await openUnderstandingActivity(tx, row.id, researchPurpose, recipient, row.anchor ?? undefined);
     if (!source) continue;
     todos.push({
       dedupKey: extractionKey(source.ref.id, source.quoteOnly ? 1 : source.ref.rev, row.anchor ?? undefined),
-      trigger: { kind: 'immediate' }, workerProfile: extractorProfile, goal: extractionGoal, refs: [],
-      sourceFactRev: { id: source.ref.id, revision: source.ref.rev, accessEpoch: source.ref.accessEpoch, ...(row.anchor ? { anchor: row.anchor } : {}) },
-      autonomyTier: 2, budgetCap, settingsRevision, expiresAtMs: now + WINDOW_MS,
+      trigger: { kind: 'immediate' },
+      workerProfile: extractorProfile,
+      goal: extractionGoal,
+      refs: [],
+      sourceFactRev: {
+        id: source.ref.id,
+        revision: source.ref.rev,
+        accessEpoch: source.ref.accessEpoch,
+        ...(row.anchor ? { anchor: row.anchor } : {}),
+      },
+      autonomyTier: 2,
+      budgetCap,
+      settingsRevision,
+      expiresAtMs: now + WINDOW_MS,
     });
     if (todos.length === 12) break;
   }
@@ -214,22 +345,36 @@ export async function discoverUnderstandingTodos(
 }
 
 export async function eligibleExtraction(
-  tx: ReadTransaction, spec: TodoSpec, recipient?: WorkspaceSourceRecipient, budgetCap = 0, callerPurpose = researchPurpose,
+  tx: ReadTransaction,
+  spec: TodoSpec,
+  recipient?: WorkspaceSourceRecipient,
+  budgetCap = 0,
+  callerPurpose = researchPurpose,
 ) {
   const { id, revision, accessEpoch, anchor: item } = spec.sourceFactRev;
   if (
-    spec.workerProfile !== extractorProfile || spec.goal !== extractionGoal || spec.budgetCap !== budgetCap ||
-    spec.autonomyTier !== 2 || spec.expiresAtMs <= Date.now()
-  ) return null;
+    spec.workerProfile !== extractorProfile ||
+    spec.goal !== extractionGoal ||
+    spec.budgetCap !== budgetCap ||
+    spec.autonomyTier !== 2 ||
+    spec.expiresAtMs <= Date.now()
+  )
+    return null;
   const source = await openUnderstandingActivity(tx, id, callerPurpose, recipient, item);
   if (
-    !source || source.ref.rev !== revision || source.ref.accessEpoch !== accessEpoch ||
+    !source ||
+    source.ref.rev !== revision ||
+    source.ref.accessEpoch !== accessEpoch ||
     spec.dedupKey !== extractionKey(id, source.quoteOnly ? 1 : revision, item)
-  ) return null;
+  )
+    return null;
   if (
     source.kind === 'conversation' &&
-    (!source.quoteOnly || !(await tx.query(`${completedCompanionTurns} AND s.slot_key=$4`, [tx.learner, teachingSlotType, companionTeachingMethods, id])).rowCount)
-  ) return null;
+    (!source.quoteOnly ||
+      !(await tx.query(`${completedCompanionTurns} AND s.slot_key=$4`, [tx.learner, teachingSlotType, companionTeachingMethods, id]))
+        .rowCount)
+  )
+    return null;
   return source;
 }
 
@@ -243,17 +388,26 @@ export async function readRadarTodo(tx: ReadTransaction, maySend: WorkspaceSourc
     if (fact.type !== turnEvidenceType || !fact.purpose.includes(teachingPurpose) || !maySend(fact)) return false;
     const turn = studyTurn(fact.value);
     return Boolean(
-      turn.accountRevision && turn.providerId && turn.protocol && turn.workspaceRevision &&
-      modelRecipientKey(turn.providerId, turn.baseUrl, turn.protocol, turn.model, turn.workspaceRevision) === recipient,
+      turn.accountRevision &&
+        turn.providerId &&
+        turn.protocol &&
+        turn.workspaceRevision &&
+        modelRecipientKey(turn.providerId, turn.baseUrl, turn.protocol, turn.model, turn.workspaceRevision) === recipient,
     );
   };
   for await (const { spec, ...work } of readActiveTodos(tx, extractorProfile, id)) {
     const source = spec.sourceFactRev;
-    if (spec.settingsRevision !== settings.revision || spec.trigger.kind !== 'immediate' || spec.refs.length || source.anchor || spec.parentTodoId) {
+    if (
+      spec.settingsRevision !== settings.revision ||
+      spec.trigger.kind !== 'immediate' ||
+      spec.refs.length ||
+      source.anchor ||
+      spec.parentTodoId
+    ) {
       continue;
     }
     const eligible = await eligibleExtraction(tx, spec, teachingRecipient, 0, teachingPurpose);
-    if (eligible?.kind !== 'conversation' || !await grantCurrent(studyTurn(eligible.fact.value))) continue;
+    if (eligible?.kind !== 'conversation' || !(await grantCurrent(studyTurn(eligible.fact.value)))) continue;
     return {
       fact: eligible.fact,
       basis: { ...work, source, settingsRev: settings.revision, settingsEpoch: settings.accessEpoch, recipient, id: source.id },
@@ -269,14 +423,18 @@ async function existingUnderstandings(tx: ReadTransaction, sourceId: string, rec
     listLiveFactRows(tx, { types: [memoryAssertionType], stickyOnly: true }),
   ]);
   const stickyIds = new Set(stickyRows.map(r => r.id));
-  const rows = candidates.filter(row => {
-    if (stickyIds.has(row.id)) return false;
-    const d = row.data as { version?: unknown; sticky?: unknown; scope?: { kind?: unknown; object?: unknown } } | null;
-    return d?.version === 2 && d?.sticky === false && (d.scope?.kind === 'general' || d.scope?.object === sourceId);
-  }).slice(0, 6);
+  const rows = candidates
+    .filter(row => {
+      if (stickyIds.has(row.id)) return false;
+      const d = row.data as { version?: unknown; sticky?: unknown; scope?: { kind?: unknown; object?: unknown } } | null;
+      return d?.version === 2 && d?.sticky === false && (d.scope?.kind === 'general' || d.scope?.object === sourceId);
+    })
+    .slice(0, 6);
   const entries = [];
   for (const row of rows) {
-    const fact = await whenAvailable(() => createAuthorizedFactReader(tx, researchPurpose, recipient ?? mayResearch).fact(row.id, { mode: 'following' }));
+    const fact = await whenAvailable(() =>
+      createAuthorizedFactReader(tx, researchPurpose, recipient ?? mayResearch).fact(row.id, { mode: 'following' }),
+    );
     if (!fact) continue;
     const data = extractedUnderstanding(fact.value);
     if (data.ttl && data.ttl <= new Date().toISOString()) continue;
@@ -289,17 +447,18 @@ async function existingUnderstandings(tx: ReadTransaction, sourceId: string, rec
 }
 
 async function learnerGovernedSince(tx: ReadTransaction, tick: string, sourceId: string) {
-  const { rowCount } = await tx.query(`
+  const { rowCount } = await tx.query(
+    `
     SELECT 1 FROM facts f JOIN fact_revs r ON (f.learner_id,f.id,f.current_rev)=(r.learner_id,r.fact_id,r.rev)
     WHERE f.learner_id=$1 AND f.type=ANY($2::text[])
       AND ((r.author='learner' AND f.changed_tick>$3::bigint) OR (f.type=$4 AND r.data#>>'{evidence_refs,0,id}'=$5))
-    LIMIT 1`, [tx.learner, [claimType, memoryAssertionType, 'learner.preference'], tick, claimType, sourceId]);
+    LIMIT 1`,
+    [tx.learner, [claimType, memoryAssertionType, 'learner.preference'], tick, claimType, sourceId],
+  );
   return Boolean(rowCount);
 }
 
-export function openUnderstandingExtraction(
-  db: Db, companion: LoadedModule, transport: UnderstandingTransport | undefined,
-) {
+export function openUnderstandingExtraction(db: Db, companion: LoadedModule, transport: UnderstandingTransport | undefined) {
   if (!transport) return undefined;
   if (!transport.route.trim() || transport.cost !== 0 || typeof transport.sample !== 'function') {
     throw new Error('个性化抽取只接受已授权的零成本模型传输。');
@@ -320,7 +479,12 @@ export function openUnderstandingExtraction(
       if (!source || (await learnerGovernedSince(tx, source.born, source.ref.id))) return null;
       const prior = source.quoteOnly ? [] : await existingUnderstandings(tx, source.ref.id, maySend);
       const target = prior.map(e => ({
-        id: e.ref.id, kind: e.data.kind, text: e.data.text, scope: e.data.scope, ttl: e.data.ttl, directions: e.directions,
+        id: e.ref.id,
+        kind: e.data.kind,
+        text: e.data.text,
+        scope: e.data.scope,
+        ttl: e.data.ttl,
+        directions: e.directions,
       }));
       const input = JSON.stringify({
         source: { ref: source.ref, kind: source.kind, fragments: source.fragments },
@@ -338,7 +502,11 @@ export function openUnderstandingExtraction(
     }
     const matches = async (tx: ReadTransaction) => {
       const cur = await prepare(tx);
-      if (cur?.input !== prepared.input || cur.source.basisDigest !== prepared.source.basisDigest || JSON.stringify(cur.prior) !== JSON.stringify(prepared.prior)) {
+      if (
+        cur?.input !== prepared.input ||
+        cur.source.basisDigest !== prepared.source.basisDigest ||
+        JSON.stringify(cur.prior) !== JSON.stringify(prepared.prior)
+      ) {
         throw new ClaimInputError('抽取活动或既有理解已变更。');
       }
     };
@@ -349,25 +517,35 @@ export function openUnderstandingExtraction(
       const effect = await runEffect(
         db,
         {
-          ...scope, ownerKind: 'derivation', ownerId: todoId, stepKey: 'extraction-v1',
-          label: 'model:' + route, input: { instructions, input, ...(source.basisDigest ? { basis: source.basisDigest } : {}) },
+          ...scope,
+          ownerKind: 'derivation',
+          ownerId: todoId,
+          stepKey: 'extraction-v1',
+          label: 'model:' + route,
+          input: { instructions, input, ...(source.basisDigest ? { basis: source.basisDigest } : {}) },
         },
-        (effId, checkDispatch) => host.startLockedEffect(async tx => {
-          await checkDispatch(tx);
-          await matches(tx);
-          const response = transport.sample({ instructions, input, providerEffectId: effId });
-          void response.catch(() => {});
-          return response;
-        }, async response => readOutput(await response)),
+        (effId, checkDispatch) =>
+          host.startLockedEffect(
+            async tx => {
+              await checkDispatch(tx);
+              await matches(tx);
+              const response = transport.sample({ instructions, input, providerEffectId: effId });
+              void response.catch(() => {});
+              return response;
+            },
+            async response => readOutput(await response),
+          ),
         matches,
       );
       if (effect.kind !== 'done') {
         await failTodoWork(ref, todoId);
         return;
       }
-      const parsed = readOutput(JSON.stringify({
-        entries: (effect.result as ReturnType<typeof extractUnderstandings>).map(({ target, data }) => ({ target, ...data })),
-      }));
+      const parsed = readOutput(
+        JSON.stringify({
+          entries: (effect.result as ReturnType<typeof extractUnderstandings>).map(({ target, data }) => ({ target, ...data })),
+        }),
+      );
       if (!parsed.length) {
         await cancelTodoWork(ref, todoId);
         return;
@@ -375,10 +553,16 @@ export function openUnderstandingExtraction(
       const command = commandId(stableId('publish-understanding-v1', todoId));
       const entries = parsed.map(({ target, data }, idx) => {
         const previous = target && prior.find(e => e.ref.id === target);
-        const id = factId(target ?? stableId(
-          'extracted-understanding-v1', source.ref.id, String(source.ref.rev),
-          ...(todo.spec.sourceFactRev.anchor ? [todo.spec.sourceFactRev.anchor] : []), String(idx),
-        ));
+        const id = factId(
+          target ??
+            stableId(
+              'extracted-understanding-v1',
+              source.ref.id,
+              String(source.ref.rev),
+              ...(todo.spec.sourceFactRev.anchor ? [todo.spec.sourceFactRev.anchor] : []),
+              String(idx),
+            ),
+        );
         return {
           id,
           prior: previous ? previous.ref : null,
@@ -388,7 +572,9 @@ export function openUnderstandingExtraction(
             sticky: false,
             evidence_refs: [
               ...(previous ? previous.data.evidence_refs : []),
-              ...data.evidence_refs.map(r => (source.basisDigest ? { ...r, basis_digest: source.basisDigest, ...questionOrigin(source, r.anchor, route) } : r)),
+              ...data.evidence_refs.map(r =>
+                source.basisDigest ? { ...r, basis_digest: source.basisDigest, ...questionOrigin(source, r.anchor, route) } : r,
+              ),
             ],
             undo_token: previous ? previous.data.undo_token : factId(claimUndoToken(command, id)),
           },
@@ -401,7 +587,8 @@ export function openUnderstandingExtraction(
             const current = await readTodo(tx, todoId);
             const citations = entries.flatMap(e => e.data.evidence_refs);
             if (
-              current?.revision !== todo.revision || !(await readReadyWork(tx, ref)) ||
+              current?.revision !== todo.revision ||
+              !(await readReadyWork(tx, ref)) ||
               !(await settingsCurrent(tx, todo.spec.settingsRevision)) ||
               !(await eligibleExtraction(tx, todo.spec, maySend, 0, researchPurpose)) ||
               (await openUnderstandingCitations(tx, citations, researchPurpose, maySend)).length !== citations.length ||
@@ -414,19 +601,30 @@ export function openUnderstandingExtraction(
         }),
         undefined,
         {
-          bindCommandRead: (tx, _, base) => bindLinkedCitationRead(base, async citation => {
-            if (citation.question_evidence && citation.question_evidence.recipient !== route) return undefined;
-            if (!(await openUnderstandingCitations(tx, [citation], researchPurpose, maySend)).length) return undefined;
-            return { teaching: !!(await openUnderstandingCitations(tx, [citation], 'teaching', maySend)).length };
-          }),
+          bindCommandRead: (tx, _, base) =>
+            bindLinkedCitationRead(base, async citation => {
+              if (citation.question_evidence && citation.question_evidence.recipient !== route) return undefined;
+              if (!(await openUnderstandingCitations(tx, [citation], researchPurpose, maySend)).length) return undefined;
+              return { teaching: !!(await openUnderstandingCitations(tx, [citation], 'teaching', maySend)).length };
+            }),
         },
       )({
-        ...scope, id: command, type: publishUnderstandingCommand, actor: 'companion', purpose: researchPurpose,
+        ...scope,
+        id: command,
+        type: publishUnderstandingCommand,
+        actor: 'companion',
+        purpose: researchPurpose,
         input: { entries: entries as unknown as Json },
       });
       await finishWork(db, ref);
     } catch (error) {
-      if (!(error instanceof ClaimInputError || isFactUnavailable(error) || (error instanceof Error && error.message === 'Effect identity already used with different input'))) {
+      if (
+        !(
+          error instanceof ClaimInputError ||
+          isFactUnavailable(error) ||
+          (error instanceof Error && error.message === 'Effect identity already used with different input')
+        )
+      ) {
         throw error;
       }
       await cancelTodoWork(ref, todoId);

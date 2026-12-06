@@ -63,7 +63,8 @@ const templates = {
   "exports": {
     ".": "./module.ts",
     "./facts/*": "./facts/*.ts",
-    "./slots/*": "./slots/*.ts"
+    "./slots/*": "./slots/*.ts",
+    "./views/*": "./views/*.ts"
   },
   "dependencies": {
     "@mangekyo/kernel": "workspace:*"

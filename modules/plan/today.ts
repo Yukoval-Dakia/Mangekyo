@@ -20,15 +20,30 @@ type CandidateUncertainty =
   | { readonly kind: 'unknown'; readonly reason: string; readonly needed: string };
 
 export type PlanCandidate = {
-  id: string; title: string; topic: string; kind: 'review' | 'probe' | 'counterexample' | 'exam' | 'recovery' | 'lesson';
-  minutes: number; durationBasis: string; input: 'tap' | 'voice' | 'write';
+  id: string;
+  title: string;
+  topic: string;
+  kind: 'review' | 'probe' | 'counterexample' | 'exam' | 'recovery' | 'lesson';
+  minutes: number;
+  durationBasis: string;
+  input: 'tap' | 'voice' | 'write';
   open: { kind: 'activity' | 'pack' | 'material' | 'vocab'; id: string; rev: number } | null;
-  reason: string; evidence: readonly string[]; delayImpact: string;
-  goalId?: string; retention?: number; information?: number; uncertainty?: CandidateUncertainty;
-  excludedFromProbePool?: boolean; highConfidenceWrong?: boolean; refused?: boolean;
-  state?: 'in-progress' | 'completed'; date?: string; draftRef?: string;
+  reason: string;
+  evidence: readonly string[];
+  delayImpact: string;
+  goalId?: string;
+  retention?: number;
+  information?: number;
+  uncertainty?: CandidateUncertainty;
+  excludedFromProbePool?: boolean;
+  highConfidenceWrong?: boolean;
+  refused?: boolean;
+  state?: 'in-progress' | 'completed';
+  date?: string;
+  draftRef?: string;
   returnProbeResult?: 'correct' | 'incorrect' | 'unknown';
-  pendingCorrection?: PendingCorrectionSummary; freshMaterial?: FreshMaterialSummary;
+  pendingCorrection?: PendingCorrectionSummary;
+  freshMaterial?: FreshMaterialSummary;
   examPrep?: { kind: 'archetype'; coveredQuestionCount: number } | { kind: 'first-aid' | 'timed' };
   linkedQuestionCount?: number;
 };
@@ -36,13 +51,24 @@ export type PlanCandidate = {
 const durationMinutes = { '3min': 3, '5min': 5, '15min': 15, '30min+': 30, '45min+': 45 } as const;
 export type TodayDuration = keyof typeof durationMinutes;
 export type TodayInput = {
-  now: string; timeZone: string; constraints: CanonicalEvidenceSliceV1['constraints']; candidates: readonly PlanCandidate[];
-  goal?: { id: string; text: string | null; status: GoalStatus }; rules?: readonly PlanRule[]; lastOpenedAt?: string;
-  mode?: 'one-hand' | 'voice' | 'any'; duration?: TodayDuration; reducedPressure?: boolean;
-  contentOrder?: readonly string[]; includeBuiltinPacks?: boolean;
-  frozenExamForecast?: FrozenExamForecast; examScore?: ExamScoreObservation;
+  now: string;
+  timeZone: string;
+  constraints: CanonicalEvidenceSliceV1['constraints'];
+  candidates: readonly PlanCandidate[];
+  goal?: { id: string; text: string | null; status: GoalStatus };
+  rules?: readonly PlanRule[];
+  lastOpenedAt?: string;
+  mode?: 'one-hand' | 'voice' | 'any';
+  duration?: TodayDuration;
+  reducedPressure?: boolean;
+  contentOrder?: readonly string[];
+  includeBuiltinPacks?: boolean;
+  frozenExamForecast?: FrozenExamForecast;
+  examScore?: ExamScoreObservation;
   lastCompletedByTrack?: Readonly<Partial<Record<CurriculumTrack, string>>>;
-  explicitProbeOptIn?: boolean; c5Signals?: TodayC5Signals; roamMode?: boolean;
+  explicitProbeOptIn?: boolean;
+  c5Signals?: TodayC5Signals;
+  roamMode?: boolean;
 };
 
 export function applyCandidateInformation(
@@ -70,14 +96,29 @@ export function todayDuration(value: string | null): { duration?: TodayDuration 
 const days = (first: string, last: string) => (Date.parse(last) - Date.parse(first)) / DAY_MS;
 
 function localClock(at: string, zone: string) {
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(instant(at)));
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: zone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(instant(at)));
   const get = (type: Intl.DateTimeFormatPartTypes) => parts.find(p => p.type === type)!.value;
   return { day: `${get('year')}-${get('month')}-${get('day')}`, minute: Number(get('hour')) * 60 + Number(get('minute')) };
 }
 
-export function sessionRule(now: string, timeZone: string, minutes: number, condition: 'time' | 'tired' | 'anxious', sessionEnd?: string): PlanRule {
+export function sessionRule(
+  now: string,
+  timeZone: string,
+  minutes: number,
+  condition: 'time' | 'tired' | 'anxious',
+  sessionEnd?: string,
+): PlanRule {
   const day = localClock(now, timeZone).day;
-  let low = Date.parse(now), high = low + 2 * DAY_MS;
+  let low = Date.parse(now),
+    high = low + 2 * DAY_MS;
   while (high - low > 1) {
     const mid = Math.floor((low + high) / 2);
     if (localClock(new Date(mid).toISOString(), timeZone).day === day) low = mid;
@@ -107,7 +148,8 @@ function examPolicy(rules: readonly PlanRule[], day: string) {
   const exams = rules.filter((r): r is Extract<PlanRule, { kind: 'exam' }> => r.kind === 'exam');
   const next = exams.filter(e => e.date >= day).sort((a, b) => a.date.localeCompare(b.date))[0];
   const previous = exams.filter(e => e.date < day).sort((a, b) => b.date.localeCompare(a.date))[0];
-  const automatic: Campaign = next && days(day, next.date) <= 7 ? 'sprint' : previous && days(previous.date, day) <= 2 ? 'recovery' : 'steady';
+  const automatic: Campaign =
+    next && days(day, next.date) <= 7 ? 'sprint' : previous && days(previous.date, day) <= 2 ? 'recovery' : 'steady';
   const campaign = rules.findLast((r): r is Extract<PlanRule, { kind: 'campaign' }> => r.kind === 'campaign')?.campaign ?? automatic;
   return { exam: campaign === 'recovery' ? (next?.date === day ? next : previous) : next, campaign };
 }
@@ -116,7 +158,10 @@ function sprintPriority(c: PlanCandidate, inScope: boolean, scopeKnown: boolean)
   if (scopeKnown && !inScope) return null;
   const prep = c.examPrep;
   if (prep?.kind === 'archetype' && prep.coveredQuestionCount > 1) {
-    return { boost: 55 + 5 * Math.min(prep.coveredQuestionCount, 12), reason: `高频母题，已有 ${prep.coveredQuestionCount} 道原卷题关联。` };
+    return {
+      boost: 55 + 5 * Math.min(prep.coveredQuestionCount, 12),
+      reason: `高频母题，已有 ${prep.coveredQuestionCount} 道原卷题关联。`,
+    };
   }
   if (prep?.kind === 'first-aid' && c.minutes <= 3) return { boost: 70, reason: '可在三分钟内重看已备好的急救卡。' };
   if (prep?.kind === 'timed') return { boost: 55, reason: '考前做一次已备好的限时模拟。' };
@@ -142,10 +187,13 @@ function witnessedProbeResults(completed: readonly PlanCandidate[]) {
 }
 
 function computeTrackBudgets(
-  recipe: SubjectTrackRecipe, day: string, pendingProtected: readonly PlanCandidate[],
+  recipe: SubjectTrackRecipe,
+  day: string,
+  pendingProtected: readonly PlanCandidate[],
   lastCompletedByTrack?: Readonly<Partial<Record<CurriculumTrack, string>>>,
 ) {
-  const caps = zeroTracks(), floors = zeroTracks();
+  const caps = zeroTracks(),
+    floors = zeroTracks();
   const cooldownDays = new Map<CurriculumTrack, number>();
   for (const rule of recipe.tracks) {
     if (!rule.enabled || rule.maxMinutes <= 0) continue;
@@ -153,7 +201,10 @@ function computeTrackBudgets(
     const lastDay = lastCompletedByTrack?.[rule.track];
     if (rule.revisitDays > 1 && lastDay && /^\d{4}-\d{2}-\d{2}$/.test(lastDay)) {
       const elapsed = days(lastDay, day);
-      if (elapsed >= 0 && elapsed < rule.revisitDays) { cooldownDays.set(rule.track, rule.revisitDays); continue; }
+      if (elapsed >= 0 && elapsed < rule.revisitDays) {
+        cooldownDays.set(rule.track, rule.revisitDays);
+        continue;
+      }
     }
     if (rule.minMinutes && rule.minMinutes > 0) floors[rule.track] = Math.min(rule.maxMinutes, rule.minMinutes);
   }
@@ -166,13 +217,25 @@ function computeTrackBudgets(
 }
 
 function bundle(
-  pool: Ranked[], minutes: number, limit: number, windows: number[],
-  trackCaps?: Readonly<TrackRecord>, trackFloors?: Readonly<TrackRecord>, preferredIds?: ReadonlySet<string>,
+  pool: Ranked[],
+  minutes: number,
+  limit: number,
+  windows: number[],
+  trackCaps?: Readonly<TrackRecord>,
+  trackFloors?: Readonly<TrackRecord>,
+  preferredIds?: ReadonlySet<string>,
 ) {
   function fits(items: Ranked[], free: number[]): boolean {
     const [item, ...rest] = items;
     if (!item) return true;
-    return free.some((size, i) => size >= item.candidate.minutes && fits(rest, free.map((v, idx) => (idx === i ? v - item.candidate.minutes : v))));
+    return free.some(
+      (size, i) =>
+        size >= item.candidate.minutes &&
+        fits(
+          rest,
+          free.map((v, idx) => (idx === i ? v - item.candidate.minutes : v)),
+        ),
+    );
   }
   if (limit === 0 || !pool.length) return [];
   const groups = new Map<string, Ranked[]>();
@@ -196,7 +259,13 @@ function bundle(
           nextByTrack = { ...held.byTrack, [t]: used };
         }
         const items = [...held.items, item];
-        const baseKey = windows.length === 1 ? `${items.length}/${total}` : items.map(i => i.candidate.minutes).sort((a, b) => a - b).join(',');
+        const baseKey =
+          windows.length === 1
+            ? `${items.length}/${total}`
+            : items
+                .map(i => i.candidate.minutes)
+                .sort((a, b) => a - b)
+                .join(',');
         const key = trackCaps ? `${baseKey}|${ALL_CURRICULUM_TRACKS.map(t => nextByTrack[t]).join(',')}` : baseKey;
         const score = held.score + item.score;
         if (score <= (next.get(key)?.score ?? -Infinity) || !fits(items, windows)) continue;
@@ -209,7 +278,8 @@ function bundle(
   const rankState = (s: { score: number; items: Ranked[]; byTrack: TrackRecord }) => {
     const pref = preferredIds?.size ? s.items.filter(i => preferredIds.has(i.candidate.id)).length : 0;
     if (!hasFloors || !trackFloors) return [pref, 0, 0, s.score] as const;
-    let floorsMet = 0, floorMins = 0;
+    let floorsMet = 0,
+      floorMins = 0;
     for (const t of ALL_CURRICULUM_TRACKS) {
       const need = trackFloors[t];
       if (need > 0) {
@@ -219,11 +289,14 @@ function bundle(
     }
     return [pref, floorsMet, floorMins, s.score] as const;
   };
-  return [...states.values()].reduce((best, s) => {
-    const a = rankState(s), b = rankState(best);
-    for (let i = 0; i < 4; i++) if (a[i] !== b[i]) return a[i]! > b[i]! ? s : best;
-    return best;
-  }).items.sort((a, b) => b.score - a.score);
+  return [...states.values()]
+    .reduce((best, s) => {
+      const a = rankState(s),
+        b = rankState(best);
+      for (let i = 0; i < 4; i++) if (a[i] !== b[i]) return a[i]! > b[i]! ? s : best;
+      return best;
+    })
+    .items.sort((a, b) => b.score - a.score);
 }
 
 export function planToday(input: TodayInput) {
@@ -233,7 +306,8 @@ export function planToday(input: TodayInput) {
   for (const c of input.candidates) {
     if (catalog.has(c.id)) throw new Error('活动身份重复。');
     integer(c.minutes, 1, 1440);
-    for (const p of [c.retention, c.information]) if (p !== undefined && (!Number.isFinite(p) || p < 0 || p > 1)) throw new Error('预测或信息量超出范围。');
+    for (const p of [c.retention, c.information])
+      if (p !== undefined && (!Number.isFinite(p) || p < 0 || p > 1)) throw new Error('预测或信息量超出范围。');
     if (c.examPrep?.kind === 'archetype') integer(c.examPrep.coveredQuestionCount, 1, Number.MAX_SAFE_INTEGER);
     if (c.pendingCorrection !== undefined) pendingCorrectionSummary(c.pendingCorrection);
     if (c.freshMaterial !== undefined) freshMaterialSummary(c.freshMaterial);
@@ -247,7 +321,10 @@ export function planToday(input: TodayInput) {
   const { exam, campaign } = examPolicy(rules, day);
   const returning = !taper && Boolean(input.lastOpenedAt) && days(localClock(input.lastOpenedAt!, input.timeZone).day, day) >= 7;
   const windows = availableWindows(rules, day, minute);
-  const sessions = rules.filter((r): r is Extract<PlanRule, { kind: 'session' }> => r.kind === 'session' && r.date === day && Date.parse(r.expiresAt) > Date.parse(input.now));
+  const sessions = rules.filter(
+    (r): r is Extract<PlanRule, { kind: 'session' }> =>
+      r.kind === 'session' && r.date === day && Date.parse(r.expiresAt) > Date.parse(input.now),
+  );
   const resting = rules.some(r => (r.kind === 'rest' || r.kind === 'exception') && r.date === day);
   const stormActive = activeStormRule(rules, day) !== null;
   const roamActive = input.roamMode === true || rules.some(r => r.kind === 'roam' && r.date === day);
@@ -257,31 +334,47 @@ export function planToday(input: TodayInput) {
   const presetMinutes = duration === undefined ? null : durationMinutes[duration];
   const presetCap = duration?.endsWith('+') ? null : presetMinutes;
   const hasTimeRule = sessions.length > 0 || rules.some(r => r.kind === 'window') || resting || stormActive || activeRecipe !== null;
-  const assumedMinutes = input.constraints.budget_min === null && !hasTimeRule && presetCap === null ? presetMinutes ?? 15 : null;
-  const budgetBasis = stormActive ? '已开启校内突发保护：课外加餐预算归零，仅保留恢复项。'
-    : input.constraints.budget_min !== null ? '本人时间预算'
-    : assumedMinutes !== null ? `先排 ${assumedMinutes} 分钟` : '可用时间取本次模式、时段和本人约束。';
+  const assumedMinutes = input.constraints.budget_min === null && !hasTimeRule && presetCap === null ? (presetMinutes ?? 15) : null;
+  const budgetBasis = stormActive
+    ? '已开启校内突发保护：课外加餐预算归零，仅保留恢复项。'
+    : input.constraints.budget_min !== null
+      ? '本人时间预算'
+      : assumedMinutes !== null
+        ? `先排 ${assumedMinutes} 分钟`
+        : '可用时间取本次模式、时段和本人约束。';
   const budgetMinutes = Math.min(
     integer(input.constraints.budget_min ?? assumedMinutes ?? 1440, 0, 1440),
-    ...sessions.map(s => s.minutes), windows.reduce((a, b) => a + b, 0),
-    presetCap ?? 1440, activeRecipe ? activeRecipe.totalBudgetMinutes : 1440, resting || stormActive ? 0 : 1440,
+    ...sessions.map(s => s.minutes),
+    windows.reduce((a, b) => a + b, 0),
+    presetCap ?? 1440,
+    activeRecipe ? activeRecipe.totalBudgetMinutes : 1440,
+    resting || stormActive ? 0 : 1440,
   );
 
-  const upcomingSchoolwork = rules.filter((r): r is Extract<PlanRule, { kind: 'schoolwork' }> => r.kind === 'schoolwork' && days(day, r.date) >= 0 && days(day, r.date) <= 7);
+  const upcomingSchoolwork = rules.filter(
+    (r): r is Extract<PlanRule, { kind: 'schoolwork' }> => r.kind === 'schoolwork' && days(day, r.date) >= 0 && days(day, r.date) <= 7,
+  );
   const homework = taper?.practice === 'none' ? [] : upcomingSchoolwork.filter(r => r.date === day);
   const schoolMinutes = homework.reduce((sum, r) => sum + r.minutes, 0);
 
   const locked = new Set(input.constraints.locks);
-  const otherDayLocks = new Set<string>(), deferred = new Set<string>(), preferred = new Set<string>();
+  const otherDayLocks = new Set<string>(),
+    deferred = new Set<string>(),
+    preferred = new Set<string>();
   const conflicts: { constraints: string[]; options: string[] }[] = [];
   for (const r of rules) {
     if (r.kind === 'lock' && !r.warmup) (r.date === day ? locked : otherDayLocks).add(r.activityId);
     if (r.kind === 'defer' && day < r.until) deferred.add(r.activityId);
-    if (r.kind === 'replace' && r.date === day) { deferred.add(r.activityId); preferred.add(r.replacementId); }
+    if (r.kind === 'replace' && r.date === day) {
+      deferred.add(r.activityId);
+      preferred.add(r.replacementId);
+    }
   }
   const activeGoal = input.goal?.status === 'active' && input.goal.text ? input.goal.id : null;
   const deadlines = input.constraints.deadlines.map(d => ({ ...d, day: localClock(d.at, input.timeZone).day }));
-  const protectedItems = [...catalog.values()].filter(c => locked.has(c.id) || c.state === 'in-progress' || (c.state === 'completed' && c.date === day));
+  const protectedItems = [...catalog.values()].filter(
+    c => locked.has(c.id) || c.state === 'in-progress' || (c.state === 'completed' && c.date === day),
+  );
   const protectedIds = new Set(protectedItems.map(c => c.id));
   const returnPlanning = returning && campaign !== 'recovery';
   const completedProbes = returnPlanning ? protectedItems.filter(c => c.state === 'completed' && c.date === day && isReturnProbe(c)) : [];
@@ -291,9 +384,12 @@ export function planToday(input: TodayInput) {
   const probeResults = returnPlanning && !probing ? witnessedProbeResults(completedProbes) : null;
 
   for (const r of rules) if (r.kind === 'replace' && r.date === day && protectedIds.has(r.activityId)) preferred.delete(r.replacementId);
-  for (const id of locked) if (!catalog.get(id)?.open) conflicts.push({ constraints: [id, '锁定材料当前不可打开'], options: ['保留锁定', '检查活动授权或材料'] });
+  for (const id of locked)
+    if (!catalog.get(id)?.open) conflicts.push({ constraints: [id, '锁定材料当前不可打开'], options: ['保留锁定', '检查活动授权或材料'] });
   const isDeferred = (id: string) => deferred.has(id) || deferred.has(id.replace(/@\d+$/, ''));
-  for (const item of protectedItems) if (isDeferred(item.id)) conflicts.push({ constraints: [item.id, '推迟或替换与保护状态冲突'], options: ['保留现场', '调整未开始的建议'] });
+  for (const item of protectedItems)
+    if (isDeferred(item.id))
+      conflicts.push({ constraints: [item.id, '推迟或替换与保护状态冲突'], options: ['保留现场', '调整未开始的建议'] });
 
   const pendingProtected = protectedItems.filter(c => c.state !== 'completed').sort((a, b) => b.minutes - a.minutes);
   let reserved = pendingProtected.reduce((sum, c) => sum + c.minutes, 0);
@@ -304,7 +400,8 @@ export function planToday(input: TodayInput) {
     if (idx >= 0) freeWindows[idx] = freeWindows[idx]! - item.minutes;
     else {
       freeWindows.length = 0;
-      if (reserved + schoolMinutes <= budgetMinutes) conflicts.push({ constraints: [item.id, '连续时段不足'], options: ['保留原安排', '调整可用时段'] });
+      if (reserved + schoolMinutes <= budgetMinutes)
+        conflicts.push({ constraints: [item.id, '连续时段不足'], options: ['保留原安排', '调整可用时段'] });
       break;
     }
   }
@@ -312,11 +409,22 @@ export function planToday(input: TodayInput) {
   const unresolvedLock = [...locked].some(id => !catalog.has(id));
   const anchor = requestedWarmup ? catalog.get(requestedWarmup) : undefined;
   let warmup: string | null = null;
-  if (anchor?.open && !anchor.state && !isDeferred(anchor.id) && (!anchor.goalId || anchor.goalId === activeGoal) &&
-      !unresolvedLock && freeWindows.length > 0 && budgetMinutes >= reserved + schoolMinutes && budgetMinutes > 0) {
+  if (
+    anchor?.open &&
+    !anchor.state &&
+    !isDeferred(anchor.id) &&
+    (!anchor.goalId || anchor.goalId === activeGoal) &&
+    !unresolvedLock &&
+    freeWindows.length > 0 &&
+    budgetMinutes >= reserved + schoolMinutes &&
+    budgetMinutes > 0
+  ) {
     const heldIdx = protectedItems.findIndex(i => i.id === anchor.id);
     const winIdx = freeWindows.findIndex(m => m >= anchor.minutes);
-    if (heldIdx >= 0 || ((!taper || permitsExamTaperSuggestion(taper, anchor)) && winIdx >= 0 && reserved + schoolMinutes + anchor.minutes <= budgetMinutes)) {
+    if (
+      heldIdx >= 0 ||
+      ((!taper || permitsExamTaperSuggestion(taper, anchor)) && winIdx >= 0 && reserved + schoolMinutes + anchor.minutes <= budgetMinutes)
+    ) {
       if (heldIdx >= 0) protectedItems.splice(heldIdx, 1);
       else {
         freeWindows[winIdx] = freeWindows[winIdx]! - anchor.minutes;
@@ -337,7 +445,11 @@ export function planToday(input: TodayInput) {
   const trackBudgets = enforceTracks ? computeTrackBudgets(activeRecipe, day, pendingProtected, input.lastCompletedByTrack) : null;
   if (reserved + schoolMinutes > budgetMinutes) {
     conflicts.push({
-      constraints: [...protectedItems.filter(c => c.state !== 'completed').map(c => c.id), ...homework.map(h => `${h.topic}作业 ${h.minutes} 分钟`), `可用 ${budgetMinutes} 分钟`],
+      constraints: [
+        ...protectedItems.filter(c => c.state !== 'completed').map(c => c.id),
+        ...homework.map(h => `${h.topic}作业 ${h.minutes} 分钟`),
+        `可用 ${budgetMinutes} 分钟`,
+      ],
       options: ['保留已有安排并休息', '由本人调整可用时段或锁定项'],
     });
   }
@@ -346,8 +458,19 @@ export function planToday(input: TodayInput) {
   const tradeoffs: { activityId: string; reason: string }[] = [];
   const actions = ['defer', 'replace', 'rest', 'lock'] as const;
   for (const c of [...catalog.values()].sort((a, b) => a.id.localeCompare(b.id))) {
-    if ((taper && !permitsExamTaperSuggestion(taper, c)) || !c.open || c.refused || c.excludedFromProbePool || !c.evidence.length ||
-        c.state || locked.has(c.id) || otherDayLocks.has(c.id) || isDeferred(c.id) || (c.goalId && c.goalId !== activeGoal)) continue;
+    if (
+      (taper && !permitsExamTaperSuggestion(taper, c)) ||
+      !c.open ||
+      c.refused ||
+      c.excludedFromProbePool ||
+      !c.evidence.length ||
+      c.state ||
+      locked.has(c.id) ||
+      otherDayLocks.has(c.id) ||
+      isDeferred(c.id) ||
+      (c.goalId && c.goalId !== activeGoal)
+    )
+      continue;
     if ((input.mode === 'one-hand' && c.input !== 'tap') || (input.mode === 'voice' && c.input !== 'voice')) continue;
     if (duration?.endsWith('+') && c.minutes < durationMinutes[duration]) continue;
     if (!taper && (campaign === 'recovery') !== (c.kind === 'recovery')) continue;
@@ -360,9 +483,18 @@ export function planToday(input: TodayInput) {
     const info = c.information ?? (c.retention === undefined ? 0 : 4 * c.retention * (1 - c.retention));
     const why = [c.reason];
     let score = 20 + 30 * info + (1 - (c.retention ?? 1)) * 12;
-    const add = (delta: number, note?: string) => { score += delta; if (note) why.push(note); };
+    const add = (delta: number, note?: string) => {
+      score += delta;
+      if (note) why.push(note);
+    };
 
-    if (info > 0) add(0, c.uncertainty?.kind === 'unknown' && c.uncertainty.reason === 'missing-independent-scored-evidence' ? `「${c.topic}」在这类题上的表现仍未知，可以先摸底。` : `本次辨别可补充对「${c.topic}」的判断。`);
+    if (info > 0)
+      add(
+        0,
+        c.uncertainty?.kind === 'unknown' && c.uncertainty.reason === 'missing-independent-scored-evidence'
+          ? `「${c.topic}」在这类题上的表现仍未知，可以先摸底。`
+          : `本次辨别可补充对「${c.topic}」的判断。`,
+      );
     if (c.highConfidenceWrong && c.kind === 'counterexample') add(45, '高信心错答后先做最小反例。');
     if (probing) add(70 * info, '长假后先摸底，再按结果重排。');
     const probe = probeResults?.get(c.topic);
@@ -374,7 +506,10 @@ export function planToday(input: TodayInput) {
     if (c.freshMaterial) {
       const redPen = (c.freshMaterial.redPenErrorCount ?? 0) > 0;
       const recency = Math.max(0, 1 - Math.max(0, days(c.freshMaterial.savedAt, input.now)) / freshMaterialWindowDays);
-      add((redPen ? 26 : 20) + recency, redPen ? '刚交入的原件带有错题标记，优先从这里切入复盘。' : '刚交入的真实材料尚未衍生练习或对话，优先从这里接着学。');
+      add(
+        (redPen ? 26 : 20) + recency,
+        redPen ? '刚交入的原件带有错题标记，优先从这里切入复盘。' : '刚交入的真实材料尚未衍生练习或对话，优先从这里接着学。',
+      );
     }
     if (c.goalId) add(12, '对应当前学习目标。');
     const school = upcomingSchoolwork.filter(h => h.topic === c.topic).sort((a, b) => a.date.localeCompare(b.date))[0];
@@ -392,7 +527,8 @@ export function planToday(input: TodayInput) {
       if (priority) add(priority.boost, priority.reason);
     }
     if (campaign === 'recovery') why.push('考后只安排已有复盘，最多一项、十分钟，可直接休息。');
-    if (deadlines.some(d => [c.id, c.goalId, c.topic].includes(d.ref) && days(day, d.day) >= 0 && days(day, d.day) <= 7)) add(18, '对应期限在七天内。');
+    if (deadlines.some(d => [c.id, c.goalId, c.topic].includes(d.ref) && days(day, d.day) >= 0 && days(day, d.day) <= 7))
+      add(18, '对应期限在七天内。');
     if (sessions.some(s => s.condition !== 'time') && c.minutes <= 5) add(15, '当前时段选择短活动。');
     if (roamActive) {
       if (c.open.kind === 'material' || c.open.kind === 'vocab' || c.kind === 'lesson') add(28, '今天只听不考：优先轻松阅读与听学。');
@@ -400,7 +536,11 @@ export function planToday(input: TodayInput) {
     }
     if (input.c5Signals) {
       const pref = input.c5Signals.preferredFormat;
-      if ((pref === 'audio' && (c.input === 'voice' || c.open.kind === 'vocab')) || (pref === 'reading' && (c.open.kind === 'material' || c.kind === 'lesson')) || (pref === 'practice' && (c.kind === 'review' || c.kind === 'counterexample'))) {
+      if (
+        (pref === 'audio' && (c.input === 'voice' || c.open.kind === 'vocab')) ||
+        (pref === 'reading' && (c.open.kind === 'material' || c.kind === 'lesson')) ||
+        (pref === 'practice' && (c.kind === 'review' || c.kind === 'counterexample'))
+      ) {
         add(12, '贴合你的学习形式偏好。');
       }
       if (input.c5Signals.rubricTopics.some(t => c.topic.includes(t) || c.title.includes(t))) add(8, '对应当前考纲与评分重点。');
@@ -428,7 +568,11 @@ export function planToday(input: TodayInput) {
   const selected = bundle(
     reentryFirstDay ? (reentryShort.length ? reentryShort : reentryBase) : reentryBase,
     reentryFirstDay && reentryShort.length ? Math.min(8, remaining) : remaining,
-    limit, freeWindows, trackBudgets?.caps, trackBudgets?.floors, preferred,
+    limit,
+    freeWindows,
+    trackBudgets?.caps,
+    trackBudgets?.floors,
+    preferred,
   );
   for (const id of preferred) {
     if (!selected.some(i => i.candidate.id === id) && !protectedIds.has(id)) {
@@ -436,23 +580,54 @@ export function planToday(input: TodayInput) {
     }
   }
   const items = selected.map(({ candidate, why }) => ({ candidate, why, actions }));
-  const overview = returning ? {
-    retained: [...new Set(input.candidates.filter(c => (c.retention ?? 0) >= 0.7).map(c => c.topic))],
-    faded: [...new Set(input.candidates.filter(c => (c.retention ?? 1) < 0.5).map(c => c.topic))],
-    unknown: [...new Set(input.candidates.filter(c => c.retention === undefined).map(c => c.topic))],
-  } : null;
+  const overview = returning
+    ? {
+        retained: [...new Set(input.candidates.filter(c => (c.retention ?? 0) >= 0.7).map(c => c.topic))],
+        faded: [...new Set(input.candidates.filter(c => (c.retention ?? 1) < 0.5).map(c => c.topic))],
+        unknown: [...new Set(input.candidates.filter(c => c.retention === undefined).map(c => c.topic))],
+      }
+    : null;
   const forecast = examForecast(exam, input.frozenExamForecast, input.now);
   return {
-    day, campaign,
-    ...(taper ? { examTaper: { stage: taper.stage, date: taper.date, title: taper.title ?? null, ...examTaperReviewTopics(taper, input.candidates) } } : {}),
+    day,
+    campaign,
+    ...(taper
+      ? {
+          examTaper: {
+            stage: taper.stage,
+            date: taper.date,
+            title: taper.title ?? null,
+            ...examTaperReviewTopics(taper, input.candidates),
+          },
+        }
+      : {}),
     returning,
-    reentryConstraint: reentryFirstDay ? { active: true as const, maxExtraItems: 1, maxMinutes: Math.max(8, selected[0]?.candidate.minutes ?? 0), restOffered: true as const, suppressedOverdueCount: 0 } : null,
-    overview, forecast, scoreReview: campaign === 'recovery' ? reviewExamScore(exam, forecast, input.examScore, input.now) : null,
-    activeGoal, protectedItems, warmup,
-    items: input.reducedPressure ? [] : items, manualItems: input.reducedPressure ? items : [],
-    shortlist: feasible.map(({ candidate }) => candidate.id), tradeoffs,
-    actions: taper?.practice === 'none' ? [] : actions, resting,
-    budgetMinutes: taper?.practice === 'none' ? 0 : budgetMinutes, budgetBasis, assumedMinutes, schoolMinutes,
-    totalMinutes: reserved + (input.reducedPressure ? [] : items).reduce((n, i) => n + i.candidate.minutes, 0), conflicts,
+    reentryConstraint: reentryFirstDay
+      ? {
+          active: true as const,
+          maxExtraItems: 1,
+          maxMinutes: Math.max(8, selected[0]?.candidate.minutes ?? 0),
+          restOffered: true as const,
+          suppressedOverdueCount: 0,
+        }
+      : null,
+    overview,
+    forecast,
+    scoreReview: campaign === 'recovery' ? reviewExamScore(exam, forecast, input.examScore, input.now) : null,
+    activeGoal,
+    protectedItems,
+    warmup,
+    items: input.reducedPressure ? [] : items,
+    manualItems: input.reducedPressure ? items : [],
+    shortlist: feasible.map(({ candidate }) => candidate.id),
+    tradeoffs,
+    actions: taper?.practice === 'none' ? [] : actions,
+    resting,
+    budgetMinutes: taper?.practice === 'none' ? 0 : budgetMinutes,
+    budgetBasis,
+    assumedMinutes,
+    schoolMinutes,
+    totalMinutes: reserved + (input.reducedPressure ? [] : items).reduce((n, i) => n + i.candidate.minutes, 0),
+    conflicts,
   };
 }

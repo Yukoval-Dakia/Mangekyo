@@ -8,7 +8,13 @@ import './pulse.css';
 
 const WorkbookSurface = lazy(() => import('../workbook-v2').then(m => ({ default: m.WorkbookSurface })));
 type Selection = { blockId: string; conceptId: string };
-const Pulse = createContext<{ rows: PulseRows; requestFor: (key: string) => string; selected: Selection | null; toggle: (v: Selection | null) => void; openPaper: (id: string) => void } | null>(null);
+const Pulse = createContext<{
+  rows: PulseRows;
+  requestFor: (key: string) => string;
+  selected: Selection | null;
+  toggle: (v: Selection | null) => void;
+  openPaper: (id: string) => void;
+} | null>(null);
 
 export function TextbookPulse({ initial, read, children }: { initial: PulseRows; read: PulseReader; children: ReactNode }) {
   const visible = useVisibleDocument();
@@ -20,36 +26,68 @@ export function TextbookPulse({ initial, read, children }: { initial: PulseRows;
   const intents = useRef(new Map<string, string>());
 
   useLayoutEffect(() => {
-    const refreshPage = () => { select(null); setPaper(undefined); reload(n => n + 1); };
+    const refreshPage = () => {
+      select(null);
+      setPaper(undefined);
+      reload(n => n + 1);
+    };
     window.addEventListener('focus', refreshPage);
     window.addEventListener('pageshow', refreshPage);
-    return () => { window.removeEventListener('focus', refreshPage); window.removeEventListener('pageshow', refreshPage); };
+    return () => {
+      window.removeEventListener('focus', refreshPage);
+      window.removeEventListener('pageshow', refreshPage);
+    };
   }, []);
 
   useLayoutEffect(() => {
-    if (!visible) { leftPage.current = true; setRows(new Map()); select(null); setPaper(undefined); return; }
+    if (!visible) {
+      leftPage.current = true;
+      setRows(new Map());
+      select(null);
+      setPaper(undefined);
+      return;
+    }
     if (refresh === 0 && !leftPage.current) return;
     const ctrl = new AbortController();
     setRows(new Map());
-    void read(ctrl.signal).then(res => { if (!ctrl.signal.aborted) setRows(res); }).catch(() => {});
+    void read(ctrl.signal)
+      .then(res => {
+        if (!ctrl.signal.aborted) setRows(res);
+      })
+      .catch(() => {});
     return () => ctrl.abort();
   }, [visible, refresh, read]);
 
   const close = () => {
-    setPaper(undefined); select(null);
+    setPaper(undefined);
+    select(null);
     if (selected) document.getElementById('tb-' + selected.blockId)?.focus({ preventScroll: true });
     reload(n => n + 1);
   };
 
   return (
-    <Pulse.Provider value={{
-      rows, selected, toggle: v => { select(v); if (v) reload(n => n + 1); }, openPaper: setPaper,
-      requestFor: key => { const id = intents.current.get(key) ?? submissionId(); intents.current.set(key, id); return id; },
-    }}>
+    <Pulse.Provider
+      value={{
+        rows,
+        selected,
+        toggle: v => {
+          select(v);
+          if (v) reload(n => n + 1);
+        },
+        openPaper: setPaper,
+        requestFor: key => {
+          const id = intents.current.get(key) ?? submissionId();
+          intents.current.set(key, id);
+          return id;
+        },
+      }}
+    >
       {children}
       {paper && visible && (
         <DialogHost open onClose={close} title="原地测一题" variant="modal">
-          <Suspense fallback={<p role="status">正在打开试卷…</p>}><WorkbookSurface key={paper} paperId={paper} singleQuestionOnly /></Suspense>
+          <Suspense fallback={<p role="status">正在打开试卷…</p>}>
+            <WorkbookSurface key={paper} paperId={paper} singleQuestionOnly />
+          </Suspense>
         </DialogHost>
       )}
     </Pulse.Provider>
@@ -66,13 +104,42 @@ export function BlockPulseMarks({ blockId }: { blockId: string }) {
         const open = pulse.selected?.blockId === blockId && pulse.selected.conceptId === row.conceptId;
         return (
           <div key={row.conceptId} className="tb-pulse-mark">
-            <button type="button" aria-expanded={open} aria-label={`${row.conceptId} · ${labels[row.state]}`} onClick={() => pulse.toggle(open ? null : { blockId, conceptId: row.conceptId })}>
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-label={`${row.conceptId} · ${labels[row.state]}`}
+              onClick={() => pulse.toggle(open ? null : { blockId, conceptId: row.conceptId })}
+            >
               <span {...{ elementtiming: 'textbook-mastery-pulse' }}>{labels[row.state]}</span>
             </button>
             {open && (
-              <div className="tb-menu tb-pulse-popup" onKeyDown={e => { if (e.key === 'Escape') { pulse.toggle(null); document.getElementById('tb-' + blockId)?.focus(); } }}>
-                {row.candidate ? <Claim key={row.candidate.key} candidate={row.candidate} requestFor={pulse.requestFor} open={pulse.openPaper} /> : (
-                  <><small>还没有这节的练习</small><button type="button" onClick={() => { const href = document.getElementById('tb-' + blockId)?.querySelector<HTMLAnchorElement>('a[href^="/companion?record="]')?.getAttribute('href'); if (href) navigateSpa(href); }}>问同伴</button></>
+              <div
+                className="tb-menu tb-pulse-popup"
+                onKeyDown={e => {
+                  if (e.key === 'Escape') {
+                    pulse.toggle(null);
+                    document.getElementById('tb-' + blockId)?.focus();
+                  }
+                }}
+              >
+                {row.candidate ? (
+                  <Claim key={row.candidate.key} candidate={row.candidate} requestFor={pulse.requestFor} open={pulse.openPaper} />
+                ) : (
+                  <>
+                    <small>还没有这节的练习</small>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const href = document
+                          .getElementById('tb-' + blockId)
+                          ?.querySelector<HTMLAnchorElement>('a[href^="/companion?record="]')
+                          ?.getAttribute('href');
+                        if (href) navigateSpa(href);
+                      }}
+                    >
+                      问同伴
+                    </button>
+                  </>
                 )}
                 {row.history && <a href={row.history.href}>{row.history.kind === 'recent-error' ? '回看最近错题' : '回看旧稳题'}</a>}
               </div>
@@ -84,21 +151,44 @@ export function BlockPulseMarks({ blockId }: { blockId: string }) {
   );
 }
 
-function Claim({ candidate, open, requestFor }: { candidate: NonNullable<PulseConcept['candidate']>; open: (id: string) => void; requestFor: (key: string) => string }) {
+function Claim({
+  candidate,
+  open,
+  requestFor,
+}: {
+  candidate: NonNullable<PulseConcept['candidate']>;
+  open: (id: string) => void;
+  requestFor: (key: string) => string;
+}) {
   const pending = useRef(false);
   const live = useRef(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
-  useLayoutEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  useLayoutEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
   async function claim() {
     if (pending.current) return;
-    pending.current = true; setBusy(true); setError(false);
+    pending.current = true;
+    setBusy(true);
+    setError(false);
     try {
       const paper = await candidate.issue(requestFor(candidate.key));
       if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(paper.id)) throw new Error();
       if (live.current) open(paper.id);
-    } catch { if (live.current) setError(true); }
-    finally { pending.current = false; if (live.current) setBusy(false); }
+    } catch {
+      if (live.current) setError(true);
+    } finally {
+      pending.current = false;
+      if (live.current) setBusy(false);
+    }
   }
-  return <button type="button" disabled={busy} onClick={claim}>{busy ? '正在打开…' : error ? '题目暂时打不开 · 重试' : '练 1 题'}</button>;
+  return (
+    <button type="button" disabled={busy} onClick={claim}>
+      {busy ? '正在打开…' : error ? '题目暂时打不开 · 重试' : '练 1 题'}
+    </button>
+  );
 }

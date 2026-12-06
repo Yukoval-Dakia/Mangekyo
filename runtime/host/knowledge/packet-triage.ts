@@ -2,19 +2,32 @@ import { randomUUID } from 'node:crypto';
 import { defineModule, factId, stableId, type Db, type Json } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { assessExamSpecFreshness } from '../../../modules/content/exam-spec.ts';
-import { applyTriageUserOverrides, packetTriageFact, runPacketTriage, savePacketTriageCommand, type ErrataVerifierResult, type PacketQuestionItem, type PacketTriageInput } from '../../../modules/content/packet-triage.ts';
+import {
+  applyTriageUserOverrides,
+  packetTriageFact,
+  runPacketTriage,
+  savePacketTriageCommand,
+  type ErrataVerifierResult,
+  type PacketQuestionItem,
+  type PacketTriageInput,
+} from '../../../modules/content/packet-triage.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
 import { studioHost, ulidExact } from '../core/identity.ts';
 
 export type PacketErrataVerifier = (items: readonly PacketQuestionItem[]) => Promise<ReadonlyMap<string, ErrataVerifierResult>>;
-export type PacketTriageServiceDeps = { readonly errataVerifier?: PacketErrataVerifier | undefined; readonly now?: (() => string) | undefined; readonly db?: Db };
+export type PacketTriageServiceDeps = {
+  readonly errataVerifier?: PacketErrataVerifier | undefined;
+  readonly now?: (() => string) | undefined;
+  readonly db?: Db;
+};
 
 const packetHostModule: LoadedModule = {
   definition: defineModule({ name: 'content' }),
   facts: new Map([[packetTriageFact.type, packetTriageFact]]),
   commands: new Map([[savePacketTriageCommand.type, savePacketTriageCommand]]),
-  slots: new Map(), derivers: new Map(),
+  slots: new Map(),
+  derivers: new Map(),
 };
 
 export function openPacketTriageService(deps: PacketTriageServiceDeps = {}) {

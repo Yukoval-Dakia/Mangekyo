@@ -1,5 +1,24 @@
 import { isDeepStrictEqual } from 'node:util';
-import { createAuthorizedFactReader, factId, listEffectReceipts, listFactsStatus, listLiveFactRows, listRevisionProvenance, readable, readEffectiveDerivation, readFactCommandBirth, readFactOrigin, readRecordedCommand, type CommandId, type CommandReceipt, type ExternalSourceRecipient, type FactId, type FactSnapshot, type ReadTransaction, type Revision } from '../../../kernel/src/host-api.ts';
+import {
+  createAuthorizedFactReader,
+  factId,
+  listEffectReceipts,
+  listFactsStatus,
+  listLiveFactRows,
+  listRevisionProvenance,
+  readable,
+  readEffectiveDerivation,
+  readFactCommandBirth,
+  readFactOrigin,
+  readRecordedCommand,
+  type CommandId,
+  type CommandReceipt,
+  type ExternalSourceRecipient,
+  type FactId,
+  type FactSnapshot,
+  type ReadTransaction,
+  type Revision,
+} from '../../../kernel/src/host-api.ts';
 import { readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';
 import { posttestSubmissionType } from '../../../modules/activity/views/retention-posttest.ts';
 import { workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
@@ -8,27 +27,54 @@ import { memoryAssertionType } from '../../../modules/companion/memory-assertion
 import { checkMemoryClaimsCurrent } from '../companion/memory-overview.ts';
 import { opensCitation, type ActivityCitation } from '../../../modules/companion/understanding.ts';
 
-export type WorkspaceAccessRow = { id: string; type: string; current_rev: number; purpose: readonly string[]; created_tick: string; author: string };
+export type WorkspaceAccessRow = {
+  id: string;
+  type: string;
+  current_rev: number;
+  purpose: readonly string[];
+  created_tick: string;
+  author: string;
+};
 export type WorkspaceAccessCatalog = {
-  readonly types: readonly string[]; readonly studyRecordType: string; readonly syntheticRecords: readonly string[];
-  readonly workspaceEntryType: string; readonly assetType: string; readonly kind: string | null | undefined;
-  readonly query: string | null | undefined; readonly cursor: { tick: string; id: string } | null | undefined; readonly limit: number;
+  readonly types: readonly string[];
+  readonly studyRecordType: string;
+  readonly syntheticRecords: readonly string[];
+  readonly workspaceEntryType: string;
+  readonly assetType: string;
+  readonly kind: string | null | undefined;
+  readonly query: string | null | undefined;
+  readonly cursor: { tick: string; id: string } | null | undefined;
+  readonly limit: number;
 };
 
 const CURRENT_REV_JOIN = 'JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)';
-const WORKSPACE_ROW_FROM = `SELECT f.id, f.type, f.current_rev, f.purpose, f.created_tick, born.author FROM facts f ${CURRENT_REV_JOIN} JOIN fact_revs born ON (born.learner_id,born.fact_id,born.rev)=(f.learner_id,f.id,1)`;
-const RETRACTED_SQL = "(f.retracted_rev IS NOT NULL OR EXISTS(SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)) AS retracted";
+const WORKSPACE_ROW_FROM =
+  `SELECT f.id, f.type, f.current_rev, f.purpose, f.created_tick, born.author FROM facts f ${CURRENT_REV_JOIN} ` +
+  'JOIN fact_revs born ON (born.learner_id,born.fact_id,born.rev)=(f.learner_id,f.id,1)';
+const RETRACTED_SQL =
+  "(f.retracted_rev IS NOT NULL OR EXISTS(SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)) AS retracted";
 const CURRENT_DATA_SQL = '(SELECT data FROM fact_revs r WHERE (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)) AS data';
 
 export const openObjectiveActivity = (tx: ReadTransaction, id: string, purpose: string, maySend: ExternalSourceRecipient) =>
   readable(async () => {
     const fact = await createAuthorizedFactReader(tx, purpose, maySend).fact(factId(id), { mode: 'following' });
-    if ((fact.type !== workbookAttemptType && fact.type !== posttestSubmissionType) || !(await readActivitySubmissionBirth(tx, fact.ref, fact.type))) return;
+    if (
+      (fact.type !== workbookAttemptType && fact.type !== posttestSubmissionType) ||
+      !(await readActivitySubmissionBirth(tx, fact.ref, fact.type))
+    )
+      return;
     const evidence = objectiveBeliefEvidence(fact);
-    return evidence?.fragments.length ? { ...evidence, fact, ref: { id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch } } : undefined;
+    return evidence?.fragments.length
+      ? { ...evidence, fact, ref: { id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch } }
+      : undefined;
   });
 
-export async function openObjectiveCitations(tx: ReadTransaction, refs: readonly ActivityCitation[], purpose: string, maySend: ExternalSourceRecipient) {
+export async function openObjectiveCitations(
+  tx: ReadTransaction,
+  refs: readonly ActivityCitation[],
+  purpose: string,
+  maySend: ExternalSourceRecipient,
+) {
   const sources = await Promise.all(refs.map(ref => openObjectiveActivity(tx, ref.id, purpose, maySend)));
   return sources.filter((source, index): source is NonNullable<typeof source> => Boolean(source && opensCitation(source, refs[index]!)));
 }
@@ -55,24 +101,32 @@ export function bindWorkspaceAccessCatalog(lexicalSql: (parameter: number, trigr
       where.push(`(f.created_tick, f.id) < ($${values.length - 1}::bigint, $${values.length}::text)`);
     }
     values.push(limit + 1);
-    return (await tx.query<WorkspaceAccessRow>(`${WORKSPACE_ROW_FROM} WHERE ${where.join(' AND ')} ORDER BY f.created_tick DESC, f.id DESC LIMIT $${values.length}`, values)).rows;
+    return (
+      await tx.query<WorkspaceAccessRow>(
+        `${WORKSPACE_ROW_FROM} WHERE ${where.join(' AND ')} ORDER BY f.created_tick DESC, f.id DESC LIMIT $${values.length}`,
+        values,
+      )
+    ).rows;
   };
 }
 
 export async function readWorkspaceAccessRow(tx: ReadTransaction, id: FactId) {
   const [status] = await listFactsStatus(tx, [id]);
   if (!status || status.retractedRev !== null) return { rows: [] as WorkspaceAccessRow[] };
-  const [live, origin] = await Promise.all([
-    listLiveFactRows(tx, { types: [status.type] }),
-    readFactOrigin(tx, id),
-  ]);
+  const [live, origin] = await Promise.all([listLiveFactRows(tx, { types: [status.type] }), readFactOrigin(tx, id)]);
   const row = live.find(r => r.id === id);
   if (!row || !origin) return { rows: [] as WorkspaceAccessRow[] };
   return {
-    rows: [{
-      id: row.id, type: row.type, current_rev: row.currentRev, purpose: row.purpose,
-      created_tick: row.createdTick, author: origin.author,
-    }],
+    rows: [
+      {
+        id: row.id,
+        type: row.type,
+        current_rev: row.currentRev,
+        purpose: row.purpose,
+        created_tick: row.createdTick,
+        author: origin.author,
+      },
+    ],
   };
 }
 
@@ -122,8 +176,9 @@ export const listPinnedTeachingMetadata = (tx: ReadTransaction, ids: readonly st
   );
 
 export async function readClassroomCarePause(tx: ReadTransaction, slotType: string, sessionId: FactId) {
-  const turns = (await listLiveFactRows(tx, { types: ['activity.studyTurn'] }))
-    .filter(r => (r.data as { sessionId?: unknown } | null)?.sessionId === sessionId);
+  const turns = (await listLiveFactRows(tx, { types: ['activity.studyTurn'] })).filter(
+    r => (r.data as { sessionId?: unknown } | null)?.sessionId === sessionId,
+  );
   const derivs = await Promise.all(turns.map(r => readEffectiveDerivation(tx, { slotType, slotKey: r.id, requireCurrent: true })));
   const paused = (v: unknown) => Boolean(v && typeof v === 'object' && 'carePause' in (v as Record<string, unknown>));
   const any = derivs.some(d => paused(d?.value));
@@ -141,11 +196,13 @@ export async function listArtifactActionReceipts(tx: ReadTransaction, mountId: s
       const diff = BigInt(a.createdTick) - BigInt(b.createdTick);
       return diff === 0n ? 0 : diff < 0n ? -1 : 1;
     });
-  const rows = await Promise.all(live.map(async r => {
-    const birth = await readFactCommandBirth(tx, r.id, { rev: r.currentRev });
-    const cmd = birth ? await readRecordedCommand(tx, birth.commandId) : undefined;
-    return { id: r.id as string, receipt: (cmd?.receipt ?? null) as CommandReceipt | null };
-  }));
+  const rows = await Promise.all(
+    live.map(async r => {
+      const birth = await readFactCommandBirth(tx, r.id, { rev: r.currentRev });
+      const cmd = birth ? await readRecordedCommand(tx, birth.commandId) : undefined;
+      return { id: r.id as string, receipt: (cmd?.receipt ?? null) as CommandReceipt | null };
+    }),
+  );
   return { rows };
 }
 
@@ -161,7 +218,12 @@ export const listTurnArtifactIds = async (tx: ReadTransaction, session: string, 
 };
 
 export async function findLatestRecallSubmission(
-  tx: ReadTransaction, factType: string, issuanceJson: string, itemId: string, responseId: string, commandType: string,
+  tx: ReadTransaction,
+  factType: string,
+  issuanceJson: string,
+  itemId: string,
+  responseId: string,
+  commandType: string,
 ) {
   const expectedIssuance = JSON.parse(issuanceJson) as unknown;
   const rows = await listLiveFactRows(tx, { types: [factType], order: 'created_desc' });
@@ -182,7 +244,13 @@ export async function readCurrentTeachingFeedback<Feedback>(tx: ReadTransaction,
   if (!deriv) return { rows: [] as { id: string; value: Feedback; manifest: unknown }[] };
   for (const e of receipts) {
     let parsed: unknown = e.result;
-    if (typeof parsed === 'string') { try { parsed = JSON.parse(parsed); } catch { parsed = null; } }
+    if (typeof parsed === 'string') {
+      try {
+        parsed = JSON.parse(parsed);
+      } catch {
+        parsed = null;
+      }
+    }
     if (!parsed || typeof parsed !== 'object' || String((parsed as Record<string, unknown>).pythonAttemptsProjection ?? '') !== '1') {
       return { rows: [] as { id: string; value: Feedback; manifest: unknown }[] };
     }
@@ -194,7 +262,10 @@ export async function sourcesExistedAtTurnStart(tx: ReadTransaction, turn: strin
   if (!refs.length) return true;
   const [turnOrigin, prov] = await Promise.all([
     readFactOrigin(tx, factId(turn)),
-    listRevisionProvenance(tx, refs.map(r => ({ id: factId(r.id), rev: r.rev as Revision }))),
+    listRevisionProvenance(
+      tx,
+      refs.map(r => ({ id: factId(r.id), rev: r.rev as Revision })),
+    ),
   ]);
   if (!turnOrigin || prov.length !== refs.length) return false;
   const turnTick = BigInt(turnOrigin.tick);
@@ -224,14 +295,24 @@ export const listStoredQuestionIds = async (tx: ReadTransaction, assetType: stri
 });
 
 export const listKnowledgeEdgeCandidateIds = async (
-  tx: ReadTransaction, edgeType: string, purpose: string, kinds: readonly string[], endpointsJson: string, direction: string, conceptsOnly: boolean,
+  tx: ReadTransaction,
+  edgeType: string,
+  purpose: string,
+  kinds: readonly string[],
+  endpointsJson: string,
+  direction: string,
+  conceptsOnly: boolean,
 ) => {
   const endpoints = JSON.parse(endpointsJson) as readonly { id: string; rev: number }[];
   const epSet = new Set(endpoints.map(e => `${e.id}:${e.rev}`));
   const kindSet = kinds.length ? new Set(kinds) : undefined;
   const rows = (await listLiveFactRows(tx, { types: [edgeType], purpose, order: 'id' }))
     .filter(r => {
-      const d = r.data as { kind?: string; from?: { kind?: string; sourceUse?: { id?: string; rev?: number } }; to?: { kind?: string; sourceUse?: { id?: string; rev?: number } } } | null;
+      const d = r.data as {
+        kind?: string;
+        from?: { kind?: string; sourceUse?: { id?: string; rev?: number } };
+        to?: { kind?: string; sourceUse?: { id?: string; rev?: number } };
+      } | null;
       if (!d || (kindSet && (!d.kind || !kindSet.has(d.kind)))) return false;
       if (conceptsOnly && (d.from?.kind !== 'concept' || d.to?.kind !== 'concept')) return false;
       const matchFrom = direction !== 'inbound' && epSet.has(`${d.from?.sourceUse?.id}:${d.from?.sourceUse?.rev}`);

@@ -1,10 +1,26 @@
 import { candidateTrackFor, RECIPE_TEMPLATES, type CurriculumTrack, type SubjectTrackRecipe } from '../asymmetric-recipe.ts';
-import { filterMicroActivities, isHeavyForDecompress, isOneHandAllowed, resolveCampaignState, type CampaignStateView, type MicroTimeBucket } from '../campaign-and-micro.ts';
+import {
+  filterMicroActivities,
+  isHeavyForDecompress,
+  isOneHandAllowed,
+  resolveCampaignState,
+  type CampaignStateView,
+  type MicroTimeBucket,
+} from '../campaign-and-micro.ts';
 import { buildLongBreakReentryPlan, type LongBreakReentryPlan } from '../exam-pacing-and-reentry.ts';
 import type { GoalStatus } from '../goal-values.ts';
 import { packCandidates } from '../offline-pack.ts';
 import { todayWarmupRules, type PlanRule } from '../rules.ts';
-import { activeStormRule, buildDignifiedSignOff, buildPreClassHook, isRoamModeActive, type DignifiedSignOffCard, type PreClassHook, type RoamModeState, type StormRule } from '../school-copilot.ts';
+import {
+  activeStormRule,
+  buildDignifiedSignOff,
+  buildPreClassHook,
+  isRoamModeActive,
+  type DignifiedSignOffCard,
+  type PreClassHook,
+  type RoamModeState,
+  type StormRule,
+} from '../school-copilot.ts';
 import type { SchoolPulseResult } from '../school-pulse.ts';
 import { summarizeTodayC5Signals, type TodayC5Signals, type TodayC5Summary } from '../today-c5-signals.ts';
 import type { TodayInput } from '../today.ts';
@@ -16,21 +32,38 @@ export { tomorrowWarmupDay } from '../tomorrow-warmup.ts';
 
 type ReentryConceptSource = { readonly id: string; readonly title: string; readonly retrievability: number | null };
 export type TodayHostInput = {
-  readonly now: string; readonly timeZone?: string; readonly day?: string; readonly paused?: boolean;
-  readonly mode?: string | null; readonly duration?: string | null; readonly lastOpenedAt?: string; readonly latestActivityAt?: string;
+  readonly now: string;
+  readonly timeZone?: string;
+  readonly day?: string;
+  readonly paused?: boolean;
+  readonly mode?: string | null;
+  readonly duration?: string | null;
+  readonly lastOpenedAt?: string;
+  readonly latestActivityAt?: string;
 };
 export type TodayHostView = {
-  readonly campaignState: CampaignStateView; readonly reentryPlan: LongBreakReentryPlan; readonly asymmetricRecipe: SubjectTrackRecipe;
-  readonly today: string | undefined; readonly timeZone: string; readonly inactiveDays: number;
-  readonly lockedActivityIds: readonly string[]; readonly filter: { bucket?: MicroTimeBucket; inputMode: 'one_hand' | 'any' } | undefined;
+  readonly campaignState: CampaignStateView;
+  readonly reentryPlan: LongBreakReentryPlan;
+  readonly asymmetricRecipe: SubjectTrackRecipe;
+  readonly today: string | undefined;
+  readonly timeZone: string;
+  readonly inactiveDays: number;
+  readonly lockedActivityIds: readonly string[];
+  readonly filter: { bucket?: MicroTimeBucket; inputMode: 'one_hand' | 'any' } | undefined;
 };
 export type TodayContinuity = { readonly completedTitle: string; readonly nextTitle: string };
 export type TodayAsymmetricAllocationSummary = {
-  readonly recipeId: string; readonly totalMinutesUsed: number; readonly totalBudgetMinutes: number;
-  readonly minutesByTrack: Readonly<Record<CurriculumTrack, number>>; readonly supplyGapTracks: readonly CurriculumTrack[]; readonly itemCount: number;
+  readonly recipeId: string;
+  readonly totalMinutesUsed: number;
+  readonly totalBudgetMinutes: number;
+  readonly minutesByTrack: Readonly<Record<CurriculumTrack, number>>;
+  readonly supplyGapTracks: readonly CurriculumTrack[];
+  readonly itemCount: number;
 };
 export type TodayCopilotExtras = {
-  readonly roamMode: RoamModeState; readonly schoolStorm: StormRule | null; readonly signOffCard: DignifiedSignOffCard;
+  readonly roamMode: RoamModeState;
+  readonly schoolStorm: StormRule | null;
+  readonly signOffCard: DignifiedSignOffCard;
   readonly preClassHook: PreClassHook | null;
   readonly homeworkTriage: { readonly activeSchoolwork: readonly { readonly topic: string; readonly minutes: number }[] };
   readonly c5Summary: TodayC5Summary;
@@ -42,12 +75,15 @@ export function isoDayAt(instant: string, timeZone: string): string | undefined 
 
 function inactiveDaysBetween(earlierIso: string | undefined, nowIso: string, timeZone: string): number {
   if (!earlierIso) return 0;
-  const earlier = isoDayAt(earlierIso, timeZone), now = isoDayAt(nowIso, timeZone);
+  const earlier = isoDayAt(earlierIso, timeZone),
+    now = isoDayAt(nowIso, timeZone);
   return earlier && now ? Math.max(0, dayDistance(earlier, now)) : 0;
 }
 
 export function buildTodayContinuity(
-  inactiveDays: number, completions: readonly { readonly submittedAt: string; readonly title: string }[], nextTitle: string | undefined,
+  inactiveDays: number,
+  completions: readonly { readonly submittedAt: string; readonly title: string }[],
+  nextTitle: string | undefined,
 ): TodayContinuity | null {
   if (inactiveDays < 1 || inactiveDays >= 21 || !nextTitle || !completions.length) return null;
   const latest = [...completions].sort((l, r) => Date.parse(r.submittedAt) - Date.parse(l.submittedAt))[0]!;
@@ -67,39 +103,74 @@ function recordTrackDay(target: Partial<Record<CurriculumTrack, string>>, track:
   if (day && /^\d{4}-\d{2}-\d{2}$/.test(day) && (!target[track] || day > target[track]!)) target[track] = day;
 }
 
-export function collectTrackCompletionFromFact(target: Partial<Record<CurriculumTrack, string>>, factType: string, value: unknown, dayOf: (at: string) => string): void {
+export function collectTrackCompletionFromFact(
+  target: Partial<Record<CurriculumTrack, string>>,
+  factType: string,
+  value: unknown,
+  dayOf: (at: string) => string,
+): void {
   if (!value || typeof value !== 'object') return;
   const raw = value as Record<string, unknown>;
   if (factType === 'activity.workbookAttempt' && typeof raw.submittedAt === 'string') {
     try {
-      const qs = Array.isArray((raw.paper as { questions?: unknown[] } | undefined)?.questions) ? (raw.paper as { questions: unknown[] }).questions.length : 4;
+      const qs = Array.isArray((raw.paper as { questions?: unknown[] } | undefined)?.questions)
+        ? (raw.paper as { questions: unknown[] }).questions.length
+        : 4;
       recordTrackDay(target, qs <= 3 ? 'memory' : 'construction', dayOf(raw.submittedAt));
-    } catch { /* ignore invalid timestamp */ }
+    } catch {
+      /* ignore invalid timestamp */
+    }
     return;
   }
   if (factType !== 'activity.studyRecord') return;
   if (typeof raw.text === 'string') {
     const micro = parseMicroDrillStudyRecord(raw.text);
     if (micro) {
-      recordTrackDay(target, micro.kind === 'sensory_anchor' || micro.kind === 'fault_microcard' ? 'memory' : micro.kind === 'dual_source' ? 'context_input' : 'fluency', micro.day);
+      recordTrackDay(
+        target,
+        micro.kind === 'sensory_anchor' || micro.kind === 'fault_microcard'
+          ? 'memory'
+          : micro.kind === 'dual_source'
+            ? 'context_input'
+            : 'fluency',
+        micro.day,
+      );
       return;
     }
   }
   if (raw.offlinePack && typeof raw.submittedAt === 'string') {
     const packId = typeof (raw.offlinePack as { id?: unknown }).id === 'string' ? (raw.offlinePack as { id: string }).id : '';
     const matched = packCandidates().find(p => p.id === packId);
-    try { recordTrackDay(target, matched ? candidateTrackFor(matched) : 'fluency', dayOf(raw.submittedAt)); } catch { /* ignore */ }
+    try {
+      recordTrackDay(target, matched ? candidateTrackFor(matched) : 'fluency', dayOf(raw.submittedAt));
+    } catch {
+      /* ignore */
+    }
   }
 }
 
 export function projectTodayTrackAllocation(
   recipe: SubjectTrackRecipe,
-  scheduled: readonly { readonly id: string; readonly title: string; readonly topic: string; readonly kind: string; readonly minutes: number; readonly state?: 'in-progress' | 'completed'; readonly refused?: boolean }[],
+  scheduled: readonly {
+    readonly id: string;
+    readonly title: string;
+    readonly topic: string;
+    readonly kind: string;
+    readonly minutes: number;
+    readonly state?: 'in-progress' | 'completed';
+    readonly refused?: boolean;
+  }[],
   effectiveBudgetMinutes?: number,
 ): TodayAsymmetricAllocationSummary {
-  const totalBudgetMinutes = Math.max(0, Math.floor(effectiveBudgetMinutes === undefined ? recipe.totalBudgetMinutes : Math.min(recipe.totalBudgetMinutes, effectiveBudgetMinutes)));
+  const totalBudgetMinutes = Math.max(
+    0,
+    Math.floor(
+      effectiveBudgetMinutes === undefined ? recipe.totalBudgetMinutes : Math.min(recipe.totalBudgetMinutes, effectiveBudgetMinutes),
+    ),
+  );
   const minutesByTrack: Record<CurriculumTrack, number> = { memory: 0, fluency: 0, construction: 0, context_input: 0 };
-  let totalMinutesUsed = 0, itemCount = 0;
+  let totalMinutesUsed = 0,
+    itemCount = 0;
   const seen = new Set<string>();
   for (const item of scheduled) {
     if (seen.has(item.id) || item.refused || item.state === 'completed' || !Number.isFinite(item.minutes) || item.minutes <= 0) continue;
@@ -113,16 +184,23 @@ export function projectTodayTrackAllocation(
 }
 
 export function resolveTodayHostView(
-  settings: TodayHostInput, rules: readonly PlanRule[],
-  goals: readonly { id: string; text: string | null; status: GoalStatus }[], graphSources: readonly ReentryConceptSource[],
+  settings: TodayHostInput,
+  rules: readonly PlanRule[],
+  goals: readonly { id: string; text: string | null; status: GoalStatus }[],
+  graphSources: readonly ReentryConceptSource[],
 ): TodayHostView {
   const timeZone = settings.timeZone ?? 'Asia/Shanghai';
   const campaignState = resolveCampaignState({ now: settings.now, timeZone, rules, deadlines: [], goals });
-  const bucket: MicroTimeBucket | undefined = settings.duration === '3min' || settings.duration === '15min' || settings.duration === '45min+' ? settings.duration : undefined;
-  const filter = settings.mode === 'one-hand' || bucket !== undefined || campaignState.phase === 'decompress'
-    ? { ...(bucket !== undefined ? { bucket } : {}), inputMode: settings.mode === 'one-hand' ? 'one_hand' as const : 'any' as const } : undefined;
+  const bucket: MicroTimeBucket | undefined =
+    settings.duration === '3min' || settings.duration === '15min' || settings.duration === '45min+' ? settings.duration : undefined;
+  const filter =
+    settings.mode === 'one-hand' || bucket !== undefined || campaignState.phase === 'decompress'
+      ? { ...(bucket !== undefined ? { bucket } : {}), inputMode: settings.mode === 'one-hand' ? ('one_hand' as const) : ('any' as const) }
+      : undefined;
   const today = settings.day ?? isoDayAt(settings.now, timeZone);
-  const lockedActivityIds = rules.filter((r): r is Extract<PlanRule, { kind: 'lock' }> => r.kind === 'lock' && !r.warmup && r.date === today).map(r => r.activityId);
+  const lockedActivityIds = rules
+    .filter((r): r is Extract<PlanRule, { kind: 'lock' }> => r.kind === 'lock' && !r.warmup && r.date === today)
+    .map(r => r.activityId);
   const deferredIds = new Set<string>();
   for (const r of rules) {
     if ((r.kind === 'defer' && today !== undefined && today < r.until) || (r.kind === 'replace' && r.date === today)) {
@@ -130,31 +208,75 @@ export function resolveTodayHostView(
       deferredIds.add(r.activityId.replace(/@\d+$/, ''));
     }
   }
-  const inactiveDays = settings.paused ? 0 : inactiveDaysBetween(settings.lastOpenedAt ?? settings.latestActivityAt, settings.now, timeZone);
+  const inactiveDays = settings.paused
+    ? 0
+    : inactiveDaysBetween(settings.lastOpenedAt ?? settings.latestActivityAt, settings.now, timeZone);
   const reentryPlan = buildLongBreakReentryPlan({
     inactiveDays,
-    concepts: settings.paused ? [] : graphSources.map(s => ({
-      conceptId: s.id, title: s.title, retentionProbability: s.retrievability, examWeight: 1,
-      ...(deferredIds.has(s.id) || deferredIds.has(`concept:${s.id}`) ? { refused: true as const } : {}),
-    })),
+    concepts: settings.paused
+      ? []
+      : graphSources.map(s => ({
+          conceptId: s.id,
+          title: s.title,
+          retentionProbability: s.retrievability,
+          examWeight: 1,
+          ...(deferredIds.has(s.id) || deferredIds.has(`concept:${s.id}`) ? { refused: true as const } : {}),
+        })),
     lockedActivityIds: settings.paused ? [] : lockedActivityIds,
   });
-  return { campaignState, reentryPlan, asymmetricRecipe: resolveActiveRecipe(goals, rules), today, timeZone, inactiveDays, lockedActivityIds, filter };
+  return {
+    campaignState,
+    reentryPlan,
+    asymmetricRecipe: resolveActiveRecipe(goals, rules),
+    today,
+    timeZone,
+    inactiveDays,
+    lockedActivityIds,
+    filter,
+  };
 }
 
-export function resolveTomorrowWarmupPreview(now: string, timeZone: string | undefined, paused: boolean, input: TodayInput): TomorrowWarmup {
+export function resolveTomorrowWarmupPreview(
+  now: string,
+  timeZone: string | undefined,
+  paused: boolean,
+  input: TodayInput,
+): TomorrowWarmup {
   const zone = timeZone ?? 'Asia/Shanghai';
-  try { return planTomorrowWarmup(tomorrowWarmupDay(now, zone), paused ? null : input); }
-  catch { return { day: '', timeZone: zone, state: 'unavailable' }; }
+  try {
+    return planTomorrowWarmup(tomorrowWarmupDay(now, zone), paused ? null : input);
+  } catch {
+    return { day: '', timeZone: zone, state: 'unavailable' };
+  }
 }
 
-export function applyMicroFilter<T extends { id: string; minutes: number; kind?: string; input?: 'tap' | 'voice' | 'write'; oneHandFriendly?: boolean; state?: string; date?: string; open?: { kind: string; id: string; rev: number } | null; refused?: boolean }>(
-  candidates: readonly T[], view: TodayHostView, rules: readonly PlanRule[] = [],
-): readonly T[] {
+export function applyMicroFilter<
+  T extends {
+    id: string;
+    minutes: number;
+    kind?: string;
+    input?: 'tap' | 'voice' | 'write';
+    oneHandFriendly?: boolean;
+    state?: string;
+    date?: string;
+    open?: { kind: string; id: string; rev: number } | null;
+    refused?: boolean;
+  },
+>(candidates: readonly T[], view: TodayHostView, rules: readonly PlanRule[] = []): readonly T[] {
   if (!view.filter) return candidates;
   const locked = new Set(view.lockedActivityIds);
   if (view.today !== undefined && rules.length > 0) {
-    const { warmup } = todayWarmupRules(rules, view.today, view.timeZone, candidates.map(c => ({ id: c.id, open: c.open ?? null, ...(c.refused !== undefined ? { refused: c.refused } : {}), minutes: c.minutes })));
+    const { warmup } = todayWarmupRules(
+      rules,
+      view.today,
+      view.timeZone,
+      candidates.map(c => ({
+        id: c.id,
+        open: c.open ?? null,
+        ...(c.refused !== undefined ? { refused: c.refused } : {}),
+        minutes: c.minutes,
+      })),
+    );
     if (warmup !== null) locked.add(warmup);
   }
   const kept: T[] = [];
@@ -164,35 +286,64 @@ export function applyMicroFilter<T extends { id: string; minutes: number; kind?:
     else filterable.push(item);
   }
   if (view.filter.bucket !== undefined) {
-    return [...kept, ...filterMicroActivities(filterable, { bucket: view.filter.bucket, inputMode: view.filter.inputMode, campaignPhase: view.campaignState.phase }).admitted];
+    return [
+      ...kept,
+      ...filterMicroActivities(filterable, {
+        bucket: view.filter.bucket,
+        inputMode: view.filter.inputMode,
+        campaignPhase: view.campaignState.phase,
+      }).admitted,
+    ];
   }
-  return [...kept, ...filterable.filter(item =>
-    (view.filter!.inputMode !== 'one_hand' || isOneHandAllowed(item)) &&
-    (view.campaignState.phase !== 'decompress' || !isHeavyForDecompress(item)),
-  )];
+  return [
+    ...kept,
+    ...filterable.filter(
+      item =>
+        (view.filter!.inputMode !== 'one_hand' || isOneHandAllowed(item)) &&
+        (view.campaignState.phase !== 'decompress' || !isHeavyForDecompress(item)),
+    ),
+  ];
 }
 
 export function projectTodayCopilotExtras(input: {
-  readonly now: string; readonly timeZone: string; readonly day: string; readonly rules: readonly PlanRule[];
-  readonly queryMode?: string | null; readonly c5Signals: TodayC5Signals;
+  readonly now: string;
+  readonly timeZone: string;
+  readonly day: string;
+  readonly rules: readonly PlanRule[];
+  readonly queryMode?: string | null;
+  readonly c5Signals: TodayC5Signals;
   readonly protectedItems: readonly { readonly title: string; readonly state?: string; readonly date?: string; readonly minutes: number }[];
-  readonly items: readonly { readonly candidate: { readonly topic: string } }[]; readonly schoolPulse?: SchoolPulseResult | null;
+  readonly items: readonly { readonly candidate: { readonly topic: string } }[];
+  readonly schoolPulse?: SchoolPulseResult | null;
 }): TodayCopilotExtras {
   const roamMode = isRoamModeActive(input.rules, input.day, input.queryMode, input.c5Signals);
   const schoolStorm = activeStormRule(input.rules, input.day);
   const completedToday = input.protectedItems.filter(i => i.state === 'completed' && i.date === input.day);
   return {
-    roamMode, schoolStorm,
+    roamMode,
+    schoolStorm,
     signOffCard: buildDignifiedSignOff({
-      now: input.now, timeZone: input.timeZone, completedTitles: completedToday.map(i => i.title), remainingCount: input.items.length,
-      minutesCompleted: completedToday.reduce((sum, i) => sum + i.minutes, 0), optimalStopMinutes: input.c5Signals.optimalStopMinutes,
-      eveningCutoffHour: input.c5Signals.eveningCutoffHour, stormActive: schoolStorm !== null, fatigueDetected: input.c5Signals.fatigueDetected,
+      now: input.now,
+      timeZone: input.timeZone,
+      completedTitles: completedToday.map(i => i.title),
+      remainingCount: input.items.length,
+      minutesCompleted: completedToday.reduce((sum, i) => sum + i.minutes, 0),
+      optimalStopMinutes: input.c5Signals.optimalStopMinutes,
+      eveningCutoffHour: input.c5Signals.eveningCutoffHour,
+      stormActive: schoolStorm !== null,
+      fatigueDetected: input.c5Signals.fatigueDetected,
     }),
     preClassHook: buildPreClassHook({
-      schoolPulse: input.schoolPulse ?? null, mistakeCrystals: input.c5Signals.mistakeCrystals,
-      activeTopic: input.items[0]?.candidate.topic ?? null, progressTopics: input.rules.filter(r => r.kind === 'progress').map(r => r.topic),
+      schoolPulse: input.schoolPulse ?? null,
+      mistakeCrystals: input.c5Signals.mistakeCrystals,
+      activeTopic: input.items[0]?.candidate.topic ?? null,
+      progressTopics: input.rules.filter(r => r.kind === 'progress').map(r => r.topic),
     }),
-    homeworkTriage: { activeSchoolwork: input.rules.filter((r): r is Extract<PlanRule, { kind: 'schoolwork' }> => r.kind === 'schoolwork' && r.date === input.day).map(r => ({ topic: r.topic, minutes: r.minutes })) },
+    homeworkTriage: {
+      activeSchoolwork: input.rules
+        .filter((r): r is Extract<PlanRule, { kind: 'schoolwork' }> => r.kind === 'schoolwork' && r.date === input.day)
+        .map(r => ({ topic: r.topic, minutes: r.minutes })),
+    },
     c5Summary: summarizeTodayC5Signals(input.c5Signals),
   };
 }

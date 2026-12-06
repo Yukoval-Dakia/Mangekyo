@@ -18,7 +18,7 @@ cd mangekyo/deploy && ./start.sh
 
 从**今天**进入自己的材料、当天安排、笔记和练习。可以导入课文、PDF 或照片，在材料页核对识别结果，选段让同伴备课，保存笔记和自编小卷，再独立作答、回看错题或打印。**我**里可以留下教学偏好，让下一次同伴对话接着用。详见 [PRD](docs/PRD.md) 与 [术语表](GLOSSARY.md)。
 
-普通同伴对话通过 SSE 接收所选模型的公开正文增量。诊断示例「同一个 45，两份不同的学习史」位于材料中的「示例课堂」。这里会先显示阅读、核对阶段，再呈现经过验证的题目与教研依据。已有会话的旧链接可以继续使用。
+普通同伴对话通过 SSE 接收所选模型的公开正文增量。顶部 5 个独立地方为**今天 / 课堂 / 同伴 / 材料 / 我**（随处可**交入**）；诊断示例「同一个 45，两份不同的学习史」与已有课堂均在独立主标签「课堂」（`/classroom`）中直接打开。这里会先显示阅读、核对阶段，再呈现经过验证的题目与教研依据。已有会话的旧链接可以继续使用。
 
 照片识别和 PDF 文字提取在 macOS 本机使用 Vision、PDFKit 和本机 Swift。原件默认存于当前用户的私人数据目录，设置 `MANGEKYO_INTAKE_DATA_DIR` 可指定位置。其他系统可以导入 UTF-8 文本或手动补充原件文字。**在 Docker / Linux 容器内没有 Vision/PDFKit**：图像与扫描版 PDF 的 OCR 会调用你在「模型设置」里配置的带视觉能力的 LLM，或者可选设置 `MANGEKYO_MINERU_TOKEN` 使用 MinerU 云识别。
 
@@ -72,7 +72,7 @@ Studio 支持本机零费用题库核验。将 `MANGEKYO_IQDB_LOCAL_WASM` 设置
 
 向本机 Studio 的 `POST /api/retention/comparisons` 提交 `{ requestId, method, reconciliationKeys }`，每批可选 1–32 条已有对账。用返回的 `key` 调用 `GET /api/retention/comparisons/:key`。Temporal 使用原预测冻结输入和原对账观察水位，回读覆盖率、分类错误率和缺项。当前方法输出类别或未知，比较不估计概率校准。对账依据失效时，报告变为 `stale`。
 
-默认方法为 `last-independent-result@1`，候选 `elapsed-independent-evidence@1` 使用固定的时间衰减规则。维护者可用 `MANGEKYO_RETENTION_METHOD` 明确选择方法，重启接收预测请求的 Studio 或 Web 进程。方法随新预测冻结，清除配置即可切回默认，旧预测和对账保留。影子结果不参与生产推导选择与排程。
+生产默认认知引擎为 `learner/cognition@6.1`（`executors/python-deriver/cognition_v6.py`）；保持对照旧基线方法为 `last-independent-result@1`，候选 `elapsed-independent-evidence@1` 使用固定的时间衰减规则。维护者可用 `MANGEKYO_RETENTION_METHOD` 明确选择方法，重启接收预测请求的 Studio 或 Web 进程。方法随新预测冻结，清除配置即可切回默认，旧预测和对账保留。影子结果不参与生产推导选择与排程。
 
 ### MinerU 云识别
 

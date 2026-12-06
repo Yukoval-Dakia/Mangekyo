@@ -50,7 +50,9 @@ export function passageLinksOf(
 ): PassageLink[] {
   if (!criteria?.length) return [];
   const memberOf = new Map(members.map(m => [m.question.id, m]));
-  const anchors = criteria.filter(c => memberOf.has(c.itemId)).flatMap(c => (c.materialAnchors ?? []).map(a => ({ criterion: c, anchor: a })));
+  const anchors = criteria
+    .filter(c => memberOf.has(c.itemId))
+    .flatMap(c => (c.materialAnchors ?? []).map(a => ({ criterion: c, anchor: a })));
   const byExcerpt = new Map<string, number>();
   for (const { anchor } of anchors) byExcerpt.set(anchor.excerpt, (byExcerpt.get(anchor.excerpt) ?? 0) + 1);
   const seen = new Map<string, number>();
@@ -63,7 +65,12 @@ export function passageLinksOf(
     const found = locateAnchorIn(paragraphs, anchor, { sameExcerptIndex: ordinal, sameExcerptCount: byExcerpt.get(anchor.excerpt) ?? 1 });
     if (!found) continue;
     anchorIds.set(anchor, found.paragraph.anchor);
-    links.push({ itemId: criterion.itemId, anchor: found.paragraph.anchor, label: questionLabel(member.question, member.order), criterionRef: anchor.criterionRef });
+    links.push({
+      itemId: criterion.itemId,
+      anchor: found.paragraph.anchor,
+      label: questionLabel(member.question, member.order),
+      criterionRef: anchor.criterionRef,
+    });
   }
   return links;
 }
@@ -93,14 +100,20 @@ export function readingGroupOf(
       if (!title && typeof record.title === 'string' && record.title.trim()) title = record.title.trim();
       for (const block of structuredBlocksFromUnknown(record.blocks)) {
         const key = `${block.kind}:${block.id ?? ''}:${'text' in block ? block.text : 'latex' in block ? block.latex : ''}`;
-        if (!seenBlocks.has(key)) { seenBlocks.add(key); blocks.push(block); }
+        if (!seenBlocks.has(key)) {
+          seenBlocks.add(key);
+          blocks.push(block);
+        }
       }
       if (!Array.isArray(record.pieces)) continue;
       for (const piece of record.pieces) {
         const row = (piece ?? null) as { blockId?: unknown; text?: unknown } | null;
         if (typeof row?.text !== 'string' || !row.text.trim()) continue;
         const key = `${String(row.blockId ?? record.blockId ?? '')}:${row.text}`;
-        if (!seenPieces.has(key)) { seenPieces.add(key); pieces.push(row.text); }
+        if (!seenPieces.has(key)) {
+          seenPieces.add(key);
+          pieces.push(row.text);
+        }
       }
     }
   }
@@ -110,7 +123,15 @@ export function readingGroupOf(
   return {
     anchorIds,
     key: `${source.id}:${source.rev}`,
-    material: { kind: 'sharedMaterial', id: source.id, title, paragraphs, source, blocks, links: passageLinksOf(paragraphs, members, criteria, anchorIds) },
+    material: {
+      kind: 'sharedMaterial',
+      id: source.id,
+      title,
+      paragraphs,
+      source,
+      blocks,
+      links: passageLinksOf(paragraphs, members, criteria, anchorIds),
+    },
     members,
   };
 }
@@ -118,7 +139,13 @@ export function readingGroupOf(
 export { locateAnchorIn as locateAnchor };
 
 export function ReadingWorkspace({
-  group, currentId, verdictOf, answered, onJump, focus, children,
+  group,
+  currentId,
+  verdictOf,
+  answered,
+  onJump,
+  focus,
+  children,
 }: {
   readonly group: ReadingGroup;
   readonly focus: MaterialFocus | null;
@@ -139,18 +166,27 @@ export function ReadingWorkspace({
   const hasLinks = (group.material.links?.length ?? 0) > 0;
 
   useEffect(() => {
-    if (!focus) { setHighlight(null); return; }
+    if (!focus) {
+      setHighlight(null);
+      return;
+    }
     const found = locateAnchorIn(group.material.paragraphs, focus, {
       ...(focus.sameExcerptIndex !== undefined ? { sameExcerptIndex: focus.sameExcerptIndex } : {}),
       ...(focus.sameExcerptCount !== undefined ? { sameExcerptCount: focus.sameExcerptCount } : {}),
     });
-    if (!found) { setHighlight(null); return; }
+    if (!found) {
+      setHighlight(null);
+      return;
+    }
     const narrow = window.matchMedia('(max-width: 839px)').matches;
     if (narrow) setDrawerOpen(true);
     const next = { anchor: found.paragraph.anchor, span: found.span };
     setHighlight(next);
     const timer = window.setTimeout(() => setHighlight(null), 3600);
-    const scroll = () => (narrow ? drawerRef.current : passageRef.current)?.querySelector<HTMLElement>(`[data-anchor="${next.anchor}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    const scroll = () =>
+      (narrow ? drawerRef.current : passageRef.current)
+        ?.querySelector<HTMLElement>(`[data-anchor="${next.anchor}"]`)
+        ?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     if (narrow) window.setTimeout(scroll, 160);
     else scroll();
     return () => window.clearTimeout(timer);
@@ -165,23 +201,35 @@ export function ReadingWorkspace({
   }, [drawerOpen, onJump]);
 
   const openQuestion = (itemId: string) => {
-    if (drawerOpen) { pendingJump.current = itemId; setDrawerOpen(false); return; }
+    if (drawerOpen) {
+      pendingJump.current = itemId;
+      setDrawerOpen(false);
+      return;
+    }
     onJump(itemId);
   };
   const renderPassage = (dense = false, bare = false) => (
     <ReadingPassage
-      material={group.material} {...(dense ? { dense } : {})} {...(bare ? { bare } : {})}
-      highlight={highlight} onOpenQuestion={hasLinks ? openQuestion : undefined} currentItemId={currentId}
+      material={group.material}
+      {...(dense ? { dense } : {})}
+      {...(bare ? { bare } : {})}
+      highlight={highlight}
+      onOpenQuestion={hasLinks ? openQuestion : undefined}
+      currentItemId={currentId}
     />
   );
 
   return (
     <div className="wbv2-reading" data-reading-group={group.key}>
-      <div className="wbv2-reading-passage" aria-label="共用阅读材料" tabIndex={-1} ref={passageRef}>{renderPassage()}</div>
+      <div className="wbv2-reading-passage" aria-label="共用阅读材料" tabIndex={-1} ref={passageRef}>
+        {renderPassage()}
+      </div>
       <div className="wbv2-reading-work">
         <div className="wbv2-reading-head">
           <Chip tone="info">阅读大题 · 共 {group.members.length} 小问</Chip>
-          <Button variant="tonal" size="sm" className="wbv2-reading-open" onClick={() => setDrawerOpen(true)} aria-haspopup="dialog">查看原文</Button>
+          <Button variant="tonal" size="sm" className="wbv2-reading-open" onClick={() => setDrawerOpen(true)} aria-haspopup="dialog">
+            查看原文
+          </Button>
         </div>
         {children}
         {others.length > 0 && (
@@ -190,7 +238,13 @@ export function ReadingWorkspace({
             <ul>
               {others.map(({ question, order }) => {
                 const verdict = verdictOf(question.id);
-                const classes = ['wbv2-reading-jump', answered.has(question.id) && 'is-answered', verdict && verdict !== 'pending' && `is-${verdict}`].filter(Boolean).join(' ');
+                const classes = [
+                  'wbv2-reading-jump',
+                  answered.has(question.id) && 'is-answered',
+                  verdict && verdict !== 'pending' && `is-${verdict}`,
+                ]
+                  .filter(Boolean)
+                  .join(' ');
                 return (
                   <li key={question.id}>
                     <button type="button" className={classes} onClick={() => onJump(question.id)}>
@@ -206,11 +260,16 @@ export function ReadingWorkspace({
         )}
       </div>
       <SideSheet
-        open={drawerOpen} onClose={() => setDrawerOpen(false)} title={group.material.title ?? '共用阅读材料'}
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        title={group.material.title ?? '共用阅读材料'}
         subtitle={group.material.source ? `出处 · 第 ${group.material.source.rev} 版` : undefined}
-        mobileMode="bottom-sheet" className="wbv2-reading-drawer"
+        mobileMode="bottom-sheet"
+        className="wbv2-reading-drawer"
       >
-        <div ref={drawerRef} className="wbv2-reading-drawer-body">{renderPassage(true, true)}</div>
+        <div ref={drawerRef} className="wbv2-reading-drawer-body">
+          {renderPassage(true, true)}
+        </div>
       </SideSheet>
     </div>
   );

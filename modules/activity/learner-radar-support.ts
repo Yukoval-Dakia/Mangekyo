@@ -1,4 +1,12 @@
-import { derivationId, listFactsStatus, type ExternalSourceRecipient, type FactSnapshot, type ManifestInput, type ReadTransaction, type Tick } from '@mangekyo/kernel';
+import {
+  derivationId,
+  listFactsStatus,
+  type ExternalSourceRecipient,
+  type FactSnapshot,
+  type ManifestInput,
+  type ReadTransaction,
+  type Tick,
+} from '@mangekyo/kernel';
 import { posttestOpensAt, posttestSubmissionType, retentionPaperType } from './views/retention-posttest.ts';
 import { tryOr } from './validation.ts';
 import { retentionEvidenceLink } from './views/workspace.ts';
@@ -15,15 +23,33 @@ type RetentionForecast = any;
 
 export function createLearnerRadarSupport(deps: Record<string, any>) {
   const {
-    purpose, forecastType, reconciliationType, guardAccess, readCurrentValueDerivations, revalidateManifest, parseManifest,
-    retentionHistoryValid, checkExternalSourceFact, whenAvailable, projectRetentionRead, classifyFrozenCrossing, projectForgettingRisks,
-    radarArguments, isSourceFactId, readLearningOverview, radarOverview, radarInventory, workspaceQuery, readRadarTodo,
+    purpose,
+    forecastType,
+    reconciliationType,
+    guardAccess,
+    readCurrentValueDerivations,
+    revalidateManifest,
+    parseManifest,
+    retentionHistoryValid,
+    checkExternalSourceFact,
+    whenAvailable,
+    projectRetentionRead,
+    classifyFrozenCrossing,
+    projectForgettingRisks,
+    radarArguments,
+    isSourceFactId,
+    readLearningOverview,
+    radarOverview,
+    radarInventory,
+    workspaceQuery,
+    readRadarTodo,
   } = deps;
   const candidateLimit = 16;
   const detailLimit = 3;
   const unknown = { state: 'unknown' } as const;
   const isRadarRetentionSlot = (type: string) => type === forecastType || type === reconciliationType;
-  const retentionDeriverPrefix = (type: string) => type === forecastType ? 'learner/retention-forecast@' : 'learner/retention-reconciliation@';
+  const retentionDeriverPrefix = (type: string) =>
+    type === forecastType ? 'learner/retention-forecast@' : 'learner/retention-reconciliation@';
   const currentSelections = (tx: ReadTransaction, type: string, id?: string, key?: string) =>
     readCurrentValueDerivations(tx, type, id || key ? 1 : candidateLimit, id, key, retentionDeriverPrefix(type));
 
@@ -32,11 +58,17 @@ export function createLearnerRadarSupport(deps: Record<string, any>) {
     const parsed = tryOr(() => parseManifest(row.manifest));
     if (!parsed) return;
     const manifest = { ...parsed, inputs: [...new Map(parsed.inputs.map((input: any) => [JSON.stringify(input), input])).values()] };
-    if (manifest.purpose !== purpose || (await revalidateManifest(tx, manifest)).kind !== 'valid' ||
-        (callerPurpose !== purpose && (await revalidateManifest(tx, manifest, callerPurpose)).kind !== 'valid')) return;
+    if (
+      manifest.purpose !== purpose ||
+      (await revalidateManifest(tx, manifest)).kind !== 'valid' ||
+      (callerPurpose !== purpose && (await revalidateManifest(tx, manifest, callerPurpose)).kind !== 'valid')
+    )
+      return;
     const value = row.value.value;
     const parent = 'forecastId' in value ? value.forecastId : row.id;
-    return await retentionHistoryValid(tx, derivationId(parent), 'observation' in value ? value.observation : undefined) ? manifest : undefined;
+    return (await retentionHistoryValid(tx, derivationId(parent), 'observation' in value ? value.observation : undefined))
+      ? manifest
+      : undefined;
   }
 
   async function readSelection(tx: ReadTransaction, row: Selection, access: RadarAccess) {
@@ -47,7 +79,13 @@ export function createLearnerRadarSupport(deps: Record<string, any>) {
     const facts: { input: FactInput; fact: FactSnapshot }[] = [];
     let forecast: { row: Selection; value: RetentionForecast } | undefined;
     for (const input of manifest.inputs) {
-      if (input.kind === 'slot' && row.slot_type === reconciliationType && !forecast && input.slotType === forecastType && input.mode === 'following') {
+      if (
+        input.kind === 'slot' &&
+        row.slot_type === reconciliationType &&
+        !forecast &&
+        input.slotType === forecastType &&
+        input.mode === 'following'
+      ) {
         const [parent] = await currentSelections(tx, forecastType, input.derivationId);
         const selected = parent?.slot_key === input.slotKey ? await readSelection(tx, parent, access) : undefined;
         if (!selected || selected.row.value.kind !== 'value' || !('method' in selected.row.value.value)) return;
@@ -61,9 +99,16 @@ export function createLearnerRadarSupport(deps: Record<string, any>) {
       facts.push({ input, fact });
     }
     const value = row.value.value;
-    if (row.slot_type === forecastType && 'method' in value && value.input.target.activity === 'frozen-workbook-item') forecast = { row, value };
+    if (row.slot_type === forecastType && 'method' in value && value.input.target.activity === 'frozen-workbook-item')
+      forecast = { row, value };
     if (!forecast || ('forecastId' in value && value.forecastId !== forecast.row.id)) return;
-    const slot: RadarSlot = { kind: 'slot', slotType: row.slot_type, slotKey: row.slot_key, derivationId: derivationId(row.id), mode: 'following' };
+    const slot: RadarSlot = {
+      kind: 'slot',
+      slotType: row.slot_type,
+      slotKey: row.slot_key,
+      derivationId: derivationId(row.id),
+      mode: 'following',
+    };
     return { row, slot, facts, forecast };
   }
 
@@ -75,12 +120,16 @@ export function createLearnerRadarSupport(deps: Record<string, any>) {
   const projectRetention = ({ row, facts, forecast }: SelectionRead) => {
     const href = `/api/retention/${row.slot_key}`;
     return projectRetentionRead(
-      { id: row.id, key: row.slot_key, effectiveTick: row.effective_tick, value: row.value }, { id: forecast.row.id, value: forecast.value },
+      { id: row.id, key: row.slot_key, effectiveTick: row.effective_tick, value: row.value },
+      { id: forecast.row.id, value: forecast.value },
       {
         papers: facts.filter(({ fact }) => fact.type === workbookPaperType || fact.type === retentionPaperType).map(({ fact }) => fact),
-        submissions: facts.filter(({ fact }) => fact.type === workbookAttemptType || fact.type === posttestSubmissionType).map(({ fact }) => fact),
+        submissions: facts
+          .filter(({ fact }) => fact.type === workbookAttemptType || fact.type === posttestSubmissionType)
+          .map(({ fact }) => fact),
       },
-      href, (fact: any, itemId: any) => retentionEvidenceLink(fact, itemId, href),
+      href,
+      (fact: any, itemId: any) => retentionEvidenceLink(fact, itemId, href),
     );
   };
 
@@ -97,27 +146,51 @@ export function createLearnerRadarSupport(deps: Record<string, any>) {
     const { status, observation, forecastId } = row.value.value;
     if (status !== 'missed' || observation.result !== 'incorrect' || observation.exposure.kind !== 'independent') return;
     const manifest = await validRetentionManifest(tx, row);
-    const parent = manifest?.inputs.find((i: any) => i.kind === 'slot' && i.slotType === forecastType && i.mode === 'following' && i.derivationId === forecastId);
-    if (parent?.kind !== 'slot' || !manifest.inputs.some((i: any) => i.kind === 'fact' && i.id === observation.submission.id && i.rev === observation.submission.rev)) return;
+    const parent = manifest?.inputs.find(
+      (i: any) => i.kind === 'slot' && i.slotType === forecastType && i.mode === 'following' && i.derivationId === forecastId,
+    );
+    if (
+      parent?.kind !== 'slot' ||
+      !manifest.inputs.some((i: any) => i.kind === 'fact' && i.id === observation.submission.id && i.rev === observation.submission.rev)
+    )
+      return;
     const [forecast] = await currentSelections(tx, forecastType, parent.derivationId, parent.slotKey);
     const estimate = forecast?.value.kind === 'value' && 'estimate' in forecast.value.value ? forecast.value.value.estimate : undefined;
-    const predictedCorrect = estimate?.kind === 'categorical' ? estimate.expected === 'correct' : estimate?.kind === 'probabilistic' ? estimate.probability >= 0.5 : false;
-    if (!forecast || !predictedCorrect || !await validRetentionManifest(tx, forecast)) return;
-    return (await listFactsStatus(tx, [observation.submission.id], posttestSubmissionType)).some(e => e.retractedRev === null) ? derivationId(row.id) : undefined;
+    const predictedCorrect =
+      estimate?.kind === 'categorical'
+        ? estimate.expected === 'correct'
+        : estimate?.kind === 'probabilistic'
+          ? estimate.probability >= 0.5
+          : false;
+    if (!forecast || !predictedCorrect || !(await validRetentionManifest(tx, forecast))) return;
+    return (await listFactsStatus(tx, [observation.submission.id], posttestSubmissionType)).some(e => e.retractedRev === null)
+      ? derivationId(row.id)
+      : undefined;
   }
 
   async function collectRetention(
-    tx: ReadTransaction, type: string, access: RadarAccess,
-    options: { limit?: number; horizon?: { from: string; through: string }; verifyFact?: (fact: FactSnapshot) => Promise<boolean>; track?: (basis: RetentionBasis) => void } = {},
+    tx: ReadTransaction,
+    type: string,
+    access: RadarAccess,
+    options: {
+      limit?: number;
+      horizon?: { from: string; through: string };
+      verifyFact?: (fact: FactSnapshot) => Promise<boolean>;
+      track?: (basis: RetentionBasis) => void;
+    } = {},
   ) {
-    const items: { view: NonNullable<ReturnType<typeof projectRetention>>; forecast: RetentionForecast; facts: SelectionRead['facts'] }[] = [];
+    const items: { view: NonNullable<ReturnType<typeof projectRetention>>; forecast: RetentionForecast; facts: SelectionRead['facts'] }[] =
+      [];
     for (const row of await currentSelections(tx, type)) {
       if (options.limit !== undefined && items.length >= options.limit) break;
       const selected = await readSelection(tx, row, access);
       if (!selected) continue;
       const end = selected.forecast.value.input.window.through;
-      if ((options.horizon && (end < options.horizon.from || end > options.horizon.through)) ||
-          (options.verifyFact && !(await Promise.all(selected.facts.map(({ fact }) => options.verifyFact!(fact)))).every(Boolean))) continue;
+      if (
+        (options.horizon && (end < options.horizon.from || end > options.horizon.through)) ||
+        (options.verifyFact && !(await Promise.all(selected.facts.map(({ fact }) => options.verifyFact!(fact)))).every(Boolean))
+      )
+        continue;
       const view = projectRetention(selected);
       if (!view) continue;
       options.track?.(basisOf(selected));
@@ -131,7 +204,9 @@ export function createLearnerRadarSupport(deps: Record<string, any>) {
     reconciliations: await collectRetention(tx, reconciliationType, access, options),
   });
   async function readRetentionRadar(
-    tx: ReadTransaction, access: RadarAccess, options: { track?: (basis: RetentionBasis) => void; horizon?: { from: string; through: string }; limitPerKind?: number } = {},
+    tx: ReadTransaction,
+    access: RadarAccess,
+    options: { track?: (basis: RetentionBasis) => void; horizon?: { from: string; through: string }; limitPerKind?: number } = {},
   ) {
     const both = await collectBoth(tx, access, { ...options, limit: options.limitPerKind ?? detailLimit });
     const [forecasts, reconciliations] = [both.forecasts.map(i => i.view), both.reconciliations.map(i => i.view)];
@@ -140,9 +215,17 @@ export function createLearnerRadarSupport(deps: Record<string, any>) {
   const readAuthorizedRetention = (tx: ReadTransaction, access: RadarAccess, verifyFact?: (fact: FactSnapshot) => Promise<boolean>) =>
     collectBoth(tx, access, verifyFact ? { verifyFact } : {});
 
-  async function readForgettingRisks(tx: ReadTransaction, maySend: ExternalSourceRecipient, options: {
-    asOf: string; watermark: Tick; horizonHours: number; track: SourceTrack; trackRetention: (basis: RetentionBasis) => void;
-  }) {
+  async function readForgettingRisks(
+    tx: ReadTransaction,
+    maySend: ExternalSourceRecipient,
+    options: {
+      asOf: string;
+      watermark: Tick;
+      horizonHours: number;
+      track: SourceTrack;
+      trackRetention: (basis: RetentionBasis) => void;
+    },
+  ) {
     const { asOf, watermark, horizonHours } = options;
     const now = Date.parse(asOf);
     const end = now + horizonHours * 3_600_000;
@@ -160,7 +243,10 @@ export function createLearnerRadarSupport(deps: Record<string, any>) {
     let classified = 0;
     for (const { slot_key: key } of candidates.slice(0, candidateLimit)) {
       const [row] = await currentSelections(tx, forecastType, undefined, key);
-      const selected = row && BigInt(row.effective_tick) <= BigInt(watermark) ? await readSelection(tx, row, { callerPurpose: purpose, maySend }) : undefined;
+      const selected =
+        row && BigInt(row.effective_tick) <= BigInt(watermark)
+          ? await readSelection(tx, row, { callerPurpose: purpose, maySend })
+          : undefined;
       if (!selected) continue;
       const { input } = selected.forecast.value;
       const crossing = classifyFrozenCrossing(selected.forecast.value, posttestOpensAt(input.window), row.effective_tick, now, end);
@@ -178,9 +264,15 @@ export function createLearnerRadarSupport(deps: Record<string, any>) {
       classified++;
       if (crossing.inHorizon) {
         risks.push({
-          forecast_id: row.id, forecast_key: key, item_id: projected.itemId, condition,
+          forecast_id: row.id,
+          forecast_key: key,
+          item_id: projected.itemId,
+          condition,
           paper: { ...paper, title: workbookPaper(source.fact.value).title.slice(0, 100).toWellFormed() },
-          crossing_at: crossing.at, forecast_as_of_at: crossing.asOf, forecast_effective_tick: row.effective_tick, method: projected.method,
+          crossing_at: crossing.at,
+          forecast_as_of_at: crossing.asOf,
+          forecast_effective_tick: row.effective_tick,
+          method: projected.method,
         });
       }
     }
@@ -188,27 +280,84 @@ export function createLearnerRadarSupport(deps: Record<string, any>) {
   }
 
   async function readLearnerRadar(
-    tx: ReadTransaction, args: Record<string, unknown>, maySend: ExternalSourceRecipient, track: SourceTrack, trackRetention?: (basis: RetentionBasis) => void,
+    tx: ReadTransaction,
+    args: Record<string, unknown>,
+    maySend: ExternalSourceRecipient,
+    track: SourceTrack,
+    trackRetention?: (basis: RetentionBasis) => void,
   ) {
     const query = radarArguments(args, isSourceFactId);
-    if (!query) return { view: { ok: false, code: 'invalid_args', message: 'horizon_hours 须为 1–168 的整数，scope 只接受 subject_id 或最多 8 个 kc_ids。' } };
-    const prerequisites = { tool: 'search_workspace', args: { hops: 2, direction: 'inbound', edgeKinds: ['prereq_of'] }, required: ['conceptId'] };
+    if (!query)
+      return {
+        view: { ok: false, code: 'invalid_args', message: 'horizon_hours 须为 1–168 的整数，scope 只接受 subject_id 或最多 8 个 kc_ids。' },
+      };
+    const prerequisites = {
+      tool: 'search_workspace',
+      args: { hops: 2, direction: 'inbound', edgeKinds: ['prereq_of'] },
+      required: ['conceptId'],
+    };
     if (query.scoped) {
-      return { view: { retention: unknown, goal: unknown, tasks: unknown, inventory: unknown, in_flight_todos: unknown, prerequisites, unappliedFilters: ['scope'], reason: '当前保持结果、任务和库存没有可靠的学科或知识点归属。' } };
+      return {
+        view: {
+          retention: unknown,
+          goal: unknown,
+          tasks: unknown,
+          inventory: unknown,
+          in_flight_todos: unknown,
+          prerequisites,
+          unappliedFilters: ['scope'],
+          reason: '当前保持结果、任务和库存没有可靠的学科或知识点归属。',
+        },
+      };
     }
-    const retention = trackRetention ? await readRetentionRadar(tx, { callerPurpose: purpose, maySend }, { track: trackRetention, ...(query.horizon ? { horizon: query.horizon } : {}) }) : unknown;
+    const retention = trackRetention
+      ? await readRetentionRadar(
+          tx,
+          { callerPurpose: purpose, maySend },
+          { track: trackRetention, ...(query.horizon ? { horizon: query.horizon } : {}) },
+        )
+      : unknown;
     const observed = new Map<string, FactSnapshot>();
-    const overview = await readLearningOverview(tx, { callerPurpose: purpose, maySend: (_: unknown, fact: any) => maySend(fact), track: (fact: any) => observed.set(fact.ref.id, fact) });
+    const overview = await readLearningOverview(tx, {
+      callerPurpose: purpose,
+      maySend: (_: unknown, fact: any) => maySend(fact),
+      track: (fact: any) => observed.set(fact.ref.id, fact),
+    });
     const projected = radarOverview(overview, detailLimit);
     for (const id of projected.witnessIds) {
       const fact = observed.get(id);
       if (fact) track(fact, 'following');
     }
-    const inventory = await workspaceQuery(tx, { kind: 'paper' }, { recipient: 'workspace', maySend: (fact: any) => fact.type === workbookPaperType && maySend(fact) && isStandaloneWorkbookPaper(fact.value), track });
+    const inventory = await workspaceQuery(
+      tx,
+      { kind: 'paper' },
+      {
+        recipient: 'workspace',
+        maySend: (fact: any) => fact.type === workbookPaperType && maySend(fact) && isStandaloneWorkbookPaper(fact.value),
+        track,
+      },
+    );
     const todo = await readRadarTodo(tx, maySend);
     if (todo) track(todo.fact, 'following');
-    return { view: { retention, prerequisites, ...projected.view, inventory: radarInventory(inventory && 'results' in inventory ? inventory.results : []), in_flight_todos: todo?.view ?? unknown }, todoBasis: todo?.basis };
+    return {
+      view: {
+        retention,
+        prerequisites,
+        ...projected.view,
+        inventory: radarInventory(inventory && 'results' in inventory ? inventory.results : []),
+        in_flight_todos: todo?.view ?? unknown,
+      },
+      todoBasis: todo?.basis,
+    };
   }
 
-  return { isRadarRetentionSlot, readRetentionBasis, readMissedPosttest, readRetentionRadar, readAuthorizedRetention, readForgettingRisks, readLearnerRadar };
+  return {
+    isRadarRetentionSlot,
+    readRetentionBasis,
+    readMissedPosttest,
+    readRetentionRadar,
+    readAuthorizedRetention,
+    readForgettingRisks,
+    readLearnerRadar,
+  };
 }

@@ -29,8 +29,17 @@ export interface LiveResourceState<T> {
 
 export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveResourceState<T> {
   const {
-    path, fetcher, enabled = true, cacheKey, pollIntervalMs = 0, ssePath,
-    refreshOnFocus = false, watchDeletionWatermark = false, broadcastChannel, keepStaleOnError = true, subscribe,
+    path,
+    fetcher,
+    enabled = true,
+    cacheKey,
+    pollIntervalMs = 0,
+    ssePath,
+    refreshOnFocus = false,
+    watchDeletionWatermark = false,
+    broadcastChannel,
+    keepStaleOnError = true,
+    subscribe,
   } = options;
   const active = enabled && (Boolean(fetcher) || Boolean(path));
   const [data, setData] = useState<T | undefined>(() => (cacheKey ? (swrCache.get(cacheKey) as T | undefined) : undefined));
@@ -41,29 +50,36 @@ export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveReso
   refs.current.fetcher = fetcher;
   refs.current.data = data;
 
-  const run = useCallback((force = false, silent = false) => {
-    if (!active) return;
-    refs.current.ctrl?.abort();
-    const ctrl = new AbortController();
-    refs.current.ctrl = ctrl;
-    if (silent || refs.current.data !== undefined) setRefreshing(true);
-    else setLoading(true);
-    if (!silent) setError(null);
-    const req = refs.current.fetcher ? refs.current.fetcher(ctrl.signal, { force }) : api<T>(path!, { signal: ctrl.signal });
-    req.then(res => {
-      if (ctrl.signal.aborted) return;
-      if (cacheKey) swrCache.set(cacheKey, res);
-      setData(res);
-      setError(null);
-    }).catch(err => {
-      if (ctrl.signal.aborted) return;
-      if (!(silent && keepStaleOnError && refs.current.data !== undefined)) setError(err instanceof Error ? err : new Error(String(err)));
-    }).finally(() => {
-      if (ctrl.signal.aborted) return;
-      setLoading(false);
-      setRefreshing(false);
-    });
-  }, [active, path, cacheKey, keepStaleOnError]);
+  const run = useCallback(
+    (force = false, silent = false) => {
+      if (!active) return;
+      refs.current.ctrl?.abort();
+      const ctrl = new AbortController();
+      refs.current.ctrl = ctrl;
+      if (silent || refs.current.data !== undefined) setRefreshing(true);
+      else setLoading(true);
+      if (!silent) setError(null);
+      const req = refs.current.fetcher ? refs.current.fetcher(ctrl.signal, { force }) : api<T>(path!, { signal: ctrl.signal });
+      req
+        .then(res => {
+          if (ctrl.signal.aborted) return;
+          if (cacheKey) swrCache.set(cacheKey, res);
+          setData(res);
+          setError(null);
+        })
+        .catch(err => {
+          if (ctrl.signal.aborted) return;
+          if (!(silent && keepStaleOnError && refs.current.data !== undefined))
+            setError(err instanceof Error ? err : new Error(String(err)));
+        })
+        .finally(() => {
+          if (ctrl.signal.aborted) return;
+          setLoading(false);
+          setRefreshing(false);
+        });
+    },
+    [active, path, cacheKey, keepStaleOnError],
+  );
 
   useEffect(() => {
     if (!active) {
@@ -80,7 +96,9 @@ export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveReso
 
     const cleanups: (() => void)[] = [() => refs.current.ctrl?.abort()];
     if (pollIntervalMs > 0) {
-      const id = window.setInterval(() => { if (!document.hidden) run(false, true); }, pollIntervalMs);
+      const id = window.setInterval(() => {
+        if (!document.hidden) run(false, true);
+      }, pollIntervalMs);
       cleanups.push(() => window.clearInterval(id));
     }
     if (ssePath && typeof EventSource !== 'undefined') {
@@ -89,38 +107,60 @@ export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveReso
       cleanups.push(() => es.close());
     }
     if (refreshOnFocus || pollIntervalMs > 0) {
-      const onVis = () => { if (!document.hidden) run(false, true); };
+      const onVis = () => {
+        if (!document.hidden) run(false, true);
+      };
       window.addEventListener('focus', onVis);
       document.addEventListener('visibilitychange', onVis);
-      cleanups.push(() => { window.removeEventListener('focus', onVis); document.removeEventListener('visibilitychange', onVis); });
+      cleanups.push(() => {
+        window.removeEventListener('focus', onVis);
+        document.removeEventListener('visibilitychange', onVis);
+      });
     }
     if (broadcastChannel && typeof BroadcastChannel !== 'undefined') {
       const bus = new BroadcastChannel(broadcastChannel);
       const onMsg = () => run(false, true);
       bus.addEventListener('message', onMsg);
-      cleanups.push(() => { bus.removeEventListener('message', onMsg); bus.close(); });
+      cleanups.push(() => {
+        bus.removeEventListener('message', onMsg);
+        bus.close();
+      });
     }
     if (watchDeletionWatermark) {
-      const onInv = () => { if (cacheKey) swrCache.delete(cacheKey); setData(undefined); run(true, false); };
-      const onStore = (e: StorageEvent) => { if (e.key === latestKey) onInv(); };
+      const onInv = () => {
+        if (cacheKey) swrCache.delete(cacheKey);
+        setData(undefined);
+        run(true, false);
+      };
+      const onStore = (e: StorageEvent) => {
+        if (e.key === latestKey) onInv();
+      };
       window.addEventListener(latestKey, onInv);
       window.addEventListener('storage', onStore);
-      cleanups.push(() => { window.removeEventListener(latestKey, onInv); window.removeEventListener('storage', onStore); });
+      cleanups.push(() => {
+        window.removeEventListener(latestKey, onInv);
+        window.removeEventListener('storage', onStore);
+      });
     }
     if (subscribe) {
       const unsub = subscribe(run);
       if (unsub) cleanups.push(unsub);
     }
-    return () => { for (const fn of cleanups) fn(); };
+    return () => {
+      for (const fn of cleanups) fn();
+    };
   }, [active, path, cacheKey, pollIntervalMs, ssePath, refreshOnFocus, broadcastChannel, watchDeletionWatermark, subscribe, run]);
 
-  const replace = useCallback((value: T) => {
-    if (!active) return;
-    if (cacheKey) swrCache.set(cacheKey, value);
-    setData(value);
-    setError(null);
-    run(false, true);
-  }, [active, cacheKey, run]);
+  const replace = useCallback(
+    (value: T) => {
+      if (!active) return;
+      if (cacheKey) swrCache.set(cacheKey, value);
+      setData(value);
+      setError(null);
+      run(false, true);
+    },
+    [active, cacheKey, run],
+  );
 
   return { data: active ? data : undefined, loading, refreshing, error: active ? error : null, reload: run, replace };
 }

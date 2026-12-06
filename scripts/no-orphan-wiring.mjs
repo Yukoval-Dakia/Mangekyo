@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs']);
@@ -474,7 +475,7 @@ export async function checkNoOrphanWiring(rootDir) {
     const sf = ts.createSourceFile(learningToolsFile, src, ts.ScriptTarget.Latest, false, scriptKindFor(learningToolsFile));
     const toolLists = extractToolListLiterals(sf);
     const handlerFiles = [
-      path.join(rootDir, 'runtime', 'companion', 'learning-tools.ts'),
+      path.join(rootDir, 'runtime', 'host', 'companion', 'learning-tools.ts'),
       path.join(rootDir, 'executors', 'teaching', 'companion-tools.ts'),
       path.join(rootDir, 'executors', 'teaching', 'workspace-tools.ts'),
       path.join(rootDir, 'executors', 'teaching', 'skills', 'companion-skill.ts'),
@@ -542,4 +543,27 @@ export async function checkNoOrphanWiring(rootDir) {
   }
 
   return { violations, stats };
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const root = process.argv[2]
+    ? path.resolve(process.argv[2])
+    : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  checkNoOrphanWiring(root)
+    .then(({ violations, stats }) => {
+      if (violations.length === 0) {
+        console.log(
+          `no-orphan-wiring: OK (${stats.commands} cmds, ${stats.derivers} derivers, ${stats.tools} tools, ${stats.routes} routes)`,
+        );
+        process.exit(0);
+      }
+      console.error(`no-orphan-wiring: FAIL (${violations.length} violation(s))`);
+      for (const v of violations) console.error(`  ${v}`);
+      process.exit(1);
+    })
+    .catch(error => {
+      console.error(error);
+      process.exit(2);
+    });
 }

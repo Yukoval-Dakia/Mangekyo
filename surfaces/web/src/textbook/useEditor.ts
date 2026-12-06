@@ -26,9 +26,18 @@ function nextDraftSeq(pageId: string): number {
 }
 
 async function readPage({ id, rev }: Pick<Address, 'id' | 'rev'>): Promise<Page> {
-  const { masteryPulse, ...page } = await api<WirePage>('/textbooks/' + encodeURIComponent(id) + (rev === undefined ? '' : '?rev=' + encodeURIComponent(rev)), { cache: 'no-store' });
+  const { masteryPulse, ...page } = await api<WirePage>(
+    '/textbooks/' + encodeURIComponent(id) + (rev === undefined ? '' : '?rev=' + encodeURIComponent(rev)),
+    { cache: 'no-store' },
+  );
   if (page.kind !== 'textbook') throw new Error('这是一份学习笔记，请从笔记入口打开。');
-  if (rev === undefined) { try { localStorage.setItem(seenKey(id), String(page.rev)); } catch { /* ignore */ } }
+  if (rev === undefined) {
+    try {
+      localStorage.setItem(seenKey(id), String(page.rev));
+    } catch {
+      /* ignore */
+    }
+  }
   if (rev !== undefined || !masteryPulse) return page;
   return {
     ...page,
@@ -36,7 +45,9 @@ async function readPage({ id, rev }: Pick<Address, 'id' | 'rev'>): Promise<Page>
       initial: pulseRows(page, masteryPulse),
       async read(signal: AbortSignal) {
         const cur = await api<WirePage>('/textbooks/' + encodeURIComponent(id), { signal, cache: 'no-store' });
-        return cur.kind === 'textbook' && cur.id === id && cur.rev === page.rev && cur.accessEpoch === page.accessEpoch ? pulseRows(cur, cur.masteryPulse) : new Map();
+        return cur.kind === 'textbook' && cur.id === id && cur.rev === page.rev && cur.accessEpoch === page.accessEpoch
+          ? pulseRows(cur, cur.masteryPulse)
+          : new Map();
       },
     },
   };
@@ -45,15 +56,21 @@ async function readPage({ id, rev }: Pick<Address, 'id' | 'rev'>): Promise<Page>
 async function revisePage(request: { id: string; expectedRev: number; clientEditSeq: number; edits: [Edit] }) {
   const { id, clientEditSeq } = request;
   const res = await fetch('/api/textbooks/' + encodeURIComponent(id), {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...request, requestId: `${id}-${clientEditSeq}` }),
   });
   const result = await res.json();
-  if (res.status === 409 && result.current && (result.originalEdit?.clientEditSeq === undefined || result.originalEdit.clientEditSeq === clientEditSeq)) {
+  if (
+    res.status === 409 &&
+    result.current &&
+    (result.originalEdit?.clientEditSeq === undefined || result.originalEdit.clientEditSeq === clientEditSeq)
+  ) {
     return { kind: 'conflict' as const, page: result.current as Page };
   }
   if (!res.ok) throw new Error(result.error || '教材保存失败。');
-  if (result.id !== id || result.clientEditSeq !== clientEditSeq || result.expectedRev !== request.expectedRev) throw new Error('教材保存回执与编辑不符。');
+  if (result.id !== id || result.clientEditSeq !== clientEditSeq || result.expectedRev !== request.expectedRev)
+    throw new Error('教材保存回执与编辑不符。');
   const cur = await readPage({ id }).catch(() => null);
   return { kind: 'saved' as const, page: cur && cur.rev === result.rev ? cur : await readPage({ id, rev: result.rev }) };
 }
@@ -78,9 +95,17 @@ export function useEditor(address: Address) {
   const ready = page !== null;
   const pinned = address.rev !== undefined;
   const { id, rev } = address;
-  const syncDraft = (value: Draft | null) => { active.current = value; setDraft(value); };
+  const syncDraft = (value: Draft | null) => {
+    active.current = value;
+    setDraft(value);
+  };
 
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   useEffect(() => {
     let current = true;
     show(null);
@@ -98,7 +123,9 @@ export function useEditor(address: Address) {
         say(formatLearnerError(error, '暂时读不到这页教材，请重试。'));
       }
     })();
-    return () => { current = false; };
+    return () => {
+      current = false;
+    };
   }, [id, rev, pinned, refresh]);
 
   const keep = (value: Draft | null) => {
@@ -106,48 +133,110 @@ export function useEditor(address: Address) {
     else localStorage.removeItem(draftKey(id));
     syncDraft(value);
   };
-  const tryDraft = (fn: () => void, fallback: string) => { try { fn(); } catch (e) { say(formatLearnerError(e, fallback)); } };
-  const stage = (edit: Edit, original: Block | null) => tryDraft(() => {
-    const old = active.current;
-    keep({ base: old?.base ?? page!.rev, seq: nextDraftSeq(id), original: old?.original ?? original, edit });
-    say('草稿已存到本机');
-  }, '暂时无法保存本机草稿。');
+  const tryDraft = (fn: () => void, fallback: string) => {
+    try {
+      fn();
+    } catch (e) {
+      say(formatLearnerError(e, fallback));
+    }
+  };
+  const stage = (edit: Edit, original: Block | null) =>
+    tryDraft(() => {
+      const old = active.current;
+      keep({ base: old?.base ?? page!.rev, seq: nextDraftSeq(id), original: old?.original ?? original, edit });
+      say('草稿已存到本机');
+    }, '暂时无法保存本机草稿。');
 
   async function save() {
     const sent = active.current;
     if (!sent || lock.current || sent.base !== page?.rev || !ready || pinned) return;
-    lock.current = true; setBusy(true);
+    lock.current = true;
+    setBusy(true);
     try {
       const receipt = await revisePage({ id, expectedRev: sent.base, clientEditSeq: sent.seq, edits: [sent.edit] });
       if (!alive.current) return;
       if (receipt.page.id !== id || receipt.page.rev <= sent.base) throw new Error('回执版本不符，保留本机草稿');
-      receiptFor({ category: receipt.kind === 'conflict' ? '版本冲突' : EDIT_CATEGORIES[sent.edit.kind], seq: sent.seq, base: sent.base, rev: receipt.page.rev, block: sent.edit.blockId });
+      receiptFor({
+        category: receipt.kind === 'conflict' ? '版本冲突' : EDIT_CATEGORIES[sent.edit.kind],
+        seq: sent.seq,
+        base: sent.base,
+        rev: receipt.page.rev,
+        block: sent.edit.blockId,
+      });
       show(receipt.page);
-      if (receipt.kind === 'conflict') { say('草稿已保留，请对照当前版'); return; }
+      if (receipt.kind === 'conflict') {
+        say('草稿已保留，请对照当前版');
+        return;
+      }
       const orig = sent.original;
-      const inverse: Edit | undefined = !orig ? undefined
-        : sent.edit.kind === 'rewrite' ? { kind: 'rewrite', blockId: orig.id, body: orig.body }
-          : sent.edit.kind === 'move' ? { kind: 'move', blockId: orig.id, parentId: orig.parentId, beforeId: nextSiblingId(page.blocks, orig) }
-            : sent.edit.kind === 'delete_block' ? { kind: 'insert', blockId: orig.id, parentId: orig.parentId, beforeId: nextSiblingId(page.blocks, orig), body: orig.body } : undefined;
+      const inverse: Edit | undefined = !orig
+        ? undefined
+        : sent.edit.kind === 'rewrite'
+          ? { kind: 'rewrite', blockId: orig.id, body: orig.body }
+          : sent.edit.kind === 'move'
+            ? { kind: 'move', blockId: orig.id, parentId: orig.parentId, beforeId: nextSiblingId(page.blocks, orig) }
+            : sent.edit.kind === 'delete_block'
+              ? { kind: 'insert', blockId: orig.id, parentId: orig.parentId, beforeId: nextSiblingId(page.blocks, orig), body: orig.body }
+              : undefined;
       setUndo(inverse ? { rev: receipt.page.rev, edit: inverse } : null);
       const latest = active.current;
-      if (latest?.seq === sent.seq) { keep(null); setFocus(sent.edit.blockId); }
-      else if (latest && latest.edit.kind !== 'move' && latest.edit.kind !== 'delete_block') {
-        keep({ ...latest, base: receipt.page.rev, original: receipt.page.blocks.find(b => b.id === latest.edit.blockId) ?? null, edit: { kind: 'rewrite', blockId: latest.edit.blockId, body: latest.edit.body } });
+      if (latest?.seq === sent.seq) {
+        keep(null);
+        setFocus(sent.edit.blockId);
+      } else if (latest && latest.edit.kind !== 'move' && latest.edit.kind !== 'delete_block') {
+        keep({
+          ...latest,
+          base: receipt.page.rev,
+          original: receipt.page.blocks.find(b => b.id === latest.edit.blockId) ?? null,
+          edit: { kind: 'rewrite', blockId: latest.edit.blockId, body: latest.edit.body },
+        });
       }
       say('已保存版本 ' + receipt.page.rev);
     } catch (error) {
       if (alive.current) say(formatLearnerError(error, '暂时无法保存修改，本机草稿已保留。'));
-    } finally { lock.current = false; if (alive.current) setBusy(false); }
+    } finally {
+      lock.current = false;
+      if (alive.current) setBusy(false);
+    }
   }
 
-  useEffect(() => { if (focus) { document.getElementById('tb-' + focus)?.focus(); setFocus(''); } }, [focus]);
+  useEffect(() => {
+    if (focus) {
+      document.getElementById('tb-' + focus)?.focus();
+      setFocus('');
+    }
+  }, [focus]);
   const edit = draft?.edit;
   const conflict = draft && page && page.rev !== draft.base;
-  const abandon = () => tryDraft(() => { keep(null); setFocus(edit?.blockId ?? ''); say('已放弃本机草稿'); }, '暂时无法放弃本机草稿。');
-  const rebase = () => page && draft && edit && tryDraft(() => {
-    keep({ ...draft, base: page.rev, seq: nextDraftSeq(id), original: page.blocks.find(b => b.id === edit.blockId) ?? null });
-    say('已将本机草稿放到当前版，请核对后保存');
-  }, '暂时无法对齐本机草稿。');
-  return { page, draft, edit, ready, busy, pinned, conflict, lastReceipt, notice, undo, save, stage, abandon, rebase, reread: () => retry(n => n + 1) };
+  const abandon = () =>
+    tryDraft(() => {
+      keep(null);
+      setFocus(edit?.blockId ?? '');
+      say('已放弃本机草稿');
+    }, '暂时无法放弃本机草稿。');
+  const rebase = () =>
+    page &&
+    draft &&
+    edit &&
+    tryDraft(() => {
+      keep({ ...draft, base: page.rev, seq: nextDraftSeq(id), original: page.blocks.find(b => b.id === edit.blockId) ?? null });
+      say('已将本机草稿放到当前版，请核对后保存');
+    }, '暂时无法对齐本机草稿。');
+  return {
+    page,
+    draft,
+    edit,
+    ready,
+    busy,
+    pinned,
+    conflict,
+    lastReceipt,
+    notice,
+    undo,
+    save,
+    stage,
+    abandon,
+    rebase,
+    reread: () => retry(n => n + 1),
+  };
 }

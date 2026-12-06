@@ -83,10 +83,16 @@ export async function migrateRoutedTodos(tx: DbQuery) {
       AND (state='satisfied')=(result_id IS NOT NULL) AND cardinality(erasure_basis)>0
       AND erasure_basis IS NOT NULL AND settings_fact_id IS NOT NULL))`);
   await tx.query('DROP INDEX work_active_todo');
-  await tx.query(`CREATE UNIQUE INDEX work_active_todo ON work (learner_id,dedup_key) WHERE family IN ('todo','routed_todo') AND state IN ('pending','ready','waiting')`);
+  await tx.query(
+    `CREATE UNIQUE INDEX work_active_todo ON work (learner_id,dedup_key) WHERE family IN ('todo','routed_todo') AND state IN ('pending','ready','waiting')`,
+  );
   await migrateDraftCorrectionTodos(tx);
   await tx.query(CANCEL_ROUTED_TODOS_FN_SQL);
-  await tx.query(`CREATE TRIGGER cancel_erased_routed_todos AFTER INSERT ON tombstones REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION cancel_routed_todos()`);
-  await tx.query(`CREATE TRIGGER cancel_superseded_routed_todos AFTER UPDATE ON facts REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION cancel_routed_todos()`);
+  await tx.query(
+    `CREATE TRIGGER cancel_erased_routed_todos AFTER INSERT ON tombstones REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION cancel_routed_todos()`,
+  );
+  await tx.query(
+    `CREATE TRIGGER cancel_superseded_routed_todos AFTER UPDATE ON facts REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION cancel_routed_todos()`,
+  );
   await tx.query('UPDATE kernel_runtime_identity SET minimum_worker_schema=14');
 }

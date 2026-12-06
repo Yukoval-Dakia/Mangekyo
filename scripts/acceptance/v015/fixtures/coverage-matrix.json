@@ -38,7 +38,7 @@
       "milestone": "M0",
       "tier4Refs": ["RT:bundle"],
       "tier1": [
-        { "id": "F02-T1-01", "name": "5 runtime domain packages present", "expected": "host-core, companion, classroom-workbook, knowledge, research" },
+        { "id": "F02-T1-01", "name": "Unified runtime/host domain sub-folders present", "expected": "runtime/host/{core,companion,classroom-workbook,knowledge,research} under @mangekyo/runtime-host" },
         { "id": "F02-T1-02", "name": "LEGACY_HOST_FILES equals 0", "expected": "pnpm check:structure reports 0 legacy host files" },
         { "id": "F02-T1-03", "name": "Each runtime domain <= 8,000 lines", "expected": "check-structure domain line cap satisfied" },
         { "id": "F02-T1-04", "name": "RoutePack & StudioDomainContext assemble cleanly", "expected": "GET /api/system/version returns 200" },
@@ -48,7 +48,7 @@
         { "id": "F02-T2-01", "name": "Cross-domain direct internal import blocked", "expected": "test:boundary & check:structure pass with 0 violations" },
         { "id": "F02-T2-02", "name": "Disallowed Host header rejected", "expected": "HTTP 403 on non-loopback untrusted Host" },
         { "id": "F02-T2-03", "name": "Disallowed cross-site Origin header rejected", "expected": "HTTP 403 on mismatched Origin" },
-        { "id": "F02-T2-04", "name": "Dockerfile.studio boots host-core entrypoint", "expected": "Container /api/system/version responds 200" },
+        { "id": "F02-T2-04", "name": "Dockerfile.studio boots runtime/host entrypoint", "expected": "Container /api/system/version responds 200" },
         { "id": "F02-T2-05", "name": "Missing MANGEKYO_DATABASE_SCHEMA invalid format rejected", "expected": "Regex ^[a-z][a-z0-9_]{0,62}$ rejects SQL injection strings" }
       ]
     },

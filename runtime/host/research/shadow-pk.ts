@@ -1,26 +1,48 @@
 import type { ReadTransaction } from '../../../kernel/src/host-api.ts';
 import { summarizeRetentionReplay } from '../../../modules/learner/retention-replay.ts';
-import { evaluateShadowCalibrationPk, evaluateShadowCalibrationPkFromCases, type RetentionReplayCases, type RetentionReplaySummary, type ShadowCalibrationPkReport, type ShadowHardGates } from '../../../modules/learner/shadow-calibration-pk.ts';
+import {
+  evaluateShadowCalibrationPk,
+  evaluateShadowCalibrationPkFromCases,
+  type RetentionReplayCases,
+  type RetentionReplaySummary,
+  type ShadowCalibrationPkReport,
+  type ShadowHardGates,
+} from '../../../modules/learner/shadow-calibration-pk.ts';
 import { isRecord, trySync } from './research-shared.ts';
 
 export type ShadowComparisonGet = (key: string) => Promise<{ readonly state: string; readonly value?: unknown }>;
 export type ShadowCalibrationPkHostReport = ShadowCalibrationPkReport & {
-  readonly shadowMethod: string | null; readonly recordedMethod: string | null; readonly hardGatesAudited: boolean;
+  readonly shadowMethod: string | null;
+  readonly recordedMethod: string | null;
+  readonly hardGatesAudited: boolean;
 };
 
 type ReplayCaseRow = RetentionReplayCases[number];
 const nonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
 const formatMethodRef = (raw: unknown): string | null =>
   isRecord(raw) && typeof raw.id === 'string' && raw.id.trim() && typeof raw.version === 'string' && raw.version.trim()
-    ? `${raw.id.trim()}@${raw.version.trim()}` : null;
+    ? `${raw.id.trim()}@${raw.version.trim()}`
+    : null;
 const readExplicitHardGates = (raw: unknown): ShadowHardGates | undefined =>
   isRecord(raw) && nonNegInt(raw.tristateMislabelCount) && nonNegInt(raw.assistedContaminationCount) && nonNegInt(raw.f37DriftCount)
-    ? { tristateMislabelCount: raw.tristateMislabelCount, assistedContaminationCount: raw.assistedContaminationCount, f37DriftCount: raw.f37DriftCount } : undefined;
+    ? {
+        tristateMislabelCount: raw.tristateMislabelCount,
+        assistedContaminationCount: raw.assistedContaminationCount,
+        f37DriftCount: raw.f37DriftCount,
+      }
+    : undefined;
 const isReplayCaseRow = (raw: unknown): raw is ReplayCaseRow =>
-  isRecord(raw) && typeof raw.forecastId === 'string' && raw.forecastId.length > 0 && isRecord(raw.recorded) && isRecord(raw.shadow) && isRecord(raw.baseline);
+  isRecord(raw) &&
+  typeof raw.forecastId === 'string' &&
+  raw.forecastId.length > 0 &&
+  isRecord(raw.recorded) &&
+  isRecord(raw.shadow) &&
+  isRecord(raw.baseline);
 const isEligibleCaseRow = (row: ReplayCaseRow): boolean =>
   ['matched', 'missed', 'observed'].includes(String(row.recorded?.status)) &&
-  row.exposure === 'independent' && row.observed !== null && row.observed !== 'unknown';
+  row.exposure === 'independent' &&
+  row.observed !== null &&
+  row.observed !== 'unknown';
 
 function dedupeReportCases(rows: readonly ReplayCaseRow[]): readonly ReplayCaseRow[] {
   const byId = new Map<string, ReplayCaseRow>();
@@ -43,7 +65,8 @@ export async function listSatisfiedShadowComparisonKeys(tx: ReadTransaction, slo
 }
 
 export async function readShadowCalibrationPkFromKeys(
-  keys: readonly string[], readComparison: ShadowComparisonGet,
+  keys: readonly string[],
+  readComparison: ShadowComparisonGet,
 ): Promise<ShadowCalibrationPkHostReport> {
   let hasCaseReports = false;
   let targetShadowMethod: string | null = null;
@@ -56,7 +79,12 @@ export async function readShadowCalibrationPkFromKeys(
   for (const key of keys) {
     const comparison = await readComparison(key).catch(() => undefined);
     if (comparison?.state !== 'complete' || !isRecord(comparison.value)) continue;
-    const value = comparison.value as RetentionReplaySummary & { readonly method?: unknown; readonly shadowMethod?: unknown; readonly cases?: unknown; readonly hardGates?: unknown };
+    const value = comparison.value as RetentionReplaySummary & {
+      readonly method?: unknown;
+      readonly shadowMethod?: unknown;
+      readonly cases?: unknown;
+      readonly hardGates?: unknown;
+    };
     const explicitGates = readExplicitHardGates(value.hardGates);
 
     if (!Array.isArray(value.cases)) {
@@ -70,7 +98,9 @@ export async function readShadowCalibrationPkFromKeys(
     const validCases = dedupeReportCases(value.cases.filter(isReplayCaseRow));
     if (!validCases.length || !trySync(() => summarizeRetentionReplay(validCases))) continue;
 
-    const shadowMethod = formatMethodRef(value.method) ?? (typeof value.shadowMethod === 'string' && value.shadowMethod.trim() ? value.shadowMethod.trim() : null);
+    const shadowMethod =
+      formatMethodRef(value.method) ??
+      (typeof value.shadowMethod === 'string' && value.shadowMethod.trim() ? value.shadowMethod.trim() : null);
     if (!hasCaseReports) {
       hasCaseReports = true;
       targetShadowMethod = shadowMethod;
@@ -104,5 +134,10 @@ export async function readShadowCalibrationPkFromKeys(
   } as RetentionReplaySummary;
   const aggregatedGates = allContributingAudited ? gates : undefined;
   const report = evaluateShadowCalibrationPk(summary, undefined, aggregatedGates);
-  return { ...report, shadowMethod: targetShadowMethod, recordedMethod, hardGatesAudited: aggregatedGates !== undefined && report.shadow.eligible > 0 };
+  return {
+    ...report,
+    shadowMethod: targetShadowMethod,
+    recordedMethod,
+    hardGatesAudited: aggregatedGates !== undefined && report.shadow.eligible > 0,
+  };
 }

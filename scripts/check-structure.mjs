@@ -11,6 +11,7 @@ const DEFAULT_MAX_SHARED_LINES = 2_000;
 const DEFAULT_MAX_WEB_LINES = 48_000;
 const DEFAULT_MAX_WEB_FILE_LINES = 1_650;
 const DEFAULT_MAX_CONTRACTS_LINES = 4_000;
+const MAX_CODE_LINE_LENGTH = 220;
 
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs']);
 const WEB_SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.css']);
@@ -38,13 +39,11 @@ const SEMANTIC_RATCHET_KEYS = [
   'smuggledHostFiles',
   'modulePortsBags',
   'studioServiceLocatorCalls',
+  'overlongCodeLines',
 ];
 
 const LEGACY_SHARED_IMPORTS = new Set([
   'surfaces/shared/presentation/host-authority.ts|../../../modules/activity/views/assessment-values.ts',
-]);
-const LEGACY_PACKED_COUNTS = new Map([
-  ['modules/activity/workbook-capsules.ts', 1],
 ]);
 
 function normalizeRel(relPath) {
@@ -281,8 +280,57 @@ function findPackedExecutableStatements(relToRoot, sourceFile) {
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
-  const allowed = LEGACY_PACKED_COUNTS.get(relToRoot) ?? 0;
-  return packed.length > allowed ? packed.slice(allowed) : [];
+  return packed;
+}
+
+// AST-aware anti-compression check: detects production code lines exceeding MAX_CODE_LINE_LENGTH
+// while excluding pure comment lines and lines dominated by a single unbroken string/template/regex/JSX-text literal.
+function findOverlongCodeLines(relToRoot, sourceFile, source, limit = MAX_CODE_LINE_LENGTH) {
+  const lines = source.split('\n');
+  const candidateLines = new Set();
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.length <= limit) continue;
+    const trimmed = line.trim();
+    if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue;
+    candidateLines.add(i);
+  }
+  if (candidateLines.size === 0) return [];
+
+  const exempt = new Set();
+  const visit = node => {
+    if (
+      ts.isStringLiteral(node) ||
+      ts.isNoSubstitutionTemplateLiteral(node) ||
+      ts.isTemplateHead(node) ||
+      ts.isTemplateMiddle(node) ||
+      ts.isTemplateTail(node) ||
+      ts.isRegularExpressionLiteral(node) ||
+      ts.isJsxText(node)
+    ) {
+      const start = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+      const end = sourceFile.getLineAndCharacterOfPosition(node.getEnd());
+      for (let ln = start.line; ln <= end.line; ln += 1) {
+        if (!candidateLines.has(ln)) continue;
+        const lineLen = lines[ln].length;
+        const colStart = ln === start.line ? start.character : 0;
+        const colEnd = ln === end.line ? end.character : lineLen;
+        if (colEnd - colStart >= Math.max(140, lineLen * 0.55)) {
+          exempt.add(ln);
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+
+  const hits = [];
+  for (const ln of candidateLines) {
+    if (!exempt.has(ln)) {
+      hits.push(`${relToRoot}:${ln + 1}: ${lines[ln].length} chars exceeds ${limit}-char code line ceiling`);
+    }
+  }
+  return hits;
 }
 
 function collectExportTargets(value, out) {
@@ -632,6 +680,7 @@ export async function checkStructure(root) {
       smuggledHostFiles: 0,
       modulePortsBags: 0,
       studioServiceLocatorCalls: 0,
+      overlongCodeLines: 0,
     },
     auditedCommands: 0,
     auditedDerivers: 0,
@@ -732,6 +781,7 @@ export async function checkStructure(root) {
     smuggledHostFiles: [],
     modulePortsBags: [],
     studioServiceLocatorCalls: [],
+    overlongCodeLines: [],
   };
 
   for (const group of groups) {
@@ -773,6 +823,7 @@ export async function checkStructure(root) {
       }
       if (['kernel', 'contracts', 'module', 'executor', 'runtime', 'shared'].includes(group.kind)) {
         for (const v of findPackedExecutableStatements(relToRoot, sourceFile)) violations.push(v);
+        semanticHits.overlongCodeLines.push(...findOverlongCodeLines(relToRoot, sourceFile, source));
       }
 
       if (['module', 'runtime', 'executor'].includes(group.kind)) {
@@ -863,6 +914,10 @@ export async function checkStructure(root) {
     }
     if (WEB_JS_EXTENSIONS.has(ext)) {
       const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+      for (const v of findPackedExecutableStatements(relToRoot, sourceFile)) {
+        violations.push(v);
+      }
+      semanticHits.overlongCodeLines.push(...findOverlongCodeLines(relToRoot, sourceFile, source));
       for (const v of webBoundaryViolations(file, sourceFile, rootDir, contractsNames)) {
         violations.push(v);
       }
@@ -1198,7 +1253,8 @@ async function main() {
       `${result.stats.sharedFiles} shared / ${result.stats.sharedLines}L, ` +
       `${result.stats.webFiles} web / ${result.stats.webLines}L [${result.stats.webCodeLines} code + ${result.stats.webCssLines} css]; ` +
       `ratchets: fakeExports=${r.fakeModuleExports}, rawSql=${r.nonKernelRawSqlCalls}, coreDml=${r.nonKernelCoreDmlWrites}, ` +
-      `smuggledHost=${r.smuggledHostFiles}, portsBags=${r.modulePortsBags}, serviceLocator=${r.studioServiceLocatorCalls}; ` +
+      `smuggledHost=${r.smuggledHostFiles}, portsBags=${r.modulePortsBags}, serviceLocator=${r.studioServiceLocatorCalls}, ` +
+      `overlong=${r.overlongCodeLines}; ` +
       `no-orphan-wiring: ${result.stats.auditedCommands} cmds, ${result.stats.auditedDerivers} derivers, ` +
       `${result.stats.auditedTools} tools, ${result.stats.auditedRoutes} routes)`,
     );

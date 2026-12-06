@@ -1,30 +1,28 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type MouseEvent, type ReactNode } from "react";
-import { remember, remembered, type Settings, type StudyAttachment } from "../api";
-import type { CurrentObject } from "../current-record";
-import { Icon, Mark, type IconName } from "../icons";
-import { readStoredPurpose, type IntakePurpose } from "../intake-purpose";
-import { OfflineStatus } from "../offline-status";
-import { isSafeInternalHref } from "../shared/safe-navigation";
-import { isImeComposing } from "../ui/ime";
-import { UndoToastHost } from "../ui/UndoToast";
-import type { ChatLink, Material, Resource } from "../workspace";
-import { busy, useUpdates } from "./update-signal";
-import { UpdateReadyBar } from "./UpdateReadyBar";
+import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type MouseEvent, type ReactNode } from 'react';
+import { remember, remembered, type Settings, type StudyAttachment } from '../api';
+import type { CurrentObject } from '../current-record';
+import { Icon, Mark, type IconName } from '../icons';
+import { readStoredPurpose, type IntakePurpose } from '../intake-purpose';
+import { OfflineStatus } from '../offline-status';
+import { isSafeInternalHref } from '../shared/safe-navigation';
+import { isImeComposing } from '../ui/ime';
+import { UndoToastHost } from '../ui/UndoToast';
+import type { ChatLink, Material, Resource } from '../workspace';
+import { busy, useUpdates } from './update-signal';
+import { UpdateReadyBar } from './UpdateReadyBar';
 
-const lazyNamed = <M extends Record<K, ComponentType<any>>, K extends keyof M>(
-  load: () => Promise<M>,
-  key: K,
-) => lazy(() => load().then((m) => ({ default: m[key] })));
+const lazyNamed = <M extends Record<K, ComponentType<any>>, K extends keyof M>(load: () => Promise<M>, key: K) =>
+  lazy(() => load().then(m => ({ default: m[key] })));
 
-const CommandPalette = lazy(() => import("./CommandPalette"));
-const AiActivityDrawer = lazyNamed(() => import("./AiActivityDrawer"), "AiActivityDrawer");
-const CompanionDrawer = lazyNamed(() => import("./CompanionDrawer"), "CompanionDrawer");
-const ReferenceWorkslot = lazyNamed(() => import("./ReferenceWorkslot"), "ReferenceWorkslot");
-const HelpSheet = lazyNamed(() => import("./HelpSheet"), "HelpSheet");
-const UnifiedCaptureSheet = lazyNamed(() => import("../ui/UnifiedCaptureSheet"), "UnifiedCaptureSheet");
+const CommandPalette = lazy(() => import('./CommandPalette'));
+const AiActivityDrawer = lazyNamed(() => import('./AiActivityDrawer'), 'AiActivityDrawer');
+const CompanionDrawer = lazyNamed(() => import('./CompanionDrawer'), 'CompanionDrawer');
+const ReferenceWorkslot = lazyNamed(() => import('./ReferenceWorkslot'), 'ReferenceWorkslot');
+const HelpSheet = lazyNamed(() => import('./HelpSheet'), 'HelpSheet');
+const UnifiedCaptureSheet = lazyNamed(() => import('../ui/UnifiedCaptureSheet'), 'UnifiedCaptureSheet');
 
 export type ReferenceRequest = {
-  readingAid?: import("./ReferenceWorkslot").ReadingAidRequest;
+  readingAid?: import('./ReferenceWorkslot').ReadingAidRequest;
   ref?: string | undefined;
   id?: string | undefined;
   title?: string | undefined;
@@ -32,13 +30,17 @@ export type ReferenceRequest = {
 };
 
 export type CompanionCitationPayload = {
-  title: string; text: string; attachment?: StudyAttachment; topic?: string;
-  currentObject?: CurrentObject | undefined; focusLabel?: string | undefined;
+  title: string;
+  text: string;
+  attachment?: StudyAttachment;
+  topic?: string;
+  currentObject?: CurrentObject | undefined;
+  focusLabel?: string | undefined;
 };
 
-export const OPEN_REFERENCE_EVENT = "mangekyo:open-reference";
-export const CITE_TO_COMPANION_EVENT = "mangekyo:cite-to-companion";
-export const OPEN_HELP_SHEET_EVENT = "mangekyo:open-help";
+export const OPEN_REFERENCE_EVENT = 'mangekyo:open-reference';
+export const CITE_TO_COMPANION_EVENT = 'mangekyo:cite-to-companion';
+export const OPEN_HELP_SHEET_EVENT = 'mangekyo:open-help';
 export const openReferenceWorkslot = (req: ReferenceRequest) =>
   window.dispatchEvent(new CustomEvent<ReferenceRequest>(OPEN_REFERENCE_EVENT, { detail: req }));
 export const citeToCompanionDrawer = (citation: CompanionCitationPayload) =>
@@ -47,30 +49,49 @@ export const openHelpSheet = () => window.dispatchEvent(new CustomEvent(OPEN_HEL
 
 // Five canonical top-level tabs (今天 / 课堂 / 同伴 / 材料 / 我) + global 交入 capture.
 export const destinations: { path: string; text: string; icon: IconName }[] = [
-  { path: "/today", text: "今天", icon: "today" },
-  { path: "/classroom", text: "课堂", icon: "classroom" },
-  { path: "/companion", text: "同伴", icon: "chat" },
-  { path: "/materials", text: "材料", icon: "book" },
-  { path: "/me", text: "我", icon: "person" },
+  { path: '/today', text: '今天', icon: 'today' },
+  { path: '/classroom', text: '课堂', icon: 'classroom' },
+  { path: '/companion', text: '同伴', icon: 'chat' },
+  { path: '/materials', text: '材料', icon: 'book' },
+  { path: '/me', text: '我', icon: 'person' },
 ];
 
-function applyThemeToDocument(theme: "light" | "dark") {
+function applyThemeToDocument(theme: 'light' | 'dark') {
   document.documentElement.dataset.theme = theme;
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (meta) meta.content = theme === "dark" ? "#111412" : "#F8F9F5";
+  if (meta) meta.content = theme === 'dark' ? '#111412' : '#F8F9F5';
 }
 
 const FOCUS_ROUTE_RE =
   /^\/(?:papers\/[0-9A-HJKMNP-TV-Z]{26}(?:\?|\/|$)|memorize\/session(?:\?|$)|classroom\/(?:session(?:\?|\/|$)|[0-9A-HJKMNP-TV-Z]{26}(?:\?|\/|$)))/;
 
 export function AppShell({
-  route, active, breadcrumb, settings, chats, onNavigate, onOpenSettings, onSavedMaterial,
-  aiActivityRequest, companionCitation, running, children,
+  route,
+  active,
+  breadcrumb,
+  settings,
+  chats,
+  onNavigate,
+  onOpenSettings,
+  onSavedMaterial,
+  aiActivityRequest,
+  companionCitation,
+  running,
+  children,
 }: {
-  route: string; active: string; breadcrumb: string[]; settings: Settings | undefined;
-  chats: Resource<ChatLink[]>; materials: Material[]; onNavigate: (href: string, replace?: boolean) => void;
-  onOpenSettings: () => void; onSavedMaterial: (href: string) => void; aiActivityRequest?: number | undefined;
-  companionCitation?: (CompanionCitationPayload & { seq: number }) | undefined; running: boolean; children: ReactNode;
+  route: string;
+  active: string;
+  breadcrumb: string[];
+  settings: Settings | undefined;
+  chats: Resource<ChatLink[]>;
+  materials: Material[];
+  onNavigate: (href: string, replace?: boolean) => void;
+  onOpenSettings: () => void;
+  onSavedMaterial: (href: string) => void;
+  aiActivityRequest?: number | undefined;
+  companionCitation?: (CompanionCitationPayload & { seq: number }) | undefined;
+  running: boolean;
+  children: ReactNode;
 }) {
   const updates = useUpdates(30_000);
   const inProgress = busy(updates.data?.state?.status);
@@ -80,7 +101,7 @@ export function AppShell({
     return () => window.clearInterval(timer);
   }, [inProgress, updates.refresh]);
 
-  const [drawer, setDrawer] = useState<"none" | "ai" | "companion" | "reference">("none");
+  const [drawer, setDrawer] = useState<'none' | 'ai' | 'companion' | 'reference'>('none');
   const [referenceRequest, setReferenceRequest] = useState<ReferenceRequest | undefined>(undefined);
   const [readingReturn, setReadingReturn] = useState<(() => void) | null>(null);
   const [captureOpen, setCaptureOpen] = useState(false);
@@ -91,10 +112,10 @@ export function AppShell({
   layersRef.current = { paletteOpen, help, captureOpen, drawer };
   const seqs = useRef({ ai: 0, cite: 0, propCite: 0 });
   const [activeCitation, setActiveCitation] = useState<(CompanionCitationPayload & { seq: number }) | undefined>(undefined);
-  const [theme, setTheme] = useState<"light" | "dark">(() => {
-    const saved = remembered("theme");
-    if (saved === "light" || saved === "dark") return saved;
-    return typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    const saved = remembered('theme');
+    if (saved === 'light' || saved === 'dark') return saved;
+    return typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   });
 
   const openCapture = () => {
@@ -105,22 +126,22 @@ export function AppShell({
   useEffect(() => {
     if (!aiActivityRequest || aiActivityRequest === seqs.current.ai) return;
     seqs.current.ai = aiActivityRequest;
-    setDrawer("ai");
+    setDrawer('ai');
   }, [aiActivityRequest]);
 
   useEffect(() => {
     if (!companionCitation || companionCitation.seq === seqs.current.propCite) return;
     seqs.current.propCite = companionCitation.seq;
     setActiveCitation({ ...companionCitation, seq: ++seqs.current.cite });
-    setDrawer("companion");
+    setDrawer('companion');
   }, [companionCitation]);
 
   useEffect(() => {
     const onCite = (event: Event) => {
       const detail = (event as CustomEvent<CompanionCitationPayload>).detail;
-      if (!detail || typeof detail.title !== "string" || typeof detail.text !== "string") return;
+      if (!detail || typeof detail.title !== 'string' || typeof detail.text !== 'string') return;
       setActiveCitation({ ...detail, seq: ++seqs.current.cite });
-      setDrawer("companion");
+      setDrawer('companion');
     };
     const onOpenHelp = () => setHelp(true);
     const onOpenReference = (event: Event) => {
@@ -128,59 +149,63 @@ export function AppShell({
       if (!detail || (!detail.ref && !detail.id && !detail.readingAid)) return;
       setReadingReturn(null);
       setReferenceRequest(detail);
-      setDrawer("reference");
+      setDrawer('reference');
     };
     const shortcut = (event: KeyboardEvent) => {
       if (isImeComposing(event) || event.defaultPrevented) return;
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
-        setDrawer("none");
+        setDrawer('none');
         setHelp(false);
         setCaptureOpen(false);
-        setPaletteOpen((open) => !open);
+        setPaletteOpen(open => !open);
         return;
       }
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && (event.key === "/" || (!event.shiftKey && event.code === "Slash"))) {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && (event.key === '/' || (!event.shiftKey && event.code === 'Slash'))) {
         event.preventDefault();
-        setHelp((open) => !open);
+        setHelp(open => !open);
         return;
       }
-      if (event.key === "Escape") {
+      if (event.key === 'Escape') {
         const layers = layersRef.current;
         if (layers.paletteOpen) setPaletteOpen(false);
         else if (layers.help) setHelp(false);
         else if (layers.captureOpen) setCaptureOpen(false);
-        else if (layers.drawer !== "none") setDrawer("none");
+        else if (layers.drawer !== 'none') setDrawer('none');
         else return;
         event.preventDefault();
       }
     };
-    const query = window.matchMedia?.("(prefers-color-scheme: dark)");
-    const syncTheme = () => { if (query && !remembered("theme")) setTheme(query.matches ? "dark" : "light"); };
+    const query = window.matchMedia?.('(prefers-color-scheme: dark)');
+    const syncTheme = () => {
+      if (query && !remembered('theme')) setTheme(query.matches ? 'dark' : 'light');
+    };
     const entries: readonly [string, EventListener][] = [
       [CITE_TO_COMPANION_EVENT, onCite],
       [OPEN_HELP_SHEET_EVENT, onOpenHelp],
       [OPEN_REFERENCE_EVENT, onOpenReference],
-      ["keydown", shortcut as EventListener],
+      ['keydown', shortcut as EventListener],
     ];
     for (const [ev, fn] of entries) window.addEventListener(ev, fn);
-    query?.addEventListener("change", syncTheme);
+    query?.addEventListener('change', syncTheme);
     return () => {
       for (const [ev, fn] of entries) window.removeEventListener(ev, fn);
-      query?.removeEventListener("change", syncTheme);
+      query?.removeEventListener('change', syncTheme);
     };
   }, []);
 
-  useEffect(() => { applyThemeToDocument(theme); }, [theme]);
+  useEffect(() => {
+    applyThemeToDocument(theme);
+  }, [theme]);
 
   const switchTheme = () => {
-    const next = theme === "dark" ? "light" : "dark";
+    const next = theme === 'dark' ? 'light' : 'dark';
     setTheme(next);
-    remember("theme", next);
+    remember('theme', next);
   };
 
   const navigate = (href: string) => {
-    setDrawer("none");
+    setDrawer('none');
     setCaptureOpen(false);
     setPaletteOpen(false);
     onNavigate(href);
@@ -193,43 +218,59 @@ export function AppShell({
   };
 
   const openReadingOriginal = (href: string, returnToReading: () => void) => {
-    setDrawer("none");
+    setDrawer('none');
     setReadingReturn(() => returnToReading);
     navigateReference(href);
   };
 
   function interceptLinks(event: MouseEvent<HTMLDivElement>) {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    const target = event.target instanceof Element ? event.target.closest("a[href]") : null;
-    if (!(target instanceof HTMLAnchorElement) || (target.target && target.target !== "_self") || target.hasAttribute("download")) return;
-    const rawHref = target.getAttribute("href");
-    if (!rawHref || rawHref.startsWith("#")) return;
+    const target = event.target instanceof Element ? event.target.closest('a[href]') : null;
+    if (!(target instanceof HTMLAnchorElement) || (target.target && target.target !== '_self') || target.hasAttribute('download')) return;
+    const rawHref = target.getAttribute('href');
+    if (!rawHref || rawHref.startsWith('#')) return;
     let url: URL;
-    try { url = new URL(target.href, window.location.origin); } catch { return; }
+    try {
+      url = new URL(target.href, window.location.origin);
+    } catch {
+      return;
+    }
     const href = url.pathname + url.search + url.hash;
     if (url.origin !== window.location.origin || !isSafeInternalHref(href)) return;
     event.preventDefault();
     navigate(href);
   }
 
-  const focusingPaper = FOCUS_ROUTE_RE.test(route) || (route.startsWith("/today?") && /[?&]kind=(?:vocab|pack)(?:&|$)/.test(route));
+  const focusingPaper = FOCUS_ROUTE_RE.test(route) || (route.startsWith('/today?') && /[?&]kind=(?:vocab|pack)(?:&|$)/.test(route));
   const updateQuiet = focusingPaper || /^\/classroom(?:\/|$)/.test(route);
   const updateBadge = !updateQuiet && Boolean(updates.data?.available);
   const stale = Boolean(updates.boot && updates.served && updates.boot !== updates.served);
   const showMemoryReturn =
-    typeof location !== "undefined" && location.pathname !== "/me/memory" && new URLSearchParams(location.search).get("from") === "/me/memory";
-  const onCompanionPage = route === "/companion" || route.startsWith("/companion?");
-  const focusBackHref = route.startsWith("/today?") ? "/today"
-    : active === "/materials" ? (route.startsWith("/memorize") ? "/materials?tab=memorize" : "/materials?tab=papers") : active;
-  const themeLabel = theme === "dark" ? "切换到浅色主题" : "切换到深色主题";
+    typeof location !== 'undefined' &&
+    location.pathname !== '/me/memory' &&
+    new URLSearchParams(location.search).get('from') === '/me/memory';
+  const onCompanionPage = route === '/companion' || route.startsWith('/companion?');
+  const focusBackHref = route.startsWith('/today?')
+    ? '/today'
+    : active === '/materials'
+      ? route.startsWith('/memorize')
+        ? '/materials?tab=memorize'
+        : '/materials?tab=papers'
+      : active;
+  const themeLabel = theme === 'dark' ? '切换到浅色主题' : '切换到深色主题';
 
   const nav = (className: string) => (
     <nav className={className} aria-label="主导航">
-      {destinations.map((d) => (
-        <a key={d.path} href={d.path} aria-current={active === d.path ? "page" : undefined} aria-label={d.path === "/me" && updateBadge ? "我，有新版本可用" : d.text}>
+      {destinations.map(d => (
+        <a
+          key={d.path}
+          href={d.path}
+          aria-current={active === d.path ? 'page' : undefined}
+          aria-label={d.path === '/me' && updateBadge ? '我，有新版本可用' : d.text}
+        >
           <span className="rail-nav-pill">
             <Icon name={d.icon} />
-            {d.path === "/me" && updateBadge && <i className="update-dot" aria-hidden="true" />}
+            {d.path === '/me' && updateBadge && <i className="update-dot" aria-hidden="true" />}
           </span>
           <span className="rail-nav-label">{d.text}</span>
         </a>
@@ -242,31 +283,56 @@ export function AppShell({
       className="product-shell"
       data-focus={focusingPaper || undefined}
       data-drawer={drawer}
-      data-workslot-open={drawer === "companion" || drawer === "reference" ? "true" : undefined}
+      data-workslot-open={drawer === 'companion' || drawer === 'reference' ? 'true' : undefined}
       onClick={interceptLinks}
     >
-      <a className="skip-content" href="#main-content">跳到正文</a>
+      <a className="skip-content" href="#main-content">
+        跳到正文
+      </a>
       {!focusingPaper && (
         <aside className="side-rail" aria-label="全局导航">
-          <a className="rail-brand" href="/today" aria-label="Mangekyō 首页"><Mark /><span className="rail-brand-name">Mangekyō</span></a>
-          <button className="rail-fab" type="button" onClick={openCapture} aria-label="交入材料"><Icon name="plus" /><span>交入</span></button>
-          {nav("rail-nav")}
+          <a className="rail-brand" href="/today" aria-label="Mangekyō 首页">
+            <Mark />
+            <span className="rail-brand-name">Mangekyō</span>
+          </a>
+          <button className="rail-fab" type="button" onClick={openCapture} aria-label="交入材料">
+            <Icon name="plus" />
+            <span>交入</span>
+          </button>
+          {nav('rail-nav')}
           <div className="rail-utilities">
-            <button type="button" onClick={() => setPaletteOpen(true)} aria-label="快速搜索与命令（⌘K）" title="快速搜索与命令（⌘K）"><Icon name="search" /><span className="rail-util-label">搜索</span></button>
-            <button type="button" onClick={switchTheme} aria-label={themeLabel} title={themeLabel}><Icon name={theme === "dark" ? "sun" : "theme"} /><span className="rail-util-label">{theme === "dark" ? "浅色" : "深色"}</span></button>
-            <button type="button" onClick={() => setHelp(true)} aria-label="需要帮助（⌘/）" title="需要帮助（⌘/）"><Icon name="help" /><span className="rail-util-label">帮助</span></button>
+            <button type="button" onClick={() => setPaletteOpen(true)} aria-label="快速搜索与命令（⌘K）" title="快速搜索与命令（⌘K）">
+              <Icon name="search" />
+              <span className="rail-util-label">搜索</span>
+            </button>
+            <button type="button" onClick={switchTheme} aria-label={themeLabel} title={themeLabel}>
+              <Icon name={theme === 'dark' ? 'sun' : 'theme'} />
+              <span className="rail-util-label">{theme === 'dark' ? '浅色' : '深色'}</span>
+            </button>
+            <button type="button" onClick={() => setHelp(true)} aria-label="需要帮助（⌘/）" title="需要帮助（⌘/）">
+              <Icon name="help" />
+              <span className="rail-util-label">帮助</span>
+            </button>
           </div>
         </aside>
       )}
       <div className="shell-body">
         <header className="app-top-bar">
           <div className="top-left">
-            {focusingPaper && <a className="focus-back" href={focusBackHref}>‹ 返回{breadcrumb[0]}</a>}
+            {focusingPaper && (
+              <a className="focus-back" href={focusBackHref}>
+                ‹ 返回{breadcrumb[0]}
+              </a>
+            )}
             <nav className="breadcrumb" aria-label="当前位置">
               {breadcrumb.map((item, index) => (
                 <span key={item + index}>
-                  {index > 0 && <i className="breadcrumb-sep" aria-hidden="true">/</i>}
-                  {index === 0 && breadcrumb.length > 1 && destinations.some((d) => d.path === active) ? <a href={active}>{item}</a> : item}
+                  {index > 0 && (
+                    <i className="breadcrumb-sep" aria-hidden="true">
+                      /
+                    </i>
+                  )}
+                  {index === 0 && breadcrumb.length > 1 && destinations.some(d => d.path === active) ? <a href={active}>{item}</a> : item}
                 </span>
               ))}
             </nav>
@@ -274,23 +340,66 @@ export function AppShell({
           <div className="top-actions">
             {!focusingPaper && (
               <>
-                <button type="button" className="icon-button top-mobile-search" aria-label="快速搜索与命令" title="快速搜索与命令（⌘K）" onClick={() => setPaletteOpen(true)}><Icon name="search" /></button>
-                <button type="button" className="icon-button top-mobile-capture" aria-label="交入材料" title="交入材料" onClick={openCapture}><Icon name="plus" /></button>
-                <button type="button" className="icon-button top-mobile-theme" onClick={switchTheme} aria-label={themeLabel} title={themeLabel}><Icon name={theme === "dark" ? "sun" : "theme"} /></button>
+                <button
+                  type="button"
+                  className="icon-button top-mobile-search"
+                  aria-label="快速搜索与命令"
+                  title="快速搜索与命令（⌘K）"
+                  onClick={() => setPaletteOpen(true)}
+                >
+                  <Icon name="search" />
+                </button>
+                <button
+                  type="button"
+                  className="icon-button top-mobile-capture"
+                  aria-label="交入材料"
+                  title="交入材料"
+                  onClick={openCapture}
+                >
+                  <Icon name="plus" />
+                </button>
+                <button
+                  type="button"
+                  className="icon-button top-mobile-theme"
+                  onClick={switchTheme}
+                  aria-label={themeLabel}
+                  title={themeLabel}
+                >
+                  <Icon name={theme === 'dark' ? 'sun' : 'theme'} />
+                </button>
               </>
             )}
             {!focusingPaper && running && (
-              <button className="icon-button top-ai-dot" type="button" aria-pressed={drawer === "ai"} aria-label="后台整理进行中，点击查看状态" title="后台整理进行中" onClick={() => setDrawer(drawer === "ai" ? "none" : "ai")}>
+              <button
+                className="icon-button top-ai-dot"
+                type="button"
+                aria-pressed={drawer === 'ai'}
+                aria-label="后台整理进行中，点击查看状态"
+                title="后台整理进行中"
+                onClick={() => setDrawer(drawer === 'ai' ? 'none' : 'ai')}
+              >
                 <i className="m3-breathe" aria-hidden="true" />
               </button>
             )}
             {!onCompanionPage && (
-              <button className="drawer-switch" type="button" aria-pressed={drawer === "companion"} aria-label="学习同伴" onClick={() => setDrawer(drawer === "companion" ? "none" : "companion")}>
-                <Icon name="chat" /><span className="drawer-switch-label">同伴</span>
+              <button
+                className="drawer-switch"
+                type="button"
+                aria-pressed={drawer === 'companion'}
+                aria-label="学习同伴"
+                onClick={() => setDrawer(drawer === 'companion' ? 'none' : 'companion')}
+              >
+                <Icon name="chat" />
+                <span className="drawer-switch-label">同伴</span>
               </button>
             )}
             {!focusingPaper && (
-              <button className="icon-button top-settings-button" type="button" onClick={onOpenSettings} aria-label={updateBadge ? "学习设置，有新版本可用" : "学习设置"}>
+              <button
+                className="icon-button top-settings-button"
+                type="button"
+                onClick={onOpenSettings}
+                aria-label={updateBadge ? '学习设置，有新版本可用' : '学习设置'}
+              >
                 <Icon name="settings" />
                 {updateBadge && <i className="update-dot" aria-hidden="true" />}
               </button>
@@ -300,29 +409,69 @@ export function AppShell({
         <main id="main-content" className="page-body">
           <OfflineStatus onOpenMaterial={onSavedMaterial} />
           {!updateQuiet && <UpdateReadyBar stale={stale} data={updates.data} />}
-          {readingReturn && <button type="button" className="text-button" onClick={() => { setReadingReturn(null); readingReturn(); }}>回到原句</button>}
-          {showMemoryReturn && <nav aria-label="返回记忆网络"><a className="text-button" href="/me/memory">‹ 返回记忆网络</a></nav>}
-          <div key={active} className="page-stage">{children}</div>
+          {readingReturn && (
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                setReadingReturn(null);
+                readingReturn();
+              }}
+            >
+              回到原句
+            </button>
+          )}
+          {showMemoryReturn && (
+            <nav aria-label="返回记忆网络">
+              <a className="text-button" href="/me/memory">
+                ‹ 返回记忆网络
+              </a>
+            </nav>
+          )}
+          <div key={active} className="page-stage">
+            {children}
+          </div>
         </main>
       </div>
-      {!focusingPaper && nav("mobile-nav")}
+      {!focusingPaper && nav('mobile-nav')}
       <Suspense fallback={null}>
-        {drawer === "ai" && <AiActivityDrawer open onClose={() => setDrawer("none")} onNavigate={navigate} />}
-        {drawer === "companion" && (
+        {drawer === 'ai' && <AiActivityDrawer open onClose={() => setDrawer('none')} onNavigate={navigate} />}
+        {drawer === 'companion' && (
           <CompanionDrawer
-            open route={route} pageLabel={breadcrumb.join(" / ") || "今天"} settings={settings} chats={chats}
-            onClose={() => setDrawer("none")} onOpenCompanion={navigate}
-            onOpenSettings={() => { setDrawer("none"); onOpenSettings(); }} pendingCitation={activeCitation}
+            open
+            route={route}
+            pageLabel={breadcrumb.join(' / ') || '今天'}
+            settings={settings}
+            chats={chats}
+            onClose={() => setDrawer('none')}
+            onOpenCompanion={navigate}
+            onOpenSettings={() => {
+              setDrawer('none');
+              onOpenSettings();
+            }}
+            pendingCitation={activeCitation}
           />
         )}
-        {drawer === "reference" && (
-          <ReferenceWorkslot open request={referenceRequest} onClose={() => setDrawer("none")} onNavigate={navigate} onNavigateOriginal={openReadingOriginal} onReturnNavigate={navigateReference} />
+        {drawer === 'reference' && (
+          <ReferenceWorkslot
+            open
+            request={referenceRequest}
+            onClose={() => setDrawer('none')}
+            onNavigate={navigate}
+            onNavigateOriginal={openReadingOriginal}
+            onReturnNavigate={navigateReference}
+          />
         )}
         {captureOpen && (
           <UnifiedCaptureSheet
-            open={captureOpen} defaultPurpose={capturePurpose} onPurposeChange={setCapturePurpose}
+            open={captureOpen}
+            defaultPurpose={capturePurpose}
+            onPurposeChange={setCapturePurpose}
             onClose={() => setCaptureOpen(false)}
-            onSaved={(res) => { setCaptureOpen(false); if (res.href) onSavedMaterial(res.href); }}
+            onSaved={res => {
+              setCaptureOpen(false);
+              if (res.href) onSavedMaterial(res.href);
+            }}
             onNavigate={navigate}
           />
         )}

@@ -56,7 +56,7 @@ RUN mkdir -p /data/intake /data/config /data/releases && chmod 700 /data /data/i
 VOLUME ["/data"]
 EXPOSE 4317
 USER node
-# 默认由零 docker.sock 的 PID 1 更新监管器拉起 Studio；本地开发仍可覆盖 CMD 直接运行 runtime-companion。
+# 默认由零 docker.sock 的 PID 1 更新监管器拉起 Studio；本地开发仍可覆盖 CMD 直接运行 @mangekyo/runtime-host。
 ENV MANGEKYO_CONTAINER_SUPERVISOR=1 \
     MANGEKYO_RELEASE_STORE=/data/releases \
     MANGEKYO_BOOTSTRAP_DIR=/app

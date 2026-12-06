@@ -4,7 +4,7 @@ import type { Directive } from '../../../../kernel/src/pipeline-contracts.ts';
 import { estimateScoutTokens, noop, paidScoutInput, researchDecision, response, reviewAction, scoutTokenCeiling } from '../../../../modules/companion/research-triage-policy.ts';
 import { decideScoutWork, type ScoutWork } from '../../../../modules/plan/scout-work.ts';
 import { refusalBoundary, selectUndoReview } from '../../../../modules/learner/views/cognition.ts';
-import { evaluatePlaybookEffectiveness } from '../../../../modules/learner/playbook-effectiveness.ts';
+import { evaluatePlaybookEffectiveness } from './playbook-effectiveness.ts';
 import type { InterventionPair } from '../../../../modules/learner/intervention-lift.ts';
 import { ref as assessmentRef } from '../../../../modules/learner/test/facts.ts';
 import { firstTurnJitMessages } from '../../first-turn-jit.ts';
