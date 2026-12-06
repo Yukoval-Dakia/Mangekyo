@@ -1,17 +1,20 @@
 {
   "schemaVersion": 1,
-  "version": "0.17.0",
-  "codename": "Botanical M3E · Live Voice & Deep Reading",
+  "version": "0.17.1",
+  "codename": "Botanical M3E · Classroom & Companion Polish",
   "channel": "stable",
   "minSchemaVersion": 24,
-  "title": "低延迟可打断流式语音伴学、小米 MiMo ASR 与深读双段对读/先修一键返位",
+  "title": "重构学习课堂入口、修复首轮伴学工具后误报拦截与学习节奏矛盾",
   "highlights": [
-    "基础小米 MiMo-V2.5-TTS 接入 PCM16 24kHz 真流式合成（Accept: application/vnd.mangekyo.pcm-stream 小帧协议），搭配前端 AudioWorklet 连续重采样播放与按话键瞬时打断，同时保留整段播放无缝回退与 carePause/turn_only 护栏。",
-    "支持小米 MiMo-V2.5-ASR 按住口述（≤20s 16kHz 单声道 WAV，retainAudio: false），识别草稿回填输入框由学习者确认编辑，失焦/切后台自动关闭麦克风；通勤语音支持整集显式离线保存（≤8 MiB / 24h / 删除水位绑定）。",
-    "深读出处工作位新增只读双段固定版本对读（同一授权快照双 mkref1 复核，仅呈现可行动的实质冲突或适用范围差异，等价换算静默、撤权自动收起）。",
-    "活教材目录新增单跳先修补读证据门（仅展示有独立作答依据的 observed + weak/shaky 缺口，最多 2 条），共用出处工作位并支持精确返位与焦点恢复，全程零掌握度写入。"
+    "学习课堂入口重构为上下文驱动的一体化开课台：自动呈现来自今日计划与待复盘错题的真实进度主题，收拢口述、时长与学法到简洁底栏，移除模板前缀按钮与空白占位卡。",
+    "修复首轮伴学调用工具后因内部 turn:steer 步骤被误标 jitContext 导致的「作答依据已变化」中断，并阻止失败回合伪造「旧回复已隐藏」提示。",
+    "修复学习节奏面板将手动规则误作系统推荐及恢复自动推荐后高亮与提示自相矛盾的问题。",
+    "修复题库复合大题摘要原样输出 LaTeX 源码的问题，改由 KaTeX 正常渲染公式。",
+    "清理界面中泄露的内部代号（B1 表达层等）与生硬术语文案，统一为平实易懂的自然中文。"
   ],
   "fixes": [
-    "收口 v0.16.4–v0.16.7 反过度防御人性化、清洗版 B3 教研飞轮与全仓 3,300+ 行瘦身基线，GitHub Actions 全量 5 作业 CI 100% 绿灯。"
+    "executors/teaching: 区分模型外发与内部 turn:steer/tool 步骤，消除首轮工具调用后误触发 ChangedEvidence。",
+    "runtime/companion/sessions: 失败回合（row.error != null）不再拼装「本轮已完成，依据已变更，旧回复已隐藏」。",
+    "surfaces/web: CampaignModeCard 完整刷新自动建议、QuestionBankTab/ProvenanceWidgets 渲染公式摘要、ClassroomStart 重构。"
   ]
 }

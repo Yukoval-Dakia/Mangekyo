@@ -8,17 +8,19 @@ import { navigateSpa } from './shared/safe-navigation';
 import { prepClassroom, recentRooms, rejected, rememberRoom, roomPath, roomApi, type Classroom, type ClassroomWrite } from './classroom-contract';
 import { Dictation } from './classroom-voice';
 import { StudyMethodTemplateDrawer } from './StudyMethodTemplateDrawer';
-import { STUDY_METHOD_STEP_META, studyMethodPath, type StudyMethodTemplate } from './study-method-templates-model';
+import { studyMethodPath, type StudyMethodTemplate } from './study-method-templates-model';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from './deletion-watermark';
-import { Banner, Button, Chip, ConnectedGroup, Disclosure, EmptyState, isImeComposing, LoadingIndicator, SegmentedItem, SegmentedList, SurfaceCard, usePersistentDraft, useLiveResource } from './ui';
+import { Banner, Button, isImeComposing, LoadingIndicator, SegmentedItem, SegmentedList, usePersistentDraft, useLiveResource } from './ui';
 import './classroom.css';
 
-const classroomTopics = [
-  { label: '系统精讲', prompt: '请从定义和例题开始讲解：' },
-  { label: '互动专题课', prompt: '我想一步步弄懂这个主题：' },
-  { label: '专项练习', prompt: '请带我练习这种题型：' },
-];
-const MINUTE_OPTIONS = [{ value: '10', label: '10 分钟' }, { value: '20', label: '20 分钟' }, { value: '30', label: '30 分钟' }, { value: 'custom', label: '自定义' }] as const;
+const DURATION_PRESETS = [
+  { value: '', label: '不限' },
+  { value: '10', label: '10 分钟' },
+  { value: '20', label: '20 分钟' },
+  { value: '30', label: '30 分钟' },
+  { value: 'custom', label: '自定义' },
+] as const;
+
 type ActiveClassrooms = {
   items: { id: string; topic: string; activeStepTitle: string; handoutReady?: true; blockCount?: number; preparedByJobId?: string }[];
 };
@@ -32,6 +34,31 @@ type ServerClassroomItem = {
   completedSteps?: number;
 };
 type ClassroomHistoryResponse = { items: ServerClassroomItem[] };
+type TodaySuggestionSource = {
+  items?: readonly {
+    candidate?: {
+      id?: string;
+      topic?: string;
+      title?: string;
+      minutes?: number;
+      reason?: string;
+    };
+  }[];
+};
+type ReviewSuggestionSource = readonly {
+  id?: string;
+  concept?: string;
+  prompt?: string;
+  faultSummary?: string;
+}[];
+type LessonStarter = {
+  key: string;
+  title: string;
+  prompt: string;
+  note: string;
+  minutes?: string;
+};
+
 const CLASSROOM_STATUS_LABEL: Record<ServerClassroomItem['status'], string> = {
   active: '上课中',
   finished: '已结课',
@@ -43,12 +70,21 @@ const PREP_STAGES = [
   '正在核对关键例题与互动练习，即将进入课堂…',
 ];
 
+function cleanTopicLabel(raw: string | undefined): string {
+  if (!raw) return '';
+  return raw
+    .replace(/^(?:摸底自测|巩固练习|复习回顾|专项练习|梳理)[:：]\s*/u, '')
+    .replace(/（\d+\s*题）$/u, '')
+    .trim();
+}
+
 export function ClassroomStart({ settings, onNavigate }: { settings?: Settings | undefined; onNavigate?: ((href: string) => void) | undefined }) {
   const query = useMemo(() => new URLSearchParams(location.search), []);
   const currentObject = useMemo(() => recordFromQuery(query), [query]);
   const from = query.get('from');
   const [topic, setTopic, clearTopicDraft] = usePersistentDraft(from ? `draft:classroom-from:${from}` : 'draft:classroom-start:topic');
   const [minutes, setMinutes] = useState('');
+  const [durationOpen, setDurationOpen] = useState(false);
   const [customOpen, setCustomOpen] = useState(false);
   const [pending, setPending] = useState<ClassroomWrite>();
   const [busy, setBusy] = useState(false);
@@ -66,8 +102,14 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
     remember('study-method-selected:v1', id);
   }
   const [methodDrawerOpen, setMethodDrawerOpen] = useState(false);
+  const tz = useMemo(() => {
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'; }
+    catch { return 'Asia/Shanghai'; }
+  }, []);
   const activeClassrooms = useResource<ActiveClassrooms>('/classrooms?status=active');
   const serverHistory = useResource<ClassroomHistoryResponse>('/classrooms?limit=20');
+  const todayPlan = useResource<TodaySuggestionSource>(`/today?timeZone=${encodeURIComponent(tz)}`);
+  const reviewQueue = useResource<ReviewSuggestionSource>('/review');
   const topicInput = useRef<HTMLTextAreaElement>(null);
   const sending = useRef(false);
   const startAbort = useRef<AbortController | null>(null);
@@ -104,15 +146,69 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
   const missingSelectedTemplate = Boolean(selectedTemplateId && !selectedTemplate);
   const route = settings && chatRoute(settings, 'companion');
   const blocked = !route || (currentObject && !route.accountRevision);
-  const onlyPrefix = classroomTopics.some(o => topic.trim() === o.prompt);
-  const canSubmit = !busy && !blocked && (Boolean(pending) || !missingSelectedTemplate) && Boolean(topic.trim()) && !onlyPrefix;
+  const trimmedTopic = topic.trim();
+  const canSubmit = !busy && !blocked && (Boolean(pending) || !missingSelectedTemplate) && Boolean(trimmedTopic);
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    if (sending.current || !canSubmit) return;
+  const starters = useMemo<LessonStarter[]>(() => {
+    const out: LessonStarter[] = [];
+    const seen = new Set<string>();
+    const push = (item: LessonStarter) => {
+      const key = item.title.toLowerCase();
+      if (!item.title || seen.has(key) || out.length >= 4) return;
+      seen.add(key);
+      out.push(item);
+    };
+    const mistakes = Array.isArray(reviewQueue.data) ? reviewQueue.data : [];
+    for (const entry of mistakes) {
+      const title = cleanTopicLabel(entry.concept || entry.prompt?.slice(0, 28));
+      if (!title) continue;
+      push({
+        key: `review:${entry.id ?? title}`,
+        title,
+        prompt: `带我从错因复盘「${title}」，用一道典型例题讲透关键判断。`,
+        note: entry.faultSummary?.trim() || '来自待复盘错题',
+        minutes: '15',
+      });
+    }
+    for (const item of todayPlan.data?.items ?? []) {
+      const c = item.candidate;
+      const title = cleanTopicLabel(c?.topic || c?.title);
+      if (!title) continue;
+      const note = c?.reason?.trim()
+        ? c.reason.trim().replace(/[。；;]+$/u, '').slice(0, 34)
+        : '来自你的当前学习进度';
+      push({
+        key: `today:${c?.id ?? title}`,
+        title,
+        prompt: `围绕「${title}」上一节精讲课，先抓核心概念与易错判断，再带我做一道典型题。`,
+        note,
+        ...(c?.minutes && c.minutes >= 5 && c.minutes <= 45 ? { minutes: String(Math.max(10, Math.round(c.minutes / 5) * 5)) } : {}),
+      });
+    }
+    return out;
+  }, [reviewQueue.data, todayPlan.data]);
+
+  async function launchTopic(nextTopic: string, nextMinutes?: string) {
+    if (sending.current || busy || blocked) return;
+    const clean = nextTopic.trim();
+    if (!clean) return;
+    if (!pending && missingSelectedTemplate) return;
     sending.current = true; setBusy(true); setError('');
-    const baseBody = { requestId: requestId(), topic: topic.trim(), ...(minutes && { minutes: Number(minutes) }), ...(currentObject && { currentObject }), route };
-    const operation = pending ?? { path: '/classrooms', body: { ...baseBody, ...(selectedTemplate && { studyMethodTemplateId: selectedTemplate.templateId, studyMethodTemplateVersion: selectedTemplate.version }) } };
+    const chosenMinutes = nextMinutes ?? minutes;
+    const baseBody = {
+      requestId: requestId(),
+      topic: clean,
+      ...(chosenMinutes && { minutes: Number(chosenMinutes) }),
+      ...(currentObject && { currentObject }),
+      route,
+    };
+    const operation = pending ?? {
+      path: '/classrooms',
+      body: {
+        ...baseBody,
+        ...(selectedTemplate && { studyMethodTemplateId: selectedTemplate.templateId, studyMethodTemplateVersion: selectedTemplate.version }),
+      },
+    };
     setPending(operation);
     const controller = new AbortController();
     startAbort.current = controller;
@@ -124,10 +220,10 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
     } catch (failure) {
       if (controller.signal.aborted) {
         setPending(undefined);
-        setError('已取消本次等待，你写的主题草稿已保留。');
+        setError('已取消本次等待，主题草稿已保留。');
       } else {
         if (rejected(failure)) setPending(undefined);
-        setError(formatLearnerError(failure, '尚未收到开课回执，草稿已保留，可重发同一请求。'));
+        setError(formatLearnerError(failure, '尚未收到开课回执，草稿已保留，可重新发送。'));
       }
     } finally {
       startAbort.current = null;
@@ -136,23 +232,29 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
     }
   }
 
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!canSubmit) return;
+    await launchTopic(topic);
+  }
+
   function cancelStartWait() {
     startAbort.current?.abort();
   }
 
   async function handleBgPrep() {
-    if (preppingBg || !topic.trim() || onlyPrefix) return;
+    if (preppingBg || !trimmedTopic) return;
     setPreppingBg(true);
     setError('');
     setPrepNotice('');
     try {
-      const res = await prepClassroom({ topic: topic.trim(), ...(minutes ? { minutes: Number(minutes) } : {}) });
+      const res = await prepClassroom({ topic: trimmedTopic, ...(minutes ? { minutes: Number(minutes) } : {}) });
       if (res.mode === 'ready' && res.classroom) {
         rememberRoom(res.classroom.id, res.classroom.topic);
         clearTopicDraft();
         navigateSpa(roomPath(res.classroom.id), onNavigate);
       } else {
-        setPrepNotice('后台已开始预备活讲义，备好后会出现在上方「继续课堂」与「今天」首页。');
+        setPrepNotice('已开始在后台预备讲义，完成后会出现在上方「继续课堂」。');
       }
     } catch (failure) {
       setError(formatLearnerError(failure, '后台备课请求失败，请稍后重试。'));
@@ -165,6 +267,16 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !isImeComposing(e)) {
       e.preventDefault(); e.currentTarget.form?.requestSubmit();
     }
+  }
+
+  function pickStarter(starter: LessonStarter) {
+    if (pending || busy) return;
+    setTopic(starter.prompt);
+    if (starter.minutes) {
+      setCustomOpen(!['10', '20', '30'].includes(starter.minutes));
+      setMinutes(starter.minutes);
+    }
+    topicInput.current?.focus();
   }
 
   const active = activeClassrooms.data?.items ?? [];
@@ -184,28 +296,31 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
 
   if (seed !== 'ready') {
     return (
-      <>
+      <div className="classroom-start">
         <PageTitle title="学习课堂" />
         {seed === 'loading' ? <LoadingIndicator label="正在读取原课堂主题…" /> : (
           <Banner tone="amber" action={<Button variant="tonal" size="sm" href="/classroom">自行填写主题</Button>}>当前无法读取原课堂主题。</Banner>
         )}
-      </>
+      </div>
     );
   }
   if (query.has('record') && !currentObject) {
     return (
-      <>
+      <div className="classroom-start">
         <PageTitle title="学习课堂" />
         <Banner tone="danger" action={<Button variant="tonal" size="sm" href="/classroom">按主题开课</Button>}>记录链接已失效，请从原记录重新进入。</Banner>
-      </>
+      </div>
     );
   }
 
   const durationChoice = customOpen || (minutes !== '' && !['10', '20', '30'].includes(minutes)) ? 'custom' : minutes;
+  const durationLabel = minutes ? `${minutes} 分钟` : '时长';
+  const methodLabel = selectedTemplate?.name ?? (selectedTemplateId ? '核对学法' : '默认学法');
 
   return (
     <div className="classroom-start">
       <PageTitle title="学习课堂" />
+
       {active.length > 0 && (
         <section className="classroom-room-list" aria-label="进行中的课堂">
           <h2>继续课堂</h2>
@@ -216,7 +331,7 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
                   <div className="classroom-room-copy">
                     <strong>{room.topic || '未命名课堂'}</strong>
                     <span>
-                      {room.handoutReady ? `已备好活讲义 · 立即开讲${room.blockCount ? `（${room.blockCount} 块）` : ''}` : room.activeStepTitle}
+                      {room.handoutReady ? `活讲义已就绪${room.blockCount ? ` · ${room.blockCount} 块` : ''}` : room.activeStepTitle}
                     </span>
                   </div>
                   <Icon name="chevron" />
@@ -227,78 +342,156 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
         </section>
       )}
 
-      <SurfaceCard as="section" tone="low" pad="comfortable" className="classroom-form-card">
-        <form className="classroom-form" onSubmit={submit}>
-          <div className="classroom-quick" role="group" aria-label="课堂起点">
-            {classroomTopics.map(({ label, prompt }) => (
-              <Chip key={label} selected={topic.startsWith(prompt)} onClick={() => {
-                if (pending) return;
-                const subject = classroomTopics.find(o => topic.startsWith(o.prompt));
-                setTopic(prompt + (subject ? topic.slice(subject.prompt.length) : topic));
-                topicInput.current?.focus();
-              }}>{label}</Chip>
-            ))}
+      <form className="classroom-composer" onSubmit={submit}>
+        {currentObject && (
+          <div className="classroom-composer-context">
+            <Banner tone="sage" action={<Button variant="text" size="sm" href="/classroom">解除关联</Button>}>
+              随课材料：{recordLabel(currentObject)}
+            </Banner>
           </div>
-          <label className="field classroom-field">
-            这节课想学什么？
-            <textarea ref={topicInput} required maxLength={300} value={topic} disabled={!!pending} onChange={e => setTopic(e.target.value)}
-              onKeyDown={handleTopicKey} rows={4} placeholder="写下你想搞懂的知识点、卡住的一道题，或直接贴上题干…" />
-          </label>
-          {onlyPrefix && <p className="classroom-inline-hint">请接着补充具体知识点或题干。</p>}
-          {!pending && <Dictation append={spoken => setTopic(prev => (prev + spoken).slice(0, 300))} />}
-          <div className="classroom-minutes">
-            <span className="classroom-minutes-label">预计时长（可选）</span>
-            <ConnectedGroup ariaLabel="快捷时长" value={durationChoice} options={MINUTE_OPTIONS.map(o => ({ ...o, disabled: !!pending }))}
-              onChange={val => { if (val === 'custom') setCustomOpen(true); else { setCustomOpen(false); setMinutes(val); } }} />
+        )}
+        <textarea
+          ref={topicInput}
+          className="classroom-composer-input"
+          aria-label="这节课想学什么"
+          required
+          maxLength={300}
+          rows={3}
+          value={topic}
+          disabled={!!pending}
+          onChange={e => setTopic(e.target.value)}
+          onKeyDown={handleTopicKey}
+          placeholder="这节课想弄懂什么？写下知识点、卡住的题，或直接贴上题干…"
+        />
+
+        {durationOpen && !pending && (
+          <div className="classroom-duration-strip" role="group" aria-label="本课预计时长">
+            {DURATION_PRESETS.map(opt => {
+              const selected = durationChoice === opt.value;
+              return (
+                <button
+                  key={opt.value || 'auto'}
+                  type="button"
+                  className={`classroom-pill-opt ${selected ? 'is-selected' : ''}`}
+                  aria-pressed={selected}
+                  onClick={() => {
+                    if (opt.value === 'custom') {
+                      setCustomOpen(true);
+                    } else {
+                      setCustomOpen(false);
+                      setMinutes(opt.value);
+                      setDurationOpen(false);
+                    }
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
             {durationChoice === 'custom' && (
-              <label className="field classroom-field classroom-minutes-input">
-                自定义分钟数（5–90）
-                <input type="number" min="5" max="90" step="1" value={minutes} disabled={!!pending} onChange={e => setMinutes(e.target.value)} placeholder="例如 25" />
-              </label>
+              <input
+                type="number"
+                className="classroom-duration-custom"
+                aria-label="自定义分钟数"
+                min="5"
+                max="90"
+                step="1"
+                value={minutes}
+                onChange={e => setMinutes(e.target.value)}
+                placeholder="5–90 分"
+              />
             )}
           </div>
-          {currentObject && <Banner tone="sage" action={<Button variant="text" size="sm" href="/classroom">解除关联</Button>}>随课使用的记录：{recordLabel(currentObject)}</Banner>}
-          <Disclosure className="classroom-more" variant="inline" summary="学法与模型选项">
-            <div className="classroom-method-card" aria-label="当前已选学法模板">
-              <div className="classroom-method-head">
-                <div className="classroom-method-title-wrap">
-                  <span className="classroom-method-kicker">本次课堂学法模板</span>
-                  <strong className="classroom-method-name">{selectedTemplate ? `${selectedTemplate.name} · v${selectedTemplate.version}` : selectedTemplateId ? '所选学法待核对' : '服务端默认学法'}</strong>
-                </div>
-                <Button variant="tonal" size="sm" disabled={!!pending} aria-haspopup="dialog" aria-expanded={methodDrawerOpen} onClick={() => setMethodDrawerOpen(true)}>
-                  选择 / 编排学法
-                </Button>
-              </div>
-              <div className="smt-step-chain">
-                {selectedTemplate?.steps.map((step, i) => <span key={step.stepId} className="smt-chain-pill">{i + 1}. {STUDY_METHOD_STEP_META[step.kind].label}</span>)}
-              </div>
-            </div>
-            {route && <p className="classroom-route">本次使用的模型 · {route.model}</p>}
-          </Disclosure>
-          {missingSelectedTemplate && <Banner tone="amber" action={<Button type="button" variant="text" onClick={() => setMethodDrawerOpen(true)}>选择学法</Button>}>
-            {methods.loading ? '正在核对所选学法。' : '暂时无法确认所选学法，请刷新模板库或明确选择默认学法。'}
-          </Banner>}
-          {blocked && <Banner tone="amber">还没有可用的模型，请先在设置里连接一个模型。</Banner>}
-          {error && <Banner tone="danger">{error}</Banner>}
-          {busy && (
-            <div className="classroom-prep-progress" role="status">
-              <LoadingIndicator inline label={`${PREP_STAGES[prepStage]}（第 ${prepStage + 1}/${PREP_STAGES.length} 步）`} />
-              <Button type="button" variant="text" size="sm" onClick={cancelStartWait}>取消等待</Button>
-            </div>
-          )}
-          {prepNotice && <Banner tone="sage">{prepNotice}</Banner>}
-          <div className="classroom-start-actions">
-            <Button type="submit" variant="filled" loading={busy} disabled={!canSubmit}>{busy ? '正在开课…' : pending ? '重发开课请求' : '开始上课'}</Button>
-            <Button type="button" variant="tonal" loading={preppingBg} disabled={busy || preppingBg || !topic.trim() || onlyPrefix} onClick={() => void handleBgPrep()}>
-              后台先备活讲义
+        )}
+
+        <div className="classroom-composer-bar">
+          <div className="classroom-composer-tools">
+            {!pending && <Dictation compact append={spoken => setTopic(prev => (prev + spoken).slice(0, 300))} />}
+            <button
+              type="button"
+              className={`classroom-tool-trigger ${minutes || durationOpen ? 'is-active' : ''}`}
+              aria-expanded={durationOpen}
+              disabled={!!pending}
+              onClick={() => setDurationOpen(open => !open)}
+            >
+              {durationLabel}
+            </button>
+            <button
+              type="button"
+              className="classroom-tool-trigger"
+              disabled={!!pending}
+              aria-haspopup="dialog"
+              aria-expanded={methodDrawerOpen}
+              title={route ? `当前模型：${route.model}` : undefined}
+              onClick={() => setMethodDrawerOpen(true)}
+            >
+              {methodLabel}
+            </button>
+          </div>
+          <div className="classroom-composer-submit">
+            {trimmedTopic && !busy && !pending && (
+              <Button type="button" variant="text" size="sm" loading={preppingBg} disabled={preppingBg} onClick={() => void handleBgPrep()}>
+                先备讲义
+              </Button>
+            )}
+            <Button type="submit" variant="filled" size="sm" loading={busy} disabled={!canSubmit}>
+              {busy ? '正在开课…' : pending ? '重试开课' : '开始上课'}
             </Button>
           </div>
-        </form>
-      </SurfaceCard>
+        </div>
+
+        {(missingSelectedTemplate || blocked || error || busy || prepNotice) && (
+          <div className="classroom-composer-notices">
+            {missingSelectedTemplate && (
+              <Banner tone="amber" action={<Button type="button" variant="text" size="sm" onClick={() => setMethodDrawerOpen(true)}>选择学法</Button>}>
+                {methods.loading ? '正在核对所选学法。' : '暂时无法确认所选学法，请重新选择或切回默认。'}
+              </Banner>
+            )}
+            {blocked && <Banner tone="amber">还没有可用模型，请先在设置里连接模型。</Banner>}
+            {error && <Banner tone="danger">{error}</Banner>}
+            {busy && (
+              <div className="classroom-prep-progress" role="status">
+                <LoadingIndicator inline label={`${PREP_STAGES[prepStage]}（${prepStage + 1}/${PREP_STAGES.length}）`} />
+                <Button type="button" variant="text" size="sm" onClick={cancelStartWait}>取消</Button>
+              </div>
+            )}
+            {prepNotice && <Banner tone="sage">{prepNotice}</Banner>}
+          </div>
+        )}
+      </form>
+
+      {starters.length > 0 && (
+        <section className="classroom-starters" aria-label="从当前进度直接开课">
+          <div className="classroom-section-head">
+            <h2>从当前进度开始</h2>
+            <span>点选即可填入主题，按需微调后开课</span>
+          </div>
+          <div className="classroom-starter-grid">
+            {starters.map(item => (
+              <button
+                key={item.key}
+                type="button"
+                className="classroom-starter-card"
+                disabled={busy || !!pending}
+                onClick={() => pickStarter(item)}
+              >
+                <strong>{item.title}</strong>
+                <span>{item.note}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       {methodDrawerOpen && (
-        <StudyMethodTemplateDrawer key={generation} templates={methods.data?.templates ?? []} selected={selectedTemplate} useDefault={!selectedTemplateId}
-          onSelect={selectTemplate} onRefresh={() => methods.reload()} onClose={() => setMethodDrawerOpen(false)}
+        <StudyMethodTemplateDrawer
+          key={generation}
+          templates={methods.data?.templates ?? []}
+          selected={selectedTemplate}
+          useDefault={!selectedTemplateId}
+          onSelect={selectTemplate}
+          onRefresh={() => methods.reload()}
+          onClose={() => setMethodDrawerOpen(false)}
           onReceipt={(id, template) => {
             methods.replace({ templates: [...(methods.data?.templates ?? []).filter(item => item.templateId !== id), ...(template ? [template] : [])] });
             if (!template && selectedTemplateId === id) selectTemplate('');
@@ -306,9 +499,9 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
         />
       )}
 
-      <section className="classroom-room-list" aria-label="课堂记录">
-        <h2>课堂记录</h2>
-        {history.length > 0 ? (
+      {history.length > 0 && (
+        <section className="classroom-room-list" aria-label="过往课堂">
+          <h2>过往课堂</h2>
           <SegmentedList>
             {history.map(room => (
               <SegmentedItem key={room.id}>
@@ -325,8 +518,8 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
               </SegmentedItem>
             ))}
           </SegmentedList>
-        ) : <EmptyState compact title="还没有课堂记录" description="你在任意设备上过或归档的课堂都会同步出现在这里。" />}
-      </section>
+        </section>
+      )}
     </div>
   );
 }

@@ -327,9 +327,10 @@ export function ledgerFromRunEffect(
 ): EffectLedgerPort {
   return {
     async runEffect(req, invoke) {
+      const internalStep = req.provider.startsWith('tool:') || req.provider.startsWith('turn:');
       const raw = await runEffect({
         index: req.index, provider: req.provider, model: req.model, requestDigest: req.requestDigest,
-        ...(opts.jitContext ? { jitContext: true } : opts.learningMemory ? { learningMemory: true } : {}),
+        ...(!internalStep && opts.jitContext ? { jitContext: true } : !internalStep && opts.learningMemory ? { learningMemory: true } : {}),
       }, invoke);
       try { const p = JSON.parse(raw) as { usage?: CompletionUsage }; if (p.usage) onUsage?.(p.usage); } catch { /* ignore */ }
       return raw;

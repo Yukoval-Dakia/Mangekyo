@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../api';
-import { Banner, Button, Chip, SurfaceCard } from '../ui';
+import { Banner, Button, SurfaceCard } from '../ui';
 
 type PersonaTone = 'warm' | 'direct' | 'calm' | 'playful';
 type PersonaStrictness = 'gentle' | 'balanced' | 'rigorous';
@@ -93,9 +93,8 @@ export function CompanionPersonaCard() {
       <div className="me-v2-card-head">
         <div>
           <h2 id="persona-card-title">同伴表达风格</h2>
-          <p className="me-v2-card-sub">自定义称呼、语气、严格度与提示节奏。仅调表达，不改防剧透与安全红线。</p>
+          <p className="me-v2-card-sub">自定义称呼、语气、严格度与提示节奏，只调整表达方式，不改变引导原则。</p>
         </div>
-        <Chip tone="neutral">B1 表达层 · 安全红线锁定</Chip>
       </div>
       {error && <Banner tone="danger">{error}</Banner>}
       {savedNotice && <Banner tone="sage">{savedNotice}</Banner>}
@@ -153,7 +152,7 @@ export function CompanionPersonaCard() {
           />
         </label>
         <div className="me-v2-card-head">
-          <p className="me-v2-foot">{preview || '保存后将在 B1 表达区块注入当前风格，绝不绕过防剧透与安全边界。'}</p>
+          <p className="me-v2-foot">{preview || '保存后立即生效于同伴、课堂与活教材。'}</p>
           <Button type="submit" variant="filled" size="sm" disabled={loading || saving}>
             {saving ? '保存中…' : '保存风格'}
           </Button>

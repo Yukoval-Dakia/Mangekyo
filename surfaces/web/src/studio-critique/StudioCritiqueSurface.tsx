@@ -83,19 +83,19 @@ export function StudioCritiqueSurface() {
 
   const submitCuriosity = async () => {
     if (!topic.trim() || !excerpt.trim()) return;
-    await postJson('/api/curiosity/wilderness', { topic, excerpt, tags: ['wilderness'] }, '已收进好奇心旷野。');
+    await postJson('/api/curiosity/wilderness', { topic, excerpt, tags: ['wilderness'] }, '已保存到灵感本。');
     setTopic('');
     setExcerpt('');
   };
 
   return (
-    <section className="sc-root" aria-label="精修工作室与好奇心旷野">
+    <section className="sc-root" aria-label="长文打磨与随手灵感">
       <header className="sc-header">
         <div>
-          <h1 className="sc-title">开放作品精修 · 好奇心旷野</h1>
-          <p className="sc-sub">零打分污染 · 禁止全文代写 · 按需交权</p>
+          <h1 className="sc-title">长文打磨与随手灵感</h1>
+          <p className="sc-sub">逐稿批注修改作文或代码，随手记录不计入复习计划的问题。</p>
         </div>
-        <div className="sc-tabs" role="tablist" aria-label="精修与探索模式">
+        <div className="sc-tabs" role="tablist" aria-label="工作区模式">
           {TABS.map((key, i) => (
             <button key={key} type="button" role="tab" aria-selected={tab === key} tabIndex={tab === key ? 0 : -1}
               className={`sc-tab ${tab === key ? 'is-active' : ''}`} onClick={() => setTab(key)}
@@ -108,7 +108,7 @@ export function StudioCritiqueSurface() {
                 setTab(TABS[next]!);
                 (e.currentTarget.parentElement?.children[next] as HTMLElement | undefined)?.focus();
               }}>
-              {key === 'studio' ? '精修工作室' : key === 'curiosity' ? '好奇心旷野' : '刻意脱拐'}
+              {key === 'studio' ? '作品打磨' : key === 'curiosity' ? '随手灵感' : '独立演练'}
             </button>
           ))}
         </div>
@@ -159,18 +159,18 @@ export function StudioCritiqueSurface() {
       {tab === 'curiosity' ? (
         <div className="sc-grid">
           <div className="sc-panel">
-            <h2 className="sc-h2">无功利好奇心旷野（零打分 · 零复习债）</h2>
+            <h2 className="sc-h2">随手灵感（不打分、不进复习计划）</h2>
             {echoPrompt ? <div className="sc-echo">{echoPrompt}</div> : null}
-            <input className="sc-input" aria-label="好奇心奇思主题" value={topic} onChange={e => setTopic(e.target.value)} placeholder="奇思主题（电影 / 鲁迅 / 街景 / 科学史）" />
-            <textarea className="sc-textarea" aria-label="好奇心灵感摘录" rows={3} value={excerpt} onChange={e => setExcerpt(e.target.value)} placeholder="记下此刻的好奇，不进入复习待办…" />
-            <button type="button" className="sc-btn" onClick={() => void submitCuriosity()}>收进旷野</button>
+            <input className="sc-input" aria-label="灵感主题" value={topic} onChange={e => setTopic(e.target.value)} placeholder="主题（例如：一道妙解、一篇短评、一个物理现象）" />
+            <textarea className="sc-textarea" aria-label="灵感摘录" rows={3} value={excerpt} onChange={e => setExcerpt(e.target.value)} placeholder="随手记下想法，不会自动变成复习待办…" />
+            <button type="button" className="sc-btn" onClick={() => void submitCuriosity()}>记下来</button>
             <ul className="sc-list">{notes.map(n => <li key={n.id}><strong>{n.topic}</strong> — {n.excerpt}</li>)}</ul>
           </div>
           <aside className="sc-panel">
-            <h2 className="sc-h2">常伴问题架（3–7 个长期大问题）</h2>
+            <h2 className="sc-h2">长期想弄懂的问题</h2>
             <div className="sc-row">
-              <input className="sc-input" aria-label="新增常伴大问题" value={openQ} onChange={e => setOpenQ(e.target.value)} placeholder="写下一个想陪你很久的问题…" />
-              <button type="button" className="sc-btn" onClick={() => openQ.trim() && void postJson('/api/me/open-questions', { action: 'add', question: openQ }, '已添上常伴问题架。').then(() => setOpenQ(''))}>添上书架</button>
+              <input className="sc-input" aria-label="新增长期问题" value={openQ} onChange={e => setOpenQ(e.target.value)} placeholder="写下一个想慢慢琢磨的问题…" />
+              <button type="button" className="sc-btn" onClick={() => openQ.trim() && void postJson('/api/me/open-questions', { action: 'add', question: openQ }, '已添加到问题清单。').then(() => setOpenQ(''))}>添加</button>
             </div>
             <ul className="sc-list">{questions.filter(q => q.status === 'active').map(q => <li key={q.id}>{q.question}</li>)}</ul>
           </aside>
@@ -180,7 +180,7 @@ export function StudioCritiqueSurface() {
       {tab === 'autonomy' ? (
         autonomy ? (
           <div className="sc-panel">
-            <h2 className="sc-h2">刻意脱拐 · 当前陪伴档位：{autonomy.decision.calmLabel}</h2>
+            <h2 className="sc-h2">独立演练 · 当前陪伴档位：{autonomy.decision.calmLabel}</h2>
             <div className="sc-row">
               <button type="button" className="sc-btn" onClick={() => setOverrideFull(v => !v)}>{overrideFull ? '已切回全托（点此恢复自动）' : '切回全托陪伴'}</button>
               <button type="button" className="sc-chip" onClick={() => setSoloActive(v => !v)}>{soloActive ? autonomy.soloFlight.exitActionLabel : `开启独立实战演练（${autonomy.soloFlight.durationMinutes} 分钟）`}</button>

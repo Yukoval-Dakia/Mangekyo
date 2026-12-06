@@ -6,16 +6,17 @@ type Invoke = Parameters<TeachingDependencies['runEffect']>[1];
 
 /** Encode the durable teaching protocol shared by companion and introductory turns. */
 export function teachingEffectStep(step: TeachingModelStep, invoke: Invoke, basis: JsonObject, memorySend?: JsonObject) {
+  const internalProvider = step.provider.startsWith('tool:') || step.provider.startsWith('turn:');
   return {
     request: {
       stepKey: String(step.index),
-      label: step.provider.startsWith('tool:') ? step.provider : 'teaching-model',
+      label: internalProvider ? step.provider : 'teaching-model',
       input: { digest: step.requestDigest, provider: step.provider, model: step.model, ...basis },
     },
     async invoke(requestId: string, dispatch: TeachingDispatch) {
       try {
-        // MCP may negotiate and JIT may prepare a request before the final send.
-        const reply = await (step.provider.startsWith('tool:mcp:') || step.provider === 'tool:exa_search' || step.jitContext
+        // MCP may negotiate, internal turn steps run locally, and JIT may prepare a request before the final send.
+        const reply = await (step.provider.startsWith('tool:mcp:') || step.provider === 'tool:exa_search' || step.provider.startsWith('turn:') || step.jitContext
           ? invoke(requestId, dispatch)
           : dispatch(() => invoke(requestId)));
         if (!memorySend) return reply;

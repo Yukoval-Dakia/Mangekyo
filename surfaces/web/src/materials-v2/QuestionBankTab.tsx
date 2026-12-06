@@ -144,7 +144,9 @@ const FlatQuestionCard = memo(function FlatQuestionCard({
         {compound && <Chip tone="info">复合大题 · {compound.partCount} 小问</Chip>}
       </div>
       <h3 className="mv2-item-title">{question.title}</h3>
-      {compound && question.summary && <p className="mv2-compound-summary">{question.summary}</p>}
+      {compound && question.summary && (
+        <div className="mv2-compound-summary"><Message text={question.summary} /></div>
+      )}
       <PromptDisclosure prompt={question.prompt} structure={question.structure} summary={question.summary} />
       <div className="mv2-item-actions">
         {question.teachingAuthorized ? (

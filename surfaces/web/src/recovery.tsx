@@ -36,12 +36,12 @@ export function RecoveryGuide({
   const friendlyDetail = detail ? formatLearnerError(detail, "") : "";
   const modelIssue = status !== "blocked" && isModelOrNetworkDetail(detail);
   const text = status === "unknown"
-    ? "模型或工具执行尚未完成确认，已安全暂停自动继续：不会重复扣费，也不会误改你的内容。你可以重新发送上一条输入，或检查设置后再继续。"
+    ? "刚才的执行尚未收到确认，请重新发送或检查设置。"
     : status === "blocked"
-      ? "这项任务已安全暂停：不会重复扣费，也不会继续改动你的内容。前往核对并重新放行后才会继续。"
+      ? "这项任务已暂停，核对权限并放行后再继续。"
       : modelIssue
-        ? "模型或网络刚才没有顺利完成这一回合，已安全停下，草稿与历史记录完好无损。你可以直接重试，或去切换模型。"
-        : "这一回合没有完成，已安全停下：不会重复扣费，也不会误改你的内容。你可以重新发送上一条输入，或先检查工作区权限。";
+        ? "模型或网络暂时没能完成回复，你的输入已保留，可以直接重试或切换模型。"
+        : "这一轮没有顺利完成，你的输入已保留，可以直接重新发送。";
   return (
     <div className="notice problem recovery-guide" role="alert">
       <p>

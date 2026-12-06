@@ -1,9 +1,86 @@
 @layer surfaces {
   /* 课堂公共与开课页 */
-  .classroom-start, .classroom-room { display: grid; gap: 1.25rem; min-width: 0; }
-  .classroom-form-card, .classroom-room-list, .classroom-controls-wrap, .classroom-progress { width: min(100%, 47.5rem); min-width: 0; }
-  .classroom-form { display: grid; gap: 1rem; justify-items: start; min-width: 0; }
-  .classroom-form label, .classroom-adjust-panel label { width: 100%; }
+  .classroom-start { display: grid; gap: 1.5rem; min-width: 0; width: min(100%, 45rem); margin-inline: auto; padding-block: 0.25rem 2.5rem; }
+  .classroom-room { display: grid; gap: 1.25rem; min-width: 0; }
+  .classroom-controls-wrap, .classroom-progress { width: min(100%, 47.5rem); min-width: 0; }
+  .classroom-room-list { width: 100%; min-width: 0; display: grid; gap: 10px; }
+  .classroom-composer {
+    display: grid; gap: 0; min-width: 0; width: 100%;
+    border-radius: var(--shape-xl);
+    background: var(--surface-container-low);
+    border: 1px solid color-mix(in srgb, var(--outline-variant) 68%, transparent);
+    transition: border-color var(--dur-effects-fast) var(--motion-effects-fast), box-shadow var(--dur-effects-default) var(--motion-effects-default);
+  }
+  .classroom-composer:focus-within {
+    border-color: color-mix(in srgb, var(--primary) 65%, transparent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 12%, transparent);
+  }
+  .classroom-composer-context { padding: 14px 16px 0; }
+  .classroom-composer-input {
+    width: 100%; min-height: 92px; padding: 18px 20px 10px; border: 0; background: transparent;
+    color: var(--on-surface); font: inherit; font-size: var(--type-body-lg); line-height: 1.62;
+    resize: none; outline: none;
+  }
+  .classroom-composer-input::placeholder { color: var(--on-surface-variant); opacity: 0.78; }
+  .classroom-duration-strip {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    padding: 0 18px 10px;
+  }
+  .classroom-pill-opt {
+    border: 1px solid color-mix(in srgb, var(--outline-variant) 75%, transparent);
+    background: transparent; color: var(--on-surface-variant);
+    border-radius: var(--shape-full); padding: 4px 11px; min-height: 30px;
+    font: inherit; font-size: var(--type-meta); font-weight: 550; cursor: pointer;
+    transition: background var(--dur-effects-fast), color var(--dur-effects-fast), border-color var(--dur-effects-fast);
+  }
+  .classroom-pill-opt:hover { background: var(--surface-container); color: var(--on-surface); }
+  .classroom-pill-opt.is-selected {
+    background: var(--secondary-container); border-color: color-mix(in srgb, var(--primary) 55%, transparent);
+    color: var(--on-secondary-container); font-weight: 640;
+  }
+  .classroom-duration-custom {
+    width: 6.25rem; min-height: 30px; padding: 3px 10px; border-radius: var(--shape-full);
+    border: 1px solid var(--outline); background: var(--surface-container-lowest);
+    color: var(--on-surface); font: inherit; font-size: var(--type-meta);
+  }
+  .classroom-composer-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 8px 12px 12px 14px;
+    border-top: 1px solid color-mix(in srgb, var(--outline-variant) 42%, transparent);
+  }
+  .classroom-composer-tools, .classroom-composer-submit { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .classroom-tool-trigger {
+    border: 0; background: transparent; color: var(--on-surface-variant);
+    border-radius: var(--shape-full); padding: 6px 11px; min-height: 34px;
+    font: inherit; font-size: var(--type-meta); font-weight: 560; cursor: pointer;
+    transition: background var(--dur-effects-fast), color var(--dur-effects-fast);
+  }
+  .classroom-tool-trigger:hover:not(:disabled) { background: var(--surface-container); color: var(--on-surface); }
+  .classroom-tool-trigger.is-active { background: var(--surface-container-high); color: var(--on-surface); font-weight: 640; }
+  .classroom-tool-trigger:disabled { opacity: 0.45; cursor: default; }
+  .classroom-composer-notices { display: grid; gap: 8px; padding: 0 14px 14px; }
+  .classroom-prep-progress { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 4px 2px; }
+  .classroom-starters { display: grid; gap: 12px; min-width: 0; }
+  .classroom-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .classroom-section-head h2 { margin: 0; font-size: var(--type-title-md); font-weight: 660; color: var(--on-surface); }
+  .classroom-section-head span { font-size: var(--type-meta); color: var(--on-surface-variant); }
+  .classroom-starter-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .classroom-starter-card {
+    text-align: left; display: grid; gap: 5px; align-content: start;
+    padding: 14px 16px; border-radius: var(--shape-lg);
+    border: 1px solid color-mix(in srgb, var(--outline-variant) 58%, transparent);
+    background: color-mix(in srgb, var(--surface-container-low) 72%, var(--surface));
+    color: var(--on-surface); cursor: pointer; min-width: 0;
+    transition: background var(--dur-effects-fast), border-color var(--dur-effects-fast);
+  }
+  .classroom-starter-card:hover:not(:disabled) {
+    background: var(--surface-container);
+    border-color: color-mix(in srgb, var(--primary) 42%, transparent);
+  }
+  .classroom-starter-card:disabled { opacity: 0.5; cursor: default; }
+  .classroom-starter-card strong { font-size: var(--type-body); font-weight: 640; line-height: 1.4; overflow-wrap: anywhere; }
+  .classroom-starter-card span { font-size: var(--type-meta); color: var(--on-surface-variant); line-height: 1.48; overflow-wrap: anywhere; }
+  .classroom-adjust-panel label { width: 100%; }
   .classroom-work { border: 0; min-width: 0; padding: 0; margin: 0; }
   .classroom-field { margin-top: 0; display: grid; gap: 7px; font-size: var(--type-label); font-weight: 640; color: var(--on-surface); }
   .classroom-field :is(textarea, input) {
@@ -19,14 +96,7 @@
   .classroom-field :is(textarea, input):focus:not(:focus-visible) { outline: none; }
   .classroom-field :is(textarea, input):focus-visible { outline: 2.5px solid var(--focus); outline-offset: 2px; border-color: var(--primary); }
   .classroom-field :is(textarea, input)::placeholder { color: var(--on-surface-variant); }
-  .classroom-quick { display: flex; gap: 8px; flex-wrap: wrap; max-width: 100%; }
-  .classroom-minutes { width: 100%; display: grid; gap: 8px; justify-items: start; }
-  .classroom-minutes-label, .classroom-route, .classroom-inline-hint { font-size: var(--type-meta); color: var(--on-surface-variant); }
-  .classroom-minutes-input { max-width: 14rem; }
-  .classroom-more { margin: 2px 0; width: 100%; }
-  .classroom-more[data-open] > .m3e-disclosure-trigger { margin-bottom: 10px; }
-  .classroom-room-list { display: grid; gap: 10px; }
-  .classroom-room-list h2 { font-size: var(--type-title-md); font-weight: 680; color: var(--on-surface); }
+  .classroom-room-list h2 { margin: 0; font-size: var(--type-title-md); font-weight: 660; color: var(--on-surface); }
   .classroom-room-link { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; padding: 12px 16px; color: var(--on-surface); text-decoration: none; }
   .classroom-room-copy { display: grid; gap: 3px; min-width: 0; }
   .classroom-room-copy strong { font-size: var(--type-body); font-weight: 640; overflow-wrap: anywhere; }
@@ -241,17 +311,21 @@
     .classroom-steps { grid-column: 1; grid-row: 1; }
   }
   @media (pointer: coarse), (max-width: 767px) {
-    .classroom-outline-pill, .classroom-choice-btn, .smt-close, .smt-undo-btn, .smt-ghost-btn, .smt-step-ctrl-btn { min-height: 44px; }
+    .classroom-outline-pill, .classroom-choice-btn, .classroom-tool-trigger, .classroom-pill-opt, .smt-close, .smt-undo-btn, .smt-ghost-btn, .smt-step-ctrl-btn { min-height: 44px; }
     .classroom-focus-pill button { min-width: 44px; min-height: 44px; display: inline-grid; place-items: center; }
     .smt-close { width: 44px; height: 44px; }
   }
   @media (max-width: 767px) {
     .classroom-field :is(textarea, input, select),
+    .classroom-composer-input,
+    .classroom-duration-custom,
     .classroom-copilot-form textarea,
     .classroom-question-input textarea,
     .smt-step-kind-select { font-size: 16px; }
   }
   @media (max-width: 599px) {
+    .classroom-starter-grid { grid-template-columns: minmax(0, 1fr); }
+    .classroom-composer-input { padding: 14px 16px 8px; }
     .classroom-step { padding: 16px 14px; }
     .classroom-step-tools { margin-inline-start: 0; }
     .classroom-handoff-bar { flex-direction: column; align-items: stretch; }

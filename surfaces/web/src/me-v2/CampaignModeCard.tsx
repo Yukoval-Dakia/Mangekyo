@@ -127,6 +127,32 @@ export function CampaignModeCard({ recommendation, onCampaignChange }: CampaignM
   const [saving, setSaving] = useState(false);
   const [syncNotice, setSyncNotice] = useState<{ tone: 'sage' | 'amber' | 'danger'; text: string } | null>(null);
 
+  async function syncFromServer(signal?: AbortSignal) {
+    const { data, rules, manualRule: rule, statePayload, serverActive: active } =
+      await fetchTodayCampaign(signal);
+    if (signal?.aborted) return null;
+    setManualRule(rule);
+    setServerActive(active);
+    const derived = deriveFromExamRules(rules, data?.day);
+    const isManualSource =
+      Boolean(rule) || statePayload?.source === 'manual' || statePayload?.source === 'rule';
+    const explicitRecommended =
+      normalizeCampaignMode(data?.recommendedCampaign) ??
+      (!isManualSource && statePayload ? normalizeCampaignMode(statePayload.phase) : null);
+    const nextRecommended = explicitRecommended ?? derived.recommended;
+    const nextDaysToExam =
+      readNumber(data?.daysToExam) ?? readNumber(statePayload?.daysToExam) ?? derived.daysToExam;
+    const nextReason =
+      readTrimmed(data?.campaignReason) ??
+      (!isManualSource ? readTrimmed(statePayload?.description) : null) ??
+      derived.reason ??
+      '';
+    setRecommended(nextRecommended);
+    setDaysToExam(nextDaysToExam);
+    setRecommendedReason(nextReason);
+    return { manualRule: rule, serverActive: active, recommended: nextRecommended };
+  }
+
   useEffect(() => {
     if (recommendation) {
       setRecommended(recommendation.recommended ?? null);
@@ -144,20 +170,7 @@ export function CampaignModeCard({ recommendation, onCampaignChange }: CampaignM
         return;
       }
       try {
-        const { data, rules, manualRule: rule, statePayload, serverActive: active } =
-          await fetchTodayCampaign(controller.signal);
-        if (controller.signal.aborted) return;
-        setManualRule(rule);
-        setServerActive(active);
-        const derived = deriveFromExamRules(rules, data?.day);
-        const explicitRecommended =
-          normalizeCampaignMode(data?.recommendedCampaign) ??
-          (statePayload && statePayload.source !== 'manual' ? normalizeCampaignMode(statePayload.phase) : null);
-        setRecommended(explicitRecommended ?? derived.recommended);
-        setDaysToExam(readNumber(data?.daysToExam) ?? readNumber(statePayload?.daysToExam) ?? derived.daysToExam);
-        setRecommendedReason(
-          readTrimmed(data?.campaignReason) ?? readTrimmed(statePayload?.description) ?? derived.reason ?? '',
-        );
+        await syncFromServer(controller.signal);
       } catch {
         // 离线或服务未就绪时保留本机偏好，不伪造建议。
       } finally {
@@ -174,10 +187,10 @@ export function CampaignModeCard({ recommendation, onCampaignChange }: CampaignM
 
   async function refreshManualRule() {
     try {
-      const { manualRule: rule, serverActive: active } = await fetchTodayCampaign();
-      setManualRule(rule);
-      if (active) setServerActive(active);
-    } catch { /* ignore */ }
+      return await syncFromServer();
+    } catch {
+      return null;
+    }
   }
 
   async function persistCampaignRule(mode: CampaignMode): Promise<'synced' | 'local'> {
@@ -229,7 +242,7 @@ export function CampaignModeCard({ recommendation, onCampaignChange }: CampaignM
     setSaving(true);
     saveLocalOverride(null);
     setLocalOverride(null);
-    const fallbackMode = recommended ?? 'steady';
+    let resolvedMode = recommended ?? 'steady';
 
     if (manualRule) {
       try {
@@ -238,15 +251,16 @@ export function CampaignModeCard({ recommendation, onCampaignChange }: CampaignM
           body: { requestId: requestId(), id: manualRule.id, expectedRev: manualRule.rev, data: null },
         });
         setManualRule(null);
-        await refreshManualRule();
-        onCampaignChange?.(fallbackMode);
-        setSyncNotice({ tone: 'sage', text: `已恢复自动节奏（当前建议：${campaignLabel(fallbackMode)}）。` });
+        const refreshed = await refreshManualRule();
+        resolvedMode = refreshed?.serverActive ?? refreshed?.recommended ?? resolvedMode;
+        onCampaignChange?.(resolvedMode);
+        setSyncNotice({ tone: 'sage', text: `已恢复自动节奏（当前：${campaignLabel(resolvedMode)}）。` });
       } catch {
         setSyncNotice({ tone: 'amber', text: '已在本机恢复自动节奏。' });
       }
     } else {
-      onCampaignChange?.(fallbackMode);
-      setSyncNotice({ tone: 'sage', text: `已恢复自动节奏（${campaignLabel(fallbackMode)}）。` });
+      onCampaignChange?.(resolvedMode);
+      setSyncNotice({ tone: 'sage', text: `已恢复自动节奏（${campaignLabel(resolvedMode)}）。` });
     }
     setSaving(false);
   }

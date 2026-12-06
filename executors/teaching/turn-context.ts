@@ -55,23 +55,24 @@ export function validateStepDispatchRules(params: {
   jitCounter?: { id: string; endpoint: string; model: string } | undefined; grants: readonly McpGrant[];
 }) {
   const { step, learningV1, hasRetention, hasSelected, selectedUnchanged, settings, current, submission, hasJit, jitCounter, grants } = params;
-  const localCalculation = learningV1 && step.provider === 'tool:run_calculation';
-  if (hasRetention && (step.model !== settings.model || (!step.provider.startsWith('tool:') && step.provider !== providerEndpoint(settings)))) throw new ChangedEvidence();
+  const nonModelStep = step.provider.startsWith('tool:') || step.provider.startsWith('turn:');
+  const localStep = (learningV1 && step.provider === 'tool:run_calculation') || step.provider.startsWith('turn:');
+  if (hasRetention && (step.model !== settings.model || (!nonModelStep && step.provider !== providerEndpoint(settings)))) throw new ChangedEvidence();
   if (
     hasSelected &&
-    ((!localCalculation && step.provider !== providerEndpoint(settings)) ||
+    ((!localStep && step.provider !== providerEndpoint(settings)) ||
       step.model !== settings.model ||
       !selectedUnchanged)
   ) {
     throw new ChangedEvidence();
   }
   if (!sameRoute(submission, current)) throw new ChangedEvidence();
-  if (step.jitContext) {
+  if (step.jitContext && !nonModelStep) {
     if (!hasJit || jitCounter?.id !== submission.jitCounterId || jitCounter?.endpoint !== step.provider || jitCounter?.model !== step.model) {
       throw new ChangedEvidence();
     }
   }
-  if (!step.provider.startsWith('tool:') && current.apiKey !== settings.apiKey) throw new ChangedEvidence();
+  if (!nonModelStep && current.apiKey !== settings.apiKey) throw new ChangedEvidence();
   if (step.provider === 'tool:exa_search' && (!current.allowSearch || current.exaApiKey !== settings.exaApiKey)) {
     throw new ChangedEvidence();
   }

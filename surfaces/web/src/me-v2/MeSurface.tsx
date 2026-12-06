@@ -73,13 +73,13 @@ export function MeSurface(props: MeSurfaceProps) {
             {props.renderMemoryOverview
               ? props.renderMemoryOverview()
               : <p className="me-v2-empty-inline">暂时无法打开学情与记忆概览。</p>}
-            <SurfaceCard as="section" className="me-v2-card" aria-label="作品精修与好奇心旷野">
+            <SurfaceCard as="section" className="me-v2-card" aria-label="长文打磨与随手灵感">
               <div className="me-v2-card-head">
                 <div>
-                  <h2>作品精修与好奇心旷野</h2>
-                  <p className="me-v2-card-sub">写作与代码多稿打磨、零评分探索与未竟问题抽屉，与考核账本隔离。</p>
+                  <h2>长文打磨与随手灵感</h2>
+                  <p className="me-v2-card-sub">反复修改作文或代码草稿，或随手记下不计入复习计划的问题与灵感。</p>
                 </div>
-                <Button variant="tonal" href="/studio-critique" onNavigate={props.onNavigate}>进入精修与旷野</Button>
+                <Button variant="tonal" href="/studio-critique" onNavigate={props.onNavigate}>打开</Button>
               </div>
             </SurfaceCard>
           </div>

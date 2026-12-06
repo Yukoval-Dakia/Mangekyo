@@ -135,7 +135,7 @@ async function readSessionHistory(tx: ReadTransaction, session: string, check?: 
       ? await resolveTurnAuthority(tx, row.id, stored, row.manifest, allowed, grantCurrent, check)
       : 'withdrawn';
     let feedback = authority === 'authorized' ? (row.value as DisplayTurn | null) : null;
-    if (!feedback && row.settled) feedback = unavailableReply(submission.model, authority === 'unconfirmed') as DisplayTurn;
+    if (!feedback && row.settled && !row.error) feedback = unavailableReply(submission.model, authority === 'unconfirmed') as DisplayTurn;
     const isCrisis = Boolean(((row.value ?? feedback) as { carePause?: unknown } | null)?.carePause);
     result.push({
       id: row.id,

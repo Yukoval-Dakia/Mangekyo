@@ -34,7 +34,7 @@ const speakerIcon = (
   </svg>
 );
 
-export function Dictation({ append }: { append(text: string): void }) {
+export function Dictation({ append, compact = false }: { append(text: string): void; compact?: boolean | undefined }) {
   const active = useRef<Recognition | null>(null);
   const [listening, setListening] = useState(false);
   const [interim, setInterim] = useState('');
@@ -80,15 +80,16 @@ export function Dictation({ append }: { append(text: string): void }) {
   }
 
   const supported = Boolean(recognizer());
+  if (compact && !supported) return null;
   return (
     <div className="cl-dictation">
-      <Button variant={listening ? 'danger' : 'tonal'} size="sm" disabled={!supported} aria-pressed={listening}
+      <Button variant={listening ? 'danger' : compact ? 'text' : 'tonal'} size="sm" disabled={!supported} aria-pressed={listening}
         icon={listening ? <span className="cl-rec-dot" aria-hidden="true" /> : <Icon name="mic" />} onClick={toggle}>
-        {listening ? '结束口述' : '口述输入'}
+        {listening ? '结束口述' : compact ? '口述' : '口述输入'}
       </Button>
       {interim && <span className="cl-voice-note" role="status">{interim}</span>}
       {!interim && listening && <small className="cl-voice-note">正在聆听，可编辑后发送…</small>}
-      {!supported && <small className="cl-voice-note">当前浏览器不支持口述，可用系统听写。</small>}
+      {!compact && !supported && <small className="cl-voice-note">当前浏览器不支持口述，可用系统听写。</small>}
       {notice && <small className="cl-voice-note" role="status">{notice}</small>}
     </div>
   );

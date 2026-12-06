@@ -1,5 +1,8 @@
 import { expect, it, vi } from 'vitest';
+import { ledgerFromRunEffect } from './companion-tools.ts';
+import { teachingEffectStep } from './effect-step.ts';
 import { runCompanionTurn } from './index.ts';
+import { validateStepDispatchRules } from './turn-context.ts';
 import { adaptWorkspaceResult, learningHostDefinitions, onDemandTools, toolFailure, type LearningTools, type ToolArgs } from './learning-tools.ts';
 import { deps, mockChat, model, toolCall, type ChatRequest } from './test/chat.ts';
 import { hasDockerImage } from './test/docker.ts';
@@ -192,4 +195,17 @@ it('exposes unified save_belief catalog without legacy save_memory, recovers equ
   await runCompanionTurn('测试恢复。', [], undefined, { ...deps, learningTools: host, runEffect: (step, invoke) => step.provider === 'tool:run_calculation'
     ? Promise.resolve(JSON.stringify({ ok: false, code: 'execution_failed', field: 'code', message: 'Traceback (most recent call last):\n  File "<study>", line 1\nZeroDivisionError: division by zero' })) : deps.runEffect(step, invoke) });
   expect(seen).toEqual(['save_page', 'open_learning', 'save_page']);
+});
+
+it('does not tag internal turn:steer steps with jitContext or fail dispatch rules', async () => {
+  const seen: { provider: string; jitContext?: boolean; label?: string }[] = [];
+  const cfg = { activeProviderId: 'p1', baseUrl: 'http://x/v1', protocol: 'openai' as const, model, reasoningEffort: 'high' as const, apiKey: 'k', allowSearch: false, exaApiKey: '', providers: [], mcpServers: [] };
+  const ledger = ledgerFromRunEffect(async (step, invoke) => {
+    const rec = teachingEffectStep(step, invoke, {});
+    seen.push({ provider: step.provider, ...(step.jitContext ? { jitContext: true } : {}), label: rec.request.label });
+    validateStepDispatchRules({ step, learningV1: true, hasRetention: false, hasSelected: false, selectedUnchanged: true, settings: cfg, current: cfg, submission: { caseId: 'companion', sessionId: 's1', providerId: 'p1', baseUrl: cfg.baseUrl, protocol: cfg.protocol, model, jitCounterId: 'c1' }, hasJit: true, jitCounter: { id: 'c1', endpoint: 'http://x/v1/chat/completions', model }, grants: [] });
+    return rec.reply(await rec.invoke('r1', fn => fn()));
+  }, { jitContext: true });
+  expect(await ledger.runEffect({ index: 3, provider: 'turn:steer', model, requestDigest: 'd1' }, async () => '[]')).toBe('[]');
+  expect(seen).toEqual([{ provider: 'turn:steer', label: 'turn:steer' }]);
 });

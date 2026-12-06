@@ -61,7 +61,7 @@ export function PromptDisclosure({
     <Disclosure variant="card" lazy className="mv2-prompt-details" summary={structured ? `查看题面${structure.parts.length ? ` · ${structure.parts.length} 小问` : ''}` : '查看题面'}>
       <div className="mv2-prompt-body">
         {summary && structured && structure.parts.length > 0 ? (
-          <p className="mv2-compound-summary">{summary}</p>
+          <div className="mv2-compound-summary"><Message text={summary} /></div>
         ) : null}
         <QuestionBody prompt={prompt} structure={structure} />
       </div>

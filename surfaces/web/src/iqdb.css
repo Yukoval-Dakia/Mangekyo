@@ -239,4 +239,10 @@
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
+  .mv2-compound-summary :is(p, .formatted-reply) {
+    margin: 0;
+    font-size: inherit;
+    line-height: inherit;
+    color: inherit;
+  }
 }
